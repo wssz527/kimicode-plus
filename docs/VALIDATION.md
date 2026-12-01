@@ -2,6 +2,32 @@
 
 验收使用本项目 `work/` 下的隔离数据目录和独立宿主 profile（Windows 端使用独立临时隔离目录）。当前范围为核心 M0–M6、插件接口 v2（A1）、规划插件（A3）、修正轮（R0–R4）、下一轮（N0–N6）以及 v0.2.4 以来的发布修复。多屏会话插件 A2 延期。
 
+## v0.2.14 修复 macOS 下 Kimi Code 插件子进程导致无法自动接入的问题（2026-12-02）
+
+核心发布版本为 `0.2.14`，标签为 `v0.2.14`（提交 `0c94667`）。本次仅更新核心，四个官方预装插件（KCT `1.0.9`、Planner `1.0.8`、Monitor `1.1.3`、Scheduler `1.1.1`）与独立通道 `plugins-latest` 保持不变。
+
+### 交付范围
+
+- macOS 主进程识别修复：将 `internal/desktop/cdp.go` 的 `FindMainPID` 查询扩展为 `pid=,ppid=,command=`，采用“命令行脚本/Node 模式参数过滤 + 同可执行文件直接父进程派生排除”双层规则，准确排除 Kimi Code 以 `ELECTRON_RUN_AS_NODE` 模式拉起的插件 Node 子进程（如 `./bin/kimi-datasource.mjs`、带 Node 参数的子进程及孤儿脚本子进程），彻底解决重启 Kimi Code 或重启核心后持续报错「需要且只能找到一个 Kimi Code 主进程」导致无法自动接入的问题。
+- 解析边界与兼容性加固：移除 `bufio.NewScanner` 默认 64 KiB 行长扫描限制避免超长命令行进程截断 `ps` 输出；改为确定性 `parsePSLine` 分段解析；`matchesProfileArg` 补齐前后边界与含空格隔离 `--user-data-dir` 路径及单短横参数（如 `-psn_*`）兼容；同时保留两个真正独立 Kimi Code 实例的单实例拒绝保护。
+- 单元测试补齐：更新 `internal/desktop/cdp_test.go`、`internal/desktop/attach_test.go`、`internal/desktop/native_runtime_test.go` 夹具至三列格式，并新增插件多子进程、孤儿脚本、Node 参数派生、macOS 正常启动参数、含空格隔离 profile、超长 `ps` 行、终端启动独立隔离宿主及畸形行跳过用例。
+
+### 验证与复审
+
+| 项目 | 结果 |
+|---|---|
+| 前端 | TypeScript 类型检查、431/431 单测、普通与宿主生产构建通过 |
+| Go | `sh scripts/build.sh`（版本 `0.2.14`）、`go vet ./cmd/... ./internal/... ./plugins/...` 与全部 25 个包 `go test -count=1` 及竞态测试（`-race` 12/12）通过 |
+| 打包与同步 | `scripts/test_package.py` 11/11、`scripts/test_sync_cnb_release.py` 7/7 通过 |
+| 真实二进制 | `scripts/acceptance.py --binary ./dist/enhanced-kimi` 27/27 通过 |
+| 独立复审 | 由 GLM-5.3 Flash 执行修复与测试，主会话复核补齐边界后交 DeepSeek（`deepseek-v4-1-flash`）只读独立审查，结论为 `clean`（无阻断发现，2 处 `gofmt` 格式已修正） |
+| 本机实机联调（Kimi Code `1.5.1`） | 更新本机常驻核心至 `0.2.14`（PID `16275`）后，在多个 `./bin/kimi-datasource.mjs` 子进程共存下，`com.user.enhanced-kimi.attach` 自动恢复接入运行中的 Kimi Code `1.5.1`（PID `76482`，`status: installed`，`verified: true`，退出码 `0`） |
+| 线上发布核验 | 核心 `v0.2.14` 为 GitHub 正式 Latest（`isDraft: false`、`isPrerelease: false`）。GitHub 与 CNB 的固定清单（`5930` bytes）均返回 HTTP 200，六个核心资产（`manifest.json`、`SHA256SUMS`、三平台压缩包、`THIRD_PARTY_NOTICES.txt`）逐字节一致且均小于 128 MiB。客户端 `updater` 启用 `RequireManifestSignature` 强制验签模式，在 CNB 主源三平台（`darwin/arm64`、`darwin/amd64`、`windows/amd64`）、CNB 模拟 503 回退 GitHub 源及直连 GitHub 源下均通过 Ed25519 签名校验并返回 `available` / `canApply: true`；三平台 SHA-256 与归档结构检查通过，下载的 macOS ARM64 二进制实测报告 `0.2.14`。`plugins-latest` 独立通道双源清单（`7362` bytes）保持未变、逐字节一致，且通过内置公钥 Ed25519 验签（4 个插件版本未变）。 |
+
+### 发布与后续边界
+
+核心已通过 `v0.2.14` 注释标签触发 `.github/workflows/release.yml` 完成发布。工作流将完整资产上传至 GitHub 草稿，同步 CNB 后公开 GitHub 正式 Release。[核心发布工作流](https://github.com/wssz527/kimicode-plus/actions/runs/46712223124) · [v0.2.14 Release](https://github.com/wssz527/kimicode-plus/releases/tag/v0.2.14)
+
 ## v0.2.13 修复多路由模型能力匹配与 macOS 关闭自动接入重开体验（2026-11-28）
 
 核心发布版本为 `0.2.13`，标签为 `v0.2.13`（提交 `85356cf`）。本次仅更新核心，四个官方预装插件（KCT `1.0.9`、Planner `1.0.8`、Monitor `1.1.3`、Scheduler `1.1.1`）与独立通道 `plugins-latest` 保持不变。
