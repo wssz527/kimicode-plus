@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,16 +74,16 @@ func FindMainPID(ctx context.Context, profile string) (int, error) {
 	if profile != "" && !filepath.IsAbs(profile) {
 		return 0, errors.New("隔离宿主的 profile 必须是绝对路径")
 	}
-	output, err := darwinPS(ctx, "-axo", "pid=,command=")
+	output, err := darwinPS(ctx, "-axo", "pid=,ppid=,command=")
 	if err != nil {
 		return 0, err
 	}
 	return parseMainPIDs(output, kimiExecutables(), profile)
 }
 
-// parseMainPID keeps only main processes (no --type= helper) of this executable.
-// An empty profile accepts every instance; otherwise the command line must carry
-// that exact --user-data-dir value.
+// parseMainPID keeps only main processes (not spawned by another Kimi Code
+// process) of this executable. An empty profile accepts every instance;
+// otherwise the command line must carry that exact --user-data-dir value.
 func parseMainPID(output []byte, executable, profile string) (int, error) {
 	return parseMainPIDs(output, []string{executable}, profile)
 }
@@ -101,39 +100,191 @@ func kimiFrameworkFor(executable string) string {
 	return filepath.Join(filepath.Dir(filepath.Dir(executable)), "Frameworks/Electron Framework.framework/Versions/A/Electron Framework")
 }
 
+type psLine struct {
+	pid  int
+	ppid int
+	rest string
+}
+
+func parsePSLine(raw string) (pid, ppid int, command string, ok bool) {
+	line := strings.TrimSpace(raw)
+	if line == "" {
+		return 0, 0, "", false
+	}
+	sep := strings.IndexAny(line, " \t")
+	if sep <= 0 {
+		return 0, 0, "", false
+	}
+	var err error
+	pid, err = strconv.Atoi(line[:sep])
+	if err != nil || pid <= 0 {
+		return 0, 0, "", false
+	}
+	rest := strings.TrimLeft(line[sep:], " \t")
+	sep = strings.IndexAny(rest, " \t")
+	if sep <= 0 {
+		return 0, 0, "", false
+	}
+	ppid, err = strconv.Atoi(rest[:sep])
+	if err != nil || ppid < 0 {
+		return 0, 0, "", false
+	}
+	command = strings.TrimSpace(rest[sep:])
+	if command == "" {
+		return 0, 0, "", false
+	}
+	return pid, ppid, command, true
+}
+
 func parseMainPIDs(output []byte, executables []string, profile string) (int, error) {
-	matches := []int{}
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		separator := strings.Index(line, " ")
-		if separator <= 0 {
+	var candidates []psLine
+	kimiPIDs := map[int]bool{}
+	for _, raw := range strings.Split(string(output), "\n") {
+		pid, ppid, command, ok := parsePSLine(raw)
+		if !ok {
 			continue
 		}
-		pid, err := strconv.Atoi(line[:separator])
-		command := strings.TrimSpace(line[separator+1:])
-		matchesExecutable := false
+		var matchExe string
 		for _, executable := range executables {
 			if command == executable || strings.HasPrefix(command, executable+" ") {
-				matchesExecutable = true
+				matchExe = executable
 				break
 			}
 		}
-		if err != nil || !matchesExecutable {
+		if matchExe == "" {
 			continue
 		}
-		if strings.Contains(command, "--type=") {
+		kimiPIDs[pid] = true
+		candidates = append(candidates, psLine{pid: pid, ppid: ppid, rest: strings.TrimSpace(command[len(matchExe):])})
+	}
+	matches := []int{}
+	for _, entry := range candidates {
+		if isDarwinHelperArgs(entry.rest) || isDarwinNonMainArgs(entry.rest) {
 			continue
 		}
-		if profile != "" && !strings.Contains(command, "--user-data-dir="+profile) {
+		if profile != "" && !matchesProfileArg(entry.rest, profile) {
 			continue
 		}
-		matches = append(matches, pid)
+		if entry.ppid != entry.pid && kimiPIDs[entry.ppid] {
+			continue
+		}
+		matches = append(matches, entry.pid)
 	}
 	if len(matches) != 1 {
 		return 0, fmt.Errorf("需要且只能找到一个 Kimi Code 主进程，实际找到 %d 个", len(matches))
 	}
 	return matches[0], nil
+}
+
+func isDarwinNonMainArgs(rest string) bool {
+	if rest == "" {
+		return false
+	}
+	fields := strings.Fields(rest)
+	pathValueArgs := []string{"--user-data-dir", "--crash-dumps-dir", "--disk-cache-dir", "--log-file"}
+	twoTokenArgs := []string{"--remote-debugging-port", "--remote-debugging-address", "--lang"}
+	for i := 0; i < len(fields); i++ {
+		field := fields[i]
+		path, two := "", ""
+		for _, arg := range pathValueArgs {
+			if field == arg || strings.HasPrefix(field, arg+"=") {
+				path = arg
+				break
+			}
+		}
+		for _, arg := range twoTokenArgs {
+			if field == arg || strings.HasPrefix(field, arg+"=") {
+				two = arg
+				break
+			}
+		}
+		if path != "" || two != "" {
+			if two != "" {
+				// A single value token: a script path as the value would only
+				// appear on a Node-style launch, which must stay flagged.
+				if field == two && i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
+					if isDarwinScriptToken(fields[i+1]) {
+						return true
+					}
+					i++
+				}
+				continue
+			}
+			// A path printed by ps is unquoted, so it may span several tokens in
+			// both the bare and the = form.
+			for i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "-") {
+				i++
+				if isDarwinScriptToken(fields[i]) {
+					return true
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(field, "-") {
+			if isDarwinNodeExecFlag(field) {
+				return true
+			}
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// Electron helpers carry --type= or the standalone token --type / -type before
+// the value attaches, so both the = form and the bare token are excluded.
+func isDarwinHelperArgs(rest string) bool {
+	fields := strings.Fields(rest)
+	for i, field := range fields {
+		lower := strings.ToLower(field)
+		if strings.HasPrefix(lower, "--type=") || strings.HasPrefix(lower, "-type=") {
+			return true
+		}
+		if (lower == "--type" || lower == "-type") && i+1 < len(fields) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDarwinNodeExecFlag(field string) bool {
+	execFlags := []string{"-e", "--eval", "-p", "--print", "-r", "--require", "--import", "--loader", "--experimental-loader", "-c", "--check"}
+	for _, flag := range execFlags {
+		if field == flag || strings.HasPrefix(field, flag+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+func isDarwinScriptToken(token string) bool {
+	lower := strings.ToLower(token)
+	return strings.HasSuffix(lower, ".js") || strings.HasSuffix(lower, ".mjs") || strings.HasSuffix(lower, ".cjs")
+}
+
+func matchesProfileArg(rest, profile string) bool {
+	if profile == "" {
+		return true
+	}
+	for _, target := range []string{"--user-data-dir=" + profile, "--user-data-dir " + profile} {
+		offset := 0
+		for {
+			idx := strings.Index(rest[offset:], target)
+			if idx < 0 {
+				break
+			}
+			start := offset + idx
+			end := start + len(target)
+			beforeOK := start == 0 || rest[start-1] == ' ' || rest[start-1] == '\t'
+			next := strings.TrimLeft(rest[end:], " \t")
+			afterOK := end == len(rest) || ((rest[end] == ' ' || rest[end] == '\t') && len(next) > 1 && next[0] == '-' && next[1] != ' ' && next[1] != '\t')
+			if beforeOK && afterOK {
+				return true
+			}
+			offset = start + 1
+		}
+	}
+	return false
 }
 
 // ProcessIdentity reads uid, start time and executable path for a PID. It is the

@@ -13,7 +13,7 @@ import (
 
 func TestParseMainPIDRequiresIsolatedProfile(t *testing.T) {
 	executable := "/Applications/Kimi Code.app/Contents/MacOS/Kimi Code"
-	output := []byte(" 101 " + executable + " --user-data-dir=/tmp/isolated --no-first-run\n 102 " + executable + " --type=renderer --user-data-dir=/tmp/isolated\n")
+	output := []byte(" 101 1 " + executable + " --user-data-dir=/tmp/isolated --no-first-run\n 102 101 " + executable + " --type=renderer --user-data-dir=/tmp/isolated\n")
 	pid, err := parseMainPID(output, executable, "/tmp/isolated")
 	if err != nil || pid != 101 {
 		t.Fatalf("unexpected pid %d: %v", pid, err)
@@ -21,7 +21,7 @@ func TestParseMainPIDRequiresIsolatedProfile(t *testing.T) {
 	if _, err = parseMainPID(output, executable, "/tmp/other"); err == nil {
 		t.Fatal("other profile must not match")
 	}
-	output = append(output, []byte(" 103 "+executable+" --user-data-dir=/tmp/isolated\n")...)
+	output = append(output, []byte(" 103 1 "+executable+" --user-data-dir=/tmp/isolated\n")...)
 	if _, err = parseMainPID(output, executable, "/tmp/isolated"); err == nil {
 		t.Fatal("multiple main processes must be refused")
 	}

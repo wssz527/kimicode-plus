@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -91,13 +92,13 @@ func TestIsDebugInstanceSkipsTestLaunches(t *testing.T) {
 
 func TestParseMainPIDAcceptsDockLaunchWithoutProfile(t *testing.T) {
 	executable := KimiExecutable
-	output := []byte(" 201 " + executable + "\n 202 " + executable + " --type=renderer\n")
+	output := []byte(" 201 1 " + executable + "\n 202 201 " + executable + " --type=renderer\n")
 	pid, err := parseMainPID(output, executable, "")
 	if err != nil || pid != 201 {
 		t.Fatalf("dock launch not discovered: pid=%d err=%v", pid, err)
 	}
 	// A profile filter still narrows the match to the isolated instance.
-	output = []byte(" 201 " + executable + "\n 203 " + executable + " --user-data-dir=/tmp/isolated\n")
+	output = []byte(" 201 1 " + executable + "\n 203 1 " + executable + " --user-data-dir=/tmp/isolated\n")
 	pid, err = parseMainPID(output, executable, "/tmp/isolated")
 	if err != nil || pid != 203 {
 		t.Fatalf("profile filter failed: pid=%d err=%v", pid, err)
@@ -109,9 +110,158 @@ func TestParseMainPIDAcceptsDockLaunchWithoutProfile(t *testing.T) {
 
 func TestParseMainPIDRefusesAmbiguousHosts(t *testing.T) {
 	executable := KimiExecutable
-	output := []byte(" 301 " + executable + "\n 302 " + executable + "\n")
+	output := []byte(" 301 1 " + executable + "\n 302 1 " + executable + "\n")
 	if _, err := parseMainPID(output, executable, ""); err == nil || !strings.Contains(err.Error(), "2") {
 		t.Fatalf("two main processes were accepted: %v", err)
+	}
+}
+
+func psLines(lines ...string) []byte {
+	return []byte(strings.Join(lines, "\n"))
+}
+
+func TestParseMainPIDsIgnorePluginNodeChildren(t *testing.T) {
+	executable := KimiExecutable
+	main := 401
+	output := psLines(
+		fmt.Sprintf(" %d 1 "+executable, main),
+		fmt.Sprintf(" 402 %d "+executable+" ./bin/kimi-datasource.mjs", main),
+		fmt.Sprintf(" 403 %d "+executable+" ./bin/kimi-datasource.mjs", main),
+		fmt.Sprintf(" 404 %d "+executable+" --type=utility --utility-sub-type=node.mojom.NodeService", main),
+	)
+	pid, err := parseMainPID(output, executable, "")
+	if err != nil || pid != main {
+		t.Fatalf("plugin node children were counted as hosts: pid=%d err=%v", pid, err)
+	}
+}
+
+func TestParseMainPIDsIgnoreOrphanScriptChild(t *testing.T) {
+	executable := KimiExecutable
+	output := psLines(
+		" 501 1 "+executable,
+		" 502 1 "+executable+" ./bin/kimi-datasource.mjs",
+	)
+	pid, err := parseMainPID(output, executable, "")
+	if err != nil || pid != 501 {
+		t.Fatalf("orphan script child rejected the main host: pid=%d err=%v", pid, err)
+	}
+}
+
+func TestParseMainPIDsIgnoreNodeArgumentLaunches(t *testing.T) {
+	executable := KimiExecutable
+	output := psLines(
+		" 601 1 "+executable,
+		" 602 1 "+executable+" --no-warnings ./bin/kimi-datasource.mjs",
+		" 603 1 "+executable+" --max-old-space-size=4096 ./bin/foo.mjs",
+		" 604 1 "+executable+" -e console.log(1)",
+		" 605 1 "+executable+" --eval=1",
+		" 606 601 "+executable+" --frozen-intrinsics",
+		" 607 1 "+executable+" --require=/tmp/hook.js",
+	)
+	pid, err := parseMainPID(output, executable, "")
+	if err != nil || pid != 601 {
+		t.Fatalf("node-style children were counted as hosts: pid=%d err=%v", pid, err)
+	}
+}
+
+func TestParseMainPIDAcceptsMacOSLaunchArguments(t *testing.T) {
+	executable := KimiExecutable
+	for _, rest := range []string{
+		"-psn_0_123456",
+		"--no-first-run",
+		"--lang=zh-Hans",
+		"--no-first-run --lang=zh-Hans",
+	} {
+		output := []byte(" 701 1 " + executable + " " + rest + "\n")
+		if pid, err := parseMainPID(output, executable, ""); err != nil || pid != 701 {
+			t.Fatalf("normal launch args rejected (%s): pid=%d err=%v", rest, pid, err)
+		}
+	}
+}
+
+func TestParseMainPIDMatchesSpacedProfilePaths(t *testing.T) {
+	executable := KimiExecutable
+	spaced := "/Users/alice/Application Support/kimi isolated"
+	output := psLines(
+		" 801 1 "+executable+" --user-data-dir="+spaced+" --no-first-run",
+		" 802 1 "+executable+" --user-data-dir "+spaced,
+	)
+	if pid, err := parseMainPID(output, executable, spaced); err == nil || pid != 0 {
+		t.Fatalf("two spaced-profile hosts must stay ambiguous: pid=%d err=%v", pid, err)
+	}
+	output = psLines(
+		" 801 1 " + executable + " --user-data-dir=" + spaced + " --no-first-run",
+	)
+	if pid, err := parseMainPID(output, executable, spaced); err != nil || pid != 801 {
+		t.Fatalf("spaced inline profile not matched: pid=%d err=%v", pid, err)
+	}
+	output = psLines(
+		" 802 1 " + executable + " --user-data-dir " + spaced,
+	)
+	if pid, err := parseMainPID(output, executable, spaced); err != nil || pid != 802 {
+		t.Fatalf("spaced two-token profile not matched: pid=%d err=%v", pid, err)
+	}
+	output = psLines(
+		" 803 1 "+executable+" --user-data-dir=/tmp/isolated",
+		" 804 1 "+executable+" --user-data-dir=/tmp/space prefix -psn_0_123456",
+		" 805 1 "+executable+" --foo--user-data-dir=/tmp/isolated",
+	)
+	if pid, err := parseMainPID(output, executable, "/tmp/iso"); err == nil {
+		t.Fatalf("partial profile path matched: pid=%d", pid)
+	}
+	if pid, err := parseMainPID(output, executable, "/tmp/space"); err == nil {
+		t.Fatalf("space-split profile prefix matched: pid=%d", pid)
+	}
+	if pid, err := parseMainPID(output, executable, "/tmp/space prefix"); err != nil || pid != 804 {
+		t.Fatalf("spaced profile before single-dash flag not matched: pid=%d err=%v", pid, err)
+	}
+	if pid, err := parseMainPID(output, executable, "/tmp/isolated"); err != nil || pid != 803 {
+		t.Fatalf("exact profile not matched: pid=%d err=%v", pid, err)
+	}
+}
+
+func TestParseMainPIDsHandleLongUnrelatedPSLine(t *testing.T) {
+	executable := KimiExecutable
+	longLine := " 999 1 /usr/bin/java " + strings.Repeat("a", 80*1024)
+	output := psLines(
+		longLine,
+		" 1010 1 "+executable,
+	)
+	if pid, err := parseMainPID(output, executable, ""); err != nil || pid != 1010 {
+		t.Fatalf("long unrelated ps line truncated scan: pid=%d err=%v", pid, err)
+	}
+}
+
+func TestParseMainPIDsTerminalLaunchedIsolatedHostCountsAsMain(t *testing.T) {
+	executable := KimiExecutable
+	output := psLines(
+		" 901 1 "+executable,
+		" 902 9000 "+executable+" --user-data-dir=/tmp/isolated",
+	)
+	if _, err := parseMainPID(output, executable, ""); err == nil || !strings.Contains(err.Error(), "2") {
+		t.Fatalf("terminal-launched isolated host must keep two mains: %v", err)
+	}
+	if pid, err := parseMainPID(output, executable, "/tmp/isolated"); err != nil || pid != 902 {
+		t.Fatalf("isolated profile did not select its host: pid=%d err=%v", pid, err)
+	}
+}
+
+func TestParseMainPIDsSkipMalformedLines(t *testing.T) {
+	executable := KimiExecutable
+	output := psLines(
+		" 1001 1 "+executable,
+		" 1002 "+executable,
+		" not-a-pid 1 "+executable,
+		" 1004 not-a-ppid "+executable,
+		" 0 1 "+executable,
+		" 1006 -1 "+executable,
+		"",
+		"   ",
+		" 1007 1",
+	)
+	pid, err := parseMainPID(output, executable, "")
+	if err != nil || pid != 1001 {
+		t.Fatalf("malformed lines broke discovery: pid=%d err=%v", pid, err)
 	}
 }
 
