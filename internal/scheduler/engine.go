@@ -451,7 +451,9 @@ func (e *Engine) recordSkipped(ctx context.Context, task Task, triggerKind, sche
 		StartedAt:      stamp,
 		FinishedAt:     stamp,
 	}
-	_ = e.store.InsertRun(ctx, run)
+	if err := e.store.InsertRun(ctx, run); err != nil {
+		return
+	}
 	_ = e.store.UpdateTaskLastResult(ctx, task.ID, stamp, RunSkipped, message, "", now)
 	e.publishScheduleUpdate(task.PluginID, "run.finished", run.ID)
 	e.maybePublishNotification(run)

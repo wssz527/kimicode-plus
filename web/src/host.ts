@@ -31,10 +31,6 @@ export function releaseHost(expected: HostConnection | null) {
   if (expected === null || connection !== expected) return;
   installHost(null);
 }
-export function setHandoffContext(value: HostContext) {
-  context = value;
-  for (const listener of listeners) listener();
-}
 export function useHostContext() {
   return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => context, () => null);
 }

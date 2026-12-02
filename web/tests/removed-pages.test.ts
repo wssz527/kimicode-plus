@@ -54,3 +54,36 @@ test("the pool and the chat page use one picker component", () => {
   const picker = source("src/components/ModelSelect.tsx");
   assert.ok(picker.includes("当前供应商中找不到这个模型"), "a saved model missing from the catalog must be marked, not dropped");
 });
+
+test("the retired task-bridge handoff page, API methods, and module switch are gone", () => {
+  for (const path of [
+    "src/pages/HandoffPage.tsx",
+    "src/lib/attachments.ts",
+  ]) {
+    assert.equal(existsSync(path), false, `${path} should be deleted`);
+  }
+  for (const [path, needle] of [
+    ["src/App.tsx", '"/handoff"'],
+    ["src/App.tsx", "HandoffPage"],
+    ["src/routes.ts", '"/handoff"'],
+    ["src/pages/OverviewPage.tsx", '"/handoff"'],
+    ["src/pages/OverviewPage.tsx", "api.tasks"],
+    ["src/pages/ChatPage.tsx", '"/handoff"'],
+    ["src/api.ts", '"/tasks"'],
+    ["src/api.ts", '"/tasks/preview"'],
+    ["src/api.ts", '"/web-targets"'],
+    ["src/api.ts", '"/attachments"'],
+    ["src/api.ts", "webTargets:"],
+    ["src/pages/SettingsPage.tsx", "bridge:"],
+    ["src/pages/SettingsPage.tsx", "任务桥"],
+  ] as const) {
+    assert.equal(source(path).includes(needle), false, `${path} still mentions ${needle}`);
+  }
+  // Active native planner handoff capabilities stay intact.
+  const bridgeSource = source("src/plugin-runtime/bridge.ts");
+  assert.ok(bridgeSource.includes('"handoff.preview"'), "planner handoff.preview capability must remain");
+  assert.ok(bridgeSource.includes('"handoff.commit"'), "planner handoff.commit capability must remain");
+  // Health module diagnostics filter out the retired bridge compatibility stub.
+  assert.ok(source("src/pages/OverviewPage.tsx").includes('module.id !== "bridge"'));
+  assert.ok(source("src/components/SettingsSurface.tsx").includes('module.id !== "bridge"'));
+});

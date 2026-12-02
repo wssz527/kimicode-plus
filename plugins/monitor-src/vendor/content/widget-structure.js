@@ -10,7 +10,7 @@
 
 import { normalizeWidgetConfig } from '../metrics.js';
 import { panel, agentDisplayName, agentModelLabel, quotaPollingWanted } from './panel-state.js';
-import { escapeHtml, openDataLink, openExternalUrl, isUserGesture } from './utils.js';
+import { escapeHtml, openDataLink, isUserGesture } from './utils.js';
 import {
   renderAll,
   renderChart,
@@ -23,7 +23,7 @@ import {
   sparkResizeObserver
 } from './render.js';
 import { petStart, petHandleToggle, petSyncRendering } from './pet-panel.js';
-import { start as startWalkthrough, stop as stopWalkthrough } from './walkthrough.js';
+import { start as startWalkthrough } from './walkthrough.js';
 import { t } from '../i18n.js';
 
 export const MINI_STORAGE_KEY = 'kimi-statusbar.mini';
@@ -56,10 +56,7 @@ let deps = {
   fetchExternalProviders: () => {},
   // 独立面板（panel-app）没有「连接本地 CLI」的目录授权动作：
   // 锁位改为状态句（bridge 的 ticker 按 status-copy 等级更新）并禁用点击
-  cliLockAccumulate: false,
-  disableCacheHint: false,
-  enableSidebarTidyMenu: false,
-  onConfigChange: null
+  cliLockAccumulate: false
 };
 
 export function initWidgetStructure(nextDeps) {
@@ -236,15 +233,6 @@ function buildModule(id) {
       chrome.runtime.sendMessage({ type: 'cli.usage.open_settings' }).catch(() => {});
     });
   }
-  if (id === 'external') {
-    module.addEventListener('click', (event) => {
-      if (!isUserGesture(event) || editing) return;
-      const target = event.target.closest('.ksb-external-row[data-url], .ksb-external-stat[data-url]');
-      if (!target) return;
-      event.stopPropagation();
-      openExternalUrl(target.dataset.url);
-    });
-  }
   return module;
 }
 
@@ -298,7 +286,6 @@ export function renderWidgetStructure() {
 export function applyWidgetConfig(next, { persist = false } = {}) {
   panel.widgetConfig = normalizeWidgetConfig(next);
   renderWidgetStructure();
-  deps.onConfigChange?.(panel.widgetConfig);
   // 额度模块/余额从隐藏恢复可见时立即补一次拉取（background 有 30s 缓存兜底）
   if (quotaPollingWanted()) deps.fetchQuota();
   // 外部账户模块可见时补一次拉取（background 有 60s 缓存兜底）
@@ -499,7 +486,7 @@ function readMiniMode() {
   }
 }
 
-export function applyModeClasses() {
+function applyModeClasses() {
   const widget = panel.els?.widget;
   if (!widget) return;
   // 没有沉底模块时 Mini 不可用，退回完整模式（不覆盖用户存储的偏好）
@@ -661,12 +648,13 @@ function moduleMenuHTML(id) {
       <div class="ksb-menu-label">${t('点击小球跳转')}</div>${menuOpts('ballLink', dataLinkOptions(), mod.ballLink || 'none')}`
     : '';
   // 缓存提醒只在桌面补丁生效（事件与快照来自 kap-server）；网页端没有这条通路
-  const cacheHintRow = id === 'pet' && panel.standaloneMode && !deps.disableCacheHint
+  const cacheHintRow = id === 'pet' && panel.standaloneMode
     ? `<div class="ksb-menu-label">${t('缓存提醒')}</div>${menuOpts('cacheHint', [[true, t('开启')], [false, t('关闭')]], mod.cacheHint === true)}`
     : '';
-  // 侧栏改造默认只在网页端显示；独立面板如提供宿主适配可显式开启菜单项
-  const tidyRow = id === 'pet' && (!panel.standaloneMode || deps.enableSidebarTidyMenu)
-    ? `<div class="ksb-menu-label">${t('侧栏改造（去 logo 上移）')}</div>${menuOpts('sidebarTidy', [[true, t('开启')], [false, t('关闭')]], panel.standaloneMode ? mod.sidebarTidy === true : mod.sidebarTidy !== false)}`
+  // 侧栏改造只作用于网页端侧栏；独立面板（桌面客户端注入）本就不生效
+  // （applySidebarTidy 在 standaloneMode 下强制关闭），菜单里不显示这个死开关
+  const tidyRow = id === 'pet' && !panel.standaloneMode
+    ? `<div class="ksb-menu-label">${t('侧栏改造（去 logo 上移）')}</div>${menuOpts('sidebarTidy', [[true, t('开启')], [false, t('关闭')]], mod.sidebarTidy !== false)}`
     : '';
   return `
     ${widthRow}
@@ -700,7 +688,7 @@ function externalVisibilityOpts() {
       return `<span class="ksb-menu-opt ${visible ? 'ksb-on' : ''}" data-kind="accountToggle" data-value="${escapeHtml(account.id)}">${label}</span>`;
     })
     .join('');
-  return `<div class="ksb-menu-opts">${opts}${unsupported}</div>`;
+  return `<div class="ksb-menu-opts">${opts}</div>`;
 }
 
 // 子代理模块的显隐开关：每个本会话出现过的代理一项（附模型名区分），点亮为显示，可连续切换
@@ -976,18 +964,4 @@ export function maybeShowGuide() {
     },
     onSkip: markOnboarded
   });
-}
-
-export function disposeWidgetStructure() {
-  editing = false;
-  suppressExitClick = false;
-  menuModuleId = null;
-  stopWalkthrough();
-  cancelLongPress();
-  clearDrag();
-  hideModuleMenu();
-  document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
-  document.removeEventListener('keydown', handleEditKeydown);
-  panel.els?.widget?.classList.remove('ksb-editing');
-  panel.els = null;
 }

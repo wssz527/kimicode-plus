@@ -261,7 +261,7 @@ func TestProxyDialsTheApprovedAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := json.RawMessage(`{"url":"http://127.0.0.1:` + port + `/v1"}`)
-	value, err := manager.proxy(context.Background(), "test.sample", grants, noVault(), "net.fetch", request, params)
+	value, err := manager.proxy(context.Background(), entryFor("test.sample"), grants, noVault(), "net.fetch", request, params)
 	if err != nil {
 		t.Fatalf("explicit loopback grant was refused: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestProxyDialsTheApprovedAddress(t *testing.T) {
 	// The same address through the name localhost is refused: the grant is for the
 	// literal, not for every spelling of it.
 	nameParams := json.RawMessage(`{"url":"http://localhost:` + port + `/v1"}`)
-	if _, err := manager.proxy(context.Background(), "test.sample", grants, noVault(), "net.fetch", request, nameParams); err == nil {
+	if _, err := manager.proxy(context.Background(), entryFor("test.sample"), grants, noVault(), "net.fetch", request, nameParams); err == nil {
 		t.Fatal("an ungranted name reached the server")
 	}
 	if atomic.LoadInt32(&hits) != 1 {
@@ -303,7 +303,7 @@ func TestProxyRefusesUngrantedIP(t *testing.T) {
 		"http://10.0.0.5/admin",
 	} {
 		params := json.RawMessage(`{"url":"` + target + `"}`)
-		_, err := manager.proxy(context.Background(), "test.sample", grants, noVault(), "net.fetch", request, params)
+		_, err := manager.proxy(context.Background(), entryFor("test.sample"), grants, noVault(), "net.fetch", request, params)
 		var pluginErr *Error
 		if !errors.As(err, &pluginErr) || pluginErr.Code != "PLUGIN_CAPABILITY_DENIED" {
 			t.Fatalf("%s refused with %v", target, err)
@@ -330,7 +330,7 @@ func TestProxyRefusesNameResolvingToLoopback(t *testing.T) {
 	request := httptest.NewRequest("POST", "/enhance/v1/plugin-runtime/net.fetch", nil)
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
 	params := json.RawMessage(`{"url":"http://rebind.example:` + port + `/v1"}`)
-	_, err = manager.proxy(context.Background(), "test.sample", grants, noVault(), "net.fetch", request, params)
+	_, err = manager.proxy(context.Background(), entryFor("test.sample"), grants, noVault(), "net.fetch", request, params)
 	if err == nil {
 		t.Fatal("a name resolving to loopback was allowed through")
 	}
@@ -361,6 +361,12 @@ func newTestManagerWithResolver(t *testing.T, resolver *net.Resolver) *Manager {
 // noVault is the nil vault the net.fetch tests pass: none of them inject a
 // credential, so the proxy never reads it.
 func noVault() *credentials.Vault { return nil }
+
+// entryFor builds the minimal entry the proxy signature needs when a test calls
+// it directly: identity only, with no install to verify.
+func entryFor(id string) entry {
+	return entry{manifest: Manifest{ID: id}}
+}
 
 // TestProxyHandlesIPv6LiteralWithoutBrackets covers the URL form that used to
 // leak into the resolver: for "http://[::1]:port/x" parsed.Host is "[::1]:port",
@@ -514,7 +520,7 @@ func TestProxyNeverProxiesLoopbackTarget(t *testing.T) {
 	}
 	request := httptest.NewRequest("POST", "/enhance/v1/plugin-runtime/net.fetch", nil)
 	params := json.RawMessage(`{"url":"http://127.0.0.1:` + port + `/v1"}`)
-	value, err := manager.proxy(context.Background(), "test.sample", grants, noVault(), "net.fetch", request, params)
+	value, err := manager.proxy(context.Background(), entryFor("test.sample"), grants, noVault(), "net.fetch", request, params)
 	if err != nil {
 		t.Fatalf("explicit loopback grant was refused: %v", err)
 	}
@@ -553,7 +559,7 @@ func TestProxyRoutesRemoteTargetThroughEnvironmentProxy(t *testing.T) {
 	}
 	request := httptest.NewRequest("POST", "/enhance/v1/plugin-runtime/net.fetch", nil)
 	params := json.RawMessage(`{"url":"http://upstream.invalid:8080/v1?q=1"}`)
-	value, err := manager.proxy(context.Background(), "test.sample", grants, noVault(), "net.fetch", request, params)
+	value, err := manager.proxy(context.Background(), entryFor("test.sample"), grants, noVault(), "net.fetch", request, params)
 	if err != nil {
 		t.Fatalf("a proxied target was refused: %v", err)
 	}
@@ -596,7 +602,7 @@ func TestProxyBroadGrantRefusesBlockedLiterals(t *testing.T) {
 		"https://metadata/",
 	} {
 		params := json.RawMessage(`{"url":"` + target + `"}`)
-		_, err := manager.proxy(context.Background(), "test.sample", grants, noVault(), "net.fetch", request, params)
+		_, err := manager.proxy(context.Background(), entryFor("test.sample"), grants, noVault(), "net.fetch", request, params)
 		var pluginErr *Error
 		if !errors.As(err, &pluginErr) || pluginErr.Code != "PLUGIN_NET_HOST_DENIED" {
 			t.Fatalf("%s refused with %v", target, err)

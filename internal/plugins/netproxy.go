@@ -117,8 +117,11 @@ type proxyResponse struct {
 
 // proxy runs one outbound request for a plugin. The credential is resolved here,
 // appended to the outbound headers, and never appears in the result, an activity
-// row or an error message.
-func (m *Manager) proxy(ctx context.Context, id string, grants Grants, vault *credentials.Vault, action string, r *http.Request, params json.RawMessage) (any, error) {
+// row or an error message. The entry — not just its ID — decides where the
+// credential is read from: the namespace is keyed by the verified install, so a
+// local package cannot read an official plugin's saved value by taking its ID.
+func (m *Manager) proxy(ctx context.Context, item entry, grants Grants, vault *credentials.Vault, action string, r *http.Request, params json.RawMessage) (any, error) {
+	id := item.manifest.ID
 	var request proxyRequest
 	if err := decodeInto(ctx, r, params, &request); err != nil {
 		return nil, err
@@ -140,7 +143,7 @@ func (m *Manager) proxy(ctx context.Context, id string, grants Grants, vault *cr
 		return nil, apiError(http.StatusBadRequest, "PLUGIN_NET_METHOD", "不支持的请求方法 "+method)
 	}
 	if id == KCTPluginID {
-		if err := m.authorizeTranslationEndpoint(ctx, parsed, method, request.Credential); err != nil {
+		if err := m.authorizeTranslationEndpoint(ctx, item, parsed, method, request.Credential); err != nil {
 			return nil, err
 		}
 	}
@@ -166,7 +169,10 @@ func (m *Manager) proxy(ctx context.Context, id string, grants Grants, vault *cr
 		if err := grants.AuthorizeCredential(action, name); err != nil {
 			return nil, err
 		}
-		value, err := credentialValue(ctx, vault, name)
+		if err := m.verifyPrivilege(item); err != nil {
+			return nil, err
+		}
+		value, err := m.pluginCredentialValue(ctx, vault, item, name)
 		if err != nil {
 			return nil, err
 		}
@@ -285,7 +291,7 @@ func itoa(value int) string {
 	return string(digits[i:])
 }
 
-func (m *Manager) authorizeTranslationEndpoint(ctx context.Context, endpoint *url.URL, method, credential string) error {
+func (m *Manager) authorizeTranslationEndpoint(ctx context.Context, item entry, endpoint *url.URL, method, credential string) error {
 	deny := apiError(http.StatusForbidden, "PLUGIN_NET_ENDPOINT_DENIED", "翻译请求必须发送至已配置的翻译端点")
 	if method != http.MethodPost || endpoint.Fragment != "" {
 		return deny
@@ -297,7 +303,7 @@ func (m *Manager) authorizeTranslationEndpoint(ctx context.Context, endpoint *ur
 			return nil
 		}
 	}
-	raw, found, err := storageGet(ctx, m.db, KCTPluginID, KCTSettingsKey)
+	raw, verifiedSource, found, err := storageGetWithSource(ctx, m.db, pluginStorageScope(item.source, item.manifest.ID), KCTSettingsKey)
 	if err != nil {
 		return apiError(http.StatusServiceUnavailable, "PLUGIN_STORAGE_FAILED", "无法读取翻译端点设置")
 	}
@@ -306,7 +312,7 @@ func (m *Manager) authorizeTranslationEndpoint(ctx context.Context, endpoint *ur
 		CustomEndpoint string `json:"customEndpoint"`
 		UseCredential  *bool  `json:"useCredential"`
 	}
-	if !found || json.Unmarshal(raw, &settings) != nil || settings.Provider != "custom" || (credential != "" && (credential != "translator" || settings.UseCredential != nil && !*settings.UseCredential)) {
+	if !found || verifiedSource != item.source || json.Unmarshal(raw, &settings) != nil || settings.Provider != "custom" || (credential != "" && (credential != "translator" || settings.UseCredential != nil && !*settings.UseCredential)) {
 		return deny
 	}
 	configured, err := parseProxyURL(settings.CustomEndpoint)

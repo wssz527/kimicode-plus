@@ -996,3 +996,108 @@ func TestCipherCallsReturnErrLockedInsteadOfEmptyKey(t *testing.T) {
 		t.Fatalf("browser Get on locked vault = %v", err)
 	}
 }
+
+func TestPutAndDeleteIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	db := vaultDB(t)
+	v := openVault(t, db, "atomic-migrate-pass")
+	if err := v.Put(ctx, "translator", []byte("legacy-secret")); err != nil {
+		t.Fatal(err)
+	}
+
+	// A locked vault must refuse before touching either entry.
+	v.Lock()
+	if err := v.PutAndDelete(ctx, "plugin/official/kct/translator", []byte("new-secret"), "translator"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("locked PutAndDelete = %v, want ErrLocked", err)
+	}
+	if exists, err := v.Exists(ctx, "translator"); err != nil || !exists {
+		t.Fatalf("locked PutAndDelete removed legacy ref: %v %v", exists, err)
+	}
+	if exists, err := v.Exists(ctx, "plugin/official/kct/translator"); err != nil || exists {
+		t.Fatalf("locked PutAndDelete wrote new ref: %v %v", exists, err)
+	}
+
+	if err := v.Unlock(ctx, "atomic-migrate-pass"); err != nil {
+		t.Fatal(err)
+	}
+	// If the delete half aborts inside SQLite, the put half must roll back too.
+	if _, err := db.Exec(`CREATE TRIGGER block_legacy_delete BEFORE DELETE ON vault_entries WHEN OLD.ref='translator' BEGIN SELECT RAISE(ABORT,'delete blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.PutAndDelete(ctx, "plugin/official/kct/translator", []byte("new-secret"), "translator"); err == nil {
+		t.Fatal("PutAndDelete succeeded despite delete trigger")
+	}
+	if exists, err := v.Exists(ctx, "plugin/official/kct/translator"); err != nil || exists {
+		t.Fatalf("aborted PutAndDelete left new ref behind: %v %v", exists, err)
+	}
+	if got, err := v.Get(ctx, "translator"); err != nil || string(got) != "legacy-secret" {
+		t.Fatalf("aborted PutAndDelete disturbed legacy ref: %q %v", got, err)
+	}
+
+	if _, err := db.Exec(`DROP TRIGGER block_legacy_delete`); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.PutAndDelete(ctx, "plugin/official/kct/translator", []byte("new-secret"), "translator"); err != nil {
+		t.Fatalf("PutAndDelete after trigger drop: %v", err)
+	}
+	if got, err := v.Get(ctx, "plugin/official/kct/translator"); err != nil || string(got) != "new-secret" {
+		t.Fatalf("migrated ref = %q %v", got, err)
+	}
+	if exists, err := v.Exists(ctx, "translator"); err != nil || exists {
+		t.Fatalf("legacy ref survived PutAndDelete: %v %v", exists, err)
+	}
+}
+
+func TestDeleteManyIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	db := vaultDB(t)
+	v := openVault(t, db, "atomic-delete-pass")
+	for ref, val := range map[string]string{
+		"plugin/official/kct/a": "secret-a",
+		"translator":            "secret-b",
+		"provider/kimi":         "keep-me",
+	} {
+		if err := v.Put(ctx, ref, []byte(val)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	v.Lock()
+	if err := v.DeleteMany(ctx); err != nil {
+		t.Fatalf("empty DeleteMany on locked vault = %v", err)
+	}
+	if err := v.DeleteMany(ctx, "plugin/official/kct/a", "translator"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("locked DeleteMany = %v, want ErrLocked", err)
+	}
+	if err := v.Unlock(ctx, "atomic-delete-pass"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.Exec(`CREATE TRIGGER block_second_delete BEFORE DELETE ON vault_entries WHEN OLD.ref='translator' BEGIN SELECT RAISE(ABORT,'second delete blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.DeleteMany(ctx, "plugin/official/kct/a", "translator"); err == nil {
+		t.Fatal("DeleteMany succeeded despite trigger")
+	}
+	if got, err := v.Get(ctx, "plugin/official/kct/a"); err != nil || string(got) != "secret-a" {
+		t.Fatalf("first ref did not roll back: %q %v", got, err)
+	}
+	if got, err := v.Get(ctx, "translator"); err != nil || string(got) != "secret-b" {
+		t.Fatalf("second ref was disturbed: %q %v", got, err)
+	}
+
+	if _, err := db.Exec(`DROP TRIGGER block_second_delete`); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.DeleteMany(ctx, "plugin/official/kct/a", "translator"); err != nil {
+		t.Fatalf("DeleteMany after trigger drop: %v", err)
+	}
+	for _, ref := range []string{"plugin/official/kct/a", "translator"} {
+		if exists, err := v.Exists(ctx, ref); err != nil || exists {
+			t.Fatalf("%s survived DeleteMany: %v %v", ref, exists, err)
+		}
+	}
+	if got, err := v.Get(ctx, "provider/kimi"); err != nil || string(got) != "keep-me" {
+		t.Fatalf("unrelated ref changed: %q %v", got, err)
+	}
+}

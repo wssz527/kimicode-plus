@@ -187,7 +187,7 @@ function quotaFromBalances(state) {
     const key = String(window?.key || "").toLowerCase();
     if (key.includes("5h") || key.includes("five")) quota.limit5h = entry;
     else if (key.includes("week") || key.includes("7d")) quota.limit7d = entry;
-    else if (key.includes("month")) quota.limitMonth = entry;
+    else if (key.includes("month")) quota[monthWindowEntry(key, entry)] = entry;
   }
   const wallet = code?.wallet;
   let walletFetchedAt = "";
@@ -200,6 +200,14 @@ function quotaFromBalances(state) {
     walletFetchedAt = code?.observedAt || "";
   }
   return { quota, walletFetchedAt };
+}
+
+/** 上游 monthlyQuota 读 monthTotal ?? monthCode：总额与 Kimi Code 子额度是两个
+ *  窗口（核心顺序给出 limit_month_total、limit_month_code），按键名精确分流，
+ *  否则后到的子额度会覆盖先到的总额。 */
+function monthWindowEntry(key, entry) {
+  const lower = String(key || "").toLowerCase();
+  return lower.includes("code") ? "monthCode" : "monthTotal";
 }
 
 /** 官方额度状态 -> 面板顶部状态灯。UNKNOWN 保持 idle 而不是报警：
@@ -317,7 +325,7 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
             const lower = String(key || "").toLowerCase();
             if (lower.includes("5h") || lower.includes("five")) windows.limit5h = entry;
             else if (lower.includes("week") || lower.includes("7d")) windows.limit7d = entry;
-            else if (lower.includes("month")) windows.limitMonth = entry;
+            else if (lower.includes("month")) windows[monthWindowEntry(lower, entry)] = entry;
             else windows[key] = entry;
           }
           if (Object.keys(windows).length) send({ v: 1, type: "quota", quota: windows });

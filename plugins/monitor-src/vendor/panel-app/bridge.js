@@ -26,10 +26,10 @@
  * push 早于面板装配完成时先入队，markBridgeReady 后按序补发。
  */
 
-import { normalizeUsage, toNonNegativeInteger, totalInputTokens } from '../metrics.js';
+import { normalizeUsage, toNonNegativeInteger, totalInputTokens, usageHourKey } from '../metrics.js';
 import { stepEventKey } from '../transcript.js';
-import { isMonthlyPlan, monthlyQuota } from '../quota-plans.js';
-import { noteStepUsage, mergeDaily, hasAccumulated } from './accumulate.js';
+import { selectQuotaPeriod } from '../quota-plans.js';
+import { noteStepUsage, mergeDaily, hasAccumulated, accumulatedRevision } from './accumulate.js';
 import { summarizeStatus, STATUS_LONG } from './status-copy.js';
 import { t } from '../i18n.js';
 import { cacheHintSeed, cacheHintTouch } from '../content/cache-hint.js';
@@ -59,7 +59,8 @@ import {
   petCompleteTurn,
   petClockTick,
   getPetStatusSince,
-  setPetStatusSince
+  setPetStatusSince,
+  roamPetApplyDesktopConfig
 } from '../content/pet-panel.js';
 import { parseResetTime, PET_ANSWER_STATUSES } from '../content/utils.js';
 
@@ -166,7 +167,7 @@ function rememberStep(key) {
   }
 }
 
-function handleStepCompleted(payload, agentId, { skipDailyAccumulate = false } = {}) {
+function handleStepCompleted(payload, agentId) {
   const key = stepEventKey(payload, agentId);
   if (key && completedStepIds.has(key)) return;
   const usage = normalizeUsage(payload.usage || payload.token_usage);
@@ -176,7 +177,7 @@ function handleStepCompleted(payload, agentId, { skipDailyAccumulate = false } =
   panel.metrics.cacheCreationTokens += usage.cacheCreationTokens;
 
   // 按天自积累（补丁模式无看门狗时长期统计的兜底，详见 accumulate.js）
-  if (!skipDailyAccumulate) noteStepUsage(usage, agentId !== 'main');
+  noteStepUsage(usage, agentId !== 'main');
 
   // 落进「代理 × 模型」：事件自带模型名就用它（主代理中途换过模型时各归各行），
   // 不带就记到该代理的当前模型；代理合计同步累加，两者不会各记一份
@@ -237,7 +238,7 @@ function handleEvent(message) {
           pushStepSample(payload, replayAgent);
         }
       } else if ((!hasSeq || seq > lastUsageSeq) && !completedStepIds.has(stepEventKey(payload, replayAgent))) {
-        handleStepCompleted(payload, replayAgent, { skipDailyAccumulate: message.kcmSkipDaily === true });
+        handleStepCompleted(payload, replayAgent);
       }
       if (hasSeq) lastUsageSeq = Math.max(lastUsageSeq, seq);
     } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
@@ -339,22 +340,16 @@ let liveBalanceAt = 0;
 function handleQuota(msg) {
   const quota = msg.quota || {};
   const fiveHour = quota.limit5h || quota['5h'];
-  const week = quota.limit7d || quota.limitWeek || quota.week;
   if (fiveHour) {
     const ratio = Number(fiveHour.usedRatio);
     if (Number.isFinite(ratio)) updateProgress('5h', ratio * 100);
     updateResetText('5h', parseResetTime(fiveHour.resetAt));
   }
-  if (isMonthlyPlan(quota)) {
-    const month = monthlyQuota(quota);
-    panel.quotaPeriod = 'month';
-    updateProgress('week', month.usedRatio * 100);
-    updateResetText('week', parseResetTime(month.resetAt));
-  } else if (week) {
-    panel.quotaPeriod = 'week';
-    const ratio = Number(week.usedRatio);
-    if (Number.isFinite(ratio)) updateProgress('week', ratio * 100);
-    updateResetText('week', parseResetTime(week.resetAt));
+  const period = selectQuotaPeriod(quota);
+  if (period) {
+    panel.quotaPeriod = period.period;
+    updateProgress('week', period.usedRatio * 100);
+    updateResetText('week', parseResetTime(period.resetAt));
   }
   /* 余额双源（两边形状不同，boosterBalanceYuan 都认）：
    * - msg.extraUsage **为真值对象** = kap 给了活余额（balanceCents，单位分）；
@@ -372,11 +367,10 @@ function handleQuota(msg) {
     updateBalance(msg.extraUsage);
     return;
   }
-  if ('wallet' in quota || ('wallet' in msg && msg.wallet !== undefined)) {
-    const wallet = 'wallet' in quota ? quota.wallet : msg.wallet;
+  if ('wallet' in quota) {
     const snapshotAt = Date.parse(msg.walletFetchedAt || '') || 0;
     if (!liveBalanceAt || snapshotAt > liveBalanceAt) {
-      updateBalance(wallet, msg.walletFetchedAt);
+      updateBalance(quota.wallet, msg.walletFetchedAt);
     }
   }
 }
@@ -384,16 +378,10 @@ function handleQuota(msg) {
 // 看门狗文件（wire.jsonl 全量扫描）的原始日数据：与页内积累分开存，
 // 每次合并都是「文件 ∪ 积累」按天取大（accumulate.js）
 let lastFileDaily = {};
-let authoritativeDaily = false;
 
 function handleUsageDaily(msg) {
-  if (msg.daily && typeof msg.daily === 'object') {
-    lastFileDaily = msg.daily;
-    authoritativeDaily = msg.authoritative === true;
-  }
-  if (msg.hourly && typeof msg.hourly === 'object') {
-    panel.usageHourlyCache = msg.hourly;
-  }
+  lastFileDaily = msg.daily && typeof msg.daily === 'object' ? msg.daily : {};
+  panel.usageHourlyCache = msg.hourly && typeof msg.hourly === 'object' ? msg.hourly : {};
   // 按会话（代理 × 模型）汇总：切会话时的本地底数。技能重扫后文件内容变化，
   // 下一轮轮询就会把新汇总推上来
   panel.cliSessionSummary = msg.sessions && typeof msg.sessions === 'object' ? msg.sessions : {};
@@ -442,14 +430,26 @@ function applySessionSeed(sid, { agentsOnly = false } = {}) {
   return true;
 }
 
-/** 合并「文件 + 页内积累」重绘长期统计；补丁模式无文件时纯靠页内积累 */
+let lastChartFileDaily = null;
+let lastChartAccumulatedRevision = -1;
+let lastChartHour = '';
+
+/** 文件、页内积累或当前小时变化时才合并重绘；整点变化用于滚动 24h 窗口。 */
 export function refreshDailyChart() {
-  const merged = authoritativeDaily ? { ...lastFileDaily } : mergeDaily(lastFileDaily);
+  const revision = accumulatedRevision();
+  const hour = usageHourKey(new Date());
+  if (lastChartFileDaily === lastFileDaily
+    && lastChartAccumulatedRevision === revision
+    && lastChartHour === hour) return;
+  const merged = mergeDaily(lastFileDaily);
   panel.usageDailyCache = merged;
   if (Object.keys(merged).length > 0) panel.cliUsageConnected = true;
   renderChart();
   renderAgents();
   renderStatSlots();
+  lastChartFileDaily = lastFileDaily;
+  lastChartAccumulatedRevision = revision;
+  lastChartHour = hour;
 }
 
 function handleStatus(msg) {
@@ -537,16 +537,39 @@ function cacheTouchAt(message) {
   return Number.isFinite(time) && time > 0 ? time : Date.now();
 }
 
+function applySnapshotUsage(sid, usage) {
+  panel.metrics.inputTokens = usage.inputTokens;
+  panel.metrics.outputTokens = usage.outputTokens;
+  panel.metrics.cacheReadTokens = usage.cacheReadTokens;
+  panel.metrics.cacheCreationTokens = usage.cacheCreationTokens;
+  if (!applySessionSeed(sid, { agentsOnly: true })) {
+    registerSessionAgent('main');
+    const mainTotals = panel.agentTotals.main;
+    mainTotals.inputTokens = usage.inputTokens;
+    mainTotals.outputTokens = usage.outputTokens;
+    mainTotals.cacheReadTokens = usage.cacheReadTokens;
+    mainTotals.cacheCreationTokens = usage.cacheCreationTokens;
+  }
+}
+
 // 当前会话切换（direct.js 按 SPA 路由焦点推送）：切走先存档、切回瞬时恢复，
 // 服务器快照只当「非零才可信」的底数——三条来源的优先级写在 handleSessionSwitch 里。
 function handleSessionSwitch(msg) {
   const sid = typeof msg.sid === 'string' ? msg.sid : '';
   if (!sid) return;
   if (sid === currentSessionId) {
-    // 同一会话的重复焦点（离开会话页又回来 / 路由抖动）：数字不动——这个会话从没
-    // 被切走，实时事件一直在往里累计，重拉到的快照只会更旧。只取「收工」信号
-    // 对齐状态灯（busy 为真可能是滞留状态，与 work_changed 同策略）。
+    // 路由切换时先同步归属，快照随后到达：只有还没有任何数字时才采用快照，
+    // 避免快照覆盖本地底数或这段等待期间已经到达的实时增量。
+    const usage = usableSnapshotUsage(msg.snapshot);
+    const empty = totalInputTokens(metrics) + metrics.outputTokens + metrics.cacheCreationTokens === 0;
+    if (usage && empty) {
+      applySnapshotUsage(sid, usage);
+      renderAll();
+    }
+    const updatedAt = Date.parse(msg.snapshot?.updatedAt || '') || 0;
+    if (updatedAt) cacheHintSeed(updatedAt);
     if (msg.snapshot?.busy === false) setAgentStatus('idle');
+    else if (msg.snapshot?.busy === true && !panel.petTurnActive) setAgentStatus('thinking');
     return;
   }
 
@@ -566,19 +589,7 @@ function handleSessionSwitch(msg) {
   //    快照只有总量、没有代理维度，所以按代理 × 模型的拆分仍由本地汇总补
   const usage = usableSnapshotUsage(msg.snapshot);
   if (usage) {
-    panel.metrics.inputTokens = usage.inputTokens;
-    panel.metrics.outputTokens = usage.outputTokens;
-    panel.metrics.cacheReadTokens = usage.cacheReadTokens;
-    panel.metrics.cacheCreationTokens = usage.cacheCreationTokens;
-    if (!applySessionSeed(sid, { agentsOnly: true })) {
-      // 没有本地汇总时，代理维度只能给主代理一行（合计取快照）
-      registerSessionAgent('main');
-      const mainTotals = panel.agentTotals.main;
-      mainTotals.inputTokens = usage.inputTokens;
-      mainTotals.outputTokens = usage.outputTokens;
-      mainTotals.cacheReadTokens = usage.cacheReadTokens;
-      mainTotals.cacheCreationTokens = usage.cacheCreationTokens;
-    }
+    applySnapshotUsage(sid, usage);
   } else if (!restored) {
     // ③ 本地汇总做底（wire.jsonl 扫描，装补丁时预填、技能刷新时更新）：
     //    没有同页缓存、快照又不可用时，这是空闲会话唯一的数字来源
@@ -638,6 +649,9 @@ function dispatch(msg) {
     case 'external':
       handleExternal(msg);
       break;
+    case 'petConfig':
+      roamPetApplyDesktopConfig(msg.config);
+      break;
     case 'session':
       handleSessionSwitch(msg);
       break;
@@ -689,8 +703,10 @@ export function markBridgeReady() {
 /* ---------- 状态文案 ticker：归并各环节状态 → 锁位句子与短词 ---------- */
 
 let disconnectedSince = 0;
+let lastStatusElement = null;
+let lastStatusText = '';
 
-// 数据未就绪期间每秒刷新：更新锁位状态句（人话）并把等级挂到 panel 上
+// 数据未就绪期间每秒检查，只有节点或文案变化时才写 DOM：更新锁位状态句（人话）并把等级挂到 panel 上
 // 供渲染层窄位（吉祥物旁 / 图表汇总位）取短词。诊断技术串由 loader 写。
 function tickStatusSentence() {
   const d = globalThis.__kcmDebug || {};
@@ -712,36 +728,17 @@ function tickStatusSentence() {
   });
   panel.statusLevel = level;
   const sentence = document.getElementById('ksb-status-sentence');
-  if (sentence && level !== 'ok') sentence.textContent = t(STATUS_LONG[level]);
+  if (sentence && level !== 'ok') {
+    const text = t(STATUS_LONG[level]);
+    if (sentence !== lastStatusElement || text !== lastStatusText) {
+      sentence.textContent = text;
+      lastStatusElement = sentence;
+      lastStatusText = text;
+    }
+  }
 }
-
-let statusTickerTimer = null;
 
 export function installStatusTicker() {
-  if (statusTickerTimer) clearInterval(statusTickerTimer);
   tickStatusSentence();
-  statusTickerTimer = setInterval(tickStatusSentence, 1_000);
-}
-
-export function disposeBridge() {
-  if (statusTickerTimer) clearInterval(statusTickerTimer);
-  statusTickerTimer = null;
-  disconnectedSince = 0;
-  liveBalanceAt = 0;
-  clearToolStatus();
-  pendingMessages.length = 0;
-  bridgeReady = false;
-  completedStepIds.clear();
-  panelSessionCache.clear();
-  lastUsageSeq = 0;
-  lastFileDaily = {};
-  authoritativeDaily = false;
-  currentSessionId = DEFAULT_SESSION_ID;
-  try {
-    delete globalThis.__kcm;
-    delete globalThis.__kcmDebug;
-  } catch (error) {
-    globalThis.__kcm = undefined;
-    globalThis.__kcmDebug = undefined;
-  }
+  setInterval(tickStatusSentence, 1_000);
 }

@@ -10,12 +10,20 @@
  * - rive.wasm 与 .riv 转 data URL（宿主 CSP 允许 data:，且不依赖扩展资源目录）；
  * - rive.js 是 UMD 包，求值后落到 globalThis.rive，由 pet-panel 读取。
  *
+ * vendor/ 保持纯净上游（基线见 vendor.lock），桌面适配只存在于两处，都在
+ * 构建期套用、不回写仓库：
+ * - patches/*.patch 在临时目录里对 vendor/ 副本 git apply；
+ * - src/override.css 拼接在裁剪后的 content.css 之后。
+ *
  * 产物上限 8 MiB（internal/plugins/manager.go 的 assetLimit），超出直接失败。
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sourceDir = resolve(here, "..");
@@ -24,6 +32,209 @@ const pluginDir = resolve(sourceDir, "..", "monitor");
 const repoRoot = resolve(sourceDir, "..", "..");
 const assetLimit = 8 << 20;
 const check = process.argv.includes("--check");
+
+const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex");
+
+/** vendor.lock：上游基线 + vendor/ 全文件清单。 */
+function readLock() {
+  const lock = JSON.parse(readFileSync(join(sourceDir, "vendor.lock"), "utf8"));
+  if (lock?.upstream?.commit == null || typeof lock.files !== "object" || lock.files === null) {
+    throw new Error("vendor.lock 缺少 upstream.commit 或 files 清单");
+  }
+  return lock;
+}
+
+function listVendorFiles(root) {
+  const out = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else out.push(path);
+    }
+  };
+  if (existsSync(root)) walk(root);
+  return out;
+}
+
+/** 构建前校验 vendor/ 未被手工篡改：文件集合与逐字节哈希都要对上。 */
+function verifyVendor(lock) {
+  const expected = Object.keys(lock.files).sort();
+  const actual = listVendorFiles(join(sourceDir, "vendor"))
+    .map((path) => path.slice(sourceDir.length + 1).replaceAll("\\", "/"))
+    .sort();
+  const missing = expected.filter((rel) => !actual.includes(rel));
+  const extra = actual.filter((rel) => !expected.includes(rel));
+  if (missing.length || extra.length) {
+    throw new Error(
+      `vendor/ 文件清单与 vendor.lock 不符。缺少：${missing.join(", ") || "无"}；多出：${extra.join(", ") || "无"}`
+    );
+  }
+  for (const rel of expected) {
+    const digest = sha256(readFileSync(join(sourceDir, rel)));
+    if (digest !== lock.files[rel]) {
+      throw new Error(`vendor/${rel} 与 vendor.lock 的 SHA-256 不符：vendor/ 必须保持纯净上游，桌面适配请写入 patches/ 或 src/`);
+    }
+  }
+}
+
+/** 临时候选树：vendor/ + src/ 副本 + patches 逐个干净应用。调用方负责清理。 */
+function buildCandidateTree(lock) {
+  const workDir = mkdtempSync(join(tmpdir(), "ekdp-monitor-bundle-"));
+  cpSync(join(sourceDir, "vendor"), join(workDir, "vendor"), { recursive: true });
+  cpSync(join(sourceDir, "src"), join(workDir, "src"), { recursive: true });
+  const patches = readdirSync(join(sourceDir, "patches"))
+    .filter((name) => name.endsWith(".patch"))
+    .sort();
+  for (const name of patches) {
+    const applied = spawnSync("git", ["apply", "-p1", "--whitespace=nowarn", join(sourceDir, "patches", name)], {
+      cwd: workDir,
+      encoding: "utf8"
+    });
+    if (applied.status !== 0) {
+      throw new Error(`补丁 ${name} 应用失败：${(applied.stderr || applied.stdout || "").trim()}`);
+    }
+  }
+  return { workDir, patches };
+}
+
+async function main() {
+  const lock = readLock();
+  verifyVendor(lock);
+
+  // esbuild 已经随 web/ 的 devDependencies 装好（vite 的依赖），这里复用同一份，
+  // 不再为插件构建引入第二个打包器版本。找不到时明确报错，不静默跳过。
+  const esbuildEntry = join(repoRoot, "web", "node_modules", "esbuild", "lib", "main.js");
+  let build;
+  try {
+    ({ build } = await import(pathToFileURL(esbuildEntry).href));
+  } catch (error) {
+    throw new Error(
+      `找不到 esbuild（期望 ${esbuildEntry}）。先在 web/ 下运行 npm ci 再构建插件。原始错误：${error?.message || error}`
+    );
+  }
+
+  const { workDir, patches } = buildCandidateTree(lock);
+  try {
+    const readText = (relative) => readFileSync(join(workDir, relative), "utf8");
+    const dataURL = (relative, mime) =>
+      `data:${mime};base64,${readFileSync(join(workDir, relative)).toString("base64")}`;
+
+    // rive.js 的 webpack 包装用 `this` 当全局对象；末尾的 sourceMappingURL 指向
+    // 未随包分发的 .map，留着只会在控制台报 404。
+    const riveSource = readText("vendor/rive/rive.js").replace(/\n\/\/# sourceMappingURL=.*\s*$/, "\n");
+
+    const assets = {
+      "rive/rive.wasm": dataURL("vendor/rive/rive.wasm", "application/wasm"),
+      "rive/kimi_avatar_web-PnsTWI-X.riv": dataURL("vendor/rive/kimi_avatar_web-PnsTWI-X.riv", "application/octet-stream")
+    };
+
+    // 上游 content.css 同时服务网页版：书签面板（content/bookmarks.js）与 Codex
+    // 漫游宠物（pet/pet-sprites.js）都只在浏览器里注入，桌面面板既没有对应 DOM
+    // 也没有对应模块。按段落标题分块，凡出现浏览器专属选择器（.kbm- 前缀或
+    // codex-roam-pet）的整段裁掉；段落标题改名不影响裁剪，兜底检查在拼接后兜住。
+    const contentCSSRaw = readText("vendor/content.css");
+    const sections = contentCSSRaw.split(/(?=^\/\* ===== )/m);
+    const isBrowserOnly = (section) => /(^|[\s,])\.kbm-|codex-roam-pet/.test(section);
+    const contentCSS =
+      sections.filter((section) => !isBrowserOnly(section)).join("") + readText("src/override.css");
+    if (/\bkbm-|codex-roam-pet/.test(contentCSS)) {
+      throw new Error("裁剪后仍残留 kbm-/codex-roam-pet 选择器：段落切分与上游结构不符，请人工核对 content.css");
+    }
+    // 侧栏整理规则必须存活：它们和面板一起决定桌面侧栏的外观。
+    // 数量不写死——只要求裁剪一条不少（段落被误切会立刻体现为数量下降）。
+    const tidyBefore = (contentCSSRaw.match(/html\.ksb-sidebar-tidy/g) || []).length;
+    const tidyAfter = (contentCSS.match(/html\.ksb-sidebar-tidy/g) || []).length;
+    if (!(tidyAfter > 0 && tidyAfter === tidyBefore)) {
+      throw new Error(`侧栏整理规则裁剪前后不一致（${tidyBefore} -> ${tidyAfter}）：段落切分误伤规则块`);
+    }
+
+    const define = {
+      MONITOR_CSS: JSON.stringify(contentCSS),
+      MONITOR_ASSETS: JSON.stringify(assets)
+    };
+
+    // Rive 运行时作为一段先于业务模块求值的代码注入：pet-panel 在模块顶层拿
+    // globalThis.rive，注入必须排在它之前。
+    //
+    // UMD 包装用 `(this, factory)` 当全局对象，而 ES module 顶层是严格模式，
+    // `this` 为 undefined，`root["rive"] = factory()` 会抛 TypeError。
+    // 只在打包时把 UMD 的 root 实参换成 globalThis，源码本身不动。
+    const riveGlobal = riveSource.replace(/\}\)\(this, \(\) => \{/, "})(globalThis, () => {");
+    if (riveGlobal === riveSource) {
+      throw new Error("rive.js 的 UMD 头部与预期不符：找不到 `})(this, () => {`");
+    }
+    const riveBanner = `/* Rive runtime (MIT) — see ../LICENSE */\n${riveGlobal}\n`;
+
+    const targets = [
+      { entry: "src/main.js", outfile: "renderer.js", banner: riveBanner },
+      { entry: "src/settings.js", outfile: "settings.js", banner: "" }
+    ];
+
+    for (const target of targets) {
+      const result = await build({
+        entryPoints: [join(workDir, target.entry)],
+        outfile: join(pluginDir, target.outfile),
+        bundle: true,
+        write: false,
+        format: "esm",
+        platform: "browser",
+        target: ["chrome110", "safari16"],
+        treeShaking: true,
+        minify: true,
+        legalComments: "inline",
+        charset: "utf8",
+        define,
+        banner: {
+          js: `/* KimiCode+ Monitor · 结构源自 bfjnbvf/kimi-code-monitor (MIT)，见同目录 LICENSE */\n${target.banner}`
+        },
+        plugins: [
+          {
+            name: "vendor-pet-stub",
+            setup(builder) {
+              // 上游 pet-panel.js 引用浏览器独有的 page-level 桌宠素材模块
+              builder.onResolve({ filter: /\/pet\/sprites\.js$/ }, () => ({
+                path: join(sourceDir, "src", "pet-sprites-stub.js")
+              }));
+            }
+          }
+        ],
+        logLevel: "warning"
+      });
+      const contents = Buffer.from(result.outputFiles[0].contents);
+      const size = contents.length;
+      if (size > assetLimit) {
+        throw new Error(`${target.outfile} 有 ${size} 字节，超过宿主上限 ${assetLimit}`);
+      }
+      publishOutput(target.outfile, contents);
+      console.log(`${target.outfile.padEnd(14)} ${(size / 1024).toFixed(1)} KiB`);
+    }
+
+    const tagLabel = lock.upstream.tag || lock.upstream.commit.slice(0, 12);
+    const notice = `KimiCode+ Monitor
+=================
+
+界面结构、样式、交互与中文文案移植自 bfjnbvf/kimi-code-monitor
+(tag ${tagLabel}, commit ${lock.upstream.commit}, MIT License)。
+上游版权声明见同目录的 LICENSE。
+
+Rive 运行时（rive.js / rive.wasm）与形象资源
+kimi_avatar_web-PnsTWI-X.riv 沿用上游的分发方式；素材为 Kimi 官方形象，
+来源与上游相同。
+
+余额数据层的读取模型移植自用户自有项目 Kimi Work+（internal/quota/），
+端点、解析规则与测试数据见 internal/quota/ 的源码。
+`;
+
+    publishOutput("NOTICE", Buffer.from(notice));
+    if (!check) {
+      console.log(`NOTICE 已更新（上游 ${tagLabel} @ ${lock.upstream.commit.slice(0, 12)}）`);
+      console.log(`补丁：${patches.join(", ") || "无"}`);
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
 
 function publishOutput(filename, contents) {
   const path = join(pluginDir, filename);
@@ -36,128 +247,4 @@ function publishOutput(filename, contents) {
   writeFileSync(path, contents);
 }
 
-// esbuild 已经随 web/ 的 devDependencies 装好（vite 的依赖），这里复用同一份，
-// 不再为插件构建引入第二个打包器版本。找不到时明确报错，不静默跳过。
-const esbuildEntry = join(repoRoot, "web", "node_modules", "esbuild", "lib", "main.js");
-let build;
-try {
-  ({ build } = await import(pathToFileURL(esbuildEntry).href));
-} catch (error) {
-  throw new Error(
-    `找不到 esbuild（期望 ${esbuildEntry}）。先在 web/ 下运行 npm ci 再构建插件。原始错误：${error?.message || error}`
-  );
-}
-
-const readText = (relative) => readFileSync(join(sourceDir, relative), "utf8");
-const dataURL = (relative, mime) =>
-  `data:${mime};base64,${readFileSync(join(sourceDir, relative)).toString("base64")}`;
-
-// rive.js 的 webpack 包装用 `this` 当全局对象；末尾的 sourceMappingURL 指向
-// 未随包分发的 .map，留着只会在控制台报 404。
-const riveSource = readText("vendor/rive/rive.js").replace(/\n\/\/# sourceMappingURL=.*\s*$/, "\n");
-
-const assets = {
-  "rive/rive.wasm": dataURL("vendor/rive/rive.wasm", "application/wasm"),
-  "rive/kimi_avatar_web-PnsTWI-X.riv": dataURL("vendor/rive/kimi_avatar_web-PnsTWI-X.riv", "application/octet-stream")
-};
-
-// 上游 content.css 同时服务网页版：书签面板（content/bookmarks.js）与 Codex 桌宠
-// （pet/pet-sprites.js）都只在浏览器里注入，桌面面板既没有对应 DOM 也没有对应
-// 模块，样式留着只是死代码。按段落标题整段裁掉，标题对不上就报错——上游改版
-// 时宁可构建失败，也不要静默内联一段没人用的 40 KiB。
-const browserOnlySections = [
-  "/* ===== Codex 桌面宠物（pet/pet-sprites.js 创建，position:fixed，可拖拽停放） =====",
-  "/* ===== AI 回复收藏（content/bookmarks.js 注入，全部 kbm- 前缀） ====="
-];
-const stripSection = (css, header) => {
-  const start = css.indexOf(header);
-  if (start < 0) throw new Error(`content.css 缺少预期的浏览器专属段落：${header.slice(0, 40)}…`);
-  const next = css.indexOf("/* ===== ", start + header.length);
-  return css.slice(0, start) + css.slice(next < 0 ? css.length : next);
-};
-const contentCSS = browserOnlySections.reduce(stripSection, readText("vendor/content.css"));
-if (/kbm-|codex-roam-pet/.test(contentCSS)) {
-  throw new Error("裁掉段落之后仍然出现 kbm-/codex-roam-pet 选择器：段落边界与预期不符");
-}
-// 侧栏整理规则必须存活：它们和面板一起决定桌面侧栏的外观
-const tidyRules = (contentCSS.match(/html\.ksb-sidebar-tidy/g) || []).length;
-if (tidyRules !== 8) throw new Error(`侧栏整理规则只剩 ${tidyRules} 条，期望 8 条`);
-
-const define = {
-  MONITOR_CSS: JSON.stringify(contentCSS),
-  MONITOR_ASSETS: JSON.stringify(assets)
-};
-
-// Rive 运行时作为一段先于业务模块求值的代码注入：pet-panel 在模块顶层拿
-// globalThis.rive，注入必须排在它之前。
-//
-// UMD 包装用 `(this, factory)` 当全局对象，而 ES module 顶层是严格模式，
-// `this` 为 undefined，`root["rive"] = factory()` 会抛 TypeError。
-// 只在打包时把 UMD 的 root 实参换成 globalThis，源码本身不动。
-const riveGlobal = riveSource.replace(/\}\)\(this, \(\) => \{/, "})(globalThis, () => {");
-if (riveGlobal === riveSource) {
-  throw new Error("rive.js 的 UMD 头部与预期不符：找不到 `})(this, () => {`");
-}
-const riveBanner = `/* Rive runtime (MIT) — see ../LICENSE */\n${riveGlobal}\n`;
-
-const targets = [
-  { entry: "src/main.js", outfile: "renderer.js", banner: riveBanner },
-  { entry: "src/settings.js", outfile: "settings.js", banner: "" }
-];
-
-for (const target of targets) {
-  const result = await build({
-    entryPoints: [join(sourceDir, target.entry)],
-    outfile: join(pluginDir, target.outfile),
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "browser",
-    target: ["chrome110", "safari16"],
-    treeShaking: true,
-    minify: true,
-    legalComments: "inline",
-    charset: "utf8",
-    define,
-    banner: {
-      js: `/* KimiCode+ Monitor · 结构源自 bfjnbvf/kimi-code-monitor (MIT)，见同目录 LICENSE */\n${target.banner}`
-    },
-    plugins: [
-      {
-        name: "vendor-pet-stub",
-        setup(builder) {
-          // 上游 pet-panel.js 引用浏览器独有的 page-level 桌宠素材模块
-          builder.onResolve({ filter: /\/pet\/sprites\.js$/ }, () => ({
-            path: join(sourceDir, "src", "pet-sprites-stub.js")
-          }));
-        }
-      }
-    ],
-    logLevel: "warning"
-  });
-  const contents = Buffer.from(result.outputFiles[0].contents);
-  const size = contents.length;
-  if (size > assetLimit) {
-    throw new Error(`${target.outfile} 有 ${size} 字节，超过宿主上限 ${assetLimit}`);
-  }
-  publishOutput(target.outfile, contents);
-  console.log(`${target.outfile.padEnd(14)} ${(size / 1024).toFixed(1)} KiB`);
-}
-
-const notice = `KimiCode+ Monitor
-=================
-
-界面结构、样式、交互与中文文案移植自 bfjnbvf/kimi-code-monitor
-(commit 1d529f0b424a708971cfac097238df444f3b5beb, MIT License)。
-上游版权声明见同目录的 LICENSE。
-
-Rive 运行时（rive.js / rive.wasm）与形象资源
-kimi_avatar_web-PnsTWI-X.riv 沿用上游的分发方式；素材为 Kimi 官方形象，
-来源与上游相同。
-
-余额数据层的读取模型移植自用户自有项目 Kimi Work+（internal/quota/），
-端点、解析规则与测试数据见 internal/quota/ 的源码。
-`;
-
-publishOutput("NOTICE", Buffer.from(notice));
-if (!check) console.log("NOTICE 已更新");
+await main();

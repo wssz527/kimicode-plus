@@ -1326,3 +1326,62 @@ func TestEngineStateDelayKeepsWaitingForACKTurn(t *testing.T) {
 		t.Fatalf("the delayed ACK turn must decide the verdict, got %+v", runs[0])
 	}
 }
+
+// TestStartRunAfterDeletePluginDataLeavesNoOrphanRuns reproduces the background
+// Tick vs uninstall DeletePluginData race: Tick already read a due task and
+// advanced its schedule, DeletePluginData wiped tasks and runs, and launchRun
+// subsequently tries to insert the run record. InsertRun must atomically see
+// that the parent task is gone and leave zero orphan rows.
+func TestStartRunAfterDeletePluginDataLeavesNoOrphanRuns(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := newFakeExecutor()
+	exec.sessions["s_race"] = SessionInfo{ID: "s_race", Title: "竞态会话", CWD: t.TempDir(), PendingInteraction: "none"}
+	engine, err := NewEngine(store, exec, WithPollInterval(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	task, err := engine.SaveTask(ctx, "kimicode-plus.scheduler", SaveTaskInput{
+		Name: "卸载竞态任务", Prompt: "work", Mode: ModeBoundSession, SessionID: "s_race",
+		PermissionMode: "manual", Schedule: ScheduleRule{Kind: "daily", Time: "09:00"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedTask, err := store.GetTask(ctx, "kimicode-plus.scheduler", task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate Tick having read `storedTask` and advanced `next_run_at`, followed
+	// by uninstall DeletePluginData deleting all plugin tasks and runs before
+	// dispatch inserts the run record.
+	if err := store.DeletePluginData(ctx, "kimicode-plus.scheduler"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.dispatch(ctx, storedTask, TriggerScheduled, storedTask.NextRunAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dispatch after DeletePluginData = %v, want ErrNotFound", err)
+	}
+	exec.mu.Lock()
+	beforeEvents := len(exec.events)
+	exec.mu.Unlock()
+	engine.recordSkipped(ctx, storedTask, TriggerScheduled, storedTask.NextRunAt, FailureConcurrencyLimit, "卸载后跳过竞态", time.Now().UTC())
+	exec.mu.Lock()
+	afterEvents := len(exec.events)
+	exec.mu.Unlock()
+	if afterEvents != beforeEvents {
+		t.Fatalf("recordSkipped published %d events after parent task was deleted", afterEvents-beforeEvents)
+	}
+	runs, err := store.ListRuns(ctx, "kimicode-plus.scheduler", "", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("orphan runs inserted after DeletePluginData: %+v", runs)
+	}
+}

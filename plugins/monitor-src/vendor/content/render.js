@@ -207,15 +207,7 @@ export function setAgentStatus(status) {
   }
 }
 
-/**
- * One painted frame per burst of events. A replay of 600 steps used to call the
- * whole render pipeline 600 times, each reading layout for every sparkline. The
- * batch collapses them into a single frame and keeps the latest state.
- */
-let renderFrame = 0;
-function renderAllNow() {
-  renderFrame = 0;
-  if (hooks.isDisposed()) return;
+export function renderAll() {
   updateTokenDisplay();
   updateCacheDisplay();
   updatePerfDisplay();
@@ -224,25 +216,6 @@ function renderAllNow() {
   renderAgents();
   renderExternal();
   renderStatSlots();
-}
-
-export function renderAll() {
-  if (typeof requestAnimationFrame !== "function") {
-    renderAllNow();
-    return;
-  }
-  if (renderFrame) return;
-  renderFrame = requestAnimationFrame(renderAllNow);
-}
-
-/** Cancels a queued frame; used by dispose so no paint lands after teardown. */
-export function cancelRenderAll() {
-  if (!renderFrame || typeof cancelAnimationFrame !== "function") {
-    renderFrame = 0;
-    return;
-  }
-  cancelAnimationFrame(renderFrame);
-  renderFrame = 0;
 }
 
 /* ---------- 会话折线（整宽统计模块） ---------- */
@@ -259,6 +232,7 @@ export function renderSparks() {
   if (!panel.els?.sparks) return;
   for (const [id, def] of Object.entries(SPARK_DEFS)) {
     const svg = panel.els.sparks[id];
+    sparkRectCache.delete(svg);
     renderSpark(svg, def.values(), def.fmt, def.marks?.());
   }
 }
@@ -266,14 +240,11 @@ export function renderSparks() {
 // 侧栏拖拽改变面板宽度后，圆点反缩放参数（渲染时按当时宽度计算）会过期；
 // 监听面板尺寸变化重绘折线，任何宽度下圆点保持正圆
 let sparkResizeRaf = 0;
-let sparkRectCache = new WeakMap();
+const sparkRectCache = new WeakMap();
 export const sparkResizeObserver = new ResizeObserver(() => {
   if (sparkResizeRaf) return;
   sparkResizeRaf = requestAnimationFrame(() => {
     sparkResizeRaf = 0;
-    // Only a real size change invalidates the measured rect. Measuring on every
-    // repaint forced a synchronous layout per sparkline per event.
-    sparkRectCache = new WeakMap();
     renderSparks();
   });
 });
@@ -572,13 +543,8 @@ export function renderExternal() {
 
   // 半宽：标题换成第一个选中账户的名称，大数字是它的余额/用量百分比
   if (panel.els?.externalTitle) {
-    const statEl = panel.els.externalTitle.closest('.ksb-external-stat');
     const first = visible[0];
     panel.els.externalTitle.textContent = first ? first.name : t('外部账户');
-    if (statEl) {
-      if (first?.consoleUrl) statEl.dataset.url = first.consoleUrl;
-      else delete statEl.dataset.url;
-    }
     if (!first) {
       panel.els.externalValue.textContent = '--';
       panel.els.externalSub.hidden = true;
@@ -632,10 +598,8 @@ export function renderExternal() {
         ? `${escapeHtml(provider.name)} ·${escapeHtml(provider.keyTail)}`
         : escapeHtml(provider.name);
       const formatted = formatExternalValue(provider);
-      const urlAttr = provider.consoleUrl ? ` data-url="${escapeHtml(provider.consoleUrl)}"` : '';
-      const clickable = provider.consoleUrl ? ' ksb-clickable' : '';
       return `
-        <div class="ksb-external-row${clickable}"${urlAttr} title="${label}${formatted.note ? ` · ${escapeHtml(formatted.note)}` : ''}">
+        <div class="ksb-external-row" title="${label}${formatted.note ? ` · ${escapeHtml(formatted.note)}` : ''}">
           <span class="ksb-external-name">${label}</span>
           <span class="ksb-external-value${provider.error ? ' err' : ''}">${valueHtml(provider)}</span>
         </div>`;
@@ -892,7 +856,6 @@ export function setResetTooltip(prefix, text) {
 
 // 页面销毁时清理渲染层持有的定时器与观察器（content.js dispose 调用）
 export function disposeRender() {
-  cancelRenderAll();
   if (pendingStatusTimer) clearTimeout(pendingStatusTimer);
   pendingStatusTimer = null;
   pendingDisplayStatus = null;

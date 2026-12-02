@@ -1,8 +1,9 @@
 /**
  * Monitor 侧栏面板的装配入口。
  *
- * 面板本体是上游 bfjnbvf/kimi-code-monitor 的 panel-app 移植（vendor/ 原样
- * 保留）：DOM 结构、content.css、交互与中文文案都不改，只替换数据源。
+ * 面板本体是上游 bfjnbvf/kimi-code-monitor 的 panel-app 移植（vendor/ 为纯净
+ * 上游 v3.8.1，桌面适配在 patches/ 与本目录，见 vendor.lock）：DOM 结构、
+ * content.css、交互与中文文案都不改，只替换数据源。
  * 装配顺序照 upstream/src/panel-app.js，差别在：
  * - 数据来自插件接口而不是直连 kap-server（见 datasource.js）；
  * - 宿主是 ctx.ui.mount('sidebar') 给的容器，不是页面级浮动面板；
@@ -16,13 +17,14 @@
 
 // host.js 必须第一个求值：上游 pet-panel.js 在模块顶层调用
 // chrome.runtime.getURL，那一刻替身与资产表都要在位。
-import { bindStorage, disposeHost, syncStorageKey } from "./host.js";
+import { bindStorage, disposeHost, openExternalUrl, syncStorageKey } from "./host.js";
 import { panel, resetMetrics } from "../vendor/content/panel-state.js";
 import {
   applyModeClasses,
   applyWidgetConfig,
   disposeWidgetStructure,
   initWidgetStructure,
+  isEditing,
   loadWidgetConfig,
   mountWidget,
   CONFIG_STORAGE_KEY,
@@ -106,14 +108,14 @@ html.ksb-sidebar-tidy aside.side:has(.ch:not(:has(.ch-collapse))) .sidebar-actio
 `;
 
 export async function activate(ctx) {
-  // localStorage 是同步接口，上游在模块求值时与渲染过程中都会读，先预取
-  await bindStorage(ctx);
-  const style = document.createElement("style");
-  style.dataset.ekdpMonitor = "";
-  style.textContent = MONITOR_CSS + DESKTOP_TIDY_CSS;
-  document.head.append(style);
-
+  // 生命周期状态必须先于第一个 await 就位：dispose 可能落在任意挂起点，
+  // 释放回调不能引用还没进入作用域的变量（TDZ 会中断整个清理链）。
+  let disposed = false;
+  let datasource = null;
+  let tidyScan = null;
+  let style = null;
   const disposables = [];
+  const isDisposed = () => disposed;
   const track = (handle) => {
     if (handle) disposables.push(handle);
     return handle;
@@ -133,9 +135,17 @@ export async function activate(ctx) {
     }
     // 停用插件后不能留下改造过的侧栏
     document.documentElement.classList.remove("ksb-sidebar-tidy");
-    style.remove();
+    style?.remove();
     disposeHost();
   });
+
+  // localStorage 是同步接口，上游在模块求值时与渲染过程中都会读，先预取
+  await bindStorage(ctx, isDisposed);
+  if (disposed) return { status: "disposed" };
+  style = document.createElement("style");
+  style.dataset.ekdpMonitor = "";
+  style.textContent = MONITOR_CSS + DESKTOP_TIDY_CSS;
+  document.head.append(style);
 
   // 独立面板标记：上游据此切换状态短词与空态文案（「在客户端里添加供应商」
   // 而不是「在扩展弹窗中配置 API Key」）。侧栏整理由本文件负责，与它无关。
@@ -143,11 +153,10 @@ export async function activate(ctx) {
 
   // 配置每次生效后同步侧栏整理。上游的 applySidebarTidy 在 standaloneMode
   // 下是空操作，所以这里挂在自己的写入路径上而不是替换它的实现。
-  const syncTidy = () => applyTidy(panel.widgetConfig.modules.pet?.sidebarTidy === true);
-
-  let datasource = null;
-  let disposed = false;
-  const isDisposed = () => disposed;
+  const syncTidy = () => {
+    if (disposed) return;
+    applyTidy(panel.widgetConfig.modules.pet?.sidebarTidy === true);
+  };
 
   initWidgetStructure({
     isDisposed,
@@ -170,6 +179,7 @@ export async function activate(ctx) {
     enableSidebarTidyMenu: true,
     onConfigChange: () => syncTidy()
   });
+  track(disposeWidgetStructure);
 
   initPet({ isDisposed, getSessionId, assets: ASSETS });
   initRender({
@@ -181,15 +191,30 @@ export async function activate(ctx) {
     // 额度到点重置后立刻补拉一次，而不是等下一个 60 秒周期
     onQuotaReset: () => void datasource?.refresh(true)
   });
+  track(disposeRender);
 
   installBridge();
+  track(disposeBridge);
 
   track(ctx.ui.mount("sidebar", (element) => {
     const mountPoint = document.createElement("div");
     mountPoint.className = "ekdp-monitor-host";
     element.append(mountPoint);
+    // 外部账户点击跳转：上游把委托挂在扩展的 widget 模块内；这里在挂载容器上
+    // 委派，命中带 data-url 的行/半宽统计位后走宿主的安全 window.open 出口。
+    // 编辑模式下这些行是拖拽/配置目标，不能当成链接打开网页。
+    const onExternalClick = (event) => {
+      if (!event?.isTrusted) return;
+      if (isEditing()) return;
+      const target = event.target?.closest?.(".ksb-external-row[data-url], .ksb-external-stat[data-url]");
+      if (!target) return;
+      event.stopPropagation();
+      openExternalUrl(target.dataset.url);
+    };
+    mountPoint.addEventListener("click", onExternalClick);
     mountWidget(mountPoint);
     return () => {
+      mountPoint.removeEventListener("click", onExternalClick);
       disposePet();
       mountPoint.remove();
     };
@@ -204,14 +229,19 @@ export async function activate(ctx) {
 
   // 默认布局只在首次运行时写入：之后用户的拖拽结果优先
   try {
-    if ((await ctx.storage.get(CONFIG_STORAGE_KEY)) == null) {
+    const stored = await ctx.storage.get(CONFIG_STORAGE_KEY);
+    if (disposed) return { status: "disposed" };
+    if (stored == null) {
       await ctx.storage.set(CONFIG_STORAGE_KEY, PANEL_WIDGET_CONFIG);
+      if (disposed) return { status: "disposed" };
       syncStorageKey(CONFIG_STORAGE_KEY, PANEL_WIDGET_CONFIG);
     }
   } catch (error) {
     ctx.log("warn", `面板布局写入失败：${error?.message || error}`);
   }
+  if (disposed) return { status: "disposed" };
   await loadWidgetConfig();
+  if (disposed) return { status: "disposed" };
   syncTidy();
 
   // 官方侧栏会随会话切换重建，类挂在 html 上不会丢；但 ≡ 菜单改动配置后
@@ -220,7 +250,6 @@ export async function activate(ctx) {
   // every mutation batch measured layout over and over, so the check is
   // coalesced into one pass after the DOM settles and skipped while the feature
   // is off.
-  let tidyScan = null;
   const scheduleTidyScan = () => {
     if (tidyScan || disposed) return;
     tidyScan = setTimeout(() => {
@@ -255,9 +284,6 @@ export async function activate(ctx) {
 
   markBridgeReady();
   installStatusTicker();
-  track(disposeBridge);
-  track(disposeWidgetStructure);
-  track(disposeRender);
 
   datasource = startDatasource(
     ctx,

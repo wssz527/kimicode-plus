@@ -19,23 +19,15 @@ aside.side .side-footer {
    - Web 扩展是 .col > widget（widget-structure.js ensureWidget 直插）：
      widget 带 --ksb-panel-inset 外边距，阴影按同值补偿——横向贯穿整列、
      下缘上移到列表底缘，外边距区域保持为空。 */
-aside.side > .col:has(> :is(#ksb-panel-host, #ksb-widget)) .side-footer::before,
-aside.side > .col:has(#ksb-widget) .side-footer::before {
+aside.side > .col:has(> :is(#ksb-panel-host, #ksb-widget)) .side-footer::before {
   opacity: 0;
 }
 
-aside.side > .col > .ekdp-sidebar-anchor:has(.ekdp-monitor-host),
-aside.side > .col > .ekdp-sidebar-anchor:has(.ekdp-monitor-host) .ekdp-slot-sidebar {
-  padding: 0;
-}
-
-aside.side > .col > :is(#ksb-panel-host, #ksb-widget),
-aside.side > .col > .ekdp-sidebar-anchor:has(#ksb-widget) {
+aside.side > .col > :is(#ksb-panel-host, #ksb-widget) {
   position: relative;
 }
 
-aside.side > .col > :is(#ksb-panel-host, #ksb-widget)::before,
-aside.side > .col > .ekdp-sidebar-anchor:has(#ksb-widget)::before {
+aside.side > .col > :is(#ksb-panel-host, #ksb-widget)::before {
   content: "";
   position: absolute;
   height: var(--p-sidebar-seam-h, 13px);
@@ -50,8 +42,7 @@ aside.side > .col > .ekdp-sidebar-anchor:has(#ksb-widget)::before {
 }
 
 /* 桌面补丁：host 全宽、紧贴列表底缘，阴影下缘即折叠处 */
-aside.side > .col > #ksb-panel-host::before,
-aside.side > .col > .ekdp-sidebar-anchor:has(#ksb-widget)::before {
+aside.side > .col > #ksb-panel-host::before {
   left: 0;
   right: 0;
   bottom: 100%;
@@ -64,8 +55,7 @@ aside.side > .col > #ksb-widget::before {
   bottom: calc(100% + var(--ksb-panel-inset, 12px));
 }
 
-aside.side > .col:has(> .side-footer--shadowed) > :is(#ksb-panel-host, #ksb-widget)::before,
-aside.side > .col:has(> .side-footer--shadowed) > .ekdp-sidebar-anchor:has(#ksb-widget)::before {
+aside.side > .col:has(> .side-footer--shadowed) > :is(#ksb-panel-host, #ksb-widget)::before {
   opacity: 1;
 }
 
@@ -1058,15 +1048,6 @@ html[data-color-scheme="dark"] #ksb-widget .ksb-title {
   font-size: 10px;
   color: var(--ksb-text-tertiary);
   white-space: nowrap;
-}
-
-.ksb-external-row.ksb-clickable,
-.ksb-external-stat[data-url] {
-  cursor: pointer;
-}
-
-.ksb-external-row.ksb-clickable:hover .ksb-external-name {
-  color: var(--ksb-text);
 }
 
 /* 外部账户行：名称在左、数值在右。**过窄时的降级阶梯（顺序固定，用 flex 优先级实现）**——

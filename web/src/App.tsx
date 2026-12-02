@@ -7,7 +7,6 @@ import { navigate, usePathname } from "./routes";
 import { OverviewPage } from "./pages/OverviewPage";
 import { UsagePage } from "./pages/UsagePage";
 import { ChatPage } from "./pages/ChatPage";
-import { HandoffPage } from "./pages/HandoffPage";
 import { PluginsPage } from "./pages/PluginsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import "./styles/base.css";
@@ -46,8 +45,6 @@ function RoutedApp() {
       return <UsagePage />;
     case "/chat":
       return <ChatPage />;
-    case "/handoff":
-      return <HandoffPage />;
     case "/plugins":
       return <PluginsPage />;
     case "/settings":

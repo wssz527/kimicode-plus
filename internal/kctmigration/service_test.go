@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"enhancedkimi/internal/plugins"
+	"enhancedkimi/internal/storage"
 )
 
 // fakeSystem builds a temporary HOME with the paths the standalone installer
@@ -650,5 +655,119 @@ func TestReinstalledPlistAfterMigrationReTriggersDetectionAndConfirm(t *testing.
 	}
 	if code, _ := service.CheckEnable(context.Background(), PluginID); code != "" {
 		t.Fatalf("adapter remained blocked after second confirm: %q", code)
+	}
+}
+
+// TestMigrationTargetsOfficialPartitionWithLocalSameIDInstalled verifies that
+// even when a local plugin with KCT's ID is currently installed and holds its
+// own storage row, standalone KCT migration writes exclusively into the
+// official KCT partition so restoring official KCT delivers the migrated prefs.
+func TestMigrationTargetsOfficialPartitionWithLocalSameIDInstalled(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	db, err := storage.Open(filepath.Join(dataDir, "kctmig.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	bundledFiles := map[string][]byte{
+		"plugin.json": []byte(`{
+			"id": "` + PluginID + `", "name": "KCT", "version": "1.0.9", "apiVersion": 1,
+			"hostVersions": ["1.*"], "entry": {"renderer": "renderer.js"},
+			"capabilities": ["storage"]
+		}`),
+		"renderer.js": []byte("export function activate(){}\n"),
+		"LICENSE":     []byte("MIT\n"),
+	}
+	bundled := map[string]map[string][]byte{PluginID: bundledFiles}
+	manager, err := plugins.New(db, func() bool { return false },
+		plugins.WithDataDir(dataDir),
+		plugins.WithBundled(func() (map[string]map[string][]byte, error) { return bundled, nil }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+
+	// Install a same-ID local KCT plugin and write a conflicting settings row into
+	// its local partition.
+	localDir := filepath.Join(t.TempDir(), "local-kct")
+	if err := os.MkdirAll(localDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range bundledFiles {
+		if err := os.WriteFile(filepath.Join(localDir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	preview, err := manager.Preview(ctx, localDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := []string{"storage"}
+	if _, err := manager.Install(ctx, plugins.InstallRequest{
+		Root:          localDir,
+		PackageDigest: preview.PackageDigest,
+		Capabilities:  &caps,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	localEnabled, err := manager.Enable(ctx, PluginID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localPayload := `{"params":{"key":"` + SettingsKey + `","value":{"provider":"custom","customEndpoint":"https://local.example/v1"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/enhance/v1/plugins/"+PluginID+"/actions/storage.set", strings.NewReader(localPayload))
+	req.Header.Set("Content-Type", "application/json")
+	if _, err := manager.Call(ctx, PluginID, "storage.set", localEnabled.Token, req); err != nil {
+		t.Fatalf("local storage.set: %v", err)
+	}
+
+	// Run standalone KCT migration while the same-ID local plugin is installed.
+	f := newFake(t)
+	f.installLegacy(t, map[string]string{"provider": "google", "targetLanguage": "zh"})
+	service := New(dataDir, manager, f.sys)
+	res, err := service.Confirm(ctx)
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if len(res.MigratedKeys) == 0 {
+		t.Fatalf("expected MigratedKeys non-empty even though local KCT had settings: %+v", res)
+	}
+
+	// Local plugin's own storage must remain untouched.
+	getReq := httptest.NewRequest(http.MethodPost, "/enhance/v1/plugins/"+PluginID+"/actions/storage.get", strings.NewReader(`{"params":{"key":"`+SettingsKey+`"}}`))
+	getReq.Header.Set("Content-Type", "application/json")
+	localGot, err := manager.Call(ctx, PluginID, "storage.get", localEnabled.Token, getReq)
+	if err != nil {
+		t.Fatalf("local storage.get: %v", err)
+	}
+	localVal, _ := localGot.(map[string]any)["value"].(string)
+	if !strings.Contains(localVal, `"provider":"custom"`) {
+		t.Fatalf("local plugin storage was overwritten by migration: %+v", localGot)
+	}
+
+	// Uninstall local KCT and restore official bundled KCT: official KCT must see
+	// the migrated google / zh settings.
+	if err := manager.UninstallWithOptions(ctx, PluginID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.RestoreBundled(ctx, PluginID, bundledFiles); err != nil {
+		t.Fatal(err)
+	}
+	officialEnabled, err := manager.Enable(ctx, PluginID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offReq := httptest.NewRequest(http.MethodPost, "/enhance/v1/plugins/"+PluginID+"/actions/storage.get", strings.NewReader(`{"params":{"key":"`+SettingsKey+`"}}`))
+	offReq.Header.Set("Content-Type", "application/json")
+	offGot, err := manager.Call(ctx, PluginID, "storage.get", officialEnabled.Token, offReq)
+	if err != nil {
+		t.Fatalf("official storage.get: %v", err)
+	}
+	encoded, _ := offGot.(map[string]any)["value"].(string)
+	if !strings.Contains(encoded, `"provider":"google"`) || !strings.Contains(encoded, `"targetLanguage":"zh"`) {
+		t.Fatalf("official KCT did not receive migrated settings: %+v", offGot)
 	}
 }

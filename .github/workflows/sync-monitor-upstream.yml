@@ -1,0 +1,412 @@
+# Monitor 插件上游同步（半自动候选 PR）
+#
+# 每周检查 bfjnbvf/kimi-code-monitor 的最新正式 Release，若有新版本：
+# - prepare（只读权限）拉取精确 commit SHA、执行同步与全部校验门禁，
+#   产物（报告 + 候选 patch + 失败日志）打包成 artifact；
+# - publish（写权限）只做 Git/PR/Issue 操作：校验 patch 只触碰插件目录、
+#   vendor.lock 与 plugin.json 指向目标 SHA 后提交候选 PR；任一环节失败
+#   则创建/更新追踪 Issue，转人工。
+#
+# 密钥隔离：本工作流只做候选同步，绝不引用 PLUGIN_SIGNING_PRIVATE_KEY
+# 与 CNB_TOKEN（签名与镜像发布只在 release-plugins.yml）。
+
+name: Sync Monitor Upstream
+
+on:
+  schedule:
+    # 每周一 03:07 UTC（避开整点高峰）
+    - cron: "7 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "上游 ref（tag 或 40 位 commit SHA）；留空则用最新正式 Release 的 tag"
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: sync-monitor-upstream
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      vendored: ${{ steps.state.outputs.vendored }}
+      upstream_ref: ${{ steps.upstream.outputs.ref }}
+      upstream_sha: ${{ steps.upstream.outputs.sha }}
+      sync_code: ${{ steps.sync.outputs.code }}
+      verify_status: ${{ steps.gate.outputs.status }}
+      verify_stage: ${{ steps.gate.outputs.stage }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve latest upstream release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.upstream_ref }}
+        run: |
+          set -euo pipefail
+          REF="${INPUT_REF:-}"
+          if [ -z "$REF" ]; then
+            REF="$(gh release list --repo bfjnbvf/kimi-code-monitor --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')"
+          fi
+          if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then
+            SHA="$REF"
+          else
+            SHA="$(git ls-remote "https://github.com/bfjnbvf/kimi-code-monitor.git" "refs/tags/${REF}^{}" | awk '{print $1}')"
+            if [ -z "$SHA" ]; then
+              SHA="$(git ls-remote "https://github.com/bfjnbvf/kimi-code-monitor.git" "refs/tags/${REF}" | awk '{print $1}')"
+            fi
+          fi
+          if [ -z "$SHA" ]; then
+            echo "无法解析上游 ref ${REF}" >&2
+            exit 1
+          fi
+          {
+            echo "ref=${REF}"
+            echo "sha=${SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Early exit when already vendored
+        id: state
+        run: |
+          set -euo pipefail
+          CURRENT="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("plugins/monitor-src/vendor.lock","utf8")).upstream.commit)')"
+          if [ "$CURRENT" = "${{ steps.upstream.outputs.sha }}" ]; then
+            echo "vendored=true" >> "$GITHUB_OUTPUT"
+            echo "vendor 已是 ${{ steps.upstream.outputs.sha }}，无需同步"
+          else
+            echo "vendored=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install web dependencies
+        if: steps.state.outputs.vendored != 'true'
+        working-directory: web
+        run: npm ci
+
+      - name: Run sync (candidate tree, audit, patch try-apply, write back)
+        if: steps.state.outputs.vendored != 'true'
+        id: sync
+        env:
+          UPSTREAM_REF: ${{ steps.upstream.outputs.ref }}
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          # --ref 永远用精确 SHA（tag 可能被移动或非 commit 指向），tag 归属另传
+          if [[ "$UPSTREAM_SHA" == "$UPSTREAM_REF" ]]; then
+            TAG_ARGS=()
+          else
+            TAG_ARGS=(--tag "$UPSTREAM_REF")
+          fi
+          set +e
+          node scripts/sync-monitor-upstream.mjs \
+            --ref "$UPSTREAM_SHA" \
+            "${TAG_ARGS[@]}" \
+            --bump-version \
+            --report-json work/sync-report.json \
+            --report-md work/sync-report.md
+          CODE=$?
+          set -e
+          echo "code=${CODE}" >> "$GITHUB_OUTPUT"
+          # 2=参数/读取错误；3=补丁冲突；4=审计阻断；5=打包校验失败：不把半成品带进 PR
+          if [ "$CODE" -ne 0 ]; then
+            git checkout -- plugins/monitor-src plugins/monitor 2>/dev/null || true
+            git clean -fd plugins/monitor-src 2>/dev/null || true
+          fi
+
+      - name: Verify candidate (bundle --check, web contract tests, go plugins tests)
+        id: verify
+        if: steps.state.outputs.vendored != 'true' && steps.sync.outputs.code == '0'
+        env:
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          STAGE=""
+          FAILED=0
+          log() { echo "$1" >> work/verify-failure.log; }
+          run_stage() {
+            STAGE="$1"
+            shift
+            if ! "$@" > >(tee -a work/verify-failure.log) 2>&1; then
+              FAILED=1
+            fi
+          }
+          : > work/verify-failure.log
+          # bundle --check：web/ 的 node_modules 已装好 esbuild，无需重新构建前端
+          run_stage bundle node plugins/monitor-src/build/bundle.mjs --check
+          if [ "$FAILED" -eq 0 ]; then
+            run_stage web bash -c 'cd web && npm run test:build && node --test .test-build/web/tests/monitor-plugin.test.js'
+          fi
+          if [ "$FAILED" -eq 0 ]; then
+            run_stage go go test -count=1 ./internal/plugins -run 'Monitor|Bundled'
+          fi
+          if [ "$FAILED" -ne 0 ]; then
+            echo "status=failed" >> "$GITHUB_OUTPUT"
+            echo "stage=${STAGE}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "status=passed" >> "$GITHUB_OUTPUT"
+          echo "stage=passed" >> "$GITHUB_OUTPUT"
+          rm -f work/verify-failure.log
+
+      - name: Build candidate patch (plugins only, binary-safe)
+        if: steps.state.outputs.vendored != 'true' && steps.sync.outputs.code == '0' && steps.verify.outputs.status == 'passed'
+        run: |
+          set -euo pipefail
+          git add -A -- plugins/monitor-src plugins/monitor
+          git diff --cached --binary > work/candidate.patch
+          git reset -q
+          if [ -s work/candidate.patch ]; then
+            git apply --stat work/candidate.patch
+          else
+            echo "同步后没有可提交的变更（可能只是 lock 原地踏步）"
+          fi
+
+      - name: Verify sync report exists after failures
+        if: steps.state.outputs.vendored != 'true' && steps.sync.outputs.code != '0'
+        run: |
+          set -euo pipefail
+          # 同步失败时也留一份日志文件，artifact 路径约定保持稳定
+          [ -f work/sync-report.md ] || echo "（同步退出码 ${{ steps.sync.outputs.code }}，报告未生成）" > work/sync-report.md
+          : > work/verify-failure.log
+          echo "sync exit code: ${{ steps.sync.outputs.code }}" >> work/verify-failure.log
+
+      # 归并最终门禁状态：verify 步骤在 vendored/同步失败时会被跳过，
+      # 输出为空会让 publish 的条件判断失效，这里统一给出确定的值。
+      - name: Gate summary
+        id: gate
+        if: always() && !cancelled() && steps.state.outputs.vendored != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          STATUS="${{ steps.verify.outputs.status }}"
+          STAGE="${{ steps.verify.outputs.stage }}"
+          if [ -z "${{ steps.upstream.outputs.sha }}" ]; then
+            STATUS=failed
+            STAGE=resolve
+          elif [ -z "$STATUS" ]; then
+            STATUS=failed
+            if [ -z "$STAGE" ]; then STAGE=sync; fi
+          fi
+          if [ "$STATUS" != "passed" ] && [ ! -f work/verify-failure.log ]; then
+            echo "prepare failed at stage: ${STAGE}" > work/verify-failure.log
+          fi
+          echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+          echo "stage=${STAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifacts
+        if: always() && !cancelled() && steps.state.outputs.vendored != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitor-sync-artifacts
+          path: |
+            work/sync-report.json
+            work/sync-report.md
+            work/candidate.patch
+            work/verify-failure.log
+          if-no-files-found: ignore
+
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: prepare
+    if: always() && !cancelled() && needs.prepare.outputs.vendored != 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_REF: ${{ inputs.upstream_ref }}
+      UPSTREAM_REF: ${{ needs.prepare.outputs.upstream_ref }}
+      UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+      SYNC_CODE: ${{ needs.prepare.outputs.sync_code }}
+      VERIFY_STATUS: ${{ needs.prepare.outputs.verify_status }}
+      VERIFY_STAGE: ${{ needs.prepare.outputs.verify_stage }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: monitor-sync-artifacts
+          path: work/artifact
+
+      - name: Create or update candidate PR
+        id: create_pr
+        if: needs.prepare.result == 'success' && needs.prepare.outputs.sync_code == '0' && needs.prepare.outputs.verify_status == 'passed'
+        run: |
+          set -euo pipefail
+          if [[ ! "$UPSTREAM_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$UPSTREAM_REF" == *".."* ]]; then
+            echo "非法的 UPSTREAM_REF：${UPSTREAM_REF}" >&2
+            exit 1
+          fi
+          if [[ ! "$UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "非法的 UPSTREAM_SHA：${UPSTREAM_SHA}" >&2
+            exit 1
+          fi
+          PATCH="work/artifact/candidate.patch"
+          if [ ! -s "$PATCH" ]; then
+            echo "候选 patch 为空：没有可提交的变更" >&2
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "sync/monitor-upstream-${UPSTREAM_REF}"
+          # 先仅暂存到隔离索引，不写工作区；按禁用重命名检测的 raw staged diff 校验全部路径、文件模式与目标 SHA
+          git apply --cached "$PATCH"
+          if ! python3 - "$UPSTREAM_SHA" <<'PY'
+          import json, subprocess, sys
+          target = sys.argv[1]
+          allowed_prefixes = ("plugins/monitor-src/", "plugins/monitor/")
+          raw = subprocess.check_output(["git", "diff", "--cached", "--raw", "--no-renames", "-z"])
+          if not raw:
+              raise SystemExit("candidate.patch 未产生任何暂存变更")
+          tokens = raw.split(b"\x00")
+          if not tokens or tokens[-1] != b"":
+              raise SystemExit("git diff --raw -z 输出格式异常")
+          tokens = tokens[:-1]
+          if len(tokens) % 2 != 0:
+              raise SystemExit(f"git diff --raw --no-renames -z 字段数异常：{len(tokens)}")
+          count = 0
+          for i in range(0, len(tokens), 2):
+              meta = tokens[i].decode("utf-8")
+              path = tokens[i + 1].decode("utf-8")
+              if not meta.startswith(":"):
+                  raise SystemExit(f"无法解析 diff 元数据：{meta!r}")
+              fields = meta[1:].split(" ")
+              if len(fields) != 5:
+                  raise SystemExit(f"diff 元数据字段数异常：{meta!r}")
+              oldmode, newmode, _oldsha, _newsha, status = fields
+              if status not in ("A", "M", "D"):
+                  raise SystemExit(f"禁止的变更类型 {status}（路径：{path}）")
+              if not path or path.startswith("/") or ".." in path.split("/") or not path.startswith(allowed_prefixes):
+                  raise SystemExit(f"candidate.patch 触碰了插件目录之外的路径：{path}（{status}）")
+              if newmode in ("120000", "160000"):
+                  raise SystemExit(f"candidate.patch 禁止引入符号链接或子模块：{path}（mode {newmode}）")
+              mode_ok = (newmode in ("000000", "100644")) or (newmode == "100755" and oldmode == "100755")
+              if not mode_ok:
+                  raise SystemExit(f"candidate.patch 禁止新增或提升可执行权限：{path}（{oldmode} -> {newmode}）")
+              count += 1
+          lock = json.loads(subprocess.check_output(["git", "show", ":plugins/monitor-src/vendor.lock"], text=True))
+          if lock.get("upstream", {}).get("commit") != target:
+              raise SystemExit(f"vendor.lock commit {lock.get('upstream', {}).get('commit')} != {target}")
+          manifest = json.loads(subprocess.check_output(["git", "show", ":plugins/monitor/plugin.json"], text=True))
+          if manifest.get("upstream", {}).get("commit") != target:
+              raise SystemExit(f"plugin.json commit {manifest.get('upstream', {}).get('commit')} != {target}")
+          print(f"staged diff 校验通过（{count} 条变更，全部位于插件目录且指向 {target}）")
+          PY
+          then
+            git reset -q
+            exit 1
+          fi
+          mkdir -p work
+          {
+            echo "sync(monitor): vendor upstream ${UPSTREAM_REF} (${UPSTREAM_SHA:0:12})"
+            echo ""
+            echo "由 sync-monitor-upstream 工作流自动生成，需人工审阅合并。"
+            echo "合并后手动触发 Release Official Plugins 发布。"
+            echo ""
+            sed -n '1,40p' work/artifact/sync-report.md 2>/dev/null || echo "报告缺失，请查 prepare 日志"
+          } > work/commit-msg.txt
+          git commit -F work/commit-msg.txt
+          git push --force origin "sync/monitor-upstream-${UPSTREAM_REF}"
+          {
+            echo "## Monitor 上游同步候选：${UPSTREAM_REF}"
+            echo ""
+            echo "上游 commit：\`${UPSTREAM_SHA}\`"
+            echo ""
+            echo "自动化校验已全部通过（补丁干净应用、无审计阻断、bundle --check、web 契约测试与 Go 插件测试绿）。"
+            echo "**请人工审阅以下审计报告与差异后再合并**；合并后需手动触发 \`Release Official Plugins\`。"
+            echo ""
+            cat work/artifact/sync-report.md
+          } > work/pr-body.md
+          PR_NUM="$(gh pr list --head "sync/monitor-upstream-${UPSTREAM_REF}" --json number --jq '.[0].number' 2>/dev/null || true)"
+          if [ -n "$PR_NUM" ] && [ "$PR_NUM" != "null" ]; then
+            gh pr edit "$PR_NUM" --body-file work/pr-body.md --title "sync(monitor): vendor upstream ${UPSTREAM_REF}"
+          else
+            gh pr create \
+              --title "sync(monitor): vendor upstream ${UPSTREAM_REF}" \
+              --body-file work/pr-body.md
+          fi
+
+      - name: Create or update tracking issue on failure
+        if: always() && !cancelled() && (needs.prepare.result != 'success' || needs.prepare.outputs.sync_code != '0' || needs.prepare.outputs.verify_status != 'passed' || steps.create_pr.outcome == 'failure')
+        env:
+          CREATE_PR_OUTCOME: ${{ steps.create_pr.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          DISPLAY_REF="${UPSTREAM_REF:-${INPUT_REF:-latest}}"
+          DISPLAY_SHA="${UPSTREAM_SHA:-（未解析）}"
+          STAGE="${VERIFY_STAGE:-prepare}"
+          if [ "${CREATE_PR_OUTCOME}" = "failure" ]; then
+            STAGE="publish"
+            REASON="发布阶段失败（候选补丁路径/权限校验、目标 SHA 核对或 PR 创建未通过，请查 publish 日志）"
+          elif [ -z "${UPSTREAM_SHA}" ]; then
+            STAGE="resolve"
+            REASON="上游 ref 解析失败（无法获取 ${DISPLAY_REF} 对应的精确 commit SHA）"
+          else
+            case "${SYNC_CODE}" in
+              "") REASON="准备阶段失败（阶段：${STAGE}）" ;;
+              0) REASON="校验门禁失败（阶段：${STAGE}）" ;;
+              2) REASON="参数或读取错误（查工作流日志）" ;;
+              3) REASON="补丁冲突，需要人工补充适配（见报告的冲突详情）" ;;
+              4) REASON="审计阻断（外联原语 / 许可变更 / 可疑新增文件 / 文件枚举失败），先人工核对上游变更" ;;
+              5) REASON="打包校验失败（构建产物与写回内容不一致）" ;;
+              *) REASON="同步退出码 ${SYNC_CODE}" ;;
+            esac
+          fi
+          TITLE="Monitor 上游同步受阻：${DISPLAY_REF}"
+          {
+            echo "## 同步失败"
+            echo ""
+            echo "上游 commit：\`${DISPLAY_SHA}\`"
+            echo "- 失败阶段：\`${STAGE}\`"
+            echo "- 失败原因：${REASON}"
+            echo ""
+            if [ -f work/artifact/sync-report.md ]; then
+              echo "### 审计报告"
+              echo ""
+              cat work/artifact/sync-report.md
+              echo ""
+            else
+              echo "（审计报告未生成，请查工作流日志）"
+            fi
+            if [ -f work/artifact/verify-failure.log ]; then
+              echo "### 校验失败日志（尾部 200 行）"
+              echo ""
+              echo '```'
+              tail -n 200 work/artifact/verify-failure.log
+              echo '```'
+            fi
+          } > work/issue-body.md
+          ISSUE_NUM="$(gh issue list --state open --json number,title | jq -r --arg title "$TITLE" '.[] | select(.title == $title) | .number' | head -n 1 || true)"
+          if [ -n "$ISSUE_NUM" ] && [ "$ISSUE_NUM" != "null" ]; then
+            gh issue comment "$ISSUE_NUM" --body-file work/issue-body.md
+          else
+            gh issue create --title "$TITLE" --body-file work/issue-body.md
+          fi

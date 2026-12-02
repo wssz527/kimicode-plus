@@ -38,14 +38,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
       # Fail before anything reaches the network: once the GitHub plugins-latest
       # channel is replaced, a missing CNB_TOKEN would leave domestic users on the
       # previous packages while GitHub already serves the new ones.

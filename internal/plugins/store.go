@@ -74,6 +74,14 @@ var migrations = []string{
 	`ALTER TABLE plugin_installs ADD COLUMN official_manifest BLOB NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS plugin_activity_retention ON plugin_activity(at)`,
 	`CREATE INDEX IF NOT EXISTS plugin_activity_network_recent ON plugin_activity(plugin_id, detail, at) WHERE kind='NETWORK'`,
+	`UPDATE plugin_storage
+		SET plugin_id = 'local/' || plugin_id
+		WHERE plugin_id IN (SELECT id FROM plugin_installs WHERE source = 'LOCAL')
+		  AND NOT EXISTS (
+			SELECT 1 FROM plugin_storage existing
+			WHERE existing.plugin_id = 'local/' || plugin_storage.plugin_id AND existing.key = plugin_storage.key
+		  )`,
+	`ALTER TABLE plugin_storage ADD COLUMN verified_source TEXT NOT NULL DEFAULT ''`,
 }
 
 // record is the persisted half of an install. The manifest is stored verbatim so
@@ -161,9 +169,54 @@ func saveRecord(ctx context.Context, db *sql.DB, item record) error {
 	return nil
 }
 
+func saveRecordTx(ctx context.Context, tx *sql.Tx, item record) error {
+	capabilities, err := json.Marshal(item.capabilities)
+	if err != nil {
+		return err
+	}
+	desired, tombstone := 0, 0
+	if item.desired {
+		desired = 1
+	}
+	if item.tombstone {
+		tombstone = 1
+	}
+	officialManifest := item.officialManifest
+	if officialManifest == nil {
+		officialManifest = []byte{}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO plugin_installs(id,name,version,manifest,capabilities,source,install_digest,official_manifest,desired,state,error,tombstone,installed_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name,version=excluded.version,manifest=excluded.manifest,capabilities=excluded.capabilities,
+			source=excluded.source,install_digest=excluded.install_digest,official_manifest=excluded.official_manifest,desired=excluded.desired,state=excluded.state,error=excluded.error,tombstone=excluded.tombstone,
+			installed_at=excluded.installed_at,updated_at=excluded.updated_at`,
+		item.id, item.name, item.version, item.manifest, string(capabilities), item.source, item.installDigest, officialManifest, desired, item.state, item.err, tombstone,
+		storage.SortableTime(item.installedAt), storage.SortableTime(item.updatedAt))
+	if err != nil {
+		return fmt.Errorf("save plugin install: %w", err)
+	}
+	return nil
+}
+
 func deleteRecord(ctx context.Context, db *sql.DB, id string) error {
 	_, err := db.ExecContext(ctx, `DELETE FROM plugin_installs WHERE id=?`, id)
 	return err
+}
+
+func deleteRecordTx(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_installs WHERE id=?`, id)
+	if err != nil {
+		return fmt.Errorf("delete plugin install: %w", err)
+	}
+	return nil
+}
+
+func storageClearTx(ctx context.Context, tx *sql.Tx, pluginID string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_storage WHERE plugin_id=?`, pluginID)
+	if err != nil {
+		return fmt.Errorf("clear plugin storage: %w", err)
+	}
+	return nil
 }
 
 func setState(ctx context.Context, db *sql.DB, id, state string, desired bool, message string, now time.Time) error {
@@ -171,27 +224,37 @@ func setState(ctx context.Context, db *sql.DB, id, state string, desired bool, m
 	if desired {
 		flag = 1
 	}
-	_, err := db.ExecContext(ctx, `UPDATE plugin_installs SET state=?,desired=?,error=?,updated_at=? WHERE id=?`,
+	_, err := db.ExecContext(ctx, `UPDATE plugin_installs SET state=?,desired=?,error=?,updated_at=? WHERE id=? AND tombstone=0`,
 		state, flag, message, storage.SortableTime(now), id)
 	return err
 }
 
 func storageGet(ctx context.Context, db *sql.DB, pluginID, key string) ([]byte, bool, error) {
+	value, _, ok, err := storageGetWithSource(ctx, db, pluginID, key)
+	return value, ok, err
+}
+
+func storageGetWithSource(ctx context.Context, db *sql.DB, pluginID, key string) ([]byte, string, bool, error) {
 	var value []byte
-	err := db.QueryRowContext(ctx, `SELECT value FROM plugin_storage WHERE plugin_id=? AND key=?`, pluginID, key).Scan(&value)
+	var verifiedSource string
+	err := db.QueryRowContext(ctx, `SELECT value, verified_source FROM plugin_storage WHERE plugin_id=? AND key=?`, pluginID, key).Scan(&value, &verifiedSource)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
-	return value, true, nil
+	return value, verifiedSource, true, nil
 }
 
 func storageSet(ctx context.Context, db *sql.DB, pluginID, key string, value []byte, now time.Time) error {
-	_, err := db.ExecContext(ctx, `INSERT INTO plugin_storage(plugin_id,key,value,updated_at) VALUES(?,?,?,?)
-		ON CONFLICT(plugin_id,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
-		pluginID, key, value, storage.SortableTime(now))
+	return storageSetWithSource(ctx, db, pluginID, key, value, "", now)
+}
+
+func storageSetWithSource(ctx context.Context, db *sql.DB, pluginID, key string, value []byte, verifiedSource string, now time.Time) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO plugin_storage(plugin_id,key,value,verified_source,updated_at) VALUES(?,?,?,?,?)
+		ON CONFLICT(plugin_id,key) DO UPDATE SET value=excluded.value,verified_source=excluded.verified_source,updated_at=excluded.updated_at`,
+		pluginID, key, value, verifiedSource, storage.SortableTime(now))
 	return err
 }
 
@@ -223,14 +286,26 @@ func storageClear(ctx context.Context, db *sql.DB, pluginID string) error {
 	return err
 }
 
-// PluginStorage and SetPluginStorage are the same rows the storage actions
-// serve, exposed so a host service can seed or read a plugin's settings without
-// an HTTP round trip. The key still has to satisfy the renderer's key rules.
+// pluginStorageScope partitions private plugin storage by verified install
+// source so a local package that reuses an official plugin's ID cannot read or
+// poison the official plugin's settings (such as custom outbound endpoints).
+// Official installs keep their bare plugin ID for backward compatibility; valid
+// plugin IDs cannot contain '/', so the local prefix is disjoint.
+func pluginStorageScope(source, pluginID string) string {
+	if source == SourceLocal {
+		return "local/" + pluginID
+	}
+	return pluginID
+}
+
+// PluginStorage and SetPluginStorage always address the official bundled
+// plugin partition so host services (such as standalone KCT migration) never
+// read or seed a same-ID local plugin's storage by mistake.
 func (m *Manager) PluginStorage(ctx context.Context, id, key string) ([]byte, bool, error) {
 	if err := validateStorageKey(key); err != nil {
 		return nil, false, err
 	}
-	return storageGet(ctx, m.db, id, key)
+	return storageGet(ctx, m.db, pluginStorageScope(SourceBundled, id), key)
 }
 
 func (m *Manager) SetPluginStorage(ctx context.Context, id, key string, value []byte) error {
@@ -240,7 +315,7 @@ func (m *Manager) SetPluginStorage(ctx context.Context, id, key string, value []
 	if len(value) > storageValueLimit {
 		return apiError(http.StatusRequestEntityTooLarge, "PLUGIN_STORAGE_LIMIT", fmt.Sprintf("单个值不超过 %d 字节", storageValueLimit))
 	}
-	return storageSet(ctx, m.db, id, key, value, m.now())
+	return storageSetWithSource(ctx, m.db, pluginStorageScope(SourceBundled, id), key, value, SourceBundled, m.now())
 }
 
 // ActivityKind names the audited event classes. The set is closed so the UI can

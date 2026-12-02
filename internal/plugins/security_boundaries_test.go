@@ -130,7 +130,7 @@ func TestPluginUninstallRejectsMalformedBodyBeforeChangingState(t *testing.T) {
 func TestKCTProxyAllowsOnlyConfiguredOrFixedTranslationRoutes(t *testing.T) {
 	manager, _ := testManager(t, nil)
 	ctx := context.Background()
-	if err := storageSet(ctx, manager.db, KCTPluginID, KCTSettingsKey, json.RawMessage(`{"provider":"custom","customEndpoint":"https://translate.example:443/v1/chat/completions?mode=local","useCredential":true}`), manager.now()); err != nil {
+	if err := storageSetWithSource(ctx, manager.db, KCTPluginID, KCTSettingsKey, json.RawMessage(`{"provider":"custom","customEndpoint":"https://translate.example:443/v1/chat/completions?mode=local","useCredential":true}`), SourceBundled, manager.now()); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -150,7 +150,7 @@ func TestKCTProxyAllowsOnlyConfiguredOrFixedTranslationRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = manager.authorizeTranslationEndpoint(ctx, u, tc.method, tc.credential)
+		err = manager.authorizeTranslationEndpoint(ctx, entry{manifest: Manifest{ID: KCTPluginID}, source: SourceBundled}, u, tc.method, tc.credential)
 		if (err == nil) != tc.allowed {
 			t.Errorf("%s %s allowed=%v, err = %v", tc.method, tc.url, tc.allowed, err)
 		}

@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"enhancedkimi/internal/bridge"
 	"enhancedkimi/internal/chat"
 	"enhancedkimi/internal/config"
 	"enhancedkimi/internal/credentials"
@@ -168,20 +167,11 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 		}
 		return e
 	})
-	add("bridge", func() error {
-		s, e := bridge.New(db, app.adapter, cfg.Safe)
-		if e == nil {
-			s.UseDispatchGate(func(fn func() error) error {
-				err := cfg.Dispatch(fn)
-				if errors.Is(err, config.ErrSafeMode) {
-					return desktop.ErrSafeMode
-				}
-				return err
-			})
-			s.Register(mux)
-		}
-		return e
-	})
+	// The old task bridge (/tasks, /web-targets, /attachments) is retired; the
+	// module id stays as an empty READY so an updater that verified this module
+	// before the retirement still passes its post-update health check. The
+	// config keeps accepting modules.bridge for the same reason.
+	add("bridge", func() error { return nil })
 	add("plugins", func() error {
 		// The data directory is known before construction; the vault and the native
 		// service are not, because they are built further down. They are attached by

@@ -273,6 +273,7 @@ export async function renderSettings(ctx, element) {
       customEndpoint: endpointInput.value.trim(),
       customModel: modelInput.value.trim(),
       useCredential: useCredentialChecked,
+      endpointConfirmed: true,
     };
     if (next.provider === "custom" && !validEndpoint(next.customEndpoint)) {
       setStatus(

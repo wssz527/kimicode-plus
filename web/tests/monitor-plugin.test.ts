@@ -14,6 +14,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
+import { installMiniDomHarness, makeMiniNode } from "./helpers/monitor-dom.js";
+import {
+  activateMonitorPlugin,
+  monitorPluginCtx,
+  stubRive,
+  stubRiveCanvasElement,
+} from "./helpers/monitor-runtime.js";
+
 // 路径解析从 web/ 出发：npm test 从该包运行，与其他读文件的测试同一约定
 const source = readFileSync("../plugins/monitor/renderer.js", "utf8");
 const settingsSource = readFileSync("../plugins/monitor/settings.js", "utf8");
@@ -52,11 +60,15 @@ runtime.cancelAnimationFrame = clearTimeout;
 runtime.Event = class { type: string; constructor(type: string) { this.type = type; } };
 
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
+runtime.__monitorModuleUrl = moduleUrl;
 
 // 布局归一化是纯函数，直接从源码树的 vendor 副本导入（metrics.js 无 import、无 DOM）。
 // 用 data URL 导入，避免 tsc 要求给 vendor 的 .js 写类型声明。
 const metricsUrl = `data:text/javascript;base64,${Buffer.from(
   readFileSync("../plugins/monitor-src/vendor/metrics.js", "utf8"),
+).toString("base64")}`;
+const quotaPlansUrl = `data:text/javascript;base64,${Buffer.from(
+  readFileSync("../plugins/monitor-src/vendor/quota-plans.js", "utf8"),
 ).toString("base64")}`;
 const metricsModule = await import(metricsUrl);
 const defaults = () => metricsModule.defaultWidgetConfig();
@@ -79,6 +91,261 @@ test("the panel asks for the activity scope, not the session transcript scope", 
   assert.match(source, /["']activity["']/);
   assert.doesNotMatch(source, /["']session:[^"']*["']/);
 });
+
+test("a monthly KFC plan switches the quota bar to the month window via upstream selectQuotaPeriod", async () => {
+  // quota-plans 依赖 ./metrics.js：把两个文件一起拷进临时目录再导入
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const dir = mkdtempSync(join(tmpdir(), "quota-plans-test-"));
+  try {
+    for (const name of ["quota-plans.js", "metrics.js"]) {
+      writeFileSync(join(dir, name), readFileSync(`../plugins/monitor-src/vendor/${name}`, "utf8"));
+    }
+    const quotaPlans = await import(pathToFileURL(join(dir, "quota-plans.js")).href);
+    const { selectQuotaPeriod, isMonthlyPlan, monthlyQuota } = quotaPlans;
+    // 月度套餐：只有 monthTotal（datasource 把 limitMonth 映射成上游认识的键）
+    const monthOnly = { monthTotal: { usedRatio: 0.37, resetAt: "2026-12-31T00:00:00Z" } };
+    assert.ok(isMonthlyPlan(monthOnly));
+    assert.equal(monthlyQuota(monthOnly)?.usedRatio, 0.37);
+    const period = selectQuotaPeriod(monthOnly);
+    assert.equal(period?.period, "month");
+    assert.equal(period?.usedRatio, 0.37);
+
+    // 周套餐不应被误判成月度
+    const weekOnly = { limit7d: { usedRatio: 0.5, resetAt: "" } };
+    assert.ok(!isMonthlyPlan(weekOnly));
+    assert.equal(selectQuotaPeriod(weekOnly)?.period, "week");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a monthly-only quota payload drives the bridge into month mode and relabels the bar", async () => {
+  const harness = installMiniDomHarness(runtime);
+  try {
+    const mod = await import(`${moduleUrl}#monthly-plan`);
+    const store = new Map<string, unknown>([["kimi-statusbar.mini", "0"]]);
+    const disposers: Array<() => void> = [];
+    try {
+      await mod.activate({
+        log() {},
+        storage: {
+          list: async () => [...store.keys()],
+          get: async (k: string) => store.get(k),
+          set: async (k: string, v: unknown) => { store.set(k, v); },
+          delete: async (k: string) => { store.delete(k); },
+        },
+        core: { request: async () => null },
+        events: { on: () => ({ dispose() {} }) },
+        ui: {
+          mount(_slot: string, fn: (el: any) => () => void) {
+            const el = makeMiniNode();
+            (runtime.document as any)?.__docRoot?.append(el);
+            const unmount = () => { el.remove(); fnUnmount(); };
+            const fnUnmount = fn(el);
+            return { dispose: unmount };
+          },
+        },
+        onDispose(fn: () => void) { disposers.push(fn); },
+        activeSessionId: () => "",
+      });
+      // 月度套餐：面板只认 monthTotal 形状（datasource 的映射产物）
+      runtime.__kcm?.push({
+        v: 1,
+        type: "quota",
+        quota: { monthTotal: { usedRatio: 0.37, resetAt: new Date(Date.now() + 8 * 86400_000).toISOString() } },
+      });
+      assert.equal(runtime.document.querySelector("#ksb-week-pct")?.textContent, "37%");
+      assert.equal(runtime.document.querySelector("#ksb-week-label")?.textContent, "本月");
+      // reset 文本给出月尺度的倒计时（天数）
+      assert.match(runtime.document.querySelector("#ksb-week-reset")?.textContent || "", /\d+d/);
+    } finally {
+      for (const fn of disposers.reverse()) fn();
+    }
+  } finally {
+    harness.restore();
+  }
+});
+
+test("external account clicks go through the safe URL gate and reject non-http protocols", async () => {
+  // 1) host.js 的唯一出口：协议白名单 + noopener
+  const hostSource = monitorSource("src/host.js");
+  assert.match(hostSource, /openExternalUrl/);
+  assert.match(hostSource, /https\?:\\\s*\/\\\s*\//);
+  assert.match(hostSource, /noopener,noreferrer/);
+
+  // 2) 行为：经 renderer 的挂载容器委托，javascript: 被拒、https: 获放行
+  const harness = installMiniDomHarness(runtime);
+  const openCalls: Array<{ url: string; features: string }> = [];
+  const originalWindowOpen = runtime.window?.open;
+  runtime.window = Object.assign(Object.create(Object.prototype), runtime.window ?? {}, {
+    open(url: string, target: string, features: string) {
+      openCalls.push({ url, features });
+      return null;
+    },
+  });
+  try {
+    const mod = await import(`${moduleUrl}#safe-links`);
+    const store = new Map<string, unknown>();
+    const disposers: Array<() => void> = [];
+    try {
+      await mod.activate({
+        log() {},
+        storage: {
+          list: async () => [...store.keys()],
+          get: async (k: string) => store.get(k),
+          set: async (k: string, v: unknown) => { store.set(k, v); },
+          delete: async (k: string) => { store.delete(k); },
+        },
+        core: { request: async () => null },
+        events: { on: () => ({ dispose() {} }) },
+        ui: {
+          mount(_slot: string, fn: (el: any) => () => void) {
+            const el = makeMiniNode();
+            (runtime.document as any)?.__docRoot?.append(el);
+            const unmount = () => { el.remove(); fnUnmount(); };
+            const fnUnmount = fn(el);
+            return { dispose: unmount };
+          },
+        },
+        onDispose(fn: () => void) { disposers.push(fn); },
+        activeSessionId: () => "",
+      });
+      const hostNode = runtime.document.querySelector(".ekdp-monitor-host")!;
+      assert.ok(hostNode, "monitor host container exists");
+
+      const row = makeMiniNode("div", { class: "ksb-external-row ksb-clickable", "data-url": "javascript:alert(1)" });
+      hostNode.append(row);
+      row.dispatchClick();
+      assert.equal(openCalls.length, 0, "javascript: URLs must be rejected");
+
+      row.setAttribute("data-url", "https://platform.example.com/console");
+      row.dispatchClick();
+      assert.equal(openCalls.length, 1);
+      assert.equal(openCalls[0].url, "https://platform.example.com/console");
+      assert.equal(openCalls[0].features, "noopener,noreferrer");
+
+      // 3) 编辑模式：外部账户行是拖拽/配置目标，点击不得打开网页。
+      //    bundle 是单文件模块，内部 editing 标志从外部驱动不到；守卫钉两条：
+      //    装配层必须先查 isEditing() 再放行 openExternalUrl（顺序错守卫就是摆设），
+      //    且 vendor 的 isEditing/enterEditMode 链路真实可用。
+      const mainSource = monitorSource("src/main.js");
+      const clickHandler = /const onExternalClick = \(event\) => \{[\s\S]*?\n    \};/.exec(mainSource)?.[0] ?? "";
+      assert.ok(clickHandler, "装配层的点击委托在 main.js");
+      const guardAt = clickHandler.indexOf("isEditing()");
+      const openAt = clickHandler.indexOf("openExternalUrl(");
+      assert.ok(guardAt > 0, "点击处理器里有 isEditing 守卫");
+      assert.ok(openAt > guardAt, "isEditing 守卫先于 openExternalUrl 判断");
+      assert.match(mainSource, /isEditing[\s\S]*\} from "\.\.\/vendor\/content\/widget-structure\.js"/);
+
+      // 行为半边：vendor 真模块导入（依赖链在仓库树里解析不了，与 quota-plans
+      // 用例同一做法），验证 enterEditMode -> isEditing 的真实编辑态链路。
+      // pet-panel 会在 Rive 就绪后启动 1s 的宠物时钟且无外部 dispose 把手，
+      // 直接导入会把 node --test 的事件循环钉住，这里给空壳替身。
+      const { mkdtempSync, writeFileSync, rmSync, mkdirSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const { pathToFileURL } = await import("node:url");
+      const vendorDir = mkdtempSync(join(tmpdir(), "monitor-editmode-"));
+      try {
+        const copyVendor = (rel: string) => {
+          const parts = rel.split("/");
+          if (parts.length > 1) mkdirSync(join(vendorDir, ...parts.slice(0, -1)), { recursive: true });
+          writeFileSync(join(vendorDir, rel), readFileSync(`../plugins/monitor-src/vendor/${rel}`));
+        };
+        copyVendor("metrics.js");
+        copyVendor("i18n.js");
+        copyVendor("content/panel-state.js");
+        copyVendor("content/utils.js");
+        copyVendor("content/render.js");
+        copyVendor("panel-app/status-copy.js");
+        copyVendor("content/widget-structure.js");
+        // pet-panel 与 walkthrough 是纯浏览器交互层：给最小替身，避免把
+        // 真实的 Rive 时钟定时器带进测试进程（它会钉住事件循环）
+        writeFileSync(join(vendorDir, "content", "pet-panel.js"), [
+          "export const petStart = () => {};",
+          "export const petHandleToggle = () => {};",
+          "export const petSyncRendering = () => {};",
+          "",
+        ].join("\n"));
+        writeFileSync(join(vendorDir, "content", "walkthrough.js"), [
+          "export const start = () => {};",
+          "",
+        ].join("\n"));
+        const { enterEditMode, exitEditMode, isEditing } = await import(
+          pathToFileURL(join(vendorDir, "content", "widget-structure.js")).href
+        );
+        // enterEditMode 只要求 panel.els.widget 存在：从 vendor panel 单例挂一个
+        // 最小 widget 节点，编辑态类名与退出清理都走真实上游代码。
+        const panelMod = await import(pathToFileURL(join(vendorDir, "content", "panel-state.js")).href);
+        const editWidget = makeMiniNode("div", { id: "ksb-widget" });
+        panelMod.panel.els = { widget: editWidget };
+        enterEditMode();
+        assert.ok(isEditing(), "enterEditMode 后处于编辑态");
+        assert.ok(editWidget.classList.contains("ksb-editing"), "编辑类挂在真实 widget 节点上");
+      } finally {
+        rmSync(vendorDir, { recursive: true, force: true });
+      }
+    } finally {
+      for (const fn of disposers.reverse()) fn();
+    }
+  } finally {
+    if (originalWindowOpen === undefined) delete runtime.window.open;
+    else runtime.window.open = originalWindowOpen;
+    harness.restore();
+  }
+});
+
+test("deactivate clears listeners and globals, and re-activation repaints from a clean state", async () => {
+  const harness = installMiniDomHarness(runtime);
+  try {
+    const mod = await import(`${moduleUrl}#reactivate`);
+    const store = new Map<string, unknown>();
+    const listenerCount = () => runtime.document.getListenerCount() + runtime.windowEventCounts();
+    const firstDisposers: Array<() => void> = [];
+    try {
+      await mod.activate(monitorPluginCtx(runtime, store, firstDisposers));
+      assert.ok(runtime.__kcm, "first activation installs the bridge");
+      const listenersWhileActive = listenerCount();
+      assert.ok(listenersWhileActive > 0, "panel registers listeners while active");
+      for (const fn of firstDisposers.reverse()) fn();
+      assert.equal(runtime.__kcm, undefined, "bridge global removed on dispose");
+      assert.equal(runtime.chrome, undefined, "chrome shim removed on dispose");
+      assert.equal(listenerCount(), 0, "no listener survives deactivation");
+
+      // 第二次激活：面板从空状态重建并正常重绘
+      const secondDisposers: Array<() => void> = [];
+      try {
+        await mod.activate(monitorPluginCtx(runtime, store, secondDisposers));
+        const bridge: any = runtime.__kcm;
+        assert.ok(bridge, "second activation reinstalls the bridge");
+        bridge.push({
+          v: 1,
+          type: "event",
+          sessionId: "s1",
+          event: { type: "turn.step.completed", session_id: "s1", agent_id: "main", seq: 1, kcmReplay: true, kcmSkipDaily: true, payload: { stepId: "s-1", model: "m", usage: { inputOther: 10, inputCacheRead: 0, inputCacheCreation: 0, output: 5 } } },
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(
+          runtime.document.querySelector("#ksb-input-tokens")?.textContent,
+          "10",
+          "panel repaints input tokens after re-activation",
+        );
+      } finally {
+        for (const fn of secondDisposers.reverse()) fn();
+      }
+      assert.equal(runtime.__kcm, undefined, "second dispose also cleans up");
+    } finally {
+      // 兜底：激活失败时也要释放
+      for (const fn of firstDisposers.reverse()) fn();
+    }
+  } finally {
+    harness.restore();
+  }
+});
+
 
 test("the shipped default layout keeps the pet and both quota bars in the mini zone", () => {
   // 布局是 JS 对象字面量（键无引号），不要当 JSON 解析：用 normalizeWidgetConfig
@@ -283,8 +550,98 @@ test("deactivate clears timers, listeners, globals and rive instance", async () 
   }
 });
 
+test("disposing during a pending activate must not throw or leave anything behind", async () => {
+  // dispose 落在 activate 的第一个 await（storage 读取）挂起期间：旧代码的
+  // 释放回调引用尚未声明的作用域变量会抛 ReferenceError 并中断整条清理链，
+  // await 恢复后还会继续挂载观察器并启动数据源。
+  const harness = installMiniDomHarness(runtime);
+  const origRive = runtime.rive;
+  const origGetById = runtime.document.getElementById;
+  const origCreateElement = runtime.document.createElement;
+  const regionStub = stubElement();
+  const widgetStub = { ...stubElement(), querySelector: () => regionStub };
+  runtime.document.getElementById = (id: string) => (id === "ksb-widget" ? widgetStub : null);
+  runtime.document.createElement = () => {
+    const node = stubElement();
+    node.querySelector = () => regionStub;
+    return node;
+  };
+  runtime.rive = {
+    RuntimeLoader: { setWasmUrl() {}, setWasmFallbackUrl() {} },
+    Fit: { Contain: "contain" },
+    Alignment: { Center: "center" },
+    Rive: class { cleanup() {} stop() {} play() {} startRendering() {} stopRendering() {} },
+  };
+  try {
+    const mod = await import(`${moduleUrl}#dispose-mid-activate`);
+    const store = new Map<string, unknown>();
+    const requested: string[] = [];
+    let releaseStorage: (() => void) | null = null;
+    const storageGate = new Promise<void>((resolve) => { releaseStorage = resolve; });
+    const disposers: Array<() => void> = [];
+    const activatePromise = mod.activate({
+      log() {},
+      storage: {
+        list: async () => [...store.keys()],
+        get: async (k: string) => {
+          requested.push(k);
+          if (k === "kimi-statusbar.config") await storageGate;
+          return store.get(k);
+        },
+        set: async (k: string, v: unknown) => { store.set(k, v); },
+        delete: async (k: string) => { store.delete(k); },
+      },
+      core: { request: async () => null },
+      events: { on: () => ({ dispose() {} }) },
+      ui: {
+        mount(_slot: string, fn: (el: any) => () => void) {
+          const el = stubElement();
+          const unmount = fn(el);
+          return { dispose: unmount };
+        },
+      },
+      onDispose(fn: () => void) { disposers.push(fn); },
+      activeSessionId: () => "",
+    });
+
+    // activate 挂在 storage.get 上时触发停用
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(requested.includes("kimi-statusbar.config"), "activate 已推进到配置读取");
+    let disposeError: unknown = null;
+    try {
+      for (const fn of disposers.reverse()) fn();
+    } catch (error) {
+      disposeError = error;
+    }
+    assert.equal(disposeError, null, "挂起期间停用不得抛 ReferenceError/任何异常");
+
+    // 放行挂起的 Promise，await activate 收尾：不得继续挂载或轮询
+    (releaseStorage as (() => void) | null)?.();
+    let activateError: unknown = null;
+    try {
+      await activatePromise;
+    } catch (error) {
+      activateError = error;
+    }
+    assert.equal(activateError, null, "恢复后 activate 应安静退出");
+    assert.equal(runtime.__kcm, undefined, "bridge shim 已清理");
+    assert.equal(runtime.chrome, undefined, "chrome shim 已清理");
+    assert.equal(
+      runtime.document.head.children.filter?.((n: any) => n?.attrs?.["data-ekdp-monitor"] !== undefined).length ?? 0,
+      0,
+      "document.head 无残留 <style data-ekdp-monitor>",
+    );
+  } finally {
+    runtime.rive = origRive;
+    runtime.document.getElementById = origGetById;
+    runtime.document.createElement = origCreateElement;
+    harness.restore();
+  }
+});
+
 test("external provider rows carry consoleUrl for click navigation", () => {
-  assert.match(monitorSource("vendor/content/widget-structure.js"), /openExternalUrl\(target\.dataset\.url\)/);
+  // 点击委托已迁到装配层（vendor 保持纯净上游）；渲染层写 data-url（patch 0002）
+  assert.match(monitorSource("src/main.js"), /openExternalUrl\(target\.dataset\.url\)/);
   assert.match(source, /ksb-external-row/);
   assert.match(source, /data-url/);
   assert.match(source, /consoleUrl/);
@@ -406,8 +763,138 @@ test("host localStorage shim scopes only monitor keys and passes official keys t
   }
 });
 
-test("replayed cache.turns do not accumulate into kcm.daily.v2 and 30d history is authoritative", async () => {
+test("quota windows keep monthTotal and monthCode separate in both datasource paths", async () => {
   const dsSource = readFileSync("../plugins/monitor-src/src/datasource.js", "utf8");
+  const dsUrl = `data:text/javascript;base64,${Buffer.from(dsSource).toString("base64")}`;
+  const { startDatasource } = await import(dsUrl);
+
+  const pushed: any[] = [];
+  // 核心按顺序给出 limit_month_total（月度总额）与 limit_month_code（Kimi Code 子额度）
+  const ctx = {
+    log() {},
+    core: {
+      request: async (action: string) => {
+        if (action === "quota.balances") {
+          return {
+            schemaVersion: 1,
+            cards: [],
+            kimiCode: {
+              status: "ok",
+              observedAt: "2026-12-02T08:00:00Z",
+              windows: [
+                { key: "limit_month_total", usedRatio: 0.37, resetAt: "2026-12-31T00:00:00Z" },
+                { key: "limit_month_code", usedRatio: 0.82, resetAt: "2026-12-31T00:00:00Z" },
+              ],
+            },
+          };
+        }
+        return null;
+      },
+    },
+    events: { on: () => ({ dispose() {} }) },
+  };
+  const ds = startDatasource(ctx, (msg: any) => pushed.push(msg), () => "panel", () => true);
+  try {
+    await ds.start();
+    const quotaMsg = pushed.find((m) => m.type === "quota");
+    assert.ok(quotaMsg, "quota.balances 推出 quota 消息");
+    assert.equal(quotaMsg.quota.monthTotal?.usedRatio, 0.37, "月度总额不被子额度覆盖");
+    assert.equal(quotaMsg.quota.monthCode?.usedRatio, 0.82, "Kimi Code 子额度单独映射");
+  } finally {
+    ds.dispose();
+  }
+});
+
+test("cache.summary month windows also split monthTotal from monthCode", async () => {
+  const dsSource = readFileSync("../plugins/monitor-src/src/datasource.js", "utf8");
+  const dsUrl = `data:text/javascript;base64,${Buffer.from(dsSource).toString("base64")}`;
+  const { startDatasource } = await import(dsUrl);
+
+  const pushed: any[] = [];
+  const summary = {
+    quota: {
+      state: "AVAILABLE",
+      value: {
+        quota: {
+          usages: {
+            limit_month_total: { usedRatio: 0.37, resetAt: "2026-12-31T00:00:00Z" },
+            limit_month_code: { usedRatio: 0.82, resetAt: "2026-12-31T00:00:00Z" },
+          },
+        },
+      },
+    },
+  };
+  const ctx = {
+    log() {},
+    core: {
+      request: async (action: string) => (action === "cache.summary" ? summary : null),
+    },
+    events: { on: () => ({ dispose() {} }) },
+  };
+  const ds = startDatasource(ctx, (msg: any) => pushed.push(msg), () => "panel", () => false);
+  try {
+    await ds.start();
+    const quotaMsg = pushed.find((m) => m.type === "quota");
+    assert.ok(quotaMsg, "cache.summary 推出 quota 消息");
+    assert.equal(quotaMsg.quota.monthTotal?.usedRatio, 0.37);
+    assert.equal(quotaMsg.quota.monthCode?.usedRatio, 0.82);
+  } finally {
+    ds.dispose();
+  }
+});
+
+test("a monthCode-only plan still drives the month window through the fallback", async () => {
+  // 上游 monthlyQuota 读 monthTotal ?? monthCode：只有子额度时也要显示月窗口
+  const harness = installMiniDomHarness(runtime);
+  try {
+    const mod = await import(`${moduleUrl}#month-code-only`);
+    const store = new Map<string, unknown>([["kimi-statusbar.mini", "0"]]);
+    const disposers: Array<() => void> = [];
+    try {
+      await mod.activate(monitorPluginCtx(runtime, store, disposers));
+      runtime.__kcm?.push({
+        v: 1,
+        type: "quota",
+        quota: { monthCode: { usedRatio: 0.64, resetAt: new Date(Date.now() + 8 * 86400_000).toISOString() } },
+      });
+      assert.equal(runtime.document.querySelector("#ksb-week-pct")?.textContent, "64%");
+      assert.equal(runtime.document.querySelector("#ksb-week-label")?.textContent, "本月");
+      assert.match(runtime.document.querySelector("#ksb-week-reset")?.textContent || "", /\d+d/);
+    } finally {
+      for (const fn of disposers.reverse()) fn();
+    }
+  } finally {
+    harness.restore();
+  }
+});
+
+test("when monthTotal and monthCode coexist the panel shows the total, not the subset", async () => {
+  const harness = installMiniDomHarness(runtime);
+  try {
+    const mod = await import(`${moduleUrl}#month-coexist`);
+    const store = new Map<string, unknown>([["kimi-statusbar.mini", "0"]]);
+    const disposers: Array<() => void> = [];
+    try {
+      await mod.activate(monitorPluginCtx(runtime, store, disposers));
+      runtime.__kcm?.push({
+        v: 1,
+        type: "quota",
+        quota: {
+          monthTotal: { usedRatio: 0.37, resetAt: new Date(Date.now() + 8 * 86400_000).toISOString() },
+          monthCode: { usedRatio: 0.82, resetAt: new Date(Date.now() + 8 * 86400_000).toISOString() },
+        },
+      });
+      assert.equal(runtime.document.querySelector("#ksb-week-pct")?.textContent, "37%", "展示总额 37% 而不是子额度 82%");
+      assert.equal(runtime.document.querySelector("#ksb-week-label")?.textContent, "本月");
+    } finally {
+      for (const fn of disposers.reverse()) fn();
+    }
+  } finally {
+    harness.restore();
+  }
+});
+
+test("replayed cache.turns do not accumulate into kcm.daily.v2 and 30d history is authoritative", async () => {  const dsSource = readFileSync("../plugins/monitor-src/src/datasource.js", "utf8");
   const dsUrl = `data:text/javascript;base64,${Buffer.from(dsSource).toString("base64")}`;
   const { startDatasource } = await import(dsUrl);
 
@@ -989,5 +1476,120 @@ test("an account switch drops quota and usage responses that were already in fli
     assert.ok(requestCount >= 2, "the switch must trigger a fresh read instead of reusing the old page");
   } finally {
     ds.dispose();
+  }
+});
+
+test("disposing while loadWidgetConfig is awaiting storage must not re-apply sidebarTidy", async () => {
+  const harness = installMiniDomHarness(runtime);
+  const riveHandle = stubRive(runtime);
+  const canvasHandle = stubRiveCanvasElement(runtime);
+  try {
+    const mod = await import(`${moduleUrl}#dispose-mid-load-widget-config`);
+    const tidyConfig = {
+      ...defaults(),
+      modules: {
+        ...defaults().modules,
+        pet: { ...defaults().modules.pet, sidebarTidy: true },
+      },
+    };
+    const store = new Map<string, unknown>([["kimi-statusbar.config", tidyConfig]]);
+    const disposers: Array<() => void> = [];
+    let releaseConfigGet: ((value: Record<string, unknown>) => void) | null = null;
+    let configGetCalled = false;
+
+    const baseCtx = monitorPluginCtx(runtime, store, disposers);
+    const ctx = {
+      ...baseCtx,
+      ui: {
+        mount(slot: string, fn: (el: any) => () => void) {
+          // mount 在 bindStorage 装好 chrome shim 之后、loadWidgetConfig 之前同步执行
+          const origGet = runtime.chrome?.storage?.local?.get;
+          if (origGet && runtime.chrome?.storage?.local) {
+            runtime.chrome.storage.local.get = (keys: unknown) => {
+              if (keys === "kimi-statusbar.config") {
+                configGetCalled = true;
+                return new Promise((resolve) => {
+                  releaseConfigGet = resolve;
+                });
+              }
+              return origGet(keys);
+            };
+          }
+          return baseCtx.ui.mount(slot, fn);
+        },
+      },
+    };
+
+    const activatePromise = mod.activate(ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(configGetCalled, "activate must reach loadWidgetConfig's chrome.storage.local.get");
+
+    for (const fn of disposers.reverse()) fn();
+    assert.equal(
+      runtime.document.documentElement.classList.contains("ksb-sidebar-tidy"),
+      false,
+      "dispose must remove ksb-sidebar-tidy",
+    );
+
+    (releaseConfigGet as ((value: Record<string, unknown>) => void) | null)?.({ "kimi-statusbar.config": tidyConfig });
+    await activatePromise;
+    assert.equal(
+      runtime.document.documentElement.classList.contains("ksb-sidebar-tidy"),
+      false,
+      "resolving a pending loadWidgetConfig after dispose must not re-add ksb-sidebar-tidy",
+    );
+  } finally {
+    canvasHandle.restore();
+    riveHandle.restore();
+    harness.restore();
+  }
+});
+
+test("header stat and pet ball openDataLink use noopener,noreferrer", async () => {
+  const harness = installMiniDomHarness(runtime);
+  const riveHandle = stubRive(runtime);
+  const origOpen = runtime.window.open;
+  const origHTMLCanvas = runtime.HTMLCanvasElement;
+  const opened: Array<[string, string, string]> = [];
+  runtime.window.open = (url: string, target: string, features: string) => {
+    opened.push([url, target, features]);
+    return null;
+  };
+  runtime.HTMLCanvasElement = Object;
+  const disposers: Array<() => void> = [];
+  try {
+    const mod = await import(`${moduleUrl}#open-data-link-safe`);
+    const base = defaults();
+    const cfg = {
+      ...base,
+      orderFull: ["header", "pet", ...base.orderFull.filter((id: string) => id !== "header" && id !== "pet")],
+      orderHidden: base.orderHidden.filter((id: string) => id !== "header" && id !== "pet"),
+      modules: {
+        ...base.modules,
+        header: { ...base.modules.header, show: "full", dataLink: "console" },
+        pet: { ...base.modules.pet, show: "full", ballLink: "subscription" },
+      },
+    };
+    const store = new Map<string, unknown>([["kimi-statusbar.config", cfg]]);
+    await mod.activate(monitorPluginCtx(runtime, store, disposers));
+
+    const headerStat = runtime.document.querySelector(".ksb-header-stat");
+    assert.ok(headerStat, "header stat pill must be mounted");
+    headerStat.dispatchClick();
+
+    const petCanvas = runtime.document.getElementById("ksb-pet-canvas");
+    assert.ok(petCanvas, "pet ball canvas must be mounted");
+    petCanvas.dispatchClick();
+
+    assert.deepEqual(opened, [
+      ["https://www.kimi.com/code/console", "_blank", "noopener,noreferrer"],
+      ["https://www.kimi.com/membership/subscription?tab=quota", "_blank", "noopener,noreferrer"],
+    ]);
+  } finally {
+    for (const fn of disposers.reverse()) fn();
+    runtime.window.open = origOpen;
+    runtime.HTMLCanvasElement = origHTMLCanvas;
+    riveHandle.restore();
+    harness.restore();
   }
 });

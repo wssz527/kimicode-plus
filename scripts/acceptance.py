@@ -12,7 +12,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
-from scenarios import verify_bridge, verify_plugin_safe_mode, verify_plugins, verify_registry_usage
+from scenarios import verify_plugin_safe_mode, verify_plugins, verify_registry_usage
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -114,7 +114,11 @@ def run(binary):
             health = core.request('/health')
             assert health['status'] == 'OK'
             assert all(v['state'] == 'READY' for v in health['modules']), health
-            results.append('core independent readiness and all enabled modules')
+            assert next(v for v in health['modules'] if v['id'] == 'bridge')['state'] == 'READY'
+            results.append('core independent readiness, all enabled modules and retired bridge READY placeholder')
+            core.request('/tasks', expected=404)
+            core.request('/web-targets', expected=404)
+            results.append('retired task-bridge routes answer 404')
             with OPENER.open(core.base + '/', timeout=10) as response:
                 html = response.read().decode()
                 assert '<script type="module"' in html and '/assets/' in html, 'embedded React production build missing'
@@ -141,7 +145,6 @@ def run(binary):
             assert len(messages['messages']) == 2
             results.append('independent lightweight Mock chat and durable message idempotency')
             verify_registry_usage(core, results)
-            recovery = verify_bridge(core, results)
             plugins = verify_plugins(core, results, folder)
             settings = core.request('/settings')
             settings['safeMode'] = True
@@ -154,25 +157,19 @@ def run(binary):
             core = Core(binary, folder)
             assert core.request('/health')['safeMode'] is True
             assert len(core.request('/chat/threads/' + thread['id'])['messages']) == 2
-            records = {v['id']: v for v in core.request('/tasks')['items']}
-            assert records[recovery['thirdId']]['state'] == 'DELIVERED'
-            assert records[recovery['id']]['state'] == 'UNKNOWN'
-            core.request('/tasks', {'intent': 'release-empty:1', 'task': recovery['task'], 'confirmed': True}, expected=409)
             assert len(core.request('/gateways')['items']) > 0
             assert core.request('/usage/summary')['requests'] == 6
-            results.append('SQLite usage, chat, delivered/unknown outbox and safe mode recover after restart')
+            results.append('SQLite usage, chat and safe mode recover after restart')
             settings = core.request('/settings')
             settings['safeMode'] = False
             core.request('/settings', settings, method='PUT')
-            replayed = core.request('/tasks', {'intent': 'release-empty:1', 'task': recovery['task'], 'confirmed': True})
-            assert replayed['state'] == 'UNKNOWN' and replayed['replayed'] is True
             assert core.request('/plugins/' + plugins['bundled'] + '/enable', {})['state'] == 'ENABLED'
             results.append('leaving safe mode permits a fresh plugin activation')
             previous_token = core.token
             core.stop(hard=True)
             core = Core(binary, folder)
             assert core.token != previous_token
-            assert core.request('/tasks/' + recovery['id'] + '/reconcile', {})['state'] == 'UNKNOWN'
+            assert core.request('/tasks/' + 'retired' + '/reconcile', {}, expected=404)
             assert core.request('/health')['safeMode'] is False
             assert core.request('/usage/summary')['requests'] == 6
             results.append('hard process termination releases ownership, recovers history and rotates pairing credentials')

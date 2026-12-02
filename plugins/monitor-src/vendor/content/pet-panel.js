@@ -17,11 +17,8 @@ import { create as createRoamPet } from '../pet/sprites.js';
 
 // 资产取自 kimi.com 前端公开 CDN（对话头像），运行时 @rive-app/canvas-lite 本地打包。
 // 沿用 2.0.0 的命名动画方式：动作直接播放，颜色独立由 CSS 表达。
-// 资产在构建期内联成 data URL，由 initPet 注入。这里不能读
-// chrome.runtime.getURL：模块求值时宿主替身尚未安装，而且插件的激活与释放
-// 必须成对发生。
-const PET_RIV_ASSET = 'rive/kimi_avatar_web-PnsTWI-X.riv';
-const PET_WASM_ASSET = 'rive/rive.wasm';
+const PET_RIV_URL = chrome.runtime.getURL('rive/kimi_avatar_web-PnsTWI-X.riv');
+const PET_WASM_URL = chrome.runtime.getURL('rive/rive.wasm');
 const PET_IDLE_ANIM = 'paopao';
 const PET_LOADING_ANIM = 'loading';
 const PET_DONE_ANIM = 'stars';
@@ -68,7 +65,7 @@ const PET_ACTIVE_ID_STORAGE_KEY = 'kimi-statusbar.petActiveId';
 const PET_POS_STORAGE_KEY = 'kimi-statusbar.petPos';
 // 环视常开（仅 v2 图集生效）：popup 已隐藏该开关，不再读 petLook 存储键
 const PET_SCALE_STORAGE_KEY = 'kimi-statusbar.petScale'; // 宠物大小（百分比 50–150）
-const PET_LOOK_RADIUS = 400;
+const PET_LOOK_RADIUS = 200;
 let roamPet = null;
 let roamPetStarting = false;
 let roamPetEnabledFlag = false;
@@ -76,11 +73,10 @@ let roamPetAssetUrl = '';
 let roamPetPos = null;
 let roamPetScale = 1;
 
-// 装配时注入的生命周期依赖（content.js）
+// 装配时注入的生命周期依赖（Web content.js / 客户端 panel-app.js）
 let deps = {
   isDisposed: () => false,
-  getSessionId: () => '',
-  assets: {}
+  getSessionId: () => ''
 };
 
 export function initPet(nextDeps) {
@@ -281,10 +277,10 @@ export function petStart() {
   }
   if (!panel.els?.petCanvas) return;
   // wasm 强制走本地，禁用 CDN 回退（扩展不允许远程代码）
-  api.RuntimeLoader.setWasmUrl(deps.assets?.[PET_WASM_ASSET] || '');
+  api.RuntimeLoader.setWasmUrl(PET_WASM_URL);
   api.RuntimeLoader.setWasmFallbackUrl(null);
   const instance = new api.Rive({
-    src: deps.assets?.[PET_RIV_ASSET] || '',
+    src: PET_RIV_URL,
     canvas: panel.els.petCanvas,
     autoplay: false,
     fit: api.Fit?.Contain,
@@ -365,11 +361,6 @@ export function disposePet() {
   if (petClockTimer) clearInterval(petClockTimer);
   petClockTimer = null;
   petClearIdleAmbient();
-  // The bound-canvas marker outlives the element it describes. A later mount
-  // creates a new canvas; without this the click listener would never be bound
-  // again because the marker still pointed at the old one.
-  petClickBoundCanvas = null;
-  petCanvasEl = null;
   if (petRive) {
     try {
       petRive.cleanup();
@@ -470,6 +461,25 @@ export async function roamPetLoadConfig() {
   }
   if (deps.isDisposed()) return;
   roamPetApplyEnabled(roamPetEnabledFlag);
+}
+
+export function roamPetApplyDesktopConfig(config) {
+  if (deps.isDisposed()) return;
+  const enabled = config?.enabled === true;
+  const activeId = typeof config?.activeId === 'string' ? config.activeId : '';
+  const scale = roamPetClampScale(config?.scale);
+  const revision = typeof config?.revision === 'number' ? config.revision : 0;
+  const assetExt = config?.assetExt === 'png' ? 'png' : 'webp';
+  const assetUrl = enabled && activeId
+    ? `/kcm/pet/active.${assetExt}?v=${encodeURIComponent(revision)}`
+    : '';
+  const rebuild = assetUrl !== roamPetAssetUrl || scale !== roamPetScale;
+  roamPetEnabledFlag = enabled;
+  roamPetAssetUrl = assetUrl;
+  roamPetScale = scale;
+  if (rebuild) roamPetStop();
+  if (enabled && assetUrl) roamPetStart();
+  else if (!enabled) roamPetStop();
 }
 
 // 经 background 从素材库取当前宠物的 data URL（未安装/未选择时为空串）

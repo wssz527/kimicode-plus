@@ -294,17 +294,25 @@ func (s *Store) DeletePluginData(ctx context.Context, pluginID string) error {
 }
 
 func (s *Store) InsertRun(ctx context.Context, run RunRecord) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO scheduler_runs(
+	res, err := s.db.ExecContext(ctx, `INSERT INTO scheduler_runs(
 		id, task_id, plugin_id, task_name, trigger_kind, mode, session_id, session_title,
 		model, effort, permission_mode, status, failure_kind, message, unread, archived, archive_error,
 		scheduled_for, started_at, finished_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+	  WHERE EXISTS (SELECT 1 FROM scheduler_tasks WHERE id=? AND plugin_id=?)`,
 		run.ID, run.TaskID, run.PluginID, run.TaskName, run.TriggerKind, run.Mode, run.SessionID, run.SessionTitle,
 		run.Model, run.Effort, run.PermissionMode, run.Status, run.FailureKind, run.Message,
 		boolToInt(run.Unread), boolToInt(run.Archived), run.ArchiveError,
 		run.ScheduledFor, run.StartedAt, run.FinishedAt,
+		run.TaskID, run.PluginID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) UpdateRun(ctx context.Context, run RunRecord) error {

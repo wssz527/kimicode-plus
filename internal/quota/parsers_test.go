@@ -130,6 +130,85 @@ func TestBigModelWithoutAWindowIsAFailure(t *testing.T) {
 	}
 }
 
+// TestPlanWindowRecognizesNumericAndStringUnits drives planWindowLabel through
+// ParseBigModelQuota. Zhipu's Coding Plan sends the unit as a numeric code
+// (3 hour, 5 month, 6 week) which arrived as a JSON number, so a string-only
+// read left `number: 1, unit: 6` as one plain minute and labelled a week "5h".
+func TestPlanWindowRecognizesNumericAndStringUnits(t *testing.T) {
+	labelOf := func(t *testing.T, limit string) string {
+		t.Helper()
+		parsed, code := quota.ParseBigModelQuota(decode(t, `{"data":{"limits":[`+limit+`"percentage":1}]}}`))
+		if code != "" || len(parsed.Records) != 1 {
+			t.Fatalf("%s: parsed %+v code %q", limit, parsed, code)
+		}
+		if parsed.Records[0].WindowLabel == nil {
+			t.Fatalf("%s: the limit carried no window label", limit)
+		}
+		return *parsed.Records[0].WindowLabel
+	}
+	cases := []struct {
+		limit string
+		want  string
+	}{
+		{`{"type":"HOURLY","number":1,"unit":3,`, "5h"},
+		{`{"type":"HOURLY","number":1,"unit":"3",`, "5h"},
+		{`{"type":"MONTHLY","number":1,"unit":5,`, "1M"},
+		{`{"type":"MONTHLY","number":1,"unit":"5",`, "1M"},
+		{`{"type":"WEEKLY","number":1,"unit":6,`, "1w"},
+		{`{"type":"WEEKLY","number":1,"unit":"6",`, "1w"},
+		{`{"type":"HOURLY","number":1,"unit":"hour",`, "5h"},
+		{`{"type":"HOURLY","number":1,"unit":"h",`, "5h"},
+		{`{"type":"DAILY","number":1,"unit":"day",`, "1w"},
+		{`{"type":"DAILY","number":1,"unit":"d",`, "1w"},
+		{`{"type":"WEEKLY","number":1,"unit":"week",`, "1w"},
+		{`{"type":"WEEKLY","number":1,"unit":"w",`, "1w"},
+		{`{"type":"MONTHLY","number":1,"unit":"month",`, "1M"},
+		{`{"type":"MONTHLY","number":1,"unit":"M",`, "1M"},
+		{`{"type":"TIME_LIMIT","number":1,"unit":5,`, "MCP"},
+		{`{"type":"TIME_LIMIT","number":1,"unit":"month",`, "MCP"},
+	}
+	for _, item := range cases {
+		if got := labelOf(t, item.limit); got != item.want {
+			t.Fatalf("%s: label %q, want %q", item.limit, got, item.want)
+		}
+	}
+	// An unknown unit code keeps the old behaviour: the number alone is minutes,
+	// which lands in the 5-hour bucket.
+	if got := labelOf(t, `{"type":"HOURLY","number":1,"unit":2,`); got != "5h" {
+		t.Fatalf("unknown unit code: label %q, want 5h", got)
+	}
+}
+
+// TestPlanWindowFallsBackFromEmptyUnit covers the reply shape that carries both
+// fields with `unit` present but empty: missing, blank and whitespace-only
+// values must all fall through to `windowUnit`, including its numeric spelling.
+func TestPlanWindowFallsBackFromEmptyUnit(t *testing.T) {
+	labelOf := func(t *testing.T, limit string) string {
+		t.Helper()
+		parsed, code := quota.ParseBigModelQuota(decode(t, `{"data":{"limits":[`+limit+`"percentage":1}]}}`))
+		if code != "" || len(parsed.Records) != 1 {
+			t.Fatalf("%s: parsed %+v code %q", limit, parsed, code)
+		}
+		if parsed.Records[0].WindowLabel == nil {
+			t.Fatalf("%s: the limit carried no window label", limit)
+		}
+		return *parsed.Records[0].WindowLabel
+	}
+	for _, item := range []struct {
+		limit string
+		want  string
+	}{
+		{`{"type":"WEEKLY","number":1,"unit":"","windowUnit":"week",`, "1w"},
+		{`{"type":"WEEKLY","number":1,"unit":"   ","windowUnit":6,`, "1w"},
+		{`{"type":"MONTHLY","number":1,"unit":"","windowUnit":5,`, "1M"},
+		{`{"type":"WEEKLY","number":1,"unit":null,"windowUnit":"week",`, "1w"},
+	} {
+		if got := labelOf(t, item.limit); got != item.want {
+			t.Fatalf("%s: label %q, want %q", item.limit, got, item.want)
+		}
+	}
+}
+
 func TestMiniMaxPlanReadsRemainingPercentAsUsed(t *testing.T) {
 	parsed, code := quota.ParseMiniMaxPlan(decode(t, miniMaxPlan))
 	if code != "" {

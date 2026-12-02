@@ -626,7 +626,7 @@ function DiagnosticsSection({
   }
   const running = status.host.running === true;
   const daily = status.host.dailyInstance === true;
-  const modules = health?.modules ?? [];
+  const modules = (health?.modules ?? []).filter(module => module.id !== "bridge");
   const log = diagnostics?.attachLog;
   const notices = diagnostics?.notices;
   const detectedVersion = contracts?.appVersion || status.host.appVersion || status.last?.appVersion || "未知";

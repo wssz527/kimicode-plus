@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """0.1.1 regressions against an isolated release executable, without inference."""
 import argparse
-import copy
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +9,6 @@ import tempfile
 import urllib.error
 import urllib.request
 from acceptance import Core, OPENER
-from scenarios import task_for, submit_previewed
 
 
 def raw_request(core, path, data=None, headers=None, expected=200):
@@ -65,46 +63,14 @@ def run(binary, public):
                 assert db.execute('SELECT base_url FROM registry_providers WHERE id=?', ('my.gateway',)).fetchone()[0] == provider['baseUrl']
             results.append('F01 F02 F03 F07: loopback, dotted ID, no-op re-pair edit, stale provider/capability rejection, rollback conflict, name and automatic restore, SQLite')
 
-            data = b'original durable attachment\x00\x01\xff\n'
-            digest = hashlib.sha256(data).hexdigest()
-            blob = json.loads(raw_request(core, '/attachments', data, {'Content-Type': 'application/octet-stream', 'X-Attachment-SHA256': digest, 'X-Attachment-Type': 'application/octet-stream'}, expected=201))
-            assert blob['status'] == 'STORED'
-            task = task_for(core.request('/sessions')['items'][0], 'review-file')
-            task['attachments'] = [{**blob, 'name': 'selected.bin'}]
-            preview = core.request('/tasks/preview', {'task': task})
-            assert 'dataBase64' not in json.dumps(preview)
-            core.stop()
-            core = Core(binary, folder)
-            out = core.request('/tasks', {'task': preview['task'], 'intent': 'review-file:1', 'confirmed': True, 'confirmationHash': preview['confirmationHash']})
-            assert out['state'] == 'DELIVERED' and out['receipt']['transport'] == 'MOCK_CODE'
-            assert out['receipt']['attachments'][0]['status'] == 'UPLOADED'
-            download = '/tasks/' + out['id'] + '/attachments/' + blob['blobRef']
-            assert hashlib.sha256(raw_request(core, download)).hexdigest() == digest
-            core.request('/attachments/collect', {})
-            assert raw_request(core, download) == data
-            raw_request(core, '/tasks/' + out['id'] + '/attachments/unapproved', expected=404)
-            scoped = core.request('/pair', {'pairingToken': core.token, 'permissions': ['models:read']}, token=False)
-            raw_request(core, download, headers={'Authorization': 'Bearer ' + scoped['sessionToken']}, expected=403)
-            results.append('F04: binary upload, byte-free preview, restart before dispatch, validated attachment receipt, scoped durable download and GC retention')
-
-            session = core.request('/sessions')['items'][0]
-            bad = task_for(session, 'wrong-project')
-            bad['projectId'] = 'another-project'
-            core.request('/tasks', {'task': bad, 'intent': 'wrong-project:1', 'confirmed': True}, expected=409)
-            web = task_for(session, 'web-target')
-            web['direction'] = 'CODE_TO_CHAT'
-            web['webTarget'] = core.request('/web-targets')['items'][0]
-            wrong = copy.deepcopy(web)
-            wrong['webTarget']['threadId'] = 'different-thread'
-            core.request('/tasks', {'task': wrong, 'intent': 'wrong-web:1', 'confirmed': True}, expected=409)
-            delivered = submit_previewed(core, web, 'web-target:1')
-            assert delivered['receipt']['transport'] == 'MOCK_WEB'
-            settings = core.request('/settings')
-            core.request('/settings', {**settings, 'safeMode': True}, method='PUT')
-            core.request('/tasks', {'task': task_for(session, 'safe-block'), 'intent': 'safe-block:1', 'confirmed': True}, expected=409)
-            settings = core.request('/settings')
-            core.request('/settings', {**settings, 'safeMode': False}, method='PUT')
-            results.append('F05: actual project and explicit web target binding; separate MOCK_CODE/MOCK_WEB receipts; safe mode refusal')
+            # The retired task bridge no longer serves /attachments, /tasks,
+            # /tasks/preview or /web-targets: the module keeps its READY
+            # placeholder for updater health checks, but every old route is 404.
+            for path, method in [('/attachments', 'POST'), ('/attachments/collect', 'POST'),
+                                 ('/tasks', 'POST'), ('/tasks/preview', 'POST'),
+                                 ('/web-targets', 'GET')]:
+                raw_request(core, path, b'{}' if method == 'POST' else None, expected=404)
+            results.append('F04: retired task-bridge upload, preview and dispatch routes answer 404 while the module stays READY')
 
             event = {'providerId': 'synthetic', 'model': 'm', 'requestId': 'life', 'attemptId': '1', 'sessionId': 'isolated', 'projectId': 'review', 'agentId': 'main', 'role': 'main', 'protocol': 'openai', 'source': 'gateway', 'at': '2026-11-11T00:00:00Z', 'observationState': 'PARTIAL', 'sequence': 1, 'counts': {'input': 100}}
             core.request('/usage', {'events': [event]})
@@ -137,9 +103,8 @@ def run(binary, public):
             core.stop()
             core = Core(binary, folder)
             assert core.request('/usage')['total'] == 2
-            assert raw_request(core, download) == data
             assert core.request('/registry/snapshot?providerId=my.gateway')['provider']['name'] == 'Edited after no-op and re-pair'
-            results.append('final restart recovers registry, usage and original attachment bytes')
+            results.append('final restart recovers registry and usage')
         finally:
             core.stop()
     for item in results:

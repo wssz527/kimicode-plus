@@ -460,7 +460,7 @@ func allowedWindowsBridgeFetch(method, target string) bool {
 	}
 	switch method + " " + path {
 	case "GET health", "GET settings", "PUT settings", "GET gateways", "GET usage", "GET usage/summary", "GET quotas", "POST usage", "POST usage/demo", "POST usage/demo/clear",
-		"GET adapter", "PUT adapter", "GET sessions", "GET web-targets", "POST attachments", "POST attachments/collect", "GET tasks", "POST tasks", "POST tasks/preview",
+		"GET adapter", "PUT adapter", "GET sessions",
 		"GET plugins", "GET plugins/updates", "POST plugins/updates/check", "POST plugins/preview", "POST plugins/install", "GET kct/migration", "POST kct/migration/confirm", "GET plugins/monitor/migration", "POST plugins/monitor/migration/confirm",
 		"GET chat/sources", "POST chat/sources", "GET chat/threads", "POST chat/threads":
 		return true
@@ -485,8 +485,6 @@ func allowedWindowsBridgeFetch(method, target string) bool {
 		case "GET activity", "GET legal", "POST enable", "POST disable", "POST uninstall", "POST restore", "POST force-enable", "POST update", "POST token":
 			return true
 		}
-	case "tasks":
-		return method == http.MethodPost && len(parts) == 3 && parts[2] == "reconcile"
 	case "chat":
 		return len(parts) >= 3 && parts[1] == "threads" && (method == http.MethodGet && len(parts) == 3 || method == http.MethodPost && len(parts) == 4 && parts[3] == "messages")
 	}

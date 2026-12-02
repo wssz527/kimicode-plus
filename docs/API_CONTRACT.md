@@ -68,7 +68,11 @@ Lifecycle is PARTIAL, FINAL or explicit CORRECTION. Omitted lifecycle is inferre
 - `POST /usage/demo {}` writes deterministic synthetic `session-demo` / `project-demo` and `demo-` identities. Source labels simulate trust levels, not real upstream events.
 - `POST /usage/demo/clear {}` removes only the fixed demo event/observation identities and exact Mock quota snapshots in one transaction. Requests with additional observations are preserved. Shared fixture price metadata is retained, explicitly marked fixture, and is not an independent charge.
 
-## Attachments and task bridge
+## Attachments and task bridge (RETIRED)
+
+The old task bridge is retired in the current transition: the core no longer registers `POST /attachments`, `POST /attachments/collect`, `POST /tasks`, `POST /tasks/preview`, `GET /tasks`, `POST /tasks/{id}/reconcile`, the per-task attachment download routes or `GET /web-targets`; every one of them answers 404. The `bridge` module keeps an empty `READY` placeholder in `/health` so a client that verified this module before the retirement still passes its post-update health check, and `modules.bridge` remains an accepted (no-op) settings key for the same reason. Session handoff now runs through the plugin runtime (`sessions.send`, `handoff`) and the native bridge instead.
+
+The paragraphs below describe the retired behavior and are kept only as a historical contract reference for old clients still running a core that had these routes.
 
 `POST /attachments` accepts an authenticated `application/octet-stream` body (1 MiB per file), headers `X-Attachment-SHA256` and `X-Attachment-Type`, and returns `{blobRef,sha256,size,mime,status:"STORED"}`. The private SQLite store caps blobs at 64 MiB. Zero bytes are explicitly rejected. UI permits up to eight files / 8 MiB and uploads each separately.
 

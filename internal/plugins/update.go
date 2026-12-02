@@ -808,6 +808,10 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 		m.mu.Unlock()
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_LOCAL_UPDATE_UNSUPPORTED", "本地安装的插件不支持官方在线更新")
 	}
+	if live.uninstallFailed {
+		m.mu.Unlock()
+		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UNINSTALL_FAILED", "插件正在等待重试卸载，无法在线更新")
+	}
 	prevEntry := *live
 	wasLive := live.state == StateEnabled
 	wanted := live.enabled
@@ -824,7 +828,7 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 	}
 
 	if wasLive {
-		if err := m.Disable(ctx, id); err != nil {
+		if err := m.disable(ctx, id); err != nil {
 			return Plugin{}, err
 		}
 	}

@@ -230,7 +230,7 @@ func (m *Manager) commitLocalInstall(ctx context.Context, pkg stagedPackage, gra
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_UNAVAILABLE", "无法创建插件目录")
 	}
 	if m.enabled(manifest.ID) {
-		if err := m.Disable(ctx, manifest.ID); err != nil {
+		if err := m.disable(ctx, manifest.ID); err != nil {
 			return entry{}, "", err
 		}
 	}
@@ -239,8 +239,13 @@ func (m *Manager) commitLocalInstall(ctx context.Context, pkg stagedPackage, gra
 	if m.closed {
 		return entry{}, "", m.closedError()
 	}
-	if item := m.entries[manifest.ID]; item != nil && item.state == StateEnabled {
-		return entry{}, "", apiError(http.StatusConflict, "PLUGIN_INSTALL_FAILED", "插件正在运行，请先停用后重试安装")
+	if item := m.entries[manifest.ID]; item != nil {
+		if item.uninstallFailed {
+			return entry{}, "", apiError(http.StatusConflict, "PLUGIN_UNINSTALL_PENDING", "该插件存在未完成的卸载记录，请先重试卸载后再安装")
+		}
+		if item.state == StateEnabled {
+			return entry{}, "", apiError(http.StatusConflict, "PLUGIN_INSTALL_FAILED", "插件正在运行，请先停用后重试安装")
+		}
 	}
 	backup := ""
 	if _, err := os.Lstat(target); err == nil {
@@ -285,6 +290,7 @@ func (m *Manager) commitLocalInstall(ctx context.Context, pkg stagedPackage, gra
 		restoreLocalInstall(target, backup)
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件安装状态")
 	}
+	_ = os.RemoveAll(uninstallPendingDir(target))
 	if backup != "" {
 		if err := os.RemoveAll(backup); err != nil {
 			_ = recordActivity(ctx, m.db, manifest.ID, ActivityError, "旧插件备份未能清理："+redact.Text(err.Error()), now)
@@ -473,6 +479,8 @@ func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[str
 	if m.pluginsDir() == "" {
 		return nil
 	}
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
 	tombstones, err := m.tombstones(ctx)
 	if err != nil {
 		return err
@@ -481,17 +489,23 @@ func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[str
 		return err
 	}
 	for id, files := range bundled {
+		target := filepath.Join(m.pluginsDir(), id)
 		if tombstones[id] {
+			_ = os.RemoveAll(uninstallPendingDir(target))
 			continue
 		}
 		m.mu.Lock()
-		local := m.entries[id] != nil && m.entries[id].source == SourceLocal
+		existingEntry := m.entries[id]
+		local := existingEntry != nil && existingEntry.source == SourceLocal
+		pendingUninstall := existingEntry != nil && existingEntry.uninstallFailed
 		m.mu.Unlock()
+		if pendingUninstall {
+			continue
+		}
 		manifest, err := bundledManifest(id, files)
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(m.pluginsDir(), id)
 		targetExists := false
 		if _, statErr := os.Stat(target); statErr == nil {
 			targetExists = true
@@ -612,7 +626,7 @@ func (m *Manager) upgradeBundled(ctx context.Context, id, target string, manifes
 	wanted := live != nil && live.enabled
 	m.mu.Unlock()
 	if wasLive {
-		if err := m.Disable(ctx, id); err != nil {
+		if err := m.disable(ctx, id); err != nil {
 			_ = os.RemoveAll(staging)
 			return err
 		}
@@ -658,6 +672,8 @@ func (m *Manager) RestoreBundled(ctx context.Context, id string, files map[strin
 	if m.pluginsDir() == "" {
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_STORAGE_UNAVAILABLE", "没有可用的数据目录")
 	}
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
 	manifest, err := bundledManifest(id, files)
 	if err != nil {
 		return Plugin{}, apiError(http.StatusNotFound, "PLUGIN_NOT_BUNDLED", "没有这个预装插件")
@@ -686,6 +702,7 @@ func (m *Manager) RestoreBundled(ctx context.Context, id string, files map[strin
 	if err := m.adopt(ctx, id, target, SourceBundled); err != nil {
 		return Plugin{}, err
 	}
+	_ = os.RemoveAll(uninstallPendingDir(target))
 	_ = recordActivity(ctx, m.db, id, ActivityRestore, "已恢复预装插件", m.now())
 	return m.Get2(id), nil
 }

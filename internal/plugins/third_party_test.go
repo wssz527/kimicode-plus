@@ -155,6 +155,9 @@ func TestLegacyInstallWithoutDigestRequiresReinstallForPrivilege(t *testing.T) {
 	if err := manager.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := manager.db.Exec(`ALTER TABLE plugin_storage DROP COLUMN verified_source`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := manager.db.Exec(`ALTER TABLE plugin_installs DROP COLUMN official_manifest`); err != nil {
 		t.Fatal(err)
 	}

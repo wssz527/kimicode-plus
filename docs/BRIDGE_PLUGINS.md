@@ -1,5 +1,7 @@
 # 任务桥接、模拟适配器与插件生命周期
 
+> **退役标注（2026-12，当前过渡期）**：旧版任务桥的 HTTP 面已从核心退役——核心不再注册 `/enhance/v1/tasks`、`/enhance/v1/tasks/preview`、`/enhance/v1/tasks/{id}/reconcile`、`/enhance/v1/web-targets` 与 `/enhance/v1/attachments` 系列路由，这些路径统一返回 404。核心健康接口中的 `bridge` 模块仅保留一个空的 `READY` 占位（初始化函数直接返回 nil），用于满足旧版本客户端在线自更新时 `internal/updater` 对该模块的健康检查契约；`internal/config` 也继续接受 `modules.bridge` 作为合法的 no-op 键。`internal/bridge` 包本身与其单元测试暂不删除，待跨版本过渡期结束后再整包清理。本文以下内容描述的是退役前的实现契约，保留作为历史参考。
+
 本文件记录旧版 `internal/bridge` Outbox、Mock Adapter、`internal/plugins` 与 `internal/redact` 的实现契约，以及可复现的验证结果。`internal/desktop` 现已另有真实 KAP 会话、规划、运行时接入、后台自动化和额度恢复路径；本机附件也可直接经 KAP prompt 发送，它们不经过本文的 Mock Outbox，详见 `NATIVE_INTEGRATION.md`。缓存指标的官方额度读取和 UNKNOWN 处理属于原生路径，不能与本文件的兼容事件导入混为一谈。侧栏 Monitor 现在是预装插件（`plugins/monitor/`），只经 `metrics:read` 读 `cache.*`；核心没有 `monitor.summary` 私有通道。界面参考固定 MIT 上游版本，许可随插件包交付，但不运行上游采集器；自动化回执不代表缓存命中率。
 
 ## 模块位置与集成签名

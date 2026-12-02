@@ -16,7 +16,7 @@ test("normalizePathname strips trailing slashes but keeps the root", () => {
 });
 
 test("routeForPath resolves every known page and falls back to overview", () => {
-  for (const path of ["/", "/usage", "/chat", "/handoff", "/plugins", "/settings", "/native-settings", "/workspace", "/browser"]) {
+  for (const path of ["/", "/usage", "/chat", "/plugins", "/settings", "/native-settings", "/workspace", "/browser"]) {
     assert.equal(routeForPath(path).path, path);
   }
   assert.equal(routeForPath("/unknown").path, "/");
@@ -24,11 +24,16 @@ test("routeForPath resolves every known page and falls back to overview", () => 
 });
 
 test("the removed standalone pages have no route left", () => {
-  // Models are edited on the official provider form and credentials belong to
-  // the plugin that asks for them, so neither page exists any more.
-  assert.deepEqual(ROUTES.map(route => route.path).filter(path => path === "/models" || path === "/credentials"), []);
+  // Models are edited on the official provider form, credentials belong to
+  // the plugin that asks for them, and the legacy task-bridge handoff page
+  // is retired, so none of those routes exist any more.
+  assert.deepEqual(
+    ROUTES.map(route => route.path).filter(path => path === "/models" || path === "/credentials" || path === "/handoff"),
+    [],
+  );
   assert.equal(routeForPath("/models").path, "/");
   assert.equal(routeForPath("/credentials").path, "/");
+  assert.equal(routeForPath("/handoff").path, "/");
 });
 
 test("path snapshot is a stable read without a DOM (Node)", () => {

@@ -1,0 +1,12 @@
+diff --git a/vendor/content/utils.js b/vendor/content/utils.js
+--- a/vendor/content/utils.js
++++ b/vendor/content/utils.js
+@@ -64,6 +64,6 @@ export const SUBSCRIPTION_URL = 'https://www.kimi.com/membership/subscription?ta
+ // （配置值 dataLink：none 不跳 / console 控制台 / subscription 充值页）。
+ // 之前两处各写一遍 if/else，改动容易漏一边——统一到这里。
+ export function openDataLink(link) {
+-  if (link === 'console') window.open(CONSOLE_URL, '_blank');
+-  else if (link === 'subscription') window.open(SUBSCRIPTION_URL, '_blank');
++  if (link === 'console') window.open(CONSOLE_URL, '_blank', 'noopener,noreferrer');
++  else if (link === 'subscription') window.open(SUBSCRIPTION_URL, '_blank', 'noopener,noreferrer');
+ }

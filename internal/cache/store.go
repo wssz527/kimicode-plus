@@ -22,6 +22,24 @@ const (
 	scanSessionBudget = 200
 )
 
+// reclaimCooldown is the minimum gap between space reclaims. The prune deletes
+// every scan, but the file rewrite is only worth its I/O when a meaningful free
+// list has actually accumulated.
+const reclaimCooldown = 6 * time.Hour
+
+// fullVacuumCooldown is the gap between attempts to convert a pre-auto_vacuum
+// database to incremental mode. The conversion rewrites the whole file, so a
+// legacy database that cannot convert right now (a busy writer, a full disk)
+// waits a day before the core asks again — and one that already converted never
+// pays the full path again.
+const fullVacuumCooldown = 24 * time.Hour
+
+// fullVacuumBudget bounds one conversion attempt. It runs on the scan path, so
+// an unbounded VACUUM on a huge legacy file could hold the single write
+// connection far longer than a scan tick should; an attempt that does not fit
+// the budget is abandoned and retried after the cooldown.
+const fullVacuumBudget = 10 * time.Second
+
 // Store owns the cache_steps table and the scan positions.
 //
 // Everything below is reached concurrently: the automation tick, the settings page's
@@ -39,6 +57,11 @@ type Store struct {
 	files map[string]*fileState
 	// lastScan guards the scan interval across callers.
 	lastScan time.Time
+	// lastReclaim throttles SQLite space reclaims across callers.
+	lastReclaim time.Time
+	// lastFullVacuum throttles the one-shot mode conversion of a legacy
+	// database, separately from the cheap incremental pass above.
+	lastFullVacuum time.Time
 
 	// scanMu keeps two concurrent scans from reading the same file offsets and
 	// inserting the same steps twice. It is separate from mu because a scan is long
@@ -351,8 +374,62 @@ func boolInt(value bool) int {
 // cannot grow without bound. 30 days matches cache.history's longest range.
 func (s *Store) prune(ctx context.Context) error {
 	cutoff := storage.SortableTime(time.Now().UTC().Add(-31 * 24 * time.Hour))
-	_, err := s.db.ExecContext(ctx, `DELETE FROM cache_steps WHERE time < ?`, cutoff)
-	return err
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM cache_steps WHERE time < ?`, cutoff); err != nil {
+		return err
+	}
+	// Deleted rows are the usual trigger, but an old database converted at open
+	// time can still carry pages from a previous life, so every cooldown-expired
+	// prune asks once; below the threshold that question is a single PRAGMA.
+	s.reclaimSpace(ctx)
+	return nil
+}
+
+// reclaimSpace hands the free pages a prune produced back to the filesystem. It
+// runs only past the cooldown and never fails a scan: a busy or locked database
+// just skips this pass, and the next prune past the cooldown picks the pages up.
+//
+// A database this build created already runs auto_vacuum=INCREMENTAL, so its
+// pass is one PRAGMA. A legacy database opened with auto_vacuum=NONE used to
+// stay NONE forever here, because the conversion needs a full VACUUM the scan
+// path never attempted; it now converts in a bounded one-shot once its free
+// list crosses the threshold, and after that it lives on the incremental path.
+func (s *Store) reclaimSpace(ctx context.Context) {
+	s.mu.Lock()
+	now := time.Now()
+	if !s.lastReclaim.IsZero() && now.Sub(s.lastReclaim) < reclaimCooldown {
+		s.mu.Unlock()
+		return
+	}
+	s.lastReclaim = now
+	lastFull := s.lastFullVacuum
+	s.mu.Unlock()
+	result, err := storage.ReclaimSpace(ctx, s.db, storage.ReclaimOptions{MinFreePages: storage.DefaultMinFreePages})
+	if err != nil {
+		s.mu.Lock()
+		s.lastReclaim = time.Time{}
+		s.mu.Unlock()
+		return
+	}
+	if result.AutoVacuum == 0 {
+		// The read-only probe above answered "nothing happened" because the
+		// legacy mode is not convertible through it. One bounded attempt per
+		// fullVacuumCooldown, only while the free list is still large after that
+		// answer: a conversion is a full-file rewrite and must not chase a
+		// threshold the incremental path could not meet by definition.
+		if result.FreePages < storage.DefaultMinFreePages || (!lastFull.IsZero() && now.Sub(lastFull) < fullVacuumCooldown) {
+			return
+		}
+		s.mu.Lock()
+		s.lastFullVacuum = now
+		s.mu.Unlock()
+		vacuumCtx, cancel := context.WithTimeout(ctx, fullVacuumBudget)
+		defer cancel()
+		if _, err := storage.ReclaimSpace(vacuumCtx, s.db, storage.ReclaimOptions{MinFreePages: storage.DefaultMinFreePages, AllowFullVacuum: true}); err != nil {
+			s.mu.Lock()
+			s.lastReclaim = time.Time{}
+			s.mu.Unlock()
+		}
+	}
 }
 
 // pruneMissing deletes the rows of sessions that no longer exist on disk. It must
@@ -403,6 +480,7 @@ func (s *Store) pruneMissing(ctx context.Context, home string, sessions []sessio
 		}); err != nil {
 			return err
 		}
+		s.reclaimSpace(ctx)
 	}
 	s.forgetStaleFiles(sessions)
 	return nil

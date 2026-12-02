@@ -149,6 +149,11 @@ func ParseMoonshotBalance(document any) (Parsed, string) {
 // TIME_LIMIT is the MCP monthly allowance and must win over the number/unit
 // mapping: that type carries `1 month`, which the general branch would otherwise
 // read as one minute and label "5h".
+//
+// The unit may arrive as a word or as one of Zhipu's numeric codes
+// (3 hour, 5 month, 6 week), which stringOf drops because it only reads strings;
+// a plain `number: 1, unit: 6` used to fall through as one minute and be labelled
+// "5h" instead of a week.
 func planWindowLabel(limit map[string]any) string {
 	if stringOf(limit["type"]) == "TIME_LIMIT" {
 		return "MCP"
@@ -160,9 +165,32 @@ func planWindowLabel(limit map[string]any) string {
 	if number == nil {
 		number = ToAmount(limit["window"])
 	}
-	unit := strings.ToLower(strings.TrimSpace(stringOf(limit["unit"])))
-	if unit == "" {
-		unit = strings.ToLower(strings.TrimSpace(stringOf(limit["windowUnit"])))
+	unitField := limit["unit"]
+	if unitField == nil {
+		unitField = limit["windowUnit"]
+	}
+	// An empty or blank `unit` is as absent as a missing one: a reply that spells
+	// the window in `windowUnit` may still carry `"unit": ""`, and stopping at
+	// the empty string used to label a week as one minute. Only a value that
+	// survives trimming is trusted.
+	if strings.TrimSpace(stringOf(unitField)) == "" && ToAmount(unitField) == nil {
+		unitField = limit["windowUnit"]
+	}
+	rawUnit := strings.TrimSpace(stringOf(unitField))
+	unit := strings.ToLower(rawUnit)
+	code := ToAmount(unitField)
+	if code == nil && rawUnit != "" {
+		code = ToAmount(rawUnit)
+	}
+	if code != nil {
+		switch *code {
+		case 3:
+			unit = "hour"
+		case 5:
+			unit = "month"
+		case 6:
+			unit = "week"
+		}
 	}
 	if number != nil && *number > 0 {
 		minutes := *number
@@ -171,6 +199,10 @@ func planWindowLabel(limit map[string]any) string {
 			minutes *= 60
 		case strings.HasPrefix(unit, "day") || unit == "d":
 			minutes *= 1440
+		case strings.HasPrefix(unit, "week") || unit == "w":
+			minutes *= 7 * 1440
+		case strings.HasPrefix(unit, "month") || rawUnit == "M":
+			minutes *= 30 * 1440
 		}
 		switch {
 		case minutes <= 360:

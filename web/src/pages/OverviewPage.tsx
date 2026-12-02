@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { Icon } from "../components/Icon";
@@ -15,8 +15,6 @@ import {
 import { PageError } from "../AppShell";
 import { useResource } from "../lib/useResource";
 import {
-  directionLabel,
-  fmtDateTime,
   fmtDuration,
   fmtNumber,
   stateLabel,
@@ -49,18 +47,18 @@ function toQuotaRows(quotas: QuotaSnapshot[], gateways: Gateway[]): QuotaRow[] {
 
 export function OverviewPage() {
   const { health, healthError, refreshHealth } = useAuth();
-  const tasks = useResource("overview/tasks", () => api.tasks.list(0, 12));
   const usage = useResource("overview/usage", () => api.usage.summary());
   const plugins = useResource("overview/plugins", () => api.plugins.list());
   const quotas = useResource("overview/quotas", () => api.usage.quotas());
   const gateways = useResource("overview/gateways", () => api.gateways());
-  const [expanded, setExpanded] = useState<string | null>(null);
 
-  const taskItems = tasks.data?.items ?? [];
-  const delivered = taskItems.filter((task) => task.state === "DELIVERED").length;
-  const unknown = taskItems.filter((task) => task.state === "UNKNOWN").length;
-  const enabledPlugins = (plugins.data?.items ?? []).filter((plugin) => plugin.state === "ENABLED").length;
-  const enabledModules = health?.modules.filter((module) => module.state === "READY").length ?? null;
+  const visibleModules = useMemo(
+    () => (health?.modules ?? []).filter((module) => module.id !== "bridge"),
+    [health?.modules],
+  );
+  const pluginItems = plugins.data?.items ?? [];
+  const enabledPlugins = pluginItems.filter((plugin) => plugin.state === "ENABLED").length;
+  const enabledModules = health ? visibleModules.filter((module) => module.state === "READY").length : null;
   const summary = usage.data;
 
   const quotaRows = useMemo(
@@ -71,8 +69,8 @@ export function OverviewPage() {
   return (
     <div className="page overview">
       <PageHeader
-        title="交接工作台"
-        description="从核心状态开始，选择来源消息，生成可预览的交接任务，再查看回执与历史。所有数值都来自本地增强服务；未知值保持 UNKNOWN。"
+        title="诊断工作台"
+        description="查看本地核心状态、用量汇总、增强插件与模块健康。所有数值都来自本地增强服务；未知值保持 UNKNOWN。"
         meta={
           <>
             <span>核心 {health ? `v${health.version}` : "读取中"}</span>
@@ -84,16 +82,17 @@ export function OverviewPage() {
         }
         actions={
           <>
-            <ActionButton variant="primary" icon="handoff" onClick={() => navigate("/handoff")}>
-              创建交接
+            <ActionButton variant="primary" icon="settings" onClick={() => navigate("/settings")}>
+              核心设置
             </ActionButton>
             <ActionButton
               icon="refresh"
               onClick={() => {
                 refreshHealth();
-                tasks.reload();
                 usage.reload();
                 plugins.reload();
+                quotas.reload();
+                gateways.reload();
               }}
             >
               刷新读数
@@ -109,16 +108,9 @@ export function OverviewPage() {
           <div className="reading">
             <span className="reading-label">模块就绪</span>
             <span className="reading-value num">
-              {enabledModules === null ? "UNKNOWN" : `${enabledModules}/${health?.modules.length ?? 0}`}
+              {enabledModules === null ? "UNKNOWN" : `${enabledModules}/${visibleModules.length}`}
             </span>
-            <span className="reading-note">核心注册的模块</span>
-          </div>
-          <div className="reading">
-            <span className="reading-label">Outbox 记录</span>
-            <span className="reading-value num">{tasks.loading ? "…" : fmtNumber(tasks.data?.total ?? null)}</span>
-            <span className="reading-note">
-              {tasks.data ? `${delivered} 已送达 · ${unknown} 未知` : "读取中"}
-            </span>
+            <span className="reading-note">核心活跃模块</span>
           </div>
           <div className="reading">
             <span className="reading-label">用量请求</span>
@@ -136,92 +128,63 @@ export function OverviewPage() {
             <span className="reading-value num">
               {plugins.loading ? "…" : `${enabledPlugins}/${plugins.data?.total ?? 0}`}
             </span>
-            <span className="reading-note">仅模拟，不执行外部代码</span>
+            <span className="reading-note">本地受信增强插件</span>
+          </div>
+          <div className="reading">
+            <span className="reading-label">额度快照</span>
+            <span className="reading-value num">
+              {quotas.loading || gateways.loading ? "…" : fmtNumber(quotaRows.length)}
+            </span>
+            <span className="reading-note">订阅与网关只读记录</span>
           </div>
         </div>
 
         <div className="overview-flow">
           <Panel
-            title="最近交接"
+            title="增强插件"
             aside={
-              <button type="button" className="link-btn link-btn-dark" onClick={() => navigate("/handoff")}>
-                查看全部
+              <button type="button" className="link-btn link-btn-dark" onClick={() => navigate("/plugins")}>
+                管理插件
               </button>
             }
           >
-            {tasks.loading ? (
-              <SkeletonRows rows={4} cols={4} />
-            ) : tasks.error ? (
-              <PageError error={tasks.error} />
-            ) : taskItems.length === 0 ? (
+            {plugins.loading ? (
+              <SkeletonRows rows={4} cols={3} />
+            ) : plugins.error ? (
+              <PageError error={plugins.error} />
+            ) : pluginItems.length === 0 ? (
               <EmptyState
-                title="还没有交接记录"
-                icon="handoff"
+                title="还没有增强插件"
+                icon="plugins"
                 action={
-                  <ActionButton icon="plus" onClick={() => navigate("/handoff")}>
-                    新建交接
+                  <ActionButton icon="plugins" onClick={() => navigate("/plugins")}>
+                    打开插件管理
                   </ActionButton>
                 }
               >
-                预览并确认后，任务会写入持久 Outbox。未确认的任务不会离开本地界面。
+                本地受信增强插件按清单申请能力；停用全部插件后核心仍完整可用。
               </EmptyState>
             ) : (
               <ol className="ledger-list">
-                {taskItems.slice(0, 6).map((task) => {
-                  const open = expanded === task.id;
-                  return (
-                    <li key={task.id} className="ledger-row">
-                      <div className="ledger-main">
-                        <div className="ledger-line">
-                          <StateBadge state={task.state} tone={stateTone(task.state)} label={stateLabel(task.state)} />
-                          <span className="ledger-direction">{directionLabel(task.task.direction)}</span>
-                          <span className="ledger-goal">
-                            {truncate(task.task.goal || "无目标说明", 72)}
-                          </span>
-                        </div>
-                        <div className="ledger-sub num">
-                          <span>#{task.id.slice(0, 14)}</span>
-                          <span>{fmtDateTime(task.createdAt ?? (task.receipt?.deliveredAt as string | undefined))}</span>
-                          <span>checkpoint {task.task.checkpoint}</span>
-                          <span>{task.task.sessionId}</span>
-                        </div>
+                {pluginItems.slice(0, 6).map((plugin) => (
+                  <li key={plugin.id} className="ledger-row">
+                    <div className="ledger-main">
+                      <div className="ledger-line">
+                        <StateBadge
+                          state={plugin.state}
+                          tone={stateTone(plugin.state)}
+                          label={stateLabel(plugin.state)}
+                        />
+                        <span className="ledger-goal">{plugin.name}</span>
+                        {plugin.version ? <span className="ledger-direction num">v{plugin.version}</span> : null}
                       </div>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-expanded={open}
-                        aria-label={open ? "收起回执" : "展开回执"}
-                        onClick={() => setExpanded(open ? null : task.id)}
-                      >
-                        <Icon name={open ? "chevronUp" : "chevronDown"} size={16} />
-                      </button>
-                      {open ? (
-                        <div className="ledger-receipt">
-                          {task.receipt ? (
-                            <dl>
-                              <div>
-                                <dt>回执 ID</dt>
-                                <dd className="num">{String(task.receipt.receiptId ?? "UNKNOWN")}</dd>
-                              </div>
-                              <div>
-                                <dt>送达时间</dt>
-                                <dd className="num">{fmtDateTime(task.receipt.deliveredAt)}</dd>
-                              </div>
-                              <div>
-                                <dt>意图键</dt>
-                                <dd className="num">{task.intent}</dd>
-                              </div>
-                            </dl>
-                          ) : (
-                            <p className="ledger-unknown">
-                              没有回执。该记录需要核对，不能自动重发。请在任务交接页使用“核对回执”。
-                            </p>
-                          )}
-                        </div>
-                      ) : null}
-                    </li>
-                  );
-                })}
+                      <div className="ledger-sub num">
+                        <span>{plugin.id}</span>
+                        {plugin.description ? <span>{truncate(plugin.description, 60)}</span> : null}
+                      </div>
+                    </div>
+                  </li>
+                ))}
               </ol>
             )}
           </Panel>
@@ -229,7 +192,7 @@ export function OverviewPage() {
           <div className="flow-note">
             <Icon name="info" size={16} />
             <p>
-              任务状态来自持久 Outbox。DELIVERED 表示 Mock 宿主确认；UNKNOWN 表示无法确认，只能核对，不会自动重试。
+              独立工作台仅用于本地核心诊断与管理；所有读数直接来自本地增强服务，未知值保持 UNKNOWN。
             </p>
           </div>
         </div>
@@ -268,10 +231,10 @@ export function OverviewPage() {
             </div>
           </Panel>
 
-          <Panel title="模块" aside={<span className="num">{health?.modules.length ?? 0}</span>}>
-            {health?.modules.length ? (
+          <Panel title="模块" aside={<span className="num">{visibleModules.length}</span>}>
+            {visibleModules.length ? (
               <ul className="module-list">
-                {health.modules.map((module) => (
+                {visibleModules.map((module) => (
                   <li key={module.id}>
                     <span className="module-name num">{module.id}</span>
                     <StateBadge state={module.state} tone={stateTone(module.state)} label={stateLabel(module.state)} />

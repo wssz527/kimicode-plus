@@ -1,6 +1,9 @@
 package plugins
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -117,8 +120,25 @@ func TestMonitorManifestUpstreamAttribution(t *testing.T) {
 	if manifest.Upstream == nil || manifest.Upstream.Repo != "bfjnbvf/kimi-code-monitor" || manifest.Upstream.License != "MIT" {
 		t.Fatalf("upstream attribution = %#v", manifest.Upstream)
 	}
-	if !strings.HasPrefix(manifest.Upstream.Commit, "1d529f0") {
-		t.Fatalf("upstream commit = %q", manifest.Upstream.Commit)
+	lockBytes, err := os.ReadFile(filepath.Join("..", "..", "plugins", "monitor-src", "vendor.lock"))
+	if err != nil {
+		t.Fatalf("read monitor vendor.lock: %v", err)
+	}
+	var lock struct {
+		Upstream struct {
+			Repo    string `json:"repo"`
+			Commit  string `json:"commit"`
+			License string `json:"license"`
+		} `json:"upstream"`
+	}
+	if err := json.Unmarshal(lockBytes, &lock); err != nil {
+		t.Fatalf("parse monitor vendor.lock: %v", err)
+	}
+	if len(lock.Upstream.Commit) != 40 {
+		t.Fatalf("vendor.lock upstream commit = %q, want 40-char SHA", lock.Upstream.Commit)
+	}
+	if manifest.Upstream.Repo != lock.Upstream.Repo || manifest.Upstream.Commit != lock.Upstream.Commit {
+		t.Fatalf("manifest upstream %#v does not match vendor.lock %#v", manifest.Upstream, lock.Upstream)
 	}
 	if manifest.License != "MIT" {
 		t.Fatalf("license = %q", manifest.License)

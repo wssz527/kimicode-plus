@@ -21,7 +21,6 @@ import { fmtDateTime } from "../lib/format";
 const MODULE_LABELS: Record<string, { name: string; detail: string }> = {
   registry: { name: "模型目录", detail: "供应商、模型能力与回滚快照" },
   usage: { name: "用量账本", detail: "请求事件、汇总与配额快照" },
-  bridge: { name: "任务桥", detail: "预览、Outbox 与回执核对" },
   plugins: { name: "插件宿主", detail: "可移植处理组件与故障隔离" },
 };
 
@@ -163,18 +162,17 @@ export function SettingsPage() {
               checked={draft.safeMode}
               onChange={(next) => patch({ safeMode: next })}
               label="开启安全模式"
-              hint="禁用任务分发与插件启用；历史、读取和聊天仍可用。"
+              hint="禁用插件启用；历史、读取和聊天仍可用。"
             />
             {draft.safeMode ? (
               <InfoNote tone="warn">
                 <p>
-                  安全模式下，任务提交会被核心拒绝，插件启用也会被阻止。已存在的 Outbox 记录保持不变；需要核对
-                  UNKNOWN 记录时先关闭安全模式。
+                  安全模式下，插件启用会被核心阻止；已保存的历史与配置保持不变。需要启用插件时请先关闭安全模式。
                 </p>
               </InfoNote>
             ) : (
               <p className="panel-note">
-                当前允许 Mock 分发与插件启用。分发目标仍然是合成适配器，不会连接官方客户端。
+                当前允许启用增强插件与核心模块。
               </p>
             )}
           </Panel>
@@ -270,7 +268,7 @@ export function SettingsPage() {
             <ul className="limits-list">
               <li>会话页可以保存与评估空闲策略。原生压缩执行尚未连接。</li>
               <li>插件运行可信内置 Go 处理能力，不支持任意代码或外部下载。</li>
-              <li>安全模式不会删除已有历史，也不改变任务回执。</li>
+              <li>安全模式不会删除已有历史与配置。</li>
               <li>页面不读取官方客户端凭据、配置、Cookie 或会话文件。</li>
             </ul>
           </Panel>

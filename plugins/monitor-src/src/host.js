@@ -48,8 +48,10 @@ function readValue(key) {
   return memory.has(key) ? memory.get(key) : undefined;
 }
 
-/** 预取本插件的全部键，并把落盘通道接到 ctx。装配在任何读取之前 await 它。 */
-export async function bindStorage(ctx) {
+/** 预取本插件的全部键，并把落盘通道接到 ctx。装配在任何读取之前 await 它。
+ *  isDisposed 在每个 await 点被查询：停用落在预取中途时立即停手，
+ *  之后的 disposeHost 才能精确恢复宿主原状。 */
+export async function bindStorage(ctx, isDisposed = () => false) {
   installHost();
   bridge = ctx;
   memory.clear();
@@ -60,6 +62,7 @@ export async function bindStorage(ctx) {
     ctx.log("warn", `面板配置读取失败：${error?.message || error}`);
     return;
   }
+  if (isDisposed()) return;
   for (const key of keys) {
     if (!isPluginStorageKey(key)) {
       // 清理旧版全局劫持意外写入的非插件键，避免插件存储膨胀
@@ -72,6 +75,7 @@ export async function bindStorage(ctx) {
     } catch (error) {
       ctx.log("warn", `面板配置读取失败：${key}`);
     }
+    if (isDisposed()) return;
   }
 }
 
@@ -292,6 +296,16 @@ export function installHost() {
   } catch (error) {
     // 无法覆盖时上游自己的 try/catch 兜底，面板仍可用，只是偏好不持久
   }
+}
+
+/** 打开外部页面：宿主唯一出口，非 http(s) 一律拒绝。 */
+export function openExternalUrl(url) {
+  const target = typeof url === "string" ? url.trim() : "";
+  if (!target || !/^https?:\/\//i.test(target)) return false;
+  const open = globalThis.window?.open;
+  if (typeof open !== "function") return false;
+  open.call(globalThis.window, target, "_blank", "noopener,noreferrer");
+  return true;
 }
 
 /** 同步来自同窗口其他视图（如设置页）写入的 storage 键值。 */

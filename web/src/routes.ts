@@ -15,7 +15,7 @@ export const ROUTES: RouteDefinition[] = [
     label: "增强设置",
     shortLabel: "设置入口",
     icon: "overview",
-    summary: "核心状态、任务流与模块健康",
+    summary: "核心状态、用量与模块健康",
   },
   {
     path: "/usage",
@@ -30,13 +30,6 @@ export const ROUTES: RouteDefinition[] = [
     shortLabel: "聊天",
     icon: "chat",
     summary: "独立模型聊天与官网快速入口",
-  },
-  {
-    path: "/handoff",
-    label: "任务交接",
-    shortLabel: "交接",
-    icon: "handoff",
-    summary: "预览、确认与持久 Outbox",
   },
   {
     path: "/plugins",

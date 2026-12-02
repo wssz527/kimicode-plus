@@ -26,6 +26,7 @@ import (
 	"enhancedkimi/internal/credentials"
 	"enhancedkimi/internal/httpx"
 	"enhancedkimi/internal/redact"
+	"enhancedkimi/internal/storage"
 )
 
 const APIPrefix = "/enhance/v1"
@@ -203,6 +204,8 @@ type entry struct {
 	installed        time.Time
 	installDigest    string
 	officialManifest []byte
+	uninstalling     bool
+	uninstallFailed  bool
 }
 
 type Manager struct {
@@ -244,6 +247,7 @@ type Manager struct {
 	onChange       func()
 
 	installMu     sync.Mutex
+	dataMu        sync.RWMutex
 	mu            sync.Mutex
 	entries       map[string]*entry
 	order         []string
@@ -416,6 +420,15 @@ func (m *Manager) pluginsDir() string {
 	return filepath.Join(m.dataDir, "plugins")
 }
 
+const uninstallPendingMessage = "卸载记录未能写入，请重试卸载"
+
+func uninstallPendingDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(dir), ".removing-"+filepath.Base(dir))
+}
+
 func (m *Manager) load() error {
 	ctx := context.Background()
 	records, err := loadRecords(ctx, m.db)
@@ -426,6 +439,9 @@ func (m *Manager) load() error {
 	defer m.mu.Unlock()
 	for _, item := range records {
 		if item.tombstone {
+			if m.pluginsDir() != "" {
+				_ = os.RemoveAll(uninstallPendingDir(filepath.Join(m.pluginsDir(), item.id)))
+			}
 			continue
 		}
 		var manifest Manifest
@@ -455,11 +471,21 @@ func (m *Manager) load() error {
 			}
 		}
 		dir := filepath.Join(m.pluginsDir(), manifest.DataDirName())
+		uninstallFailed := false
+		if pendingDir := uninstallPendingDir(dir); pendingDir != "" {
+			if _, statErr := os.Stat(pendingDir); statErr == nil {
+				uninstallFailed = true
+				state = StateDisabled
+				item.desired = false
+				item.err = uninstallPendingMessage
+			}
+		}
 		m.entries[item.id] = &entry{
 			manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
 			source: item.source, dir: dir, installDigest: item.installDigest,
 			officialManifest: item.officialManifest,
 			state:            state, errText: item.err, enabled: item.desired,
+			uninstallFailed: uninstallFailed,
 			// Force-enabling an incompatible plugin is not a separate column: it is
 			// exactly a desired plugin the host version does not cover, so the flag
 			// is re-derived instead of drifting from what was stored.
@@ -755,6 +781,8 @@ func (m *Manager) enabled(id string) bool {
 // Enable turns a plugin on. A host version outside hostVersions is refused unless
 // force is set, which the page only sends after the user confirms the warning.
 func (m *Manager) Enable(ctx context.Context, id string) (Plugin, error) {
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
 	return m.enable(ctx, id, false)
 }
 
@@ -762,6 +790,8 @@ func (m *Manager) Enable(ctx context.Context, id string) (Plugin, error) {
 // not declare. It is deliberately a separate call so the default path can never
 // be reached by accident.
 func (m *Manager) ForceEnable(ctx context.Context, id string) (Plugin, error) {
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
 	return m.enable(ctx, id, true)
 }
 
@@ -775,6 +805,14 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 	if m.closed {
 		m.mu.Unlock()
 		return Plugin{}, apiError(http.StatusConflict, "MANAGER_CLOSED", "插件管理器已关闭")
+	}
+	if item.uninstalling {
+		m.mu.Unlock()
+		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UNINSTALL_IN_PROGRESS", "插件正在卸载，无法启用")
+	}
+	if item.uninstallFailed {
+		m.mu.Unlock()
+		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UNINSTALL_FAILED", "插件文件已移除但卸载记录未落盘，请重试卸载")
 	}
 	if item.state == StateEnabled {
 		snapshot, host := *item, m.host
@@ -819,7 +857,7 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 		m.mu.Unlock()
 		return Plugin{}, m.closedError()
 	}
-	if m.entries[id] != item {
+	if m.entries[id] != item || item.uninstalling || item.uninstallFailed {
 		m.mu.Unlock()
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_INSTALL_CHANGED", "插件安装已变更，请重试")
 	}
@@ -917,6 +955,12 @@ func (m *Manager) stopWork(ctx context.Context, id string) error {
 }
 
 func (m *Manager) Disable(ctx context.Context, id string) error {
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
+	return m.disable(ctx, id)
+}
+
+func (m *Manager) disable(ctx context.Context, id string) error {
 	m.mu.Lock()
 	item, ok := m.entries[id]
 	if !ok {
@@ -930,7 +974,10 @@ func (m *Manager) Disable(ctx context.Context, id string) error {
 	item.state = StateDisabled
 	item.enabled = false
 	item.forced = false
-	item.errText = ""
+	if !item.uninstallFailed {
+		item.errText = ""
+	}
+	errText := item.errText
 	item.updated = m.now()
 	delete(m.tokens, id)
 	m.mu.Unlock()
@@ -951,7 +998,7 @@ func (m *Manager) Disable(ctx context.Context, id string) error {
 		_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停止，但后台任务未能全部结束："+err.Error(), m.now())
 	}
 	m.purgeStagedAndRecord(ctx, id, ActivityDisable, "插件已停用，但暂存附件未能清理：", m.now())
-	if err := setState(ctx, m.db, id, StateDisabled, false, "", m.now()); err != nil {
+	if err := setState(ctx, m.db, id, StateDisabled, false, errText, m.now()); err != nil {
 		return apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件状态")
 	}
 	_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停用", m.now())
@@ -966,7 +1013,17 @@ func (m *Manager) Uninstall(ctx context.Context, id string) error {
 	return m.UninstallWithOptions(ctx, id, false)
 }
 
+// UninstallWithOptions removes the files, the private storage and the token,
+// and leaves a tombstone so the bundled copy is not released again. The
+// tombstone is what makes "uninstall" a decision rather than a temporary
+// deletion.
+//
+// The whole lifecycle is serialized under installMu, the same lock Install and
+// Update hold, so a concurrent install or update of the same ID cannot interleave
+// with the removal.
 func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteData bool) error {
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
 	m.mu.Lock()
 	item, ok := m.entries[id]
 	if !ok {
@@ -976,6 +1033,7 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	dir := item.dir
 	now := m.now()
 	name, version, source := item.manifest.Name, item.manifest.Version, item.source
+	snapshot := *item
 	onUninstall := m.onUninstall
 	// Stop first, remove second. A file or row failure below leaves the plugin
 	// installed but stopped, never running with a token that outlives the
@@ -983,10 +1041,20 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	item.state = StateDisabled
 	item.enabled = false
 	item.forced = false
-	item.errText = ""
+	if !item.uninstallFailed {
+		item.errText = ""
+	}
+	item.uninstalling = true
 	item.updated = now
 	delete(m.tokens, id)
 	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		if cur := m.entries[id]; cur == item {
+			cur.uninstalling = false
+		}
+		m.mu.Unlock()
+	}()
 	m.releaseViews(id)
 	m.releaseCommands(id)
 	if err := m.releaseSessionWatches(ctx, id); err != nil {
@@ -994,11 +1062,6 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	}
 	if err := m.stopWork(ctx, id); err != nil {
 		_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停止插件，但后台任务未能全部结束："+err.Error(), now)
-	}
-	if onUninstall != nil {
-		if err := onUninstall(ctx, id, deleteData); err != nil {
-			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "卸载时外部数据清理未完全成功："+err.Error(), now)
-		}
 	}
 	// Staged bytes are part of the running instance: nothing can release a batch
 	// once the plugin is gone, and the TTL sweep only runs when the plugin stages
@@ -1009,28 +1072,154 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	}
 	_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停用插件并撤销令牌", now)
 
-	if err := os.RemoveAll(dir); err != nil {
-		return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法删除插件文件，插件仍保持停用")
+	// Serialize all durable cleanup (external hook, vault, storage clear and
+	// tombstone commit) against in-flight storage/credential writes. Because the
+	// token was already revoked above, any write that acquires dataMu after this
+	// exclusive lock releases will observe the revoked token and abort without
+	// resurrecting data.
+	m.dataMu.Lock()
+	dataLocked := true
+	unlockData := func() {
+		if dataLocked {
+			dataLocked = false
+			m.dataMu.Unlock()
+		}
+	}
+	defer unlockData()
+
+	if onUninstall != nil {
+		if err := onUninstall(ctx, id, deleteData); err != nil {
+			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "卸载时外部数据清理未完全成功："+err.Error(), now)
+			if deleteData {
+				const hookErrMsg = "卸载时外部数据清理失败，请重试卸载"
+				m.mu.Lock()
+				if cur := m.entries[id]; cur != nil {
+					cur.state = StateDisabled
+					cur.enabled = false
+					cur.errText = hookErrMsg
+				}
+				delete(m.tokens, id)
+				m.mu.Unlock()
+				unlockData()
+				m.notifyChange()
+				return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", hookErrMsg)
+			}
+		}
+	}
+
+	// The vault has to go before the files and the record do: once the tombstone
+	// stands, the namespace prefix this install used is the only address its
+	// credentials ever had, and a locked vault must stop the uninstall here so
+	// the user can unlock and retry with everything still in place.
+	if deleteData {
+		if err := m.clearPluginCredentials(ctx, snapshot); err != nil {
+			if errors.Is(err, credentials.ErrLocked) {
+				_ = recordActivity(ctx, m.db, id, ActivityUninstall, "凭据库已锁定，插件凭据未能清理", now)
+				return apiError(http.StatusLocked, "PLUGIN_CREDENTIAL_LOCKED", "凭据库已锁定，请先解锁凭据库后重试卸载以清理插件凭据")
+			}
+			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件凭据未能清理："+err.Error(), now)
+			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理插件凭据，请重试卸载")
+		}
+	}
+	pendingDir := uninstallPendingDir(dir)
+	if dir != "" {
+		if _, statErr := os.Stat(dir); statErr == nil {
+			if err := os.RemoveAll(pendingDir); err != nil {
+				return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理插件卸载暂存目录，插件仍保持停用")
+			}
+			if err := os.Rename(dir, pendingDir); err != nil {
+				return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法删除插件文件，插件仍保持停用")
+			}
+		} else if !os.IsNotExist(statErr) {
+			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法检查插件文件，插件仍保持停用")
+		}
 	}
 	if stagedErr != nil {
 		_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载，但暂存附件未能清理："+stagedErr.Error(), now)
 	}
-	_ = storageClear(ctx, m.db, id)
-	if err := deleteRecord(ctx, m.db, id); err != nil {
-		return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "插件文件已删除，但记录未能清理")
-	}
-	_ = saveRecord(ctx, m.db, record{
-		id: id, name: name, version: version,
-		manifest: mustJSON(map[string]any{"id": id, "name": name, "version": version}), capabilities: []string{}, source: source,
-		state: StateUninstall, tombstone: true, installedAt: now, updatedAt: now,
+	// One transaction owns the durable half of the uninstall: the record becomes
+	// the tombstone and the private storage is dropped with it, or neither
+	// happens. Staging the plugin directory into `.removing-<id>` before the
+	// commit both verifies filesystem movability and leaves a durable marker if
+	// the database write fails, so a restart keeps the pending-uninstall state
+	// instead of re-releasing the bundled copy.
+	persistErr := storage.Transaction(ctx, m.db, func(tx *sql.Tx) error {
+		if err := deleteRecordTx(ctx, tx, id); err != nil {
+			return err
+		}
+		if deleteData {
+			if err := storageClearTx(ctx, tx, pluginStorageScope(source, id)); err != nil {
+				return err
+			}
+		}
+		return saveRecordTx(ctx, tx, record{
+			id: id, name: name, version: version,
+			manifest: mustJSON(map[string]any{"id": id, "name": name, "version": version}), capabilities: []string{}, source: source,
+			state: StateUninstall, tombstone: true, installedAt: now, updatedAt: now,
+		})
 	})
+	if persistErr != nil {
+		if pendingDir != "" {
+			if _, statErr := os.Stat(pendingDir); os.IsNotExist(statErr) {
+				_ = os.MkdirAll(pendingDir, 0o700)
+			}
+		}
+		m.mu.Lock()
+		if entry := m.entries[id]; entry != nil {
+			entry.state = StateDisabled
+			entry.enabled = false
+			entry.uninstallFailed = true
+			entry.errText = uninstallPendingMessage
+		}
+		delete(m.tokens, id)
+		m.mu.Unlock()
+		unlockData()
+		m.notifyChange()
+		_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件文件已移除，但卸载记录未能写入："+persistErr.Error(), now)
+		return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", uninstallPendingMessage)
+	}
 	m.mu.Lock()
 	delete(m.entries, id)
 	delete(m.tokens, id)
 	m.order = removeString(m.order, id)
 	m.mu.Unlock()
+	if pendingDir != "" {
+		if err := os.RemoveAll(pendingDir); err != nil {
+			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载，但卸载暂存目录未能清理："+err.Error(), now)
+		}
+	}
+	unlockData()
 	_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载；卸载后不会自动恢复预装副本", now)
 	m.notifyChange()
+	return nil
+}
+
+// ensureActiveWrite re-checks under m.mu that the install and runtime token
+// observed at action entry are still active. Callers hold m.dataMu.RLock so
+// this check and the subsequent durable write cannot interleave with
+// UninstallWithOptions's cleanup transaction.
+func (m *Manager) ensureActiveWrite(id, token, source, installDigest string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return m.closedError()
+	}
+	live, ok := m.entries[id]
+	if !ok {
+		return apiError(http.StatusNotFound, "PLUGIN_NOT_FOUND", "插件未安装")
+	}
+	if live.uninstalling || live.state != StateEnabled {
+		return apiError(http.StatusConflict, "PLUGIN_DISABLED", "插件未启用")
+	}
+	if token == "" || !subtleEqual(m.tokens[id], token) {
+		return apiError(http.StatusUnauthorized, "PLUGIN_IDENTITY_REJECTED", "插件身份令牌无效")
+	}
+	if live.source != source {
+		return apiError(http.StatusConflict, "PLUGIN_STATE_CHANGED", "插件安装来源已变化，请重试")
+	}
+	if installDigest != "" && live.installDigest != installDigest {
+		return privilegeDenied()
+	}
 	return nil
 }
 

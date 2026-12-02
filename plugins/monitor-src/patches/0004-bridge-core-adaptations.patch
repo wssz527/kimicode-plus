@@ -1,0 +1,111 @@
+diff --git a/vendor/panel-app/bridge.js b/vendor/panel-app/bridge.js
+index be91654..8680fb5 100644
+--- a/vendor/panel-app/bridge.js
++++ b/vendor/panel-app/bridge.js
+@@ -167,7 +167,7 @@ function rememberStep(key) {
+   }
+ }
+ 
+-function handleStepCompleted(payload, agentId) {
++function handleStepCompleted(payload, agentId, { skipDailyAccumulate = false } = {}) {
+   const key = stepEventKey(payload, agentId);
+   if (key && completedStepIds.has(key)) return;
+   const usage = normalizeUsage(payload.usage || payload.token_usage);
+@@ -177,7 +177,8 @@ function handleStepCompleted(payload, agentId) {
+   panel.metrics.cacheCreationTokens += usage.cacheCreationTokens;
+ 
+   // 按天自积累（补丁模式无看门狗时长期统计的兜底，详见 accumulate.js）
+-  noteStepUsage(usage, agentId !== 'main');
++  // 桌面数据源重放的 cache.turns 已经落在核心缓存里，再写一份会双算
++  if (!skipDailyAccumulate) noteStepUsage(usage, agentId !== 'main');
+ 
+   // 落进「代理 × 模型」：事件自带模型名就用它（主代理中途换过模型时各归各行），
+   // 不带就记到该代理的当前模型；代理合计同步累加，两者不会各记一份
+@@ -238,7 +239,7 @@ function handleEvent(message) {
+           pushStepSample(payload, replayAgent);
+         }
+       } else if ((!hasSeq || seq > lastUsageSeq) && !completedStepIds.has(stepEventKey(payload, replayAgent))) {
+-        handleStepCompleted(payload, replayAgent);
++        handleStepCompleted(payload, replayAgent, { skipDailyAccumulate: message.kcmSkipDaily === true });
+       }
+       if (hasSeq) lastUsageSeq = Math.max(lastUsageSeq, seq);
+     } else if (message.type === 'turn.ended' || message.type === 'turn.completed') {
+@@ -378,10 +379,17 @@ function handleQuota(msg) {
+ // 看门狗文件（wire.jsonl 全量扫描）的原始日数据：与页内积累分开存，
+ // 每次合并都是「文件 ∪ 积累」按天取大（accumulate.js）
+ let lastFileDaily = {};
++// daily 由核心缓存页（30d）给出、已含页内积累时置真：refreshDailyChart 直接采用
++let authoritativeDaily = false;
+ 
+ function handleUsageDaily(msg) {
+-  lastFileDaily = msg.daily && typeof msg.daily === 'object' ? msg.daily : {};
+-  panel.usageHourlyCache = msg.hourly && typeof msg.hourly === 'object' ? msg.hourly : {};
++  if (msg.daily && typeof msg.daily === 'object') {
++    lastFileDaily = msg.daily;
++    authoritativeDaily = msg.authoritative === true;
++  }
++  if (msg.hourly && typeof msg.hourly === 'object') {
++    panel.usageHourlyCache = msg.hourly;
++  }
+   // 按会话（代理 × 模型）汇总：切会话时的本地底数。技能重扫后文件内容变化，
+   // 下一轮轮询就会把新汇总推上来
+   panel.cliSessionSummary = msg.sessions && typeof msg.sessions === 'object' ? msg.sessions : {};
+@@ -434,14 +442,16 @@ let lastChartFileDaily = null;
+ let lastChartAccumulatedRevision = -1;
+ let lastChartHour = '';
+ 
+-/** 文件、页内积累或当前小时变化时才合并重绘；整点变化用于滚动 24h 窗口。 */
++/** 文件、页内积累或当前小时变化时才合并重绘；整点变化用于滚动 24h 窗口。
++ *  桌面数据源的 30d 缓存页覆盖了看门狗文件的角色：daily 带 authoritative 标记
++ *  时直接采用，不再与页内积累合并（否则已落盘的桶会被重放步骤双算）。 */
+ export function refreshDailyChart() {
+   const revision = accumulatedRevision();
+   const hour = usageHourKey(new Date());
+   if (lastChartFileDaily === lastFileDaily
+     && lastChartAccumulatedRevision === revision
+     && lastChartHour === hour) return;
+-  const merged = mergeDaily(lastFileDaily);
++  const merged = authoritativeDaily ? { ...lastFileDaily } : mergeDaily(lastFileDaily);
+   panel.usageDailyCache = merged;
+   if (Object.keys(merged).length > 0) panel.cliUsageConnected = true;
+   renderChart();
+@@ -738,7 +748,38 @@ function tickStatusSentence() {
+   }
+ }
+ 
++let statusTickerTimer = null;
++
+ export function installStatusTicker() {
++  if (statusTickerTimer) clearInterval(statusTickerTimer);
+   tickStatusSentence();
+-  setInterval(tickStatusSentence, 1_000);
++  statusTickerTimer = setInterval(tickStatusSentence, 1_000);
++}
++
++/** 桌面停用：回收 ticker 与全局桥，重放去重与会话缓存一并清空，
++ *  再启用时面板从干净状态重新累计。 */
++export function disposeBridge() {
++  if (statusTickerTimer) clearInterval(statusTickerTimer);
++  statusTickerTimer = null;
++  disconnectedSince = 0;
++  liveBalanceAt = 0;
++  clearToolStatus();
++  pendingMessages.length = 0;
++  bridgeReady = false;
++  completedStepIds.clear();
++  panelSessionCache.clear();
++  lastUsageSeq = 0;
++  lastFileDaily = {};
++  authoritativeDaily = false;
++  lastChartFileDaily = null;
++  lastChartAccumulatedRevision = -1;
++  lastChartHour = '';
++  currentSessionId = DEFAULT_SESSION_ID;
++  try {
++    delete globalThis.__kcm;
++    delete globalThis.__kcmDebug;
++  } catch (error) {
++    globalThis.__kcm = undefined;
++    globalThis.__kcmDebug = undefined;
++  }
+ }

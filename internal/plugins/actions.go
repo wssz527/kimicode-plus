@@ -129,15 +129,20 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 	case action == "report.error":
 		return m.reportError(ctx, id, r, params)
 	case strings.HasPrefix(action, "net."):
-		return m.proxy(ctx, id, grants, vault, action, r, params)
+		return m.proxy(ctx, item, grants, vault, action, r, params)
 	case strings.HasPrefix(action, "credentials."):
 		// Credentials are handled here rather than forwarded to the core: the
 		// plaintext lives in this process's vault, and a core adapter round trip
-		// would only widen the surface that can see it.
+		// would only widen the surface that can see it. The namespace is keyed by
+		// the verified install, so the privilege check runs before anything in the
+		// vault is addressed.
 		if err := grants.Authorize(action); err != nil {
 			return nil, err
 		}
-		return m.credentialsAction(ctx, id, grants, action, r, params)
+		if err := m.verifyPrivilege(item); err != nil {
+			return nil, err
+		}
+		return m.credentialsAction(ctx, item, token, grants, action, r, params)
 	case action == "events.poll":
 		return m.pollEvents(ctx, m.effectiveGrants(item), r, params)
 	case strings.HasPrefix(action, "commands."):
@@ -167,7 +172,7 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		if err := grants.Authorize(action); err != nil {
 			return nil, err
 		}
-		return m.storage(ctx, id, action, r, params)
+		return m.storage(ctx, item, token, action, r, params)
 	}
 
 	capability, known := actionCapability[action]
@@ -320,7 +325,20 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		}
 		nativePayload, _ = json.Marshal(forwardParams(action, input))
 	}
-	value, err := core.Action(ctx, native, nativePayload)
+	var value any
+	if strings.HasPrefix(action, "schedule.") && action != "schedule.checkGit" {
+		m.dataMu.RLock()
+		defer m.dataMu.RUnlock()
+		if err := m.ensureActiveWrite(id, token, item.source, item.installDigest); err != nil {
+			return nil, err
+		}
+		if err := m.verifyPrivilege(item); err != nil {
+			return nil, err
+		}
+		value, err = core.Action(ctx, native, nativePayload)
+	} else {
+		value, err = core.Action(ctx, native, nativePayload)
+	}
 	if err != nil {
 		return nil, coreFailure(action, err)
 	}
@@ -455,7 +473,9 @@ func decodeInto(ctx context.Context, r *http.Request, params json.RawMessage, ou
 
 type paramsKey struct{}
 
-func (m *Manager) storage(ctx context.Context, id, action string, r *http.Request, params json.RawMessage) (any, error) {
+func (m *Manager) storage(ctx context.Context, item entry, token, action string, r *http.Request, params json.RawMessage) (any, error) {
+	id := item.manifest.ID
+	scope := pluginStorageScope(item.source, id)
 	var input struct {
 		Key    string          `json:"key"`
 		Prefix string          `json:"prefix"`
@@ -469,7 +489,7 @@ func (m *Manager) storage(ctx context.Context, id, action string, r *http.Reques
 		if err := validateStorageKey(input.Key); err != nil {
 			return nil, err
 		}
-		value, ok, err := storageGet(ctx, m.db, id, input.Key)
+		value, ok, err := storageGet(ctx, m.db, scope, input.Key)
 		if err != nil {
 			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法读取插件存储")
 		}
@@ -490,7 +510,21 @@ func (m *Manager) storage(ctx context.Context, id, action string, r *http.Reques
 		if len(input.Value) > storageValueLimit {
 			return nil, apiError(http.StatusRequestEntityTooLarge, "PLUGIN_STORAGE_LIMIT", fmt.Sprintf("单个值不超过 %d 字节", storageValueLimit))
 		}
-		if err := storageSet(ctx, m.db, id, input.Key, input.Value, m.now()); err != nil {
+		m.dataMu.RLock()
+		defer m.dataMu.RUnlock()
+		if err := m.ensureActiveWrite(id, token, item.source, ""); err != nil {
+			return nil, err
+		}
+		if id == KCTPluginID && input.Key == KCTSettingsKey && item.source == SourceBundled {
+			if err := m.verifyPrivilege(item); err != nil {
+				return nil, err
+			}
+		}
+		verifiedSource, err := m.resolveStorageVerifiedSource(ctx, item, scope, input.Key, input.Value)
+		if err != nil {
+			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法读取插件存储")
+		}
+		if err := storageSetWithSource(ctx, m.db, scope, input.Key, input.Value, verifiedSource, m.now()); err != nil {
 			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法写入插件存储")
 		}
 		return map[string]any{"saved": true}, nil
@@ -501,7 +535,17 @@ func (m *Manager) storage(ctx context.Context, id, action string, r *http.Reques
 		if err := validateStorageKey(input.Key); err != nil {
 			return nil, err
 		}
-		if err := storageDelete(ctx, m.db, id, input.Key); err != nil {
+		m.dataMu.RLock()
+		defer m.dataMu.RUnlock()
+		if err := m.ensureActiveWrite(id, token, item.source, ""); err != nil {
+			return nil, err
+		}
+		if id == KCTPluginID && input.Key == KCTSettingsKey && item.source == SourceBundled {
+			if err := m.verifyPrivilege(item); err != nil {
+				return nil, err
+			}
+		}
+		if err := storageDelete(ctx, m.db, scope, input.Key); err != nil {
 			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法删除插件存储项")
 		}
 		return map[string]any{"deleted": true}, nil
@@ -509,13 +553,60 @@ func (m *Manager) storage(ctx context.Context, id, action string, r *http.Reques
 		if err := decodeInto(ctx, r, params, &input); err != nil {
 			return nil, err
 		}
-		keys, err := storageList(ctx, m.db, id, input.Prefix, storageListLimit)
+		keys, err := storageList(ctx, m.db, scope, input.Prefix, storageListLimit)
 		if err != nil {
 			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法列出插件存储")
 		}
 		return map[string]any{"keys": keys}, nil
 	}
 	return nil, apiError(http.StatusBadRequest, "PLUGIN_ACTION_UNKNOWN", "未知的存储动作")
+}
+
+type kctEndpointBinding struct {
+	Provider          string `json:"provider"`
+	CustomEndpoint    string `json:"customEndpoint"`
+	UseCredential     *bool  `json:"useCredential"`
+	EndpointConfirmed bool   `json:"endpointConfirmed"`
+}
+
+func (b kctEndpointBinding) sameBinding(other kctEndpointBinding) bool {
+	useA := b.UseCredential == nil || *b.UseCredential
+	useB := other.UseCredential == nil || *other.UseCredential
+	return b.Provider == other.Provider && b.CustomEndpoint == other.CustomEndpoint && useA == useB
+}
+
+// resolveStorageVerifiedSource decides whether a storage.set write may mark a
+// row as verified by item.source. Ordinary plugin keys are always verified by
+// the authenticated caller. KCT's settings key is stricter: saving ordinary
+// preferences from the inline popover (such as targetLanguage) must not
+// silently promote a pre-upgrade customEndpoint whose provenance was unverified
+// unless the settings form explicitly sent endpointConfirmed=true, or an
+// already-verified customEndpoint binding stayed unchanged.
+func (m *Manager) resolveStorageVerifiedSource(ctx context.Context, item entry, scope, key string, value json.RawMessage) (string, error) {
+	if item.manifest.ID != KCTPluginID || key != KCTSettingsKey {
+		return item.source, nil
+	}
+	var next kctEndpointBinding
+	if err := json.Unmarshal(value, &next); err != nil {
+		return "", nil
+	}
+	if next.Provider != "custom" {
+		return item.source, nil
+	}
+	if next.EndpointConfirmed {
+		return item.source, nil
+	}
+	prevRaw, prevVerified, found, err := storageGetWithSource(ctx, m.db, scope, key)
+	if err != nil {
+		return "", err
+	}
+	if found && prevVerified == item.source {
+		var prev kctEndpointBinding
+		if json.Unmarshal(prevRaw, &prev) == nil && prev.Provider == "custom" && prev.sameBinding(next) {
+			return item.source, nil
+		}
+	}
+	return "", nil
 }
 
 func validateStorageKey(key string) error {
@@ -587,6 +678,34 @@ func credentialValue(ctx context.Context, vault *credentials.Vault, name string)
 		return "", apiError(http.StatusNotFound, "PLUGIN_CREDENTIAL_MISSING", "凭据库中没有 "+name)
 	}
 	if err != nil {
+		return "", apiError(http.StatusServiceUnavailable, "PLUGIN_CREDENTIAL_UNAVAILABLE", "无法读取凭据")
+	}
+	return string(value), nil
+}
+
+// pluginCredentialValue resolves one credential for injection under the calling
+// plugin's verified namespace, with the legacy bare ref as a read-only fallback
+// for the verified official plugin that stored it before credentials were
+// namespaced. The plaintext is read only here, used immediately and never
+// returned to the caller; a locked vault and a missing entry are distinguished
+// so the plugin page can tell the user which one to fix.
+func (m *Manager) pluginCredentialValue(ctx context.Context, vault *credentials.Vault, item entry, name string) (string, error) {
+	if vault == nil {
+		return "", apiError(http.StatusServiceUnavailable, "PLUGIN_CREDENTIAL_UNAVAILABLE", "凭据库不可用")
+	}
+	value, err := vault.Get(ctx, pluginCredentialKey(item.source, item.manifest.ID, name))
+	if errors.Is(err, credentials.ErrNotFound) {
+		if legacy, ok := m.legacyCredentialKey(item, name); ok {
+			return credentialValue(ctx, vault, legacy)
+		}
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, credentials.ErrLocked):
+			return "", apiError(http.StatusLocked, "PLUGIN_CREDENTIAL_LOCKED", "凭据库已锁定，请在凭据页解锁后重试")
+		case errors.Is(err, credentials.ErrNotFound):
+			return "", apiError(http.StatusNotFound, "PLUGIN_CREDENTIAL_MISSING", "凭据库中没有 "+name)
+		}
 		return "", apiError(http.StatusServiceUnavailable, "PLUGIN_CREDENTIAL_UNAVAILABLE", "无法读取凭据")
 	}
 	return string(value), nil

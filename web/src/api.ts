@@ -1,17 +1,9 @@
 import type {
   AdapterStatus,
-  DeliveryReceipt,
-  HandoffAttachment,
-  HandoffDirection,
-  HandoffMode,
-  MockBehavior,
-  OutboxRecord,
   SessionReference,
-  TaskPackage,
-  WebTarget,
 } from "../../adapters/types.js";
 
-export type { AdapterStatus, DeliveryReceipt, HandoffAttachment, HandoffDirection, HandoffMode, MockBehavior, OutboxRecord, SessionReference, TaskPackage };
+export type { AdapterStatus, SessionReference };
 
 export interface ApiList<T> {
   items: T[];
@@ -565,16 +557,6 @@ export interface ChatThread {
   mode?: string;
 }
 
-export interface TaskPreviewResult {
-  task: TaskPackage;
-  redacted: TaskPackage;
-  findings: string[] | null;
-  requiresConfirmation: boolean;
-  confirmationHash: string;
-  previewId: string;
-  warning?: string;
-}
-
 export interface UsageFilters {
   projectId?: string;
   sessionId?: string;
@@ -684,7 +666,6 @@ interface RequestOptions {
   headers?: Record<string, string>;
   anonymous?: boolean;
   signal?: AbortSignal;
-  binaryBody?: ArrayBuffer;
 }
 
 function buildQuery(query: Record<string, string | number | undefined | null> | undefined): string {
@@ -740,7 +721,7 @@ export async function coreRequest<T>(path: string, options: RequestOptions = {})
   return request<T>(path, options);
 }
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = "GET", body, query, headers: extraHeaders, anonymous = false, signal, binaryBody } = options;
+  const { method = "GET", body, query, headers: extraHeaders, anonymous = false, signal } = options;
   if (!anonymous && !sessionToken && !coreTransport) {
     throw new ApiError(401, "AUTH_REQUIRED", "尚未连接本地核心，请先完成配对");
   }
@@ -750,15 +731,14 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   signal?.addEventListener("abort", abortFromCaller, { once: true });
   try {
     const headers: Record<string, string> = { Accept: "application/json", ...extraHeaders };
-    if (body !== undefined || (method !== "GET" && !binaryBody)) headers["Content-Type"] = "application/json";
-    if(binaryBody) headers["Content-Type"]="application/octet-stream";
+    if (body !== undefined || method !== "GET") headers["Content-Type"] = "application/json";
     if (!anonymous && sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
     let response: Response;
     try {
       response = await (coreTransport ?? fetch)(`${API_BASE}${path}${buildQuery(query)}`, {
         method,
         headers,
-        body: binaryBody ?? (body === undefined ? undefined : JSON.stringify(body)),
+        body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
         credentials: "omit",
         cache: "no-store",
@@ -880,34 +860,6 @@ export const api = {
       request<AdapterStatus>("/adapter", { method: "PUT", body: { mode } }),
   },
   sessions: async () => asList<SessionReference>(await request<unknown>("/sessions")),
-  webTargets: async () => asList<WebTarget>(await request<unknown>("/web-targets")),
-  attachments: { upload: (attachment:HandoffAttachment) => {
-    const data=Uint8Array.from(atob(attachment.dataBase64 ?? ""),c=>c.charCodeAt(0));
-    return request<HandoffAttachment>("/attachments",{method:"POST",binaryBody:data.buffer,headers:{"X-Attachment-SHA256":attachment.sha256,"X-Attachment-Type":attachment.mime}});
-  }, collect:()=>request<{removed:number}>("/attachments/collect",{method:"POST",body:{}}) },
-  tasks: {
-    list: async (offset = 0, limit = DEFAULT_LIMIT) =>
-      asList<OutboxRecord>(await request<unknown>("/tasks", { query: pageQuery(offset, limit) })),
-    preview: (task: TaskPackage) => request<TaskPreviewResult>("/tasks/preview", { method: "POST", body: { task } }),
-    submit: (
-      intent: string,
-      task: TaskPackage,
-      options: { confirmationHash?: string; mockBehavior?: MockBehavior; acknowledgeUnverifiedAttachments?: boolean } = {},
-    ) =>
-      request<OutboxRecord>("/tasks", {
-        method: "POST",
-        body: {
-          intent,
-          task,
-          confirmed: true,
-          ...(options.confirmationHash ? { confirmationHash: options.confirmationHash } : {}),
-          ...(options.mockBehavior ? { mockBehavior: options.mockBehavior } : {}),
-          ...(options.acknowledgeUnverifiedAttachments ? { acknowledgeUnverifiedAttachments: true } : {}),
-        },
-      }),
-    reconcile: (id: string) =>
-      request<OutboxRecord>(`/tasks/${encodeURIComponent(id)}/reconcile`, { method: "POST", body: {} }),
-  },
   plugins: {
     list: () => request<PluginList>("/plugins"),
     get: (id: string) => request<PluginRecord>(`/plugins/${encodeURIComponent(id)}`),

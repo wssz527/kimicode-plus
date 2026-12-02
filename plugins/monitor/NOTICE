@@ -2,7 +2,7 @@ KimiCode+ Monitor
 =================
 
 界面结构、样式、交互与中文文案移植自 bfjnbvf/kimi-code-monitor
-(commit 1d529f0b424a708971cfac097238df444f3b5beb, MIT License)。
+(tag v3.8.1, commit 570c6860ca869970e6eb003c1060c0e0653647e0, MIT License)。
 上游版权声明见同目录的 LICENSE。
 
 Rive 运行时（rive.js / rive.wasm）与形象资源

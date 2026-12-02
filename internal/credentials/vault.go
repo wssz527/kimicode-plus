@@ -418,6 +418,35 @@ func (v *Vault) Put(ctx context.Context, ref string, value []byte) error {
 func (v *Vault) PutNew(ctx context.Context, ref string, value []byte) error {
 	return v.put(ctx, ref, value, false)
 }
+
+// PutAndDelete writes ref and removes deleteRefs inside one SQLite transaction
+// while holding the cipher lock, so credential migration either commits as a
+// whole or leaves both old and new entries untouched.
+func (v *Vault) PutAndDelete(ctx context.Context, ref string, value []byte, deleteRefs ...string) error {
+	if !refPattern.MatchString(ref) || len(value) == 0 || len(value) > 32768 {
+		return errors.New("invalid credential")
+	}
+	return v.withCipherKey(func(key []byte) error {
+		data, err := seal(key, value, ref)
+		if err != nil {
+			return err
+		}
+		return storage.Transaction(ctx, v.db, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO vault_entries VALUES(?,?) ON CONFLICT(ref) DO UPDATE SET value=excluded.value`, ref, data); err != nil {
+				return err
+			}
+			for _, oldRef := range deleteRefs {
+				if oldRef == "" || oldRef == ref {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM vault_entries WHERE ref=?`, oldRef); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
+}
 func (v *Vault) put(ctx context.Context, ref string, value []byte, replace bool) error {
 	if !refPattern.MatchString(ref) || len(value) == 0 || len(value) > 32768 {
 		return errors.New("invalid credential")
@@ -469,6 +498,47 @@ func (v *Vault) Delete(ctx context.Context, ref string) error {
 	}
 	_, err := v.db.ExecContext(ctx, `DELETE FROM vault_entries WHERE ref=?`, ref)
 	return err
+}
+
+// DeleteMany removes all refs inside one SQLite transaction while holding the
+// cipher lock. An empty slice is a no-op so callers with nothing to remove do
+// not fail on a locked vault.
+func (v *Vault) DeleteMany(ctx context.Context, refs ...string) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	return v.withCipherKey(func(_ []byte) error {
+		return storage.Transaction(ctx, v.db, func(tx *sql.Tx) error {
+			for _, ref := range refs {
+				if ref == "" {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM vault_entries WHERE ref=?`, ref); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
+}
+
+// ListWithPrefix returns the stored refs that start with prefix, in order. A
+// ref is not a secret, so listing needs no unlock; deleting what it names does.
+func (v *Vault) ListWithPrefix(ctx context.Context, prefix string) ([]string, error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT ref FROM vault_entries WHERE ref>=? AND ref<? ORDER BY ref`, prefix, prefix+"\uffff")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	refs := []string{}
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
 }
 func (v *Vault) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /enhance/v1/credentials", func(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,54 @@
+diff --git a/vendor/content/pet-panel.js b/vendor/content/pet-panel.js
+index fdcfc1f..7507ca0 100644
+--- a/vendor/content/pet-panel.js
++++ b/vendor/content/pet-panel.js
+@@ -17,8 +17,10 @@ import { create as createRoamPet } from '../pet/sprites.js';
+ 
+ // 资产取自 kimi.com 前端公开 CDN（对话头像），运行时 @rive-app/canvas-lite 本地打包。
+ // 沿用 2.0.0 的命名动画方式：动作直接播放，颜色独立由 CSS 表达。
+-const PET_RIV_URL = chrome.runtime.getURL('rive/kimi_avatar_web-PnsTWI-X.riv');
+-const PET_WASM_URL = chrome.runtime.getURL('rive/rive.wasm');
++// 桌面补丁：资产路径延迟到装配期解析（deps.assets），模块求值期不再依赖
++// chrome.runtime.getURL——宿主替身此刻尚未安装，插件的激活与释放也必须成对。
++const PET_RIV_ASSET = 'rive/kimi_avatar_web-PnsTWI-X.riv';
++const PET_WASM_ASSET = 'rive/rive.wasm';
+ const PET_IDLE_ANIM = 'paopao';
+ const PET_LOADING_ANIM = 'loading';
+ const PET_DONE_ANIM = 'stars';
+@@ -76,7 +78,10 @@ let roamPetScale = 1;
+ // 装配时注入的生命周期依赖（Web content.js / 客户端 panel-app.js）
+ let deps = {
+   isDisposed: () => false,
+-  getSessionId: () => ''
++  getSessionId: () => '',
++  // 桌面补丁：Rive 资产在构建期内联成 data URL，由 initPet 注入（键为
++  // rive/ 下的相对路径）。浏览器扩展仍走 chrome.runtime.getURL。
++  assets: {}
+ };
+ 
+ export function initPet(nextDeps) {
+@@ -277,10 +282,10 @@ export function petStart() {
+   }
+   if (!panel.els?.petCanvas) return;
+   // wasm 强制走本地，禁用 CDN 回退（扩展不允许远程代码）
+-  api.RuntimeLoader.setWasmUrl(PET_WASM_URL);
++  api.RuntimeLoader.setWasmUrl(deps.assets?.[PET_WASM_ASSET] || '');
+   api.RuntimeLoader.setWasmFallbackUrl(null);
+   const instance = new api.Rive({
+-    src: PET_RIV_URL,
++    src: deps.assets?.[PET_RIV_ASSET] || '',
+     canvas: panel.els.petCanvas,
+     autoplay: false,
+     fit: api.Fit?.Contain,
+@@ -376,6 +381,11 @@ export function disposePet() {
+   }
+   petCancelTurn();
+   roamPetStop();
++  // The bound-canvas marker outlives the element it describes. A later mount
++  // creates a new canvas; without this the click listener would never be bound
++  // again because the marker still pointed at the old one.
++  petClickBoundCanvas = null;
++  petCanvasEl = null;
+ }
+ 
+ /* ---------- 桌面宠物（Codex Pet） ---------- */
