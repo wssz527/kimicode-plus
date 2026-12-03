@@ -1,0 +1,33 @@
+{
+  "id": "kimicode-plus.cache-guard",
+  "name": "缓存保活与续跑",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "description": "监控会话缓存命中与节省指标，配置全局与单会话空闲缓存保活策略以及 429 额度恢复自动续跑。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": ["1.*"],
+  "entry": {
+    "renderer": "renderer.js",
+    "settings": "settings.js"
+  },
+  "capabilities": [
+    "ui:settings",
+    "ui:settings-slot",
+    "ui:composer-toolbar",
+    "ui:floating",
+    "metrics:read",
+    "automation:manage",
+    "recovery:manage",
+    "commands"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "kimicode-plus.cache-guard.sessionMenu",
+        "title": "当前会话缓存保活设置"
+      }
+    ]
+  }
+}

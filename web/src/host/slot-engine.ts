@@ -1,0 +1,1997 @@
+import type {
+  DOMContractEvaluation,
+  DOMContractProbe,
+  EntryPlan,
+  EntrySurfaceGates,
+  HostBridgeClient,
+  HostBundleModule,
+  NativeHostHandle,
+  NativePublishedUI,
+  OfficialPanelContract,
+  OfficialSectionEntry,
+  PluginFaultIdentity,
+  PluginPanelRecord,
+  RendererInstallOptions,
+  RendererState,
+  SettingsSlotSection,
+  SettingsSlotTarget,
+  SlotElement,
+  SurfaceHandle,
+  UpdatePaintedState,
+  UpdateStatusPayload,
+} from './types.js';
+
+export const FAULT_IDENTITY_SYMBOL = Symbol.for('ekdp.faultIdentity');
+
+const SETTINGS_ICON = 'm12 3 2.5 5 5.5 1-4 4 .8 5.5L12 16l-4.8 2.5L8 13 4 9l5.5-1L12 3Z';
+const CACHE_ICON = 'M4 19V5 M4 19h16 M8 16v-4 M12 16V8 M16 16v-6';
+const ENTRY_ICONS = {
+  split: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z M12 4v16',
+};
+
+const UPDATE_DISMISS_KEY = 'ekd:update-dismissed';
+const UPDATE_VISIBLE_STATES = new Set(['available', 'downloading', 'verifying', 'restarting', 'rolled_back']);
+const UPDATE_ICON = '<svg class="upd-pill-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"></path><path d="m7 10 5 5 5-5"></path><path d="M5 20h14"></path></svg>';
+
+export const NATIVE_RENDERER_STYLES = `
+    /* light-dark() resolves from the element's color-scheme property, not from
+       the host's data attribute. A standalone window is about:blank, so nothing
+       else declares it there and every light-dark() fallback painted white in
+       dark mode. */
+    html[data-color-scheme="dark"]{color-scheme:dark}
+    html[data-color-scheme="light"]{color-scheme:light}
+    [data-ekd-containment=sessions]>:not(.ekd-session-host),[data-ekd-containment=settings]>:not(.ekd-settings-mount){display:none!important}
+    .ekd-session-host{
+      --ekd-composer-radius:var(--radius-composer,32px);
+      --ekd-composer-corner:var(--corner-shape-composer,superellipse(1.5));
+      --ekd-composer-bg:var(--color-composer-bg,light-dark(#fff,#1f1f1f));
+      --ekd-composer-line:var(--color-composer-line,light-dark(#0002,#fff2));
+      --ekd-composer-focus:var(--color-composer-focus-line,light-dark(#0004,#fff4));
+      --ekd-composer-control:36px;
+      --ekd-hairline:var(--p-hairline,1px);
+      --ekd-divider:var(--color-line,light-dark(#0002,#fff2));
+      display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;
+      padding-top:var(--ekd-header-h,0px);box-sizing:border-box;-webkit-app-region:no-drag
+    }
+    header.chat-header~.chat-layout .ekd-session-host,header.chat-header~.ekd-session-host{padding-top:0}
+    .pt-body[data-ekdp-panel]>:not(.ekdp-panel-host){display:none!important}
+    .pt-body[data-ekdp-panel]>.ekdp-panel-host[hidden]{display:none!important}
+    .ekdp-panel-host{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden}
+    .ekdp-main-split{display:flex;flex:1 1 auto;min-width:0;min-height:0;width:100%;overflow:hidden}
+    .ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-native,.ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-splitter{display:none!important}
+    .ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-pane{flex:1 1 auto;width:100%;padding-top:44px;box-sizing:border-box;-webkit-app-region:no-drag}
+    .ekdp-main-split[data-ekdp-mode="split"]>.ekdp-main-pane{padding-top:44px;box-sizing:border-box;-webkit-app-region:no-drag}
+    header.chat-header~.chat-layout .ekdp-main-split>.ekdp-main-pane,header.chat-header~.ekdp-main-split>.ekdp-main-pane{padding-top:0}
+    .ekdp-main-native{display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0}
+    .ekdp-main-pane{display:flex;flex:0 0 auto;flex-direction:column;min-width:0;min-height:0;background:var(--color-bg,light-dark(#fff,#121212))}
+    .ekdp-main-splitter{flex:0 0 5px;cursor:col-resize;background:var(--color-line,#8884);opacity:.55;touch-action:none}
+    .ekdp-main-splitter:hover,.ekdp-main-splitter:focus-visible,.ekdp-main-splitter.dragging{opacity:1;outline:none;background:var(--blue,#5b8def)}
+    #ekdp-floating-layer,.ekdp-floating-layer{position:fixed;inset:0;pointer-events:none;z-index:9000}
+    .ekdp-slot-floating{pointer-events:auto}
+    .ekdp-slot-composer-toolbar{display:inline-flex;flex-direction:row;align-items:center;gap:4px}
+    .ekdp-slot-provider-form{display:block;width:100%;min-width:0;box-sizing:border-box}
+    .ekdp-slot-account-menu{display:block;width:100%;min-width:0;box-sizing:border-box}
+    .ekdp-slot-account-menu:empty{display:none}
+    .ekdp-slot-settings-fallback{display:flex;flex-direction:column;gap:8px;padding:12px 16px;border:1px solid var(--color-line,rgba(128,128,128,.22));border-radius:12px;background:var(--color-surface,transparent)}
+    .ekd-settings-mount{display:block;width:100%;min-width:0;min-height:0;flex:1 1 auto;max-height:100%;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-text-faint,#888) 38%,transparent) transparent}
+    .ekd-settings-mount::-webkit-scrollbar{width:6px;height:6px}
+    .ekd-settings-mount::-webkit-scrollbar-track{background:transparent}
+    .ekd-settings-mount::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-text-faint,#888) 34%,transparent);border-radius:9999px}
+    .ekd-settings-mount::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--color-text-faint,#888) 52%,transparent)}
+    .ekd-settings-mount::-webkit-scrollbar-corner{background:transparent}
+    .ekd-official-section{display:block;width:100%;min-width:0;box-sizing:border-box;padding:var(--space-4,16px) 0}
+    .panel>.ekd-official-section:first-child,.plugins-panel>.ekd-official-section[data-ekd-official-section="plugins"]{padding-top:0}
+    .plugins-panel[data-ekd-plugins-segmented="true"]:not(.ekd-plugins-active)>[data-ekd-official-section="plugins"]{display:none!important}
+    .plugins-panel.ekd-plugins-active>:not(.pp-panel-title):not(.pp-toolbar):not([data-ekd-official-section="plugins"]){display:none!important}
+    .plugins-panel.ekd-plugins-active .pp-tools{visibility:hidden;pointer-events:none}
+    .ui-seg[data-ekd-plugins-active="true"] .ui-seg__item:not([data-ekd-plugins-tab]){background:transparent!important;box-shadow:none!important;color:var(--color-text-muted,var(--color-text-faint,inherit))!important}
+    .ui-seg[data-ekd-plugins-active="true"] .ui-seg__indicator{opacity:0!important;pointer-events:none}
+    .ekd-native-entry{position:relative}
+    .ekd-session-picker{width:min(520px,calc(100vw - 40px));max-height:min(680px,calc(100vh - 60px));padding:0;border:1px solid var(--color-line,#8884);border-radius:8px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#121212))));color:var(--color-text,light-dark(#1a1c20,#eee));font:13px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 50px rgba(0,0,0,.24)}
+    .ekd-session-picker::backdrop{background:rgba(0,0,0,.36)}
+    .ekd-picker-head{display:flex;gap:16px;padding:18px 18px 12px;border-bottom:1px solid var(--color-line,#8883)}
+    .ekd-picker-head strong{font-size:15px}.ekd-picker-head p{margin:4px 0 0;color:var(--color-text-secondary,#aaa);font-size:12px}
+    .ekd-picker-close{margin-left:auto;width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:20px;cursor:pointer}
+    .ekd-picker-close:hover{background:var(--color-hover,#8882)}
+    .ekd-picker-search{display:flex;align-items:center;gap:10px;margin:12px 18px;padding:0 10px;border:1px solid var(--color-line,#8884);border-radius:6px;color:var(--color-text-secondary,#aaa);font-size:12px}
+    .ekd-picker-search input{flex:1;min-width:0;height:32px;border:0;outline:0;background:transparent;color:inherit;font:inherit}
+    .ekd-picker-list{max-height:380px;overflow:auto;padding:0 10px}
+    .ekd-picker-list button{display:block;width:100%;padding:10px;border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;cursor:pointer}
+    .ekd-picker-list button:hover,.ekd-picker-list button:focus-visible{background:var(--color-hover,#8882)}
+    .ekd-picker-list strong,.ekd-picker-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ekd-picker-list small{margin-top:2px;color:var(--color-text-secondary,#aaa);font-size:11px}
+    .ekd-picker-foot,.ekd-picker-empty{margin:10px 18px 16px;color:var(--color-text-secondary,#aaa);font-size:11px}
+    .ch-tail .upd-pill{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border:0;border-radius:9999px;font:500 11.5px/1 var(--font-ui,system-ui);white-space:nowrap;cursor:pointer;background:var(--color-warning,#d9822b);color:var(--color-text-on-accent,#fff);transition:filter 120ms ease;-webkit-app-region:no-drag}
+    .ch-tail .upd-pill:hover{filter:brightness(1.08)}
+    .ch-tail .upd-pill:focus-visible{outline:none;box-shadow:var(--p-focus-ring,0 0 0 2px color-mix(in srgb,var(--color-accent,#5b8def) 55%,transparent))}
+    .ch-tail .upd-pill[data-state="downloading"],.ch-tail .upd-pill[data-state="verifying"],.ch-tail .upd-pill[data-state="restarting"]{background:var(--color-accent,#5b8def);color:var(--color-text-on-accent,#fff)}
+    .ch-tail .upd-pill[data-state="rolled_back"]{background:var(--color-danger,#c64b52);color:var(--color-text-on-accent,#fff)}
+    .ch-tail .upd-pill .upd-pill-icon-wrap{display:inline-flex;flex:none;align-items:center;justify-content:center}
+    .ch-tail .upd-pill .upd-pill-icon{flex:none;color:currentColor}
+    .ch-tail .upd-pill .upd-pill-text{font-variant-numeric:tabular-nums}
+    .ekd-upd-pop{position:fixed;z-index:2147483000;box-sizing:border-box;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
+    .ekd-upd-head{display:flex;align-items:flex-start;gap:10px}
+    .ekd-upd-heading{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
+    .ekd-upd-title{font-size:13.5px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
+    .ekd-upd-meta{font-size:11.5px;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93))}
+    .ekd-upd-close{flex:none;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:16px/1 var(--font-ui,system-ui);cursor:pointer}
+    .ekd-upd-close:hover{background:var(--color-hover,rgba(128,128,128,.16));color:var(--color-text,light-dark(#1a1c20,#eee))}
+    .ekd-upd-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+    .ekd-upd-message{margin:0;font-size:12px;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));word-break:break-word}
+    .ekd-upd-message.is-error{color:var(--color-danger,#c64b52)}
+    .ekd-upd-bar{height:4px;border-radius:9999px;background:color-mix(in srgb,var(--color-text-faint,#888) 22%,transparent);overflow:hidden}
+    .ekd-upd-bar>span{display:block;height:100%;border-radius:9999px;background:var(--color-accent,#5b8def);transition:width 200ms ease}
+    .ekd-upd-notes{margin:0;padding-top:10px;border-top:1px solid var(--color-line,rgba(128,128,128,.24))}
+    .ekd-upd-notes-title{margin:0 0 6px;font-size:11.5px;font-weight:500;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93))}
+    .ekd-upd-notes-body{margin:0;max-height:min(280px,38vh);overflow-y:auto;font:12px/1.6 var(--font-ui,system-ui);color:var(--color-text,light-dark(#1a1c20,#eee));scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-text-faint,#888) 38%,transparent) transparent}
+    .ekd-upd-notes-body::-webkit-scrollbar{width:6px}
+    .ekd-upd-notes-body::-webkit-scrollbar-track{background:transparent}
+    .ekd-upd-notes-body::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-text-faint,#888) 34%,transparent);border-radius:9999px}
+    .ekd-upd-list{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px}
+    .ekd-upd-list li{margin:0}
+    .ekd-upd-h{margin:8px 0 4px;font-size:12px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
+    .ekd-upd-h:first-child{margin-top:0}
+    .ekd-upd-p{margin:0 0 6px}
+    .ekd-upd-p:last-child{margin-bottom:0}
+    .ekd-upd-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--color-line,rgba(128,128,128,.2))}
+    .ekd-upd-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .ekd-upd-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto}
+    .ekd-upd-secondary{height:30px;padding:0 10px;border:1px solid var(--color-line,rgba(128,128,128,.28));border-radius:8px;background:transparent;color:var(--color-text,light-dark(#1a1c20,#eee));font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
+    .ekd-upd-secondary:hover{background:var(--color-hover,rgba(128,128,128,.12))}
+    .ekd-upd-primary{height:30px;padding:0 12px;border:0;border-radius:8px;background:var(--color-accent,#2563eb);color:var(--color-text-on-accent,#fff);font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
+    .ekd-upd-primary:hover{filter:brightness(1.08)}
+    .ekd-upd-primary:disabled{opacity:.6;cursor:default}
+    .ekd-upd-link{padding:0;border:0;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:11.5px/1.4 var(--font-ui,system-ui);cursor:pointer}
+    .ekd-upd-link:hover{color:var(--color-text,light-dark(#1a1c20,#eee));text-decoration:underline}
+    @media(prefers-reduced-motion:reduce){.ekd-session-picker{scroll-behavior:auto}}
+  `;
+
+export const SETTINGS_SLOT_SECTIONS: ReadonlySet<SettingsSlotSection> = new Set([
+  'account',
+  'agent-permissions',
+  'agent-subagent',
+  'lab',
+  'plugins',
+  'general',
+  'cache',
+]);
+
+export function composerStyleProbe(
+  composer: Element | null,
+  readComputedStyle: (el: Element) => { getPropertyValue(name: string): string } = el => getComputedStyle(el),
+): DOMContractProbe {
+  const entry = { id: 'dom.composer_style', group: 'dom' as const, label: '同屏输入框原生主题' };
+  if (!composer) return { ...entry, status: 'untested', reason: '等待官方聊天输入框' };
+  const radius = readComputedStyle(composer).getPropertyValue('--radius-composer').trim();
+  return radius
+    ? { ...entry, status: 'available', detail: `--radius-composer: ${radius}` }
+    : { ...entry, status: 'disabled', reason: '缺少 --radius-composer，已启用同屏输入框内置样式' };
+}
+
+export function syncSessionHeader(
+  state: Pick<RendererState, 'sessionHostElement' | 'sessionHeader' | 'sessionHeaderObserver'>,
+  doc: Pick<Document, 'querySelector'> = document,
+  ResizeObserverCtor: (typeof ResizeObserver) | undefined = typeof ResizeObserver === 'function' ? ResizeObserver : undefined,
+): void {
+  const host = state.sessionHostElement;
+  if (!host) return;
+  const header = doc.querySelector('header.chat-header');
+  if (header === state.sessionHeader) return;
+  state.sessionHeaderObserver?.disconnect();
+  state.sessionHeaderObserver = null;
+  state.sessionHeader = header;
+  const measure = () => host.style.setProperty('--ekd-header-h', `${header?.getBoundingClientRect().height || 0}px`);
+  measure();
+  if (header && typeof ResizeObserverCtor === 'function') {
+    state.sessionHeaderObserver = new ResizeObserverCtor(measure);
+    state.sessionHeaderObserver.observe(header);
+  }
+}
+
+export function placeOfficialSection(
+  state: Pick<RendererState, 'officialSections'>,
+  panel: Element,
+  key: string,
+  surface: string,
+  placement: { kind: 'prepend' | 'append' | 'after'; anchor?: Element | null },
+  mountFn: (element: HTMLElement, surfaceName: string, host: NativeHostHandle) => SurfaceHandle,
+  makeHostFn: (close: () => void) => NativeHostHandle,
+  doc: Pick<Document, 'createElement' | 'querySelectorAll'> = document,
+): OfficialSectionEntry {
+  let entry = state.officialSections.get(key);
+  for (const extra of doc.querySelectorAll(`[data-ekd-official-section="${key}"]`)) {
+    if (!entry || extra !== entry.hostEl) extra.remove();
+  }
+  if (!entry) {
+    const hostEl = doc.createElement('div');
+    hostEl.className = 'ekd-official-section';
+    hostEl.dataset.ekdOfficialSection = key;
+    const handle = mountFn(hostEl, surface, makeHostFn(() => {}));
+    entry = { key, surface, hostEl, handle };
+    state.officialSections.set(key, entry);
+  }
+  const { hostEl } = entry;
+  if (placement.kind === 'prepend') {
+    if (hostEl.parentElement !== panel || panel.firstElementChild !== hostEl) {
+      panel.insertBefore(hostEl, panel.firstChild);
+    }
+    return entry;
+  }
+  if (placement.kind === 'after' && placement.anchor && placement.anchor.parentElement && panel.contains(placement.anchor)) {
+    const container = placement.anchor.parentElement;
+    if (hostEl.parentElement !== container || placement.anchor.nextElementSibling !== hostEl) {
+      placement.anchor.after(hostEl);
+    }
+    return entry;
+  }
+  if (hostEl.parentElement !== panel || panel.lastElementChild !== hostEl) {
+    panel.append(hostEl);
+  }
+  return entry;
+}
+
+export function acquireSidebarCollapse(
+  state: Pick<RendererState, 'sidebarRefs' | 'sidebarCollapsed'>,
+  module: Pick<HostBundleModule, 'findSidebarToggleButton'>,
+  doc: Document = document,
+): () => void {
+  if (!state.sidebarRefs) {
+    const collapse = module.findSidebarToggleButton(doc, 'collapse');
+    state.sidebarCollapsed = collapse ? (collapse.click(), true) : null;
+  }
+  state.sidebarRefs += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    state.sidebarRefs = Math.max(0, state.sidebarRefs - 1);
+    if (state.sidebarRefs > 0) return;
+    const shouldExpand = state.sidebarCollapsed === true;
+    state.sidebarCollapsed = null;
+    if (shouldExpand) module.findSidebarToggleButton(doc, 'expand')?.click();
+  };
+}
+
+export function hasActiveProviderFormPlugin(
+  state: Pick<RendererState, 'safeMode' | 'pluginList' | 'faultBreaker'>,
+  surface: RendererInstallOptions['surface'] = 'host',
+  pluginId?: string,
+): boolean {
+  if (state.safeMode) return false;
+  const items = Array.isArray(state.pluginList) ? state.pluginList : [];
+  return items.some(item => (
+    Boolean(item?.enabled)
+    && (!item.state || item.state === 'ENABLED')
+    && !state.faultBreaker?.isTripped?.(item.id)
+    && (surface !== 'plugin' || item.id === pluginId)
+    && Array.isArray(item.capabilities)
+    && item.capabilities.includes('ui:provider-form')
+  ));
+}
+
+export function syncProviderEnhanceBridge(
+  state: Pick<RendererState, 'removed' | 'safeMode' | 'pluginList' | 'faultBreaker' | 'contracts' | 'providerEnhance'>,
+  surface: RendererInstallOptions['surface'] = 'host',
+  pluginId?: string,
+): boolean {
+  const contractDisabled = state.contracts?.byId?.['dom.settings_providers']?.status === 'disabled';
+  const shouldEnable = !state.removed
+    && surface === 'host'
+    && !contractDisabled
+    && hasActiveProviderFormPlugin(state, surface, pluginId);
+  if (shouldEnable) {
+    state.providerEnhance?.setEnabled?.(true);
+  } else {
+    state.providerEnhance?.setEnabled?.(false);
+    state.providerEnhance?.clearDecorations?.();
+  }
+  return shouldEnable;
+}
+
+export function findProviderFormAnchorFallback(doc: Pick<Document, 'querySelectorAll'> = document): Element | null {
+  const isHidden = (el: Element): boolean => {
+    const html = el as HTMLElement;
+    if (html.hidden || el.hasAttribute('hidden') || html.style?.display === 'none') return true;
+    const styleAttr = el.getAttribute('style') || '';
+    return /(?:^|;)\s*display\s*:\s*none\b/i.test(styleAttr);
+  };
+  const forms = Array.from(doc.querySelectorAll('.pf')).filter(node => !isHidden(node));
+  const editForm = forms.find(node => !node.closest?.('.ap') && Boolean(node.querySelector?.('.pmt, .pf-back, .pf-nav, .pf-head-sticky')))
+    ?? forms[0]
+    ?? null;
+  if (editForm) return editForm;
+  return Array.from(doc.querySelectorAll('.ap')).find(node => !isHidden(node)) ?? null;
+}
+
+export function resolveHostSettingsSlotTarget(
+  state: Pick<RendererState, 'contracts' | 'settingsHost' | 'settingsActiveTab' | 'settingsBody'>,
+  module: Pick<HostBundleModule, 'resolveSettingsSlotTarget'>,
+  section: SettingsSlotSection,
+  evaluation?: DOMContractEvaluation | null,
+  doc: Document = document,
+): SettingsSlotTarget | null {
+  const probeMap: Partial<Record<SettingsSlotSection, string>> = {
+    account: 'dom.settings_account',
+    'agent-permissions': 'dom.settings_agent',
+    'agent-subagent': 'dom.settings_agent',
+    lab: 'dom.settings_lab',
+    plugins: 'dom.settings_plugins',
+  };
+  const probeId = probeMap[section];
+  const probeDisabled = Boolean(
+    probeId && (evaluation?.byId?.[probeId]?.status === 'disabled' || state.contracts?.byId?.[probeId]?.status === 'disabled'),
+  );
+  const fallbackHost = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-fallback]')
+    || doc.querySelector('[data-ekd-settings-slot-fallback]')
+    || (state.settingsActiveTab === 'kimicode-plus' ? state.settingsBody : null);
+  if (section === 'cache') {
+    const cacheTarget = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-target="cache"], [data-ekd-settings-root="cache"], [data-ekd-section="cache"]')
+      || doc.querySelector('[data-ekd-settings-slot-target="cache"], [data-ekd-settings-root="cache"], [data-ekd-section="cache"]')
+      || (state.settingsActiveTab === 'cache' ? (state.settingsHost || state.settingsBody) : null);
+    if (cacheTarget) {
+      return { container: cacheTarget, anchor: null, fallback: false };
+    }
+  }
+  if (!probeDisabled && typeof module.resolveSettingsSlotTarget === 'function') {
+    const target = module.resolveSettingsSlotTarget(doc, section, fallbackHost);
+    if (target) return target;
+  }
+  if (fallbackHost) {
+    return { container: fallbackHost, anchor: null, fallback: true };
+  }
+  return null;
+}
+
+export function shouldWatchActiveSession(
+  state: Pick<
+    RendererState,
+    'removed' | 'safeMode' | 'features' | 'plugins' | 'pluginReleases' | 'pluginActivating' | 'sessionHandle'
+  >,
+): boolean {
+  if (state.removed) return false;
+  if (state.features?.multiSession === true || Boolean(state.sessionHandle)) return true;
+  if (state.safeMode) return false;
+  return Boolean(
+    state.plugins
+    || (state.pluginReleases && state.pluginReleases.size > 0)
+    || (state.pluginActivating && state.pluginActivating.size > 0),
+  );
+}
+
+export interface SlotEnginePluginHooks {
+  noteFault(id: string, error: unknown, explicitIdentity?: PluginFaultIdentity): void;
+  triggerSlotIfAvailable(slot: string): void;
+  triggerVisibleSlots(): void;
+  syncPluginSettingsSlots(evaluation: DOMContractEvaluation): void;
+  syncPluginPanelTab(entry: PluginPanelRecord): void;
+  deactivatePluginPanel(pluginId: string, hidePanel?: boolean): void;
+  getPublishedPlugins(): Window['__ekdPlugins'] | null;
+  getPublishedBrowserNav(): Window['__ekdPluginBrowserNavigated'] | null;
+  disposePluginHost(): void;
+}
+
+export interface SlotEngineDeps {
+  options: RendererInstallOptions;
+  bridge: HostBridgeClient;
+  module: HostBundleModule;
+  moduleURL: string;
+  state: RendererState;
+  freeze: typeof Object.freeze;
+  installCtrl: { seq: number; chain: Promise<unknown> };
+  mySeq: number;
+  isStale(): boolean;
+  pendingUI: { remove(): Promise<void> };
+  pluginHooks: SlotEnginePluginHooks;
+}
+
+export interface SlotEngine {
+  contractDegraded(area: string, error: unknown): void;
+  probe<T>(area: string, run: () => T, fallback: T): T;
+  piniaStore(name: string): any;
+  activeSession(): string;
+  makeHost(close: () => void): NativeHostHandle;
+  mount(element: HTMLElement, surface: string, host: NativeHostHandle, extra?: Record<string, unknown>): SurfaceHandle;
+  unmountHandle(handle: SurfaceHandle | null | undefined): void;
+  contain(container: Element, kind: string): () => void;
+  listen(name: string, listener: (detail: any) => void): () => void;
+  panel(): OfficialPanelContract | undefined;
+  panelBody(): HTMLElement | null;
+  panelContract(): OfficialPanelContract | undefined;
+  acquireSidebarCollapse(): () => void;
+  closeSessions(): void;
+  mountSessions(extraIds: string[]): Promise<void>;
+  pickSession(exclude?: string[]): Promise<string>;
+  openOfficial(id: string): { opened: boolean };
+  activateSession(id: string): { opened: boolean };
+  openSettings(tab?: string): Promise<void>;
+  deactivateSettings(): void;
+  detachSettings(): void;
+  applyFeatures(next: { multiSession?: boolean } | null | undefined, initial: boolean): void;
+  refreshFeatures(): Promise<void>;
+  applyUpdateStatus(status: UpdateStatusPayload | null): void;
+  disposeUpdateSurface(): void;
+  syncNativeEntries(): void;
+  removeEntry(action: string): void;
+  ensure(): void;
+  runEnsure(): void;
+  reclaimLegacyZombie(): void;
+  legacyZombieTimers: Array<ReturnType<typeof setTimeout>>;
+  publishNativeUI(): NativePublishedUI;
+  syncActiveSessionWatch(targetId: string): Promise<void>;
+  unwatchActiveSession(): Promise<void>;
+  pluginSlots: Record<string, () => SlotElement | null>;
+  resolveSettingsSlotTarget(section: SettingsSlotSection, evaluation?: DOMContractEvaluation | null): SettingsSlotTarget | null;
+  refreshOfficialAuth(): Promise<void>;
+  setListeners(listeners: {
+    nativeTabClick?: ((event: Event) => void) | null;
+    sidebarResetClick?: ((event: Event) => void) | null;
+    settingsTabClick?: ((event: Event) => void) | null;
+    settingsScroll?: ((event: Event) => void) | null;
+    onConfigSaved?: (() => void) | null;
+    onAccountSwitched?: (() => void) | null;
+    pluginRefresh?: (() => void) | null;
+  }): void;
+  createRemove(): () => Promise<void>;
+}
+
+export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
+  const {
+    options,
+    bridge,
+    module,
+    moduleURL,
+    state,
+    freeze,
+    installCtrl,
+    mySeq,
+    isStale,
+    pendingUI,
+    pluginHooks,
+  } = deps;
+  const { transport, windowsLoopback, nativeStringify } = bridge;
+
+  let publishedUI: NativePublishedUI | null = null;
+  let watchChain: Promise<void> = Promise.resolve();
+  let lastOverlayPayload = '';
+  const legacyZombieTimers: Array<ReturnType<typeof setTimeout>> = [];
+
+  let nativeTabClick: ((event: Event) => void) | null = null;
+  let sidebarResetClick: ((event: Event) => void) | null = null;
+  let settingsTabClick: ((event: Event) => void) | null = null;
+  let settingsScroll: ((event: Event) => void) | null = null;
+  let onConfigSaved: (() => void) | null = null;
+  let onAccountSwitched: (() => void) | null = null;
+  let pluginRefresh: (() => void) | null = null;
+
+  const warnedContracts = new Set<string>();
+  function contractDegraded(area: string, error: unknown): void {
+    const detail = (error as { message?: string } | null)?.message || String(error);
+    const key = area + ': ' + detail;
+    if (warnedContracts.has(key)) return;
+    warnedContracts.add(key);
+    console.warn(`[KimiCode+] ${area}契约探测失败，已停用对应增强入口；官方聊天区与输入不受影响。${detail}`);
+  }
+  function probe<T>(area: string, run: () => T, fallback: T): T {
+    try {
+      return run();
+    } catch (error) {
+      contractDegraded(area, error);
+      return fallback;
+    }
+  }
+  function piniaStore(name: string): any {
+    return probe('官方 Vue-Pinia 状态仓库', () => (document.querySelector('#app') as any)?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get?.(name) || null, null);
+  }
+  const activeSession = (): string => {
+    if (options.sourceSessionId) return options.sourceSessionId;
+    return probe('官方会话状态', () => piniaStore('kimi.sessions')?.activeSessionId || '', '');
+  };
+  function listen(name: string, listener: (detail: any) => void): () => void {
+    const handler = (event: Event) => listener((event as CustomEvent).detail);
+    window.addEventListener(name, handler);
+    return () => window.removeEventListener(name, handler);
+  }
+  function makeHost(close: () => void): NativeHostHandle {
+    return module.createNativeHost(transport, {
+      activeSession,
+      onActiveSession: (listener: (detail: any) => void) => listen('ekd:active-session', listener),
+      onAddSession: (listener: (detail: any) => void) => listen('ekd:add-session', listener),
+      close,
+      pickSession: (exclude: string[]) => options.popout ? transport.request('host.pickSession', { exclude }) : pickSession(exclude),
+      localFilePath: typeof window.kimiDesktop?.getPathForFile === 'function' ? (file: File) => {
+        try { return window.kimiDesktop!.getPathForFile!(file) || ''; }
+        catch { return ''; }
+      } : undefined,
+    }, state.channel);
+  }
+  function mount(element: HTMLElement, surface: string, host: NativeHostHandle, extra: Record<string, unknown> = {}): SurfaceHandle {
+    const handle = module.mountSurface(element, surface, {
+      host,
+      stylesheetURL: '',
+      stylesheetText: options.cssSource,
+      ...extra,
+    });
+    state.handles.add(handle);
+    return handle;
+  }
+  function unmountHandle(handle: SurfaceHandle | null | undefined): void {
+    if (!handle) return;
+    handle.unmount();
+    state.handles.delete(handle);
+  }
+  function contain(container: Element, kind: string): () => void {
+    container.setAttribute('data-ekd-containment', kind);
+    return () => container.removeAttribute('data-ekd-containment');
+  }
+  function panel(): OfficialPanelContract | undefined {
+    return probe('官方右侧面板', () => {
+      const shell = document.querySelector('.pt-shell');
+      let found: OfficialPanelContract | undefined;
+      const seen = new Set<unknown>();
+      function walk(node: any): void {
+        if (!node || seen.has(node) || found) return;
+        seen.add(node);
+        const component = node.component;
+        if (component) {
+          const candidate = component.props?.panel;
+          if (candidate?.showPanel && candidate?.activateTab && candidate?.previewWidth && candidate?.panelTabs && (component.subTree?.el === shell || component.subTree?.el?.contains?.(shell))) found = candidate;
+          walk(component.subTree);
+        }
+        if (Array.isArray(node.children)) node.children.forEach(walk);
+      }
+      walk((document.querySelector('#app') as any)?._vnode);
+      return found;
+    }, undefined);
+  }
+  function panelBody(): HTMLElement | null {
+    return document.querySelector('.pt-body') as HTMLElement | null;
+  }
+  function panelContract(): OfficialPanelContract | undefined {
+    const shell = document.querySelector('.pt-shell');
+    const root = (document.querySelector('#app') as any)?._vnode;
+    const cached = state.panelContract;
+    if (cached?.shell === shell && cached?.root === root && cached?.value) return cached.value;
+    const value = shell ? panel() : undefined;
+    state.panelContract = { shell, root, value };
+    return value;
+  }
+
+  function acquireSidebarCollapseBound(): () => void {
+    return acquireSidebarCollapse(state, module, document);
+  }
+  function syncSessionHeaderBound(): void {
+    syncSessionHeader(state, document);
+  }
+  function closeSessions(): void {
+    state.sessionHeaderObserver?.disconnect();
+    state.sessionHeaderObserver = null;
+    state.sessionHeader = null;
+    unmountHandle(state.sessionHandle);
+    state.sessionHandle = null;
+    state.sessionHostElement?.remove();
+    state.sessionHostElement = null;
+    state.sessionRelease?.();
+    state.sessionRelease = null;
+    state.sessionContainer = null;
+    state.sessionSidebarRelease?.();
+    state.sessionSidebarRelease = null;
+  }
+  async function mountSessions(extraIds: string[]): Promise<void> {
+    if (!state.features.multiSession) throw new Error('会话并排已关闭，请先在「实验室」设置中开启');
+    for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
+    closeSessions();
+    const chat = document.querySelector('.chat');
+    const composer = document.querySelector('.composer');
+    const container = composer?.closest('.chat-main') || chat?.closest('.chat-main');
+    if (!container || !composer) throw new Error('主聊天区契约未就绪');
+    state.sessionSidebarRelease ??= acquireSidebarCollapseBound();
+    state.sessionContainer = container;
+    state.sessionRelease = contain(container, 'sessions');
+    const element = document.createElement('div');
+    element.className = 'ekd-session-host';
+    container.append(element);
+    state.sessionHostElement = element;
+    syncSessionHeaderBound();
+    const host = makeHost(closeSessions);
+    state.sessionHandle = mount(element, 'sessions', host, { initialExtraIds: extraIds, onNativeRestore: closeSessions });
+  }
+
+  // --- Official settings dialog & sections ---------------------------------
+  function clearOfficialPluginsTab(resetActive = true): void {
+    if (state.officialPluginsSeg && state.officialPluginsSegClick) {
+      state.officialPluginsSeg.removeEventListener('click', state.officialPluginsSegClick, true);
+    }
+    if (state.officialPluginsSeg) {
+      state.officialPluginsSeg.removeAttribute('data-ekd-plugins-active');
+    }
+    if (state.officialPluginsPanel) {
+      state.officialPluginsPanel.classList.remove('ekd-plugins-active');
+      state.officialPluginsPanel.removeAttribute('data-ekd-plugins-segmented');
+    }
+    state.officialPluginsTabBtn?.remove();
+    state.officialPluginsPanel = null;
+    state.officialPluginsSeg = null;
+    state.officialPluginsTabBtn = null;
+    state.officialPluginsSegClick = null;
+    if (resetActive) state.officialPluginsTabActive = false;
+  }
+  function applyOfficialPluginsTabState(panelEl: Element | null, seg: Element | null, btn: HTMLElement | null): void {
+    const active = state.officialPluginsTabActive === true;
+    if (panelEl) {
+      const htmlPanel = panelEl as HTMLElement;
+      if (htmlPanel.dataset.ekdPluginsSegmented !== 'true') htmlPanel.dataset.ekdPluginsSegmented = 'true';
+      if (panelEl.classList.contains('ekd-plugins-active') !== active) {
+        panelEl.classList.toggle('ekd-plugins-active', active);
+      }
+    }
+    if (seg) {
+      const hasAttr = seg.getAttribute('data-ekd-plugins-active') === 'true';
+      if (active && !hasAttr) seg.setAttribute('data-ekd-plugins-active', 'true');
+      else if (!active && hasAttr) seg.removeAttribute('data-ekd-plugins-active');
+    }
+    if (btn) {
+      if (btn.classList.contains('is-on') !== active) btn.classList.toggle('is-on', active);
+      if (btn.getAttribute('aria-selected') !== String(active)) btn.setAttribute('aria-selected', String(active));
+    }
+  }
+  function unmountOfficialSection(key: string): void {
+    const entry = state.officialSections.get(key);
+    if (!entry) return;
+    state.officialSections.delete(key);
+    unmountHandle(entry.handle);
+    entry.hostEl.remove();
+  }
+  function unmountAllOfficialSections(): void {
+    clearOfficialPluginsTab(true);
+    for (const key of [...state.officialSections.keys()]) unmountOfficialSection(key);
+    for (const stale of document.querySelectorAll('[data-ekd-official-section], [data-ekd-plugins-tab]')) stale.remove();
+  }
+  function placeSection(
+    panelEl: Element,
+    key: string,
+    surface: string,
+    placement: { kind: 'prepend' | 'append' | 'after'; anchor?: Element | null },
+  ): OfficialSectionEntry {
+    return placeOfficialSection(state, panelEl, key, surface, placement, mount, makeHost, document);
+  }
+  function syncOfficialSettingsSections(evaluation: DOMContractEvaluation): void {
+    if (!state.settingsDialog || state.settingsActiveTab || evaluation.byId['dom.settings_dialog']?.status === 'disabled') {
+      unmountAllOfficialSections();
+      return;
+    }
+    const desired = new Set<string>();
+    if (evaluation.byId['dom.settings_lab']?.status !== 'disabled') {
+      const labPanel = module.findOfficialSettingsPanel(document, 'lab');
+      if (labPanel && !module.hasActiveSettingsSubpage(labPanel)) {
+        desired.add('lab');
+        placeSection(labPanel, 'lab', 'settings-lab', { kind: 'append' });
+      }
+    }
+    if (evaluation.byId['dom.settings_plugins']?.status !== 'disabled') {
+      const pluginsPanel = module.findOfficialSettingsPanel(document, 'plugins');
+      if (pluginsPanel) {
+        const officialDetailOpen = Boolean(pluginsPanel.querySelector('.plugin-details')) || module.hasActiveSettingsSubpage(pluginsPanel);
+        const seg = officialDetailOpen
+          ? null
+          : pluginsPanel.querySelector('.pp-toolbar [role="tablist"], .pp-toolbar .ui-seg');
+        const officialBtn = seg
+          ? seg.querySelector('button[role="tab"]:not([data-ekd-plugins-tab]), .ui-seg__item:not([data-ekd-plugins-tab])')
+          : null;
+        if (seg && officialBtn && state.officialPluginsTabPending) {
+          state.officialPluginsTabActive = true;
+          state.officialPluginsTabPending = false;
+        }
+        if (officialDetailOpen) {
+          clearOfficialPluginsTab(true);
+        } else if (seg && officialBtn) {
+          if (state.officialPluginsSeg !== seg || !state.officialPluginsTabBtn?.isConnected) {
+            clearOfficialPluginsTab(false);
+            const btn = officialBtn.cloneNode(false) as HTMLElement;
+            btn.classList.remove('is-on');
+            btn.removeAttribute('disabled');
+            btn.dataset.ekdPluginsTab = 'true';
+            btn.setAttribute('role', 'tab');
+            btn.setAttribute('aria-selected', String(state.officialPluginsTabActive));
+            btn.textContent = 'KimiCode+';
+            btn.addEventListener('click', event => {
+              event.preventDefault();
+              event.stopPropagation();
+              state.officialPluginsTabActive = true;
+              applyOfficialPluginsTabState(pluginsPanel, seg, btn);
+              ensure();
+            });
+            seg.append(btn);
+            const onSegClick = (event: Event) => {
+              const clicked = (event.target as Element | null)?.closest?.('button[role="tab"], .ui-seg__item');
+              if (!clicked || clicked.hasAttribute('data-ekd-plugins-tab')) return;
+              if (state.officialPluginsTabActive) {
+                state.officialPluginsTabActive = false;
+                applyOfficialPluginsTabState(pluginsPanel, seg, btn);
+                setTimeout(() => ensure(), 20);
+              }
+            };
+            seg.addEventListener('click', onSegClick, true);
+            state.officialPluginsPanel = pluginsPanel;
+            state.officialPluginsSeg = seg;
+            state.officialPluginsTabBtn = btn;
+            state.officialPluginsSegClick = onSegClick;
+          }
+          applyOfficialPluginsTabState(pluginsPanel, seg, state.officialPluginsTabBtn);
+          if (state.officialPluginsTabActive) {
+            desired.add('plugins');
+            placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+          }
+        } else {
+          clearOfficialPluginsTab(true);
+          desired.add('plugins');
+          placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+        }
+      } else {
+        clearOfficialPluginsTab(true);
+      }
+    } else {
+      clearOfficialPluginsTab(true);
+    }
+    for (const key of [...state.officialSections.keys()]) {
+      if (!desired.has(key)) unmountOfficialSection(key);
+    }
+    for (const stale of document.querySelectorAll('[data-ekd-official-section]')) {
+      const key = (stale as HTMLElement).dataset.ekdOfficialSection;
+      const active = key ? state.officialSections.get(key) : null;
+      if (!active || active.hostEl !== stale) stale.remove();
+    }
+  }
+
+  async function refreshOfficialAuth(): Promise<void> {
+    if (state.officialAuthRefresh) return state.officialAuthRefresh;
+    state.officialAuthRefresh = doRefreshOfficialAuth().finally(() => {
+      state.officialAuthRefresh = null;
+    });
+    return state.officialAuthRefresh;
+  }
+  async function doRefreshOfficialAuth(): Promise<void> {
+    try {
+      const pinia = (document.querySelector('#app') as any)?.__vue_app__?.config.globalProperties.$pinia?._s;
+      const authStore = pinia?.get('kimi.auth');
+      if (authStore) {
+        if (typeof authStore.resetAuth === 'function') {
+          authStore.resetAuth();
+          await new Promise(resolve => setTimeout(resolve, 45));
+        }
+        if (typeof authStore.checkAuth === 'function') {
+          await authStore.checkAuth();
+        }
+        if (typeof authStore.probeMembership === 'function') {
+          await authStore.probeMembership();
+        }
+      }
+      const configStore = pinia?.get('kimi.config');
+      if (typeof configStore?.loadConfig === 'function') {
+        await configStore.loadConfig();
+      }
+    } catch {}
+  }
+
+  // --- Settings tab injection & activation ---------------------------------
+  function attachSettingsObserver(dialog: Element | null): void {
+    state.settingsObserver?.disconnect();
+    state.settingsObserver = null;
+    if (!dialog || state.removed) return;
+    state.settingsObserver = new MutationObserver(records => {
+      const relevant = records.some(record => {
+        const target = record.target;
+        if (!(target instanceof Element)) return true;
+        return !target.closest('[data-ekd-official-section], .ekd-settings-mount, [data-ekd-settings-tab], [data-ekd-plugins-tab]');
+      });
+      if (relevant) ensure();
+    });
+    state.settingsObserver.observe(dialog, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
+    });
+  }
+  function hasCacheSettingsSlot(): boolean {
+    if (!state.pluginSettingsSlots || state.pluginSettingsSlots.size === 0) return false;
+    for (const entry of state.pluginSettingsSlots.values()) {
+      if (!entry.disposed && entry.section === 'cache') return true;
+    }
+    return false;
+  }
+  function deactivateSettings(): void {
+    const wasCache = state.settingsActiveTab === 'cache';
+    state.settingsActiveTab = null;
+    unmountHandle(state.settingsHandle);
+    state.settingsHandle = null;
+    state.settingsHost?.remove();
+    state.settingsHost = null;
+    state.settingsRelease?.();
+    state.settingsRelease = null;
+    for (const button of state.settingsTabs.values()) {
+      button.classList.remove('on');
+      button.setAttribute('aria-selected', 'false');
+    }
+    if (wasCache && state.contracts && !state.removed) {
+      pluginHooks.syncPluginSettingsSlots(state.contracts);
+    }
+  }
+  function detachSettings(): void {
+    state.officialPluginsTabPending = false;
+    state.settingsObserver?.disconnect();
+    state.settingsObserver = null;
+    unmountAllOfficialSections();
+    for (const button of state.settingsTabs.values()) button.remove();
+    state.settingsTabs.clear();
+    state.settingsDialog = null;
+    state.settingsList = null;
+    state.settingsBody = null;
+  }
+  function markSettingsActive(): void {
+    for (const tab of state.settingsList?.querySelectorAll('button.tab[role="tab"]') || []) {
+      const selected = typeof state.settingsActiveTab === 'string' && tab === state.settingsTabs.get(state.settingsActiveTab);
+      if (tab.classList.contains('on') === selected && tab.getAttribute('aria-selected') === String(selected)) continue;
+      tab.classList.toggle('on', selected);
+      tab.setAttribute('aria-selected', String(selected));
+    }
+  }
+  async function activateSettings(kind = 'kimicode-plus'): Promise<void> {
+    if (!state.settingsBody) return;
+    const resolvedKind = kind === 'cache' && hasCacheSettingsSlot() ? 'cache' : 'kimicode-plus';
+    const alreadyActive = state.settingsActiveTab === resolvedKind
+      && (resolvedKind === 'cache' ? Boolean(state.settingsHost?.isConnected) : Boolean(state.settingsHandle));
+    if (alreadyActive) return;
+    unmountAllOfficialSections();
+    unmountHandle(state.settingsHandle);
+    state.settingsHandle = null;
+    state.settingsHost?.remove();
+    state.settingsHost = null;
+    state.settingsRelease?.();
+    state.settingsRelease = null;
+    state.settingsActiveTab = resolvedKind;
+    markSettingsActive();
+    state.settingsRelease = contain(state.settingsBody, 'settings');
+    const element = document.createElement('div');
+    element.className = 'ekd-settings-mount';
+    if (resolvedKind === 'cache') {
+      element.dataset.ekdSettingsSlotTarget = 'cache';
+    }
+    state.settingsBody.append(element);
+    state.settingsHost = element;
+    if (resolvedKind !== 'cache') {
+      const host = makeHost(() => deactivateSettings());
+      state.settingsHandle = mount(element, 'settings', host);
+    }
+    pluginHooks.triggerSlotIfAvailable('settings');
+    pluginHooks.triggerSlotIfAvailable('settings-slot');
+    if (state.contracts) pluginHooks.syncPluginSettingsSlots(state.contracts);
+  }
+  async function openSettings(tab?: string): Promise<void> {
+    state.officialPluginsTabPending = tab === 'plugins-ekd';
+    if (!module.findSettingsDialogParts(document)) {
+      const button = document.querySelector('button.side-footer-settings') as HTMLElement | null;
+      if (!button) throw new Error('官方设置入口未就绪');
+      button.click();
+    }
+    const officialTabs = new Set(['general', 'account', 'agent', 'providers', 'plugins', 'lab', 'archived']);
+    const targetOfficialTab = tab === 'plugins-ekd' ? 'plugins' : tab;
+    const wantOfficial = typeof targetOfficialTab === 'string' && officialTabs.has(targetOfficialTab);
+    const findOfficialTab = (key: string) => module.findOfficialSettingsTab(document, key) as HTMLElement | null;
+    const ready = () => Boolean(state.settingsBody) && state.settingsTabs.size > 0;
+    const deadline = Date.now() + 10000;
+    while (!ready() || (wantOfficial && !findOfficialTab(targetOfficialTab))) {
+      syncSettingsTab();
+      if (ready() && (!wantOfficial || findOfficialTab(targetOfficialTab))) break;
+      if (Date.now() >= deadline) throw new Error('官方设置对话框契约未就绪');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (wantOfficial) {
+      if (state.settingsActiveTab) deactivateSettings();
+      const targetTab = findOfficialTab(targetOfficialTab);
+      if (!targetTab) throw new Error(`官方「${targetOfficialTab}」标签未找到`);
+      targetTab.click();
+      targetTab.classList.add('on');
+      targetTab.setAttribute('aria-selected', 'true');
+      pluginHooks.triggerSlotIfAvailable('settings');
+      pluginHooks.triggerSlotIfAvailable('settings-slot');
+      setTimeout(() => ensure(), 40);
+      return;
+    }
+    await activateSettings(tab === 'cache' && hasCacheSettingsSlot() ? 'cache' : 'kimicode-plus');
+  }
+  function paintIcon(button: Element, path: string): void {
+    const existing = button.querySelector('svg');
+    if (!existing) return;
+    existing.setAttribute('viewBox', '0 0 24 24');
+    existing.setAttribute('fill', 'none');
+    existing.setAttribute('stroke', 'currentColor');
+    existing.setAttribute('stroke-width', '1.6');
+    existing.setAttribute('stroke-linecap', 'round');
+    existing.setAttribute('stroke-linejoin', 'round');
+    existing.innerHTML = '<path d="' + path + '"></path>';
+  }
+  function replaceIcon(button: Element): void {
+    paintIcon(button, SETTINGS_ICON);
+  }
+  function replaceCacheIcon(button: Element): void {
+    paintIcon(button, CACHE_ICON);
+  }
+  function syncSettingsTab(): void {
+    const parts = module.findSettingsDialogParts(document);
+    if (!parts) {
+      if (state.settingsDialog) {
+        deactivateSettings();
+        detachSettings();
+      }
+      return;
+    }
+    const { dialog, tabList: list, body } = parts;
+    if (!list || !body || parts.officialTabs.length === 0) {
+      if (state.settingsDialog) {
+        deactivateSettings();
+        detachSettings();
+      }
+      return;
+    }
+    if (state.settingsDialog !== dialog) {
+      deactivateSettings();
+      detachSettings();
+      state.settingsDialog = dialog;
+      attachSettingsObserver(dialog);
+    }
+    if (state.settingsList !== list) {
+      for (const button of state.settingsTabs.values()) button.remove();
+      state.settingsTabs.clear();
+      state.settingsList = list;
+    }
+    if (state.settingsBody !== body) {
+      state.settingsRelease?.();
+      state.settingsBody = body;
+      if (state.settingsActiveTab && state.settingsHost) {
+        state.settingsRelease = contain(body, 'settings');
+        body.append(state.settingsHost);
+      }
+    }
+    const wantCacheTab = hasCacheSettingsSlot();
+    if (!wantCacheTab && state.settingsActiveTab === 'cache') {
+      deactivateSettings();
+    }
+    if (state.settingsActiveTab) {
+      body.setAttribute('data-ekd-containment', 'settings');
+      if (state.settingsHost && state.settingsHost.parentElement !== body) body.append(state.settingsHost);
+    }
+    const expectedKinds = wantCacheTab ? ['cache', 'kimicode-plus'] : ['kimicode-plus'];
+    const injected = [...state.settingsTabs.values()];
+    if (
+      state.settingsTabs.size === expectedKinds.length
+      && expectedKinds.every(kind => state.settingsTabs.get(kind)?.isConnected)
+    ) {
+      if (state.settingsActiveTab) markSettingsActive();
+      return;
+    }
+    const nativeTab = parts.officialTabs[0];
+    if (!nativeTab) return;
+    for (const button of injected) button.remove();
+    for (const stale of list.querySelectorAll('[data-ekd-settings-tab]')) stale.remove();
+    state.settingsTabs.clear();
+    const archived = module.findOfficialSettingsTab(document, 'archived');
+    const makeTab = (kind: string, label: string, paintFn: (button: Element) => void) => {
+      const button = nativeTab.cloneNode(true) as HTMLElement;
+      button.classList.remove('on');
+      button.setAttribute('aria-selected', 'false');
+      button.dataset.ekdSettingsTab = '';
+      button.setAttribute('data-ekd-settings-tab', kind);
+      const span = button.querySelector('span');
+      if (span) span.textContent = label;
+      else button.textContent = label;
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        void activateSettings(kind);
+      });
+      paintFn(button);
+      state.settingsTabs.set(kind, button);
+      list.insertBefore(button, archived || null);
+      return button;
+    };
+    if (wantCacheTab) makeTab('cache', '缓存与用量', replaceCacheIcon);
+    makeTab('kimicode-plus', 'KimiCode+', replaceIcon);
+    if (state.settingsActiveTab) markSettingsActive();
+  }
+
+  // --- Update pill & popover -----------------------------------------------
+  function dismissedVersions(): Set<string> {
+    try {
+      const raw = window.localStorage.getItem(UPDATE_DISMISS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.filter((item: unknown): item is string => typeof item === 'string' && Boolean(item)) : []);
+    } catch {
+      return new Set();
+    }
+  }
+  function readUpdateDismissed(): string {
+    let latest = '';
+    try {
+      latest = window.sessionStorage.getItem(UPDATE_DISMISS_KEY) || '';
+    } catch {}
+    return latest;
+  }
+  function writeUpdateDismissed(version: string): void {
+    try {
+      const versions = dismissedVersions();
+      if (version) versions.add(version);
+      else versions.clear();
+      window.localStorage.setItem(UPDATE_DISMISS_KEY, JSON.stringify([...versions]));
+      if (version) window.sessionStorage.setItem(UPDATE_DISMISS_KEY, version);
+      else window.sessionStorage.removeItem(UPDATE_DISMISS_KEY);
+    } catch {}
+  }
+  function updateDismissed(status: UpdateStatusPayload | null): boolean {
+    const version = status?.latestVersion;
+    if (!version) return false;
+    if (readUpdateDismissed() === version) return true;
+    return dismissedVersions().has(version);
+  }
+  function updatePercent(status: UpdateStatusPayload | null): number {
+    const total = Number(status?.totalBytes) || 0;
+    if (!total) return 0;
+    const done = Math.max(0, Number(status?.downloadedBytes) || 0);
+    return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+  }
+  function updatePillLabel(status: UpdateStatusPayload | null): string {
+    switch (status?.state) {
+      case 'available': return '有新版本';
+      case 'downloading': return `更新中 ${updatePercent(status)}%`;
+      case 'verifying': return '正在更新…';
+      case 'restarting': return '正在重启…';
+      case 'rolled_back': return '更新已回滚';
+      default: return '有新版本';
+    }
+  }
+  function updatePillVisible(status: UpdateStatusPayload | null): boolean {
+    if (!status || !UPDATE_VISIBLE_STATES.has(status.state)) return false;
+    if (status.state !== 'available') return true;
+    return !updateDismissed(status);
+  }
+  function closeUpdatePopover(): void {
+    if (state.updateOutside) {
+      document.removeEventListener('pointerdown', state.updateOutside, true);
+      state.updateOutside = null;
+    }
+    if (state.updateKeydown) {
+      document.removeEventListener('keydown', state.updateKeydown, true);
+      state.updateKeydown = null;
+    }
+    window.removeEventListener('resize', positionUpdatePopover);
+    state.updatePopover?.remove();
+    state.updatePopover = null;
+    state.updatePainted = null;
+  }
+  function positionUpdatePopover(): void {
+    const popover = state.updatePopover;
+    const pill = state.updatePill;
+    if (!popover || !pill) return;
+    const rect = pill.getBoundingClientRect();
+    const width = Math.min(348, Math.max(272, window.innerWidth - 24));
+    popover.style.width = `${width}px`;
+    const height = popover.offsetHeight || 300;
+    let left = Math.min(rect.right - width, window.innerWidth - width - 12);
+    if (left < 12) left = 12;
+    let top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 12) top = Math.max(12, rect.top - height - 8);
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(Math.max(12, top))}px`;
+  }
+  function appendUpdateAction(node: Element, text: string, className: string, onClick: () => void): HTMLButtonElement {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.textContent = text;
+    button.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      onClick();
+    });
+    node.append(button);
+    return button;
+  }
+  function appendReleaseNotes(container: Element, raw: string): void {
+    const lines = String(raw || '').split(/\r?\n/);
+    let list: HTMLUListElement | null = null;
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        list = null;
+        continue;
+      }
+      const bullet = /^[-*•]\s+(.+)$/.exec(line);
+      if (bullet) {
+        if (!list) {
+          list = document.createElement('ul');
+          list.className = 'ekd-upd-list';
+          container.append(list);
+        }
+        const li = document.createElement('li');
+        li.textContent = bullet[1] ?? '';
+        list.append(li);
+        continue;
+      }
+      list = null;
+      const heading = /^#{1,4}\s+(.+)$/.exec(line);
+      if (heading) {
+        const h = document.createElement('h5');
+        h.className = 'ekd-upd-h';
+        h.textContent = heading[1] ?? '';
+        container.append(h);
+        continue;
+      }
+      const p = document.createElement('p');
+      p.className = 'ekd-upd-p';
+      p.textContent = line;
+      container.append(p);
+    }
+  }
+  function openExternal(url: string): void {
+    const safe = /^https?:\/\//i.test(String(url || '')) ? String(url) : '';
+    if (!safe) return;
+    void transport.request('host.openBrowser', { url: safe, mode: 'exec' })
+      .catch(() => {
+        if (typeof window.open === 'function') window.open(safe, '_blank', 'noopener,noreferrer');
+      });
+  }
+  function paintUpdatePopover(): void {
+    const popover = state.updatePopover;
+    const status = state.updateStatus;
+    if (!popover) return;
+    const previous = state.updatePainted;
+    const shape = status
+      ? [status.state, status.error || '', status.note || '', status.cannotApplyReason || '', status.releaseNotes || '', status.releaseUrl || '', status.latestVersion || '', status.canApply ? '1' : '0'].join('|')
+      : '';
+    if (previous && previous.popover === popover && previous.shape === shape) {
+      const percent = updatePercent(status);
+      const fill = previous.fill;
+      if (fill) fill.style.width = `${percent}%`;
+      if (previous.progress) previous.progress.textContent = `正在下载更新… ${percent}%`;
+      if (previous.title) {
+        previous.title.textContent = status?.state === 'available'
+          ? `发现新版本 v${status.latestVersion || ''}`
+          : `KimiCode+ ${updatePillLabel(status)}`;
+      }
+      return;
+    }
+    const painted: UpdatePaintedState = { popover, shape, fill: null, progress: null, title: null };
+    state.updatePainted = painted;
+    popover.replaceChildren();
+    if (!status) return;
+    const head = document.createElement('div');
+    head.className = 'ekd-upd-head';
+    const title = document.createElement('strong');
+    title.className = 'ekd-upd-title';
+    title.textContent = status.state === 'available'
+      ? `发现新版本 v${status.latestVersion || ''}`
+      : `KimiCode+ ${updatePillLabel(status)}`;
+    painted.title = title;
+    const meta = document.createElement('span');
+    meta.className = 'ekd-upd-meta';
+    meta.textContent = status.currentVersion ? `KimiCode+ · 当前 v${status.currentVersion}` : 'KimiCode+';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'ekd-upd-close';
+    close.setAttribute('aria-label', '关闭更新提示');
+    close.textContent = '×';
+    close.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      closeUpdatePopover();
+    });
+    const heading = document.createElement('div');
+    heading.className = 'ekd-upd-heading';
+    heading.append(title, meta);
+    head.append(heading, close);
+
+    const body = document.createElement('div');
+    body.className = 'ekd-upd-body';
+    const message = status.error || status.note || status.cannotApplyReason || '';
+    if (status.state === 'downloading') {
+      const percent = updatePercent(status);
+      const bar = document.createElement('div');
+      bar.className = 'ekd-upd-bar';
+      const fill = document.createElement('span');
+      fill.style.width = `${percent}%`;
+      bar.append(fill);
+      body.append(bar);
+      const progress = document.createElement('p');
+      progress.className = 'ekd-upd-message';
+      progress.textContent = `正在下载更新… ${percent}%`;
+      body.append(progress);
+      painted.fill = fill;
+      painted.progress = progress;
+    } else if (message) {
+      const note = document.createElement('p');
+      note.className = 'ekd-upd-message';
+      note.textContent = message;
+      body.append(note);
+    }
+    if (status.releaseNotes) {
+      const notes = document.createElement('div');
+      notes.className = 'ekd-upd-notes';
+      const notesTitle = document.createElement('h4');
+      notesTitle.className = 'ekd-upd-notes-title';
+      notesTitle.textContent = '更新内容';
+      const notesBody = document.createElement('div');
+      notesBody.className = 'ekd-upd-notes-body';
+      appendReleaseNotes(notesBody, status.releaseNotes);
+      notes.append(notesTitle, notesBody);
+      body.append(notes);
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'ekd-upd-foot';
+    const links = document.createElement('div');
+    links.className = 'ekd-upd-links';
+    const releaseUrl = typeof status.releaseUrl === 'string' ? status.releaseUrl : '';
+    if (/^https:\/\//i.test(releaseUrl)) {
+      appendUpdateAction(links, '查看发布页', 'ekd-upd-link', () => {
+        openExternal(releaseUrl);
+      });
+    }
+    appendUpdateAction(links, '更新设置', 'ekd-upd-link', () => {
+      closeUpdatePopover();
+      void openSettings('kimicode-plus').catch(() => {});
+    });
+    const actions = document.createElement('div');
+    actions.className = 'ekd-upd-actions';
+    if (status.state === 'available' && status.latestVersion) {
+      const versionToDismiss = status.latestVersion;
+      appendUpdateAction(actions, '忽略此版本', 'ekd-upd-secondary', () => {
+        writeUpdateDismissed(versionToDismiss);
+        closeUpdatePopover();
+        syncUpdatePill();
+      });
+    }
+    if (status.state === 'available' && status.canApply) {
+      const applyButton = appendUpdateAction(actions, '下载并更新', 'ekd-upd-primary', () => {
+        if (applyButton.disabled) return;
+        applyButton.disabled = true;
+        body.querySelector('.ekd-upd-message.is-error')?.remove();
+        void transport.request('update.apply')
+          .then(next => { if (next && typeof next === 'object') applyUpdateStatus(next); })
+          .catch((error: any) => {
+            applyButton.disabled = false;
+            const text = document.createElement('p');
+            text.className = 'ekd-upd-message is-error';
+            text.textContent = error?.message || '更新启动失败';
+            body.append(text);
+          });
+      });
+    }
+    if (links.childElementCount > 0) foot.append(links);
+    if (actions.childElementCount > 0) foot.append(actions);
+    popover.append(head, body);
+    if (foot.childElementCount > 0) popover.append(foot);
+  }
+  function openUpdatePopover(): void {
+    if (state.updatePopover || !state.updatePill || state.removed) return;
+    const popover = document.createElement('div');
+    popover.className = 'ekd-upd-pop';
+    popover.dataset.ekdUpdatePopover = 'true';
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', 'KimiCode+ 更新');
+    document.body.append(popover);
+    state.updatePopover = popover;
+    paintUpdatePopover();
+    positionUpdatePopover();
+    state.updateOutside = (event: Event) => {
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+      if (path.includes(popover) || (state.updatePill && path.includes(state.updatePill))) return;
+      closeUpdatePopover();
+    };
+    state.updateKeydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeUpdatePopover();
+    };
+    document.addEventListener('pointerdown', state.updateOutside, true);
+    document.addEventListener('keydown', state.updateKeydown, true);
+    window.addEventListener('resize', positionUpdatePopover);
+  }
+  function syncUpdatePill(): void {
+    const status = state.updateStatus;
+    if (state.removed || !status) {
+      if (!state.updatePill && !state.updatePopover) return;
+      closeUpdatePopover();
+      state.updatePill?.remove();
+      state.updatePill = null;
+      state.updatePillDigest = '';
+      return;
+    }
+    const tail = updatePillVisible(status) ? module.findChatHeaderTail(document) : null;
+    if (!tail) {
+      if (!state.updatePill && !state.updatePopover) return;
+      closeUpdatePopover();
+      state.updatePill?.remove();
+      state.updatePill = null;
+      state.updatePillDigest = '';
+      return;
+    }
+    const digest = [
+      status.state,
+      updatePillLabel(status),
+      status.latestVersion || '',
+      status.canApply ? '1' : '0',
+      status.error || status.note || status.cannotApplyReason || '',
+    ].join('|');
+    if (state.updatePill?.parentElement === tail && digest === state.updatePillDigest) return;
+    state.updatePillDigest = digest;
+    if (!state.updatePill) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'upd-pill';
+      pill.dataset.ekdUpdatePill = 'true';
+      pill.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (state.updatePopover) closeUpdatePopover();
+        else openUpdatePopover();
+      });
+      state.updatePill = pill;
+    }
+    const pill = state.updatePill;
+    if (pill.parentElement !== tail) tail.append(pill);
+    const label = updatePillLabel(status);
+    pill.dataset.state = status.state;
+    pill.setAttribute('aria-label', `KimiCode+ ${label}`);
+    pill.title = status.state === 'available'
+      ? `KimiCode+ v${status.latestVersion || ''} 可用，点击查看更新`
+      : label;
+    pill.replaceChildren();
+    const icon = document.createElement('span');
+    icon.className = 'upd-pill-icon-wrap';
+    icon.innerHTML = UPDATE_ICON;
+    const text = document.createElement('span');
+    text.className = 'upd-pill-text';
+    text.textContent = label;
+    pill.append(icon, text);
+    if (state.updatePopover) {
+      paintUpdatePopover();
+      positionUpdatePopover();
+    }
+  }
+  function applyUpdateStatus(status: UpdateStatusPayload | null): void {
+    if (state.removed) return;
+    if (!status || typeof status !== 'object' || typeof status.state !== 'string') {
+      if (status === null) {
+        state.updateStatus = null;
+        syncUpdatePill();
+      }
+      return;
+    }
+    state.updateStatus = status;
+    syncUpdatePill();
+  }
+  function disposeUpdateSurface(): void {
+    state.unsubscribeUpdate?.();
+    state.unsubscribeUpdate = null;
+    closeUpdatePopover();
+    state.updatePill?.remove();
+    state.updatePill = null;
+    state.updatePillDigest = '';
+    state.updateStatus = null;
+  }
+
+  // --- Session picker & official session switching -------------------------
+  async function pickSession(exclude: string[] = []): Promise<string> {
+    if (state.picker) { state.picker.close(); state.picker.remove(); }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let items: Array<{ id: string; title?: string; cwd?: string }> | null = null;
+      let loadError = '';
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      const dialog = document.createElement('dialog');
+      dialog.className = 'ekd-session-picker';
+      dialog.innerHTML = '<div class="ekd-picker-head"><div><strong>添加同屏会话</strong><p>选择一个已有会话，与当前会话并排在主聊天区。</p></div><button type="button" class="ekd-picker-close" aria-label="关闭"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="ekd-picker-search"><span>搜索</span><input type="search" placeholder="搜索会话标题" /></label><div class="ekd-picker-list"></div><p class="ekd-picker-foot">最多 3 个同屏。关闭窗格不会结束会话。</p>';
+      const list = dialog.querySelector('.ekd-picker-list') as HTMLDivElement;
+      const input = dialog.querySelector('input') as HTMLInputElement;
+      function finish(id?: string): void {
+        if (settled) return;
+        settled = true;
+        clearTimeout(retryTimer);
+        if (state.picker === dialog) state.picker = null;
+        if (id) resolve(id);
+        else reject(new Error('已取消选择'));
+        dialog.close();
+        dialog.remove();
+      }
+      async function loadSessions(retries = 3): Promise<void> {
+        try {
+          const result = await transport.request('sessions.list');
+          if (settled) return;
+          const listed = Array.isArray(result?.items) ? result.items : [];
+          const available = listed.filter((session: any) => session && typeof session.id === 'string' && !exclude.includes(session.id));
+          if (!available.length && retries > 0) {
+            retryTimer = setTimeout(() => void loadSessions(retries - 1), 500);
+            return;
+          }
+          items = available;
+        } catch (error: any) {
+          if (settled) return;
+          loadError = error?.message || '无法读取会话。';
+        }
+        render();
+      }
+      function render(): void {
+        const query = input.value.trim().toLowerCase();
+        const sessions = items?.filter(session => !query || (session.title || session.id).toLowerCase().includes(query)) || [];
+        list.replaceChildren();
+        if (!sessions.length) {
+          const empty = document.createElement('p');
+          empty.className = 'ekd-picker-empty';
+          empty.setAttribute('role', 'status');
+          empty.textContent = loadError || (items === null ? '正在读取会话…' : '没有可添加的已有会话。');
+          list.append(empty);
+          if (loadError || items?.length === 0) {
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.textContent = '刷新会话';
+            retry.addEventListener('click', () => {
+              items = null;
+              loadError = '';
+              render();
+              void loadSessions();
+            });
+            list.append(retry);
+          }
+          return;
+        }
+        for (const session of sessions) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.sessionId = session.id;
+          const titleEl = document.createElement('strong'); titleEl.textContent = session.title || session.id.slice(0, 8);
+          const detail = document.createElement('small'); detail.textContent = session.cwd || session.id;
+          button.append(titleEl, detail);
+          button.addEventListener('click', () => finish(session.id));
+          list.append(button);
+        }
+      }
+      input.addEventListener('input', render);
+      dialog.querySelector('.ekd-picker-close')?.addEventListener('click', () => finish());
+      dialog.addEventListener('close', () => finish(), { once: true });
+      state.picker = dialog;
+      document.body.append(dialog);
+      render();
+      dialog.showModal();
+      input.focus();
+      void loadSessions();
+    });
+  }
+  function openOfficial(id: string): { opened: boolean } {
+    closeSessions();
+    return activateSession(id);
+  }
+  function activateSession(id: string): { opened: boolean } {
+    const element = probe('官方会话行', () => [...document.querySelectorAll('[data-session-id]')].find(item => (item as HTMLElement).dataset.sessionId === id)?.querySelector('.row') as HTMLElement | undefined, undefined);
+    if (element) element.click();
+    else {
+      const store = piniaStore('kimi.sessions');
+      if (typeof store?.setActiveSessionId !== 'function') throw new Error('官方会话选择契约未就绪');
+      try {
+        store.setActiveSessionId(id);
+      } catch (error) {
+        contractDegraded('官方会话选择', error);
+        throw new Error('官方会话选择契约未就绪');
+      }
+    }
+    if (activeSession() !== id) throw new Error('官方宿主没有接受会话切换');
+    return { opened: true };
+  }
+
+  // --- Style injection & entry mount manager -------------------------------
+  const nativeStyle = document.createElement('style');
+  nativeStyle.textContent = NATIVE_RENDERER_STYLES;
+  document.head.append(nativeStyle);
+  if (!state.removed && !isStale()) {
+    if (typeof module.ensureUIKitStyles === 'function') {
+      state.kitStyles = module.ensureUIKitStyles(document, { cssText: module.UI_KIT_STYLES });
+    } else if (typeof module.UI_KIT_STYLES === 'string' && module.UI_KIT_STYLES) {
+      nativeStyle.setAttribute('data-ekd-kit-styles', 'true');
+      nativeStyle.textContent += '\n' + module.UI_KIT_STYLES;
+    }
+  }
+  state.entryMount = module.createEntryMountManager({
+    document,
+    openPanel: () => panelContract()?.showPanel?.(),
+    onError: (pluginId, error) => {
+      if (pluginId) { pluginHooks.noteFault(pluginId, error, error?.[FAULT_IDENTITY_SYMBOL]); return; }
+      if (error?.message !== '已取消选择') console.warn('native entry failed', error?.message || error);
+    },
+  });
+
+  function builtinEntryPlans(): Array<EntryPlan & { faultIdentity?: PluginFaultIdentity }> {
+    if (!state.features.multiSession) return [];
+    return [{
+      action: 'split',
+      title: '添加同屏会话',
+      icon: ENTRY_ICONS.split,
+      async open() {
+        if (state.sessionHandle) window.dispatchEvent(new CustomEvent('ekd:add-session'));
+        else {
+          const id = await pickSession([activeSession()]);
+          if (id) await mountSessions([id]);
+        }
+      },
+    }];
+  }
+  function pluginEntryPlans(): Array<EntryPlan & { faultIdentity?: PluginFaultIdentity }> {
+    return [...state.pluginEntries].map(([key, entry]) => ({
+      action: 'plugin:' + key,
+      title: entry.definition.title,
+      icon: entry.definition.icon,
+      pluginId: entry.pluginId,
+      faultIdentity: entry.faultIdentity,
+      open: async () => {
+        try {
+          return await entry.definition.open();
+        } catch (error) {
+          const wrapped = (error instanceof Error ? error : new Error(String(error))) as Error & { code?: string; [key: symbol]: unknown };
+          if (!wrapped.code) wrapped.code = 'PLUGIN_ENTRY_FAILED';
+          wrapped[FAULT_IDENTITY_SYMBOL] = entry.faultIdentity;
+          throw wrapped;
+        }
+      },
+    }));
+  }
+  function sidebarNavPlans(): Array<EntryPlan & { faultIdentity?: PluginFaultIdentity }> {
+    return [...state.pluginSidebarNav].map(([key, entry]) => ({
+      action: 'sidebar:' + key,
+      title: entry.definition.title,
+      icon: entry.definition.icon,
+      pluginId: entry.pluginId,
+      faultIdentity: entry.faultIdentity,
+      open: async () => {
+        try {
+          return await entry.definition.open();
+        } catch (error) {
+          const wrapped = (error instanceof Error ? error : new Error(String(error))) as Error & { code?: string; [key: symbol]: unknown };
+          if (!wrapped.code) wrapped.code = 'PLUGIN_ENTRY_FAILED';
+          wrapped[FAULT_IDENTITY_SYMBOL] = entry.faultIdentity;
+          throw wrapped;
+        }
+      },
+    }));
+  }
+  function allEntryPlans(): Array<EntryPlan & { faultIdentity?: PluginFaultIdentity }> {
+    return [...builtinEntryPlans(), ...pluginEntryPlans()];
+  }
+  function syncOverlayEntries(entries: EntryPlan[]): void {
+    if (options.popout || windowsLoopback) return;
+    const next = entries.map(entry => ({ action: entry.action, title: entry.title, icon: entry.icon || '' }));
+    const encoded = nativeStringify(next);
+    if (encoded === lastOverlayPayload) return;
+    lastOverlayPayload = encoded;
+    void transport.request('host.syncOverlayEntries', { entries: next }).catch(() => {});
+  }
+  function invokeEntryPlan(action: string): boolean {
+    const plan = allEntryPlans().find(item => item.action === action);
+    if (!plan) return false;
+    void Promise.resolve()
+      .then(() => plan.open())
+      .catch((error: any) => {
+        if (plan.pluginId) { pluginHooks.noteFault(plan.pluginId, error, error?.[FAULT_IDENTITY_SYMBOL] || plan.faultIdentity); return; }
+        if (error?.message !== '已取消选择') console.warn('native entry failed', error?.message || error);
+      });
+    return true;
+  }
+  function scheduleContractReport(probes: DOMContractProbe[], immediate = false): void {
+    if (options.surface !== 'host' || state.removed) return;
+    const digest = nativeStringify(probes.map(p => [p.id, p.status, p.reason || '', p.detail || '']));
+    if (digest === state.lastContractDigest) return;
+    state.lastContractDigest = digest;
+    const send = () => {
+      state.contractReportTimer = null;
+      if (state.removed) return;
+      void transport.request('contracts.report', {
+        appVersion: options.appVersion || '',
+        electron: options.electron || '',
+        probes,
+      }).catch(() => {});
+    };
+    if (state.contractReportTimer) {
+      clearTimeout(state.contractReportTimer);
+      state.contractReportTimer = null;
+    }
+    if (immediate) send();
+    else state.contractReportTimer = setTimeout(send, 120);
+  }
+  function syncEntryMount(gates: EntrySurfaceGates): void {
+    const entries = allEntryPlans();
+    state.entryMount?.sync(entries, sidebarNavPlans(), gates);
+    syncOverlayEntries(gates?.rightPanel === false ? [] : entries);
+  }
+  function removeEntry(action: string): void {
+    state.entryMount?.remove(action);
+  }
+  function applyFeatures(next: { multiSession?: boolean } | null | undefined, initial: boolean): void {
+    const previous = state.features;
+    state.features = { multiSession: next?.multiSession === true };
+    if (!state.features.multiSession) {
+      if (state.sessionContainer) closeSessions();
+      removeEntry('split');
+    }
+    if (!initial && previous.multiSession !== state.features.multiSession) {
+      ensure();
+      void syncActiveSessionWatch(shouldWatchActiveSession(state) ? activeSession() : '');
+    }
+  }
+  async function refreshFeatures(): Promise<void> {
+    try {
+      applyFeatures(await transport.request('features.get'), true);
+    } catch {
+      applyFeatures(null, true);
+    }
+  }
+
+  // --- Plugin host DOM slot anchors ----------------------------------------
+  const sidebarAnchor = (): SlotElement | null => {
+    const footer = document.querySelector('.side-footer');
+    const column = footer?.parentElement;
+    if (!footer || !column) return null;
+    let anchor = column.querySelector('[data-ekdp-sidebar-anchor]') as HTMLDivElement | null;
+    if (!anchor) {
+      anchor = document.createElement('div');
+      anchor.dataset.ekdpSidebarAnchor = '';
+      anchor.className = 'ekdp-sidebar-anchor';
+      column.insertBefore(anchor, footer);
+    } else if (anchor.nextElementSibling !== footer) {
+      column.insertBefore(anchor, footer);
+    }
+    return anchor as unknown as SlotElement;
+  };
+  const floatingLayerAnchor = (): SlotElement | null => {
+    if (typeof module.ensureFloatingLayer === 'function') {
+      return module.ensureFloatingLayer(document) as unknown as SlotElement | null;
+    }
+    if (!document.body) return null;
+    let layer = document.querySelector('#ekdp-floating-layer') as HTMLDivElement | null;
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'ekdp-floating-layer';
+      layer.className = 'ekdp-floating-layer';
+      layer.setAttribute('data-ekdp-floating-layer', 'true');
+      layer.setAttribute('data-ekdp-managed', 'true');
+      layer.style.position = 'fixed';
+      layer.style.inset = '0';
+      layer.style.pointerEvents = 'none';
+      layer.style.zIndex = '9000';
+      document.body.append(layer);
+    }
+    return layer as unknown as SlotElement;
+  };
+  const composerToolbarAnchor = (): SlotElement | null => {
+    if (typeof module.findComposerToolbarAnchor === 'function') {
+      return module.findComposerToolbarAnchor(document) as unknown as SlotElement | null;
+    }
+    const composer = document.querySelector('.composer');
+    if (!composer) return null;
+    return (
+      composer.querySelector('.composer-toolbar')
+      || composer.querySelector('.composer-actions')
+      || composer.querySelector('.composer-footer')
+      || composer.querySelector('.toolbar')
+      || composer
+    ) as unknown as SlotElement;
+  };
+  const providerFormAnchor = (): SlotElement | null => {
+    if (state.contracts?.byId?.['dom.settings_providers']?.status === 'disabled') return null;
+    if (typeof module.findProviderFormAnchor === 'function') {
+      return module.findProviderFormAnchor(document) as unknown as SlotElement | null;
+    }
+    return findProviderFormAnchorFallback(document) as unknown as SlotElement | null;
+  };
+  const accountMenuAnchor = (): SlotElement | null => {
+    if (state.contracts?.byId?.['dom.account_menu']?.status === 'disabled') return null;
+    return (document.querySelector('.user-menu') ?? null) as unknown as SlotElement | null;
+  };
+  const pluginSlots: Record<string, () => SlotElement | null> = {
+    sidebar: sidebarAnchor,
+    settings: () => state.settingsBody as unknown as SlotElement | null,
+    thinking: () => (document.querySelector('.chat-main') ?? null) as unknown as SlotElement | null,
+    message: () => (document.querySelector('.chat-main') ?? null) as unknown as SlotElement | null,
+    floating: floatingLayerAnchor,
+    'composer-toolbar': composerToolbarAnchor,
+    'provider-form': providerFormAnchor,
+    'account-menu': accountMenuAnchor,
+  };
+
+  // --- Main DOM synchronization & RAF loop ---------------------------------
+  function syncNativeEntries(): void {
+    try {
+      syncNativeEntriesInner();
+    } catch (error) {
+      contractDegraded('官方界面同步', error);
+    }
+    pluginHooks.triggerVisibleSlots();
+  }
+  function syncNativeEntriesInner(): void {
+    const firstEvaluation = state.contracts === null;
+    const evaluation = module.evaluateDOMContracts(document, state.contractState);
+    state.contractState = evaluation.state;
+    state.contracts = evaluation;
+    const gates: EntrySurfaceGates = {
+      sessionInfo: evaluation.byId['dom.session_info_available']?.status !== 'disabled',
+      rightPanel: evaluation.byId['dom.right_panel']?.status !== 'disabled',
+      sidebarNav: evaluation.byId['dom.sidebar_nav']?.status !== 'disabled',
+    };
+    syncEntryMount(gates);
+    if (evaluation.byId['dom.sidebar_footer']?.status === 'disabled') {
+      for (const anchor of document.querySelectorAll('[data-ekdp-sidebar-anchor]')) anchor.remove();
+    }
+    if (evaluation.byId['dom.settings_dialog']?.status === 'disabled') {
+      deactivateSettings();
+      detachSettings();
+    } else {
+      syncSettingsTab();
+      syncOfficialSettingsSections(evaluation);
+    }
+    syncProviderEnhanceBridge(state, options.surface || 'host', options.pluginId);
+    syncUpdatePill();
+    if (!gates.rightPanel) {
+      if (state.activePluginPanel) pluginHooks.deactivatePluginPanel(state.activePluginPanel, false);
+      for (const entry of state.pluginPanels.values()) {
+        if (entry.wrapper.isConnected) entry.wrapper.remove();
+      }
+    } else {
+      if (state.activePluginPanel && panelContract()?.activeTabId?.value) {
+        pluginHooks.deactivatePluginPanel(state.activePluginPanel, false);
+      }
+      for (const [id, entry] of state.pluginPanels) {
+        pluginHooks.syncPluginPanelTab(entry);
+        if (state.activePluginPanel === id) {
+          const body = panelBody();
+          if (body) {
+            body.dataset.ekdpPanel = id;
+            if (entry.host.parentElement !== body) body.append(entry.host);
+          }
+        }
+      }
+    }
+    if (state.sessionContainer && !state.sessionContainer.isConnected) closeSessions();
+    if (state.sessionContainer) {
+      state.sessionContainer.setAttribute('data-ekd-containment', 'sessions');
+      syncSessionHeaderBound();
+    }
+    const composer = document.querySelector('.composer-card, .composer');
+    pluginHooks.syncPluginSettingsSlots(evaluation);
+    scheduleContractReport([...evaluation.probes, composerStyleProbe(composer)], firstEvaluation || Boolean(module.findSettingsDialogParts(document)));
+  }
+
+  function reclaimLegacyZombie(): void {
+    if (state.removed || isStale() || !publishedUI) return;
+    const current = window.__ekdNativeUI;
+    if (!current || current === publishedUI || current === pendingUI) return;
+    window.__ekdNativeUI = publishedUI;
+    if (typeof current.remove === 'function') {
+      void Promise.resolve()
+        .then(() => current.remove())
+        .catch(() => {})
+        .finally(() => {
+          if (!state.removed && !isStale()) {
+            if (publishedUI && window.__ekdNativeUI !== publishedUI) window.__ekdNativeUI = publishedUI;
+            const publishedPlugins = pluginHooks.getPublishedPlugins();
+            if (publishedPlugins && window.__ekdPlugins !== publishedPlugins) window.__ekdPlugins = publishedPlugins;
+            const publishedBrowserNav = pluginHooks.getPublishedBrowserNav();
+            if (publishedBrowserNav && window.__ekdPluginBrowserNavigated !== publishedBrowserNav) window.__ekdPluginBrowserNavigated = publishedBrowserNav;
+            queueMicrotask(() => { if (!state.removed && !isStale()) ensure(); });
+          }
+        });
+    }
+  }
+  function ensure(): void {
+    if (state.removed || isStale()) {
+      state.observer?.disconnect();
+      state.settingsObserver?.disconnect();
+      return;
+    }
+    if (state.ensureFrame !== null) return;
+    const run = () => {
+      state.ensureFrame = null;
+      if (state.removed || isStale()) return;
+      runEnsure();
+    };
+    state.ensureFrame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(run)
+      : setTimeout(run, 16);
+    state.ensureCancel = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
+  }
+  function runEnsure(): void {
+    if (state.removed || isStale()) {
+      state.observer?.disconnect();
+      state.settingsObserver?.disconnect();
+      return;
+    }
+    reclaimLegacyZombie();
+    state.observer?.disconnect();
+    state.settingsObserver?.disconnect();
+    try {
+      syncNativeEntries();
+    } finally {
+      if (!state.removed && !isStale()) {
+        state.observer?.observe(document.body, { childList: true, subtree: true });
+        if (state.settingsDialog?.isConnected && state.settingsObserver) {
+          state.settingsObserver.observe(state.settingsDialog, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
+          });
+        }
+      }
+    }
+  }
+
+  function syncActiveSessionWatch(targetId: string): Promise<void> {
+    watchChain = watchChain.then(async () => {
+      try {
+        const next = state.removed || !shouldWatchActiveSession(state) ? '' : (targetId || '');
+        const prev = state.watchedSession || '';
+        if (next === prev) return;
+        if (prev) {
+          state.watchedSession = '';
+          await transport.request('session.unwatch', { id: prev }).catch(() => {});
+        }
+        if (next && !state.removed && shouldWatchActiveSession(state)) {
+          const result = await transport.request('session.watch', { id: next });
+          if (result?.watching === false) {
+            state.watchedSession = '';
+          } else if (state.removed || !shouldWatchActiveSession(state)) {
+            await transport.request('session.unwatch', { id: next }).catch(() => {});
+            state.watchedSession = '';
+          } else {
+            state.watchedSession = next;
+          }
+        }
+      } catch (error) {
+        contractDegraded('官方会话实时订阅', error);
+      }
+    });
+    return watchChain;
+  }
+  function unwatchActiveSession(): Promise<void> {
+    return syncActiveSessionWatch('');
+  }
+
+  function publishNativeUI(): NativePublishedUI {
+    const ui: NativePublishedUI = {
+      mainBridgeCore: options.coreURL || '',
+      bundleHash: options.bundleHash || '',
+      remove: () => {
+        if (installCtrl.seq === mySeq) installCtrl.seq += 1;
+        return state.remove!();
+      },
+      mountSessions: extraIds => mountSessions(extraIds),
+      pickSession: exclude => pickSession(exclude),
+      openOfficial: id => openOfficial(id),
+      activateSession: id => activateSession(id),
+      openSettings: tab => openSettings(tab),
+      invokeEntry: action => invokeEntryPlan(action),
+      contracts: () => (state.contracts?.probes || []).map((item: DOMContractProbe) => ({ ...item })),
+      get plugins() {
+        const runtime = state.plugins;
+        if (!runtime) return null;
+        return { stats: () => runtime.stats?.(), eventLoops: () => runtime.eventLoops?.() };
+      },
+      get sidebarRefs() { return state.sidebarRefs; },
+      get sidebarCollapsed() { return state.sidebarCollapsed; },
+    };
+    if (freeze) freeze(ui);
+    publishedUI = ui;
+    window.__ekdNativeUI = ui;
+    return ui;
+  }
+
+  function createRemove(): () => Promise<void> {
+    let removePromise: Promise<void> | null = null;
+    return () => (removePromise ??= (async () => {
+      if (state.removed) return;
+      state.removed = true;
+      if (state.ensureFrame !== null) {
+        state.ensureCancel?.(state.ensureFrame);
+        state.ensureFrame = null;
+      }
+      while (legacyZombieTimers.length > 0) clearTimeout(legacyZombieTimers.pop());
+      state.observer?.disconnect();
+      state.settingsObserver?.disconnect();
+      state.settingsObserver = null;
+      state.unsubscribeSession?.();
+      state.unsubscribeConfig?.();
+      state.unsubscribeAccounts?.();
+      state.unsubscribeSchedule?.();
+      state.unsubscribeFeatures?.();
+      state.unsubscribePlugins?.();
+      disposeUpdateSurface();
+      state.channel?.close();
+      if (onConfigSaved) window.removeEventListener('ekd:config-saved', onConfigSaved);
+      if (onAccountSwitched) window.removeEventListener('ekd:account-switched', onAccountSwitched);
+      for (const node of document.querySelectorAll('[data-ekd-update-pill],[data-ekd-update-popover],[data-ekd-plugins-tab],[data-ekd-settings-tab],[data-ekd-official-section]')) node.remove();
+      if (pluginRefresh) {
+        document.removeEventListener('visibilitychange', pluginRefresh);
+        window.removeEventListener('focus', pluginRefresh);
+      }
+      pluginHooks.disposePluginHost();
+      if (nativeTabClick) document.removeEventListener('click', nativeTabClick, true);
+      if (sidebarResetClick) document.removeEventListener('click', sidebarResetClick, true);
+      if (settingsTabClick) document.removeEventListener('click', settingsTabClick, true);
+      if (settingsScroll) document.removeEventListener('scroll', settingsScroll, true);
+      clearTimeout(state.settingsScrollTimer ?? undefined);
+      clearTimeout(state.contractReportTimer ?? undefined);
+      state.contractReportTimer = null;
+      state.picker?.close();
+      deactivateSettings();
+      detachSettings();
+      closeSessions();
+      for (const handle of [...state.handles]) unmountHandle(handle);
+      state.entryMount?.dispose();
+      state.entryMount = null;
+      state.pluginSidebarNav.clear();
+      lastOverlayPayload = '';
+      syncOverlayEntries([]);
+      state.providerEnhance?.remove();
+      state.providerEnhance = null;
+      nativeStyle.remove();
+      state.kitStyles?.dispose?.();
+      state.kitStyles = null;
+      document.head?.querySelector?.('style[data-ekd-kit-styles]')?.remove?.();
+      URL.revokeObjectURL(moduleURL);
+      if ((publishedUI && window.__ekdNativeUI === publishedUI) || window.__ekdNativeUI === pendingUI) delete window.__ekdNativeUI;
+      await Promise.race([unwatchActiveSession(), new Promise(resolve => setTimeout(resolve, 250))]);
+    })());
+  }
+
+  return {
+    contractDegraded,
+    probe,
+    piniaStore,
+    activeSession,
+    makeHost,
+    mount,
+    unmountHandle,
+    contain,
+    listen,
+    panel,
+    panelBody,
+    panelContract,
+    acquireSidebarCollapse: acquireSidebarCollapseBound,
+    closeSessions,
+    mountSessions,
+    pickSession,
+    openOfficial,
+    activateSession,
+    openSettings,
+    deactivateSettings,
+    detachSettings,
+    applyFeatures,
+    refreshFeatures,
+    applyUpdateStatus,
+    disposeUpdateSurface,
+    syncNativeEntries,
+    removeEntry,
+    ensure,
+    runEnsure,
+    reclaimLegacyZombie,
+    legacyZombieTimers,
+    publishNativeUI,
+    syncActiveSessionWatch,
+    unwatchActiveSession,
+    pluginSlots,
+    resolveSettingsSlotTarget: (section, evaluation) => resolveHostSettingsSlotTarget(state, module, section, evaluation, document),
+    refreshOfficialAuth,
+    setListeners(listeners) {
+      if (listeners.nativeTabClick !== undefined) nativeTabClick = listeners.nativeTabClick;
+      if (listeners.sidebarResetClick !== undefined) sidebarResetClick = listeners.sidebarResetClick;
+      if (listeners.settingsTabClick !== undefined) settingsTabClick = listeners.settingsTabClick;
+      if (listeners.settingsScroll !== undefined) settingsScroll = listeners.settingsScroll;
+      if (listeners.onConfigSaved !== undefined) onConfigSaved = listeners.onConfigSaved;
+      if (listeners.onAccountSwitched !== undefined) onAccountSwitched = listeners.onAccountSwitched;
+      if (listeners.pluginRefresh !== undefined) pluginRefresh = listeners.pluginRefresh;
+    },
+    createRemove,
+  };
+}

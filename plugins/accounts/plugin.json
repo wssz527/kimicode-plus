@@ -1,0 +1,31 @@
+{
+  "id": "kimicode-plus.accounts",
+  "name": "多账号管理",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "description": "多账号保存、额度巡检、忙碌预检与原子安全切号，支持在官方账号设置区与快速切号弹窗中管理多个登录账号。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": ["1.*"],
+  "entry": {
+    "renderer": "renderer.js",
+    "settings": "settings.js"
+  },
+  "capabilities": [
+    "ui:settings",
+    "ui:settings-slot",
+    "ui:floating",
+    "accounts:read",
+    "accounts:manage",
+    "commands"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "kimicode-plus.accounts.openSwitch",
+        "title": "快速切换账号"
+      }
+    ]
+  }
+}

@@ -26,14 +26,10 @@ jobs:
       - run: npm ci
         working-directory: web
       - run: node plugins/monitor-src/build/bundle.mjs --check
-      - run: npm run typecheck
-        working-directory: web
-      - run: npm test
-        working-directory: web
-      - run: npm run build && npm run build:host
+      - run: npm run build:renderer && npm run typecheck && npm test && npm run build:host && npm run build:sdk
         working-directory: web
       - shell: bash
-        run: mkdir -p internal/webassets/dist/host && cp -R web/dist/. internal/webassets/dist/ && cp -R web/dist-host/. internal/webassets/dist/host/
+        run: sh scripts/embed_webassets.sh
       - run: go vet ./cmd/... ./internal/... ./plugins/...
       - run: go test -race ./cmd/... ./internal/... ./plugins/...
       - shell: bash
@@ -53,10 +49,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm ci && npm run build && npm run build:host
+      - run: npm ci && npm run build:renderer && npm run build:host && npm run build:sdk
         working-directory: web
       - run: python3 scripts/test_package.py && python3 scripts/test_sync_cnb_release.py
-      - run: mkdir -p internal/webassets/dist/host && cp -R web/dist/. internal/webassets/dist/ && cp -R web/dist-host/. internal/webassets/dist/host/ && sh scripts/crossbuild.sh && python3 scripts/notices.py && python3 scripts/package.py
+      - run: sh scripts/embed_webassets.sh && sh scripts/crossbuild.sh && python3 scripts/notices.py && python3 scripts/package.py
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-binaries

@@ -358,7 +358,7 @@ func TestOfficialUpdateRendererReadyAndFatalErrorRollback(t *testing.T) {
 		}
 
 		if !triggerError {
-			payload, _ := json.Marshal(map[string]any{"revision": updated.Revision})
+			payload, _ := json.Marshal(map[string]any{"revision": updated.Revision, "surface": "host"})
 			res, err := mgr.runAction(ctx, "kimicode-plus.kct", tok, "report.ready", payload, nil)
 			if err != nil {
 				t.Fatalf("report.ready failed: %v", err)

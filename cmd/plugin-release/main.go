@@ -80,6 +80,7 @@ func runKeygen(args []string) error {
 func runPackage(args []string) error {
 	fs := flag.NewFlagSet("package", flag.ContinueOnError)
 	outDir := fs.String("out", "dist/plugins-release", "Output directory for signed manifest and plugin zip archives")
+	pluginsDir := fs.String("plugins-dir", "plugins", "Repository directory holding the official plugin folders")
 	keyID := fs.String("key-id", plugins.DefaultOfficialKeyID, "Signing key identifier")
 	keyEnv := fs.String("key-env", "PLUGIN_SIGNING_PRIVATE_KEY", "Environment variable holding base64 Ed25519 private seed")
 	keyFile := fs.String("key-file", "", "Optional file holding base64 Ed25519 private seed (overrides --key-env)")
@@ -102,9 +103,12 @@ func runPackage(args []string) error {
 	if stamp == "" {
 		stamp = time.Now().UTC().Format(time.RFC3339)
 	}
-	bundled, err := bundledPlugins.BundledPlugins()
+	bundled, err := bundledPlugins.LoadDiskPlugins(*pluginsDir)
 	if err != nil {
-		return fmt.Errorf("load bundled plugins: %w", err)
+		return fmt.Errorf("load official plugins from %s: %w", *pluginsDir, err)
+	}
+	if err := bundledPlugins.CheckOfficialIDSet(bundled); err != nil {
+		return fmt.Errorf("plugin set under %s does not match the official catalog: %w", *pluginsDir, err)
 	}
 	var hostUI *hostUIPackage
 	if strings.TrimSpace(*hostUIDir) != "" {
@@ -381,6 +385,34 @@ var legacyV0214ManifestKeys = map[string]bool{
 	"upstream":       true,
 }
 
+var legacyV0214EntryKeys = map[string]bool{
+	"renderer": true,
+	"settings": true,
+}
+
+var legacyV0214UpstreamKeys = map[string]bool{
+	"repo":    true,
+	"commit":  true,
+	"license": true,
+}
+
+func nestedObjectKeysAllowed(raw json.RawMessage, allowed map[string]bool) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return false
+	}
+	for k := range obj {
+		if !allowed[k] {
+			return false
+		}
+	}
+	return true
+}
+
 func isLegacyV0214Manifest(rawManifest []byte, manifest plugins.Manifest) bool {
 	if !plugins.IsLegacyV0214Capabilities(manifest.CapabilityNames()) {
 		return false
@@ -396,6 +428,12 @@ func isLegacyV0214Manifest(rawManifest []byte, manifest plugins.Manifest) bool {
 		if !legacyV0214ManifestKeys[key] {
 			return false
 		}
+	}
+	if rawEntry, ok := fields["entry"]; ok && !nestedObjectKeysAllowed(rawEntry, legacyV0214EntryKeys) {
+		return false
+	}
+	if rawUpstream, ok := fields["upstream"]; ok && !nestedObjectKeysAllowed(rawUpstream, legacyV0214UpstreamKeys) {
+		return false
 	}
 	return true
 }

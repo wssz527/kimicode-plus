@@ -57,6 +57,7 @@ const (
 	CapUIFloating        = "ui:floating"
 	CapUISettingsSlot    = "ui:settings-slot"
 	CapUIComposerToolbar = "ui:composer-toolbar"
+	CapUIProviderForm    = "ui:provider-form"
 	CapRecoveryManage    = "recovery:manage"
 	CapAccountsRead      = "accounts:read"
 	CapAccountsManage    = "accounts:manage"
@@ -74,7 +75,7 @@ var privilegedCapabilities = []string{
 	CapSessionsApprove, CapSessionsAbort, CapSessionsHistory,
 	CapAttachments, CapBrowserView, CapPlannerRun, CapHandoff, CapModelsReadV2, CapCommands,
 	CapScheduleManage,
-	CapUIFloating, CapUISettingsSlot, CapUIComposerToolbar, CapRecoveryManage,
+	CapUIFloating, CapUISettingsSlot, CapUIComposerToolbar, CapUIProviderForm, CapRecoveryManage,
 	CapAccountsRead, CapAccountsManage, CapMCPProbe, CapAutomationManage,
 	CapConfigAgentWrite, CapModelsWrite,
 }
@@ -408,25 +409,41 @@ var actionCapability = map[string]string{
 	"schedule.archiveRun":  CapScheduleManage,
 
 	// Post-v0.2.14 actions.
-	"sessions.prompts":         CapSessionsRead,
-	"sessions.wait":            CapSessionsRead,
-	"sessions.continue":        CapSessionsSend,
-	"tools.list":               CapSessionsRead,
-	"mcp.servers":              CapSessionsRead,
-	"mcp.test":                 CapMCPProbe,
-	"tasks.list":               CapSessionsRead,
-	"tasks.watch":              CapSessionsRead,
-	"tasks.unwatch":            CapSessionsRead,
-	"tasks.stop":               CapSessionsAbort,
-	"recovery.get":             CapMetricsRead,
-	"recovery.check":           CapRecoveryManage,
-	"recovery.watch":           CapRecoveryManage,
-	"recovery.unwatch":         CapRecoveryManage,
-	"accounts.list":            CapAccountsRead,
-	"accounts.refreshQuotas":   CapAccountsRead,
-	"accounts.switchPreflight": CapAccountsManage,
-	"accounts.switch":          CapAccountsManage,
-	"accounts.cancelPending":   CapAccountsManage,
+	"sessions.prompts":          CapSessionsRead,
+	"sessions.wait":             CapSessionsRead,
+	"sessions.continue":         CapSessionsSend,
+	"tools.list":                CapSessionsRead,
+	"mcp.servers":               CapSessionsRead,
+	"mcp.test":                  CapMCPProbe,
+	"tasks.list":                CapSessionsRead,
+	"tasks.watch":               CapSessionsRead,
+	"tasks.unwatch":             CapSessionsRead,
+	"tasks.stop":                CapSessionsAbort,
+	"recovery.get":              CapMetricsRead,
+	"recovery.check":            CapRecoveryManage,
+	"recovery.watch":            CapRecoveryManage,
+	"recovery.unwatch":          CapRecoveryManage,
+	"accounts.list":             CapAccountsRead,
+	"accounts.refreshQuotas":    CapAccountsRead,
+	"accounts.switchPreflight":  CapAccountsManage,
+	"accounts.switch":           CapAccountsManage,
+	"accounts.cancelPending":    CapAccountsManage,
+	"accounts.saveCurrent":      CapAccountsManage,
+	"accounts.beginAdd":         CapAccountsManage,
+	"accounts.completeAdd":      CapAccountsManage,
+	"accounts.rename":           CapAccountsManage,
+	"accounts.delete":           CapAccountsManage,
+	"agents.pool.get":           CapConfigRead,
+	"agents.pool.set":           CapConfigAgentWrite,
+	"agents.rules.get":          CapConfigRead,
+	"agents.rules.set":          CapConfigAgentWrite,
+	"automation.get":            CapMetricsRead,
+	"automation.set":            CapAutomationManage,
+	"keepalive.session.get":     CapMetricsRead,
+	"keepalive.session.set":     CapAutomationManage,
+	"providers.modelSuggestion": CapModelsReadV2,
+	"providers.updateModel":     CapModelsWrite,
+	"providers.updateModels":    CapModelsWrite,
 }
 
 // eventScopeCapability maps an event scope to the capability that reveals it.
@@ -440,9 +457,10 @@ var eventScopeCapability = map[string]string{
 	// text or tool input/output. It is deliberately separate from
 	// "session:<id>": a panel that renders numbers must not be handed the
 	// transcript stream it would need sessions:read to receive.
-	"activity": CapMetricsRead,
-	"recovery": CapRecoveryManage,
-	"accounts": CapAccountsRead,
+	"activity":  CapMetricsRead,
+	"recovery":  CapRecoveryManage,
+	"accounts":  CapAccountsRead,
+	"keepalive": CapAutomationManage,
 }
 
 // EventScopeAllowed reports whether a plugin may subscribe to one event scope.

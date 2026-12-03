@@ -4,7 +4,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 import { actionAllowed } from "../src/plugin-runtime/bridge.js";
+import type { SlotElement } from "../src/plugin-runtime/context.js";
 import {
   createPluginRuntime,
   DARK_THEME_TOKENS,
@@ -995,6 +997,7 @@ interface RendererHarnessOptions {
   uiKitStyles?: string;
   setupDocument?: (doc: FakeDocument) => void;
   withContracts?: boolean;
+  activationTimeoutMs?: number;
 }
 
 async function createRendererHarness(opts: RendererHarnessOptions) {
@@ -1153,6 +1156,7 @@ async function createRendererHarness(opts: RendererHarnessOptions) {
     surface: "host",
     instanceId: "inst-stage2",
     transport: opts.transport ?? "electron",
+    activationTimeoutMs: opts.activationTimeoutMs,
     moduleSource,
     cssSource: "",
   });
@@ -1207,7 +1211,7 @@ test("High 2: runtime reports report.ready on eager and lazy activation, attache
     { id: "p.eager", version: "1.2.0", revision: 4, granted: [], token: "tok-eager" },
   );
   assert.deepEqual(requests, [
-    { path: "/plugin-runtime/report.ready", body: { token: "tok-eager", params: { revision: 4 } } },
+    { path: "/plugin-runtime/report.ready", body: { token: "tok-eager", params: { revision: 4, surface: "host" } } },
   ]);
 
   // 2) Lazy activation defers report.ready until first trigger, then commits revision
@@ -3293,7 +3297,7 @@ test("Round 3 High #6: DOMException sync mount throw & deferred settings-slot fi
     runtime.dispose();
   }
 
-  // 2) Deferred settings-slot mount: report.ready stays gated until section actually mounts; first-mount crash reports fatal=true.
+  // 2) Deferred settings-slot mount: unavailable slot at activate() does not deadlock report.ready; first-mount crash still reports fatal=true.
   {
     const doc = new FakeDocument();
     const requests: Array<{ path: string; body: any }> = [];
@@ -3330,21 +3334,15 @@ test("Round 3 High #6: DOMException sync mount throw & deferred settings-slot fi
         token: "tok-def-fail",
       },
     );
-    assert.equal(
-      requests.some(r => r.path === "/plugin-runtime/report.ready"),
-      false,
-      "must NOT send report.ready while deferred settings-slot has not mounted yet",
-    );
+    const readyCalls = requests.filter(r => r.path === "/plugin-runtime/report.ready");
+    assert.equal(readyCalls.length, 1, "unavailable lazy settings-slot must not block report.ready");
+    assert.equal(readyCalls[0]?.body?.params?.revision, 11);
+    assert.equal(readyCalls[0]?.body?.params?.surface, "host");
     assert.ok(deferredTrigger, "expected deferred settings slot mount callback");
     assert.throws(() => {
       deferredTrigger!(doc.createElement("div") as unknown as HTMLElement);
     });
     await new Promise(resolve => setTimeout(resolve, 10));
-    assert.equal(
-      requests.some(r => r.path === "/plugin-runtime/report.ready"),
-      false,
-      "deferred settings-slot first-mount failure must never send report.ready",
-    );
     assert.ok(
       requests.some(r => r.path === "/plugin-runtime/report.error" && r.body?.params?.fatal === true),
       "deferred settings-slot first-mount failure must report fatal=true",
@@ -3353,7 +3351,7 @@ test("Round 3 High #6: DOMException sync mount throw & deferred settings-slot fi
     runtime.dispose();
   }
 
-  // 3) Deferred settings-slot mount that succeeds later unlocks report.ready exactly once.
+  // 3) Deferred settings-slot mount reports ready once on activation and does not duplicate when section opens later.
   {
     const doc = new FakeDocument();
     const requests: Array<{ path: string; body: any }> = [];
@@ -3390,12 +3388,13 @@ test("Round 3 High #6: DOMException sync mount throw & deferred settings-slot fi
         token: "tok-def-ok",
       },
     );
-    assert.equal(requests.some(r => r.path === "/plugin-runtime/report.ready"), false);
+    assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.ready").length, 1);
     deferredTrigger!(doc.createElement("div") as unknown as HTMLElement);
     await new Promise(resolve => setTimeout(resolve, 10));
     const readyCalls = requests.filter(r => r.path === "/plugin-runtime/report.ready");
-    assert.equal(readyCalls.length, 1, "report.ready must fire once deferred settings-slot succeeds");
+    assert.equal(readyCalls.length, 1, "report.ready must fire exactly once even after deferred settings-slot mounts later");
     assert.equal(readyCalls[0]?.body?.params?.revision, 12);
+    assert.equal(readyCalls[0]?.body?.params?.surface, "host");
     runtime.dispose();
   }
 });
@@ -3852,4 +3851,1457 @@ test("Round 5 Medium #8: renderSchemaSettings and mountSettings support standard
 
   handle.dispose();
   runtime.dispose();
+});
+
+test("Stage 2 round-6: popout surface never sends report.ready while main host sends surface=host", async () => {
+  const doc = new FakeDocument();
+  const readyCalls: Array<{ surface: string; params: Record<string, unknown> }> = [];
+  const makeRequest = (surfaceLabel: string) => async (path: string, body?: unknown) => {
+    const record = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+    if (path === "/plugin-runtime/report.ready") {
+      readyCalls.push({ surface: surfaceLabel, params: (record.params as Record<string, unknown>) ?? {} });
+    }
+    return { value: { ok: true } };
+  };
+
+  const popoutRuntime = createPluginRuntime({
+    document: doc as unknown as Document,
+    slots: {},
+    surface: "popout",
+    request: makeRequest("popout"),
+  });
+  await popoutRuntime.activate(
+    { activate() {} },
+    { id: "kimicode-plus.r6pop", version: "2.0.0", revision: 9, granted: ["storage"], token: "tok-pop" },
+  );
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(readyCalls.length, 0, "popout surface must never send report.ready");
+
+  const hostRuntime = createPluginRuntime({
+    document: doc as unknown as Document,
+    slots: {},
+    surface: "host",
+    request: makeRequest("host"),
+  });
+  await hostRuntime.activate(
+    { activate() {} },
+    { id: "kimicode-plus.r6pop", version: "2.0.0", revision: 9, granted: ["storage"], token: "tok-pop" },
+  );
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(readyCalls.length, 1, "main host surface must send report.ready once");
+  assert.equal(readyCalls[0]?.params.surface, "host");
+  assert.equal(readyCalls[0]?.params.revision, 9);
+
+  popoutRuntime.dispose();
+  hostRuntime.dispose();
+});
+
+test("Stage 2 round-6: hanging lazy activation times out with fatal report and never blocks sibling plugin on same slot", async () => {
+  const doc = new FakeDocument();
+  const fatalReports: Array<{ id: string; code: string; fatal: boolean }> = [];
+  let siblingActivated = false;
+
+  const runtime = createPluginRuntime({
+    document: doc as unknown as Document,
+    slots: {},
+    activationTimeoutMs: 60,
+    request: async (path, body?: unknown) => {
+      const record = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+      if (path === "/plugin-runtime/report.error") {
+        const params = (record.params as Record<string, unknown>) ?? {};
+        fatalReports.push({
+          id: String(record.token ?? ""),
+          code: String(params.code ?? ""),
+          fatal: Boolean(params.fatal),
+        });
+      }
+      return { value: { ok: true } };
+    },
+  });
+
+  runtime.registerLazy({
+    id: "test.r6-hang",
+    version: "2.0.0",
+    revision: 5,
+    granted: ["ui:settings-slot"],
+    token: "tok-hang",
+    activationEvents: ["onSlot:settings-slot"],
+    load: async () => ({
+      module: {
+        async activate() {
+          await new Promise(() => {});
+        },
+      },
+      token: "tok-hang",
+    }),
+  });
+
+  runtime.registerLazy({
+    id: "test.r6-sibling",
+    version: "1.0.0",
+    revision: 2,
+    granted: ["ui:settings-slot"],
+    token: "tok-sibling",
+    activationEvents: ["onSlot:settings-slot"],
+    load: async () => ({
+      module: {
+        activate() {
+          siblingActivated = true;
+        },
+      },
+      token: "tok-sibling",
+    }),
+  });
+
+  let caught: unknown = null;
+  try {
+    await runtime.triggerSlot("settings-slot");
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught instanceof Error, "triggerSlot should reject with the hanging plugin's timeout error");
+  assert.equal((caught as { code?: string }).code, "PLUGIN_ACTIVATION_TIMEOUT");
+  assert.equal(siblingActivated, true, "sibling plugin on the same slot must still activate despite hanging peer");
+  assert.ok(
+    fatalReports.some(r => r.id === "tok-hang" && r.fatal && r.code === "PLUGIN_ACTIVATION_TIMEOUT"),
+    `hanging plugin must report fatal timeout to trigger rollback; got ${JSON.stringify(fatalReports)}`,
+  );
+
+  runtime.dispose();
+});
+
+test("Stage 3 High #4: startup plugin loadPluginModule hang times out with fatal report carrying revision and auto-resyncs rollback", async () => {
+  const readyReports: Array<{ token: string; params: Record<string, unknown> }> = [];
+  const errorReports: Array<{ token: string; params: Record<string, unknown> }> = [];
+  const activatedVersions: string[] = [];
+
+  let currentPlugin = {
+    id: "official.startup-hang",
+    version: "2.0.0",
+    revision: 4,
+    updatedAt: "2026-12-03T06:00:00Z",
+    enabled: true,
+    apiVersion: 2,
+    capabilities: [] as string[],
+    token: "tok-startup-hang-v2",
+    entry: { renderer: "renderer.js" },
+  };
+
+  const harness = await createRendererHarness({
+    activationTimeoutMs: 50,
+    onBridgeRequest(action, payload) {
+      if (action === "features.list" || action === "features.get") return { multiSession: false };
+      if (action === "core.fetch") {
+        const path = String(payload.path ?? "");
+        const body = payload.bodyBase64
+          ? JSON.parse(Buffer.from(String(payload.bodyBase64), "base64").toString("utf8")) as { token: string; params: Record<string, unknown> }
+          : null;
+        if (path.endsWith("/plugins")) {
+          return {
+            status: 200,
+            bodyBase64: Buffer.from(JSON.stringify({ items: [{ ...currentPlugin }] })).toString("base64"),
+          };
+        }
+        if (path.includes("/assets/")) {
+          return {
+            status: 200,
+            bodyBase64: Buffer.from(JSON.stringify({
+              source: `version:${currentPlugin.version}`,
+              version: currentPlugin.version,
+              updatedAt: currentPlugin.updatedAt,
+              capabilities: currentPlugin.capabilities,
+            })).toString("base64"),
+          };
+        }
+        if (path.endsWith("/plugin-runtime/report.ready") && body) {
+          readyReports.push(body);
+          return { status: 200, bodyBase64: Buffer.from(JSON.stringify({ value: { committed: true } })).toString("base64") };
+        }
+        if (path.endsWith("/plugin-runtime/report.error") && body) {
+          errorReports.push(body);
+          if (body.params.revision === 4) {
+            currentPlugin = {
+              ...currentPlugin,
+              version: "1.9.0",
+              revision: 5,
+              updatedAt: "2026-12-03T06:01:00Z",
+              token: "tok-startup-restored-v19",
+            };
+            return {
+              status: 200,
+              bodyBase64: Buffer.from(JSON.stringify({
+                value: { recorded: true, rolledBack: true, restoredVersion: "1.9.0", state: "ENABLED" },
+              })).toString("base64"),
+            };
+          }
+          return { status: 200, bodyBase64: Buffer.from(JSON.stringify({ value: { recorded: true, stopped: true } })).toString("base64") };
+        }
+      }
+      return {};
+    },
+    async loadPluginModule(source) {
+      if (source === "version:2.0.0") {
+        return await new Promise(() => {});
+      }
+      const ver = source.replace(/^version:/, "");
+      return {
+        activate() {
+          activatedVersions.push(ver);
+        },
+      };
+    },
+  });
+
+  try {
+    await harness.pluginsBridge().sync();
+    for (let i = 0; i < 40 && readyReports.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    assert.equal(errorReports.length, 1, "hanging startup loadPluginModule must report exactly one fatal error");
+    assert.equal(errorReports[0]!.token, "tok-startup-hang-v2");
+    assert.equal(errorReports[0]!.params.fatal, true);
+    assert.equal(errorReports[0]!.params.code, "PLUGIN_ACTIVATION_TIMEOUT");
+    assert.equal(errorReports[0]!.params.revision, 4);
+
+    assert.deepEqual(activatedVersions, ["1.9.0"], "rollback resync must activate restored version 1.9.0");
+    assert.equal(readyReports.length, 1, "restored version must submit report.ready");
+    assert.equal(readyReports[0]!.token, "tok-startup-restored-v19");
+    assert.equal(readyReports[0]!.params.revision, 5);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("Stage 3 High #4: delayed first settings-slot async mount hang times out with fatal revision report and unblocks report.ready lifecycle", async () => {
+  const doc = new FakeDocument();
+  const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+  const syncReasons: string[] = [];
+  let deferredTrigger: ((el: HTMLElement) => void) | null = null;
+  let hostDisposedCount = 0;
+
+  const runtime = createPluginRuntime({
+    document: doc as unknown as Document,
+    slots: {},
+    activationTimeoutMs: 50,
+    settingsSlotHost: {
+      mount(_pluginId, _section, render) {
+        deferredTrigger = el => {
+          render(el);
+        };
+        return {
+          dispose() {
+            hostDisposedCount += 1;
+          },
+        };
+      },
+    },
+    onSyncRequired(reason) {
+      if (reason) syncReasons.push(reason);
+    },
+    async request(path, body) {
+      const record = (body && typeof body === "object" ? body : {}) as { token: string; params: Record<string, unknown> };
+      requests.push({ path, body: record });
+      if (path === "/plugin-runtime/report.error") {
+        return { value: { recorded: true, rolledBack: true } };
+      }
+      return { value: { ok: true } };
+    },
+  });
+
+  await runtime.activate(
+    {
+      activate(ctx) {
+        ctx.ui.mountSettingsSlot("account", () => new Promise(() => {}) as unknown as void);
+      },
+    },
+    {
+      id: "acme.deferred-hang",
+      version: "2.0.0",
+      revision: 15,
+      granted: ["ui:settings-slot"],
+      token: "tok-deferred-hang-15",
+    },
+  );
+
+  const initialReady = requests.filter(r => r.path === "/plugin-runtime/report.ready");
+  assert.equal(initialReady.length, 1, "unavailable lazy settings-slot must not deadlock report.ready during activate()");
+  assert.equal(initialReady[0]!.body.params.revision, 15);
+  assert.equal(initialReady[0]!.body.params.surface, "host");
+  assert.ok(deferredTrigger, "expected deferred settings-slot callback");
+
+  const slotContainer = doc.createElement("div");
+  doc.body.append(slotContainer);
+  (deferredTrigger as (el: HTMLElement) => void)(slotContainer as unknown as HTMLElement);
+
+  for (let i = 0; i < 30 && !requests.some(r => r.path === "/plugin-runtime/report.error"); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  const errorReports = requests.filter(r => r.path === "/plugin-runtime/report.error");
+  assert.equal(errorReports.length, 1, "delayed first settings-slot hang must report fatal timeout");
+  assert.equal(errorReports[0]!.body.token, "tok-deferred-hang-15");
+  assert.equal(errorReports[0]!.body.params.fatal, true);
+  assert.equal(errorReports[0]!.body.params.code, "PLUGIN_ACTIVATION_TIMEOUT");
+  assert.equal(errorReports[0]!.body.params.revision, 15);
+  assert.ok(hostDisposedCount >= 1, "timed-out settings-slot container/handle must be released");
+  assert.equal(runtime.get("acme.deferred-hang"), null, "faulted plugin must be deactivated on timeout");
+  assert.deepEqual(syncReasons, ["rollback"], "rollback response must trigger resync");
+
+  // Restored revision activates cleanly and reports ready immediately without deadlocking on unopened settings.
+  deferredTrigger = null;
+  await runtime.activate(
+    {
+      activate(ctx) {
+        ctx.ui.mountSettingsSlot("account", (async (el: HTMLElement) => {
+          el.textContent = "restored-ok";
+        }) as unknown as (el: HTMLElement) => void);
+      },
+    },
+    {
+      id: "acme.deferred-hang",
+      version: "1.9.0",
+      revision: 16,
+      granted: ["ui:settings-slot"],
+      token: "tok-deferred-ok-16",
+    },
+  );
+  assert.ok(deferredTrigger);
+  (deferredTrigger as (el: HTMLElement) => void)(doc.createElement("div") as unknown as HTMLElement);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const restoredReady = requests.filter(r => r.path === "/plugin-runtime/report.ready" && r.body.params.revision === 16);
+  assert.equal(restoredReady.length, 1, "restored revision must report ready exactly once");
+  assert.equal(restoredReady[0]!.body.token, "tok-deferred-ok-16");
+  assert.equal(restoredReady[0]!.body.params.surface, "host");
+
+  runtime.dispose();
+});
+
+test("Stage 3 Medium #8: explicit null host resolver for provider-form and composer-toolbar forbids generic DOM fallback", async () => {
+  const doc = new FakeDocument();
+  const pf = doc.createElement("form");
+  pf.className = "pf";
+  const composer = doc.createElement("div");
+  composer.className = "composer";
+  const toolbar = doc.createElement("div");
+  toolbar.className = "composer-toolbar";
+  composer.append(toolbar);
+  doc.body.append(pf, composer);
+
+  // 1) Host explicitly provides resolvers returning null (e.g. contract disabled): runtime must NEVER fall back to generic DOM probing.
+  let disabledRenderCount = 0;
+  const blockedRuntime = createPluginRuntime({
+    document: doc as unknown as Document,
+    slots: {
+      "provider-form": () => null,
+      "composer-toolbar": () => null,
+    },
+    request: async () => ({}),
+  });
+  await blockedRuntime.activate(
+    {
+      activate(ctx) {
+        ctx.ui.mount("provider-form", el => {
+          disabledRenderCount += 1;
+          el.textContent = "should-not-mount-pf";
+        });
+        ctx.ui.mount("composer-toolbar", el => {
+          disabledRenderCount += 1;
+          el.textContent = "should-not-mount-ct";
+        });
+      },
+    },
+    {
+      id: "acme.contract-guarded",
+      version: "1.0.0",
+      revision: 1,
+      granted: ["ui:provider-form", "ui:composer-toolbar"],
+      token: "tok-guarded",
+    },
+  );
+  blockedRuntime.syncSlots();
+  assert.equal(disabledRenderCount, 0, "explicit null host resolvers must prevent generic DOM fallback mounting");
+  assert.equal(pf.querySelectorAll(".ekdp-slot-provider-form").length, 0);
+  assert.equal(toolbar.querySelectorAll(".ekdp-slot-composer-toolbar").length, 0);
+  blockedRuntime.dispose();
+
+  // 2) Without host resolvers (undefined), generic DOM probing remains available as fallback.
+  let fallbackRenderCount = 0;
+  const fallbackRuntime = createPluginRuntime({
+    document: doc as unknown as Document,
+    slots: {},
+    request: async () => ({}),
+  });
+  await fallbackRuntime.activate(
+    {
+      activate(ctx) {
+        ctx.ui.mount("provider-form", el => {
+          fallbackRenderCount += 1;
+          el.textContent = "fallback-pf";
+        });
+        ctx.ui.mount("composer-toolbar", el => {
+          fallbackRenderCount += 1;
+          el.textContent = "fallback-ct";
+        });
+      },
+    },
+    {
+      id: "acme.fallback-ok",
+      version: "1.0.0",
+      revision: 1,
+      granted: ["ui:provider-form", "ui:composer-toolbar"],
+      token: "tok-fallback",
+    },
+  );
+  assert.equal(fallbackRenderCount, 2, "unconfigured slot resolvers may still use generic DOM fallback");
+  assert.equal(pf.querySelectorAll(".ekdp-slot-provider-form").length, 1);
+  assert.equal(toolbar.querySelectorAll(".ekdp-slot-composer-toolbar").length, 1);
+  fallbackRuntime.dispose();
+});
+
+test("Stage 3 Low #1: PluginSettings exposes offline official bootstrap catalog metadata without bypassing signature verification", () => {
+  const settingsSource = readFileSync("src/components/PluginSettings.tsx", "utf8");
+  const parsed = ts.createSourceFile("PluginSettings.tsx", settingsSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const extracted = parsed.statements
+    .filter(stmt => {
+      if (ts.isVariableStatement(stmt)) {
+        return stmt.declarationList.declarations.some(
+          d => ts.isIdentifier(d.name) && d.name.text === "PLANNER_PLUGIN_ID",
+        );
+      }
+      if (ts.isFunctionDeclaration(stmt)) {
+        return stmt.name?.text === "collectOfficialCatalogItems" || stmt.name?.text === "describeOfficialCatalogItem";
+      }
+      return false;
+    })
+    .map(stmt => stmt.getText(parsed))
+    .join("\n");
+  const { outputText } = ts.transpileModule(extracted, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const catalogHelpers = {} as {
+    collectOfficialCatalogItems(
+      updateItems: Record<string, Record<string, unknown>>,
+      installedItems: Array<{ id: string; state: string }>,
+    ): Array<Record<string, unknown>>;
+    describeOfficialCatalogItem(
+      item: Record<string, unknown>,
+      updateState?: string,
+    ): {
+      canOnlineInstall: boolean;
+      awaitingSignatureCheck: boolean;
+      statusTag: string | null;
+      statusHint: string | null;
+      actionLabel: string;
+    };
+  };
+  new Function("exports", outputText)(catalogHelpers);
+
+  const offlineBootstrapIds = [
+    "kimicode-plus.accounts",
+    "kimicode-plus.agent-config",
+    "kimicode-plus.cache-guard",
+    "kimicode-plus.kct",
+    "kimicode-plus.model-config",
+    "kimicode-plus.monitor",
+    "kimicode-plus.planner",
+    "kimicode-plus.scheduler",
+  ];
+  const offlineItems: Record<string, Record<string, unknown>> = {};
+  for (const id of offlineBootstrapIds) {
+    offlineItems[id] = {
+      pluginId: id,
+      name: id.replace("kimicode-plus.", ""),
+      latestVersion: "1.0.0",
+      description: `Offline bootstrap description for ${id}`,
+      capabilities: ["ui:settings", "ui:settings-slot"],
+      installed: false,
+      installAvailable: false,
+      canApply: false,
+      cannotApplyReason: "官方插件按需安装需要先联网检查签名目录；请点击检查更新后一键安装",
+      hostCompatible: true,
+    };
+  }
+
+  const coldStartList = catalogHelpers.collectOfficialCatalogItems(offlineItems, []);
+  assert.equal(coldStartList.length, 7, "all 7 non-planner offline official plugins must be visible before online check");
+  assert.equal(
+    coldStartList.some(item => item.pluginId === "kimicode-plus.planner"),
+    false,
+    "planner remains in Lab rather than Enhanced Plugins catalog",
+  );
+  // Active installed plugin is excluded; UNINSTALLED plugin remains visible.
+  const partialList = catalogHelpers.collectOfficialCatalogItems(offlineItems, [
+    { id: "kimicode-plus.accounts", state: "ENABLED" },
+    { id: "kimicode-plus.kct", state: "UNINSTALLED" },
+  ]);
+  assert.equal(partialList.some(item => item.pluginId === "kimicode-plus.accounts"), false);
+  assert.equal(partialList.some(item => item.pluginId === "kimicode-plus.kct"), true);
+
+  const offlineDesc = catalogHelpers.describeOfficialCatalogItem(offlineItems["kimicode-plus.accounts"]!, "idle");
+  assert.equal(offlineDesc.canOnlineInstall, false);
+  assert.equal(offlineDesc.awaitingSignatureCheck, true);
+  assert.equal(offlineDesc.statusTag, "待校验签名");
+  assert.equal(offlineDesc.actionLabel, "先检查签名");
+  assert.match(offlineDesc.statusHint ?? "", /检查更新/);
+
+  const verifiedDesc = catalogHelpers.describeOfficialCatalogItem(
+    { ...offlineItems["kimicode-plus.accounts"]!, installAvailable: true, canApply: true, cannotApplyReason: "" },
+    "ready",
+  );
+  assert.equal(verifiedDesc.canOnlineInstall, true);
+  assert.equal(verifiedDesc.awaitingSignatureCheck, false);
+  assert.equal(verifiedDesc.actionLabel, "在线安装");
+
+  const blockedDesc = catalogHelpers.describeOfficialCatalogItem(
+    { ...offlineItems["kimicode-plus.accounts"]!, installAvailable: false, canApply: false, cannotApplyReason: "安全模式下无法安装插件" },
+    "ready",
+  );
+  assert.equal(blockedDesc.canOnlineInstall, false);
+  assert.equal(blockedDesc.awaitingSignatureCheck, false);
+  assert.equal(blockedDesc.actionLabel, "暂不可安装");
+
+  // Source guards: install button binds strictly to installAvailable === true and offline items route to checkUpdates().
+  assert.ok(settingsSource.includes("data-ekd-official-catalog-mode"));
+  assert.ok(settingsSource.includes("data-ekd-catalog-capabilities"));
+  assert.ok(settingsSource.includes("先检查签名"));
+  assert.ok(settingsSource.includes("if (\n      !item.installAvailable"));
+});
+
+test("Stage 3 re-review Medium #4: explicit null resolvers for floating, settings-slot, and account-menu forbid DOM fallback", async () => {
+  const doc = new FakeDocument();
+  const dialog = doc.createElement("div");
+  dialog.className = "settings-dialog";
+  dialog.setAttribute("role", "dialog");
+  const tabList = doc.createElement("div");
+  tabList.className = "settings-tab-list";
+  const accountTab = doc.createElement("button");
+  accountTab.setAttribute("role", "tab");
+  accountTab.setAttribute("data-tab", "account");
+  accountTab.setAttribute("aria-selected", "true");
+  accountTab.textContent = "账户";
+  tabList.append(accountTab);
+  const region = doc.createElement("section");
+  region.className = "settings-region";
+  const body = doc.createElement("div");
+  body.className = "body";
+  const officialPanel = doc.createElement("div");
+  officialPanel.className = "panel";
+  body.append(officialPanel);
+  region.append(body);
+  dialog.append(tabList, region);
+  const fallbackHost = doc.createElement("div");
+  fallbackHost.setAttribute("data-ekd-settings-slot-fallback", "true");
+  const userMenu = doc.createElement("div");
+  userMenu.className = "user-menu";
+  doc.body.append(dialog, fallbackHost, userMenu);
+
+  // 1) Explicit null resolvers: no default floating layer, no settings DOM probing, no account-menu probing.
+  let blockedRenders = 0;
+  let overlayErrorCode = "";
+  const blockedRuntime = createPluginRuntime({
+    document: doc as unknown as Document,
+    slots: {
+      floating: () => null,
+      "settings-slot": () => null,
+      "account-menu": () => null,
+    },
+    request: async () => ({}),
+  });
+  await blockedRuntime.activate(
+    {
+      activate(ctx) {
+        ctx.ui.mount("floating", el => {
+          blockedRenders += 1;
+          el.textContent = "floating-should-not-mount";
+        });
+        ctx.ui.mountSettingsSlot("account", el => {
+          blockedRenders += 1;
+          el.textContent = "settings-should-not-mount";
+        });
+        ctx.ui.mount("settings-slot", el => {
+          blockedRenders += 1;
+          el.textContent = "settings-lab-should-not-mount";
+        }, { section: "lab" });
+        ctx.ui.mount("account-menu", el => {
+          blockedRenders += 1;
+          el.textContent = "account-menu-should-not-mount";
+        });
+        try {
+          ctx.ui.kit.createModal({
+            title: "Blocked Modal",
+            content: doc.createElement("div") as unknown as HTMLElement,
+          });
+        } catch (err) {
+          overlayErrorCode = String((err as { code?: unknown })?.code ?? "");
+        }
+      },
+    },
+    {
+      id: "acme.explicit-null-slots",
+      version: "1.0.0",
+      revision: 1,
+      granted: ["ui:floating", "ui:settings-slot"],
+      token: "tok-explicit-null",
+    },
+  );
+  blockedRuntime.syncSlots();
+  assert.equal(blockedRenders, 0, "explicit null resolvers must prevent all fallback DOM mounts");
+  assert.equal(overlayErrorCode, "PLUGIN_FLOATING_UNAVAILABLE");
+  assert.equal(doc.querySelector("#ekdp-floating-layer"), null, "slots.floating: () => null must not create #ekdp-floating-layer");
+  assert.equal(officialPanel.querySelectorAll(".ekdp-slot-settings-slot").length, 0);
+  assert.equal(fallbackHost.querySelectorAll(".ekdp-slot-settings-slot").length, 0);
+  assert.equal(userMenu.querySelectorAll(".ekdp-slot-account-menu").length, 0);
+  blockedRuntime.dispose();
+
+  // 2) Omitted (undefined) resolvers still allow default fallback probing.
+  let fallbackRenders = 0;
+  const fallbackRuntime = createPluginRuntime({
+    document: doc as unknown as Document,
+    slots: {},
+    request: async () => ({}),
+  });
+  await fallbackRuntime.activate(
+    {
+      activate(ctx) {
+        ctx.ui.mount("floating", el => {
+          fallbackRenders += 1;
+          el.textContent = "floating-fallback";
+        });
+        ctx.ui.mountSettingsSlot("account", el => {
+          fallbackRenders += 1;
+          el.textContent = "settings-fallback";
+        });
+        ctx.ui.mount("account-menu", el => {
+          fallbackRenders += 1;
+          el.textContent = "account-menu-fallback";
+        });
+      },
+    },
+    {
+      id: "acme.undefined-fallback-slots",
+      version: "1.0.0",
+      revision: 2,
+      granted: ["ui:floating", "ui:settings-slot"],
+      token: "tok-undefined-fallback",
+    },
+  );
+  assert.equal(fallbackRenders, 3);
+  assert.ok(doc.querySelector("#ekdp-floating-layer"), "undefined floating resolver may create default floating layer");
+  assert.equal(officialPanel.querySelectorAll('[data-ekdp-settings-slot="account"]').length, 1);
+  assert.equal(userMenu.querySelectorAll(".ekdp-slot-account-menu").length, 1);
+  fallbackRuntime.dispose();
+});
+
+test("Stage 3 re-review Medium #6: unavailable deferred slots send report.ready while active-phase async hang triggers fatal rollback", async () => {
+  // 1) Permanently disabled contracts & unopened settings dialog must not block report.ready.
+  {
+    const doc = new FakeDocument();
+    const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+    const runtime = createPluginRuntime({
+      document: doc as unknown as Document,
+      slots: {
+        "composer-toolbar": () => null,
+        "provider-form": () => null,
+        "account-menu": () => null,
+      },
+      settingsSlotHost: {
+        mount() {
+          return { dispose: () => {} };
+        },
+      },
+      async request(path, body) {
+        requests.push({ path, body: body as { token: string; params: Record<string, unknown> } });
+        return { value: { ok: true } };
+      },
+    });
+
+    await runtime.activate(
+      {
+        activate(ctx) {
+          ctx.ui.mountSettingsSlot("account", () => {});
+          ctx.ui.mount("composer-toolbar", () => {});
+          ctx.ui.mount("provider-form", () => {});
+          ctx.ui.mount("account-menu", () => {});
+        },
+      },
+      {
+        id: "acme.lazy-slots-ready",
+        version: "1.0.0",
+        revision: 23,
+        granted: ["ui:settings-slot", "ui:composer-toolbar", "ui:provider-form", "ui:floating"],
+        token: "tok-lazy-ready",
+      },
+    );
+
+    const readyCalls = requests.filter(r => r.path === "/plugin-runtime/report.ready");
+    assert.equal(readyCalls.length, 1, "plugin with unavailable lazy slots must report ready immediately");
+    assert.deepEqual(readyCalls[0]!.body, {
+      token: "tok-lazy-ready",
+      params: { revision: 23, surface: "host" },
+    });
+
+    // Non-positive or non-integer revision must never send a malformed report.ready.
+    await runtime.activate(
+      { activate() {} },
+      { id: "acme.bad-rev-str", version: "1.0.0", revision: "1.0.0|ts|", granted: [], token: "tok-bad-1" },
+    );
+    await runtime.activate(
+      { activate() {} },
+      { id: "acme.bad-rev-zero", version: "1.0.0", revision: 0, granted: [], token: "tok-bad-2" },
+    );
+    await runtime.activate(
+      { activate() {} },
+      { id: "acme.bad-rev-float", version: "1.0.0", revision: 1.5, granted: [], token: "tok-bad-3" },
+    );
+    assert.equal(
+      requests.filter(r => r.path === "/plugin-runtime/report.ready").length,
+      1,
+      "non-positive or non-integer revisions must not emit report.ready",
+    );
+    runtime.dispose();
+  }
+
+  // 2) Immediately available settings-slot during activate() with hanging async render times out with fatal=true and never sends report.ready.
+  {
+    const doc = new FakeDocument();
+    const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+    const syncReasons: string[] = [];
+    let disposedCount = 0;
+
+    const runtime = createPluginRuntime({
+      document: doc as unknown as Document,
+      slots: {},
+      activationTimeoutMs: 45,
+      settingsSlotHost: {
+        mount(_pluginId, _section, render) {
+          const el = doc.createElement("div");
+          doc.body.append(el);
+          render(el as unknown as HTMLElement);
+          return {
+            dispose() {
+              disposedCount += 1;
+              el.remove();
+            },
+          };
+        },
+      },
+      onSyncRequired(reason) {
+        if (reason) syncReasons.push(reason);
+      },
+      async request(path, body) {
+        requests.push({ path, body: body as { token: string; params: Record<string, unknown> } });
+        if (path === "/plugin-runtime/report.error") {
+          return { value: { recorded: true, rolledBack: true } };
+        }
+        return { value: { ok: true } };
+      },
+    });
+
+    await assert.rejects(
+      runtime.activate(
+        {
+          activate(ctx) {
+            ctx.ui.mountSettingsSlot("account", () => new Promise(() => {}) as unknown as void);
+          },
+        },
+        {
+          id: "acme.immediate-settings-hang",
+          version: "2.0.0",
+          revision: 24,
+          granted: ["ui:settings-slot"],
+          token: "tok-imm-settings",
+        },
+      ),
+      (err: unknown) => (err as { code?: string })?.code === "PLUGIN_ACTIVATION_TIMEOUT",
+    );
+
+    const errorReports = requests.filter(r => r.path === "/plugin-runtime/report.error");
+    assert.equal(errorReports.length, 1);
+    assert.equal(errorReports[0]!.body.token, "tok-imm-settings");
+    assert.equal(errorReports[0]!.body.params.fatal, true);
+    assert.equal(errorReports[0]!.body.params.code, "PLUGIN_ACTIVATION_TIMEOUT");
+    assert.equal(errorReports[0]!.body.params.revision, 24);
+    assert.equal(requests.some(r => r.path === "/plugin-runtime/report.ready"), false);
+    assert.ok(disposedCount >= 1);
+    assert.deepEqual(syncReasons, ["rollback"]);
+    runtime.dispose();
+  }
+
+  // 3) Immediately available dynamic slot during activate() with hanging async render times out with fatal=true and never sends report.ready.
+  {
+    const doc = new FakeDocument();
+    const userMenu = doc.createElement("div");
+    userMenu.className = "user-menu";
+    doc.body.append(userMenu);
+    const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+
+    const runtime = createPluginRuntime({
+      document: doc as unknown as Document,
+      slots: {
+        "account-menu": () => userMenu as unknown as SlotElement,
+      },
+      activationTimeoutMs: 45,
+      async request(path, body) {
+        requests.push({ path, body: body as { token: string; params: Record<string, unknown> } });
+        return { value: { recorded: true } };
+      },
+    });
+
+    await assert.rejects(
+      runtime.activate(
+        {
+          activate(ctx) {
+            ctx.ui.mount("account-menu", () => new Promise(() => {}) as unknown as void);
+          },
+        },
+        {
+          id: "acme.immediate-dynamic-hang",
+          version: "2.0.0",
+          revision: 25,
+          granted: ["ui:floating"],
+          token: "tok-imm-dyn",
+        },
+      ),
+      (err: unknown) => (err as { code?: string })?.code === "PLUGIN_ACTIVATION_TIMEOUT",
+    );
+
+    const errorReports = requests.filter(r => r.path === "/plugin-runtime/report.error");
+    assert.equal(errorReports.length, 1);
+    assert.equal(errorReports[0]!.body.params.fatal, true);
+    assert.equal(errorReports[0]!.body.params.revision, 25);
+    assert.equal(requests.some(r => r.path === "/plugin-runtime/report.ready"), false);
+    assert.equal(userMenu.querySelectorAll(".ekdp-slot-account-menu").length, 0);
+    runtime.dispose();
+  }
+});
+
+test("Stage 3 Medium #5 (Scenario A): closing and reopening an async slot isolates stale rejection, timeout, and late cleanup from the new mount", async () => {
+  // 1) Settings-slot: mount #1 pending -> close slot -> reopen slot (mount #2 succeeds) -> wait past timeout & reject mount #1.
+  {
+    const doc = new FakeDocument();
+    const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+    const onErrors: unknown[] = [];
+    const onFaults: Array<{ id: string; fatal: boolean }> = [];
+    let mountHandler: ((el: HTMLElement) => CleanupLike) | null = null;
+    type CleanupLike = void | (() => void) | { dispose(): void };
+    let hostDisposedCount = 0;
+
+    const runtime = createPluginRuntime({
+      document: doc as unknown as Document,
+      slots: {},
+      activationTimeoutMs: 45,
+      settingsSlotHost: {
+        mount(_pluginId, _section, render) {
+          mountHandler = el => render(el);
+          return {
+            dispose() {
+              hostDisposedCount += 1;
+            },
+          };
+        },
+      },
+      onError(_id, err) {
+        onErrors.push(err);
+      },
+      onFault(id, _err, decision) {
+        onFaults.push({ id, fatal: decision.fatal });
+      },
+      async request(path, body) {
+        requests.push({ path, body: body as { token: string; params: Record<string, unknown> } });
+        return { value: { ok: true } };
+      },
+    });
+
+    let mountCount = 0;
+    let rejectFirstMount!: (err: Error) => void;
+    let resolveThirdMount!: (cleanup: () => void) => void;
+    let lateCleanupCalls = 0;
+
+    await runtime.activate(
+      {
+        activate(ctx) {
+          ctx.ui.mountSettingsSlot("account", ((el: HTMLElement) => {
+            mountCount += 1;
+            if (mountCount === 1) {
+              return new Promise<void>((_resolve, reject) => {
+                rejectFirstMount = reject;
+              });
+            }
+            if (mountCount === 2) {
+              return Promise.resolve().then(() => {
+                el.textContent = "settings-reopened-ok";
+              });
+            }
+            return new Promise<() => void>(resolve => {
+              resolveThirdMount = resolve;
+            });
+          }) as unknown as (el: HTMLElement) => void);
+        },
+      },
+      {
+        id: "acme.settings-reopen",
+        version: "2.0.0",
+        revision: 31,
+        granted: ["ui:settings-slot"],
+        token: "tok-settings-reopen",
+      },
+    );
+
+    assert.ok(mountHandler);
+    const el1 = doc.createElement("div");
+    doc.body.append(el1);
+    const unmount1 = (mountHandler as (el: HTMLElement) => CleanupLike)(el1 as unknown as HTMLElement);
+    assert.equal(typeof unmount1, "function");
+
+    // Close slot #1 before its async render settles, then reopen slot #2.
+    (unmount1 as () => void)();
+    el1.remove();
+
+    const el2 = doc.createElement("div");
+    doc.body.append(el2);
+    const unmount2 = (mountHandler as (el: HTMLElement) => CleanupLike)(el2 as unknown as HTMLElement);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(el2.textContent, "settings-reopened-ok");
+
+    // Wait past activationTimeoutMs and reject the closed mount #1.
+    await new Promise(resolve => setTimeout(resolve, 65));
+    rejectFirstMount(new Error("stale closed settings-slot boom"));
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.error").length, 0);
+    assert.equal(onErrors.length, 0);
+    assert.equal(onFaults.length, 0);
+    assert.equal(hostDisposedCount, 0, "stale rejection must never dispose outer settings-slot handle");
+    assert.ok(runtime.get("acme.settings-reopen"), "plugin must stay active");
+    assert.equal(el2.isConnected, true);
+    assert.equal(el2.textContent, "settings-reopened-ok");
+
+    // Also verify late resolution returning a cleanup on a closed mount runs cleanup immediately.
+    (unmount2 as () => void)();
+    el2.remove();
+    const el3 = doc.createElement("div");
+    doc.body.append(el3);
+    const unmount3 = (mountHandler as (el: HTMLElement) => CleanupLike)(el3 as unknown as HTMLElement);
+    (unmount3 as () => void)();
+    el3.remove();
+    resolveThirdMount(() => {
+      lateCleanupCalls += 1;
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(lateCleanupCalls, 1, "late cleanup resolved after slot close must run immediately once");
+
+    runtime.dispose();
+  }
+
+  // 2) Dynamic slot (composer-toolbar): mount #1 pending -> close anchor -> reopen anchor (mount #2 succeeds) -> reject mount #1.
+  {
+    const doc = new FakeDocument();
+    const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+    const onFaults: Array<{ id: string; fatal: boolean }> = [];
+    let currentAnchor: FakeElement | null = null;
+
+    const runtime = createPluginRuntime({
+      document: doc as unknown as Document,
+      slots: {
+        "composer-toolbar": () => currentAnchor as unknown as SlotElement | null,
+      },
+      activationTimeoutMs: 45,
+      onFault(id, _err, decision) {
+        onFaults.push({ id, fatal: decision.fatal });
+      },
+      async request(path, body) {
+        requests.push({ path, body: body as { token: string; params: Record<string, unknown> } });
+        return { value: { ok: true } };
+      },
+    });
+
+    let mountCount = 0;
+    let rejectFirstMount!: (err: Error) => void;
+
+    await runtime.activate(
+      {
+        activate(ctx) {
+          ctx.ui.mount("composer-toolbar", ((el: HTMLElement) => {
+            mountCount += 1;
+            if (mountCount === 1) {
+              return new Promise<void>((_resolve, reject) => {
+                rejectFirstMount = reject;
+              });
+            }
+            return Promise.resolve().then(() => {
+              el.textContent = "dynamic-reopened-ok";
+            });
+          }) as unknown as (el: HTMLElement) => void);
+        },
+      },
+      {
+        id: "acme.dynamic-reopen",
+        version: "2.0.0",
+        revision: 32,
+        granted: ["ui:composer-toolbar"],
+        token: "tok-dynamic-reopen",
+      },
+    );
+
+    const anchor1 = doc.createElement("div");
+    doc.body.append(anchor1);
+    currentAnchor = anchor1;
+    runtime.syncSlots("composer-toolbar");
+    assert.equal(mountCount, 1);
+
+    // Close dynamic slot before mount #1 settles.
+    currentAnchor = null;
+    anchor1.remove();
+    runtime.syncSlots("composer-toolbar");
+
+    // Reopen dynamic slot -> mount #2 succeeds.
+    const anchor2 = doc.createElement("div");
+    doc.body.append(anchor2);
+    currentAnchor = anchor2;
+    runtime.syncSlots("composer-toolbar");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(mountCount, 2);
+    const activeNodes = anchor2.querySelectorAll(".ekdp-slot-composer-toolbar");
+    assert.equal(activeNodes.length, 1);
+    assert.equal(activeNodes[0]!.textContent, "dynamic-reopened-ok");
+
+    // Wait past activationTimeoutMs and reject stale mount #1.
+    await new Promise(resolve => setTimeout(resolve, 65));
+    rejectFirstMount(new Error("stale dynamic slot boom"));
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.error").length, 0);
+    assert.equal(onFaults.length, 0);
+    assert.ok(runtime.get("acme.dynamic-reopen"), "plugin must stay active");
+    assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar").length, 1, "new mount DOM must remain intact");
+    assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar")[0]!.textContent, "dynamic-reopened-ok");
+
+    runtime.dispose();
+  }
+});
+
+test("Stage 3 Medium #5 (Scenario B): late cleanup function or Disposable resolved after activate() timeout is invoked automatically once", async () => {
+  const doc = new FakeDocument();
+  const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+  const runtime = createPluginRuntime({
+    document: doc as unknown as Document,
+    slots: {},
+    activationTimeoutMs: 40,
+    async request(path, body) {
+      requests.push({ path, body: body as { token: string; params: Record<string, unknown> } });
+      return { value: { recorded: true } };
+    },
+  });
+
+  // 1) Plain cleanup function returned late after activation timeout.
+  let resolveFnActivate!: (cleanup: () => void) => void;
+  let fnCleanupCalls = 0;
+  await assert.rejects(
+    runtime.activate(
+      {
+        activate() {
+          return new Promise<() => void>(resolve => {
+            resolveFnActivate = resolve;
+          });
+        },
+      },
+      {
+        id: "acme.late-activate-fn",
+        version: "1.0.0",
+        revision: 41,
+        granted: [],
+        token: "tok-late-fn",
+      },
+    ),
+    (err: unknown) => (err as { code?: string })?.code === "PLUGIN_ACTIVATION_TIMEOUT",
+  );
+  assert.equal(fnCleanupCalls, 0);
+  resolveFnActivate(() => {
+    fnCleanupCalls += 1;
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(fnCleanupCalls, 1, "late cleanup function from timed-out activate() must run exactly once");
+
+  // 2) Disposable object returned late after activation timeout.
+  let resolveDispActivate!: (cleanup: { dispose(): void }) => void;
+  let dispCleanupCalls = 0;
+  await assert.rejects(
+    runtime.activate(
+      {
+        activate() {
+          return new Promise<{ dispose(): void }>(resolve => {
+            resolveDispActivate = resolve;
+          });
+        },
+      },
+      {
+        id: "acme.late-activate-disposable",
+        version: "1.0.0",
+        revision: 42,
+        granted: [],
+        token: "tok-late-disp",
+      },
+    ),
+    (err: unknown) => (err as { code?: string })?.code === "PLUGIN_ACTIVATION_TIMEOUT",
+  );
+  assert.equal(dispCleanupCalls, 0);
+  resolveDispActivate({
+    dispose() {
+      dispCleanupCalls += 1;
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(dispCleanupCalls, 1, "late Disposable from timed-out activate() must be disposed exactly once");
+
+  // 3) Late rejection after activation timeout must not cause unhandled rejection or duplicate error reports.
+  let rejectLateActivate!: (err: Error) => void;
+  await assert.rejects(
+    runtime.activate(
+      {
+        activate() {
+          return new Promise<void>((_resolve, reject) => {
+            rejectLateActivate = reject;
+          });
+        },
+      },
+      {
+        id: "acme.late-activate-reject",
+        version: "1.0.0",
+        revision: 43,
+        granted: [],
+        token: "tok-late-reject",
+      },
+    ),
+    (err: unknown) => (err as { code?: string })?.code === "PLUGIN_ACTIVATION_TIMEOUT",
+  );
+  const errorCountBeforeLateReject = requests.filter(r => r.path === "/plugin-runtime/report.error").length;
+  rejectLateActivate(new Error("late rejection after timeout"));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(
+    requests.filter(r => r.path === "/plugin-runtime/report.error").length,
+    errorCountBeforeLateReject,
+    "late rejection after timeout must not emit duplicate report.error",
+  );
+
+  runtime.dispose();
+});
+
+test("Stage 3 Medium #5: closing a pending mount during activation unblocks activation, keeps the reopened mount intact, and handles late cleanup or rejection", async () => {
+  // 1) composer-toolbar: pending mount #1 during activate() -> close after activate enters wait -> reopen mount #2 -> late resolve returns cleanup function.
+  {
+    const doc = new FakeDocument();
+    const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+    const onErrors: unknown[] = [];
+    const onFaults: Array<{ id: string; fatal: boolean }> = [];
+    const anchor1 = doc.createElement("div");
+    doc.body.append(anchor1);
+    let currentAnchor: FakeElement | null = anchor1;
+
+    const runtime = createPluginRuntime({
+      document: doc as unknown as Document,
+      slots: {
+        "composer-toolbar": () => currentAnchor as unknown as SlotElement | null,
+      },
+      activationTimeoutMs: 50,
+      onError(_id, err) {
+        onErrors.push(err);
+      },
+      onFault(id, _err, decision) {
+        onFaults.push({ id, fatal: decision.fatal });
+      },
+      async request(path, body) {
+        requests.push({ path, body: body as { token: string; params: Record<string, unknown> } });
+        return { value: { ok: true } };
+      },
+    });
+
+    let mountCount = 0;
+    let resolveFirstMount!: (cleanup: () => void) => void;
+    let lateCleanupCalls = 0;
+    let secondCleanupCalls = 0;
+    let activateSettled = false;
+
+    const activatePromise = runtime.activate(
+      {
+        activate(ctx) {
+          ctx.ui.mount("composer-toolbar", ((el: HTMLElement) => {
+            mountCount += 1;
+            if (mountCount === 1) {
+              return new Promise<() => void>(resolve => {
+                resolveFirstMount = resolve;
+              });
+            }
+            return Promise.resolve().then(() => {
+              el.textContent = "activation-reopened-ok";
+              return () => {
+                secondCleanupCalls += 1;
+              };
+            });
+          }) as unknown as (el: HTMLElement) => void);
+        },
+      },
+      {
+        id: "acme.activation-reopen-resolve",
+        version: "2.0.0",
+        revision: 51,
+        granted: ["ui:composer-toolbar"],
+        token: "tok-activation-reopen-resolve",
+      },
+    ).finally(() => {
+      activateSettled = true;
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(mountCount, 1);
+    assert.equal(activateSettled, false, "activation should be waiting on the initial pending mount");
+
+    currentAnchor = null;
+    anchor1.remove();
+    runtime.syncSlots("composer-toolbar");
+
+    const anchor2 = doc.createElement("div");
+    doc.body.append(anchor2);
+    currentAnchor = anchor2;
+    runtime.syncSlots("composer-toolbar");
+
+    const activePlugin = await activatePromise;
+    assert.ok(activePlugin);
+    assert.equal(mountCount, 2);
+    assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar").length, 1);
+    assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar")[0]!.textContent, "activation-reopened-ok");
+
+    await new Promise(resolve => setTimeout(resolve, 75));
+    assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.error").length, 0);
+    assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.ready").length, 1);
+    assert.equal(onErrors.length, 0);
+    assert.equal(onFaults.length, 0);
+    assert.ok(runtime.get("acme.activation-reopen-resolve"), "plugin must stay active past activationTimeoutMs");
+    assert.equal(secondCleanupCalls, 0, "new mount must not be torn down");
+    assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar").length, 1);
+    assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar")[0]!.textContent, "activation-reopened-ok");
+
+    resolveFirstMount(() => {
+      lateCleanupCalls += 1;
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(lateCleanupCalls, 1, "late cleanup from abandoned activation mount must run once");
+    assert.equal(secondCleanupCalls, 0);
+    assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.error").length, 0);
+    assert.equal(onErrors.length, 0);
+    assert.equal(onFaults.length, 0);
+    assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar").length, 1);
+
+    runtime.dispose();
+    assert.equal(secondCleanupCalls, 1);
+  }
+
+  // 2) composer-toolbar: late rejection of the abandoned activation mount must not trigger unhandledRejection, fatal error, or teardown.
+  {
+    const doc = new FakeDocument();
+    const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+    const onErrors: unknown[] = [];
+    const onFaults: Array<{ id: string; fatal: boolean }> = [];
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const anchor1 = doc.createElement("div");
+      doc.body.append(anchor1);
+      let currentAnchor: FakeElement | null = anchor1;
+
+      const runtime = createPluginRuntime({
+        document: doc as unknown as Document,
+        slots: {
+          "composer-toolbar": () => currentAnchor as unknown as SlotElement | null,
+        },
+        activationTimeoutMs: 50,
+        onError(_id, err) {
+          onErrors.push(err);
+        },
+        onFault(id, _err, decision) {
+          onFaults.push({ id, fatal: decision.fatal });
+        },
+        async request(path, body) {
+          requests.push({ path, body: body as { token: string; params: Record<string, unknown> } });
+          return { value: { ok: true } };
+        },
+      });
+
+      let mountCount = 0;
+      let rejectFirstMount!: (err: Error) => void;
+      let secondCleanupCalls = 0;
+      let activateSettled = false;
+
+      const activatePromise = runtime.activate(
+        {
+          activate(ctx) {
+            ctx.ui.mount("composer-toolbar", ((el: HTMLElement) => {
+              mountCount += 1;
+              if (mountCount === 1) {
+                return new Promise<void>((_resolve, reject) => {
+                  rejectFirstMount = reject;
+                });
+              }
+              return Promise.resolve().then(() => {
+                el.textContent = "activation-reopened-reject-ok";
+                return () => {
+                  secondCleanupCalls += 1;
+                };
+              });
+            }) as unknown as (el: HTMLElement) => void);
+          },
+        },
+        {
+          id: "acme.activation-reopen-reject",
+          version: "2.0.0",
+          revision: 52,
+          granted: ["ui:composer-toolbar"],
+          token: "tok-activation-reopen-reject",
+        },
+      ).finally(() => {
+        activateSettled = true;
+      });
+
+      await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(mountCount, 1);
+      assert.equal(activateSettled, false);
+
+      currentAnchor = null;
+      anchor1.remove();
+      runtime.syncSlots("composer-toolbar");
+
+      await activatePromise;
+
+      const anchor2 = doc.createElement("div");
+      doc.body.append(anchor2);
+      currentAnchor = anchor2;
+      runtime.syncSlots("composer-toolbar");
+      await new Promise(resolve => setTimeout(resolve, 15));
+
+      assert.equal(mountCount, 2);
+      assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar").length, 1);
+      assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar")[0]!.textContent, "activation-reopened-reject-ok");
+
+      await new Promise(resolve => setTimeout(resolve, 75));
+      rejectFirstMount(new Error("abandoned activation mount boom"));
+      await new Promise(resolve => setTimeout(resolve, 25));
+
+      assert.equal(unhandledRejections.length, 0, "late rejection must be absorbed without unhandledRejection");
+      assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.error").length, 0);
+      assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.ready").length, 1);
+      assert.equal(onErrors.length, 0);
+      assert.equal(onFaults.length, 0);
+      assert.ok(runtime.get("acme.activation-reopen-reject"));
+      assert.equal(secondCleanupCalls, 0);
+      assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar").length, 1);
+      assert.equal(anchor2.querySelectorAll(".ekdp-slot-composer-toolbar")[0]!.textContent, "activation-reopened-reject-ok");
+
+      runtime.dispose();
+      assert.equal(secondCleanupCalls, 1);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  }
+
+  // 3) settings-slot: closing a pending mount during activation also unblocks activation and disposes a late Disposable cleanup once.
+  {
+    const doc = new FakeDocument();
+    const requests: Array<{ path: string; body: { token: string; params: Record<string, unknown> } }> = [];
+    const onFaults: Array<{ id: string; fatal: boolean }> = [];
+    type CleanupLike = void | (() => void) | { dispose(): void };
+    let mountHandler: ((el: HTMLElement) => CleanupLike) | null = null;
+    let firstUnmount: (() => void) | null = null;
+    let el1: FakeElement | null = null;
+
+    const runtime = createPluginRuntime({
+      document: doc as unknown as Document,
+      slots: {},
+      activationTimeoutMs: 50,
+      settingsSlotHost: {
+        mount(_pluginId, _section, render) {
+          mountHandler = el => render(el);
+          el1 = doc.createElement("div");
+          doc.body.append(el1);
+          const cleanup = render(el1 as unknown as HTMLElement);
+          firstUnmount = typeof cleanup === "function" ? cleanup : null;
+          return { dispose: () => {} };
+        },
+      },
+      onFault(id, _err, decision) {
+        onFaults.push({ id, fatal: decision.fatal });
+      },
+      async request(path, body) {
+        requests.push({ path, body: body as { token: string; params: Record<string, unknown> } });
+        return { value: { ok: true } };
+      },
+    });
+
+    let mountCount = 0;
+    let resolveFirstMount!: (cleanup: { dispose(): void }) => void;
+    let lateDisposeCalls = 0;
+    let activateSettled = false;
+
+    const activatePromise = runtime.activate(
+      {
+        activate(ctx) {
+          ctx.ui.mountSettingsSlot("account", ((el: HTMLElement) => {
+            mountCount += 1;
+            if (mountCount === 1) {
+              return new Promise<{ dispose(): void }>(resolve => {
+                resolveFirstMount = resolve;
+              });
+            }
+            return Promise.resolve().then(() => {
+              el.textContent = "settings-activation-reopened-ok";
+            });
+          }) as unknown as (el: HTMLElement) => void);
+        },
+      },
+      {
+        id: "acme.activation-settings-reopen",
+        version: "2.0.0",
+        revision: 53,
+        granted: ["ui:settings-slot"],
+        token: "tok-activation-settings-reopen",
+      },
+    ).finally(() => {
+      activateSettled = true;
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(mountCount, 1);
+    assert.equal(activateSettled, false);
+    assert.ok(firstUnmount);
+    assert.ok(mountHandler);
+
+    (firstUnmount as () => void)();
+    el1!.remove();
+
+    const el2 = doc.createElement("div");
+    doc.body.append(el2);
+    (mountHandler as (el: HTMLElement) => CleanupLike)(el2 as unknown as HTMLElement);
+
+    await activatePromise;
+    await new Promise(resolve => setTimeout(resolve, 75));
+
+    assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.error").length, 0);
+    assert.equal(requests.filter(r => r.path === "/plugin-runtime/report.ready").length, 1);
+    assert.equal(onFaults.length, 0);
+    assert.ok(runtime.get("acme.activation-settings-reopen"));
+    assert.equal(el2.textContent, "settings-activation-reopened-ok");
+
+    resolveFirstMount({
+      dispose() {
+        lateDisposeCalls += 1;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(lateDisposeCalls, 1, "late Disposable from abandoned settings-slot mount must dispose once");
+    assert.equal(el2.textContent, "settings-activation-reopened-ok");
+
+    runtime.dispose();
+  }
 });

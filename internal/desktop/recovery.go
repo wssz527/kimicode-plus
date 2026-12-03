@@ -376,8 +376,12 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 				changed = true
 				continue
 			}
-			if intentState == "unknown" {
-				changed = setRecoveryState(entry, "UNKNOWN", "核心重启后无法确认旧重试结果，请核对后重新监听", "") || changed
+			if intentState == "unknown" || intentState == "pending" {
+				note := "核心重启后无法确认旧重试结果，请核对后重新监听"
+				if intentState == "pending" {
+					note = "上一轮规划重试结果尚未确认，为避免重复提交已暂停自动重试，请核对后重新监听"
+				}
+				changed = setRecoveryState(entry, "UNKNOWN", note, "") || changed
 				continue
 			}
 			if !settings.Recovery.Enabled {
@@ -386,9 +390,24 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			}
 			entry.NextAt = now.Add(time.Duration(settings.Recovery.IntervalSeconds) * time.Second).Format(time.RFC3339)
 			changed = true
-			_ = saveRecoveryIntent(ctx, s, kind, id, thread.Model, revision, "pending", "受控重试已提交", now)
+			if err := saveRecoveryIntent(ctx, s, kind, id, thread.Model, revision, "pending", "受控重试已提交", now); err != nil {
+				entry.Status, entry.Note = "ERROR", "无法记录规划重试意图，已跳过本轮重试："+err.Error()
+				continue
+			}
 			_, retryErr := planner.PlannerAction(ctx, "planner.retry", []byte(fmt.Sprintf(`{"id":%q,"revision":%d}`, id, thread.Revision)))
 			if retryErr != nil {
+				if isUncertainRecoveryError(retryErr) || ctx.Err() != nil {
+					entry.Status = "UNKNOWN"
+					entry.Note = "规划重试请求结果不确定，为避免重复提交已暂停自动重试，请核对后重新监听"
+					entry.NextAt = ""
+					persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					persistErr := saveRecoveryIntent(persistCtx, s, kind, id, thread.Model, revision, "unknown", entry.Note, now)
+					persistCancel()
+					if persistErr != nil {
+						entry.Note += "（状态落盘失败，已保留 pending 保护：" + persistErr.Error() + "）"
+					}
+					continue
+				}
 				entry.Status, entry.Note = "ERROR", retryErr.Error()
 				_ = saveRecoveryIntent(ctx, s, kind, id, thread.Model, revision, "failed", retryErr.Error(), now)
 				continue
@@ -451,8 +470,12 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			changed = true
 			continue
 		}
-		if intentState == "unknown" {
-			changed = setRecoveryState(entry, "UNKNOWN", "核心重启后无法确认旧续跑结果，请核对后重新监听", "") || changed
+		if intentState == "unknown" || intentState == "pending" {
+			note := "核心重启后无法确认旧续跑结果，请核对后重新监听"
+			if intentState == "pending" {
+				note = "上一轮续跑请求结果尚未确认，为避免重复发送已暂停自动续跑，请核对后重新监听"
+			}
+			changed = setRecoveryState(entry, "UNKNOWN", note, "") || changed
 			continue
 		}
 		if goalAutomationBlocked(snapshot) {
@@ -525,7 +548,12 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 				entry.Note = "续跑请求结果未确认，为避免重复发送已暂停重试：" + sendErr.Error()
 				entry.NextAt = ""
 				changed = true
-				_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "unknown", entry.Note, now)
+				persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				persistErr := saveRecoveryIntent(persistCtx, s, kind, id, "", revision, "unknown", entry.Note, now)
+				persistCancel()
+				if persistErr != nil {
+					entry.Note += "（状态落盘失败，已保留 pending 保护：" + persistErr.Error() + "）"
+				}
 				continue
 			}
 			var nativeErr *NativeError

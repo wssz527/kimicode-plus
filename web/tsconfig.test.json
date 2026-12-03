@@ -26,6 +26,7 @@
     "src/lib/models.ts",
     "src/lib/pluginCredentials.ts",
     "src/lib/usage.ts",
+    "src/host",
     "src/plugin-runtime",
     "src/plugin-sdk",
     "../adapters"

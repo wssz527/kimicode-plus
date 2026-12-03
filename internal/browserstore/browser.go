@@ -1,4 +1,4 @@
-package future
+package browserstore
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"enhancedkimi/internal/security"
 	"enhancedkimi/internal/storage"
 )
+
+var localID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
 
 type Cookie struct {
 	Domain       string   `json:"domain"`

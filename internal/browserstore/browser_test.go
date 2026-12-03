@@ -1,4 +1,4 @@
-package future
+package browserstore
 
 import (
 	"bytes"
@@ -17,6 +17,7 @@ import (
 	"enhancedkimi/internal/config"
 	"enhancedkimi/internal/credentials"
 	"enhancedkimi/internal/storage"
+	workspacepkg "enhancedkimi/internal/workspace"
 )
 
 func browserFixture(t *testing.T) (*sql.DB, *credentials.Vault, *BrowserStore, *http.ServeMux) {
@@ -212,7 +213,7 @@ func TestSideEffectsUseDispatchGateDespiteSafeSnapshot(t *testing.T) {
 	db, vault, _, _ := browserFixture(t)
 	calls := 0
 	deny := func(func() error) error { calls++; return config.ErrSafeMode }
-	workspace, err := NewWorkspace(db, func() bool { return false }, deny)
+	workspace, err := workspacepkg.NewWorkspace(db, func() bool { return false }, deny)
 	if err != nil {
 		t.Fatal(err)
 	}

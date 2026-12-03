@@ -26,30 +26,29 @@ def make_local_plugin(folder, plugin_id, name='Local acceptance plugin', capabil
     return str(root)
 
 
+OFFICIAL_GUIDANCE = {
+    'kimicode-plus.kct', 'kimicode-plus.monitor', 'kimicode-plus.planner', 'kimicode-plus.scheduler',
+    'kimicode-plus.agent-config', 'kimicode-plus.accounts', 'kimicode-plus.cache-guard', 'kimicode-plus.model-config',
+}
+
+
 def verify_plugins(core, results, folder):
-    bundled = 'kimicode-plus.monitor'
+    # The slim core ships no plugin bytes: a fresh install starts with an empty
+    # plugin list and the official catalog arrives on demand from the signed
+    # plugins-latest channel.
     items = {v['id']: v for v in core.request('/plugins')['items']}
-    assert 'kimicode-plus.example-hello' not in items, items
-    assert bundled in items, items
-    assert items[bundled]['source'] == 'BUNDLED' and items[bundled]['enabled'] is False
-    assert items['kimicode-plus.planner']['enabled'] is False
-    assert items['kimicode-plus.scheduler']['enabled'] is False
-    results.append('bundled plugins are released on first run without example-hello and start disabled')
+    assert items == {}, items
+    results.append('first run installs no plugin: the plugin list starts clean')
+
+    updates = core.request('/plugins/updates')
+    offered = {v['pluginId'] for v in updates['items'].values()}
+    missing = OFFICIAL_GUIDANCE - offered
+    assert not missing, missing
+    for entry in updates['items'].values():
+        assert entry['installed'] is False, entry
+    results.append('offline official guidance offers all 8 official plugins for on-demand install')
 
     enabled_plugins = []
-    enabled = core.request('/plugins/' + bundled + '/enable', {})
-    enabled_plugins.append(bundled)
-    assert enabled['state'] == 'ENABLED' and enabled['token']
-    token = enabled['token']
-    assert core.request('/plugins/' + bundled + '/action/runtime.info', {}, headers={'X-Plugin-Token': token})['value']['id'] == bundled
-    core.request('/plugins/' + bundled + '/action/config.save', {'params': {'patch': {'x': 1}}}, headers={'X-Plugin-Token': token}, expected=403)
-    core.request('/plugins/' + bundled + '/action/runtime.info', {}, expected=401)
-    results.append('plugin identity token gates actions and an ungranted capability is refused')
-
-    activity = core.request('/plugins/' + bundled + '/activity')['items']
-    assert any(v['kind'] == 'ENABLE' for v in activity), activity
-    results.append('system-initiated plugin actions land in the activity log')
-
     local = 'acceptance.local'
     root = make_local_plugin(folder, local)
     # Installing requires a consent decision, so the flow is preview (no write),
@@ -63,6 +62,16 @@ def verify_plugins(core, results, folder):
     assert installed['capabilities'] == ['storage', 'ui:sidebar'], installed
     core.request('/plugins/' + local + '/enable', {})
     enabled_plugins.append(local)
+    token = core.request('/plugins/' + local + '/action/runtime.info', {}, headers={'X-Plugin-Token': core.request('/plugins/' + local + '/token', {})['token']})['value']['id']
+    assert token == local
+    core.request('/plugins/' + local + '/action/config.save', {'params': {'patch': {'x': 1}}}, headers={'X-Plugin-Token': core.request('/plugins/' + local + '/token', {})['token']}, expected=403)
+    core.request('/plugins/' + local + '/action/runtime.info', {}, expected=401)
+    results.append('plugin identity token gates actions and an ungranted capability is refused')
+
+    activity = core.request('/plugins/' + local + '/activity')['items']
+    assert any(v['kind'] == 'ENABLE' for v in activity), activity
+    results.append('system-initiated plugin actions land in the activity log')
+
     core.request('/plugins/' + local + '/disable', {})
     core.request('/plugins/' + local + '/uninstall', {})
     assert local not in {v['id'] for v in core.request('/plugins')['items']}
@@ -92,9 +101,15 @@ def verify_plugins(core, results, folder):
     results.append('an unknown capability is refused at install time')
 
     print('本次验收启用的插件:', ', '.join(enabled_plugins))
-    # Leave the bundled plugin running: the safe-mode step below asserts that
+    # Leave the local plugin running: the safe-mode step below asserts that
     # turning safe mode on actually stops it, which requires it to be live.
-    return {'bundled': bundled, 'token': token}
+    fresh = make_local_plugin(folder, 'acceptance.livemode')
+    livemode_preview = core.request('/plugins/preview', {'root': fresh})
+    core.request('/plugins/install', {'root': fresh, 'packageDigest': livemode_preview['packageDigest'], 'capabilities': livemode_preview['capabilities']}, expected=201)
+    core.request('/plugins/acceptance.livemode/enable', {})
+    enabled_plugins.append('acceptance.livemode')
+    livemode_token = core.request('/plugins/acceptance.livemode/token', {})['token']
+    return {'bundled': 'acceptance.livemode', 'token': livemode_token}
 
 
 def verify_plugin_safe_mode(core, results, bundled, token):
@@ -107,38 +122,31 @@ def verify_plugin_safe_mode(core, results, bundled, token):
     results.append('safe mode stops the running plugin, refuses activation and revokes its token')
 
 
+def retired_route_404(core, path):
+    try:
+        core.request(path)
+    except AssertionError as error:
+        # core.request raises AssertionError with (path, status, data) — confirm
+        # the status inside is 404 and re-raise anything else.
+        payload = error.args[0] if error.args else None
+        if isinstance(payload, tuple) and len(payload) >= 2 and payload[1] == 404:
+            return
+        raise
+    raise AssertionError(f'{path} should have been retired with 404')
+
+
 def verify_registry_usage(core, results):
     core.request('/models', expected=404)
     core.request('/providers', {'id': 'kimi', 'name': 'Kimi synthetic', 'protocol': 'openai', 'baseUrl': 'https://api.moonshot.cn/v1'}, expected=404)
     core.request('/models/preview', {'records': []}, expected=404)
     core.request('/model-changes', expected=404)
-    assert len(core.request('/gateways')['items']) > 0
-    results.append('standalone model and provider HTTP routes are removed while gateway metadata remains available')
-    core.request('/usage/demo', {})
-    first = core.request('/usage/summary')
-    core.request('/usage/demo', {})
-    summary = core.request('/usage/summary')
-    assert summary['requests'] == first['requests'] == 6
-    assert core.request('/quotas')['total'] == 2
-    assert summary['input'] is None and summary['estimate']['complete'] is False
-    assert summary['actual']['amount'] is None
-    assert core.request('/usage/unlinked')['total'] == 1
-    bill = {'observationId': 'acceptance-bill', 'providerId': 'anthropic', 'amount': 12.5, 'currency': 'USD', 'source': 'manual'}
-    for invalid in (None, 1e12):
-        core.request('/usage/actual', {**bill, 'observationId': 'acceptance-invalid', 'amount': invalid}, expected=400)
-    core.request('/usage/actual', bill, expected=201)
-    duplicate = core.request('/usage/actual', bill)
-    assert duplicate['duplicate'] is True and duplicate['amount'] == 12.5
-    core.request('/usage/actual', {**bill, 'amount': 13}, expected=409)
-    results.append('unknown and oversized billing rejected; retries without timestamps return the persisted observation')
-    provider = core.request('/usage/summary?providerId=anthropic')
-    session = core.request('/usage/summary?sessionId=session-demo')
-    assert provider['actual']['amount'] == 12.5
-    assert session['actual']['amount'] is None and session['actual']['providerLedger']['amount'] == 12.5
-    assert all(v['remaining'] is None for v in core.request('/quotas')['items'])
-    results.append('usage deduplication, retry distinction, partial-known totals and four separate ledgers')
+    # The old standalone workbench routes are retired: the ledger instance and
+    # the provider tables stay (gateway and planner still write through them),
+    # but their HTTP surface is gone.
+    for retired in ('/gateways', '/usage', '/usage/summary', '/quotas'):
+        retired_route_404(core, retired)
+    results.append('standalone workbench routes (gateways, usage*, quotas) answer 404')
+
     core.request('/adapter', {'mode': 'UNAVAILABLE'}, method='PUT')
-    assert len(core.request('/gateways')['items']) > 0
-    assert core.request('/usage/summary')['requests'] == 6
     core.request('/adapter', {'mode': 'AVAILABLE'}, method='PUT')
-    results.append('gateway and usage history remain usable when the Desktop adapter is unavailable')
+    results.append('adapter mode still toggles through its own route')

@@ -9,7 +9,7 @@ import (
 )
 
 func TestBundledSchedulerPluginIsComplete(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	bundled, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatalf("read bundled set: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestBundledSchedulerPluginIsComplete(t *testing.T) {
 }
 
 func TestBundledSchedulerModuleStaysSingleFileAndTrustedTypesSafe(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	bundled, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatal(err)
 	}

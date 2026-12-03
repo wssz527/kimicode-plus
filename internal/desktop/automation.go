@@ -140,11 +140,50 @@ func (s *NativeService) saveAutomationSettings(ctx context.Context, payload json
 		settings = defaultAutomationSettings()
 	}
 	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &rawMap); err != nil {
+	if err := json.Unmarshal(payload, &rawMap); err != nil || rawMap == nil {
 		return settings, errors.New("自动化设置格式无效")
 	}
-	if err := json.Unmarshal(payload, &settings); err != nil {
-		return settings, errors.New("自动化设置格式无效")
+	if raw, ok := rawMap["keepAlive"]; ok {
+		if err := json.Unmarshal(raw, &settings.KeepAlive); err != nil {
+			return settings, errors.New("自动化设置 keepAlive 格式无效")
+		}
+	}
+	if raw, ok := rawMap["idleKeepAlive"]; ok {
+		if err := json.Unmarshal(raw, &settings.IdleKeepAlive); err != nil {
+			return settings, errors.New("自动化设置 idleKeepAlive 格式无效")
+		}
+	}
+	if raw, ok := rawMap["compaction"]; ok {
+		if err := json.Unmarshal(raw, &settings.Compaction); err != nil {
+			return settings, errors.New("自动化设置 compaction 格式无效")
+		}
+	}
+	if raw, ok := rawMap["recovery"]; ok {
+		// Clients may only adjust recovery policy knobs here; recovery.entries is
+		// exclusively maintained by watch/unwatch and the recovery ticker so a
+		// stale snapshot from another tab can never resurrect or drop watched items.
+		var patch struct {
+			Enabled         *bool `json:"enabled"`
+			IntervalSeconds *int  `json:"intervalSeconds"`
+		}
+		if err := json.Unmarshal(raw, &patch); err != nil {
+			return settings, errors.New("自动化设置 recovery 格式无效")
+		}
+		if patch.Enabled != nil {
+			settings.Recovery.Enabled = *patch.Enabled
+		}
+		if patch.IntervalSeconds != nil {
+			settings.Recovery.IntervalSeconds = *patch.IntervalSeconds
+		}
+		for index := range settings.Recovery.Entries {
+			if settings.Recovery.Enabled {
+				if settings.Recovery.Entries[index].NextAt == "" {
+					settings.Recovery.Entries[index].NextAt = time.Now().UTC().Add(time.Duration(settings.Recovery.IntervalSeconds) * time.Second).Format(time.RFC3339)
+				}
+			} else {
+				settings.Recovery.Entries[index].NextAt = ""
+			}
+		}
 	}
 	settings.KeepAlive.Enabled = false
 	if err := s.storeAutomationSettings(ctx, settings); err != nil {

@@ -1,19 +1,60 @@
-async function installNativeRenderer(options) {
+// Generated from web/src/host/ via `npm run build:renderer`. Do not edit directly.
+const BRIDGE_CREDENTIAL_CODES = new Set([
+  'TOKEN_EXPIRED',
+  'BRIDGE_SESSION_EXPIRED',
+  'RPC_DENIED',
+  'RPC_OWNER',
+  'PAIRING_EXPIRED',
+]);
+
+const BRIDGE_CREDENTIAL_MESSAGE =
+  '增强核心本地通信凭据已刷新或正在重新连接；你的官方 Kimi 账号登录未受影响，请稍后重试。';
+
+function bridgeRejectedBeforeDispatch(code) {
+  return code === 'RPC_DENIED' || code === 'RPC_OWNER';
+}
+
+function bridgeCredentialFailure(status, code) {
+  return BRIDGE_CREDENTIAL_CODES.has(code) || ((status === 401 || status === 403) && code === `HTTP_${status}`);
+}
+
+function bridgeAbortReason(signal) {
+  if (signal?.reason !== undefined) return signal.reason;
+  if (typeof DOMException === 'function') return new DOMException('The operation was aborted.', 'AbortError');
+  return Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+}
+
+function sleepWithSignal(ms, signal) {
+  if (signal?.aborted) return Promise.reject(bridgeAbortReason(signal));
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let onAbort;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      if (onAbort) signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) {
+      onAbort = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        reject(bridgeAbortReason(signal));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function createInstallSession(env) {
+  const win = (window);
   const freeze = Object.freeze;
-  const installCtrl = (window.__ekdNativeInstall ??= { seq: 0, chain: Promise.resolve() });
+  const installCtrl = (win.__ekdNativeInstall ??= { seq: 0, chain: Promise.resolve() });
   const mySeq = ++installCtrl.seq;
   const isStale = () => installCtrl.seq !== mySeq;
-  const prevUI = window.__ekdNativeUI;
+  const prevUI = win.__ekdNativeUI;
   let activeRemove = null;
-  let publishedUI = null;
-  let publishedPlugins = null;
-  const pluginBridgeListeners = new Set();
-  function notifyPluginBridgeListeners() {
-    for (const fn of [...pluginBridgeListeners]) {
-      try { fn(); } catch {}
-    }
-  }
-  let publishedBrowserNav = null;
   const prevRemove = prevUI && typeof prevUI.remove === 'function'
     ? Promise.resolve().then(() => prevUI.remove()).catch(() => {})
     : Promise.resolve();
@@ -26,58 +67,39 @@ async function installNativeRenderer(options) {
       if (typeof activeRemove === 'function') await activeRemove();
     },
   });
-  window.__ekdNativeUI = pendingUI;
-  await teardownDone;
-  if (isStale()) return { status: 'removed', surface: options.surface || 'host', domRevision: 1 };
+  win.__ekdNativeUI = pendingUI;
+  return {
+    freeze,
+    installCtrl,
+    mySeq,
+    isStale,
+    pendingUI,
+    teardownDone,
+    setActiveRemove(fn) {
+      activeRemove = fn;
+    },
+  };
+}
+
+function createBridgeTransport(
+  options,
+  env,
+) {
+  const win = (window);
   // Third-party plugins share this page and can replace globals. Pin the
   // primitives the host depends on before any enhancement or plugin module
   // runs: a plugin that patches window.fetch could otherwise read the
   // X-EKD-Bridge credential off every host request.
-  const nativeFetch = window.fetch.bind(window);
+  const nativeFetch = win.fetch.bind(win);
   const nativeStringify = JSON.stringify;
   const nativeParse = JSON.parse;
   const windowsLoopback = options.transport === 'windows-cdp-loopback';
-  // A bridge 401/403 means the host-side channel was rebound or its key rotated,
-  // not that the official Kimi account lost its credentials. Keep the two apart
-  // in the code and in the message the user sees.
-  const bridgeCredentialCodes = new Set(['TOKEN_EXPIRED', 'BRIDGE_SESSION_EXPIRED', 'RPC_DENIED', 'RPC_OWNER', 'PAIRING_EXPIRED']);
-  const bridgeCredentialMessage = '增强核心本地通信凭据已刷新或正在重新连接；你的官方 Kimi 账号登录未受影响，请稍后重试。';
-  // Only these mean the request never reached the action: the bridge itself
-  // refused it. Anything else with a semantic code is a real answer from the
-  // core (for example PLUGIN_PRIVILEGE_DENIED) and must keep its own message
-  // and must never be retried, because the action may already have run.
-  const bridgeRejectedBeforeDispatch = code => code === 'RPC_DENIED' || code === 'RPC_OWNER';
-  function bridgeCredentialFailure(status, code) {
-    return bridgeCredentialCodes.has(code) || ((status === 401 || status === 403) && code === `HTTP_${status}`);
-  }
-  function bridgeAbortReason(signal) {
-    if (signal?.reason !== undefined) return signal.reason;
-    if (typeof DOMException === 'function') return new DOMException('The operation was aborted.', 'AbortError');
-    return Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
-  }
-  function sleepWithSignal(ms, signal) {
-    if (signal?.aborted) return Promise.reject(bridgeAbortReason(signal));
-    return new Promise((resolve, reject) => {
-      let done = false;
-      let onAbort;
-      const timer = setTimeout(() => {
-        if (done) return;
-        done = true;
-        if (onAbort) signal?.removeEventListener?.('abort', onAbort);
-        resolve();
-      }, ms);
-      if (signal) {
-        onAbort = () => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          reject(bridgeAbortReason(signal));
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-    });
-  }
-  async function bridgeRequest(action, payload, reqOptions) {
+
+  async function bridgeRequest(
+    action,
+    payload,
+    reqOptions,
+  ) {
     const signal = reqOptions?.signal || null;
     if (signal?.aborted) throw bridgeAbortReason(signal);
     const replayable = action === 'update.status' || action === 'events.poll'
@@ -102,7 +124,9 @@ async function installNativeRenderer(options) {
           throw signal?.aborted ? bridgeAbortReason(signal) : error;
         }
         if (!replayable || attempt === 1) {
-          const wrapped = new Error(replayable ? bridgeCredentialMessage : '增强核心连接中断，操作结果未知。请先查看当前状态。');
+          const wrapped = new Error(
+            replayable ? BRIDGE_CREDENTIAL_MESSAGE : '增强核心连接中断，操作结果未知。请先查看当前状态。',
+          );
           wrapped.code = replayable ? 'BRIDGE_SESSION_EXPIRED' : 'BRIDGE_OUTCOME_UNKNOWN';
           wrapped.status = 0;
           wrapped.retryable = replayable;
@@ -116,19 +140,17 @@ async function installNativeRenderer(options) {
       const code = body?.error?.code || (!response.ok ? `HTTP_${response.status}` : '');
       const refused = (!response.ok || body?.error) && bridgeRejectedBeforeDispatch(code);
       if (!refused || attempt === 1) break;
-      // A rotated bridge key or a rebinding window is visible for a few hundred
-      // milliseconds. One retry rides that out instead of surfacing an error
-      // that reads like the official account credentials were lost.
       await sleepWithSignal(250, signal);
     }
-    if (!response.ok || body?.error) {
-      const code = body?.error?.code || `HTTP_${response.status}`;
-      const error = new Error(body?.error?.message || `增强桥返回 HTTP ${response.status}`);
+    if (!response || !response.ok || body?.error) {
+      const status = response?.status ?? 0;
+      const code = body?.error?.code || `HTTP_${status}`;
+      const error = new Error(body?.error?.message || `增强桥返回 HTTP ${status}`);
       error.code = code;
-      error.status = Number.isInteger(body?.error?.status) ? body.error.status : response.status;
+      error.status = Number.isInteger(body?.error?.status) ? body.error.status : status;
       if (Number.isInteger(body?.error?.kapCode)) error.kapCode = body.error.kapCode;
-      if (bridgeCredentialFailure(response.status, code)) {
-        error.message = bridgeCredentialMessage;
+      if (bridgeCredentialFailure(status, code)) {
+        error.message = BRIDGE_CREDENTIAL_MESSAGE;
         error.code = 'BRIDGE_SESSION_EXPIRED';
         error.retryable = true;
       }
@@ -137,35 +159,36 @@ async function installNativeRenderer(options) {
     if (body?.protocol !== 1 || body?.id !== id) throw new Error('增强桥响应标识不匹配');
     return body?.result;
   }
+
   const transport = {
     async request(action, payload = {}, reqOptions) {
       const signal = reqOptions?.signal || null;
       if (signal?.aborted) throw bridgeAbortReason(signal);
       if (windowsLoopback) {
         if (action === 'window.openSettings') {
-          window.__ekdNativeUI?.openSettings?.(typeof payload?.tab === 'string' ? payload.tab : '');
+          (win.__ekdNativeUI)?.openSettings?.(typeof payload?.tab === 'string' ? payload.tab : '');
           return {};
         }
         if (action === 'host.openSession') {
-          window.__ekdNativeUI?.openOfficial?.(payload?.id);
+          (win.__ekdNativeUI)?.openOfficial?.(payload?.id);
           return {};
         }
         if (action === 'host.activateSession') {
-          window.__ekdNativeUI?.activateSession?.(payload?.id);
+          (win.__ekdNativeUI)?.activateSession?.(payload?.id);
           return {};
         }
         if (action === 'host.pickSession') {
-          return window.__ekdNativeUI?.pickSession?.(payload?.exclude || []);
+          return (win.__ekdNativeUI)?.pickSession?.(payload?.exclude || []);
         }
-        if (action === 'host.pickDirectory' && typeof window.kimiDesktop?.showOpenDialog === 'function') {
-          const res = await window.kimiDesktop.showOpenDialog({
+        if (action === 'host.pickDirectory' && typeof win.kimiDesktop?.showOpenDialog === 'function') {
+          const res = await win.kimiDesktop.showOpenDialog({
             title: typeof payload?.title === 'string' && payload.title.trim() ? payload.title.trim() : '选择项目文件夹',
             properties: ['openDirectory', 'createDirectory'],
             defaultPath: typeof payload?.defaultPath === 'string' && payload.defaultPath.trim() ? payload.defaultPath.trim() : undefined,
           });
           return { path: res?.canceled ? '' : (res?.filePaths?.[0] || '') };
         }
-        if (action === 'host.pickFiles' && typeof window.kimiDesktop?.showOpenDialog === 'function') {
+        if (action === 'host.pickFiles' && typeof win.kimiDesktop?.showOpenDialog === 'function') {
           const dialogOptions = {
             title: typeof payload?.title === 'string' && payload.title.trim() ? payload.title.trim() : '添加附件',
             properties: payload?.single ? ['openFile'] : ['openFile', 'multiSelections'],
@@ -173,138 +196,456 @@ async function installNativeRenderer(options) {
           if (Array.isArray(payload?.filters) && payload.filters.length > 0) {
             dialogOptions.filters = payload.filters;
           }
-          const res = await window.kimiDesktop.showOpenDialog(dialogOptions);
+          const res = await win.kimiDesktop.showOpenDialog(dialogOptions);
           return res?.canceled ? [] : (res?.filePaths || []).map(p => ({ path: p, name: String(p).split(/[\\/]/).pop() || p }));
         }
         if (action === 'host.openBrowser') {
-          // Compatibility mode has no Electron main bridge, so a popover link or
-          // a release page must open in the OS browser instead of failing.
           const url = typeof payload?.url === 'string' ? payload.url : '';
           if (!/^https?:\/\//i.test(url)) throw new Error('只允许有效的 http 或 https 地址');
-          const opened = typeof window.open === 'function' ? window.open(url, '_blank', 'noopener,noreferrer') : null;
+          const opened = typeof win.open === 'function' ? win.open(url, '_blank', 'noopener,noreferrer') : null;
           return { browserId: opened ? 'external' : '' };
         }
       }
       return bridgeRequest(action, payload, reqOptions);
     },
   };
-  const moduleURL = URL.createObjectURL(new Blob([options.moduleSource], { type: 'text/javascript' }));
+
+  const coreFetch = async (method, path, body) => {
+    let encoded = '';
+    if (body !== undefined) {
+      const bytes = new TextEncoder().encode(nativeStringify(body ?? {}));
+      let binary = '';
+      for (let index = 0; index < bytes.length; index += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+      }
+      encoded = btoa(binary);
+    }
+    const result = await transport.request('core.fetch', {
+      path: '/enhance/v1' + path,
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      bodyBase64: encoded,
+    });
+    const text = result?.bodyBase64
+      ? new TextDecoder().decode(Uint8Array.from(atob(result.bodyBase64), character => character.charCodeAt(0)))
+      : '';
+    const parsed = text ? nativeParse(text) : null;
+    if (result?.status >= 400) {
+      const code = parsed?.error?.code || `HTTP_${result.status}`;
+      const error = new Error(parsed?.error?.message || `核心返回 HTTP ${result.status}`);
+      error.code = code;
+      error.status = result.status;
+      if (bridgeCredentialFailure(result.status, code)) {
+        error.message = BRIDGE_CREDENTIAL_MESSAGE;
+        error.code = 'BRIDGE_SESSION_EXPIRED';
+        error.retryable = true;
+      }
+      throw error;
+    }
+    return parsed;
+  };
+
+  const coreGet = (path) => coreFetch('GET', path);
+  const corePost = (path, body) => coreFetch('POST', path, body ?? {});
+  const pluginRequest = (path, body) => corePost(path, body);
+
+  return {
+    windowsLoopback,
+    nativeStringify,
+    nativeParse,
+    bridgeRequest,
+    transport,
+    coreFetch,
+    coreGet,
+    corePost,
+    pluginRequest,
+  };
+}
+
+async function loadHostModule(
+  moduleSource,
+  isStale,
+  env,
+) {
+  const URLCtor = env?.URL ?? URL;
+  const BlobCtor = Blob;
+  const moduleURL = URLCtor.createObjectURL(new BlobCtor([moduleSource], { type: 'text/javascript' }));
   let module;
   try {
-    module = await import(moduleURL);
+    module = await import(/* @vite-ignore */ moduleURL);
   } catch (error) {
-    URL.revokeObjectURL(moduleURL);
+    URLCtor.revokeObjectURL(moduleURL);
     throw error;
   }
   if (isStale()) {
-    URL.revokeObjectURL(moduleURL);
-    return { status: 'removed', surface: options.surface || 'host', domRevision: 1 };
+    URLCtor.revokeObjectURL(moduleURL);
+    return null;
   }
-  // One poll loop for the whole renderer. Every surface shares it, so three open
-  // panels no longer run three overlapping events.poll requests.
-  const channel = module.createEventChannel(transport);
-  const state = {
-    module,
-    request: transport.request,
-    channel,
-    features: { multiSession: false },
-    handles: new Set(),
-    entryMount: null,
-    sidebarRefs: 0,
-    sidebarCollapsed: null,
-    observer: null,
-    ensureFrame: null,
-    ensureCancel: null,
-    sessionContainer: null,
-    sessionHeader: null,
-    sessionHeaderObserver: null,
-    sessionHostElement: null,
-    sessionHandle: null,
-    sessionRelease: null,
-    sessionSidebarRelease: null,
-    picker: null,
-    providerEnhance: null,
-    settingsDialog: null,
-    settingsList: null,
-    settingsBody: null,
-    settingsTabs: new Map(),
-    settingsHost: null,
-    settingsHandle: null,
-    settingsActiveTab: null,
-    settingsRelease: null,
-    settingsObserver: null,
-    updateStatus: null,
-    updatePill: null,
-    updatePopover: null,
-    updateOutside: null,
-    updateKeydown: null,
-    updatePillDigest: '',
-    updatePainted: null,
-    unsubscribeUpdate: null,
-    officialSections: new Map(),
-    officialAuthRefresh: null,
-    officialPluginsTabActive: false,
-    officialPluginsTabPending: false,
-    officialPluginsPanel: null,
-    officialPluginsSeg: null,
-    officialPluginsTabBtn: null,
-    officialPluginsSegClick: null,
-    accountsCache: null,
-    accountsFetchedAt: 0,
-    accountsFetchPromise: null,
-    accountSwitchModalEl: null,
-    accountSwitchModalHandle: null,
-    keepAliveCache: new Map(),
-    keepAliveFetchPromises: new Map(),
-    keepAliveMenuEl: null,
-    seenSchedulerNotifyTags: new Set(),
-    unsubscribeSchedule: null,
-    keepAliveMenuHandle: null,
-    keepAliveMenuSessionId: '',
-    keepAliveMenuOutside: null,
-    unsubscribeConfig: null,
-    unsubscribeAccounts: null,
-    unsubscribeKeepAlive: null,
-    unsubscribeAutomation: null,
-    removed: false,
-    pluginEntries: new Map(),
-    pluginSidebarNav: new Map(),
-    pluginPanels: new Map(),
-    pluginMainAreas: new Map(),
-    pluginSettingsSlots: new Map(),
-    faultBreaker: null,
-    activePluginPanel: null,
-    panelContract: null,
-    plugins: null,
-    popoutRoot: null,
-    pluginReleases: new Map(),
-    pluginRevisions: new Map(),
-    pluginCoreRevisions: new Map(),
-    pluginActivating: new Map(),
-    kitStyles: null,
-    pluginSyncStep: null,
-    deferPluginActivations: true,
-    pluginTokens: new Map(),
-    pluginAssets: new Map(),
-    pluginSettings: new Map(),
-    pluginSettingsRequests: new Map(),
-    watchedSession: '',
-    browserNavListeners: new Map(),
-    contractState: module.createDOMContractState(),
-    contracts: null,
-    lastContractDigest: '',
-    contractReportTimer: null,
+  return { module, moduleURL };
+}
+
+const FAULT_IDENTITY_SYMBOL = Symbol.for('ekdp.faultIdentity');
+
+const SETTINGS_ICON = 'm12 3 2.5 5 5.5 1-4 4 .8 5.5L12 16l-4.8 2.5L8 13 4 9l5.5-1L12 3Z';
+const CACHE_ICON = 'M4 19V5 M4 19h16 M8 16v-4 M12 16V8 M16 16v-6';
+const ENTRY_ICONS = {
+  split: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z M12 4v16',
+};
+
+const UPDATE_DISMISS_KEY = 'ekd:update-dismissed';
+const UPDATE_VISIBLE_STATES = new Set(['available', 'downloading', 'verifying', 'restarting', 'rolled_back']);
+const UPDATE_ICON = '<svg class="upd-pill-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"></path><path d="m7 10 5 5 5-5"></path><path d="M5 20h14"></path></svg>';
+
+const NATIVE_RENDERER_STYLES = `
+    /* light-dark() resolves from the element's color-scheme property, not from
+       the host's data attribute. A standalone window is about:blank, so nothing
+       else declares it there and every light-dark() fallback painted white in
+       dark mode. */
+    html[data-color-scheme="dark"]{color-scheme:dark}
+    html[data-color-scheme="light"]{color-scheme:light}
+    [data-ekd-containment=sessions]>:not(.ekd-session-host),[data-ekd-containment=settings]>:not(.ekd-settings-mount){display:none!important}
+    .ekd-session-host{
+      --ekd-composer-radius:var(--radius-composer,32px);
+      --ekd-composer-corner:var(--corner-shape-composer,superellipse(1.5));
+      --ekd-composer-bg:var(--color-composer-bg,light-dark(#fff,#1f1f1f));
+      --ekd-composer-line:var(--color-composer-line,light-dark(#0002,#fff2));
+      --ekd-composer-focus:var(--color-composer-focus-line,light-dark(#0004,#fff4));
+      --ekd-composer-control:36px;
+      --ekd-hairline:var(--p-hairline,1px);
+      --ekd-divider:var(--color-line,light-dark(#0002,#fff2));
+      display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;
+      padding-top:var(--ekd-header-h,0px);box-sizing:border-box;-webkit-app-region:no-drag
+    }
+    header.chat-header~.chat-layout .ekd-session-host,header.chat-header~.ekd-session-host{padding-top:0}
+    .pt-body[data-ekdp-panel]>:not(.ekdp-panel-host){display:none!important}
+    .pt-body[data-ekdp-panel]>.ekdp-panel-host[hidden]{display:none!important}
+    .ekdp-panel-host{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden}
+    .ekdp-main-split{display:flex;flex:1 1 auto;min-width:0;min-height:0;width:100%;overflow:hidden}
+    .ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-native,.ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-splitter{display:none!important}
+    .ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-pane{flex:1 1 auto;width:100%;padding-top:44px;box-sizing:border-box;-webkit-app-region:no-drag}
+    .ekdp-main-split[data-ekdp-mode="split"]>.ekdp-main-pane{padding-top:44px;box-sizing:border-box;-webkit-app-region:no-drag}
+    header.chat-header~.chat-layout .ekdp-main-split>.ekdp-main-pane,header.chat-header~.ekdp-main-split>.ekdp-main-pane{padding-top:0}
+    .ekdp-main-native{display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0}
+    .ekdp-main-pane{display:flex;flex:0 0 auto;flex-direction:column;min-width:0;min-height:0;background:var(--color-bg,light-dark(#fff,#121212))}
+    .ekdp-main-splitter{flex:0 0 5px;cursor:col-resize;background:var(--color-line,#8884);opacity:.55;touch-action:none}
+    .ekdp-main-splitter:hover,.ekdp-main-splitter:focus-visible,.ekdp-main-splitter.dragging{opacity:1;outline:none;background:var(--blue,#5b8def)}
+    #ekdp-floating-layer,.ekdp-floating-layer{position:fixed;inset:0;pointer-events:none;z-index:9000}
+    .ekdp-slot-floating{pointer-events:auto}
+    .ekdp-slot-composer-toolbar{display:inline-flex;flex-direction:row;align-items:center;gap:4px}
+    .ekdp-slot-provider-form{display:block;width:100%;min-width:0;box-sizing:border-box}
+    .ekdp-slot-account-menu{display:block;width:100%;min-width:0;box-sizing:border-box}
+    .ekdp-slot-account-menu:empty{display:none}
+    .ekdp-slot-settings-fallback{display:flex;flex-direction:column;gap:8px;padding:12px 16px;border:1px solid var(--color-line,rgba(128,128,128,.22));border-radius:12px;background:var(--color-surface,transparent)}
+    .ekd-settings-mount{display:block;width:100%;min-width:0;min-height:0;flex:1 1 auto;max-height:100%;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-text-faint,#888) 38%,transparent) transparent}
+    .ekd-settings-mount::-webkit-scrollbar{width:6px;height:6px}
+    .ekd-settings-mount::-webkit-scrollbar-track{background:transparent}
+    .ekd-settings-mount::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-text-faint,#888) 34%,transparent);border-radius:9999px}
+    .ekd-settings-mount::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--color-text-faint,#888) 52%,transparent)}
+    .ekd-settings-mount::-webkit-scrollbar-corner{background:transparent}
+    .ekd-official-section{display:block;width:100%;min-width:0;box-sizing:border-box;padding:var(--space-4,16px) 0}
+    .panel>.ekd-official-section:first-child,.plugins-panel>.ekd-official-section[data-ekd-official-section="plugins"]{padding-top:0}
+    .plugins-panel[data-ekd-plugins-segmented="true"]:not(.ekd-plugins-active)>[data-ekd-official-section="plugins"]{display:none!important}
+    .plugins-panel.ekd-plugins-active>:not(.pp-panel-title):not(.pp-toolbar):not([data-ekd-official-section="plugins"]){display:none!important}
+    .plugins-panel.ekd-plugins-active .pp-tools{visibility:hidden;pointer-events:none}
+    .ui-seg[data-ekd-plugins-active="true"] .ui-seg__item:not([data-ekd-plugins-tab]){background:transparent!important;box-shadow:none!important;color:var(--color-text-muted,var(--color-text-faint,inherit))!important}
+    .ui-seg[data-ekd-plugins-active="true"] .ui-seg__indicator{opacity:0!important;pointer-events:none}
+    .ekd-native-entry{position:relative}
+    .ekd-session-picker{width:min(520px,calc(100vw - 40px));max-height:min(680px,calc(100vh - 60px));padding:0;border:1px solid var(--color-line,#8884);border-radius:8px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#121212))));color:var(--color-text,light-dark(#1a1c20,#eee));font:13px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 50px rgba(0,0,0,.24)}
+    .ekd-session-picker::backdrop{background:rgba(0,0,0,.36)}
+    .ekd-picker-head{display:flex;gap:16px;padding:18px 18px 12px;border-bottom:1px solid var(--color-line,#8883)}
+    .ekd-picker-head strong{font-size:15px}.ekd-picker-head p{margin:4px 0 0;color:var(--color-text-secondary,#aaa);font-size:12px}
+    .ekd-picker-close{margin-left:auto;width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:20px;cursor:pointer}
+    .ekd-picker-close:hover{background:var(--color-hover,#8882)}
+    .ekd-picker-search{display:flex;align-items:center;gap:10px;margin:12px 18px;padding:0 10px;border:1px solid var(--color-line,#8884);border-radius:6px;color:var(--color-text-secondary,#aaa);font-size:12px}
+    .ekd-picker-search input{flex:1;min-width:0;height:32px;border:0;outline:0;background:transparent;color:inherit;font:inherit}
+    .ekd-picker-list{max-height:380px;overflow:auto;padding:0 10px}
+    .ekd-picker-list button{display:block;width:100%;padding:10px;border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;cursor:pointer}
+    .ekd-picker-list button:hover,.ekd-picker-list button:focus-visible{background:var(--color-hover,#8882)}
+    .ekd-picker-list strong,.ekd-picker-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ekd-picker-list small{margin-top:2px;color:var(--color-text-secondary,#aaa);font-size:11px}
+    .ekd-picker-foot,.ekd-picker-empty{margin:10px 18px 16px;color:var(--color-text-secondary,#aaa);font-size:11px}
+    .ch-tail .upd-pill{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border:0;border-radius:9999px;font:500 11.5px/1 var(--font-ui,system-ui);white-space:nowrap;cursor:pointer;background:var(--color-warning,#d9822b);color:var(--color-text-on-accent,#fff);transition:filter 120ms ease;-webkit-app-region:no-drag}
+    .ch-tail .upd-pill:hover{filter:brightness(1.08)}
+    .ch-tail .upd-pill:focus-visible{outline:none;box-shadow:var(--p-focus-ring,0 0 0 2px color-mix(in srgb,var(--color-accent,#5b8def) 55%,transparent))}
+    .ch-tail .upd-pill[data-state="downloading"],.ch-tail .upd-pill[data-state="verifying"],.ch-tail .upd-pill[data-state="restarting"]{background:var(--color-accent,#5b8def);color:var(--color-text-on-accent,#fff)}
+    .ch-tail .upd-pill[data-state="rolled_back"]{background:var(--color-danger,#c64b52);color:var(--color-text-on-accent,#fff)}
+    .ch-tail .upd-pill .upd-pill-icon-wrap{display:inline-flex;flex:none;align-items:center;justify-content:center}
+    .ch-tail .upd-pill .upd-pill-icon{flex:none;color:currentColor}
+    .ch-tail .upd-pill .upd-pill-text{font-variant-numeric:tabular-nums}
+    .ekd-upd-pop{position:fixed;z-index:2147483000;box-sizing:border-box;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
+    .ekd-upd-head{display:flex;align-items:flex-start;gap:10px}
+    .ekd-upd-heading{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
+    .ekd-upd-title{font-size:13.5px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
+    .ekd-upd-meta{font-size:11.5px;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93))}
+    .ekd-upd-close{flex:none;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:16px/1 var(--font-ui,system-ui);cursor:pointer}
+    .ekd-upd-close:hover{background:var(--color-hover,rgba(128,128,128,.16));color:var(--color-text,light-dark(#1a1c20,#eee))}
+    .ekd-upd-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+    .ekd-upd-message{margin:0;font-size:12px;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));word-break:break-word}
+    .ekd-upd-message.is-error{color:var(--color-danger,#c64b52)}
+    .ekd-upd-bar{height:4px;border-radius:9999px;background:color-mix(in srgb,var(--color-text-faint,#888) 22%,transparent);overflow:hidden}
+    .ekd-upd-bar>span{display:block;height:100%;border-radius:9999px;background:var(--color-accent,#5b8def);transition:width 200ms ease}
+    .ekd-upd-notes{margin:0;padding-top:10px;border-top:1px solid var(--color-line,rgba(128,128,128,.24))}
+    .ekd-upd-notes-title{margin:0 0 6px;font-size:11.5px;font-weight:500;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93))}
+    .ekd-upd-notes-body{margin:0;max-height:min(280px,38vh);overflow-y:auto;font:12px/1.6 var(--font-ui,system-ui);color:var(--color-text,light-dark(#1a1c20,#eee));scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-text-faint,#888) 38%,transparent) transparent}
+    .ekd-upd-notes-body::-webkit-scrollbar{width:6px}
+    .ekd-upd-notes-body::-webkit-scrollbar-track{background:transparent}
+    .ekd-upd-notes-body::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-text-faint,#888) 34%,transparent);border-radius:9999px}
+    .ekd-upd-list{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px}
+    .ekd-upd-list li{margin:0}
+    .ekd-upd-h{margin:8px 0 4px;font-size:12px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
+    .ekd-upd-h:first-child{margin-top:0}
+    .ekd-upd-p{margin:0 0 6px}
+    .ekd-upd-p:last-child{margin-bottom:0}
+    .ekd-upd-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--color-line,rgba(128,128,128,.2))}
+    .ekd-upd-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .ekd-upd-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto}
+    .ekd-upd-secondary{height:30px;padding:0 10px;border:1px solid var(--color-line,rgba(128,128,128,.28));border-radius:8px;background:transparent;color:var(--color-text,light-dark(#1a1c20,#eee));font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
+    .ekd-upd-secondary:hover{background:var(--color-hover,rgba(128,128,128,.12))}
+    .ekd-upd-primary{height:30px;padding:0 12px;border:0;border-radius:8px;background:var(--color-accent,#2563eb);color:var(--color-text-on-accent,#fff);font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
+    .ekd-upd-primary:hover{filter:brightness(1.08)}
+    .ekd-upd-primary:disabled{opacity:.6;cursor:default}
+    .ekd-upd-link{padding:0;border:0;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:11.5px/1.4 var(--font-ui,system-ui);cursor:pointer}
+    .ekd-upd-link:hover{color:var(--color-text,light-dark(#1a1c20,#eee));text-decoration:underline}
+    @media(prefers-reduced-motion:reduce){.ekd-session-picker{scroll-behavior:auto}}
+  `;
+
+function composerStyleProbe(
+  composer,
+  readComputedStyle = el => getComputedStyle(el),
+) {
+  const entry = { id: 'dom.composer_style', group: 'dom', label: '同屏输入框原生主题' };
+  if (!composer) return { ...entry, status: 'untested', reason: '等待官方聊天输入框' };
+  const radius = readComputedStyle(composer).getPropertyValue('--radius-composer').trim();
+  return radius
+    ? { ...entry, status: 'available', detail: `--radius-composer: ${radius}` }
+    : { ...entry, status: 'disabled', reason: '缺少 --radius-composer，已启用同屏输入框内置样式' };
+}
+
+function syncSessionHeader(
+  state,
+  doc = document,
+  ResizeObserverCtor = typeof ResizeObserver === 'function' ? ResizeObserver : undefined,
+) {
+  const host = state.sessionHostElement;
+  if (!host) return;
+  const header = doc.querySelector('header.chat-header');
+  if (header === state.sessionHeader) return;
+  state.sessionHeaderObserver?.disconnect();
+  state.sessionHeaderObserver = null;
+  state.sessionHeader = header;
+  const measure = () => host.style.setProperty('--ekd-header-h', `${header?.getBoundingClientRect().height || 0}px`);
+  measure();
+  if (header && typeof ResizeObserverCtor === 'function') {
+    state.sessionHeaderObserver = new ResizeObserverCtor(measure);
+    state.sessionHeaderObserver.observe(header);
+  }
+}
+
+function placeOfficialSection(
+  state,
+  panel,
+  key,
+  surface,
+  placement,
+  mountFn,
+  makeHostFn,
+  doc = document,
+) {
+  let entry = state.officialSections.get(key);
+  for (const extra of doc.querySelectorAll(`[data-ekd-official-section="${key}"]`)) {
+    if (!entry || extra !== entry.hostEl) extra.remove();
+  }
+  if (!entry) {
+    const hostEl = doc.createElement('div');
+    hostEl.className = 'ekd-official-section';
+    hostEl.dataset.ekdOfficialSection = key;
+    const handle = mountFn(hostEl, surface, makeHostFn(() => {}));
+    entry = { key, surface, hostEl, handle };
+    state.officialSections.set(key, entry);
+  }
+  const { hostEl } = entry;
+  if (placement.kind === 'prepend') {
+    if (hostEl.parentElement !== panel || panel.firstElementChild !== hostEl) {
+      panel.insertBefore(hostEl, panel.firstChild);
+    }
+    return entry;
+  }
+  if (placement.kind === 'after' && placement.anchor && placement.anchor.parentElement && panel.contains(placement.anchor)) {
+    const container = placement.anchor.parentElement;
+    if (hostEl.parentElement !== container || placement.anchor.nextElementSibling !== hostEl) {
+      placement.anchor.after(hostEl);
+    }
+    return entry;
+  }
+  if (hostEl.parentElement !== panel || panel.lastElementChild !== hostEl) {
+    panel.append(hostEl);
+  }
+  return entry;
+}
+
+function acquireSidebarCollapse(
+  state,
+  module,
+  doc = document,
+) {
+  if (!state.sidebarRefs) {
+    const collapse = module.findSidebarToggleButton(doc, 'collapse');
+    state.sidebarCollapsed = collapse ? (collapse.click(), true) : null;
+  }
+  state.sidebarRefs += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    state.sidebarRefs = Math.max(0, state.sidebarRefs - 1);
+    if (state.sidebarRefs > 0) return;
+    const shouldExpand = state.sidebarCollapsed === true;
+    state.sidebarCollapsed = null;
+    if (shouldExpand) module.findSidebarToggleButton(doc, 'expand')?.click();
   };
-  const FAULT_REPORTED_SYMBOL = Symbol.for('ekdp.faultReported');
-  const FAULT_FATAL_REPORTED_SYMBOL = Symbol.for('ekdp.faultFatalReported');
-  const FAULT_IDENTITY_SYMBOL = Symbol.for('ekdp.faultIdentity');
-  // The official client is not a stable DOM contract. Every probe is allowed to
-  // fail after an official upgrade: the failure disables the one enhancement
-  // that needed it, with one clear contract note, and must never escape into
-  // the official renderer or its chat input.
+}
+
+function hasActiveProviderFormPlugin(
+  state,
+  surface = 'host',
+  pluginId,
+) {
+  if (state.safeMode) return false;
+  const items = Array.isArray(state.pluginList) ? state.pluginList : [];
+  return items.some(item => (
+    Boolean(item?.enabled)
+    && (!item.state || item.state === 'ENABLED')
+    && !state.faultBreaker?.isTripped?.(item.id)
+    && (surface !== 'plugin' || item.id === pluginId)
+    && Array.isArray(item.capabilities)
+    && item.capabilities.includes('ui:provider-form')
+  ));
+}
+
+function syncProviderEnhanceBridge(
+  state,
+  surface = 'host',
+  pluginId,
+) {
+  const contractDisabled = state.contracts?.byId?.['dom.settings_providers']?.status === 'disabled';
+  const shouldEnable = !state.removed
+    && surface === 'host'
+    && !contractDisabled
+    && hasActiveProviderFormPlugin(state, surface, pluginId);
+  if (shouldEnable) {
+    state.providerEnhance?.setEnabled?.(true);
+  } else {
+    state.providerEnhance?.setEnabled?.(false);
+    state.providerEnhance?.clearDecorations?.();
+  }
+  return shouldEnable;
+}
+
+function findProviderFormAnchorFallback(doc = document) {
+  const isHidden = (el) => {
+    const html = el;
+    if (html.hidden || el.hasAttribute('hidden') || html.style?.display === 'none') return true;
+    const styleAttr = el.getAttribute('style') || '';
+    return /(?:^|;)\s*display\s*:\s*none\b/i.test(styleAttr);
+  };
+  const forms = Array.from(doc.querySelectorAll('.pf')).filter(node => !isHidden(node));
+  const editForm = forms.find(node => !node.closest?.('.ap') && Boolean(node.querySelector?.('.pmt, .pf-back, .pf-nav, .pf-head-sticky')))
+    ?? forms[0]
+    ?? null;
+  if (editForm) return editForm;
+  return Array.from(doc.querySelectorAll('.ap')).find(node => !isHidden(node)) ?? null;
+}
+
+function resolveHostSettingsSlotTarget(
+  state,
+  module,
+  section,
+  evaluation,
+  doc = document,
+) {
+  const probeMap = {
+    account: 'dom.settings_account',
+    'agent-permissions': 'dom.settings_agent',
+    'agent-subagent': 'dom.settings_agent',
+    lab: 'dom.settings_lab',
+    plugins: 'dom.settings_plugins',
+  };
+  const probeId = probeMap[section];
+  const probeDisabled = Boolean(
+    probeId && (evaluation?.byId?.[probeId]?.status === 'disabled' || state.contracts?.byId?.[probeId]?.status === 'disabled'),
+  );
+  const fallbackHost = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-fallback]')
+    || doc.querySelector('[data-ekd-settings-slot-fallback]')
+    || (state.settingsActiveTab === 'kimicode-plus' ? state.settingsBody : null);
+  if (section === 'cache') {
+    const cacheTarget = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-target="cache"], [data-ekd-settings-root="cache"], [data-ekd-section="cache"]')
+      || doc.querySelector('[data-ekd-settings-slot-target="cache"], [data-ekd-settings-root="cache"], [data-ekd-section="cache"]')
+      || (state.settingsActiveTab === 'cache' ? (state.settingsHost || state.settingsBody) : null);
+    if (cacheTarget) {
+      return { container: cacheTarget, anchor: null, fallback: false };
+    }
+  }
+  if (!probeDisabled && typeof module.resolveSettingsSlotTarget === 'function') {
+    const target = module.resolveSettingsSlotTarget(doc, section, fallbackHost);
+    if (target) return target;
+  }
+  if (fallbackHost) {
+    return { container: fallbackHost, anchor: null, fallback: true };
+  }
+  return null;
+}
+
+function shouldWatchActiveSession(
+  state,
+) {
+  if (state.removed) return false;
+  if (state.features?.multiSession === true || Boolean(state.sessionHandle)) return true;
+  if (state.safeMode) return false;
+  return Boolean(
+    state.plugins
+    || (state.pluginReleases && state.pluginReleases.size > 0)
+    || (state.pluginActivating && state.pluginActivating.size > 0),
+  );
+}
+
+
+
+
+
+
+
+function createSlotEngine(deps) {
+  const {
+    options,
+    bridge,
+    module,
+    moduleURL,
+    state,
+    freeze,
+    installCtrl,
+    mySeq,
+    isStale,
+    pendingUI,
+    pluginHooks,
+  } = deps;
+  const { transport, windowsLoopback, nativeStringify } = bridge;
+
+  let publishedUI = null;
+  let watchChain = Promise.resolve();
+  let lastOverlayPayload = '';
+  const legacyZombieTimers = [];
+
+  let nativeTabClick = null;
+  let sidebarResetClick = null;
+  let settingsTabClick = null;
+  let settingsScroll = null;
+  let onConfigSaved = null;
+  let onAccountSwitched = null;
+  let pluginRefresh = null;
+
   const warnedContracts = new Set();
   function contractDegraded(area, error) {
-    const detail = error?.message || String(error);
+    const detail = (error)?.message || String(error);
     const key = area + ': ' + detail;
     if (warnedContracts.has(key)) return;
     warnedContracts.add(key);
@@ -319,24 +660,29 @@ async function installNativeRenderer(options) {
     }
   }
   function piniaStore(name) {
-    return probe('官方 Vue-Pinia 状态仓库', () => document.querySelector('#app')?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get?.(name) || null, null);
+    return probe('官方 Vue-Pinia 状态仓库', () => (document.querySelector('#app'))?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get?.(name) || null, null);
   }
   const activeSession = () => {
     if (options.sourceSessionId) return options.sourceSessionId;
     return probe('官方会话状态', () => piniaStore('kimi.sessions')?.activeSessionId || '', '');
   };
+  function listen(name, listener) {
+    const handler = (event) => listener((event).detail);
+    window.addEventListener(name, handler);
+    return () => window.removeEventListener(name, handler);
+  }
   function makeHost(close) {
     return module.createNativeHost(transport, {
       activeSession,
-      onActiveSession: listener => listen('ekd:active-session', listener),
-      onAddSession: listener => listen('ekd:add-session', listener),
+      onActiveSession: (listener) => listen('ekd:active-session', listener),
+      onAddSession: (listener) => listen('ekd:add-session', listener),
       close,
-      pickSession: exclude => options.popout ? transport.request('host.pickSession', { exclude }) : pickSession(exclude),
-      localFilePath: typeof window.kimiDesktop?.getPathForFile === 'function' ? file => {
+      pickSession: (exclude) => options.popout ? transport.request('host.pickSession', { exclude }) : pickSession(exclude),
+      localFilePath: typeof window.kimiDesktop?.getPathForFile === 'function' ? (file) => {
         try { return window.kimiDesktop.getPathForFile(file) || ''; }
         catch { return ''; }
       } : undefined,
-    }, channel);
+    }, state.channel);
   }
   function mount(element, surface, host, extra = {}) {
     const handle = module.mountSurface(element, surface, {
@@ -357,11 +703,6 @@ async function installNativeRenderer(options) {
     container.setAttribute('data-ekd-containment', kind);
     return () => container.removeAttribute('data-ekd-containment');
   }
-  function listen(name, listener) {
-    const handler = event => listener(event.detail);
-    window.addEventListener(name, handler);
-    return () => window.removeEventListener(name, handler);
-  }
   function panel() {
     return probe('官方右侧面板', () => {
       const shell = document.querySelector('.pt-shell');
@@ -378,52 +719,28 @@ async function installNativeRenderer(options) {
         }
         if (Array.isArray(node.children)) node.children.forEach(walk);
       }
-      walk(document.querySelector('#app')?._vnode);
+      walk((document.querySelector('#app'))?._vnode);
       return found;
     }, undefined);
   }
-  // Reference-counted sidebar collapse. The state before the first acquire is
-  // remembered so the last release restores exactly what the user had, and a
-  // sidebar that was already collapsed is never expanded by us.
-  function acquireSidebarCollapse() {
-    if (!state.sidebarRefs) {
-      const collapse = module.findSidebarToggleButton(document, 'collapse');
-      state.sidebarCollapsed = collapse ? (collapse.click(), true) : null;
-    }
-    state.sidebarRefs += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      state.sidebarRefs = Math.max(0, state.sidebarRefs - 1);
-      if (state.sidebarRefs > 0) return;
-      const shouldExpand = state.sidebarCollapsed === true;
-      state.sidebarCollapsed = null;
-      if (shouldExpand) module.findSidebarToggleButton(document, 'expand')?.click();
-    };
+  function panelBody() {
+    return document.querySelector('.pt-body');
   }
-  function composerStyleProbe(composer) {
-    const entry = { id: 'dom.composer_style', group: 'dom', label: '同屏输入框原生主题' };
-    if (!composer) return { ...entry, status: 'untested', reason: '等待官方聊天输入框' };
-    const radius = getComputedStyle(composer).getPropertyValue('--radius-composer').trim();
-    return radius
-      ? { ...entry, status: 'available', detail: `--radius-composer: ${radius}` }
-      : { ...entry, status: 'disabled', reason: '缺少 --radius-composer，已启用同屏输入框内置样式' };
+  function panelContract() {
+    const shell = document.querySelector('.pt-shell');
+    const root = (document.querySelector('#app'))?._vnode;
+    const cached = state.panelContract;
+    if (cached?.shell === shell && cached?.root === root && cached?.value) return cached.value;
+    const value = shell ? panel() : undefined;
+    state.panelContract = { shell, root, value };
+    return value;
   }
-  function syncSessionHeader() {
-    const host = state.sessionHostElement;
-    if (!host) return;
-    const header = document.querySelector('header.chat-header');
-    if (header === state.sessionHeader) return;
-    state.sessionHeaderObserver?.disconnect();
-    state.sessionHeaderObserver = null;
-    state.sessionHeader = header;
-    const measure = () => host.style.setProperty('--ekd-header-h', `${header?.getBoundingClientRect().height || 0}px`);
-    measure();
-    if (header && typeof ResizeObserver === 'function') {
-      state.sessionHeaderObserver = new ResizeObserver(measure);
-      state.sessionHeaderObserver.observe(header);
-    }
+
+  function acquireSidebarCollapseBound() {
+    return acquireSidebarCollapse(state, module, document);
+  }
+  function syncSessionHeaderBound() {
+    syncSessionHeader(state, document);
   }
   function closeSessions() {
     state.sessionHeaderObserver?.disconnect();
@@ -441,28 +758,25 @@ async function installNativeRenderer(options) {
   }
   async function mountSessions(extraIds) {
     if (!state.features.multiSession) throw new Error('会话并排已关闭，请先在「实验室」设置中开启');
-    // `.chat-main` has exactly one enhancer layout at a time. The plugin split
-    // wraps every direct child of the column, so an open plugin main area must
-    // be unwrapped before the session host is appended: otherwise the session
-    // host ends up inside `.ekdp-main-split` and the session CSS hides the whole
-    // column.
     for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
     closeSessions();
     const chat = document.querySelector('.chat');
     const composer = document.querySelector('.composer');
     const container = composer?.closest('.chat-main') || chat?.closest('.chat-main');
     if (!container || !composer) throw new Error('主聊天区契约未就绪');
-    state.sessionSidebarRelease ??= acquireSidebarCollapse();
+    state.sessionSidebarRelease ??= acquireSidebarCollapseBound();
     state.sessionContainer = container;
     state.sessionRelease = contain(container, 'sessions');
     const element = document.createElement('div');
     element.className = 'ekd-session-host';
     container.append(element);
     state.sessionHostElement = element;
-    syncSessionHeader();
+    syncSessionHeaderBound();
     const host = makeHost(closeSessions);
     state.sessionHandle = mount(element, 'sessions', host, { initialExtraIds: extraIds, onNativeRestore: closeSessions });
   }
+
+  // --- Official settings dialog & sections ---------------------------------
   function clearOfficialPluginsTab(resetActive = true) {
     if (state.officialPluginsSeg && state.officialPluginsSegClick) {
       state.officialPluginsSeg.removeEventListener('click', state.officialPluginsSegClick, true);
@@ -481,12 +795,13 @@ async function installNativeRenderer(options) {
     state.officialPluginsSegClick = null;
     if (resetActive) state.officialPluginsTabActive = false;
   }
-  function applyOfficialPluginsTabState(panel, seg, btn) {
+  function applyOfficialPluginsTabState(panelEl, seg, btn) {
     const active = state.officialPluginsTabActive === true;
-    if (panel) {
-      if (panel.dataset.ekdPluginsSegmented !== 'true') panel.dataset.ekdPluginsSegmented = 'true';
-      if (panel.classList.contains('ekd-plugins-active') !== active) {
-        panel.classList.toggle('ekd-plugins-active', active);
+    if (panelEl) {
+      const htmlPanel = panelEl;
+      if (htmlPanel.dataset.ekdPluginsSegmented !== 'true') htmlPanel.dataset.ekdPluginsSegmented = 'true';
+      if (panelEl.classList.contains('ekd-plugins-active') !== active) {
+        panelEl.classList.toggle('ekd-plugins-active', active);
       }
     }
     if (seg) {
@@ -511,56 +826,13 @@ async function installNativeRenderer(options) {
     for (const key of [...state.officialSections.keys()]) unmountOfficialSection(key);
     for (const stale of document.querySelectorAll('[data-ekd-official-section], [data-ekd-plugins-tab]')) stale.remove();
   }
-  function placeOfficialSection(panel, key, surface, placement) {
-    let entry = state.officialSections.get(key);
-    for (const extra of document.querySelectorAll(`[data-ekd-official-section="${key}"]`)) {
-      if (!entry || extra !== entry.hostEl) extra.remove();
-    }
-    if (!entry) {
-      const hostEl = document.createElement('div');
-      hostEl.className = 'ekd-official-section';
-      hostEl.dataset.ekdOfficialSection = key;
-      const handle = mount(hostEl, surface, makeHost(() => {}));
-      entry = { key, surface, hostEl, handle };
-      state.officialSections.set(key, entry);
-    }
-    const { hostEl } = entry;
-    if (placement.kind === 'prepend') {
-      if (hostEl.parentElement !== panel || panel.firstElementChild !== hostEl) {
-        panel.insertBefore(hostEl, panel.firstChild);
-      }
-      return entry;
-    }
-    if (placement.kind === 'after' && placement.anchor && placement.anchor.parentElement && panel.contains(placement.anchor)) {
-      const container = placement.anchor.parentElement;
-      if (hostEl.parentElement !== container || placement.anchor.nextElementSibling !== hostEl) {
-        placement.anchor.after(hostEl);
-      }
-      return entry;
-    }
-    if (hostEl.parentElement !== panel || panel.lastElementChild !== hostEl) {
-      panel.append(hostEl);
-    }
-    return entry;
-  }
-  function hasHiddenOfficialSectionsOnly(panel) {
-    const sections = [...panel.querySelectorAll('section.sec, .sec')].filter(
-      el => !el.closest('[data-ekd-official-section], .ekd-settings-mount'),
-    );
-    if (!sections.length) return false;
-    return sections.every(el => {
-      let cur = el;
-      while (cur && cur !== panel) {
-        if (cur.hidden || cur.hasAttribute('hidden') || cur.style?.display === 'none') return true;
-        try {
-          if (getComputedStyle(cur).display === 'none') return true;
-        } catch {
-          // ignore
-        }
-        cur = cur.parentElement;
-      }
-      return false;
-    });
+  function placeSection(
+    panelEl,
+    key,
+    surface,
+    placement,
+  ) {
+    return placeOfficialSection(state, panelEl, key, surface, placement, mount, makeHost, document);
   }
   function syncOfficialSettingsSections(evaluation) {
     if (!state.settingsDialog || state.settingsActiveTab || evaluation.byId['dom.settings_dialog']?.status === 'disabled') {
@@ -568,45 +840,11 @@ async function installNativeRenderer(options) {
       return;
     }
     const desired = new Set();
-    if (evaluation.byId['dom.settings_account']?.status !== 'disabled') {
-      const accountPanel = module.findOfficialSettingsPanel(document, 'account');
-      if (accountPanel && !module.hasActiveSettingsSubpage(accountPanel)) {
-        desired.add('account');
-        placeOfficialSection(accountPanel, 'account', 'settings-account', { kind: 'prepend' });
-      }
-    }
-    if (evaluation.byId['dom.settings_agent']?.status !== 'disabled') {
-      const agentPanel = module.findOfficialSettingsPanel(document, 'agent');
-      if (agentPanel && !module.hasActiveSettingsSubpage(agentPanel)) {
-        const agentDefaults = module.findOfficialSettingsSection(agentPanel, document, 'settings.agentDefaults');
-        const secondarySection = module.findOfficialSettingsSection(agentPanel, document, 'settings.secondaryModelSection');
-        if (agentDefaults || secondarySection || !hasHiddenOfficialSectionsOnly(agentPanel)) {
-          desired.add('agent-permissions');
-          const permEntry = placeOfficialSection(
-            agentPanel,
-            'agent-permissions',
-            'settings-agent-permissions',
-            agentDefaults ? { kind: 'after', anchor: agentDefaults } : { kind: 'append' },
-          );
-          desired.add('agent-subagent');
-          placeOfficialSection(
-            agentPanel,
-            'agent-subagent',
-            'settings-agent-subagent',
-            secondarySection
-              ? { kind: 'after', anchor: secondarySection }
-              : permEntry?.hostEl?.parentElement && agentPanel.contains(permEntry.hostEl)
-                ? { kind: 'after', anchor: permEntry.hostEl }
-                : { kind: 'append' },
-          );
-        }
-      }
-    }
     if (evaluation.byId['dom.settings_lab']?.status !== 'disabled') {
       const labPanel = module.findOfficialSettingsPanel(document, 'lab');
       if (labPanel && !module.hasActiveSettingsSubpage(labPanel)) {
         desired.add('lab');
-        placeOfficialSection(labPanel, 'lab', 'settings-lab', { kind: 'append' });
+        placeSection(labPanel, 'lab', 'settings-lab', { kind: 'append' });
       }
     }
     if (evaluation.byId['dom.settings_plugins']?.status !== 'disabled') {
@@ -643,8 +881,8 @@ async function installNativeRenderer(options) {
               ensure();
             });
             seg.append(btn);
-            const onSegClick = event => {
-              const clicked = event.target?.closest?.('button[role="tab"], .ui-seg__item');
+            const onSegClick = (event) => {
+              const clicked = (event.target)?.closest?.('button[role="tab"], .ui-seg__item');
               if (!clicked || clicked.hasAttribute('data-ekd-plugins-tab')) return;
               if (state.officialPluginsTabActive) {
                 state.officialPluginsTabActive = false;
@@ -661,12 +899,12 @@ async function installNativeRenderer(options) {
           applyOfficialPluginsTabState(pluginsPanel, seg, state.officialPluginsTabBtn);
           if (state.officialPluginsTabActive) {
             desired.add('plugins');
-            placeOfficialSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+            placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
           }
         } else {
           clearOfficialPluginsTab(true);
           desired.add('plugins');
-          placeOfficialSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+          placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
         }
       } else {
         clearOfficialPluginsTab(true);
@@ -678,50 +916,12 @@ async function installNativeRenderer(options) {
       if (!desired.has(key)) unmountOfficialSection(key);
     }
     for (const stale of document.querySelectorAll('[data-ekd-official-section]')) {
-      const key = stale.dataset.ekdOfficialSection;
+      const key = (stale).dataset.ekdOfficialSection;
       const active = key ? state.officialSections.get(key) : null;
       if (!active || active.hostEl !== stale) stale.remove();
     }
   }
-  function closeAccountSwitchModal() {
-    unmountHandle(state.accountSwitchModalHandle);
-    state.accountSwitchModalHandle = null;
-    state.accountSwitchModalEl?.remove();
-    state.accountSwitchModalEl = null;
-  }
-  function openAccountSwitchModal(targetId) {
-    if (!targetId || state.removed) return;
-    closeAccountSwitchModal();
-    const el = document.createElement('div');
-    el.dataset.ekdAccountModal = 'true';
-    document.body.append(el);
-    state.accountSwitchModalEl = el;
-    state.accountSwitchModalHandle = mount(el, 'account-switch-modal', makeHost(closeAccountSwitchModal), {
-      accountTargetId: targetId,
-      onCloseModal: closeAccountSwitchModal,
-    });
-  }
-  async function refreshAccountsCache(force = false) {
-    if (state.removed) return state.accountsCache;
-    if (!force && state.accountsCache && Date.now() - state.accountsFetchedAt < 15000) {
-      return state.accountsCache;
-    }
-    if (state.accountsFetchPromise) return state.accountsFetchPromise;
-    state.accountsFetchPromise = transport.request('accounts.list', {})
-      .then(result => {
-        if (!state.removed && result && Array.isArray(result.accounts)) {
-          state.accountsCache = result;
-          state.accountsFetchedAt = Date.now();
-          if (state.contracts) syncAccountMenu(state.contracts);
-        }
-        return state.accountsCache;
-      })
-      .catch(() => state.accountsCache)
-      .finally(() => {
-        state.accountsFetchPromise = null;
-      });
-    return state.accountsFetchPromise;
-  }
+
   async function refreshOfficialAuth() {
     if (state.officialAuthRefresh) return state.officialAuthRefresh;
     state.officialAuthRefresh = doRefreshOfficialAuth().finally(() => {
@@ -731,7 +931,7 @@ async function installNativeRenderer(options) {
   }
   async function doRefreshOfficialAuth() {
     try {
-      const pinia = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s;
+      const pinia = (document.querySelector('#app'))?.__vue_app__?.config.globalProperties.$pinia?._s;
       const authStore = pinia?.get('kimi.auth');
       if (authStore) {
         if (typeof authStore.resetAuth === 'function') {
@@ -749,316 +949,10 @@ async function installNativeRenderer(options) {
       if (typeof configStore?.loadConfig === 'function') {
         await configStore.loadConfig();
       }
-    } catch {
-      // ignore official store refresh errors if host structure changes
-    }
-    void refreshAccountsCache(true);
+    } catch {}
   }
-  function syncAccountMenu(evaluation) {
-    if (evaluation.byId['dom.account_menu']?.status === 'disabled') {
-      for (const node of document.querySelectorAll('[data-ekd-account-menu]')) node.remove();
-      return;
-    }
-    const menu = document.querySelector('.user-menu');
-    if (!menu) return;
-    if (!state.accountsCache || Date.now() - state.accountsFetchedAt > 15000) {
-      void refreshAccountsCache(false);
-    }
-    const accounts = Array.isArray(state.accountsCache?.accounts) ? state.accountsCache.accounts : [];
-    const digest = nativeStringify(accounts.map(a => [a.id, a.label, a.current, a.status, a.avatar || '', a.plan || '']));
-    const existing = menu.querySelector('[data-ekd-account-menu]');
-    if (accounts.length === 0) {
-      existing?.remove();
-      delete menu.dataset.ekdAccountDigest;
-      return;
-    }
-    if (existing && menu.dataset.ekdAccountDigest === digest) return;
-    existing?.remove();
-    menu.dataset.ekdAccountDigest = digest;
 
-    const group = document.createElement('div');
-    group.dataset.ekdAccountMenu = 'true';
-
-    const sep = document.createElement('div');
-    sep.className = 'ui-menu-sep ekd-account-menu-sep';
-    sep.setAttribute('role', 'separator');
-    group.append(sep);
-
-    const title = document.createElement('div');
-    title.className = 'ekd-account-menu-title';
-    title.textContent = '切换账号';
-    group.append(title);
-
-    for (const acc of accounts) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'ui-menu-item ekd-account-menu-item';
-      btn.dataset.ekdAccountQuickId = acc.id;
-
-      if (acc.avatar) {
-        const img = document.createElement('img');
-        img.className = 'ekd-account-menu-avatar';
-        img.src = acc.avatar;
-        img.alt = '';
-        img.referrerPolicy = 'no-referrer';
-        img.onerror = () => {
-          const fallback = document.createElement('span');
-          fallback.className = 'ekd-account-menu-avatar is-fallback';
-          fallback.textContent = ((acc.label || 'K').trim()[0] || 'K').toUpperCase();
-          img.replaceWith(fallback);
-        };
-        btn.append(img);
-      } else {
-        const fallback = document.createElement('span');
-        fallback.className = 'ekd-account-menu-avatar is-fallback';
-        fallback.textContent = ((acc.label || 'K').trim()[0] || 'K').toUpperCase();
-        btn.append(fallback);
-      }
-
-      const name = document.createElement('span');
-      name.className = 'ekd-account-menu-name';
-      name.textContent = acc.label || acc.nickname || acc.userId;
-      btn.append(name);
-
-      if (acc.current) {
-        const check = document.createElement('span');
-        check.className = 'ekd-account-menu-check';
-        check.textContent = '✓';
-        btn.append(check);
-      } else if (acc.status === 'relogin_required') {
-        const meta = document.createElement('span');
-        meta.className = 'ekd-account-menu-meta';
-        meta.textContent = '需重登';
-        btn.append(meta);
-      } else if (acc.plan) {
-        const meta = document.createElement('span');
-        meta.className = 'ekd-account-menu-meta';
-        meta.textContent = acc.plan;
-        btn.append(meta);
-      }
-
-      btn.addEventListener('click', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        if (!acc.current) {
-          openAccountSwitchModal(acc.id);
-        }
-      });
-      group.append(btn);
-    }
-
-    const separators = Array.from(menu.querySelectorAll(':scope > .ui-menu-sep'));
-    const lastSep = separators.length > 0 ? separators[separators.length - 1] : null;
-    if (lastSep && lastSep.parentElement === menu) {
-      menu.insertBefore(group, lastSep);
-    } else {
-      menu.append(group);
-    }
-  }
-  function closeKeepAliveMenu() {
-    if (state.keepAliveMenuOutside) {
-      document.removeEventListener('pointerdown', state.keepAliveMenuOutside, true);
-      window.removeEventListener('resize', closeKeepAliveMenu);
-      state.keepAliveMenuOutside = null;
-    }
-    unmountHandle(state.keepAliveMenuHandle);
-    state.keepAliveMenuHandle = null;
-    state.keepAliveMenuResize?.disconnect();
-    state.keepAliveMenuResize = null;
-    state.keepAliveMenuEl?.remove();
-    state.keepAliveMenuEl = null;
-    state.keepAliveMenuSessionId = '';
-  }
-  function positionKeepAliveMenu(menuEl, anchorEl) {
-    const rect = anchorEl.getBoundingClientRect();
-    const menuWidth = 296;
-    const measured = menuEl.getBoundingClientRect().height || menuEl.offsetHeight || 0;
-    const estHeight = measured > 0 ? measured : 320;
-    let left = rect.right - menuWidth;
-    if (left < 12) left = Math.min(rect.left, Math.max(12, window.innerWidth - menuWidth - 12));
-    if (left + menuWidth > window.innerWidth - 12) left = Math.max(12, window.innerWidth - menuWidth - 12);
-    let top = rect.bottom + 6;
-    if (top + estHeight > window.innerHeight - 12 && rect.top - estHeight - 6 > 12) {
-      top = rect.top - estHeight - 6;
-    }
-    if (top + estHeight > window.innerHeight - 12) top = Math.max(12, window.innerHeight - estHeight - 12);
-    menuEl.style.left = `${Math.round(left)}px`;
-    menuEl.style.top = `${Math.round(Math.max(12, top))}px`;
-  }
-  function watchKeepAliveMenuSize(menuEl, anchorEl) {
-    // Expanding a sub-item can push the footer button past the window edge, so
-    // the popover re-measures itself instead of trusting the first estimate.
-    if (typeof ResizeObserver !== 'function') return null;
-    const observer = new ResizeObserver(() => {
-      if (!menuEl.isConnected) return;
-      positionKeepAliveMenu(menuEl, anchorEl);
-    });
-    observer.observe(menuEl);
-    return observer;
-  }
-  function openKeepAliveMenu(anchorEl, sessionId) {
-    if (!sessionId || state.removed) return;
-    if (state.keepAliveMenuEl && state.keepAliveMenuSessionId === sessionId) {
-      closeKeepAliveMenu();
-      return;
-    }
-    closeKeepAliveMenu();
-    const hostEl = document.createElement('div');
-    hostEl.className = 'ekd-keepalive-popover';
-    hostEl.dataset.ekdKeepalivePopover = 'true';
-    positionKeepAliveMenu(hostEl, anchorEl);
-    document.body.append(hostEl);
-    state.keepAliveMenuEl = hostEl;
-    state.keepAliveMenuSessionId = sessionId;
-    state.keepAliveMenuResize = watchKeepAliveMenuSize(hostEl, anchorEl);
-    state.keepAliveMenuHandle = mount(hostEl, 'session-keepalive-menu', makeHost(closeKeepAliveMenu), {
-      sessionId,
-      onCloseModal: closeKeepAliveMenu,
-      onKeepAliveUpdated: view => {
-        if (view && typeof view === 'object' && view.sessionId) {
-          state.keepAliveCache.set(view.sessionId, { view, fetchedAt: Date.now() });
-          syncSessionInfoKeepAlive();
-        }
-      },
-    });
-    state.keepAliveMenuOutside = event => {
-      const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-      if (path.includes(hostEl) || path.includes(anchorEl)) return;
-      closeKeepAliveMenu();
-    };
-    document.addEventListener('pointerdown', state.keepAliveMenuOutside, true);
-    window.addEventListener('resize', closeKeepAliveMenu);
-  }
-  async function fetchSessionKeepAlive(sessionId, force = false) {
-    if (!sessionId || state.removed) return null;
-    const cached = state.keepAliveCache.get(sessionId);
-    if (!force && cached && Date.now() - cached.fetchedAt < 10000) return cached.view;
-    if (state.keepAliveFetchPromises.has(sessionId)) return state.keepAliveFetchPromises.get(sessionId);
-    const promise = transport.request('keepalive.session.get', { id: sessionId })
-      .then(view => {
-        if (!state.removed && view && typeof view === 'object') {
-          state.keepAliveCache.set(sessionId, { view, fetchedAt: Date.now() });
-          syncSessionInfoKeepAlive();
-        }
-        return view;
-      })
-      .catch(() => cached?.view ?? null)
-      .finally(() => {
-        state.keepAliveFetchPromises.delete(sessionId);
-      });
-    state.keepAliveFetchPromises.set(sessionId, promise);
-    return promise;
-  }
-  function pushKeepAliveToast(event) {
-    if (!event || state.removed) return;
-    const severity = event.severity === 'error' ? 'error' : event.severity === 'info' ? 'info' : 'warning';
-    const title = String(event.title || '空闲缓存保活已停止');
-    const message = String(event.message || '');
-    try {
-      const warningsStore = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s?.get('kimi.warnings');
-      if (typeof warningsStore?.pushWarning === 'function') {
-        warningsStore.pushWarning({ severity, title, message });
-        return;
-      }
-    } catch {
-      // fall through to lightweight native-styled toast fallback
-    }
-    let stack = document.querySelector('[data-ekd-toast-stack]');
-    if (!stack) {
-      stack = document.createElement('div');
-      stack.className = 'ekd-toast-stack';
-      stack.dataset.ekdToastStack = 'true';
-      document.body.append(stack);
-    }
-    const toast = document.createElement('div');
-    toast.className = `ekd-toast is-${severity}`;
-    toast.setAttribute('role', 'status');
-    const body = document.createElement('div');
-    body.className = 'ekd-toast-body';
-    const heading = document.createElement('strong');
-    heading.textContent = title;
-    body.append(heading);
-    if (message) {
-      const text = document.createElement('p');
-      text.textContent = message;
-      body.append(text);
-    }
-    const dismiss = document.createElement('button');
-    dismiss.type = 'button';
-    dismiss.className = 'ekd-toast-close';
-    dismiss.setAttribute('aria-label', '关闭提示');
-    dismiss.textContent = '×';
-    dismiss.onclick = () => toast.remove();
-    toast.append(body, dismiss);
-    stack.append(toast);
-    setTimeout(() => toast.remove(), 9000);
-  }
-  function syncSessionInfoKeepAlive() {
-    if (options.surface !== 'host' || options.popout || state.removed) return;
-    const anchor = module.findSessionInfoKeepAliveAnchor(document);
-    if (!anchor) return;
-    const sessionId = activeSession();
-    if (!sessionId) {
-      anchor.aside.querySelector('[data-ekd-keepalive-row]')?.remove();
-      return;
-    }
-    const cached = state.keepAliveCache.get(sessionId);
-    if (!cached || Date.now() - cached.fetchedAt > 15000) {
-      void fetchSessionKeepAlive(sessionId, false);
-    }
-    const view = cached?.view;
-    const statusText = view?.statusLabel || '跟随默认';
-    const tone = view?.statusTone || 'muted';
-    const digest = `${sessionId}|${statusText}|${tone}`;
-
-    let container = anchor.folders;
-    let wrapper = null;
-    if (!container) {
-      wrapper = anchor.aside.querySelector('[data-ekd-keepalive-wrap]');
-      if (!wrapper) {
-        wrapper = document.createElement('div');
-        wrapper.className = 'ekd-si-keepalive-wrap';
-        wrapper.dataset.ekdKeepaliveWrap = 'true';
-        if (anchor.before && anchor.before.parentElement === anchor.aside) {
-          anchor.aside.insertBefore(wrapper, anchor.before);
-        } else {
-          anchor.aside.prepend(wrapper);
-        }
-      }
-      container = wrapper;
-    } else {
-      anchor.aside.querySelector('[data-ekd-keepalive-wrap]')?.remove();
-    }
-
-    let button = container.querySelector('[data-ekd-keepalive-row]');
-    if (button && button.dataset.ekdKeepaliveDigest === digest) return;
-    if (!button) {
-      button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'sif-line sif-action ekd-keepalive-line';
-      button.dataset.ekdKeepaliveRow = 'true';
-      button.setAttribute('aria-haspopup', 'menu');
-      button.innerHTML =
-        '<svg class="kw-icon ekd-keepalive-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>' +
-        '<span class="ekd-keepalive-label">缓存保活</span>' +
-        '<span class="ekd-keepalive-status"></span>';
-      button.addEventListener('click', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        const currentId = activeSession();
-        if (currentId) openKeepAliveMenu(button, currentId);
-      });
-      container.append(button);
-    }
-    button.dataset.ekdKeepaliveDigest = digest;
-    button.title = view?.stoppedDetail || view?.lastNote || `缓存保活：${statusText}`;
-    const statusEl = button.querySelector('.ekd-keepalive-status');
-    if (statusEl) {
-      statusEl.textContent = statusText;
-      statusEl.className = `ekd-keepalive-status is-${tone}`;
-    }
-  }
+  // --- Settings tab injection & activation ---------------------------------
   function attachSettingsObserver(dialog) {
     state.settingsObserver?.disconnect();
     state.settingsObserver = null;
@@ -1078,7 +972,15 @@ async function installNativeRenderer(options) {
       attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
     });
   }
+  function hasCacheSettingsSlot() {
+    if (!state.pluginSettingsSlots || state.pluginSettingsSlots.size === 0) return false;
+    for (const entry of state.pluginSettingsSlots.values()) {
+      if (!entry.disposed && entry.section === 'cache') return true;
+    }
+    return false;
+  }
   function deactivateSettings() {
+    const wasCache = state.settingsActiveTab === 'cache';
     state.settingsActiveTab = null;
     unmountHandle(state.settingsHandle);
     state.settingsHandle = null;
@@ -1089,6 +991,9 @@ async function installNativeRenderer(options) {
     for (const button of state.settingsTabs.values()) {
       button.classList.remove('on');
       button.setAttribute('aria-selected', 'false');
+    }
+    if (wasCache && state.contracts && !state.removed) {
+      pluginHooks.syncPluginSettingsSlots(state.contracts);
     }
   }
   function detachSettings() {
@@ -1105,8 +1010,6 @@ async function installNativeRenderer(options) {
   function markSettingsActive() {
     for (const tab of state.settingsList?.querySelectorAll('button.tab[role="tab"]') || []) {
       const selected = typeof state.settingsActiveTab === 'string' && tab === state.settingsTabs.get(state.settingsActiveTab);
-      // `ensure()` is driven by DOM mutations, so only write when the state
-      // differs; rewriting the same class would schedule another sync.
       if (tab.classList.contains('on') === selected && tab.getAttribute('aria-selected') === String(selected)) continue;
       tab.classList.toggle('on', selected);
       tab.setAttribute('aria-selected', String(selected));
@@ -1114,7 +1017,10 @@ async function installNativeRenderer(options) {
   }
   async function activateSettings(kind = 'kimicode-plus') {
     if (!state.settingsBody) return;
-    if (state.settingsActiveTab === kind && state.settingsHandle) return;
+    const resolvedKind = kind === 'cache' && hasCacheSettingsSlot() ? 'cache' : 'kimicode-plus';
+    const alreadyActive = state.settingsActiveTab === resolvedKind
+      && (resolvedKind === 'cache' ? Boolean(state.settingsHost?.isConnected) : Boolean(state.settingsHandle));
+    if (alreadyActive) return;
     unmountAllOfficialSections();
     unmountHandle(state.settingsHandle);
     state.settingsHandle = null;
@@ -1122,17 +1028,23 @@ async function installNativeRenderer(options) {
     state.settingsHost = null;
     state.settingsRelease?.();
     state.settingsRelease = null;
-    state.settingsActiveTab = kind;
+    state.settingsActiveTab = resolvedKind;
     markSettingsActive();
     state.settingsRelease = contain(state.settingsBody, 'settings');
     const element = document.createElement('div');
     element.className = 'ekd-settings-mount';
+    if (resolvedKind === 'cache') {
+      element.dataset.ekdSettingsSlotTarget = 'cache';
+    }
     state.settingsBody.append(element);
     state.settingsHost = element;
-    const host = makeHost(() => deactivateSettings());
-    state.settingsHandle = mount(element, kind === 'cache' ? 'settings-cache' : 'settings', host);
-    triggerSlotIfAvailable('settings');
-    triggerSlotIfAvailable('settings-slot');
+    if (resolvedKind !== 'cache') {
+      const host = makeHost(() => deactivateSettings());
+      state.settingsHandle = mount(element, 'settings', host);
+    }
+    pluginHooks.triggerSlotIfAvailable('settings');
+    pluginHooks.triggerSlotIfAvailable('settings-slot');
+    if (state.contracts) pluginHooks.syncPluginSettingsSlots(state.contracts);
   }
   async function openSettings(tab) {
     state.officialPluginsTabPending = tab === 'plugins-ekd';
@@ -1144,7 +1056,7 @@ async function installNativeRenderer(options) {
     const officialTabs = new Set(['general', 'account', 'agent', 'providers', 'plugins', 'lab', 'archived']);
     const targetOfficialTab = tab === 'plugins-ekd' ? 'plugins' : tab;
     const wantOfficial = typeof targetOfficialTab === 'string' && officialTabs.has(targetOfficialTab);
-    const findOfficialTab = key => module.findOfficialSettingsTab(document, key);
+    const findOfficialTab = (key) => module.findOfficialSettingsTab(document, key);
     const ready = () => Boolean(state.settingsBody) && state.settingsTabs.size > 0;
     const deadline = Date.now() + 10000;
     while (!ready() || (wantOfficial && !findOfficialTab(targetOfficialTab))) {
@@ -1160,12 +1072,29 @@ async function installNativeRenderer(options) {
       targetTab.click();
       targetTab.classList.add('on');
       targetTab.setAttribute('aria-selected', 'true');
-      triggerSlotIfAvailable('settings');
-      triggerSlotIfAvailable('settings-slot');
+      pluginHooks.triggerSlotIfAvailable('settings');
+      pluginHooks.triggerSlotIfAvailable('settings-slot');
       setTimeout(() => ensure(), 40);
       return;
     }
-    await activateSettings(tab === 'cache' ? 'cache' : 'kimicode-plus');
+    await activateSettings(tab === 'cache' && hasCacheSettingsSlot() ? 'cache' : 'kimicode-plus');
+  }
+  function paintIcon(button, path) {
+    const existing = button.querySelector('svg');
+    if (!existing) return;
+    existing.setAttribute('viewBox', '0 0 24 24');
+    existing.setAttribute('fill', 'none');
+    existing.setAttribute('stroke', 'currentColor');
+    existing.setAttribute('stroke-width', '1.6');
+    existing.setAttribute('stroke-linecap', 'round');
+    existing.setAttribute('stroke-linejoin', 'round');
+    existing.innerHTML = '<path d="' + path + '"></path>';
+  }
+  function replaceIcon(button) {
+    paintIcon(button, SETTINGS_ICON);
+  }
+  function replaceCacheIcon(button) {
+    paintIcon(button, CACHE_ICON);
   }
   function syncSettingsTab() {
     const parts = module.findSettingsDialogParts(document);
@@ -1203,12 +1132,20 @@ async function installNativeRenderer(options) {
         body.append(state.settingsHost);
       }
     }
+    const wantCacheTab = hasCacheSettingsSlot();
+    if (!wantCacheTab && state.settingsActiveTab === 'cache') {
+      deactivateSettings();
+    }
     if (state.settingsActiveTab) {
       body.setAttribute('data-ekd-containment', 'settings');
       if (state.settingsHost && state.settingsHost.parentElement !== body) body.append(state.settingsHost);
     }
+    const expectedKinds = wantCacheTab ? ['cache', 'kimicode-plus'] : ['kimicode-plus'];
     const injected = [...state.settingsTabs.values()];
-    if (injected.length === 2 && injected.every(button => button.isConnected)) {
+    if (
+      state.settingsTabs.size === expectedKinds.length
+      && expectedKinds.every(kind => state.settingsTabs.get(kind)?.isConnected)
+    ) {
       if (state.settingsActiveTab) markSettingsActive();
       return;
     }
@@ -1218,7 +1155,7 @@ async function installNativeRenderer(options) {
     for (const stale of list.querySelectorAll('[data-ekd-settings-tab]')) stale.remove();
     state.settingsTabs.clear();
     const archived = module.findOfficialSettingsTab(document, 'archived');
-    const makeTab = (kind, label, paintIcon) => {
+    const makeTab = (kind, label, paintFn) => {
       const button = nativeTab.cloneNode(true);
       button.classList.remove('on');
       button.setAttribute('aria-selected', 'false');
@@ -1232,30 +1169,27 @@ async function installNativeRenderer(options) {
         event.stopPropagation();
         void activateSettings(kind);
       });
-      paintIcon(button);
+      paintFn(button);
       state.settingsTabs.set(kind, button);
       list.insertBefore(button, archived || null);
       return button;
     };
-    makeTab('cache', '缓存与用量', replaceCacheIcon);
+    if (wantCacheTab) makeTab('cache', '缓存与用量', replaceCacheIcon);
     makeTab('kimicode-plus', 'KimiCode+', replaceIcon);
     if (state.settingsActiveTab) markSettingsActive();
   }
-  const UPDATE_DISMISS_KEY = 'ekd:update-dismissed';
-  const UPDATE_VISIBLE_STATES = new Set(['available', 'downloading', 'verifying', 'restarting', 'rolled_back']);
-  const UPDATE_ICON = '<svg class="upd-pill-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"></path><path d="m7 10 5 5 5-5"></path><path d="M5 20h14"></path></svg>';
+
+  // --- Update pill & popover -----------------------------------------------
   function dismissedVersions() {
     try {
       const raw = window.localStorage.getItem(UPDATE_DISMISS_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
-      return new Set(Array.isArray(parsed) ? parsed.filter(item => typeof item === 'string' && item) : []);
+      return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string' && Boolean(item)) : []);
     } catch {
       return new Set();
     }
   }
   function readUpdateDismissed() {
-    // The most recently ignored version drives the pill; the stored set keeps
-    // older dismissals so a check that has not refreshed yet cannot resurface them.
     let latest = '';
     try {
       latest = window.sessionStorage.getItem(UPDATE_DISMISS_KEY) || '';
@@ -1270,9 +1204,7 @@ async function installNativeRenderer(options) {
       window.localStorage.setItem(UPDATE_DISMISS_KEY, JSON.stringify([...versions]));
       if (version) window.sessionStorage.setItem(UPDATE_DISMISS_KEY, version);
       else window.sessionStorage.removeItem(UPDATE_DISMISS_KEY);
-    } catch {
-      // Storage can be unavailable; dismissal is best effort.
-    }
+    } catch {}
   }
   function updateDismissed(status) {
     const version = status?.latestVersion;
@@ -1360,7 +1292,7 @@ async function installNativeRenderer(options) {
           container.append(list);
         }
         const li = document.createElement('li');
-        li.textContent = bullet[1];
+        li.textContent = bullet[1] ?? '';
         list.append(li);
         continue;
       }
@@ -1369,7 +1301,7 @@ async function installNativeRenderer(options) {
       if (heading) {
         const h = document.createElement('h5');
         h.className = 'ekd-upd-h';
-        h.textContent = heading[1];
+        h.textContent = heading[1] ?? '';
         container.append(h);
         continue;
       }
@@ -1379,13 +1311,11 @@ async function installNativeRenderer(options) {
       container.append(p);
     }
   }
-    function openExternal(url) {
+  function openExternal(url) {
     const safe = /^https?:\/\//i.test(String(url || '')) ? String(url) : '';
     if (!safe) return;
     void transport.request('host.openBrowser', { url: safe, mode: 'exec' })
       .catch(() => {
-        // No Electron main bridge (compatibility mode) or the browser window
-        // refused; handing the URL to the OS browser is the honest fallback.
         if (typeof window.open === 'function') window.open(safe, '_blank', 'noopener,noreferrer');
       });
   }
@@ -1393,9 +1323,6 @@ async function installNativeRenderer(options) {
     const popover = state.updatePopover;
     const status = state.updateStatus;
     if (!popover) return;
-    // The popover is rebuilt only when its shape changes. A download progress
-    // tick updates the number, the bar width and the message in place, so the
-    // scroll position of the release notes is preserved.
     const previous = state.updatePainted;
     const shape = status
       ? [status.state, status.error || '', status.note || '', status.cannotApplyReason || '', status.releaseNotes || '', status.releaseUrl || '', status.latestVersion || '', status.canApply ? '1' : '0'].join('|')
@@ -1405,10 +1332,8 @@ async function installNativeRenderer(options) {
       const fill = previous.fill;
       if (fill) fill.style.width = `${percent}%`;
       if (previous.progress) previous.progress.textContent = `正在下载更新… ${percent}%`;
-      // The heading carries the same percentage, so patching only the body would
-      // leave a stale number above a moving bar.
       if (previous.title) {
-        previous.title.textContent = status.state === 'available'
+        previous.title.textContent = status?.state === 'available'
           ? `发现新版本 v${status.latestVersion || ''}`
           : `KimiCode+ ${updatePillLabel(status)}`;
       }
@@ -1497,8 +1422,9 @@ async function installNativeRenderer(options) {
     const actions = document.createElement('div');
     actions.className = 'ekd-upd-actions';
     if (status.state === 'available' && status.latestVersion) {
+      const versionToDismiss = status.latestVersion;
       appendUpdateAction(actions, '忽略此版本', 'ekd-upd-secondary', () => {
-        writeUpdateDismissed(status.latestVersion);
+        writeUpdateDismissed(versionToDismiss);
         closeUpdatePopover();
         syncUpdatePill();
       });
@@ -1510,7 +1436,7 @@ async function installNativeRenderer(options) {
         body.querySelector('.ekd-upd-message.is-error')?.remove();
         void transport.request('update.apply')
           .then(next => { if (next && typeof next === 'object') applyUpdateStatus(next); })
-          .catch(error => {
+          .catch((error) => {
             applyButton.disabled = false;
             const text = document.createElement('p');
             text.className = 'ekd-upd-message is-error';
@@ -1535,12 +1461,12 @@ async function installNativeRenderer(options) {
     state.updatePopover = popover;
     paintUpdatePopover();
     positionUpdatePopover();
-    state.updateOutside = event => {
+    state.updateOutside = (event) => {
       const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-      if (path.includes(popover) || path.includes(state.updatePill)) return;
+      if (path.includes(popover) || (state.updatePill && path.includes(state.updatePill))) return;
       closeUpdatePopover();
     };
-    state.updateKeydown = event => {
+    state.updateKeydown = (event) => {
       if (event.key === 'Escape') closeUpdatePopover();
     };
     document.addEventListener('pointerdown', state.updateOutside, true);
@@ -1566,9 +1492,6 @@ async function installNativeRenderer(options) {
       state.updatePillDigest = '';
       return;
     }
-    // `ensure()` runs on every DOM mutation, and rewriting the pill's children
-    // here would post another mutation. Only touch the DOM when the rendered
-    // state actually changed.
     const digest = [
       status.state,
       updatePillLabel(status),
@@ -1615,8 +1538,6 @@ async function installNativeRenderer(options) {
   function applyUpdateStatus(status) {
     if (state.removed) return;
     if (!status || typeof status !== 'object' || typeof status.state !== 'string') {
-      // A read that answers with an envelope instead of a status must not wipe a
-      // pill the last real status produced.
       if (status === null) {
         state.updateStatus = null;
         syncUpdatePill();
@@ -1635,6 +1556,8 @@ async function installNativeRenderer(options) {
     state.updatePillDigest = '';
     state.updateStatus = null;
   }
+
+  // --- Session picker & official session switching -------------------------
   async function pickSession(exclude = []) {
     if (state.picker) { state.picker.close(); state.picker.remove(); }
     return new Promise((resolve, reject) => {
@@ -1662,7 +1585,7 @@ async function installNativeRenderer(options) {
           const result = await transport.request('sessions.list');
           if (settled) return;
           const listed = Array.isArray(result?.items) ? result.items : [];
-          const available = listed.filter(session => session && typeof session.id === 'string' && !exclude.includes(session.id));
+          const available = listed.filter((session) => session && typeof session.id === 'string' && !exclude.includes(session.id));
           if (!available.length && retries > 0) {
             retryTimer = setTimeout(() => void loadSessions(retries - 1), 500);
             return;
@@ -1702,15 +1625,15 @@ async function installNativeRenderer(options) {
           const button = document.createElement('button');
           button.type = 'button';
           button.dataset.sessionId = session.id;
-          const title = document.createElement('strong'); title.textContent = session.title || session.id.slice(0, 8);
+          const titleEl = document.createElement('strong'); titleEl.textContent = session.title || session.id.slice(0, 8);
           const detail = document.createElement('small'); detail.textContent = session.cwd || session.id;
-          button.append(title, detail);
+          button.append(titleEl, detail);
           button.addEventListener('click', () => finish(session.id));
           list.append(button);
         }
       }
       input.addEventListener('input', render);
-      dialog.querySelector('.ekd-picker-close').addEventListener('click', () => finish());
+      dialog.querySelector('.ekd-picker-close')?.addEventListener('click', () => finish());
       dialog.addEventListener('close', () => finish(), { once: true });
       state.picker = dialog;
       document.body.append(dialog);
@@ -1725,7 +1648,7 @@ async function installNativeRenderer(options) {
     return activateSession(id);
   }
   function activateSession(id) {
-    const element = probe('官方会话行', () => [...document.querySelectorAll('[data-session-id]')].find(item => item.dataset.sessionId === id)?.querySelector('.row'), undefined);
+    const element = probe('官方会话行', () => [...document.querySelectorAll('[data-session-id]')].find(item => (item).dataset.sessionId === id)?.querySelector('.row'), undefined);
     if (element) element.click();
     else {
       const store = piniaStore('kimi.sessions');
@@ -1740,149 +1663,10 @@ async function installNativeRenderer(options) {
     if (activeSession() !== id) throw new Error('官方宿主没有接受会话切换');
     return { opened: true };
   }
+
+  // --- Style injection & entry mount manager -------------------------------
   const nativeStyle = document.createElement('style');
-  nativeStyle.textContent = `
-    /* light-dark() resolves from the element's color-scheme property, not from
-       the host's data attribute. A standalone window is about:blank, so nothing
-       else declares it there and every light-dark() fallback painted white in
-       dark mode. */
-    html[data-color-scheme="dark"]{color-scheme:dark}
-    html[data-color-scheme="light"]{color-scheme:light}
-    [data-ekd-containment=sessions]>:not(.ekd-session-host),[data-ekd-containment=settings]>:not(.ekd-settings-mount){display:none!important}
-    .ekd-session-host{
-      --ekd-composer-radius:var(--radius-composer,32px);
-      --ekd-composer-corner:var(--corner-shape-composer,superellipse(1.5));
-      --ekd-composer-bg:var(--color-composer-bg,light-dark(#fff,#1f1f1f));
-      --ekd-composer-line:var(--color-composer-line,light-dark(#0002,#fff2));
-      --ekd-composer-focus:var(--color-composer-focus-line,light-dark(#0004,#fff4));
-      --ekd-composer-control:36px;
-      --ekd-hairline:var(--p-hairline,1px);
-      --ekd-divider:var(--color-line,light-dark(#0002,#fff2));
-      display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;
-      padding-top:var(--ekd-header-h,0px);box-sizing:border-box;-webkit-app-region:no-drag
-    }
-    header.chat-header~.chat-layout .ekd-session-host,header.chat-header~.ekd-session-host{padding-top:0}
-    .pt-body[data-ekdp-panel]>:not(.ekdp-panel-host){display:none!important}
-    .pt-body[data-ekdp-panel]>.ekdp-panel-host[hidden]{display:none!important}
-    .ekdp-panel-host{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden}
-    .ekdp-main-split{display:flex;flex:1 1 auto;min-width:0;min-height:0;width:100%;overflow:hidden}
-    .ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-native,.ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-splitter{display:none!important}
-    .ekdp-main-split[data-ekdp-mode="page"]>.ekdp-main-pane{flex:1 1 auto;width:100%;padding-top:44px;box-sizing:border-box;-webkit-app-region:no-drag}
-    .ekdp-main-split[data-ekdp-mode="split"]>.ekdp-main-pane{padding-top:44px;box-sizing:border-box;-webkit-app-region:no-drag}
-    header.chat-header~.chat-layout .ekdp-main-split>.ekdp-main-pane,header.chat-header~.ekdp-main-split>.ekdp-main-pane{padding-top:0}
-    .ekdp-main-native{display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0}
-    .ekdp-main-pane{display:flex;flex:0 0 auto;flex-direction:column;min-width:0;min-height:0;background:var(--color-bg,light-dark(#fff,#121212))}
-    .ekdp-main-splitter{flex:0 0 5px;cursor:col-resize;background:var(--color-line,#8884);opacity:.55;touch-action:none}
-    .ekdp-main-splitter:hover,.ekdp-main-splitter:focus-visible,.ekdp-main-splitter.dragging{opacity:1;outline:none;background:var(--blue,#5b8def)}
-    #ekdp-floating-layer,.ekdp-floating-layer{position:fixed;inset:0;pointer-events:none;z-index:9000}
-    .ekdp-slot-floating{pointer-events:auto}
-    .ekdp-slot-composer-toolbar{display:inline-flex;flex-direction:row;align-items:center;gap:4px}
-    .ekdp-slot-settings-fallback{display:flex;flex-direction:column;gap:8px;padding:12px 16px;border:1px solid var(--color-line,rgba(128,128,128,.22));border-radius:12px;background:var(--color-surface,transparent)}
-    /* The official settings body is a fixed-height box that does not scroll. The
-       mount therefore owns the scroll for the enhanced page only: it is clamped to
-       the body's height and scrolls its own content. Without this the tail of the
-       panel sits below the dialog and cannot be reached by wheel, keyboard or
-       scripted scrolling. flex:1 1 auto covers a flex body, max-height:100% covers
-       a block body; both resolve against the body's definite height. */
-    .ekd-settings-mount{display:block;width:100%;min-width:0;min-height:0;flex:1 1 auto;max-height:100%;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-text-faint,#888) 38%,transparent) transparent}
-    .ekd-settings-mount::-webkit-scrollbar{width:6px;height:6px}
-    .ekd-settings-mount::-webkit-scrollbar-track{background:transparent}
-    .ekd-settings-mount::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-text-faint,#888) 34%,transparent);border-radius:9999px}
-    .ekd-settings-mount::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--color-text-faint,#888) 52%,transparent)}
-    .ekd-settings-mount::-webkit-scrollbar-corner{background:transparent}
-    .ekd-official-section{display:block;width:100%;min-width:0;box-sizing:border-box;padding:var(--space-4,16px) 0}
-    .panel>.ekd-official-section:first-child,.plugins-panel>.ekd-official-section[data-ekd-official-section="plugins"]{padding-top:0}
-    .plugins-panel[data-ekd-plugins-segmented="true"]:not(.ekd-plugins-active)>[data-ekd-official-section="plugins"]{display:none!important}
-    .plugins-panel.ekd-plugins-active>:not(.pp-panel-title):not(.pp-toolbar):not([data-ekd-official-section="plugins"]){display:none!important}
-    .plugins-panel.ekd-plugins-active .pp-tools{visibility:hidden;pointer-events:none}
-    .ui-seg[data-ekd-plugins-active="true"] .ui-seg__item:not([data-ekd-plugins-tab]){background:transparent!important;box-shadow:none!important;color:var(--color-text-muted,var(--color-text-faint,inherit))!important}
-    .ui-seg[data-ekd-plugins-active="true"] .ui-seg__indicator{opacity:0!important;pointer-events:none}
-    .ekd-native-entry{position:relative}
-    .ekd-session-picker{width:min(520px,calc(100vw - 40px));max-height:min(680px,calc(100vh - 60px));padding:0;border:1px solid var(--color-line,#8884);border-radius:8px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#121212))));color:var(--color-text,light-dark(#1a1c20,#eee));font:13px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 50px rgba(0,0,0,.24)}
-    .ekd-session-picker::backdrop{background:rgba(0,0,0,.36)}
-    .ekd-picker-head{display:flex;gap:16px;padding:18px 18px 12px;border-bottom:1px solid var(--color-line,#8883)}
-    .ekd-picker-head strong{font-size:15px}.ekd-picker-head p{margin:4px 0 0;color:var(--color-text-secondary,#aaa);font-size:12px}
-    .ekd-picker-close{margin-left:auto;width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:20px;cursor:pointer}
-    .ekd-picker-close:hover{background:var(--color-hover,#8882)}
-    .ekd-picker-search{display:flex;align-items:center;gap:10px;margin:12px 18px;padding:0 10px;border:1px solid var(--color-line,#8884);border-radius:6px;color:var(--color-text-secondary,#aaa);font-size:12px}
-    .ekd-picker-search input{flex:1;min-width:0;height:32px;border:0;outline:0;background:transparent;color:inherit;font:inherit}
-    .ekd-picker-list{max-height:380px;overflow:auto;padding:0 10px}
-    .ekd-picker-list button{display:block;width:100%;padding:10px;border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;cursor:pointer}
-    .ekd-picker-list button:hover,.ekd-picker-list button:focus-visible{background:var(--color-hover,#8882)}
-    .ekd-picker-list strong,.ekd-picker-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .ekd-picker-list small{margin-top:2px;color:var(--color-text-secondary,#aaa);font-size:11px}
-    .ekd-picker-foot,.ekd-picker-empty{margin:10px 18px 16px;color:var(--color-text-secondary,#aaa);font-size:11px}
-    .ekd-account-menu-sep{height:1px;margin:4px 6px;background:var(--color-line,rgba(128,128,128,.22))}
-    .ekd-account-menu-title{padding:4px 10px 3px;color:var(--color-text-secondary,#8e8e93);font-size:11px;font-weight:500;letter-spacing:.02em;user-select:none}
-    .ekd-account-menu-item{display:flex;align-items:center;gap:8px;width:100%;height:30px;margin:0;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--color-text,inherit);font:13px/1.4 var(--font-ui,system-ui);text-align:left;cursor:pointer;appearance:none;-webkit-appearance:none;box-sizing:border-box}
-    .ekd-account-menu-item:hover,.ekd-account-menu-item:focus-visible{background:var(--color-hover,rgba(128,128,128,.16));outline:none}
-    .ekd-account-menu-avatar{flex:none;width:18px;height:18px;border-radius:50%;object-fit:cover;border:1px solid var(--color-line,#8883)}
-    .ekd-account-menu-avatar.is-fallback{display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;background:color-mix(in srgb,var(--color-accent,#5b8def) 18%,transparent);color:var(--color-text,inherit)}
-    .ekd-account-menu-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
-    .ekd-account-menu-meta{flex:none;font-size:11px;color:var(--color-text-secondary,#8e8e93)}
-    .ekd-account-menu-check{flex:none;color:var(--success,#27865a);font-size:12px;font-weight:600}
-    .ekd-si-keepalive-wrap{position:relative;padding:8px 0 10px;border-bottom:1px solid var(--color-line,rgba(128,128,128,.22))}
-    .ekd-keepalive-line{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;margin:0;padding:4px 16px;border:0;border-radius:6px;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,#8e8e93));font:12px/1.4 var(--font-ui,system-ui);text-align:left;cursor:pointer;appearance:none;-webkit-appearance:none;box-sizing:border-box;transition:background 120ms ease,color 120ms ease}
-    .ekd-keepalive-line:hover,.ekd-keepalive-line:focus-visible{background:var(--color-hover,rgba(128,128,128,.14));color:var(--color-text,inherit);outline:none}
-    .ekd-keepalive-icon{flex:none;color:var(--color-text-faint,currentColor)}
-    .ekd-keepalive-label{flex:none;white-space:nowrap}
-    .ekd-keepalive-status{flex:1;min-width:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--color-text-faint,#8e8e93)}
-    .ekd-keepalive-status.is-ok,.ekd-keepalive-status.is-active{color:var(--color-success,var(--success,#27865a))}
-    .ekd-keepalive-status.is-warn{color:var(--color-warning,var(--warning,#b4761f))}
-    .ekd-keepalive-status.is-error{color:var(--color-danger,var(--danger,#c64b52))}
-    .ekd-keepalive-popover{position:fixed;z-index:2147483000}
-    .ch-tail .upd-pill{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border:0;border-radius:9999px;font:500 11.5px/1 var(--font-ui,system-ui);white-space:nowrap;cursor:pointer;background:var(--color-warning,#d9822b);color:var(--color-text-on-accent,#fff);transition:filter 120ms ease;-webkit-app-region:no-drag}
-    .ch-tail .upd-pill:hover{filter:brightness(1.08)}
-    .ch-tail .upd-pill:focus-visible{outline:none;box-shadow:var(--p-focus-ring,0 0 0 2px color-mix(in srgb,var(--color-accent,#5b8def) 55%,transparent))}
-    .ch-tail .upd-pill[data-state="downloading"],.ch-tail .upd-pill[data-state="verifying"],.ch-tail .upd-pill[data-state="restarting"]{background:var(--color-accent,#5b8def);color:var(--color-text-on-accent,#fff)}
-    .ch-tail .upd-pill[data-state="rolled_back"]{background:var(--color-danger,#c64b52);color:var(--color-text-on-accent,#fff)}
-    .ch-tail .upd-pill .upd-pill-icon-wrap{display:inline-flex;flex:none;align-items:center;justify-content:center}
-    .ch-tail .upd-pill .upd-pill-icon{flex:none;color:currentColor}
-    .ch-tail .upd-pill .upd-pill-text{font-variant-numeric:tabular-nums}
-    .ekd-upd-pop{position:fixed;z-index:2147483000;box-sizing:border-box;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
-    .ekd-upd-head{display:flex;align-items:flex-start;gap:10px}
-    .ekd-upd-heading{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
-    .ekd-upd-title{font-size:13.5px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
-    .ekd-upd-meta{font-size:11.5px;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93))}
-    .ekd-upd-close{flex:none;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:16px/1 var(--font-ui,system-ui);cursor:pointer}
-    .ekd-upd-close:hover{background:var(--color-hover,rgba(128,128,128,.16));color:var(--color-text,light-dark(#1a1c20,#eee))}
-    .ekd-upd-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
-    .ekd-upd-message{margin:0;font-size:12px;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));word-break:break-word}
-    .ekd-upd-message.is-error{color:var(--color-danger,#c64b52)}
-    .ekd-upd-bar{height:4px;border-radius:9999px;background:color-mix(in srgb,var(--color-text-faint,#888) 22%,transparent);overflow:hidden}
-    .ekd-upd-bar>span{display:block;height:100%;border-radius:9999px;background:var(--color-accent,#5b8def);transition:width 200ms ease}
-    .ekd-upd-notes{margin:0;padding-top:10px;border-top:1px solid var(--color-line,rgba(128,128,128,.24))}
-    .ekd-upd-notes-title{margin:0 0 6px;font-size:11.5px;font-weight:500;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93))}
-    .ekd-upd-notes-body{margin:0;max-height:min(280px,38vh);overflow-y:auto;font:12px/1.6 var(--font-ui,system-ui);color:var(--color-text,light-dark(#1a1c20,#eee));scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-text-faint,#888) 38%,transparent) transparent}
-    .ekd-upd-notes-body::-webkit-scrollbar{width:6px}
-    .ekd-upd-notes-body::-webkit-scrollbar-track{background:transparent}
-    .ekd-upd-notes-body::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-text-faint,#888) 34%,transparent);border-radius:9999px}
-    .ekd-upd-list{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px}
-    .ekd-upd-list li{margin:0}
-    .ekd-upd-h{margin:8px 0 4px;font-size:12px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
-    .ekd-upd-h:first-child{margin-top:0}
-    .ekd-upd-p{margin:0 0 6px}
-    .ekd-upd-p:last-child{margin-bottom:0}
-    .ekd-upd-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--color-line,rgba(128,128,128,.2))}
-    .ekd-upd-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-    .ekd-upd-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto}
-    .ekd-upd-secondary{height:30px;padding:0 10px;border:1px solid var(--color-line,rgba(128,128,128,.28));border-radius:8px;background:transparent;color:var(--color-text,light-dark(#1a1c20,#eee));font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
-    .ekd-upd-secondary:hover{background:var(--color-hover,rgba(128,128,128,.12))}
-    .ekd-upd-primary{height:30px;padding:0 12px;border:0;border-radius:8px;background:var(--color-accent,#2563eb);color:var(--color-text-on-accent,#fff);font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
-    .ekd-upd-primary:hover{filter:brightness(1.08)}
-    .ekd-upd-primary:disabled{opacity:.6;cursor:default}
-    .ekd-upd-link{padding:0;border:0;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:11.5px/1.4 var(--font-ui,system-ui);cursor:pointer}
-    .ekd-upd-link:hover{color:var(--color-text,light-dark(#1a1c20,#eee));text-decoration:underline}
-    .ekd-toast-stack{position:fixed;right:18px;bottom:18px;z-index:2147483001;display:flex;flex-direction:column;gap:8px;max-width:360px}
-    .ekd-toast{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:12px;border:1px solid var(--color-line,rgba(128,128,128,.28));background:var(--color-surface-raised,var(--color-surface,light-dark(#fff,#222)));color:var(--color-text,light-dark(#1a1c20,#eee));box-shadow:0 8px 24px light-dark(rgba(15,23,42,.12),rgba(0,0,0,.28));font:12.5px/1.45 var(--font-ui,system-ui)}
-    .ekd-toast.is-warning{border-color:color-mix(in srgb,var(--color-warning,#b4761f) 45%,var(--color-line,#8884))}
-    .ekd-toast.is-error{border-color:color-mix(in srgb,var(--color-danger,#c64b52) 45%,var(--color-line,#8884))}
-    .ekd-toast-body{flex:1;min-width:0}
-    .ekd-toast-body strong{display:block;font-weight:600;margin-bottom:2px}
-    .ekd-toast-body p{margin:0;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)))}
-    .ekd-toast-close{flex:none;border:0;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font-size:16px;line-height:1;cursor:pointer;padding:0 2px}
-    @media(prefers-reduced-motion:reduce){.ekd-session-picker{scroll-behavior:auto}}
-  `;
+  nativeStyle.textContent = NATIVE_RENDERER_STYLES;
   document.head.append(nativeStyle);
   if (!state.removed && !isStale()) {
     if (typeof module.ensureUIKitStyles === 'function') {
@@ -1892,42 +1676,15 @@ async function installNativeRenderer(options) {
       nativeStyle.textContent += '\n' + module.UI_KIT_STYLES;
     }
   }
-  // Entry rows are cloned from official rows by the host module. The module owns
-  // only reconciliation; this renderer keeps the single MutationObserver and asks
-  // for a sync from `ensure()`.
   state.entryMount = module.createEntryMountManager({
     document,
     openPanel: () => panelContract()?.showPanel?.(),
     onError: (pluginId, error) => {
-      if (pluginId) { noteFault(pluginId, error, error?.[FAULT_IDENTITY_SYMBOL]); return; }
+      if (pluginId) { pluginHooks.noteFault(pluginId, error, error?.[FAULT_IDENTITY_SYMBOL]); return; }
       if (error?.message !== '已取消选择') console.warn('native entry failed', error?.message || error);
     },
   });
-  const SETTINGS_ICON = 'm12 3 2.5 5 5.5 1-4 4 .8 5.5L12 16l-4.8 2.5L8 13 4 9l5.5-1L12 3Z';
-  const CACHE_ICON = 'M4 19V5 M4 19h16 M8 16v-4 M12 16V8 M16 16v-6';
-  function paintIcon(button, path) {
-    const existing = button.querySelector('svg');
-    if (!existing) return;
-    existing.setAttribute('viewBox', '0 0 24 24');
-    existing.setAttribute('fill', 'none');
-    existing.setAttribute('stroke', 'currentColor');
-    existing.setAttribute('stroke-width', '1.6');
-    existing.setAttribute('stroke-linecap', 'round');
-    existing.setAttribute('stroke-linejoin', 'round');
-    existing.innerHTML = '<path d="' + path + '"></path>';
-  }
-  function replaceIcon(button) {
-    paintIcon(button, SETTINGS_ICON);
-  }
-  function replaceCacheIcon(button) {
-    paintIcon(button, CACHE_ICON);
-  }
-  // The built-in same-screen entry is the only entry this file still owns. Plugin
-  // entries arrive as definitions from their own code, so disabling a plugin
-  // removes both the plan and the row without a hardcoded planner surface here.
-  const ENTRY_ICONS = {
-    split: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z M12 4v16',
-  };
+
   function builtinEntryPlans() {
     if (!state.features.multiSession) return [];
     return [{
@@ -1954,7 +1711,7 @@ async function installNativeRenderer(options) {
         try {
           return await entry.definition.open();
         } catch (error) {
-          const wrapped = error instanceof Error ? error : new Error(String(error));
+          const wrapped = (error instanceof Error ? error : new Error(String(error)));
           if (!wrapped.code) wrapped.code = 'PLUGIN_ENTRY_FAILED';
           wrapped[FAULT_IDENTITY_SYMBOL] = entry.faultIdentity;
           throw wrapped;
@@ -1973,7 +1730,7 @@ async function installNativeRenderer(options) {
         try {
           return await entry.definition.open();
         } catch (error) {
-          const wrapped = error instanceof Error ? error : new Error(String(error));
+          const wrapped = (error instanceof Error ? error : new Error(String(error)));
           if (!wrapped.code) wrapped.code = 'PLUGIN_ENTRY_FAILED';
           wrapped[FAULT_IDENTITY_SYMBOL] = entry.faultIdentity;
           throw wrapped;
@@ -1981,7 +1738,6 @@ async function installNativeRenderer(options) {
       },
     }));
   }
-  let lastOverlayPayload = '';
   function allEntryPlans() {
     return [...builtinEntryPlans(), ...pluginEntryPlans()];
   }
@@ -1998,8 +1754,8 @@ async function installNativeRenderer(options) {
     if (!plan) return false;
     void Promise.resolve()
       .then(() => plan.open())
-      .catch(error => {
-        if (plan.pluginId) { noteFault(plan.pluginId, error, error?.[FAULT_IDENTITY_SYMBOL] || plan.faultIdentity); return; }
+      .catch((error) => {
+        if (plan.pluginId) { pluginHooks.noteFault(plan.pluginId, error, error?.[FAULT_IDENTITY_SYMBOL] || plan.faultIdentity); return; }
         if (error?.message !== '已取消选择') console.warn('native entry failed', error?.message || error);
       });
     return true;
@@ -2040,7 +1796,10 @@ async function installNativeRenderer(options) {
       if (state.sessionContainer) closeSessions();
       removeEntry('split');
     }
-    if (!initial && previous.multiSession !== state.features.multiSession) ensure();
+    if (!initial && previous.multiSession !== state.features.multiSession) {
+      ensure();
+      void syncActiveSessionWatch(shouldWatchActiveSession(state) ? activeSession() : '');
+    }
   }
   async function refreshFeatures() {
     try {
@@ -2049,539 +1808,8 @@ async function installNativeRenderer(options) {
       applyFeatures(null, true);
     }
   }
-  // The official host re-renders its lists on its own schedule. The entry mount
-  // reconciles every container on each sync, so a re-rendered session-info group
-  // gets its plugin row back without a stale module-level reference deciding
-  // whether it "already exists".
-  function triggerSlotIfAvailable(slot) {
-    if (!state.plugins?.triggerSlot) return;
-    void state.plugins.triggerSlot(slot).catch(() => {});
-  }
-  function triggerVisibleSlots() {
-    if (!state.plugins?.triggerSlot) return;
-    const hasSidebarFooter = Boolean(document.querySelector('.side-footer')?.parentElement);
-    const hasSidebarNavButtons = typeof module.findSidebarNewChatButtons === 'function'
-      ? module.findSidebarNewChatButtons(document).length > 0
-      : Boolean(document.querySelector('button.btn-new-chat'));
-    const hasSidebarShell = Boolean(document.querySelector('.side, .sidebar-actions, aside.sidebar, nav.sidebar'));
-    const hasSidebar = hasSidebarFooter || hasSidebarNavButtons || hasSidebarShell;
-    const hasEntrySurface = Boolean(
-      hasSidebar
-      || (typeof module.findSessionInfoAvailableContainers === 'function' && module.findSessionInfoAvailableContainers(document).length > 0)
-      || (typeof module.findRightPanelContainers === 'function' && module.findRightPanelContainers(document).length > 0)
-      || document.querySelector('aside.session-info, .sit-section, .pt-body .pl, .panel-add-menu'),
-    );
-    const hasMainArea = Boolean(document.querySelector('.chat-main, .chat'));
-    const hasLayout = Boolean(
-      hasMainArea
-      || hasSidebar
-      || document.querySelector('#app, .app-shell, .chat-layout, .pt-shell, button.sidebar-toggle-btn, button.custom-sidebar-toggle, button.ch-collapse'),
-    );
-    const hasRightPanel = Boolean(
-      document.querySelector('.pt-shell, .pt-body, .ptb-tabs')
-      || state.popoutRoot
-      || state.pluginPanels.size > 0,
-    );
-    const hasSettingsDialog = Boolean(
-      state.settingsDialog
-      || document.querySelector('.settings-dialog, [role="dialog"] .settings-region, [role="dialog"] .settings-tab-list'),
-    );
-    const hasSettingsSurface = Boolean(
-      hasSettingsDialog
-      || state.settingsBody
-      || state.settingsHost
-      || state.pluginSettings.size > 0
-      || document.querySelector('.ekd-settings-mount, [data-ekd-settings-slot-fallback]'),
-    );
-    const hasComposer = Boolean(document.querySelector('.composer-card, .composer'));
-    const hasThinking = Boolean(document.querySelector('.think, [data-ekdp-thinking], [data-ekdp-thinking-root]'));
-    const hasMessage = Boolean(document.querySelector('.u-turn, .a-msg, .chat-messages, .msg-list, .message-list'));
 
-    if (hasSidebar) {
-      triggerSlotIfAvailable('sidebar');
-      triggerSlotIfAvailable('sidebar-nav');
-    } else if (hasSidebarNavButtons) {
-      triggerSlotIfAvailable('sidebar-nav');
-    }
-    if (hasEntrySurface) triggerSlotIfAvailable('entry');
-    if (hasMainArea) triggerSlotIfAvailable('main-area');
-    if (hasLayout) triggerSlotIfAvailable('layout');
-    if (hasRightPanel) triggerSlotIfAvailable('right-panel');
-    if (hasSettingsSurface) {
-      triggerSlotIfAvailable('settings');
-      triggerSlotIfAvailable('settings-slot');
-    }
-    if (hasComposer) triggerSlotIfAvailable('composer-toolbar');
-    if (document.body) triggerSlotIfAvailable('floating');
-    if (hasThinking) triggerSlotIfAvailable('thinking');
-    if (hasMessage) triggerSlotIfAvailable('message');
-  }
-  function syncNativeEntries() {
-    try {
-      syncNativeEntriesInner();
-    } catch (error) {
-      contractDegraded('官方界面同步', error);
-    }
-    triggerVisibleSlots();
-  }
-  function syncNativeEntriesInner() {
-    const firstEvaluation = state.contracts === null;
-    const evaluation = module.evaluateDOMContracts(document, state.contractState);
-    state.contractState = evaluation.state;
-    state.contracts = evaluation;
-    const gates = {
-      sessionInfo: evaluation.byId['dom.session_info_available']?.status !== 'disabled',
-      rightPanel: evaluation.byId['dom.right_panel']?.status !== 'disabled',
-      sidebarNav: evaluation.byId['dom.sidebar_nav']?.status !== 'disabled',
-    };
-    syncEntryMount(gates);
-    // The sidebar cache widget used to be mounted here. It is now the preinstalled
-    // Monitor plugin, which mounts through the plugin runtime's own sidebar slot,
-    // so this file owns no cache surface and no private channel for one.
-    if (evaluation.byId['dom.sidebar_footer']?.status === 'disabled') {
-      for (const anchor of document.querySelectorAll('[data-ekdp-sidebar-anchor]')) anchor.remove();
-    }
-    if (evaluation.byId['dom.settings_dialog']?.status === 'disabled') {
-      deactivateSettings();
-      detachSettings();
-    } else {
-      syncSettingsTab();
-      syncOfficialSettingsSections(evaluation);
-    }
-    if (evaluation.byId['dom.settings_providers']?.status === 'disabled') {
-      state.providerEnhance?.setEnabled?.(false);
-      state.providerEnhance?.clearDecorations?.();
-    } else {
-      state.providerEnhance?.setEnabled?.(true);
-    }
-    syncAccountMenu(evaluation);
-    syncSessionInfoKeepAlive();
-    syncUpdatePill();
-    if (!gates.rightPanel) {
-      if (state.activePluginPanel) deactivatePluginPanel(state.activePluginPanel, false);
-      for (const entry of state.pluginPanels.values()) {
-        if (entry.wrapper.isConnected) entry.wrapper.remove();
-      }
-    } else {
-      if (state.activePluginPanel && panelContract()?.activeTabId?.value) {
-        deactivatePluginPanel(state.activePluginPanel, false);
-      }
-      for (const [id, entry] of state.pluginPanels) {
-        syncPluginPanelTab(entry);
-        if (state.activePluginPanel === id) {
-          const body = panelBody();
-          if (body) {
-            body.dataset.ekdpPanel = id;
-            if (entry.host.parentElement !== body) body.append(entry.host);
-          }
-        }
-      }
-    }
-    if (state.sessionContainer && !state.sessionContainer.isConnected) closeSessions();
-    if (state.sessionContainer) {
-      state.sessionContainer.setAttribute('data-ekd-containment', 'sessions');
-      syncSessionHeader();
-    }
-    const composer = document.querySelector('.composer-card, .composer');
-    syncPluginSettingsSlots(evaluation);
-    scheduleContractReport([...evaluation.probes, composerStyleProbe(composer)], firstEvaluation || Boolean(module.findSettingsDialogParts(document)));
-  }
-  const legacyZombieTimers = [];
-  function reclaimLegacyZombie() {
-    if (state.removed || isStale() || !publishedUI) return;
-    const current = window.__ekdNativeUI;
-    if (!current || current === publishedUI || current === pendingUI) return;
-    window.__ekdNativeUI = publishedUI;
-    if (typeof current.remove === 'function') {
-      void Promise.resolve()
-        .then(() => current.remove())
-        .catch(() => {})
-        .finally(() => {
-          if (!state.removed && !isStale()) {
-            if (window.__ekdNativeUI !== publishedUI) window.__ekdNativeUI = publishedUI;
-            if (publishedPlugins && window.__ekdPlugins !== publishedPlugins) window.__ekdPlugins = publishedPlugins;
-            if (publishedBrowserNav && window.__ekdPluginBrowserNavigated !== publishedBrowserNav) window.__ekdPluginBrowserNavigated = publishedBrowserNav;
-            queueMicrotask(() => { if (!state.removed && !isStale()) ensure(); });
-          }
-        });
-    }
-  }
-  function ensure() {
-    if (state.removed || isStale()) {
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
-      return;
-    }
-    // Every observed DOM change used to run a full contract evaluation in the
-    // same microtask, so a typing session could queue dozens of passes. One
-    // animation frame consolidates them into a single sync.
-    if (state.ensureFrame !== null) return;
-    const run = () => {
-      state.ensureFrame = null;
-      if (state.removed || isStale()) return;
-      runEnsure();
-    };
-    state.ensureFrame = typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame(run)
-      : setTimeout(run, 16);
-    state.ensureCancel = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
-  }
-  function runEnsure() {
-    if (state.removed || isStale()) {
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
-      return;
-    }
-    reclaimLegacyZombie();
-    state.observer?.disconnect();
-    state.settingsObserver?.disconnect();
-    try {
-      syncNativeEntries();
-    } finally {
-      if (!state.removed && !isStale()) {
-        state.observer?.observe(document.body, { childList: true, subtree: true });
-        if (state.settingsDialog?.isConnected && state.settingsObserver) {
-          state.settingsObserver.observe(state.settingsDialog, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
-          });
-        }
-      }
-    }
-  }
-  let watchChain = Promise.resolve();
-  let nativeTabClick = null;
-  let sidebarResetClick = null;
-  let settingsTabClick = null;
-  let settingsScroll = null;
-  let onConfigSaved = null;
-  let onAccountSwitched = null;
-  let removePromise = null;
-  state.remove = () => (removePromise ??= (async () => {
-    if (state.removed) return;
-    state.removed = true;
-    if (state.ensureFrame !== null) {
-      state.ensureCancel?.(state.ensureFrame);
-      state.ensureFrame = null;
-    }
-    while (legacyZombieTimers.length > 0) clearTimeout(legacyZombieTimers.pop());
-    state.observer?.disconnect();
-    state.settingsObserver?.disconnect();
-    state.settingsObserver = null;
-    state.unsubscribeSession?.();
-    state.unsubscribeConfig?.();
-    state.unsubscribeAccounts?.();
-    state.unsubscribeKeepAlive?.();
-    state.unsubscribeAutomation?.();
-    state.unsubscribeSchedule?.();
-    state.unsubscribeFeatures?.();
-    state.unsubscribePlugins?.();
-    disposeUpdateSurface();
-    state.channel?.close();
-    if (onConfigSaved) window.removeEventListener('ekd:config-saved', onConfigSaved);
-    if (onAccountSwitched) window.removeEventListener('ekd:account-switched', onAccountSwitched);
-    closeAccountSwitchModal();
-    closeKeepAliveMenu();
-    for (const node of document.querySelectorAll('[data-ekd-account-menu],[data-ekd-keepalive-row],[data-ekd-keepalive-wrap],[data-ekd-toast-stack],[data-ekd-update-pill],[data-ekd-update-popover],[data-ekd-plugins-tab],[data-ekd-settings-tab],[data-ekd-official-section],[data-ekd-account-modal],[data-ekd-keepalive-popover]')) node.remove();
-    document.removeEventListener('visibilitychange', pluginRefresh);
-    window.removeEventListener('focus', pluginRefresh);
-    for (const activating of [...state.pluginActivating.values()]) activating.cancel();
-    state.pluginActivating.clear();
-    for (const release of [...state.pluginReleases.values()]) release();
-    for (const entry of [...state.pluginPanels.values()]) entry.dispose?.();
-    state.pluginPanels.clear();
-    for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
-    state.pluginMainAreas.clear();
-    for (const slotEntry of [...state.pluginSettingsSlots.values()]) slotEntry.dispose?.();
-    state.pluginSettingsSlots.clear();
-    document.querySelector('#ekdp-floating-layer')?.remove();
-    state.faultBreaker?.clear?.();
-    state.pluginEntries.clear();
-    state.pluginReleases.clear();
-    state.pluginRevisions.clear();
-    state.pluginCoreRevisions?.clear();
-    state.pluginActivationErrors?.clear();
-    for (const req of [...state.pluginSettingsRequests.values()]) {
-      req.cancelled = true;
-      req.disposeOwned?.();
-    }
-    state.pluginSettingsRequests.clear();
-    for (const release of [...state.pluginSettings.values()]) release.dispose();
-    state.pluginSettings.clear();
-    state.browserNavListeners.clear();
-    if (publishedBrowserNav && window.__ekdPluginBrowserNavigated === publishedBrowserNav) delete window.__ekdPluginBrowserNavigated;
-    state.plugins?.dispose();
-    state.plugins = null;
-    pluginBridgeListeners.clear();
-    if (publishedPlugins && window.__ekdPlugins === publishedPlugins) delete window.__ekdPlugins;
-    if (nativeTabClick) document.removeEventListener('click', nativeTabClick, true);
-    if (sidebarResetClick) document.removeEventListener('click', sidebarResetClick, true);
-    if (settingsTabClick) document.removeEventListener('click', settingsTabClick, true);
-    if (settingsScroll) document.removeEventListener('scroll', settingsScroll, true);
-    clearTimeout(state.settingsScrollTimer);
-    clearTimeout(state.contractReportTimer);
-    state.contractReportTimer = null;
-    state.picker?.close();
-    deactivateSettings();
-    detachSettings();
-    closeSessions();
-    for (const handle of [...state.handles]) unmountHandle(handle);
-    state.entryMount?.dispose();
-    state.entryMount = null;
-    state.pluginSidebarNav.clear();
-    lastOverlayPayload = '';
-    syncOverlayEntries([]);
-    state.providerEnhance?.remove();
-    state.providerEnhance = null;
-    nativeStyle.remove();
-    state.kitStyles?.dispose?.();
-    state.kitStyles = null;
-    document.head?.querySelector?.('style[data-ekd-kit-styles]')?.remove?.();
-    URL.revokeObjectURL(moduleURL);
-    if ((publishedUI && window.__ekdNativeUI === publishedUI) || window.__ekdNativeUI === pendingUI) delete window.__ekdNativeUI;
-    await Promise.race([unwatchActiveSession(), new Promise(resolve => setTimeout(resolve, 250))]);
-  })());
-  activeRemove = state.remove;
-  if (isStale()) {
-    await state.remove();
-    return { status: 'removed', surface: options.surface || 'host', domRevision: 1 };
-  }
-  nativeTabClick = event => {
-    const clickedNative = event.target.closest('.ptb-tab:not([data-ekdp-plugin-panel])')
-      || event.target.closest('.sit-link:not([data-ekd-entry]), .pt-body .pl button.ui-menu-item:not([data-ekd-entry])');
-    if (!clickedNative) return;
-    if (clickedNative.classList?.contains('ptb-tab') && event.target.closest('.ptb-x')) return;
-    if (state.activePluginPanel) deactivatePluginPanel(state.activePluginPanel, false);
-  };
-  sidebarResetClick = event => {
-    const newChat = event.target.closest('button.btn-new-chat:not([data-ekd-sidebar-nav])');
-    const sessionRow = event.target.closest('[data-session-id]');
-    const clickedSession = sessionRow && !event.target.closest('[data-session-id] button:not(.row)');
-    if (!newChat && !clickedSession) return;
-    for (const handle of [...state.pluginMainAreas.values()]) {
-      if (handle.mode === 'page') handle.dispose();
-    }
-  };
-  settingsTabClick = event => {
-    const clicked = event.target.closest('.settings-tab-list button.tab[role="tab"]');
-    const tab = clicked && !clicked.hasAttribute('data-ekd-settings-tab') ? clicked : null;
-    if (tab) {
-      // An official tab always wins: the custom mount owns the body only while
-      // one of its own tabs is selected.
-      if (state.settingsActiveTab) deactivateSettings();
-      tab.classList.add('on');
-      tab.setAttribute('aria-selected', 'true');
-      setTimeout(() => ensure(), 40);
-    }
-  };
-  settingsScroll = event => {
-    if (!state.settingsActiveTab || event.target !== state.settingsBody) return;
-    const body = state.settingsBody;
-    body.classList.add('scrolling');
-    clearTimeout(state.settingsScrollTimer);
-    state.settingsScrollTimer = setTimeout(() => body.classList.remove('scrolling'), 900);
-  };
-  document.addEventListener('click', settingsTabClick, true);
-  document.addEventListener('scroll', settingsScroll, true);
-  function applyStandaloneTheme(theme) {
-    const scheme = theme === 'light' ? 'light' : 'dark';
-    document.documentElement.dataset.colorScheme = scheme;
-    // A standalone window has no host stylesheet declaring color-scheme, so the
-    // light-dark() fallbacks resolve from this inline declaration.
-    document.documentElement.style.colorScheme = scheme;
-  }
-  if (options.surface === 'plugin') {
-    applyStandaloneTheme(options.theme);
-    document.title = 'KimiCode+ 增强插件';
-    document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
-    state.popoutRoot = document.createElement('div');
-    state.popoutRoot.style.cssText = 'height:100vh;min-height:0;overflow:hidden';
-    document.body.replaceChildren(state.popoutRoot);
-    window.__ekdNativeUI = publishNativeUI();
-  } else if (options.surface === 'settings') {
-    applyStandaloneTheme(options.theme);
-    document.title = 'KimiCode+ 设置';
-    document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
-    const element = document.createElement('div');
-    element.style.cssText = 'height:100vh;min-height:0';
-    document.body.replaceChildren(element);
-    const host = makeHost(() => { void transport.request('window.close'); });
-    mount(element, options.surface, host, {});
-    window.__ekdNativeUI = publishNativeUI();
-    return { status: 'installed', surface: options.surface };
-  }
-  document.addEventListener('click', nativeTabClick, true);
-  document.addEventListener('click', sidebarResetClick, true);
-  publishNativeUI();
-  await refreshFeatures();
-  if (state.removed) return { status: 'removed', surface: 'host', domRevision: 1 };
-  if (isStale()) {
-    await state.remove();
-    return { status: 'removed', surface: 'host', domRevision: 1 };
-  }
-  legacyZombieTimers.push(setTimeout(reclaimLegacyZombie, 300), setTimeout(reclaimLegacyZombie, 1000));
-  state.unsubscribeFeatures = makeHost(() => {}).subscribe('features', value => applyFeatures(value, false));
-  if (options.surface === 'host') {
-    // The update indicator lives in the chat header, so only the official window
-    // subscribes. The first read seeds the pill without waiting for a status
-    // change event; a failed read just leaves the pill hidden.
-    state.unsubscribeUpdate = makeHost(() => {}).subscribe('update', applyUpdateStatus);
-    void transport.request('update.status').then(applyUpdateStatus).catch(() => {});
-  }
-  function syncActiveSessionWatch(targetId) {
-    watchChain = watchChain.then(async () => {
-      try {
-        const next = state.removed ? '' : (targetId || '');
-        const prev = state.watchedSession || '';
-        if (next === prev) return;
-        if (prev) {
-          state.watchedSession = '';
-          await transport.request('session.unwatch', { id: prev }).catch(() => {});
-        }
-        if (next && !state.removed) {
-          const result = await transport.request('session.watch', { id: next });
-          if (state.removed) {
-            await transport.request('session.unwatch', { id: next }).catch(() => {});
-          } else if (result?.watching === false) {
-            // The read succeeded but the official stream did not open. No
-            // reference is held, so leave the watched id empty and let the next
-            // session change or plugin sync retry instead of pretending to watch.
-            state.watchedSession = '';
-          } else {
-            state.watchedSession = next;
-          }
-        }
-      } catch (error) {
-        // KAP may not have finished opening yet, or the bridge is reconnecting;
-        // the next session change or plugin sync retries. A rejected link in
-        // the chain would skip every later session transition.
-        contractDegraded('官方会话实时订阅', error);
-      }
-    });
-    return watchChain;
-  }
-  function unwatchActiveSession() {
-    return syncActiveSessionWatch('');
-  }
-  let previousSession = activeSession();
-  if (previousSession) void syncActiveSessionWatch(previousSession);
-  const sessionStore = piniaStore('kimi.sessions');
-  state.unsubscribeSession = probe('官方会话状态订阅', () => sessionStore?.$subscribe?.(() => {
-    try {
-      const id = activeSession();
-      if (id === previousSession) return;
-      previousSession = id;
-      if (!id && state.sessionHandle) closeSessions();
-      for (const handle of [...state.pluginMainAreas.values()]) {
-        if (handle.mode === 'page') handle.dispose();
-      }
-      void syncActiveSessionWatch(id);
-      closeKeepAliveMenu();
-      if (id) void fetchSessionKeepAlive(id, true);
-      else syncSessionInfoKeepAlive();
-      window.dispatchEvent(new CustomEvent('ekd:active-session', { detail: id }));
-    } catch (error) {
-      contractDegraded('官方会话状态订阅', error);
-    }
-  }, { detached: true, flush: 'sync' }), null);
-  const configStore = piniaStore('kimi.config');
-  let lastConfigSnapshot = nativeStringify(probe('官方配置', () => configStore?.config ?? null, null));
-  state.unsubscribeConfig = probe('官方配置订阅', () => configStore?.$subscribe?.(() => {
-    try {
-      const nextSnapshot = nativeStringify(probe('官方配置', () => configStore?.config ?? null, null));
-      if (nextSnapshot === lastConfigSnapshot) return;
-      lastConfigSnapshot = nextSnapshot;
-      window.dispatchEvent(new CustomEvent('ekd:official-config-changed'));
-    } catch (error) {
-      contractDegraded('官方配置订阅', error);
-    }
-  }, { detached: true }), null);
-  onConfigSaved = () => {
-    const store = piniaStore('kimi.config');
-    if (typeof store?.loadConfig === 'function') {
-      void store.loadConfig().then(() => {
-        lastConfigSnapshot = nativeStringify(probe('官方配置', () => store?.config ?? null, null));
-      }).catch(error => contractDegraded('官方配置刷新', error));
-    }
-  };
-  window.addEventListener('ekd:config-saved', onConfigSaved);
-  onAccountSwitched = () => {
-    void refreshOfficialAuth();
-  };
-  window.addEventListener('ekd:account-switched', onAccountSwitched);
-  const accountEventHost = makeHost(() => {});
-  state.unsubscribeAccounts = accountEventHost.subscribe('accounts', event => {
-    if (event?.type === 'account.switched' && event?.refreshAuth) {
-      // The section also dispatches this event for the sidebar; both paths merge
-      // into one official-store refresh instead of racing each other.
-      window.dispatchEvent(new CustomEvent('ekd:account-switched', { detail: event }));
-      void refreshOfficialAuth();
-    } else {
-      void refreshAccountsCache(true);
-    }
-  });
-  state.unsubscribeKeepAlive = accountEventHost.subscribe('keepalive', event => {
-    if (!event || typeof event !== 'object') return;
-    if (event.type === 'keepalive.alert') {
-      pushKeepAliveToast(event);
-      if (event.sessionId) void fetchSessionKeepAlive(event.sessionId, true);
-      return;
-    }
-    if (event.type === 'keepalive.session' && event.sessionId && event.view) {
-      state.keepAliveCache.set(event.sessionId, { view: event.view, fetchedAt: Date.now() });
-      syncSessionInfoKeepAlive();
-    }
-  });
-  state.unsubscribeAutomation = accountEventHost.subscribe('automation', () => {
-    const currentId = activeSession();
-    if (currentId) void fetchSessionKeepAlive(currentId, true);
-  });
-  state.unsubscribeSchedule = accountEventHost.subscribe('schedule', event => {
-    if (!event || typeof event !== 'object' || event.kind !== 'run.notify' || !event.notification) return;
-    if (typeof module.dispatchSchedulerNotification !== 'function') return;
-    module.dispatchSchedulerNotification(event.notification, {
-      document,
-      storage: window.localStorage,
-      seenTags: state.seenSchedulerNotifyTags,
-      showWindow: () => { window.kimiDesktop?.showWindow?.(); },
-      focusWindow: () => { window.focus(); },
-      openSession: id => openOfficial(id),
-      openRuns: detail => {
-        window.dispatchEvent(new CustomEvent('ekd:scheduler-open-runs', { detail }));
-      },
-    });
-  });
-  void refreshAccountsCache(true);
-  ensure();
-  state.observer = new MutationObserver(records => {
-    // Only structural changes can move a contract target. Attribute churn (class
-    // toggles such as `scrolling`, inline style during scrolling) is covered by
-    // the settings observer where it actually matters, so it is not watched on
-    // the whole document.
-    if (Array.isArray(records) && records.length > 0 && records.every(record => record.type === 'attributes')) {
-      const meaningful = records.some(record => (record.attributeName || '') !== 'class' && (record.attributeName || '') !== 'style');
-      if (!meaningful) return;
-    }
-    ensure();
-  });
-  state.observer.observe(document.body, { childList: true, subtree: true });
-  // Plugin host wiring. The runtime implementation lives in the host bundle
-  // (exported from host-entry); this file only supplies mount points and drives
-  // the lifecycle.
-  //
-  // All plugin traffic goes through `core.fetch`, which is the only channel the
-  // bridge allows, so the plugin runtime sees the same authenticated core the
-  // settings surface does. The identity token travels in the body: the bridge
-  // forwards a fixed header allowlist and would drop a custom header.
-  //
-  // Reads are GET and actions are POST. Sending a POST to a GET-only route is not
-  // a harmless mismatch: the router answers 405, so every list and asset fetch
-  // failed and no plugin ever activated.
-  // A plugin surface goes above the official footer, not below it: the footer is
-  // the settings/help entry and must stay the last row of the column. The host
-  // owns this anchor, so a plugin cannot reorder the official sidebar.
+  // --- Plugin host DOM slot anchors ----------------------------------------
   const sidebarAnchor = () => {
     const footer = document.querySelector('.side-footer');
     const column = footer?.parentElement;
@@ -2593,7 +1821,6 @@ async function installNativeRenderer(options) {
       anchor.className = 'ekdp-sidebar-anchor';
       column.insertBefore(anchor, footer);
     } else if (anchor.nextElementSibling !== footer) {
-      // The official UI may re-render the column; keep the anchor adjacent.
       column.insertBefore(anchor, footer);
     }
     return anchor;
@@ -2632,40 +1859,651 @@ async function installNativeRenderer(options) {
       || composer
     );
   };
+  const providerFormAnchor = () => {
+    if (state.contracts?.byId?.['dom.settings_providers']?.status === 'disabled') return null;
+    if (typeof module.findProviderFormAnchor === 'function') {
+      return module.findProviderFormAnchor(document);
+    }
+    return findProviderFormAnchorFallback(document);
+  };
+  const accountMenuAnchor = () => {
+    if (state.contracts?.byId?.['dom.account_menu']?.status === 'disabled') return null;
+    return (document.querySelector('.user-menu') ?? null);
+  };
   const pluginSlots = {
     sidebar: sidebarAnchor,
     settings: () => state.settingsBody,
-    thinking: () => document.querySelector('.chat-main') ?? null,
-    message: () => document.querySelector('.chat-main') ?? null,
+    thinking: () => (document.querySelector('.chat-main') ?? null),
+    message: () => (document.querySelector('.chat-main') ?? null),
     floating: floatingLayerAnchor,
     'composer-toolbar': composerToolbarAnchor,
+    'provider-form': providerFormAnchor,
+    'account-menu': accountMenuAnchor,
   };
 
-  let settingsSlotSeq = 0;
-  function resolveHostSettingsSlotTarget(section, evaluation) {
-    const probeMap = {
-      account: 'dom.settings_account',
-      'agent-permissions': 'dom.settings_agent',
-      'agent-subagent': 'dom.settings_agent',
-      lab: 'dom.settings_lab',
-      plugins: 'dom.settings_plugins',
-    };
-    const probeId = probeMap[section];
-    const probeDisabled = Boolean(
-      probeId && (evaluation?.byId?.[probeId]?.status === 'disabled' || state.contracts?.byId?.[probeId]?.status === 'disabled'),
-    );
-    const fallbackHost = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-fallback]')
-      || document.querySelector('[data-ekd-settings-slot-fallback]')
-      || (state.settingsActiveTab === 'kimicode-plus' ? state.settingsBody : null);
-    if (!probeDisabled && typeof module.resolveSettingsSlotTarget === 'function') {
-      const target = module.resolveSettingsSlotTarget(document, section, fallbackHost);
-      if (target) return target;
+  // --- Main DOM synchronization & RAF loop ---------------------------------
+  function syncNativeEntries() {
+    try {
+      syncNativeEntriesInner();
+    } catch (error) {
+      contractDegraded('官方界面同步', error);
     }
-    if (fallbackHost) {
-      return { container: fallbackHost, anchor: null, fallback: true };
-    }
-    return null;
+    pluginHooks.triggerVisibleSlots();
   }
+  function syncNativeEntriesInner() {
+    const firstEvaluation = state.contracts === null;
+    const evaluation = module.evaluateDOMContracts(document, state.contractState);
+    state.contractState = evaluation.state;
+    state.contracts = evaluation;
+    const gates = {
+      sessionInfo: evaluation.byId['dom.session_info_available']?.status !== 'disabled',
+      rightPanel: evaluation.byId['dom.right_panel']?.status !== 'disabled',
+      sidebarNav: evaluation.byId['dom.sidebar_nav']?.status !== 'disabled',
+    };
+    syncEntryMount(gates);
+    if (evaluation.byId['dom.sidebar_footer']?.status === 'disabled') {
+      for (const anchor of document.querySelectorAll('[data-ekdp-sidebar-anchor]')) anchor.remove();
+    }
+    if (evaluation.byId['dom.settings_dialog']?.status === 'disabled') {
+      deactivateSettings();
+      detachSettings();
+    } else {
+      syncSettingsTab();
+      syncOfficialSettingsSections(evaluation);
+    }
+    syncProviderEnhanceBridge(state, options.surface || 'host', options.pluginId);
+    syncUpdatePill();
+    if (!gates.rightPanel) {
+      if (state.activePluginPanel) pluginHooks.deactivatePluginPanel(state.activePluginPanel, false);
+      for (const entry of state.pluginPanels.values()) {
+        if (entry.wrapper.isConnected) entry.wrapper.remove();
+      }
+    } else {
+      if (state.activePluginPanel && panelContract()?.activeTabId?.value) {
+        pluginHooks.deactivatePluginPanel(state.activePluginPanel, false);
+      }
+      for (const [id, entry] of state.pluginPanels) {
+        pluginHooks.syncPluginPanelTab(entry);
+        if (state.activePluginPanel === id) {
+          const body = panelBody();
+          if (body) {
+            body.dataset.ekdpPanel = id;
+            if (entry.host.parentElement !== body) body.append(entry.host);
+          }
+        }
+      }
+    }
+    if (state.sessionContainer && !state.sessionContainer.isConnected) closeSessions();
+    if (state.sessionContainer) {
+      state.sessionContainer.setAttribute('data-ekd-containment', 'sessions');
+      syncSessionHeaderBound();
+    }
+    const composer = document.querySelector('.composer-card, .composer');
+    pluginHooks.syncPluginSettingsSlots(evaluation);
+    scheduleContractReport([...evaluation.probes, composerStyleProbe(composer)], firstEvaluation || Boolean(module.findSettingsDialogParts(document)));
+  }
+
+  function reclaimLegacyZombie() {
+    if (state.removed || isStale() || !publishedUI) return;
+    const current = window.__ekdNativeUI;
+    if (!current || current === publishedUI || current === pendingUI) return;
+    window.__ekdNativeUI = publishedUI;
+    if (typeof current.remove === 'function') {
+      void Promise.resolve()
+        .then(() => current.remove())
+        .catch(() => {})
+        .finally(() => {
+          if (!state.removed && !isStale()) {
+            if (publishedUI && window.__ekdNativeUI !== publishedUI) window.__ekdNativeUI = publishedUI;
+            const publishedPlugins = pluginHooks.getPublishedPlugins();
+            if (publishedPlugins && window.__ekdPlugins !== publishedPlugins) window.__ekdPlugins = publishedPlugins;
+            const publishedBrowserNav = pluginHooks.getPublishedBrowserNav();
+            if (publishedBrowserNav && window.__ekdPluginBrowserNavigated !== publishedBrowserNav) window.__ekdPluginBrowserNavigated = publishedBrowserNav;
+            queueMicrotask(() => { if (!state.removed && !isStale()) ensure(); });
+          }
+        });
+    }
+  }
+  function ensure() {
+    if (state.removed || isStale()) {
+      state.observer?.disconnect();
+      state.settingsObserver?.disconnect();
+      return;
+    }
+    if (state.ensureFrame !== null) return;
+    const run = () => {
+      state.ensureFrame = null;
+      if (state.removed || isStale()) return;
+      runEnsure();
+    };
+    state.ensureFrame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(run)
+      : setTimeout(run, 16);
+    state.ensureCancel = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
+  }
+  function runEnsure() {
+    if (state.removed || isStale()) {
+      state.observer?.disconnect();
+      state.settingsObserver?.disconnect();
+      return;
+    }
+    reclaimLegacyZombie();
+    state.observer?.disconnect();
+    state.settingsObserver?.disconnect();
+    try {
+      syncNativeEntries();
+    } finally {
+      if (!state.removed && !isStale()) {
+        state.observer?.observe(document.body, { childList: true, subtree: true });
+        if (state.settingsDialog?.isConnected && state.settingsObserver) {
+          state.settingsObserver.observe(state.settingsDialog, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
+          });
+        }
+      }
+    }
+  }
+
+  function syncActiveSessionWatch(targetId) {
+    watchChain = watchChain.then(async () => {
+      try {
+        const next = state.removed || !shouldWatchActiveSession(state) ? '' : (targetId || '');
+        const prev = state.watchedSession || '';
+        if (next === prev) return;
+        if (prev) {
+          state.watchedSession = '';
+          await transport.request('session.unwatch', { id: prev }).catch(() => {});
+        }
+        if (next && !state.removed && shouldWatchActiveSession(state)) {
+          const result = await transport.request('session.watch', { id: next });
+          if (result?.watching === false) {
+            state.watchedSession = '';
+          } else if (state.removed || !shouldWatchActiveSession(state)) {
+            await transport.request('session.unwatch', { id: next }).catch(() => {});
+            state.watchedSession = '';
+          } else {
+            state.watchedSession = next;
+          }
+        }
+      } catch (error) {
+        contractDegraded('官方会话实时订阅', error);
+      }
+    });
+    return watchChain;
+  }
+  function unwatchActiveSession() {
+    return syncActiveSessionWatch('');
+  }
+
+  function publishNativeUI() {
+    const ui = {
+      mainBridgeCore: options.coreURL || '',
+      bundleHash: options.bundleHash || '',
+      remove: () => {
+        if (installCtrl.seq === mySeq) installCtrl.seq += 1;
+        return state.remove();
+      },
+      mountSessions: extraIds => mountSessions(extraIds),
+      pickSession: exclude => pickSession(exclude),
+      openOfficial: id => openOfficial(id),
+      activateSession: id => activateSession(id),
+      openSettings: tab => openSettings(tab),
+      invokeEntry: action => invokeEntryPlan(action),
+      contracts: () => (state.contracts?.probes || []).map((item) => ({ ...item })),
+      get plugins() {
+        const runtime = state.plugins;
+        if (!runtime) return null;
+        return { stats: () => runtime.stats?.(), eventLoops: () => runtime.eventLoops?.() };
+      },
+      get sidebarRefs() { return state.sidebarRefs; },
+      get sidebarCollapsed() { return state.sidebarCollapsed; },
+    };
+    if (freeze) freeze(ui);
+    publishedUI = ui;
+    window.__ekdNativeUI = ui;
+    return ui;
+  }
+
+  function createRemove() {
+    let removePromise = null;
+    return () => (removePromise ??= (async () => {
+      if (state.removed) return;
+      state.removed = true;
+      if (state.ensureFrame !== null) {
+        state.ensureCancel?.(state.ensureFrame);
+        state.ensureFrame = null;
+      }
+      while (legacyZombieTimers.length > 0) clearTimeout(legacyZombieTimers.pop());
+      state.observer?.disconnect();
+      state.settingsObserver?.disconnect();
+      state.settingsObserver = null;
+      state.unsubscribeSession?.();
+      state.unsubscribeConfig?.();
+      state.unsubscribeAccounts?.();
+      state.unsubscribeSchedule?.();
+      state.unsubscribeFeatures?.();
+      state.unsubscribePlugins?.();
+      disposeUpdateSurface();
+      state.channel?.close();
+      if (onConfigSaved) window.removeEventListener('ekd:config-saved', onConfigSaved);
+      if (onAccountSwitched) window.removeEventListener('ekd:account-switched', onAccountSwitched);
+      for (const node of document.querySelectorAll('[data-ekd-update-pill],[data-ekd-update-popover],[data-ekd-plugins-tab],[data-ekd-settings-tab],[data-ekd-official-section]')) node.remove();
+      if (pluginRefresh) {
+        document.removeEventListener('visibilitychange', pluginRefresh);
+        window.removeEventListener('focus', pluginRefresh);
+      }
+      pluginHooks.disposePluginHost();
+      if (nativeTabClick) document.removeEventListener('click', nativeTabClick, true);
+      if (sidebarResetClick) document.removeEventListener('click', sidebarResetClick, true);
+      if (settingsTabClick) document.removeEventListener('click', settingsTabClick, true);
+      if (settingsScroll) document.removeEventListener('scroll', settingsScroll, true);
+      clearTimeout(state.settingsScrollTimer ?? undefined);
+      clearTimeout(state.contractReportTimer ?? undefined);
+      state.contractReportTimer = null;
+      state.picker?.close();
+      deactivateSettings();
+      detachSettings();
+      closeSessions();
+      for (const handle of [...state.handles]) unmountHandle(handle);
+      state.entryMount?.dispose();
+      state.entryMount = null;
+      state.pluginSidebarNav.clear();
+      lastOverlayPayload = '';
+      syncOverlayEntries([]);
+      state.providerEnhance?.remove();
+      state.providerEnhance = null;
+      nativeStyle.remove();
+      state.kitStyles?.dispose?.();
+      state.kitStyles = null;
+      document.head?.querySelector?.('style[data-ekd-kit-styles]')?.remove?.();
+      URL.revokeObjectURL(moduleURL);
+      if ((publishedUI && window.__ekdNativeUI === publishedUI) || window.__ekdNativeUI === pendingUI) delete window.__ekdNativeUI;
+      await Promise.race([unwatchActiveSession(), new Promise(resolve => setTimeout(resolve, 250))]);
+    })());
+  }
+
+  return {
+    contractDegraded,
+    probe,
+    piniaStore,
+    activeSession,
+    makeHost,
+    mount,
+    unmountHandle,
+    contain,
+    listen,
+    panel,
+    panelBody,
+    panelContract,
+    acquireSidebarCollapse: acquireSidebarCollapseBound,
+    closeSessions,
+    mountSessions,
+    pickSession,
+    openOfficial,
+    activateSession,
+    openSettings,
+    deactivateSettings,
+    detachSettings,
+    applyFeatures,
+    refreshFeatures,
+    applyUpdateStatus,
+    disposeUpdateSurface,
+    syncNativeEntries,
+    removeEntry,
+    ensure,
+    runEnsure,
+    reclaimLegacyZombie,
+    legacyZombieTimers,
+    publishNativeUI,
+    syncActiveSessionWatch,
+    unwatchActiveSession,
+    pluginSlots,
+    resolveSettingsSlotTarget: (section, evaluation) => resolveHostSettingsSlotTarget(state, module, section, evaluation, document),
+    refreshOfficialAuth,
+    setListeners(listeners) {
+      if (listeners.nativeTabClick !== undefined) nativeTabClick = listeners.nativeTabClick;
+      if (listeners.sidebarResetClick !== undefined) sidebarResetClick = listeners.sidebarResetClick;
+      if (listeners.settingsTabClick !== undefined) settingsTabClick = listeners.settingsTabClick;
+      if (listeners.settingsScroll !== undefined) settingsScroll = listeners.settingsScroll;
+      if (listeners.onConfigSaved !== undefined) onConfigSaved = listeners.onConfigSaved;
+      if (listeners.onAccountSwitched !== undefined) onAccountSwitched = listeners.onAccountSwitched;
+      if (listeners.pluginRefresh !== undefined) pluginRefresh = listeners.pluginRefresh;
+    },
+    createRemove,
+  };
+}
+
+const FAULT_REPORTED_SYMBOL = Symbol.for('ekdp.faultReported');
+const FAULT_FATAL_REPORTED_SYMBOL = Symbol.for('ekdp.faultFatalReported');
+
+function localScope() {
+  let items = [];
+  let disposed = false;
+  return {
+    add(cleanup) {
+      if (cleanup === undefined || cleanup === null) return;
+      const run = typeof cleanup === 'function' ? cleanup : () => cleanup.dispose();
+      if (disposed) {
+        try { run(); } catch {}
+        return;
+      }
+      items.push(run);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const run of items.reverse()) {
+        try { run(); } catch {}
+      }
+      items = [];
+    },
+  };
+}
+
+function tagPluginError(error, defaultCode) {
+  if (error instanceof Error) {
+    const existing = (error).code;
+    if (typeof existing === 'string' && existing.trim() !== '') return error;
+    const desc = Object.getOwnPropertyDescriptor(error, 'code');
+    if (!desc || desc.writable || desc.set) {
+      try {
+        Object.defineProperty(error, 'code', {
+          value: defaultCode,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+        return error;
+      } catch {}
+    }
+    const wrapped = new Error(error.message || defaultCode);
+    wrapped.name = error.name || 'Error';
+    if (error.stack) wrapped.stack = error.stack;
+    wrapped.code = defaultCode;
+    wrapped.cause = error;
+    return wrapped;
+  }
+  const wrapped = new Error(String(error));
+  wrapped.code = defaultCode;
+  wrapped.cause = error;
+  return wrapped;
+}
+
+function createFallbackFaultBreaker() {
+  const faultWindowMs = 60000;
+  const faultLimit = 5;
+  const history = new Map();
+  const tripped = new Set();
+  const passiveRefusals = new Set([
+    'PLUGIN_IDENTITY_REJECTED',
+    'PLUGIN_DISABLED',
+    'MANAGER_CLOSED',
+    'SAFE_MODE',
+    'PLUGIN_NOT_FOUND',
+    'PLUGIN_REVISION_MISMATCH',
+  ]);
+  const isPassive = (error) => passiveRefusals.has(error?.code) || error?.status === 401;
+  const meta = (error, fallbackCode) => ({
+    code: error?.code || fallbackCode,
+    message: error?.message || String(error),
+  });
+  return {
+    isPassive,
+    isTripped: (id) => tripped.has(id),
+    record(id, error) {
+      const { code, message } = meta(error, 'RENDERER_ERROR');
+      if (isPassive(error)) return { ignored: true, tripped: false, fatal: false, count: 0, limit: faultLimit, code, message };
+      const now = Date.now();
+      const kept = (history.get(id) || []).filter(ts => now - ts < faultWindowMs);
+      kept.push(now);
+      if (kept.length >= faultLimit) {
+        history.delete(id);
+        tripped.add(id);
+        return { ignored: false, tripped: true, fatal: true, count: kept.length, limit: faultLimit, code, message };
+      }
+      history.set(id, kept);
+      return { ignored: false, tripped: false, fatal: false, count: kept.length, limit: faultLimit, code, message };
+    },
+    recordActivationFailure(id, error) {
+      const { code, message } = meta(error, 'PLUGIN_ACTIVATION_FAILED');
+      if (isPassive(error)) return { ignored: true, tripped: false, fatal: false, count: 0, limit: faultLimit, code, message };
+      history.delete(id);
+      tripped.add(id);
+      return { ignored: false, tripped: true, fatal: true, count: 1, limit: faultLimit, code, message };
+    },
+    reset(id) {
+      history.delete(id);
+      tripped.delete(id);
+    },
+    clear() {
+      history.clear();
+      tripped.clear();
+    },
+  };
+}
+
+function pluginRevisionOf(plugin) {
+  return `${plugin?.version || ''}|${plugin?.updatedAt || ''}|${Array.isArray(plugin?.capabilities) ? plugin.capabilities.join(',') : ''}`;
+}
+
+function coreRevisionOf(plugin) {
+  return typeof plugin?.revision === 'number' && Number.isFinite(plugin.revision)
+    ? plugin.revision
+    : pluginRevisionOf(plugin);
+}
+
+function parsePluginRevision(revision) {
+  if (typeof revision !== 'string' || !revision) return null;
+  const first = revision.indexOf('|');
+  if (first < 0) return null;
+  const second = revision.indexOf('|', first + 1);
+  if (second < 0) return null;
+  return {
+    version: revision.slice(0, first),
+    updatedAt: revision.slice(first + 1, second),
+    capabilities: revision.slice(second + 1),
+  };
+}
+
+function makeRevisionMismatchError(message = '插件版本已变更，请重新同步') {
+  const error = new Error(message);
+  error.code = 'PLUGIN_REVISION_MISMATCH';
+  return error;
+}
+
+function makePluginDisabledError(message = '插件未运行，无法打开设置页') {
+  const error = new Error(message);
+  error.code = 'PLUGIN_DISABLED';
+  return error;
+}
+
+function makeHostUnmountedError(message = '插件未运行或宿主已卸载') {
+  const error = new Error(message);
+  error.code = 'HOST_UNMOUNTED';
+  return error;
+}
+
+function makeActivationFailedError(cause) {
+  const detail = cause?.message ? String(cause.message) : '';
+  const message = detail ? `插件未运行，无法打开设置页：${detail}` : '插件未运行，无法打开设置页';
+  const error = new Error(message);
+  const causeCode = typeof cause?.code === 'string' ? cause.code : '';
+  error.code = (
+    causeCode
+    && causeCode !== 'PLUGIN_DISABLED'
+    && causeCode !== 'PLUGIN_REVISION_MISMATCH'
+    && causeCode !== 'SETTINGS_MOUNT_CANCELLED'
+  ) ? causeCode : 'PLUGIN_ACTIVATION_FAILED';
+  if (cause !== undefined && cause !== null) error.cause = cause;
+  return error;
+}
+
+
+
+
+
+function createPluginHost(deps) {
+  const {
+    options,
+    bridge,
+    module,
+    state,
+    isStale,
+    activeSession,
+    panelBody,
+    panelContract,
+    acquireSidebarCollapse,
+    closeSessions,
+    openSettings,
+    syncNativeEntries,
+    removeEntry,
+    syncActiveSessionWatch,
+    pluginSlots,
+    resolveSettingsSlotTarget,
+  } = deps;
+  const { transport, windowsLoopback, coreGet, corePost, pluginRequest } = bridge;
+  const activationTimeoutMs =
+    typeof options.activationTimeoutMs === 'number'
+    && Number.isFinite(options.activationTimeoutMs)
+    && options.activationTimeoutMs > 0
+      ? options.activationTimeoutMs
+      : (typeof module.activationTimeoutMs === 'number'
+        && Number.isFinite(module.activationTimeoutMs)
+        && module.activationTimeoutMs > 0
+          ? module.activationTimeoutMs
+          : 15000);
+
+  const pluginBridgeListeners = new Set();
+  function notifyPluginBridgeListeners() {
+    for (const fn of [...pluginBridgeListeners]) {
+      try { fn(); } catch {}
+    }
+  }
+
+  let publishedPlugins = null;
+  let publishedBrowserNav = null;
+  let settingsSlotSeq = 0;
+  let reconcileChain = Promise.resolve();
+  let settingsMountSeq = 0;
+
+  const faultBreaker = typeof module.createFaultBreaker === 'function'
+    ? module.createFaultBreaker()
+    : createFallbackFaultBreaker();
+  state.faultBreaker = faultBreaker;
+
+  function capturePluginFaultIdentity(id, explicit) {
+    const activating = state.pluginActivating?.get(id);
+    const currentCoreRev = state.pluginCoreRevisions?.get(id) ?? activating?.coreRevision;
+    const currentLocalRev = state.pluginRevisions?.get(id) ?? activating?.revision;
+    const currentToken = state.pluginTokens.get(id) || activating?.token || '';
+    return {
+      token: currentToken,
+      revision: currentCoreRev,
+      localRevision: currentLocalRev,
+    };
+  }
+
+  function resolveFaultTarget(
+    id,
+    explicitIdentity,
+  ) {
+    if (state.removed || isStale()) return null;
+    const activating = state.pluginActivating?.get(id);
+    const currentCoreRev = state.pluginCoreRevisions?.get(id) ?? activating?.coreRevision;
+    const currentLocalRev = state.pluginRevisions?.get(id) ?? activating?.revision;
+    const currentToken = state.pluginTokens.get(id) || activating?.token || '';
+    const hasCurrent = Boolean(
+      state.pluginReleases.has(id)
+      || activating
+      || state.plugins?.get?.(id)
+      || state.plugins?.hasLazy?.(id)
+      || currentCoreRev !== undefined
+      || currentLocalRev !== undefined
+      || currentToken,
+    );
+    if (!hasCurrent) return null;
+    let capturedToken = '';
+    let capturedRevision;
+    let capturedLocalRevision;
+    if (explicitIdentity && typeof explicitIdentity === 'object') {
+      capturedToken = typeof explicitIdentity.token === 'string' ? explicitIdentity.token : '';
+      capturedRevision = explicitIdentity.revision;
+      capturedLocalRevision = typeof explicitIdentity.localRevision === 'string' ? explicitIdentity.localRevision : undefined;
+    } else if (explicitIdentity !== undefined && explicitIdentity !== '') {
+      capturedRevision = explicitIdentity;
+    }
+    if (capturedRevision !== undefined && capturedRevision !== '' && currentCoreRev !== undefined && currentCoreRev !== capturedRevision) {
+      return null;
+    }
+    if (capturedLocalRevision && currentLocalRev && currentLocalRev !== capturedLocalRevision) {
+      return null;
+    }
+    if (capturedToken && currentToken !== capturedToken) {
+      return null;
+    }
+    const token = capturedToken || currentToken;
+    const revision = (capturedRevision !== undefined && capturedRevision !== '') ? capturedRevision : currentCoreRev;
+    return { token, revision };
+  }
+
+  function reportFault(id, error, fatal, explicitIdentity) {
+    const target = resolveFaultTarget(id, explicitIdentity);
+    if (!target) return '';
+    const message = error?.message || String(error);
+    const params = { message, code: error?.code || 'RENDERER_ERROR', fatal: Boolean(fatal) };
+    if (target.revision !== undefined && target.revision !== '') params.revision = target.revision;
+    void corePost('/plugin-runtime/report.error', {
+      token: target.token,
+      params,
+    }).then(async result => {
+      const payload = result && typeof result === 'object' && result.value && typeof result.value === 'object'
+        ? result.value
+        : result;
+      if (payload?.rolledBack === true) {
+        await syncPlugins();
+        return;
+      }
+      if (!fatal || payload?.stopped === false) return;
+      await syncPlugins();
+    }).catch(() => {});
+    return message;
+  }
+
+  function noteFault(id, error, explicitIdentity) {
+    if (error && typeof error === 'object' && error[FAULT_REPORTED_SYMBOL]) return;
+    const target = resolveFaultTarget(id, explicitIdentity);
+    if (!target) return;
+    if (faultBreaker.isTripped(id)) return;
+    const decision = faultBreaker.record(id, error);
+    if (decision.ignored) return;
+    if (error && typeof error === 'object') {
+      try { error[FAULT_REPORTED_SYMBOL] = true; } catch {}
+    }
+    if (decision.fatal) syncProviderEnhanceBridge(state, options.surface || 'host', options.pluginId);
+    reportFault(id, error, decision.fatal, target);
+  }
+
+  function noteActivationFault(id, error, explicitIdentity) {
+    if (error && typeof error === 'object' && error[FAULT_FATAL_REPORTED_SYMBOL]) return;
+    if (faultBreaker.isPassive(error)) return;
+    const target = resolveFaultTarget(id, explicitIdentity);
+    if (!target) return;
+    if (faultBreaker.isTripped(id)) return;
+    const decision = faultBreaker.recordActivationFailure(id, error);
+    if (decision.ignored) return;
+    if (error && typeof error === 'object') {
+      try {
+        error[FAULT_REPORTED_SYMBOL] = true;
+        error[FAULT_FATAL_REPORTED_SYMBOL] = true;
+      } catch {}
+    }
+    syncProviderEnhanceBridge(state, options.surface || 'host', options.pluginId);
+    reportFault(id, error, true, target);
+  }
+
   function unmountSettingsSlotEntry(entry) {
     if (!entry) return;
     if (entry.scope) {
@@ -2679,37 +2517,14 @@ async function installNativeRenderer(options) {
     entry.mountedContainer = null;
     entry.mountedFallback = null;
   }
-  function tagPluginError(error, defaultCode) {
-    if (error instanceof Error) {
-      const existing = error.code;
-      if (typeof existing === 'string' && existing.trim() !== '') return error;
-      const desc = Object.getOwnPropertyDescriptor(error, 'code');
-      if (!desc || desc.writable || desc.set) {
-        try {
-          Object.defineProperty(error, 'code', {
-            value: defaultCode,
-            writable: true,
-            enumerable: true,
-            configurable: true,
-          });
-          return error;
-        } catch {}
-      }
-      const wrapped = new Error(error.message || defaultCode);
-      wrapped.name = error.name || 'Error';
-      if (error.stack) wrapped.stack = error.stack;
-      wrapped.code = defaultCode;
-      wrapped.cause = error;
-      return wrapped;
-    }
-    const wrapped = new Error(String(error));
-    wrapped.code = defaultCode;
-    wrapped.cause = error;
-    return wrapped;
-  }
-  function mountSettingsSlotEntry(entry, evaluation, mountOpts) {
+
+  function mountSettingsSlotEntry(
+    entry,
+    evaluation,
+    mountOpts,
+  ) {
     if (!entry || entry.disposed) return;
-    const target = resolveHostSettingsSlotTarget(entry.section, evaluation);
+    const target = resolveSettingsSlotTarget(entry.section, evaluation);
     if (!target || !target.container) {
       unmountSettingsSlotEntry(entry);
       return;
@@ -2745,21 +2560,21 @@ async function installNativeRenderer(options) {
     const isFirstMount = !entry.hasRenderedOnce;
     try {
       const rendered = entry.render(hostEl);
-      if (rendered && (typeof rendered === 'object' || typeof rendered === 'function') && typeof rendered.then === 'function') {
+      if (rendered && (typeof rendered === 'object' || typeof rendered === 'function') && typeof (rendered).then === 'function') {
         Promise.resolve(rendered).then(
           cleanup => {
             if (entry.disposed || entry.scope !== childScope) {
               if (typeof cleanup === 'function') {
                 try { cleanup(); } catch {}
-              } else if (cleanup && typeof cleanup.dispose === 'function') {
-                try { cleanup.dispose(); } catch {}
+              } else if (cleanup && typeof (cleanup).dispose === 'function') {
+                try { (cleanup).dispose(); } catch {}
               }
               return;
             }
             entry.hasRenderedOnce = true;
             childScope.add(cleanup);
           },
-          error => {
+          (error) => {
             if (entry.scope === childScope) {
               if (propagate || isFirstMount) entry.dispose();
               else unmountSettingsSlotEntry(entry);
@@ -2801,12 +2616,14 @@ async function installNativeRenderer(options) {
       }
     }
   }
+
   function syncPluginSettingsSlots(evaluation) {
     if (!state.pluginSettingsSlots || state.pluginSettingsSlots.size === 0) return;
     for (const entry of [...state.pluginSettingsSlots.values()]) {
       mountSettingsSlotEntry(entry, evaluation, { propagateError: false });
     }
   }
+
   const pluginSettingsSlotHost = {
     mount(pluginId, section, render) {
       const key = `${pluginId}:${section}:${++settingsSlotSeq}`;
@@ -2828,66 +2645,33 @@ async function installNativeRenderer(options) {
           entry.disposed = true;
           unmountSettingsSlotEntry(entry);
           state.pluginSettingsSlots.delete(key);
+          if (section === 'cache' && !state.removed) syncNativeEntries();
         },
       };
       state.pluginSettingsSlots.set(key, entry);
       mountSettingsSlotEntry(entry, state.contracts, { propagateError: true });
+      if (section === 'cache' && !entry.disposed && !state.removed) syncNativeEntries();
       return { dispose: () => entry.dispose() };
     },
   };
 
   // --- API v2 host surfaces -------------------------------------------------
-  //
-  // Every surface here belongs to exactly one plugin and is released by that
-  // plugin's Scope. Nothing is shared between plugins, so stopping one plugin
-  // cannot leave another plugin's pane or tab behind.
-
-  function localScope() {
-    let items = [];
-    let disposed = false;
-    return {
-      add(cleanup) {
-        if (cleanup === undefined || cleanup === null) return;
-        const run = typeof cleanup === "function" ? cleanup : () => cleanup.dispose();
-        if (disposed) {
-          try { run(); } catch { /* a failing teardown must not strand the rest */ }
-          return;
-        }
-        items.push(run);
-      },
-      dispose() {
-        if (disposed) return;
-        disposed = true;
-        for (const run of items.reverse()) {
-          try { run(); } catch { /* one failing teardown must not skip the rest */ }
-        }
-        items = [];
-      },
-    };
-  }
-
-  function pluginTabContainers() {
-    return [...document.querySelectorAll(".ptb-tabs")];
-  }
 
   function tabAttributes(container) {
-    return [...(container?.attributes ?? [])].filter(attribute => attribute.name.startsWith("data-v-"));
+    return [...(container?.attributes ?? [])].filter(attribute => attribute.name.startsWith('data-v-'));
   }
 
   const pluginEntryHost = {
     register(pluginId, definition) {
-      if (!definition || typeof definition.id !== "string" || !definition.id || typeof definition.open !== "function") {
-        throw new Error("插件入口必须提供 id 和 open()");
+      if (!definition || typeof definition.id !== 'string' || !definition.id || typeof definition.open !== 'function') {
+        throw new Error('插件入口必须提供 id 和 open()');
       }
-      if (typeof definition.title !== "string" || !definition.title.trim()) throw new Error("插件入口必须有 title");
-      const key = pluginId + ":" + definition.id;
+      if (typeof definition.title !== 'string' || !definition.title.trim()) throw new Error('插件入口必须有 title');
+      const key = pluginId + ':' + definition.id;
       const faultIdentity = capturePluginFaultIdentity(pluginId);
       state.pluginEntries.set(key, { pluginId, definition, faultIdentity });
       syncNativeEntries();
       if (options.surface === 'plugin' && pluginId === options.pluginId) queueMicrotask(() => runPluginEntry(pluginId, definition, faultIdentity));
-      // Dropping the registry alone would leave the button in the container: the
-      // next sync only reconciles the entries still planned, so the removed one
-      // has to take its own element with it.
       return { dispose: () => {
         state.pluginEntries.delete(key);
         removeEntry('plugin:' + key);
@@ -2897,11 +2681,11 @@ async function installNativeRenderer(options) {
   };
   const pluginSidebarNavHost = {
     register(pluginId, definition) {
-      if (!definition || typeof definition.id !== "string" || !definition.id || typeof definition.open !== "function") {
-        throw new Error("侧栏入口必须提供 id 和 open()");
+      if (!definition || typeof definition.id !== 'string' || !definition.id || typeof definition.open !== 'function') {
+        throw new Error('侧栏入口必须提供 id 和 open()');
       }
-      if (typeof definition.title !== "string" || !definition.title.trim()) throw new Error("侧栏入口必须有 title");
-      const key = pluginId + ":" + definition.id;
+      if (typeof definition.title !== 'string' || !definition.title.trim()) throw new Error('侧栏入口必须有 title');
+      const key = pluginId + ':' + definition.id;
       const faultIdentity = capturePluginFaultIdentity(pluginId);
       state.pluginSidebarNav.set(key, { pluginId, definition, faultIdentity });
       syncNativeEntries();
@@ -2919,25 +2703,18 @@ async function installNativeRenderer(options) {
       .catch(error => {
         noteFault(
           pluginId,
-          tagPluginError(error, "PLUGIN_ENTRY_FAILED"),
+          tagPluginError(error, 'PLUGIN_ENTRY_FAILED'),
           faultIdentity,
         );
       });
   }
 
-  // A main-area mount wraps the native chat column so the plugin's pane sits
-  // beside it and the split width shrinks the native column. Unwrapping puts the
-  // exact DOM the official shell produced back where it was.
   const pluginMainAreaHost = {
     mount(pluginId, definition) {
       for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
-      // The wrapper takes the whole native chat column. A live session host is
-      // a direct child of that column, would be wrapped too, and is then hidden
-      // by the session CSS - the main area goes blank. Restore the official
-      // children first, then wrap them.
       if (state.sessionHandle || state.sessionHostElement || state.sessionRelease) closeSessions();
-      const container = document.querySelector(".composer")?.closest(".chat-main") || document.querySelector(".chat")?.closest(".chat-main");
-      if (!container) throw new Error("主聊天区契约未就绪");
+      const container = document.querySelector('.composer')?.closest('.chat-main') || document.querySelector('.chat')?.closest('.chat-main');
+      if (!container) throw new Error('主聊天区契约未就绪');
       const mount = module.mountMainAreaSurface({ document, container, pluginId, definition, window });
       const release = () => {
         if (state.pluginMainAreas.get(pluginId) === handle) state.pluginMainAreas.delete(pluginId);
@@ -2954,22 +2731,8 @@ async function installNativeRenderer(options) {
     },
   };
 
-  function panelBody() {
-    return document.querySelector(".pt-body");
-  }
-
-  function panelContract() {
-    const shell = document.querySelector('.pt-shell');
-    const root = document.querySelector('#app')?._vnode;
-    const cached = state.panelContract;
-    if (cached?.shell === shell && cached?.root === root && cached?.value) return cached.value;
-    const value = shell && panel();
-    state.panelContract = { shell, root, value };
-    return value;
-  }
-
   function syncPluginPanelTab(entry) {
-    const tabs = document.querySelector(".ptb-tabs");
+    const tabs = document.querySelector('.ptb-tabs');
     if (!tabs) return;
     if (!entry.opened) {
       if (entry.wrapper.isConnected) entry.wrapper.remove();
@@ -2983,7 +2746,7 @@ async function installNativeRenderer(options) {
         }
       }
     }
-    const dragFill = tabs.querySelector(".ptb-drag-fill");
+    const dragFill = tabs.querySelector('.ptb-drag-fill');
     const needsMove = entry.wrapper.parentElement !== tabs
       || (dragFill && (dragFill.compareDocumentPosition(entry.wrapper) & Node.DOCUMENT_POSITION_FOLLOWING));
     if (needsMove) tabs.insertBefore(entry.wrapper, dragFill || null);
@@ -3008,8 +2771,8 @@ async function installNativeRenderer(options) {
     for (const [id, other] of state.pluginPanels) {
       const active = id === pluginId;
       other.host.hidden = !active;
-      other.tab.setAttribute("aria-selected", String(active));
-      other.wrapper.classList.toggle("on", active);
+      other.tab.setAttribute('aria-selected', String(active));
+      other.wrapper.classList.toggle('on', active);
     }
     triggerSlotIfAvailable('right-panel');
   }
@@ -3017,8 +2780,8 @@ async function installNativeRenderer(options) {
   function deactivatePluginPanel(pluginId, hidePanel = true) {
     const entry = state.pluginPanels.get(pluginId);
     if (!entry) return;
-    entry.tab.setAttribute("aria-selected", "false");
-    entry.wrapper.classList.remove("on");
+    entry.tab.setAttribute('aria-selected', 'false');
+    entry.wrapper.classList.remove('on');
     entry.host.hidden = true;
     if (hidePanel) {
       entry.opened = false;
@@ -3143,50 +2906,11 @@ async function installNativeRenderer(options) {
 
   const pluginLayoutHost = { acquireSidebarCollapse: () => ({ dispose: acquireSidebarCollapse() }) };
 
-  // The published native surface is a fixed, read-only set of host entry points.
-  // `state` itself stays private: it carries the bridge transport and the plugin
-  // runtime, and a page script that reached either of them could act with the
-  // host's own core token or drive another plugin's scope.
-  function publishNativeUI() {
-    const ui = {
-      mainBridgeCore: options.coreURL || '',
-      bundleHash: options.bundleHash || '',
-      remove: () => {
-        if (installCtrl.seq === mySeq) installCtrl.seq += 1;
-        return state.remove();
-      },
-      mountSessions: extraIds => mountSessions(extraIds),
-      pickSession: exclude => pickSession(exclude),
-      openOfficial: id => openOfficial(id),
-      activateSession: id => activateSession(id),
-      openSettings: tab => openSettings(tab),
-      invokeEntry: action => invokeEntryPlan(action),
-      contracts: () => (state.contracts?.probes || []).map(item => ({ ...item })),
-      get plugins() {
-        const runtime = state.plugins;
-        if (!runtime) return null;
-        return { stats: () => runtime.stats(), eventLoops: () => runtime.eventLoops() };
-      },
-      get sidebarRefs() { return state.sidebarRefs; },
-      get sidebarCollapsed() { return state.sidebarCollapsed; },
-    };
-    // A plugin can reach `window.__ekdNativeUI` too. Freezing the surface keeps
-    // the published entry points from being replaced or extended in place; the
-    // private closure stays out of reach either way.
-    if (freeze) freeze(ui);
-    publishedUI = ui;
-    window.__ekdNativeUI = ui;
-    return ui;
-  }
-  // A plugin's own token is the only identity the browser bridge carries; the
-  // host process asks the core whose it is. A closed plugin has already lost its
-  // token, so close sends the token the runtime still holds in scope.
-  //
   function pluginToken(id) {
     return state.pluginTokens.get(id) || '';
   }
   const pluginWindowHost = {
-    popout: async pluginId => { await transport.request('plugin.window.open', { token: pluginToken(pluginId), sourceSessionId: activeSession() }); },
+    popout: async (pluginId) => { await transport.request('plugin.window.open', { token: pluginToken(pluginId), sourceSessionId: activeSession() }); },
     close: async () => { await transport.request('window.close'); },
   };
   const pluginCommandHost = {
@@ -3203,323 +2927,90 @@ async function installNativeRenderer(options) {
     }
   };
   window.__ekdPluginBrowserNavigated = publishedBrowserNav;
-  const pluginBrowserHost = {
-    open: async (pluginId, viewId, url) => {
-      const token = pluginToken(pluginId);
-      await transport.request("browser.view.open", { token, viewId, url });
-      return () => transport.request("browser.view.close", { token, viewId });
-    },
-    navigate: (pluginId, viewId, url) => transport.request("browser.view.navigate", { token: pluginToken(pluginId), viewId, url }),
-    history: async (pluginId, viewId, operation) => Boolean((await transport.request("browser.view.history", { token: pluginToken(pluginId), viewId, operation }))?.changed),
-    external: (pluginId, viewId) => transport.request("browser.view.external", { token: pluginToken(pluginId), viewId }).then(() => {}),
-    bounds: (pluginId, viewId, bounds) => transport.request("browser.view.bounds", { token: pluginToken(pluginId), viewId, ...bounds }),
-    extract: (pluginId, viewId) => transport.request("browser.view.extract", { token: pluginToken(pluginId), viewId }),
-    adapter: (pluginId, viewId, adapter) => transport.request("browser.view.adapter", { token: pluginToken(pluginId), viewId, adapter }),
-    onNavigate: (pluginId, viewId, listener) => {
-      const key = pluginId + ':' + viewId;
-      let set = state.browserNavListeners.get(key);
-      if (!set) {
-        set = new Set();
-        state.browserNavListeners.set(key, set);
-      }
-      set.add(listener);
-      return () => {
-        set.delete(listener);
-        if (set.size === 0) state.browserNavListeners.delete(key);
-      };
-    },
-    close: (pluginId, viewId) => transport.request("browser.view.close", { token: pluginToken(pluginId), viewId }),
-  };
+  const browserHost = createPluginBrowserHost(transport, pluginToken, state.browserNavListeners);
 
-  // `core.fetch` carries the request body as base64 (`bodyBase64`) and ignores a
-  // string `body`; this mirrors `createCoreTransport` in native.ts, which is the
-  // one place that encoding is defined.
-  const coreFetch = async (method, path, body) => {
-    let encoded = '';
-    if (body !== undefined) {
-      const bytes = new TextEncoder().encode(nativeStringify(body ?? {}));
-      let binary = '';
-      for (let index = 0; index < bytes.length; index += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-      }
-      encoded = btoa(binary);
-    }
-    const result = await transport.request('core.fetch', {
-      path: '/enhance/v1' + path,
-      method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      bodyBase64: encoded,
-    });
-    const text = result?.bodyBase64
-      ? new TextDecoder().decode(Uint8Array.from(atob(result.bodyBase64), character => character.charCodeAt(0)))
-      : '';
-    const parsed = text ? nativeParse(text) : null;
-    if (result?.status >= 400) {
-      const code = parsed?.error?.code || `HTTP_${result.status}`;
-      const error = new Error(parsed?.error?.message || `核心返回 HTTP ${result.status}`);
-      error.code = code;
-      error.status = result.status;
-      // A core answer is not a bridge refusal: only an expired local session or
-      // a bare HTTP status reads as "the local channel rotated". Everything else,
-      // including PERMISSION_DENIED and PLUGIN_PRIVILEGE_DENIED, keeps its own
-      // meaning and is never retried.
-      if (bridgeCredentialFailure(result.status, code)) {
-        error.message = bridgeCredentialMessage;
-        error.code = 'BRIDGE_SESSION_EXPIRED';
-        error.retryable = true;
-      }
-      throw error;
-    }
-    return parsed;
-  };
-  const coreGet = path => coreFetch('GET', path);
-  const corePost = (path, body) => coreFetch('POST', path, body ?? {});
-  // The plugin runtime sends `(path, body)` and expects the parsed body back.
-  const pluginRequest = (path, body) => corePost(path, body);
-
-  // A plugin that keeps throwing is stopped instead of being left half-alive in
-  // the page. Two paths reach that stop and they are deliberately different:
-  //
-  // - activate() throwing is immediate: the plugin never came up, so there is no
-  //   half-working surface worth keeping and no reason to wait for a second
-  //   failure.
-  // - an error inside a mount, decorator or event listener is counted per plugin
-  //   per window, so one bad render does not stop an otherwise healthy plugin.
-  //
-  // Both are reported as fatal to the core, which records FAULTED with the
-  // reason and revokes the token. Calling the plain /disable route instead would
-  // clear the reason, and the plugin page would show a stopped plugin with no
-  // explanation for why.
-  function createFallbackFaultBreaker() {
-    const faultWindowMs = 60000;
-    const faultLimit = 5;
-    const history = new Map();
-    const tripped = new Set();
-    const passiveRefusals = new Set(['PLUGIN_IDENTITY_REJECTED', 'PLUGIN_DISABLED', 'MANAGER_CLOSED', 'SAFE_MODE', 'PLUGIN_NOT_FOUND', 'PLUGIN_REVISION_MISMATCH']);
-    const isPassive = error => passiveRefusals.has(error?.code) || error?.status === 401;
-    const meta = (error, fallbackCode) => ({
-      code: error?.code || fallbackCode,
-      message: error?.message || String(error),
-    });
-    return {
-      isPassive,
-      isTripped: id => tripped.has(id),
-      record(id, error) {
-        const { code, message } = meta(error, 'RENDERER_ERROR');
-        if (isPassive(error)) return { ignored: true, tripped: false, fatal: false, count: 0, limit: faultLimit, code, message };
-        const now = Date.now();
-        const kept = (history.get(id) || []).filter(ts => now - ts < faultWindowMs);
-        kept.push(now);
-        if (kept.length >= faultLimit) {
-          history.delete(id);
-          tripped.add(id);
-          return { ignored: false, tripped: true, fatal: true, count: kept.length, limit: faultLimit, code, message };
-        }
-        history.set(id, kept);
-        return { ignored: false, tripped: false, fatal: false, count: kept.length, limit: faultLimit, code, message };
-      },
-      recordActivationFailure(id, error) {
-        const { code, message } = meta(error, 'PLUGIN_ACTIVATION_FAILED');
-        if (isPassive(error)) return { ignored: true, tripped: false, fatal: false, count: 0, limit: faultLimit, code, message };
-        history.delete(id);
-        tripped.add(id);
-        return { ignored: false, tripped: true, fatal: true, count: 1, limit: faultLimit, code, message };
-      },
-      reset(id) {
-        history.delete(id);
-        tripped.delete(id);
-      },
-      clear() {
-        history.clear();
-        tripped.clear();
-      },
-    };
+  // --- Slot lazy activation triggers ----------------------------------------
+  function triggerSlotIfAvailable(slot) {
+    if (!state.plugins?.triggerSlot) return;
+    void state.plugins.triggerSlot(slot).catch(() => {});
   }
-  const faultBreaker = typeof module.createFaultBreaker === 'function'
-    ? module.createFaultBreaker()
-    : createFallbackFaultBreaker();
-  state.faultBreaker = faultBreaker;
-
-  function capturePluginFaultIdentity(id, explicit) {
-    const activating = state.pluginActivating?.get(id);
-    const currentCoreRev = state.pluginCoreRevisions?.get(id) ?? activating?.coreRevision;
-    const currentLocalRev = state.pluginRevisions?.get(id) ?? activating?.revision;
-    const currentToken = state.pluginTokens.get(id) || activating?.token || '';
-    if (explicit && typeof explicit === 'object') {
-      const hasToken = typeof explicit.token === 'string' && explicit.token !== '';
-      const hasRev = explicit.revision !== undefined && explicit.revision !== '';
-      const hasLocalRev = typeof explicit.localRevision === 'string' && explicit.localRevision !== '';
-      return {
-        token: hasToken ? explicit.token : currentToken,
-        revision: hasRev ? explicit.revision : currentCoreRev,
-        localRevision: hasLocalRev ? explicit.localRevision : currentLocalRev,
-      };
-    }
-    return {
-      token: currentToken,
-      revision: (explicit !== undefined && explicit !== '') ? explicit : currentCoreRev,
-      localRevision: currentLocalRev,
-    };
-  }
-
-  function resolveFaultTarget(id, explicitIdentity) {
-    if (state.removed || isStale()) return null;
-    const activating = state.pluginActivating?.get(id);
-    const currentCoreRev = state.pluginCoreRevisions?.get(id) ?? activating?.coreRevision;
-    const currentLocalRev = state.pluginRevisions?.get(id) ?? activating?.revision;
-    const currentToken = state.pluginTokens.get(id) || activating?.token || '';
-    const hasCurrent = Boolean(
-      state.pluginReleases.has(id)
-      || activating
-      || state.plugins?.get?.(id)
-      || state.plugins?.hasLazy?.(id)
-      || currentCoreRev !== undefined
-      || currentLocalRev !== undefined
-      || currentToken,
+  function triggerVisibleSlots() {
+    state.plugins?.syncSlots?.();
+    if (!state.plugins?.triggerSlot) return;
+    const hasSidebarFooter = Boolean(document.querySelector('.side-footer')?.parentElement);
+    const hasSidebarNavButtons = typeof module.findSidebarNewChatButtons === 'function'
+      ? module.findSidebarNewChatButtons(document).length > 0
+      : Boolean(document.querySelector('button.btn-new-chat'));
+    const hasSidebarShell = Boolean(document.querySelector('.side, .sidebar-actions, aside.sidebar, nav.sidebar'));
+    const hasSidebar = hasSidebarFooter || hasSidebarNavButtons || hasSidebarShell;
+    const hasEntrySurface = Boolean(
+      hasSidebar
+      || (typeof module.findSessionInfoAvailableContainers === 'function' && module.findSessionInfoAvailableContainers(document).length > 0)
+      || (typeof module.findRightPanelContainers === 'function' && module.findRightPanelContainers(document).length > 0)
+      || document.querySelector('aside.session-info, .sit-section, .pt-body .pl, .panel-add-menu'),
     );
-    if (!hasCurrent) return null;
-    let capturedToken = '';
-    let capturedRevision;
-    let capturedLocalRevision;
-    if (explicitIdentity && typeof explicitIdentity === 'object') {
-      capturedToken = typeof explicitIdentity.token === 'string' ? explicitIdentity.token : '';
-      capturedRevision = explicitIdentity.revision;
-      capturedLocalRevision = typeof explicitIdentity.localRevision === 'string' ? explicitIdentity.localRevision : undefined;
-    } else if (explicitIdentity !== undefined && explicitIdentity !== '') {
-      capturedRevision = explicitIdentity;
+    const hasMainArea = Boolean(document.querySelector('.chat-main, .chat'));
+    const hasLayout = Boolean(
+      hasMainArea
+      || hasSidebar
+      || document.querySelector('#app, .app-shell, .chat-layout, .pt-shell, button.sidebar-toggle-btn, button.custom-sidebar-toggle, button.ch-collapse'),
+    );
+    const hasRightPanel = Boolean(
+      document.querySelector('.pt-shell, .pt-body, .ptb-tabs')
+      || state.popoutRoot
+      || state.pluginPanels.size > 0,
+    );
+    const hasSettingsDialog = Boolean(
+      state.settingsDialog
+      || document.querySelector('.settings-dialog, [role="dialog"] .settings-region, [role="dialog"] .settings-tab-list'),
+    );
+    const hasSettingsSurface = Boolean(
+      hasSettingsDialog
+      || state.settingsBody
+      || state.settingsHost
+      || state.pluginSettings.size > 0
+      || document.querySelector('.ekd-settings-mount, [data-ekd-settings-slot-fallback]'),
+    );
+    const hasComposer = Boolean(document.querySelector('.composer-card, .composer'));
+    const hasProviderForm = Boolean(
+      state.contracts?.byId?.['dom.settings_providers']?.status !== 'disabled'
+      && document.querySelector('.pf, .ap'),
+    );
+    const hasAccountMenu = Boolean(
+      state.contracts?.byId?.['dom.account_menu']?.status !== 'disabled'
+      && document.querySelector('.user-menu'),
+    );
+    const hasThinking = Boolean(document.querySelector('.think, [data-ekdp-thinking], [data-ekdp-thinking-root]'));
+    const hasMessage = Boolean(document.querySelector('.u-turn, .a-msg, .chat-messages, .msg-list, .message-list'));
+
+    if (hasSidebar) {
+      triggerSlotIfAvailable('sidebar');
+      triggerSlotIfAvailable('sidebar-nav');
+    } else if (hasSidebarNavButtons) {
+      triggerSlotIfAvailable('sidebar-nav');
     }
-    if (capturedRevision !== undefined && capturedRevision !== '' && currentCoreRev !== undefined && currentCoreRev !== capturedRevision) {
-      return null;
+    if (hasEntrySurface) triggerSlotIfAvailable('entry');
+    if (hasMainArea) triggerSlotIfAvailable('main-area');
+    if (hasLayout) triggerSlotIfAvailable('layout');
+    if (hasRightPanel) triggerSlotIfAvailable('right-panel');
+    if (hasSettingsSurface) {
+      triggerSlotIfAvailable('settings');
+      triggerSlotIfAvailable('settings-slot');
     }
-    if (capturedLocalRevision && currentLocalRev && currentLocalRev !== capturedLocalRevision) {
-      return null;
-    }
-    if (capturedToken && currentToken !== capturedToken) {
-      return null;
-    }
-    const token = capturedToken || currentToken;
-    const revision = (capturedRevision !== undefined && capturedRevision !== '') ? capturedRevision : currentCoreRev;
-    return { token, revision };
+    if (hasComposer) triggerSlotIfAvailable('composer-toolbar');
+    if (hasProviderForm) triggerSlotIfAvailable('provider-form');
+    if (hasAccountMenu) triggerSlotIfAvailable('account-menu');
+    if (document.body) triggerSlotIfAvailable('floating');
+    if (hasThinking) triggerSlotIfAvailable('thinking');
+    if (hasMessage) triggerSlotIfAvailable('message');
   }
 
-  function reportFault(id, error, fatal, explicitIdentity) {
-    const target = resolveFaultTarget(id, explicitIdentity);
-    if (!target) return '';
-    const message = error?.message || String(error);
-    const params = { message, code: error?.code || 'RENDERER_ERROR', fatal: Boolean(fatal) };
-    if (target.revision !== undefined && target.revision !== '') params.revision = target.revision;
-    void corePost('/plugin-runtime/report.error', {
-      token: target.token,
-      params,
-    }).then(async result => {
-      const payload = result && typeof result === 'object' && result.value && typeof result.value === 'object'
-        ? result.value
-        : result;
-      if (payload?.rolledBack === true) {
-        await syncPlugins();
-        return;
-      }
-      if (!fatal || payload?.stopped === false) return;
-      await syncPlugins();
-    }).catch(() => {});
-    return message;
-  }
-
-  function noteFault(id, error, explicitIdentity) {
-    if (error && typeof error === 'object' && error[FAULT_REPORTED_SYMBOL]) return;
-    const target = resolveFaultTarget(id, explicitIdentity);
-    if (!target) return;
-    if (faultBreaker.isTripped(id)) return;
-    const decision = faultBreaker.record(id, error);
-    if (decision.ignored) return;
-    if (error && typeof error === 'object') {
-      try { error[FAULT_REPORTED_SYMBOL] = true; } catch {}
-    }
-    reportFault(id, error, decision.fatal, target);
-  }
-
-  // An activation failure is fatal on the first occurrence.
-  function noteActivationFault(id, error, explicitIdentity) {
-    if (error && typeof error === 'object' && error[FAULT_FATAL_REPORTED_SYMBOL]) return;
-    if (faultBreaker.isPassive(error)) return;
-    const target = resolveFaultTarget(id, explicitIdentity);
-    if (!target) return;
-    if (faultBreaker.isTripped(id)) return;
-    const decision = faultBreaker.recordActivationFailure(id, error);
-    if (decision.ignored) return;
-    if (error && typeof error === 'object') {
-      try {
-        error[FAULT_REPORTED_SYMBOL] = true;
-        error[FAULT_FATAL_REPORTED_SYMBOL] = true;
-      } catch {}
-    }
-    reportFault(id, error, true, target);
-  }
-
-  let reconcileChain = Promise.resolve();
-  // Shared helper outside the activation block (which keeps its own inline
-  // `pluginRevision` because the desktop contract probe slices that block and
-  // runs it standalone). Both spell the same identity: version, updatedAt, capabilities.
-  const pluginRevisionOf = plugin => `${plugin?.version || ''}|${plugin?.updatedAt || ''}|${Array.isArray(plugin?.capabilities) ? plugin.capabilities.join(',') : ''}`;
-  const coreRevisionOf = plugin => (
-    typeof plugin?.revision === 'number' && Number.isFinite(plugin.revision)
-      ? plugin.revision
-      : pluginRevisionOf(plugin)
-  );
-
-  function parsePluginRevision(revision) {
-    if (typeof revision !== 'string' || !revision) return null;
-    const first = revision.indexOf('|');
-    if (first < 0) return null;
-    const second = revision.indexOf('|', first + 1);
-    if (second < 0) return null;
-    return {
-      version: revision.slice(0, first),
-      updatedAt: revision.slice(first + 1, second),
-      capabilities: revision.slice(second + 1),
-    };
-  }
-
-  function makeRevisionMismatchError(message = '插件版本已变更，请重新同步') {
-    const error = new Error(message);
-    error.code = 'PLUGIN_REVISION_MISMATCH';
-    return error;
-  }
-
-  function makePluginDisabledError(message = '插件未运行，无法打开设置页') {
-    const error = new Error(message);
-    error.code = 'PLUGIN_DISABLED';
-    return error;
-  }
-
-  function makeHostUnmountedError(message = '插件未运行或宿主已卸载') {
-    const error = new Error(message);
-    error.code = 'HOST_UNMOUNTED';
-    return error;
-  }
-
-  function makeActivationFailedError(cause) {
-    const detail = cause?.message ? String(cause.message) : '';
-    const message = detail ? `插件未运行，无法打开设置页：${detail}` : '插件未运行，无法打开设置页';
-    const error = new Error(message);
-    const causeCode = typeof cause?.code === 'string' ? cause.code : '';
-    error.code = (
-      causeCode
-      && causeCode !== 'PLUGIN_DISABLED'
-      && causeCode !== 'PLUGIN_REVISION_MISMATCH'
-      && causeCode !== 'SETTINGS_MOUNT_CANCELLED'
-    ) ? causeCode : 'PLUGIN_ACTIVATION_FAILED';
-    if (cause !== undefined && cause !== null) error.cause = cause;
-    return error;
-  }
-
+  // --- Plugin asset loading, sync, reconciliation & settings mount ----------
   function isLocalRevisionCurrent(id, revision) {
     return state.pluginRevisions.get(id) === revision || state.pluginActivating?.get(id)?.revision === revision;
   }
 
   async function loadPluginAsset(id, entryPath, requiredExport = 'activate', revision = '') {
-    // The revision is part of the key: a hot update changes version/updatedAt,
-    // so the old bundle can never be served for the new one.
     const key = id + '/' + entryPath + '/' + requiredExport + (revision ? '/' + revision : '');
     if (revision && !isLocalRevisionCurrent(id, revision)) {
       throw makeRevisionMismatchError();
@@ -3582,7 +3073,7 @@ async function installNativeRenderer(options) {
       await pendingActivations;
       return;
     }
-    pendingActivations.catch(() => {});
+    (pendingActivations).catch(() => {});
     if (waitMs <= 0) return;
     let timer;
     try {
@@ -3590,7 +3081,7 @@ async function installNativeRenderer(options) {
         pendingActivations,
         new Promise(resolve => {
           timer = setTimeout(resolve, waitMs);
-          timer?.unref?.();
+          (timer)?.unref?.();
         }),
       ]);
     } finally {
@@ -3600,9 +3091,7 @@ async function installNativeRenderer(options) {
 
   async function reconcilePlugins() {
     if (state.removed || isStale()) return;
-    const current = activeSession();
-    if (current && state.watchedSession !== current) void syncActiveSessionWatch(current);
-    let list;
+    let list = null;
     try {
       list = await coreGet('/plugins');
     } catch (error) {
@@ -3610,14 +3099,18 @@ async function installNativeRenderer(options) {
       return;
     }
     if (state.removed || isStale()) return;
+    const safeMode = Boolean(list?.safeMode);
+    state.safeMode = safeMode;
     const items = list?.items || [];
     state.pluginList = items;
-    const nextListSignature = items
+    const nextListSignature = (safeMode ? 'safe=1\n' : 'safe=0\n') + items
       .map(item => `${item.id}|${item.enabled ? 1 : 0}|${item.state || ''}|${pluginRevisionOf(item)}|${typeof item.revision === 'number' ? item.revision : ''}`)
       .join('\n');
     const listChanged = state.pluginListSignature !== nextListSignature;
     state.pluginListSignature = nextListSignature;
-    const enabled = items.filter(plugin => plugin.enabled && (options.surface !== 'plugin' || plugin.id === options.pluginId));
+    const enabled = safeMode
+      ? []
+      : items.filter(plugin => plugin.enabled && (options.surface !== 'plugin' || plugin.id === options.pluginId));
     if (!enabled.length) {
       const hadLiveState = Boolean(
         state.plugins
@@ -3656,8 +3149,12 @@ async function installNativeRenderer(options) {
       state.plugins = null;
       const leftoverFloating = document.querySelector('#ekdp-floating-layer');
       if (leftoverFloating && leftoverFloating.children.length === 0) leftoverFloating.remove();
+      syncProviderEnhanceBridge(state, options.surface || 'host', options.pluginId);
+      if (!shouldWatchActiveSession(state)) {
+        void syncActiveSessionWatch('');
+      }
       if (listChanged || hadLiveState) notifyPluginBridgeListeners();
-      return [];
+      return;
     }
     if (!state.plugins) {
       state.plugins = module.createPluginRuntime({
@@ -3666,6 +3163,7 @@ async function installNativeRenderer(options) {
         kitStylesText: module.UI_KIT_STYLES,
         surface: options.surface === 'plugin' ? 'popout' : 'host',
         instanceId: options.instanceId,
+        activationTimeoutMs,
         faultBreaker,
         onFault: (id, error, decision, meta) => reportFault(id, error, decision.fatal, meta),
         onSyncRequired: () => syncPlugins(),
@@ -3675,26 +3173,23 @@ async function installNativeRenderer(options) {
         rightPanelHost: pluginRightPanelHost,
         settingsSlotHost: pluginSettingsSlotHost,
         layoutHost: options.surface === 'plugin' ? { acquireSidebarCollapse: () => ({ dispose: () => {} }) } : pluginLayoutHost,
-        browserHost: pluginBrowserHost,
+        browserHost,
         windowHost: pluginWindowHost,
         commandHost: windowsLoopback ? undefined : pluginCommandHost,
         platformLimitations: list?.platformLimitations || [],
         pickFiles: async () => (await transport.request('host.pickFiles', {})) || [],
-        pickDirectory: async opts => ((await transport.request('host.pickDirectory', opts || {}))?.path) || null,
-        openSettings: async tab => { await openSettings(tab || ''); },
-        openSession: async id => { await transport.request('host.openSession', { id }); },
+        pickDirectory: async (opts) => ((await transport.request('host.pickDirectory', opts || {}))?.path) || null,
+        openSettings: async (tab) => { await openSettings(tab || ''); },
+        openSession: async (id) => { await transport.request('host.openSession', { id }); },
         activeSession,
       });
     }
-    // A plugin the runtime reports as stopped or upgraded to a new revision must
-    // leave the page first: dropping the module, the token, the asset cache and
-    // the DOM together ensures hot updates activate the new bundle cleanly.
-    const pluginRevision = plugin => `${plugin?.version || ''}|${plugin?.updatedAt || ''}|${Array.isArray(plugin?.capabilities) ? plugin.capabilities.join(',') : ''}`;
-    const pluginCoreRev = plugin => (
-      typeof plugin?.revision === 'number' && Number.isFinite(plugin.revision)
-        ? plugin.revision
-        : pluginRevision(plugin)
-    );
+    const currentSession = activeSession();
+    if (currentSession && shouldWatchActiveSession(state) && state.watchedSession !== currentSession) {
+      void syncActiveSessionWatch(currentSession);
+    }
+    const pluginRevision = (plugin) => pluginRevisionOf(plugin);
+    const pluginCoreRev = (plugin) => coreRevisionOf(plugin);
     const pluginCoreRevisions = (state.pluginCoreRevisions ||= new Map());
     const wanted = new Map(enabled.map(plugin => [plugin.id, plugin]));
     let removedOrChanged = false;
@@ -3765,7 +3260,7 @@ async function installNativeRenderer(options) {
         if (key.startsWith(id + '/')) state.pluginAssets.delete(key);
       }
     }
-    const shouldStartEagerly = plugin => {
+    const shouldStartEagerly = (plugin) => {
       if (typeof module.shouldActivateOnStartup === 'function') {
         return module.shouldActivateOnStartup(plugin?.activationEvents);
       }
@@ -3899,7 +3394,21 @@ async function installNativeRenderer(options) {
               state.pluginAssets.delete(assetKey);
             }
           }, () => {});
-          const entry = await Promise.race([assetPromise, cancelPromise]);
+          let loadTimer;
+          const loadTimeoutPromise = new Promise((_, reject) => {
+            loadTimer = setTimeout(() => {
+              const timeoutError = new Error(`插件 ${plugin.id} 模块加载超过 ${activationTimeoutMs}ms 未完成`);
+              timeoutError.code = 'PLUGIN_ACTIVATION_TIMEOUT';
+              reject(timeoutError);
+            }, activationTimeoutMs);
+            (loadTimer)?.unref?.();
+          });
+          let entry;
+          try {
+            entry = await Promise.race([assetPromise, cancelPromise, loadTimeoutPromise]);
+          } finally {
+            clearTimeout(loadTimer);
+          }
           if (activatingEntry.cancelled || pluginActivating.get(plugin.id) !== activatingEntry) {
             const disabledError = new Error('插件已停用');
             disabledError.code = 'PLUGIN_DISABLED';
@@ -3937,20 +3446,19 @@ async function installNativeRenderer(options) {
           const cancelled = activatingEntry.cancelled || error?.code === 'PLUGIN_DISABLED' || revisionMismatch;
           if (!cancelled) {
             (state.pluginActivationErrors ||= new Map()).set(plugin.id, { revision, error });
-            // One plugin failing to activate must not stop the others. The plugin
-            // that failed is stopped by the core with the reason recorded.
             noteActivationFault(plugin.id, error, {
               token: activatingEntry.token || '',
               revision: coreRev,
               localRevision: revision,
             });
+            if (error?.code === 'PLUGIN_ACTIVATION_TIMEOUT') {
+              activatingEntry.cancel();
+            }
           }
           if (pluginActivating.get(plugin.id) === activatingEntry) {
             state.pluginTokens.delete(plugin.id);
             state.pluginRevisions.delete(plugin.id);
             state.pluginCoreRevisions?.delete(plugin.id);
-            // A faulted or cancelled plugin's cached bundle must not be reused on
-            // the retry: the core may hand out a repaired or upgraded entry.
             for (const key of [...state.pluginAssets.keys()]) {
               if (key.startsWith(plugin.id + '/')) state.pluginAssets.delete(key);
             }
@@ -3979,25 +3487,26 @@ async function installNativeRenderer(options) {
     if (registeredLazy && typeof triggerVisibleSlots === 'function') {
       triggerVisibleSlots();
     }
+    syncProviderEnhanceBridge(state, options.surface || 'host', options.pluginId);
     if ((removedOrChanged || (typeof listChanged === 'boolean' && listChanged)) && typeof notifyPluginBridgeListeners === 'function') {
       notifyPluginBridgeListeners();
     }
     const pendingActivations = Promise.all(activationTasks);
     if (state.deferPluginActivations) return { pendingActivations };
     await pendingActivations;
+    return undefined;
   }
 
-  // The settings surface owns the settings module lifecycle: it asks for the
-  // module and the container, and closing the page releases both. The runtime
-  // never mounts a plugin's settings page on its own, because the host's own
-  // settings body belongs to the official client.
-  let settingsMountSeq = 0;
-  async function mountPluginSettings(id, element, mountOptions) {
+  async function mountPluginSettings(
+    id,
+    element,
+    mountOptions,
+  ) {
     const signal = mountOptions?.signal;
     const expectedVersion = typeof mountOptions?.version === 'string' && mountOptions.version ? mountOptions.version : null;
     const expectedUpdatedAt = typeof mountOptions?.updatedAt === 'string' && mountOptions.updatedAt ? mountOptions.updatedAt : null;
     const expectedCaps = Array.isArray(mountOptions?.capabilities) ? mountOptions.capabilities.join(',') : null;
-    const matchesExpectedPlugin = item => {
+    const matchesExpectedPlugin = (item) => {
       if (!item || !item.enabled) return false;
       if (expectedVersion !== null && (item.version || '') !== expectedVersion) return false;
       if (expectedUpdatedAt !== null && (item.updatedAt || '') !== expectedUpdatedAt) return false;
@@ -4079,7 +3588,8 @@ async function installNativeRenderer(options) {
       || state.pluginSettingsRequests.get(id) !== reqEntry,
     );
 
-    const raceMountSignal = promise => {
+    let active = null;
+    const raceMountSignal = (promise) => {
       const resolveAbortError = () => {
         if (state.removed || isStale()) {
           return makeHostUnmountedError('插件未运行或宿主已卸载');
@@ -4112,11 +3622,10 @@ async function installNativeRenderer(options) {
       const guarded = Promise.resolve(promise);
       guarded.catch(() => {});
       return Promise.race([guarded, abortPromise]).finally(() => {
-        ctrlSignal.removeEventListener('abort', onCtrlAbort);
+        if (onCtrlAbort) ctrlSignal.removeEventListener('abort', onCtrlAbort);
       });
     };
 
-    let active = null;
     const abortOrUnmounted = () => {
       if (state.removed || isStale()) {
         return makeHostUnmountedError('插件未运行或宿主已卸载');
@@ -4206,7 +3715,7 @@ async function installNativeRenderer(options) {
         }
         triggerSlotIfAvailable('settings');
         triggerSlotIfAvailable('settings-slot');
-        active = state.plugins?.get(id);
+        active = state.plugins?.get(id) ?? null;
         if (!isDesiredActive() || !active) {
           const recorded = state.pluginActivationErrors?.get(id);
           const cause = recorded && (!recorded.revision || recorded.revision === expectedRev)
@@ -4291,12 +3800,13 @@ async function installNativeRenderer(options) {
       throw error;
     }
   }
+
   publishedPlugins = {
     sync: syncPlugins,
     mountSettings: mountPluginSettings,
-    invokeCommand: target => state.plugins?.invokeLocal(target),
+    invokeCommand: (target) => state.plugins?.invokeLocal?.(target) ?? Promise.resolve(undefined),
     list: () => state.pluginList || [],
-    subscribe: listener => {
+    subscribe: (listener) => {
       if (typeof listener !== 'function') return () => {};
       pluginBridgeListeners.add(listener);
       return () => {
@@ -4305,29 +3815,467 @@ async function installNativeRenderer(options) {
     },
   };
   window.__ekdPlugins = publishedPlugins;
-
   state.syncPlugins = syncPlugins;
   state.mountPluginSettings = mountPluginSettings;
-  // The provider page enhancement lives in its own file; this is the only hook
-  // renderer.js keeps into it, so a parallel change to the entry injection never
-  // has to touch it. It belongs to the official window only: the settings
-  // surface has no provider page.
+
+  function dispose() {
+    for (const activating of [...state.pluginActivating.values()]) activating.cancel();
+    state.pluginActivating.clear();
+    for (const release of [...state.pluginReleases.values()]) release();
+    for (const entry of [...state.pluginPanels.values()]) entry.dispose?.();
+    state.pluginPanels.clear();
+    for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
+    state.pluginMainAreas.clear();
+    for (const slotEntry of [...state.pluginSettingsSlots.values()]) slotEntry.dispose?.();
+    state.pluginSettingsSlots.clear();
+    document.querySelector('#ekdp-floating-layer')?.remove();
+    state.faultBreaker?.clear?.();
+    state.pluginEntries.clear();
+    state.pluginReleases.clear();
+    state.pluginRevisions.clear();
+    state.pluginCoreRevisions?.clear();
+    state.pluginActivationErrors?.clear();
+    for (const req of [...state.pluginSettingsRequests.values()]) {
+      req.cancelled = true;
+      req.disposeOwned?.();
+    }
+    state.pluginSettingsRequests.clear();
+    for (const release of [...state.pluginSettings.values()]) release.dispose();
+    state.pluginSettings.clear();
+    state.browserNavListeners.clear();
+    if (publishedBrowserNav && window.__ekdPluginBrowserNavigated === publishedBrowserNav) delete window.__ekdPluginBrowserNavigated;
+    state.plugins?.dispose();
+    state.plugins = null;
+    state.providerEnhance?.setEnabled?.(false);
+    state.providerEnhance?.clearDecorations?.();
+    pluginBridgeListeners.clear();
+    if (publishedPlugins && window.__ekdPlugins === publishedPlugins) delete window.__ekdPlugins;
+  }
+
+  return {
+    noteFault,
+    noteActivationFault,
+    triggerSlotIfAvailable,
+    triggerVisibleSlots,
+    syncPluginSettingsSlots,
+    syncPluginPanelTab,
+    activatePluginPanel,
+    deactivatePluginPanel,
+    syncPlugins,
+    mountPluginSettings,
+    getPublishedPlugins: () => publishedPlugins,
+    getPublishedBrowserNav: () => publishedBrowserNav,
+    dispose,
+  };
+}
+
+function createPluginBrowserHost(
+  transport,
+  pluginToken,
+  browserNavListeners = new Map(),
+) {
+  const pluginBrowserHost = {
+    open: async (pluginId, viewId, url) => {
+      const token = pluginToken(pluginId);
+      await transport.request("browser.view.open", { token, viewId, url });
+      return () => transport.request("browser.view.close", { token, viewId });
+    },
+    navigate: (pluginId, viewId, url) => transport.request("browser.view.navigate", { token: pluginToken(pluginId), viewId, url }),
+    history: async (pluginId, viewId, operation) => Boolean((await transport.request("browser.view.history", { token: pluginToken(pluginId), viewId, operation }))?.changed),
+    external: (pluginId, viewId) => transport.request("browser.view.external", { token: pluginToken(pluginId), viewId }).then(() => {}),
+    bounds: (pluginId, viewId, bounds) => transport.request("browser.view.bounds", { token: pluginToken(pluginId), viewId, ...bounds }),
+    extract: (pluginId, viewId) => transport.request("browser.view.extract", { token: pluginToken(pluginId), viewId }),
+    adapter: (pluginId, viewId, adapter) => transport.request("browser.view.adapter", { token: pluginToken(pluginId), viewId, adapter }),
+    onNavigate: (pluginId, viewId, listener) => {
+      const key = pluginId + ':' + viewId;
+      let set = browserNavListeners.get(key);
+      if (!set) {
+        set = new Set();
+        browserNavListeners.set(key, set);
+      }
+      set.add(listener);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0) browserNavListeners.delete(key);
+      };
+    },
+    close: (pluginId, viewId) => transport.request("browser.view.close", { token: pluginToken(pluginId), viewId }),
+  };
+  return pluginBrowserHost;
+}
+// `core.fetch` carries the request body as base64 (`bodyBase64`) and ignores a
+// string `body`; that encoding lives in bridge-client.ts.
+
+async function installNativeRenderer(options) {
+  const session = createInstallSession();
+  const { freeze, installCtrl, mySeq, isStale, pendingUI, teardownDone } = session;
+  await teardownDone;
+  if (isStale()) return { status: 'removed', surface: options.surface || 'host', domRevision: 1 };
+
+  const bridge = createBridgeTransport(options);
+  const { transport, nativeStringify } = bridge;
+
+  const loaded = await loadHostModule(options.moduleSource, isStale);
+  if (!loaded) return { status: 'removed', surface: options.surface || 'host', domRevision: 1 };
+  const { module, moduleURL } = loaded;
+
+  const channel = module.createEventChannel(transport);
+  const state = {
+    module,
+    request: transport.request,
+    channel,
+    features: { multiSession: false },
+    handles: new Set(),
+    entryMount: null,
+    sidebarRefs: 0,
+    sidebarCollapsed: null,
+    observer: null,
+    ensureFrame: null,
+    ensureCancel: null,
+    sessionContainer: null,
+    sessionHeader: null,
+    sessionHeaderObserver: null,
+    sessionHostElement: null,
+    sessionHandle: null,
+    sessionRelease: null,
+    sessionSidebarRelease: null,
+    picker: null,
+    providerEnhance: null,
+    settingsDialog: null,
+    settingsList: null,
+    settingsBody: null,
+    settingsTabs: new Map(),
+    settingsHost: null,
+    settingsHandle: null,
+    settingsActiveTab: null,
+    settingsRelease: null,
+    settingsObserver: null,
+    updateStatus: null,
+    updatePill: null,
+    updatePopover: null,
+    updateOutside: null,
+    updateKeydown: null,
+    updatePillDigest: '',
+    updatePainted: null,
+    unsubscribeUpdate: null,
+    officialSections: new Map(),
+    officialAuthRefresh: null,
+    officialPluginsTabActive: false,
+    officialPluginsTabPending: false,
+    officialPluginsPanel: null,
+    officialPluginsSeg: null,
+    officialPluginsTabBtn: null,
+    officialPluginsSegClick: null,
+    seenSchedulerNotifyTags: new Set(),
+    unsubscribeSchedule: null,
+    unsubscribeConfig: null,
+    unsubscribeAccounts: null,
+    removed: false,
+    pluginEntries: new Map(),
+    pluginSidebarNav: new Map(),
+    pluginPanels: new Map(),
+    pluginMainAreas: new Map(),
+    pluginSettingsSlots: new Map(),
+    faultBreaker: null,
+    activePluginPanel: null,
+    panelContract: null,
+    plugins: null,
+    popoutRoot: null,
+    pluginReleases: new Map(),
+    pluginRevisions: new Map(),
+    pluginCoreRevisions: new Map(),
+    pluginActivating: new Map(),
+    kitStyles: null,
+    pluginSyncStep: null,
+    deferPluginActivations: true,
+    pluginTokens: new Map(),
+    pluginAssets: new Map(),
+    pluginSettings: new Map(),
+    pluginSettingsRequests: new Map(),
+    safeMode: false,
+    watchedSession: '',
+    browserNavListeners: new Map(),
+    contractState: module.createDOMContractState(),
+    contracts: null,
+    lastContractDigest: '',
+    contractReportTimer: null,
+  };
+
+  let pluginHostRef = null;
+  const pluginHooks = {
+    noteFault: (id, error, explicitIdentity) => pluginHostRef?.noteFault(id, error, explicitIdentity),
+    triggerSlotIfAvailable: slot => pluginHostRef?.triggerSlotIfAvailable(slot),
+    triggerVisibleSlots: () => pluginHostRef?.triggerVisibleSlots(),
+    syncPluginSettingsSlots: evaluation => pluginHostRef?.syncPluginSettingsSlots(evaluation),
+    syncPluginPanelTab: entry => pluginHostRef?.syncPluginPanelTab(entry),
+    deactivatePluginPanel: (pluginId, hidePanel) => pluginHostRef?.deactivatePluginPanel(pluginId, hidePanel),
+    getPublishedPlugins: () => pluginHostRef?.getPublishedPlugins() ?? null,
+    getPublishedBrowserNav: () => pluginHostRef?.getPublishedBrowserNav() ?? null,
+    disposePluginHost: () => pluginHostRef?.dispose(),
+  };
+
+  const slotEngine = createSlotEngine({
+    options,
+    bridge,
+    module,
+    moduleURL,
+    state,
+    freeze,
+    installCtrl,
+    mySeq,
+    isStale,
+    pendingUI,
+    pluginHooks,
+  });
+
+  const {
+    contractDegraded,
+    probe,
+    piniaStore,
+    activeSession,
+    makeHost,
+    mount,
+    panelBody,
+    panelContract,
+    acquireSidebarCollapse,
+    closeSessions,
+    openOfficial,
+    openSettings,
+    deactivateSettings,
+    applyFeatures,
+    refreshFeatures,
+    applyUpdateStatus,
+    syncNativeEntries,
+    removeEntry,
+    ensure,
+    reclaimLegacyZombie,
+    legacyZombieTimers,
+    publishNativeUI,
+    syncActiveSessionWatch,
+    pluginSlots,
+    resolveSettingsSlotTarget,
+    refreshOfficialAuth,
+  } = slotEngine;
+
+  state.remove = slotEngine.createRemove();
+  session.setActiveRemove(state.remove);
+  if (isStale()) {
+    await state.remove();
+    return { status: 'removed', surface: options.surface || 'host', domRevision: 1 };
+  }
+
+  const deactivatePluginPanel = (pluginId, hidePanel = true) => pluginHostRef?.deactivatePluginPanel(pluginId, hidePanel);
+
+  const nativeTabClick = (event) => {
+    const target = event.target;
+    const clickedNative = target?.closest('.ptb-tab:not([data-ekdp-plugin-panel])')
+      || target?.closest('.sit-link:not([data-ekd-entry]), .pt-body .pl button.ui-menu-item:not([data-ekd-entry])');
+    if (!clickedNative) return;
+    if (clickedNative.classList?.contains('ptb-tab') && target?.closest('.ptb-x')) return;
+    if (state.activePluginPanel) deactivatePluginPanel(state.activePluginPanel, false);
+  };
+  const sidebarResetClick = (event) => {
+    const target = event.target;
+    const newChat = target?.closest('button.btn-new-chat:not([data-ekd-sidebar-nav])');
+    const sessionRow = target?.closest('[data-session-id]');
+    const clickedSession = sessionRow && !target?.closest('[data-session-id] button:not(.row)');
+    if (!newChat && !clickedSession) return;
+    for (const handle of [...state.pluginMainAreas.values()]) {
+      if (handle.mode === 'page') handle.dispose();
+    }
+  };
+  const settingsTabClick = (event) => {
+    const target = event.target;
+    const clicked = target?.closest('.settings-tab-list button.tab[role="tab"]');
+    const tab = clicked && !clicked.hasAttribute('data-ekd-settings-tab') ? clicked : null;
+    if (tab) {
+      if (state.settingsActiveTab) deactivateSettings();
+      tab.classList.add('on');
+      tab.setAttribute('aria-selected', 'true');
+      setTimeout(() => ensure(), 40);
+    }
+  };
+  const settingsScroll = (event) => {
+    if (!state.settingsActiveTab || !state.settingsBody || event.target !== state.settingsBody) return;
+    const body = state.settingsBody;
+    body.classList.add('scrolling');
+    clearTimeout(state.settingsScrollTimer ?? undefined);
+    state.settingsScrollTimer = setTimeout(() => body.classList.remove('scrolling'), 900);
+  };
+  slotEngine.setListeners({
+    nativeTabClick,
+    sidebarResetClick,
+    settingsTabClick,
+    settingsScroll,
+  });
+  document.addEventListener('click', settingsTabClick, true);
+  document.addEventListener('scroll', settingsScroll, true);
+
+  function applyStandaloneTheme(theme) {
+    const scheme = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.colorScheme = scheme;
+    document.documentElement.style.colorScheme = scheme;
+  }
+
+  if (options.surface === 'plugin') {
+    applyStandaloneTheme(options.theme);
+    document.title = 'KimiCode+ 增强插件';
+    document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
+    state.popoutRoot = document.createElement('div');
+    state.popoutRoot.style.cssText = 'height:100vh;min-height:0;overflow:hidden';
+    document.body.replaceChildren(state.popoutRoot);
+    window.__ekdNativeUI = publishNativeUI();
+  } else if (options.surface === 'settings') {
+    applyStandaloneTheme(options.theme);
+    document.title = 'KimiCode+ 设置';
+    document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
+    const element = document.createElement('div');
+    element.style.cssText = 'height:100vh;min-height:0';
+    document.body.replaceChildren(element);
+    const host = makeHost(() => { void transport.request('window.close'); });
+    mount(element, options.surface, host, {});
+    window.__ekdNativeUI = publishNativeUI();
+    return { status: 'installed', surface: options.surface };
+  }
+
+  document.addEventListener('click', nativeTabClick, true);
+  document.addEventListener('click', sidebarResetClick, true);
+  publishNativeUI();
+  await refreshFeatures();
+  if (state.removed) return { status: 'removed', surface: 'host', domRevision: 1 };
+  if (isStale()) {
+    await state.remove();
+    return { status: 'removed', surface: 'host', domRevision: 1 };
+  }
+
+  legacyZombieTimers.push(setTimeout(reclaimLegacyZombie, 300), setTimeout(reclaimLegacyZombie, 1000));
+  state.unsubscribeFeatures = makeHost(() => {}).subscribe('features', value => applyFeatures(value, false));
+  if (options.surface === 'host') {
+    state.unsubscribeUpdate = makeHost(() => {}).subscribe('update', applyUpdateStatus);
+    void transport.request('update.status').then(applyUpdateStatus).catch(() => {});
+  }
+
+  let previousSession = activeSession();
+  if (previousSession && shouldWatchActiveSession(state)) void syncActiveSessionWatch(previousSession);
+  const sessionStore = piniaStore('kimi.sessions');
+  state.unsubscribeSession = probe('官方会话状态订阅', () => sessionStore?.$subscribe?.(() => {
+    try {
+      const id = activeSession();
+      if (id === previousSession) return;
+      previousSession = id;
+      if (!id && state.sessionHandle) closeSessions();
+      for (const handle of [...state.pluginMainAreas.values()]) {
+        if (handle.mode === 'page') handle.dispose();
+      }
+      if (shouldWatchActiveSession(state)) {
+        void syncActiveSessionWatch(id);
+      } else {
+        void syncActiveSessionWatch('');
+      }
+      window.dispatchEvent(new CustomEvent('ekd:active-session', { detail: id }));
+    } catch (error) {
+      contractDegraded('官方会话状态订阅', error);
+    }
+  }, { detached: true, flush: 'sync' }), null);
+
+  const configStore = piniaStore('kimi.config');
+  let lastConfigSnapshot = nativeStringify(probe('官方配置', () => configStore?.config ?? null, null));
+  state.unsubscribeConfig = probe('官方配置订阅', () => configStore?.$subscribe?.(() => {
+    try {
+      const nextSnapshot = nativeStringify(probe('官方配置', () => configStore?.config ?? null, null));
+      if (nextSnapshot === lastConfigSnapshot) return;
+      lastConfigSnapshot = nextSnapshot;
+      window.dispatchEvent(new CustomEvent('ekd:official-config-changed'));
+    } catch (error) {
+      contractDegraded('官方配置订阅', error);
+    }
+  }, { detached: true }), null);
+
+  const onConfigSaved = () => {
+    const store = piniaStore('kimi.config');
+    if (typeof store?.loadConfig === 'function') {
+      void store.loadConfig().then(() => {
+        lastConfigSnapshot = nativeStringify(probe('官方配置', () => store?.config ?? null, null));
+      }).catch((error) => contractDegraded('官方配置刷新', error));
+    }
+  };
+  window.addEventListener('ekd:config-saved', onConfigSaved);
+
+  const onAccountSwitched = () => {
+    void refreshOfficialAuth();
+  };
+  window.addEventListener('ekd:account-switched', onAccountSwitched);
+  slotEngine.setListeners({ onConfigSaved, onAccountSwitched });
+
+  const accountEventHost = makeHost(() => {});
+  state.unsubscribeAccounts = accountEventHost.subscribe('accounts', event => {
+    if (event?.type === 'account.switched' && event?.refreshAuth) {
+      window.dispatchEvent(new CustomEvent('ekd:account-switched', { detail: event }));
+      void refreshOfficialAuth();
+    }
+  });
+  state.unsubscribeSchedule = accountEventHost.subscribe('schedule', event => {
+    if (!event || typeof event !== 'object' || event.kind !== 'run.notify' || !event.notification) return;
+    if (typeof module.dispatchSchedulerNotification !== 'function') return;
+    module.dispatchSchedulerNotification(event.notification, {
+      document,
+      storage: window.localStorage,
+      seenTags: state.seenSchedulerNotifyTags,
+      showWindow: () => { window.kimiDesktop?.showWindow?.(); },
+      focusWindow: () => { window.focus(); },
+      openSession: id => { openOfficial(id); },
+      openRuns: detail => {
+        window.dispatchEvent(new CustomEvent('ekd:scheduler-open-runs', { detail }));
+      },
+    });
+  });
+
+  ensure();
+  state.observer = new MutationObserver(records => {
+    if (Array.isArray(records) && records.length > 0 && records.every(record => record.type === 'attributes')) {
+      const meaningful = records.some(record => (record.attributeName || '') !== 'class' && (record.attributeName || '') !== 'style');
+      if (!meaningful) return;
+    }
+    ensure();
+  });
+  state.observer.observe(document.body, { childList: true, subtree: true });
+
+  pluginHostRef = createPluginHost({
+    options,
+    bridge,
+    module,
+    state,
+    isStale,
+    activeSession,
+    panelBody,
+    panelContract,
+    acquireSidebarCollapse,
+    closeSessions,
+    openSettings,
+    syncNativeEntries,
+    removeEntry,
+    syncActiveSessionWatch,
+    pluginSlots,
+    resolveSettingsSlotTarget,
+  });
+
+  const { syncPlugins } = pluginHostRef;
+
   state.providerEnhance = options.surface === 'host' ? createProviderEnhance({ request: transport.request }) : null;
   state.providerEnhance?.install({
     excludeOrigins: [options.endpoint],
     readOfficialConfig: () => probe('官方配置', () => piniaStore('kimi.config')?.config ?? null, null),
+    enabled: false,
   });
-  // Features and plugin lifecycle events drive syncPlugins() immediately, so
-  // enable/disable takes effect on the next frame without waiting for window focus.
+
   const pluginEventHost = makeHost(() => {});
   const unsubFeatures = pluginEventHost.subscribe('features', () => { void syncPlugins(); });
   const unsubPlugins = pluginEventHost.subscribe('plugins', () => { void syncPlugins(); });
   state.unsubscribePlugins = () => { unsubFeatures(); unsubPlugins(); };
   void syncPlugins();
-  // Plugin state changes come from outside this renderer (the settings page is a
-  // separate window), so the host re-reads the list whenever the surface becomes
-  // visible again instead of only once at startup.
+
   function pluginRefresh() { void syncPlugins(); }
+  slotEngine.setListeners({ pluginRefresh });
   document.addEventListener('visibilitychange', pluginRefresh);
   window.addEventListener('focus', pluginRefresh);
   return { status: 'installed', surface: 'host', domRevision: 1 };

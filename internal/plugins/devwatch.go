@@ -194,6 +194,11 @@ func (m *Manager) runDevWatch(ctx context.Context, watch *devWatch, baseline str
 			continue
 		}
 		if err := m.reloadDevWatchedPlugin(ctx, watch, digest); err != nil {
+			if errors.Is(err, errDevWatchDeferredSafeMode) {
+				// Keep baseline unchanged while safe mode defers reloading, so
+				// leaving safe mode immediately picks up the pending source change.
+				continue
+			}
 			m.recordDevWatchProblem(watch, "热更新失败："+redact.Text(err.Error()))
 			baseline = digest
 			continue
@@ -206,6 +211,8 @@ func (m *Manager) runDevWatch(ctx context.Context, watch *devWatch, baseline str
 	}
 }
 
+var errDevWatchDeferredSafeMode = errors.New("safe mode active")
+
 // reloadDevWatchedPlugin reinstalls the watched local plugin from its source
 // directory. It holds installMu across validation, commit and re-enable so the
 // reload cannot interleave with StopDevWatch, SafeMode, uninstall or another
@@ -215,7 +222,7 @@ func (m *Manager) reloadDevWatchedPlugin(ctx context.Context, watch *devWatch, d
 		return ctx.Err()
 	}
 	if m.safe() {
-		return nil
+		return errDevWatchDeferredSafeMode
 	}
 	staged, err := m.preparePackage(watch.SourceDir)
 	if err != nil {
@@ -247,7 +254,7 @@ func (m *Manager) reloadDevWatchedPlugin(ctx context.Context, watch *devWatch, d
 		return nil
 	}
 	if m.safe() {
-		return nil
+		return errDevWatchDeferredSafeMode
 	}
 
 	m.mu.Lock()

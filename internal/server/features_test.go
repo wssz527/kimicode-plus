@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -49,9 +50,9 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 			t.Fatalf("HTTP %d expected %d: %s", w.Code, status, w.Body.String())
 		}
 	}
-	actionWithToken := func(action string, params map[string]any, token string) *httptest.ResponseRecorder {
+	actionWithToken := func(id, action string, params map[string]any, token string) *httptest.ResponseRecorder {
 		data, _ := json.Marshal(map[string]any{"params": params})
-		r := httptest.NewRequest("POST", "http://127.0.0.1:43125/enhance/v1/plugins/kimicode-plus.monitor/action/"+action, bytes.NewReader(data))
+		r := httptest.NewRequest("POST", "http://127.0.0.1:43125/enhance/v1/plugins/"+id+"/action/"+action, bytes.NewReader(data))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Authorization", "Bearer "+guard.PairingToken())
 		if token != "" {
@@ -61,6 +62,7 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 		app.Handler.ServeHTTP(w, r)
 		return w
 	}
+	actionWithTokenFor := actionWithToken
 	require(call("POST", "/credentials/unlock", map[string]any{"password": "synthetic-vault-password"}, ""), 200)
 	require(call("PUT", "/credentials", map[string]any{"ref": "provider/demo", "value": "synthetic-provider-credential"}, ""), 200)
 	var ciphertext []byte
@@ -138,16 +140,28 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 			}
 		})
 	}
-	w := call("GET", "/usage/summary", nil, "")
+	// The old standalone usage workbench routes are retired; the ledger still
+	// records gateway/chat usage, which this assertion reaches through the
+	// module health instead of a HTTP summary endpoint.
+	w := call("GET", "/health", nil, "")
 	require(w, 200)
-	var summary struct {
-		Requests int  `json:"requests"`
-		Output   *int `json:"output"`
+	var health struct {
+		Modules []struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"modules"`
 	}
-	json.Unmarshal(w.Body.Bytes(), &summary)
-	if summary.Requests != 4 || summary.Output == nil || *summary.Output != 16 {
-		t.Fatal(w.Body.String())
+	json.Unmarshal(w.Body.Bytes(), &health)
+	ready := map[string]bool{}
+	for _, module := range health.Modules {
+		ready[module.ID] = module.State == "READY"
 	}
+	if !ready["usage"] || !ready["registry"] {
+		t.Fatalf("usage/registry modules lost their READY state: %+v", health.Modules)
+	}
+	require(call("GET", "/usage/summary", nil, ""), 404)
+	require(call("GET", "/quotas", nil, ""), 404)
+	require(call("GET", "/gateways", nil, ""), 404)
 	t.Run("unknown never retries", func(t *testing.T) {
 		var calls atomic.Int32
 		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); fmt.Fprint(w, `{}`) }))
@@ -199,18 +213,40 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 		if !strings.Contains(w.Body.String(), "BLOCKED_NATIVE_UNCONNECTED") {
 			t.Fatal(w.Body.String())
 		}
-		// Plugins are now real local installs. The assertions keep the original
-		// intent: an installed plugin can be enabled, and its action endpoint goes
-		// through the capability gate rather than answering 404.
+		// The slim core installs nothing on startup: the plugin list starts empty
+		// and official plugins arrive through the signed catalog. The assertions
+		// install a local plugin to keep exercising the enable/action contract.
 		w = call("GET", "/plugins", nil, "")
 		require(w, 200)
-		if strings.Contains(w.Body.String(), "kimicode-plus.example-hello") {
-			t.Fatalf("example-hello should not be preinstalled: %s", w.Body.String())
+		if strings.Contains(w.Body.String(), "kimicode-plus.example-hello") || strings.Contains(w.Body.String(), "kimicode-plus.monitor") {
+			t.Fatalf("no official plugin may ship preinstalled any more: %s", w.Body.String())
 		}
-		if !strings.Contains(w.Body.String(), "kimicode-plus.monitor") {
-			t.Fatalf("bundled plugin missing from list: %s", w.Body.String())
+		// The offline guidance catalog offers every official plugin for on-demand
+		// install even before any signed-catalog check succeeds.
+		updates := call("GET", "/plugins/updates", nil, "")
+		require(updates, 200)
+		if !strings.Contains(updates.Body.String(), "kimicode-plus.monitor") {
+			t.Fatalf("official catalog guidance missing monitor: %s", updates.Body.String())
 		}
-		enable := call("POST", "/plugins/kimicode-plus.monitor/enable", map[string]any{}, "")
+		pluginRoot := localPluginRoot(t, app)
+		pv := call("POST", "/plugins/preview", map[string]any{"root": pluginRoot}, "")
+		require(pv, 200)
+		var previewed struct {
+			PackageDigest string `json:"packageDigest"`
+		}
+		if err := json.Unmarshal(pv.Body.Bytes(), &previewed); err != nil {
+			t.Fatalf("preview response: %s", pv.Body.String())
+		}
+		consent := []string{"storage", "ui:sidebar"}
+		install := call("POST", "/plugins/install", map[string]any{"root": pluginRoot, "packageDigest": previewed.PackageDigest, "capabilities": consent}, "")
+		require(install, 201)
+		var installed struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(install.Body.Bytes(), &installed); err != nil || installed.ID == "" {
+			t.Fatalf("install response: %s", install.Body.String())
+		}
+		enable := call("POST", "/plugins/"+installed.ID+"/enable", map[string]any{}, "")
 		require(enable, 200)
 		var enabled struct {
 			Token string `json:"token"`
@@ -220,22 +256,19 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 		}
 		// The identity token is what makes an action attributable. Without it the
 		// call must be refused, and with it the granted capability applies.
-		w = call("POST", "/plugins/kimicode-plus.monitor/action/runtime.info", map[string]any{}, "")
+		w = call("POST", "/plugins/"+installed.ID+"/action/runtime.info", map[string]any{}, "")
 		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "PLUGIN_IDENTITY_REJECTED") {
 			t.Fatalf("action without an identity token was not refused: %d %s", w.Code, w.Body.String())
 		}
-		w = actionWithToken("runtime.info", map[string]any{}, enabled.Token)
+		w = actionWithTokenFor(installed.ID, "runtime.info", map[string]any{}, enabled.Token)
 		require(w, 200)
-		if !strings.Contains(w.Body.String(), "kimicode-plus.monitor") {
-			t.Fatal(w.Body.String())
-		}
 		// The action route exists, so an ungranted capability must be refused with
 		// the documented code instead of falling through to NOT_FOUND.
-		w = actionWithToken("config.save", map[string]any{"patch": map[string]any{"x": 1}}, enabled.Token)
+		w = actionWithTokenFor(installed.ID, "config.save", map[string]any{"patch": map[string]any{"x": 1}}, enabled.Token)
 		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "PLUGIN_CAPABILITY_DENIED") {
 			t.Fatalf("capability gate did not deny config.save: %d %s", w.Code, w.Body.String())
 		}
-		require(call("POST", "/plugins/kimicode-plus.monitor/disable", map[string]any{}, ""), 200)
+		require(call("POST", "/plugins/"+installed.ID+"/disable", map[string]any{}, ""), 200)
 	})
 	require(call("POST", "/credentials/lock", map[string]any{}, ""), 200)
 	app.Close()
@@ -249,6 +282,27 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"unlocked":false`) {
 		t.Fatal("vault not locked on restart")
 	}
+}
+
+// localPluginRoot stages a minimal local plugin inside the App's data directory
+// so the install/enable paths run against real files.
+func localPluginRoot(t *testing.T, app *App) string {
+	t.Helper()
+	root := filepath.Join(app.pluginManager.DataDir(), "synthetic-src")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"id":"synthetic.local","name":"Synthetic","version":"1.0.0","apiVersion":1,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["storage","ui:sidebar"]}`
+	for name, content := range map[string]string{
+		"plugin.json": manifest,
+		"renderer.js": "export function activate(){}\n",
+		"LICENSE":     "MIT\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
 }
 
 // seedProviderRow writes what the removed provider registry page used to create.

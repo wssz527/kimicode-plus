@@ -13,7 +13,7 @@ import (
 // the release step never installs the entry and the right-panel tab silently
 // never appears.
 func TestBundledPlannerPluginIsComplete(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	bundled, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatalf("read bundled set: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestBundledPlannerPluginIsComplete(t *testing.T) {
 // module is imported from a blob URL, so any relative import or re-export fails
 // at activation time in the host.
 func TestBundledPlannerModuleStaysSingleFile(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	bundled, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestBundledPlannerModuleStaysSingleFile(t *testing.T) {
 // code in step. The five sites from A-D7 are the ones the plan names, and the
 // adapter sources have to exist for each of them.
 func TestBundledPlannerDeclaresItsSiteAdapters(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	bundled, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestBundledPlannerDeclaresItsSiteAdapters(t *testing.T) {
 // plugin is preinstalled: nine of its ten grants are v2-only, so a locally
 // installed copy with the same manifest could never run it.
 func TestPlannerManifestCapabilitiesAreAllPrivileged(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	bundled, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatal(err)
 	}

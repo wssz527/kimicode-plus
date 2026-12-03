@@ -71,10 +71,6 @@ func TestBridgeRetriesOnlyPreDispatchRefusals(t *testing.T) {
 	script := `
 const fs = require('node:fs');
 const source = fs.readFileSync(process.argv[1], 'utf8');
-const start = source.indexOf('async function installNativeRenderer(options) {');
-const end = source.indexOf('  const transport = {', start);
-if (start < 0 || end < 0) throw new Error('bridge source not found');
-const prefix = source.slice(start, end) + '\n return bridgeRequest;\n}\nreturn installNativeRenderer;';
 async function run(responses, action = 'update.apply') {
   let calls = 0;
   const window = { fetch: async (_url, init) => {
@@ -86,10 +82,13 @@ async function run(responses, action = 'update.apply') {
       : item.code ? { error: { code: item.code, message: 'refused' } } : null;
     return { status: item.status, ok: item.status === 200, json: async () => body };
   } };
-  const install = new Function('window', prefix)(window);
-  const request = await install({ endpoint: 'http://bridge', bridgeKey: 'bridge-key', transport: 'windows-cdp-loopback' });
+  const createBridgeTransport = new Function('window', source + '\nreturn createBridgeTransport;')(window);
+  const { bridgeRequest } = createBridgeTransport(
+    { endpoint: 'http://bridge', bridgeKey: 'bridge-key', transport: 'windows-cdp-loopback' },
+    { window },
+  );
   try {
-    const result = await request(action, {});
+    const result = await bridgeRequest(action, {});
     return { calls, ok: result.ok === true };
   } catch (error) {
     return { calls, error: error.code };
@@ -366,8 +365,8 @@ windowObj.fetch = async (_url, init) => {
   if (req.action === 'session.watch') {
     return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result: { watching: true } }) };
   }
-  if (req.action === 'features.list') {
-    return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result: { multiSession: false } }) };
+  if (req.action === 'features.get' || req.action === 'features.list') {
+    return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result: { multiSession: true } }) };
   }
   if (req.action === 'plugins.list') {
     return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result: { items: [] } }) };
@@ -559,50 +558,248 @@ func TestReconcilePluginsHotReloadsOnVersionChange(t *testing.T) {
 	}
 	script := `
 const fs = require('node:fs');
-const source = fs.readFileSync(process.argv[1], 'utf8');
-const start = source.indexOf('    // A plugin the runtime reports as stopped or upgraded');
-const end = source.indexOf('\n  }\n\n  // The settings surface owns the settings module lifecycle', start);
-if (start < 0 || end < 0) throw new Error('reconcilePlugins block not found');
-const snippet = source.slice(start, end);
-(async () => {
-  const events = [];
-  const state = {
-    removed: false,
-    pluginReleases: new Map(),
-    pluginRevisions: new Map(),
-    pluginTokens: new Map(),
-    pluginAssets: new Map(),
-    pluginSettings: new Map(),
-    plugins: {
-      activate: async (entry, meta) => { events.push('activate:' + meta.id + '@' + meta.version + ':' + entry.ver + ':' + meta.token); },
-      deactivate: id => { events.push('deactivate:' + id); },
-    },
-  };
-  let currentList = [];
-  let tokenSeq = 0;
-  let assetLoads = 0;
-  const isStale = () => false;
-  const corePost = async () => ({ token: 'tok-' + (++tokenSeq) });
-  const module = { pluginEntryPath: p => p };
-  const loadPluginAsset = async (id, entryPath) => {
-    const key = id + '/' + entryPath + '/activate';
-    if (state.pluginAssets.has(key)) return state.pluginAssets.get(key);
-    assetLoads += 1;
-    const loaded = { ver: 'bundle-' + assetLoads };
-    state.pluginAssets.set(key, loaded);
-    return loaded;
-  };
-  const noteActivationFault = (_id, err) => { throw err; };
-  const reconcile = new Function('state', 'enabled', 'isStale', 'corePost', 'loadPluginAsset', 'module', 'noteActivationFault', 'return (async () => {\n' + snippet + '\n})();');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
-  const v1 = [{ id: 'kimicode-plus.kct', version: '1.0.4', updatedAt: 't1', apiVersion: 1, capabilities: ['ui:thinking'], entry: { renderer: 'renderer.js' } }];
-  await reconcile(state, v1, isStale, corePost, loadPluginAsset, module, noteActivationFault);
-  // Same revision must not reload.
-  await reconcile(state, v1, isStale, corePost, loadPluginAsset, module, noteActivationFault);
-  // Version bump must deactivate v1, clear asset cache, fetch fresh token & bundle, and activate v2.
-  const v2 = [{ id: 'kimicode-plus.kct', version: '1.0.5', updatedAt: 't2', apiVersion: 1, capabilities: ['ui:thinking'], entry: { renderer: 'renderer.js' } }];
-  await reconcile(state, v2, isStale, corePost, loadPluginAsset, module, noteActivationFault);
-  process.stdout.write(JSON.stringify({ events, assetLoads, activeToken: state.pluginTokens.get('kimicode-plus.kct') }));
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ekd-renderer-hotreload-'));
+
+function makeNode(tag) {
+  const node = {
+    tagName: String(tag || 'div').toUpperCase(),
+    dataset: {},
+    style: { cssText: '', setProperty() {}, removeProperty() {} },
+    children: [],
+    parentElement: null,
+    attributes: new Map(),
+    className: '',
+    textContent: '',
+    innerHTML: '',
+    hidden: false,
+    classList: {
+      set: new Set(),
+      add(...items) { items.forEach(i => this.set.add(i)); },
+      remove(...items) { items.forEach(i => this.set.delete(i)); },
+      contains(item) { return this.set.has(item); },
+      toggle(item, force) {
+        if (force === undefined) return this.set.has(item) ? (this.set.delete(item), false) : (this.set.add(item), true);
+        if (force) this.set.add(item); else this.set.delete(item);
+        return Boolean(force);
+      },
+    },
+    get isConnected() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head || cur === document.documentElement) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    },
+    setAttribute(name, value) { this.attributes.set(name, String(value)); },
+    getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; },
+    hasAttribute(name) { return this.attributes.has(name); },
+    removeAttribute(name) { this.attributes.delete(name); },
+    addEventListener() {},
+    removeEventListener() {},
+    append(...items) {
+      for (const item of items) {
+        if (!item || typeof item === 'string') continue;
+        if (item.parentElement) item.remove();
+        item.parentElement = this;
+        this.children.push(item);
+      }
+    },
+    insertBefore(item, ref) {
+      if (!item) return item;
+      if (item.parentElement) item.remove();
+      item.parentElement = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, item);
+      else this.children.push(item);
+      return item;
+    },
+    replaceChildren(...items) {
+      for (const child of [...this.children]) child.parentElement = null;
+      this.children = [];
+      this.append(...items);
+    },
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+  };
+  return node;
+}
+
+const document = {
+  documentElement: makeNode('html'),
+  head: makeNode('head'),
+  body: makeNode('body'),
+  hidden: false,
+  createElement: tag => makeNode(tag),
+  createTextNode: text => String(text),
+  addEventListener() {},
+  removeEventListener() {},
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+};
+const windowObj = {
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent() {},
+  location: { href: 'app://renderer/index.html' },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+};
+
+class FakeMutationObserver {
+  observe() {}
+  disconnect() {}
+}
+let blobCounter = 0;
+const fakeURL = {
+  createObjectURL(blob) {
+    const file = path.join(tmpDir, 'mod-' + (++blobCounter) + '.mjs');
+    fs.writeFileSync(file, blob.__text, 'utf8');
+    return pathToFileURL(file).href;
+  },
+  revokeObjectURL() {},
+};
+class FakeBlob {
+  constructor(parts) { this.__text = parts.join(''); }
+}
+
+const events = [];
+let tokenSeq = 0;
+let assetLoads = 0;
+let activeToken = '';
+const v1 = [{ id: 'kimicode-plus.kct', enabled: true, version: '1.0.4', updatedAt: 't1', apiVersion: 1, capabilities: ['ui:thinking'], entry: { renderer: 'renderer.js' } }];
+const v2 = [{ id: 'kimicode-plus.kct', enabled: true, version: '1.0.5', updatedAt: 't2', apiVersion: 1, capabilities: ['ui:thinking'], entry: { renderer: 'renderer.js' } }];
+let currentList = v1;
+
+globalThis.__EKD_HOTRELOAD_TEST__ = {
+  activate(entry, meta) {
+    activeToken = meta.token;
+    events.push('activate:' + meta.id + '@' + meta.version + ':' + entry.ver + ':' + meta.token);
+  },
+  deactivate(id) {
+    events.push('deactivate:' + id);
+  },
+  loadPluginModule(src) {
+    return { ver: src };
+  },
+};
+
+const moduleSource = [
+  'export function createEventChannel() { return { subscribe() { return () => {}; }, close() {} }; }',
+  'export function createDOMContractState() { return {}; }',
+  'export function evaluateDOMContracts() { return { probes: [], byId: {}, gates: {} }; }',
+  'export function createEntryMountManager() { return { sync() {}, remove() {}, dispose() {} }; }',
+  'export function createNativeHost(_t, _h, channel) { return { subscribe: (s, l) => channel.subscribe(s, l), close() {} }; }',
+  'export function findSettingsDialogParts() { return null; }',
+  'export function findOfficialSettingsPanel() { return null; }',
+  'export function findOfficialSettingsSection() { return null; }',
+  'export function findOfficialSettingsTab() { return null; }',
+  'export function findSessionInfoKeepAliveAnchor() { return null; }',
+  'export function findChatHeaderTail() { return null; }',
+  'export function createPluginRuntime() {',
+  '  const active = new Map();',
+  '  return {',
+  '    async activate(entry, meta) { active.set(meta.id, meta); globalThis.__EKD_HOTRELOAD_TEST__.activate(entry, meta); },',
+  '    deactivate(id) { if (active.delete(id)) globalThis.__EKD_HOTRELOAD_TEST__.deactivate(id); },',
+  '    dispose() { active.clear(); },',
+  '    get(id) { return active.get(id) || null; },',
+  '    stats() { return {}; },',
+  '    eventLoops() { return 0; },',
+  '    invokeLocal() {},',
+  '  };',
+  '}',
+  'export function loadPluginModule(src) { return globalThis.__EKD_HOTRELOAD_TEST__.loadPluginModule(src); }',
+  'export function pluginEntryPath(p) { return p; }',
+  'export function mountSurface() { return { unmount() {} }; }',
+  'export function mountMainAreaSurface() { return { setWidth() {}, width: 0, dispose() {} }; }',
+].join('\n');
+
+const encodeJson = obj => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64');
+
+windowObj.fetch = async (_url, init) => {
+  const req = JSON.parse(init.body);
+  if (req.action === 'core.fetch') {
+    const p = req.payload?.path || '';
+    if (p === '/enhance/v1/plugins') {
+      return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result: { status: 200, bodyBase64: encodeJson({ items: currentList }) } }) };
+    }
+    if (p === '/enhance/v1/plugins/kimicode-plus.kct/token') {
+      return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result: { status: 200, bodyBase64: encodeJson({ token: 'tok-' + (++tokenSeq) }) } }) };
+    }
+    if (p.startsWith('/enhance/v1/plugins/kimicode-plus.kct/assets/renderer.js')) {
+      assetLoads += 1;
+      const active = currentList[0];
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          protocol: 1,
+          id: req.id,
+          result: {
+            status: 200,
+            bodyBase64: encodeJson({
+              version: active.version,
+              updatedAt: active.updatedAt,
+              capabilities: active.capabilities,
+              source: 'bundle-' + assetLoads,
+            }),
+          },
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result: { status: 200, bodyBase64: encodeJson({}) } }) };
+  }
+  return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result: {} }) };
+};
+
+const createProviderEnhance = () => ({ install() {}, remove() {}, clearDecorations() {} });
+const install = new Function(
+  'window', 'document', 'MutationObserver', 'URL', 'Blob', 'CustomEvent', 'createProviderEnhance',
+  source + '\nreturn installNativeRenderer;'
+)(
+  windowObj,
+  document,
+  FakeMutationObserver,
+  fakeURL,
+  FakeBlob,
+  class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+  createProviderEnhance,
+);
+
+(async () => {
+  try {
+    await install({
+      endpoint: 'http://bridge',
+      bridgeKey: 'key-1',
+      surface: 'host',
+      coreURL: 'http://127.0.0.1:1001',
+      moduleSource,
+      cssSource: '',
+    });
+    // Wait for initial v1 activation to complete via sync() (which chains after initial syncPlugins).
+    await windowObj.__ekdPlugins.sync();
+    // Same revision must not reload.
+    await windowObj.__ekdPlugins.sync();
+    // Version bump must deactivate v1, clear asset cache, fetch fresh token & bundle, and activate v2.
+    currentList = v2;
+    await windowObj.__ekdPlugins.sync();
+    process.stdout.write(JSON.stringify({ events, assetLoads, activeToken }));
+    await windowObj.__ekdNativeUI?.remove?.();
+  } finally {
+    delete globalThis.__EKD_HOTRELOAD_TEST__;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 })().catch(err => { console.error(err); process.exitCode = 1; });
 `
 	output, err := exec.Command(node, "-e", script, rendererAbs).CombinedOutput()

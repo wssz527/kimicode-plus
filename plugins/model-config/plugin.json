@@ -1,0 +1,31 @@
+{
+  "id": "kimicode-plus.model-config",
+  "name": "模型能力与上限",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "description": "查看并精细配置各服务商模型的能力标签（推理/图片/视频）、思考力度、上下文窗口与最大输出上限，支持官方推荐参数一键套用与批量保存。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": ["1.*"],
+  "entry": {
+    "renderer": "renderer.js",
+    "settings": "settings.js"
+  },
+  "capabilities": [
+    "ui:settings",
+    "ui:settings-slot",
+    "ui:provider-form",
+    "models:read",
+    "models:write",
+    "commands"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "kimicode-plus.model-config.open",
+        "title": "配置模型能力与上限"
+      }
+    ]
+  }
+}

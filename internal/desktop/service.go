@@ -816,6 +816,14 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		return s.saveOfficialProviderForm(ctx, input)
 	case "providers.modelSuggestion":
 		return s.providerModelSuggestion(ctx, input)
+	case "agents.pool.get":
+		return s.agentsPoolGet(ctx)
+	case "agents.pool.set":
+		return s.agentsPoolSet(ctx, input)
+	case "agents.rules.get":
+		return s.agentsRulesGet(ctx)
+	case "agents.rules.set":
+		return s.agentsRulesSet(ctx, input)
 	case "managed.usage":
 		raw, err := s.kap.Request(ctx, http.MethodGet, "/oauth/usage", nil)
 		return rawAsAny(raw), err

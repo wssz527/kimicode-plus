@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"enhancedkimi/internal/plugins"
@@ -20,9 +21,15 @@ func TestPackageAndVerifyBundledPlugins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("keygen: %v", err)
 	}
-	bundled, err := bundledPlugins.BundledPlugins()
+	bundled, err := bundledPlugins.LoadDiskPlugins("../../plugins")
 	if err != nil {
-		t.Fatalf("bundled plugins: %v", err)
+		t.Fatalf("official plugins: %v", err)
+	}
+	if err := bundledPlugins.CheckOfficialIDSet(bundled); err != nil {
+		t.Fatalf("disk plugin set must match the official catalog: %v", err)
+	}
+	if len(bundled) != 8 {
+		t.Fatalf("expected the 8 official plugins, got %d", len(bundled))
 	}
 	outDir := t.TempDir()
 	if err := packagePlugins(bundled, nil, outDir, plugins.DefaultOfficialKeyID, priv, "0.2.8", "Fix KCT style", "2026-11-23T00:00:00Z"); err != nil {
@@ -48,6 +55,43 @@ func TestPackageAndVerifyBundledPlugins(t *testing.T) {
 	}
 	if err := verifyReleaseDir(outDir, keys); err == nil {
 		t.Fatal("expected verifyReleaseDir to reject corrupted zip")
+	}
+}
+
+func TestPackagedRealPluginsMatchCatalogMinCoreVersion(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	bundled, err := bundledPlugins.LoadDiskPlugins("../../plugins")
+	if err != nil {
+		t.Fatalf("load real plugins: %v", err)
+	}
+	const workflowDefaultMinCore = "0.2.8"
+	outDir := t.TempDir()
+	if err := packagePlugins(bundled, nil, outDir, plugins.DefaultOfficialKeyID, priv, workflowDefaultMinCore, "", "2026-12-03T00:00:00Z"); err != nil {
+		t.Fatalf("packagePlugins: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(outDir, plugins.PluginManifestAssetName))
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	signedCatalog, err := plugins.VerifySignedPluginManifest(raw, map[string]ed25519.PublicKey{plugins.DefaultOfficialKeyID: pub})
+	if err != nil {
+		t.Fatalf("verify manifest: %v", err)
+	}
+	packagedMinCore := map[string]string{}
+	for _, entry := range signedCatalog.AllPlugins() {
+		packagedMinCore[entry.ID] = entry.MinCoreVersion
+	}
+	for _, item := range bundledPlugins.OfficialCatalog() {
+		want := strings.TrimSpace(item.MinCoreVersion)
+		if want == "" {
+			want = workflowDefaultMinCore
+		}
+		if got := packagedMinCore[item.ID]; got != want {
+			t.Fatalf("%s packaged minCoreVersion=%q, want %q (catalog=%q)", item.ID, got, want, item.MinCoreVersion)
+		}
 	}
 }
 
@@ -260,6 +304,161 @@ type legacyV0214Entry struct {
 	ArchiveBytes   int64    `json:"archiveBytes"`
 	ArchiveSHA256  string   `json:"archiveSha256"`
 	ContentDigest  string   `json:"contentDigest"`
+}
+
+// writeTestPluginDir lays down one minimal plugin directory for packaging tests.
+func writeTestPluginDir(t *testing.T, root, dirName, id string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, dirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"id":"` + id + `","name":"` + id + `","version":"1.0.0","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["ui:entry","storage"],"minCoreVersion":"0.2.8"}`
+	if err := os.WriteFile(filepath.Join(root, dirName, "plugin.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, dirName, "renderer.js"), []byte("export function activate() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRunPackageRejectsUnregisteredPluginDir proves the CLI refuses to sign a
+// release when the plugins directory carries an extra development plugin that is
+// not part of plugins.OfficialCatalog: an unregistered plugin must never ride
+// into plugins-manifest.json just because it happens to sit on disk.
+func TestRunPackageRejectsUnregisteredPluginDir(t *testing.T) {
+	root := t.TempDir()
+	for _, item := range bundledPlugins.OfficialCatalog() {
+		writeTestPluginDir(t, root, strings.TrimPrefix(item.ID, "kimicode-plus."), item.ID)
+	}
+	writeTestPluginDir(t, root, "dev-extras", "kimicode-plus.dev-extras")
+
+	err := runPackage([]string{
+		"--plugins-dir", root,
+		"--out", filepath.Join(t.TempDir(), "release"),
+		"--key-file", writeSigningKeyFile(t),
+		"--published-at", "2026-11-23T00:00:00Z",
+	})
+	if err == nil {
+		t.Fatal("packaging must fail when an unregistered plugin sits in the plugins dir")
+	}
+	if !strings.Contains(err.Error(), "kimicode-plus.dev-extras") || !strings.Contains(err.Error(), "official catalog") {
+		t.Fatalf("error must name the unregistered plugin and the catalog: %v", err)
+	}
+}
+
+// TestRunPackageRejectsSymlinkedPluginFile proves LoadDiskPlugins refuses a
+// plugin directory that contains a symlink, and that packaging through the CLI
+// fails for the same reason.
+func TestRunPackageRejectsSymlinkedPluginFile(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, root string)
+	}{
+		{
+			name: "symlink inside plugin dir",
+			setup: func(t *testing.T, root string) {
+				writeTestPluginDir(t, root, "kct", "kimicode-plus.kct")
+				target := filepath.Join(root, "kct", "renderer.js")
+				if err := os.Remove(target); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(root, "kct", "plugin.json"), target); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "relative symlink inside plugin dir",
+			setup: func(t *testing.T, root string) {
+				writeTestPluginDir(t, root, "kct", "kimicode-plus.kct")
+				target := filepath.Join(root, "kct", "renderer.js")
+				if err := os.Remove(target); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("plugin.json", target); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlinked plugin dir",
+			setup: func(t *testing.T, root string) {
+				writeTestPluginDir(t, root, "real-kct", "kimicode-plus.kct")
+				if err := os.Symlink("real-kct", filepath.Join(root, "kct")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			tc.setup(t, root)
+
+			if _, err := bundledPlugins.LoadDiskPlugins(root); err == nil {
+				t.Fatal("LoadDiskPlugins must refuse a plugin tree containing symlinks")
+			}
+
+			// The full CLI must fail the same way once the other official plugins
+			// are present, so the refusal cannot be bypassed by a complete set.
+			for _, item := range bundledPlugins.OfficialCatalog() {
+				dir := strings.TrimPrefix(item.ID, "kimicode-plus.")
+				if dir == "kct" && tc.name == "symlinked plugin dir" {
+					// The symlinked directory already provides this plugin.
+					continue
+				}
+				writeTestPluginDir(t, root, dir, item.ID)
+			}
+			err := runPackage([]string{
+				"--plugins-dir", root,
+				"--out", filepath.Join(t.TempDir(), "release"),
+				"--key-file", writeSigningKeyFile(t),
+				"--published-at", "2026-11-23T00:00:00Z",
+			})
+			if err == nil {
+				t.Fatal("packaging must fail when a plugin tree contains a symlink")
+			}
+			if !strings.Contains(err.Error(), "symlink") {
+				t.Fatalf("error must name the symlink rejection: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunPackageRejectsSymlinkedPluginsRootDir(t *testing.T) {
+	realRoot := t.TempDir()
+	for _, item := range bundledPlugins.OfficialCatalog() {
+		dir := strings.TrimPrefix(item.ID, "kimicode-plus.")
+		writeTestPluginDir(t, realRoot, dir, item.ID)
+	}
+	linkRoot := filepath.Join(t.TempDir(), "plugins-link")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := bundledPlugins.LoadDiskPlugins(linkRoot); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("LoadDiskPlugins must reject symlink root dir, got err=%v", err)
+	}
+	err := runPackage([]string{
+		"--plugins-dir", linkRoot,
+		"--out", filepath.Join(t.TempDir(), "release"),
+		"--key-file", writeSigningKeyFile(t),
+		"--published-at", "2026-11-23T00:00:00Z",
+	})
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("runPackage must reject symlink --plugins-dir, got err=%v", err)
+	}
+}
+
+func writeSigningKeyFile(t *testing.T) string {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "signing.key")
+	if err := os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(priv.Seed())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // verifyLegacyV0214Manifest re-implements the v0.2.14 verification contract

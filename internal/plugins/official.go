@@ -12,16 +12,32 @@ import (
 	"sync"
 )
 
-// OfficialDigests is the build-time allowlist of embedded plugin content. The
+// OfficialDigests is the build-time allowlist of official plugin content. The
 // digest is SHA-256 over the directory's relative paths and bytes, so it changes
 // when any shipped file changes. Values are the digest an installed copy must
 // reproduce for its v2 capabilities to stay effective.
 type OfficialDigests func() (map[string]string, error)
 
-// WithOfficial attaches the allowlist to the manager. The core injects the
-// bundled plugin set's digests, so this package never imports the bundle.
+// OfficialDigestSets is the versioned form of OfficialDigests: plugin id →
+// {manifest version → accepted directory digests}. One plugin may list several
+// digests, and one digest may be pinned to a version, because an upgrade can
+// change both the content and the version at once. A pinned digest only blesses
+// an install whose manifest still claims that version, so a historic value can
+// never bless unrelated content.
+type OfficialDigestSets func() (map[string]map[string][]string, error)
+
+// WithOfficial attaches the single-digest allowlist to the manager. The core
+// injects it so this package never imports the bundle.
 func WithOfficial(load OfficialDigests) Option {
 	return func(o *Options) { o.Official = load }
+}
+
+// WithOfficialSets attaches the versioned multi-digest allowlist. It supersedes
+// WithOfficial when both are set: the manager accepts a digest that appears in
+// either table. The core injects the official sets so a v0.2.14 upgrade keeps
+// its already-installed plugins privileged alongside the current digests.
+func WithOfficialSets(load OfficialDigestSets) Option {
+	return func(o *Options) { o.OfficialSets = load }
 }
 
 // ContentDigest hashes one plugin directory. Paths are sorted and both the path
@@ -55,12 +71,16 @@ type servedModule struct {
 	data []byte
 }
 
-// officialDigestSet is the one-time-loaded embedded allowlist. It is held
+// officialDigestSet is the one-time-loaded official allowlist. It is held
 // behind an atomic pointer rather than directly on the Manager so a test that
 // swaps the injected loader can invalidate it without recreating the manager.
+// Both tables load in the same pass: the flat map answers the unversioned
+// "current digest" lookup, the versioned map answers lookups that must respect
+// the installed manifest's version.
 type officialDigestSet struct {
 	once    sync.Once
 	digests map[string]string
+	sets    map[string]map[string][]string
 }
 
 func directoryDigest(dir string, module *servedModule) (string, error) {
@@ -114,20 +134,22 @@ func directoryDigest(dir string, module *servedModule) (string, error) {
 }
 
 // officialForEntry checks the installed copy against either the compiled
-// bundled allowlist or a verified Ed25519-signed official plugin manifest.
+// official allowlist (flat current digests or version-pinned historic digests)
+// or a verified Ed25519-signed official plugin manifest.
 //
 // The verdict is always recomputed from the bytes on disk: the allowlist cache
-// only avoids re-reading the embedded bundle, which is compiled into the binary
-// and cannot change at runtime. Caching the verdict itself would let a modified
-// file inherit its predecessor's privileges, because the metadata a cache could
-// compare (names, sizes, mtimes) is under the same attacker's control as the
-// content it stands for.
+// only avoids re-deriving the compiled tables, which cannot change at runtime.
+// Caching the verdict itself would let a modified file inherit its predecessor's
+// privileges, because the metadata a cache could compare (names, sizes, mtimes)
+// is under the same attacker's control as the content it stands for.
 func (m *Manager) officialForEntry(item entry, module *servedModule) bool {
 	if item.source != SourceBundled {
 		return false
 	}
-	if expected := m.officialDigest(item.manifest, item.source); expected != "" && digestMatches(item.dir, expected, module) {
-		return true
+	for _, expected := range m.officialCandidates(item.manifest, item.source) {
+		if digestMatches(item.dir, expected, module) {
+			return true
+		}
 	}
 	if expected := m.signedOfficialDigest(item); expected != "" && digestMatches(item.dir, expected, module) {
 		return true
@@ -135,11 +157,12 @@ func (m *Manager) officialForEntry(item entry, module *servedModule) bool {
 	return false
 }
 
-// officialAllowlist loads the embedded digest allowlist once. The pointer is
-// swapped by invalidateOfficialDigestCache, which is what keeps a hot update or
-// a test-supplied loader from being pinned to the first answer forever.
+// officialAllowlist loads the official digest tables once: the flat single-
+// digest allowlist and the versioned multi-digest sets. The pointer is swapped
+// by invalidateOfficialDigestCache, which is what keeps a hot update or a
+// test-supplied loader from being pinned to the first answer forever.
 func (m *Manager) officialAllowlist() map[string]string {
-	if m.officialDigests == nil {
+	if m.officialDigests == nil && m.officialDigestSets == nil {
 		return nil
 	}
 	set := m.officialSet.Load()
@@ -155,12 +178,30 @@ func (m *Manager) officialAllowlist() map[string]string {
 		return nil
 	}
 	set.once.Do(func() {
-		allowlist, err := m.officialDigests()
-		if err == nil {
-			set.digests = allowlist
+		if m.officialDigests != nil {
+			if flat, err := m.officialDigests(); err == nil && len(flat) > 0 {
+				set.digests = flat
+			}
+		}
+		if m.officialDigestSets != nil {
+			if sets, err := m.officialDigestSets(); err == nil && len(sets) > 0 {
+				set.sets = sets
+			}
 		}
 	})
 	return set.digests
+}
+
+// officialSets exposes the versioned allowlist, loading it on the same terms as
+// officialAllowlist. A nil result means no versioned table was injected or its
+// loader failed, in which case only the flat table applies.
+func (m *Manager) officialSets() map[string]map[string][]string {
+	m.officialAllowlist()
+	set := m.officialSet.Load()
+	if set == nil {
+		return nil
+	}
+	return set.sets
 }
 
 func (m *Manager) invalidateOfficialDigestCache() {
@@ -171,11 +212,46 @@ func (m *Manager) officialDigest(manifest Manifest, source string) string {
 	if source != SourceBundled {
 		return ""
 	}
-	allowlist := m.officialAllowlist()
-	if allowlist == nil {
+	// The versioned table is authoritative when present: every digest it lists is
+	// pinned to the manifest version that shipped it, so a historic value can
+	// never bless content under a different version.
+	if versions := m.officialVersionDigests(manifest.ID); versions != nil {
+		if digests := versions[manifest.Version]; len(digests) > 0 {
+			return digests[0]
+		}
 		return ""
 	}
-	return allowlist[manifest.ID]
+	if allowlist := m.officialAllowlist(); allowlist != nil {
+		return allowlist[manifest.ID]
+	}
+	return ""
+}
+
+// officialCandidates returns every compiled digest the installed manifest may
+// match, current first and historic (version-pinned) after.
+func (m *Manager) officialCandidates(manifest Manifest, source string) []string {
+	if source != SourceBundled {
+		return nil
+	}
+	var out []string
+	if allowlist := m.officialAllowlist(); allowlist != nil {
+		if digest := allowlist[manifest.ID]; digest != "" {
+			out = append(out, digest)
+		}
+	}
+	if versions := m.officialVersionDigests(manifest.ID); versions != nil {
+		out = append(out, versions[manifest.Version]...)
+	}
+	return out
+}
+
+// officialVersionDigests returns the version → digests table for one plugin.
+func (m *Manager) officialVersionDigests(id string) map[string][]string {
+	sets := m.officialSets()
+	if sets == nil {
+		return nil
+	}
+	return sets[id]
 }
 
 func (m *Manager) signedOfficialDigest(item entry) string {

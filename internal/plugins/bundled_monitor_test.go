@@ -15,7 +15,7 @@ import (
 // without this the release step omits the sidebar widget and it silently never
 // installs.
 func TestBundledMonitorPluginIsComplete(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	bundled, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatalf("read bundled set: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestBundledMonitorPluginIsComplete(t *testing.T) {
 // ported structure. scripts/notices.py reads the same directory, so a manifest
 // that drops the attribution would ship MIT text with no source.
 func TestMonitorManifestUpstreamAttribution(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	bundled, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestMonitorManifestUpstreamAttribution(t *testing.T) {
 // TestBundledPluginsHaveDistinctIDs covers the whole embedded set, so adding a
 // second plugin cannot silently overwrite the first one's install directory.
 func TestBundledPluginsHaveDistinctIDs(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	bundled, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatal(err)
 	}

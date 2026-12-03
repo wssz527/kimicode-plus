@@ -16,10 +16,18 @@ from scenarios import verify_plugin_safe_mode, verify_plugins, verify_registry_u
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-def core_environment():
+def core_environment(folder=None):
     env = os.environ.copy()
     env['EKD_DISABLE_OS_KEYCHAIN'] = '1'
     env['EKD_DISABLE_AUTO_UPDATE_CHECK'] = '1'
+    # A full-shape core start: the 11-module health red line the v0.2.14
+    # supervisor checks needs the native host attached, which requires a
+    # discoverable KIMI_CODE_HOME. Point it at a synthetic home inside the
+    # acceptance folder so the run never touches the developer's real client.
+    if folder is not None:
+        home = Path(folder) / 'kimi-home'
+        (home / 'server' / 'instances').mkdir(parents=True, exist_ok=True)
+        env['KIMI_CODE_HOME'] = str(home)
     return env
 
 class Core:
@@ -30,8 +38,8 @@ class Core:
         self.process = None
         try:
             with self.stderr_path.open('wb') as stderr:
-                self.process = subprocess.Popen([str(binary), '--data-dir', str(folder)],
-                                                stdout=subprocess.DEVNULL, stderr=stderr, env=core_environment())
+                self.process = subprocess.Popen([str(binary), '--data-dir', str(folder), '--allow-daily-instance'],
+                                                stdout=subprocess.DEVNULL, stderr=stderr, env=core_environment(folder))
             runtime = self.folder / 'runtime.json'
             deadline = time.monotonic() + 15
             last_read_error = None
@@ -114,24 +122,29 @@ def run(binary):
             health = core.request('/health')
             assert health['status'] == 'OK'
             assert all(v['state'] == 'READY' for v in health['modules']), health
-            assert next(v for v in health['modules'] if v['id'] == 'bridge')['state'] == 'READY'
-            results.append('core independent readiness, all enabled modules and retired bridge READY placeholder')
+            # The v0.2.14 supervisor red line: every one of these 11 module ids
+            # must stay READY or the updater rolls the upgrade back.
+            ready = {v['id']: v['state'] for v in health['modules']}
+            for module_id in ('registry', 'usage', 'bridge', 'plugins', 'browser-store', 'workspace',
+                              'gateway', 'chat', 'native-host', 'planner', 'scheduler'):
+                assert ready.get(module_id) == 'READY', (module_id, ready)
+            results.append('core independent readiness with all 11 upgrade red-line modules READY')
             core.request('/tasks', expected=404)
             core.request('/web-targets', expected=404)
             results.append('retired task-bridge routes answer 404')
             with OPENER.open(core.base + '/', timeout=10) as response:
                 html = response.read().decode()
-                assert '<script type="module"' in html and '/assets/' in html, 'embedded React production build missing'
+                assert '核心状态' in html and '<script type="module"' not in html, html
                 assert "frame-ancestors 'none'" in response.headers['Content-Security-Policy']
-            results.append('embedded React production index and browser security headers')
+            results.append('minimal core status page and browser security headers')
             core.request('/health', token=False, expected=401)
             core.request('/health', headers={'Origin': 'https://foreign.example'}, expected=403)
             core.request('/health', headers={'Host': 'foreign.example'}, expected=403)
             pair = core.request('/pair', {'pairingToken': core.token, 'permissions': ['models:read']}, token=False)
-            core.request('/usage', headers={'Authorization': 'Bearer ' + pair['sessionToken']}, expected=403)
-            results.append('pairing / Host / Origin / resource permission enforcement')
-            second = subprocess.run([str(binary), '--data-dir', folder], capture_output=True, text=True,
-                                    timeout=10, env=core_environment())
+            core.request('/gateways', headers={'Authorization': 'Bearer ' + pair['sessionToken']}, expected=404)
+            results.append('pairing / Host / Origin enforcement and retired workbench routes answer 404')
+            second = subprocess.run([str(binary), '--data-dir', folder, '--allow-daily-instance'], capture_output=True, text=True,
+                                    timeout=10, env=core_environment(folder))
             second_output = second.stderr + second.stdout
             assert second.returncode != 0, second_output
             assert 'already owns this data directory' in second_output, second_output
@@ -157,9 +170,7 @@ def run(binary):
             core = Core(binary, folder)
             assert core.request('/health')['safeMode'] is True
             assert len(core.request('/chat/threads/' + thread['id'])['messages']) == 2
-            assert len(core.request('/gateways')['items']) > 0
-            assert core.request('/usage/summary')['requests'] == 6
-            results.append('SQLite usage, chat and safe mode recover after restart')
+            results.append('SQLite chat and safe mode recover after restart')
             settings = core.request('/settings')
             settings['safeMode'] = False
             core.request('/settings', settings, method='PUT')
@@ -171,12 +182,14 @@ def run(binary):
             assert core.token != previous_token
             assert core.request('/tasks/' + 'retired' + '/reconcile', {}, expected=404)
             assert core.request('/health')['safeMode'] is False
-            assert core.request('/usage/summary')['requests'] == 6
             results.append('hard process termination releases ownership, recovers history and rotates pairing credentials')
             health = core.request('/health')
-            assert health['compaction'] == 'POLICY_ONLY_NATIVE_UNCONNECTED'
+            # With the native host attached the compaction pipeline runs on the
+            # native scheduler; the old policy-only label only applies to a bare
+            # core without the official client connected.
+            assert health['compaction'] == 'NATIVE_SCHEDULER_WITH_RECEIPTS', health['compaction']
             assert core.request('/workspace/compaction')['nativeConnected'] is False
-            results.append('compaction policies persist while native execution remains disconnected')
+            results.append('compaction runs on the native scheduler and workspace policies persist')
         finally:
             core.stop()
     for text in results:

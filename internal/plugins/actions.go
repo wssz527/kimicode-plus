@@ -288,6 +288,18 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 			return nil, err
 		}
 		return handoffPreview(stringValue(input["targetId"]), stringValue(input["mode"]), stringValue(input["text"]), stringValue(input["cwd"]), stringValue(input["model"]), stringValue(input["title"]))
+	case action == "accounts.delete":
+		// Deleting an account is irreversible, so the payload must carry the
+		// explicit confirm flag. Requiring it here, in front of the core, is what
+		// stops a buggy or hostile plugin from clearing an account without the
+		// user-visible confirmation the renderer flow always sends.
+		input, err := decodeObject(payload)
+		if err != nil {
+			return nil, err
+		}
+		if confirmed, ok := input["confirm"].(bool); !ok || !confirmed {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_CONFIRM_REQUIRED", "缺少 confirm: true 确认字段，已拒绝删除账号")
+		}
 	}
 	if core == nil {
 		return nil, apiError(http.StatusServiceUnavailable, "PLUGIN_CORE_UNAVAILABLE", "核心服务尚未就绪，无法执行该动作")
@@ -350,6 +362,13 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 			}
 		}
 		nativePayload, _ = json.Marshal(body)
+	}
+	if action == "automation.set" {
+		sanitized, err := validatePluginAutomationSet(payload)
+		if err != nil {
+			return nil, err
+		}
+		nativePayload = sanitized
 	}
 	var waitLimitMS int
 	if action == "sessions.history" || action == "sessions.approve" || action == "sessions.abort" || action == "sessions.diff" ||
@@ -435,17 +454,106 @@ func (m *Manager) runtimeInfo(ctx context.Context, item entry) map[string]any {
 // which would leave a faulted plugin listed as "disabled" with no explanation.
 func (m *Manager) reportReady(ctx context.Context, id, token string, r *http.Request, params json.RawMessage) (any, error) {
 	var input struct {
-		Revision any `json:"revision"`
+		Revision json.RawMessage `json:"revision"`
+		Surface  string          `json:"surface"`
 	}
-	if len(params) > 0 || r != nil {
-		_ = decodeInto(ctx, r, params, &input)
+	if err := decodeInto(ctx, r, params, &input); err != nil {
+		return nil, err
 	}
-	rev, hasRev := parseOptionalInt64(input.Revision)
+	rev, hasRev, err := parseStrictOptionalPositiveInt64(input.Revision)
+	if err != nil {
+		return nil, err
+	}
+	// Only the main host may confirm a pending official update: a popout shares
+	// the plugin token with the host, and an unknown surface has no provenance at
+	// all, so neither may delete `.previous` before the host finishes mounting.
+	// Surface matching is exact (no case/whitespace folding) and malformed bodies
+	// or invalid revision types are rejected outright.
+	switch input.Surface {
+	case "popout":
+		return map[string]any{"recorded": false, "committed": false, "ignored": "popout"}, nil
+	case "host":
+	default:
+		return map[string]any{"recorded": false, "committed": false, "confirmed": false, "ignored": true}, nil
+	}
 	committed, stale := m.commitPendingOfficialUpdate(id, token, rev, hasRev)
 	if stale {
 		return map[string]any{"recorded": false, "stale": true, "committed": false}, nil
 	}
-	return map[string]any{"recorded": true, "committed": committed}, nil
+	return map[string]any{"recorded": true, "committed": committed, "confirmed": committed}, nil
+}
+
+func parseStrictOptionalPositiveInt64(raw json.RawMessage) (int64, bool, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return 0, false, nil
+	}
+	if trimmed == "null" {
+		return 0, false, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "revision 必须是正整数")
+	}
+	// Accept only base-10 positive JSON integers (reject strings, booleans, floats, objects, arrays, 0, negatives).
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return 0, false, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "revision 必须是正整数")
+		}
+	}
+	var value int64
+	if err := json.Unmarshal([]byte(trimmed), &value); err != nil || value <= 0 {
+		return 0, false, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "revision 必须是正整数")
+	}
+	return value, true, nil
+}
+
+func validatePluginAutomationSet(payload json.RawMessage) (json.RawMessage, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &raw); err != nil || raw == nil {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "automation.set 参数必须是 JSON 对象")
+	}
+	if len(raw) == 0 {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "automation.set 缺少可编辑字段")
+	}
+	sanitized := make(map[string]json.RawMessage, len(raw))
+	for key, val := range raw {
+		switch key {
+		case "idleKeepAlive":
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(val, &obj); err != nil || obj == nil {
+				return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "idleKeepAlive 必须是对象")
+			}
+			if len(obj) == 0 {
+				return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "idleKeepAlive 缺少可编辑字段")
+			}
+			for ik := range obj {
+				switch ik {
+				case "enabled", "defaultCount", "minQuotaPercent":
+				default:
+					return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "插件不允许修改 idleKeepAlive."+ik)
+				}
+			}
+			sanitized["idleKeepAlive"] = val
+		case "recovery":
+			var rec map[string]json.RawMessage
+			if err := json.Unmarshal(val, &rec); err != nil || rec == nil {
+				return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "recovery 必须是对象")
+			}
+			if len(rec) == 0 {
+				return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "recovery 缺少可编辑字段")
+			}
+			for rk := range rec {
+				if rk != "enabled" && rk != "intervalSeconds" {
+					return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "插件不允许修改 recovery."+rk)
+				}
+			}
+			sanitized["recovery"] = val
+		default:
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "插件不允许修改自动化配置节 "+key)
+		}
+	}
+	encoded, err := json.Marshal(sanitized)
+	if err != nil {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "无法序列化 automation.set 参数")
+	}
+	return encoded, nil
 }
 
 func parseOptionalInt64(v any) (int64, bool) {

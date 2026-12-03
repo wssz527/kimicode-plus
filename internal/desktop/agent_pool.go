@@ -1,0 +1,1263 @@
+package desktop
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type agentPoolEntry struct {
+	Key  string `json:"key"`
+	Desc string `json:"desc"`
+}
+
+type agentPoolSnapshot struct {
+	Revision        string           `json:"revision"`
+	Entries         []agentPoolEntry `json:"entries"`
+	DefaultModel    string           `json:"defaultModel"`
+	TimeoutMinutes  int              `json:"timeoutMinutes"`
+	MaxStepsPerTurn int              `json:"maxStepsPerTurn"`
+}
+
+type agentPoolSetResult struct {
+	Revision        string           `json:"revision"`
+	Entries         []agentPoolEntry `json:"entries"`
+	DefaultModel    string           `json:"defaultModel"`
+	TimeoutMinutes  int              `json:"timeoutMinutes"`
+	MaxStepsPerTurn int              `json:"maxStepsPerTurn"`
+	ReadbackMatched bool             `json:"readbackMatched"`
+}
+
+type agentRulesSnapshot struct {
+	Revision              string           `json:"revision"`
+	Rules                 []map[string]any `json:"rules"`
+	DangerousCommandGuard bool             `json:"dangerousCommandGuard"`
+}
+
+func agentConfigConflict() *NativeError {
+	return &NativeError{
+		Code:    "AGENT_CONFIG_CONFLICT",
+		Message: "配置已被其他人修改，请刷新后重试",
+		Status:  http.StatusConflict,
+	}
+}
+
+func agentPoolRevision(entries []agentPoolEntry, defaultModel string, timeoutMinutes, maxStepsPerTurn int) string {
+	stable := map[string]any{
+		"entries":         entries,
+		"defaultModel":    defaultModel,
+		"timeoutMinutes":  timeoutMinutes,
+		"maxStepsPerTurn": maxStepsPerTurn,
+	}
+	encoded, err := json.Marshal(stable)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+// readSecondaryModel scans the official /config with a raw token decoder so the
+// models map keeps the exact key order the config file holds: that order is the
+// subagent pool's drag priority, and any map-based decode would silently
+// alphabetise it.
+func readSecondaryModel(raw json.RawMessage) (json.RawMessage, error) {
+	if !isJSONObject(raw) {
+		return nil, errors.New("官方配置响应无效")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	secondary := json.RawMessage("null")
+	var scan func() error
+	scan = func() error {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		if token != json.Delim('{') {
+			return nil
+		}
+		for decoder.More() {
+			field, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key := field.(string)
+			var value json.RawMessage
+			if err := decoder.Decode(&value); err != nil {
+				return err
+			}
+			if key == "secondary_model" {
+				secondary = value
+			}
+		}
+		if _, err := decoder.Token(); err != nil {
+			return err
+		}
+		return nil
+	}
+	if err := scan(); err != nil {
+		return nil, err
+	}
+	return secondary, nil
+}
+func skipJSONValue(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if token != json.Delim('{') && token != json.Delim('[') {
+		return nil
+	}
+	for decoder.More() {
+		if token == json.Delim('{') {
+			if _, err := decoder.Token(); err != nil {
+				return err
+			}
+		}
+		if err := skipJSONValue(decoder); err != nil {
+			return err
+		}
+	}
+	_, err = decoder.Token()
+	return err
+}
+
+type agentSecondaryModel struct {
+	Models       json.RawMessage
+	DefaultModel string
+}
+
+func decodeAgentSecondaryModel(raw json.RawMessage) agentSecondaryModel {
+	result := agentSecondaryModel{}
+	if len(raw) == 0 || !json.Valid(raw) || string(raw) == "null" {
+		return result
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return result
+	}
+	if models, ok := fields["models"]; ok && isJSONObject(models) {
+		result.Models = models
+	}
+	for _, key := range []string{"defaultModel", "default_model", "model"} {
+		if value, ok := fields[key]; ok {
+			var text string
+			if json.Unmarshal(value, &text) == nil && strings.TrimSpace(text) != "" {
+				result.DefaultModel = strings.TrimSpace(text)
+				break
+			}
+		}
+	}
+	return result
+}
+
+// orderedModelEntries returns the pool entries in config key order.
+func orderedModelEntries(raw json.RawMessage) []agentPoolEntry {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil
+	}
+	entries := []agentPoolEntry{}
+	for decoder.More() {
+		field, err := decoder.Token()
+		if err != nil {
+			return entries
+		}
+		key := field.(string)
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			return entries
+		}
+		desc := ""
+		switch item := value.(type) {
+		case string:
+			desc = item
+		case map[string]any:
+			for _, descKey := range []string{"desc", "description", "label", "name"} {
+				if text, ok := item[descKey].(string); ok && text != "" {
+					desc = text
+					break
+				}
+			}
+		}
+		entries = append(entries, agentPoolEntry{Key: key, Desc: desc})
+	}
+	return entries
+}
+
+type agentRawIntField struct {
+	key     string
+	value   int64
+	present bool
+}
+
+func readAgentRawIntField(root map[string]json.RawMessage, outer, primary, alt string) agentRawIntField {
+	var outerFields map[string]json.RawMessage
+	if raw, ok := root[outer]; ok && isJSONObject(raw) {
+		if json.Unmarshal(raw, &outerFields) != nil {
+			return agentRawIntField{}
+		}
+	}
+	for _, key := range []string{primary, alt} {
+		raw, ok := outerFields[key]
+		if !ok {
+			continue
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || string(trimmed) == "null" {
+			continue
+		}
+		var value json.Number
+		if json.Unmarshal(trimmed, &value) == nil {
+			if parsed, err := value.Int64(); err == nil {
+				return agentRawIntField{key: key, value: parsed, present: true}
+			}
+		}
+	}
+	return agentRawIntField{}
+}
+
+func readAgentIntConfig(root map[string]json.RawMessage, outer, inner string, alternative string) int {
+	var outerFields map[string]json.RawMessage
+	if raw, ok := root[outer]; ok && isJSONObject(raw) {
+		if json.Unmarshal(raw, &outerFields) != nil {
+			return 0
+		}
+	}
+	innerKey := inner
+	if innerKey == "" {
+		innerKey = outer
+	}
+	for _, key := range []string{innerKey, alternative} {
+		if raw, ok := outerFields[key]; ok {
+			var value json.Number
+			if json.Unmarshal(raw, &value) == nil {
+				parsed, err := value.Int64()
+				if err == nil && parsed > 0 && parsed <= int64(^uint(0)>>1) {
+					return int(parsed)
+				}
+				return 0
+			}
+		}
+	}
+	return 0
+}
+
+func agentConfigRoot(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	if !isJSONObject(raw) {
+		return nil, errors.New("官方配置响应无效")
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(raw, &root) != nil {
+		return nil, errors.New("官方配置响应无效")
+	}
+	return root, nil
+}
+
+func (s *NativeService) agentsPoolGet(ctx context.Context) (any, error) {
+	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
+	if err != nil {
+		return nil, err
+	}
+	root, err := agentConfigRoot(raw)
+	if err != nil {
+		return nil, err
+	}
+	secondary, err := readSecondaryModel(raw)
+	if err != nil {
+		return nil, err
+	}
+	parsed := decodeAgentSecondaryModel(secondary)
+	entries := orderedModelEntries(parsed.Models)
+	defaultModel := parsed.DefaultModel
+	timeoutMinutes := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs") / 60000
+	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
+	return agentPoolSnapshot{
+		Revision:        agentPoolRevision(entries, defaultModel, timeoutMinutes, maxStepsPerTurn),
+		Entries:         entries,
+		DefaultModel:    defaultModel,
+		TimeoutMinutes:  timeoutMinutes,
+		MaxStepsPerTurn: maxStepsPerTurn,
+	}, nil
+}
+
+func agentPoolEntriesFromInput(raw any, allowEmpty bool) ([]agentPoolEntry, error) {
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New("entries 需要列表")
+	}
+	if len(items) == 0 {
+		if allowEmpty {
+			return []agentPoolEntry{}, nil
+		}
+		return nil, errors.New("entries 需要非空列表，清空模型池请传 clearPool: true")
+	}
+	entries := make([]agentPoolEntry, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		object, ok := item.(map[string]any)
+		if !ok {
+			return nil, errors.New("entries 每一项必须是对象")
+		}
+		key, _ := object["key"].(string)
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return nil, errors.New("entries 不允许空 key")
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("entries 中模型 %s 重复", key)
+		}
+		seen[key] = true
+		desc, _ := object["desc"].(string)
+		entries = append(entries, agentPoolEntry{Key: key, Desc: strings.TrimSpace(desc)})
+	}
+	return entries, nil
+}
+
+func agentInputInt(raw any, present bool, name string, min, max int) (int, bool, error) {
+	if !present || raw == nil {
+		return 0, false, nil
+	}
+	value, err := numberValue(raw)
+	if err != nil {
+		return 0, false, fmt.Errorf("%s 需要整数", name)
+	}
+	if value < int64(min) || value > int64(max) {
+		return 0, false, fmt.Errorf("%s 需要在 %d 到 %d 之间", name, min, max)
+	}
+	return int(value), true, nil
+}
+
+func agentPoolSetPayload(input map[string]any) (agentPoolSetRequest, error) {
+	request := agentPoolSetRequest{}
+	allowed := map[string]bool{
+		"revision": true, "entries": true, "defaultModel": true,
+		"clearPool": true, "timeoutMinutes": true, "maxStepsPerTurn": true,
+	}
+	for key := range input {
+		if !allowed[key] {
+			return request, fmt.Errorf("不接受未知字段 %s", key)
+		}
+	}
+	revision, _ := input["revision"].(string)
+	request.Revision = strings.TrimSpace(revision)
+	if rawClear, hasClear := input["clearPool"]; hasClear {
+		val, ok := rawClear.(bool)
+		if !ok {
+			return request, errors.New("clearPool 需要布尔值")
+		}
+		request.ClearPool = val
+	}
+	rawEntries, hasEntries := input["entries"]
+	if hasEntries {
+		if rawEntries == nil {
+			if !request.ClearPool {
+				return request, errors.New("清空模型池请显式传 clearPool: true")
+			}
+		} else {
+			entries, err := agentPoolEntriesFromInput(rawEntries, request.ClearPool)
+			if err != nil {
+				return request, err
+			}
+			if request.ClearPool && len(entries) > 0 {
+				return request, errors.New("clearPool 与非空 entries 不能同时提交")
+			}
+			if len(entries) > 0 {
+				request.Entries = entries
+				request.HasEntries = true
+			}
+		}
+	}
+	rawDefault, hasDefault := input["defaultModel"]
+	if hasDefault {
+		if rawDefault == nil {
+			request.DefaultModel = ""
+			request.HasDefaultModel = true
+		} else if text, ok := rawDefault.(string); ok {
+			request.DefaultModel = strings.TrimSpace(text)
+			request.HasDefaultModel = true
+		} else {
+			return request, errors.New("defaultModel 需要字符串")
+		}
+	}
+	var err error
+	if raw, present := input["timeoutMinutes"]; present {
+		request.TimeoutMinutes, request.HasTimeoutMinutes, err = agentInputInt(raw, present, "timeoutMinutes", 1, 120)
+		if err != nil {
+			return request, err
+		}
+	}
+	if raw, present := input["maxStepsPerTurn"]; present {
+		request.MaxStepsPerTurn, request.HasMaxStepsPerTurn, err = agentInputInt(raw, present, "maxStepsPerTurn", 1, 5000)
+		if err != nil {
+			return request, err
+		}
+	}
+	if !request.ClearPool && !request.HasEntries && !request.HasDefaultModel && !request.HasTimeoutMinutes && !request.HasMaxStepsPerTurn {
+		return request, errors.New("没有需要保存的改动")
+	}
+	return request, nil
+}
+
+type agentPoolSetRequest struct {
+	Revision           string
+	Entries            []agentPoolEntry
+	HasEntries         bool
+	DefaultModel       string
+	HasDefaultModel    bool
+	ClearPool          bool
+	TimeoutMinutes     int
+	HasTimeoutMinutes  bool
+	MaxStepsPerTurn    int
+	HasMaxStepsPerTurn bool
+}
+
+func normalizeAgentPoolEntries(entries []agentPoolEntry) []agentPoolEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]agentPoolEntry, len(entries))
+	for i, entry := range entries {
+		desc := entry.Desc
+		if desc == "" {
+			desc = entry.Key
+		}
+		out[i] = agentPoolEntry{Key: entry.Key, Desc: desc}
+	}
+	return out
+}
+
+func needsSecondaryModelReset(currentEntries, targetEntries []agentPoolEntry) bool {
+	if len(currentEntries) == 0 {
+		return false
+	}
+	if len(targetEntries) < len(currentEntries) {
+		return true
+	}
+	for i, cur := range currentEntries {
+		if targetEntries[i].Key != cur.Key {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveSecondaryDefaultModel(request agentPoolSetRequest, targetEntries []agentPoolEntry, currentDefault string) string {
+	if request.HasDefaultModel {
+		return request.DefaultModel
+	}
+	if currentDefault != "" {
+		for _, entry := range targetEntries {
+			if entry.Key == currentDefault {
+				return currentDefault
+			}
+		}
+	}
+	if len(targetEntries) > 0 {
+		return targetEntries[0].Key
+	}
+	return ""
+}
+
+func buildAgentPoolPatch(request agentPoolSetRequest, currentSecondary json.RawMessage, currentEntries []agentPoolEntry, currentDefault string) (map[string]json.RawMessage, []agentPoolEntry, string, bool, error) {
+	patch := map[string]json.RawMessage{}
+	expectedEntries := currentEntries
+	expectedDefault := currentDefault
+	needsReset := false
+
+	if request.ClearPool {
+		patch["secondary_model"] = json.RawMessage("null")
+		expectedEntries = nil
+		expectedDefault = ""
+	} else if request.HasEntries || request.HasDefaultModel {
+		targetEntries := currentEntries
+		if request.HasEntries {
+			targetEntries = normalizeAgentPoolEntries(request.Entries)
+		}
+		if len(targetEntries) == 0 {
+			return nil, nil, "", false, errors.New("当前模型池为空，修改 defaultModel 需同时提供 entries")
+		}
+		var secondary map[string]json.RawMessage
+		if len(currentSecondary) > 0 && string(currentSecondary) != "null" {
+			if json.Unmarshal(currentSecondary, &secondary) != nil {
+				secondary = map[string]json.RawMessage{}
+			}
+		} else {
+			secondary = map[string]json.RawMessage{}
+		}
+		preservedSet := map[string]bool{}
+		for key := range secondary {
+			switch key {
+			case "models", "default_model", "defaultModel", "model":
+			default:
+				preservedSet[key] = true
+			}
+		}
+		expectedDefault = resolveSecondaryDefaultModel(request, targetEntries, currentDefault)
+		models := orderedJSONObject(targetEntries)
+		secondaryPatch := buildOrderedSecondary(currentSecondary, preservedKeyOrder(currentSecondary, preservedSet), models, marshalJSONValue(expectedDefault))
+		patch["secondary_model"] = secondaryPatch
+		expectedEntries = targetEntries
+		needsReset = needsSecondaryModelReset(currentEntries, targetEntries)
+	}
+
+	if request.HasTimeoutMinutes {
+		patch["subagent"] = marshalJSONValue(map[string]int{"timeout_ms": request.TimeoutMinutes * 60000})
+	}
+	if request.HasMaxStepsPerTurn {
+		patch["loop_control"] = marshalJSONValue(map[string]int{"max_steps_per_turn": request.MaxStepsPerTurn})
+	}
+	return patch, expectedEntries, expectedDefault, needsReset, nil
+}
+
+func preservedKeyOrder(raw json.RawMessage, preserved map[string]bool) []preservedField {
+	if len(raw) == 0 || string(raw) == "null" || !json.Valid(raw) {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil
+	}
+	fields := []preservedField{}
+	for decoder.More() {
+		field, err := decoder.Token()
+		if err != nil {
+			return fields
+		}
+		key := field.(string)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return fields
+		}
+		if preserved != nil && !preserved[key] {
+			continue
+		}
+		fields = append(fields, preservedField{Key: key, Value: value})
+	}
+	return fields
+}
+
+type preservedField struct {
+	Key   string
+	Value json.RawMessage
+}
+
+func buildOrderedSecondary(current json.RawMessage, preserved []preservedField, models json.RawMessage, defaultModel json.RawMessage) json.RawMessage {
+	var out bytes.Buffer
+	out.WriteByte('{')
+	comma := false
+	write := func(key string, value json.RawMessage) {
+		if comma {
+			out.WriteByte(',')
+		}
+		comma = true
+		encoded, _ := json.Marshal(key)
+		out.Write(encoded)
+		out.WriteByte(':')
+		out.Write(value)
+	}
+	for _, field := range preserved {
+		if field.Key == "models" || field.Key == "default_model" || field.Key == "defaultModel" || field.Key == "model" {
+			continue
+		}
+		write(field.Key, field.Value)
+	}
+	write("models", models)
+	write("default_model", defaultModel)
+	out.WriteByte('}')
+	return json.RawMessage(out.Bytes())
+}
+
+func marshalJSONValue(value any) json.RawMessage {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return json.RawMessage("null")
+	}
+	return json.RawMessage(encoded)
+}
+
+func orderedJSONObject(entries []agentPoolEntry) json.RawMessage {
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for index, entry := range entries {
+		if index > 0 {
+			out.WriteByte(',')
+		}
+		encodedKey, _ := json.Marshal(entry.Key)
+		out.Write(encodedKey)
+		out.WriteByte(':')
+		desc := entry.Desc
+		if desc == "" {
+			// The official config stores one entry per pool model; reuse the key as
+			// the value when the client sent no description so the write stays lossless.
+			desc = entry.Key
+		}
+		out.Write(marshalJSONValue(desc))
+	}
+	out.WriteByte('}')
+	return json.RawMessage(out.Bytes())
+}
+
+func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any) (any, error) {
+	request, err := agentPoolSetPayload(input)
+	if err != nil {
+		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
+	}
+	unlock, err := s.acquireProviderModelsLock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	s.invalidateOfficialConfigCache()
+	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
+	if err != nil {
+		return nil, err
+	}
+	root, err := agentConfigRoot(raw)
+	if err != nil {
+		return nil, err
+	}
+	secondary, err := readSecondaryModel(raw)
+	if err != nil {
+		return nil, err
+	}
+	parsed := decodeAgentSecondaryModel(secondary)
+	entries := orderedModelEntries(parsed.Models)
+	origTimeoutField := readAgentRawIntField(root, "subagent", "timeout_ms", "timeoutMs")
+	origStepsField := readAgentRawIntField(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
+	timeoutMinutes := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs") / 60000
+	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
+	live := agentPoolRevision(entries, parsed.DefaultModel, timeoutMinutes, maxStepsPerTurn)
+	if request.Revision == "" || request.Revision != live {
+		return nil, agentConfigConflict()
+	}
+
+	validateDefault := func(list []agentPoolEntry, defaultModel string) error {
+		if defaultModel == "" {
+			return nil
+		}
+		for _, entry := range list {
+			if entry.Key == defaultModel {
+				return nil
+			}
+		}
+		return fmt.Errorf("defaultModel %s 不在 entries 中", defaultModel)
+	}
+	targetForDefaultCheck := entries
+	if request.HasEntries {
+		targetForDefaultCheck = request.Entries
+	}
+	if !request.ClearPool && request.HasDefaultModel {
+		if request.DefaultModel == "" && !request.HasEntries {
+			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: "清空 defaultModel 需要同时 clearPool 或提供 entries", Status: http.StatusBadRequest}
+		}
+		if err := validateDefault(targetForDefaultCheck, request.DefaultModel); err != nil {
+			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
+		}
+	}
+
+	patch, expectedEntries, expectedDefault, needsReset, err := buildAgentPoolPatch(request, secondary, entries, parsed.DefaultModel)
+	if err != nil {
+		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
+	}
+	if len(patch) == 0 {
+		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: "没有需要保存的改动", Status: http.StatusBadRequest}
+	}
+
+	hasExistingSecondary := len(secondary) > 0 && string(secondary) != "null"
+	needsTOMLReplace := needsReset || (request.ClearPool && hasExistingSecondary)
+
+	expectedTimeout := timeoutMinutes
+	if request.HasTimeoutMinutes {
+		expectedTimeout = request.TimeoutMinutes
+	}
+	expectedSteps := maxStepsPerTurn
+	if request.HasMaxStepsPerTurn {
+		expectedSteps = request.MaxStepsPerTurn
+	}
+
+	readBackStateCtx := func(rctx context.Context) ([]agentPoolEntry, string, int, int, agentRawIntField, agentRawIntField, error) {
+		s.invalidateOfficialConfigCache()
+		after, getErr := s.kap.Request(rctx, http.MethodGet, "/config", nil)
+		if getErr != nil {
+			return nil, "", 0, 0, agentRawIntField{}, agentRawIntField{}, getErr
+		}
+		afterRoot, rootErr := agentConfigRoot(after)
+		if rootErr != nil {
+			return nil, "", 0, 0, agentRawIntField{}, agentRawIntField{}, rootErr
+		}
+		afterSecondary, secErr := readSecondaryModel(after)
+		if secErr != nil {
+			return nil, "", 0, 0, agentRawIntField{}, agentRawIntField{}, secErr
+		}
+		afterParsed := decodeAgentSecondaryModel(afterSecondary)
+		afterEntries := orderedModelEntries(afterParsed.Models)
+		afterTimeout := readAgentIntConfig(afterRoot, "subagent", "timeout_ms", "timeoutMs") / 60000
+		afterSteps := readAgentIntConfig(afterRoot, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
+		afterRawTimeout := readAgentRawIntField(afterRoot, "subagent", "timeout_ms", "timeoutMs")
+		afterRawSteps := readAgentRawIntField(afterRoot, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
+		return afterEntries, afterParsed.DefaultModel, afterTimeout, afterSteps, afterRawTimeout, afterRawSteps, nil
+	}
+	readBack := func() ([]agentPoolEntry, string, int, int, error) {
+		ae, ad, at, as, _, _, err := readBackStateCtx(ctx)
+		return ae, ad, at, as, err
+	}
+
+	var afterEntries []agentPoolEntry
+	var afterDefault string
+	var afterTimeout, afterSteps int
+
+	if needsTOMLReplace {
+		// KAP POST /config calls config.set (deepMerge) where null returns the
+		// existing value and object patches keep removed keys and original key order.
+		// Deleting, reordering, or clearing [secondary_model] therefore writes the
+		// pool and any requested subagent/loop_control runtime fields together in a
+		// single atomic <KIMI_CODE_HOME>/config.toml replacement (eliminating any
+		// two-phase POST commit window), waits for KAP's file watcher reload, and
+		// atomically rolls back if reload fails or is cancelled.
+		homeRoot, openErr := openSafeKimiHomeRoot(s.kap.Home())
+		if openErr != nil {
+			return nil, &NativeError{Code: "AGENT_CONFIG_UNAVAILABLE", Message: openErr.Error(), Status: http.StatusConflict}
+		}
+		defer homeRoot.Close()
+
+		originalTOML, readErr := readSafeConfigTOML(homeRoot)
+		if readErr != nil {
+			return nil, &NativeError{
+				Code:    "AGENT_CONFIG_CONFLICT",
+				Message: fmt.Sprintf("无法读取官方配置文件以替换模型池：%v", readErr),
+				Status:  http.StatusConflict,
+			}
+		}
+		origDoc, parseErr := parseTOMLDocument(string(originalTOML))
+		if parseErr != nil {
+			return nil, &NativeError{
+				Code:    "AGENT_CONFIG_INVALID",
+				Message: fmt.Sprintf("官方 config.toml 语法无效，已拒绝覆盖：%v", parseErr),
+				Status:  http.StatusBadRequest,
+			}
+		}
+
+		targetTimeoutMs := int64(request.TimeoutMinutes) * 60000
+		targetMaxSteps := int64(request.MaxStepsPerTurn)
+		var runtimePatches []tomlIntFieldPatch
+		var rollbackRuntimePatches []tomlIntFieldPatch
+		if request.HasTimeoutMinutes {
+			aliases := []string{"timeout_ms", "timeoutMs"}
+			runtimePatches = append(runtimePatches, tomlIntFieldPatch{
+				Section:   "subagent",
+				Canonical: "timeout_ms",
+				Aliases:   aliases,
+				Op:        tomlIntFieldSet,
+				Value:     targetTimeoutMs,
+			})
+			_, hadSubagentSection := origDoc["subagent"]
+			origSubEntries := readDiskTOMLIntEntriesOrdered(originalTOML, origDoc, "subagent", aliases)
+			rollbackRuntimePatches = append(rollbackRuntimePatches, tomlIntFieldPatch{
+				Section:          "subagent",
+				Canonical:        "timeout_ms",
+				Aliases:          aliases,
+				Op:               tomlIntFieldRestore,
+				KeepEmptySection: hadSubagentSection,
+				RestoreEntries:   origSubEntries,
+			})
+		}
+		if request.HasMaxStepsPerTurn {
+			aliases := []string{"max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run"}
+			runtimePatches = append(runtimePatches, tomlIntFieldPatch{
+				Section:   "loop_control",
+				Canonical: "max_steps_per_turn",
+				Aliases:   aliases,
+				Op:        tomlIntFieldSet,
+				Value:     targetMaxSteps,
+			})
+			_, hadLoopSection := origDoc["loop_control"]
+			origLoopEntries := readDiskTOMLIntEntriesOrdered(originalTOML, origDoc, "loop_control", aliases)
+			rollbackRuntimePatches = append(rollbackRuntimePatches, tomlIntFieldPatch{
+				Section:          "loop_control",
+				Canonical:        "max_steps_per_turn",
+				Aliases:          aliases,
+				Op:               tomlIntFieldRestore,
+				KeepEmptySection: hadLoopSection,
+				RestoreEntries:   origLoopEntries,
+			})
+		}
+
+		rewrittenTOML, rewriteErr := rewriteAgentPoolConfigTOMLWithRuntime(originalTOML, request.ClearPool, expectedEntries, expectedDefault, runtimePatches)
+		if rewriteErr != nil {
+			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: rewriteErr.Error(), Status: http.StatusBadRequest}
+		}
+
+		restoreTOML := func() error {
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), agentPoolReloadTimeout)
+			defer rbCancel()
+
+			var writeErr error
+			for attempt := 0; attempt < 5; attempt++ {
+				currentDisk, curReadErr := readSafeConfigTOML(homeRoot)
+				if curReadErr != nil {
+					return fmt.Errorf("回滚前读取配置文件失败：%w", curReadErr)
+				}
+				var targetTOML []byte
+				if bytes.Equal(currentDisk, rewrittenTOML) {
+					targetTOML = originalTOML
+				} else if sameManagedTOMLState(currentDisk, rewrittenTOML, runtimePatches) {
+					merged, mergeErr := rewriteAgentPoolConfigTOMLWithRuntime(currentDisk, !hasExistingSecondary, entries, parsed.DefaultModel, rollbackRuntimePatches)
+					if mergeErr != nil {
+						return fmt.Errorf("合并恢复原配置失败：%w", mergeErr)
+					}
+					targetTOML = merged
+				} else {
+					return errors.New("配置文件中的受管节已被并发修改，跳过覆盖以保护其他改动")
+				}
+
+				writeErr = writeSafeConfigTOMLAtomicIfUnchanged(homeRoot, currentDisk, targetTOML)
+				if writeErr == nil {
+					break
+				}
+				if !errors.Is(writeErr, errConfigTOMLChangedConcurrently) {
+					return fmt.Errorf("原子写回原配置失败：%w", writeErr)
+				}
+			}
+			if writeErr != nil {
+				return fmt.Errorf("原子写回原配置因持续并发修改失败：%w", writeErr)
+			}
+			s.invalidateOfficialConfigCache()
+
+			rbDeadline := time.Now().Add(agentPoolReloadTimeout)
+			var lastVerifyErr error
+			for {
+				ae, ad, _, _, curTimeout, curSteps, verifyErr := readBackStateCtx(rbCtx)
+				if verifyErr != nil {
+					lastVerifyErr = verifyErr
+				} else {
+					poolOK := sameAgentEntries(entries, ae) && parsed.DefaultModel == ad
+					timeoutOK := !request.HasTimeoutMinutes || (curTimeout.present == origTimeoutField.present && (!origTimeoutField.present || curTimeout.value == origTimeoutField.value))
+					stepsOK := !request.HasMaxStepsPerTurn || (curSteps.present == origStepsField.present && (!origStepsField.present || curSteps.value == origStepsField.value))
+					if poolOK && timeoutOK && stepsOK {
+						return nil
+					}
+					if !poolOK {
+						lastVerifyErr = errors.New("宿主尚未重载回原始模型池状态")
+					} else if !timeoutOK {
+						lastVerifyErr = errors.New("宿主尚未恢复原始子代理超时参数")
+					} else {
+						lastVerifyErr = errors.New("宿主尚未恢复原始单轮最大步数参数")
+					}
+				}
+				if !time.Now().Before(rbDeadline) {
+					break
+				}
+				wait := agentPoolReloadInterval
+				if remaining := time.Until(rbDeadline); remaining < wait {
+					wait = remaining
+				}
+				timer := time.NewTimer(wait)
+				select {
+				case <-rbCtx.Done():
+					timer.Stop()
+					if lastVerifyErr == nil {
+						lastVerifyErr = rbCtx.Err()
+					}
+					return fmt.Errorf("核验配置文件恢复结果超时：%w", lastVerifyErr)
+				case <-timer.C:
+				}
+			}
+			if lastVerifyErr == nil {
+				lastVerifyErr = errors.New("宿主未重载回原始配置状态")
+			}
+			return fmt.Errorf("核验配置文件恢复结果失败：%w", lastVerifyErr)
+		}
+
+		if writeErr := writeSafeConfigTOMLAtomicIfUnchanged(homeRoot, originalTOML, rewrittenTOML); writeErr != nil {
+			if errors.Is(writeErr, errConfigTOMLChangedConcurrently) {
+				return nil, agentConfigConflict()
+			}
+			return nil, fmt.Errorf("原子写入官方配置文件失败：%w", writeErr)
+		}
+
+		deadline := time.Now().Add(agentPoolReloadTimeout)
+		allReloaded := false
+		var lastReadErr error
+		for {
+			ae, ad, at, as, curTimeout, curSteps, rbErr := readBackStateCtx(ctx)
+			if rbErr != nil {
+				lastReadErr = rbErr
+			} else {
+				afterEntries, afterDefault, afterTimeout, afterSteps = ae, ad, at, as
+				poolMatched := sameAgentEntries(expectedEntries, afterEntries) && expectedDefault == afterDefault
+				timeoutMatched := !request.HasTimeoutMinutes || (curTimeout.present && curTimeout.value == targetTimeoutMs && expectedTimeout == afterTimeout)
+				stepsMatched := !request.HasMaxStepsPerTurn || (curSteps.present && curSteps.value == targetMaxSteps && expectedSteps == afterSteps)
+				if poolMatched && timeoutMatched && stepsMatched {
+					allReloaded = true
+					break
+				}
+			}
+			if !time.Now().Before(deadline) {
+				break
+			}
+			wait := agentPoolReloadInterval
+			if remaining := time.Until(deadline); remaining < wait {
+				wait = remaining
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				if rbErr := restoreTOML(); rbErr != nil {
+					return nil, fmt.Errorf("等待配置重载已取消（%w），且恢复原配置文件失败：%v", ctx.Err(), rbErr)
+				}
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if !allReloaded {
+			if rbErr := restoreTOML(); rbErr != nil {
+				return nil, fmt.Errorf("配置变更未在宿主生效（最后错误：%v），且恢复原配置文件失败：%v", lastReadErr, rbErr)
+			}
+			return nil, &NativeError{
+				Code:    "AGENT_CONFIG_CONFLICT",
+				Message: "模型池与运行参数配置未能在宿主重载生效（可能受环境变量覆盖或并发修改），已恢复原配置文件，请刷新后重试",
+				Status:  http.StatusConflict,
+			}
+		}
+	} else {
+		postPatch := map[string]json.RawMessage{}
+		for key, value := range patch {
+			if key == "secondary_model" && request.ClearPool && !hasExistingSecondary {
+				continue
+			}
+			postPatch[key] = value
+		}
+		if len(postPatch) > 0 {
+			if _, postErr := s.kap.Request(ctx, http.MethodPost, "/config", postPatch); postErr != nil {
+				return nil, postErr
+			}
+		}
+		var rbErr error
+		afterEntries, afterDefault, afterTimeout, afterSteps, rbErr = readBack()
+		if rbErr != nil {
+			return nil, fmt.Errorf("已提交，无法读回核对：%w", rbErr)
+		}
+		matched := sameAgentEntries(expectedEntries, afterEntries) &&
+			expectedDefault == afterDefault &&
+			expectedTimeout == afterTimeout &&
+			expectedSteps == afterSteps
+		if !matched {
+			return nil, &NativeError{
+				Code:    "AGENT_CONFIG_CONFLICT",
+				Message: "配置已提交，但读回结果与预期不一致（可能与官方设置并发修改或合并未生效），请刷新后重试",
+				Status:  http.StatusConflict,
+			}
+		}
+	}
+
+	return agentPoolSetResult{
+		Revision:        agentPoolRevision(afterEntries, afterDefault, afterTimeout, afterSteps),
+		Entries:         afterEntries,
+		DefaultModel:    afterDefault,
+		TimeoutMinutes:  afterTimeout,
+		MaxStepsPerTurn: afterSteps,
+		ReadbackMatched: true,
+	}, nil
+}
+
+func sameAgentEntries(expected, actual []agentPoolEntry) bool {
+	if len(expected) != len(actual) {
+		return false
+	}
+	for index := range expected {
+		if expected[index].Key != actual[index].Key || expected[index].Desc != actual[index].Desc {
+			return false
+		}
+	}
+	return true
+}
+
+type agentRulesSnapshotJSON struct {
+	Revision              string           `json:"revision"`
+	Rules                 []map[string]any `json:"rules"`
+	DangerousCommandGuard bool             `json:"dangerousCommandGuard"`
+	ReadbackMatched       bool             `json:"readbackMatched"`
+}
+
+func normalizeAgentRules(rules []map[string]any) []map[string]any {
+	if rules == nil {
+		return []map[string]any{}
+	}
+	return rules
+}
+
+func agentRulesRevision(rules []map[string]any, guard bool) string {
+	stable := map[string]any{"rules": normalizeAgentRules(rules), "dangerousCommandGuard": guard}
+	encoded, err := json.Marshal(stable)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func agentPermissionFields(root map[string]json.RawMessage) (json.RawMessage, bool) {
+	raw, ok := root["permission"]
+	if !ok {
+		raw, ok = root["permissions"]
+	}
+	if !ok {
+		return nil, false
+	}
+	return raw, isJSONObject(raw)
+}
+
+func decodeAgentRules(raw json.RawMessage) ([]map[string]any, bool, error) {
+	var fields map[string]json.RawMessage
+	if len(raw) == 0 || string(raw) == "null" {
+		return []map[string]any{}, true, nil
+	}
+	if json.Unmarshal(raw, &fields) != nil {
+		return []map[string]any{}, true, errors.New("官方配置的 permission 段无效")
+	}
+	guard := true
+	if rawGuard, ok := fields["dangerous_command_guard"]; ok {
+		var value bool
+		if json.Unmarshal(rawGuard, &value) == nil {
+			guard = value
+		}
+	} else if rawGuard, ok := fields["dangerousCommandGuard"]; ok {
+		var value bool
+		if json.Unmarshal(rawGuard, &value) == nil {
+			guard = value
+		}
+	}
+	rawRules, ok := fields["rules"]
+	if !ok {
+		return []map[string]any{}, guard, nil
+	}
+	var rules []map[string]any
+	if json.Unmarshal(rawRules, &rules) != nil {
+		return []map[string]any{}, guard, errors.New("官方配置的 permission.rules 列表无效")
+	}
+	return normalizeAgentRules(rules), guard, nil
+}
+
+func (s *NativeService) agentsRulesGet(ctx context.Context) (any, error) {
+	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
+	if err != nil {
+		return nil, err
+	}
+	root, err := agentConfigRoot(raw)
+	if err != nil {
+		return nil, err
+	}
+	permission, _ := agentPermissionFields(root)
+	rules, guard, err := decodeAgentRules(permission)
+	if err != nil {
+		return nil, err
+	}
+	if rules == nil {
+		rules = []map[string]any{}
+	}
+	return agentRulesSnapshotJSON{
+		Revision:              agentRulesRevision(rules, guard),
+		Rules:                 rules,
+		DangerousCommandGuard: guard,
+	}, nil
+}
+
+var agentRuleDecisions = map[string]bool{"allow": true, "ask": true, "deny": true}
+var agentRuleScopes = map[string]bool{"user": true, "project": true}
+
+func validateAgentRule(rule map[string]any) error {
+	decision, _ := rule["decision"].(string)
+	if !agentRuleDecisions[decision] {
+		return errors.New("规则 decision 只能是 allow、ask 或 deny")
+	}
+	scope, _ := rule["scope"].(string)
+	if !agentRuleScopes[scope] {
+		return errors.New("规则 scope 只能是 user 或 project")
+	}
+	pattern, _ := rule["pattern"].(string)
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return errors.New("规则 pattern 不能为空")
+	}
+	if strings.Contains(pattern, "(") {
+		if !strings.HasSuffix(pattern, ")") {
+			return errors.New("规则 pattern 括号不闭合")
+		}
+		open := strings.Index(pattern, "(")
+		if strings.TrimSpace(pattern[:open]) == "" {
+			return errors.New("规则 pattern 括号前必须有工具名")
+		}
+	}
+	return nil
+}
+
+func agentRulesSetPayload(input map[string]any) (agentRulesSetRequest, error) {
+	request := agentRulesSetRequest{}
+	allowed := map[string]bool{"revision": true, "rules": true, "dangerousCommandGuard": true}
+	for key := range input {
+		if !allowed[key] {
+			return request, fmt.Errorf("不接受未知字段 %s", key)
+		}
+	}
+	revision, _ := input["revision"].(string)
+	request.Revision = strings.TrimSpace(revision)
+	rawRules, ok := input["rules"].([]any)
+	if !ok {
+		return request, errors.New("rules 需要列表")
+	}
+	request.Rules = make([]map[string]any, 0, len(rawRules))
+	for _, item := range rawRules {
+		rule, ok := item.(map[string]any)
+		if !ok {
+			return request, errors.New("rules 每一项必须是对象")
+		}
+		if err := validateAgentRule(rule); err != nil {
+			return request, err
+		}
+		request.Rules = append(request.Rules, rule)
+	}
+	if raw, ok := input["dangerousCommandGuard"]; ok {
+		value, isBool := raw.(bool)
+		if !isBool {
+			return request, errors.New("dangerousCommandGuard 需要布尔值")
+		}
+		request.HasGuard = true
+		request.Guard = value
+	}
+	return request, nil
+}
+
+type agentRulesSetRequest struct {
+	Revision string
+	Rules    []map[string]any
+	HasGuard bool
+	Guard    bool
+}
+
+func buildAgentRulesPatch(request agentRulesSetRequest, currentPermission json.RawMessage) map[string]json.RawMessage {
+	// Preserve the permission section's other fields (matcher tables, tool
+	// switches the core added later) so the patch carries only what this call owns.
+	updates := map[string]json.RawMessage{"rules": marshalJSONValue(request.Rules)}
+	if request.HasGuard {
+		updates["dangerous_command_guard"] = marshalJSONValue(request.Guard)
+	}
+	permission := orderedJSONObjectRaw(preservedKeyOrder(currentPermission, nil), updates)
+	return map[string]json.RawMessage{"permission": permission}
+}
+
+func orderedJSONObjectRaw(order []preservedField, updates map[string]json.RawMessage) json.RawMessage {
+	var out bytes.Buffer
+	out.WriteByte('{')
+	comma := false
+	write := func(key string, value json.RawMessage) {
+		if value == nil {
+			return
+		}
+		if comma {
+			out.WriteByte(',')
+		}
+		comma = true
+		encoded, _ := json.Marshal(key)
+		out.Write(encoded)
+		out.WriteByte(':')
+		out.Write(value)
+	}
+	for _, field := range order {
+		if _, updated := updates[field.Key]; updated {
+			continue
+		}
+		write(field.Key, field.Value)
+	}
+	for _, key := range []string{"rules", "dangerous_command_guard"} {
+		if value, ok := updates[key]; ok && value != nil {
+			write(key, value)
+		}
+	}
+	out.WriteByte('}')
+	return json.RawMessage(out.Bytes())
+}
+
+func (s *NativeService) agentsRulesSet(ctx context.Context, input map[string]any) (any, error) {
+	request, err := agentRulesSetPayload(input)
+	if err != nil {
+		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
+	}
+	unlock, err := s.acquireProviderModelsLock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	s.invalidateOfficialConfigCache()
+	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
+	if err != nil {
+		return nil, err
+	}
+	root, err := agentConfigRoot(raw)
+	if err != nil {
+		return nil, err
+	}
+	permission, _ := agentPermissionFields(root)
+	rules, guard, err := decodeAgentRules(permission)
+	if err != nil {
+		return nil, err
+	}
+	live := agentRulesRevision(rules, guard)
+	if request.Revision == "" || request.Revision != live {
+		return nil, agentConfigConflict()
+	}
+
+	patch := buildAgentRulesPatch(request, permission)
+	if _, err := s.kap.Request(ctx, http.MethodPost, "/config", patch); err != nil {
+		return nil, err
+	}
+	s.invalidateOfficialConfigCache()
+
+	after, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
+	if err != nil {
+		return nil, fmt.Errorf("已提交，无法读回核对：%w", err)
+	}
+	afterRoot, err := agentConfigRoot(after)
+	if err != nil {
+		return nil, fmt.Errorf("已提交，无法读回核对：%w", err)
+	}
+	afterPermission, _ := agentPermissionFields(afterRoot)
+	afterRules, afterGuard, err := decodeAgentRules(afterPermission)
+	if err != nil {
+		return nil, fmt.Errorf("已提交，无法读回核对：%w", err)
+	}
+	if afterRules == nil {
+		afterRules = []map[string]any{}
+	}
+	expectedGuard := guard
+	if request.HasGuard {
+		expectedGuard = request.Guard
+	}
+	matched := agentRulesRevision(afterRules, afterGuard) == agentRulesRevision(request.Rules, expectedGuard)
+	if afterGuard != expectedGuard {
+		matched = false
+	}
+	return agentRulesSnapshotJSON{
+		Revision:              agentRulesRevision(afterRules, afterGuard),
+		Rules:                 afterRules,
+		DangerousCommandGuard: afterGuard,
+		ReadbackMatched:       matched,
+	}, nil
+}

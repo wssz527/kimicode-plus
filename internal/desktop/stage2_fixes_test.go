@@ -571,7 +571,7 @@ func TestHostUIApplyAndResetRefuseSymlinkHostUIDir(t *testing.T) {
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "untouched" {
 		t.Fatalf("Reset traversed symlink and modified outside directory: %v %q", err, data)
 	}
-	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}); err == nil {
+	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, HostUIAssets{Source: "embedded"}); err == nil {
 		t.Fatal("commitActiveBundle must refuse symlinked host-ui parent directory")
 	}
 }
@@ -782,7 +782,7 @@ func TestHostUIRefusesRuntimeAncestorSymlinkSwap(t *testing.T) {
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "precious" {
 		t.Fatalf("ancestor symlink swap allowed Reset to touch victim directory: %v %q", err, data)
 	}
-	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}); err == nil {
+	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, HostUIAssets{Source: "embedded"}); err == nil {
 		t.Fatal("commitActiveBundle must refuse operation after ancestor directory symlink swap")
 	}
 }

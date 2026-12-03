@@ -12,6 +12,12 @@ import {
   resolveSettingsFallbacks,
 } from "../src/plugin-runtime/contracts.js";
 import { createEntryMountManager, type EntryPlan, type SidebarNavPlan } from "../src/plugin-runtime/entries.js";
+import {
+  acquireSidebarCollapse,
+  composerStyleProbe,
+  placeOfficialSection,
+  syncSessionHeader,
+} from "../src/host/slot-engine.js";
 import { FakeDocument, FakeElement } from "./helpers/fake-dom.js";
 
 const ICON = "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Z";
@@ -339,45 +345,49 @@ test("findChatHeaderTail prefers the chat header and falls back to a loose .ch-t
 
 test("missing native composer radius reports a style fallback without gating the pane", () => {
   const renderer = readFileSync("../internal/desktop/assets/renderer.js", "utf8");
-  const start = renderer.indexOf("function composerStyleProbe(composer)");
-  const end = renderer.indexOf("function syncSessionHeader()", start);
-  assert.ok(start >= 0 && end > start);
-  const run = new Function("getComputedStyle", `${renderer.slice(start, end)}\nreturn composerStyleProbe;`);
-  const probe = run((composer: { radius: string }) => ({
-    getPropertyValue(name: string) { return name === "--radius-composer" ? composer.radius : ""; },
-  }));
-  assert.equal(probe(null).status, "untested");
-  assert.deepEqual(probe({ radius: " 32px " }), {
+  const readStyle = (composer: Element) => {
+    const mock = composer as unknown as { radius: string };
+    return {
+      getPropertyValue(name: string) { return name === "--radius-composer" ? mock.radius : ""; },
+    };
+  };
+  assert.equal(composerStyleProbe(null, readStyle).status, "untested");
+  assert.deepEqual(composerStyleProbe({ radius: " 32px " } as unknown as Element, readStyle), {
     id: "dom.composer_style", group: "dom", label: "同屏输入框原生主题", status: "available", detail: "--radius-composer: 32px",
   });
-  assert.equal(probe({ radius: "" }).status, "disabled");
-  assert.match(probe({ radius: "" }).reason, /内置样式/);
+  const missing = composerStyleProbe({ radius: "" } as unknown as Element, readStyle);
+  assert.equal(missing.status, "disabled");
+  assert.match(missing.reason ?? "", /内置样式/);
   assert.match(renderer, /scheduleContractReport\(\[\.\.\.evaluation\.probes, composerStyleProbe\(composer\)\]/);
 });
 
 test("the same pane host follows the current header size and releases replaced observers", () => {
-  const renderer = readFileSync("../internal/desktop/assets/renderer.js", "utf8");
-  const start = renderer.indexOf("function syncSessionHeader()");
-  const end = renderer.indexOf("function closeSessions()", start);
-  assert.ok(start >= 0 && end > start);
   const changes: string[] = [];
   let header = { height: 46, getBoundingClientRect() { return { height: this.height }; } };
   let observer: FakeResizeObserver | undefined;
   class FakeResizeObserver {
     connected = false;
     constructor(readonly onResize: () => void) { observer = this; }
-    observe(target: typeof header) { assert.equal(target, header); this.connected = true; }
+    observe(target: unknown) { assert.equal(target, header); this.connected = true; }
     disconnect() { this.connected = false; }
   }
-  const state = { sessionHostElement: { style: { setProperty(name: string, value: string) { changes.push(`${name}:${value}`); } } }, sessionHeader: null, sessionHeaderObserver: null };
-  const run = new Function("document", "state", "ResizeObserver", `${renderer.slice(start, end)}\nreturn syncSessionHeader;`);
-  const sync = run({ querySelector(selector: string) { assert.equal(selector, "header.chat-header"); return header; } }, state, FakeResizeObserver);
-  sync();
+  const state = {
+    sessionHostElement: { style: { setProperty(name: string, value: string) { changes.push(`${name}:${value}`); } } } as unknown as HTMLDivElement,
+    sessionHeader: null as Element | null,
+    sessionHeaderObserver: null as ResizeObserver | null,
+  };
+  const doc = {
+    querySelector(selector: string) {
+      assert.equal(selector, "header.chat-header");
+      return header as unknown as Element;
+    },
+  };
+  syncSessionHeader(state, doc, FakeResizeObserver as unknown as typeof ResizeObserver);
   const first = observer!;
   header.height = 51;
   first.onResize();
   header = { ...header, height: 60 };
-  sync();
+  syncSessionHeader(state, doc, FakeResizeObserver as unknown as typeof ResizeObserver);
   assert.equal(first.connected, false);
   assert.equal(observer?.connected, true);
   assert.deepEqual(changes, ["--ekd-header-h:46px", "--ekd-header-h:51px", "--ekd-header-h:60px"]);
@@ -456,10 +466,6 @@ test("1.5.0 providers edit form probe uses .pf-nav/.pf-head-sticky, supports .ap
 });
 
 test("renderer.js placeOfficialSection inserts inside nested 1.5.0 wrappers and acquireSidebarCollapse uses localized fallback", () => {
-  const renderer = readFileSync("../internal/desktop/assets/renderer.js", "utf8");
-  const placeStart = renderer.indexOf("function placeOfficialSection(");
-  const placeEnd = renderer.indexOf("function hasHiddenOfficialSectionsOnly(", placeStart);
-  assert.ok(placeStart >= 0 && placeEnd > placeStart);
   const doc = new FakeDocument();
   const panel = doc.createElement("section");
   panel.className = "panel";
@@ -472,32 +478,32 @@ test("renderer.js placeOfficialSection inserts inside nested 1.5.0 wrappers and 
   doc.body.append(panel);
 
   const state = { officialSections: new Map() };
-  const makePlace = new Function(
-    "document", "state", "mount", "makeHost",
-    `${renderer.slice(placeStart, placeEnd)}\nreturn placeOfficialSection;`,
+  const entry = placeOfficialSection(
+    state,
+    panel as unknown as Element,
+    "agent-permissions",
+    "settings-agent-permissions",
+    { kind: "after", anchor: anchor as unknown as Element },
+    () => ({ unmount() {} }),
+    () => ({}) as never,
+    doc as unknown as Document,
   );
-  const placeOfficialSection = makePlace(doc, state, () => ({ unmount() {} }), () => ({}));
-  const entry = placeOfficialSection(panel, "agent-permissions", "settings-agent-permissions", { kind: "after", anchor });
-  assert.equal(entry.hostEl.parentElement, wrap, "must insert inside nested wrapper div rather than falling back to panel bottom");
-  assert.equal(anchor.nextElementSibling, entry.hostEl);
+  assert.equal(entry.hostEl.parentElement, wrap as unknown as HTMLElement, "must insert inside nested wrapper div rather than falling back to panel bottom");
+  assert.equal(anchor.nextElementSibling, entry.hostEl as unknown as FakeElement);
 
-  const sidebarStart = renderer.indexOf("function acquireSidebarCollapse()");
-  const sidebarEnd = renderer.indexOf("function composerStyleProbe(", sidebarStart);
-  assert.ok(sidebarStart >= 0 && sidebarEnd > sidebarStart);
   const clicks: string[] = [];
-  const collapseBtn = { click() { clicks.push("collapse"); } };
-  const expandBtn = { click() { clicks.push("expand"); } };
-  const sidebarState = { sidebarRefs: 0, sidebarCollapsed: null };
-  const makeAcquire = new Function(
-    "document", "state", "module",
-    `${renderer.slice(sidebarStart, sidebarEnd)}\nreturn acquireSidebarCollapse;`,
-  );
-  const acquireSidebarCollapse = makeAcquire(doc, sidebarState, {
-    findSidebarToggleButton(_doc: unknown, action: string) {
-      return action === "collapse" ? collapseBtn : expandBtn;
+  const collapseBtn = { click() { clicks.push("collapse"); } } as unknown as HTMLElement;
+  const expandBtn = { click() { clicks.push("expand"); } } as unknown as HTMLElement;
+  const sidebarState = { sidebarRefs: 0, sidebarCollapsed: null as boolean | null };
+  const release = acquireSidebarCollapse(
+    sidebarState,
+    {
+      findSidebarToggleButton(_doc: Document, action: "collapse" | "expand") {
+        return action === "collapse" ? collapseBtn : expandBtn;
+      },
     },
-  });
-  const release = acquireSidebarCollapse();
+    doc as unknown as Document,
+  );
   release();
   assert.deepEqual(clicks, ["collapse", "expand"]);
 });

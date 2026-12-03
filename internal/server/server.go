@@ -16,11 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"enhancedkimi/internal/browserstore"
 	"enhancedkimi/internal/chat"
 	"enhancedkimi/internal/config"
 	"enhancedkimi/internal/credentials"
 	"enhancedkimi/internal/desktop"
-	"enhancedkimi/internal/future"
 	"enhancedkimi/internal/gateway"
 	"enhancedkimi/internal/httpx"
 	"enhancedkimi/internal/kctmigration"
@@ -33,10 +33,11 @@ import (
 	"enhancedkimi/internal/updater"
 	"enhancedkimi/internal/usage"
 	"enhancedkimi/internal/webassets"
+	"enhancedkimi/internal/workspace"
 	bundledPlugins "enhancedkimi/plugins"
 )
 
-var Version = "0.2.14"
+var Version = "0.2.15"
 
 type Module struct {
 	ID      string `json:"id"`
@@ -152,18 +153,23 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 	// official provider form.
 	var catalog *registry.Service
 	add("registry", func() error {
+		// Only the table migration runs. The provider/model tables stay the source
+		// the provider client and the planner read, but the old standalone workbench
+		// route (GET /enhance/v1/gateways) is retired: the desktop client and the
+		// plugins configure models through the official provider form instead.
 		s, e := registry.New(db)
 		if e == nil {
-			s.RegisterGateways(mux)
 			catalog = s
 		}
 		return e
 	})
 	var ledger *usage.Service
 	add("usage", func() error {
+		// Only the SQLite migration and the ledger instance run. The gateway and
+		// the planner still write through the ledger, but the old standalone
+		// workbench routes (/enhance/v1/usage*, /enhance/v1/quotas) are retired.
 		s, e := usage.New(db)
 		if e == nil {
-			s.Register(mux)
 			ledger = s
 		}
 		return e
@@ -191,8 +197,29 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 			db,
 			cfg.Safe,
 			plugins.WithDataDir(native.DataDir),
-			plugins.WithBundled(bundledPlugins.BundledPlugins),
-			plugins.WithOfficial(bundledPlugins.OfficialDigests),
+			// The slim core embeds no plugin bytes: official plugins install on
+			// demand from the signed plugins-latest catalog. The compiled digest
+			// sets keep upgraded installs privileged while offline and the catalog
+			// metadata offers first installs before any network check.
+			plugins.WithOfficialSets(bundledPlugins.OfficialDigestSets),
+			plugins.WithOfficialCatalog(func() []plugins.OfficialCatalogEntry {
+				entries := bundledPlugins.OfficialCatalog()
+				out := make([]plugins.OfficialCatalogEntry, len(entries))
+				for i, entry := range entries {
+					out[i] = plugins.OfficialCatalogEntry{
+						ID:             entry.ID,
+						Name:           entry.Name,
+						Description:    entry.Description,
+						Version:        entry.Version,
+						APIVersion:     entry.APIVersion,
+						MinCoreVersion: entry.MinCoreVersion,
+						HostVersions:   append([]string(nil), entry.HostVersions...),
+						Capabilities:   append([]string(nil), entry.Capabilities...),
+						Recommended:    entry.Recommended,
+					}
+				}
+				return out
+			}),
 			plugins.WithUpdater(plugins.UpdateOptions{
 				CoreVersion:          Version,
 				ReleaseBaseURL:       native.PluginUpdateReleaseBaseURL,
@@ -222,11 +249,8 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				s.UseEnableGate(monitorMig)
 				app.monitorMigration = monitorMig
 			}
-			if bundled, bundleErr := bundledPlugins.BundledPlugins(); bundleErr == nil {
-				if releaseErr := s.ReleaseBundled(context.Background(), bundled); releaseErr != nil {
-					log.Printf("bundled plugin release incomplete: %v", releaseErr)
-				}
-			}
+			// No plugin bytes ship in the binary any more, so there is nothing to
+			// release on startup; installs arrive through the signed catalog.
 		}
 		return e
 	})
@@ -268,13 +292,13 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 			}
 			return nil
 		}
-		browser, e := future.NewBrowserStore(db, vault.BrowserStore(), cfg.Dispatch)
+		browser, e := browserstore.NewBrowserStore(db, vault.BrowserStore(), cfg.Dispatch)
 		if e == nil {
 			browser.Register(mux)
 			app.modules = append(app.modules, Module{"browser-store", "READY", "隔离加密会话库，原生浏览器未连接"})
 		}
 	}
-	workspace, workspaceErr := future.NewWorkspace(db, cfg.Safe, cfg.Dispatch)
+	workspace, workspaceErr := workspace.NewWorkspace(db, cfg.Safe, cfg.Dispatch)
 	if workspaceErr == nil {
 		workspace.Register(mux)
 		app.modules = append(app.modules, Module{"workspace", "READY", "本地会话引用与策略，原生执行未连接"})

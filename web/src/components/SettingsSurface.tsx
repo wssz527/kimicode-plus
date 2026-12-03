@@ -1,20 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../auth";
 import { Icon } from "./Icon";
-import { CacheSettings } from "./CacheSettings";
 import { WindowsAttachStatusPanel, type WindowsAttachReport } from "./WindowsAttachStatus";
 import { errorText } from "./workbench/pieces";
-import { NativeSettings } from "./NativeSettings";
 import { Toggle } from "./ui";
 import {
-  AccountSettingsSection,
   FallbackNotice,
   LabSettingsSection,
   PluginsSettingsSection,
 } from "./OfficialSettingsSections";
 import { resolveSettingsFallbacks } from "../plugin-runtime/contracts";
-import { describeHostUIStatus, type HostUIStatus } from "../api";
-import type { NativeHost } from "../native";
+import { api, describeHostUIStatus, type HostUIStatus, type Settings } from "../api";
+import { features } from "../features";
+import { syncPluginHost } from "../plugin-runtime/host";
+import { resetAccountVault, type AccountsState, type NativeHost } from "../native";
 import "../styles/native-settings-surface.css";
 
 export interface ContractProbe {
@@ -37,19 +36,41 @@ export interface ContractReport {
 }
 
 const FEATURE_ENTRIES = [
-  { label: "缓存与用量", where: "「缓存与用量」标签页", tab: "cache", note: "命中率、会话空闲时长、保活与压缩策略。" },
-  { label: "插件", where: "官方「插件 → KimiCode+」", tab: "plugins-ekd", note: "本地增强插件、配置与授权管理。" },
+  { label: "插件", where: "官方「插件 → KimiCode+」", tab: "plugins-ekd", note: "本地增强插件管理、权限授权与官方目录在线安装。" },
   { label: "实验室", where: "官方「实验室」标签页", tab: "lab", note: "会话并排与规划等实验性功能。" },
-  { label: "账户", where: "官方「账户」标签页", tab: "account", note: "多账号切换、额度与登录状态。" },
-  { label: "智能体与会话", where: "官方「智能体与会话」标签页", tab: "agent", note: "模型、权限与子智能体设置。" },
+];
+
+const OFFICIAL_PLUGIN_GUIDES = [
+  {
+    id: "kimicode-plus.agent-config",
+    title: "智能体与权限配置",
+    where: "官方「智能体与会话」设置页",
+    note: "子代理模型池、运行上限与权限规则，按需安装后自动挂载。",
+  },
+  {
+    id: "kimicode-plus.accounts",
+    title: "多账号管理",
+    where: "官方「账户」设置页",
+    note: "多账号切换、额度查看与系统凭据库管理，卸载后不残留界面。",
+  },
+  {
+    id: "kimicode-plus.cache-guard",
+    title: "缓存保活与续跑",
+    where: "「缓存与用量」标签页与输入框工具栏",
+    note: "缓存命中率统计、会话空闲保活与自动续跑策略。",
+  },
+  {
+    id: "kimicode-plus.model-config",
+    title: "模型能力与上限配置",
+    where: "官方「通用」与「模型供应商」表单",
+    note: "图片/视频/工具能力、思考力度、上下文与最大输出上限配置。",
+  },
 ];
 
 /**
- * The KimiCode+ settings tab is a single diagnostics surface plus a quiet
- * overview of where every KimiCode+ feature lives. Cache owns the dedicated
- * 「缓存与用量」tab; enhanced plugins mount into the official 「插件」tab. Features
- * that belong to official tabs (账户, 智能体与会话, 插件, 实验室) only fall back
- * here when their corresponding DOM probe is disabled.
+ * The KimiCode+ settings tab is the minimal microkernel control surface:
+ * core status, safe mode, updates (core + host-ui), diagnostics, on-demand
+ * official plugin guidance, and slot fallbacks when official DOM probes fail.
  */
 export function SettingsWindow({
   host,
@@ -59,6 +80,7 @@ export function SettingsWindow({
   initialContracts?: ContractReport | null;
 }) {
   const [contracts, setContracts] = useState<ContractReport | null>(initialContracts);
+  const [inlinePluginsOpen, setInlinePluginsOpen] = useState(false);
   const contractsPromise = useRef<Promise<ContractReport | null> | null>(null);
 
   const loadContracts = useCallback(async () => {
@@ -86,6 +108,12 @@ export function SettingsWindow({
 
   const fallbacks = resolveSettingsFallbacks(contracts?.probes);
 
+  const openPluginsCatalog = useCallback(() => {
+    void host.openSettings("plugins-ekd").catch(() => {
+      setInlinePluginsOpen(true);
+    });
+  }, [host]);
+
   return (
     <div className="ekds ekds-flat" data-ekd-settings-root="flat">
       <section className="ekds-sec" data-ekd-section="diagnostics">
@@ -93,7 +121,7 @@ export function SettingsWindow({
           <h2 className="ekds-sec-title">状态与诊断</h2>
         </div>
         <p className="ekds-sec-desc">
-          查看增强核心与官方客户端的接入状态、各项契约检测结果、接入日志与开源许可。
+          查看增强核心与官方客户端的接入状态、安全模式、版本热更新、契约检测结果与接入日志。
         </p>
         <DiagnosticsSection
           host={host}
@@ -103,11 +131,18 @@ export function SettingsWindow({
         />
       </section>
 
+      <section className="ekds-sec" data-ekd-section="vault" data-ekd-vault-section="true">
+        <div className="ekds-sec-head">
+          <h2 className="ekds-sec-title">安全与凭据保险库</h2>
+        </div>
+        <CredentialVaultSection host={host} />
+      </section>
+
       <section className="ekds-sec" data-ekd-section="entries">
         <div className="ekds-sec-head">
           <h2 className="ekds-sec-title">功能入口</h2>
         </div>
-        <p className="ekds-sec-desc">KimiCode+ 的各项功能都放在官方设置里对应的位置，不在这里重复提供开关。点击右侧位置可直接跳转。</p>
+        <p className="ekds-sec-desc">KimiCode+ 核心保持极简，各项增强能力均已插件化；零插件时不对官方设置区注入多余界面。点击右侧入口或按需前往插件目录安装。</p>
         <div className="ekds-group" data-ekd-entry-summary="true">
           {FEATURE_ENTRIES.map(entry => (
             <div className="ekds-row" key={entry.label}>
@@ -119,7 +154,10 @@ export function SettingsWindow({
                 type="button"
                 className="ekds-row-aside ekds-entry-link"
                 title={`打开${entry.where}`}
-                onClick={() => { void host.openSettings(entry.tab).catch(() => {}); }}
+                onClick={() => {
+                  if (entry.tab === "plugins-ekd") openPluginsCatalog();
+                  else void host.openSettings(entry.tab).catch(() => {});
+                }}
               >
                 {entry.where}
                 <span aria-hidden="true">›</span>
@@ -127,13 +165,55 @@ export function SettingsWindow({
             </div>
           ))}
         </div>
+        <div className="ekds-group" data-ekd-official-plugin-guide="true">
+          {OFFICIAL_PLUGIN_GUIDES.map(plugin => (
+            <div className="ekds-row" key={plugin.id} data-ekd-guide-plugin={plugin.id}>
+              <span className="ekds-row-label">
+                <strong>{plugin.title}</strong>
+                <small>{plugin.note}（<code>{plugin.id}</code> · {plugin.where}）</small>
+              </span>
+              <button
+                type="button"
+                className="ekds-btn"
+                onClick={openPluginsCatalog}
+              >
+                前往插件目录
+              </button>
+            </div>
+          ))}
+          {!fallbacks.plugins ? (
+            <div className="ekds-row">
+              <span className="ekds-row-label">
+                <strong>在此处管理增强插件</strong>
+                <small>无需切页即可查看已安装插件或从官方签名目录首次在线安装。</small>
+              </span>
+              <button
+                type="button"
+                className="ekds-btn"
+                data-ekd-inline-plugins-toggle="true"
+                aria-expanded={inlinePluginsOpen}
+                onClick={() => setInlinePluginsOpen(open => !open)}
+              >
+                {inlinePluginsOpen ? "收起插件管理" : "展开插件管理"}
+              </button>
+            </div>
+          ) : null}
+        </div>
+        {!fallbacks.plugins && inlinePluginsOpen ? (
+          <div data-ekd-inline-plugins="true">
+            <PluginsSettingsSection host={host} />
+          </div>
+        ) : null}
       </section>
 
       {fallbacks.account ? (
         <section className="ekds-sec" data-ekd-fallback="account">
-          <AccountSettingsSection
-            host={host}
-            fallbackReason={fallbacks.account.reason || "官方「账户」设置页结构已变"}
+          <div className="ekds-sec-head">
+            <h2 className="ekds-sec-title">账户</h2>
+          </div>
+          <FallbackNotice
+            label="账户"
+            reason={fallbacks.account.reason || "官方「账户」设置页结构已变；如已安装 kimicode-plus.accounts，其界面会自动回落到下方插槽区。"}
           />
         </section>
       ) : null}
@@ -145,9 +225,8 @@ export function SettingsWindow({
           </div>
           <FallbackNotice
             label="智能体与会话"
-            reason={fallbacks.agent.reason || "官方「智能体与会话」设置页结构已变"}
+            reason={fallbacks.agent.reason || "官方「智能体与会话」设置页结构已变；如已安装 kimicode-plus.agent-config，其界面会自动回落到下方插槽区。"}
           />
-          <NativeSettings embedded mode="all" />
         </section>
       ) : null}
 
@@ -170,26 +249,6 @@ export function SettingsWindow({
       ) : null}
 
       <div className="ekds-sec ekds-slot-fallback-host" data-ekd-settings-slot-fallback="true" />
-    </div>
-  );
-}
-
-/**
- * The dedicated 「缓存与用量」 settings tab. Cache data is read-only history plus
- * opt-in policies, so it stands alone instead of sitting under 诊断.
- */
-export function CacheSettingsSurface({ host }: { host: NativeHost }) {
-  return (
-    <div className="ekds ekds-flat" data-ekd-settings-root="cache">
-      <section className="ekds-sec" data-ekd-section="cache">
-        <div className="ekds-sec-head">
-          <h2 className="ekds-sec-title">缓存与用量</h2>
-        </div>
-        <p className="ekds-sec-desc">
-          查看本机缓存命中、会话空闲时长和实际用量，配置保活、空闲压缩与额度恢复。
-        </p>
-        <CacheSettings host={host} />
-      </section>
     </div>
   );
 }
@@ -621,6 +680,473 @@ export function HostUISection({
   );
 }
 
+export interface CredentialVaultStatus {
+  unlocked: boolean;
+  osKeychain: boolean;
+  osKeychainAvailable: boolean;
+  osKeychainBackend: string;
+  legacyPasswordVault: boolean;
+}
+
+export type CredentialVaultMode = "os-unlocked" | "pending-migration" | "manual-unlocked" | "locked";
+
+export function describeCredentialVault(status: CredentialVaultStatus | null): {
+  mode: CredentialVaultMode;
+  badge: string;
+  tone: "ready" | "warn" | "unknown";
+  backendLabel: string;
+  showPasswordForm: boolean;
+  showMigrateButton: boolean;
+  showResetEntry: boolean;
+} {
+  if (!status) {
+    return {
+      mode: "locked",
+      badge: "未知",
+      tone: "unknown",
+      backendLabel: "",
+      showPasswordForm: false,
+      showMigrateButton: false,
+      showResetEntry: false,
+    };
+  }
+  const backendLabel =
+    status.osKeychainBackend === "MACOS_KEYCHAIN"
+      ? "macOS 钥匙串"
+      : status.osKeychainBackend === "WINDOWS_DPAPI"
+        ? "Windows DPAPI"
+        : "";
+  if (status.unlocked && status.osKeychain) {
+    return {
+      mode: "os-unlocked",
+      badge: "已解锁",
+      tone: "ready",
+      backendLabel,
+      showPasswordForm: false,
+      showMigrateButton: false,
+      showResetEntry: false,
+    };
+  }
+  if (status.unlocked && status.osKeychainAvailable) {
+    return {
+      mode: "pending-migration",
+      badge: "待迁移",
+      tone: "warn",
+      backendLabel,
+      showPasswordForm: true,
+      showMigrateButton: true,
+      showResetEntry: false,
+    };
+  }
+  if (status.unlocked) {
+    return {
+      mode: "manual-unlocked",
+      badge: "已解锁",
+      tone: "ready",
+      backendLabel,
+      showPasswordForm: false,
+      showMigrateButton: false,
+      showResetEntry: false,
+    };
+  }
+  return {
+    mode: "locked",
+    badge: "已锁定",
+    tone: "warn",
+    backendLabel,
+    showPasswordForm: true,
+    showMigrateButton: Boolean(status.osKeychainAvailable),
+    showResetEntry: Boolean(status.legacyPasswordVault || status.osKeychainAvailable),
+  };
+}
+
+function normalizeVaultResponse(raw: {
+  unlocked?: boolean;
+  osKeychain?: boolean;
+  osKeychainAvailable?: boolean;
+  osKeychainBackend?: string;
+  legacyPasswordVault?: boolean;
+}): CredentialVaultStatus {
+  return {
+    unlocked: raw.unlocked === true,
+    osKeychain: raw.osKeychain === true,
+    osKeychainAvailable: raw.osKeychainAvailable === true,
+    osKeychainBackend: typeof raw.osKeychainBackend === "string" ? raw.osKeychainBackend : "",
+    legacyPasswordVault: raw.legacyPasswordVault === true,
+  };
+}
+
+function normalizeAccountsVaultState(raw: AccountsState): CredentialVaultStatus {
+  return {
+    unlocked: raw.vaultUnlocked === true,
+    osKeychain: raw.vaultOsKeychain === true,
+    osKeychainAvailable: raw.vaultOsKeychainAvailable === true,
+    osKeychainBackend: typeof raw.vaultOsKeychainBackend === "string" ? raw.vaultOsKeychainBackend : "",
+    legacyPasswordVault: raw.legacyPasswordVault === true,
+  };
+}
+
+export function CredentialVaultSection({
+  host,
+  initialStatus = null,
+}: {
+  host: NativeHost;
+  initialStatus?: CredentialVaultStatus | null;
+}) {
+  const [status, setStatus] = useState<CredentialVaultStatus | null>(initialStatus);
+  const [loading, setLoading] = useState(initialStatus === null);
+  const [password, setPassword] = useState("");
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [busy, setBusy] = useState<"unlock" | "migrate" | "reset" | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const loadVault = useCallback(async () => {
+    try {
+      const next = await features.vault();
+      setStatus(normalizeVaultResponse(next));
+      setError("");
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (initialStatus === null) {
+      void loadVault();
+    }
+    const unsub = host.subscribe("accounts", () => {
+      void loadVault();
+    });
+    return () => {
+      unsub();
+    };
+  }, [host, initialStatus, loadVault]);
+
+  const view = describeCredentialVault(status);
+
+  async function handleUnlock(intent: "unlock" | "migrate") {
+    if (!password.trim() || busy !== null) return;
+    const wasUnlocked = status?.unlocked === true;
+    setBusy(intent);
+    setError("");
+    setNotice("");
+    try {
+      await features.unlock(password);
+      setPassword("");
+      const next = normalizeVaultResponse(await features.vault());
+      setStatus(next);
+      setConfirmReset(false);
+      if (next.osKeychain) {
+        setNotice(
+          wasUnlocked
+            ? "已迁移至系统钥匙串，之后启动将自动解锁。"
+            : "凭据保险库已解锁并迁移至系统钥匙串，之后启动将自动解锁。",
+        );
+      } else if (intent === "migrate") {
+        setNotice("凭据保险库已解锁，但系统钥匙串写入未生效，请检查系统钥匙串授权。");
+      } else {
+        setNotice("加密凭据保险库已解锁。");
+      }
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleReset() {
+    if (busy !== null) return;
+    setBusy("reset");
+    setError("");
+    setNotice("");
+    try {
+      const next = await resetAccountVault(host);
+      const normalized = normalizeAccountsVaultState(next);
+      setStatus(normalized);
+      setConfirmReset(false);
+      setPassword("");
+      setNotice(
+        normalized.unlocked
+          ? "已重置并切换为系统钥匙串自动托管，当前官方登录状态未受影响。"
+          : "凭据保险库已重置，请设置新的加密库密码；当前官方登录状态未受影响。",
+      );
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (loading && !status) {
+    return (
+      <div className="ekds-group">
+        <div className="ekds-row">
+          <span className="ekds-row-label">
+            <strong>凭据保险库</strong>
+            <small>正在读取凭据保险库状态…</small>
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!status) {
+    return (
+      <div className="ekds-group">
+        <div className="ekds-row">
+          <span className="ekds-row-label">
+            <strong>凭据保险库</strong>
+            <small>{error || "暂时无法读取凭据保险库状态。"}</small>
+          </span>
+          <button type="button" className="ekds-btn" onClick={() => void loadVault()}>
+            重试
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (view.mode === "os-unlocked") {
+    return (
+      <div className="ekds-group">
+        <div className="ekds-row">
+          <span className="ekds-row-label">
+            <strong>凭据保险库</strong>
+            <small>
+              已通过系统钥匙串自动解锁{view.backendLabel ? `（${view.backendLabel}）` : ""}
+            </small>
+          </span>
+          <span className="ekds-state is-ready" data-ekd-vault-status="os-unlocked">
+            {view.badge}
+          </span>
+        </div>
+        {notice ? <p className="ekds-note is-ok ekds-update-note" role="status">{notice}</p> : null}
+      </div>
+    );
+  }
+
+  if (view.mode === "manual-unlocked") {
+    return (
+      <div className="ekds-group">
+        <div className="ekds-row">
+          <span className="ekds-row-label">
+            <strong>凭据保险库</strong>
+            <small>已手动解锁。当前系统未检测到可用的钥匙串服务，重启核心后需要重新输入密码。</small>
+          </span>
+          <span className="ekds-state is-ready" data-ekd-vault-status="manual-unlocked">
+            {view.badge}
+          </span>
+        </div>
+        {notice ? <p className="ekds-note is-ok ekds-update-note" role="status">{notice}</p> : null}
+      </div>
+    );
+  }
+
+  const isPendingMigration = view.mode === "pending-migration";
+  const legacyVault = Boolean(!status.unlocked && (status.legacyPasswordVault || status.osKeychainAvailable));
+  const migratingVault = Boolean(status.osKeychainAvailable);
+
+  return (
+    <div className="ekds-body">
+      <form
+        className="ekds-group ekds-acc-unlock"
+        onSubmit={event => {
+          event.preventDefault();
+          void handleUnlock(isPendingMigration ? "migrate" : "unlock");
+        }}
+      >
+        <div className="ekds-row">
+          <span className="ekds-row-label">
+            <strong>
+              {isPendingMigration
+                ? "凭据保险库待迁移至系统钥匙串"
+                : legacyVault
+                  ? "检测到旧版手动密码凭据保险库"
+                  : "解锁加密凭据保险库"}
+            </strong>
+            <small>
+              {isPendingMigration
+                ? `当前保险库已手动解锁，尚未交由${view.backendLabel || "系统钥匙串"}托管。输入原密码即可一键迁移，后续启动将自动解锁。`
+                : migratingVault
+                  ? `输入原密码解锁即可恢复已保存账号与插件凭据；解锁后可同步迁移至${view.backendLabel || "系统钥匙串"}自动托管，无需再记密码。`
+                  : "账号令牌与插件密钥只加密保存在本地增强核心，输入原密码解锁后即可恢复访问。"}
+            </small>
+          </span>
+          <span className={`ekds-state is-${view.tone}`} data-ekd-vault-status={view.mode}>
+            {view.badge}
+          </span>
+        </div>
+        <div className="ekds-row">
+          <div className="ekds-acc-unlock-controls">
+            <input
+              type="password"
+              className="ekds-input"
+              placeholder={legacyVault || isPendingMigration ? "输入原密码" : "输入加密库密码"}
+              aria-label="凭据保险库密码"
+              autoComplete="current-password"
+              data-ekd-vault-password="true"
+              value={password}
+              disabled={busy !== null}
+              onChange={event => setPassword(event.target.value)}
+            />
+            {!isPendingMigration ? (
+              <button
+                type="submit"
+                className="ekds-btn is-primary"
+                data-ekd-vault-unlock="true"
+                disabled={!password.trim() || busy !== null}
+              >
+                {busy === "unlock" ? "解锁中…" : "解锁"}
+              </button>
+            ) : null}
+            {view.showMigrateButton ? (
+              <button
+                type={isPendingMigration ? "submit" : "button"}
+                className={isPendingMigration ? "ekds-btn is-primary" : "ekds-btn"}
+                data-ekd-vault-migrate="true"
+                disabled={!password.trim() || busy !== null}
+                onClick={isPendingMigration ? undefined : () => void handleUnlock("migrate")}
+              >
+                {busy === "migrate" ? "迁移中…" : "一键迁移至系统钥匙串"}
+              </button>
+            ) : null}
+          </div>
+        </div>
+        {view.showResetEntry ? (
+          <div className="ekds-row">
+            <span className="ekds-row-label">
+              <strong>忘记了旧密码？</strong>
+              <small>
+                {migratingVault
+                  ? "可以重置凭据保险库：旧的加密账号令牌与插件密钥会被清空，并立即建立一个由系统钥匙串托管的新库；不会退出当前官方 Kimi 登录。"
+                  : "可以重置凭据保险库：旧的加密账号令牌与插件密钥会被清空，随后可设置新的加密库密码；不会退出当前官方 Kimi 登录。"}
+              </small>
+            </span>
+            <button
+              type="button"
+              className="ekds-btn"
+              disabled={busy !== null}
+              data-ekd-vault-reset="open"
+              onClick={() => {
+                setConfirmReset(true);
+                setError("");
+                setNotice("");
+              }}
+            >
+              忘记密码，重置凭据库
+            </button>
+          </div>
+        ) : null}
+      </form>
+
+      {view.showResetEntry && confirmReset ? (
+        <div
+          className="ekds-acc-confirm"
+          role="group"
+          aria-label="重置凭据保险库确认"
+          data-ekd-vault-reset="confirm"
+        >
+          <strong>确认重置凭据保险库？</strong>
+          <p className="ekds-note">
+            重置会清空旧凭据库中已加密的账号令牌和插件密钥，
+            {migratingVault
+              ? "并立即建立一个由系统钥匙串托管的新库。"
+              : "随后需要设置一个新的加密库密码。"}
+            这不会让你退出当前官方 Kimi 账号，登录状态保持不变。
+          </p>
+          <div className="ekds-acc-confirm-actions">
+            <button
+              type="button"
+              className="ekds-btn is-danger"
+              data-ekd-vault-reset-confirm="true"
+              disabled={busy !== null}
+              onClick={() => void handleReset()}
+            >
+              {busy === "reset" ? "重置中…" : "确认重置凭据库"}
+            </button>
+            <button
+              type="button"
+              className="ekds-btn"
+              disabled={busy !== null}
+              onClick={() => setConfirmReset(false)}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {error ? <p className="ekds-note is-error" role="alert">{error}</p> : null}
+      {notice ? <p className="ekds-note is-ok" role="status">{notice}</p> : null}
+    </div>
+  );
+}
+
+function SafeModeSection({ onChanged }: { onChanged?: () => void }) {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void api.settings.get()
+      .then(next => {
+        if (active && next && typeof next === "object") setSettings(next);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  async function toggleSafeMode(nextSafeMode: boolean) {
+    if (busy || !settings) return;
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const updated = await api.settings.put({ ...settings, safeMode: nextSafeMode });
+      setSettings(updated);
+      const syncErr = await syncPluginHost();
+      onChanged?.();
+      setNote(
+        syncErr
+          ? `安全模式已${nextSafeMode ? "开启" : "关闭"}，但界面同步失败：${syncErr}`
+          : nextSafeMode
+            ? "安全模式已开启，全部增强插件已停用。"
+            : "安全模式已关闭，可重新启用增强插件。",
+      );
+    } catch (cause) {
+      setError(errorText(cause));
+      const latest = await api.settings.get().catch(() => null);
+      if (latest) setSettings(latest);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="ekds-group" data-ekd-safe-mode-section="true">
+      <div className="ekds-row">
+        <span className="ekds-row-label">
+          <strong>安全模式</strong>
+          <small>开启后停用全部增强插件并拒绝安装与启用，仅保留核心状态、诊断与更新，不会删除插件数据。</small>
+        </span>
+        <Toggle
+          label="安全模式"
+          checked={Boolean(settings?.safeMode)}
+          disabled={busy || !settings}
+          onChange={value => void toggleSafeMode(value)}
+        />
+      </div>
+      {error ? <p className="ekds-note is-error ekds-update-note">{error}</p> : null}
+      {note ? <p className="ekds-note ekds-update-note">{note}</p> : null}
+    </div>
+  );
+}
+
 /**
  * Connection state, host compatibility, the attach agent and the two real files
  * that explain a failed attach. The file excerpts come from the core with
@@ -637,7 +1163,7 @@ function DiagnosticsSection({
   onContractsChange: (next: ContractReport | null) => void;
   reloadContracts: () => Promise<ContractReport | null>;
 }) {
-  const { health } = useAuth();
+  const { health, refreshHealth } = useAuth();
   const [coreVersion, setCoreVersion] = useState("");
   const [status, setStatus] = useState<AttachStatus | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
@@ -705,6 +1231,7 @@ function DiagnosticsSection({
         <span className={`ekds-state is-${coreRunning ? "ready" : "unknown"}`}>{coreRunning ? "运行中" : "未连接"}</span>
       </div>
     </div>
+    <SafeModeSection onChanged={refreshHealth} />
     <CoreUpdateSection host={host} fallbackVersion={health?.version} onVersion={setCoreVersion} onRecovered={reload} />
     <HostUISection host={host} />
   </>;

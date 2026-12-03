@@ -29,6 +29,7 @@ export interface PluginHostBridge {
     activationEvents?: PluginActivationEvent[];
   }>;
   subscribe?(listener: () => void): () => void;
+  invokeCommand?(target: unknown): Promise<unknown>;
   mountSettings(
     id: string,
     element: HTMLElement,

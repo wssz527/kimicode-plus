@@ -40,6 +40,7 @@ const CAPABILITY_LABELS: Record<string, { title: string; detail: string }> = {
   "ui:floating": { title: "显示悬浮层界面", detail: "在窗口顶层悬浮层展示插件组件，停用后自动回收。" },
   "ui:settings-slot": { title: "挂载到官方设置分区", detail: "在官方设置对应分区添加插件配置区，结构变化时自动回落到 KimiCode+ 设置页。" },
   "ui:composer-toolbar": { title: "在输入框工具栏添加操作", detail: "在官方聊天输入框工具栏中显示插件快捷操作。" },
+  "ui:provider-form": { title: "扩展模型供应商表单", detail: "在官方模型供应商配置表单中注入增强字段与操作。" },
   "recovery:manage": { title: "管理额度恢复与自动续跑", detail: "查看和监听额度恢复状态，并在条件满足时触发检查。" },
   "accounts:read": { title: "读取账号与额度状态", detail: "查看多账号列表、活跃状态与额度余量。" },
   "accounts:manage": { title: "切换账号与管理待切号队列", detail: "发起切号预检、切换账号或取消挂起的切号任务。" },
@@ -846,6 +847,56 @@ export interface PluginSettingsProps {
   onDetailChange?: (active: boolean) => void;
 }
 
+export function collectOfficialCatalogItems(
+  updateItems: Record<string, PluginUpdateItem>,
+  installedItems: readonly Pick<PluginRecord, "id" | "state">[],
+): PluginUpdateItem[] {
+  const installedActiveIds = new Set(
+    installedItems.filter(item => item.state !== "UNINSTALLED").map(item => item.id),
+  );
+  return Object.values(updateItems)
+    .filter(
+      item =>
+        item.installed === false
+        && item.pluginId !== PLANNER_PLUGIN_ID
+        && !installedActiveIds.has(item.pluginId),
+    )
+    .sort((a, b) => (a.name || a.pluginId).localeCompare(b.name || b.pluginId, "zh-CN"));
+}
+
+export function describeOfficialCatalogItem(
+  item: PluginUpdateItem,
+  updateState?: PluginUpdateStatus["state"],
+): {
+  canOnlineInstall: boolean;
+  awaitingSignatureCheck: boolean;
+  statusTag: string | null;
+  statusHint: string | null;
+  actionLabel: string;
+} {
+  if (item.installAvailable === true) {
+    return {
+      canOnlineInstall: true,
+      awaitingSignatureCheck: false,
+      statusTag: null,
+      statusHint: !item.canApply && item.cannotApplyReason ? item.cannotApplyReason : null,
+      actionLabel: "在线安装",
+    };
+  }
+  const awaitingSignatureCheck = updateState !== "ready";
+  return {
+    canOnlineInstall: false,
+    awaitingSignatureCheck,
+    statusTag: awaitingSignatureCheck ? "待校验签名" : "暂不可安装",
+    statusHint:
+      item.cannotApplyReason
+      || (awaitingSignatureCheck
+        ? "点击上方「检查更新」验证官方签名后即可一键安装"
+        : "当前环境暂不满足该扩展的安装条件"),
+    actionLabel: awaitingSignatureCheck ? "先检查签名" : "暂不可安装",
+  };
+}
+
 export function PluginSettings({ embedded = false, host = null, onDetailChange }: PluginSettingsProps) {
   const plugins = useResource("plugins/list", () => api.plugins.list());
   const updates = useResource("plugins/updates", () => api.plugins.updates());
@@ -1026,7 +1077,15 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   }
 
   async function applyOfficialInstall(item: PluginUpdateItem, confirmed = false) {
-    if (installingOfficialId !== null || updatingPluginId !== null || checkingUpdates || action.busy || syncing) return;
+    if (
+      !item.installAvailable
+      || !item.canApply
+      || installingOfficialId !== null
+      || updatingPluginId !== null
+      || checkingUpdates
+      || action.busy
+      || syncing
+    ) return;
     const caps = item.addedCapabilities?.length ? item.addedCapabilities : (item.capabilities ?? []);
     const privCaps = item.addedPrivileged ?? [];
     const needsConsent = Boolean(item.needsConsent || privCaps.length > 0 || caps.length > 0);
@@ -2020,22 +2079,25 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       ) : plugins.error ? (
         <PageError error={plugins.error} />
       ) : (() => {
-        const installedActiveIds = new Set(items.filter(item => item.state !== "UNINSTALLED").map(item => item.id));
-        const catalogInstallables = Object.values(updateItems)
-          .filter(
-            item =>
-              item.installed === false
-              && item.installAvailable
-              && item.pluginId !== PLANNER_PLUGIN_ID
-              && !installedActiveIds.has(item.pluginId),
-          )
-          .sort((a, b) => (a.name || a.pluginId).localeCompare(b.name || b.pluginId, "zh-CN"));
+        const catalogItems = collectOfficialCatalogItems(updateItems, items);
+        const hasVerifiedInstallables = catalogItems.some(item => item.installAvailable === true);
 
         return (
           <>
-            {items.length === 0 && catalogInstallables.length === 0 ? (
+            {items.length === 0 && catalogItems.length === 0 ? (
               <EmptyState icon="plugins" title="还没有增强插件">
-                安装一个本地增强插件，或检查预装增强插件是否被卸载。核心功能不依赖任何增强插件。
+                <p>核心功能不依赖任何增强插件。你可以拉取官方签名目录按需在线安装（智能体配置、多账号、缓存保活、模型配置等），或从本地文件夹/压缩包安装。</p>
+                <div className="inline-actions">
+                  <ActionButton
+                    variant="primary"
+                    icon="download"
+                    onClick={() => void checkUpdates()}
+                    busy={checkingUpdates}
+                    disabled={updatingPluginId !== null || installingOfficialId !== null}
+                  >
+                    拉取官方目录
+                  </ActionButton>
+                </div>
               </EmptyState>
             ) : items.length > 0 ? (
               <ul className="plugin-list">
@@ -2124,23 +2186,38 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
               </ul>
             ) : null}
 
-            {catalogInstallables.length > 0 ? (
-              <section className="plugin-catalog-section" data-ekd-official-catalog="true">
+            {catalogItems.length > 0 ? (
+              <section
+                className="plugin-catalog-section"
+                data-ekd-official-catalog="true"
+                data-ekd-official-catalog-mode={hasVerifiedInstallables ? "verified" : "offline"}
+              >
                 <div className="plugin-catalog-head">
-                  <h3>官方目录 · 可在线安装</h3>
-                  <p>已通过官方 Ed25519 签名验证，按需安装并授予所需能力，无需重启客户端。</p>
+                  <h3>{hasVerifiedInstallables ? "官方扩展目录 · 可在线安装" : "官方扩展目录"}</h3>
+                  <p>
+                    {hasVerifiedInstallables
+                      ? "已通过官方 Ed25519 签名验证，按需安装并授予所需能力，无需重启客户端。"
+                      : "以下为官方扩展离线引导目录，点击上方「检查更新」验证官方签名后即可一键安装。"}
+                  </p>
                 </div>
                 <ul className="plugin-list plugin-catalog-list">
-                  {catalogInstallables.map(item => {
+                  {catalogItems.map(item => {
                     const name = item.name || item.pluginId;
                     const caps = item.addedCapabilities?.length ? item.addedCapabilities : (item.capabilities ?? []);
+                    const capTitles = caps.map(cap => capabilityLabel(cap).title);
                     const privCaps = item.addedPrivileged ?? [];
+                    const catalogView = describeOfficialCatalogItem(item, effectiveUpdates?.state);
                     const isInstalling = installingOfficialId === item.pluginId;
-                    const isConfirming = officialConfirmId === item.pluginId;
+                    const isConfirming = catalogView.canOnlineInstall && officialConfirmId === item.pluginId;
                     const canSubmitConfirm =
                       officialConfirmCaps && (privCaps.length === 0 || officialConfirmPrivileged);
                     return (
-                      <li key={item.pluginId} className="plugin plugin-catalog-item" data-ekd-catalog-plugin={item.pluginId}>
+                      <li
+                        key={item.pluginId}
+                        className="plugin plugin-catalog-item"
+                        data-ekd-catalog-plugin={item.pluginId}
+                        data-ekd-catalog-installable={catalogView.canOnlineInstall ? "true" : "false"}
+                      >
                         <div className="plugin-catalog-row">
                           <div className="plugin-catalog-main">
                             <span className="plugin-glyph" aria-hidden="true">
@@ -2154,24 +2231,57 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
                                   {item.archiveBytes ? ` · ${fmtBytes(item.archiveBytes)}` : ""}
                                 </span>
                                 {item.apiVersion ? <span className="plugin-tag">API v{item.apiVersion}</span> : null}
+                                {catalogView.statusTag ? (
+                                  <span
+                                    className="plugin-tag"
+                                    data-ekd-catalog-status={catalogView.awaitingSignatureCheck ? "unverified" : "blocked"}
+                                  >
+                                    {catalogView.statusTag}
+                                  </span>
+                                ) : null}
                               </span>
                               {item.description ? <span className="plugin-desc" title={item.description}>{item.description}</span> : null}
-                              {!item.canApply && item.cannotApplyReason ? (
-                                <span className="plugin-desc plugin-catalog-reason">{item.cannotApplyReason}</span>
+                              {capTitles.length > 0 ? (
+                                <span className="plugin-desc" data-ekd-catalog-capabilities={item.pluginId}>
+                                  声明能力：{capTitles.join("、")}
+                                </span>
+                              ) : null}
+                              {catalogView.statusHint ? (
+                                <span className="plugin-desc plugin-catalog-reason">{catalogView.statusHint}</span>
                               ) : null}
                             </span>
                             <span className="plugin-count num">{caps.length} 项能力</span>
                           </div>
                           <div className="plugin-row-actions">
-                            <ActionButton
-                              variant="primary"
-                              icon="download"
-                              onClick={() => void applyOfficialInstall(item, false)}
-                              busy={isInstalling}
-                              disabled={safeMode || !item.canApply || installingOfficialId !== null || updatingPluginId !== null || checkingUpdates}
-                            >
-                              {isInstalling ? "安装中…" : "在线安装"}
-                            </ActionButton>
+                            {catalogView.canOnlineInstall ? (
+                              <ActionButton
+                                variant="primary"
+                                icon="download"
+                                onClick={() => void applyOfficialInstall(item, false)}
+                                busy={isInstalling}
+                                disabled={safeMode || !item.canApply || installingOfficialId !== null || updatingPluginId !== null || checkingUpdates}
+                              >
+                                {isInstalling ? "安装中…" : catalogView.actionLabel}
+                              </ActionButton>
+                            ) : catalogView.awaitingSignatureCheck ? (
+                              <ActionButton
+                                variant="quiet"
+                                icon="refresh"
+                                onClick={() => void checkUpdates()}
+                                busy={checkingUpdates}
+                                disabled={installingOfficialId !== null || updatingPluginId !== null || checkingUpdates}
+                              >
+                                {checkingUpdates ? "检查中…" : catalogView.actionLabel}
+                              </ActionButton>
+                            ) : (
+                              <ActionButton
+                                variant="quiet"
+                                icon="download"
+                                disabled
+                              >
+                                {catalogView.actionLabel}
+                              </ActionButton>
+                            )}
                           </div>
                         </div>
                         {isConfirming ? (

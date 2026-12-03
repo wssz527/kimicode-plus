@@ -57,13 +57,9 @@ jobs:
           python-version: '3.12'
       - name: Verify and build the frontend
         working-directory: web
-        run: npm ci && npm run typecheck && npm test && npm run build && npm run build:host
+        run: npm ci && npm run build:renderer && npm run typecheck && npm test && npm run build:host && npm run build:sdk
       - name: Embed frontend assets
-        run: |
-          rm -rf internal/webassets/dist
-          mkdir -p internal/webassets/dist/host
-          cp -R web/dist/. internal/webassets/dist/
-          cp -R web/dist-host/. internal/webassets/dist/host/
+        run: sh scripts/embed_webassets.sh
       - name: Verify the core
         run: go vet ./... && go test ./...
       - name: Resolve release version

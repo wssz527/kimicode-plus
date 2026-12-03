@@ -10,6 +10,8 @@ import ts from "typescript";
 import { createEventChannel } from "../src/native.js";
 import { syncPluginHost, type PluginHostBridge } from "../src/plugin-runtime/host.js";
 import { createPluginRuntime } from "../src/plugin-runtime/runtime.js";
+import { createBridgeTransport } from "../src/host/bridge-client.js";
+import { createPluginBrowserHost } from "../src/host/plugin-host.js";
 
 /**
  * These tests execute the real decision logic the components call, not a regex
@@ -42,28 +44,23 @@ const nativeSettingsFile = "src/components/NativeSettings.tsx";
 const cacheSettingsFile = "src/components/CacheSettings.tsx";
 
 test("an in-flight plugin view keeps its own close callback when its plugin updates", async () => {
-  const renderer = readFileSync("../internal/desktop/assets/renderer.js", "utf8");
-  const start = renderer.indexOf("const pluginBrowserHost =");
-  const end = renderer.indexOf("// `core.fetch` carries the request body", start);
-  assert.ok(start >= 0 && end > start);
   const calls: Array<{ action: string; token: string }> = [];
   const pluginTokens = new Map([["test.planner", "old"]]);
   let completeOpen = () => {};
   const opening = new Promise<void>(resolve => { completeOpen = resolve; });
   const transport = {
-    request(action: string, payload: { token: string }) {
-      calls.push({ action, token: payload.token });
+    request(action: string, payload?: Record<string, unknown>) {
+      calls.push({ action, token: String(payload?.token ?? "") });
       return action === "browser.view.open" ? opening : Promise.resolve();
     },
   };
-  const host = new Function("transport", "pluginToken", `${renderer.slice(start, end)}\nreturn pluginBrowserHost;`)(
-    transport, (pluginId: string) => pluginTokens.get(pluginId) ?? "",
-  );
+  const host = createPluginBrowserHost(transport, (pluginId: string) => pluginTokens.get(pluginId) ?? "");
   const pending = host.open("test.planner", "planning", "https://example.com");
   pluginTokens.set("test.planner", "new");
   completeOpen();
   const close = await pending;
-  await close();
+  assert.equal(typeof close, "function");
+  await (close as () => Promise<void>)();
   await host.navigate("test.planner", "planning", "https://example.com/next");
   assert.deepEqual(calls, [
     { action: "browser.view.open", token: "old" },
@@ -2531,12 +2528,6 @@ test("renderer mountSettings propagates AbortSignal to real createPluginRuntime 
 });
 
 test("renderer.js transport.request and bridgeRequest honor AbortSignal across dispatch, in-flight fetch, and retry backoff", async () => {
-  const renderer = readFileSync("../internal/desktop/assets/renderer.js", "utf8");
-  const start = renderer.indexOf("async function installNativeRenderer(options) {");
-  const end = renderer.indexOf("  const moduleURL =", start);
-  assert.ok(start >= 0 && end > start, "renderer transport slice not found");
-  const prefix = `${renderer.slice(start, end)}\n  return transport;\n}\nreturn installNativeRenderer;`;
-
   let fetchCalls = 0;
   let mode: "hang" | "refuse" | "kapError" = "hang";
   const windowObj = {
@@ -2575,14 +2566,14 @@ test("renderer.js transport.request and bridgeRequest honor AbortSignal across d
     },
   };
 
-  const install = new Function("window", prefix)(windowObj) as (
-    opts: Record<string, unknown>,
-  ) => Promise<{ request(action: string, payload?: unknown, reqOptions?: { signal?: AbortSignal }): Promise<unknown> }>;
-  const transport = await install({
-    endpoint: "http://bridge",
-    bridgeKey: "bridge-key",
-    transport: "main-loopback-rpc",
-  });
+  const { transport } = createBridgeTransport(
+    {
+      endpoint: "http://bridge",
+      bridgeKey: "bridge-key",
+      transport: "main-loopback-rpc",
+    },
+    { window: windowObj as unknown as Window },
+  );
 
   // 1. Pre-aborted signal makes 0 fetch calls and rejects with AbortError.
   await assert.rejects(
@@ -4207,6 +4198,10 @@ test("bootstrap.js core.fetch validates pathname only, allows dotted credential 
       querySelectorAll: () => [],
     };
     let activatedCount = 0;
+    let resolveActivated: (() => void) | null = null;
+    const activatedReady = new Promise<void>(resolve => {
+      resolveActivated = resolve;
+    });
     (globalThis as Record<string, unknown>)[testKey] = {
       createPluginRuntime,
       loadPluginModule(_source: string, requiredExport: string) {
@@ -4223,6 +4218,7 @@ test("bootstrap.js core.fetch validates pathname only, allows dotted credential 
         return Promise.resolve({
           activate() {
             activatedCount += 1;
+            resolveActivated?.();
           },
         });
       },
@@ -4313,6 +4309,13 @@ test("bootstrap.js core.fetch validates pathname only, allows dotted credential 
       mountSettings(id: string, element: unknown, opts?: { version?: string; updatedAt?: string; capabilities?: string[] }): Promise<() => void>;
     };
     await pluginsBridge.sync();
+    await Promise.race([
+      activatedReady,
+      new Promise<never>((_, reject) => {
+        const t = setTimeout(() => reject(new Error("timed out waiting for dotted-capability plugin activation")), 5000);
+        t.unref?.();
+      }),
+    ]);
     assert.equal(activatedCount, 1);
 
     const panelHost = (documentObj.createElement as (t: string) => Record<string, unknown>)("div");
@@ -5136,4 +5139,485 @@ test("createDeferredPluginRefreshController queues external plugin notifications
   assert.ok(pluginSettingsSource.includes("pluginHostBridge()?.subscribe?.(() => refreshCtrl.notify(false))"));
   assert.ok(pluginSettingsSource.includes("refreshCtrlRef.current?.flushIfIdle()"));
   assert.ok(pluginSettingsSource.includes("[localOpBusy, quickBusyIds.length]"));
+});
+
+test("Stage 3 re-review Low #2: deactivating the last plugin while session.watch is in flight automatically sends session.unwatch on settle", async () => {
+  const renderer = readFileSync("../internal/desktop/assets/renderer.js", "utf8");
+  const tmpDir = mkdtempSync(join(tmpdir(), "ekd-watch-race-"));
+  const prevWindow = (globalThis as { window?: unknown }).window;
+
+  try {
+    let activeSessionId = "sess-race-1";
+    const sessionListeners = new Set<() => void>();
+    const piniaMap = new Map<string, unknown>([
+      [
+        "kimi.sessions",
+        {
+          get activeSessionId() { return activeSessionId; },
+          sessions: [{ id: "sess-race-1" }, { id: "sess-race-2" }],
+          $subscribe(cb: () => void) {
+            sessionListeners.add(cb);
+            return () => sessionListeners.delete(cb);
+          },
+        },
+      ],
+      ["kimi.config", { config: {}, $subscribe: () => () => {} }],
+    ]);
+
+    const makeNode = (tag: string): Record<string, unknown> => ({
+      tagName: tag.toUpperCase(),
+      style: { cssText: "" },
+      dataset: {} as Record<string, string>,
+      className: "",
+      children: [] as unknown[],
+      isConnected: true,
+      textContent: "",
+      append(...items: unknown[]) { (this.children as unknown[]).push(...items); },
+      replaceChildren(...items: unknown[]) { this.children = [...items]; },
+      remove() { this.isConnected = false; },
+      setAttribute() {},
+      removeAttribute() {},
+      getAttribute: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    const appRoot = {
+      ...makeNode("div"),
+      id: "app",
+      __vue_app__: { config: { globalProperties: { $pinia: { _s: piniaMap } } } },
+    };
+    const documentObj = {
+      title: "",
+      head: makeNode("head"),
+      body: makeNode("body"),
+      documentElement: { dataset: {} as Record<string, string>, style: { colorScheme: "" } },
+      createElement: (tag: string) => makeNode(tag),
+      createTextNode: (text: string) => String(text),
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: (selector: string) => (selector === "#app" ? appRoot : null),
+      querySelectorAll: () => [],
+    };
+
+    const moduleSource = [
+      "export function createEventChannel() { return { close() {}, subscribe() { return () => {}; } }; }",
+      "export function createNativeHost() { return { subscribe() { return () => {}; }, request: async () => ({}), close() {} }; }",
+      "export function createDOMContractState() { return { seen: {}, disabledReasons: {} }; }",
+      "export function evaluateDOMContracts(_doc, prev) { return { probes: [], byId: {}, state: prev || { seen: {}, disabledReasons: {} } }; }",
+      "export function findSettingsDialogParts() { return null; }",
+      "export function findOfficialSettingsPanel() { return null; }",
+      "export function findOfficialSettingsTab() { return null; }",
+      "export function findOfficialSettingsSection() { return null; }",
+      "export function hasActiveSettingsSubpage() { return false; }",
+      "export function isOfficialSettingsTabSelected() { return false; }",
+      "export function isSidebarCollapsed() { return false; }",
+      "export function findSidebarToggleButton() { return null; }",
+      "export function createEntryMountManager() { return { sync() {}, remove() {}, dispose() {} }; }",
+      "export function syncSessionKeepAlive() {}",
+      "export function createPluginRuntime() { return { activate: async () => ({ id: 'p', dispose() {} }), deactivate() {}, get() { return null; }, dispose() {}, syncSlots() {}, stats() { return { plugins: 0, decorators: 0 }; }, eventLoops() { return 0; } }; }",
+      "export async function loadPluginModule() { return { activate() {} }; }",
+      "export function pluginEntryPath(p) { return p; }",
+      "export function mountSurface() { return { unmount() {} }; }",
+      "export function mountMainAreaSurface() { return { setWidth() {}, width: 0, dispose() {} }; }",
+    ].join("\n");
+
+    let blobCounter = 0;
+    const fakeURL = {
+      createObjectURL(blob: { __text: string }) {
+        const file = join(tmpDir, `watch-race-${++blobCounter}.mjs`);
+        writeFileSync(file, blob.__text, "utf8");
+        return pathToFileURL(file).href;
+      },
+      revokeObjectURL() {},
+    };
+    class FakeBlob {
+      __text: string;
+      constructor(parts: unknown[]) { this.__text = parts.map(String).join(""); }
+    }
+    class FakeMutationObserver {
+      observe() {}
+      disconnect() {}
+    }
+
+    let pluginEnabled = false;
+    const watchLog: Array<{ action: string; id: string }> = [];
+    let watchStarted!: () => void;
+    const watchStartedPromise = new Promise<void>(resolve => { watchStarted = resolve; });
+    let releaseWatch!: () => void;
+    const watchReleaseGate = new Promise<void>(resolve => { releaseWatch = resolve; });
+
+    const windowObj: Record<string, unknown> = {
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+      requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
+      cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+      location: { href: "app://renderer/index.html" },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      fetch: async (_url: string, init: { body: string }) => {
+        const req = JSON.parse(init.body) as { id: string; action: string; payload?: { path?: string; id?: string } };
+        let result: unknown = {};
+        if (req.action === "features.get") {
+          result = { multiSession: false };
+        } else if (req.action === "session.watch") {
+          watchLog.push({ action: "session.watch", id: String(req.payload?.id ?? "") });
+          watchStarted();
+          await watchReleaseGate;
+          result = { watching: true, sessionId: req.payload?.id };
+        } else if (req.action === "session.unwatch") {
+          watchLog.push({ action: "session.unwatch", id: String(req.payload?.id ?? "") });
+          result = { watching: false, sessionId: req.payload?.id };
+        } else if (req.action === "core.fetch") {
+          const reqPath = req.payload?.path ?? "";
+          let payload: unknown = {};
+          if (reqPath.endsWith("/plugins")) {
+            payload = {
+              items: pluginEnabled
+                ? [{
+                    id: "plugin.last",
+                    version: "1.0.0",
+                    revision: 1,
+                    updatedAt: "2026-12-03T08:00:00Z",
+                    enabled: true,
+                    state: "ENABLED",
+                    apiVersion: 2,
+                    capabilities: [],
+                    token: "tok-last",
+                    entry: { renderer: "renderer.js" },
+                  }]
+                : [],
+            };
+          } else {
+            payload = {
+              source: "export function activate() {}",
+              version: "1.0.0",
+              updatedAt: "2026-12-03T08:00:00Z",
+              capabilities: [],
+            };
+          }
+          result = { status: 200, bodyBase64: Buffer.from(JSON.stringify(payload)).toString("base64") };
+        }
+        return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result }) };
+      },
+    };
+    (globalThis as { window?: unknown }).window = windowObj;
+
+    const install = new Function(
+      "window", "document", "MutationObserver", "URL", "Blob", "CustomEvent", "createProviderEnhance",
+      `${renderer}\nreturn installNativeRenderer;`,
+    )(
+      windowObj,
+      documentObj,
+      FakeMutationObserver,
+      fakeURL,
+      FakeBlob,
+      class CustomEvent {
+        type: string;
+        detail: unknown;
+        constructor(type: string, init?: { detail?: unknown }) {
+          this.type = type;
+          this.detail = init?.detail;
+        }
+      },
+      () => ({ install() {}, remove() {}, clearDecorations() {} }),
+    ) as (options: Record<string, unknown>) => Promise<{ status: string }>;
+
+    await install({
+      endpoint: "http://bridge",
+      bridgeKey: "bridge-key",
+      surface: "host",
+      coreURL: "http://127.0.0.1:1001",
+      moduleSource,
+      cssSource: "",
+    });
+    const pluginsBridge = windowObj.__ekdPlugins as { sync(): Promise<void> };
+    const nativeUI = windowObj.__ekdNativeUI as { remove(): Promise<void> };
+
+    // 1) Enable the sole plugin -> triggers session.watch('sess-race-1'), which pauses in flight.
+    pluginEnabled = true;
+    await pluginsBridge.sync();
+    await watchStartedPromise;
+    assert.deepEqual(watchLog, [{ action: "session.watch", id: "sess-race-1" }]);
+
+    // 2) While session.watch is still pending (state.watchedSession is still ''), disable the last plugin.
+    pluginEnabled = false;
+    await pluginsBridge.sync();
+
+    // 3) Resolve the in-flight session.watch -> must immediately send session.unwatch and leave zero active watch.
+    releaseWatch();
+    for (let i = 0; i < 30 && !watchLog.some(item => item.action === "session.unwatch"); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.deepEqual(
+      watchLog,
+      [
+        { action: "session.watch", id: "sess-race-1" },
+        { action: "session.unwatch", id: "sess-race-1" },
+      ],
+      "resolving in-flight session.watch after last plugin disables must automatically unwatch exactly once",
+    );
+
+    // 4) Switching active session afterwards with 0 plugins must not start a new session.watch or duplicate unwatch.
+    activeSessionId = "sess-race-2";
+    for (const cb of sessionListeners) cb();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(watchLog.length, 2, "no lingering watch or new watch may occur after all plugins are disabled");
+
+    await nativeUI.remove();
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Stage 3 re-review Low #9: in-flight session.watch resolving with watching:false after last plugin disables never sends session.unwatch", async () => {
+  const renderer = readFileSync("../internal/desktop/assets/renderer.js", "utf8");
+  const tmpDir = mkdtempSync(join(tmpdir(), "ekd-watch-false-"));
+  const prevWindow = (globalThis as { window?: unknown }).window;
+
+  try {
+    let activeSessionId = "sess-false-1";
+    const sessionListeners = new Set<() => void>();
+    const piniaMap = new Map<string, unknown>([
+      [
+        "kimi.sessions",
+        {
+          get activeSessionId() { return activeSessionId; },
+          sessions: [{ id: "sess-false-1" }, { id: "sess-false-2" }],
+          $subscribe(cb: () => void) {
+            sessionListeners.add(cb);
+            return () => sessionListeners.delete(cb);
+          },
+        },
+      ],
+      ["kimi.config", { config: {}, $subscribe: () => () => {} }],
+    ]);
+
+    const makeNode = (tag: string): Record<string, unknown> => ({
+      tagName: tag.toUpperCase(),
+      style: { cssText: "" },
+      dataset: {} as Record<string, string>,
+      className: "",
+      children: [] as unknown[],
+      isConnected: true,
+      textContent: "",
+      append(...items: unknown[]) { (this.children as unknown[]).push(...items); },
+      replaceChildren(...items: unknown[]) { this.children = [...items]; },
+      remove() { this.isConnected = false; },
+      setAttribute() {},
+      removeAttribute() {},
+      getAttribute: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    const appRoot = {
+      ...makeNode("div"),
+      id: "app",
+      __vue_app__: { config: { globalProperties: { $pinia: { _s: piniaMap } } } },
+    };
+    const documentObj = {
+      title: "",
+      head: makeNode("head"),
+      body: makeNode("body"),
+      documentElement: { dataset: {} as Record<string, string>, style: { colorScheme: "" } },
+      createElement: (tag: string) => makeNode(tag),
+      createTextNode: (text: string) => String(text),
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: (selector: string) => (selector === "#app" ? appRoot : null),
+      querySelectorAll: () => [],
+    };
+
+    const moduleSource = [
+      "export function createEventChannel() { return { close() {}, subscribe() { return () => {}; } }; }",
+      "export function createNativeHost() { return { subscribe() { return () => {}; }, request: async () => ({}), close() {} }; }",
+      "export function createDOMContractState() { return { seen: {}, disabledReasons: {} }; }",
+      "export function evaluateDOMContracts(_doc, prev) { return { probes: [], byId: {}, state: prev || { seen: {}, disabledReasons: {} } }; }",
+      "export function findSettingsDialogParts() { return null; }",
+      "export function findOfficialSettingsPanel() { return null; }",
+      "export function findOfficialSettingsTab() { return null; }",
+      "export function findOfficialSettingsSection() { return null; }",
+      "export function hasActiveSettingsSubpage() { return false; }",
+      "export function isOfficialSettingsTabSelected() { return false; }",
+      "export function isSidebarCollapsed() { return false; }",
+      "export function findSidebarToggleButton() { return null; }",
+      "export function createEntryMountManager() { return { sync() {}, remove() {}, dispose() {} }; }",
+      "export function syncSessionKeepAlive() {}",
+      "export function createPluginRuntime() { return { activate: async () => ({ id: 'p', dispose() {} }), deactivate() {}, get() { return null; }, dispose() {}, syncSlots() {}, stats() { return { plugins: 0, decorators: 0 }; }, eventLoops() { return 0; } }; }",
+      "export async function loadPluginModule() { return { activate() {} }; }",
+      "export function pluginEntryPath(p) { return p; }",
+      "export function mountSurface() { return { unmount() {} }; }",
+      "export function mountMainAreaSurface() { return { setWidth() {}, width: 0, dispose() {} }; }",
+    ].join("\n");
+
+    let blobCounter = 0;
+    const fakeURL = {
+      createObjectURL(blob: { __text: string }) {
+        const file = join(tmpDir, `watch-false-${++blobCounter}.mjs`);
+        writeFileSync(file, blob.__text, "utf8");
+        return pathToFileURL(file).href;
+      },
+      revokeObjectURL() {},
+    };
+    class FakeBlob {
+      __text: string;
+      constructor(parts: unknown[]) { this.__text = parts.map(String).join(""); }
+    }
+    class FakeMutationObserver {
+      observe() {}
+      disconnect() {}
+    }
+
+    let pluginEnabled = false;
+    let watchAttempts = 0;
+    const watchLog: Array<{ action: string; id: string }> = [];
+    let firstWatchStarted!: () => void;
+    const firstWatchStartedPromise = new Promise<void>(resolve => { firstWatchStarted = resolve; });
+    let releaseFirstWatch!: () => void;
+    const firstWatchGate = new Promise<void>(resolve => { releaseFirstWatch = resolve; });
+
+    const windowObj: Record<string, unknown> = {
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+      requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
+      cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+      location: { href: "app://renderer/index.html" },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      fetch: async (_url: string, init: { body: string }) => {
+        const req = JSON.parse(init.body) as { id: string; action: string; payload?: { path?: string; id?: string } };
+        let result: unknown = {};
+        if (req.action === "features.get") {
+          result = { multiSession: false };
+        } else if (req.action === "session.watch") {
+          watchAttempts += 1;
+          watchLog.push({ action: "session.watch", id: String(req.payload?.id ?? "") });
+          if (watchAttempts === 1) {
+            firstWatchStarted();
+            await firstWatchGate;
+            result = { watching: false, sessionId: req.payload?.id, watchError: "subscribe failed" };
+          } else {
+            result = { watching: true, sessionId: req.payload?.id };
+          }
+        } else if (req.action === "session.unwatch") {
+          watchLog.push({ action: "session.unwatch", id: String(req.payload?.id ?? "") });
+          result = { watching: false, sessionId: req.payload?.id };
+        } else if (req.action === "core.fetch") {
+          const reqPath = req.payload?.path ?? "";
+          let payload: unknown = {};
+          if (reqPath.endsWith("/plugins")) {
+            payload = {
+              items: pluginEnabled
+                ? [{
+                    id: "plugin.last",
+                    version: "1.0.0",
+                    revision: 1,
+                    updatedAt: "2026-12-03T08:00:00Z",
+                    enabled: true,
+                    state: "ENABLED",
+                    apiVersion: 2,
+                    capabilities: [],
+                    token: "tok-last",
+                    entry: { renderer: "renderer.js" },
+                  }]
+                : [],
+            };
+          } else {
+            payload = {
+              source: "export function activate() {}",
+              version: "1.0.0",
+              updatedAt: "2026-12-03T08:00:00Z",
+              capabilities: [],
+            };
+          }
+          result = { status: 200, bodyBase64: Buffer.from(JSON.stringify(payload)).toString("base64") };
+        }
+        return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result }) };
+      },
+    };
+    (globalThis as { window?: unknown }).window = windowObj;
+
+    const install = new Function(
+      "window", "document", "MutationObserver", "URL", "Blob", "CustomEvent", "createProviderEnhance",
+      `${renderer}\nreturn installNativeRenderer;`,
+    )(
+      windowObj,
+      documentObj,
+      FakeMutationObserver,
+      fakeURL,
+      FakeBlob,
+      class CustomEvent {
+        type: string;
+        detail: unknown;
+        constructor(type: string, init?: { detail?: unknown }) {
+          this.type = type;
+          this.detail = init?.detail;
+        }
+      },
+      () => ({ install() {}, remove() {}, clearDecorations() {} }),
+    ) as (options: Record<string, unknown>) => Promise<{ status: string }>;
+
+    await install({
+      endpoint: "http://bridge",
+      bridgeKey: "bridge-key",
+      surface: "host",
+      coreURL: "http://127.0.0.1:1001",
+      moduleSource,
+      cssSource: "",
+    });
+    const pluginsBridge = windowObj.__ekdPlugins as { sync(): Promise<void> };
+    const nativeUI = windowObj.__ekdNativeUI as { remove(): Promise<void> };
+
+    pluginEnabled = true;
+    await pluginsBridge.sync();
+    await firstWatchStartedPromise;
+    assert.deepEqual(watchLog, [{ action: "session.watch", id: "sess-false-1" }]);
+
+    // Disable the sole plugin while session.watch is in flight, then resolve with watching:false.
+    pluginEnabled = false;
+    await pluginsBridge.sync();
+    releaseFirstWatch();
+    await new Promise(resolve => setTimeout(resolve, 40));
+
+    assert.deepEqual(
+      watchLog,
+      [{ action: "session.watch", id: "sess-false-1" }],
+      "watching:false means no ref was acquired, so session.unwatch must never be sent",
+    );
+
+    // Switching sessions while 0 plugins are active must still emit no unwatch/watch.
+    activeSessionId = "sess-false-2";
+    for (const cb of sessionListeners) cb();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.deepEqual(watchLog, [{ action: "session.watch", id: "sess-false-1" }]);
+
+    // Re-enabling a plugin on the original session must re-issue session.watch (confirming watchedSession === '').
+    activeSessionId = "sess-false-1";
+    pluginEnabled = true;
+    await pluginsBridge.sync();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.deepEqual(watchLog, [
+      { action: "session.watch", id: "sess-false-1" },
+      { action: "session.watch", id: "sess-false-1" },
+    ]);
+
+    await nativeUI.remove();
+    assert.deepEqual(watchLog, [
+      { action: "session.watch", id: "sess-false-1" },
+      { action: "session.watch", id: "sess-false-1" },
+      { action: "session.unwatch", id: "sess-false-1" },
+    ]);
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

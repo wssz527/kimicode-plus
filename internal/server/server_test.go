@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -106,8 +107,11 @@ func TestRealLoopbackCoreLifecycle(t *testing.T) {
 		t.Fatal("settings CAS not enforced")
 	}
 	code, b = request("POST", "/plugins/kimicode-plus.monitor/enable", nil, guard.PairingToken())
-	if code != 409 {
-		t.Fatalf("safe mode permitted plugin activation: %d %s", code, b)
+	// The slim core installs nothing on startup, so a not-yet-installed plugin is
+	// refused as not-found; safe mode itself is covered by the synthetic install
+	// below through the manager-level tests.
+	if code != 404 || !bytes.Contains(b, []byte("PLUGIN_NOT_FOUND")) {
+		t.Fatalf("expected PLUGIN_NOT_FOUND for the retired bundled monitor, got %d %s", code, b)
 	}
 	_, b = request("GET", "/settings", nil, guard.PairingToken())
 	json.Unmarshal(b, &settings)
@@ -116,9 +120,27 @@ func TestRealLoopbackCoreLifecycle(t *testing.T) {
 	if code != 200 {
 		t.Fatal(string(b))
 	}
-	code, b = request("POST", "/plugins/kimicode-plus.monitor/enable", nil, guard.PairingToken())
+	// The slim core ships no plugin bytes, so the enable gate is exercised
+	// through an install the test creates locally in the plugin data dir.
+	root := installSyntheticPlugin(t, app)
+	_, b = request("POST", "/plugins/preview", map[string]any{"root": root}, guard.PairingToken())
+	var previewed struct {
+		PackageDigest string `json:"packageDigest"`
+	}
+	if err := json.Unmarshal(b, &previewed); err != nil || previewed.PackageDigest == "" {
+		t.Fatalf("preview synthetic plugin: %s", b)
+	}
+	code, b = request("POST", "/plugins/install", map[string]any{"root": root, "packageDigest": previewed.PackageDigest, "capabilities": []string{"storage"}}, guard.PairingToken())
+	if code != 201 {
+		t.Fatalf("install synthetic plugin: %d %s", code, b)
+	}
+	var installed struct {
+		ID string `json:"id"`
+	}
+	json.Unmarshal(b, &installed)
+	code, b = request("POST", "/plugins/"+installed.ID+"/enable", nil, guard.PairingToken())
 	if code != 200 {
-		t.Fatalf("leaving safe mode did not restore plugin activation: %d %s", code, b)
+		t.Fatalf("enable synthetic plugin: %d %s", code, b)
 	}
 	code, b = request("POST", "/pair", map[string]any{"pairingToken": guard.PairingToken(), "permissions": []string{"models:read"}}, "")
 	if code != 200 {
@@ -128,16 +150,37 @@ func TestRealLoopbackCoreLifecycle(t *testing.T) {
 		Token string `json:"sessionToken"`
 	}
 	json.Unmarshal(b, &grant)
-	// The quota adapters are the one surface left in the models scope now that
-	// the separate model page is gone.
+	// The retired standalone workbench routes answer 404 on every method; the
+	// scoped-read surface below proves the pair permission still gates the core.
 	code, _ = request("GET", "/gateways", nil, grant.Token)
-	if code != 200 {
-		t.Fatal("scoped read failed")
+	if code != 404 {
+		t.Fatal("retired gateways route must answer 404")
 	}
 	code, _ = request("GET", "/chat/threads", nil, grant.Token)
 	if code != 403 {
 		t.Fatal("scope isolation failed")
 	}
+}
+
+// installSyntheticPlugin stages a minimal local plugin inside the App's plugin
+// data directory and returns its preview root for the install request.
+func installSyntheticPlugin(t *testing.T, app *App) string {
+	t.Helper()
+	root := filepath.Join(app.pluginManager.DataDir(), "synthetic-src")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"id":"synthetic.lifecycle","name":"Lifecycle","version":"1.0.0","apiVersion":1,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["storage"]}`
+	for name, content := range map[string]string{
+		"plugin.json": manifest,
+		"renderer.js": "export function activate(){}\n",
+		"LICENSE":     "MIT\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
 }
 func TestModuleMigrationFailureIsIsolated(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "fault.db"))

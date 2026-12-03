@@ -47,6 +47,7 @@ var knownUISlots = map[string]bool{
 	"floating":         true,
 	"settings-slot":    true,
 	"composer-toolbar": true,
+	"provider-form":    true,
 }
 
 var knownEntrySlots = map[string]bool{

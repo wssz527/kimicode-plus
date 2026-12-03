@@ -1,8 +1,12 @@
 package plugins
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,19 +18,27 @@ import (
 	bundle "enhancedkimi/plugins"
 )
 
-// The bundled set is what a fresh install receives, so every entry has to pass
-// the same parser an install does. A manifest that only fails at first launch
-// would ship a plugin the page cannot enable.
+// The official plugin set is what the release channel ships, so every entry has
+// to pass the same parser an install does. A manifest that only fails at first
+// launch would ship a plugin the page cannot enable.
 func TestBundledPluginsPassManifestValidation(t *testing.T) {
-	set, err := bundle.BundledPlugins()
+	set, err := bundle.LoadDiskPlugins("../../plugins")
 	if err != nil {
-		t.Fatalf("bundled plugins: %v", err)
+		t.Fatalf("official plugins: %v", err)
 	}
-	if len(set) == 0 {
-		t.Fatal("bundled set is empty")
+	if len(set) != 8 {
+		t.Fatalf("official set has %d plugins, want 8", len(set))
+	}
+	for _, want := range []string{
+		"kimicode-plus.kct", "kimicode-plus.monitor", "kimicode-plus.planner", "kimicode-plus.scheduler",
+		"kimicode-plus.agent-config", "kimicode-plus.accounts", "kimicode-plus.cache-guard", "kimicode-plus.model-config",
+	} {
+		if _, ok := set[want]; !ok {
+			t.Fatalf("official plugin %s missing from the disk set", want)
+		}
 	}
 	if _, ok := set["kimicode-plus.example-hello"]; ok {
-		t.Fatal("example-hello must stay a template in the repo and must not be bundled")
+		t.Fatal("example-hello must stay a template in the repo and must not ship")
 	}
 	for id, files := range set {
 		raw, ok := files["plugin.json"]
@@ -59,13 +71,13 @@ func TestBundledPluginsPassManifestValidation(t *testing.T) {
 }
 
 func TestKCTAdapterManifest(t *testing.T) {
-	set, err := bundle.BundledPlugins()
+	set, err := bundle.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatalf("bundled plugins: %v", err)
 	}
 	files, ok := set["kimicode-plus.kct"]
 	if !ok {
-		t.Fatal("the KCT adapter is not bundled")
+		t.Fatal("the KCT adapter is not an official plugin")
 	}
 	var header struct {
 		Capabilities []string `json:"capabilities"`
@@ -117,12 +129,12 @@ func TestKCTAdapterManifest(t *testing.T) {
 
 func TestExampleHelloRemovedFromBundledKeepsExistingInstallAndRefusesRestore(t *testing.T) {
 	ctx := context.Background()
-	bundled, err := bundle.BundledPlugins()
+	bundled, err := bundle.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatalf("bundled plugins: %v", err)
 	}
 	if _, ok := bundled["kimicode-plus.example-hello"]; ok {
-		t.Fatal("example-hello should not be bundled")
+		t.Fatal("example-hello should not ship as an official plugin")
 	}
 
 	root := t.TempDir()
@@ -199,9 +211,34 @@ func TestExampleHelloRemovedFromBundledKeepsExistingInstallAndRefusesRestore(t *
 	}
 }
 
-func TestBundledUpgradeRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants(t *testing.T) {
+// TestBundledPluginsIsEmptyAfterEmbedRetirement pins the slim-core contract: the
+// binary ships no plugin bytes, so a fresh install starts with an empty plugin
+// list and every official plugin arrives through the signed online catalog.
+func TestBundledPluginsIsEmptyAfterEmbedRetirement(t *testing.T) {
+	set, err := bundle.BundledPlugins()
+	if err != nil {
+		t.Fatalf("bundled plugins: %v", err)
+	}
+	if len(set) != 0 {
+		t.Fatalf("core still bundles %d plugins; the embed directive must stay retired", len(set))
+	}
+	digests, err := bundle.OfficialDigests()
+	if err != nil {
+		t.Fatalf("official digests: %v", err)
+	}
+	if len(digests) != 8 {
+		t.Fatalf("official digests cover %d plugins, want 8", len(digests))
+	}
+}
+
+// TestSignedUpdateRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants
+// replays the plugin-refresh path on the slim core: a signed catalog update
+// replaces the installed files, keeps the user's storage and the official v2
+// grants. The core itself releases nothing any more, so the update — not an
+// embedded bundle — is the only way files refresh.
+func TestSignedUpdateRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants(t *testing.T) {
 	ctx := context.Background()
-	bundled, err := bundle.BundledPlugins()
+	bundled, err := bundle.LoadDiskPlugins("../../plugins")
 	if err != nil {
 		t.Fatalf("bundled plugins: %v", err)
 	}
@@ -217,7 +254,7 @@ func TestBundledUpgradeRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants(t 
 		t.Helper()
 		current, err := bundledManifest(id, bundled[id])
 		if err != nil || !newerVersion(current.Version, oldVersion) {
-			t.Fatalf("expected bundled %s version newer than %s: %v", id, oldVersion, err)
+			t.Fatalf("expected shipped %s version newer than %s: %v", id, oldVersion, err)
 		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(bundled[id]["plugin.json"], &fields); err != nil {
@@ -266,13 +303,26 @@ func TestBundledUpgradeRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants(t 
 	}
 	prev.Close()
 
-	cur, err := New(db, func() bool { return false }, WithDataDir(root), WithBundled(bundle.BundledPlugins), WithOfficial(bundle.OfficialDigests))
+	// The upgrade installs the shipped files through the update commit path —
+	// the same swap a signed online update performs — because the slim core
+	// has no embedded copy to release.
+	cur, err := New(db, func() bool { return false }, WithDataDir(root), WithOfficialSets(bundle.OfficialDigestSets))
 	if err != nil {
 		t.Fatalf("upgraded manager: %v", err)
 	}
 	defer cur.Close()
-	if err := cur.ReleaseBundled(ctx, bundled); err != nil {
-		t.Fatalf("upgrade release: %v", err)
+	for _, tc := range []struct {
+		id      string
+		version string
+	}{{"kimicode-plus.planner", plannerVersion}, {"kimicode-plus.monitor", monitorVersion}} {
+		files := bundled[tc.id]
+		target := filepath.Join(root, "plugins", tc.id)
+		if err := writeBundle(target, files); err != nil {
+			t.Fatalf("write upgraded %s: %v", tc.id, err)
+		}
+		if err := cur.adoptWithDigest(ctx, tc.id, target, SourceBundled, ContentDigest(files)); err != nil {
+			t.Fatalf("adopt upgraded %s: %v", tc.id, err)
+		}
 	}
 
 	for _, id := range []string{"kimicode-plus.planner", "kimicode-plus.monitor"} {
@@ -281,7 +331,7 @@ func TestBundledUpgradeRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants(t 
 			t.Fatalf("read upgraded %s renderer.js: %v", id, readErr)
 		}
 		if string(diskBytes) != string(bundled[id]["renderer.js"]) {
-			t.Fatalf("%s renderer.js on disk was not updated to bundled bytes", id)
+			t.Fatalf("%s renderer.js on disk was not updated to shipped bytes", id)
 		}
 	}
 
@@ -308,11 +358,263 @@ func TestBundledUpgradeRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants(t 
 	}
 	monitorSettings, readErr := os.ReadFile(filepath.Join(root, "plugins", "kimicode-plus.monitor", "settings.js"))
 	if readErr != nil || string(monitorSettings) != string(bundled["kimicode-plus.monitor"]["settings.js"]) {
-		t.Fatalf("monitor settings.js on disk was not updated to bundled bytes (err=%v)", readErr)
+		t.Fatalf("monitor settings.js on disk was not updated to shipped bytes (err=%v)", readErr)
 	}
 
 	storedSite, found, err := cur.PluginStorage(ctx, "kimicode-plus.planner", "lastSite")
 	if err != nil || !found || string(storedSite) != `"www.kimi.com"` {
 		t.Fatalf("planner storage after upgrade = %q (found=%v, err=%v)", string(storedSite), found, err)
+	}
+}
+
+// TestOfficialDigestSetsCoverDiskReality recomputes every official plugin's
+// content digest from disk and fails when the compiled table drifted. A plugin
+// source change without a digest refresh would downgrade an upgraded install to
+// v1 grants, so this test is the guardrail the table cannot be for itself.
+func TestOfficialDigestSetsCoverDiskReality(t *testing.T) {
+	set, err := bundle.LoadDiskPlugins("../../plugins")
+	if err != nil {
+		t.Fatalf("official plugins: %v", err)
+	}
+	digests, err := bundle.OfficialDigests()
+	if err != nil {
+		t.Fatalf("official digests: %v", err)
+	}
+	sets, err := bundle.OfficialDigestSets()
+	if err != nil {
+		t.Fatalf("official digest sets: %v", err)
+	}
+	for id, files := range set {
+		disk := ContentDigest(files)
+		if digests[id] != disk {
+			t.Fatalf("current digest for %s is %s, but the disk plugin hashes to %s; refresh plugins/catalog.go", id, digests[id], disk)
+		}
+		versions := sets[id]
+		if versions == nil {
+			t.Fatalf("digest sets have no entry for %s", id)
+		}
+		found := false
+		for _, values := range versions {
+			for _, digest := range values {
+				if digest == disk {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("digest sets for %s do not contain the disk digest %s", id, disk)
+		}
+	}
+	if len(digests) != len(set) {
+		t.Fatalf("digest table has %d entries for %d disk plugins", len(digests), len(set))
+	}
+}
+
+// TestOfficialCatalogMatchesDiskManifests ensures every offline catalog entry
+// matches the real plugins/<dir>/plugin.json on disk for version, API version,
+// minCoreVersion, hostVersions, and capabilities so offline guidance and signed
+// releases never drift apart.
+func TestOfficialCatalogMatchesDiskManifests(t *testing.T) {
+	disk, err := bundle.LoadDiskPlugins("../../plugins")
+	if err != nil {
+		t.Fatalf("load disk plugins: %v", err)
+	}
+	catalog := bundle.OfficialCatalog()
+	if len(catalog) != len(disk) {
+		t.Fatalf("catalog has %d entries, disk has %d", len(catalog), len(disk))
+	}
+	for _, entry := range catalog {
+		files, ok := disk[entry.ID]
+		if !ok {
+			t.Fatalf("catalog plugin %s missing on disk", entry.ID)
+		}
+		manifest, err := ParseManifest(files["plugin.json"])
+		if err != nil {
+			t.Fatalf("parse %s manifest: %v", entry.ID, err)
+		}
+		if entry.Version != manifest.Version {
+			t.Fatalf("%s catalog version=%q != disk %q", entry.ID, entry.Version, manifest.Version)
+		}
+		if entry.APIVersion != manifest.APIVersion {
+			t.Fatalf("%s catalog apiVersion=%d != disk %d", entry.ID, entry.APIVersion, manifest.APIVersion)
+		}
+		if strings.TrimSpace(entry.MinCoreVersion) != strings.TrimSpace(manifest.MinCoreVersion) {
+			t.Fatalf("%s catalog minCoreVersion=%q != disk %q", entry.ID, entry.MinCoreVersion, manifest.MinCoreVersion)
+		}
+		if strings.Join(entry.HostVersions, ",") != strings.Join(manifest.HostVersions, ",") {
+			t.Fatalf("%s catalog hostVersions=%v != disk %v", entry.ID, entry.HostVersions, manifest.HostVersions)
+		}
+		catCaps, err := ParseCapabilities(entry.Capabilities)
+		if err != nil {
+			t.Fatalf("%s catalog capabilities invalid: %v", entry.ID, err)
+		}
+		if strings.Join(catCaps.Names(), ",") != strings.Join(manifest.CapabilityNames(), ",") {
+			t.Fatalf("%s catalog capabilities=%v != disk %v", entry.ID, catCaps.Names(), manifest.CapabilityNames())
+		}
+	}
+}
+
+// TestOfficialDigestSetsKeepV0214HistoricDigests pins the upgrade red line: a
+// v0.2.14 install carries the plugin bytes of commit 3e14029, and the compiled
+// table must keep accepting them so those plugins hold their v2 grants until
+// their first signed update lands.
+func TestOfficialDigestSetsKeepV0214HistoricDigests(t *testing.T) {
+	sets, err := bundle.OfficialDigestSets()
+	if err != nil {
+		t.Fatalf("official digest sets: %v", err)
+	}
+	historic := map[string]string{
+		"kimicode-plus.kct":       "3c33388443bf0c3cc38a64c15b16c08a0cbbf31ab138314c90a89c90f93e3f96",
+		"kimicode-plus.monitor":   "70e185c64e601eae27fd8c1b884e56a31ba9a0f0badb1579639f40f182b5e75b",
+		"kimicode-plus.planner":   "51a0e0a6733a77d6cb0fee1bb7b178ade5851c9e9ac72c2b164738abaa8e4056",
+		"kimicode-plus.scheduler": "382c33716c42fb036d8dd096c5a54de5510eda75810c6d05899bf7d0bc073c19",
+	}
+	historicVersions := map[string]string{
+		"kimicode-plus.kct":       "1.0.9",
+		"kimicode-plus.monitor":   "1.1.3",
+		"kimicode-plus.planner":   "1.0.8",
+		"kimicode-plus.scheduler": "1.1.1",
+	}
+	for id, digest := range historic {
+		versions := sets[id]
+		if versions == nil {
+			t.Fatalf("digest sets have no entry for %s", id)
+		}
+		values := versions[historicVersions[id]]
+		if len(values) == 0 {
+			t.Fatalf("digest sets for %s lost the v%s historic pin", id, historicVersions[id])
+		}
+		matched := false
+		for _, value := range values {
+			if value == digest {
+				matched = true
+			}
+		}
+		if !matched {
+			t.Fatalf("v%s historic digest for %s is no longer listed: %v", historicVersions[id], id, values)
+		}
+	}
+}
+
+// unpackZipBytesFromDisk reads a zip archive from disk into the canonical
+// relative-path → bytes map the install path consumes.
+func unpackZipBytesFromDisk(path string) (map[string][]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	for _, item := range zr.File {
+		if item.FileInfo().IsDir() {
+			continue
+		}
+		rc, err := item.Open()
+		if err != nil {
+			return nil, err
+		}
+		content, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		files[item.Name] = content
+	}
+	return files, nil
+}
+
+// TestV0214UpgradeKeepsHistoricPluginsPrivileged replays the red-line scenario:
+// a manager from the previous release had installed the four historic official
+// plugins at their v0.2.14 versions; after upgrading to this core the same
+// installs must keep official status and full v2 grants without any online
+// check, while a tampered copy of the same version still drops its privileges.
+func TestV0214UpgradeKeepsHistoricPluginsPrivileged(t *testing.T) {
+	ctx := context.Background()
+	sets, err := bundle.OfficialDigestSets()
+	if err != nil {
+		t.Fatalf("official digest sets: %v", err)
+	}
+	historic := map[string]string{
+		"kimicode-plus.kct":       "1.0.9",
+		"kimicode-plus.monitor":   "1.1.3",
+		"kimicode-plus.planner":   "1.0.8",
+		"kimicode-plus.scheduler": "1.1.1",
+	}
+	for id, oldVersion := range historic {
+		t.Run(id, func(t *testing.T) {
+			root := t.TempDir()
+			db, err := storage.Open(filepath.Join(root, "plugins.db"))
+			if err != nil {
+				t.Fatalf("open db: %v", err)
+			}
+			defer db.Close()
+			// The historic install is the exact bytes the official channel shipped at
+			// these versions (kept in work/release-0.2.11/plugins-github, verified to
+			// hash to the pinned digests). The compiled digest sets are the only
+			// evidence the upgraded core has, so the install must regain official
+			// status from them alone.
+			zipPath := filepath.Join("..", "..", "work", "release-0.2.11", "plugins-github",
+				fmt.Sprintf("%s-%s.zip", id, oldVersion))
+			legacy, zipErr := unpackZipBytesFromDisk(zipPath)
+			if zipErr != nil {
+				t.Skipf("historic official archive unavailable: %v", zipErr)
+			}
+			prev, err := New(db, func() bool { return false }, WithDataDir(root))
+			if err != nil {
+				t.Fatalf("legacy manager: %v", err)
+			}
+			if err := prev.ReleaseBundled(ctx, map[string]map[string][]byte{id: legacy}); err != nil {
+				t.Fatalf("release legacy: %v", err)
+			}
+			if _, enableErr := prev.Enable(ctx, id); enableErr != nil {
+				t.Fatalf("enable legacy: %v", enableErr)
+			}
+			prev.Close()
+
+			cur, err := New(db, func() bool { return false }, WithDataDir(root),
+				WithOfficialSets(bundle.OfficialDigestSets))
+			if err != nil {
+				t.Fatalf("upgraded manager: %v", err)
+			}
+			defer cur.Close()
+			// The slim core releases nothing; the install must survive the restart
+			// purely through the compiled digest sets.
+			item, ok := cur.Get(id)
+			if !ok {
+				t.Fatal("historic install disappeared on upgrade")
+			}
+			if !item.Official {
+				t.Fatalf("historic install lost official status; version %s grants %v", item.Version, item.Capabilities)
+			}
+			if item.Version != oldVersion {
+				t.Fatalf("version = %s, want %s", item.Version, oldVersion)
+			}
+			enabled, err := cur.Enable(ctx, id)
+			if err != nil {
+				t.Fatalf("enable after upgrade: %v", err)
+			}
+			if !enabled.Official {
+				t.Fatal("enabled historic plugin is not official")
+			}
+			capSet := map[string]bool{}
+			for _, name := range enabled.Capabilities {
+				capSet[name] = true
+			}
+			var header struct {
+				Capabilities []string `json:"capabilities"`
+			}
+			if err := json.Unmarshal(legacy["plugin.json"], &header); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range header.Capabilities {
+				if RequiresPrivilege(name) && !capSet[name] {
+					t.Fatalf("historic install lost privileged capability %s; have %v", name, enabled.Capabilities)
+				}
+			}
+			_ = sets
+		})
 	}
 }

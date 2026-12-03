@@ -41,16 +41,16 @@ func TestSidebarNavRequiresPrivilegedConsentForLocalPlugins(t *testing.T) {
 	}
 }
 
-// The official preinstalled planner is the only plugin that ships a session-info
-// entry today. It must not also claim the sidebar row: that row belongs to the
+// The official planner is the only plugin that ships a session-info entry
+// today. It must not also claim the sidebar row: that row belongs to the
 // scheduled-task plugin, and granting it here would put a planner row in the
 // official navigation with no way for the user to remove it.
 func TestSidebarNavIsNotGrantedToThePlanner(t *testing.T) {
-	bundled, err := bundledpkg.BundledPlugins()
+	disk, err := bundledpkg.LoadDiskPlugins("../../plugins")
 	if err != nil {
-		t.Fatalf("read bundled set: %v", err)
+		t.Fatalf("read official set: %v", err)
 	}
-	manifest, err := ParseManifest(bundled["kimicode-plus.planner"]["plugin.json"])
+	manifest, err := ParseManifest(disk["kimicode-plus.planner"]["plugin.json"])
 	if err != nil {
 		t.Fatalf("planner manifest: %v", err)
 	}

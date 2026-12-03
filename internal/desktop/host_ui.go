@@ -86,6 +86,7 @@ type HostUIAssets struct {
 	RendererBundle string
 	BundleHash     string
 	ContentDigest  string
+	ManifestSHA256 string
 	FallbackReason string
 }
 
@@ -174,6 +175,24 @@ func computeInjectBundleHash(bootstrap, bundle, moduleJS, css string) string {
 	h.Write([]byte(css))
 	h.Write([]byte{0})
 	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func hostUIManifestSHA256(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func sameHostUIBundle(resolved HostUIAssets, version, contentDigest, manifestSHA256 string) bool {
+	if resolved.Source != "hot-update" {
+		return false
+	}
+	if resolved.Version != version || resolved.ContentDigest != contentDigest {
+		return false
+	}
+	if manifestSHA256 != "" && resolved.ManifestSHA256 != manifestSHA256 {
+		return false
+	}
+	return true
 }
 
 // HostUIContentDigest computes the deterministic directory digest matching
@@ -511,6 +530,7 @@ func resolveHostUIAssetsFromRoot(dataRoot *os.Root, coreVersion string, keys map
 		RendererBundle: bundle,
 		BundleHash:     computeInjectBundleHash(bootstrapSource, bundle, moduleJS, css),
 		ContentDigest:  digest,
+		ManifestSHA256: hostUIManifestSHA256(rawManifest),
 	}, nil
 }
 
@@ -1137,22 +1157,28 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 	if err != nil {
 		return m.Status(), err
 	}
+	expectedManifestSHA := hostUIManifestSHA256(signedRaw)
 	var hadActive bool
+	var prevResolved HostUIAssets
 	if err := m.withHostUIDirLock(func() error {
+		prevResolved, _ = ResolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
 		var commitErr error
-		hadActive, commitErr = m.commitActiveBundle(signedRaw, files)
+		hadActive, commitErr = m.commitActiveBundle(signedRaw, files, prevResolved)
 		if commitErr != nil {
 			return commitErr
 		}
 		resolved, resErr := ResolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
-		if resErr != nil || resolved.Source != "hot-update" || resolved.ContentDigest != entry.ContentDigest {
-			m.rollbackActiveBundle(hadActive)
+		if resErr != nil || !sameHostUIBundle(resolved, entry.Version, entry.ContentDigest, expectedManifestSHA) {
+			if rbErr := m.rollbackAndVerifyLocked(hadActive, prevResolved); rbErr != nil {
+				return fmt.Errorf("新 host-ui 资源包激活后校验失败，且回滚旧文件失败：%w", rbErr)
+			}
 			return errors.New("新 host-ui 资源包激活后校验失败，已自动回退")
 		}
 		return nil
 	}); err != nil {
 		return m.Status(), err
 	}
+	var reattachErr error
 	if m.onApplyReattach != nil {
 		// Detach from the caller HTTP request context: when hostui.apply is
 		// invoked through the existing host bridge, bootstrap.js closes old bridge
@@ -1160,43 +1186,74 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 		// HTTP context mid-reattach. Release the directory mutex before calling
 		// reattach so QuarantineFailedHostUIBundle cannot deadlock on the same lock.
 		reattachCtx, reattachCancel := context.WithTimeout(withHostUIApplyReattach(context.WithoutCancel(ctx)), 45*time.Second)
-		reattachErr := m.onApplyReattach(reattachCtx)
+		reattachErr = m.onApplyReattach(reattachCtx)
 		reattachCancel()
-		if reattachErr != nil {
-			_ = m.withHostUIDirLock(func() error {
-				m.rollbackActiveBundle(hadActive)
-				return nil
-			})
-			rbCtx, rbCancel := context.WithTimeout(withHostUIRollbackReattach(context.WithoutCancel(ctx)), 45*time.Second)
-			rbErr := m.onApplyReattach(rbCtx)
-			rbCancel()
-			combinedErr := reattachErr
-			if rbErr != nil {
-				combinedErr = errors.Join(reattachErr, fmt.Errorf("回退恢复旧界面包失败：%w", rbErr))
-			}
-			m.SetReattachError(combinedErr)
-			if m.onApplied != nil {
-				m.onApplied(context.WithoutCancel(ctx))
-			}
-			if rbErr != nil {
-				return m.Status(), fmt.Errorf("新 host-ui 资源包接入宿主失败，且回退恢复旧界面包也失败：%w", combinedErr)
-			}
-			return m.Status(), fmt.Errorf("新 host-ui 资源包接入宿主失败，已自动回退：%w", reattachErr)
-		}
-		m.SetReattachError(nil)
 	}
-	// The reattach window is when QuarantineFailedHostUIBundle can fire on this
-	// same directory. The bundle the host actually accepted must still be the
-	// one this Apply committed before the swap is considered done.
-	if err := m.withHostUIDirLock(func() error {
+	// All reattach outcomes share one locked inspection of disk state so a valid
+	// replacement bundle (even one sharing identical asset bytes under a different
+	// signed version/manifest) is never overwritten by rollback or misreported as
+	// this Apply succeeding.
+	var finalErr error
+	var needRollbackReattach bool
+	_ = m.withHostUIDirLock(func() error {
 		diskResolved, diskErr := ResolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
-		if diskErr != nil || diskResolved.Source != "hot-update" || diskResolved.ContentDigest != entry.ContentDigest {
-			return errors.New("新 host-ui 资源包在重接期间被隔离或替换，不能视为安装成功")
+		sameCommitted := diskErr == nil && sameHostUIBundle(diskResolved, entry.Version, entry.ContentDigest, expectedManifestSHA)
+		if diskErr == nil && diskResolved.Source == "hot-update" && !sameCommitted {
+			replaceErr := errors.New("新 host-ui 资源包在重接期间已被另一个外部资源包替换，不能视为本次安装成功")
+			if reattachErr != nil {
+				finalErr = errors.Join(reattachErr, replaceErr)
+			} else {
+				finalErr = replaceErr
+			}
+			return nil
 		}
-		m.cleanupPreviousBundle()
+		if reattachErr == nil && sameCommitted {
+			m.cleanupPreviousBundle()
+			return nil
+		}
+		rbFileErr := m.rollbackAndVerifyLocked(hadActive, prevResolved)
+		if reattachErr != nil {
+			if rbFileErr != nil {
+				finalErr = fmt.Errorf("新 host-ui 资源包接入宿主失败，且回退恢复旧界面包也失败：%w", errors.Join(reattachErr, fmt.Errorf("回退恢复旧界面包文件失败：%w", rbFileErr)))
+				return nil
+			}
+			needRollbackReattach = true
+			finalErr = fmt.Errorf("新 host-ui 资源包接入宿主失败，已自动回退：%w", reattachErr)
+			return nil
+		}
+		baseErr := errors.New("新 host-ui 资源包在重接期间被隔离，不能视为安装成功")
+		if rbFileErr != nil {
+			finalErr = fmt.Errorf("%w，且回退恢复旧界面包失败：%v", baseErr, rbFileErr)
+			return nil
+		}
+		if hadActive && prevResolved.Source == "hot-update" {
+			needRollbackReattach = true
+			finalErr = errors.New("新 host-ui 资源包在重接期间被隔离，已自动回退到先前外部资源包")
+		} else {
+			finalErr = errors.New("新 host-ui 资源包在重接期间被隔离，已自动回退到内嵌界面")
+		}
 		return nil
-	}); err != nil {
-		return m.Status(), err
+	})
+	if finalErr != nil {
+		if needRollbackReattach && m.onApplyReattach != nil {
+			rbCtx, rbCancel := context.WithTimeout(withHostUIRollbackReattach(context.WithoutCancel(ctx)), 45*time.Second)
+			if rbErr := m.onApplyReattach(rbCtx); rbErr != nil {
+				if reattachErr != nil {
+					finalErr = fmt.Errorf("新 host-ui 资源包接入宿主失败，且回退恢复旧界面包也失败：%w", errors.Join(reattachErr, fmt.Errorf("回退恢复旧界面包接入失败：%w", rbErr)))
+				} else {
+					finalErr = errors.Join(finalErr, fmt.Errorf("回退恢复旧界面包接入失败：%w", rbErr))
+				}
+			}
+			rbCancel()
+		}
+		m.SetReattachError(finalErr)
+		if m.onApplied != nil {
+			m.onApplied(context.WithoutCancel(ctx))
+		}
+		return m.Status(), finalErr
+	}
+	if m.onApplyReattach != nil {
+		m.SetReattachError(nil)
 	}
 	if m.onApplied != nil {
 		m.onApplied(context.WithoutCancel(ctx))
@@ -1477,12 +1534,19 @@ func ensureNoSymlinkInRoot(root *os.Root, name string) error {
 	return nil
 }
 
-func (m *HostUIManager) commitActiveBundle(signedRaw []byte, files map[string][]byte) (bool, error) {
+func (m *HostUIManager) commitActiveBundle(signedRaw []byte, files map[string][]byte, prevResolved HostUIAssets) (bool, error) {
 	hostRoot, err := m.openSafeHostUIRootLocked(true)
 	if err != nil {
 		return false, err
 	}
-	defer hostRoot.Close()
+	hostRootClosed := false
+	closeHostRoot := func() {
+		if !hostRootClosed {
+			hostRootClosed = true
+			_ = hostRoot.Close()
+		}
+	}
+	defer closeHostRoot()
 	if err := ensureNoSymlinkInRoot(hostRoot, "active"); err != nil {
 		return false, err
 	}
@@ -1540,8 +1604,11 @@ func (m *HostUIManager) commitActiveBundle(signedRaw []byte, files map[string][]
 		}
 	}
 	if err := hostRoot.Rename(stagingName, "active"); err != nil {
-		if hadActive {
-			_ = hostRoot.Rename("previous", "active")
+		_ = hostRoot.RemoveAll(stagingName)
+		stagingCleaned = true
+		closeHostRoot()
+		if rbErr := m.rollbackAndVerifyLocked(hadActive, prevResolved); rbErr != nil {
+			return false, fmt.Errorf("切换新 host-ui 目录失败（%w），且校验恢复旧目录失败：%v", err, rbErr)
 		}
 		return false, err
 	}
@@ -1549,19 +1616,103 @@ func (m *HostUIManager) commitActiveBundle(signedRaw []byte, files map[string][]
 	return hadActive, nil
 }
 
-func (m *HostUIManager) rollbackActiveBundle(hadActive bool) {
+func (m *HostUIManager) verifyPreviousBackupLocked(hostRoot *os.Root, prevResolved HostUIAssets) error {
+	if err := ensureNoSymlinkInRoot(hostRoot, "previous"); err != nil {
+		return err
+	}
+	prevRoot, err := openVerifiedSubRoot(hostRoot, "previous")
+	if err != nil {
+		return fmt.Errorf("校验回滚备份目录 previous 失败：%w", err)
+	}
+	defer prevRoot.Close()
+	if prevResolved.Source != "hot-update" {
+		return nil
+	}
+	st, err := prevRoot.Lstat(hostUIManifestAssetName)
+	if err != nil || !st.Mode().IsRegular() {
+		return errors.New("回滚备份目录 previous 缺少有效签名清单")
+	}
+	rawManifest, err := prevRoot.ReadFile(hostUIManifestAssetName)
+	if err != nil {
+		return fmt.Errorf("读取回滚备份签名清单失败：%w", err)
+	}
+	keys := m.keys
+	if len(keys) == 0 {
+		keys = DefaultHostUIKeys()
+	}
+	entry, err := verifySignedHostUIManifest(rawManifest, keys)
+	if err != nil {
+		return fmt.Errorf("回滚备份签名校验失败：%w", err)
+	}
+	if !hostUICoreCompatible(m.coreVersion, entry.MinCoreVersion) {
+		return fmt.Errorf("回滚备份与当前核心版本 %s 不兼容", m.coreVersion)
+	}
+	files, err := readVerifiedHostUIRoot(prevRoot)
+	if err != nil {
+		return fmt.Errorf("回滚备份资源文件不完整：%w", err)
+	}
+	digest := HostUIContentDigest(files)
+	if digest != entry.ContentDigest ||
+		(prevResolved.ContentDigest != "" && digest != prevResolved.ContentDigest) ||
+		(prevResolved.Version != "" && entry.Version != prevResolved.Version) ||
+		(prevResolved.ManifestSHA256 != "" && hostUIManifestSHA256(rawManifest) != prevResolved.ManifestSHA256) {
+		return errors.New("回滚备份内容或版本身份不匹配，拒绝替换当前目录")
+	}
+	return nil
+}
+
+func (m *HostUIManager) rollbackAndVerifyLocked(hadActive bool, prevResolved HostUIAssets) error {
+	if err := m.rollbackActiveBundle(hadActive, prevResolved); err != nil {
+		return err
+	}
+	after, afterErr := ResolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
+	if afterErr != nil {
+		return fmt.Errorf("回滚后读取当前界面包失败：%w", afterErr)
+	}
+	if hadActive && prevResolved.Source == "hot-update" {
+		if !sameHostUIBundle(after, prevResolved.Version, prevResolved.ContentDigest, prevResolved.ManifestSHA256) {
+			return errors.New("回滚后未能恢复先前的外部 host-ui 资源包身份")
+		}
+		return nil
+	}
+	if after.Source != "embedded" {
+		return errors.New("回滚后未能恢复内嵌 host-ui 资源包")
+	}
+	return nil
+}
+
+func (m *HostUIManager) rollbackActiveBundle(hadActive bool, prevResolved HostUIAssets) error {
 	hostRoot, err := m.openSafeHostUIRootLocked(false)
-	if err != nil || hostRoot == nil {
-		return
+	if err != nil {
+		return err
+	}
+	if hostRoot == nil {
+		return errors.New("无法打开 host-ui 目录执行回滚")
 	}
 	defer hostRoot.Close()
-	if ensureNoSymlinkInRoot(hostRoot, "active") != nil || ensureNoSymlinkInRoot(hostRoot, "previous") != nil {
-		return
+	if err := ensureNoSymlinkInRoot(hostRoot, "active"); err != nil {
+		return err
 	}
-	_ = hostRoot.RemoveAll("active")
-	if hadActive {
-		_ = hostRoot.Rename("previous", "active")
+	if err := ensureNoSymlinkInRoot(hostRoot, "previous"); err != nil {
+		return err
 	}
+	restorePrev := hadActive && prevResolved.Source == "hot-update"
+	if restorePrev {
+		if err := m.verifyPreviousBackupLocked(hostRoot, prevResolved); err != nil {
+			return err
+		}
+	}
+	if err := hostRoot.RemoveAll("active"); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("移除失败的外部 host-ui 目录失败：%w", err)
+	}
+	if restorePrev {
+		if err := hostRoot.Rename("previous", "active"); err != nil {
+			return fmt.Errorf("还原 previous 目录到 active 失败：%w", err)
+		}
+	} else if hadActive {
+		_ = hostRoot.RemoveAll("previous")
+	}
+	return nil
 }
 
 func (m *HostUIManager) cleanupPreviousBundle() {

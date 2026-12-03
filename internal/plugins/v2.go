@@ -274,11 +274,39 @@ type watchGenChecker interface {
 	WatchGen(kind, sessionID, agentID, taskID string) uint64
 }
 
+func normalizeSessionWatchTargets(agentIDs []string) (wantMain bool, subAgents []string) {
+	if len(agentIDs) == 0 {
+		return true, nil
+	}
+	seen := make(map[string]bool, len(agentIDs))
+	for _, raw := range agentIDs {
+		aid := strings.TrimSpace(raw)
+		if aid == "" {
+			continue
+		}
+		if aid == "main" {
+			wantMain = true
+			continue
+		}
+		if !seen[aid] {
+			seen[aid] = true
+			subAgents = append(subAgents, aid)
+		}
+	}
+	if !wantMain && len(subAgents) == 0 {
+		return true, nil
+	}
+	sort.Strings(subAgents)
+	return wantMain, subAgents
+}
+
 func (m *Manager) sessionWatch(ctx context.Context, id, token, sessionID string, agentIDs []string, watch bool) (map[string]any, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" || len(sessionID) > 200 || strings.ContainsAny(sessionID, "\x00\r\n") {
 		return nil, apiError(http.StatusBadRequest, "PLUGIN_SESSION_REQUIRED", "缺少会话 ID")
 	}
+	explicitAgents := len(agentIDs) > 0
+	wantMain, subAgents := normalizeSessionWatchTargets(agentIDs)
 	m.sessionWatchMu.Lock()
 	defer m.sessionWatchMu.Unlock()
 	m.mu.Lock()
@@ -291,110 +319,118 @@ func (m *Manager) sessionWatch(ctx context.Context, id, token, sessionID string,
 	core := m.core
 	if watch {
 		if checker, ok := core.(watchActiveChecker); ok {
-			if len(agentIDs) == 0 {
-				if !checker.WatchActive("session", sessionID, "main", "") {
-					m.dropSessionWatchLocked(sessionID, []string{"main"})
+			var dead []string
+			if wantMain && !checker.WatchActive("session", sessionID, "main", "") {
+				dead = append(dead, "main")
+			}
+			for _, aid := range subAgents {
+				if !checker.WatchActive("session", sessionID, aid, "") {
+					dead = append(dead, aid)
 				}
-			} else {
-				var dead []string
-				for _, aid := range agentIDs {
-					if !checker.WatchActive("session", sessionID, aid, "") {
-						dead = append(dead, aid)
+			}
+			if len(dead) > 0 {
+				m.dropSessionWatchLocked(sessionID, dead)
+			}
+		}
+		// A lease from a replaced generation is stale even when the core still has
+		// a subscription under the same key: drop this plugin's stale handles before
+		// incrementing so the fresh subscribe is forwarded cleanly.
+		if gen, ok := core.(watchGenChecker); ok {
+			if wantMain {
+				curGen := gen.WatchGen("session", sessionID, "main", "")
+				if stored := m.storedSessionWatchGenLocked(id, sessionID, "main"); stored != curGen {
+					if curGen == 0 {
+						m.dropSessionWatchLocked(sessionID, []string{"main"})
+					} else {
+						m.pruneSessionWatchGensLocked(sessionID, []string{"main"}, curGen)
+						if stored != 0 {
+							m.dropPluginSessionWatchHandlesLocked(id, sessionID)
+						}
 					}
 				}
-				if len(dead) > 0 {
-					m.dropSessionWatchLocked(sessionID, dead)
+			}
+			for _, aid := range subAgents {
+				curGen := gen.WatchGen("session", sessionID, aid, "")
+				if stored := m.storedSessionWatchGenLocked(id, sessionID, aid); stored != curGen {
+					if curGen == 0 {
+						m.dropSessionWatchLocked(sessionID, []string{aid})
+					} else {
+						m.pruneSessionWatchGensLocked(sessionID, []string{aid}, curGen)
+						if stored != 0 {
+							m.dropSessionAgentWatchHandlesLocked(id, sessionID, aid)
+						}
+					}
 				}
 			}
 		}
 	}
-	var transitioned []string
-	var forward bool
-	localStaleUnwatch := false
-	if len(agentIDs) == 0 {
-		forward = m.adjustSessionWatchLocked(id, sessionID, watch)
-	} else {
-		transitioned = m.adjustSessionAgentWatchLocked(id, sessionID, agentIDs, watch)
-		forward = len(transitioned) > 0
+	var mainForward, mainChanged bool
+	var subTransitioned, subChanged []string
+	if wantMain {
+		mainForward, mainChanged = m.adjustSessionWatchLocked(id, sessionID, watch)
+	}
+	if len(subAgents) > 0 {
+		subTransitioned, subChanged = m.adjustSessionAgentWatchLocked(id, sessionID, subAgents, watch)
 	}
 	if !watch {
 		if gen, ok := core.(watchGenChecker); ok {
-			if len(agentIDs) == 0 {
-				if stored := m.sessionWatchGens[id][sessionID]; stored != 0 && stored != gen.WatchGen("session", sessionID, "main", "") {
-					localStaleUnwatch = true
-				}
-			} else {
-				for _, aid := range agentIDs {
-					if stored := m.sessionAgentWatchGens[id][sessionID][aid]; stored != 0 && stored != gen.WatchGen("session", sessionID, aid, "") {
-						localStaleUnwatch = true
-						break
-					}
-				}
-			}
-		}
-		if localStaleUnwatch {
-			if len(agentIDs) == 0 {
-				m.dropSessionWatchLocked(sessionID, []string{"main"})
-				m.dropSessionWatchGenLocked(id, sessionID, []string{"main"})
-			} else {
-				for _, aid := range agentIDs {
-					m.dropSessionWatchGenLocked(id, sessionID, []string{aid})
-				}
-				_ = m.adjustSessionAgentWatchLocked(id, sessionID, agentIDs, false)
-			}
-			forward = false
-			transitioned = nil
-		}
-	}
-	if watch && forward {
-		// A lease from a replaced generation is stale even when the core still has
-		// a subscription under the same key: the live one was opened by whoever
-		// re-subscribed after the drop, so this plugin must subscribe again.
-		if gen, ok := core.(watchGenChecker); ok && len(agentIDs) == 0 {
-			curGen := gen.WatchGen("session", sessionID, "main", "")
-			if stored := m.sessionWatchGens[id][sessionID]; stored != curGen {
-				if curGen == 0 {
+			if wantMain {
+				if stored := m.storedSessionWatchGenLocked(id, sessionID, "main"); stored != 0 && stored != gen.WatchGen("session", sessionID, "main", "") {
+					m.dropPluginSessionWatchHandlesLocked(id, sessionID)
 					m.dropSessionWatchGenLocked(id, sessionID, []string{"main"})
-				} else {
-					m.pruneSessionWatchGensLocked(sessionID, []string{"main"}, curGen)
+					mainForward = false
+					mainChanged = false
 				}
-				// Unwind the count this call just created and rebuild it cleanly so
-				// the phantom lease does not keep suppressing the subscribe.
-				_ = m.adjustSessionWatchLocked(id, sessionID, false)
-				forward = m.adjustSessionWatchLocked(id, sessionID, true)
 			}
-		}
-		if gen, ok := core.(watchGenChecker); ok && len(agentIDs) > 0 {
-			for _, aid := range agentIDs {
-				curGen := gen.WatchGen("session", sessionID, aid, "")
-				if stored := m.sessionAgentWatchGens[id][sessionID][aid]; stored != curGen {
-					if curGen == 0 {
+			if len(subAgents) > 0 {
+				// Filter stale agent leases individually so one expired agent never
+				// suppresses forwarding unwatch for other still-current agents in
+				// the same mixed batch. A stale lease held under several local
+				// handles disappears wholesale: keeping the extra handles would let
+				// a later unwatch reach zero and cancel the subscription that
+				// belongs to whoever re-subscribed after the generation change.
+				staleSet := make(map[string]bool)
+				for _, aid := range subAgents {
+					if stored := m.storedSessionWatchGenLocked(id, sessionID, aid); stored != 0 && stored != gen.WatchGen("session", sessionID, aid, "") {
+						staleSet[aid] = true
 						m.dropSessionWatchGenLocked(id, sessionID, []string{aid})
-					} else {
-						m.pruneSessionWatchGensLocked(sessionID, []string{aid}, curGen)
-					}
-					// Unwind and rebuild the count for the stale lease so the
-					// subscribe goes out with the fresh generation attached.
-					_ = m.adjustSessionAgentWatchLocked(id, sessionID, []string{aid}, false)
-					_ = m.adjustSessionAgentWatchLocked(id, sessionID, []string{aid}, true)
-					if !contains(transitioned, aid) {
-						transitioned = append(transitioned, aid)
+						m.dropSessionAgentWatchHandlesLocked(id, sessionID, aid)
 					}
 				}
+				if len(staleSet) > 0 {
+					kept := subTransitioned[:0]
+					for _, aid := range subTransitioned {
+						if !staleSet[aid] {
+							kept = append(kept, aid)
+						}
+					}
+					subTransitioned = kept
+					keptChanged := subChanged[:0]
+					for _, aid := range subChanged {
+						if !staleSet[aid] {
+							keptChanged = append(keptChanged, aid)
+						}
+					}
+					subChanged = keptChanged
+				}
 			}
-			forward = len(transitioned) > 0
 		}
 	}
 	m.mu.Unlock()
+	forward := mainForward || len(subTransitioned) > 0
 	if !forward {
 		return map[string]any{"sessionId": sessionID, "watching": watch, "forwarded": false}, nil
 	}
-	if core == nil {
-		if len(agentIDs) == 0 {
+	rollbackLocal := func() {
+		if mainChanged {
 			m.adjustSessionWatch(id, sessionID, !watch)
-		} else {
-			m.adjustSessionAgentWatch(id, sessionID, agentIDs, !watch)
 		}
+		if len(subChanged) > 0 {
+			m.adjustSessionAgentWatch(id, sessionID, subChanged, !watch)
+		}
+	}
+	if core == nil {
+		rollbackLocal()
 		return nil, apiError(http.StatusServiceUnavailable, "PLUGIN_CORE_UNAVAILABLE", "核心服务尚未就绪，无法执行该动作")
 	}
 	action := "sessions.unwatch"
@@ -402,49 +438,62 @@ func (m *Manager) sessionWatch(ctx context.Context, id, token, sessionID string,
 		action = "sessions.watch"
 	}
 	body := map[string]any{"id": sessionID}
-	if len(transitioned) > 0 {
-		body["agentIds"] = transitioned
+	if len(subTransitioned) > 0 {
+		if mainForward {
+			forwardAgents := make([]string, 0, 1+len(subTransitioned))
+			forwardAgents = append(forwardAgents, "main")
+			forwardAgents = append(forwardAgents, subTransitioned...)
+			body["agentIds"] = forwardAgents
+		} else {
+			body["agentIds"] = subTransitioned
+		}
+	} else if explicitAgents {
+		body["agentIds"] = []string{"main"}
 	}
 	payload, _ := json.Marshal(body)
 	value, err := core.Action(ctx, action, payload)
 	if err != nil {
-		if len(agentIDs) == 0 {
-			m.adjustSessionWatch(id, sessionID, !watch)
-		} else {
-			m.adjustSessionAgentWatch(id, sessionID, agentIDs, !watch)
-		}
+		rollbackLocal()
 		return nil, coreFailure(action, err)
 	}
 	if watch {
 		m.mu.Lock()
 		staleErr := m.watchActiveLocked(id, token)
-		var rollbackForward bool
-		var rollbackTransitioned []string
+		var rbMainForward bool
+		var rbSubTransitioned []string
 		if staleErr != nil {
-			if len(agentIDs) == 0 {
-				rollbackForward = m.adjustSessionWatchLocked(id, sessionID, false)
-			} else {
-				rollbackTransitioned = m.adjustSessionAgentWatchLocked(id, sessionID, agentIDs, false)
-				rollbackForward = len(rollbackTransitioned) > 0
+			if mainChanged {
+				rbMainForward, _ = m.adjustSessionWatchLocked(id, sessionID, false)
+			}
+			if len(subChanged) > 0 {
+				rbSubTransitioned, _ = m.adjustSessionAgentWatchLocked(id, sessionID, subChanged, false)
 			}
 		} else if gen, ok := core.(watchGenChecker); ok {
 			// Record the generation the lease actually holds while still holding
 			// sessionWatchMu, so a concurrent release cannot interleave between the
 			// core answering and the lease being stamped.
-			if len(agentIDs) == 0 {
+			if wantMain {
 				m.recordSessionWatchGenLocked(id, sessionID, "main", gen.WatchGen("session", sessionID, "main", ""))
-			} else {
-				for _, aid := range agentIDs {
-					m.recordSessionWatchGenLocked(id, sessionID, aid, gen.WatchGen("session", sessionID, aid, ""))
-				}
+			}
+			for _, aid := range subAgents {
+				m.recordSessionWatchGenLocked(id, sessionID, aid, gen.WatchGen("session", sessionID, aid, ""))
 			}
 		}
 		m.mu.Unlock()
 		if staleErr != nil {
-			if rollbackForward {
+			if rbMainForward || len(rbSubTransitioned) > 0 {
 				rbBody := map[string]any{"id": sessionID}
-				if len(rollbackTransitioned) > 0 {
-					rbBody["agentIds"] = rollbackTransitioned
+				if len(rbSubTransitioned) > 0 {
+					if rbMainForward {
+						rbAgents := make([]string, 0, 1+len(rbSubTransitioned))
+						rbAgents = append(rbAgents, "main")
+						rbAgents = append(rbAgents, rbSubTransitioned...)
+						rbBody["agentIds"] = rbAgents
+					} else {
+						rbBody["agentIds"] = rbSubTransitioned
+					}
+				} else if explicitAgents {
+					rbBody["agentIds"] = []string{"main"}
 				}
 				rbPayload, _ := json.Marshal(rbBody)
 				rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -461,13 +510,13 @@ func (m *Manager) sessionWatch(ctx context.Context, id, token, sessionID string,
 	return map[string]any{"sessionId": sessionID, "watching": watch, "forwarded": true}, nil
 }
 
-func (m *Manager) adjustSessionAgentWatch(id, sessionID string, agentIDs []string, watch bool) []string {
+func (m *Manager) adjustSessionAgentWatch(id, sessionID string, agentIDs []string, watch bool) ([]string, []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.adjustSessionAgentWatchLocked(id, sessionID, agentIDs, watch)
 }
 
-func (m *Manager) adjustSessionAgentWatchLocked(id, sessionID string, agentIDs []string, watch bool) []string {
+func (m *Manager) adjustSessionAgentWatchLocked(id, sessionID string, agentIDs []string, watch bool) (transitioned []string, changed []string) {
 	if m.sessionAgentWatches == nil {
 		m.sessionAgentWatches = map[string]map[string]map[string]int{}
 	}
@@ -477,7 +526,7 @@ func (m *Manager) adjustSessionAgentWatchLocked(id, sessionID string, agentIDs [
 		m.sessionAgentWatches[id] = bySession
 	}
 	if bySession == nil {
-		return nil
+		return nil, nil
 	}
 	held := bySession[sessionID]
 	if held == nil && watch {
@@ -485,9 +534,8 @@ func (m *Manager) adjustSessionAgentWatchLocked(id, sessionID string, agentIDs [
 		bySession[sessionID] = held
 	}
 	if held == nil {
-		return nil
+		return nil, nil
 	}
-	var transitioned []string
 	for _, aid := range agentIDs {
 		switch {
 		case watch:
@@ -495,11 +543,14 @@ func (m *Manager) adjustSessionAgentWatchLocked(id, sessionID string, agentIDs [
 				transitioned = append(transitioned, aid)
 			}
 			held[aid] += 1
+			changed = append(changed, aid)
 		case held[aid] > 1:
 			held[aid] -= 1
+			changed = append(changed, aid)
 		case held[aid] == 1:
 			delete(held, aid)
 			transitioned = append(transitioned, aid)
+			changed = append(changed, aid)
 		}
 	}
 	if len(held) == 0 {
@@ -508,43 +559,70 @@ func (m *Manager) adjustSessionAgentWatchLocked(id, sessionID string, agentIDs [
 	if len(bySession) == 0 {
 		delete(m.sessionAgentWatches, id)
 	}
-	return transitioned
+	return transitioned, changed
+}
+
+// dropSessionAgentWatchHandlesLocked removes every local handle one plugin
+// holds on one agent lease, without producing a transition. It is how an
+// expired multi-handle lease is retired wholesale so no later unwatch can hit
+// zero and forward a cancellation for a subscription this plugin no longer owns.
+func (m *Manager) dropSessionAgentWatchHandlesLocked(id, sessionID, agentID string) {
+	bySession := m.sessionAgentWatches[id]
+	if bySession == nil {
+		return
+	}
+	held := bySession[sessionID]
+	if held == nil {
+		return
+	}
+	delete(held, agentID)
+	if len(held) == 0 {
+		delete(bySession, sessionID)
+	}
+	if len(bySession) == 0 {
+		delete(m.sessionAgentWatches, id)
+	}
 }
 
 // adjustSessionWatch applies one handle change and reports whether it is the
-// plugin-wide transition that has to reach the core. It is also how a failed
-// forward is rolled back, which is why it takes the direction rather than
-// assuming a watch.
-func (m *Manager) adjustSessionWatch(id, sessionID string, watch bool) bool {
+// plugin-wide transition that has to reach the core and whether the local count
+// actually changed. It is also how a failed forward is rolled back, which is
+// why it takes the direction rather than assuming a watch.
+func (m *Manager) adjustSessionWatch(id, sessionID string, watch bool) (bool, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.adjustSessionWatchLocked(id, sessionID, watch)
 }
 
-func (m *Manager) adjustSessionWatchLocked(id, sessionID string, watch bool) bool {
+func (m *Manager) adjustSessionWatchLocked(id, sessionID string, watch bool) (forward bool, changed bool) {
 	if m.sessionWatches == nil {
 		m.sessionWatches = map[string]map[string]int{}
 	}
 	held := m.sessionWatches[id]
 	if held == nil {
+		if !watch {
+			return false, false
+		}
 		held = map[string]int{}
 		m.sessionWatches[id] = held
 	}
-	forward := false
 	switch {
 	case watch:
 		forward = held[sessionID] == 0
 		held[sessionID] += 1
+		changed = true
 	case held[sessionID] > 1:
 		held[sessionID] -= 1
+		changed = true
 	case held[sessionID] == 1:
 		delete(held, sessionID)
 		forward = true
+		changed = true
 	}
 	if len(held) == 0 {
 		delete(m.sessionWatches, id)
 	}
-	return forward
+	return forward, changed
 }
 
 func (m *Manager) dropTaskWatchLocked(key pluginTaskWatchKey) {
@@ -610,35 +688,71 @@ func (m *Manager) dropSessionWatchLocked(sid string, targets []string) {
 	}
 }
 
+func (m *Manager) storedSessionWatchGenLocked(id, sid, aid string) uint64 {
+	if aid == "" || aid == "main" {
+		return m.sessionWatchGens[id][sid]
+	}
+	return m.sessionAgentWatchGens[id][sid][aid]
+}
+
+func (m *Manager) dropPluginSessionWatchHandlesLocked(id, sessionID string) {
+	held := m.sessionWatches[id]
+	if held == nil {
+		return
+	}
+	delete(held, sessionID)
+	if len(held) == 0 {
+		delete(m.sessionWatches, id)
+	}
+}
+
 // dropSessionWatchGenLocked clears generation leases for one session across
 // plugins. curGen==0 means the core holds no subscription under the key at all,
 // so every recorded lease is stale and disappears.
 func (m *Manager) dropSessionWatchGenLocked(id, sid string, targets []string) {
-	for pluginID, held := range m.sessionWatchGens {
-		if id != "" && pluginID != id {
+	dropMain := len(targets) == 0
+	var agentTargets []string
+	for _, aid := range targets {
+		trimmed := strings.TrimSpace(aid)
+		if trimmed == "" || trimmed == "main" {
+			dropMain = true
 			continue
 		}
-		delete(held, sid)
-		if len(held) == 0 {
-			delete(m.sessionWatchGens, pluginID)
+		agentTargets = append(agentTargets, trimmed)
+	}
+	if dropMain {
+		for pluginID, held := range m.sessionWatchGens {
+			if id != "" && pluginID != id {
+				continue
+			}
+			delete(held, sid)
+			if len(held) == 0 {
+				delete(m.sessionWatchGens, pluginID)
+			}
 		}
 	}
-	for pluginID, bySession := range m.sessionAgentWatchGens {
-		if id != "" && pluginID != id {
-			continue
-		}
-		held := bySession[sid]
-		if held == nil {
-			continue
-		}
-		for _, aid := range targets {
-			delete(held, aid)
-		}
-		if len(held) == 0 {
-			delete(bySession, sid)
-		}
-		if len(bySession) == 0 {
-			delete(m.sessionAgentWatchGens, pluginID)
+	if len(agentTargets) > 0 || len(targets) == 0 {
+		for pluginID, bySession := range m.sessionAgentWatchGens {
+			if id != "" && pluginID != id {
+				continue
+			}
+			held := bySession[sid]
+			if held == nil {
+				continue
+			}
+			if len(targets) == 0 {
+				delete(bySession, sid)
+			} else {
+				for _, aid := range agentTargets {
+					delete(held, aid)
+				}
+				if len(held) == 0 {
+					delete(bySession, sid)
+				}
+			}
+			if len(bySession) == 0 {
+				delete(m.sessionAgentWatchGens, pluginID)
+			}
 		}
 	}
 }
@@ -647,29 +761,45 @@ func (m *Manager) dropSessionWatchGenLocked(id, sid string, targets []string) {
 // across all plugins for one key, keeping leases that already match the live
 // subscription generation (a lease taken by the native panel, for instance).
 func (m *Manager) pruneSessionWatchGensLocked(sid string, targets []string, curGen uint64) {
-	for pluginID, held := range m.sessionWatchGens {
-		if stored := held[sid]; stored != 0 && stored != curGen {
-			delete(held, sid)
-		}
-		if len(held) == 0 {
-			delete(m.sessionWatchGens, pluginID)
-		}
-	}
-	for pluginID, bySession := range m.sessionAgentWatchGens {
-		held := bySession[sid]
-		if held == nil {
+	pruneMain := len(targets) == 0
+	var agentTargets []string
+	for _, aid := range targets {
+		trimmed := strings.TrimSpace(aid)
+		if trimmed == "" || trimmed == "main" {
+			pruneMain = true
 			continue
 		}
-		for _, aid := range targets {
-			if stored := held[aid]; stored != 0 && stored != curGen {
-				delete(held, aid)
+		agentTargets = append(agentTargets, trimmed)
+	}
+	if pruneMain {
+		for pluginID, held := range m.sessionWatchGens {
+			if stored := held[sid]; stored != 0 && stored != curGen {
+				delete(held, sid)
+				m.dropPluginSessionWatchHandlesLocked(pluginID, sid)
+			}
+			if len(held) == 0 {
+				delete(m.sessionWatchGens, pluginID)
 			}
 		}
-		if len(held) == 0 {
-			delete(bySession, sid)
-		}
-		if len(bySession) == 0 {
-			delete(m.sessionAgentWatchGens, pluginID)
+	}
+	if len(agentTargets) > 0 {
+		for pluginID, bySession := range m.sessionAgentWatchGens {
+			held := bySession[sid]
+			if held == nil {
+				continue
+			}
+			for _, aid := range agentTargets {
+				if stored := held[aid]; stored != 0 && stored != curGen {
+					delete(held, aid)
+					m.dropSessionAgentWatchHandlesLocked(pluginID, sid, aid)
+				}
+			}
+			if len(held) == 0 {
+				delete(bySession, sid)
+			}
+			if len(bySession) == 0 {
+				delete(m.sessionAgentWatchGens, pluginID)
+			}
 		}
 	}
 }
@@ -776,24 +906,26 @@ func (m *Manager) DropWatch(kind, sessionID string, agentIDs []string, taskID st
 				curGen := genChecker.WatchGen("session", sid, aid, "")
 				if curGen == 0 {
 					// No live subscription at all: every plugin count under the key is stale.
-					m.mu.Unlock()
-					m.clearSessionWatchKeyLocked(sid, []string{aid})
-					m.mu.Lock()
+					m.dropSessionWatchLocked(sid, []string{aid})
+					m.dropSessionWatchGenLocked("", sid, []string{aid})
 					continue
 				}
-				for pluginID, held := range m.sessionWatches {
-					if stored := held[sid]; stored > 0 {
-						if storedGen := m.sessionWatchGens[pluginID][sid]; storedGen != 0 && storedGen != curGen {
-							delete(held, sid)
-							delete(m.sessionWatchGens[pluginID], sid)
-							if len(held) == 0 {
-								delete(m.sessionWatches, pluginID)
-							}
-							if len(m.sessionWatchGens[pluginID]) == 0 {
-								delete(m.sessionWatchGens, pluginID)
+				if aid == "main" {
+					for pluginID, held := range m.sessionWatches {
+						if stored := held[sid]; stored > 0 {
+							if storedGen := m.sessionWatchGens[pluginID][sid]; storedGen != 0 && storedGen != curGen {
+								delete(held, sid)
+								delete(m.sessionWatchGens[pluginID], sid)
+								if len(held) == 0 {
+									delete(m.sessionWatches, pluginID)
+								}
+								if len(m.sessionWatchGens[pluginID]) == 0 {
+									delete(m.sessionWatchGens, pluginID)
+								}
 							}
 						}
 					}
+					continue
 				}
 				for pluginID, bySession := range m.sessionAgentWatches {
 					held := bySession[sid]
@@ -1115,7 +1247,11 @@ func (m *Manager) releaseSessionWatches(ctx context.Context, id string) error {
 		if len(agents) == 0 {
 			continue
 		}
-		ids := make([]string, 0, len(agents))
+		ids := make([]string, 0, len(agents)+1)
+		if held[sessionID] > 0 {
+			ids = append(ids, "main")
+			delete(held, sessionID)
+		}
 		for aid := range agents {
 			ids = append(ids, aid)
 		}

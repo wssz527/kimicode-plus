@@ -1,5 +1,5 @@
 import { createBridge } from "./bridge.js";
-import { findComposerToolbarAnchor, resolveSettingsSlotTarget } from "./contracts.js";
+import { findComposerToolbarAnchor, findProviderFormAnchor, resolveSettingsSlotTarget } from "./contracts.js";
 import {
   PluginError,
   type AttachmentPick,
@@ -144,6 +144,8 @@ export interface RuntimeOptions {
   };
   /** Retry backoff delays (ms) when `report.ready` fails transiently. */
   readyRetryDelaysMs?: readonly number[];
+  /** Deadline (ms) for plugin module load, activate() and initial async mounts. Defaults to 15000. */
+  activationTimeoutMs?: number;
 }
 
 export interface ActivePlugin {
@@ -172,6 +174,8 @@ const SLOT_CAPABILITY: Record<SlotName, string> = {
   floating: "ui:floating",
   "settings-slot": "ui:settings-slot",
   "composer-toolbar": "ui:composer-toolbar",
+  "provider-form": "ui:provider-form",
+  "account-menu": "ui:floating",
 };
 
 export const SETTINGS_SLOT_SECTIONS: ReadonlySet<SettingsSlotSection> = new Set([
@@ -181,6 +185,7 @@ export const SETTINGS_SLOT_SECTIONS: ReadonlySet<SettingsSlotSection> = new Set(
   "lab",
   "plugins",
   "general",
+  "cache",
 ]);
 
 export function shouldActivateOnStartup(activationEvents?: readonly string[]): boolean {
@@ -214,10 +219,10 @@ export function ensureFloatingLayer(doc?: Document | null): HTMLElement | null {
 
 const DIRECTORY_PICKER_CAPABILITIES = [
   "schedule:manage", "sessions:send", "handoff", "attachments", "planner:run",
-  "ui:main-area", "ui:right-panel", "ui:sidebar", "ui:settings", "ui:floating", "ui:settings-slot", "ui:composer-toolbar",
+  "ui:main-area", "ui:right-panel", "ui:sidebar", "ui:settings", "ui:floating", "ui:settings-slot", "ui:composer-toolbar", "ui:provider-form",
 ];
 const OPEN_SETTINGS_CAPABILITIES = [
-  "ui:main-area", "ui:sidebar-nav", "ui:right-panel", "ui:sidebar", "ui:settings", "ui:entry", "ui:floating", "ui:settings-slot", "ui:composer-toolbar", "schedule:manage",
+  "ui:main-area", "ui:sidebar-nav", "ui:right-panel", "ui:sidebar", "ui:settings", "ui:entry", "ui:floating", "ui:settings-slot", "ui:composer-toolbar", "ui:provider-form", "schedule:manage",
 ];
 
 const FAULT_REPORTED_SYMBOL = Symbol.for("ekdp.faultReported");
@@ -296,6 +301,19 @@ function isPromiseLike<T = unknown>(value: unknown): value is PromiseLike<T> {
   );
 }
 
+function disposeCleanupResult(cleanup: unknown): void {
+  if (!cleanup) return;
+  try {
+    if (typeof cleanup === "function") {
+      (cleanup as () => void)();
+    } else if (typeof cleanup === "object" && "dispose" in cleanup && typeof (cleanup as Disposable).dispose === "function") {
+      (cleanup as Disposable).dispose();
+    }
+  } catch {
+    void 0;
+  }
+}
+
 function unwrapActionPayload(result: unknown): Record<string, unknown> | null {
   if (!result || typeof result !== "object") return null;
   const record = result as Record<string, unknown>;
@@ -320,6 +338,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
   const reportedFatalErrors = new WeakSet<object>();
   const docStyleHandles = new Map<Document, UIKitStylesHandle>();
   const activeFloatingLayers = new Set<HTMLElement>();
+  const dynamicSlotMounts = new Set<{ slot: SlotName; sync(): void; dispose(): void }>();
   let floatingZIndexSeq = 9100;
   let floatingOverlayCount = 0;
   const faultBreaker = options.faultBreaker ?? createFaultBreaker();
@@ -357,8 +376,17 @@ export function createPluginRuntime(options: RuntimeOptions) {
   }
 
   function acquireFloatingLayer(): HTMLElement | null {
-    const explicit = options.slots.floating?.() as unknown as HTMLElement | null;
-    const layer = explicit ?? ensureFloatingLayer(resolveDoc());
+    const provider = options.slots?.floating;
+    let layer: HTMLElement | null;
+    if (typeof provider === "function") {
+      layer = (provider() as unknown as HTMLElement | null | undefined) ?? null;
+    } else if (provider && typeof provider === "object") {
+      layer = provider as unknown as HTMLElement;
+    } else if (provider === undefined) {
+      layer = ensureFloatingLayer(resolveDoc());
+    } else {
+      layer = null;
+    }
     if (!layer) return null;
     ensureDocumentKitStyles(layer.ownerDocument ?? resolveDoc());
     activeFloatingLayers.add(layer);
@@ -555,6 +583,35 @@ export function createPluginRuntime(options: RuntimeOptions) {
   }
 
   const readyRetryDelaysMs = options.readyRetryDelaysMs ?? DEFAULT_READY_RETRY_DELAYS_MS;
+  const activationTimeoutMs =
+    typeof options.activationTimeoutMs === "number"
+    && Number.isFinite(options.activationTimeoutMs)
+    && options.activationTimeoutMs > 0
+      ? options.activationTimeoutMs
+      : 15000;
+
+  function withActivationTimeout<T>(
+    work: PromiseLike<T>,
+    message: string,
+    onRegisterCancel?: (cancel: () => void) => void,
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clear = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timer = null;
+        reject(new PluginError(504, "PLUGIN_ACTIVATION_TIMEOUT", message));
+      }, activationTimeoutMs);
+      (timer as unknown as { unref?: () => void }).unref?.();
+    });
+    onRegisterCancel?.(clear);
+    return Promise.race([Promise.resolve(work), timeoutPromise]).finally(clear);
+  }
 
   function clearReadyRetryTimer(instance: ActivationInstance): void {
     if (instance.readyRetryTimer !== null) {
@@ -573,7 +630,22 @@ export function createPluginRuntime(options: RuntimeOptions) {
     ) {
       return Promise.resolve();
     }
-    if (instance.revision === undefined || !instance.token) {
+    // Popout windows share the plugin's token with the main host; only the main
+    // host may confirm a pending official update so `.previous` stays available
+    // if the main host fails to mount the new version.
+    const readySurface: "host" | "popout" = options.surface === "popout" ? "popout" : "host";
+    if (readySurface === "popout") {
+      instance.readyPending = false;
+      clearReadyRetryTimer(instance);
+      return Promise.resolve();
+    }
+    const readyRevision =
+      typeof instance.revision === "number"
+      && Number.isInteger(instance.revision)
+      && instance.revision > 0
+        ? instance.revision
+        : null;
+    if (readyRevision === null || !instance.token) {
       instance.readyPending = false;
       instance.readyReported = true;
       clearReadyRetryTimer(instance);
@@ -581,7 +653,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
     }
     clearReadyRetryTimer(instance);
     instance.readyInFlight = true;
-    const expectedRevision = instance.revision;
+    const expectedRevision = readyRevision;
     const expectedGeneration = instance.generation;
     const isStillCurrent = () =>
       isInstanceLive(instance)
@@ -592,7 +664,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       requestPromise = Promise.resolve(
         options.request("/plugin-runtime/report.ready", {
           token: instance.token,
-          params: { revision: expectedRevision },
+          params: { revision: expectedRevision, surface: readySurface },
         }),
       );
     } catch (error) {
@@ -722,6 +794,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
     if (scope === "cache" || scope === "automation" || scope === "activity") {
       return granted.includes("metrics:read");
     }
+    if (scope === "keepalive") return granted.includes("automation:manage");
     if (scope === "schedule") return granted.includes("schedule:manage");
     if (scope === "recovery") return granted.includes("recovery:manage");
     if (scope === "accounts") return granted.includes("accounts:read");
@@ -1230,6 +1303,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       onCleanup: (cleanup: Cleanup | void) => void,
       onRelease: () => void,
       mountLifecycle?: {
+        isPendingInitial?: () => boolean;
         onSettled?: () => void;
         onFirstDeferredFailure?: (tagged: Error) => boolean;
       },
@@ -1243,29 +1317,148 @@ export function createPluginRuntime(options: RuntimeOptions) {
         && !instance.disposed
           ? activationEntry
           : null;
+      let mountDisposed = false;
+      let cancelTimeout: (() => void) | null = null;
+      let onMountDisposed: (() => void) | null = null;
+      const clearMountTimeout = () => {
+        if (!cancelTimeout) return;
+        const cancel = cancelTimeout;
+        cancelTimeout = null;
+        cancel();
+      };
+      const markMountDisposed = () => {
+        if (mountDisposed) return;
+        mountDisposed = true;
+        clearMountTimeout();
+        onMountDisposed?.();
+        onMountDisposed = null;
+      };
+      onCleanup(markMountDisposed);
+      const isMountLive = () => !mountDisposed && !instance.disposed;
       try {
         const rendered = render(targetContainer);
         if (isPromiseLike<Cleanup | void>(rendered)) {
-          const mountTask = Promise.resolve(rendered).then(
+          const rawPromise = Promise.resolve(rendered);
+          if (!isMountLive()) {
+            rawPromise.then(
+              lateCleanup => disposeCleanupResult(lateCleanup),
+              () => {},
+            );
+            return;
+          }
+          const isDeferredInitial = Boolean(!captureActivation && mountLifecycle?.isPendingInitial?.());
+          let settledCleanup = false;
+          let timedOut = false;
+          let deferredCleanup: { value: Cleanup | void } | null = null;
+          if (isDeferredInitial) {
+            rawPromise.then(
+              lateCleanup => {
+                if (timedOut || !isMountLive()) {
+                  if (!settledCleanup) {
+                    settledCleanup = true;
+                    disposeCleanupResult(lateCleanup);
+                  }
+                } else {
+                  deferredCleanup = { value: lateCleanup };
+                }
+              },
+              () => {},
+            );
+          }
+          const mountPromise = isDeferredInitial
+            ? withActivationTimeout(
+                rawPromise,
+                `插件 ${id} 首次挂载 ${mountLabel} 超过 ${activationTimeoutMs}ms 未完成`,
+                cancel => {
+                  if (mountDisposed) {
+                    cancel();
+                  } else {
+                    cancelTimeout = cancel;
+                  }
+                },
+              )
+            : rawPromise;
+          let settlePendingMount: (() => void) | null = null;
+          let failPendingMount: ((reason: unknown) => void) | null = null;
+          if (captureActivation) {
+            let resolvePendingMount!: () => void;
+            let rejectPendingMount!: (reason?: unknown) => void;
+            let pendingMountSettled = false;
+            const mountSettledPromise = new Promise<void>((resolve, reject) => {
+              resolvePendingMount = resolve;
+              rejectPendingMount = reject;
+            });
+            void mountSettledPromise.catch(() => {});
+            settlePendingMount = () => {
+              if (pendingMountSettled) return;
+              pendingMountSettled = true;
+              onMountDisposed = null;
+              captureActivation.pendingMounts.delete(mountSettledPromise);
+              resolvePendingMount();
+            };
+            failPendingMount = (reason: unknown) => {
+              if (pendingMountSettled) return;
+              pendingMountSettled = true;
+              onMountDisposed = null;
+              captureActivation.pendingMounts.delete(mountSettledPromise);
+              rejectPendingMount(reason);
+            };
+            captureActivation.pendingMounts.add(mountSettledPromise);
+            onMountDisposed = () => {
+              settlePendingMount?.();
+            };
+          }
+          const mountTask = mountPromise.then(
             cleanup => {
+              cancelTimeout = null;
+              deferredCleanup = null;
+              if (settledCleanup) {
+                settlePendingMount?.();
+                return;
+              }
+              settledCleanup = true;
+              if (!isMountLive()) {
+                disposeCleanupResult(cleanup);
+                settlePendingMount?.();
+                return;
+              }
               onCleanup(cleanup);
               mountLifecycle?.onSettled?.();
+              settlePendingMount?.();
             },
             error => {
+              cancelTimeout = null;
+              if ((error as { code?: unknown } | null)?.code === "PLUGIN_ACTIVATION_TIMEOUT") {
+                timedOut = true;
+                if (deferredCleanup && !settledCleanup) {
+                  settledCleanup = true;
+                  disposeCleanupResult(deferredCleanup.value);
+                  deferredCleanup = null;
+                }
+              }
+              if (mountDisposed || instance.disposed) {
+                settlePendingMount?.();
+                return;
+              }
               const tagged = tagErrorWithCode(error, "PLUGIN_MOUNT_FAILED", `挂载 ${mountLabel} 失败`);
               const deferredFatal = mountLifecycle?.onFirstDeferredFailure?.(tagged) ?? false;
-              onRelease();
-              if (
+              const isCaptureActive = Boolean(
                 captureActivation
                 && activating.get(id) === captureActivation
                 && !captureActivation.cancelled
                 && !captureActivation.failed
-                && !instance.disposed
-              ) {
+                && !instance.disposed,
+              );
+              if (isCaptureActive && captureActivation) {
                 if (!captureActivation.mountFailure) {
                   captureActivation.mountFailure = tagged;
                 }
-                throw tagged;
+                failPendingMount?.(tagged);
+              }
+              markMountDisposed();
+              onRelease();
+              if (isCaptureActive) {
+                return;
               }
               if (isInstanceLive(instance)) {
                 reportFailure(id, tagged, "PLUGIN_MOUNT_FAILED", `挂载 ${mountLabel} 失败`, {
@@ -1277,22 +1470,23 @@ export function createPluginRuntime(options: RuntimeOptions) {
               }
             },
           );
-          if (captureActivation) {
-            captureActivation.pendingMounts.add(mountTask);
-            void mountTask.then(
-              () => {
-                captureActivation.pendingMounts.delete(mountTask);
-              },
-              () => {},
-            );
-          }
+          void mountTask.catch(() => {});
+          return;
+        }
+        if (!isMountLive()) {
+          disposeCleanupResult(rendered);
           return;
         }
         onCleanup(rendered);
         mountLifecycle?.onSettled?.();
       } catch (error) {
+        clearMountTimeout();
+        if (mountDisposed || instance.disposed) {
+          return;
+        }
         const tagged = tagErrorWithCode(error, "PLUGIN_MOUNT_FAILED", `挂载 ${mountLabel} 失败`);
         const deferredFatal = mountLifecycle?.onFirstDeferredFailure?.(tagged) ?? false;
+        markMountDisposed();
         onRelease();
         if (
           captureActivation
@@ -1336,29 +1530,41 @@ export function createPluginRuntime(options: RuntimeOptions) {
       if (options.settingsSlotHost) {
         const slotToken = Symbol(`settings-slot:${section}`);
         const activationEntry = instance.activatingEntry;
-        const mountedDuringActivation = Boolean(
+        const isActivationInFlight = () => Boolean(
           activationEntry
           && activating.get(id) === activationEntry
           && !activationEntry.cancelled
           && !activationEntry.failed
           && !instance.disposed,
         );
-        let invoked = false;
+        let awaitingFirstMount = isActivationInFlight();
         let handleRef: Disposable | null = null;
+        let activeMountRelease: (() => void) | null = null;
         const settleSlotToken = () => {
           if (instance.pendingInitialMounts.delete(slotToken)) {
             void flushPendingReady(instance);
           }
         };
         const handle = options.settingsSlotHost.mount(id, section, el => {
-          invoked = true;
+          activeMountRelease?.();
+          activeMountRelease = null;
+          if (awaitingFirstMount && isActivationInFlight()) {
+            instance.pendingInitialMounts.add(slotToken);
+          }
           ensureDocumentKitStyles(el.ownerDocument ?? resolveDoc());
           ownedContainers.add(el);
           const childScope = new Scope();
+          let released = false;
           const release = () => {
+            if (released) return;
+            released = true;
+            if (activeMountRelease === release) {
+              activeMountRelease = null;
+            }
             ownedContainers.delete(el);
             childScope.dispose();
           };
+          activeMountRelease = release;
           runMountRender(
             `settings-slot:${section}`,
             el,
@@ -1369,11 +1575,16 @@ export function createPluginRuntime(options: RuntimeOptions) {
               handleRef?.dispose();
             },
             {
+              isPendingInitial: () => awaitingFirstMount || instance.pendingInitialMounts.has(slotToken),
               onSettled: () => {
+                awaitingFirstMount = false;
                 settleSlotToken();
               },
               onFirstDeferredFailure: () => {
-                if (instance.pendingInitialMounts.delete(slotToken)) {
+                const wasPending = awaitingFirstMount || instance.pendingInitialMounts.has(slotToken);
+                awaitingFirstMount = false;
+                instance.pendingInitialMounts.delete(slotToken);
+                if (wasPending) {
                   instance.readyPending = false;
                   clearReadyRetryTimer(instance);
                   return true;
@@ -1384,11 +1595,11 @@ export function createPluginRuntime(options: RuntimeOptions) {
           );
           return release;
         });
-        if (mountedDuringActivation && !invoked) {
-          instance.pendingInitialMounts.add(slotToken);
-        }
         const wrappedHandle: Disposable = {
           dispose() {
+            awaitingFirstMount = false;
+            activeMountRelease?.();
+            activeMountRelease = null;
             handle.dispose();
             settleSlotToken();
           },
@@ -1398,14 +1609,21 @@ export function createPluginRuntime(options: RuntimeOptions) {
         return wrappedHandle;
       }
 
-      const explicitHost = options.slots["settings-slot"]?.();
+      const settingsSlotProvider = options.slots?.["settings-slot"];
       const doc = resolveDoc();
-      let containerParent: SlotElement | Element | null = explicitHost ?? null;
+      let containerParent: SlotElement | Element | null = null;
       let anchor: Element | null = null;
       let isFallback = false;
 
-      if (!containerParent && doc) {
-        const fallbackCandidate = (options.slots.settings?.() as Element | null) ?? null;
+      if (typeof settingsSlotProvider === "function") {
+        containerParent = settingsSlotProvider() ?? null;
+        if (!containerParent) {
+          return { dispose: () => {} };
+        }
+      } else if (settingsSlotProvider && typeof settingsSlotProvider === "object") {
+        containerParent = settingsSlotProvider as unknown as SlotElement;
+      } else if (settingsSlotProvider === undefined && doc) {
+        const fallbackCandidate = (options.slots?.settings?.() as Element | null) ?? null;
         const resolved = resolveSettingsSlotTarget(doc, section, fallbackCandidate);
         if (resolved) {
           containerParent = resolved.container;
@@ -1482,21 +1700,134 @@ export function createPluginRuntime(options: RuntimeOptions) {
           if (!slots.includes(slot)) {
             throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", `插件没有挂载 ${slot} 的能力`);
           }
+          if (slot === "composer-toolbar" || slot === "provider-form" || slot === "account-menu") {
+            const resolveAnchor = (): SlotElement | null => {
+              const slotProvider = options.slots?.[slot];
+              if (typeof slotProvider === "function") {
+                return slotProvider() ?? null;
+              }
+              if (slotProvider && typeof slotProvider === "object") {
+                return slotProvider as unknown as SlotElement;
+              }
+              if (slotProvider !== undefined) {
+                return null;
+              }
+              const doc = resolveDoc();
+              if (!doc) return null;
+              if (slot === "composer-toolbar") {
+                return findComposerToolbarAnchor(doc) as SlotElement | null;
+              }
+              if (slot === "provider-form") {
+                return findProviderFormAnchor(doc) as SlotElement | null;
+              }
+              return (doc.querySelector?.(".user-menu") ?? null) as SlotElement | null;
+            };
+            const slotToken = Symbol(`dynamic-slot:${slot}`);
+            const activationEntry = instance.activatingEntry;
+            const isActivationInFlight = () => Boolean(
+              activationEntry
+              && activating.get(id) === activationEntry
+              && !activationEntry.cancelled
+              && !activationEntry.failed
+              && !instance.disposed,
+            );
+            let awaitingFirstMount = isActivationInFlight();
+            const settleSlotToken = () => {
+              if (instance.pendingInitialMounts.delete(slotToken)) {
+                void flushPendingReady(instance);
+              }
+            };
+            let mountedAnchor: SlotElement | null = null;
+            let container: HTMLElement | null = null;
+            let childScope: Scope | null = null;
+            let disposed = false;
+
+            const unmountCurrent = () => {
+              if (container) ownedContainers.delete(container);
+              childScope?.dispose();
+              childScope = null;
+              container?.remove();
+              container = null;
+              mountedAnchor = null;
+            };
+
+            const release = () => {
+              if (disposed) return;
+              disposed = true;
+              awaitingFirstMount = false;
+              dynamicSlotMounts.delete(record);
+              unmountCurrent();
+              settleSlotToken();
+            };
+
+            const sync = () => {
+              if (disposed) return;
+              const anchor = resolveAnchor();
+              if (!anchor) {
+                unmountCurrent();
+                return;
+              }
+              const stillConnected = container
+                ? (typeof container.isConnected === "boolean" ? container.isConnected : true)
+                : false;
+              if (container && stillConnected && mountedAnchor === anchor) {
+                return;
+              }
+              if (awaitingFirstMount && isActivationInFlight()) {
+                instance.pendingInitialMounts.add(slotToken);
+              }
+              unmountCurrent();
+              ensureDocumentKitStyles((anchor as unknown as HTMLElement).ownerDocument ?? resolveDoc());
+              const nextContainer = anchor.ownerDocument.createElement("div");
+              nextContainer.className = `ekdp-slot ekdp-slot-${slot}`;
+              nextContainer.dataset.ekdpPlugin = id;
+              anchor.append(nextContainer);
+              ownedContainers.add(nextContainer);
+              const nextScope = new Scope();
+              container = nextContainer;
+              mountedAnchor = anchor;
+              childScope = nextScope;
+              runMountRender(
+                slot,
+                nextContainer,
+                render,
+                cleanup => nextScope.add(cleanup),
+                release,
+                {
+                  isPendingInitial: () => awaitingFirstMount || instance.pendingInitialMounts.has(slotToken),
+                  onSettled: () => {
+                    awaitingFirstMount = false;
+                    settleSlotToken();
+                  },
+                  onFirstDeferredFailure: () => {
+                    const wasPending = awaitingFirstMount || instance.pendingInitialMounts.has(slotToken);
+                    awaitingFirstMount = false;
+                    instance.pendingInitialMounts.delete(slotToken);
+                    if (wasPending) {
+                      instance.readyPending = false;
+                      clearReadyRetryTimer(instance);
+                      return true;
+                    }
+                    return false;
+                  },
+                },
+              );
+            };
+
+            const record = { slot, sync, dispose: release };
+            dynamicSlotMounts.add(record);
+            scope.add(release);
+            sync();
+            return { dispose: release };
+          }
           let element: SlotElement | null = null;
           if (slot === "floating") {
             element = acquireFloatingLayer() as unknown as SlotElement | null;
           } else {
             element = options.slots[slot]?.() ?? null;
-            if (!element && slot === "composer-toolbar") {
-              const doc = resolveDoc();
-              element = (doc ? findComposerToolbarAnchor(doc) : null) as SlotElement | null;
-            }
           }
           if (!element) {
             return { dispose: () => {} };
-          }
-          if (slot === "composer-toolbar") {
-            ensureDocumentKitStyles((element as unknown as HTMLElement).ownerDocument ?? resolveDoc());
           }
           const container = element.ownerDocument.createElement("div");
           container.className = `ekdp-slot ekdp-slot-${slot}`;
@@ -1616,15 +1947,23 @@ export function createPluginRuntime(options: RuntimeOptions) {
         ? {
           mount(definition) {
             let handleRef: Disposable | null = null;
+            let activeMountRelease: (() => void) | null = null;
             const wrapped = {
               ...definition,
               render(el: HTMLElement) {
+                activeMountRelease?.();
+                activeMountRelease = null;
                 ownedContainers.add(el);
                 const childScope = new Scope();
+                let released = false;
                 const release = () => {
+                  if (released) return;
+                  released = true;
+                  if (activeMountRelease === release) activeMountRelease = null;
                   ownedContainers.delete(el);
                   childScope.dispose();
                 };
+                activeMountRelease = release;
                 runMountRender(
                   "main-area",
                   el,
@@ -1640,7 +1979,11 @@ export function createPluginRuntime(options: RuntimeOptions) {
             };
             const handle = options.mainAreaHost!.mount(id, wrapped);
             handleRef = handle;
-            scope.add(() => handle.dispose());
+            scope.add(() => {
+              activeMountRelease?.();
+              activeMountRelease = null;
+              handle.dispose();
+            });
             return handle;
           },
         }
@@ -1649,15 +1992,23 @@ export function createPluginRuntime(options: RuntimeOptions) {
         ? {
           mount(definition) {
             let handleRef: Disposable | null = null;
+            let activeMountRelease: (() => void) | null = null;
             const wrapped = {
               ...definition,
               render(el: HTMLElement) {
+                activeMountRelease?.();
+                activeMountRelease = null;
                 ownedContainers.add(el);
                 const childScope = new Scope();
+                let released = false;
                 const release = () => {
+                  if (released) return;
+                  released = true;
+                  if (activeMountRelease === release) activeMountRelease = null;
                   ownedContainers.delete(el);
                   childScope.dispose();
                 };
+                activeMountRelease = release;
                 runMountRender(
                   "right-panel",
                   el,
@@ -1673,7 +2024,11 @@ export function createPluginRuntime(options: RuntimeOptions) {
             };
             const handle = options.rightPanelHost!.mount(id, wrapped);
             handleRef = handle;
-            scope.add(() => handle.dispose());
+            scope.add(() => {
+              activeMountRelease?.();
+              activeMountRelease = null;
+              handle.dispose();
+            });
             return handle;
           },
         }
@@ -1837,19 +2192,67 @@ export function createPluginRuntime(options: RuntimeOptions) {
       instance,
     );
     void (async () => {
+      let activateResultHandled = false;
+      const registerActivateCleanup = (activated: Awaited<ReturnType<PluginModule["activate"]>>) => {
+        if (activateResultHandled) return;
+        activateResultHandled = true;
+        if (entry.cancelled || entry.failed || instance.disposed) {
+          disposeCleanupResult(activated);
+          return;
+        }
+        if (activated && typeof activated === "object" && "dispose" in activated && typeof activated.dispose === "function") {
+          scope.add(() => activated.dispose());
+        } else if (typeof activated === "function") {
+          // The module contract allows returning a plain cleanup function, so the
+          // teardown a v2 plugin hands back must run on disable like any other.
+          scope.add(activated);
+        }
+      };
+      const activatePromise = new Promise<Awaited<ReturnType<PluginModule["activate"]>>>((resolve, reject) => {
+        try {
+          resolve(module.activate(context));
+        } catch (error) {
+          reject(error);
+        }
+      });
+      void activatePromise.then(
+        activated => {
+          registerActivateCleanup(activated);
+        },
+        () => {},
+      );
+      let cancelActivationTimeout: (() => void) | null = null;
+      scope.add(() => {
+        cancelActivationTimeout?.();
+        cancelActivationTimeout = null;
+      });
       let result: Awaited<ReturnType<PluginModule["activate"]>>;
       try {
-        result = await module.activate(context);
-        if (entry.mountFailure) {
-          throw entry.mountFailure;
-        }
-        while (!entry.cancelled && entry.pendingMounts.size > 0) {
-          await Promise.all([...entry.pendingMounts]);
-          if (entry.mountFailure) {
-            throw entry.mountFailure;
-          }
-        }
+        result = await withActivationTimeout(
+          (async () => {
+            const activated = await activatePromise;
+            if (entry.mountFailure) {
+              throw entry.mountFailure;
+            }
+            while (!entry.cancelled && entry.pendingMounts.size > 0) {
+              await Promise.all([...entry.pendingMounts]);
+              if (entry.mountFailure) {
+                throw entry.mountFailure;
+              }
+            }
+            return activated;
+          })(),
+          `插件 ${install.id} 激活或初始挂载超过 ${activationTimeoutMs}ms 未完成`,
+          cancel => {
+            if (entry.cancelled || entry.failed || instance.disposed) {
+              cancel();
+            } else {
+              cancelActivationTimeout = cancel;
+            }
+          },
+        );
       } catch (error) {
+        cancelActivationTimeout = null;
         const wasCurrentActivating = activating.get(install.id) === entry && !entry.cancelled;
         if (activating.get(install.id) === entry) activating.delete(install.id);
         entry.failed = true;
@@ -1886,13 +2289,8 @@ export function createPluginRuntime(options: RuntimeOptions) {
         settleReject(failure);
         return;
       }
-      if (result && typeof result === "object" && "dispose" in result && typeof result.dispose === "function") {
-        scope.add(() => result.dispose());
-      } else if (typeof result === "function") {
-        // The module contract allows returning a plain cleanup function, so the
-        // teardown a v2 plugin hands back must run on disable like any other.
-        scope.add(result);
-      }
+      cancelActivationTimeout = null;
+      registerActivateCleanup(result);
       if (activating.get(install.id) === entry) activating.delete(install.id);
       if (entry.cancelled) {
         scope.dispose();
@@ -2072,7 +2470,10 @@ export function createPluginRuntime(options: RuntimeOptions) {
       lazy.handoff = true;
       let loaded: { module: PluginModule; token?: string };
       try {
-        loaded = await lazy.registration.load();
+        loaded = await withActivationTimeout(
+          lazy.registration.load(),
+          `插件 ${id} 模块加载超过 ${activationTimeoutMs}ms 未完成`,
+        );
       } catch (error) {
         lazy.handoff = false;
         if (!lazy.cancelled && lazyEntries.get(id) === lazy) {
@@ -2305,24 +2706,31 @@ export function createPluginRuntime(options: RuntimeOptions) {
         matched.push(id);
       }
     }
+    const settled = await Promise.allSettled(matched.map(id => ensureActivated(id)));
     const activated: ActivePlugin[] = [];
     let firstError: unknown = undefined;
     let hasError = false;
-    for (const id of matched) {
-      try {
-        activated.push(await ensureActivated(id));
-      } catch (error) {
-        if (!hasError) {
-          hasError = true;
-          firstError = error;
-        }
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled") {
+        activated.push(outcome.value);
+      } else if (!hasError) {
+        hasError = true;
+        firstError = outcome.reason;
       }
     }
     if (hasError) throw firstError;
     return activated;
   }
 
+  function syncSlots(slot?: SlotName): void {
+    if (dynamicSlotMounts.size === 0) return;
+    for (const record of [...dynamicSlotMounts]) {
+      if (!slot || record.slot === slot) record.sync();
+    }
+  }
+
   function triggerSlot(slot: string): Promise<ActivePlugin[]> {
+    syncSlots(slot as SlotName);
     return triggerActivation(`onSlot:${slot}`);
   }
 
@@ -2364,6 +2772,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
     ensureActivated,
     triggerActivation,
     triggerSlot,
+    syncSlots,
     hasLazy: (id: string) => lazyEntries.has(id),
     listLazy: () => [...lazyEntries.keys()],
     listCommands: () => [...localCommands.values()].map(item => ({ ...item })),
@@ -2375,6 +2784,8 @@ export function createPluginRuntime(options: RuntimeOptions) {
       for (const id of [...lazyEntries.keys()]) deactivate(id);
       for (const id of [...activating.keys()]) deactivate(id);
       for (const id of [...active.keys()]) deactivate(id);
+      for (const record of [...dynamicSlotMounts]) record.dispose();
+      dynamicSlotMounts.clear();
       lastPluginIdentity.clear();
       for (const layer of [...activeFloatingLayers]) cleanupFloatingLayerIfEmpty(layer);
       activeFloatingLayers.clear();

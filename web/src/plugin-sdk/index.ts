@@ -12,7 +12,9 @@ export type SlotName =
   | "message"
   | "floating"
   | "settings-slot"
-  | "composer-toolbar";
+  | "composer-toolbar"
+  | "provider-form"
+  | "account-menu";
 
 export type DecorationSlotName = "thinking" | "message";
 
@@ -22,7 +24,49 @@ export type SettingsSlotSection =
   | "agent-subagent"
   | "lab"
   | "plugins"
-  | "general";
+  | "general"
+  | "cache";
+
+export type PluginCapabilityName =
+  | "metrics:read"
+  | "sessions:read"
+  | "sessions:send"
+  | "config:read"
+  | "config:write"
+  | "config:agent:write"
+  | "ui:sidebar"
+  | "ui:settings"
+  | "ui:thinking"
+  | "ui:message"
+  | "ui:entry"
+  | "ui:sidebar-nav"
+  | "ui:main-area"
+  | "ui:right-panel"
+  | "ui:layout"
+  | "ui:floating"
+  | "ui:settings-slot"
+  | "ui:composer-toolbar"
+  | "ui:provider-form"
+  | "sessions:approve"
+  | "sessions:abort"
+  | "sessions:history"
+  | "attachments"
+  | "browser:view"
+  | "planner:run"
+  | "handoff"
+  | "models:read"
+  | "models:write"
+  | "commands"
+  | "schedule:manage"
+  | "recovery:manage"
+  | "accounts:read"
+  | "accounts:manage"
+  | "mcp:probe"
+  | "automation:manage"
+  | "storage"
+  | "net:https"
+  | `net:${string}`
+  | `credentials:${string}`;
 
 export interface SettingsSlotMountOptions {
   section: SettingsSlotSection;

@@ -1174,6 +1174,7 @@ type NativeModel struct {
 	Model            string   `json:"model"`
 	Name             string   `json:"name"`
 	MaxContextSize   int64    `json:"max_context_size,omitempty"`
+	MaxOutputSize    int64    `json:"max_output_size,omitempty"`
 	Capabilities     []string `json:"capabilities,omitempty"`
 	SupportEfforts   []string `json:"support_efforts,omitempty"`
 	AdaptiveThinking bool     `json:"adaptive_thinking,omitempty"`
@@ -1226,6 +1227,7 @@ func (k *KAPClient) Models(ctx context.Context) ([]NativeModel, error) {
 			}
 		}
 		item.MaxContextSize = intField(value, "max_context_size", "maxContextSize")
+		item.MaxOutputSize = intField(value, "max_output_size", "maxOutputSize", "max_output_tokens", "maxOutputTokens")
 		item.Capabilities = stringList(value["capabilities"])
 		item.SupportEfforts = stringList(value["support_efforts"], value["supportEfforts"])
 		item.AdaptiveThinking = value["adaptive_thinking"] == true || value["adaptiveThinking"] == true

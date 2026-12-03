@@ -66,9 +66,19 @@ type Options struct {
 	// Resolver overrides DNS for outbound plugin requests. Nil means the system
 	// resolver; a test supplies one to exercise rebinding deterministically.
 	Resolver *net.Resolver
-	// Official is the build-time allowlist of bundled plugin content digests.
-	// A nil allowlist leaves bundled plugins without v2 privileges.
+	// Official is the flat build-time allowlist of official plugin content
+	// digests. A nil allowlist leaves official plugins without v2 privileges.
 	Official OfficialDigests
+	// OfficialSets is the versioned multi-digest allowlist. When set it is
+	// authoritative per version: a digest is accepted only for the manifest
+	// version that shipped it, which is what lets one table carry both the
+	// current digests and the historic digests an upgrade from an older core
+	// must still accept.
+	OfficialSets OfficialDigestSets
+	// OfficialCatalog supplies the lightweight offline guidance entries for
+	// official plugins that may not be installed. The updates page merges it
+	// with the verified online catalog.
+	OfficialCatalog func() []OfficialCatalogEntry
 	// OfficialKeys holds trusted Ed25519 public keys used to verify signed
 	// standalone official plugin updates.
 	OfficialKeys map[string]ed25519.PublicKey
@@ -94,6 +104,23 @@ func WithBundled(load func() (map[string]map[string][]byte, error)) Option {
 // when it is disabled, faulted or shut down.
 func WithStopPluginWork(stop func(ctx context.Context, id string) error) Option {
 	return func(o *Options) { o.StopPluginWork = stop }
+}
+
+// WithOfficialCatalog attaches the offline official plugin guidance entries.
+func WithOfficialCatalog(catalog func() []OfficialCatalogEntry) Option {
+	return func(o *Options) { o.OfficialCatalog = catalog }
+}
+
+// OfficialCatalogEntries returns the offline guidance entries injected at
+// construction, or nil when the core did not supply one.
+func (m *Manager) OfficialCatalogEntries() []OfficialCatalogEntry {
+	m.mu.Lock()
+	load := m.officialCatalogFunc
+	m.mu.Unlock()
+	if load == nil {
+		return nil
+	}
+	return load()
 }
 
 // WithResolver replaces the resolver used for outbound plugin requests. Tests
@@ -230,8 +257,10 @@ type Manager struct {
 	now      func() time.Time
 	gates    []EnableGate
 
-	officialDigests OfficialDigests
-	officialKeys    map[string]ed25519.PublicKey
+	officialDigests     OfficialDigests
+	officialDigestSets  OfficialDigestSets
+	officialCatalogFunc func() []OfficialCatalogEntry
+	officialKeys        map[string]ed25519.PublicKey
 	// officialSet holds the embedded allowlist loaded once; the atomic pointer
 	// lets a test-supplied loader be invalidated without recreating the manager.
 	officialSet atomic.Pointer[officialDigestSet]
@@ -322,27 +351,29 @@ func New(db *sql.DB, safe func() bool, options ...Option) (*Manager, error) {
 		upd = newPluginUpdater(opts.Updater)
 	}
 	manager := &Manager{
-		platform:         runtime.GOOS,
-		db:               db,
-		safe:             safe,
-		dataDir:          opts.DataDir,
-		host:             opts.HostVersion,
-		core:             opts.Core,
-		vault:            opts.Vault,
-		bundled:          opts.Bundled,
-		officialDigests:  opts.Official,
-		officialKeys:     officialKeys,
-		updater:          upd,
-		stopPluginWork:   opts.StopPluginWork,
-		views:            map[string]map[string]*browserView{},
-		commands:         map[string]command{},
-		sessionWatches:   map[string]map[string]int{},
-		sessionWatchGens: map[string]map[string]uint64{},
-		devWatches:       map[string]*devWatch{},
-		now:              opts.Now,
-		entries:          make(map[string]*entry),
-		tokens:           make(map[string]string),
-		lookup:           opts.Resolver,
+		platform:            runtime.GOOS,
+		db:                  db,
+		safe:                safe,
+		dataDir:             opts.DataDir,
+		host:                opts.HostVersion,
+		core:                opts.Core,
+		vault:               opts.Vault,
+		bundled:             opts.Bundled,
+		officialDigests:     opts.Official,
+		officialDigestSets:  opts.OfficialSets,
+		officialCatalogFunc: opts.OfficialCatalog,
+		officialKeys:        officialKeys,
+		updater:             upd,
+		stopPluginWork:      opts.StopPluginWork,
+		views:               map[string]map[string]*browserView{},
+		commands:            map[string]command{},
+		sessionWatches:      map[string]map[string]int{},
+		sessionWatchGens:    map[string]map[string]uint64{},
+		devWatches:          map[string]*devWatch{},
+		now:                 opts.Now,
+		entries:             make(map[string]*entry),
+		tokens:              make(map[string]string),
+		lookup:              opts.Resolver,
 	}
 	manager.activitySweep.Store(activityNow.Unix())
 	if err := manager.load(); err != nil {
@@ -1091,12 +1122,8 @@ func (m *Manager) disableInternal(ctx context.Context, id string, clearPending b
 	errText := item.errText
 	item.updated = m.now()
 	dir := item.dir
-	item.pendingUpdate = nil
 	delete(m.tokens, id)
 	m.mu.Unlock()
-	if clearPending {
-		m.clearPendingUpdateFiles(id, dir)
-	}
 	// Views, commands, session subscriptions, staged files and background work
 	// belong to the running instance, not to the install, so they are dropped
 	// with the token. A disabled plugin must not leave a view alive, a command
@@ -1116,6 +1143,17 @@ func (m *Manager) disableInternal(ctx context.Context, id string, clearPending b
 	m.purgeStagedAndRecord(ctx, id, ActivityDisable, "插件已停用，但暂存附件未能清理：", m.now())
 	if err := setState(ctx, m.db, id, StateDisabled, false, errText, m.now()); err != nil {
 		return apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件状态")
+	}
+	// Only drop pendingUpdate and its `.previous` backup after SQLite durably
+	// recorded desired=false; otherwise a failed write or crash would restart
+	// with desired=true and no rollback backup left on disk.
+	if clearPending {
+		m.mu.Lock()
+		if cur := m.entries[id]; cur == item {
+			cur.pendingUpdate = nil
+		}
+		m.mu.Unlock()
+		m.clearPendingUpdateFiles(id, dir)
 	}
 	_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停用", m.now())
 	m.notifyChange()
@@ -1167,11 +1205,9 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 		item.errText = ""
 	}
 	item.uninstalling = true
-	item.pendingUpdate = nil
 	item.updated = now
 	delete(m.tokens, id)
 	m.mu.Unlock()
-	m.clearPendingUpdateFiles(id, dir)
 	defer func() {
 		m.mu.Lock()
 		if cur := m.entries[id]; cur == item {
@@ -1194,6 +1230,12 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	if err := setState(ctx, m.db, id, StateDisabled, false, "", now); err != nil {
 		return apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件状态，插件仍保持停用")
 	}
+	m.mu.Lock()
+	if cur := m.entries[id]; cur == item {
+		cur.pendingUpdate = nil
+	}
+	m.mu.Unlock()
+	m.clearPendingUpdateFiles(id, dir)
 	_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停用插件并撤销令牌", now)
 
 	// Serialize all durable cleanup (external hook, vault, storage clear and

@@ -304,6 +304,9 @@ func (m *Manager) StartAutoUpdateCheck() {
 
 // UpdateStatus returns the cached plugin update check evaluated against the
 // currently installed plugin versions, grants, host version and safe mode.
+// Before any online check has succeeded (or when the check failed), the offline
+// official catalog entries fill the items map as first-install offers, so the
+// page can present every official plugin on demand even with no network.
 func (m *Manager) UpdateStatus() UpdateStatus {
 	if m.updater == nil {
 		return UpdateStatus{State: UpdateStateIdle, Items: map[string]UpdateItem{}}
@@ -331,9 +334,6 @@ func (m *Manager) UpdateStatus() UpdateStatus {
 	if !checkedAt.IsZero() {
 		out.CheckedAt = checkedAt.UTC().Format(time.RFC3339)
 	}
-	if catalog == nil {
-		return out
-	}
 
 	m.mu.Lock()
 	host := m.host
@@ -349,7 +349,7 @@ func (m *Manager) UpdateStatus() UpdateStatus {
 	installedIDs := make(map[string]bool, len(installed))
 	for _, item := range installed {
 		installedIDs[item.manifest.ID] = true
-		if item.source != SourceBundled {
+		if catalog == nil || item.source != SourceBundled {
 			continue
 		}
 		remote, ok := catalog.Find(item.manifest.ID)
@@ -363,19 +363,65 @@ func (m *Manager) UpdateStatus() UpdateStatus {
 			out.AvailableCount++
 		}
 	}
-	// Official plugins that are not installed (including uninstalled tombstones)
-	// show up as first-install offers so the page can surface the full catalog.
-	for _, remote := range catalog.AllPlugins() {
-		if installedIDs[remote.ID] {
-			continue
+	if catalog != nil {
+		// Official plugins that are not installed (including uninstalled
+		// tombstones) show up as first-install offers so the page can surface the
+		// full catalog.
+		for _, remote := range catalog.AllPlugins() {
+			if installedIDs[remote.ID] {
+				continue
+			}
+			item := m.evaluateFirstInstall(remote, host, safe)
+			out.Items[remote.ID] = item
+			if item.InstallAvailable {
+				out.AvailableCount++
+			}
 		}
-		item := m.evaluateFirstInstall(remote, host, safe)
-		out.Items[remote.ID] = item
-		if item.InstallAvailable {
-			out.AvailableCount++
+	}
+	// Offline guidance: with no verified online catalog yet, the compiled
+	// official catalog offers first installs too. The entries carry no archive
+	// metadata, so applying one still requires a signed-catalog check first.
+	if catalog == nil || len(catalog.AllPlugins()) == 0 {
+		for _, entry := range m.OfficialCatalogEntries() {
+			if installedIDs[entry.ID] {
+				continue
+			}
+			if _, exists := out.Items[entry.ID]; exists {
+				continue
+			}
+			item := m.evaluateOfflineEntry(entry, host, safe)
+			out.Items[entry.ID] = item
 		}
 	}
 	return out
+}
+
+// evaluateOfflineEntry builds the offline guidance offer for one compiled
+// catalog entry. The item is always InstallAvailable=false with the guidance
+// reason: there is no signed archive to download until the online check lands.
+func (m *Manager) evaluateOfflineEntry(entry OfficialCatalogEntry, host string, safe bool) UpdateItem {
+	hostOK := host == "" || hostVersionListSupports(entry.HostVersions, host)
+	added, addedPriv := diffCapabilities(nil, entry.Capabilities)
+	res := UpdateItem{
+		PluginID:          entry.ID,
+		Name:              entry.Name,
+		CurrentVersion:    "",
+		LatestVersion:     entry.Version,
+		UpdateAvailable:   false,
+		NeedsConsent:      len(added) > 0,
+		AddedCapabilities: added,
+		AddedPrivileged:   addedPriv,
+		MinCoreVersion:    entry.MinCoreVersion,
+		HostCompatible:    hostOK,
+		Installed:         false,
+		InstallAvailable:  false,
+		Description:       entry.Description,
+		Capabilities:      append([]string(nil), entry.Capabilities...),
+		APIVersion:        entry.APIVersion,
+		CannotApplyReason: "官方插件按需安装需要先联网检查签名目录；请点击检查更新后一键安装",
+	}
+	_ = safe
+	return res
 }
 
 // evaluateFirstInstall builds the catalog offer for one not-installed official
@@ -735,7 +781,7 @@ func (m *Manager) ApplyUpdate(ctx context.Context, id string, req UpdateRequest)
 	if closed {
 		return Plugin{}, m.closedError()
 	}
-	if ok && live != nil && live.pendingUpdate != nil {
+	if ok && snapshot.pendingUpdate != nil {
 		// Refuse before any compatibility evaluation or download: a pending
 		// activation still owns the rollback backup, and overwriting it would
 		// turn a recoverable failure into a lost previous version.
@@ -1529,7 +1575,7 @@ func (m *Manager) commitPendingOfficialUpdate(id, token string, rev int64, hasRe
 		m.mu.Unlock()
 		return false, false
 	}
-	if hasRev && item.pendingUpdate.NewRevision != rev && item.revision != rev {
+	if !hasRev || rev <= 0 || item.revision != rev || item.pendingUpdate.NewRevision != rev {
 		m.mu.Unlock()
 		return false, true
 	}

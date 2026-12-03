@@ -1,4 +1,4 @@
-package future
+package workspace
 
 import (
 	"context"
@@ -58,6 +58,33 @@ type Workspace struct {
 }
 
 var localID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
+
+type CompactionPolicy struct {
+	Idle                time.Duration
+	Enabled             bool
+	NativeVerified      bool
+	TowerWorkerVerified bool
+}
+type SessionState struct {
+	LastActivity                                                   time.Time
+	MainBusy, ToolBusy, ApprovalPending, Recovering, WorkerRunning bool
+	Revision                                                       string
+}
+
+func (p CompactionPolicy) Eligible(now time.Time, s SessionState) bool {
+	idle := p.Idle
+	if idle == 0 {
+		idle = 25 * time.Minute
+	}
+	return p.Enabled && p.NativeVerified && (!s.WorkerRunning || p.TowerWorkerVerified) && !s.MainBusy && !s.ToolBusy && !s.ApprovalPending && !s.Recovering && s.Revision != "" && !s.LastActivity.IsZero() && now.Sub(s.LastActivity) >= idle
+}
+
+type PaneBinding struct{ HostID, SessionID, ProjectID, Worktree string }
+type ReviewerRoute struct {
+	ModelID     string
+	Role        string
+	Enforcement string
+}
 
 func NewWorkspace(db *sql.DB, safe func() bool, dispatch func(func() error) error) (*Workspace, error) {
 	err := storage.Migrate(db, "workspace", []string{`CREATE TABLE workspace_sessions(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,data TEXT NOT NULL); CREATE TABLE compaction_policies(id TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE workspace_layout(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);`})

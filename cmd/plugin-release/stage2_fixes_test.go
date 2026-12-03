@@ -30,6 +30,7 @@ func TestPreserveHostUIFromCarriesEntryAndArchive(t *testing.T) {
 	hostUIDir := writeHostUIDir(t)
 	if err := runPackage([]string{
 		"--out", dirA,
+		"--plugins-dir", "../../plugins",
 		"--key-file", keyFile,
 		"--host-ui-dir", hostUIDir,
 		"--host-ui-version", "1.2.3",
@@ -42,6 +43,7 @@ func TestPreserveHostUIFromCarriesEntryAndArchive(t *testing.T) {
 	dirB := t.TempDir()
 	if err := runPackage([]string{
 		"--out", dirB,
+		"--plugins-dir", "../../plugins",
 		"--key-file", keyFile,
 		"--preserve-host-ui-from", filepath.Join(dirA, plugins.PluginManifestAssetName),
 		"--published-at", "2026-12-03T01:00:00Z",
@@ -293,5 +295,29 @@ func TestRound3HostUIVersionRejectsBuildMetadataPlus(t *testing.T) {
 	}
 	if _, err := loadHostUIPackage(dir, "1.2.3+build.1", "0.2.15", "", "2026-12-03T00:00:00Z"); err == nil {
 		t.Fatal("loadHostUIPackage must reject hostUi version containing '+' build metadata")
+	}
+}
+
+func TestIsLegacyV0214ManifestRejectsUnknownNestedKeys(t *testing.T) {
+	baseManifest := plugins.Manifest{
+		ID:           "kimicode-plus.nested-check",
+		Name:         "Nested Check",
+		Version:      "1.0.0",
+		APIVersion:   2,
+		HostVersions: []string{"1.*"},
+		Entry:        plugins.Entry{Renderer: "renderer.js"},
+		Capabilities: []string{"storage"},
+	}
+	legacyRaw := []byte(`{"id":"kimicode-plus.nested-check","name":"Nested Check","version":"1.0.0","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["storage"]}`)
+	if !isLegacyV0214Manifest(legacyRaw, baseManifest) {
+		t.Fatal("expected valid v0.2.14 manifest to be classified as legacy")
+	}
+	withEntryFrame := []byte(`{"id":"kimicode-plus.nested-check","name":"Nested Check","version":"1.0.0","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js","frame":"panel.html"},"capabilities":["storage"]}`)
+	if isLegacyV0214Manifest(withEntryFrame, baseManifest) {
+		t.Fatal("manifest with nested entry.frame must NOT be classified as legacy v0.2.14")
+	}
+	withUpstreamExtra := []byte(`{"id":"kimicode-plus.nested-check","name":"Nested Check","version":"1.0.0","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"upstream":{"repo":"a/b","branch":"main"},"capabilities":["storage"]}`)
+	if isLegacyV0214Manifest(withUpstreamExtra, baseManifest) {
+		t.Fatal("manifest with unknown nested upstream key must NOT be classified as legacy v0.2.14")
 	}
 }

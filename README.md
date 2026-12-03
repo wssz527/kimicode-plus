@@ -135,8 +135,8 @@ go run ./cmd/enhanced-kimi --data-dir ./work/development --port 43125
 | `internal/desktop` | KAP 会话/事件、供应商模型能力读写、规划接入、原生运行时 RPC、自动化调度与回执、余额聚合服务 |
 | `internal/quota` | Kimi Code 订阅与加油包额度、DeepSeek / Moonshot / BigModel / 本机 Magpie 余额读取与身份级回退 |
 | `internal/scheduler` | 持久化定时任务调度引擎、错过补跑/跳过判定、单任务互斥与运行记录 |
-| `internal/future` | 会话引用、Worktree、策略、浏览器隔离数据和权限 |
-| `internal/plugins`、`plugins` | 可信 Go 插件能力门禁、安装期摘要固化、开源声明读取与内嵌预装插件（Monitor、KCT、规划、定时任务） |
+| `internal/workspace`、`internal/browserstore` | 本地会话引用、Worktree 与压缩策略；隔离加密浏览器数据与迁移预览 |
+| `internal/plugins`、`plugins` | 可信 Go 插件能力门禁、安装期摘要固化、开源声明读取；核心零内嵌，官方插件经签名目录按需安装 |
 | `internal/updater` | CNB 镜像优先、GitHub 兜底的双源检查、SHA-256 校验、跨平台安全自替换与重启 |
 | `adapters` | 浏览器兼容 TypeScript 适配契约与夹具 |
 | `web/src/host-entry.tsx` | 独立管理页与原生 surface 的可装配 ES 模块 |

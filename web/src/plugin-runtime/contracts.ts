@@ -438,6 +438,21 @@ export function findComposerToolbarAnchor(document: Document): Element | null {
   );
 }
 
+export function findProviderFormAnchor(document: Document): Element | null {
+  const panel = findOfficialSettingsPanel(document, "providers");
+  const scope = panel && !hasActiveSettingsSubpage(panel) ? panel : null;
+  const forms = Array.from((scope ?? document).querySelectorAll(".pf"))
+    .filter(node => !isInjectedSettingsNode(node) && !isElementHidden(node, scope));
+  const editForm = forms.find(node => !node.closest(".ap") && Boolean(node.querySelector(".pmt, .pf-back, .pf-nav, .pf-head-sticky")))
+    ?? forms[0]
+    ?? null;
+  if (editForm) return editForm;
+  if (scope) return scope;
+  const addPage = Array.from(document.querySelectorAll(".ap"))
+    .find(node => !isInjectedSettingsNode(node) && !isElementHidden(node)) ?? null;
+  return addPage;
+}
+
 export type SettingsSlotTarget = {
   container: Element;
   anchor?: Element | null;
@@ -446,9 +461,31 @@ export type SettingsSlotTarget = {
 
 export function resolveSettingsSlotTarget(
   document: Document,
-  section: "account" | "agent-permissions" | "agent-subagent" | "lab" | "plugins" | "general",
+  section: "account" | "agent-permissions" | "agent-subagent" | "lab" | "plugins" | "general" | "cache",
   fallbackHost?: Element | null,
 ): SettingsSlotTarget | null {
+  if (section === "cache") {
+    const cacheTarget = document.querySelector("[data-ekd-settings-slot-target='cache'], [data-ekd-settings-root='cache'], [data-ekd-section='cache']");
+    if (cacheTarget && !isElementHidden(cacheTarget)) {
+      return { container: cacheTarget, anchor: null, fallback: false };
+    }
+    const cacheTab = document.querySelector("[data-ekd-settings-tab='cache']");
+    if (cacheTab && isOfficialSettingsTabSelected(cacheTab)) {
+      const mount = document.querySelector(".ekd-settings-mount");
+      if (mount) {
+        return { container: mount, anchor: null, fallback: false };
+      }
+    }
+    const fallback =
+      fallbackHost
+      ?? document.querySelector("[data-ekd-settings-slot-fallback]")
+      ?? document.querySelector(".ekd-settings-mount")
+      ?? null;
+    if (fallback) {
+      return { container: fallback, anchor: null, fallback: true };
+    }
+    return null;
+  }
   const tabKey: Exclude<OfficialSettingsTabKey, "archived"> =
     section === "agent-permissions" || section === "agent-subagent" ? "agent" : section;
   const panel = findOfficialSettingsPanel(document, tabKey);

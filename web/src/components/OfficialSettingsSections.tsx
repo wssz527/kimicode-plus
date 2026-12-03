@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { api, type PluginActivity, type PluginLegal, type PluginRecord, type PluginUpdateItem } from "../api";
 import { readAddonFeatures, writeAddonFeatures, type AddonFeatures, type NativeHost } from "../native";
 import { syncPluginHost } from "../plugin-runtime/host";
-import { AccountsManagerSection } from "./AccountsSection";
 import { PluginSettings, capabilityLabel } from "./PluginSettings";
 import { Toggle } from "./ui";
 import { errorText } from "./workbench/pieces";
@@ -19,20 +18,6 @@ export function FallbackNotice({ label, reason }: { label: string; reason?: stri
       <span>{reason ? `${label}：${reason}` : `当前无法定位官方「${label}」设置区，恢复后会自动回到原位置。`}</span>
     </p>
   );
-}
-
-/**
- * Mount point rendered at the top of the official "账户" settings tab (and
- * inside KimiCode+ when the official account panel probe is disabled).
- */
-export function AccountSettingsSection({
-  host,
-  fallbackReason,
-}: {
-  host: NativeHost;
-  fallbackReason?: string;
-}) {
-  return <AccountsManagerSection host={host} fallbackReason={fallbackReason} />;
 }
 
 /**

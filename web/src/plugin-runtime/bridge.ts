@@ -124,6 +124,24 @@ const ACTION_CAPABILITY: Record<string, string> = {
   "accounts.switchPreflight": "accounts:manage",
   "accounts.switch": "accounts:manage",
   "accounts.cancelPending": "accounts:manage",
+
+  // Stage 3A core actions (aligned with internal/plugins/capability.go).
+  "agents.pool.get": "config:read",
+  "agents.pool.set": "config:agent:write",
+  "agents.rules.get": "config:read",
+  "agents.rules.set": "config:agent:write",
+  "accounts.saveCurrent": "accounts:manage",
+  "accounts.beginAdd": "accounts:manage",
+  "accounts.completeAdd": "accounts:manage",
+  "accounts.rename": "accounts:manage",
+  "accounts.delete": "accounts:manage",
+  "automation.get": "metrics:read",
+  "automation.set": "automation:manage",
+  "keepalive.session.get": "metrics:read",
+  "keepalive.session.set": "automation:manage",
+  "providers.modelSuggestion": "models:read",
+  "providers.updateModel": "models:write",
+  "providers.updateModels": "models:write",
 };
 
 export function createBridge(options: BridgeOptions): Bridge {
