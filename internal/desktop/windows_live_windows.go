@@ -47,7 +47,11 @@ func attachRunningWindowsMainUnlocked(ctx context.Context, options AttachOptions
 	if err := validateLiveWindowsHost(ctx, options, proc); err != nil {
 		return nil, err
 	}
-	key := windowsLiveAttachKey(proc, options)
+	resolved, err := ResolveHostUIAssets(options.DataDir, options.CoreVersion, DefaultHostUIKeys())
+	if err != nil {
+		return nil, err
+	}
+	key := windowsLiveAttachKeyWithHash(proc, options, resolved.BundleHash)
 	if options.SkipCurrent {
 		state := ReadAttachState(options.DataDir)
 		if recordedKey, _ := state["attachKey"].(string); recordedKey != "" {
@@ -115,15 +119,19 @@ func attachRunningWindowsMainUnlocked(ctx context.Context, options AttachOptions
 		}
 	}
 	attached, err := attachWindowsMain(ctx, WindowsCDPAttachOptions{
-		HostPID: proc.PID, CoreURL: options.CoreURL, PairingToken: options.PairingToken, CoreVersion: options.CoreVersion,
-		Profile: options.Profile, Daily: options.Profile == "", AppVersionOverride: options.AppVersionOverride,
+		HostPID: proc.PID, CoreURL: options.CoreURL, PairingToken: options.PairingToken, DataDir: options.DataDir, CoreVersion: options.CoreVersion,
+		Profile: options.Profile, Daily: options.Profile == "", AppVersionOverride: options.AppVersionOverride, PreResolved: &resolved,
 	}, options.DataDir, InspectorPort, verify)
 	if err != nil {
 		return nil, err
 	}
 	portClosed = true
 	if attached != nil {
-		attached.attachKey = key
+		if attached.bundleHash != "" {
+			attached.attachKey = windowsLiveAttachKeyWithHash(proc, options, attached.bundleHash)
+		} else {
+			attached.attachKey = key
+		}
 		attached.hostStarted = proc.Started
 	}
 	return attached, nil

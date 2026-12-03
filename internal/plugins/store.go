@@ -169,6 +169,22 @@ func saveRecord(ctx context.Context, db *sql.DB, item record) error {
 	return nil
 }
 
+func updateOfficialManifestIfUnchanged(ctx context.Context, db *sql.DB, id, version, source string, officialManifest []byte) (bool, error) {
+	if officialManifest == nil {
+		officialManifest = []byte{}
+	}
+	res, err := db.ExecContext(ctx, `UPDATE plugin_installs SET official_manifest=? WHERE id=? AND version=? AND source=? AND tombstone=0`,
+		officialManifest, id, version, source)
+	if err != nil {
+		return false, fmt.Errorf("update plugin official manifest: %w", err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, nil
+	}
+	return rows > 0, nil
+}
+
 func saveRecordTx(ctx context.Context, tx *sql.Tx, item record) error {
 	capabilities, err := json.Marshal(item.capabilities)
 	if err != nil {
@@ -335,6 +351,7 @@ const (
 	ActivityBlocked    = "ENABLE_BLOCKED"
 	ActivitySafeMode   = "SAFE_MODE"
 	ActivityUpgrade    = "UPGRADE"
+	ActivityDevWatch   = "DEV_WATCH"
 	ActivityRestore    = "RESTORE"
 	ActivityCredential = "CREDENTIAL"
 	ActivityCommand    = "COMMAND"

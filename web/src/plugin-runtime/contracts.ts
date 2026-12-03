@@ -426,6 +426,54 @@ export function findAccountMenuAnchor(document: Document): Element | null {
     ?? null;
 }
 
+export function findComposerToolbarAnchor(document: Document): Element | null {
+  const composer = document.querySelector(".composer");
+  if (!composer) return null;
+  return (
+    composer.querySelector(".composer-toolbar")
+    ?? composer.querySelector(".composer-actions")
+    ?? composer.querySelector(".composer-footer")
+    ?? composer.querySelector(".toolbar")
+    ?? composer
+  );
+}
+
+export type SettingsSlotTarget = {
+  container: Element;
+  anchor?: Element | null;
+  fallback: boolean;
+};
+
+export function resolveSettingsSlotTarget(
+  document: Document,
+  section: "account" | "agent-permissions" | "agent-subagent" | "lab" | "plugins" | "general",
+  fallbackHost?: Element | null,
+): SettingsSlotTarget | null {
+  const tabKey: Exclude<OfficialSettingsTabKey, "archived"> =
+    section === "agent-permissions" || section === "agent-subagent" ? "agent" : section;
+  const panel = findOfficialSettingsPanel(document, tabKey);
+  if (panel && !hasActiveSettingsSubpage(panel)) {
+    if (section === "agent-permissions") {
+      const anchor = findOfficialSettingsSection(panel, document, "settings.agentDefaults");
+      return { container: panel, anchor, fallback: false };
+    }
+    if (section === "agent-subagent") {
+      const anchor = findOfficialSettingsSection(panel, document, "settings.secondaryModelSection");
+      return { container: panel, anchor, fallback: false };
+    }
+    return { container: panel, anchor: null, fallback: false };
+  }
+  const fallback =
+    fallbackHost
+    ?? document.querySelector("[data-ekd-settings-slot-fallback]")
+    ?? document.querySelector(".ekd-settings-mount")
+    ?? null;
+  if (fallback) {
+    return { container: fallback, anchor: null, fallback: true };
+  }
+  return null;
+}
+
 export interface SettingsProbeSummary {
   id: string;
   status: string;

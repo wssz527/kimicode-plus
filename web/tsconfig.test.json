@@ -27,6 +27,7 @@
     "src/lib/pluginCredentials.ts",
     "src/lib/usage.ts",
     "src/plugin-runtime",
+    "src/plugin-sdk",
     "../adapters"
   ]
 }

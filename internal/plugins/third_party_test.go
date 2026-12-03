@@ -29,7 +29,7 @@ func TestLocalV2PluginGrantsAndIntegrity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSlots := []string{"sidebar", "settings", "thinking", "message", "entry", "sidebar-nav", "main-area", "right-panel", "layout"}
+	wantSlots := []string{"sidebar", "settings", "thinking", "message", "entry", "sidebar-nav", "main-area", "right-panel", "layout", "floating", "settings-slot", "composer-toolbar"}
 	request := InstallRequest{Root: source, PackageDigest: previewDigest(t, manager, source), Capabilities: &all, ConfirmPrivileged: true}
 	mux := http.NewServeMux()
 	manager.Register(mux)
@@ -52,7 +52,7 @@ func TestLocalV2PluginGrantsAndIntegrity(t *testing.T) {
 			t.Fatalf("confirmed install: %d %s", response.Code, response.Body)
 		}
 		if installed.Source != SourceLocal || installed.Official || installed.Enabled || installed.APIVersion != 2 ||
-			!reflect.DeepEqual(installed.Capabilities, wantGrants.Names()) || !reflect.DeepEqual(installed.Slots, wantSlots) || len(installed.PrivilegedCapabilities) != 15 {
+			!reflect.DeepEqual(installed.Capabilities, wantGrants.Names()) || !reflect.DeepEqual(installed.Slots, wantSlots) || len(installed.PrivilegedCapabilities) != len(privilegedCapabilities) {
 			t.Fatalf("unexpected local grants: %#v", installed)
 		}
 	}

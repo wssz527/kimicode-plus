@@ -495,9 +495,48 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			changed = true
 			continue
 		}
-		_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "pending", "额度已明确可用，提交续跑", now)
-		_, sendErr := s.sendPrompt(ctx, map[string]any{"id": id, "text": "额度已恢复，请继续上一个未完成的任务。先核对已有结果和工具状态，不要重复已完成的操作。", "mode": "inherit"})
+		if err := saveRecoveryIntent(ctx, s, kind, id, "", revision, "pending", "额度已明确可用，提交续跑", now); err != nil {
+			entry.Status, entry.Note = "ERROR", "无法写入续跑意图，已中止本次提交："+err.Error()
+			entry.NextAt = now.Add(time.Duration(settings.Recovery.IntervalSeconds) * time.Second).Format(time.RFC3339)
+			changed = true
+			continue
+		}
+		resumeMode := "continue"
+		resumeNote := "已通过原生无痕续跑恢复会话；任务结果仍以会话事件为准"
+		_, sendErr := s.kap.ContinueSession(ctx, id)
+		if sendErr != nil && shouldFallbackFromContinue(sendErr) {
+			latestSnap, latestExists, refErr := s.refreshAutomationSnapshot(ctx, id, now)
+			if refErr != nil {
+				sendErr = refErr
+			} else if !latestExists || !latestSnap.quota || contextRevision(latestSnap) != revision || latestSnap.session.Busy || latestSnap.session.MainTurnActive || pendingNativeInteraction(latestSnap) {
+				settings.Recovery.Entries, _ = removeRecovery(settings.Recovery.Entries, kind, id)
+				changed = true
+				_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "cancelled", "降级发送前检测到会话状态已变化，已取消自动续跑", now)
+				continue
+			} else {
+				resumeMode = "prompt"
+				resumeNote = "续跑消息已被官方接收；任务结果仍以会话事件为准"
+				_, sendErr = s.sendPrompt(ctx, map[string]any{"id": id, "text": "额度已恢复，请继续上一个未完成的任务。先核对已有结果和工具状态，不要重复已完成的操作。", "mode": "inherit"})
+			}
+		}
 		if sendErr != nil {
+			if isUncertainRecoveryError(sendErr) {
+				entry.Status = "UNKNOWN"
+				entry.Note = "续跑请求结果未确认，为避免重复发送已暂停重试：" + sendErr.Error()
+				entry.NextAt = ""
+				changed = true
+				_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "unknown", entry.Note, now)
+				continue
+			}
+			var nativeErr *NativeError
+			if errors.As(sendErr, &nativeErr) && nativeErr.NativeCode == 40940 {
+				if latestSnap, latestExists, refErr := s.refreshAutomationSnapshot(ctx, id, now); refErr == nil && (!latestExists || !latestSnap.quota || contextRevision(latestSnap) != revision) {
+					settings.Recovery.Entries, _ = removeRecovery(settings.Recovery.Entries, kind, id)
+					changed = true
+					_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "cancelled", "目标回合已不可续跑且会话已有新进展，已取消自动续跑", now)
+					continue
+				}
+			}
 			entry.Status, entry.Note = "ERROR", sendErr.Error()
 			entry.NextAt = now.Add(time.Duration(settings.Recovery.IntervalSeconds) * time.Second).Format(time.RFC3339)
 			changed = true
@@ -506,7 +545,12 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 		}
 		settings.Recovery.Entries, _ = removeRecovery(settings.Recovery.Entries, kind, id)
 		changed = true
-		_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "completed", "续跑消息已被官方接收；任务结果仍以会话事件为准", now)
+		_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "completed", resumeNote, now)
+		s.bus.Publish("recovery", map[string]any{
+			"type":      "recovery.resumed",
+			"sessionId": id,
+			"mode":      resumeMode,
+		})
 	}
 	if changed {
 		if err = s.storeAutomationSettings(ctx, settings); err != nil {
@@ -515,6 +559,44 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 		s.publishAutomationSettings(settings)
 	}
 	return nil
+}
+
+// shouldFallbackFromContinue distinguishes hosts where native :continue is
+// unsupported from busy, non-continuable (40940), or uncertain transport errors
+// where falling back to a prompt could duplicate work or inject into a newer turn.
+func shouldFallbackFromContinue(err error) bool {
+	if err == nil {
+		return false
+	}
+	var native *NativeError
+	if !errors.As(err, &native) {
+		return false
+	}
+	switch native.Status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return true
+	}
+	if native.NativeCode == 40001 && strings.Contains(strings.ToLower(native.Message), "unsupported action") {
+		return true
+	}
+	return false
+}
+
+// isUncertainRecoveryError reports whether a send failure leaves the server
+// state ambiguous (request may already have been accepted).
+func isUncertainRecoveryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var native *NativeError
+	if errors.As(err, &native) {
+		return false
+	}
+	var transport *kapTransportError
+	if errors.As(err, &transport) {
+		return transport.sent
+	}
+	return true
 }
 
 func managedUsageMonitor(raw json.RawMessage) map[string]any {

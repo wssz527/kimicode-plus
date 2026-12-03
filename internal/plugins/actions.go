@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -126,8 +127,10 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		message := truncate(redact.Text(input.Message), 300)
 		_ = recordActivity(ctx, m.db, id, kind, level+": "+message, m.now())
 		return map[string]any{"logged": true}, nil
+	case action == "report.ready":
+		return m.reportReady(ctx, id, token, r, params)
 	case action == "report.error":
-		return m.reportError(ctx, id, r, params)
+		return m.reportError(ctx, id, token, r, params)
 	case strings.HasPrefix(action, "net."):
 		return m.proxy(ctx, item, grants, vault, action, r, params)
 	case strings.HasPrefix(action, "credentials."):
@@ -231,7 +234,40 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		if err != nil {
 			return nil, err
 		}
-		return m.sessionWatch(ctx, id, stringValue(input["id"]), action == "sessions.watch")
+		agentIDs, err := parseAgentIDs(input["agentIds"])
+		if err != nil {
+			return nil, err
+		}
+		return m.sessionWatch(ctx, id, token, stringValue(input["id"]), agentIDs, action == "sessions.watch")
+	case action == "tasks.watch" || action == "tasks.unwatch":
+		input, err := decodeObject(payload)
+		if err != nil {
+			return nil, err
+		}
+		taskID := stringValue(input["taskId"])
+		if taskID == "" {
+			taskID = stringValue(input["task_id"])
+		}
+		agentID := stringValue(input["agentId"])
+		if agentID == "" {
+			agentID = stringValue(input["agent_id"])
+		}
+		var sinceOffset, tailBytes *int64
+		if v, ok := input["sinceOffset"].(float64); ok && v >= 0 && v == math.Trunc(v) {
+			vv := int64(v)
+			sinceOffset = &vv
+		} else if v, ok := input["since_offset"].(float64); ok && v >= 0 && v == math.Trunc(v) {
+			vv := int64(v)
+			sinceOffset = &vv
+		}
+		if v, ok := input["tailBytes"].(float64); ok && v > 0 && v == math.Trunc(v) {
+			vv := int64(v)
+			tailBytes = &vv
+		} else if v, ok := input["tail_bytes"].(float64); ok && v > 0 && v == math.Trunc(v) {
+			vv := int64(v)
+			tailBytes = &vv
+		}
+		return m.taskWatch(ctx, id, token, stringValue(input["id"]), agentID, taskID, sinceOffset, tailBytes, action == "tasks.watch")
 	case action == "ui.popout":
 		if err := CheckPlatformFeature(m.platformFor(ctx), FeaturePopout); err != nil {
 			return nil, err
@@ -315,7 +351,11 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		}
 		nativePayload, _ = json.Marshal(body)
 	}
-	if action == "sessions.history" || action == "sessions.approve" || action == "sessions.abort" || action == "sessions.diff" {
+	var waitLimitMS int
+	if action == "sessions.history" || action == "sessions.approve" || action == "sessions.abort" || action == "sessions.diff" ||
+		action == "sessions.prompts" || action == "sessions.wait" || action == "sessions.continue" ||
+		action == "tools.list" || action == "mcp.servers" || action == "mcp.test" ||
+		action == "tasks.list" || action == "tasks.stop" {
 		input, err := decodeObject(payload)
 		if err != nil {
 			return nil, err
@@ -323,7 +363,24 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		if err := validateSessionAction(action, input); err != nil {
 			return nil, err
 		}
+		if action == "sessions.wait" {
+			if v, ok := input["timeoutMs"].(float64); ok && v > 0 {
+				waitLimitMS = int(v)
+			} else {
+				waitLimitMS = pluginWaitLimit
+			}
+		}
 		nativePayload, _ = json.Marshal(forwardParams(action, input))
+	}
+	callCtx := ctx
+	if action == "sessions.wait" {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, time.Duration(waitLimitMS+1000)*time.Millisecond)
+		untrack := m.trackInflightCancel(id, cancel)
+		defer func() {
+			untrack()
+			cancel()
+		}()
 	}
 	var value any
 	if strings.HasPrefix(action, "schedule.") && action != "schedule.checkGit" {
@@ -335,9 +392,9 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		if err := m.verifyPrivilege(item); err != nil {
 			return nil, err
 		}
-		value, err = core.Action(ctx, native, nativePayload)
+		value, err = core.Action(callCtx, native, nativePayload)
 	} else {
-		value, err = core.Action(ctx, native, nativePayload)
+		value, err = core.Action(callCtx, native, nativePayload)
 	}
 	if err != nil {
 		return nil, coreFailure(action, err)
@@ -376,11 +433,45 @@ func (m *Manager) runtimeInfo(ctx context.Context, item entry) map[string]any {
 //
 // The failure goes through fail() rather than Disable(): Disable clears errText,
 // which would leave a faulted plugin listed as "disabled" with no explanation.
-func (m *Manager) reportError(ctx context.Context, id string, r *http.Request, params json.RawMessage) (any, error) {
+func (m *Manager) reportReady(ctx context.Context, id, token string, r *http.Request, params json.RawMessage) (any, error) {
 	var input struct {
-		Message string `json:"message"`
-		Code    string `json:"code"`
-		Fatal   bool   `json:"fatal"`
+		Revision any `json:"revision"`
+	}
+	if len(params) > 0 || r != nil {
+		_ = decodeInto(ctx, r, params, &input)
+	}
+	rev, hasRev := parseOptionalInt64(input.Revision)
+	committed, stale := m.commitPendingOfficialUpdate(id, token, rev, hasRev)
+	if stale {
+		return map[string]any{"recorded": false, "stale": true, "committed": false}, nil
+	}
+	return map[string]any{"recorded": true, "committed": committed}, nil
+}
+
+func parseOptionalInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case float64:
+		if n == math.Trunc(n) && n > 0 {
+			return int64(n), true
+		}
+	case int64:
+		if n > 0 {
+			return n, true
+		}
+	case int:
+		if n > 0 {
+			return int64(n), true
+		}
+	}
+	return 0, false
+}
+
+func (m *Manager) reportError(ctx context.Context, id, token string, r *http.Request, params json.RawMessage) (any, error) {
+	var input struct {
+		Message  string `json:"message"`
+		Code     string `json:"code"`
+		Fatal    bool   `json:"fatal"`
+		Revision any    `json:"revision"`
 	}
 	if err := decodeInto(ctx, r, params, &input); err != nil {
 		return nil, err
@@ -394,16 +485,67 @@ func (m *Manager) reportError(ctx context.Context, id string, r *http.Request, p
 	if code != "" {
 		detail = code + ": " + message
 	}
+	rev, hasRev := parseOptionalInt64(input.Revision)
 	if !input.Fatal {
+		m.mu.Lock()
+		live := m.entries[id]
+		stale := live == nil || !subtleEqual(m.tokens[id], token) || (hasRev && live.revision != rev)
+		m.mu.Unlock()
+		if stale {
+			return map[string]any{"recorded": false, "stale": true}, nil
+		}
 		_ = recordActivity(ctx, m.db, id, ActivityError, detail, m.now())
 		return map[string]any{"recorded": true}, nil
 	}
-	// A plugin that is already stopped keeps its recorded reason: a late report
-	// from a dying renderer must not overwrite the first, more specific one.
+
+	// Hold the lifecycle lock across identity/revision verification, pending-update
+	// rollback, and faulting so a delayed report from an older renderer instance can
+	// never fault or roll back a newer enabled revision.
+	m.installMu.Lock()
+	defer m.installMu.Unlock()
+
 	m.mu.Lock()
 	item := m.entries[id]
-	alreadyStopped := item == nil || (item.state != StateEnabled && item.errText != "")
+	if item == nil || !subtleEqual(m.tokens[id], token) || (hasRev && item.revision != rev) {
+		m.mu.Unlock()
+		return map[string]any{"recorded": false, "stale": true, "stopped": false}, nil
+	}
+	hasPending := item.pendingUpdate != nil
+	alreadyStopped := item.state != StateEnabled && item.errText != ""
 	m.mu.Unlock()
+
+	if hasPending {
+		rolledBack, deferred, restoredVersion, state := m.tryRollbackPendingOfficialUpdateLocked(ctx, id, token, rev, hasRev, detail)
+		if rolledBack {
+			return map[string]any{
+				"recorded":        true,
+				"stopped":         false,
+				"rolledBack":      true,
+				"restoredVersion": restoredVersion,
+				"state":           state,
+			}, nil
+		}
+		if deferred {
+			return map[string]any{
+				"recorded":         true,
+				"stopped":          true,
+				"rolledBack":       false,
+				"rollbackDeferred": true,
+				"state":            state,
+			}, nil
+		}
+		// The pending update existed but the rollback failed (backup refused or
+		// unrestorable): report rolledBack=false with the post-rollback state so
+		// the renderer shows a failure, not a recovery.
+		if state != "" {
+			return map[string]any{
+				"recorded":   true,
+				"stopped":    true,
+				"rolledBack": false,
+				"state":      state,
+			}, nil
+		}
+	}
 	if alreadyStopped {
 		_ = recordActivity(ctx, m.db, id, ActivityError, detail, m.now())
 		return map[string]any{"recorded": true, "stopped": false}, nil

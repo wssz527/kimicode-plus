@@ -15,11 +15,53 @@ import { NativeSettings } from "./components/NativeSettings";
 import { SessionGrid } from "./components/SessionGrid";
 import "./styles/surfaces.css";
 import "./styles/plugin-surfaces.css";
+import "./plugin-runtime/ui/kit.css";
+import kitStylesRaw from "./plugin-runtime/ui/kit.css?raw";
+import { defaultTheme } from "./plugin-runtime/runtime";
+import {
+  ensureUIKitStyles as ensureKitStylesInternal,
+  KIT_STYLE_ATTRIBUTE,
+  type UIKitStylesHandle,
+  type UIKitStylesOptions,
+} from "./plugin-runtime/ui/kit";
+
+export const UI_KIT_STYLES: string = kitStylesRaw;
+export { KIT_STYLE_ATTRIBUTE };
+export type { UIKitStylesHandle, UIKitStylesOptions };
+
+export function ensureUIKitStyles(
+  target?: Document | ShadowRoot | null,
+  options: UIKitStylesOptions = {},
+): UIKitStylesHandle {
+  return ensureKitStylesInternal(target, {
+    cssText: options.cssText ?? UI_KIT_STYLES,
+    theme: options.theme ?? defaultTheme,
+  });
+}
 
 export { createCoreTransport, createEventChannel, createNativeHost };
 // The plugin runtime has exactly one implementation, exported here so the
 // renderer loads it instead of shipping a copy.
-export { createPluginRuntime } from "./plugin-runtime/runtime";
+export {
+  createPluginRuntime,
+  DARK_THEME_TOKENS,
+  defaultTheme,
+  ensureFloatingLayer,
+  LIGHT_THEME_TOKENS,
+  SETTINGS_SLOT_SECTIONS,
+  shouldActivateOnStartup,
+} from "./plugin-runtime/runtime";
+export {
+  createFaultBreaker,
+  DEFAULT_FAULT_LIMIT,
+  DEFAULT_FAULT_WINDOW_MS,
+  isPassiveRefusal,
+  PASSIVE_REFUSAL_CODES,
+  PluginFaultBreaker,
+} from "./plugin-runtime/fault-breaker";
+export type { FaultBreakerOptions, FaultDecision } from "./plugin-runtime/fault-breaker";
+export { createUIKit } from "./plugin-runtime/ui/kit";
+export { createSchemaSettingsModule, renderSchemaSettings } from "./plugin-runtime/schema-settings";
 export { createEntryMountManager, mountMainAreaSurface } from "./plugin-runtime/entries";
 export type { EntryMountManager, EntryPlan, EntrySurfaceGates, MainAreaMountOptions, SidebarNavPlan } from "./plugin-runtime/entries";
 export {
@@ -28,6 +70,7 @@ export {
   evaluateDOMContracts,
   findAccountMenuAnchor,
   findChatHeaderTail,
+  findComposerToolbarAnchor,
   findOfficialSettingsPanel,
   findOfficialSettingsSection,
   findOfficialSettingsTab,
@@ -40,6 +83,7 @@ export {
   hasActiveSettingsSubpage,
   isOfficialSettingsTabSelected,
   resolveOfficialTexts,
+  resolveSettingsSlotTarget,
 } from "./plugin-runtime/contracts";
 export type {
   ContractProbeStatus,
@@ -48,6 +92,7 @@ export type {
   DOMContractState,
   OfficialSettingsTabKey,
   SettingsDialogParts,
+  SettingsSlotTarget,
 } from "./plugin-runtime/contracts";
 export { loadModule as loadPluginModule, entryPath as pluginEntryPath } from "./plugin-runtime/loader";
 export {
@@ -174,6 +219,9 @@ export function mountEnhancement(element: HTMLElement, options: MountOptions): E
   const shadow = element.shadowRoot ?? element.attachShadow({ mode: "open" });
   for (const node of Array.from(shadow.children)) node.remove();
   const styles = createStyles(options);
+  const shadowKitStyles = options.stylesheetText?.includes(".ekdp-kit-btn")
+    ? null
+    : ensureUIKitStyles(shadow);
   const container = document.createElement("div");
   container.className = `ekd-root ekd-mount${embed ? " is-embedded" : ""}`;
   const releaseTheme = watchColorScheme(container, document, options.colorScheme);
@@ -206,6 +254,7 @@ export function mountEnhancement(element: HTMLElement, options: MountOptions): E
       } finally {
         container.remove();
         styles.remove();
+        shadowKitStyles?.dispose();
         if (element.dataset.ekdEmbedded === "true") {
           if (priorEmbeddedAttr === null) delete element.dataset.ekdEmbedded;
           else element.dataset.ekdEmbedded = priorEmbeddedAttr;
@@ -252,6 +301,9 @@ export function mountSurface(element: HTMLElement, surface: SurfaceName, options
   const shadow = element.shadowRoot ?? element.attachShadow({ mode: "open" });
   shadow.replaceChildren();
   const styles = createStyles(options);
+  const shadowKitStyles = options.stylesheetText?.includes(".ekdp-kit-btn")
+    ? null
+    : ensureUIKitStyles(shadow);
   const container = document.createElement("div");
   container.className = `ekd-root ekd-surface ekd-surface-${surface}`;
   const releaseTheme = watchColorScheme(container, element.ownerDocument, options.colorScheme);
@@ -295,6 +347,7 @@ export function mountSurface(element: HTMLElement, surface: SurfaceName, options
       root.unmount();
       container.remove();
       styles.remove();
+      shadowKitStyles?.dispose();
       if (mounts.get(element) === handle) mounts.delete(element);
       releaseTransport?.();
     },

@@ -26,9 +26,16 @@ func TestBootstrapConfigCarriesRuntimePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	testAssets := HostUIAssets{
+		Source:         "embedded",
+		Version:        "embedded",
+		ModuleJS:       "module",
+		CSS:            "css",
+		RendererBundle: rendererBundle,
+	}
 	config, err := bootstrapConfig(AttachOptions{
 		CoreURL: "http://127.0.0.1:9", PairingToken: strings.Repeat("t", 48), DataDir: dir,
-	}, "1.3.7", "1.3.7", SupportedElectron, "module", "css")
+	}, "1.3.7", "1.3.7", SupportedElectron, testAssets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,9 +62,10 @@ func TestBootstrapConfigCarriesRuntimePath(t *testing.T) {
 // payload must then omit it rather than carry an empty string the host would try
 // to read on every renewal.
 func TestBootstrapConfigOmitsRuntimePathWithoutDataDir(t *testing.T) {
+	testAssets := HostUIAssets{Source: "embedded", Version: "embedded", ModuleJS: "module", CSS: "css", RendererBundle: rendererBundle}
 	config, err := bootstrapConfig(AttachOptions{
 		CoreURL: "http://127.0.0.1:9", PairingToken: strings.Repeat("t", 48),
-	}, "1.3.7", "1.3.7", SupportedElectron, "module", "css")
+	}, "1.3.7", "1.3.7", SupportedElectron, testAssets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,9 +96,10 @@ func TestBootstrapSeparatesRuntimePathFromMainBridge(t *testing.T) {
 }
 
 func TestBootstrapConfigCarriesCoreVersion(t *testing.T) {
+	testAssets := HostUIAssets{Source: "embedded", Version: "embedded", ModuleJS: "module", CSS: "css", RendererBundle: rendererBundle}
 	withVersion, err := bootstrapConfig(AttachOptions{
 		CoreURL: "http://127.0.0.1:9", PairingToken: strings.Repeat("t", 48), CoreVersion: "0.2.7",
-	}, "1.3.7", "1.3.7", SupportedElectron, "module", "css")
+	}, "1.3.7", "1.3.7", SupportedElectron, testAssets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +108,7 @@ func TestBootstrapConfigCarriesCoreVersion(t *testing.T) {
 	}
 	withoutVersion, err := bootstrapConfig(AttachOptions{
 		CoreURL: "http://127.0.0.1:9", PairingToken: strings.Repeat("t", 48),
-	}, "1.3.7", "1.3.7", SupportedElectron, "module", "css")
+	}, "1.3.7", "1.3.7", SupportedElectron, testAssets)
 	if err != nil {
 		t.Fatal(err)
 	}

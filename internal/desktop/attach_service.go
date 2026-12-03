@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"time"
 )
 
 func ManagedUpdateExecutable(dataDir string) string {
@@ -111,6 +112,174 @@ func (s *NativeService) disableAttach() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{"agent": state}, nil
+}
+
+// ReattachHostUISync synchronously re-attaches a running installed host after a
+// host-ui hot-update commit or rollback, returning any attach error so
+// HostUIManager.Apply can roll back automatically before discarding the previous
+// known-good bundle. When no host is currently running or installed, it returns
+// nil so the new bundle is picked up on the next launch.
+func (s *NativeService) ReattachHostUISync(ctx context.Context) error {
+	if !hostPlatformSupported || s.isSafe() {
+		return nil
+	}
+	config := s.attachConfig()
+	if config.DataDir == "" || config.CoreURL == "" || len(config.PairingToken) < AttachTokenMinLength {
+		return nil
+	}
+	isRollback := isHostUIRollbackReattach(ctx)
+	state := ReadAttachState(config.DataDir)
+	allowDaily := config.Profile == ""
+	if isRollback {
+		s.reattachMu.Lock()
+		hasRecorded := s.lastReattachDailySet
+		recordedDaily := s.lastReattachDaily
+		s.reattachMu.Unlock()
+		if state == nil && !hasRecorded {
+			return nil
+		}
+		if daily, ok := state["daily"].(bool); ok {
+			allowDaily = daily
+		} else if hasRecorded {
+			allowDaily = recordedDaily
+		}
+	} else {
+		if state == nil || state["status"] != "installed" {
+			return nil
+		}
+		if daily, ok := state["daily"].(bool); ok {
+			allowDaily = daily
+		}
+		s.reattachMu.Lock()
+		s.lastReattachDaily = allowDaily
+		s.lastReattachDailySet = true
+		s.reattachMu.Unlock()
+	}
+
+	// Detach from caller HTTP cancellation (old bridge closes connections while
+	// swapping in the new bridge), while still honoring NativeService shutdown.
+	opCtx, opCancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+	var stopShutdown func() bool
+	if s.ctx != nil {
+		stopShutdown = context.AfterFunc(s.ctx, opCancel)
+	}
+	defer func() {
+		if stopShutdown != nil {
+			stopShutdown()
+		}
+		opCancel()
+	}()
+
+	s.reattachMu.Lock()
+	attachFn := s.reattachFn
+	s.reattachMu.Unlock()
+	if attachFn == nil {
+		discovered, err := DiscoverHostWithDataDir(opCtx, config.Profile, config.DataDir)
+		if err != nil {
+			return nil
+		}
+		if running, _ := discovered["running"].(bool); !running {
+			return nil
+		}
+		attachFn = AttachOnce
+	}
+
+	s.attachOpMu.Lock()
+	attachCtx, cancel := context.WithTimeout(opCtx, 40*time.Second)
+	res, attachErr := attachFn(attachCtx, AttachOptions{
+		Profile:            config.Profile,
+		CoreURL:            config.CoreURL,
+		PairingToken:       config.PairingToken,
+		DataDir:            config.DataDir,
+		CoreVersion:        config.CoreVersion,
+		AllowDailyInstance: allowDaily,
+		SkipCurrent:        !isRollback,
+	})
+	cancel()
+	s.attachOpMu.Unlock()
+
+	if attachErr == nil && res != nil && res.Status != "" && res.Status != "installed" && res.Status != "skipped" && res.Status != "current" {
+		attachErr = errors.New("宿主重新接入状态异常：" + res.Status)
+	}
+	if attachErr != nil && s.bus != nil {
+		s.bus.Publish("host-ui", map[string]any{
+			"type":          "host-ui.reattach-failed",
+			"reattachError": attachErr.Error(),
+		})
+	}
+	return attachErr
+}
+
+// TriggerHostUIReattach asynchronously re-attaches an already-installed host
+// after an external host-ui bundle is activated or reset. Because the attach
+// key incorporates injectBundleHashFor(dataDir, coreVersion), SkipCurrent=true
+// re-injects automatically when the active bundle changed and is a no-op if
+// no host is running.
+func (s *NativeService) TriggerHostUIReattach(ctx context.Context) {
+	if !hostPlatformSupported || s.isSafe() {
+		return
+	}
+	config := s.attachConfig()
+	if config.DataDir == "" || config.CoreURL == "" || len(config.PairingToken) < AttachTokenMinLength {
+		return
+	}
+	state := ReadAttachState(config.DataDir)
+	if state == nil || state["status"] != "installed" {
+		return
+	}
+	allowDaily := config.Profile == ""
+	if daily, ok := state["daily"].(bool); ok {
+		allowDaily = daily
+	}
+	s.reattachMu.Lock()
+	s.reattachPending = true
+	if s.reattachRunning {
+		s.reattachMu.Unlock()
+		return
+	}
+	s.reattachRunning = true
+	s.reattachMu.Unlock()
+
+	go func() {
+		for {
+			s.reattachMu.Lock()
+			if !s.reattachPending {
+				s.reattachRunning = false
+				s.reattachMu.Unlock()
+				return
+			}
+			s.reattachPending = false
+			attachFn := s.reattachFn
+			if attachFn == nil {
+				attachFn = AttachOnce
+			}
+			s.reattachMu.Unlock()
+
+			s.attachOpMu.Lock()
+			attachCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_, attachErr := attachFn(attachCtx, AttachOptions{
+				Profile:            config.Profile,
+				CoreURL:            config.CoreURL,
+				PairingToken:       config.PairingToken,
+				DataDir:            config.DataDir,
+				CoreVersion:        config.CoreVersion,
+				AllowDailyInstance: allowDaily,
+				SkipCurrent:        true,
+			})
+			cancel()
+			s.attachOpMu.Unlock()
+
+			if s.hostUI != nil {
+				s.hostUI.SetReattachError(attachErr)
+			}
+			if attachErr != nil && s.bus != nil {
+				s.bus.Publish("host-ui", map[string]any{
+					"type":          "host-ui.reattach-failed",
+					"reattachError": attachErr.Error(),
+				})
+			}
+		}
+	}()
 }
 
 // HostPlatformName reports the compiled native attach target ("darwin", "windows", or "other").

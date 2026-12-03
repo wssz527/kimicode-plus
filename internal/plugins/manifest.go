@@ -29,7 +29,40 @@ var (
 	hostPattern         = regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,2}$|^[0-9]+(\.[0-9]+){0,1}\.\*$`)
 	upstreamRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 	entryPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
+	commandIDPattern    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]{0,63}$`)
+	contributionIDExpr  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	settingsKeyExpr     = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]{0,63}$`)
 )
+
+var knownUISlots = map[string]bool{
+	"sidebar":          true,
+	"settings":         true,
+	"thinking":         true,
+	"message":          true,
+	"entry":            true,
+	"sidebar-nav":      true,
+	"main-area":        true,
+	"right-panel":      true,
+	"layout":           true,
+	"floating":         true,
+	"settings-slot":    true,
+	"composer-toolbar": true,
+}
+
+var knownEntrySlots = map[string]bool{
+	"entry":       true,
+	"sidebar-nav": true,
+	"main-area":   true,
+	"right-panel": true,
+}
+
+func isKnownUISlot(name string) bool {
+	return knownUISlots[name]
+}
+
+func isKnownEntrySlot(name string) bool {
+	return knownEntrySlots[name]
+}
 
 // Entry names the ES modules the host loads. Both are relative to the plugin
 // root and must stay inside it.
@@ -79,6 +112,133 @@ func normalizeUpstreamURL(repo string) string {
 	return u.String()
 }
 
+// ManifestCommand is one declarative command contribution. The renderer can
+// surface it without activating the plugin, so an unactivated plugin still
+// appears in the command palette.
+type ManifestCommand struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// ManifestEntry is one declarative UI mount point. Slots mirror the ui:* slot
+// capabilities the manifest must also declare; the contribution only says where
+// the plugin wants to appear, the grant still decides whether it may.
+type ManifestEntry struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Slot  string `json:"slot"`
+	Icon  string `json:"icon,omitempty"`
+}
+
+// ManifestSettingsOption represents one select option, accepting either a plain
+// string ("fast") or an object ({ "value": "fast", "label": "Fast" }) matching
+// the TypeScript plugin SDK.
+type ManifestSettingsOption struct {
+	Value string
+	Label string
+}
+
+func (o *ManifestSettingsOption) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return errors.New("选项不能为空")
+	}
+	if trimmed[0] == '"' {
+		var value string
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return err
+		}
+		o.Value = value
+		o.Label = ""
+		return nil
+	}
+	var obj struct {
+		Value string `json:"value"`
+		Label string `json:"label"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&obj); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("选项对象包含多余内容")
+	}
+	o.Value = obj.Value
+	o.Label = obj.Label
+	return nil
+}
+
+func (o ManifestSettingsOption) MarshalJSON() ([]byte, error) {
+	if o.Label == "" {
+		return json.Marshal(o.Value)
+	}
+	return json.Marshal(struct {
+		Value string `json:"value"`
+		Label string `json:"label"`
+	}{Value: o.Value, Label: o.Label})
+}
+
+// ManifestSettingsField is one declarative settings field rendered by the host
+// settings page without activating the plugin.
+type ManifestSettingsField struct {
+	Key         string                   `json:"key"`
+	Type        string                   `json:"type"`
+	Title       string                   `json:"title,omitempty"`
+	Label       string                   `json:"label,omitempty"`
+	Description string                   `json:"description,omitempty"`
+	Help        string                   `json:"help,omitempty"`
+	Placeholder string                   `json:"placeholder,omitempty"`
+	Default     any                      `json:"default,omitempty"`
+	Required    bool                     `json:"required,omitempty"`
+	Min         *float64                 `json:"min,omitempty"`
+	Max         *float64                 `json:"max,omitempty"`
+	Step        *float64                 `json:"step,omitempty"`
+	Pattern     string                   `json:"pattern,omitempty"`
+	Options     []ManifestSettingsOption `json:"options,omitempty"`
+}
+
+// ManifestSettingsProperty is one property of a standard JSON Schema object
+// field. It mirrors the subset of JSON Schema keywords the host renderer and the
+// TypeScript plugin SDK understand, so a declarative schema written with
+// `properties`/`required` behaves the same as the plugin-layer `fields` form.
+type ManifestSettingsProperty struct {
+	Type        string                   `json:"type,omitempty"`
+	Title       string                   `json:"title,omitempty"`
+	Description string                   `json:"description,omitempty"`
+	Help        string                   `json:"help,omitempty"`
+	Placeholder string                   `json:"placeholder,omitempty"`
+	Default     any                      `json:"default,omitempty"`
+	Enum        []any                    `json:"enum,omitempty"`
+	Min         *float64                 `json:"minimum,omitempty"`
+	Max         *float64                 `json:"maximum,omitempty"`
+	Step        *float64                 `json:"multipleOf,omitempty"`
+	Pattern     string                   `json:"pattern,omitempty"`
+	Format      string                   `json:"format,omitempty"`
+	Options     []ManifestSettingsOption `json:"options,omitempty"`
+}
+
+// ManifestSettingsSchema groups declarative settings fields. Fields uses the
+// plugin-SDK shape; Properties/Required use the standard JSON Schema shape.
+// Both are validated with the same safety rules.
+type ManifestSettingsSchema struct {
+	Title       string                              `json:"title,omitempty"`
+	Description string                              `json:"description,omitempty"`
+	Type        string                              `json:"type,omitempty"`
+	Required    []string                            `json:"required,omitempty"`
+	Properties  map[string]ManifestSettingsProperty `json:"properties,omitempty"`
+	Fields      []ManifestSettingsField             `json:"fields,omitempty"`
+}
+
+// ManifestContributes collects declarative contributions. Everything here is
+// metadata the host renders itself; the plugin's own module only activates when
+// an activation event or an explicit user action needs it.
+type ManifestContributes struct {
+	Commands       []ManifestCommand       `json:"commands,omitempty"`
+	Entries        []ManifestEntry         `json:"entries,omitempty"`
+	SettingsSchema *ManifestSettingsSchema `json:"settingsSchema,omitempty"`
+}
+
 // Manifest is plugin.json. Unknown fields are refused by the parser: a typo in
 // a capability name must fail loudly rather than silently drop a permission.
 type Manifest struct {
@@ -89,6 +249,7 @@ type Manifest struct {
 	Description  string   `json:"description,omitempty"`
 	Author       string   `json:"author,omitempty"`
 	License      string   `json:"license,omitempty"`
+	Icon         string   `json:"icon,omitempty"`
 	HostVersions []string `json:"hostVersions"`
 	Entry        Entry    `json:"entry"`
 	Capabilities []string `json:"capabilities"`
@@ -97,6 +258,12 @@ type Manifest struct {
 	// empty, so the four official plugins are not forced onto one version.
 	MinCoreVersion string    `json:"minCoreVersion,omitempty"`
 	Upstream       *Upstream `json:"upstream,omitempty"`
+	// Contributes declares commands, UI entries and settings fields the host can
+	// render from the manifest alone, before the plugin module ever activates.
+	Contributes *ManifestContributes `json:"contributes,omitempty"`
+	// ActivationEvents lists the events that start the plugin module:
+	// onStartup, onSettings, onCommand:<id>, onEntry:<id> or onSlot:<name>.
+	ActivationEvents []string `json:"activationEvents,omitempty"`
 }
 
 // ParseManifest decodes a manifest strictly. Trailing content after the object
@@ -164,12 +331,240 @@ func (m Manifest) Validate() error {
 	if len(m.Description) > 500 {
 		return errors.New("description 不超过 500 个字符")
 	}
+	if m.Icon != "" {
+		if len(m.Icon) > 64 {
+			return errors.New("icon 不超过 64 个字符")
+		}
+		if strings.ContainsAny(m.Icon, "<>") || strings.IndexFunc(m.Icon, func(r rune) bool {
+			return r < 0x20 || r == 0x7f
+		}) >= 0 {
+			return errors.New("icon 不能包含控制字符或 <>")
+		}
+	}
 	if m.Upstream != nil {
 		if m.Upstream.Repo != "" && (strings.ContainsAny(m.Upstream.Repo, " \t\n") || len(m.Upstream.Repo) > 200) {
 			return errors.New("upstream.repo 无效")
 		}
 		if m.Upstream.Commit != "" && len(m.Upstream.Commit) > 64 {
 			return errors.New("upstream.commit 无效")
+		}
+	}
+	if err := m.validateContributes(); err != nil {
+		return err
+	}
+	if err := m.validateActivationEvents(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (m Manifest) validateContributes() error {
+	if m.Contributes == nil {
+		return nil
+	}
+	c := m.Contributes
+	if len(c.Commands) > 64 {
+		return errors.New("contributes.commands 最多 64 项")
+	}
+	seenCommands := make(map[string]bool, len(c.Commands))
+	for _, command := range c.Commands {
+		if !commandIDPattern.MatchString(command.ID) {
+			return fmt.Errorf("contributes.commands.id %q 无效", command.ID)
+		}
+		if seenCommands[command.ID] {
+			return fmt.Errorf("contributes.commands.id %q 重复", command.ID)
+		}
+		seenCommands[command.ID] = true
+		if strings.TrimSpace(command.Title) == "" || len(command.Title) > 80 {
+			return fmt.Errorf("contributes.commands %s 的 title 必须为 1–80 个字符", command.ID)
+		}
+	}
+	if len(c.Entries) > 16 {
+		return errors.New("contributes.entries 最多 16 项")
+	}
+	seenEntries := make(map[string]bool, len(c.Entries))
+	for _, entry := range c.Entries {
+		if !contributionIDExpr.MatchString(entry.ID) {
+			return fmt.Errorf("contributes.entries.id %q 无效", entry.ID)
+		}
+		if seenEntries[entry.ID] {
+			return fmt.Errorf("contributes.entries.id %q 重复", entry.ID)
+		}
+		seenEntries[entry.ID] = true
+		if strings.TrimSpace(entry.Title) == "" || len(entry.Title) > 80 {
+			return fmt.Errorf("contributes.entries %s 的 title 必须为 1–80 个字符", entry.ID)
+		}
+		if entry.Icon != "" {
+			if len(entry.Icon) > 64 {
+				return fmt.Errorf("contributes.entries %s 的 icon 不超过 64 个字符", entry.ID)
+			}
+			if strings.ContainsAny(entry.Icon, "<>") || strings.IndexFunc(entry.Icon, func(r rune) bool {
+				return r < 0x20 || r == 0x7f
+			}) >= 0 {
+				return fmt.Errorf("contributes.entries %s 的 icon 不能包含控制字符或 <>", entry.ID)
+			}
+		}
+		if !isKnownEntrySlot(entry.Slot) {
+			return fmt.Errorf("contributes.entries %s 的 slot %q 无效，仅支持 entry、sidebar-nav、main-area 或 right-panel", entry.ID, entry.Slot)
+		}
+	}
+	if c.SettingsSchema != nil {
+		schema := c.SettingsSchema
+		if len(schema.Fields) > 64 {
+			return errors.New("contributes.settingsSchema.fields 最多 64 项")
+		}
+		seenKeys := make(map[string]bool, len(schema.Fields))
+		for _, field := range schema.Fields {
+			switch field.Type {
+			case "string", "number", "boolean", "select", "textarea", "secret":
+			default:
+				return fmt.Errorf("contributes.settingsSchema 字段类型只允许 string、number、boolean、select、textarea 或 secret，收到 %q", field.Type)
+			}
+			if field.Type == "select" {
+				if len(field.Options) == 0 {
+					return fmt.Errorf("contributes.settingsSchema 字段 %s 是 select 类型但缺少 options", field.Key)
+				}
+				for _, opt := range field.Options {
+					if strings.TrimSpace(opt.Value) == "" {
+						return fmt.Errorf("contributes.settingsSchema 字段 %s 包含空选项值", field.Key)
+					}
+				}
+			}
+			if err := validateSettingsBounds(field.Key, field.Min, field.Max, field.Step, field.Pattern); err != nil {
+				return fmt.Errorf("contributes.settingsSchema %w", err)
+			}
+			if !settingsKeyExpr.MatchString(field.Key) {
+				return fmt.Errorf("contributes.settingsSchema 字段键名 %q 无效", field.Key)
+			}
+			if seenKeys[field.Key] {
+				return fmt.Errorf("contributes.settingsSchema 字段键名 %q 重复", field.Key)
+			}
+			seenKeys[field.Key] = true
+		}
+		if schema.Type != "" && schema.Type != "object" {
+			return fmt.Errorf("contributes.settingsSchema.type 只允许 object，收到 %q", schema.Type)
+		}
+		if schema.Title != "" && len(schema.Title) > 80 {
+			return errors.New("contributes.settingsSchema.title 不超过 80 个字符")
+		}
+		if schema.Description != "" && len(schema.Description) > 500 {
+			return errors.New("contributes.settingsSchema.description 不超过 500 个字符")
+		}
+		if len(schema.Properties) > 64 {
+			return errors.New("contributes.settingsSchema.properties 最多 64 项")
+		}
+		if len(schema.Properties) > 0 {
+			seenProps := make(map[string]bool, len(schema.Properties))
+			for name, prop := range schema.Properties {
+				if !settingsKeyExpr.MatchString(name) {
+					return fmt.Errorf("contributes.settingsSchema.properties 键名 %q 无效", name)
+				}
+				if seenProps[name] {
+					return fmt.Errorf("contributes.settingsSchema.properties 键名 %q 重复", name)
+				}
+				seenProps[name] = true
+				switch prop.Type {
+				case "", "string", "number", "integer", "boolean", "select", "textarea", "secret":
+				default:
+					return fmt.Errorf("contributes.settingsSchema.properties %s 类型只允许 string、number、integer、boolean、select、textarea 或 secret，收到 %q", name, prop.Type)
+				}
+				if prop.Format != "" && len(prop.Format) > 64 {
+					return fmt.Errorf("contributes.settingsSchema.properties %s 的 format 过长", name)
+				}
+				if prop.Type == "select" && len(prop.Options) == 0 && len(prop.Enum) == 0 {
+					return fmt.Errorf("contributes.settingsSchema.properties %s 是 select 类型但缺少 options 或 enum", name)
+				}
+				if len(prop.Enum) > 64 {
+					return fmt.Errorf("contributes.settingsSchema.properties %s 的 enum 最多 64 项", name)
+				}
+				for _, val := range prop.Enum {
+					switch v := val.(type) {
+					case string:
+						if strings.TrimSpace(v) == "" {
+							return fmt.Errorf("contributes.settingsSchema.properties %s 的 enum 包含空字符串", name)
+						}
+					case float64, bool:
+					default:
+						return fmt.Errorf("contributes.settingsSchema.properties %s 的 enum 只允许字符串、数字或布尔值", name)
+					}
+				}
+				for _, opt := range prop.Options {
+					if strings.TrimSpace(opt.Value) == "" {
+						return fmt.Errorf("contributes.settingsSchema.properties %s 包含空选项值", name)
+					}
+				}
+				if err := validateSettingsBounds(name, prop.Min, prop.Max, prop.Step, prop.Pattern); err != nil {
+					return fmt.Errorf("contributes.settingsSchema.properties %w", err)
+				}
+			}
+		}
+		seenRequired := make(map[string]bool, len(schema.Required))
+		for _, name := range schema.Required {
+			if _, ok := schema.Properties[name]; !ok {
+				return fmt.Errorf("contributes.settingsSchema.required 引用了未声明的属性 %q", name)
+			}
+			if seenRequired[name] {
+				return fmt.Errorf("contributes.settingsSchema.required 属性 %q 重复", name)
+			}
+			seenRequired[name] = true
+		}
+	}
+	return nil
+}
+
+func validateSettingsBounds(name string, min, max, step *float64, pattern string) error {
+	if min != nil && max != nil && *min > *max {
+		return fmt.Errorf("字段 %s 的 min 不能大于 max", name)
+	}
+	if step != nil && *step <= 0 {
+		return fmt.Errorf("字段 %s 的 step 必须大于 0", name)
+	}
+	if pattern != "" {
+		if _, err := regexp.Compile(pattern); err != nil {
+			return fmt.Errorf("字段 %s 的 pattern 正则无效：%w", name, err)
+		}
+	}
+	return nil
+}
+
+func (m Manifest) validateActivationEvents() error {
+	if len(m.ActivationEvents) > 64 {
+		return errors.New("activationEvents 最多 64 项")
+	}
+	commandIDs := map[string]bool{}
+	entryIDs := map[string]bool{}
+	if m.Contributes != nil {
+		for _, command := range m.Contributes.Commands {
+			commandIDs[command.ID] = true
+		}
+		for _, entry := range m.Contributes.Entries {
+			entryIDs[entry.ID] = true
+		}
+	}
+	for _, raw := range m.ActivationEvents {
+		event := strings.TrimSpace(raw)
+		if event != raw || event == "" {
+			return fmt.Errorf("activationEvents %q 不能包含首尾空白或为空", raw)
+		}
+		switch {
+		case event == "onStartup" || event == "onSettings":
+		case strings.HasPrefix(event, "onCommand:"):
+			id := strings.TrimPrefix(event, "onCommand:")
+			if !commandIDs[id] {
+				return fmt.Errorf("activationEvents %q 引用了未声明的命令 %s", event, id)
+			}
+		case strings.HasPrefix(event, "onEntry:"):
+			id := strings.TrimPrefix(event, "onEntry:")
+			if !entryIDs[id] {
+				return fmt.Errorf("activationEvents %q 引用了未声明的入口 %s", event, id)
+			}
+		case strings.HasPrefix(event, "onSlot:"):
+			name := strings.TrimPrefix(event, "onSlot:")
+			if !isKnownUISlot(name) {
+				return fmt.Errorf("activationEvents %q 的 slot 名无效", event)
+			}
+		default:
+			return fmt.Errorf("activationEvents 只允许 onStartup、onSettings、onCommand:<id>、onEntry:<id> 或 onSlot:<name>，收到 %q", event)
 		}
 	}
 	return nil

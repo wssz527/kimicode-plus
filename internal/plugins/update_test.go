@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -533,7 +534,106 @@ func TestOfficialUpdateExposesReenableFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close()
-	gate := &countingEnableGate{refuseAfter: 1}
+	// Every enable is refused: the first enable of v1 fails too, so the update
+	// path sees wanted=false and commits the new files without a re-enable. The
+	// recorded enable intent stays false, so the result is a disabled install.
+	gate := &countingEnableGate{refuseAfter: 0}
+	manager.UseEnableGate(gate)
+	if err := manager.ReleaseBundled(ctx, bundledSet); err != nil {
+		t.Fatalf("release bundled: %v", err)
+	}
+	if _, err := manager.CheckUpdates(ctx); err != nil {
+		t.Fatalf("check updates: %v", err)
+	}
+	updated, err := manager.ApplyUpdate(ctx, "kimicode-plus.kct", UpdateRequest{ExpectedVersion: "1.0.1"})
+	if err != nil {
+		t.Fatalf("apply update should succeed even when enable is refused: %v", err)
+	}
+	if updated.Version != "1.0.1" {
+		t.Fatalf("new files were not installed: %+v", updated)
+	}
+	if updated.Enabled {
+		t.Fatalf("a refused enable must not report the plugin as running: %+v", updated)
+	}
+	if updated.State != StateDisabled {
+		t.Fatalf("expected the disabled state to survive, got %s", updated.State)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "plugins", "kimicode-plus.kct") + ".previous"); !os.IsNotExist(statErr) {
+		t.Fatal("the .previous backup outlived a successful wanted=false update")
+	}
+}
+
+// TestOfficialUpdateRollsBackWhenReenableFails covers the automatic rollback:
+// v1 enabled, the update commits, the re-enable of v2 is refused by a gate, and
+// the whole install snaps back to v1 with its record and files.
+func TestOfficialUpdateRollsBackWhenReenableFails(t *testing.T) {
+	ctx := context.Background()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	keys := map[string]ed25519.PublicKey{DefaultOfficialKeyID: pub}
+	v1Files := map[string][]byte{
+		"plugin.json": []byte(`{"id":"kimicode-plus.kct","name":"KCT","version":"1.0.0","apiVersion":1,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["ui:thinking","storage"]}`),
+		"renderer.js": []byte("export function activate() { return 'v1'; }\n"),
+		"LICENSE":     []byte("MIT\n"),
+	}
+	v2Files := map[string][]byte{
+		"plugin.json": []byte(`{"id":"kimicode-plus.kct","name":"KCT","version":"1.0.1","apiVersion":1,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["ui:thinking","storage"]}`),
+		"renderer.js": []byte("export function activate() { return 'v2'; }\n"),
+		"LICENSE":     []byte("MIT\n"),
+	}
+	entryV2, archiveV2 := makeSignedEntry(t, v2Files, "", "")
+	signedManifest, err := SignPluginCatalog(OfficialPluginCatalog{
+		GeneratedAt: "2026-11-23T00:00:00Z",
+		Plugins:     []OfficialPluginEntry{entryV2},
+	}, DefaultOfficialKeyID, priv)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/download/plugins-latest/plugins-manifest.json":
+			_, _ = w.Write(signedManifest)
+		case "/owner/repo/releases/download/plugins-latest/" + entryV2.Archive:
+			_, _ = w.Write(archiveV2)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	db, err := storage.Open(filepath.Join(root, "plugins.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	bundledSet := map[string]map[string][]byte{"kimicode-plus.kct": v1Files}
+	manager, err := New(
+		db,
+		func() bool { return false },
+		WithDataDir(root),
+		WithHostVersion("1.3.7"),
+		WithBundled(func() (map[string]map[string][]byte, error) { return bundledSet, nil }),
+		WithOfficial(func() (map[string]string, error) {
+			return map[string]string{"kimicode-plus.kct": ContentDigest(v1Files)}, nil
+		}),
+		WithUpdater(UpdateOptions{
+			CoreVersion:       "0.2.8",
+			Repo:              "owner/repo",
+			ReleaseBaseURL:    srv.URL,
+			AllowInsecureHTTP: true,
+			OfficialKeys:      keys,
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	// The first enable (v1) and the rollback re-enable (v1) are allowed; only
+	// the second enable (v2) is refused so the test verifies v1 comes back enabled.
+	gate := &selectiveEnableGate{refuseOnCall: 2}
 	manager.UseEnableGate(gate)
 	if err := manager.ReleaseBundled(ctx, bundledSet); err != nil {
 		t.Fatalf("release bundled: %v", err)
@@ -544,21 +644,27 @@ func TestOfficialUpdateExposesReenableFailure(t *testing.T) {
 	if _, err := manager.CheckUpdates(ctx); err != nil {
 		t.Fatalf("check updates: %v", err)
 	}
-	updated, err := manager.ApplyUpdate(ctx, "kimicode-plus.kct", UpdateRequest{ExpectedVersion: "1.0.1"})
-	if err != nil {
-		t.Fatalf("apply update should succeed even when re-enable fails: %v", err)
+	_, err = manager.ApplyUpdate(ctx, "kimicode-plus.kct", UpdateRequest{ExpectedVersion: "1.0.1"})
+	var pluginErr *Error
+	if !errors.As(err, &pluginErr) || pluginErr.Code != "PLUGIN_UPDATE_ROLLED_BACK" {
+		t.Fatalf("expected PLUGIN_UPDATE_ROLLED_BACK, got %v", err)
 	}
-	if updated.Version != "1.0.1" {
-		t.Fatalf("new files were not installed: %+v", updated)
+	updated := manager.Get2("kimicode-plus.kct")
+	if updated.Version != "1.0.0" {
+		t.Fatalf("rollback left version %s installed", updated.Version)
 	}
-	if updated.Enabled {
-		t.Fatalf("a blocked re-enable must not report the plugin as running: %+v", updated)
+	if updated.State != StateEnabled || !updated.Enabled {
+		t.Fatalf("rollback did not re-enable v1: state=%s enabled=%v", updated.State, updated.Enabled)
 	}
-	if !strings.Contains(updated.Error, "重新启用失败") || !strings.Contains(updated.Error, "测试门禁拒绝再次启用") {
-		t.Fatalf("re-enable failure was hidden from the result: %q", updated.Error)
+	renderer, readErr := os.ReadFile(filepath.Join(root, "plugins", "kimicode-plus.kct", "renderer.js"))
+	if readErr != nil || !strings.Contains(string(renderer), "v1") {
+		t.Fatalf("rollback did not restore the v1 files: %v", readErr)
 	}
-	if updated.State != StateBlocked {
-		t.Fatalf("expected the blocked state to survive, got %s", updated.State)
+	if _, statErr := os.Stat(filepath.Join(root, "plugins", "kimicode-plus.kct") + ".previous"); !os.IsNotExist(statErr) {
+		t.Fatal("the .previous backup outlived the rollback")
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "plugins", ".removing-kimicode-plus.kct")); !os.IsNotExist(statErr) {
+		t.Fatal("a pending-uninstall directory appeared during the rollback")
 	}
 }
 
@@ -581,10 +687,10 @@ func TestHandleAssetsRevisionBindingAndMetadata(t *testing.T) {
 			"capabilities": ["ui:settings", "ui:thinking", "credentials:api..token"],
 			"entry": {"renderer": "renderer.js", "settings": "settings.js"}
 		}`),
-		"renderer.js":      []byte("export function activate(){/*v1*/}\n"),
-		"settings.js":      []byte("export function renderSettings(){/*v1*/}\n"),
-		"LICENSE":          []byte("MIT\n"),
-		"assets/icon.bin":  {0xff, 0xfe, 0x00, 0x01},
+		"renderer.js":     []byte("export function activate(){/*v1*/}\n"),
+		"settings.js":     []byte("export function renderSettings(){/*v1*/}\n"),
+		"LICENSE":         []byte("MIT\n"),
+		"assets/icon.bin": {0xff, 0xfe, 0x00, 0x01},
 	}
 	bundledSet := map[string]map[string][]byte{"kimicode-plus.kct": v1Files}
 	mgr, err := New(

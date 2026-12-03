@@ -1,31 +1,56 @@
 import { createBridge } from "./bridge.js";
+import { findComposerToolbarAnchor, resolveSettingsSlotTarget } from "./contracts.js";
 import {
   PluginError,
   type AttachmentPick,
   type BrowserHost,
   type BrowserView,
+  type Cleanup,
   type CommandInfo,
   type Disposable,
+  type EntryDefinition,
   type EntryMountHost,
   type HandoffPreview,
   type HandoffResult,
   type LayoutHost,
   type MainAreaHost,
   type PlannerThread,
-  type RightPanelHost,
-  type SessionHistoryPage,
-  type SidebarNavHost,
+  type PluginActivationEvent,
   type PluginContext,
+  type PluginContributes,
   type PluginIdentity,
   type PluginModule,
   type PluginTheme,
+  type PluginThemeTokens,
+  type RightPanelHost,
   type RuntimeRequest,
+  type SessionContinueInput,
+  type SessionHistoryPage,
+  type SessionPromptsInput,
+  type SessionWaitInput,
+  type SessionWatchOptions,
   type SettingsModule,
+  type SettingsSlotHost,
+  type SettingsSlotMountOptions,
+  type SettingsSlotSection,
+  type SidebarNavDefinition,
+  type SidebarNavHost,
   type SlotElement,
   type SlotName,
+  type TaskUnwatchOptions,
+  type TaskWatchOptions,
+  type TaskWatchResult,
 } from "./context.js";
 import { DecorationHub, type DecorationTarget } from "./decoration.js";
+import { createFaultBreaker, type FaultDecision, type PluginFaultBreaker } from "./fault-breaker.js";
+import { normalizeSettingsSchemaFields, renderSchemaSettings } from "./schema-settings.js";
 import { Scope } from "./scope.js";
+import {
+  createUIKit,
+  ensureUIKitStyles,
+  type UIKitOverlayMountResult,
+  type UIKitStylesHandle,
+} from "./ui/kit.js";
 
 /**
  * One runtime serves every installed plugin in this renderer. Slot mount points
@@ -37,17 +62,60 @@ export interface SlotHost {
   mount(slot: SlotName, element: HTMLElement): Disposable;
 }
 
+export interface PluginInstallOptions {
+  id: string;
+  version: string;
+  apiVersion?: number;
+  revision?: number | string;
+  granted: string[];
+  token: string;
+  contributes?: PluginContributes;
+  activationEvents?: readonly string[];
+}
+
+export interface LazyPluginRegistration {
+  id: string;
+  version: string;
+  apiVersion?: number;
+  revision?: number | string;
+  granted: string[];
+  token?: string;
+  resolveToken?: () => Promise<string>;
+  contributes?: PluginContributes;
+  activationEvents?: readonly string[];
+  load: () => Promise<{ module: PluginModule; token?: string }>;
+}
+
 export interface RuntimeOptions {
   /** Slot element providers, keyed by slot. A missing slot is simply unavailable. */
   slots: Partial<Record<SlotName, () => SlotElement | null>>;
   /** Transport for core requests. The runtime never calls fetch directly. */
   request: RuntimeRequest;
   theme?: () => PluginTheme;
+  /** Optional explicit document for headless tests or isolated containers. */
+  document?: Document;
+  /** Full UI Kit CSS text injected into light DOM when host slots mount. */
+  kitStylesText?: string;
   surface?: "host" | "popout";
   instanceId?: string;
   platformLimitations?: PluginIdentity["platformLimitations"];
+  /** Optional shared fault breaker so host and runtime maintain one circuit-breaker state. */
+  faultBreaker?: PluginFaultBreaker;
   /** Called for every failure the runtime isolates from the rest of the page. */
   onError?: (id: string, error: unknown) => void;
+  /** Called after the fault breaker evaluates a non-passive plugin error. */
+  onFault?: (
+    id: string,
+    error: unknown,
+    decision: FaultDecision,
+    meta?: { token?: string; revision?: number | string },
+  ) => void;
+  /** Called when the fault breaker trips and automatically deactivates the plugin. */
+  onFaultTrip?: (id: string, error: unknown, decision: FaultDecision) => void;
+  /** Called after a plugin finishes activate() and reports readiness to the core. */
+  onActivated?: (id: string, info: { token: string; revision?: number | string }) => void | Promise<void>;
+  /** Called when the core indicates a plugin sync is required (for example after rollback). */
+  onSyncRequired?: (reason?: string, detail?: unknown) => void | Promise<void>;
   /**
    * API v2 host surfaces. Each one is optional: a renderer that does not provide
    * a surface simply refuses the matching call, which keeps the runtime usable in
@@ -58,6 +126,7 @@ export interface RuntimeOptions {
   mainAreaHost?: MainAreaHost;
   rightPanelHost?: RightPanelHost;
   layoutHost?: LayoutHost;
+  settingsSlotHost?: SettingsSlotHost;
   browserHost?: BrowserHost;
   /** File picker for host surfaces that provide one; `attachments.pick` uses a renderer file input. */
   pickFiles?: () => Promise<Array<{ path: string; name: string }>>;
@@ -69,21 +138,28 @@ export interface RuntimeOptions {
   activeSession?: () => string;
   windowHost?: { popout(pluginId: string): Promise<void>; close(): Promise<void> };
   commandHost?: {
-    register(pluginId: string, name: string): Promise<unknown>;
-    unregister(pluginId: string, name: string): Promise<unknown>;
-    invoke(pluginId: string, name: string, args: unknown): Promise<unknown>;
+    register(pluginId: string, name: string, token?: string): Promise<unknown>;
+    unregister(pluginId: string, name: string, token?: string): Promise<unknown>;
+    invoke(pluginId: string, name: string, args: unknown, token?: string): Promise<unknown>;
   };
+  /** Retry backoff delays (ms) when `report.ready` fails transiently. */
+  readyRetryDelaysMs?: readonly number[];
 }
 
 export interface ActivePlugin {
   id: string;
   theme(): PluginTheme;
   /**
-   * Mounts the plugin's settings module into a container the caller owns. The
-   * returned handle disposes the module and empties the container, so a detail
-   * page that closes cannot leave either a live scope or stale nodes behind.
+   * Mounts the plugin's settings module (and/or declarative settingsSchema) into a
+   * container the caller owns. The returned handle disposes the module and empties
+   * the container, so a detail page that closes cannot leave either a live scope
+   * or stale nodes behind.
    */
-  mountSettings(module: SettingsModule, element: HTMLElement, options?: { signal?: AbortSignal }): Promise<Disposable>;
+  mountSettings(
+    module: SettingsModule | null | undefined,
+    element: HTMLElement,
+    options?: { signal?: AbortSignal },
+  ): Promise<Disposable>;
   dispose(): void;
 }
 
@@ -93,46 +169,536 @@ const SLOT_CAPABILITY: Record<SlotName, string> = {
   settings: "ui:settings",
   thinking: "ui:thinking",
   message: "ui:message",
+  floating: "ui:floating",
+  "settings-slot": "ui:settings-slot",
+  "composer-toolbar": "ui:composer-toolbar",
 };
+
+export const SETTINGS_SLOT_SECTIONS: ReadonlySet<SettingsSlotSection> = new Set([
+  "account",
+  "agent-permissions",
+  "agent-subagent",
+  "lab",
+  "plugins",
+  "general",
+]);
+
+export function shouldActivateOnStartup(activationEvents?: readonly string[]): boolean {
+  if (!Array.isArray(activationEvents) || activationEvents.length === 0) return true;
+  return activationEvents.includes("onStartup");
+}
+
+export function ensureFloatingLayer(doc?: Document | null): HTMLElement | null {
+  const targetDoc = doc ?? (typeof document !== "undefined" ? document : null);
+  if (!targetDoc || !targetDoc.body) return null;
+  const existing = targetDoc.querySelector?.("#ekdp-floating-layer") as HTMLElement | null;
+  if (existing) {
+    existing.style.position = "fixed";
+    existing.style.inset = "0";
+    existing.style.pointerEvents = "none";
+    existing.style.zIndex = "9000";
+    return existing;
+  }
+  const layer = targetDoc.createElement("div");
+  layer.id = "ekdp-floating-layer";
+  layer.className = "ekdp-floating-layer";
+  layer.setAttribute?.("data-ekdp-floating-layer", "true");
+  layer.setAttribute?.("data-ekdp-managed", "true");
+  layer.style.position = "fixed";
+  layer.style.inset = "0";
+  layer.style.pointerEvents = "none";
+  layer.style.zIndex = "9000";
+  targetDoc.body.append(layer);
+  return layer;
+}
 
 const DIRECTORY_PICKER_CAPABILITIES = [
   "schedule:manage", "sessions:send", "handoff", "attachments", "planner:run",
-  "ui:main-area", "ui:right-panel", "ui:sidebar", "ui:settings",
+  "ui:main-area", "ui:right-panel", "ui:sidebar", "ui:settings", "ui:floating", "ui:settings-slot", "ui:composer-toolbar",
 ];
 const OPEN_SETTINGS_CAPABILITIES = [
-  "ui:main-area", "ui:sidebar-nav", "ui:right-panel", "ui:sidebar", "ui:settings", "ui:entry", "schedule:manage",
+  "ui:main-area", "ui:sidebar-nav", "ui:right-panel", "ui:sidebar", "ui:settings", "ui:entry", "ui:floating", "ui:settings-slot", "ui:composer-toolbar", "schedule:manage",
 ];
+
+const FAULT_REPORTED_SYMBOL = Symbol.for("ekdp.faultReported");
+const FAULT_FATAL_REPORTED_SYMBOL = Symbol.for("ekdp.faultFatalReported");
+const DEFAULT_READY_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 15000];
+
+interface LazyEntryState {
+  registration: LazyPluginRegistration;
+  generation: number;
+  placeholderScope: Scope;
+  activatingPromise: Promise<ActivePlugin> | null;
+  cancelled: boolean;
+  handoff: boolean;
+  commandRegistrationPromise: Promise<void> | null;
+}
+
+interface DeferredActivationError {
+  rawError: unknown;
+  error: Error;
+  code: string;
+  message: string;
+}
+
+interface ActivationInstance {
+  readonly id: string;
+  readonly generation: number;
+  readonly token: string;
+  readonly revision: number | string | undefined;
+  readonly scope: Scope;
+  activePlugin: ActivePlugin | null;
+  activatingEntry: ActivatingEntry | null;
+  pendingInitialMounts: Set<symbol>;
+  readyPending: boolean;
+  readyReported: boolean;
+  readyInFlight: boolean;
+  readyAttempts: number;
+  readyRetryTimer: ReturnType<typeof setTimeout> | null;
+  disposed: boolean;
+}
+
+type FaultOrigin =
+  | {
+    kind: "activation";
+    instance: ActivationInstance;
+    finalizingActivationFailure?: boolean;
+  }
+  | {
+    kind: "lazy";
+    state: LazyEntryState;
+    token: string;
+    revision: number | string | undefined;
+  };
+
+interface ActivatingEntry {
+  instance: ActivationInstance;
+  promise: Promise<ActivePlugin>;
+  scope: Scope;
+  cancelled: boolean;
+  failed: boolean;
+  failure: unknown;
+  mountFailure: Error | null;
+  deferredErrors: DeferredActivationError[];
+  pendingMounts: Set<Promise<void>>;
+  cancel: () => void;
+}
+
+function installIdentityKey(version: string, revision?: number | string): string {
+  return `${version}|${revision === undefined ? "" : String(revision)}`;
+}
+
+function isPromiseLike<T = unknown>(value: unknown): value is PromiseLike<T> {
+  return Boolean(
+    value
+    && (typeof value === "object" || typeof value === "function")
+    && typeof (value as { then?: unknown }).then === "function",
+  );
+}
+
+function unwrapActionPayload(result: unknown): Record<string, unknown> | null {
+  if (!result || typeof result !== "object") return null;
+  const record = result as Record<string, unknown>;
+  if (record.value && typeof record.value === "object") {
+    return record.value as Record<string, unknown>;
+  }
+  return record;
+}
 
 export function createPluginRuntime(options: RuntimeOptions) {
   const hub = new DecorationHub();
   const active = new Map<string, ActivePlugin>();
-  const activating = new Map<
-    string,
-    { promise: Promise<ActivePlugin>; scope: Scope; cancelled: boolean; cancel: () => void }
-  >();
+  const activating = new Map<string, ActivatingEntry>();
+  const lazyEntries = new Map<string, LazyEntryState>();
+  const registeredEntries = new Map<string, EntryDefinition>();
+  const registeredSidebarNavs = new Map<string, SidebarNavDefinition>();
+  const currentGeneration = new Map<string, number>();
+  let generationSeq = 0;
+  const lastPluginIdentity = new Map<string, string>();
+  const localCommands = new Map<string, { ownerId: string; command: string; title?: string }>();
+  const reportedErrors = new WeakSet<object>();
+  const reportedFatalErrors = new WeakSet<object>();
+  const docStyleHandles = new Map<Document, UIKitStylesHandle>();
+  const activeFloatingLayers = new Set<HTMLElement>();
+  let floatingZIndexSeq = 9100;
+  let floatingOverlayCount = 0;
+  const faultBreaker = options.faultBreaker ?? createFaultBreaker();
   // Command bodies live here, keyed by owner and name. Go owns the registry and
   // the authorization; this map is the actual code, and it only ever holds
   // functions the owning plugin registered in its own scope.
   const handlers = new Map<string, (args: unknown) => unknown>();
   const theme = options.theme ?? defaultTheme;
+  const resolveDoc = (): Document | null => options.document ?? (typeof document !== "undefined" ? document : null);
   // One pump for the whole renderer, but one independent loop per plugin: a
   // plugin's five-second long poll or error backoff never delays another.
-  const pump = createEventPump((id, error, code, message) => reportFailure(id, error, code, message));
+  const pump = createEventPump((id, error, code, message, origin) =>
+    reportFailure(id, error, code, message, { origin }),
+  );
+
+  function ensureDocumentKitStyles(doc: Document | null | undefined): void {
+    if (!doc || docStyleHandles.has(doc)) return;
+    docStyleHandles.set(doc, ensureUIKitStyles(doc, { cssText: options.kitStylesText, theme }));
+  }
+
+  function cleanupFloatingLayerIfEmpty(layer: unknown): void {
+    const el = layer as HTMLElement | null | undefined;
+    if (!el) return;
+    const childCount = Array.isArray(el.children)
+      ? el.children.length
+      : (el.children?.length ?? el.childNodes?.length ?? 0);
+    if (childCount === 0) {
+      el.remove?.();
+      activeFloatingLayers.delete(el);
+      if (floatingOverlayCount <= 0) {
+        floatingOverlayCount = 0;
+        floatingZIndexSeq = 9100;
+      }
+    }
+  }
+
+  function acquireFloatingLayer(): HTMLElement | null {
+    const explicit = options.slots.floating?.() as unknown as HTMLElement | null;
+    const layer = explicit ?? ensureFloatingLayer(resolveDoc());
+    if (!layer) return null;
+    ensureDocumentKitStyles(layer.ownerDocument ?? resolveDoc());
+    activeFloatingLayers.add(layer);
+    return layer;
+  }
+
+  function isOwnedContainer(ownedContainers: Set<HTMLElement>, candidate: HTMLElement | null | undefined): boolean {
+    if (!candidate) return false;
+    const doc = candidate.ownerDocument ?? resolveDoc();
+    if (doc && (candidate === doc.body || candidate === doc.documentElement)) return false;
+    if (ownedContainers.has(candidate)) return true;
+    for (const root of ownedContainers) {
+      if (root === candidate) return true;
+      if (typeof root.contains === "function" && root.contains(candidate)) return true;
+      let cursor: HTMLElement | null | undefined = candidate.parentElement;
+      while (cursor) {
+        if (cursor === root) return true;
+        cursor = cursor.parentElement;
+      }
+    }
+    return false;
+  }
+
+  function mountPluginOverlay(
+    pluginId: string,
+    granted: string[],
+    ownedContainers: Set<HTMLElement>,
+    overlay: HTMLElement,
+    meta: { kind: "drawer" | "modal"; title: string; target?: HTMLElement | null },
+  ): UIKitOverlayMountResult {
+    if (meta.target) {
+      if (!isOwnedContainer(ownedContainers, meta.target)) {
+        throw new PluginError(
+          403,
+          "PLUGIN_CAPABILITY_DENIED",
+          "插件只能将弹窗或抽屉挂载到自身受管容器内，禁止直接写入宿主或 document.body",
+        );
+      }
+      ensureDocumentKitStyles(meta.target.ownerDocument ?? resolveDoc());
+      meta.target.append(overlay);
+      return {
+        container: meta.target,
+        dispose() {
+          overlay.remove?.();
+        },
+      };
+    }
+    if (!granted.includes("ui:floating")) {
+      throw new PluginError(
+        403,
+        "PLUGIN_CAPABILITY_DENIED",
+        `插件没有 ui:floating 能力，无法在宿主浮层创建 ${meta.kind}`,
+      );
+    }
+    const layer = acquireFloatingLayer();
+    if (!layer || !layer.ownerDocument) {
+      throw new PluginError(409, "PLUGIN_FLOATING_UNAVAILABLE", "当前宿主没有可用的浮层容器");
+    }
+    const wrapper = layer.ownerDocument.createElement("div");
+    wrapper.className = "ekdp-slot ekdp-slot-floating ekdp-kit-overlay-host";
+    wrapper.dataset.ekdpPlugin = pluginId;
+    wrapper.dataset.ekdpOverlayKind = meta.kind;
+    wrapper.style.pointerEvents = "auto";
+    wrapper.style.position = "fixed";
+    wrapper.style.inset = "0";
+    const zIndex = floatingZIndexSeq;
+    floatingZIndexSeq += 1;
+    floatingOverlayCount += 1;
+    wrapper.style.zIndex = String(zIndex);
+    overlay.style.zIndex = String(zIndex);
+    wrapper.append(overlay);
+    layer.append(wrapper);
+    let released = false;
+    return {
+      container: wrapper,
+      dispose() {
+        if (released) return;
+        released = true;
+        floatingOverlayCount = Math.max(0, floatingOverlayCount - 1);
+        overlay.remove?.();
+        wrapper.remove?.();
+        cleanupFloatingLayerIfEmpty(layer);
+      },
+    };
+  }
 
   function grantedSlots(granted: string[]): SlotName[] {
     return (Object.keys(SLOT_CAPABILITY) as SlotName[]).filter(slot => granted.includes(SLOT_CAPABILITY[slot]));
   }
 
-  function reportFailure(id: string, error: unknown, code: string, message: string): void {
+  function resetFaultBreakerIfRevisionChanged(id: string, version: string, revision?: number | string): void {
+    const nextKey = installIdentityKey(version, revision);
+    const prevKey = lastPluginIdentity.get(id);
+    if (prevKey !== undefined && prevKey !== nextKey) {
+      faultBreaker.reset(id);
+    }
+    lastPluginIdentity.set(id, nextKey);
+  }
+
+  function isInstanceLive(instance: ActivationInstance): boolean {
+    if (instance.disposed) return false;
+    if (currentGeneration.get(instance.id) !== instance.generation) return false;
+    const matchesActive = instance.activePlugin !== null && active.get(instance.id) === instance.activePlugin;
+    const matchesActivating =
+      instance.activatingEntry !== null
+      && activating.get(instance.id) === instance.activatingEntry
+      && !instance.activatingEntry.cancelled
+      && !instance.activatingEntry.failed;
+    return matchesActive || matchesActivating;
+  }
+
+  function isOriginCurrent(id: string, origin: FaultOrigin): boolean {
+    if (origin.kind === "activation") {
+      const inst = origin.instance;
+      if (inst.id !== id) return false;
+      if (origin.finalizingActivationFailure) {
+        return (
+          !inst.activatingEntry?.cancelled
+          && currentGeneration.get(id) === inst.generation
+          && !active.has(id)
+          && !activating.has(id)
+        );
+      }
+      return isInstanceLive(inst);
+    }
+    return (
+      !origin.state.cancelled
+      && lazyEntries.get(id) === origin.state
+      && currentGeneration.get(id) === origin.state.generation
+    );
+  }
+
+  function originIdentity(origin: FaultOrigin): {
+    token: string;
+    revision: number | string | undefined;
+    generation: number;
+  } {
+    if (origin.kind === "activation") {
+      return {
+        token: origin.instance.token,
+        revision: origin.instance.revision,
+        generation: origin.instance.generation,
+      };
+    }
+    return {
+      token: origin.token,
+      revision: origin.revision,
+      generation: origin.state.generation,
+    };
+  }
+
+  function tagErrorWithCode(error: unknown, defaultCode: string, fallbackMessage?: string): Error {
+    if (error instanceof Error) {
+      const existing = (error as { code?: unknown }).code;
+      if (typeof existing === "string" && existing.trim() !== "") {
+        return error;
+      }
+      const desc = Object.getOwnPropertyDescriptor(error, "code");
+      if (!desc || desc.writable || desc.set) {
+        try {
+          Object.defineProperty(error, "code", {
+            value: defaultCode,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+          return error;
+        } catch {
+          // Frozen or non-configurable error object (e.g. DOMException).
+        }
+      }
+      const wrapped = new Error(error.message || fallbackMessage || defaultCode);
+      wrapped.name = error.name || "Error";
+      if (error.stack) wrapped.stack = error.stack;
+      (wrapped as { code?: string; cause?: unknown }).code = defaultCode;
+      (wrapped as { cause?: unknown }).cause = error;
+      return wrapped;
+    }
+    const wrapped = new Error(fallbackMessage || String(error));
+    (wrapped as { code?: string; cause?: unknown }).code = defaultCode;
+    (wrapped as { cause?: unknown }).cause = error;
+    return wrapped;
+  }
+
+  function markErrorReported(error: object, fatal: boolean): void {
+    try {
+      (error as Record<symbol, unknown>)[FAULT_REPORTED_SYMBOL] = true;
+      if (fatal) {
+        (error as Record<symbol, unknown>)[FAULT_FATAL_REPORTED_SYMBOL] = true;
+      }
+    } catch {
+      // Ignore frozen error objects; WeakSet tracking still deduplicates them.
+    }
+  }
+
+  const readyRetryDelaysMs = options.readyRetryDelaysMs ?? DEFAULT_READY_RETRY_DELAYS_MS;
+
+  function clearReadyRetryTimer(instance: ActivationInstance): void {
+    if (instance.readyRetryTimer !== null) {
+      clearTimeout(instance.readyRetryTimer);
+      instance.readyRetryTimer = null;
+    }
+  }
+
+  function flushPendingReady(instance: ActivationInstance): Promise<void> {
+    if (
+      !instance.readyPending
+      || instance.readyReported
+      || instance.readyInFlight
+      || instance.pendingInitialMounts.size > 0
+      || !isInstanceLive(instance)
+    ) {
+      return Promise.resolve();
+    }
+    if (instance.revision === undefined || !instance.token) {
+      instance.readyPending = false;
+      instance.readyReported = true;
+      clearReadyRetryTimer(instance);
+      return Promise.resolve();
+    }
+    clearReadyRetryTimer(instance);
+    instance.readyInFlight = true;
+    const expectedRevision = instance.revision;
+    const expectedGeneration = instance.generation;
+    const isStillCurrent = () =>
+      isInstanceLive(instance)
+      && instance.generation === expectedGeneration
+      && instance.revision === expectedRevision;
+    let requestPromise: Promise<unknown>;
+    try {
+      requestPromise = Promise.resolve(
+        options.request("/plugin-runtime/report.ready", {
+          token: instance.token,
+          params: { revision: expectedRevision },
+        }),
+      );
+    } catch (error) {
+      requestPromise = Promise.reject(error);
+    }
+    return requestPromise.then(
+      () => {
+        instance.readyInFlight = false;
+        if (!isStillCurrent()) return;
+        instance.readyPending = false;
+        instance.readyReported = true;
+        clearReadyRetryTimer(instance);
+      },
+      () => {
+        instance.readyInFlight = false;
+        if (!isStillCurrent() || instance.readyReported || !instance.readyPending) return;
+        const retryIndex = instance.readyAttempts;
+        if (retryIndex >= readyRetryDelaysMs.length) {
+          instance.readyPending = false;
+          return;
+        }
+        instance.readyAttempts = retryIndex + 1;
+        const rawDelay = readyRetryDelaysMs[retryIndex] ?? 1000;
+        const delay = Number.isFinite(rawDelay) && rawDelay >= 0 ? rawDelay : 0;
+        clearReadyRetryTimer(instance);
+        const timer = setTimeout(() => {
+          if (instance.readyRetryTimer === timer) {
+            instance.readyRetryTimer = null;
+          }
+          if (!isStillCurrent()) return;
+          void flushPendingReady(instance);
+        }, delay);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        instance.readyRetryTimer = timer;
+      },
+    );
+  }
+
+  function reportFailure(
+    id: string,
+    error: unknown,
+    code: string,
+    message: string,
+    reportOptions: { fatal?: boolean; origin: FaultOrigin },
+  ): void {
+    if (!isOriginCurrent(id, reportOptions.origin)) {
+      if (typeof console !== "undefined") console.warn(`[plugin:${id}] stale ${code} ignored`, message, error);
+      return;
+    }
     // The host reports this code to the core, which records it as the reason a
     // plugin was stopped. A raw error often carries no code of its own, so the
     // failure is tagged here instead of letting it arrive as the generic
     // RENDERER_ERROR with no hint about which phase broke.
-    const tagged =
-      error instanceof Error
-        ? Object.assign(error, { code: (error as { code?: string }).code || code })
-        : Object.assign(new Error(message), { code, cause: error });
-    options.onError?.(id, tagged);
+    const isFatal = Boolean(reportOptions.fatal) || code === "PLUGIN_ACTIVATION_FAILED";
+    const tagged = tagErrorWithCode(error, code, message);
+    const rawObject = error && typeof error === "object" ? error : null;
+    if (isFatal) {
+      if (reportedFatalErrors.has(tagged) || (rawObject && reportedFatalErrors.has(rawObject))) {
+        return;
+      }
+      reportedFatalErrors.add(tagged);
+      if (rawObject) reportedFatalErrors.add(rawObject);
+    } else if (
+      reportedFatalErrors.has(tagged)
+      || (rawObject && reportedFatalErrors.has(rawObject))
+      || reportedErrors.has(tagged)
+      || (rawObject && reportedErrors.has(rawObject))
+    ) {
+      return;
+    }
+    const alreadyNotified = reportedErrors.has(tagged) || Boolean(rawObject && reportedErrors.has(rawObject));
+    reportedErrors.add(tagged);
+    if (rawObject) reportedErrors.add(rawObject);
+    markErrorReported(tagged, isFatal);
+    if (rawObject) markErrorReported(rawObject, isFatal);
+    const { token, revision, generation } = originIdentity(reportOptions.origin);
+    if (!alreadyNotified) {
+      options.onError?.(id, tagged);
+    }
+    const decision = isFatal
+      ? faultBreaker.recordActivationFailure(id, tagged)
+      : faultBreaker.record(id, tagged);
+    if (!decision.ignored) {
+      if (options.onFault) {
+        options.onFault(id, tagged, decision, { token, revision });
+      } else if (token && revision !== undefined) {
+        const params: Record<string, unknown> = {
+          code: decision.code,
+          message: decision.message,
+          fatal: decision.fatal,
+          revision,
+        };
+        void Promise.resolve(
+          options.request("/plugin-runtime/report.error", { token, params }),
+        ).then(async result => {
+          const payload = unwrapActionPayload(result);
+          if (payload?.rolledBack === true) {
+            await options.onSyncRequired?.("rollback", payload);
+          }
+        }).catch(() => {});
+      }
+    }
+    if (decision.tripped && currentGeneration.get(id) === generation) {
+      deactivate(id);
+      options.onFaultTrip?.(id, tagged, decision);
+    }
     if (typeof console !== "undefined") console.warn(`[plugin:${id}] ${code}`, message, error);
   }
 
@@ -145,8 +711,8 @@ export function createPluginRuntime(options: RuntimeOptions) {
 
   /**
    * Mirrors `EventScopeAllowed` in the core. Session scopes need sessions:read,
-   * planner threads need planner:run, and the two internal scopes need
-   * metrics:read. An unlisted scope belongs to nobody, so it is never granted
+   * planner threads need planner:run, and internal scopes map to their exact
+   * capability grants. An unlisted scope belongs to nobody, so it is never granted
    * here even if a future core starts publishing it.
    */
   function eventScopeGranted(granted: string[], scope: string): boolean {
@@ -157,12 +723,24 @@ export function createPluginRuntime(options: RuntimeOptions) {
       return granted.includes("metrics:read");
     }
     if (scope === "schedule") return granted.includes("schedule:manage");
+    if (scope === "recovery") return granted.includes("recovery:manage");
+    if (scope === "accounts") return granted.includes("accounts:read");
     if (scope.startsWith("session:")) return granted.includes("sessions:read");
     if (scope.startsWith("planner:")) return granted.includes("planner:run");
     return false;
   }
 
-  function createContext(id: string, version: string, apiVersion: number, granted: string[], token: string, scope: Scope): PluginContext {
+  function createContext(
+    id: string,
+    version: string,
+    apiVersion: number,
+    granted: string[],
+    token: string,
+    scope: Scope,
+    ownedContainers: Set<HTMLElement>,
+    instance: ActivationInstance,
+  ): PluginContext {
+    const activationOrigin: FaultOrigin = { kind: "activation", instance };
     const bridge = createBridge({ token, granted, request: options.request });
     // The plugin sees the API version its own manifest declares, not the newest
     // one this host supports: a v1 plugin must not be told it is v2.
@@ -172,7 +750,12 @@ export function createPluginRuntime(options: RuntimeOptions) {
     };
     const slots = grantedSlots(granted);
 
-    const sessionsV2 = granted.includes("sessions:approve") || granted.includes("sessions:abort") || granted.includes("sessions:history") || granted.includes("sessions:read")
+    const sessionsV2 =
+      granted.includes("sessions:approve")
+      || granted.includes("sessions:abort")
+      || granted.includes("sessions:history")
+      || granted.includes("sessions:read")
+      || granted.includes("sessions:send")
       ? {
         approve(input: { id: string; interactionId: string; value: unknown }) {
           requireGrant(granted, "sessions:approve", "sessions.approve");
@@ -208,13 +791,134 @@ export function createPluginRuntime(options: RuntimeOptions) {
          * session cost one subscription and closing one does not silence the
          * other. Every watch needs exactly one unwatch.
          */
-        watch(sessionId: string): Promise<{ watching: boolean; sessionId: string }> {
+        watch(sessionId: string, watchOptions?: SessionWatchOptions): Promise<{ watching: boolean; sessionId: string }> {
           requireGrant(granted, "sessions:read", "sessions.watch");
-          return bridge.call("sessions.watch", { id: sessionId });
+          const params: Record<string, unknown> = { id: sessionId };
+          if (Array.isArray(watchOptions?.agentIds) && watchOptions.agentIds.length > 0) {
+            params.agentIds = watchOptions.agentIds;
+          }
+          return bridge.call("sessions.watch", params);
         },
-        unwatch(sessionId: string): Promise<{ watching: boolean; sessionId: string }> {
+        unwatch(sessionId: string, watchOptions?: SessionWatchOptions): Promise<{ watching: boolean; sessionId: string }> {
           requireGrant(granted, "sessions:read", "sessions.unwatch");
-          return bridge.call("sessions.unwatch", { id: sessionId });
+          const params: Record<string, unknown> = { id: sessionId };
+          if (Array.isArray(watchOptions?.agentIds) && watchOptions.agentIds.length > 0) {
+            params.agentIds = watchOptions.agentIds;
+          }
+          return bridge.call("sessions.unwatch", params);
+        },
+        prompts(input: SessionPromptsInput): Promise<unknown> {
+          requireGrant(granted, "sessions:read", "sessions.prompts");
+          return bridge.call("sessions.prompts", input);
+        },
+        wait(input: SessionWaitInput): Promise<unknown> {
+          requireGrant(granted, "sessions:read", "sessions.wait");
+          return bridge.call("sessions.wait", input);
+        },
+        continue(input: SessionContinueInput): Promise<unknown> {
+          requireGrant(granted, "sessions:send", "sessions.continue");
+          return bridge.call("sessions.continue", input);
+        },
+      }
+      : undefined;
+
+    const toolsV2 = granted.includes("sessions:read")
+      ? {
+        list(input?: { id?: string; sessionId?: string }): Promise<unknown> {
+          requireGrant(granted, "sessions:read", "tools.list");
+          return bridge.call("tools.list", input ?? {});
+        },
+      }
+      : undefined;
+
+    const mcpV2 = granted.includes("sessions:read") || granted.includes("mcp:probe")
+      ? {
+        servers(input?: { cwd?: string; id?: string; sessionId?: string }): Promise<unknown> {
+          requireGrant(granted, "sessions:read", "mcp.servers");
+          return bridge.call("mcp.servers", input ?? {});
+        },
+        test(input: { name: string; cwd?: string }): Promise<unknown> {
+          requireGrant(granted, "mcp:probe", "mcp.test");
+          return bridge.call("mcp.test", input);
+        },
+      }
+      : undefined;
+
+    const heldTaskWatches = new Map<string, { sessionId: string; taskId: string; agentId?: string; count: number }>();
+    let taskWatchesDisposed = false;
+    if (granted.includes("sessions:read")) {
+      scope.add(() => {
+        taskWatchesDisposed = true;
+        for (const item of heldTaskWatches.values()) {
+          const params: Record<string, unknown> = { id: item.sessionId, taskId: item.taskId };
+          if (item.agentId) params.agentId = item.agentId;
+          for (let i = 0; i < item.count; i += 1) {
+            void bridge.call("tasks.unwatch", params).catch(() => {});
+          }
+        }
+        heldTaskWatches.clear();
+      });
+    }
+
+    const tasksV2 = granted.includes("sessions:read") || granted.includes("sessions:abort")
+      ? {
+        list(input: { id: string; status?: string }): Promise<unknown> {
+          requireGrant(granted, "sessions:read", "tasks.list");
+          return bridge.call("tasks.list", input);
+        },
+        async watch(
+          sessionId: string,
+          taskId: string,
+          watchOptions?: TaskWatchOptions,
+        ): Promise<TaskWatchResult> {
+          requireGrant(granted, "sessions:read", "tasks.watch");
+          const params: Record<string, unknown> = { id: sessionId, taskId };
+          const agentId = typeof watchOptions?.agentId === "string" && watchOptions.agentId.trim()
+            ? watchOptions.agentId.trim()
+            : undefined;
+          if (agentId) params.agentId = agentId;
+          if (typeof watchOptions?.sinceOffset === "number" && Number.isFinite(watchOptions.sinceOffset)) {
+            params.sinceOffset = watchOptions.sinceOffset;
+          }
+          if (typeof watchOptions?.tailBytes === "number" && Number.isFinite(watchOptions.tailBytes)) {
+            params.tailBytes = watchOptions.tailBytes;
+          }
+          const result = await bridge.call<TaskWatchResult>("tasks.watch", params);
+          const key = `${sessionId}\0${agentId ?? "main"}\0${taskId}`;
+          if (taskWatchesDisposed) {
+            const unwatchParams: Record<string, unknown> = { id: sessionId, taskId };
+            if (agentId) unwatchParams.agentId = agentId;
+            void bridge.call("tasks.unwatch", unwatchParams).catch(() => {});
+          } else {
+            const current = heldTaskWatches.get(key);
+            if (current) current.count += 1;
+            else heldTaskWatches.set(key, { sessionId, taskId, agentId, count: 1 });
+          }
+          return result;
+        },
+        async unwatch(
+          sessionId: string,
+          taskId: string,
+          unwatchOptions?: TaskUnwatchOptions,
+        ): Promise<TaskWatchResult> {
+          requireGrant(granted, "sessions:read", "tasks.unwatch");
+          const params: Record<string, unknown> = { id: sessionId, taskId };
+          const agentId = typeof unwatchOptions?.agentId === "string" && unwatchOptions.agentId.trim()
+            ? unwatchOptions.agentId.trim()
+            : undefined;
+          if (agentId) params.agentId = agentId;
+          const result = await bridge.call<TaskWatchResult>("tasks.unwatch", params);
+          const key = `${sessionId}\0${agentId ?? "main"}\0${taskId}`;
+          const current = heldTaskWatches.get(key);
+          if (current) {
+            if (current.count <= 1) heldTaskWatches.delete(key);
+            else current.count -= 1;
+          }
+          return result;
+        },
+        stop(input: { id: string; taskId: string; agentId?: string }): Promise<unknown> {
+          requireGrant(granted, "sessions:abort", "tasks.stop");
+          return bridge.call("tasks.stop", input);
         },
       }
       : undefined;
@@ -325,7 +1029,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
               try {
                 listener(nextUrl);
               } catch (error) {
-                reportFailure(pluginId, error, "PLUGIN_BROWSER_NAVIGATE", "浏览器导航监听错误");
+                reportFailure(pluginId, error, "PLUGIN_BROWSER_NAVIGATE", "浏览器导航监听错误", {
+                  origin: activationOrigin,
+                });
               }
             }
           });
@@ -458,8 +1164,13 @@ export function createPluginRuntime(options: RuntimeOptions) {
       return {
         async register(name: string, input?: { title?: string; run?: (args: unknown) => unknown }): Promise<CommandInfo> {
           const registered = await call.call<CommandInfo>("commands.register", { name, title: input?.title });
-          await options.commandHost?.register(pluginId, registered.name);
+          await options.commandHost?.register(pluginId, registered.name, token);
           const key = `${pluginId}:${registered.name}`;
+          const localEntry = { ownerId: pluginId, command: registered.name, title: registered.title ?? input?.title };
+          localCommands.set(key, localEntry);
+          scope.add(() => {
+            if (localCommands.get(key) === localEntry) localCommands.delete(key);
+          });
           const handler = input?.run;
           if (typeof handler === "function") {
             // Re-registering a command lets a plugin replace its own callback.
@@ -475,8 +1186,10 @@ export function createPluginRuntime(options: RuntimeOptions) {
         async unregister(name: string): Promise<boolean> {
           const result = await call.call<{ removed: boolean }>("commands.unregister", { name });
           const canonicalName = name.trim();
-          handlers.delete(`${pluginId}:${canonicalName}`);
-          await options.commandHost?.unregister(pluginId, canonicalName);
+          const key = `${pluginId}:${canonicalName}`;
+          handlers.delete(key);
+          localCommands.delete(key);
+          await options.commandHost?.unregister(pluginId, canonicalName, token);
           return Boolean(result?.removed);
         },
         async list(): Promise<CommandInfo[]> {
@@ -484,7 +1197,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
           return page?.items ?? [];
         },
         async invoke(name: string, args?: unknown) {
-          if (options.commandHost) return options.commandHost.invoke(pluginId, name, args ?? null);
+          if (options.commandHost) return options.commandHost.invoke(pluginId, name, args ?? null, token);
           // The core decides who owns the command, whether that owner is running
           // and whether this caller may reach it. Only then is a body looked up,
           // and only in the owner's own scope: a local handler missing there is a
@@ -496,6 +1209,250 @@ export function createPluginRuntime(options: RuntimeOptions) {
           return invokeLocal(target);
         },
       };
+    }
+
+    const kit = createUIKit({
+      document: resolveDoc() ?? undefined,
+      theme,
+      onDispose: cleanup => scope.add(cleanup),
+      mountOverlay: (overlay, meta) => mountPluginOverlay(id, granted, ownedContainers, overlay, meta),
+      onCallbackError: (error, info) => {
+        reportFailure(id, error, "PLUGIN_UI_CALLBACK_FAILED", `UI 组件 ${info.component}.${info.callback} 回调异常`, {
+          origin: activationOrigin,
+        });
+      },
+    });
+
+    function runMountRender(
+      mountLabel: string,
+      targetContainer: HTMLElement,
+      render: (element: HTMLElement) => Cleanup | void,
+      onCleanup: (cleanup: Cleanup | void) => void,
+      onRelease: () => void,
+      mountLifecycle?: {
+        onSettled?: () => void;
+        onFirstDeferredFailure?: (tagged: Error) => boolean;
+      },
+    ): void {
+      const activationEntry = instance.activatingEntry;
+      const captureActivation =
+        activationEntry
+        && activating.get(id) === activationEntry
+        && !activationEntry.cancelled
+        && !activationEntry.failed
+        && !instance.disposed
+          ? activationEntry
+          : null;
+      try {
+        const rendered = render(targetContainer);
+        if (isPromiseLike<Cleanup | void>(rendered)) {
+          const mountTask = Promise.resolve(rendered).then(
+            cleanup => {
+              onCleanup(cleanup);
+              mountLifecycle?.onSettled?.();
+            },
+            error => {
+              const tagged = tagErrorWithCode(error, "PLUGIN_MOUNT_FAILED", `挂载 ${mountLabel} 失败`);
+              const deferredFatal = mountLifecycle?.onFirstDeferredFailure?.(tagged) ?? false;
+              onRelease();
+              if (
+                captureActivation
+                && activating.get(id) === captureActivation
+                && !captureActivation.cancelled
+                && !captureActivation.failed
+                && !instance.disposed
+              ) {
+                if (!captureActivation.mountFailure) {
+                  captureActivation.mountFailure = tagged;
+                }
+                throw tagged;
+              }
+              if (isInstanceLive(instance)) {
+                reportFailure(id, tagged, "PLUGIN_MOUNT_FAILED", `挂载 ${mountLabel} 失败`, {
+                  fatal: deferredFatal,
+                  origin: activationOrigin,
+                });
+              } else if (typeof console !== "undefined") {
+                console.warn(`[plugin:${id}] stale async mount rejection ignored`, mountLabel, error);
+              }
+            },
+          );
+          if (captureActivation) {
+            captureActivation.pendingMounts.add(mountTask);
+            void mountTask.then(
+              () => {
+                captureActivation.pendingMounts.delete(mountTask);
+              },
+              () => {},
+            );
+          }
+          return;
+        }
+        onCleanup(rendered);
+        mountLifecycle?.onSettled?.();
+      } catch (error) {
+        const tagged = tagErrorWithCode(error, "PLUGIN_MOUNT_FAILED", `挂载 ${mountLabel} 失败`);
+        const deferredFatal = mountLifecycle?.onFirstDeferredFailure?.(tagged) ?? false;
+        onRelease();
+        if (
+          captureActivation
+          && activating.get(id) === captureActivation
+          && !captureActivation.cancelled
+          && !captureActivation.failed
+          && !instance.disposed
+        ) {
+          if (!captureActivation.mountFailure) {
+            captureActivation.mountFailure = tagged;
+          }
+          captureActivation.deferredErrors.push({
+            rawError: error,
+            error: tagged,
+            code: "PLUGIN_MOUNT_FAILED",
+            message: `挂载 ${mountLabel} 失败`,
+          });
+        } else if (isInstanceLive(instance)) {
+          reportFailure(id, tagged, "PLUGIN_MOUNT_FAILED", `挂载 ${mountLabel} 失败`, {
+            fatal: deferredFatal,
+            origin: activationOrigin,
+          });
+          if (error && typeof error === "object") {
+            markErrorReported(error, deferredFatal);
+          }
+        }
+        throw error;
+      }
+    }
+
+    function mountSettingsSlotInternal(
+      section: SettingsSlotSection,
+      render: (element: HTMLElement) => Cleanup | void,
+    ): Disposable {
+      if (!slots.includes("settings-slot")) {
+        throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有挂载 settings-slot 的能力");
+      }
+      if (!SETTINGS_SLOT_SECTIONS.has(section)) {
+        throw new PluginError(400, "PLUGIN_SETTINGS_SLOT_INVALID", `不支持的设置分区 ${String(section)}`);
+      }
+      if (options.settingsSlotHost) {
+        const slotToken = Symbol(`settings-slot:${section}`);
+        const activationEntry = instance.activatingEntry;
+        const mountedDuringActivation = Boolean(
+          activationEntry
+          && activating.get(id) === activationEntry
+          && !activationEntry.cancelled
+          && !activationEntry.failed
+          && !instance.disposed,
+        );
+        let invoked = false;
+        let handleRef: Disposable | null = null;
+        const settleSlotToken = () => {
+          if (instance.pendingInitialMounts.delete(slotToken)) {
+            void flushPendingReady(instance);
+          }
+        };
+        const handle = options.settingsSlotHost.mount(id, section, el => {
+          invoked = true;
+          ensureDocumentKitStyles(el.ownerDocument ?? resolveDoc());
+          ownedContainers.add(el);
+          const childScope = new Scope();
+          const release = () => {
+            ownedContainers.delete(el);
+            childScope.dispose();
+          };
+          runMountRender(
+            `settings-slot:${section}`,
+            el,
+            render,
+            cleanup => childScope.add(cleanup),
+            () => {
+              release();
+              handleRef?.dispose();
+            },
+            {
+              onSettled: () => {
+                settleSlotToken();
+              },
+              onFirstDeferredFailure: () => {
+                if (instance.pendingInitialMounts.delete(slotToken)) {
+                  instance.readyPending = false;
+                  clearReadyRetryTimer(instance);
+                  return true;
+                }
+                return false;
+              },
+            },
+          );
+          return release;
+        });
+        if (mountedDuringActivation && !invoked) {
+          instance.pendingInitialMounts.add(slotToken);
+        }
+        const wrappedHandle: Disposable = {
+          dispose() {
+            handle.dispose();
+            settleSlotToken();
+          },
+        };
+        handleRef = wrappedHandle;
+        scope.add(wrappedHandle);
+        return wrappedHandle;
+      }
+
+      const explicitHost = options.slots["settings-slot"]?.();
+      const doc = resolveDoc();
+      let containerParent: SlotElement | Element | null = explicitHost ?? null;
+      let anchor: Element | null = null;
+      let isFallback = false;
+
+      if (!containerParent && doc) {
+        const fallbackCandidate = (options.slots.settings?.() as Element | null) ?? null;
+        const resolved = resolveSettingsSlotTarget(doc, section, fallbackCandidate);
+        if (resolved) {
+          containerParent = resolved.container;
+          anchor = resolved.anchor ?? null;
+          isFallback = resolved.fallback;
+        }
+      }
+
+      if (!containerParent) {
+        return { dispose: () => {} };
+      }
+
+      const ownerDoc = (containerParent as { ownerDocument?: Document }).ownerDocument ?? doc;
+      if (!ownerDoc) {
+        return { dispose: () => {} };
+      }
+
+      ensureDocumentKitStyles(ownerDoc);
+      const container = ownerDoc.createElement("div");
+      container.className = isFallback
+        ? "ekdp-slot ekdp-slot-settings-slot ekdp-slot-settings-fallback"
+        : "ekdp-slot ekdp-slot-settings-slot";
+      container.dataset.ekdpPlugin = id;
+      container.dataset.ekdpSettingsSlot = section;
+      container.dataset.ekdpSlotFallback = String(isFallback);
+      if (anchor && typeof (anchor as HTMLElement).after === "function") {
+        (anchor as HTMLElement).after(container);
+      } else {
+        (containerParent as SlotElement).append(container);
+      }
+
+      ownedContainers.add(container);
+      const childScope = new Scope();
+      const release = () => {
+        ownedContainers.delete(container);
+        childScope.dispose();
+        container.remove();
+      };
+      scope.add(release);
+      runMountRender(
+        `settings-slot:${section}`,
+        container,
+        render,
+        cleanup => childScope.add(cleanup),
+        release,
+      );
+      return { dispose: release };
     }
 
     return {
@@ -514,40 +1471,59 @@ export function createPluginRuntime(options: RuntimeOptions) {
           if (!eventScopeGranted(granted, name)) {
             throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", `插件没有订阅 ${name} 事件的能力`);
           }
-          return pump.subscribe(id, bridge, name, listener, scope);
+          return pump.subscribe(id, bridge, name, listener, scope, activationOrigin);
         },
       },
       ui: {
-        mount(slot, render) {
+        mount(slot: SlotName, render: (element: HTMLElement) => Cleanup | void, mountOptions?: SettingsSlotMountOptions) {
+          if (slot === "settings-slot") {
+            return mountSettingsSlotInternal(mountOptions?.section ?? "general", render);
+          }
           if (!slots.includes(slot)) {
             throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", `插件没有挂载 ${slot} 的能力`);
           }
-          const provider = options.slots[slot];
-          const element = provider?.();
+          let element: SlotElement | null = null;
+          if (slot === "floating") {
+            element = acquireFloatingLayer() as unknown as SlotElement | null;
+          } else {
+            element = options.slots[slot]?.() ?? null;
+            if (!element && slot === "composer-toolbar") {
+              const doc = resolveDoc();
+              element = (doc ? findComposerToolbarAnchor(doc) : null) as SlotElement | null;
+            }
+          }
           if (!element) {
             return { dispose: () => {} };
+          }
+          if (slot === "composer-toolbar") {
+            ensureDocumentKitStyles((element as unknown as HTMLElement).ownerDocument ?? resolveDoc());
           }
           const container = element.ownerDocument.createElement("div");
           container.className = `ekdp-slot ekdp-slot-${slot}`;
           container.dataset.ekdpPlugin = id;
+          if (slot === "floating") {
+            container.style.pointerEvents = "auto";
+          }
           element.append(container);
+          ownedContainers.add(container);
           const childScope = new Scope();
           // The returned handle releases this one mount, not the whole plugin: a
           // plugin that mounts twice must be able to drop one surface and keep
           // the other, and the container has to leave the DOM either way.
           const release = () => {
+            ownedContainers.delete(container);
             childScope.dispose();
             container.remove();
+            if (slot === "floating") {
+              cleanupFloatingLayerIfEmpty(element);
+            }
           };
           scope.add(release);
-          try {
-            childScope.add(render(container));
-          } catch (error) {
-            release();
-            reportFailure(id, error, "PLUGIN_MOUNT_FAILED", `挂载 ${slot} 失败`);
-            throw error;
-          }
+          runMountRender(slot, container, render, cleanup => childScope.add(cleanup), release);
           return { dispose: release };
+        },
+        mountSettingsSlot(section: SettingsSlotSection, render: (element: HTMLElement) => Cleanup | void) {
+          return mountSettingsSlotInternal(section, render);
         },
         decorate(target, decorator, decoratorOptions) {
           const slot = target as DecorationTarget;
@@ -560,16 +1536,21 @@ export function createPluginRuntime(options: RuntimeOptions) {
               try {
                 return decorator(block, info);
               } catch (error) {
-                reportFailure(id, error, "PLUGIN_DECORATE_FAILED", `装饰 ${slot} 失败`);
+                reportFailure(id, error, "PLUGIN_DECORATE_FAILED", `装饰 ${slot} 失败`, {
+                  origin: activationOrigin,
+                });
                 throw error;
               }
             },
             scope,
-            error => reportFailure(id, error, "PLUGIN_DECORATE_FAILED", `装饰 ${slot} 失败`),
+            error => reportFailure(id, error, "PLUGIN_DECORATE_FAILED", `装饰 ${slot} 失败`, {
+              origin: activationOrigin,
+            }),
             decoratorOptions?.includeEnhanced === true,
           );
         },
         theme,
+        kit,
         async pickDirectory(pickerOptions?: { title?: string; defaultPath?: string }): Promise<string | null> {
           if (!DIRECTORY_PICKER_CAPABILITIES.some(capability => granted.includes(capability))) {
             throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有打开目录选择器的能力");
@@ -592,6 +1573,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
       },
       net: { fetch: (url, init) => bridge.fetch(url, init) },
       sessions: sessionsV2,
+      tools: toolsV2,
+      mcp: mcpV2,
+      tasks: tasksV2,
       browser: browserV2,
       planner: plannerV2,
       handoff: handoffV2,
@@ -601,25 +1585,61 @@ export function createPluginRuntime(options: RuntimeOptions) {
       entry: granted.includes("ui:entry") && options.entryHost
         ? {
           add(definition) {
+            const key = `${id}:${definition.id}`;
+            registeredEntries.set(key, definition);
             const handle = options.entryHost!.register(id, definition);
-            scope.add(handle);
-            return handle;
+            const release = () => {
+              if (registeredEntries.get(key) === definition) registeredEntries.delete(key);
+              handle.dispose();
+            };
+            scope.add(release);
+            return { dispose: release };
           },
         }
         : undefined,
       sidebarNav: granted.includes("ui:sidebar-nav") && options.sidebarNavHost
         ? {
           add(definition) {
+            const key = `${id}:${definition.id}`;
+            registeredSidebarNavs.set(key, definition);
             const handle = options.sidebarNavHost!.register(id, definition);
-            scope.add(handle);
-            return handle;
+            const release = () => {
+              if (registeredSidebarNavs.get(key) === definition) registeredSidebarNavs.delete(key);
+              handle.dispose();
+            };
+            scope.add(release);
+            return { dispose: release };
           },
         }
         : undefined,
       mainArea: granted.includes("ui:main-area") && options.mainAreaHost
         ? {
           mount(definition) {
-            const handle = options.mainAreaHost!.mount(id, definition);
+            let handleRef: Disposable | null = null;
+            const wrapped = {
+              ...definition,
+              render(el: HTMLElement) {
+                ownedContainers.add(el);
+                const childScope = new Scope();
+                const release = () => {
+                  ownedContainers.delete(el);
+                  childScope.dispose();
+                };
+                runMountRender(
+                  "main-area",
+                  el,
+                  definition.render,
+                  cleanup => childScope.add(cleanup),
+                  () => {
+                    release();
+                    handleRef?.dispose();
+                  },
+                );
+                return release;
+              },
+            };
+            const handle = options.mainAreaHost!.mount(id, wrapped);
+            handleRef = handle;
             scope.add(() => handle.dispose());
             return handle;
           },
@@ -628,7 +1648,31 @@ export function createPluginRuntime(options: RuntimeOptions) {
       rightPanel: granted.includes("ui:right-panel") && options.rightPanelHost
         ? {
           mount(definition) {
-            const handle = options.rightPanelHost!.mount(id, definition);
+            let handleRef: Disposable | null = null;
+            const wrapped = {
+              ...definition,
+              render(el: HTMLElement) {
+                ownedContainers.add(el);
+                const childScope = new Scope();
+                const release = () => {
+                  ownedContainers.delete(el);
+                  childScope.dispose();
+                };
+                runMountRender(
+                  "right-panel",
+                  el,
+                  definition.render,
+                  cleanup => childScope.add(cleanup),
+                  () => {
+                    release();
+                    handleRef?.dispose();
+                  },
+                );
+                return release;
+              },
+            };
+            const handle = options.rightPanelHost!.mount(id, wrapped);
+            handleRef = handle;
             scope.add(() => handle.dispose());
             return handle;
           },
@@ -683,25 +1727,72 @@ export function createPluginRuntime(options: RuntimeOptions) {
     };
   }
 
-  async function invokeLocal(target: { command: string; ownerId: string; args?: unknown }): Promise<unknown> {
-    if (!target?.ownerId) throw new PluginError(502, "PLUGIN_COMMAND_PROTOCOL", "核心没有返回命令归属");
-    const handler = handlers.get(`${target.ownerId}:${target.command}`);
+  async function invokeLocal(target: { command: string; ownerId?: string; args?: unknown }): Promise<unknown> {
+    const commandName = typeof target?.command === "string" ? target.command.trim() : "";
+    let ownerId = typeof target?.ownerId === "string" ? target.ownerId.trim() : "";
+    if (!ownerId && commandName) {
+      const matches: string[] = [];
+      for (const entry of localCommands.values()) {
+        if (entry.command === commandName) matches.push(entry.ownerId);
+      }
+      if (matches.length === 1) {
+        ownerId = matches[0]!;
+      }
+    }
+    if (!ownerId) throw new PluginError(502, "PLUGIN_COMMAND_PROTOCOL", "核心没有返回命令归属");
+    const key = `${ownerId}:${commandName}`;
+    if (!handlers.has(key)) {
+      if (lazyEntries.has(ownerId)) {
+        await ensureActivated(ownerId);
+      } else if (activating.has(ownerId)) {
+        await activating.get(ownerId)!.promise;
+      }
+    }
+    const handler = handlers.get(key);
     if (!handler) {
-      throw new PluginError(409, "PLUGIN_COMMAND_UNAVAILABLE", `命令 ${target.command} 在宿主端没有可执行实现`);
+      throw new PluginError(409, "PLUGIN_COMMAND_UNAVAILABLE", `命令 ${commandName} 在宿主端没有可执行实现`);
     }
     return await handler(target.args ?? null);
   }
 
   function activate(
     module: PluginModule,
-    install: { id: string; version: string; apiVersion?: number; granted: string[]; token: string },
+    install: PluginInstallOptions,
   ): Promise<ActivePlugin> {
     const existing = active.get(install.id);
     if (existing) return Promise.resolve(existing);
     const inflight = activating.get(install.id);
     if (inflight && !inflight.cancelled) return inflight.promise;
+    resetFaultBreakerIfRevisionChanged(install.id, install.version, install.revision);
     const scope = new Scope();
-    const context = createContext(install.id, install.version, install.apiVersion ?? 2, install.granted, install.token, scope);
+    const ownedContainers = new Set<HTMLElement>();
+    scope.add(() => ownedContainers.clear());
+    const generation = ++generationSeq;
+    currentGeneration.set(install.id, generation);
+    const instance: ActivationInstance = {
+      id: install.id,
+      generation,
+      token: install.token,
+      revision: install.revision,
+      scope,
+      activePlugin: null,
+      activatingEntry: null,
+      pendingInitialMounts: new Set(),
+      readyPending: false,
+      readyReported: false,
+      readyInFlight: false,
+      readyAttempts: 0,
+      readyRetryTimer: null,
+      disposed: false,
+    };
+    scope.add(() => {
+      instance.disposed = true;
+      instance.readyPending = false;
+      instance.readyInFlight = false;
+      clearReadyRetryTimer(instance);
+      instance.pendingInitialMounts.clear();
+    });
+    const activationOrigin: FaultOrigin = { kind: "activation", instance };
     let resolveEntry!: (plugin: ActivePlugin) => void;
     let rejectEntry!: (reason?: unknown) => void;
     let settled = false;
@@ -719,41 +1810,79 @@ export function createPluginRuntime(options: RuntimeOptions) {
       resolveEntry = resolve;
       rejectEntry = reject;
     });
-    const entry = {
+    const entry: ActivatingEntry = {
+      instance,
       promise,
       scope,
       cancelled: false,
+      failed: false,
+      failure: undefined,
+      mountFailure: null,
+      deferredErrors: [],
+      pendingMounts: new Set(),
       cancel() {
         settleReject(new PluginError(409, "PLUGIN_DISABLED", "插件已停用"));
       },
     };
+    instance.activatingEntry = entry;
     activating.set(install.id, entry);
+    const context = createContext(
+      install.id,
+      install.version,
+      install.apiVersion ?? 2,
+      install.granted,
+      install.token,
+      scope,
+      ownedContainers,
+      instance,
+    );
     void (async () => {
       let result: Awaited<ReturnType<PluginModule["activate"]>>;
       try {
         result = await module.activate(context);
+        if (entry.mountFailure) {
+          throw entry.mountFailure;
+        }
+        while (!entry.cancelled && entry.pendingMounts.size > 0) {
+          await Promise.all([...entry.pendingMounts]);
+          if (entry.mountFailure) {
+            throw entry.mountFailure;
+          }
+        }
       } catch (error) {
+        const wasCurrentActivating = activating.get(install.id) === entry && !entry.cancelled;
         if (activating.get(install.id) === entry) activating.delete(install.id);
+        entry.failed = true;
         // A plugin that mounts a surface and then throws must not leave that
         // surface behind: nothing recorded this scope as active, so without this
         // the nodes, listeners and timers it created would outlive every retry.
         scope.dispose();
-        if (entry.cancelled) {
+        if (entry.cancelled || !wasCurrentActivating) {
           if (!active.has(install.id) && !activating.has(install.id)) pump.release(install.id);
           settleReject(new PluginError(409, "PLUGIN_DISABLED", "插件已停用"));
           return;
         }
-        // A failure raised inside a mount or decorator was already reported there
-        // with its own phase code; reporting it again here would turn one broken
-        // render into two faults. Only a throw with no phase tag is the plugin's
-        // own activation failure, and that one is what the host treats as fatal on
-        // the first occurrence.
-        const existingCode = (error as { code?: string } | null)?.code;
-        const failure = Object.assign(
-          error instanceof Error ? error : new Error(String(error)),
-          { code: existingCode || "PLUGIN_ACTIVATION_FAILED" },
-        );
-        if (!existingCode) reportFailure(install.id, failure, failure.code, "插件激活失败");
+        const matchedDeferred = entry.deferredErrors.find(item => item.rawError === error || item.error === error);
+        const failureSource = matchedDeferred ? matchedDeferred.error : error;
+        const failure = tagErrorWithCode(failureSource, "PLUGIN_ACTIVATION_FAILED", "插件激活失败");
+        entry.failure = failure;
+        const alreadyReportedFatal =
+          reportedFatalErrors.has(failure)
+          || Boolean(error && typeof error === "object" && reportedFatalErrors.has(error));
+        if (!alreadyReportedFatal) {
+          reportFailure(install.id, failure, "PLUGIN_ACTIVATION_FAILED", "插件激活失败", {
+            fatal: true,
+            origin: { kind: "activation", instance, finalizingActivationFailure: true },
+          });
+        }
+        if (currentGeneration.get(install.id) === instance.generation) {
+          const remainingLazy = lazyEntries.get(install.id);
+          if (remainingLazy && !remainingLazy.cancelled) {
+            currentGeneration.set(install.id, remainingLazy.generation);
+          } else {
+            currentGeneration.delete(install.id);
+          }
+        }
         settleReject(failure);
         return;
       }
@@ -772,14 +1901,23 @@ export function createPluginRuntime(options: RuntimeOptions) {
         return;
       }
       const granted = [...install.granted];
+      const schema = install.contributes?.settingsSchema;
+      const hasSchema = Boolean(schema && normalizeSettingsSchemaFields(schema).length > 0);
       const plugin: ActivePlugin = {
         id: install.id,
         theme,
         async mountSettings(settingsModule, element, mountOptions) {
-          if (!granted.includes("ui:settings")) {
+          const hasCustom = Boolean(settingsModule);
+          if (hasCustom && !granted.includes("ui:settings")) {
             throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有提供设置页的能力");
           }
-          if (typeof settingsModule.renderSettings !== "function") {
+          if (hasCustom && typeof settingsModule!.renderSettings !== "function") {
+            throw new Error("插件设置模块没有导出 renderSettings(ctx, element)");
+          }
+          if (!hasCustom && !hasSchema) {
+            if (!granted.includes("ui:settings")) {
+              throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有提供设置页的能力");
+            }
             throw new Error("插件设置模块没有导出 renderSettings(ctx, element)");
           }
           const signal = mountOptions?.signal;
@@ -826,19 +1964,54 @@ export function createPluginRuntime(options: RuntimeOptions) {
             element.replaceChildren?.();
             element.append(mountRoot);
           }
+          const mountDoc = mountRoot.ownerDocument ?? resolveDoc() ?? undefined;
+          ownedContainers.add(mountRoot);
+          childScope.add(() => ownedContainers.delete(mountRoot));
+          const settingsKit = createUIKit({
+            document: mountDoc,
+            theme,
+            onDispose: cleanup => childScope.add(cleanup),
+            mountOverlay: (overlay, meta) => mountPluginOverlay(install.id, granted, ownedContainers, overlay, meta),
+            onCallbackError: (error, info) => {
+              reportFailure(install.id, error, "PLUGIN_UI_CALLBACK_FAILED", `设置页 UI 组件 ${info.component}.${info.callback} 回调异常`, {
+                origin: activationOrigin,
+              });
+            },
+          });
           const settingsContext: PluginContext = {
             ...context,
+            ui: {
+              ...context.ui,
+              kit: settingsKit,
+            },
             onDispose(cleanup) {
               childScope.add(cleanup);
             },
           };
           try {
-            childScope.add(await settingsModule.renderSettings(settingsContext, mountRoot));
+            if (hasSchema && schema) {
+              if (hasCustom) {
+                const schemaHost = createSettingsMountRoot(mountRoot);
+                schemaHost.className = "ekdp-schema-header";
+                mountRoot.append(schemaHost);
+                childScope.add(await renderSchemaSettings(settingsContext, schemaHost, schema));
+                const customHost = createSettingsMountRoot(mountRoot);
+                customHost.className = "ekdp-settings-custom";
+                mountRoot.append(customHost);
+                childScope.add(await settingsModule!.renderSettings(settingsContext, customHost));
+              } else {
+                childScope.add(await renderSchemaSettings(settingsContext, mountRoot, schema));
+              }
+            } else if (settingsModule) {
+              childScope.add(await settingsModule.renderSettings(settingsContext, mountRoot));
+            }
           } catch (error) {
-            const suppressed = cancelled || released || Boolean(signal?.aborted) || !active.has(install.id);
+            const suppressed = cancelled || released || Boolean(signal?.aborted) || !isInstanceLive(instance);
             release();
             if (!suppressed) {
-              reportFailure(install.id, error, "PLUGIN_SETTINGS_FAILED", "设置页挂载失败");
+              reportFailure(install.id, error, "PLUGIN_SETTINGS_FAILED", "设置页挂载失败", {
+                origin: activationOrigin,
+              });
             }
             throw error;
           }
@@ -850,13 +2023,317 @@ export function createPluginRuntime(options: RuntimeOptions) {
         },
         dispose: () => scope.dispose(),
       };
+      instance.activePlugin = plugin;
       active.set(install.id, plugin);
+      faultBreaker.reset(install.id);
+      const deferred = entry.deferredErrors.splice(0, entry.deferredErrors.length);
+      for (const item of deferred) {
+        if (entry.cancelled || active.get(install.id) !== plugin) break;
+        reportFailure(install.id, item.error, item.code, item.message, {
+          origin: activationOrigin,
+        });
+      }
+      if (entry.cancelled || active.get(install.id) !== plugin) {
+        scope.dispose();
+        if (active.get(install.id) === plugin) active.delete(install.id);
+        if (!active.has(install.id) && !activating.has(install.id)) pump.release(install.id);
+        settleReject(new PluginError(409, "PLUGIN_DISABLED", "插件已停用"));
+        return;
+      }
+      instance.readyPending = true;
+      await flushPendingReady(instance);
+      if (entry.cancelled || active.get(install.id) !== plugin) {
+        scope.dispose();
+        if (active.get(install.id) === plugin) active.delete(install.id);
+        if (!active.has(install.id) && !activating.has(install.id)) pump.release(install.id);
+        settleReject(new PluginError(409, "PLUGIN_DISABLED", "插件已停用"));
+        return;
+      }
+      await Promise.resolve(
+        options.onActivated?.(install.id, { token: install.token, revision: install.revision }),
+      ).catch(() => {});
       settleResolve(plugin);
     })().catch(settleReject);
     return promise;
   }
 
+  function ensureActivated(id: string): Promise<ActivePlugin> {
+    const existing = active.get(id);
+    if (existing) return Promise.resolve(existing);
+    const inflight = activating.get(id);
+    if (inflight && !inflight.cancelled) return inflight.promise;
+    const lazy = lazyEntries.get(id);
+    if (!lazy) {
+      return Promise.reject(new PluginError(404, "PLUGIN_NOT_FOUND", `插件 ${id} 未注册`));
+    }
+    if (lazy.activatingPromise) return lazy.activatingPromise;
+
+    const run = (async () => {
+      lazy.handoff = true;
+      let loaded: { module: PluginModule; token?: string };
+      try {
+        loaded = await lazy.registration.load();
+      } catch (error) {
+        lazy.handoff = false;
+        if (!lazy.cancelled && lazyEntries.get(id) === lazy) {
+          const alreadyReportedFatal = Boolean(error && typeof error === "object" && reportedFatalErrors.has(error));
+          if (!alreadyReportedFatal) {
+            reportFailure(id, error, "PLUGIN_ACTIVATION_FAILED", "插件模块加载失败", {
+              fatal: true,
+              origin: {
+                kind: "lazy",
+                state: lazy,
+                token: lazy.registration.token ?? "",
+                revision: lazy.registration.revision,
+              },
+            });
+          }
+        }
+        throw error;
+      }
+      if (lazy.cancelled || lazyEntries.get(id) !== lazy) {
+        lazy.handoff = false;
+        throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
+      }
+      lazy.placeholderScope.dispose();
+      const token = loaded.token ?? lazy.registration.token ?? "";
+      if (token) {
+        lazy.registration.token = token;
+      }
+      const instance = await activate(loaded.module, {
+        id: lazy.registration.id,
+        version: lazy.registration.version,
+        apiVersion: lazy.registration.apiVersion,
+        revision: lazy.registration.revision,
+        granted: lazy.registration.granted,
+        token,
+        contributes: lazy.registration.contributes,
+        activationEvents: lazy.registration.activationEvents,
+      });
+      if (lazyEntries.get(id) === lazy) {
+        lazyEntries.delete(id);
+      }
+      return instance;
+    })().catch(error => {
+      lazy.handoff = false;
+      if (lazyEntries.get(id) === lazy) {
+        lazy.activatingPromise = null;
+        if (!lazy.cancelled) {
+          const alreadyReportedFatal = Boolean(error && typeof error === "object" && reportedFatalErrors.has(error));
+          if (!alreadyReportedFatal) {
+            reportFailure(id, error, "PLUGIN_ACTIVATION_FAILED", "插件懒激活失败", {
+              fatal: true,
+              origin: {
+                kind: "lazy",
+                state: lazy,
+                token: lazy.registration.token ?? "",
+                revision: lazy.registration.revision,
+              },
+            });
+          }
+        }
+      }
+      throw error;
+    });
+
+    lazy.activatingPromise = run;
+    return run;
+  }
+
+  function registerLazy(registration: LazyPluginRegistration): Disposable {
+    const id = registration.id;
+    if (active.has(id) || activating.has(id)) {
+      return { dispose: () => deactivate(id) };
+    }
+    const existingLazy = lazyEntries.get(id);
+    if (existingLazy) {
+      existingLazy.handoff = false;
+      existingLazy.cancelled = true;
+      existingLazy.placeholderScope.dispose();
+      lazyEntries.delete(id);
+    }
+
+    resetFaultBreakerIfRevisionChanged(id, registration.version, registration.revision);
+    const generation = ++generationSeq;
+    currentGeneration.set(id, generation);
+
+    const placeholderScope = new Scope();
+    const state: LazyEntryState = {
+      registration,
+      generation,
+      placeholderScope,
+      activatingPromise: null,
+      cancelled: false,
+      handoff: false,
+      commandRegistrationPromise: null,
+    };
+    lazyEntries.set(id, state);
+
+    if (shouldActivateOnStartup(registration.activationEvents)) {
+      void ensureActivated(id).catch(() => {});
+      return { dispose: () => deactivate(id) };
+    }
+
+    const contributes = registration.contributes;
+    if (contributes?.entries?.length) {
+      for (const item of contributes.entries) {
+        if (item.slot === "sidebar-nav" && registration.granted.includes("ui:sidebar-nav") && options.sidebarNavHost) {
+          const handle = options.sidebarNavHost.register(id, {
+            id: item.id,
+            title: item.title,
+            icon: item.icon,
+            async open() {
+              await ensureActivated(id);
+              const real = registeredSidebarNavs.get(`${id}:${item.id}`);
+              if (real) await real.open();
+            },
+          });
+          placeholderScope.add(handle);
+        } else if (
+          (item.slot === "entry" || item.slot === "right-panel" || item.slot === "main-area")
+          && registration.granted.includes("ui:entry")
+          && options.entryHost
+        ) {
+          const handle = options.entryHost.register(id, {
+            id: item.id,
+            title: item.title,
+            icon: item.icon,
+            async open() {
+              await ensureActivated(id);
+              const real = registeredEntries.get(`${id}:${item.id}`);
+              if (real) await real.open();
+            },
+          });
+          placeholderScope.add(handle);
+        }
+      }
+    }
+
+    if (contributes?.commands?.length && registration.granted.includes("commands")) {
+      const commandNames: string[] = [];
+      for (const cmd of contributes.commands) {
+        if (!cmd?.id) continue;
+        commandNames.push(cmd.id);
+        const localKey = `${id}:${cmd.id}`;
+        const localEntry = { ownerId: id, command: cmd.id, title: cmd.title };
+        localCommands.set(localKey, localEntry);
+        placeholderScope.add(() => {
+          if (!state.handoff && !active.has(id) && !activating.has(id) && localCommands.get(localKey) === localEntry) {
+            localCommands.delete(localKey);
+          }
+        });
+      }
+      if (options.commandHost && commandNames.length > 0) {
+        const registerWithToken = (resolvedToken: string) => {
+          const tasks: Promise<unknown>[] = [];
+          for (const name of commandNames) {
+            if (state.cancelled || lazyEntries.get(id) !== state) break;
+            placeholderScope.add(() => {
+              if (!state.handoff && !active.has(id) && !activating.has(id)) {
+                void options.commandHost?.unregister(id, name, resolvedToken).catch(() => {});
+              }
+            });
+            tasks.push(Promise.resolve(options.commandHost!.register(id, name, resolvedToken)));
+          }
+          return Promise.all(tasks).then(() => undefined);
+        };
+        if (registration.token) {
+          const capturedToken = registration.token;
+          state.commandRegistrationPromise = registerWithToken(capturedToken).catch(error => {
+            if (!state.cancelled && lazyEntries.get(id) === state) {
+              reportFailure(id, error, "PLUGIN_COMMAND_REGISTER_FAILED", "注册懒加载命令失败", {
+                origin: { kind: "lazy", state, token: capturedToken, revision: registration.revision },
+              });
+            }
+          });
+        } else if (typeof registration.resolveToken === "function") {
+          state.commandRegistrationPromise = (async () => {
+            const resolvedToken = await registration.resolveToken!();
+            if (state.cancelled || lazyEntries.get(id) !== state) return;
+            if (!resolvedToken) {
+              throw new PluginError(401, "PLUGIN_TOKEN_UNAVAILABLE", `懒加载插件 ${id} 缺少令牌，无法注册命令`);
+            }
+            registration.token = resolvedToken;
+            await registerWithToken(resolvedToken);
+          })().catch(error => {
+            if (!state.cancelled && lazyEntries.get(id) === state) {
+              reportFailure(id, error, "PLUGIN_COMMAND_REGISTER_FAILED", "注册懒加载命令失败", {
+                origin: {
+                  kind: "lazy",
+                  state,
+                  token: registration.token ?? "",
+                  revision: registration.revision,
+                },
+              });
+            }
+          });
+        } else {
+          reportFailure(
+            id,
+            new PluginError(401, "PLUGIN_TOKEN_UNAVAILABLE", `懒加载插件 ${id} 缺少令牌，无法注册命令`),
+            "PLUGIN_COMMAND_REGISTER_FAILED",
+            "注册懒加载命令失败",
+            {
+              origin: { kind: "lazy", state, token: "", revision: registration.revision },
+            },
+          );
+        }
+      }
+    }
+
+    return {
+      dispose() {
+        if (lazyEntries.get(id) === state) {
+          state.handoff = false;
+          state.cancelled = true;
+          state.placeholderScope.dispose();
+          lazyEntries.delete(id);
+          if (currentGeneration.get(id) === state.generation) {
+            currentGeneration.delete(id);
+          }
+        }
+      },
+    };
+  }
+
+  async function triggerActivation(event: PluginActivationEvent, pluginId?: string): Promise<ActivePlugin[]> {
+    const matched: string[] = [];
+    for (const [id, entry] of [...lazyEntries.entries()]) {
+      if (pluginId && id !== pluginId) continue;
+      const events = entry.registration.activationEvents ?? [];
+      if (events.includes(event) || (event === "onSettings" && pluginId === id)) {
+        matched.push(id);
+      }
+    }
+    const activated: ActivePlugin[] = [];
+    let firstError: unknown = undefined;
+    let hasError = false;
+    for (const id of matched) {
+      try {
+        activated.push(await ensureActivated(id));
+      } catch (error) {
+        if (!hasError) {
+          hasError = true;
+          firstError = error;
+        }
+      }
+    }
+    if (hasError) throw firstError;
+    return activated;
+  }
+
+  function triggerSlot(slot: string): Promise<ActivePlugin[]> {
+    return triggerActivation(`onSlot:${slot}`);
+  }
+
   function deactivate(id: string): void {
+    const lazy = lazyEntries.get(id);
+    if (lazy) {
+      lazy.handoff = false;
+      lazy.cancelled = true;
+      lazyEntries.delete(id);
+      lazy.placeholderScope.dispose();
+    }
     const inflight = activating.get(id);
     if (inflight) {
       inflight.cancelled = true;
@@ -865,6 +2342,16 @@ export function createPluginRuntime(options: RuntimeOptions) {
     }
     active.get(id)?.dispose();
     active.delete(id);
+    currentGeneration.delete(id);
+    for (const key of [...registeredEntries.keys()]) {
+      if (key.startsWith(`${id}:`)) registeredEntries.delete(key);
+    }
+    for (const key of [...registeredSidebarNavs.keys()]) {
+      if (key.startsWith(`${id}:`)) registeredSidebarNavs.delete(key);
+    }
+    for (const key of [...localCommands.keys()]) {
+      if (key.startsWith(`${id}:`)) localCommands.delete(key);
+    }
     // Dropping this plugin's subscriptions leaves the shared loop running for
     // every other plugin.
     if (!active.has(id) && !activating.has(id)) pump.release(id);
@@ -873,12 +2360,26 @@ export function createPluginRuntime(options: RuntimeOptions) {
 
   return {
     activate,
+    registerLazy,
+    ensureActivated,
+    triggerActivation,
+    triggerSlot,
+    hasLazy: (id: string) => lazyEntries.has(id),
+    listLazy: () => [...lazyEntries.keys()],
+    listCommands: () => [...localCommands.values()].map(item => ({ ...item })),
     deactivate,
     get: (id: string) => active.get(id) ?? null,
+    faultBreaker,
     invokeLocal,
     dispose() {
+      for (const id of [...lazyEntries.keys()]) deactivate(id);
       for (const id of [...activating.keys()]) deactivate(id);
       for (const id of [...active.keys()]) deactivate(id);
+      lastPluginIdentity.clear();
+      for (const layer of [...activeFloatingLayers]) cleanupFloatingLayerIfEmpty(layer);
+      activeFloatingLayers.clear();
+      for (const styleHandle of docStyleHandles.values()) styleHandle.dispose();
+      docStyleHandles.clear();
       pump.stop();
       hub.dispose();
     },
@@ -908,6 +2409,7 @@ interface PumpSubscriber {
 
 interface PumpGroup {
   bridge: ReturnType<typeof createBridge>;
+  origin: FaultOrigin;
   subscriptions: Set<PumpSubscriber>;
   cursor: number;
   failures: number;
@@ -915,7 +2417,9 @@ interface PumpGroup {
   wake: (() => void) | null;
 }
 
-function createEventPump(reportFailure: (id: string, error: unknown, code: string, message: string) => void) {
+function createEventPump(
+  reportFailure: (id: string, error: unknown, code: string, message: string, origin: FaultOrigin) => void,
+) {
   // One entry per plugin: the bridge is bound to that plugin's token and grants.
   const groups = new Map<string, PumpGroup>();
   const running = new Set<PumpGroup>();
@@ -954,7 +2458,7 @@ function createEventPump(reportFailure: (id: string, error: unknown, code: strin
       try {
         subscription.listener(value);
       } catch (error) {
-        reportFailure(id, error, "PLUGIN_EVENT_FAILED", `处理 ${scope} 事件失败`);
+        reportFailure(id, error, "PLUGIN_EVENT_FAILED", `处理 ${scope} 事件失败`, group.origin);
         group.subscriptions.delete(subscription);
       }
     }
@@ -987,7 +2491,7 @@ function createEventPump(reportFailure: (id: string, error: unknown, code: strin
                 if (!stopped && groups.get(id) === group) deliver(id, group, scope, snapshot);
               }).catch(error => {
                 if (!stopped && groups.get(id) === group) {
-                  reportFailure(id, error, "PLUGIN_EVENT_RESET_FAILED", `恢复 ${scope} 状态失败`);
+                  reportFailure(id, error, "PLUGIN_EVENT_RESET_FAILED", `恢复 ${scope} 状态失败`, group.origin);
                 }
               });
             }
@@ -1002,7 +2506,7 @@ function createEventPump(reportFailure: (id: string, error: unknown, code: strin
           group.failures += 1;
           // A disabled plugin answers every poll with the same refusal, so the
           // loop reports once and then waits instead of spinning against the core.
-          if (group.failures === 1) reportFailure(id, error, "PLUGIN_EVENT_POLL_FAILED", "事件轮询失败");
+          if (group.failures === 1) reportFailure(id, error, "PLUGIN_EVENT_POLL_FAILED", "事件轮询失败", group.origin);
           await wait(group, group.failures > 3 ? 15000 : 1000);
         }
       }
@@ -1013,10 +2517,18 @@ function createEventPump(reportFailure: (id: string, error: unknown, code: strin
   }
 
   return {
-    subscribe(id: string, bridge: ReturnType<typeof createBridge>, scope: string, listener: (payload: unknown) => void, owner: Scope): Disposable {
+    subscribe(
+      id: string,
+      bridge: ReturnType<typeof createBridge>,
+      scope: string,
+      listener: (payload: unknown) => void,
+      owner: Scope,
+      origin: FaultOrigin,
+    ): Disposable {
       let group = groups.get(id);
-      if (!group) {
-        group = { bridge, subscriptions: new Set(), cursor: 0, failures: 0, running: false, wake: null };
+      if (!group || group.origin !== origin) {
+        group?.wake?.();
+        group = { bridge, origin, subscriptions: new Set(), cursor: 0, failures: 0, running: false, wake: null };
         groups.set(id, group);
       }
       const subscription: PumpSubscriber = { id, scope, listener };
@@ -1088,15 +2600,118 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+const UI_FONT_FALLBACK =
+  '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, "Ubuntu Sans", Ubuntu, "Adwaita Sans", Cantarell, "Noto Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif';
+const MONO_FONT_FALLBACK = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+
+export const LIGHT_THEME_TOKENS: Readonly<PluginThemeTokens> = Object.freeze({
+  "--color-bg": "#ffffff",
+  "--color-bg-secondary": "#f5f5f5",
+  "--color-surface": "#ffffff",
+  "--color-surface-elevated": "#ffffff",
+  "--color-text": "rgba(0, 0, 0, 0.9)",
+  "--color-text-secondary": "#626262",
+  "--color-text-muted": "#686868",
+  "--color-line": "rgba(0, 0, 0, 0.12)",
+  "--color-border": "rgba(0, 0, 0, 0.16)",
+  "--color-hover": "rgba(0, 0, 0, 0.05)",
+  "--color-active": "rgba(0, 0, 0, 0.09)",
+  "--blue": "#1783ff",
+  "--color-accent": "#1783ff",
+  "--color-success": "#27865a",
+  "--color-warning": "#b4761f",
+  "--color-danger": "#c64b52",
+  "--radius-sm": "6px",
+  "--radius-md": "8px",
+  "--radius-lg": "12px",
+  "--shadow-sm": "0 1px 2px rgba(0, 0, 0, 0.06)",
+  "--shadow-md": "0 8px 24px rgba(0, 0, 0, 0.12)",
+  "--font-ui": UI_FONT_FALLBACK,
+  "--font-mono": MONO_FONT_FALLBACK,
+  "--text-xs": "11px",
+  "--text-sm": "12.5px",
+  "--text-md": "14px",
+  "--space-1": "4px",
+  "--space-2": "8px",
+  "--space-3": "12px",
+  "--space-4": "16px",
+  "--space-5": "20px",
+  "--space-6": "24px",
+});
+
+export const DARK_THEME_TOKENS: Readonly<PluginThemeTokens> = Object.freeze({
+  "--color-bg": "#121212",
+  "--color-bg-secondary": "#1a1a1a",
+  "--color-surface": "#1b1b1b",
+  "--color-surface-elevated": "#242424",
+  "--color-text": "rgba(255, 255, 255, 0.88)",
+  "--color-text-secondary": "#b4b4b4",
+  "--color-text-muted": "#8f8f8f",
+  "--color-line": "rgba(255, 255, 255, 0.12)",
+  "--color-border": "rgba(255, 255, 255, 0.16)",
+  "--color-hover": "rgba(255, 255, 255, 0.06)",
+  "--color-active": "rgba(255, 255, 255, 0.11)",
+  "--blue": "#1a88ff",
+  "--color-accent": "#1a88ff",
+  "--color-success": "#67ca8c",
+  "--color-warning": "#e3b654",
+  "--color-danger": "#ff8a8c",
+  "--radius-sm": "6px",
+  "--radius-md": "8px",
+  "--radius-lg": "12px",
+  "--shadow-sm": "0 1px 2px rgba(0, 0, 0, 0.28)",
+  "--shadow-md": "0 12px 32px rgba(0, 0, 0, 0.45)",
+  "--font-ui": UI_FONT_FALLBACK,
+  "--font-mono": MONO_FONT_FALLBACK,
+  "--text-xs": "11px",
+  "--text-sm": "12.5px",
+  "--text-md": "14px",
+  "--space-1": "4px",
+  "--space-2": "8px",
+  "--space-3": "12px",
+  "--space-4": "16px",
+  "--space-5": "20px",
+  "--space-6": "24px",
+});
+
+const TOKEN_ALIASES: Partial<Record<keyof PluginThemeTokens, readonly string[]>> = {
+  "--color-bg-secondary": ["--panel", "--panel2", "--surface-sunken"],
+  "--color-surface": ["--panel", "--surface"],
+  "--color-surface-elevated": ["--panel2", "--surface-raised", "--panel"],
+  "--color-text-muted": ["--color-text-faint", "--color-text-secondary"],
+  "--color-border": ["--color-line", "--line"],
+  "--color-accent": ["--blue", "--accent"],
+  "--font-mono": ["--mono"],
+};
+
 export function defaultTheme(): PluginTheme {
   const doc = typeof document === "undefined" ? null : document.documentElement;
-  const configured = doc?.dataset.colorScheme;
-  const scheme = configured === "light" || (configured !== "dark" && globalThis.matchMedia?.("(prefers-color-scheme: light)").matches) ? "light" : "dark";
-  const style = doc ? getComputedStyle(doc) : null;
-  const tokens: Record<string, string> = {};
-  for (const name of ["--color-bg", "--color-text", "--color-text-secondary", "--color-line", "--color-hover", "--blue", "--font-ui"]) {
-    const value = style?.getPropertyValue(name).trim();
-    if (value) tokens[name] = value;
+  const configured = doc?.dataset?.colorScheme;
+  const scheme: "light" | "dark" =
+    configured === "light" || (configured !== "dark" && globalThis.matchMedia?.("(prefers-color-scheme: light)").matches)
+      ? "light"
+      : "dark";
+  const style = doc && typeof getComputedStyle === "function" ? getComputedStyle(doc) : null;
+  const fallback = scheme === "light" ? LIGHT_THEME_TOKENS : DARK_THEME_TOKENS;
+  const tokens: PluginThemeTokens = { ...fallback };
+  const readVar = (name: string): string => style?.getPropertyValue(name)?.trim() ?? "";
+
+  for (const name of Object.keys(fallback) as Array<keyof PluginThemeTokens>) {
+    const direct = readVar(String(name));
+    if (direct) {
+      tokens[name] = direct;
+      continue;
+    }
+    const aliases = TOKEN_ALIASES[name];
+    if (aliases) {
+      for (const alias of aliases) {
+        const value = readVar(alias);
+        if (value) {
+          tokens[name] = value;
+          break;
+        }
+      }
+    }
   }
   return { scheme, tokens };
 }

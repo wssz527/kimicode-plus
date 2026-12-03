@@ -145,7 +145,7 @@ func permission(r *http.Request) string {
 		category = "workspace"
 	case strings.HasPrefix(p, "browser"):
 		category = "browser"
-	case strings.HasPrefix(p, "update"):
+	case strings.HasPrefix(p, "update"), strings.HasPrefix(p, "host-ui"):
 		category = "update"
 	case p == "settings" && write:
 		category = "settings"
@@ -175,7 +175,7 @@ func nativeActionPermission(action string) string {
 		return "models:read"
 	case "providers.updateModel", "providers.updateModels", "providers.saveOfficialForm":
 		return "models:write"
-	case "session.view", "session.watch", "session.unwatch", "sessions.list", "sessions.view", "sessions.history", "sessions.diff", "sessions.watch", "sessions.unwatch", "keepalive.session.get", "schedule.list", "schedule.runs", "schedule.checkGit":
+	case "session.view", "session.watch", "session.unwatch", "sessions.list", "sessions.view", "sessions.history", "sessions.diff", "sessions.watch", "sessions.unwatch", "sessions.prompts", "sessions.wait", "tools.list", "mcp.servers", "tasks.list", "tasks.watch", "tasks.unwatch", "keepalive.session.get", "schedule.list", "schedule.runs", "schedule.checkGit":
 		return "tasks:read"
 	case "managed.usage", "cache.summary", "cache.sessions", "cache.history", "cache.turns", "cache.retention", "cache.receipts", "quota.balances":
 		return "usage:read"
@@ -185,9 +185,9 @@ func nativeActionPermission(action string) string {
 		return "chat:read"
 	case "planner.models":
 		return "models:read"
-	case "update.status":
+	case "update.status", "hostui.status":
 		return "update:read"
-	case "update.check", "update.apply", "update.autoCheck":
+	case "update.check", "update.apply", "update.autoCheck", "hostui.check", "hostui.apply", "hostui.reset":
 		return "update:write"
 	case "plugin.command.register", "plugin.command.unregister", "plugin.command.invoke":
 		return "plugins:write"

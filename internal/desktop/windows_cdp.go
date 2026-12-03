@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,8 +14,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-
-	"enhancedkimi/internal/webassets"
 
 	"enhancedkimi/internal/security"
 )
@@ -46,10 +43,12 @@ type WindowsCDPAttachOptions struct {
 	HostStarted        string
 	CoreURL            string
 	PairingToken       string
+	DataDir            string
 	CoreVersion        string
 	Profile            string
 	Daily              bool
 	AppVersionOverride string
+	PreResolved        *HostUIAssets
 	// Optional post-inject audit hook (tests inject deterministic connection tables).
 	AuditClients func(ctx context.Context, debugPort, hostPID int) ([]WindowsDebugClientAlert, error)
 }
@@ -195,12 +194,12 @@ func fetchWindowsCDPJSON(ctx context.Context, debugPort int, path string, out an
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-func buildWindowsRendererBootstrap(optionsJSON string) string {
+func buildWindowsRendererBootstrap(optionsJSON, bundle string) string {
 	return fmt.Sprintf(`(async () => {
   const cfg = %s;
   const ua = navigator.userAgent || '';
   const ui = window.__ekdNativeUI;
-  if (ui?.mainBridgeCore === cfg.endpoint) {
+  if (ui?.mainBridgeCore === cfg.endpoint && (!cfg.bundleHash || ui?.bundleHash === cfg.bundleHash)) {
     return {status: 'installed', transport: 'main-loopback-rpc', userAgent: ua};
   }
   if (!cfg.appVersion) {
@@ -211,13 +210,34 @@ func buildWindowsRendererBootstrap(optionsJSON string) string {
     const m = ua.match(/Electron\/([0-9][0-9A-Za-z._-]*)/);
     if (m) cfg.electron = m[1];
   }
-  const run = (%s);
-  const installed = await run(cfg);
-  return {
-    status: installed?.status || (window.__ekdNativeUI ? 'installed' : 'failed'),
-    userAgent: ua,
-  };
-})()`, optionsJSON, rendererBundle)
+  // A hot-update install that never settles must not wedge the page: a later
+  // embedded retry waits a bounded time on the previous install chain, and this
+  // install gives up its slot when a newer boot takes the epoch.
+  const epochCtrl = (globalThis.__ekdNativeInstallEpoch ??= {seq: 0, chain: Promise.resolve()});
+  const myEpoch = ++epochCtrl.seq;
+  const epochStale = () => epochCtrl.seq !== myEpoch;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const bounded = (promise, ms, label) => Promise.race([
+    promise,
+    sleep(ms).then(() => { throw new Error(label + '超时（' + ms + 'ms）'); }),
+  ]);
+  let release;
+  const prevInstall = epochCtrl.chain;
+  epochCtrl.chain = new Promise(resolve => { release = resolve; });
+  try {
+    const raced = await bounded(Promise.race([prevInstall, sleep(3000).then(() => 'prev-install-timeout')]), 3500, '等待上一次渲染器安装');
+    if (raced !== 'prev-install-timeout' && epochStale()) return {status: 'removed', userAgent: ua};
+    const run = (%s);
+    const installed = await bounded(run(cfg), 12000, '渲染器安装等待');
+    if (epochStale()) return {status: 'removed', userAgent: ua};
+    return {
+      status: installed?.status || (window.__ekdNativeUI ? 'installed' : 'failed'),
+      userAgent: ua,
+    };
+  } finally {
+    release();
+  }
+})()`, optionsJSON, bundle)
 }
 
 // AttachWindowsCDP connects to a verified loopback Chromium debugging port on
@@ -278,14 +298,15 @@ func AttachWindowsCDP(ctx context.Context, opts WindowsCDPAttachOptions) (*Attac
 		return nil, err
 	}
 
-	assets := webassets.FS()
-	moduleSource, err := fs.ReadFile(assets, "host/enhancement.js")
-	if err != nil {
-		return nil, err
-	}
-	cssSource, err := fs.ReadFile(assets, "host/enhancement.css")
-	if err != nil {
-		return nil, err
+	var resolved HostUIAssets
+	if opts.PreResolved != nil {
+		resolved = *opts.PreResolved
+	} else {
+		var resErr error
+		resolved, resErr = ResolveHostUIAssets(opts.DataDir, opts.CoreVersion, DefaultHostUIKeys())
+		if resErr != nil {
+			return nil, resErr
+		}
 	}
 
 	appVersion, electronVersion := ParseUserAgentVersions(version.UserAgent)
@@ -298,42 +319,74 @@ func AttachWindowsCDP(ctx context.Context, opts WindowsCDPAttachOptions) (*Attac
 		configAppVersion = overrideApp
 	}
 
-	rendererConfig, err := json.Marshal(map[string]any{
-		"endpoint":     strings.TrimRight(opts.CoreURL, "/"),
-		"bridgeKey":    bridgeKey,
-		"surface":      "host",
-		"transport":    "windows-cdp-loopback",
-		"appVersion":   configAppVersion,
-		"electron":     electronVersion,
-		"moduleSource": string(moduleSource),
-		"cssSource":    string(cssSource),
-	})
-	if err != nil {
-		return nil, err
+	tryInjectAll := func(evalCtx context.Context, assets HostUIAssets) (string, string, error) {
+		rendererConfig, cfgErr := json.Marshal(map[string]any{
+			"endpoint":      strings.TrimRight(opts.CoreURL, "/"),
+			"bridgeKey":     bridgeKey,
+			"surface":       "host",
+			"transport":     "windows-cdp-loopback",
+			"appVersion":    configAppVersion,
+			"electron":      electronVersion,
+			"moduleSource":  assets.ModuleJS,
+			"cssSource":     assets.CSS,
+			"bundleHash":    assets.BundleHash,
+			"hostUiSource":  assets.Source,
+			"hostUiVersion": assets.Version,
+		})
+		if cfgErr != nil {
+			return "", "", cfgErr
+		}
+		script := buildWindowsRendererBootstrap(string(rendererConfig), assets.RendererBundle)
+		curTransport := "windows-cdp-loopback"
+		var curUA string
+		injectedCount := 0
+		for _, target := range targets {
+			pageRes, evalErr := injectWindowsPageTarget(evalCtx, target.WebSocketDebuggerURL, script)
+			if evalErr != nil {
+				return "", "", fmt.Errorf("Windows 渲染页面注入失败（%s）：%w", target.URL, evalErr)
+			}
+			if pageRes.Status != "installed" {
+				return "", "", fmt.Errorf("Windows 渲染页面未确认挂载成功（状态：%s）", pageRes.Status)
+			}
+			injectedCount++
+			if pageRes.Transport == "main-loopback-rpc" {
+				curTransport = pageRes.Transport
+			}
+			if pageRes.UserAgent != "" {
+				curUA = pageRes.UserAgent
+			}
+		}
+		if injectedCount == 0 {
+			return "", "", errors.New("没有成功注入任何 Kimi Code 渲染页面")
+		}
+		return curTransport, curUA, nil
 	}
-	script := buildWindowsRendererBootstrap(string(rendererConfig))
 
-	transport := "windows-cdp-loopback"
-	var detectedUA string
-	injectedCount := 0
-	for _, target := range targets {
-		pageRes, evalErr := injectWindowsPageTarget(ctx, target.WebSocketDebuggerURL, script)
-		if evalErr != nil {
-			return nil, fmt.Errorf("Windows 渲染页面注入失败（%s）：%w", target.URL, evalErr)
+	firstCtx, firstCancel := hostUIEvalContext(ctx, resolved.Source == "hot-update")
+	transport, detectedUA, injectErr := tryInjectAll(firstCtx, resolved)
+	firstCancel()
+	if injectErr != nil && resolved.Source == "hot-update" && !isHostUIApplyReattach(ctx) && !errors.Is(ctx.Err(), context.Canceled) {
+		retryCtx, retryCancel := hostUIFallbackContext(ctx)
+		quarantineReason := "外部 host-ui 资源包注入 Windows 页面失败，已隔离并回退内嵌版本：" + injectErr.Error()
+		if quarantineErr := QuarantineFailedHostUIBundle(opts.DataDir, resolved.ContentDigest, quarantineReason); quarantineErr != nil {
+			quarantineReason = errors.Join(errors.New(quarantineReason), fmt.Errorf("隔离失败的外部界面包失败：%w", quarantineErr)).Error()
 		}
-		if pageRes.Status != "installed" {
-			return nil, fmt.Errorf("Windows 渲染页面未确认挂载成功（状态：%s）", pageRes.Status)
+		if embedded, embErr := resolveEmbeddedHostUIAssets(quarantineReason); embErr == nil {
+			if retryTransport, retryUA, retryErr := tryInjectAll(retryCtx, embedded); retryErr == nil {
+				resolved = embedded
+				transport = retryTransport
+				detectedUA = retryUA
+				injectErr = nil
+			} else {
+				injectErr = errors.Join(injectErr, fmt.Errorf("回退内嵌界面包重试仍失败：%w", retryErr))
+			}
+		} else {
+			injectErr = errors.Join(injectErr, fmt.Errorf("隔离外部界面包后加载内嵌版本失败：%w", embErr))
 		}
-		injectedCount++
-		if pageRes.Transport == "main-loopback-rpc" {
-			transport = pageRes.Transport
-		}
-		if pageRes.UserAgent != "" {
-			detectedUA = pageRes.UserAgent
-		}
+		retryCancel()
 	}
-	if injectedCount == 0 {
-		return nil, errors.New("没有成功注入任何 Kimi Code 渲染页面")
+	if injectErr != nil {
+		return nil, injectErr
 	}
 
 	if uaApp, uaElec := ParseUserAgentVersions(detectedUA); uaApp != "" || uaElec != "" {
@@ -376,6 +429,7 @@ func AttachWindowsCDP(ctx context.Context, opts WindowsCDPAttachOptions) (*Attac
 		Platform:         "windows",
 		DebugPort:        opts.DebugPort,
 		DebugPortWarning: FormatDebugClientAlerts(alerts),
+		bundleHash:       resolved.BundleHash,
 		hostStarted:      opts.HostStarted,
 	}, nil
 }

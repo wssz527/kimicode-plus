@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,8 +12,6 @@ import (
 	"regexp"
 	"strconv"
 	"time"
-
-	"enhancedkimi/internal/webassets"
 
 	"github.com/coder/websocket"
 )
@@ -129,16 +126,19 @@ func attachWindowsMain(ctx context.Context, opts WindowsCDPAttachOptions, dataDi
 	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer closeCancel()
+		// The close expression makes the host close the inspector itself; the
+		// local socket drop must not race the poll below, so both happen before
+		// waiting for the port to disappear.
 		_, _ = cdp.Evaluate(closeCtx, closeInspectorExpression(opts.HostPID))
 		_ = conn.CloseNow()
+		deadline := time.Now().Add(2 * time.Second)
 		for !windowsInspectorClosed(port) {
-			select {
-			case <-closeCtx.Done():
+			if time.Now().After(deadline) {
 				attached = nil
 				attachErr = errors.Join(attachErr, errors.New("Windows 临时主进程调试端口未关闭"))
 				return
-			case <-time.After(50 * time.Millisecond):
 			}
+			time.Sleep(50 * time.Millisecond)
 		}
 	}()
 	if _, err := cdp.Evaluate(ctx, inspectorDeadlineExpression(opts.HostPID)); err != nil {
@@ -166,14 +166,15 @@ func attachWindowsMain(ctx context.Context, opts WindowsCDPAttachOptions, dataDi
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	assets := webassets.FS()
-	module, err := fs.ReadFile(assets, "host/enhancement.js")
-	if err != nil {
-		return nil, err
-	}
-	css, err := fs.ReadFile(assets, "host/enhancement.css")
-	if err != nil {
-		return nil, err
+	var resolved HostUIAssets
+	if opts.PreResolved != nil {
+		resolved = *opts.PreResolved
+	} else {
+		var resErr error
+		resolved, resErr = ResolveHostUIAssets(dataDir, opts.CoreVersion, DefaultHostUIKeys())
+		if resErr != nil {
+			return nil, resErr
+		}
 	}
 	runtimePath, err := filepath.Abs(filepath.Join(dataDir, "runtime.json"))
 	if err != nil {
@@ -183,33 +184,67 @@ func attachWindowsMain(ctx context.Context, opts WindowsCDPAttachOptions, dataDi
 	if opts.Profile != "" && opts.AppVersionOverride != "" {
 		appVersion = opts.AppVersionOverride
 	}
-	configMap := map[string]any{
-		"coreURL": opts.CoreURL, "pairingToken": opts.PairingToken, "runtimePath": runtimePath,
-		"windowsMainBridge": true,
-		"expectedApp":       identity.AppVersion, "expectedElectron": identity.Electron, "reportedApp": appVersion,
-		"moduleSource": string(module), "cssSource": string(css), "rendererSource": rendererBundle,
-	}
-	if opts.CoreVersion != "" {
-		configMap["coreVersion"] = opts.CoreVersion
-	}
-	config, err := json.Marshal(configMap)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := cdp.Evaluate(ctx, "("+bootstrapSource+")("+string(config)+")")
-	if err != nil {
-		return nil, fmt.Errorf("Windows 主进程增强桥接入失败：%w", err)
-	}
-	var result AttachResult
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return nil, err
-	}
-	if opts.AuditClients != nil {
-		if alerts, err := opts.AuditClients(ctx, opts.DebugPort, opts.HostPID); err == nil {
-			result.DebugPortWarning = FormatDebugClientAlerts(alerts)
+	tryEval := func(evalCtx context.Context, assets HostUIAssets) (*AttachResult, error) {
+		configMap := map[string]any{
+			"coreURL": opts.CoreURL, "pairingToken": opts.PairingToken, "runtimePath": runtimePath,
+			"windowsMainBridge": true,
+			"expectedApp":       identity.AppVersion, "expectedElectron": identity.Electron, "reportedApp": appVersion,
+			"moduleSource": assets.ModuleJS, "cssSource": assets.CSS, "rendererSource": assets.RendererBundle,
+			"bundleHash":   assets.BundleHash,
+			"hostUiSource": assets.Source, "hostUiVersion": assets.Version,
 		}
+		if opts.CoreVersion != "" {
+			configMap["coreVersion"] = opts.CoreVersion
+		}
+		config, cfgErr := json.Marshal(configMap)
+		if cfgErr != nil {
+			return nil, cfgErr
+		}
+		raw, evalErr := cdp.Evaluate(evalCtx, "("+bootstrapSource+")("+string(config)+")")
+		if evalErr != nil {
+			return nil, fmt.Errorf("Windows 主进程增强桥接入失败：%w", evalErr)
+		}
+		var result AttachResult
+		if unmarshalErr := json.Unmarshal(raw, &result); unmarshalErr != nil {
+			return nil, unmarshalErr
+		}
+		if opts.AuditClients != nil {
+			if alerts, auditErr := opts.AuditClients(evalCtx, opts.DebugPort, opts.HostPID); auditErr == nil {
+				result.DebugPortWarning = FormatDebugClientAlerts(alerts)
+			}
+		}
+		result.bundleHash = assets.BundleHash
+		return windowsMainResult(result, opts)
 	}
-	return windowsMainResult(result, opts)
+	firstCtx, firstCancel := hostUIEvalContext(ctx, resolved.Source == "hot-update")
+	res, err := tryEval(firstCtx, resolved)
+	firstCancel()
+	if err != nil && resolved.Source == "hot-update" && !isHostUIApplyReattach(ctx) && !errors.Is(ctx.Err(), context.Canceled) {
+		// The whole attach window (12s) belongs to the hot-update attempt; the
+		// embedded retry must not inherit a deadline the hung eval already
+		// consumed, so it runs on its own budget detached from that attempt
+		// while still honouring real caller cancellation.
+		retryCtx, retryCancel := hostUIFallbackContext(ctx)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(retryCtx), 3*time.Second)
+		_, _ = cdp.Evaluate(cleanupCtx, `(async()=>{if(globalThis.__ekdNative?.cleanup){await globalThis.__ekdNative.cleanup();return true;}return false;})()`)
+		cleanupCancel()
+		quarantineReason := "外部 host-ui 资源包注入宿主失败，已隔离并回退内嵌版本：" + err.Error()
+		if quarantineErr := QuarantineFailedHostUIBundle(dataDir, resolved.ContentDigest, quarantineReason); quarantineErr != nil {
+			quarantineReason = errors.Join(errors.New(quarantineReason), fmt.Errorf("隔离失败的外部界面包失败：%w", quarantineErr)).Error()
+		}
+		if embedded, embErr := resolveEmbeddedHostUIAssets(quarantineReason); embErr == nil {
+			if retryRes, retryErr := tryEval(retryCtx, embedded); retryErr == nil {
+				retryCancel()
+				return retryRes, nil
+			} else {
+				err = errors.Join(err, fmt.Errorf("回退内嵌界面包重试仍失败：%w", retryErr))
+			}
+		} else {
+			err = errors.Join(err, fmt.Errorf("隔离外部界面包后加载内嵌版本失败：%w", embErr))
+		}
+		retryCancel()
+	}
+	return res, err
 }
 
 func windowsMainResult(result AttachResult, opts WindowsCDPAttachOptions) (*AttachResult, error) {

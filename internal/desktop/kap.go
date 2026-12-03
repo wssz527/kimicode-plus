@@ -28,20 +28,34 @@ type NativeUsage struct {
 	ContextLimit  *int64 `json:"context_limit"`
 }
 
+type NativeAgentConfig struct {
+	Model          string `json:"model,omitempty"`
+	Thinking       string `json:"thinking,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+	Profile        string `json:"profile,omitempty"`
+	PlanMode       *bool  `json:"plan_mode,omitempty"`
+	SwarmMode      *bool  `json:"swarm_mode,omitempty"`
+	TowerMode      *bool  `json:"tower_mode,omitempty"`
+}
+
 type NativeSession struct {
-	ID                 string       `json:"id"`
-	Title              string       `json:"title"`
-	CWD                string       `json:"cwd,omitempty"`
-	Model              string       `json:"model,omitempty"`
-	Status             string       `json:"status,omitempty"`
-	Archived           bool         `json:"archived,omitempty"`
-	ArchivedAt         string       `json:"archived_at,omitempty"`
-	UpdatedAt          string       `json:"updated_at,omitempty"`
-	LastTurnReason     string       `json:"last_turn_reason,omitempty"`
-	Busy               bool         `json:"busy"`
-	MainTurnActive     bool         `json:"main_turn_active"`
-	PendingInteraction string       `json:"pending_interaction"`
-	Usage              *NativeUsage `json:"usage,omitempty"`
+	ID                 string             `json:"id"`
+	Title              string             `json:"title"`
+	CWD                string             `json:"cwd,omitempty"`
+	Model              string             `json:"model,omitempty"`
+	Status             string             `json:"status,omitempty"`
+	Activity           string             `json:"activity,omitempty"`
+	Archived           bool               `json:"archived,omitempty"`
+	ArchivedAt         string             `json:"archived_at,omitempty"`
+	UpdatedAt          string             `json:"updated_at,omitempty"`
+	LastTurnReason     string             `json:"last_turn_reason,omitempty"`
+	Busy               bool               `json:"busy"`
+	MainTurnActive     bool               `json:"main_turn_active"`
+	PendingInteraction string             `json:"pending_interaction"`
+	ParentSessionID    string             `json:"parent_session_id,omitempty"`
+	Metadata           map[string]any     `json:"metadata,omitempty"`
+	AgentConfig        *NativeAgentConfig `json:"agent_config,omitempty"`
+	Usage              *NativeUsage       `json:"usage,omitempty"`
 }
 
 type NativeAttachment struct {
@@ -54,6 +68,7 @@ type NativeMessage struct {
 	TurnID      string             `json:"turnId,omitempty"`
 	Role        string             `json:"role"`
 	Text        string             `json:"text"`
+	ErrorCode   string             `json:"errorCode,omitempty"`
 	Tool        string             `json:"tool,omitempty"`
 	Reasoning   string             `json:"reasoning,omitempty"`
 	Streaming   bool               `json:"streaming,omitempty"`
@@ -63,12 +78,15 @@ type NativeMessage struct {
 }
 
 type NativeToolCall struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Status   string `json:"status"`
-	Input    any    `json:"input,omitempty"`
-	Output   any    `json:"output,omitempty"`
-	Duration *int64 `json:"duration,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Status    string `json:"status"`
+	Input     any    `json:"input,omitempty"`
+	Output    any    `json:"output,omitempty"`
+	Duration  *int64 `json:"duration,omitempty"`
+	StartedAt string `json:"startedAt,omitempty"`
+	EndedAt   string `json:"endedAt,omitempty"`
+	TaskID    string `json:"taskId,omitempty"`
 }
 
 type NativeOption struct {
@@ -99,11 +117,34 @@ type NativeApproval struct {
 	Questions []NativeQuestion `json:"questions,omitempty"`
 }
 
+type NativeTurnMeta struct {
+	TurnID       string            `json:"turn_id"`
+	Ordinal      *int64            `json:"ordinal,omitempty"`
+	Kind         string            `json:"kind,omitempty"`
+	Status       string            `json:"status,omitempty"`
+	Outcome      string            `json:"outcome,omitempty"`
+	EndReason    string            `json:"end_reason,omitempty"`
+	Continuation string            `json:"continuation,omitempty"`
+	StartedAt    string            `json:"started_at,omitempty"`
+	EndedAt      string            `json:"ended_at,omitempty"`
+	DurationMS   *int64            `json:"duration_ms,omitempty"`
+	Error        *NativeTurnError  `json:"error,omitempty"`
+	Usage        *NativeTokenUsage `json:"usage,omitempty"`
+	Steps        []NativeTurnStep  `json:"steps,omitempty"`
+	Retry        json.RawMessage   `json:"retry,omitempty"`
+}
+
 type SessionView struct {
-	Session   NativeSession    `json:"session"`
-	Messages  []NativeMessage  `json:"messages"`
-	Approvals []NativeApproval `json:"approvals"`
-	Goal      json.RawMessage  `json:"goal,omitempty"`
+	Session    NativeSession     `json:"session"`
+	Messages   []NativeMessage   `json:"messages"`
+	Approvals  []NativeApproval  `json:"approvals"`
+	Goal       json.RawMessage   `json:"goal,omitempty"`
+	Turns      []NativeTurnMeta  `json:"turns,omitempty"`
+	Tasks      []NativeTask      `json:"tasks,omitempty"`
+	Agent      *NativeAgentState `json:"agent,omitempty"`
+	Todos      []NativeTodoItem  `json:"todos,omitempty"`
+	Notices    []NativeNotice    `json:"notices,omitempty"`
+	TurnsError string            `json:"turnsError,omitempty"`
 }
 
 type nativeEnvelope struct {
@@ -113,9 +154,10 @@ type nativeEnvelope struct {
 }
 
 type NativeError struct {
-	Code    string
-	Message string
-	Status  int
+	Code       string
+	NativeCode int
+	Message    string
+	Status     int
 }
 
 func (e *NativeError) Error() string { return e.Message }
@@ -136,16 +178,27 @@ type KAPClient struct {
 	home   string
 	client *http.Client
 
-	mu      sync.Mutex
-	base    string
-	token   string
-	watched map[string]bool
-	writeMu sync.Mutex
-	socket  *websocket.Conn
+	mu    sync.Mutex
+	base  string
+	token string
+	// watched records the replay generation each session agent was subscribed
+	// with. A replay rejection compares the generation the subscribe frame
+	// carried against this map, so an ACK for an old subscription can never
+	// delete an entry a newer WatchAgents has already replaced.
+	watched       map[string]map[string]uint64
+	watchedTasks  map[watchedTaskKey]watchedTaskSpec
+	watchVer      uint64
+	writeMu       sync.Mutex
+	socket        *websocket.Conn
+	pendingMu     sync.Mutex
+	pendingSeq    uint64
+	pendingFrames map[string]chan NativeFrame
 	// watchHook, when set, decides whether a subscribe succeeds. Tests install it
 	// to exercise the rollback a refused subscribe triggers; production leaves it
 	// nil and only the official side can refuse.
-	watchHook func(string) error
+	watchHook        func(string) error
+	replayPassHook   func()
+	onReplayRejected any
 
 	// resolved marks base/token as read from the official instance record, so
 	// only a disk-derived endpoint is invalidated. Endpoints injected directly
@@ -158,6 +211,75 @@ type KAPClient struct {
 // Home reports the KIMI_CODE_HOME this client reads instance records from. The
 // cache layer roots its session scan at the same directory.
 func (k *KAPClient) Home() string { return k.home }
+
+// SetOnReplayRejected registers a callback invoked when the official WebSocket
+// rejects a replayed session or task subscription on reconnect. The callback may
+// either take the public four-argument form or an internal five-argument form
+// that also receives the rejected replay generations.
+func (k *KAPClient) SetOnReplayRejected(fn any) {
+	if fn == nil {
+		k.mu.Lock()
+		k.onReplayRejected = nil
+		k.mu.Unlock()
+		return
+	}
+	k.mu.Lock()
+	k.onReplayRejected = fn
+	k.mu.Unlock()
+}
+
+// HasSessionAgentWatch reports whether sessionID/agentID is currently tracked
+// as an active subscription in the KAP client.
+func (k *KAPClient) HasSessionAgentWatch(sessionID, agentID string) bool {
+	return k.SessionAgentWatchGen(sessionID, agentID) != 0
+}
+
+// SessionAgentWatchGen reports the replay generation of the session agent's
+// current subscription, or 0 when nothing is tracked.
+func (k *KAPClient) SessionAgentWatchGen(sessionID, agentID string) uint64 {
+	sid := strings.TrimSpace(sessionID)
+	aid := strings.TrimSpace(agentID)
+	if aid == "" {
+		aid = "main"
+	}
+	if sid == "" {
+		return 0
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	agents := k.watched[sid]
+	if agents == nil {
+		return 0
+	}
+	return agents[aid]
+}
+
+// HasTaskWatch reports whether the background task watch is currently tracked
+// as an active subscription in the KAP client.
+func (k *KAPClient) HasTaskWatch(sessionID, agentID, taskID string) bool {
+	return k.TaskWatchGen(sessionID, agentID, taskID) != 0
+}
+
+// TaskWatchGen reports the replay generation of the task watch's current
+// subscription, or 0 when nothing is tracked.
+func (k *KAPClient) TaskWatchGen(sessionID, agentID, taskID string) uint64 {
+	sid := strings.TrimSpace(sessionID)
+	tid := strings.TrimSpace(taskID)
+	aid := strings.TrimSpace(agentID)
+	if aid == "" {
+		aid = "main"
+	}
+	if sid == "" || tid == "" {
+		return 0
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	spec, ok := k.watchedTasks[watchedTaskKey{sessionID: sid, agentID: aid, taskID: tid}]
+	if !ok {
+		return 0
+	}
+	return spec.gen
+}
 
 var defaultKAPNoRedirectClient = &http.Client{
 	Transport:     &http.Transport{Proxy: nil},
@@ -179,8 +301,10 @@ func noRedirectHTTPClient(base *http.Client) *http.Client {
 
 func NewKAPClient(home string) *KAPClient {
 	return &KAPClient{
-		home:    filepath.Clean(home),
-		watched: map[string]bool{},
+		home:          filepath.Clean(home),
+		watched:       map[string]map[string]uint64{},
+		watchedTasks:  map[watchedTaskKey]watchedTaskSpec{},
+		pendingFrames: map[string]chan NativeFrame{},
 		client: &http.Client{
 			Transport:     &http.Transport{Proxy: nil},
 			CheckRedirect: rejectKAPRedirect,
@@ -547,7 +671,7 @@ func (k *KAPClient) sendToEndpoint(ctx context.Context, base, token, prefix, met
 	var envelope nativeEnvelope
 	if len(data) > 0 && json.Unmarshal(data, &envelope) == nil && (envelope.Code != 0 || envelope.Message != "" || envelope.Data != nil) {
 		if envelope.Code != 0 {
-			return nil, &NativeError{Code: "NATIVE_ERROR", Message: "官方接口返回：" + envelope.Message, Status: response.StatusCode}
+			return nil, &NativeError{Code: "NATIVE_ERROR", NativeCode: envelope.Code, Message: "官方接口返回：" + envelope.Message, Status: response.StatusCode}
 		}
 		if response.StatusCode >= 400 {
 			return nil, &NativeError{Code: "NATIVE_HTTP", Message: "官方接口返回 HTTP " + strconv.Itoa(response.StatusCode), Status: response.StatusCode}
@@ -580,31 +704,29 @@ func decodeNative[T any](raw json.RawMessage, label string) (T, error) {
 
 func mapNativeSession(raw json.RawMessage) (NativeSession, error) {
 	var value struct {
-		ID                 string          `json:"id"`
-		Title              string          `json:"title"`
-		CWD                string          `json:"cwd"`
-		Model              string          `json:"model"`
-		Status             string          `json:"status"`
-		Archived           bool            `json:"archived"`
-		ArchivedAt         string          `json:"archived_at"`
-		UpdatedAt          string          `json:"updated_at"`
-		LastTurnReason     string          `json:"last_turn_reason"`
-		LastTurnOutcome    string          `json:"last_turn_outcome"`
-		Busy               bool            `json:"busy"`
-		MainTurnActive     bool            `json:"main_turn_active"`
-		PendingInteraction string          `json:"pending_interaction"`
-		Usage              *NativeUsage    `json:"usage"`
-		Activity           json.RawMessage `json:"activity"`
-		AgentConfig        struct {
-			Model string `json:"model"`
-		} `json:"agent_config"`
-		Meta struct {
+		ID                 string             `json:"id"`
+		Title              string             `json:"title"`
+		CWD                string             `json:"cwd"`
+		WorkspaceRoot      string             `json:"workspace_root"`
+		Model              string             `json:"model"`
+		Status             string             `json:"status"`
+		Archived           bool               `json:"archived"`
+		ArchivedAt         string             `json:"archived_at"`
+		UpdatedAt          string             `json:"updated_at"`
+		LastTurnReason     string             `json:"last_turn_reason"`
+		LastTurnOutcome    string             `json:"last_turn_outcome"`
+		Busy               bool               `json:"busy"`
+		MainTurnActive     bool               `json:"main_turn_active"`
+		PendingInteraction string             `json:"pending_interaction"`
+		ParentSessionID    string             `json:"parent_session_id"`
+		Usage              *NativeUsage       `json:"usage"`
+		Activity           json.RawMessage    `json:"activity"`
+		AgentConfig        *NativeAgentConfig `json:"agent_config"`
+		Meta               struct {
 			Archived   bool   `json:"archived"`
 			ArchivedAt string `json:"archived_at"`
 		} `json:"meta"`
-		Metadata struct {
-			CWD string `json:"cwd"`
-		} `json:"metadata"`
+		Metadata map[string]any `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return NativeSession{}, errors.New("会话的响应格式与当前适配器不兼容")
@@ -616,7 +738,10 @@ func mapNativeSession(raw json.RawMessage) (NativeSession, error) {
 	if pending == "" {
 		pending = "none"
 	}
-	model := strings.TrimSpace(value.AgentConfig.Model)
+	model := ""
+	if value.AgentConfig != nil {
+		model = strings.TrimSpace(value.AgentConfig.Model)
+	}
 	if model == "" {
 		model = strings.TrimSpace(value.Model)
 	}
@@ -628,6 +753,7 @@ func mapNativeSession(raw json.RawMessage) (NativeSession, error) {
 		if err := json.Unmarshal(value.Activity, &legacy); err != nil {
 			return NativeSession{}, errors.New("会话活动状态的格式与当前适配器不兼容")
 		}
+		activity = strings.TrimSpace(legacy.Status)
 		if value.Status == "" {
 			value.Status = legacy.Status
 		}
@@ -636,7 +762,18 @@ func mapNativeSession(raw json.RawMessage) (NativeSession, error) {
 		value.Status = activity
 	}
 	if value.CWD == "" {
-		value.CWD = value.Metadata.CWD
+		if metaCWD, ok := value.Metadata["cwd"].(string); ok {
+			value.CWD = metaCWD
+		}
+	}
+	if value.CWD == "" {
+		value.CWD = value.WorkspaceRoot
+	}
+	parentSessionID := strings.TrimSpace(value.ParentSessionID)
+	if parentSessionID == "" {
+		if metaParent, ok := value.Metadata["parent_session_id"].(string); ok {
+			parentSessionID = strings.TrimSpace(metaParent)
+		}
 	}
 	if value.LastTurnReason == "" {
 		value.LastTurnReason = value.LastTurnOutcome
@@ -649,12 +786,20 @@ func mapNativeSession(raw json.RawMessage) (NativeSession, error) {
 	if archivedAt == "" {
 		archivedAt = strings.TrimSpace(value.Meta.ArchivedAt)
 	}
+	var agentConfig *NativeAgentConfig
+	if value.AgentConfig != nil {
+		cfg := *value.AgentConfig
+		if cfg.Model != "" || cfg.Thinking != "" || cfg.PermissionMode != "" || cfg.Profile != "" || cfg.PlanMode != nil || cfg.SwarmMode != nil || cfg.TowerMode != nil {
+			agentConfig = &cfg
+		}
+	}
 	return NativeSession{
 		ID:                 value.ID,
 		Title:              value.Title,
 		CWD:                value.CWD,
 		Model:              model,
 		Status:             strings.TrimSpace(value.Status),
+		Activity:           strings.TrimSpace(activity),
 		Archived:           archived,
 		ArchivedAt:         archivedAt,
 		UpdatedAt:          value.UpdatedAt,
@@ -662,6 +807,9 @@ func mapNativeSession(raw json.RawMessage) (NativeSession, error) {
 		Busy:               value.Busy || (activity != "" && activity != "idle"),
 		MainTurnActive:     value.MainTurnActive || activity == "turn",
 		PendingInteraction: pending,
+		ParentSessionID:    parentSessionID,
+		Metadata:           value.Metadata,
+		AgentConfig:        agentConfig,
 		Usage:              value.Usage,
 	}, nil
 }
@@ -685,6 +833,245 @@ func (k *KAPClient) UndoSession(ctx context.Context, sessionID, turnID, agentID 
 		_ = json.Unmarshal(raw, &out)
 	}
 	return out.RemovedTurnIDs, nil
+}
+
+func (k *KAPClient) Prompts(ctx context.Context, sessionID string) (any, error) {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return nil, errors.New("缺少会话 ID")
+	}
+	raw, err := k.Request(ctx, http.MethodGet, "/sessions/"+url.PathEscape(id)+"/prompts", nil)
+	if err != nil {
+		return nil, err
+	}
+	return rawAsAny(raw), nil
+}
+
+func (k *KAPClient) WaitSession(ctx context.Context, sessionID string, timeoutMS int) (map[string]any, error) {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return nil, errors.New("缺少会话 ID")
+	}
+	if timeoutMS < 0 {
+		timeoutMS = 15000
+	}
+	if timeoutMS > 60000 {
+		timeoutMS = 60000
+	}
+	raw, err := k.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":wait", map[string]any{"timeout_ms": timeoutMS})
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Session             json.RawMessage `json:"session"`
+		PendingInteractions json.RawMessage `json:"pending_interactions"`
+		TimedOut            bool            `json:"timed_out"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, errors.New("等待会话响应格式与当前适配器不兼容")
+	}
+	out := map[string]any{
+		"timedOut":             result.TimedOut,
+		"timed_out":            result.TimedOut,
+		"pendingInteractions":  []any{},
+		"pending_interactions": []any{},
+	}
+	if len(result.Session) > 0 && string(result.Session) != "null" {
+		if mapped, mapErr := mapNativeSession(result.Session); mapErr == nil {
+			out["session"] = mapped
+		} else {
+			out["session"] = rawAsAny(result.Session)
+		}
+	}
+	if len(result.PendingInteractions) > 0 && string(result.PendingInteractions) != "null" {
+		if items := rawAsAny(result.PendingInteractions); items != nil {
+			out["pendingInteractions"] = items
+			out["pending_interactions"] = items
+		}
+	}
+	return out, nil
+}
+
+func (k *KAPClient) ContinueSession(ctx context.Context, sessionID string) (any, error) {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return nil, errors.New("缺少会话 ID")
+	}
+	raw, err := k.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":continue", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	return rawAsAny(raw), nil
+}
+
+func (k *KAPClient) Tools(ctx context.Context, sessionID string) (map[string]any, error) {
+	path := "/tools"
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		path += "?session_id=" + url.QueryEscape(sid)
+	}
+	raw, err := k.Request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Tools []any `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		var list []any
+		if listErr := json.Unmarshal(raw, &list); listErr != nil {
+			return nil, errors.New("工具列表响应格式与当前适配器不兼容")
+		}
+		payload.Tools = list
+	}
+	if payload.Tools == nil {
+		payload.Tools = []any{}
+	}
+	return map[string]any{"items": payload.Tools, "tools": payload.Tools, "total": len(payload.Tools)}, nil
+}
+
+// MCPServers lists the MCP servers the official management plane knows about.
+// The v2 route is the only one that scopes project-level servers by cwd, so it
+// is preferred and the v1 agent-scoped list is only a fallback for hosts that
+// predate the v2 management plane.
+func (k *KAPClient) MCPServers(ctx context.Context, cwd string) (map[string]any, error) {
+	decodeServers := func(raw json.RawMessage, requireShaped bool) ([]any, error) {
+		var list []any
+		if err := json.Unmarshal(raw, &list); err == nil {
+			return list, nil
+		}
+		var wrapped struct {
+			Servers []any `json:"servers"`
+			Items   []any `json:"items"`
+		}
+		if wrapErr := json.Unmarshal(raw, &wrapped); wrapErr != nil {
+			return nil, errors.New("MCP 服务列表响应格式与当前适配器不兼容")
+		}
+		if wrapped.Servers == nil && wrapped.Items == nil {
+			if requireShaped {
+				return nil, errors.New("MCP 服务列表响应格式与当前适配器不兼容")
+			}
+			return nil, nil
+		}
+		if wrapped.Servers != nil {
+			return wrapped.Servers, nil
+		}
+		return wrapped.Items, nil
+	}
+	v2Path := "/mcp/servers"
+	if trimmed := strings.TrimSpace(cwd); trimmed != "" {
+		v2Path += "?cwd=" + url.QueryEscape(trimmed)
+	}
+	raw, v2Err := k.requestWithPrefix(ctx, "/api/v2", http.MethodGet, v2Path, nil)
+	if v2Err == nil {
+		// A v2 answer must be the servers array itself; anything else means the
+		// host answered the route but not the contract, which falls back below.
+		list, decodeErr := decodeServers(raw, true)
+		if decodeErr == nil {
+			if list == nil {
+				list = []any{}
+			}
+			return map[string]any{"items": list, "servers": list, "total": len(list)}, nil
+		}
+		v2Err = decodeErr
+	}
+	// Only an unsupported v2 route (or an unusable response shape from one) falls
+	// back to the legacy list; a real upstream failure is reported as-is.
+	fallback := false
+	var v2Native *NativeError
+	if v2Err == nil {
+		fallback = true
+	} else if errors.As(v2Err, &v2Native) {
+		fallback = v2Native.Status == http.StatusNotFound || v2Native.Status == http.StatusMethodNotAllowed || v2Native.Status == http.StatusNotImplemented
+	} else if !errors.As(v2Err, new(*kapTransportError)) && !errors.Is(v2Err, ctx.Err()) {
+		fallback = true
+	}
+	if !fallback {
+		return nil, v2Err
+	}
+	legacyPath := "/mcp/servers"
+	if trimmed := strings.TrimSpace(cwd); trimmed != "" {
+		legacyPath += "?cwd=" + url.QueryEscape(trimmed)
+	}
+	raw, err := k.Request(ctx, http.MethodGet, legacyPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	list, decodeErr := decodeServers(raw, false)
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
+	if list == nil {
+		list = []any{}
+	}
+	return map[string]any{"items": list, "servers": list, "total": len(list)}, nil
+}
+
+// TestMCPServer probes an existing configured MCP server by name only; inline
+// ad-hoc server definitions are intentionally not forwarded so plugins cannot
+// spawn arbitrary local commands.
+func (k *KAPClient) TestMCPServer(ctx context.Context, name, cwd string) (any, error) {
+	serverName := strings.TrimSpace(name)
+	if serverName == "" {
+		return nil, errors.New("缺少 MCP 服务名称")
+	}
+	body := map[string]any{"name": serverName}
+	if trimmed := strings.TrimSpace(cwd); trimmed != "" {
+		body["cwd"] = trimmed
+	}
+	raw, err := k.requestWithPrefix(ctx, "/api/v2", http.MethodPost, "/mcp/servers:test", body)
+	if err != nil {
+		var native *NativeError
+		if errors.As(err, &native) && (native.Status == http.StatusNotFound || native.Status == http.StatusMethodNotAllowed) {
+			raw, err = k.Request(ctx, http.MethodPost, "/mcp/servers:test", body)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return rawAsAny(raw), nil
+}
+
+func (k *KAPClient) LegacySessionTasks(ctx context.Context, sessionID, status string) ([]NativeTask, error) {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return nil, errors.New("缺少会话 ID")
+	}
+	path := "/sessions/" + url.PathEscape(id) + "/tasks"
+	if st := strings.TrimSpace(status); st != "" {
+		path += "?status=" + url.QueryEscape(st)
+	}
+	raw, err := k.Request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Items []NativeTask `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	for i := range payload.Items {
+		if payload.Items[i].TaskID == "" && payload.Items[i].ID != "" {
+			payload.Items[i].TaskID = payload.Items[i].ID
+		}
+		if payload.Items[i].SessionID == "" {
+			payload.Items[i].SessionID = id
+		}
+	}
+	return payload.Items, nil
+}
+
+func (k *KAPClient) LegacyCancelTask(ctx context.Context, sessionID, taskID string) (any, error) {
+	sid := strings.TrimSpace(sessionID)
+	tid := strings.TrimSpace(taskID)
+	if sid == "" || tid == "" {
+		return nil, errors.New("缺少会话 ID 或任务 ID")
+	}
+	raw, err := k.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(sid)+"/tasks/"+url.PathEscape(tid)+":cancel", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	return rawAsAny(raw), nil
 }
 
 func (k *KAPClient) ArchiveSession(ctx context.Context, sessionID string) error {

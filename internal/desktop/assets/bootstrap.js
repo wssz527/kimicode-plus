@@ -10,13 +10,25 @@ async function installNativeBootstrap(options) {
   const bootCtrl = (globalThis.__ekdNativeBoot ??= { seq: 0, chain: Promise.resolve() });
   const bootSeq = ++bootCtrl.seq;
   const bootStale = () => bootCtrl.seq !== bootSeq;
+  // An epoch the whole host process can bump: a boot that was superseded must
+  // stop touching webContents and globals even after its own chain settled.
+  const bootEpoch = (globalThis.__ekdNativeBootEpoch ??= 0) + 1;
+  globalThis.__ekdNativeBootEpoch = bootEpoch;
+  const epochStale = () => globalThis.__ekdNativeBootEpoch !== bootEpoch;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const bounded = (promise, ms, label) => Promise.race([
+    promise,
+    sleep(ms).then(() => { throw new Error(label + '超时（' + ms + 'ms）'); }),
+  ]);
   let releaseBoot;
   const prevBoot = bootCtrl.chain;
   bootCtrl.chain = new Promise(resolve => { releaseBoot = resolve; });
   try {
-  await prevBoot;
+  await bounded(Promise.race([prevBoot, sleep(3000).then(() => 'prev-boot-timeout')]), 3500, '等待上一次引导');
+  if (epochStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   if (bootStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   if (globalThis.__ekdNative) await globalThis.__ekdNative.cleanup();
+  if (epochStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   if (bootStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   const isMainRendererURL = url => {
     if (typeof url !== 'string' || !url.startsWith('app://renderer/')) return false;
@@ -484,10 +496,29 @@ async function installNativeBootstrap(options) {
       const config = {
         endpoint: state.endpoint, bridgeKey: key, instanceId, moduleSource: options.moduleSource, cssSource: options.cssSource,
         coreURL: options.windowsMainBridge ? options.coreURL : '',
+        bundleHash: options.bundleHash || '',
         appVersion: options.reportedApp || app.getVersion(), electron: process.versions.electron,
         surface, ...extra,
       };
-      return target.executeJavaScript('(' + options.rendererSource + ')(' + JSON.stringify(config) + ')');
+      // The page-side promise cannot be cancelled, so the wait races against a
+      // guard that fires when a newer boot takes the epoch or the deadline
+      // passes. Either way the bind fails loudly instead of wedging the chain,
+      // and the caller's finally always releases the boot gate.
+      let bindTimer = null;
+      const bindGuard = new Promise((_, reject) => {
+        const started = Date.now();
+        bindTimer = setInterval(() => {
+          if (epochStale()) {
+            clearInterval(bindTimer);
+            reject(new Error('渲染器安装被更新的引导取代'));
+          } else if (Date.now() - started >= 12000) {
+            clearInterval(bindTimer);
+            reject(new Error('渲染器安装等待超时（12000ms）'));
+          }
+        }, 50);
+      });
+      const attempt = target.executeJavaScript('(' + options.rendererSource + ')(' + JSON.stringify(config) + ')');
+      return Promise.race([attempt, bindGuard]).finally(() => { if (bindTimer) clearInterval(bindTimer); });
     });
     const settled = run.catch(() => {});
     state.bindChains.set(contentsId, settled);
@@ -1033,6 +1064,7 @@ async function installNativeBootstrap(options) {
     await state.cleanup();
     return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   }
+  if (epochStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   attachMainWebContents(initialWC);
   const mounted = await bindRenderer(initialWC, 'host');
   return { status: mounted.status, transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };

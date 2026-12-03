@@ -20,6 +20,21 @@ on:
         required: false
         type: boolean
         default: false
+      host_ui_dir:
+        description: 'Optional repo path to the host UI enhancement package directory (renderer.js, provider_enhance.js, host/enhancement.js, host/enhancement.css). Leave empty to skip host UI packaging.'
+        required: false
+        type: string
+        default: ''
+      host_ui_version:
+        description: 'Version recorded for the host UI package (required when host_ui_dir is set)'
+        required: false
+        type: string
+        default: ''
+      host_ui_min_core:
+        description: 'Minimum core version recorded for the host UI package'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -81,6 +96,9 @@ jobs:
         env:
           INPUT_NOTES: ${{ inputs.notes }}
           INPUT_MIN_CORE: ${{ inputs.min_core_version }}
+          INPUT_HOST_UI_DIR: ${{ inputs.host_ui_dir }}
+          INPUT_HOST_UI_VERSION: ${{ inputs.host_ui_version }}
+          INPUT_HOST_UI_MIN_CORE: ${{ inputs.host_ui_min_core }}
         run: |
           echo "PLUGIN_PUBLISHED_AT=$(git log -1 --format=%cI)" >> "$GITHUB_ENV"
           min_core="${INPUT_MIN_CORE:-0.2.8}"
@@ -94,6 +112,78 @@ jobs:
             fi
             echo '__EKD_PLUGIN_NOTES__'
           } >> "$GITHUB_ENV"
+          # Optional host UI packaging: the flags stay empty unless both the
+          # directory and its version were provided, so existing callers and
+          # tag-triggered runs keep the exact previous behavior.
+          host_ui_dir="${INPUT_HOST_UI_DIR:-}"
+          host_ui_version="${INPUT_HOST_UI_VERSION:-}"
+          host_ui_min_core="${INPUT_HOST_UI_MIN_CORE:-}"
+          host_ui_flags=""
+          if [ -n "$host_ui_dir" ]; then
+            if [ -n "$host_ui_version" ]; then
+              host_ui_flags="--host-ui-dir $host_ui_dir --host-ui-version $host_ui_version"
+              if [ -n "$host_ui_min_core" ]; then
+                host_ui_flags="$host_ui_flags --host-ui-min-core $host_ui_min_core"
+              fi
+            else
+              echo 'host_ui_dir was set without host_ui_version; refusing to package an unversioned host UI bundle.' >&2
+              exit 1
+            fi
+          elif [ -n "$host_ui_version" ] || [ -n "$host_ui_min_core" ]; then
+            echo 'host_ui_version/host_ui_min_core require host_ui_dir.' >&2
+            exit 1
+          fi
+          echo "PLUGIN_HOST_UI_FLAGS=$host_ui_flags" >> "$GITHUB_ENV"
+      - name: Preserve existing hostUi bundle on plugin-only releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_HOST_UI_DIR: ${{ inputs.host_ui_dir }}
+        run: |
+          if [ -n "${INPUT_HOST_UI_DIR:-}" ]; then
+            exit 0
+          fi
+          rm -rf dist/prev-plugins-release
+          mkdir -p dist/prev-plugins-release
+          status_code="$(curl -sS -o dist/prev-plugins-release/release.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/plugins-latest")"
+          if [ "$status_code" = "404" ]; then
+            echo 'plugins-latest release does not exist yet; skipping hostUi preservation.'
+            exit 0
+          fi
+          if [ "$status_code" != "200" ]; then
+            echo "Failed to query existing plugins-latest release (HTTP $status_code); refusing to drop existing hostUi." >&2
+            cat dist/prev-plugins-release/release.json >&2 || true
+            exit 1
+          fi
+          has_manifest="$(python3 -c '
+          import json
+          data = json.load(open("dist/prev-plugins-release/release.json"))
+          names = {a.get("name") for a in (data.get("assets") or [])}
+          print("yes" if "plugins-manifest.json" in names else "no")
+          ')"
+          if [ "$has_manifest" != "yes" ]; then
+            echo 'plugins-latest release exists without plugins-manifest.json yet; skipping hostUi preservation.'
+            exit 0
+          fi
+          gh release download plugins-latest \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'plugins-manifest.json' \
+            --dir dist/prev-plugins-release
+          host_ui_archive="$(go run ./cmd/plugin-release verify-manifest \
+            --manifest dist/prev-plugins-release/plugins-manifest.json \
+            --print-host-ui-archive)"
+          if [ -z "$host_ui_archive" ]; then
+            echo 'Verified existing plugins-manifest.json has no hostUi entry.'
+            exit 0
+          fi
+          echo "Preserving existing hostUi archive: $host_ui_archive"
+          gh release download plugins-latest \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "$host_ui_archive" \
+            --dir dist/prev-plugins-release
+          echo "PLUGIN_HOST_UI_FLAGS=--preserve-host-ui-from dist/prev-plugins-release/plugins-manifest.json" >> "$GITHUB_ENV"
       - name: Package and sign official plugins
         env:
           PLUGIN_SIGNING_PRIVATE_KEY: ${{ secrets.PLUGIN_SIGNING_PRIVATE_KEY }}
@@ -103,12 +193,14 @@ jobs:
             exit 1
           fi
           rm -rf dist/plugins-release
+          # shellcheck disable=SC2086
           go run ./cmd/plugin-release package \
             --out dist/plugins-release \
             --key-env PLUGIN_SIGNING_PRIVATE_KEY \
             --min-core "$PLUGIN_MIN_CORE" \
             --published-at "$PLUGIN_PUBLISHED_AT" \
-            --notes "$PLUGIN_RELEASE_NOTES"
+            --notes "$PLUGIN_RELEASE_NOTES" \
+            $PLUGIN_HOST_UI_FLAGS
           go run ./cmd/plugin-release verify --dir dist/plugins-release
       - name: Publish to GitHub plugins-latest channel
         env:

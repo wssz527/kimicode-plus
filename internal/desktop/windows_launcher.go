@@ -378,6 +378,7 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 		HostStarted:        targetProc.Started,
 		CoreURL:            coreRec.URL,
 		PairingToken:       coreRec.PairingToken,
+		DataDir:            opts.DataDir,
 		CoreVersion:        coreRec.Version,
 		Profile:            opts.Profile,
 		Daily:              opts.Profile == "",
@@ -419,14 +420,19 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 		keyOpts := AttachOptions{
 			CoreURL:            coreRec.URL,
 			PairingToken:       coreRec.PairingToken,
+			DataDir:            opts.DataDir,
 			CoreVersion:        coreRec.Version,
 			Profile:            opts.Profile,
 			AppVersionOverride: opts.AppVersionOverride,
 		}
+		bundleHash := attachResult.bundleHash
+		if bundleHash == "" {
+			bundleHash = injectBundleHashFor(opts.DataDir, coreRec.Version)
+		}
 		if attachResult.Transport == "main-loopback-rpc" {
-			attachResult.attachKey = windowsLiveAttachKey(targetProc, keyOpts)
+			attachResult.attachKey = windowsLiveAttachKeyWithHash(targetProc, keyOpts, bundleHash)
 		} else {
-			attachResult.attachKey = windowsCDPAttachKey(targetProc, debugPort, keyOpts)
+			attachResult.attachKey = windowsCDPAttachKeyWithHash(targetProc, debugPort, keyOpts, bundleHash)
 		}
 	}
 	attachResult, err = commitAttachOutcomeUnlocked(opts.DataDir, attachResult, nil)

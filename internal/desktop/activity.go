@@ -89,8 +89,78 @@ func activityForFrame(frame NativeFrame) *activityEvent {
 			base.Payload["ok"] = false
 		}
 		return &base
+	case "interaction":
+		if frame.NativeInteraction.ID == "" {
+			return nil
+		}
+		if frame.NativeInteraction.Status == "ended" {
+			base.Type = "interaction.ended"
+		} else {
+			base.Type = "interaction.pending"
+		}
+		base.Payload = map[string]any{
+			"interactionId": frame.NativeInteraction.ID,
+			"kind":          frame.NativeInteraction.Kind,
+			"status":        frame.NativeInteraction.Status,
+			"toolName":      sanitizeToolName(frame.NativeInteraction.Request.ToolName),
+		}
+		return &base
+	case "task.list":
+		tasks := make([]map[string]any, 0, len(frame.Tasks))
+		for _, task := range frame.Tasks {
+			tasks = append(tasks, sanitizeTaskActivity(task))
+		}
+		base.Type = "task.list"
+		base.Payload = map[string]any{"tasks": tasks}
+		return &base
+	case "task":
+		task := frame.AsTask()
+		if task.TaskID == "" {
+			return nil
+		}
+		base.Type = "task.updated"
+		if task.Status == "ended" {
+			base.Type = "task.ended"
+		}
+		base.Payload = sanitizeTaskActivity(task)
+		return &base
+	case "turns.failed":
+		base.Type = "turns.failed"
+		base.Payload = map[string]any{"code": frame.CodeInt()}
+		return &base
+	case "notice":
+		notice := frame.AsNotice()
+		base.Type = "notice"
+		base.Payload = map[string]any{
+			"level": notice.Level,
+			"code":  notice.Code,
+		}
+		return &base
 	}
 	return nil
+}
+
+func sanitizeTaskActivity(task NativeTask) map[string]any {
+	item := map[string]any{
+		"taskId":    task.TaskID,
+		"kind":      task.Kind,
+		"status":    task.Status,
+		"detached":  task.Detached,
+		"startedAt": task.StartedAt,
+	}
+	if task.Outcome != "" {
+		item["outcome"] = task.Outcome
+	}
+	if task.Phase != "" {
+		item["phase"] = task.Phase
+	}
+	if task.EndedAt != "" {
+		item["endedAt"] = task.EndedAt
+	}
+	if task.ChildAgentID != "" {
+		item["childAgentId"] = task.ChildAgentID
+	}
+	return item
 }
 
 // toolActivityKind maps a tool_call item frame to its activity event type.

@@ -162,6 +162,10 @@ func recordWindowsAttachInstalled(dir string, proc WindowsProcessInfo, result *A
 }
 
 func windowsCDPAttachKey(proc WindowsProcessInfo, debugPort int, options AttachOptions) string {
+	return windowsCDPAttachKeyWithHash(proc, debugPort, options, injectBundleHashFor(options.DataDir, options.CoreVersion))
+}
+
+func windowsCDPAttachKeyWithHash(proc WindowsProcessInfo, debugPort int, options AttachOptions, bundleHash string) string {
 	appOverride := ""
 	if options.Profile != "" {
 		appOverride = strings.TrimSpace(options.AppVersionOverride)
@@ -175,12 +179,16 @@ func windowsCDPAttachKey(proc WindowsProcessInfo, debugPort int, options AttachO
 		strings.TrimSpace(options.PairingToken),
 		strings.TrimSpace(options.CoreVersion),
 		appOverride,
-		injectBundleHash(),
+		bundleHash,
 	)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
 
 func windowsLiveAttachKey(proc WindowsProcessInfo, options AttachOptions) string {
+	return windowsLiveAttachKeyWithHash(proc, options, injectBundleHashFor(options.DataDir, options.CoreVersion))
+}
+
+func windowsLiveAttachKeyWithHash(proc WindowsProcessInfo, options AttachOptions, bundleHash string) string {
 	appOverride := ""
 	if options.Profile != "" {
 		appOverride = strings.TrimSpace(options.AppVersionOverride)
@@ -193,7 +201,7 @@ func windowsLiveAttachKey(proc WindowsProcessInfo, options AttachOptions) string
 		strings.TrimSpace(options.PairingToken),
 		strings.TrimSpace(options.CoreVersion),
 		appOverride,
-		injectBundleHash(),
+		bundleHash,
 	)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
@@ -283,7 +291,15 @@ func attachWindowsCompatCDPUnlocked(ctx context.Context, options AttachOptions, 
 			return nil, err
 		}
 	}
-	key := windowsCDPAttachKey(proc, debugPort, options)
+	resolved, resErr := ResolveHostUIAssets(options.DataDir, options.CoreVersion, DefaultHostUIKeys())
+	var preResolved *HostUIAssets
+	key := ""
+	if resErr == nil {
+		preResolved = &resolved
+		key = windowsCDPAttachKeyWithHash(proc, debugPort, options, resolved.BundleHash)
+	} else {
+		key = windowsCDPAttachKey(proc, debugPort, options)
+	}
 	if options.SkipCurrent && !forceReinject {
 		diskState := ReadAttachState(options.DataDir)
 		skipCandidate := diskState
@@ -316,10 +332,12 @@ func attachWindowsCompatCDPUnlocked(ctx context.Context, options AttachOptions, 
 		HostStarted:        proc.Started,
 		CoreURL:            options.CoreURL,
 		PairingToken:       options.PairingToken,
+		DataDir:            options.DataDir,
 		CoreVersion:        options.CoreVersion,
 		Profile:            options.Profile,
 		Daily:              options.Profile == "",
 		AppVersionOverride: options.AppVersionOverride,
+		PreResolved:        preResolved,
 		AuditClients:       deps.auditClient,
 	})
 	if err != nil {
@@ -329,7 +347,11 @@ func attachWindowsCompatCDPUnlocked(ctx context.Context, options AttachOptions, 
 		return nil, err
 	}
 	if attached != nil {
-		attached.attachKey = key
+		if attached.bundleHash != "" {
+			attached.attachKey = windowsCDPAttachKeyWithHash(proc, debugPort, options, attached.bundleHash)
+		} else {
+			attached.attachKey = key
+		}
 		attached.hostStarted = proc.Started
 	}
 	return attached, nil

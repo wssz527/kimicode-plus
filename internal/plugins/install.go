@@ -224,6 +224,10 @@ func (m *Manager) Install(ctx context.Context, request InstallRequest) (Plugin, 
 func (m *Manager) commitLocalInstall(ctx context.Context, pkg stagedPackage, grants Grants) (entry, string, error) {
 	m.installMu.Lock()
 	defer m.installMu.Unlock()
+	return m.commitLocalInstallLocked(ctx, pkg, grants)
+}
+
+func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackage, grants Grants) (entry, string, error) {
 	manifest := pkg.manifest
 	target := filepath.Join(m.pluginsDir(), manifest.DataDirName())
 	if err := os.MkdirAll(m.pluginsDir(), 0o700); err != nil {
@@ -234,6 +238,7 @@ func (m *Manager) commitLocalInstall(ctx context.Context, pkg stagedPackage, gra
 			return entry{}, "", err
 		}
 	}
+	m.clearPendingUpdateFiles(manifest.ID, target)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -296,6 +301,7 @@ func (m *Manager) commitLocalInstall(ctx context.Context, pkg stagedPackage, gra
 			_ = recordActivity(ctx, m.db, manifest.ID, ActivityError, "旧插件备份未能清理："+redact.Text(err.Error()), now)
 		}
 	}
+	item.revision = m.nextRevisionLocked()
 	m.entries[manifest.ID] = &item
 	if !contains(m.order, manifest.ID) {
 		m.order = append(m.order, manifest.ID)
@@ -498,8 +504,19 @@ func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[str
 		existingEntry := m.entries[id]
 		local := existingEntry != nil && existingEntry.source == SourceLocal
 		pendingUninstall := existingEntry != nil && existingEntry.uninstallFailed
+		// A faulted, corrupt or mid-activation install keeps whatever the update
+		// transaction left on disk. Rewriting it here would delete a rollback
+		// backup or re-enable a version the renderer just failed to activate.
+		faulted := existingEntry != nil && (existingEntry.state == StateFaulted || existingEntry.state == StateCorrupt || existingEntry.pendingUpdate != nil)
+		txInterrupted := false
+		if _, txErr := os.Lstat(updateTxPath(target)); txErr == nil {
+			txInterrupted = true
+		}
 		m.mu.Unlock()
 		if pendingUninstall {
+			continue
+		}
+		if faulted || txInterrupted {
 			continue
 		}
 		manifest, err := bundledManifest(id, files)
@@ -546,7 +563,7 @@ func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[str
 			_ = os.RemoveAll(target)
 			return fmt.Errorf("release bundled plugin %s: %w", id, err)
 		}
-		if err = m.adopt(ctx, id, target, SourceBundled); err != nil {
+		if err = m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files)); err != nil {
 			return err
 		}
 	}
@@ -641,7 +658,7 @@ func (m *Manager) upgradeBundled(ctx context.Context, id, target string, manifes
 		return err
 	}
 	_ = os.RemoveAll(previous)
-	if err := m.adopt(ctx, id, target, SourceBundled); err != nil {
+	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files)); err != nil {
 		return err
 	}
 	_ = recordActivity(ctx, m.db, id, ActivityUpgrade, "预装插件已升级到 "+manifest.Version, m.now())
@@ -699,7 +716,7 @@ func (m *Manager) RestoreBundled(ctx context.Context, id string, files map[strin
 		_ = os.RemoveAll(target)
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_RESTORE_FAILED", "无法清除卸载记录")
 	}
-	if err := m.adopt(ctx, id, target, SourceBundled); err != nil {
+	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files)); err != nil {
 		return Plugin{}, err
 	}
 	_ = os.RemoveAll(uninstallPendingDir(target))
@@ -711,6 +728,10 @@ func (m *Manager) RestoreBundled(ctx context.Context, id string, files map[strin
 // validation is kept and marked corrupt rather than deleted, because deleting a
 // user's files to tidy a scan is not the core's decision to make.
 func (m *Manager) adopt(ctx context.Context, id, dir, source string) error {
+	return m.adoptWithDigest(ctx, id, dir, source, "")
+}
+
+func (m *Manager) adoptWithDigest(ctx context.Context, id, dir, source, trustedDigest string) error {
 	data, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
 	if err != nil {
 		return m.markCorrupt(ctx, id, dir, source, "插件目录缺少 plugin.json")
@@ -737,14 +758,18 @@ func (m *Manager) adopt(ctx context.Context, id, dir, source string) error {
 		return m.markCorrupt(ctx, id, dir, source, err.Error())
 	}
 	desired := false
-	var installDigest string
+	installDigest := trustedDigest
 	var officialManifest []byte
 	if persisted != nil {
 		if source == SourceLocal && persisted.source == source {
 			installDigest = persisted.installDigest
-		} else if source == SourceBundled && persisted.source == SourceBundled && persisted.version == manifest.Version && len(persisted.officialManifest) > 0 {
-			installDigest = persisted.installDigest
-			officialManifest = persisted.officialManifest
+		} else if source == SourceBundled && persisted.source == SourceBundled && persisted.version == manifest.Version {
+			if len(persisted.officialManifest) > 0 {
+				installDigest = persisted.installDigest
+				officialManifest = persisted.officialManifest
+			} else if installDigest == "" {
+				installDigest = persisted.installDigest
+			}
 		}
 		if stored, storedErr := ParseCapabilities(persisted.capabilities); storedErr == nil {
 			grants = stored
@@ -773,10 +798,23 @@ func (m *Manager) adopt(ctx context.Context, id, dir, source string) error {
 			item.state = existing.state
 			item.errText = existing.errText
 		}
+		// A faulted or corrupt entry must never come back enabled from a rescan,
+		// and a pending update transaction still owns its rollback backup: keep
+		// both, or the next launch re-enables the version that just failed.
+		if existing.pendingUpdate != nil {
+			item.pendingUpdate = existing.pendingUpdate
+		}
+		if existing.state == StateFaulted || existing.state == StateCorrupt {
+			desired = false
+			item.state = existing.state
+			item.errText = existing.errText
+			item.enabled = false
+			item.forced = false
+		}
 	}
 	// A plugin the user enabled goes back to running after a rescan, because that
 	// is what the persisted record says and nothing about the rescan changed it.
-	if desired {
+	if desired && item.state != StateFaulted && item.state != StateCorrupt {
 		item.state = StateEnabled
 		item.errText = ""
 	}
@@ -793,6 +831,13 @@ func (m *Manager) adopt(ctx context.Context, id, dir, source string) error {
 		officialManifest: officialManifest,
 		desired:          item.state == StateEnabled, state: item.state, err: item.errText,
 		installedAt: item.installed, updatedAt: now,
+	}
+	if item.pendingUpdate != nil && existing != nil && existing.pendingUpdate != nil {
+		// The persisted record must not advertise an enable intent while an update
+		// transaction is still deciding whether the new version or the old one
+		// wins, or a restart would rebuild the entry as enabled and discard the
+		// backup the transaction is protecting.
+		stored.desired = false
 	}
 	return saveRecord(ctx, m.db, stored)
 }
@@ -823,10 +868,16 @@ func (m *Manager) markCorrupt(ctx context.Context, id, dir, source, reason strin
 	capabilities := []string{}
 	var grants Grants
 	var installDigest string
+	var officialManifest []byte
 	if persistedErr == nil && persisted != nil && persisted.source == source {
 		installDigest = persisted.installDigest
 		desired = persisted.desired
 		capabilities = persisted.capabilities
+		// The signed official manifest is version-agnostic evidence about the
+		// install channel; a corrupt directory says nothing against it, and
+		// dropping it here would permanently demote an official plugin to
+		// unprivileged after one unreadable file.
+		officialManifest = persisted.officialManifest
 		if parsed, parseErr := ParseCapabilities(persisted.capabilities); parseErr == nil {
 			grants = parsed
 		}
@@ -847,6 +898,7 @@ func (m *Manager) markCorrupt(ctx context.Context, id, dir, source, reason strin
 	}
 	item.grants = grants
 	item.installDigest = installDigest
+	item.officialManifest = officialManifest
 	item.state = StateCorrupt
 	item.enabled = desired
 	item.errText = message
@@ -856,7 +908,8 @@ func (m *Manager) markCorrupt(ctx context.Context, id, dir, source, reason strin
 	m.mu.Unlock()
 	_ = saveRecord(ctx, m.db, record{
 		id: id, name: id, version: "0.0.0", manifest: mustJSON(map[string]any{"id": id}), capabilities: capabilities,
-		source: source, installDigest: installDigest, desired: desired, state: StateCorrupt, err: message, installedAt: now, updatedAt: now,
+		source: source, installDigest: installDigest, officialManifest: officialManifest,
+		desired: desired, state: StateCorrupt, err: message, installedAt: now, updatedAt: now,
 	})
 	_ = recordActivity(ctx, m.db, id, ActivityCorrupt, "插件异常已停用："+message, now)
 	return nil

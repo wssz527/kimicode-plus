@@ -73,6 +73,7 @@ type App struct {
 	pluginManager    *plugins.Manager
 	adapter          *desktop.Mock
 	native           *desktop.NativeService
+	hostUI           *desktop.HostUIManager
 	updater          *updater.Manager
 	started          time.Time
 	gateway          *gateway.Gateway
@@ -323,6 +324,26 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				nativeService.UseVault(vault)
 			}
 			nativeService.UseUpdater(app.updater)
+			officialKeys := native.PluginOfficialKeys
+			if len(officialKeys) == 0 {
+				officialKeys = bundledPlugins.OfficialPublicKeys()
+			}
+			hostUIManager := desktop.NewHostUIManager(desktop.HostUIOptions{
+				DataDir:              native.DataDir,
+				CoreVersion:          Version,
+				ReleaseBaseURL:       native.PluginUpdateReleaseBaseURL,
+				MirrorReleaseBaseURL: native.PluginUpdateMirrorBaseURL,
+				AllowInsecureHTTP:    native.PluginUpdateAllowInsecureHTTP,
+				HTTPClient:           native.UpdateHTTPClient,
+				OfficialKeys:         officialKeys,
+				OnApplyReattach:      nativeService.ReattachHostUISync,
+				OnApplied: func(ctx context.Context) {
+					nativeService.Events().Publish("host-ui", map[string]any{"at": time.Now().UTC().Format(time.RFC3339Nano)})
+				},
+			})
+			nativeService.UseHostUI(hostUIManager)
+			app.hostUI = hostUIManager
+			registerHostUIRoutes(mux, hostUIManager)
 			if catalog != nil {
 				nativeService.UsePublicModelCatalog(catalog)
 			}
@@ -331,6 +352,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 			nativeRef.Store(nativeService)
 			if app.pluginManager != nil {
 				app.pluginManager.UseCore(pluginCore{service: nativeService})
+				nativeService.UseOnWatchDropped(app.pluginManager.DropWatch)
 				app.pluginManager.UseOnChange(func() {
 					nativeService.Events().Publish("plugins", map[string]any{"at": time.Now().UTC().Format(time.RFC3339Nano)})
 				})
@@ -647,6 +669,36 @@ func registerUpdateRoutes(mux *http.ServeMux, manager *updater.Manager) {
 		status, err := manager.SetAutoCheck(*body.Enabled)
 		if err != nil {
 			httpx.Fail(w, http.StatusInternalServerError, "UPDATE_PREFS_FAILED", err.Error())
+			return
+		}
+		httpx.JSON(w, http.StatusOK, status)
+	})
+}
+
+func registerHostUIRoutes(mux *http.ServeMux, manager *desktop.HostUIManager) {
+	mux.HandleFunc("GET /enhance/v1/host-ui/status", func(w http.ResponseWriter, r *http.Request) {
+		httpx.JSON(w, http.StatusOK, manager.Status())
+	})
+	mux.HandleFunc("POST /enhance/v1/host-ui/check", func(w http.ResponseWriter, r *http.Request) {
+		status, err := manager.Check(r.Context())
+		if err != nil {
+			httpx.Fail(w, http.StatusBadGateway, "HOST_UI_CHECK_FAILED", err.Error())
+			return
+		}
+		httpx.JSON(w, http.StatusOK, status)
+	})
+	mux.HandleFunc("POST /enhance/v1/host-ui/apply", func(w http.ResponseWriter, r *http.Request) {
+		status, err := manager.Apply(r.Context())
+		if err != nil {
+			httpx.Fail(w, http.StatusConflict, "HOST_UI_APPLY_FAILED", err.Error())
+			return
+		}
+		httpx.JSON(w, http.StatusOK, status)
+	})
+	mux.HandleFunc("POST /enhance/v1/host-ui/reset", func(w http.ResponseWriter, r *http.Request) {
+		status, err := manager.Reset(r.Context())
+		if err != nil {
+			httpx.Fail(w, http.StatusInternalServerError, "HOST_UI_RESET_FAILED", err.Error())
 			return
 		}
 		httpx.JSON(w, http.StatusOK, status)

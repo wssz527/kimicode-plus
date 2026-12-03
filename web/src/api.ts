@@ -2,8 +2,13 @@ import type {
   AdapterStatus,
   SessionReference,
 } from "../../adapters/types.js";
+import type {
+  PluginActivationEvent,
+  PluginContributes,
+  PluginPlatformLimitation,
+} from "./plugin-sdk/index.js";
 
-export type { AdapterStatus, SessionReference };
+export type { AdapterStatus, PluginPlatformLimitation, SessionReference };
 
 export interface ApiList<T> {
   items: T[];
@@ -362,12 +367,6 @@ export interface PluginUpstream {
   upstreamLicense?: string;
 }
 
-export interface PluginPlatformLimitation {
-  feature: "browser.view" | "window.popout" | "entry.nativeOverlay";
-  capability: string;
-  message: string;
-}
-
 export interface PluginRecord extends PluginUpstream {
   platformLimitations?: PluginPlatformLimitation[];
   id: string;
@@ -391,6 +390,9 @@ export interface PluginRecord extends PluginUpstream {
   official?: boolean;
   hasNotice?: boolean;
   upstream?: string;
+  contributes?: PluginContributes;
+  activationEvents?: PluginActivationEvent[];
+  revision?: number;
   installedAt?: string;
   updatedAt?: string;
   /** Only present in the enable response: the renderer identity token. */
@@ -467,6 +469,11 @@ export interface PluginUpdateItem {
   releaseNotes?: string;
   minCoreVersion?: string;
   hostCompatible: boolean;
+  installed?: boolean;
+  installAvailable?: boolean;
+  description?: string;
+  capabilities?: string[];
+  apiVersion?: number;
 }
 
 export interface PluginUpdateStatus {
@@ -482,6 +489,60 @@ export interface PluginUpdateRequest {
   expectedVersion?: string;
   confirmCapabilities?: boolean;
   confirmPrivileged?: boolean;
+}
+
+export type HostUISource = "embedded" | "hot-update" | "external" | (string & {});
+
+export interface HostUIStatus {
+  source: HostUISource;
+  activeVersion?: string;
+  activeDigest: string;
+  fallbackReason?: string;
+  latestVersion?: string;
+  minCoreVersion?: string;
+  coreCompatible: boolean;
+  updateAvailable: boolean;
+  archiveBytes?: number;
+  publishedAt?: string;
+  releaseNotes?: string;
+  checkedAt?: string;
+  checkSource?: string;
+  error?: string;
+}
+
+export function isHostUIHotUpdate(status: Pick<HostUIStatus, "source"> | null | undefined): boolean {
+  return status?.source === "hot-update" || status?.source === "external";
+}
+
+export interface HostUIDisplaySummary {
+  isHotUpdate: boolean;
+  digestPrefix: string;
+  label: string;
+  showResetButton: boolean;
+  resetButtonLabel: string;
+}
+
+export function describeHostUIStatus(status: HostUIStatus): HostUIDisplaySummary {
+  const isHotUpdate = isHostUIHotUpdate(status);
+  const digestPrefix = status.activeDigest ? status.activeDigest.slice(0, 12) : "";
+  const label = isHotUpdate
+    ? `热更包 v${status.activeVersion || "未知"}${digestPrefix ? ` · ${digestPrefix}` : ""}`
+    : `核心内嵌版${digestPrefix ? ` · ${digestPrefix}` : ""}`;
+  return {
+    isHotUpdate,
+    digestPrefix,
+    label,
+    showResetButton: isHotUpdate,
+    resetButtonLabel: "重置回内嵌版",
+  };
+}
+
+export interface PluginDevWatchState {
+  pluginId: string;
+  sourceDir: string;
+  startedAt: string;
+  lastChange?: string;
+  lastError?: string;
 }
 
 /** Mirrors kctmigration.Report: the handover state, with no secret in it. */
@@ -808,9 +869,65 @@ function installPlugin(root: string, packageDigest: string, capabilities: string
   return request<PluginRecord>("/plugins/install", { method: "POST", body: { root, packageDigest, capabilities, confirmPrivileged } });
 }
 
+export function installOfficialPlugin(id: string, body?: PluginUpdateRequest): Promise<PluginRecord> {
+  return request<PluginRecord>(`/plugins/${encodeURIComponent(id)}/install-official`, {
+    method: "POST",
+    body: body ?? {},
+  });
+}
+
+async function desktopAction<T>(action: string, body: unknown = {}): Promise<T> {
+  const result = await request<{ value: T }>(`/desktop/actions/${encodeURIComponent(action)}`, {
+    method: "POST",
+    body,
+  });
+  return result.value;
+}
+
+export function hostUIStatus(): Promise<HostUIStatus> {
+  return desktopAction<HostUIStatus>("hostui.status");
+}
+
+export function checkHostUI(): Promise<HostUIStatus> {
+  return desktopAction<HostUIStatus>("hostui.check");
+}
+
+export function applyHostUI(): Promise<HostUIStatus> {
+  return desktopAction<HostUIStatus>("hostui.apply");
+}
+
+export function resetHostUI(): Promise<HostUIStatus> {
+  return desktopAction<HostUIStatus>("hostui.reset");
+}
+
+export const devWatch = {
+  list: async () => asList<PluginDevWatchState>(await request<unknown>("/plugins/dev-watch")),
+  start: (id: string, sourceDir: string) =>
+    request<PluginDevWatchState>(`/plugins/${encodeURIComponent(id)}/dev-watch`, {
+      method: "POST",
+      body: { sourceDir },
+    }),
+  stop: (id: string) =>
+    request<PluginDevWatchState>(`/plugins/${encodeURIComponent(id)}/dev-watch`, {
+      method: "DELETE",
+    }),
+};
+
 export const api = {
   pair,
   installPlugin,
+  installOfficialPlugin,
+  hostUIStatus,
+  checkHostUI,
+  applyHostUI,
+  resetHostUI,
+  hostUI: {
+    status: hostUIStatus,
+    check: checkHostUI,
+    apply: applyHostUI,
+    reset: resetHostUI,
+  },
+  devWatch,
   pluginLegal: (id: string) => request<PluginLegal>(`/plugins/${encodeURIComponent(id)}/legal`),
   auth: {
     snapshot: authSnapshotValue,
@@ -879,6 +996,8 @@ export const api = {
     checkUpdates: () => request<PluginUpdateStatus>("/plugins/updates/check", { method: "POST", body: {} }),
     update: (id: string, body?: PluginUpdateRequest) =>
       request<PluginRecord>(`/plugins/${encodeURIComponent(id)}/update`, { method: "POST", body: body ?? {} }),
+    installOfficial: installOfficialPlugin,
+    devWatch,
     activity: async (id: string, before = 0) =>
       asList<PluginActivity>(await request<unknown>(`/plugins/${encodeURIComponent(id)}/activity`, { query: { before, limit: 50 } })),
     /** The standalone KCT handover. It is a core route because the adapter plugin

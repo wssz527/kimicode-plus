@@ -580,7 +580,13 @@ export function createEventChannel(transport: NativeTransport, retryMs = 1500): 
 
   function notifyError(cause: unknown) {
     const message = cause instanceof Error ? cause.message : String(cause);
-    for (const listener of listeners.get("native:error") ?? []) listener(message);
+    for (const listener of [...(listeners.get("native:error") ?? [])]) {
+      try {
+        listener(message);
+      } catch {
+        // Isolate individual error listener failures.
+      }
+    }
   }
 
   function nextScopes(): string[] {
@@ -608,7 +614,14 @@ export function createEventChannel(transport: NativeTransport, retryMs = 1500): 
           cursor = page.next;
           if (page.reset && page.events.length) cursor = page.events[page.events.length - 1]!.sequence;
           for (const event of page.events) {
-            for (const listener of [...(listeners.get(event.scope) ?? [])]) listener(event.value);
+            for (const listener of [...(listeners.get(event.scope) ?? [])]) {
+              try {
+                listener(event.value);
+              } catch {
+                // Isolate individual listener exceptions so remaining listeners and
+                // subsequent events in the batch still deliver without triggering backoff.
+              }
+            }
           }
           // The server long-polls, so an immediate empty answer means the wait
           // was cut short. Yielding keeps a broken hop from spinning the loop.

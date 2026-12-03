@@ -50,6 +50,20 @@ const (
 	CapModelsReadV2    = "models:read"
 	CapCommands        = "commands"
 	CapScheduleManage  = "schedule:manage"
+
+	// Capabilities introduced after v0.2.14. They are declared in manifest files
+	// and signed catalogs only; the v0.2.14 client must never see them in the
+	// legacy `plugins` array (see IsLegacyV0214Capabilities).
+	CapUIFloating        = "ui:floating"
+	CapUISettingsSlot    = "ui:settings-slot"
+	CapUIComposerToolbar = "ui:composer-toolbar"
+	CapRecoveryManage    = "recovery:manage"
+	CapAccountsRead      = "accounts:read"
+	CapAccountsManage    = "accounts:manage"
+	CapMCPProbe          = "mcp:probe"
+	CapAutomationManage  = "automation:manage"
+	CapConfigAgentWrite  = "config:agent:write"
+	CapModelsWrite       = "models:write"
 )
 
 // privilegedCapabilities is the closed set of v2 high-privilege capabilities.
@@ -60,6 +74,47 @@ var privilegedCapabilities = []string{
 	CapSessionsApprove, CapSessionsAbort, CapSessionsHistory,
 	CapAttachments, CapBrowserView, CapPlannerRun, CapHandoff, CapModelsReadV2, CapCommands,
 	CapScheduleManage,
+	CapUIFloating, CapUISettingsSlot, CapUIComposerToolbar, CapRecoveryManage,
+	CapAccountsRead, CapAccountsManage, CapMCPProbe, CapAutomationManage,
+	CapConfigAgentWrite, CapModelsWrite,
+}
+
+// legacyV0214CapabilitySet is the frozen capability vocabulary the v0.2.14
+// client shipped with. The release CLI checks catalog entries against this set,
+// not against the running core's ParseCapabilities, so a capability added in a
+// later core always lands in extendedPlugins no matter which core builds the
+// release.
+var legacyV0214CapabilitySet = []string{
+	CapMetricsRead, CapSessionsRead, CapSessionsSend, CapConfigRead, CapConfigWrite,
+	CapUISidebar, CapUISettings, CapUIThinking, CapUIMessage, CapStorage, CapNetHTTPS,
+	CapUIEntry, CapUISidebarNav, CapUIMainArea, CapUIRightPanel, CapUILayout,
+	CapSessionsApprove, CapSessionsAbort, CapSessionsHistory,
+	CapAttachments, CapBrowserView, CapPlannerRun, CapHandoff, CapModelsReadV2, CapCommands,
+	CapScheduleManage,
+}
+
+// IsLegacyV0214Capabilities reports whether a capability list fits inside the
+// frozen v0.2.14 vocabulary (plus the parameterised net:/credentials: forms,
+// which every version parses). The release CLI uses it to split catalog entries
+// between the legacy `plugins` array and `extendedPlugins`, so an old client
+// never receives a capability name it cannot parse.
+func IsLegacyV0214Capabilities(caps []string) bool {
+	for _, raw := range caps {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return false
+		}
+		if strings.HasPrefix(name, capNetPrefix) || strings.HasPrefix(name, capCredentialPre) {
+			if _, err := ParseCapabilities([]string{name}); err != nil {
+				return false
+			}
+			continue
+		}
+		if !contains(legacyV0214CapabilitySet, name) {
+			return false
+		}
+	}
+	return true
 }
 
 // RequiresPrivilege reports whether a capability requires v2 integrity checks.
@@ -351,6 +406,27 @@ var actionCapability = map[string]string{
 	"schedule.prefs":       CapScheduleManage,
 	"schedule.checkGit":    CapScheduleManage,
 	"schedule.archiveRun":  CapScheduleManage,
+
+	// Post-v0.2.14 actions.
+	"sessions.prompts":         CapSessionsRead,
+	"sessions.wait":            CapSessionsRead,
+	"sessions.continue":        CapSessionsSend,
+	"tools.list":               CapSessionsRead,
+	"mcp.servers":              CapSessionsRead,
+	"mcp.test":                 CapMCPProbe,
+	"tasks.list":               CapSessionsRead,
+	"tasks.watch":              CapSessionsRead,
+	"tasks.unwatch":            CapSessionsRead,
+	"tasks.stop":               CapSessionsAbort,
+	"recovery.get":             CapMetricsRead,
+	"recovery.check":           CapRecoveryManage,
+	"recovery.watch":           CapRecoveryManage,
+	"recovery.unwatch":         CapRecoveryManage,
+	"accounts.list":            CapAccountsRead,
+	"accounts.refreshQuotas":   CapAccountsRead,
+	"accounts.switchPreflight": CapAccountsManage,
+	"accounts.switch":          CapAccountsManage,
+	"accounts.cancelPending":   CapAccountsManage,
 }
 
 // eventScopeCapability maps an event scope to the capability that reveals it.
@@ -365,6 +441,8 @@ var eventScopeCapability = map[string]string{
 	// "session:<id>": a panel that renders numbers must not be handed the
 	// transcript stream it would need sessions:read to receive.
 	"activity": CapMetricsRead,
+	"recovery": CapRecoveryManage,
+	"accounts": CapAccountsRead,
 }
 
 // EventScopeAllowed reports whether a plugin may subscribe to one event scope.

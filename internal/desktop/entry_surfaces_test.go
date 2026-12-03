@@ -27,7 +27,7 @@ func TestRendererHasNoHardcodedPlannerEntryOrPanel(t *testing.T) {
 		"action: 'plugin:' + key,",
 		"title: entry.definition.title,",
 		"icon: entry.definition.icon,",
-		"open: () => entry.definition.open(),",
+		"return await entry.definition.open();",
 		"function sidebarNavPlans()",
 		"action: 'sidebar:' + key,",
 		"function builtinEntryPlans()",

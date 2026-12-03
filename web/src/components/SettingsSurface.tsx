@@ -13,6 +13,7 @@ import {
   PluginsSettingsSection,
 } from "./OfficialSettingsSections";
 import { resolveSettingsFallbacks } from "../plugin-runtime/contracts";
+import { describeHostUIStatus, type HostUIStatus } from "../api";
 import type { NativeHost } from "../native";
 import "../styles/native-settings-surface.css";
 
@@ -167,6 +168,8 @@ export function SettingsWindow({
           />
         </section>
       ) : null}
+
+      <div className="ekds-sec ekds-slot-fallback-host" data-ekd-settings-slot-fallback="true" />
     </div>
   );
 }
@@ -532,6 +535,92 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
   </div>;
 }
 
+export function HostUISection({
+  host,
+  initialStatus = null,
+}: {
+  host: NativeHost;
+  initialStatus?: HostUIStatus | null;
+}) {
+  const [status, setStatus] = useState<HostUIStatus | null>(initialStatus);
+  const [busy, setBusy] = useState<"check" | "apply" | "reset" | null>(null);
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void host.request<HostUIStatus>("hostui.status")
+      .then(next => {
+        if (active && next && typeof next === "object") setStatus(next);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [host]);
+
+  if (!status) return null;
+
+  const summary = describeHostUIStatus(status);
+
+  async function runAction(kind: "check" | "apply" | "reset") {
+    if (busy) return;
+    setBusy(kind);
+    setError("");
+    setNote("");
+    try {
+      const next = await host.request<HostUIStatus>(`hostui.${kind}`);
+      if (next && typeof next === "object") setStatus(next);
+      if (kind === "check") {
+        setNote(next?.updateAvailable ? `发现宿主 UI 资源包 v${next.latestVersion}` : "当前宿主 UI 资源包已是最新");
+      } else if (kind === "apply") {
+        setNote("已应用最新签名宿主 UI 资源包，重新接入或刷新窗口后生效。");
+      } else {
+        setNote("已重置回核心内嵌宿主 UI 资源包。");
+      }
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="ekds-group" data-ekd-hostui-section="true">
+      <div className="ekds-row">
+        <span className="ekds-row-label">
+          <strong>宿主界面包（host-ui）</strong>
+          <small>
+            {summary.label}
+            {status.checkedAt ? ` · 检查于 ${dateText(status.checkedAt)}` : ""}
+          </small>
+        </span>
+        <div className="ekds-row-actions">
+          <button type="button" className="ekds-btn" onClick={() => void runAction("check")} disabled={busy !== null}>
+            {busy === "check" ? "检查中…" : "检查界面包"}
+          </button>
+          {status.updateAvailable && status.coreCompatible ? (
+            <button type="button" className="ekds-btn is-primary" onClick={() => void runAction("apply")} disabled={busy !== null}>
+              {busy === "apply" ? "应用中…" : `热更 v${status.latestVersion}`}
+            </button>
+          ) : null}
+          {summary.showResetButton ? (
+            <button type="button" className="ekds-btn" onClick={() => void runAction("reset")} disabled={busy !== null}>
+              {busy === "reset" ? "重置中…" : summary.resetButtonLabel}
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {status.fallbackReason ? (
+        <p className="ekds-note ekds-update-note">已回退内嵌版：{status.fallbackReason}</p>
+      ) : null}
+      {status.updateAvailable && !status.coreCompatible && status.minCoreVersion ? (
+        <p className="ekds-note ekds-update-note">最新界面包 v{status.latestVersion} 需要核心版本 {status.minCoreVersion} 及以上。</p>
+      ) : null}
+      {error ? <p className="ekds-note is-error ekds-update-note">{error}</p> : null}
+      {note ? <p className="ekds-note ekds-update-note">{note}</p> : null}
+    </div>
+  );
+}
+
 /**
  * Connection state, host compatibility, the attach agent and the two real files
  * that explain a failed attach. The file excerpts come from the core with
@@ -617,6 +706,7 @@ function DiagnosticsSection({
       </div>
     </div>
     <CoreUpdateSection host={host} fallbackVersion={health?.version} onVersion={setCoreVersion} onRecovered={reload} />
+    <HostUISection host={host} />
   </>;
   if (!status) {
     return <div className="ekds-body">

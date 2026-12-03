@@ -40,9 +40,31 @@ type SignedPluginManifest struct {
 
 // OfficialPluginCatalog is the signed payload listing every official plugin
 // available for independent online updates.
+//
+// ExtendedPlugins and HostUI are optional top-level additions kept out of the
+// legacy Plugins array: a v0.2.14 client decodes this struct with standard
+// json.Unmarshal, silently ignores both fields, and verifies the signature over
+// the exact transmitted bytes — so the same signed file serves new and old
+// clients without breaking either.
 type OfficialPluginCatalog struct {
-	GeneratedAt string                `json:"generatedAt"`
-	Plugins     []OfficialPluginEntry `json:"plugins"`
+	GeneratedAt     string                `json:"generatedAt"`
+	Plugins         []OfficialPluginEntry `json:"plugins"`
+	ExtendedPlugins []OfficialPluginEntry `json:"extendedPlugins,omitempty"`
+	HostUI          *OfficialHostUIEntry  `json:"hostUi,omitempty"`
+}
+
+// OfficialHostUIEntry describes the signed host UI enhancement package. It is
+// metadata only: the core never downloads or verifies this archive itself.
+type OfficialHostUIEntry struct {
+	Version        string   `json:"version"`
+	MinCoreVersion string   `json:"minCoreVersion,omitempty"`
+	HostVersions   []string `json:"hostVersions,omitempty"`
+	Archive        string   `json:"archive"`
+	ArchiveBytes   int64    `json:"archiveBytes"`
+	ArchiveSHA256  string   `json:"archiveSha256"`
+	ContentDigest  string   `json:"contentDigest"`
+	PublishedAt    string   `json:"publishedAt,omitempty"`
+	ReleaseNotes   string   `json:"releaseNotes,omitempty"`
 }
 
 // OfficialPluginEntry describes one signed official plugin release package.
@@ -63,14 +85,44 @@ type OfficialPluginEntry struct {
 	ReleaseNotes   string   `json:"releaseNotes,omitempty"`
 }
 
+// IsValidPluginVersion reports whether a version string matches the strict
+// major.minor.patch manifest grammar. The release CLI uses it for --host-ui-version.
+func IsValidPluginVersion(version string) bool { return versionPattern.MatchString(version) }
+
+// IsValidCoreVersion reports whether a version string matches the core semver
+// grammar. The release CLI uses it for --host-ui-min-core.
+func IsValidCoreVersion(version string) bool { return coreSemverPattern.MatchString(version) }
+
 func (c OfficialPluginCatalog) Find(id string) (OfficialPluginEntry, bool) {
 	for _, entry := range c.Plugins {
 		if entry.ID == id {
 			return entry, true
 		}
 	}
+	for _, entry := range c.ExtendedPlugins {
+		if entry.ID == id {
+			return entry, true
+		}
+	}
 	return OfficialPluginEntry{}, false
 }
+
+// AllPlugins merges the legacy and extended plugin arrays in a stable order
+// (legacy first, then extended). It is the list every consumer that wants the
+// full official offering iterates.
+func (c OfficialPluginCatalog) AllPlugins() []OfficialPluginEntry {
+	out := make([]OfficialPluginEntry, 0, len(c.Plugins)+len(c.ExtendedPlugins))
+	out = append(out, c.Plugins...)
+	out = append(out, c.ExtendedPlugins...)
+	return out
+}
+
+// futureCapabilityPattern is the loose shape an unknown capability name from a
+// newer core may have. Catalog validation accepts it so a future release cannot
+// make an older client refuse the whole signed catalog; the strict
+// ParseCapabilities check runs again at install/update time, which is where an
+// unrecognized capability actually blocks.
+var futureCapabilityPattern = regexp.MustCompile(`^[a-z0-9:._*-]+$`)
 
 // ParseOfficialPublicKey decodes a base64-encoded 32-byte Ed25519 public key.
 func ParseOfficialPublicKey(encoded string) (ed25519.PublicKey, error) {
@@ -197,8 +249,8 @@ func VerifySignedPluginManifest(raw []byte, keys map[string]ed25519.PublicKey) (
 }
 
 func validateCatalog(catalog OfficialPluginCatalog) error {
-	seen := make(map[string]bool, len(catalog.Plugins))
-	for _, entry := range catalog.Plugins {
+	seen := make(map[string]bool, len(catalog.Plugins)+len(catalog.ExtendedPlugins))
+	for _, entry := range catalog.AllPlugins() {
 		if !idPattern.MatchString(entry.ID) {
 			return fmt.Errorf("插件更新清单包含无效插件 ID：%s", entry.ID)
 		}
@@ -228,12 +280,77 @@ func validateCatalog(catalog OfficialPluginCatalog) error {
 			return fmt.Errorf("插件 %s 最低核心版本格式无效：%s", entry.ID, entry.MinCoreVersion)
 		}
 		if _, err := ParseCapabilities(entry.Capabilities); err != nil {
-			return fmt.Errorf("插件 %s 能力声明无效：%w", entry.ID, err)
+			// An unrecognized capability from a newer core is tolerated here in the
+			// loose shape only. Install and update re-run ParseCapabilities and
+			// refuse there, so validation failure at catalog time — which would
+			// break every plugin's update for every user on an older core — never
+			// happens because one entry looks ahead.
+			if futureCapabilityErr(entry.Capabilities) != nil {
+				return fmt.Errorf("插件 %s 能力声明无效：%w", entry.ID, err)
+			}
 		}
 		for _, pattern := range entry.HostVersions {
 			if !hostPattern.MatchString(strings.TrimSpace(pattern)) {
 				return fmt.Errorf("插件 %s 适用宿主版本格式无效：%s", entry.ID, pattern)
 			}
+		}
+	}
+	if err := validateHostUIEntry(catalog.HostUI); err != nil {
+		return err
+	}
+	return nil
+}
+
+// futureCapabilityErr reports an error only when a capability list is outside
+// both the strict grammar and the forward-compatible loose grammar.
+func futureCapabilityErr(caps []string) error {
+	for _, raw := range caps {
+		name := strings.TrimSpace(raw)
+		if name == "" || !futureCapabilityPattern.MatchString(name) {
+			return fmt.Errorf("capability %q 格式无效", name)
+		}
+	}
+	return nil
+}
+
+// IsValidHostUIVersion reports whether value is a strict bare SemVer string
+// without leading zeros (matching the desktop client's host-ui validation).
+func IsValidHostUIVersion(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || trimmed != value || strings.HasPrefix(trimmed, "v") || strings.Contains(trimmed, "+") {
+		return false
+	}
+	_, ok := parseCoreSemver(trimmed)
+	return ok
+}
+
+func validateHostUIEntry(hostUI *OfficialHostUIEntry) error {
+	if hostUI == nil {
+		return nil
+	}
+	if !IsValidHostUIVersion(hostUI.Version) {
+		return errors.New("hostUi 版本号格式无效")
+	}
+	if hostUI.MinCoreVersion != "" {
+		if _, ok := parseCoreSemver(hostUI.MinCoreVersion); !ok {
+			return errors.New("hostUi 最低核心版本格式无效")
+		}
+	}
+	if !archiveZipPattern.MatchString(hostUI.Archive) || strings.Contains(hostUI.Archive, "..") {
+		return fmt.Errorf("hostUi 压缩包文件名无效：%s", hostUI.Archive)
+	}
+	if hostUI.ArchiveBytes <= 0 || hostUI.ArchiveBytes > zipLimit {
+		return errors.New("hostUi 压缩包大小超出限制")
+	}
+	if !sha256HexPattern.MatchString(hostUI.ArchiveSHA256) {
+		return errors.New("hostUi 压缩包校验值无效")
+	}
+	if _, err := hex.DecodeString(hostUI.ContentDigest); err != nil || !sha256HexPattern.MatchString(hostUI.ContentDigest) {
+		return errors.New("hostUi 内容摘要无效")
+	}
+	for _, pattern := range hostUI.HostVersions {
+		if !hostPattern.MatchString(strings.TrimSpace(pattern)) {
+			return fmt.Errorf("hostUi 适用宿主版本格式无效：%s", pattern)
 		}
 	}
 	return nil

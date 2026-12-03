@@ -42,6 +42,17 @@ func (c pluginCore) Action(ctx context.Context, action string, payload json.RawM
 
 func (c pluginCore) Events() plugins.EventSource { return pluginEvents{bus: c.service.Events()} }
 
+func (c pluginCore) WatchActive(kind, sessionID, agentID, taskID string) bool {
+	return c.service.WatchActive(kind, sessionID, agentID, taskID)
+}
+
+// WatchGen reports the replay generation of the given subscription so the plugin
+// host can release watch leases that belong to the exact generation the official
+// side rejected, rather than any live entry a newer caller re-subscribed.
+func (c pluginCore) WatchGen(kind, sessionID, agentID, taskID string) uint64 {
+	return c.service.WatchGen(kind, sessionID, agentID, taskID)
+}
+
 type pluginEvents struct {
 	bus *desktop.EventBus
 }

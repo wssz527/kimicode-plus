@@ -81,7 +81,7 @@ func (b *windowsBridge) renewalWindow() time.Duration {
 	return windowsBridgeRenewWindow
 }
 
-var windowsBridgeFetchPermissions = []string{"core:read", "settings:write", "models:read", "usage:read", "usage:write", "tasks:read", "tasks:write", "adapter:write", "plugins:read", "plugins:write", "chat:read", "chat:write"}
+var windowsBridgeFetchPermissions = []string{"core:read", "settings:write", "models:read", "usage:read", "usage:write", "tasks:read", "tasks:write", "adapter:write", "plugins:read", "plugins:write", "chat:read", "chat:write", "update:read", "update:write"}
 var windowsBridgeNativePermissions = []string{"core:read", "settings:write", "models:read", "models:write", "tasks:read", "tasks:write", "usage:read", "credentials:read", "credentials:write", "adapter:write", "plugins:write", "update:read", "update:write"}
 
 func (b *windowsBridge) allowRequest() bool {
@@ -428,9 +428,12 @@ func (a *App) dispatchWindowsBridge(
 
 func allowedWindowsBridgeAction(action string) bool {
 	switch action {
-	case "bootstrap", "features.get", "features.set", "events.poll", "sessions.list", "session.view", "session.watch", "session.unwatch", "session.create", "session.send", "session.abort", "session.reply", "handoff",
+	case "bootstrap", "features.get", "features.set", "events.poll", "sessions.list", "sessions.watch", "sessions.unwatch", "sessions.prompts", "sessions.wait", "sessions.continue",
+		"tools.list", "mcp.servers", "mcp.test", "tasks.list", "tasks.stop", "tasks.watch", "tasks.unwatch",
+		"session.view", "session.watch", "session.unwatch", "session.create", "session.send", "session.abort", "session.reply", "handoff",
 		"keepalive.session.get", "keepalive.session.set", "config.get", "config.save", "providers.updateModel", "providers.updateModels", "providers.modelSuggestion", "providers.saveOfficialForm", "attach.status", "attach.enable", "attach.disable", "attach.reopen",
 		"diagnostics.get", "contracts.status", "contracts.report", "update.status", "update.check", "update.apply", "update.autoCheck",
+		"hostui.status", "hostui.check", "hostui.apply", "hostui.reset",
 		"cache.summary", "cache.sessions", "cache.history", "cache.retention", "cache.receipts", "cache.turns", "automation.get", "automation.set", "recovery.get", "recovery.set", "recovery.watch", "recovery.unwatch", "recovery.check", "managed.usage", "quota.balances",
 		"accounts.list", "accounts.saveCurrent", "accounts.beginAdd", "accounts.completeAdd", "accounts.rename", "accounts.delete", "accounts.refreshQuotas", "accounts.switchPreflight", "accounts.switch", "accounts.cancelPending", "accounts.resetVault",
 		"plugin.command.register", "plugin.command.unregister", "plugin.command.invoke":
@@ -461,7 +464,8 @@ func allowedWindowsBridgeFetch(method, target string) bool {
 	switch method + " " + path {
 	case "GET health", "GET settings", "PUT settings", "GET gateways", "GET usage", "GET usage/summary", "GET quotas", "POST usage", "POST usage/demo", "POST usage/demo/clear",
 		"GET adapter", "PUT adapter", "GET sessions",
-		"GET plugins", "GET plugins/updates", "POST plugins/updates/check", "POST plugins/preview", "POST plugins/install", "GET kct/migration", "POST kct/migration/confirm", "GET plugins/monitor/migration", "POST plugins/monitor/migration/confirm",
+		"GET host-ui/status", "POST host-ui/check", "POST host-ui/apply", "POST host-ui/reset",
+		"GET plugins", "GET plugins/updates", "POST plugins/updates/check", "GET plugins/dev-watch", "POST plugins/preview", "POST plugins/install", "GET kct/migration", "POST kct/migration/confirm", "GET plugins/monitor/migration", "POST plugins/monitor/migration/confirm",
 		"GET chat/sources", "POST chat/sources", "GET chat/threads", "POST chat/threads":
 		return true
 	}
@@ -469,7 +473,7 @@ func allowedWindowsBridgeFetch(method, target string) bool {
 	case "plugin-runtime":
 		return method == http.MethodPost && len(parts) == 2 && bridgeActionPattern.MatchString(parts[1])
 	case "plugins":
-		if len(parts) < 2 || parts[1] == "updates" {
+		if len(parts) < 2 || parts[1] == "updates" || parts[1] == "dev-watch" {
 			return false
 		}
 		if len(parts) == 2 {
@@ -482,7 +486,7 @@ func allowedWindowsBridgeFetch(method, target string) bool {
 			return false
 		}
 		switch method + " " + parts[2] {
-		case "GET activity", "GET legal", "POST enable", "POST disable", "POST uninstall", "POST restore", "POST force-enable", "POST update", "POST token":
+		case "GET activity", "GET legal", "POST enable", "POST disable", "POST uninstall", "POST restore", "POST force-enable", "POST update", "POST install-official", "POST token", "POST dev-watch", "DELETE dev-watch":
 			return true
 		}
 	case "chat":

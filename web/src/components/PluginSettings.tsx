@@ -37,6 +37,16 @@ const CAPABILITY_LABELS: Record<string, { title: string; detail: string }> = {
   commands: { title: "注册和调用增强插件命令", detail: "可注册自己的命令并调用其他增强插件公开的命令。" },
   "models:read": { title: "读取可用模型列表", detail: "读取官方已配置的模型与推理强度选项。" },
   "schedule:manage": { title: "管理定时任务", detail: "创建、启停、立即运行和删除定时任务，查看运行记录与未读状态。" },
+  "ui:floating": { title: "显示悬浮层界面", detail: "在窗口顶层悬浮层展示插件组件，停用后自动回收。" },
+  "ui:settings-slot": { title: "挂载到官方设置分区", detail: "在官方设置对应分区添加插件配置区，结构变化时自动回落到 KimiCode+ 设置页。" },
+  "ui:composer-toolbar": { title: "在输入框工具栏添加操作", detail: "在官方聊天输入框工具栏中显示插件快捷操作。" },
+  "recovery:manage": { title: "管理额度恢复与自动续跑", detail: "查看和监听额度恢复状态，并在条件满足时触发检查。" },
+  "accounts:read": { title: "读取账号与额度状态", detail: "查看多账号列表、活跃状态与额度余量。" },
+  "accounts:manage": { title: "切换账号与管理待切号队列", detail: "发起切号预检、切换账号或取消挂起的切号任务。" },
+  "mcp:probe": { title: "检测 MCP 服务连通性", detail: "对已配置的 MCP 服务发起诊断与连通测试。" },
+  "automation:manage": { title: "管理自动化策略", detail: "读取和调整空闲保活、续跑等自动化策略。" },
+  "config:agent:write": { title: "修改智能体与子代理配置", detail: "调整子代理模型池、权限规则等智能体相关配置。" },
+  "models:write": { title: "修改模型配置", detail: "更新供应商下的模型参数与能力配置。" },
   storage: { title: "使用增强插件私有存储", detail: "只有该增强插件可读写的本地键值存储。" },
 };
 
@@ -871,7 +881,11 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
   const [updatingPluginId, setUpdatingPluginId] = useState<string | null>(null);
   const [confirmUpdatePrivileged, setConfirmUpdatePrivileged] = useState(false);
-  const localOpBusy = action.busy || syncing || Boolean(updatingPluginId) || quickBusyIds.length > 0;
+  const [installingOfficialId, setInstallingOfficialId] = useState<string | null>(null);
+  const [officialConfirmId, setOfficialConfirmId] = useState<string | null>(null);
+  const [officialConfirmCaps, setOfficialConfirmCaps] = useState(false);
+  const [officialConfirmPrivileged, setOfficialConfirmPrivileged] = useState(false);
+  const localOpBusy = action.busy || syncing || Boolean(updatingPluginId) || Boolean(installingOfficialId) || quickBusyIds.length > 0;
   const localOpBusyRef = useRef(false);
   localOpBusyRef.current = localOpBusy;
   const reloadPluginsRef = useRef(plugins.reload);
@@ -981,7 +995,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   }
 
   async function checkUpdates() {
-    if (checkingUpdates || updatingPluginId !== null) return;
+    if (checkingUpdates || updatingPluginId !== null || installingOfficialId !== null) return;
     setCheckingUpdates(true);
     setUpdateCheckError(null);
     setQuickError(null);
@@ -991,9 +1005,14 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       const visibleAvailable = Object.values(status.items ?? {}).filter(
         item => item.updateAvailable && item.pluginId !== PLANNER_PLUGIN_ID,
       ).length;
+      const installableCount = Object.values(status.items ?? {}).filter(
+        item => item.installed === false && item.installAvailable && item.pluginId !== PLANNER_PLUGIN_ID,
+      ).length;
       const plannerAvailable = Boolean(status.items?.[PLANNER_PLUGIN_ID]?.updateAvailable);
       if (visibleAvailable > 0) {
         setFlash(`发现 ${visibleAvailable} 个官方增强插件可在线更新。`);
+      } else if (installableCount > 0) {
+        setFlash(`官方目录中发现 ${installableCount} 个可在线安装的增强插件。`);
       } else if (plannerAvailable) {
         setFlash("「规划」插件有可用更新，可在「实验室」标签页一键更新。");
       } else {
@@ -1003,6 +1022,51 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       setUpdateCheckError(errorMessage(error) || "无法检查插件更新，请稍后重试。");
     } finally {
       setCheckingUpdates(false);
+    }
+  }
+
+  async function applyOfficialInstall(item: PluginUpdateItem, confirmed = false) {
+    if (installingOfficialId !== null || updatingPluginId !== null || checkingUpdates || action.busy || syncing) return;
+    const caps = item.addedCapabilities?.length ? item.addedCapabilities : (item.capabilities ?? []);
+    const privCaps = item.addedPrivileged ?? [];
+    const needsConsent = Boolean(item.needsConsent || privCaps.length > 0 || caps.length > 0);
+    if (needsConsent && !confirmed) {
+      setOfficialConfirmId(item.pluginId);
+      setOfficialConfirmCaps(false);
+      setOfficialConfirmPrivileged(false);
+      setQuickError(null);
+      return;
+    }
+    if (needsConsent && !officialConfirmCaps) return;
+    if (privCaps.length > 0 && !officialConfirmPrivileged) return;
+    setInstallingOfficialId(item.pluginId);
+    setQuickError(null);
+    setUpdateCheckError(null);
+    action.clearError();
+    try {
+      const installed = await api.plugins.installOfficial(item.pluginId, {
+        expectedVersion: item.latestVersion,
+        confirmCapabilities: needsConsent ? true : undefined,
+        confirmPrivileged: privCaps.length > 0 ? true : undefined,
+      });
+      const syncMessage = await syncPluginHost();
+      setOfficialConfirmId(null);
+      setOfficialConfirmCaps(false);
+      setOfficialConfirmPrivileged(false);
+      if (syncMessage) {
+        setQuickError(`已在线安装「${installed.name || installed.id}」v${installed.version}，但界面同步失败：${syncMessage}`);
+      } else {
+        setFlash(`已从官方目录在线安装「${installed.name || installed.id}」v${installed.version}。`);
+      }
+      plugins.reload();
+      const refreshed = await api.plugins.updates().catch(() => null);
+      if (refreshed) setUpdateSnapshot(refreshed);
+      else updates.reload();
+      openDetail(installed.id);
+    } catch (error) {
+      setQuickError(errorMessage(error) || "官方增强插件在线安装失败，请稍后重试。");
+    } finally {
+      setInstallingOfficialId(null);
     }
   }
 
@@ -1955,96 +2019,240 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
         <SkeletonRows rows={4} cols={4} />
       ) : plugins.error ? (
         <PageError error={plugins.error} />
-      ) : items.length === 0 ? (
-        <EmptyState icon="plugins" title="还没有增强插件">
-          安装一个本地增强插件，或检查预装增强插件是否被卸载。核心功能不依赖任何增强插件。
-        </EmptyState>
-      ) : (
-        <ul className="plugin-list">
-          {items.map(plugin => {
-            const name = plugin.name || plugin.id;
-            const summary = plugin.description?.trim();
-            const update = updateItems[plugin.id];
-            const hasUpdate = Boolean(update?.updateAvailable);
-            const isUpdating = updatingPluginId === plugin.id;
-            return (
-              <li key={plugin.id} className={plugin.enabled ? "plugin" : "plugin muted"}>
-                <button
-                  type="button"
-                  className="plugin-open"
-                  ref={node => {
-                    if (node) rowRefs.current.set(plugin.id, node);
-                    else rowRefs.current.delete(plugin.id);
-                  }}
-                  onClick={() => openDetail(plugin.id)}
-                >
-                  <span className="plugin-glyph" aria-hidden="true">
-                    <Icon name={plugin.state === "CORRUPT" || plugin.state === "FAULTED" ? "alert" : "plugins"} size={17} />
-                  </span>
-                  <span className="plugin-line">
-                    <span className="plugin-meta">
-                      <strong>{name}</strong>
-                      <span className="num">
-                        v{plugin.version} · {plugin.source === "BUNDLED" ? "预装" : "本地"}
-                      </span>
-                      {plugin.hasSettings ? <span className="plugin-tag">可配置</span> : null}
-                      {hasUpdate && update ? (
-                        <span className="plugin-tag is-update">可更新 v{update.latestVersion}</span>
-                      ) : null}
-                    </span>
-                    {summary ? <span className="plugin-desc" title={plugin.description}>{summary}</span> : null}
-                  </span>
-                  <StateBadge state={plugin.state} tone={stateTone(plugin.state)} label={PLAIN_STATE[plugin.state] ?? stateLabel(plugin.state)} />
-                  <span className="plugin-count num">
-                    {plugin.state === "UNINSTALLED" ? "可恢复" : `${(plugin.capabilities ?? []).length} 项能力`}
-                  </span>
-                  <span className="plugin-chevron" aria-hidden="true">
-                    <Icon name="arrowRight" size={13} />
-                  </span>
-                </button>
-                <div className="plugin-row-actions">
-                  {hasUpdate && update ? (
-                    update.canApply && !update.needsConsent ? (
-                      <ActionButton
-                        icon="download"
-                        onClick={() => void applyPluginUpdate(plugin, update, false)}
-                        busy={isUpdating}
-                        disabled={updatingPluginId !== null || checkingUpdates || isQuickBusy(plugin.id)}
-                      >
-                        {isUpdating ? "更新中…" : "更新"}
-                      </ActionButton>
-                    ) : (
-                      <ActionButton
-                        variant="quiet"
+      ) : (() => {
+        const installedActiveIds = new Set(items.filter(item => item.state !== "UNINSTALLED").map(item => item.id));
+        const catalogInstallables = Object.values(updateItems)
+          .filter(
+            item =>
+              item.installed === false
+              && item.installAvailable
+              && item.pluginId !== PLANNER_PLUGIN_ID
+              && !installedActiveIds.has(item.pluginId),
+          )
+          .sort((a, b) => (a.name || a.pluginId).localeCompare(b.name || b.pluginId, "zh-CN"));
+
+        return (
+          <>
+            {items.length === 0 && catalogInstallables.length === 0 ? (
+              <EmptyState icon="plugins" title="还没有增强插件">
+                安装一个本地增强插件，或检查预装增强插件是否被卸载。核心功能不依赖任何增强插件。
+              </EmptyState>
+            ) : items.length > 0 ? (
+              <ul className="plugin-list">
+                {items.map(plugin => {
+                  const name = plugin.name || plugin.id;
+                  const summary = plugin.description?.trim();
+                  const update = updateItems[plugin.id];
+                  const hasUpdate = Boolean(update?.updateAvailable);
+                  const isUpdating = updatingPluginId === plugin.id;
+                  return (
+                    <li key={plugin.id} className={plugin.enabled ? "plugin" : "plugin muted"}>
+                      <button
+                        type="button"
+                        className="plugin-open"
+                        ref={node => {
+                          if (node) rowRefs.current.set(plugin.id, node);
+                          else rowRefs.current.delete(plugin.id);
+                        }}
                         onClick={() => openDetail(plugin.id)}
-                        disabled={updatingPluginId !== null}
                       >
-                        查看更新
-                      </ActionButton>
-                    )
-                  ) : null}
-                  {canQuickToggle(plugin) ? (
-                    <Toggle
-                      hideLabel
-                      label={plugin.enabled ? `停用「${name}」` : `启用「${name}」`}
-                      checked={Boolean(plugin.enabled)}
-                      disabled={isPluginToggleDisabled({
-                        pluginId: plugin.id,
-                        enabled: Boolean(plugin.enabled),
-                        safeMode,
-                        quickBusyIds,
-                        updatingPluginId,
-                        detailBusyForPlugin: detailActive && selected === plugin.id && action.busy,
-                      })}
-                      onChange={next => void quickToggle(plugin, next)}
-                    />
-                  ) : null}
+                        <span className="plugin-glyph" aria-hidden="true">
+                          <Icon name={plugin.state === "CORRUPT" || plugin.state === "FAULTED" ? "alert" : "plugins"} size={17} />
+                        </span>
+                        <span className="plugin-line">
+                          <span className="plugin-meta">
+                            <strong>{name}</strong>
+                            <span className="num">
+                              v{plugin.version} · {plugin.source === "BUNDLED" ? "预装" : "本地"}
+                            </span>
+                            {plugin.hasSettings ? <span className="plugin-tag">可配置</span> : null}
+                            {hasUpdate && update ? (
+                              <span className="plugin-tag is-update">可更新 v{update.latestVersion}</span>
+                            ) : null}
+                          </span>
+                          {summary ? <span className="plugin-desc" title={plugin.description}>{summary}</span> : null}
+                        </span>
+                        <StateBadge state={plugin.state} tone={stateTone(plugin.state)} label={PLAIN_STATE[plugin.state] ?? stateLabel(plugin.state)} />
+                        <span className="plugin-count num">
+                          {plugin.state === "UNINSTALLED" ? "可恢复" : `${(plugin.capabilities ?? []).length} 项能力`}
+                        </span>
+                        <span className="plugin-chevron" aria-hidden="true">
+                          <Icon name="arrowRight" size={13} />
+                        </span>
+                      </button>
+                      <div className="plugin-row-actions">
+                        {hasUpdate && update ? (
+                          update.canApply && !update.needsConsent ? (
+                            <ActionButton
+                              icon="download"
+                              onClick={() => void applyPluginUpdate(plugin, update, false)}
+                              busy={isUpdating}
+                              disabled={updatingPluginId !== null || installingOfficialId !== null || checkingUpdates || isQuickBusy(plugin.id)}
+                            >
+                              {isUpdating ? "更新中…" : "更新"}
+                            </ActionButton>
+                          ) : (
+                            <ActionButton
+                              variant="quiet"
+                              onClick={() => openDetail(plugin.id)}
+                              disabled={updatingPluginId !== null || installingOfficialId !== null}
+                            >
+                              查看更新
+                            </ActionButton>
+                          )
+                        ) : null}
+                        {canQuickToggle(plugin) ? (
+                          <Toggle
+                            hideLabel
+                            label={plugin.enabled ? `停用「${name}」` : `启用「${name}」`}
+                            checked={Boolean(plugin.enabled)}
+                            disabled={isPluginToggleDisabled({
+                              pluginId: plugin.id,
+                              enabled: Boolean(plugin.enabled),
+                              safeMode,
+                              quickBusyIds,
+                              updatingPluginId: updatingPluginId ?? installingOfficialId,
+                              detailBusyForPlugin: detailActive && selected === plugin.id && action.busy,
+                            })}
+                            onChange={next => void quickToggle(plugin, next)}
+                          />
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+
+            {catalogInstallables.length > 0 ? (
+              <section className="plugin-catalog-section" data-ekd-official-catalog="true">
+                <div className="plugin-catalog-head">
+                  <h3>官方目录 · 可在线安装</h3>
+                  <p>已通过官方 Ed25519 签名验证，按需安装并授予所需能力，无需重启客户端。</p>
                 </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                <ul className="plugin-list plugin-catalog-list">
+                  {catalogInstallables.map(item => {
+                    const name = item.name || item.pluginId;
+                    const caps = item.addedCapabilities?.length ? item.addedCapabilities : (item.capabilities ?? []);
+                    const privCaps = item.addedPrivileged ?? [];
+                    const isInstalling = installingOfficialId === item.pluginId;
+                    const isConfirming = officialConfirmId === item.pluginId;
+                    const canSubmitConfirm =
+                      officialConfirmCaps && (privCaps.length === 0 || officialConfirmPrivileged);
+                    return (
+                      <li key={item.pluginId} className="plugin plugin-catalog-item" data-ekd-catalog-plugin={item.pluginId}>
+                        <div className="plugin-catalog-row">
+                          <div className="plugin-catalog-main">
+                            <span className="plugin-glyph" aria-hidden="true">
+                              <Icon name="download" size={16} />
+                            </span>
+                            <span className="plugin-line">
+                              <span className="plugin-meta">
+                                <strong>{name}</strong>
+                                <span className="num">
+                                  v{item.latestVersion} · 官方目录
+                                  {item.archiveBytes ? ` · ${fmtBytes(item.archiveBytes)}` : ""}
+                                </span>
+                                {item.apiVersion ? <span className="plugin-tag">API v{item.apiVersion}</span> : null}
+                              </span>
+                              {item.description ? <span className="plugin-desc" title={item.description}>{item.description}</span> : null}
+                              {!item.canApply && item.cannotApplyReason ? (
+                                <span className="plugin-desc plugin-catalog-reason">{item.cannotApplyReason}</span>
+                              ) : null}
+                            </span>
+                            <span className="plugin-count num">{caps.length} 项能力</span>
+                          </div>
+                          <div className="plugin-row-actions">
+                            <ActionButton
+                              variant="primary"
+                              icon="download"
+                              onClick={() => void applyOfficialInstall(item, false)}
+                              busy={isInstalling}
+                              disabled={safeMode || !item.canApply || installingOfficialId !== null || updatingPluginId !== null || checkingUpdates}
+                            >
+                              {isInstalling ? "安装中…" : "在线安装"}
+                            </ActionButton>
+                          </div>
+                        </div>
+                        {isConfirming ? (
+                          <div
+                            className="plugin-confirm plugin-catalog-confirm"
+                            role="dialog"
+                            aria-modal="false"
+                            aria-label={`确认在线安装 ${name}`}
+                            data-ekd-official-install-confirm={item.pluginId}
+                          >
+                            <p>
+                              <strong>安装「{name}」v{item.latestVersion} 前请确认以下权限</strong>
+                            </p>
+                            {item.releaseNotes ? <p className="plugin-update-notes">{item.releaseNotes}</p> : null}
+                            {caps.length > 0 ? (
+                              <ul className="capability-list">
+                                {caps.map(cap => {
+                                  const label = capabilityLabel(cap);
+                                  return (
+                                    <li key={cap}>
+                                      <Icon name={privCaps.includes(cap) ? "alert" : "check"} size={14} />
+                                      <div>
+                                        <CapabilityTitle name={cap} privileged={privCaps} />
+                                        <p>{label.detail}</p>
+                                      </div>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            ) : null}
+                            <label className="capability-choice">
+                              <input
+                                type="checkbox"
+                                checked={officialConfirmCaps}
+                                onChange={event => setOfficialConfirmCaps(event.target.checked)}
+                              />
+                              <span>我确认授予上述 {caps.length} 项能力并从官方通道安装</span>
+                            </label>
+                            {privCaps.length > 0 ? (
+                              <label className="capability-choice">
+                                <input
+                                  type="checkbox"
+                                  checked={officialConfirmPrivileged}
+                                  onChange={event => setOfficialConfirmPrivileged(event.target.checked)}
+                                />
+                                <span>我了解其中包含 {privCaps.length} 项高权限能力并信任此官方增强插件</span>
+                              </label>
+                            ) : null}
+                            <div className="inline-actions">
+                              <ActionButton
+                                variant="primary"
+                                icon="check"
+                                onClick={() => void applyOfficialInstall(item, true)}
+                                busy={isInstalling}
+                                disabled={!canSubmitConfirm || installingOfficialId !== null}
+                              >
+                                确认在线安装
+                              </ActionButton>
+                              <ActionButton
+                                variant="quiet"
+                                onClick={() => {
+                                  setOfficialConfirmId(null);
+                                  setOfficialConfirmCaps(false);
+                                  setOfficialConfirmPrivileged(false);
+                                }}
+                                disabled={isInstalling}
+                              >
+                                取消
+                              </ActionButton>
+                            </div>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ) : null}
+          </>
+        );
+      })()}
     </div>
   );
 }

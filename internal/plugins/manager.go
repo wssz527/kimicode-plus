@@ -169,6 +169,9 @@ type Plugin struct {
 	PluginUpstream
 	InstalledAt string `json:"installedAt,omitempty"`
 	UpdatedAt   string `json:"updatedAt,omitempty"`
+	// Revision increments on every install, update, enable or rollback so the
+	// renderer and core agree on which activation instance reports ready/error.
+	Revision int64 `json:"revision,omitempty"`
 	// Desired is the user's enabled intent, which survives a restart. Enabled is
 	// true only while this process has granted the plugin a live token; a plugin
 	// can be desired and not yet live before a renderer adopts it.
@@ -179,6 +182,11 @@ type Plugin struct {
 	// Official marks a bundled plugin whose installed content still matches the
 	// compiled allowlist.
 	Official bool `json:"official,omitempty"`
+	// Contributes repeats the manifest's declarative contributions so the
+	// renderer can render commands, entries and settings without activating.
+	Contributes *ManifestContributes `json:"contributes,omitempty"`
+	// ActivationEvents repeats the manifest's declared activation events.
+	ActivationEvents []string `json:"activationEvents,omitempty"`
 	// Restorable marks a bundled plugin the user uninstalled. It is not
 	// installed, holds no files and is not running; it appears in the list only
 	// so the page can offer to restore the embedded copy. Nothing is released
@@ -204,6 +212,8 @@ type entry struct {
 	installed        time.Time
 	installDigest    string
 	officialManifest []byte
+	revision         int64
+	pendingUpdate    *updateTransaction
 	uninstalling     bool
 	uninstallFailed  bool
 }
@@ -231,8 +241,19 @@ type Manager struct {
 	// sessionWatches counts, per plugin, how many of its own handles watch each
 	// session. The plugin layer forwards only the first and last reference, so
 	// the official stream follows the plugin's real interest rather than the
-	// number of panes it happens to have open.
-	sessionWatches map[string]map[string]int
+	// number of panes it happens to have open. The matching Gen maps record the
+	// KAP subscription generation each count was taken against, so a lease left
+	// behind by a generation that has since been replaced is never mistaken for
+	// one still held by the live subscription.
+	sessionWatches        map[string]map[string]int
+	sessionAgentWatches   map[string]map[string]map[string]int
+	taskWatches           map[string]map[pluginTaskWatchKey]int
+	sessionWatchGens      map[string]map[string]uint64
+	sessionAgentWatchGens map[string]map[string]map[string]uint64
+	taskWatchGens         map[string]map[pluginTaskWatchKey]uint64
+	inflightSeq           uint64
+	inflightCancels       map[string]map[uint64]context.CancelFunc
+	revisionSeq           int64
 	// sessionWatchMu serializes the whole observe-then-forward transition. It is
 	// separate from m.mu because the forward itself is a core call, and it is
 	// what keeps two panes opening on one session from both believing they are
@@ -246,6 +267,12 @@ type Manager struct {
 	onUninstall    func(ctx context.Context, id string, deleteData bool) error
 	onChange       func()
 
+	// devWatches tracks running local-plugin source watchers. The dedicated
+	// mutex serializes the registry itself; the watcher goroutines take m.mu
+	// only to read entries and installMu inside the reload commit.
+	devWatchMu sync.Mutex
+	devWatches map[string]*devWatch
+
 	installMu     sync.Mutex
 	dataMu        sync.RWMutex
 	mu            sync.Mutex
@@ -256,6 +283,7 @@ type Manager struct {
 	activitySweep atomic.Int64
 	lookup        *net.Resolver
 	closed        bool
+	closedFlag    atomic.Bool
 }
 
 // New builds the plugin host. A missing data directory is not fatal: the manager
@@ -294,25 +322,27 @@ func New(db *sql.DB, safe func() bool, options ...Option) (*Manager, error) {
 		upd = newPluginUpdater(opts.Updater)
 	}
 	manager := &Manager{
-		platform:        runtime.GOOS,
-		db:              db,
-		safe:            safe,
-		dataDir:         opts.DataDir,
-		host:            opts.HostVersion,
-		core:            opts.Core,
-		vault:           opts.Vault,
-		bundled:         opts.Bundled,
-		officialDigests: opts.Official,
-		officialKeys:    officialKeys,
-		updater:         upd,
-		stopPluginWork:  opts.StopPluginWork,
-		views:           map[string]map[string]*browserView{},
-		commands:        map[string]command{},
-		sessionWatches:  map[string]map[string]int{},
-		now:             opts.Now,
-		entries:         make(map[string]*entry),
-		tokens:          make(map[string]string),
-		lookup:          opts.Resolver,
+		platform:         runtime.GOOS,
+		db:               db,
+		safe:             safe,
+		dataDir:          opts.DataDir,
+		host:             opts.HostVersion,
+		core:             opts.Core,
+		vault:            opts.Vault,
+		bundled:          opts.Bundled,
+		officialDigests:  opts.Official,
+		officialKeys:     officialKeys,
+		updater:          upd,
+		stopPluginWork:   opts.StopPluginWork,
+		views:            map[string]map[string]*browserView{},
+		commands:         map[string]command{},
+		sessionWatches:   map[string]map[string]int{},
+		sessionWatchGens: map[string]map[string]uint64{},
+		devWatches:       map[string]*devWatch{},
+		now:              opts.Now,
+		entries:          make(map[string]*entry),
+		tokens:           make(map[string]string),
+		lookup:           opts.Resolver,
 	}
 	manager.activitySweep.Store(activityNow.Unix())
 	if err := manager.load(); err != nil {
@@ -472,6 +502,11 @@ func (m *Manager) load() error {
 		}
 		dir := filepath.Join(m.pluginsDir(), manifest.DataDirName())
 		uninstallFailed := false
+		// A restart left an orphan `.previous` backup only when the core crashed
+		// between the swap and the re-enable decision; a directory that exists in
+		// memory is authoritative, so the backup next to it is stale and safe to
+		// drop. A backup without its main directory means the swap itself was
+		// interrupted and the backup is the newest intact copy: rename it back.
 		if pendingDir := uninstallPendingDir(dir); pendingDir != "" {
 			if _, statErr := os.Stat(pendingDir); statErr == nil {
 				uninstallFailed = true
@@ -480,21 +515,80 @@ func (m *Manager) load() error {
 				item.err = uninstallPendingMessage
 			}
 		}
-		m.entries[item.id] = &entry{
-			manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
-			source: item.source, dir: dir, installDigest: item.installDigest,
-			officialManifest: item.officialManifest,
-			state:            state, errText: item.err, enabled: item.desired,
-			uninstallFailed: uninstallFailed,
-			// Force-enabling an incompatible plugin is not a separate column: it is
-			// exactly a desired plugin the host version does not cover, so the flag
-			// is re-derived instead of drifting from what was stored.
-			forced:    item.desired && !m.compatible(manifest),
-			installed: item.installedAt, updated: item.updatedAt,
+		if m.pluginsDir() != "" {
+			tx, txManifest, txGrants, txRecoveredState, txErr := m.recoverUpdateTransactionOnLoad(ctx, &item, dir, manifest, grants, state)
+			if txErr != "" {
+				item.err = txErr
+			}
+			manifest = txManifest
+			grants = txGrants
+			state = txRecoveredState
+			m.entries[item.id] = &entry{
+				manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
+				source: item.source, dir: dir, installDigest: item.installDigest,
+				officialManifest: item.officialManifest,
+				revision:         m.nextRevisionLocked(),
+				pendingUpdate:    tx,
+				state:            state, errText: item.err, enabled: item.desired,
+				uninstallFailed: uninstallFailed,
+				forced:          item.desired && !m.compatible(manifest),
+				installed:       item.installedAt, updated: item.updatedAt,
+			}
+		} else {
+			m.entries[item.id] = &entry{
+				manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
+				source: item.source, dir: dir, installDigest: item.installDigest,
+				officialManifest: item.officialManifest,
+				revision:         m.nextRevisionLocked(),
+				state:            state, errText: item.err, enabled: item.desired,
+				uninstallFailed: uninstallFailed,
+				forced:          item.desired && !m.compatible(manifest),
+				installed:       item.installedAt, updated: item.updatedAt,
+			}
 		}
 		m.order = append(m.order, item.id)
 	}
 	sort.Strings(m.order)
+	// A plugin restored as ENABLED was running before the restart. Register the
+	// static commands its manifest declares right away, so onCommand:* plugins
+	// are discoverable through commands.list and adoptable without a re-enable
+	// just because the core process was restarted between activations.
+	if m.commands == nil {
+		m.commands = map[string]command{}
+	}
+	for _, item := range m.entries {
+		if item.state == StateEnabled {
+			m.registerDeclarativeCommandsLocked(item)
+		}
+	}
+	if pdir := m.pluginsDir(); pdir != "" {
+		if entries, readErr := os.ReadDir(pdir); readErr == nil {
+			const txSuffix = ".update-tx.json"
+			for _, ent := range entries {
+				name := ent.Name()
+				if strings.HasPrefix(name, ".install-stage-") || strings.HasPrefix(name, ".update-stage-") {
+					_ = os.RemoveAll(filepath.Join(pdir, name))
+					continue
+				}
+				if !strings.HasSuffix(name, txSuffix) {
+					continue
+				}
+				base := strings.TrimSuffix(name, txSuffix)
+				if base == "" {
+					continue
+				}
+				target := filepath.Join(pdir, base)
+				tx, txErr := readUpdateTx(target)
+				if txErr != nil || tx == nil || tx.Phase != "installing" {
+					continue
+				}
+				if _, exists := m.entries[tx.PluginID]; !exists {
+					_ = os.RemoveAll(target)
+					removeUpdateTx(target)
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -606,14 +700,17 @@ func (m *Manager) present(item entry, host string) Plugin {
 		HostVersions:           append([]string(nil), item.manifest.HostVersions...),
 		APIVersion:             item.manifest.APIVersion,
 		Compatible:             hostCompatible(item.manifest, host),
-		HasSettings:            item.manifest.Entry.Settings != "",
+		HasSettings:            item.manifest.Entry.Settings != "" || (item.manifest.Contributes != nil && item.manifest.Contributes.SettingsSchema != nil && (len(item.manifest.Contributes.SettingsSchema.Fields) > 0 || len(item.manifest.Contributes.SettingsSchema.Properties) > 0)),
 		Entry:                  item.manifest.Entry,
+		Contributes:            item.manifest.Contributes,
+		ActivationEvents:       append([]string(nil), item.manifest.ActivationEvents...),
 		Upstream:               upstreamLabel(item.manifest),
 		PluginUpstream:         item.manifest.upstreamMetadata(),
 		PrivilegedCapabilities: privileged,
 		PlatformLimitations:    pluginPlatformLimitations(m.platform, item.declared),
 		HasNotice:              hasNotice(item.dir),
 		UpdatedAt:              item.updated.String(),
+		Revision:               item.revision,
 	}
 	if !item.installed.IsZero() {
 		plugin.InstalledAt = item.installed.String()
@@ -640,7 +737,7 @@ func upstreamLabel(manifest Manifest) string {
 
 func grantedSlots(grants Grants) []string {
 	slots := []string{}
-	for _, slot := range []string{"sidebar", "settings", "thinking", "message", "entry", "sidebar-nav", "main-area", "right-panel", "layout"} {
+	for _, slot := range []string{"sidebar", "settings", "thinking", "message", "entry", "sidebar-nav", "main-area", "right-panel", "layout", "floating", "settings-slot", "composer-toolbar"} {
 		if grants.AllowsSlot(slot) {
 			slots = append(slots, slot)
 		}
@@ -866,7 +963,11 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 	item.enabled = true
 	item.forced = force && !m.compatible(manifest)
 	item.updated = now
+	item.revision = m.nextRevisionLocked()
 	token, tokenErr := m.issueTokenLocked(id)
+	if tokenErr == nil {
+		m.registerDeclarativeCommandsLocked(item)
+	}
 	snapshot, host := *item, m.host
 	m.mu.Unlock()
 
@@ -880,6 +981,7 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 		item.enabled = false
 		delete(m.tokens, id)
 		m.mu.Unlock()
+		m.releaseCommands(id)
 		return m.Get2(id), apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件状态")
 	}
 	_ = recordActivity(ctx, m.db, id, ActivityEnable, "插件已启用", now)
@@ -887,6 +989,11 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 	plugin.Token = token
 	m.notifyChange()
 	return plugin, nil
+}
+
+func (m *Manager) nextRevisionLocked() int64 {
+	m.revisionSeq++
+	return m.revisionSeq
 }
 
 func (m *Manager) issueTokenLocked(id string) (string, error) {
@@ -961,6 +1068,10 @@ func (m *Manager) Disable(ctx context.Context, id string) error {
 }
 
 func (m *Manager) disable(ctx context.Context, id string) error {
+	return m.disableInternal(ctx, id, true)
+}
+
+func (m *Manager) disableInternal(ctx context.Context, id string, clearPending bool) error {
 	m.mu.Lock()
 	item, ok := m.entries[id]
 	if !ok {
@@ -979,8 +1090,13 @@ func (m *Manager) disable(ctx context.Context, id string) error {
 	}
 	errText := item.errText
 	item.updated = m.now()
+	dir := item.dir
+	item.pendingUpdate = nil
 	delete(m.tokens, id)
 	m.mu.Unlock()
+	if clearPending {
+		m.clearPendingUpdateFiles(id, dir)
+	}
 	// Views, commands, session subscriptions, staged files and background work
 	// belong to the running instance, not to the install, so they are dropped
 	// with the token. A disabled plugin must not leave a view alive, a command
@@ -1024,6 +1140,12 @@ func (m *Manager) Uninstall(ctx context.Context, id string) error {
 func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteData bool) error {
 	m.installMu.Lock()
 	defer m.installMu.Unlock()
+	if _, err := m.StopDevWatch(id); err != nil {
+		var pluginErr *Error
+		if !errors.As(err, &pluginErr) || pluginErr.Code != "PLUGIN_DEV_WATCH_INACTIVE" {
+			_ = recordActivity(ctx, m.db, id, ActivityError, "插件卸载时开发监听未能停止："+redact.Text(err.Error()), m.now())
+		}
+	}
 	m.mu.Lock()
 	item, ok := m.entries[id]
 	if !ok {
@@ -1045,9 +1167,11 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 		item.errText = ""
 	}
 	item.uninstalling = true
+	item.pendingUpdate = nil
 	item.updated = now
 	delete(m.tokens, id)
 	m.mu.Unlock()
+	m.clearPendingUpdateFiles(id, dir)
 	defer func() {
 		m.mu.Lock()
 		if cur := m.entries[id]; cur == item {
@@ -1270,6 +1394,21 @@ func (m *Manager) EnforceSafeMode() {
 	for id := range m.sessionWatches {
 		owners[id] = true
 	}
+	for id := range m.sessionAgentWatches {
+		owners[id] = true
+	}
+	for id := range m.taskWatches {
+		owners[id] = true
+	}
+	for id := range m.sessionWatchGens {
+		owners[id] = true
+	}
+	for id := range m.sessionAgentWatchGens {
+		owners[id] = true
+	}
+	for id := range m.taskWatchGens {
+		owners[id] = true
+	}
 	// Staged bytes are not tracked per instance: a plugin that only ever staged
 	// files holds no view, command or subscription to be found above, and every
 	// installed plugin has to lose them when safe mode stops it.
@@ -1315,6 +1454,7 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	m.closed = true
+	m.closedFlag.Store(true)
 	if m.updater != nil {
 		m.updater.close()
 	}
@@ -1345,11 +1485,33 @@ func (m *Manager) Close() error {
 	// Session subscriptions are collected before the map is cleared: shutdown
 	// must not leave an official event stream open to a plugin that no longer
 	// exists in this process.
-	watchers := make([]string, 0, len(m.sessionWatches))
+	watcherSet := make(map[string]bool, len(m.sessionWatches)+len(m.sessionAgentWatches)+len(m.taskWatches)+len(m.sessionWatchGens)+len(m.sessionAgentWatchGens)+len(m.taskWatchGens))
 	for id := range m.sessionWatches {
+		watcherSet[id] = true
+	}
+	for id := range m.sessionAgentWatches {
+		watcherSet[id] = true
+	}
+	for id := range m.taskWatches {
+		watcherSet[id] = true
+	}
+	for id := range m.sessionWatchGens {
+		watcherSet[id] = true
+	}
+	for id := range m.sessionAgentWatchGens {
+		watcherSet[id] = true
+	}
+	for id := range m.taskWatchGens {
+		watcherSet[id] = true
+	}
+	watchers := make([]string, 0, len(watcherSet))
+	for id := range watcherSet {
 		watchers = append(watchers, id)
 	}
 	m.mu.Unlock()
+	// Stop dev watches after releasing m.mu so StartDevWatch (which holds
+	// devWatchMu without acquiring m.mu) can never deadlock against Close.
+	m.stopAllDevWatches()
 	ctx := context.Background()
 	var failures []string
 	for _, id := range watchers {
@@ -1426,6 +1588,12 @@ func (m *Manager) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+APIPrefix+"/plugins/{id}/restore", m.handleRestore)
 	mux.HandleFunc("POST "+APIPrefix+"/plugins/{id}/force-enable", m.handleForceEnable)
 	mux.HandleFunc("POST "+APIPrefix+"/plugins/{id}/update", m.handleUpdateApply)
+	// Alias the update route under an install name: a catalog plugin that is not
+	// installed yet is installed through the same signed-channel entry point.
+	mux.HandleFunc("POST "+APIPrefix+"/plugins/{id}/install-official", m.handleUpdateApply)
+	mux.HandleFunc("GET "+APIPrefix+"/plugins/dev-watch", m.handleDevWatchList)
+	mux.HandleFunc("POST "+APIPrefix+"/plugins/{id}/dev-watch", m.handleDevWatchStart)
+	mux.HandleFunc("DELETE "+APIPrefix+"/plugins/{id}/dev-watch", m.handleDevWatchStop)
 	// The plugin runtime calls this route with its token in the body. The host
 	// bridge only forwards a fixed header allowlist, so a token header would not
 	// reach the core; identifying the plugin by its token is also the stronger

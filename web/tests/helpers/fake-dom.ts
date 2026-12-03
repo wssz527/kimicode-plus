@@ -288,18 +288,50 @@ export class FakeElement {
 
 export interface FakeEvent {
   type: string;
+  key?: string;
   target?: FakeElement;
   preventDefault: () => void;
   stopPropagation: () => void;
 }
 
 export class FakeDocument {
+  head = new FakeElement("head");
   body = new FakeElement("body");
   documentElement = new FakeElement("html");
+  private listeners = new Map<string, Array<(event: FakeEvent) => void>>();
 
   constructor() {
+    this.head.ownerDocument = this;
+    this.head.setConnected(true);
     this.body.ownerDocument = this;
     this.body.setConnected(true);
+    this.documentElement.ownerDocument = this;
+    this.documentElement.setConnected(true);
+  }
+
+  addEventListener(type: string, listener: (event: FakeEvent) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, listener: (event: FakeEvent) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const index = list.indexOf(listener);
+    if (index >= 0) list.splice(index, 1);
+    if (list.length === 0) this.listeners.delete(type);
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.length ?? 0;
+  }
+
+  dispatchEvent(event: FakeEvent): boolean {
+    for (const listener of [...(this.listeners.get(event.type) ?? [])]) {
+      listener(event);
+    }
+    return true;
   }
 
   createElement(tag: string): FakeElement {

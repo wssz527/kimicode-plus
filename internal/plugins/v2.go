@@ -213,46 +213,302 @@ func (m *Manager) releaseViews(id string) {
 // open on the same session at the same time would otherwise both read zero,
 // both claim the transition, and the one whose subscribe was refused would roll
 // its count back while the other kept a stream it never opened.
-func (m *Manager) sessionWatch(ctx context.Context, id, sessionID string, watch bool) (map[string]any, error) {
+func parseAgentIDs(raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "agentIds 必须是字符串数组")
+	}
+	if len(list) > 32 {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "单次最多订阅 32 个子代理")
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		text, ok := item.(string)
+		if !ok {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "agentIds 必须全部为非空字符串")
+		}
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" || len(trimmed) > 200 || strings.ContainsAny(trimmed, "\x00\r\n") {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "agentIds 包含无效代理 ID")
+		}
+		if !seen[trimmed] {
+			seen[trimmed] = true
+			out = append(out, trimmed)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func (m *Manager) watchActiveLocked(id, token string) error {
+	if m.closed {
+		return m.closedError()
+	}
+	if m.safe() {
+		return apiError(http.StatusConflict, "SAFE_MODE", "安全模式下插件订阅不可用")
+	}
+	item := m.entries[id]
+	if item == nil || item.state != StateEnabled {
+		return apiError(http.StatusConflict, "PLUGIN_DISABLED", "插件未启用")
+	}
+	if token != "" && !subtleEqual(m.tokens[id], token) {
+		return apiError(http.StatusConflict, "PLUGIN_DISABLED", "插件会话凭据已失效")
+	}
+	return nil
+}
+
+type watchActiveChecker interface {
+	WatchActive(kind, sessionID, agentID, taskID string) bool
+}
+
+// watchGenChecker is implemented by the core when it tracks KAP subscription
+// generations. A generation replaces the subscription that came before it, so a
+// plugin-layer lease recorded against an older generation is dead even though a
+// subscription with that key still exists: the new one belongs to whoever
+// re-subscribed after the drop, not to this plugin.
+type watchGenChecker interface {
+	WatchGen(kind, sessionID, agentID, taskID string) uint64
+}
+
+func (m *Manager) sessionWatch(ctx context.Context, id, token, sessionID string, agentIDs []string, watch bool) (map[string]any, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" || len(sessionID) > 200 || strings.ContainsAny(sessionID, "\x00\r\n") {
 		return nil, apiError(http.StatusBadRequest, "PLUGIN_SESSION_REQUIRED", "缺少会话 ID")
 	}
 	m.sessionWatchMu.Lock()
 	defer m.sessionWatchMu.Unlock()
-	forward := m.adjustSessionWatch(id, sessionID, watch)
+	m.mu.Lock()
+	if watch {
+		if err := m.watchActiveLocked(id, token); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
+	}
+	core := m.core
+	if watch {
+		if checker, ok := core.(watchActiveChecker); ok {
+			if len(agentIDs) == 0 {
+				if !checker.WatchActive("session", sessionID, "main", "") {
+					m.dropSessionWatchLocked(sessionID, []string{"main"})
+				}
+			} else {
+				var dead []string
+				for _, aid := range agentIDs {
+					if !checker.WatchActive("session", sessionID, aid, "") {
+						dead = append(dead, aid)
+					}
+				}
+				if len(dead) > 0 {
+					m.dropSessionWatchLocked(sessionID, dead)
+				}
+			}
+		}
+	}
+	var transitioned []string
+	var forward bool
+	localStaleUnwatch := false
+	if len(agentIDs) == 0 {
+		forward = m.adjustSessionWatchLocked(id, sessionID, watch)
+	} else {
+		transitioned = m.adjustSessionAgentWatchLocked(id, sessionID, agentIDs, watch)
+		forward = len(transitioned) > 0
+	}
+	if !watch {
+		if gen, ok := core.(watchGenChecker); ok {
+			if len(agentIDs) == 0 {
+				if stored := m.sessionWatchGens[id][sessionID]; stored != 0 && stored != gen.WatchGen("session", sessionID, "main", "") {
+					localStaleUnwatch = true
+				}
+			} else {
+				for _, aid := range agentIDs {
+					if stored := m.sessionAgentWatchGens[id][sessionID][aid]; stored != 0 && stored != gen.WatchGen("session", sessionID, aid, "") {
+						localStaleUnwatch = true
+						break
+					}
+				}
+			}
+		}
+		if localStaleUnwatch {
+			if len(agentIDs) == 0 {
+				m.dropSessionWatchLocked(sessionID, []string{"main"})
+				m.dropSessionWatchGenLocked(id, sessionID, []string{"main"})
+			} else {
+				for _, aid := range agentIDs {
+					m.dropSessionWatchGenLocked(id, sessionID, []string{aid})
+				}
+				_ = m.adjustSessionAgentWatchLocked(id, sessionID, agentIDs, false)
+			}
+			forward = false
+			transitioned = nil
+		}
+	}
+	if watch && forward {
+		// A lease from a replaced generation is stale even when the core still has
+		// a subscription under the same key: the live one was opened by whoever
+		// re-subscribed after the drop, so this plugin must subscribe again.
+		if gen, ok := core.(watchGenChecker); ok && len(agentIDs) == 0 {
+			curGen := gen.WatchGen("session", sessionID, "main", "")
+			if stored := m.sessionWatchGens[id][sessionID]; stored != curGen {
+				if curGen == 0 {
+					m.dropSessionWatchGenLocked(id, sessionID, []string{"main"})
+				} else {
+					m.pruneSessionWatchGensLocked(sessionID, []string{"main"}, curGen)
+				}
+				// Unwind the count this call just created and rebuild it cleanly so
+				// the phantom lease does not keep suppressing the subscribe.
+				_ = m.adjustSessionWatchLocked(id, sessionID, false)
+				forward = m.adjustSessionWatchLocked(id, sessionID, true)
+			}
+		}
+		if gen, ok := core.(watchGenChecker); ok && len(agentIDs) > 0 {
+			for _, aid := range agentIDs {
+				curGen := gen.WatchGen("session", sessionID, aid, "")
+				if stored := m.sessionAgentWatchGens[id][sessionID][aid]; stored != curGen {
+					if curGen == 0 {
+						m.dropSessionWatchGenLocked(id, sessionID, []string{aid})
+					} else {
+						m.pruneSessionWatchGensLocked(sessionID, []string{aid}, curGen)
+					}
+					// Unwind and rebuild the count for the stale lease so the
+					// subscribe goes out with the fresh generation attached.
+					_ = m.adjustSessionAgentWatchLocked(id, sessionID, []string{aid}, false)
+					_ = m.adjustSessionAgentWatchLocked(id, sessionID, []string{aid}, true)
+					if !contains(transitioned, aid) {
+						transitioned = append(transitioned, aid)
+					}
+				}
+			}
+			forward = len(transitioned) > 0
+		}
+	}
+	m.mu.Unlock()
 	if !forward {
 		return map[string]any{"sessionId": sessionID, "watching": watch, "forwarded": false}, nil
 	}
-	// Read under the same lock the adjustment used: Disable and Close may swap
-	// the core between the two steps.
-	m.mu.Lock()
-	core := m.core
-	m.mu.Unlock()
 	if core == nil {
-		m.adjustSessionWatch(id, sessionID, !watch)
+		if len(agentIDs) == 0 {
+			m.adjustSessionWatch(id, sessionID, !watch)
+		} else {
+			m.adjustSessionAgentWatch(id, sessionID, agentIDs, !watch)
+		}
 		return nil, apiError(http.StatusServiceUnavailable, "PLUGIN_CORE_UNAVAILABLE", "核心服务尚未就绪，无法执行该动作")
 	}
 	action := "sessions.unwatch"
 	if watch {
 		action = "sessions.watch"
 	}
-	payload, _ := json.Marshal(map[string]any{"id": sessionID})
+	body := map[string]any{"id": sessionID}
+	if len(transitioned) > 0 {
+		body["agentIds"] = transitioned
+	}
+	payload, _ := json.Marshal(body)
 	value, err := core.Action(ctx, action, payload)
 	if err != nil {
-		// A forward that failed must not leave the local count claiming the
-		// transition happened. A refused subscribe would then skip every later
-		// subscribe, and a refused unsubscribe would drop the plugin's last
-		// handle while the official stream stayed open with nothing left to
-		// close it. Reversing the same adjustment restores the count exactly.
-		m.adjustSessionWatch(id, sessionID, !watch)
+		if len(agentIDs) == 0 {
+			m.adjustSessionWatch(id, sessionID, !watch)
+		} else {
+			m.adjustSessionAgentWatch(id, sessionID, agentIDs, !watch)
+		}
 		return nil, coreFailure(action, err)
+	}
+	if watch {
+		m.mu.Lock()
+		staleErr := m.watchActiveLocked(id, token)
+		var rollbackForward bool
+		var rollbackTransitioned []string
+		if staleErr != nil {
+			if len(agentIDs) == 0 {
+				rollbackForward = m.adjustSessionWatchLocked(id, sessionID, false)
+			} else {
+				rollbackTransitioned = m.adjustSessionAgentWatchLocked(id, sessionID, agentIDs, false)
+				rollbackForward = len(rollbackTransitioned) > 0
+			}
+		} else if gen, ok := core.(watchGenChecker); ok {
+			// Record the generation the lease actually holds while still holding
+			// sessionWatchMu, so a concurrent release cannot interleave between the
+			// core answering and the lease being stamped.
+			if len(agentIDs) == 0 {
+				m.recordSessionWatchGenLocked(id, sessionID, "main", gen.WatchGen("session", sessionID, "main", ""))
+			} else {
+				for _, aid := range agentIDs {
+					m.recordSessionWatchGenLocked(id, sessionID, aid, gen.WatchGen("session", sessionID, aid, ""))
+				}
+			}
+		}
+		m.mu.Unlock()
+		if staleErr != nil {
+			if rollbackForward {
+				rbBody := map[string]any{"id": sessionID}
+				if len(rollbackTransitioned) > 0 {
+					rbBody["agentIds"] = rollbackTransitioned
+				}
+				rbPayload, _ := json.Marshal(rbBody)
+				rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_, _ = core.Action(rbCtx, "sessions.unwatch", rbPayload)
+				rbCancel()
+			}
+			return nil, staleErr
+		}
 	}
 	if result, ok := value.(map[string]any); ok {
 		result["forwarded"] = true
 		return result, nil
 	}
 	return map[string]any{"sessionId": sessionID, "watching": watch, "forwarded": true}, nil
+}
+
+func (m *Manager) adjustSessionAgentWatch(id, sessionID string, agentIDs []string, watch bool) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.adjustSessionAgentWatchLocked(id, sessionID, agentIDs, watch)
+}
+
+func (m *Manager) adjustSessionAgentWatchLocked(id, sessionID string, agentIDs []string, watch bool) []string {
+	if m.sessionAgentWatches == nil {
+		m.sessionAgentWatches = map[string]map[string]map[string]int{}
+	}
+	bySession := m.sessionAgentWatches[id]
+	if bySession == nil && watch {
+		bySession = map[string]map[string]int{}
+		m.sessionAgentWatches[id] = bySession
+	}
+	if bySession == nil {
+		return nil
+	}
+	held := bySession[sessionID]
+	if held == nil && watch {
+		held = map[string]int{}
+		bySession[sessionID] = held
+	}
+	if held == nil {
+		return nil
+	}
+	var transitioned []string
+	for _, aid := range agentIDs {
+		switch {
+		case watch:
+			if held[aid] == 0 {
+				transitioned = append(transitioned, aid)
+			}
+			held[aid] += 1
+		case held[aid] > 1:
+			held[aid] -= 1
+		case held[aid] == 1:
+			delete(held, aid)
+			transitioned = append(transitioned, aid)
+		}
+	}
+	if len(held) == 0 {
+		delete(bySession, sessionID)
+	}
+	if len(bySession) == 0 {
+		delete(m.sessionAgentWatches, id)
+	}
+	return transitioned
 }
 
 // adjustSessionWatch applies one handle change and reports whether it is the
@@ -262,6 +518,10 @@ func (m *Manager) sessionWatch(ctx context.Context, id, sessionID string, watch 
 func (m *Manager) adjustSessionWatch(id, sessionID string, watch bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.adjustSessionWatchLocked(id, sessionID, watch)
+}
+
+func (m *Manager) adjustSessionWatchLocked(id, sessionID string, watch bool) bool {
 	if m.sessionWatches == nil {
 		m.sessionWatches = map[string]map[string]int{}
 	}
@@ -287,8 +547,499 @@ func (m *Manager) adjustSessionWatch(id, sessionID string, watch bool) bool {
 	return forward
 }
 
+func (m *Manager) dropTaskWatchLocked(key pluginTaskWatchKey) {
+	for pluginID, held := range m.taskWatches {
+		delete(held, key)
+		if len(held) == 0 {
+			delete(m.taskWatches, pluginID)
+		}
+	}
+}
+
+func (m *Manager) dropSessionWatchLocked(sid string, targets []string) {
+	dropMain := false
+	for _, aid := range targets {
+		if strings.TrimSpace(aid) == "main" {
+			dropMain = true
+			break
+		}
+	}
+	if dropMain {
+		for pluginID, held := range m.sessionWatches {
+			delete(held, sid)
+			if len(held) == 0 {
+				delete(m.sessionWatches, pluginID)
+			}
+		}
+		for pluginID, held := range m.sessionWatchGens {
+			delete(held, sid)
+			if len(held) == 0 {
+				delete(m.sessionWatchGens, pluginID)
+			}
+		}
+	}
+	for pluginID, bySession := range m.sessionAgentWatches {
+		held := bySession[sid]
+		if held == nil {
+			continue
+		}
+		for _, aid := range targets {
+			delete(held, strings.TrimSpace(aid))
+		}
+		if len(held) == 0 {
+			delete(bySession, sid)
+		}
+		if len(bySession) == 0 {
+			delete(m.sessionAgentWatches, pluginID)
+		}
+	}
+	for pluginID, bySession := range m.sessionAgentWatchGens {
+		held := bySession[sid]
+		if held == nil {
+			continue
+		}
+		for _, aid := range targets {
+			delete(held, strings.TrimSpace(aid))
+		}
+		if len(held) == 0 {
+			delete(bySession, sid)
+		}
+		if len(bySession) == 0 {
+			delete(m.sessionAgentWatchGens, pluginID)
+		}
+	}
+}
+
+// dropSessionWatchGenLocked clears generation leases for one session across
+// plugins. curGen==0 means the core holds no subscription under the key at all,
+// so every recorded lease is stale and disappears.
+func (m *Manager) dropSessionWatchGenLocked(id, sid string, targets []string) {
+	for pluginID, held := range m.sessionWatchGens {
+		if id != "" && pluginID != id {
+			continue
+		}
+		delete(held, sid)
+		if len(held) == 0 {
+			delete(m.sessionWatchGens, pluginID)
+		}
+	}
+	for pluginID, bySession := range m.sessionAgentWatchGens {
+		if id != "" && pluginID != id {
+			continue
+		}
+		held := bySession[sid]
+		if held == nil {
+			continue
+		}
+		for _, aid := range targets {
+			delete(held, aid)
+		}
+		if len(held) == 0 {
+			delete(bySession, sid)
+		}
+		if len(bySession) == 0 {
+			delete(m.sessionAgentWatchGens, pluginID)
+		}
+	}
+}
+
+// pruneSessionWatchGensLocked removes generation leases older than curGen
+// across all plugins for one key, keeping leases that already match the live
+// subscription generation (a lease taken by the native panel, for instance).
+func (m *Manager) pruneSessionWatchGensLocked(sid string, targets []string, curGen uint64) {
+	for pluginID, held := range m.sessionWatchGens {
+		if stored := held[sid]; stored != 0 && stored != curGen {
+			delete(held, sid)
+		}
+		if len(held) == 0 {
+			delete(m.sessionWatchGens, pluginID)
+		}
+	}
+	for pluginID, bySession := range m.sessionAgentWatchGens {
+		held := bySession[sid]
+		if held == nil {
+			continue
+		}
+		for _, aid := range targets {
+			if stored := held[aid]; stored != 0 && stored != curGen {
+				delete(held, aid)
+			}
+		}
+		if len(held) == 0 {
+			delete(bySession, sid)
+		}
+		if len(bySession) == 0 {
+			delete(m.sessionAgentWatchGens, pluginID)
+		}
+	}
+}
+
+func (m *Manager) recordSessionWatchGenLocked(id, sid, aid string, gen uint64) {
+	if gen == 0 {
+		m.dropSessionWatchGenLocked(id, sid, []string{aid})
+		return
+	}
+	if aid == "main" {
+		if m.sessionWatchGens == nil {
+			m.sessionWatchGens = map[string]map[string]uint64{}
+		}
+		if m.sessionWatchGens[id] == nil {
+			m.sessionWatchGens[id] = map[string]uint64{}
+		}
+		m.sessionWatchGens[id][sid] = gen
+		return
+	}
+	if m.sessionAgentWatchGens == nil {
+		m.sessionAgentWatchGens = map[string]map[string]map[string]uint64{}
+	}
+	if m.sessionAgentWatchGens[id] == nil {
+		m.sessionAgentWatchGens[id] = map[string]map[string]uint64{}
+	}
+	if m.sessionAgentWatchGens[id][sid] == nil {
+		m.sessionAgentWatchGens[id][sid] = map[string]uint64{}
+	}
+	m.sessionAgentWatchGens[id][sid][aid] = gen
+}
+
+// DropWatch clears plugin-layer watch reference counts when the underlying KAP
+// WebSocket replay is rejected by the host, so a consumer's retry forwards a
+// fresh subscribe / task.watch instead of short-circuiting on a stale count.
+func (m *Manager) DropWatch(kind, sessionID string, agentIDs []string, taskID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	m.sessionWatchMu.Lock()
+	defer m.sessionWatchMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	checker, hasChecker := m.core.(watchActiveChecker)
+	genChecker, hasGenChecker := m.core.(watchGenChecker)
+	switch kind {
+	case "task":
+		tid := strings.TrimSpace(taskID)
+		if tid == "" {
+			return
+		}
+		aid := "main"
+		if len(agentIDs) > 0 && strings.TrimSpace(agentIDs[0]) != "" {
+			aid = strings.TrimSpace(agentIDs[0])
+		}
+		key := pluginTaskWatchKey{sessionID: sid, agentID: aid, taskID: tid}
+		if hasGenChecker {
+			curGen := genChecker.WatchGen("task", sid, aid, tid)
+			if curGen == 0 {
+				m.dropTaskWatchLocked(key)
+				m.dropTaskWatchGenLocked(key)
+				return
+			}
+			// Remove every lease recorded against an older generation; plugins that
+			// already re-subscribed with the live generation keep their counts.
+			for pluginID, held := range m.taskWatches {
+				if stored := held[key]; stored > 0 {
+					if storedGen := m.taskWatchGens[pluginID][key]; storedGen != 0 && storedGen != curGen {
+						delete(held, key)
+						delete(m.taskWatchGens[pluginID], key)
+						if len(held) == 0 {
+							delete(m.taskWatches, pluginID)
+						}
+						if len(m.taskWatchGens[pluginID]) == 0 {
+							delete(m.taskWatchGens, pluginID)
+						}
+					}
+				}
+			}
+			return
+		}
+		if hasChecker && checker.WatchActive("task", sid, aid, tid) {
+			return
+		}
+		m.dropTaskWatchLocked(key)
+	case "session":
+		targets := agentIDs
+		if len(targets) == 0 {
+			targets = []string{"main"}
+		}
+		var dead []string
+		for _, rawAid := range targets {
+			aid := strings.TrimSpace(rawAid)
+			if aid == "" {
+				continue
+			}
+			dead = append(dead, aid)
+		}
+		if len(dead) == 0 {
+			return
+		}
+		if hasGenChecker {
+			for _, aid := range dead {
+				curGen := genChecker.WatchGen("session", sid, aid, "")
+				if curGen == 0 {
+					// No live subscription at all: every plugin count under the key is stale.
+					m.mu.Unlock()
+					m.clearSessionWatchKeyLocked(sid, []string{aid})
+					m.mu.Lock()
+					continue
+				}
+				for pluginID, held := range m.sessionWatches {
+					if stored := held[sid]; stored > 0 {
+						if storedGen := m.sessionWatchGens[pluginID][sid]; storedGen != 0 && storedGen != curGen {
+							delete(held, sid)
+							delete(m.sessionWatchGens[pluginID], sid)
+							if len(held) == 0 {
+								delete(m.sessionWatches, pluginID)
+							}
+							if len(m.sessionWatchGens[pluginID]) == 0 {
+								delete(m.sessionWatchGens, pluginID)
+							}
+						}
+					}
+				}
+				for pluginID, bySession := range m.sessionAgentWatches {
+					held := bySession[sid]
+					if held == nil || held[aid] == 0 {
+						continue
+					}
+					if storedGen := m.sessionAgentWatchGens[pluginID][sid][aid]; storedGen != 0 && storedGen != curGen {
+						delete(held, aid)
+						delete(m.sessionAgentWatchGens[pluginID][sid], aid)
+						if len(held) == 0 {
+							delete(bySession, sid)
+						}
+						if len(bySession) == 0 {
+							delete(m.sessionAgentWatches, pluginID)
+						}
+						if agents := m.sessionAgentWatchGens[pluginID][sid]; len(agents) == 0 {
+							delete(m.sessionAgentWatchGens[pluginID], sid)
+						}
+						if byGen := m.sessionAgentWatchGens[pluginID]; len(byGen) == 0 {
+							delete(m.sessionAgentWatchGens, pluginID)
+						}
+					}
+				}
+			}
+			return
+		}
+		var active []string
+		for _, aid := range dead {
+			if hasChecker && checker.WatchActive("session", sid, aid, "") {
+				continue
+			}
+			active = append(active, aid)
+		}
+		if len(active) == 0 {
+			return
+		}
+		m.dropSessionWatchLocked(sid, active)
+	}
+}
+
+// clearSessionWatchKeyLocked removes every plugin count and lease under one
+// session key. The caller must hold sessionWatchMu; m.mu may be released around
+// the call, so the map cleanup re-locks by itself.
+func (m *Manager) clearSessionWatchKeyLocked(sid string, targets []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dropSessionWatchLocked(sid, targets)
+	m.dropSessionWatchGenLocked("", sid, targets)
+}
+
+func (m *Manager) dropTaskWatchGenLocked(key pluginTaskWatchKey) {
+	for pluginID, held := range m.taskWatchGens {
+		delete(held, key)
+		if len(held) == 0 {
+			delete(m.taskWatchGens, pluginID)
+		}
+	}
+}
+
+type pluginTaskWatchKey struct {
+	sessionID string
+	agentID   string
+	taskID    string
+}
+
+func (m *Manager) taskWatch(ctx context.Context, id, token, sessionID, agentID, taskID string, sinceOffset, tailBytes *int64, watch bool) (any, error) {
+	sid := strings.TrimSpace(sessionID)
+	tid := strings.TrimSpace(taskID)
+	if sid == "" {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_SESSION_REQUIRED", "缺少会话 ID")
+	}
+	if tid == "" {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_TASK_REQUIRED", "缺少任务 ID")
+	}
+	aid := strings.TrimSpace(agentID)
+	if aid == "" {
+		aid = "main"
+	}
+	m.sessionWatchMu.Lock()
+	defer m.sessionWatchMu.Unlock()
+	key := pluginTaskWatchKey{sessionID: sid, agentID: aid, taskID: tid}
+
+	m.mu.Lock()
+	if watch {
+		if err := m.watchActiveLocked(id, token); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
+	}
+	core := m.core
+	if core == nil {
+		m.mu.Unlock()
+		return nil, apiError(http.StatusServiceUnavailable, "PLUGIN_CORE_UNAVAILABLE", "核心服务尚未就绪，无法执行该动作")
+	}
+	if watch {
+		if checker, ok := core.(watchActiveChecker); ok && !checker.WatchActive("task", sid, aid, tid) {
+			m.dropTaskWatchLocked(key)
+			m.dropTaskWatchGenLocked(key)
+		}
+	}
+	if watch {
+		if gen, ok := core.(watchGenChecker); ok {
+			curGen := gen.WatchGen("task", sid, aid, tid)
+			storedGen := m.taskWatchGens[id][key]
+			if storedGen != curGen {
+				if curGen == 0 {
+					m.dropTaskWatchLocked(key)
+					m.dropTaskWatchGenLocked(key)
+				} else {
+					for pluginID, held := range m.taskWatches {
+						if held[key] > 0 {
+							if g := m.taskWatchGens[pluginID][key]; g != 0 && g != curGen {
+								delete(held, key)
+								delete(m.taskWatchGens[pluginID], key)
+								if len(held) == 0 {
+									delete(m.taskWatches, pluginID)
+								}
+								if len(m.taskWatchGens[pluginID]) == 0 {
+									delete(m.taskWatchGens, pluginID)
+								}
+							}
+						}
+					}
+					if m.taskWatches[id][key] > 0 {
+						if m.taskWatches == nil {
+							m.taskWatches = map[string]map[pluginTaskWatchKey]int{}
+						}
+						if m.taskWatches[id] == nil {
+							m.taskWatches[id] = map[pluginTaskWatchKey]int{}
+						}
+						m.taskWatches[id][key]++
+					}
+				}
+			}
+		}
+	}
+	// watch=false: a lease recorded against a replaced generation is not this
+	// plugin's subscription any more, so it is dropped locally and never
+	// forwarded as unwatch — the live subscription belongs to whoever
+	// re-subscribed (the native panel, for instance).
+	localStaleUnwatch := false
+	if !watch {
+		if gen, ok := core.(watchGenChecker); ok {
+			curGen := gen.WatchGen("task", sid, aid, tid)
+			storedGen := m.taskWatchGens[id][key]
+			if storedGen != 0 && storedGen != curGen {
+				localStaleUnwatch = true
+			}
+		}
+	}
+	forward := m.adjustTaskWatchLocked(id, key, watch)
+	if localStaleUnwatch {
+		m.dropTaskWatchLocked(key)
+		m.dropTaskWatchGenLocked(key)
+		forward = false
+	}
+	m.mu.Unlock()
+	if !forward {
+		return map[string]any{"watching": watch, "sessionId": sid, "agentId": aid, "taskId": tid}, nil
+	}
+	action := "tasks.watch"
+	bodyMap := map[string]any{"id": sid, "agentId": aid, "taskId": tid}
+	if !watch {
+		action = "tasks.unwatch"
+	} else {
+		if sinceOffset != nil && *sinceOffset >= 0 {
+			bodyMap["sinceOffset"] = *sinceOffset
+		}
+		if tailBytes != nil && *tailBytes > 0 {
+			bodyMap["tailBytes"] = *tailBytes
+		}
+	}
+	body, _ := json.Marshal(bodyMap)
+	value, err := core.Action(ctx, action, body)
+	if err != nil {
+		m.adjustTaskWatch(id, key, !watch)
+		return nil, coreFailure(action, err)
+	}
+	if watch {
+		m.mu.Lock()
+		staleErr := m.watchActiveLocked(id, token)
+		rollbackForward := false
+		if staleErr != nil {
+			rollbackForward = m.adjustTaskWatchLocked(id, key, false)
+		} else if gen, ok := core.(watchGenChecker); ok {
+			curGen := gen.WatchGen("task", sid, aid, tid)
+			if curGen == 0 {
+				m.dropTaskWatchGenLocked(key)
+			} else {
+				if m.taskWatchGens == nil {
+					m.taskWatchGens = map[string]map[pluginTaskWatchKey]uint64{}
+				}
+				if m.taskWatchGens[id] == nil {
+					m.taskWatchGens[id] = map[pluginTaskWatchKey]uint64{}
+				}
+				m.taskWatchGens[id][key] = curGen
+			}
+		}
+		m.mu.Unlock()
+		if staleErr != nil {
+			if rollbackForward {
+				rbBody, _ := json.Marshal(map[string]any{"id": sid, "agentId": aid, "taskId": tid})
+				rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_, _ = core.Action(rbCtx, "tasks.unwatch", rbBody)
+				rbCancel()
+			}
+			return nil, staleErr
+		}
+	}
+	return value, nil
+}
+
+func (m *Manager) adjustTaskWatch(id string, key pluginTaskWatchKey, watch bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.adjustTaskWatchLocked(id, key, watch)
+}
+
+func (m *Manager) adjustTaskWatchLocked(id string, key pluginTaskWatchKey, watch bool) bool {
+	if m.taskWatches == nil {
+		m.taskWatches = map[string]map[pluginTaskWatchKey]int{}
+	}
+	held := m.taskWatches[id]
+	if held == nil {
+		held = map[pluginTaskWatchKey]int{}
+		m.taskWatches[id] = held
+	}
+	forward := false
+	switch {
+	case watch:
+		forward = held[key] == 0
+		held[key] += 1
+	case held[key] > 1:
+		held[key] -= 1
+	case held[key] == 1:
+		delete(held, key)
+		forward = true
+	}
+	if len(held) == 0 {
+		delete(m.taskWatches, id)
+	}
+	return forward
+}
+
 // releaseSessionWatches drops everything a plugin was watching, forwarding one
-// unsubscribe per session it actually held.
+// unsubscribe per session and task it actually held.
 func (m *Manager) releaseSessionWatches(ctx context.Context, id string) error {
 	// Taking the transition lock keeps a watch that is already forwarding from
 	// re-creating the count after the release read it, which would leave a
@@ -297,13 +1048,83 @@ func (m *Manager) releaseSessionWatches(ctx context.Context, id string) error {
 	defer m.sessionWatchMu.Unlock()
 	m.mu.Lock()
 	held := m.sessionWatches[id]
-	delete(m.sessionWatches, id)
+	heldGens := m.sessionWatchGens[id]
+	heldAgents := m.sessionAgentWatches[id]
+	heldAgentGens := m.sessionAgentWatchGens[id]
+	heldTasks := m.taskWatches[id]
+	heldTaskGens := m.taskWatchGens[id]
 	core := m.core
+	genChecker, hasGenChecker := core.(watchGenChecker)
+	if hasGenChecker {
+		// A lease whose generation no longer matches the live subscription belongs
+		// to whoever re-subscribed after this plugin's stream was dropped, so it is
+		// dropped locally and never released at the core.
+		filtered := map[string]int{}
+		for sid := range held {
+			if storedGen := heldGens[sid]; storedGen != 0 && storedGen != genChecker.WatchGen("session", sid, "main", "") {
+				continue
+			}
+			filtered[sid] = held[sid]
+		}
+		held = filtered
+		filteredAgents := map[string]map[string]int{}
+		for sid, agents := range heldAgents {
+			kept := map[string]int{}
+			for aid := range agents {
+				if storedGen := heldAgentGens[sid][aid]; storedGen != 0 && storedGen != genChecker.WatchGen("session", sid, aid, "") {
+					continue
+				}
+				kept[aid] = agents[aid]
+			}
+			if len(kept) > 0 {
+				filteredAgents[sid] = kept
+			}
+		}
+		heldAgents = filteredAgents
+		filteredTasks := map[pluginTaskWatchKey]int{}
+		for key := range heldTasks {
+			if storedGen := heldTaskGens[key]; storedGen != 0 && storedGen != genChecker.WatchGen("task", key.sessionID, key.agentID, key.taskID) {
+				continue
+			}
+			filteredTasks[key] = heldTasks[key]
+		}
+		heldTasks = filteredTasks
+	}
+	delete(m.sessionWatches, id)
+	delete(m.sessionWatchGens, id)
+	delete(m.sessionAgentWatches, id)
+	delete(m.sessionAgentWatchGens, id)
+	delete(m.taskWatches, id)
+	delete(m.taskWatchGens, id)
 	m.mu.Unlock()
-	if len(held) == 0 || core == nil {
+	if (len(held) == 0 && len(heldAgents) == 0 && len(heldTasks) == 0) || core == nil {
 		return nil
 	}
 	var failures []string
+	for key := range heldTasks {
+		payload, _ := json.Marshal(map[string]any{
+			"id":      key.sessionID,
+			"agentId": key.agentID,
+			"taskId":  key.taskID,
+		})
+		if _, err := core.Action(ctx, "tasks.unwatch", payload); err != nil {
+			failures = append(failures, key.sessionID+"/"+key.taskID)
+		}
+	}
+	for sessionID, agents := range heldAgents {
+		if len(agents) == 0 {
+			continue
+		}
+		ids := make([]string, 0, len(agents))
+		for aid := range agents {
+			ids = append(ids, aid)
+		}
+		sort.Strings(ids)
+		payload, _ := json.Marshal(map[string]any{"id": sessionID, "agentIds": ids})
+		if _, err := core.Action(ctx, "sessions.unwatch", payload); err != nil {
+			failures = append(failures, sessionID)
+		}
+	}
 	for sessionID := range held {
 		payload, _ := json.Marshal(map[string]any{"id": sessionID})
 		if _, err := core.Action(ctx, "sessions.unwatch", payload); err != nil {
@@ -396,15 +1217,71 @@ func (m *Manager) listCommands() []command {
 	return out
 }
 
-// releaseCommands drops every command one plugin owned, so a disabled plugin
-// leaves no callable stub behind.
+// releaseCommands drops every command one plugin owned and cancels any
+// in-flight long-poll calls (such as sessions.wait) owned by that plugin.
 func (m *Manager) releaseCommands(id string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	for name, entry := range m.commands {
 		if entry.OwnerID == id {
 			delete(m.commands, name)
 		}
+	}
+	cancels := m.inflightCancels[id]
+	delete(m.inflightCancels, id)
+	m.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (m *Manager) registerDeclarativeCommandsLocked(item *entry) {
+	if item == nil || item.manifest.Contributes == nil || len(item.manifest.Contributes.Commands) == 0 {
+		return
+	}
+	if !item.grants.Has(CapCommands) {
+		return
+	}
+	if m.commands == nil {
+		m.commands = map[string]command{}
+	}
+	for _, cmd := range item.manifest.Contributes.Commands {
+		name := strings.TrimSpace(cmd.ID)
+		if name == "" || !commandNameExpr.MatchString(name) {
+			continue
+		}
+		if existing, ok := m.commands[name]; ok && existing.OwnerID != item.manifest.ID {
+			continue
+		}
+		m.commands[name] = command{
+			Name:    name,
+			OwnerID: item.manifest.ID,
+			Owner:   item.manifest.Name,
+			Title:   strings.TrimSpace(cmd.Title),
+		}
+	}
+}
+
+func (m *Manager) trackInflightCancel(id string, cancel context.CancelFunc) func() {
+	m.mu.Lock()
+	if m.inflightCancels == nil {
+		m.inflightCancels = map[string]map[uint64]context.CancelFunc{}
+	}
+	if m.inflightCancels[id] == nil {
+		m.inflightCancels[id] = map[uint64]context.CancelFunc{}
+	}
+	m.inflightSeq++
+	seq := m.inflightSeq
+	m.inflightCancels[id][seq] = cancel
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		if set := m.inflightCancels[id]; set != nil {
+			delete(set, seq)
+			if len(set) == 0 {
+				delete(m.inflightCancels, id)
+			}
+		}
+		m.mu.Unlock()
 	}
 }
 
@@ -475,8 +1352,55 @@ func forwardParams(action string, payload map[string]any) map[string]any {
 			"interactionId": payload["interactionId"],
 			"value":         payload["value"],
 		}
-	case "sessions.abort", "sessions.diff":
+	case "sessions.abort", "sessions.diff", "sessions.prompts", "sessions.continue":
 		return map[string]any{"id": payload["id"]}
+	case "sessions.wait":
+		out := map[string]any{"id": payload["id"]}
+		if v, ok := payload["timeoutMs"]; ok {
+			out["timeoutMs"] = v
+		} else if v, ok := payload["timeout_ms"]; ok {
+			out["timeoutMs"] = v
+		}
+		return out
+	case "tools.list":
+		out := map[string]any{}
+		if sid := stringValue(payload["sessionId"]); sid != "" {
+			out["sessionId"] = sid
+		} else if sid := stringValue(payload["session_id"]); sid != "" {
+			out["sessionId"] = sid
+		} else if sid := stringValue(payload["id"]); sid != "" {
+			out["sessionId"] = sid
+		}
+		return out
+	case "mcp.servers":
+		out := map[string]any{}
+		if cwd := stringValue(payload["cwd"]); cwd != "" {
+			out["cwd"] = cwd
+		}
+		return out
+	case "mcp.test":
+		out := map[string]any{"name": stringValue(payload["name"])}
+		if cwd := stringValue(payload["cwd"]); cwd != "" {
+			out["cwd"] = cwd
+		}
+		return out
+	case "tasks.list":
+		out := map[string]any{"id": payload["id"]}
+		if st := stringValue(payload["status"]); st != "" {
+			out["status"] = st
+		}
+		return out
+	case "tasks.stop":
+		out := map[string]any{"id": payload["id"], "taskId": stringValue(payload["taskId"])}
+		if out["taskId"] == "" {
+			out["taskId"] = stringValue(payload["task_id"])
+		}
+		if aid := stringValue(payload["agentId"]); aid != "" {
+			out["agentId"] = aid
+		} else if aid := stringValue(payload["agent_id"]); aid != "" {
+			out["agentId"] = aid
+		}
+		return out
 	case "sessions.history":
 		return map[string]any{
 			"id":      payload["id"],
@@ -484,9 +1408,69 @@ func forwardParams(action string, payload map[string]any) map[string]any {
 			"size":    payload["pageSize"],
 			"agentId": payload["agentId"],
 		}
+	case "sessions.watch", "sessions.unwatch":
+		out := map[string]any{"id": payload["id"]}
+		if agentIds, ok := payload["agentIds"]; ok {
+			out["agentIds"] = agentIds
+		}
+		return out
 	default:
 		return payload
 	}
+}
+
+// pluginWaitLimit bounds a plugin-supplied wait so one caller cannot hold a
+// core long-poll open for minutes.
+const (
+	pluginWaitMin   = 100
+	pluginWaitLimit = 10_000
+)
+
+// clampPluginWait caps plugin-supplied timeout fields (either spelling) at
+// pluginWaitLimit and drops negative values, leaving the key absent when unset.
+func clampPluginWait(payload map[string]any, keys ...string) {
+	for _, key := range keys {
+		value, ok := payload[key]
+		if !ok || value == nil {
+			continue
+		}
+		wait, ok := value.(float64)
+		if !ok || wait != math.Trunc(wait) || wait < 0 {
+			delete(payload, key)
+			continue
+		}
+		if wait > pluginWaitLimit {
+			payload[key] = float64(pluginWaitLimit)
+		}
+	}
+}
+
+// normalizePluginWaitTimeout guarantees sessions.wait always sends a bounded
+// timeoutMs in [pluginWaitMin, pluginWaitLimit] so omitting or clearing the
+// field can never fall back to the core's longer 15s default.
+func normalizePluginWaitTimeout(payload map[string]any) int {
+	ms := pluginWaitLimit
+	for _, key := range []string{"timeoutMs", "timeout_ms"} {
+		value, ok := payload[key]
+		if !ok || value == nil {
+			continue
+		}
+		wait, ok := value.(float64)
+		if !ok || wait != math.Trunc(wait) || wait <= 0 {
+			continue
+		}
+		if int(wait) > pluginWaitLimit {
+			ms = pluginWaitLimit
+		} else if int(wait) < pluginWaitMin {
+			ms = pluginWaitMin
+		} else {
+			ms = int(wait)
+		}
+		break
+	}
+	delete(payload, "timeout_ms")
+	payload["timeoutMs"] = float64(ms)
+	return ms
 }
 
 // validateSessionAction rejects a malformed call here instead of forwarding it to
@@ -494,10 +1478,25 @@ func forwardParams(action string, payload map[string]any) map[string]any {
 // which the plugin surface would report as an opaque PLUGIN_ACTION_FAILED; a
 // 400 names the field the plugin got wrong.
 func validateSessionAction(action string, payload map[string]any) error {
+	switch action {
+	case "tools.list", "mcp.servers":
+		return nil
+	case "mcp.test":
+		if stringValue(payload["name"]) == "" {
+			return apiError(http.StatusBadRequest, "PLUGIN_MCP_SERVER_REQUIRED", "缺少 MCP 服务名称")
+		}
+		return nil
+	}
 	if stringValue(payload["id"]) == "" {
 		return apiError(http.StatusBadRequest, "PLUGIN_SESSION_REQUIRED", "缺少会话 ID")
 	}
 	switch action {
+	case "sessions.wait":
+		normalizePluginWaitTimeout(payload)
+	case "tasks.stop", "tasks.watch", "tasks.unwatch":
+		if stringValue(payload["taskId"]) == "" && stringValue(payload["task_id"]) == "" {
+			return apiError(http.StatusBadRequest, "PLUGIN_TASK_REQUIRED", "缺少任务 ID")
+		}
 	case "sessions.approve":
 		if stringValue(payload["interactionId"]) == "" {
 			return apiError(http.StatusBadRequest, "PLUGIN_APPROVAL_REQUIRED", "缺少审批 ID")

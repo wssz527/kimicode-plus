@@ -463,16 +463,18 @@ func TestRecoveryUnwatchSuppressesSameRevisionUntilExplicitWatch(t *testing.T) {
 }
 
 func TestNativeRecoveryUsesOfficialQuotaAndRemovesWaiter(t *testing.T) {
+	var continues atomic.Int32
 	var prompts atomic.Int32
-	var body map[string]any
 	session := nativeTestSession("s1", 0, nil)
 	session["last_turn_reason"] = "failed"
 	turns := []NativeTurn{{TurnID: "t1", Error: &NativeTurnError{StatusCode: 429, Message: "quota"}}}
 	usage := map[string]any{"kind": "ok", "quota": map[string]any{"usages": map[string]any{"limit5h": map[string]any{"usedRatio": 0.2}}}}
 	handler := automationTestSessionHandler(t, session, turns, nil, usage, func(path string, value map[string]any) {
-		if path == "/api/v1/sessions/s1/prompts" {
+		switch path {
+		case "/api/v1/sessions/s1:continue":
+			continues.Add(1)
+		case "/api/v1/sessions/s1/prompts":
 			prompts.Add(1)
-			body = value
 		}
 	})
 	service, _ := newAutomationTestService(t, handler)
@@ -490,11 +492,8 @@ func TestNativeRecoveryUsesOfficialQuotaAndRemovesWaiter(t *testing.T) {
 	if err := service.automationTick(context.Background(), time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if prompts.Load() != 1 {
-		t.Fatalf("available quota did not resume once: %d", prompts.Load())
-	}
-	if _, exists := body["plan_mode"]; exists {
-		t.Fatal("recovery changed plan mode")
+	if continues.Load() != 1 || prompts.Load() != 0 {
+		t.Fatalf("expected native :continue once and 0 prompt fallbacks, got continue=%d prompts=%d", continues.Load(), prompts.Load())
 	}
 	updated, err := service.automationSettings(context.Background())
 	if err != nil || len(updated.Recovery.Entries) != 0 {
@@ -503,6 +502,95 @@ func TestNativeRecoveryUsesOfficialQuotaAndRemovesWaiter(t *testing.T) {
 	var state string
 	if err = service.db.QueryRow(`SELECT state FROM automation_intents WHERE id='recovery:session:s1'`).Scan(&state); err != nil || state != "completed" {
 		t.Fatalf("recovery receipt = %s %v", state, err)
+	}
+}
+
+func TestNativeRecoveryFallsBackToPromptWhenContinueUnsupported(t *testing.T) {
+	var continues atomic.Int32
+	var prompts atomic.Int32
+	var body map[string]any
+	session := nativeTestSession("s1", 0, nil)
+	session["last_turn_reason"] = "failed"
+	turns := []NativeTurn{{TurnID: "t1", Error: &NativeTurnError{StatusCode: 429, Message: "quota"}}}
+	usage := map[string]any{"kind": "ok", "quota": map[string]any{"usages": map[string]any{"limit5h": map[string]any{"usedRatio": 0.2}}}}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/s1:continue" {
+			continues.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":40001,"msg":"unsupported action: continue"}`))
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/s1/prompts" {
+			prompts.Add(1)
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			writeNativeTestEnvelope(w, map[string]any{})
+			return
+		}
+		automationTestSessionHandler(t, session, turns, nil, usage, func(string, map[string]any) {}).ServeHTTP(w, r)
+	})
+	service, _ := newAutomationTestService(t, handler)
+	if _, err := service.watchRecovery(context.Background(), map[string]any{"id": "s1", "kind": "session"}); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := service.automationSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Recovery.Enabled = true
+	if err := service.storeAutomationSettings(context.Background(), settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.automationTick(context.Background(), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if continues.Load() != 1 || prompts.Load() != 1 {
+		t.Fatalf("expected :continue fallback to /prompts once, got continue=%d prompts=%d", continues.Load(), prompts.Load())
+	}
+	if _, exists := body["plan_mode"]; exists {
+		t.Fatal("recovery changed plan mode")
+	}
+	updated, err := service.automationSettings(context.Background())
+	if err != nil || len(updated.Recovery.Entries) != 0 {
+		t.Fatalf("successful fallback waiter was not removed: %+v %v", updated.Recovery.Entries, err)
+	}
+}
+
+func TestNativeRecoveryDoesNotFallbackOnBusyContinue(t *testing.T) {
+	var prompts atomic.Int32
+	session := nativeTestSession("s1", 0, nil)
+	session["last_turn_reason"] = "failed"
+	turns := []NativeTurn{{TurnID: "t1", Error: &NativeTurnError{StatusCode: 429, Message: "quota"}}}
+	usage := map[string]any{"kind": "ok", "quota": map[string]any{"usages": map[string]any{"limit5h": map[string]any{"usedRatio": 0.2}}}}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/s1:continue" {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":40901,"msg":"session s1 is currently busy"}`))
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/s1/prompts" {
+			prompts.Add(1)
+			writeNativeTestEnvelope(w, map[string]any{})
+			return
+		}
+		automationTestSessionHandler(t, session, turns, nil, usage, func(string, map[string]any) {}).ServeHTTP(w, r)
+	})
+	service, _ := newAutomationTestService(t, handler)
+	if _, err := service.watchRecovery(context.Background(), map[string]any{"id": "s1", "kind": "session"}); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := service.automationSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Recovery.Enabled = true
+	if err := service.storeAutomationSettings(context.Background(), settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.automationTick(context.Background(), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if prompts.Load() != 0 {
+		t.Fatalf("busy :continue must not fall back to /prompts, got %d", prompts.Load())
 	}
 }
 

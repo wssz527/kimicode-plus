@@ -107,7 +107,7 @@ export function SessionPane({
     let alive = true;
     let receivedEvent = false;
     const unsubscribe = host.subscribe<SessionView>(`session:${sid}`, next => {
-      if (!alive || next.session.id !== sid) return;
+      if (!alive || !next?.session?.id || next.session.id !== sid) return;
       receivedEvent = true;
       lastViewEvent.current++;
       setAwaitingStart(current => current === sid ? "" : current);
@@ -169,7 +169,7 @@ export function SessionPane({
     const timer = window.setTimeout(async () => {
       try {
         const next = await host.request<SessionView>("session.view", { id: sid });
-        if (active && next.session.id === sid) setView(next);
+        if (active && next?.session?.id === sid) setView(next);
       } catch (cause) {
         if (active) setError(errorText(cause));
       } finally {

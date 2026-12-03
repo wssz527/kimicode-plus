@@ -49,6 +49,11 @@ type cachedSession struct {
 	session      NativeSession
 	turns        []NativeTurn
 	interactions map[string]NativeInteraction
+	tasks        map[string]NativeTask
+	agent        *NativeAgentState
+	todos        []NativeTodoItem
+	notices      []NativeNotice
+	turnsError   string
 	goal         json.RawMessage
 	goalKnown    bool
 	revision     uint64
@@ -85,7 +90,15 @@ type NativeService struct {
 	// watchRefs counts the consumers of each session's official event stream.
 	// The KAP subscription is opened for the first consumer and closed when the
 	// last one releases, so one pane closing cannot stop another's updates.
-	watchRefs map[string]int
+	watchRefs      map[string]int
+	agentWatchRefs map[string]map[string]int
+	taskWatchRefs  map[watchedTaskKey]int
+	// Replay generation each recorded interest was subscribed with. handleReplay
+	// rejections compare them against the generation the official side rejected,
+	// so a stale ACK cannot clear counts that a later caller re-subscribed.
+	taskWatchGens     map[watchedTaskKey]uint64
+	agentWatchGens    map[string]map[string]uint64
+	internalWatchGens map[string]uint64
 	// internalWatches names the sessions an internal module (automation,
 	// keepalive, recovery) keeps listening to. It is a set rather than a count
 	// because those modules re-assert the same interest on every tick and never
@@ -93,19 +106,27 @@ type NativeService struct {
 	// this set keeps its subscription open across a plugin's last unwatch, which
 	// is what stops a plugin from silencing automation for the whole process.
 	internalWatches map[string]bool
+	onWatchDropped  func(kind, sessionID string, agentIDs []string, taskID string)
 	// store is the session-record metrics layer. It is created lazily because the
 	// official records directory may not exist yet.
 	store    *cache.Store
 	cacheErr error
 	// verifyWindow / verifyPoll override the keepalive closed-loop timings. Tests
 	// shorten them; production leaves them zero so the defaults apply.
-	verifyWindow time.Duration
-	verifyPoll   time.Duration
-	planner      PlannerActions
-	scheduler    SchedulerActions
-	updater      *updater.Manager
-	attach       AttachConfig
-	attachOpMu   sync.Mutex
+	verifyWindow         time.Duration
+	verifyPoll           time.Duration
+	planner              PlannerActions
+	scheduler            SchedulerActions
+	updater              *updater.Manager
+	hostUI               *HostUIManager
+	attach               AttachConfig
+	attachOpMu           sync.Mutex
+	reattachMu           sync.Mutex
+	reattachPending      bool
+	reattachRunning      bool
+	lastReattachDaily    bool
+	lastReattachDailySet bool
+	reattachFn           func(context.Context, AttachOptions) (*AttachResult, error)
 	// quota is the balance layer. It owns no timer: a plugin asks for a refresh and
 	// that is the only thing that makes a request.
 	quota *quotaService
@@ -215,6 +236,9 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 	ctx, cancel := context.WithCancel(context.Background())
 	service := &NativeService{db: db, kap: kap, bus: NewEventBus(), cwd: cwd, safe: safe, ctx: ctx, cancel: cancel, cache: map[string]cachedSession{}}
 	service.quota = newQuotaService(service)
+	if kap != nil {
+		kap.SetOnReplayRejected(service.handleReplayRejected)
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE automation_intents SET state='unknown',result='核心重启后无法确认原请求结果，不会自动重发',updated_at=? WHERE state IN ('pending','acknowledged') OR (kind='idle_keepalive' AND state='sent')`, storage.SortableTime(time.Now().UTC())); err != nil {
 		cancel()
 		return nil, err
@@ -274,6 +298,173 @@ func (s *NativeService) UseUpdater(manager *updater.Manager) {
 	s.mu.Lock()
 	s.updater = manager
 	s.mu.Unlock()
+}
+
+// UseOnWatchDropped registers a callback (typically plugins.Manager.DropWatch)
+// invoked when the official KAP server rejects a replayed subscription on
+// reconnect so plugin-layer reference counts stay consistent with NativeService.
+func (s *NativeService) UseOnWatchDropped(fn func(kind, sessionID string, agentIDs []string, taskID string)) {
+	s.watchMu.Lock()
+	s.onWatchDropped = fn
+	s.watchMu.Unlock()
+}
+
+// WatchActive reports whether the underlying KAP client currently tracks an
+// active subscription for the given session agent or background task.
+func (s *NativeService) WatchActive(kind, sessionID, agentID, taskID string) bool {
+	return s.WatchGen(kind, sessionID, agentID, taskID) != 0
+}
+
+// WatchGen reports the replay generation of the given subscription (0 when not
+// tracked), so callers can tell a fresh subscribe from an older one that a
+// reconnect replay may still be rejecting.
+func (s *NativeService) WatchGen(kind, sessionID, agentID, taskID string) uint64 {
+	if s == nil || s.kap == nil {
+		return 0
+	}
+	switch kind {
+	case "task":
+		return s.kap.TaskWatchGen(sessionID, agentID, taskID)
+	case "session":
+		return s.kap.SessionAgentWatchGen(sessionID, agentID)
+	default:
+		return 0
+	}
+}
+
+func (s *NativeService) handleReplayRejected(kind, sessionID string, agentIDs []string, taskID string) {
+	// Only the KAP replay loop knows which generation the official side
+	// actually rejected; this signature has no generation, so it falls back to
+	// the KAP view: entries still tracked by the client are treated as live and
+	// survive, entries the client already dropped are cleaned up here.
+	s.handleReplayRejectedGens(kind, sessionID, agentIDs, taskID, nil)
+}
+
+// handleReplayRejectedGens is the internal form the KAP client calls with the
+// rejected replay generations. Cleanup only clears entries still recorded at
+// that generation; a holder that re-subscribed with a newer generation keeps its
+// counts. The onWatchDropped notification fires for every rejection regardless,
+// because a plugin's DropWatch releases leases by generation and must learn
+// that the official side discarded the old one.
+func (s *NativeService) handleReplayRejectedGens(kind, sessionID string, agentIDs []string, taskID string, droppedGens map[string]uint64) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	s.watchOpMu.Lock()
+	var droppedAgents []string
+	shouldNotify := false
+	s.watchMu.Lock()
+	switch kind {
+	case "task":
+		tid := strings.TrimSpace(taskID)
+		aid := "main"
+		if len(agentIDs) > 0 && strings.TrimSpace(agentIDs[0]) != "" {
+			aid = strings.TrimSpace(agentIDs[0])
+		}
+		key := watchedTaskKey{sessionID: sid, agentID: aid, taskID: tid}
+		curGen := uint64(0)
+		if s.kap != nil {
+			curGen = s.kap.TaskWatchGen(sid, aid, tid)
+		}
+		storedGen := s.taskWatchGens[key]
+		if tid != "" && (curGen == 0 || curGen == droppedGens[aid]) && (droppedGens == nil || storedGen == droppedGens[aid] || storedGen == 0) {
+			delete(s.taskWatchRefs, key)
+			delete(s.taskWatchGens, key)
+			droppedAgents = []string{aid}
+			shouldNotify = true
+		}
+	case "session":
+		targets := agentIDs
+		if len(targets) == 0 {
+			targets = []string{"main"}
+		}
+		gens := s.agentWatchGens[sid]
+		for _, rawAid := range targets {
+			aid := strings.TrimSpace(rawAid)
+			if aid == "" {
+				continue
+			}
+			// Three signals must agree before counts are cleared: the replay
+			// frame named this generation, the KAP client still tracks it, and
+			// the recorded ref generation matches. A holder that re-subscribed
+			// with a newer generation survives a stale replay rejection.
+			storedGen := gens[aid]
+			curGen := uint64(0)
+			if s.kap != nil {
+				curGen = s.kap.SessionAgentWatchGen(sid, aid)
+			}
+			if droppedGens[aid] != 0 {
+				if storedGen != 0 && storedGen != droppedGens[aid] {
+					continue
+				}
+				if curGen != 0 && curGen != droppedGens[aid] {
+					continue
+				}
+			} else if curGen != 0 {
+				// The generation is unknown on this path. The client still
+				// tracks this agent, so the rejection may belong to an older
+				// replayed subscription; the live counts stay.
+				continue
+			}
+			droppedAgents = append(droppedAgents, aid)
+			delete(gens, aid)
+		}
+		if len(gens) == 0 {
+			delete(s.agentWatchGens, sid)
+		}
+		if len(droppedAgents) > 0 {
+			shouldNotify = true
+			if agents := s.agentWatchRefs[sid]; agents != nil {
+				removedRefs := 0
+				for _, aid := range droppedAgents {
+					if n := agents[aid]; n > 0 {
+						removedRefs += n
+						delete(agents, aid)
+					}
+					if aid == "main" {
+						delete(s.internalWatches, sid)
+						delete(s.internalWatchGens, sid)
+					}
+				}
+				if len(agents) == 0 {
+					delete(s.agentWatchRefs, sid)
+				}
+				if removedRefs > 0 {
+					if cur := s.watchRefs[sid]; cur > removedRefs {
+						s.watchRefs[sid] = cur - removedRefs
+					} else {
+						delete(s.watchRefs, sid)
+					}
+				}
+			} else {
+				for _, aid := range droppedAgents {
+					if aid == "main" {
+						delete(s.internalWatches, sid)
+						delete(s.internalWatchGens, sid)
+					}
+				}
+			}
+		}
+	}
+	cb := s.onWatchDropped
+	s.watchMu.Unlock()
+	s.watchOpMu.Unlock()
+	if shouldNotify && cb != nil {
+		cb(kind, sid, droppedAgents, taskID)
+	}
+}
+
+func (s *NativeService) UseHostUI(manager *HostUIManager) {
+	s.mu.Lock()
+	s.hostUI = manager
+	s.mu.Unlock()
+}
+
+func (s *NativeService) HostUI() *HostUIManager {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hostUI
 }
 
 func (s *NativeService) Events() *EventBus { return s.bus }
@@ -428,16 +619,112 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		return s.sessionDiff(ctx, stringInput(input, "id"))
 	case "sessions.watch":
 		id := stringInput(input, "id")
-		if err := s.WatchSession(id); err != nil {
+		agentIDs := stringSliceInput(input, "agentIds")
+		if len(agentIDs) == 0 {
+			agentIDs = stringSliceInput(input, "agent_ids")
+		}
+		if err := s.WatchSessionAgents(id, agentIDs); err != nil {
 			return nil, err
 		}
-		return map[string]any{"watching": true, "sessionId": id}, nil
+		res := map[string]any{"watching": true, "sessionId": id}
+		if len(agentIDs) > 0 {
+			res["agentIds"] = agentIDs
+		}
+		return res, nil
 	case "sessions.unwatch":
 		id := stringInput(input, "id")
-		s.UnwatchSession(id)
+		agentIDs := stringSliceInput(input, "agentIds")
+		if len(agentIDs) == 0 {
+			agentIDs = stringSliceInput(input, "agent_ids")
+		}
+		s.UnwatchSessionAgents(id, agentIDs)
 		return map[string]any{"watching": false, "sessionId": id}, nil
 	case "sessions.history":
 		return s.sessionHistory(ctx, input)
+	case "sessions.prompts":
+		return s.kap.Prompts(ctx, stringInput(input, "id"))
+	case "sessions.wait":
+		timeoutMS := intInput(input, "timeoutMs", -1)
+		if timeoutMS < 0 {
+			timeoutMS = intInput(input, "timeout_ms", 15000)
+		}
+		return s.kap.WaitSession(ctx, stringInput(input, "id"), timeoutMS)
+	case "sessions.continue":
+		return s.kap.ContinueSession(ctx, stringInput(input, "id"))
+	case "tools.list":
+		sid := stringInput(input, "sessionId")
+		if sid == "" {
+			sid = stringInput(input, "session_id")
+		}
+		return s.kap.Tools(ctx, sid)
+	case "mcp.servers":
+		return s.kap.MCPServers(ctx, stringInput(input, "cwd"))
+	case "mcp.test":
+		return s.kap.TestMCPServer(ctx, stringInput(input, "name"), stringInput(input, "cwd"))
+	case "tasks.list":
+		return s.sessionTasks(ctx, stringInput(input, "id"), stringInput(input, "status"))
+	case "tasks.watch":
+		id := stringInput(input, "id")
+		agentID := stringInput(input, "agentId")
+		if agentID == "" {
+			agentID = stringInput(input, "agent_id")
+		}
+		taskID := stringInput(input, "taskId")
+		if taskID == "" {
+			taskID = stringInput(input, "task_id")
+		}
+		var sinceOffset, tailBytes *int64
+		if v := intInput(input, "sinceOffset", -1); v >= 0 {
+			vv := int64(v)
+			sinceOffset = &vv
+		} else if v := intInput(input, "since_offset", -1); v >= 0 {
+			vv := int64(v)
+			sinceOffset = &vv
+		}
+		if v := intInput(input, "tailBytes", -1); v > 0 {
+			vv := int64(v)
+			tailBytes = &vv
+		} else if v := intInput(input, "tail_bytes", -1); v > 0 {
+			vv := int64(v)
+			tailBytes = &vv
+		}
+		task, err := s.WatchTask(ctx, id, agentID, taskID, sinceOffset, tailBytes)
+		if err != nil {
+			return nil, err
+		}
+		if agentID == "" {
+			agentID = "main"
+		}
+		res := map[string]any{"watching": true, "sessionId": id, "agentId": agentID, "taskId": taskID}
+		if task != nil {
+			res["task"] = task
+		}
+		return res, nil
+	case "tasks.unwatch":
+		id := stringInput(input, "id")
+		agentID := stringInput(input, "agentId")
+		if agentID == "" {
+			agentID = stringInput(input, "agent_id")
+		}
+		taskID := stringInput(input, "taskId")
+		if taskID == "" {
+			taskID = stringInput(input, "task_id")
+		}
+		s.UnwatchTask(id, agentID, taskID)
+		if agentID == "" {
+			agentID = "main"
+		}
+		return map[string]any{"watching": false, "sessionId": id, "agentId": agentID, "taskId": taskID}, nil
+	case "tasks.stop":
+		agentID := stringInput(input, "agentId")
+		if agentID == "" {
+			agentID = stringInput(input, "agent_id")
+		}
+		taskID := stringInput(input, "taskId")
+		if taskID == "" {
+			taskID = stringInput(input, "task_id")
+		}
+		return s.stopSessionTask(ctx, stringInput(input, "id"), agentID, taskID)
 	case "models.list":
 		models, err := s.kap.Models(ctx)
 		if err != nil {
@@ -557,6 +844,21 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		default:
 			return manager.Status(), nil
 		}
+	case "hostui.status", "hostui.check", "hostui.apply", "hostui.reset":
+		manager := s.HostUI()
+		if manager == nil {
+			return nil, errors.New("宿主 UI 热更新服务尚未启用")
+		}
+		switch action {
+		case "hostui.check":
+			return manager.Check(ctx)
+		case "hostui.apply":
+			return manager.Apply(ctx)
+		case "hostui.reset":
+			return manager.Reset(ctx)
+		default:
+			return manager.Status(), nil
+		}
 	case "contracts.status":
 		return s.ContractStatus(ctx), nil
 	case "contracts.report":
@@ -653,6 +955,22 @@ func rawJSON(raw json.RawMessage) any {
 func stringInput(input map[string]any, key string) string {
 	value, _ := input[key].(string)
 	return strings.TrimSpace(value)
+}
+
+func stringSliceInput(input map[string]any, key string) []string {
+	raw, ok := input[key].([]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if text, ok := item.(string); ok {
+			if trimmed := strings.TrimSpace(text); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
 }
 
 func (s *NativeService) plannerWorkspace(ctx context.Context, id string) (string, error) {
@@ -753,7 +1071,7 @@ func (s *NativeService) sessionHistory(ctx context.Context, input map[string]any
 	for _, turn := range page.Turns {
 		messages = append(messages, turnMessages(turn)...)
 		if turn.Error != nil {
-			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message})
+			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message, ErrorCode: turn.Error.Code})
 		}
 	}
 	var nextBefore *int64
@@ -823,6 +1141,11 @@ func (s *NativeService) sessionView(ctx context.Context, id string) (SessionView
 	previous := s.cache[id]
 	loaded.revision = previous.revision + 1
 	loaded.interactions = previous.interactions
+	loaded.tasks = previous.tasks
+	loaded.agent = previous.agent
+	loaded.todos = previous.todos
+	loaded.notices = previous.notices
+	loaded.turnsError = previous.turnsError
 	loaded.lastActivity = time.Now().UTC()
 	s.cache[id] = loaded
 	s.mu.Unlock()
@@ -842,9 +1165,33 @@ func (s *NativeService) sessionView(ctx context.Context, id string) (SessionView
 // otherwise both see a zero count, both answer success, and the loser's rollback
 // would leave a reference for a stream nobody subscribed to — a caller told it
 // is watching while no frame ever arrives.
+func (s *NativeService) ensureSessionCache(id string) bool {
+	if id == "" {
+		return false
+	}
+	s.mu.Lock()
+	_, ok := s.cache[id]
+	if !ok {
+		s.cache[id] = cachedSession{
+			session:      NativeSession{ID: id},
+			lastActivity: time.Now().UTC(),
+		}
+	}
+	s.mu.Unlock()
+	return !ok
+}
+
 func (s *NativeService) WatchSession(id string) error {
+	return s.WatchSessionAgents(id, nil)
+}
+
+func (s *NativeService) WatchSessionAgents(id string, agentIDs []string) error {
 	if id == "" {
 		return errors.New("缺少会话 ID")
+	}
+	targets := normalizeAgentIDs(agentIDs)
+	if len(targets) == 0 {
+		targets = []string{"main"}
 	}
 	s.watchOpMu.Lock()
 	defer s.watchOpMu.Unlock()
@@ -852,24 +1199,95 @@ func (s *NativeService) WatchSession(id string) error {
 	if s.watchRefs == nil {
 		s.watchRefs = map[string]int{}
 	}
-	first := s.watchRefs[id] == 0 && !s.internalWatches[id]
-	s.watchRefs[id] += 1
+	if s.agentWatchRefs == nil {
+		s.agentWatchRefs = map[string]map[string]int{}
+	}
+	if s.agentWatchRefs[id] == nil {
+		s.agentWatchRefs[id] = map[string]int{}
+	}
+	var addedAgents []string
+	for _, aid := range targets {
+		held := s.agentWatchRefs[id][aid] > 0 || (aid == "main" && s.internalWatches[id])
+		if held && s.kap != nil && !s.kap.HasSessionAgentWatch(id, aid) {
+			if old := s.agentWatchRefs[id][aid]; old > 0 {
+				if cur := s.watchRefs[id]; cur > old {
+					s.watchRefs[id] = cur - old
+				} else {
+					delete(s.watchRefs, id)
+				}
+				delete(s.agentWatchRefs[id], aid)
+			}
+			if aid == "main" {
+				delete(s.internalWatches, id)
+			}
+			held = false
+		}
+		if !held {
+			addedAgents = append(addedAgents, aid)
+		}
+		s.agentWatchRefs[id][aid] += 1
+		s.watchRefs[id] += 1
+	}
 	s.watchMu.Unlock()
-	if !first {
+
+	if len(addedAgents) == 0 {
+		s.ensureSessionCache(id)
 		return nil
 	}
-	if err := s.kap.Watch(id); err != nil {
-		// A failed first watch leaves no reference behind; otherwise a later
-		// retry would believe the stream is already open.
+	// Seed the cache before sending subscribe so initial snapshot frames
+	// (turns, task.list, agent) arriving immediately after ACK are never dropped.
+	createdCache := s.ensureSessionCache(id)
+	subscribeTargets := addedAgents
+	if len(subscribeTargets) == 1 && subscribeTargets[0] == "main" {
+		subscribeTargets = nil
+	}
+	if err := s.kap.WatchAgents(id, subscribeTargets); err != nil {
 		s.watchMu.Lock()
-		if s.watchRefs[id] == 1 {
-			delete(s.watchRefs, id)
-		} else if s.watchRefs[id] > 1 {
-			s.watchRefs[id] -= 1
+		for _, aid := range targets {
+			if s.agentWatchRefs[id][aid] <= 1 {
+				delete(s.agentWatchRefs[id], aid)
+			} else {
+				s.agentWatchRefs[id][aid] -= 1
+			}
+			if s.watchRefs[id] <= 1 {
+				delete(s.watchRefs, id)
+			} else {
+				s.watchRefs[id] -= 1
+			}
+		}
+		if len(s.agentWatchRefs[id]) == 0 {
+			delete(s.agentWatchRefs, id)
 		}
 		s.watchMu.Unlock()
+		if createdCache && !s.sessionHeld(id) {
+			s.mu.Lock()
+			if cur, exists := s.cache[id]; exists && cur.revision == 0 {
+				delete(s.cache, id)
+			}
+			s.mu.Unlock()
+		}
 		return err
 	}
+	s.watchMu.Lock()
+	if s.agentWatchGens == nil {
+		s.agentWatchGens = map[string]map[string]uint64{}
+	}
+	gens := s.agentWatchGens[id]
+	if gens == nil {
+		gens = map[string]uint64{}
+		s.agentWatchGens[id] = gens
+	}
+	for _, aid := range addedAgents {
+		if gen := s.kap.SessionAgentWatchGen(id, aid); gen != 0 {
+			gens[aid] = gen
+		} else {
+			delete(gens, aid)
+		}
+	}
+	if len(gens) == 0 {
+		delete(s.agentWatchGens, id)
+	}
+	s.watchMu.Unlock()
 	return nil
 }
 
@@ -879,12 +1297,56 @@ func (s *NativeService) WatchSession(id string) error {
 // Releasing an id that was never watched is a no-op, which makes teardown safe
 // to run on every path.
 func (s *NativeService) UnwatchSession(id string) {
+	s.UnwatchSessionAgents(id, nil)
+}
+
+func (s *NativeService) UnwatchSessionAgents(id string, agentIDs []string) {
 	if id == "" {
 		return
 	}
+	targets := normalizeAgentIDs(agentIDs)
+	if len(targets) == 0 {
+		targets = []string{"main"}
+	}
 	s.watchOpMu.Lock()
 	defer s.watchOpMu.Unlock()
-	s.releaseRef(id, false)
+	s.watchMu.Lock()
+	var droppedAgents []string
+	released := 0
+	if agents := s.agentWatchRefs[id]; agents != nil {
+		for _, aid := range targets {
+			if refs := agents[aid]; refs > 1 {
+				agents[aid] = refs - 1
+				released++
+			} else if refs == 1 {
+				delete(agents, aid)
+				if !(aid == "main" && s.internalWatches[id]) {
+					droppedAgents = append(droppedAgents, aid)
+				}
+				released++
+			}
+		}
+		if len(agents) == 0 {
+			delete(s.agentWatchRefs, id)
+		}
+	}
+	if released > 0 {
+		if refs := s.watchRefs[id]; refs > released {
+			s.watchRefs[id] = refs - released
+		} else {
+			delete(s.watchRefs, id)
+		}
+	}
+	empty := s.watchRefs[id] == 0 && !s.internalWatches[id]
+	s.watchMu.Unlock()
+	if released == 0 {
+		return
+	}
+	if empty {
+		s.kap.Unwatch(id)
+	} else if len(droppedAgents) > 0 {
+		s.kap.UnwatchAgents(id, droppedAgents)
+	}
 }
 
 // releaseRef drops one reference and, when nothing holds the session any more,
@@ -893,24 +1355,126 @@ func (s *NativeService) UnwatchSession(id string) {
 // unrelated module's subscription look ended.
 func (s *NativeService) releaseRef(id string, internal bool) {
 	s.watchMu.Lock()
-	held := true
+	held := false
+	dropMain := false
 	if internal {
-		if !s.internalWatches[id] {
-			held = false
+		if s.internalWatches[id] {
+			held = true
+			delete(s.internalWatches, id)
+			if s.agentWatchRefs[id]["main"] == 0 {
+				dropMain = true
+			}
 		}
-		delete(s.internalWatches, id)
-	} else if refs := s.watchRefs[id]; refs > 1 {
-		s.watchRefs[id] = refs - 1
-	} else if refs == 1 {
-		delete(s.watchRefs, id)
-	} else {
-		held = false
+	} else if agents := s.agentWatchRefs[id]; agents != nil && agents["main"] > 0 {
+		held = true
+		if agents["main"] > 1 {
+			agents["main"] -= 1
+		} else {
+			delete(agents, "main")
+			if len(agents) == 0 {
+				delete(s.agentWatchRefs, id)
+			}
+			if !s.internalWatches[id] {
+				dropMain = true
+			}
+		}
+		if s.watchRefs[id] > 1 {
+			s.watchRefs[id] -= 1
+		} else {
+			delete(s.watchRefs, id)
+		}
 	}
 	empty := s.watchRefs[id] == 0 && !s.internalWatches[id]
 	s.watchMu.Unlock()
-	if held && empty {
-		s.kap.Unwatch(id)
+	if !held {
+		return
 	}
+	if empty {
+		s.kap.Unwatch(id)
+	} else if dropMain {
+		s.kap.UnwatchAgents(id, []string{"main"})
+	}
+}
+
+func (s *NativeService) WatchTask(ctx context.Context, sessionID, agentID, taskID string, sinceOffset, tailBytes *int64) (*NativeTask, error) {
+	sid := strings.TrimSpace(sessionID)
+	tid := strings.TrimSpace(taskID)
+	if sid == "" || tid == "" {
+		return nil, errors.New("缺少会话 ID 或任务 ID")
+	}
+	aid := strings.TrimSpace(agentID)
+	if aid == "" {
+		aid = "main"
+	}
+	key := watchedTaskKey{sessionID: sid, agentID: aid, taskID: tid}
+	s.watchOpMu.Lock()
+	defer s.watchOpMu.Unlock()
+	s.watchMu.Lock()
+	if s.taskWatchRefs == nil {
+		s.taskWatchRefs = map[watchedTaskKey]int{}
+	}
+	first := s.taskWatchRefs[key] == 0
+	if !first && s.kap != nil && s.kap.TaskWatchGen(sid, aid, tid) == 0 {
+		s.taskWatchRefs[key] = 0
+		first = true
+	}
+	s.taskWatchRefs[key] += 1
+	s.watchMu.Unlock()
+	if !first {
+		return nil, nil
+	}
+	task, err := s.kap.WatchTask(ctx, sid, aid, tid, sinceOffset, tailBytes)
+	if err != nil {
+		s.watchMu.Lock()
+		if s.taskWatchRefs[key] <= 1 {
+			delete(s.taskWatchRefs, key)
+		} else {
+			s.taskWatchRefs[key] -= 1
+		}
+		s.watchMu.Unlock()
+		return nil, err
+	}
+	s.watchMu.Lock()
+	if s.taskWatchGens == nil {
+		s.taskWatchGens = map[watchedTaskKey]uint64{}
+	}
+	if gen := s.kap.TaskWatchGen(sid, aid, tid); gen != 0 {
+		s.taskWatchGens[key] = gen
+	} else {
+		delete(s.taskWatchGens, key)
+	}
+	s.watchMu.Unlock()
+	return task, nil
+}
+
+func (s *NativeService) UnwatchTask(sessionID, agentID, taskID string) {
+	sid := strings.TrimSpace(sessionID)
+	tid := strings.TrimSpace(taskID)
+	if sid == "" || tid == "" {
+		return
+	}
+	aid := strings.TrimSpace(agentID)
+	if aid == "" {
+		aid = "main"
+	}
+	key := watchedTaskKey{sessionID: sid, agentID: aid, taskID: tid}
+	s.watchOpMu.Lock()
+	defer s.watchOpMu.Unlock()
+	s.watchMu.Lock()
+	refs := s.taskWatchRefs[key]
+	if refs <= 0 {
+		s.watchMu.Unlock()
+		return
+	}
+	if refs > 1 {
+		s.taskWatchRefs[key] = refs - 1
+		s.watchMu.Unlock()
+		return
+	}
+	delete(s.taskWatchRefs, key)
+	delete(s.taskWatchGens, key)
+	s.watchMu.Unlock()
+	s.kap.UnwatchTask(sid, aid, tid)
 }
 
 // WatchSessionInternal records an internal module's lasting interest in a
@@ -929,10 +1493,22 @@ func (s *NativeService) WatchSessionInternal(id string) error {
 	if s.internalWatches == nil {
 		s.internalWatches = map[string]bool{}
 	}
-	first := !s.internalWatches[id] && s.watchRefs[id] == 0
+	mainHeld := s.internalWatches[id] || s.agentWatchRefs[id]["main"] > 0
+	if mainHeld && s.kap != nil && !s.kap.HasSessionAgentWatch(id, "main") {
+		if old := s.agentWatchRefs[id]["main"]; old > 0 {
+			if cur := s.watchRefs[id]; cur > old {
+				s.watchRefs[id] = cur - old
+			} else {
+				delete(s.watchRefs, id)
+			}
+			delete(s.agentWatchRefs[id], "main")
+		}
+		mainHeld = false
+	}
 	s.internalWatches[id] = true
 	s.watchMu.Unlock()
-	if !first {
+	if mainHeld {
+		s.ensureSessionCache(id)
 		return nil
 	}
 	if err := s.kap.Watch(id); err != nil {
@@ -941,6 +1517,17 @@ func (s *NativeService) WatchSessionInternal(id string) error {
 		s.watchMu.Unlock()
 		return err
 	}
+	s.watchMu.Lock()
+	if s.internalWatchGens == nil {
+		s.internalWatchGens = map[string]uint64{}
+	}
+	if gen := s.kap.SessionAgentWatchGen(id, "main"); gen != 0 {
+		s.internalWatchGens[id] = gen
+	} else {
+		delete(s.internalWatchGens, id)
+	}
+	s.watchMu.Unlock()
+	s.ensureSessionCache(id)
 	return nil
 }
 
@@ -979,8 +1566,105 @@ func (s *NativeService) sessionHeld(id string) bool {
 	return s.watchRefs[id] > 0 || s.internalWatches[id]
 }
 
+func (s *NativeService) sessionTasks(ctx context.Context, sessionID, statusFilter string) (map[string]any, error) {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return nil, errors.New("缺少会话 ID")
+	}
+	s.mu.Lock()
+	cached, hasCache := s.cache[id]
+	var tasks []NativeTask
+	if hasCache && len(cached.tasks) > 0 {
+		tasks = sortedTasks(cached.tasks)
+	}
+	s.mu.Unlock()
+	if len(tasks) == 0 {
+		if legacy, err := s.kap.LegacySessionTasks(ctx, id, statusFilter); err == nil {
+			tasks = legacy
+		}
+	}
+	filter := strings.TrimSpace(statusFilter)
+	if filter != "" && len(tasks) > 0 {
+		filtered := make([]NativeTask, 0, len(tasks))
+		for _, task := range tasks {
+			if task.Status == filter {
+				filtered = append(filtered, task)
+			}
+		}
+		tasks = filtered
+	}
+	if tasks == nil {
+		tasks = []NativeTask{}
+	}
+	return map[string]any{"items": tasks, "tasks": tasks, "total": len(tasks)}, nil
+}
+
+func (s *NativeService) stopSessionTask(ctx context.Context, sessionID, agentID, taskID string) (any, error) {
+	sid := strings.TrimSpace(sessionID)
+	tid := strings.TrimSpace(taskID)
+	if sid == "" || tid == "" {
+		return nil, errors.New("缺少会话 ID 或任务 ID")
+	}
+	aid := strings.TrimSpace(agentID)
+	if aid == "" {
+		s.mu.Lock()
+		if cached, ok := s.cache[sid]; ok {
+			if existing, found := cached.tasks[tid]; found && existing.AgentID != "" {
+				aid = existing.AgentID
+			}
+		}
+		s.mu.Unlock()
+	}
+	if aid == "" {
+		aid = "main"
+	}
+	task, wsErr := s.kap.StopTaskWS(ctx, sid, aid, tid)
+	if wsErr == nil {
+		if task != nil {
+			s.mu.Lock()
+			if cached, ok := s.cache[sid]; ok {
+				if cached.tasks == nil {
+					cached.tasks = map[string]NativeTask{}
+				} else {
+					cached.tasks = maps.Clone(cached.tasks)
+				}
+				cached.tasks[tid] = *task
+				s.cache[sid] = cached
+			}
+			s.mu.Unlock()
+		}
+		return map[string]any{"stopped": true, "task": task}, nil
+	}
+	var native *NativeError
+	if errors.As(wsErr, &native) {
+		return nil, wsErr
+	}
+	legacy, legacyErr := s.kap.LegacyCancelTask(ctx, sid, tid)
+	if legacyErr == nil {
+		return legacy, nil
+	}
+	return nil, wsErr
+}
+
+func sortedTasks(taskMap map[string]NativeTask) []NativeTask {
+	if len(taskMap) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(taskMap))
+	for id := range taskMap {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	out := make([]NativeTask, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, taskMap[id])
+	}
+	return out
+}
+
 func sessionViewFromCache(cache cachedSession) SessionView {
 	messages := []NativeMessage{}
+	turns := make([]NativeTurnMeta, 0, len(cache.turns))
 	for index, turn := range cache.turns {
 		current := turnMessages(turn)
 		if index != len(cache.turns)-1 || !cache.session.MainTurnActive && !cache.session.Busy {
@@ -990,11 +1674,38 @@ func sessionViewFromCache(cache cachedSession) SessionView {
 		}
 		messages = append(messages, current...)
 		if turn.Error != nil {
-			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message})
+			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message, ErrorCode: turn.Error.Code})
 		}
+		turns = append(turns, NativeTurnMeta{
+			TurnID:       turn.TurnID,
+			Ordinal:      turn.Ordinal,
+			Kind:         turn.Kind,
+			Status:       turn.Status,
+			Outcome:      turn.Outcome,
+			EndReason:    turn.EndReason,
+			Continuation: turn.Continuation,
+			StartedAt:    turn.StartedAt,
+			EndedAt:      turn.EndedAt,
+			DurationMS:   turn.DurationMS,
+			Error:        turn.Error,
+			Usage:        turn.Usage,
+			Steps:        turn.Steps,
+			Retry:        turn.Retry,
+		})
 	}
 	approvals := turnApprovalsWithInteractions(cache.turns, cache.interactions)
-	return SessionView{Session: cache.session, Messages: messages, Approvals: approvals, Goal: cache.goal}
+	return SessionView{
+		Session:    cache.session,
+		Messages:   messages,
+		Approvals:  approvals,
+		Goal:       cache.goal,
+		Turns:      turns,
+		Tasks:      sortedTasks(cache.tasks),
+		Agent:      cache.agent,
+		Todos:      cache.todos,
+		Notices:    cache.notices,
+		TurnsError: cache.turnsError,
+	}
 }
 
 func boundedText(value any, limit int) string {
@@ -1079,7 +1790,17 @@ func toolCallFromItem(id string, item NativeItem) NativeToolCall {
 	if item.Error != nil {
 		output = item.Error
 	}
-	return NativeToolCall{ID: id, Name: item.Name, Status: status, Input: boundedToolValue(input), Output: boundedToolValue(output), Duration: item.Duration}
+	return NativeToolCall{
+		ID:        id,
+		Name:      item.Name,
+		Status:    status,
+		Input:     boundedToolValue(input),
+		Output:    boundedToolValue(output),
+		Duration:  item.Duration,
+		StartedAt: item.StartedAt,
+		EndedAt:   item.EndedAt,
+		TaskID:    item.TaskID,
+	}
 }
 
 func boundedToolValue(value any) any {
@@ -1186,7 +1907,69 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 	if frame.SessionID == "" {
 		return
 	}
-	if frame.AgentID != "" && frame.AgentID != "main" {
+	if frame.Type == "task.output" {
+		const maxTaskOutputChunkBytes = 65536
+		text := frame.Text
+		offset := frame.Offset
+		if len(text) <= maxTaskOutputChunkBytes {
+			s.bus.Publish("session:"+frame.SessionID, map[string]any{
+				"type":      "task.output",
+				"sessionId": frame.SessionID,
+				"agentId":   frame.AgentID,
+				"taskId":    frame.TaskID,
+				"offset":    offset,
+				"text":      text,
+			})
+			return
+		}
+		// Split oversized output along valid UTF-8 rune boundaries while advancing
+		// the byte offset by each emitted chunk's exact length, preserving full
+		// byte-offset continuity for downstream subscribers.
+		for len(text) > 0 {
+			cut := maxTaskOutputChunkBytes
+			if cut >= len(text) {
+				cut = len(text)
+			} else {
+				for cut > 0 && !utf8.RuneStart(text[cut]) {
+					cut--
+				}
+				if cut == 0 {
+					_, size := utf8.DecodeRuneInString(text)
+					if size <= 0 {
+						size = 1
+					}
+					cut = size
+				}
+			}
+			chunk := text[:cut]
+			s.bus.Publish("session:"+frame.SessionID, map[string]any{
+				"type":      "task.output",
+				"sessionId": frame.SessionID,
+				"agentId":   frame.AgentID,
+				"taskId":    frame.TaskID,
+				"offset":    offset,
+				"text":      chunk,
+			})
+			offset += int64(len(chunk))
+			text = text[cut:]
+		}
+		return
+	}
+	isSubagent := frame.AgentID != "" && frame.AgentID != "main"
+	if isSubagent {
+		if frame.Type == "task" || frame.Type == "task.list" {
+			s.mu.Lock()
+			if cache, ok := s.cache[frame.SessionID]; ok {
+				applyTaskFrameToCache(&cache, frame)
+				cache.revision++
+				cache.lastActivity = time.Now().UTC()
+				s.cache[frame.SessionID] = cache
+				s.mu.Unlock()
+				s.bus.Publish("session:"+frame.SessionID, sessionViewFromCache(cache))
+			} else {
+				s.mu.Unlock()
+			}
+		}
 		s.publishActivity(frame)
 		return
 	}
@@ -1198,6 +1981,12 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		switch frame.Type {
 		case "turns":
 			cache.turns = frame.Turns
+			cache.turnsError = ""
+		case "turns.failed":
+			cache.turnsError = frame.Msg
+			if cache.turnsError == "" {
+				cache.turnsError = fmt.Sprintf("会话内容加载失败（%d）", frame.CodeInt())
+			}
 		case "turn.started", "turn.ended":
 			cache.turns = slices.Clone(cache.turns)
 			found := false
@@ -1206,6 +1995,12 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					updated := frame.Turn
 					if len(updated.Items) == 0 {
 						updated.Items = cache.turns[index].Items
+					}
+					if len(updated.Steps) == 0 {
+						updated.Steps = cache.turns[index].Steps
+					}
+					if updated.Usage == nil {
+						updated.Usage = cache.turns[index].Usage
 					}
 					if updated.Error == nil {
 						updated.Error = cache.turns[index].Error
@@ -1220,9 +2015,42 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			}
 			cache.session.Busy = frame.Type == "turn.started"
 			cache.session.MainTurnActive = cache.session.Busy
-			if frame.Type == "turn.ended" {
+			if frame.Type == "turn.started" {
+				cache.session.Activity = "turn"
+			} else {
+				cache.session.Activity = "idle"
 				cache.session.PendingInteraction = "none"
 				cache.interactions = nil
+			}
+		case "turn.updated":
+			for index := range cache.turns {
+				if cache.turns[index].TurnID != frame.TurnID {
+					continue
+				}
+				cache.turns = slices.Clone(cache.turns)
+				turn := cache.turns[index]
+				if frame.Step != nil {
+					steps := slices.Clone(turn.Steps)
+					replaced := false
+					for stepIdx := range steps {
+						if steps[stepIdx].Index == frame.Step.Index {
+							steps[stepIdx] = *frame.Step
+							replaced = true
+							break
+						}
+					}
+					if !replaced {
+						steps = append(steps, *frame.Step)
+					}
+					turn.Steps = steps
+				}
+				if len(bytes.TrimSpace(frame.Retry)) == 0 || string(bytes.TrimSpace(frame.Retry)) == "null" {
+					turn.Retry = nil
+				} else {
+					turn.Retry = append(json.RawMessage(nil), frame.Retry...)
+				}
+				cache.turns[index] = turn
+				break
 			}
 		case "interaction":
 			if frame.NativeInteraction.ID != "" {
@@ -1232,7 +2060,58 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					cache.interactions = maps.Clone(cache.interactions)
 				}
 				cache.interactions[frame.NativeInteraction.ID] = frame.NativeInteraction
+				pendingKind := "none"
+				for _, item := range cache.interactions {
+					if item.Status != "ended" {
+						if item.Kind == "approval" {
+							pendingKind = "approval"
+							break
+						}
+						if item.Kind == "question" {
+							pendingKind = "question"
+						}
+					}
+				}
+				cache.session.PendingInteraction = pendingKind
 			}
+		case "task.list", "task":
+			applyTaskFrameToCache(&cache, frame)
+		case "agent":
+			agentState := frame.AsAgentState()
+			cache.agent = &agentState
+			if agentState.Model != "" {
+				cache.session.Model = agentState.Model
+			}
+			if agentState.Status != "" {
+				cache.session.Status = agentState.Status
+				if agentState.Status == "running" {
+					cache.session.Busy = true
+					cache.session.MainTurnActive = true
+					cache.session.Activity = "turn"
+				} else if agentState.Status == "idle" {
+					cache.session.MainTurnActive = false
+				}
+			}
+		case "context":
+			if frame.ContextTokens != nil {
+				usage := &NativeUsage{ContextTokens: *frame.ContextTokens}
+				if frame.MaxContextTokens != nil {
+					limit := *frame.MaxContextTokens
+					usage.ContextLimit = &limit
+				} else if cache.session.Usage != nil {
+					usage.ContextLimit = cache.session.Usage.ContextLimit
+				}
+				cache.session.Usage = usage
+			}
+		case "todo":
+			cache.todos = slices.Clone(frame.TodoItems)
+		case "notice":
+			notice := frame.AsNotice()
+			notices := append(slices.Clone(cache.notices), notice)
+			if len(notices) > 20 {
+				notices = notices[len(notices)-20:]
+			}
+			cache.notices = notices
 		case "item.started", "item.ended", "item.updated", "item.delta", "item.removed", "reasoning.delta", "thinking.delta":
 			for turnIndex := range cache.turns {
 				if cache.turns[turnIndex].TurnID != frame.TurnID {
@@ -1316,6 +2195,54 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 	// lock above because the panel must not be able to keep the session cache
 	// locked while it renders.
 	s.publishActivity(frame)
+}
+
+func applyTaskFrameToCache(cache *cachedSession, frame NativeFrame) {
+	agentID := frame.AgentID
+	if agentID == "" {
+		agentID = "main"
+	}
+	if cache.tasks == nil {
+		cache.tasks = map[string]NativeTask{}
+	} else {
+		cache.tasks = maps.Clone(cache.tasks)
+	}
+	switch frame.Type {
+	case "task.list":
+		for id, existing := range cache.tasks {
+			existingAgent := existing.AgentID
+			if existingAgent == "" {
+				existingAgent = "main"
+			}
+			if existingAgent == agentID {
+				delete(cache.tasks, id)
+			}
+		}
+		for _, task := range frame.Tasks {
+			if task.TaskID == "" {
+				continue
+			}
+			if task.SessionID == "" {
+				task.SessionID = frame.SessionID
+			}
+			if task.AgentID == "" {
+				task.AgentID = agentID
+			}
+			cache.tasks[task.TaskID] = task
+		}
+	case "task":
+		task := frame.AsTask()
+		if task.TaskID == "" {
+			return
+		}
+		if task.SessionID == "" {
+			task.SessionID = frame.SessionID
+		}
+		if task.AgentID == "" {
+			task.AgentID = agentID
+		}
+		cache.tasks[task.TaskID] = task
+	}
 }
 
 func (s *NativeService) createSession(ctx context.Context, input map[string]any) (NativeSession, error) {

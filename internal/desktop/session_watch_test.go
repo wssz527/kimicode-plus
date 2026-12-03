@@ -93,13 +93,22 @@ func watchService(t *testing.T) (*NativeService, *watchFrames) {
 				return
 			}
 			var frame struct {
-				Type string `json:"type"`
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
 			}
 			if json.Unmarshal(data, &frame) != nil {
 				continue
 			}
 			if frame.Type == "subscribe" || frame.Type == "unsubscribe" {
 				frames.add(frame.Type)
+			}
+			if frame.Type == "subscribe" && frame.RequestID != "" {
+				resp, _ := json.Marshal(map[string]any{
+					"type":       "response",
+					"request_id": frame.RequestID,
+					"code":       0,
+				})
+				_ = conn.Write(context.Background(), websocket.MessageText, resp)
 			}
 		}
 	}))

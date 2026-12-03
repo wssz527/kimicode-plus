@@ -103,6 +103,27 @@ const ACTION_CAPABILITY: Record<string, string> = {
   "schedule.prefs": "schedule:manage",
   "schedule.checkGit": "schedule:manage",
   "schedule.archiveRun": "schedule:manage",
+
+  // Stage 2 core actions (aligned with internal/plugins/capability.go).
+  "sessions.prompts": "sessions:read",
+  "sessions.wait": "sessions:read",
+  "sessions.continue": "sessions:send",
+  "tools.list": "sessions:read",
+  "mcp.servers": "sessions:read",
+  "mcp.test": "mcp:probe",
+  "tasks.list": "sessions:read",
+  "tasks.watch": "sessions:read",
+  "tasks.unwatch": "sessions:read",
+  "tasks.stop": "sessions:abort",
+  "recovery.get": "metrics:read",
+  "recovery.check": "recovery:manage",
+  "recovery.watch": "recovery:manage",
+  "recovery.unwatch": "recovery:manage",
+  "accounts.list": "accounts:read",
+  "accounts.refreshQuotas": "accounts:read",
+  "accounts.switchPreflight": "accounts:manage",
+  "accounts.switch": "accounts:manage",
+  "accounts.cancelPending": "accounts:manage",
 };
 
 export function createBridge(options: BridgeOptions): Bridge {

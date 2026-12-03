@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,10 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"time"
-
-	"enhancedkimi/internal/webassets"
 )
 
 //go:embed assets/bootstrap.js
@@ -36,9 +32,7 @@ var rendererSource string
 //go:embed assets/provider_enhance.js
 var providerEnhanceSource string
 
-// rendererBundle wraps both scripts in a single function expression because
-// bootstrap.js evaluates `'(' + options.rendererSource + ')(config)'`.
-var rendererBundle = "function(options) {\n" + providerEnhanceSource + "\n" + rendererSource + "\nreturn installNativeRenderer(options);\n}"
+var rendererBundle = buildRendererBundle(providerEnhanceSource, rendererSource)
 
 type AttachOptions struct {
 	// Profile narrows discovery to one isolated instance launched with this
@@ -86,6 +80,7 @@ type AttachResult struct {
 	DebugPortWarning  string `json:"debugPortWarning,omitempty"`
 	MainBridgeWarning string `json:"mainBridgeWarning,omitempty"`
 	attachKey         string
+	bundleHash        string
 	hostStarted       string
 	stateRecorded     bool
 }
@@ -103,12 +98,17 @@ const (
 // bootstrapConfig assembles the payload the host receives. The macOS path learns
 // the core's runtime record so it can renew its session; without a data
 // directory the record path is unknown and is omitted rather than sent empty.
-func bootstrapConfig(options AttachOptions, expectedApp, reportedApp, electron, moduleSource, cssSource string) (map[string]any, error) {
+func bootstrapConfig(options AttachOptions, expectedApp, reportedApp, electron string, assets HostUIAssets) (map[string]any, error) {
 	config := map[string]any{
 		"coreURL": options.CoreURL, "pairingToken": options.PairingToken,
 		"expectedApp": expectedApp, "expectedElectron": electron,
-		"reportedApp":  reportedApp,
-		"moduleSource": moduleSource, "cssSource": cssSource, "rendererSource": rendererBundle,
+		"reportedApp":    reportedApp,
+		"moduleSource":   assets.ModuleJS,
+		"cssSource":      assets.CSS,
+		"rendererSource": assets.RendererBundle,
+		"bundleHash":     assets.BundleHash,
+		"hostUiSource":   assets.Source,
+		"hostUiVersion":  assets.Version,
 	}
 	if options.CoreVersion != "" {
 		config["coreVersion"] = options.CoreVersion
@@ -487,7 +487,11 @@ func attachDarwinHost(ctx context.Context, info ProcessInfo, options AttachOptio
 	if err := verifyProcess(ctx, info); err != nil {
 		return nil, err
 	}
-	key := darwinAttachKey(info, options)
+	resolved, err := ResolveHostUIAssets(options.DataDir, options.CoreVersion, DefaultHostUIKeys())
+	if err != nil {
+		return nil, err
+	}
+	key := darwinAttachKeyWithHash(info, options, resolved.BundleHash)
 	if options.SkipCurrent && attachStateMatchesLiveCore(ctx, options.DataDir, ReadAttachState(options.DataDir), key, options) {
 		return nil, nil
 	}
@@ -507,14 +511,18 @@ func attachDarwinHost(ctx context.Context, info ProcessInfo, options AttachOptio
 	if err != nil {
 		return nil, err
 	}
-	return runDarwinCDPAttachWithPrevious(attachCtx, cdp, info, options, key, prevInstalled)
+	return runDarwinCDPAttachWithAssets(attachCtx, cdp, info, options, key, prevInstalled, &resolved)
 }
 
 func runDarwinCDPAttach(attachCtx context.Context, cdp darwinCDPSession, info ProcessInfo, options AttachOptions, key string) (result *AttachResult, retErr error) {
-	return runDarwinCDPAttachWithPrevious(attachCtx, cdp, info, options, key, nil)
+	return runDarwinCDPAttachWithAssets(attachCtx, cdp, info, options, key, nil, nil)
 }
 
 func runDarwinCDPAttachWithPrevious(attachCtx context.Context, cdp darwinCDPSession, info ProcessInfo, options AttachOptions, key string, prevInstalled map[string]any) (result *AttachResult, retErr error) {
+	return runDarwinCDPAttachWithAssets(attachCtx, cdp, info, options, key, prevInstalled, nil)
+}
+
+func runDarwinCDPAttachWithAssets(attachCtx context.Context, cdp darwinCDPSession, info ProcessInfo, options AttachOptions, key string, prevInstalled map[string]any, preResolved *HostUIAssets) (result *AttachResult, retErr error) {
 	pid := info.PID
 	succeeded := false
 	bridgeTouched := false
@@ -593,34 +601,67 @@ func runDarwinCDPAttachWithPrevious(attachCtx context.Context, cdp darwinCDPSess
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	assets := webassets.FS()
-	moduleSource, err := fs.ReadFile(assets, "host/enhancement.js")
+	var resolved HostUIAssets
+	if preResolved != nil {
+		resolved = *preResolved
+	} else {
+		var resErr error
+		resolved, resErr = ResolveHostUIAssets(options.DataDir, options.CoreVersion, DefaultHostUIKeys())
+		if resErr != nil {
+			return nil, resErr
+		}
+	}
+	tryEval := func(evalCtx context.Context, assets HostUIAssets) (AttachResult, error) {
+		config, cfgErr := bootstrapConfig(options, realAppVersion, contract.AppVersion, contract.Electron, assets)
+		if cfgErr != nil {
+			return AttachResult{}, cfgErr
+		}
+		encoded, encErr := json.Marshal(config)
+		if encErr != nil {
+			return AttachResult{}, encErr
+		}
+		bridgeTouched = true
+		evalRaw, evalErr := cdp.Evaluate(evalCtx, "("+bootstrapSource+")("+string(encoded)+")")
+		if evalErr != nil {
+			return AttachResult{}, evalErr
+		}
+		var out AttachResult
+		if unmarshalErr := json.Unmarshal(evalRaw, &out); unmarshalErr != nil {
+			return AttachResult{}, unmarshalErr
+		}
+		if out.Status != "installed" || out.Transport != "main-loopback-rpc" || out.Protocol != 1 {
+			return AttachResult{}, errors.New("宿主没有确认正式 RPC 已挂载")
+		}
+		return out, nil
+	}
+	firstCtx, firstCancel := hostUIEvalContext(attachCtx, resolved.Source == "hot-update")
+	attached, err := tryEval(firstCtx, resolved)
+	firstCancel()
+	if err != nil && resolved.Source == "hot-update" && !isHostUIApplyReattach(attachCtx) && !errors.Is(attachCtx.Err(), context.Canceled) {
+		retryCtx, retryCancel := hostUIFallbackContext(attachCtx)
+		cleanupCtx, cleanupCancel := context.WithTimeout(retryCtx, 3*time.Second)
+		_, _ = cdp.Evaluate(cleanupCtx, `(async()=>{if(globalThis.__ekdNative?.cleanup){await globalThis.__ekdNative.cleanup();return true;}return false;})()`)
+		cleanupCancel()
+		quarantineReason := "外部 host-ui 资源包注入宿主失败，已隔离并回退内嵌版本：" + err.Error()
+		if quarantineErr := QuarantineFailedHostUIBundle(options.DataDir, resolved.ContentDigest, quarantineReason); quarantineErr != nil {
+			quarantineReason = errors.Join(errors.New(quarantineReason), fmt.Errorf("隔离失败的外部界面包失败：%w", quarantineErr)).Error()
+		}
+		if embedded, embErr := resolveEmbeddedHostUIAssets(quarantineReason); embErr == nil {
+			if retryAttached, retryErr := tryEval(retryCtx, embedded); retryErr == nil {
+				resolved = embedded
+				key = darwinAttachKeyWithHash(info, options, resolved.BundleHash)
+				attached = retryAttached
+				err = nil
+			} else {
+				err = errors.Join(err, fmt.Errorf("回退内嵌界面包重试仍失败：%w", retryErr))
+			}
+		} else {
+			err = errors.Join(err, fmt.Errorf("隔离外部界面包后加载内嵌版本失败：%w", embErr))
+		}
+		retryCancel()
+	}
 	if err != nil {
 		return nil, err
-	}
-	cssSource, err := fs.ReadFile(assets, "host/enhancement.css")
-	if err != nil {
-		return nil, err
-	}
-	config, err := bootstrapConfig(options, realAppVersion, contract.AppVersion, contract.Electron, string(moduleSource), string(cssSource))
-	if err != nil {
-		return nil, err
-	}
-	encoded, err := json.Marshal(config)
-	if err != nil {
-		return nil, err
-	}
-	bridgeTouched = true
-	raw, err = cdp.Evaluate(attachCtx, "("+bootstrapSource+")("+string(encoded)+")")
-	if err != nil {
-		return nil, err
-	}
-	var attached AttachResult
-	if err = json.Unmarshal(raw, &attached); err != nil {
-		return nil, err
-	}
-	if attached.Status != "installed" || attached.Transport != "main-loopback-rpc" || attached.Protocol != 1 {
-		return nil, errors.New("宿主没有确认正式 RPC 已挂载")
 	}
 	attached.AppVersion = contract.AppVersion
 	attached.Electron = contract.Electron
@@ -630,37 +671,25 @@ func runDarwinCDPAttachWithPrevious(attachCtx context.Context, cdp darwinCDPSess
 	attached.DOMRevision = contract.DOMRevision
 	attached.Daily = options.Profile == ""
 	attached.Platform = "darwin"
+	attached.bundleHash = resolved.BundleHash
 	attached.attachKey = key
+	if attached.attachKey == "" {
+		attached.attachKey = darwinAttachKeyWithHash(info, options, resolved.BundleHash)
+	}
 	attached.hostStarted = info.Started
 	succeeded = true
 	return &attached, nil
 }
 
-var (
-	injectBundleHashOnce sync.Once
-	injectBundleHashVal  string
-)
-
 func injectBundleHash() string {
-	injectBundleHashOnce.Do(func() {
-		h := sha256.New()
-		h.Write([]byte(bootstrapSource))
-		h.Write([]byte{0})
-		h.Write([]byte(rendererBundle))
-		h.Write([]byte{0})
-		assets := webassets.FS()
-		for _, name := range []string{"host/enhancement.js", "host/enhancement.css"} {
-			if data, err := fs.ReadFile(assets, name); err == nil {
-				h.Write(data)
-			}
-			h.Write([]byte{0})
-		}
-		injectBundleHashVal = fmt.Sprintf("%x", h.Sum(nil))
-	})
-	return injectBundleHashVal
+	return injectBundleHashFor("", "")
 }
 
 func darwinAttachKey(info ProcessInfo, options AttachOptions) string {
+	return darwinAttachKeyWithHash(info, options, injectBundleHashFor(options.DataDir, options.CoreVersion))
+}
+
+func darwinAttachKeyWithHash(info ProcessInfo, options AttachOptions, bundleHash string) string {
 	appOverride := ""
 	if options.Profile != "" {
 		appOverride = strings.TrimSpace(options.AppVersionOverride)
@@ -675,7 +704,7 @@ func darwinAttachKey(info ProcessInfo, options AttachOptions) string {
 		options.PairingToken,
 		options.CoreVersion,
 		appOverride,
-		injectBundleHash(),
+		bundleHash,
 	)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }

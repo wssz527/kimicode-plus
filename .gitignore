@@ -5,6 +5,7 @@
 /web/node_modules/
 /web/dist/
 /web/dist-host/
+/web/dist-sdk/
 /web/.test-build/
 /internal/webassets/dist/*
 !/internal/webassets/dist/.gitkeep

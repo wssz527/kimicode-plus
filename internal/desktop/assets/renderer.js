@@ -271,13 +271,17 @@ async function installNativeRenderer(options) {
     pluginSidebarNav: new Map(),
     pluginPanels: new Map(),
     pluginMainAreas: new Map(),
+    pluginSettingsSlots: new Map(),
+    faultBreaker: null,
     activePluginPanel: null,
     panelContract: null,
     plugins: null,
     popoutRoot: null,
     pluginReleases: new Map(),
     pluginRevisions: new Map(),
+    pluginCoreRevisions: new Map(),
     pluginActivating: new Map(),
+    kitStyles: null,
     pluginSyncStep: null,
     deferPluginActivations: true,
     pluginTokens: new Map(),
@@ -291,6 +295,9 @@ async function installNativeRenderer(options) {
     lastContractDigest: '',
     contractReportTimer: null,
   };
+  const FAULT_REPORTED_SYMBOL = Symbol.for('ekdp.faultReported');
+  const FAULT_FATAL_REPORTED_SYMBOL = Symbol.for('ekdp.faultFatalReported');
+  const FAULT_IDENTITY_SYMBOL = Symbol.for('ekdp.faultIdentity');
   // The official client is not a stable DOM contract. Every probe is allowed to
   // fail after an official upgrade: the failure disables the one enhancement
   // that needed it, with one clear contract note, and must never escape into
@@ -1124,6 +1131,8 @@ async function installNativeRenderer(options) {
     state.settingsHost = element;
     const host = makeHost(() => deactivateSettings());
     state.settingsHandle = mount(element, kind === 'cache' ? 'settings-cache' : 'settings', host);
+    triggerSlotIfAvailable('settings');
+    triggerSlotIfAvailable('settings-slot');
   }
   async function openSettings(tab) {
     state.officialPluginsTabPending = tab === 'plugins-ekd';
@@ -1151,6 +1160,8 @@ async function installNativeRenderer(options) {
       targetTab.click();
       targetTab.classList.add('on');
       targetTab.setAttribute('aria-selected', 'true');
+      triggerSlotIfAvailable('settings');
+      triggerSlotIfAvailable('settings-slot');
       setTimeout(() => ensure(), 40);
       return;
     }
@@ -1763,6 +1774,10 @@ async function installNativeRenderer(options) {
     .ekdp-main-pane{display:flex;flex:0 0 auto;flex-direction:column;min-width:0;min-height:0;background:var(--color-bg,light-dark(#fff,#121212))}
     .ekdp-main-splitter{flex:0 0 5px;cursor:col-resize;background:var(--color-line,#8884);opacity:.55;touch-action:none}
     .ekdp-main-splitter:hover,.ekdp-main-splitter:focus-visible,.ekdp-main-splitter.dragging{opacity:1;outline:none;background:var(--blue,#5b8def)}
+    #ekdp-floating-layer,.ekdp-floating-layer{position:fixed;inset:0;pointer-events:none;z-index:9000}
+    .ekdp-slot-floating{pointer-events:auto}
+    .ekdp-slot-composer-toolbar{display:inline-flex;flex-direction:row;align-items:center;gap:4px}
+    .ekdp-slot-settings-fallback{display:flex;flex-direction:column;gap:8px;padding:12px 16px;border:1px solid var(--color-line,rgba(128,128,128,.22));border-radius:12px;background:var(--color-surface,transparent)}
     /* The official settings body is a fixed-height box that does not scroll. The
        mount therefore owns the scroll for the enhanced page only: it is clamped to
        the body's height and scrolls its own content. Without this the tail of the
@@ -1869,6 +1884,14 @@ async function installNativeRenderer(options) {
     @media(prefers-reduced-motion:reduce){.ekd-session-picker{scroll-behavior:auto}}
   `;
   document.head.append(nativeStyle);
+  if (!state.removed && !isStale()) {
+    if (typeof module.ensureUIKitStyles === 'function') {
+      state.kitStyles = module.ensureUIKitStyles(document, { cssText: module.UI_KIT_STYLES });
+    } else if (typeof module.UI_KIT_STYLES === 'string' && module.UI_KIT_STYLES) {
+      nativeStyle.setAttribute('data-ekd-kit-styles', 'true');
+      nativeStyle.textContent += '\n' + module.UI_KIT_STYLES;
+    }
+  }
   // Entry rows are cloned from official rows by the host module. The module owns
   // only reconciliation; this renderer keeps the single MutationObserver and asks
   // for a sync from `ensure()`.
@@ -1876,7 +1899,7 @@ async function installNativeRenderer(options) {
     document,
     openPanel: () => panelContract()?.showPanel?.(),
     onError: (pluginId, error) => {
-      if (pluginId) { noteFault(pluginId, error); return; }
+      if (pluginId) { noteFault(pluginId, error, error?.[FAULT_IDENTITY_SYMBOL]); return; }
       if (error?.message !== '已取消选择') console.warn('native entry failed', error?.message || error);
     },
   });
@@ -1926,7 +1949,17 @@ async function installNativeRenderer(options) {
       title: entry.definition.title,
       icon: entry.definition.icon,
       pluginId: entry.pluginId,
-      open: () => entry.definition.open(),
+      faultIdentity: entry.faultIdentity,
+      open: async () => {
+        try {
+          return await entry.definition.open();
+        } catch (error) {
+          const wrapped = error instanceof Error ? error : new Error(String(error));
+          if (!wrapped.code) wrapped.code = 'PLUGIN_ENTRY_FAILED';
+          wrapped[FAULT_IDENTITY_SYMBOL] = entry.faultIdentity;
+          throw wrapped;
+        }
+      },
     }));
   }
   function sidebarNavPlans() {
@@ -1935,7 +1968,17 @@ async function installNativeRenderer(options) {
       title: entry.definition.title,
       icon: entry.definition.icon,
       pluginId: entry.pluginId,
-      open: () => entry.definition.open(),
+      faultIdentity: entry.faultIdentity,
+      open: async () => {
+        try {
+          return await entry.definition.open();
+        } catch (error) {
+          const wrapped = error instanceof Error ? error : new Error(String(error));
+          if (!wrapped.code) wrapped.code = 'PLUGIN_ENTRY_FAILED';
+          wrapped[FAULT_IDENTITY_SYMBOL] = entry.faultIdentity;
+          throw wrapped;
+        }
+      },
     }));
   }
   let lastOverlayPayload = '';
@@ -1956,7 +1999,7 @@ async function installNativeRenderer(options) {
     void Promise.resolve()
       .then(() => plan.open())
       .catch(error => {
-        if (plan.pluginId) { noteFault(plan.pluginId, error); return; }
+        if (plan.pluginId) { noteFault(plan.pluginId, error, error?.[FAULT_IDENTITY_SYMBOL] || plan.faultIdentity); return; }
         if (error?.message !== '已取消选择') console.warn('native entry failed', error?.message || error);
       });
     return true;
@@ -2010,12 +2053,76 @@ async function installNativeRenderer(options) {
   // reconciles every container on each sync, so a re-rendered session-info group
   // gets its plugin row back without a stale module-level reference deciding
   // whether it "already exists".
+  function triggerSlotIfAvailable(slot) {
+    if (!state.plugins?.triggerSlot) return;
+    void state.plugins.triggerSlot(slot).catch(() => {});
+  }
+  function triggerVisibleSlots() {
+    if (!state.plugins?.triggerSlot) return;
+    const hasSidebarFooter = Boolean(document.querySelector('.side-footer')?.parentElement);
+    const hasSidebarNavButtons = typeof module.findSidebarNewChatButtons === 'function'
+      ? module.findSidebarNewChatButtons(document).length > 0
+      : Boolean(document.querySelector('button.btn-new-chat'));
+    const hasSidebarShell = Boolean(document.querySelector('.side, .sidebar-actions, aside.sidebar, nav.sidebar'));
+    const hasSidebar = hasSidebarFooter || hasSidebarNavButtons || hasSidebarShell;
+    const hasEntrySurface = Boolean(
+      hasSidebar
+      || (typeof module.findSessionInfoAvailableContainers === 'function' && module.findSessionInfoAvailableContainers(document).length > 0)
+      || (typeof module.findRightPanelContainers === 'function' && module.findRightPanelContainers(document).length > 0)
+      || document.querySelector('aside.session-info, .sit-section, .pt-body .pl, .panel-add-menu'),
+    );
+    const hasMainArea = Boolean(document.querySelector('.chat-main, .chat'));
+    const hasLayout = Boolean(
+      hasMainArea
+      || hasSidebar
+      || document.querySelector('#app, .app-shell, .chat-layout, .pt-shell, button.sidebar-toggle-btn, button.custom-sidebar-toggle, button.ch-collapse'),
+    );
+    const hasRightPanel = Boolean(
+      document.querySelector('.pt-shell, .pt-body, .ptb-tabs')
+      || state.popoutRoot
+      || state.pluginPanels.size > 0,
+    );
+    const hasSettingsDialog = Boolean(
+      state.settingsDialog
+      || document.querySelector('.settings-dialog, [role="dialog"] .settings-region, [role="dialog"] .settings-tab-list'),
+    );
+    const hasSettingsSurface = Boolean(
+      hasSettingsDialog
+      || state.settingsBody
+      || state.settingsHost
+      || state.pluginSettings.size > 0
+      || document.querySelector('.ekd-settings-mount, [data-ekd-settings-slot-fallback]'),
+    );
+    const hasComposer = Boolean(document.querySelector('.composer-card, .composer'));
+    const hasThinking = Boolean(document.querySelector('.think, [data-ekdp-thinking], [data-ekdp-thinking-root]'));
+    const hasMessage = Boolean(document.querySelector('.u-turn, .a-msg, .chat-messages, .msg-list, .message-list'));
+
+    if (hasSidebar) {
+      triggerSlotIfAvailable('sidebar');
+      triggerSlotIfAvailable('sidebar-nav');
+    } else if (hasSidebarNavButtons) {
+      triggerSlotIfAvailable('sidebar-nav');
+    }
+    if (hasEntrySurface) triggerSlotIfAvailable('entry');
+    if (hasMainArea) triggerSlotIfAvailable('main-area');
+    if (hasLayout) triggerSlotIfAvailable('layout');
+    if (hasRightPanel) triggerSlotIfAvailable('right-panel');
+    if (hasSettingsSurface) {
+      triggerSlotIfAvailable('settings');
+      triggerSlotIfAvailable('settings-slot');
+    }
+    if (hasComposer) triggerSlotIfAvailable('composer-toolbar');
+    if (document.body) triggerSlotIfAvailable('floating');
+    if (hasThinking) triggerSlotIfAvailable('thinking');
+    if (hasMessage) triggerSlotIfAvailable('message');
+  }
   function syncNativeEntries() {
     try {
       syncNativeEntriesInner();
     } catch (error) {
       contractDegraded('官方界面同步', error);
     }
+    triggerVisibleSlots();
   }
   function syncNativeEntriesInner() {
     const firstEvaluation = state.contracts === null;
@@ -2076,6 +2183,7 @@ async function installNativeRenderer(options) {
       syncSessionHeader();
     }
     const composer = document.querySelector('.composer-card, .composer');
+    syncPluginSettingsSlots(evaluation);
     scheduleContractReport([...evaluation.probes, composerStyleProbe(composer)], firstEvaluation || Boolean(module.findSettingsDialogParts(document)));
   }
   const legacyZombieTimers = [];
@@ -2186,9 +2294,14 @@ async function installNativeRenderer(options) {
     state.pluginPanels.clear();
     for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
     state.pluginMainAreas.clear();
+    for (const slotEntry of [...state.pluginSettingsSlots.values()]) slotEntry.dispose?.();
+    state.pluginSettingsSlots.clear();
+    document.querySelector('#ekdp-floating-layer')?.remove();
+    state.faultBreaker?.clear?.();
     state.pluginEntries.clear();
     state.pluginReleases.clear();
     state.pluginRevisions.clear();
+    state.pluginCoreRevisions?.clear();
     state.pluginActivationErrors?.clear();
     for (const req of [...state.pluginSettingsRequests.values()]) {
       req.cancelled = true;
@@ -2223,6 +2336,9 @@ async function installNativeRenderer(options) {
     state.providerEnhance?.remove();
     state.providerEnhance = null;
     nativeStyle.remove();
+    state.kitStyles?.dispose?.();
+    state.kitStyles = null;
+    document.head?.querySelector?.('style[data-ekd-kit-styles]')?.remove?.();
     URL.revokeObjectURL(moduleURL);
     if ((publishedUI && window.__ekdNativeUI === publishedUI) || window.__ekdNativeUI === pendingUI) delete window.__ekdNativeUI;
     await Promise.race([unwatchActiveSession(), new Promise(resolve => setTimeout(resolve, 250))]);
@@ -2482,11 +2598,242 @@ async function installNativeRenderer(options) {
     }
     return anchor;
   };
+  const floatingLayerAnchor = () => {
+    if (typeof module.ensureFloatingLayer === 'function') {
+      return module.ensureFloatingLayer(document);
+    }
+    if (!document.body) return null;
+    let layer = document.querySelector('#ekdp-floating-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'ekdp-floating-layer';
+      layer.className = 'ekdp-floating-layer';
+      layer.setAttribute('data-ekdp-floating-layer', 'true');
+      layer.setAttribute('data-ekdp-managed', 'true');
+      layer.style.position = 'fixed';
+      layer.style.inset = '0';
+      layer.style.pointerEvents = 'none';
+      layer.style.zIndex = '9000';
+      document.body.append(layer);
+    }
+    return layer;
+  };
+  const composerToolbarAnchor = () => {
+    if (typeof module.findComposerToolbarAnchor === 'function') {
+      return module.findComposerToolbarAnchor(document);
+    }
+    const composer = document.querySelector('.composer');
+    if (!composer) return null;
+    return (
+      composer.querySelector('.composer-toolbar')
+      || composer.querySelector('.composer-actions')
+      || composer.querySelector('.composer-footer')
+      || composer.querySelector('.toolbar')
+      || composer
+    );
+  };
   const pluginSlots = {
     sidebar: sidebarAnchor,
     settings: () => state.settingsBody,
     thinking: () => document.querySelector('.chat-main') ?? null,
     message: () => document.querySelector('.chat-main') ?? null,
+    floating: floatingLayerAnchor,
+    'composer-toolbar': composerToolbarAnchor,
+  };
+
+  let settingsSlotSeq = 0;
+  function resolveHostSettingsSlotTarget(section, evaluation) {
+    const probeMap = {
+      account: 'dom.settings_account',
+      'agent-permissions': 'dom.settings_agent',
+      'agent-subagent': 'dom.settings_agent',
+      lab: 'dom.settings_lab',
+      plugins: 'dom.settings_plugins',
+    };
+    const probeId = probeMap[section];
+    const probeDisabled = Boolean(
+      probeId && (evaluation?.byId?.[probeId]?.status === 'disabled' || state.contracts?.byId?.[probeId]?.status === 'disabled'),
+    );
+    const fallbackHost = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-fallback]')
+      || document.querySelector('[data-ekd-settings-slot-fallback]')
+      || (state.settingsActiveTab === 'kimicode-plus' ? state.settingsBody : null);
+    if (!probeDisabled && typeof module.resolveSettingsSlotTarget === 'function') {
+      const target = module.resolveSettingsSlotTarget(document, section, fallbackHost);
+      if (target) return target;
+    }
+    if (fallbackHost) {
+      return { container: fallbackHost, anchor: null, fallback: true };
+    }
+    return null;
+  }
+  function unmountSettingsSlotEntry(entry) {
+    if (!entry) return;
+    if (entry.scope) {
+      entry.scope.dispose();
+      entry.scope = null;
+    }
+    if (entry.hostEl) {
+      entry.hostEl.remove();
+      entry.hostEl = null;
+    }
+    entry.mountedContainer = null;
+    entry.mountedFallback = null;
+  }
+  function tagPluginError(error, defaultCode) {
+    if (error instanceof Error) {
+      const existing = error.code;
+      if (typeof existing === 'string' && existing.trim() !== '') return error;
+      const desc = Object.getOwnPropertyDescriptor(error, 'code');
+      if (!desc || desc.writable || desc.set) {
+        try {
+          Object.defineProperty(error, 'code', {
+            value: defaultCode,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+          return error;
+        } catch {}
+      }
+      const wrapped = new Error(error.message || defaultCode);
+      wrapped.name = error.name || 'Error';
+      if (error.stack) wrapped.stack = error.stack;
+      wrapped.code = defaultCode;
+      wrapped.cause = error;
+      return wrapped;
+    }
+    const wrapped = new Error(String(error));
+    wrapped.code = defaultCode;
+    wrapped.cause = error;
+    return wrapped;
+  }
+  function mountSettingsSlotEntry(entry, evaluation, mountOpts) {
+    if (!entry || entry.disposed) return;
+    const target = resolveHostSettingsSlotTarget(entry.section, evaluation);
+    if (!target || !target.container) {
+      unmountSettingsSlotEntry(entry);
+      return;
+    }
+    if (
+      entry.hostEl
+      && entry.hostEl.isConnected
+      && entry.mountedContainer === target.container
+      && entry.mountedFallback === Boolean(target.fallback)
+    ) {
+      return;
+    }
+    unmountSettingsSlotEntry(entry);
+    const ownerDoc = target.container.ownerDocument || document;
+    const hostEl = ownerDoc.createElement('div');
+    hostEl.className = target.fallback
+      ? 'ekdp-slot ekdp-slot-settings-slot ekdp-slot-settings-fallback'
+      : 'ekdp-slot ekdp-slot-settings-slot';
+    hostEl.dataset.ekdpPlugin = entry.pluginId;
+    hostEl.dataset.ekdpSettingsSlot = entry.section;
+    hostEl.dataset.ekdpSlotFallback = String(Boolean(target.fallback));
+    if (target.anchor && typeof target.anchor.after === 'function' && target.container.contains?.(target.anchor)) {
+      target.anchor.after(hostEl);
+    } else {
+      target.container.append(hostEl);
+    }
+    const childScope = localScope();
+    entry.hostEl = hostEl;
+    entry.scope = childScope;
+    entry.mountedContainer = target.container;
+    entry.mountedFallback = Boolean(target.fallback);
+    const propagate = Boolean(mountOpts?.propagateError);
+    const isFirstMount = !entry.hasRenderedOnce;
+    try {
+      const rendered = entry.render(hostEl);
+      if (rendered && (typeof rendered === 'object' || typeof rendered === 'function') && typeof rendered.then === 'function') {
+        Promise.resolve(rendered).then(
+          cleanup => {
+            if (entry.disposed || entry.scope !== childScope) {
+              if (typeof cleanup === 'function') {
+                try { cleanup(); } catch {}
+              } else if (cleanup && typeof cleanup.dispose === 'function') {
+                try { cleanup.dispose(); } catch {}
+              }
+              return;
+            }
+            entry.hasRenderedOnce = true;
+            childScope.add(cleanup);
+          },
+          error => {
+            if (entry.scope === childScope) {
+              if (propagate || isFirstMount) entry.dispose();
+              else unmountSettingsSlotEntry(entry);
+            }
+            const alreadyFatal = Boolean(error && typeof error === 'object' && error[FAULT_FATAL_REPORTED_SYMBOL]);
+            const alreadyReported = Boolean(error && typeof error === 'object' && error[FAULT_REPORTED_SYMBOL]);
+            const treatAsActivation = (propagate && state.pluginActivating?.has(entry.pluginId)) || isFirstMount;
+            if (treatAsActivation) {
+              if (!alreadyFatal) {
+                noteActivationFault(entry.pluginId, tagPluginError(error, 'PLUGIN_MOUNT_FAILED'), entry.faultIdentity);
+              }
+            } else if (!alreadyReported) {
+              noteFault(entry.pluginId, tagPluginError(error, 'PLUGIN_MOUNT_FAILED'), entry.faultIdentity);
+            }
+          },
+        );
+        return;
+      }
+      entry.hasRenderedOnce = true;
+      childScope.add(rendered);
+    } catch (error) {
+      if (propagate) {
+        entry.dispose();
+        throw error;
+      }
+      if (isFirstMount) {
+        entry.dispose();
+      } else {
+        unmountSettingsSlotEntry(entry);
+      }
+      const alreadyFatal = Boolean(error && typeof error === 'object' && error[FAULT_FATAL_REPORTED_SYMBOL]);
+      const alreadyReported = Boolean(error && typeof error === 'object' && error[FAULT_REPORTED_SYMBOL]);
+      if (isFirstMount) {
+        if (!alreadyFatal) {
+          noteActivationFault(entry.pluginId, tagPluginError(error, 'PLUGIN_MOUNT_FAILED'), entry.faultIdentity);
+        }
+      } else if (!alreadyReported) {
+        noteFault(entry.pluginId, tagPluginError(error, 'PLUGIN_MOUNT_FAILED'), entry.faultIdentity);
+      }
+    }
+  }
+  function syncPluginSettingsSlots(evaluation) {
+    if (!state.pluginSettingsSlots || state.pluginSettingsSlots.size === 0) return;
+    for (const entry of [...state.pluginSettingsSlots.values()]) {
+      mountSettingsSlotEntry(entry, evaluation, { propagateError: false });
+    }
+  }
+  const pluginSettingsSlotHost = {
+    mount(pluginId, section, render) {
+      const key = `${pluginId}:${section}:${++settingsSlotSeq}`;
+      const faultIdentity = capturePluginFaultIdentity(pluginId);
+      const entry = {
+        key,
+        pluginId,
+        section,
+        render,
+        faultIdentity,
+        hostEl: null,
+        scope: null,
+        mountedContainer: null,
+        mountedFallback: null,
+        hasRenderedOnce: false,
+        disposed: false,
+        dispose() {
+          if (entry.disposed) return;
+          entry.disposed = true;
+          unmountSettingsSlotEntry(entry);
+          state.pluginSettingsSlots.delete(key);
+        },
+      };
+      state.pluginSettingsSlots.set(key, entry);
+      mountSettingsSlotEntry(entry, state.contracts, { propagateError: true });
+      return { dispose: () => entry.dispose() };
+    },
   };
 
   // --- API v2 host surfaces -------------------------------------------------
@@ -2534,9 +2881,10 @@ async function installNativeRenderer(options) {
       }
       if (typeof definition.title !== "string" || !definition.title.trim()) throw new Error("插件入口必须有 title");
       const key = pluginId + ":" + definition.id;
-      state.pluginEntries.set(key, { pluginId, definition });
+      const faultIdentity = capturePluginFaultIdentity(pluginId);
+      state.pluginEntries.set(key, { pluginId, definition, faultIdentity });
       syncNativeEntries();
-      if (options.surface === 'plugin' && pluginId === options.pluginId) queueMicrotask(() => runPluginEntry(pluginId, definition));
+      if (options.surface === 'plugin' && pluginId === options.pluginId) queueMicrotask(() => runPluginEntry(pluginId, definition, faultIdentity));
       // Dropping the registry alone would leave the button in the container: the
       // next sync only reconciles the entries still planned, so the removed one
       // has to take its own element with it.
@@ -2554,7 +2902,8 @@ async function installNativeRenderer(options) {
       }
       if (typeof definition.title !== "string" || !definition.title.trim()) throw new Error("侧栏入口必须有 title");
       const key = pluginId + ":" + definition.id;
-      state.pluginSidebarNav.set(key, { pluginId, definition });
+      const faultIdentity = capturePluginFaultIdentity(pluginId);
+      state.pluginSidebarNav.set(key, { pluginId, definition, faultIdentity });
       syncNativeEntries();
       return { dispose: () => {
         state.pluginSidebarNav.delete(key);
@@ -2564,11 +2913,15 @@ async function installNativeRenderer(options) {
     },
   };
 
-  function runPluginEntry(pluginId, definition) {
+  function runPluginEntry(pluginId, definition, faultIdentity) {
     Promise.resolve()
       .then(() => definition.open())
       .catch(error => {
-        noteFault(pluginId, Object.assign(error instanceof Error ? error : new Error(String(error)), { code: "PLUGIN_ENTRY_FAILED" }));
+        noteFault(
+          pluginId,
+          tagPluginError(error, "PLUGIN_ENTRY_FAILED"),
+          faultIdentity,
+        );
       });
   }
 
@@ -2658,6 +3011,7 @@ async function installNativeRenderer(options) {
       other.tab.setAttribute("aria-selected", String(active));
       other.wrapper.classList.toggle("on", active);
     }
+    triggerSlotIfAvailable('right-panel');
   }
 
   function deactivatePluginPanel(pluginId, hidePanel = true) {
@@ -2754,6 +3108,7 @@ async function installNativeRenderer(options) {
       try {
         mountScope.add(definition.render(host));
       } catch (error) {
+        mountScope.dispose();
         wrapper.remove();
         host.remove();
         throw error;
@@ -2795,6 +3150,7 @@ async function installNativeRenderer(options) {
   function publishNativeUI() {
     const ui = {
       mainBridgeCore: options.coreURL || '',
+      bundleHash: options.bundleHash || '',
       remove: () => {
         if (installCtrl.seq === mySeq) installCtrl.seq += 1;
         return state.remove();
@@ -2834,9 +3190,9 @@ async function installNativeRenderer(options) {
     close: async () => { await transport.request('window.close'); },
   };
   const pluginCommandHost = {
-    register: (pluginId, name) => transport.request('plugin.command.register', { token: pluginToken(pluginId), name }),
-    unregister: (pluginId, name) => transport.request('plugin.command.unregister', { token: pluginToken(pluginId), name }),
-    invoke: (pluginId, name, args) => transport.request('plugin.command.invoke', { token: pluginToken(pluginId), name, args }),
+    register: (pluginId, name, token) => transport.request('plugin.command.register', { token: token || pluginToken(pluginId), name }),
+    unregister: (pluginId, name, token) => transport.request('plugin.command.unregister', { token: token || pluginToken(pluginId), name }),
+    invoke: (pluginId, name, args, token) => transport.request('plugin.command.invoke', { token: token || pluginToken(pluginId), name, args }),
   };
   publishedBrowserNav = payload => {
     if (!payload || typeof payload.pluginId !== 'string' || typeof payload.viewId !== 'string' || typeof payload.url !== 'string') return;
@@ -2934,54 +3290,170 @@ async function installNativeRenderer(options) {
   // reason and revokes the token. Calling the plain /disable route instead would
   // clear the reason, and the plugin page would show a stopped plugin with no
   // explanation for why.
-  const faultWindowMs = 60000;
-  const faultLimit = 5;
-  const faults = new Map();
+  function createFallbackFaultBreaker() {
+    const faultWindowMs = 60000;
+    const faultLimit = 5;
+    const history = new Map();
+    const tripped = new Set();
+    const passiveRefusals = new Set(['PLUGIN_IDENTITY_REJECTED', 'PLUGIN_DISABLED', 'MANAGER_CLOSED', 'SAFE_MODE', 'PLUGIN_NOT_FOUND', 'PLUGIN_REVISION_MISMATCH']);
+    const isPassive = error => passiveRefusals.has(error?.code) || error?.status === 401;
+    const meta = (error, fallbackCode) => ({
+      code: error?.code || fallbackCode,
+      message: error?.message || String(error),
+    });
+    return {
+      isPassive,
+      isTripped: id => tripped.has(id),
+      record(id, error) {
+        const { code, message } = meta(error, 'RENDERER_ERROR');
+        if (isPassive(error)) return { ignored: true, tripped: false, fatal: false, count: 0, limit: faultLimit, code, message };
+        const now = Date.now();
+        const kept = (history.get(id) || []).filter(ts => now - ts < faultWindowMs);
+        kept.push(now);
+        if (kept.length >= faultLimit) {
+          history.delete(id);
+          tripped.add(id);
+          return { ignored: false, tripped: true, fatal: true, count: kept.length, limit: faultLimit, code, message };
+        }
+        history.set(id, kept);
+        return { ignored: false, tripped: false, fatal: false, count: kept.length, limit: faultLimit, code, message };
+      },
+      recordActivationFailure(id, error) {
+        const { code, message } = meta(error, 'PLUGIN_ACTIVATION_FAILED');
+        if (isPassive(error)) return { ignored: true, tripped: false, fatal: false, count: 0, limit: faultLimit, code, message };
+        history.delete(id);
+        tripped.add(id);
+        return { ignored: false, tripped: true, fatal: true, count: 1, limit: faultLimit, code, message };
+      },
+      reset(id) {
+        history.delete(id);
+        tripped.delete(id);
+      },
+      clear() {
+        history.clear();
+        tripped.clear();
+      },
+    };
+  }
+  const faultBreaker = typeof module.createFaultBreaker === 'function'
+    ? module.createFaultBreaker()
+    : createFallbackFaultBreaker();
+  state.faultBreaker = faultBreaker;
 
-  // A poll the core refuses because the plugin is no longer authorized is not a
-  // plugin bug: the renderer is simply still holding a token the core revoked.
-  // Counting those would turn every normal disable into a reported failure and,
-  // worse, would let a permanent 401 accumulate into a code-fault verdict.
-  const passiveRefusals = new Set(['PLUGIN_IDENTITY_REJECTED', 'PLUGIN_DISABLED', 'MANAGER_CLOSED', 'SAFE_MODE', 'PLUGIN_NOT_FOUND', 'PLUGIN_REVISION_MISMATCH']);
-  function isPassiveRefusal(error) {
-    return passiveRefusals.has(error?.code) || error?.status === 401;
+  function capturePluginFaultIdentity(id, explicit) {
+    const activating = state.pluginActivating?.get(id);
+    const currentCoreRev = state.pluginCoreRevisions?.get(id) ?? activating?.coreRevision;
+    const currentLocalRev = state.pluginRevisions?.get(id) ?? activating?.revision;
+    const currentToken = state.pluginTokens.get(id) || activating?.token || '';
+    if (explicit && typeof explicit === 'object') {
+      const hasToken = typeof explicit.token === 'string' && explicit.token !== '';
+      const hasRev = explicit.revision !== undefined && explicit.revision !== '';
+      const hasLocalRev = typeof explicit.localRevision === 'string' && explicit.localRevision !== '';
+      return {
+        token: hasToken ? explicit.token : currentToken,
+        revision: hasRev ? explicit.revision : currentCoreRev,
+        localRevision: hasLocalRev ? explicit.localRevision : currentLocalRev,
+      };
+    }
+    return {
+      token: currentToken,
+      revision: (explicit !== undefined && explicit !== '') ? explicit : currentCoreRev,
+      localRevision: currentLocalRev,
+    };
   }
 
-  function reportFault(id, error, fatal) {
+  function resolveFaultTarget(id, explicitIdentity) {
+    if (state.removed || isStale()) return null;
+    const activating = state.pluginActivating?.get(id);
+    const currentCoreRev = state.pluginCoreRevisions?.get(id) ?? activating?.coreRevision;
+    const currentLocalRev = state.pluginRevisions?.get(id) ?? activating?.revision;
+    const currentToken = state.pluginTokens.get(id) || activating?.token || '';
+    const hasCurrent = Boolean(
+      state.pluginReleases.has(id)
+      || activating
+      || state.plugins?.get?.(id)
+      || state.plugins?.hasLazy?.(id)
+      || currentCoreRev !== undefined
+      || currentLocalRev !== undefined
+      || currentToken,
+    );
+    if (!hasCurrent) return null;
+    let capturedToken = '';
+    let capturedRevision;
+    let capturedLocalRevision;
+    if (explicitIdentity && typeof explicitIdentity === 'object') {
+      capturedToken = typeof explicitIdentity.token === 'string' ? explicitIdentity.token : '';
+      capturedRevision = explicitIdentity.revision;
+      capturedLocalRevision = typeof explicitIdentity.localRevision === 'string' ? explicitIdentity.localRevision : undefined;
+    } else if (explicitIdentity !== undefined && explicitIdentity !== '') {
+      capturedRevision = explicitIdentity;
+    }
+    if (capturedRevision !== undefined && capturedRevision !== '' && currentCoreRev !== undefined && currentCoreRev !== capturedRevision) {
+      return null;
+    }
+    if (capturedLocalRevision && currentLocalRev && currentLocalRev !== capturedLocalRevision) {
+      return null;
+    }
+    if (capturedToken && currentToken !== capturedToken) {
+      return null;
+    }
+    const token = capturedToken || currentToken;
+    const revision = (capturedRevision !== undefined && capturedRevision !== '') ? capturedRevision : currentCoreRev;
+    return { token, revision };
+  }
+
+  function reportFault(id, error, fatal, explicitIdentity) {
+    const target = resolveFaultTarget(id, explicitIdentity);
+    if (!target) return '';
     const message = error?.message || String(error);
+    const params = { message, code: error?.code || 'RENDERER_ERROR', fatal: Boolean(fatal) };
+    if (target.revision !== undefined && target.revision !== '') params.revision = target.revision;
     void corePost('/plugin-runtime/report.error', {
-      token: state.pluginTokens.get(id) || '',
-      params: { message, code: error?.code || 'RENDERER_ERROR', fatal: Boolean(fatal) },
+      token: target.token,
+      params,
     }).then(async result => {
-      if (!fatal || result?.stopped === false) return;
+      const payload = result && typeof result === 'object' && result.value && typeof result.value === 'object'
+        ? result.value
+        : result;
+      if (payload?.rolledBack === true) {
+        await syncPlugins();
+        return;
+      }
+      if (!fatal || payload?.stopped === false) return;
       await syncPlugins();
     }).catch(() => {});
     return message;
   }
 
-  function noteFault(id, error) {
-    if (isPassiveRefusal(error)) return;
-    const now = Date.now();
-    const entry = faults.get(id) || { count: 0, since: now };
-    if (now - entry.since > faultWindowMs) {
-      entry.count = 0;
-      entry.since = now;
+  function noteFault(id, error, explicitIdentity) {
+    if (error && typeof error === 'object' && error[FAULT_REPORTED_SYMBOL]) return;
+    const target = resolveFaultTarget(id, explicitIdentity);
+    if (!target) return;
+    if (faultBreaker.isTripped(id)) return;
+    const decision = faultBreaker.record(id, error);
+    if (decision.ignored) return;
+    if (error && typeof error === 'object') {
+      try { error[FAULT_REPORTED_SYMBOL] = true; } catch {}
     }
-    entry.count += 1;
-    if (entry.count < faultLimit) {
-      faults.set(id, entry);
-      reportFault(id, error, false);
-      return;
-    }
-    faults.delete(id);
-    reportFault(id, error, true);
+    reportFault(id, error, decision.fatal, target);
   }
 
   // An activation failure is fatal on the first occurrence.
-  function noteActivationFault(id, error) {
-    if (isPassiveRefusal(error)) return;
-    faults.delete(id);
-    reportFault(id, error, true);
+  function noteActivationFault(id, error, explicitIdentity) {
+    if (error && typeof error === 'object' && error[FAULT_FATAL_REPORTED_SYMBOL]) return;
+    if (faultBreaker.isPassive(error)) return;
+    const target = resolveFaultTarget(id, explicitIdentity);
+    if (!target) return;
+    if (faultBreaker.isTripped(id)) return;
+    const decision = faultBreaker.recordActivationFailure(id, error);
+    if (decision.ignored) return;
+    if (error && typeof error === 'object') {
+      try {
+        error[FAULT_REPORTED_SYMBOL] = true;
+        error[FAULT_FATAL_REPORTED_SYMBOL] = true;
+      } catch {}
+    }
+    reportFault(id, error, true, target);
   }
 
   let reconcileChain = Promise.resolve();
@@ -2989,6 +3461,11 @@ async function installNativeRenderer(options) {
   // `pluginRevision` because the desktop contract probe slices that block and
   // runs it standalone). Both spell the same identity: version, updatedAt, capabilities.
   const pluginRevisionOf = plugin => `${plugin?.version || ''}|${plugin?.updatedAt || ''}|${Array.isArray(plugin?.capabilities) ? plugin.capabilities.join(',') : ''}`;
+  const coreRevisionOf = plugin => (
+    typeof plugin?.revision === 'number' && Number.isFinite(plugin.revision)
+      ? plugin.revision
+      : pluginRevisionOf(plugin)
+  );
 
   function parsePluginRevision(revision) {
     if (typeof revision !== 'string' || !revision) return null;
@@ -3136,7 +3613,7 @@ async function installNativeRenderer(options) {
     const items = list?.items || [];
     state.pluginList = items;
     const nextListSignature = items
-      .map(item => `${item.id}|${item.enabled ? 1 : 0}|${item.state || ''}|${pluginRevisionOf(item)}`)
+      .map(item => `${item.id}|${item.enabled ? 1 : 0}|${item.state || ''}|${pluginRevisionOf(item)}|${typeof item.revision === 'number' ? item.revision : ''}`)
       .join('\n');
     const listChanged = state.pluginListSignature !== nextListSignature;
     state.pluginListSignature = nextListSignature;
@@ -3171,11 +3648,14 @@ async function installNativeRenderer(options) {
       for (const release of [...state.pluginReleases.values()]) release();
       state.pluginReleases.clear();
       state.pluginRevisions.clear();
+      state.pluginCoreRevisions?.clear();
       state.pluginActivationErrors?.clear();
       state.pluginTokens.clear();
       state.pluginAssets.clear();
       state.plugins?.dispose();
       state.plugins = null;
+      const leftoverFloating = document.querySelector('#ekdp-floating-layer');
+      if (leftoverFloating && leftoverFloating.children.length === 0) leftoverFloating.remove();
       if (listChanged || hadLiveState) notifyPluginBridgeListeners();
       return [];
     }
@@ -3183,13 +3663,17 @@ async function installNativeRenderer(options) {
       state.plugins = module.createPluginRuntime({
         slots: pluginSlots,
         request: pluginRequest,
+        kitStylesText: module.UI_KIT_STYLES,
         surface: options.surface === 'plugin' ? 'popout' : 'host',
         instanceId: options.instanceId,
-        onError: (id, error) => noteFault(id, error),
+        faultBreaker,
+        onFault: (id, error, decision, meta) => reportFault(id, error, decision.fatal, meta),
+        onSyncRequired: () => syncPlugins(),
         entryHost: pluginEntryHost,
         sidebarNavHost: pluginSidebarNavHost,
         mainAreaHost: pluginMainAreaHost,
         rightPanelHost: pluginRightPanelHost,
+        settingsSlotHost: pluginSettingsSlotHost,
         layoutHost: options.surface === 'plugin' ? { acquireSidebarCollapse: () => ({ dispose: () => {} }) } : pluginLayoutHost,
         browserHost: pluginBrowserHost,
         windowHost: pluginWindowHost,
@@ -3206,11 +3690,21 @@ async function installNativeRenderer(options) {
     // leave the page first: dropping the module, the token, the asset cache and
     // the DOM together ensures hot updates activate the new bundle cleanly.
     const pluginRevision = plugin => `${plugin?.version || ''}|${plugin?.updatedAt || ''}|${Array.isArray(plugin?.capabilities) ? plugin.capabilities.join(',') : ''}`;
+    const pluginCoreRev = plugin => (
+      typeof plugin?.revision === 'number' && Number.isFinite(plugin.revision)
+        ? plugin.revision
+        : pluginRevision(plugin)
+    );
+    const pluginCoreRevisions = (state.pluginCoreRevisions ||= new Map());
     const wanted = new Map(enabled.map(plugin => [plugin.id, plugin]));
     let removedOrChanged = false;
     for (const id of [...state.pluginReleases.keys()]) {
       const next = wanted.get(id);
-      if (next && state.pluginRevisions.get(id) === pluginRevision(next)) continue;
+      if (
+        next
+        && state.pluginRevisions.get(id) === pluginRevision(next)
+        && pluginCoreRevisions.get(id) === pluginCoreRev(next)
+      ) continue;
       removedOrChanged = true;
       const pendingSettings = state.pluginSettingsRequests?.get(id);
       if (pendingSettings) {
@@ -3245,8 +3739,10 @@ async function installNativeRenderer(options) {
       state.pluginReleases.get(id)?.();
       state.pluginReleases.delete(id);
       state.pluginRevisions.delete(id);
+      state.pluginCoreRevisions?.delete(id);
       state.pluginActivationErrors?.delete(id);
       state.pluginTokens.delete(id);
+      state.faultBreaker?.reset(id);
       for (const key of [...state.pluginAssets.keys()]) {
         if (key.startsWith(id + '/')) state.pluginAssets.delete(key);
       }
@@ -3254,27 +3750,118 @@ async function installNativeRenderer(options) {
     const pluginActivating = (state.pluginActivating ||= new Map());
     for (const [id, activatingEntry] of [...pluginActivating.entries()]) {
       const next = wanted.get(id);
-      if (next && activatingEntry.revision === pluginRevision(next)) continue;
+      if (
+        next
+        && activatingEntry.revision === pluginRevision(next)
+        && activatingEntry.coreRevision === pluginCoreRev(next)
+      ) continue;
       activatingEntry.cancel();
       pluginActivating.delete(id);
+      state.pluginCoreRevisions?.delete(id);
       state.pluginActivationErrors?.delete(id);
       state.pluginTokens.delete(id);
+      state.faultBreaker?.reset(id);
       for (const key of [...state.pluginAssets.keys()]) {
         if (key.startsWith(id + '/')) state.pluginAssets.delete(key);
       }
     }
+    const shouldStartEagerly = plugin => {
+      if (typeof module.shouldActivateOnStartup === 'function') {
+        return module.shouldActivateOnStartup(plugin?.activationEvents);
+      }
+      return !Array.isArray(plugin?.activationEvents)
+        || plugin.activationEvents.length === 0
+        || plugin.activationEvents.includes('onStartup');
+    };
     const activationTasks = [];
+    let registeredLazy = false;
     for (const plugin of enabled) {
       if (state.removed || isStale() || !state.plugins) return;
       if (state.pluginReleases.has(plugin.id)) continue;
       const revision = pluginRevision(plugin);
-      if (pluginActivating.get(plugin.id)?.revision === revision) continue;
+      const coreRev = pluginCoreRev(plugin);
+      if (pluginActivating.get(plugin.id)?.revision === revision && pluginActivating.get(plugin.id)?.coreRevision === coreRev) continue;
       const runtime = state.plugins;
+      if (!shouldStartEagerly(plugin) && typeof runtime.registerLazy === 'function') {
+        const hasLazyCommands = Array.isArray(plugin.contributes?.commands)
+          && plugin.contributes.commands.length > 0
+          && Array.isArray(plugin.capabilities)
+          && plugin.capabilities.includes('commands');
+        state.pluginRevisions.set(plugin.id, revision);
+        state.pluginCoreRevisions?.set(plugin.id, coreRev);
+        const isLazyRevCurrent = () => (
+          !state.removed
+          && !isStale()
+          && state.plugins === runtime
+          && state.pluginRevisions.get(plugin.id) === revision
+          && (!state.pluginCoreRevisions || state.pluginCoreRevisions.get(plugin.id) === coreRev)
+        );
+        const ensureLazyToken = async () => {
+          if (!isLazyRevCurrent()) {
+            const err = new Error('插件版本已变更，请重新同步');
+            err.code = 'PLUGIN_REVISION_MISMATCH';
+            throw err;
+          }
+          const cached = state.pluginTokens.get(plugin.id);
+          if (cached) return cached;
+          const tokenResponse = plugin.token
+            ? { token: plugin.token }
+            : await corePost('/plugins/' + encodeURIComponent(plugin.id) + '/token');
+          if (!isLazyRevCurrent()) {
+            const err = new Error('插件版本已变更，请重新同步');
+            err.code = 'PLUGIN_REVISION_MISMATCH';
+            throw err;
+          }
+          const token = tokenResponse?.token;
+          if (!token) throw new Error('插件令牌不可用');
+          state.pluginTokens.set(plugin.id, token);
+          return token;
+        };
+        let preloadedToken = plugin.token || state.pluginTokens.get(plugin.id) || '';
+        if (preloadedToken) {
+          state.pluginTokens.set(plugin.id, preloadedToken);
+        } else if (hasLazyCommands) {
+          try {
+            preloadedToken = await ensureLazyToken();
+          } catch (error) {
+            if (!state.removed && !isStale()) {
+              noteFault(plugin.id, error, { token: preloadedToken || '', revision: coreRev, localRevision: revision });
+            }
+          }
+        }
+        if (!isLazyRevCurrent()) continue;
+        const lazyHandle = runtime.registerLazy({
+          id: plugin.id,
+          version: plugin.version,
+          apiVersion: plugin.apiVersion,
+          revision: coreRev,
+          granted: plugin.capabilities || [],
+          token: preloadedToken || undefined,
+          resolveToken: hasLazyCommands && !preloadedToken ? ensureLazyToken : undefined,
+          contributes: plugin.contributes,
+          activationEvents: plugin.activationEvents,
+          async load() {
+            const token = await ensureLazyToken();
+            const entryPath = module.pluginEntryPath(plugin.entry?.renderer || 'renderer.js');
+            const entry = await loadPluginAsset(plugin.id, entryPath, 'activate', revision);
+            return { module: entry, token };
+          },
+        });
+        state.pluginReleases.set(plugin.id, () => {
+          lazyHandle.dispose();
+          runtime.deactivate(plugin.id);
+        });
+        state.pluginActivationErrors?.delete(plugin.id);
+        registeredLazy = true;
+        continue;
+      }
       let cancelReject = null;
       const cancelPromise = new Promise((_, reject) => { cancelReject = reject; });
       cancelPromise.catch(() => {});
       const activatingEntry = {
         revision,
+        coreRevision: coreRev,
+        token: '',
         runtime,
         cancelled: false,
         promise: null,
@@ -3302,6 +3889,7 @@ async function installNativeRenderer(options) {
           }
           if (state.removed || isStale() || !state.plugins) return;
           if (!token) return;
+          activatingEntry.token = token;
           state.pluginTokens.set(plugin.id, token);
           const entryPath = module.pluginEntryPath(plugin.entry?.renderer || 'renderer.js');
           const assetKey = plugin.id + '/' + entryPath + '/activate' + (revision ? '/' + revision : '');
@@ -3322,8 +3910,11 @@ async function installNativeRenderer(options) {
             id: plugin.id,
             version: plugin.version,
             apiVersion: plugin.apiVersion,
+            revision: coreRev,
             granted: plugin.capabilities || [],
             token,
+            contributes: plugin.contributes,
+            activationEvents: plugin.activationEvents,
           }));
           activatePromise.catch(() => {});
           await Promise.race([activatePromise, cancelPromise]);
@@ -3338,6 +3929,7 @@ async function installNativeRenderer(options) {
           }
           state.pluginReleases.set(plugin.id, () => runtime.deactivate(plugin.id));
           state.pluginRevisions.set(plugin.id, pluginRevision(plugin));
+          state.pluginCoreRevisions?.set(plugin.id, coreRev);
           state.pluginActivationErrors?.delete(plugin.id);
         } catch (error) {
           if (state.removed || isStale()) return;
@@ -3347,11 +3939,16 @@ async function installNativeRenderer(options) {
             (state.pluginActivationErrors ||= new Map()).set(plugin.id, { revision, error });
             // One plugin failing to activate must not stop the others. The plugin
             // that failed is stopped by the core with the reason recorded.
-            noteActivationFault(plugin.id, error);
+            noteActivationFault(plugin.id, error, {
+              token: activatingEntry.token || '',
+              revision: coreRev,
+              localRevision: revision,
+            });
           }
           if (pluginActivating.get(plugin.id) === activatingEntry) {
             state.pluginTokens.delete(plugin.id);
             state.pluginRevisions.delete(plugin.id);
+            state.pluginCoreRevisions?.delete(plugin.id);
             // A faulted or cancelled plugin's cached bundle must not be reused on
             // the retry: the core may hand out a repaired or upgraded entry.
             for (const key of [...state.pluginAssets.keys()]) {
@@ -3378,6 +3975,9 @@ async function installNativeRenderer(options) {
       })();
       activatingEntry.promise = task;
       activationTasks.push(task);
+    }
+    if (registeredLazy && typeof triggerVisibleSlots === 'function') {
+      triggerVisibleSlots();
     }
     if ((removedOrChanged || (typeof listChanged === 'boolean' && listChanged)) && typeof notifyPluginBridgeListeners === 'function') {
       notifyPluginBridgeListeners();
@@ -3554,7 +4154,7 @@ async function installNativeRenderer(options) {
             const wantRev = listedNow && matchesExpectedPlugin(listedNow) ? pluginRevisionOf(listedNow) : null;
             const activatingEntry = state.pluginActivating?.get(id);
             const activatingMatch = Boolean(wantRev && activatingEntry?.promise && activatingEntry.revision === wantRev);
-            if (!activatingMatch) {
+            if (!activatingMatch && !state.plugins?.hasLazy?.(id)) {
               void syncPlugins({ waitForActivationMs: 0 }).catch(() => {});
               if (state.pluginSyncStep) {
                 await raceMountSignal(state.pluginSyncStep.catch(() => {}));
@@ -3590,6 +4190,22 @@ async function installNativeRenderer(options) {
           throw makeRevisionMismatchError('插件版本已更新，正在同步最新版本');
         }
         const expectedRev = pluginRevisionOf(plugin);
+        if (state.plugins?.hasLazy?.(id) && typeof state.plugins.ensureActivated === 'function') {
+          const lazyFaultIdentity = capturePluginFaultIdentity(id);
+          try {
+            await raceMountSignal(state.plugins.ensureActivated(id));
+          } catch (lazyErr) {
+            if (state.removed || isStale()) throw makeHostUnmountedError('插件宿主已卸载');
+            if (signal?.aborted || isCancelled()) throw makeCancelledError();
+            noteActivationFault(id, lazyErr, lazyFaultIdentity);
+            throw makeActivationFailedError(lazyErr);
+          }
+          if (state.removed || isStale()) throw makeHostUnmountedError('插件宿主已卸载');
+          if (reqEntry.unmountedError) throw reqEntry.unmountedError;
+          if (isCancelled()) throw makeCancelledError();
+        }
+        triggerSlotIfAvailable('settings');
+        triggerSlotIfAvailable('settings-slot');
         active = state.plugins?.get(id);
         if (!isDesiredActive() || !active) {
           const recorded = state.pluginActivationErrors?.get(id);
@@ -3598,7 +4214,14 @@ async function installNativeRenderer(options) {
             : null;
           throw makeActivationFailedError(cause);
         }
-        if (!plugin?.entry?.settings) throw new Error('这个插件没有设置页');
+        const hasSchemaSettings = Boolean(plugin?.contributes?.settingsSchema?.fields?.length);
+        const hasCustomSettings = Boolean(plugin?.entry?.settings);
+        if (!hasCustomSettings && !hasSchemaSettings) throw new Error('这个插件没有设置页');
+
+        if (!hasCustomSettings) {
+          settingsModule = null;
+          break;
+        }
 
         try {
           reqEntry.loadingAsset = true;
