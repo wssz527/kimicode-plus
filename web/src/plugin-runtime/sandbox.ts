@@ -1,5 +1,6 @@
 import type { Bridge } from "./bridge.js";
 import {
+  createRedactor,
   PluginError,
   type Disposable,
   type PluginContext,
@@ -571,6 +572,7 @@ function buildSandboxBootstrapScript(nonce = ""): string {
   return `(function(){
   "use strict";
   var HANDSHAKE_NONCE = ${nonceLiteral};
+  const redact = (${createRedactor.toString()})();
   var port = null;
   var initPayload = null;
   var mountFn = null;
@@ -746,6 +748,7 @@ function buildSandboxBootstrapScript(nonce = ""): string {
     }
 
     var ctx = {
+      redact,
       plugin: Object.freeze({
         id: init.plugin && init.plugin.id ? String(init.plugin.id) : "",
         version: init.plugin && init.plugin.version ? String(init.plugin.version) : "",

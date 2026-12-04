@@ -7,109 +7,16 @@ export const BELL_ICON_PATH =
 
 const STORAGE_CONFIG_KEY = "notifier.config";
 const STORAGE_AUDIT_KEY = "notifier.auditLog";
-const STORAGE_DEDUP_KEY = "notifier_dedup_v1";
-const STORAGE_DEDUP_ARCHIVE_KEY = "notifier.dedupArchive";
-const STORAGE_DEDUP_ARCHIVE_KEY_2 = "notifier.dedupArchive2";
-const STORAGE_COMPENSATED_ALLOWANCES_KEY = "notifier.compensatedAllowances";
-const STORAGE_COMPENSATED_ALLOWANCES_KEY_2 = "notifier.compensatedAllowances2";
-const STORAGE_LEASE_KEY = "notifier_consumer_lease_v1";
-const STORAGE_PENDING_RETRY_KEY = "notifier.pendingRetry";
-const STORAGE_WATERMARK_KEY = "notifier.consumerWatermark";
 
 export const AUDIT_LIMIT = 30;
 export const MAX_BLOB_FILE_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_BLOB_QUOTA_BYTES = 32 * 1024 * 1024;
-export const DEDUP_MAX_ENTRIES = 200;
-const DEDUP_ARCHIVE_MAX_ENTRIES = 2000;
-const DEDUP_ARCHIVE_SHARD_ENTRIES = 1000;
-const DEDUP_FP_WIDTH = 14;
-const DEDUP_TS_WIDTH = 9;
-const DEDUP_RECORD_WIDTH = DEDUP_FP_WIDTH + DEDUP_TS_WIDTH;
-export const LEASE_TTL_MS = 15000;
-export const LEASE_HEARTBEAT_MS = 5000;
-export const EVENT_REPLAY_GRACE_MS = 2000;
-const PENDING_CHANNEL_RETRY_MAX_MS = 5 * 60 * 1000;
-
-const RECOVERY_POLL_MS = 15000;
+const SEEN_EVENT_LIMIT = 1000;
+const EVENT_REPLAY_GRACE_MS = 5000;
+const STATUS_POLL_MS = 15000;
 const AUDIO_CLEANUP_SAFETY_MS = 120000;
 const AUDIO_PLAY_START_TIMEOUT_MS = 2500;
 const BLOB_NAME_PREFIX = "sounds/";
-
-const UNHEARD_COMPENSATION_STORAGE_KEY = "ekdp.notifier.unheardCompensation.v1";
-const UNHEARD_COMPENSATION_TTL_MS = PENDING_CHANNEL_RETRY_MAX_MS;
-const unheardCompensationMemory = new Map();
-const unheardCompensationListeners = new Set();
-
-function notifyUnheardCompensationListeners() {
-  for (const fn of [...unheardCompensationListeners]) {
-    try { fn(); } catch {}
-  }
-}
-
-function readUnheardCompensationStore() {
-  const now = Date.now();
-  const merged = new Map();
-  try {
-    const raw = globalThis.sessionStorage?.getItem?.(UNHEARD_COMPENSATION_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        for (const [k, v] of Object.entries(parsed)) {
-          if (v && typeof v.recordTs === "number" && typeof v.expiresAt === "number" && v.expiresAt > now) {
-            merged.set(k, { recordTs: v.recordTs, expiresAt: v.expiresAt });
-          }
-        }
-      }
-    }
-  } catch {}
-  for (const [k, v] of unheardCompensationMemory.entries()) {
-    if (v && typeof v.recordTs === "number" && typeof v.expiresAt === "number" && v.expiresAt > now) {
-      merged.set(k, v);
-    } else {
-      unheardCompensationMemory.delete(k);
-    }
-  }
-  return merged;
-}
-
-function writeUnheardCompensationStore(map) {
-  unheardCompensationMemory.clear();
-  const obj = {};
-  for (const [k, v] of map.entries()) {
-    unheardCompensationMemory.set(k, v);
-    obj[k] = v;
-  }
-  try {
-    if (map.size === 0) {
-      globalThis.sessionStorage?.removeItem?.(UNHEARD_COMPENSATION_STORAGE_KEY);
-    } else {
-      globalThis.sessionStorage?.setItem?.(UNHEARD_COMPENSATION_STORAGE_KEY, JSON.stringify(obj));
-    }
-  } catch {}
-}
-
-function recordUnheardSoundCompensation(eventKey, recordTs) {
-  if (!eventKey || typeof recordTs !== "number" || recordTs <= 0) return;
-  const store = readUnheardCompensationStore();
-  store.set(eventKey, { recordTs, expiresAt: Date.now() + UNHEARD_COMPENSATION_TTL_MS });
-  writeUnheardCompensationStore(store);
-  notifyUnheardCompensationListeners();
-}
-
-function hasUnheardSoundCompensation(eventKey, ledgerTs) {
-  if (!eventKey || typeof ledgerTs !== "number") return false;
-  const store = readUnheardCompensationStore();
-  const entry = store.get(eventKey);
-  return Boolean(entry && entry.recordTs === ledgerTs);
-}
-
-function consumeUnheardSoundCompensation(eventKey) {
-  if (!eventKey) return;
-  const store = readUnheardCompensationStore();
-  if (store.delete(eventKey)) {
-    writeUnheardCompensationStore(store);
-  }
-}
 
 export const CHANNEL_TYPES = Object.freeze([
   {
@@ -407,15 +314,6 @@ export function stripChannelSecrets(channel) {
   return clean;
 }
 
-export function channelHasPlaintextSecrets(raw) {
-  if (!raw || typeof raw !== "object") return false;
-  return Boolean(
-    (typeof raw.url === "string" && raw.url.trim())
-    || (typeof raw.secret === "string" && raw.secret.trim())
-    || (typeof raw.botToken === "string" && raw.botToken.trim()),
-  );
-}
-
 export function normalizeConfig(raw) {
   const defaults = createDefaultConfig();
   const src = raw && typeof raw === "object" ? raw : {};
@@ -567,58 +465,6 @@ function tailMask(raw) {
   return `…${s.slice(-4)}`;
 }
 
-export function redactWebhookUrl(raw) {
-  const trimmed = typeof raw === "string" ? raw.trim() : "";
-  if (!trimmed) return "";
-  try {
-    const parsed = new URL(trimmed);
-    const origin = `${parsed.protocol}//${parsed.host}`;
-
-    const paramKeys = [
-      "access_token", "sign", "token", "key", "secret",
-      "webhook", "webhook_key", "device_key", "password",
-    ];
-    let queryToken = "";
-    for (const key of paramKeys) {
-      const val = parsed.searchParams.get(key);
-      if (val && val.trim()) {
-        queryToken = val.trim();
-        break;
-      }
-    }
-    if (!queryToken) {
-      for (const [, val] of parsed.searchParams.entries()) {
-        if (val && val.trim()) {
-          queryToken = val.trim();
-        }
-      }
-    }
-    if (queryToken) {
-      return `${origin}/${tailMask(queryToken)}`;
-    }
-
-    const segments = parsed.pathname.split("/").filter(Boolean);
-    if (segments.length === 0) {
-      return origin;
-    }
-
-    const tgSeg = segments.find(seg => /^bot\d+:.+$/i.test(seg));
-    if (tgSeg) {
-      return `${origin}/${tailMask(tgSeg.slice(3))}`;
-    }
-
-    if (/api\.day\.app$/i.test(parsed.hostname)
-      || segments.some(seg => seg.length >= 16 && /^[A-Za-z0-9_-]+$/.test(seg))) {
-      return origin;
-    }
-
-    const lastSeg = segments[segments.length - 1];
-    return `${origin}/${tailMask(lastSeg)}`;
-  } catch {
-    return tailMask(trimmed);
-  }
-}
-
 export function describeChannelTarget(channel) {
   if (!channel || typeof channel !== "object") return "--";
   const type = channel.type;
@@ -633,34 +479,9 @@ export function describeChannelTarget(channel) {
   return channel.hasUrl ? "已加密保存" : "凭据未保存";
 }
 
-export function sanitizeErrorText(err, channel = null) {
-  let msg = err instanceof Error ? err.message : String(err ?? "未知错误");
-  msg = msg.replace(/\r?\n/g, " ").trim();
-  if (channel && typeof channel === "object") {
-    const secrets = [channel.url, channel.secret, channel.botToken].filter(
-      s => typeof s === "string" && s.length >= 6,
-    );
-    for (const s of secrets) {
-      msg = msg.split(s).join(s.startsWith("http") ? redactWebhookUrl(s) : "****");
-    }
-  }
-  return redactText(msg);
-}
-
-// Client-side backstop redaction for any free text that lands in the audit log
-// or on screen. The core already returns short redacted summaries, but nothing
-// stops a provider echo, a transport error or a future field from carrying a
-// bot-path token, a Bark device key or signed webhook URL — so every consumer
-// passes through here before storage or render.
-export function redactText(text) {
-  let msg = String(text ?? "");
-  msg = msg.replace(/https?:\/\/[^\s"'<>]+/gi, match => redactWebhookUrl(match));
-  msg = msg.replace(/bot\d+:[A-Za-z0-9_-]{6,}/gi, match => `bot${tailMask(match.slice(3))}`);
-  msg = msg.replace(
-    /(access_token|sign|token|key|secret|webhook|password)=([^&\s]+)/gi,
-    "$1=****",
-  );
-  return msg.length > 220 ? `${msg.slice(0, 217)}…` : msg;
+export function sanitizeErrorText(err, redactFn) {
+  const text = stripHtmlTags(err?.message ?? err ?? "未知错误");
+  return truncateText(redactFn ? redactFn(text) : text, 180);
 }
 
 export function bytesToBase64(bytes) {
@@ -722,117 +543,6 @@ export function displayBlobName(name) {
 
 function formatIsoTimestamp(nowMs) {
   return new Date(nowMs).toISOString();
-}
-
-export function parseWebhookResponse(channelType, response) {
-  const status = Number(response?.status || 0);
-  const rawBody = typeof response?.body === "string" ? response.body.trim() : "";
-  const httpOk = status >= 200 && status < 300;
-  let parsed = null;
-  let isJSON = false;
-  if (rawBody.startsWith("{")) {
-    try {
-      const candidate = JSON.parse(rawBody);
-      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
-        parsed = candidate;
-        isJSON = true;
-      }
-    } catch {
-      parsed = null;
-    }
-  }
-
-  if (!httpOk) {
-    const detail = isJSON
-      ? (parsed.msg || parsed.errmsg || parsed.description || parsed.message || "")
-      : "";
-    const summary = detail || `HTTP ${status}`;
-    return {
-      ok: false,
-      status,
-      summary: stripHtmlTags(truncateText(summary, 140)),
-    };
-  }
-
-  if (channelType === "custom") {
-    return {
-      ok: true,
-      status,
-      summary: "已送达",
-    };
-  }
-
-  if (!isJSON) {
-    return {
-      ok: false,
-      status,
-      summary: stripHtmlTags(truncateText("响应不是有效 JSON（可能是 HTML 或空内容）", 140)),
-    };
-  }
-
-  if (channelType === "feishu") {
-    const code = parsed.code ?? parsed.StatusCode;
-    if (!isBusinessCodeZero(code)) {
-      const codeText = formatBusinessCode(code);
-      return {
-        ok: false,
-        status,
-        summary: stripHtmlTags(truncateText(`飞书返回错误 ${codeText}：${parsed.msg || parsed.StatusMessage || "未知原因"}`, 140)),
-      };
-    }
-    return { ok: true, status, summary: stripHtmlTags(truncateText(String(parsed.msg || parsed.StatusMessage || "已接收"), 140)) };
-  }
-  if (channelType === "dingtalk") {
-    if (!isBusinessCodeZero(parsed.errcode)) {
-      return {
-        ok: false,
-        status,
-        summary: stripHtmlTags(truncateText(`钉钉返回错误 ${formatBusinessCode(parsed.errcode)}：${parsed.errmsg || "未知原因"}`, 140)),
-      };
-    }
-    return { ok: true, status, summary: stripHtmlTags(truncateText(String(parsed.errmsg || "ok"), 140)) };
-  }
-  if (channelType === "telegram") {
-    if (parsed.ok !== true) {
-      return {
-        ok: false,
-        status,
-        summary: stripHtmlTags(truncateText(`Telegram 错误 ${formatBusinessCode(parsed.error_code)}：${parsed.description || "发送失败"}`, 140)),
-      };
-    }
-    return { ok: true, status, summary: "消息已投递" };
-  }
-  if (channelType === "bark") {
-    if (!isBusinessCodeZero(parsed.code, 200)) {
-      return {
-        ok: false,
-        status,
-        summary: stripHtmlTags(truncateText(`Bark 错误 ${formatBusinessCode(parsed.code)}：${parsed.message || "发送失败"}`, 140)),
-      };
-    }
-    return { ok: true, status, summary: stripHtmlTags(truncateText(String(parsed.message || "success"), 140)) };
-  }
-
-  return {
-    ok: false,
-    status,
-    summary: stripHtmlTags(truncateText("未知渠道类型，无法确认推送结果", 140)),
-  };
-}
-
-function isBusinessCodeZero(value, expected = 0) {
-  if (typeof value === "number") return Number.isFinite(value) && value === expected;
-  if (typeof value === "string" && value.trim()) {
-    const num = Number(value.trim());
-    return Number.isFinite(num) && num === expected;
-  }
-  return false;
-}
-
-function formatBusinessCode(value) {
-  if (value === undefined || value === null || value === "") return "缺失";
-  if (typeof value === "number") return String(value);
-  return String(value);
 }
 
 function parseMinutesOfDay(hhmm) {
@@ -1005,7 +715,7 @@ export function stableEventTimestampMs(raw, payload = null) {
   const sources = raw && typeof raw === "object" ? [raw, payload && typeof payload === "object" ? payload : null] : [];
   for (const src of sources) {
     if (!src) continue;
-    for (const field of ["timestamp", "ts", "at", "endedAt", "ended_at", "detectedAt"]) {
+    for (const field of ["timestamp", "ts", "at", "endedAt", "ended_at", "detectedAt", "createdAt", "created_at"]) {
       const value = src[field];
       if (typeof value === "number" && Number.isFinite(value) && value > 0) {
         return Math.round(value);
@@ -1232,541 +942,132 @@ async function readFileAsBytes(file) {
 
 function createAudioPlayer(ctx) {
   let audioCtx = null;
-  const activeAudios = new Set();
-  const activeBlobUrls = new Set();
-  const activeTimers = new Set();
-  const activeCommittedPlays = new Set();
   let disposed = false;
-  let abortPendingPrepares = false;
-  let resolveDisposeAbort = null;
-  const disposeAbortPromise = new Promise(resolve => {
-    resolveDisposeAbort = resolve;
-  });
+  const activeAudios = new Set();
 
-  function beginDispose() {
-    abortPendingPrepares = true;
-    if (resolveDisposeAbort) {
-      const fn = resolveDisposeAbort;
-      resolveDisposeAbort = null;
-      fn();
-    }
-  }
-
-  function trackCommittedPlay(promise) {
-    activeCommittedPlays.add(promise);
-    promise.finally(() => {
-      activeCommittedPlays.delete(promise);
-    });
-    return promise;
-  }
-
-  function hasActiveCommittedPlays() {
-    return activeCommittedPlays.size > 0;
-  }
-
-  async function waitForCommittedPlays() {
-    while (activeCommittedPlays.size > 0) {
-      await Promise.allSettled(Array.from(activeCommittedPlays));
-    }
-  }
-
-  function ensureAudioContext() {
-    if (disposed) throw new Error("插件已停用");
+  async function playBuiltin(soundId, volume) {
     const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext;
-    if (typeof Ctor !== "function") {
-      throw new Error("当前运行环境不支持 Web Audio API");
-    }
-    if (!audioCtx || audioCtx.state === "closed") {
-      audioCtx = new Ctor();
-    }
-    return audioCtx;
-  }
+    if (typeof Ctor !== "function") throw new Error("当前运行环境不支持 Web Audio API");
+    if (!audioCtx || audioCtx.state === "closed") audioCtx = new Ctor();
+    const liveAc = audioCtx;
+    if (liveAc.state === "suspended") await liveAc.resume();
+    if (disposed) return { played: false, label: "已停用" };
 
-  function scheduleTimer(fn, ms) {
-    const id = setTimeout(() => {
-      activeTimers.delete(id);
-      fn();
-    }, ms);
-    activeTimers.add(id);
-    return id;
+    const label = BUILTIN_SOUND_MAP[soundId]?.label || BUILTIN_SOUND_MAP["builtin:chime"].label;
+    const master = liveAc.createGain();
+    const peak = 0.34 * volume;
+    master.gain.setValueAtTime(1, liveAc.currentTime);
+    master.connect(liveAc.destination);
+
+    const now = liveAc.currentTime;
+    let playing = 0;
+    const scheduleTone = ({ freq, start, duration, type = "sine", gainScale = 1, attack = 0.012 }) => {
+      const osc = liveAc.createOscillator();
+      const gain = liveAc.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now + start);
+      const level = Math.max(0.0001, peak * gainScale);
+      gain.gain.setValueAtTime(0.0001, now + start);
+      gain.gain.linearRampToValueAtTime(level, now + start + attack);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + start + duration);
+      osc.connect(gain);
+      gain.connect(master);
+      playing += 1;
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+        playing -= 1;
+        if (playing === 0) master.disconnect();
+      };
+      osc.start(now + start);
+      osc.stop(now + start + duration + 0.02);
+    };
+
+    if (soundId === "builtin:soft-chord") {
+      [349.23, 440.0, 523.25, 659.25].forEach((freq, idx) => {
+        scheduleTone({ freq, start: idx * 0.055, duration: 0.72, gainScale: 0.52, attack: 0.03 });
+      });
+    } else if (soundId === "builtin:alert-double") {
+      scheduleTone({ freq: 880.0, start: 0.0, duration: 0.14, type: "triangle", gainScale: 0.85 });
+      scheduleTone({ freq: 1174.66, start: 0.11, duration: 0.16, gainScale: 0.9 });
+      scheduleTone({ freq: 880.0, start: 0.32, duration: 0.14, type: "triangle", gainScale: 0.85 });
+      scheduleTone({ freq: 1174.66, start: 0.43, duration: 0.22, gainScale: 0.95 });
+    } else {
+      scheduleTone({ freq: 1046.5, start: 0.0, duration: 0.34, gainScale: 0.85 });
+      scheduleTone({ freq: 2093.0, start: 0.0, duration: 0.18, type: "triangle", gainScale: 0.22 });
+      scheduleTone({ freq: 1318.51, start: 0.14, duration: 0.44, gainScale: 0.9 });
+    }
+    return { played: true, label };
   }
 
   function stopBlobAudios() {
-    for (const entry of [...activeAudios]) {
-      entry.cleanup();
-    }
+    for (const cleanup of activeAudios) cleanup();
   }
 
-  async function prepareBuiltin(soundId, volumePct) {
-    if (disposed || abortPendingPrepares || soundId === "none") return { ready: false, label: "静音", cancel() {} };
-    const normVol = clampInt(volumePct, 0, 100, 70) / 100;
-    if (normVol <= 0) return { ready: false, label: "音量为 0%", cancel() {} };
-
-    const ac = ensureAudioContext();
-    if (ac.state === "suspended" && typeof ac.resume === "function") {
-      const resumeP = Promise.resolve(ac.resume());
-      resumeP.catch(() => {});
-      const outcome = await Promise.race([
-        resumeP.then(() => "resumed", err => ({ err })),
-        disposeAbortPromise.then(() => "aborted"),
-      ]);
-      if (outcome === "aborted" || disposed || abortPendingPrepares) {
-        return { ready: false, label: "已停用", cancel() {} };
-      }
-      if (outcome && typeof outcome === "object" && "err" in outcome) {
-        throw outcome.err;
-      }
-    }
-    if (disposed || abortPendingPrepares) return { ready: false, label: "已停用", cancel() {} };
-
-    const label = soundId === "builtin:soft-chord"
-      ? (BUILTIN_SOUND_MAP[soundId]?.label || "柔和和弦")
-      : soundId === "builtin:alert-double"
-        ? (BUILTIN_SOUND_MAP[soundId]?.label || "双音警示")
-        : BUILTIN_SOUND_MAP["builtin:chime"].label;
-
-    return {
-      ready: true,
-      label,
-      cancel() {},
-      async play({ trackDrain = false } = {}) {
-        if (disposed) return { played: false, label: "已停用" };
-        const liveAc = ac && ac.state !== "closed" ? ac : ensureAudioContext();
-        const master = liveAc.createGain();
-        const peak = 0.34 * normVol;
-        master.gain.setValueAtTime(1, liveAc.currentTime);
-        master.connect(liveAc.destination);
-
-        const now = liveAc.currentTime;
-        let maxRelEndSec = 0;
-        let lastOsc = null;
-        const scheduleTone = ({ freq, start, duration, type = "sine", gainScale = 1, attack = 0.012 }) => {
-          const osc = liveAc.createOscillator();
-          const gain = liveAc.createGain();
-          osc.type = type;
-          osc.frequency.setValueAtTime(freq, now + start);
-          const level = Math.max(0.0001, peak * gainScale);
-          gain.gain.setValueAtTime(0.0001, now + start);
-          gain.gain.linearRampToValueAtTime(level, now + start + attack);
-          gain.gain.exponentialRampToValueAtTime(0.0001, now + start + duration);
-          osc.connect(gain);
-          gain.connect(master);
-          const relEnd = start + duration + 0.02;
-          osc.start(now + start);
-          osc.stop(now + relEnd);
-          if (relEnd >= maxRelEndSec) {
-            maxRelEndSec = relEnd;
-            lastOsc = osc;
-          }
-        };
-
-        if (soundId === "builtin:soft-chord") {
-          const notes = [349.23, 440.0, 523.25, 659.25];
-          notes.forEach((freq, idx) => {
-            scheduleTone({
-              freq,
-              start: idx * 0.055,
-              duration: 0.72,
-              type: "sine",
-              gainScale: 0.52,
-              attack: 0.03,
-            });
-          });
-        } else if (soundId === "builtin:alert-double") {
-          scheduleTone({ freq: 880.0, start: 0.0, duration: 0.14, type: "triangle", gainScale: 0.85 });
-          scheduleTone({ freq: 1174.66, start: 0.11, duration: 0.16, type: "sine", gainScale: 0.9 });
-          scheduleTone({ freq: 880.0, start: 0.32, duration: 0.14, type: "triangle", gainScale: 0.85 });
-          scheduleTone({ freq: 1174.66, start: 0.43, duration: 0.22, type: "sine", gainScale: 0.95 });
-        } else {
-          scheduleTone({ freq: 1046.5, start: 0.0, duration: 0.34, type: "sine", gainScale: 0.85 });
-          scheduleTone({ freq: 2093.0, start: 0.0, duration: 0.18, type: "triangle", gainScale: 0.22 });
-          scheduleTone({ freq: 1318.51, start: 0.14, duration: 0.44, type: "sine", gainScale: 0.9 });
-        }
-
-        if (trackDrain && maxRelEndSec > 0) {
-          const waitMs = Math.min(Math.max(50, Math.ceil(maxRelEndSec * 1000) + 20), 2000);
-          trackCommittedPlay(new Promise(resolve => {
-            let done = false;
-            let timerId = null;
-            const finish = () => {
-              if (done) return;
-              done = true;
-              if (timerId !== null) {
-                clearTimeout(timerId);
-                activeTimers.delete(timerId);
-                timerId = null;
-              }
-              resolve();
-            };
-            timerId = scheduleTimer(finish, waitMs);
-            if (lastOsc) {
-              try {
-                if (typeof lastOsc.addEventListener === "function") {
-                  lastOsc.addEventListener("ended", finish, { once: true });
-                } else {
-                  const prevOnEnded = lastOsc.onended;
-                  lastOsc.onended = (...args) => {
-                    try { prevOnEnded?.(...args); } catch {}
-                    finish();
-                  };
-                }
-              } catch {}
-            }
-          }));
-        }
-
-        return { played: true, label };
-      },
-    };
-  }
-
-  async function playBuiltin(soundId, volumePct, opts = {}) {
-    const prep = await prepareBuiltin(soundId, volumePct);
-    if (!prep.ready) return { played: false, label: prep.label };
-    return prep.play(opts);
-  }
-
-  async function prepareBlob(blobId, volumePct, { replaceExisting = false } = {}) {
-    if (disposed || abortPendingPrepares) return { ready: false, label: "已停用", cancel() {} };
-    if (!ctx?.storage?.blobs?.get) {
-      throw new Error("未授予 storage:blob 能力，无法读取自定义音频");
-    }
-    const normVol = clampInt(volumePct, 0, 100, 70) / 100;
-    if (normVol <= 0) return { ready: false, label: "音量为 0%", cancel() {} };
-
-    const blobP = Promise.resolve(ctx.storage.blobs.get(blobId));
-    blobP.catch(() => {});
-    const blobOutcome = await Promise.race([
-      blobP.then(data => ({ ok: true, data }), err => ({ ok: false, err })),
-      disposeAbortPromise.then(() => ({ aborted: true })),
-    ]);
-    if (blobOutcome.aborted || disposed || abortPendingPrepares) {
-      return { ready: false, label: "已停用", cancel() {} };
-    }
-    if (!blobOutcome.ok) {
-      throw blobOutcome.err;
-    }
-    const blobData = blobOutcome.data;
-    if (!blobData || typeof blobData.dataBase64 !== "string") {
-      throw new Error("未找到对应的自定义音频文件");
-    }
-    if (typeof Blob !== "function" || typeof URL?.createObjectURL !== "function" || typeof Audio !== "function") {
+  async function playBlob(blobId, volume, replaceExisting) {
+    if (!ctx?.storage?.blobs?.get) throw new Error("未授予 storage:blob 能力，无法读取自定义音频");
+    const data = await ctx.storage.blobs.get(blobId);
+    if (disposed) return { played: false, label: "已停用" };
+    if (typeof data?.dataBase64 !== "string") throw new Error("未找到对应的自定义音频文件");
+    if (typeof Audio !== "function" || typeof URL.createObjectURL !== "function") {
       throw new Error("当前运行环境不支持 Blob 音频播放");
     }
-
-    const bytes = base64ToBytes(blobData.dataBase64);
-    const mimeType = blobData.contentType || "audio/mpeg";
-    const createMediaSlot = () => {
-      const blob = new Blob([bytes], { type: mimeType });
-      const objectUrl = URL.createObjectURL(blob);
-      activeBlobUrls.add(objectUrl);
-      const audio = new Audio(objectUrl);
-      audio.volume = normVol;
-      let cleaned = false;
-      let safetyTimer = null;
-      let onCleanup = null;
-      const entry = {
-        cleanup() {
-          if (cleaned) return;
-          cleaned = true;
-          if (safetyTimer !== null) {
-            clearTimeout(safetyTimer);
-            activeTimers.delete(safetyTimer);
-            safetyTimer = null;
-          }
-          activeAudios.delete(entry);
-          try {
-            audio.pause();
-            audio.removeAttribute?.("src");
-            audio.src = "";
-          } catch {
-            // ignore media cleanup error
-          }
-          if (activeBlobUrls.has(objectUrl)) {
-            activeBlobUrls.delete(objectUrl);
-            try { URL.revokeObjectURL(objectUrl); } catch {}
-          }
-          const cb = onCleanup;
-          onCleanup = null;
-          try { cb?.(); } catch {}
-        },
-      };
-      return {
-        audio,
-        entry,
-        isCleaned: () => cleaned,
-        setOnCleanup: fn => { onCleanup = fn; },
-        armSafetyTimer: fn => { safetyTimer = scheduleTimer(fn, AUDIO_CLEANUP_SAFETY_MS); },
-        cleanup: () => entry.cleanup(),
-      };
-    };
-
-    const primarySlot = createMediaSlot();
-    const label = displayBlobName(blobData.name) || blobId;
-
-    const trackSlotDrain = (slot, completionPromise, isEndedSettled, trackDrain) => {
-      if (!trackDrain || slot.isCleaned() || isEndedSettled() || slot.audio.ended) return;
-      const drainCapMs = Number.isFinite(slot.audio.duration) && slot.audio.duration > 0
-        ? Math.min(Math.max(200, Math.ceil(slot.audio.duration * 1000) + 500), AUDIO_CLEANUP_SAFETY_MS)
-        : Math.min(15000, AUDIO_CLEANUP_SAFETY_MS);
-      trackCommittedPlay(new Promise(resolve => {
-        let done = false;
-        let waitTimerId = null;
-        const finishWait = () => {
-          if (done) return;
-          done = true;
-          if (waitTimerId !== null) {
-            clearTimeout(waitTimerId);
-            activeTimers.delete(waitTimerId);
-            waitTimerId = null;
-          }
-          resolve();
-        };
-        waitTimerId = scheduleTimer(finishWait, drainCapMs);
-        completionPromise.then(finishWait);
-      }));
-    };
-
-    const startFreshUnmutedPlayback = async trackDrain => {
-      const freshSlot = createMediaSlot();
-      try { freshSlot.audio.muted = false; } catch {}
-      activeAudios.add(freshSlot.entry);
-      let settleFresh = null;
-      let freshEnded = false;
-      const freshCompletion = new Promise(resolve => {
-        settleFresh = () => {
-          if (freshEnded) return;
-          freshEnded = true;
-          resolve();
-        };
-      });
-      freshSlot.setOnCleanup(settleFresh);
-      const finishFresh = () => freshSlot.cleanup();
-      freshSlot.audio.addEventListener("ended", finishFresh, { once: true });
-      freshSlot.audio.addEventListener("error", finishFresh, { once: true });
-      freshSlot.armSafetyTimer(finishFresh);
-      try {
-        const replayPromise = freshSlot.audio.play();
-        if (replayPromise && typeof replayPromise.then === "function") {
-          const rp = Promise.resolve(replayPromise);
-          rp.catch(() => {});
-          let replayTimerId = null;
-          const replayOutcome = await Promise.race([
-            rp.then(() => ({ status: "ok" }), err => ({ status: "err", err })),
-            new Promise(resolve => {
-              replayTimerId = scheduleTimer(() => resolve({ status: "timeout" }), AUDIO_PLAY_START_TIMEOUT_MS);
-            }),
-          ]);
-          if (replayTimerId !== null) {
-            clearTimeout(replayTimerId);
-            activeTimers.delete(replayTimerId);
-          }
-          if (replayOutcome.status === "timeout") {
-            finishFresh();
-            const timeoutErr = new Error("音频启动播放超时");
-            timeoutErr.code = "PLAY_START_TIMEOUT";
-            timeoutErr.unheardDuringDispose = true;
-            throw timeoutErr;
-          }
-          if (replayOutcome.status === "err") {
-            const replayErr = replayOutcome.err instanceof Error ? replayOutcome.err : new Error(String(replayOutcome.err || "音频播放失败"));
-            replayErr.unheardDuringDispose = true;
-            throw replayErr;
-          }
-        }
-      } catch (err) {
-        finishFresh();
-        throw err;
+    if (replaceExisting) stopBlobAudios();
+    const blob = new Blob([base64ToBytes(data.dataBase64)], { type: data.contentType || "audio/mpeg" });
+    const url = URL.createObjectURL(blob);
+    let audio;
+    let playbackTimer;
+    let startTimer;
+    let stopPlayback;
+    const stopped = new Promise(resolve => { stopPlayback = resolve; });
+    const cleanup = () => {
+      if (!activeAudios.delete(cleanup)) return;
+      clearTimeout(startTimer);
+      clearTimeout(playbackTimer);
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
       }
-      trackSlotDrain(freshSlot, freshCompletion, () => freshEnded, trackDrain);
-      return { played: true, label };
+      URL.revokeObjectURL(url);
+      stopPlayback(false);
     };
-
-    return {
-      ready: true,
-      label,
-      cancel() {
-        primarySlot.cleanup();
-      },
-      async play({ trackDrain = false, cancelOnDispose = true, onDisposeRollback = null } = {}) {
-        if (disposed || primarySlot.isCleaned()) {
-          primarySlot.cleanup();
-          return { played: false, label: "已停用" };
-        }
-        if (cancelOnDispose && abortPendingPrepares) {
-          if (typeof onDisposeRollback === "function") {
-            const rolledBack = await onDisposeRollback();
-            if (rolledBack) {
-              primarySlot.cleanup();
-              return { played: false, abortedOnDispose: true, rolledBackOnDispose: true, label: "已停用" };
-            }
-            cancelOnDispose = false;
-          } else {
-            primarySlot.cleanup();
-            return { played: false, abortedOnDispose: true, label: "已停用" };
-          }
-        }
-        if (replaceExisting) {
-          stopBlobAudios();
-        }
-        activeAudios.add(primarySlot.entry);
-        let settleEnded = null;
-        let endedSettled = false;
-        const completionPromise = new Promise(resolve => {
-          settleEnded = () => {
-            if (endedSettled) return;
-            endedSettled = true;
-            resolve();
-          };
-        });
-        primarySlot.setOnCleanup(settleEnded);
-        const finishAndCleanup = () => {
-          primarySlot.cleanup();
-        };
-        primarySlot.audio.addEventListener("ended", finishAndCleanup, { once: true });
-        primarySlot.audio.addEventListener("error", finishAndCleanup, { once: true });
-        primarySlot.armSafetyTimer(finishAndCleanup);
-        try {
-          const playPromise = primarySlot.audio.play();
-          if (playPromise && typeof playPromise.then === "function") {
-            const p = Promise.resolve(playPromise);
-            p.catch(() => {});
-            let playResolved = false;
-            const playOutcomeP = p.then(
-              () => {
-                playResolved = true;
-                return { status: "ok" };
-              },
-              err => ({ status: "err", err }),
-            );
-            let outcome;
-            if (cancelOnDispose) {
-              outcome = await Promise.race([
-                playOutcomeP,
-                disposeAbortPromise.then(() => ({ status: "aborted" })),
-              ]);
-              if (outcome.status === "aborted") {
-                if (typeof onDisposeRollback === "function") {
-                  const prevMuted = primarySlot.audio.muted;
-                  try { primarySlot.audio.muted = true; } catch {}
-                  const rolledBack = await onDisposeRollback();
-                  if (rolledBack) {
-                    finishAndCleanup();
-                    return { played: false, abortedOnDispose: true, rolledBackOnDispose: true, label: "已停用" };
-                  }
-                  // Rollback refused (401). If the audio already started or ended while muted,
-                  // replay once unmuted from in-memory bytes so the user hears the committed alert.
-                  if (playResolved || primarySlot.isCleaned() || endedSettled || primarySlot.audio.ended) {
-                    finishAndCleanup();
-                    return startFreshUnmutedPlayback(trackDrain);
-                  }
-                  try { primarySlot.audio.muted = Boolean(prevMuted); } catch {}
-                  let startTimerId = null;
-                  outcome = await Promise.race([
-                    playOutcomeP,
-                    new Promise(resolve => {
-                      startTimerId = scheduleTimer(() => resolve({ status: "timeout" }), AUDIO_PLAY_START_TIMEOUT_MS);
-                    }),
-                  ]);
-                  if (startTimerId !== null) {
-                    clearTimeout(startTimerId);
-                    activeTimers.delete(startTimerId);
-                  }
-                } else {
-                  finishAndCleanup();
-                  return { played: false, abortedOnDispose: true, label: "已停用" };
-                }
-              }
-            } else {
-              let startTimerId = null;
-              outcome = await Promise.race([
-                playOutcomeP,
-                new Promise(resolve => {
-                  startTimerId = scheduleTimer(() => resolve({ status: "timeout" }), AUDIO_PLAY_START_TIMEOUT_MS);
-                }),
-              ]);
-              if (startTimerId !== null) {
-                clearTimeout(startTimerId);
-                activeTimers.delete(startTimerId);
-              }
-            }
-            if (outcome.status === "timeout") {
-              finishAndCleanup();
-              const timeoutErr = new Error("音频启动播放超时");
-              timeoutErr.code = "PLAY_START_TIMEOUT";
-              timeoutErr.unheardDuringDispose = true;
-              throw timeoutErr;
-            }
-            if (outcome.status === "err") {
-              if (!cancelOnDispose || abortPendingPrepares) {
-                const playErr = outcome.err instanceof Error ? outcome.err : new Error(String(outcome.err || "音频播放失败"));
-                playErr.unheardDuringDispose = true;
-                throw playErr;
-              }
-              throw outcome.err;
-            }
-          }
-        } catch (err) {
-          finishAndCleanup();
-          throw err;
-        }
-        trackSlotDrain(primarySlot, completionPromise, () => endedSettled, trackDrain);
-        return { played: true, label };
-      },
-    };
+    activeAudios.add(cleanup);
+    try {
+      audio = new Audio(url);
+      audio.volume = volume;
+      audio.addEventListener("ended", cleanup, { once: true });
+      audio.addEventListener("error", cleanup, { once: true });
+      playbackTimer = setTimeout(cleanup, AUDIO_CLEANUP_SAFETY_MS);
+      const startTimeout = new Promise((_, reject) => {
+        startTimer = setTimeout(() => reject(new Error("音频播放启动超时")), AUDIO_PLAY_START_TIMEOUT_MS);
+      });
+      const played = await Promise.race([Promise.resolve(audio.play()).then(() => true), startTimeout, stopped]);
+      return { played, label: displayBlobName(data.name) || blobId };
+    } catch (err) {
+      cleanup();
+      throw err;
+    } finally {
+      clearTimeout(startTimer);
+    }
   }
 
-  async function playBlob(blobId, volumePct, opts = {}) {
-    const prep = await prepareBlob(blobId, volumePct, opts);
-    if (!prep.ready) return { played: false, label: prep.label };
-    return prep.play(opts);
-  }
-
-  async function prepare(soundId, volumePct, opts = {}) {
-    if (!soundId || soundId === "none") {
-      return { ready: false, label: "静音", cancel() {} };
-    }
-    if (soundId.startsWith("blob:")) {
-      return prepareBlob(soundId.slice(5), volumePct, opts);
-    }
-    return prepareBuiltin(soundId, volumePct);
-  }
-
-  async function play(soundId, volumePct, opts = {}) {
-    if (!soundId || soundId === "none") {
-      return { played: false, label: "静音" };
-    }
-    if (soundId.startsWith("blob:")) {
-      return playBlob(soundId.slice(5), volumePct, opts);
-    }
-    return playBuiltin(soundId, volumePct, opts);
+  function play(soundId, volumePct, { replaceExisting = false } = {}) {
+    const volume = clampInt(volumePct, 0, 100, 70) / 100;
+    if (disposed || !soundId || soundId === "none" || volume === 0) return { played: false, label: "静音" };
+    return soundId.startsWith("blob:")
+      ? playBlob(soundId.slice(5), volume, replaceExisting)
+      : playBuiltin(soundId, volume);
   }
 
   function dispose() {
-    beginDispose();
-    if (disposed) return;
     disposed = true;
     stopBlobAudios();
-    for (const id of [...activeTimers]) {
-      clearTimeout(id);
-    }
-    activeTimers.clear();
-    for (const url of [...activeBlobUrls]) {
-      try { URL.revokeObjectURL(url); } catch {}
-    }
-    activeBlobUrls.clear();
-    if (audioCtx) {
-      const ac = audioCtx;
-      audioCtx = null;
-      try {
-        void ac.close?.()?.catch?.(() => {});
-      } catch {
-        // ignore close error
-      }
-    }
+    void audioCtx?.close().catch(() => {});
+    audioCtx = null;
   }
 
-  return { prepare, play, stopBlobAudios, hasActiveCommittedPlays, waitForCommittedPlays, beginDispose, dispose };
+  return { play, dispose };
 }
 
 const PANEL_CSS = `
@@ -2517,11 +1818,20 @@ function setLiveController(ctrl) {
   }
 }
 
+function webhookDedupeKey(channelId, eventKey) {
+  if (!eventKey) return "";
+  const key = `${channelId}:${eventKey}`;
+  const bytes = new TextEncoder().encode(key);
+  if (bytes.length <= 256) return key;
+  let hash = 14695981039346656037n;
+  for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 1099511628211n);
+  return `${channelId}:event:${hash.toString(16)}`;
+}
+
 function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
   let disposed = false;
   let noticeTimer = null;
-  let recoveryPollTimer = null;
-  let leaseHeartbeatTimer = null;
+  let statusTimer = null;
   let activeSessionSub = null;
   let activeSessionId = getActiveSessionId(ctx);
   let activePanelHandle = null;
@@ -2529,441 +1839,17 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
   const subscriptions = [];
   const registeredCommands = [];
   const surfaces = new Set();
-
   const audioPlayer = createAudioPlayer(ctx);
   const cooldownMap = new Map();
   const turnStartedAt = new Map();
-  const seenInteractions = new Set();
-  const seenEndedTurns = new Set();
-  const inMemorySeenCleaners = new Map();
+  const seenEventKeys = new Set();
   const sessionTitleCache = new Map();
-
-  function rememberSeenCleaner(eventKey, fn) {
-    if (!eventKey || typeof fn !== "function") return;
-    if (inMemorySeenCleaners.has(eventKey)) inMemorySeenCleaners.delete(eventKey);
-    inMemorySeenCleaners.set(eventKey, fn);
-    while (inMemorySeenCleaners.size > 256) {
-      const oldest = inMemorySeenCleaners.keys().next().value;
-      if (oldest === undefined) break;
-      inMemorySeenCleaners.delete(oldest);
-    }
-  }
-
-  function clearInMemorySeenForRetry(eventKey) {
-    if (!eventKey) return;
-    const cleaner = inMemorySeenCleaners.get(eventKey);
-    if (cleaner) {
-      inMemorySeenCleaners.delete(eventKey);
-      try { cleaner(); } catch {}
-    }
-    if (eventKey.startsWith("approval:")) {
-      const firstColon = eventKey.indexOf(":");
-      const secondColon = eventKey.indexOf(":", firstColon + 1);
-      if (secondColon > firstColon) {
-        const iid = eventKey.slice(secondColon + 1);
-        if (iid) seenInteractions.delete(iid);
-      }
-    } else if (eventKey.startsWith("turn:")) {
-      const parts = eventKey.split(":");
-      if (parts.length >= 3 && parts[1] && parts[2]) {
-        seenEndedTurns.delete(`${parts[1]}:${parts[2]}`);
-      }
-    }
-  }
-
-  function clearInMemoryDedupForCompensatedKey(eventKey) {
-    if (!eventKey) return;
-    clearInMemorySeenForRetry(eventKey);
-    if (eventKey.startsWith("approval:")) {
-      const firstColon = eventKey.indexOf(":");
-      const secondColon = eventKey.indexOf(":", firstColon + 1);
-      if (secondColon > firstColon) {
-        const sid = eventKey.slice(firstColon + 1, secondColon);
-        cooldownMap.delete(`${sid || "global"}::approval_needed`);
-      }
-    } else if (eventKey.startsWith("turn:")) {
-      const parts = eventKey.split(":");
-      if (parts.length >= 3) {
-        const sid = parts[1];
-        cooldownMap.delete(`${sid || "global"}::turn_completed`);
-        cooldownMap.delete(`${sid || "global"}::turn_error`);
-        cooldownMap.delete(`${sid || "global"}::quota_recovered`);
-      }
-    } else if (eventKey.startsWith("recovery:")) {
-      const lastColon = eventKey.lastIndexOf(":");
-      const sid = lastColon >= 0 ? eventKey.slice(lastColon + 1) : "";
-      cooldownMap.delete(`${sid || "global"}::quota_recovered`);
-    }
-  }
   const quotaBlockedSessions = new Map();
-  const quotaBlockedEpoch = new Map();
-  function bumpQuotaSessionEpoch(sessionId) {
-    if (!sessionId) return 0;
-    const next = (quotaBlockedEpoch.get(sessionId) || 0) + 1;
-    quotaBlockedEpoch.set(sessionId, next);
-    if (quotaBlockedEpoch.size > 240) {
-      const oldest = quotaBlockedEpoch.keys().next().value;
-      if (oldest !== undefined) quotaBlockedEpoch.delete(oldest);
-    }
-    return next;
-  }
-  function markSessionQuotaBlocked(sessionId, ts = Date.now()) {
-    if (!sessionId) return;
-    const epoch = bumpQuotaSessionEpoch(sessionId);
-    quotaBlockedSessions.set(sessionId, { at: ts, epoch });
-  }
-  function clearSessionQuotaBlocked(sessionId) {
-    if (!sessionId) return { prev: undefined, clearedEpoch: 0 };
-    const prev = quotaBlockedSessions.get(sessionId);
-    const clearedEpoch = bumpQuotaSessionEpoch(sessionId);
-    quotaBlockedSessions.delete(sessionId);
-    return { prev, clearedEpoch };
-  }
-  function restoreSessionQuotaBlockedIfCurrent(sessionId, prev, clearedEpoch) {
-    if (!sessionId || !prev || !clearedEpoch) return;
-    if (quotaBlockedEpoch.get(sessionId) !== clearedEpoch) return;
-    if (quotaBlockedSessions.has(sessionId)) return;
-    quotaBlockedSessions.set(sessionId, prev);
-  }
-  const recentRecoveryDispatches = new Map();
-  const instanceId = `nt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const recentFallbackRecoveries = new Map();
   const activatedAtMs = Date.now();
-  let dedupLedger = { keys: {}, lastSeq: 0, evictedCutoffTs: 0 };
-  let compensatedAllowances = {};
-  let legacyAllowancesNeedMigration = false;
-  let allowanceShard2Persisted = false;
-  let dedupLedgerHydrated = !ctx?.storage?.get;
-  let archiveShard1Hydrated = !ctx?.storage?.get;
-  let archiveShard2Hydrated = !ctx?.storage?.get;
-  let allowanceShard1Hydrated = !ctx?.storage?.get;
-  let allowanceShard2Hydrated = !ctx?.storage?.get;
-  let pendingRetriesHydrated = !ctx?.storage?.get;
-  let pendingRetriesHydrateInFlight = null;
-  const pendingRecoveryRehydrating = new Set();
-  const persistedAllowanceShard1Keys = new Map();
-  const persistedAllowanceShard2Keys = new Map();
-  const persistedLegacyAllowanceKeys = new Map();
-  const consumedAllowancesThisSession = new Set();
-  const reconciledDeletedKeysThisSession = new Set();
-  const droppedPendingRetriesThisSession = new Set();
-  let allowancePersistChain = Promise.resolve();
-  const COMPENSATED_ALLOWANCES_SAFE_BYTES = 30 * 1024;
-
-  function pruneCompensatedAllowancesObject(rawMap, nowMs = Date.now()) {
-    if (!rawMap || typeof rawMap !== "object") return {};
-    const out = {};
-    for (const [k, exp] of Object.entries(rawMap)) {
-      if (typeof exp === "number" && Number.isFinite(exp) && exp > nowMs) {
-        out[k] = exp;
-      }
-    }
-    return out;
-  }
-
-  function buildCompensatedAllowancesShards(nowMs = Date.now()) {
-    const live = pruneCompensatedAllowancesObject(compensatedAllowances, nowMs);
-    const ENVELOPE_BYTES = utf8ByteLength('{"v":1,"entries":{}}');
-    const shard1 = {};
-    const shard2 = {};
-    let bytes1 = ENVELOPE_BYTES;
-    let bytes2 = ENVELOPE_BYTES;
-    let count1 = 0;
-    let count2 = 0;
-    let allPersisted = true;
-
-    const tryAdd = (target, key, exp) => {
-      const pairBytes = utf8ByteLength(JSON.stringify(key)) + 1 + String(exp).length;
-      if (target === 1) {
-        const add1 = pairBytes + (count1 > 0 ? 1 : 0);
-        if (bytes1 + add1 <= COMPENSATED_ALLOWANCES_SAFE_BYTES) {
-          shard1[key] = exp;
-          bytes1 += add1;
-          count1 += 1;
-          return true;
-        }
-        return false;
-      }
-      const add2 = pairBytes + (count2 > 0 ? 1 : 0);
-      if (bytes2 + add2 <= COMPENSATED_ALLOWANCES_SAFE_BYTES) {
-        shard2[key] = exp;
-        bytes2 += add2;
-        count2 += 1;
-        return true;
-      }
-      return false;
-    };
-
-    // Stable shard pinning: keep keys already durable in shard 1 or shard 2 on
-    // their existing shard first so adding a new entry never needlessly evicts
-    // a persisted shard 1 entry toward shard 2.
-    const pinned1 = [];
-    const pinned2 = [];
-    const fresh = [];
-    for (const [k, exp] of Object.entries(live)) {
-      if (persistedAllowanceShard1Keys.has(k)) {
-        pinned1.push([k, exp]);
-      } else if (persistedAllowanceShard2Keys.has(k)) {
-        pinned2.push([k, exp]);
-      } else {
-        fresh.push([k, exp]);
-      }
-    }
-    pinned1.sort((a, b) => b[1] - a[1]);
-    pinned2.sort((a, b) => b[1] - a[1]);
-    fresh.sort((a, b) => b[1] - a[1]);
-
-    const overflow = [];
-    for (const [k, exp] of pinned1) {
-      if (!tryAdd(1, k, exp)) overflow.push([k, exp]);
-    }
-    for (const [k, exp] of pinned2) {
-      if (!tryAdd(2, k, exp)) overflow.push([k, exp]);
-    }
-    for (const [k, exp] of fresh) {
-      if (!tryAdd(1, k, exp) && !tryAdd(2, k, exp)) {
-        allPersisted = false;
-      }
-    }
-    for (const [k, exp] of overflow) {
-      if (!tryAdd(1, k, exp) && !tryAdd(2, k, exp)) {
-        allPersisted = false;
-      }
-    }
-
-    return {
-      shard1: { v: 1, entries: shard1 },
-      shard2: { v: 1, entries: shard2 },
-      hasShard2: count2 > 0,
-      allPersisted,
-    };
-  }
-
-  async function rehydrateUnhydratedAllowanceShards() {
-    if (!ctx?.storage?.get) return;
-    const nowMs = Date.now();
-    if (!allowanceShard1Hydrated) {
-      try {
-        const saved1 = await ctx.storage.get(STORAGE_COMPENSATED_ALLOWANCES_KEY);
-        const loaded1 = pruneCompensatedAllowancesObject(saved1?.entries, nowMs);
-        persistedAllowanceShard1Keys.clear();
-        for (const [k, exp] of Object.entries(loaded1)) {
-          persistedAllowanceShard1Keys.set(k, exp);
-          if (!consumedAllowancesThisSession.has(k)) {
-            compensatedAllowances[k] = Math.max(compensatedAllowances[k] || 0, exp);
-          }
-        }
-        allowanceShard1Hydrated = true;
-      } catch {}
-    }
-    if (!allowanceShard2Hydrated) {
-      try {
-        const saved2 = await ctx.storage.get(STORAGE_COMPENSATED_ALLOWANCES_KEY_2);
-        const loaded2 = pruneCompensatedAllowancesObject(saved2?.entries, nowMs);
-        persistedAllowanceShard2Keys.clear();
-        for (const [k, exp] of Object.entries(loaded2)) {
-          persistedAllowanceShard2Keys.set(k, exp);
-          if (!consumedAllowancesThisSession.has(k)) {
-            compensatedAllowances[k] = Math.max(compensatedAllowances[k] || 0, exp);
-          }
-        }
-        allowanceShard2Persisted = persistedAllowanceShard2Keys.size > 0;
-        allowanceShard2Hydrated = true;
-      } catch {}
-    }
-  }
-
-  async function rehydrateDedupLedgerIfNeeded() {
-    if (dedupLedgerHydrated || !ctx?.storage?.get) return true;
-    try {
-      const saved = await ctx.storage.get(STORAGE_DEDUP_KEY);
-      if (dedupLedgerHydrated || disposed) return dedupLedgerHydrated;
-      const nowMs = Date.now();
-      persistedLegacyAllowanceKeys.clear();
-      if (saved && typeof saved === "object") {
-        if (saved.keys && typeof saved.keys === "object") {
-          for (const [k, ts] of Object.entries(saved.keys)) {
-            if (!reconciledDeletedKeysThisSession.has(k) && !Object.prototype.hasOwnProperty.call(dedupLedger.keys, k)) {
-              dedupLedger.keys[k] = ts;
-            }
-          }
-        }
-        dedupLedger.lastSeq = Math.max(dedupLedger.lastSeq || 0, Number(saved.lastSeq) || 0);
-        dedupLedger.evictedCutoffTs = Math.max(dedupLedger.evictedCutoffTs || 0, Number(saved.evictedCutoffTs) || 0);
-        if (saved.compensatedAllowances && typeof saved.compensatedAllowances === "object") {
-          const legacyLive = pruneCompensatedAllowancesObject(saved.compensatedAllowances, nowMs);
-          if (Object.keys(saved.compensatedAllowances).length > 0) {
-            legacyAllowancesNeedMigration = true;
-          }
-          for (const [k, exp] of Object.entries(legacyLive)) {
-            persistedLegacyAllowanceKeys.set(k, exp);
-            if (!consumedAllowancesThisSession.has(k)) {
-              compensatedAllowances[k] = Math.max(compensatedAllowances[k] || 0, exp);
-            }
-          }
-        }
-      }
-      dedupLedgerHydrated = true;
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  async function ensureDedupStateHydratedForDispatch() {
-    if (!ctx?.storage?.get) return true;
-    const needLedger = !dedupLedgerHydrated;
-    const needArchive = !archiveShard1Hydrated || !archiveShard2Hydrated;
-    const needAllowances = !allowanceShard1Hydrated || !allowanceShard2Hydrated;
-    if (!needLedger && !needArchive && !needAllowances) return true;
-    await Promise.all([
-      needLedger ? rehydrateDedupLedgerIfNeeded() : Promise.resolve(true),
-      needArchive ? rehydrateArchiveShardsIfNeeded() : Promise.resolve(),
-      needAllowances ? rehydrateUnhydratedAllowanceShards() : Promise.resolve(),
-    ]);
-    if (needLedger && dedupLedgerHydrated && !disposed && leaseHeld) {
-      await reconcilePendingUnheardCompensations();
-    }
-    return dedupLedgerHydrated && archiveShard1Hydrated && archiveShard2Hydrated;
-  }
-
-  async function rehydrateArchiveShardsIfNeeded() {
-    if (!ctx?.storage?.get) return;
-    if (!archiveShard1Hydrated) {
-      try {
-        const saved1 = await ctx.storage.get(STORAGE_DEDUP_ARCHIVE_KEY);
-        appendArchiveFromShard(saved1);
-        archiveShard1Hydrated = true;
-      } catch {}
-    }
-    if (!archiveShard2Hydrated) {
-      try {
-        const saved2 = await ctx.storage.get(STORAGE_DEDUP_ARCHIVE_KEY_2);
-        archiveShard2Persisted = Boolean(typeof saved2?.packed === "string" && saved2.packed.length > 0);
-        appendArchiveFromShard(saved2);
-        archiveShard2Hydrated = true;
-      } catch {}
-    }
-    while (dedupArchiveMap.size > DEDUP_ARCHIVE_MAX_ENTRIES) {
-      const oldest = dedupArchiveMap.entries().next().value;
-      if (!oldest) break;
-      dedupArchiveMap.delete(oldest[0]);
-    }
-  }
-
-  function persistCompensatedAllowancesNow() {
-    if (!ctx?.storage?.set) return Promise.resolve({ ok: true, allPersisted: true });
-    const writePromise = allowancePersistChain.then(async () => {
-      try {
-        if (!allowanceShard1Hydrated || !allowanceShard2Hydrated) {
-          await rehydrateUnhydratedAllowanceShards();
-        }
-        const { shard1, shard2, hasShard2, allPersisted } = buildCompensatedAllowancesShards();
-        const s1Keys = Object.keys(shard1.entries);
-        const s2Keys = Object.keys(shard2.entries);
-        const shard1Changed = s1Keys.length !== persistedAllowanceShard1Keys.size
-          || s1Keys.some(k => persistedAllowanceShard1Keys.get(k) !== shard1.entries[k]);
-        const shard2Changed = s2Keys.length !== persistedAllowanceShard2Keys.size
-          || s2Keys.some(k => persistedAllowanceShard2Keys.get(k) !== shard2.entries[k]);
-        const needWriteShard1 = shard1Changed || (s1Keys.length === 0 && persistedAllowanceShard1Keys.size > 0);
-        const needWriteShard2 = (hasShard2 && shard2Changed) || (!hasShard2 && allowanceShard2Persisted);
-        // If any key currently durable in shard 1 moved to shard 2, write shard 2
-        // FIRST so a shard 2 write failure can never erase a persisted shard 1 key.
-        const shard1MovesKeyToShard2 = [...persistedAllowanceShard1Keys.keys()].some(
-          k => !Object.prototype.hasOwnProperty.call(shard1.entries, k)
-            && Object.prototype.hasOwnProperty.call(shard2.entries, k),
-        );
-        const writeShard1 = async () => {
-          if (!needWriteShard1) return;
-          if (!allowanceShard1Hydrated) throw new Error("ALLOWANCE_SHARD1_UNHYDRATED");
-          await ctx.storage.set(STORAGE_COMPENSATED_ALLOWANCES_KEY, shard1);
-          persistedAllowanceShard1Keys.clear();
-          for (const k of s1Keys) persistedAllowanceShard1Keys.set(k, shard1.entries[k]);
-        };
-        const writeShard2 = async () => {
-          if (!needWriteShard2) return;
-          if (!allowanceShard2Hydrated) throw new Error("ALLOWANCE_SHARD2_UNHYDRATED");
-          await ctx.storage.set(STORAGE_COMPENSATED_ALLOWANCES_KEY_2, shard2);
-          persistedAllowanceShard2Keys.clear();
-          for (const k of s2Keys) persistedAllowanceShard2Keys.set(k, shard2.entries[k]);
-          allowanceShard2Persisted = hasShard2;
-        };
-        if (shard1MovesKeyToShard2) {
-          await writeShard2();
-          await writeShard1();
-        } else {
-          await writeShard1();
-          await writeShard2();
-        }
-        return { ok: true, allPersisted };
-      } catch {
-        return { ok: false, allPersisted: false };
-      }
-    });
-    allowancePersistChain = writePromise.then(() => undefined, () => undefined);
-    return writePromise;
-  }
-
-  async function ensureLegacyAllowancesMigratedBeforeLedgerWrite() {
-    if (!legacyAllowancesNeedMigration || disposed) return;
-    const live = pruneCompensatedAllowancesObject(compensatedAllowances);
-    if (Object.keys(live).length === 0) {
-      legacyAllowancesNeedMigration = false;
-      return;
-    }
-    const res = await persistCompensatedAllowancesNow();
-    if (res.ok && res.allPersisted) {
-      legacyAllowancesNeedMigration = false;
-    }
-  }
-
-  async function migrateLegacyCompensatedAllowancesIfNeeded() {
-    if (!legacyAllowancesNeedMigration || disposed || !leaseHeld) return;
-    const res = await persistCompensatedAllowancesNow();
-    if (!res.ok || !res.allPersisted || disposed || !leaseHeld) return;
-    legacyAllowancesNeedMigration = false;
-    dedupStateVersion += 1;
-    await persistDedupLedgerNow({ force: true });
-  }
-
-  function hasCompensatedReplayAllowance(eventKey, nowMs = Date.now()) {
-    if (!eventKey) return false;
-    if (!Object.prototype.hasOwnProperty.call(compensatedAllowances, eventKey)) return false;
-    const exp = compensatedAllowances[eventKey];
-    if (typeof exp === "number" && Number.isFinite(exp) && exp > nowMs) return true;
-    delete compensatedAllowances[eventKey];
-    return false;
-  }
-
-  function consumeCompensatedReplayAllowance(eventKey, persist = false) {
-    if (!eventKey) return Promise.resolve(true);
-    if (!Object.prototype.hasOwnProperty.call(compensatedAllowances, eventKey)) {
-      return Promise.resolve(true);
-    }
-    const wasInLegacy = persistedLegacyAllowanceKeys.has(eventKey);
-    delete compensatedAllowances[eventKey];
-    consumedAllowancesThisSession.add(eventKey);
-    if (persist) {
-      const shardPromise = persistCompensatedAllowancesNow().then(res => {
-        if (res.ok && res.allPersisted) {
-          legacyAllowancesNeedMigration = false;
-        }
-        return res.ok;
-      });
-      if (wasInLegacy) {
-        return Promise.all([shardPromise, persistDedupLedgerNow({ force: true })]).then(([sOk, lOk]) => sOk && lOk);
-      }
-      return shardPromise;
-    }
-    return Promise.resolve(true);
-  }
-  let consumerSinceTs = 0;
-  let hasPersistedWatermark = false;
-  let watermarkPersistChain = Promise.resolve();
-  let leaseHeld = false;
-  let vaultStatus = { unlocked: false, channels: {}, loaded: false };
-  let lastDndActive = null;
-  let recoveryBaselineReady = false;
-  let recoveryWaitingMap = new Map();
+  const redact = str => ctx?.redact?.text ? ctx.redact.text(str) : str;
+  const errorText = err => sanitizeErrorText(err, redact);
+  let lastDndActive = false;
 
   const state = {
     config: createDefaultConfig(),
@@ -2998,9 +1884,6 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       logs: 0,
     },
   };
-
-  const pendingLegacyMigrations = new Set();
-  let legacyMigrationInFlight = false;
 
   function bump(...keys) {
     for (const k of keys) {
@@ -3046,1182 +1929,45 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
 
   async function refreshVaultStatus() {
     try {
-      const res = await coreRequest("notify.channel.status", {});
+      const status = await coreRequest("notify.channel.status", {});
       if (disposed) return;
-      vaultStatus = {
-        unlocked: Boolean(res?.unlocked),
-        channels: res?.channels && typeof res.channels === "object" ? res.channels : {},
-        loaded: true,
-      };
+      state.vaultUnlocked = Boolean(status?.unlocked);
+      for (const channel of state.config.channels) {
+        const summary = status?.channels?.[channel.id];
+        if (!summary) continue;
+        channel.hasUrl = Boolean(summary.hasUrl);
+        channel.hasBotToken = Boolean(summary.hasBotToken);
+        channel.hasSecret = Boolean(summary.hasSecret);
+        if (summary.host) channel.host = summary.host;
+        if (CHANNEL_TYPE_MAP[summary.type]) channel.type = summary.type;
+      }
     } catch (err) {
-      if (!disposed) {
-        vaultStatus = { unlocked: false, channels: {}, loaded: true };
-        ctx.log?.("warn", `读取凭据库渠道状态失败：${sanitizeErrorText(err)}`);
-      }
+      if (disposed) return;
+      state.vaultUnlocked = false;
+      ctx.log?.("warn", `读取凭据库渠道状态失败：${errorText(err)}`);
     }
-    state.vaultUnlocked = vaultStatus.unlocked;
-    state.vaultLoaded = vaultStatus.loaded;
-    for (const ch of state.config.channels) {
-      applyVaultSummary(ch);
-    }
+    state.vaultLoaded = true;
     bump("channels", "header");
-    if (vaultStatus.unlocked && pendingLegacyMigrations.size > 0 && !legacyMigrationInFlight) {
-      legacyMigrationInFlight = true;
-      try {
-        await migratePendingLegacyChannels();
-      } finally {
-        legacyMigrationInFlight = false;
-      }
-    }
-  }
-
-  function applyVaultSummary(channel) {
-    const summary = vaultStatus.channels?.[channel.id];
-    if (!summary || typeof summary !== "object") return;
-    channel.hasUrl = Boolean(summary.hasUrl);
-    channel.hasBotToken = Boolean(summary.hasBotToken);
-    channel.hasSecret = Boolean(summary.hasSecret);
-    if (typeof summary.host === "string" && summary.host) {
-      channel.host = String(summary.host);
-    }
-    if (typeof summary.type === "string" && CHANNEL_TYPE_MAP[summary.type]) {
-      channel.type = summary.type;
-    }
-  }
-
-  function syncVaultSummariesFromStatus() {
-    for (const ch of state.config.channels) {
-      applyVaultSummary(ch);
-    }
-    bump("channels");
-  }
-
-  function isChannelWithPlaintext(channel) {
-    return channelHasPlaintextSecrets(channel);
   }
 
   async function loadConfig() {
     if (!ctx?.storage?.get) return;
-    let rawConfig = null;
+    let rawConfig;
     try {
       rawConfig = await ctx.storage.get(STORAGE_CONFIG_KEY);
-      if (disposed) return;
     } catch (err) {
-      ctx.log?.("warn", `读取通知配置失败：${sanitizeErrorText(err)}`);
+      ctx.log?.("warn", `读取通知配置失败：${errorText(err)}`);
     }
+    if (disposed) return;
     state.config = normalizeConfig(rawConfig);
     state.filterDraft = { ...state.config.filters };
     bump("header", "tabs", "channels", "rules", "sounds");
-    await migrateLegacyPlaintextChannels(
-      Array.isArray(rawConfig?.channels) ? rawConfig.channels : [],
-    );
-  }
-
-  // Legacy config versions stored webhook URLs / bot tokens / signing secrets in
-  // plaintext KV. Migration reads the raw KV entries BEFORE normalization strips
-  // the plaintext, pushes each credential into the encrypted vault via
-  // notify.channel.save, and only clears a channel's plaintext once its save has
-  // been confirmed. A locked vault or a failed save keeps that channel's
-  // plaintext intact in KV and records the channel for an automatic retry once
-  // refreshVaultStatus observes unlocked: true.
-  async function migrateLegacyPlaintextChannels(rawChannels) {
-    const legacy = Array.isArray(rawChannels) ? rawChannels : [];
-    const dirty = legacy.filter(channelHasPlaintextSecrets);
-    if (dirty.length === 0) return;
-    let unlocked = false;
-    try {
-      const status = await coreRequest("notify.channel.status", {});
-      if (disposed) return;
-      unlocked = Boolean(status?.unlocked);
-      vaultStatus = {
-        unlocked,
-        channels: status?.channels && typeof status.channels === "object" ? status.channels : {},
-        loaded: true,
-      };
-      state.vaultUnlocked = unlocked;
-      state.vaultLoaded = true;
-    } catch (err) {
-      ctx.log?.("warn", `读取凭据库渠道状态失败：${sanitizeErrorText(err)}`);
-    }
-    if (!unlocked) {
-      for (const ch of dirty) {
-        pendingLegacyMigrations.add(String(ch.id || ""));
-        const inMemory = state.config.channels.find(item => item.id === ch.id);
-        if (inMemory) {
-          inMemory.hasUrl = Boolean(inMemory.hasUrl || ch.url);
-          inMemory.hasBotToken = Boolean(inMemory.hasBotToken || ch.botToken);
-          inMemory.hasSecret = Boolean(inMemory.hasSecret || ch.secret);
-        }
-      }
-      setNotice(
-        "warn",
-        `检测到 ${dirty.length} 个渠道仍保存旧版明文凭据。解锁凭据库后将自动迁移到加密凭据库，迁移完成前不会清除这些明文。`,
-        12000,
-      );
-      bump("channels", "header", "notice");
-      return;
-    }
-    await migratePendingLegacyChannels(dirty);
-  }
-
-  async function migratePendingLegacyChannels(dirtyChannels) {
-    let candidates = Array.isArray(dirtyChannels) && dirtyChannels.length > 0
-      ? dirtyChannels
-      : null;
-    if (!candidates) {
-      // Retry path: the in-memory channels are normalized copies with plaintext
-      // stripped, so the raw KV entries are re-read as the credential source.
-      if (!ctx?.storage?.get) return;
-      try {
-        const rawConfig = await ctx.storage.get(STORAGE_CONFIG_KEY);
-        if (disposed) return;
-        const rawChannels = Array.isArray(rawConfig?.channels) ? rawConfig.channels : [];
-        candidates = rawChannels.filter(rawCh => rawCh
-          && typeof rawCh === "object"
-          && pendingLegacyMigrations.has(String(rawCh.id || "")));
-      } catch {
-        return;
-      }
-    }
-    const dirty = candidates.filter(isChannelWithPlaintext);
-    if (dirty.length === 0) {
-      pendingLegacyMigrations.clear();
-      return;
-    }
-    const migrated = [];
-    const skipped = [];
-    let saveErr = null;
-    for (const ch of dirty) {
-      try {
-        const saveRes = await coreRequest("notify.channel.save", {
-          channelId: ch.id,
-          type: ch.type,
-          url: typeof ch.url === "string" ? ch.url.trim() : "",
-          botToken: typeof ch.botToken === "string" ? ch.botToken.trim() : "",
-          secret: typeof ch.secret === "string" ? ch.secret.trim() : "",
-        });
-        if (disposed) return;
-        const summary = saveRes?.channel && typeof saveRes.channel === "object" ? saveRes.channel : null;
-        const inMemory = state.config.channels.find(item => item.id === ch.id);
-        if (summary && inMemory) {
-          inMemory.hasUrl = Boolean(summary.hasUrl);
-          inMemory.hasBotToken = Boolean(summary.hasBotToken);
-          inMemory.hasSecret = Boolean(summary.hasSecret);
-          inMemory.host = typeof summary.host === "string" ? summary.host : inMemory.host;
-        } else if (inMemory) {
-          inMemory.hasUrl = true;
-          inMemory.hasBotToken = Boolean(inMemory.hasBotToken || ch.botToken);
-          inMemory.hasSecret = Boolean(inMemory.hasSecret || ch.secret);
-        }
-        migrated.push(ch.name || ch.id);
-        pendingLegacyMigrations.delete(String(ch.id || ""));
-      } catch (err) {
-        saveErr = err;
-        skipped.push(ch.name || ch.id);
-        pendingLegacyMigrations.add(String(ch.id || ""));
-      }
-    }
-    if (migrated.length > 0) {
-      try {
-        const status = await coreRequest("notify.channel.status", {});
-        if (disposed) return;
-        vaultStatus = {
-          unlocked: Boolean(status?.unlocked),
-          channels: status?.channels && typeof status.channels === "object" ? status.channels : {},
-          loaded: true,
-        };
-        state.vaultUnlocked = vaultStatus.unlocked;
-      } catch {
-        // keep current summaries
-      }
-    }
-    await persistConfigClearedLegacyPlaintext(dirty.filter(ch => !skipped.includes(ch.name || ch.id)));
-    if (migrated.length > 0) {
-      setNotice("ok", `已将 ${migrated.length} 个渠道的明文凭据迁移到加密凭据库，并从本地配置中清除明文。`, 8000);
-    }
-    if (skipped.length > 0) {
-      setNotice("warn", `渠道「${skipped.join("」「")}」的凭据迁移失败，原凭据已保留，解锁凭据库后将自动重试。`, 10000);
-    }
-    if (saveErr) {
-      ctx.log?.("warn", `迁移明文凭据时出错：${sanitizeErrorText(saveErr)}`);
-    }
-    bump("channels", "header", "notice");
-  }
-
-  // Rewrites the KV config with plaintext removed only from the given channels.
-  // The raw legacy entries stay the source of truth for anything not migrated,
-  // so a locked vault or a failed save can never erase an unmigrated secret.
-  async function persistConfigClearedLegacyPlaintext(clearedChannels) {
-    if (!ctx?.storage?.get || !ctx?.storage?.set) return;
-    const clearedIds = new Set(clearedChannels.map(ch => String(ch.id || "")));
-    if (clearedIds.size === 0) return;
-    let rawConfig = null;
-    try {
-      rawConfig = await ctx.storage.get(STORAGE_CONFIG_KEY);
-    } catch {
-      return;
-    }
-    if (disposed || !rawConfig || typeof rawConfig !== "object") return;
-
-    const rawChannels = Array.isArray(rawConfig.channels) ? rawConfig.channels : [];
-    const nextChannels = rawChannels.map(rawCh => {
-      if (!rawCh || typeof rawCh !== "object" || !clearedIds.has(String(rawCh.id || ""))) return rawCh;
-      return stripChannelSecrets({
-        ...rawCh,
-        hasUrl: Boolean(rawCh.hasUrl ?? rawCh.url),
-        hasBotToken: Boolean(rawCh.hasBotToken ?? rawCh.botToken),
-        hasSecret: Boolean(rawCh.hasSecret ?? rawCh.secret),
-      });
-    });
-    try {
-      await ctx.storage.set(STORAGE_CONFIG_KEY, { ...rawConfig, channels: nextChannels });
-    } catch {
-      return;
-    }
-    for (const rawCh of rawChannels) {
-      const inMemory = state.config.channels.find(item => item.id === rawCh?.id);
-      if (!inMemory || !clearedIds.has(String(rawCh.id || ""))) continue;
-      delete inMemory.url;
-      delete inMemory.botToken;
-      delete inMemory.secret;
-      stripChannelSecrets(inMemory);
-      applyVaultSummary(inMemory);
-    }
   }
 
   async function persistConfig() {
     if (disposed || !ctx?.storage?.set) return;
-    const channels = Array.isArray(state.config.channels) ? state.config.channels : [];
-    const sanitizedChannels = channels.map(stripChannelSecrets);
-    // Channels still waiting for migration keep their plaintext in KV: a generic
-    // config write (toggling a channel, changing volume) must not strip those
-    // credentials, or the retry after unlock would have nothing to migrate.
-    // If the raw KV copy cannot be read, the write must be aborted — writing the
-    // sanitized channels would erase plaintext of pending channels permanently.
-    if (pendingLegacyMigrations.size > 0) {
-      if (!ctx?.storage?.get) {
-        setNotice("error", `当前有 ${pendingLegacyMigrations.size} 个渠道的明文凭据尚未迁移，且无法读取现有配置原文；为避免清空这些凭据，本次配置修改未写回。请解锁凭据库完成迁移后再修改配置。`, 10000);
-        throw new Error("存在待迁移明文凭据但无法读取配置原文，已中止写回以保护未迁移凭据");
-      }
-      let rawChannels = null;
-      try {
-        const rawConfig = await ctx.storage.get(STORAGE_CONFIG_KEY);
-        if (rawConfig && typeof rawConfig === "object" && Array.isArray(rawConfig.channels)) {
-          rawChannels = rawConfig.channels;
-        }
-      } catch (err) {
-        setNotice("error", `读取现有配置原文失败（${sanitizeErrorText(err)}），为避免擦除待迁移渠道的明文凭据，本次配置修改未写回。`, 10000);
-        throw new Error(`读取配置原文失败，已中止写回以保护未迁移凭据：${sanitizeErrorText(err)}`);
-      }
-      if (!rawChannels) {
-        setNotice("error", "读取现有配置原文返回异常，为避免擦除待迁移渠道的明文凭据，本次配置修改未写回。", 10000);
-        throw new Error("配置原文不可读，已中止写回以保护未迁移凭据");
-      }
-      const rawById = new Map(
-        rawChannels.filter(c => c && typeof c === "object").map(c => [String(c.id || ""), c]),
-      );
-      for (let i = 0; i < sanitizedChannels.length; i += 1) {
-        const id = String(sanitizedChannels[i].id || "");
-        const raw = rawById.get(id);
-        if (pendingLegacyMigrations.has(id) && raw && isChannelWithPlaintext(raw)) {
-          sanitizedChannels[i] = {
-            ...sanitizedChannels[i],
-            url: typeof raw.url === "string" ? raw.url : "",
-            botToken: typeof raw.botToken === "string" ? raw.botToken : "",
-            secret: typeof raw.secret === "string" ? raw.secret : "",
-          };
-        }
-      }
-    }
-    const sanitized = { ...state.config, channels: sanitizedChannels };
-    await ctx.storage.set(STORAGE_CONFIG_KEY, sanitized);
-  }
-
-  const dedupArchiveMap = new Map();
-  const pendingArchiveKeys = new Map();
-  const provisionalSoundKeys = new Set();
-  let dedupStateVersion = 0;
-  let persistedStateVersion = 0;
-  let dedupArchiveVersion = 0;
-  let persistedArchiveVersion = 0;
-  let archiveShard2Persisted = false;
-
-  function utf8ByteLength(str) {
-    if (typeof TextEncoder === "function") {
-      return new TextEncoder().encode(str).length;
-    }
-    return str.length * 3;
-  }
-
-  function hashDedupKey(key) {
-    const str = String(key || "");
-    let h1 = 0x811c9dc5;
-    let h2 = 0x9e3779b1;
-    for (let i = 0; i < str.length; i += 1) {
-      const code = str.charCodeAt(i);
-      h1 ^= code;
-      h1 = Math.imul(h1, 0x01000193);
-      h2 ^= (code + i);
-      h2 = Math.imul(h2, 0x85ebca6b);
-    }
-    h1 ^= h1 >>> 16;
-    h1 = Math.imul(h1, 0x7feb352d);
-    h1 ^= h1 >>> 15;
-    h2 ^= h2 >>> 13;
-    h2 = Math.imul(h2, 0xc2b2ae35);
-    h2 ^= h2 >>> 16;
-    return (h1 >>> 0).toString(36).padStart(7, "0") + (h2 >>> 0).toString(36).padStart(7, "0");
-  }
-
-  function recordEvictedDedupKey(eventKey, ts) {
-    const recordTs = typeof ts === "number" && ts > 0 ? ts : 0;
-    const fp = hashDedupKey(eventKey);
-    if (dedupArchiveMap.has(fp)) dedupArchiveMap.delete(fp);
-    dedupArchiveMap.set(fp, recordTs);
-    while (dedupArchiveMap.size > DEDUP_ARCHIVE_MAX_ENTRIES) {
-      const oldest = dedupArchiveMap.entries().next().value;
-      if (!oldest) break;
-      const [oldFp, oldTs] = oldest;
-      dedupArchiveMap.delete(oldFp);
-      if (typeof oldTs === "number" && oldTs > (dedupLedger.evictedCutoffTs || 0)) {
-        dedupLedger.evictedCutoffTs = oldTs;
-      }
-    }
-    dedupArchiveVersion += 1;
-    pendingArchiveKeys.set(eventKey, { ts: recordTs, version: dedupArchiveVersion });
-  }
-
-  function encodeArchiveTs(ts) {
-    const n = typeof ts === "number" && Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0;
-    return n.toString(36).padStart(DEDUP_TS_WIDTH, "0").slice(-DEDUP_TS_WIDTH);
-  }
-
-  function decodeArchiveTs(raw) {
-    const parsed = parseInt(String(raw || ""), 36);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  }
-
-  function appendArchiveFromShard(savedShard) {
-    const packed = typeof savedShard?.packed === "string" ? savedShard.packed : "";
-    if (!packed) return;
-    if (savedShard?.v === 2) {
-      for (let i = 0; i + DEDUP_RECORD_WIDTH <= packed.length; i += DEDUP_RECORD_WIDTH) {
-        const fp = packed.slice(i, i + DEDUP_FP_WIDTH);
-        const ts = decodeArchiveTs(packed.slice(i + DEDUP_FP_WIDTH, i + DEDUP_RECORD_WIDTH));
-        dedupArchiveMap.set(fp, ts);
-      }
-      return;
-    }
-    for (let i = 0; i + DEDUP_FP_WIDTH <= packed.length; i += DEDUP_FP_WIDTH) {
-      dedupArchiveMap.set(packed.slice(i, i + DEDUP_FP_WIDTH), 0);
-    }
-  }
-
-  async function loadDedupLedger() {
-    if (!ctx?.storage?.get) {
-      dedupLedgerHydrated = true;
-      archiveShard1Hydrated = true;
-      archiveShard2Hydrated = true;
-      allowanceShard1Hydrated = true;
-      allowanceShard2Hydrated = true;
-      return;
-    }
-    const readKey = key => ctx.storage.get(key).then(
-      value => ({ ok: true, value }),
-      () => ({ ok: false, value: null }),
-    );
-    try {
-      const [savedRes, arch1Res, arch2Res, allow1Res, allow2Res] = await Promise.all([
-        readKey(STORAGE_DEDUP_KEY),
-        readKey(STORAGE_DEDUP_ARCHIVE_KEY),
-        readKey(STORAGE_DEDUP_ARCHIVE_KEY_2),
-        readKey(STORAGE_COMPENSATED_ALLOWANCES_KEY),
-        readKey(STORAGE_COMPENSATED_ALLOWANCES_KEY_2),
-      ]);
-      if (disposed) return;
-      consumedAllowancesThisSession.clear();
-      reconciledDeletedKeysThisSession.clear();
-      const nowMs = Date.now();
-      dedupLedgerHydrated = savedRes.ok;
-      archiveShard1Hydrated = arch1Res.ok;
-      archiveShard2Hydrated = arch2Res.ok;
-      allowanceShard1Hydrated = allow1Res.ok;
-      allowanceShard2Hydrated = allow2Res.ok;
-      const saved = savedRes.ok ? savedRes.value : null;
-      const savedArchive1 = arch1Res.ok ? arch1Res.value : null;
-      const savedArchive2 = arch2Res.ok ? arch2Res.value : null;
-      const savedAllowances1 = allow1Res.ok ? allow1Res.value : null;
-      const savedAllowances2 = allow2Res.ok ? allow2Res.value : null;
-      const loadedShard1 = pruneCompensatedAllowancesObject(savedAllowances1?.entries, nowMs);
-      const loadedShard2 = pruneCompensatedAllowancesObject(savedAllowances2?.entries, nowMs);
-      persistedAllowanceShard1Keys.clear();
-      for (const [k, exp] of Object.entries(loadedShard1)) persistedAllowanceShard1Keys.set(k, exp);
-      persistedAllowanceShard2Keys.clear();
-      for (const [k, exp] of Object.entries(loadedShard2)) persistedAllowanceShard2Keys.set(k, exp);
-      const loadedAllowances = { ...loadedShard1 };
-      for (const [k, exp] of Object.entries(loadedShard2)) {
-        loadedAllowances[k] = Math.max(loadedAllowances[k] || 0, exp);
-      }
-      allowanceShard2Persisted = persistedAllowanceShard2Keys.size > 0;
-      let hadLegacyAllowances = false;
-      persistedLegacyAllowanceKeys.clear();
-      if (saved && typeof saved === "object") {
-        dedupLedger = {
-          keys: saved.keys && typeof saved.keys === "object" ? { ...saved.keys } : {},
-          lastSeq: Number(saved.lastSeq) || 0,
-          evictedCutoffTs: Number(saved.evictedCutoffTs) || 0,
-        };
-        if (saved.compensatedAllowances && typeof saved.compensatedAllowances === "object") {
-          const legacyLive = pruneCompensatedAllowancesObject(saved.compensatedAllowances, nowMs);
-          if (Object.keys(saved.compensatedAllowances).length > 0) {
-            hadLegacyAllowances = true;
-          }
-          for (const [k, exp] of Object.entries(legacyLive)) {
-            persistedLegacyAllowanceKeys.set(k, exp);
-            loadedAllowances[k] = Math.max(loadedAllowances[k] || 0, exp);
-          }
-        }
-      } else {
-        dedupLedger = { keys: {}, lastSeq: 0, evictedCutoffTs: 0 };
-      }
-      compensatedAllowances = pruneCompensatedAllowancesObject(loadedAllowances, nowMs);
-      legacyAllowancesNeedMigration = hadLegacyAllowances;
-      dedupArchiveMap.clear();
-      pendingArchiveKeys.clear();
-      archiveShard2Persisted = Boolean(typeof savedArchive2?.packed === "string" && savedArchive2.packed.length > 0);
-      appendArchiveFromShard(savedArchive1);
-      appendArchiveFromShard(savedArchive2);
-      while (dedupArchiveMap.size > DEDUP_ARCHIVE_MAX_ENTRIES) {
-        const oldest = dedupArchiveMap.entries().next().value;
-        if (!oldest) break;
-        dedupArchiveMap.delete(oldest[0]);
-      }
-      persistedStateVersion = dedupStateVersion;
-      persistedArchiveVersion = dedupArchiveVersion;
-    } catch {
-      dedupLedger = { keys: {}, lastSeq: 0, evictedCutoffTs: 0 };
-      compensatedAllowances = {};
-      legacyAllowancesNeedMigration = false;
-      allowanceShard2Persisted = false;
-      dedupLedgerHydrated = false;
-      archiveShard1Hydrated = false;
-      archiveShard2Hydrated = false;
-      allowanceShard1Hydrated = false;
-      allowanceShard2Hydrated = false;
-      persistedAllowanceShard1Keys.clear();
-      persistedAllowanceShard2Keys.clear();
-      persistedLegacyAllowanceKeys.clear();
-      dedupArchiveMap.clear();
-      pendingArchiveKeys.clear();
-    }
-  }
-
-  let ledgerPersistChain = Promise.resolve();
-  let archivePersistChain = Promise.resolve();
-  const DEDUP_LEDGER_SAFE_BYTES = 30 * 1024;
-
-  async function writeDedupLedgerSnapshot(snapMeta) {
-    if (!dedupLedgerHydrated) {
-      throw new Error("DEDUP_LEDGER_UNHYDRATED");
-    }
-    if (snapMeta && snapMeta.droppedPinnedLegacy) {
-      throw new Error("LEDGER_PINNED_ALLOWANCES_FULL");
-    }
-    const snapshot = snapMeta && snapMeta.snapshot ? snapMeta.snapshot : snapMeta;
-    await ctx.storage.set(STORAGE_DEDUP_KEY, snapshot);
-    persistedLegacyAllowanceKeys.clear();
-    if (snapshot && snapshot.compensatedAllowances && typeof snapshot.compensatedAllowances === "object") {
-      for (const [k, exp] of Object.entries(snapshot.compensatedAllowances)) {
-        persistedLegacyAllowanceKeys.set(k, exp);
-      }
-    }
-  }
-
-  function buildDedupLedgerSnapshotWithMeta() {
-    const mergedKeys = { ...dedupLedger.keys };
-    let effectiveCutoffTs = dedupLedger.evictedCutoffTs || 0;
-    const pinnedLegacy = [];
-    const freshLegacy = [];
-    if (legacyAllowancesNeedMigration) {
-      for (const [k, exp] of Object.entries(pruneCompensatedAllowancesObject(compensatedAllowances))) {
-        if (!persistedAllowanceShard1Keys.has(k) && !persistedAllowanceShard2Keys.has(k)) {
-          if (provisionalSoundKeys.has(k) && typeof mergedKeys[k] === "number") {
-            continue;
-          }
-          if (persistedLegacyAllowanceKeys.has(k)) pinnedLegacy.push([k, exp]);
-          else freshLegacy.push([k, exp]);
-        }
-      }
-    }
-    pinnedLegacy.sort((a, b) => b[1] - a[1]);
-    freshLegacy.sort((a, b) => b[1] - a[1]);
-    const orderedLegacy = pinnedLegacy.concat(freshLegacy);
-
-    const makeBaseOnly = () => ({
-      keys: mergedKeys,
-      lastSeq: dedupLedger.lastSeq,
-      evictedCutoffTs: effectiveCutoffTs,
-    });
-    const LEGACY_FIELD_OVERHEAD = utf8ByteLength(',"compensatedAllowances":{}');
-    let totalLegacyExtraBytes = 0;
-    if (orderedLegacy.length > 0) {
-      totalLegacyExtraBytes = LEGACY_FIELD_OVERHEAD;
-      for (let i = 0; i < orderedLegacy.length; i += 1) {
-        const [k, exp] = orderedLegacy[i];
-        totalLegacyExtraBytes += utf8ByteLength(JSON.stringify(k)) + 1 + String(exp).length + (i > 0 ? 1 : 0);
-      }
-    }
-    if (utf8ByteLength(JSON.stringify(makeBaseOnly())) + totalLegacyExtraBytes > DEDUP_LEDGER_SAFE_BYTES) {
-      const evictable = Object.entries(mergedKeys)
-        .filter(([k, ts]) => !provisionalSoundKeys.has(k) && !hasUnheardSoundCompensation(k, ts))
-        .sort((a, b) => (a[1] || 0) - (b[1] || 0));
-      for (const [k, ts] of evictable) {
-        delete mergedKeys[k];
-        if (typeof ts === "number" && ts > effectiveCutoffTs) {
-          effectiveCutoffTs = ts;
-        }
-        if (utf8ByteLength(JSON.stringify(makeBaseOnly())) + totalLegacyExtraBytes <= DEDUP_LEDGER_SAFE_BYTES) {
-          break;
-        }
-      }
-    }
-    const keepLegacyAllowances = {};
-    let legacyCount = 0;
-    let droppedPinnedLegacy = false;
-    if (orderedLegacy.length > 0) {
-      let usedBytes = utf8ByteLength(JSON.stringify(makeBaseOnly())) + LEGACY_FIELD_OVERHEAD;
-      for (const [k, exp] of pinnedLegacy) {
-        const pairBytes = utf8ByteLength(JSON.stringify(k)) + 1 + String(exp).length + (legacyCount > 0 ? 1 : 0);
-        if (usedBytes + pairBytes <= DEDUP_LEDGER_SAFE_BYTES) {
-          keepLegacyAllowances[k] = exp;
-          usedBytes += pairBytes;
-          legacyCount += 1;
-        } else {
-          droppedPinnedLegacy = true;
-        }
-      }
-      for (const [k, exp] of freshLegacy) {
-        const pairBytes = utf8ByteLength(JSON.stringify(k)) + 1 + String(exp).length + (legacyCount > 0 ? 1 : 0);
-        if (usedBytes + pairBytes <= DEDUP_LEDGER_SAFE_BYTES) {
-          keepLegacyAllowances[k] = exp;
-          usedBytes += pairBytes;
-          legacyCount += 1;
-        }
-      }
-    }
-    const makeBaseCandidate = () => ({
-      keys: mergedKeys,
-      lastSeq: dedupLedger.lastSeq,
-      evictedCutoffTs: effectiveCutoffTs,
-      ...(legacyCount > 0 ? { compensatedAllowances: keepLegacyAllowances } : {}),
-    });
-    if (pendingArchiveKeys.size > 0) {
-      const pendingSorted = Array.from(pendingArchiveKeys.entries())
-        .filter(([k]) => typeof mergedKeys[k] !== "number")
-        .sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0));
-      for (let i = 0; i < pendingSorted.length; i += 1) {
-        const [k, meta] = pendingSorted[i];
-        if (meta.ts > 0 && meta.ts <= effectiveCutoffTs) continue;
-        mergedKeys[k] = meta.ts;
-        const candidate = makeBaseCandidate();
-        if (utf8ByteLength(JSON.stringify(candidate)) > DEDUP_LEDGER_SAFE_BYTES) {
-          delete mergedKeys[k];
-          for (let j = i; j < pendingSorted.length; j += 1) {
-            const omittedTs = pendingSorted[j][1].ts || 0;
-            if (omittedTs > effectiveCutoffTs) effectiveCutoffTs = omittedTs;
-          }
-          break;
-        }
-      }
-    }
-    return { snapshot: makeBaseCandidate(), droppedPinnedLegacy };
-  }
-
-  function persistDedupLedgerNow({ force = false, minVersion = 0 } = {}) {
-    if (!ctx?.storage?.set) return Promise.resolve(true);
-    const writePromise = ledgerPersistChain.then(async () => {
-      const targetVersion = Math.max(dedupStateVersion, minVersion);
-      if (!force && persistedStateVersion >= targetVersion) {
-        return true;
-      }
-      try {
-        if (!dedupLedgerHydrated) {
-          await rehydrateDedupLedgerIfNeeded();
-        }
-        await ensureLegacyAllowancesMigratedBeforeLedgerWrite();
-        const batchStateVersion = dedupStateVersion;
-        const snapMeta = buildDedupLedgerSnapshotWithMeta();
-        await writeDedupLedgerSnapshot(snapMeta);
-        persistedStateVersion = Math.max(persistedStateVersion, batchStateVersion);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    ledgerPersistChain = writePromise.then(() => undefined, () => undefined);
-    return writePromise;
-  }
-
-  function scheduleArchivePersist() {
-    if (!ctx?.storage?.set) return Promise.resolve();
-    const task = archivePersistChain
-      .then(async () => {
-        while (persistedArchiveVersion < dedupArchiveVersion) {
-          // Freeze one synchronous batch snapshot of archive shards and ensure
-          // STORAGE_DEDUP_KEY has durably committed at least that state version
-          // BEFORE touching either archive shard. Because ledgerPersistChain is
-          // independent of archivePersistChain, concurrent notifications still
-          // commit directly to STORAGE_DEDUP_KEY even while shard 2 is blocked.
-          let batchStateVersion = 0;
-          let batchArchiveVersion = 0;
-          let shard1 = "";
-          let shard2 = "";
-          let needShard2 = false;
-          while (true) {
-            if (!archiveShard1Hydrated || !archiveShard2Hydrated) {
-              await rehydrateArchiveShardsIfNeeded();
-            }
-            batchStateVersion = dedupStateVersion;
-            batchArchiveVersion = dedupArchiveVersion;
-            const records = [];
-            for (const [fp, ts] of dedupArchiveMap.entries()) {
-              records.push(fp + encodeArchiveTs(ts));
-            }
-            shard1 = records.slice(0, DEDUP_ARCHIVE_SHARD_ENTRIES).join("");
-            shard2 = records.slice(DEDUP_ARCHIVE_SHARD_ENTRIES, DEDUP_ARCHIVE_MAX_ENTRIES).join("");
-            needShard2 = Boolean(shard2 || dedupArchiveMap.size >= DEDUP_ARCHIVE_SHARD_ENTRIES || archiveShard2Persisted);
-            await persistDedupLedgerNow({ force: persistedStateVersion < batchStateVersion });
-            if (persistedStateVersion >= batchStateVersion && dedupArchiveVersion === batchArchiveVersion) {
-              break;
-            }
-            if (persistedStateVersion < batchStateVersion) {
-              // Ledger write failed; do not advance archive shards ahead of ledger.
-              return;
-            }
-          }
-          if (!archiveShard1Hydrated || (needShard2 && !archiveShard2Hydrated)) {
-            return;
-          }
-          let archiveCommitted = false;
-          try {
-            await ctx.storage.set(STORAGE_DEDUP_ARCHIVE_KEY, { v: 2, packed: shard1 });
-            if (needShard2) {
-              await ctx.storage.set(STORAGE_DEDUP_ARCHIVE_KEY_2, { v: 2, packed: shard2 });
-              archiveShard2Persisted = true;
-            }
-            persistedArchiveVersion = Math.max(persistedArchiveVersion, batchArchiveVersion);
-            for (const [k, meta] of pendingArchiveKeys.entries()) {
-              if (meta.version <= batchArchiveVersion) {
-                pendingArchiveKeys.delete(k);
-              }
-            }
-            archiveCommitted = true;
-          } catch {
-            // STORAGE_DEDUP_KEY already persisted every key up through
-            // batchStateVersion (including pendingArchiveKeys & evictedCutoffTs).
-            return;
-          }
-          if (archiveCommitted) {
-            await persistDedupLedgerNow({ force: true });
-          }
-        }
-      })
-      .catch(() => {});
-    archivePersistChain = task;
-    return task;
-  }
-
-  function saveDedupLedger() {
-    const ledgerPromise = persistDedupLedgerNow();
-    if (persistedArchiveVersion < dedupArchiveVersion) {
-      void scheduleArchivePersist();
-    }
-    return ledgerPromise;
-  }
-
-  async function loadConsumerWatermark() {
-    if (!ctx?.storage?.get) return;
-    try {
-      const saved = await ctx.storage.get(STORAGE_WATERMARK_KEY);
-      if (disposed) return;
-      const ts = Number(saved?.sinceTs ?? saved?.ts);
-      if (Number.isFinite(ts) && ts > 0) {
-        consumerSinceTs = hasPersistedWatermark && consumerSinceTs > 0
-          ? Math.min(consumerSinceTs, ts)
-          : ts;
-        hasPersistedWatermark = true;
-      }
-    } catch {}
-  }
-
-  function saveConsumerWatermark(ts) {
-    if (!ctx?.storage?.set) return Promise.resolve();
-    const numericTs = Number(ts);
-    if (!Number.isFinite(numericTs) || numericTs <= 0) return Promise.resolve();
-    if (!hasPersistedWatermark || consumerSinceTs <= 0) {
-      consumerSinceTs = numericTs;
-      hasPersistedWatermark = true;
-    }
-    const valueToSave = consumerSinceTs;
-    watermarkPersistChain = watermarkPersistChain
-      .then(() => ctx.storage.set(STORAGE_WATERMARK_KEY, { sinceTs: valueToSave, ts: valueToSave }))
-      .catch(() => {});
-    return watermarkPersistChain;
-  }
-
-  async function persistInitialConsumerWatermarkIfNeeded() {
-    if (disposed || !leaseHeld || hasPersistedWatermark) return;
-    await saveConsumerWatermark(activatedAtMs);
-  }
-
-  function evictOverflowDedupKeys() {
-    const entries = Object.entries(dedupLedger.keys);
-    const overflow = entries.length - DEDUP_MAX_ENTRIES;
-    if (overflow <= 0) return false;
-    const evictable = entries.filter(([k]) => !provisionalSoundKeys.has(k));
-    if (evictable.length === 0) return false;
-    evictable.sort((a, b) => a[1] - b[1]);
-    const toEvict = evictable.slice(0, Math.min(overflow, evictable.length));
-    for (const [key, ts] of toEvict) {
-      recordEvictedDedupKey(key, ts);
-      delete dedupLedger.keys[key];
-    }
-    return toEvict.length > 0;
-  }
-
-  function markDedupKey(eventKey, nowMs, eventTs = 0) {
-    if (!eventKey) return Promise.resolve(true);
-    const recordTs = typeof eventTs === "number" && eventTs > 0 ? eventTs : nowMs;
-    dedupLedger.keys[eventKey] = recordTs;
-    const hadAllowance = Object.prototype.hasOwnProperty.call(compensatedAllowances, eventKey);
-    if (hadAllowance) {
-      delete compensatedAllowances[eventKey];
-      consumedAllowancesThisSession.add(eventKey);
-    }
-    evictOverflowDedupKeys();
-    dedupStateVersion += 1;
-    const ledgerPromise = saveDedupLedger();
-    if (hadAllowance) {
-      return Promise.all([ledgerPromise, persistCompensatedAllowancesNow()]).then(([ok]) => ok);
-    }
-    return ledgerPromise;
-  }
-
-  function restoreProvisionalSoundKeyInMemory(eventKey, hadKey, prevKeyTs) {
-    provisionalSoundKeys.delete(eventKey);
-    if (hadKey) {
-      dedupLedger.keys[eventKey] = prevKeyTs;
-    } else {
-      delete dedupLedger.keys[eventKey];
-    }
-  }
-
-  function commitSoundDedupKey(eventKey, nowMs, eventTs = 0) {
-    if (!eventKey) return Promise.resolve({ committed: true, hadKey: false, prevKeyTs: undefined });
-    const recordTs = typeof eventTs === "number" && eventTs > 0 ? eventTs : nowMs;
-    if (!ctx?.storage?.set) {
-      if (disposed) return Promise.resolve({ committed: false, hadKey: false, prevKeyTs: undefined });
-      const hadKey = Object.prototype.hasOwnProperty.call(dedupLedger.keys, eventKey);
-      const prevKeyTs = hadKey ? dedupLedger.keys[eventKey] : undefined;
-      provisionalSoundKeys.add(eventKey);
-      dedupLedger.keys[eventKey] = recordTs;
-      dedupStateVersion += 1;
-      return Promise.resolve({ committed: true, hadKey, prevKeyTs, recordTs });
-    }
-    const writePromise = ledgerPersistChain.then(async () => {
-      if (disposed) {
-        return { committed: false, hadKey: false, prevKeyTs: undefined, recordTs };
-      }
-      if (!dedupLedgerHydrated) {
-        await rehydrateDedupLedgerIfNeeded();
-      }
-      if (disposed || !dedupLedgerHydrated) {
-        return { committed: false, hadKey: false, prevKeyTs: undefined, recordTs };
-      }
-      const hadKey = Object.prototype.hasOwnProperty.call(dedupLedger.keys, eventKey);
-      const prevKeyTs = hadKey ? dedupLedger.keys[eventKey] : undefined;
-      if (hadKey && typeof prevKeyTs === "number" && !hasUnheardSoundCompensation(eventKey, prevKeyTs)) {
-        return { committed: false, alreadyDeduped: true, hadKey, prevKeyTs, recordTs };
-      }
-      provisionalSoundKeys.add(eventKey);
-      dedupLedger.keys[eventKey] = recordTs;
-      dedupStateVersion += 1;
-      const batchStateVersion = dedupStateVersion;
-      try {
-        await ensureLegacyAllowancesMigratedBeforeLedgerWrite();
-        await writeDedupLedgerSnapshot(buildDedupLedgerSnapshotWithMeta());
-        persistedStateVersion = Math.max(persistedStateVersion, batchStateVersion);
-      } catch {
-        restoreProvisionalSoundKeyInMemory(eventKey, hadKey, prevKeyTs);
-        return { committed: false, hadKey, prevKeyTs, recordTs };
-      }
-      if (disposed) {
-        restoreProvisionalSoundKeyInMemory(eventKey, hadKey, prevKeyTs);
-        dedupStateVersion += 1;
-        const rollbackVersion = dedupStateVersion;
-        try {
-          await writeDedupLedgerSnapshot(buildDedupLedgerSnapshotWithMeta());
-          persistedStateVersion = Math.max(persistedStateVersion, rollbackVersion);
-          return { committed: false, unrollableDispose: false, hadKey, prevKeyTs, recordTs };
-        } catch {
-          // Rollback write failed (e.g. core already revoked the plugin token
-          // before notifying frontend dispose). Keep the committed key in
-          // memory and signal the caller to finish playing the already-committed
-          // sound once during drain.
-          dedupLedger.keys[eventKey] = recordTs;
-          provisionalSoundKeys.add(eventKey);
-          return { committed: true, unrollableDispose: true, hadKey, prevKeyTs, recordTs };
-        }
-      }
-      return { committed: true, unrollableDispose: false, hadKey, prevKeyTs, recordTs };
-    });
-    ledgerPersistChain = writePromise.then(() => undefined, () => undefined);
-    return writePromise;
-  }
-
-  function rollbackSoundDedupKey(eventKey, hadKey = false, prevKeyTs = undefined) {
-    if (!eventKey) return Promise.resolve(true);
-    if (!ctx?.storage?.set) {
-      restoreProvisionalSoundKeyInMemory(eventKey, hadKey, prevKeyTs);
-      return Promise.resolve(true);
-    }
-    const writePromise = ledgerPersistChain.then(async () => {
-      const committedTs = dedupLedger.keys[eventKey];
-      restoreProvisionalSoundKeyInMemory(eventKey, hadKey, prevKeyTs);
-      dedupStateVersion += 1;
-      const rollbackVersion = dedupStateVersion;
-      try {
-        await writeDedupLedgerSnapshot(buildDedupLedgerSnapshotWithMeta());
-        persistedStateVersion = Math.max(persistedStateVersion, rollbackVersion);
-        return true;
-      } catch {
-        if (typeof committedTs === "number") {
-          dedupLedger.keys[eventKey] = committedTs;
-          provisionalSoundKeys.add(eventKey);
-        }
-        return false;
-      }
-    });
-    ledgerPersistChain = writePromise.then(() => undefined, () => undefined);
-    return writePromise;
-  }
-
-  function finalizeSoundDedupKey(eventKey) {
-    if (!eventKey) return;
-    provisionalSoundKeys.delete(eventKey);
-    if (evictOverflowDedupKeys()) {
-      dedupStateVersion += 1;
-      void saveDedupLedger();
-    }
-  }
-
-  function reconcilePendingUnheardCompensations() {
-    if (disposed || !leaseHeld) return Promise.resolve();
-    const run = ledgerPersistChain.then(async () => {
-      if (disposed || !leaseHeld) return;
-      const store = readUnheardCompensationStore();
-      if (store.size === 0) return;
-      if (!dedupLedgerHydrated) {
-        await rehydrateDedupLedgerIfNeeded();
-      }
-      const matched = [];
-      for (const [k, entry] of store.entries()) {
-        if (provisionalSoundKeys.has(k)) continue;
-        if (typeof dedupLedger.keys[k] === "number" && dedupLedger.keys[k] === entry.recordTs) {
-          matched.push([k, entry.recordTs, entry.expiresAt]);
-        }
-      }
-      if (matched.length === 0) return;
-      const prevAllowances = new Map();
-      const prevLegacyMigration = legacyAllowancesNeedMigration;
-      for (const [k, _ts, expiresAt] of matched) {
-        if (Object.prototype.hasOwnProperty.call(compensatedAllowances, k)) {
-          prevAllowances.set(k, compensatedAllowances[k]);
-        }
-        consumedAllowancesThisSession.delete(k);
-        compensatedAllowances[k] = Math.max(compensatedAllowances[k] || 0, expiresAt);
-      }
-      const allowancesRes = await persistCompensatedAllowancesNow();
-      if (!allowancesRes.ok) {
-        for (const [k] of matched) {
-          if (prevAllowances.has(k)) {
-            compensatedAllowances[k] = prevAllowances.get(k);
-          } else {
-            delete compensatedAllowances[k];
-          }
-        }
-        return;
-      }
-      if (allowancesRes.allPersisted) {
-        legacyAllowancesNeedMigration = false;
-      } else {
-        legacyAllowancesNeedMigration = true;
-      }
-      let reconciledMatched = matched;
-      let snapMeta = null;
-      if (ctx?.storage?.set) {
-        for (const [k] of matched) {
-          delete dedupLedger.keys[k];
-        }
-        reconciledMatched = matched.slice();
-        while (true) {
-          snapMeta = buildDedupLedgerSnapshotWithMeta();
-          const persistedInLedger = snapMeta.snapshot.compensatedAllowances || {};
-          const nextReconciled = [];
-          const unpersistedNow = [];
-          for (const item of reconciledMatched) {
-            const [k] = item;
-            if (
-              persistedAllowanceShard1Keys.has(k)
-              || persistedAllowanceShard2Keys.has(k)
-              || Object.prototype.hasOwnProperty.call(persistedInLedger, k)
-            ) {
-              nextReconciled.push(item);
-            } else {
-              unpersistedNow.push(item);
-            }
-          }
-          if (unpersistedNow.length === 0) break;
-          for (const [k, ts] of unpersistedNow) {
-            dedupLedger.keys[k] = ts;
-            if (prevAllowances.has(k)) {
-              compensatedAllowances[k] = prevAllowances.get(k);
-            } else {
-              delete compensatedAllowances[k];
-            }
-          }
-          reconciledMatched = nextReconciled;
-          if (reconciledMatched.length === 0) break;
-        }
-        if (reconciledMatched.length === 0) {
-          legacyAllowancesNeedMigration = prevLegacyMigration;
-          return;
-        }
-        const stillUnsharded = Object.keys(pruneCompensatedAllowancesObject(compensatedAllowances)).some(
-          k => !persistedAllowanceShard1Keys.has(k) && !persistedAllowanceShard2Keys.has(k),
-        );
-        legacyAllowancesNeedMigration = stillUnsharded;
-      } else {
-        for (const [k] of reconciledMatched) {
-          delete dedupLedger.keys[k];
-        }
-      }
-      for (const [k] of reconciledMatched) {
-        clearInMemoryDedupForCompensatedKey(k);
-      }
-      dedupStateVersion += 1;
-      const batchStateVersion = dedupStateVersion;
-      let saved = true;
-      if (ctx?.storage?.set) {
-        try {
-          await writeDedupLedgerSnapshot(snapMeta);
-          persistedStateVersion = Math.max(persistedStateVersion, batchStateVersion);
-        } catch {
-          saved = false;
-        }
-      }
-      if (saved) {
-        for (const [k] of reconciledMatched) {
-          reconciledDeletedKeysThisSession.add(k);
-          consumeUnheardSoundCompensation(k);
-        }
-      } else {
-        for (const [k, ts] of reconciledMatched) {
-          dedupLedger.keys[k] = ts;
-          if (prevAllowances.has(k)) {
-            compensatedAllowances[k] = prevAllowances.get(k);
-          } else {
-            delete compensatedAllowances[k];
-          }
-        }
-        legacyAllowancesNeedMigration = prevLegacyMigration;
-        void persistCompensatedAllowancesNow();
-      }
-    });
-    ledgerPersistChain = run.then(() => undefined, () => undefined);
-    return run;
-  }
-
-  function hasRecordedDedupKey(eventKey) {
-    if (!eventKey) return false;
-    return typeof dedupLedger.keys[eventKey] === "number" || dedupArchiveMap.has(hashDedupKey(eventKey));
-  }
-
-  function isDuplicateEvent(eventKey, eventTs, nowMs) {
-    if (!eventKey) return false;
-    const ledgerTs = dedupLedger.keys[eventKey];
-    if (typeof ledgerTs === "number") {
-      if (hasUnheardSoundCompensation(eventKey, ledgerTs)) {
-        return false;
-      }
-      return true;
-    }
-    if (hasCompensatedReplayAllowance(eventKey, nowMs || Date.now())) {
-      return false;
-    }
-    if (dedupArchiveMap.has(hashDedupKey(eventKey))) return true;
-    const baseSince = hasPersistedWatermark && consumerSinceTs > 0 ? consumerSinceTs : activatedAtMs;
-    const watermarkCutoff = Math.max(
-      baseSince - EVENT_REPLAY_GRACE_MS,
-      activatedAtMs - PENDING_CHANNEL_RETRY_MAX_MS,
-    );
-    if (typeof eventTs === "number" && eventTs > 0) {
-      if (eventTs < watermarkCutoff) return true;
-      if (dedupLedger.evictedCutoffTs > 0 && eventTs <= dedupLedger.evictedCutoffTs) return true;
-    }
-    return false;
-  }
-
-  function leaseAtomicApi() {
-    const s = ctx?.storage;
-    if (s && typeof s.claimLease === "function" && typeof s.renewLease === "function" && typeof s.releaseLease === "function") {
-      return s;
-    }
-    return null;
-  }
-
-  // Lease ownership uses the host's atomic SQLite-backed lease API when
-  // available: a single INSERT/UPDATE transaction decides claim/renew/release
-  // so two windows can never both acquire the lease via interleaved
-  // read-modify-write. Legacy storage mocks with only get/set fall back to the
-  // previous read-verify-write flow. Every await-return path re-checks
-  // `disposed`: a lease granted while the instance was shutting down is
-  // released immediately (best-effort) instead of lingering until TTL expiry.
-  async function tryAcquireConsumerLease() {
-    const atomic = leaseAtomicApi();
-    if (atomic) {
-      try {
-        const res = await atomic.claimLease(STORAGE_LEASE_KEY, instanceId, LEASE_TTL_MS);
-        if (disposed) {
-          if (res && res.acquired === true) {
-            try { await atomic.releaseLease(STORAGE_LEASE_KEY, instanceId); } catch {}
-          }
-          return false;
-        }
-        if (res && res.acquired === true) {
-          leaseHeld = true;
-          return true;
-        }
-        return false;
-      } catch {
-        return false;
-      }
-    }
-    if (!ctx?.storage?.get || !ctx?.storage?.set) return false;
-    const nowMs = Date.now();
-    try {
-      const current = await ctx.storage.get(STORAGE_LEASE_KEY);
-      const valid = current
-        && typeof current === "object"
-        && typeof current.instanceId === "string"
-        && typeof current.expiresAtMs === "number"
-        && current.expiresAtMs > nowMs;
-      if (valid && current.instanceId !== instanceId) {
-        return false;
-      }
-      await ctx.storage.set(STORAGE_LEASE_KEY, {
-        instanceId,
-        acquiredAtMs: nowMs,
-        expiresAtMs: nowMs + LEASE_TTL_MS,
-      });
-      const verify = await ctx.storage.get(STORAGE_LEASE_KEY);
-      if (disposed) {
-        if (verify && typeof verify === "object" && verify.instanceId === instanceId) {
-          try { await ctx.storage.set(STORAGE_LEASE_KEY, null); } catch {}
-        }
-        return false;
-      }
-      if (verify && typeof verify === "object" && verify.instanceId === instanceId) {
-        leaseHeld = true;
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  }
-
-  let drainingForDispose = false;
-
-  async function renewConsumerLease() {
-    const atomic = leaseAtomicApi();
-    if (atomic) {
-      if (!leaseHeld) return false;
-      try {
-        const res = await atomic.renewLease(STORAGE_LEASE_KEY, instanceId, LEASE_TTL_MS);
-        if (disposed && !drainingForDispose) {
-          if (res && res.renewed === true) {
-            try { await atomic.releaseLease(STORAGE_LEASE_KEY, instanceId); } catch {}
-          }
-          leaseHeld = false;
-          return false;
-        }
-        if (res && res.renewed === true) {
-          return true;
-        }
-        if (!drainingForDispose || (res && res.owner && res.owner !== instanceId)) {
-          leaseHeld = false;
-        }
-        return false;
-      } catch {
-        if (!drainingForDispose) {
-          leaseHeld = false;
-        }
-        return false;
-      }
-    }
-    if (!leaseHeld || !ctx?.storage?.set) return false;
-    const nowMs = Date.now();
-    try {
-      const current = await ctx.storage.get(STORAGE_LEASE_KEY);
-      if (!current || typeof current !== "object" || (current.instanceId !== instanceId && current.expiresAtMs > nowMs)) {
-        leaseHeld = false;
-        return false;
-      }
-      await ctx.storage.set(STORAGE_LEASE_KEY, {
-        instanceId,
-        acquiredAtMs: nowMs,
-        expiresAtMs: nowMs + LEASE_TTL_MS,
-      });
-      if (disposed && !drainingForDispose) {
-        try { await ctx.storage.set(STORAGE_LEASE_KEY, null); } catch {}
-        leaseHeld = false;
-        return false;
-      }
-      return true;
-    } catch {
-      if (!drainingForDispose) {
-        leaseHeld = false;
-      }
-      return false;
-    }
-  }
-
-  async function releaseConsumerLease() {
-    const atomic = leaseAtomicApi();
-    if (atomic) {
-      if (!leaseHeld) return;
-      try {
-        await atomic.releaseLease(STORAGE_LEASE_KEY, instanceId);
-      } catch {
-        // best-effort release
-      }
-      leaseHeld = false;
-      return;
-    }
-    if (!leaseHeld || !ctx?.storage?.get || !ctx?.storage?.set) {
-      leaseHeld = false;
-      return;
-    }
-    try {
-      const current = await ctx.storage.get(STORAGE_LEASE_KEY);
-      if (current && typeof current === "object" && current.instanceId === instanceId) {
-        await ctx.storage.set(STORAGE_LEASE_KEY, null);
-      }
-    } catch {
-      // best-effort release
-    }
-    leaseHeld = false;
+    const channels = state.config.channels.map(stripChannelSecrets);
+    await ctx.storage.set(STORAGE_CONFIG_KEY, { ...state.config, channels });
   }
 
   async function loadAuditLog() {
@@ -4243,9 +1989,9 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       at: entry.at || Date.now(),
       kind: entry.kind || "webhook",
       event: entry.event || "test",
-      target: redactText(String(entry.target || "--")),
+      target: errorText(entry.target || "--"),
       status: entry.status || "ok",
-      detail: redactText(truncateText(String(entry.detail || ""), 180)),
+      detail: errorText(entry.detail || ""),
     };
     state.auditLog = [item, ...state.auditLog].slice(0, AUDIT_LIMIT);
     bump("tabs", "logs");
@@ -4289,7 +2035,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       state.blobs.quotaBytes = Number(res?.quotaBytes) || DEFAULT_BLOB_QUOTA_BYTES;
     } catch (err) {
       if (!disposed) {
-        setNotice("error", `读取自定义音频库失败：${sanitizeErrorText(err)}`);
+        setNotice("error", `读取自定义音频库失败：${errorText(err)}`);
       }
     } finally {
       state.blobs.loading = false;
@@ -4335,7 +2081,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       setNotice("ok", `已导入自定义提示音「${displayBlobName(meta?.name || name)}」。`);
     } catch (err) {
       if (!disposed) {
-        setNotice("error", `导入音频失败：${sanitizeErrorText(err)}`);
+        setNotice("error", `导入音频失败：${errorText(err)}`);
       }
     } finally {
       state.uploadingBlob = false;
@@ -4363,7 +2109,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       setNotice("ok", `已删除自定义音频「${displayName || blobId}」。`);
     } catch (err) {
       if (!disposed) {
-        setNotice("error", `删除音频失败：${sanitizeErrorText(err)}`);
+        setNotice("error", `删除音频失败：${errorText(err)}`);
       }
     }
   }
@@ -4384,7 +2130,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
         setNotice("ok", `正在试听：${res.label}`);
       }
     } catch (err) {
-      setNotice("error", `试听失败：${sanitizeErrorText(err)}`);
+      setNotice("error", `试听失败：${errorText(err)}`);
     }
   }
 
@@ -4401,117 +2147,50 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
 
   async function sendToChannel(channel, notification) {
     const ch = normalizeChannel(channel);
-    const typeLabel = CHANNEL_TYPE_MAP[ch.type]?.shortLabel || ch.type;
-    const hostLabel = ch.host || "";
-    const redactedTarget = `${typeLabel} · ${ch.name || "未命名"}${hostLabel ? ` (${hostLabel})` : (ch.hasUrl ? " (已加密保存)" : " (未保存)")}`;
-
-    if (!ch.hasUrl && !(ch.type === "telegram" && ch.hasBotToken)) {
-      const detail = "渠道尚未保存加密凭据，请先在凭据库解锁状态下保存渠道";
-      await appendAudit({
-        kind: "webhook",
-        event: notification.event,
-        target: redactedTarget,
-        status: "failed",
-        detail,
-      });
-      return { ok: false, status: 0, summary: detail, target: redactedTarget };
-    }
-
+    const label = CHANNEL_TYPE_MAP[ch.type]?.shortLabel || ch.type;
+    const target = `${label} · ${ch.name || "未命名"}${ch.host ? ` (${ch.host})` : (ch.hasUrl ? " (已加密保存)" : " (未保存)")}`;
+    let result;
     try {
-      const requestParams = {
+      if (!ch.hasUrl && !(ch.type === "telegram" && ch.hasBotToken)) {
+        throw new Error("渠道尚未保存加密凭据，请先在凭据库解锁状态下保存渠道");
+      }
+      const res = await coreRequest("notify.channel.send", {
         channelId: ch.id,
         type: ch.type,
-        event: String(notification.event || "test"),
-        title: String(notification.title || ""),
-        summary: String(notification.summary || ""),
-        sessionId: String(notification.sessionId || ""),
-        sessionLabel: String(notification.sessionLabel || notification.sessionTitle || ""),
-        timestampIso: String(notification.timestamp || formatIsoTimestamp(Date.now())),
+        event: notification.event,
+        title: notification.title,
+        summary: notification.summary,
+        sessionId: notification.sessionId,
+        sessionLabel: notification.sessionLabel,
+        timestampIso: notification.timestamp || formatIsoTimestamp(Date.now()),
         feishuMsgType: ch.feishuMsgType || undefined,
         chatId: ch.chatId || undefined,
         barkGroup: ch.barkGroup || undefined,
         barkSound: ch.barkSound || undefined,
         barkLevel: ch.barkLevel || undefined,
-      };
-      if (notification.dedupeKey) {
-        requestParams.dedupeKey = String(notification.dedupeKey);
-      }
-      const res = await coreRequest("notify.channel.send", requestParams);
-      const ok = Boolean(res?.ok);
-      const status = Number(res?.status) || 0;
-      if (res?.deduped === true) {
-        return { ok: true, status, summary: "deduped", target: redactedTarget, deduped: true };
-      }
-      const inFlight = Boolean(res?.inFlight) || Boolean(res?.in_flight);
-      const retryable = Boolean(res?.retryable);
-      if (inFlight) {
-        // The core reports another request already owns this send: not delivered
-        // here, not failed either. Record a neutral audit entry and report a
-        // non-ok result so callers never treat it as a confirmed delivery.
-        await appendAudit({
-          kind: "webhook",
-          event: notification.event,
-          target: redactedTarget,
-          status: "skipped",
-          detail: `通知正在其他请求中发送（inFlight${retryable ? "，可重试" : ""}），本次未投递`,
-        });
-        return { ok: false, status, summary: "inFlight", target: redactedTarget, deduped: false, inFlight: true, retryable };
-      }
-      const safeSummary = redactText(truncateText(stripHtmlTags(String(res?.summary || (ok ? "已送达" : "发送失败"))), 140));
-      await appendAudit({
-        kind: "webhook",
-        event: notification.event,
-        target: redactedTarget,
-        status: ok ? "ok" : "failed",
-        detail: `HTTP ${status} · ${safeSummary}${retryable && !ok ? " · 可重试" : ""}`,
+        dedupeKey: notification.dedupeKey || undefined,
       });
-      return {
+      const ok = res?.ok === true;
+      const deduped = ok && res?.deduped === true;
+      result = {
         ok,
-        status,
-        summary: safeSummary,
-        target: redactedTarget,
-        deduped: false,
-        retryable: retryable && !ok,
+        status: Number(res?.status) || 0,
+        summary: errorText(res?.summary || (deduped ? "已投递，跳过重复发送" : ok ? "已送达" : "发送失败")),
+        attempts: Number(res?.attempts) || 0,
+        skipped: deduped || res?.inFlight === true,
       };
     } catch (err) {
-      const errCode = String(err?.code || err?.data?.code || "").trim();
-      const errStatus = Number(err?.status || err?.statusCode || 0);
-      if (errCode === "PLUGIN_NOTIFY_IN_FLIGHT" || errCode === "PLUGIN_NOTIFY_PRIOR_FAILED") {
-        await appendAudit({
-          kind: "webhook",
-          event: notification.event,
-          target: redactedTarget,
-          status: "skipped",
-          detail: errCode === "PLUGIN_NOTIFY_IN_FLIGHT"
-            ? "通知正在其他请求中发送（可重试），本次未重复投递"
-            : "前序并发通知发送失败（可重试），本次未计为已送达",
-        });
-        return {
-          ok: false,
-          status: errStatus || 409,
-          summary: "inFlight",
-          target: redactedTarget,
-          deduped: false,
-          inFlight: true,
-          retryable: true,
-        };
-      }
-      const safeErr = sanitizeErrorText(err);
-      await appendAudit({
-        kind: "webhook",
-        event: notification.event,
-        target: redactedTarget,
-        status: "failed",
-        detail: safeErr,
-      });
-      return {
-        ok: false,
-        status: errStatus,
-        summary: safeErr,
-        target: redactedTarget,
-        deduped: false,
-      };
+      result = { ok: false, status: Number(err?.status || err?.statusCode) || 0, summary: errorText(err) };
     }
+    const { ok, status, summary, attempts, skipped } = result;
+    await appendAudit({
+      kind: "webhook",
+      event: notification.event,
+      target,
+      status: skipped ? "skipped" : ok ? "ok" : "failed",
+      detail: [status && `HTTP ${status}`, summary, attempts > 0 && `尝试 ${attempts} 次`].filter(Boolean).join(" · "),
+    });
+    return result;
   }
 
   async function testSingleChannel(channelId) {
@@ -4569,598 +2248,47 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     return { total: valid.length, succeeded, failed, results: valid };
   }
 
-  const inFlightDispatchKeys = new Set();
-
-  // Per-channel pending retry state for events whose webhook returned a
-  // retryable inFlight response. Keyed by the stable event dedupe key so an
-  // event-pump replay can re-send ONLY the channels that have not succeeded
-  // yet (a channel that already delivered must never be sent again), reusing
-  // the first pass's filter/cooldown decision instead of being blocked by the
-  // 30s cooldown and wrongly written into the permanent dedupe ledger.
-  // Persisted to storage so a plugin reload / lease takeover keeps unfinished
-  // retries alive: pendingChannelDeliveries is hydrated from
-  // STORAGE_PENDING_RETRY_KEY on activation and every update is written back.
-  const pendingChannelDeliveries = new Map();
-  let pendingPersistChain = Promise.resolve();
-  const activeDispatchPromises = new Set();
-  const PENDING_CHANNEL_RETRY_MAX_ENTRIES = 200;
-
-  function prunePendingChannelDeliveries(nowMs) {
-    for (const [key, state] of pendingChannelDeliveries) {
-      if (!state || typeof state.at !== "number" || nowMs - state.at > PENDING_CHANNEL_RETRY_MAX_MS) {
-        pendingChannelDeliveries.delete(key);
-      }
-    }
-    while (pendingChannelDeliveries.size > PENDING_CHANNEL_RETRY_MAX_ENTRIES) {
-      const oldest = pendingChannelDeliveries.keys().next().value;
-      if (oldest === undefined) break;
-      pendingChannelDeliveries.delete(oldest);
-    }
+  function rememberEvent(key) {
+    if (!key) return true;
+    if (seenEventKeys.has(key)) return false;
+    seenEventKeys.add(key);
+    if (seenEventKeys.size > SEEN_EVENT_LIMIT) seenEventKeys.delete(seenEventKeys.values().next().value);
+    return true;
   }
 
-  function serializePendingChannelDeliveries() {
-    const out = {};
-    for (const [key, state] of pendingChannelDeliveries) {
-      out[key] = {
-        channels: [...(state.channels instanceof Set ? state.channels : [])],
-        delivered: [...(state.delivered instanceof Set ? state.delivered : [])],
-        decision: state.decision && typeof state.decision === "object"
-          ? {
-            allowWebhook: Boolean(state.decision.allowWebhook),
-            allowSound: Boolean(state.decision.allowSound),
-            soundId: String(state.decision.soundId || ""),
-            reason: String(state.decision.reason || ""),
-            skippedByDnd: Boolean(state.decision.skippedByDnd),
-          }
-          : null,
-        at: state.at,
-      };
-    }
-    return out;
-  }
-
-  function applyPendingChannelDeliveriesSnapshot(saved) {
-    pendingChannelDeliveries.clear();
-    if (!saved || typeof saved !== "object") return;
-    const nowMs = Date.now();
-    for (const [key, state] of Object.entries(saved)) {
-      if (!state || typeof state !== "object") continue;
-      if (typeof state.at !== "number" || nowMs - state.at > PENDING_CHANNEL_RETRY_MAX_MS) continue;
-      pendingChannelDeliveries.set(key, {
-        channels: new Set(Array.isArray(state.channels) ? state.channels.map(String) : []),
-        delivered: new Set(Array.isArray(state.delivered) ? state.delivered.map(String) : []),
-        decision: state.decision && typeof state.decision === "object" ? state.decision : null,
-        at: state.at,
-      });
-    }
-  }
-
-  function hasPendingRetryForKey(eventKey, nowMs = Date.now()) {
-    if (!eventKey) return false;
-    const rec = pendingChannelDeliveries.get(eventKey);
-    return Boolean(
-      rec
-      && rec.channels instanceof Set
-      && rec.channels.size > 0
-      && (typeof rec.at !== "number" || nowMs - rec.at <= PENDING_CHANNEL_RETRY_MAX_MS),
-    );
-  }
-
-  async function rehydratePendingRetriesIfNeeded() {
-    if (pendingRetriesHydrated || !ctx?.storage?.get) return true;
-    if (pendingRetriesHydrateInFlight) return pendingRetriesHydrateInFlight;
-    const p = (async () => {
-      try {
-        const saved = await ctx.storage.get(STORAGE_PENDING_RETRY_KEY);
-        if (pendingRetriesHydrated || disposed) return pendingRetriesHydrated;
-        if (saved && typeof saved === "object") {
-          const nowMs = Date.now();
-          for (const [key, entry] of Object.entries(saved)) {
-            if (!entry || typeof entry !== "object") continue;
-            if (typeof entry.at !== "number" || nowMs - entry.at > PENDING_CHANNEL_RETRY_MAX_MS) continue;
-            if (droppedPendingRetriesThisSession.has(key) || pendingChannelDeliveries.has(key)) continue;
-            pendingChannelDeliveries.set(key, {
-              channels: new Set(Array.isArray(entry.channels) ? entry.channels.map(String) : []),
-              delivered: new Set(Array.isArray(entry.delivered) ? entry.delivered.map(String) : []),
-              decision: entry.decision && typeof entry.decision === "object" ? entry.decision : null,
-              at: entry.at,
-            });
-          }
-        }
-        pendingRetriesHydrated = true;
-        return true;
-      } catch {
-        return false;
-      } finally {
-        if (pendingRetriesHydrateInFlight === p) {
-          pendingRetriesHydrateInFlight = null;
-        }
-      }
-    })();
-    pendingRetriesHydrateInFlight = p;
-    return p;
-  }
-
-  async function loadPendingChannelDeliveries() {
-    if (!ctx?.storage?.get) {
-      pendingRetriesHydrated = true;
-      return;
-    }
-    try {
-      const saved = await ctx.storage.get(STORAGE_PENDING_RETRY_KEY);
-      if (disposed) return;
-      droppedPendingRetriesThisSession.clear();
-      applyPendingChannelDeliveriesSnapshot(saved);
-      pendingRetriesHydrated = true;
-    } catch {
-      pendingRetriesHydrated = false;
-    }
-  }
-
-  function persistPendingChannelDeliveries() {
-    if (!ctx?.storage?.set) return Promise.resolve(true);
-    // Serialize writes and always serialize the LATEST in-memory snapshot at
-    // write time (chained tail read), so concurrent updates can never persist
-    // a stale snapshot over a newer one.
-    let ok = false;
-    const writePromise = pendingPersistChain.then(async () => {
-      try {
-        if (!pendingRetriesHydrated) {
-          await rehydratePendingRetriesIfNeeded();
-        }
-        if (!pendingRetriesHydrated) {
-          return false;
-        }
-        await ctx.storage.set(STORAGE_PENDING_RETRY_KEY, serializePendingChannelDeliveries());
-        ok = true;
-      } catch {
-        ok = false;
-      }
-      return ok;
-    });
-    pendingPersistChain = writePromise.then(() => undefined, () => undefined);
-    return writePromise;
-  }
-
-  function dropPendingChannelDelivery(eventKey) {
-    const existed = pendingChannelDeliveries.delete(eventKey);
-    if (existed) {
-      droppedPendingRetriesThisSession.add(eventKey);
-      void persistPendingChannelDeliveries();
-    }
-  }
-
-  function trackPendingChannelDelivery(eventKey, state, nowMs) {
-    prunePendingChannelDeliveries(nowMs);
-    droppedPendingRetriesThisSession.delete(eventKey);
-    pendingChannelDeliveries.set(eventKey, state);
-    return persistPendingChannelDeliveries();
-  }
-
-  function dispatchEvent(eventKind, opts) {
-    const p = runDispatchEvent(eventKind, opts);
-    activeDispatchPromises.add(p);
-    p.finally(() => {
-      activeDispatchPromises.delete(p);
-    });
-    return p;
-  }
-
-  async function runDispatchEvent(eventKind, {
-    title,
-    summary,
-    sessionId = "",
-    sessionTitle = "",
-    sessionLabel = "",
-    eventKey = "",
-    eventTs = 0,
-    durationSec = null,
-    outboundEvent = "",
-    force = false,
-    nowMs = Date.now(),
-    onRetryableInFlight = null,
+  function dispatchEvent(eventKind, {
+    title, summary, sessionId = "", sessionLabel = "", eventKey = "", durationSec = null,
+    outboundEvent = eventKind, nowMs = Date.now(),
   }) {
     if (disposed) return;
-    if (!force && leaseHeld === false && !(await tryAcquireConsumerLease())) {
-      if (!disposed) {
-        clearInMemorySeenForRetry(eventKey);
-        onRetryableInFlight?.({ persistedPendingRetry: false });
+    const decision = evaluateFilterDecision({ eventKind, sessionId, durationSec, nowMs, config: state.config, cooldownMap });
+    if (decision.skippedByDnd) {
+      void appendAudit({ at: nowMs, kind: "filter", event: eventKind, target: "静默时段规则", status: "skipped", detail: decision.reason });
+      return;
+    }
+    if (decision.allowWebhook) {
+      const resolvedLabel = sessionLabel || sanitizeSessionLabel(sessionId, sessionTitleCache.get(sessionId));
+      for (const channel of state.config.channels) {
+        if (!channel.enabled || (channel.events.length && !channel.events.includes(eventKind))) continue;
+        const dedupeKey = webhookDedupeKey(channel.id, eventKey);
+        void sendToChannel(channel, {
+          event: outboundEvent, title, summary, sessionId, sessionLabel: redact(resolvedLabel),
+          timestamp: formatIsoTimestamp(nowMs), dedupeKey,
+        });
       }
-      return;
     }
-    // The per-event mutex applies to every path that reaches the dispatch
-    // body — including pending-retry replays, which previously skipped the
-    // lock check and could double-send pending channels against a
-    // still-running pass. Only force (manual resend) bypasses the lock.
-    if (!force && eventKey && inFlightDispatchKeys.has(eventKey)) {
-      return;
+    if (decision.allowSound && state.config.audio.masterVolume > 0) {
+      void playEventSound(eventKind, decision.soundId, nowMs);
     }
-    const lockOwned = !eventKey || !inFlightDispatchKeys.has(eventKey);
-    if (eventKey) {
-      inFlightDispatchKeys.add(eventKey);
-    }
+  }
+
+  async function playEventSound(event, soundId, at) {
+    const target = `提示音 · ${resolveSoundLabel(soundId)}`;
     try {
-      if (eventKey && !pendingRetriesHydrated) {
-        const pendingOk = await rehydratePendingRetriesIfNeeded();
-        if (!force && (disposed || !pendingOk)) {
-          if (!pendingOk) {
-            clearInMemorySeenForRetry(eventKey);
-            onRetryableInFlight?.({ persistedPendingRetry: false });
-          }
-          return;
-        }
-      }
-      // A persisted pending-retry record means this event still has undelivered
-      // channels from an earlier pass (possibly before a reload): the replay
-      // must get through even though the event is now "historical" and inside
-      // the cooldown window — otherwise the pending channels would never be
-      // re-sent and the retry opportunity would be lost.
-      const persistedPending = eventKey ? pendingChannelDeliveries.get(eventKey) : null;
-      const hasPendingRetryRecord = Boolean(
-        persistedPending
-        && persistedPending.channels instanceof Set
-        && persistedPending.channels.size > 0
-        && (typeof persistedPending.at !== "number" || nowMs - persistedPending.at <= PENDING_CHANNEL_RETRY_MAX_MS),
-      );
-      if (!force && !hasPendingRetryRecord && eventKey) {
-        if (
-          !dedupLedgerHydrated
-          || !archiveShard1Hydrated
-          || !archiveShard2Hydrated
-          || !allowanceShard1Hydrated
-          || !allowanceShard2Hydrated
-        ) {
-          const hydratedOk = await ensureDedupStateHydratedForDispatch();
-          if (disposed || !leaseHeld || !hydratedOk) {
-            if (!hydratedOk || (!disposed && !leaseHeld)) {
-              clearInMemorySeenForRetry(eventKey);
-              onRetryableInFlight?.({ persistedPendingRetry: false });
-            }
-            return;
-          }
-        }
-        if (isDuplicateEvent(eventKey, eventTs, nowMs)) {
-          return;
-        }
-      }
-      const isUnheardCompEvent = Boolean(
-        eventKey
-        && (
-          (typeof dedupLedger.keys[eventKey] === "number"
-            && hasUnheardSoundCompensation(eventKey, dedupLedger.keys[eventKey]))
-          || hasCompensatedReplayAllowance(eventKey, nowMs)
-        ),
-      );
-      prunePendingChannelDeliveries(nowMs);
-      const pendingRetry = hasPendingRetryRecord ? persistedPending : null;
-      const isPendingRetry = Boolean(pendingRetry);
-
-      // A replay that still has pending channels keeps the FIRST pass's
-      // filter/cooldown decision: the event already passed cooldown once, and
-      // re-evaluating it would block the retry inside the cooldown window.
-      const cooldownKey = `${sessionId || "global"}::${eventKind}`;
-      const cooldownTracked = !(isPendingRetry && pendingRetry.decision) && !isUnheardCompEvent;
-      const hadPrevCooldown = cooldownTracked && cooldownMap.has(cooldownKey);
-      const prevCooldownAt = hadPrevCooldown ? cooldownMap.get(cooldownKey) : undefined;
-      const rollbackCooldown = () => {
-        if (!cooldownTracked) return;
-        if (cooldownMap.get(cooldownKey) !== nowMs) return;
-        if (hadPrevCooldown) cooldownMap.set(cooldownKey, prevCooldownAt);
-        else cooldownMap.delete(cooldownKey);
-      };
-      const decision = isPendingRetry && pendingRetry.decision
-        ? pendingRetry.decision
-        : evaluateFilterDecision({
-          eventKind,
-          sessionId,
-          durationSec,
-          nowMs,
-          config: state.config,
-          cooldownMap: isUnheardCompEvent ? new Map() : cooldownMap,
-        });
-
-      if (decision.skippedByDnd) {
-        if (eventKey) markDedupKey(eventKey, nowMs, eventTs);
-        await appendAudit({
-          at: nowMs,
-          kind: "filter",
-          event: eventKind,
-          target: "静默时段规则",
-          status: "skipped",
-          detail: decision.reason,
-        });
-        return;
-      }
-      if (!decision.allowWebhook && !decision.allowSound) {
-        if (eventKey) markDedupKey(eventKey, nowMs, eventTs);
-        return;
-      }
-
-      const resolvedSessionTitle = sessionTitle || (sessionId ? (sessionTitleCache.get(sessionId) || "") : "");
-      const resolvedLabel = sessionLabel || sanitizeSessionLabel(sessionId, resolvedSessionTitle);
-      const attemptedChannelIds = [];
-      const webhookTasks = [];
-      const tasks = [];
-
-      const targetChannels = decision.allowWebhook
-        ? state.config.channels.filter(ch => {
-          if (!ch.enabled) return false;
-          if (Array.isArray(ch.events) && ch.events.length > 0 && !ch.events.includes(eventKind)) return false;
-          if (isPendingRetry && !pendingRetry.channels.has(ch.id)) return false;
-          return true;
-        })
-        : [];
-
-      // Write-ahead persistence + incremental per-channel flush: record pending
-      // channels while this instance still holds a live token and lease, and
-      // update the snapshot as each channel settles so a core-first disable,
-      // token revocation, or lease expiry while another channel is in flight
-      // never loses the still-pending channel or duplicates delivered ones.
-      const remainingPendingIds = new Set(targetChannels.map(ch => ch.id));
-      const deliveredAcrossPasses = new Set(
-        pendingRetry?.delivered instanceof Set ? pendingRetry.delivered : [],
-      );
-      let walActive = false;
-
-      if (targetChannels.length > 0) {
-        if (eventKey) {
-          const prevPending = pendingChannelDeliveries.get(eventKey);
-          const walCommitted = await trackPendingChannelDelivery(eventKey, {
-            channels: new Set(remainingPendingIds),
-            delivered: new Set(deliveredAcrossPasses),
-            decision,
-            at: nowMs,
-          }, nowMs);
-          if (!walCommitted) {
-            if (prevPending) pendingChannelDeliveries.set(eventKey, prevPending);
-            else pendingChannelDeliveries.delete(eventKey);
-            rollbackCooldown();
-            clearInMemorySeenForRetry(eventKey);
-            onRetryableInFlight?.({ persistedPendingRetry: false });
-            return;
-          }
-          // If dispose arrived while awaiting the WAL commit, the pending
-          // channels are already durably persisted for the next lease owner;
-          // stop before sending any channel to prevent partial delivery.
-          if (disposed) {
-            return;
-          }
-          walActive = true;
-        }
-        for (const ch of targetChannels) {
-          const p = sendToChannel(ch, {
-            event: outboundEvent || eventKind,
-            title,
-            summary,
-            sessionId,
-            sessionLabel: resolvedLabel,
-            timestamp: formatIsoTimestamp(nowMs),
-            dedupeKey: eventKey ? `${ch.id}:${eventKey}` : "",
-          }).then(res => {
-            if (walActive && eventKey && res && typeof res === "object") {
-              if (res.ok === true) {
-                deliveredAcrossPasses.add(ch.id);
-                remainingPendingIds.delete(ch.id);
-                if (remainingPendingIds.size > 0) {
-                  void trackPendingChannelDelivery(eventKey, {
-                    channels: new Set(remainingPendingIds),
-                    delivered: new Set(deliveredAcrossPasses),
-                    decision,
-                    at: nowMs,
-                  }, nowMs);
-                }
-              } else if (!(res.inFlight === true && res.retryable === true)) {
-                remainingPendingIds.delete(ch.id);
-                if (remainingPendingIds.size > 0) {
-                  void trackPendingChannelDelivery(eventKey, {
-                    channels: new Set(remainingPendingIds),
-                    delivered: new Set(deliveredAcrossPasses),
-                    decision,
-                    at: nowMs,
-                  }, nowMs);
-                }
-              }
-            }
-            return res;
-          });
-          attemptedChannelIds.push(ch.id);
-          webhookTasks.push(p);
-          tasks.push(p);
-        }
-      }
-
-      // Sound is fire-and-forget local playback with no retryable response;
-      // a retry replay only covers the pending webhook channels.
-      // For sound-only notifications (no webhook WAL), commit the dedup ledger
-      // on ledgerPersistChain BEFORE playing sound so an abrupt exit right
-      // after playback (even while archive shard 2 is blocked) never replays it.
-      let preMarkedDedup = false;
-      if (!isPendingRetry && decision.allowSound && decision.soundId && decision.soundId !== "none") {
-        const vol = state.config.audio.masterVolume;
-        if (vol > 0) {
-          const label = resolveSoundLabel(decision.soundId);
-          if (eventKey && webhookTasks.length === 0) {
-            let prepared = null;
-            try {
-              prepared = await audioPlayer.prepare(decision.soundId, vol);
-            } catch (err) {
-              rollbackCooldown();
-              if (disposed) return;
-              clearInMemorySeenForRetry(eventKey);
-              onRetryableInFlight?.({ persistedPendingRetry: false });
-              await appendAudit({
-                at: nowMs,
-                kind: "sound",
-                event: eventKind,
-                target: `提示音 · ${label}`,
-                status: "failed",
-                detail: sanitizeErrorText(err),
-              });
-              return;
-            }
-            if (disposed || !prepared?.ready) {
-              rollbackCooldown();
-              if (!disposed) {
-                clearInMemorySeenForRetry(eventKey);
-                onRetryableInFlight?.({ persistedPendingRetry: false });
-              }
-              prepared?.cancel?.();
-              return;
-            }
-            const compensatingUnheard = Boolean(
-              eventKey
-              && typeof dedupLedger.keys[eventKey] === "number"
-              && hasUnheardSoundCompensation(eventKey, dedupLedger.keys[eventKey]),
-            );
-            const soundCommitMeta = await commitSoundDedupKey(eventKey, nowMs, eventTs);
-            if (!soundCommitMeta.committed) {
-              rollbackCooldown();
-              if (!soundCommitMeta.alreadyDeduped) {
-                clearInMemorySeenForRetry(eventKey);
-                onRetryableInFlight?.({ persistedPendingRetry: false });
-              }
-              prepared.cancel();
-              return;
-            }
-            const rollbackHadKey = compensatingUnheard ? false : soundCommitMeta.hadKey;
-            const rollbackPrevKeyTs = compensatingUnheard ? undefined : soundCommitMeta.prevKeyTs;
-            preMarkedDedup = true;
-            let mustPlayUnrollable = Boolean(soundCommitMeta.unrollableDispose);
-            if (disposed && !mustPlayUnrollable) {
-              const rolledBack = await rollbackSoundDedupKey(eventKey, rollbackHadKey, rollbackPrevKeyTs);
-              if (rolledBack) {
-                rollbackCooldown();
-                clearInMemorySeenForRetry(eventKey);
-                consumeUnheardSoundCompensation(eventKey);
-                prepared.cancel();
-                return;
-              }
-              mustPlayUnrollable = true;
-            }
-            tasks.push(
-              prepared.play({
-                trackDrain: true,
-                cancelOnDispose: !mustPlayUnrollable,
-                onDisposeRollback: () => rollbackSoundDedupKey(eventKey, rollbackHadKey, rollbackPrevKeyTs),
-              }).then(
-                async res => {
-                  if (res?.abortedOnDispose) {
-                    const rolledBack = res.rolledBackOnDispose
-                      ? true
-                      : await rollbackSoundDedupKey(eventKey, rollbackHadKey, rollbackPrevKeyTs);
-                    if (rolledBack) {
-                      consumeUnheardSoundCompensation(eventKey);
-                    } else if (soundCommitMeta.recordTs) {
-                      await consumeCompensatedReplayAllowance(eventKey, false);
-                      recordUnheardSoundCompensation(eventKey, soundCommitMeta.recordTs);
-                    }
-                    finalizeSoundDedupKey(eventKey);
-                    return;
-                  }
-                  await consumeCompensatedReplayAllowance(eventKey, true);
-                  consumeUnheardSoundCompensation(eventKey);
-                  finalizeSoundDedupKey(eventKey);
-                  return appendAudit({
-                    at: nowMs,
-                    kind: "sound",
-                    event: eventKind,
-                    target: `提示音 · ${res?.label || label}`,
-                    status: "ok",
-                    detail: `音量 ${vol}%`,
-                  });
-                },
-                async err => {
-                  if (err?.unheardDuringDispose || (disposed && err?.code === "PLAY_START_TIMEOUT")) {
-                    const rolledBack = await rollbackSoundDedupKey(eventKey, rollbackHadKey, rollbackPrevKeyTs);
-                    if (rolledBack) {
-                      consumeUnheardSoundCompensation(eventKey);
-                    } else if (soundCommitMeta.recordTs) {
-                      await consumeCompensatedReplayAllowance(eventKey, false);
-                      recordUnheardSoundCompensation(eventKey, soundCommitMeta.recordTs);
-                    }
-                  } else {
-                    await consumeCompensatedReplayAllowance(eventKey, true);
-                  }
-                  finalizeSoundDedupKey(eventKey);
-                  return appendAudit({
-                    at: nowMs,
-                    kind: "sound",
-                    event: eventKind,
-                    target: `提示音 · ${label}`,
-                    status: "failed",
-                    detail: sanitizeErrorText(err),
-                  });
-                },
-              ),
-            );
-          } else {
-            tasks.push(
-              audioPlayer.play(decision.soundId, vol, { trackDrain: true }).then(
-                res => {
-                  if (res?.abortedOnDispose || !res?.played) return;
-                  return appendAudit({
-                    at: nowMs,
-                    kind: "sound",
-                    event: eventKind,
-                    target: `提示音 · ${res?.label || label}`,
-                    status: "ok",
-                    detail: `音量 ${vol}%`,
-                  });
-                },
-                err => appendAudit({
-                  at: nowMs,
-                  kind: "sound",
-                  event: eventKind,
-                  target: `提示音 · ${label}`,
-                  status: "failed",
-                  detail: sanitizeErrorText(err),
-                }),
-              ),
-            );
-          }
-        }
-      }
-
-      const webhookResults = webhookTasks.length > 0 ? await Promise.allSettled(webhookTasks) : [];
-      if (tasks.length > webhookTasks.length) {
-        await Promise.allSettled(tasks);
-      }
-      const deliveredChannelIds = new Set();
-      const retryableChannelIds = new Set();
-      webhookResults.forEach((r, i) => {
-        const channelId = attemptedChannelIds[i];
-        if (!channelId || r.status !== "fulfilled" || !r.value) return;
-        const v = r.value;
-        if (v.ok === true) deliveredChannelIds.add(channelId);
-        else if (v.ok === false && v.inFlight === true && v.retryable === true) retryableChannelIds.add(channelId);
-      });
-
-      if (eventKey) {
-        if (retryableChannelIds.size > 0) {
-          for (const cid of deliveredChannelIds) deliveredAcrossPasses.add(cid);
-          trackPendingChannelDelivery(eventKey, {
-            channels: new Set([...retryableChannelIds]),
-            delivered: new Set(deliveredAcrossPasses),
-            decision,
-            at: nowMs,
-          }, nowMs);
-          clearInMemorySeenForRetry(eventKey);
-          if (typeof onRetryableInFlight === "function") {
-            onRetryableInFlight({ persistedPendingRetry: true });
-          }
-        } else {
-          if (!preMarkedDedup) {
-            await markDedupKey(eventKey, nowMs, eventTs);
-          }
-          dropPendingChannelDelivery(eventKey);
-        }
-      } else if (retryableChannelIds.size > 0 && typeof onRetryableInFlight === "function") {
-        onRetryableInFlight({ persistedPendingRetry: false });
-      }
-    } finally {
-      if (eventKey && lockOwned) {
-        inFlightDispatchKeys.delete(eventKey);
-      }
+      const result = await audioPlayer.play(soundId, state.config.audio.masterVolume);
+      if (result.played) await appendAudit({ at, kind: "sound", event, target, status: "ok", detail: "已播放" });
+    } catch (err) {
+      await appendAudit({ at, kind: "sound", event, target, status: "failed", detail: errorText(err) });
     }
   }
 
@@ -5176,488 +2304,136 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     }
   }
 
-  function recordSeenLimited(set, value, max = 200) {
-    if (!value) return true;
-    if (set.has(value)) return false;
-    set.add(value);
-    if (set.size > max) {
-      const first = set.values().next().value;
-      if (first !== undefined) set.delete(first);
-    }
-    return true;
+  function isHistorical(timestamp) {
+    return timestamp > 0 && timestamp < activatedAtMs - EVENT_REPLAY_GRACE_MS;
   }
 
-  function emitQuotaRecovered({
-    title,
-    summary,
-    sessionId = "",
-    sessionTitle = "",
-    eventKey = "",
-    nowMs = Date.now(),
-    onClearSeen = null,
-    onRetryableInFlight = null,
-  }) {
-    const dedupKey = sessionId || "global";
-    const resolvedRecoveryKey = eventKey || `quota_recovered:${dedupKey}:${nowMs}`;
-    const isPendingOrCompRetry = Boolean(
-      eventKey
-      && (
-        hasPendingRetryForKey(eventKey, nowMs)
-        || hasCompensatedReplayAllowance(eventKey, nowMs)
-        || (typeof dedupLedger.keys[eventKey] === "number"
-          && hasUnheardSoundCompensation(eventKey, dedupLedger.keys[eventKey]))
-      ),
-    );
-    const prevRecent = recentRecoveryDispatches.get(dedupKey);
-    if (!isPendingOrCompRetry && typeof prevRecent === "number" && nowMs - prevRecent < 3000) {
-      return;
-    }
-    if (!isPendingOrCompRetry) {
-      recentRecoveryDispatches.set(dedupKey, nowMs);
-      if (recentRecoveryDispatches.size > 120) {
-        for (const [k, ts] of recentRecoveryDispatches.entries()) {
-          if (nowMs - ts > 60000) recentRecoveryDispatches.delete(k);
-        }
-      }
-    }
-    const rollbackRecent = () => {
-      if (isPendingOrCompRetry) return;
-      if (recentRecoveryDispatches.get(dedupKey) === nowMs) {
-        if (typeof prevRecent === "number") recentRecoveryDispatches.set(dedupKey, prevRecent);
-        else recentRecoveryDispatches.delete(dedupKey);
-      }
-    };
-    const rollbackSeenOnly = () => {
-      rollbackRecent();
-      onClearSeen?.();
-    };
-    rememberSeenCleaner(resolvedRecoveryKey, rollbackSeenOnly);
-    void dispatchEvent("quota_recovered", {
-      eventKey: resolvedRecoveryKey,
-      title,
-      summary,
-      sessionId,
-      sessionTitle,
-      nowMs,
-      onRetryableInFlight: info => {
-        rollbackSeenOnly();
-        onRetryableInFlight?.(info);
-      },
+  function notifyApproval(sessionId, interactionId, identity, pendingCount = 1, toolCategory = "") {
+    const eventKey = (interactionId || identity) ? `approval:${sessionId}:${interactionId || identity}` : "";
+    if (!rememberEvent(eventKey)) return;
+    const { title, summary, sessionLabel } = buildMinimalApprovalNotification({
+      sessionId, sessionTitle: sessionTitleCache.get(sessionId), pendingCount, toolCategory,
     });
+    dispatchEvent("approval_needed", { title, summary, sessionId, sessionLabel, eventKey, outboundEvent: "approval_pending" });
   }
 
   function handleActivityEvent(raw) {
     if (disposed || !raw || typeof raw !== "object") return;
     const type = String(raw.type || "").trim();
     const sessionId = String(raw.session_id || raw.sessionId || "").trim();
+    if (!sessionId) return;
     const turnId = String(raw.turn_id || raw.turnId || "").trim();
-    const payload = raw.payload && typeof raw.payload === "object" ? raw.payload : {};
+    const payload = raw.payload || {};
+    const timestamp = stableEventTimestampMs(raw, payload);
+    if (isHistorical(timestamp)) return;
     const nowMs = Date.now();
+    const streamIdentity = eventStreamIdentityOf(payload) || eventStreamIdentityOf(raw);
 
-    if (type === "turn.started" && sessionId) {
-      turnStartedAt.set(sessionId, { startedAt: nowMs, turnId });
-      // A turn start only means a retry attempt is being made — it is NOT proof
-      // of recovery. A 429 → retry → 429 cycle would otherwise announce a
-      // recovery that never happened. Only an authoritative recovery.resumed
-      // event or a successful turn.ended after the 429 may clear the marker.
+    if (type === "turn.started") {
+      turnStartedAt.set(sessionId, { startedAt: timestamp || nowMs, turnId });
       return;
     }
+    if (type === "interaction.pending" && String(payload.status || "").toLowerCase() !== "ended") {
+      const id = String(payload.interactionId || payload.interaction_id || "").trim();
+      notifyApproval(sessionId, id, streamIdentity || timestamp, 1, payload.kind);
+      return;
+    }
+    if (type !== "turn.ended" && type !== "turns.failed") return;
 
-    if (type === "interaction.pending" && sessionId) {
-      const interactionId = String(payload.interactionId || payload.interaction_id || "").trim();
-      const status = String(payload.status || "").toLowerCase();
-      if (status === "ended") {
-        if (interactionId) seenInteractions.delete(interactionId);
-        return;
+    const code = payload.errorCode ?? payload.error_code ?? payload.code;
+    const status = payload.statusCode ?? payload.status_code;
+    const stateName = String(payload.state || payload.status || "").toLowerCase();
+    const failed = type === "turns.failed" || ["failed", "error"].includes(stateName) || Boolean(code) || Number(status) >= 400;
+    const turnKey = buildTurnEventKey(sessionId, turnId, failed ? "failed" : "completed", timestamp, streamIdentity);
+    const eventKey = type === "turns.failed"
+      ? buildRequestErrorKey(sessionId, payload.requestId ?? payload.request_id, turnId, status, code, timestamp, streamIdentity)
+      : turnKey;
+    if (!rememberEvent(eventKey)) return;
+    if (["canceled", "cancelled", "interrupted", "aborted"].includes(stateName) && !failed) return;
+
+    const start = turnStartedAt.get(sessionId);
+    const matchesStart = start && (!turnId || !start.turnId || start.turnId === turnId);
+    if (matchesStart) turnStartedAt.delete(sessionId);
+    const duration = payload.durationSec ?? payload.duration_sec ?? ((payload.durationMs ?? payload.duration_ms) / 1000);
+    const durationSec = Number.isFinite(Number(duration)) ? Math.max(0, Math.round(Number(duration)))
+      : matchesStart ? Math.max(0, Math.round(((timestamp || nowMs) - start.startedAt) / 1000)) : null;
+    if (failed) {
+      if (isQuotaErrorCode(status) || isQuotaErrorCode(code)) {
+        markQuotaBlocked(sessionId, timestamp || nowMs, turnId ? turnKey : eventKey);
       }
-      const toolName = typeof payload.toolName === "string" && payload.toolName.trim()
-        ? payload.toolName.trim()
-        : "";
-      const kind = typeof payload.kind === "string" && payload.kind.trim() ? payload.kind.trim() : "";
-      const eventTs = stableEventTimestampMs(raw, payload);
-      const approvalEventKey = `approval:${sessionId}:${interactionId || (eventTs || nowMs)}`;
-      const bypassSeenForComp = Boolean(
-        !pendingRetriesHydrated
-        || hasPendingRetryForKey(approvalEventKey, nowMs)
-        || (typeof dedupLedger.keys[approvalEventKey] === "number"
-          && hasUnheardSoundCompensation(approvalEventKey, dedupLedger.keys[approvalEventKey]))
-        || hasCompensatedReplayAllowance(approvalEventKey, nowMs),
-      );
-      if (interactionId && !recordSeenLimited(seenInteractions, interactionId) && !bypassSeenForComp) {
-        return;
-      }
-      if (interactionId) {
-        rememberSeenCleaner(approvalEventKey, () => { seenInteractions.delete(interactionId); });
-      }
-      const minimal = buildMinimalApprovalNotification({
-        sessionId,
-        sessionTitle: sessionTitleCache.get(sessionId) || "",
-        pendingCount: 1,
-        toolCategory: kind,
-      });
-      void dispatchEvent("approval_needed", {
-        eventKey: approvalEventKey,
-        eventTs,
-        outboundEvent: "approval_pending",
-        title: minimal.title,
-        summary: minimal.summary,
-        sessionLabel: minimal.sessionLabel,
-        sessionId,
-        nowMs,
+      const detail = code ?? status;
+      dispatchEvent("turn_error", {
+        eventKey, title: type === "turns.failed" ? "会话回合请求失败" : "会话回合异常中断",
+        summary: detail ? `接口返回异常代码 ${errorText(detail)}，回合已中断。` : "回合请求失败中断。",
+        sessionId, durationSec, nowMs,
       });
       return;
     }
-
-    if (type === "interaction.ended") {
-      const interactionId = String(payload.interactionId || payload.interaction_id || "").trim();
-      if (interactionId) seenInteractions.delete(interactionId);
-      return;
-    }
-
-    if (type === "turn.ended" && sessionId) {
-      const turnKey = turnId ? `${sessionId}:${turnId}` : "";
-      const stateTextPre = String(payload.state || "").toLowerCase();
-      const errorCodePre = payload.errorCode ?? payload.error_code ?? payload.code;
-      const stableTsPre = stableEventTimestampMs(raw, payload);
-      const streamIdentityPre = eventStreamIdentityOf(raw) || eventStreamIdentityOf(payload);
-      const turnOutcomePre = (stateTextPre === "failed" || (errorCodePre !== undefined && errorCodePre !== null && String(errorCodePre) !== ""))
-        ? "failed"
-        : "completed";
-      const turnEventKeyPre = buildTurnEventKey(sessionId, turnId, turnOutcomePre, stableTsPre, streamIdentityPre);
-      const recoveryEventKeyPre = turnOutcomePre === "completed" && turnEventKeyPre ? `${turnEventKeyPre}:recovery` : "";
-      const hasTurnCompForKey = key => Boolean(
-        key
-        && (
-          (typeof dedupLedger.keys[key] === "number"
-            && hasUnheardSoundCompensation(key, dedupLedger.keys[key]))
-          || hasCompensatedReplayAllowance(key, nowMs)
-        ),
-      );
-      const bypassTurnSeenForComp = !pendingRetriesHydrated
-        || hasTurnCompForKey(turnEventKeyPre)
-        || hasTurnCompForKey(recoveryEventKeyPre)
-        || hasPendingRetryForKey(turnEventKeyPre, nowMs)
-        || hasPendingRetryForKey(recoveryEventKeyPre, nowMs);
-      if (turnKey && !recordSeenLimited(seenEndedTurns, turnKey) && !bypassTurnSeenForComp) {
-        return;
+    const blockedAt = quotaBlockedSessions.get(sessionId);
+    if (blockedAt !== undefined && (!timestamp || timestamp >= blockedAt)) {
+      quotaBlockedSessions.delete(sessionId);
+      recentFallbackRecoveries.set(sessionId, nowMs);
+      if (recentFallbackRecoveries.size > SEEN_EVENT_LIMIT) {
+        recentFallbackRecoveries.delete(recentFallbackRecoveries.keys().next().value);
       }
-      const startRec = turnStartedAt.get(sessionId);
-      turnStartedAt.delete(sessionId);
-      const restoreTurnAttempt = () => {
-        if (turnKey) seenEndedTurns.delete(turnKey);
-        if (startRec && !turnStartedAt.has(sessionId)) {
-          turnStartedAt.set(sessionId, startRec);
-        }
-      };
-      if (turnEventKeyPre) {
-        rememberSeenCleaner(turnEventKeyPre, restoreTurnAttempt);
-        if (turnKey) {
-          rememberSeenCleaner(`${turnEventKeyPre}:recovery`, () => { seenEndedTurns.delete(turnKey); });
-        }
-      }
-      const rawDurSec = payload.durationSec ?? payload.duration_sec;
-      const rawDurMs = payload.durationMs ?? payload.duration_ms;
-      const payloadDurSec = rawDurSec !== undefined && rawDurSec !== null && Number.isFinite(Number(rawDurSec))
-        ? Math.max(0, Math.round(Number(rawDurSec)))
-        : (rawDurMs !== undefined && rawDurMs !== null && Number.isFinite(Number(rawDurMs))
-          ? Math.max(0, Math.round(Number(rawDurMs) / 1000))
-          : null);
-      const durationSec = startRec
-        ? Math.max(0, Math.round((nowMs - startRec.startedAt) / 1000))
-        : payloadDurSec;
-      const stateText = String(payload.state || "").toLowerCase();
-      const errorCode = payload.errorCode ?? payload.error_code ?? payload.code;
-      const stableTs = stableEventTimestampMs(raw, payload);
-      const streamIdentity = eventStreamIdentityOf(raw) || eventStreamIdentityOf(payload);
-
-      if (stateText === "failed" || (errorCode !== undefined && errorCode !== null && String(errorCode) !== "")) {
-        if (isQuotaErrorCode(errorCode)) {
-          markSessionQuotaBlocked(sessionId, nowMs);
-        }
-        const codePart = errorCode !== undefined && errorCode !== null && String(errorCode) !== ""
-          ? `错误码 ${errorCode}`
-          : "执行失败";
-        void dispatchEvent("turn_error", {
-          eventKey: buildTurnEventKey(sessionId, turnId, "failed", stableTs, streamIdentity),
-          title: "会话回合异常中断",
-          summary: `${codePart}${durationSec !== null ? `，已耗时 ${formatDurationSec(durationSec)}` : ""}。`,
-          sessionId,
-          durationSec,
-          nowMs,
-          onRetryableInFlight: restoreTurnAttempt,
-        });
-        return;
-      }
-
-      const recoveryBaseKey = buildTurnEventKey(sessionId, turnId, "completed", stableTs, streamIdentity);
-      const recoveryEventKey = recoveryBaseKey ? `${recoveryBaseKey}:recovery` : "";
-      const dispatchTurnRecovery = dispatchNowMs => {
-        const hasPendingRecoveryRetry = hasPendingRetryForKey(recoveryEventKey, dispatchNowMs);
-        const hasCompensatedRecovery = hasTurnCompForKey(recoveryEventKey);
-        const isReplayOfExistingRecovery = hasPendingRecoveryRetry || hasCompensatedRecovery;
-        if (isReplayOfExistingRecovery) {
-          if (inFlightDispatchKeys.has(recoveryEventKey)) return;
-          emitQuotaRecovered({
-            eventKey: recoveryEventKey,
-            title: "429 额度已恢复并继续执行",
-            summary: "此前触发 429 限流的会话已成功完成一个回合，额度恢复确认。",
-            sessionId,
-            nowMs: dispatchNowMs,
-            onClearSeen: () => {
-              if (turnKey) seenEndedTurns.delete(turnKey);
-            },
-            onRetryableInFlight: () => {
-              if (turnKey) seenEndedTurns.delete(turnKey);
-            },
-          });
-          return;
-        }
-        if (hasRecordedDedupKey(recoveryEventKey)) {
-          return;
-        }
-        if (quotaBlockedSessions.has(sessionId)) {
-          const { prev: prevBlocked, clearedEpoch } = clearSessionQuotaBlocked(sessionId);
-          emitQuotaRecovered({
-            eventKey: recoveryEventKey,
-            title: "429 额度已恢复并继续执行",
-            summary: "此前触发 429 限流的会话已成功完成一个回合，额度恢复确认。",
-            sessionId,
-            nowMs: dispatchNowMs,
-            onClearSeen: () => {
-              if (turnKey) seenEndedTurns.delete(turnKey);
-            },
-            onRetryableInFlight: info => {
-              if (turnKey) seenEndedTurns.delete(turnKey);
-              if (!info?.persistedPendingRetry) {
-                restoreSessionQuotaBlockedIfCurrent(sessionId, prevBlocked, clearedEpoch);
-              }
-            },
-          });
-        }
-      };
-      if (!pendingRetriesHydrated && recoveryEventKey) {
-        if (!pendingRecoveryRehydrating.has(recoveryEventKey)) {
-          pendingRecoveryRehydrating.add(recoveryEventKey);
-          void rehydratePendingRetriesIfNeeded().then(ok => {
-            pendingRecoveryRehydrating.delete(recoveryEventKey);
-            if (disposed) return;
-            if (!ok) {
-              if (turnKey) seenEndedTurns.delete(turnKey);
-              return;
-            }
-            dispatchTurnRecovery(Date.now());
-          });
-        }
-      } else {
-        dispatchTurnRecovery(nowMs);
-      }
-      void dispatchEvent("turn_completed", {
-        eventKey: buildTurnEventKey(sessionId, turnId, "completed", stableTs, streamIdentity),
-        title: "长任务回合已完成",
-        summary: durationSec !== null
-          ? `本轮任务已完成，耗时 ${formatDurationSec(durationSec)}。`
-          : "主回合已完成。",
-        sessionId,
-        durationSec,
-        nowMs,
-        onRetryableInFlight: restoreTurnAttempt,
-      });
-      return;
-    }
-
-    if (type === "turns.failed" && sessionId) {
-      const code = payload.code ?? payload.errorCode;
-      if (isQuotaErrorCode(code)) {
-        markSessionQuotaBlocked(sessionId, nowMs);
-      }
-      void dispatchEvent("turn_error", {
-        eventKey: buildRequestErrorKey(
-          sessionId,
-          payload.requestId ?? payload.request_id,
-          turnId,
-          payload.statusCode ?? payload.status_code,
-          code,
-          stableEventTimestampMs(raw, payload),
-          eventStreamIdentityOf(raw) || eventStreamIdentityOf(payload),
-        ),
-        title: "会话回合请求失败",
-        summary: code !== undefined ? `接口返回异常代码 ${code}，回合已中断。` : "回合请求失败中断。",
-        sessionId,
-        nowMs,
+      dispatchEvent("quota_recovered", {
+        eventKey: turnKey && `${turnKey}:recovery`, title: "429 额度已恢复并继续执行",
+        summary: "此前触发 429 限流的会话已成功完成一个回合，额度恢复确认。", sessionId, nowMs,
       });
     }
+    dispatchEvent("turn_completed", {
+      eventKey, title: "长任务回合已完成", sessionId, durationSec, nowMs,
+      summary: durationSec === null ? "主回合已完成。" : `本轮任务已完成，耗时 ${formatDurationSec(durationSec)}。`,
+    });
   }
 
-  // Read-only recovery bookkeeping: the WAITING map only mirrors what the
-  // snapshot shows so the UI/log can stay informed. A disappearing WAITING entry
-  // is NOT treated as "resumed" — the user may have cancelled it. Only an
-  // explicit recovery.resumed event (from the recovery bus) triggers a push.
-  function handleRecoverySnapshot(snapshot) {
-    if (!snapshot || typeof snapshot !== "object") return;
-    const entries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
-    const nextWaiting = new Map();
-
-    for (const entry of entries) {
-      if (!entry || typeof entry !== "object") continue;
-      const id = String(entry.id || "").trim();
-      if (!id) continue;
-      const status = String(entry.status || "").toUpperCase();
-      if (status !== "WAITING") continue;
-      nextWaiting.set(id, {
-        id,
-        title: String(entry.title || id).trim(),
-        kind: String(entry.kind || "session").trim(),
-        note: String(entry.note || "").trim(),
-      });
-    }
-
-    recoveryWaitingMap = nextWaiting;
-    recoveryBaselineReady = true;
+  function markQuotaBlocked(sessionId, timestamp, failureKey) {
+    if (!rememberEvent(failureKey && `quota:${failureKey}`)) return;
+    recentFallbackRecoveries.delete(sessionId);
+    quotaBlockedSessions.set(sessionId, Math.max(quotaBlockedSessions.get(sessionId) || 0, timestamp));
   }
-
-  const recentKeylessRecovery = new Map();
-  const KEYLESS_RECOVERY_THROTTLE_MS = 3000;
 
   function handleRecoveryEvent(raw) {
-    if (disposed || !raw || typeof raw !== "object") return;
-    const type = String(raw.type || "").trim();
-    if (type !== "recovery.resumed") return;
-    const sessionId = String(raw.sessionId || raw.session_id || "").trim();
-    const mode = String(raw.mode || "").trim();
-    const resumedId = String(raw.eventId ?? raw.event_id ?? raw.id ?? "").trim();
-    const bootId = String(raw._bootId ?? raw.bootId ?? "").trim();
-    const rawSeq = String(raw._seq ?? raw.seq ?? raw.sequence ?? raw.resumedSeq ?? "").trim();
-    const bootScopedSeq = bootId && rawSeq ? `${bootId}:${rawSeq}` : "";
-    const eventTs = stableEventTimestampMs(raw, raw.payload && typeof raw.payload === "object" ? raw.payload : null);
-    const eventKey = buildRecoveryEventKey(resumedId, bootScopedSeq, eventTs, sessionId);
-    const nowMs = Date.now();
-    // Only the replay-dedupe ledger marks the key here (dispatchEvent consults
-    // it right after); do not write the delivery key yet — dispatchEvent owns
-    // marking the delivery itself.
-    if (
-      eventKey
-      && typeof dedupLedger.keys[eventKey] === "number"
-      && !hasUnheardSoundCompensation(eventKey, dedupLedger.keys[eventKey])
-    ) return;
-    const keylessSlot = !eventKey ? `${sessionId || "global"}:${mode || "default"}` : "";
-    if (keylessSlot) {
-      const lastAt = recentKeylessRecovery.get(keylessSlot);
-      if (typeof lastAt === "number" && nowMs - lastAt < KEYLESS_RECOVERY_THROTTLE_MS) {
-        return;
-      }
-      recentKeylessRecovery.set(keylessSlot, nowMs);
-      if (recentKeylessRecovery.size > 120) {
-        for (const [k, ts] of recentKeylessRecovery.entries()) {
-          if (nowMs - ts > 60000) recentKeylessRecovery.delete(k);
-        }
-      }
-    }
-    const dispatchAuthoritativeRecovery = dispatchNowMs => {
-      const isReplayOfExistingRecovery = Boolean(
-        eventKey
-        && (
-          hasPendingRetryForKey(eventKey, dispatchNowMs)
-          || hasCompensatedReplayAllowance(eventKey, dispatchNowMs)
-          || (typeof dedupLedger.keys[eventKey] === "number"
-            && hasUnheardSoundCompensation(eventKey, dedupLedger.keys[eventKey]))
-        ),
-      );
-      const { prev: prevQuotaBlocked, clearedEpoch: recoveryClearedEpoch } = sessionId && !isReplayOfExistingRecovery
-        ? clearSessionQuotaBlocked(sessionId)
-        : { prev: undefined, clearedEpoch: 0 };
-      if (sessionId && !isReplayOfExistingRecovery) {
-        recoveryWaitingMap.delete(`session:${sessionId}`);
-        recoveryWaitingMap.delete(`planner:${sessionId}`);
-      }
-      void dispatchEvent("quota_recovered", {
-        eventKey,
-        eventTs,
-        title: "429 额度恢复并已自动续跑",
-        summary: mode === "continue"
-          ? "检测到额度恢复，已通过原生续跑继续未完成回合。"
-          : "检测到额度恢复，已触发自动续跑。",
-        sessionId,
-        nowMs: dispatchNowMs,
-        onRetryableInFlight: info => {
-          if (keylessSlot) recentKeylessRecovery.delete(keylessSlot);
-          if (!info?.persistedPendingRetry) {
-            restoreSessionQuotaBlockedIfCurrent(sessionId, prevQuotaBlocked, recoveryClearedEpoch);
-          }
-        },
-      });
-    };
-    if (eventKey && !pendingRetriesHydrated) {
-      if (!pendingRecoveryRehydrating.has(eventKey)) {
-        pendingRecoveryRehydrating.add(eventKey);
-        void rehydratePendingRetriesIfNeeded().then(ok => {
-          pendingRecoveryRehydrating.delete(eventKey);
-          if (disposed || !ok) return;
-          if (!inFlightDispatchKeys.has(eventKey)) {
-            dispatchAuthoritativeRecovery(Date.now());
-          }
-        });
-      }
-      return;
-    }
-    dispatchAuthoritativeRecovery(nowMs);
-  }
-
-  function handleAutomationEvent(raw) {
-    if (disposed || !raw || typeof raw !== "object") return;
-    // Automation events carry no explicit resume receipt of their own; refresh
-    // the read-only WAITING mirror and let the recovery bus decide about pushes.
-    if (raw.recovery && typeof raw.recovery === "object") {
-      handleRecoverySnapshot(raw.recovery);
-      return;
-    }
-    void pollRecoveryState();
+    if (disposed || raw?.type !== "recovery.resumed") return;
+    const payload = raw.payload || {};
+    const sessionId = String(raw.sessionId || raw.session_id || payload.sessionId || payload.session_id || "").trim();
+    const timestamp = stableEventTimestampMs(raw, payload);
+    if (isHistorical(timestamp)) return;
+    const eventKey = buildRecoveryEventKey(eventStreamIdentityOf(raw) || eventStreamIdentityOf(payload), "", timestamp, sessionId);
+    if (!rememberEvent(eventKey)) return;
+    const blockedAt = quotaBlockedSessions.get(sessionId);
+    if (blockedAt !== undefined && timestamp && timestamp < blockedAt) return;
+    if (Date.now() - recentFallbackRecoveries.get(sessionId) < EVENT_REPLAY_GRACE_MS) return;
+    quotaBlockedSessions.delete(sessionId);
+    dispatchEvent("quota_recovered", {
+      eventKey, title: "429 额度恢复并已自动续跑", sessionId,
+      summary: (raw.mode || payload.mode) === "continue"
+        ? "检测到额度恢复，已通过原生续跑继续未完成回合。" : "检测到额度恢复，已触发自动续跑。",
+    });
   }
 
   function handleSessionEvent(raw) {
     if (disposed || !raw || typeof raw !== "object") return;
-    const session = raw.session && typeof raw.session === "object" ? raw.session : null;
+    const session = raw.session;
     if (session) rememberSessionMeta(session);
-    const sid = String(session?.id || raw.sessionId || raw.session_id || activeSessionId || "").trim();
-    const title = String(session?.title || (sid ? sessionTitleCache.get(sid) : "") || "").trim();
-    const nowMs = Date.now();
-
+    const sessionId = String(session?.id || raw.sessionId || raw.session_id || activeSessionId || "").trim();
+    const timestamp = stableEventTimestampMs(raw) || Date.parse(session?.updated_at || session?.updatedAt || "") || 0;
+    if (!sessionId || isHistorical(timestamp)) return;
     if (Array.isArray(raw.approvals)) {
-      for (const appr of raw.approvals) {
-        const apprId = String(appr?.id || "").trim();
-        if (!apprId) continue;
-        const apprKey = `approval:${sid}:${apprId}`;
-        const bypassApprSeen = Boolean(
-          !pendingRetriesHydrated
-          || hasPendingRetryForKey(apprKey, nowMs)
-          || (typeof dedupLedger.keys[apprKey] === "number"
-            && hasUnheardSoundCompensation(apprKey, dedupLedger.keys[apprKey]))
-          || hasCompensatedReplayAllowance(apprKey, nowMs),
-        );
-        if (!recordSeenLimited(seenInteractions, apprId) && !bypassApprSeen) continue;
-        rememberSeenCleaner(apprKey, () => { seenInteractions.delete(apprId); });
-        const minimal = buildMinimalApprovalNotification({
-          sessionId: sid,
-          sessionTitle: title,
-          pendingCount: raw.approvals.length,
-        });
-        void dispatchEvent("approval_needed", {
-          eventKey: `approval:${sid}:${apprId}`,
-          outboundEvent: "approval_pending",
-          title: minimal.title,
-          summary: minimal.summary,
-          sessionLabel: minimal.sessionLabel,
-          sessionId: sid,
-          nowMs,
-        });
+      for (const approval of raw.approvals) {
+        const id = String(approval?.id || "").trim();
+        if (id && !isHistorical(stableEventTimestampMs(approval))) notifyApproval(sessionId, id, "", raw.approvals.length);
       }
     }
-
-    if (Array.isArray(raw.turns) && raw.turns.length > 0 && sid) {
-      const lastTurn = raw.turns[raw.turns.length - 1];
-      if (lastTurn?.error?.statusCode === 429 || isQuotaErrorCode(lastTurn?.error?.code)) {
-        markSessionQuotaBlocked(sid, nowMs);
-      }
-    }
+    const turn = Array.isArray(raw.turns) ? raw.turns.at(-1) : null;
+    const sessionError = raw.error || session?.error;
+    const error = sessionError || turn?.error;
+    if (!error || !(isQuotaErrorCode(error.statusCode ?? error.status_code) || isQuotaErrorCode(error.code ?? error))) return;
+    const errorTs = stableEventTimestampMs(error, sessionError ? null : turn) || timestamp;
+    if (isHistorical(errorTs)) return;
+    const key = (!sessionError && buildTurnEventKey(sessionId, turn?.id || turn?.turnId || turn?.turn_id, "failed", errorTs))
+      || `session-error:${sessionId}:${eventStreamIdentityOf(raw) || error.message || error.code || 429}`;
+    markQuotaBlocked(sessionId, errorTs || Date.now(), key);
   }
 
   async function pollSessionsMetadata() {
@@ -5671,17 +2447,6 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       }
     } catch {
       // ignore if sessions.list unavailable
-    }
-  }
-
-  async function pollRecoveryState() {
-    if (disposed || !ctx?.core?.request) return;
-    try {
-      const snapshot = await ctx.core.request("recovery.get");
-      if (disposed) return;
-      handleRecoverySnapshot(snapshot);
-    } catch {
-      // recovery.get optional
     }
   }
 
@@ -5710,7 +2475,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     }
     if (channel) {
       state.editingChannelId = channel.id;
-      state.channelDraft = normalizeChannel(channel, vaultStatus.channels?.[channel.id]);
+      state.channelDraft = normalizeChannel(channel);
     } else {
       state.editingChannelId = "__new__";
       state.channelDraft = normalizeChannel({
@@ -5790,7 +2555,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       bump("header", "tabs", "channels");
     } catch (err) {
       if (!disposed) {
-        state.channelFormError = `保存失败：${sanitizeErrorText(err)}`;
+        state.channelFormError = `保存失败：${errorText(err)}`;
         bump("channels");
       }
     } finally {
@@ -5820,7 +2585,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     try {
       await persistConfig();
     } catch (err) {
-      setNotice("error", `保存渠道状态失败：${sanitizeErrorText(err)}`);
+      setNotice("error", `保存渠道状态失败：${errorText(err)}`);
     }
   }
 
@@ -5831,9 +2596,8 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       try {
         await coreRequest("notify.channel.delete", { channelId });
         if (disposed) return;
-        delete vaultStatus.channels[channelId];
       } catch (err) {
-        setNotice("error", `删除渠道凭据失败：${sanitizeErrorText(err)}`);
+        setNotice("error", `删除渠道凭据失败：${errorText(err)}`);
         return;
       }
     }
@@ -5848,7 +2612,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       await persistConfig();
       setNotice("ok", `已删除推送渠道${target?.name ? `「${target.name}」` : ""}${state.vaultUnlocked ? "及其加密凭据" : ""}。`);
     } catch (err) {
-      setNotice("error", `删除渠道失败：${sanitizeErrorText(err)}`);
+      setNotice("error", `删除渠道失败：${errorText(err)}`);
     }
   }
 
@@ -5862,7 +2626,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     try {
       await persistConfig();
     } catch (err) {
-      setNotice("error", `保存事件规则失败：${sanitizeErrorText(err)}`);
+      setNotice("error", `保存事件规则失败：${errorText(err)}`);
     }
   }
 
@@ -5894,7 +2658,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       await persistConfig();
       setNotice("ok", "过滤与静默时段规则已保存并生效。");
     } catch (err) {
-      setNotice("error", `保存规则失败：${sanitizeErrorText(err)}`);
+      setNotice("error", `保存规则失败：${errorText(err)}`);
     }
     bump("header", "rules");
   }
@@ -6809,18 +3573,11 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     activePanelHandle?.open?.();
   }
 
-  const onLateUnheardCompensation = () => {
-    if (!disposed && leaseHeld) {
-      void reconcilePendingUnheardCompensations();
-    }
-  };
-
   async function init() {
     await Promise.all([loadConfig(), loadAuditLog(), refreshBlobs()]);
     if (disposed) return;
 
     if (!backgroundMonitoring) return;
-    unheardCompensationListeners.add(onLateUnheardCompensation);
 
     if (ctx?.rightPanel?.mount) {
       activePanelHandle = ctx.rightPanel.mount({
@@ -6849,7 +3606,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
         });
         registeredCommands.push(COMMAND_OPEN);
       } catch (err) {
-        ctx.log?.("warn", `注册命令 ${COMMAND_OPEN} 失败：${sanitizeErrorText(err)}`);
+        ctx.log?.("warn", `注册命令 ${COMMAND_OPEN} 失败：${errorText(err)}`);
       }
 
       try {
@@ -6859,217 +3616,39 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
         });
         registeredCommands.push(COMMAND_TEST);
       } catch (err) {
-        ctx.log?.("warn", `注册命令 ${COMMAND_TEST} 失败：${sanitizeErrorText(err)}`);
+        ctx.log?.("warn", `注册命令 ${COMMAND_TEST} 失败：${errorText(err)}`);
       }
     }
 
     syncActiveSessionSubscription(getActiveSessionId(ctx));
     globalThis.addEventListener?.("ekd:active-session", onActiveSessionWindowEvent);
 
-    void pollSessionsMetadata();
-    void pollRecoveryState();
-    void refreshVaultStatus();
-
-    lastDndActive = state.config.filters.dndEnabled
-      && isWithinDndWindow(new Date(), state.config.filters.dndStart, state.config.filters.dndEnd);
-
-    if (!backgroundMonitoring) {
-      // Settings surface renders config UI only when the live controller already
-      // consumes events; a standalone instance never starts a second consumer.
-      return;
-    }
-
-    const acquired = await tryAcquireConsumerLease();
-    if (!acquired) {
-      ctx.log?.("info", "另一个窗口的推送消费者持有事件租约，本实例挂载待命定时器，待租约释放后自动接管。");
-    }
-
-    // Lease heartbeat runs in every backgroundMonitoring instance: holders
-    // renew, losers re-attempt acquisition periodically and take over as soon
-    // as the primary window exits (lease released or expired).
-    leaseHeartbeatTimer = setInterval(() => {
-      if (disposed) return;
-      void leaseAcquisitionTick();
-    }, LEASE_HEARTBEAT_MS);
-
-    // The persisted dedup set must be resident before the first event lands:
-    // the pump replays from cursor 0 after a reload, and a race here would let
-    // an already-delivered historical event through again. Unfinished per-
-    // channel retry records hydrate alongside it so a reload never loses a
-    // pending inFlight retry.
-    await Promise.all([loadDedupLedger(), loadPendingChannelDeliveries(), loadConsumerWatermark()]);
-    if (!disposed && leaseHeld) {
-      await migrateLegacyCompensatedAllowancesIfNeeded();
-      await reconcilePendingUnheardCompensations();
-      await persistInitialConsumerWatermarkIfNeeded();
-      if (!disposed && leaseHeld) {
-        startEventConsumer();
-      }
-    }
-
-    recoveryPollTimer = setInterval(() => {
-      if (!disposed) {
-        const curDnd = state.config.filters.dndEnabled
-          && isWithinDndWindow(new Date(), state.config.filters.dndStart, state.config.filters.dndEnd);
-        if (curDnd !== lastDndActive) {
-          lastDndActive = curDnd;
-          bump("header", "rules");
-        }
-        void pollRecoveryState();
-        void pollSessionsMetadata();
-        void refreshVaultStatus();
-      }
-    }, RECOVERY_POLL_MS);
-  }
-
-  // One lease heartbeat/acquisition tick: while the lease is held it is
-  // renewed; when it is not, the instance re-attempts acquisition and mounts
-  // the event subscriptions on success. Idempotent — repeated ticks while
-  // held are just renewals, and losing the lease unmounts subscriptions
-  // without tearing down the retry loop (until dispose()).
-  let leaseTickInFlight = false;
-
-  async function leaseAcquisitionTick() {
-    if (disposed || leaseTickInFlight) return;
-    leaseTickInFlight = true;
-    try {
-      if (leaseHeld) {
-        const renewed = await renewConsumerLease();
-        if (!renewed && !disposed) {
-          ctx.log?.("warn", "事件租约续期失败（可能已被其他窗口接管），卸载事件订阅并继续尝试抢回。");
-          leaseHeld = false;
-          stopEventConsumer();
-        } else if (renewed && !disposed && !eventConsumerStarted) {
-          await Promise.all([loadDedupLedger(), loadPendingChannelDeliveries(), loadConsumerWatermark()]);
-          if (!disposed && leaseHeld) {
-            await migrateLegacyCompensatedAllowancesIfNeeded();
-            await reconcilePendingUnheardCompensations();
-            await persistInitialConsumerWatermarkIfNeeded();
-            if (!disposed && leaseHeld) {
-              startEventConsumer();
-            }
-          }
-        }
-        return;
-      }
-      const acquired = await tryAcquireConsumerLease();
-      if (disposed || !acquired) return;
-      ctx.log?.("info", "已成功接管推送事件租约，开始消费事件流。");
-      await Promise.all([loadDedupLedger(), loadPendingChannelDeliveries(), loadConsumerWatermark()]);
-      if (!disposed && leaseHeld) {
-        await migrateLegacyCompensatedAllowancesIfNeeded();
-        await reconcilePendingUnheardCompensations();
-        await persistInitialConsumerWatermarkIfNeeded();
-        if (!disposed && leaseHeld) {
-          startEventConsumer();
-        }
-      }
-    } finally {
-      leaseTickInFlight = false;
-    }
-  }
-
-  let eventConsumerStarted = false;
-
-  function startEventConsumer() {
-    if (disposed || !leaseHeld) return;
-    if (eventConsumerStarted) return;
-    eventConsumerStarted = true;
     subscriptions.push(safeSubscribe(ctx, "activity", handleActivityEvent));
     subscriptions.push(safeSubscribe(ctx, "recovery", handleRecoveryEvent));
-    subscriptions.push(safeSubscribe(ctx, "automation", handleAutomationEvent));
+    void pollSessionsMetadata();
+    void refreshVaultStatus();
+    statusTimer = setInterval(() => {
+      const dndActive = state.config.filters.dndEnabled
+        && isWithinDndWindow(new Date(), state.config.filters.dndStart, state.config.filters.dndEnd);
+      if (dndActive !== lastDndActive) {
+        lastDndActive = dndActive;
+        bump("header", "rules");
+      }
+      void pollSessionsMetadata();
+      void refreshVaultStatus();
+    }, STATUS_POLL_MS);
   }
-
-  function stopEventConsumer() {
-    if (!eventConsumerStarted) return;
-    eventConsumerStarted = false;
-    for (const sub of subscriptions.splice(0, subscriptions.length)) {
-      try { sub?.dispose?.(); } catch {}
-    }
-  }
-
-  let disposePromise = null;
 
   function dispose() {
-    if (disposed) return disposePromise || Promise.resolve();
+    if (disposed) return;
     disposed = true;
-    unheardCompensationListeners.delete(onLateUnheardCompensation);
-    if (getLiveController() === controller) {
-      setLiveController(null);
-    }
-    if (noticeTimer) {
-      clearTimeout(noticeTimer);
-      noticeTimer = null;
-    }
-    if (recoveryPollTimer) {
-      clearInterval(recoveryPollTimer);
-      recoveryPollTimer = null;
-    }
-    if (leaseHeartbeatTimer) {
-      clearInterval(leaseHeartbeatTimer);
-      leaseHeartbeatTimer = null;
-    }
-    stopEventConsumer();
-    // Keep renewing the consumer lease while draining in-flight dispatches and
-    // pending-retry / dedup writes (a webhook request may take up to 30s, longer
-    // than the 15s lease TTL), then stop renewing and release the lease.
-    drainingForDispose = true;
-    audioPlayer.beginDispose();
-    let drainRenewInFlight = null;
-    const triggerDrainRenew = () => {
-      if (!drainingForDispose || !leaseHeld) return;
-      const prev = drainRenewInFlight || Promise.resolve();
-      drainRenewInFlight = prev.then(() => {
-        if (!drainingForDispose || !leaseHeld) return;
-        return renewConsumerLease().catch(() => false);
-      });
-    };
-    const drainRenewTimer = leaseHeld
-      ? setInterval(triggerDrainRenew, LEASE_HEARTBEAT_MS)
-      : null;
-    if (leaseHeld && activeDispatchPromises.size > 0) {
-      triggerDrainRenew();
-    }
-    disposePromise = (async () => {
-      try {
-        while (activeDispatchPromises.size > 0 || audioPlayer.hasActiveCommittedPlays()) {
-          if (activeDispatchPromises.size > 0) {
-            await Promise.allSettled(Array.from(activeDispatchPromises));
-          }
-          if (audioPlayer.hasActiveCommittedPlays()) {
-            await audioPlayer.waitForCommittedPlays();
-          }
-        }
-        await Promise.allSettled([
-          pendingPersistChain.catch(() => {}),
-          ledgerPersistChain.catch(() => {}),
-          archivePersistChain.catch(() => {}),
-        ]);
-      } finally {
-        audioPlayer.dispose();
-        drainingForDispose = false;
-        if (drainRenewTimer) clearInterval(drainRenewTimer);
-        if (drainRenewInFlight) await drainRenewInFlight.catch(() => {});
-        await releaseConsumerLease();
-      }
-    })();
+    if (getLiveController() === controller) setLiveController(null);
+    clearTimeout(noticeTimer);
+    clearInterval(statusTimer);
+    audioPlayer.dispose();
     globalThis.removeEventListener?.("ekd:active-session", onActiveSessionWindowEvent);
-    if (activeSessionSub) {
-      try { activeSessionSub.dispose?.(); } catch {}
-      activeSessionSub = null;
-    }
-    for (const sub of subscriptions.splice(0, subscriptions.length)) {
-      try { sub?.dispose?.(); } catch {}
-    }
-    if (entryHandle) {
-      const h = entryHandle;
-      entryHandle = null;
-      try { h.dispose?.(); } catch {}
-    }
-    if (activePanelHandle) {
-      const h = activePanelHandle;
-      activePanelHandle = null;
-      try { h.dispose?.(); } catch {}
+    for (const handle of [...subscriptions, activeSessionSub, entryHandle, activePanelHandle]) {
+      try { handle?.dispose?.(); } catch {}
     }
     for (const surface of [...surfaces]) {
       try { surface.cleanup(); } catch {}
@@ -7080,24 +3659,6 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
         void ctx?.commands?.unregister?.(cmd)?.catch?.(() => {});
       } catch {}
     }
-    if (activeDispatchPromises.size === 0 && !audioPlayer.hasActiveCommittedPlays()) {
-      audioPlayer.dispose();
-    }
-    cooldownMap.clear();
-    turnStartedAt.clear();
-    seenInteractions.clear();
-    seenEndedTurns.clear();
-    inMemorySeenCleaners.clear();
-    sessionTitleCache.clear();
-    quotaBlockedSessions.clear();
-    quotaBlockedEpoch.clear();
-    droppedPendingRetriesThisSession.clear();
-    pendingRecoveryRehydrating.clear();
-    pendingRetriesHydrateInFlight = null;
-    recentRecoveryDispatches.clear();
-    recoveryWaitingMap.clear();
-    state.testResults.clear();
-    return disposePromise;
   }
 
   const controller = {
@@ -7106,8 +3667,6 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     renderSurface,
     openPanel,
     testAllEnabledChannels,
-    dispatchEvent,
-    state,
   };
   return controller;
 }

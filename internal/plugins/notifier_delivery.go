@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -479,7 +480,7 @@ func (m *Manager) notifierFinishAttempt(scope, channelID, dedupeKey, slot string
 func (m *Manager) notifierInFlightAnswer(wait *notifierSendWait) (any, bool) {
 	switch wait.result {
 	case notifierDedupeAlreadySent:
-		return map[string]any{"ok": true, "deduped": true, "status": http.StatusOK, "summary": "该通知事件已投递，跳过重复发送"}, true
+		return map[string]any{"ok": true, "deduped": true, "attempts": 0, "status": http.StatusOK, "summary": "该通知事件已投递，跳过重复发送"}, true
 	default:
 		return nil, false
 	}
@@ -487,10 +488,10 @@ func (m *Manager) notifierInFlightAnswer(wait *notifierSendWait) (any, bool) {
 
 const notifierDedupeWaitLimit = 30 * time.Second
 
-// notifyChannelSend signs and delivers one notification through the vault
-// channel, with the SSRF-guarded egress path and strict per-provider success
-// validation. The answer is { ok, status, summary } (plus deduped when an
-// atomic dedupeKey was already claimed) and nothing else.
+var notifierRetryBackoffs = []time.Duration{400 * time.Millisecond, 1200 * time.Millisecond}
+
+// notifyChannelSend holds the dedupe claim through all HTTP attempts and only
+// records delivery after the provider confirms success.
 func (m *Manager) notifyChannelSend(ctx context.Context, item entry, token string, grants Grants, vault *credentials.Vault, r *http.Request, params json.RawMessage) (any, error) {
 	var input notifyChannelSendInput
 	if err := decodeInto(ctx, r, params, &input); err != nil {
@@ -529,19 +530,13 @@ func (m *Manager) notifyChannelSend(ctx context.Context, item entry, token strin
 	if err != nil {
 		return nil, err
 	}
+	target = parsed.String()
 	if err := grants.AuthorizeNetURL("notify.channel.send", parsed); err != nil {
 		return nil, err
 	}
-	client, err := m.buildProxyHTTPClient(ctx, grants, parsed)
-	if err != nil {
-		return nil, err
-	}
-	outbound, err := http.NewRequestWithContext(ctx, http.MethodPost, parsed.String(), bytes.NewReader(payload))
-	if err != nil {
-		return nil, apiError(http.StatusBadRequest, "PLUGIN_NET_REQUEST", "无法构建通知请求")
-	}
-	outbound.Header.Set("Content-Type", "application/json; charset=utf-8")
 
+	ctx, cancelDelivery := context.WithTimeout(ctx, notifierDedupeInFlightTTL-time.Second)
+	defer cancelDelivery()
 	dedupeScope := pluginStorageScope(item.source, item.manifest.ID)
 	dedupeClaimed := false
 	dedupeCommitted := false
@@ -555,7 +550,7 @@ func (m *Manager) notifyChannelSend(ctx context.Context, item entry, token strin
 		}
 		switch state {
 		case notifierDedupeAlreadySent:
-			return map[string]any{"ok": true, "deduped": true, "status": http.StatusOK, "summary": "该通知事件已投递，跳过重复发送"}, nil
+			return map[string]any{"ok": true, "deduped": true, "attempts": 0, "status": http.StatusOK, "summary": "该通知事件已投递，跳过重复发送"}, nil
 		case notifierDedupeInFlight:
 			if existingOrOwn == nil {
 				return map[string]any{
@@ -570,7 +565,7 @@ func (m *Manager) notifyChannelSend(ctx context.Context, item entry, token strin
 			defer cancelWait()
 			firstOK, timedOut := m.notifierWaitOn(waitCtx, existingOrOwn)
 			if firstOK {
-				return map[string]any{"ok": true, "deduped": true, "status": http.StatusOK, "summary": "该通知事件已由并发请求投递成功"}, nil
+				return map[string]any{"ok": true, "deduped": true, "attempts": 0, "status": http.StatusOK, "summary": "该通知事件已由并发请求投递成功"}, nil
 			}
 			if timedOut {
 				return map[string]any{
@@ -599,22 +594,86 @@ func (m *Manager) notifyChannelSend(ctx context.Context, item entry, token strin
 		}
 	}
 
-	response, sendErr := client.Do(outbound)
-	if sendErr != nil {
-		return nil, apiError(http.StatusBadGateway, "PLUGIN_NET_FAILED", notifierSendFailureMessage(sendErr))
+	var client *http.Client
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(notifierRetryBackoffs[attempt-1])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+			target, payload = m.buildNotifierRequest(stored, channelType, input, m.now())
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		canRetry := attempt < len(notifierRetryBackoffs)
+		if client == nil {
+			client, err = m.buildProxyHTTPClient(ctx, grants, parsed)
+			if err != nil {
+				if canRetry && isDNSFailure(err) {
+					continue
+				}
+				return nil, err
+			}
+		}
+		outbound, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
+		if err != nil {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_NET_REQUEST", "无法构建通知请求")
+		}
+		outbound.Header.Set("Content-Type", "application/json; charset=utf-8")
+		response, sendErr := client.Do(outbound)
+		if sendErr != nil {
+			if canRetry && notifierRetryableTransportError(sendErr) {
+				continue
+			}
+			return nil, apiError(http.StatusBadGateway, "PLUGIN_NET_FAILED", notifierSendFailureMessage(sendErr))
+		}
+		status := response.StatusCode
+		var body []byte
+		if status >= 200 && status < 300 {
+			body, err = io.ReadAll(io.LimitReader(response.Body, proxyResponseLimit))
+		}
+		response.Body.Close()
+		if err != nil {
+			if canRetry && notifierRetryableTransportError(err) {
+				continue
+			}
+			return nil, apiError(http.StatusBadGateway, "PLUGIN_NET_FAILED", "读取通知响应失败")
+		}
+		retryable := status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+		if canRetry && retryable {
+			continue
+		}
+		ok, summary := notifierValidateResponse(channelType, status, body)
+		if ok && dedupeClaimed {
+			dedupeCommitted = true
+			m.notifierFinishAttempt(dedupeScope, channelID, dedupeKey, firstSlot, wait, true)
+		}
+		result := map[string]any{"ok": ok, "status": status, "summary": notifierShortSummaryForChannel(summary, stored, target), "attempts": attempt + 1}
+		if !ok {
+			result["retryable"] = retryable
+		}
+		return result, nil
 	}
-	defer response.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, proxyResponseLimit))
-	if readErr != nil {
-		return nil, apiError(http.StatusBadGateway, "PLUGIN_NET_FAILED", "读取通知响应失败")
+}
+
+func notifierRetryableTransportError(err error) bool {
+	// Unwrap the URL before checking the actual transport failure. url.Error
+	// itself implements net.Error even for policy denials.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = urlErr.Err
 	}
-	status := response.StatusCode
-	ok, summary := notifierValidateResponse(channelType, status, body)
-	if dedupeClaimed {
-		dedupeCommitted = true
-		m.notifierFinishAttempt(dedupeScope, channelID, dedupeKey, firstSlot, wait, ok)
+	var policyErr *Error
+	var verifyErr *tls.CertificateVerificationError
+	if errors.Is(err, context.Canceled) || errors.As(err, &policyErr) || errors.As(err, &verifyErr) {
+		return false
 	}
-	return map[string]any{"ok": ok, "status": status, "summary": notifierShortSummaryForChannel(summary, stored, parsed.String())}, nil
+	var networkErr net.Error
+	return errors.As(err, &networkErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // buildNotifierRequest constructs the destination URL strictly from the vault

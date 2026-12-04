@@ -135,6 +135,56 @@ func TestOrdinaryChineseTextIsPreserved(t *testing.T) {
 	}
 }
 
+func TestLineAssignmentsAndCLIFlagsMaskToLineEnd(t *testing.T) {
+	fixtures := []struct {
+		input, prefix, finding string
+	}{
+		{"OPENAI_API_KEY=opaque value, note: failed", "OPENAI_API_KEY=", "SECRET_ASSIGNMENT"},
+		{"max_tokens=10 input_tokens: 3 password: 'opaque'tail", "max_tokens=10 input_tokens: 3 password: ", "SECRET_ASSIGNMENT"},
+		{"apiKey: {[opaque]}", "apiKey: ", "SECRET_ASSIGNMENT"},
+		{"X-EKD-Bridge: opaque", "X-EKD-Bridge: ", "SECRET_ASSIGNMENT"},
+		{"curl --api-key=opaque --verbose", "curl --api-key=", "CLI_TOKEN"},
+		{"curl --private-key 'opaque'andtail", "curl --private-key ", "CLI_TOKEN"},
+		{`curl -H 'Authorization: Bearer opaque' --verbose`, `curl -H 'Authorization: `, "CLI_TOKEN"},
+		{`curl --header="Cookie: opaque" --verbose`, `curl --header="Cookie: `, "CLI_TOKEN"},
+		{`docker run -e MY_SECRET=opaque image`, `docker run -e MY_SECRET=`, "CLI_TOKEN"},
+		{`docker run --env='DATABASE_PASSWORD=opaque' image`, `docker run --env='DATABASE_PASSWORD=`, "CLI_TOKEN"},
+	}
+	for _, fixture := range fixtures {
+		input := fixture.input + "\r\nstatus: denied"
+		want := fixture.prefix + "[REDACTED:" + fixture.finding + "]\r\nstatus: denied"
+		if got := Text(input); got != want {
+			t.Errorf("Text(%q) = %q, want %q", input, got, want)
+		}
+		if !contains(Findings(input), fixture.finding) {
+			t.Errorf("missing %s in %v", fixture.finding, Findings(input))
+		}
+		if Text(want) != want || len(Findings(want)) != 0 {
+			t.Errorf("redacted output changed or still reports findings: %q", want)
+		}
+	}
+	plain := `max_tokens=10 inputTokens=3 --total-tokens 8 -H 'Content-Type: test' -e LANGUAGE=en`
+	if Text(plain) != plain || len(Findings(plain)) != 0 {
+		t.Fatalf("ordinary parameters changed: %q", Text(plain))
+	}
+}
+
+func TestExpandedURLShapesAndJWT(t *testing.T) {
+	input := "https://test-user:fixture@example.test/bot123456:fixture_bot_token?signature=fixture-sign&keep=2#pair=fixture-pair"
+	want := "https://[REDACTED-URL-USERINFO]@example.test[REDACTED:TELEGRAM_TOKEN]?signature=[REDACTED:URL_QUERY]&keep=2#pair=[REDACTED:PAIRING_URL]"
+	if got := Text(input); got != want || Text(got) != got || len(Findings(got)) != 0 {
+		t.Fatalf("unexpected URL redaction: %q (%v)", got, Findings(got))
+	}
+	for _, finding := range []string{"URL_CREDENTIALS", "URL_QUERY", "PAIRING_URL", "TELEGRAM_TOKEN"} {
+		if !contains(Findings(input), finding) {
+			t.Errorf("missing %s in %v", finding, Findings(input))
+		}
+	}
+	if got := Text("decoded JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.ABC-123"); got != "decoded JWT [REDACTED:JWT]" {
+		t.Errorf("unexpected JWT redaction: %q", got)
+	}
+}
+
 func contains(items []string, want string) bool {
 	for _, item := range items {
 		if item == want {

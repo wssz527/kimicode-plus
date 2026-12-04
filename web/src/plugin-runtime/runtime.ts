@@ -1,6 +1,7 @@
 import { createBridge } from "./bridge.js";
 import { findComposerToolbarAnchor, findProviderFormAnchor, resolveSettingsSlotTarget } from "./contracts.js";
 import {
+  createRedactor,
   PluginError,
   type AttachmentPick,
   type BridgeCallOptions,
@@ -2050,6 +2051,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
 
     const builtContext: PluginContext = {
       plugin: identity,
+      redact: createRedactor(),
       core: {
         request<T = unknown>(action: string, params?: unknown, callOptions?: BridgeCallOptions): Promise<T> {
           return bridge.call<T>(action, params, callOptions);
@@ -2927,6 +2929,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
           });
           const settingsContext: PluginContext = {
             ...context,
+            redact: createRedactor(),
             ui: {
               ...context.ui,
               kit: settingsKit,

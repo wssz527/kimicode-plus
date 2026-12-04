@@ -5,6 +5,10 @@
  * plugin's `activate(ctx)` and `renderSettings(ctx, element)` entry points.
  */
 
+import type { PluginRedactor } from "./redact.js";
+
+export * from "./redact.js";
+
 export type SlotName =
   | "sidebar"
   | "settings"
@@ -649,6 +653,7 @@ export interface TaskWatchResult {
 
 export interface PluginContext {
   plugin: PluginIdentity;
+  redact?: PluginRedactor;
   core: { request<T = unknown>(action: string, params?: unknown): Promise<T> };
   /**
    * The session the host currently shows, or "" when it has none. Only the id is

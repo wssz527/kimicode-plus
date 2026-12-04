@@ -21,8 +21,22 @@
 
 ## 第 1 步排查未纳入本轮的后续事项
 
-（待第 1 步排查并经确认后补充。）
+以下项目来自第 1 步（DeepSeek 只读排查阶段 4 其余 10 个新插件），本轮仅纳入 `snippets` 脱敏（合并入第 2 步统一脱敏）与 `pass` 通行证双写收口，其余各项留待后续按需演进：
+
+1. **`tweaks` 自定义设置页重绘**：[settings.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/tweaks/settings.js) `plugins/tweaks/settings.js:694-1250`（557 行）重绘了 `settingsSchema` 的 7 个字段并用 `MutationObserver`（`1228-1246`）同步宿主 schema 表单，且 `renderer.js:130-149` 与 `settings.js:533-552` 重复定义配置归一化；涉及可见设置页 UI，留待后续统一收口。
+2. **`snippets` 手写分片持久化**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/snippets/renderer.js) `plugins/snippets/renderer.js:2515-2561,2716-2833` 在 32 KiB KV 上手写多代 chunk 分片与旧格式兼容；后续可评估增加 `storage:blob` 能力并改存单 JSON blob。
+3. **`profiles` 配置镜像与超长套用状态机**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/profiles/renderer.js) `plugins/profiles/renderer.js:6-8,423-474` 镜像核心 config/agentPool/rules 快照并重复 `validateRulePattern`；`executeProfileApply`（`2838-3342`，505 行 / 123 分支）与 `renderEditorView`/`renderInspectView` 过长，后续拆解并评估差量预设格式。
+4. **`pet` 与 `cockpit` 审批多键兜底及 UI 体量**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/pet/renderer.js) `plugins/pet/renderer.js:998-1177`、`3684-3716,4353-4384`、`4141-4723`（`draw` 583 行）及 blob 限额前端重复常量（`6-10,251-259,3125`）；[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/cockpit/renderer.js) `plugins/cockpit/renderer.js:1360-1374,1579-1785,1956-2115,2560-2777` 审批多版本字段兜底与聚合状态机。
+5. **`guard` 历史工具解析与右侧快捷设置表单**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/guard/renderer.js) `plugins/guard/renderer.js:322-493,2356-2665,3299-3303` 实时部分可改消费核心 `activity` 流的 `tool.call.started`/`tool.result`；`2314-2354,2899-2999` 与 `settingsSchema` 重复的右侧快捷阈值表单留待后续按 UI 规划决定。
+6. **`ledger` 历史消息二次归一化与解析簇**：[frame.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/ledger/frame.js) `plugins/ledger/frame.js:823-1225,1409-2350`（彻底删除旧格式兜底需同步在 `web/src/plugin-sdk/index.ts` 为 `SessionHistoryPage.messages` 补充 `toolCalls` 字段类型）。
+7. **`pass` 词法路径预检与命令危险度预判**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/pass/renderer.js) `plugins/pass/renderer.js:1411-1993`（核心 `internal/plugins/v2.go:2818-3043` 已有真实符号链接解析硬门禁，插件侧仅作前置预判）。
+8. **`relay` 与 `worktree` 大型聚合/恢复状态机**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/relay/renderer.js) `plugins/relay/renderer.js:838-1044,2413-2911,3190-3555,3845-4092`；[frame.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/worktree/frame.js) `plugins/worktree/frame.js:1670-2152`（`aggregateWorkspaceData` 483 行）。
 
 ## 精简后审查记录（MEDIUM / LOW 后续事项）
 
-（待第 2–4 步审查完成后补充。）
+### 阶段独立审查（GLM `agent-425`，结论：`VERDICT: CLEAN`，0 HIGH / 0 MEDIUM / 4 LOW）
+
+1. **LOW-1 · `pass` 存储键截断可碰撞（fail-closed，无跨会话绕过）**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/pass/renderer.js) `plugins/pass/renderer.js:10-11` 对 `encodeURIComponent(sessionId)` 截断至前 80 字符；若两个超长 sessionId 前 80 编码字符一致会落到同一键导致相互冲突，但核心门禁独立核验 `passId` 无越权风险，后续可改为哈希后缀。
+2. **LOW-2 · 失效 `pass.guardState:*` 键与旧插件键残留**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/pass/renderer.js) `plugins/pass/renderer.js:3181` 过期与撤销仅标记 `revoked` 不删除键；后续可增加定时/启动清理超过保留期的已失效键。
+3. **LOW-3 · `notifier` 对 `ctx.redact` 缺失静默降级**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/notifier/renderer.js) `plugins/notifier/renderer.js:1850` 在旧宿主缺少 `ctx.redact` 时原样透传摘要（Webhook 出站仍有核心 `notifierShortSummaryForChannel` 兜底）；后续可结合 `minCoreVersion` 强约束或固定占位降级。
+4. **LOW-4 · 缺失全部稳定身份字段的事件跨重载不去重**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/notifier/renderer.js) `plugins/notifier/renderer.js:732-753` 在 `turnId`/`requestId`/`streamIdentity`/时间戳全缺时 `dedupeKey` 为空，仅依赖进程内 `seenEventKeys` 去重；后续如桌面事件协议补齐强制序列号可进一步收口。

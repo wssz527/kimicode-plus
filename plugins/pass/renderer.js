@@ -5,17 +5,10 @@ export const COMMAND_REVOKE = "kimicode-plus.pass.revoke";
 const STYLE_ATTR = "data-ekdp-pass-style";
 const STYLE_VALUE = "renderer";
 
-const STORAGE_PASSES = "pass.activePasses";
-const STORAGE_REVOKING = "pass.revokingPasses";
-// 宿主侧（Go）可直接原子读取的单一通行证守卫状态键：
-// { passId, status: "active" | "revoked", revoked: boolean, revokedAt, expiresAt }。
-// Go 在执行 sessions.approve 边界时复检该键，撤销时更新，签发时写入。
-export const PASS_STORAGE_KEY = "pass.guardState";
+const PASS_STORAGE_PREFIX = "pass.guardState:";
 
 export function passGuardStorageKey(sessionId) {
-  const sid = String(sessionId || "").trim();
-  if (!sid) return PASS_STORAGE_KEY;
-  return `${PASS_STORAGE_KEY}:${encodeURIComponent(sid).slice(0, 80)}`;
+  return `${PASS_STORAGE_PREFIX}${encodeURIComponent(String(sessionId || "").trim())}`;
 }
 const STORAGE_AUDIT_LOG = "pass.auditLog";
 const STORAGE_FORM_PREFS = "pass.formPrefs";
@@ -1992,7 +1985,6 @@ function checkCommandPaths(tokens, sessionCwd, effectiveCwd) {
   return "";
 }
 
-const REVOKED_PASS_KEYS = new Set();
 let passIssueNonce = 0;
 
 function makeUniquePassId(sessionId, issuedAt) {
@@ -2001,22 +1993,6 @@ function makeUniquePassId(sessionId, issuedAt) {
     .replace(/[^a-zA-Z0-9_-]/g, "")
     .slice(0, 12);
   return `${sessionId}:${issuedAt}:${rand}`;
-}
-
-function passRevokeKey(pass) {
-  if (!pass || typeof pass !== "object") return "";
-  const pid = firstNonEmptyString(pass.passId);
-  if (pid) return pid;
-  return `${pass.sessionId ?? ""}:${pass.issuedAt ?? ""}`;
-}
-
-function isPassRevoked(pass) {
-  if (!pass || typeof pass !== "object") return false;
-  if (pass.revoked === true) return true;
-  const pid = firstNonEmptyString(pass.passId);
-  if (pid && REVOKED_PASS_KEYS.has(pid)) return true;
-  const legacyKey = `${pass.sessionId ?? ""}:${pass.issuedAt ?? ""}`;
-  return (!pid || pid === legacyKey) && REVOKED_PASS_KEYS.has(legacyKey);
 }
 
 function normalizeToolKey(toolName) {
@@ -2300,7 +2276,7 @@ export function evaluateApproval(approval, pass, nowMs = Date.now()) {
     return { ...base, allowed: false, code: "NO_PASS", reason: "当前会话未签发通行证" };
   }
 
-  if (isPassRevoked(pass)) {
+  if (pass.revoked === true || pass.status === "revoked") {
     return { ...base, allowed: false, code: "REVOKED", reason: "通行证已撤销" };
   }
 
@@ -2913,33 +2889,40 @@ function safeSubscribe(ctx, scopeName, listener) {
   return { dispose() {} };
 }
 
-function normalizeStoredPass(raw, nowMs) {
-  if (!raw || typeof raw !== "object") return null;
+function isActiveGuard(record, nowMs = Date.now()) {
+  return record?.status === "active" && record.revoked === false && Date.parse(record.expiresAt) > nowMs;
+}
+
+function normalizeStoredPass(raw, key) {
+  if (!isActiveGuard(raw)) return null;
   const sessionId = firstNonEmptyString(raw.sessionId);
-  const cwd = firstNonEmptyRawString(raw.cwd);
+  const passId = firstNonEmptyString(raw.passId);
+  const cwd = firstNonEmptyRawString(raw.allowedRoot);
   const issuedAt = Number(raw.issuedAt);
-  const expiresAt = Number(raw.expiresAt);
-  if (!sessionId || !cwd || !Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) || nowMs >= expiresAt) {
-    return null;
-  }
+  if (!sessionId || !passId || passGuardStorageKey(sessionId) !== key || !Number.isFinite(issuedAt)
+      || !isAbsolutePath(cwd) || isRootPath(normalizePath(cwd))) return null;
   const presets = Array.isArray(raw.presets) ? raw.presets.filter(id => Boolean(PRESETS[id])) : [];
-  const customPrefixes = sanitizeCustomPrefixes(raw.customPrefixes || []).valid;
-  if (presets.length === 0 && customPrefixes.length === 0) return null;
-  const passId = firstNonEmptyString(raw.passId) || `${sessionId}:${issuedAt}`;
-  if (raw.revoked === true || firstNonEmptyString(raw.status) === "revoked") return null;
+  const customPrefixes = sanitizeCustomPrefixes(raw.customPatterns || []).valid;
+  if (!presets.length && !customPrefixes.length) return null;
   return {
-    passId,
-    sessionId,
+    passId, sessionId, cwd, issuedAt, presets, customPrefixes,
+    expiresAt: Date.parse(raw.expiresAt),
     sessionTitle: firstNonEmptyString(raw.sessionTitle) || `会话 ${sessionId.slice(0, 8)}`,
-    cwd,
-    issuedAt,
-    expiresAt,
-    durationMinutes: Number.isFinite(Number(raw.durationMinutes)) ? Number(raw.durationMinutes) : DEFAULT_DURATION_MINUTES,
-    presets,
-    customPrefixes,
+    durationMinutes: Number(raw.durationMinutes) || DEFAULT_DURATION_MINUTES,
     approvedCount: Math.max(0, Number(raw.approvedCount) || 0),
     blockedCount: Math.max(0, Number(raw.blockedCount) || 0),
-    guardRequired: raw.guardRequired === true,
+  };
+}
+
+function serializePass(pass) {
+  const { cwd, expiresAt, customPrefixes, ...details } = pass;
+  return {
+    ...details,
+    status: "active",
+    revoked: false,
+    allowedRoot: cwd,
+    expiresAt: new Date(expiresAt).toISOString(),
+    customPatterns: customPrefixes,
   };
 }
 
@@ -2979,9 +2962,7 @@ export async function activate(ctx) {
   let sessionMetaSeq = 0;
 
   const passes = new Map();
-  const pendingRevokeSync = new Map();
   const inFlightRevokes = new Set();
-  const revokedPassIds = REVOKED_PASS_KEYS;
   const sessionMetaCache = new Map();
   const inFlightApprovals = new Set();
   const approvedInteractions = new Set();
@@ -3051,166 +3032,37 @@ export async function activate(ctx) {
       expirePass(sessionId, pass);
       return null;
     }
-    return pass;
+    return pass.revoked ? null : pass;
   }
 
-  function canonicalPassId(record) {
-    const explicit = firstNonEmptyString(record?.passId);
-    if (explicit) return explicit;
-    const sid = firstNonEmptyString(record?.sessionId);
-    const issued = Number(record?.issuedAt);
-    return sid && Number.isFinite(issued) && issued > 0 ? `${sid}:${issued}` : "";
+  async function updateGuard(pass, update) {
+    const key = passGuardStorageKey(pass.sessionId);
+    let current = await ctx.storage.get(key);
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      if (current?.passId !== pass.passId || current.revoked || current.status !== "active") return;
+      const next = update(current);
+      if (!next) return;
+      const result = await ctx.storage.compareAndSet(key, current, next);
+      if (result.swapped) return;
+      current = result.current;
+    }
+    throw new Error("共享守卫原子写入冲突重试次数已用尽");
   }
 
-  // Cross-window atomic CAS merge for STORAGE_PASSES: revoking/expiring an old
-  // pass in one window must never erase a newer pass issued for the same (or
-  // another) session in a second window.
-  async function persistPasses({ upsertPass = null, removeKeys = null, onlyUpdateExisting = false, allowWhileDisposed = false } = {}) {
-    if (!ctx?.storage?.get || (disposed && !allowWhileDisposed)) {
-      return { ok: false, error: new Error("宿主存储不可用或插件已停用") };
-    }
-    if (typeof ctx?.storage?.compareAndSet !== "function") {
-      return {
-        ok: false,
-        error: new Error("宿主不支持原子条件写入 compareAndSet，已拒绝非原子覆写活跃通行证列表"),
-      };
-    }
-    const removeSet = removeKeys
-      ? new Set(removeKeys.map(k => `${firstNonEmptyString(k?.sessionId)}\n${canonicalPassId(k)}`))
-      : null;
-    const result = await enqueueStorageWrite("passes", async () => {
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        const currentRaw = await ctx.storage.get(STORAGE_PASSES);
-        const currentList = Array.isArray(currentRaw) ? currentRaw : [];
-        const keyOf = r => `${firstNonEmptyString(r?.sessionId)}\n${canonicalPassId(r)}`;
-        const merged = [];
-        const seen = new Set();
-        for (const record of currentList) {
-          if (!record || typeof record !== "object") continue;
-          const key = keyOf(record);
-          if (removeSet && removeSet.has(key)) continue;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          merged.push(record);
-        }
-        if (upsertPass && upsertPass.sessionId) {
-          const upsertId = canonicalPassId(upsertPass);
-          const sharedIdx = merged.findIndex(r => r.sessionId === upsertPass.sessionId);
-          if (sharedIdx === -1) {
-            if (onlyUpdateExisting) {
-              return true;
-            }
-            merged.push(upsertPass);
-          } else {
-            const shared = merged[sharedIdx];
-            const sharedId = canonicalPassId(shared);
-            if (onlyUpdateExisting) {
-              if (sharedId !== upsertId) {
-                return true;
-              }
-              merged[sharedIdx] = upsertPass;
-            } else if (sharedId === upsertId) {
-              merged[sharedIdx] = upsertPass;
-            } else if ((Number(upsertPass.issuedAt) || 0) > (Number(shared.issuedAt) || 0)) {
-              merged[sharedIdx] = upsertPass;
-            } else {
-              throw new Error("其他窗口已签发更新的会话通行证，本次签发已取消");
-            }
-          }
-        }
-        const res = await ctx.storage.compareAndSet(
-          STORAGE_PASSES,
-          currentRaw === undefined || currentRaw === null ? undefined : currentRaw,
-          merged,
-        );
-        if (res && res.swapped) {
-          return true;
-        }
-      }
-      throw new Error("活跃通行证列表合并写入冲突重试次数已用尽");
-    });
-    return result.ok ? { ok: true } : { ok: false, error: result.error };
+  function revokeGuard(pass) {
+    return updateGuard(pass, current => ({
+      ...current, status: "revoked", revoked: true, revokedAt: new Date().toISOString(),
+    }));
   }
 
-  function serializeRevokingRecord(sessionId, record) {
-    return {
-      sessionId,
-      passId: record.passId || "",
-      sessionTitle: record.sessionTitle || "",
-      cwd: record.cwd || "",
-      issuedAt: Number(record.issuedAt) || 0,
-      expiresAt: Number(record.expiresAt) || 0,
-      approvedCount: Math.max(0, Number(record.approvedCount) || 0),
-      blockedCount: Math.max(0, Number(record.blockedCount) || 0),
-      revokedAt: Number(record.revokedAt) || Date.now(),
-      reasonText: record.reasonText || "",
-      status: "revoking",
-      pendingRevokeSync: true,
-    };
-  }
-
-  // H2-3：跨窗口原子合并。persistRevokingList 不再整份覆写共享数组——
-  // 读当前数组 → 仅对本窗口目标条目 upsert/remove → compareAndSet 写回，
-  // 冲突则基于 res.current 重新合并重试（最多 6 次）。宿主无 CAS 或写失败
-  // 时报错返回，绝不盲写抹掉另一窗口已落盘的待撤销记录。
-  async function persistRevokingList({ upsertSessionId = null, explicitRecord = null, removeKeys = null, allowWhileDisposed = false } = {}) {
-    if (!ctx?.storage?.get || (disposed && !allowWhileDisposed)) {
-      return { ok: false, error: new Error("宿主存储不可用或插件已停用") };
-    }
-    const hasCas = typeof ctx?.storage?.compareAndSet === "function";
-    if (!hasCas) {
-      return {
-        ok: false,
-        error: new Error("宿主不支持原子条件写入 compareAndSet，已拒绝非原子覆写共享待撤销记录"),
-      };
-    }
-    const removeSet = removeKeys
-      ? new Set(removeKeys.map(k => `${k.sessionId}\n${k.passId}`))
-      : null;
+  async function incrementPassCount(pass, field) {
+    pass[field] += 1;
     try {
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        const currentRaw = await ctx.storage.get(STORAGE_REVOKING);
-        const currentList = Array.isArray(currentRaw) ? currentRaw : [];
-        const keyOf = r => `${r?.sessionId ?? ""}\n${r?.passId ?? ""}`;
-        const merged = [];
-        const seen = new Set();
-        for (const record of currentList) {
-          if (!record || typeof record !== "object") continue;
-          const key = keyOf(record);
-          if (removeSet && removeSet.has(key)) continue;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          merged.push(record);
-        }
-        const recordToUpsert = explicitRecord || (upsertSessionId ? pendingRevokeSync.get(upsertSessionId) : null);
-        if (recordToUpsert) {
-          const targetSid = firstNonEmptyString(recordToUpsert.sessionId, upsertSessionId);
-          if (targetSid) {
-            const serialized = serializeRevokingRecord(targetSid, recordToUpsert);
-            // 同会话较新条目（issuedAt 更大）已在共享数组时保留共享版本。
-            const shared = merged.find(r => r.sessionId === targetSid);
-            if (!shared || (Number(serialized.issuedAt) || 0) >= (Number(shared.issuedAt) || 0)) {
-              if (shared) {
-                const idx = merged.indexOf(shared);
-                merged.splice(idx, 1);
-              }
-              merged.push(serialized);
-            }
-          }
-        }
-        const res = await ctx.storage.compareAndSet(
-          STORAGE_REVOKING,
-          currentRaw === undefined || currentRaw === null ? undefined : currentRaw,
-          merged,
-        );
-        if (res && res.swapped) {
-          return { ok: true };
-        }
-        // 冲突：基于 res.current 重新合并重试。
-      }
-      return { ok: false, error: new Error("待同步撤销记录合并写入冲突重试次数已用尽") };
+      await updateGuard(pass, current => isActiveGuard(current) ? {
+        ...current, sessionTitle: pass.sessionTitle, [field]: (Number(current[field]) || 0) + 1,
+      } : null);
     } catch (cause) {
-      return { ok: false, error: cause };
+      ctx.log?.("warn", `更新通行证计数失败：${errorText(cause)}`);
     }
   }
 
@@ -3329,11 +3181,9 @@ export async function activate(ctx) {
   function expirePass(sessionId, pass) {
     if (!passes.has(sessionId)) return;
     passes.delete(sessionId);
-    // Use atomic CAS guard revocation so an expiring old pass in one window
-    // never overwrites a newer pass's active guard (and never blind-writes on
-    // hosts without compareAndSet).
-    void casWritePassGuardRevoked(sessionId, { ...pass, revokedAt: Date.now() }, undefined);
-    void persistPasses({ removeKeys: [{ sessionId, passId: pass.passId }] });
+    void revokeGuard(pass).catch(cause => {
+      ctx.log?.("warn", `同步通行证到期状态失败：${errorText(cause)}`);
+    });
     appendAudit({
       sessionId,
       sessionTitle: pass.sessionTitle,
@@ -3454,138 +3304,6 @@ export async function activate(ctx) {
     }
   }
 
-  function parseGuardIssuedAt(rec) {
-    if (!rec || typeof rec !== "object") return 0;
-    const direct = Number(rec.issuedAt);
-    if (Number.isFinite(direct) && direct > 0) return direct;
-    const embedded = Number(rec.pass?.issuedAt);
-    if (Number.isFinite(embedded) && embedded > 0) return embedded;
-    const pid = firstNonEmptyString(rec.passId);
-    const parts = pid.split(":");
-    for (let i = parts.length - 1; i >= 1; i -= 1) {
-      const parsed = Number(parts[i]);
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    }
-    return 0;
-  }
-
-  function isGuardCurrentlyLiveActive(raw, nowMs = Date.now()) {
-    if (!raw || typeof raw !== "object") return false;
-    if (raw.revoked === true || raw.status === "revoked") return false;
-    if (raw.status !== "active") return false;
-    const expMs = Date.parse(String(raw.expiresAt || ""));
-    if (Number.isFinite(expMs) && expMs > 0 && expMs <= nowMs) return false;
-    return true;
-  }
-
-  function isGuardFreshPending(raw, nowMs = Date.now(), ttlMs = 15000) {
-    if (!raw || typeof raw !== "object") return false;
-    if (raw.status !== "pending" || raw.revoked === true) return false;
-    const issued = parseGuardIssuedAt(raw);
-    return issued > 0 && (nowMs - issued) < ttlMs;
-  }
-
-  async function casWritePassGuardPending(sessionId, pass) {
-    if (!ctx?.storage?.get || disposed) {
-      return { ok: false, error: new Error("宿主存储不可用或插件已停用"), rejectedBeforeWrite: true };
-    }
-    if (typeof ctx?.storage?.compareAndSet !== "function") {
-      return {
-        ok: false,
-        error: new Error("宿主不支持原子条件写入 compareAndSet，已拒绝非原子签发共享守卫"),
-        rejectedBeforeWrite: true,
-      };
-    }
-    const storageKey = passGuardStorageKey(sessionId);
-    const pendingRecord = buildPassGuardCasRecord("pending", {
-      passId: pass.passId,
-      issuedAt: pass.issuedAt,
-      expiresAt: pass.expiresAt,
-      allowedRoot: pass.cwd,
-    });
-    if (!pendingRecord) {
-      return { ok: false, error: new Error("守卫缺少绑定的允许目录，已拒绝写入"), rejectedBeforeWrite: true };
-    }
-    let uncertainWrite = false;
-    const result = await enqueueStorageWrite(`passGuard:${storageKey}`, async () => {
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        const currentRaw = await ctx.storage.get(storageKey);
-        const checkNow = Date.now();
-        if (currentRaw && typeof currentRaw === "object") {
-          if (isGuardCurrentlyLiveActive(currentRaw, checkNow)) {
-            throw new Error("该会话已存在有效通行证，请先撤销现有通行证后再签发");
-          }
-          if (isGuardFreshPending(currentRaw, checkNow)) {
-            throw new Error("其他窗口正在签发该会话通行证，请稍候刷新");
-          }
-          const curIssuedAt = parseGuardIssuedAt(currentRaw);
-          if (curIssuedAt >= pass.issuedAt) {
-            throw new Error("其他窗口已签发或撤销更新的会话通行证，本次签发已取消以避免覆盖");
-          }
-        }
-        const expected = currentRaw === undefined || currentRaw === null ? undefined : currentRaw;
-        let res;
-        try {
-          res = await ctx.storage.compareAndSet(storageKey, expected, pendingRecord);
-        } catch (cause) {
-          uncertainWrite = true;
-          throw cause;
-        }
-        if (res && res.swapped) {
-          return true;
-        }
-      }
-      throw new Error("共享守卫原子写入冲突重试次数已用尽");
-    });
-    return result.ok
-      ? { ok: true, pendingRecord }
-      : { ok: false, error: result.error, rejectedBeforeWrite: !uncertainWrite };
-  }
-
-  async function casActivatePendingPassGuard(sessionId, pendingRecord, pass) {
-    if (!ctx?.storage?.compareAndSet) {
-      return { ok: false, superseded: false, uncertain: false, error: new Error("宿主不支持原子条件写入 compareAndSet") };
-    }
-    const storageKey = passGuardStorageKey(sessionId);
-    const activeRecord = buildPassGuardCasRecord("active", {
-      passId: pass.passId,
-      issuedAt: pass.issuedAt,
-      expiresAt: pass.expiresAt,
-      allowedRoot: pass.cwd,
-    });
-    if (!activeRecord) {
-      return { ok: false, superseded: false, uncertain: false, error: new Error("active 守卫缺少绑定的允许目录") };
-    }
-    let casResult = null;
-    let casErr = null;
-    const run = await enqueueStorageWrite(`passGuard:${storageKey}`, async () => {
-      try {
-        casResult = await ctx.storage.compareAndSet(storageKey, pendingRecord, activeRecord);
-      } catch (cause) {
-        casErr = cause;
-        throw cause;
-      }
-      return true;
-    });
-    if (casErr || !run.ok) {
-      return { ok: false, superseded: false, uncertain: true, error: casErr || run.error };
-    }
-    if (casResult && casResult.swapped) {
-      return { ok: true };
-    }
-    return { ok: false, superseded: true, uncertain: false, current: casResult?.current };
-  }
-
-  function isGuardRecordRevokedForPass(guardRaw, sessionId, pass) {
-    if (!guardRaw || typeof guardRaw !== "object") return false;
-    const isRevoked = guardRaw.revoked === true || guardRaw.status === "revoked";
-    if (!isRevoked) return false;
-    const gid = firstNonEmptyString(guardRaw.passId);
-    if (!gid) return true;
-    const legacyId = `${sessionId}:${pass.issuedAt}`;
-    return gid === pass.passId || (pass.passId === legacyId && gid === legacyId) || gid === sessionId;
-  }
-
   async function requestApprove(sessionId, interactionId, pass = null, extractedInfo = null) {
     const payload = {
       id: sessionId,
@@ -3682,8 +3400,7 @@ export async function activate(ctx) {
           const blockKey = `${approvalKey}:${stillValidPass.issuedAt}`;
           if (!blockedInteractions.has(blockKey)) {
             blockedInteractions.add(blockKey);
-            stillValidPass.blockedCount += 1;
-            void persistPasses({ upsertPass: stillValidPass, onlyUpdateExisting: true });
+            void incrementPassCount(stillValidPass, "blockedCount");
             appendAudit({
               sessionId,
               sessionTitle: stillValidPass.sessionTitle,
@@ -3709,35 +3426,15 @@ export async function activate(ctx) {
           if (
             !recheckPass
             || recheckPass.passId !== stillValidPass.passId
-            || isPassRevoked(recheckPass)
             || Date.now() >= recheckPass.expiresAt
           ) return;
 
-          if (ctx?.storage?.get) {
-            const perSessionKey = passGuardStorageKey(sessionId);
-            const [sessionGuardRaw, legacyGuardRaw] = await Promise.all([
-              ctx.storage.get(perSessionKey).catch(() => undefined),
-              perSessionKey !== PASS_STORAGE_KEY
-                ? ctx.storage.get(PASS_STORAGE_KEY).catch(() => undefined)
-                : Promise.resolve(undefined),
-            ]);
-            const revokedElsewhere = isGuardRecordRevokedForPass(sessionGuardRaw, sessionId, recheckPass)
-              || isGuardRecordRevokedForPass(legacyGuardRaw, sessionId, recheckPass);
-            if (revokedElsewhere) {
-              revokedPassIds.add(passRevokeKey(recheckPass));
-              passes.delete(sessionId);
-              syncActiveTimers();
-              notifyAllUI();
-              appendAudit({
-                sessionId,
-                sessionTitle: recheckPass.sessionTitle,
-                interactionId: candidate.interactionId,
-                outcome: "blocked",
-                code: "REVOKED_ELSEWHERE",
-                reason: "其他窗口已撤销该通行证（共享存储守卫状态复检），已拦截本次自动放行。",
-              });
-              return;
-            }
+          const guard = await ctx.storage.get(passGuardStorageKey(sessionId));
+          if (disposed || getActivePass(sessionId)?.passId !== recheckPass.passId) return;
+          if (guard?.passId !== recheckPass.passId || guard?.allowedRoot !== recheckPass.cwd || !isActiveGuard(guard)) {
+            const cause = new Error("共享守卫已撤销、过期或已被其他窗口更新");
+            cause.code = "PASS_REVOKED";
+            throw cause;
           }
 
           await requestApprove(sessionId, candidate.interactionId, recheckPass, extracted);
@@ -3745,8 +3442,7 @@ export async function activate(ctx) {
           // 审批已提交且宿主返回成功：即便在途期间用户点击了撤销，宿主侧
           // 执行结果不可撤回，审计必须如实记录为 approved。
           approvedInteractions.add(approvalKey);
-          recheckPass.approvedCount += 1;
-          void persistPasses({ upsertPass: recheckPass, onlyUpdateExisting: true });
+          void incrementPassCount(recheckPass, "approvedCount");
           appendAudit({
             sessionId,
             sessionTitle: recheckPass.sessionTitle,
@@ -3783,10 +3479,8 @@ export async function activate(ctx) {
           } else if (errCode === "PASS_REVOKED") {
             const currentLocal = passes.get(sessionId);
             if (currentLocal && currentLocal.passId === stillValidPass.passId) {
-              revokedPassIds.add(passRevokeKey(currentLocal));
               passes.delete(sessionId);
               if (passes.size === 0) stopActiveTimers();
-              void persistPasses({ removeKeys: [{ sessionId, passId: currentLocal.passId }] });
             }
             appendAudit({
               sessionId,
@@ -3892,144 +3586,34 @@ export async function activate(ctx) {
       customPrefixes: customCheck.valid,
       approvedCount: 0,
       blockedCount: 0,
-      guardRequired: true,
     };
 
-    const rollbackCommittedIssue = async reason => {
-      const revokingRecord = {
-        ...pass,
-        revokedAt: Date.now(),
-        reasonText: reason,
-        status: "revoking",
-        pendingRevokeSync: true,
-      };
-      const guardOutcome = await casWritePassGuardRevoked(sessionId, revokingRecord, undefined);
-      let compensationFailed = false;
-      if (guardOutcome === "keep") {
-        revokedPassIds.add(passRevokeKey(pass));
-        if (!disposed) {
-          pendingRevokeSync.set(sessionId, revokingRecord);
-          syncActiveTimers();
-        }
-        const compRes = await persistRevokingList({ explicitRecord: revokingRecord, allowWhileDisposed: true });
-        if (!compRes.ok) {
-          compensationFailed = true;
-        }
+    const key = passGuardStorageKey(sessionId);
+    try {
+      const current = await ctx.storage.get(key);
+      if (disposed) return;
+      if (isActiveGuard(current)) {
+        throw new Error("该会话已存在有效通行证，请先撤销现有通行证后再签发");
       }
-      await persistPasses({
-        removeKeys: [{ sessionId, passId: pass.passId }],
-        allowWhileDisposed: true,
-      });
-      return { guardOutcome, compensationFailed };
-    };
-
-    // 两阶段原子签发：
-    // 1) CAS 写入惰性 pending 守卫（拒绝覆写任何已有未过期 active 或并发 pending 守卫）；
-    // 2) 持久化 activePasses 索引；
-    // 3) 唯一最终原子提交点：CAS(pending -> active)，彻底消除提交后冗余 get 读超时分裂。
-    const pendingWrite = await casWritePassGuardPending(sessionId, pass);
-    if (!pendingWrite.ok) {
-      if (!pendingWrite.rejectedBeforeWrite) {
-        const rb = await rollbackCommittedIssue(`签发期间预留守卫写入异常回滚（${errorText(pendingWrite.error)}）`);
-        if (rb.compensationFailed && !disposed) {
-          setNotice("签发通行证失败：预留守卫状态不确定且清理补偿失败，请点击「重试撤销同步」清理。", "danger");
-          notifyAllUI();
-          return;
-        }
-      }
-      if (!disposed) {
-        setNotice(`签发通行证失败：共享守卫状态写入失败（${errorText(pendingWrite.error)}）。`, "danger");
-      }
-      return;
-    }
-    if (disposed) {
-      await rollbackCommittedIssue("插件在签发提交期间停用，已回滚预留通行证");
-      return;
-    }
-
-    const listWrite = await persistPasses({ upsertPass: pass });
-    if (disposed) {
-      await rollbackCommittedIssue("插件在签发提交期间停用，已回滚预留通行证");
-      return;
-    }
-    if (!listWrite.ok) {
-      let latestGuard = null;
-      let guardReadOk = false;
+      let result;
       try {
-        latestGuard = await ctx.storage.get(passGuardStorageKey(sessionId));
-        guardReadOk = true;
-      } catch {
-        guardReadOk = false;
+        result = await ctx.storage.compareAndSet(key, current, serializePass(pass));
+      } catch (cause) {
+        const stored = await ctx.storage.get(key).catch(() => undefined);
+        if (stored?.passId !== pass.passId || !isActiveGuard(stored)) throw cause;
+        result = { swapped: true };
       }
-      const supersededByOther = Boolean(
-        guardReadOk
-        && latestGuard
-        && typeof latestGuard === "object"
-        && (latestGuard.revoked === true
-          || latestGuard.status === "revoked"
-          || (firstNonEmptyString(latestGuard.passId) && firstNonEmptyString(latestGuard.passId) !== pass.passId)),
-      );
-      if (supersededByOther) {
-        if (!disposed) {
-          setNotice(`签发通行证失败：其他窗口已签发或撤销更新的会话通行证（${errorText(listWrite.error)}）。`, "danger");
-        }
+      if (!result.swapped) throw new Error("其他窗口已更新该会话通行证，请刷新后重试");
+      if (disposed) {
+        await revokeGuard(pass);
         return;
       }
-      const rb = await rollbackCommittedIssue(
-        disposed
-          ? "插件在签发提交期间停用，已回滚预留通行证"
-          : `活跃通行证列表持久化失败回滚（${errorText(listWrite.error)}）`,
-      );
-      if (!disposed) {
-        if (rb.compensationFailed) {
-          setNotice(
-            `签发通行证失败：活跃列表持久化失败且预留守卫回滚与待撤销补偿均失败（预留守卫未激活），请点击「重试撤销同步」清理（${errorText(listWrite.error)}）。`,
-            "danger",
-          );
-          notifyAllUI();
-        } else {
-          setNotice(`签发通行证失败：活跃通行证列表持久化失败（${errorText(listWrite.error)}）。`, "danger");
-        }
-      }
-      return;
-    }
-
-    const activateRes = await casActivatePendingPassGuard(sessionId, pendingWrite.pendingRecord, pass);
-    if (!activateRes.ok) {
-      if (activateRes.superseded) {
-        await persistPasses({
-          removeKeys: [{ sessionId, passId: pass.passId }],
-          allowWhileDisposed: true,
-        });
-        if (!disposed) {
-          setNotice("签发通行证失败：提交期间其他窗口已变更或撤销该会话通行证。", "danger");
-        }
-        return;
-      }
-      const rb = await rollbackCommittedIssue(`原子激活共享守卫异常回滚（${errorText(activateRes.error)}）`);
-      if (!disposed) {
-        if (rb.compensationFailed) {
-          setNotice(
-            `签发结果未确认（通行证可能已在后台生效）：原子提交响应丢失且回滚与待撤销补偿均失败，请点击「重试撤销同步」或刷新状态确认（${errorText(activateRes.error)}）。`,
-            "danger",
-          );
-          notifyAllUI();
-        } else {
-          setNotice(`签发通行证失败：原子激活共享守卫失败，已回滚或登记待撤销补偿（${errorText(activateRes.error)}）。`, "danger");
-          notifyAllUI();
-        }
-      }
-      return;
-    }
-
-    if (disposed) {
-      await rollbackCommittedIssue("插件在签发提交期间停用，已回滚通行证");
+    } catch (cause) {
+      if (!disposed) setNotice(`签发通行证失败：${errorText(cause)}。`, "danger");
       return;
     }
 
     passes.set(sessionId, pass);
-    pendingRevokeSync.delete(sessionId);
-    void persistRevokingList({ removeKeys: [{ sessionId, passId: pass.passId }] });
     void persistFormPrefs();
 
     const ruleSummary = [
@@ -4066,88 +3650,17 @@ export async function activate(ctx) {
     if (inFlightRevokes.has(sid)) {
       return false;
     }
-    const existing = passes.get(sid);
-    const pending = pendingRevokeSync.get(sid);
-    const target = existing || pending;
+    const target = passes.get(sid);
     if (!target) {
       setNotice("当前会话没有生效中的通行证。", "neutral");
       return false;
     }
 
-    // 撤销是单向操作：先在内存立即拦截自动放行（revokedPassIds），再把
-    // 「待同步撤销」记录持久化成功后，才把该通行证从 passes/pass.activePasses
-    // 移除。revoking 记录写失败时保留 passes 条目，重载后用户仍能看到并重试
-    // 撤销；记录写失败绝不等于撤销完成。
-    const revokeKey = passRevokeKey(target);
-    revokedPassIds.add(revokeKey);
-    pendingRevokeSync.set(sid, {
-      ...target,
-      status: "revoking",
-      pendingRevokeSync: true,
-      revokedAt: Date.now(),
-      reasonText: existing ? reasonText : (pending?.reasonText || reasonText),
-    });
+    target.revoked = true;
     inFlightRevokes.add(sid);
-    syncActiveTimers();
-    notifyAllUI();
-
     try {
-      // 待同步撤销记录是撤销持久性的载体：先原子合并落盘成功，再移除活跃列表。
-      const revokingRes = await persistRevokingList({ upsertSessionId: sid });
-      if (!revokingRes.ok) {
-        const cause = revokingRes.error;
-        appendAudit({
-          sessionId: sid,
-          sessionTitle: target.sessionTitle,
-          outcome: "revoked",
-          targetCwd: target.cwd,
-          code: "REVOKED",
-          reason: `${pendingRevokeSync.get(sid)?.reasonText || reasonText}（本次共放行 ${target.approvedCount} 次，拦截 ${target.blockedCount} 次）。注意：待同步撤销记录持久化失败（${errorText(cause)}），请重试撤销以确保其他窗口同步。`,
-        });
-        state.notice = "本地已强制拦截该通行证，但待同步撤销记录持久化失败，请重试撤销以确保其他窗口同步。";
-        state.noticeTone = "danger";
-        notifyAllUI();
-        return false;
-      }
-      passes.delete(sid);
-      await persistPasses({ removeKeys: [{ sessionId: sid, passId: target.passId }] });
-      // H2-2：守卫写入走原子 CAS 路径——先读当前守卫；已 revoked 或同会话
-      // 已换新 passId 时绝不覆写（superseded 清理旧待撤销记录，不伤害新
-      // 通行证）；属于当前 target.passId（或不存在）才原子过渡到 revoked。
-      const revokeOutcome = await casWritePassGuardRevoked(sid, target, undefined);
-      if (revokeOutcome === "keep") {
-        const cause = new Error("共享守卫 CAS 未完成（冲突或宿主不支持原子条件写入）");
-        appendAudit({
-          sessionId: sid,
-          sessionTitle: target.sessionTitle,
-          outcome: "revoked",
-          targetCwd: target.cwd,
-          code: "REVOKED",
-          reason: `${pendingRevokeSync.get(sid)?.reasonText || reasonText}（本次共放行 ${target.approvedCount} 次，拦截 ${target.blockedCount} 次）。注意：共享存储撤销写回失败（${errorText(cause)}），请重试撤销以确保其他窗口同步。`,
-        });
-        state.notice = "本地已强制拦截该通行证，但共享存储撤销写回失败，请重试撤销以确保其他窗口同步。";
-        state.noticeTone = "danger";
-        notifyAllUI();
-        return false;
-      }
-      pendingRevokeSync.delete(sid);
-      await persistRevokingList({ removeKeys: [{ sessionId: sid, passId: target.passId }] });
-      if (revokeOutcome === "superseded") {
-        appendAudit({
-          sessionId: sid,
-          sessionTitle: target.sessionTitle,
-          outcome: "revoked",
-          targetCwd: target.cwd,
-          code: "REVOKED",
-          reason: "该会话守卫已被撤销或同会话已签发新通行证，本次旧撤销无需补写，新授权不受影响。",
-        });
-        state.notice = "该会话守卫已被撤销或已签发新通行证，本次撤销无需补写。";
-        state.noticeTone = "neutral";
-        syncActiveTimers();
-        notifyAllUI();
-        return true;
-      }
-
+      await revokeGuard(target);
+      if (passes.get(sid)?.passId === target.passId) passes.delete(sid);
       appendAudit({
         sessionId: sid,
         sessionTitle: target.sessionTitle,
@@ -4156,13 +3669,22 @@ export async function activate(ctx) {
         code: "REVOKED",
         reason: `${reasonText}（本次共放行 ${target.approvedCount} 次，拦截 ${target.blockedCount} 次）`,
       });
-      state.notice = "已立即撤销当前会话通行证，后续审批将恢复人工确认。";
-      state.noticeTone = "neutral";
+      setNotice("已立即撤销当前会话通行证，后续审批将恢复人工确认。", "neutral");
       syncActiveTimers();
-      notifyAllUI();
       return true;
+    } catch (cause) {
+      appendAudit({
+        sessionId: sid,
+        sessionTitle: target.sessionTitle,
+        outcome: "error",
+        code: "REVOKE_SYNC_FAILED",
+        reason: `共享守卫撤销写回失败：${errorText(cause)}`,
+      });
+      setNotice("本地已强制拦截该通行证，但共享存储撤销写回失败，请重试撤销以确保其他窗口同步。", "danger");
+      return false;
     } finally {
       inFlightRevokes.delete(sid);
+      notifyAllUI();
     }
   }
 
@@ -4700,7 +4222,7 @@ export async function activate(ctx) {
       ]);
 
       const bodyChildren = [];
-      if (sid && pendingRevokeSync.has(sid)) {
+      if (sid && passes.get(sid)?.revoked && !inFlightRevokes.has(sid)) {
         bodyChildren.push(
           el(doc, "div", { class: "ekdp-ps-notice is-danger" }, [
             el(doc, "span", { text: "当前会话通行证本地已拦截，但共享守卫撤销尚未同步成功。" }),
@@ -4763,374 +4285,53 @@ export async function activate(ctx) {
     };
   }
 
-  // 宿主 compareAndSet 平滑回退封装：expected === undefined 表示仅在键不存在
-  // 时写入。宿主未提供 CAS 时回退为 set 前重读核对（弱原子性）。
-  function buildPassGuardCasRecord(status, { passId, issuedAt = 0, expiresAt = 0, revokedAt = 0, allowedRoot = "" } = {}) {
-    const normalizedStatus = status === "revoked"
-      ? "revoked"
-      : (status === "pending" ? "pending" : "active");
-    const record = {
-      passId: String(passId || ""),
-      status: normalizedStatus,
-      revoked: normalizedStatus === "revoked",
-    };
-    if (normalizedStatus !== "revoked") {
-      if (!allowedRoot) return null;
-      record.allowedRoot = allowedRoot;
-    }
-    if (Number.isFinite(Number(issuedAt)) && Number(issuedAt) > 0) record.issuedAt = Number(issuedAt);
-    if (revokedAt > 0) record.revokedAt = new Date(revokedAt).toISOString();
-    if (expiresAt > 0) record.expiresAt = new Date(expiresAt).toISOString();
-    return record;
-  }
-
-  async function compareAndSetGuard(storageKey, expected, record) {
-    if (typeof ctx?.storage?.compareAndSet !== "function") {
-      // H2-1：宿主不支持原子条件写入时 fail-closed——get+set 弱原子回退在
-      // 跨窗口/旧核心场景下会覆写另一窗口刚写入的 revoked 或新通行证，
-      // 绝不执行盲写。
-      return {
-        swapped: false,
-        found: false,
-        unsupported: true,
-        error: new Error("宿主不支持原子条件写入 compareAndSet，已拒绝非原子覆写共享守卫"),
-      };
-    }
-    try {
-      return await ctx.storage.compareAndSet(storageKey, expected, record);
-    } catch (cause) {
-      return { swapped: false, found: false, error: cause };
-    }
-  }
-
-  // H2-4：CAS 冲突后的现值判定——另一窗口写入了与本通行证完全相同的合法
-  // active 守卫（同 passId、同 allowedRoot、未撤销）视为迁移成功。
-  function casUnsupportedGuardEqualsActive(restored, current) {
-    if (!current || typeof current !== "object") return false;
-    if (current.revoked === true || current.status === "revoked") return false;
-    if (firstNonEmptyString(current.passId) !== restored.passId) return false;
-    if (typeof current.allowedRoot !== "string" || current.allowedRoot !== restored.cwd) return false;
-    return current.status === "active";
-  }
-
-  // 待同步撤销记录补写：返回 "written"（本窗口补写成功）、"superseded"
-  // （守卫已被撤销或同会话已换新通行证，revoking 记录视为已完成清理）或
-  // "keep"（CAS 失败但守卫仍属于本记录，保留待重试）。
-  async function casWritePassGuardRevoked(sessionId, record, legacyGuardRaw) {
-    const storageKey = passGuardStorageKey(sessionId);
-    let guardRaw;
-    try {
-      guardRaw = storageKey !== PASS_STORAGE_KEY
-        ? await ctx.storage.get(storageKey)
-        : legacyGuardRaw;
-    } catch {
-      return "keep";
-    }
-    if (guardRaw && typeof guardRaw === "object") {
-      const guardRevoked = isGuardRecordRevokedForPass(guardRaw, sessionId, record);
-      const guardPassId = firstNonEmptyString(guardRaw.passId);
-      if (guardRevoked || (guardPassId && guardPassId !== record.passId)) {
-        return "superseded";
-      }
-    } else if (guardRaw !== undefined && guardRaw !== null) {
-      return "superseded";
-    }
-    const revokedRecord = buildPassGuardCasRecord("revoked", {
-      passId: record.passId,
-      issuedAt: record.issuedAt,
-      expiresAt: record.expiresAt,
-      revokedAt: record.revokedAt,
-    });
-    if (!revokedRecord) return "keep";
-    const expectedGuard = guardRaw === undefined || guardRaw === null ? undefined : guardRaw;
-    const res = await compareAndSetGuard(storageKey, expectedGuard, revokedRecord);
-    if (res.swapped) return "written";
-    const current = res.current;
-    if (current && typeof current === "object") {
-      const currentRevoked = isGuardRecordRevokedForPass(current, sessionId, record);
-      const currentPassId = firstNonEmptyString(current.passId);
-      if (currentRevoked || (currentPassId && currentPassId !== record.passId)) {
-        return "superseded";
-      }
-    }
-    return "keep";
-  }
-
   async function restorePersistedState() {
     if (!ctx?.storage?.get) return;
+    const [savedAudit, savedPrefs] = await Promise.all([
+      ctx.storage.get(STORAGE_AUDIT_LOG).catch(() => undefined),
+      ctx.storage.get(STORAGE_FORM_PREFS).catch(() => undefined),
+    ]);
+    if (disposed) return;
+    state.auditLog = normalizeAuditList(savedAudit);
+    if (Array.isArray(savedPrefs?.presets)) {
+      state.form.presets = new Set(savedPrefs.presets.filter(id => Boolean(PRESETS[id])));
+    }
+    if (DURATION_OPTIONS.includes(Number(savedPrefs?.durationMinutes))) {
+      state.form.durationMinutes = Number(savedPrefs.durationMinutes);
+    }
+    if (typeof savedPrefs?.customText === "string") state.form.customText = savedPrefs.customText;
+
     try {
-      const [savedPasses, savedAudit, savedPrefs] = await Promise.all([
-        ctx.storage.get(STORAGE_PASSES).catch(() => undefined),
-        ctx.storage.get(STORAGE_AUDIT_LOG).catch(() => undefined),
-        ctx.storage.get(STORAGE_FORM_PREFS).catch(() => undefined),
-      ]);
-      if (disposed) return;
-
-      state.auditLog = normalizeAuditList(savedAudit);
-
-      if (savedPrefs && typeof savedPrefs === "object") {
-        if (Array.isArray(savedPrefs.presets)) {
-          const validPresets = savedPrefs.presets.filter(id => Boolean(PRESETS[id]));
-          state.form.presets = new Set(validPresets);
-        }
-        if (DURATION_OPTIONS.includes(Number(savedPrefs.durationMinutes))) {
-          state.form.durationMinutes = Number(savedPrefs.durationMinutes);
-        }
-        if (typeof savedPrefs.customText === "string") {
-          state.form.customText = savedPrefs.customText;
-        }
-      }
-
-      const now = Date.now();
-      let hadExpiredOnLoad = false;
-      let savedRevoking;
-      try {
-        savedRevoking = await ctx.storage.get(STORAGE_REVOKING);
-      } catch (revReadErr) {
-        ctx.log?.("warn", `读取待同步撤销通行证记录失败，已中止恢复：${errorText(revReadErr)}`);
-        return;
-      }
-      if (disposed) return;
-      let legacyGuardRaw;
-      try {
-        legacyGuardRaw = await ctx.storage.get(PASS_STORAGE_KEY);
-      } catch (guardReadErr) {
-        ctx.log?.("warn", `读取共享通行证守卫状态失败，已中止恢复：${errorText(guardReadErr)}`);
-        return;
-      }
-
-      // 待同步撤销记录：内存立即拦截（revokedPassIds + pendingRevokeSync），
-      // 并自动尝试向共享守卫补写 revoked；补写成功前始终保留记录与重试入口。
-      if (Array.isArray(savedRevoking)) {
-        for (const raw of savedRevoking) {
-          if (!raw || typeof raw !== "object") continue;
-          const sid = firstNonEmptyString(raw.sessionId);
-          if (!sid || !firstNonEmptyString(raw.passId)) continue;
-          const record = {
-            passId: firstNonEmptyString(raw.passId),
-            sessionId: sid,
-            sessionTitle: firstNonEmptyString(raw.sessionTitle) || `会话 ${sid.slice(0, 8)}`,
-            cwd: firstNonEmptyRawString(raw.cwd),
-            issuedAt: Number(raw.issuedAt) || 0,
-            expiresAt: Number(raw.expiresAt) || 0,
-            approvedCount: Math.max(0, Number(raw.approvedCount) || 0),
-            blockedCount: Math.max(0, Number(raw.blockedCount) || 0),
-            revokedAt: Number(raw.revokedAt) || now,
-            reasonText: firstNonEmptyString(raw.reasonText) || "用户撤销会话通行证",
-            status: "revoking",
-            pendingRevokeSync: true,
-          };
-          pendingRevokeSync.set(sid, record);
-          revokedPassIds.add(passRevokeKey(record));
-          const perSessionKey = passGuardStorageKey(sid);
-          // 竞态防护：读取后与写入之间，同会话可能已签发新通行证或已被撤销。
-          // 仅当守卫属于 record.passId（或不存在）时才原子补写 revoked；
-          // CAS 失败后按 current 重新判定，绝不用旧撤销覆写新授权。
-          const casOutcome = await casWritePassGuardRevoked(sid, record, legacyGuardRaw);
-          if (casOutcome === "written" || casOutcome === "superseded") {
-            if (casOutcome === "written" && !disposed) {
-              appendAudit({
-                sessionId: sid,
-                sessionTitle: record.sessionTitle,
-                outcome: "revoked",
-                targetCwd: record.cwd,
-                code: "REVOKED",
-                reason: `${record.reasonText}（本次共放行 ${record.approvedCount} 次，拦截 ${record.blockedCount} 次）。共享守卫撤销已在重新激活后补写完成。`,
-              });
-            }
-            pendingRevokeSync.delete(sid);
-          }
-        }
-        // H2-3：恢复阶段已清理的本窗口条目（superseded/written）按 sessionId+passId
-        // 原子移除，其他窗口的其他会话记录一律保留。
-        if (!disposed) {
-          const removedKeys = [];
-          for (const raw of Array.isArray(savedRevoking) ? savedRevoking : []) {
-            if (raw && typeof raw === "object"
-              && firstNonEmptyString(raw.sessionId)
-              && firstNonEmptyString(raw.passId)
-              && !pendingRevokeSync.has(firstNonEmptyString(raw.sessionId))) {
-              removedKeys.push({ sessionId: firstNonEmptyString(raw.sessionId), passId: firstNonEmptyString(raw.passId) });
-            }
-          }
-          if (removedKeys.length > 0) {
-            void persistRevokingList({ removeKeys: removedKeys });
-          }
-        }
-      }
-
-      if (Array.isArray(savedPasses)) {
-        const expiredPassKeys = [];
-        const markExpired = item => {
-          if (!item || typeof item !== "object") return;
-          const sid = firstNonEmptyString(item.sessionId);
-          if (!sid) return;
-          expiredPassKeys.push({ sessionId: sid, passId: canonicalPassId(item), issuedAt: item.issuedAt });
-        };
-        for (const raw of savedPasses) {
-          const restored = normalizeStoredPass(raw, now);
-          if (restored) {
-            const alreadyActive = passes.get(restored.sessionId);
-            if (alreadyActive) {
-              if (alreadyActive.passId === restored.passId) {
-                alreadyActive.approvedCount = Math.max(alreadyActive.approvedCount, restored.approvedCount);
-                alreadyActive.blockedCount = Math.max(alreadyActive.blockedCount, restored.blockedCount);
-              } else {
-                markExpired(restored);
-              }
-              continue;
-            }
-            const perSessionKey = passGuardStorageKey(restored.sessionId);
-            let sessionGuardRaw;
-            if (perSessionKey !== PASS_STORAGE_KEY) {
-              try {
-                sessionGuardRaw = await ctx.storage.get(perSessionKey);
-              } catch (guardReadErr) {
-                ctx.log?.("warn", `读取会话 ${restored.sessionId} 守卫状态失败，已跳过恢复：${errorText(guardReadErr)}`);
-                continue;
-              }
-            }
-            const hostExplicitlyRevoked = Boolean(
-              (sessionGuardRaw && typeof sessionGuardRaw === "object"
-                && (sessionGuardRaw.revoked === true || sessionGuardRaw.status === "revoked"))
-              || isGuardRecordRevokedForPass(sessionGuardRaw, restored.sessionId, restored)
-              || isGuardRecordRevokedForPass(legacyGuardRaw, restored.sessionId, restored),
-            );
-            if (hostExplicitlyRevoked) {
-              revokedPassIds.add(passRevokeKey(restored));
-              markExpired(restored);
-              continue;
-            }
-            if (sessionGuardRaw && typeof sessionGuardRaw === "object") {
-              if (sessionGuardRaw.status === "pending" && sessionGuardRaw.revoked !== true) {
-                if (!isGuardFreshPending(sessionGuardRaw, now)) {
-                  const revokePending = buildPassGuardCasRecord("revoked", {
-                    passId: firstNonEmptyString(sessionGuardRaw.passId) || restored.passId,
-                    issuedAt: parseGuardIssuedAt(sessionGuardRaw) || restored.issuedAt,
-                    expiresAt: restored.expiresAt,
-                    revokedAt: now,
-                  });
-                  if (revokePending) {
-                    const cas = await compareAndSetGuard(perSessionKey, sessionGuardRaw, revokePending);
-                    if (cas.swapped) {
-                      revokedPassIds.add(passRevokeKey(restored));
-                      markExpired(restored);
-                    } else if (casUnsupportedGuardEqualsActive(restored, cas.current)) {
-                      passes.set(restored.sessionId, restored);
-                    } else if (cas.current && typeof cas.current === "object"
-                      && (isGuardRecordRevokedForPass(cas.current, restored.sessionId, restored)
-                        || (firstNonEmptyString(cas.current.passId) && firstNonEmptyString(cas.current.passId) !== restored.passId))) {
-                      revokedPassIds.add(passRevokeKey(restored));
-                      markExpired(restored);
-                    }
-                  }
-                }
-                continue;
-              }
-              const guardMatchesRestored = sessionGuardRaw.passId === restored.passId
-                && sessionGuardRaw.status === "active"
-                && sessionGuardRaw.revoked !== true;
-              if (guardMatchesRestored) {
-                const existingRoot = typeof sessionGuardRaw.allowedRoot === "string" ? sessionGuardRaw.allowedRoot : "";
-                if (existingRoot) {
-                  if (existingRoot === restored.cwd) {
-                    passes.set(restored.sessionId, restored);
-                  } else {
-                    markExpired(restored);
-                  }
-                } else {
-                  const upgraded = buildPassGuardCasRecord("active", {
-                    passId: restored.passId,
-                    issuedAt: restored.issuedAt,
-                    expiresAt: restored.expiresAt,
-                    allowedRoot: restored.cwd,
-                  });
-                  const cas = upgraded
-                    ? await compareAndSetGuard(perSessionKey, sessionGuardRaw, upgraded)
-                    : { swapped: false };
-                  if (cas.swapped) {
-                    passes.set(restored.sessionId, restored);
-                  } else if (cas.error) {
-                    const reread = await ctx.storage.get(perSessionKey).catch(() => undefined);
-                    if (casUnsupportedGuardEqualsActive(restored, reread)) {
-                      passes.set(restored.sessionId, restored);
-                    } else if (reread && typeof reread === "object"
-                      && (isGuardRecordRevokedForPass(reread, restored.sessionId, restored)
-                        || (firstNonEmptyString(reread.passId) && firstNonEmptyString(reread.passId) !== restored.passId))) {
-                      revokedPassIds.add(passRevokeKey(restored));
-                      markExpired(restored);
-                    } else {
-                      ctx.log?.("warn", `迁移旧守卫 allowedRoot 失败且重读未确认激活，已跳过恢复：${errorText(cas.error)}`);
-                    }
-                  } else if (casUnsupportedGuardEqualsActive(restored, cas.current)) {
-                    passes.set(restored.sessionId, restored);
-                  } else {
-                    const current = cas.current;
-                    const nowRevoked = current && typeof current === "object"
-                      && (isGuardRecordRevokedForPass(current, restored.sessionId, restored)
-                        || (firstNonEmptyString(current.passId) && firstNonEmptyString(current.passId) !== restored.passId));
-                    if (nowRevoked) {
-                      revokedPassIds.add(passRevokeKey(restored));
-                    }
-                    markExpired(restored);
-                  }
-                }
-              } else {
-                markExpired(restored);
-              }
-              continue;
-            }
-            if (restored.guardRequired) {
-              markExpired(restored);
-              continue;
-            }
-            const upgraded = buildPassGuardCasRecord("active", {
-              passId: restored.passId,
-              issuedAt: restored.issuedAt,
-              expiresAt: restored.expiresAt,
-              allowedRoot: restored.cwd,
-            });
-            if (!upgraded) {
-              markExpired(restored);
-              continue;
-            }
-            const cas = await compareAndSetGuard(perSessionKey, undefined, upgraded);
-            if (cas.swapped) {
-              passes.set(restored.sessionId, restored);
-            } else if (cas.error) {
-              const reread = await ctx.storage.get(perSessionKey).catch(() => undefined);
-              if (casUnsupportedGuardEqualsActive(restored, reread)) {
-                passes.set(restored.sessionId, restored);
-              } else if (reread && typeof reread === "object"
-                && (isGuardRecordRevokedForPass(reread, restored.sessionId, restored)
-                  || (firstNonEmptyString(reread.passId) && firstNonEmptyString(reread.passId) !== restored.passId))) {
-                revokedPassIds.add(passRevokeKey(restored));
-                markExpired(restored);
-              } else {
-                ctx.log?.("warn", `迁移旧通行证守卫失败且重读未确认激活，已跳过恢复：${errorText(cas.error)}`);
-              }
-            } else if (casUnsupportedGuardEqualsActive(restored, cas.current)) {
-              passes.set(restored.sessionId, restored);
-            } else {
-              const current = cas.current;
-              const nowRevokedOrReplaced = current && typeof current === "object"
-                && (isGuardRecordRevokedForPass(current, restored.sessionId, restored)
-                  || (firstNonEmptyString(current.passId) && firstNonEmptyString(current.passId) !== restored.passId));
-              if (nowRevokedOrReplaced) {
-                revokedPassIds.add(passRevokeKey(restored));
-              }
-              markExpired(restored);
-            }
-          } else if (raw && typeof raw === "object" && raw.sessionId) {
-            markExpired(raw);
-          }
-        }
-        if (expiredPassKeys.length > 0) {
-          void persistPasses({ removeKeys: expiredPassKeys });
-        }
-      }
+      await restoreGuardPrefix(PASS_STORAGE_PREFIX);
     } catch (cause) {
       ctx.log?.("warn", `恢复通行证持久化状态失败：${errorText(cause)}`);
+    }
+  }
+
+  async function restoreGuardPrefix(prefix) {
+    const keys = await ctx.storage.list(prefix);
+    // The host returns at most 500 sorted keys. Split fully populated prefixes
+    // so older revoked sessions cannot hide active ones from startup recovery.
+    if (keys.length === 500) {
+      if (keys.includes(prefix)) await restoreGuard(prefix);
+      for (const char of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()%") {
+        if (disposed) return;
+        await restoreGuardPrefix(prefix + char);
+      }
+      return;
+    }
+    for (const key of keys) {
+      if (disposed) return;
+      await restoreGuard(key);
+    }
+  }
+
+  async function restoreGuard(key) {
+    try {
+      const pass = normalizeStoredPass(await ctx.storage.get(key), key);
+      if (!disposed && pass) passes.set(pass.sessionId, pass);
+    } catch (cause) {
+      ctx.log?.("warn", `读取会话通行证失败：${errorText(cause)}`);
     }
   }
 

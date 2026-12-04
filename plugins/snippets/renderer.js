@@ -133,1115 +133,25 @@ const STARTER_PROMPTS = [
   },
 ];
 
-// A shell word is one run of adjacent double-quoted segments, single-quoted
-// segments, backslash escapes and plain non-space characters:
-// `API_KEY="part1"part2` is a single word, so matching only its first quoted
-// segment would leak the tail of the credential.
-// Outer enclosing-quote awareness (e.g. JSON string literals such as
-// `{"message":"API_KEY=...","sibling":"KEEP"}`) is enforced by
-// `detectEnclosingQuote` + `scanShellSecretValue` rather than lookahead
-// heuristics, so real shell values starting with `,` or `}` are never skipped.
-const SHELL_DQ_SRC = String.raw`"(?:\\[\s\S]|[^"\\\r\n])*"`;
-const SHELL_SQ_SRC = String.raw`'(?:''|\\'(?![ \t]*(?:[,}\];\r\n]|$))|[^'\r\n])*'`;
-const SHELL_ESC_SRC = String.raw`\\[\s\S]`;
-const SHELL_PLAIN_SRC = "[^\\s\"'`\\\\;|&<>\\r\\n]";
-const SHELL_TAIL_PLAIN_SRC = "[^\\s\"'`,;&|<>\\\\]+";
-const SHELL_WORD_SRC = `(?:${SHELL_DQ_SRC}|${SHELL_SQ_SRC}|${SHELL_ESC_SRC}|${SHELL_PLAIN_SRC}|"[^"\\r\\n]*$|'[^'\\r\\n]*$)+`;
-const SHELL_WORD_STICKY_RE = new RegExp(SHELL_WORD_SRC, "y");
-const SHELL_KV_LEAD_SRC = "\\b(?:[A-Z0-9_]*(?:API_KEY|APIKEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|BOT_TOKEN|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|COOKIE)|(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bot[_-]?token|token|secret|password|passwd|private[_-]?key))[ \\t]*=[ \\t]*";
-const SHELL_KV_LEAD_RE = new RegExp(SHELL_KV_LEAD_SRC, "gi");
-const SHELL_CLI_FLAG_LEAD_RE = /(?:--?(?:token|api-key|apikey|secret|password|passwd|auth|bearer)\b)(?:[ \t]+|[ \t]*=[ \t]*)/gi;
-const YAML_SENSITIVE_KEY_SRC = "(?:authorization|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bot[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|private[_-]?key|password|passwd|secret|token)";
-
-const SECRET_RULES = [
-  {
-    category: "private_key",
-    re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    replace: "[REDACTED_PRIVATE_KEY]",
-  },
-  {
-    category: "private_key",
-    re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?!-----END)[\s\S]){0,2000}/g,
-    replace: "[REDACTED_PRIVATE_KEY]",
-  },
-  {
-    category: "jwt",
-    re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-    replace: "[REDACTED_JWT]",
-  },
-  {
-    category: "auth_header",
-    re: /(\bAuthorization\s*[:=]\s*)(["']?)(Basic|Bearer|Token)\s+([^\s"',;`<>]{6,})\2/gi,
-    replace: "$1$2$3 [REDACTED_TOKEN]$2",
-  },
-  {
-    // Any adjacent segments glued to the quoted token (`"tok"tail`) belong to
-    // the same shell word and must not survive the quoted-segment redaction.
-    category: "auth_header",
-    re: /(\bAuthorization\s*[:=]\s*(?:Basic|Bearer|Token)\s+)(["'])(?:(?!\[REDACTED)(?!\2)[^\r\n])+\2(?:(?:(?!\2)[^\s"'`,;])+(?:\\[\s\S](?!\2)[^\s"'`,;]+)*)?/gi,
-    replace: "$1$2[REDACTED_TOKEN]$2",
-  },
-  {
-    category: "bearer",
-    re: /(\bBearer\s+)(?!\[)([A-Za-z0-9._~+/=-]{12,})/g,
-    replace: "$1[REDACTED_TOKEN]",
-  },
-  {
-    category: "telegram_bot",
-    re: /(\/bot)\d{6,15}:[A-Za-z0-9_-]{20,}(\/)/g,
-    replace: "$1[REDACTED_BOT_TOKEN]$2",
-  },
-  {
-    category: "provider_key",
-    re: /\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{14,}|glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})\b/g,
-    replace: "[REDACTED_API_KEY]",
-  },
-  {
-    category: "url_userinfo",
-    re: /(\bhttps?:\/\/)([^/\s:@]{1,80}):([^/\s@]{1,120})(@)/gi,
-    replace: "$1[REDACTED_USER]:[REDACTED_PASS]$4",
-  },
-  {
-    category: "url_query_secret",
-    re: /([?&](?:access_token|api_key|apikey|token|secret|password|passwd|auth|key|sig|sign|signature|bearer|session|cookie|webhook_secret)=)([^&#\s"'<>]+)/gi,
-    replace: "$1[REDACTED]",
-  },
-  {
-    // Double-quoted YAML scalars may fold across lines (raw newlines and
-    // escaped \-newline continuations are both legal), so the value source
-    // must not stop at \r\n. Glued adjacent segments after the closing quote
-    // (`"p1"p2`) belong to the same word and must not leak. These
-    // line-anchored YAML rules must run before the JSON rules, which would
-    // otherwise consume only the first quoted segment of `- 'api_key':
-    // 'p1''p2''p3'`.
-    category: "yaml_secret",
-    re: new RegExp(
-      `(^[ \\t]*(?:-[ \\t]+)*(?:(["'])${YAML_SENSITIVE_KEY_SRC}\\2|${YAML_SENSITIVE_KEY_SRC})[ \\t]*:[ \\t]*)"(?:\\\\[\\s\\S]|[^"\\\\])*"(?:(?:"(?:\\\\[\\s\\S]|[^"\\\\])*")|(?:'(?:''|\\\\'(?![ \\t]*(?:[,}\\];\\r\\n]|$))|[^'\\r\\n])*')|${SHELL_ESC_SRC}|${SHELL_TAIL_PLAIN_SRC})*`,
-      "gim",
-    ),
-    replace: (match, lead) => `${lead}"[REDACTED]"`,
-  },
-  {
-    category: "yaml_secret",
-    re: new RegExp(
-      `(^[ \\t]*(?:-[ \\t]+)*(?:(["'])${YAML_SENSITIVE_KEY_SRC}\\2|${YAML_SENSITIVE_KEY_SRC})[ \\t]*:[ \\t]*)'(?:''|\\\\'(?![ \\t]*(?:[,}\\];\\r\\n]|$))|[^'])*'(?:(?:"(?:\\\\[\\s\\S]|[^"\\\\])*")|(?:'(?:''|\\\\'(?![ \\t]*(?:[,}\\];\\r\\n]|$))|[^'\\r\\n])*')|${SHELL_ESC_SRC}|${SHELL_TAIL_PLAIN_SRC})*`,
-      "gim",
-    ),
-    replace: (match, lead) => `${lead}'[REDACTED]'`,
-  },
-  {
-    category: "yaml_secret",
-    // Unterminated quote or plain value: the scalar runs to the end of the
-    // line. Matched after the terminated forms above, which already win.
-    re: new RegExp(
-      `(^[ \\t]*(?:-[ \\t]+)*(?:(["'])${YAML_SENSITIVE_KEY_SRC}\\2|${YAML_SENSITIVE_KEY_SRC})[ \\t]*:[ \\t]*)[^\\r\\n]*$`,
-      "gim",
-    ),
-    replace: (_match, lead) => `${lead}[REDACTED]`,
-  },
-  {
-    // JSON values are fully-escaped strings: a quote inside the value is a
-    // `\"` escape, so only an unescaped closing quote ends the scan — a
-    // `tail_secret"` fragment after an escaped quote must not leak. A
-    // malformed tail glued to the closing quote (no comma/brace between)
-    // belongs to the same word and must not leak either.
-    category: "json_secret",
-    re: /(["'](?:authorization|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bot[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|private[_-]?key|password|passwd|secret|token)["']\s*:\s*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:''|\\'(?![ \t]*(?:[,}\];\r\n]|$))|[^'\r\n])*')(?:[^\s"'`,;{}[\]]+)*/gi,
-    replace: (match, lead) => {
-      const q = match[lead.length];
-      return `${lead}${q}[REDACTED]${q}`;
-    },
-  },
-  {
-    category: "json_secret",
-    re: /(["'](?:authorization|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bot[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|private[_-]?key|password|passwd|secret|token)["']\s*:\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:''|\\'(?![ \t]*(?:[,}\];\r\n]|$))|[^'\r\n])*')/gi,
-    replace: (match, lead) => {
-      const q = match[lead.length];
-      return `${lead}${q}[REDACTED]${q}`;
-    },
-  },
-];
-
-function stripPosixLineContinuationsForShell(str) {
-  let norm = "";
-  const map = [];
-  let quote = "";
-  let i = 0;
-  while (i < str.length) {
-    const ch = str[i];
-    if (!quote && ch === "#") {
-      const prev = i > 0 ? str[i - 1] : "";
-      const isWordStart = i === 0
-        || /[\s;&|()]/.test(prev)
-        || (prev === "{" && (i < 2 || str[i - 2] !== "$"));
-      if (isWordStart) {
-        while (i < str.length && str[i] !== "\n" && str[i] !== "\r") {
-          map.push(i);
-          norm += str[i];
-          i += 1;
-        }
-        continue;
-      }
-    }
-    if (ch === "\\") {
-      let bsEnd = i;
-      while (bsEnd < str.length && str[bsEnd] === "\\") bsEnd += 1;
-      const bsCount = bsEnd - i;
-      const isCrLf = str[bsEnd] === "\r" && str[bsEnd + 1] === "\n";
-      const isLf = str[bsEnd] === "\n";
-      if ((bsCount % 2 === 1) && (isCrLf || isLf)) {
-        for (let k = i; k < bsEnd - 1; k += 1) {
-          map.push(k);
-          norm += "\\";
-        }
-        i = bsEnd + (isCrLf ? 2 : 1);
-        continue;
-      }
-      for (let k = i; k < bsEnd; k += 1) {
-        map.push(k);
-        norm += "\\";
-      }
-      i = bsEnd;
-      if (bsCount % 2 === 1 && i < str.length && str[i] !== "\r" && str[i] !== "\n") {
-        map.push(i);
-        norm += str[i];
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === "\n" || ch === "\r") {
-      quote = "";
-    } else if (!quote && (ch === '"' || ch === "'")) {
-      if (!(ch === "'" && i > 0 && /[A-Za-z0-9]/.test(str[i - 1]) && i + 1 < str.length && /[A-Za-z]/.test(str[i + 1]))) {
-        quote = ch;
-      }
-    } else if (quote && ch === quote) {
-      quote = "";
-    }
-    map.push(i);
-    norm += ch;
-    i += 1;
-  }
-  map.push(str.length);
-  return { norm, map };
-}
-
-function scanShellSingleQuotedSpan(text, openQuoteIdx, outerQuote = "") {
-  let j = openQuoteIdx + 1;
-  let firstNewlineIdx = -1;
-  while (j < text.length) {
-    const ch = text[j];
-    if (ch === "\r" || ch === "\n") {
-      if (firstNewlineIdx === -1) firstNewlineIdx = j;
-      j += 1;
-      continue;
-    }
-    if (outerQuote === '"' && ch === "\\") {
-      j += (j + 1 < text.length && text[j + 1] !== "\r" && text[j + 1] !== "\n") ? 2 : 1;
-      continue;
-    }
-    if (ch === "'" && text[j + 1] === "'") {
-      j += 2;
-      continue;
-    }
-    if (ch === "'") return { end: j + 1, closed: true };
-    j += 1;
-  }
-  return { end: firstNewlineIdx !== -1 ? firstNewlineIdx : j, closed: false };
-}
-
-function scanShellCmdSubSpan(text, dollarIdx, outerQuote = "") {
-  let j = dollarIdx + 2;
-  let parenDepth = 0;
-  let firstNewlineIdx = -1;
-  while (j < text.length) {
-    const ch = text[j];
-    if (ch === "\r" || ch === "\n") {
-      if (firstNewlineIdx === -1) firstNewlineIdx = j;
-      j += 1;
-      continue;
-    }
-    if (ch === "\\") {
-      if (text[j + 1] === "\r" && text[j + 2] === "\n") { j += 3; continue; }
-      if (text[j + 1] === "\n") { j += 2; continue; }
-      j += (j + 1 < text.length) ? 2 : 1;
-      continue;
-    }
-    if (ch === "'") {
-      const sq = scanShellSingleQuotedSpan(text, j, outerQuote);
-      if (!sq.closed) return { end: firstNewlineIdx !== -1 ? firstNewlineIdx : sq.end, closed: false };
-      j = sq.end;
-      continue;
-    }
-    if (ch === '"') {
-      const dq = scanShellDoubleQuotedSpan(text, j, outerQuote);
-      if (!dq.closed) return { end: firstNewlineIdx !== -1 ? firstNewlineIdx : dq.end, closed: false };
-      j = dq.end;
-      continue;
-    }
-    if (ch === "$" && text[j + 1] === "(") {
-      const nested = scanShellCmdSubSpan(text, j, outerQuote);
-      if (!nested.closed) return { end: firstNewlineIdx !== -1 ? firstNewlineIdx : nested.end, closed: false };
-      j = nested.end;
-      continue;
-    }
-    if (ch === "(") {
-      parenDepth += 1;
-      j += 1;
-      continue;
-    }
-    if (ch === ")") {
-      if (parenDepth === 0) return { end: j + 1, closed: true };
-      parenDepth -= 1;
-      j += 1;
-      continue;
-    }
-    j += 1;
-  }
-  return { end: firstNewlineIdx !== -1 ? firstNewlineIdx : j, closed: false };
-}
-
-function scanShellDoubleQuotedSpan(text, openQuoteIdx, outerQuote = "") {
-  let j = openQuoteIdx + 1;
-  let firstNewlineIdx = -1;
-  while (j < text.length) {
-    const ch = text[j];
-    if (ch === "\r" || ch === "\n") {
-      if (firstNewlineIdx === -1) firstNewlineIdx = j;
-      j += 1;
-      continue;
-    }
-    if (ch === "\\") {
-      if (text[j + 1] === "\r" && text[j + 2] === "\n") { j += 3; continue; }
-      if (text[j + 1] === "\n") { j += 2; continue; }
-      j += (j + 1 < text.length) ? 2 : 1;
-      continue;
-    }
-    if (ch === "$" && text[j + 1] === "(") {
-      const nested = scanShellCmdSubSpan(text, j, outerQuote);
-      j = nested.end;
-      if (!nested.closed) return { end: firstNewlineIdx !== -1 ? firstNewlineIdx : j, closed: false };
-      continue;
-    }
-    if (ch === '"') return { end: j + 1, closed: true };
-    j += 1;
-  }
-  return { end: firstNewlineIdx !== -1 ? firstNewlineIdx : j, closed: false };
-}
-
-function detectEnclosingQuote(text, matchStart) {
-  const lineStart = text.lastIndexOf("\n", matchStart - 1) + 1;
-  const frames = [{ quote: "", kind: "root", parenDepth: 0 }];
-  for (let i = lineStart; i < matchStart; i += 1) {
-    const ch = text[i];
-    const top = frames[frames.length - 1];
-    if (!top.quote) {
-      if (ch === "#") {
-        const prev = i > lineStart ? text[i - 1] : "";
-        const isWordStart = i === lineStart
-          || /[\s;&|()]/.test(prev)
-          || (prev === "{" && (i < lineStart + 2 || text[i - 2] !== "$"));
-        if (isWordStart) break;
-      }
-      if (ch === "\\") {
-        if (text[i + 1] === "\r" && text[i + 2] === "\n") { i += 2; continue; }
-        i += 1;
-        continue;
-      }
-      if (ch === "$" && text[i + 1] === "(") {
-        frames.push({ quote: "", kind: "cmdsub", parenDepth: 0 });
-        i += 1;
-        continue;
-      }
-      if (ch === "(" && top.kind === "cmdsub") {
-        top.parenDepth += 1;
-        continue;
-      }
-      if (ch === ")" && top.kind === "cmdsub") {
-        if (top.parenDepth > 0) {
-          top.parenDepth -= 1;
-        } else if (frames.length > 1) {
-          frames.pop();
-        }
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        if (ch === "'" && i > lineStart && /[A-Za-z0-9]/.test(text[i - 1]) && i + 1 < matchStart && /[A-Za-z]/.test(text[i + 1])) {
-          continue;
-        }
-        top.quote = ch;
-      }
-    } else if (top.quote === '"') {
-      if (ch === "\\") {
-        if (text[i + 1] === "\r" && text[i + 2] === "\n") { i += 2; continue; }
-        i += 1;
-        continue;
-      }
-      // Valid JSON spans are already isolated and structured-redacted by
-      // redactJsonSpans(), so `$(` inside double quotes follows pure POSIX
-      // shell quoting semantics here.
-      if (ch === "$" && text[i + 1] === "(") {
-        frames.push({ quote: "", kind: "cmdsub", parenDepth: 0 });
-        i += 1;
-        continue;
-      }
-      if (ch === '"') top.quote = "";
-    } else if (top.quote === "'") {
-      if (ch === "'" && text[i + 1] === "'") {
-        i += 1;
-        continue;
-      }
-      if (ch === "\\") {
-        i += 1;
-        continue;
-      }
-      if (ch === "'") top.quote = "";
-    }
-  }
-  const top = frames[frames.length - 1];
-  let outerQuote = "";
-  for (let idx = frames.length - 2; idx >= 0; idx -= 1) {
-    if (frames[idx].quote) {
-      outerQuote = frames[idx].quote;
-      break;
-    }
-  }
-  return {
-    quote: top.quote,
-    inCmdSub: top.kind === "cmdsub",
-    outerQuote,
-  };
-}
-
-function scanShellSecretValue(text, start, ctx) {
-  if (start >= text.length) return 0;
-  const enclosingQuote = typeof ctx === "string" ? ctx : (ctx?.quote || "");
-  const inCmdSub = typeof ctx === "object" && Boolean(ctx?.inCmdSub);
-  const outerQuote = typeof ctx === "object" ? (ctx?.outerQuote || "") : "";
-  if (!enclosingQuote) {
-    // Top-level or `$(...)` shell word scanner: handles POSIX line
-    // continuations, nested `$(...)` inside double-quoted values, single-quoted
-    // segments, glued segments, and JSON-escaped `\"...\"` inside outer double quotes.
-    let i = start;
-    while (i < text.length) {
-      const ch = text[i];
-      if (ch === "\r" || ch === "\n") break;
-      if (inCmdSub && ch === ")") break;
-      if (ch === " " || ch === "\t" || ch === ";" || ch === "|" || ch === "&" || ch === "<" || ch === ">" || ch === "`") break;
-      if (!inCmdSub && (ch === ")" || ch === "(")) break;
-      if (ch === "$" && text[i + 1] === "(") {
-        const sub = scanShellCmdSubSpan(text, i, outerQuote);
-        i = sub.end;
-        continue;
-      }
-      if (ch === "\\") {
-        if (text[i + 1] === "\r" && text[i + 2] === "\n") { i += 3; continue; }
-        if (text[i + 1] === "\n") { i += 2; continue; }
-        if (outerQuote === '"' && text[i + 1] === '"') {
-          let j = i + 2;
-          let closed = false;
-          while (j < text.length && text[j] !== "\r" && text[j] !== "\n" && text[j] !== '"') {
-            if (text[j] === "\\") {
-              if (text[j + 1] === '"') { j += 2; closed = true; break; }
-              if (text[j + 1] === "\\" && text[j + 2] === "\\" && text[j + 3] === '"') { j += 4; continue; }
-              j += Math.min(2, text.length - j);
-              continue;
-            }
-            j += 1;
-          }
-          if (closed) { i = j; continue; }
-        }
-        i += (i + 1 < text.length) ? 2 : 1;
-        continue;
-      }
-      if (ch === '"') {
-        const dq = scanShellDoubleQuotedSpan(text, i, outerQuote);
-        if (dq.closed) {
-          i = dq.end;
-          continue;
-        }
-        if (!inCmdSub && outerQuote === '"') break;
-        i = dq.end;
-        continue;
-      }
-      if (ch === "'") {
-        const sq = scanShellSingleQuotedSpan(text, i, outerQuote);
-        if (sq.closed) {
-          i = sq.end;
-          continue;
-        }
-        if (!inCmdSub && outerQuote === "'") break;
-        i = sq.end;
-        continue;
-      }
-      i += 1;
-    }
-    return i - start;
-  }
-  let i = start;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === "\r" || ch === "\n") break;
-    if (ch === " " || ch === "\t" || ch === ";" || ch === "|" || ch === "&" || ch === "<" || ch === ">" || ch === "`") break;
-    if (enclosingQuote === '"') {
-      if (ch === '"') break;
-      if (ch === "\\") {
-        if (text[i + 1] === "\r" && text[i + 2] === "\n") { i += 3; continue; }
-        if (text[i + 1] === "\n") { i += 2; continue; }
-        if (text[i + 1] === '"') {
-          let j = i + 2;
-          let closed = false;
-          while (j < text.length && text[j] !== "\r" && text[j] !== "\n" && text[j] !== '"') {
-            if (text[j] === "\\") {
-              if (text[j + 1] === '"') {
-                j += 2;
-                closed = true;
-                break;
-              }
-              if (text[j + 1] === "\\" && text[j + 2] === "\\" && text[j + 3] === '"') {
-                j += 4;
-                continue;
-              }
-              j += Math.min(2, text.length - j);
-              continue;
-            }
-            j += 1;
-          }
-          if (closed) {
-            i = j;
-            continue;
-          }
-        }
-        i += (i + 1 < text.length) ? 2 : 1;
-        continue;
-      }
-      if (ch === "'") {
-        let j = i + 1;
-        while (j < text.length && text[j] !== "\r" && text[j] !== "\n" && text[j] !== '"') {
-          if (text[j] === "\\") {
-            j += (j + 1 < text.length && text[j + 1] !== "\r" && text[j + 1] !== "\n") ? 2 : 1;
-            continue;
-          }
-          if (text[j] === "'") {
-            if (text[j + 1] === "'") {
-              j += 2;
-              continue;
-            }
-            j += 1;
-            break;
-          }
-          j += 1;
-        }
-        i = j;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-    if (ch === "'") {
-      if (text[i + 1] === "'") {
-        i += 2;
-        continue;
-      }
-      break;
-    }
-    if (ch === "\\") {
-      if (i + 1 < text.length && text[i + 1] !== "\r" && text[i + 1] !== "\n") {
-        i += 2;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-    if (ch === '"') {
-      let j = i + 1;
-      while (j < text.length && text[j] !== "\r" && text[j] !== "\n") {
-        if (text[j] === "\\") {
-          j += (j + 1 < text.length && text[j + 1] !== "\r" && text[j + 1] !== "\n") ? 2 : 1;
-          continue;
-        }
-        if (text[j] === "'") {
-          if (text[j + 1] === "'") {
-            j += 2;
-            continue;
-          }
-          break;
-        }
-        if (text[j] === '"') {
-          j += 1;
-          break;
-        }
-        j += 1;
-      }
-      i = j;
-      continue;
-    }
-    i += 1;
-  }
-  return i - start;
-}
-
-function redactShellSecretValues(text, leadRe, pureRedactedRe) {
-  const { norm, map } = stripPosixLineContinuationsForShell(text);
-  let out = "";
-  let normCursor = 0;
-  let origCursor = 0;
-  let hits = 0;
-  leadRe.lastIndex = 0;
-  let m;
-  while ((m = leadRe.exec(norm)) !== null) {
-    const matchStart = m.index;
-    if (matchStart < normCursor) {
-      leadRe.lastIndex = normCursor;
-      continue;
-    }
-    const lead = m[0];
-    const valStart = matchStart + lead.length;
-    const quoteCtx = detectEnclosingQuote(norm, matchStart);
-    const valLen = scanShellSecretValue(norm, valStart, quoteCtx);
-    if (valLen <= 0) continue;
-    const valEnd = valStart + valLen;
-    const origStart = map[matchStart];
-    const origEnd = map[valEnd];
-    const rawVal = norm.slice(valStart, valEnd);
-    const trimmed = rawVal.trim();
-    const unquoted = (
-      trimmed.length >= 2
-      && ((trimmed[0] === '"' && trimmed[trimmed.length - 1] === '"')
-        || (trimmed[0] === "'" && trimmed[trimmed.length - 1] === "'"))
-    ) ? trimmed.slice(1, -1).trim() : trimmed;
-    if (pureRedactedRe.test(unquoted)) {
-      out += text.slice(origCursor, origEnd);
-      normCursor = valEnd;
-      origCursor = origEnd;
-      leadRe.lastIndex = normCursor;
-      continue;
-    }
-    const first = rawVal[0];
-    const keepQuote = (first === '"' || first === "'") && first !== quoteCtx.quote;
-    const replacement = keepQuote ? `${lead}${first}[REDACTED]${first}` : `${lead}[REDACTED]`;
-    const original = text.slice(origStart, origEnd);
-    if (replacement === original) {
-      out += text.slice(origCursor, origEnd);
-      normCursor = valEnd;
-      origCursor = origEnd;
-      leadRe.lastIndex = normCursor;
-      continue;
-    }
-    out += text.slice(origCursor, origStart) + replacement;
-    normCursor = valEnd;
-    origCursor = origEnd;
-    leadRe.lastIndex = normCursor;
-    if (!original.includes("[REDACTED")) {
-      hits += 1;
-    }
-  }
-  if (normCursor === 0) return { text, hits: 0 };
-  out += text.slice(origCursor);
-  return { text: out, hits };
-}
-
-// Redacts a YAML block scalar value (secret: | / >- / |2 …) together with its
-// indented body lines. Returns null when no block scalar follows the key.
-function redactYamlBlockScalar(text, sensitiveKeyRe) {
-  const lineTerm = text.indexOf("\n");
-  if (lineTerm === -1) return null;
-  const cr = lineTerm > 0 && text[lineTerm - 1] === "\r";
-  const line = text.slice(0, cr ? lineTerm - 1 : lineTerm);
-  const keyMatch = line.match(/^([ \t]*(?:-[ \t]+)*)(["']?)((?:authorization|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bot[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|private[_-]?key|password|passwd|secret|token))\2[ \t]*:[ \t]*([|>][+-]?\d*[+-]?\s*(?:#[^\r\n]*)?)\s*$/i);
-  if (!keyMatch) return null;
-  const prefix = keyMatch[1];
-  const quote = keyMatch[2] || "";
-  const key = keyMatch[3].toLowerCase();
-  if (!sensitiveKeyRe.test(key)) {
-    sensitiveKeyRe.lastIndex = 0;
-    return null;
-  }
-  sensitiveKeyRe.lastIndex = 0;
-  const baseIndent = prefix.match(/^[ \t]*/)[0].length;
-  const keyIndent = prefix.length;
-  const hasListPrefix = keyIndent > baseIndent;
-  let minBlockIndent = hasListPrefix ? null : baseIndent + 1;
-  let hasContent = false;
-  let pos = lineTerm + 1;
-  let endsWithNewline = true;
-  while (pos < text.length) {
-    const eol = text.indexOf("\n", pos);
-    const hasNl = eol !== -1;
-    const rawEnd = hasNl ? (eol > pos && text[eol - 1] === "\r" ? eol - 1 : eol) : text.length;
-    const raw = text.slice(pos, rawEnd);
-    const blank = raw.length === 0 || /^[ \t]+$/.test(raw);
-    if (blank) {
-      // keep blank lines inside the block scalar
-    } else {
-      const leading = raw.match(/^[ \t]*/)[0].length;
-      if (minBlockIndent === null) {
-        if (leading > keyIndent) {
-          minBlockIndent = keyIndent + 1;
-        } else if (
-          leading > baseIndent
-          && !/^[ \t]*-(?:[ \t]|$)/.test(raw)
-          && !/^[ \t]*(?:["'][^"'\r\n]+["']|[^:\s#][^:\r\n]*)\s*:(?:[ \t]|$)/.test(raw)
-        ) {
-          minBlockIndent = leading;
-        } else {
-          break;
-        }
-      }
-      if (leading >= minBlockIndent) {
-        hasContent = true;
-      } else {
-        break;
-      }
-    }
-    pos = hasNl ? eol + 1 : text.length;
-    endsWithNewline = hasNl;
-  }
-  if (!hasContent) return null;
-  return {
-    consumed: pos,
-    replaced: `${prefix}${quote}${keyMatch[3]}${quote}: [REDACTED]${endsWithNewline ? (cr ? "\r\n" : "\n") : ""}`,
-  };
-}
-
-const YAML_BLOCK_KEY_RE = /^(?:authorization|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bot[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|private[_-]?key|password|passwd|secret|token)$/i;
-
-function redactYamlBlockScalars(input) {
-  const text = String(input ?? "");
-  let out = "";
-  let pos = 0;
-  let hits = 0;
-  while (pos < text.length) {
-    const probe = redactYamlBlockScalar(text.slice(pos), YAML_BLOCK_KEY_RE);
-    if (!probe) {
-      const lineTerm = text.indexOf("\n", pos);
-      const end = lineTerm === -1 ? text.length : lineTerm + 1;
-      out += text.slice(pos, end);
-      pos = end;
-      continue;
-    }
-    out += probe.replaced;
-    pos += probe.consumed;
-    hits += 1;
-  }
-  return { text: out, hits };
-}
-
-const REDACTED_PATH_TOKEN = "<PATH>";
-
-const PATH_RULES = [
-  {
-    // Backtick-quoted UNC paths may contain spaces: `\\srv\share\dir name\a.txt`
-    re: /`((?:\\\\|\/\/)[^`\r\n]+)`/g,
-    replace: "`<PATH>`",
-  },
-  {
-    // Windows inline-code paths may contain spaces: `C:\Users\alice\My Docs\a.txt`
-    re: /`([A-Za-z]:[\\/](?:[^`\\\r\n]|\\[^`\r\n])+)`/g,
-    replace: "`<PATH>`",
-  },
-  {
-    // Quoted UNC / forward-slash UNC paths: "\\server\share\dir name\a.txt"
-    re: /(["'])((?:\\\\|\/\/)[^\r\n"']+?)\1/g,
-    replace: "$1<PATH>$1",
-  },
-  {
-    re: /(["'])((?:\/(?:Users|Volumes|private|home|var|opt|etc|srv|mnt|media|tmp|workspace)\/|\/root\/|[A-Za-z]:[\\/])[^"'\r\n]+)\1/g,
-    replace: "$1<PATH>$1",
-  },
-  {
-    re: /(?<=^|[\s=:(["'`,;*]|file:\/\/)\/(?:Users|Volumes|private|mnt|media|opt|srv|etc|tmp|workspace)\/[^\s"'`<>\\]*/g,
-    replace: REDACTED_PATH_TOKEN,
-  },
-  {
-    re: /(?<=^|[\s=:(["'`,;*]|file:\/\/)(?:\/(?:home|var)\/[^\s"'`<>\\]*|\/root(?:\/[^\s"'`<>\\]*)?)/g,
-    replace: REDACTED_PATH_TOKEN,
-  },
-  {
-    // Bare UNC: \\server\share\a.txt (quoted variant already handled above)
-    re: /(?<=^|[\s=:(["'`,;*])\\\\(?:[^\s"'`<>|\\]+\\{1,2})+[^\s"'`<>|\\]+/g,
-    replace: REDACTED_PATH_TOKEN,
-  },
-  {
-    // Forward-slash UNC, must not swallow https:// URLs
-    re: /(?<=^|[\s=:(["'`,;*])(?<![A-Za-z][A-Za-z0-9+.-]{0,31}:)\/\/[^\s"'`<>|/]+\/[^\s"'`<>|/]+(?:\/[^\s"'`<>|/]+)*/g,
-    replace: REDACTED_PATH_TOKEN,
-  },
-  {
-    re: /(?<=^|[\s=:(["'`,;*])[A-Za-z]:[\\/](?:[^\s"'`<>:]*[\\/])*[^\s"'`<>:]+/g,
-    replace: REDACTED_PATH_TOKEN,
-  },
-];
-
-const JSON_SENSITIVE_KEY_RE = /^(?:authorization|proxy[_-]?authorization|x[_-]?api[_-]?key|x[_-]?auth[_-]?token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|bot[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|private[_-]?key|credentials?|cookie|password|passwd|secret|token)$/i;
-
-function findJsonSpanEnd(text, start) {
-  const open = text[start];
-  if (open !== "{" && open !== "[") return -1;
-  let depth = 0;
-  let inString = false;
-  for (let i = start; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inString) {
-      if (ch === "\\") {
-        i += 1;
-        continue;
-      }
-      if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    if (ch === "{" || ch === "[") {
-      depth += 1;
-    } else if (ch === "}" || ch === "]") {
-      depth -= 1;
-      if (depth === 0) return i + 1;
-      if (depth < 0) return -1;
-    }
-  }
-  return -1;
-}
-
-function redactJsonSpans(text, options, pureRedactedRe) {
-  const jsonDepth = Number(options?._jsonDepth) || 0;
-  if (jsonDepth >= 6 || (!text.includes("{") && !text.includes("["))) {
-    return { text, secretHits: 0, pathHits: 0, categories: {}, placeholders: [] };
-  }
-  let marker = "\uE000EKDJSON";
-  while (text.includes(marker)) marker += "_";
-  const placeholders = [];
-  let secretHits = 0;
+function redactLocalPaths(text) {
+  const root = String.raw`(?:/(?:Users|Volumes|private|home|var|opt|etc|srv|mnt|media|tmp|workspace|root)/|[A-Z]:[\\/]|\\\\|(?<![A-Z0-9+.-]:)//(?=[^/\s]{1,255}/))`;
+  const quoted = new RegExp(String.raw`(?<=["'\x60])${root}[^\r\n"'\x60<>|]*`, "gi");
+  const bare = new RegExp(String.raw`(?<=^|[\s=:(\["'\x60,;*]|file://)${root}[^\s"'\x60<>|]*`, "gi");
   let pathHits = 0;
-  const categories = {};
-  let out = "";
-  let i = 0;
-  let copiedFrom = 0;
-
-  const skipJsonWs = (raw, p) => {
-    while (p < raw.length && (raw[p] === " " || raw[p] === "\t" || raw[p] === "\r" || raw[p] === "\n")) p += 1;
-    return p;
+  const mask = () => {
+    pathHits += 1;
+    return "<PATH>";
   };
-  const readJsonStrEnd = (raw, p) => {
-    let j = p + 1;
-    while (j < raw.length) {
-      if (raw[j] === "\\") { j += 2; continue; }
-      if (raw[j] === '"') return j + 1;
-      j += 1;
-    }
-    return raw.length;
-  };
-  const redactValidJsonInPlace = raw => {
-    const edits = [];
-    const stack = [{ kind: "value", parentKey: "", inSensitive: false }];
-    let p = 0;
-
-    const redactKeyToken = (keyStart, keyEnd) => {
-      const key = JSON.parse(raw.slice(keyStart, keyEnd));
-      const subKey = redactSensitiveContent(key, { ...options, _jsonDepth: jsonDepth + 1 });
-      if (subKey.secretHits > 0) {
-        secretHits += subKey.secretHits;
-        for (const [ck, count] of Object.entries(subKey.categories || {})) {
-          categories[ck] = (categories[ck] || 0) + count;
-        }
-      }
-      if (subKey.pathHits > 0) {
-        pathHits += subKey.pathHits;
-      }
-      if (subKey.text !== key) {
-        edits.push({ start: keyStart, end: keyEnd, replacement: JSON.stringify(subKey.text) });
-      }
-      return key;
-    };
-
-    while (stack.length > 0) {
-      const frame = stack.pop();
-      p = skipJsonWs(raw, p);
-      if (p >= raw.length) break;
-      if (frame.kind === "objNext") {
-        if (raw[p] === ",") {
-          p = skipJsonWs(raw, p + 1);
-          const keyEnd = readJsonStrEnd(raw, p);
-          const key = redactKeyToken(p, keyEnd);
-          p = skipJsonWs(raw, keyEnd);
-          if (raw[p] === ":") p += 1;
-          stack.push({ kind: "objNext", inSensitive: frame.inSensitive });
-          stack.push({ kind: "value", parentKey: key, inSensitive: frame.inSensitive });
-        } else if (raw[p] === "}") {
-          p += 1;
-        }
-        continue;
-      }
-      if (frame.kind === "arrNext") {
-        if (raw[p] === ",") {
-          p += 1;
-          stack.push({ kind: "arrNext", inSensitive: frame.inSensitive });
-          stack.push({ kind: "value", parentKey: "", inSensitive: frame.inSensitive });
-        } else if (raw[p] === "]") {
-          p += 1;
-        }
-        continue;
-      }
-      const isSensitive = Boolean(frame.inSensitive || (frame.parentKey && JSON_SENSITIVE_KEY_RE.test(frame.parentKey)));
-      const c = raw[p];
-      if (c === '"') {
-        const end = readJsonStrEnd(raw, p);
-        const val = JSON.parse(raw.slice(p, end));
-        if (isSensitive) {
-          if (!pureRedactedRe.test(val.trim())) {
-            secretHits += 1;
-            categories.json_secret = (categories.json_secret || 0) + 1;
-            edits.push({ start: p, end, replacement: '"[REDACTED]"' });
-          }
-        } else {
-          const sub = redactSensitiveContent(val, { ...options, _jsonDepth: jsonDepth + 1 });
-          if (sub.secretHits > 0) {
-            secretHits += sub.secretHits;
-            for (const [k, count] of Object.entries(sub.categories || {})) {
-              categories[k] = (categories[k] || 0) + count;
-            }
-          }
-          if (sub.pathHits > 0) {
-            pathHits += sub.pathHits;
-          }
-          if (sub.text !== val) {
-            edits.push({ start: p, end, replacement: JSON.stringify(sub.text) });
-          }
-        }
-        p = end;
-        continue;
-      }
-      if (c === "{") {
-        p = skipJsonWs(raw, p + 1);
-        if (raw[p] === "}") {
-          p += 1;
-          continue;
-        }
-        const keyEnd = readJsonStrEnd(raw, p);
-        const key = redactKeyToken(p, keyEnd);
-        p = skipJsonWs(raw, keyEnd);
-        if (raw[p] === ":") p += 1;
-        stack.push({ kind: "objNext", inSensitive: isSensitive });
-        stack.push({ kind: "value", parentKey: key, inSensitive: isSensitive });
-        continue;
-      }
-      if (c === "[") {
-        p = skipJsonWs(raw, p + 1);
-        if (raw[p] === "]") {
-          p += 1;
-          continue;
-        }
-        stack.push({ kind: "arrNext", inSensitive: isSensitive });
-        stack.push({ kind: "value", parentKey: "", inSensitive: isSensitive });
-        continue;
-      }
-      const primStart = p;
-      while (p < raw.length && !/[\s,}\]]/.test(raw[p])) p += 1;
-      const primRaw = raw.slice(primStart, p);
-      if (
-        isSensitive
-        && (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(primRaw) || /^(?:true|false|null)$/.test(primRaw))
-      ) {
-        secretHits += 1;
-        categories.json_secret = (categories.json_secret || 0) + 1;
-        edits.push({ start: primStart, end: p, replacement: '"[REDACTED]"' });
-      }
-    }
-    if (edits.length === 0) return raw;
-    let built = "";
-    let cur = 0;
-    for (const e of edits) {
-      built += raw.slice(cur, e.start) + e.replacement;
-      cur = e.end;
-    }
-    return built + raw.slice(cur);
-  };
-
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === "{" || ch === "[") {
-      const end = findJsonSpanEnd(text, i);
-      if (end > i + 1) {
-        const raw = text.slice(i, end);
-        let ok = false;
-        try {
-          const parsed = JSON.parse(raw);
-          ok = Boolean(parsed && typeof parsed === "object");
-        } catch {
-          ok = false;
-        }
-        if (ok) {
-          const serialized = redactValidJsonInPlace(raw);
-          const token = `${marker}${placeholders.length}\uE001`;
-          placeholders.push({ token, replacement: serialized });
-          out += text.slice(copiedFrom, i) + token;
-          copiedFrom = end;
-          i = end;
-          continue;
-        }
-      }
-    }
-    i += 1;
-  }
-
-  if (placeholders.length === 0) {
-    return { text, secretHits: 0, pathHits: 0, categories: {}, placeholders: [] };
-  }
-  out += text.slice(copiedFrom);
-  return { text: out, secretHits, pathHits, categories, placeholders };
+  return { text: text.replace(quoted, mask).replace(bare, mask), pathHits };
 }
 
-export function redactSensitiveContent(input, options = {}) {
-  const redactPaths = options?.redactPaths !== false;
-  let text = String(input ?? "");
-  let secretHits = 0;
-  let pathHits = 0;
-  const categories = {};
-
-  const PURE_REDACTED_VALUE_RE = /^(?:(?:Bearer|Basic|Token|Digest)\s+)?["']?\[REDACTED(?:_[A-Z_]+)?\]["']?$/i;
-
-  const blockResult = redactYamlBlockScalars(text);
-  text = blockResult.text;
-  if (blockResult.hits > 0) {
-    secretHits += blockResult.hits;
-    categories.yaml_block_secret = (categories.yaml_block_secret || 0) + blockResult.hits;
-  }
-
-  const jsonResult = redactJsonSpans(text, options, PURE_REDACTED_VALUE_RE);
-  text = jsonResult.text;
-  if (jsonResult.secretHits > 0) {
-    secretHits += jsonResult.secretHits;
-    for (const [k, count] of Object.entries(jsonResult.categories)) {
-      categories[k] = (categories[k] || 0) + count;
-    }
-  }
-  if (jsonResult.pathHits > 0) {
-    pathHits += jsonResult.pathHits;
-  }
-
-  const LEAD_VALUE_CATEGORIES = new Set(["yaml_secret", "json_secret", "kv_secret", "cli_flag_secret", "url_query_secret"]);
-  const QUOTED_REDACTED_DELIM_RE = /^(["'])(?:(?:Bearer|Basic|Token|Digest)\s+)?\[REDACTED(?:_[A-Z_]+)?\]\1(?=[ \t]*(?:[,}\];]|$)|[ \t]+#)/i;
-  for (const rule of SECRET_RULES) {
-    rule.re.lastIndex = 0;
-    text = text.replace(rule.re, (...args) => {
-      const match = args[0];
-      if (LEAD_VALUE_CATEGORIES.has(rule.category)) {
-        const lead = String(args[1] ?? "");
-        const rawVal = match.slice(lead.length).trim();
-        const unquoted = (
-          rawVal.length >= 2
-          && ((rawVal[0] === '"' && rawVal[rawVal.length - 1] === '"')
-            || (rawVal[0] === "'" && rawVal[rawVal.length - 1] === "'"))
-        ) ? rawVal.slice(1, -1).trim() : rawVal;
-        if (
-          PURE_REDACTED_VALUE_RE.test(unquoted)
-          || (rule.category === "yaml_secret" && QUOTED_REDACTED_DELIM_RE.test(rawVal))
-        ) {
-          return match;
-        }
-      } else if (match.includes("[REDACTED")) {
-        return match;
-      }
-      const replacement = typeof rule.replace === "function"
-        ? rule.replace(...args)
-        : rule.replace.replace(/\$(\d)/g, (_, idx) => {
-            const group = args[Number(idx)];
-            return group === undefined ? "" : String(group);
-          });
-      if (replacement === match) return match;
-      if (!match.includes("[REDACTED")) {
-        secretHits += 1;
-        categories[rule.category] = (categories[rule.category] || 0) + 1;
-      }
-      return replacement;
-    });
-  }
-
-  for (const [category, leadRe] of [
-    ["kv_secret", SHELL_KV_LEAD_RE],
-    ["cli_flag_secret", SHELL_CLI_FLAG_LEAD_RE],
-  ]) {
-    const shellRes = redactShellSecretValues(text, leadRe, PURE_REDACTED_VALUE_RE);
-    text = shellRes.text;
-    if (shellRes.hits > 0) {
-      secretHits += shellRes.hits;
-      categories[category] = (categories[category] || 0) + shellRes.hits;
-    }
-  }
-
-  if (redactPaths) {
-    for (const rule of PATH_RULES) {
-      rule.re.lastIndex = 0;
-      text = text.replace(rule.re, (...args) => {
-        const match = args[0];
-        if (match.includes(REDACTED_PATH_TOKEN)) return match;
-        pathHits += 1;
-        if (typeof rule.replace === "function") {
-          return rule.replace(...args);
-        }
-        return rule.replace.replace(/\$(\d)/g, (_, idx) => {
-          const group = args[Number(idx)];
-          return group === undefined ? "" : String(group);
-        });
-      });
-    }
-  }
-
-  for (const item of jsonResult.placeholders) {
-    if (text.includes(item.token)) {
-      text = text.split(item.token).join(item.replacement);
-    }
-  }
-
-  return {
-    text,
-    totalHits: secretHits + pathHits,
-    secretHits,
-    pathHits,
-    categories,
-  };
-}
-
-// A truncated excerpt may keep a private-key header while losing its body and
-// terminator, which would still leak the key type. Redact any dangling
-// header after slicing rather than before.
-export function stripTruncatedPrivateKeyHead(text) {
-  const re = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/;
-  const match = String(text ?? "").match(re);
-  if (!match) return { text: String(text ?? ""), hits: 0 };
-  return {
-    text: String(text ?? "").replace(re, "[REDACTED_PRIVATE_KEY]"),
-    hits: 1,
-  };
-}
-
-export function redactAndTruncate(input, maxChars = MAX_BOOKMARK_EXCERPT, options = {}) {
-  const limit = Math.max(0, Math.floor(Number(maxChars) || 0));
-  const full = redactSensitiveContent(input, options);
-  if (full.text.length <= limit) {
-    return full;
-  }
-  let text = full.text.slice(0, limit);
-  let extraHits = 0;
-  const head = stripTruncatedPrivateKeyHead(text);
-  if (head.hits > 0) {
-    text = head.text;
-    extraHits += head.hits;
-  }
-  const dangling = text.match(/\[REDACTED[A-Z_]*$/);
-  if (dangling) {
-    text = text.slice(0, text.length - dangling[0].length);
-    extraHits += 1;
-  }
-  return {
-    text,
-    totalHits: full.totalHits + extraHits,
-    secretHits: full.secretHits + extraHits,
-    pathHits: full.pathHits,
-    categories: full.categories,
-  };
+function redactContent(redactor, input, redactPaths = true) {
+  const raw = String(input ?? "");
+  const safe = redactor.text(raw);
+  const paths = redactPaths ? redactLocalPaths(safe) : { text: safe, pathHits: 0 };
+  const countMasks = text => text.match(/\[REDACTED\]/g)?.length ?? 0;
+  const secretHits = safe === raw ? 0 : Math.max(1, countMasks(safe) - countMasks(raw));
+  return { ...paths, secretHits };
 }
 
 export function extractTemplateVariables(body) {
@@ -1327,7 +237,7 @@ export function normalizeSnippetStore(raw) {
   return { seeded: true, items };
 }
 
-function normalizeBookmarks(raw) {
+function normalizeBookmarks(raw, redactor) {
   const source = Array.isArray(raw) ? raw : (Array.isArray(raw?.items) ? raw.items : []);
   const out = [];
   const seen = new Set();
@@ -1338,15 +248,15 @@ function normalizeBookmarks(raw) {
     const excerptRaw = String(item.excerpt ?? item.redactedExcerpt ?? "").trim();
     if (!excerptRaw) continue;
     seen.add(id);
-    const redacted = redactSensitiveContent(excerptRaw.slice(0, MAX_BOOKMARK_EXCERPT), { redactPaths: false });
+    const excerpt = redactor.text(excerptRaw).slice(0, MAX_BOOKMARK_EXCERPT);
     out.push({
       id,
       sessionId: cleanString(item.sessionId, 128),
-      sessionTitle: cleanString(item.sessionTitle, 100) || "未命名会话",
+      sessionTitle: cleanString(redactor.text(String(item.sessionTitle || "")), 100) || "未命名会话",
       messageId: cleanString(item.messageId, 128),
       role: item.role === "user" ? "user" : "assistant",
-      excerpt: redacted.text,
-      note: cleanString(redactSensitiveContent(item.note || "", { redactPaths: false }).text, 240),
+      excerpt,
+      note: cleanString(redactor.text(String(item.note || "")), 240),
       tags: normalizeTags(item.tags),
       createdAt: Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : Date.now(),
     });
@@ -1374,8 +284,8 @@ export function buildRedactedMarkdown({
   redactPaths = true,
   includeMeta = true,
   exportedAt = new Date(),
-} = {}) {
-  const safeTitleRes = redactSensitiveContent(title || "KimiCode+ 会话摘录", { redactPaths });
+} = {}, redactor) {
+  const safeTitleRes = redactContent(redactor, title || "KimiCode+ 会话摘录", redactPaths);
   let secretHits = safeTitleRes.secretHits;
   let pathHits = safeTitleRes.pathHits;
   const blocks = [];
@@ -1385,7 +295,7 @@ export function buildRedactedMarkdown({
     const dt = exportedAt instanceof Date ? exportedAt : new Date(exportedAt);
     const iso = Number.isNaN(dt.getTime()) ? "" : dt.toISOString().replace("T", " ").slice(0, 19);
     const metaParts = [];
-    if (sessionId) metaParts.push(`会话 ID: \`${String(sessionId).slice(0, 24)}\``);
+    if (sessionId) metaParts.push(`会话 ID: \`${redactor.text(String(sessionId)).slice(0, 24)}\``);
     if (iso) metaParts.push(`导出时间: ${iso}`);
     metaParts.push("来源: KimiCode+ 会话摘录（已自动脱敏）");
     blocks.push(`> ${metaParts.join(" · ")}`);
@@ -1397,20 +307,20 @@ export function buildRedactedMarkdown({
     const roleLabel = msg?.role === "user" ? "用户" : "助手";
     const headingParts = [`## ${index + 1}. ${roleLabel}`];
     if (msg?.sessionTitle && !sessionId) {
-      const st = redactSensitiveContent(msg.sessionTitle, { redactPaths });
+      const st = redactContent(redactor, msg.sessionTitle, redactPaths);
       secretHits += st.secretHits;
       pathHits += st.pathHits;
       headingParts.push(`（${st.text}）`);
     }
     blocks.push(headingParts.join(""));
     if (msg?.note) {
-      const noteRes = redactSensitiveContent(msg.note, { redactPaths });
+      const noteRes = redactContent(redactor, msg.note, redactPaths);
       secretHits += noteRes.secretHits;
       pathHits += noteRes.pathHits;
       blocks.push(`> 备注：${noteRes.text}`);
       blocks.push("");
     }
-    const bodyRes = redactSensitiveContent(msg?.text ?? msg?.excerpt ?? "", { redactPaths });
+    const bodyRes = redactContent(redactor, msg?.text ?? msg?.excerpt ?? "", redactPaths);
     secretHits += bodyRes.secretHits;
     pathHits += bodyRes.pathHits;
     blocks.push(bodyRes.text || "（空内容）");
@@ -1419,7 +329,7 @@ export function buildRedactedMarkdown({
 
   if (secretHits > 0 || pathHits > 0) {
     blocks.push("---");
-    blocks.push(`_自动脱敏审计：已脱敏 ${secretHits} 处敏感凭据、${pathHits} 处本机路径。_`);
+    blocks.push(`_自动脱敏审计：应用 ${secretHits} 处凭据掩码，隐藏 ${pathHits} 处本机路径。_`);
   }
 
   return {
@@ -1779,7 +689,7 @@ function drawRoundedRect(ctx2d, x, y, w, h, r) {
   ctx2d.closePath();
 }
 
-function renderShareCardToCanvas(canvas, { title, messages, stats, scheme = "dark", redactPaths = true }) {
+function renderShareCardToCanvas(canvas, { title, messages, stats, scheme = "dark", redactPaths = true }, redactor) {
   if (!canvas || typeof canvas.getContext !== "function") return false;
   const dpr = Math.min(2, Math.max(1, Number(canvas.ownerDocument?.defaultView?.devicePixelRatio) || 2));
   const logicalW = 720;
@@ -1828,7 +738,7 @@ function renderShareCardToCanvas(canvas, { title, messages, stats, scheme = "dar
   measureCtx.font = "14px -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif";
 
   const previewItems = (Array.isArray(messages) ? messages : []).slice(0, 6).map(item => {
-    const clean = redactSensitiveContent(item?.text ?? item?.excerpt ?? "", { redactPaths }).text;
+    const clean = redactContent(redactor, item?.text ?? item?.excerpt ?? "", redactPaths).text;
     const lines = wrapCanvasText(measureCtx, clean, cardW - 56, 7);
     return {
       role: item?.role === "user" ? "user" : "assistant",
@@ -1836,7 +746,7 @@ function renderShareCardToCanvas(canvas, { title, messages, stats, scheme = "dar
     };
   });
 
-  const safeTitle = redactSensitiveContent(title || "KimiCode+ 对话摘录", { redactPaths }).text.slice(0, 44);
+  const safeTitle = redactContent(redactor, title || "KimiCode+ 对话摘录", redactPaths).text.slice(0, 44);
   const headerH = 92;
   const footerH = 56;
   const lineH = 22;
@@ -1912,7 +822,7 @@ function renderShareCardToCanvas(canvas, { title, messages, stats, scheme = "dar
 
   const footerY = logicalH - footerH;
   const sealText = stats && stats.totalHits > 0
-    ? `自动脱敏已启用 · 已隐藏 ${stats.secretHits} 处凭据 / ${stats.pathHits} 处路径`
+    ? `自动脱敏已启用 · 已应用 ${stats.secretHits} 处凭据掩码 / ${stats.pathHits} 处路径`
     : "自动脱敏已启用 · 未检出明文凭据";
   drawRoundedRect(ctx2d, padX, footerY, cardW, 30, 8);
   ctx2d.fillStyle = palette.sealBg;
@@ -2315,6 +1225,7 @@ const STYLES = `
 `;
 
 export async function activate(ctx) {
+  const redactor = ctx.redact;
   let disposed = false;
   const cleanups = [];
   const styleNodes = new Set();
@@ -2784,11 +1695,11 @@ export async function activate(ctx) {
         loadedBookmarks.push(legacyChunk);
       }
       if (loadedBookmarks.length > 0) {
-        state.bookmarks = normalizeBookmarks(loadedBookmarks);
+        state.bookmarks = normalizeBookmarks(loadedBookmarks, redactor);
       } else if (isInitializedIndex(bookmarkIndex)) {
         state.bookmarks = [];
       } else if (legacyBookmarkItems) {
-        state.bookmarks = normalizeBookmarks(legacyBookmarkItems);
+        state.bookmarks = normalizeBookmarks(legacyBookmarkItems, redactor);
       }
 
       if (legacyPromptItems && isInitializedIndex(promptIndex)) {
@@ -2886,7 +1797,7 @@ export async function activate(ctx) {
       ]);
       if (disposed || seq !== sessionLoadSeq) return;
       if (seq !== sessionLoadSeq) return;
-      const title = cleanString(view?.session?.title || view?.title, 100) || `会话 ${sid.slice(0, 8)}`;
+      const title = cleanString(redactor.text(String(view?.session?.title || view?.title || "")), 100) || `会话 ${sid.slice(0, 8)}`;
       const msgs = extractSessionMessages(view, historyPage);
       if (state.requestedSessionId !== sid) return;
       state.currentSessionId = sid;
@@ -3497,7 +2408,7 @@ export async function activate(ctx) {
       for (const msg of recent) {
         const opt = doc.createElement("option");
         opt.value = msg.id;
-        const preview = redactSensitiveContent(msg.text.replace(/\s+/g, " "), { redactPaths: false }).text.slice(0, 56);
+        const preview = redactor.text(msg.text).replace(/\s+/g, " ").slice(0, 56);
         opt.textContent = `[${msg.role === "user" ? "用户" : "助手"}] ${preview}`;
         if (msg.id === state.bookmarkDraftMessageId) opt.selected = true;
         sel.appendChild(opt);
@@ -3532,15 +2443,15 @@ export async function activate(ctx) {
         }
         const msg = state.currentMessages.find(m => m.id === state.bookmarkDraftMessageId);
         if (!msg) return;
-        const clean = redactAndTruncate(msg.text, MAX_BOOKMARK_EXCERPT, { redactPaths: false });
-        const cleanNote = redactSensitiveContent(state.bookmarkDraftNote, { redactPaths: false }).text;
+        const clean = redactContent(redactor, msg.text, false);
+        const cleanNote = redactor.text(state.bookmarkDraftNote);
         const bm = {
           id: generateId("bm"),
           sessionId: state.loadedSessionId,
           sessionTitle: state.currentSessionTitle || `会话 ${state.loadedSessionId.slice(0, 8)}`,
           messageId: msg.id,
           role: msg.role,
-          excerpt: clean.text,
+          excerpt: clean.text.slice(0, MAX_BOOKMARK_EXCERPT),
           note: cleanString(cleanNote, 240),
           tags: normalizeTags(state.bookmarkDraftTags),
           createdAt: Date.now(),
@@ -3564,7 +2475,7 @@ export async function activate(ctx) {
         setNotice(
           "ok",
           clean.secretHits > 0
-            ? `已收藏书签（保存前自动脱敏 ${clean.secretHits} 处敏感凭据）。`
+            ? `已收藏书签（保存前应用 ${clean.secretHits} 处凭据掩码）。`
             : "已收藏到跨会话消息书签。",
         );
       });
@@ -3734,7 +2645,7 @@ export async function activate(ctx) {
         ctx.log?.("warn", `保存导出偏好失败：${err?.message || err}`);
       });
     });
-    pathToggle.append(pathBox, el(doc, "span", "", "同时将本机用户路径脱敏为 ~/（敏感凭据始终强制脱敏）"));
+    pathToggle.append(pathBox, el(doc, "span", "", "同时将本机路径替换为 <PATH>（敏感凭据始终脱敏）"));
     controls.appendChild(pathToggle);
 
     if (state.exportSource === "session" && !canUseLoadedSession()) {
@@ -3779,7 +2690,7 @@ export async function activate(ctx) {
           else state.exportSelectedIds.delete(msg.id);
           notifyAll();
         });
-        const cleanLine = redactSensitiveContent(msg.text.replace(/\s+/g, " "), { redactPaths: state.exportRedactPaths }).text.slice(0, 64);
+        const cleanLine = redactContent(redactor, msg.text, state.exportRedactPaths).text.replace(/\s+/g, " ").slice(0, 64);
         row.append(cb, el(doc, "span", "", `[${msg.role === "user" ? "用户" : "助手"}] ${cleanLine}`));
         listBox.appendChild(row);
       }
@@ -3802,7 +2713,7 @@ export async function activate(ctx) {
       sessionId: state.exportSource === "session" && sessionReady ? state.loadedSessionId : "",
       messages: chosen,
       redactPaths: state.exportRedactPaths,
-    });
+    }, redactor);
 
     const auditBar = el(doc, "div", "ekdp-snip-badge ekdp-snip-badge--ok");
     auditBar.style.padding = "6px 10px";
@@ -3814,7 +2725,7 @@ export async function activate(ctx) {
         "span",
         "",
         built.stats.totalHits > 0
-          ? `导出前审计：已自动脱敏 ${built.stats.secretHits} 处敏感凭据 · ${built.stats.pathHits} 处本机路径`
+          ? `导出前审计：已应用 ${built.stats.secretHits} 处凭据掩码 · ${built.stats.pathHits} 处本机路径`
           : "导出前审计：已启用脱敏保护，当前选中内容未检出明文凭据",
       ),
     );
@@ -3924,7 +2835,7 @@ export async function activate(ctx) {
         stats: built.stats,
         scheme: state.exportCardScheme,
         redactPaths: state.exportRedactPaths,
-      });
+      }, redactor);
       canvasWrap.appendChild(canvas);
 
       const pngBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-btn--primary ekdp-snip-btn--xs");

@@ -41,1048 +41,6 @@ const SHELL_TOOL_NAMES = new Set([
   "command",
 ]);
 
-const REDACTED = "[REDACTED]";
-
-const SECRET_PARAM_NAMES = new Set([
-  "token", "key", "apikey", "api_key", "apisecret", "api_secret", "secret",
-  "password", "passwd", "pwd", "auth", "authorization", "access_token",
-  "refresh_token", "id_token", "sig", "sign", "signature", "bearer",
-  "session", "sessionid", "session_id", "cookie", "client_secret",
-  "private_key", "accesskey", "access_key", "credential", "credentials",
-]);
-
-const SECRET_ENV_KEY_RE = /(?:^|[_-])(?:token|apikey|api_key|key|secret|password|passwd|pass|auth|credential|cookie|session|signature|sig|private|privatekey)(?:$|[_-])/i;
-
-// Sensitive tool-parameter keys (case-, underscore-, dash- and camel-insensitive),
-// plus statistical keys that contain "token" but are NOT sensitive.
-const NON_SENSITIVE_PARAM_KEYS = new Set([
-  "maxtokens", "max_tokens", "inputtokens", "input_tokens", "outputtokens",
-  "output_tokens", "totaltokens", "total_tokens", "cachereadtokens",
-  "cache_read_tokens", "cachewritetokens", "cache_write_tokens",
-  "tokencount", "token_count", "tokenusage", "token_usage", "tokenlimit",
-  "token_limit", "maxoutputtokens", "max_output_tokens", "budgettokens",
-  "budget_tokens", "reasoningtokens", "reasoning_tokens",
-]);
-
-const SECRET_PARAM_KEY_RE = new RegExp(
-  "^(?:"
-  + [
-    "api[-_]?keys?",
-    "tokens?",
-    "secrets?",
-    "passw(?:or)?ds?",
-    "passwd",
-    "pwd",
-    "auth(?:orization)?",
-    "bearers?",
-    "cookies?",
-    "credentials?",
-    "private[-_]?keys?",
-    "access[-_]?keys?",
-    "session[-_]?ids?",
-    "client[-_]?secrets?",
-    "dsn",
-    "connection[-_]?strings?",
-    "webhooks?(_?url)?",
-    "signings?(?:key|secret)?",
-    "signature",
-    "access[-_]?token",
-    "refresh[-_]?token",
-    "id[-_]?token",
-    "secret[-_]?key",
-    "keys?_(?:access|secret)",
-  ].join("|")
-  + ")$",
-  "i",
-);
-
-function isSensitiveParamKey(key) {
-  const clean = String(key ?? "").trim();
-  if (!clean) return false;
-  if (NON_SENSITIVE_PARAM_KEYS.has(clean.toLowerCase())) return false;
-  if (SECRET_PARAM_NAMES.has(clean.toLowerCase().replace(/[-_.]/g, ""))) return true;
-  if (SECRET_ENV_KEY_RE.test(clean)) return true;
-  return SECRET_PARAM_KEY_RE.test(clean);
-}
-
-const SENSITIVE_LITERAL_LIMIT = 64;
-const MIN_SENSITIVE_LITERAL_LENGTH = 4;
-let sensitiveLiteralBudget = SENSITIVE_LITERAL_LIMIT;
-const collectedSensitiveLiterals = new Set();
-// Values that a sensitive-key check already identified as credentials in the
-// current call (even 1–3 chars) are masked EXACTLY wherever they could surface:
-// error codes, message bodies, Markdown/UI output. The generic literal set
-// keeps a length floor to avoid censoring prose, but this set has none.
-const identifiedSensitiveValues = new Set();
-
-// Statistical keys that merely count tokens and never hold credentials; the
-// generic `key: value` scrubber must leave them intact inside free-form text.
-const NON_SENSITIVE_KV_KEYS = new Set([
-  "max_tokens", "maxtokens", "input_tokens", "inputtokens", "output_tokens",
-  "outputtokens", "total_tokens", "totaltokens", "cache_read_tokens",
-  "cachereadtokens", "cache_write_tokens", "cachewritetokens", "token_count",
-  "tokencount", "token_usage", "tokenusage", "token_limit", "tokenlimit",
-  "budget_tokens", "budgettokens", "reasoning_tokens", "reasoningtokens",
-  "prompt_tokens", "prompttokens", "completion_tokens", "completiontokens",
-  "context_tokens", "contexttokens", "thinking_tokens", "thinkingtokens",
-]);
-
-function isNonSensitiveKvKey(key) {
-  return NON_SENSITIVE_KV_KEYS.has(String(key ?? "").toLowerCase().replace(/[-_.]/g, "_"));
-}
-
-// Generic `key: value` / `key="value"` credential pairs inside free-form
-// strings such as argument dumps or error bodies echoing `apiKey: <value>`.
-const STRING_SENSITIVE_KV_HEAD_RE = /(^|[\s{[,;|(="'])(["']?(?:[\w$-]+\.)*(?:proxy[_-]?authorization|x[_-]?api[_-]?key|x[_-]?auth[_-]?token|api[_-]?key|apikey|api[_-]?secret|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|authorization|credential|credentials|session[_-]?id|sessionid|password|passwd|pwd|webhook[_-]?url|webhook|signing[_-]?key|signing[_-]?secret|signature|dsn|cookie|secret|token|bearer)["']?)\s*([:=])(\s*)/gi;
-const KV_SCHEME_PREFIX_Y_RE = /(bearer|basic|token)[ \t]+/iy;
-const KV_OPENING_LINE_PREFIX_RE = /(?:^|[\s{[,;|(])["']?(?:[\w$-]+\.)*[\w$-]+["']?\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?$/i;
-const KV_NEXT_KEY_LINE_Y_RE = /(?:"[\w$.-]+"|'[\w$.-]+'|[\w$.-]+)\s*[:=]/y;
-
-function isJsonNextKeyAt(str, quotePos, lineEnd) {
-  const q = str[quotePos];
-  if (q !== '"' && q !== "'") return false;
-  const closeQ = str.indexOf(q, quotePos + 1);
-  if (closeQ === -1 || closeQ >= lineEnd) return false;
-  let k = closeQ + 1;
-  while (k < lineEnd && (str[k] === " " || str[k] === "\t")) k += 1;
-  return k < lineEnd && str[k] === ":";
-}
-
-function isQuoteCloseFollow(str, quoteIdx) {
-  const nextCh = str[quoteIdx + 1];
-  return nextCh === undefined
-    || /[\s,;}\])|&<>!?:。，；！？]/.test(nextCh)
-    || (nextCh === "." && !/[A-Za-z0-9_$]/.test(str[quoteIdx + 2] || ""));
-}
-
-const UNICODE_WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
-
-function isInchQuote(str, from, quoteIdx) {
-  if (quoteIdx <= from || !isQuoteCloseFollow(str, quoteIdx)) return false;
-  let numStart = quoteIdx;
-  let dotCount = 0;
-  while (numStart > from) {
-    const ch = str[numStart - 1];
-    if (ch >= "0" && ch <= "9") {
-      numStart -= 1;
-    } else if (ch === "." && dotCount === 0 && numStart < quoteIdx) {
-      dotCount += 1;
-      numStart -= 1;
-    } else {
-      break;
-    }
-  }
-  const numStr = str.slice(numStart, quoteIdx);
-  if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(numStr)) return false;
-  if (numStart === from) return true;
-  return /[\s(\[×]/.test(str[numStart - 1]);
-}
-
-function createPrefixQuoteState() {
-  return { idx: 0, quote: "", pos: -1, brace: 0, bracket: 0, paren: 0 };
-}
-
-function advancePrefixQuoteState(str, state, to) {
-  let i = state.idx;
-  let active = state.quote;
-  let pos = state.pos;
-  let brace = state.brace;
-  let bracket = state.bracket;
-  let paren = state.paren;
-  while (i < to) {
-    const ch = str[i];
-    if (ch === "\\" && active !== "'") {
-      if (i + 1 >= to) break;
-      i += 2;
-      continue;
-    }
-    if (active) {
-      if (ch === active) {
-        active = "";
-        pos = -1;
-      }
-      i += 1;
-      continue;
-    }
-    if (ch === '"') {
-      if (!isInchQuote(str, 0, i)) {
-        active = '"';
-        pos = i;
-      }
-    } else if (ch === "'") {
-      const prev = i > 0 ? str[i - 1] : "";
-      if (!prev || !UNICODE_WORD_CHAR_RE.test(prev)) {
-        active = "'";
-        pos = i;
-      }
-    } else if (ch === "{") {
-      brace += 1;
-    } else if (ch === "}" && brace > 0) {
-      brace -= 1;
-    } else if (ch === "[") {
-      bracket += 1;
-    } else if (ch === "]" && bracket > 0) {
-      bracket -= 1;
-    } else if (ch === "(") {
-      paren += 1;
-    } else if (ch === ")" && paren > 0) {
-      paren -= 1;
-    }
-    i += 1;
-  }
-  state.idx = i;
-  state.quote = active;
-  state.pos = pos;
-  state.brace = brace;
-  state.bracket = bracket;
-  state.paren = paren;
-  return state;
-}
-
-function advanceLineOuterQuoteState(str, state, lineStart, to) {
-  if (state.lineStart !== lineStart || to < state.idx) {
-    state.lineStart = lineStart;
-    state.idx = lineStart;
-    state.quote = "";
-    state.pos = -1;
-  }
-  let i = state.idx;
-  let active = state.quote;
-  let pos = state.pos;
-  while (i < to) {
-    const ch = str[i];
-    if (ch === "\\" && active !== "'") {
-      if (i + 1 >= to) break;
-      i += 2;
-      continue;
-    }
-    if (active) {
-      if (ch === active) {
-        active = "";
-        pos = -1;
-      }
-      i += 1;
-      continue;
-    }
-    if (ch === '"') {
-      if (!isInchQuote(str, lineStart, i)) {
-        active = '"';
-        pos = i;
-      }
-    } else if (ch === "'") {
-      const prev = i > lineStart ? str[i - 1] : "";
-      if (!prev || !UNICODE_WORD_CHAR_RE.test(prev)) {
-        active = "'";
-        pos = i;
-      }
-    }
-    i += 1;
-  }
-  state.idx = i;
-  state.quote = active;
-  state.pos = pos;
-  return { quote: active, pos };
-}
-
-function stepQuoteBalanceRange(str, from, to, initState, targetQuote, checkFromBoundary) {
-  let active = initState === 1 ? '"' : (initState === 2 ? "'" : "");
-  for (let i = from; i < to; i += 1) {
-    const ch = str[i];
-    if (ch === "\\" && active !== "'" && i + 1 < to) {
-      i += 1;
-      continue;
-    }
-    if (active) {
-      if (ch === active) active = "";
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const prev = (!checkFromBoundary || i > from) && i > 0 ? str[i - 1] : "";
-      const next = str[i + 1];
-      if (ch === "'" && targetQuote !== "'" && prev && UNICODE_WORD_CHAR_RE.test(prev)) {
-        if (next === undefined || /[,;}\])|&<>]/.test(next)) {
-          return 3;
-        }
-        continue;
-      }
-      if (prev && !/[\s=:,;{(\[|&<>!?]/.test(prev)) {
-        return 3;
-      }
-      if (next === undefined || /[,;}\])|&<>]/.test(next)) {
-        return 3;
-      }
-      active = ch;
-    }
-  }
-  return active === "" ? 0 : (active === '"' ? 1 : 2);
-}
-
-function buildSuffixQuoteBalanceIndex(str, targetQuote) {
-  const splits = [0];
-  let pos = 64;
-  while (pos < str.length) {
-    while (pos < str.length && str[pos - 1] === "\\") pos += 1;
-    if (pos < str.length) {
-      splits.push(pos);
-      pos += 64;
-    }
-  }
-  if (splits[splits.length - 1] !== str.length) {
-    splits.push(str.length);
-  }
-  const segCount = splits.length - 1;
-  const masks = new Uint8Array(splits.length);
-  let nextTrans = [0, 1, 2, 3];
-  masks[segCount] = 1;
-  for (let idx = segCount - 1; idx >= 0; idx -= 1) {
-    const segStart = splits[idx];
-    const segEnd = splits[idx + 1];
-    const t0 = stepQuoteBalanceRange(str, segStart, segEnd, 0, targetQuote, false);
-    const t1 = stepQuoteBalanceRange(str, segStart, segEnd, 1, targetQuote, false);
-    const t2 = stepQuoteBalanceRange(str, segStart, segEnd, 2, targetQuote, false);
-    const cur = [nextTrans[t0], nextTrans[t1], nextTrans[t2], 3];
-    masks[idx] = (cur[0] === 0 ? 1 : 0) | (cur[1] === 0 ? 2 : 0) | (cur[2] === 0 ? 4 : 0);
-    nextTrans = cur;
-  }
-  return { splits, masks };
-}
-
-function isSuffixQuoteBalanced(str, fromPos, targetQuote, index) {
-  if (fromPos >= str.length) return true;
-  const { splits, masks } = index;
-  let lo = 0;
-  let hi = splits.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (splits[mid] <= fromPos) lo = mid + 1;
-    else hi = mid;
-  }
-  const endState = stepQuoteBalanceRange(str, fromPos, splits[lo], 0, targetQuote, true);
-  if (endState === 3) return false;
-  return (masks[lo] & (1 << endState)) !== 0;
-}
-
-function lineStartOf(str, pos) {
-  for (let i = pos - 1; i >= 0; i -= 1) {
-    if (str[i] === "\n" || str[i] === "\r") return i + 1;
-  }
-  return 0;
-}
-
-function lineEndOf(str, pos) {
-  for (let i = pos; i < str.length; i += 1) {
-    if (str[i] === "\n" || str[i] === "\r") return i;
-  }
-  return str.length;
-}
-
-function getLineBoundsCached(str, pos, cache) {
-  if (cache && pos >= cache.start && pos <= cache.end) {
-    return cache;
-  }
-  let start = pos;
-  while (start > 0 && str[start - 1] !== "\n" && str[start - 1] !== "\r") {
-    start -= 1;
-  }
-  let end = pos;
-  while (end < str.length && str[end] !== "\n" && str[end] !== "\r") {
-    end += 1;
-  }
-  if (cache) {
-    cache.start = start;
-    cache.end = end;
-    return cache;
-  }
-  return { start, end };
-}
-
-function scanQuotedKvValue(str, start) {
-  const quote = str[start];
-  let firstEol = -1;
-  let lineStart = start;
-  let i = start + 1;
-  while (i < str.length) {
-    const ch = str[i];
-    if (ch === "\\" && i + 1 < str.length) {
-      const next = str[i + 1];
-      if (next === "\r" || next === "\n") {
-        if (firstEol === -1) firstEol = i + 1;
-        if (next === "\r" && str[i + 2] === "\n") {
-          i += 3;
-        } else {
-          i += 2;
-        }
-        lineStart = i;
-        continue;
-      }
-      i += 2;
-      continue;
-    }
-    if (ch === "\r" || ch === "\n") {
-      if (firstEol === -1) firstEol = i;
-      lineStart = i + 1;
-      i += 1;
-      continue;
-    }
-    if (ch === quote) {
-      if (firstEol === -1) return i + 1;
-      const linePrefix = str.slice(lineStart, i);
-      const validCloseFollow = isQuoteCloseFollow(str, i);
-      const lineEnd = lineEndOf(str, i + 1);
-      const hasUnmatchedOpenDelim = (from, to, openCh, closeCh) => {
-        let depth = 0;
-        for (let k = from; k < to; k += 1) {
-          if (str[k] === openCh) depth += 1;
-          else if (str[k] === closeCh && depth > 0) depth -= 1;
-        }
-        return depth > 0;
-      };
-      const hasStructuredCloseTail = (idx, strict = false) => {
-        if (idx === -1 || !isQuoteCloseFollow(str, idx)) return false;
-        const tail = str.slice(idx + 1, lineEnd);
-        if (/^[ \t]*[A-Za-z_][\w.-]*=/.test(tail)) {
-          return true;
-        }
-        if (/^[ \t]*(?:[|&<>]|--?[A-Za-z0-9])/.test(tail) && (!strict || !linePrefix.endsWith(":"))) {
-          return true;
-        }
-        if (/^[ \t]*\}/.test(tail) && !hasUnmatchedOpenDelim(i + 1, idx, "{", "}")) {
-          return true;
-        }
-        if (/^[ \t]*\]/.test(tail) && !hasUnmatchedOpenDelim(i + 1, idx, "[", "]")) {
-          return true;
-        }
-        if (/^[ \t]*\)/.test(tail) && !hasUnmatchedOpenDelim(i + 1, idx, "(", ")")) {
-          return true;
-        }
-        if (strict) {
-          if (/^[ \t]*[,;][ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[A-Za-z_][\w$.-]*)[ \t]*[:=]/.test(tail)) {
-            return true;
-          }
-          if (/^[ \t]*[,;][ \t]*--?[A-Za-z0-9]/.test(tail) && !linePrefix.endsWith(":")) {
-            return true;
-          }
-          if (/^[ \t]*[,;][ \t]*\}/.test(tail) && !hasUnmatchedOpenDelim(i + 1, idx, "{", "}")) {
-            return true;
-          }
-          if (/^[ \t]*[,;][ \t]*\]/.test(tail) && !hasUnmatchedOpenDelim(i + 1, idx, "[", "]")) {
-            return true;
-          }
-          if (/^[ \t]*[,;][ \t]*\)/.test(tail) && !hasUnmatchedOpenDelim(i + 1, idx, "(", ")")) {
-            return true;
-          }
-          return false;
-        }
-        if (/^[ \t]*[,;][ \t]*(?:["'{\[}\])]|--?[A-Za-z0-9]|["']?[A-Za-z_][\w$.-]*["']?[ \t]*[:=]|(?:-?\d+(?:\.\d+)?|true|false|null)(?=[ \t]*(?:$|[,;}\])])))/.test(tail)) {
-          return true;
-        }
-        return false;
-      };
-      const hasEolCloseTail = idx => {
-        if (idx === -1 || !isQuoteCloseFollow(str, idx)) return false;
-        return /^[ \t]*[,;]?[ \t]*$/.test(str.slice(idx + 1, lineEnd));
-      };
-      const hasPeriodEolCloseTail = idx => {
-        if (idx === -1 || !isQuoteCloseFollow(str, idx)) return false;
-        return /^[ \t]*\.[ \t]*$/.test(str.slice(idx + 1, lineEnd));
-      };
-      const hasValidCloseTail = idx => hasStructuredCloseTail(idx) || hasEolCloseTail(idx) || hasPeriodEolCloseTail(idx);
-      let laterQuotesOnLine = 0;
-      let firstLaterQuoteIdx = -1;
-      for (let j = i + 1; j < lineEnd; j += 1) {
-        if (str[j] === "\\" && j + 1 < lineEnd) { j += 1; continue; }
-        if (str[j] === quote) {
-          if (quote === "'" && j > lineStart && UNICODE_WORD_CHAR_RE.test(str[j - 1])) {
-            if (j + 1 < lineEnd && UNICODE_WORD_CHAR_RE.test(str[j + 1])) {
-              continue;
-            }
-            if (
-              j >= lineStart + 2
-              && (str[j - 1] === "s" || str[j - 1] === "S")
-              && UNICODE_WORD_CHAR_RE.test(str[j - 2])
-              && !hasStructuredCloseTail(j, true)
-              && (!(hasEolCloseTail(j) || hasPeriodEolCloseTail(j)) || (linePrefix.endsWith(":") && /[ \t]/.test(str.slice(i + 1, j))))
-            ) {
-              continue;
-            }
-          }
-          if (quote === '"' && isInchQuote(str, lineStart, j)) {
-            continue;
-          }
-          if (firstLaterQuoteIdx === -1) firstLaterQuoteIdx = j;
-          laterQuotesOnLine += 1;
-        }
-      }
-      if (KV_OPENING_LINE_PREFIX_RE.test(linePrefix)) {
-        if (laterQuotesOnLine % 2 === 1 && hasValidCloseTail(firstLaterQuoteIdx)) {
-          return firstEol;
-        }
-        const afterRaw = str.slice(i + 1, lineEnd);
-        if (!validCloseFollow || /^[ \t]+[^ \t,;}\])]/.test(afterRaw)) {
-          const sensRe = new RegExp(STRING_SENSITIVE_KV_HEAD_RE.source, STRING_SENSITIVE_KV_HEAD_RE.flags);
-          const sm = sensRe.exec(linePrefix);
-          if (sm && !isNonSensitiveKvKey(sm[2])) {
-            return firstEol;
-          }
-        }
-        if (laterQuotesOnLine % 2 === 1) {
-          return i + 1;
-        }
-      }
-      if (validCloseFollow) {
-        return i + 1;
-      }
-      // Even number of remaining matching quotes on this line means this quote
-      // closes the multiline segment and later quotes pair as concatenated parts.
-      if (laterQuotesOnLine % 2 === 0) {
-        return i + 1;
-      }
-      const prevCh = i > lineStart ? str[i - 1] : "";
-      if (prevCh && !/[\s{[,;(|&<>:=]/.test(prevCh)) {
-        return i + 1;
-      }
-      if (firstLaterQuoteIdx !== -1 && !isQuoteCloseFollow(str, firstLaterQuoteIdx)) {
-        return i + 1;
-      }
-      return firstEol;
-    }
-    i += 1;
-  }
-  return firstEol !== -1 ? firstEol : str.length;
-}
-
-function consumeConcatenatedKvTail(str, start, isOuterClosingQuote) {
-  let valEnd = start;
-  while (valEnd < str.length) {
-    const nextCh = str[valEnd];
-    if (/[\s,;}\])|&<>。，；！？]/.test(nextCh)) break;
-    if (nextCh === "." && !/[A-Za-z0-9_$"'\\]/.test(str[valEnd + 1] || "")) break;
-    if (/[!?:]/.test(nextCh)) {
-      const after = str[valEnd + 1];
-      if (after === undefined || /[\s,;}\])|&<>。，；！？]/.test(after)) break;
-    }
-    if (nextCh === '"' || nextCh === "'") {
-      if (isOuterClosingQuote(valEnd)) break;
-      const nextEnd = scanQuotedKvValue(str, valEnd);
-      if (nextEnd <= valEnd) break;
-      valEnd = nextEnd;
-      continue;
-    }
-    if (nextCh === "\\" && valEnd + 1 < str.length && !/[\r\n]/.test(str[valEnd + 1])) {
-      valEnd += 2;
-      continue;
-    }
-    valEnd += 1;
-  }
-  return valEnd;
-}
-
-function scanSensitiveKvMatches(str, opts = null) {
-  const matches = [];
-  const headRe = new RegExp(STRING_SENSITIVE_KV_HEAD_RE.source, STRING_SENSITIVE_KV_HEAD_RE.flags);
-  const innerMode = Boolean(opts && opts.innerMode);
-  const minKeyStart = innerMode ? opts.minKeyStart : 0;
-  let maxKeyStart = innerMode ? opts.maxKeyStart : str.length;
-  const sharedCtx = (opts && opts.sharedCtx) || {
-    openerCursor: createPrefixQuoteState(),
-    suffixBalancedMaps: new Map(),
-    lineCache: { start: -1, end: -1 },
-  };
-  const lineCache = sharedCtx.lineCache || (sharedCtx.lineCache = { start: -1, end: -1 });
-  const totalOuterState = innerMode && opts.outerState
-    ? { ...opts.outerState }
-    : createPrefixQuoteState();
-  const lineOuterState = { lineStart: -1, idx: 0, quote: "", pos: -1 };
-  const hasUnclosedOpenerFast = (pos, opener) => {
-    if (pos <= 0) return false;
-    let st = sharedCtx.openerCursor;
-    if (pos < st.idx) {
-      st = createPrefixQuoteState();
-      sharedCtx.openerCursor = st;
-    }
-    advancePrefixQuoteState(str, st, pos);
-    return opener === "{" ? st.brace > 0 : (opener === "[" ? st.bracket > 0 : st.paren > 0);
-  };
-  const suffixBalancedFast = (fromPos, q) => {
-    if (fromPos >= str.length) return true;
-    let index = sharedCtx.suffixBalancedMaps.get(q);
-    if (!index) {
-      index = buildSuffixQuoteBalanceIndex(str, q);
-      sharedCtx.suffixBalancedMaps.set(q, index);
-    }
-    return isSuffixQuoteBalanced(str, fromPos, q, index);
-  };
-  if (innerMode) {
-    headRe.lastIndex = Math.max(0, minKeyStart - 1);
-  }
-  let m;
-  while ((m = headRe.exec(str)) !== null) {
-    const lead = m[1];
-    const keyStart = m.index + lead.length;
-    if (innerMode) {
-      if (keyStart < minKeyStart) {
-        headRe.lastIndex = Math.max(m.index + 1, minKeyStart);
-        continue;
-      }
-      if (keyStart >= maxKeyStart) break;
-    }
-    const key = m[2];
-    const sep = m[3];
-    const sepWs = m[4] || "";
-    const sepTailStart = m.index + m[0].length;
-    if (isNonSensitiveKvKey(key)) {
-      if (innerMode) headRe.lastIndex = keyStart + 1;
-      continue;
-    }
-    let valPos = sepTailStart;
-    const hasSepNewline = sepWs.includes("\n") || sepWs.includes("\r");
-    if (valPos >= str.length) continue;
-    if (hasSepNewline) {
-      KV_NEXT_KEY_LINE_Y_RE.lastIndex = valPos;
-      if (KV_NEXT_KEY_LINE_Y_RE.test(str)) {
-        const nlIdx = sepWs.indexOf("\n");
-        const crIdx = sepWs.indexOf("\r");
-        const cut = nlIdx >= 0 && crIdx >= 0 ? Math.min(nlIdx, crIdx) : Math.max(nlIdx, crIdx);
-        const nextPos = sepTailStart - sepWs.length + Math.max(0, cut);
-        headRe.lastIndex = innerMode ? Math.max(keyStart + 1, nextPos) : nextPos;
-        continue;
-      }
-    }
-    let schemeWord = "";
-    KV_SCHEME_PREFIX_Y_RE.lastIndex = valPos;
-    const sm = KV_SCHEME_PREFIX_Y_RE.exec(str);
-    if (sm) {
-      const afterScheme = valPos + sm[0].length;
-      if (afterScheme < str.length && !/[\r\n,;}\])]/.test(str[afterScheme])) {
-        schemeWord = sm[1];
-        valPos = afterScheme;
-      }
-    }
-    if (valPos >= str.length) continue;
-    const keyLineStart = getLineBoundsCached(str, m.index, lineCache).start;
-    const lineOuter = advanceLineOuterQuoteState(str, lineOuterState, keyLineStart, valPos);
-    if (valPos < totalOuterState.idx) {
-      totalOuterState.idx = 0;
-      totalOuterState.quote = "";
-      totalOuterState.pos = -1;
-      totalOuterState.brace = 0;
-      totalOuterState.bracket = 0;
-      totalOuterState.paren = 0;
-    }
-    advancePrefixQuoteState(str, totalOuterState, valPos);
-    const totalOuter = lineOuter.quote
-      ? lineOuter
-      : { quote: totalOuterState.quote, pos: totalOuterState.pos };
-    const isOuterClosingQuote = quoteIdx => {
-      const q = str[quoteIdx];
-      const matchedOuter = lineOuter.quote === q ? lineOuter : (totalOuter.quote === q ? totalOuter : null);
-      if (!matchedOuter) return false;
-      if (!isQuoteCloseFollow(str, quoteIdx)) return false;
-      const sameLineOuter = matchedOuter.pos >= keyLineStart;
-      const betweenOuterAndKey = sameLineOuter && matchedOuter.pos >= 0
-        ? str.slice(matchedOuter.pos + 1, m.index + lead.length)
-        : "";
-      if (sameLineOuter && /[;:,]/.test(betweenOuterAndKey)) return false;
-      const outerTightToKey = sameLineOuter && /^-{0,2}$/.test(betweenOuterAndKey);
-      let commandOuterCache = null;
-      const getIsCommandOuter = () => {
-        if (commandOuterCache !== null) return commandOuterCache;
-        if (!sameLineOuter || matchedOuter.pos <= keyLineStart) {
-          commandOuterCache = false;
-          return false;
-        }
-        const firstColon = str.indexOf(":", keyLineStart);
-        if (firstColon !== -1 && firstColon < matchedOuter.pos) {
-          commandOuterCache = false;
-          return false;
-        }
-        const beforeOuter = str.slice(keyLineStart, matchedOuter.pos);
-        if (KV_OPENING_LINE_PREFIX_RE.test(beforeOuter)) {
-          commandOuterCache = false;
-          return false;
-        }
-        if (outerTightToKey) {
-          const cliFlagsRe = betweenOuterAndKey.startsWith("-")
-            ? /^[ \t]*(?:sudo[ \t]+)?(?:[\w./-]+[ \t]+)(?:--?[A-Za-z0-9][\w-]*(?:=[^\s"']*)?[ \t]+)*$/
-            : /^[ \t]*(?:sudo[ \t]+)?(?:[\w./-]+[ \t]+)(?:--?[A-Za-z0-9][\w-]*(?:=[^\s"']*)?[ \t]+)+$/;
-          commandOuterCache = cliFlagsRe.test(beforeOuter);
-        } else {
-          commandOuterCache = sep === "="
-            && /^[ \t]*(?:sudo[ \t]+)?(?:[\w./-]*\/)?(?:sh|bash|zsh|dash|ksh|fish)[ \t]+-[A-Za-z]*c[ \t]+$/i.test(beforeOuter);
-        }
-        return commandOuterCache;
-      };
-      const lineEnd = getLineBoundsCached(str, quoteIdx + 1, lineCache).end;
-      const afterStart = quoteIdx + 1;
-      if (afterStart < lineEnd) {
-        const afterFirst = str[afterStart];
-        if (afterFirst === " " || afterFirst === "\t") {
-          let p = afterStart;
-          while (p < lineEnd && (str[p] === " " || str[p] === "\t")) p += 1;
-          if (p < lineEnd) {
-            const isCommandOuter = getIsCommandOuter();
-            const isLineCont = isCommandOuter && p + 1 === lineEnd && str[p] === "\\";
-            const afterWsHead = str.slice(p, Math.min(lineEnd, p + 16));
-            const isShellOp = isCommandOuter && /^(?:\|\|?|&&)(?:$|[ \t])/.test(afterWsHead);
-            const isCliArg = isCommandOuter && outerTightToKey && /^(?:--?[A-Za-z0-9]|https?:\/\/)/.test(afterWsHead);
-            if (!isLineCont && !isShellOp && !isCliArg) return false;
-          }
-        } else if (afterFirst === "}" || afterFirst === "]" || afterFirst === ")") {
-          const opener = afterFirst === "}" ? "{" : (afterFirst === "]" ? "[" : "(");
-          if (!hasUnclosedOpenerFast(matchedOuter.pos, opener)) return false;
-          let p = afterStart;
-          while (p < lineEnd && (str[p] === "}" || str[p] === "]" || str[p] === ")")) p += 1;
-          const wsStart = p;
-          while (p < lineEnd && (str[p] === " " || str[p] === "\t")) p += 1;
-          if (p < lineEnd) {
-            const ch = str[p];
-            if (ch === "," || ch === ";") {
-              p += 1;
-              while (p < lineEnd && (str[p] === " " || str[p] === "\t")) p += 1;
-              if (p < lineEnd) {
-                const afterSep = str[p];
-                if (afterSep !== "}" && afterSep !== "]" && afterSep !== ")" && afterSep !== '"' && afterSep !== "'") {
-                  return false;
-                }
-                if ((afterSep === '"' || afterSep === "'") && !isJsonNextKeyAt(str, p, lineEnd) && !hasUnclosedOpenerFast(matchedOuter.pos, "[")) {
-                  return false;
-                }
-              }
-            } else if (p > wsStart && (ch === "|" || ch === "&")) {
-              const opHead = str.slice(p, Math.min(lineEnd, p + 3));
-              if (!/^(?:\|\|?|&&)(?:$|[ \t])/.test(opHead) || !getIsCommandOuter()) return false;
-            } else {
-              return false;
-            }
-          }
-        } else if (afterFirst === "," || afterFirst === ";") {
-          let p = afterStart + 1;
-          while (p < lineEnd && (str[p] === " " || str[p] === "\t")) p += 1;
-          if (p < lineEnd) {
-            const ch = str[p];
-            if (ch !== "}" && ch !== "]" && ch !== ")" && ch !== '"' && ch !== "'") return false;
-            if ((ch === '"' || ch === "'") && !isJsonNextKeyAt(str, p, lineEnd) && !hasUnclosedOpenerFast(matchedOuter.pos, "[")) {
-              return false;
-            }
-          }
-        } else if (afterFirst === "." && afterStart + 1 === lineEnd) {
-          // terminal period at end of line
-        } else {
-          return false;
-        }
-      }
-      if (!suffixBalancedFast(afterStart, q)) {
-        return false;
-      }
-      return true;
-    };
-    const firstCh = str[valPos];
-    let valEnd = valPos;
-    if (innerMode && opts.outerCloseQuoteIdx === valPos) {
-      headRe.lastIndex = keyStart + 1;
-      continue;
-    }
-    if (firstCh === '"' || firstCh === "'") {
-      valEnd = scanQuotedKvValue(str, valPos);
-      valEnd = consumeConcatenatedKvTail(str, valEnd, isOuterClosingQuote);
-    } else {
-      if (str.startsWith(REDACTED, valPos)) {
-        const afterRedacted = str[valPos + REDACTED.length];
-        if (afterRedacted === undefined || /[\s,;}\])"'<>|&]/.test(afterRedacted)) {
-          valEnd = valPos + REDACTED.length;
-        } else {
-          valEnd = valPos + REDACTED.length;
-          while (valEnd < str.length && !/[\s,;}\])"'<>]/.test(str[valEnd])) {
-            if (str[valEnd] === "\\" && valEnd + 1 < str.length && !/[\r\n]/.test(str[valEnd + 1])) {
-              valEnd += 2;
-              continue;
-            }
-            valEnd += 1;
-          }
-        }
-      } else {
-        while (valEnd < str.length && !/[\s,;}\])"'<>]/.test(str[valEnd])) {
-          if (str[valEnd] === "\\" && valEnd + 1 < str.length && !/[\r\n]/.test(str[valEnd + 1])) {
-            valEnd += 2;
-            continue;
-          }
-          valEnd += 1;
-        }
-      }
-      if (valEnd < str.length && (str[valEnd] === '"' || str[valEnd] === "'") && !isOuterClosingQuote(valEnd)) {
-        valEnd = consumeConcatenatedKvTail(str, valEnd, isOuterClosingQuote);
-      }
-    }
-    if (valEnd <= valPos) {
-      if (innerMode) headRe.lastIndex = keyStart + 1;
-      continue;
-    }
-    if (!innerMode) {
-      valEnd = extendSpanForInnerKv(str, valPos, valEnd, totalOuterState, sharedCtx);
-    } else if (valEnd > maxKeyStart) {
-      maxKeyStart = valEnd;
-    }
-    const rawValue = str.slice(valPos, valEnd);
-    matches.push({
-      start: m.index,
-      end: valEnd,
-      lead,
-      key,
-      sep,
-      schemeWord,
-      rawValue,
-      valueStart: valPos,
-      headerLen: sepTailStart - m.index,
-    });
-    headRe.lastIndex = innerMode ? (keyStart + 1) : valEnd;
-  }
-  return matches;
-}
-
-function extendSpanForInnerKv(str, valStart, valEnd, outerState = null, sharedCtx = null) {
-  const slice = str.slice(valStart, valEnd);
-  if ((!slice.includes('"') && !slice.includes("'")) || (!slice.includes(":") && !slice.includes("="))) {
-    return valEnd;
-  }
-  const hasClosedOuterQuote = valEnd - valStart >= 2
-    && (str[valStart] === '"' || str[valStart] === "'")
-    && str[valEnd - 1] === str[valStart];
-  const outerCloseQuoteIdx = hasClosedOuterQuote && /[,;}\])]/.test(str[valEnd] || "")
-    ? valEnd - 1
-    : -1;
-  let extendedEnd = valEnd;
-  for (const hit of scanSensitiveKvMatches(str, {
-    innerMode: true,
-    minKeyStart: valStart,
-    maxKeyStart: valEnd,
-    outerCloseQuoteIdx,
-    outerState,
-    sharedCtx,
-  })) {
-    if (hit.end > extendedEnd) {
-      extendedEnd = hit.end;
-    }
-  }
-  return extendedEnd;
-}
-
-function addSensitiveLiteral(sink, rawValue) {
-  const value = String(rawValue ?? "").trim().replace(/^["']+|["']+$/g, "").trim();
-  if (!value || value === REDACTED || value.length < MIN_SENSITIVE_LITERAL_LENGTH) return;
-  if (/^(?:\d+(?:\.\d+)?|true|false|null|undefined|none|nil|yes|no|on|off|ok)$/i.test(value)) return;
-  if (sink.size >= sensitiveLiteralBudget) return;
-  sink.add(value);
-  const scheme = /^(?:bearer|basic|token)\s+(.+)$/i.exec(value);
-  if (scheme && scheme[1].trim().length >= MIN_SENSITIVE_LITERAL_LENGTH && sink.size < sensitiveLiteralBudget) {
-    sink.add(scheme[1].trim());
-  }
-}
-
-// Exact masking for values identified by a sensitive param key in the current
-// call. No length floor and no type restriction: a 1–3 character or numeric
-// credential identified by `apiKey` / `token` / `secret` / `password` must
-// still never echo into error codes, message bodies or rendered output.
-// Whole-value matching only (the redaction pass splits on this exact string),
-// so unrelated timestamps or port numbers sharing a digit substring are safe;
-// prose masking keeps the length floor via the generic literal set.
-function addIdentifiedSensitiveValue(rawValue) {
-  const value = String(rawValue ?? "").trim().replace(/^["']+|["']+$/g, "").trim();
-  if (!value || value === REDACTED) return;
-  identifiedSensitiveValues.add(value);
-  const scheme = /^(?:bearer|basic|token)\s+(.+)$/i.exec(value);
-  if (scheme && scheme[1].trim()) {
-    identifiedSensitiveValues.add(scheme[1].trim());
-  }
-}
-
-function collectSensitiveFromKeyValues(containerKey, val) {
-  if (!val || typeof val !== "object" || Array.isArray(val)) return;
-  for (const [k, v] of Object.entries(val)) {
-    if (v === null || v === undefined) continue;
-    if (typeof v === "string" && v.trim() && isSensitiveParamKey(k)) {
-      addSensitiveLiteral(collectedSensitiveLiterals, v);
-      addIdentifiedSensitiveValue(v);
-    } else if ((typeof v === "number" || typeof v === "boolean") && isSensitiveParamKey(k)) {
-      // Numeric/boolean scalars under sensitive keys are credentials too
-      // (e.g. password: 123) — record their exact string form for masking.
-      addIdentifiedSensitiveValue(String(v));
-    } else if (v && typeof v === "object" && !Array.isArray(v) && containerKey === "env") {
-      collectSensitiveFromKeyValues(containerKey, v);
-    }
-  }
-}
-
-const SECRET_FLAG_NAMES = new Set([
-  "--token", "--api-key", "--apikey", "--secret", "--password", "--passwd", "--auth",
-  "--header", "-H", "-e", "--env", "--env-file", "--credential", "--key",
-]);
-
-const TOOL_ENV_KEYS = new Set(["env", "envFile", "env_file"]);
-const TOOL_HEADER_KEYS = new Set(["headers", "header", "httpHeaders", "http_headers"]);
-
-const SECRET_TOKEN_PATTERNS = [
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g,
-  /\bsk-[A-Za-z0-9_-]{8,}\b/g,
-  /\bghp_[A-Za-z0-9]{20,}\b/g,
-  /\bgho_[A-Za-z0-9]{20,}\b/g,
-  /\bghu_[A-Za-z0-9]{20,}\b/g,
-  /\bghs_[A-Za-z0-9]{20,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
-  /\bAKIA[A-Z0-9]{12,}\b/g,
-  /\bAIza[A-Za-z0-9_-]{30,}\b/g,
-  /\bbot\d{6,}:[A-Za-z0-9_-]{25,}\b/g,
-];
-
-function maskSecretTail(text) {
-  const raw = String(text || "");
-  if (!raw) return "";
-  return raw.length <= 6
-    ? `${REDACTED}`
-    : `${raw.slice(0, 3)}…${REDACTED}`;
-}
-
-export function redactUrl(rawUrl) {
-  const raw = String(rawUrl || "").trim();
-  if (!raw) return "";
-  let text = raw.replace(
-    /^([a-z][a-z0-9+.-]*:\/\/)([^/@\s:]+):([^/@\s]+)@/i,
-    (_m, scheme, user, pass) => `${scheme}${maskSecretTail(user)}:${maskSecretTail(pass)}@`,
-  );
-  text = text.replace(/\/bot(\d{6,}):([^/?#\s&]+)/gi, (_m, botId) => `/bot${botId}:${REDACTED}`);
-  const qIdx = text.indexOf("?");
-  if (qIdx === -1) return text;
-  const head = text.slice(0, qIdx + 1);
-  const query = text.slice(qIdx + 1);
-  const hashIdx = query.indexOf("#");
-  const hash = hashIdx === -1 ? "" : query.slice(hashIdx);
-  const queryBody = hashIdx === -1 ? query : query.slice(0, hashIdx);
-  if (!queryBody) return text;
-  const parts = queryBody.split("&").map(pair => {
-    if (!pair) return pair;
-    const eq = pair.indexOf("=");
-    const name = eq === -1 ? pair : pair.slice(0, eq);
-    const value = eq === -1 ? "" : pair.slice(eq + 1);
-    const bare = name.toLowerCase().replace(/[-_.]/g, "");
-    if (SECRET_PARAM_NAMES.has(bare) || (SECRET_ENV_KEY_RE.test(name) && value !== "")) {
-      return `${name}=${encodeURIComponent(REDACTED)}`;
-    }
-    return pair;
-  });
-  return `${head}${parts.join("&")}${hash}`;
-}
-
-export function redactArgs(rawArgs) {
-  if (!Array.isArray(rawArgs)) return [];
-  const out = [];
-  let redactNext = false;
-  for (const item of rawArgs) {
-    const arg = String(item ?? "");
-    const lower = arg.toLowerCase();
-    if (redactNext) {
-      out.push(REDACTED);
-      redactNext = false;
-      continue;
-    }
-    if (SECRET_FLAG_NAMES.has(arg) || /^(--token|--api-key|--apikey|--secret|--password|--passwd|--auth)=/i.test(arg)) {
-      const eq = arg.indexOf("=");
-      if (eq !== -1) {
-        out.push(`${arg.slice(0, eq)}=${REDACTED}`);
-      } else {
-        out.push(arg);
-        redactNext = true;
-      }
-      continue;
-    }
-    if (arg === "-H" || lower === "--header" || arg === "-e" || lower === "--env") {
-      out.push(arg);
-      redactNext = true;
-      continue;
-    }
-    out.push(redactSensitiveText(arg));
-  }
-  return out;
-}
-
-function redactKeyValues(rawObj) {
-  if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) return undefined;
-  const out = {};
-  for (const [key, val] of Object.entries(rawObj)) {
-    if (val === undefined) continue;
-    out[key] = REDACTED;
-  }
-  return out;
-}
-
-const REDACT_DEPTH_LIMIT = 8;
-
-function looksLikeJsonText(text) {
-  const t = String(text ?? "").trim();
-  if (!t || t.length > 65536) return null;
-  const first = t[0];
-  if (first !== "{" && first !== "[") return null;
-  if (first === "{" ? !t.endsWith("}") : !t.endsWith("]")) return null;
-  return t;
-}
-
-const MAX_JSON_PARSE_LAYERS = 3;
-
-function redactJsonString(text, jsonDepth = 0) {
-  if (jsonDepth >= MAX_JSON_PARSE_LAYERS) return null;
-  const candidate = looksLikeJsonText(text);
-  if (!candidate) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(candidate);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object") return null;
-  return JSON.stringify(redactPayload(parsed, 0, null, jsonDepth + 1));
-}
-
-export function redactPayload(value, depth = 0, seen = null, jsonDepth = 0) {
-  if (value === null || value === undefined) return value;
-  if (typeof value === "string") {
-    const redactedJson = redactJsonString(value, jsonDepth);
-    if (redactedJson !== null) return redactedJson;
-    return redactSensitiveText(value);
-  }
-  if (typeof value === "number" || typeof value === "boolean") return value;
-  if (depth >= REDACT_DEPTH_LIMIT) return REDACTED;
-  if (typeof value !== "object") return value;
-
-  const seenSet = seen || new Set();
-  if (seenSet.has(value)) return REDACTED;
-  seenSet.add(value);
-
-  try {
-    if (Array.isArray(value)) {
-      return value.map(item => redactPayload(item, depth + 1, seenSet, jsonDepth));
-    }
-    const out = {};
-    for (const [key, val] of Object.entries(value)) {
-      if (TOOL_ENV_KEYS.has(key) || TOOL_HEADER_KEYS.has(key)) {
-        out[key] = redactKeyValues(val) ?? REDACTED;
-        collectSensitiveFromKeyValues(key, val);
-      } else if (isSensitiveParamKey(key)) {
-        if (typeof val === "string" && val.trim()) {
-          addSensitiveLiteral(collectedSensitiveLiterals, val);
-          addIdentifiedSensitiveValue(val);
-        } else if (typeof val === "number" || typeof val === "boolean") {
-          addIdentifiedSensitiveValue(String(val));
-        }
-        out[key] = val === null || val === undefined ? val : REDACTED;
-      } else {
-        out[key] = redactPayload(val, depth + 1, seenSet, jsonDepth);
-      }
-    }
-    return out;
-  } finally {
-    seenSet.delete(value);
-  }
-}
-
 // Strict controlled vocabulary for displayable error codes. The host may echo
 // raw input (including credentials) into codes it does not own, so only codes
 // from the explicit machine-code families below are shown verbatim — never a
@@ -1135,537 +93,12 @@ function isDisplayableErrorCode(code) {
 }
 
 function displayableErrorCode(rawCode) {
-  const redacted = redactSensitiveLiteralText(String(rawCode ?? ""));
-  if (!redacted || redacted.includes(REDACTED)) {
-    return redacted ? DEMOTED_ERROR_CODE : "";
-  }
-  if (isDisplayableErrorCode(redacted)) return redacted;
-  return DEMOTED_ERROR_CODE;
+  const code = String(rawCode ?? "");
+  return !code || isDisplayableErrorCode(code) ? code : DEMOTED_ERROR_CODE;
 }
 
 function safeDisplayableHttpStatus(rawStatus) {
-  if (rawStatus === null || rawStatus === undefined) return null;
-  if (!Number.isInteger(rawStatus) || rawStatus < 100 || rawStatus > 599) return null;
-  const asStr = String(rawStatus);
-  if (identifiedSensitiveValues.has(asStr) || collectedSensitiveLiterals.has(asStr)) return null;
-  return rawStatus;
-}
-
-function redactCollectedStrings(text) {
-  const raw = String(text ?? "");
-  if (!raw) return raw;
-  let out = raw;
-  if (identifiedSensitiveValues.size > 0) {
-    for (const literal of identifiedSensitiveValues) {
-      if (out.includes(literal)) out = out.split(literal).join(REDACTED);
-    }
-  }
-  if (collectedSensitiveLiterals.size > 0) {
-    for (const literal of collectedSensitiveLiterals) {
-      if (out.includes(literal)) out = out.split(literal).join(REDACTED);
-    }
-  }
-  return out;
-}
-
-export function redactSensitiveText(text) {
-  const raw = String(text ?? "");
-  if (!raw) return "";
-  let out = raw;
-
-  out = out.replace(
-    /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>()]+/gi,
-    match => redactUrl(match),
-  );
-
-  for (const pattern of SECRET_TOKEN_PATTERNS) {
-    out = out.replace(pattern, match => maskSecretTail(match));
-  }
-
-  const evalShellWord = rawWord => {
-    const s = String(rawWord ?? "").trim();
-    if (!s) return "";
-    let outVal = "";
-    let q = "";
-    for (let i = 0; i < s.length; i += 1) {
-      const ch = s[i];
-      if (!q) {
-        if (ch === "'" || ch === '"') { q = ch; continue; }
-        if (ch === "\\") {
-          if (s[i + 1] === "\r" && s[i + 2] === "\n") { i += 2; continue; }
-          if (s[i + 1] === "\n") { i += 1; continue; }
-          if (i + 1 < s.length) { outVal += s[i + 1]; i += 1; continue; }
-        }
-        outVal += ch;
-      } else if (q === "'") {
-        if (ch === "'") { q = ""; continue; }
-        outVal += ch;
-      } else {
-        if (ch === '"') { q = ""; continue; }
-        if (ch === "\\") {
-          if (s[i + 1] === "\r" && s[i + 2] === "\n") { i += 2; continue; }
-          if (s[i + 1] === "\n") { i += 1; continue; }
-          if (i + 1 < s.length) { outVal += s[i + 1]; i += 1; continue; }
-        }
-        outVal += ch;
-      }
-    }
-    return outVal.trim();
-  };
-
-  const recordInlineSensitiveValue = rawVal => {
-    const candidates = [
-      String(rawVal ?? "").trim().replace(/^["']+|["']+$/g, "").trim(),
-      evalShellWord(rawVal),
-    ];
-    for (const cleanVal of candidates) {
-      if (!cleanVal || cleanVal === REDACTED) continue;
-      if (/^(?:true|false|null|undefined|none|nil)$/i.test(cleanVal)) continue;
-      addSensitiveLiteral(collectedSensitiveLiterals, cleanVal);
-      addIdentifiedSensitiveValue(cleanVal);
-    }
-  };
-
-  const detectLineEnclosingQuote = (str, pos) => {
-    const lineStart = str.lastIndexOf("\n", pos - 1) + 1;
-    const stack = [{ quote: "", cmdSub: false }];
-    for (let i = lineStart; i < pos; i += 1) {
-      const ch = str[i];
-      const top = stack[stack.length - 1];
-      if (!top.quote) {
-        if (ch === "#") {
-          const prev = i > lineStart ? str[i - 1] : "";
-          const isWordStart = i === lineStart
-            || /[\s;&|()]/.test(prev)
-            || (prev === "{" && (i < lineStart + 2 || str[i - 2] !== "$"));
-          if (isWordStart) break;
-        }
-        if (ch === "\\") {
-          if (str[i + 1] === "\r" && str[i + 2] === "\n") { i += 2; continue; }
-          i += 1;
-          continue;
-        }
-        if (ch === "$" && str[i + 1] === "(") {
-          stack.push({ quote: "", cmdSub: true });
-          i += 1;
-          continue;
-        }
-        if (ch === ")" && top.cmdSub && stack.length > 1) {
-          stack.pop();
-          continue;
-        }
-        if (ch === '"' || ch === "'") {
-          if (ch === "'" && i > lineStart && /[A-Za-z0-9]/.test(str[i - 1]) && i + 1 < pos && /[A-Za-z]/.test(str[i + 1])) {
-            continue;
-          }
-          top.quote = ch;
-        }
-      } else if (top.quote === '"') {
-        if (ch === "\\") {
-          if (str[i + 1] === "\r" && str[i + 2] === "\n") { i += 2; continue; }
-          i += 1;
-          continue;
-        }
-        if (ch === "$" && str[i + 1] === "(") {
-          stack.push({ quote: "", cmdSub: true });
-          i += 1;
-          continue;
-        }
-        if (ch === '"') top.quote = "";
-      } else if (ch === "'") {
-        top.quote = "";
-      }
-    }
-    return stack[stack.length - 1].quote;
-  };
-
-  const scanCmdSubExpr = (str, startDollar, enclosingQuote) => {
-    let j = startDollar + 2;
-    let parenDepth = 0;
-    while (j < str.length) {
-      const c = str[j];
-      if (enclosingQuote && c === enclosingQuote && parenDepth === 0) break;
-      if (c === "\\") {
-        if (str[j + 1] === "\r" && str[j + 2] === "\n") { j += 3; continue; }
-        j += (j + 1 < str.length) ? 2 : 1;
-        continue;
-      }
-      if (c === "'") {
-        j += 1;
-        while (j < str.length && str[j] !== "'") j += 1;
-        if (j < str.length && str[j] === "'") j += 1;
-        continue;
-      }
-      if (c === '"') {
-        j = scanDoubleQuotedExpr(str, j, enclosingQuote);
-        continue;
-      }
-      if (c === "$" && str[j + 1] === "(") {
-        j = scanCmdSubExpr(str, j, enclosingQuote);
-        continue;
-      }
-      if (c === "(") { parenDepth += 1; j += 1; continue; }
-      if (c === ")") {
-        if (parenDepth === 0) return j + 1;
-        parenDepth -= 1;
-        j += 1;
-        continue;
-      }
-      j += 1;
-    }
-    return j;
-  };
-
-  const scanDoubleQuotedExpr = (str, openIdx, enclosingQuote) => {
-    let j = openIdx + 1;
-    let firstNewline = -1;
-    while (j < str.length) {
-      const c = str[j];
-      if (c === "\\") {
-        if (str[j + 1] === "\r" && str[j + 2] === "\n") { j += 3; continue; }
-        j += (j + 1 < str.length) ? 2 : 1;
-        continue;
-      }
-      if (c === "$" && str[j + 1] === "(") {
-        j = scanCmdSubExpr(str, j, enclosingQuote);
-        continue;
-      }
-      if (c === '"') return j + 1;
-      if (enclosingQuote && enclosingQuote !== '"' && c === enclosingQuote) break;
-      if ((c === "\r" || c === "\n") && firstNewline === -1) firstNewline = j;
-      j += 1;
-    }
-    return firstNewline !== -1 ? firstNewline : j;
-  };
-
-  const scanSingleQuotedExpr = (str, openIdx, enclosingQuote) => {
-    let j = openIdx + 1;
-    let firstNewline = -1;
-    while (j < str.length) {
-      const c = str[j];
-      if (enclosingQuote && enclosingQuote !== "'" && c === enclosingQuote) break;
-      if (c === "\\" && enclosingQuote === '"') {
-        if (str[j + 1] === "\r" && str[j + 2] === "\n") { j += 3; continue; }
-        j += (j + 1 < str.length) ? 2 : 1;
-        continue;
-      }
-      if (c === "'") return j + 1;
-      if ((c === "\r" || c === "\n") && firstNewline === -1) firstNewline = j;
-      j += 1;
-    }
-    return firstNewline !== -1 ? firstNewline : j;
-  };
-
-  // POSIX shell word scanner: handles backslash-newline line continuations,
-  // nested $(...) inside double quotes, stops at shell metacharacters, keeps `,`
-  // inside words, and stops before an unescaped enclosing quote.
-  const scanShellFlagValue = (str, start, enclosingQuote) => {
-    let i = start;
-    while (i < str.length) {
-      const ch = str[i];
-      if (ch === "\\") {
-        if (str[i + 1] === "\r" && str[i + 2] === "\n") { i += 3; continue; }
-        if (str[i + 1] === "\n") { i += 2; continue; }
-        i += (i + 1 < str.length) ? 2 : 1;
-        continue;
-      }
-      if (/[\s;&|<>()`]/.test(ch)) break;
-      if (enclosingQuote && ch === enclosingQuote) break;
-      if (ch === "$" && str[i + 1] === "(") {
-        i = scanCmdSubExpr(str, i, enclosingQuote);
-        continue;
-      }
-      if (ch === '"') {
-        i = scanDoubleQuotedExpr(str, i, enclosingQuote);
-        continue;
-      }
-      if (ch === "'") {
-        i = scanSingleQuotedExpr(str, i, enclosingQuote);
-        continue;
-      }
-      i += 1;
-    }
-    return i - start;
-  };
-
-  const extractHeaderOrEnvSecrets = (flagPart, valuePart) => {
-    const inner = evalShellWord(valuePart);
-    if (!inner) return;
-    if (/^-{1,2}(?:header|H)$/i.test(flagPart)) {
-      for (const hit of scanSensitiveKvMatches(inner)) {
-        recordInlineSensitiveValue(hit.rawValue);
-      }
-      return;
-    }
-    if (/^-{1,2}(?:env|e)$/i.test(flagPart)) {
-      const eqIdx = inner.indexOf("=");
-      if (eqIdx > 0) {
-        const k = inner.slice(0, eqIdx).trim();
-        const v = inner.slice(eqIdx + 1).trim();
-        if (v && !isNonSensitiveKvKey(k) && (SECRET_ENV_KEY_RE.test(k) || isSensitiveParamKey(k))) {
-          recordInlineSensitiveValue(v);
-        }
-      }
-    }
-  };
-
-  const stripPosixLineContinuations = str => {
-    let norm = "";
-    const map = [];
-    let quote = "";
-    let i = 0;
-    while (i < str.length) {
-      const ch = str[i];
-      if (!quote && ch === "#") {
-        const prev = i > 0 ? str[i - 1] : "";
-        const isWordStart = i === 0
-          || /[\s;&|()]/.test(prev)
-          || (prev === "{" && (i < 2 || str[i - 2] !== "$"));
-        if (isWordStart) {
-          // POSIX comments run verbatim to the newline; a trailing backslash
-          // inside a comment never continues onto the next line.
-          while (i < str.length && str[i] !== "\n" && str[i] !== "\r") {
-            map.push(i);
-            norm += str[i];
-            i += 1;
-          }
-          continue;
-        }
-      }
-      if (ch === "\\") {
-        let bsEnd = i;
-        while (bsEnd < str.length && str[bsEnd] === "\\") bsEnd += 1;
-        const bsCount = bsEnd - i;
-        const isCrLf = str[bsEnd] === "\r" && str[bsEnd + 1] === "\n";
-        const isLf = str[bsEnd] === "\n";
-        if ((bsCount % 2 === 1) && (isCrLf || isLf)) {
-          for (let k = i; k < bsEnd - 1; k += 1) {
-            map.push(k);
-            norm += "\\";
-          }
-          i = bsEnd + (isCrLf ? 2 : 1);
-          continue;
-        }
-        for (let k = i; k < bsEnd; k += 1) {
-          map.push(k);
-          norm += "\\";
-        }
-        i = bsEnd;
-        if (bsCount % 2 === 1 && i < str.length && str[i] !== "\r" && str[i] !== "\n") {
-          map.push(i);
-          norm += str[i];
-          i += 1;
-        }
-        continue;
-      }
-      if (ch === "\n" || ch === "\r") {
-        quote = "";
-      } else if (!quote && (ch === '"' || ch === "'")) {
-        if (!(ch === "'" && i > 0 && /[A-Za-z0-9]/.test(str[i - 1]) && i + 1 < str.length && /[A-Za-z]/.test(str[i + 1]))) {
-          quote = ch;
-        }
-      } else if (quote && ch === quote) {
-        quote = "";
-      }
-      map.push(i);
-      norm += ch;
-      i += 1;
-    }
-    map.push(str.length);
-    return { norm, map };
-  };
-
-  {
-    const { norm, map } = stripPosixLineContinuations(out);
-    const cliFlagLeadRe = /(^|[\s;&|<>(),"'])(-{1,2}(?:token|api-key|apikey|secret|password|passwd|auth|key|header|env|env-file|H|e)\b)([=:]\s*|[ \t]+)/gi;
-    const cliOuterState = createPrefixQuoteState();
-    const cliSharedCtx = { openerCursor: createPrefixQuoteState(), suffixBalancedMaps: new Map() };
-    let built = "";
-    let normCursor = 0;
-    let origCursor = 0;
-    let m;
-    while ((m = cliFlagLeadRe.exec(norm)) !== null) {
-      if (m.index < normCursor) { cliFlagLeadRe.lastIndex = normCursor; continue; }
-      const lead = m[1];
-      const flagPart = m[2];
-      const sepPart = m[3];
-      const valStart = m.index + m[0].length;
-      const enclosing = detectLineEnclosingQuote(norm, m.index + lead.length);
-      const valLen = scanShellFlagValue(norm, valStart, enclosing);
-      if (valLen <= 0) continue;
-      let valEnd = valStart + valLen;
-      const origStart = map[m.index];
-      let origEnd = map[valEnd];
-      let origValuePart = out.slice(map[valStart], origEnd);
-      let normValuePart = norm.slice(valStart, valEnd);
-      if (normValuePart.includes('"') || normValuePart.includes("'")) {
-        const flagLineStart = lineStartOf(norm, m.index + lead.length);
-        const beforeFlag = norm.slice(flagLineStart, m.index + lead.length);
-        const isCleanCliLinePrefix = !KV_OPENING_LINE_PREFIX_RE.test(beforeFlag)
-          && !beforeFlag.includes(":")
-          && /^[ \t]*(?:sudo[ \t]+)?(?:[\w./-]+[ \t]+)(?:--?[A-Za-z0-9][\w-]*(?:=[^\s"']*)?[ \t]+)*$/.test(beforeFlag);
-        if (!isCleanCliLinePrefix) {
-          advancePrefixQuoteState(norm, cliOuterState, valStart);
-          const extendedEnd = extendSpanForInnerKv(norm, valStart, valEnd, cliOuterState, cliSharedCtx);
-          if (extendedEnd > valEnd) {
-            valEnd = extendedEnd;
-            origEnd = map[valEnd];
-            origValuePart = out.slice(map[valStart], origEnd);
-            normValuePart = norm.slice(valStart, valEnd);
-          }
-        }
-      }
-      if (/^-{1,2}(?:header|env|env-file|H|e)$/i.test(flagPart)) {
-        extractHeaderOrEnvSecrets(flagPart, origValuePart);
-        if (normValuePart !== origValuePart) {
-          extractHeaderOrEnvSecrets(flagPart, normValuePart);
-        }
-      } else {
-        recordInlineSensitiveValue(origValuePart);
-        if (normValuePart !== origValuePart) {
-          recordInlineSensitiveValue(normValuePart);
-        }
-      }
-      const sepOut = sepPart.startsWith("=") || sepPart.startsWith(":") ? sepPart[0] : " ";
-      const maskedValue = (normValuePart.startsWith('"') && normValuePart.endsWith('"') && normValuePart.length >= 2)
-        ? `"${REDACTED}"`
-        : ((normValuePart.startsWith("'") && normValuePart.endsWith("'") && normValuePart.length >= 2)
-          ? `'${REDACTED}'`
-          : REDACTED);
-      const repl = `${lead}${flagPart}${sepOut}${maskedValue}`;
-      built += out.slice(origCursor, origStart) + repl;
-      normCursor = valEnd;
-      origCursor = origEnd;
-      cliFlagLeadRe.lastIndex = normCursor;
-    }
-    if (normCursor > 0) {
-      out = built + out.slice(origCursor);
-    }
-  }
-
-  {
-    const { norm, map } = stripPosixLineContinuations(out);
-    const envLeadRe = /(^|[\s;&|<>()])([A-Za-z][A-Za-z0-9_]{1,40})=/g;
-    const envOuterState = createPrefixQuoteState();
-    const envSharedCtx = { openerCursor: createPrefixQuoteState(), suffixBalancedMaps: new Map() };
-    let built = "";
-    let normCursor = 0;
-    let origCursor = 0;
-    let m;
-    while ((m = envLeadRe.exec(norm)) !== null) {
-      if (m.index < normCursor) { envLeadRe.lastIndex = normCursor; continue; }
-      const lead = m[1];
-      const key = m[2];
-      if (!SECRET_ENV_KEY_RE.test(key) || /^(https?|wss?)$/i.test(key)) continue;
-      const valStart = m.index + m[0].length;
-      const enclosing = detectLineEnclosingQuote(norm, m.index + lead.length);
-      const valLen = scanShellFlagValue(norm, valStart, enclosing);
-      if (valLen <= 0) continue;
-      let valEnd = valStart + valLen;
-      const origStart = map[m.index];
-      let origEnd = map[valEnd];
-      let origValuePart = out.slice(map[valStart], origEnd);
-      let normValuePart = norm.slice(valStart, valEnd);
-      if (normValuePart.includes('"') || normValuePart.includes("'")) {
-        advancePrefixQuoteState(norm, envOuterState, valStart);
-        const extendedEnd = extendSpanForInnerKv(norm, valStart, valEnd, envOuterState, envSharedCtx);
-        if (extendedEnd > valEnd) {
-          valEnd = extendedEnd;
-          origEnd = map[valEnd];
-          origValuePart = out.slice(map[valStart], origEnd);
-          normValuePart = norm.slice(valStart, valEnd);
-        }
-      }
-      recordInlineSensitiveValue(origValuePart);
-      if (normValuePart !== origValuePart) {
-        recordInlineSensitiveValue(normValuePart);
-      }
-      built += out.slice(origCursor, origStart) + `${lead}${key}=${REDACTED}`;
-      normCursor = valEnd;
-      origCursor = origEnd;
-      envLeadRe.lastIndex = normCursor;
-    }
-    if (normCursor > 0) {
-      out = built + out.slice(origCursor);
-    }
-  }
-
-  {
-    const kvHits = scanSensitiveKvMatches(out);
-    if (kvHits.length > 0) {
-      let built = "";
-      let cursor = 0;
-      for (const hit of kvHits) {
-        if (hit.start < cursor) continue;
-        const valSlice = out.slice(hit.valueStart, hit.end);
-        const stripped = valSlice.trim().replace(/^["']+|["']+$/g, "").trim();
-        const withoutScheme = stripped.replace(/^(?:bearer|basic|token)[ \t]+/i, "").trim();
-        if (stripped === REDACTED || withoutScheme === REDACTED) {
-          continue;
-        }
-        addSensitiveLiteral(collectedSensitiveLiterals, hit.rawValue);
-        recordInlineSensitiveValue(hit.rawValue);
-        const prefix = out.slice(hit.start, hit.start + hit.headerLen);
-        built += out.slice(cursor, hit.start) + `${prefix}${hit.schemeWord ? `${hit.schemeWord} ` : ""}${REDACTED}`;
-        cursor = hit.end;
-      }
-      if (cursor > 0) {
-        out = built + out.slice(cursor);
-      }
-    }
-  }
-
-  out = out.replace(
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-    () => "[REDACTED_PRIVATE_KEY]",
-  );
-
-  out = out.replace(
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{0,4000}$/g,
-    () => "[REDACTED_PRIVATE_KEY]",
-  );
-
-  return out;
-}
-
-function redactDisplayText(text, maxLen = 0) {
-  const redacted = redactSensitiveLiteralText(text);
-  return maxLen > 0 ? truncate(redacted, maxLen) : redacted;
-}
-
-export function redactSensitiveLiteralText(text) {
-  return redactSensitiveText(redactCollectedStrings(text));
-}
-
-export function beginSensitiveLiteralScope() {
-  collectedSensitiveLiterals.clear();
-  identifiedSensitiveValues.clear();
-  sensitiveLiteralBudget = SENSITIVE_LITERAL_LIMIT;
-}
-
-// Keep the collected literals after the scope closes so later render/export
-// passes can still replace them; the next beginSensitiveLiteralScope() (new
-// session / rebuild) starts a fresh set.
-export function endSensitiveLiteralScope() {
-  sensitiveLiteralBudget = SENSITIVE_LITERAL_LIMIT;
-}
-
-function sanitizeProbeRecord(record) {
-  if (!record || typeof record !== "object") return record;
-  return {
-    ...record,
-    output: redactSensitiveText(String(record.output || "")),
-    error: redactSensitiveText(String(record.error || "")),
-  };
-}
-
-function sanitizeStoredProbeHistory(entries) {
-  if (!entries || typeof entries !== "object") return entries;
-  const out = {};
-  for (const [key, val] of Object.entries(entries)) {
-    out[key] = sanitizeProbeRecord(val);
-  }
-  return out;
+  return Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null;
 }
 
 function isMcpServerDisabled(raw) {
@@ -3210,11 +1643,11 @@ export function normalizeMcpServer(raw, toolsByServer = new Map()) {
   ).trim();
 
   const command = String(cfg.command || obj.command || "").trim();
-  const args = redactArgs(Array.isArray(cfg.args || obj.args) ? (cfg.args || obj.args).map(String) : []);
-  const urlStr = redactUrl(String(cfg.url || obj.url || cfg.endpoint || obj.endpoint || "").trim());
+  const args = Array.isArray(cfg.args || obj.args) ? (cfg.args || obj.args).map(String) : [];
+  const urlStr = String(cfg.url || obj.url || cfg.endpoint || obj.endpoint || "").trim();
   const endpoint = urlStr || (command ? [command, ...args].join(" ").trim() : "");
-  const env = redactKeyValues(cfg.env || obj.env) ?? null;
-  const headers = redactKeyValues(cfg.headers || obj.headers) ?? null;
+  const env = cfg.env || obj.env || null;
+  const headers = cfg.headers || obj.headers || null;
 
   return {
     name,
@@ -3225,7 +1658,7 @@ export function normalizeMcpServer(raw, toolsByServer = new Map()) {
     toolCount,
     source,
     sourceLabel: formatSourceLabel(source),
-    lastError: redactSensitiveText(explicitErr),
+    lastError: explicitErr,
     endpoint,
     args,
     env,
@@ -3233,7 +1666,7 @@ export function normalizeMcpServer(raw, toolsByServer = new Map()) {
   };
 }
 
-export function normalizeProbeResult(name, cwd, rawResult, elapsedMs, err = null) {
+export function normalizeProbeResult(name, cwd, rawResult, elapsedMs, err = null, redactor) {
   const probedAt = Date.now();
   if (err) {
     return {
@@ -3243,7 +1676,7 @@ export function normalizeProbeResult(name, cwd, rawResult, elapsedMs, err = null
       latencyMs: Math.max(1, Math.round(elapsedMs || 0)),
       toolCount: null,
       output: "",
-      error: redactSensitiveText(errorMessage(err)),
+      error: redactor.text(stripAnsi(errorMessage(err))),
       probedAt,
     };
   }
@@ -3283,7 +1716,7 @@ export function normalizeProbeResult(name, cwd, rawResult, elapsedMs, err = null
   );
 
   const output = stringFromField(obj.output || obj.message || obj.detail || "");
-  const finalError = ok ? "" : redactSensitiveText(errStr || output || "MCP 连通测试返回失败");
+  const finalError = ok ? "" : errStr || output || "MCP 连通测试返回失败";
 
   return {
     name,
@@ -3291,7 +1724,7 @@ export function normalizeProbeResult(name, cwd, rawResult, elapsedMs, err = null
     ok,
     latencyMs,
     toolCount,
-    output: ok ? redactSensitiveText(output) : "",
+    output: ok ? output : "",
     error: finalError,
     probedAt,
   };
@@ -3309,28 +1742,9 @@ function extractExitCode(tc, msg = null, outputText = "") {
     msg?.exitCode,
     msg?.exit_code,
   );
-  if (direct !== null) {
-    if (identifiedSensitiveValues.has(String(direct)) || collectedSensitiveLiterals.has(String(direct))) return null;
-    return direct;
-  }
-  // Extract from redacted output only: the raw body may embed secrets inside
-  // the exit-code line (host echoing input back), and regex extraction must
-  // never surface digits captured from a line carrying sensitive literals.
-  if (outputText) {
-    const redacted = redactSensitiveLiteralText(String(outputText));
-    const match = /(?:exit\s*(?:status|code)|exited\s+with(?:\s+code)?|退出码)\s*[:=：]?\s*(-?\d+)/i.exec(redacted);
-    if (match) {
-      const parsed = Number(match[1]);
-      if (
-        Number.isFinite(parsed)
-        && !identifiedSensitiveValues.has(String(parsed))
-        && !collectedSensitiveLiterals.has(String(parsed))
-      ) {
-        return parsed;
-      }
-    }
-  }
-  return null;
+  if (direct !== null) return direct;
+  const match = /(?:exit\s*(?:status|code)|exited\s+with(?:\s+code)?|退出码)\s*[:=：]?\s*(-?\d+)/i.exec(outputText);
+  return match ? finiteNumber(match[1]) : null;
 }
 
 function isToolCallFailure(tc, msg = null) {
@@ -3633,7 +2047,7 @@ export function diffToolInputs(baseInput, retryInput) {
   };
 }
 
-export function extractFailureTimeline(view, historyPages = [], knownServers = []) {
+export function extractFailureTimeline(view, historyPages = [], knownServers = [], redactor) {
   const timeline = [];
   const turnMetaById = new Map();
   const turnOrder = new Map();
@@ -3687,34 +2101,6 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
   const seenTurnErrorIds = new Set();
   let inferredRound = 0;
 
-  // Pre-pass: register sensitive input values from EVERY tool call in the
-  // session (including SUCCEEDED tool calls) before formatting any failure
-  // detail, exitCode, statusCode, retry badge, or Markdown export.
-  function registerToolSensitiveInputs(tc) {
-    if (!tc || typeof tc !== "object") return;
-    const rawIn = tc.input !== undefined ? tc.input : (tc.arguments !== undefined ? tc.arguments : tc.input_text);
-    if (rawIn !== undefined && rawIn !== null) {
-      redactPayload(rawIn);
-    }
-  }
-  for (const msg of allMessages) {
-    const calls = Array.isArray(msg.toolCalls)
-      ? msg.toolCalls
-      : (Array.isArray(msg.tool_calls) ? msg.tool_calls : []);
-    for (const tc of calls) registerToolSensitiveInputs(tc);
-    if (calls.length === 0 && (normalizeStatusToken(msg.role) === "tool" || msg.tool || msg.type === "tool_result")) {
-      registerToolSensitiveInputs(msg);
-    }
-  }
-  for (const turn of turns) {
-    if (!turn || typeof turn !== "object" || !Array.isArray(turn.items)) continue;
-    for (const item of turn.items) {
-      if (item && typeof item === "object" && (item.type === "tool_call" || item.type === "tool_result")) {
-        registerToolSensitiveInputs(item);
-      }
-    }
-  }
-
   function resolveRoundLabel(turnId) {
     if (turnId && turnMetaById.has(turnId)) {
       const meta = turnMetaById.get(turnId);
@@ -3731,7 +2117,7 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
   }
 
   function pushToolRecord(tc, msg, fallbackTurnId, seqIdx) {
-    const name = extractToolName(tc, msg);
+    const name = redactor.text(extractToolName(tc, msg));
     if (!name) return;
     const turnId = String(msg?.turnId || msg?.turn_id || fallbackTurnId || "").trim();
     const rawId = String(tc?.id || tc?.call_id || tc?.item_id || msg?.id || "").trim();
@@ -3750,11 +2136,10 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
 
     const rawInput =
       tc?.input !== undefined ? tc.input : (tc?.arguments !== undefined ? tc.arguments : tc?.input_text);
-    const input = redactPayload(rawInput);
-    const rawDetail = extractToolErrorDetail(tc, msg);
-    const detail = redactSensitiveLiteralText(rawDetail);
+    const input = redactor.value(typeof rawInput === "string" ? stripAnsi(rawInput) : rawInput);
+    const detail = redactor.value(extractToolErrorDetail(tc, msg));
     const firstLine = firstNonEmptyLine(detail, 180) || "工具调用失败";
-    const exitCode = extractExitCode(tc, msg, rawDetail);
+    const exitCode = extractExitCode(tc, msg, detail);
     const rawErrorCode = String(
       tc?.errorCode
       || tc?.error_code
@@ -3762,7 +2147,7 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
       || msg?.errorCode
       || "",
     ).trim();
-    const errorCode = displayableErrorCode(rawErrorCode);
+    const errorCode = displayableErrorCode(redactor.text(rawErrorCode));
     const status = normalizeStatusToken(tc?.status || tc?.outcome || tc?.state) || "failed";
     const at = tc?.endedAt || tc?.ended_at || tc?.startedAt || tc?.started_at || msg?.at || msg?.created_at || "";
     const mcpServer = detectToolMcpServer(name, knownServers);
@@ -3780,7 +2165,7 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
       firstLine,
       detail,
       input,
-      cwd: shellCwdFromInput(rawInput),
+      cwd: shellCwdFromInput(input),
       at,
       retryOf: String(tc?.retryOf ?? tc?.retry_of ?? "").trim(),
       parentCallId: String(tc?.parentCallId ?? tc?.parent_call_id ?? "").trim(),
@@ -3806,10 +2191,10 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
 
     if (role === "error" || (msg.errorCode && !msg.tool && (!Array.isArray(msg.toolCalls) || msg.toolCalls.length === 0))) {
       const turnMeta = turnId ? turnMetaById.get(turnId) : null;
-      const code = displayableErrorCode(String(msg.errorCode || turnMeta?.error?.code || "").trim());
+      const code = displayableErrorCode(redactor.text(String(msg.errorCode || turnMeta?.error?.code || "").trim()));
       const statusCode = safeDisplayableHttpStatus(finiteNumber(turnMeta?.error?.status_code, msg.statusCode));
       const rawDetail = stripAnsi(msg.text || turnMeta?.error?.message || "回合执行失败").trim();
-      const redactedDetail = redactSensitiveLiteralText(rawDetail);
+      const redactedDetail = redactor.value(rawDetail);
       const dedupeId = turnId || String(msg.id || `msg-err-${i}`);
       if (seenTurnErrorIds.has(dedupeId)) continue;
       seenTurnErrorIds.add(dedupeId);
@@ -3865,9 +2250,9 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
 
     if (turn.error && typeof turn.error === "object" && !seenTurnErrorIds.has(tid)) {
       seenTurnErrorIds.add(tid);
-      const code = displayableErrorCode(String(turn.error.code || "").trim());
+      const code = displayableErrorCode(redactor.text(String(turn.error.code || "").trim()));
       const statusCode = safeDisplayableHttpStatus(finiteNumber(turn.error.status_code, turn.error.statusCode));
-      const detail = stripAnsi(turn.error.message || turn.error.code || "回合执行失败").trim();
+      const detail = redactor.value(stripAnsi(turn.error.message || turn.error.code || "回合执行失败").trim());
       const event = {
         kind: "turn_error",
         id: `${tid}-error`,
@@ -3879,8 +2264,8 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
         errorCode: code || (statusCode ? `HTTP ${statusCode}` : ""),
         exitCode: null,
         statusCode,
-        firstLine: firstNonEmptyLine(redactSensitiveLiteralText(detail), 180) || "回合返回异常",
-        detail: redactSensitiveLiteralText(detail),
+        firstLine: firstNonEmptyLine(detail, 180) || "回合返回异常",
+        detail,
         input: null,
         at: turn.ended_at || turn.started_at || "",
       };
@@ -3890,7 +2275,7 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
   }
 
   if (typeof view?.turnsError === "string" && view.turnsError.trim()) {
-    const detail = redactSensitiveLiteralText(view.turnsError.trim());
+    const detail = redactor.value(stripAnsi(view.turnsError).trim());
     const event = {
       kind: "turn_error",
       id: "turns-failed-stream",
@@ -3916,8 +2301,8 @@ export function extractFailureTimeline(view, historyPages = [], knownServers = [
 function unwrapInputObject(input) {
   if (input && typeof input === "object" && !Array.isArray(input)) return input;
   if (typeof input === "string") {
-    const candidate = looksLikeJsonText(input);
-    if (candidate && candidate.startsWith("{")) {
+    const candidate = input.trim();
+    if (candidate.startsWith("{")) {
       try {
         const parsed = JSON.parse(candidate);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -4174,12 +2559,12 @@ export function clusterFailures(timeline) {
   return clusters;
 }
 
-export function buildDiagnosticsMarkdown(snapshot) {
+export function buildDiagnosticsMarkdown(snapshot, redactor) {
   const lines = [];
   const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
-  const sessionTitle = snapshot.session?.title || "未命名会话";
-  const sessionId = snapshot.session?.id || "--";
-  const cwd = snapshot.cwd || "（未指定工作目录 / 全局配置）";
+  const sessionTitle = redactor.text(snapshot.session?.title || "未命名会话");
+  const sessionId = redactor.text(snapshot.session?.id || "--");
+  const cwd = redactor.text(snapshot.cwd || "（未指定工作目录 / 全局配置）");
 
   lines.push("# KimiCode+ MCP 诊断与失败归因报告");
   lines.push("");
@@ -4204,7 +2589,7 @@ export function buildDiagnosticsMarkdown(snapshot) {
       const probeStr = probe
         ? `${probe.ok ? "通过" : "失败"} (${formatLatency(probe.latencyMs)})`
         : "未探测";
-      const errText = truncate(redactSensitiveText(probe && !probe.ok ? probe.error : srv.lastError), 90) || "-";
+      const errText = truncate(probe && !probe.ok ? probe.error : srv.lastError, 90) || "-";
       lines.push(
         `| \`${srv.name}\` | ${srv.transport} | ${srv.status} | ${toolStr} | ${srv.sourceLabel} | ${probeStr} | ${errText.replace(/\|/g, "\\|")} |`,
       );
@@ -4234,12 +2619,12 @@ export function buildDiagnosticsMarkdown(snapshot) {
     clusters.forEach((cluster, idx) => {
       const rc = cluster.rootCause;
       const codeBits = [];
-      if (rc.errorCode) codeBits.push(`code: ${displayableErrorCode(rc.errorCode) || DEMOTED_ERROR_CODE}`);
+      if (rc.errorCode) codeBits.push(`code: ${displayableErrorCode(redactor.text(rc.errorCode)) || DEMOTED_ERROR_CODE}`);
       if (rc.exitCode !== null && rc.exitCode !== undefined) codeBits.push(`exit: ${rc.exitCode}`);
       const codeStr = codeBits.length > 0 ? ` (${codeBits.join(", ")})` : "";
-      lines.push(`### 根因 #${idx + 1}：[${cluster.classification.label}] ${rc.toolName}${codeStr}`);
+      lines.push(`### 根因 #${idx + 1}：[${cluster.classification.label}] ${redactor.text(rc.toolName)}${codeStr}`);
       lines.push(`- 发生轮次：${rc.roundLabel}${rc.at ? ` · ${formatDateTime(rc.at)}` : ""}`);
-      lines.push(`- 首个报错：\`${redactSensitiveLiteralText(rc.firstLine).replace(/`/g, "'")}\``);
+      lines.push(`- 首个报错：\`${redactor.text(rc.firstLine).replace(/`/g, "'")}\``);
       lines.push(`- 排查建议：${cluster.classification.advice}`);
       if (cluster.retries.length > 0) {
         lines.push(`- 折叠重试：+${cluster.retries.length} 次后续重试（其中原样重试 ${cluster.identicalRetryCount} 次）`);
@@ -4248,8 +2633,8 @@ export function buildDiagnosticsMarkdown(snapshot) {
             ? "无入参"
             : (item.diff.identical
               ? "参数与首次一致"
-              : redactSensitiveLiteralText(item.diff.changes.map(c => c.text).slice(0, 3).join("; ")));
-          lines.push(`  - 重试 #${item.attemptNumber}（${item.event.roundLabel} · ${item.mergeReason}）：${diffSummary} — \`${truncate(redactSensitiveLiteralText(item.event.firstLine), 100).replace(/`/g, "'")}\``);
+              : item.diff.changes.slice(0, 3).map(c => redactor.text(c.text)).join("; "));
+          lines.push(`  - 重试 #${item.attemptNumber}（${item.event.roundLabel} · ${item.mergeReason}）：${diffSummary} — \`${truncate(redactor.text(item.event.firstLine), 100).replace(/`/g, "'")}\``);
         });
         if (cluster.retries.length > 8) {
           lines.push(`  - …其余 ${cluster.retries.length - 8} 次重试已省略`);
@@ -4288,6 +2673,8 @@ function applySandboxTheme(doc, theme) {
 }
 
 export function mount(ctx, root) {
+  const redactor = ctx.redact;
+  const safeError = err => redactor.text(stripAnsi(errorMessage(err)));
   const doc = root?.ownerDocument || document;
   let disposed = false;
 
@@ -4415,9 +2802,10 @@ export function mount(ctx, root) {
         let sanitizedAny = false;
         for (const [key, val] of Object.entries(entries)) {
           if (val && typeof val === "object" && typeof val.name === "string") {
-            const clean = sanitizeProbeRecord(val);
-            if (clean !== val) sanitizedAny = true;
-            next.set(key, clean);
+            const output = redactor.value(stripAnsi(val.output));
+            const error = redactor.value(stripAnsi(val.error));
+            if (output !== val.output || error !== val.error) sanitizedAny = true;
+            next.set(key, { ...val, output, error });
           }
         }
         state.probeHistory = next;
@@ -4444,8 +2832,8 @@ export function mount(ctx, root) {
             ok: Boolean(v.ok),
             latencyMs: Number(v.latencyMs || 0),
             toolCount: v.toolCount ?? null,
-            output: truncate(redactSensitiveText(String(v.output || "")), 480),
-            error: truncate(redactSensitiveText(String(v.error || "")), 480),
+            output: truncate(v.output, 480),
+            error: truncate(v.error, 480),
             probedAt: Number(v.probedAt || 0),
           },
         ]);
@@ -4501,13 +2889,8 @@ export function mount(ctx, root) {
 
   function recomputeClusters() {
     const knownServerNames = state.mcpServers.map(s => s.name);
-    beginSensitiveLiteralScope();
-    try {
-      const timeline = extractFailureTimeline(state.sessionView, state.historyPages, knownServerNames);
-      state.clusters = clusterFailures(timeline);
-    } finally {
-      endSensitiveLiteralScope();
-    }
+    const timeline = extractFailureTimeline(state.sessionView, state.historyPages, knownServerNames, redactor);
+    state.clusters = clusterFailures(timeline);
   }
 
   function resolveSelectedSessionMeta() {
@@ -4559,13 +2942,13 @@ export function mount(ctx, root) {
         const err = sessionsRes.reason;
         if (isCoreDisconnectedError(err)) {
           state.coreOffline = true;
-          state.coreError = errorMessage(err);
+          state.coreError = safeError(err);
           state.loading = false;
           state.refreshing = false;
           render();
           return;
         }
-        state.sessionError = errorMessage(err);
+        state.sessionError = safeError(err);
       } else {
         const payload = sessionsRes.value;
         const list = Array.isArray(payload?.items)
@@ -4608,13 +2991,13 @@ export function mount(ctx, root) {
         } else {
           if (isCoreDisconnectedError(viewRes.reason)) {
             state.coreOffline = true;
-            state.coreError = errorMessage(viewRes.reason);
+            state.coreError = safeError(viewRes.reason);
             state.loading = false;
             state.refreshing = false;
             render();
             return;
           }
-          state.sessionError = `读取会话视图失败：${errorMessage(viewRes.reason)}`;
+          state.sessionError = `读取会话视图失败：${safeError(viewRes.reason)}`;
         }
 
         if (histRes.status === "fulfilled" && histRes.value) {
@@ -4649,7 +3032,7 @@ export function mount(ctx, root) {
 
       if (mcpRes.status === "rejected" && toolsRes.status === "rejected" && isCoreDisconnectedError(mcpRes.reason)) {
         state.coreOffline = true;
-        state.coreError = errorMessage(mcpRes.reason);
+        state.coreError = safeError(mcpRes.reason);
         state.loading = false;
         state.refreshing = false;
         render();
@@ -4663,7 +3046,7 @@ export function mount(ctx, root) {
             ? mcpRes.value.items
             : (Array.isArray(mcpRes.value) ? mcpRes.value : [])))
         : [];
-      state.mcpError = mcpRes.status === "rejected" ? errorMessage(mcpRes.reason) : "";
+      state.mcpError = mcpRes.status === "rejected" ? safeError(mcpRes.reason) : "";
 
       const rawServerNames = rawServers
         .map(item => (item && typeof item === "object" ? String(item.name || item.id || "").trim() : ""))
@@ -4676,7 +3059,7 @@ export function mount(ctx, root) {
             ? toolsRes.value.items
             : (Array.isArray(toolsRes.value) ? toolsRes.value : [])))
         : [];
-      state.toolsError = toolsRes.status === "rejected" ? errorMessage(toolsRes.reason) : "";
+      state.toolsError = toolsRes.status === "rejected" ? safeError(toolsRes.reason) : "";
 
       const normalizedTools = rawTools
         .map(item => normalizeToolItem(item, rawServerNames))
@@ -4705,9 +3088,9 @@ export function mount(ctx, root) {
       if (disposed || seq !== loadSeq) return;
       if (isCoreDisconnectedError(err)) {
         state.coreOffline = true;
-        state.coreError = errorMessage(err);
+        state.coreError = safeError(err);
       } else {
-        state.coreError = errorMessage(err);
+        state.coreError = safeError(err);
       }
     } finally {
       if (!disposed && seq === loadSeq) {
@@ -4740,7 +3123,7 @@ export function mount(ctx, root) {
         recomputeClusters();
       }
     } catch (err) {
-      showToast(`加载更早历史失败：${errorMessage(err)}`, "danger");
+      showToast(`加载更早历史失败：${safeError(err)}`, "danger");
     } finally {
       if (!disposed) {
         state.loadingMoreHistory = false;
@@ -4779,12 +3162,12 @@ export function mount(ctx, root) {
       const elapsed = (typeof performance !== "undefined" && typeof performance.now === "function"
         ? performance.now()
         : Date.now()) - t0;
-      record = normalizeProbeResult(name, cwd, res, elapsed, null);
+      record = normalizeProbeResult(name, cwd, res, elapsed);
     } catch (err) {
       const elapsed = (typeof performance !== "undefined" && typeof performance.now === "function"
         ? performance.now()
         : Date.now()) - t0;
-      record = normalizeProbeResult(name, cwd, null, elapsed, err);
+      record = normalizeProbeResult(name, cwd, null, elapsed, err, redactor);
     }
 
     if (disposed) return record;
@@ -4862,7 +3245,7 @@ export function mount(ctx, root) {
       probes: state.probeHistory,
       tools: state.tools,
       clusters: state.clusters,
-    });
+    }, redactor);
   }
 
   async function copyDiagnosticsReport() {
@@ -4929,7 +3312,7 @@ export function mount(ctx, root) {
         result = await ctx.ui.exportTextFile({ filename, content: md, mimeType: "text/markdown" });
       } catch (err) {
         state.copyFallbackMarkdown = md;
-        showToast(`导出失败，已展开报告文本框供手动复制：${errorMessage(err)}`, "danger");
+        showToast(`导出失败，已展开报告文本框供手动复制：${safeError(err)}`, "danger");
         render();
         return;
       }
@@ -4963,7 +3346,7 @@ export function mount(ctx, root) {
       await ctx.sessions.open(sid);
       showToast("已切换到目标会话", "success");
     } catch (err) {
-      showToast(`跳转会话失败：${errorMessage(err)}`, "danger");
+      showToast(`跳转会话失败：${safeError(err)}`, "danger");
     } finally {
       if (!disposed) {
         state.openingSession = false;
@@ -5348,7 +3731,7 @@ export function mount(ctx, root) {
         if (srv.lastError && !(freshProbe && probe.ok)) {
           cardChildren.push(el(doc, "pre", {
             className: "diag-code-block is-danger",
-            text: `最近错误：${redactDisplayText(srv.lastError, 260)}`,
+            text: `最近错误：${truncate(srv.lastError, 260)}`,
           }));
         }
 

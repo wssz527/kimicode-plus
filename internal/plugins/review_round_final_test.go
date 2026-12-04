@@ -151,6 +151,7 @@ func TestIsoBMFFStandardAACLayoutAccepted(t *testing.T) {
 // when the first send fails upstream, a concurrent caller waiting on the same
 // dedupe key must never receive ok=true, and a later retry can succeed.
 func TestNotifierConcurrentDedupeNoFalseSuccess(t *testing.T) {
+	useShortNotifierBackoffs(t)
 	manager, _ := testManager(t, func() bool { return false })
 	manager.UseVault(testVault(t))
 	manager.UseCore(&fakeCoreAction{})
@@ -172,7 +173,7 @@ func TestNotifierConcurrentDedupeNoFalseSuccess(t *testing.T) {
 		n := attempts
 		mu.Unlock()
 		_ = r
-		if n == 1 {
+		if n <= 1+len(notifierRetryBackoffs) {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"error":"boom secret_value"}`))
 			return
@@ -340,7 +341,7 @@ func TestSessionsApprovePassGuard(t *testing.T) {
 		"id": "s1", "interactionId": "i1", "value": map[string]any{"decision": "approved"},
 		"passGuard": map[string]any{
 			"passId": "pass-1", "storageKey": "pass.guardState",
-			"paths":  []string{filepath.Join(outside, "escaped.txt")},
+			"paths": []string{filepath.Join(outside, "escaped.txt")},
 		},
 	})
 	if code != http.StatusForbidden {
@@ -374,7 +375,7 @@ func TestSessionsApprovePassGuard(t *testing.T) {
 				"id": "s1", "interactionId": "i1", "value": map[string]any{"decision": "approved"},
 				"passGuard": map[string]any{
 					"passId": "pass-1", "storageKey": "pass.guardState",
-					"paths":  []string{"spaced-link/secret.txt"},
+					"paths": []string{"spaced-link/secret.txt"},
 				},
 			})
 			if code != http.StatusForbidden {
@@ -517,6 +518,7 @@ func TestSanitizeMCPTestMixedCaseAndObjectBypass(t *testing.T) {
 }
 
 func TestNotifierConcurrentInterleavedWaitAndRetry(t *testing.T) {
+	useShortNotifierBackoffs(t)
 	manager, _ := testManager(t, func() bool { return false })
 	manager.UseVault(testVault(t))
 	manager.UseCore(&fakeCoreAction{})
@@ -541,6 +543,8 @@ func TestNotifierConcurrentInterleavedWaitAndRetry(t *testing.T) {
 		if n == 1 {
 			close(firstEntered)
 			<-releaseFirst
+		}
+		if n <= 1+len(notifierRetryBackoffs) {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"error":"transient"}`))
 			return
