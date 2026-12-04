@@ -321,3 +321,87 @@ func TestIsLegacyV0214ManifestRejectsUnknownNestedKeys(t *testing.T) {
 		t.Fatal("manifest with unknown nested upstream key must NOT be classified as legacy v0.2.14")
 	}
 }
+
+func TestStage4SandboxPluginPackagesAndVerifiesInExtendedPlugins(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]ed25519.PublicKey{plugins.DefaultOfficialKeyID: pub}
+	set := map[string]map[string][]byte{
+		"kimicode-plus.sandbox-demo": {
+			"plugin.json": []byte(`{
+				"id": "kimicode-plus.sandbox-demo",
+				"name": "Sandbox Demo",
+				"version": "1.0.0",
+				"apiVersion": 2,
+				"executionMode": "sandbox",
+				"hostVersions": ["1.*"],
+				"entry": {"frame": "frame.js"},
+				"capabilities": ["ui:right-panel", "storage:blob", "workspace:read"]
+			}`),
+			"frame.js": []byte("export function mount(ctx, root) { root.textContent = 'ok'; }\n"),
+			"LICENSE":  []byte("MIT\n"),
+		},
+	}
+	outDir := t.TempDir()
+	if err := packagePlugins(set, nil, outDir, plugins.DefaultOfficialKeyID, priv, "", "stage4", "2026-12-03T00:00:00Z"); err != nil {
+		t.Fatalf("packagePlugins for sandbox plugin failed: %v", err)
+	}
+	if err := verifyReleaseDir(outDir, keys); err != nil {
+		t.Fatalf("verifyReleaseDir for sandbox plugin failed: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(outDir, plugins.PluginManifestAssetName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := plugins.VerifySignedPluginManifest(raw, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Plugins) != 0 || len(catalog.ExtendedPlugins) != 1 || catalog.ExtendedPlugins[0].MinCoreVersion != "0.2.15" {
+		t.Fatalf("sandbox plugin must land in extendedPlugins with minCoreVersion 0.2.15: %+v", catalog)
+	}
+}
+
+func TestHostUIPackageRequiresMinCoreVersion(t *testing.T) {
+	if _, err := loadHostUIPackage(writeHostUIDir(t), "1.2.3", "", "notes", "2026-12-03T00:00:00Z"); err == nil {
+		t.Fatal("loadHostUIPackage must reject empty --host-ui-min-core")
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := plugins.OfficialPluginCatalog{
+		GeneratedAt: "2026-12-03T00:00:00Z",
+		HostUI: &plugins.OfficialHostUIEntry{
+			Version:       "1.2.3",
+			Archive:       "host-ui-1.2.3.zip",
+			ArchiveBytes:  1024,
+			ArchiveSHA256: strings.Repeat("a", 64),
+			ContentDigest: strings.Repeat("b", 64),
+			HostVersions:  []string{"1.*"},
+		},
+	}
+	if _, err := plugins.SignPluginCatalog(catalog, plugins.DefaultOfficialKeyID, priv); err == nil {
+		t.Fatal("SignPluginCatalog must reject hostUi without minCoreVersion")
+	}
+	// Also verify a manually constructed validly-signed envelope missing minCoreVersion is rejected on verify.
+	rawManifest, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(priv, append([]byte(plugins.PluginManifestDomain), rawManifest...))
+	envelope, err := json.Marshal(map[string]any{
+		"format":    plugins.PluginManifestFormat,
+		"keyId":     plugins.DefaultOfficialKeyID,
+		"signature": base64.StdEncoding.EncodeToString(sig),
+		"manifest":  json.RawMessage(rawManifest),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plugins.VerifySignedPluginManifest(envelope, map[string]ed25519.PublicKey{plugins.DefaultOfficialKeyID: pub}); err == nil || !strings.Contains(err.Error(), "minCoreVersion") {
+		t.Fatalf("VerifySignedPluginManifest must reject hostUi missing minCoreVersion specifically, got err=%v", err)
+	}
+}

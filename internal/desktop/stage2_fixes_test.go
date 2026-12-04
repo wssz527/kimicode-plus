@@ -39,8 +39,8 @@ func TestHostUISemverAndCoreVersionGuards(t *testing.T) {
 	if hostUICoreCompatible("", "0.2.15") {
 		t.Fatal("empty coreVersion must not satisfy non-empty minCoreVersion")
 	}
-	if !hostUICoreCompatible("", "") {
-		t.Fatal("empty minCoreVersion should remain compatible")
+	if hostUICoreCompatible("0.2.15", "") || hostUICoreCompatible("", "") {
+		t.Fatal("empty minCoreVersion must be rejected fail-closed")
 	}
 	if !hostUICoreCompatible("0.2.15", "0.2.15") {
 		t.Fatal("equal coreVersion and minCoreVersion should be compatible")

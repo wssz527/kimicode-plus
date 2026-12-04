@@ -224,10 +224,11 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
 
   if (options.surface === 'plugin') {
     applyStandaloneTheme(options.theme);
-    document.title = 'KimiCode+ 增强插件';
+    document.title = options.hud ? 'KimiCode+ 迷你监视条' : 'KimiCode+ 增强插件';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
     state.popoutRoot = document.createElement('div');
     state.popoutRoot.style.cssText = 'height:100vh;min-height:0;overflow:hidden';
+    if (options.hud) state.popoutRoot.dataset.ekdpHud = 'true';
     document.body.replaceChildren(state.popoutRoot);
     window.__ekdNativeUI = publishNativeUI();
   } else if (options.surface === 'settings') {

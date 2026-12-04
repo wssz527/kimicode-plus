@@ -219,7 +219,13 @@ export function createBridgeTransport(
     },
   };
 
-  const coreFetch = async (method: string, path: string, body?: unknown): Promise<any> => {
+  const coreFetch = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    reqOptions?: BridgeRequestOptions,
+  ): Promise<any> => {
+    if (reqOptions?.signal?.aborted) throw bridgeAbortReason(reqOptions.signal);
     let encoded = '';
     if (body !== undefined) {
       const bytes = new TextEncoder().encode(nativeStringify(body ?? {}));
@@ -234,7 +240,7 @@ export function createBridgeTransport(
       method,
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
       bodyBase64: encoded,
-    });
+    }, reqOptions);
     const text = result?.bodyBase64
       ? new TextDecoder().decode(Uint8Array.from(atob(result.bodyBase64), character => character.charCodeAt(0)))
       : '';
@@ -254,9 +260,9 @@ export function createBridgeTransport(
     return parsed;
   };
 
-  const coreGet = (path: string) => coreFetch('GET', path);
-  const corePost = (path: string, body?: unknown) => coreFetch('POST', path, body ?? {});
-  const pluginRequest = (path: string, body?: unknown) => corePost(path, body);
+  const coreGet = (path: string, reqOptions?: BridgeRequestOptions) => coreFetch('GET', path, undefined, reqOptions);
+  const corePost = (path: string, body?: unknown, reqOptions?: BridgeRequestOptions) => coreFetch('POST', path, body ?? {}, reqOptions);
+  const pluginRequest = (path: string, body?: unknown, reqOptions?: BridgeRequestOptions) => corePost(path, body, reqOptions);
 
   return {
     windowsLoopback,

@@ -2,6 +2,9 @@ package desktop
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -16,10 +19,12 @@ type EventPage struct {
 	Events []Event `json:"events"`
 	Next   int64   `json:"next"`
 	Reset  bool    `json:"reset,omitempty"`
+	BootID string  `json:"bootId,omitempty"`
 }
 
 type EventBus struct {
 	mu     sync.Mutex
+	bootID string
 	next   int64
 	events []Event
 	notify chan struct{}
@@ -27,8 +32,20 @@ type EventBus struct {
 	once   sync.Once
 }
 
+func newEventBusBootID() string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("boot-%d", time.Now().UnixNano())
+	}
+	return "boot-" + hex.EncodeToString(raw[:])
+}
+
 func NewEventBus() *EventBus {
-	return &EventBus{notify: make(chan struct{}), closed: make(chan struct{})}
+	return &EventBus{
+		bootID: newEventBusBootID(),
+		notify: make(chan struct{}),
+		closed: make(chan struct{}),
+	}
 }
 
 // Close releases every pending Poll. Event long-polling waits up to the client
@@ -67,7 +84,7 @@ func (b *EventBus) Poll(ctx context.Context, after int64, scopes []string, wait 
 		if after < 0 {
 			after = b.next
 		}
-		page := EventPage{Events: []Event{}, Next: min(after, b.next), Reset: after < oldest-1 || after > b.next}
+		page := EventPage{Events: []Event{}, Next: min(after, b.next), Reset: after < oldest-1 || after > b.next, BootID: b.bootID}
 		allowed := map[string]bool{}
 		for _, scope := range scopes {
 			allowed[scope] = true

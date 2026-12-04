@@ -23,6 +23,7 @@ type agentPoolSnapshot struct {
 	Entries         []agentPoolEntry `json:"entries"`
 	DefaultModel    string           `json:"defaultModel"`
 	TimeoutMinutes  int              `json:"timeoutMinutes"`
+	TimeoutMs       int              `json:"timeoutMs"`
 	MaxStepsPerTurn int              `json:"maxStepsPerTurn"`
 }
 
@@ -31,6 +32,7 @@ type agentPoolSetResult struct {
 	Entries         []agentPoolEntry `json:"entries"`
 	DefaultModel    string           `json:"defaultModel"`
 	TimeoutMinutes  int              `json:"timeoutMinutes"`
+	TimeoutMs       int              `json:"timeoutMs"`
 	MaxStepsPerTurn int              `json:"maxStepsPerTurn"`
 	ReadbackMatched bool             `json:"readbackMatched"`
 }
@@ -49,11 +51,11 @@ func agentConfigConflict() *NativeError {
 	}
 }
 
-func agentPoolRevision(entries []agentPoolEntry, defaultModel string, timeoutMinutes, maxStepsPerTurn int) string {
+func agentPoolRevision(entries []agentPoolEntry, defaultModel string, timeoutMs, maxStepsPerTurn int) string {
 	stable := map[string]any{
 		"entries":         entries,
 		"defaultModel":    defaultModel,
-		"timeoutMinutes":  timeoutMinutes,
+		"timeoutMs":       timeoutMs,
 		"maxStepsPerTurn": maxStepsPerTurn,
 	}
 	encoded, err := json.Marshal(stable)
@@ -204,14 +206,17 @@ type agentRawIntField struct {
 	present bool
 }
 
-func readAgentRawIntField(root map[string]json.RawMessage, outer, primary, alt string) agentRawIntField {
+func readAgentRawIntField(root map[string]json.RawMessage, outer string, keys ...string) agentRawIntField {
 	var outerFields map[string]json.RawMessage
 	if raw, ok := root[outer]; ok && isJSONObject(raw) {
 		if json.Unmarshal(raw, &outerFields) != nil {
 			return agentRawIntField{}
 		}
 	}
-	for _, key := range []string{primary, alt} {
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
 		raw, ok := outerFields[key]
 		if !ok {
 			continue
@@ -230,18 +235,20 @@ func readAgentRawIntField(root map[string]json.RawMessage, outer, primary, alt s
 	return agentRawIntField{}
 }
 
-func readAgentIntConfig(root map[string]json.RawMessage, outer, inner string, alternative string) int {
+func readAgentIntConfig(root map[string]json.RawMessage, outer string, keys ...string) int {
 	var outerFields map[string]json.RawMessage
 	if raw, ok := root[outer]; ok && isJSONObject(raw) {
 		if json.Unmarshal(raw, &outerFields) != nil {
 			return 0
 		}
 	}
-	innerKey := inner
-	if innerKey == "" {
-		innerKey = outer
+	if len(keys) == 0 {
+		keys = []string{outer}
 	}
-	for _, key := range []string{innerKey, alternative} {
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
 		if raw, ok := outerFields[key]; ok {
 			var value json.Number
 			if json.Unmarshal(raw, &value) == nil {
@@ -283,13 +290,15 @@ func (s *NativeService) agentsPoolGet(ctx context.Context) (any, error) {
 	parsed := decodeAgentSecondaryModel(secondary)
 	entries := orderedModelEntries(parsed.Models)
 	defaultModel := parsed.DefaultModel
-	timeoutMinutes := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs") / 60000
-	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
+	timeoutMs := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs")
+	timeoutMinutes := timeoutMs / 60000
+	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
 	return agentPoolSnapshot{
-		Revision:        agentPoolRevision(entries, defaultModel, timeoutMinutes, maxStepsPerTurn),
+		Revision:        agentPoolRevision(entries, defaultModel, timeoutMs, maxStepsPerTurn),
 		Entries:         entries,
 		DefaultModel:    defaultModel,
 		TimeoutMinutes:  timeoutMinutes,
+		TimeoutMs:       timeoutMs,
 		MaxStepsPerTurn: maxStepsPerTurn,
 	}, nil
 }
@@ -345,7 +354,8 @@ func agentPoolSetPayload(input map[string]any) (agentPoolSetRequest, error) {
 	request := agentPoolSetRequest{}
 	allowed := map[string]bool{
 		"revision": true, "entries": true, "defaultModel": true,
-		"clearPool": true, "timeoutMinutes": true, "maxStepsPerTurn": true,
+		"clearPool": true, "timeoutMinutes": true, "timeoutMs": true, "maxStepsPerTurn": true,
+		"clearTimeout": true, "clearMaxSteps": true,
 	}
 	for key := range input {
 		if !allowed[key] {
@@ -400,13 +410,56 @@ func agentPoolSetPayload(input map[string]any) (agentPoolSetRequest, error) {
 			return request, err
 		}
 	}
+	if raw, present := input["timeoutMs"]; present {
+		request.TimeoutMs, request.HasTimeoutMs, err = agentInputInt(raw, present, "timeoutMs", 1000, 120*60000)
+		if err != nil {
+			return request, err
+		}
+	}
 	if raw, present := input["maxStepsPerTurn"]; present {
 		request.MaxStepsPerTurn, request.HasMaxStepsPerTurn, err = agentInputInt(raw, present, "maxStepsPerTurn", 1, 5000)
 		if err != nil {
 			return request, err
 		}
 	}
-	if !request.ClearPool && !request.HasEntries && !request.HasDefaultModel && !request.HasTimeoutMinutes && !request.HasMaxStepsPerTurn {
+	if rawClearTimeout, hasClearTimeout := input["clearTimeout"]; hasClearTimeout {
+		val, ok := rawClearTimeout.(bool)
+		if !ok {
+			return request, errors.New("clearTimeout 需要布尔值")
+		}
+		request.ClearTimeout = val
+	}
+	if rawClearMaxSteps, hasClearMaxSteps := input["clearMaxSteps"]; hasClearMaxSteps {
+		val, ok := rawClearMaxSteps.(bool)
+		if !ok {
+			return request, errors.New("clearMaxSteps 需要布尔值")
+		}
+		request.ClearMaxSteps = val
+	}
+	timeoutModes := 0
+	if request.ClearTimeout {
+		timeoutModes++
+	}
+	if request.HasTimeoutMinutes {
+		timeoutModes++
+	}
+	if request.HasTimeoutMs {
+		timeoutModes++
+	}
+	if timeoutModes > 1 {
+		return request, errors.New("clearTimeout、timeoutMinutes 与 timeoutMs 不能同时提交")
+	}
+	if request.HasTimeoutMs {
+		request.HasTimeout = true
+		request.TargetTimeoutMs = request.TimeoutMs
+	} else if request.HasTimeoutMinutes {
+		request.HasTimeout = true
+		request.TargetTimeoutMs = request.TimeoutMinutes * 60000
+	}
+	if request.ClearMaxSteps && request.HasMaxStepsPerTurn {
+		return request, errors.New("clearMaxSteps 与 maxStepsPerTurn 不能同时提交")
+	}
+	if !request.ClearPool && !request.HasEntries && !request.HasDefaultModel && !request.HasTimeout && !request.HasMaxStepsPerTurn && !request.ClearTimeout && !request.ClearMaxSteps {
 		return request, errors.New("没有需要保存的改动")
 	}
 	return request, nil
@@ -421,8 +474,14 @@ type agentPoolSetRequest struct {
 	ClearPool          bool
 	TimeoutMinutes     int
 	HasTimeoutMinutes  bool
+	TimeoutMs          int
+	HasTimeoutMs       bool
+	HasTimeout         bool
+	TargetTimeoutMs    int
+	ClearTimeout       bool
 	MaxStepsPerTurn    int
 	HasMaxStepsPerTurn bool
+	ClearMaxSteps      bool
 }
 
 func normalizeAgentPoolEntries(entries []agentPoolEntry) []agentPoolEntry {
@@ -514,8 +573,8 @@ func buildAgentPoolPatch(request agentPoolSetRequest, currentSecondary json.RawM
 		needsReset = needsSecondaryModelReset(currentEntries, targetEntries)
 	}
 
-	if request.HasTimeoutMinutes {
-		patch["subagent"] = marshalJSONValue(map[string]int{"timeout_ms": request.TimeoutMinutes * 60000})
+	if request.HasTimeout {
+		patch["subagent"] = marshalJSONValue(map[string]int{"timeout_ms": request.TargetTimeoutMs})
 	}
 	if request.HasMaxStepsPerTurn {
 		patch["loop_control"] = marshalJSONValue(map[string]int{"max_steps_per_turn": request.MaxStepsPerTurn})
@@ -639,10 +698,10 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 	parsed := decodeAgentSecondaryModel(secondary)
 	entries := orderedModelEntries(parsed.Models)
 	origTimeoutField := readAgentRawIntField(root, "subagent", "timeout_ms", "timeoutMs")
-	origStepsField := readAgentRawIntField(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
-	timeoutMinutes := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs") / 60000
-	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
-	live := agentPoolRevision(entries, parsed.DefaultModel, timeoutMinutes, maxStepsPerTurn)
+	origStepsField := readAgentRawIntField(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
+	timeoutMs := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs")
+	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
+	live := agentPoolRevision(entries, parsed.DefaultModel, timeoutMs, maxStepsPerTurn)
 	if request.Revision == "" || request.Revision != live {
 		return nil, agentConfigConflict()
 	}
@@ -675,19 +734,23 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 	if err != nil {
 		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
 	}
-	if len(patch) == 0 {
+	if len(patch) == 0 && !request.ClearTimeout && !request.ClearMaxSteps {
 		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: "没有需要保存的改动", Status: http.StatusBadRequest}
 	}
 
 	hasExistingSecondary := len(secondary) > 0 && string(secondary) != "null"
-	needsTOMLReplace := needsReset || (request.ClearPool && hasExistingSecondary)
+	needsTOMLReplace := needsReset || (request.ClearPool && hasExistingSecondary) || (request.ClearTimeout && origTimeoutField.present) || (request.ClearMaxSteps && origStepsField.present)
 
-	expectedTimeout := timeoutMinutes
-	if request.HasTimeoutMinutes {
-		expectedTimeout = request.TimeoutMinutes
+	expectedTimeoutMs := timeoutMs
+	if request.ClearTimeout {
+		expectedTimeoutMs = 0
+	} else if request.HasTimeout {
+		expectedTimeoutMs = request.TargetTimeoutMs
 	}
 	expectedSteps := maxStepsPerTurn
-	if request.HasMaxStepsPerTurn {
+	if request.ClearMaxSteps {
+		expectedSteps = 0
+	} else if request.HasMaxStepsPerTurn {
 		expectedSteps = request.MaxStepsPerTurn
 	}
 
@@ -707,11 +770,11 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 		afterParsed := decodeAgentSecondaryModel(afterSecondary)
 		afterEntries := orderedModelEntries(afterParsed.Models)
-		afterTimeout := readAgentIntConfig(afterRoot, "subagent", "timeout_ms", "timeoutMs") / 60000
-		afterSteps := readAgentIntConfig(afterRoot, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
+		afterTimeoutMs := readAgentIntConfig(afterRoot, "subagent", "timeout_ms", "timeoutMs")
+		afterSteps := readAgentIntConfig(afterRoot, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
 		afterRawTimeout := readAgentRawIntField(afterRoot, "subagent", "timeout_ms", "timeoutMs")
-		afterRawSteps := readAgentRawIntField(afterRoot, "loop_control", "max_steps_per_turn", "maxStepsPerTurn")
-		return afterEntries, afterParsed.DefaultModel, afterTimeout, afterSteps, afterRawTimeout, afterRawSteps, nil
+		afterRawSteps := readAgentRawIntField(afterRoot, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
+		return afterEntries, afterParsed.DefaultModel, afterTimeoutMs, afterSteps, afterRawTimeout, afterRawSteps, nil
 	}
 	readBack := func() ([]agentPoolEntry, string, int, int, error) {
 		ae, ad, at, as, _, _, err := readBackStateCtx(ctx)
@@ -720,7 +783,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 
 	var afterEntries []agentPoolEntry
 	var afterDefault string
-	var afterTimeout, afterSteps int
+	var afterTimeoutMs, afterSteps int
 
 	if needsTOMLReplace {
 		// KAP POST /config calls config.set (deepMerge) where null returns the
@@ -753,19 +816,30 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 			}
 		}
 
-		targetTimeoutMs := int64(request.TimeoutMinutes) * 60000
+		targetTimeoutMs := int64(request.TargetTimeoutMs)
 		targetMaxSteps := int64(request.MaxStepsPerTurn)
 		var runtimePatches []tomlIntFieldPatch
 		var rollbackRuntimePatches []tomlIntFieldPatch
-		if request.HasTimeoutMinutes {
+		if request.HasTimeout || request.ClearTimeout {
 			aliases := []string{"timeout_ms", "timeoutMs"}
-			runtimePatches = append(runtimePatches, tomlIntFieldPatch{
-				Section:   "subagent",
-				Canonical: "timeout_ms",
-				Aliases:   aliases,
-				Op:        tomlIntFieldSet,
-				Value:     targetTimeoutMs,
-			})
+			if request.ClearTimeout {
+				runtimePatches = append(runtimePatches, tomlIntFieldPatch{
+					Section:          "subagent",
+					Canonical:        "timeout_ms",
+					Aliases:          aliases,
+					Op:               tomlIntFieldRestore,
+					KeepEmptySection: true,
+					RestoreEntries:   nil,
+				})
+			} else {
+				runtimePatches = append(runtimePatches, tomlIntFieldPatch{
+					Section:   "subagent",
+					Canonical: "timeout_ms",
+					Aliases:   aliases,
+					Op:        tomlIntFieldSet,
+					Value:     targetTimeoutMs,
+				})
+			}
 			_, hadSubagentSection := origDoc["subagent"]
 			origSubEntries := readDiskTOMLIntEntriesOrdered(originalTOML, origDoc, "subagent", aliases)
 			rollbackRuntimePatches = append(rollbackRuntimePatches, tomlIntFieldPatch{
@@ -777,15 +851,26 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 				RestoreEntries:   origSubEntries,
 			})
 		}
-		if request.HasMaxStepsPerTurn {
+		if request.HasMaxStepsPerTurn || request.ClearMaxSteps {
 			aliases := []string{"max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run"}
-			runtimePatches = append(runtimePatches, tomlIntFieldPatch{
-				Section:   "loop_control",
-				Canonical: "max_steps_per_turn",
-				Aliases:   aliases,
-				Op:        tomlIntFieldSet,
-				Value:     targetMaxSteps,
-			})
+			if request.ClearMaxSteps {
+				runtimePatches = append(runtimePatches, tomlIntFieldPatch{
+					Section:          "loop_control",
+					Canonical:        "max_steps_per_turn",
+					Aliases:          aliases,
+					Op:               tomlIntFieldRestore,
+					KeepEmptySection: false,
+					RestoreEntries:   nil,
+				})
+			} else {
+				runtimePatches = append(runtimePatches, tomlIntFieldPatch{
+					Section:   "loop_control",
+					Canonical: "max_steps_per_turn",
+					Aliases:   aliases,
+					Op:        tomlIntFieldSet,
+					Value:     targetMaxSteps,
+				})
+			}
 			_, hadLoopSection := origDoc["loop_control"]
 			origLoopEntries := readDiskTOMLIntEntriesOrdered(originalTOML, origDoc, "loop_control", aliases)
 			rollbackRuntimePatches = append(rollbackRuntimePatches, tomlIntFieldPatch{
@@ -847,8 +932,8 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 					lastVerifyErr = verifyErr
 				} else {
 					poolOK := sameAgentEntries(entries, ae) && parsed.DefaultModel == ad
-					timeoutOK := !request.HasTimeoutMinutes || (curTimeout.present == origTimeoutField.present && (!origTimeoutField.present || curTimeout.value == origTimeoutField.value))
-					stepsOK := !request.HasMaxStepsPerTurn || (curSteps.present == origStepsField.present && (!origStepsField.present || curSteps.value == origStepsField.value))
+					timeoutOK := !(request.HasTimeout || request.ClearTimeout) || (curTimeout.present == origTimeoutField.present && (!origTimeoutField.present || curTimeout.value == origTimeoutField.value))
+					stepsOK := !(request.HasMaxStepsPerTurn || request.ClearMaxSteps) || (curSteps.present == origStepsField.present && (!origStepsField.present || curSteps.value == origStepsField.value))
 					if poolOK && timeoutOK && stepsOK {
 						return nil
 					}
@@ -899,10 +984,20 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 			if rbErr != nil {
 				lastReadErr = rbErr
 			} else {
-				afterEntries, afterDefault, afterTimeout, afterSteps = ae, ad, at, as
+				afterEntries, afterDefault, afterTimeoutMs, afterSteps = ae, ad, at, as
 				poolMatched := sameAgentEntries(expectedEntries, afterEntries) && expectedDefault == afterDefault
-				timeoutMatched := !request.HasTimeoutMinutes || (curTimeout.present && curTimeout.value == targetTimeoutMs && expectedTimeout == afterTimeout)
-				stepsMatched := !request.HasMaxStepsPerTurn || (curSteps.present && curSteps.value == targetMaxSteps && expectedSteps == afterSteps)
+				timeoutMatched := true
+				if request.ClearTimeout {
+					timeoutMatched = !curTimeout.present && afterTimeoutMs == 0
+				} else if request.HasTimeout {
+					timeoutMatched = curTimeout.present && curTimeout.value == targetTimeoutMs && expectedTimeoutMs == afterTimeoutMs
+				}
+				stepsMatched := true
+				if request.ClearMaxSteps {
+					stepsMatched = !curSteps.present && afterSteps == 0
+				} else if request.HasMaxStepsPerTurn {
+					stepsMatched = curSteps.present && curSteps.value == targetMaxSteps && expectedSteps == afterSteps
+				}
 				if poolMatched && timeoutMatched && stepsMatched {
 					allReloaded = true
 					break
@@ -950,13 +1045,13 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 			}
 		}
 		var rbErr error
-		afterEntries, afterDefault, afterTimeout, afterSteps, rbErr = readBack()
+		afterEntries, afterDefault, afterTimeoutMs, afterSteps, rbErr = readBack()
 		if rbErr != nil {
 			return nil, fmt.Errorf("已提交，无法读回核对：%w", rbErr)
 		}
 		matched := sameAgentEntries(expectedEntries, afterEntries) &&
 			expectedDefault == afterDefault &&
-			expectedTimeout == afterTimeout &&
+			expectedTimeoutMs == afterTimeoutMs &&
 			expectedSteps == afterSteps
 		if !matched {
 			return nil, &NativeError{
@@ -968,10 +1063,11 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 	}
 
 	return agentPoolSetResult{
-		Revision:        agentPoolRevision(afterEntries, afterDefault, afterTimeout, afterSteps),
+		Revision:        agentPoolRevision(afterEntries, afterDefault, afterTimeoutMs, afterSteps),
 		Entries:         afterEntries,
 		DefaultModel:    afterDefault,
-		TimeoutMinutes:  afterTimeout,
+		TimeoutMinutes:  afterTimeoutMs / 60000,
+		TimeoutMs:       afterTimeoutMs,
 		MaxStepsPerTurn: afterSteps,
 		ReadbackMatched: true,
 	}, nil

@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       host_ui_dir:
-        description: 'Optional repo path to the host UI enhancement package directory (renderer.js, provider_enhance.js, host/enhancement.js, host/enhancement.css). Leave empty to skip host UI packaging.'
+        description: 'Optional host UI enhancement package source: pass "build" to build and stage from current source, or a repo path containing renderer.js, provider_enhance.js, host/enhancement.js, and host/enhancement.css. Leave empty to skip host UI packaging.'
         required: false
         type: string
         default: ''
@@ -119,20 +119,26 @@ jobs:
           host_ui_version="${INPUT_HOST_UI_VERSION:-}"
           host_ui_min_core="${INPUT_HOST_UI_MIN_CORE:-}"
           host_ui_flags=""
+          build_host_ui="false"
           if [ -n "$host_ui_dir" ]; then
-            if [ -n "$host_ui_version" ]; then
-              host_ui_flags="--host-ui-dir $host_ui_dir --host-ui-version $host_ui_version"
-              if [ -n "$host_ui_min_core" ]; then
-                host_ui_flags="$host_ui_flags --host-ui-min-core $host_ui_min_core"
-              fi
-            else
+            if [ -z "$host_ui_version" ]; then
               echo 'host_ui_dir was set without host_ui_version; refusing to package an unversioned host UI bundle.' >&2
               exit 1
             fi
+            if [ -z "$host_ui_min_core" ]; then
+              echo 'host_ui_dir was set without host_ui_min_core; refusing to package a host UI bundle without a minimum core version.' >&2
+              exit 1
+            fi
+            if [ "$host_ui_dir" = "build" ]; then
+              build_host_ui="true"
+              host_ui_dir="dist/host-ui-staging"
+            fi
+            host_ui_flags="--host-ui-dir $host_ui_dir --host-ui-version $host_ui_version --host-ui-min-core $host_ui_min_core"
           elif [ -n "$host_ui_version" ] || [ -n "$host_ui_min_core" ]; then
             echo 'host_ui_version/host_ui_min_core require host_ui_dir.' >&2
             exit 1
           fi
+          echo "PLUGIN_BUILD_HOST_UI=$build_host_ui" >> "$GITHUB_ENV"
           echo "PLUGIN_HOST_UI_FLAGS=$host_ui_flags" >> "$GITHUB_ENV"
       - name: Preserve existing hostUi bundle on plugin-only releases
         env:
@@ -184,6 +190,16 @@ jobs:
             --pattern "$host_ui_archive" \
             --dir dist/prev-plugins-release
           echo "PLUGIN_HOST_UI_FLAGS=--preserve-host-ui-from dist/prev-plugins-release/plugins-manifest.json" >> "$GITHUB_ENV"
+      - name: Build and stage host UI package
+        if: env.PLUGIN_BUILD_HOST_UI == 'true'
+        run: |
+          (cd web && npm run build:renderer && npm run build:host)
+          rm -rf dist/host-ui-staging
+          mkdir -p dist/host-ui-staging/host
+          cp internal/desktop/assets/renderer.js dist/host-ui-staging/renderer.js
+          cp internal/desktop/assets/provider_enhance.js dist/host-ui-staging/provider_enhance.js
+          cp web/dist-host/enhancement.js dist/host-ui-staging/host/enhancement.js
+          cp web/dist-host/enhancement.css dist/host-ui-staging/host/enhancement.css
       - name: Package and sign official plugins
         env:
           PLUGIN_SIGNING_PRIVATE_KEY: ${{ secrets.PLUGIN_SIGNING_PRIVATE_KEY }}

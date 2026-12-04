@@ -16,6 +16,14 @@ export type SlotName =
   | "provider-form"
   | "account-menu";
 
+export interface BridgeCallOptions {
+  /**
+   * Abort signal forwarded with the request. A disposal aborts in-flight host
+   * RPCs instead of letting them run to completion behind a dead sandbox.
+   */
+  signal?: AbortSignal;
+}
+
 export type DecorationSlotName = "thinking" | "message";
 
 export type SettingsSlotSection =
@@ -47,6 +55,7 @@ export type PluginCapabilityName =
   | "ui:settings-slot"
   | "ui:composer-toolbar"
   | "ui:provider-form"
+  | "ui:hud"
   | "sessions:approve"
   | "sessions:abort"
   | "sessions:history"
@@ -63,10 +72,14 @@ export type PluginCapabilityName =
   | "accounts:manage"
   | "mcp:probe"
   | "automation:manage"
+  | "workspace:read"
   | "storage"
+  | "storage:blob"
   | "net:https"
   | `net:${string}`
   | `credentials:${string}`;
+
+export type PluginExecutionMode = "inline" | "sandbox";
 
 export interface SettingsSlotMountOptions {
   section: SettingsSlotSection;
@@ -562,6 +575,43 @@ export interface ProxyRequestInit {
   credentialPrefix?: string;
 }
 
+export interface PluginBlobMeta {
+  id: string;
+  name: string;
+  contentType: string;
+  size: number;
+  sha256: string;
+  createdAt: string;
+}
+
+export interface PluginBlobData extends PluginBlobMeta {
+  dataBase64: string;
+}
+
+export interface PluginBlobListResult {
+  items: PluginBlobMeta[];
+  totalBytes: number;
+  quotaBytes: number;
+  maxCount?: number;
+}
+
+export interface PluginNetDownloadInit {
+  name?: string;
+  contentType?: string;
+  headers?: Record<string, string>;
+  credential?: string;
+  credentialHeader?: string;
+  credentialPrefix?: string;
+}
+
+export interface PluginNetDownloadResult {
+  status: number;
+  headers: Record<string, string>;
+  url: string;
+  redirectTo?: string;
+  blob?: PluginBlobMeta | null;
+}
+
 export interface SessionWatchOptions {
   agentIds?: string[];
 }
@@ -620,13 +670,29 @@ export interface PluginContext {
     kit: PluginUIKit;
     pickDirectory?(options?: { title?: string; defaultPath?: string }): Promise<string | null>;
     openSettings?(tab?: string): Promise<void>;
+    openHud?(): Promise<void>;
+    closeHud?(): Promise<void>;
   };
-  net: { fetch(url: string, init?: ProxyRequestInit): Promise<ProxyResponse> };
+  net: {
+    fetch(url: string, init?: ProxyRequestInit, callOptions?: BridgeCallOptions): Promise<ProxyResponse>;
+    download?(url: string, init?: PluginNetDownloadInit, callOptions?: BridgeCallOptions): Promise<PluginNetDownloadResult>;
+  };
   storage: {
     get<T = unknown>(key: string): Promise<T | undefined>;
     set(key: string, value: unknown): Promise<void>;
     delete(key: string): Promise<void>;
     list(prefix?: string): Promise<string[]>;
+    claimLease?(key: string, owner: string, ttlMs: number): Promise<{ acquired: boolean; owner?: string; expiresAt?: number }>;
+    renewLease?(key: string, owner: string, ttlMs: number): Promise<{ renewed: boolean; owner?: string; expiresAt?: number }>;
+    releaseLease?(key: string, owner: string): Promise<{ released: boolean; owner?: string; expiresAt?: number }>;
+    compareAndSet?<T = unknown>(key: string, expected: unknown, value: unknown): Promise<{ swapped: boolean; found: boolean; current?: T }>;
+    blobs?: {
+      put(input: { name: string; contentType: string; dataBase64: string }): Promise<PluginBlobMeta>;
+      get(id: string): Promise<PluginBlobData>;
+      delete(id: string): Promise<{ deleted: boolean }>;
+      list(prefix?: string): Promise<PluginBlobListResult>;
+      importZip(input: { dataBase64: string; prefix?: string }): Promise<{ items: PluginBlobMeta[]; totalBytes: number; quotaBytes: number }>;
+    };
   };
   log(level: "info" | "warn" | "error", message: string): void;
   /** Register a teardown that runs when the plugin is disabled or the host closes. */
@@ -641,8 +707,12 @@ export interface PluginContext {
   mainArea?: { mount(definition: MainAreaDefinition): MainAreaHandle };
   /** A dynamic right-panel tab with a close button. */
   rightPanel?: { mount(definition: RightPanelDefinition): RightPanelHandle };
-  window?: { popout(): Promise<void>; close(): Promise<void> };
+  window?: { popout(): Promise<void>; close(): Promise<void>; openHud?(): Promise<void>; closeHud?(): Promise<void> };
   layout?: { acquireSidebarCollapse(): Disposable };
+  workspace?: {
+    worktrees(input: { path: string; includeStatus?: boolean }): Promise<unknown>;
+    conflicts(input: { sessions: Array<{ id: string; title?: string; cwd: string }> }): Promise<unknown>;
+  };
   sessions?: {
     approve(input: { id: string; interactionId: string; value: unknown }): Promise<unknown>;
     abort(id: string): Promise<unknown>;

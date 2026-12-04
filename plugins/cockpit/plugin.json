@@ -1,0 +1,89 @@
+{
+  "id": "kimicode-plus.cockpit",
+  "name": "Agent 驾驶舱",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "description": "跨会话高优态势驾驶舱与置顶迷你监视条：一屏聚焦待审批交互、异常/卡住任务与运行中会话，支持免切会话直接审批、一键中止与屏幕角落置顶监视条。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": [
+    "1.*"
+  ],
+  "entry": {
+    "renderer": "renderer.js"
+  },
+  "capabilities": [
+    "ui:entry",
+    "ui:sidebar-nav",
+    "ui:main-area",
+    "ui:right-panel",
+    "ui:hud",
+    "ui:floating",
+    "sessions:read",
+    "sessions:approve",
+    "sessions:abort",
+    "metrics:read",
+    "commands",
+    "storage"
+  ],
+  "contributes": {
+    "entries": [
+      {
+        "id": "cockpit-nav",
+        "title": "驾驶舱",
+        "slot": "sidebar-nav",
+        "icon": "activity"
+      },
+      {
+        "id": "cockpit-panel",
+        "title": "驾驶舱",
+        "slot": "right-panel",
+        "icon": "activity"
+      }
+    ],
+    "commands": [
+      {
+        "id": "kimicode-plus.cockpit.open",
+        "title": "打开 Agent 驾驶舱"
+      },
+      {
+        "id": "kimicode-plus.cockpit.toggleHud",
+        "title": "切换置顶迷你监视条"
+      }
+    ],
+    "settingsSchema": {
+      "title": "Agent 驾驶舱设置",
+      "description": "配置卡住检测阈值、自动轮询频率与待审批时的迷你监视条行为。",
+      "fields": [
+        {
+          "key": "stallMinutes",
+          "type": "number",
+          "title": "判定卡住阈值（分钟）",
+          "description": "运行中会话或后台任务超过该分钟数无进展时，归入「卡住异常」。",
+          "default": 8,
+          "min": 2,
+          "max": 120,
+          "step": 1
+        },
+        {
+          "key": "pollSeconds",
+          "type": "number",
+          "title": "刷新间隔（秒）",
+          "description": "驾驶舱自动轮询跨会话状态的间隔秒数。",
+          "default": 6,
+          "min": 3,
+          "max": 60,
+          "step": 1
+        },
+        {
+          "key": "hudAutoShow",
+          "type": "boolean",
+          "title": "有待审批时自动提示迷你监视条",
+          "description": "检测到新的待审批交互时，自动展开迷你监视条提示处理。",
+          "default": false
+        }
+      ]
+    }
+  }
+}

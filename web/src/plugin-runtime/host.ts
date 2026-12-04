@@ -11,7 +11,7 @@
  * Outside the native host — the web preview, a plain browser tab — the bridge is
  * absent, so callers get null instead of a broken panel.
  */
-import type { PluginActivationEvent, PluginContributes } from "./context.js";
+import type { PluginActivationEvent, PluginContributes, PluginExecutionMode } from "./context.js";
 
 const DEFAULT_SYNC_WAIT_MS = 150;
 
@@ -23,7 +23,8 @@ export interface PluginHostBridge {
     version?: string;
     updatedAt?: string;
     capabilities?: string[];
-    entry?: { renderer?: string; settings?: string };
+    executionMode?: PluginExecutionMode;
+    entry?: { renderer?: string; settings?: string; frame?: string };
     hasSettings?: boolean;
     contributes?: PluginContributes;
     activationEvents?: PluginActivationEvent[];

@@ -692,16 +692,16 @@ func TestDevWatchReloadPrunesRemovedCapabilities(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		p, ok := m.Get("test.devwatch")
-		if ok && p.Version == "1.0.1" {
+		if ok && p.Version == "1.0.1" && p.State == StateEnabled {
 			if contains(p.Capabilities, "ui:sidebar") {
 				t.Fatalf("hot reload kept a capability the new manifest no longer declares: %+v", p)
-			}
-			if p.State != StateEnabled {
-				t.Fatalf("hot reload dropped the enabled state: %+v", p)
 			}
 			break
 		}
 		if time.Now().After(deadline) {
+			if ok && p.Version == "1.0.1" && p.State != StateEnabled {
+				t.Fatalf("hot reload dropped the enabled state: %+v", p)
+			}
 			t.Fatalf("reload never happened; got %+v", p)
 		}
 		time.Sleep(50 * time.Millisecond)

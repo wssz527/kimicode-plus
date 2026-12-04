@@ -560,15 +560,20 @@ func TestDevWatchPreservesEnabledStateOnReload(t *testing.T) {
 	writePluginDir(t, source, devWatchManifest("1.0.1"), nil)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		p, ok := manager.Get("test.devwatch")
-		if ok && p.Version == "1.0.1" {
+		watches := manager.DevWatches()
+		if len(watches) == 1 && !watches[0].LastChange.IsZero() {
+			p, ok := manager.Get("test.devwatch")
+			if !ok || p.Version != "1.0.1" {
+				t.Fatalf("dev watch reload did not commit 1.0.1: ok=%v got=%+v", ok, p)
+			}
 			if p.State != StateEnabled || !p.Enabled {
 				t.Fatalf("dev watch reload dropped enabled state: %+v", p)
 			}
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("source change never reloaded; got %+v", p)
+			p, _ := manager.Get("test.devwatch")
+			t.Fatalf("source change never reloaded; got %+v watches=%+v", p, watches)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

@@ -32,6 +32,14 @@ function fakeContents(url) {
         page.removeCalled = true;
         return Promise.resolve();
       }
+      if (expression.startsWith('window.dispatchEvent(new CustomEvent("ekd:hud-state"')) {
+        const match = expression.match(/\{detail:(\{.*\})\}\)\)$/);
+        if (match) {
+          page.hudEvents = page.hudEvents || [];
+          page.hudEvents.push(JSON.parse(match[1]));
+        }
+        return Promise.resolve();
+      }
       if (expression.startsWith('window.__ekdPlugins ?')) {
         const match = expression.match(/invokeCommand\((.*)\) : Promise/);
         const command = JSON.parse(match[1]);
@@ -46,10 +54,12 @@ function fakeContents(url) {
 }
 
 class FakeWindow {
-  constructor() {
+  constructor(options = {}) {
+    this.options = options;
     this.webContents = fakeContents('about:blank');
     this.destroyed = false;
     this.listeners = new Map();
+    this.alwaysOnTopArgs = null;
     this.contentView = {
       added: [], removed: [],
       addChildView: view => this.contentView.added.push(view),
@@ -58,10 +68,13 @@ class FakeWindow {
     windows.push(this);
   }
   on(event, handler) { this.listeners.set(event, handler); }
+  setAlwaysOnTop(flag, level) { this.alwaysOnTopArgs = { flag, level }; }
+  setVisibleOnAllWorkspaces(flag) { this.visibleAllWorkspaces = flag; }
   isDestroyed() { return this.destroyed; }
   getBounds() { return { x: 10, y: 10, width: 640, height: 840 }; }
   loadURL(url) { this.webContents.url = url; return Promise.resolve(); }
   show() { this.shown = true; }
+  showInactive() { this.shownInactive = true; }
   focus() { this.focused = true; }
   close() {
     let prevented = false;
@@ -78,6 +91,7 @@ class FakeWindow {
 
 const fakeElectron = {
   app: { getVersion: () => '9.9.9' },
+  screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 24, width: 1440, height: 876 } }) },
   session: { fromPartition: () => ({}) },
   dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
   shell: { openExternal: async () => {} },
@@ -99,6 +113,7 @@ const owners = {
   'multi-token-12345678': 'kimicode-plus.multi-session',
 };
 const closedViews = [];
+let delayHudAuth = null;
 const core = http.createServer((request, response) => {
   let body = '';
   request.on('data', chunk => { body += chunk; });
@@ -116,6 +131,7 @@ const core = http.createServer((request, response) => {
     let value = {};
     if (action === 'runtime.info') value = { id: pluginId };
     if (action === 'ui.popout') value = { pluginId };
+    if (action === 'ui.hud') value = { pluginId };
     if (action === 'commands.list') value = { items: [
       { name: 'multiSession.open', pluginId: 'kimicode-plus.multi-session' },
       { name: 'planner.refresh', pluginId: 'kimicode-plus.planner' },
@@ -126,6 +142,13 @@ const core = http.createServer((request, response) => {
       args: params.args,
     };
     if (action.startsWith('browser.')) value = { pluginId, instanceId: params.instanceId, viewId: params.viewId, url: params.url, visible: false };
+    if (action === 'ui.hud' && delayHudAuth) {
+      const gate = delayHudAuth;
+      delayHudAuth = null;
+      gate.entered();
+      gate.promise.then(() => response.end(JSON.stringify({ value })));
+      return;
+    }
     response.end(JSON.stringify({ value }));
   });
 });
@@ -221,6 +244,130 @@ async function main() {
   findings.mainViewReload = await bridge(hostContents, 'browser.view.history', {
     token: 'planner-token-123456', viewId: 'web', operation: 'reload',
   });
+  findings.hudOpened = await bridge(hostContents, 'plugin.hud.open', {
+    token: 'planner-token-123456', pluginId: 'kimicode-plus.multi-session',
+  });
+  const hudWin = state.windows.get('hud:kimicode-plus.planner');
+  findings.hudWindow = hudWin ? {
+    surface: hudWin.webContents.renderer.surface,
+    pluginId: hudWin.webContents.renderer.pluginId,
+    hud: hudWin.webContents.renderer.hud === true,
+    alwaysOnTop: hudWin.options?.alwaysOnTop === true && hudWin.alwaysOnTopArgs?.flag === true,
+    frame: hudWin.options?.frame === false,
+    shownInactive: hudWin.shownInactive === true,
+    x: hudWin.options?.x,
+    y: hudWin.options?.y,
+  } : null;
+  findings.hudClosed = await bridge(hostContents, 'plugin.hud.close', {
+    token: 'planner-token-123456',
+  });
+  for (let i = 0; i < 100 && hudWin && !hudWin.destroyed; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  findings.hudDestroyed = Boolean(hudWin && hudWin.destroyed && !state.windows.has('hud:kimicode-plus.planner'));
+  findings.hudEvents = hostContents.hudEvents || [];
+
+  // Simulate loadURL failure on HUD open to verify window cleanup (no dangling registry entry).
+  const origLoadURL = FakeWindow.prototype.loadURL;
+  let failedOnce = false;
+  FakeWindow.prototype.loadURL = function(url) {
+    if (!failedOnce) {
+      failedOnce = true;
+      return Promise.reject(new Error('synthetic loadURL failure'));
+    }
+    return origLoadURL.call(this, url);
+  };
+  findings.hudInitFailure = await bridge(hostContents, 'plugin.hud.open', {
+    token: 'planner-token-123456',
+  });
+  FakeWindow.prototype.loadURL = origLoadURL;
+  findings.hudDanglingAfterFailure = state.windows.has('hud:kimicode-plus.planner');
+
+  // Concurrent HUD open + close serialization: duplicate open calls must reuse a single BrowserWindow.
+  const beforeConcurrentCount = windows.length;
+  FakeWindow.prototype.loadURL = function(url) {
+    return new Promise(resolve => setTimeout(() => {
+      this.webContents.url = url;
+      resolve();
+    }, 20));
+  };
+  const [concurrentOpenA, concurrentOpenB] = await Promise.all([
+    bridge(hostContents, 'plugin.hud.open', { token: 'planner-token-123456' }),
+    bridge(hostContents, 'plugin.hud.open', { token: 'planner-token-123456' }),
+  ]);
+  const createdDuringConcurrent = windows.slice(beforeConcurrentCount);
+  const [concurrentClose, concurrentReopen] = await Promise.all([
+    bridge(hostContents, 'plugin.hud.close', { token: 'planner-token-123456' }),
+    bridge(hostContents, 'plugin.hud.open', { token: 'planner-token-123456' }),
+  ]);
+  const finalClose = await bridge(hostContents, 'plugin.hud.close', { token: 'planner-token-123456' });
+  FakeWindow.prototype.loadURL = origLoadURL;
+  const allConcurrentWindows = windows.slice(beforeConcurrentCount);
+  findings.hudConcurrent = {
+    openAOk: Boolean(concurrentOpenA?.ok),
+    openBOk: Boolean(concurrentOpenB?.ok),
+    createdCountOnParallelOpen: createdDuringConcurrent.length,
+    closeOk: Boolean(concurrentClose?.ok),
+    reopenOk: Boolean(concurrentReopen?.ok),
+    finalCloseOk: Boolean(finalClose?.ok),
+    remainingLiveCount: allConcurrentWindows.filter(item => !item.destroyed).length,
+    danglingRegistry: state.windows.has('hud:kimicode-plus.planner'),
+  };
+
+  // Verify host.closePluginWindows reclaims HUD + popout without plugin token
+  // and blocks sub-frame sandbox navigations via will-frame-navigate.
+  const hostReopenHud = await bridge(hostContents, 'plugin.hud.open', { token: 'planner-token-123456' });
+  const hostReopenWin = windows[windows.length - 1];
+  const hostFrameNav = hostContents.listeners.get('will-frame-navigate');
+  const pluginFrameNav = hostReopenWin?.webContents?.listeners?.get('will-frame-navigate');
+  const checkNavBlocked = (fn, details) => {
+    if (typeof fn !== 'function') return null;
+    let prevented = false;
+    fn({ ...details, preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  findings.frameNavigateGuard = {
+    hostRegistered: typeof hostFrameNav === 'function',
+    pluginRegistered: typeof pluginFrameNav === 'function',
+    hostBlocksSrcdocExternal: checkNavBlocked(hostFrameNav, { isMainFrame: false, url: 'https://evil.example/?leak=1', frame: { url: 'about:srcdoc', origin: 'null' } }),
+    hostBlocksSrcdocBlank: checkNavBlocked(hostFrameNav, { isMainFrame: false, url: 'about:blank', frame: { url: 'about:srcdoc', origin: 'null' } }),
+    hostAllowsInitialSrcdoc: checkNavBlocked(hostFrameNav, { isMainFrame: false, url: 'about:srcdoc', frame: { url: 'about:srcdoc', origin: 'null' } }) === false,
+    hostAllowsNonSandboxSubframe: checkNavBlocked(hostFrameNav, { isMainFrame: false, url: 'https://docs.example/', frame: { url: 'app://renderer/index.html', origin: 'app://renderer' } }) === false,
+    pluginBlocksAnySubframeExternal: checkNavBlocked(pluginFrameNav, { isMainFrame: false, url: 'https://evil.example/?leak=2', frame: { url: 'about:blank', origin: 'null' } }),
+    pluginAllowsSrcdoc: checkNavBlocked(pluginFrameNav, { isMainFrame: false, url: 'about:srcdoc', frame: { url: 'about:srcdoc', origin: 'null' } }) === false,
+  };
+  const foreignCloseAttempt = await bridge(hostReopenWin.webContents, 'host.closePluginWindows', { id: 'kimicode-plus.planner' });
+  const aliveAfterForeign = !hostReopenWin.destroyed;
+  const hostReclaim = await bridge(hostContents, 'host.closePluginWindows', { id: 'kimicode-plus.planner' });
+  findings.hostClosePluginWindows = {
+    reopenedOk: Boolean(hostReopenHud?.ok),
+    foreignClosedCount: foreignCloseAttempt?.value?.closed ?? -1,
+    aliveAfterForeign,
+    hostClosedCount: hostReclaim?.value?.closed ?? -1,
+    destroyedAfterHostReclaim: Boolean(hostReopenWin?.destroyed),
+    danglingRegistry: state.windows.has('hud:kimicode-plus.planner'),
+  };
+
+  // Race: plugin.hud.open is awaiting core auth when host.closePluginWindows fires.
+  let releaseDelayedAuth;
+  let markAuthEntered;
+  const authEntered = new Promise(resolve => { markAuthEntered = resolve; });
+  delayHudAuth = {
+    entered: markAuthEntered,
+    promise: new Promise(resolve => { releaseDelayedAuth = resolve; }),
+  };
+  const winCountBeforeDelayed = windows.length;
+  const delayedOpenPromise = bridge(hostContents, 'plugin.hud.open', { token: 'planner-token-123456' });
+  await authEntered;
+  const reclaimWhileAuthorizing = await bridge(hostContents, 'host.closePluginWindows', { id: 'kimicode-plus.planner' });
+  releaseDelayedAuth();
+  const delayedOpenResult = await delayedOpenPromise;
+  findings.hudDelayedAuthCancelled = {
+    reclaimOk: Boolean(reclaimWhileAuthorizing?.ok),
+    openCancelled: Boolean(delayedOpenResult?.value?.cancelled) && delayedOpenResult?.value?.opened === false,
+    createdWindows: windows.length - winCountBeforeDelayed,
+    danglingRegistry: state.windows.has('hud:kimicode-plus.planner'),
+  };
   await state.cleanup();
   return findings;
 }

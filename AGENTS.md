@@ -52,9 +52,12 @@ RELEASE_REQUIRE_SIGNING=1 RELEASE_PUBLISHED_AT="<ISO8601时间>" RELEASE_NOTES="
 
 ## 官方插件独立在线更新与发布契约
 
-从 `v0.2.8` 起，官方预装插件（`kimicode-plus.kct`、`kimicode-plus.monitor`、`kimicode-plus.planner`、`kimicode-plus.scheduler`）支持独立于主程序发版并热更新，无需重装核心或重启 Kimi Code。
+从 `v0.2.8` 起，官方插件支持独立于主程序发版并热更新，无需重装核心或重启 Kimi Code。从 `v0.2.15` 起，核心不再内嵌任何官方插件字节，首次运行插件列表为空；全部 20 个官方插件通过签名通道按需安装与热更新（`plugins/catalog.go` 登记目录元数据与摘要）：
 
-客户端采用与核心一致的“CNB 镜像优先、GitHub 兜底”双源策略，从独立的非 latest 固定通道标签 `plugins-latest` 拉取内嵌 Ed25519 签名的 `plugins-manifest.json`（不影响主程序 `releases/latest`）：
+- 核心兼容四插件（兼容旧版核心清单的 `plugins` 段）：`kimicode-plus.kct`、`kimicode-plus.monitor`、`kimicode-plus.planner`、`kimicode-plus.scheduler`
+- 扩展官方插件（`extendedPlugins` 段，共 16 个）：`kimicode-plus.accounts`、`kimicode-plus.agent-config`、`kimicode-plus.cache-guard`、`kimicode-plus.model-config`、`kimicode-plus.cockpit`、`kimicode-plus.guard`、`kimicode-plus.relay`、`kimicode-plus.ledger`、`kimicode-plus.notifier`、`kimicode-plus.diagnostics`、`kimicode-plus.pet`、`kimicode-plus.pass`、`kimicode-plus.profiles`、`kimicode-plus.tweaks`、`kimicode-plus.snippets`、`kimicode-plus.worktree`
+
+客户端采用与核心一致的“CNB 镜像优先、GitHub 兜底”双源策略，从独立的非 latest 固定通道标签 `plugins-latest` 拉取内嵌 Ed25519 签名的 `plugins-manifest.json`（同时承载官方插件与可选 `hostUi` UI 热更包，不影响主程序 `releases/latest`）：
 
 ```text
 https://cnb.cool/wssz527/kimicode-plus/-/releases/download/plugins-latest/plugins-manifest.json
@@ -77,7 +80,7 @@ https://github.com/wssz527/kimicode-plus/releases/download/plugins-latest/plugin
 - 发布前标准检查命令：
 
 ```sh
-(cd web && npm run typecheck && npm test && npm run build && npm run build:host)
+(cd web && npm run typecheck && npm test && npm run build:renderer && npm run build:host && npm run build:sdk)
 sh scripts/build.sh
 go vet ./cmd/... ./internal/... ./plugins/...
 go test ./cmd/... ./internal/... ./plugins/... -count=1

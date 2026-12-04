@@ -5305,3 +5305,67 @@ test("Stage 3 Medium #5: closing a pending mount during activation unblocks acti
     runtime.dispose();
   }
 });
+
+test("Windows CDP compat mode refuses to mount sandbox plugins and surfaces PLATFORM_UNSUPPORTED", async () => {
+  let assetFetches = 0;
+  const cdpHarness = await createRendererHarness({
+    transport: "windows-cdp-loopback",
+    onBridgeRequest(action, payload) {
+      if (action === "features.list" || action === "features.get") return { multiSession: false };
+      if (action === "core.fetch") {
+        const path = String(payload.path ?? "");
+        if (path.endsWith("/plugins")) {
+          return {
+            status: 200,
+            bodyBase64: Buffer.from(JSON.stringify({
+              items: [
+                {
+                  id: "thirdparty.sandbox-win",
+                  version: "1.0.0",
+                  revision: 1,
+                  updatedAt: "2026-12-04T00:00:00Z",
+                  enabled: true,
+                  apiVersion: 2,
+                  executionMode: "sandbox",
+                  capabilities: ["ui:right-panel", "ui:settings"],
+                  token: "tok-sandbox-win",
+                  entry: { frame: "frame.js" },
+                },
+              ],
+            })).toString("base64"),
+          };
+        }
+        if (path.includes("/assets/")) {
+          assetFetches += 1;
+          return {
+            status: 200,
+            bodyBase64: Buffer.from(JSON.stringify({ source: "export function mount() {}" })).toString("base64"),
+          };
+        }
+      }
+      return {};
+    },
+    async loadPluginModule() {
+      throw new Error("unexpected inline module load for blocked sandbox plugin");
+    },
+  });
+  try {
+    await cdpHarness.pluginsBridge().sync();
+    assert.equal(assetFetches, 0, "Windows CDP compat mode must never fetch or mount sandbox plugin frame assets");
+    const hostEl = cdpHarness.doc.createElement("div");
+    cdpHarness.doc.body.append(hostEl);
+    const bridge = cdpHarness.pluginsBridge() as unknown as {
+      mountSettings: (id: string, el: HTMLElement) => Promise<() => void>;
+    };
+    await assert.rejects(
+      () => bridge.mountSettings("thirdparty.sandbox-win", hostEl as unknown as HTMLElement),
+      (err: unknown) => {
+        const e = err as { code?: string; message?: string };
+        return e?.code === "PLATFORM_UNSUPPORTED" && String(e?.message || "").includes("will-frame-navigate");
+      },
+      "mountSettings on blocked sandbox plugin must surface PLATFORM_UNSUPPORTED",
+    );
+  } finally {
+    await cdpHarness.cleanup();
+  }
+});

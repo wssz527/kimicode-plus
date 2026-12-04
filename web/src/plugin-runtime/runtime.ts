@@ -3,6 +3,7 @@ import { findComposerToolbarAnchor, findProviderFormAnchor, resolveSettingsSlotT
 import {
   PluginError,
   type AttachmentPick,
+  type BridgeCallOptions,
   type BrowserHost,
   type BrowserView,
   type Cleanup,
@@ -13,15 +14,23 @@ import {
   type HandoffPreview,
   type HandoffResult,
   type LayoutHost,
+  type MainAreaHandle,
   type MainAreaHost,
   type PlannerThread,
   type PluginActivationEvent,
+  type PluginBlobData,
+  type PluginBlobListResult,
+  type PluginBlobMeta,
   type PluginContext,
   type PluginContributes,
+  type PluginExecutionMode,
   type PluginIdentity,
   type PluginModule,
+  type PluginNetDownloadInit,
+  type PluginNetDownloadResult,
   type PluginTheme,
   type PluginThemeTokens,
+  type RightPanelHandle,
   type RightPanelHost,
   type RuntimeRequest,
   type SessionContinueInput,
@@ -43,6 +52,12 @@ import {
 } from "./context.js";
 import { DecorationHub, type DecorationTarget } from "./decoration.js";
 import { createFaultBreaker, type FaultDecision, type PluginFaultBreaker } from "./fault-breaker.js";
+import {
+  mountSandboxFrame,
+  type SandboxFrameHandle,
+  type SandboxSlot,
+  type SandboxUserActionRequest,
+} from "./sandbox.js";
 import { normalizeSettingsSchemaFields, renderSchemaSettings } from "./schema-settings.js";
 import { Scope } from "./scope.js";
 import {
@@ -71,6 +86,8 @@ export interface PluginInstallOptions {
   token: string;
   contributes?: PluginContributes;
   activationEvents?: readonly string[];
+  executionMode?: PluginExecutionMode;
+  frameSource?: string;
 }
 
 export interface LazyPluginRegistration {
@@ -83,7 +100,332 @@ export interface LazyPluginRegistration {
   resolveToken?: () => Promise<string>;
   contributes?: PluginContributes;
   activationEvents?: readonly string[];
-  load: () => Promise<{ module: PluginModule; token?: string }>;
+  executionMode?: PluginExecutionMode;
+  frameSource?: string;
+  load: () => Promise<{ module?: PluginModule; token?: string; frameSource?: string }>;
+}
+
+export interface SandboxPluginModuleMeta {
+  id: string;
+  contributes?: PluginContributes;
+  granted: string[];
+  title?: string;
+  onFault?: (error: Error) => void;
+}
+
+const sandboxFaultReporters = new WeakMap<PluginContext, (error: unknown) => void>();
+const sandboxReadyHooks = new WeakMap<
+  PluginContext,
+  {
+    readyTimeoutMs?: number;
+    authorizeUserAction?: (request: SandboxUserActionRequest) => Promise<boolean> | boolean;
+    trackSurfaceReady(ready: Promise<void>): void;
+  }
+>();
+
+function mountSandboxSurface(
+  ctx: PluginContext,
+  container: HTMLElement,
+  slot: SandboxSlot,
+  entryId: string,
+  title: string,
+  frameSource: string,
+  granted: readonly string[],
+  explicitOnFault?: (error: Error) => void,
+): Disposable {
+  let disposed = false;
+  const readyHook = sandboxReadyHooks.get(ctx);
+  const handle: SandboxFrameHandle = mountSandboxFrame({
+    container,
+    frameSource,
+    plugin: ctx.plugin,
+    slot,
+    entryId,
+    granted,
+    theme: () => ctx.ui.theme(),
+    context: ctx,
+    title,
+    readyTimeoutMs: readyHook?.readyTimeoutMs,
+    authorizeUserAction: readyHook?.authorizeUserAction,
+    onFault: error => {
+      explicitOnFault?.(error);
+      sandboxFaultReporters.get(ctx)?.(error);
+    },
+  });
+  readyHook?.trackSurfaceReady(handle.ready);
+  let themeObserver: MutationObserver | null = null;
+  const docEl = container.ownerDocument?.documentElement;
+  if (docEl && typeof MutationObserver === "function") {
+    try {
+      themeObserver = new MutationObserver(() => {
+        if (disposed) return;
+        try {
+          handle.updateTheme(ctx.ui.theme());
+        } catch {}
+      });
+      themeObserver.observe(docEl, {
+        attributes: true,
+        attributeFilter: ["data-color-scheme", "data-theme"],
+      });
+    } catch {
+      themeObserver = null;
+    }
+  }
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      themeObserver?.disconnect();
+      themeObserver = null;
+      handle.dispose();
+    },
+  };
+}
+
+export function createSandboxPluginModule(
+  frameSource: string,
+  meta: SandboxPluginModuleMeta,
+): { module: PluginModule; settingsModule?: SettingsModule } {
+  const granted = [...meta.granted];
+  const fallbackTitle = meta.title?.trim() || meta.id;
+
+  const module: PluginModule = {
+    async activate(ctx: PluginContext) {
+      const activeRightPanels = new Map<string, RightPanelHandle>();
+      let activeMainArea: MainAreaHandle | null = null;
+      const handles: Disposable[] = [];
+      const registeredCommandIds: string[] = [];
+      let primarySlot: string = ctx.rightPanel ? "right-panel" : "main-area";
+      let primaryEntryId = "main";
+      let primaryTitle = fallbackTitle;
+
+      const openInRightPanel = (entryId: string, title: string) => {
+        if (!ctx.rightPanel) {
+          throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有挂载右侧面板的能力");
+        }
+        let panel = activeRightPanels.get(entryId);
+        if (!panel) {
+          panel = ctx.rightPanel.mount({
+            title,
+            render(el) {
+              return mountSandboxSurface(
+                ctx,
+                el,
+                "right-panel",
+                entryId,
+                title,
+                frameSource,
+                granted,
+                meta.onFault,
+              );
+            },
+          });
+          activeRightPanels.set(entryId, panel);
+        }
+        panel.open();
+      };
+
+      const openInMainArea = (entryId: string, title: string) => {
+        if (!ctx.mainArea) {
+          throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有挂载主区域的能力");
+        }
+        activeMainArea?.dispose();
+        activeMainArea = ctx.mainArea.mount({
+          mode: "page",
+          render(el) {
+            return mountSandboxSurface(
+              ctx,
+              el,
+              "main-area",
+              entryId,
+              title,
+              frameSource,
+              granted,
+              meta.onFault,
+            );
+          },
+        });
+      };
+
+      const openTarget = (slot: string, entryId: string, title: string) => {
+        if (slot === "main-area" || slot === "sidebar-nav") {
+          if (ctx.mainArea) {
+            openInMainArea(entryId, title);
+            return;
+          }
+          if (ctx.rightPanel) {
+            openInRightPanel(entryId, title);
+            return;
+          }
+        } else {
+          if (ctx.rightPanel) {
+            openInRightPanel(entryId, title);
+            return;
+          }
+          if (ctx.mainArea) {
+            openInMainArea(entryId, title);
+            return;
+          }
+        }
+        throw new PluginError(409, "PLUGIN_SURFACE_UNAVAILABLE", "当前宿主未提供可用的沙箱面板容器");
+      };
+
+      const contributedEntries = meta.contributes?.entries ?? [];
+      let registeredAny = false;
+
+      for (const item of contributedEntries) {
+        if (!item?.id) continue;
+        const title = item.title?.trim() || fallbackTitle;
+        if (item.slot === "sidebar-nav" && granted.includes("ui:sidebar-nav") && ctx.sidebarNav) {
+          if (!registeredAny) {
+            primarySlot = "sidebar-nav";
+            primaryEntryId = item.id;
+            primaryTitle = title;
+          }
+          handles.push(
+            ctx.sidebarNav.add({
+              id: item.id,
+              title,
+              icon: item.icon,
+              open: () => openTarget("sidebar-nav", item.id, title),
+            }),
+          );
+          registeredAny = true;
+        } else if (
+          (item.slot === "entry" || item.slot === "right-panel" || item.slot === "main-area")
+          && granted.includes("ui:entry")
+          && ctx.entry
+        ) {
+          if (!registeredAny) {
+            primarySlot = item.slot;
+            primaryEntryId = item.id;
+            primaryTitle = title;
+          }
+          handles.push(
+            ctx.entry.add({
+              id: item.id,
+              title,
+              icon: item.icon,
+              open: () => openTarget(item.slot, item.id, title),
+            }),
+          );
+          registeredAny = true;
+        }
+      }
+
+      if (!registeredAny) {
+        if (granted.includes("ui:entry") && ctx.entry && (ctx.rightPanel || ctx.mainArea)) {
+          const defaultSlot = ctx.rightPanel ? "right-panel" : "main-area";
+          primarySlot = defaultSlot;
+          handles.push(
+            ctx.entry.add({
+              id: "main",
+              title: fallbackTitle,
+              open: () => openTarget(defaultSlot, "main", fallbackTitle),
+            }),
+          );
+        } else if (granted.includes("ui:sidebar-nav") && ctx.sidebarNav && (ctx.mainArea || ctx.rightPanel)) {
+          const defaultSlot = ctx.mainArea ? "main-area" : "right-panel";
+          primarySlot = defaultSlot;
+          handles.push(
+            ctx.sidebarNav.add({
+              id: "main",
+              title: fallbackTitle,
+              open: () => openTarget(defaultSlot, "main", fallbackTitle),
+            }),
+          );
+        } else if (granted.includes("ui:right-panel") && ctx.rightPanel) {
+          primarySlot = "right-panel";
+          const panel = ctx.rightPanel.mount({
+            title: fallbackTitle,
+            render(el) {
+              return mountSandboxSurface(
+                ctx,
+                el,
+                "right-panel",
+                "main",
+                fallbackTitle,
+                frameSource,
+                granted,
+                meta.onFault,
+              );
+            },
+          });
+          activeRightPanels.set("main", panel);
+        } else if (granted.includes("ui:main-area") && ctx.mainArea) {
+          primarySlot = "main-area";
+          openInMainArea("main", fallbackTitle);
+        }
+      }
+
+      if (ctx.plugin.surface === "popout") {
+        const existingPanel = activeRightPanels.get(primaryEntryId) ?? activeRightPanels.get("main");
+        if (existingPanel) {
+          existingPanel.open();
+        } else if (ctx.rightPanel) {
+          openInRightPanel(primaryEntryId, primaryTitle);
+        } else if (ctx.mainArea) {
+          openInMainArea(primaryEntryId, primaryTitle);
+        }
+      }
+
+      const contributedCommands = meta.contributes?.commands ?? [];
+      if (granted.includes("commands") && ctx.commands && contributedCommands.length > 0) {
+        for (const cmd of contributedCommands) {
+          if (!cmd?.id) continue;
+          const cmdTitle = cmd.title?.trim() || primaryTitle;
+          try {
+            await ctx.commands.register(cmd.id, {
+              title: cmdTitle,
+              run: () => {
+                openTarget(primarySlot, primaryEntryId, primaryTitle);
+                return { opened: true, entryId: primaryEntryId };
+              },
+            });
+            registeredCommandIds.push(cmd.id);
+          } catch (error) {
+            ctx.log("warn", `沙箱插件注册命令 ${cmd.id} 失败：${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      }
+
+      return () => {
+        for (const cmdId of registeredCommandIds.splice(0, registeredCommandIds.length)) {
+          try { void ctx.commands?.unregister(cmdId).catch(() => {}); } catch {}
+        }
+        for (const handle of handles.splice(0, handles.length)) {
+          try { handle.dispose(); } catch {}
+        }
+        for (const panel of activeRightPanels.values()) {
+          try { panel.dispose(); } catch {}
+        }
+        activeRightPanels.clear();
+        if (activeMainArea) {
+          try { activeMainArea.dispose(); } catch {}
+          activeMainArea = null;
+        }
+      };
+    },
+  };
+
+  const settingsModule: SettingsModule | undefined = granted.includes("ui:settings")
+    ? {
+      renderSettings(ctx: PluginContext, element: HTMLElement) {
+        return mountSandboxSurface(
+          ctx,
+          element,
+          "settings",
+          "settings",
+          `${fallbackTitle} 设置`,
+          frameSource,
+          granted,
+          meta.onFault,
+        );
+      },
+    }
+    : undefined;
+
+  return settingsModule ? { module, settingsModule } : { module };
 }
 
 export interface RuntimeOptions {
@@ -134,9 +476,15 @@ export interface RuntimeOptions {
   pickDirectory?: (options?: { title?: string; defaultPath?: string }) => Promise<string | null>;
   /** Navigates to the official settings dialog (optional tab key such as "general"). */
   openSettings?: (tab?: string) => Promise<void>;
-  openSession?: (id: string) => Promise<void>;
+  openSession?: (id: string, callOptions?: BridgeCallOptions) => Promise<void>;
   activeSession?: () => string;
-  windowHost?: { popout(pluginId: string): Promise<void>; close(): Promise<void> };
+  authorizeSandboxUserAction?: (request: SandboxUserActionRequest) => Promise<boolean> | boolean;
+  windowHost?: {
+    popout(pluginId: string): Promise<void>;
+    close(): Promise<void>;
+    openHud?(pluginId: string): Promise<void>;
+    closeHud?(pluginId: string): Promise<void>;
+  };
   commandHost?: {
     register(pluginId: string, name: string, token?: string): Promise<unknown>;
     unregister(pluginId: string, name: string, token?: string): Promise<unknown>;
@@ -796,7 +1144,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
     }
     if (scope === "keepalive") return granted.includes("automation:manage");
     if (scope === "schedule") return granted.includes("schedule:manage");
-    if (scope === "recovery") return granted.includes("recovery:manage");
+    if (scope === "recovery") return granted.includes("recovery:manage") || granted.includes("metrics:read");
     if (scope === "accounts") return granted.includes("accounts:read");
     if (scope.startsWith("session:")) return granted.includes("sessions:read");
     if (scope.startsWith("planner:")) return granted.includes("planner:run");
@@ -830,7 +1178,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       || granted.includes("sessions:read")
       || granted.includes("sessions:send")
       ? {
-        approve(input: { id: string; interactionId: string; value: unknown }) {
+        approve(input: { id: string; interactionId: string; value: unknown; expiresAt?: string | number }) {
           requireGrant(granted, "sessions:approve", "sessions.approve");
           return bridge.call("sessions.approve", input);
         },
@@ -838,11 +1186,17 @@ export function createPluginRuntime(options: RuntimeOptions) {
           requireGrant(granted, "sessions:abort", "sessions.abort");
           return bridge.call("sessions.abort", { id: sessionId });
         },
-        async open(sessionId: string): Promise<void> {
+        async open(sessionId: string, callOptions?: BridgeCallOptions): Promise<void> {
           requireGrant(granted, "sessions:read", "sessions.open");
-          const answer = await bridge.call<{ id: string }>("sessions.open", { id: sessionId });
+          if (callOptions?.signal?.aborted) {
+            throw new PluginError(409, "PLUGIN_ABORTED", "操作已取消");
+          }
+          const answer = await bridge.call<{ id: string }>("sessions.open", { id: sessionId }, callOptions);
+          if (callOptions?.signal?.aborted) {
+            throw new PluginError(409, "PLUGIN_ABORTED", "操作已取消");
+          }
           if (!options.openSession) throw new PluginError(409, "PLUGIN_SESSION_UNAVAILABLE", "当前宿主不能打开官方会话");
-          await options.openSession(answer.id);
+          await options.openSession(answer.id, callOptions);
         },
         activeId(): string {
           requireGrant(granted, "sessions:read", "sessions.activeId");
@@ -1673,9 +2027,34 @@ export function createPluginRuntime(options: RuntimeOptions) {
       return { dispose: release };
     }
 
-    return {
+    const canNetDownload = granted.some(name => name.startsWith("net:")) && granted.includes("storage:blob");
+    const blobsApi = granted.includes("storage:blob")
+      ? {
+        put(input: { name: string; contentType: string; dataBase64: string }, callOptions?: BridgeCallOptions): Promise<PluginBlobMeta> {
+          return bridge.call<PluginBlobMeta>("storage.blob.put", input, callOptions);
+        },
+        get(blobId: string, callOptions?: BridgeCallOptions): Promise<PluginBlobData> {
+          return bridge.call<PluginBlobData>("storage.blob.get", { id: blobId }, callOptions);
+        },
+        delete(blobId: string, callOptions?: BridgeCallOptions): Promise<{ deleted: boolean }> {
+          return bridge.call<{ deleted: boolean }>("storage.blob.delete", { id: blobId }, callOptions);
+        },
+        list(prefix = "", callOptions?: BridgeCallOptions): Promise<PluginBlobListResult> {
+          return bridge.call<PluginBlobListResult>("storage.blob.list", { prefix }, callOptions);
+        },
+        importZip(input: { dataBase64: string; prefix?: string }, callOptions?: BridgeCallOptions): Promise<{ items: PluginBlobMeta[]; totalBytes: number; quotaBytes: number }> {
+          return bridge.call<{ items: PluginBlobMeta[]; totalBytes: number; quotaBytes: number }>("storage.blob.importZip", input, callOptions);
+        },
+      }
+      : undefined;
+
+    const builtContext: PluginContext = {
       plugin: identity,
-      core: { request: (action, params) => bridge.call(action, params) },
+      core: {
+        request<T = unknown>(action: string, params?: unknown, callOptions?: BridgeCallOptions): Promise<T> {
+          return bridge.call<T>(action, params, callOptions);
+        },
+      },
       // The host's own idea of the focused session. It is an id, not a stream and
       // not a transcript: a sidebar panel needs to know which session's counters
       // to read, and reading those still goes through metrics:read.
@@ -1901,8 +2280,28 @@ export function createPluginRuntime(options: RuntimeOptions) {
           }
           await options.openSettings(typeof tab === "string" ? tab : "");
         },
+        ...(granted.includes("ui:hud") && options.windowHost?.openHud
+          ? {
+            async openHud() {
+              await bridge.call("ui.hud");
+              await options.windowHost!.openHud!(id);
+            },
+            async closeHud() {
+              await bridge.call("ui.hud");
+              await options.windowHost!.closeHud?.(id);
+            },
+          }
+          : {}),
       },
-      net: { fetch: (url, init) => bridge.fetch(url, init) },
+      net: {
+        fetch: (url, init, callOptions) => bridge.fetch(url, init, callOptions),
+        ...(canNetDownload
+          ? {
+            download: (url: string, init?: PluginNetDownloadInit, callOptions?: BridgeCallOptions): Promise<PluginNetDownloadResult> =>
+              bridge.download(url, init, callOptions),
+          }
+          : {}),
+      },
       sessions: sessionsV2,
       tools: toolsV2,
       mcp: mcpV2,
@@ -2033,13 +2432,25 @@ export function createPluginRuntime(options: RuntimeOptions) {
           },
         }
         : undefined,
-      window: granted.includes("ui:right-panel") && options.windowHost
+      window: (granted.includes("ui:right-panel") || granted.includes("ui:hud")) && options.windowHost
         ? {
           async popout() {
             await bridge.call("ui.popout");
             await options.windowHost!.popout(id);
           },
           close: () => options.windowHost!.close(),
+          ...(granted.includes("ui:hud") && options.windowHost.openHud
+            ? {
+              async openHud() {
+                await bridge.call("ui.hud");
+                await options.windowHost!.openHud!(id);
+              },
+              async closeHud() {
+                await bridge.call("ui.hud");
+                await options.windowHost!.closeHud?.(id);
+              },
+            }
+            : {}),
         }
         : undefined,
       layout: granted.includes("ui:layout") && options.layoutHost
@@ -2051,24 +2462,52 @@ export function createPluginRuntime(options: RuntimeOptions) {
           },
         }
         : undefined,
+      workspace: granted.includes("workspace:read")
+        ? {
+          worktrees: (input: { path: string; includeStatus?: boolean }) => bridge.call("workspace.worktrees", input),
+          conflicts: (input: { sessions: Array<{ id: string; title?: string; cwd: string }> }) => bridge.call("workspace.conflicts", input),
+        }
+        : undefined,
       storage: {
-        async get<T>(key: string) {
-          const result = await bridge.call<{ value: unknown; found: boolean }>("storage.get", { key });
+        async get<T>(key: string, callOptions?: BridgeCallOptions) {
+          const result = await bridge.call<{ value: unknown; found: boolean }>("storage.get", { key }, callOptions);
           if (!result.found) return undefined;
           // The core stores the exact JSON text it was given, so the value comes
           // back as that text. A plugin that stored `3` must read `3`, not `"3"`.
           return typeof result.value === "string" ? (JSON.parse(result.value) as T) : (result.value as T);
         },
-        async set(key, value) {
-          await bridge.call("storage.set", { key, value });
+        async set(key, value, callOptions?: BridgeCallOptions) {
+          await bridge.call("storage.set", { key, value }, callOptions);
         },
-        async delete(key) {
-          await bridge.call("storage.delete", { key });
+        async delete(key, callOptions?: BridgeCallOptions) {
+          await bridge.call("storage.delete", { key }, callOptions);
         },
-        async list(prefix = "") {
-          const result = await bridge.call<{ keys: string[] }>("storage.list", { prefix });
+        async list(prefix = "", callOptions?: BridgeCallOptions) {
+          const result = await bridge.call<{ keys: string[] }>("storage.list", { prefix }, callOptions);
           return result.keys;
         },
+        async claimLease(key: string, owner: string, ttlMs: number, callOptions?: BridgeCallOptions) {
+          return bridge.call<{ acquired: boolean; owner?: string; expiresAt?: number }>("storage.lease", { op: "claim", key, owner, ttlMs }, callOptions);
+        },
+        async renewLease(key: string, owner: string, ttlMs: number, callOptions?: BridgeCallOptions) {
+          return bridge.call<{ renewed: boolean; owner?: string; expiresAt?: number }>("storage.lease", { op: "renew", key, owner, ttlMs }, callOptions);
+        },
+        async releaseLease(key: string, owner: string, callOptions?: BridgeCallOptions) {
+          return bridge.call<{ released: boolean; owner?: string; expiresAt?: number }>("storage.lease", { op: "release", key, owner }, callOptions);
+        },
+        async compareAndSet<T = unknown>(key: string, expected: unknown, value: unknown, callOptions?: BridgeCallOptions) {
+          const params = expected === undefined
+            ? { key, expectedExists: false, value }
+            : { key, expectedExists: true, expected, value };
+          const result = await bridge.call<{ swapped: boolean; found: boolean; current?: unknown }>("storage.cas", params, callOptions);
+          const current = result.found && typeof result.current === "string"
+            ? (JSON.parse(result.current) as T)
+            : (result.current as T | undefined);
+          return result.found
+            ? { swapped: Boolean(result.swapped), found: true, current }
+            : { swapped: Boolean(result.swapped), found: false };
+        },
+        ...(blobsApi ? { blobs: blobsApi } : {}),
       },
       log(level, message) {
         if (level === "error") console.error(`[plugin:${id}]`, message);
@@ -2080,6 +2519,12 @@ export function createPluginRuntime(options: RuntimeOptions) {
         scope.add(cleanup);
       },
     };
+    sandboxFaultReporters.set(builtContext, error => {
+      reportFailure(id, error, "PLUGIN_SANDBOX_FAULT", "沙箱插件运行异常", {
+        origin: activationOrigin,
+      });
+    });
+    return builtContext;
   }
 
   async function invokeLocal(target: { command: string; ownerId?: string; args?: unknown }): Promise<unknown> {
@@ -2111,7 +2556,15 @@ export function createPluginRuntime(options: RuntimeOptions) {
   }
 
   function activate(
+    module: null | undefined,
+    install: PluginInstallOptions & { executionMode: "sandbox"; frameSource: string },
+  ): Promise<ActivePlugin>;
+  function activate(
     module: PluginModule,
+    install: PluginInstallOptions,
+  ): Promise<ActivePlugin>;
+  function activate(
+    module: PluginModule | null | undefined,
     install: PluginInstallOptions,
   ): Promise<ActivePlugin> {
     const existing = active.get(install.id);
@@ -2119,6 +2572,17 @@ export function createPluginRuntime(options: RuntimeOptions) {
     const inflight = activating.get(install.id);
     if (inflight && !inflight.cancelled) return inflight.promise;
     resetFaultBreakerIfRevisionChanged(install.id, install.version, install.revision);
+    const isSandbox = install.executionMode === "sandbox";
+    const sandboxBuilt =
+      isSandbox && typeof install.frameSource === "string" && install.frameSource.trim()
+        ? createSandboxPluginModule(install.frameSource, {
+          id: install.id,
+          contributes: install.contributes,
+          granted: install.granted,
+        })
+        : null;
+    const effectiveModule: PluginModule | null = module ?? sandboxBuilt?.module ?? null;
+    const defaultSandboxSettingsModule: SettingsModule | undefined = sandboxBuilt?.settingsModule;
     const scope = new Scope();
     const ownedContainers = new Set<HTMLElement>();
     scope.add(() => ownedContainers.clear());
@@ -2191,6 +2655,83 @@ export function createPluginRuntime(options: RuntimeOptions) {
       ownedContainers,
       instance,
     );
+    const sandboxInitialToken = isSandbox ? Symbol(`sandbox-initial:${install.id}`) : null;
+    if (sandboxInitialToken) {
+      instance.pendingInitialMounts.add(sandboxInitialToken);
+      const toMountError = (cause: unknown): Error =>
+        cause instanceof Error ? cause : new Error(String(cause ?? "沙箱插件挂载失败"));
+      const trackSandboxSurfaceReady = (readyPromise: Promise<void>) => {
+        const isActivatingNow = () =>
+          activating.get(install.id) === entry
+          && !entry.cancelled
+          && !entry.failed
+          && !instance.disposed;
+        if (isActivatingNow()) {
+          const tracked = readyPromise.catch(err => {
+            if (err instanceof PluginError && err.code === "PLUGIN_SANDBOX_DISPOSED") {
+              return;
+            }
+            if (!entry.mountFailure) {
+              entry.mountFailure = toMountError(err);
+            }
+          });
+          entry.pendingMounts.add(tracked);
+          void tracked.finally(() => {
+            entry.pendingMounts.delete(tracked);
+          });
+        }
+        void readyPromise.then(
+          () => {
+            if (!isInstanceLive(instance)) return;
+            if (instance.pendingInitialMounts.delete(sandboxInitialToken)) {
+              void flushPendingReady(instance);
+            }
+          },
+          err => {
+            if (instance.disposed) return;
+            if (err instanceof PluginError && err.code === "PLUGIN_SANDBOX_DISPOSED") {
+              return;
+            }
+            if (instance.pendingInitialMounts.delete(sandboxInitialToken)) {
+              instance.readyPending = false;
+              clearReadyRetryTimer(instance);
+              if (activating.get(install.id) === entry) {
+                if (!entry.mountFailure) entry.mountFailure = toMountError(err);
+              } else {
+                reportFailure(install.id, err, "PLUGIN_SANDBOX_MOUNT_FAILED", "沙箱插件首次挂载失败", {
+                  fatal: true,
+                  origin: activationOrigin,
+                });
+              }
+            }
+          },
+        );
+      };
+      sandboxReadyHooks.set(context, {
+        readyTimeoutMs: activationTimeoutMs,
+        authorizeUserAction: options.authorizeSandboxUserAction,
+        trackSurfaceReady: trackSandboxSurfaceReady,
+      });
+      sandboxFaultReporters.set(context, error => {
+        if (instance.pendingInitialMounts.has(sandboxInitialToken)) {
+          instance.pendingInitialMounts.delete(sandboxInitialToken);
+          instance.readyPending = false;
+          clearReadyRetryTimer(instance);
+          if (activating.get(install.id) === entry) {
+            if (!entry.mountFailure) entry.mountFailure = toMountError(error);
+          } else {
+            reportFailure(install.id, error, "PLUGIN_SANDBOX_MOUNT_FAILED", "沙箱插件首次挂载失败", {
+              fatal: true,
+              origin: activationOrigin,
+            });
+          }
+          return;
+        }
+        reportFailure(install.id, error, "PLUGIN_SANDBOX_FAULT", "沙箱插件运行异常", {
+          origin: activationOrigin,
+        });
+      });
+    }
     void (async () => {
       let activateResultHandled = false;
       const registerActivateCleanup = (activated: Awaited<ReturnType<PluginModule["activate"]>>) => {
@@ -2210,7 +2751,14 @@ export function createPluginRuntime(options: RuntimeOptions) {
       };
       const activatePromise = new Promise<Awaited<ReturnType<PluginModule["activate"]>>>((resolve, reject) => {
         try {
-          resolve(module.activate(context));
+          if (!effectiveModule) {
+            throw new PluginError(
+              400,
+              "PLUGIN_SANDBOX_ENTRY_INVALID",
+              isSandbox ? "沙箱插件缺少 frame 入口源码" : "插件入口模块不可用",
+            );
+          }
+          resolve(effectiveModule.activate(context));
         } catch (error) {
           reject(error);
         }
@@ -2305,11 +2853,12 @@ export function createPluginRuntime(options: RuntimeOptions) {
         id: install.id,
         theme,
         async mountSettings(settingsModule, element, mountOptions) {
-          const hasCustom = Boolean(settingsModule);
+          const resolvedSettingsModule = settingsModule ?? defaultSandboxSettingsModule;
+          const hasCustom = Boolean(resolvedSettingsModule);
           if (hasCustom && !granted.includes("ui:settings")) {
             throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有提供设置页的能力");
           }
-          if (hasCustom && typeof settingsModule!.renderSettings !== "function") {
+          if (hasCustom && typeof resolvedSettingsModule!.renderSettings !== "function") {
             throw new Error("插件设置模块没有导出 renderSettings(ctx, element)");
           }
           if (!hasCustom && !hasSchema) {
@@ -2386,6 +2935,22 @@ export function createPluginRuntime(options: RuntimeOptions) {
               childScope.add(cleanup);
             },
           };
+          if (sandboxInitialToken) {
+            const parentReadyHook = sandboxReadyHooks.get(context);
+            if (parentReadyHook) {
+              sandboxReadyHooks.set(settingsContext, parentReadyHook);
+            }
+            const parentFaultReporter = sandboxFaultReporters.get(context);
+            if (parentFaultReporter) {
+              sandboxFaultReporters.set(settingsContext, parentFaultReporter);
+            }
+          } else {
+            sandboxFaultReporters.set(settingsContext, error => {
+              reportFailure(install.id, error, "PLUGIN_SANDBOX_FAULT", "沙箱设置页运行异常", {
+                origin: activationOrigin,
+              });
+            });
+          }
           try {
             if (hasSchema && schema) {
               if (hasCustom) {
@@ -2396,12 +2961,12 @@ export function createPluginRuntime(options: RuntimeOptions) {
                 const customHost = createSettingsMountRoot(mountRoot);
                 customHost.className = "ekdp-settings-custom";
                 mountRoot.append(customHost);
-                childScope.add(await settingsModule!.renderSettings(settingsContext, customHost));
+                childScope.add(await resolvedSettingsModule!.renderSettings(settingsContext, customHost));
               } else {
                 childScope.add(await renderSchemaSettings(settingsContext, mountRoot, schema));
               }
-            } else if (settingsModule) {
-              childScope.add(await settingsModule.renderSettings(settingsContext, mountRoot));
+            } else if (resolvedSettingsModule) {
+              childScope.add(await resolvedSettingsModule.renderSettings(settingsContext, mountRoot));
             }
           } catch (error) {
             const suppressed = cancelled || released || Boolean(signal?.aborted) || !isInstanceLive(instance);
@@ -2468,7 +3033,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
 
     const run = (async () => {
       lazy.handoff = true;
-      let loaded: { module: PluginModule; token?: string };
+      let loaded: { module?: PluginModule; token?: string; frameSource?: string };
       try {
         loaded = await withActivationTimeout(
           lazy.registration.load(),
@@ -2501,16 +3066,31 @@ export function createPluginRuntime(options: RuntimeOptions) {
       if (token) {
         lazy.registration.token = token;
       }
-      const instance = await activate(loaded.module, {
-        id: lazy.registration.id,
-        version: lazy.registration.version,
-        apiVersion: lazy.registration.apiVersion,
-        revision: lazy.registration.revision,
-        granted: lazy.registration.granted,
-        token,
-        contributes: lazy.registration.contributes,
-        activationEvents: lazy.registration.activationEvents,
-      });
+      const instance = loaded.module
+        ? await activate(loaded.module, {
+          id: lazy.registration.id,
+          version: lazy.registration.version,
+          apiVersion: lazy.registration.apiVersion,
+          revision: lazy.registration.revision,
+          granted: lazy.registration.granted,
+          token,
+          contributes: lazy.registration.contributes,
+          activationEvents: lazy.registration.activationEvents,
+          executionMode: lazy.registration.executionMode,
+          frameSource: loaded.frameSource ?? lazy.registration.frameSource,
+        })
+        : await activate(null, {
+          id: lazy.registration.id,
+          version: lazy.registration.version,
+          apiVersion: lazy.registration.apiVersion,
+          revision: lazy.registration.revision,
+          granted: lazy.registration.granted,
+          token,
+          contributes: lazy.registration.contributes,
+          activationEvents: lazy.registration.activationEvents,
+          executionMode: "sandbox",
+          frameSource: loaded.frameSource ?? lazy.registration.frameSource ?? "",
+        });
       if (lazyEntries.get(id) === lazy) {
         lazyEntries.delete(id);
       }
@@ -2823,6 +3403,7 @@ interface PumpGroup {
   origin: FaultOrigin;
   subscriptions: Set<PumpSubscriber>;
   cursor: number;
+  bootId: string | null;
   failures: number;
   running: boolean;
   wake: (() => void) | null;
@@ -2863,7 +3444,8 @@ function createEventPump(
     return [...wanted];
   }
 
-  function deliver(id: string, group: PumpGroup, scope: string, value: unknown): void {
+  function deliver(id: string, group: PumpGroup, scope: string, event: { sequence?: number; bootId?: string; scope: string; value: unknown }): void {
+    const value = attachEventEnvelope(event.value, event.sequence, event.bootId);
     for (const subscription of [...group.subscriptions]) {
       if (subscription.scope !== scope) continue;
       try {
@@ -2873,6 +3455,21 @@ function createEventPump(
         group.subscriptions.delete(subscription);
       }
     }
+  }
+
+  function attachEventEnvelope(value: unknown, sequence?: number, bootId?: string): unknown {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+    if ((sequence === undefined || sequence === null) && !bootId) return value;
+    const payload = value as Record<string, unknown>;
+    const enriched: Record<string, unknown> = { ...payload };
+    if (sequence !== undefined && sequence !== null && !("_seq" in enriched)) {
+      enriched._seq = sequence;
+      if (!("seq" in enriched) || enriched.seq === undefined || enriched.seq === null) enriched.seq = sequence;
+    }
+    if (bootId && !("_bootId" in enriched)) {
+      enriched._bootId = bootId;
+    }
+    return enriched;
   }
 
   async function runGroup(id: string, group: PumpGroup) {
@@ -2889,17 +3486,39 @@ function createEventPump(
             events: Array<{ sequence: number; scope: string; value: unknown }>;
             next: number;
             reset?: boolean;
+            bootId?: string;
           }>("events.poll", { after: group.cursor, scopes: wanted, waitMs: 5000 });
           if (stopped || groups.get(id) !== group) break;
+          const incomingBootId = typeof page.bootId === "string" && page.bootId ? page.bootId : null;
+          const bootChanged = Boolean(incomingBootId && group.bootId && incomingBootId !== group.bootId);
+          if (incomingBootId && !group.bootId) {
+            group.bootId = incomingBootId;
+          }
+          if (bootChanged) {
+            group.bootId = incomingBootId;
+            group.cursor = 0;
+            group.failures = 0;
+            for (const scope of wanted) {
+              if (!scope.startsWith("planner:")) continue;
+              void group.bridge.call<PlannerThread>("planner.get", { id: scope.slice("planner:".length) }).then(snapshot => {
+                if (!stopped && groups.get(id) === group) deliver(id, group, scope, { scope, value: snapshot, bootId: incomingBootId ?? undefined });
+              }).catch(error => {
+                if (!stopped && groups.get(id) === group) {
+                  reportFailure(id, error, "PLUGIN_EVENT_RESET_FAILED", `恢复 ${scope} 状态失败`, group.origin);
+                }
+              });
+            }
+            continue;
+          }
           group.cursor = page.next;
           group.failures = 0;
-          for (const event of page.events) deliver(id, group, event.scope, event.value);
+          for (const event of page.events) deliver(id, group, event.scope, { ...event, bootId: page.bootId });
           if (page.reset) {
             for (const scope of wanted) {
               if (!scope.startsWith("planner:")) continue;
               // A planner snapshot is authoritative even if the ring lost its final event.
               void group.bridge.call<PlannerThread>("planner.get", { id: scope.slice("planner:".length) }).then(snapshot => {
-                if (!stopped && groups.get(id) === group) deliver(id, group, scope, snapshot);
+                if (!stopped && groups.get(id) === group) deliver(id, group, scope, { scope, value: snapshot });
               }).catch(error => {
                 if (!stopped && groups.get(id) === group) {
                   reportFailure(id, error, "PLUGIN_EVENT_RESET_FAILED", `恢复 ${scope} 状态失败`, group.origin);
@@ -2939,7 +3558,7 @@ function createEventPump(
       let group = groups.get(id);
       if (!group || group.origin !== origin) {
         group?.wake?.();
-        group = { bridge, origin, subscriptions: new Set(), cursor: 0, failures: 0, running: false, wake: null };
+        group = { bridge, origin, subscriptions: new Set(), cursor: 0, bootId: null, failures: 0, running: false, wake: null };
         groups.set(id, group);
       }
       const subscription: PumpSubscriber = { id, scope, listener };

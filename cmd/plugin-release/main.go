@@ -281,7 +281,11 @@ func loadHostUIPackage(dir, version, minCore, notes, publishedAt string) (*hostU
 	if !plugins.IsValidHostUIVersion(version) {
 		return nil, fmt.Errorf("invalid --host-ui-version %q", version)
 	}
-	if minCore != "" && !plugins.IsValidCoreVersion(minCore) {
+	minCore = strings.TrimSpace(minCore)
+	if minCore == "" {
+		return nil, errors.New("--host-ui-min-core is required with --host-ui-dir")
+	}
+	if !plugins.IsValidCoreVersion(minCore) {
 		return nil, fmt.Errorf("invalid --host-ui-min-core %q", minCore)
 	}
 	info, err := os.Stat(dir)

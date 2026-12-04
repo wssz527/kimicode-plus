@@ -79,7 +79,17 @@ func isDNSFailure(err error) bool {
 // the dialer must use. Every answer is checked: a name that resolves to mixed
 // public and private addresses is refused rather than "first one wins", because
 // otherwise the answer order decides whether the request is safe.
+// lookupOverride lets tests drive both egress paths deterministically without
+// touching the network; production leaves it nil and uses the manager resolver.
+var lookupOverride func(ctx context.Context, host string) ([]net.IPAddr, error)
+
 func resolveApprovedAddr(ctx context.Context, lookupHost func(context.Context, string) ([]net.IPAddr, error), host string) (net.IP, error) {
+	effective := lookupHost
+	if lookupOverride != nil {
+		effective = func(c context.Context, name string) ([]net.IPAddr, error) {
+			return lookupOverride(c, name)
+		}
+	}
 	if ip, ok := canonicalIP(host); ok {
 		parsed := net.ParseIP(ip)
 		if parsed == nil {
@@ -96,7 +106,7 @@ func resolveApprovedAddr(ctx context.Context, lookupHost func(context.Context, s
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return net.ParseIP("127.0.0.1"), nil
 	}
-	addresses, err := lookupHost(ctx, host)
+	addresses, err := effective(ctx, host)
 	if err != nil {
 		return nil, apiError(502, "PLUGIN_NET_DNS_FAILED", "无法解析 "+host)
 	}

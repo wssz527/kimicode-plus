@@ -1,0 +1,41 @@
+{
+  "id": "kimicode-plus.worktree",
+  "name": "Worktree 管家与冲突预警",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "executionMode": "sandbox",
+  "description": "严格只读的 Git Worktree 全景管家与跨会话文件冲突雷达：自动巡检活跃会话所属工作树与改动文件，提前预警多会话修改同一文件或共用工作树的风险。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": [
+    "1.*"
+  ],
+  "entry": {
+    "frame": "frame.js"
+  },
+  "capabilities": [
+    "ui:entry",
+    "ui:right-panel",
+    "workspace:read",
+    "sessions:read",
+    "storage",
+    "commands"
+  ],
+  "contributes": {
+    "entries": [
+      {
+        "id": "worktree-panel",
+        "title": "Worktree 管家",
+        "slot": "right-panel",
+        "icon": "git-fork"
+      }
+    ],
+    "commands": [
+      {
+        "id": "kimicode-plus.worktree.open",
+        "title": "打开 Worktree 管家与冲突预警"
+      }
+    ]
+  }
+}

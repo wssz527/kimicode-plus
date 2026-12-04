@@ -1,0 +1,91 @@
+{
+  "id": "kimicode-plus.pet",
+  "name": "桌面宠物",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "description": "独立轻量桌面宠物：内置精致像素小宠并兼容 Codex 9/11 行精灵图集，支持本地导入 .zip/.webp/.png 图集存储，可选联动会话与驾驶舱状态，点击待审批气泡直达会话。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": [
+    "1.*"
+  ],
+  "entry": {
+    "renderer": "renderer.js"
+  },
+  "capabilities": [
+    "ui:floating",
+    "ui:entry",
+    "ui:right-panel",
+    "sessions:read",
+    "storage",
+    "storage:blob",
+    "commands"
+  ],
+  "contributes": {
+    "entries": [
+      {
+        "id": "pet-panel",
+        "title": "桌面宠物",
+        "slot": "right-panel",
+        "icon": "smile"
+      }
+    ],
+    "commands": [
+      {
+        "id": "kimicode-plus.pet.open",
+        "title": "打开桌面宠物图集与设置"
+      },
+      {
+        "id": "kimicode-plus.pet.toggle",
+        "title": "显示或隐藏桌面宠物"
+      }
+    ],
+    "settingsSchema": {
+      "title": "桌面宠物设置",
+      "description": "配置悬浮宠物显示、尺寸、贴边停靠、巡逻行为与会话态势联动；精灵图集导入与切换请在右侧「桌面宠物」面板操作。",
+      "fields": [
+        {
+          "key": "visible",
+          "type": "boolean",
+          "title": "显示悬浮桌面宠物",
+          "description": "关闭后暂时隐藏悬浮小宠，可随时通过命令或右侧面板重新唤出。",
+          "default": true
+        },
+        {
+          "key": "size",
+          "type": "select",
+          "title": "宠物显示尺寸",
+          "description": "调整悬浮小宠在窗口中的像素尺寸。",
+          "default": "md",
+          "options": [
+            { "value": "sm", "label": "小（48 px）" },
+            { "value": "md", "label": "中（64 px）" },
+            { "value": "lg", "label": "大（84 px）" }
+          ]
+        },
+        {
+          "key": "dockToEdge",
+          "type": "boolean",
+          "title": "拖拽释放后自动贴边停靠",
+          "description": "开启后拖拽松手会自动吸附到较近的窗口左/右边缘，避免遮挡对话正文。",
+          "default": true
+        },
+        {
+          "key": "linkSessions",
+          "type": "boolean",
+          "title": "联动会话与驾驶舱状态",
+          "description": "实时感知会话运行、待审批与异常状态；有待审批时举牌提示并支持点击气泡直达会话。",
+          "default": true
+        },
+        {
+          "key": "patrolEnabled",
+          "type": "boolean",
+          "title": "空闲时启用巡逻与打盹",
+          "description": "所有会话空闲时偶尔轻缓巡逻或进入打盹状态；开启系统减少动效时自动降频静止。",
+          "default": true
+        }
+      ]
+    }
+  }
+}

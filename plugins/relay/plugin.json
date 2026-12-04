@@ -1,0 +1,50 @@
+{
+  "id": "kimicode-plus.relay",
+  "name": "工作流接力",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "description": "条件式多步工作流接力：将 2–4 个跨模型阶段（如规划 → 实现 → 审查 → 验收）编排为带门禁条件的接力链，支持无错自动续跑或人工放行、自动交接上下文。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": [
+    "1.*"
+  ],
+  "entry": {
+    "renderer": "renderer.js"
+  },
+  "capabilities": [
+    "ui:sidebar-nav",
+    "ui:main-area",
+    "ui:right-panel",
+    "ui:entry",
+    "sessions:read",
+    "sessions:send",
+    "handoff",
+    "models:read",
+    "storage",
+    "commands"
+  ],
+  "contributes": {
+    "entries": [
+      {
+        "id": "relay-nav",
+        "title": "工作流接力",
+        "slot": "sidebar-nav",
+        "icon": "git-branch"
+      },
+      {
+        "id": "relay-panel",
+        "title": "工作流接力",
+        "slot": "right-panel",
+        "icon": "git-branch"
+      }
+    ],
+    "commands": [
+      {
+        "id": "kimicode-plus.relay.open",
+        "title": "打开工作流接力编排台"
+      }
+    ]
+  }
+}

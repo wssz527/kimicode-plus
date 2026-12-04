@@ -331,10 +331,11 @@ func validateHostUIEntry(hostUI *OfficialHostUIEntry) error {
 	if !IsValidHostUIVersion(hostUI.Version) {
 		return errors.New("hostUi 版本号格式无效")
 	}
-	if hostUI.MinCoreVersion != "" {
-		if _, ok := parseCoreSemver(hostUI.MinCoreVersion); !ok {
-			return errors.New("hostUi 最低核心版本格式无效")
-		}
+	if strings.TrimSpace(hostUI.MinCoreVersion) == "" {
+		return errors.New("hostUi 缺少最低核心版本（minCoreVersion）")
+	}
+	if _, ok := parseCoreSemver(hostUI.MinCoreVersion); !ok {
+		return errors.New("hostUi 最低核心版本格式无效")
 	}
 	if !archiveZipPattern.MatchString(hostUI.Archive) || strings.Contains(hostUI.Archive, "..") {
 		return fmt.Errorf("hostUi 压缩包文件名无效：%s", hostUI.Archive)

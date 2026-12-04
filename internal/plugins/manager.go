@@ -161,6 +161,7 @@ type EventPage struct {
 	Events []Event `json:"events"`
 	Next   int64   `json:"next"`
 	Reset  bool    `json:"reset,omitempty"`
+	BootID string  `json:"bootId,omitempty"`
 }
 
 // Plugin is one row of the plugin page. It carries only what the UI renders;
@@ -190,6 +191,7 @@ type Plugin struct {
 	HasSettings bool `json:"hasSettings"`
 	// Entry is the manifest entry, which the renderer needs to load the module.
 	Entry                  Entry    `json:"entry"`
+	ExecutionMode          string   `json:"executionMode,omitempty"`
 	Upstream               string   `json:"upstream,omitempty"`
 	PrivilegedCapabilities []string `json:"privilegedCapabilities,omitempty"`
 	HasNotice              bool     `json:"hasNotice,omitempty"`
@@ -246,9 +248,15 @@ type entry struct {
 }
 
 type Manager struct {
-	db       *sql.DB
-	safe     func() bool
-	dataDir  string
+	db      *sql.DB
+	safe    func() bool
+	dataDir string
+	// dataRoot is the os.Root handle over dataDir held for the manager's
+	// lifetime. Every blob path operation opens its sub-roots from this FD, so
+	// an attacker who swaps dataDir's path for a symlink at runtime cannot
+	// redirect the storage: the handle keeps pointing at the verified directory
+	// the manager opened at startup.
+	dataRoot *os.Root
 	host     string
 	platform string
 	core     Core
@@ -302,8 +310,21 @@ type Manager struct {
 	devWatchMu sync.Mutex
 	devWatches map[string]*devWatch
 
+	// notifierSendMu guards the in-flight notifier send registry. A concurrent
+	// send that loses a dedupe-key claim waits on the first request's outcome
+	// instead of answering a success the first send has not confirmed.
+	notifierSendMu       sync.Mutex
+	notifierSendInFlight map[string]*notifierSendWait
+	// notifierSendSeq hands every waiting request a unique slot key so two
+	// concurrent senders for the same dedupe key cannot collide inside the
+	// registry.
+	notifierSendSeq uint64
+
 	installMu     sync.Mutex
 	dataMu        sync.RWMutex
+	blobMu        sync.Mutex
+	leaseMu       sync.Mutex
+	activeLeases  map[string]map[string]activeLeaseRef
 	mu            sync.Mutex
 	entries       map[string]*entry
 	order         []string
@@ -351,34 +372,53 @@ func New(db *sql.DB, safe func() bool, options ...Option) (*Manager, error) {
 		upd = newPluginUpdater(opts.Updater)
 	}
 	manager := &Manager{
-		platform:            runtime.GOOS,
-		db:                  db,
-		safe:                safe,
-		dataDir:             opts.DataDir,
-		host:                opts.HostVersion,
-		core:                opts.Core,
-		vault:               opts.Vault,
-		bundled:             opts.Bundled,
-		officialDigests:     opts.Official,
-		officialDigestSets:  opts.OfficialSets,
-		officialCatalogFunc: opts.OfficialCatalog,
-		officialKeys:        officialKeys,
-		updater:             upd,
-		stopPluginWork:      opts.StopPluginWork,
-		views:               map[string]map[string]*browserView{},
-		commands:            map[string]command{},
-		sessionWatches:      map[string]map[string]int{},
-		sessionWatchGens:    map[string]map[string]uint64{},
-		devWatches:          map[string]*devWatch{},
-		now:                 opts.Now,
-		entries:             make(map[string]*entry),
-		tokens:              make(map[string]string),
-		lookup:              opts.Resolver,
+		platform:             runtime.GOOS,
+		db:                   db,
+		safe:                 safe,
+		dataDir:              opts.DataDir,
+		host:                 opts.HostVersion,
+		core:                 opts.Core,
+		vault:                opts.Vault,
+		bundled:              opts.Bundled,
+		officialDigests:      opts.Official,
+		officialDigestSets:   opts.OfficialSets,
+		officialCatalogFunc:  opts.OfficialCatalog,
+		officialKeys:         officialKeys,
+		updater:              upd,
+		stopPluginWork:       opts.StopPluginWork,
+		views:                map[string]map[string]*browserView{},
+		commands:             map[string]command{},
+		sessionWatches:       map[string]map[string]int{},
+		sessionWatchGens:     map[string]map[string]uint64{},
+		devWatches:           map[string]*devWatch{},
+		notifierSendInFlight: map[string]*notifierSendWait{},
+		activeLeases:         map[string]map[string]activeLeaseRef{},
+		now:                  opts.Now,
+		entries:              make(map[string]*entry),
+		tokens:               make(map[string]string),
+		lookup:               opts.Resolver,
 	}
 	manager.activitySweep.Store(activityNow.Unix())
+	// The data directory is the root every plugin file path is built from; a
+	// symlink there would make every later Lstat-chain check verify a target the
+	// user never approved. Only a real directory owned at this path is accepted,
+	// and its handle stays open so every later operation resolves inside the
+	// verified directory even if the path itself is replaced at runtime.
+	if strings.TrimSpace(opts.DataDir) != "" {
+		info, err := os.Lstat(opts.DataDir)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return nil, fmt.Errorf("插件数据目录不可用：%s", opts.DataDir)
+		}
+		root, openErr := os.OpenRoot(opts.DataDir)
+		if openErr != nil {
+			return nil, fmt.Errorf("插件数据目录无法锁定：%s", opts.DataDir)
+		}
+		manager.dataRoot = root
+	}
 	if err := manager.load(); err != nil {
 		return nil, err
 	}
+	manager.recoverStagedBlobDirs()
 	return manager, nil
 }
 
@@ -712,33 +752,36 @@ func (m *Manager) present(item entry, host string) Plugin {
 	}
 	sort.Strings(privileged)
 	plugin := Plugin{
-		ID:                     item.manifest.ID,
-		Name:                   item.manifest.Name,
-		Version:                item.manifest.Version,
-		Description:            item.manifest.Description,
-		Author:                 item.manifest.Author,
-		License:                item.manifest.License,
-		Source:                 item.source,
-		State:                  item.state,
-		Enabled:                item.state == StateEnabled,
-		Desired:                item.enabled,
-		Forced:                 item.forced,
-		Error:                  item.errText,
-		Capabilities:           grants.Names(),
-		Declared:               append([]string(nil), item.declared...),
-		Official:               official,
-		Slots:                  grantedSlots(grants),
-		HostVersions:           append([]string(nil), item.manifest.HostVersions...),
-		APIVersion:             item.manifest.APIVersion,
-		Compatible:             hostCompatible(item.manifest, host),
-		HasSettings:            item.manifest.Entry.Settings != "" || (item.manifest.Contributes != nil && item.manifest.Contributes.SettingsSchema != nil && (len(item.manifest.Contributes.SettingsSchema.Fields) > 0 || len(item.manifest.Contributes.SettingsSchema.Properties) > 0)),
+		ID:           item.manifest.ID,
+		Name:         item.manifest.Name,
+		Version:      item.manifest.Version,
+		Description:  item.manifest.Description,
+		Author:       item.manifest.Author,
+		License:      item.manifest.License,
+		Source:       item.source,
+		State:        item.state,
+		Enabled:      item.state == StateEnabled,
+		Desired:      item.enabled,
+		Forced:       item.forced,
+		Error:        item.errText,
+		Capabilities: grants.Names(),
+		Declared:     append([]string(nil), item.declared...),
+		Official:     official,
+		Slots:        grantedSlots(grants),
+		HostVersions: append([]string(nil), item.manifest.HostVersions...),
+		APIVersion:   item.manifest.APIVersion,
+		Compatible:   hostCompatible(item.manifest, host),
+		HasSettings: item.manifest.Entry.Settings != "" ||
+			(item.manifest.ExecutionMode == ExecutionModeSandbox && item.manifest.Entry.Frame != "" && grants.Has(CapUISettings)) ||
+			(item.manifest.Contributes != nil && item.manifest.Contributes.SettingsSchema != nil && (len(item.manifest.Contributes.SettingsSchema.Fields) > 0 || len(item.manifest.Contributes.SettingsSchema.Properties) > 0)),
 		Entry:                  item.manifest.Entry,
+		ExecutionMode:          item.manifest.ExecutionMode,
 		Contributes:            item.manifest.Contributes,
 		ActivationEvents:       append([]string(nil), item.manifest.ActivationEvents...),
 		Upstream:               upstreamLabel(item.manifest),
 		PluginUpstream:         item.manifest.upstreamMetadata(),
 		PrivilegedCapabilities: privileged,
-		PlatformLimitations:    pluginPlatformLimitations(m.platform, item.declared),
+		PlatformLimitations:    pluginPlatformLimitations(m.platform, item.declared, item.manifest.ExecutionMode),
 		HasNotice:              hasNotice(item.dir),
 		UpdatedAt:              item.updated.String(),
 		Revision:               item.revision,
@@ -1067,6 +1110,9 @@ func (m *Manager) fail(ctx context.Context, id, state, message, kind string, now
 	if err := m.releaseSessionWatches(ctx, id); err != nil {
 		_ = recordActivity(ctx, m.db, id, kind, "插件已停止，但会话订阅未能全部释放："+err.Error(), now)
 	}
+	if err := m.releaseLeases(ctx, id); err != nil {
+		_ = recordActivity(ctx, m.db, id, kind, "插件已停止，但存储租约未能全部释放："+err.Error(), now)
+	}
 	if err := m.stopWork(ctx, id); err != nil {
 		_ = recordActivity(ctx, m.db, id, kind, "插件已停止，但后台任务未能全部结束："+err.Error(), now)
 	}
@@ -1133,6 +1179,9 @@ func (m *Manager) disableInternal(ctx context.Context, id string, clearPending b
 	m.releaseCommands(id)
 	if err := m.releaseSessionWatches(ctx, id); err != nil {
 		_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停用，但会话订阅未能全部释放："+err.Error(), m.now())
+	}
+	if err := m.releaseLeases(ctx, id); err != nil {
+		_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停用，但存储租约未能全部释放："+err.Error(), m.now())
 	}
 	// Work the plugin started elsewhere (a planner thread still streaming or
 	// waiting for approval) ends with it. The hook runs after the token is gone,
@@ -1220,6 +1269,9 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	if err := m.releaseSessionWatches(ctx, id); err != nil {
 		_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停止插件，但会话订阅未能全部释放："+err.Error(), now)
 	}
+	if err := m.releaseLeases(ctx, id); err != nil {
+		_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停止插件，但存储租约未能全部释放："+err.Error(), now)
+	}
 	if err := m.stopWork(ctx, id); err != nil {
 		_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停止插件，但后台任务未能全部结束："+err.Error(), now)
 	}
@@ -1287,6 +1339,21 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理插件凭据，请重试卸载")
 		}
 	}
+	var blobPendingDir string
+	blobCommitted := false
+	defer func() {
+		if !blobCommitted && blobPendingDir != "" {
+			_ = m.restorePluginBlobDirRemoval(source, id, blobPendingDir)
+		}
+	}()
+	if deleteData {
+		var blobStageErr error
+		blobPendingDir, blobStageErr = m.stagePluginBlobDirRemoval(source, id)
+		if blobStageErr != nil {
+			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件文件存储未能暂存清理："+blobStageErr.Error(), now)
+			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理插件文件存储，请重试卸载")
+		}
+	}
 	pendingDir := uninstallPendingDir(dir)
 	if dir != "" {
 		if _, statErr := os.Stat(dir); statErr == nil {
@@ -1325,6 +1392,10 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 		})
 	})
 	if persistErr != nil {
+		if blobPendingDir != "" {
+			_ = m.restorePluginBlobDirRemoval(source, id, blobPendingDir)
+			blobPendingDir = ""
+		}
 		if pendingDir != "" {
 			if _, statErr := os.Stat(pendingDir); os.IsNotExist(statErr) {
 				_ = os.MkdirAll(pendingDir, 0o700)
@@ -1344,6 +1415,7 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 		_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件文件已移除，但卸载记录未能写入："+persistErr.Error(), now)
 		return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", uninstallPendingMessage)
 	}
+	blobCommitted = true
 	m.mu.Lock()
 	delete(m.entries, id)
 	delete(m.tokens, id)
@@ -1352,6 +1424,11 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	if pendingDir != "" {
 		if err := os.RemoveAll(pendingDir); err != nil {
 			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载，但卸载暂存目录未能清理："+err.Error(), now)
+		}
+	}
+	if blobPendingDir != "" {
+		if err := m.finishPluginBlobDirRemoval(blobPendingDir); err != nil {
+			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载，但文件存储暂存目录未能清理："+err.Error(), now)
 		}
 	}
 	unlockData()
@@ -1466,6 +1543,11 @@ func (m *Manager) EnforceSafeMode() {
 			_ = recordActivity(ctx, m.db, id, ActivitySafeMode, "安全模式已停止插件，但会话订阅未能全部释放："+err.Error(), m.now())
 		}
 	}
+	if err := m.releaseAllLeases(ctx); err != nil {
+		for _, id := range changed {
+			_ = recordActivity(ctx, m.db, id, ActivitySafeMode, "安全模式已停止插件，但存储租约未能全部释放："+err.Error(), m.now())
+		}
+	}
 	// Only the plugins safe mode actually stopped lose their background work.
 	// Work another plugin started is not this transition's to end, and a plugin
 	// that was already disabled has nothing running. The planner marks its
@@ -1524,6 +1606,10 @@ func (m *Manager) Close() error {
 	m.tokens = make(map[string]string)
 	m.views = map[string]map[string]*browserView{}
 	m.commands = map[string]command{}
+	if m.dataRoot != nil {
+		_ = m.dataRoot.Close()
+		m.dataRoot = nil
+	}
 	// Session subscriptions are collected before the map is cleared: shutdown
 	// must not leave an official event stream open to a plugin that no longer
 	// exists in this process.
@@ -1560,6 +1646,9 @@ func (m *Manager) Close() error {
 		if err := m.releaseSessionWatches(ctx, id); err != nil {
 			failures = append(failures, id+": "+err.Error())
 		}
+	}
+	if err := m.releaseAllLeases(ctx); err != nil {
+		failures = append(failures, "leases: "+err.Error())
 	}
 	// A plugin that was streaming or waiting for approval must not keep a
 	// generator alive after the core has shut down; the threads are marked
@@ -1909,7 +1998,7 @@ func (m *Manager) handleAssets(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusConflict, "PLUGIN_REVISION_MISMATCH", "插件版本已变更，请重新同步")
 		return
 	}
-	entryFile := file != "" && (file == item.manifest.Entry.Renderer || file == item.manifest.Entry.Settings)
+	entryFile := file != "" && (file == item.manifest.Entry.Renderer || file == item.manifest.Entry.Settings || file == item.manifest.Entry.Frame)
 	if !entryFile && !strings.HasPrefix(file, "assets/") {
 		httpx.Fail(w, http.StatusNotFound, "PLUGIN_ASSET_MISSING", "文件不存在")
 		return
@@ -2003,3 +2092,93 @@ func (m *Manager) handleAssets(w http.ResponseWriter, r *http.Request) {
 }
 
 const assetLimit = 8 << 20
+
+type activeLeaseRef struct {
+	scope string
+	key   string
+	owner string
+}
+
+func (m *Manager) trackLeaseLocked(pluginID, scope, key, op, owner string, res storageLeaseResult) {
+	refKey := scope + "\x00" + key
+	switch op {
+	case "claim":
+		if !res.Acquired {
+			return
+		}
+		if m.activeLeases == nil {
+			m.activeLeases = map[string]map[string]activeLeaseRef{}
+		}
+		if m.activeLeases[pluginID] == nil {
+			m.activeLeases[pluginID] = map[string]activeLeaseRef{}
+		}
+		m.activeLeases[pluginID][refKey] = activeLeaseRef{scope: scope, key: key, owner: owner}
+	case "renew":
+		if !res.Renewed {
+			return
+		}
+		if m.activeLeases == nil {
+			m.activeLeases = map[string]map[string]activeLeaseRef{}
+		}
+		if m.activeLeases[pluginID] == nil {
+			m.activeLeases[pluginID] = map[string]activeLeaseRef{}
+		}
+		m.activeLeases[pluginID][refKey] = activeLeaseRef{scope: scope, key: key, owner: owner}
+	case "release":
+		if !res.Released {
+			return
+		}
+		if byPlugin := m.activeLeases[pluginID]; byPlugin != nil {
+			if cur, ok := byPlugin[refKey]; ok && cur.owner == owner {
+				delete(byPlugin, refKey)
+			}
+			if len(byPlugin) == 0 {
+				delete(m.activeLeases, pluginID)
+			}
+		}
+	}
+}
+
+func (m *Manager) releaseLeases(ctx context.Context, id string) error {
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+	byPlugin := m.activeLeases[id]
+	if len(byPlugin) == 0 {
+		return nil
+	}
+	var firstErr error
+	for refKey, ref := range byPlugin {
+		if _, err := storageLeaseOp(ctx, m.db, ref.scope, ref.key, "release", ref.owner, 0, m.now()); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		delete(byPlugin, refKey)
+	}
+	if len(byPlugin) == 0 {
+		delete(m.activeLeases, id)
+	}
+	return firstErr
+}
+
+func (m *Manager) releaseAllLeases(ctx context.Context) error {
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+	var firstErr error
+	for id, byPlugin := range m.activeLeases {
+		for refKey, ref := range byPlugin {
+			if _, err := storageLeaseOp(ctx, m.db, ref.scope, ref.key, "release", ref.owner, 0, m.now()); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			delete(byPlugin, refKey)
+		}
+		if len(byPlugin) == 0 {
+			delete(m.activeLeases, id)
+		}
+	}
+	return firstErr
+}

@@ -16,13 +16,11 @@
   - 官方「缓存与用量」标签页：缓存命中、会话空闲时长、保活与压缩策略、实际用量与最近执行记录。
   - 官方「插件 → KimiCode+」分段：本地增强插件的安装、启停、能力授权与配置入口。
   - 官方设置内新增「KimiCode+」标签页：集中展示「状态与诊断」与功能归位索引；若官方页探针失效，对应内容自动回落至本页。
-- **预装增强插件（均默认关闭，按需启停）**：与官方插件市场相互独立，具备独立能力门禁、故障隔离与许可证查看入口——
-  - **定时任务（Scheduler）**：单次/每日多时刻/每周/间隔调度、错过补跑或跳过、提示词变量插入与预览、标题 `[定时] ` 前缀、已读后走官方 `:archive` 归档、仅补缺官方未覆盖的失败/跳过系统通知（跟随官方系统通知与提示音开关）、单任务与全局成本护栏、运行前校验及 `yolo` 脏仓库二次确认。
-  - **Monitor**：基于开源项目 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor)（MIT）适配的侧栏模块化面板与 Rive 蓝球形象，合并展示 Kimi Code 5h/每周额度、加油包及官方已配置外部供应商余额（DeepSeek、Moonshot、BigModel、Magpie 等），读取失败绝不伪造为 0。
-  - **规划（Planner）**：本地持久化规划线程与网页规划交接，支持多选消息、编辑预览后发送到新建或已有 Code 会话。
-  - **思考内容翻译（KCT）**：适配自独立版 [wssz527/kimi-cot-translate](https://github.com/wssz527/kimi-cot-translate)（MIT），流式翻译并展示模型思考块内容。
-  - **独立在线签名热更新**：四个官方插件从独立的 `plugins-latest` 通道检查新版，不随主程序发版。清单 `plugins-manifest.json` 内嵌 Ed25519 签名，客户端用内置公钥验签后才比较版本、最低核心版本（`minCoreVersion`）与能力差异；能力未扩权可直接热更新，新增能力需再次确认，已验签清单随插件记录持久化，重启后仍保持官方签名校验。已安装 v2 高权限插件的用户升级主程序时也走同一校验。
-- **第三方增强插件**。`apiVersion: 2` 支持左侧栏导航、主聊天区整页或分栏、右侧面板、会话入口和网页视图等挂载点，也提供会话、命令、附件、规划和定时任务接口。平台限制以安装预览和[增强插件开发文档](docs/PLUGINS.md)为准。从本地文件夹或 ZIP 安装时可逐项授权，高权限能力需要二次确认。插件包发生变化后须重新预览。
+- **全面插件化的官方扩展矩阵（核心零内嵌，20 个官方插件按需安装）**：瘦核心本身不预装业务插件，首次运行保持零注入；所有官方功能以独立插件形式托管在签名 `plugins-latest` 通道，具备独立能力门禁、故障隔离、在线热更新与许可证查看入口——
+  - **基础配置与运营插件（8 个）**：**定时任务（Scheduler）**、**Monitor**（基于 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor) MIT 适配）、**规划（Planner）**、**思考内容翻译（KCT）**（适配自 [wssz527/kimi-cot-translate](https://github.com/wssz527/kimi-cot-translate) MIT）、**多账号管理（Accounts，支持 429 撞限接力）**、**缓存观测与保活（Cache Guard）**、**模型能力配置（Model Config）**、**智能体与权限规则（Agent Config）**。
+  - **差异化提效与安全插件（12 个）**：**Agent 驾驶舱 + 置顶迷你监视条（Cockpit）**、**会话护栏与失控熔断看门狗（Guard）**、**条件式多步工作流接力（Relay）**、**验收账本（Ledger，沙箱）**、**Webhook 外推与自定义提示音（Notifier）**、**MCP 诊断与工具失败归因（Diagnostics，沙箱）**、**独立桌面宠物（Pet，兼容 Codex 9/11 行图集）**、**会话级限时通行证（Pass）**、**工作区配置预设（Profiles）**、**极简外观微调（Tweaks）**、**会话摘录与脱敏分享（Snippets）**、**只读 Worktree 管家与文件冲突预警（Worktree，沙箱）**。
+  - **三轨独立签名热更新**：核心二进制（`v<X.Y.Z>`）、宿主 UI 资源包（`hostUi`）与 20 个官方插件（`plugins-latest`）三条轨道解耦；清单 `plugins-manifest.json` 内嵌 Ed25519 签名，客户端以内置公钥验签后才核对版本、最低核心版本（`minCoreVersion`）与能力差异；能力未扩权可一键热更新，新增能力需再次确认，已验签清单随插件记录持久化。
+- **第三方增强插件与面板沙箱隔离**：`apiVersion: 2` 全面开放左侧栏导航、主聊天区整页/分栏、右侧面板、独立弹出窗、置顶迷你监视条（`ui:hud`）、悬浮层（`ui:floating`）、输入区工具栏（`ui:composer-toolbar`）与隔离网页视图，并提供 `storage:blob` 文件配额存储、`workspace:read` 只读 Git/Worktree 检视、`mcp:probe` 等受控接口。面板插件可选声明 `"executionMode": "sandbox"`，在 `sandbox="allow-scripts"` 的隔离 iframe 中运行并通过 `MessageChannel` 桥接调用核心能力，避免第三方异常污染官方页面 DOM。平台限制与开发指南见[增强插件开发文档](docs/PLUGINS.md)。
 - **国内镜像优先的自更新**。在「KimiCode+ → 状态与诊断」或顶栏更新胶囊检查新版、查看更新说明并下载与版本和平台匹配的安装包。客户端先读 CNB 国内镜像（`https://cnb.cool/wssz527/kimicode-plus/-/releases/latest/download/manifest.json`），失败再回退 GitHub Releases 的同名入口；两者都只取 `manifest.json` 描述的归档名，并从同一源 `download/v<版本>/` 下载压缩包与 `SHA256SUMS` 完成 SHA-256 校验。不依赖有匿名限流的 GitHub REST API。核心在新版通过健康检查后才确认成功，启动失败会尝试恢复旧核心，诊断页显示结果。
 
 下载与版本说明见 [GitHub Releases](https://github.com/wssz527/kimicode-plus/releases)，国内可从 [CNB 镜像](https://cnb.cool/wssz527/kimicode-plus/-/releases) 读取同一发布内容。验证记录与已知边界见 [docs/VALIDATION.md](docs/VALIDATION.md)。
@@ -107,7 +105,7 @@ sh scripts/crossbuild.sh   # 交叉编译 macOS Apple Silicon / Intel 和 Window
 ```bash
 go test ./cmd/... ./internal/... ./plugins/... -count=1
 go vet ./cmd/... ./internal/... ./plugins/...
-(cd web && npm run typecheck && npm test && npm run build && npm run build:host)
+(cd web && npm run typecheck && npm test && npm run build:renderer && npm run build:host && npm run build:sdk)
 python3 scripts/test_package.py
 python3 scripts/test_sync_cnb_release.py
 python3 scripts/acceptance.py --binary ./dist/enhanced-kimi

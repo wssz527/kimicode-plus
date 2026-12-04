@@ -43,6 +43,7 @@ export { createCoreTransport, createEventChannel, createNativeHost };
 // renderer loads it instead of shipping a copy.
 export {
   createPluginRuntime,
+  createSandboxPluginModule,
   DARK_THEME_TOKENS,
   defaultTheme,
   ensureFloatingLayer,
@@ -50,6 +51,19 @@ export {
   SETTINGS_SLOT_SECTIONS,
   shouldActivateOnStartup,
 } from "./plugin-runtime/runtime";
+export type { SandboxPluginModuleMeta } from "./plugin-runtime/runtime";
+export {
+  buildSandboxSrcdoc,
+  mountSandboxFrame,
+  SANDBOX_ATTR,
+  SANDBOX_CSP,
+} from "./plugin-runtime/sandbox";
+export type {
+  SandboxFrameHandle,
+  SandboxFrameOptions,
+  SandboxSlot,
+  SandboxSrcdocOptions,
+} from "./plugin-runtime/sandbox";
 export {
   createFaultBreaker,
   DEFAULT_FAULT_LIMIT,

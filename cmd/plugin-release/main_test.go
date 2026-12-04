@@ -28,8 +28,8 @@ func TestPackageAndVerifyBundledPlugins(t *testing.T) {
 	if err := bundledPlugins.CheckOfficialIDSet(bundled); err != nil {
 		t.Fatalf("disk plugin set must match the official catalog: %v", err)
 	}
-	if len(bundled) != 8 {
-		t.Fatalf("expected the 8 official plugins, got %d", len(bundled))
+	if len(bundled) != 20 {
+		t.Fatalf("expected the 20 official plugins, got %d", len(bundled))
 	}
 	outDir := t.TempDir()
 	if err := packagePlugins(bundled, nil, outDir, plugins.DefaultOfficialKeyID, priv, "0.2.8", "Fix KCT style", "2026-11-23T00:00:00Z"); err != nil {

@@ -3,14 +3,19 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"enhancedkimi/internal/redact"
 )
 
 // This file implements the API v2 surface whose behaviour lives in the core: the
@@ -1483,13 +1488,37 @@ var coreActionFor = map[string]string{
 func forwardParams(action string, payload map[string]any) map[string]any {
 	switch action {
 	case "sessions.approve":
-		return map[string]any{
+		out := map[string]any{
 			"id":            payload["id"],
 			"interactionId": payload["interactionId"],
 			"value":         payload["value"],
 		}
-	case "sessions.abort", "sessions.diff", "sessions.prompts", "sessions.continue":
+		if exp, ok := payload["expiresAt"]; ok && exp != nil {
+			out["expiresAt"] = exp
+		} else if exp, ok := payload["passExpiresAt"]; ok && exp != nil {
+			// The pre-rename field name keeps older renderer callers working;
+			// the native layer only knows expiresAt.
+			out["expiresAt"] = exp
+		}
+		return out
+	case "recovery.get":
+		out := map[string]any{}
+		// force is a read-only "sweep now" switch: forwarded only as a boolean,
+		// everything else a plugin sends is dropped.
+		if force, ok := payload["force"].(bool); ok {
+			out["force"] = force
+		}
+		return out
+	case "sessions.abort", "sessions.diff", "sessions.prompts":
 		return map[string]any{"id": payload["id"]}
+	case "sessions.continue":
+		out := map[string]any{"id": payload["id"]}
+		for _, key := range []string{"expectedAccountId", "expectedAccountUserId", "expectedContextRevision", "expectedTurnId"} {
+			if value := stringValue(payload[key]); value != "" {
+				out[key] = value
+			}
+		}
+		return out
 	case "sessions.wait":
 		out := map[string]any{"id": payload["id"]}
 		if v, ok := payload["timeoutMs"]; ok {
@@ -1807,4 +1836,1208 @@ func decodeObject(raw json.RawMessage) (map[string]any, error) {
 		return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "动作参数必须是 JSON 对象")
 	}
 	return value, nil
+}
+
+// mcpSensitiveQueryKeys are URL query parameters whose values must never reach a
+// plugin: an MCP server URL routinely carries an access token or a signed
+// request, and the plugin only needs the shape of the URL, not the secret.
+var mcpSensitiveQueryKeys = map[string]bool{
+	"token": true, "key": true, "apikey": true, "api_key": true,
+	"secret": true, "password": true, "passwd": true, "auth": true,
+	"access_token": true, "sig": true, "sign": true, "signature": true,
+	"bearer": true, "session": true, "cookie": true,
+}
+
+// mcpSensitiveArgFlags are command-line flags whose following value is a secret
+// or an address of one (--header values, env assignments, bearer tokens).
+var mcpSensitiveArgFlags = map[string]bool{
+	"--token": true, "--api-key": true, "--apikey": true, "--secret": true,
+	"--password": true, "--passwd": true, "--auth": true, "--authorization": true,
+	"--header": true, "-h": true, "--bearer": true, "-e": true, "--env": true,
+	"--env-file": true, "-t": true, "-p": true, "--key": true, "--pass": true,
+}
+
+const mcpRedactedPlaceholder = "[REDACTED]"
+
+// mcpRedactURL strips userinfo, masks sensitive query values and token-like
+// path segments from one URL. Anything unparseable is fully redacted rather
+// than passed through.
+func mcpRedactURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return raw
+	}
+	parsed, err := url.Parse(redact.Text(raw))
+	if err != nil || parsed.Scheme == "" && parsed.Host == "" && parsed.Path == "" {
+		return mcpRedactedPlaceholder
+	}
+	if parsed.User != nil {
+		parsed.User = url.User(mcpRedactedPlaceholder)
+	}
+	query := parsed.Query()
+	changed := false
+	for key, values := range query {
+		if !mcpSensitiveQueryKeys[strings.ToLower(key)] {
+			continue
+		}
+		for i := range values {
+			values[i] = mcpRedactedPlaceholder
+		}
+		query[key] = values
+		changed = true
+	}
+	if changed {
+		parsed.RawQuery = query.Encode()
+	}
+	// Bot-style tokens in the path: /bot123456:AAHxxx/ or a long opaque segment.
+	if parsed.Path != "" {
+		segs := strings.Split(parsed.Path, "/")
+		for i, seg := range segs {
+			if seg == "" {
+				continue
+			}
+			if (strings.HasPrefix(strings.ToLower(seg), "bot") && strings.Contains(seg, ":")) || looksLikeLongSecretSegment(seg) {
+				segs[i] = mcpRedactedPlaceholder
+			}
+		}
+		parsed.Path = strings.Join(segs, "/")
+	}
+	return parsed.String()
+}
+
+// looksLikeLongSecretSegment reports whether a path segment has the entropy
+// shape of a credential: long, mixed, and not an ordinary path word.
+func looksLikeLongSecretSegment(seg string) bool {
+	if len(seg) < 24 {
+		return false
+	}
+	classes := 0
+	for _, r := range seg {
+		switch {
+		case r >= '0' && r <= '9':
+			classes |= 1
+		case r >= 'a' && r <= 'z':
+			classes |= 2
+		case r >= 'A' && r <= 'Z':
+			classes |= 4
+		default:
+			classes |= 8
+		}
+	}
+	return classes >= 3
+}
+
+// mcpSensitiveKeyLike reports whether a KEY=VALUE or header name looks like it
+// carries a credential.
+func mcpSensitiveKeyLike(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	for _, part := range strings.FieldsFunc(upper, func(r rune) bool { return r == '_' || r == '-' || r == '.' || r == ' ' }) {
+		switch part {
+		case "KEY", "TOKEN", "SECRET", "PASS", "PASSWORD", "AUTH", "COOKIE", "CRED", "CREDENTIAL", "CREDENTIALS", "BEARER":
+			return true
+		}
+	}
+	return false
+}
+
+// mcpRedactArgs masks secret values inside a command argument list: the value
+// after a sensitive flag, KEY=VALUE pairs with a sensitive key, URLs with
+// credentials and anything redact.Text already flags. Flag names that merely
+// contain a sensitive word (--*-token, --*-key, --*-secret) are recognized as
+// well, so a tool's own long flags are covered without listing every variant.
+func mcpRedactArgs(args []string) []string {
+	out := make([]string, len(args))
+	holdValue := false
+	for i, arg := range args {
+		if holdValue {
+			// The flag itself declared this position sensitive, so the value is
+			// masked unconditionally: an opaque token redact.Text does not
+			// recognize would otherwise survive verbatim.
+			out[i] = mcpRedactedPlaceholder
+			holdValue = false
+			continue
+		}
+		out[i] = mcpRedactArgValue(arg)
+		trimmed := strings.TrimSpace(arg)
+		flag := strings.ToLower(trimmed)
+		// `--flag=value` form is redacted inline; bare `--flag` holds the next value.
+		if strings.Contains(flag, "=") {
+			if name, _, ok := strings.Cut(trimmed, "="); ok && mcpSensitiveArgFlagLike(name) {
+				out[i] = name + "=" + mcpRedactedPlaceholder
+			}
+			continue
+		}
+		if mcpSensitiveArgFlagLike(trimmed) {
+			holdValue = true
+			continue
+		}
+	}
+	return out
+}
+
+// mcpSensitiveArgFlagLike reports whether a flag name is a known secret flag or
+// merely ends in one (--x-token, --client-key, --password-file).
+func mcpSensitiveArgFlagLike(flag string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(flag))
+	normalized = strings.TrimLeft(normalized, "-")
+	if normalized == "" {
+		return false
+	}
+	if mcpSensitiveArgFlags[strings.ToLower(flag)] {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(normalized, func(r rune) bool { return r == '-' || r == '.' || r == ' ' }) {
+		switch part {
+		case "token", "key", "secret", "password", "passwd", "auth", "authorization", "bearer", "cookie", "credential", "credentials":
+			return true
+		}
+	}
+	return false
+}
+
+func mcpRedactArgValue(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if strings.Contains(trimmed, "://") {
+		return mcpRedactURL(value)
+	}
+	if key, _, ok := strings.Cut(trimmed, "="); ok && mcpSensitiveKeyLike(key) {
+		return key + "=" + mcpRedactedPlaceholder
+	}
+	return redact.Text(value)
+}
+
+// mcpSensitiveFieldNames are JSON field names a standalone credential value is
+// routinely stored under in an MCP answer. Any non-trivial value under one of
+// them is masked wholesale: an opaque token has no format redact.Text can spot.
+var mcpSensitiveFieldNames = map[string]bool{
+	"token": true, "apikey": true, "api_key": true, "secret": true,
+	"password": true, "passwd": true, "pass": true, "auth": true,
+	"authorization": true, "bearer": true, "cookie": true,
+	"credential": true, "credentials": true, "privatekey": true,
+	"private_key": true, "clientsecret": true, "client_secret": true,
+	"accesstoken": true, "access_token": true, "refreshtoken": true,
+	"refresh_token": true, "sessiontoken": true, "session_token": true,
+	"authtoken": true, "auth_token": true, "apikeyheader": true,
+	"api_key_header": true, "secretkey": true, "secret_key": true,
+	"accesskey": true, "access_key": true,
+}
+
+// mcpInsensitiveFieldNames keep their values even where the name contains a
+// sensitive substring: status shapes and identifiers are not credentials.
+var mcpInsensitiveFieldNames = map[string]bool{
+	"enabled": true, "name": true, "id": true, "status": true,
+	"type": true, "transport": true, "tools": true, "ok": true,
+	"latencyms": true, "latency_ms": true, "state": true, "mode": true,
+	"count": true, "kind": true, "version": true, "title": true,
+}
+
+// mcpRedactLeafValue masks one scalar leaf: strings go through URL and
+// KEY=VALUE scrubbing plus redact.Text, non-empty non-bool scalars under a
+// sensitive name become the placeholder.
+func mcpRedactLeafValue(value any, key string) any {
+	switch typed := value.(type) {
+	case nil, bool:
+		return value
+	case string:
+		return redactEmbeddedCredentials(typed)
+	case float64, int, int64:
+		return value
+	default:
+		_ = typed
+		return mcpRedactedPlaceholder
+	}
+}
+
+// mcpMaskSensitiveField masks every leaf of one sensitive-named field. A map
+// value is an opaque credential bundle, so all of its leaves are masked rather
+// than trusting any inner key name.
+func mcpMaskSensitiveField(value any) any {
+	switch typed := value.(type) {
+	case nil, bool:
+		return value
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for name, item := range typed {
+			out[name] = mcpMaskSensitiveField(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = mcpMaskSensitiveField(item)
+		}
+		return out
+	case string:
+		if typed == "" {
+			return typed
+		}
+		return mcpRedactedPlaceholder
+	case float64, int, int64:
+		return value
+	default:
+		return mcpRedactedPlaceholder
+	}
+}
+
+// redactEmbeddedCredentials scrubs one free-form string: URLs with userinfo or
+// sensitive query parameters, bot-style path tokens and sensitive KEY=VALUE
+// fragments, then the generic redaction pass.
+func redactEmbeddedCredentials(text string) string {
+	if text == "" {
+		return text
+	}
+	for _, candidate := range strings.Fields(text) {
+		if !strings.Contains(candidate, "://") {
+			continue
+		}
+		if cleaned := mcpRedactURL(candidate); cleaned != candidate {
+			text = strings.ReplaceAll(text, candidate, cleaned)
+		}
+	}
+	if notifierBotPathTokenRe.MatchString(text) {
+		text = notifierBotPathTokenRe.ReplaceAllString(text, "/bot"+mcpRedactedPlaceholder)
+	}
+	// Sensitive KEY=VALUE fragments anywhere in the text, quoted or bare.
+	for _, pair := range mcpSensitiveKVPairs(text) {
+		text = strings.ReplaceAll(text, pair, keyOfPair(pair)+"="+mcpRedactedPlaceholder)
+	}
+	return redact.Text(text)
+}
+
+// mcpSensitiveKVPairs returns the KEY=VALUE substrings inside text whose key
+// looks like a credential (MY_API_TOKEN=..., "api_key": "..." style included
+// through the quoting tolerance of the scanner).
+func mcpSensitiveKVPairs(text string) []string {
+	var out []string
+	for _, candidate := range strings.Fields(text) {
+		trimmed := strings.Trim(candidate, `"'`)
+		key, value, ok := strings.Cut(trimmed, "=")
+		if !ok || key == "" || value == "" {
+			continue
+		}
+		if mcpSensitiveKeyLike(key) {
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+func keyOfPair(pair string) string {
+	trimmed := strings.Trim(pair, `"'`)
+	key, _, _ := strings.Cut(trimmed, "=")
+	return strings.Trim(key, `"'`)
+}
+
+// mcpRedactCommand splits one command string into words, masks each through the
+// argument redactor (sensitive flags, KEY=VALUE, URLs) and rejoins it, so a
+// command line that carries its own credentials is stripped like an argv.
+func mcpRedactCommand(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	words := strings.Fields(text)
+	redone := mcpRedactArgs(words)
+	return strings.Join(redone, " ")
+}
+
+// mcpRedactValue walks one decoded JSON value from an MCP answer and masks the
+// fields a plugin must not see. Maps are rewritten, slices are kept positional.
+func mcpRedactValue(value any, key string) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for name, item := range typed {
+			lower := strings.ToLower(name)
+			switch {
+			case mcpSensitiveFieldNames[lower] && !mcpInsensitiveFieldNames[lower]:
+				out[name] = mcpMaskSensitiveField(item)
+			case lower == "env" || lower == "headers":
+				out[name] = mcpRedactStringMap(item)
+			case lower == "url" || lower == "endpoint" || lower == "uri" || lower == "href":
+				if text, ok := item.(string); ok {
+					out[name] = mcpRedactURL(text)
+				} else {
+					out[name] = mcpRedactValue(item, name)
+				}
+			case lower == "args" || lower == "argv":
+				if list, ok := item.([]any); ok {
+					// One sequential walk tracks whether a sensitive flag is still
+					// waiting for its value, so mixed arrays stay positional: a
+					// string after a sensitive flag is masked like any other value,
+					// and a non-string there is masked too — never turned into
+					// null by the string-only path that used to require
+					// allStrings before touching anything.
+					redone := make([]any, len(list))
+					holdValue := false
+					for i, v := range list {
+						if s, isStr := v.(string); isStr {
+							if holdValue {
+								redone[i] = mcpRedactedPlaceholder
+								holdValue = false
+								continue
+							}
+							redone[i] = mcpRedactArgValue(s)
+							trimmed := strings.TrimSpace(s)
+							if !strings.Contains(trimmed, "=") && mcpSensitiveArgFlagLike(trimmed) {
+								holdValue = true
+							}
+							continue
+						}
+						if holdValue {
+							redone[i] = mcpRedactedPlaceholder
+							holdValue = false
+							continue
+						}
+						redone[i] = mcpRedactValue(v, name)
+					}
+					out[name] = redone
+				} else {
+					out[name] = mcpRedactValue(item, name)
+				}
+			case lower == "command":
+				if text, ok := item.(string); ok {
+					out[name] = mcpRedactCommand(text)
+				} else {
+					out[name] = mcpRedactValue(item, name)
+				}
+			default:
+				out[name] = mcpRedactValue(item, name)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = mcpRedactValue(item, key)
+		}
+		return out
+	case string:
+		return redactEmbeddedCredentials(typed)
+	default:
+		return value
+	}
+}
+
+// mcpRedactStringMap keeps the key names of an env/header map and replaces every
+// value with the redaction marker, so the plugin still sees configuration shape.
+func mcpRedactStringMap(value any) map[string]any {
+	out := map[string]any{}
+	switch typed := value.(type) {
+	case map[string]any:
+		for name := range typed {
+			out[name] = mcpRedactedPlaceholder
+		}
+	case []any:
+		// Some servers serialize headers as [{name,value}]; keep names, drop values.
+		for _, item := range typed {
+			if entry, ok := item.(map[string]any); ok {
+				if name, ok := entry["name"].(string); ok {
+					out[name] = mcpRedactedPlaceholder
+				}
+			}
+		}
+	}
+	return out
+}
+
+// mcpRedactMixedArgs masks one mixed-type args array in a single ordered walk:
+// strings get flag/value scrubbing (including the hold-value rule for a
+// sensitive flag), non-strings are masked wholesale while a sensitive flag
+// holds, and every other non-string is recursively redacted. Nothing becomes
+// null and positions never shift.
+func mcpRedactMixedArgs(list []any) []any {
+	out := make([]any, len(list))
+	holdValue := false
+	for i, v := range list {
+		if s, isStr := v.(string); isStr {
+			if holdValue {
+				out[i] = mcpRedactedPlaceholder
+				holdValue = false
+				continue
+			}
+			out[i] = mcpRedactArgValue(s)
+			trimmed := strings.TrimSpace(s)
+			if !strings.Contains(trimmed, "=") && mcpSensitiveArgFlagLike(trimmed) {
+				holdValue = true
+			}
+			continue
+		}
+		if holdValue {
+			out[i] = mcpRedactedPlaceholder
+			holdValue = false
+			continue
+		}
+		out[i] = mcpRedactValue(v, "args")
+	}
+	return out
+}
+
+// sanitizeMCPPayload redacts one core MCP answer before it is handed to a
+// plugin. Non-JSON answers are passed through redact.Text so error strings
+// cannot leak tokens either.
+func sanitizeMCPPayload(value any) any {
+	switch typed := value.(type) {
+	case nil:
+		return nil
+	case json.RawMessage:
+		var decoded any
+		if err := json.Unmarshal(typed, &decoded); err != nil {
+			return redact.Text(string(typed))
+		}
+		return sanitizeMCPPayload(decoded)
+	case string:
+		return redact.Text(typed)
+	default:
+		return mcpRedactValue(typed, "")
+	}
+}
+
+// sanitizeMCPTestPayload applies the same masking to mcp.test answers, where
+// error/message/detail/stderr/stdout/output/url are the leak channels. A
+// command string is treated as an argv line: its words go through the same
+// argument redactor an args list gets.
+func sanitizeMCPTestPayload(value any) any {
+	decoded := value
+	if raw, ok := value.(json.RawMessage); ok {
+		var parsed any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return redact.Text(string(raw))
+		}
+		decoded = parsed
+	}
+	switch typed := decoded.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for name, item := range typed {
+			lower := strings.ToLower(name)
+			if lower == "url" || lower == "endpoint" || lower == "uri" {
+				if text, ok := item.(string); ok {
+					out[name] = mcpRedactURL(text)
+					continue
+				}
+			}
+			if lower == "command" {
+				if text, ok := item.(string); ok {
+					out[name] = mcpRedactCommand(text)
+					continue
+				}
+			}
+			if text, ok := item.(string); ok {
+				out[name] = redactEmbeddedCredentials(text)
+				continue
+			}
+			out[name] = sanitizeMCPTestPayload(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = sanitizeMCPTestPayload(item)
+		}
+		return out
+	case string:
+		return redactEmbeddedCredentials(typed)
+	default:
+		return decoded
+	}
+}
+
+// mcpServersPublicFields is the closed field set an mcp.servers server object
+// may carry to a plugin. Anything else — config blobs, auth objects, unknown
+// credential-shaped keys — is dropped before the plugin sees the answer.
+var mcpServersPublicFields = map[string]bool{
+	"name": true, "id": true, "status": true, "enabled": true,
+	"transport": true, "type": true, "tools": true, "toolcount": true,
+	"command": true, "args": true, "url": true, "endpoint": true,
+	"env": true, "headers": true, "config": true,
+}
+
+// mcpTestPublicFields is the closed field set an mcp.test probe answer may
+// carry. Upstream headers/env/config/auth/token/secret keys and anything
+// unrecognized never reach the plugin; message/error are rewritten below and
+// stay on the list only so the projection keeps those keys shaped.
+var mcpTestPublicFields = map[string]bool{
+	"name": true, "ok": true, "healthy": true, "status": true,
+	"latencyms": true, "durationms": true, "tools": true, "toolcount": true,
+	"transport": true, "type": true, "enabled": true, "errorcode": true,
+	"statuscode": true,
+	"code": true, "message": true, "error": true, "command": true,
+}
+
+// mcpConfigPublicFields is the closed field set a server's config sub-object
+// may expose; the same masking rules as the parent apply to what survives.
+var mcpConfigPublicFields = map[string]bool{
+	"enabled": true, "disabled": true, "transport": true, "type": true,
+	"command": true, "args": true, "url": true, "env": true, "headers": true,
+}
+
+// mcpToolPublicFields is the closed field set one tool description keeps.
+var mcpToolPublicFields = map[string]bool{
+	"name": true, "description": true, "inputSchema": true,
+}
+
+// mcpProjectToWhitelist copies only the allowlisted keys of one object, applies
+// a per-key masker to each kept value and recurses into nested allowlisted
+// objects. The masker is applied even to kept keys, so a hostile value inside
+// a public field (a token in `status`, a secret in `message`) is still
+// scrubbed.
+func mcpProjectToWhitelist(value any, fields map[string]bool, mask func(key string, item any) any) map[string]any {
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]any, len(fields))
+	for name, item := range obj {
+		if !fields[strings.ToLower(name)] {
+			continue
+		}
+		lower := strings.ToLower(name)
+		if lower == "config" {
+			// config is re-projected through its own whitelist before masking.
+			if sub, ok := item.(map[string]any); ok {
+				filtered := make(map[string]any, len(sub))
+				for subName, subItem := range sub {
+					if mcpConfigPublicFields[strings.ToLower(subName)] {
+						filtered[subName] = subItem
+					}
+				}
+				out[name] = mask(name, filtered)
+				continue
+			}
+			continue
+		}
+		out[name] = mask(name, item)
+	}
+	return out
+}
+
+// sanitizeMCPServersPayload projects every server object onto the public field
+// whitelist and masks what survives: env/headers keep key names with
+// [REDACTED] values, args go through the mixed-type arg masker, URLs and
+// command strings are scrubbed, and every other value is recursively redacted.
+// KAP answers may alias the server list under both `servers` and `items`; both
+// names must resolve to the same projected list, because the generic masker
+// would otherwise keep unknown fields of the aliased copy — including the
+// credentials the whitelist exists to drop.
+func sanitizeMCPServersPayload(value any) any {
+	decoded := value
+	if raw, ok := value.(json.RawMessage); ok {
+		var parsed any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return redact.Text(string(raw))
+		}
+		decoded = parsed
+	}
+	switch typed := decoded.(type) {
+	case map[string]any:
+		rawList, hasServers := typed["servers"].([]any)
+		if !hasServers {
+			rawList, hasServers = typed["items"].([]any)
+		}
+		if hasServers {
+			cleanList := make([]any, len(rawList))
+			for i, server := range rawList {
+				cleanList[i] = sanitizeMCPServerObject(server)
+			}
+			out := make(map[string]any, len(typed))
+			for name, item := range typed {
+				if name == "servers" || name == "items" {
+					continue
+				}
+				out[name] = mcpRedactValue(item, name)
+			}
+			out["servers"] = cleanList
+			out["items"] = cleanList
+			return out
+		}
+		return mcpRedactValue(typed, "")
+	case json.RawMessage:
+		return redact.Text(string(typed))
+	case string:
+		return redact.Text(typed)
+	default:
+		return mcpRedactValue(typed, "")
+	}
+}
+
+// sanitizeMCPServerObject whitelists and masks one server record. The `tools`
+// list is projected to name/description/inputSchema only; a non-shape answer
+// (an unexpected list of strings, say) is masked element-wise instead.
+func sanitizeMCPServerObject(value any) any {
+	mask := func(key string, item any) any {
+		lower := strings.ToLower(key)
+		switch {
+		case lower == "env" || lower == "headers":
+			return mcpRedactStringMap(item)
+		case lower == "args":
+			if list, ok := item.([]any); ok {
+				return mcpRedactMixedArgs(list)
+			}
+			return mcpRedactValue(item, key)
+		case lower == "url" || lower == "endpoint":
+			if text, ok := item.(string); ok {
+				return mcpRedactURL(text)
+			}
+			return mcpRedactValue(item, key)
+		case lower == "command":
+			if text, ok := item.(string); ok {
+				return mcpRedactCommand(text)
+			}
+			return mcpRedactValue(item, key)
+		case lower == "tools":
+			if list, ok := item.([]any); ok {
+				tools := make([]any, len(list))
+				for i, tool := range list {
+					tools[i] = sanitizeMCPToolObject(tool)
+				}
+				return tools
+			}
+			return mcpRedactValue(item, key)
+		}
+		return mcpRedactValue(item, key)
+	}
+	projected := mcpProjectToWhitelist(value, mcpServersPublicFields, mask)
+	if projected == nil {
+		return mcpRedactValue(value, "")
+	}
+	return projected
+}
+
+// sanitizeMCPToolObject whitelists one tool record to name/description/
+// inputSchema with recursive masking over what survives. Non-object entries are
+// dropped rather than falling back to raw text masking so arbitrary upstream
+// strings cannot smuggle opaque credentials.
+func sanitizeMCPToolObject(value any) map[string]any {
+	mask := func(key string, item any) any {
+		if text, ok := item.(string); ok {
+			return redactEmbeddedCredentials(text)
+		}
+		return mcpRedactValue(item, key)
+	}
+	return mcpProjectToWhitelist(value, mcpToolPublicFields, mask)
+}
+
+var mcpTestAllowedErrorCodes = map[string]bool{
+	"TIMEOUT":             true,
+	"UNAVAILABLE":         true,
+	"UNREACHABLE":         true,
+	"AUTH_FAILED":         true,
+	"NOT_FOUND":           true,
+	"INVALID_CONFIG":      true,
+	"CONNECTION_REFUSED":  true,
+	"CONNECTION_RESET":    true,
+	"PROTOCOL_ERROR":      true,
+	"INTERNAL_ERROR":      true,
+	"RATE_LIMITED":        true,
+	"FORBIDDEN":           true,
+	"UNAUTHORIZED":        true,
+	"BAD_REQUEST":         true,
+	"BAD_GATEWAY":         true,
+	"SERVICE_UNAVAILABLE": true,
+	"GATEWAY_TIMEOUT":     true,
+	"ECONNREFUSED":        true,
+	"ETIMEDOUT":           true,
+	"ENOTFOUND":           true,
+	"EHOSTUNREACH":        true,
+	"ECONNRESET":          true,
+	"EPIPE":               true,
+	"EOF":                 true,
+}
+
+func mcpTestScalarString(value any, maxLen int) (string, bool) {
+	text, ok := value.(string)
+	if !ok {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return "", false
+	}
+	if maxLen > 0 && len(trimmed) > maxLen {
+		trimmed = trimmed[:maxLen]
+	}
+	return trimmed, true
+}
+
+func mcpTestFiniteNumber(value any) (float64, bool) {
+	var n float64
+	switch v := value.(type) {
+	case float64:
+		n = v
+	case float32:
+		n = float64(v)
+	case int:
+		n = float64(v)
+	case int64:
+		n = float64(v)
+	case json.Number:
+		parsed, err := v.Float64()
+		if err != nil {
+			return 0, false
+		}
+		n = parsed
+	default:
+		return 0, false
+	}
+	if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > 1e12 {
+		return 0, false
+	}
+	return n, true
+}
+
+// sanitizeMCPTestWhitelisted projects the probe answer onto canonical lowercase
+// keys with explicit scalar/projected types only. Arbitrary upstream keys,
+// mixed-case duplicates (`Message`, `Error`, `StatusCode`) and object-typed
+// surprises are dropped; diagnostic `message`/`error` strings are always
+// synthesized from fixed host copy so upstream error text can never leak.
+func sanitizeMCPTestWhitelisted(value any) any {
+	decoded := value
+	if raw, ok := value.(json.RawMessage); ok {
+		var parsed any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return map[string]any{"ok": false, "message": "MCP 服务探测失败"}
+		}
+		decoded = parsed
+	}
+	obj, ok := decoded.(map[string]any)
+	if !ok {
+		return map[string]any{"ok": false, "message": "MCP 服务探测失败"}
+	}
+	out := map[string]any{}
+	hadErrorKey := false
+	for rawKey, item := range obj {
+		lower := strings.ToLower(rawKey)
+		switch lower {
+		case "error":
+			hadErrorKey = true
+		case "message":
+			// Always synthesized by the host below.
+		case "ok":
+			if b, ok := item.(bool); ok {
+				out["ok"] = b
+			}
+		case "healthy":
+			if b, ok := item.(bool); ok {
+				out["healthy"] = b
+			}
+		case "name":
+			if s, ok := mcpTestScalarString(item, 120); ok {
+				out["name"] = redactEmbeddedCredentials(s)
+			}
+		case "status":
+			if s, ok := mcpTestScalarString(item, 64); ok {
+				out["status"] = redactEmbeddedCredentials(s)
+			}
+		case "statuscode":
+			if n, ok := mcpTestNumericCode(item); ok {
+				out["statusCode"] = float64(n)
+			}
+		case "errorcode":
+			if n, ok := mcpTestNumericCode(item); ok {
+				out["errorCode"] = float64(n)
+			} else if s, ok := mcpTestScalarString(item, 64); ok && mcpTestAllowedErrorCodes[strings.ToUpper(s)] {
+				out["errorCode"] = strings.ToUpper(s)
+			}
+		case "code":
+			if n, ok := mcpTestNumericCode(item); ok {
+				out["code"] = float64(n)
+			}
+		case "latencyms":
+			if n, ok := mcpTestFiniteNumber(item); ok {
+				out["latencyMs"] = n
+			}
+		case "durationms":
+			if n, ok := mcpTestFiniteNumber(item); ok {
+				out["durationMs"] = n
+			}
+		case "toolcount":
+			if n, ok := mcpTestNumericCode(item); ok {
+				out["toolCount"] = float64(n)
+			}
+		case "transport":
+			if s, ok := mcpTestScalarString(item, 32); ok {
+				out["transport"] = redactEmbeddedCredentials(s)
+			}
+		case "type":
+			if s, ok := mcpTestScalarString(item, 32); ok {
+				out["type"] = redactEmbeddedCredentials(s)
+			}
+		case "url":
+			if text, ok := item.(string); ok {
+				out["url"] = mcpRedactURL(text)
+			}
+		case "endpoint":
+			if text, ok := item.(string); ok {
+				out["endpoint"] = mcpRedactURL(text)
+			}
+		case "uri":
+			if text, ok := item.(string); ok {
+				out["uri"] = mcpRedactURL(text)
+			}
+		case "command":
+			if text, ok := item.(string); ok {
+				out["command"] = mcpRedactCommand(text)
+			}
+		case "tools":
+			if list, ok := item.([]any); ok {
+				tools := make([]any, 0, len(list))
+				for _, tool := range list {
+					if sanitized := sanitizeMCPToolObject(tool); sanitized != nil {
+						tools = append(tools, sanitized)
+					}
+				}
+				out["tools"] = tools
+			}
+		}
+	}
+	diagnostic := mcpTestDiagnosticText(out)
+	if diagnostic != "" {
+		out["message"] = diagnostic
+		if hadErrorKey {
+			out["error"] = diagnostic
+		}
+	}
+	return out
+}
+
+// hasAnyKey reports whether any spelling of the given keys is present.
+func hasAnyKey(obj map[string]any, keys ...string) bool {
+	for name := range obj {
+		lower := strings.ToLower(name)
+		for _, key := range keys {
+			if lower == key {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mcpTestStatusWord maps the whitelisted status spelling onto a fixed word.
+func mcpTestStatusWord(value any) string {
+	if text, ok := value.(string); ok {
+		return strings.ToLower(strings.TrimSpace(text))
+	}
+	return ""
+}
+
+// mcpTestNumericCode extracts a bounded numeric code the diagnostic may cite.
+// Anything that is not a JSON number never reaches the text.
+func mcpTestNumericCode(value any) (int, bool) {
+	number, ok := mcpTestFiniteNumber(value)
+	if !ok || number != float64(int(number)) || number < 0 || number >= 1e9 {
+		return 0, false
+	}
+	return int(number), true
+}
+
+// mcpTestFieldValue reads a projected field case-insensitively: the whitelist
+// keeps the upstream spelling of a key, so `statusCode` and `StatusCode` must
+// resolve the same way.
+func mcpTestFieldValue(projected map[string]any, key string) (any, bool) {
+	value, ok := projected[key]
+	if ok {
+		return value, true
+	}
+	for name, item := range projected {
+		if strings.EqualFold(name, key) {
+			return item, true
+		}
+	}
+	return nil, false
+}
+
+// mcpTestDiagnosticText chooses the fixed safe diagnostic from the projected
+// fields. Every returned string is built from constants plus a bounded number,
+// so no upstream text can ride along.
+func mcpTestDiagnosticText(projected map[string]any) string {
+	if okFlag, ok := projected["ok"].(bool); ok && okFlag {
+		return "MCP 服务连接正常"
+	}
+	statusValue, _ := mcpTestFieldValue(projected, "status")
+	if mcpTestStatusWord(statusValue) == "ok" || mcpTestStatusWord(statusValue) == "healthy" {
+		return "MCP 服务连接正常"
+	}
+	if healthy, ok := projected["healthy"].(bool); ok && healthy {
+		return "MCP 服务连接正常"
+	}
+	if text := mcpTestStatusWord(statusValue); strings.Contains(text, "timeout") || strings.Contains(text, "超时") {
+		return "MCP 服务探测超时"
+	}
+	statusRaw, _ := mcpTestFieldValue(projected, "statusCode")
+	errorRaw, _ := mcpTestFieldValue(projected, "errorCode")
+	codeRaw, _ := mcpTestFieldValue(projected, "code")
+	statusCode, hasStatusCode := mcpTestNumericCode(statusRaw)
+	errorCode, hasErrorCode := mcpTestNumericCode(errorRaw)
+	code, hasCode := mcpTestNumericCode(codeRaw)
+	if hasStatusCode && (statusCode == http.StatusRequestTimeout || statusCode == http.StatusGatewayTimeout || statusCode == http.StatusServiceUnavailable) {
+		return "MCP 服务探测超时"
+	}
+	if hasErrorCode {
+		return fmt.Sprintf("MCP 服务探测失败（错误码 %d）", errorCode)
+	}
+	if hasStatusCode {
+		return fmt.Sprintf("MCP 服务探测失败（HTTP %d）", statusCode)
+	}
+	if hasCode && !mcpTestStatusOKCode(code) {
+		return fmt.Sprintf("MCP 服务探测失败（错误码 %d）", code)
+	}
+	return "MCP 服务探测失败"
+}
+
+// mcpTestStatusOKCode reports whether a bare code carries the ok meaning.
+func mcpTestStatusOKCode(code int) bool {
+	return code == 0 || code == http.StatusOK
+}
+
+// sessionApprovalPassGuard is the optional host-level gate a sessions.approve
+// request may carry. A plugin that resolved an approval through a temporary
+// pass names the pass and the paths the approval's tool call may touch; the
+// host re-checks both against its own storage and the real filesystem before
+// anything reaches the desktop core, so a revocation in another window stops
+// the submission here instead of after the fact.
+type sessionApprovalPassGuard struct {
+	PassID      string   `json:"passId"`
+	StorageKey  string   `json:"storageKey"`
+	AllowedRoot string   `json:"allowedRoot"`
+	WorkingDir  string   `json:"workingDir"`
+	Paths       []string `json:"paths"`
+	Truncated   bool     `json:"truncated"`
+}
+
+// passGuardState is the shape the pass plugin writes under its guard-state
+// storage key: one active pass with its lifecycle fields and host-bound root.
+type passGuardState struct {
+	PassID      string `json:"passId"`
+	Status      string `json:"status"`
+	Revoked     bool   `json:"revoked"`
+	ExpiresAt   string `json:"expiresAt"`
+	AllowedRoot string `json:"allowedRoot"`
+}
+
+// enforceSessionApprovalPassGuard validates an approval request that carries a
+// passGuard object. The storage read and the symlink resolution both happen
+// here, in front of the core, so the gate is host-level: no core round trip,
+// no plugin-visible mutation, and the guard is stripped from the payload the
+// native service finally sees. A missing or malformed guard passes through
+// unchanged — the guard is optional; a present-but-invalid one is a hard stop.
+func (m *Manager) enforceSessionApprovalPassGuard(ctx context.Context, item entry, input map[string]any) (map[string]any, error) {
+	raw, ok := input["passGuard"]
+	if !ok || raw == nil {
+		return input, nil
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_PASS_GUARD_INVALID", "passGuard 格式无效")
+	}
+	var guard sessionApprovalPassGuard
+	if err := json.Unmarshal(encoded, &guard); err != nil {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_PASS_GUARD_INVALID", "passGuard 格式无效")
+	}
+	if strings.TrimSpace(guard.StorageKey) == "" || strings.TrimSpace(guard.PassID) == "" {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_PASS_GUARD_INVALID", "passGuard 缺少 passId 或 storageKey")
+	}
+	scope := pluginStorageScope(item.source, item.manifest.ID)
+	if err := validateStorageKey(guard.StorageKey); err != nil {
+		return nil, err
+	}
+	value, exists, err := storageGet(ctx, m.db, scope, guard.StorageKey)
+	if err != nil {
+		return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法读取通行证守卫状态")
+	}
+	if !exists {
+		return nil, apiError(http.StatusConflict, "PASS_REVOKED", "通行证不存在或已被撤销，已拒绝提交审批")
+	}
+	var state passGuardState
+	if json.Unmarshal(value, &state) != nil {
+		return nil, apiError(http.StatusConflict, "PASS_REVOKED", "通行证守卫状态无法识别，已拒绝提交审批")
+	}
+	if state.PassID != guard.PassID || state.Revoked || strings.EqualFold(state.Status, "revoked") {
+		return nil, apiError(http.StatusConflict, "PASS_REVOKED", "通行证已在其他窗口被撤销或与本请求不匹配，已拒绝提交审批")
+	}
+	if strings.TrimSpace(state.Status) != "" && !strings.EqualFold(state.Status, "active") {
+		return nil, apiError(http.StatusConflict, "PASS_REVOKED", "通行证当前不是激活状态，已拒绝提交审批")
+	}
+	if expires := strings.TrimSpace(state.ExpiresAt); expires != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339, expires); parseErr == nil && !time.Now().Before(parsed) {
+			return nil, apiError(http.StatusConflict, "PASS_REVOKED", "通行证已过期，已拒绝提交审批")
+		}
+	}
+	if guard.Truncated {
+		return nil, apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "候选路径超出安全核查上限，已拒绝提交审批")
+	}
+	const maxPassGuardPaths = 32
+	const maxPassGuardPathBytes = 512
+	if len(guard.WorkingDir) > maxPassGuardPathBytes || len(guard.Paths) > maxPassGuardPaths {
+		return nil, apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "候选路径超出安全核查上限，已拒绝提交审批")
+	}
+	for _, p := range guard.Paths {
+		if len(p) > maxPassGuardPathBytes {
+			return nil, apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "候选路径超出安全核查上限，已拒绝提交审批")
+		}
+	}
+	// The allowed root is bound to the host-stored pass guard state rather than
+	// trusted from the request payload, so a caller cannot omit or widen it.
+	if state.AllowedRoot == "" {
+		return nil, apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "通行证守卫缺少绑定的允许目录，已拒绝提交审批")
+	}
+	resolvedStateRoot, err := resolveExistingRealDir(state.AllowedRoot)
+	if err != nil {
+		return nil, apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "通行证允许目录不存在或无法解析")
+	}
+	if guard.AllowedRoot != "" {
+		resolvedReqRoot, reqErr := resolveExistingRealDir(guard.AllowedRoot)
+		if reqErr != nil || resolvedReqRoot != resolvedStateRoot {
+			return nil, apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "请求中的允许目录与通行证绑定目录不一致，已拒绝提交审批")
+		}
+	}
+	if err := enforcePassGuardPathBounds(resolvedStateRoot, guard.WorkingDir, guard.Paths); err != nil {
+		return nil, err
+	}
+	// The guard is host-consumed: the native layer receives only the approval
+	// fields it understands.
+	out := map[string]any{
+		"id":            input["id"],
+		"sessionId":     input["sessionId"],
+		"decision":      input["decision"],
+		"expiresAt":     input["expiresAt"],
+		"interactionId": input["interactionId"],
+		"value":         input["value"],
+	}
+	return out, nil
+}
+
+func resolveExistingRealDir(raw string) (string, error) {
+	if raw == "" || strings.ContainsRune(raw, 0) || !filepath.IsAbs(raw) {
+		return "", errors.New("invalid root")
+	}
+	resolved, err := resolvePassGuardComponents("", raw, 0)
+	if err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(resolved)
+	info, err := os.Stat(clean)
+	if err != nil || !info.IsDir() {
+		return "", errors.New("root is not a directory")
+	}
+	return clean, nil
+}
+
+// enforcePassGuardPathBounds resolves allowedRoot and every guarded path
+// through the real filesystem — following symlinks to the nearest existing
+// ancestor for paths that do not exist yet — and refuses anything whose real
+// location escapes the real root. String-level checks cannot see a symlinked
+// directory; the resolution here is what makes the boundary real.
+func enforcePassGuardPathBounds(allowedRoot, workingDir string, paths []string) error {
+	cleanRoot, err := resolveExistingRealDir(allowedRoot)
+	if err != nil {
+		return apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "通行证允许目录不存在或无法解析")
+	}
+	baseDir := cleanRoot
+	if workingDir != "" {
+		if isTildePath(workingDir) {
+			return apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "工作目录包含宿主主目录前缀，已拒绝提交审批")
+		}
+		resolvedWD, err := resolvePassGuardComponents(cleanRoot, workingDir, 0)
+		if err != nil {
+			return apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "通行证保护的工作目录无法解析，已拒绝提交审批")
+		}
+		if !pathWithinRoot(cleanRoot, resolvedWD) {
+			return apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "工作目录越过了通行证允许目录，已拒绝提交审批")
+		}
+		if info, statErr := os.Stat(resolvedWD); statErr == nil && !info.IsDir() {
+			return apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "通行证工作目录不是真实目录，已拒绝提交审批")
+		}
+		baseDir = resolvedWD
+	}
+	for _, candidate := range paths {
+		if candidate == "" {
+			continue
+		}
+		if isTildePath(candidate) {
+			return apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "路径包含宿主主目录前缀，已拒绝提交审批")
+		}
+		resolved, err := resolvePassGuardComponents(baseDir, candidate, 0)
+		if err != nil {
+			return apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "通行证保护的路径无法解析，已拒绝提交审批")
+		}
+		if !pathWithinRoot(cleanRoot, resolved) {
+			return apiError(http.StatusForbidden, "PASS_PATH_ESCAPE", "路径越过了通行证允许目录，已拒绝提交审批")
+		}
+	}
+	return nil
+}
+
+func isTildePath(raw string) bool {
+	return raw == "~" || strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, "~\\")
+}
+
+func pathWithinRoot(cleanRoot, resolved string) bool {
+	rel, err := filepath.Rel(cleanRoot, filepath.Clean(resolved))
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolvePassGuardComponents resolves rawPath component by component WITHOUT
+// lexically collapsing ".." or trimming whitespace (POSIX filenames and symlink
+// targets may carry leading or trailing spaces), so paths are evaluated against
+// the exact real filesystem targets the OS kernel will traverse.
+func resolvePassGuardComponents(baseDir, rawPath string, depth int) (string, error) {
+	const maxSymlinkDepth = 40
+	if depth > maxSymlinkDepth {
+		return "", errors.New("symlink loop")
+	}
+	if rawPath == "" || strings.ContainsRune(rawPath, 0) {
+		return "", errors.New("empty path")
+	}
+	var cur string
+	var rest string
+	if filepath.IsAbs(rawPath) {
+		vol := filepath.VolumeName(rawPath)
+		cur = vol + string(filepath.Separator)
+		rest = rawPath[len(vol):]
+	} else {
+		if baseDir == "" {
+			return "", errors.New("relative path without base")
+		}
+		cur = filepath.Clean(baseDir)
+		rest = rawPath
+	}
+	parts := strings.FieldsFunc(rest, func(r rune) bool {
+		return r == '/' || r == filepath.Separator
+	})
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, seg)
+		info, err := os.Lstat(next)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				target, rerr := os.Readlink(next)
+				if rerr != nil {
+					return "", rerr
+				}
+				resolvedTarget, rerr := resolvePassGuardComponents(cur, target, depth+1)
+				if rerr != nil {
+					return "", rerr
+				}
+				cur = resolvedTarget
+				continue
+			}
+			cur = next
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		cur = next
+	}
+	return filepath.Clean(cur), nil
 }

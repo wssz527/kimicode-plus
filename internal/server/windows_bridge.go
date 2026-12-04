@@ -263,8 +263,8 @@ func (a *App) handleWindowsBridgeRPC(w http.ResponseWriter, r *http.Request, gua
 		bridgeFailure(w, http.StatusUnauthorized, origin, "BRIDGE_SESSION_EXPIRED", "增强桥会话已失效，正在等待重新接入")
 		return
 	}
-	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 24*1024*1024+1))
-	if err != nil || len(bodyBytes) > 24*1024*1024 {
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 36*1024*1024+1))
+	if err != nil || len(bodyBytes) > 36*1024*1024 {
 		writeBridgeJSON(w, 413, origin, map[string]any{"error": map[string]any{"code": "RPC_TOO_LARGE", "message": "RPC 请求过大"}})
 		return
 	}
@@ -337,7 +337,7 @@ func (a *App) dispatchWindowsBridge(
 			if err != nil {
 				return nil, "NATIVE_RPC", errors.New("核心请求体编码无效")
 			}
-			if len(decoded) > 16*1024*1024 {
+			if len(decoded) > 24*1024*1024 {
 				return nil, "NATIVE_RPC", errors.New("核心请求体过大")
 			}
 			body = decoded

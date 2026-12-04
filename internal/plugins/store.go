@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -82,6 +83,14 @@ var migrations = []string{
 			WHERE existing.plugin_id = 'local/' || plugin_storage.plugin_id AND existing.key = plugin_storage.key
 		  )`,
 	`ALTER TABLE plugin_storage ADD COLUMN verified_source TEXT NOT NULL DEFAULT ''`,
+	`CREATE TABLE IF NOT EXISTS plugin_notifier_dedupe (
+		plugin_scope TEXT NOT NULL,
+		channel_id TEXT NOT NULL,
+		dedupe_key TEXT NOT NULL,
+		status TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		PRIMARY KEY(plugin_scope, channel_id, dedupe_key)
+	)`,
 }
 
 // record is the persisted half of an install. The manifest is stored verbatim so
@@ -232,7 +241,88 @@ func storageClearTx(ctx context.Context, tx *sql.Tx, pluginID string) error {
 	if err != nil {
 		return fmt.Errorf("clear plugin storage: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_notifier_dedupe WHERE plugin_scope=?`, pluginID); err != nil {
+		return fmt.Errorf("clear notifier dedupe: %w", err)
+	}
 	return nil
+}
+
+const (
+	notifierDedupeInFlightTTL = 2 * time.Minute
+	notifierDedupeSentTTL     = 7 * 24 * time.Hour
+)
+
+// notifierDedupeState is the tri-state result of claiming a dedupe key:
+// claimed means this caller owns the send, alreadySent means a confirmed
+// delivery exists, inFlight means another request is sending right now.
+type notifierDedupeState int
+
+const (
+	notifierDedupeClaimed notifierDedupeState = iota
+	notifierDedupeAlreadySent
+	notifierDedupeInFlight
+)
+
+func claimNotifierDedupe(ctx context.Context, db *sql.DB, scope, channelID, dedupeKey string, now time.Time) (notifierDedupeState, error) {
+	var state notifierDedupeState
+	err := storage.Transaction(ctx, db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_notifier_dedupe WHERE status='in_flight' AND updated_at < ?`,
+			storage.SortableTime(now.Add(-notifierDedupeInFlightTTL))); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_notifier_dedupe WHERE status='sent' AND updated_at < ?`,
+			storage.SortableTime(now.Add(-notifierDedupeSentTTL))); err != nil {
+			return err
+		}
+		var existing string
+		switch err := tx.QueryRowContext(ctx, `SELECT status FROM plugin_notifier_dedupe WHERE plugin_scope=? AND channel_id=? AND dedupe_key=?`,
+			scope, channelID, dedupeKey).Scan(&existing); {
+		case err == nil:
+			if existing == "sent" {
+				state = notifierDedupeAlreadySent
+			} else {
+				state = notifierDedupeInFlight
+			}
+			return nil
+		case errors.Is(err, sql.ErrNoRows):
+			res, err := tx.ExecContext(ctx, `INSERT INTO plugin_notifier_dedupe(plugin_scope, channel_id, dedupe_key, status, updated_at)
+				VALUES(?, ?, ?, 'in_flight', ?)`, scope, channelID, dedupeKey, storage.SortableTime(now))
+			if err != nil {
+				return err
+			}
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if affected == 1 {
+				state = notifierDedupeClaimed
+			} else {
+				// Lost an insert race inside the same transaction window.
+				state = notifierDedupeInFlight
+			}
+			return nil
+		default:
+			return err
+		}
+	})
+	return state, err
+}
+
+func markNotifierDedupeSent(ctx context.Context, db *sql.DB, scope, channelID, dedupeKey string, now time.Time) error {
+	_, err := db.ExecContext(ctx, `UPDATE plugin_notifier_dedupe SET status='sent', updated_at=? WHERE plugin_scope=? AND channel_id=? AND dedupe_key=?`,
+		storage.SortableTime(now), scope, channelID, dedupeKey)
+	return err
+}
+
+func releaseNotifierDedupe(ctx context.Context, db *sql.DB, scope, channelID, dedupeKey string) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM plugin_notifier_dedupe WHERE plugin_scope=? AND channel_id=? AND dedupe_key=? AND status='in_flight'`,
+		scope, channelID, dedupeKey)
+	return err
+}
+
+func clearNotifierChannelDedupe(ctx context.Context, db *sql.DB, scope, channelID string) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM plugin_notifier_dedupe WHERE plugin_scope=? AND channel_id=?`, scope, channelID)
+	return err
 }
 
 func setState(ctx context.Context, db *sql.DB, id, state string, desired bool, message string, now time.Time) error {
@@ -300,6 +390,147 @@ func storageList(ctx context.Context, db *sql.DB, pluginID, prefix string, limit
 func storageClear(ctx context.Context, db *sql.DB, pluginID string) error {
 	_, err := db.ExecContext(ctx, `DELETE FROM plugin_storage WHERE plugin_id=?`, pluginID)
 	return err
+}
+
+type storageLeaseRecord struct {
+	Owner     string `json:"owner"`
+	ExpiresAt int64  `json:"expiresAt"`
+}
+
+type storageLeaseResult struct {
+	Acquired  bool   `json:"acquired,omitempty"`
+	Renewed   bool   `json:"renewed,omitempty"`
+	Released  bool   `json:"released,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+}
+
+func storageLeaseOp(ctx context.Context, db *sql.DB, pluginID, key, op, owner string, ttlMs int64, now time.Time) (storageLeaseResult, error) {
+	nowMs := now.UnixMilli()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return storageLeaseResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var raw []byte
+	var current storageLeaseRecord
+	hasRow := false
+	err = tx.QueryRowContext(ctx, `SELECT value FROM plugin_storage WHERE plugin_id=? AND key=?`, pluginID, key).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return storageLeaseResult{}, err
+	}
+	if err == nil {
+		hasRow = true
+		_ = json.Unmarshal(raw, &current)
+	}
+	activeOther := hasRow && current.Owner != "" && current.Owner != owner && current.ExpiresAt > nowMs
+
+	switch op {
+	case "claim":
+		if activeOther {
+			return storageLeaseResult{Acquired: false, Owner: current.Owner, ExpiresAt: current.ExpiresAt}, nil
+		}
+		next := storageLeaseRecord{Owner: owner, ExpiresAt: nowMs + ttlMs}
+		encoded, err := json.Marshal(next)
+		if err != nil {
+			return storageLeaseResult{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_storage(plugin_id,key,value,verified_source,updated_at) VALUES(?,?,?,?,?)
+			ON CONFLICT(plugin_id,key) DO UPDATE SET value=excluded.value,verified_source=excluded.verified_source,updated_at=excluded.updated_at`,
+			pluginID, key, encoded, "", storage.SortableTime(now)); err != nil {
+			return storageLeaseResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return storageLeaseResult{}, err
+		}
+		return storageLeaseResult{Acquired: true, Owner: next.Owner, ExpiresAt: next.ExpiresAt}, nil
+	case "renew":
+		if !hasRow || current.Owner != owner {
+			return storageLeaseResult{Renewed: false, Owner: current.Owner, ExpiresAt: current.ExpiresAt}, nil
+		}
+		next := storageLeaseRecord{Owner: owner, ExpiresAt: nowMs + ttlMs}
+		encoded, err := json.Marshal(next)
+		if err != nil {
+			return storageLeaseResult{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE plugin_storage SET value=?, updated_at=? WHERE plugin_id=? AND key=?`,
+			encoded, storage.SortableTime(now), pluginID, key); err != nil {
+			return storageLeaseResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return storageLeaseResult{}, err
+		}
+		return storageLeaseResult{Renewed: true, Owner: next.Owner, ExpiresAt: next.ExpiresAt}, nil
+	case "release":
+		if !hasRow || current.Owner != owner {
+			return storageLeaseResult{Released: false, Owner: current.Owner, ExpiresAt: current.ExpiresAt}, nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_storage WHERE plugin_id=? AND key=?`, pluginID, key); err != nil {
+			return storageLeaseResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return storageLeaseResult{}, err
+		}
+		return storageLeaseResult{Released: true, Owner: owner}, nil
+	default:
+		return storageLeaseResult{}, fmt.Errorf("unknown lease op %q", op)
+	}
+}
+
+type storageCASResult struct {
+	Swapped bool
+	Found   bool
+	Current []byte
+}
+
+func jsonValuesEqual(a, b []byte) bool {
+	var va, vb any
+	if err := json.Unmarshal(a, &va); err != nil {
+		return false
+	}
+	if err := json.Unmarshal(b, &vb); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(va, vb)
+}
+
+func storageCompareAndSet(ctx context.Context, db *sql.DB, pluginID, key string, expectedExists bool, expected, value []byte, now time.Time) (storageCASResult, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return storageCASResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var current []byte
+	hasRow := false
+	err = tx.QueryRowContext(ctx, `SELECT value FROM plugin_storage WHERE plugin_id=? AND key=?`, pluginID, key).Scan(&current)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return storageCASResult{}, err
+	}
+	if err == nil {
+		hasRow = true
+	}
+
+	matched := false
+	if !expectedExists {
+		matched = !hasRow
+	} else if hasRow {
+		matched = jsonValuesEqual(current, expected)
+	}
+	if !matched {
+		return storageCASResult{Swapped: false, Found: hasRow, Current: current}, nil
+	}
+
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_storage(plugin_id,key,value,verified_source,updated_at) VALUES(?,?,?,?,?)
+		ON CONFLICT(plugin_id,key) DO UPDATE SET value=excluded.value,verified_source=excluded.verified_source,updated_at=excluded.updated_at`,
+		pluginID, key, value, "", storage.SortableTime(now)); err != nil {
+		return storageCASResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return storageCASResult{}, err
+	}
+	return storageCASResult{Swapped: true, Found: true, Current: value}, nil
 }
 
 // pluginStorageScope partitions private plugin storage by verified install

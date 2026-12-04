@@ -32,6 +32,26 @@ type credentialStatus struct {
 	Usable bool `json:"usable"`
 }
 
+// reservedPluginCredentialNames are vault names a plugin must never address
+// through the generic credential or injection surface. "notifier-channels" is
+// delivered only through the dedicated notify.channel.* channel: its JSON
+// carries every bot token and webhook URL in plaintext, so a generic read —
+// including one against a pre-isolation record that migration has not yet
+// moved — must be refused outright.
+var reservedPluginCredentialNames = map[string]bool{
+	"notifier-channels": true,
+}
+
+// isReservedPluginCredentialName reports whether a credential name is reserved
+// for a core-managed dedicated channel.
+func isReservedPluginCredentialName(name string) bool {
+	return reservedPluginCredentialNames[strings.TrimSpace(name)]
+}
+
+func reservedCredentialError() error {
+	return apiError(http.StatusForbidden, "PLUGIN_CREDENTIAL_RESERVED", "通知渠道凭据由专用通道管理，不允许通过通用网络代理或凭据接口访问")
+}
+
 // pluginCredentialNamespace is the vault prefix one plugin's credentials live
 // under. The install source is part of the key: a local package that takes an
 // official plugin's ID must not inherit the credentials the official copy
@@ -139,6 +159,9 @@ func (m *Manager) saveCredential(ctx context.Context, item entry, token string, 
 	if name == "" {
 		return nil, apiError(http.StatusBadRequest, "PLUGIN_CREDENTIAL_NAME", "缺少凭据名")
 	}
+	if isReservedPluginCredentialName(name) {
+		return nil, reservedCredentialError()
+	}
 	if err := grants.AuthorizeCredential("credentials.save", name); err != nil {
 		return nil, err
 	}
@@ -198,6 +221,9 @@ func (m *Manager) deleteCredential(ctx context.Context, item entry, token string
 	if name == "" {
 		return nil, apiError(http.StatusBadRequest, "PLUGIN_CREDENTIAL_NAME", "缺少凭据名")
 	}
+	if isReservedPluginCredentialName(name) {
+		return nil, reservedCredentialError()
+	}
 	if err := grants.AuthorizeCredential("credentials.delete", name); err != nil {
 		return nil, err
 	}
@@ -229,10 +255,10 @@ func (m *Manager) deleteCredential(ctx context.Context, item entry, token string
 
 // clearPluginCredentials removes every vault entry the plugin's namespace can
 // reach, plus the one bare ref a bundled KCT install may still hold from before
-// credentials were namespaced. Ownership comes from the established install
-// source rather than live file verification so uninstalling a damaged official
-// copy still clears its legacy secret while a local package with the same ID
-// never touches it.
+// credentials were namespaced and the dedicated notifier-channel map. Ownership
+// comes from the established install source rather than live file verification
+// so uninstalling a damaged official copy still clears its legacy secret while
+// a local package with the same ID never touches it.
 func (m *Manager) clearPluginCredentials(ctx context.Context, item entry) error {
 	vault := m.vaultValue()
 	if vault == nil {
@@ -254,6 +280,16 @@ func (m *Manager) clearPluginCredentials(ctx context.Context, item entry) error 
 		if exists {
 			refs = append(refs, "translator")
 		}
+	}
+	// The dedicated notifier-channel namespace does not share the plugin/
+	// prefix, so it must be cleared explicitly: a channel map that outlived the
+	// uninstall would resurface when the same source+ID reinstalls.
+	channelExists, err := vault.Exists(ctx, notifierChannelKey(item))
+	if err != nil {
+		return err
+	}
+	if channelExists {
+		refs = append(refs, notifierChannelKey(item))
 	}
 	return vault.DeleteMany(ctx, refs...)
 }

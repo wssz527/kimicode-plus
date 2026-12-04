@@ -56,6 +56,19 @@ func activityForFrame(frame NativeFrame) *activityEvent {
 		}
 		base.Type = "turn.started"
 		return &base
+	case "turn.updated":
+		base.Type = "turn.updated"
+		payload := map[string]any{}
+		if frame.Step != nil {
+			payload["stepIndex"] = frame.Step.Index
+		}
+		if trimmed := strings.TrimSpace(string(frame.Retry)); trimmed != "" && trimmed != "null" {
+			payload["retrying"] = true
+		}
+		if len(payload) > 0 {
+			base.Payload = payload
+		}
+		return &base
 	case "turn.ended":
 		if agent != "main" {
 			base.Type = "subagent.completed"
@@ -207,12 +220,19 @@ func sanitizeToolName(name string) string {
 // publishActivity sends the sanitized event on the `activity` scope, which is
 // mapped to `metrics:read` and never carries conversation text. Keeping it off
 // `session:<id>` lets the panel watch turn and tool lifecycles without holding
-// `sessions:read`.
+// `sessions:read`. Every payload carries its own eventId and timestamp so a
+// plugin deduplicating on payload keys cannot collapse two independent events.
 func (s *NativeService) publishActivity(frame NativeFrame) {
 	event := activityForFrame(frame)
 	if event == nil {
 		return
 	}
+	eventID, at := newEventIdentity()
+	if event.Payload == nil {
+		event.Payload = map[string]any{}
+	}
+	event.Payload["eventId"] = eventID
+	event.Payload["at"] = at
 	s.bus.Publish("activity", event)
 }
 

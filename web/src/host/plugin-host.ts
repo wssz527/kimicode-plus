@@ -810,9 +810,15 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   function pluginToken(id: string): string {
     return state.pluginTokens.get(id) || '';
   }
+  function closePluginHostWindows(pluginId?: string): void {
+    if (options.surface === 'plugin' || windowsLoopback) return;
+    void transport.request('host.closePluginWindows', pluginId ? { id: pluginId } : {}).catch(() => {});
+  }
   const pluginWindowHost = {
     popout: async (pluginId: string) => { await transport.request('plugin.window.open', { token: pluginToken(pluginId), sourceSessionId: activeSession() }); },
     close: async () => { await transport.request('window.close'); },
+    openHud: async (pluginId: string) => { await transport.request('plugin.hud.open', { token: pluginToken(pluginId), sourceSessionId: activeSession() }); },
+    closeHud: async (pluginId: string) => { await transport.request('plugin.hud.close', { token: pluginToken(pluginId) }); },
   };
   const pluginCommandHost = {
     register: (pluginId: string, name: string, token?: string) => transport.request('plugin.command.register', { token: token || pluginToken(pluginId), name }),
@@ -954,6 +960,44 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     return loaded;
   }
 
+  async function loadPluginRawAsset(id: string, entryPath: string, revision = ''): Promise<string> {
+    const key = id + '/' + entryPath + '/raw' + (revision ? '/' + revision : '');
+    if (revision && !isLocalRevisionCurrent(id, revision)) {
+      throw makeRevisionMismatchError();
+    }
+    if (state.pluginAssets.has(key)) return state.pluginAssets.get(key);
+    let assetPath = '/plugins/' + encodeURIComponent(id) + '/assets/' + entryPath.split('/').map(encodeURIComponent).join('/');
+    if (revision) {
+      const parsed = parsePluginRevision(revision);
+      if (parsed) {
+        assetPath += '?version=' + encodeURIComponent(parsed.version)
+          + '&updatedAt=' + encodeURIComponent(parsed.updatedAt)
+          + '&capabilities=' + encodeURIComponent(parsed.capabilities);
+      }
+    }
+    const asset = await coreGet(assetPath);
+    if (state.removed || isStale()) {
+      const disabledError: BridgeError = new Error('插件已停用');
+      disabledError.code = 'PLUGIN_DISABLED';
+      throw disabledError;
+    }
+    if (revision) {
+      const validMeta = typeof asset?.version === 'string'
+        && typeof asset?.updatedAt === 'string'
+        && Array.isArray(asset?.capabilities)
+        && pluginRevisionOf(asset) === revision;
+      if (!validMeta || !isLocalRevisionCurrent(id, revision)) {
+        throw makeRevisionMismatchError();
+      }
+    }
+    const source = typeof asset?.source === 'string' ? asset.source : '';
+    if (!source.trim()) {
+      throw new Error('沙箱插件入口是空文件');
+    }
+    state.pluginAssets.set(key, source);
+    return source;
+  }
+
   async function syncPlugins(syncOpts?: { waitForActivationMs?: number }): Promise<void> {
     if (state.removed || isStale()) return;
     let pendingActivations: Promise<unknown> | null = null;
@@ -1041,6 +1085,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       state.pluginSettings.clear();
       for (const release of [...state.pluginReleases.values()]) release();
       state.pluginReleases.clear();
+      closePluginHostWindows();
       state.pluginRevisions.clear();
       state.pluginCoreRevisions?.clear();
       state.pluginActivationErrors?.clear();
@@ -1081,7 +1126,93 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         pickFiles: async () => (await transport.request('host.pickFiles', {})) || [],
         pickDirectory: async (opts?: Record<string, unknown>) => ((await transport.request('host.pickDirectory', opts || {}))?.path) || null,
         openSettings: async (tab?: string) => { await openSettings(tab || ''); },
-        openSession: async (id: string) => { await transport.request('host.openSession', { id }); },
+        openSession: async (id: string, callOptions?: { signal?: AbortSignal }) => {
+          await transport.request('host.openSession', { id }, callOptions);
+        },
+        authorizeSandboxUserAction: (() => {
+          let confirmPending = false;
+          return async (req: {
+            action: 'exportTextFile' | 'copyText';
+            pluginId: string;
+            iframe: HTMLIFrameElement;
+            signal?: AbortSignal;
+            filename?: string;
+            mimeType?: string;
+            bytes: number;
+          }) => {
+            if (req.signal?.aborted) return false;
+            const active = document.activeElement;
+            const isExactIframe = Boolean(req.iframe && active === req.iframe);
+            const navActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation;
+            const hasGesture = navActivation?.isActive === true;
+            if (!isExactIframe || !hasGesture) {
+              return false;
+            }
+            if (req.action === 'copyText') {
+              return true;
+            }
+            if (confirmPending || !document.body) return false;
+            confirmPending = true;
+            return new Promise<boolean>(resolve => {
+              const overlay = document.createElement('div');
+              overlay.setAttribute('role', 'dialog');
+              overlay.setAttribute('aria-modal', 'true');
+              overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483640;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.45);';
+              const card = document.createElement('div');
+              card.style.cssText = 'width:min(380px,90vw);padding:16px;border-radius:10px;background:var(--color-bg-elevated,#1f2329);color:var(--color-text,#f2f4f8);border:1px solid var(--color-border,rgba(255,255,255,0.14));box-shadow:0 12px 32px rgba(0,0,0,0.4);font-size:13px;line-height:1.5;';
+              const heading = document.createElement('div');
+              heading.style.cssText = 'font-weight:600;font-size:14px;margin-bottom:8px;';
+              heading.textContent = '允许插件导出文件？';
+              const detail = document.createElement('div');
+              detail.style.cssText = 'margin-bottom:14px;opacity:0.88;word-break:break-all;';
+              const sizeKB = req.bytes >= 1024 ? `${(req.bytes / 1024).toFixed(1)} KiB` : `${req.bytes} B`;
+              detail.textContent = `插件 ${req.pluginId} 请求导出 ${req.filename || 'export.txt'}（${req.mimeType || 'text/plain'}，${sizeKB}）。`;
+              const actions = document.createElement('div');
+              actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;';
+              const cancelBtn = document.createElement('button');
+              cancelBtn.type = 'button';
+              cancelBtn.textContent = '取消';
+              cancelBtn.style.cssText = 'padding:6px 12px;border-radius:6px;border:1px solid var(--color-border,rgba(255,255,255,0.18));background:transparent;color:inherit;cursor:pointer;';
+              const okBtn = document.createElement('button');
+              okBtn.type = 'button';
+              okBtn.textContent = '确认保存';
+              okBtn.style.cssText = 'padding:6px 12px;border-radius:6px;border:none;background:var(--color-accent,#3b82f6);color:#fff;cursor:pointer;font-weight:500;';
+              let settled = false;
+              const finish = (allowed: boolean) => {
+                if (settled) return;
+                settled = true;
+                confirmPending = false;
+                window.removeEventListener('keydown', onKeyDown, true);
+                req.signal?.removeEventListener?.('abort', onAbort);
+                overlay.remove();
+                resolve(allowed);
+              };
+              const onAbort = () => finish(false);
+              const onKeyDown = (event: KeyboardEvent) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  finish(false);
+                }
+              };
+              cancelBtn.addEventListener('click', () => finish(false));
+              okBtn.addEventListener('click', () => finish(true));
+              overlay.addEventListener('click', event => {
+                if (event.target === overlay) finish(false);
+              });
+              window.addEventListener('keydown', onKeyDown, true);
+              req.signal?.addEventListener?.('abort', onAbort, { once: true });
+              actions.append(cancelBtn, okBtn);
+              card.append(heading, detail, actions);
+              overlay.append(card);
+              document.body.append(overlay);
+              if (req.signal?.aborted) {
+                finish(false);
+                return;
+              }
+              okBtn.focus();
+            });
+          };
+        })(),
         activeSession,
       });
     }
@@ -1134,6 +1265,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       state.pluginSettings.delete(id);
       state.pluginReleases.get(id)?.();
       state.pluginReleases.delete(id);
+      closePluginHostWindows(id);
       state.pluginRevisions.delete(id);
       state.pluginCoreRevisions?.delete(id);
       state.pluginActivationErrors?.delete(id);
@@ -1153,6 +1285,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       ) continue;
       activatingEntry.cancel();
       pluginActivating.delete(id);
+      closePluginHostWindows(id);
       state.pluginCoreRevisions?.delete(id);
       state.pluginActivationErrors?.delete(id);
       state.pluginTokens.delete(id);
@@ -1175,6 +1308,14 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       if (state.removed || isStale() || !state.plugins) return;
       if (state.pluginReleases.has(plugin.id)) continue;
       const revision = pluginRevision(plugin);
+      if (windowsLoopback && plugin.executionMode === 'sandbox') {
+        const sandboxErr: BridgeError = new Error(
+          'Windows 兼容接入模式缺少 Electron 主进程导航隔离（will-frame-navigate），已阻止挂载沙箱插件；请从 KimiCode+ 入口重新打开 Kimi Code 切换至主进程桥接模式。',
+        );
+        sandboxErr.code = 'PLATFORM_UNSUPPORTED';
+        (state.pluginActivationErrors ||= new Map()).set(plugin.id, { revision, error: sandboxErr });
+        continue;
+      }
       const coreRev = pluginCoreRev(plugin);
       if (pluginActivating.get(plugin.id)?.revision === revision && pluginActivating.get(plugin.id)?.coreRevision === coreRev) continue;
       const runtime = state.plugins;
@@ -1226,6 +1367,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           }
         }
         if (!isLazyRevCurrent()) continue;
+        const isSandboxPlugin = plugin.executionMode === 'sandbox';
         const lazyHandle = runtime.registerLazy({
           id: plugin.id,
           version: plugin.version,
@@ -1236,8 +1378,17 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           resolveToken: hasLazyCommands && !preloadedToken ? ensureLazyToken : undefined,
           contributes: plugin.contributes,
           activationEvents: plugin.activationEvents,
+          executionMode: isSandboxPlugin ? 'sandbox' : 'inline',
           async load() {
             const token = await ensureLazyToken();
+            if (isSandboxPlugin) {
+              if (!plugin.entry?.frame) {
+                throw new Error('沙箱插件缺少 entry.frame');
+              }
+              const framePath = module.pluginEntryPath(plugin.entry.frame);
+              const frameSource = await loadPluginRawAsset(plugin.id, framePath, revision);
+              return { frameSource, token };
+            }
             const entryPath = module.pluginEntryPath(plugin.entry?.renderer || 'renderer.js');
             const entry = await loadPluginAsset(plugin.id, entryPath, 'activate', revision);
             return { module: entry, token };
@@ -1287,9 +1438,19 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           if (!token) return;
           activatingEntry.token = token;
           state.pluginTokens.set(plugin.id, token);
-          const entryPath = module.pluginEntryPath(plugin.entry?.renderer || 'renderer.js');
-          const assetKey = plugin.id + '/' + entryPath + '/activate' + (revision ? '/' + revision : '');
-          const assetPromise = Promise.resolve(loadPluginAsset(plugin.id, entryPath, 'activate', revision));
+          const isSandboxPlugin = plugin.executionMode === 'sandbox';
+          if (isSandboxPlugin && !plugin.entry?.frame) {
+            throw new Error('沙箱插件缺少 entry.frame');
+          }
+          const entryPath = module.pluginEntryPath(
+            isSandboxPlugin ? plugin.entry!.frame! : (plugin.entry?.renderer || 'renderer.js'),
+          );
+          const assetKey = plugin.id + '/' + entryPath + (isSandboxPlugin ? '/raw' : '/activate') + (revision ? '/' + revision : '');
+          const assetPromise = Promise.resolve(
+            isSandboxPlugin
+              ? loadPluginRawAsset(plugin.id, entryPath, revision)
+              : loadPluginAsset(plugin.id, entryPath, 'activate', revision),
+          );
           assetPromise.then(() => {
             if (activatingEntry.cancelled && pluginActivating.get(plugin.id)?.revision !== revision && state.pluginRevisions.get(plugin.id) !== revision) {
               state.pluginAssets.delete(assetKey);
@@ -1316,16 +1477,32 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
             throw disabledError;
           }
           if (state.removed || isStale() || !state.plugins) return;
-          const activatePromise = Promise.resolve(runtime.activate(entry, {
-            id: plugin.id,
-            version: plugin.version,
-            apiVersion: plugin.apiVersion,
-            revision: coreRev,
-            granted: plugin.capabilities || [],
-            token,
-            contributes: plugin.contributes,
-            activationEvents: plugin.activationEvents,
-          }));
+          const activatePromise = Promise.resolve(
+            isSandboxPlugin
+              ? runtime.activate(null, {
+                id: plugin.id,
+                version: plugin.version,
+                apiVersion: plugin.apiVersion,
+                revision: coreRev,
+                granted: plugin.capabilities || [],
+                token,
+                contributes: plugin.contributes,
+                activationEvents: plugin.activationEvents,
+                executionMode: 'sandbox',
+                frameSource: String(entry),
+              })
+              : runtime.activate(entry, {
+                id: plugin.id,
+                version: plugin.version,
+                apiVersion: plugin.apiVersion,
+                revision: coreRev,
+                granted: plugin.capabilities || [],
+                token,
+                contributes: plugin.contributes,
+                activationEvents: plugin.activationEvents,
+                executionMode: 'inline',
+              }),
+          );
           activatePromise.catch(() => {});
           await Promise.race([activatePromise, cancelPromise]);
           if (activatingEntry.cancelled || pluginActivating.get(plugin.id) !== activatingEntry) {
@@ -1625,8 +1802,14 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           throw makeActivationFailedError(cause);
         }
         const hasSchemaSettings = Boolean(plugin?.contributes?.settingsSchema?.fields?.length);
-        const hasCustomSettings = Boolean(plugin?.entry?.settings);
-        if (!hasCustomSettings && !hasSchemaSettings) throw new Error('这个插件没有设置页');
+        const hasCustomSettings = Boolean(plugin?.entry?.settings) && plugin?.executionMode !== 'sandbox';
+        const hasSandboxSettings = Boolean(
+          plugin?.executionMode === 'sandbox'
+          && plugin?.entry?.frame
+          && Array.isArray(plugin?.capabilities)
+          && plugin.capabilities.includes('ui:settings'),
+        );
+        if (!hasCustomSettings && !hasSchemaSettings && !hasSandboxSettings) throw new Error('这个插件没有设置页');
 
         if (!hasCustomSettings) {
           settingsModule = null;

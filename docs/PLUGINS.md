@@ -49,8 +49,12 @@ KimiCode+ 支持本地受信增强插件。插件是运行在宿主渲染进程�
 | `name` | 1–80 个字符。 |
 | `version` | `major.minor.patch`。 |
 | `apiVersion` | 必须为 `1` 或 `2`。其他版本直接拒绝，不做猜测。v2 清单才能声明下节的高权限能力。 |
-| `hostVersions` | 1–32 项。写具体版本（`1.4.2`）或点边界通配（`1.*`、`1.4.*`）。**指官方 Kimi Code 客户端版本**，不是 KimiCode+ 的版本。当前人工验证基线为官方 Kimi Code 1.4.2 / Electron 45.1.0（macOS & Windows）；更早的 1.3.5/1.3.7 记录保留在 `docs/VALIDATION.md`。 || `entry.renderer` | 必需，相对路径，`.js`，必须位于插件目录内。 |
-| `entry.settings` | 可选，同上。 |
+| `hostVersions` | 1–32 项。写具体版本（`1.5.1`）或点边界通配（`1.*`、`1.5.*`）。**指官方 Kimi Code 客户端版本**，不是 KimiCode+ 的版本。当前人工验证基线为官方 Kimi Code 1.5.1（macOS & Windows）；更早版本的记录保留在 `docs/VALIDATION.md`。 |
+| `minCoreVersion` | 可选，最低要求的 KimiCode+ 核心版本号（如 `0.2.15`）。 |
+| `executionMode` | 可选，省略或 `"inline"`（默认，宿主渲染上下文执行），或 `"sandbox"`（面板沙箱 iframe 隔离执行，见下方说明）。 |
+| `entry.renderer` | `executionMode` 省略或为 `"inline"` 时必需，相对路径，`.js`，必须位于插件目录内。 |
+| `entry.frame` | `executionMode` 为 `"sandbox"` 时必需，相对路径，`.js`，在 `sandbox="allow-scripts"` iframe 内执行并导出 `mount(ctx, root)`。沙箱模式不允许同时声明 `entry.settings` 脚本，设置项可使用声明式 `settingsSchema`。 |
+| `entry.settings` | 可选（仅省略或 `"inline"` 模式），相对路径，`.js`。 |
 | `capabilities` | 0–64 项，见下节。未知名称、重复项、空项都会被拒绝。 |
 | `LICENSE` | 文件必须存在。 |
 
@@ -62,7 +66,7 @@ KimiCode+ 支持本地受信增强插件。插件是运行在宿主渲染进程�
 
 | 能力 | 提供内容 |
 |---|---|
-| `metrics:read` | `cache.summary`、`cache.sessions`、`cache.history`、`cache.turns`、`cache.retention`、`cache.receipts`、`quota.balances`，以及 `cache`/`automation`/`activity` 事件订阅。 |
+| `metrics:read` | `cache.summary`、`cache.sessions`、`cache.history`、`cache.turns`、`cache.retention`、`cache.receipts`、`quota.balances`，以及 `cache`/`automation`/`activity`/`recovery` 只读事件订阅。 |
 | `sessions:read` | `sessions.list`、`sessions.view`，以及 `session:<id>` 事件订阅。 |
 | `sessions:send` | `sessions.send`、`sessions.create`。每次发送写入活动记录。 |
 | `config:read` | `config.get`。 |
@@ -107,15 +111,29 @@ KimiCode+ 支持本地受信增强插件。插件是运行在宿主渲染进程�
 | `models:read` | 可用模型列表（含供应商、能力、自适应思考、上下文/输出上限与推理强度） | `models.list` |
 | `schedule:manage` | 核心持久化定时任务引擎：任务增删改停、立即运行、运行记录与未读状态，以及 `ctx.ui.pickDirectory()` 原生工作目录选择 | `schedule.status/list/save/delete/toggle/runNow/runs/markRead/markAllRead/prefs` |
 | `commands` | 插件命令注册与跨插件调用 | `commands.register/unregister/list/invoke` |
+| `ui:hud` | 置顶无边框迷你监视条独立窗口（屏幕角落浮窗） | `ui.hud`（`ctx.window.openHud` / `closeHud`） |
+| `ui:floating` | 宿主顶层悬浮层挂载点（桌面宠物、账号菜单、悬浮条等） | `ctx.floating.mount()` |
+| `ui:settings-slot` | 宿主设置面板内嵌分组插槽（多账号、模型目录、缓存护盾、子代理配置等） | `ctx.settings.registerSlot()` |
+| `ui:provider-form` | 供应商表单与模型选择器增强扩展入口 | 宿主供应商/模型表单桥接 |
+| `ui:composer-toolbar` | 官方聊天输入框工具栏扩展入口 | `ctx.composerToolbar.add()` |
+| `storage:blob` | 每插件配额隔离的二进制文件存储（魔数校验、防符号链接、`os.Root` 隔离、ZIP 导入） | `storage.blob.put/get/delete/list/importZip`、`net.download` |
+| `workspace:read` | 只读 Git 工作树列表与跨会话脏文件冲突分析（自动中和外部过滤器并限制子进程组超时） | `workspace.worktrees`、`workspace.conflicts` |
+| `mcp:probe` | 主动探测单个官方 MCP 服务状态（返回与错误路径自动脱敏） | `mcp.test`（`mcp.servers` 随 `sessions:read` 提供并自动脱敏） |
+| `accounts:read` / `accounts:manage` | 多账号列表、余额查询、账号保存/切换/删除与 429 接力绑定 | `accounts.*` |
+| `automation:manage` / `recovery:manage` | 空闲保活、空闲压缩策略与 429 自动恢复管理 | `keepalive.*`、`recovery.*` |
+| `models:write` / `config:agent:write` | 模型目录补全与能力配置、子代理池与权限规则 CAS 读写 | `models.*`、`agents.*`、`config.agent.*` |
+| `credentials:notifier-channels` | 通知中心加密渠道凭据（Webhook / Bot Token / 签名密钥）存取与投递 | `notify.channel.save/delete/status/send` |
 
 约束：
+
+- **沙箱面板隔离（`executionMode: "sandbox"`）**：面板在 `sandbox="allow-scripts"`、无 `unsafe-eval` CSP 的隔离 iframe 中运行，通过 `MessageChannel` 转发 `ctx` RPC；宿主在主窗口与插件/HUD 窗口上同时注册 `will-frame-navigate` 拦截沙箱子帧外跳导航（仅允许 `about:srcdoc`）；沙箱发起 `ui.exportTextFile` 需经宿主顶层确认弹窗，`ui.copyText` 需绑定当前聚焦沙箱与可信用户手势（未满足返回 `403 PLUGIN_USER_GESTURE_REQUIRED`）。沙箱首次挂载异常触发自动回滚与熔断。
 
 - 第三方（本地文件夹或 zip）安装时提交高权限能力且未传 `confirmPrivileged: true` 会返回 `400 PLUGIN_PRIVILEGED_CONFIRM_REQUIRED`；确认后与预装插件共享同一套能力鉴权与运行时挂载点。
 - 磁盘内容摘要不匹配时，`runtime.info` 不再列出高权限能力，运行时因此不会渲染对应界面；即使插件绕过界面直接调用，Go 门禁也会返回 `403 PLUGIN_PRIVILEGE_DENIED`。
 - 停用、卸载、故障、安全模式和核心关闭都会撤销身份令牌，并同时释放该插件的网页视图、命令注册与会话订阅；这些停止路径都会结束该插件创建且仍在运行的规划线程（历史保留）。
 - `commands` 只做身份与归属校验，命令本体在插件自己的渲染上下文里执行。调用不存在的命令返回 `404 PLUGIN_COMMAND_UNKNOWN`，所属插件未运行返回 `409 PLUGIN_COMMAND_UNAVAILABLE`，不会返回伪造的成功结果。
 - Windows 通过现有 loopback 桥使用核心命令授权，命令本体在当前渲染器中相应插件的作用域运行。ZIP 和文件夹选择优先使用官方客户端系统对话框，缺少客户端入口时由同一 Windows 交互桌面中的核心打开系统对话框。也可在安装页手动输入完整路径。
-- `GET /enhance/v1/plugins` 根据当前连接返回 `platformLimitations`。安装预览和插件详情返回与该插件声明匹配的部分。每项含 `feature`、`capability` 和中文 `message`。Windows 上主进程桥接入成功后（普通启动会自动接入；兼容模式下需要重开一次完成切换），支持插件隔离网页视图（`browser.view`）、独立插件窗口（`window.popout`）和官方独立右侧 `+` 浮层（`entry.nativeOverlay`）。Windows 工作台或仅接入渲染进程时，这三项仍列为受限，调用返回 `PLATFORM_UNSUPPORTED`。右侧面板标签、会话信息入口、右侧面板列表以及同一文档中的 `+` 菜单可继续挂载。
+- `GET /enhance/v1/plugins` 根据当前连接返回 `platformLimitations`。安装预览和插件详情返回与该插件声明匹配的部分。每项含 `feature`、`capability` 和中文 `message`。Windows 上主进程桥接入成功后（普通启动会自动接入；兼容模式下需要重开一次完成切换），支持插件隔离网页视图（`browser.view`）、独立插件窗口（`window.popout`）、置顶迷你监视条（`window.hud`）、官方独立右侧 `+` 浮层（`entry.nativeOverlay`）与带主进程导航拦截的沙箱面板（`plugin.sandbox`）。Windows 工作台或仅接入渲染进程（CDP 兼容模式）时，这些能力仍列为受限：后端原生动作返回 `PLATFORM_UNSUPPORTED`，沙箱面板亦因缺少 `will-frame-navigate` 主进程导航隔离而被宿主安全阻止挂载。右侧面板标签、会话信息入口、右侧面板列表以及同一文档中的 `+` 菜单可继续挂载。
 
 ### v2 输入输出要点
 

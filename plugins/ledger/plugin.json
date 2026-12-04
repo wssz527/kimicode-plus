@@ -1,0 +1,42 @@
+{
+  "id": "kimicode-plus.ledger",
+  "name": "验收账本",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "executionMode": "sandbox",
+  "description": "从会话记录自动聚合真实执行过的构建/测试命令与退出码，清晰区分真实命令结果与模型自述宣称，支持一键导出 Markdown 验收块。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": [
+    "1.*"
+  ],
+  "entry": {
+    "frame": "frame.js"
+  },
+  "capabilities": [
+    "ui:entry",
+    "ui:right-panel",
+    "ui:main-area",
+    "sessions:read",
+    "sessions:history",
+    "storage",
+    "commands"
+  ],
+  "contributes": {
+    "entries": [
+      {
+        "id": "ledger-panel",
+        "title": "验收账本",
+        "slot": "right-panel",
+        "icon": "check-square"
+      }
+    ],
+    "commands": [
+      {
+        "id": "kimicode-plus.ledger.open",
+        "title": "打开验收账本"
+      }
+    ]
+  }
+}

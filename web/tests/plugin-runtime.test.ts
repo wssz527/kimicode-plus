@@ -43,6 +43,19 @@ test("credential actions require a declared credential name", () => {
   assert.equal(actionAllowed("credentials.save", ["net:api.example.com"]), false);
 });
 
+test("notify.channel.* actions require credentials:notifier-channels and reject unknown suffixes", async () => {
+  for (const action of ["notify.channel.status", "notify.channel.save", "notify.channel.delete", "notify.channel.send"]) {
+    assert.equal(actionAllowed(action, ["credentials:notifier-channels"]), true, `${action} allowed with notifier-channels credential`);
+    assert.equal(actionAllowed(action, ["credentials:translator", "net:https"]), false, `${action} denied without notifier-channels credential`);
+  }
+  assert.equal(actionAllowed("notify.channel.unknown", ["credentials:notifier-channels"]), false);
+  const { request, calls } = recordingTransport(() => ({ value: { unlocked: true } }));
+  const bridge = createBridge({ token: "tok", granted: ["credentials:notifier-channels"], request });
+  await bridge.call("notify.channel.status", {});
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/plugin-runtime/notify.channel.status");
+});
+
 test("a granted storage call reaches the runtime route with the token", async () => {
   const { request, calls } = recordingTransport(() => ({ value: { saved: true } }));
   const bridge = createBridge({ token: "secret-token", granted: ["storage"], request });
@@ -1669,4 +1682,159 @@ test("mountSettings propagates AbortSignal to childScope for synchronous listene
 
   handleB.dispose();
   runtime.dispose();
+});
+
+test("the event pump forwards the authoritative bus sequence into the payload", async () => {
+  const delivered: Array<Record<string, unknown>> = [];
+  let polls = 0;
+  const runtime = createPluginRuntime({
+    slots: {},
+    request: async (path, body) => {
+      if (path === "/plugin-runtime/events.poll") {
+        polls++;
+        if (polls === 1) {
+          return {
+            value: {
+              events: [
+                { sequence: 41, scope: "recovery", value: { type: "recovery.rate_limited", sessionId: "s1" } },
+                { sequence: 42, scope: "recovery", value: { type: "recovery.resumed", sessionId: "s2", seq: 999, at: "own" } },
+                { sequence: 43, scope: "recovery", value: "plain-string" },
+              ],
+              next: 43,
+            },
+          };
+        }
+        return { value: { events: [], next: 43 } };
+      }
+      return { value: {} };
+    },
+  });
+  try {
+    await runtime.activate(
+      { activate: context => { context.events.on("recovery", value => delivered.push(value as Record<string, unknown>)); } },
+      { id: "plugin.relay", version: "1.0.0", granted: ["metrics:read"], token: "t" },
+    );
+    const deadline = Date.now() + 1500;
+    while (delivered.length < 3 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(delivered.length, 3, `expected 3 events, got ${delivered.length}`);
+    // A payload without ordering gains the envelope's authoritative numbers.
+    assert.equal(delivered[0]!._seq, 41);
+    assert.equal(delivered[0]!.seq, 41);
+    // A payload that already carries its own seq keeps it; _seq stays the bus truth.
+    assert.equal(delivered[1]!.seq, 999);
+    assert.equal(delivered[1]!._seq, 42);
+    assert.equal(delivered[1]!.at, "own");
+    // Non-object payloads pass through untouched.
+    assert.equal(delivered[2]!, "plain-string");
+  } finally {
+    runtime.dispose();
+  }
+});
+
+test("the event pump resets cursor to 0 and immediately re-polls when bootId changes after core restart", async () => {
+  const delivered: Array<Record<string, unknown>> = [];
+  const requestedAfters: number[] = [];
+  let restarted = false;
+  const runtime = createPluginRuntime({
+    slots: {},
+    request: async (path, body) => {
+      if (path === "/plugin-runtime/events.poll") {
+        const after = Number((body as { params?: { after?: number } })?.params?.after ?? 0);
+        requestedAfters.push(after);
+        if (!restarted) {
+          if (after === 0) {
+            return {
+              value: {
+                bootId: "boot-old",
+                events: [{ sequence: 8, scope: "recovery", value: { type: "recovery.old", seq: 8 } }],
+                next: 8,
+              },
+            };
+          }
+          // Simulate core restart before the second poll completes: new core has seq 1..3
+          restarted = true;
+          return {
+            value: {
+              bootId: "boot-new",
+              events: [],
+              next: 3,
+              reset: true,
+            },
+          };
+        }
+        if (after === 0) {
+          return {
+            value: {
+              bootId: "boot-new",
+              events: [
+                { sequence: 1, scope: "recovery", value: { type: "recovery.new1" } },
+                { sequence: 2, scope: "recovery", value: { type: "recovery.new2" } },
+                { sequence: 3, scope: "recovery", value: { type: "recovery.new3" } },
+              ],
+              next: 3,
+            },
+          };
+        }
+        return { value: { bootId: "boot-new", events: [], next: 3 } };
+      }
+      return { value: {} };
+    },
+  });
+  try {
+    await runtime.activate(
+      { activate: context => { context.events.on("recovery", value => delivered.push(value as Record<string, unknown>)); } },
+      { id: "plugin.bootreset", version: "1.0.0", granted: ["metrics:read"], token: "t" },
+    );
+    const deadline = Date.now() + 1500;
+    while (delivered.length < 4 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(delivered.length, 4, `expected 4 events (1 old + 3 new), got ${delivered.length}`);
+    assert.equal(delivered[0]!._bootId, "boot-old");
+    assert.equal(delivered[0]!._seq, 8);
+    assert.equal(delivered[1]!._bootId, "boot-new");
+    assert.equal(delivered[1]!._seq, 1);
+    assert.equal(delivered[2]!._seq, 2);
+    assert.equal(delivered[3]!._seq, 3);
+    assert.deepEqual(requestedAfters.slice(0, 3), [0, 8, 0]);
+  } finally {
+    runtime.dispose();
+  }
+});
+
+test("ctx.storage.compareAndSet sends expectedExists and decodes JSON current value", async () => {
+  const calls: Array<{ path: string; params: Record<string, unknown> }> = [];
+  const runtime = createPluginRuntime({
+    slots: {},
+    request: async (path, body) => {
+      const params = ((body as { params?: Record<string, unknown> } | undefined)?.params ?? {}) as Record<string, unknown>;
+      calls.push({ path, params });
+      if (path === "/plugin-runtime/storage.cas" && params.expectedExists === false) {
+        return { value: { swapped: true, found: true, current: JSON.stringify({ status: "active" }) } };
+      }
+      if (path === "/plugin-runtime/storage.cas" && params.expectedExists === true) {
+        return { value: { swapped: false, found: true, current: JSON.stringify({ status: "revoked", revoked: true }) } };
+      }
+      return { value: {} };
+    },
+  });
+  try {
+    let casCreate: unknown;
+    let casMismatch: unknown;
+    await runtime.activate(
+      {
+        activate: async context => {
+          casCreate = await context.storage.compareAndSet!("pass.guard.s1", undefined, { status: "active" });
+          casMismatch = await context.storage.compareAndSet!("pass.guard.s1", { status: "active" }, { status: "active", allowedRoot: "/proj" });
+        },
+      },
+      { id: "plugin.castest", version: "1.0.0", granted: ["storage"], token: "t" },
+    );
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0]!.path, "/plugin-runtime/storage.cas");
+    assert.equal(calls[0]!.params.expectedExists, false);
+    assert.deepEqual(casCreate, { swapped: true, found: true, current: { status: "active" } });
+    assert.equal(calls[1]!.params.expectedExists, true);
+    assert.deepEqual(casMismatch, { swapped: false, found: true, current: { status: "revoked", revoked: true } });
+  } finally {
+    runtime.dispose();
+  }
 });

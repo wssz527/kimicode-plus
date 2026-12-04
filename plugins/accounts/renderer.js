@@ -1,5 +1,7 @@
 export const PLUGIN_ID = "kimicode-plus.accounts";
 export const COMMAND_OPEN_SWITCH = "kimicode-plus.accounts.openSwitch";
+const COMMAND_CHECK_RELAY = "kimicode-plus.accounts.checkRelay";
+const RELAY_PREFS_KEY = "relayPrefs";
 
 const STYLE_ATTR = "data-ekdp-acc-style";
 const ADD_FLOW_POLL_MS = 2500;
@@ -408,6 +410,41 @@ const STYLE_TEXT = `
   font-size: var(--ekdp-text-xs, 11.5px);
   color: var(--ekdp-text-secondary, var(--color-text-secondary));
   line-height: 1.5;
+}
+
+.ekdp-acc-relay-settings {
+  padding-block: 10px;
+  border-block: 1px solid var(--ekdp-line, var(--color-line));
+}
+
+.ekdp-acc-relay-card {
+  position: fixed;
+  inset: auto 16px 16px auto;
+  width: min(380px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border-radius: var(--ekdp-radius-md, 8px);
+  border: 1px solid var(--ekdp-border, var(--color-border, rgba(0, 0, 0, 0.14)));
+  background: var(--ekdp-surface-elevated, var(--color-surface, #fff));
+  padding: 14px;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.ekdp-acc-relay-card select {
+  width: 100%;
+  min-width: 0;
+}
+
+.ekdp-acc-relay-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ekdp-acc-relay-check input {
+  accent-color: var(--ekdp-accent, var(--color-accent, #1783ff));
 }
 
 .ekdp-acc-modal-content {
@@ -1227,6 +1264,7 @@ function mountAccountManager(ctx, element, styles, options = {}) {
 
   const renderDisposers = [];
   const activeModals = new Set();
+  const relaySettings = options.relay ? createRelaySettings(doc, kit, options.relay) : null;
 
   let disposed = false;
   let state = null;
@@ -1290,7 +1328,7 @@ function mountAccountManager(ctx, element, styles, options = {}) {
     });
     if (!needsRefresh) return;
     autoQuotaFetched = true;
-    ctx.core.request("accounts.refreshQuotas", {})
+    (options.relay ? options.relay.refreshQuotas() : ctx.core.request("accounts.refreshQuotas", {}))
       .then(() => {
         if (!disposed) void loadAccounts(false);
       })
@@ -1648,6 +1686,7 @@ function mountAccountManager(ctx, element, styles, options = {}) {
 
     header.append(titleGroup, headerActions);
     root.append(header);
+    if (relaySettings) root.append(relaySettings.element);
 
     if (isFallback) {
       const fb = doc.createElement("p");
@@ -2076,6 +2115,7 @@ function mountAccountManager(ctx, element, styles, options = {}) {
     if (disposed) return;
     disposed = true;
     clearAddFlowTimer();
+    relaySettings?.dispose();
     eventHandle?.dispose?.();
     eventHandle = null;
     for (const handle of [...activeModals]) {
@@ -2900,32 +2940,697 @@ function mountAccountMenu(ctx, container, styles, quickSwitch, cache) {
   };
 }
 
+function createRelaySettings(doc, kit, relay) {
+  const element = doc.createElement("section");
+  element.className = "ekdp-acc-row ekdp-acc-relay-settings";
+  const copy = doc.createElement("div");
+  copy.className = "ekdp-acc-banner-copy";
+  const heading = doc.createElement("h4");
+  heading.className = "ekdp-acc-heading";
+  heading.textContent = "撞限接力";
+  const status = doc.createElement("div");
+  status.className = "ekdp-acc-sub";
+  status.setAttribute("role", "status");
+  const controls = doc.createElement("div");
+  controls.className = "ekdp-acc-banner-actions";
+  copy.append(heading, status);
+  element.append(copy, controls);
+  const disposers = [];
+  let disposed = false;
+  let prefs;
+  let busy = false;
+
+  async function run(action) {
+    if (disposed || busy) return;
+    busy = true;
+    status.textContent = "正在处理…";
+    render();
+    try {
+      const message = await action();
+      if (!disposed) status.textContent = message;
+    } catch (cause) {
+      if (!disposed) status.textContent = `保存撞限接力设置失败：${formatError(cause)}`;
+    } finally {
+      busy = false;
+      if (!disposed) render();
+    }
+  }
+
+  function render() {
+    flushDisposers(disposers);
+    controls.replaceChildren();
+    for (const [key, label] of [["enabled", "撞限时提示接力"], ["autoContinueAfterSwitch", "默认勾选续跑"]]) {
+      const toggle = kit.createSwitch({
+        label,
+        ariaLabel: label,
+        checked: prefs[key],
+        disabled: busy,
+        onChange: (checked) => void run(async () => {
+          await relay.savePref(key, checked);
+          prefs = await relay.getPrefs();
+          return "撞限接力设置已保存。";
+        }),
+      });
+      disposers.push(toggle);
+      controls.append(toggle);
+    }
+    const checkButton = kit.createButton({
+      label: "立即检查撞限接力",
+      size: "sm",
+      disabled: busy,
+      onClick: () => void run(async () => (await relay.check(true)).message || "检查已结束。"),
+    });
+    disposers.push(checkButton);
+    controls.append(checkButton);
+  }
+
+  void relay.getPrefs().then((saved) => {
+    if (disposed) return;
+    prefs = saved;
+    render();
+  });
+  void relay.check();
+  return {
+    element,
+    dispose() {
+      disposed = true;
+      flushDisposers(disposers);
+      element.remove();
+    },
+  };
+}
+
+function relayEntries(snapshot) {
+  const bySession = new Map();
+  const upsert = (item) => {
+    if (!item || !item.sessionId) return;
+    const prev = bySession.get(item.sessionId);
+    if (!prev) {
+      bySession.set(item.sessionId, item);
+      return;
+    }
+    const mergedTurnId = item.turnId || prev.turnId || "";
+    const mergedRev = item.contextRevision || prev.contextRevision || "";
+    const mergedDetectedAt = item.detectedAt || prev.detectedAt || "";
+    const eventId = mergedTurnId || mergedRev || mergedDetectedAt;
+    bySession.set(item.sessionId, {
+      sessionId: item.sessionId,
+      title: item.title || prev.title || "",
+      turnId: mergedTurnId,
+      contextRevision: mergedRev,
+      detectedAt: mergedDetectedAt,
+      key: JSON.stringify([item.sessionId, eventId || prev.rawId || item.rawId || item.sessionId]),
+      rawId: item.rawId || prev.rawId || "",
+      waiting: Boolean(prev.waiting || item.waiting),
+      hasEventId: Boolean(eventId),
+    });
+  };
+
+  for (const entry of Array.isArray(snapshot?.entries) ? snapshot.entries : []) {
+    const id = String(entry?.id || "");
+    if (!entry || entry.kind === "planner" || id.startsWith("planner:")) continue;
+    const sessionId = String(entry.sessionId || (id.startsWith("session:") ? id.slice(8) : id)).trim();
+    if (!sessionId) continue;
+    const status = String(entry.status || "").toUpperCase();
+    const note = String(entry.note || "");
+    const limitNote = /^(已监听|尚未触发|未触发)/.test(note) ? "" : note;
+    const reason = [entry.kind, entry.reason, limitNote, entry.code, entry.statusCode].join(" ");
+    const isLimit = /\b429\b|rate[ _-]?limit|quota|限流|额度/i.test(reason);
+    const turnId = String(entry.turnId || "").trim();
+    const contextRevision = String(entry.contextRevision || "").trim();
+    const detectedAt = String(entry.detectedAt || entry.entryKey || "").trim();
+    const eventId = turnId || contextRevision || detectedAt;
+    upsert({
+      sessionId,
+      title: entry.title || "",
+      turnId,
+      contextRevision,
+      detectedAt,
+      rawId: id,
+      key: JSON.stringify([sessionId, eventId || id]),
+      waiting: (status === "WAITING" && (isLimit || entry.kind === "session" || entry.sessionId || id.startsWith("session:")))
+        || (status === "WATCHING" && isLimit),
+      hasEventId: Boolean(eventId),
+    });
+  }
+
+  for (const hit of Array.isArray(snapshot?.rateLimitedSessions) ? snapshot.rateLimitedSessions : []) {
+    const sessionId = String(hit?.sessionId || "").trim();
+    if (!sessionId) continue;
+    const turnId = String(hit.turnId || "").trim();
+    const contextRevision = String(hit.contextRevision || "").trim();
+    const detectedAt = String(hit.detectedAt || "").trim();
+    const eventId = turnId || contextRevision || detectedAt;
+    upsert({
+      sessionId,
+      title: hit.title || "",
+      turnId,
+      contextRevision,
+      detectedAt,
+      rawId: `session:${sessionId}`,
+      key: JSON.stringify([sessionId, eventId || `session:${sessionId}`]),
+      waiting: true,
+      hasEventId: Boolean(eventId),
+    });
+  }
+
+  return Array.from(bySession.values());
+}
+
+function relayStillWaiting(snapshot, key) {
+  return relayEntries(snapshot).some((entry) => entry.key === key && entry.waiting);
+}
+
+function relayAccountName(account) {
+  return account?.label || account?.nickname || account?.userId || account?.id || "当前登录账号";
+}
+
+function relayCurrentAccount(state) {
+  const current = state?.accounts?.find((account) => account.current || account.id === state.currentAccountId);
+  const identity = state?.currentProfile?.userId || current?.userId || current?.id || state?.currentAccountId;
+  return identity ? { identity, name: relayAccountName(current || state.currentProfile) } : null;
+}
+
+function relayQuotaPercent(used) {
+  return typeof used === "number" && used >= 0 && used <= 100 ? 100 - used : null;
+}
+
+function relayQuotaFresh(quota, now) {
+  return quota?.status === "ok" && Date.parse(quota.checkedAt) >= now - AUTO_QUOTA_STALE_MS
+    && relayQuotaPercent(quota.limit5hUsed) !== null && relayQuotaPercent(quota.limit7dUsed) !== null;
+}
+
+function relayAlternateAccounts(state) {
+  return (state?.accounts || []).filter((account) => account.id && !account.current && account.id !== state.currentAccountId
+    && account.status === "ready" && account.credentialSaved !== false && account.quota?.status !== "auth_rejected");
+}
+
+function relayCandidates(state, now) {
+  return relayAlternateAccounts(state).flatMap((account) => {
+    if (!relayQuotaFresh(account.quota, now)) return [];
+    const remaining5h = relayQuotaPercent(account.quota.limit5hUsed);
+    const remaining7d = relayQuotaPercent(account.quota.limit7dUsed);
+    if (remaining5h <= 0 || remaining7d <= 0) return [];
+    return [{ account, remaining5h, remaining7d }];
+  }).sort((a, b) => Math.min(b.remaining5h, b.remaining7d) - Math.min(a.remaining5h, a.remaining7d)
+    || (b.remaining5h + b.remaining7d) - (a.remaining5h + a.remaining7d));
+}
+
+function relayQuotaLabel(candidate) {
+  const percent = (value) => value < 0.1 ? "<0.1%" : `${Number(value.toFixed(1))}%`;
+  return `5 小时剩余 ${percent(candidate.remaining5h)} · 每周剩余 ${percent(candidate.remaining7d)}`;
+}
+
+function createRelayController(ctx, styles) {
+  const subscriptions = [];
+  const handled = new Set();
+  const checked = new Set();
+  let entries = [];
+  let snapshotRequest = null;
+  let recoveryEventPending = false;
+  let disposed = false;
+  let prefs = { enabled: true, autoContinueAfterSwitch: true };
+  let card = null;
+  let floating = null;
+  let renderCard = null;
+  let scanning = null;
+  let scanAgain = false;
+  let refreshingQuotas = null;
+
+  const prefsReady = Promise.resolve().then(() => ctx.storage.get(RELAY_PREFS_KEY)).then((saved) => {
+    prefs = {
+      enabled: saved?.enabled !== false,
+      autoContinueAfterSwitch: saved?.autoContinueAfterSwitch !== false,
+    };
+  }).catch((cause) => {
+    ctx.log?.("warn", `读取撞限接力设置失败：${formatError(cause)}`);
+  });
+
+  function refreshQuotas() {
+    refreshingQuotas ??= ctx.core.request("accounts.refreshQuotas", {}).finally(() => {
+      refreshingQuotas = null;
+    });
+    return refreshingQuotas;
+  }
+
+  function updateEntries(snapshot) {
+    const next = relayEntries(snapshot);
+    const currentKeys = new Set(next.map((entry) => entry.key));
+    for (const entry of entries) {
+      if (!currentKeys.has(entry.key)) {
+        checked.delete(entry.key);
+        if (!entry.hasEventId) handled.delete(entry.key);
+      }
+    }
+    entries = next;
+    if (card?.phase === "confirm" && !entries.some((entry) => entry.key === card.entry.key && entry.waiting)) {
+      card.phase = "result";
+      card.message = "会话已离开本次撞限等待。";
+      renderCard?.();
+    }
+  }
+
+  function dismiss(remember) {
+    if (remember && card) handled.add(card.entry.key);
+    card = null;
+    const handle = floating;
+    floating = null;
+    handle?.dispose?.();
+    renderCard = null;
+    if (remember && !disposed) void scan();
+  }
+
+  async function inspect(manual) {
+    await prefsReady;
+    if (disposed) return { message: "撞限接力已停用。" };
+    if (!prefs.enabled) return { message: "撞限接力提示已关闭。" };
+    if (card) return { opened: true, message: "当前已有撞限接力确认卡。" };
+    const pending = entries.filter((entry) => entry.waiting && !handled.has(entry.key) && (manual || !checked.has(entry.key)));
+    if (!pending.length) return { message: "没有新的会话等待撞限接力。" };
+    let state = await ctx.core.request("accounts.list", {});
+    if (disposed || !prefs.enabled) return {};
+    if (state?.vaultUnlocked !== true) return { message: "解锁凭据库后可检查接力账号。" };
+    if (state.pendingSwitch || state.addFlow?.active) return { message: "请先完成当前的切号或登录流程。" };
+    const source = relayCurrentAccount(state);
+    if (!source) return { message: "请先登录 Kimi Code 账号。" };
+    if (relayAlternateAccounts(state).some((account) => !relayQuotaFresh(account.quota, Date.now()))) {
+      try {
+        await refreshQuotas();
+      } catch (cause) {
+        ctx.log?.("warn", `刷新接力账号额度失败：${formatError(cause)}`);
+      }
+      if (disposed || !prefs.enabled) return {};
+      state = await ctx.core.request("accounts.list", {});
+    }
+    if (disposed || !prefs.enabled || state.vaultUnlocked !== true || state.pendingSwitch || state.addFlow?.active
+        || relayCurrentAccount(state)?.identity !== source.identity) return { message: "账号状态已变化，请重新检查。" };
+    const candidates = relayCandidates(state, Date.now());
+    const wanted = new Set(pending.map((entry) => entry.key));
+    const available = entries.filter((entry) => entry.waiting && wanted.has(entry.key) && !handled.has(entry.key));
+    available.sort((a, b) => Number(b.sessionId === ctx.activeSessionId?.()) - Number(a.sessionId === ctx.activeSessionId?.()));
+    if (!available.length) return { message: "会话已离开本次撞限等待。" };
+    if (!candidates.length) {
+      for (const entry of available) checked.add(entry.key);
+      return { message: "没有同时具备 5 小时及每周余量的可切换账号。" };
+    }
+    const opened = openCard(available[0], source, candidates);
+    return { opened, message: opened ? "已找到可接力账号。" : "当前无法显示撞限接力确认卡。" };
+  }
+
+  function scan(manual = false) {
+    if (scanning) {
+      if (!manual) scanAgain = true;
+      return scanning;
+    }
+    scanning = inspect(manual).catch((cause) => {
+      const message = `检查撞限接力失败：${formatError(cause)}`;
+      ctx.log?.("warn", message);
+      return { message };
+    }).finally(() => {
+      scanning = null;
+      if (scanAgain && !disposed) {
+        scanAgain = false;
+        void scan();
+      }
+    });
+    return scanning;
+  }
+
+  async function check(manual = false) {
+    if (disposed) return {};
+    try {
+      if (manual) {
+        const snapshot = await ctx.core.request("recovery.get", { force: true });
+        if (!disposed) updateEntries(snapshot);
+      } else {
+        snapshotRequest ??= ctx.core.request("recovery.get", {}).then((snapshot) => {
+          if (!disposed) updateEntries(snapshot);
+        }).finally(() => { snapshotRequest = null; });
+        await snapshotRequest;
+      }
+      if (recoveryEventPending && !disposed) {
+        recoveryEventPending = false;
+        return check(manual);
+      }
+      return scan(manual);
+    } catch (cause) {
+      const message = `读取撞限等待失败：${formatError(cause)}`;
+      ctx.log?.("warn", message);
+      return { message };
+    }
+  }
+
+  function finish(flow, message, tone = "info") {
+    flow.phase = "result";
+    flow.message = message;
+    flow.tone = tone;
+    renderCard?.();
+  }
+
+  async function continueSession(flow) {
+    if (disposed || card !== flow) return;
+    flow.phase = "continuing";
+    flow.retry = false;
+    flow.message = "账号已切换，正在核对会话状态…";
+    renderCard?.();
+    try {
+      const [snapshot, accountState, sessions] = await Promise.all([
+        ctx.core.request("recovery.get", {}),
+        ctx.core.request("accounts.list", {}),
+        ctx.core.request("sessions.list", {}),
+      ]);
+      if (disposed || card !== flow) return;
+      const target = flow.candidate.account;
+      if (flow.accountChanged || relayCurrentAccount(accountState)?.identity !== (target.userId || target.id)) {
+        finish(flow, "接力账号已不是当前登录账号。请核对后在原会话手动继续。", "warning");
+        return;
+      }
+      const session = sessions?.items?.find((item) => item.id === flow.entry.sessionId);
+      if (!session || session.archived || !relayStillWaiting(snapshot, flow.entry.key)) {
+        finish(flow, "账号已切换。原会话已离开本次撞限等待，请查看会话进度。", "success");
+        return;
+      }
+      if (session.busy || session.main_turn_active || (session.pending_interaction && session.pending_interaction !== "none")) {
+        throw new Error("原会话正在运行或等待处理，请先核对会话状态");
+      }
+      const continueParams = {
+        id: flow.entry.sessionId,
+        expectedAccountId: target.id || "",
+        expectedAccountUserId: target.userId || "",
+      };
+      if (flow.entry.contextRevision) continueParams.expectedContextRevision = flow.entry.contextRevision;
+      if (flow.entry.turnId) continueParams.expectedTurnId = flow.entry.turnId;
+      const continueRes = await ctx.core.request("sessions.continue", continueParams);
+      if (!disposed && card === flow) {
+        if (continueRes?.alreadyAdvanced) {
+          finish(flow, "账号已切换。原会话已推进或离开本次撞限状态，请查看会话进度。", "success");
+        } else {
+          finish(flow, "账号已切换，当前会话的无痕续跑请求已提交。", "success");
+        }
+      }
+    } catch (cause) {
+      if (disposed || card !== flow) return;
+      flow.retry = true;
+      finish(flow, `账号已切换成功，但自动续跑失败：${formatError(cause)}。请手动继续或重试续跑。`, "danger");
+    }
+  }
+
+  function completeSwitch(flow, details, fromEvent = false) {
+    if (!fromEvent || details.refreshAuth) dispatchAccountSwitched(fromEvent ? details : undefined);
+    flow.backupWarning = details.backupCleanupWarning;
+    for (const entry of entries) handled.add(entry.key);
+    if (flow.autoContinue) {
+      void continueSession(flow);
+    } else {
+      finish(flow, "账号已切换，可以在原会话手动继续。", "success");
+    }
+  }
+
+  function handleQueuedEvent(flow, event) {
+    const pending = event.pendingSwitch;
+    const targetId = flow.candidate.account.id;
+    if (event.type === "account.switched" && event.accountId === targetId) {
+      completeSwitch(flow, event, true);
+    } else if (event.type === "account.switch_failed" && event.accountId === targetId) {
+      finish(flow, `排队切号失败：${formatError(event.error)}`, "danger");
+    } else if (event.type === "account.switch_cancelled" || event.type === "account.switched"
+        || (event.type === "account.switch_queued" && (pending?.targetId !== targetId || pending?.queuedAt > flow.queuedAt))) {
+      finish(flow, "本次接力的排队切号已取消或被替换。", "warning");
+    }
+  }
+
+  async function confirmSwitch(flow, waitUntilIdle = false) {
+    if (disposed || card !== flow || !prefs.enabled || flow.phase !== "confirm" || (waitUntilIdle && !flow.canQueue)) return;
+    flow.phase = "checking";
+    flow.message = "正在预检账号与忙碌会话…";
+    renderCard?.();
+    const target = flow.candidate.account;
+    const returnToConfirm = (message, tone = "warning") => {
+      flow.phase = "confirm";
+      flow.message = message;
+      flow.tone = tone;
+      renderCard?.();
+    };
+    try {
+      const [snapshot, state, sessions] = await Promise.all([
+        ctx.core.request("recovery.get", {}),
+        ctx.core.request("accounts.list", {}),
+        ctx.core.request("sessions.list", {}),
+      ]);
+      if (disposed || card !== flow || !prefs.enabled) return;
+      const session = sessions?.items?.find((item) => item.id === flow.entry.sessionId);
+      if (!session || session.archived || flow.accountChanged || relayCurrentAccount(state)?.identity !== flow.source.identity
+          || !relayStillWaiting(snapshot, flow.entry.key)) {
+        finish(flow, "账号或会话状态已变化，本次接力已结束。", "warning");
+        return;
+      }
+      if (state.pendingSwitch || state.addFlow?.active) {
+        returnToConfirm("请先完成当前的切号或登录流程，再确认接力。");
+        return;
+      }
+      const activeModel = session.model || readActiveOfficialModel();
+      const preflight = await ctx.core.request("accounts.switchPreflight", activeModel ? { id: target.id, activeModel } : { id: target.id });
+      if (disposed || card !== flow || !prefs.enabled) return;
+      if (flow.accountChanged || preflight?.target?.current || !entries.some((entry) => entry.key === flow.entry.key && entry.waiting)) {
+        finish(flow, "账号或会话状态已变化，本次接力已结束。", "warning");
+        return;
+      }
+      flow.preflight = preflight;
+      const busy = Boolean(preflight?.busySessions?.length);
+      flow.canQueue = busy && preflight.vaultUnlocked && !preflight.requiresLogin && preflight.canForceSwitch === true;
+      if (!(preflight?.canSwitch && !busy) && !(waitUntilIdle && flow.canQueue)) {
+        const message = !preflight?.vaultUnlocked ? "请先解锁加密凭据库。"
+          : preflight.requiresLogin ? "接力账号需要重新登录。"
+            : flow.canQueue ? "有会话仍在运行。可排队等待空闲后切号，或取消本次接力。"
+              : "目标账号当前无法切换，请重新检查。";
+        returnToConfirm(message);
+        return;
+      }
+      flow.phase = waitUntilIdle ? "queueing" : "switching";
+      flow.events = [];
+      flow.message = waitUntilIdle ? "正在提交排队切号…" : "正在执行安全切号…";
+      renderCard?.();
+      const params = waitUntilIdle ? { id: target.id, waitUntilIdle: true } : { id: target.id };
+      const result = await ctx.core.request("accounts.switch", params);
+      if (disposed || card !== flow) return;
+      if (result?.switched && result.account?.id === target.id) {
+        completeSwitch(flow, result);
+      } else if (waitUntilIdle && result?.queued && result.pendingSwitch?.targetId === target.id) {
+        flow.phase = "queued";
+        flow.queuedAt = result.pendingSwitch.queuedAt;
+        flow.message = `已排队切换到「${relayAccountName(target)}」，所有会话空闲后执行切号。`;
+        flow.tone = "info";
+        renderCard?.();
+        for (const event of flow.events) {
+          if (flow.phase !== "queued") break;
+          handleQueuedEvent(flow, event);
+        }
+        flow.events = [];
+      } else {
+        finish(flow, "无法确认本次切号结果，请在账号管理中核对当前账号。", "warning");
+      }
+    } catch (cause) {
+      if (disposed || card !== flow) return;
+      if (cause?.code === "ACCOUNT_SWITCH_BUSY") {
+        flow.preflight = null;
+        flow.canQueue = true;
+        returnToConfirm(`预检后有新任务开始运行。${formatError(cause)}`);
+      } else {
+        returnToConfirm(`切号失败：${formatError(cause)}`, "danger");
+      }
+    }
+  }
+
+  function openCard(entry, source, candidates) {
+    const flow = {
+      entry, source, candidates, candidate: candidates[0], autoContinue: prefs.autoContinueAfterSwitch,
+      phase: "confirm", message: "切号前会检查忙碌会话。只有在你确认后才会切换账号。",
+    };
+    card = flow;
+    try {
+      floating = ctx.ui.mount("floating", (element) => {
+        const doc = element.ownerDocument;
+        const kit = ctx.ui.kit;
+        const releaseStyle = styles.acquire(element);
+        const controls = [];
+        const root = doc.createElement("section");
+        root.className = "ekdp-acc-root ekdp-acc-relay-card";
+        root.dataset.ekdpAccRelay = "true";
+        root.setAttribute("aria-label", "多账号撞限接力确认卡");
+        element.append(root);
+        const track = (control) => {
+          controls.push(control);
+          return control;
+        };
+        const text = (tag, content, className = "") => {
+          const node = doc.createElement(tag);
+          node.className = className;
+          node.textContent = content;
+          return node;
+        };
+        renderCard = () => {
+          flushDisposers(controls);
+          applyThemeToElement(root, ctx);
+          const selecting = flow.phase === "confirm" && !flow.canQueue;
+          const actions = doc.createElement("div");
+          actions.className = "ekdp-acc-footer-actions";
+          const button = (label, variant, onClick) => track(kit.createButton({ label, variant, size: "sm", onClick }));
+          const heading = text("h3", "多账号撞限接力确认卡", "ekdp-acc-heading");
+          const session = text("div", flow.entry.title ? `撞限会话 · ${flow.entry.title} (${flow.entry.sessionId})` : `撞限会话 · ${flow.entry.sessionId}`);
+          const current = text("div", `撞限账号 · ${flow.source.name}`, "ekdp-acc-sub");
+          const status = text("p", flow.message, `ekdp-acc-alert ekdp-acc-alert--${flow.tone || "info"}`);
+          status.setAttribute("role", flow.tone === "danger" ? "alert" : "status");
+          root.replaceChildren(heading, session, current);
+
+          const quota = text("div", relayQuotaLabel(flow.candidate), "ekdp-acc-sub");
+          if (selecting && flow.candidates.length > 1) {
+            root.append(track(kit.createSelect({
+              ariaLabel: "选择接力账号",
+              value: flow.candidate.account.id,
+              options: flow.candidates.map((item, i) => ({ value: item.account.id, label: `${i === 0 ? "推荐 · " : ""}${relayAccountName(item.account)}` })),
+              onChange: (id) => {
+                flow.candidate = flow.candidates.find((item) => item.account.id === id) || flow.candidates[0];
+                quota.textContent = relayQuotaLabel(flow.candidate);
+              },
+            })));
+          } else {
+            const label = flow.phase === "confirm" && !flow.canQueue ? "推荐接力账号" : "接力账号";
+            root.append(text("div", `${label} · ${relayAccountName(flow.candidate.account)}`));
+          }
+          root.append(quota);
+
+          if (selecting) {
+            const confirmLabel = () => flow.autoContinue ? "确认切号并续跑" : "确认切号";
+            const confirmButton = button(confirmLabel(), "primary", () => void confirmSwitch(flow));
+            const label = text("label", "", "ekdp-acc-relay-check");
+            const checkbox = doc.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.checked = flow.autoContinue;
+            const change = () => {
+              flow.autoContinue = checkbox.checked;
+              const labelNode = confirmButton.querySelector(".ekdp-kit-btn-label") || confirmButton;
+              labelNode.textContent = confirmLabel();
+            };
+            checkbox.addEventListener("change", change);
+            controls.push(() => checkbox.removeEventListener("change", change));
+            label.append(checkbox, "切号后自动无痕续跑当前会话");
+            root.append(label);
+            actions.append(button("忽略本次", "secondary", () => dismiss(true)), confirmButton);
+          } else if (flow.phase === "confirm") {
+            actions.append(button("取消", "secondary", () => dismiss(true)),
+              button("排入等待切号", "primary", () => void confirmSwitch(flow, true)));
+          } else if (flow.phase === "result") {
+            actions.append(button("关闭", "secondary", () => dismiss(true)));
+            if (flow.retry) actions.append(button("重试续跑", "primary", () => void continueSession(flow)));
+          }
+          root.append(status);
+          if (flow.preflight?.busySessions?.length && flow.phase === "confirm") {
+            const list = doc.createElement("ul");
+            list.className = "ekdp-acc-warnings";
+            for (const session of flow.preflight.busySessions) {
+              list.append(text("li", `${session.title || session.id} · ${session.reason || "运行中"}`));
+            }
+            root.append(list);
+          }
+          if (flow.backupWarning) root.append(text("p", flow.backupWarning, "ekdp-acc-note"));
+          if (actions.childElementCount) root.append(actions);
+        };
+        renderCard();
+        return () => {
+          flushDisposers(controls);
+          root.remove();
+          releaseStyle();
+        };
+      });
+    } catch (cause) {
+      ctx.log?.("warn", `打开撞限接力确认卡失败：${formatError(cause)}`);
+    }
+    if (floating && renderCard) return true;
+    dismiss(false);
+    return false;
+  }
+
+  const subscribe = ctx.events?.subscribe || ctx.events?.on;
+  if (subscribe) {
+    for (const [scope, listener] of [["recovery", (snapshot) => {
+      if (disposed || !snapshot || typeof snapshot !== "object") return;
+      if (snapshot.type === "recovery.rate_limited" || snapshot.type === "recovery.resumed") {
+        if (snapshotRequest) recoveryEventPending = true;
+        else void check();
+        return;
+      }
+      if (!Array.isArray(snapshot.entries) && !Array.isArray(snapshot.rateLimitedSessions)) return;
+      if (!entries.some((entry) => entry.waiting) && !relayEntries(snapshot).some((entry) => entry.waiting)) return;
+      if (snapshotRequest) recoveryEventPending = true;
+      else void check();
+    }], ["accounts", (event) => {
+      if (disposed || !event || !card) return;
+      if (card.phase === "queueing") card.events.push(event);
+      else if (card.phase === "queued") handleQueuedEvent(card, event);
+      else if (event.type === "account.switched") {
+        const expectedId = card.phase === "confirm" || card.phase === "checking" ? null : card.candidate.account.id;
+        if (event.accountId !== expectedId) card.accountChanged = true;
+        if (card.phase === "confirm") finish(card, "当前账号已变化，本次接力已结束。", "warning");
+      }
+    }]]) {
+      try {
+        subscriptions.push(subscribe.call(ctx.events, scope, listener));
+      } catch (cause) {
+        ctx.log?.("warn", `订阅 ${scope} 事件失败：${formatError(cause)}`);
+      }
+    }
+  }
+  const onActiveSession = () => void check();
+  globalThis.addEventListener?.("ekd:active-session", onActiveSession);
+  subscriptions.push(() => globalThis.removeEventListener?.("ekd:active-session", onActiveSession));
+  void check();
+
+  return {
+    check,
+    refreshQuotas,
+    getPrefs: async () => {
+      await prefsReady;
+      return prefs;
+    },
+    async savePref(key, value) {
+      const next = { ...prefs, [key]: value };
+      await ctx.storage.set(RELAY_PREFS_KEY, next);
+      if (disposed) return;
+      prefs = next;
+      if (key === "enabled") {
+        if (value) void check(true);
+        else if (card?.phase === "confirm" || card?.phase === "checking") dismiss(false);
+      }
+    },
+    dispose() {
+      disposed = true;
+      flushDisposers(subscriptions);
+      dismiss(false);
+      entries = [];
+      handled.clear();
+      checked.clear();
+    },
+  };
+}
+
 export async function activate(ctx) {
   let disposed = false;
   const styles = createStyleRegistry();
   const quickSwitch = createQuickSwitchController(ctx, styles);
+  const relay = createRelayController(ctx, styles);
   const menuCache = { accounts: [] };
   const disposables = [];
-  let commandRegistered = false;
+  const registeredCommands = [];
+  const unregister = (id) => void Promise.resolve(ctx.commands?.unregister?.(id)).catch(() => {});
 
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
     menuCache.accounts = [];
     quickSwitch.dispose();
-    while (disposables.length > 0) {
-      const handle = disposables.pop();
-      try {
-        if (typeof handle === "function") handle();
-        else if (handle && typeof handle.dispose === "function") handle.dispose();
-      } catch {
-        // ignore teardown errors
-      }
-    }
-    if (commandRegistered && ctx.commands?.unregister) {
-      commandRegistered = false;
-      void Promise.resolve(ctx.commands.unregister(COMMAND_OPEN_SWITCH)).catch(() => {});
-    }
+    relay.dispose();
+    flushDisposers(disposables);
+    for (const id of registeredCommands.splice(0)) unregister(id);
     styles.disposeAll();
   };
 
@@ -2936,6 +3641,7 @@ export async function activate(ctx) {
       if (disposed) return undefined;
       return mountAccountManager(ctx, el, styles, {
         surface: "settings-slot",
+        relay,
         onOpenQuickSwitch: () => quickSwitch.open(),
       });
     });
@@ -2957,22 +3663,23 @@ export async function activate(ctx) {
   }
 
   if (typeof ctx.commands?.register === "function") {
-    try {
-      await ctx.commands.register(COMMAND_OPEN_SWITCH, {
-        title: "快速切换账号",
-        run: (args) => {
-          if (disposed) return undefined;
-          quickSwitch.open(args);
-          return { opened: true };
-        },
-      });
-      if (disposed) {
-        void Promise.resolve(ctx.commands.unregister?.(COMMAND_OPEN_SWITCH)).catch(() => {});
-      } else {
-        commandRegistered = true;
+    const commands = [
+      [COMMAND_OPEN_SWITCH, "快速切换账号", (args) => {
+        if (disposed) return undefined;
+        quickSwitch.open(args);
+        return { opened: true };
+      }],
+      [COMMAND_CHECK_RELAY, "检查 429 撞限接力建议", () => relay.check(true)],
+    ];
+    for (const [id, title, run] of commands) {
+      if (disposed) break;
+      try {
+        await ctx.commands.register(id, { title, run });
+        if (disposed) unregister(id);
+        else registeredCommands.push(id);
+      } catch (cause) {
+        ctx.log?.("warn", `注册命令 ${id} 失败：${formatError(cause)}`);
       }
-    } catch (cause) {
-      ctx.log?.("warn", `注册命令 ${COMMAND_OPEN_SWITCH} 失败：${formatError(cause)}`);
     }
   }
 

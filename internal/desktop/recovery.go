@@ -2,11 +2,14 @@ package desktop
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -257,6 +260,387 @@ func (s *NativeService) unwatchRecovery(ctx context.Context, input map[string]an
 	return settings.Recovery, nil
 }
 
+func (s *NativeService) rateLimitedSessions() []RateLimitedSession {
+	ids := s.automationSessionIDs()
+	sort.Strings(ids)
+	out := make([]RateLimitedSession, 0)
+	for _, id := range ids {
+		snap, ok := s.automationSnapshot(id)
+		if !ok || !snap.quota || snap.session.Archived {
+			continue
+		}
+		out = append(out, RateLimitedSession{
+			SessionID:       id,
+			Title:           snap.session.Title,
+			TurnID:          snap.quotaTurnID,
+			ContextRevision: contextRevision(snap),
+			DetectedAt:      snap.quotaDetectedAt,
+			Status:          "WAITING",
+			Note:            "官方会话最后一轮返回 429",
+		})
+	}
+	return out
+}
+
+func (s *NativeService) enrichRecoverySettings(rec RecoverySettings) RecoverySettings {
+	entries := make([]RecoveryEntry, len(rec.Entries))
+	copy(entries, rec.Entries)
+	for i := range entries {
+		if entries[i].Kind != "session" {
+			continue
+		}
+		sid := strings.TrimPrefix(entries[i].ID, "session:")
+		if snap, ok := s.automationSnapshot(sid); ok && snap.quota {
+			entries[i].TurnID = snap.quotaTurnID
+			entries[i].ContextRevision = contextRevision(snap)
+			entries[i].DetectedAt = snap.quotaDetectedAt
+		}
+	}
+	rec.Entries = entries
+	rec.RateLimitedSessions = s.rateLimitedSessions()
+	return rec
+}
+
+// recoveryDiscoveryState tracks the sweep currently running. startedAt lets a
+// force request that arrived mid-sweep tell whether the running sweep already
+// covers it; done wakes waiters the sweep finishes.
+type recoveryDiscoveryState struct {
+	startedAt time.Time
+	done      chan struct{}
+	succeeded bool
+}
+
+// recoveryDiscoveryTTL bounds how often recovery.get sweeps the official session
+// list, so a page left open cannot poll it continuously.
+const recoveryDiscoveryTTL = 30 * time.Second
+
+// recoveryDiscoveryCap caps how many recently updated sessions one sweep fetches
+// in detail, keeping the cold-start cost bounded on large session lists.
+const recoveryDiscoveryCap = 20
+
+func (s *NativeService) recoveryView(ctx context.Context, force bool) (RecoverySettings, error) {
+	settings, err := s.automationSettings(ctx)
+	if err != nil {
+		return settings.Recovery, err
+	}
+	// force=true is the read-only "sweep now" switch: it bypasses the 30s
+	// discovery TTL so a user-facing refresh sees brand-new 429s immediately.
+	// Nothing here enables or continues anything.
+	s.waitForRateLimitedDiscovery(ctx, force)
+	return s.enrichRecoverySettings(settings.Recovery), nil
+}
+
+// waitForRateLimitedDiscovery runs or joins the 429 discovery sweep. A
+// non-forced call is throttled by the TTL and returns immediately when a sweep
+// is running. A forced call waits for an in-flight sweep and, when that sweep
+// started before the request arrived, merges itself into one follow-up sweep
+// instead of leaving the caller with a list that predates its request.
+// Every path stays read-only: nothing is enabled, nothing is continued.
+func (s *NativeService) waitForRateLimitedDiscovery(ctx context.Context, force bool) {
+	reqAt := time.Now()
+	for {
+		s.mu.Lock()
+		running := s.recoveryDiscovery
+		if !force && (running != nil || time.Since(s.recoveryDiscoveryAt) < recoveryDiscoveryTTL) {
+			s.mu.Unlock()
+			return
+		}
+		if force && running == nil && !s.recoveryDiscoveryLastStartedAt.Before(reqAt) {
+			s.mu.Unlock()
+			return
+		}
+		if running != nil {
+			s.mu.Unlock()
+			select {
+			case <-running.done:
+			case <-ctx.Done():
+				return
+			}
+			s.mu.Lock()
+			if s.recoveryDiscovery == running {
+				s.recoveryDiscovery = nil
+			}
+			covered := (running.succeeded && !running.startedAt.Before(reqAt)) || !s.recoveryDiscoveryLastStartedAt.Before(reqAt)
+			s.mu.Unlock()
+			if covered {
+				return
+			}
+			continue
+		}
+		state := &recoveryDiscoveryState{startedAt: time.Now(), done: make(chan struct{})}
+		s.recoveryDiscovery = state
+		s.mu.Unlock()
+		s.runRateLimitedDiscovery(ctx, state)
+		return
+	}
+}
+
+// discoverRateLimitedSessions is the read-only discovery entry other callers
+// (recoveryCheck, keepalive) use; the scheduling semantics live in
+// waitForRateLimitedDiscovery.
+func (s *NativeService) discoverRateLimitedSessions(ctx context.Context, force bool) {
+	s.waitForRateLimitedDiscovery(ctx, force)
+}
+
+// runRateLimitedDiscovery executes one sweep and releases its state, waking
+// every waiter joined on it.
+func (s *NativeService) runRateLimitedDiscovery(ctx context.Context, state *recoveryDiscoveryState) {
+	succeeded := false
+	defer func() {
+		s.mu.Lock()
+		state.succeeded = succeeded
+		if s.recoveryDiscovery == state {
+			s.recoveryDiscovery = nil
+		}
+		if succeeded {
+			if state.startedAt.After(s.recoveryDiscoveryLastStartedAt) {
+				s.recoveryDiscoveryLastStartedAt = state.startedAt
+			}
+			s.recoveryDiscoveryAt = time.Now()
+		}
+		close(state.done)
+		s.mu.Unlock()
+	}()
+
+	sessions, err := s.kap.Sessions(ctx)
+	if err != nil {
+		return
+	}
+	sort.Slice(sessions, func(i, j int) bool {
+		return sessions[i].UpdatedAt > sessions[j].UpdatedAt
+	})
+	discovered := 0
+	hadDetailFailure := false
+	for _, session := range sessions {
+		if discovered >= recoveryDiscoveryCap {
+			break
+		}
+		if session.Archived || session.Busy || session.MainTurnActive || (session.PendingInteraction != "" && session.PendingInteraction != "none") {
+			continue
+		}
+		s.mu.Lock()
+		cached, cachedExists := s.cache[session.ID]
+		s.nextSessionViewSeq++
+		mySeq := s.nextSessionViewSeq
+		s.mu.Unlock()
+		if cachedExists {
+			// A session an active live subscription feeds needs no cold read:
+			// its cache is fresher than any list answer. Without one, an
+			// UpdatedAt that differs from the cached copy (or a cache written
+			// before the session had any UpdatedAt) is worth a bounded refresh.
+			if s.WatchActive("session", session.ID, "", "") {
+				continue
+			}
+			cachedUpdatedAt := cached.session.UpdatedAt
+			if cachedUpdatedAt != "" && cachedUpdatedAt == session.UpdatedAt {
+				continue
+			}
+		}
+		discovered++
+		prevRevision := cached.revision
+		loaded, readErr := s.readSession(ctx, session.ID)
+		if readErr != nil {
+			hadDetailFailure = true
+			continue
+		}
+		s.mu.Lock()
+		cur, nowExists := s.cache[session.ID]
+		stale := coldReadStale(cachedExists, prevRevision, cur, nowExists) || s.sessionViewSeq[session.ID] > mySeq
+		if !stale {
+			if s.sessionViewSeq == nil {
+				s.sessionViewSeq = map[string]uint64{}
+			}
+			s.sessionViewSeq[session.ID] = mySeq
+			if nowExists {
+				preserveLiveCacheFields(&loaded, cur, false)
+			}
+			loaded.turns = s.filterRemovedTurnsLocked(session.ID, loaded.turns)
+			loaded.revision = prevRevision + 1
+			loaded.lastActivity = time.Now().UTC()
+			s.cache[session.ID] = loaded
+		}
+		s.mu.Unlock()
+		if !stale {
+			s.publishRateLimitedEvent(session.ID)
+		}
+	}
+	succeeded = ctx.Err() == nil && !hadDetailFailure
+}
+
+// coldReadStale reports whether a finished cold read must be discarded because
+// the cache changed while the read was in flight: a live frame bumped the
+// revision, or an entry appeared under a key that was empty before. Either way
+// the cold copy would regress or duplicate newer state.
+func coldReadStale(cachedExists bool, prevRevision uint64, cur cachedSession, nowExists bool) bool {
+	if cachedExists {
+		return !nowExists || cur.revision != prevRevision
+	}
+	return nowExists
+}
+
+// publishRateLimitedEvent emits recovery.rate_limited for a session that just
+// turned out to be rate limited, including one only just discovered: the live
+// frame path and the discovery path share this so an uncached session never
+// stays invisible to recovery listeners.
+func (s *NativeService) publishRateLimitedEvent(sessionID string) {
+	snap, ok := s.automationSnapshot(sessionID)
+	if !ok || !snap.quota {
+		return
+	}
+	eventID, at := newEventIdentity()
+	s.bus.Publish("recovery", map[string]any{
+		"type":            "recovery.rate_limited",
+		"sessionId":       sessionID,
+		"title":           snap.session.Title,
+		"turnId":          snap.quotaTurnID,
+		"contextRevision": contextRevision(snap),
+		"detectedAt":      snap.quotaDetectedAt,
+		"eventId":         eventID,
+		"at":              at,
+	})
+}
+
+func (s *NativeService) continueSession(ctx context.Context, input map[string]any) (any, error) {
+	id := strings.TrimSpace(stringInput(input, "id"))
+	if id == "" {
+		return nil, errors.New("缺少会话 ID")
+	}
+	expectedAccountID := strings.TrimSpace(stringInput(input, "expectedAccountId"))
+	expectedUserID := strings.TrimSpace(stringInput(input, "expectedAccountUserId"))
+	expectedRevision := strings.TrimSpace(stringInput(input, "expectedContextRevision"))
+	expectedTurnID := strings.TrimSpace(stringInput(input, "expectedTurnId"))
+	if expectedAccountID == "" && expectedUserID == "" && expectedRevision == "" && expectedTurnID == "" {
+		return s.kap.ContinueSession(ctx, id)
+	}
+
+	// The guarded path must hold switchMu across the whole check-and-submit
+	// sequence: executeAccountSwitch serializes account changes on the same
+	// mutex, so a switch cannot interleave between verifying the active account
+	// and submitting :continue. Lock order is switchMu before automationMu
+	// everywhere; no switch path takes automationMu, so this cannot invert.
+	s.switchMu.Lock()
+	defer s.switchMu.Unlock()
+	s.automationMu.Lock()
+	defer s.automationMu.Unlock()
+
+	if expectedAccountID != "" || expectedUserID != "" {
+		accState, err := s.accountsList(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("核对当前登录账号失败：%w", err)
+		}
+		if accState.PendingSwitch != nil {
+			return nil, errors.New("账号切换仍在进行中，请稍候再续跑")
+		}
+		// Every provided field must match the same resolved current account; a
+		// partial match used to pass and let the relay submit under a mixed
+		// identity. The saved-account list may not yet mark a current row while
+		// the official profile is readable, so the profile user ID resolves it.
+		currentUserID := ""
+		if accState.CurrentProfile != nil {
+			currentUserID = accState.CurrentProfile.UserID
+		}
+		currentAccountID := accState.CurrentAccountID
+		if currentAccountID == "" && currentUserID != "" {
+			for _, acc := range accState.Accounts {
+				if acc.UserID == currentUserID {
+					currentAccountID = acc.ID
+					break
+				}
+			}
+		}
+		if expectedAccountID != "" && currentAccountID != expectedAccountID {
+			return nil, errors.New("当前登录账号已变化，与确认接力的目标账号不一致，已中止续跑")
+		}
+		if expectedUserID != "" && currentUserID != expectedUserID {
+			return nil, errors.New("当前登录账号已变化，与确认接力的目标账号不一致，已中止续跑")
+		}
+	}
+
+	now := time.Now().UTC()
+	snap, exists, err := s.refreshAutomationSnapshot(ctx, id, now)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		if _, viewErr := s.sessionView(ctx, id); viewErr == nil {
+			snap, exists = s.automationSnapshot(id)
+		}
+	}
+	if !exists || snap.session.Archived {
+		return map[string]any{"continued": false, "alreadyAdvanced": true, "reason": "session_missing"}, nil
+	}
+	revision := contextRevision(snap)
+	// An expectedTurnId is a hard promise: an empty quotaTurnID means the snapshot
+	// no longer shows the rate-limited turn at all, so it must not pass the check.
+	if !snap.quota ||
+		(expectedRevision != "" && revision != expectedRevision) ||
+		(expectedTurnID != "" && snap.quotaTurnID != expectedTurnID) {
+		return map[string]any{
+			"continued":       false,
+			"alreadyAdvanced": true,
+			"reason":          "session_state_changed",
+			"currentRevision": revision,
+			"currentTurnId":   snap.quotaTurnID,
+		}, nil
+	}
+	if snap.session.Busy || snap.session.MainTurnActive || pendingNativeInteraction(snap) {
+		return nil, errors.New("会话正在运行或等待处理，请先核对会话状态")
+	}
+
+	var intentRevision, intentState string
+	_ = s.db.QueryRowContext(ctx, `SELECT context_revision,state FROM automation_intents WHERE id=?`, recoveryIntentID("session", id)).Scan(&intentRevision, &intentState)
+	if intentRevision == revision {
+		if intentState == "completed" {
+			return map[string]any{
+				"continued":       false,
+				"alreadyAdvanced": true,
+				"reason":          "already_continued",
+				"currentRevision": revision,
+			}, nil
+		}
+		if intentState == "pending" || intentState == "unknown" {
+			return nil, errors.New("上一轮续跑请求结果尚未确认，为避免重复提交已暂停，请先核对会话进度")
+		}
+	}
+
+	if err := saveRecoveryIntent(ctx, s, "session", id, "", revision, "pending", "多账号接力提交续跑", now); err != nil {
+		return nil, fmt.Errorf("无法写入续跑去重保护，已中止续跑：%w", err)
+	}
+	res, sendErr := s.kap.ContinueSession(ctx, id)
+	if sendErr != nil {
+		if isUncertainRecoveryError(sendErr) {
+			persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = saveRecoveryIntent(persistCtx, s, "session", id, "", revision, "unknown", "多账号接力续跑结果未确认："+sendErr.Error(), now)
+			persistCancel()
+			return nil, sendErr
+		}
+		_ = saveRecoveryIntent(ctx, s, "session", id, "", revision, "failed", sendErr.Error(), now)
+		return nil, sendErr
+	}
+
+	_ = saveRecoveryIntent(ctx, s, "session", id, "", revision, "completed", "多账号接力已通过原生无痕续跑恢复会话", now)
+	if settings, readErr := s.automationSettings(ctx); readErr == nil {
+		var removed bool
+		settings.Recovery.Entries, removed = removeRecovery(settings.Recovery.Entries, "session", id)
+		if removed {
+			if storeErr := s.storeAutomationSettings(ctx, settings); storeErr == nil {
+				s.publishAutomationSettings(settings)
+			}
+		}
+	}
+	s.bus.Publish("recovery", func() map[string]any {
+		eventID, at := newEventIdentity()
+		return map[string]any{
+			"type":      "recovery.resumed",
+			"sessionId": id,
+			"mode":      "continue",
+			"eventId":   eventID,
+			"at":        at,
+		}
+	}())
+	return res, nil
+}
+
 func (s *NativeService) recoveryCheck(ctx context.Context) (RecoverySettings, error) {
 	s.automationMu.Lock()
 	defer s.automationMu.Unlock()
@@ -267,6 +651,9 @@ func (s *NativeService) recoveryCheck(ctx context.Context) (RecoverySettings, er
 	if s.isSafe() {
 		return settings.Recovery, errors.New("安全模式下不执行额度恢复")
 	}
+	// An explicit check bypasses the discovery TTL so the answer reflects the
+	// official session list as of now, not the last sweep within 30 seconds.
+	s.discoverRateLimitedSessions(ctx, true)
 	err = s.recoveryTick(ctx, settings, time.Now().UTC())
 	updated, readErr := s.automationSettings(ctx)
 	if readErr != nil {
@@ -419,6 +806,10 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 
 		snapshot, exists := s.automationSnapshot(id)
 		if !exists {
+			s.mu.Lock()
+			s.nextSessionViewSeq++
+			mySeq := s.nextSessionViewSeq
+			s.mu.Unlock()
 			loaded, readErr := s.readSession(ctx, id)
 			if readErr != nil {
 				entry := recoveryEntry(settings.Recovery.Entries, kind, id)
@@ -429,13 +820,28 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 				}
 				continue
 			}
-			loaded.revision = 1
-			loaded.lastActivity = now
 			s.mu.Lock()
-			s.cache[id] = loaded
-			s.mu.Unlock()
-			_ = s.WatchSessionInternal(id)
-			snapshot = snapshotFromCache(loaded)
+			cur, nowExists := s.cache[id]
+			if nowExists || s.sessionViewSeq[id] > mySeq {
+				s.mu.Unlock()
+				if !nowExists {
+					continue
+				}
+				_ = s.WatchSessionInternal(id)
+				snapshot = snapshotFromCache(cur)
+			} else {
+				if s.sessionViewSeq == nil {
+					s.sessionViewSeq = map[string]uint64{}
+				}
+				s.sessionViewSeq[id] = mySeq
+				loaded.turns = s.filterRemovedTurnsLocked(id, loaded.turns)
+				loaded.revision = 1
+				loaded.lastActivity = now
+				s.cache[id] = loaded
+				s.mu.Unlock()
+				_ = s.WatchSessionInternal(id)
+				snapshot = snapshotFromCache(loaded)
+			}
 		} else {
 			snapshot, exists, err = s.refreshAutomationSnapshot(ctx, id, now)
 			if err != nil || !exists {
@@ -574,11 +980,16 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 		settings.Recovery.Entries, _ = removeRecovery(settings.Recovery.Entries, kind, id)
 		changed = true
 		_ = saveRecoveryIntent(ctx, s, kind, id, "", revision, "completed", resumeNote, now)
-		s.bus.Publish("recovery", map[string]any{
-			"type":      "recovery.resumed",
-			"sessionId": id,
-			"mode":      resumeMode,
-		})
+		s.bus.Publish("recovery", func() map[string]any {
+			eventID, at := newEventIdentity()
+			return map[string]any{
+				"type":      "recovery.resumed",
+				"sessionId": id,
+				"mode":      resumeMode,
+				"eventId":   eventID,
+				"at":        at,
+			}
+		}())
 	}
 	if changed {
 		if err = s.storeAutomationSettings(ctx, settings); err != nil {
@@ -587,6 +998,18 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 		s.publishAutomationSettings(settings)
 	}
 	return nil
+}
+
+// newEventIdentity returns the unique eventId and RFC3339Nano timestamp every
+// published automation/activity event carries. Two independent events that a
+// plugin deduplicates on key must never collapse into one unknown key, so the
+// ID is random per publish rather than derived from session state.
+func newEventIdentity() (string, string) {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("evt-%d", time.Now().UnixNano()), time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	return "evt-" + hex.EncodeToString(raw[:]), time.Now().UTC().Format(time.RFC3339Nano)
 }
 
 // shouldFallbackFromContinue distinguishes hosts where native :continue is

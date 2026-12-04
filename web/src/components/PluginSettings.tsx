@@ -48,6 +48,9 @@ const CAPABILITY_LABELS: Record<string, { title: string; detail: string }> = {
   "automation:manage": { title: "管理自动化策略", detail: "读取和调整空闲保活、续跑等自动化策略。" },
   "config:agent:write": { title: "修改智能体与子代理配置", detail: "调整子代理模型池、权限规则等智能体相关配置。" },
   "models:write": { title: "修改模型配置", detail: "更新供应商下的模型参数与能力配置。" },
+  "storage:blob": { title: "使用增强插件二进制文件存储", detail: "在配额隔离目录内读写图片、音频等插件私有二进制资源。" },
+  "ui:hud": { title: "打开置顶迷你监视条", detail: "打开悬浮置顶的迷你监视窗口展示会话态势与快捷审批。" },
+  "workspace:read": { title: "只读检查 Git 工作树与文件冲突", detail: "只读查询当前仓库的 Git worktree 列表与跨会话改动文件重叠情况，不修改仓库。" },
   storage: { title: "使用增强插件私有存储", detail: "只有该增强插件可读写的本地键值存储。" },
 };
 

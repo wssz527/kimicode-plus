@@ -10,6 +10,7 @@ import type {
   MainAreaHost,
   PluginActivationEvent,
   PluginContributes,
+  PluginExecutionMode,
   PluginModule,
   RightPanelDefinition,
   RightPanelHandle,
@@ -35,7 +36,12 @@ import type {
 } from '../plugin-runtime/entries.js';
 import type { FaultDecision, PluginFaultBreaker } from '../plugin-runtime/fault-breaker.js';
 import type { PluginHostBridge } from '../plugin-runtime/host.js';
-import type { ActivePlugin, PluginRuntime } from '../plugin-runtime/runtime.js';
+import type { ActivePlugin, PluginRuntime, SandboxPluginModuleMeta } from '../plugin-runtime/runtime.js';
+import type {
+  SandboxFrameHandle,
+  SandboxFrameOptions,
+  SandboxSrcdocOptions,
+} from '../plugin-runtime/sandbox.js';
 import type { SchedulerNotificationPayload, SchedulerNotifyEnv } from '../plugin-runtime/scheduler-notify.js';
 import type { UIKitStylesHandle, UIKitStylesOptions } from '../plugin-runtime/ui/kit.js';
 
@@ -89,6 +95,7 @@ export interface RendererInstallOptions {
   surface?: 'host' | 'settings' | 'plugin';
   transport?: string;
   popout?: boolean;
+  hud?: boolean;
   theme?: string;
   pluginId?: string;
   sourceSessionId?: string;
@@ -234,6 +241,15 @@ export interface HostBundleModule {
   ): SettingsSlotTarget | null;
   loadPluginModule(source: string, requiredExport: string): Promise<any>;
   pluginEntryPath(path: string): string;
+  mountSandboxFrame?(options: SandboxFrameOptions): SandboxFrameHandle;
+  buildSandboxSrcdoc?(
+    frameSourceOrOptions: string | SandboxSrcdocOptions,
+    extraOptions?: Omit<SandboxSrcdocOptions, 'frameSource'>,
+  ): string;
+  createSandboxPluginModule?(
+    frameSource: string,
+    meta: SandboxPluginModuleMeta,
+  ): { module: PluginModule; settingsModule?: SettingsModule };
   dispatchSchedulerNotification?(payload: SchedulerNotificationPayload, env: SchedulerNotifyEnv): void;
 }
 
@@ -323,7 +339,8 @@ export interface PluginDescriptor {
   apiVersion?: number;
   capabilities?: string[];
   token?: string;
-  entry?: { renderer?: string; settings?: string };
+  executionMode?: PluginExecutionMode;
+  entry?: { renderer?: string; settings?: string; frame?: string };
   contributes?: PluginContributes;
   activationEvents?: PluginActivationEvent[];
 }
@@ -463,10 +480,10 @@ export interface HostBridgeClient {
   nativeParse: typeof JSON.parse;
   bridgeRequest(action: string, payload?: Record<string, unknown>, reqOptions?: BridgeRequestOptions): Promise<any>;
   transport: BridgeTransport;
-  coreFetch(method: string, path: string, body?: unknown): Promise<any>;
-  coreGet(path: string): Promise<any>;
-  corePost(path: string, body?: unknown): Promise<any>;
-  pluginRequest(path: string, body?: unknown): Promise<any>;
+  coreFetch(method: string, path: string, body?: unknown, reqOptions?: BridgeRequestOptions): Promise<any>;
+  coreGet(path: string, reqOptions?: BridgeRequestOptions): Promise<any>;
+  corePost(path: string, body?: unknown, reqOptions?: BridgeRequestOptions): Promise<any>;
+  pluginRequest(path: string, body?: unknown, reqOptions?: BridgeRequestOptions): Promise<any>;
 }
 
 export interface InstallSession {

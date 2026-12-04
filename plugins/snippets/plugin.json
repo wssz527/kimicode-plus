@@ -1,0 +1,45 @@
+{
+  "id": "kimicode-plus.snippets",
+  "name": "会话摘录与提示词库",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "description": "集日常提示词库、跨会话消息书签与自动脱敏 Markdown/对话分享卡导出于一体，支持输入框工具栏一键插入提示词并保护敏感凭据不外泄。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": [
+    "1.*"
+  ],
+  "entry": {
+    "renderer": "renderer.js"
+  },
+  "capabilities": [
+    "ui:entry",
+    "ui:right-panel",
+    "ui:composer-toolbar",
+    "sessions:read",
+    "sessions:history",
+    "storage",
+    "commands"
+  ],
+  "contributes": {
+    "entries": [
+      {
+        "id": "snippets-panel",
+        "title": "会话摘录",
+        "slot": "right-panel",
+        "icon": "bookmark"
+      }
+    ],
+    "commands": [
+      {
+        "id": "kimicode-plus.snippets.open",
+        "title": "打开会话摘录与提示词库"
+      },
+      {
+        "id": "kimicode-plus.snippets.export",
+        "title": "导出当前会话脱敏摘录"
+      }
+    ]
+  }
+}

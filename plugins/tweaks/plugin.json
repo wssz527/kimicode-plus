@@ -1,0 +1,95 @@
+{
+  "id": "kimicode-plus.tweaks",
+  "name": "外观微调",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "description": "零数据权限外观微调：支持对话区宽屏模式、承接安全闸保护的侧栏去 Logo 整理、自定义强调主题色与紧凑排版密度，停用后完整还原。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": [
+    "1.*"
+  ],
+  "entry": {
+    "renderer": "renderer.js",
+    "settings": "settings.js"
+  },
+  "capabilities": [
+    "ui:settings",
+    "storage"
+  ],
+  "contributes": {
+    "settingsSchema": {
+      "title": "外观微调设置",
+      "description": "零数据权限外观自定义：调整对话区宽屏宽度、侧栏去 Logo 整理、主题强调色、排版密度与代码块字号，停用后完整还原官方界面。",
+      "fields": [
+        {
+          "key": "widescreen",
+          "type": "boolean",
+          "title": "对话区宽屏模式",
+          "description": "放宽主对话消息流与输入框容器的最大宽度，在窄窗或分栏时自动回落至 100% 宽度。",
+          "default": false
+        },
+        {
+          "key": "chatMaxWidth",
+          "type": "number",
+          "title": "宽屏最大宽度（px）",
+          "description": "启用对话区宽屏模式时的最大内容宽度，范围 840–1800 px。",
+          "default": 1160,
+          "min": 840,
+          "max": 1800,
+          "step": 1
+        },
+        {
+          "key": "sidebarTidy",
+          "type": "boolean",
+          "title": "侧栏去 Logo 与紧凑整理",
+          "description": "隐藏侧栏顶部品牌 Logo 并紧凑对齐操作区；内置安全闸，发现设备选择器等额外可见控件时自动跳过。",
+          "default": false
+        },
+        {
+          "key": "accentPreset",
+          "type": "select",
+          "title": "主题强调色预设",
+          "description": "选择亮/暗双色已校准对比度的主题强调色，或切换为自定义十六进制色值。",
+          "default": "default",
+          "options": [
+            { "value": "default", "label": "默认（跟随官方）" },
+            { "value": "glacier", "label": "冰川蓝 (#1783ff)" },
+            { "value": "emerald", "label": "翡翠绿 (#0f9d76)" },
+            { "value": "amber", "label": "琥珀橙 (#d97706)" },
+            { "value": "coral", "label": "珊瑚红 (#e11d48)" },
+            { "value": "teal", "label": "石墨青 (#0891b2)" },
+            { "value": "custom", "label": "自定义色值" }
+          ]
+        },
+        {
+          "key": "customAccentHex",
+          "type": "string",
+          "title": "自定义强调色（Hex）",
+          "description": "当强调色预设为「自定义色值」时生效，仅接受标准 6 位十六进制颜色（如 #1783ff）。",
+          "placeholder": "#1783ff",
+          "default": "",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        {
+          "key": "compactDensity",
+          "type": "boolean",
+          "title": "紧凑排版密度",
+          "description": "适度收紧对话回合、段落留白与侧栏列表行距，提升单屏信息密度。",
+          "default": false
+        },
+        {
+          "key": "subtleCodeFontScale",
+          "type": "number",
+          "title": "代码块字号缩放（%）",
+          "description": "微调对话区代码块与行内代码的字号比例，100% 为官方默认，范围 85–120%。",
+          "default": 100,
+          "min": 85,
+          "max": 120,
+          "step": 1
+        }
+      ]
+    }
+  }
+}

@@ -87,6 +87,59 @@ func TestPluginWindowRoutesCommandsAndReleasesItsScope(t *testing.T) {
 		MainViewReload struct {
 			OK bool `json:"ok"`
 		} `json:"mainViewReload"`
+		HudOpened probeResult `json:"hudOpened"`
+		HudWindow struct {
+			Surface       string `json:"surface"`
+			PluginID      string `json:"pluginId"`
+			Hud           bool   `json:"hud"`
+			AlwaysOnTop   bool   `json:"alwaysOnTop"`
+			Frame         bool   `json:"frame"`
+			ShownInactive bool   `json:"shownInactive"`
+			X             int    `json:"x"`
+			Y             int    `json:"y"`
+		} `json:"hudWindow"`
+		HudClosed    probeResult `json:"hudClosed"`
+		HudDestroyed bool        `json:"hudDestroyed"`
+		HudEvents    []struct {
+			PluginID string `json:"pluginId"`
+			Open     bool   `json:"open"`
+		} `json:"hudEvents"`
+		HudInitFailure          probeResult `json:"hudInitFailure"`
+		HudDanglingAfterFailure bool        `json:"hudDanglingAfterFailure"`
+		HudConcurrent           struct {
+			OpenAOk                    bool `json:"openAOk"`
+			OpenBOk                    bool `json:"openBOk"`
+			CreatedCountOnParallelOpen int  `json:"createdCountOnParallelOpen"`
+			CloseOk                    bool `json:"closeOk"`
+			ReopenOk                   bool `json:"reopenOk"`
+			FinalCloseOk               bool `json:"finalCloseOk"`
+			RemainingLiveCount         int  `json:"remainingLiveCount"`
+			DanglingRegistry           bool `json:"danglingRegistry"`
+		} `json:"hudConcurrent"`
+		FrameNavigateGuard struct {
+			HostRegistered                  bool `json:"hostRegistered"`
+			PluginRegistered                bool `json:"pluginRegistered"`
+			HostBlocksSrcdocExternal        bool `json:"hostBlocksSrcdocExternal"`
+			HostBlocksSrcdocBlank           bool `json:"hostBlocksSrcdocBlank"`
+			HostAllowsInitialSrcdoc         bool `json:"hostAllowsInitialSrcdoc"`
+			HostAllowsNonSandboxSubframe    bool `json:"hostAllowsNonSandboxSubframe"`
+			PluginBlocksAnySubframeExternal bool `json:"pluginBlocksAnySubframeExternal"`
+			PluginAllowsSrcdoc              bool `json:"pluginAllowsSrcdoc"`
+		} `json:"frameNavigateGuard"`
+		HostClosePluginWindows struct {
+			ReopenedOk                bool `json:"reopenedOk"`
+			ForeignClosedCount        int  `json:"foreignClosedCount"`
+			AliveAfterForeign         bool `json:"aliveAfterForeign"`
+			HostClosedCount           int  `json:"hostClosedCount"`
+			DestroyedAfterHostReclaim bool `json:"destroyedAfterHostReclaim"`
+			DanglingRegistry          bool `json:"danglingRegistry"`
+		} `json:"hostClosePluginWindows"`
+		HudDelayedAuthCancelled struct {
+			ReclaimOk        bool `json:"reclaimOk"`
+			OpenCancelled    bool `json:"openCancelled"`
+			CreatedWindows   int  `json:"createdWindows"`
+			DanglingRegistry bool `json:"danglingRegistry"`
+		} `json:"hudDelayedAuthCancelled"`
 	}
 	if err := json.Unmarshal(output, &run); err != nil {
 		t.Fatalf("unreadable probe answer: %v\n%s", err, output)
@@ -117,5 +170,29 @@ func TestPluginWindowRoutesCommandsAndReleasesItsScope(t *testing.T) {
 	}
 	if run.ClosedCommand.Refused != "PLUGIN_COMMAND_UNAVAILABLE" || !run.MainStillWorks.OK || !run.MainViewReload.OK {
 		t.Fatalf("closed-window routing or main view was not kept healthy: %#v", run)
+	}
+	if !run.HudOpened.OK || !run.HudWindow.Hud || !run.HudWindow.AlwaysOnTop || !run.HudWindow.Frame || !run.HudWindow.ShownInactive || run.HudWindow.PluginID != "kimicode-plus.planner" || !run.HudClosed.OK || !run.HudDestroyed {
+		t.Fatalf("hud window lifecycle failed: %#v", run)
+	}
+	if run.HudWindow.X != 1080 || run.HudWindow.Y != 744 {
+		t.Fatalf("expected HUD first-open corner coordinates (1080, 744), got (%d, %d)", run.HudWindow.X, run.HudWindow.Y)
+	}
+	if len(run.HudEvents) < 2 || !run.HudEvents[0].Open || run.HudEvents[len(run.HudEvents)-1].Open {
+		t.Fatalf("expected ekd:hud-state open=true then open=false broadcasts, got %#v", run.HudEvents)
+	}
+	if run.HudInitFailure.OK || run.HudDanglingAfterFailure {
+		t.Fatalf("failed HUD init must reject and remove dangling window record: failure=%#v dangling=%v", run.HudInitFailure, run.HudDanglingAfterFailure)
+	}
+	if !run.HudConcurrent.OpenAOk || !run.HudConcurrent.OpenBOk || run.HudConcurrent.CreatedCountOnParallelOpen != 1 || !run.HudConcurrent.CloseOk || !run.HudConcurrent.ReopenOk || !run.HudConcurrent.FinalCloseOk || run.HudConcurrent.RemainingLiveCount != 0 || run.HudConcurrent.DanglingRegistry {
+		t.Fatalf("concurrent HUD open/close serialization failed: %#v", run.HudConcurrent)
+	}
+	if !run.FrameNavigateGuard.HostRegistered || !run.FrameNavigateGuard.PluginRegistered || !run.FrameNavigateGuard.HostBlocksSrcdocExternal || !run.FrameNavigateGuard.HostBlocksSrcdocBlank || !run.FrameNavigateGuard.HostAllowsInitialSrcdoc || !run.FrameNavigateGuard.HostAllowsNonSandboxSubframe || !run.FrameNavigateGuard.PluginBlocksAnySubframeExternal || !run.FrameNavigateGuard.PluginAllowsSrcdoc {
+		t.Fatalf("will-frame-navigate sandbox guard check failed: %#v", run.FrameNavigateGuard)
+	}
+	if !run.HostClosePluginWindows.ReopenedOk || run.HostClosePluginWindows.ForeignClosedCount != 0 || !run.HostClosePluginWindows.AliveAfterForeign || run.HostClosePluginWindows.HostClosedCount != 1 || !run.HostClosePluginWindows.DestroyedAfterHostReclaim || run.HostClosePluginWindows.DanglingRegistry {
+		t.Fatalf("host.closePluginWindows reclaim failed: %#v", run.HostClosePluginWindows)
+	}
+	if !run.HudDelayedAuthCancelled.ReclaimOk || !run.HudDelayedAuthCancelled.OpenCancelled || run.HudDelayedAuthCancelled.CreatedWindows != 0 || run.HudDelayedAuthCancelled.DanglingRegistry {
+		t.Fatalf("delayed HUD auth was not cancelled by host.closePluginWindows: %#v", run.HudDelayedAuthCancelled)
 	}
 }

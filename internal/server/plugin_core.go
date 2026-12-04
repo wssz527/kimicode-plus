@@ -59,7 +59,7 @@ type pluginEvents struct {
 
 func (e pluginEvents) Poll(ctx context.Context, after int64, scopes []string, wait time.Duration) (plugins.EventPage, error) {
 	page := e.bus.Poll(ctx, after, scopes, wait)
-	out := plugins.EventPage{Events: make([]plugins.Event, 0, len(page.Events)), Next: page.Next, Reset: page.Reset}
+	out := plugins.EventPage{Events: make([]plugins.Event, 0, len(page.Events)), Next: page.Next, Reset: page.Reset, BootID: page.BootID}
 	for _, event := range page.Events {
 		out.Events = append(out.Events, plugins.Event{Sequence: event.Sequence, Scope: event.Scope, Value: event.Value})
 	}

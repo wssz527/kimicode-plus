@@ -1,0 +1,45 @@
+{
+  "id": "kimicode-plus.pass",
+  "name": "会话限时通行证",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.15",
+  "apiVersion": 2,
+  "description": "仅对当前会话签发带倒计时的安全命令临时放行通行证（如 30 分钟内放行当前目录测试或只读命令），严守危险命令硬熔断，到期自动作废，绝不写入全局配置。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": [
+    "1.*"
+  ],
+  "entry": {
+    "renderer": "renderer.js"
+  },
+  "capabilities": [
+    "ui:entry",
+    "ui:right-panel",
+    "ui:composer-toolbar",
+    "sessions:read",
+    "sessions:approve",
+    "storage",
+    "commands"
+  ],
+  "contributes": {
+    "entries": [
+      {
+        "id": "pass-panel",
+        "title": "限时通行证",
+        "slot": "right-panel",
+        "icon": "key"
+      }
+    ],
+    "commands": [
+      {
+        "id": "kimicode-plus.pass.open",
+        "title": "打开会话限时通行证"
+      },
+      {
+        "id": "kimicode-plus.pass.revoke",
+        "title": "立即撤销当前会话通行证"
+      }
+    ]
+  }
+}

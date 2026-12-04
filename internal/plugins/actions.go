@@ -132,7 +132,14 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 	case action == "report.error":
 		return m.reportError(ctx, id, token, r, params)
 	case strings.HasPrefix(action, "net."):
-		return m.proxy(ctx, item, grants, vault, action, r, params)
+		switch action {
+		case "net.fetch":
+			return m.proxy(ctx, item, grants, vault, action, r, params)
+		case "net.download":
+			return m.netDownload(ctx, item, token, grants, vault, action, r, params)
+		default:
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_ACTION_UNKNOWN", "未知的网络动作")
+		}
 	case strings.HasPrefix(action, "credentials."):
 		// Credentials are handled here rather than forwarded to the core: the
 		// plaintext lives in this process's vault, and a core adapter round trip
@@ -146,6 +153,19 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 			return nil, err
 		}
 		return m.credentialsAction(ctx, item, token, grants, action, r, params)
+	case isNotifyChannelAction(action):
+		if err := grants.Authorize(action); err != nil {
+			return nil, err
+		}
+		m.dataMu.RLock()
+		defer m.dataMu.RUnlock()
+		if err := m.ensureActiveWrite(id, token, item.source, item.installDigest); err != nil {
+			return nil, err
+		}
+		if err := m.verifyPrivilege(item); err != nil {
+			return nil, err
+		}
+		return m.notifyChannelAction(ctx, item, token, grants, action, r, params)
 	case action == "events.poll":
 		return m.pollEvents(ctx, m.effectiveGrants(item), r, params)
 	case strings.HasPrefix(action, "commands."):
@@ -169,6 +189,14 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 			return nil, err
 		}
 		return m.browserAction(ctx, id, action, r, params)
+	case strings.HasPrefix(action, "storage.blob."):
+		if err := grants.Authorize(action); err != nil {
+			return nil, err
+		}
+		if err := m.verifyPrivilege(item); err != nil {
+			return nil, err
+		}
+		return m.blobStorage(ctx, item, token, action, r, params)
 	case strings.HasPrefix(action, "storage."):
 		// Storage is a capability like any other: dispatching on the action prefix
 		// before the grant check would let a plugin use storage it never confirmed.
@@ -273,6 +301,15 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 			return nil, err
 		}
 		return map[string]any{"pluginId": id}, nil
+	case action == "ui.hud":
+		if err := CheckPlatformFeature(m.platformFor(ctx), FeatureHUD); err != nil {
+			return nil, err
+		}
+		return map[string]any{"pluginId": id}, nil
+	case action == "workspace.worktrees":
+		return m.workspaceWorktrees(ctx, payload)
+	case action == "workspace.conflicts":
+		return m.workspaceConflicts(ctx, payload)
 	case action == "sessions.open":
 		input, err := decodeObject(payload)
 		if err != nil {
@@ -374,13 +411,18 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 	if action == "sessions.history" || action == "sessions.approve" || action == "sessions.abort" || action == "sessions.diff" ||
 		action == "sessions.prompts" || action == "sessions.wait" || action == "sessions.continue" ||
 		action == "tools.list" || action == "mcp.servers" || action == "mcp.test" ||
-		action == "tasks.list" || action == "tasks.stop" {
+		action == "tasks.list" || action == "tasks.stop" || action == "recovery.get" {
 		input, err := decodeObject(payload)
 		if err != nil {
 			return nil, err
 		}
 		if err := validateSessionAction(action, input); err != nil {
 			return nil, err
+		}
+		if action == "sessions.approve" {
+			if input, err = m.enforceSessionApprovalPassGuard(ctx, item, input); err != nil {
+				return nil, err
+			}
 		}
 		if action == "sessions.wait" {
 			if v, ok := input["timeoutMs"].(float64); ok && v > 0 {
@@ -416,7 +458,17 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		value, err = core.Action(callCtx, native, nativePayload)
 	}
 	if err != nil {
-		return nil, coreFailure(action, err)
+		return nil, mcpRedactActionFailure(action, coreFailure(action, err))
+	}
+	// MCP answers describe how servers are configured, and that description
+	// routinely carries env values, headers, tokens inside URLs and secret
+	// command-line flags. They are stripped here, at the single point every
+	// mcp.* result passes on its way back to a plugin.
+	switch action {
+	case "mcp.servers":
+		value = sanitizeMCPServersPayload(value)
+	case "mcp.test":
+		value = sanitizeMCPTestWhitelisted(value)
 	}
 	switch action {
 	case "sessions.send", "sessions.create":
@@ -436,7 +488,7 @@ func (m *Manager) runtimeInfo(ctx context.Context, item entry) map[string]any {
 		"id": item.manifest.ID, "name": item.manifest.Name, "version": item.manifest.Version,
 		"apiVersion": item.manifest.APIVersion, "hostVersion": host,
 		"capabilities": grants.Names(), "slots": grantedSlots(grants),
-		"platformLimitations": pluginPlatformLimitations(m.platformFor(ctx), item.declared),
+		"platformLimitations": pluginPlatformLimitations(m.platformFor(ctx), item.declared, item.manifest.ExecutionMode),
 	}
 }
 
@@ -675,6 +727,33 @@ func coreFailure(action string, err error) error {
 	return apiError(http.StatusUnprocessableEntity, "PLUGIN_ACTION_FAILED", action+" 执行失败")
 }
 
+// mcpRedactActionFailure maps one MCP action failure onto a fixed safe
+// message. An upstream NativeError.Message can embed anything the server put
+// in its error text — URLs, tokens, opaque secrets no format detector spots —
+// so the message is never forwarded: the plugin gets a category string chosen
+// by status code, plus the safe HTTP status and error code it already had.
+func mcpRedactActionFailure(action string, err error) error {
+	if action != "mcp.servers" && action != "mcp.test" {
+		return err
+	}
+	var pluginErr *Error
+	if !errors.As(err, &pluginErr) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) || pluginErr.Status == http.StatusRequestTimeout || pluginErr.Status == http.StatusGatewayTimeout {
+		pluginErr.Message = "MCP 服务探测超时"
+	} else if pluginErr.Status == http.StatusNotFound {
+		pluginErr.Message = "未找到指定的 MCP 服务"
+	} else if pluginErr.Status == http.StatusBadGateway || pluginErr.Status == http.StatusServiceUnavailable {
+		pluginErr.Message = "官方 MCP 服务当前不可用"
+	} else if action == "mcp.servers" {
+		pluginErr.Message = "无法读取 MCP 服务列表"
+	} else {
+		pluginErr.Message = "MCP 服务探测失败"
+	}
+	return pluginErr
+}
+
 // resolveParams returns the action payload. The id-addressed route carries the
 // params in the request body; the token-addressed route already has them. Both
 // end at the same value, so a plugin cannot get a different payload shape
@@ -774,7 +853,10 @@ func (m *Manager) storage(ctx context.Context, item entry, token, action string,
 		if err != nil {
 			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法读取插件存储")
 		}
-		if err := storageSetWithSource(ctx, m.db, scope, input.Key, input.Value, verifiedSource, m.now()); err != nil {
+		m.leaseMu.Lock()
+		setErr := storageSetWithSource(ctx, m.db, scope, input.Key, input.Value, verifiedSource, m.now())
+		m.leaseMu.Unlock()
+		if setErr != nil {
 			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法写入插件存储")
 		}
 		return map[string]any{"saved": true}, nil
@@ -795,7 +877,10 @@ func (m *Manager) storage(ctx context.Context, item entry, token, action string,
 				return nil, err
 			}
 		}
-		if err := storageDelete(ctx, m.db, scope, input.Key); err != nil {
+		m.leaseMu.Lock()
+		delErr := storageDelete(ctx, m.db, scope, input.Key)
+		m.leaseMu.Unlock()
+		if delErr != nil {
 			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法删除插件存储项")
 		}
 		return map[string]any{"deleted": true}, nil
@@ -808,6 +893,111 @@ func (m *Manager) storage(ctx context.Context, item entry, token, action string,
 			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法列出插件存储")
 		}
 		return map[string]any{"keys": keys}, nil
+	case "storage.lease":
+		var leaseInput struct {
+			Op    string `json:"op"`
+			Key   string `json:"key"`
+			Owner string `json:"owner"`
+			TTLMs int64  `json:"ttlMs"`
+		}
+		if err := decodeInto(ctx, r, params, &leaseInput); err != nil {
+			return nil, err
+		}
+		if err := validateStorageKey(leaseInput.Key); err != nil {
+			return nil, err
+		}
+		op := strings.TrimSpace(leaseInput.Op)
+		owner := strings.TrimSpace(leaseInput.Owner)
+		if owner == "" || len(owner) > 128 {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "租约持有者标识无效")
+		}
+		switch op {
+		case "claim", "renew":
+			if leaseInput.TTLMs < 1000 || leaseInput.TTLMs > 300000 {
+				return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "租约有效期须在 1000 至 300000 毫秒之间")
+			}
+		case "release":
+		default:
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "未知的租约操作")
+		}
+		m.dataMu.RLock()
+		defer m.dataMu.RUnlock()
+		if id == KCTPluginID && leaseInput.Key == KCTSettingsKey && item.source == SourceBundled {
+			return nil, apiError(http.StatusForbidden, "PLUGIN_STORAGE_PROTECTED", "受保护的配置键不可用作租约")
+		}
+		m.leaseMu.Lock()
+		if err := m.ensureActiveWrite(id, token, item.source, ""); err != nil {
+			m.leaseMu.Unlock()
+			return nil, err
+		}
+		res, err := storageLeaseOp(ctx, m.db, scope, leaseInput.Key, op, owner, leaseInput.TTLMs, m.now())
+		if err == nil {
+			m.trackLeaseLocked(id, scope, leaseInput.Key, op, owner, res)
+		}
+		m.leaseMu.Unlock()
+		if err != nil {
+			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法更新插件存储租约")
+		}
+		out := map[string]any{}
+		switch op {
+		case "claim":
+			out["acquired"] = res.Acquired
+		case "renew":
+			out["renewed"] = res.Renewed
+		case "release":
+			out["released"] = res.Released
+		}
+		if res.Owner != "" {
+			out["owner"] = res.Owner
+		}
+		if res.ExpiresAt != 0 {
+			out["expiresAt"] = res.ExpiresAt
+		}
+		return out, nil
+	case "storage.cas":
+		var casInput struct {
+			Key            string          `json:"key"`
+			ExpectedExists bool            `json:"expectedExists"`
+			Expected       json.RawMessage `json:"expected"`
+			Value          json.RawMessage `json:"value"`
+		}
+		if err := decodeInto(ctx, r, params, &casInput); err != nil {
+			return nil, err
+		}
+		if err := validateStorageKey(casInput.Key); err != nil {
+			return nil, err
+		}
+		if len(casInput.Value) == 0 {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "缺少要写入的值")
+		}
+		if len(casInput.Value) > storageValueLimit {
+			return nil, apiError(http.StatusRequestEntityTooLarge, "PLUGIN_STORAGE_LIMIT", fmt.Sprintf("单个值不超过 %d 字节", storageValueLimit))
+		}
+		if casInput.ExpectedExists && len(casInput.Expected) == 0 {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "缺少期望值")
+		}
+		m.dataMu.RLock()
+		defer m.dataMu.RUnlock()
+		if err := m.ensureActiveWrite(id, token, item.source, ""); err != nil {
+			return nil, err
+		}
+		if id == KCTPluginID && casInput.Key == KCTSettingsKey && item.source == SourceBundled {
+			return nil, apiError(http.StatusForbidden, "PLUGIN_STORAGE_PROTECTED", "受保护的配置键不可使用 CAS 写入")
+		}
+		m.leaseMu.Lock()
+		res, err := storageCompareAndSet(ctx, m.db, scope, casInput.Key, casInput.ExpectedExists, casInput.Expected, casInput.Value, m.now())
+		m.leaseMu.Unlock()
+		if err != nil {
+			return nil, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_FAILED", "无法原子更新插件存储")
+		}
+		out := map[string]any{
+			"swapped": res.Swapped,
+			"found":   res.Found,
+		}
+		if res.Found && len(res.Current) > 0 {
+			out["current"] = string(res.Current)
+		}
+		return out, nil
 	}
 	return nil, apiError(http.StatusBadRequest, "PLUGIN_ACTION_UNKNOWN", "未知的存储动作")
 }
@@ -940,6 +1130,9 @@ func credentialValue(ctx context.Context, vault *credentials.Vault, name string)
 // returned to the caller; a locked vault and a missing entry are distinguished
 // so the plugin page can tell the user which one to fix.
 func (m *Manager) pluginCredentialValue(ctx context.Context, vault *credentials.Vault, item entry, name string) (string, error) {
+	if isReservedPluginCredentialName(name) {
+		return "", reservedCredentialError()
+	}
 	if vault == nil {
 		return "", apiError(http.StatusServiceUnavailable, "PLUGIN_CREDENTIAL_UNAVAILABLE", "凭据库不可用")
 	}

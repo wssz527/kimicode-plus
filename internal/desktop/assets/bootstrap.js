@@ -1,6 +1,6 @@
 async function installNativeBootstrap(options) {
   const req = typeof require === 'function' ? require : process.mainModule.require.bind(process.mainModule);
-  const { webContents, BrowserWindow, WebContentsView, session, app, dialog, shell, ipcMain } = req('electron');
+  const { webContents, BrowserWindow, WebContentsView, session, app, dialog, shell, ipcMain, screen } = req('electron');
   const http = req('node:http');
   const crypto = req('node:crypto');
   if (app.getVersion() !== options.expectedApp || process.versions.electron !== options.expectedElectron) throw new Error('宿主版本在接入时发生变化');
@@ -77,7 +77,7 @@ async function installNativeBootstrap(options) {
   let pairedWith = options.pairingToken;
   const pairedVersion = typeof options.coreVersion === 'string' ? options.coreVersion.trim() : '';
   let pairing = null;
-  const state = { channels: new Map(), windows: new Map(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null };
+  const state = { channels: new Map(), windows: new Map(), windowOps: new Map(), windowTokens: new Map(), windowOpEpoch: 0, closeAllEpoch: 0, pluginCloseEpoch: new Map(), windowClosed: new WeakMap(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null };
   globalThis.__ekdNative = state;
   const browserSession = session.fromPartition('persist:ekd-native-browser');
   function json(response, status, value, origin) {
@@ -87,7 +87,7 @@ async function installNativeBootstrap(options) {
   function readBody(request) {
     return new Promise((resolve, reject) => {
       let size = 0; const chunks = [];
-      request.on('data', chunk => { size += chunk.length; if (size > 24 * 1024 * 1024) { reject(new Error('RPC 请求过大')); request.destroy(); } else chunks.push(chunk); });
+      request.on('data', chunk => { size += chunk.length; if (size > 36 * 1024 * 1024) { reject(new Error('RPC 请求过大')); request.destroy(); } else chunks.push(chunk); });
       request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
       request.on('error', reject);
     });
@@ -434,54 +434,172 @@ async function installNativeBootstrap(options) {
     if (text.length > 200000) throw new Error('站点适配器返回值超过 200000 字符');
     return JSON.parse(text);
   }
-  async function openWindow(kind, source = {}) {
-    const existing = state.windows.get(kind);
-    if (existing && !existing.isDestroyed()) {
-      existing.show(); existing.focus();
-      return { focused: true };
-    }
-    const theme = await requireMainWindow().executeJavaScript('document.documentElement.dataset.colorScheme||"dark"');
-    const previous = state.bounds.get(kind);
-    const plugin = kind.startsWith('plugin:');
-    const win = new BrowserWindow({
-      title: 'KimiCode+ 插件',
-      width: previous?.width || 640,
-      height: previous?.height || 840,
-      x: previous?.x, y: previous?.y,
-      minWidth: 400, minHeight: 500,
-      show: false, autoHideMenuBar: true, backgroundColor: theme === 'dark' ? '#121212' : '#ffffff',
-      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
+  function notifyHudState(kind, open) {
+    if (typeof kind !== 'string' || !kind.startsWith('hud:')) return;
+    const pluginId = kind.slice(4);
+    if (!pluginId) return;
+    const live = mainWindow();
+    if (!live || live.isDestroyed()) return;
+    const detail = JSON.stringify({ pluginId, open: Boolean(open) });
+    void live.executeJavaScript('window.dispatchEvent(new CustomEvent("ekd:hud-state",{detail:' + detail + '}))').catch(() => {});
+  }
+  function createWillFrameNavigateGuard(isPluginWindow) {
+    return (eventOrDetails, legacyUrl, _inPlace, legacyIsMainFrame) => {
+      const isMain = typeof eventOrDetails?.isMainFrame === 'boolean'
+        ? eventOrDetails.isMainFrame
+        : Boolean(legacyIsMainFrame);
+      if (isMain) return;
+      const targetUrl = typeof eventOrDetails?.url === 'string'
+        ? eventOrDetails.url
+        : (typeof legacyUrl === 'string' ? legacyUrl : '');
+      if (targetUrl === 'about:srcdoc') return;
+      const frameUrl = typeof eventOrDetails?.frame?.url === 'string' ? eventOrDetails.frame.url : '';
+      const frameOrigin = typeof eventOrDetails?.frame?.origin === 'string' ? eventOrDetails.frame.origin : '';
+      if (isPluginWindow || frameUrl === 'about:srcdoc' || frameOrigin === 'null') {
+        eventOrDetails?.preventDefault?.();
+      }
+    };
+  }
+  function closePluginWindowKind(kind, emitWhenMissing = false) {
+    const hud = kind.startsWith('hud:');
+    return serializeWindowOp(kind, async () => {
+      const existing = state.windows.get(kind);
+      if (existing && !existing.isDestroyed()) {
+        const closedWait = state.windowClosed.get(existing);
+        existing.close();
+        if (closedWait) {
+          await Promise.race([closedWait, new Promise(resolve => setTimeout(resolve, 400))]);
+        }
+      } else if (hud && emitWhenMissing) {
+        notifyHudState(kind, false);
+      }
+      return { closed: true, open: false };
     });
-    state.windows.set(kind, win);
-    const contentsId = win.webContents.id;
-    let closing = false;
-    win.on('close', event => {
-      if (!win.isDestroyed()) state.bounds.set(kind, win.getBounds());
-      if (!plugin || closing) return;
-      closing = true;
-      event.preventDefault();
-      void win.webContents.executeJavaScript('window.__ekdNativeUI?.remove()')
-        .catch(() => {})
-        .then(() => Promise.race([releaseOwnedPluginViews(contentsId), new Promise(resolve => setTimeout(resolve, 250))]))
-        .finally(() => { if (!win.isDestroyed()) win.destroy(); });
+  }
+  function serializeWindowOp(kind, fn) {
+    const prev = state.windowOps.get(kind) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const settled = run.catch(() => {});
+    state.windowOps.set(kind, settled);
+    settled.finally(() => {
+      if (state.windowOps.get(kind) === settled) state.windowOps.delete(kind);
     });
-    win.on('closed', () => {
-      state.channels.delete(contentsId);
-      for (const [key, owner] of [...state.pluginCommands]) if (owner === contentsId) state.pluginCommands.delete(key);
-      if (state.windows.get(kind) === win) state.windows.delete(kind);
-      releaseOwnedPluginViews(contentsId);
+    return run;
+  }
+  function isPluginWindowOpenCancelled(pluginId, openEpoch) {
+    if (state.cleaned) return true;
+    if (typeof openEpoch !== 'number' || openEpoch <= 0) return false;
+    const closedAt = Math.max(state.closeAllEpoch, pluginId ? (state.pluginCloseEpoch.get(pluginId) || 0) : 0);
+    return closedAt > openEpoch;
+  }
+  function openWindow(kind, source = {}) {
+    return serializeWindowOp(kind, async () => {
+      if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch)) return { opened: false, open: false };
+      const hud = kind.startsWith('hud:');
+      const existing = state.windows.get(kind);
+      if (existing && !existing.isDestroyed()) {
+        existing.show(); existing.focus();
+        if (hud) notifyHudState(kind, true);
+        return { focused: true, open: true };
+      }
+      const theme = await requireMainWindow().executeJavaScript('document.documentElement.dataset.colorScheme||"dark"');
+      if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch)) return { opened: false, open: false };
+      const previous = state.bounds.get(kind);
+      const plugin = kind.startsWith('plugin:');
+      const hudWidth = previous?.width || 340;
+      const hudHeight = previous?.height || 136;
+      let hudX = previous?.x;
+      let hudY = previous?.y;
+      if (hud && (typeof hudX !== 'number' || typeof hudY !== 'number')) {
+        try {
+          const wa = screen?.getPrimaryDisplay?.()?.workArea;
+          if (wa && Number.isFinite(wa.width) && Number.isFinite(wa.height)) {
+            hudX = Math.max(wa.x, Math.round(wa.x + wa.width - hudWidth - 20));
+            hudY = Math.max(wa.y, Math.round(wa.y + wa.height - hudHeight - 20));
+          }
+        } catch {}
+      }
+      const win = new BrowserWindow(hud ? {
+        title: 'KimiCode+ 迷你监视条',
+        width: hudWidth,
+        height: hudHeight,
+        x: hudX, y: hudY,
+        minWidth: 260, minHeight: 88, maxWidth: 560, maxHeight: 360,
+        show: false, frame: false, alwaysOnTop: true, skipTaskbar: true,
+        autoHideMenuBar: true, backgroundColor: theme === 'dark' ? '#121212' : '#ffffff',
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
+      } : {
+        title: 'KimiCode+ 插件',
+        width: previous?.width || 640,
+        height: previous?.height || 840,
+        x: previous?.x, y: previous?.y,
+        minWidth: 400, minHeight: 500,
+        show: false, autoHideMenuBar: true, backgroundColor: theme === 'dark' ? '#121212' : '#ffffff',
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
+      });
+      if (hud) {
+        if (typeof win.setAlwaysOnTop === 'function') win.setAlwaysOnTop(true, 'floating');
+        if (typeof win.setVisibleOnAllWorkspaces === 'function') win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      }
+      let resolveClosed;
+      state.windowClosed.set(win, new Promise(resolve => { resolveClosed = resolve; }));
+      state.windows.set(kind, win);
+      const contentsId = win.webContents.id;
+      let closing = false;
+      win.on('close', event => {
+        if (!win.isDestroyed()) state.bounds.set(kind, win.getBounds());
+        if ((!plugin && !hud) || closing) return;
+        closing = true;
+        event.preventDefault();
+        void win.webContents.executeJavaScript('window.__ekdNativeUI?.remove()')
+          .catch(() => {})
+          .then(() => Promise.race([releaseOwnedPluginViews(contentsId), new Promise(resolve => setTimeout(resolve, 250))]))
+          .finally(() => { if (!win.isDestroyed()) win.destroy(); });
+      });
+      win.on('closed', () => {
+        state.channels.delete(contentsId);
+        for (const [key, owner] of [...state.pluginCommands]) if (owner === contentsId) state.pluginCommands.delete(key);
+        const wasCurrent = state.windows.get(kind) === win;
+        if (wasCurrent) {
+          state.windows.delete(kind);
+          state.windowTokens.delete(kind);
+        }
+        releaseOwnedPluginViews(contentsId);
+        if (hud && wasCurrent) notifyHudState(kind, false);
+        resolveClosed();
+      });
+      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      // The window only ever hosts the injected renderer on about:blank. Any
+      // other navigation would put an external page inside a window that carries
+      // a bridge key, so it is refused instead of followed.
+      win.webContents.on('will-navigate', (event, url) => {
+        if (url !== 'about:blank') event.preventDefault();
+      });
+      win.webContents.on('will-frame-navigate', createWillFrameNavigateGuard(true));
+      try {
+        await win.loadURL('about:blank');
+        await bindRenderer(win.webContents, 'plugin', { popout: true, hud, theme, pluginId: source.pluginId, sourceSessionId: source.sourceSessionId || '' });
+      } catch (err) {
+        state.channels.delete(contentsId);
+        const wasCurrent = state.windows.get(kind) === win;
+        if (wasCurrent) {
+          state.windows.delete(kind);
+          state.windowTokens.delete(kind);
+        }
+        if (!win.isDestroyed()) win.destroy();
+        if (hud && wasCurrent) notifyHudState(kind, false);
+        resolveClosed();
+        throw err;
+      }
+      if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch) || state.windows.get(kind) !== win || win.isDestroyed()) {
+        if (!win.isDestroyed()) win.destroy();
+        return { opened: false, open: false };
+      }
+      if (hud && typeof win.showInactive === 'function') win.showInactive();
+      else { win.show(); win.focus(); }
+      if (hud) notifyHudState(kind, true);
+      return { opened: true, open: true };
     });
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    // The window only ever hosts the injected renderer on about:blank. Any
-    // other navigation would put an external page inside a window that carries
-    // a bridge key, so it is refused instead of followed.
-    win.webContents.on('will-navigate', (event, url) => {
-      if (url !== 'about:blank') event.preventDefault();
-    });
-    await win.loadURL('about:blank');
-    await bindRenderer(win.webContents, 'plugin', { popout: true, theme, pluginId: source.pluginId, sourceSessionId: source.sourceSessionId || '' });
-    win.show(); win.focus();
-    return { opened: true };
   }
   function bindRenderer(target, surface, extra = {}) {
     const contentsId = target.id;
@@ -547,16 +665,63 @@ async function installNativeBootstrap(options) {
           if (['accept','content-type','idempotency-key','x-attachment-sha256','x-attachment-type'].includes(key.toLowerCase()) && typeof value === 'string') headers[key] = value;
         }
         const body = payload.bodyBase64 ? Buffer.from(payload.bodyBase64, 'base64') : undefined;
-        if (body && body.length > 16 * 1024 * 1024) throw new Error('核心请求体过大');
+        if (body && body.length > 24 * 1024 * 1024) throw new Error('核心请求体过大');
         const response = await coreFetch(targetUrl.pathname, { method, headers, body, ...(signal ? { signal } : {}) }, targetUrl.search);
         const result = Buffer.from(await response.arrayBuffer()).toString('base64');
         return { status: response.status, headers: [['Content-Type', response.headers.get('content-type') || 'application/json']], bodyBase64: result };
       }
       case 'window.openSettings': return requireMainWindow().executeJavaScript('window.__ekdNativeUI.openSettings(' + JSON.stringify(typeof payload.tab === 'string' ? payload.tab : '') + ')');
       case 'plugin.window.open': {
+        const openEpoch = ++state.windowOpEpoch;
         const answer = await corePluginAction('ui.popout', payload.token, {});
         if (typeof answer?.pluginId !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(answer.pluginId)) throw new Error('核心返回的插件窗口归属无效');
-        return openWindow('plugin:' + answer.pluginId, { pluginId: answer.pluginId, sourceSessionId: typeof payload.sourceSessionId === 'string' ? payload.sourceSessionId : '' });
+        if (isPluginWindowOpenCancelled(answer.pluginId, openEpoch)) return { opened: false, open: false, cancelled: true };
+        return openWindow('plugin:' + answer.pluginId, { pluginId: answer.pluginId, sourceSessionId: typeof payload.sourceSessionId === 'string' ? payload.sourceSessionId : '', openEpoch });
+      }
+      case 'plugin.hud.open': {
+        const openEpoch = ++state.windowOpEpoch;
+        const answer = await corePluginAction('ui.hud', payload.token, {});
+        if (typeof answer?.pluginId !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(answer.pluginId)) throw new Error('核心返回的监视条归属无效');
+        if (isPluginWindowOpenCancelled(answer.pluginId, openEpoch)) return { opened: false, open: false, cancelled: true };
+        const kind = 'hud:' + answer.pluginId;
+        if (typeof payload.token === 'string' && payload.token) state.windowTokens.set(kind, payload.token);
+        return openWindow(kind, { pluginId: answer.pluginId, sourceSessionId: typeof payload.sourceSessionId === 'string' ? payload.sourceSessionId : '', openEpoch });
+      }
+      case 'plugin.hud.close': {
+        let kind = '';
+        try {
+          const answer = await corePluginAction('ui.hud', payload.token, {});
+          if (typeof answer?.pluginId !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(answer.pluginId)) throw new Error('核心返回的监视条归属无效');
+          kind = 'hud:' + answer.pluginId;
+        } catch (err) {
+          const recorded = typeof payload?.token === 'string' && payload.token
+            ? [...state.windowTokens].find(([candidate, token]) => candidate.startsWith('hud:') && token === payload.token)
+            : null;
+          if (!recorded) throw err;
+          kind = recorded[0];
+        }
+        return closePluginWindowKind(kind, true);
+      }
+      case 'host.closePluginWindows': {
+        if (target !== currentWC) return { closed: 0 };
+        const rawId = typeof payload?.id === 'string' ? payload.id.trim() : '';
+        const kinds = [];
+        if (rawId) {
+          if (!/^[a-z0-9][a-z0-9.-]{0,63}$/.test(rawId)) throw new Error('无效的插件 ID');
+          state.pluginCloseEpoch.set(rawId, ++state.windowOpEpoch);
+          for (const prefix of ['hud:', 'plugin:']) {
+            const kind = prefix + rawId;
+            if (state.windows.has(kind) || state.windowOps.has(kind)) kinds.push(kind);
+          }
+        } else {
+          state.closeAllEpoch = ++state.windowOpEpoch;
+          const allKinds = new Set([...state.windows.keys(), ...state.windowOps.keys()]);
+          for (const kind of allKinds) {
+            if (kind.startsWith('hud:') || kind.startsWith('plugin:')) kinds.push(kind);
+          }
+        }
+        await Promise.all(kinds.map(kind => closePluginWindowKind(kind, kind.startsWith('hud:'))));
+        return { closed: kinds.length };
       }
       case 'window.close': BrowserWindow.fromWebContents(target)?.close(); return {};
       case 'window.ensureWidth': {
@@ -958,6 +1123,7 @@ async function installNativeBootstrap(options) {
     // removeListener stays valid after destroyed, so the persistent reload
     // handler is dropped here even when teardown follows a closed window.
     try { contents.removeListener('did-finish-load', onMainDidFinishLoad); } catch {}
+    try { contents.removeListener('will-frame-navigate', onMainWillFrameNavigate); } catch {}
     try { contents.removeListener('destroyed', onMainDestroyed); } catch {}
   }
   // Closing only the main window must not tear the integration down: the
@@ -981,6 +1147,7 @@ async function installNativeBootstrap(options) {
     if (!contents || contents.isDestroyed()) return;
     if (contents.getURL().startsWith('app://renderer/')) void bindRenderer(contents, 'host').catch(() => {});
   };
+  const onMainWillFrameNavigate = createWillFrameNavigateGuard(false);
   const onMainDestroyed = () => {
     const contents = currentWC;
     if (!contents) return;
@@ -992,6 +1159,7 @@ async function installNativeBootstrap(options) {
     if (!next || next.isDestroyed()) throw new Error('增强主窗口尚未打开，请从托盘菜单或 Dock 重新打开 Kimi Code 窗口');
     currentWC = next;
     next.on('did-finish-load', onMainDidFinishLoad);
+    next.on('will-frame-navigate', onMainWillFrameNavigate);
     next.once('destroyed', onMainDestroyed);
   }
   // macOS keeps the process alive after Cmd+W, and reopening from the Dock
@@ -1039,6 +1207,7 @@ async function installNativeBootstrap(options) {
     currentWC = null;
     for (const win of state.windows.values()) if (!win.isDestroyed()) win.destroy();
     state.windows.clear();
+    state.windowTokens.clear();
     if (state.browserWindow && !state.browserWindow.isDestroyed()) state.browserWindow.destroy();
     for (const view of state.views.values()) if (!view.webContents.isDestroyed()) view.webContents.close();
     state.views.clear();

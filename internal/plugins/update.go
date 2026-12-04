@@ -1433,7 +1433,7 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 			_ = restored
 			return Plugin{}, rbErr
 		}
-		if manifest.Entry.Renderer != "" && backup != "" {
+		if manifest.Entry.HasActiveEntry() && backup != "" {
 			tx.Phase = "pending_activation"
 			tx.NewRevision = reEnabled.Revision
 			txCopy := tx
@@ -1927,7 +1927,7 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 			// For enabled plugins with a renderer entry, keep `.previous` and
 			// the pending activation transaction until the renderer reports ready
 			// (even if the crash happened between saveRecord and pending_activation).
-			if rec.desired && manifest.Entry.Renderer != "" && backupMatchesOld {
+			if rec.desired && manifest.Entry.HasActiveEntry() && backupMatchesOld {
 				txCopy := *tx
 				txCopy.Phase = "pending_activation"
 				_ = writeUpdateTx(dir, txCopy)

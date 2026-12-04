@@ -666,8 +666,8 @@ func validateHostUIEntry(entry HostUIEntry) error {
 	if !isStrictHostUISemver(entry.Version, false) {
 		return fmt.Errorf("hostUi 版本号无效：%s", entry.Version)
 	}
-	if entry.MinCoreVersion != "" && !isStrictHostUISemver(entry.MinCoreVersion, true) {
-		return fmt.Errorf("hostUi 最低核心版本格式无效：%s", entry.MinCoreVersion)
+	if strings.TrimSpace(entry.MinCoreVersion) == "" || !isStrictHostUISemver(entry.MinCoreVersion, true) {
+		return fmt.Errorf("hostUi 最低核心版本无效：%s", entry.MinCoreVersion)
 	}
 	if !hostUIArchivePattern.MatchString(entry.Archive) || strings.Contains(entry.Archive, "..") {
 		return fmt.Errorf("hostUi 压缩包文件名无效：%s", entry.Archive)
@@ -687,7 +687,7 @@ func validateHostUIEntry(entry HostUIEntry) error {
 func hostUICoreCompatible(coreVersion, minCoreVersion string) bool {
 	min := strings.TrimSpace(minCoreVersion)
 	if min == "" {
-		return true
+		return false
 	}
 	cur := strings.TrimSpace(coreVersion)
 	if cur == "" {

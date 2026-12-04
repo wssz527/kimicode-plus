@@ -65,6 +65,9 @@ const (
 	CapAutomationManage  = "automation:manage"
 	CapConfigAgentWrite  = "config:agent:write"
 	CapModelsWrite       = "models:write"
+	CapStorageBlob       = "storage:blob"
+	CapUIHUD             = "ui:hud"
+	CapWorkspaceRead     = "workspace:read"
 )
 
 // privilegedCapabilities is the closed set of v2 high-privilege capabilities.
@@ -77,7 +80,7 @@ var privilegedCapabilities = []string{
 	CapScheduleManage,
 	CapUIFloating, CapUISettingsSlot, CapUIComposerToolbar, CapUIProviderForm, CapRecoveryManage,
 	CapAccountsRead, CapAccountsManage, CapMCPProbe, CapAutomationManage,
-	CapConfigAgentWrite, CapModelsWrite,
+	CapConfigAgentWrite, CapModelsWrite, CapStorageBlob, CapUIHUD, CapWorkspaceRead,
 }
 
 // legacyV0214CapabilitySet is the frozen capability vocabulary the v0.2.14
@@ -356,6 +359,8 @@ var actionCapability = map[string]string{
 	"storage.set":      CapStorage,
 	"storage.delete":   CapStorage,
 	"storage.list":     CapStorage,
+	"storage.lease":    CapStorage,
+	"storage.cas":      CapStorage,
 	"ui.popout":        CapUIRightPanel,
 
 	// v2 actions. The privilege gate is applied separately in runAction, so a
@@ -444,6 +449,22 @@ var actionCapability = map[string]string{
 	"providers.modelSuggestion": CapModelsReadV2,
 	"providers.updateModel":     CapModelsWrite,
 	"providers.updateModels":    CapModelsWrite,
+	"storage.blob.put":          CapStorageBlob,
+	"storage.blob.get":          CapStorageBlob,
+	"storage.blob.delete":       CapStorageBlob,
+	"storage.blob.list":         CapStorageBlob,
+	"storage.blob.importZip":    CapStorageBlob,
+	"ui.hud":                    CapUIHUD,
+	"workspace.worktrees":       CapWorkspaceRead,
+	"workspace.conflicts":       CapWorkspaceRead,
+}
+
+// notifyChannelActionSuffix reports whether action is one of the vault-backed
+// notifier channel actions. Authorization is handled by Grants.Authorize and
+// the delivery path, which require the credentials:notifier-channels grant
+// (plus net:https or a matching net:<host> for save/send).
+func isNotifyChannelAction(action string) bool {
+	return strings.HasPrefix(action, "notify.channel.")
 }
 
 // eventScopeCapability maps an event scope to the capability that reveals it.
@@ -466,6 +487,14 @@ var eventScopeCapability = map[string]string{
 // EventScopeAllowed reports whether a plugin may subscribe to one event scope.
 // Session scopes carry a session id ("session:<id>") and need sessions:read.
 func EventScopeAllowed(grants Grants, scope string) bool {
+	if scope == "recovery" {
+		// The recovery scope is a read-only status stream: entries, waiters and
+		// rate-limited session announcements. Either capability grants read
+		// access; recovery.check/watch/unwatch remain exclusively gated on
+		// recovery:manage in the action table, so metrics-read never widens into
+		// control over automatic continuation.
+		return grants.Has(CapMetricsRead) || grants.Has(CapRecoveryManage)
+	}
 	if capability, ok := eventScopeCapability[scope]; ok {
 		return grants.Has(capability)
 	}
@@ -496,6 +525,16 @@ func (g Grants) Authorize(action string) error {
 		// out of another plugin's reach.
 		if len(g.credentials) == 0 {
 			return capabilityDenied(action, capCredentialPre+"<name>")
+		}
+		return nil
+	}
+	if isNotifyChannelAction(action) {
+		// Notifier channel actions live entirely behind the vault: no channel
+		// secret is ever returned to the caller, so the credential grant plus
+		// (for save/send) the network grant decided in the delivery path are
+		// the whole authorization surface.
+		if !g.AllowsCredential(notifierChannelCredential) {
+			return capabilityDenied(action, capCredentialPre+notifierChannelCredential)
 		}
 		return nil
 	}

@@ -1,4 +1,12 @@
-import { PluginError, type ProxyRequestInit, type ProxyResponse, type RuntimeRequest } from "./context.js";
+import {
+  PluginError,
+  type BridgeCallOptions,
+  type PluginNetDownloadInit,
+  type PluginNetDownloadResult,
+  type ProxyRequestInit,
+  type ProxyResponse,
+  type RuntimeRequest,
+} from "./context.js";
 
 /**
  * The bridge is the only way a plugin reaches the core. Two rules are enforced
@@ -13,21 +21,42 @@ export interface BridgeOptions {
 }
 
 export interface Bridge {
-  call<T = unknown>(action: string, params?: unknown): Promise<T>;
-  fetch(url: string, init?: ProxyRequestInit): Promise<ProxyResponse>;
+  call<T = unknown>(action: string, params?: unknown, callOptions?: BridgeCallOptions): Promise<T>;
+  fetch(url: string, init?: ProxyRequestInit, callOptions?: BridgeCallOptions): Promise<ProxyResponse>;
+  download(url: string, init?: PluginNetDownloadInit, callOptions?: BridgeCallOptions): Promise<PluginNetDownloadResult>;
 }
 
 /** Actions that need no capability because they cannot read or change anything. */
 const OPEN_ACTIONS = new Set(["runtime.info", "log", "events.poll"]);
 
+/** Vault-backed notifier channel actions authorized by credentials:notifier-channels. */
+const NOTIFY_CHANNEL_ACTIONS = new Set([
+  "notify.channel.status",
+  "notify.channel.save",
+  "notify.channel.delete",
+  "notify.channel.send",
+]);
+
 export function actionAllowed(action: string, granted: string[]): boolean {
   if (OPEN_ACTIONS.has(action)) return true;
-  if (action.startsWith("net.")) return granted.some(name => name.startsWith("net:"));
+  if (action.startsWith("net.")) {
+    if (action === "net.download") {
+      return granted.some(name => name.startsWith("net:")) && granted.includes("storage:blob");
+    }
+    if (action === "net.fetch") {
+      return granted.some(name => name.startsWith("net:"));
+    }
+    return false;
+  }
+  if (action.startsWith("storage.blob.")) return granted.includes("storage:blob");
   if (action.startsWith("storage.")) return granted.includes("storage");
   // Credential names are declared as `credentials:<name>`, so the grant is a
   // pattern rather than a fixed entry. The core still checks the exact name on
   // every call; this check only refuses a plugin that declared no credential.
   if (action.startsWith("credentials.")) return granted.some(name => name.startsWith("credentials:"));
+  if (NOTIFY_CHANNEL_ACTIONS.has(action)) {
+    return granted.includes("credentials:notifier-channels");
+  }
   const capability = ACTION_CAPABILITY[action];
   // An action with no entry in this table is unknown to the runtime, which must
   // refuse rather than forward and rely on the core to catch it.
@@ -142,27 +171,49 @@ const ACTION_CAPABILITY: Record<string, string> = {
   "providers.modelSuggestion": "models:read",
   "providers.updateModel": "models:write",
   "providers.updateModels": "models:write",
+
+  // Stage 4 core actions (aligned with internal/plugins/capability.go).
+  "ui.hud": "ui:hud",
+  "workspace.worktrees": "workspace:read",
+  "workspace.conflicts": "workspace:read",
 };
 
 export function createBridge(options: BridgeOptions): Bridge {
   const { token, granted, request } = options;
 
-  async function send<T>(action: string, params?: unknown): Promise<T> {
+  async function send<T>(action: string, params?: unknown, callOptions?: BridgeCallOptions): Promise<T> {
     if (!actionAllowed(action, granted)) {
       throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", `插件没有执行 ${action} 的能力`);
     }
-    const result = await request(`/plugin-runtime/${encodeURIComponent(action)}`, { token, params: params ?? {} });
+    const signal = callOptions?.signal;
+    if (signal?.aborted) {
+      throw new PluginError(409, "PLUGIN_SANDBOX_DISPOSED", "沙箱已销毁");
+    }
+    const result = await request(
+      `/plugin-runtime/${encodeURIComponent(action)}`,
+      { token, params: params ?? {} },
+      callOptions,
+    );
+    if (signal?.aborted) {
+      throw new PluginError(409, "PLUGIN_SANDBOX_DISPOSED", "沙箱已销毁");
+    }
     const value = (result as { value?: unknown } | null)?.value;
     return value as T;
   }
 
   return {
     call: send,
-    async fetch(url: string, init?: ProxyRequestInit): Promise<ProxyResponse> {
+    async fetch(url: string, init?: ProxyRequestInit, callOptions?: BridgeCallOptions): Promise<ProxyResponse> {
       if (!granted.some(name => name.startsWith("net:"))) {
         throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有网络访问能力");
       }
-      return send<ProxyResponse>("net.fetch", { url, ...init });
+      return send<ProxyResponse>("net.fetch", { url, ...init }, callOptions);
+    },
+    async download(url: string, init?: PluginNetDownloadInit, callOptions?: BridgeCallOptions): Promise<PluginNetDownloadResult> {
+      if (!granted.some(name => name.startsWith("net:")) || !granted.includes("storage:blob")) {
+        throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件需要网络访问与 storage:blob 能力");
+      }
+      return send<PluginNetDownloadResult>("net.download", { url, ...init }, callOptions);
     },
   };
 }

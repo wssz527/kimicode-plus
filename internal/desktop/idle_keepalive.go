@@ -1280,25 +1280,25 @@ func (s *NativeService) completeIdleKeepAlive(job idleKeepAliveJob) {
 		return
 	}
 	removed, err := s.kap.UndoSession(ctx, job.sessionID, turn.TurnID, "")
+	if err == nil && len(removed) > 0 {
+		s.mu.Lock()
+		s.recordRemovedTurnsLocked(job.sessionID, removed)
+		if cached, ok := s.cache[job.sessionID]; ok {
+			// Rebuild instead of deleting in place: already published views still hold
+			// the old backing array, and DeleteFunc would zero it under them.
+			cached.turns = filterRemovedTurns(cached.turns, s.removedTurns[job.sessionID])
+			cached.turnsKnown = true
+			cached.turnsRevision++
+			cached.revision++
+			s.cache[job.sessionID] = cached
+			s.bus.Publish("session:"+job.sessionID, sessionViewFromCache(cached))
+		}
+		s.mu.Unlock()
+	}
 	if err != nil || len(removed) != 1 || removed[0] != turn.TurnID {
 		s.finishIdleKeepAlive(job, turn.TurnID, state, note+"。未能确认官方仅撤回了保活回合", "undo_failed", false, false)
 		return
 	}
-
-	s.mu.Lock()
-	if cached, ok := s.cache[job.sessionID]; ok {
-		// Rebuild instead of deleting in place: already published views still hold
-		// the old backing array, and DeleteFunc would zero it under them.
-		kept := make([]NativeTurn, 0, len(cached.turns))
-		for _, item := range cached.turns {
-			if item.TurnID != turn.TurnID {
-				kept = append(kept, item)
-			}
-		}
-		cached.turns = kept
-		s.cache[job.sessionID] = cached
-	}
-	s.mu.Unlock()
 	s.finishIdleKeepAlive(job, turn.TurnID, state, note+"。已撤回保活回合", "", false, false)
 }
 

@@ -48,6 +48,7 @@ var knownUISlots = map[string]bool{
 	"settings-slot":    true,
 	"composer-toolbar": true,
 	"provider-form":    true,
+	"hud":              true,
 }
 
 var knownEntrySlots = map[string]bool{
@@ -65,11 +66,39 @@ func isKnownEntrySlot(name string) bool {
 	return knownEntrySlots[name]
 }
 
-// Entry names the ES modules the host loads. Both are relative to the plugin
-// root and must stay inside it.
+// ExecutionMode controls whether a plugin's UI runs inline inside the host
+// renderer or isolated inside a strict sandbox iframe communicated with over
+// MessageChannel.
+const (
+	ExecutionModeInline  = "inline"
+	ExecutionModeSandbox = "sandbox"
+)
+
+var sandboxForbiddenCapabilities = map[string]bool{
+	CapUIThinking:        true,
+	CapUIMessage:         true,
+	CapUISidebar:         true,
+	CapUILayout:          true,
+	CapUIComposerToolbar: true,
+	CapUIProviderForm:    true,
+	CapUIFloating:        true,
+	CapUISettingsSlot:    true,
+	CapUIHUD:             true,
+	CapBrowserView:       true,
+}
+
+// Entry names the ES modules the host loads. All paths are relative to the
+// plugin root and must stay inside it.
 type Entry struct {
-	Renderer string `json:"renderer"`
+	Renderer string `json:"renderer,omitempty"`
 	Settings string `json:"settings,omitempty"`
+	Frame    string `json:"frame,omitempty"`
+}
+
+// HasActiveEntry reports whether the plugin declares a runtime module (inline
+// renderer or sandbox frame) that reports activation readiness.
+func (e Entry) HasActiveEntry() bool {
+	return e.Renderer != "" || e.Frame != ""
 }
 
 // Upstream records where a ported plugin came from, so the plugin page and the
@@ -254,6 +283,9 @@ type Manifest struct {
 	HostVersions []string `json:"hostVersions"`
 	Entry        Entry    `json:"entry"`
 	Capabilities []string `json:"capabilities"`
+	// ExecutionMode selects whether the plugin runs inline in the host renderer
+	// (default / "inline") or isolated inside a strict sandbox iframe ("sandbox").
+	ExecutionMode string `json:"executionMode,omitempty"`
 	// MinCoreVersion optionally pins the KimiCode+ core a plugin release needs.
 	// The release CLI falls back to its --min-core flag when a plugin leaves it
 	// empty, so the four official plugins are not forced onto one version.
@@ -315,16 +347,47 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("hostVersions 含无效版本 %q", version)
 		}
 	}
-	if err := validateEntry(m.Entry.Renderer, true); err != nil {
-		return fmt.Errorf("entry.renderer：%w", err)
+	switch m.ExecutionMode {
+	case "", ExecutionModeInline:
+		if err := validateEntry(m.Entry.Renderer, true); err != nil {
+			return fmt.Errorf("entry.renderer：%w", err)
+		}
+		if m.Entry.Frame != "" {
+			return errors.New("entry.frame 仅允许在 executionMode=\"sandbox\" 时声明")
+		}
+	case ExecutionModeSandbox:
+		if m.APIVersion < 2 {
+			return errors.New("executionMode=\"sandbox\" 需要 apiVersion 2")
+		}
+		if err := validateEntry(m.Entry.Frame, true); err != nil {
+			return fmt.Errorf("entry.frame：%w", err)
+		}
+		if m.Entry.Settings != "" {
+			return errors.New("executionMode=\"sandbox\" 不允许声明独立的 entry.settings，请在 entry.frame 中渲染设置页或使用 contributes.settingsSchema")
+		}
+		if m.Entry.Renderer != "" {
+			if err := validateEntry(m.Entry.Renderer, false); err != nil {
+				return fmt.Errorf("entry.renderer：%w", err)
+			}
+		}
+	default:
+		return fmt.Errorf("executionMode 仅支持 inline 或 sandbox，收到 %q", m.ExecutionMode)
 	}
 	if m.Entry.Settings != "" {
 		if err := validateEntry(m.Entry.Settings, false); err != nil {
 			return fmt.Errorf("entry.settings：%w", err)
 		}
 	}
-	if _, err := m.CapabilityGrants(); err != nil {
+	grants, err := m.CapabilityGrants()
+	if err != nil {
 		return err
+	}
+	if m.ExecutionMode == ExecutionModeSandbox {
+		for _, capName := range grants.Names() {
+			if sandboxForbiddenCapabilities[capName] {
+				return fmt.Errorf("executionMode=\"sandbox\" 不允许声明直接 DOM 能力 %q", capName)
+			}
+		}
 	}
 	if m.MinCoreVersion != "" && !coreSemverPattern.MatchString(strings.TrimSpace(m.MinCoreVersion)) {
 		return errors.New("minCoreVersion 必须是 vX.Y.Z 形式")
@@ -597,7 +660,7 @@ func (m Manifest) ValidateFiles(dir string) error {
 	if _, err := os.Stat(filepath.Join(dir, "LICENSE")); err != nil {
 		return errors.New("缺少 LICENSE 文件")
 	}
-	for _, name := range []string{m.Entry.Renderer, m.Entry.Settings} {
+	for _, name := range []string{m.Entry.Renderer, m.Entry.Settings, m.Entry.Frame} {
 		if name == "" {
 			continue
 		}

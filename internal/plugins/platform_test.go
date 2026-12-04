@@ -55,8 +55,8 @@ func TestWindowsElectronMainSurfacesRequirePairedHostSession(t *testing.T) {
 		name, token   string
 		count, status int
 	}{
-		{"renderer", guard.IssueSessionToken(nil), 3, 409},
-		{"direct", guard.PairingToken(), 3, 409},
+		{"renderer", guard.IssueSessionToken(nil), len(PlatformLimitations("windows")), 409},
+		{"direct", guard.PairingToken(), len(PlatformLimitations("windows")), 409},
 		{"native", credentials.SessionToken, 0, 200},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -84,7 +84,7 @@ func TestWindowsPlatformLimitationsPreserveOtherPluginCapabilities(t *testing.T)
 	manager, _ := testManager(t, func() bool { return false })
 	manager.platform = "windows"
 	ctx := context.Background()
-	grants := []string{CapUIEntry, CapUIRightPanel, CapBrowserView, CapCommands}
+	grants := []string{CapUIEntry, CapUIRightPanel, CapUIHUD, CapBrowserView, CapCommands}
 	root := writePluginDir(t, filepath.Join(t.TempDir(), "source"), manifestFor("test.windows", 2, grants), nil)
 	preview, err := manager.Preview(ctx, root)
 	if err != nil || !reflect.DeepEqual(preview.PlatformLimitations, PlatformLimitations("windows")) {
@@ -97,7 +97,7 @@ func TestWindowsPlatformLimitationsPreserveOtherPluginCapabilities(t *testing.T)
 	if err != nil || !reflect.DeepEqual(plugin.PlatformLimitations, preview.PlatformLimitations) {
 		t.Fatalf("enabled plugin: %+v (%v)", plugin, err)
 	}
-	for _, action := range []string{"browser.open", "browser.close", "ui.popout"} {
+	for _, action := range []string{"browser.open", "browser.close", "ui.popout", "ui.hud"} {
 		code, value := callPlugin(t, manager, plugin.Token, action, nil)
 		failure, _ := value["error"].(map[string]any)
 		if code != http.StatusConflict || failure["code"] != "PLATFORM_UNSUPPORTED" || failure["message"] == "" {
@@ -114,5 +114,60 @@ func TestWindowsPlatformLimitationsPreserveOtherPluginCapabilities(t *testing.T)
 	preview, err = manager.Preview(ctx, root)
 	if err != nil || len(preview.PlatformLimitations) != 0 {
 		t.Fatalf("unrelated capabilities: %+v (%v)", preview, err)
+	}
+}
+
+func TestWindowsCompatModeMarksSandboxLimitation(t *testing.T) {
+	manager, _ := testManager(t, func() bool { return false })
+	manager.platform = "windows"
+	sandboxManifest := `{
+		"id": "test.sandbox-win",
+		"name": "Sandbox Win",
+		"version": "1.0.0",
+		"apiVersion": 2,
+		"executionMode": "sandbox",
+		"hostVersions": ["1.*"],
+		"entry": {"frame": "frame.js"},
+		"capabilities": ["ui:right-panel"]
+	}`
+	root := writePluginDir(t, filepath.Join(t.TempDir(), "sandbox"), sandboxManifest, map[string]string{
+		"frame.js": "export function mount() {}\n",
+	})
+	preview, err := manager.Preview(context.Background(), root)
+	if err != nil {
+		t.Fatalf("preview sandbox plugin: %v", err)
+	}
+	hasSandboxLim := false
+	for _, lim := range preview.PlatformLimitations {
+		if lim.Feature == FeatureSandbox {
+			hasSandboxLim = true
+		}
+	}
+	if !hasSandboxLim {
+		t.Fatalf("windows compat mode must report plugin.sandbox limitation, got %+v", preview.PlatformLimitations)
+	}
+	guard := security.New("127.0.0.1:43125")
+	mainToken := guard.IssueSessionToken([]string{"plugins:read", "plugins:write", security.ElectronMainPermission})
+	mux := http.NewServeMux()
+	manager.Register(mux)
+	handler := guard.Wrap(mux)
+	body, err := json.Marshal(map[string]string{"root": root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://"+guard.Host()+APIPrefix+"/plugins/preview", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+mainToken)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("preview with electron-main token failed: %d %s", w.Code, w.Body.String())
+	}
+	var resp PackagePreview
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal preview: %v", err)
+	}
+	if len(resp.PlatformLimitations) != 0 {
+		t.Fatalf("electron-main session must clear plugin.sandbox limitation, got %+v", resp.PlatformLimitations)
 	}
 }

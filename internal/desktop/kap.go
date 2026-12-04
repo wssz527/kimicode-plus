@@ -110,11 +110,14 @@ type NativeQuestion struct {
 }
 
 type NativeApproval struct {
-	ID        string           `json:"id"`
-	Title     string           `json:"title"`
-	Detail    string           `json:"detail,omitempty"`
-	Options   []NativeOption   `json:"options,omitempty"`
-	Questions []NativeQuestion `json:"questions,omitempty"`
+	ID         string           `json:"id"`
+	Title      string           `json:"title"`
+	Detail     string           `json:"detail,omitempty"`
+	ToolCallID string           `json:"toolCallId,omitempty"`
+	ToolName   string           `json:"toolName,omitempty"`
+	ToolInput  any              `json:"toolInput,omitempty"`
+	Options    []NativeOption   `json:"options,omitempty"`
+	Questions  []NativeQuestion `json:"questions,omitempty"`
 }
 
 type NativeTurnMeta struct {
@@ -173,6 +176,18 @@ type kapTransportError struct {
 
 func (e *kapTransportError) Error() string { return e.message }
 func (e *kapTransportError) Unwrap() error { return e.cause }
+
+// kapRequestWasSent reports whether a failed KAP round trip may already have
+// delivered its request to the server. A dial failure never left the machine;
+// a mid-flight break, a read timeout or a deadline that fired while the
+// response body was pending leaves the server-side outcome unknown.
+func kapRequestWasSent(err error) bool {
+	var transport *kapTransportError
+	if errors.As(err, &transport) {
+		return transport.sent
+	}
+	return false
+}
 
 type KAPClient struct {
 	home   string
@@ -567,6 +582,9 @@ func (k *KAPClient) RequestPinnedOrigin(ctx context.Context, expectedOrigin, met
 	if !retryableRequest(ctx, method, err) {
 		return nil, err
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if !injected {
 		base, token, _, err = k.resolvePinnedEndpoint(canonicalExpected)
 		if err != nil {
@@ -594,6 +612,12 @@ func (k *KAPClient) requestWithPrefix(ctx context.Context, prefix, method, path 
 	}
 	if !retryableRequest(ctx, method, err) {
 		return nil, err
+	}
+	// A retryable failure (401 or an unsent connection error) must not turn
+	// into a second POST once the caller's deadline has passed: re-check the
+	// context before rebuilding and executing the request.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	k.invalidate()
 	return k.sendWithPrefix(ctx, prefix, method, path, payload)
@@ -626,6 +650,13 @@ func (k *KAPClient) send(ctx context.Context, method, path string, payload []byt
 }
 
 func (k *KAPClient) sendWithPrefix(ctx context.Context, prefix, method, path string, payload []byte) (json.RawMessage, error) {
+	// Every actual HTTP execution funnels through here, on both the initial
+	// attempt and any retry path: an expired or canceled caller context must
+	// stop before a request is built and sent, so an approval can never be
+	// submitted after its deadline has passed.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	base, token, err := k.endpoint()
 	if err != nil {
 		return nil, err

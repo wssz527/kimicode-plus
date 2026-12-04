@@ -20,24 +20,37 @@ import (
 const automationCooldown = 5 * time.Minute
 
 type automationSnapshot struct {
-	session      NativeSession
-	revision     uint64
-	lastActivity time.Time
-	approvals    int
-	quota        bool
-	goal         json.RawMessage
-	goalKnown    bool
+	session         NativeSession
+	revision        uint64
+	lastActivity    time.Time
+	approvals       int
+	quota           bool
+	quotaTurnID     string
+	quotaDetectedAt string
+	goal            json.RawMessage
+	goalKnown       bool
 }
 
 func snapshotFromCache(cache cachedSession) automationSnapshot {
 	quota := false
+	quotaTurnID := ""
+	quotaDetectedAt := ""
 	if len(cache.turns) > 0 {
 		last := cache.turns[len(cache.turns)-1]
 		quota = last.Error != nil && last.Error.StatusCode == http.StatusTooManyRequests
+		if quota {
+			quotaTurnID = strings.TrimSpace(last.TurnID)
+			quotaDetectedAt = firstNonEmpty(
+				strings.TrimSpace(last.EndedAt),
+				strings.TrimSpace(cache.session.UpdatedAt),
+				cache.lastActivity.UTC().Format(time.RFC3339Nano),
+			)
+		}
 	}
 	return automationSnapshot{
 		session: cache.session, revision: cache.revision, lastActivity: cache.lastActivity,
-		approvals: len(turnApprovals(cache.turns)), quota: quota, goal: append(json.RawMessage(nil), cache.goal...), goalKnown: cache.goalKnown,
+		approvals: len(turnApprovals(cache.turns)), quota: quota, quotaTurnID: quotaTurnID, quotaDetectedAt: quotaDetectedAt,
+		goal: append(json.RawMessage(nil), cache.goal...), goalKnown: cache.goalKnown,
 	}
 }
 
@@ -220,20 +233,32 @@ func (s *NativeService) expireCompactions(ctx context.Context, now time.Time) er
 }
 
 func (s *NativeService) refreshAutomationSnapshot(ctx context.Context, id string, now time.Time) (automationSnapshot, bool, error) {
-	current, ok := s.automationSnapshot(id)
+	s.mu.Lock()
+	curCache, ok := s.cache[id]
 	if !ok {
+		s.mu.Unlock()
 		return automationSnapshot{}, false, nil
 	}
+	s.nextSessionViewSeq++
+	mySeq := s.nextSessionViewSeq
+	current := snapshotFromCache(curCache)
+	s.mu.Unlock()
 	loaded, err := s.readSession(ctx, id)
 	if err != nil {
 		return current, false, err
 	}
 	s.mu.Lock()
 	latest, ok := s.cache[id]
-	if !ok || latest.revision != current.revision {
+	if !ok || latest.revision != current.revision || s.sessionViewSeq[id] > mySeq {
 		s.mu.Unlock()
 		return automationSnapshot{}, false, nil
 	}
+	if s.sessionViewSeq == nil {
+		s.sessionViewSeq = map[string]uint64{}
+	}
+	s.sessionViewSeq[id] = mySeq
+	preserveLiveCacheFields(&loaded, latest, true)
+	loaded.turns = s.filterRemovedTurnsLocked(id, loaded.turns)
 	loaded.revision = latest.revision
 	loaded.lastActivity = latest.lastActivity
 	if loaded.session.UpdatedAt != latest.session.UpdatedAt {

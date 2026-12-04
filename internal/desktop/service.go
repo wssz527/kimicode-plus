@@ -46,18 +46,22 @@ type AddonFeatureState struct {
 }
 
 type cachedSession struct {
-	session      NativeSession
-	turns        []NativeTurn
-	interactions map[string]NativeInteraction
-	tasks        map[string]NativeTask
-	agent        *NativeAgentState
-	todos        []NativeTodoItem
-	notices      []NativeNotice
-	turnsError   string
-	goal         json.RawMessage
-	goalKnown    bool
-	revision     uint64
-	lastActivity time.Time
+	session                 NativeSession
+	turns                   []NativeTurn
+	turnsKnown              bool
+	turnsRevision           uint64
+	interactions            map[string]NativeInteraction
+	tasks               map[string]NativeTask
+	agent               *NativeAgentState
+	todos               []NativeTodoItem
+	notices             []NativeNotice
+	turnsError          string
+	goal                json.RawMessage
+	goalKnown           bool
+	revision                uint64
+	interactionRevision     uint64
+	liveInteractionsCurrent bool
+	lastActivity            time.Time
 }
 
 type NativeService struct {
@@ -69,7 +73,11 @@ type NativeService struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu                    sync.Mutex
+	mu                 sync.Mutex
+	nextSessionViewSeq uint64
+	sessionViewSeq     map[string]uint64
+	removedTurns       map[string]map[string]bool
+	configSaveMu          sync.Mutex
 	automationMu          sync.Mutex
 	featureMu             sync.Mutex
 	cacheMu               sync.Mutex
@@ -136,17 +144,23 @@ type NativeService struct {
 	contractUpdatedAt  string
 	domProbes          map[string]ContractProbe
 
-	vault                     *credentials.Vault
-	accountVault              *credentials.KimiAccountVault
-	accountMu                 sync.Mutex
-	switchMu                  sync.Mutex
-	switchSeq                 uint64
-	switchPauseCount          int
-	pendingSwitch             *pendingSwitchState
-	addFlow                   *AccountAddFlow
-	writeAccountFileHook      func(target string, data []byte) error
-	cliDetector               func(ctx context.Context) bool
-	hostPIDProvider           func() int
+	vault                *credentials.Vault
+	accountVault         *credentials.KimiAccountVault
+	accountMu            sync.Mutex
+	switchMu             sync.Mutex
+	switchSeq            uint64
+	switchPauseCount     int
+	pendingSwitch        *pendingSwitchState
+	addFlow              *AccountAddFlow
+	writeAccountFileHook func(target string, data []byte) error
+	cliDetector          func(ctx context.Context) bool
+	hostPIDProvider      func() int
+	// recoveryDiscovery tracks the last bounded cross-session 429 sweep so a
+	// closed recovery page cannot trigger a session-list request storm.
+	recoveryDiscoveryAt            time.Time
+	recoveryDiscoveryLastStartedAt time.Time
+	recoveryDiscovery              *recoveryDiscoveryState
+
 	codeUsageEndpointOverride string
 
 	idleStateMu     sync.Mutex
@@ -234,7 +248,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	service := &NativeService{db: db, kap: kap, bus: NewEventBus(), cwd: cwd, safe: safe, ctx: ctx, cancel: cancel, cache: map[string]cachedSession{}}
+	service := &NativeService{db: db, kap: kap, bus: NewEventBus(), cwd: cwd, safe: safe, ctx: ctx, cancel: cancel, cache: map[string]cachedSession{}, sessionViewSeq: map[string]uint64{}}
 	service.quota = newQuotaService(service)
 	if kap != nil {
 		kap.SetOnReplayRejected(service.handleReplayRejected)
@@ -448,8 +462,18 @@ func (s *NativeService) handleReplayRejectedGens(kind, sessionID string, agentID
 		}
 	}
 	cb := s.onWatchDropped
+	mainDropped := false
+	for _, aid := range droppedAgents {
+		if aid == "main" {
+			mainDropped = true
+			break
+		}
+	}
 	s.watchMu.Unlock()
 	s.watchOpMu.Unlock()
+	if mainDropped && sid != "" {
+		s.invalidateLiveInteractions(sid)
+	}
 	if shouldNotify && cb != nil {
 		cb(kind, sid, droppedAgents, taskID)
 	}
@@ -650,7 +674,7 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		}
 		return s.kap.WaitSession(ctx, stringInput(input, "id"), timeoutMS)
 	case "sessions.continue":
-		return s.kap.ContinueSession(ctx, stringInput(input, "id"))
+		return s.continueSession(ctx, input)
 	case "tools.list":
 		sid := stringInput(input, "sessionId")
 		if sid == "" {
@@ -734,8 +758,14 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 	case "sessions.create":
 		return s.createSession(ctx, input)
 	case "sessions.send":
-		_, err := s.sendPrompt(ctx, input)
-		return map[string]any{"sessionId": stringInput(input, "id")}, err
+		value, err := s.sendPrompt(ctx, input)
+		res := map[string]any{"sessionId": stringInput(input, "id")}
+		if ids, ok := value.(map[string]any); ok && err == nil {
+			for key, id := range ids {
+				res[key] = id
+			}
+		}
+		return res, err
 	case "session.watch":
 		id := stringInput(input, "id")
 		// The read and the subscribe fail for different reasons and must not be
@@ -795,9 +825,34 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		if err := json.Unmarshal(payload, &wrapper); err != nil {
 			return nil, errors.New("需要非空配置补丁")
 		}
+		// expectedDefaultModel rides outside the patch: it names the default
+		// model the caller saw when it built its edit, so a concurrent writer
+		// that moved or cleared the default turns this save into a conflict
+		// instead of a silent overwrite.
+		var concurrency struct {
+			ExpectedDefaultModel *string `json:"expectedDefaultModel"`
+		}
+		if err := json.Unmarshal(payload, &concurrency); err != nil {
+			return nil, errors.New("需要非空配置补丁")
+		}
 		var patch map[string]any
 		if err := json.Unmarshal(wrapper.Patch, &patch); err != nil || len(patch) == 0 {
 			return nil, errors.New("需要非空配置补丁")
+		}
+		s.configSaveMu.Lock()
+		defer s.configSaveMu.Unlock()
+		if concurrency.ExpectedDefaultModel != nil {
+			current, err := s.currentDefaultModel(ctx, patch)
+			if err != nil {
+				return nil, err
+			}
+			if current != *concurrency.ExpectedDefaultModel {
+				return nil, &NativeError{
+					Code:    "CONFIG_CONFLICT",
+					Message: "默认模型已被并发修改（当前 " + modelOrNone(current) + "，期望 " + modelOrNone(*concurrency.ExpectedDefaultModel) + "），已拒绝覆写；请重新读取配置后再保存",
+					Status:  http.StatusConflict,
+				}
+			}
 		}
 		raw, err := s.kap.Request(ctx, http.MethodPost, "/config", wrapper.Patch)
 		if err != nil {
@@ -907,8 +962,8 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 	case "keepalive.session.set":
 		return s.setSessionKeepAlive(ctx, input)
 	case "recovery.get":
-		settings, err := s.automationSettings(ctx)
-		return settings.Recovery, err
+		force, _ := input["force"].(bool)
+		return s.recoveryView(ctx, force)
 	case "recovery.set":
 		return s.setRecovery(ctx, payload)
 	case "recovery.watch":
@@ -1134,33 +1189,179 @@ func (s *NativeService) readSession(ctx context.Context, id string) (cachedSessi
 			goal = raw
 		}
 	}
-	return cachedSession{session: session, turns: turns, goal: goal, goalKnown: goalKnown}, nil
+	return cachedSession{session: session, turns: turns, turnsKnown: true, goal: goal, goalKnown: goalKnown}, nil
+}
+
+// preserveLiveCacheFields carries live-stream-derived fields across HTTP
+// cold-read writebacks because readSession only hydrates session/turns/goal.
+func preserveLiveCacheFields(loaded *cachedSession, prev cachedSession, keepActiveInteractions bool) {
+	loaded.interactionRevision = prev.interactionRevision
+	loaded.liveInteractionsCurrent = prev.liveInteractionsCurrent
+	if keepActiveInteractions {
+		loaded.interactions = prev.interactions
+	} else {
+		loaded.interactions = retainEndedInteractions(prev.interactions)
+	}
+	loaded.tasks = prev.tasks
+	loaded.agent = prev.agent
+	loaded.todos = prev.todos
+	loaded.notices = prev.notices
+	loaded.turnsError = prev.turnsError
+	loaded.turnsRevision = prev.turnsRevision
+}
+
+func (s *NativeService) recordRemovedTurnsLocked(sessionID string, turnIDs []string) {
+	if sessionID == "" || len(turnIDs) == 0 {
+		return
+	}
+	if s.removedTurns == nil {
+		s.removedTurns = map[string]map[string]bool{}
+	}
+	set := s.removedTurns[sessionID]
+	if set == nil {
+		if len(s.removedTurns) >= 1024 {
+			for sid := range s.removedTurns {
+				if _, active := s.cache[sid]; !active && sid != sessionID {
+					delete(s.removedTurns, sid)
+					if len(s.removedTurns) < 1024 {
+						break
+					}
+				}
+			}
+		}
+		set = map[string]bool{}
+		s.removedTurns[sessionID] = set
+	}
+	for _, tid := range turnIDs {
+		if tid != "" {
+			set[tid] = true
+		}
+	}
+}
+
+func (s *NativeService) isTurnRemovedLocked(sessionID, turnID string) bool {
+	if sessionID == "" || turnID == "" || s.removedTurns == nil {
+		return false
+	}
+	return s.removedTurns[sessionID][turnID]
+}
+
+func filterRemovedTurns(turns []NativeTurn, removed map[string]bool) []NativeTurn {
+	if len(removed) == 0 || len(turns) == 0 {
+		return turns
+	}
+	kept := make([]NativeTurn, 0, len(turns))
+	for _, turn := range turns {
+		if !removed[turn.TurnID] {
+			kept = append(kept, turn)
+		}
+	}
+	return kept
+}
+
+func (s *NativeService) filterRemovedTurnsLocked(sessionID string, turns []NativeTurn) []NativeTurn {
+	return filterRemovedTurns(turns, s.removedTurns[sessionID])
 }
 
 func (s *NativeService) sessionView(ctx context.Context, id string) (SessionView, error) {
 	if id == "" {
 		return SessionView{}, errors.New("缺少会话 ID")
 	}
+	s.mu.Lock()
+	s.nextSessionViewSeq++
+	mySeq := s.nextSessionViewSeq
+	startCache := s.cache[id]
+	startRevision := startCache.revision
+	startTurnsRev := startCache.turnsRevision
+	startInteractionRev := startCache.interactionRevision
+	startPending := startCache.session.PendingInteraction
+	startInterLen := len(startCache.interactions)
+	s.mu.Unlock()
 	loaded, err := s.readSession(ctx, id)
 	if err != nil {
 		return SessionView{}, err
 	}
+	held := s.mainAgentHeld(id)
 	s.mu.Lock()
-	previous := s.cache[id]
+	previous, hasPrevious := s.cache[id]
+	if s.sessionViewSeq[id] > mySeq {
+		if hasPrevious {
+			s.mu.Unlock()
+			return sessionViewFromCache(previous), nil
+		}
+		loaded.turns = s.filterRemovedTurnsLocked(id, loaded.turns)
+		s.mu.Unlock()
+		return sessionViewFromCache(loaded), nil
+	}
+	if s.sessionViewSeq == nil {
+		s.sessionViewSeq = map[string]uint64{}
+	}
+	s.sessionViewSeq[id] = mySeq
+	removedTurns := s.removedTurns[id]
+	if held && previous.revision != startRevision && (startRevision > 0 || previous.session.ID != "") {
+		// Live WebSocket frames (turn.started/turn.ended/turns/interaction.*)
+		// advanced the held session while readSession was in flight. Keep the
+		// newer live state intact and only backfill fields live frames may not
+		// have delivered yet (goal, or turns if still empty).
+		changed := false
+		if !previous.goalKnown && loaded.goalKnown {
+			previous.goal = loaded.goal
+			previous.goalKnown = true
+			changed = true
+		}
+		if !previous.turnsKnown && len(previous.turns) == 0 && loaded.turnsKnown && len(loaded.turns) > 0 && previous.turnsError == "" {
+			previous.turns = filterRemovedTurns(loaded.turns, removedTurns)
+			previous.turnsKnown = true
+			changed = true
+		}
+		if changed {
+			s.cache[id] = previous
+		}
+		s.mu.Unlock()
+		return sessionViewFromCache(previous), nil
+	}
 	loaded.revision = previous.revision + 1
-	loaded.interactions = previous.interactions
-	loaded.tasks = previous.tasks
-	loaded.agent = previous.agent
-	loaded.todos = previous.todos
-	loaded.notices = previous.notices
-	loaded.turnsError = previous.turnsError
+	preserveLiveCacheFields(&loaded, previous, true)
+	if len(removedTurns) > 0 {
+		loaded.turns = filterRemovedTurns(loaded.turns, removedTurns)
+	}
+	if previous.turnsRevision != startTurnsRev && len(previous.turns) > 0 {
+		seen := make(map[string]bool, len(loaded.turns))
+		for _, turn := range loaded.turns {
+			seen[turn.TurnID] = true
+		}
+		for _, turn := range previous.turns {
+			if !seen[turn.TurnID] && !removedTurns[turn.TurnID] {
+				loaded.turns = append(loaded.turns, turn)
+				seen[turn.TurnID] = true
+			}
+		}
+	}
 	loaded.lastActivity = time.Now().UTC()
+	liveInteractionAdvanced := previous.interactionRevision != startInteractionRev ||
+		(previous.revision != startRevision && (previous.session.PendingInteraction != startPending || len(previous.interactions) != startInterLen))
+	if liveInteractionAdvanced && held {
+		// A live interaction frame landed while readSession was in flight and the
+		// main agent stream is still held: keep both new pending interactions and
+		// live transitions to "none" so an older HTTP snapshot cannot resurrect an
+		// ended approval or erase a new one. If main was unwatched mid-flight,
+		// fall through to the !held branch so known-ended interactions stay
+		// filtered while any newer HTTP approval can still surface.
+		loaded.liveInteractionsCurrent = true
+		if previous.session.PendingInteraction != "" {
+			loaded.session.PendingInteraction = previous.session.PendingInteraction
+		}
+	} else if loaded.session.PendingInteraction == "none" || loaded.session.PendingInteraction == "" {
+		loaded.interactions = retainEndedInteractions(previous.interactions)
+		if !held {
+			loaded.liveInteractionsCurrent = false
+		}
+	} else if !held {
+		loaded.liveInteractionsCurrent = false
+		loaded.interactions = retainEndedInteractions(previous.interactions)
+	}
 	s.cache[id] = loaded
 	s.mu.Unlock()
-	// A read does not subscribe: watching is an explicit, reference-counted
-	// decision, so a plugin that only looks at a session never holds the
-	// official event stream open. The v1 `sessions.view` capability still works;
-	// it just no longer changes the watch set as a side effect.
 	return sessionViewFromCache(loaded), nil
 }
 
@@ -1346,14 +1547,25 @@ func (s *NativeService) UnwatchSessionAgents(id string, agentIDs []string) {
 		}
 	}
 	empty := s.watchRefs[id] == 0 && !s.internalWatches[id]
+	dropMain := false
+	for _, aid := range droppedAgents {
+		if aid == "main" {
+			dropMain = true
+			break
+		}
+	}
 	s.watchMu.Unlock()
 	if released == 0 {
 		return
 	}
 	if empty {
 		s.kap.Unwatch(id)
+		s.invalidateLiveInteractions(id)
 	} else if len(droppedAgents) > 0 {
 		s.kap.UnwatchAgents(id, droppedAgents)
+		if dropMain {
+			s.invalidateLiveInteractions(id)
+		}
 	}
 }
 
@@ -1399,8 +1611,10 @@ func (s *NativeService) releaseRef(id string, internal bool) {
 	}
 	if empty {
 		s.kap.Unwatch(id)
+		s.invalidateLiveInteractions(id)
 	} else if dropMain {
 		s.kap.UnwatchAgents(id, []string{"main"})
+		s.invalidateLiveInteractions(id)
 	}
 }
 
@@ -1574,6 +1788,30 @@ func (s *NativeService) sessionHeld(id string) bool {
 	return s.watchRefs[id] > 0 || s.internalWatches[id]
 }
 
+// mainAgentHeld reports whether the main agent's event stream (which carries
+// primary approval interaction frames) is currently subscribed.
+func (s *NativeService) mainAgentHeld(id string) bool {
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	if s.internalWatches[id] {
+		return true
+	}
+	if agents := s.agentWatchRefs[id]; agents != nil && agents["main"] > 0 {
+		return true
+	}
+	return false
+}
+
+func (s *NativeService) invalidateLiveInteractions(id string) {
+	s.mu.Lock()
+	if cur, ok := s.cache[id]; ok {
+		cur.liveInteractionsCurrent = false
+		cur.interactions = retainEndedInteractions(cur.interactions)
+		s.cache[id] = cur
+	}
+	s.mu.Unlock()
+}
+
 func (s *NativeService) sessionTasks(ctx context.Context, sessionID, statusFilter string) (map[string]any, error) {
 	id := strings.TrimSpace(sessionID)
 	if id == "" {
@@ -1701,7 +1939,15 @@ func sessionViewFromCache(cache cachedSession) SessionView {
 			Retry:        turn.Retry,
 		})
 	}
-	approvals := turnApprovalsWithInteractions(cache.turns, cache.interactions)
+	hasActiveLive := hasActiveLiveInteractions(cache.interactions)
+	suppressTurnApprovals := cache.session.PendingInteraction == "none" && !hasActiveLive
+	var approvals []NativeApproval
+	if suppressTurnApprovals {
+		approvals = []NativeApproval{}
+	} else {
+		liveAuthoritative := cache.liveInteractionsCurrent
+		approvals = turnApprovalsWithInteractions(cache.turns, cache.interactions, liveAuthoritative)
+	}
 	return SessionView{
 		Session:    cache.session,
 		Messages:   messages,
@@ -1822,11 +2068,36 @@ func boundedToolValue(value any) any {
 	return value
 }
 
-func turnApprovals(turns []NativeTurn) []NativeApproval {
-	return turnApprovalsWithInteractions(turns, nil)
+func hasActiveLiveInteractions(interactions map[string]NativeInteraction) bool {
+	for _, item := range interactions {
+		if item.Status != "ended" {
+			return true
+		}
+	}
+	return false
 }
 
-func turnApprovalsWithInteractions(turns []NativeTurn, interactions map[string]NativeInteraction) []NativeApproval {
+func retainEndedInteractions(interactions map[string]NativeInteraction) map[string]NativeInteraction {
+	if len(interactions) == 0 {
+		return nil
+	}
+	var ended map[string]NativeInteraction
+	for id, item := range interactions {
+		if item.Status == "ended" {
+			if ended == nil {
+				ended = make(map[string]NativeInteraction)
+			}
+			ended[id] = item
+		}
+	}
+	return ended
+}
+
+func turnApprovals(turns []NativeTurn) []NativeApproval {
+	return turnApprovalsWithInteractions(turns, nil, false)
+}
+
+func turnApprovalsWithInteractions(turns []NativeTurn, interactions map[string]NativeInteraction, liveAuthoritative bool) []NativeApproval {
 	approvals := []NativeApproval{}
 	seen := map[string]bool{}
 	for _, turn := range turns {
@@ -1834,7 +2105,10 @@ func turnApprovalsWithInteractions(turns []NativeTurn, interactions map[string]N
 			if item.Type != "tool_call" || item.InteractionID == "" || item.Status == "ended" || seen[item.InteractionID] {
 				continue
 			}
-			interaction := interactions[item.InteractionID]
+			interaction, hasLive := interactions[item.InteractionID]
+			if liveAuthoritative && !hasLive {
+				continue
+			}
 			if interaction.Status == "ended" || interaction.Kind == "question" {
 				continue
 			}
@@ -1845,6 +2119,9 @@ func turnApprovalsWithInteractions(turns []NativeTurn, interactions map[string]N
 			if item.InputText != "" && !approval.pendingPlan {
 				approval.Detail = boundedText(item.InputText, 4000)
 			}
+			approval.ToolCallID = item.ItemID
+			approval.ToolName = item.Name
+			approval.ToolInput = item.Input
 			seen[item.InteractionID] = true
 			approvals = append(approvals, approval.NativeApproval)
 		}
@@ -1865,7 +2142,9 @@ func turnApprovalsWithInteractions(turns []NativeTurn, interactions map[string]N
 				approvals = append(approvals, NativeApproval{ID: id, Title: "需要你的回答", Questions: item.Request.Questions})
 			}
 		case "approval":
-			approvals = append(approvals, nativeApproval(id, item.Request.ToolName, item.Request.Action, item.Request.Display).NativeApproval)
+			entry := nativeApproval(id, item.Request.ToolName, item.Request.Action, item.Request.Display).NativeApproval
+			entry.ToolName = item.Request.ToolName
+			approvals = append(approvals, entry)
 		}
 	}
 	return approvals
@@ -1965,30 +2244,50 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 	}
 	isSubagent := frame.AgentID != "" && frame.AgentID != "main"
 	if isSubagent {
+		s.mu.Lock()
+		frameTurnID := frame.TurnID
+		if frameTurnID == "" {
+			frameTurnID = frame.Turn.TurnID
+		}
+		if frameTurnID != "" && s.isTurnRemovedLocked(frame.SessionID, frameTurnID) {
+			s.mu.Unlock()
+			return
+		}
 		if frame.Type == "task" || frame.Type == "task.list" {
-			s.mu.Lock()
 			if cache, ok := s.cache[frame.SessionID]; ok {
 				applyTaskFrameToCache(&cache, frame)
 				cache.revision++
 				cache.lastActivity = time.Now().UTC()
 				s.cache[frame.SessionID] = cache
-				s.mu.Unlock()
 				s.bus.Publish("session:"+frame.SessionID, sessionViewFromCache(cache))
-			} else {
-				s.mu.Unlock()
 			}
 		}
 		s.publishActivity(frame)
+		s.mu.Unlock()
 		return
 	}
 	s.mu.Lock()
+	if frame.Type == "turns.removed" {
+		s.recordRemovedTurnsLocked(frame.SessionID, frame.TurnIDs)
+	} else {
+		frameTurnID := frame.TurnID
+		if frameTurnID == "" {
+			frameTurnID = frame.Turn.TurnID
+		}
+		if frameTurnID != "" && s.isTurnRemovedLocked(frame.SessionID, frameTurnID) {
+			s.mu.Unlock()
+			return
+		}
+	}
 	cache, ok := s.cache[frame.SessionID]
 	if ok {
 		cache.revision++
 		cache.lastActivity = time.Now().UTC()
 		switch frame.Type {
 		case "turns":
-			cache.turns = frame.Turns
+			cache.turns = s.filterRemovedTurnsLocked(frame.SessionID, frame.Turns)
+			cache.turnsKnown = true
+			cache.turnsRevision++
 			cache.turnsError = ""
 		case "turns.failed":
 			cache.turnsError = frame.Msg
@@ -1997,6 +2296,8 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			}
 		case "turn.started", "turn.ended":
 			cache.turns = slices.Clone(cache.turns)
+			cache.turnsKnown = true
+			cache.turnsRevision++
 			found := false
 			for index := range cache.turns {
 				if cache.turns[index].TurnID == frame.Turn.TurnID {
@@ -2028,7 +2329,8 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			} else {
 				cache.session.Activity = "idle"
 				cache.session.PendingInteraction = "none"
-				cache.interactions = nil
+				cache.interactions = retainEndedInteractions(cache.interactions)
+				cache.liveInteractionsCurrent = false
 			}
 		case "turn.updated":
 			for index := range cache.turns {
@@ -2068,6 +2370,8 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					cache.interactions = maps.Clone(cache.interactions)
 				}
 				cache.interactions[frame.NativeInteraction.ID] = frame.NativeInteraction
+				cache.interactionRevision++
+				cache.liveInteractionsCurrent = true
 				pendingKind := "none"
 				for _, item := range cache.interactions {
 					if item.Status != "ended" {
@@ -2176,8 +2480,11 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		case "turns.removed":
 			removed := map[string]bool{}
 			for _, id := range frame.TurnIDs {
-				removed[id] = true
+				if id != "" {
+					removed[id] = true
+				}
 			}
+			s.recordRemovedTurnsLocked(frame.SessionID, frame.TurnIDs)
 			kept := make([]NativeTurn, 0, len(cache.turns))
 			for _, turn := range cache.turns {
 				if !removed[turn.TurnID] {
@@ -2185,24 +2492,24 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				}
 			}
 			cache.turns = kept
+			cache.turnsKnown = true
+			cache.turnsRevision++
 		case "goal":
 			cache.goal = frame.Goal
 			cache.goalKnown = true
 		}
 		s.cache[frame.SessionID] = cache
+		s.bus.Publish("session:"+frame.SessionID, sessionViewFromCache(cache))
 	}
+	s.publishActivity(frame)
 	s.mu.Unlock()
 	if frame.Type == "compaction.completed" || frame.Type == "compaction.cancelled" || frame.Type == "compaction.blocked" {
 		s.finishCompaction(frame)
 	}
 	s.noteUserMessageFromFrame(frame)
-	if ok {
-		s.bus.Publish("session:"+frame.SessionID, sessionViewFromCache(cache))
+	if ok && frame.Type == "turn.ended" && frame.Turn.Error != nil && frame.Turn.Error.StatusCode == http.StatusTooManyRequests {
+		s.publishRateLimitedEvent(frame.SessionID)
 	}
-	// A counters-only stream for the Monitor panel. It is published outside the
-	// lock above because the panel must not be able to keep the session cache
-	// locked while it renders.
-	s.publishActivity(frame)
 }
 
 func applyTaskFrameToCache(cache *cachedSession, frame NativeFrame) {
@@ -2448,6 +2755,15 @@ func (s *NativeService) sendPrompt(ctx context.Context, input map[string]any) (a
 	if err == nil && !isKeepAlivePrompt(text) {
 		s.noteUserMessage(ctx, id, sentAt)
 	}
+	if err == nil {
+		// The turn/prompt identity the official answer carries lets the relay
+		// bind its continuation to the exact turn instead of guessing from the
+		// transcript; passing it through costs nothing and keeps backward
+		// compatibility for callers that ignore it.
+		if ids := passthroughTurnIdentifier(raw); ids != nil {
+			return ids, nil
+		}
+	}
 	return rawAsAny(raw), err
 }
 
@@ -2486,9 +2802,135 @@ func (s *NativeService) reply(ctx context.Context, input map[string]any) (any, e
 	if body == nil {
 		return nil, errors.New("审批或提问回复格式无效")
 	}
+	var callCtx context.Context = ctx
+	var approvalDeadline time.Time
+	if deadline, hasDeadline, err := parseApprovalDeadline(input["expiresAt"]); err != nil {
+		return nil, &NativeError{Code: "INVALID_EXPIRES_AT", Message: "审批截止时间格式无效", Status: http.StatusBadRequest}
+	} else if hasDeadline {
+		if !time.Now().Before(deadline) {
+			return nil, &NativeError{Code: "APPROVAL_EXPIRED", Message: "临时授权已过期，已拒绝提交审批", Status: http.StatusConflict}
+		}
+		approvalDeadline = deadline
+		// The deadline travels with the request context, so the approval cannot
+		// be submitted after it has passed even when the KAP call hangs or
+		// retries: the client enforces the expiry, not just the server.
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
 	s.touchSession(id)
-	raw, err := s.kap.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/interactions/"+url.PathEscape(interaction), body)
+	raw, err := s.kap.Request(callCtx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/interactions/"+url.PathEscape(interaction), body)
+	if err != nil && !approvalDeadline.IsZero() {
+		if deadlineErr := classifyApprovalDeadlineFailure(ctx, callCtx, err); deadlineErr != nil {
+			return nil, deadlineErr
+		}
+	}
 	return rawAsAny(raw), err
+}
+
+// classifyApprovalDeadlineFailure maps an approval POST failure that raced the
+// pass deadline onto the two distinct outcomes a caller must not confuse:
+//
+//   - the deadline fired before the request ever left (determined unsent: the
+//     pre-send checks in sendWithPrefix/requestWithPrefix, an unsent dial
+//     failure, or the retry gate refusing a second POST) — 409
+//     APPROVAL_EXPIRED, the approval was not submitted;
+//   - the request may already be at the official service and the deadline
+//     fired while waiting for the answer — 504 APPROVAL_OUTCOME_UNKNOWN,
+//     because the server may still have accepted the approval. The caller must
+//     re-check the session state and must never claim "submission refused".
+//
+// A parent-context cancellation (the caller's own timeout, not the approval
+// deadline) is left untouched so it reports as the ordinary cancellation.
+func classifyApprovalDeadlineFailure(parent, callCtx context.Context, err error) error {
+	if parent.Err() != nil {
+		// The caller's own context ended first: report that, not an approval
+		// expiry the caller did not observe.
+		return nil
+	}
+	deadlineTriggered := callCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || isContextDeadlineCanceled(err)
+	if !deadlineTriggered {
+		return nil
+	}
+	// The retry gate returns the bare context error when it refuses a second
+	// POST after the deadline; a dial failure after the deadline fired is
+	// equally determined-unsent. Anything the transport marks `sent` leaves the
+	// outcome unknown.
+	if kapRequestWasSent(err) {
+		return &NativeError{
+			Code:    "APPROVAL_OUTCOME_UNKNOWN",
+			Message: "审批请求已发出，但未在授权时限内收到结果，结果未知；请核对会话实际状态后再操作，切勿假称审批已拒绝提交",
+			Status:  http.StatusGatewayTimeout,
+		}
+	}
+	return &NativeError{Code: "APPROVAL_EXPIRED", Message: "临时授权已过期，已拒绝提交审批", Status: http.StatusConflict}
+}
+
+// isContextDeadlineCanceled recognizes the transport-layer spelling of an
+// expired request context that net/http answers with.
+func isContextDeadlineCanceled(err error) bool {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(urlErr.Error()), "context deadline exceeded")
+}
+
+func parseApprovalDeadline(raw any) (time.Time, bool, error) {
+	if raw == nil {
+		return time.Time{}, false, nil
+	}
+	switch typed := raw.(type) {
+	case string:
+		trimmed := strings.TrimSpace(typed)
+		if trimmed == "" {
+			return time.Time{}, false, nil
+		}
+		if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+			return parsed, true, nil
+		}
+		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+			return parsed, true, nil
+		}
+		return time.Time{}, true, errors.New("invalid rfc3339 deadline")
+	case float64:
+		if typed <= 0 || typed != typed {
+			return time.Time{}, true, errors.New("invalid numeric deadline")
+		}
+		if typed >= 1e11 {
+			return time.UnixMilli(int64(typed)), true, nil
+		}
+		return time.Unix(int64(typed), 0), true, nil
+	case int64:
+		if typed <= 0 {
+			return time.Time{}, true, errors.New("invalid int64 deadline")
+		}
+		if typed >= 1e11 {
+			return time.UnixMilli(typed), true, nil
+		}
+		return time.Unix(typed, 0), true, nil
+	case int:
+		if typed <= 0 {
+			return time.Time{}, true, errors.New("invalid int deadline")
+		}
+		if int64(typed) >= 1e11 {
+			return time.UnixMilli(int64(typed)), true, nil
+		}
+		return time.Unix(int64(typed), 0), true, nil
+	case json.Number:
+		if v, err := typed.Int64(); err == nil {
+			if v <= 0 {
+				return time.Time{}, true, errors.New("invalid number deadline")
+			}
+			if v >= 1e11 {
+				return time.UnixMilli(v), true, nil
+			}
+			return time.Unix(v, 0), true, nil
+		}
+		return time.Time{}, true, errors.New("invalid number deadline")
+	default:
+		return time.Time{}, true, errors.New("unsupported deadline type")
+	}
 }
 
 // approvalDecision accepts only the three documented decisions. An unknown
@@ -2547,10 +2989,17 @@ func (s *NativeService) handoff(ctx context.Context, input map[string]any) (map[
 	if !created {
 		delete(input, "model")
 	}
-	if _, err = s.sendPrompt(ctx, input); err != nil {
-		return nil, err
+	sent := map[string]any{"sessionId": id, "created": created}
+	if sendValue, sendErr := s.sendPrompt(ctx, input); sendErr != nil {
+		return nil, sendErr
+	} else if ids, ok := sendValue.(map[string]any); ok && len(ids) > 0 {
+		// Forward the turn identity the prompt send extracted; handoff.commit
+		// callers get the same binding without a second transcript read.
+		for key, value := range ids {
+			sent[key] = value
+		}
 	}
-	return map[string]any{"sessionId": id, "created": created}, nil
+	return sent, nil
 }
 
 // handoffNewSession validates what a handoff may choose for a new session. The
@@ -2599,6 +3048,98 @@ func (s *NativeService) handoffNewSession(ctx context.Context, input map[string]
 		title = "规划交接"
 	}
 	return cwd, model, title, nil
+}
+
+// passthroughTurnIdentifier augments a KAP answer with the normalized
+// turn/prompt/request identity fields the relay layer binds continuations
+// with. The original answer map is copied and the canonical names are added —
+// nothing the official service returned is dropped or overwritten, so legacy
+// consumers (the scheduler's user_message_id receipt, for instance) keep
+// reading the exact fields they always did.
+func passthroughTurnIdentifier(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil || decoded == nil {
+		return nil
+	}
+	extracted := map[string]any{}
+	for _, group := range []struct {
+		out string
+		in  []string
+	}{
+		{"turnId", []string{"turnId", "turn_id"}},
+		{"promptId", []string{"promptId", "prompt_id"}},
+		{"requestId", []string{"requestId", "request_id"}},
+	} {
+		for _, key := range group.in {
+			if text := decodedString(decoded, key); text != "" {
+				extracted[group.out] = text
+				break
+			}
+		}
+	}
+	if len(extracted) == 0 {
+		return decoded
+	}
+	augmented := make(map[string]any, len(decoded)+len(extracted))
+	for key, value := range decoded {
+		augmented[key] = value
+	}
+	for key, value := range extracted {
+		augmented[key] = value
+	}
+	return augmented
+}
+
+func decodedString(decoded map[string]any, key string) string {
+	text, _ := decoded[key].(string)
+	return strings.TrimSpace(text)
+}
+
+// currentDefaultModel reads the default model targeted by patch under the
+// caller's configSaveMu lock: root default_model/defaultModel/model by default,
+// or secondary_model when the patch updates secondary_model without a root key.
+func (s *NativeService) currentDefaultModel(ctx context.Context, patch map[string]any) (string, error) {
+	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
+	if err != nil {
+		return "", err
+	}
+	var parsed map[string]any
+	if json.Unmarshal(raw, &parsed) != nil {
+		return "", nil
+	}
+	_, hasRootDefault := patch["default_model"]
+	if !hasRootDefault {
+		_, hasRootDefault = patch["defaultModel"]
+	}
+	if !hasRootDefault {
+		_, hasRootDefault = patch["model"]
+	}
+	_, targetsSecondary := patch["secondary_model"]
+	if targetsSecondary && !hasRootDefault {
+		if secondary, ok := parsed["secondary_model"].(map[string]any); ok {
+			for _, key := range []string{"defaultModel", "default_model", "model"} {
+				if text := decodedString(secondary, key); text != "" {
+					return text, nil
+				}
+			}
+		}
+	}
+	for _, key := range []string{"default_model", "defaultModel", "model"} {
+		if text := decodedString(parsed, key); text != "" {
+			return text, nil
+		}
+	}
+	return "", nil
+}
+
+func modelOrNone(model string) string {
+	if strings.TrimSpace(model) == "" {
+		return "空"
+	}
+	return strings.TrimSpace(model)
 }
 
 type limitedBuffer struct {

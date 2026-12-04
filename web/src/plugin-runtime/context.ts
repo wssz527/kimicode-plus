@@ -1,5 +1,6 @@
 import type {
   BrowserViewBounds,
+  BridgeCallOptions,
   Cleanup,
   Disposable,
   EntryDefinition,
@@ -70,4 +71,8 @@ export interface SlotElement {
   append(child: HTMLElement): void;
 }
 
-export type RuntimeRequest = (path: string, body: unknown) => Promise<unknown>;
+export type RuntimeRequest = (
+  path: string,
+  body: unknown,
+  callOptions?: BridgeCallOptions,
+) => Promise<unknown>;

@@ -29,18 +29,32 @@ type CompactionSettings struct {
 }
 
 type RecoveryEntry struct {
-	ID     string `json:"id"`
-	Kind   string `json:"kind"`
-	Title  string `json:"title"`
-	Status string `json:"status"`
-	NextAt string `json:"nextAt,omitempty"`
-	Note   string `json:"note,omitempty"`
+	ID              string `json:"id"`
+	Kind            string `json:"kind"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	NextAt          string `json:"nextAt,omitempty"`
+	Note            string `json:"note,omitempty"`
+	TurnID          string `json:"turnId,omitempty"`
+	ContextRevision string `json:"contextRevision,omitempty"`
+	DetectedAt      string `json:"detectedAt,omitempty"`
+}
+
+type RateLimitedSession struct {
+	SessionID       string `json:"sessionId"`
+	Title           string `json:"title,omitempty"`
+	TurnID          string `json:"turnId,omitempty"`
+	ContextRevision string `json:"contextRevision,omitempty"`
+	DetectedAt      string `json:"detectedAt,omitempty"`
+	Status          string `json:"status"`
+	Note            string `json:"note,omitempty"`
 }
 
 type RecoverySettings struct {
-	Enabled         bool            `json:"enabled"`
-	IntervalSeconds int             `json:"intervalSeconds"`
-	Entries         []RecoveryEntry `json:"entries"`
+	Enabled             bool                 `json:"enabled"`
+	IntervalSeconds     int                  `json:"intervalSeconds"`
+	Entries             []RecoveryEntry      `json:"entries"`
+	RateLimitedSessions []RateLimitedSession `json:"rateLimitedSessions,omitempty"`
 }
 
 type AutomationSettings struct {
@@ -118,6 +132,7 @@ func (s *NativeService) storeAutomationSettings(ctx context.Context, settings Au
 	if settings.Recovery.Entries == nil {
 		settings.Recovery.Entries = []RecoveryEntry{}
 	}
+	settings.Recovery.RateLimitedSessions = nil
 	settings.KeepAlive.Enabled = false
 	data, err := json.Marshal(settings)
 	if err != nil {
@@ -128,6 +143,7 @@ func (s *NativeService) storeAutomationSettings(ctx context.Context, settings Au
 }
 
 func (s *NativeService) publishAutomationSettings(settings AutomationSettings) {
+	settings.Recovery = s.enrichRecoverySettings(settings.Recovery)
 	s.bus.Publish("automation", settings)
 	s.bus.Publish("recovery", settings.Recovery)
 }

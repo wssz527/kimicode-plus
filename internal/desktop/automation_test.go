@@ -70,7 +70,9 @@ func automationTestSessionHandler(t *testing.T, session map[string]any, turns []
 		if r.Method == http.MethodPost {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			onPost(r.URL.Path, body)
+			if onPost != nil {
+				onPost(r.URL.Path, body)
+			}
 			writeNativeTestEnvelope(w, map[string]any{})
 			return
 		}

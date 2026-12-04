@@ -29,6 +29,9 @@ def make_local_plugin(folder, plugin_id, name='Local acceptance plugin', capabil
 OFFICIAL_GUIDANCE = {
     'kimicode-plus.kct', 'kimicode-plus.monitor', 'kimicode-plus.planner', 'kimicode-plus.scheduler',
     'kimicode-plus.agent-config', 'kimicode-plus.accounts', 'kimicode-plus.cache-guard', 'kimicode-plus.model-config',
+    'kimicode-plus.cockpit', 'kimicode-plus.guard', 'kimicode-plus.relay', 'kimicode-plus.ledger',
+    'kimicode-plus.notifier', 'kimicode-plus.diagnostics', 'kimicode-plus.pet', 'kimicode-plus.pass',
+    'kimicode-plus.profiles', 'kimicode-plus.tweaks', 'kimicode-plus.worktree', 'kimicode-plus.snippets',
 }
 
 
@@ -46,7 +49,7 @@ def verify_plugins(core, results, folder):
     assert not missing, missing
     for entry in updates['items'].values():
         assert entry['installed'] is False, entry
-    results.append('offline official guidance offers all 8 official plugins for on-demand install')
+    results.append('offline official guidance offers all 20 official plugins for on-demand install')
 
     enabled_plugins = []
     local = 'acceptance.local'
