@@ -45,1091 +45,257 @@ const HISTORY_RANGES = ["24h", "7d", "30d"];
 
 const STYLES = `
 .ekdp-cg-root {
-  --cg-bg: var(--ekdp-bg, var(--color-bg, #ffffff));
-  --cg-bg-2: var(--ekdp-bg-secondary, var(--color-bg-secondary, #f5f5f5));
-  --cg-surface: var(--ekdp-surface, var(--color-surface, #ffffff));
-  --cg-elevated: var(--ekdp-surface-elevated, var(--color-surface-elevated, #ffffff));
-  --cg-text: var(--ekdp-text, var(--color-text, rgba(0, 0, 0, 0.9)));
-  --cg-text-2: var(--ekdp-text-secondary, var(--color-text-secondary, #5f5f5f));
-  --cg-muted: var(--ekdp-text-muted, var(--color-text-muted, #767676));
-  --cg-line: var(--ekdp-line, var(--color-line, rgba(0, 0, 0, 0.1)));
-  --cg-border: var(--ekdp-border, var(--color-border, rgba(0, 0, 0, 0.14)));
-  --cg-hover: var(--ekdp-hover, var(--color-hover, rgba(0, 0, 0, 0.05)));
-  --cg-active: var(--ekdp-active, var(--color-active, rgba(0, 0, 0, 0.09)));
-  --cg-accent: var(--ekdp-accent, var(--color-accent, #1783ff));
-  --cg-success: var(--ekdp-success, var(--color-success, #27865a));
-  --cg-warning: var(--ekdp-warning, var(--color-warning, #b4761f));
-  --cg-danger: var(--ekdp-danger, var(--color-danger, #c64b52));
-  --cg-radius-sm: var(--ekdp-radius-sm, 6px);
-  --cg-radius-md: var(--ekdp-radius-md, 10px);
-  --cg-radius-lg: var(--ekdp-radius-lg, 14px);
-  --cg-font-ui: var(--ekdp-font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);
-  --cg-font-mono: var(--ekdp-font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
-
-  container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-  color: var(--cg-text);
-  font-family: var(--cg-font-ui);
-  font-size: 13px;
-  line-height: 1.5;
+  container-type: inline-size; display: flex; flex-direction: column; gap: 16px; min-width: 0;
+  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.5;
   box-sizing: border-box;
 }
-
-.ekdp-cg-root[data-ekdp-scheme="dark"],
-html[data-color-scheme="dark"] .ekdp-cg-root,
-.ekd-root[data-color-scheme="dark"] .ekdp-cg-root {
-  --cg-bg: var(--ekdp-bg, var(--color-bg, #121212));
-  --cg-bg-2: var(--ekdp-bg-secondary, var(--color-bg-secondary, #1a1a1a));
-  --cg-surface: var(--ekdp-surface, var(--color-surface, #1b1b1b));
-  --cg-elevated: var(--ekdp-surface-elevated, var(--color-surface-elevated, #242424));
-  --cg-text: var(--ekdp-text, var(--color-text, rgba(255, 255, 255, 0.88)));
-  --cg-text-2: var(--ekdp-text-secondary, var(--color-text-secondary, #b4b4b4));
-  --cg-muted: var(--ekdp-text-muted, var(--color-text-muted, #8f8f8f));
-  --cg-line: var(--ekdp-line, var(--color-line, rgba(255, 255, 255, 0.12)));
-  --cg-border: var(--ekdp-border, var(--color-border, rgba(255, 255, 255, 0.16)));
-  --cg-hover: var(--ekdp-hover, var(--color-hover, rgba(255, 255, 255, 0.06)));
-  --cg-active: var(--ekdp-active, var(--color-active, rgba(255, 255, 255, 0.11)));
-  --cg-accent: var(--ekdp-accent, var(--color-accent, #1a88ff));
-  --cg-success: var(--ekdp-success, var(--color-success, #67ca8c));
-  --cg-warning: var(--ekdp-warning, var(--color-warning, #e3b654));
-  --cg-danger: var(--ekdp-danger, var(--color-danger, #ff8a8c));
-}
-
-.ekdp-cg-root *,
-.ekdp-cg-root *::before,
-.ekdp-cg-root *::after,
-.ekdp-cg-popover *,
-.ekdp-cg-popover *::before,
-.ekdp-cg-popover *::after {
+.ekdp-cg-root *, .ekdp-cg-root *::before, .ekdp-cg-root *::after, .ekdp-cg-popover *, .ekdp-cg-popover *::before, .ekdp-cg-popover *::after {
   box-sizing: border-box;
 }
-
-.ekdp-cg-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.ekdp-cg-header-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.ekdp-cg-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--cg-text);
-  letter-spacing: -0.01em;
-}
-
-.ekdp-cg-subtitle {
-  margin: 0;
-  font-size: 12px;
-  color: var(--cg-muted);
-}
-
-.ekdp-cg-header-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
+.ekdp-cg-header { display: flex; align-items: flex-start; gap: 12px; }
+.ekdp-cg-header-copy { gap: 2px; min-width: 0; }
+.ekdp-cg-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--ekdp-text); letter-spacing: -0.01em; }
+.ekdp-cg-subtitle { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); }
+.ekdp-cg-header-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .ekdp-cg-banner {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--cg-radius-md);
-  border: 1px solid var(--cg-line);
-  background: var(--cg-bg-2);
-  font-size: 12px;
-  line-height: 1.5;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 12px;
+  border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary);
+  font-size: 12px; line-height: 1.5;
 }
-
 .ekdp-cg-banner--error {
-  border-color: color-mix(in srgb, var(--cg-danger) 40%, transparent);
-  background: color-mix(in srgb, var(--cg-danger) 10%, transparent);
-  color: var(--cg-danger);
+  border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent);
+  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger);
 }
-
 .ekdp-cg-banner--warning {
-  border-color: color-mix(in srgb, var(--cg-warning) 40%, transparent);
-  background: color-mix(in srgb, var(--cg-warning) 10%, transparent);
-  color: var(--cg-text);
+  border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent);
+  background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-text);
 }
-
 .ekdp-cg-banner--info {
-  border-color: color-mix(in srgb, var(--cg-accent) 32%, transparent);
-  background: color-mix(in srgb, var(--cg-accent) 8%, transparent);
-  color: var(--cg-text);
+  border-color: color-mix(in srgb, var(--ekdp-accent) 32%, transparent);
+  background: color-mix(in srgb, var(--ekdp-accent) 8%, transparent); color: var(--ekdp-text);
 }
-
-.ekdp-cg-banner-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.ekdp-cg-banner-copy strong {
-  font-weight: 600;
-}
-
-.ekdp-cg-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.ekdp-cg-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 0 2px;
-}
-
-.ekdp-cg-section-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.ekdp-cg-section-title {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--cg-text-2);
-}
-
-.ekdp-cg-section-hint {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--cg-muted);
-}
-
-.ekdp-cg-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: hidden;
-  border-radius: var(--cg-radius-lg);
-  border: 1px solid var(--cg-line);
-  background: var(--cg-surface);
-}
-
-.ekdp-cg-kpis {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-bottom: 1px solid var(--cg-line);
-}
-
-.ekdp-cg-kpis:last-child {
-  border-bottom: 0;
-}
-
-.ekdp-cg-kpi {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 13px 14px;
-  border-left: 1px solid var(--cg-line);
-}
-
-.ekdp-cg-kpi:first-child {
-  border-left: 0;
-}
-
-.ekdp-cg-kpi-label {
-  font-size: 11.5px;
-  color: var(--cg-muted);
-}
-
+.ekdp-cg-banner-stack { display: flex; flex-direction: column; gap: 8px; }
+.ekdp-cg-banner-copy { gap: 2px; min-width: 0; }
+.ekdp-cg-banner-copy strong { font-weight: 600; }
+.ekdp-cg-section { gap: 8px; min-width: 0; }
+.ekdp-cg-section-head { gap: 10px; padding: 0 2px; }
+.ekdp-cg-section-meta { gap: 2px; min-width: 0; }
+.ekdp-cg-section-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text-secondary); }
+.ekdp-cg-section-hint { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); }
+.ekdp-cg-card.ekdp-p-card { overflow: hidden; padding: 0; }
+.ekdp-cg-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--ekdp-line); }
+.ekdp-cg-kpis:last-child { border-bottom: 0; }
+.ekdp-cg-kpi { gap: 4px; min-width: 0; padding: 13px 14px; border-left: 1px solid var(--ekdp-line); }
+.ekdp-cg-kpi:first-child { border-left: 0; }
+.ekdp-cg-kpi-label { font-size: 11.5px; color: var(--ekdp-text-muted); }
 .ekdp-cg-kpi-value {
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-  color: var(--cg-text);
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  font-size: 20px; font-weight: 600; line-height: 1.2; letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums; color: var(--ekdp-text); gap: 6px;
 }
-
 .ekdp-cg-kpi-note {
-  font-size: 11.5px;
-  color: var(--cg-muted);
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
-
-.ekdp-cg-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 50px;
-  padding: 11px 14px;
-  border-top: 1px solid var(--cg-line);
-}
-
-.ekdp-cg-row:first-child {
-  border-top: 0;
-}
-
-.ekdp-cg-row.is-stacked {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-}
-
-.ekdp-cg-row.is-sub {
-  background: color-mix(in srgb, var(--cg-bg-2) 52%, transparent);
-}
-
-.ekdp-cg-row-label {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.ekdp-cg-row-label strong {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--cg-text);
-}
-
-.ekdp-cg-row-label small {
-  font-size: 11.5px;
-  color: var(--cg-muted);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.ekdp-cg-row-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
-.ekdp-cg-num-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-  flex: none;
-}
-
-.ekdp-cg-num-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ekdp-cg-num-group .ekdp-kit-input {
-  width: 78px;
-  height: 30px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.ekdp-cg-num-group .ekdp-kit-input.is-invalid {
-  border-color: var(--cg-danger);
-}
-
-.ekdp-cg-unit {
-  font-size: 12px;
-  color: var(--cg-muted);
-}
-
-.ekdp-cg-field-issue {
-  font-size: 11px;
-  color: var(--cg-danger);
-  max-width: 240px;
-  text-align: right;
-}
-
+.ekdp-cg-row { gap: 12px; min-height: 50px; padding: 11px 14px; border-top: 1px solid var(--ekdp-line); }
+.ekdp-cg-row:first-child { border-top: 0; }
+.ekdp-cg-row.is-stacked { flex-direction: column; align-items: stretch; gap: 10px; }
+.ekdp-cg-row.is-sub { background: color-mix(in srgb, var(--ekdp-bg-secondary) 52%, transparent); }
+.ekdp-cg-row-label { gap: 2px; min-width: 0; flex: 1 1 auto; }
+.ekdp-cg-row-label strong { font-size: 13px; font-weight: 500; color: var(--ekdp-text); }
+.ekdp-cg-row-label small { font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.45; overflow-wrap: anywhere; }
+.ekdp-cg-row-control { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.ekdp-cg-num-wrap { align-items: flex-end; gap: 4px; flex: none; }
+.ekdp-cg-num-group { display: inline-flex; align-items: center; gap: 6px; }
+.ekdp-cg-num-group .ekdp-kit-input { width: 78px; height: 30px; text-align: right; font-variant-numeric: tabular-nums; }
+.ekdp-cg-num-group .ekdp-kit-input.is-invalid { border-color: var(--ekdp-danger); }
+.ekdp-cg-unit { font-size: 12px; color: var(--ekdp-text-muted); }
+.ekdp-cg-field-issue { font-size: 11px; color: var(--ekdp-danger); max-width: 240px; text-align: right; }
 .ekdp-cg-note {
-  margin: 0;
-  padding: 10px 14px;
-  border-top: 1px solid var(--cg-line);
-  font-size: 11.5px;
-  color: var(--cg-muted);
-  line-height: 1.5;
+  margin: 0; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); font-size: 11.5px;
+  color: var(--ekdp-text-muted); line-height: 1.5;
 }
-
-.ekdp-cg-note:first-child {
-  border-top: 0;
-}
-
-.ekdp-cg-models {
-  display: flex;
-  flex-direction: column;
-  padding: 6px 14px 10px;
-  border-top: 1px solid var(--cg-line);
-  gap: 6px;
-}
-
+.ekdp-cg-note:first-child { border-top: 0; }
+.ekdp-cg-models { padding: 6px 14px 10px; border-top: 1px solid var(--ekdp-line); gap: 6px; }
 .ekdp-cg-model-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(60px, 0.8fr) auto auto;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
+  display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(60px, 0.8fr) auto auto; align-items: center;
+  gap: 10px; font-size: 12px; font-variant-numeric: tabular-nums;
 }
-
 .ekdp-cg-model-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--cg-text-2);
-  font-family: var(--cg-font-mono);
-  font-size: 11.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ekdp-text-secondary);
+  font-family: var(--ekdp-font-mono); font-size: 11.5px;
 }
-
-.ekdp-cg-meter {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--cg-hover);
-  overflow: hidden;
-}
-
-.ekdp-cg-meter-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--cg-accent);
-}
-
-.ekdp-cg-model-rate {
-  color: var(--cg-text);
-  font-weight: 500;
-  min-width: 52px;
-  text-align: right;
-}
-
-.ekdp-cg-model-speed {
-  color: var(--cg-muted);
-  min-width: 72px;
-  text-align: right;
-}
-
+.ekdp-cg-meter { height: 6px; border-radius: 999px; background: var(--ekdp-hover); overflow: hidden; }
+.ekdp-cg-meter-fill { display: block; height: 100%; border-radius: 999px; background: var(--ekdp-accent); }
+.ekdp-cg-model-rate { color: var(--ekdp-text); font-weight: 500; min-width: 52px; text-align: right; }
+.ekdp-cg-model-speed { color: var(--ekdp-text-muted); min-width: 72px; text-align: right; }
 .ekdp-cg-segmented {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border: 1px solid var(--cg-line);
-  border-radius: 8px;
-  background: var(--cg-bg-2);
-  gap: 2px;
+  display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--ekdp-line); border-radius: 8px;
+  background: var(--ekdp-bg-secondary); gap: 2px;
 }
-
-.ekdp-cg-seg-btn {
-  min-width: 44px;
-  height: 24px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--cg-muted);
-  font-family: var(--cg-font-ui);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.ekdp-cg-seg-btn:hover {
-  color: var(--cg-text);
-}
-
-.ekdp-cg-seg-btn.is-on {
-  background: var(--cg-surface);
-  color: var(--cg-text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
-.ekdp-cg-seg-btn:focus-visible {
-  outline: 2px solid var(--cg-accent);
-  outline-offset: 1px;
-}
-
-.ekdp-cg-spark-wrap {
-  padding: 4px 14px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
+.ekdp-cg-seg-btn { min-width: 44px; min-height: 24px; padding: 0 9px; border-radius: 6px; font-size: 11.5px; }
+.ekdp-cg-spark-wrap { padding: 4px 14px 12px; gap: 10px; }
 .ekdp-cg-spark {
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: 80px;
-  padding: 6px 0 4px;
-  border-bottom: 1px solid var(--cg-line);
+  display: flex; align-items: flex-end; gap: 3px; height: 80px; padding: 6px 0 4px;
+  border-bottom: 1px solid var(--ekdp-line);
 }
-
-.ekdp-cg-spark-col {
-  flex: 1 1 0;
-  min-width: 3px;
-  max-width: 22px;
-  height: 100%;
-  display: flex;
-  align-items: flex-end;
-}
-
+.ekdp-cg-spark-col { flex: 1 1 0; min-width: 3px; max-width: 22px; height: 100%; display: flex; align-items: flex-end; }
 .ekdp-cg-spark-bar {
-  width: 100%;
-  min-height: 2px;
-  border-radius: 3px 3px 0 0;
-  background: color-mix(in srgb, var(--cg-accent) 26%, var(--cg-line));
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  overflow: hidden;
-  transition: opacity 120ms ease;
+  width: 100%; min-height: 2px; border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--ekdp-accent) 26%, var(--ekdp-line)); display: flex; flex-direction: column;
+  justify-content: flex-end; overflow: hidden; transition: opacity 120ms ease;
 }
-
-.ekdp-cg-spark-bar.is-empty {
-  background: var(--cg-line);
-  opacity: 0.4;
-}
-
-.ekdp-cg-spark-hit {
-  width: 100%;
-  background: var(--cg-accent);
-  border-radius: 2px 2px 0 0;
-}
-
-.ekdp-cg-spark-bar:hover {
-  opacity: 0.92;
-}
-
-.ekdp-cg-spark-legend {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  font-size: 11.5px;
-  color: var(--cg-muted);
-}
-
-.ekdp-cg-legend-items {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-}
-
+.ekdp-cg-spark-bar.is-empty { background: var(--ekdp-line); opacity: 0.4; }
+.ekdp-cg-spark-hit { width: 100%; background: var(--ekdp-accent); border-radius: 2px 2px 0 0; }
+.ekdp-cg-spark-bar:hover { opacity: 0.92; }
+.ekdp-cg-spark-legend { gap: 8px 16px; font-size: 11.5px; color: var(--ekdp-text-muted); }
+.ekdp-cg-legend-items { display: inline-flex; align-items: center; gap: 12px; }
 .ekdp-cg-legend-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  margin-right: 4px;
-  vertical-align: middle;
+  display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle;
 }
-
-.ekdp-cg-legend-dot.is-hit {
-  background: var(--cg-accent);
-}
-
-.ekdp-cg-legend-dot.is-other {
-  background: color-mix(in srgb, var(--cg-accent) 26%, var(--cg-line));
-}
-
+.ekdp-cg-legend-dot.is-hit { background: var(--ekdp-accent); }
+.ekdp-cg-legend-dot.is-other { background: color-mix(in srgb, var(--ekdp-accent) 26%, var(--ekdp-line)); }
 .ekdp-cg-totals {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-  font-size: 12px;
-  color: var(--cg-muted);
+  display: flex; gap: 6px 16px; font-size: 12px; color: var(--ekdp-text-muted);
   font-variant-numeric: tabular-nums;
 }
-
-.ekdp-cg-totals strong {
-  color: var(--cg-text);
-  font-weight: 600;
-}
-
-.ekdp-cg-retention-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.ekdp-cg-retention-select {
-  min-width: 170px;
-  max-width: 260px;
-}
-
-.ekdp-cg-retention-select .ekdp-kit-select {
-  height: 28px;
-  font-size: 12px;
-}
-
-.ekdp-cg-retention-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
+.ekdp-cg-totals strong { color: var(--ekdp-text); font-weight: 600; }
+.ekdp-cg-retention-head { gap: 10px; }
+.ekdp-cg-retention-select { min-width: 170px; max-width: 260px; }
+.ekdp-cg-retention-select .ekdp-kit-select { height: 28px; font-size: 12px; }
+.ekdp-cg-retention-list { gap: 7px; }
 .ekdp-cg-retention-row {
-  display: grid;
-  grid-template-columns: 88px minmax(0, 1fr) 116px;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
+  display: grid; grid-template-columns: 88px minmax(0, 1fr) 116px; align-items: center; gap: 10px;
+  font-size: 12px; font-variant-numeric: tabular-nums;
 }
-
-.ekdp-cg-retention-label {
-  color: var(--cg-text-2);
-}
-
-.ekdp-cg-retention-val {
-  color: var(--cg-muted);
-  font-size: 11.5px;
-  text-align: right;
-}
-
-.ekdp-cg-table {
-  display: flex;
-  flex-direction: column;
-}
-
-.ekdp-cg-table-head,
-.ekdp-cg-table-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.8fr) 74px 86px auto auto;
-  align-items: center;
-  gap: 10px;
+.ekdp-cg-retention-label { color: var(--ekdp-text-secondary); }
+.ekdp-cg-retention-val { color: var(--ekdp-text-muted); font-size: 11.5px; text-align: right; }
+.ekdp-cg-table-head, .ekdp-cg-table-row {
+  display: grid; grid-template-columns: minmax(0, 1.8fr) 74px 86px auto auto; align-items: center; gap: 10px;
   padding: 9px 14px;
 }
-
 .ekdp-cg-table-head {
-  font-size: 11.5px;
-  color: var(--cg-muted);
-  background: color-mix(in srgb, var(--cg-bg-2) 65%, transparent);
-  border-bottom: 1px solid var(--cg-line);
+  font-size: 11.5px; color: var(--ekdp-text-muted);
+  background: color-mix(in srgb, var(--ekdp-bg-secondary) 65%, transparent);
+  border-bottom: 1px solid var(--ekdp-line);
 }
-
-.ekdp-cg-table-row {
-  border-top: 1px solid var(--cg-line);
-  font-size: 12px;
-}
-
-.ekdp-cg-table-head + .ekdp-cg-table-row {
-  border-top: 0;
-}
-
-.ekdp-cg-cell-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
+.ekdp-cg-table-row { border-top: 1px solid var(--ekdp-line); font-size: 12px; }
+.ekdp-cg-table-head + .ekdp-cg-table-row { border-top: 0; }
+.ekdp-cg-cell-main { gap: 2px; min-width: 0; }
 .ekdp-cg-cell-main strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--cg-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500;
+  color: var(--ekdp-text);
 }
-
 .ekdp-cg-cell-main small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--cg-muted);
-  font-family: var(--cg-font-mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ekdp-text-muted);
+  font-family: var(--ekdp-font-mono);
 }
-
-.ekdp-cg-cell-num {
-  font-variant-numeric: tabular-nums;
-  color: var(--cg-text);
-}
-
-.ekdp-cg-cell-idle {
-  font-variant-numeric: tabular-nums;
-  color: var(--cg-muted);
-}
-
-.ekdp-cg-recovery-entry {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--cg-line);
-}
-
-.ekdp-cg-recovery-entry:first-child {
-  border-top: 0;
-}
-
-.ekdp-cg-recovery-main {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.ekdp-cg-recovery-title-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.ekdp-cg-recovery-title-line strong {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--cg-text);
-}
-
-.ekdp-cg-recovery-meta {
-  font-size: 11.5px;
-  color: var(--cg-muted);
-  overflow-wrap: anywhere;
-}
-
-.ekdp-cg-recovery-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
-.ekdp-cg-receipts {
-  display: flex;
-  flex-direction: column;
-}
-
+.ekdp-cg-cell-num { font-variant-numeric: tabular-nums; color: var(--ekdp-text); }
+.ekdp-cg-cell-idle { font-variant-numeric: tabular-nums; color: var(--ekdp-text-muted); }
+.ekdp-cg-recovery-entry { gap: 12px; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); }
+.ekdp-cg-recovery-entry:first-child { border-top: 0; }
+.ekdp-cg-recovery-main { gap: 3px; min-width: 0; flex: 1 1 auto; }
+.ekdp-cg-recovery-title-line { gap: 6px; }
+.ekdp-cg-recovery-title-line strong { font-size: 12.5px; font-weight: 500; color: var(--ekdp-text); }
+.ekdp-cg-recovery-meta { font-size: 11.5px; color: var(--ekdp-text-muted); overflow-wrap: anywhere; }
+.ekdp-cg-recovery-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .ekdp-cg-receipt {
-  display: grid;
-  grid-template-columns: auto 62px minmax(88px, 148px) minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 14px;
-  border-top: 1px solid var(--cg-line);
-  font-size: 12px;
+  display: grid; grid-template-columns: auto 62px minmax(88px, 148px) minmax(0, 1fr) auto; align-items: center;
+  gap: 10px; padding: 9px 14px; border-top: 1px solid var(--ekdp-line); font-size: 12px;
 }
-
-.ekdp-cg-receipt:first-child {
-  border-top: 0;
-}
-
-.ekdp-cg-receipt-kind {
-  color: var(--cg-muted);
-  font-size: 11.5px;
-}
-
-.ekdp-cg-receipt-session {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--cg-text-2);
-}
-
-.ekdp-cg-receipt-note {
-  color: var(--cg-muted);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.ekdp-cg-receipt-time {
-  color: var(--cg-muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
+.ekdp-cg-receipt:first-child { border-top: 0; }
+.ekdp-cg-receipt-kind { color: var(--ekdp-text-muted); font-size: 11.5px; }
+.ekdp-cg-receipt-session { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ekdp-text-secondary); }
+.ekdp-cg-receipt-note { color: var(--ekdp-text-muted); line-height: 1.45; overflow-wrap: anywhere; }
+.ekdp-cg-receipt-time { color: var(--ekdp-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ekdp-cg-status-toast {
-  margin: 0;
-  padding: 8px 12px;
-  border-radius: var(--cg-radius-md);
-  background: var(--cg-hover);
-  color: var(--cg-text-2);
-  font-size: 12px;
+  margin: 0; padding: 8px 12px; border-radius: var(--ekdp-radius-md); background: var(--ekdp-hover);
+  color: var(--ekdp-text-secondary); font-size: 12px;
 }
-
-.ekdp-cg-empty-box {
-  padding: 10px 14px;
-}
-
+.ekdp-cg-empty-box { padding: 10px 14px; }
 /* Composer toolbar pill */
 .ekdp-cg-pill {
-  --cg-pill-text: var(--ekdp-text-secondary, var(--color-text-secondary, #5f5f5f));
-  --cg-pill-border: var(--ekdp-line, var(--color-line, rgba(0, 0, 0, 0.14)));
-  --cg-pill-bg: var(--ekdp-surface, var(--color-surface, rgba(255, 255, 255, 0.8)));
-  --cg-pill-hover: var(--ekdp-hover, var(--color-hover, rgba(0, 0, 0, 0.06)));
-  --cg-pill-ok: var(--ekdp-success, var(--color-success, #27865a));
-  --cg-pill-warn: var(--ekdp-warning, var(--color-warning, #b4761f));
-  --cg-pill-danger: var(--ekdp-danger, var(--color-danger, #c64b52));
-  --cg-pill-accent: var(--ekdp-accent, var(--color-accent, #1783ff));
-
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  max-width: 196px;
-  padding: 0 9px;
-  border: 1px solid var(--cg-pill-border);
-  border-radius: 999px;
-  background: var(--cg-pill-bg);
-  color: var(--cg-pill-text);
-  font-family: var(--ekdp-font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; max-width: 196px; padding: 0 9px;
+  border: 1px solid var(--ekdp-line); border-radius: 999px; background: var(--ekdp-surface);
+  color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500;
+  line-height: 1; cursor: pointer; white-space: nowrap;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-
-.ekdp-cg-pill:hover {
-  background: var(--cg-pill-hover);
-  color: var(--ekdp-text, var(--color-text, inherit));
+.ekdp-cg-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
+.ekdp-cg-pill:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+.ekdp-cg-pill.is-ok, .ekdp-cg-pill.is-active {
+  border-color: color-mix(in srgb, var(--ekdp-success) 40%, var(--ekdp-line)); color: var(--ekdp-text);
 }
-
-.ekdp-cg-pill:focus-visible {
-  outline: 2px solid var(--cg-pill-accent);
-  outline-offset: 1px;
-}
-
-.ekdp-cg-pill.is-ok,
-.ekdp-cg-pill.is-active {
-  border-color: color-mix(in srgb, var(--cg-pill-ok) 40%, var(--cg-pill-border));
-  color: var(--ekdp-text, var(--color-text, inherit));
-}
-
-.ekdp-cg-pill.is-warn {
-  border-color: color-mix(in srgb, var(--cg-pill-warn) 45%, var(--cg-pill-border));
-  color: var(--ekdp-text, var(--color-text, inherit));
-}
-
-.ekdp-cg-pill.is-error {
-  border-color: color-mix(in srgb, var(--cg-pill-danger) 45%, var(--cg-pill-border));
-  color: var(--cg-pill-danger);
-}
-
-.ekdp-cg-pill-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-  opacity: 0.45;
-  flex: none;
-}
-
-.ekdp-cg-pill.is-ok .ekdp-cg-pill-dot,
-.ekdp-cg-pill.is-active .ekdp-cg-pill-dot {
-  background: var(--cg-pill-ok);
-  opacity: 1;
-}
-
-.ekdp-cg-pill.is-warn .ekdp-cg-pill-dot {
-  background: var(--cg-pill-warn);
-  opacity: 1;
-}
-
-.ekdp-cg-pill.is-error .ekdp-cg-pill-dot {
-  background: var(--cg-pill-danger);
-  opacity: 1;
-}
-
-.ekdp-cg-pill-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-}
-
+.ekdp-cg-pill.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 45%, var(--ekdp-line)); color: var(--ekdp-text); }
+.ekdp-cg-pill.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, var(--ekdp-line)); color: var(--ekdp-danger); }
+.ekdp-cg-pill-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; opacity: 0.45; flex: none; }
+.ekdp-cg-pill.is-ok .ekdp-cg-pill-dot, .ekdp-cg-pill.is-active .ekdp-cg-pill-dot { background: var(--ekdp-success); opacity: 1; }
+.ekdp-cg-pill.is-warn .ekdp-cg-pill-dot { background: var(--ekdp-warning); opacity: 1; }
+.ekdp-cg-pill.is-error .ekdp-cg-pill-dot { background: var(--ekdp-danger); opacity: 1; }
+.ekdp-cg-pill-text { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 /* Floating session keepalive popover */
 .ekdp-cg-popover {
-  --cg-pop-bg: var(--color-menu-bg, var(--ekdp-surface-elevated, var(--color-surface, #ffffff)));
-  --cg-pop-text: var(--ekdp-text, var(--color-text, rgba(0, 0, 0, 0.9)));
-  --cg-pop-muted: var(--ekdp-text-muted, var(--color-text-secondary, #666666));
-  --cg-pop-line: var(--ekdp-line, var(--color-line, rgba(0, 0, 0, 0.12)));
-  --cg-pop-hover: var(--ekdp-hover, var(--color-hover, rgba(0, 0, 0, 0.06)));
-  --cg-pop-accent: var(--ekdp-accent, var(--color-accent, #1783ff));
-  --cg-pop-ok: var(--ekdp-success, var(--color-success, #27865a));
-  --cg-pop-warn: var(--ekdp-warning, var(--color-warning, #b4761f));
-  --cg-pop-danger: var(--ekdp-danger, var(--color-danger, #c64b52));
-
-  position: fixed;
-  width: 296px;
-  max-width: calc(100vw - 24px);
-  max-height: calc(100vh - 24px);
-  overflow-y: auto;
-  padding: 8px;
-  border-radius: 12px;
-  border: 1px solid var(--cg-pop-line);
-  background: var(--cg-pop-bg);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
-  box-shadow: var(--ekdp-shadow-md, 0 12px 32px rgba(0, 0, 0, 0.22));
-  color: var(--cg-pop-text);
-  font-family: var(--ekdp-font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
-  font-size: 12.5px;
-  line-height: 1.45;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  outline: none;
+  position: fixed; width: 296px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto;
+  padding: 8px; border-radius: 12px; border: 1px solid var(--ekdp-line);
+  background: var(--color-menu-bg, var(--ekdp-surface-elevated)); -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px); box-shadow: var(--ekdp-shadow-md); color: var(--ekdp-text);
+  font-family: var(--ekdp-font-ui); font-size: 12.5px; line-height: 1.45; gap: 6px; outline: none;
 }
-
-.ekdp-cg-popover[data-ekdp-scheme="dark"],
-html[data-color-scheme="dark"] .ekdp-cg-popover {
-  --cg-pop-bg: var(--color-menu-bg, var(--ekdp-surface-elevated, #222222));
-  --cg-pop-text: var(--ekdp-text, rgba(255, 255, 255, 0.9));
-  --cg-pop-muted: var(--ekdp-text-muted, #9a9a9a);
-  --cg-pop-line: var(--ekdp-line, rgba(255, 255, 255, 0.14));
-  --cg-pop-hover: var(--ekdp-hover, rgba(255, 255, 255, 0.08));
-  --cg-pop-accent: var(--ekdp-accent, #1a88ff);
-  --cg-pop-ok: var(--ekdp-success, #67ca8c);
-  --cg-pop-warn: var(--ekdp-warning, #e3b654);
-  --cg-pop-danger: var(--ekdp-danger, #ff8a8c);
-}
-
-.ekdp-cg-pop-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 6px 8px;
-  border-bottom: 1px solid var(--cg-pop-line);
-}
-
-.ekdp-cg-pop-head-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.ekdp-cg-pop-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--cg-pop-text);
-}
-
+.ekdp-cg-pop-head { gap: 8px; padding: 2px 6px 8px; border-bottom: 1px solid var(--ekdp-line); }
+.ekdp-cg-pop-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ekdp-cg-pop-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }
 .ekdp-cg-pop-close {
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--cg-pop-muted);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  line-height: 1;
+  width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--ekdp-text-muted); cursor: pointer; display: inline-flex; align-items: center;
+  justify-content: center; font-size: 15px; line-height: 1;
 }
-
-.ekdp-cg-pop-close:hover {
-  background: var(--cg-pop-hover);
-  color: var(--cg-pop-text);
-}
-
-.ekdp-cg-pop-options {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
+.ekdp-cg-pop-close:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
+.ekdp-cg-pop-options { gap: 2px; }
 .ekdp-cg-pop-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 8px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--cg-pop-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background 120ms ease;
+  gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--ekdp-text); font: inherit; text-align: left; cursor: pointer; transition: background 120ms ease;
 }
-
-.ekdp-cg-pop-item:hover:not(:disabled) {
-  background: var(--cg-pop-hover);
-}
-
-.ekdp-cg-pop-item[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--cg-pop-accent) 13%, transparent);
-  font-weight: 500;
-}
-
-.ekdp-cg-pop-item:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.ekdp-cg-pop-item small {
-  color: var(--cg-pop-muted);
-  font-size: 11.5px;
-  font-weight: 400;
-}
-
-.ekdp-cg-pop-item:focus-visible,
-.ekdp-cg-pop-close:focus-visible {
-  outline: 2px solid var(--cg-pop-accent);
-  outline-offset: -1px;
-}
-
-.ekdp-cg-pop-form {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px 4px;
-}
-
-.ekdp-cg-pop-form label {
-  font-size: 11.5px;
-  color: var(--cg-pop-muted);
-  white-space: nowrap;
-}
-
-.ekdp-cg-pop-form .ekdp-kit-input {
-  height: 28px;
-  flex: 1 1 auto;
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
-}
-
+.ekdp-cg-pop-item:hover:not(:disabled) { background: var(--ekdp-hover); }
+.ekdp-cg-pop-item[aria-pressed="true"] { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); font-weight: 500; }
+.ekdp-cg-pop-item:disabled { opacity: 0.55; cursor: not-allowed; }
+.ekdp-cg-pop-item small { color: var(--ekdp-text-muted); font-size: 11.5px; font-weight: 400; }
+.ekdp-cg-pop-item:focus-visible, .ekdp-cg-pop-close:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -1px; }
+.ekdp-cg-pop-form { gap: 6px; padding: 6px 8px 4px; }
+.ekdp-cg-pop-form label { font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; }
+.ekdp-cg-pop-form .ekdp-kit-input { height: 28px; flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; }
 .ekdp-cg-pop-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 8px 6px 2px;
-  border-top: 1px solid var(--cg-pop-line);
-  font-size: 11.5px;
-  color: var(--cg-pop-muted);
+  gap: 5px; padding: 8px 6px 2px; border-top: 1px solid var(--ekdp-line); font-size: 11.5px;
+  color: var(--ekdp-text-muted);
 }
-
-.ekdp-cg-pop-metrics {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-}
-
-.ekdp-cg-pop-meta-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ekdp-cg-pop-meta-row dt {
-  margin: 0;
-  color: var(--cg-pop-muted);
-}
-
+.ekdp-cg-pop-metrics { display: grid; gap: 4px; margin: 0; }
+.ekdp-cg-pop-meta-row { display: flex; align-items: baseline; gap: 8px; }
+.ekdp-cg-pop-meta-row dt { margin: 0; color: var(--ekdp-text-muted); }
 .ekdp-cg-pop-meta-row dd {
-  margin: 0;
-  color: var(--cg-pop-text);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+  margin: 0; color: var(--ekdp-text); font-weight: 500; font-variant-numeric: tabular-nums; text-align: right;
 }
-
-.ekdp-cg-pop-note {
-  margin: 0;
-  font-size: 11px;
-  color: var(--cg-pop-muted);
-  line-height: 1.45;
-}
-
-.ekdp-cg-pop-note strong {
-  color: var(--cg-pop-text);
-  font-weight: 500;
-}
-
-.ekdp-cg-pop-error {
-  margin: 2px 6px 0;
-  color: var(--cg-pop-danger);
-  font-size: 11.5px;
-}
-
+.ekdp-cg-pop-note { margin: 0; font-size: 11px; color: var(--ekdp-text-muted); line-height: 1.45; }
+.ekdp-cg-pop-note strong { color: var(--ekdp-text); font-weight: 500; }
+.ekdp-cg-pop-error { margin: 2px 6px 0; color: var(--ekdp-danger); font-size: 11.5px; }
 @container (max-width: 560px) {
-  .ekdp-cg-kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .ekdp-cg-kpi:nth-child(3) {
-    border-left: 0;
-  }
-
-  .ekdp-cg-kpi:nth-child(n + 3) {
-    border-top: 1px solid var(--cg-line);
-  }
-
-  .ekdp-cg-table-head {
-    display: none;
-  }
-
-  .ekdp-cg-table-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    row-gap: 4px;
-  }
-
-  .ekdp-cg-receipt {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .ekdp-cg-receipt-note,
-  .ekdp-cg-receipt-time {
-    grid-column: 1 / -1;
-  }
-
-  .ekdp-cg-model-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .ekdp-cg-model-row .ekdp-cg-meter {
-    display: none;
-  }
+  .ekdp-cg-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ekdp-cg-kpi:nth-child(3) { border-left: 0; }
+  .ekdp-cg-kpi:nth-child(n + 3) { border-top: 1px solid var(--ekdp-line); }
+  .ekdp-cg-table-head { display: none; }
+  .ekdp-cg-table-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
+  .ekdp-cg-receipt { grid-template-columns: auto minmax(0, 1fr); }
+  .ekdp-cg-receipt-note, .ekdp-cg-receipt-time { grid-column: 1 / -1; }
+  .ekdp-cg-model-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .ekdp-cg-model-row .ekdp-cg-meter { display: none; }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .ekdp-cg-pill,
-  .ekdp-cg-pop-item,
-  .ekdp-cg-spark-bar {
-    transition: none;
-  }
+  .ekdp-cg-pill, .ekdp-cg-pop-item, .ekdp-cg-spark-bar { transition: none; }
 }
 `;
+
+function createNode(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 
 function errorText(cause) {
   if (!cause) return "操作失败，请稍后重试。";
@@ -1239,37 +405,36 @@ function parseRecoveryEntryTarget(entry) {
   return { id, kind };
 }
 
-function applyThemeToElement(element, ctx) {
-  if (!element) return;
-  try {
-    const theme = ctx.ui?.theme?.();
-    if (!theme) return;
-    if (theme.scheme === "light" || theme.scheme === "dark") {
-      element.setAttribute("data-ekdp-scheme", theme.scheme);
-    }
-    if (theme.tokens && typeof theme.tokens === "object") {
-      for (const [token, value] of Object.entries(theme.tokens)) {
-        if (typeof token === "string" && token.startsWith("--") && typeof value === "string" && value) {
-          element.style.setProperty(token, value);
-        }
-      }
-    }
-  } catch {
-    // ignore theme read errors
-  }
+function bindTheme(ctx, root) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
 }
 
-function injectStyles(doc) {
-  const targetDoc = doc || (typeof document !== "undefined" ? document : null);
-  if (!targetDoc || !targetDoc.head) return () => {};
-  const existing = targetDoc.head.querySelector(`style[${STYLE_ATTR}="${STYLE_VALUE}"]`);
-  if (existing) existing.remove();
-  const style = targetDoc.createElement("style");
-  style.setAttribute(STYLE_ATTR, STYLE_VALUE);
-  style.textContent = STYLES;
-  targetDoc.head.append(style);
+const styleRefs = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
+
+function acquireStyles(doc) {
+  if (!doc?.head) return () => {};
+  let entry = styleRefs.get(doc);
+  if (!entry) {
+    const style = doc.createElement("style");
+    style.setAttribute(STYLE_ATTR, STYLE_VALUE);
+    style.textContent = STYLES;
+    doc.head.append(style);
+    entry = { style, refs: 0 };
+    styleRefs.set(doc, entry);
+  }
+  entry.refs += 1;
   return () => {
-    style.remove();
+    if (--entry.refs === 0) {
+      entry.style.remove();
+      styleRefs.delete(doc);
+    }
   };
 }
 
@@ -1309,7 +474,9 @@ function createDashboard(ctx, element) {
   let disposed = false;
   let loadSeq = 0;
   let historySeq = 0;
+  let readingsSeq = 0;
   let cacheDebounceTimer = null;
+  const isVisible = () => doc.visibilityState !== "hidden";
 
   const state = {
     loading: true,
@@ -1336,9 +503,8 @@ function createDashboard(ctx, element) {
   let policyTail = Promise.resolve();
   let policyPending = 0;
 
-  const root = doc.createElement("div");
-  root.className = "ekdp-cg-root";
-  applyThemeToElement(root, ctx);
+  const root = createNode(doc, "div", "ekdp-cg-root ekdp-p-root");
+  const stopTheme = bindTheme(ctx, root);
   element.replaceChildren(root);
 
   const sectionDisposers = {
@@ -1353,10 +519,7 @@ function createDashboard(ctx, element) {
     receipts: [],
   };
 
-  const permanentDisposers = [];
-  if (doc?.head && !doc.head.querySelector(`style[${STYLE_ATTR}="${STYLE_VALUE}"]`)) {
-    permanentDisposers.push(injectStyles(doc));
-  }
+  const permanentDisposers = [acquireStyles(doc), stopTheme];
 
   const headerSlot = doc.createElement("div");
   const bannersSlot = doc.createElement("div");
@@ -1367,8 +530,7 @@ function createDashboard(ctx, element) {
   const policySlot = doc.createElement("div");
   const recoverySlot = doc.createElement("div");
   const receiptsSlot = doc.createElement("div");
-  const toastEl = doc.createElement("p");
-  toastEl.className = "ekdp-cg-status-toast";
+  const toastEl = createNode(doc, "p", "ekdp-cg-status-toast");
   toastEl.setAttribute("role", "status");
   toastEl.hidden = true;
 
@@ -1419,9 +581,7 @@ function createDashboard(ctx, element) {
     if (kit?.createEmptyState) {
       return kit.createEmptyState({ title, description });
     }
-    const box = doc.createElement("div");
-    box.className = "ekdp-cg-empty-box";
-    box.textContent = description ? `${title}：${description}` : title;
+    const box = createNode(doc, "div", "ekdp-cg-empty-box", description ? `${title}：${description}` : title);
     return box;
   }
 
@@ -1511,14 +671,11 @@ function createDashboard(ctx, element) {
       disposers,
     } = options;
 
-    const wrap = doc.createElement("div");
-    wrap.className = "ekdp-cg-num-wrap";
+    const wrap = createNode(doc, "div", "ekdp-cg-num-wrap ekdp-p-col");
 
-    const group = doc.createElement("div");
-    group.className = "ekdp-cg-num-group";
+    const group = createNode(doc, "div", "ekdp-cg-num-group");
 
-    const issueEl = doc.createElement("span");
-    issueEl.className = "ekdp-cg-field-issue";
+    const issueEl = createNode(doc, "span", "ekdp-cg-field-issue");
     issueEl.setAttribute("role", "status");
     issueEl.hidden = true;
 
@@ -1636,9 +793,7 @@ function createDashboard(ctx, element) {
       inputEl.removeEventListener("keydown", onKeyDown);
     });
 
-    const unitEl = doc.createElement("span");
-    unitEl.className = "ekdp-cg-unit";
-    unitEl.textContent = unit;
+    const unitEl = createNode(doc, "span", "ekdp-cg-unit", unit);
 
     group.append(inputEl, unitEl);
     wrap.append(group, issueEl);
@@ -1649,21 +804,14 @@ function createDashboard(ctx, element) {
     disposeKitList(sectionDisposers.header);
     headerSlot.replaceChildren();
 
-    const head = doc.createElement("div");
-    head.className = "ekdp-cg-header";
+    const head = createNode(doc, "div", "ekdp-cg-header ekdp-p-wrap ekdp-p-between");
 
-    const copy = doc.createElement("div");
-    copy.className = "ekdp-cg-header-copy";
-    const title = doc.createElement("h2");
-    title.className = "ekdp-cg-title";
-    title.textContent = "缓存保活与续跑";
-    const sub = doc.createElement("p");
-    sub.className = "ekdp-cg-subtitle";
-    sub.textContent = "只读汇总本机缓存命中与节省趋势，管理空闲缓存保活及 429 自动续跑；手动压缩请直接使用原生 /compact。";
+    const copy = createNode(doc, "div", "ekdp-cg-header-copy ekdp-p-col");
+    const title = createNode(doc, "h2", "ekdp-cg-title", "缓存保活与续跑");
+    const sub = createNode(doc, "p", "ekdp-cg-subtitle", "只读汇总本机缓存命中与节省趋势，管理空闲缓存保活及 429 自动续跑；手动压缩请直接使用原生 /compact。");
     copy.append(title, sub);
 
-    const actions = doc.createElement("div");
-    actions.className = "ekdp-cg-header-actions";
+    const actions = createNode(doc, "div", "ekdp-cg-header-actions");
     const refreshBtn = makeButton({
       label: state.refreshing ? "刷新中…" : "刷新数据",
       variant: "secondary",
@@ -1683,17 +831,12 @@ function createDashboard(ctx, element) {
     disposeKitList(sectionDisposers.banners);
     bannersSlot.replaceChildren();
 
-    const stack = doc.createElement("div");
-    stack.style.display = "flex";
-    stack.style.flexDirection = "column";
-    stack.style.gap = "8px";
+    const stack = createNode(doc, "div", "ekdp-cg-banner-stack ekdp-p-col");
 
     if (state.error) {
-      const box = doc.createElement("div");
-      box.className = "ekdp-cg-banner ekdp-cg-banner--error";
+      const box = createNode(doc, "div", "ekdp-cg-banner ekdp-cg-banner--error");
       box.setAttribute("role", "alert");
-      const copy = doc.createElement("div");
-      copy.className = "ekdp-cg-banner-copy";
+      const copy = createNode(doc, "div", "ekdp-cg-banner-copy ekdp-p-col");
       const strong = doc.createElement("strong");
       strong.textContent = "部分数据或策略操作暂不可用";
       const text = doc.createElement("span");
@@ -1711,11 +854,9 @@ function createDashboard(ctx, element) {
     }
 
     if (state.keepAliveAlert) {
-      const alertBox = doc.createElement("div");
-      alertBox.className = "ekdp-cg-banner ekdp-cg-banner--warning";
+      const alertBox = createNode(doc, "div", "ekdp-cg-banner ekdp-cg-banner--warning");
       alertBox.setAttribute("role", "status");
-      const copy = doc.createElement("div");
-      copy.className = "ekdp-cg-banner-copy";
+      const copy = createNode(doc, "div", "ekdp-cg-banner-copy ekdp-p-col");
       const strong = doc.createElement("strong");
       strong.textContent = "缓存保活状态提醒";
       const text = doc.createElement("span");
@@ -1740,69 +881,86 @@ function createDashboard(ctx, element) {
     }
   }
 
+  function dashboardSection(title, description) {
+    const section = createNode(doc, "section", "ekdp-cg-section ekdp-p-col");
+    const head = createNode(doc, "div", "ekdp-cg-section-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const meta = createNode(doc, "div", "ekdp-cg-section-meta ekdp-p-col");
+    const titleNode = createNode(doc, "h3", "ekdp-cg-section-title", title);
+    const hint = createNode(doc, "p", "ekdp-cg-section-hint", description);
+    meta.append(titleNode, hint);
+    const card = createNode(doc, "div", "ekdp-cg-card ekdp-p-col ekdp-p-card");
+    head.append(meta);
+    section.append(head, card);
+    return { section, head, card };
+  }
+
+  function policyRow(label, description, control, secondary = false) {
+    const row = doc.createElement("div");
+    row.className = `ekdp-cg-row ekdp-p-row ekdp-p-between${secondary ? " is-sub" : ""}`;
+    const copy = createNode(doc, "div", "ekdp-cg-row-label ekdp-p-col");
+    const title = doc.createElement("strong");
+    title.textContent = label;
+    const hint = doc.createElement("small");
+    hint.textContent = description;
+    copy.append(title, hint);
+    row.append(copy, control);
+    return row;
+  }
+
+  function policyToggle({ key, label, message, disposers }) {
+    const checked = Boolean(state.policy[key].enabled);
+    const disabled = !state.policyReady || state.writing;
+    const onChange = (enabled) => void enqueuePolicyPatch({ [key]: { enabled } }, `${message}已${enabled ? "开启" : "关闭"}。`);
+    if (kit?.createSwitch) {
+      const control = kit.createSwitch({ checked, disabled, ariaLabel: label, onChange });
+      disposers.push(control);
+      return control;
+    }
+    const button = makeButton({ label: checked ? "已开启" : "已关闭", disabled, ariaLabel: label, onClick: () => onChange(!checked) });
+    button.setAttribute("role", "switch");
+    button.setAttribute("aria-checked", String(checked));
+    return button;
+  }
+
   function renderOverviewSection() {
     disposeKitList(sectionDisposers.overview);
     overviewSlot.replaceChildren();
 
-    const section = doc.createElement("section");
-    section.className = "ekdp-cg-section";
+    const { section, card } = dashboardSection(
+      "缓存效率总览",
+      "数据来自本机会话记录，只读展示，不改动官方会话文件。",
+    );
 
-    const head = doc.createElement("div");
-    head.className = "ekdp-cg-section-head";
-    const meta = doc.createElement("div");
-    meta.className = "ekdp-cg-section-meta";
-    const title = doc.createElement("h3");
-    title.className = "ekdp-cg-section-title";
-    title.textContent = "缓存效率总览";
-    const hint = doc.createElement("p");
-    hint.className = "ekdp-cg-section-hint";
-    hint.textContent = "数据来自本机会话记录，只读展示，不改动官方会话文件。";
-    meta.append(title, hint);
-    head.append(meta);
-    section.append(head);
-
-    const card = doc.createElement("div");
-    card.className = "ekdp-cg-card";
 
     if (state.loading && !state.summary) {
       const loadingNode = kit?.createLoadingState
         ? kit.createLoadingState({ label: "正在读取缓存效率与策略数据…" })
         : (() => {
-            const p = doc.createElement("p");
-            p.className = "ekdp-cg-note";
-            p.textContent = "正在读取缓存效率与策略数据…";
+            const p = createNode(doc, "p", "ekdp-cg-note", "正在读取缓存效率与策略数据…");
             return p;
           })();
       if (loadingNode.dispose) sectionDisposers.overview.push(loadingNode);
       card.append(loadingNode);
-      section.append(card);
       overviewSlot.append(section);
       return;
     }
 
     const summary = state.summary;
-    const kpis = doc.createElement("div");
-    kpis.className = "ekdp-cg-kpis";
+    const kpis = createNode(doc, "div", "ekdp-cg-kpis");
 
     const todayTotals = summary?.today;
     const hourTotals = summary?.hour;
 
     function addKpi(label, valueNodeOrText, noteText) {
-      const kpi = doc.createElement("div");
-      kpi.className = "ekdp-cg-kpi";
-      const lbl = doc.createElement("span");
-      lbl.className = "ekdp-cg-kpi-label";
-      lbl.textContent = label;
-      const val = doc.createElement("strong");
-      val.className = "ekdp-cg-kpi-value";
+      const kpi = createNode(doc, "div", "ekdp-cg-kpi ekdp-p-col");
+      const lbl = createNode(doc, "span", "ekdp-cg-kpi-label", label);
+      const val = createNode(doc, "strong", "ekdp-cg-kpi-value ekdp-p-row");
       if (typeof valueNodeOrText === "string") {
         val.textContent = valueNodeOrText;
       } else {
         val.append(valueNodeOrText);
       }
-      const note = doc.createElement("small");
-      note.className = "ekdp-cg-kpi-note";
-      note.textContent = noteText;
+      const note = createNode(doc, "small", "ekdp-cg-kpi-note", noteText);
       kpi.append(lbl, val, note);
       kpis.append(kpi);
     }
@@ -1829,43 +987,32 @@ function createDashboard(ctx, element) {
     card.append(kpis);
 
     if (summary?.reportingNote) {
-      const note = doc.createElement("p");
-      note.className = "ekdp-cg-note";
-      note.textContent = summary.reportingNote;
+      const note = createNode(doc, "p", "ekdp-cg-note", summary.reportingNote);
       card.append(note);
     }
 
     const models = Array.isArray(summary?.models) ? summary.models.slice(0, 6) : [];
     if (models.length > 0) {
-      const list = doc.createElement("div");
-      list.className = "ekdp-cg-models";
+      const list = createNode(doc, "div", "ekdp-cg-models ekdp-p-col");
       for (const model of models) {
-        const row = doc.createElement("div");
-        row.className = "ekdp-cg-model-row";
+        const row = createNode(doc, "div", "ekdp-cg-model-row");
 
-        const name = doc.createElement("span");
-        name.className = "ekdp-cg-model-name";
+        const name = createNode(doc, "span", "ekdp-cg-model-name");
         name.title = model.model || "";
         name.textContent = !model.model || model.model === "UNKNOWN" ? "未关联模型" : model.model;
 
-        const meter = doc.createElement("span");
-        meter.className = "ekdp-cg-meter";
+        const meter = createNode(doc, "span", "ekdp-cg-meter");
         meter.setAttribute("aria-hidden", "true");
-        const fill = doc.createElement("span");
-        fill.className = "ekdp-cg-meter-fill";
+        const fill = createNode(doc, "span", "ekdp-cg-meter-fill");
         const pct = model.reported === CACHE_NOT_REPORTED || model.hitRate === null || model.hitRate === undefined
           ? 0
           : Math.max(2, Math.min(100, Number(model.hitRate) * 100));
         fill.style.width = `${pct}%`;
         meter.append(fill);
 
-        const rate = doc.createElement("span");
-        rate.className = "ekdp-cg-model-rate";
-        rate.textContent = hitRateLabel(model);
+        const rate = createNode(doc, "span", "ekdp-cg-model-rate", hitRateLabel(model));
 
-        const spd = doc.createElement("span");
-        spd.className = "ekdp-cg-model-speed";
-        spd.textContent = speedLabel(model.speed);
+        const spd = createNode(doc, "span", "ekdp-cg-model-speed", speedLabel(model.speed));
 
         row.append(name, meter, rate, spd);
         list.append(row);
@@ -1873,7 +1020,6 @@ function createDashboard(ctx, element) {
       card.append(list);
     }
 
-    section.append(card);
     overviewSlot.append(section);
   }
 
@@ -1881,30 +1027,19 @@ function createDashboard(ctx, element) {
     disposeKitList(sectionDisposers.history);
     historySlot.replaceChildren();
 
-    const section = doc.createElement("section");
-    section.className = "ekdp-cg-section";
+    const { section, head, card } = dashboardSection(
+      "缓存节省与用量趋势",
+      "按小时或天聚合输入 Token 构成，深色段为缓存命中读取。",
+    );
 
-    const head = doc.createElement("div");
-    head.className = "ekdp-cg-section-head";
-    const meta = doc.createElement("div");
-    meta.className = "ekdp-cg-section-meta";
-    const title = doc.createElement("h3");
-    title.className = "ekdp-cg-section-title";
-    title.textContent = "缓存节省与用量趋势";
-    const hint = doc.createElement("p");
-    hint.className = "ekdp-cg-section-hint";
-    hint.textContent = "按小时或天聚合输入 Token 构成，深色段为缓存命中读取。";
-    meta.append(title, hint);
-
-    const segmented = doc.createElement("div");
-    segmented.className = "ekdp-cg-segmented";
+    const segmented = createNode(doc, "div", "ekdp-cg-segmented ekdp-p-tabs");
     segmented.setAttribute("role", "group");
     segmented.setAttribute("aria-label", "统计时间区间");
 
     for (const item of HISTORY_RANGES) {
       const btn = doc.createElement("button");
       btn.type = "button";
-      btn.className = `ekdp-cg-seg-btn${state.range === item ? " is-on" : ""}`;
+      btn.className = `ekdp-cg-seg-btn ekdp-p-tab${state.range === item ? " is-on is-active" : ""}`;
       btn.setAttribute("aria-pressed", String(state.range === item));
       btn.textContent = item;
       const onClick = () => {
@@ -1918,11 +1053,7 @@ function createDashboard(ctx, element) {
       segmented.append(btn);
     }
 
-    head.append(meta, segmented);
-    section.append(head);
-
-    const card = doc.createElement("div");
-    card.className = "ekdp-cg-card";
+    head.append(segmented);
 
     const points = Array.isArray(state.history?.points) ? state.history.points : [];
     if (points.length === 0) {
@@ -1936,11 +1067,9 @@ function createDashboard(ctx, element) {
         return Math.max(max, total);
       }, 0);
 
-      const wrap = doc.createElement("div");
-      wrap.className = "ekdp-cg-spark-wrap";
+      const wrap = createNode(doc, "div", "ekdp-cg-spark-wrap ekdp-p-col");
 
-      const spark = doc.createElement("div");
-      spark.className = "ekdp-cg-spark";
+      const spark = createNode(doc, "div", "ekdp-cg-spark");
       spark.setAttribute("aria-label", `${state.history?.range || state.range} 缓存读取与输入分布`);
 
       for (const pt of points) {
@@ -1951,8 +1080,7 @@ function createDashboard(ctx, element) {
         const total = read + creation + other;
         const empty = total <= 0;
 
-        const col = doc.createElement("div");
-        col.className = "ekdp-cg-spark-col";
+        const col = createNode(doc, "div", "ekdp-cg-spark-col");
 
         const bar = doc.createElement("div");
         bar.className = `ekdp-cg-spark-bar${empty ? " is-empty" : ""}`;
@@ -1963,8 +1091,7 @@ function createDashboard(ctx, element) {
           : `${pt.bucket}：命中率 ${hitRateLabel(t)} · 读取 ${tokenLabel(read)} · 新建 ${tokenLabel(creation)} · 未命中 ${tokenLabel(other)}`;
 
         if (!empty && read > 0) {
-          const hit = doc.createElement("span");
-          hit.className = "ekdp-cg-spark-hit";
+          const hit = createNode(doc, "span", "ekdp-cg-spark-hit");
           hit.style.height = `${Math.max(6, Math.round((read / total) * 100))}%`;
           bar.append(hit);
         }
@@ -1973,19 +1100,15 @@ function createDashboard(ctx, element) {
         spark.append(col);
       }
 
-      const legendRow = doc.createElement("div");
-      legendRow.className = "ekdp-cg-spark-legend";
-      const legendItems = doc.createElement("span");
-      legendItems.className = "ekdp-cg-legend-items";
+      const legendRow = createNode(doc, "div", "ekdp-cg-spark-legend ekdp-p-row ekdp-p-wrap ekdp-p-between");
+      const legendItems = createNode(doc, "span", "ekdp-cg-legend-items");
 
       const hitLegend = doc.createElement("span");
-      const hitDot = doc.createElement("span");
-      hitDot.className = "ekdp-cg-legend-dot is-hit";
+      const hitDot = createNode(doc, "span", "ekdp-cg-legend-dot is-hit");
       hitLegend.append(hitDot, "缓存命中读取");
 
       const otherLegend = doc.createElement("span");
-      const otherDot = doc.createElement("span");
-      otherDot.className = "ekdp-cg-legend-dot is-other";
+      const otherDot = createNode(doc, "span", "ekdp-cg-legend-dot is-other");
       otherLegend.append(otherDot, "新建 / 未命中");
 
       legendItems.append(hitLegend, otherLegend);
@@ -1995,8 +1118,7 @@ function createDashboard(ctx, element) {
 
       if (state.history?.totals) {
         const totals = state.history.totals;
-        const totalsBar = doc.createElement("div");
-        totalsBar.className = "ekdp-cg-totals";
+        const totalsBar = createNode(doc, "div", "ekdp-cg-totals ekdp-p-wrap");
         const pairs = [
           ["区间命中率", hitRateLabel(totals)],
           ["缓存读取", tokenLabel(totals.inputCacheRead)],
@@ -2018,7 +1140,6 @@ function createDashboard(ctx, element) {
       card.append(wrap);
     }
 
-    section.append(card);
     historySlot.append(section);
   }
 
@@ -2026,83 +1147,20 @@ function createDashboard(ctx, element) {
     disposeKitList(sectionDisposers.policy);
     policySlot.replaceChildren();
 
-    const section = doc.createElement("section");
-    section.className = "ekdp-cg-section";
+    const { section, card } = dashboardSection(
+      "全局空闲缓存保活策略",
+      "仅在空闲会话执行，运行中或等待后台子代理时自动暂停；单会话可在输入框工具栏单独覆写。",
+    );
 
-    const head = doc.createElement("div");
-    head.className = "ekdp-cg-section-head";
-    const meta = doc.createElement("div");
-    meta.className = "ekdp-cg-section-meta";
-    const title = doc.createElement("h3");
-    title.className = "ekdp-cg-section-title";
-    title.textContent = "全局空闲缓存保活策略";
-    const hint = doc.createElement("p");
-    hint.className = "ekdp-cg-section-hint";
-    hint.textContent = "仅在空闲会话执行，运行中或等待后台子代理时自动暂停；单会话可在输入框工具栏单独覆写。";
-    meta.append(title, hint);
-    head.append(meta);
-    section.append(head);
-
-    const card = doc.createElement("div");
-    card.className = "ekdp-cg-card";
 
     const idle = state.policy.idleKeepAlive;
     const controlsDisabled = !state.policyReady || state.writing;
 
-    const enableRow = doc.createElement("div");
-    enableRow.className = "ekdp-cg-row";
-
-    const enableLabel = doc.createElement("div");
-    enableLabel.className = "ekdp-cg-row-label";
-    const enableStrong = doc.createElement("strong");
-    enableStrong.textContent = "启用全局空闲缓存保活";
-    const enableSmall = doc.createElement("small");
-    enableSmall.textContent = "保活间隔自动依据该模型的缓存窗口观测计算，样本不足时使用默认间隔。";
-    enableLabel.append(enableStrong, enableSmall);
-
-    const switchEl = kit?.createSwitch
-      ? kit.createSwitch({
-          checked: Boolean(idle.enabled),
-          disabled: controlsDisabled,
-          ariaLabel: "启用全局空闲缓存保活",
-          onChange: checked => {
-            void enqueuePolicyPatch(
-              { idleKeepAlive: { enabled: checked } },
-              checked ? "全局空闲缓存保活已开启。" : "全局空闲缓存保活已关闭。",
-            );
-          },
-        })
-      : (() => {
-          const btn = doc.createElement("button");
-          btn.type = "button";
-          btn.setAttribute("role", "switch");
-          btn.setAttribute("aria-checked", String(Boolean(idle.enabled)));
-          btn.textContent = idle.enabled ? "已开启" : "已关闭";
-          btn.disabled = controlsDisabled;
-          btn.addEventListener("click", () => {
-            const next = !idle.enabled;
-            void enqueuePolicyPatch(
-              { idleKeepAlive: { enabled: next } },
-              next ? "全局空闲缓存保活已开启。" : "全局空闲缓存保活已关闭。",
-            );
-          });
-          return btn;
-        })();
-
-    if (switchEl.dispose) sectionDisposers.policy.push(switchEl);
-    enableRow.append(enableLabel, switchEl);
-    card.append(enableRow);
+    const label = "启用全局空闲缓存保活";
+    const toggle = policyToggle({ key: "idleKeepAlive", label, message: "全局空闲缓存保活", disposers: sectionDisposers.policy });
+    card.append(policyRow(label, "保活间隔自动依据该模型的缓存窗口观测计算，样本不足时使用默认间隔。", toggle));
 
     if (idle.enabled) {
-      const countRow = doc.createElement("div");
-      countRow.className = "ekdp-cg-row is-sub";
-      const countLabel = doc.createElement("div");
-      countLabel.className = "ekdp-cg-row-label";
-      const countStrong = doc.createElement("strong");
-      countStrong.textContent = "默认保活次数";
-      const countSmall = doc.createElement("small");
-      countSmall.textContent = "每次真实对话请求后重置计数（1–20 次）。";
-      countLabel.append(countStrong, countSmall);
       const countCtrl = createNumberControl({
         label: "默认保活次数",
         value: idle.defaultCount,
@@ -2118,18 +1176,8 @@ function createDashboard(ctx, element) {
           );
         },
       });
-      countRow.append(countLabel, countCtrl);
-      card.append(countRow);
+      card.append(policyRow("默认保活次数", "每次真实对话请求后重置计数（1–20 次）。", countCtrl, true));
 
-      const quotaRow = doc.createElement("div");
-      quotaRow.className = "ekdp-cg-row is-sub";
-      const quotaLabel = doc.createElement("div");
-      quotaLabel.className = "ekdp-cg-row-label";
-      const quotaStrong = doc.createElement("strong");
-      quotaStrong.textContent = "最低剩余额度门槛";
-      const quotaSmall = doc.createElement("small");
-      quotaSmall.textContent = "剩余订阅额度低于该百分比时自动停止保活；设为 0 表示不限制（0–100%）。";
-      quotaLabel.append(quotaStrong, quotaSmall);
       const quotaCtrl = createNumberControl({
         label: "最低剩余额度门槛",
         value: idle.minQuotaPercent,
@@ -2145,16 +1193,12 @@ function createDashboard(ctx, element) {
           );
         },
       });
-      quotaRow.append(quotaLabel, quotaCtrl);
-      card.append(quotaRow);
+      card.append(policyRow("最低剩余额度门槛", "剩余订阅额度低于该百分比时自动停止保活；设为 0 表示不限制（0–100%）。", quotaCtrl, true));
 
-      const safetyNote = doc.createElement("p");
-      safetyNote.className = "ekdp-cg-note";
-      safetyNote.textContent = "所有供应商均按剩余 Token 预算控制保活发送，连续两次未命中自动停止；保活回合仅在安全校验通过后撤回。";
+      const safetyNote = createNode(doc, "p", "ekdp-cg-note", "所有供应商均按剩余 Token 预算控制保活发送，连续两次未命中自动停止；保活回合仅在安全校验通过后撤回。");
       card.append(safetyNote);
     }
 
-    section.append(card);
     policySlot.append(section);
   }
 
@@ -2162,20 +1206,10 @@ function createDashboard(ctx, element) {
     disposeKitList(sectionDisposers.recovery);
     recoverySlot.replaceChildren();
 
-    const section = doc.createElement("section");
-    section.className = "ekdp-cg-section";
-
-    const head = doc.createElement("div");
-    head.className = "ekdp-cg-section-head";
-    const meta = doc.createElement("div");
-    meta.className = "ekdp-cg-section-meta";
-    const title = doc.createElement("h3");
-    title.className = "ekdp-cg-section-title";
-    title.textContent = "429 额度恢复自动续跑";
-    const hint = doc.createElement("p");
-    hint.className = "ekdp-cg-section-hint";
-    hint.textContent = "监听触发 429 限流或额度不足的会话，额度恢复后自动续跑；遵守目标预算与当前权限。";
-    meta.append(title, hint);
+    const { section, head, card } = dashboardSection(
+      "429 额度恢复自动续跑",
+      "监听触发 429 限流或额度不足的会话，额度恢复后自动续跑；遵守目标预算与当前权限。",
+    );
 
     const checkBtn = makeButton({
       label: state.checkingRecovery ? "检查中…" : "立即检查",
@@ -2187,68 +1221,16 @@ function createDashboard(ctx, element) {
     });
     if (checkBtn.dispose) sectionDisposers.recovery.push(checkBtn);
 
-    head.append(meta, checkBtn);
-    section.append(head);
-
-    const card = doc.createElement("div");
-    card.className = "ekdp-cg-card";
+    head.append(checkBtn);
 
     const recovery = state.policy.recovery;
     const controlsDisabled = !state.policyReady || state.writing;
 
-    const enableRow = doc.createElement("div");
-    enableRow.className = "ekdp-cg-row";
-    const enableLabel = doc.createElement("div");
-    enableLabel.className = "ekdp-cg-row-label";
-    const enableStrong = doc.createElement("strong");
-    enableStrong.textContent = "启用 429 额度恢复自动续跑";
-    const enableSmall = doc.createElement("small");
-    enableSmall.textContent = "官方会话按额度窗口恢复自动继续，自定义服务使用受控间隔重试。";
-    enableLabel.append(enableStrong, enableSmall);
-
-    const switchEl = kit?.createSwitch
-      ? kit.createSwitch({
-          checked: Boolean(recovery.enabled),
-          disabled: controlsDisabled,
-          ariaLabel: "启用 429 额度恢复自动续跑",
-          onChange: checked => {
-            void enqueuePolicyPatch(
-              { recovery: { enabled: checked } },
-              checked ? "429 自动续跑已开启。" : "429 自动续跑已关闭。",
-            );
-          },
-        })
-      : (() => {
-          const btn = doc.createElement("button");
-          btn.type = "button";
-          btn.setAttribute("role", "switch");
-          btn.setAttribute("aria-checked", String(Boolean(recovery.enabled)));
-          btn.textContent = recovery.enabled ? "已开启" : "已关闭";
-          btn.disabled = controlsDisabled;
-          btn.addEventListener("click", () => {
-            const next = !recovery.enabled;
-            void enqueuePolicyPatch(
-              { recovery: { enabled: next } },
-              next ? "429 自动续跑已开启。" : "429 自动续跑已关闭。",
-            );
-          });
-          return btn;
-        })();
-
-    if (switchEl.dispose) sectionDisposers.recovery.push(switchEl);
-    enableRow.append(enableLabel, switchEl);
-    card.append(enableRow);
+    const label = "启用 429 额度恢复自动续跑";
+    const toggle = policyToggle({ key: "recovery", label, message: "429 自动续跑", disposers: sectionDisposers.recovery });
+    card.append(policyRow(label, "官方会话按额度窗口恢复自动继续，自定义服务使用受控间隔重试。", toggle));
 
     if (recovery.enabled) {
-      const intervalRow = doc.createElement("div");
-      intervalRow.className = "ekdp-cg-row is-sub";
-      const intervalLabel = doc.createElement("div");
-      intervalLabel.className = "ekdp-cg-row-label";
-      const intervalStrong = doc.createElement("strong");
-      intervalStrong.textContent = "额度检测间隔";
-      const intervalSmall = doc.createElement("small");
-      intervalSmall.textContent = "等待恢复的会话按该间隔检测额度状态（15–3600 秒）。";
-      intervalLabel.append(intervalStrong, intervalSmall);
       const intervalCtrl = createNumberControl({
         label: "额度检测间隔",
         value: recovery.intervalSeconds,
@@ -2264,8 +1246,7 @@ function createDashboard(ctx, element) {
           );
         },
       });
-      intervalRow.append(intervalLabel, intervalCtrl);
-      card.append(intervalRow);
+      card.append(policyRow("额度检测间隔", "等待恢复的会话按该间隔检测额度状态（15–3600 秒）。", intervalCtrl, true));
     }
 
     const activeId = (ctx.activeSessionId?.() || "").trim();
@@ -2278,17 +1259,9 @@ function createDashboard(ctx, element) {
       : null;
 
     if (activeId) {
-      const activeRow = doc.createElement("div");
-      activeRow.className = "ekdp-cg-row is-sub";
-      const activeLabel = doc.createElement("div");
-      activeLabel.className = "ekdp-cg-row-label";
-      const activeStrong = doc.createElement("strong");
-      activeStrong.textContent = "当前活跃会话";
-      const activeSmall = doc.createElement("small");
-      activeSmall.textContent = activeWatched
+      const description = activeWatched
         ? `已在续跑监听队列中（${RECOVERY_STATUS[activeWatched.status]?.label || activeWatched.status}）`
         : `会话 ${activeId.slice(0, 16)} 尚未加入 429 自动续跑监听。`;
-      activeLabel.append(activeStrong, activeSmall);
 
       const busyKey = `session:${activeId}`;
       const isBusy = state.recoveryBusyKey === busyKey;
@@ -2298,17 +1271,10 @@ function createDashboard(ctx, element) {
         size: "sm",
         loading: isBusy,
         disabled: isBusy || state.checkingRecovery,
-        onClick: () => {
-          if (activeWatched) {
-            void toggleWatchSession(activeId, "session", false);
-          } else {
-            void toggleWatchSession(activeId, "session", true);
-          }
-        },
+        onClick: () => void toggleWatchSession(activeId, "session", !activeWatched),
       });
       if (actionBtn.dispose) sectionDisposers.recovery.push(actionBtn);
-      activeRow.append(activeLabel, actionBtn);
-      card.append(activeRow);
+      card.append(policyRow("当前活跃会话", description, actionBtn, true));
     }
 
     if (entries.length === 0) {
@@ -2319,14 +1285,11 @@ function createDashboard(ctx, element) {
       for (const entry of entries) {
         const target = parseRecoveryEntryTarget(entry);
         const statusMeta = RECOVERY_STATUS[entry.status] || { label: entry.status || "未知状态", tone: "neutral" };
-        const row = doc.createElement("div");
-        row.className = "ekdp-cg-recovery-entry";
+        const row = createNode(doc, "div", "ekdp-cg-recovery-entry ekdp-p-row ekdp-p-between");
 
-        const main = doc.createElement("div");
-        main.className = "ekdp-cg-recovery-main";
+        const main = createNode(doc, "div", "ekdp-cg-recovery-main ekdp-p-col");
 
-        const titleLine = doc.createElement("div");
-        titleLine.className = "ekdp-cg-recovery-title-line";
+        const titleLine = createNode(doc, "div", "ekdp-cg-recovery-title-line ekdp-p-row ekdp-p-wrap");
         const strong = doc.createElement("strong");
         strong.textContent = entry.title || target.id.slice(0, 14) || "未命名会话";
         const kindBadge = makeBadge(target.kind === "planner" ? "规划线程" : "原生会话", "neutral");
@@ -2341,13 +1304,10 @@ function createDashboard(ctx, element) {
           const nextTime = formatShortTime(entry.nextAt);
           if (nextTime) detailParts.push(`下次检测 ${nextTime}`);
         }
-        const metaEl = doc.createElement("span");
-        metaEl.className = "ekdp-cg-recovery-meta";
-        metaEl.textContent = detailParts.join(" · ") || "等待下一次额度状态检测";
+        const metaEl = createNode(doc, "span", "ekdp-cg-recovery-meta", detailParts.join(" · ") || "等待下一次额度状态检测");
         main.append(titleLine, metaEl);
 
-        const actions = doc.createElement("div");
-        actions.className = "ekdp-cg-recovery-actions";
+        const actions = createNode(doc, "div", "ekdp-cg-recovery-actions");
         const entryKey = `${target.kind}:${target.id}`;
         const unwatchBtn = makeButton({
           label: "停止监听",
@@ -2365,7 +1325,6 @@ function createDashboard(ctx, element) {
       }
     }
 
-    section.append(card);
     recoverySlot.append(section);
   }
 
@@ -2373,25 +1332,11 @@ function createDashboard(ctx, element) {
     disposeKitList(sectionDisposers.retention);
     retentionSlot.replaceChildren();
 
-    const section = doc.createElement("section");
-    section.className = "ekdp-cg-section";
+    const { section, card } = dashboardSection(
+      "实测缓存保留观测",
+      state.retention?.note || "统计各空闲时长后首次请求的缓存命中率，作为自动保活间隔的观测依据。",
+    );
 
-    const head = doc.createElement("div");
-    head.className = "ekdp-cg-section-head";
-    const meta = doc.createElement("div");
-    meta.className = "ekdp-cg-section-meta";
-    const title = doc.createElement("h3");
-    title.className = "ekdp-cg-section-title";
-    title.textContent = "实测缓存保留观测";
-    const hint = doc.createElement("p");
-    hint.className = "ekdp-cg-section-hint";
-    hint.textContent = state.retention?.note || "统计各空闲时长后首次请求的缓存命中率，作为自动保活间隔的观测依据。";
-    meta.append(title, hint);
-    head.append(meta);
-    section.append(head);
-
-    const card = doc.createElement("div");
-    card.className = "ekdp-cg-card";
 
     const byModel = Array.isArray(state.retention?.byModel) ? state.retention.byModel : [];
     if (state.retentionModel && !byModel.some(item => item.model === state.retentionModel)) {
@@ -2400,17 +1345,12 @@ function createDashboard(ctx, element) {
     const activeModel = byModel.find(item => item.model === state.retentionModel);
     const buckets = activeModel?.idleBuckets || state.retention?.idleBuckets || [];
 
-    const row = doc.createElement("div");
-    row.className = "ekdp-cg-row is-stacked";
+    const row = createNode(doc, "div", "ekdp-cg-row ekdp-p-col is-stacked");
 
     if (byModel.length > 0) {
-      const topBar = doc.createElement("div");
-      topBar.className = "ekdp-cg-retention-head";
-      const lbl = doc.createElement("span");
-      lbl.className = "ekdp-cg-kpi-label";
-      lbl.textContent = "按模型筛选观测样本";
-      const selectWrap = doc.createElement("div");
-      selectWrap.className = "ekdp-cg-retention-select";
+      const topBar = createNode(doc, "div", "ekdp-cg-retention-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
+      const lbl = createNode(doc, "span", "ekdp-cg-kpi-label", "按模型筛选观测样本");
+      const selectWrap = createNode(doc, "div", "ekdp-cg-retention-select");
       const selectOptions = [
         { value: "", label: "全部模型" },
         ...byModel.map(item => ({
@@ -2429,8 +1369,7 @@ function createDashboard(ctx, element) {
             },
           })
         : (() => {
-            const el = doc.createElement("select");
-            el.className = "ekdp-kit-select";
+            const el = createNode(doc, "select", "ekdp-kit-select");
             for (const opt of selectOptions) {
               const o = doc.createElement("option");
               o.value = opt.value;
@@ -2455,34 +1394,26 @@ function createDashboard(ctx, element) {
       if (empty.dispose) sectionDisposers.retention.push(empty);
       row.append(empty);
     } else {
-      const list = doc.createElement("div");
-      list.className = "ekdp-cg-retention-list";
+      const list = createNode(doc, "div", "ekdp-cg-retention-list ekdp-p-col");
       for (const bucket of buckets) {
-        const bRow = doc.createElement("div");
-        bRow.className = "ekdp-cg-retention-row";
+        const bRow = createNode(doc, "div", "ekdp-cg-retention-row");
 
-        const bLabel = doc.createElement("span");
-        bLabel.className = "ekdp-cg-retention-label";
-        bLabel.textContent = bucket.label || "--";
+        const bLabel = createNode(doc, "span", "ekdp-cg-retention-label", bucket.label || "--");
 
-        const meter = doc.createElement("span");
-        meter.className = "ekdp-cg-meter";
+        const meter = createNode(doc, "span", "ekdp-cg-meter");
         meter.setAttribute("aria-hidden", "true");
-        const fill = doc.createElement("span");
-        fill.className = "ekdp-cg-meter-fill";
+        const fill = createNode(doc, "span", "ekdp-cg-meter-fill");
         const widthPct = bucket.hitRate === null || bucket.hitRate === undefined
           ? 0
           : Math.max(2, Math.min(100, Number(bucket.hitRate) * 100));
         fill.style.width = `${widthPct}%`;
         meter.append(fill);
 
-        const bVal = doc.createElement("span");
-        bVal.className = "ekdp-cg-retention-val";
-        bVal.textContent = bucket.reported === CACHE_NOT_REPORTED
+        const bVal = createNode(doc, "span", "ekdp-cg-retention-val", bucket.reported === CACHE_NOT_REPORTED
           ? "未上报"
           : bucket.hitRate === null || bucket.hitRate === undefined
             ? "无样本"
-            : `${(Number(bucket.hitRate) * 100).toFixed(0)}%（${bucket.samples || 0} 次）`;
+            : `${(Number(bucket.hitRate) * 100).toFixed(0)}%（${bucket.samples || 0} 次）`);
 
         bRow.append(bLabel, meter, bVal);
         list.append(bRow);
@@ -2491,7 +1422,6 @@ function createDashboard(ctx, element) {
     }
 
     card.append(row);
-    section.append(card);
     retentionSlot.append(section);
   }
 
@@ -2499,31 +1429,16 @@ function createDashboard(ctx, element) {
     disposeKitList(sectionDisposers.sessions);
     sessionsSlot.replaceChildren();
 
-    const section = doc.createElement("section");
-    section.className = "ekdp-cg-section";
+    const { section, card } = dashboardSection(
+      "活跃会话缓存状态",
+      "“距上次请求”仅统计主代理模型请求，子代理活动不会重置空闲时长。",
+    );
 
-    const head = doc.createElement("div");
-    head.className = "ekdp-cg-section-head";
-    const meta = doc.createElement("div");
-    meta.className = "ekdp-cg-section-meta";
-    const title = doc.createElement("h3");
-    title.className = "ekdp-cg-section-title";
-    title.textContent = "活跃会话缓存状态";
-    const hint = doc.createElement("p");
-    hint.className = "ekdp-cg-section-hint";
-    hint.textContent = "“距上次请求”仅统计主代理模型请求，子代理活动不会重置空闲时长。";
-    meta.append(title, hint);
-    head.append(meta);
-    section.append(head);
-
-    const card = doc.createElement("div");
-    card.className = "ekdp-cg-card";
 
     if (state.sessions.length === 0) {
       const empty = makeEmpty("暂无活跃会话缓存记录", "在官方客户端发起一次对话后，会话缓存明细会显示在这里。");
       if (empty.dispose) sectionDisposers.sessions.push(empty);
       card.append(empty);
-      section.append(card);
       sessionsSlot.append(section);
       return;
     }
@@ -2535,13 +1450,11 @@ function createDashboard(ctx, element) {
         .map(item => item.id),
     );
 
-    const table = doc.createElement("div");
-    table.className = "ekdp-cg-table";
+    const table = createNode(doc, "div", "ekdp-cg-table ekdp-p-col");
     table.setAttribute("role", "table");
     table.setAttribute("aria-label", "活跃会话缓存状态");
 
-    const headRow = doc.createElement("div");
-    headRow.className = "ekdp-cg-table-head";
+    const headRow = createNode(doc, "div", "ekdp-cg-table-head");
     headRow.setAttribute("role", "row");
     for (const colTitle of ["会话", "命中率", "距上次请求", "状态", "429 监听"]) {
       const cell = doc.createElement("span");
@@ -2552,12 +1465,10 @@ function createDashboard(ctx, element) {
     table.append(headRow);
 
     for (const row of state.sessions) {
-      const tr = doc.createElement("div");
-      tr.className = "ekdp-cg-table-row";
+      const tr = createNode(doc, "div", "ekdp-cg-table-row");
       tr.setAttribute("role", "row");
 
-      const main = doc.createElement("span");
-      main.className = "ekdp-cg-cell-main";
+      const main = createNode(doc, "span", "ekdp-cg-cell-main ekdp-p-col");
       main.setAttribute("role", "cell");
       const name = doc.createElement("strong");
       name.textContent = row.title || "未命名会话";
@@ -2566,13 +1477,11 @@ function createDashboard(ctx, element) {
       model.textContent = !row.model || row.model === "UNKNOWN" ? "模型未关联" : row.model;
       main.append(name, model);
 
-      const rate = doc.createElement("span");
-      rate.className = "ekdp-cg-cell-num";
+      const rate = createNode(doc, "span", "ekdp-cg-cell-num");
       rate.setAttribute("role", "cell");
       rate.textContent = hitRateLabel(row.recent);
 
-      const idle = doc.createElement("span");
-      idle.className = "ekdp-cg-cell-idle";
+      const idle = createNode(doc, "span", "ekdp-cg-cell-idle");
       idle.setAttribute("role", "cell");
       idle.textContent = idleLabel(row.idleMinutes);
 
@@ -2607,7 +1516,6 @@ function createDashboard(ctx, element) {
     }
 
     card.append(table);
-    section.append(card);
     sessionsSlot.append(section);
   }
 
@@ -2615,58 +1523,35 @@ function createDashboard(ctx, element) {
     disposeKitList(sectionDisposers.receipts);
     receiptsSlot.replaceChildren();
 
-    const section = doc.createElement("section");
-    section.className = "ekdp-cg-section";
+    const { section, card } = dashboardSection(
+      "近期保活与续跑收据",
+      "按探测回合的真实缓存用量记录发送、命中、未命中及额度恢复续跑回执。",
+    );
 
-    const head = doc.createElement("div");
-    head.className = "ekdp-cg-section-head";
-    const meta = doc.createElement("div");
-    meta.className = "ekdp-cg-section-meta";
-    const title = doc.createElement("h3");
-    title.className = "ekdp-cg-section-title";
-    title.textContent = "近期保活与续跑收据";
-    const hint = doc.createElement("p");
-    hint.className = "ekdp-cg-section-hint";
-    hint.textContent = "按探测回合的真实缓存用量记录发送、命中、未命中及额度恢复续跑回执。";
-    meta.append(title, hint);
-    head.append(meta);
-    section.append(head);
-
-    const card = doc.createElement("div");
-    card.className = "ekdp-cg-card";
 
     if (state.receipts.length === 0) {
       const empty = makeEmpty("暂无执行收据", "开启全局保活或 429 自动续跑后，每次执行回执会实时展示在这里。");
       if (empty.dispose) sectionDisposers.receipts.push(empty);
       card.append(empty);
     } else {
-      const list = doc.createElement("div");
-      list.className = "ekdp-cg-receipts";
+      const list = createNode(doc, "div", "ekdp-cg-receipts ekdp-p-col");
       for (const receipt of state.receipts) {
-        const row = doc.createElement("div");
-        row.className = "ekdp-cg-receipt";
+        const row = createNode(doc, "div", "ekdp-cg-receipt");
 
         const metaState = RECEIPT_STATE[receipt.state] || { label: receipt.state || "未知", tone: "neutral" };
         const badge = makeBadge(metaState.label, metaState.tone);
         if (badge.dispose) sectionDisposers.receipts.push(badge);
 
-        const kindEl = doc.createElement("span");
-        kindEl.className = "ekdp-cg-receipt-kind";
-        kindEl.textContent = KIND_LABEL[receipt.kind] || receipt.kind || "未知";
+        const kindEl = createNode(doc, "span", "ekdp-cg-receipt-kind", KIND_LABEL[receipt.kind] || receipt.kind || "未知");
 
-        const sessionEl = doc.createElement("span");
-        sessionEl.className = "ekdp-cg-receipt-session";
+        const sessionEl = createNode(doc, "span", "ekdp-cg-receipt-session");
         const label = receipt.sessionTitle || String(receipt.sessionId || "").slice(0, 12) || "--";
         sessionEl.title = label;
         sessionEl.textContent = label;
 
-        const noteEl = doc.createElement("span");
-        noteEl.className = "ekdp-cg-receipt-note";
-        noteEl.textContent = receipt.note || "";
+        const noteEl = createNode(doc, "span", "ekdp-cg-receipt-note", receipt.note || "");
 
-        const timeEl = doc.createElement("span");
-        timeEl.className = "ekdp-cg-receipt-time";
-        timeEl.textContent = formatShortTime(receipt.at);
+        const timeEl = createNode(doc, "span", "ekdp-cg-receipt-time", formatShortTime(receipt.at));
 
         row.append(badge, kindEl, sessionEl, noteEl, timeEl);
         list.append(row);
@@ -2674,13 +1559,11 @@ function createDashboard(ctx, element) {
       card.append(list);
     }
 
-    section.append(card);
     receiptsSlot.append(section);
   }
 
   function renderAll() {
     if (disposed) return;
-    applyThemeToElement(root, ctx);
     renderHeader();
     renderBanners();
     renderOverviewSection();
@@ -2706,6 +1589,7 @@ function createDashboard(ctx, element) {
   }
 
   async function loadReceiptsOnly() {
+    if (disposed || !isVisible()) return;
     try {
       const next = await ctx.core.request("cache.receipts", { limit: 20 });
       if (disposed) return;
@@ -2719,13 +1603,14 @@ function createDashboard(ctx, element) {
   }
 
   async function loadCacheReadings() {
+    const seq = ++readingsSeq;
     const [summaryRes, sessionsRes, retentionRes, receiptsRes] = await Promise.allSettled([
       ctx.core.request("cache.summary"),
       ctx.core.request("cache.sessions", { limit: 20 }),
       ctx.core.request("cache.retention"),
       ctx.core.request("cache.receipts", { limit: 20 }),
     ]);
-    if (disposed) return [];
+    if (disposed || seq !== readingsSeq) return [];
     const errors = [];
     if (summaryRes.status === "fulfilled") state.summary = summaryRes.value || null;
     else errors.push(`缓存概览：${errorText(summaryRes.reason)}`);
@@ -2857,11 +1742,11 @@ function createDashboard(ctx, element) {
   }
 
   function scheduleCacheRefresh() {
-    if (disposed) return;
+    if (disposed || !isVisible()) return;
     if (cacheDebounceTimer) clearTimeout(cacheDebounceTimer);
     cacheDebounceTimer = setTimeout(() => {
       cacheDebounceTimer = null;
-      if (disposed) return;
+      if (disposed || !isVisible()) return;
       void Promise.all([loadCacheReadings(), loadHistory()]).then(() => {
         if (!disposed) {
           renderOverviewSection();
@@ -2931,8 +1816,14 @@ function createDashboard(ctx, element) {
     globalThis.removeEventListener?.("ekd:active-session", onActiveSessionChange);
   });
 
+  const onVisibilityChange = () => {
+    if (!disposed && isVisible()) void refreshAll(false);
+  };
+  doc.addEventListener?.("visibilitychange", onVisibilityChange);
+  permanentDisposers.push(() => doc.removeEventListener?.("visibilitychange", onVisibilityChange));
+
   renderAll();
-  void refreshAll(false);
+  onVisibilityChange();
 
   return function cleanup() {
     if (disposed) return;
@@ -3038,9 +1929,6 @@ export async function activate(ctx) {
   let disposed = false;
   const pluginDisposers = [];
 
-  const removeStyles = injectStyles(typeof document !== "undefined" ? document : null);
-  pluginDisposers.push(removeStyles);
-
   const viewCache = new Map();
   const inFlightGets = new Map();
   let currentSessionId = (ctx.activeSessionId?.() || "").trim();
@@ -3144,11 +2032,11 @@ export async function activate(ctx) {
     const floatingHandle = ctx.ui.mount("floating", container => {
       const doc = container.ownerDocument || document;
       menuEl = doc.createElement("div");
-      menuEl.className = "ekdp-cg-popover";
+      menuEl.className = "ekdp-cg-popover ekdp-p-col";
       menuEl.setAttribute("role", "dialog");
       menuEl.setAttribute("aria-label", "当前会话缓存保活设置");
       menuEl.tabIndex = -1;
-      applyThemeToElement(menuEl, ctx);
+      localDisposers.push(acquireStyles(doc), bindTheme(ctx, menuEl));
       container.append(menuEl);
 
       function reposition() {
@@ -3160,15 +2048,10 @@ export async function activate(ctx) {
         if (menuDisposed || !menuEl) return;
         disposeKitList(bodyDisposers);
         menuEl.replaceChildren();
-        applyThemeToElement(menuEl, ctx);
 
-        const head = doc.createElement("div");
-        head.className = "ekdp-cg-pop-head";
-        const headLeft = doc.createElement("div");
-        headLeft.className = "ekdp-cg-pop-head-left";
-        const titleEl = doc.createElement("span");
-        titleEl.className = "ekdp-cg-pop-title";
-        titleEl.textContent = "缓存保活";
+        const head = createNode(doc, "div", "ekdp-cg-pop-head ekdp-p-row ekdp-p-between");
+        const headLeft = createNode(doc, "div", "ekdp-cg-pop-head-left");
+        const titleEl = createNode(doc, "span", "ekdp-cg-pop-title", "缓存保活");
         headLeft.append(titleEl);
 
         if (view) {
@@ -3178,9 +2061,7 @@ export async function activate(ctx) {
                 tone: mapKeepAliveToneToBadgeTone(view.statusTone),
               })
             : (() => {
-                const s = doc.createElement("span");
-                s.className = "ekdp-kit-badge";
-                s.textContent = view.statusLabel || "未启用";
+                const s = createNode(doc, "span", "ekdp-kit-badge", view.statusLabel || "未启用");
                 return s;
               })();
           badge.setAttribute("role", "status");
@@ -3207,9 +2088,7 @@ export async function activate(ctx) {
                 description: "请先打开一个会话，再为其单独调整缓存保活策略。",
               })
             : (() => {
-                const p = doc.createElement("p");
-                p.className = "ekdp-cg-pop-note";
-                p.textContent = "请先打开一个会话，再为其单独调整缓存保活策略。";
+                const p = createNode(doc, "p", "ekdp-cg-pop-note", "请先打开一个会话，再为其单独调整缓存保活策略。");
                 return p;
               })();
           if (empty.dispose) bodyDisposers.push(empty);
@@ -3222,9 +2101,7 @@ export async function activate(ctx) {
           const loadingNode = kit?.createLoadingState
             ? kit.createLoadingState({ label: "正在读取会话保活状态…" })
             : (() => {
-                const p = doc.createElement("p");
-                p.className = "ekdp-cg-pop-note";
-                p.textContent = "正在读取会话保活状态…";
+                const p = createNode(doc, "p", "ekdp-cg-pop-note", "正在读取会话保活状态…");
                 return p;
               })();
           if (loadingNode.dispose) bodyDisposers.push(loadingNode);
@@ -3232,15 +2109,14 @@ export async function activate(ctx) {
         }
 
         if (view) {
-          const optionsGroup = doc.createElement("div");
-          optionsGroup.className = "ekdp-cg-pop-options";
+          const optionsGroup = createNode(doc, "div", "ekdp-cg-pop-options ekdp-p-col");
           optionsGroup.setAttribute("role", "group");
           optionsGroup.setAttribute("aria-label", "会话保活策略");
 
           const addOption = (labelText, subText, pressed, expanded, onClick) => {
             const btn = doc.createElement("button");
             btn.type = "button";
-            btn.className = "ekdp-cg-pop-item";
+            btn.className = "ekdp-cg-pop-item ekdp-p-row ekdp-p-between";
             btn.setAttribute("aria-pressed", String(Boolean(pressed)));
             if (expanded !== null) btn.setAttribute("aria-expanded", String(Boolean(expanded)));
             btn.disabled = saving;
@@ -3288,8 +2164,7 @@ export async function activate(ctx) {
           );
 
           if (customizing) {
-            const form = doc.createElement("form");
-            form.className = "ekdp-cg-pop-form";
+            const form = createNode(doc, "form", "ekdp-cg-pop-form ekdp-p-row");
             const inputId = `ekdp-cg-count-${Date.now()}`;
             const lbl = doc.createElement("label");
             lbl.setAttribute("for", inputId);
@@ -3376,30 +2251,23 @@ export async function activate(ctx) {
 
           menuEl.append(optionsGroup);
 
-          const footer = doc.createElement("div");
-          footer.className = "ekdp-cg-pop-footer";
+          const footer = createNode(doc, "div", "ekdp-cg-pop-footer ekdp-p-col");
 
           if (view.stoppedDetail) {
-            const p = doc.createElement("p");
-            p.className = "ekdp-cg-pop-note";
-            p.textContent = view.stoppedDetail;
+            const p = createNode(doc, "p", "ekdp-cg-pop-note", view.stoppedDetail);
             footer.append(p);
           }
 
           if (!view.globalEnabled && view.mode === "count") {
-            const p = doc.createElement("p");
-            p.className = "ekdp-cg-pop-note";
-            p.textContent = "开启全局保活后，此会话的指定次数才会生效。";
+            const p = createNode(doc, "p", "ekdp-cg-pop-note", "开启全局保活后，此会话的指定次数才会生效。");
             footer.append(p);
           }
 
           if (view.effectiveEnabled) {
-            const dl = doc.createElement("dl");
-            dl.className = "ekdp-cg-pop-metrics";
+            const dl = createNode(doc, "dl", "ekdp-cg-pop-metrics");
 
             const addMetaRow = (dtText, ddText) => {
-              const row = doc.createElement("div");
-              row.className = "ekdp-cg-pop-meta-row";
+              const row = createNode(doc, "div", "ekdp-cg-pop-meta-row ekdp-p-between");
               const dt = doc.createElement("dt");
               dt.textContent = dtText;
               const dd = doc.createElement("dd");
@@ -3425,8 +2293,7 @@ export async function activate(ctx) {
           }
 
           if (view.lastResult) {
-            const last = doc.createElement("p");
-            last.className = "ekdp-cg-pop-note";
+            const last = createNode(doc, "p", "ekdp-cg-pop-note");
             const strong = doc.createElement("strong");
             strong.textContent = `上次${view.lastResultLabel || view.lastResult}`;
             last.append(strong);
@@ -3440,8 +2307,7 @@ export async function activate(ctx) {
         }
 
         if (error) {
-          const errEl = doc.createElement("p");
-          errEl.className = "ekdp-cg-pop-error";
+          const errEl = createNode(doc, "p", "ekdp-cg-pop-error");
           errEl.setAttribute("role", "alert");
           errEl.textContent = error;
           menuEl.append(errEl);
@@ -3599,7 +2465,7 @@ export async function activate(ctx) {
         popoverState.switchSession(nextId);
       }
     }
-    if (nextId && (changed || force || !viewCache.has(nextId))) {
+    if (nextId && pillButton && pillButton.ownerDocument?.visibilityState !== "hidden" && (changed || force || !viewCache.has(nextId))) {
       void fetchSessionKeepAlive(nextId, force);
     } else {
       updatePillDOM();
@@ -3616,15 +2482,26 @@ export async function activate(ctx) {
   if (typeof ctx.ui?.mount === "function") {
     const toolbarHandle = ctx.ui.mount("composer-toolbar", element => {
       const doc = element.ownerDocument || document;
+      const releaseStyles = acquireStyles(doc);
       const btn = doc.createElement("button");
+      const stopTheme = bindTheme(ctx, btn);
       btn.type = "button";
       btn.className = "ekdp-cg-pill is-muted";
       btn.setAttribute("aria-haspopup", "dialog");
       btn.setAttribute("aria-expanded", "false");
-      btn.innerHTML =
-        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>'
-        + '<span class="ekdp-cg-pill-dot" aria-hidden="true"></span>'
-        + '<span class="ekdp-cg-pill-text">缓存保活</span>';
+      const svgNamespace = "http://www.w3.org/2000/svg";
+      const icon = doc.createElementNS(svgNamespace, "svg");
+      for (const [name, value] of Object.entries({
+        width: 13, height: 13, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+        "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true",
+      })) icon.setAttribute(name, String(value));
+      const clock = doc.createElementNS(svgNamespace, "path");
+      clock.setAttribute("d", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-5v5l3 2");
+      icon.append(clock);
+      const dot = createNode(doc, "span", "ekdp-cg-pill-dot");
+      dot.setAttribute("aria-hidden", "true");
+      const label = createNode(doc, "span", "ekdp-cg-pill-text", "缓存保活");
+      btn.append(icon, dot, label);
 
       const onClick = event => {
         event.preventDefault();
@@ -3634,10 +2511,17 @@ export async function activate(ctx) {
       btn.addEventListener("click", onClick);
       element.append(btn);
       pillButton = btn;
+      const onVisibilityChange = () => {
+        if (doc.visibilityState !== "hidden") syncActiveSession(true);
+      };
+      doc.addEventListener?.("visibilitychange", onVisibilityChange);
       syncActiveSession(false);
 
       return () => {
         btn.removeEventListener("click", onClick);
+        doc.removeEventListener?.("visibilitychange", onVisibilityChange);
+        stopTheme();
+        releaseStyles();
         if (pillButton === btn) pillButton = null;
         btn.remove();
       };
@@ -3679,7 +2563,7 @@ export async function activate(ctx) {
       if (disposed || !event || typeof event !== "object") return;
       if ("idleKeepAlive" in event || "keepAlive" in event) {
         const sid = getActiveSessionId();
-        if (sid) void fetchSessionKeepAlive(sid, true);
+        if (sid && pillButton && pillButton.ownerDocument?.visibilityState !== "hidden") void fetchSessionKeepAlive(sid, true);
       }
     }),
   );
@@ -3689,19 +2573,6 @@ export async function activate(ctx) {
   pluginDisposers.push(() => {
     globalThis.removeEventListener?.("ekd:active-session", onActiveSession);
   });
-
-  const pollTimer = setInterval(() => {
-    if (disposed) return;
-    const nextId = getActiveSessionId();
-    if (nextId !== currentSessionId) {
-      syncActiveSession(false);
-    }
-  }, 2500);
-  pluginDisposers.push(() => clearInterval(pollTimer));
-
-  if (currentSessionId) {
-    void fetchSessionKeepAlive(currentSessionId, false);
-  }
 
   ctx.onDispose?.(() => {
     if (disposed) return;
@@ -3713,4 +2584,10 @@ export async function activate(ctx) {
   });
 
   return { status: "active" };
+}
+
+export function renderSettings(ctx, element) {
+  const cleanup = createDashboard(ctx, element);
+  ctx.onDispose?.(cleanup);
+  return cleanup;
 }

@@ -40,3 +40,10 @@
 2. **LOW-2 · 失效 `pass.guardState:*` 键与旧插件键残留**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/pass/renderer.js) `plugins/pass/renderer.js:3181` 过期与撤销仅标记 `revoked` 不删除键；后续可增加定时/启动清理超过保留期的已失效键。
 3. **LOW-3 · `notifier` 对 `ctx.redact` 缺失静默降级**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/notifier/renderer.js) `plugins/notifier/renderer.js:1850` 在旧宿主缺少 `ctx.redact` 时原样透传摘要（Webhook 出站仍有核心 `notifierShortSummaryForChannel` 兜底）；后续可结合 `minCoreVersion` 强约束或固定占位降级。
 4. **LOW-4 · 缺失全部稳定身份字段的事件跨重载不去重**：[renderer.js](/Volumes/External/Projects/KimiCodePlus/project/plugins/notifier/renderer.js) `plugins/notifier/renderer.js:732-753` 在 `turnId`/`requestId`/`streamIdentity`/时间戳全缺时 `dedupeKey` 为空，仅依赖进程内 `seenEventKeys` 去重；后续如桌面事件协议补齐强制序列号可进一步收口。
+
+### 性能优化与重复代码精简独立审查（GLM `agent-441`，结论：`VERDICT: CLEAN`，0 HIGH / 0 MEDIUM / 2 LOW）
+
+> 说明：上方“第 1 步排查未纳入本轮的后续事项”中第 1 项（`tweaks` 合并单入口与去掉重绘 schema 表单）、第 4 项（`pet`/`cockpit` 审批归一化与去除重复 blob 限额校验）、第 5 项（`guard` 活动流事件驱动与去除重复设置表单）、第 6 项（`ledger` 规范 `messages`/`toolCalls` 读取）已在本轮性能优化与精简中完成收口。
+
+1. **LOW-1 · 特权跨 owner 复用的首次验证结果不回填读缓存**：[shared-reads.ts](/Volumes/External/Projects/KimiCodePlus/project/web/src/plugin-runtime/shared-reads.ts) `web/src/plugin-runtime/shared-reads.ts:109-114` 在特权只读动作首次跨插件校验时发起的独立请求未刷新共享条目；1.5 秒窗口内第二个跨 owner 插件首次访问时仍会单独核验一次，语义与安全边界正确，后续可按需优化。
+2. **LOW-2 · `host.css` 与 `app.css` 存在少量过渡期重复基础类**：[host.css](/Volumes/External/Projects/KimiCodePlus/project/web/src/styles/host.css) 与完整工作台入口引用的 [app.css](/Volumes/External/Projects/KimiCodePlus/project/web/src/styles/app.css) 仍有少量重复 utility（如 `.sr-only`），对包体影响极小，后续清理独立工作台样式时统一收口。

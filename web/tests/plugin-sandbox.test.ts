@@ -902,6 +902,7 @@ test("sandbox initializes theme CSS tokens and syncs dynamic updateTheme() chang
     await handle.ready;
     const env = mountedEnvs[0]!;
     assert.equal(env.frameDoc.documentElement.dataset.colorScheme, "dark");
+    assert.equal(env.frameDoc.documentElement.dataset.ekdpScheme, "dark");
     assert.equal(env.frameDoc.documentElement.style.getPropertyValue("--color-bg"), DARK_THEME_TOKENS["--color-bg"]);
     assert.equal(env.frameDoc.documentElement.style.getPropertyValue("--color-accent"), DARK_THEME_TOKENS["--color-accent"]);
     assert.equal(env.rootEl.dataset.schemes, "dark");
@@ -910,6 +911,7 @@ test("sandbox initializes theme CSS tokens and syncs dynamic updateTheme() chang
     await waitTick(20);
 
     assert.equal(env.frameDoc.documentElement.dataset.colorScheme, "light");
+    assert.equal(env.frameDoc.documentElement.dataset.ekdpScheme, "light");
     assert.equal(env.frameDoc.documentElement.style.getPropertyValue("--color-bg"), LIGHT_THEME_TOKENS["--color-bg"]);
     assert.equal(env.frameDoc.documentElement.style.getPropertyValue("--color-text"), LIGHT_THEME_TOKENS["--color-text"]);
     assert.equal(env.rootEl.dataset.schemes, "dark,light");

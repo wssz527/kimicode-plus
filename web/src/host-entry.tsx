@@ -9,12 +9,11 @@ import { LabSettingsSection, PluginsSettingsSection } from "./components/Officia
 import { SessionGrid } from "./components/SessionGrid";
 import "./styles/base.css";
 import "./styles/components.css";
-import "./styles/app.css";
-import "./styles/pages.css";
+import "./styles/host.css";
 import "./styles/theme.css";
 import "./styles/surfaces.css";
 import "./styles/plugin-surfaces.css";
-import "./plugin-runtime/ui/kit.css";
+import { watchHostTheme } from "./plugin-runtime/theme-watch";
 import kitStylesRaw from "./plugin-runtime/ui/kit.css?raw";
 import { defaultTheme } from "./plugin-runtime/runtime";
 import {
@@ -180,19 +179,7 @@ function watchColorScheme(
       : scheme;
   };
   syncTheme();
-  const onChange = () => syncTheme();
-  if (query) {
-    if (typeof query.addEventListener === "function") query.addEventListener("change", onChange);
-    else query.addListener?.(onChange);
-  }
-  const observer = new MutationObserver(syncTheme);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-color-scheme", "data-theme"] });
-  return () => {
-    observer.disconnect();
-    if (!query) return;
-    if (typeof query.removeEventListener === "function") query.removeEventListener("change", onChange);
-    else query.removeListener?.(onChange);
-  };
+  return explicit && normalizeColorScheme(explicit) !== "system" ? () => {} : watchHostTheme(document, syncTheme).dispose;
 }
 
 export type SurfaceName =

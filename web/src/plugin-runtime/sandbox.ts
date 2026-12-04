@@ -9,6 +9,7 @@ import {
   type PluginTheme,
   type ProxyRequestInit,
 } from "./context.js";
+import { DEFAULT_KIT_STYLES } from "./ui/kit.js";
 
 export const SANDBOX_ATTR = "allow-scripts";
 
@@ -638,12 +639,25 @@ function buildSandboxBootstrapScript(nonce = ""): string {
     if (!theme || typeof theme !== "object") return;
     var scheme = theme.scheme === "light" ? "light" : "dark";
     var tokens = theme.tokens && typeof theme.tokens === "object" ? Object.assign({}, theme.tokens) : {};
+    var previousTokens = currentTheme.tokens;
     currentTheme = { scheme: scheme, tokens: tokens };
     var rootEl = document.documentElement;
     if (rootEl) {
-      if (rootEl.dataset) rootEl.dataset.colorScheme = scheme;
+      if (rootEl.dataset) {
+        rootEl.dataset.colorScheme = scheme;
+        rootEl.dataset.ekdpScheme = scheme;
+      }
+      if (rootEl.setAttribute) {
+        rootEl.setAttribute("data-color-scheme", scheme);
+        rootEl.setAttribute("data-ekdp-scheme", scheme);
+      }
       if (rootEl.style) {
         rootEl.style.colorScheme = scheme;
+        Object.keys(previousTokens).forEach(function(key) {
+          if (key.indexOf("--") === 0 && !Object.prototype.hasOwnProperty.call(tokens, key) && rootEl.style.removeProperty) {
+            rootEl.style.removeProperty(key);
+          }
+        });
         var keys = Object.keys(tokens);
         for (var i = 0; i < keys.length; i += 1) {
           var key = keys[i];
@@ -654,7 +668,7 @@ function buildSandboxBootstrapScript(nonce = ""): string {
       }
     }
     themeListeners.forEach(function(listener) {
-      try { listener(currentTheme); } catch (err) { reportFault(err, "PLUGIN_SANDBOX_THEME_ERROR"); }
+      try { listener({ scheme: scheme, tokens: Object.assign({}, tokens) }); } catch (_) {}
     });
   }
 
@@ -975,7 +989,7 @@ export function buildSandboxSrcdoc(
 
   return [
     "<!doctype html>",
-    `<html data-color-scheme="${scheme}">`,
+    `<html data-color-scheme="${scheme}" data-ekdp-scheme="${scheme}">`,
     "<head>",
     "<meta charset=\"utf-8\">",
     `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`,
@@ -985,6 +999,7 @@ export function buildSandboxSrcdoc(
     themeCss,
     "html,body,#ekdp-sandbox-root{margin:0;padding:0;width:100%;height:100%;box-sizing:border-box;background:transparent;color:var(--color-text,inherit);font-family:var(--font-ui,system-ui,sans-serif);}",
     "*,*::before,*::after{box-sizing:inherit;}",
+    DEFAULT_KIT_STYLES,
     customCss,
     "</style>",
     "</head>",

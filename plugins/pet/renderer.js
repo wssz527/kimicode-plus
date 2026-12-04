@@ -137,7 +137,6 @@ const SPARKLE_ICON_PATH = "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-
 const ACTIVITY_ICON_PATH = "M22 12h-4l-3 9L9 3l-3 9H2";
 const CLOSE_ICON_PATH = "M18 6 6 18M6 6l12 12";
 
-const POLL_INTERVAL_MS = 10000;
 const VIEW_CACHE_TTL_MS = 15000;
 const MAX_VIEW_CANDIDATES = 6;
 const EDGE_MARGIN = 12;
@@ -147,18 +146,6 @@ const MAX_SHEET_PIXELS = 16_777_216;
 const DECODED_SHEET_CACHE_LIMIT = 2;
 const THUMB_CACHE_LIMIT = 24;
 const THUMB_MAX_SIZE = 96;
-
-const ENDED_INTERACTION_STATUSES = new Set([
-  "ended",
-  "completed",
-  "resolved",
-  "approved",
-  "rejected",
-  "cancelled",
-  "canceled",
-  "dismissed",
-  "closed",
-]);
 
 const ACTIVE_SESSION_STATES = new Set([
   "running",
@@ -983,18 +970,6 @@ function normalizeListResponse(raw) {
   return [];
 }
 
-const NON_ID_INTERACTION_KINDS = new Set(["none", "approval", "question", "null", "undefined"]);
-
-function cleanInteractionId(...values) {
-  for (const raw of values) {
-    const text = firstNonEmptyString(raw);
-    if (text && !NON_ID_INTERACTION_KINDS.has(text.toLowerCase())) {
-      return text;
-    }
-  }
-  return "";
-}
-
 function parsePendingInteraction(...values) {
   for (const raw of values) {
     const text = firstNonEmptyString(raw);
@@ -1038,13 +1013,6 @@ function normalizeSessionItem(raw) {
   };
 }
 
-function isInteractionEnded(item) {
-  if (!item || typeof item !== "object") return false;
-  const status = firstNonEmptyString(item.status, item.state, item.resolution).toLowerCase();
-  if (status && ENDED_INTERACTION_STATUSES.has(status)) return true;
-  return item.resolved === true || item.ended === true || item.completed === true;
-}
-
 function isReasonAnError(reason) {
   const lower = String(reason || "").toLowerCase();
   if (!lower) return false;
@@ -1075,103 +1043,14 @@ function extractSessionApprovals(session, view, activityHint) {
     });
   };
 
-  // 会话列表权威状态：pending_interaction === "none"（且列表未标待审批）时，
-  // 详情 view 里遗留的旧审批数组/单值一律不参与分类，防止过期审批复活。
-  // M3 例外：最新拉回的详情本身明确报告待审批（view.session.pending_interaction
-  // === "approval" 且实时审批数组非空）——这是宿主在本次读取期间刚收到并
-  // 已合并进 view 的实时审批，不是旧缓存残留，必须参与分类，绝不能被
-  // 列表的 none 一票否决抹成 0。
-  const listSaysNone = !session.hasPendingInteraction
-    && typeof session.raw?.pending_interaction === "string"
-    && session.raw.pending_interaction.trim().toLowerCase() === "none";
-  const viewReportsLiveApproval = Boolean(
-    typeof view?.session?.pending_interaction === "string"
-    && view.session.pending_interaction.trim().toLowerCase() === "approval"
-    && Array.isArray(view?.approvals)
-    && view.approvals.some(item =>
-      (typeof item === "string" && parsePendingInteraction(item).active)
-      || (item && typeof item === "object" && !isInteractionEnded(item))),
-  );
-  const sources = listSaysNone && !viewReportsLiveApproval
-    ? [session.raw]
-    : [view, view?.session, session.raw].filter(Boolean);
-  const arrayKeys = ["approvals", "pendingApprovals", "pending_approvals", "pendingInteractions", "pending_interactions", "interactions"];
-  const singleKeys = ["pendingApproval", "pending_approval", "approvalPending", "approval_pending", "pendingInteractionObj"];
-
-  for (const src of sources) {
-    for (const key of arrayKeys) {
-      const list = src[key];
-      if (!Array.isArray(list)) continue;
-      for (const item of list) {
-        if (typeof item === "string" && item.trim()) {
-          const parsed = parsePendingInteraction(item);
-          if (parsed.active) {
-            push(parsed.id, activityHint?.toolName || (parsed.kind === "question" ? "交互提问" : "待审批操作"));
-          }
-        } else if (item && typeof item === "object" && !isInteractionEnded(item)) {
-          const req = item.request && typeof item.request === "object" ? item.request : {};
-          const iid = cleanInteractionId(item.interactionId, item.interaction_id, item.id, item.approvalId, item.approval_id, session.pendingInteractionId);
-          const tool = firstNonEmptyString(item.toolName, item.tool_name, item.tool, req.tool_name, req.toolName, req.action, item.action, item.title, activityHint?.toolName);
-          push(iid, tool);
-        }
-      }
-    }
-    for (const key of singleKeys) {
-      const val = src[key];
-      if (!val) continue;
-      if (typeof val === "object" && !Array.isArray(val) && !isInteractionEnded(val)) {
-        const iid = cleanInteractionId(val.interactionId, val.interaction_id, val.id, val.approvalId, session.pendingInteractionId);
-        const tool = firstNonEmptyString(val.toolName, val.tool_name, val.tool, val.title, activityHint?.toolName);
-        push(iid, tool);
-      } else if (typeof val === "string" && val.trim()) {
-        const parsed = parsePendingInteraction(val);
-        if (parsed.active) {
-          push(parsed.id, activityHint?.toolName || (parsed.kind === "question" ? "交互提问" : "待审批操作"));
-        }
-      }
-    }
+  const approvals = Array.isArray(view?.approvals) ? view.approvals : [];
+  for (const approval of approvals) {
+    if (!approval?.id) continue;
+    push(approval.id, approval.toolName || (approval.questions?.length ? "交互提问" : approval.title));
   }
-
-  if (activityHint?.pending && activityHint.pending.size > 0) {
-    for (const [iid, info] of activityHint.pending.entries()) {
-      push(cleanInteractionId(iid), info?.toolName || "待审批操作");
-    }
-  }
-
-  if (found.length === 0) {
-    const viewStatus = firstNonEmptyString(view?.session?.status, view?.session?.activity).toLowerCase();
-    const pendingInfo = parsePendingInteraction(view?.session?.pending_interaction, view?.session?.pendingInteraction, session.pendingInteraction);
-    // 会话列表权威报告 pending_interaction === "none"（或缺失）且未被其他
-    // 信号标为待审批时，不得从详情侧判活，防止旧审批复活；
-    // 但详情本身明确报告实时审批时除外（M3）。
-    // 详情 session.status/activity 残留的 waiting_approval 属于旧状态字段，
-    // 列表 none 且详情无实时审批时不参与判活（剥离归一化覆盖不到的直调
-    // 路径由此兜底）。
-    const viewStatusLive = !listSaysNone || viewReportsLiveApproval
-      ? viewStatus
-      : "";
-    const hasFlag = Boolean(
-      pendingInfo.active
-      || session.hasPendingInteraction
-      || session.raw?.approvalPending === true
-      || session.raw?.approval_pending === true
-      || view?.approvalPending === true
-      || WAITING_APPROVAL_STATES.has(session.status)
-      || WAITING_APPROVAL_STATES.has(session.activity)
-      || (viewStatusLive !== "" && WAITING_APPROVAL_STATES.has(viewStatusLive)),
-    );
-    if (pendingInfo.active && !session.hasPendingInteraction && !viewReportsLiveApproval) {
-      if (session.pendingInteraction === "" && session.pendingInteractionId === "") {
-        return found;
-      }
-      const listRawPending = session.raw?.pending_interaction ?? session.raw?.pendingInteraction;
-      if (typeof listRawPending === "string" && listRawPending.trim().toLowerCase() === "none") {
-        return found;
-      }
-    }
-    if (hasFlag) {
-      push(pendingInfo.id || session.pendingInteractionId || "", activityHint?.toolName || (pendingInfo.kind === "question" ? "交互提问" : "待审批操作"));
-    }
+  for (const [id, info] of activityHint?.pending || []) push(id, info.toolName);
+  if (!found.length && (session.hasPendingInteraction || WAITING_APPROVAL_STATES.has(session.status) || WAITING_APPROVAL_STATES.has(session.activity))) {
+    push(session.pendingInteractionId, session.pendingInteractionKind === "question" ? "交互提问" : "待审批操作");
   }
   return found;
 }
@@ -1245,6 +1124,27 @@ export function classifySessionSummary({ rawSessions = [], viewsById = new Map()
 /* DOM & Theme Helpers (Zero innerHTML)                                       */
 /* -------------------------------------------------------------------------- */
 
+const SHARED_CLASSES = {
+  "pet-title": "ekdp-p-title",
+  "pet-card": "ekdp-p-card",
+  "pet-badge": "ekdp-kit-badge",
+  "pet-btn": "ekdp-p-btn ekdp-p-btn-sm",
+  "pet-input": "ekdp-p-input",
+  "pet-select": "ekdp-p-select",
+};
+
+function surfaceClasses(value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
+  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
+    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+
 function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
@@ -1252,7 +1152,7 @@ function el(doc, tag, attrs = {}, children = []) {
     if (key === "text") {
       node.textContent = String(value);
     } else if (key === "class") {
-      node.className = String(value);
+      node.className = surfaceClasses(value);
     } else if (key === "style" && typeof value === "string") {
       node.setAttribute("style", value);
     } else if (key === "checked" || key === "disabled" || key === "selected" || key === "open" || key === "multiple") {
@@ -1295,71 +1195,16 @@ function svgIcon(doc, pathD, size = 15) {
   return svg;
 }
 
-function detectHostScheme(ctx, doc) {
-  try {
-    const theme = ctx?.ui?.theme?.();
-    if (theme?.scheme === "dark" || theme?.scheme === "light") return theme.scheme;
-  } catch {
-    // ignore
-  }
-  const root = doc?.documentElement;
-  if (root) {
-    const attr = (root.getAttribute("data-color-scheme") || root.getAttribute("data-theme") || "").toLowerCase();
-    if (attr === "dark") return "dark";
-    if (attr === "light") return "light";
-    if (root.classList?.contains("dark")) return "dark";
-  }
-  try {
-    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)")?.matches) {
-      return "dark";
-    }
-  } catch {
-    // ignore
-  }
-  return "light";
-}
-
-function observeHostTheme(ctx, doc, onChange) {
-  let last = detectHostScheme(ctx, doc);
-  onChange(last);
-
-  const check = () => {
-    const next = detectHostScheme(ctx, doc);
-    if (next !== last) {
-      last = next;
-      onChange(next);
-    }
+function observeHostTheme(ctx, root, applyScheme = () => {}) {
+  const applyTheme = theme => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+    applyScheme(scheme);
   };
-
-  const cleanups = [];
-  if (doc?.documentElement && typeof MutationObserver === "function") {
-    try {
-      const obs = new MutationObserver(check);
-      obs.observe(doc.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-color-scheme", "data-theme", "class"],
-      });
-      cleanups.push(() => obs.disconnect());
-    } catch {
-      // ignore
-    }
-  }
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    try {
-      const mq = window.matchMedia("(prefers-color-scheme: dark)");
-      if (typeof mq.addEventListener === "function") {
-        mq.addEventListener("change", check);
-        cleanups.push(() => mq.removeEventListener("change", check));
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return () => {
-    for (const fn of cleanups.splice(0, cleanups.length)) {
-      try { fn(); } catch {}
-    }
-  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
 }
 
 function safeSubscribe(ctx, scopeName, listener) {
@@ -1382,932 +1227,114 @@ function safeSubscribe(ctx, scopeName, listener) {
 /* -------------------------------------------------------------------------- */
 
 const FLOATING_CSS = `
-:host {
-  --pet-bg: var(--color-bg, #ffffff);
-  --pet-surface: var(--color-surface, #ffffff);
-  --pet-sunken: var(--color-bg-secondary, #f5f5f5);
-  --pet-text: var(--color-text, rgba(0, 0, 0, 0.9));
-  --pet-muted: var(--color-text-muted, #626262);
-  --pet-line: var(--color-line, rgba(0, 0, 0, 0.12));
-  --pet-accent: var(--blue, #1783ff);
-  --pet-warn: #b4761f;
-  --pet-warn-bg: #fff8eb;
-  --pet-warn-border: rgba(180, 118, 31, 0.42);
-  --pet-danger: #c64b52;
-  --pet-danger-bg: #fff1f2;
-  --pet-danger-border: rgba(198, 75, 82, 0.42);
-  --pet-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
-  --pet-font: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);
-  pointer-events: none;
-  font-family: var(--pet-font);
-}
-
-:host([data-scheme="dark"]) {
-  --pet-bg: var(--color-bg, #121212);
-  --pet-surface: var(--color-surface, #1f1f1f);
-  --pet-sunken: var(--color-bg-secondary, #262626);
-  --pet-text: var(--color-text, rgba(255, 255, 255, 0.88));
-  --pet-muted: var(--color-text-muted, #a1a1aa);
-  --pet-line: var(--color-line, rgba(255, 255, 255, 0.14));
-  --pet-accent: var(--blue, #1a88ff);
-  --pet-warn: #f5c26b;
-  --pet-warn-bg: #2a2214;
-  --pet-warn-border: rgba(245, 194, 107, 0.44);
-  --pet-danger: #ff8a8c;
-  --pet-danger-bg: #2b181a;
-  --pet-danger-border: rgba(255, 138, 140, 0.44);
-  --pet-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
-}
-
-* {
-  box-sizing: border-box;
-}
-
-.pet-stage {
-  position: fixed;
-  left: 0;
-  top: 0;
-  pointer-events: auto;
-  user-select: none;
-  touch-action: none;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  z-index: 9020;
-  will-change: transform;
-  -webkit-app-region: no-drag;
-}
-
-.pet-stage.is-hidden {
-  display: none;
-}
-
-.pet-stage.is-snapping {
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.pet-body-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  margin: 0;
-  border: none;
-  background: transparent;
-  border-radius: 14px;
-  cursor: grab;
-  outline: none;
-  transition: transform 140ms ease;
-}
-
-.pet-body-btn:hover {
-  transform: translateY(-1px);
-}
-
-.pet-body-btn.is-dragging {
-  cursor: grabbing;
-  transform: scale(1.04);
-}
-
-.pet-body-btn:focus-visible {
-  outline: 2px solid var(--pet-accent);
-  outline-offset: 2px;
-}
-
-.pet-canvas {
-  display: block;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
-  pointer-events: none;
-}
-
-.pet-status-dot {
-  position: absolute;
-  right: 2px;
-  bottom: 2px;
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  border: 1.5px solid var(--pet-surface);
-  background: transparent;
-  opacity: 0;
-  transition: opacity 150ms ease, background-color 150ms ease;
-  pointer-events: none;
-}
-
-.pet-status-dot.is-work {
-  opacity: 1;
-  background: var(--pet-accent);
-}
-
-.pet-status-dot.is-approve {
-  opacity: 1;
-  background: #f59e0b;
-}
-
-.pet-status-dot.is-error {
-  opacity: 1;
-  background: var(--pet-danger);
-}
-
-.pet-bubble {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  display: none;
-  align-items: center;
-  gap: 6px;
-  max-width: 248px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-surface);
-  color: var(--pet-text);
-  box-shadow: var(--pet-shadow);
-  font-size: 12px;
-  line-height: 1.35;
-  white-space: nowrap;
-  pointer-events: auto;
-  z-index: 2;
-}
-
-.pet-bubble.is-visible {
-  display: inline-flex;
-}
-
-.pet-bubble.align-left {
-  left: 0;
-}
-
-.pet-bubble.align-right {
-  right: 0;
-}
-
-.pet-bubble.pos-below {
-  bottom: auto;
-  top: calc(100% + 8px);
-}
-
-.pet-bubble.is-approve {
-  border-color: var(--pet-warn-border);
-  background: var(--pet-warn-bg);
-  color: var(--pet-warn);
-  font-weight: 600;
-}
-
-.pet-bubble.is-error {
-  border-color: var(--pet-danger-border);
-  background: var(--pet-danger-bg);
-  color: var(--pet-danger);
-  font-weight: 500;
-}
-
-.pet-bubble-main {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  padding: 0;
-  margin: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: default;
-  min-width: 0;
-  text-align: left;
-}
-
-.pet-bubble-main.is-clickable {
-  cursor: pointer;
-}
-
-.pet-bubble-main.is-clickable:hover {
-  text-decoration: underline;
-}
-
-.pet-bubble-main:focus-visible {
-  outline: 2px solid var(--pet-accent);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-
-.pet-bubble-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 205px;
-}
-
-.pet-bubble-pulse {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: currentColor;
-  flex-shrink: 0;
-}
-
-.pet-bubble-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  opacity: 0.72;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.pet-bubble-close:hover {
-  opacity: 1;
-  background: rgba(127, 127, 127, 0.14);
-}
-
-.pet-mini-bar {
-  position: absolute;
-  top: calc(100% + 4px);
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 6px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-surface);
-  box-shadow: var(--pet-shadow);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-2px);
-  transition: opacity 140ms ease, transform 140ms ease;
-  z-index: 3;
-}
-
-.pet-stage:hover .pet-mini-bar,
-.pet-stage:focus-within .pet-mini-bar {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(0);
-}
-
-.pet-stage.is-dragging .pet-mini-bar {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.pet-mini-bar.pos-above {
-  top: auto;
-  bottom: calc(100% + 4px);
-}
-
-.pet-mini-btn {
-  border: none;
-  background: transparent;
-  color: var(--pet-muted);
-  font-family: var(--pet-font);
-  font-size: 11px;
-  font-weight: 500;
-  padding: 3px 6px;
-  border-radius: 4px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.pet-mini-btn:hover {
-  background: var(--pet-sunken);
-  color: var(--pet-text);
-}
-
-.pet-mini-btn:focus-visible {
-  outline: 2px solid var(--pet-accent);
-  outline-offset: 1px;
-}
-
+.ekdp-pet-floating { pointer-events: none; font-family: var(--ekdp-font-ui); }
+:where(.ekdp-pet-floating) * { box-sizing: border-box; }
+:where(.ekdp-pet-floating) .pet-stage { position: fixed; left: 0; top: 0; pointer-events: auto; user-select: none; touch-action: none; display: inline-flex; flex-direction: column; align-items: center; z-index: 9020; will-change: transform; -webkit-app-region: no-drag; }
+:where(.ekdp-pet-floating) .pet-stage.is-hidden { display: none; }
+:where(.ekdp-pet-floating) .pet-stage.is-snapping { transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+:where(.ekdp-pet-floating) .pet-body-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 0; margin: 0; border: none; background: transparent; border-radius: var(--ekdp-radius-lg); cursor: grab; outline: none; transition: transform 140ms ease; }
+:where(.ekdp-pet-floating) .pet-body-btn:hover { transform: translateY(-1px); }
+:where(.ekdp-pet-floating) .pet-body-btn.is-dragging { cursor: grabbing; transform: scale(1.04); }
+:where(.ekdp-pet-floating) .pet-body-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; }
+:where(.ekdp-pet-floating) .pet-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; pointer-events: none; }
+:where(.ekdp-pet-floating) .pet-status-dot { position: absolute; right: 2px; bottom: 2px; width: 9px; height: 9px; border-radius: 999px; border: 1.5px solid var(--ekdp-surface); background: transparent; opacity: 0; transition: opacity 150ms ease, background-color 150ms ease; pointer-events: none; }
+:where(.ekdp-pet-floating) .pet-status-dot.is-work { opacity: 1; background: var(--ekdp-accent); }
+:where(.ekdp-pet-floating) .pet-status-dot.is-approve { opacity: 1; background: var(--ekdp-warning); }
+:where(.ekdp-pet-floating) .pet-status-dot.is-error { opacity: 1; background: var(--ekdp-danger); }
+:where(.ekdp-pet-floating) .pet-bubble { position: absolute; bottom: calc(100% + 8px); display: none; align-items: center; gap: 6px; max-width: 248px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text); box-shadow: var(--ekdp-shadow-md); font-size: 12px; line-height: 1.35; white-space: nowrap; pointer-events: auto; z-index: 2; }
+:where(.ekdp-pet-floating) .pet-bubble.is-visible { display: inline-flex; }
+:where(.ekdp-pet-floating) .pet-bubble.align-left { left: 0; }
+:where(.ekdp-pet-floating) .pet-bubble.align-right { right: 0; }
+:where(.ekdp-pet-floating) .pet-bubble.pos-below { bottom: auto; top: calc(100% + 8px); }
+:where(.ekdp-pet-floating) .pet-bubble.is-approve { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); font-weight: 600; }
+:where(.ekdp-pet-floating) .pet-bubble.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); font-weight: 500; }
+:where(.ekdp-pet-floating) .pet-bubble-main { display: inline-flex; align-items: center; gap: 6px; border: none; padding: 0; margin: 0; background: transparent; color: inherit; font: inherit; cursor: default; min-width: 0; text-align: left; }
+:where(.ekdp-pet-floating) .pet-bubble-main.is-clickable { cursor: pointer; }
+:where(.ekdp-pet-floating) .pet-bubble-main.is-clickable:hover { text-decoration: underline; }
+:where(.ekdp-pet-floating) .pet-bubble-main:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; border-radius: var(--ekdp-radius-sm); }
+:where(.ekdp-pet-floating) .pet-bubble-text { overflow: hidden; text-overflow: ellipsis; max-width: 205px; }
+:where(.ekdp-pet-floating) .pet-bubble-pulse { width: 7px; height: 7px; border-radius: 999px; background: currentColor; flex-shrink: 0; }
+:where(.ekdp-pet-floating) .pet-bubble-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--ekdp-radius-sm); background: transparent; color: inherit; opacity: 0.72; cursor: pointer; flex-shrink: 0; }
+:where(.ekdp-pet-floating) .pet-bubble-close:hover { opacity: 1; background: rgba(127, 127, 127, 0.14); }
+:where(.ekdp-pet-floating) .pet-mini-bar { position: absolute; top: calc(100% + 4px); display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); box-shadow: var(--ekdp-shadow-md); opacity: 0; pointer-events: none; transform: translateY(-2px); transition: opacity 140ms ease, transform 140ms ease; z-index: 3; }
+:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar { opacity: 1; pointer-events: auto; transform: translateY(0); }
+:where(.ekdp-pet-floating) .pet-stage.is-dragging .pet-mini-bar { opacity: 0; pointer-events: none; }
+:where(.ekdp-pet-floating) .pet-mini-bar.pos-above { top: auto; bottom: calc(100% + 4px); }
+:where(.ekdp-pet-floating) .pet-mini-btn { border: none; background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; padding: 3px 6px; border-radius: var(--ekdp-radius-sm); cursor: pointer; white-space: nowrap; }
+:where(.ekdp-pet-floating) .pet-mini-btn:hover { background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }
+:where(.ekdp-pet-floating) .pet-mini-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
-  .pet-stage.is-snapping,
-  .pet-body-btn,
-  .pet-mini-bar,
-  .pet-status-dot {
-    transition: none;
-  }
+  :where(.ekdp-pet-floating) .pet-stage.is-snapping, :where(.ekdp-pet-floating) .pet-body-btn, :where(.ekdp-pet-floating) .pet-mini-bar, :where(.ekdp-pet-floating) .pet-status-dot { transition: none; }
 }
 `;
 
 const PANEL_CSS = `
-:host {
-  --pet-bg: var(--color-bg, #ffffff);
-  --pet-surface: var(--color-surface, #ffffff);
-  --pet-sunken: var(--color-bg-secondary, #f5f5f5);
-  --pet-text: var(--color-text, rgba(0, 0, 0, 0.9));
-  --pet-muted: var(--color-text-muted, #626262);
-  --pet-line: var(--color-line, rgba(0, 0, 0, 0.12));
-  --pet-hover: var(--color-hover, rgba(0, 0, 0, 0.05));
-  --pet-accent: var(--blue, #1783ff);
-  --pet-success: #27865a;
-  --pet-warn: #b4761f;
-  --pet-danger: #c64b52;
-  --pet-font: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);
-  --pet-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  color: var(--pet-text);
-  font-family: var(--pet-font);
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-:host([data-scheme="dark"]) {
-  --pet-bg: var(--color-bg, #121212);
-  --pet-surface: var(--color-surface, #1f1f1f);
-  --pet-sunken: var(--color-bg-secondary, #262626);
-  --pet-text: var(--color-text, rgba(255, 255, 255, 0.88));
-  --pet-muted: var(--color-text-muted, #a1a1aa);
-  --pet-line: var(--color-line, rgba(255, 255, 255, 0.14));
-  --pet-hover: var(--color-hover, rgba(255, 255, 255, 0.07));
-  --pet-accent: var(--blue, #1a88ff);
-  --pet-success: #67ca8c;
-  --pet-warn: #e3b654;
-  --pet-danger: #ff8a8c;
-}
-
-* {
-  box-sizing: border-box;
-}
-
-.pet-panel {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  background: var(--pet-bg);
-  color: var(--pet-text);
-  overflow: hidden;
-}
-
-.pet-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 11px 12px;
-  border-bottom: 1px solid var(--pet-line);
-  background: var(--pet-bg);
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-
-.pet-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.pet-head-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--pet-accent) 12%, transparent);
-  color: var(--pet-accent);
-  flex-shrink: 0;
-}
-
-.pet-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--pet-text);
-  white-space: nowrap;
-}
-
-.pet-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.pet-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px;
-  overflow-y: auto;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.pet-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 11px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-surface);
-}
-
-.pet-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pet-card-title {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--pet-text);
-}
-
-.pet-sub {
-  font-size: 11.5px;
-  color: var(--pet-muted);
-}
-
-.pet-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  background: var(--pet-sunken);
-  color: var(--pet-muted);
-  white-space: nowrap;
-}
-
-.pet-badge.is-accent {
-  background: color-mix(in srgb, var(--pet-accent) 13%, transparent);
-  color: var(--pet-accent);
-}
-
-.pet-badge.is-warn {
-  background: color-mix(in srgb, var(--pet-warn) 16%, transparent);
-  color: var(--pet-warn);
-}
-
-.pet-badge.is-danger {
-  background: color-mix(in srgb, var(--pet-danger) 16%, transparent);
-  color: var(--pet-danger);
-}
-
-.pet-badge.is-success {
-  background: color-mix(in srgb, var(--pet-success) 15%, transparent);
-  color: var(--pet-success);
-}
-
-.pet-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-surface);
-  color: var(--pet-text);
-  font-family: var(--pet-font);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.pet-btn:hover:not(:disabled) {
-  background: var(--pet-hover);
-}
-
-.pet-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.pet-btn:focus-visible {
-  outline: 2px solid var(--pet-accent);
-  outline-offset: 1px;
-}
-
-.pet-btn.is-primary {
-  border-color: var(--pet-accent);
-  background: var(--pet-accent);
-  color: #ffffff;
-}
-
-.pet-btn.is-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
-}
-
-.pet-btn.is-danger {
-  color: var(--pet-danger);
-  border-color: color-mix(in srgb, var(--pet-danger) 40%, transparent);
-}
-
-.pet-btn.is-xs {
-  padding: 3px 8px;
-  font-size: 11.5px;
-}
-
-.pet-btn.is-ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--pet-muted);
-}
-
-.pet-btn.is-ghost:hover:not(:disabled) {
-  background: var(--pet-hover);
-  color: var(--pet-text);
-}
-
-.pet-preview-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.pet-preview-box {
-  width: 78px;
-  height: 78px;
-  border-radius: 8px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-sunken);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.pet-preview-canvas {
-  display: block;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
-}
-
-.pet-preview-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.pet-preview-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--pet-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pet-chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.pet-chip {
-  padding: 3px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-sunken);
-  color: var(--pet-muted);
-  font-family: var(--pet-font);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.pet-chip:hover {
-  color: var(--pet-text);
-}
-
-.pet-chip.is-active {
-  border-color: var(--pet-accent);
-  background: color-mix(in srgb, var(--pet-accent) 12%, transparent);
-  color: var(--pet-accent);
-  font-weight: 600;
-}
-
-.pet-chip:focus-visible {
-  outline: 2px solid var(--pet-accent);
-  outline-offset: 1px;
-}
-
-.pet-seg {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding: 3px;
-  border-radius: 8px;
-  background: var(--pet-sunken);
-}
-
-.pet-seg-btn {
-  border: none;
-  border-radius: 6px;
-  padding: 5px 6px;
-  background: transparent;
-  color: var(--pet-muted);
-  font-family: var(--pet-font);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.pet-seg-btn.is-active {
-  background: var(--pet-surface);
-  color: var(--pet-text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
-.pet-seg-btn:focus-visible {
-  outline: 2px solid var(--pet-accent);
-  outline-offset: 1px;
-}
-
-.pet-toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 4px 0;
-  cursor: pointer;
-}
-
-.pet-toggle-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.pet-toggle-label {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--pet-text);
-}
-
-.pet-toggle-desc {
-  font-size: 11px;
-  color: var(--pet-muted);
-}
-
-.pet-checkbox {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--pet-accent);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.pet-session-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--pet-sunken);
-}
-
-.pet-session-metrics {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.pet-session-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.pet-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-sunken);
-  color: var(--pet-text);
-}
-
-.pet-notice.is-error {
-  border-color: color-mix(in srgb, var(--pet-danger) 42%, transparent);
-  background: color-mix(in srgb, var(--pet-danger) 10%, var(--pet-surface));
-  color: var(--pet-danger);
-}
-
-.pet-notice.is-success {
-  border-color: color-mix(in srgb, var(--pet-success) 40%, transparent);
-  background: color-mix(in srgb, var(--pet-success) 10%, var(--pet-surface));
-  color: var(--pet-success);
-}
-
-.pet-quota {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.pet-quota-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11.5px;
-  color: var(--pet-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.pet-quota-track {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--pet-sunken);
-  overflow: hidden;
-}
-
-.pet-quota-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--pet-accent);
-  transition: width 180ms ease;
-}
-
-.pet-quota-fill.is-warn {
-  background: var(--pet-warn);
-}
-
-.pet-quota-fill.is-danger {
-  background: var(--pet-danger);
-}
-
-.pet-dropzone {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 12px 10px;
-  border-radius: 8px;
-  border: 1.5px dashed var(--pet-line);
-  background: var(--pet-sunken);
-  text-align: center;
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.pet-dropzone:hover,
-.pet-dropzone.is-dragover {
-  border-color: var(--pet-accent);
-  background: color-mix(in srgb, var(--pet-accent) 7%, var(--pet-sunken));
-}
-
-.pet-dropzone-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--pet-text);
-}
-
-.pet-dropzone-sub {
-  font-size: 11px;
-  color: var(--pet-muted);
-}
-
-.pet-grid-form {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  padding: 9px;
-  border-radius: 6px;
-  background: var(--pet-sunken);
-}
-
-.pet-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.pet-field label {
-  font-size: 11px;
-  color: var(--pet-muted);
-}
-
-.pet-input,
-.pet-select {
-  width: 100%;
-  padding: 4px 7px;
-  border-radius: 6px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-surface);
-  color: var(--pet-text);
-  font-family: var(--pet-font);
-  font-size: 12px;
-}
-
-.pet-input:focus-visible,
-.pet-select:focus-visible {
-  outline: 2px solid var(--pet-accent);
-  outline-offset: 1px;
-}
-
-.pet-lib-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.pet-lib-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 7px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-bg);
-}
-
-.pet-lib-item.is-active {
-  border-color: var(--pet-accent);
-  background: color-mix(in srgb, var(--pet-accent) 6%, var(--pet-surface));
-}
-
-.pet-thumb {
-  width: 40px;
-  height: 40px;
-  border-radius: 6px;
-  border: 1px solid var(--pet-line);
-  background: var(--pet-sunken);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  overflow: hidden;
-}
-
-.pet-thumb canvas {
-  display: block;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
-}
-
-.pet-lib-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.pet-lib-name {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--pet-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pet-lib-meta {
-  font-size: 11px;
-  color: var(--pet-muted);
-  font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pet-lib-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.pet-hidden-input {
-  display: none;
-}
-
+.ekdp-pet-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; }
+:where(.ekdp-pet-panel) * { box-sizing: border-box; }
+:where(.ekdp-pet-panel) .pet-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--ekdp-bg); color: var(--ekdp-text); overflow: hidden; }
+:where(.ekdp-pet-panel) .pet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 12px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }
+:where(.ekdp-pet-panel) .pet-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+:where(.ekdp-pet-panel) .pet-head-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }
+:where(.ekdp-pet-panel) .pet-title { color: var(--ekdp-text); white-space: nowrap; }
+:where(.ekdp-pet-panel) .pet-head-actions { display: flex; align-items: center; gap: 6px; }
+:where(.ekdp-pet-panel) .pet-body { display: flex; flex-direction: column; gap: 12px; padding: 12px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+:where(.ekdp-pet-panel) .pet-card { display: flex; flex-direction: column; gap: 10px; padding: 11px 12px; }
+:where(.ekdp-pet-panel) .pet-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+:where(.ekdp-pet-panel) .pet-card-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }
+:where(.ekdp-pet-panel) .pet-sub { font-size: 11.5px; color: var(--ekdp-text-muted); }
+:where(.ekdp-pet-panel) .pet-badge { gap: 4px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); }
+:where(.ekdp-pet-panel) .pet-badge.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }
+:where(.ekdp-pet-panel) .pet-badge.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }
+:where(.ekdp-pet-panel) .pet-badge.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); }
+:where(.ekdp-pet-panel) .pet-badge.is-success { background: color-mix(in srgb, var(--ekdp-success) 15%, transparent); color: var(--ekdp-success); }
+:where(.ekdp-pet-panel) .pet-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-pet-panel) .pet-btn.is-primary { border-color: var(--ekdp-accent); }
+:where(.ekdp-pet-panel) .pet-btn.is-primary:hover:not(:disabled) { filter: brightness(1.06); }
+:where(.ekdp-pet-panel) .pet-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); }
+:where(.ekdp-pet-panel) .pet-btn.is-ghost { border-color: transparent; }
+:where(.ekdp-pet-panel) .pet-preview-row { display: flex; align-items: center; gap: 12px; }
+:where(.ekdp-pet-panel) .pet-preview-box { width: 78px; height: 78px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+:where(.ekdp-pet-panel) .pet-preview-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+:where(.ekdp-pet-panel) .pet-preview-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
+:where(.ekdp-pet-panel) .pet-preview-name { font-size: 13px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.ekdp-pet-panel) .pet-chip-row { display: flex; flex-wrap: wrap; gap: 5px; }
+:where(.ekdp-pet-panel) .pet-chip { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; cursor: pointer; }
+:where(.ekdp-pet-panel) .pet-chip:hover { color: var(--ekdp-text); }
+:where(.ekdp-pet-panel) .pet-chip.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); font-weight: 600; }
+:where(.ekdp-pet-panel) .pet-chip:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-pet-panel) .pet-session-bar { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--ekdp-bg-secondary); }
+:where(.ekdp-pet-panel) .pet-session-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+:where(.ekdp-pet-panel) .pet-session-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+:where(.ekdp-pet-panel) .pet-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 6px; font-size: 12px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }
+:where(.ekdp-pet-panel) .pet-notice.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }
+:where(.ekdp-pet-panel) .pet-notice.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 40%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }
+:where(.ekdp-pet-panel) .pet-quota { display: flex; flex-direction: column; gap: 5px; }
+:where(.ekdp-pet-panel) .pet-quota-top { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
+:where(.ekdp-pet-panel) .pet-quota-track { height: 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); overflow: hidden; }
+:where(.ekdp-pet-panel) .pet-quota-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }
+:where(.ekdp-pet-panel) .pet-quota-fill.is-warn { background: var(--ekdp-warning); }
+:where(.ekdp-pet-panel) .pet-quota-fill.is-danger { background: var(--ekdp-danger); }
+:where(.ekdp-pet-panel) .pet-dropzone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px 10px; border-radius: 8px; border: 1.5px dashed var(--ekdp-line); background: var(--ekdp-bg-secondary); text-align: center; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
+:where(.ekdp-pet-panel) .pet-dropzone:hover, :where(.ekdp-pet-panel) .pet-dropzone.is-dragover { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-bg-secondary)); }
+:where(.ekdp-pet-panel) .pet-dropzone-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }
+:where(.ekdp-pet-panel) .pet-dropzone-sub { font-size: 11px; color: var(--ekdp-text-muted); }
+:where(.ekdp-pet-panel) .pet-grid-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); }
+:where(.ekdp-pet-panel) .pet-field { display: flex; flex-direction: column; gap: 3px; }
+:where(.ekdp-pet-panel) .pet-field label { font-size: 11px; color: var(--ekdp-text-muted); }
+:where(.ekdp-pet-panel) .pet-input, :where(.ekdp-pet-panel) .pet-select { width: 100%; padding: 4px 7px; }
+:where(.ekdp-pet-panel) .pet-input:focus-visible, :where(.ekdp-pet-panel) .pet-select:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-pet-panel) .pet-lib-list { display: flex; flex-direction: column; gap: 6px; }
+:where(.ekdp-pet-panel) .pet-lib-item { display: flex; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }
+:where(.ekdp-pet-panel) .pet-lib-item.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 6%, var(--ekdp-surface)); }
+:where(.ekdp-pet-panel) .pet-thumb { width: 40px; height: 40px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; }
+:where(.ekdp-pet-panel) .pet-thumb canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+:where(.ekdp-pet-panel) .pet-lib-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+:where(.ekdp-pet-panel) .pet-lib-name { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.ekdp-pet-panel) .pet-lib-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.ekdp-pet-panel) .pet-lib-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+:where(.ekdp-pet-panel) .pet-hidden-input { display: none; }
 @media (prefers-reduced-motion: reduce) {
-  .pet-quota-fill,
-  .pet-dropzone {
-    transition: none;
-  }
+  :where(.ekdp-pet-panel) .pet-quota-fill, :where(.ekdp-pet-panel) .pet-dropzone { transition: none; }
 }
 `;
 
@@ -2319,7 +1346,6 @@ export async function activate(ctx) {
   let disposed = false;
 
   const activeTimeouts = new Set();
-  const activeIntervals = new Set();
   const liveObjectUrls = new Set();
   const subscriptions = [];
   const registeredCommands = [];
@@ -2487,12 +1513,16 @@ export async function activate(ctx) {
   let floatingHandle = null;
   let floatingSyncFn = null;
   let rafId = 0;
-  let reducedMotionTimer = null;
-  let pollTimer = null;
+  let patrolTimer = null;
+  const sessionSubscriptions = new Map();
+  let linkingVisible = false;
   let activityDebounceTimer = null;
+  let prioritizeSessionViews = false;
   let noticeTimer = null;
   let overrideTimer = null;
   let refreshSeq = 0;
+  let latestSessions = [];
+  const sessionSignatures = new Map();
 
   let reducedMotion = false;
   let motionMediaQuery = null;
@@ -2550,21 +1580,6 @@ export async function activate(ctx) {
     if (id === null || id === undefined) return;
     clearTimeout(id);
     activeTimeouts.delete(id);
-  }
-
-  function scheduleInterval(fn, intervalMs) {
-    if (disposed) return null;
-    const id = setInterval(() => {
-      if (!disposed) fn();
-    }, intervalMs);
-    activeIntervals.add(id);
-    return id;
-  }
-
-  function clearTrackedInterval(id) {
-    if (id === null || id === undefined) return;
-    clearInterval(id);
-    activeIntervals.delete(id);
   }
 
   function setNotice(tone, text) {
@@ -2751,8 +1766,9 @@ export async function activate(ctx) {
         state.tempBubble = null;
       }
       notifyFloating();
-      renderAllCanvases();
+      startAnimationLoop();
     }, durationMs + 40);
+    startAnimationLoop();
   }
 
   /* ------------------------------------------------------------------------ */
@@ -3061,10 +2077,7 @@ export async function activate(ctx) {
         const isZip = ext === ".zip" || file.type === "application/zip" || file.type === "application/x-zip-compressed";
 
         if (isZip) {
-          if (file.size > BLOB_IMPORT_ZIP_MAX_BYTES) {
-            errors.push(`${file.name} 超过 16 MiB 压缩包上限（当前 ${formatBytes(file.size)}）`);
-            continue;
-          }
+
           const buf = await file.arrayBuffer();
           if (disposed) break;
           const dataBase64 = bytesToBase64(new Uint8Array(buf));
@@ -3122,10 +2135,7 @@ export async function activate(ctx) {
           errors.push(`不支持的文件类型：${file.name}（仅支持 .zip / .webp / .png / .gif / .jpg）`);
           continue;
         }
-        if (file.size > BLOB_MAX_FILE_BYTES) {
-          errors.push(`${file.name} 超过单文件 8 MiB 上限（当前 ${formatBytes(file.size)}）`);
-          continue;
-        }
+
         const buf = await file.arrayBuffer();
         if (disposed) break;
         const dataBase64 = bytesToBase64(new Uint8Array(buf));
@@ -3259,7 +2269,7 @@ export async function activate(ctx) {
 
   async function refreshSessionStatus({ forceViews = false } = {}) {
     if (disposed || !state.settings.linkSessions || !ctx?.core?.request) return;
-    resyncSessionEventSubscription();
+    syncSessionSubscriptions();
     const seq = ++refreshSeq;
 
     let rawSessions = [];
@@ -3272,27 +2282,12 @@ export async function activate(ctx) {
     }
 
     const nowMs = Date.now();
+    latestSessions = rawSessions;
     const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
     const liveIds = new Set(normalized.map(s => s.id));
+    syncSessionSubscriptions();
     for (const id of viewCache.keys()) {
       if (!liveIds.has(id)) viewCache.delete(id);
-    }
-
-    // 会话列表明确报告无待审批时，立即失效旧缓存详情，避免已处理的审批被旧 view 再次分类为待审批。
-    const listSaysNoPending = new Set();
-    for (const item of normalized) {
-      if (item.archived || item.hasPendingInteraction) continue;
-      if (item.pendingInteraction === "" && item.pendingInteractionId === "") {
-        listSaysNoPending.add(item.id);
-        if (viewCache.has(item.id)) viewCache.delete(item.id);
-        const hint = activityById.get(item.id);
-        if (hint?.pending?.size) hint.pending.clear();
-      }
-    }    // 列表权威状态：即便因当前/运行中会话拉取了详情，无待审批的会话也
-    // 不再用详情里遗留的旧待审批复活提示。
-    for (const sid of listSaysNoPending) {
-      const hint = activityById.get(sid);
-      if (hint?.pending?.size) hint.pending.clear();
     }
 
     const candidates = normalized
@@ -3315,59 +2310,8 @@ export async function activate(ctx) {
           return;
         }
         try {
-          let view = await ctx.core.request("sessions.view", { id: session.id });
+          const view = await ctx.core.request("sessions.view", { id: session.id });
           if (disposed || seq !== refreshSeq) return;
-          // 列表权威状态：详情合并不得重新接纳列表已清除的过期待审批。
-          // M3 边界：宿主可能在本次 sessions.view 读取期间刚收到新审批并已
-          // 合并进返回的 view（view.session.pending_interaction === "approval"
-          // 且实时审批非空）。这种「最新视图明确报告审批」不是旧缓存残留，
-          // 必须保留，绝不强行抹成 0。剥离仅针对旧缓存详情中过期的
-          // waiting_approval 状态与旧审批数组。
-          const freshViewReportsApproval = Boolean(
-            view && typeof view === "object"
-            && typeof view.session?.pending_interaction === "string"
-            && view.session.pending_interaction.trim().toLowerCase() === "approval"
-            && Array.isArray(view.approvals)
-            && view.approvals.length > 0,
-          );
-          if (listSaysNoPending.has(session.id) && !freshViewReportsApproval) {
-            if (view && typeof view === "object") {
-              const stripped = { ...view };
-              delete stripped.approvals;
-              delete stripped.pendingApprovals;
-              delete stripped.pending_approvals;
-              delete stripped.pendingInteractions;
-              delete stripped.pending_interactions;
-              delete stripped.pendingApproval;
-              delete stripped.pending_approval;
-              delete stripped.approvalPending;
-              delete stripped.approval_pending;
-              delete stripped.pendingInteractionObj;
-              if (stripped.session && typeof stripped.session === "object") {
-                const sess = { ...stripped.session };
-                // 详情对象上过期的待审批状态同样必须归一化：否则分类器会
-                // 依据旧 status/pending_interaction 再次生成「待审批」。
-                for (const key of ["status", "activity", "state"]) {
-                  if (typeof sess[key] === "string"
-                    && WAITING_APPROVAL_STATES.has(sess[key].trim().toLowerCase())) {
-                    sess[key] = "";
-                  }
-                }
-                sess.pending_interaction = "none";
-                if (typeof sess.pendingInteraction === "string") sess.pendingInteraction = "none";
-                if (sess.approvalPending === true) sess.approvalPending = false;
-                if (sess.approval_pending === true) sess.approval_pending = false;
-                if (sess.main_turn_active === true) sess.main_turn_active = false;
-                stripped.session = sess;
-              }
-              if (stripped.agent && typeof stripped.agent === "object"
-                && typeof stripped.agent.status === "string"
-                && WAITING_APPROVAL_STATES.has(stripped.agent.status.trim().toLowerCase())) {
-                stripped.agent = { ...stripped.agent, status: "" };
-              }
-              view = stripped;
-            }
-          }
           viewCache.set(session.id, {
             view,
             fetchedAt: Date.now(),
@@ -3380,13 +2324,17 @@ export async function activate(ctx) {
     );
 
     if (disposed || seq !== refreshSeq) return;
+    updateSummary();
+  }
+
+  function updateSummary() {
     const viewsById = new Map();
     for (const [sid, item] of viewCache.entries()) {
       if (item?.view) viewsById.set(sid, item.view);
     }
 
     const prevApprovals = state.sessions.approvals.length;
-    const next = classifySessionSummary({ rawSessions, viewsById, activityById });
+    const next = classifySessionSummary({ rawSessions: latestSessions, viewsById, activityById });
     state.sessions = {
       ...next,
       lastUpdatedMs: Date.now(),
@@ -3403,21 +2351,33 @@ export async function activate(ctx) {
     }
 
     notifyAllUI();
-    renderAllCanvases();
-  }
-
-  // 宿主仅向持有 metrics:read 的插件投递 activity 事件（capability.go eventScopeCapability），
-  // 本插件只有 sessions:read，订阅恒被拒；会话状态改由轮询与 session:<id> 作用域驱动。
-  function handleSessionEvent(event) {
-    handleActivityEvent(event);
+    startAnimationLoop();
   }
 
   function handleActivityEvent(event) {
-    if (disposed || !state.settings.linkSessions || !event || typeof event !== "object") return;
+    if (!canLinkSessions() || !event || typeof event !== "object") return;
+    if (event.session?.id) {
+      const session = event.session;
+      const sid = session.id;
+      const signature = JSON.stringify([
+        sid, session.title, session.status, session.activity, session.busy, session.main_turn_active,
+        session.pending_interaction, session.last_turn_reason, event.turnsError,
+        Array.isArray(event.approvals) ? event.approvals.map(item => [item?.id, item?.toolName]) : null,
+      ]);
+      if (signature === sessionSignatures.get(sid)) return;
+      sessionSignatures.set(sid, signature);
+      latestSessions = [...latestSessions.filter(item => item.id !== sid), session];
+      const hint = activityById.get(sid);
+      if (hint && Array.isArray(event.approvals)) hint.pending.clear();
+      viewCache.set(sid, { view: event, fetchedAt: Date.now(), updatedAtMs: parseTimestampMs(session.updated_at) });
+      updateSummary();
+      return;
+    }
     const sessionId = firstNonEmptyString(event.session_id, event.sessionId);
     const type = firstNonEmptyString(event.type);
     const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
     const now = Date.now();
+    if (!["turn.started", "turn.ended", "turns.failed", "interaction.pending", "interaction.ended"].includes(type)) return;
 
     if (sessionId) {
       let hint = activityById.get(sessionId);
@@ -3444,26 +2404,7 @@ export async function activate(ctx) {
       }
     }
 
-    const urgent = (
-      type === "interaction.pending"
-      || type === "interaction.ended"
-      || type === "turn.ended"
-      || type === "turns.failed"
-    );
-    clearTrackedTimeout(activityDebounceTimer);
-    activityDebounceTimer = scheduleTimeout(() => {
-      activityDebounceTimer = null;
-      void refreshSessionStatus({ forceViews: urgent });
-    }, urgent ? 180 : 450);
-  }
-
-  function restartSessionPolling() {
-    clearTrackedInterval(pollTimer);
-    pollTimer = null;
-    if (disposed || !state.settings.linkSessions) return;
-    pollTimer = scheduleInterval(() => {
-      void refreshSessionStatus();
-    }, POLL_INTERVAL_MS);
+    scheduleSessionRefresh(type === "interaction.pending" || type === "interaction.ended");
   }
 
   /* ------------------------------------------------------------------------ */
@@ -3607,47 +2548,40 @@ export async function activate(ctx) {
   }
 
   function stopAnimationLoop() {
+    clearTrackedTimeout(patrolTimer);
+    patrolTimer = null;
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
     }
-    clearTrackedInterval(reducedMotionTimer);
-    reducedMotionTimer = null;
   }
 
   function startAnimationLoop() {
     stopAnimationLoop();
     if (disposed) return;
 
-    const hasVisibleSurface = state.settings.visible || previewCanvases.size > 0;
-    if (!hasVisibleSurface) return;
+    const hasVisibleSurface = () => {
+      if (globalThis.document?.visibilityState === "hidden") return false;
+      return Boolean((state.settings.visible && floatingCanvas?.isConnected) || [...previewCanvases].some(
+        item => item.visible && item.canvas.isConnected,
+      ));
+    };
+    if (!hasVisibleSurface()) return;
+    renderAllCanvases();
+    if (reducedMotion) return;
 
-    if (reducedMotion) {
-      state.animFrame = 0;
-      renderAllCanvases();
-      reducedMotionTimer = scheduleInterval(() => {
-        if (disposed) return;
-        const action = getCurrentAction();
-        if (action === "approve" || action === "error" || action === "work" || state.panelPreviewAction) {
-          state.animFrame = (state.animFrame + 1) % 2;
-        } else {
-          state.animFrame = 0;
-        }
-        renderAllCanvases();
-      }, 1800);
-      return;
-    }
+    const shouldAnimate = () => hasVisibleSurface() && (
+      !["idle", "sleep"].includes(getCurrentAction()) || Boolean(state.panelPreviewAction)
+    );
+    if (!shouldAnimate() && (!state.settings.patrolEnabled || !state.settings.visible || !floatingCanvas?.isConnected)) return;
 
     state.lastTickAt = performance.now();
     state.lastFrameStepAt = state.lastTickAt;
 
     const tick = now => {
       if (disposed) return;
-      const shouldKeepRunning = state.settings.visible || previewCanvases.size > 0;
-      if (!shouldKeepRunning) {
-        rafId = 0;
-        return;
-      }
+      rafId = 0;
+      if (!hasVisibleSurface()) return;
 
       const dtSec = clamp((now - state.lastTickAt) / 1000, 0, 0.1);
       state.lastTickAt = now;
@@ -3670,11 +2604,21 @@ export async function activate(ctx) {
         renderAllCanvases();
       }
 
-      rafId = requestAnimationFrame(tick);
+      if (shouldAnimate()) rafId = requestAnimationFrame(tick);
+      else schedulePatrol();
     };
 
-    renderAllCanvases();
-    rafId = requestAnimationFrame(tick);
+    function schedulePatrol() {
+      if (!state.settings.patrolEnabled || !floatingCanvas?.isConnected || !state.settings.visible || state.dragging) return;
+      patrolTimer = scheduleTimeout(() => {
+        patrolTimer = null;
+        state.lastTickAt = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }, Math.max(100, state.patrolNextSwitchAt - Date.now()));
+    }
+
+    if (shouldAnimate()) rafId = requestAnimationFrame(tick);
+    else schedulePatrol();
   }
 
   /* ------------------------------------------------------------------------ */
@@ -3697,17 +2641,12 @@ export async function activate(ctx) {
     await Promise.all(writes);
     if (disposed) return;
 
-    if (prevLink !== next.linkSessions) {
-      resyncSessionEventSubscription();
-      if (next.linkSessions) {
-        restartSessionPolling();
-        void refreshSessionStatus({ forceViews: true });
-      } else {
-        restartSessionPolling();
-        state.sessions = { approvals: [], errors: [], running: [], scannedCount: 0, lastUpdatedMs: 0 };
-      }
+    if (prevLink && !next.linkSessions) {
+      state.sessions = { approvals: [], errors: [], running: [], scannedCount: 0, lastUpdatedMs: 0 };
     }
+    syncSessionVisibility();
     if (!prevVisible && next.visible) {
+      void ensureActiveSheetLoaded();
       triggerTempAction("greet", "我回来啦～", 1800);
     }
 
@@ -3748,8 +2687,7 @@ export async function activate(ctx) {
 
     const host = doc.createElement("div");
     host.style.cssText = "position:fixed;inset:0;pointer-events:none;";
-    const shadow = host.attachShadow({ mode: "open" });
-
+    host.classList.add("ekdp-pet-floating");
     const style = doc.createElement("style");
     style.textContent = FLOATING_CSS;
 
@@ -3828,12 +2766,12 @@ export async function activate(ctx) {
     ]);
 
     stage.append(bubbleEl, bodyBtn, miniBar);
-    shadow.append(style, stage);
+    host.append(style, stage);
     element.replaceChildren(host);
 
     floatingCanvas = canvas;
 
-    const stopTheme = observeHostTheme(ctx, doc, scheme => {
+    const stopTheme = observeHostTheme(ctx, host, scheme => {
       floatingScheme = scheme;
       host.setAttribute("data-scheme", scheme);
       renderAllCanvases();
@@ -4041,6 +2979,8 @@ export async function activate(ctx) {
       stopTheme();
       if (floatingSyncFn === syncFloating) floatingSyncFn = null;
       if (floatingCanvas === canvas) floatingCanvas = null;
+      syncSessionVisibility();
+      startAnimationLoop();
       host.remove();
     };
   }
@@ -4053,13 +2993,12 @@ export async function activate(ctx) {
     const doc = element.ownerDocument || document;
     const host = doc.createElement("div");
     host.style.cssText = "display:flex;flex-direction:column;flex:1 1 auto;min-width:0;min-height:0;height:100%;";
-    const shadow = host.attachShadow({ mode: "open" });
-
+    host.classList.add("ekdp-pet-panel");
     const style = doc.createElement("style");
     style.textContent = PANEL_CSS;
 
     const panel = doc.createElement("div");
-    panel.className = "pet-panel";
+    panel.className = "pet-panel ekdp-p-root";
 
     const headEl = doc.createElement("header");
     headEl.className = "pet-head";
@@ -4069,16 +3008,16 @@ export async function activate(ctx) {
 
     const noticeSlot = doc.createElement("div");
     const previewCard = doc.createElement("section");
-    previewCard.className = "pet-card";
+    previewCard.className = "pet-card ekdp-p-card";
     const behaviorCard = doc.createElement("section");
-    behaviorCard.className = "pet-card";
+    behaviorCard.className = "pet-card ekdp-p-card";
     const libraryCard = doc.createElement("section");
-    libraryCard.className = "pet-card";
+    libraryCard.className = "pet-card ekdp-p-card";
 
     // Persistent preview canvas so rAF updates smoothly without recreating the canvas on every state draw.
     const previewCanvas = doc.createElement("canvas");
     previewCanvas.className = "pet-preview-canvas";
-    let panelScheme = detectHostScheme(ctx, doc);
+    let panelScheme = ctx.ui?.theme?.()?.scheme === "dark" ? "dark" : "light";
     const previewEntry = { canvas: previewCanvas, size: 64, getScheme: () => panelScheme };
     previewCanvases.add(previewEntry);
 
@@ -4099,7 +3038,7 @@ export async function activate(ctx) {
 
     bodyEl.append(noticeSlot, previewCard, behaviorCard, libraryCard, fileInput);
     panel.append(headEl, bodyEl);
-    shadow.append(style, panel);
+    host.append(style, panel);
     element.replaceChildren(host);
 
     let lastLibraryRenderKey = "";
@@ -4110,7 +3049,7 @@ export async function activate(ctx) {
     const batchThumbLoadedIds = new Set();
     const MANUAL_THUMB_BATCH = 6;
 
-    const stopTheme = observeHostTheme(ctx, doc, scheme => {
+    const stopTheme = observeHostTheme(ctx, host, scheme => {
       panelScheme = scheme;
       host.setAttribute("data-scheme", scheme);
       renderAllCanvases();
@@ -4226,7 +3165,7 @@ export async function activate(ctx) {
             el(doc, "div", { class: "pet-preview-name", text: activeLabel, title: activeLabel }),
             el(doc, "div", { class: "pet-sub", text: activeDesc }),
             state.activeSheetError
-              ? el(doc, "div", { class: "pet-sub", style: "color:var(--pet-danger)", text: `已回退内置小宠：${state.activeSheetError}` })
+              ? el(doc, "div", { class: "pet-sub", style: "color:var(--ekdp-danger)", text: `已回退内置小宠：${state.activeSheetError}` })
               : null,
             el(doc, "div", { class: "pet-chip-row", style: "margin-top:2px" }, [
               el(doc, "button", {
@@ -4260,7 +3199,7 @@ export async function activate(ctx) {
             onClick: () => {
               state.panelPreviewAction = "";
               draw();
-              renderAllCanvases();
+              startAnimationLoop();
             },
           }),
           ...actionKeys.map(act => el(doc, "button", {
@@ -4271,7 +3210,7 @@ export async function activate(ctx) {
               state.panelPreviewAction = act;
               state.animFrame = 0;
               draw();
-              renderAllCanvases();
+              startAnimationLoop();
             },
           })),
         ]),
@@ -4337,52 +3276,16 @@ export async function activate(ctx) {
       }
       sessionBarChildren.push(el(doc, "div", { class: "pet-session-actions" }, sessionActionBtns));
 
-      const makeToggle = (label, desc, checked, onToggle) => el(doc, "label", { class: "pet-toggle-row" }, [
-        el(doc, "span", { class: "pet-toggle-copy" }, [
-          el(doc, "span", { class: "pet-toggle-label", text: label }),
-          el(doc, "span", { class: "pet-toggle-desc", text: desc }),
-        ]),
-        el(doc, "input", {
-          type: "checkbox",
-          class: "pet-checkbox",
-          checked,
-          onChange: e => onToggle(Boolean(e.target.checked)),
-        }),
-      ]);
-
       behaviorCard.replaceChildren(
         el(doc, "div", { class: "pet-card-head" }, [
-          el(doc, "h3", { class: "pet-card-title", text: "行为与会话联动" }),
+          el(doc, "h3", { class: "pet-card-title", text: "会话联动" }),
+          ctx.ui?.openSettings ? el(doc, "button", {
+            type: "button",
+            class: "pet-btn is-xs",
+            text: "打开插件设置",
+            onClick: () => void ctx.ui.openSettings("plugins"),
+          }) : null,
         ]),
-        el(doc, "div", { class: "pet-seg", role: "group", "aria-label": "宠物显示尺寸" }, [
-          { key: "sm", label: "小 48px" },
-          { key: "md", label: "中 64px" },
-          { key: "lg", label: "大 84px" },
-        ].map(opt => el(doc, "button", {
-          type: "button",
-          class: `pet-seg-btn${state.settings.size === opt.key ? " is-active" : ""}`,
-          "aria-pressed": String(state.settings.size === opt.key),
-          text: opt.label,
-          onClick: () => void updateSettings({ size: opt.key }),
-        }))),
-        makeToggle(
-          "联动会话态势",
-          "有待审批时举牌弹气泡，点击直达对应会话；运行中切专注态",
-          state.settings.linkSessions,
-          checked => void updateSettings({ linkSessions: checked }),
-        ),
-        makeToggle(
-          "贴边自动停靠",
-          "拖拽松手后吸附窗口左/右边缘，不遮挡聊天内容",
-          state.settings.dockToEdge,
-          checked => void updateSettings({ dockToEdge: checked }),
-        ),
-        makeToggle(
-          "空闲巡逻与打盹",
-          "会话空闲时轻缓活动或打盹；减少动效模式自动降频",
-          state.settings.patrolEnabled,
-          checked => void updateSettings({ patrolEnabled: checked }),
-        ),
         el(doc, "div", { class: "pet-session-bar" }, sessionBarChildren),
       );
 
@@ -4553,7 +3456,7 @@ export async function activate(ctx) {
         thumbs: imageBlobs.map(b => [b.id, b.size, Boolean(thumbnailCache.get(b.id)), state.sheetConfigs[b.id] || null]),
         manualThumbs: manualThumbIds.size,
       });
-      const focusedEl = shadow.activeElement;
+      const focusedEl = host.contains(doc.activeElement) ? doc.activeElement : null;
       const editingLibraryControl = Boolean(
         focusedEl
         && libraryCard.contains(focusedEl)
@@ -4722,11 +3625,18 @@ export async function activate(ctx) {
       renderAllCanvases();
     }
 
+    previewEntry.visible = typeof IntersectionObserver !== "function";
+    const visibility = typeof IntersectionObserver === "function" ? new IntersectionObserver(([entry]) => {
+      previewEntry.visible = entry.isIntersecting;
+      startAnimationLoop();
+    }) : null;
+    visibility?.observe(host);
     panelRenderers.add(draw);
     draw();
     startAnimationLoop();
 
     return () => {
+      visibility?.disconnect();
       panelRenderers.delete(draw);
       previewCanvases.delete(previewEntry);
       stopTheme();
@@ -4787,11 +3697,7 @@ export async function activate(ctx) {
         patrolEnabled: vals[4],
       });
       state.position = clampPosition(state.position);
-      if (prevLink !== state.settings.linkSessions) {
-        resyncSessionEventSubscription();
-        restartSessionPolling();
-        if (state.settings.linkSessions) void refreshSessionStatus({ forceViews: true });
-      }
+      if (prevLink !== state.settings.linkSessions || linkingVisible !== canLinkSessions()) syncSessionVisibility();
       notifyAllUI();
       startAnimationLoop();
     });
@@ -4867,68 +3773,82 @@ export async function activate(ctx) {
     }
   }
 
-  // 宿主事件总线仅按精确作用域匹配（session:<id> / sessions / global），
-  // 不支持通配符；改用精确的当前活动会话订阅，切换活动会话时退订旧作用域、
-  // 订阅新作用域。activity 事件仅在 metrics:read 下投递（本插件无该能力），
-  // 但精确订阅无害，且宿主后续放开投递时能即时联动。
-  let sessionEventSub = null;
-  let sessionEventScopeId = "";
-  function resyncSessionEventSubscription(explicitSessionId = undefined) {
-    if (disposed) return;
-    let activeId = "";
-    if (state.settings.linkSessions) {
-      if (typeof explicitSessionId === "string") {
-        activeId = explicitSessionId.trim();
-      } else if (typeof ctx?.activeSessionId === "function") {
-        activeId = String(ctx.activeSessionId() || "").trim();
-      }
-    }
-    if (activeId === sessionEventScopeId) return;
-    if (sessionEventSub) {
-      try { sessionEventSub.dispose?.(); } catch {}
-      sessionEventSub = null;
-    }
-    sessionEventScopeId = activeId;
-    if (activeId) {
-      sessionEventSub = safeSubscribe(ctx, `session:${activeId}`, handleSessionEvent);
-    }
-  }
-  resyncSessionEventSubscription();
-
-  if (typeof globalThis !== "undefined" && globalThis.addEventListener) {
-    const onActiveSessionForSub = event => {
-      if (disposed) return;
-      const detail = event?.detail;
-      if (typeof detail === "string") {
-        resyncSessionEventSubscription(detail);
-      } else if (detail && typeof detail === "object" && ("sessionId" in detail || "id" in detail)) {
-        resyncSessionEventSubscription(firstNonEmptyString(detail.sessionId, detail.id));
-      } else {
-        resyncSessionEventSubscription();
-      }
-    };
-    globalThis.addEventListener("ekd:active-session", onActiveSessionForSub);
-    subscriptions.push({ dispose: () => {
-      globalThis.removeEventListener?.("ekd:active-session", onActiveSessionForSub);
-    } });
+  function canLinkSessions() {
+    return !disposed && Boolean(state.settings.linkSessions && state.settings.visible && floatingCanvas?.isConnected
+      && floatingCanvas.ownerDocument.visibilityState !== "hidden");
   }
 
-  void refreshBlobList();
-  if (state.settings.linkSessions) {
-    restartSessionPolling();
-    void refreshSessionStatus();
+  function syncSessionSubscriptions() {
+    const desired = new Set();
+    if (canLinkSessions()) {
+      const activeId = ctx.activeSessionId?.();
+      if (activeId) desired.add(activeId);
+      const sessions = latestSessions.map(normalizeSessionItem).filter(session => session && !session.archived);
+      sessions.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      for (const session of sessions.slice(0, MAX_VIEW_CANDIDATES)) desired.add(session.id);
+    }
+    for (const [id, sub] of sessionSubscriptions) {
+      if (desired.has(id)) continue;
+      sub.dispose?.();
+      sessionSubscriptions.delete(id);
+      sessionSignatures.delete(id);
+    }
+    for (const id of desired) {
+      if (!sessionSubscriptions.has(id)) {
+        sessionSubscriptions.set(id, safeSubscribe(ctx, `session:${id}`, handleActivityEvent));
+      }
+    }
   }
-  startAnimationLoop();
+
+  function scheduleSessionRefresh(forceViews = false) {
+    if (!canLinkSessions()) return;
+    prioritizeSessionViews ||= forceViews;
+    if (activityDebounceTimer != null) return;
+    activityDebounceTimer = scheduleTimeout(() => {
+      activityDebounceTimer = null;
+      const force = prioritizeSessionViews;
+      prioritizeSessionViews = false;
+      if (canLinkSessions()) void refreshSessionStatus({ forceViews: force });
+    }, 300);
+  }
+
+  function syncSessionVisibility() {
+    syncSessionSubscriptions();
+    const visible = canLinkSessions();
+    if (visible === linkingVisible) return;
+    linkingVisible = visible;
+    if (visible) {
+      scheduleSessionRefresh(true);
+    } else {
+      clearTrackedTimeout(activityDebounceTimer);
+      activityDebounceTimer = null;
+      prioritizeSessionViews = false;
+      refreshSeq++;
+    }
+  }
+
+  const onVisibilityChange = () => {
+    syncSessionVisibility();
+    if (state.settings.visible && floatingCanvas?.isConnected) void ensureActiveSheetLoaded();
+    startAnimationLoop();
+  };
+  const onActiveSession = () => {
+    syncSessionSubscriptions();
+    scheduleSessionRefresh(true);
+  };
+  globalThis.document?.addEventListener?.("visibilitychange", onVisibilityChange);
+  globalThis.addEventListener?.("ekd:active-session", onActiveSession);
+  onVisibilityChange();
 
   function dispose() {
     if (disposed) return;
     disposed = true;
-
+    syncSessionVisibility();
+    globalThis.document?.removeEventListener?.("visibilitychange", onVisibilityChange);
+    globalThis.removeEventListener?.("ekd:active-session", onActiveSession);
     stopAnimationLoop();
     for (const id of activeTimeouts) clearTimeout(id);
     activeTimeouts.clear();
-    for (const id of activeIntervals) clearInterval(id);
-    activeIntervals.clear();
 
     for (const url of liveObjectUrls) {
       try { URL.revokeObjectURL(url); } catch {}

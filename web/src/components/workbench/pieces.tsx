@@ -1,10 +1,8 @@
-import { isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { createElement, Fragment, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { BRIDGE_RECONNECT_TEXT, isBridgeCredentialError } from "../../api";
 import type { NativeMessage, NativeToolCall } from "../../native";
 import { Icon } from "../Icon";
 import { Badge, Spinner } from "../ui";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
 
 export { BRIDGE_RECONNECT_TEXT, isBridgeCredentialError } from "../../api";
 
@@ -91,25 +89,228 @@ export function safeHref(href?: string): string | null {
   return SAFE_LINK_PROTOCOLS.has(protocol) ? raw : null;
 }
 
-const markdownComponents: Components = {
-  a: ({ children, href }) => {
-    const safe = safeHref(href);
-    return safe
-      ? <a href={safe} target="_blank" rel="noopener noreferrer">{children}</a>
-      : <span className="wb-link-blocked" title={href ? `已拦截不安全的链接协议：${href}` : undefined}>{children}</span>;
-  },
-  img: ({ alt }) => <span>{alt || "图片"}</span>,
-  pre: ({ children }) => {
-    if (!isValidElement<{ className?: string; children?: ReactNode }>(children) || typeof children.props.children !== "string") {
-      return <pre>{children}</pre>;
+const inlineOpening = /[\\`\[!*_~<&]|https?:\/\/|www\.|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi;
+const emphasisOpening = /^(\*{1,3}|_{1,3}|~~?)(?=\S)/;
+const namedEntities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+
+function markdownLink(key: number, href: string, children: ReactNode) {
+  const safe = safeHref(href);
+  return safe
+    ? <a key={key} href={safe} target="_blank" rel="noopener noreferrer">{children}</a>
+    : <span key={key} className="wb-link-blocked" title={href ? `已拦截不安全的链接协议：${href}` : undefined}>{children}</span>;
+}
+
+function closingDelimiter(text: string, start: number, open: string, close: string): number {
+  let nesting = 1;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === open) nesting++;
+    else if (text[i] === close && --nesting === 0) return i;
+  }
+  return -1;
+}
+
+function inlineMarkdown(text: string, depth = 0, allowLinks = true): ReactNode {
+  if (depth >= 16) return text;
+  const children: ReactNode[] = [];
+  let start = 0;
+  let plain = 0;
+  const openings = new RegExp(inlineOpening.source, inlineOpening.flags);
+  while (start < text.length) {
+    openings.lastIndex = start;
+    const match = openings.exec(text);
+    if (!match) break;
+    const at = match.index;
+    const token = match[0];
+    let end = at + token.length;
+    let node: ReactNode;
+    if (token === "\\" && /[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~\n]/.test(text[end] ?? "")) {
+      node = text[end] === "\n" ? <br key={at} /> : text[end];
+      end++;
+    } else if (token === "`") {
+      const mark = /^`+/.exec(text.slice(at))![0];
+      const close = new RegExp(`(?<!\x60)${mark}(?!\x60)`, "g");
+      close.lastIndex = at + mark.length;
+      const pair = close.exec(text);
+      end = at + mark.length;
+      if (pair) {
+        let value = text.slice(end, pair.index).replace(/\n/g, " ");
+        if (value.startsWith(" ") && value.endsWith(" ") && /\S/.test(value)) value = value.slice(1, -1);
+        node = <code key={at}>{value}</code>;
+        end = pair.index + mark.length;
+      }
+    } else if (token === "[" || (token === "!" && text[end] === "[")) {
+      const image = token === "!";
+      const labelStart = end + Number(image);
+      const labelEnd = closingDelimiter(text, labelStart, "[", "]");
+      if ((allowLinks || image) && labelEnd >= 0 && text[labelEnd + 1] === "(") {
+        const hrefStart = labelEnd + 2;
+        const hrefEnd = closingDelimiter(text, hrefStart, "(", ")");
+        if (hrefEnd >= 0) {
+          const label = text.slice(labelStart, labelEnd);
+          const raw = text.slice(hrefStart, hrefEnd).trim();
+          const href = /^(?:<([^<>]*)>|(\S*?))(?:\s+["'][\s\S]*["'])?$/.exec(raw);
+          if (href) {
+            node = image ? <span key={at}>{label || "图片"}</span>
+              : markdownLink(at, href[1] ?? href[2]!, inlineMarkdown(label, depth + 1, false));
+            end = hrefEnd + 1;
+          }
+        }
+      }
+    } else if (token === "*" || token === "_" || token === "~") {
+      const mark = emphasisOpening.exec(text.slice(at))?.[0];
+      if (mark && !(token === "_" && /\w/.test(text[at - 1] ?? ""))) {
+        const close = new RegExp(`(?<![\\\\\\s])${mark.replace(/\*/g, "\\*")}(?!${token === "_" ? "[\\w_]" : `\\${token}`})`, "g");
+        close.lastIndex = at + mark.length;
+        const pair = close.exec(text);
+        if (pair) {
+          const content = inlineMarkdown(text.slice(at + mark.length, pair.index), depth + 1, allowLinks);
+          node = token === "~" ? <del key={at}>{content}</del>
+            : mark.length === 3 ? <em key={at}><strong>{content}</strong></em>
+            : mark.length === 2 ? <strong key={at}>{content}</strong> : <em key={at}>{content}</em>;
+          end = pair.index + mark.length;
+        }
+      }
+    } else if (token === "&") {
+      const entity = /^&(#x[\da-f]+|#\d+|[a-z]+);/i.exec(text.slice(at));
+      if (entity) {
+        const name = entity[1]!;
+        if (name.startsWith("#")) {
+          const code = name[1]?.toLowerCase() === "x" ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
+          node = code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
+        } else if (Object.hasOwn(namedEntities, name)) node = namedEntities[name];
+        end = at + entity[0].length;
+      }
+    } else if (allowLinks && token === "<") {
+      const link = /^<([a-z][\w+.-]*:[^<>\s]+|[\w.+-]+@[\w.-]+\.[a-z]{2,})>/i.exec(text.slice(at));
+      if (link) {
+        node = markdownLink(at, link[1]!.includes(":") ? link[1]! : `mailto:${link[1]}`, link[1]);
+        end = at + link[0].length;
+      }
+    } else if (allowLinks && token.length > 1 && !/[\w@]/.test(text[at - 1] ?? "")) {
+      let label = token.includes("@") ? token : /^[^\s<>]+/.exec(text.slice(at))![0].replace(/[.,!?;:*_~]+$/, "");
+      if (label.endsWith(")")) {
+        let balance = 0;
+        for (const ch of label) balance += Number(ch === "(") - Number(ch === ")");
+        while (balance++ < 0 && label.endsWith(")")) label = label.slice(0, -1);
+      }
+      if (label.length > token.length || token.includes("@")) {
+        const href = token.includes("@") ? `mailto:${label}` : /^www\./i.test(label) ? `http://${label}` : label;
+        node = markdownLink(at, href, label);
+        end = at + label.length;
+      }
     }
-    const language = /(?:^|\s)language-([^\s]+)/.exec(children.props.className ?? "")?.[1];
-    return <MarkdownCode language={language} text={children.props.children.replace(/\n$/, "")} />;
-  },
-};
+    if (node !== undefined) {
+      if (plain < at) children.push(text.slice(plain, at));
+      children.push(node);
+      plain = end;
+    }
+    start = end;
+  }
+  if (plain < text.length) children.push(text.slice(plain));
+  return children;
+}
+
+const fencePattern = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*).*$/;
+const headingPattern = /^ {0,3}(#{1,6})(?:\s+|$)(.*)$/;
+const quotePattern = /^ {0,3}> ?/;
+const dividerPattern = /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
+const listPattern = /^( {0,3})([-+*]|\d{1,9}[.)])(?:([ \t]+)|$)(.*)$/;
+const tableDelimiter = /^:?-{1,}:?$/;
+
+function tableCells(line: string): string[] {
+  return line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map(cell => cell.trim());
+}
+
+function blockMarkdown(lines: string[], depth = 0): ReactNode {
+  if (depth >= 16) return <p>{lines.join("\n")}</p>;
+  const blocks: ReactNode[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const key = index;
+    const line = lines[index++]!;
+    if (!line.trim()) continue;
+    const fence = fencePattern.exec(line);
+    const heading = headingPattern.exec(line);
+    const list = listPattern.exec(line);
+    const underlined = /^ {0,3}(=+|-+)\s*$/.exec(lines[index] ?? "");
+    const header = line.includes("|") ? tableCells(line) : [];
+    const delimiters = header.length && index < lines.length ? tableCells(lines[index]!) : [];
+    if (fence) {
+      const close = new RegExp(`^ {0,3}${fence[1]![0]}{${fence[1]!.length},}\\s*$`);
+      const code: string[] = [];
+      while (index < lines.length && !close.test(lines[index]!)) code.push(lines[index++]!);
+      if (index < lines.length) index++;
+      blocks.push(<MarkdownCode key={key} language={fence[2]} text={code.join("\n")} />);
+    } else if (heading) {
+      blocks.push(createElement(`h${heading[1]!.length}`, { key }, inlineMarkdown(heading[2]!.replace(/\s+#+\s*$/, ""))));
+    } else if (dividerPattern.test(line)) {
+      blocks.push(<hr key={key} />);
+    } else if (quotePattern.test(line)) {
+      const quote = [line.replace(quotePattern, "")];
+      while (index < lines.length && quotePattern.test(lines[index]!)) quote.push(lines[index++]!.replace(quotePattern, ""));
+      blocks.push(<blockquote key={key}>{blockMarkdown(quote, depth + 1)}</blockquote>);
+    } else if (list) {
+      const ordered = /^\d/.test(list[2]!);
+      const marker = list[2]!.at(-1);
+      const List = ordered ? "ol" : "ul";
+      const items: ReactNode[] = [];
+      let next: RegExpExecArray | null = list;
+      let hasTasks = false;
+      while (next && next[2]!.at(-1) === marker) {
+        const indent = next[1]!.length + next[2]!.length + (next[3]?.length || 1);
+        const task = /^\[([ xX])\]\s+/.exec(next[4]!);
+        hasTasks ||= Boolean(task);
+        const item = [task ? next[4]!.slice(task[0].length) : next[4]!];
+        const itemKey = items.length;
+        while (index < lines.length) {
+          const continuation = lines[index]!;
+          if (continuation.startsWith(" ".repeat(indent))) item.push(continuation.slice(indent));
+          else if (!continuation.trim() && lines[index + 1]?.startsWith(" ".repeat(indent))) item.push("");
+          else break;
+          index++;
+        }
+        items.push(<li key={itemKey} className={task ? "task-list-item" : undefined}>
+          {task ? <><input type="checkbox" checked={task[1] !== " "} disabled />{" "}</> : null}
+          {item.length === 1 ? inlineMarkdown(item[0]!) : blockMarkdown(item, depth + 1)}
+        </li>);
+        next = listPattern.exec(lines[index] ?? "");
+        if (next?.[2]!.at(-1) === marker) index++;
+      }
+      const start = ordered ? Number.parseInt(list[2]!, 10) : undefined;
+      blocks.push(<List key={key} start={start === 1 ? undefined : start} className={hasTasks ? "contains-task-list" : undefined}>{items}</List>);
+    } else if (header.length && delimiters.length === header.length && delimiters.every(cell => tableDelimiter.test(cell))) {
+      index++;
+      const align = delimiters.map(cell => cell.endsWith(":") ? cell.startsWith(":") ? "center" : "right" : cell.startsWith(":") ? "left" : undefined);
+      const rows: ReactNode[] = [];
+      while (index < lines.length && lines[index]!.includes("|")) {
+        const cells = tableCells(lines[index]!);
+        rows.push(<tr key={index++}>{align.map((side, cell) => <td key={cell} style={{ textAlign: side }}>{inlineMarkdown(cells[cell] ?? "")}</td>)}</tr>);
+      }
+      blocks.push(<table key={key}><thead><tr>{header.map((cell, column) => <th key={column} style={{ textAlign: align[column] }}>{inlineMarkdown(cell)}</th>)}</tr></thead>{rows.length ? <tbody>{rows}</tbody> : null}</table>);
+    } else if (underlined) {
+      index++;
+      blocks.push(createElement(underlined[1]!.startsWith("=") ? "h1" : "h2", { key }, inlineMarkdown(line.trim())));
+    } else if (/^(?: {4}|\t)/.test(line)) {
+      const code = [line.replace(/^(?: {4}|\t)/, "")];
+      while (index < lines.length && /^(?: {4}|\t)/.test(lines[index]!)) code.push(lines[index++]!.replace(/^(?: {4}|\t)/, ""));
+      blocks.push(<MarkdownCode key={key} text={code.join("\n")} />);
+    } else {
+      const paragraph = [line.trimStart()];
+      while (index < lines.length) {
+        const next = lines[index]!;
+        if (!next.trim() || fencePattern.test(next) || headingPattern.test(next) || quotePattern.test(next) || dividerPattern.test(next) || listPattern.test(next)) break;
+        paragraph.push(next.trimStart());
+        index++;
+      }
+      blocks.push(<p key={key}>{paragraph.join("\n").split(/ {2,}\n/).map((part, i) => <Fragment key={i}>{i ? <br /> : null}{inlineMarkdown(part.trimEnd())}</Fragment>)}</p>);
+    }
+  }
+  return blocks;
+}
 
 export const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
-  return <div className="wb-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{text}</ReactMarkdown></div>;
+  return <div className="wb-markdown">{blockMarkdown(text.replace(/\r\n?/g, "\n").split("\n"))}</div>;
 });
 
 function useCopyStatus(text: string) {

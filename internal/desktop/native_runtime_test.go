@@ -130,6 +130,33 @@ func TestEventBusScopesAndUnknownCursor(t *testing.T) {
 	}
 }
 
+func TestEventBusUnrelatedEventsDoNotExtendPollDeadline(t *testing.T) {
+	bus := NewEventBus()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	published := make(chan struct{})
+	go func() {
+		defer close(published)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				bus.Publish("other", nil)
+			}
+		}
+	}()
+	page := bus.Poll(ctx, 0, []string{"cache"}, 50*time.Millisecond)
+	endedByContext := ctx.Err()
+	cancel()
+	<-published
+	if endedByContext != nil || len(page.Events) != 0 || page.Next == 0 {
+		t.Fatalf("poll did not honor its own deadline: context=%v page=%+v", endedByContext, page)
+	}
+}
+
 func TestEventBusCloseReleasesPendingPoll(t *testing.T) {
 	bus := NewEventBus()
 	done := make(chan EventPage, 1)

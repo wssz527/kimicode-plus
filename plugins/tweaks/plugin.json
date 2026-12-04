@@ -12,7 +12,7 @@
   ],
   "entry": {
     "renderer": "renderer.js",
-    "settings": "settings.js"
+    "settings": "renderer.js"
   },
   "capabilities": [
     "ui:settings",

@@ -167,7 +167,7 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		}
 		return m.notifyChannelAction(ctx, item, token, grants, action, r, params)
 	case action == "events.poll":
-		return m.pollEvents(ctx, m.effectiveGrants(item), r, params)
+		return m.pollEvents(ctx, token, m.effectiveGrants(item), r, params)
 	case strings.HasPrefix(action, "commands."):
 		// Commands are process-local bookkeeping: the manager, not the native
 		// service, owns who registered what and which invocation is pending.
@@ -1062,11 +1062,12 @@ func validateStorageKey(key string) error {
 // pollEvents forwards only the scopes the grant covers. A plugin cannot widen
 // its subscription by asking for a scope it was not granted: the denied scopes
 // are dropped and the granted ones still work.
-func (m *Manager) pollEvents(ctx context.Context, grants Grants, r *http.Request, params json.RawMessage) (any, error) {
+func (m *Manager) pollEvents(ctx context.Context, token string, grants Grants, r *http.Request, params json.RawMessage) (any, error) {
 	var input struct {
-		After  int64    `json:"after"`
-		Scopes []string `json:"scopes"`
-		WaitMS int      `json:"waitMs"`
+		After      int64    `json:"after"`
+		Scopes     []string `json:"scopes"`
+		WaitMS     int      `json:"waitMs"`
+		PeerTokens []string `json:"peerTokens"`
 	}
 	if err := decodeInto(ctx, r, params, &input); err != nil {
 		return nil, err
@@ -1080,26 +1081,79 @@ func (m *Manager) pollEvents(ctx context.Context, grants Grants, r *http.Request
 	if len(input.Scopes) > 32 {
 		return nil, apiError(http.StatusBadRequest, "PLUGIN_EVENT_SCOPE", "订阅的 scope 数量过多")
 	}
-	allowed := make([]string, 0, len(input.Scopes))
-	for _, scope := range input.Scopes {
-		if EventScopeAllowed(grants, scope) && len(scope) <= 200 {
-			allowed = append(allowed, scope)
-		}
+	if len(input.PeerTokens) > 32 {
+		return nil, apiError(http.StatusBadRequest, "PLUGIN_EVENT_SCOPE", "参与轮询的插件数量过多")
 	}
-	if len(allowed) == 0 {
-		return EventPage{Events: []Event{}, Next: input.After}, nil
-	}
+	allowed := allowedPollScopes(grants, input.Scopes)
+	page := EventPage{Events: []Event{}, Next: input.After}
 	m.mu.Lock()
 	core := m.core
 	m.mu.Unlock()
-	if core == nil {
-		return EventPage{Events: []Event{}, Next: input.After}, nil
+	if len(allowed) > 0 && core != nil {
+		var err error
+		page, err = core.Events().Poll(ctx, input.After, allowed, time.Duration(input.WaitMS)*time.Millisecond)
+		if err != nil {
+			return nil, apiError(http.StatusServiceUnavailable, "PLUGIN_EVENTS_UNAVAILABLE", "事件通道暂不可用")
+		}
 	}
-	page, err := core.Events().Poll(ctx, input.After, allowed, time.Duration(input.WaitMS)*time.Millisecond)
-	if err != nil {
-		return nil, apiError(http.StatusServiceUnavailable, "PLUGIN_EVENTS_UNAVAILABLE", "事件通道暂不可用")
+	if len(input.PeerTokens) == 0 {
+		return page, nil
 	}
-	return page, nil
+	// Check live tokens and grants after the long poll, before handing events
+	// back to the renderer, so a peer revoked during the wait is skipped.
+	leader, ok := m.eventPollInstall(token)
+	if !ok {
+		return nil, apiError(http.StatusUnauthorized, "PLUGIN_IDENTITY_REJECTED", "插件身份令牌无效")
+	}
+	allowed = allowedPollScopes(m.effectiveGrants(leader), allowed)
+	filtered := page.Events[:0]
+	for _, event := range page.Events {
+		for _, scope := range allowed {
+			if event.Scope == scope {
+				filtered = append(filtered, event)
+				break
+			}
+		}
+	}
+	page.Events = filtered
+	peerScopes := make([][]string, len(input.PeerTokens))
+	for i, peerToken := range input.PeerTokens {
+		if peer, ok := m.eventPollInstall(peerToken); ok {
+			peerScopes[i] = allowedPollScopes(m.effectiveGrants(peer), allowed)
+		}
+	}
+	return struct {
+		EventPage
+		PeerScopes [][]string `json:"peerScopes"`
+	}{page, peerScopes}, nil
+}
+
+func allowedPollScopes(grants Grants, scopes []string) []string {
+	allowed := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		if len(scope) <= 200 && EventScopeAllowed(grants, scope) {
+			allowed = append(allowed, scope)
+		}
+	}
+	return allowed
+}
+
+func (m *Manager) eventPollInstall(token string) (entry, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || token == "" {
+		return entry{}, false
+	}
+	for id, candidate := range m.tokens {
+		if subtleEqual(token, candidate) {
+			item := m.entries[id]
+			if item != nil && item.state == StateEnabled {
+				return *item, true
+			}
+			break
+		}
+	}
+	return entry{}, false
 }
 
 // credentialValue resolves one vault entry for injection. The plaintext is read

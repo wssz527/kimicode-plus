@@ -37,538 +37,156 @@ const OUTPUT_PRESETS = [
 
 const PANEL_STYLES = `
 .ekdp-mc-root {
-  color: var(--ekdp-text, var(--color-text, rgba(0, 0, 0, 0.9)));
-  font-family: var(--ekdp-font-ui, var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif));
-  font-size: var(--ekdp-text-sm, var(--text-sm, 12.5px));
-  line-height: 1.5;
-  display: flex;
-  flex-direction: column;
-  gap: var(--ekdp-space-3, 12px);
-  box-sizing: border-box;
-  width: 100%;
+  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.5;
+  display: flex; flex-direction: column; gap: var(--ekdp-space-3); box-sizing: border-box; width: 100%;
   outline: none;
 }
-.ekdp-mc-root *,
-.ekdp-mc-root *::before,
-.ekdp-mc-root *::after {
-  box-sizing: border-box;
-}
-.ekdp-mc-root.is-focused {
-  box-shadow: 0 0 0 2px var(--ekdp-accent, var(--color-accent, #1783ff));
-  border-radius: var(--ekdp-radius-lg, 12px);
-}
-.ekdp-mc-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--ekdp-space-3, 12px);
-  flex-wrap: wrap;
-}
-.ekdp-mc-heading {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1 1 220px;
-}
-.ekdp-mc-title-row {
-  display: flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-}
-.ekdp-mc-title {
-  margin: 0;
-  font-size: var(--ekdp-text-md, 14px);
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
-}
-.ekdp-mc-subtitle {
-  margin: 0;
-  font-size: var(--ekdp-text-xs, 11.5px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-}
-.ekdp-mc-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-}
-.ekdp-mc-search-wrap {
-  flex: 1 1 200px;
-  min-width: 160px;
-}
-.ekdp-mc-filter-wrap {
-  flex: 0 1 180px;
-  min-width: 136px;
-}
-.ekdp-mc-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-shrink: 0;
-}
-.ekdp-mc-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-  padding: 9px 12px;
-  border-radius: var(--ekdp-radius-md, 8px);
-  border: 1px solid var(--ekdp-border, var(--color-border));
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
-  font-size: var(--ekdp-text-xs, 11.5px);
-}
-.ekdp-mc-banner--dirty {
-  border-color: var(--ekdp-warning, var(--color-warning, #b4761f));
-  background: color-mix(in srgb, var(--ekdp-warning, #b4761f) 10%, var(--ekdp-surface, #ffffff));
-}
-.ekdp-mc-banner--error {
-  border-color: var(--ekdp-danger, var(--color-danger, #c64b52));
-  background: color-mix(in srgb, var(--ekdp-danger, #c64b52) 10%, var(--ekdp-surface, #ffffff));
-  color: var(--ekdp-danger, var(--color-danger, #c64b52));
-}
-.ekdp-mc-banner--success {
-  border-color: var(--ekdp-success, var(--color-success, #27865a));
-  background: color-mix(in srgb, var(--ekdp-success, #27865a) 10%, var(--ekdp-surface, #ffffff));
-  color: var(--ekdp-success, var(--color-success, #27865a));
-}
-.ekdp-mc-banner-copy {
-  display: flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-  min-width: 0;
-  flex: 1 1 200px;
-}
-.ekdp-mc-banner-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-shrink: 0;
-}
-.ekdp-mc-groups {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ekdp-space-3, 12px);
-}
-.ekdp-mc-group {
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  border-radius: var(--ekdp-radius-lg, 12px);
-  background: var(--ekdp-surface, var(--color-surface));
-  overflow: hidden;
-}
+.ekdp-mc-root *, .ekdp-mc-root *::before, .ekdp-mc-root *::after { box-sizing: border-box; }
+.ekdp-mc-root.is-focused { box-shadow: 0 0 0 2px var(--ekdp-accent); border-radius: var(--ekdp-radius-lg); }
+.ekdp-mc-header { display: flex; align-items: flex-start; gap: var(--ekdp-space-3); }
+.ekdp-mc-heading { gap: 3px; min-width: 0; flex: 1 1 220px; }
+.ekdp-mc-title-row { gap: var(--ekdp-space-2); }
+.ekdp-mc-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }
+.ekdp-mc-subtitle { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }
+.ekdp-mc-toolbar { gap: var(--ekdp-space-2); }
+.ekdp-mc-search-wrap { flex: 1 1 200px; min-width: 160px; }
+.ekdp-mc-filter-wrap { flex: 0 1 180px; min-width: 136px; }
+.ekdp-mc-toolbar-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }
+.ekdp-mc-banner { gap: var(--ekdp-space-2); border: 1px solid var(--ekdp-border); font-size: var(--ekdp-text-xs); }
+.ekdp-mc-banner--dirty { border-color: var(--ekdp-warning); }
+.ekdp-mc-banner--error { border-color: var(--ekdp-danger); }
+.ekdp-mc-banner--success { border-color: var(--ekdp-success); }
+.ekdp-mc-banner-copy { gap: var(--ekdp-space-2); min-width: 0; flex: 1 1 200px; }
+.ekdp-mc-banner-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }
+.ekdp-mc-groups { gap: var(--ekdp-space-3); }
+.ekdp-mc-group.ekdp-p-card { overflow: hidden; padding: 0; }
 .ekdp-mc-group-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  padding: 9px 12px;
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
-  border-bottom: 1px solid var(--ekdp-line, var(--color-line));
-  flex-wrap: wrap;
+  gap: var(--ekdp-space-2); padding: 9px 12px; background: var(--ekdp-bg-secondary);
+  border-bottom: 1px solid var(--ekdp-line);
 }
-.ekdp-mc-group-title {
-  display: flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  min-width: 0;
-}
+.ekdp-mc-group-title { gap: var(--ekdp-space-2); min-width: 0; }
 .ekdp-mc-provider-name {
-  font-family: var(--ekdp-font-mono, ui-monospace, monospace);
-  font-size: var(--ekdp-text-sm, 12.5px);
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
+  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text);
   word-break: break-all;
 }
-.ekdp-mc-group-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.ekdp-mc-list {
-  display: flex;
-  flex-direction: column;
-}
-.ekdp-mc-item {
-  border-top: 1px solid var(--ekdp-line, var(--color-line));
-}
-.ekdp-mc-item:first-child {
-  border-top: 0;
-}
-.ekdp-mc-item.is-expanded {
-  box-shadow: inset 3px 0 0 var(--ekdp-accent, var(--color-accent, #1783ff));
-}
+.ekdp-mc-group-meta { gap: 6px; }
+.ekdp-mc-item { border-top: 1px solid var(--ekdp-line); }
+.ekdp-mc-item:first-child { border-top: 0; }
+.ekdp-mc-item.is-expanded { box-shadow: inset 3px 0 0 var(--ekdp-accent); }
 .ekdp-mc-item-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  padding: 10px 12px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 0.12s ease;
+  width: 100%; gap: var(--ekdp-space-2); padding: 10px 12px; border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer; transition: background-color 0.12s ease;
 }
-.ekdp-mc-item-row:hover {
-  background: var(--ekdp-hover, var(--color-hover));
-}
-.ekdp-mc-item-row:focus-visible {
-  outline: 2px solid var(--ekdp-accent, var(--color-accent, #1783ff));
-  outline-offset: -2px;
-}
-.ekdp-mc-item-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 180px;
-}
-.ekdp-mc-item-name-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-.ekdp-mc-item-name {
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
-  word-break: break-word;
-}
+.ekdp-mc-item-row:hover { background: var(--ekdp-hover); }
+.ekdp-mc-item-row:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -2px; }
+.ekdp-mc-item-main { gap: 2px; min-width: 0; flex: 1 1 180px; }
+.ekdp-mc-item-name-line { gap: 6px; min-width: 0; }
+.ekdp-mc-item-name { font-weight: 600; color: var(--ekdp-text); word-break: break-word; }
 .ekdp-mc-item-id {
-  font-family: var(--ekdp-font-mono, ui-monospace, monospace);
-  font-size: var(--ekdp-text-xs, 11px);
-  color: var(--ekdp-text-muted, var(--color-text-muted));
+  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted);
   word-break: break-all;
 }
-.ekdp-mc-dirty-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--ekdp-warning, var(--color-warning, #b4761f));
-  flex-shrink: 0;
-}
-.ekdp-mc-item-summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  flex-shrink: 0;
-  max-width: 55%;
-}
-.ekdp-mc-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: var(--ekdp-text-xs, 11px);
-  line-height: 1.35;
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ekdp-mc-tag--accent {
-  border-color: color-mix(in srgb, var(--ekdp-accent, #1783ff) 35%, transparent);
-  background: color-mix(in srgb, var(--ekdp-accent, #1783ff) 12%, transparent);
-  color: var(--ekdp-accent, var(--color-accent, #1783ff));
-}
+.ekdp-mc-dirty-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ekdp-warning); flex-shrink: 0; }
+.ekdp-mc-item-summary { gap: 6px; justify-content: flex-end; flex-shrink: 0; max-width: 55%; }
+.ekdp-mc-tag { line-height: 1.35; border: 1px solid var(--ekdp-line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ekdp-mc-tag--accent { border-color: color-mix(in srgb, var(--ekdp-accent) 35%, transparent); }
 .ekdp-mc-chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  color: var(--ekdp-text-muted, var(--color-text-muted));
-  transition: transform 0.14s ease;
-  flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+  color: var(--ekdp-text-muted); transition: transform 0.14s ease; flex-shrink: 0;
 }
-.ekdp-mc-item.is-expanded .ekdp-mc-chevron {
-  transform: rotate(180deg);
-}
-.ekdp-mc-editor {
-  padding: 12px 14px 14px;
-  border-top: 1px dashed var(--ekdp-line, var(--color-line));
-  background: var(--ekdp-bg, var(--color-bg));
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
+.ekdp-mc-item.is-expanded .ekdp-mc-chevron { transform: rotate(180deg); }
+.ekdp-mc-editor { padding: 12px 14px 14px; border-top: 1px dashed var(--ekdp-line); background: var(--ekdp-bg); gap: 12px; }
 .ekdp-mc-readonly-note {
-  padding: 8px 10px;
-  border-radius: var(--ekdp-radius-sm, 6px);
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  font-size: var(--ekdp-text-xs, 11.5px);
+  padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line);
+  background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: var(--ekdp-text-xs);
 }
 .ekdp-mc-suggest-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  border-radius: var(--ekdp-radius-md, 8px);
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
+  gap: var(--ekdp-space-2); padding: 8px 10px; border-radius: var(--ekdp-radius-md);
+  border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary);
 }
-.ekdp-mc-suggest-note {
-  font-size: var(--ekdp-text-xs, 11.5px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  flex: 1 1 200px;
-}
-.ekdp-mc-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ekdp-mc-section-label {
-  font-size: var(--ekdp-text-xs, 11.5px);
-  font-weight: 600;
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.ekdp-mc-pills {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.ekdp-mc-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--ekdp-border, var(--color-border));
-  background: var(--ekdp-surface, var(--color-surface));
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  font-family: inherit;
-  font-size: var(--ekdp-text-xs, 11.5px);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-}
-.ekdp-mc-pill:hover:not(:disabled) {
-  background: var(--ekdp-hover, var(--color-hover));
-  color: var(--ekdp-text, var(--color-text));
-}
-.ekdp-mc-pill:focus-visible {
-  outline: 2px solid var(--ekdp-accent, var(--color-accent, #1783ff));
-  outline-offset: 1px;
-}
+.ekdp-mc-suggest-note { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); flex: 1 1 200px; }
+.ekdp-mc-section { gap: 6px; }
+.ekdp-mc-section-label { font-size: var(--ekdp-text-xs); font-weight: 600; color: var(--ekdp-text-secondary); gap: 8px; }
+.ekdp-mc-pills { gap: 6px; }
+.ekdp-mc-pill { gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; color: var(--ekdp-text-secondary); font-size: var(--ekdp-text-xs); font-weight: 500; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.ekdp-mc-pill:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }
 .ekdp-mc-pill[aria-pressed="true"] {
-  border-color: var(--ekdp-accent, var(--color-accent, #1783ff));
-  background: color-mix(in srgb, var(--ekdp-accent, #1783ff) 14%, var(--ekdp-surface, #ffffff));
-  color: var(--ekdp-accent, var(--color-accent, #1783ff));
+  border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, var(--ekdp-surface));
+  color: var(--ekdp-accent);
 }
-.ekdp-mc-pill:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-.ekdp-mc-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-  opacity: 0.35;
-}
-.ekdp-mc-pill[aria-pressed="true"] .ekdp-mc-dot {
-  opacity: 1;
-}
-.ekdp-mc-custom-caps {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: var(--ekdp-text-xs, 11px);
-  color: var(--ekdp-text-muted, var(--color-text-muted));
-}
-.ekdp-mc-thinking-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+.ekdp-mc-pill:disabled { opacity: 0.48; cursor: not-allowed; }
+.ekdp-mc-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; opacity: 0.35; }
+.ekdp-mc-pill[aria-pressed="true"] .ekdp-mc-dot { opacity: 1; }
+.ekdp-mc-custom-caps { gap: 6px; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted); }
+.ekdp-mc-thinking-grid { gap: 8px; }
 .ekdp-mc-switch-box {
-  padding: 6px 10px;
-  border-radius: var(--ekdp-radius-md, 8px);
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  background: var(--ekdp-surface, var(--color-surface));
+  padding: 6px 10px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line);
+  background: var(--ekdp-surface);
 }
-.ekdp-mc-limits-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-}
-.ekdp-mc-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ekdp-mc-presets {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-.ekdp-mc-preset {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--ekdp-radius-sm, 6px);
-  border: 1px solid var(--ekdp-border, var(--color-border));
-  background: var(--ekdp-surface, var(--color-surface));
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  font-family: var(--ekdp-font-mono, ui-monospace, monospace);
-  font-size: 11px;
-  cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-}
-.ekdp-mc-preset:hover:not(:disabled) {
-  background: var(--ekdp-hover, var(--color-hover));
-  color: var(--ekdp-text, var(--color-text));
-}
+.ekdp-mc-limits-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.ekdp-mc-field { gap: 6px; }
+.ekdp-mc-presets { gap: 5px; }
+.ekdp-mc-preset { height: 24px; padding: 0 8px; border-radius: var(--ekdp-radius-sm); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-mono); font-size: 11px; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.ekdp-mc-preset:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }
 .ekdp-mc-preset[aria-pressed="true"] {
-  border-color: var(--ekdp-accent, var(--color-accent, #1783ff));
-  background: color-mix(in srgb, var(--ekdp-accent, #1783ff) 14%, var(--ekdp-surface, #ffffff));
-  color: var(--ekdp-accent, var(--color-accent, #1783ff));
+  border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, var(--ekdp-surface));
+  color: var(--ekdp-accent);
 }
-.ekdp-mc-preset:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-.ekdp-mc-help {
-  margin: 0;
-  font-size: var(--ekdp-text-xs, 11px);
-  color: var(--ekdp-text-muted, var(--color-text-muted));
-  font-variant-numeric: tabular-nums;
-}
-.ekdp-mc-error {
-  margin: 0;
-  font-size: var(--ekdp-text-xs, 11px);
-  color: var(--ekdp-danger, var(--color-danger, #c64b52));
-}
-.ekdp-mc-editor-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-  padding-top: 8px;
-  border-top: 1px solid var(--ekdp-line, var(--color-line));
-}
-.ekdp-mc-status {
-  font-size: var(--ekdp-text-xs, 11.5px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  flex: 1 1 180px;
-}
-.ekdp-mc-status.is-error {
-  color: var(--ekdp-danger, var(--color-danger, #c64b52));
-}
-.ekdp-mc-status.is-success {
-  color: var(--ekdp-success, var(--color-success, #27865a));
-}
-.ekdp-mc-editor-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-shrink: 0;
-}
-.ekdp-mc-quick-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-3, 12px);
-  flex-wrap: wrap;
-}
-.ekdp-mc-quick-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 200px;
-}
-.ekdp-mc-quick-title {
-  font-weight: 600;
-  font-size: var(--ekdp-text-sm, 12.5px);
-  color: var(--ekdp-text, var(--color-text));
-}
-.ekdp-mc-quick-meta {
-  font-size: var(--ekdp-text-xs, 11.5px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-}
+.ekdp-mc-preset:disabled { opacity: 0.48; cursor: not-allowed; }
+.ekdp-mc-help { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
+.ekdp-mc-error { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-danger); }
+.ekdp-mc-editor-foot { gap: var(--ekdp-space-2); padding-top: 8px; border-top: 1px solid var(--ekdp-line); }
+.ekdp-mc-status { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); flex: 1 1 180px; }
+.ekdp-mc-status.is-error { color: var(--ekdp-danger); }
+.ekdp-mc-status.is-success { color: var(--ekdp-success); }
+.ekdp-mc-editor-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }
+.ekdp-mc-quick-card { gap: var(--ekdp-space-3); }
+.ekdp-mc-quick-copy { gap: 2px; min-width: 0; flex: 1 1 200px; }
+.ekdp-mc-quick-title { font-weight: 600; font-size: var(--ekdp-text-sm); color: var(--ekdp-text); }
+.ekdp-mc-quick-meta { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }
 @media (prefers-reduced-motion: reduce) {
-  .ekdp-mc-item-row,
-  .ekdp-mc-chevron,
-  .ekdp-mc-pill,
-  .ekdp-mc-preset {
-    transition: none !important;
-  }
+  .ekdp-mc-item-row, .ekdp-mc-chevron, .ekdp-mc-pill, .ekdp-mc-preset { transition: none !important; }
 }
+.ekdp-mc-footer-meta { margin: 0; font-size: var(--ekdp-text-xs); }
 `;
 
-const styleRefCounts = new WeakMap();
+const stylesByDocument = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
+
+function createNode(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 
 function acquireStyles(doc) {
-  const targetDoc = doc || (typeof document !== "undefined" ? document : null);
-  if (!targetDoc) return () => {};
-  const count = (styleRefCounts.get(targetDoc) || 0) + 1;
-  styleRefCounts.set(targetDoc, count);
-  const selector = `style[${STYLE_ATTR}="${STYLE_SCOPE}"]`;
-  let styleEl = targetDoc.querySelector(selector);
-  if (!styleEl) {
-    styleEl = targetDoc.createElement("style");
-    styleEl.setAttribute(STYLE_ATTR, STYLE_SCOPE);
-    styleEl.textContent = PANEL_STYLES;
-    (targetDoc.head || targetDoc.documentElement || targetDoc.body)?.append(styleEl);
+  let entry = stylesByDocument.get(doc);
+  if (!entry) {
+    const style = doc.createElement("style");
+    style.setAttribute(STYLE_ATTR, STYLE_SCOPE);
+    style.textContent = PANEL_STYLES;
+    (doc.head || doc.documentElement || doc.body)?.append(style);
+    entry = { style, refs: 0 };
+    stylesByDocument.set(doc, entry);
   }
-  let released = false;
+  entry.refs += 1;
   return () => {
-    if (released) return;
-    released = true;
-    const next = Math.max(0, (styleRefCounts.get(targetDoc) || 1) - 1);
-    if (next === 0) {
-      styleRefCounts.delete(targetDoc);
-      targetDoc.querySelector(selector)?.remove();
-    } else {
-      styleRefCounts.set(targetDoc, next);
+    if (--entry.refs === 0) {
+      entry.style.remove();
+      stylesByDocument.delete(doc);
     }
   };
 }
 
-function applyThemeTokens(root, ctx) {
-  const theme = typeof ctx?.ui?.theme === "function" ? ctx.ui.theme() : null;
-  const scheme = theme?.scheme === "dark" ? "dark" : "light";
-  root.setAttribute("data-ekdp-scheme", scheme);
-  if (theme?.tokens && typeof theme.tokens === "object") {
-    for (const [token, value] of Object.entries(theme.tokens)) {
-      if (typeof token === "string" && token.startsWith("--") && typeof value === "string" && value.trim()) {
-        root.style.setProperty(token, value);
-      }
-    }
-  }
-}
-
-function observeTheme(root, ctx, doc) {
-  applyThemeTokens(root, ctx);
-  const htmlEl = doc?.documentElement;
-  if (!htmlEl || typeof MutationObserver !== "function") return () => {};
-  const observer = new MutationObserver(() => applyThemeTokens(root, ctx));
-  observer.observe(htmlEl, { attributes: true, attributeFilter: ["data-color-scheme", "class", "style"] });
-  return () => observer.disconnect();
+function observeTheme(ctx, root) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
 }
 
 export function formatTokenSize(size) {
@@ -943,8 +561,7 @@ function fallbackKit(doc) {
       return input;
     },
     createSelect(opts = {}) {
-      const select = doc.createElement("select");
-      select.className = "ekdp-kit-select";
+      const select = createNode(doc, "select", "ekdp-kit-select");
       if (opts.ariaLabel) select.setAttribute("aria-label", opts.ariaLabel);
       if (opts.disabled) select.disabled = true;
       for (const item of opts.options || []) {
@@ -963,21 +580,15 @@ function fallbackKit(doc) {
       return select;
     },
     createSwitch(opts = {}) {
-      const wrap = doc.createElement("div");
-      wrap.className = "ekdp-kit-switch-row";
+      const wrap = createNode(doc, "div", "ekdp-kit-switch-row");
       let checked = Boolean(opts.checked);
-      const copy = doc.createElement("div");
-      copy.className = "ekdp-kit-switch-copy";
+      const copy = createNode(doc, "div", "ekdp-kit-switch-copy");
       if (opts.label) {
-        const label = doc.createElement("span");
-        label.className = "ekdp-kit-switch-label";
-        label.textContent = opts.label;
+        const label = createNode(doc, "span", "ekdp-kit-switch-label", opts.label);
         copy.append(label);
       }
       if (opts.description) {
-        const desc = doc.createElement("span");
-        desc.className = "ekdp-kit-switch-desc";
-        desc.textContent = opts.description;
+        const desc = createNode(doc, "span", "ekdp-kit-switch-desc", opts.description);
         copy.append(desc);
       }
       const button = doc.createElement("button");
@@ -987,8 +598,7 @@ function fallbackKit(doc) {
       button.setAttribute("aria-checked", String(checked));
       if (opts.ariaLabel) button.setAttribute("aria-label", opts.ariaLabel);
       if (opts.disabled) button.disabled = true;
-      const thumb = doc.createElement("span");
-      thumb.className = "ekdp-kit-switch-thumb";
+      const thumb = createNode(doc, "span", "ekdp-kit-switch-thumb");
       button.append(thumb);
       const setChecked = (next) => {
         checked = Boolean(next);
@@ -1017,10 +627,8 @@ function fallbackKit(doc) {
       return badge;
     },
     createCard(opts = {}) {
-      const card = doc.createElement("section");
-      card.className = "ekdp-kit-card";
-      const body = doc.createElement("div");
-      body.className = "ekdp-kit-card-body";
+      const card = createNode(doc, "section", "ekdp-kit-card");
+      const body = createNode(doc, "div", "ekdp-kit-card-body");
       if (typeof opts.body === "string") body.textContent = opts.body;
       else if (opts.body) body.append(opts.body);
       card.append(body);
@@ -1028,23 +636,16 @@ function fallbackKit(doc) {
       return card;
     },
     createLoadingState(opts = {}) {
-      const box = doc.createElement("div");
-      box.className = "ekdp-kit-loading";
-      box.textContent = opts.label || "加载中…";
+      const box = createNode(doc, "div", "ekdp-kit-loading", opts.label || "加载中…");
       box.dispose = () => {};
       return box;
     },
     createEmptyState(opts = {}) {
-      const box = doc.createElement("div");
-      box.className = "ekdp-kit-empty";
-      const title = doc.createElement("div");
-      title.className = "ekdp-kit-empty-title";
-      title.textContent = opts.title || "";
+      const box = createNode(doc, "div", "ekdp-kit-empty");
+      const title = createNode(doc, "div", "ekdp-kit-empty-title", opts.title || "");
       box.append(title);
       if (opts.description) {
-        const desc = doc.createElement("p");
-        desc.className = "ekdp-kit-empty-desc";
-        desc.textContent = opts.description;
+        const desc = createNode(doc, "p", "ekdp-kit-empty-desc", opts.description);
         box.append(desc);
       }
       box.dispose = () => {};
@@ -1093,12 +694,11 @@ function mountModelConfigPanel(ctx, container, options = {}) {
   const win = doc.defaultView || (typeof window !== "undefined" ? window : null);
   const kit = getKit(ctx, doc);
   const releaseStyles = acquireStyles(doc);
-  const root = doc.createElement("section");
-  root.className = "ekdp-mc-root";
+  const root = createNode(doc, "section", "ekdp-mc-root ekdp-p-root");
   root.tabIndex = -1;
-  root.setAttribute("aria-label", "模型能力与输出上限配置");
+  root.setAttribute("aria-label", options.settings ? "模型能力与输出上限设置" : "模型能力与输出上限配置");
 
-  const stopThemeObserver = observeTheme(root, ctx, doc);
+  const stopTheme = observeTheme(ctx, root);
 
   const instanceId = `mc-${Math.random().toString(36).slice(2, 10)}`;
   let disposed = false;
@@ -1117,50 +717,24 @@ function mountModelConfigPanel(ctx, container, options = {}) {
   const savingKeys = new Set();
   const suggestingKeys = new Set();
   const persistentDisposers = [];
-  let bannerDisposers = [];
-  let listDisposers = [];
+  const bannerDisposers = [];
+  const listDisposers = [];
   let focusTimer = null;
 
-  function disposeBannerHandles() {
-    for (const fn of bannerDisposers.splice(0, bannerDisposers.length)) {
-      try {
-        fn();
-      } catch {
-        // ignore cleanup errors
-      }
+  function disposeHandles(queue) {
+    for (const cleanup of queue.splice(0)) {
+      try { cleanup(); } catch { /* One handle must not prevent the others from releasing. */ }
     }
   }
 
-  function trackBanner(node) {
-    if (node && typeof node.dispose === "function") {
-      bannerDisposers.push(() => node.dispose());
-    }
+  const track = (queue, node) => {
+    if (node?.dispose) queue.push(() => node.dispose());
     return node;
-  }
+  };
+  const trackBanner = (node) => track(bannerDisposers, node);
+  const trackList = (node) => track(listDisposers, node);
 
-  function disposeListHandles() {
-    for (const fn of listDisposers.splice(0, listDisposers.length)) {
-      try {
-        fn();
-      } catch {
-        // ignore cleanup errors
-      }
-    }
-  }
-
-  function trackList(node) {
-    if (node && typeof node.dispose === "function") {
-      listDisposers.push(() => node.dispose());
-    }
-    return node;
-  }
-
-  function trackPersistent(node) {
-    if (node && typeof node.dispose === "function") {
-      persistentDisposers.push(() => node.dispose());
-    }
-    return node;
-  }
+  const trackPersistent = (node) => track(persistentDisposers, node);
 
   function getOrCreateDraft(model) {
     let draft = drafts.get(model.qualifiedKey);
@@ -1204,6 +778,7 @@ function mountModelConfigPanel(ctx, container, options = {}) {
   async function fetchModels({ preserveDrafts = true } = {}) {
     loading = true;
     loadError = "";
+    renderHeaderAndToolbar();
     renderContent();
     try {
       const response = await ctx.core.request("models.list");
@@ -1454,28 +1029,20 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     }
   }
 
-  const header = doc.createElement("header");
-  header.className = "ekdp-mc-header";
-  const heading = doc.createElement("div");
-  heading.className = "ekdp-mc-heading";
-  const titleRow = doc.createElement("div");
-  titleRow.className = "ekdp-mc-title-row";
-  const titleEl = doc.createElement("h3");
-  titleEl.className = "ekdp-mc-title";
-  titleEl.textContent = "模型能力与上限";
-  const summaryBadges = doc.createElement("div");
-  summaryBadges.className = "ekdp-mc-group-meta";
+  const header = createNode(doc, "header", "ekdp-mc-header ekdp-p-wrap ekdp-p-between");
+  const heading = createNode(doc, "div", "ekdp-mc-heading ekdp-p-col");
+  const titleRow = createNode(doc, "div", "ekdp-mc-title-row ekdp-p-row ekdp-p-wrap");
+  const titleEl = createNode(doc, "h3", "ekdp-mc-title", "模型能力与上限");
+  const summaryBadges = createNode(doc, "div", "ekdp-mc-group-meta ekdp-p-row ekdp-p-wrap");
   titleRow.append(titleEl, summaryBadges);
-  const subtitleEl = doc.createElement("p");
-  subtitleEl.className = "ekdp-mc-subtitle";
-  subtitleEl.textContent = "管理各供应商模型的输入能力、思考模式与力度、上下文窗口及最大输出上限，支持推荐参数填充与批量保存。";
+  const subtitleEl = createNode(doc, "p", "ekdp-mc-subtitle", options.settings
+    ? "查看并精细配置各服务商模型的能力标签、思考力度、上下文窗口与最大输出上限，仅读写模型能力配置，不访问任何 API 密钥。"
+    : "管理各供应商模型的输入能力、思考模式与力度、上下文窗口及最大输出上限，支持推荐参数填充与批量保存。");
   heading.append(titleRow, subtitleEl);
   header.append(heading);
 
-  const toolbar = doc.createElement("div");
-  toolbar.className = "ekdp-mc-toolbar";
-  const searchWrap = doc.createElement("div");
-  searchWrap.className = "ekdp-mc-search-wrap";
+  const toolbar = createNode(doc, "div", "ekdp-mc-toolbar ekdp-p-row ekdp-p-wrap");
+  const searchWrap = createNode(doc, "div", "ekdp-mc-search-wrap");
   const searchInput = trackPersistent(kit.createInput({
     value: "",
     placeholder: "搜索模型名称、ID 或供应商…",
@@ -1487,8 +1054,7 @@ function mountModelConfigPanel(ctx, container, options = {}) {
   }));
   searchWrap.append(searchInput);
 
-  const filterWrap = doc.createElement("div");
-  filterWrap.className = "ekdp-mc-filter-wrap";
+  const filterWrap = createNode(doc, "div", "ekdp-mc-filter-wrap");
   let providerSelect = null;
 
   function rebuildProviderOptions() {
@@ -1525,8 +1091,7 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     filterWrap.replaceChildren(providerSelect);
   }
 
-  const toolbarActions = doc.createElement("div");
-  toolbarActions.className = "ekdp-mc-toolbar-actions";
+  const toolbarActions = createNode(doc, "div", "ekdp-mc-toolbar-actions ekdp-p-row");
   const refreshBtn = trackPersistent(kit.createButton({
     label: "刷新列表",
     variant: "secondary",
@@ -1543,17 +1108,15 @@ function mountModelConfigPanel(ctx, container, options = {}) {
   const contentHost = doc.createElement("div");
 
   root.append(header, toolbar, bannerHost, contentHost);
+  if (options.settings && ctx.plugin?.id) {
+    const footer = createNode(doc, "p", "ekdp-mc-footer-meta ekdp-p-muted", `插件 ${ctx.plugin.id} · v${ctx.plugin.version || "1.0.0"} · API v${ctx.plugin.dataVersion || 2}`);
+    root.append(footer);
+  }
   container.replaceChildren(root);
 
-  let headerBadgeDisposers = [];
+  const headerBadgeDisposers = [];
   function renderHeaderAndToolbar() {
-    for (const fn of headerBadgeDisposers.splice(0, headerBadgeDisposers.length)) {
-      try {
-        fn();
-      } catch {
-        // ignore
-      }
-    }
+    disposeHandles(headerBadgeDisposers);
     summaryBadges.replaceChildren();
 
     const editableCount = models.filter(m => !m.readonly).length;
@@ -1583,18 +1146,17 @@ function mountModelConfigPanel(ctx, container, options = {}) {
   }
 
   function renderBanners() {
-    disposeBannerHandles();
+    disposeHandles(bannerDisposers);
     const dirtyEntries = collectDirtyEntries();
     bannerHost.replaceChildren();
 
     if (globalNotice) {
       const noticeEl = doc.createElement("div");
-      noticeEl.className = `ekdp-mc-banner ekdp-mc-banner--${globalNotice.tone === "error" ? "error" : "success"}`;
+      noticeEl.className = `ekdp-mc-banner ekdp-p-banner ekdp-p-between ekdp-p-wrap ekdp-mc-banner--${globalNotice.tone === "error" ? "error" : "success"}`;
+      noticeEl.dataset.tone = globalNotice.tone === "error" ? "danger" : "success";
       noticeEl.setAttribute("role", "status");
       noticeEl.setAttribute("aria-live", "polite");
-      const copy = doc.createElement("span");
-      copy.className = "ekdp-mc-banner-copy";
-      copy.textContent = globalNotice.text;
+      const copy = createNode(doc, "span", "ekdp-mc-banner-copy ekdp-p-row ekdp-p-wrap", globalNotice.text);
       const dismissBtn = trackBanner(kit.createButton({
         label: "知道了",
         variant: "ghost",
@@ -1610,14 +1172,11 @@ function mountModelConfigPanel(ctx, container, options = {}) {
 
     if (dirtyEntries.length > 0) {
       const providerCount = new Set(dirtyEntries.map(item => item.model.provider)).size;
-      const dirtyBar = doc.createElement("div");
-      dirtyBar.className = "ekdp-mc-banner ekdp-mc-banner--dirty";
-      const copy = doc.createElement("div");
-      copy.className = "ekdp-mc-banner-copy";
-      copy.textContent = `当前有 ${dirtyEntries.length} 个模型存在未保存改动（涉及 ${providerCount} 个供应商）。`;
+      const dirtyBar = createNode(doc, "div", "ekdp-mc-banner ekdp-p-banner ekdp-p-between ekdp-p-wrap ekdp-mc-banner--dirty");
+      dirtyBar.dataset.tone = "warning";
+      const copy = createNode(doc, "div", "ekdp-mc-banner-copy ekdp-p-row ekdp-p-wrap", `当前有 ${dirtyEntries.length} 个模型存在未保存改动（涉及 ${providerCount} 个供应商）。`);
 
-      const actions = doc.createElement("div");
-      actions.className = "ekdp-mc-banner-actions";
+      const actions = createNode(doc, "div", "ekdp-mc-banner-actions ekdp-p-row");
       const discardBtn = trackBanner(kit.createButton({
         label: "放弃全部修改",
         variant: "ghost",
@@ -1670,8 +1229,7 @@ function mountModelConfigPanel(ctx, container, options = {}) {
   }
 
   function renderModelSummaryTags(model, draft) {
-    const wrap = doc.createElement("div");
-    wrap.className = "ekdp-mc-item-summary";
+    const wrap = createNode(doc, "div", "ekdp-mc-item-summary ekdp-p-row ekdp-p-wrap");
 
     const caps = draft ? KNOWN_CAPABILITIES.filter(c => draft.caps.has(c.key)) : KNOWN_CAPABILITIES.filter(c => model.knownCaps.includes(c.key));
     const thinking = draft ? draft.thinking : model.thinking;
@@ -1685,27 +1243,20 @@ function mountModelConfigPanel(ctx, container, options = {}) {
       : model.maxOutputSize;
 
     for (const cap of caps) {
-      const tag = doc.createElement("span");
-      tag.className = "ekdp-mc-tag";
-      tag.textContent = cap.short;
+      const tag = createNode(doc, "span", "ekdp-mc-tag ekdp-p-badge", cap.short);
       wrap.append(tag);
     }
     if (thinking !== "none") {
-      const tag = doc.createElement("span");
-      tag.className = "ekdp-mc-tag ekdp-mc-tag--accent";
-      tag.textContent = thinking === "always" ? "始终思考" : "思考";
+      const tag = createNode(doc, "span", "ekdp-mc-tag ekdp-p-badge ekdp-mc-tag--accent", thinking === "always" ? "始终思考" : "思考");
+      tag.dataset.tone = "info";
       wrap.append(tag);
     }
     if (contextVal > 0) {
-      const tag = doc.createElement("span");
-      tag.className = "ekdp-mc-tag";
-      tag.textContent = `上下文 ${formatTokenSize(contextVal)}`;
+      const tag = createNode(doc, "span", "ekdp-mc-tag ekdp-p-badge", `上下文 ${formatTokenSize(contextVal)}`);
       wrap.append(tag);
     }
     if (typeof outputVal === "number" && outputVal > 0) {
-      const tag = doc.createElement("span");
-      tag.className = "ekdp-mc-tag";
-      tag.textContent = `输出 ${formatTokenSize(outputVal)}`;
+      const tag = createNode(doc, "span", "ekdp-mc-tag ekdp-p-badge", `输出 ${formatTokenSize(outputVal)}`);
       wrap.append(tag);
     }
     if (model.readonly) {
@@ -1714,16 +1265,14 @@ function mountModelConfigPanel(ctx, container, options = {}) {
       wrap.append(trackList(kit.createBadge({ label: "待保存", tone: "warning" })));
     }
 
-    const chevron = doc.createElement("span");
-    chevron.className = "ekdp-mc-chevron";
+    const chevron = createNode(doc, "span", "ekdp-mc-chevron");
     chevron.append(createChevronIcon(doc));
     wrap.append(chevron);
     return wrap;
   }
 
   function renderEditor(model) {
-    const editor = doc.createElement("div");
-    editor.className = "ekdp-mc-editor";
+    const editor = createNode(doc, "div", "ekdp-mc-editor ekdp-p-col");
     const draft = getOrCreateDraft(model);
     const patch = computeDraftPatch(model, draft);
     const isSaving = savingKeys.has(model.qualifiedKey) || batchSaving;
@@ -1731,15 +1280,11 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     const locked = model.readonly || isSaving;
 
     if (model.readonly) {
-      const note = doc.createElement("div");
-      note.className = "ekdp-mc-readonly-note";
-      note.textContent = model.readonlyReason;
+      const note = createNode(doc, "div", "ekdp-mc-readonly-note", model.readonlyReason);
       editor.append(note);
     } else {
-      const suggestBar = doc.createElement("div");
-      suggestBar.className = "ekdp-mc-suggest-bar";
-      const suggestNote = doc.createElement("span");
-      suggestNote.className = "ekdp-mc-suggest-note";
+      const suggestBar = createNode(doc, "div", "ekdp-mc-suggest-bar ekdp-p-row ekdp-p-wrap ekdp-p-between");
+      const suggestNote = createNode(doc, "span", "ekdp-mc-suggest-note");
       suggestNote.setAttribute("role", "status");
       suggestNote.textContent = draft.suggestNote || "可从公共模型目录与官方目录查询该模型的推荐能力、上下文窗口与最大输出上限。";
       const suggestBtn = trackList(kit.createButton({
@@ -1754,23 +1299,18 @@ function mountModelConfigPanel(ctx, container, options = {}) {
       editor.append(suggestBar);
     }
 
-    const capSection = doc.createElement("div");
-    capSection.className = "ekdp-mc-section";
-    const capLabel = doc.createElement("div");
-    capLabel.className = "ekdp-mc-section-label";
-    capLabel.textContent = "输入与调用能力";
-    const capPills = doc.createElement("div");
-    capPills.className = "ekdp-mc-pills";
+    const capSection = createNode(doc, "div", "ekdp-mc-section ekdp-p-col");
+    const capLabel = createNode(doc, "div", "ekdp-mc-section-label ekdp-p-row ekdp-p-between", "输入与调用能力");
+    const capPills = createNode(doc, "div", "ekdp-mc-pills ekdp-p-row ekdp-p-wrap");
     capPills.setAttribute("role", "group");
     capPills.setAttribute("aria-label", "输入与调用能力");
     for (const cap of KNOWN_CAPABILITIES) {
       const btn = doc.createElement("button");
       btn.type = "button";
-      btn.className = "ekdp-mc-pill";
+      btn.className = "ekdp-mc-pill ekdp-p-btn ekdp-p-btn-sm";
       btn.disabled = locked;
       btn.setAttribute("aria-pressed", String(draft.caps.has(cap.key)));
-      const dot = doc.createElement("span");
-      dot.className = "ekdp-mc-dot";
+      const dot = createNode(doc, "span", "ekdp-mc-dot");
       dot.setAttribute("aria-hidden", "true");
       btn.append(dot, doc.createTextNode(`${cap.label} (${cap.key})`));
       btn.addEventListener("click", () => {
@@ -1786,35 +1326,27 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     capSection.append(capLabel, capPills);
 
     if (model.customCaps.length > 0) {
-      const customWrap = doc.createElement("div");
-      customWrap.className = "ekdp-mc-custom-caps";
+      const customWrap = createNode(doc, "div", "ekdp-mc-custom-caps ekdp-p-row ekdp-p-wrap");
       customWrap.append(doc.createTextNode("扩展能力（保存时自动保留）："));
       for (const extra of model.customCaps) {
-        const tag = doc.createElement("span");
-        tag.className = "ekdp-mc-tag";
-        tag.textContent = extra;
+        const tag = createNode(doc, "span", "ekdp-mc-tag ekdp-p-badge", extra);
         customWrap.append(tag);
       }
       capSection.append(customWrap);
     }
     editor.append(capSection);
 
-    const thinkSection = doc.createElement("div");
-    thinkSection.className = "ekdp-mc-section";
-    const thinkLabel = doc.createElement("div");
-    thinkLabel.className = "ekdp-mc-section-label";
-    thinkLabel.textContent = "思考模式与力度";
-    const thinkGrid = doc.createElement("div");
-    thinkGrid.className = "ekdp-mc-thinking-grid";
+    const thinkSection = createNode(doc, "div", "ekdp-mc-section ekdp-p-col");
+    const thinkLabel = createNode(doc, "div", "ekdp-mc-section-label ekdp-p-row ekdp-p-between", "思考模式与力度");
+    const thinkGrid = createNode(doc, "div", "ekdp-mc-thinking-grid ekdp-p-col");
 
-    const modePills = doc.createElement("div");
-    modePills.className = "ekdp-mc-pills";
+    const modePills = createNode(doc, "div", "ekdp-mc-pills ekdp-p-row ekdp-p-wrap");
     modePills.setAttribute("role", "group");
     modePills.setAttribute("aria-label", "思考模式");
     for (const mode of THINKING_MODES) {
       const btn = doc.createElement("button");
       btn.type = "button";
-      btn.className = "ekdp-mc-pill";
+      btn.className = "ekdp-mc-pill ekdp-p-btn ekdp-p-btn-sm";
       btn.disabled = locked;
       btn.title = mode.hint;
       btn.setAttribute("aria-pressed", String(draft.thinking === mode.key));
@@ -1831,12 +1363,9 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     }
 
     const activeModeMeta = THINKING_MODES.find(m => m.key === draft.thinking);
-    const modeHint = doc.createElement("p");
-    modeHint.className = "ekdp-mc-help";
-    modeHint.textContent = activeModeMeta ? activeModeMeta.hint : "";
+    const modeHint = createNode(doc, "p", "ekdp-mc-help", activeModeMeta ? activeModeMeta.hint : "");
 
-    const switchBox = doc.createElement("div");
-    switchBox.className = "ekdp-mc-switch-box";
+    const switchBox = createNode(doc, "div", "ekdp-mc-switch-box");
     const adaptiveSwitch = trackList(kit.createSwitch({
       checked: draft.thinking === "toggle" && draft.adaptiveThinking,
       label: "自适应思考 (adaptive_thinking)",
@@ -1855,20 +1384,16 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     }));
     switchBox.append(adaptiveSwitch);
 
-    const effortWrap = doc.createElement("div");
-    effortWrap.className = "ekdp-mc-section";
-    const effortLabel = doc.createElement("div");
-    effortLabel.className = "ekdp-mc-section-label";
-    effortLabel.textContent = "支持的思考力度 (support_efforts)";
-    const effortPills = doc.createElement("div");
-    effortPills.className = "ekdp-mc-pills";
+    const effortWrap = createNode(doc, "div", "ekdp-mc-section ekdp-p-col");
+    const effortLabel = createNode(doc, "div", "ekdp-mc-section-label ekdp-p-row ekdp-p-between", "支持的思考力度 (support_efforts)");
+    const effortPills = createNode(doc, "div", "ekdp-mc-pills ekdp-p-row ekdp-p-wrap");
     effortPills.setAttribute("role", "group");
     effortPills.setAttribute("aria-label", "支持的思考力度");
     const allEfforts = [...new Set([...STANDARD_EFFORTS, ...model.supportEfforts, ...draft.efforts])];
     for (const effort of allEfforts) {
       const btn = doc.createElement("button");
       btn.type = "button";
-      btn.className = "ekdp-mc-pill";
+      btn.className = "ekdp-mc-pill ekdp-p-btn ekdp-p-btn-sm";
       btn.disabled = locked || draft.thinking === "none";
       btn.setAttribute("aria-pressed", String(draft.thinking !== "none" && draft.efforts.has(effort)));
       btn.textContent = effort;
@@ -1888,29 +1413,18 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     thinkSection.append(thinkLabel, thinkGrid);
     editor.append(thinkSection);
 
-    const limitsGrid = doc.createElement("div");
-    limitsGrid.className = "ekdp-mc-limits-grid";
+    const limitsGrid = createNode(doc, "div", "ekdp-mc-limits-grid");
 
-    const contextField = doc.createElement("div");
-    contextField.className = "ekdp-mc-field";
-    const contextLabel = doc.createElement("div");
-    contextLabel.className = "ekdp-mc-section-label";
-    contextLabel.textContent = "上下文窗口 (max_context_size)";
-    const contextHelp = doc.createElement("p");
-    contextHelp.className = "ekdp-mc-help";
-    const contextErr = doc.createElement("p");
-    contextErr.className = "ekdp-mc-error";
+    const contextField = createNode(doc, "div", "ekdp-mc-field ekdp-p-col");
+    const contextLabel = createNode(doc, "div", "ekdp-mc-section-label ekdp-p-row ekdp-p-between", "上下文窗口 (max_context_size)");
+    const contextHelp = createNode(doc, "p", "ekdp-mc-help");
+    const contextErr = createNode(doc, "p", "ekdp-mc-error");
     contextErr.setAttribute("role", "status");
 
-    const outputField = doc.createElement("div");
-    outputField.className = "ekdp-mc-field";
-    const outputLabel = doc.createElement("div");
-    outputLabel.className = "ekdp-mc-section-label";
-    outputLabel.textContent = "最大输出上限 (max_output_size)";
-    const outputHelp = doc.createElement("p");
-    outputHelp.className = "ekdp-mc-help";
-    const outputErr = doc.createElement("p");
-    outputErr.className = "ekdp-mc-error";
+    const outputField = createNode(doc, "div", "ekdp-mc-field ekdp-p-col");
+    const outputLabel = createNode(doc, "div", "ekdp-mc-section-label ekdp-p-row ekdp-p-between", "最大输出上限 (max_output_size)");
+    const outputHelp = createNode(doc, "p", "ekdp-mc-help");
+    const outputErr = createNode(doc, "p", "ekdp-mc-error");
     outputErr.setAttribute("role", "status");
 
     const contextPresetButtons = [];
@@ -1996,12 +1510,11 @@ function mountModelConfigPanel(ctx, container, options = {}) {
         syncLiveValidation();
       },
     }));
-    const contextPresetsRow = doc.createElement("div");
-    contextPresetsRow.className = "ekdp-mc-presets";
+    const contextPresetsRow = createNode(doc, "div", "ekdp-mc-presets ekdp-p-row ekdp-p-wrap");
     for (const preset of CONTEXT_PRESETS) {
       const btn = doc.createElement("button");
       btn.type = "button";
-      btn.className = "ekdp-mc-preset";
+      btn.className = "ekdp-mc-preset ekdp-p-btn ekdp-p-btn-sm";
       btn.textContent = preset.label;
       btn.disabled = locked;
       btn.addEventListener("click", () => {
@@ -2029,12 +1542,11 @@ function mountModelConfigPanel(ctx, container, options = {}) {
         syncLiveValidation();
       },
     }));
-    const outputPresetsRow = doc.createElement("div");
-    outputPresetsRow.className = "ekdp-mc-presets";
+    const outputPresetsRow = createNode(doc, "div", "ekdp-mc-presets ekdp-p-row ekdp-p-wrap");
     for (const preset of OUTPUT_PRESETS) {
       const btn = doc.createElement("button");
       btn.type = "button";
-      btn.className = "ekdp-mc-preset";
+      btn.className = "ekdp-mc-preset ekdp-p-btn ekdp-p-btn-sm";
       btn.textContent = preset.label;
       btn.disabled = locked;
       btn.addEventListener("click", () => {
@@ -2051,7 +1563,7 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     }
     clearOutputPresetBtn = doc.createElement("button");
     clearOutputPresetBtn.type = "button";
-    clearOutputPresetBtn.className = "ekdp-mc-preset";
+    clearOutputPresetBtn.className = "ekdp-mc-preset ekdp-p-btn ekdp-p-btn-sm";
     clearOutputPresetBtn.textContent = "不限制";
     clearOutputPresetBtn.disabled = locked;
     clearOutputPresetBtn.addEventListener("click", () => {
@@ -2069,8 +1581,7 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     limitsGrid.append(contextField, outputField);
     editor.append(limitsGrid);
 
-    const footer = doc.createElement("div");
-    footer.className = "ekdp-mc-editor-foot";
+    const footer = createNode(doc, "div", "ekdp-mc-editor-foot ekdp-p-row ekdp-p-wrap ekdp-p-between");
     statusEl = doc.createElement("span");
     statusEl.className = "ekdp-mc-status";
     statusEl.setAttribute("role", "status");
@@ -2081,8 +1592,7 @@ function mountModelConfigPanel(ctx, container, options = {}) {
       else if (feedback.tone === "success") statusEl.classList.add("is-success");
     }
 
-    const actions = doc.createElement("div");
-    actions.className = "ekdp-mc-editor-actions";
+    const actions = createNode(doc, "div", "ekdp-mc-editor-actions ekdp-p-row");
     if (!model.readonly) {
       resetBtn = trackList(kit.createButton({
         label: "重置草稿",
@@ -2114,7 +1624,7 @@ function mountModelConfigPanel(ctx, container, options = {}) {
   }
 
   function renderContent() {
-    disposeListHandles();
+    disposeHandles(listDisposers);
     renderBanners();
     contentHost.replaceChildren();
 
@@ -2180,33 +1690,25 @@ function mountModelConfigPanel(ctx, container, options = {}) {
       return a.localeCompare(b);
     });
 
-    const groupsContainer = doc.createElement("div");
-    groupsContainer.className = "ekdp-mc-groups";
+    const groupsContainer = createNode(doc, "div", "ekdp-mc-groups ekdp-p-col");
 
     for (const providerKey of orderedProviders) {
       const groupModels = groups.get(providerKey);
-      const groupEl = doc.createElement("div");
-      groupEl.className = "ekdp-mc-group";
+      const groupEl = createNode(doc, "div", "ekdp-mc-group ekdp-p-card");
 
-      const head = doc.createElement("div");
-      head.className = "ekdp-mc-group-head";
-      const groupTitle = doc.createElement("div");
-      groupTitle.className = "ekdp-mc-group-title";
-      const providerLabel = doc.createElement("span");
-      providerLabel.className = "ekdp-mc-provider-name";
-      providerLabel.textContent = providerKey === "__unknown__" ? "未关联供应商" : providerKey;
+      const head = createNode(doc, "div", "ekdp-mc-group-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
+      const groupTitle = createNode(doc, "div", "ekdp-mc-group-title ekdp-p-row");
+      const providerLabel = createNode(doc, "span", "ekdp-mc-provider-name", providerKey === "__unknown__" ? "未关联供应商" : providerKey);
       groupTitle.append(providerLabel);
 
-      const groupMeta = doc.createElement("div");
-      groupMeta.className = "ekdp-mc-group-meta";
+      const groupMeta = createNode(doc, "div", "ekdp-mc-group-meta ekdp-p-row ekdp-p-wrap");
       groupMeta.append(trackList(kit.createBadge({ label: `${groupModels.length} 个模型`, tone: "neutral" })));
       if (providerKey.startsWith("managed:")) {
         groupMeta.append(trackList(kit.createBadge({ label: "官方托管只读", tone: "neutral" })));
       }
       head.append(groupTitle, groupMeta);
 
-      const listEl = doc.createElement("div");
-      listEl.className = "ekdp-mc-list";
+      const listEl = createNode(doc, "div", "ekdp-mc-list ekdp-p-col");
 
       for (const model of groupModels) {
         const isExpanded = expandedKey === model.qualifiedKey;
@@ -2218,31 +1720,24 @@ function mountModelConfigPanel(ctx, container, options = {}) {
 
         const rowBtn = doc.createElement("button");
         rowBtn.type = "button";
-        rowBtn.className = "ekdp-mc-item-row";
+        rowBtn.className = "ekdp-mc-item-row ekdp-p-row ekdp-p-between";
         rowBtn.setAttribute("aria-expanded", String(isExpanded));
         rowBtn.addEventListener("click", () => {
           expandedKey = isExpanded ? "" : model.qualifiedKey;
           renderContent();
         });
 
-        const main = doc.createElement("div");
-        main.className = "ekdp-mc-item-main";
-        const nameLine = doc.createElement("div");
-        nameLine.className = "ekdp-mc-item-name-line";
+        const main = createNode(doc, "div", "ekdp-mc-item-main ekdp-p-col");
+        const nameLine = createNode(doc, "div", "ekdp-mc-item-name-line ekdp-p-row ekdp-p-wrap");
         if (isDirty) {
-          const dot = doc.createElement("span");
-          dot.className = "ekdp-mc-dirty-dot";
+          const dot = createNode(doc, "span", "ekdp-mc-dirty-dot");
           dot.setAttribute("aria-hidden", "true");
           nameLine.append(dot);
         }
-        const nameSpan = doc.createElement("span");
-        nameSpan.className = "ekdp-mc-item-name";
-        nameSpan.textContent = model.name;
+        const nameSpan = createNode(doc, "span", "ekdp-mc-item-name", model.name);
         nameLine.append(nameSpan);
 
-        const idSpan = doc.createElement("span");
-        idSpan.className = "ekdp-mc-item-id";
-        idSpan.textContent = model.modelId || model.qualifiedKey;
+        const idSpan = createNode(doc, "span", "ekdp-mc-item-id", model.modelId || model.qualifiedKey);
 
         main.append(nameLine, idSpan);
         rowBtn.append(main, renderModelSummaryTags(model, draft));
@@ -2304,24 +1799,12 @@ function mountModelConfigPanel(ctx, container, options = {}) {
     win?.removeEventListener?.(SYNC_EVENT, onSyncEvent);
     win?.removeEventListener?.("ekd:config-saved", onExternalConfigSaved);
     win?.removeEventListener?.(FOCUS_EVENT, onFocusEvent);
-    stopThemeObserver();
-    disposeBannerHandles();
-    disposeListHandles();
-    for (const fn of headerBadgeDisposers.splice(0, headerBadgeDisposers.length)) {
-      try {
-        fn();
-      } catch {
-        // ignore
-      }
-    }
+    stopTheme();
+    disposeHandles(bannerDisposers);
+    disposeHandles(listDisposers);
+    disposeHandles(headerBadgeDisposers);
     providerSelect?.dispose?.();
-    for (const fn of persistentDisposers.splice(0, persistentDisposers.length)) {
-      try {
-        fn();
-      } catch {
-        // ignore
-      }
-    }
+    disposeHandles(persistentDisposers);
     drafts.clear();
     rowFeedback.clear();
     knownOutputs.clear();
@@ -2337,22 +1820,15 @@ function mountProviderFormEntry(ctx, container, onOpen) {
   const doc = container.ownerDocument || document;
   const kit = getKit(ctx, doc);
   const releaseStyles = acquireStyles(doc);
-  const root = doc.createElement("div");
-  root.className = "ekdp-mc-root";
-  const stopThemeObserver = observeTheme(root, ctx, doc);
+  const root = createNode(doc, "div", "ekdp-mc-root ekdp-p-root");
+  const stopTheme = observeTheme(ctx, root);
   let disposed = false;
 
-  const inner = doc.createElement("div");
-  inner.className = "ekdp-mc-quick-card";
+  const inner = createNode(doc, "div", "ekdp-mc-quick-card ekdp-p-row ekdp-p-wrap ekdp-p-between");
 
-  const copy = doc.createElement("div");
-  copy.className = "ekdp-mc-quick-copy";
-  const title = doc.createElement("span");
-  title.className = "ekdp-mc-quick-title";
-  title.textContent = "模型能力与输出上限";
-  const meta = doc.createElement("span");
-  meta.className = "ekdp-mc-quick-meta";
-  meta.textContent = "配置图片/视频/工具能力、思考力度、上下文窗口与最大输出上限，支持推荐参数填充。";
+  const copy = createNode(doc, "div", "ekdp-mc-quick-copy ekdp-p-col");
+  const title = createNode(doc, "span", "ekdp-mc-quick-title", "模型能力与输出上限");
+  const meta = createNode(doc, "span", "ekdp-mc-quick-meta", "配置图片/视频/工具能力、思考力度、上下文窗口与最大输出上限，支持推荐参数填充。");
   copy.append(title, meta);
 
   const openBtn = kit.createButton({
@@ -2381,7 +1857,7 @@ function mountProviderFormEntry(ctx, container, onOpen) {
   return () => {
     if (disposed) return;
     disposed = true;
-    stopThemeObserver();
+    stopTheme();
     openBtn.dispose?.();
     card.dispose?.();
     root.remove();
@@ -2525,6 +2001,12 @@ export async function activate(ctx) {
     }
   };
 
+  ctx.onDispose?.(cleanup);
+  return cleanup;
+}
+
+export function renderSettings(ctx, element) {
+  const cleanup = mountModelConfigPanel(ctx, element, { settings: true });
   ctx.onDispose?.(cleanup);
   return cleanup;
 }

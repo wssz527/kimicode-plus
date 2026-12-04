@@ -18,6 +18,7 @@ export interface BridgeOptions {
   token: string;
   granted: string[];
   request: RuntimeRequest;
+  afterAuthorization?: (action: string, params: unknown, signal: AbortSignal | undefined, send: (params: unknown, signal?: AbortSignal) => Promise<unknown>) => Promise<unknown>;
 }
 
 export interface Bridge {
@@ -179,7 +180,7 @@ const ACTION_CAPABILITY: Record<string, string> = {
 };
 
 export function createBridge(options: BridgeOptions): Bridge {
-  const { token, granted, request } = options;
+  const { token, granted, request, afterAuthorization } = options;
 
   async function send<T>(action: string, params?: unknown, callOptions?: BridgeCallOptions): Promise<T> {
     if (!actionAllowed(action, granted)) {
@@ -189,15 +190,20 @@ export function createBridge(options: BridgeOptions): Bridge {
     if (signal?.aborted) {
       throw new PluginError(409, "PLUGIN_SANDBOX_DISPOSED", "沙箱已销毁");
     }
-    const result = await request(
-      `/plugin-runtime/${encodeURIComponent(action)}`,
-      { token, params: params ?? {} },
-      callOptions,
-    );
+    const sendAuthorized = async (input: unknown, requestSignal?: AbortSignal) => {
+      const result = await request(
+        `/plugin-runtime/${encodeURIComponent(action)}`,
+        { token, params: input ?? {} },
+        requestSignal === signal ? callOptions : { signal: requestSignal },
+      );
+      return (result as { value?: unknown } | null)?.value;
+    };
+    const value = afterAuthorization
+      ? await afterAuthorization(action, params, signal, sendAuthorized)
+      : await sendAuthorized(params, signal);
     if (signal?.aborted) {
       throw new PluginError(409, "PLUGIN_SANDBOX_DISPOSED", "沙箱已销毁");
     }
-    const value = (result as { value?: unknown } | null)?.value;
     return value as T;
   }
 

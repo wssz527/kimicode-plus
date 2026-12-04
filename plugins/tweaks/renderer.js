@@ -284,45 +284,10 @@ function buildAccentVars(tokens) {
     `  --accent-line: ${tokens.line};`,
     `  --soft: ${tokens.soft};`,
     `  --ekdp-accent: ${tokens.accent};`,
+    `  --ekdp-text-on-accent: ${tokens.onAccent};`,
     `  --ekds-accent: ${tokens.accent};`,
     `  --eks-accent: ${tokens.accent};`,
   ].join("\n");
-}
-
-// --color-text-on-accent is a host-wide token consumed by warning/danger
-// status pills (e.g. the update banner). Rewriting it at :root would repaint
-// those states with the custom accent's contrast color, so the custom
-// on-accent color is scoped to plugin surfaces and primary action buttons
-// only.
-function buildOnAccentScopedCss(palette) {
-  return `
-:root,
-.ekd-root,
-[data-ekdp-scheme="light"] {
-${[
-  `  --ekdp-text-on-accent: ${palette.light.onAccent};`,
-].join("\n")}
-}
-html[data-color-scheme="dark"],
-html[data-color-scheme="dark"] .ekd-root,
-.ekd-root[data-color-scheme="dark"],
-[data-ekdp-scheme="dark"] {
-${[
-  `  --ekdp-text-on-accent: ${palette.dark.onAccent};`,
-].join("\n")}
-}
-.ekdp-tweaks-surface,
-.ekdp-slot,
-.ekdp-slot * {
-  --color-text-on-accent: var(--ekdp-text-on-accent);
-}
-.chat-main .a-msg,
-.chat-main .a-msg .ekd-accent-text,
-.chat-main .a-msg button[class*="primary"],
-.chat-main .a-msg [class*="accent"] {
-  --color-text-on-accent: var(--ekdp-text-on-accent);
-}
-`;
 }
 
 function buildAccentCss(palette) {
@@ -349,7 +314,15 @@ ${darkVars}
 ${darkVars}
   }
 }
-${buildOnAccentScopedCss(palette)}
+.ekdp-tweaks-surface,
+.ekdp-slot,
+.ekdp-slot *,
+.chat-main .a-msg,
+.chat-main .a-msg .ekd-accent-text,
+.chat-main .a-msg button[class*="primary"],
+.chat-main .a-msg [class*="accent"] {
+  --color-text-on-accent: var(--ekdp-text-on-accent);
+}
 `;
 }
 
@@ -562,6 +535,8 @@ export async function activate(ctx) {
   let tidyTimer = null;
   let config = { ...DEFAULT_CONFIG };
   let loadSeq = 0;
+  let previewOwner;
+  let appliedCss;
 
   function ensureStyleElement() {
     if (disposed || !document?.head) return null;
@@ -612,8 +587,11 @@ export async function activate(ctx) {
     }
     syncSidebarTidy();
     if (!tidyObserver && typeof MutationObserver === "function") {
-      tidyObserver = new MutationObserver(() => {
-        scheduleTidyCheck();
+      tidyObserver = new MutationObserver(changes => {
+        const header = document.querySelector("aside.side .ch");
+        if (!header || changes.some(({ target }) => header.contains(target) || target.contains(header))) {
+          scheduleTidyCheck();
+        }
       });
       tidyObserver.observe(document.documentElement, {
         childList: true,
@@ -627,7 +605,11 @@ export async function activate(ctx) {
     config = normalizeConfig(nextConfig);
     const el = ensureStyleElement();
     if (el) {
-      el.textContent = buildStylesheet(config);
+      const css = buildStylesheet(config);
+      if (appliedCss !== css) {
+        el.textContent = css;
+        appliedCss = css;
+      }
     }
     syncTidyObserver();
   }
@@ -641,18 +623,19 @@ export async function activate(ctx) {
 
   function onTweaksUpdated(event) {
     if (disposed) return;
-    const detailConfig = event?.detail?.config;
-    if (detailConfig && typeof detailConfig === "object") {
+    const { config: draft, owner } = event.detail || {};
+    if (draft) {
+      previewOwner = owner;
       loadSeq += 1;
-      applyConfig(detailConfig);
-      return;
+      applyConfig(draft);
+    } else if (owner === previewOwner) {
+      previewOwner = undefined;
+      void reloadFromStorage();
     }
-    void reloadFromStorage();
   }
 
   function onWindowStorage() {
-    if (disposed) return;
-    void reloadFromStorage();
+    if (!disposed && !previewOwner) void reloadFromStorage();
   }
 
   function dispose() {
@@ -683,4 +666,68 @@ export async function activate(ctx) {
   if (disposed) return { status: "disposed", dispose };
 
   return { status: "active", dispose };
+}
+
+export function renderSettings(ctx, element) {
+  const form = element.parentElement?.querySelector(".ekdp-schema-header form");
+  if (!form) return;
+  const owner = Symbol("tweaks-settings");
+  const doc = element.ownerDocument;
+  const root = doc.createElement("section");
+  root.className = "ekdp-p-card ekdp-p-col";
+  const title = doc.createElement("strong");
+  title.textContent = "实时预览";
+  const code = doc.createElement("code");
+  code.className = "ekdp-p-mono";
+  const hint = doc.createElement("small");
+  hint.className = "ekdp-p-muted";
+  hint.textContent = "修改会立即预览，点击「保存设置」后保留。";
+  root.append(title, code, hint);
+  element.append(root);
+
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  let disposed = false;
+  let changed = false;
+  const fields = new Map(CONFIG_KEYS.map(key => [key, form.querySelector(`[data-ekdp-field-key="${key}"]`)]));
+
+  function update(event) {
+    if (event && event.type === "click" && !event.target.closest?.('[role="switch"], .ekdp-kit-schema-actions button[type="button"]')) return;
+    const values = {};
+    for (const [key, field] of fields) {
+      const toggle = field?.querySelector('[role="switch"]');
+      const input = field?.querySelector("input, select");
+      if (toggle) values[key] = toggle.getAttribute("aria-checked") === "true";
+      else if (input?.value && input.validity?.valid !== false) values[key] = input.value;
+    }
+    const config = normalizeConfig(values);
+    const accent = resolveAccentPalette(config);
+    code.textContent = `代码字号 ${config.subtleCodeFontScale}% · ${config.widescreen ? `宽屏 ${config.chatMaxWidth}px` : "默认宽度"}`;
+    code.style.fontSize = `${config.subtleCodeFontScale}%`;
+    code.style.color = accent ? `light-dark(${accent.light.ink}, ${accent.dark.ink})` : "";
+    if (event) {
+      changed = true;
+      globalThis.dispatchEvent(new CustomEvent(UPDATED_EVENT, { detail: { owner, config } }));
+    }
+  }
+
+  const events = ["input", "change", "click"];
+  for (const event of events) form.addEventListener(event, update);
+  update();
+
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const event of events) form.removeEventListener(event, update);
+    themeSub?.dispose?.();
+    root.remove();
+    if (changed) globalThis.dispatchEvent(new CustomEvent(UPDATED_EVENT, { detail: { owner } }));
+  };
+  ctx.onDispose?.(cleanup);
+  return cleanup;
 }

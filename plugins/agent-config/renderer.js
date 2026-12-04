@@ -51,559 +51,201 @@ const CAPABILITY_LABELS = {
 };
 
 const AC_STYLES = `
+.ekdp-ac-page {
+  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);
+  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;
+  gap: var(--ekdp-space-4); width: 100%; box-sizing: border-box;
+}
+.ekdp-ac-page *, .ekdp-ac-page *::before, .ekdp-ac-page *::after { box-sizing: border-box; }
+.ekdp-ac-page-header {
+  display: flex; align-items: flex-start; gap: var(--ekdp-space-3); padding-bottom: var(--ekdp-space-3);
+  border-bottom: 1px solid var(--ekdp-line);
+}
+.ekdp-ac-page-heading { gap: 4px; min-width: 0; flex: 1 1 240px; }
+.ekdp-ac-page-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--ekdp-text); }
+.ekdp-ac-page-subtitle { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }
+.ekdp-ac-page-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }
+.ekdp-ac-divider { height: 1px; background: var(--ekdp-line); border: 0; margin: var(--ekdp-space-1) 0; }
 .ekdp-ac-root {
-  container-type: inline-size;
-  color: var(--ekdp-text, var(--color-text, rgba(0, 0, 0, 0.9)));
-  font-family: var(--ekdp-font-ui, var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif));
-  font-size: var(--ekdp-text-sm, var(--text-sm, 12.5px));
-  line-height: 1.5;
-  display: flex;
-  flex-direction: column;
-  gap: var(--ekdp-space-3, 12px);
-  width: 100%;
-  box-sizing: border-box;
-  outline: none;
+  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);
+  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;
+  gap: var(--ekdp-space-3); width: 100%; box-sizing: border-box; outline: none;
 }
-
-.ekdp-ac-root *,
-.ekdp-ac-root *::before,
-.ekdp-ac-root *::after {
-  box-sizing: border-box;
-}
-
+.ekdp-ac-root *, .ekdp-ac-root *::before, .ekdp-ac-root *::after { box-sizing: border-box; }
 .ekdp-ac-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
+  display: flex; align-items: center; justify-content: space-between; gap: var(--ekdp-space-2); flex-wrap: wrap;
 }
-
-.ekdp-ac-section-title {
-  margin: 0;
-  font-size: var(--ekdp-text-md, 14px);
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
-}
-
-.ekdp-ac-card {
-  width: 100%;
-}
-
-.ekdp-ac-card .ekdp-kit-card-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ekdp-space-3, 12px);
-}
-
-.ekdp-ac-card .ekdp-kit-card-foot {
-  justify-content: space-between;
-  flex-wrap: wrap;
-}
-
-.ekdp-ac-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.ekdp-ac-card-title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.ekdp-ac-card-title {
-  margin: 0;
-  font-size: var(--ekdp-text-md, 14px);
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
-}
-
-.ekdp-ac-purpose {
-  margin: 0;
-  font-size: var(--ekdp-text-xs, 11.5px);
-  line-height: 1.5;
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-}
-
-.ekdp-ac-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.ekdp-ac-toolbar-label {
-  font-size: var(--ekdp-text-xs, 11.5px);
-  font-weight: 500;
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-}
-
-.ekdp-ac-toolbar-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ekdp-space-1, 4px);
-  flex-wrap: wrap;
-}
-
-.ekdp-ac-pool-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
+.ekdp-ac-section-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }
+.ekdp-ac-card { width: 100%; }
+.ekdp-ac-card .ekdp-kit-card-body { display: flex; flex-direction: column; gap: var(--ekdp-space-3); }
+.ekdp-ac-card .ekdp-kit-card-foot { justify-content: space-between; flex-wrap: wrap; }
+.ekdp-ac-card-head { gap: var(--ekdp-space-2); }
+.ekdp-ac-card-title-group { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); min-width: 0; }
+.ekdp-ac-card-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }
+.ekdp-ac-purpose { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }
+.ekdp-ac-toolbar { gap: var(--ekdp-space-2); }
+.ekdp-ac-toolbar-label { font-size: var(--ekdp-text-xs); font-weight: 500; color: var(--ekdp-text-secondary); }
+.ekdp-ac-toolbar-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-1); }
+.ekdp-ac-pool-list { gap: 6px; }
 .ekdp-ac-pool-card {
-  position: relative;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
-  padding: 8px 10px;
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  border-radius: var(--ekdp-radius-md, 8px);
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
+  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px;
+  align-items: center; padding: 8px 10px; border: 1px solid var(--ekdp-line);
+  border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary);
   transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
 }
-
-.ekdp-ac-pool-card:hover {
-  border-color: var(--ekdp-border, var(--color-border));
-}
-
-.ekdp-ac-pool-card:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent, #1783ff) 45%, transparent);
-}
-
-.ekdp-ac-pool-card.is-default {
-  border-color: color-mix(in srgb, var(--ekdp-accent, #1783ff) 38%, var(--ekdp-line, rgba(0, 0, 0, 0.12)));
-}
-
-.ekdp-ac-pool-card.is-dragging {
-  opacity: 0.45;
-  border-style: dashed;
-  border-color: var(--ekdp-accent, #1783ff);
-}
-
+.ekdp-ac-pool-card:hover { border-color: var(--ekdp-border); }
+.ekdp-ac-pool-card:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
+.ekdp-ac-pool-card.is-default { border-color: color-mix(in srgb, var(--ekdp-accent) 38%, var(--ekdp-line)); }
+.ekdp-ac-pool-card.is-dragging { opacity: 0.45; border-style: dashed; border-color: var(--ekdp-accent); }
 .ekdp-ac-pool-card.is-drop-before {
-  border-color: var(--ekdp-accent, #1783ff);
-  background: color-mix(in srgb, var(--ekdp-accent, #1783ff) 10%, var(--ekdp-bg-secondary, #f5f5f5));
-  box-shadow: 0 -2px 0 0 var(--ekdp-accent, #1783ff);
+  border-color: var(--ekdp-accent);
+  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));
+  box-shadow: 0 -2px 0 0 var(--ekdp-accent);
 }
-
 .ekdp-ac-pool-card.is-drop-after {
-  border-color: var(--ekdp-accent, #1783ff);
-  background: color-mix(in srgb, var(--ekdp-accent, #1783ff) 10%, var(--ekdp-bg-secondary, #f5f5f5));
-  box-shadow: 0 2px 0 0 var(--ekdp-accent, #1783ff);
+  border-color: var(--ekdp-accent);
+  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));
+  box-shadow: 0 2px 0 0 var(--ekdp-accent);
 }
-
-.ekdp-ac-pool-handle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
+.ekdp-ac-pool-handle { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .ekdp-ac-grip {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 24px;
-  color: var(--ekdp-text-muted, var(--color-text-muted));
-  cursor: grab;
-  user-select: none;
+  display: inline-grid; place-items: center; width: 18px; height: 24px; color: var(--ekdp-text-muted);
+  cursor: grab; user-select: none;
 }
-
-.ekdp-ac-pool-card:hover .ekdp-ac-grip {
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-}
-
-.ekdp-ac-grip:active {
-  cursor: grabbing;
-  color: var(--ekdp-text, var(--color-text));
-}
-
+.ekdp-ac-pool-card:hover .ekdp-ac-grip { color: var(--ekdp-text-secondary); }
+.ekdp-ac-grip:active { cursor: grabbing; color: var(--ekdp-text); }
 .ekdp-ac-rank {
-  display: inline-grid;
-  place-items: center;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  border-radius: var(--ekdp-radius-sm, 6px);
-  background: var(--ekdp-surface, var(--color-surface));
-  color: var(--ekdp-text, var(--color-text));
-  font-family: var(--ekdp-font-mono, monospace);
-  font-size: 11px;
-  font-weight: 600;
+  display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px;
+  border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface);
+  color: var(--ekdp-text); font-family: var(--ekdp-font-mono); font-size: 11px; font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-
 .ekdp-ac-pool-card:first-child .ekdp-ac-rank {
-  border-color: color-mix(in srgb, var(--ekdp-accent, #1783ff) 45%, transparent);
-  background: color-mix(in srgb, var(--ekdp-accent, #1783ff) 14%, transparent);
-  color: var(--ekdp-accent, #1783ff);
+  border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent);
 }
-
 .ekdp-ac-pool-fields {
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: 8px;
-  min-width: 0;
+  display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px; min-width: 0;
   align-items: center;
 }
-
-.ekdp-ac-pool-model,
-.ekdp-ac-pool-desc {
-  min-width: 0;
-  width: 100%;
-}
-
-.ekdp-ac-pool-model .ekdp-kit-select {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ekdp-ac-pool-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-}
-
-.ekdp-ac-default-btn {
-  min-width: 58px;
-}
-
+.ekdp-ac-pool-model, .ekdp-ac-pool-desc { min-width: 0; width: 100%; }
+.ekdp-ac-pool-model .ekdp-kit-select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ekdp-ac-pool-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.ekdp-ac-default-btn { min-width: 58px; }
 .ekdp-ac-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--ekdp-radius-sm, 6px);
-  background: transparent;
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
+  border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent;
+  color: var(--ekdp-text-secondary); cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
-
-.ekdp-ac-icon-btn:hover:not(:disabled) {
-  background: var(--ekdp-hover, var(--color-hover));
-  color: var(--ekdp-text, var(--color-text));
-}
-
-.ekdp-ac-icon-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent, #1783ff) 45%, transparent);
-}
-
-.ekdp-ac-icon-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
+.ekdp-ac-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }
+.ekdp-ac-icon-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
+.ekdp-ac-icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .ekdp-ac-icon-btn.is-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ekdp-danger, #c64b52) 14%, transparent);
-  color: var(--ekdp-danger, #c64b52);
+  background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger);
 }
-
-.ekdp-ac-number-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--ekdp-space-3, 12px);
-}
-
-.ekdp-ac-number-row {
-  display: flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.ekdp-ac-number-input-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ekdp-ac-number-input {
-  width: 108px !important;
-  font-family: var(--ekdp-font-mono, monospace);
-  font-variant-numeric: tabular-nums;
-}
-
-.ekdp-ac-unit {
-  font-size: var(--ekdp-text-xs, 11.5px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  white-space: nowrap;
-}
-
+.ekdp-ac-number-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ekdp-space-3); }
+.ekdp-ac-number-row { gap: var(--ekdp-space-2); }
+.ekdp-ac-number-input-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.ekdp-ac-number-input { width: 108px !important; font-family: var(--ekdp-font-mono); font-variant-numeric: tabular-nums; }
+.ekdp-ac-unit { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); white-space: nowrap; }
 .ekdp-ac-rule-head {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 28px;
-  gap: 8px;
-  padding: 0 0 6px;
-  border-bottom: 1px solid var(--ekdp-line, var(--color-line));
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--ekdp-text-muted, var(--color-text-muted));
+  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 28px; gap: 8px;
+  padding: 0 0 6px; border-bottom: 1px solid var(--ekdp-line); font-size: 11px; font-weight: 500;
+  color: var(--ekdp-text-muted);
 }
-
-.ekdp-ac-rule-list {
-  display: flex;
-  flex-direction: column;
-}
-
 .ekdp-ac-rule-row {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 28px;
-  grid-template-areas: "decision pattern scope reason remove";
-  gap: 8px;
-  align-items: center;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--ekdp-line, var(--color-line));
+  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 28px;
+  grid-template-areas: "decision pattern scope reason remove"; gap: 8px; align-items: center; padding: 8px 0;
+  border-bottom: 1px solid var(--ekdp-line);
 }
-
-.ekdp-ac-rule-row:last-child {
-  border-bottom: 0;
-}
-
-.ekdp-ac-rule-decision {
-  grid-area: decision;
-}
-
-.ekdp-ac-rule-pattern {
-  grid-area: pattern;
-}
-
-.ekdp-ac-rule-pattern .ekdp-kit-input {
-  font-family: var(--ekdp-font-mono, monospace);
-}
-
-.ekdp-ac-rule-scope {
-  grid-area: scope;
-}
-
-.ekdp-ac-rule-reason {
-  grid-area: reason;
-}
-
-.ekdp-ac-rule-remove {
-  grid-area: remove;
-  justify-self: end;
-}
-
-.ekdp-ac-rule-meta {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.ekdp-ac-rule-extra {
-  font-size: 11px;
-  color: var(--ekdp-text-muted, var(--color-text-muted));
-}
-
-.ekdp-ac-hint {
-  margin: 0;
-  font-size: var(--ekdp-text-xs, 11.5px);
-  line-height: 1.5;
-  color: var(--ekdp-text-muted, var(--color-text-muted));
-}
-
+.ekdp-ac-rule-row:last-child { border-bottom: 0; }
+.ekdp-ac-rule-decision { grid-area: decision; }
+.ekdp-ac-rule-pattern { grid-area: pattern; }
+.ekdp-ac-rule-pattern .ekdp-kit-input { font-family: var(--ekdp-font-mono); }
+.ekdp-ac-rule-scope { grid-area: scope; }
+.ekdp-ac-rule-reason { grid-area: reason; }
+.ekdp-ac-rule-remove { grid-area: remove; justify-self: end; }
+.ekdp-ac-rule-meta { grid-column: 1 / -1; gap: var(--ekdp-space-2); }
+.ekdp-ac-rule-extra { font-size: 11px; color: var(--ekdp-text-muted); }
+.ekdp-ac-hint { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-muted); }
 .ekdp-ac-inline-link {
-  display: inline;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ekdp-accent, #1783ff);
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
+  display: inline; padding: 0; border: 0; background: none; color: var(--ekdp-accent); font: inherit;
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
 }
-
-.ekdp-ac-inline-link:hover {
-  opacity: 0.85;
-}
-
+.ekdp-ac-inline-link:hover { opacity: 0.85; }
 .ekdp-ac-issue {
-  margin: 0;
-  padding: 6px 9px;
-  border-radius: var(--ekdp-radius-sm, 6px);
-  background: color-mix(in srgb, var(--ekdp-danger, #c64b52) 12%, transparent);
-  color: var(--ekdp-danger, #c64b52);
-  font-size: var(--ekdp-text-xs, 11.5px);
-  line-height: 1.45;
-  width: 100%;
+  margin: 0; padding: 6px 9px; border-radius: var(--ekdp-radius-sm);
+  background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger);
+  font-size: var(--ekdp-text-xs); line-height: 1.45; width: 100%;
 }
-
 .ekdp-ac-banner {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  padding: 8px 10px;
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  border-radius: var(--ekdp-radius-md, 8px);
-  font-size: var(--ekdp-text-xs, 11.5px);
-  line-height: 1.45;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ekdp-space-2);
+  padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md);
+  font-size: var(--ekdp-text-xs); line-height: 1.45;
 }
-
-.ekdp-ac-banner-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.ekdp-ac-banner-title {
-  font-weight: 600;
-}
-
-.ekdp-ac-banner-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
+.ekdp-ac-banner-copy { gap: 2px; min-width: 0; flex: 1 1 auto; }
+.ekdp-ac-banner-title { font-weight: 600; }
+.ekdp-ac-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .ekdp-ac-banner.is-error {
-  border-color: color-mix(in srgb, var(--ekdp-danger, #c64b52) 38%, transparent);
-  background: color-mix(in srgb, var(--ekdp-danger, #c64b52) 10%, transparent);
-  color: var(--ekdp-danger, #c64b52);
+  border-color: color-mix(in srgb, var(--ekdp-danger) 38%, transparent);
+  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger);
 }
-
 .ekdp-ac-banner.is-warning {
-  border-color: color-mix(in srgb, var(--ekdp-warning, #b4761f) 42%, transparent);
-  background: color-mix(in srgb, var(--ekdp-warning, #b4761f) 11%, transparent);
-  color: var(--ekdp-warning, #b4761f);
+  border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent);
+  background: color-mix(in srgb, var(--ekdp-warning) 11%, transparent); color: var(--ekdp-warning);
 }
-
 .ekdp-ac-banner.is-success {
-  border-color: color-mix(in srgb, var(--ekdp-success, #27865a) 38%, transparent);
-  background: color-mix(in srgb, var(--ekdp-success, #27865a) 10%, transparent);
-  color: var(--ekdp-success, #27865a);
+  border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent);
+  background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success);
 }
-
-.ekdp-ac-foot-bar {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.ekdp-ac-foot-left {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.ekdp-ac-foot-right {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.ekdp-ac-status {
-  font-size: var(--ekdp-text-xs, 11.5px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-}
-
-.ekdp-ac-status.is-success {
-  color: var(--ekdp-success, #27865a);
-}
-
-.ekdp-ac-status.is-warning {
-  color: var(--ekdp-warning, #b4761f);
-}
-
-.ekdp-ac-status.is-error {
-  color: var(--ekdp-danger, #c64b52);
-}
-
-.ekdp-ac-empty-box .ekdp-kit-empty {
-  padding: var(--ekdp-space-4, 16px) var(--ekdp-space-3, 12px);
-}
-
-.ekdp-ac-empty-box .ekdp-kit-empty-title {
-  font-size: var(--ekdp-text-sm, 12.5px);
-}
-
-.ekdp-ac-invalid-input {
-  border-color: var(--ekdp-danger, #c64b52) !important;
-}
-
+.ekdp-ac-foot-bar { width: 100%; gap: var(--ekdp-space-2); }
+.ekdp-ac-foot-left { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }
+.ekdp-ac-foot-right { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }
+.ekdp-ac-status { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }
+.ekdp-ac-status.is-success { color: var(--ekdp-success); }
+.ekdp-ac-status.is-warning { color: var(--ekdp-warning); }
+.ekdp-ac-status.is-error { color: var(--ekdp-danger); }
+.ekdp-ac-empty-box .ekdp-kit-empty { padding: var(--ekdp-space-4) var(--ekdp-space-3); }
+.ekdp-ac-empty-box .ekdp-kit-empty-title { font-size: var(--ekdp-text-sm); }
+.ekdp-ac-invalid-input { border-color: var(--ekdp-danger) !important; }
 @container (max-width: 560px) {
-  .ekdp-ac-number-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .ekdp-ac-pool-card {
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .ekdp-ac-pool-fields {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
-  }
-
-  .ekdp-ac-pool-actions {
-    grid-column: 1 / -1;
-    justify-content: flex-end;
-    padding-top: 2px;
-  }
-
-  .ekdp-ac-rule-head {
-    display: none;
-  }
-
+  .ekdp-ac-number-grid { grid-template-columns: minmax(0, 1fr); }
+  .ekdp-ac-pool-card { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .ekdp-ac-pool-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .ekdp-ac-pool-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 2px; }
+  .ekdp-ac-rule-head { display: none; }
   .ekdp-ac-rule-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px;
-    grid-template-areas:
-      "decision scope remove"
+    grid-template-areas: "decision scope remove"
       "pattern pattern pattern"
       "reason reason reason";
   }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .ekdp-ac-pool-card,
-  .ekdp-ac-icon-btn {
-    transition: none !important;
-  }
+  .ekdp-ac-pool-card, .ekdp-ac-icon-btn { transition: none !important; }
 }
 `;
 
-const styleRefsByDoc = new WeakMap();
+const styleRefsByDoc = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
 let rowSeq = 0;
 let panelSeq = 0;
+
+function createNode(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 
 function nextRowId(prefix) {
   rowSeq += 1;
   return `${prefix}-${rowSeq}`;
 }
 
-function nextPanelId() {
+function nextPanelId(settings) {
   panelSeq += 1;
-  return `ac-panel-${panelSeq}`;
+  return `${settings ? "settings" : "slot"}-${panelSeq}`;
 }
 
 function acquireStyles(doc) {
@@ -636,33 +278,15 @@ function acquireStyles(doc) {
   };
 }
 
-function applyTheme(ctx, root) {
-  try {
-    const theme = ctx.ui?.theme?.();
-    if (!theme) return;
-    if (theme.scheme) {
-      root.dataset.ekdpScheme = theme.scheme;
-    }
-    if (theme.tokens && typeof theme.tokens === "object") {
-      for (const [token, value] of Object.entries(theme.tokens)) {
-        if (typeof value === "string" && token.startsWith("--")) {
-          root.style.setProperty(token, value);
-        }
-      }
-    }
-  } catch {
-    // ignore theme read failures
-  }
-}
-
-function observeTheme(ctx, root, doc) {
-  applyTheme(ctx, root);
-  const targetDoc = doc || root.ownerDocument || (typeof document !== "undefined" ? document : null);
-  const rootEl = targetDoc?.documentElement;
-  if (!rootEl || typeof MutationObserver !== "function") return () => {};
-  const observer = new MutationObserver(() => applyTheme(ctx, root));
-  observer.observe(rootEl, { attributes: true, attributeFilter: ["data-color-scheme", "class"] });
-  return () => observer.disconnect();
+function observeTheme(ctx, root) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
 }
 
 function errorMessage(cause) {
@@ -920,12 +544,9 @@ function buildBanner(doc, kit, disposerBag, { tone, title, message, actionLabel,
   box.className = `ekdp-ac-banner is-${tone}`;
   box.setAttribute("role", tone === "error" || tone === "warning" ? "alert" : "status");
 
-  const copy = doc.createElement("div");
-  copy.className = "ekdp-ac-banner-copy";
+  const copy = createNode(doc, "div", "ekdp-ac-banner-copy ekdp-p-col");
   if (title) {
-    const titleEl = doc.createElement("div");
-    titleEl.className = "ekdp-ac-banner-title";
-    titleEl.textContent = title;
+    const titleEl = createNode(doc, "div", "ekdp-ac-banner-title", title);
     copy.append(titleEl);
   }
   if (message) {
@@ -936,8 +557,7 @@ function buildBanner(doc, kit, disposerBag, { tone, title, message, actionLabel,
   box.append(copy);
 
   if (actionLabel && typeof onAction === "function") {
-    const actions = doc.createElement("div");
-    actions.className = "ekdp-ac-banner-actions";
+    const actions = createNode(doc, "div", "ekdp-ac-banner-actions");
     const btn = kit.createButton({
       label: actionLabel,
       variant: tone === "error" ? "danger" : "secondary",
@@ -970,18 +590,38 @@ function broadcastSync(scope, sourceId, data) {
   }
 }
 
+function renderSectionHeader(doc, kit, options, state, refreshAll, disposers) {
+  const header = createNode(doc, "div", "ekdp-ac-section-head ekdp-p-row ekdp-p-between ekdp-p-wrap");
+  const copy = doc.createElement("div");
+  const title = createNode(doc, "h3", "ekdp-ac-section-title ekdp-p-title", options.sectionHeading);
+  copy.append(title);
+  if (options.description) {
+    const description = createNode(doc, "p", "ekdp-ac-purpose", options.description);
+    copy.append(description);
+  }
+  const button = kit.createButton({
+    label: options.refreshLabel || "刷新配置",
+    variant: "ghost",
+    size: "sm",
+    disabled: Boolean(state.saving) || state.loading,
+    onClick: () => void refreshAll(),
+  });
+  disposers.push(() => button.dispose?.());
+  header.append(copy, button);
+  return header;
+}
+
 function mountSubagentSection(ctx, hostEl, options = {}) {
   const doc = hostEl.ownerDocument || document;
   const kit = ctx.ui.kit;
-  const panelId = nextPanelId();
+  const panelId = nextPanelId(options.settings);
   const releaseStyles = acquireStyles(doc);
   const mountDisposers = [];
   let disposed = false;
 
-  const root = doc.createElement("div");
-  root.className = "ekdp-ac-root";
-  root.dataset.ekdpAcSection = "agent-subagent";
-  const stopTheme = observeTheme(ctx, root, doc);
+  const root = createNode(doc, options.settings ? "section" : "div", "ekdp-ac-root ekdp-p-root");
+  root.dataset.ekdpAcSection = options.settings ? "settings-subagent" : "agent-subagent";
+  const stopTheme = observeTheme(ctx, root);
   mountDisposers.push(stopTheme);
 
   const state = {
@@ -1161,43 +801,34 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     }
   }
 
-  async function saveTimeout() {
+  async function saveLimit(field) {
+    const { key, requestKey, min, max, unit, effect } = field;
     if (disposed || state.saving) return;
-    const value = parseIntInRange(state.timeoutText, TIMEOUT_MIN, TIMEOUT_MAX);
+    const value = parseIntInRange(state[`${key}Text`], min, max);
     if (value === null) return;
-    state.saving = "timeout";
+    state.saving = key;
     state.banner = null;
-    state.timeoutNotice = null;
+    state[`${key}Notice`] = null;
     render();
     try {
-      const res = await ctx.core.request("agents.pool.set", {
-        revision: state.revision,
-        timeoutMinutes: value,
-      });
+      const response = await ctx.core.request("agents.pool.set", { revision: state.revision, [requestKey]: value });
       if (disposed) return;
-      const snap = applyPoolSnapshot(res, {
+      const snapshot = applyPoolSnapshot(response, {
         preservePoolDraft: state.poolDirty,
-        preserveTimeoutDraft: false,
-        preserveStepsDraft: state.stepsDirty,
+        preserveTimeoutDraft: key !== "timeout" && state.timeoutDirty,
+        preserveStepsDraft: key !== "steps" && state.stepsDirty,
       });
-      broadcastSync("pool", panelId, res);
-      if (!snap.readbackMatched) {
+      broadcastSync("pool", panelId, response);
+      if (!snapshot.readbackMatched) {
         state.banner = {
-          tone: "warning",
-          title: "读回校验不一致",
-          message: READBACK_MISMATCH_MESSAGE,
-          actionLabel: "重新读取",
-          onAction: () => void refreshAll(),
+          tone: "warning", title: "读回校验不一致", message: READBACK_MISMATCH_MESSAGE,
+          actionLabel: "重新读取", onAction: () => void refreshAll(),
         };
       } else {
-        state.timeoutNotice = {
-          tone: "success",
-          text: `已保存为 ${value} 分钟并读回核对，下次派生生效。`,
-        };
+        state[`${key}Notice`] = { tone: "success", text: `已保存为 ${value} ${unit}并读回核对，${effect}。` };
       }
     } catch (err) {
-      if (disposed) return;
-      handleSaveError("timeout", err);
+      if (!disposed) handleSaveError(key, err);
     } finally {
       if (!disposed) {
         state.saving = null;
@@ -1206,49 +837,78 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     }
   }
 
-  async function saveMaxSteps() {
-    if (disposed || state.saving) return;
-    const value = parseIntInRange(state.stepsText, STEPS_MIN, STEPS_MAX);
-    if (value === null) return;
-    state.saving = "steps";
-    state.banner = null;
-    state.stepsNotice = null;
-    render();
-    try {
-      const res = await ctx.core.request("agents.pool.set", {
-        revision: state.revision,
-        maxStepsPerTurn: value,
-      });
-      if (disposed) return;
-      const snap = applyPoolSnapshot(res, {
-        preservePoolDraft: state.poolDirty,
-        preserveTimeoutDraft: state.timeoutDirty,
-        preserveStepsDraft: false,
-      });
-      broadcastSync("pool", panelId, res);
-      if (!snap.readbackMatched) {
-        state.banner = {
-          tone: "warning",
-          title: "读回校验不一致",
-          message: READBACK_MISMATCH_MESSAGE,
-          actionLabel: "重新读取",
-          onAction: () => void refreshAll(),
-        };
-      } else {
-        state.stepsNotice = {
-          tone: "success",
-          text: `已保存为 ${value} 步并读回核对，下一轮生效。`,
-        };
-      }
-    } catch (err) {
-      if (disposed) return;
-      handleSaveError("steps", err);
-    } finally {
-      if (!disposed) {
-        state.saving = null;
+  function renderLimit(field) {
+    const { key, title, description, ariaLabel, timing, min, max, unit } = field;
+    const savedKey = `${key}Saved`;
+    const textKey = `${key}Text`;
+    const dirtyKey = `${key}Dirty`;
+    const noticeKey = `${key}Notice`;
+    const body = doc.createElement("div");
+    const head = createNode(doc, "div", "ekdp-ac-card-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const group = createNode(doc, "div", "ekdp-ac-card-title-group ekdp-p-wrap");
+    const heading = createNode(doc, "h4", "ekdp-ac-card-title", title);
+    const badge = kit.createBadge({ label: timing.label, tone: timing.tone });
+    badge.title = timing.note;
+    group.append(heading, badge);
+    head.append(group);
+    const purpose = createNode(doc, "p", "ekdp-ac-purpose", description);
+    const issueEl = createNode(doc, "p", "ekdp-ac-issue");
+    const canSave = () => !state.saving && state[dirtyKey] && parseIntInRange(state[textKey], min, max) !== null;
+    const save = kit.createButton({
+      label: state.saving === key ? "保存中…" : "保存", variant: "primary", size: "sm",
+      loading: state.saving === key, disabled: !canSave(), onClick: () => void saveLimit(field),
+    });
+    const input = kit.createInput({
+      type: "number", min, max, step: 1, value: state[textKey], placeholder: `${min}–${max}`,
+      disabled: Boolean(state.saving), ariaLabel,
+      onInput(next) {
+        state[textKey] = next;
+        state[dirtyKey] = next.trim() !== state[savedKey];
+        state[noticeKey] = null;
+        updateIssue();
+      },
+    });
+    function updateIssue() {
+      const issue = validateNumberInput(state[savedKey], state[textKey], min, max, unit);
+      issueEl.hidden = !issue;
+      issueEl.textContent = issue || "";
+      input.classList.toggle("ekdp-ac-invalid-input", Boolean(issue));
+      if (issue) input.setAttribute("aria-invalid", "true");
+      else input.removeAttribute("aria-invalid");
+      setButtonDisabled(save, !canSave());
+    }
+    const onKeyDown = (event) => {
+      if (event.key === "Enter" && canSave()) {
+        event.preventDefault();
+        void saveLimit(field);
+      } else if (event.key === "Escape") {
+        state[textKey] = state[savedKey];
+        state[dirtyKey] = false;
         render();
       }
+    };
+    input.classList.add("ekdp-ac-number-input");
+    input.addEventListener("keydown", onKeyDown);
+    updateIssue();
+    const wrap = createNode(doc, "span", "ekdp-ac-number-input-wrap");
+    const unitLabel = createNode(doc, "span", "ekdp-ac-unit", unit);
+    wrap.append(input, unitLabel);
+    const row = createNode(doc, "div", "ekdp-ac-number-row ekdp-p-row ekdp-p-wrap");
+    row.append(wrap, save);
+    body.append(head, purpose, row, issueEl);
+    const notice = state[noticeKey];
+    if (notice) {
+      const status = doc.createElement("span");
+      status.className = `ekdp-ac-status is-${notice.tone}`;
+      status.setAttribute("role", "status");
+      status.textContent = notice.text;
+      body.append(status);
     }
+    const card = kit.createCard({ body });
+    card.classList.add("ekdp-ac-card");
+    contentDisposers.push(() => input.removeEventListener("keydown", onKeyDown));
+    for (const control of [badge, input, save, card]) contentDisposers.push(() => control.dispose?.());
+    return card;
   }
 
   function movePoolEntry(id, delta) {
@@ -1271,26 +931,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     disposeAllIn(contentDisposers);
     root.replaceChildren();
 
-    if (options.sectionHeading) {
-      const secHead = doc.createElement("div");
-      secHead.className = "ekdp-ac-section-head";
-      const secTitle = doc.createElement("h3");
-      secTitle.className = "ekdp-ac-section-title";
-      secTitle.textContent = options.sectionHeading;
-      secHead.append(secTitle);
-      if (options.showRefreshInHeader) {
-        const refreshBtn = kit.createButton({
-          label: "刷新配置",
-          variant: "ghost",
-          size: "sm",
-          disabled: Boolean(state.saving) || state.loading,
-          onClick: () => void refreshAll(),
-        });
-        contentDisposers.push(() => refreshBtn.dispose?.());
-        secHead.append(refreshBtn);
-      }
-      root.append(secHead);
-    }
+    root.append(renderSectionHeader(doc, kit, options, state, refreshAll, contentDisposers));
 
     if (state.loading && !state.loaded) {
       const loader = kit.createLoadingState({ label: "正在读取子代理配置…" });
@@ -1333,13 +974,9 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     const effectiveDefault = resolveEffectiveDefaultModel(state.entries, state.defaultModel);
 
     const poolBody = doc.createElement("div");
-    const poolHead = doc.createElement("div");
-    poolHead.className = "ekdp-ac-card-head";
-    const poolTitleGroup = doc.createElement("div");
-    poolTitleGroup.className = "ekdp-ac-card-title-group";
-    const poolTitle = doc.createElement("h4");
-    poolTitle.className = "ekdp-ac-card-title";
-    poolTitle.textContent = "子代理模型池";
+    const poolHead = createNode(doc, "div", "ekdp-ac-card-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const poolTitleGroup = createNode(doc, "div", "ekdp-ac-card-title-group ekdp-p-wrap");
+    const poolTitle = createNode(doc, "h4", "ekdp-ac-card-title", "子代理模型池");
     const poolTimingBadge = kit.createBadge({ label: TIMING.derive.label, tone: TIMING.derive.tone });
     poolTimingBadge.title = TIMING.derive.note;
     contentDisposers.push(() => poolTimingBadge.dispose?.());
@@ -1351,20 +988,14 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     poolHead.append(poolTitleGroup);
     poolBody.append(poolHead);
 
-    const poolPurpose = doc.createElement("p");
-    poolPurpose.className = "ekdp-ac-purpose";
-    poolPurpose.textContent = "子代理按优先级顺位从模型池中选择模型；可设置默认模型、编辑用途说明，支持拖拽或上下箭头排序。清空后保存将改为跟随调用方模型。";
+    const poolPurpose = createNode(doc, "p", "ekdp-ac-purpose", "子代理按优先级顺位从模型池中选择模型；可设置默认模型、编辑用途说明，支持拖拽或上下箭头排序。清空后保存将改为跟随调用方模型。");
     poolBody.append(poolPurpose);
 
-    const poolToolbar = doc.createElement("div");
-    poolToolbar.className = "ekdp-ac-toolbar";
-    const poolLabel = doc.createElement("span");
-    poolLabel.className = "ekdp-ac-toolbar-label";
-    poolLabel.textContent = state.entries.length > 0
+    const poolToolbar = createNode(doc, "div", "ekdp-ac-toolbar ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const poolLabel = createNode(doc, "span", "ekdp-ac-toolbar-label", state.entries.length > 0
       ? `池内模型（按优先级从高到低，共 ${state.entries.length} 项）`
-      : "池内模型（按优先级从高到低）";
-    const poolToolbarActions = doc.createElement("div");
-    poolToolbarActions.className = "ekdp-ac-toolbar-actions";
+      : "池内模型（按优先级从高到低）");
+    const poolToolbarActions = createNode(doc, "div", "ekdp-ac-toolbar-actions ekdp-p-wrap");
 
     const addModelBtn = kit.createButton({
       label: "添加模型",
@@ -1397,8 +1028,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     poolToolbar.append(poolLabel, poolToolbarActions);
     poolBody.append(poolToolbar);
 
-    const poolIssueEl = doc.createElement("p");
-    poolIssueEl.className = "ekdp-ac-issue";
+    const poolIssueEl = createNode(doc, "p", "ekdp-ac-issue");
     poolIssueEl.hidden = !poolIssue;
     poolIssueEl.textContent = poolIssue || "";
 
@@ -1421,8 +1051,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     };
 
     if (state.entries.length === 0) {
-      const emptyWrap = doc.createElement("div");
-      emptyWrap.className = "ekdp-ac-empty-box";
+      const emptyWrap = createNode(doc, "div", "ekdp-ac-empty-box");
       if (state.modelOptions.length === 0) {
         const providerAction = typeof ctx.ui?.openSettings === "function"
           ? { label: "打开模型供应商设置", variant: "secondary", size: "sm", onClick: openProviders }
@@ -1449,8 +1078,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
       }
       poolBody.append(emptyWrap);
     } else {
-      const poolList = doc.createElement("div");
-      poolList.className = "ekdp-ac-pool-list";
+      const poolList = createNode(doc, "div", "ekdp-ac-pool-list ekdp-p-col");
       poolList.setAttribute("role", "list");
       poolList.setAttribute("aria-label", "子代理模型优先级列表");
 
@@ -1542,24 +1170,19 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
           card.removeEventListener("keydown", onKeyDown);
         });
 
-        const handle = doc.createElement("div");
-        handle.className = "ekdp-ac-pool-handle";
-        const grip = doc.createElement("span");
-        grip.className = "ekdp-ac-grip";
+        const handle = createNode(doc, "div", "ekdp-ac-pool-handle");
+        const grip = createNode(doc, "span", "ekdp-ac-grip");
         grip.title = "拖动调整优先级顺位（也支持 Alt+↑ / ↓）";
         grip.setAttribute("aria-hidden", "true");
         grip.append(createSvgIcon(doc, "grip"));
-        const rank = doc.createElement("span");
-        rank.className = "ekdp-ac-rank";
+        const rank = createNode(doc, "span", "ekdp-ac-rank");
         rank.title = `优先级第 ${index + 1} 位`;
         rank.textContent = String(index + 1);
         handle.append(grip, rank);
 
-        const fields = doc.createElement("div");
-        fields.className = "ekdp-ac-pool-fields";
+        const fields = createNode(doc, "div", "ekdp-ac-pool-fields");
 
-        const modelWrap = doc.createElement("div");
-        modelWrap.className = "ekdp-ac-pool-model";
+        const modelWrap = createNode(doc, "div", "ekdp-ac-pool-model");
         const selectOptions = [{ value: "", label: "选择模型" }];
         const known = state.modelOptions.some((opt) => opt.key === entry.key);
         if (entry.key && !known) {
@@ -1597,8 +1220,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
         });
         modelWrap.append(modelSelect);
 
-        const descWrap = doc.createElement("div");
-        descWrap.className = "ekdp-ac-pool-desc";
+        const descWrap = createNode(doc, "div", "ekdp-ac-pool-desc");
         const descInput = kit.createInput({
           value: entry.desc,
           placeholder: "用途说明（例如 日常实现 / 深度审查）",
@@ -1628,8 +1250,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
 
         fields.append(modelWrap, descWrap);
 
-        const actions = doc.createElement("div");
-        actions.className = "ekdp-ac-pool-actions";
+        const actions = createNode(doc, "div", "ekdp-ac-pool-actions");
 
         if (isDefault) {
           const defBadge = kit.createBadge({ label: "默认", tone: "info" });
@@ -1721,8 +1342,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     poolBody.append(poolIssueEl);
 
     if (state.entries.length > 0) {
-      const poolHint = doc.createElement("p");
-      poolHint.className = "ekdp-ac-hint";
+      const poolHint = createNode(doc, "p", "ekdp-ac-hint");
       poolHint.append("支持直接拖拽卡片、点击上下箭头或按 Alt+↑ / ↓ 调整顺位。单个模型的能力与上下文上限请在 ");
       if (typeof ctx.ui?.openSettings === "function") {
         const link = doc.createElement("button");
@@ -1739,8 +1359,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
       poolBody.append(poolHint);
     }
 
-    const poolFootLeft = doc.createElement("div");
-    poolFootLeft.className = "ekdp-ac-foot-left";
+    const poolFootLeft = createNode(doc, "div", "ekdp-ac-foot-left ekdp-p-wrap");
     if (state.poolNotice) {
       const status = doc.createElement("span");
       status.className = `ekdp-ac-status is-${state.poolNotice.tone}`;
@@ -1748,8 +1367,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
       status.textContent = state.poolNotice.text;
       poolFootLeft.append(status);
     }
-    const poolFootRight = doc.createElement("div");
-    poolFootRight.className = "ekdp-ac-foot-right";
+    const poolFootRight = createNode(doc, "div", "ekdp-ac-foot-right ekdp-p-wrap");
     if (state.poolDirty) {
       const resetPoolBtn = kit.createButton({
         label: "放弃修改",
@@ -1763,8 +1381,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     }
     poolFootRight.append(poolSaveBtn);
 
-    const poolFoot = doc.createElement("div");
-    poolFoot.className = "ekdp-ac-foot-bar";
+    const poolFoot = createNode(doc, "div", "ekdp-ac-foot-bar ekdp-p-row ekdp-p-wrap ekdp-p-between");
     poolFoot.append(poolFootLeft, poolFootRight);
 
     const poolCard = kit.createCard({ body: poolBody, footer: poolFoot });
@@ -1772,223 +1389,19 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     contentDisposers.push(() => poolCard.dispose?.());
     root.append(poolCard);
 
-    // --- 2. Timeout & Max Steps Grid ---
-    const numberGrid = doc.createElement("div");
-    numberGrid.className = "ekdp-ac-number-grid";
-
-    // Timeout card (1-120 minutes)
-    const timeoutBody = doc.createElement("div");
-    const timeoutHead = doc.createElement("div");
-    timeoutHead.className = "ekdp-ac-card-head";
-    const timeoutTitleGroup = doc.createElement("div");
-    timeoutTitleGroup.className = "ekdp-ac-card-title-group";
-    const timeoutTitle = doc.createElement("h4");
-    timeoutTitle.className = "ekdp-ac-card-title";
-    timeoutTitle.textContent = "子代理超时";
-    const timeoutBadge = kit.createBadge({ label: TIMING.derive.label, tone: TIMING.derive.tone });
-    timeoutBadge.title = TIMING.derive.note;
-    contentDisposers.push(() => timeoutBadge.dispose?.());
-    timeoutTitleGroup.append(timeoutTitle, timeoutBadge);
-    timeoutHead.append(timeoutTitleGroup);
-    timeoutBody.append(timeoutHead);
-
-    const timeoutPurpose = doc.createElement("p");
-    timeoutPurpose.className = "ekdp-ac-purpose";
-    timeoutPurpose.textContent = "单个子代理最长运行时间，超时后该子代理会被终止（范围 1–120 分钟）。";
-    timeoutBody.append(timeoutPurpose);
-
-    const timeoutIssueEl = doc.createElement("p");
-    timeoutIssueEl.className = "ekdp-ac-issue";
-    const initialTimeoutIssue = validateNumberInput(state.timeoutSaved, state.timeoutText, TIMEOUT_MIN, TIMEOUT_MAX, "分钟");
-    timeoutIssueEl.hidden = !initialTimeoutIssue;
-    timeoutIssueEl.textContent = initialTimeoutIssue || "";
-
-    const timeoutSaveBtn = kit.createButton({
-      label: state.saving === "timeout" ? "保存中…" : "保存",
-      variant: "primary",
-      size: "sm",
-      loading: state.saving === "timeout",
-      disabled: Boolean(state.saving) || !state.timeoutDirty || parseIntInRange(state.timeoutText, TIMEOUT_MIN, TIMEOUT_MAX) === null,
-      onClick: () => void saveTimeout(),
-    });
-    contentDisposers.push(() => timeoutSaveBtn.dispose?.());
-
-    const timeoutInput = kit.createInput({
-      type: "number",
-      min: TIMEOUT_MIN,
-      max: TIMEOUT_MAX,
-      step: 1,
-      value: state.timeoutText,
-      placeholder: "1–120",
-      disabled: Boolean(state.saving),
-      ariaLabel: "子代理超时分钟数",
-      onInput: (nextVal) => {
-        state.timeoutText = nextVal;
-        state.timeoutDirty = nextVal.trim() !== state.timeoutSaved;
-        state.timeoutNotice = null;
-        const issue = validateNumberInput(state.timeoutSaved, nextVal, TIMEOUT_MIN, TIMEOUT_MAX, "分钟");
-        timeoutIssueEl.hidden = !issue;
-        timeoutIssueEl.textContent = issue || "";
-        timeoutInput.classList.toggle("ekdp-ac-invalid-input", Boolean(issue));
-        if (issue) timeoutInput.setAttribute("aria-invalid", "true");
-        else timeoutInput.removeAttribute("aria-invalid");
-        const parsed = parseIntInRange(nextVal, TIMEOUT_MIN, TIMEOUT_MAX);
-        setButtonDisabled(timeoutSaveBtn, Boolean(state.saving) || !state.timeoutDirty || parsed === null);
-      },
-    });
-    timeoutInput.classList.add("ekdp-ac-number-input");
-    if (initialTimeoutIssue) {
-      timeoutInput.classList.add("ekdp-ac-invalid-input");
-      timeoutInput.setAttribute("aria-invalid", "true");
-    }
-    const onTimeoutKey = (event) => {
-      if (event.key === "Enter") {
-        if (state.timeoutDirty && parseIntInRange(state.timeoutText, TIMEOUT_MIN, TIMEOUT_MAX) !== null) {
-          event.preventDefault();
-          void saveTimeout();
-        }
-      } else if (event.key === "Escape") {
-        state.timeoutText = state.timeoutSaved;
-        state.timeoutDirty = false;
-        render();
-      }
-    };
-    timeoutInput.addEventListener("keydown", onTimeoutKey);
-    contentDisposers.push(
-      () => timeoutInput.removeEventListener("keydown", onTimeoutKey),
-      () => timeoutInput.dispose?.(),
+    const numberGrid = createNode(doc, "div", "ekdp-ac-number-grid");
+    numberGrid.append(
+      renderLimit({
+        key: "timeout", requestKey: "timeoutMinutes", title: "子代理超时", ariaLabel: "子代理超时分钟数",
+        timing: TIMING.derive, min: TIMEOUT_MIN, max: TIMEOUT_MAX, unit: "分钟", effect: "下次派生生效",
+        description: "单个子代理最长运行时间，超时后该子代理会被终止（范围 1–120 分钟）。",
+      }),
+      renderLimit({
+        key: "steps", requestKey: "maxStepsPerTurn", title: "单轮最大步数", ariaLabel: "单轮最大步数",
+        timing: TIMING.turn, min: STEPS_MIN, max: STEPS_MAX, unit: "步", effect: "下一轮生效",
+        description: "单个回合中智能体最多执行的步骤数，用于防止长任务无限发散（范围 1–5000 步）。",
+      }),
     );
-
-    const timeoutRow = doc.createElement("div");
-    timeoutRow.className = "ekdp-ac-number-row";
-    const timeoutInputWrap = doc.createElement("span");
-    timeoutInputWrap.className = "ekdp-ac-number-input-wrap";
-    const timeoutUnit = doc.createElement("span");
-    timeoutUnit.className = "ekdp-ac-unit";
-    timeoutUnit.textContent = "分钟";
-    timeoutInputWrap.append(timeoutInput, timeoutUnit);
-    timeoutRow.append(timeoutInputWrap, timeoutSaveBtn);
-    timeoutBody.append(timeoutRow, timeoutIssueEl);
-
-    if (state.timeoutNotice) {
-      const status = doc.createElement("span");
-      status.className = `ekdp-ac-status is-${state.timeoutNotice.tone}`;
-      status.setAttribute("role", "status");
-      status.textContent = state.timeoutNotice.text;
-      timeoutBody.append(status);
-    }
-
-    const timeoutCard = kit.createCard({ body: timeoutBody });
-    timeoutCard.classList.add("ekdp-ac-card");
-    contentDisposers.push(() => timeoutCard.dispose?.());
-
-    // Max Steps Per Turn card (1-5000 steps)
-    const stepsBody = doc.createElement("div");
-    const stepsHead = doc.createElement("div");
-    stepsHead.className = "ekdp-ac-card-head";
-    const stepsTitleGroup = doc.createElement("div");
-    stepsTitleGroup.className = "ekdp-ac-card-title-group";
-    const stepsTitle = doc.createElement("h4");
-    stepsTitle.className = "ekdp-ac-card-title";
-    stepsTitle.textContent = "单轮最大步数";
-    const stepsBadge = kit.createBadge({ label: TIMING.turn.label, tone: TIMING.turn.tone });
-    stepsBadge.title = TIMING.turn.note;
-    contentDisposers.push(() => stepsBadge.dispose?.());
-    stepsTitleGroup.append(stepsTitle, stepsBadge);
-    stepsHead.append(stepsTitleGroup);
-    stepsBody.append(stepsHead);
-
-    const stepsPurpose = doc.createElement("p");
-    stepsPurpose.className = "ekdp-ac-purpose";
-    stepsPurpose.textContent = "单个回合中智能体最多执行的步骤数，用于防止长任务无限发散（范围 1–5000 步）。";
-    stepsBody.append(stepsPurpose);
-
-    const stepsIssueEl = doc.createElement("p");
-    stepsIssueEl.className = "ekdp-ac-issue";
-    const initialStepsIssue = validateNumberInput(state.stepsSaved, state.stepsText, STEPS_MIN, STEPS_MAX, "步");
-    stepsIssueEl.hidden = !initialStepsIssue;
-    stepsIssueEl.textContent = initialStepsIssue || "";
-
-    const stepsSaveBtn = kit.createButton({
-      label: state.saving === "steps" ? "保存中…" : "保存",
-      variant: "primary",
-      size: "sm",
-      loading: state.saving === "steps",
-      disabled: Boolean(state.saving) || !state.stepsDirty || parseIntInRange(state.stepsText, STEPS_MIN, STEPS_MAX) === null,
-      onClick: () => void saveMaxSteps(),
-    });
-    contentDisposers.push(() => stepsSaveBtn.dispose?.());
-
-    const stepsInput = kit.createInput({
-      type: "number",
-      min: STEPS_MIN,
-      max: STEPS_MAX,
-      step: 1,
-      value: state.stepsText,
-      placeholder: "1–5000",
-      disabled: Boolean(state.saving),
-      ariaLabel: "单轮最大步数",
-      onInput: (nextVal) => {
-        state.stepsText = nextVal;
-        state.stepsDirty = nextVal.trim() !== state.stepsSaved;
-        state.stepsNotice = null;
-        const issue = validateNumberInput(state.stepsSaved, nextVal, STEPS_MIN, STEPS_MAX, "步");
-        stepsIssueEl.hidden = !issue;
-        stepsIssueEl.textContent = issue || "";
-        stepsInput.classList.toggle("ekdp-ac-invalid-input", Boolean(issue));
-        if (issue) stepsInput.setAttribute("aria-invalid", "true");
-        else stepsInput.removeAttribute("aria-invalid");
-        const parsed = parseIntInRange(nextVal, STEPS_MIN, STEPS_MAX);
-        setButtonDisabled(stepsSaveBtn, Boolean(state.saving) || !state.stepsDirty || parsed === null);
-      },
-    });
-    stepsInput.classList.add("ekdp-ac-number-input");
-    if (initialStepsIssue) {
-      stepsInput.classList.add("ekdp-ac-invalid-input");
-      stepsInput.setAttribute("aria-invalid", "true");
-    }
-    const onStepsKey = (event) => {
-      if (event.key === "Enter") {
-        if (state.stepsDirty && parseIntInRange(state.stepsText, STEPS_MIN, STEPS_MAX) !== null) {
-          event.preventDefault();
-          void saveMaxSteps();
-        }
-      } else if (event.key === "Escape") {
-        state.stepsText = state.stepsSaved;
-        state.stepsDirty = false;
-        render();
-      }
-    };
-    stepsInput.addEventListener("keydown", onStepsKey);
-    contentDisposers.push(
-      () => stepsInput.removeEventListener("keydown", onStepsKey),
-      () => stepsInput.dispose?.(),
-    );
-
-    const stepsRow = doc.createElement("div");
-    stepsRow.className = "ekdp-ac-number-row";
-    const stepsInputWrap = doc.createElement("span");
-    stepsInputWrap.className = "ekdp-ac-number-input-wrap";
-    const stepsUnit = doc.createElement("span");
-    stepsUnit.className = "ekdp-ac-unit";
-    stepsUnit.textContent = "步";
-    stepsInputWrap.append(stepsInput, stepsUnit);
-    stepsRow.append(stepsInputWrap, stepsSaveBtn);
-    stepsBody.append(stepsRow, stepsIssueEl);
-
-    if (state.stepsNotice) {
-      const status = doc.createElement("span");
-      status.className = `ekdp-ac-status is-${state.stepsNotice.tone}`;
-      status.setAttribute("role", "status");
-      status.textContent = state.stepsNotice.text;
-      stepsBody.append(status);
-    }
-
-    const stepsCard = kit.createCard({ body: stepsBody });
-    stepsCard.classList.add("ekdp-ac-card");
-    contentDisposers.push(() => stepsCard.dispose?.());
-
-    numberGrid.append(timeoutCard, stepsCard);
     root.append(numberGrid);
   }
 
@@ -2031,21 +1444,20 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     releaseStyles();
   };
 
-  return cleanup;
+  return { dispose: cleanup, refresh: refreshAll };
 }
 
 function mountPermissionsSection(ctx, hostEl, options = {}) {
   const doc = hostEl.ownerDocument || document;
   const kit = ctx.ui.kit;
-  const panelId = nextPanelId();
+  const panelId = nextPanelId(options.settings);
   const releaseStyles = acquireStyles(doc);
   const mountDisposers = [];
   let disposed = false;
 
-  const root = doc.createElement("div");
-  root.className = "ekdp-ac-root";
-  root.dataset.ekdpAcSection = "agent-permissions";
-  const stopTheme = observeTheme(ctx, root, doc);
+  const root = createNode(doc, options.settings ? "section" : "div", "ekdp-ac-root ekdp-p-root");
+  root.dataset.ekdpAcSection = options.settings ? "settings-permissions" : "agent-permissions";
+  const stopTheme = observeTheme(ctx, root);
   mountDisposers.push(stopTheme);
 
   const state = {
@@ -2210,26 +1622,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
     disposeAllIn(contentDisposers);
     root.replaceChildren();
 
-    if (options.sectionHeading) {
-      const secHead = doc.createElement("div");
-      secHead.className = "ekdp-ac-section-head";
-      const secTitle = doc.createElement("h3");
-      secTitle.className = "ekdp-ac-section-title";
-      secTitle.textContent = options.sectionHeading;
-      secHead.append(secTitle);
-      if (options.showRefreshInHeader) {
-        const refreshBtn = kit.createButton({
-          label: "刷新配置",
-          variant: "ghost",
-          size: "sm",
-          disabled: Boolean(state.saving) || state.loading,
-          onClick: () => void refreshAll(),
-        });
-        contentDisposers.push(() => refreshBtn.dispose?.());
-        secHead.append(refreshBtn);
-      }
-      root.append(secHead);
-    }
+    root.append(renderSectionHeader(doc, kit, options, state, refreshAll, contentDisposers));
 
     if (state.loading && !state.loaded) {
       const loader = kit.createLoadingState({ label: "正在读取权限配置…" });
@@ -2269,13 +1662,9 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
 
     // --- 1. Dangerous Command Guard Card ---
     const guardBody = doc.createElement("div");
-    const guardHead = doc.createElement("div");
-    guardHead.className = "ekdp-ac-card-head";
-    const guardTitleGroup = doc.createElement("div");
-    guardTitleGroup.className = "ekdp-ac-card-title-group";
-    const guardTitle = doc.createElement("h4");
-    guardTitle.className = "ekdp-ac-card-title";
-    guardTitle.textContent = "危险命令防护";
+    const guardHead = createNode(doc, "div", "ekdp-ac-card-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const guardTitleGroup = createNode(doc, "div", "ekdp-ac-card-title-group ekdp-p-wrap");
+    const guardTitle = createNode(doc, "h4", "ekdp-ac-card-title", "危险命令防护");
     const guardBadge = kit.createBadge({ label: TIMING.now.label, tone: TIMING.now.tone });
     guardBadge.title = TIMING.now.note;
     contentDisposers.push(() => guardBadge.dispose?.());
@@ -2294,9 +1683,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
     guardBody.append(guardSwitch);
 
     if (state.saving === "guard") {
-      const status = doc.createElement("span");
-      status.className = "ekdp-ac-status";
-      status.textContent = "正在保存危险命令防护设置…";
+      const status = createNode(doc, "span", "ekdp-ac-status", "正在保存危险命令防护设置…");
       guardBody.append(status);
     } else if (state.guardNotice) {
       const status = doc.createElement("span");
@@ -2315,13 +1702,9 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
     const hasRuleIssue = () => state.rules.some((rule) => Boolean(validateRulePattern(rule.pattern)));
 
     const rulesBody = doc.createElement("div");
-    const rulesHead = doc.createElement("div");
-    rulesHead.className = "ekdp-ac-card-head";
-    const rulesTitleGroup = doc.createElement("div");
-    rulesTitleGroup.className = "ekdp-ac-card-title-group";
-    const rulesTitle = doc.createElement("h4");
-    rulesTitle.className = "ekdp-ac-card-title";
-    rulesTitle.textContent = "工具权限规则";
+    const rulesHead = createNode(doc, "div", "ekdp-ac-card-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const rulesTitleGroup = createNode(doc, "div", "ekdp-ac-card-title-group ekdp-p-wrap");
+    const rulesTitle = createNode(doc, "h4", "ekdp-ac-card-title", "工具权限规则");
     const rulesBadge = kit.createBadge({ label: TIMING.now.label, tone: TIMING.now.tone });
     rulesBadge.title = TIMING.now.note;
     const rulesDirtyBadge = kit.createBadge({ label: "未保存", tone: "warning" });
@@ -2331,16 +1714,11 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
     rulesHead.append(rulesTitleGroup);
     rulesBody.append(rulesHead);
 
-    const rulesPurpose = doc.createElement("p");
-    rulesPurpose.className = "ekdp-ac-purpose";
-    rulesPurpose.textContent = "规则按工具名或参数模式决定直接允许、先询问还是拒绝，从上往下逐条判定。保存时完整保留规则原有的扩展字段。";
+    const rulesPurpose = createNode(doc, "p", "ekdp-ac-purpose", "规则按工具名或参数模式决定直接允许、先询问还是拒绝，从上往下逐条判定。保存时完整保留规则原有的扩展字段。");
     rulesBody.append(rulesPurpose);
 
-    const rulesToolbar = doc.createElement("div");
-    rulesToolbar.className = "ekdp-ac-toolbar";
-    const rulesLabel = doc.createElement("span");
-    rulesLabel.className = "ekdp-ac-toolbar-label";
-    rulesLabel.textContent = state.rules.length > 0 ? `规则列表（共 ${state.rules.length} 条）` : "规则列表";
+    const rulesToolbar = createNode(doc, "div", "ekdp-ac-toolbar ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const rulesLabel = createNode(doc, "span", "ekdp-ac-toolbar-label", state.rules.length > 0 ? `规则列表（共 ${state.rules.length} 条）` : "规则列表");
     const addRuleBtn = kit.createButton({
       label: "添加规则",
       variant: "secondary",
@@ -2376,8 +1754,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
     };
 
     if (state.rules.length === 0) {
-      const emptyWrap = doc.createElement("div");
-      emptyWrap.className = "ekdp-ac-empty-box";
+      const emptyWrap = createNode(doc, "div", "ekdp-ac-empty-box");
       const emptyEl = kit.createEmptyState({
         title: "暂无自定义权限规则",
         description: "未配置规则时，所有工具调用按官方默认权限流程处理。",
@@ -2386,8 +1763,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
       emptyWrap.append(emptyEl);
       rulesBody.append(emptyWrap);
     } else {
-      const headRow = doc.createElement("div");
-      headRow.className = "ekdp-ac-rule-head";
+      const headRow = createNode(doc, "div", "ekdp-ac-rule-head");
       headRow.setAttribute("aria-hidden", "true");
       for (const label of ["决策", "模式表达式", "作用域", "说明", ""]) {
         const cell = doc.createElement("span");
@@ -2396,15 +1772,13 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
       }
       rulesBody.append(headRow);
 
-      const listEl = doc.createElement("div");
-      listEl.className = "ekdp-ac-rule-list";
+      const listEl = createNode(doc, "div", "ekdp-ac-rule-list ekdp-p-col");
 
       const scopeKeys = SCOPES.map((item) => item.value);
       const decisionKeys = DECISIONS.map((item) => item.value);
 
       for (const rule of state.rules) {
-        const row = doc.createElement("div");
-        row.className = "ekdp-ac-rule-row";
+        const row = createNode(doc, "div", "ekdp-ac-rule-row");
 
         const decisionOptions = decisionKeys.includes(rule.decision)
           ? DECISIONS
@@ -2413,8 +1787,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
           ? SCOPES
           : [...SCOPES, { value: rule.scope, label: `${rule.scope}（原值）` }];
 
-        const decisionCell = doc.createElement("div");
-        decisionCell.className = "ekdp-ac-rule-decision";
+        const decisionCell = createNode(doc, "div", "ekdp-ac-rule-decision");
         const decisionSelect = kit.createSelect({
           value: rule.decision,
           options: decisionOptions,
@@ -2432,23 +1805,18 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
 
         const initialIssue = validateRulePattern(rule.pattern);
         const extraKeys = Object.keys(rule.rest || {});
-        const meta = doc.createElement("div");
-        meta.className = "ekdp-ac-rule-meta";
-        const issueEl = doc.createElement("p");
-        issueEl.className = "ekdp-ac-issue";
+        const meta = createNode(doc, "div", "ekdp-ac-rule-meta ekdp-p-row ekdp-p-wrap");
+        const issueEl = createNode(doc, "p", "ekdp-ac-issue");
         issueEl.hidden = !initialIssue;
         issueEl.textContent = initialIssue || "";
         if (extraKeys.length > 0) {
-          const extraNote = doc.createElement("span");
-          extraNote.className = "ekdp-ac-rule-extra";
-          extraNote.textContent = `保留扩展字段：${extraKeys.join("、")}`;
+          const extraNote = createNode(doc, "span", "ekdp-ac-rule-extra", `保留扩展字段：${extraKeys.join("、")}`);
           meta.append(extraNote);
         }
         meta.append(issueEl);
         meta.hidden = extraKeys.length === 0 && !initialIssue;
 
-        const patternCell = doc.createElement("div");
-        patternCell.className = "ekdp-ac-rule-pattern";
+        const patternCell = createNode(doc, "div", "ekdp-ac-rule-pattern");
         const patternInput = kit.createInput({
           value: rule.pattern,
           placeholder: "例如 bash(rm -rf*)",
@@ -2475,8 +1843,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
         contentDisposers.push(() => patternInput.dispose?.());
         patternCell.append(patternInput);
 
-        const scopeCell = doc.createElement("div");
-        scopeCell.className = "ekdp-ac-rule-scope";
+        const scopeCell = createNode(doc, "div", "ekdp-ac-rule-scope");
         const scopeSelect = kit.createSelect({
           value: rule.scope,
           options: scopeOptions,
@@ -2492,8 +1859,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
         contentDisposers.push(() => scopeSelect.dispose?.());
         scopeCell.append(scopeSelect);
 
-        const reasonCell = doc.createElement("div");
-        reasonCell.className = "ekdp-ac-rule-reason";
+        const reasonCell = createNode(doc, "div", "ekdp-ac-rule-reason");
         const reasonInput = kit.createInput({
           value: rule.reason,
           placeholder: "说明（可选）",
@@ -2533,13 +1899,10 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
       rulesBody.append(listEl);
     }
 
-    const rulesHint = doc.createElement("p");
-    rulesHint.className = "ekdp-ac-hint";
-    rulesHint.textContent = "模式表达式填写工具名，或「工具名(参数匹配)」，例如 read、bash(rm -rf*)、write(src/*)。";
+    const rulesHint = createNode(doc, "p", "ekdp-ac-hint", "模式表达式填写工具名，或「工具名(参数匹配)」，例如 read、bash(rm -rf*)、write(src/*)。");
     rulesBody.append(rulesHint);
 
-    const rulesFootLeft = doc.createElement("div");
-    rulesFootLeft.className = "ekdp-ac-foot-left";
+    const rulesFootLeft = createNode(doc, "div", "ekdp-ac-foot-left ekdp-p-wrap");
     if (state.rulesNotice) {
       const status = doc.createElement("span");
       status.className = `ekdp-ac-status is-${state.rulesNotice.tone}`;
@@ -2547,8 +1910,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
       status.textContent = state.rulesNotice.text;
       rulesFootLeft.append(status);
     }
-    const rulesFootRight = doc.createElement("div");
-    rulesFootRight.className = "ekdp-ac-foot-right";
+    const rulesFootRight = createNode(doc, "div", "ekdp-ac-foot-right ekdp-p-wrap");
     if (state.rulesDirty) {
       const resetRulesBtn = kit.createButton({
         label: "放弃修改",
@@ -2562,8 +1924,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
     }
     rulesFootRight.append(rulesSaveBtn);
 
-    const rulesFoot = doc.createElement("div");
-    rulesFoot.className = "ekdp-ac-foot-bar";
+    const rulesFoot = createNode(doc, "div", "ekdp-ac-foot-bar ekdp-p-row ekdp-p-wrap ekdp-p-between");
     rulesFoot.append(rulesFootLeft, rulesFootRight);
 
     const rulesCard = kit.createCard({ body: rulesBody, footer: rulesFoot });
@@ -2607,7 +1968,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
     releaseStyles();
   };
 
-  return cleanup;
+  return { dispose: cleanup, refresh: refreshAll };
 }
 
 export async function activate(ctx) {
@@ -2630,8 +1991,7 @@ export async function activate(ctx) {
         if (disposed) return;
         return trackSlotCleanup(mountSubagentSection(ctx, el, {
           sectionHeading: "子智能体模型池与运行上限",
-          showRefreshInHeader: true,
-        }));
+        }).dispose);
       });
       if (subagentHandle) disposers.push(() => subagentHandle.dispose?.());
     } catch (err) {
@@ -2643,8 +2003,7 @@ export async function activate(ctx) {
         if (disposed) return;
         return trackSlotCleanup(mountPermissionsSection(ctx, el, {
           sectionHeading: "权限规则与危险命令防护",
-          showRefreshInHeader: true,
-        }));
+        }).dispose);
       });
       if (permissionsHandle) disposers.push(() => permissionsHandle.dispose?.());
     } catch (err) {
@@ -2683,6 +2042,93 @@ export async function activate(ctx) {
       }
     }
     activeSlotCleanups.clear();
+  };
+
+  ctx.onDispose?.(cleanup);
+  return cleanup;
+}
+
+export async function renderSettings(ctx, element) {
+  const doc = element.ownerDocument || document;
+  const kit = ctx.ui.kit;
+  const releaseStyles = acquireStyles(doc);
+  const disposers = [];
+  let disposed = false;
+
+  const page = createNode(doc, "div", "ekdp-ac-page ekdp-p-root");
+  page.dataset.ekdpPlugin = PLUGIN_ID;
+
+  const stopTheme = observeTheme(ctx, page);
+  disposers.push(stopTheme);
+
+  const header = createNode(doc, "header", "ekdp-ac-page-header ekdp-p-wrap ekdp-p-between");
+  const heading = createNode(doc, "div", "ekdp-ac-page-heading ekdp-p-col");
+  const title = createNode(doc, "h2", "ekdp-ac-page-title", "智能体与权限配置");
+  const subtitle = createNode(doc, "p", "ekdp-ac-page-subtitle", "通过带版本校验的受控原语统一管理子代理模型池、超时与步数上限、危险命令防护及工具权限规则，写入后均自动读回核对。");
+  heading.append(title, subtitle);
+
+  const actions = createNode(doc, "div", "ekdp-ac-page-actions ekdp-p-wrap");
+
+  let subagentHandle = null;
+  let permissionsHandle = null;
+
+  const refreshAllBtn = kit.createButton({
+    label: "刷新全部",
+    variant: "secondary",
+    size: "sm",
+    onClick: () => {
+      void subagentHandle?.refresh?.();
+      void permissionsHandle?.refresh?.();
+    },
+  });
+  disposers.push(() => refreshAllBtn.dispose?.());
+  actions.append(refreshAllBtn);
+
+  if (typeof ctx.ui?.openSettings === "function") {
+    const openAgentTabBtn = kit.createButton({
+      label: "前往智能体设置页",
+      variant: "ghost",
+      size: "sm",
+      onClick: () => {
+        void ctx.ui.openSettings("agent").catch(() => {});
+      },
+    });
+    disposers.push(() => openAgentTabBtn.dispose?.());
+    actions.append(openAgentTabBtn);
+  }
+
+  header.append(heading, actions);
+
+  const subagentSlot = doc.createElement("div");
+  const divider = createNode(doc, "hr", "ekdp-ac-divider");
+  const permissionsSlot = doc.createElement("div");
+
+  page.append(header, subagentSlot, divider, permissionsSlot);
+  element.append(page);
+
+  subagentHandle = mountSubagentSection(ctx, subagentSlot, {
+    settings: true,
+    sectionHeading: "子代理配置",
+    description: "配置子代理可用模型池、默认模型、优先级顺位、运行时限与单轮步数上限。",
+    refreshLabel: "刷新子代理配置",
+  });
+  permissionsHandle = mountPermissionsSection(ctx, permissionsSlot, {
+    settings: true,
+    sectionHeading: "权限规则",
+    description: "管理危险命令防护开关与工具调用权限规则，写入均受版本校验保护。",
+    refreshLabel: "刷新权限配置",
+  });
+  disposers.push(
+    () => subagentHandle?.dispose?.(),
+    () => permissionsHandle?.dispose?.(),
+  );
+
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    disposeAllIn(disposers);
+    page.remove();
+    releaseStyles();
   };
 
   ctx.onDispose?.(cleanup);

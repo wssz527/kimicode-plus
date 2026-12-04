@@ -20,6 +20,8 @@ import {
   type PluginTheme,
   type PluginUIKit,
 } from "../context.js";
+import { watchHostTheme } from "../theme-watch.js";
+import { PLUGIN_SURFACE_CSS } from "./surface-css.js";
 
 export const KIT_STYLE_ATTRIBUTE = "data-ekd-kit-styles";
 
@@ -97,7 +99,7 @@ html[data-color-scheme="dark"],html[data-color-scheme="dark"] .ekd-root,.ekd-roo
 #ekdp-floating-layer,.ekdp-floating-layer{position:fixed;inset:0;pointer-events:none;z-index:9000}
 .ekdp-slot-floating{pointer-events:auto}
 .ekdp-slot-composer-toolbar{display:inline-flex;flex-direction:row;align-items:center;gap:var(--ekdp-space-1)}
-`.trim();
+${PLUGIN_SURFACE_CSS}`.trim();
 
 export interface UIKitStylesOptions {
   cssText?: string;
@@ -201,6 +203,7 @@ export function ensureUIKitStyles(
     }
     if (options.theme && !record.theme) {
       record.theme = options.theme;
+      record.stopWatch = watchHostTheme(ownerDoc, record.syncTheme).dispose;
     }
     record.syncTheme();
   } else {
@@ -217,47 +220,13 @@ export function ensureUIKitStyles(
       theme: options.theme,
       syncTheme() {
         const themeBlock = buildThemeVariablesCSS(created.theme);
-        created.styleEl.textContent = themeBlock ? `${created.baseCss}\n${themeBlock}` : created.baseCss;
+        const css = themeBlock ? `${created.baseCss}\n${themeBlock}` : created.baseCss;
+        if (created.styleEl.textContent !== css) created.styleEl.textContent = css;
       },
       stopWatch: () => {},
     };
 
-    const watchers: Array<() => void> = [];
-    const docEl = ownerDoc.documentElement;
-    if (docEl && typeof MutationObserver === "function") {
-      try {
-        const observer = new MutationObserver(() => created.syncTheme());
-        observer.observe(docEl, { attributes: true, attributeFilter: ["data-color-scheme", "data-theme"] });
-        watchers.push(() => observer.disconnect());
-      } catch {
-        // ignore synthetic documentElement instances that cannot be observed
-      }
-    }
-    const view = ownerDoc.defaultView ?? (typeof window !== "undefined" ? window : null);
-    if (view && typeof view.matchMedia === "function") {
-      try {
-        const query = view.matchMedia("(prefers-color-scheme: dark)");
-        const onSchemeChange = () => created.syncTheme();
-        if (typeof query.addEventListener === "function") {
-          query.addEventListener("change", onSchemeChange);
-          watchers.push(() => query.removeEventListener("change", onSchemeChange));
-        } else if (typeof query.addListener === "function") {
-          query.addListener(onSchemeChange);
-          watchers.push(() => query.removeListener?.(onSchemeChange));
-        }
-      } catch {
-        // ignore environments without functional matchMedia
-      }
-    }
-    created.stopWatch = () => {
-      for (const stop of watchers.splice(0, watchers.length)) {
-        try {
-          stop();
-        } catch {
-          // ignore
-        }
-      }
-    };
+    if (options.theme) created.stopWatch = watchHostTheme(ownerDoc, created.syncTheme).dispose;
     created.syncTheme();
     managedStyles.set(resolvedTarget, created);
     record = created;

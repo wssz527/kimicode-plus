@@ -914,12 +914,33 @@ export function detectCacheMissSpikeAlert({
   };
 }
 
+const SHARED_CLASSES = {
+  "guard-title": "ekdp-p-title",
+  "guard-btn": "ekdp-p-btn ekdp-p-btn-sm",
+  "guard-empty": "ekdp-p-empty",
+  "guard-card": "ekdp-p-card",
+  "guard-badge": "ekdp-kit-badge",
+  "guard-b-btn": "ekdp-p-btn ekdp-p-btn-sm",
+};
+
+function surfaceClasses(value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
+  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
+    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+
 function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
   for (const [key, val] of Object.entries(attrs || {})) {
     if (val === undefined || val === null || val === false) continue;
     if (key === "class") {
-      node.className = String(val);
+      node.className = surfaceClasses(val);
     } else if (key === "text") {
       node.textContent = String(val);
     } else if (key === "value" && ("value" in node)) {
@@ -968,921 +989,130 @@ function createSvg(doc, paths, size = 15) {
   return svg;
 }
 
-function detectColorScheme(ctx, doc) {
-  try {
-    const scheme = ctx?.ui?.theme?.()?.scheme;
-    if (scheme === "dark" || scheme === "light") return scheme;
-  } catch {
-    // ignore theme query error
-  }
-  const htmlScheme =
-    doc?.documentElement?.getAttribute?.("data-color-scheme")
-    || doc?.documentElement?.getAttribute?.("data-theme")
-    || doc?.querySelector?.(".ekd-root")?.getAttribute?.("data-color-scheme");
-  if (htmlScheme === "dark" || htmlScheme === "light") return htmlScheme;
-  if (typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(prefers-color-scheme: dark)").matches) {
-    return "dark";
-  }
-  return "light";
-}
-
-function observeHostTheme(ctx, doc, applyScheme) {
-  const sync = () => applyScheme(detectColorScheme(ctx, doc));
-  sync();
-  const cleanups = [];
-  if (typeof MutationObserver === "function" && doc?.documentElement) {
-    const observer = new MutationObserver(sync);
-    observer.observe(doc.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-color-scheme", "data-theme", "class"],
-    });
-    const ekdRoot = doc.querySelector?.(".ekd-root");
-    if (ekdRoot) {
-      observer.observe(ekdRoot, {
-        attributes: true,
-        attributeFilter: ["data-color-scheme", "data-theme", "class"],
-      });
-    }
-    cleanups.push(() => observer.disconnect());
-  }
-  if (typeof globalThis.matchMedia === "function") {
-    const mq = globalThis.matchMedia("(prefers-color-scheme: dark)");
-    if (typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", sync);
-      cleanups.push(() => mq.removeEventListener("change", sync));
-    }
-  }
-  return () => {
-    for (const fn of cleanups) {
-      try { fn(); } catch {}
-    }
+function observeHostTheme(ctx, root) {
+  const applyTheme = theme => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
   };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
 }
 
 const RIGHT_PANEL_CSS = `
-:host {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  color-scheme: light;
-  --gd-bg: var(--color-bg, #ffffff);
-  --gd-surface: var(--color-surface, #ffffff);
-  --gd-surface-2: var(--color-bg-secondary, #f5f5f5);
-  --gd-text: var(--color-text, rgba(0, 0, 0, 0.9));
-  --gd-muted: var(--color-text-muted, #626262);
-  --gd-line: var(--color-line, rgba(0, 0, 0, 0.1));
-  --gd-border: var(--color-border, rgba(0, 0, 0, 0.14));
-  --gd-hover: var(--color-hover, rgba(0, 0, 0, 0.05));
-  --gd-accent: var(--blue, var(--color-accent, #1783ff));
-  --gd-ok: var(--color-success, #16a34a);
-  --gd-warn: var(--color-warning, #d97706);
-  --gd-danger: var(--color-danger, #dc2626);
-  --gd-font: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);
-  --gd-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
-  color: var(--gd-text);
-  font: 13px/1.5 var(--gd-font);
-}
-
-:host([data-scheme="dark"]) {
-  color-scheme: dark;
-  --gd-bg: var(--color-bg, #121212);
-  --gd-surface: var(--color-surface, #1f1f1f);
-  --gd-surface-2: var(--color-bg-secondary, #1a1a1a);
-  --gd-text: var(--color-text, rgba(255, 255, 255, 0.84));
-  --gd-muted: var(--color-text-muted, #9a9a9a);
-  --gd-line: var(--color-line, rgba(255, 255, 255, 0.12));
-  --gd-border: var(--color-border, rgba(255, 255, 255, 0.16));
-  --gd-hover: var(--color-hover, rgba(255, 255, 255, 0.06));
-  --gd-accent: var(--blue, var(--color-accent, #1a88ff));
-  --gd-ok: var(--color-success, #4ade80);
-  --gd-warn: var(--color-warning, #fbbf24);
-  --gd-danger: var(--color-danger, #f87171);
-}
-
-* { box-sizing: border-box; }
-
-.guard-shell {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  background: var(--gd-bg);
-  -webkit-app-region: no-drag;
-}
-
-button, input, summary {
-  -webkit-app-region: no-drag;
-  font-family: inherit;
-}
-
-button:focus-visible, input:focus-visible, summary:focus-visible {
-  outline: 2px solid var(--gd-accent);
-  outline-offset: 1px;
-}
-
-.guard-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--gd-line);
-  background: var(--gd-bg);
-}
-
-.guard-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.guard-head-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--gd-accent);
-  flex-shrink: 0;
-}
-
-.guard-title-wrap {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.guard-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.guard-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.guard-meta {
-  font-size: 11.5px;
-  color: var(--gd-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.guard-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  background: var(--gd-ok);
-}
-
-.guard-dot.is-warn { background: var(--gd-warn); }
-.guard-dot.is-danger { background: var(--gd-danger); }
-
-.guard-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  background: color-mix(in srgb, var(--gd-ok) 14%, transparent);
-  color: var(--gd-ok);
-}
-
-.guard-status-pill.is-warn {
-  background: color-mix(in srgb, var(--gd-warn) 15%, transparent);
-  color: var(--gd-warn);
-}
-
-.guard-status-pill.is-danger {
-  background: color-mix(in srgb, var(--gd-danger) 15%, transparent);
-  color: var(--gd-danger);
-}
-
-.guard-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--gd-border);
-  border-radius: 6px;
-  background: var(--gd-surface);
-  color: var(--gd-text);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-
-.guard-btn:hover:not(:disabled) {
-  background: var(--gd-hover);
-}
-
-.guard-btn:disabled {
-  opacity: 0.52;
-  cursor: not-allowed;
-}
-
-.guard-btn.is-primary {
-  border-color: var(--gd-accent);
-  background: var(--gd-accent);
-  color: #ffffff;
-}
-
-.guard-btn.is-primary:hover:not(:disabled) {
-  filter: brightness(0.95);
-  background: var(--gd-accent);
-}
-
-.guard-btn.is-danger {
-  border-color: var(--gd-danger);
-  background: var(--gd-danger);
-  color: #ffffff;
-}
-
-.guard-btn.is-danger:hover:not(:disabled) {
-  filter: brightness(0.94);
-  background: var(--gd-danger);
-}
-
-.guard-btn.is-ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--gd-muted);
-  padding: 0 7px;
-}
-
-.guard-btn.is-ghost:hover:not(:disabled) {
-  background: var(--gd-hover);
-  color: var(--gd-text);
-}
-
-.guard-btn.is-xs {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 11.5px;
-}
-
-.guard-spin svg {
-  animation: guardSpin 0.9s linear infinite;
-}
-
+.ekdp-guard-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }
+.ekdp-guard-panel[data-scheme="dark"] { color-scheme: dark; }
+:where(.ekdp-guard-panel) * { box-sizing: border-box; }
+:where(.ekdp-guard-panel) .guard-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; }
+:where(.ekdp-guard-panel) button, :where(.ekdp-guard-panel) input, :where(.ekdp-guard-panel) summary { -webkit-app-region: no-drag; font-family: inherit; }
+:where(.ekdp-guard-panel) button:focus-visible, :where(.ekdp-guard-panel) input:focus-visible, :where(.ekdp-guard-panel) summary:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-guard-panel) .guard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }
+:where(.ekdp-guard-panel) .guard-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+:where(.ekdp-guard-panel) .guard-head-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--ekdp-accent); flex-shrink: 0; }
+:where(.ekdp-guard-panel) .guard-title-wrap { display: flex; flex-direction: column; min-width: 0; }
+:where(.ekdp-guard-panel) .guard-title-row { display: flex; align-items: center; gap: 6px; }
+:where(.ekdp-guard-panel) .guard-title { line-height: 1.3; white-space: nowrap; }
+:where(.ekdp-guard-panel) .guard-meta { font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
+:where(.ekdp-guard-panel) .guard-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: var(--ekdp-success); }
+:where(.ekdp-guard-panel) .guard-dot.is-warn { background: var(--ekdp-warning); }
+:where(.ekdp-guard-panel) .guard-dot.is-danger { background: var(--ekdp-danger); }
+:where(.ekdp-guard-panel) .guard-status-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; background: color-mix(in srgb, var(--ekdp-success) 14%, transparent); color: var(--ekdp-success); }
+:where(.ekdp-guard-panel) .guard-status-pill.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent); color: var(--ekdp-warning); }
+:where(.ekdp-guard-panel) .guard-status-pill.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }
+:where(.ekdp-guard-panel) .guard-btn.is-primary { border-color: var(--ekdp-accent); }
+:where(.ekdp-guard-panel) .guard-btn.is-primary:hover:not(:disabled) { filter: brightness(0.95); }
+:where(.ekdp-guard-panel) .guard-btn.is-danger { border-color: var(--ekdp-danger); }
+:where(.ekdp-guard-panel) .guard-btn.is-danger:hover:not(:disabled) { filter: brightness(0.94); }
+:where(.ekdp-guard-panel) .guard-btn.is-ghost { border-color: transparent; }
+:where(.ekdp-guard-panel) .guard-spin svg { animation: guardSpin 0.9s linear infinite; }
 @keyframes guardSpin {
   to { transform: rotate(360deg); }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .guard-spin svg { animation: none; }
-  .guard-btn { transition: none; }
-}
-
-.guard-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--gd-line);
-  background: var(--gd-bg);
-}
-
-.guard-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--gd-line);
-  background: var(--gd-surface-2);
-  min-width: 0;
-}
-
-.guard-stat.is-danger {
-  border-color: color-mix(in srgb, var(--gd-danger) 42%, transparent);
-  background: color-mix(in srgb, var(--gd-danger) 9%, transparent);
-}
-
-.guard-stat.is-warn {
-  border-color: color-mix(in srgb, var(--gd-warn) 42%, transparent);
-  background: color-mix(in srgb, var(--gd-warn) 9%, transparent);
-}
-
-.guard-stat-label {
-  font-size: 11px;
-  color: var(--gd-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.guard-stat-value {
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.25;
-  font-variant-numeric: tabular-nums;
-}
-
-.guard-stat.is-danger .guard-stat-value { color: var(--gd-danger); }
-.guard-stat.is-warn .guard-stat-value { color: var(--gd-warn); }
-
-.guard-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 14px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.guard-notice {
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--gd-line);
-  background: var(--gd-surface-2);
-  font-size: 12px;
-  color: var(--gd-text);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.guard-notice.is-error {
-  border-color: color-mix(in srgb, var(--gd-danger) 40%, transparent);
-  background: color-mix(in srgb, var(--gd-danger) 10%, transparent);
-  color: var(--gd-danger);
-}
-
-.guard-notice.is-ok {
-  border-color: color-mix(in srgb, var(--gd-ok) 38%, transparent);
-  background: color-mix(in srgb, var(--gd-ok) 10%, transparent);
-  color: var(--gd-ok);
-}
-
-.guard-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.guard-sec-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.guard-sec-title {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--gd-text);
-}
-
-.guard-sec-sub {
-  font-size: 11.5px;
-  color: var(--gd-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.guard-empty {
-  padding: 14px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--gd-line);
-  background: var(--gd-surface-2);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.guard-empty-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  font-size: 12.5px;
-  color: var(--gd-ok);
-}
-
-.guard-empty-desc {
-  margin: 0;
-  font-size: 12px;
-  color: var(--gd-muted);
-}
-
-.guard-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--gd-line);
-  background: var(--gd-surface);
-}
-
-.guard-card.is-high {
-  border-left: 3px solid var(--gd-danger);
-}
-
-.guard-card.is-warning {
-  border-left: 3px solid var(--gd-warn);
-}
-
-.guard-card-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.guard-card-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.guard-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.5;
-  white-space: nowrap;
-}
-
-.guard-badge.is-high {
-  background: color-mix(in srgb, var(--gd-danger) 15%, transparent);
-  color: var(--gd-danger);
-}
-
-.guard-badge.is-warning {
-  background: color-mix(in srgb, var(--gd-warn) 16%, transparent);
-  color: var(--gd-warn);
-}
-
-.guard-badge.is-neutral {
-  background: var(--gd-surface-2);
-  color: var(--gd-muted);
-}
-
-.guard-badge.is-accent {
-  background: color-mix(in srgb, var(--gd-accent) 14%, transparent);
-  color: var(--gd-accent);
-}
-
-.guard-card-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--gd-text);
-  word-break: break-word;
-}
-
-.guard-card-time {
-  font-size: 11px;
-  color: var(--gd-muted);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.guard-kv {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 3px 10px;
-  margin: 0;
-  font-size: 12px;
-}
-
-.guard-kv dt {
-  color: var(--gd-muted);
-  white-space: nowrap;
-}
-
-.guard-kv dd {
-  margin: 0;
-  color: var(--gd-text);
-  word-break: break-word;
-  font-variant-numeric: tabular-nums;
-}
-
-.guard-code {
-  font-family: var(--gd-mono);
-  font-size: 11.5px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--gd-surface-2);
-  word-break: break-all;
-}
-
-.guard-summary-box {
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--gd-surface-2);
-  font-family: var(--gd-mono);
-  font-size: 11.5px;
-  color: var(--gd-text);
-  word-break: break-word;
-  line-height: 1.45;
-}
-
-.guard-tip {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--gd-muted);
-  line-height: 1.45;
-}
-
-.guard-turn-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.guard-turn-wrap {
-  overflow-x: auto;
-  border: 1px solid var(--gd-line);
-  border-radius: 6px;
-}
-
-.guard-turn-table th,
-.guard-turn-table td {
-  padding: 5px 7px;
-  text-align: left;
-  border-bottom: 1px solid var(--gd-line);
-  white-space: nowrap;
-}
-
-.guard-turn-table tr:last-child td {
-  border-bottom: 0;
-}
-
-.guard-turn-table th {
-  color: var(--gd-muted);
-  font-weight: 500;
-  background: var(--gd-surface-2);
-}
-
-.guard-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding-top: 2px;
-}
-
-.guard-details {
-  border: 1px solid var(--gd-line);
-  border-radius: 8px;
-  background: var(--gd-surface);
-  overflow: hidden;
-}
-
-.guard-details > summary {
-  list-style: none;
-  cursor: pointer;
-  padding: 9px 11px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  background: var(--gd-surface-2);
-  user-select: none;
-}
-
-.guard-details > summary::-webkit-details-marker {
-  display: none;
-}
-
-.guard-details-body {
-  padding: 10px 11px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-top: 1px solid var(--gd-line);
-}
-
-.guard-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.guard-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 6px;
-  background: var(--gd-surface-2);
-  min-width: 0;
-}
-
-.guard-row-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.guard-row-title {
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.guard-row-sub {
-  font-size: 11px;
-  color: var(--gd-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.guard-cache-bar {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.guard-cache-cell {
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--gd-surface-2);
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.guard-cache-cell span {
-  font-size: 11px;
-  color: var(--gd-muted);
-}
-
-.guard-cache-cell strong {
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-
-.guard-form-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.guard-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.guard-field label {
-  font-size: 11.5px;
-  color: var(--gd-muted);
-}
-
-.guard-input {
-  width: 100%;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--gd-border);
-  background: var(--gd-bg);
-  color: var(--gd-text);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.guard-check-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 0;
-  font-size: 12px;
-}
-
-.guard-audit-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--gd-surface-2);
-  font-size: 11.5px;
-}
-
-.guard-audit-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.guard-audit-msg {
-  color: var(--gd-text);
-  word-break: break-word;
-}
-
-.guard-muted-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 9px;
-  border-radius: 6px;
-  background: var(--gd-surface-2);
-  font-size: 11.5px;
-  color: var(--gd-muted);
-}
+  :where(.ekdp-guard-panel) .guard-spin svg { animation: none; }
+}
+:where(.ekdp-guard-panel) .guard-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }
+:where(.ekdp-guard-panel) .guard-stat { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }
+:where(.ekdp-guard-panel) .guard-stat.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, transparent); }
+:where(.ekdp-guard-panel) .guard-stat.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 9%, transparent); }
+:where(.ekdp-guard-panel) .guard-stat-label { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-guard-panel) .guard-stat-value { font-size: 16px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
+:where(.ekdp-guard-panel) .guard-stat.is-danger .guard-stat-value { color: var(--ekdp-danger); }
+:where(.ekdp-guard-panel) .guard-stat.is-warn .guard-stat-value { color: var(--ekdp-warning); }
+:where(.ekdp-guard-panel) .guard-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 14px; }
+:where(.ekdp-guard-panel) .guard-notice { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 12px; color: var(--ekdp-text); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+:where(.ekdp-guard-panel) .guard-notice.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }
+:where(.ekdp-guard-panel) .guard-notice.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success); }
+:where(.ekdp-guard-panel) .guard-section { display: flex; flex-direction: column; gap: 8px; }
+:where(.ekdp-guard-panel) .guard-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+:where(.ekdp-guard-panel) .guard-sec-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }
+:where(.ekdp-guard-panel) .guard-sec-sub { font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
+:where(.ekdp-guard-panel) .guard-empty { padding: 14px 12px; display: flex; flex-direction: column; gap: 4px; }
+:where(.ekdp-guard-panel) .guard-empty-head { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; color: var(--ekdp-success); }
+:where(.ekdp-guard-panel) .guard-empty-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); }
+:where(.ekdp-guard-panel) .guard-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+:where(.ekdp-guard-panel) .guard-card.is-high { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); }
+:where(.ekdp-guard-panel) .guard-card.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, var(--ekdp-line)); }
+:where(.ekdp-guard-panel) .guard-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+:where(.ekdp-guard-panel) .guard-card-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+:where(.ekdp-guard-panel) .guard-badge.is-high { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }
+:where(.ekdp-guard-panel) .guard-badge.is-warning { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }
+:where(.ekdp-guard-panel) .guard-badge.is-neutral { background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); }
+:where(.ekdp-guard-panel) .guard-badge.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent); }
+:where(.ekdp-guard-panel) .guard-card-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-word; }
+:where(.ekdp-guard-panel) .guard-card-time { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+:where(.ekdp-guard-panel) .guard-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; margin: 0; font-size: 12px; }
+:where(.ekdp-guard-panel) .guard-kv dt { color: var(--ekdp-text-muted); white-space: nowrap; }
+:where(.ekdp-guard-panel) .guard-kv dd { margin: 0; color: var(--ekdp-text); word-break: break-word; font-variant-numeric: tabular-nums; }
+:where(.ekdp-guard-panel) .guard-code { font-family: var(--ekdp-font-mono); font-size: 11.5px; padding: 1px 5px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); word-break: break-all; }
+:where(.ekdp-guard-panel) .guard-summary-box { padding: 6px 8px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text); word-break: break-word; line-height: 1.45; }
+:where(.ekdp-guard-panel) .guard-tip { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.45; }
+:where(.ekdp-guard-panel) .guard-turn-table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+:where(.ekdp-guard-panel) .guard-turn-wrap { overflow-x: auto; border: 1px solid var(--ekdp-line); border-radius: 6px; }
+:where(.ekdp-guard-panel) .guard-turn-table th, :where(.ekdp-guard-panel) .guard-turn-table td { padding: 5px 7px; text-align: left; border-bottom: 1px solid var(--ekdp-line); white-space: nowrap; }
+:where(.ekdp-guard-panel) .guard-turn-table tr:last-child td { border-bottom: 0; }
+:where(.ekdp-guard-panel) .guard-turn-table th { color: var(--ekdp-text-muted); font-weight: 500; background: var(--ekdp-bg-secondary); }
+:where(.ekdp-guard-panel) .guard-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; }
+:where(.ekdp-guard-panel) .guard-details { border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-surface); overflow: hidden; }
+:where(.ekdp-guard-panel) .guard-details > summary { list-style: none; cursor: pointer; padding: 9px 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; background: var(--ekdp-bg-secondary); user-select: none; }
+:where(.ekdp-guard-panel) .guard-details > summary::-webkit-details-marker { display: none; }
+:where(.ekdp-guard-panel) .guard-details-body { padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--ekdp-line); }
+:where(.ekdp-guard-panel) .guard-list { display: flex; flex-direction: column; gap: 6px; }
+:where(.ekdp-guard-panel) .guard-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); min-width: 0; }
+:where(.ekdp-guard-panel) .guard-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+:where(.ekdp-guard-panel) .guard-row-title { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-guard-panel) .guard-row-sub { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-guard-panel) .guard-cache-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+:where(.ekdp-guard-panel) .guard-cache-cell { padding: 6px 8px; border-radius: 6px; background: var(--ekdp-bg-secondary); display: flex; flex-direction: column; gap: 1px; }
+:where(.ekdp-guard-panel) .guard-cache-cell span { font-size: 11px; color: var(--ekdp-text-muted); }
+:where(.ekdp-guard-panel) .guard-cache-cell strong { font-size: 13px; font-variant-numeric: tabular-nums; }
+:where(.ekdp-guard-panel) .guard-check-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; font-size: 12px; }
+:where(.ekdp-guard-panel) .guard-audit-row { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-size: 11.5px; }
+:where(.ekdp-guard-panel) .guard-audit-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+:where(.ekdp-guard-panel) .guard-audit-msg { color: var(--ekdp-text); word-break: break-word; }
+:where(.ekdp-guard-panel) .guard-muted-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-size: 11.5px; color: var(--ekdp-text-muted); }
 `;
 
 const FLOATING_BANNER_CSS = `
-:host {
-  all: initial;
-  position: fixed;
-  top: 52px;
-  right: 16px;
-  z-index: 2147483000;
-  max-width: min(440px, calc(100vw - 32px));
-  pointer-events: auto;
-  color-scheme: light;
-  --gd-bg: var(--color-surface, #ffffff);
-  --gd-text: var(--color-text, rgba(0, 0, 0, 0.9));
-  --gd-muted: var(--color-text-muted, #626262);
-  --gd-border: var(--color-border, rgba(0, 0, 0, 0.14));
-  --gd-hover: var(--color-hover, rgba(0, 0, 0, 0.05));
-  --gd-accent: var(--blue, var(--color-accent, #1783ff));
-  --gd-danger: var(--color-danger, #dc2626);
-  --gd-font: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);
-  font: 12.5px/1.45 var(--gd-font);
-  color: var(--gd-text);
-}
-
-:host([data-scheme="dark"]) {
-  color-scheme: dark;
-  --gd-bg: var(--color-surface, #1f1f1f);
-  --gd-text: var(--color-text, rgba(255, 255, 255, 0.88));
-  --gd-muted: var(--color-text-muted, #a3a3a3);
-  --gd-border: var(--color-border, rgba(255, 255, 255, 0.16));
-  --gd-hover: var(--color-hover, rgba(255, 255, 255, 0.08));
-  --gd-accent: var(--blue, var(--color-accent, #1a88ff));
-  --gd-danger: var(--color-danger, #f87171);
-}
-
-* { box-sizing: border-box; }
-
-.guard-banner {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 9px 11px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--gd-danger) 48%, var(--gd-border));
-  border-left: 3px solid var(--gd-danger);
-  background: var(--gd-bg);
-  color: var(--gd-text);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
-  -webkit-app-region: no-drag;
-}
-
-.guard-banner-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.guard-banner-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-weight: 600;
-  font-size: 12.5px;
-}
-
-.guard-banner-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--gd-danger);
-  flex-shrink: 0;
-}
-
-.guard-banner-title {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.guard-banner-count {
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--gd-danger) 16%, transparent);
-  color: var(--gd-danger);
-  flex-shrink: 0;
-}
-
-.guard-banner-sub {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--gd-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.guard-banner-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-button {
-  -webkit-app-region: no-drag;
-  font-family: inherit;
-  cursor: pointer;
-}
-
-button:focus-visible {
-  outline: 2px solid var(--gd-accent);
-  outline-offset: 1px;
-}
-
-.guard-b-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--gd-border);
-  background: transparent;
-  color: var(--gd-text);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.guard-b-btn:hover:not(:disabled) { background: var(--gd-hover); }
-.guard-b-btn:disabled { opacity: 0.52; cursor: not-allowed; }
-
-.guard-b-btn.is-danger {
-  border-color: var(--gd-danger);
-  background: var(--gd-danger);
-  color: #ffffff;
-}
-
-.guard-b-btn.is-danger:hover:not(:disabled) {
-  background: var(--gd-danger);
-  filter: brightness(0.94);
-}
-
-.guard-b-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--gd-muted);
-  flex-shrink: 0;
-}
-
-.guard-b-close:hover {
-  background: var(--gd-hover);
-  color: var(--gd-text);
-}
+.ekdp-guard-banner { all: initial; position: fixed; top: 52px; right: 16px; z-index: 2147483000; max-width: min(440px, calc(100vw - 32px)); pointer-events: auto; color-scheme: light; font: 12.5px/1.45 var(--ekdp-font-ui); color: var(--ekdp-text); }
+.ekdp-guard-banner[data-scheme="dark"] { color-scheme: dark; }
+:where(.ekdp-guard-banner) * { box-sizing: border-box; }
+:where(.ekdp-guard-banner) .guard-banner { display: flex; flex-direction: column; gap: 7px; padding: 9px 11px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-danger) 48%, var(--ekdp-border)); border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); background: var(--ekdp-bg); color: var(--ekdp-text); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); -webkit-app-region: no-drag; }
+:where(.ekdp-guard-banner) .guard-banner-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+:where(.ekdp-guard-banner) .guard-banner-head { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; font-size: 12.5px; }
+:where(.ekdp-guard-banner) .guard-banner-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ekdp-danger); flex-shrink: 0; }
+:where(.ekdp-guard-banner) .guard-banner-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-guard-banner) .guard-banner-count { padding: 0 5px; border-radius: 999px; font-size: 11px; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); flex-shrink: 0; }
+:where(.ekdp-guard-banner) .guard-banner-sub { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-guard-banner) .guard-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+:where(.ekdp-guard-banner) button { -webkit-app-region: no-drag; font-family: inherit; cursor: pointer; }
+:where(.ekdp-guard-banner) button:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-guard-banner) .guard-b-btn { display: inline-flex; align-items: center; justify-content: center; height: 24px; padding: 0 9px; white-space: nowrap; }
+:where(.ekdp-guard-banner) .guard-b-btn.is-danger { border-color: var(--ekdp-danger); }
+:where(.ekdp-guard-banner) .guard-b-btn.is-danger:hover:not(:disabled) { filter: brightness(0.94); }
+:where(.ekdp-guard-banner) .guard-b-close { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-muted); flex-shrink: 0; }
+:where(.ekdp-guard-banner) .guard-b-close:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
 `;
 
 function safeSubscribe(ctx, scope, handler) {
@@ -1921,7 +1151,13 @@ function formatHitRateLabel(totals) {
 
 export async function activate(ctx) {
   let disposed = false;
-  let scanTimer = null;
+  const activatedAt = Date.now();
+  let taskDeadline = null;
+  const toolStreaks = new Map();
+  const lastActivity = new Map();
+  let panelRoot;
+  const streamedTasks = new Map();
+  const cacheSessions = new Set();
   let eventDebounceTimer = null;
   let noticeTimer = null;
   let scanInFlight = false;
@@ -1936,10 +1172,6 @@ export async function activate(ctx) {
 
   const state = {
     settings: { ...DEFAULT_SETTINGS },
-    settingsDirty: false,
-    settingsDraft: { ...DEFAULT_SETTINGS },
-    settingsError: "",
-    savingSettings: false,
     scanning: false,
     lastScanAt: 0,
     scanError: "",
@@ -2031,7 +1263,7 @@ export async function activate(ctx) {
     void persistAuditLog();
   }
 
-  async function loadSettingsFromStorage(syncDraft = false) {
+  async function loadSettingsFromStorage() {
     if (disposed || !ctx?.storage?.get) return state.settings;
     const raw = {};
     await Promise.all(
@@ -2045,31 +1277,18 @@ export async function activate(ctx) {
       }),
     );
     if (disposed) return state.settings;
-    const prevInterval = state.settings.scanIntervalSeconds;
-    const next = normalizeSettings(raw);
-    state.settings = next;
-    if (syncDraft || !state.settingsDirty) {
-      state.settingsDraft = { ...next };
-      state.settingsDirty = false;
-    }
-    if (prevInterval !== next.scanIntervalSeconds) {
-      restartScanTimer();
-    }
-    return next;
+    state.settings = normalizeSettings(raw);
+    return state.settings;
   }
 
   async function loadAuditFromStorage() {
-    if (disposed || !ctx?.storage?.get) return;
+    if (!ctx.storage?.get) return;
     try {
       const saved = await ctx.storage.get(AUDIT_STORAGE_KEY);
       if (!disposed && Array.isArray(saved)) {
-        state.auditLog = saved
-          .filter(item => item && typeof item === "object" && typeof item.message === "string")
-          .slice(0, AUDIT_LIMIT);
+        state.auditLog = saved.filter(item => typeof item?.message === "string").slice(0, AUDIT_LIMIT);
       }
-    } catch {
-      // ignore read failure
-    }
+    } catch {}
   }
 
   function disposeFloatingBanner() {
@@ -2103,19 +1322,17 @@ export async function activate(ctx) {
 
       const host = doc.createElement("div");
       host.setAttribute("data-ekdp-guard-banner", "true");
-      const shadow = host.attachShadow({ mode: "open" });
+      host.classList.add("ekdp-guard-banner");
       const style = doc.createElement("style");
       style.textContent = FLOATING_BANNER_CSS;
       const box = doc.createElement("div");
       box.className = "guard-banner";
       box.setAttribute("role", "alert");
       box.setAttribute("aria-live", "assertive");
-      shadow.append(style, box);
+      host.append(style, box);
       container.append(host);
 
-      const stopTheme = observeHostTheme(ctx, doc, scheme => {
-        host.setAttribute("data-scheme", scheme);
-      });
+      const stopTheme = observeHostTheme(ctx, host);
 
       const render = alerts => {
         if (disposed || !alerts.length) return;
@@ -2303,60 +1520,21 @@ export async function activate(ctx) {
     notifyUI();
   }
 
-  const SETTING_LABELS = {
-    toolFailThreshold: "工具连续失败次数",
-    taskStallMinutes: "任务卡死分钟数",
-    cacheMissThresholdPct: "缓存失效率预警阈值",
-    cacheMinInputTokens: "最低输入 Token 基线",
-    scanIntervalSeconds: "巡检间隔秒数",
-  };
-
-  async function saveQuickSettings(draft) {
-    if (disposed || state.savingSettings) return;
-    const errors = [];
-    for (const [key, bounds] of Object.entries(SETTING_BOUNDS)) {
-      const raw = draft[key];
-      const num = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
-      if (!Number.isFinite(num) || !Number.isInteger(num) || num < bounds.min || num > bounds.max) {
-        errors.push(`${SETTING_LABELS[key] || key}须为 ${bounds.min}–${bounds.max} 的整数`);
-      }
-    }
-    if (errors.length > 0) {
-      state.settingsError = errors[0];
-      notifyUI();
-      return;
-    }
-
-    const next = normalizeSettings(draft);
-    state.savingSettings = true;
-    state.settingsError = "";
-    notifyUI();
+  async function toggleBanner(checked) {
     try {
-      for (const key of SETTING_KEYS) {
-        await ctx.storage.set(key, next[key]);
-      }
+      await ctx.storage.set("showFloatingBanner", checked);
       if (disposed) return;
-      const intervalChanged = state.settings.scanIntervalSeconds !== next.scanIntervalSeconds;
-      state.settings = next;
-      state.settingsDraft = { ...next };
-      state.settingsDirty = false;
-      if (intervalChanged) restartScanTimer();
-      setNotice("ok", "护栏阈值已保存并立即生效。");
-      void runScan("settings");
-    } catch (err) {
-      if (!disposed) {
-        state.settingsError = `保存失败：${errorText(err)}`;
-      }
-    } finally {
-      state.savingSettings = false;
+      state.settings.showFloatingBanner = checked;
       notifyUI();
+    } catch (err) {
+      setNotice("error", `保存失败：${errorText(err)}`);
     }
   }
 
-  async function runScan(reason = "timer") {
+  async function runScan(reason = "manual") {
     if (disposed) return { scannedAt: state.lastScanAt, alertCount: 0, highCount: 0, warningCount: 0 };
     if (scanInFlight) {
-      scanQueued = true;
+      scanQueued = scanQueued === "manual" ? scanQueued : reason;
       return {
         scannedAt: state.lastScanAt,
         alertCount: getVisibleAlerts().length,
@@ -2374,7 +1552,7 @@ export async function activate(ctx) {
     const nowMs = Date.now();
 
     try {
-      await loadSettingsFromStorage(false);
+      await loadSettingsFromStorage();
       if (disposed) return { scannedAt: nowMs, alertCount: 0, highCount: 0, warningCount: 0 };
 
       const [sessionsRes, cacheSummaryRes, cacheSessionsRes] = await Promise.allSettled([
@@ -2472,7 +1650,7 @@ export async function activate(ctx) {
             (Array.isArray(view?.messages) && view.messages.length > 0)
             || (Array.isArray(view?.turns) && view.turns.length > 0),
           );
-          if (!hasViewMessages && !historyUnavailable) {
+          if (reason === "manual" && panelRoot?.getClientRects?.().length && state.detailsOpen.inspected && !hasViewMessages && !historyUnavailable) {
             try {
               history = await ctx.core.request("sessions.history", { id: sid, pageSize: 30 });
             } catch (histErr) {
@@ -2601,37 +1779,13 @@ export async function activate(ctx) {
         }
       }
 
-      for (const alert of nextAlerts) {
-        if (!state.seenAuditFingerprints.has(alert.fingerprint)) {
-          state.seenAuditFingerprints.add(alert.fingerprint);
-          if (alert.kind === "TOOL_LOOP") {
-            appendAudit(
-              "工具熔断告警",
-              `工具 ${alert.toolName} 连续失败 ${alert.failCount} 次：${alert.summary}`,
-              alert.sessionTitle,
-            );
-          } else if (alert.kind === "TASK_STALLED") {
-            appendAudit(
-              "任务卡死告警",
-              `任务 ${alert.taskId} 无进展已达 ${formatDuration(alert.stalledMs)}`,
-              alert.sessionTitle,
-            );
-          } else if (alert.kind === "CACHE_MISS_SPIKE") {
-            appendAudit(
-              "缓存异常预警",
-              `近期有效轮次缓存失效率达 ${alert.aggregateMissPct}%（${alert.highMissCount}/${alert.eligibleCount} 轮超阈值）`,
-              alert.sessionTitle,
-            );
-          }
-        }
-      }
-
-      if (state.seenAuditFingerprints.size > 120) {
-        const activeFingerprints = new Set(nextAlerts.map(a => a.fingerprint));
-        state.seenAuditFingerprints = activeFingerprints;
-      }
-
-      state.alerts = nextAlerts;
+      recordAlerts(nextAlerts);
+      const liveAlerts = state.alerts.filter(alert =>
+        (alert.kind === "TOOL_LOOP" && toolStreaks.has(alert.sessionId))
+        || (alert.kind === "TASK_STALLED" && streamedTasks.get(alert.sessionId)?.has(alert.taskId)),
+      );
+      const liveIds = new Set(liveAlerts.map(alert => alert.id));
+      state.alerts = [...liveAlerts, ...nextAlerts.filter(alert => !liveIds.has(alert.id))];
       state.inspectedSessions = nextInspected;
       state.runningTasks = nextRunningTasks;
       state.lastScanAt = nowMs;
@@ -2650,8 +1804,9 @@ export async function activate(ctx) {
       state.scanning = false;
       notifyUI();
       if (!disposed && scanQueued) {
+        const queuedReason = scanQueued;
         scanQueued = false;
-        void runScan("queued");
+        void runScan(queuedReason);
       }
     }
 
@@ -2664,25 +1819,129 @@ export async function activate(ctx) {
     };
   }
 
-  function scheduleEventScan() {
-    if (disposed) return;
-    if (eventDebounceTimer) clearTimeout(eventDebounceTimer);
-    eventDebounceTimer = setTimeout(() => {
-      eventDebounceTimer = null;
-      if (!disposed) void runScan("event");
-    }, EVENT_DEBOUNCE_MS);
+  function recordAlerts(alerts) {
+    for (const alert of alerts) {
+      if (state.seenAuditFingerprints.has(alert.fingerprint)) continue;
+      state.seenAuditFingerprints.add(alert.fingerprint);
+      if (state.seenAuditFingerprints.size > 120) {
+        state.seenAuditFingerprints.delete(state.seenAuditFingerprints.values().next().value);
+      }
+      const [label, message] = {
+        TOOL_LOOP: ["工具熔断告警", `工具 ${alert.toolName} 连续失败 ${alert.failCount} 次：${alert.summary}`],
+        TASK_STALLED: ["任务卡死告警", `任务 ${alert.taskId} 无进展已达 ${formatDuration(alert.stalledMs)}`],
+        CACHE_MISS_SPIKE: ["缓存异常预警", `近期有效轮次缓存失效率达 ${alert.aggregateMissPct}%（${alert.highMissCount}/${alert.eligibleCount} 轮超阈值）`],
+      }[alert.kind];
+      appendAudit(label, message, alert.sessionTitle);
+    }
   }
 
-  function restartScanTimer() {
-    if (scanTimer) {
-      clearInterval(scanTimer);
-      scanTimer = null;
+  function updateAlerts(kind, sessionId, alerts) {
+    state.alerts = state.alerts.filter(alert => alert.kind !== kind || alert.sessionId !== sessionId).concat(alerts);
+    recordAlerts(alerts);
+    notifyUI();
+  }
+
+  function sessionTitle(id) {
+    return state.inspectedSessions.find(session => session.sessionId === id)?.title || id;
+  }
+
+  function updateStreamedTasks() {
+    clearTimeout(taskDeadline);
+    taskDeadline = null;
+    const nowMs = Date.now();
+    const limitMs = state.settings.taskStallMinutes * 60_000;
+    let nextDelay = Infinity;
+    for (const [sessionId, tasks] of streamedTasks) {
+      const { alerts, inspectedTasks } = detectStalledTaskAlerts({
+        sessionId, sessionTitle: sessionTitle(sessionId), tasks: [...tasks.values()],
+        stallMinutes: state.settings.taskStallMinutes, nowMs,
+      });
+      state.runningTasks = state.runningTasks.filter(task => task.sessionId !== sessionId).concat(inspectedTasks);
+      updateAlerts("TASK_STALLED", sessionId, alerts);
+      for (const task of inspectedTasks) {
+        if (!task.stalled) nextDelay = Math.min(nextDelay, limitMs - task.stalledMs);
+      }
+      if (!tasks.size) streamedTasks.delete(sessionId);
     }
-    if (disposed) return;
-    const intervalMs = Math.max(5, state.settings.scanIntervalSeconds) * 1000;
-    scanTimer = setInterval(() => {
-      if (!disposed) void runScan("timer");
-    }, intervalMs);
+    if (!disposed && Number.isFinite(nextDelay)) taskDeadline = setTimeout(updateStreamedTasks, nextDelay);
+  }
+
+  function scheduleCacheRefresh(sessionId) {
+    if (!sessionId || !ctx.core?.request) return;
+    cacheSessions.add(sessionId);
+    if (eventDebounceTimer !== null) return;
+    eventDebounceTimer = setTimeout(async () => {
+      eventDebounceTimer = null;
+      const pending = [...cacheSessions];
+      cacheSessions.clear();
+      await Promise.all(pending.map(async id => {
+        try {
+          const turns = await ctx.core.request("cache.turns", { id, sessionId: id, limit: 12 });
+          if (disposed) return;
+          const alert = detectCacheMissSpikeAlert({
+            sessionId: id, sessionTitle: sessionTitle(id), turns,
+            missThresholdPct: state.settings.cacheMissThresholdPct, minInputTokens: state.settings.cacheMinInputTokens,
+          });
+          updateAlerts("CACHE_MISS_SPIKE", id, alert ? [alert] : []);
+        } catch {}
+      }));
+    }, state.settings.scanIntervalSeconds * 1000);
+  }
+
+  function handleActivity(event) {
+    const id = String(event?.session_id || event?.sessionId || "");
+    if (disposed || !id) return;
+    const payload = event.payload || {};
+    const type = event.type;
+    const seq = Number(event._seq ?? event.seq);
+    const stream = event._bootId || "";
+    const last = lastActivity.get(id);
+    if (Number.isFinite(seq)) {
+      if (last?.stream === stream && seq <= last.seq) return;
+      if (lastActivity.size >= 500 && !last) lastActivity.delete(lastActivity.keys().next().value);
+      lastActivity.set(id, { stream, seq });
+    }
+    const publishedAt = parseTimestampMs(payload.at);
+    if (publishedAt > 0 && publishedAt < activatedAt && type !== "task.list" && type !== "task.updated" && type !== "task.ended") return;
+    if (type === "task.list" || type === "task.updated" || type === "task.ended") {
+      const tasks = streamedTasks.get(id) || new Map();
+      const previous = new Map(tasks);
+      if (type === "task.list") tasks.clear();
+      if (payload.taskId) tasks.delete(payload.taskId);
+      for (const task of extractRunningTasks(payload.tasks || [payload])) {
+        const old = previous.get(task.taskId);
+        const progressed = !old || old.status !== task.status || old.phase !== task.phase;
+        tasks.set(task.taskId, { ...task, updatedAt: task.updatedAt || (progressed ? Date.now() : old.updatedAt) });
+      }
+      streamedTasks.set(id, tasks);
+      updateStreamedTasks();
+      return;
+    }
+    if (type === "turn.ended" || type === "turns.failed") scheduleCacheRefresh(id);
+    const boundary = type === "turn.started" || type === "turn.ended" || type === "turns.failed";
+    if (!boundary && type !== "tool.call.started" && type !== "tool.result") return;
+    const tool = payload.toolName;
+    const previous = toolStreaks.get(id);
+    const turn = event.turn_id || event.turnId || previous?.turn || "";
+    if (!boundary && tool && type === "tool.result" && payload.ok === false) {
+      const count = previous?.tool === tool && previous.turn === turn ? previous.count + 1 : 1;
+      const record = { tool, turn, count, anchor: previous?.tool === tool && previous.turn === turn ? previous.anchor : turn || Date.now() };
+      toolStreaks.set(id, record);
+      if (count >= state.settings.toolFailThreshold) {
+        const alertId = `tool_loop:${id}:${tool}`;
+        updateAlerts("TOOL_LOOP", id, [{
+          id: alertId, kind: "TOOL_LOOP", severity: "high", sessionId: id, sessionTitle: sessionTitle(id),
+          toolName: tool, failCount: count, threshold: state.settings.toolFailThreshold,
+          summary: "工具连续调用失败", at: Date.now(), dismissKey: `${alertId}:${record.anchor}`,
+          fingerprint: `${alertId}:${record.anchor}:${count}`,
+        }]);
+      }
+    } else if (boundary || (tool && (type === "tool.result" || (previous && previous.tool !== tool)))) {
+      toolStreaks.delete(id);
+      if (previous || state.alerts.some(alert => alert.kind === "TOOL_LOOP" && alert.sessionId === id)) {
+        updateAlerts("TOOL_LOOP", id, []);
+      }
+    }
   }
 
   function renderAlertCard(doc, alert) {
@@ -2831,16 +2090,16 @@ export async function activate(ctx) {
   }
 
   function renderRightPanel(element) {
+    panelRoot = element;
     const doc = element.ownerDocument || document;
     const host = doc.createElement("div");
     host.style.cssText = "display:flex;flex-direction:column;flex:1 1 auto;min-width:0;min-height:0;height:100%";
-    const shadow = host.attachShadow({ mode: "open" });
-
+    host.classList.add("ekdp-guard-panel");
     const style = doc.createElement("style");
     style.textContent = RIGHT_PANEL_CSS;
 
     const shell = doc.createElement("div");
-    shell.className = "guard-shell";
+    shell.className = "guard-shell ekdp-p-root";
 
     const headEl = doc.createElement("header");
     headEl.className = "guard-head";
@@ -2887,115 +2146,23 @@ export async function activate(ctx) {
 
     bodyEl.append(noticeSlot, alertsSection, inspectedDetails, thresholdDetails, auditDetails);
     shell.append(headEl, stripEl, bodyEl);
-    shadow.append(style, shell);
+    host.append(style, shell);
     element.append(host);
 
-    const stopTheme = observeHostTheme(ctx, doc, scheme => {
-      host.setAttribute("data-scheme", scheme);
-    });
+    const stopTheme = observeHostTheme(ctx, host);
 
-    let lastRenderedSettingsKey = "";
-
-    function renderThresholdsSection(force = false) {
-      const settingsKey = JSON.stringify({
-        s: state.settings,
-        d: state.settingsDraft,
-        dirty: state.settingsDirty,
-        err: state.settingsError,
-        saving: state.savingSettings,
-      });
-      if (!force && settingsKey === lastRenderedSettingsKey) return;
-      const activeEl = shadow.activeElement;
-      const editingNumberInput = Boolean(
-        activeEl
-        && thresholdBody.contains(activeEl)
-        && activeEl.tagName === "INPUT"
-        && activeEl.type !== "checkbox",
+    thresholdSummary.textContent = "护栏设置";
+    function renderThresholdsSection() {
+      thresholdBody.replaceChildren(
+        el(doc, "p", { class: "guard-tip", text: `连续失败 ${state.settings.toolFailThreshold} 次 · 后台任务无进展 ${state.settings.taskStallMinutes} 分钟 · 缓存失效率 ${state.settings.cacheMissThresholdPct}%` }),
+        el(doc, "label", { class: "guard-check-row" }, [
+          el(doc, "span", { text: "高危告警顶部浮条" }),
+          el(doc, "input", { type: "checkbox", checked: state.settings.showFloatingBanner,
+            onChange: e => { void toggleBanner(Boolean(e.target.checked)); } }),
+        ]),
+        ...(ctx.ui?.openSettings ? [el(doc, "button", { type: "button", class: "guard-btn is-xs", text: "打开插件设置",
+          onClick: () => { void ctx.ui.openSettings("plugins"); } })] : []),
       );
-      if (!force && editingNumberInput && !state.settingsError && !state.savingSettings) return;
-      lastRenderedSettingsKey = settingsKey;
-
-      thresholdSummary.replaceChildren(
-        el(doc, "span", { text: "快捷阈值微调" }),
-        el(doc, "span", {
-          class: "guard-sec-sub",
-          text: `每 ${state.settings.scanIntervalSeconds}s 巡检`,
-        }),
-      );
-
-      const numberSpecs = [
-        { key: "toolFailThreshold", label: "工具连续失败次数", bounds: SETTING_BOUNDS.toolFailThreshold },
-        { key: "taskStallMinutes", label: "任务卡死分钟数", bounds: SETTING_BOUNDS.taskStallMinutes },
-        { key: "cacheMissThresholdPct", label: "缓存失效率预警 (%)", bounds: SETTING_BOUNDS.cacheMissThresholdPct },
-        { key: "cacheMinInputTokens", label: "最低输入 Token 基线", bounds: SETTING_BOUNDS.cacheMinInputTokens },
-        { key: "scanIntervalSeconds", label: "巡检间隔 (秒)", bounds: SETTING_BOUNDS.scanIntervalSeconds },
-      ];
-
-      const grid = el(doc, "div", { class: "guard-form-grid" }, numberSpecs.map(spec => {
-        const inputId = `guard-field-${spec.key}`;
-        return el(doc, "div", { class: "guard-field" }, [
-          el(doc, "label", { for: inputId, text: spec.label }),
-          el(doc, "input", {
-            id: inputId,
-            type: "number",
-            class: "guard-input",
-            min: String(spec.bounds.min),
-            max: String(spec.bounds.max),
-            step: "1",
-            value: String(state.settingsDraft[spec.key] ?? state.settings[spec.key]),
-            disabled: state.savingSettings,
-            onInput: e => {
-              state.settingsDraft = { ...state.settingsDraft, [spec.key]: e.target.value };
-              state.settingsDirty = true;
-              state.settingsError = "";
-            },
-          }),
-        ]);
-      }));
-
-      const bannerCheckId = "guard-field-showFloatingBanner";
-      const checkRow = el(doc, "label", { class: "guard-check-row", for: bannerCheckId }, [
-        el(doc, "span", { text: "发现高危告警时弹出顶部浮条" }),
-        el(doc, "input", {
-          id: bannerCheckId,
-          type: "checkbox",
-          checked: Boolean(state.settingsDraft.showFloatingBanner),
-          disabled: state.savingSettings,
-          onChange: e => {
-            state.settingsDraft = { ...state.settingsDraft, showFloatingBanner: Boolean(e.target.checked) };
-            state.settingsDirty = true;
-            state.settingsError = "";
-          },
-        }),
-      ]);
-
-      const errNode = state.settingsError
-        ? el(doc, "div", { class: "guard-notice is-error", role: "alert", text: state.settingsError })
-        : null;
-
-      const actions = el(doc, "div", { class: "guard-actions" }, [
-        el(doc, "button", {
-          type: "button",
-          class: "guard-btn is-primary is-xs",
-          disabled: state.savingSettings,
-          text: state.savingSettings ? "保存中…" : "应用并保存",
-          onClick: () => { void saveQuickSettings(state.settingsDraft); },
-        }),
-        el(doc, "button", {
-          type: "button",
-          class: "guard-btn is-xs",
-          disabled: state.savingSettings,
-          text: "恢复默认",
-          onClick: () => {
-            state.settingsDraft = { ...DEFAULT_SETTINGS };
-            state.settingsDirty = true;
-            state.settingsError = "";
-            renderThresholdsSection(true);
-          },
-        }),
-      ]);
-
-      thresholdBody.replaceChildren(grid, checkRow, ...(errNode ? [errNode] : []), actions);
     }
 
     function draw() {
@@ -3198,7 +2365,7 @@ export async function activate(ctx) {
       }
 
       inspectedBody.replaceChildren(...inspectedNodes);
-      renderThresholdsSection(false);
+      renderThresholdsSection();
 
       auditSummary.replaceChildren(
         el(doc, "span", { text: "告警审计记录" }),
@@ -3240,12 +2407,13 @@ export async function activate(ctx) {
 
     return () => {
       panelRenderers.delete(draw);
+      if (panelRoot === element) panelRoot = null;
       stopTheme();
       host.remove();
     };
   }
 
-  await Promise.all([loadSettingsFromStorage(true), loadAuditFromStorage()]);
+  await Promise.all([loadSettingsFromStorage(), loadAuditFromStorage()]);
   if (disposed) return { status: "disposed", dispose() {} };
 
   if (ctx?.rightPanel?.mount) {
@@ -3255,6 +2423,7 @@ export async function activate(ctx) {
     });
     if (ctx?.plugin?.surface === "popout") {
       panelHandle.open?.();
+      void runScan("open");
     } else if (ctx?.entry?.add) {
       subscriptions.push(
         ctx.entry.add({
@@ -3295,37 +2464,16 @@ export async function activate(ctx) {
     }
   }
 
-  subscriptions.push(
-    safeSubscribe(ctx, "activity", () => {
-      scheduleEventScan();
-    }),
-  );
-  subscriptions.push(
-    safeSubscribe(ctx, "cache", () => {
-      scheduleEventScan();
-    }),
-  );
-
-  const onActiveSession = () => {
-    if (disposed) return;
-    const nextId = getActiveSessionId(ctx);
-    if (nextId !== state.activeSessionId) {
-      state.activeSessionId = nextId;
-      scheduleEventScan();
-    }
-  };
-  globalThis.addEventListener?.("ekd:active-session", onActiveSession);
-
-  restartScanTimer();
-  void runScan("startup");
+  subscriptions.push(safeSubscribe(ctx, "activity", handleActivity));
+  const onFocus = () => { void loadSettingsFromStorage().then(() => {
+    if (!disposed) { updateStreamedTasks(); notifyUI(); }
+  }); };
+  globalThis.addEventListener?.("focus", onFocus);
 
   function dispose() {
     if (disposed) return;
     disposed = true;
-    if (scanTimer) {
-      clearInterval(scanTimer);
-      scanTimer = null;
-    }
+    clearTimeout(taskDeadline);
     if (eventDebounceTimer) {
       clearTimeout(eventDebounceTimer);
       eventDebounceTimer = null;
@@ -3334,7 +2482,11 @@ export async function activate(ctx) {
       clearTimeout(noticeTimer);
       noticeTimer = null;
     }
-    globalThis.removeEventListener?.("ekd:active-session", onActiveSession);
+    globalThis.removeEventListener?.("focus", onFocus);
+    streamedTasks.clear();
+    toolStreaks.clear();
+    lastActivity.clear();
+    cacheSessions.clear();
     for (const sub of subscriptions.splice(0, subscriptions.length)) {
       try { sub?.dispose?.(); } catch {}
     }

@@ -193,15 +193,6 @@ export function normalizeDirectoryPath(raw) {
   return stack.length > 0 ? stack.join("/") : "";
 }
 
-function hasParentTraversal(raw) {
-  const trimmed = String(raw ?? "").trim();
-  if (!trimmed) return false;
-  if (isWindowsPath(trimmed)) {
-    return trimmed.replace(/[\\/]+/g, "/").split("/").some(seg => seg === "..");
-  }
-  return trimmed.split("/").some(seg => seg === "..");
-}
-
 function displayBasename(rawPath) {
   const trimmed = String(rawPath ?? "").trim().replace(/[\\/]+$/, "");
   if (!trimmed) return "";
@@ -846,12 +837,37 @@ export function computeProfileDiff(profile, live) {
   };
 }
 
+const SHARED_CLASSES = {
+  "pf-title": "ekdp-p-title",
+  "pf-btn": "ekdp-p-btn ekdp-p-btn-sm",
+  "pf-icon-btn": "ekdp-kit-icon-btn",
+  "pf-card": "ekdp-p-card",
+  "pf-mono": "ekdp-p-mono",
+  "pf-empty": "ekdp-p-empty",
+  "pf-input": "ekdp-p-input",
+  "pf-select": "ekdp-p-select",
+  "pf-textarea": "ekdp-p-textarea",
+  "pf-f-btn": "ekdp-p-btn ekdp-p-btn-sm",
+};
+
+function surfaceClasses(value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
+  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
+    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+
 function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value === undefined || value === null || value === false) continue;
     if (key === "class") {
-      node.className = String(value);
+      node.className = surfaceClasses(value);
     } else if (key === "text") {
       node.textContent = String(value);
     } else if (key === "disabled") {
@@ -901,55 +917,15 @@ function createSvg(doc, paths, size = 15) {
   return svg;
 }
 
-function detectColorScheme(ctx, doc) {
-  try {
-    const scheme = ctx?.ui?.theme?.()?.scheme;
-    if (scheme === "dark" || scheme === "light") return scheme;
-  } catch {
-    // ignore theme read errors
-  }
-  const htmlScheme =
-    doc?.documentElement?.getAttribute?.("data-color-scheme")
-    || doc?.documentElement?.getAttribute?.("data-theme")
-    || doc?.querySelector?.(".ekd-root")?.getAttribute?.("data-color-scheme");
-  if (htmlScheme === "dark" || htmlScheme === "light") return htmlScheme;
-  if (typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(prefers-color-scheme: dark)").matches) {
-    return "dark";
-  }
-  return "light";
-}
-
-function observeHostTheme(ctx, doc, applyScheme) {
-  const sync = () => applyScheme(detectColorScheme(ctx, doc));
-  sync();
-  const cleanups = [];
-  if (typeof MutationObserver === "function" && doc?.documentElement) {
-    const observer = new MutationObserver(sync);
-    observer.observe(doc.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-color-scheme", "data-theme", "class"],
-    });
-    const ekdRoot = doc.querySelector?.(".ekd-root");
-    if (ekdRoot) {
-      observer.observe(ekdRoot, {
-        attributes: true,
-        attributeFilter: ["data-color-scheme", "data-theme", "class"],
-      });
-    }
-    cleanups.push(() => observer.disconnect());
-  }
-  if (typeof globalThis.matchMedia === "function") {
-    const mq = globalThis.matchMedia("(prefers-color-scheme: dark)");
-    if (typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", sync);
-      cleanups.push(() => mq.removeEventListener("change", sync));
-    }
-  }
-  return () => {
-    for (const fn of cleanups) {
-      try { fn(); } catch {}
-    }
+function observeHostTheme(ctx, root) {
+  const applyTheme = theme => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
   };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
 }
 
 function getActiveSessionId(ctx, eventDetail = null) {
@@ -986,18 +962,6 @@ function extractSessionCwd(item) {
     if (typeof val === "string" && val.trim()) return val.trim();
   }
   return "";
-}
-
-function safeSubscribe(ctx, scope, handler) {
-  if (!ctx?.events?.on) return { dispose() {} };
-  try {
-    const sub = ctx.events.on(scope, handler);
-    if (sub && typeof sub.dispose === "function") return sub;
-    if (typeof sub === "function") return { dispose: sub };
-  } catch {
-    // scope not granted or unavailable
-  }
-  return { dispose() {} };
 }
 
 function broadcastConfigEvents(poolRes, rulesRes, anyChanged) {
@@ -1047,933 +1011,121 @@ function createSwitchButton(doc, { checked, label, description, disabled = false
 }
 
 const RIGHT_PANEL_CSS = `
-:host {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  color-scheme: light;
-  --pf-bg: var(--color-bg, #ffffff);
-  --pf-surface: var(--color-surface, #ffffff);
-  --pf-surface-2: var(--color-bg-secondary, #f5f5f5);
-  --pf-text: var(--color-text, rgba(0, 0, 0, 0.9));
-  --pf-muted: var(--color-text-muted, #626262);
-  --pf-line: var(--color-line, rgba(0, 0, 0, 0.1));
-  --pf-border: var(--color-border, rgba(0, 0, 0, 0.14));
-  --pf-hover: var(--color-hover, rgba(0, 0, 0, 0.05));
-  --pf-accent: var(--blue, var(--color-accent, #1783ff));
-  --pf-ok: var(--color-success, #16a34a);
-  --pf-warn: var(--color-warning, #d97706);
-  --pf-danger: var(--color-danger, #dc2626);
-  --pf-font: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);
-  --pf-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
-  color: var(--pf-text);
-  font: 13px/1.5 var(--pf-font);
-}
-
-:host([data-scheme="dark"]) {
-  color-scheme: dark;
-  --pf-bg: var(--color-bg, #121212);
-  --pf-surface: var(--color-surface, #1f1f1f);
-  --pf-surface-2: var(--color-bg-secondary, #1a1a1a);
-  --pf-text: var(--color-text, rgba(255, 255, 255, 0.84));
-  --pf-muted: var(--color-text-muted, #9a9a9a);
-  --pf-line: var(--color-line, rgba(255, 255, 255, 0.12));
-  --pf-border: var(--color-border, rgba(255, 255, 255, 0.16));
-  --pf-hover: var(--color-hover, rgba(255, 255, 255, 0.06));
-  --pf-accent: var(--blue, var(--color-accent, #1a88ff));
-  --pf-ok: var(--color-success, #4ade80);
-  --pf-warn: var(--color-warning, #fbbf24);
-  --pf-danger: var(--color-danger, #f87171);
-}
-
-* { box-sizing: border-box; }
-
-.pf-shell {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  background: var(--pf-bg);
-  -webkit-app-region: no-drag;
-}
-
-button, input, select, textarea, summary {
-  -webkit-app-region: no-drag;
-  font-family: inherit;
-}
-
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
-  outline: 2px solid var(--pf-accent);
-  outline-offset: 1px;
-}
-
-.pf-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--pf-line);
-  background: var(--pf-bg);
-  flex-shrink: 0;
-}
-
-.pf-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.pf-head-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--pf-accent);
-  flex-shrink: 0;
-}
-
-.pf-title-wrap {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.pf-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pf-sub {
-  font-size: 11.5px;
-  color: var(--pf-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pf-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.pf-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 14px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.pf-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--pf-border);
-  border-radius: 6px;
-  background: var(--pf-surface);
-  color: var(--pf-text);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-.pf-btn:hover:not(:disabled) {
-  background: var(--pf-hover);
-}
-
-.pf-btn:disabled {
-  opacity: 0.52;
-  cursor: not-allowed;
-}
-
-.pf-btn.is-primary {
-  border-color: var(--pf-accent);
-  background: var(--pf-accent);
-  color: #ffffff;
-}
-
-.pf-btn.is-primary:hover:not(:disabled) {
-  background: var(--pf-accent);
-  filter: brightness(0.95);
-}
-
-.pf-btn.is-danger {
-  border-color: var(--pf-danger);
-  background: var(--pf-danger);
-  color: #ffffff;
-}
-
-.pf-btn.is-danger:hover:not(:disabled) {
-  background: var(--pf-danger);
-  filter: brightness(0.94);
-}
-
-.pf-btn.is-ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--pf-muted);
-  padding: 0 7px;
-}
-
-.pf-btn.is-ghost:hover:not(:disabled) {
-  background: var(--pf-hover);
-  color: var(--pf-text);
-}
-
-.pf-btn.is-ghost-danger {
-  border-color: transparent;
-  background: transparent;
-  color: var(--pf-danger);
-  padding: 0 7px;
-}
-
-.pf-btn.is-ghost-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--pf-danger) 12%, transparent);
-}
-
-.pf-btn.is-xs {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 11.5px;
-}
-
-.pf-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 1px solid var(--pf-border);
-  border-radius: 6px;
-  background: var(--pf-surface);
-  color: var(--pf-muted);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.pf-icon-btn:hover:not(:disabled) {
-  background: var(--pf-hover);
-  color: var(--pf-text);
-}
-
-.pf-icon-btn:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
-
-.pf-icon-btn.is-danger:hover:not(:disabled) {
-  color: var(--pf-danger);
-  border-color: color-mix(in srgb, var(--pf-danger) 45%, var(--pf-border));
-}
-
-.pf-card {
-  border: 1px solid var(--pf-line);
-  border-radius: 8px;
-  background: var(--pf-surface);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pf-card.is-matched {
-  border-color: color-mix(in srgb, var(--pf-accent) 48%, var(--pf-line));
-}
-
-.pf-card.is-sunken {
-  background: var(--pf-surface-2);
-}
-
-.pf-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pf-card-title-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.pf-card-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--pf-text);
-  word-break: break-word;
-}
-
-.pf-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  background: var(--pf-surface-2);
-  color: var(--pf-muted);
-  border: 1px solid var(--pf-line);
-}
-
-.pf-pill.is-accent {
-  background: color-mix(in srgb, var(--pf-accent) 13%, transparent);
-  color: var(--pf-accent);
-  border-color: color-mix(in srgb, var(--pf-accent) 30%, transparent);
-}
-
-.pf-pill.is-ok {
-  background: color-mix(in srgb, var(--pf-ok) 13%, transparent);
-  color: var(--pf-ok);
-  border-color: color-mix(in srgb, var(--pf-ok) 30%, transparent);
-}
-
-.pf-pill.is-warn {
-  background: color-mix(in srgb, var(--pf-warn) 14%, transparent);
-  color: var(--pf-warn);
-  border-color: color-mix(in srgb, var(--pf-warn) 32%, transparent);
-}
-
-.pf-pill.is-danger {
-  background: color-mix(in srgb, var(--pf-danger) 14%, transparent);
-  color: var(--pf-danger);
-  border-color: color-mix(in srgb, var(--pf-danger) 32%, transparent);
-}
-
-.pf-mono {
-  font-family: var(--pf-mono);
-  font-size: 11.5px;
-  word-break: break-all;
-}
-
-.pf-path-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--pf-muted);
-  font-size: 11.5px;
-  min-width: 0;
-}
-
-.pf-path-text {
-  font-family: var(--pf-mono);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.pf-note {
-  margin: 0;
-  font-size: 12px;
-  color: var(--pf-muted);
-  word-break: break-word;
-}
-
-.pf-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.pf-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: var(--pf-surface-2);
-  color: var(--pf-text);
-  font-size: 11.5px;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pf-chip-label {
-  color: var(--pf-muted);
-}
-
-.pf-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding-top: 2px;
-}
-
-.pf-spacer {
-  flex: 1 1 auto;
-}
-
-.pf-banner {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 9px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--pf-line);
-  background: var(--pf-surface-2);
-  font-size: 12px;
-}
-
-.pf-banner.is-ok {
-  border-color: color-mix(in srgb, var(--pf-ok) 40%, var(--pf-line));
-  background: color-mix(in srgb, var(--pf-ok) 9%, var(--pf-surface));
-}
-
-.pf-banner.is-warn {
-  border-color: color-mix(in srgb, var(--pf-warn) 45%, var(--pf-line));
-  background: color-mix(in srgb, var(--pf-warn) 10%, var(--pf-surface));
-}
-
-.pf-banner.is-danger {
-  border-color: color-mix(in srgb, var(--pf-danger) 48%, var(--pf-line));
-  background: color-mix(in srgb, var(--pf-danger) 10%, var(--pf-surface));
-}
-
-.pf-banner-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-weight: 600;
-}
-
-.pf-banner-msg {
-  margin: 0;
-  color: var(--pf-text);
-  word-break: break-word;
-}
-
-.pf-switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.pf-switch-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.pf-switch-label {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--pf-text);
-}
-
-.pf-switch-desc {
-  font-size: 11.5px;
-  color: var(--pf-muted);
-  line-height: 1.4;
-}
-
-.pf-switch {
-  position: relative;
-  width: 34px;
-  height: 20px;
-  padding: 2px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--pf-border);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 140ms ease;
-}
-
-.pf-switch.is-on {
-  background: var(--pf-accent);
-}
-
-.pf-switch:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.pf-switch-thumb {
-  display: block;
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  background: #ffffff;
-  transform: translateX(0);
-  transition: transform 140ms ease;
-}
-
-.pf-switch.is-on .pf-switch-thumb {
-  transform: translateX(14px);
-}
-
-.pf-empty {
-  border: 1px dashed var(--pf-border);
-  border-radius: 8px;
-  padding: 22px 16px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  background: var(--pf-surface-2);
-}
-
-.pf-empty-title {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
-}
-
-.pf-empty-desc {
-  margin: 0;
-  font-size: 12px;
-  color: var(--pf-muted);
-  max-width: 320px;
-}
-
-.pf-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.pf-label {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--pf-muted);
-}
-
-.pf-hint {
-  font-size: 11px;
-  color: var(--pf-muted);
-  line-height: 1.4;
-}
-
-.pf-error-text {
-  font-size: 11.5px;
-  color: var(--pf-danger);
-}
-
-.pf-input, .pf-select, .pf-textarea {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid var(--pf-border);
-  border-radius: 6px;
-  background: var(--pf-bg);
-  color: var(--pf-text);
-  font-size: 12.5px;
-  padding: 5px 8px;
-}
-
-.pf-input, .pf-select {
-  height: 30px;
-}
-
-.pf-textarea {
-  min-height: 54px;
-  resize: vertical;
-  line-height: 1.45;
-}
-
-.pf-input.is-invalid {
-  border-color: var(--pf-danger);
-}
-
-.pf-input-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.pf-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.pf-sub-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.pf-sub-item {
-  border: 1px solid var(--pf-line);
-  border-radius: 6px;
-  background: var(--pf-surface-2);
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.pf-sub-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.pf-rank {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 5px;
-  background: var(--pf-surface);
-  border: 1px solid var(--pf-line);
-  font-family: var(--pf-mono);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.pf-diff-box {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--pf-surface-2);
-  font-size: 12px;
-}
-
-.pf-diff-row {
-  display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
-  gap: 6px;
-  align-items: baseline;
-}
-
-.pf-diff-k {
-  color: var(--pf-muted);
-  font-size: 11.5px;
-}
-
-.pf-diff-v {
-  color: var(--pf-text);
-  word-break: break-word;
-}
-
-.pf-rule-preview {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 4px 6px;
-  border-radius: 5px;
-  background: var(--pf-surface);
-  border: 1px solid var(--pf-line);
-  font-size: 11.5px;
-}
-
-.pf-step-row {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--pf-line);
-  background: var(--pf-surface-2);
-}
-
-.pf-step-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.pf-step-detail {
-  font-size: 11.5px;
-  color: var(--pf-muted);
-  word-break: break-word;
-}
-
-.pf-details {
-  border: 1px solid var(--pf-line);
-  border-radius: 8px;
-  background: var(--pf-surface);
-  overflow: hidden;
-}
-
-.pf-details > summary {
-  list-style: none;
-  cursor: pointer;
-  padding: 9px 11px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  background: var(--pf-surface-2);
-  user-select: none;
-}
-
-.pf-details > summary::-webkit-details-marker {
-  display: none;
-}
-
-.pf-details-body {
-  padding: 10px 11px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  border-top: 1px solid var(--pf-line);
-}
-
-.pf-history-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 7px 9px;
-  border-radius: 6px;
-  background: var(--pf-surface-2);
-  font-size: 11.5px;
-}
-
-.pf-history-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.pf-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 10px 14px;
-  border-top: 1px solid var(--pf-line);
-  background: var(--pf-bg);
-  flex-shrink: 0;
-}
-
+.ekdp-profiles-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }
+.ekdp-profiles-panel[data-scheme="dark"] { color-scheme: dark; }
+:where(.ekdp-profiles-panel) * { box-sizing: border-box; }
+:where(.ekdp-profiles-panel) .pf-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; }
+:where(.ekdp-profiles-panel) button, :where(.ekdp-profiles-panel) input, :where(.ekdp-profiles-panel) select, :where(.ekdp-profiles-panel) textarea, :where(.ekdp-profiles-panel) summary { -webkit-app-region: no-drag; font-family: inherit; }
+:where(.ekdp-profiles-panel) button:focus-visible, :where(.ekdp-profiles-panel) input:focus-visible, :where(.ekdp-profiles-panel) select:focus-visible, :where(.ekdp-profiles-panel) textarea:focus-visible, :where(.ekdp-profiles-panel) summary:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-profiles-panel) .pf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; }
+:where(.ekdp-profiles-panel) .pf-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+:where(.ekdp-profiles-panel) .pf-head-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--ekdp-accent); flex-shrink: 0; }
+:where(.ekdp-profiles-panel) .pf-title-wrap { display: flex; flex-direction: column; min-width: 0; }
+:where(.ekdp-profiles-panel) .pf-title { line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-profiles-panel) .pf-sub { font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-profiles-panel) .pf-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+:where(.ekdp-profiles-panel) .pf-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+:where(.ekdp-profiles-panel) .pf-btn.is-primary { border-color: var(--ekdp-accent); }
+:where(.ekdp-profiles-panel) .pf-btn.is-primary:hover:not(:disabled) { filter: brightness(0.95); }
+:where(.ekdp-profiles-panel) .pf-btn.is-danger { border-color: var(--ekdp-danger); }
+:where(.ekdp-profiles-panel) .pf-btn.is-danger:hover:not(:disabled) { filter: brightness(0.94); }
+:where(.ekdp-profiles-panel) .pf-btn.is-ghost { border-color: transparent; }
+:where(.ekdp-profiles-panel) .pf-btn.is-ghost-danger { border-color: transparent; }
+:where(.ekdp-profiles-panel) .pf-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }
+:where(.ekdp-profiles-panel) .pf-icon-btn.is-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, var(--ekdp-border)); }
+:where(.ekdp-profiles-panel) .pf-card { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+:where(.ekdp-profiles-panel) .pf-card.is-matched { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, var(--ekdp-line)); }
+:where(.ekdp-profiles-panel) .pf-card.is-sunken { background: var(--ekdp-bg-secondary); }
+:where(.ekdp-profiles-panel) .pf-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+:where(.ekdp-profiles-panel) .pf-card-title-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+:where(.ekdp-profiles-panel) .pf-card-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-word; }
+:where(.ekdp-profiles-panel) .pf-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; white-space: nowrap; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); border: 1px solid var(--ekdp-line); }
+:where(.ekdp-profiles-panel) .pf-pill.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); border-color: color-mix(in srgb, var(--ekdp-accent) 30%, transparent); }
+:where(.ekdp-profiles-panel) .pf-pill.is-ok { background: color-mix(in srgb, var(--ekdp-success) 13%, transparent); color: var(--ekdp-success); border-color: color-mix(in srgb, var(--ekdp-success) 30%, transparent); }
+:where(.ekdp-profiles-panel) .pf-pill.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 14%, transparent); color: var(--ekdp-warning); border-color: color-mix(in srgb, var(--ekdp-warning) 32%, transparent); }
+:where(.ekdp-profiles-panel) .pf-pill.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger); border-color: color-mix(in srgb, var(--ekdp-danger) 32%, transparent); }
+:where(.ekdp-profiles-panel) .pf-mono { font-family: var(--ekdp-font-mono); font-size: 11.5px; word-break: break-all; }
+:where(.ekdp-profiles-panel) .pf-path-line { display: flex; align-items: center; gap: 6px; color: var(--ekdp-text-muted); font-size: 11.5px; min-width: 0; }
+:where(.ekdp-profiles-panel) .pf-path-text { font-family: var(--ekdp-font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
+:where(.ekdp-profiles-panel) .pf-note { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); word-break: break-word; }
+:where(.ekdp-profiles-panel) .pf-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+:where(.ekdp-profiles-panel) .pf-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-size: 11.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.ekdp-profiles-panel) .pf-chip-label { color: var(--ekdp-text-muted); }
+:where(.ekdp-profiles-panel) .pf-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; }
+:where(.ekdp-profiles-panel) .pf-spacer { flex: 1 1 auto; }
+:where(.ekdp-profiles-panel) .pf-banner { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 12px; }
+:where(.ekdp-profiles-panel) .pf-banner.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 40%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-success) 9%, var(--ekdp-surface)); }
+:where(.ekdp-profiles-panel) .pf-banner.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 45%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }
+:where(.ekdp-profiles-panel) .pf-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 48%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }
+:where(.ekdp-profiles-panel) .pf-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+:where(.ekdp-profiles-panel) .pf-banner-msg { margin: 0; color: var(--ekdp-text); word-break: break-word; }
+:where(.ekdp-profiles-panel) .pf-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+:where(.ekdp-profiles-panel) .pf-switch-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+:where(.ekdp-profiles-panel) .pf-switch-label { font-size: 12.5px; font-weight: 500; color: var(--ekdp-text); }
+:where(.ekdp-profiles-panel) .pf-switch-desc { font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.4; }
+:where(.ekdp-profiles-panel) .pf-switch { position: relative; width: 34px; height: 20px; padding: 2px; border: 0; border-radius: 999px; background: var(--ekdp-border); cursor: pointer; flex-shrink: 0; transition: background-color 140ms ease; }
+:where(.ekdp-profiles-panel) .pf-switch.is-on { background: var(--ekdp-accent); }
+:where(.ekdp-profiles-panel) .pf-switch:disabled { opacity: 0.5; cursor: not-allowed; }
+:where(.ekdp-profiles-panel) .pf-switch-thumb { display: block; width: 16px; height: 16px; border-radius: 999px; background: #ffffff; transform: translateX(0); transition: transform 140ms ease; }
+:where(.ekdp-profiles-panel) .pf-switch.is-on .pf-switch-thumb { transform: translateX(14px); }
+:where(.ekdp-profiles-panel) .pf-empty { padding: 22px 16px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+:where(.ekdp-profiles-panel) .pf-empty-title { margin: 0; font-size: 13.5px; font-weight: 600; }
+:where(.ekdp-profiles-panel) .pf-empty-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); max-width: 320px; }
+:where(.ekdp-profiles-panel) .pf-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+:where(.ekdp-profiles-panel) .pf-label { font-size: 11.5px; font-weight: 500; color: var(--ekdp-text-muted); }
+:where(.ekdp-profiles-panel) .pf-hint { font-size: 11px; color: var(--ekdp-text-muted); line-height: 1.4; }
+:where(.ekdp-profiles-panel) .pf-error-text { font-size: 11.5px; color: var(--ekdp-danger); }
+:where(.ekdp-profiles-panel) .pf-input, :where(.ekdp-profiles-panel) .pf-select, :where(.ekdp-profiles-panel) .pf-textarea { width: 100%; min-width: 0; padding: 5px 8px; }
+:where(.ekdp-profiles-panel) .pf-input, :where(.ekdp-profiles-panel) .pf-select { height: 30px; }
+:where(.ekdp-profiles-panel) .pf-textarea { min-height: 54px; resize: vertical; }
+:where(.ekdp-profiles-panel) .pf-input.is-invalid { border-color: var(--ekdp-danger); }
+:where(.ekdp-profiles-panel) .pf-input-row { display: flex; align-items: center; gap: 6px; }
+:where(.ekdp-profiles-panel) .pf-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+:where(.ekdp-profiles-panel) .pf-sub-list { display: flex; flex-direction: column; gap: 6px; }
+:where(.ekdp-profiles-panel) .pf-sub-item { border: 1px solid var(--ekdp-line); border-radius: 6px; background: var(--ekdp-bg-secondary); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+:where(.ekdp-profiles-panel) .pf-sub-item-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+:where(.ekdp-profiles-panel) .pf-rank { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 6px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); border: 1px solid var(--ekdp-line); font-family: var(--ekdp-font-mono); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+:where(.ekdp-profiles-panel) .pf-diff-box { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-size: 12px; }
+:where(.ekdp-profiles-panel) .pf-diff-row { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 6px; align-items: baseline; }
+:where(.ekdp-profiles-panel) .pf-diff-k { color: var(--ekdp-text-muted); font-size: 11.5px; }
+:where(.ekdp-profiles-panel) .pf-diff-v { color: var(--ekdp-text); word-break: break-word; }
+:where(.ekdp-profiles-panel) .pf-rule-preview { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 6px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); border: 1px solid var(--ekdp-line); font-size: 11.5px; }
+:where(.ekdp-profiles-panel) .pf-step-row { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }
+:where(.ekdp-profiles-panel) .pf-step-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 500; }
+:where(.ekdp-profiles-panel) .pf-step-detail { font-size: 11.5px; color: var(--ekdp-text-muted); word-break: break-word; }
+:where(.ekdp-profiles-panel) .pf-details { border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-surface); overflow: hidden; }
+:where(.ekdp-profiles-panel) .pf-details > summary { list-style: none; cursor: pointer; padding: 9px 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; background: var(--ekdp-bg-secondary); user-select: none; }
+:where(.ekdp-profiles-panel) .pf-details > summary::-webkit-details-marker { display: none; }
+:where(.ekdp-profiles-panel) .pf-details-body { padding: 10px 11px; display: flex; flex-direction: column; gap: 7px; border-top: 1px solid var(--ekdp-line); }
+:where(.ekdp-profiles-panel) .pf-history-item { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-size: 11.5px; }
+:where(.ekdp-profiles-panel) .pf-history-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+:where(.ekdp-profiles-panel) .pf-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; }
 @media (prefers-reduced-motion: reduce) {
-  .pf-btn, .pf-switch, .pf-switch-thumb {
-    transition: none !important;
-  }
+  :where(.ekdp-profiles-panel) .pf-btn, :where(.ekdp-profiles-panel) .pf-switch, :where(.ekdp-profiles-panel) .pf-switch-thumb { transition: none !important; }
 }
 `;
 
 const FLOATING_PROMPT_CSS = `
-:host {
-  all: initial;
-  position: fixed;
-  top: 52px;
-  right: 16px;
-  z-index: 2147482900;
-  max-width: min(390px, calc(100vw - 32px));
-  pointer-events: none;
-  color-scheme: light;
-  --pf-bg: var(--color-surface, #ffffff);
-  --pf-surface-2: var(--color-bg-secondary, #f5f5f5);
-  --pf-text: var(--color-text, rgba(0, 0, 0, 0.9));
-  --pf-muted: var(--color-text-muted, #626262);
-  --pf-border: var(--color-border, rgba(0, 0, 0, 0.14));
-  --pf-hover: var(--color-hover, rgba(0, 0, 0, 0.05));
-  --pf-accent: var(--blue, var(--color-accent, #1783ff));
-  --pf-font: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);
-  --pf-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
-  font: 12.5px/1.45 var(--pf-font);
-  color: var(--pf-text);
-}
-
-:host([data-scheme="dark"]) {
-  color-scheme: dark;
-  --pf-bg: var(--color-surface, #1f1f1f);
-  --pf-surface-2: var(--color-bg-secondary, #2a2a2a);
-  --pf-text: var(--color-text, rgba(255, 255, 255, 0.88));
-  --pf-muted: var(--color-text-muted, #a3a3a3);
-  --pf-border: var(--color-border, rgba(255, 255, 255, 0.16));
-  --pf-hover: var(--color-hover, rgba(255, 255, 255, 0.08));
-  --pf-accent: var(--blue, var(--color-accent, #1a88ff));
-}
-
-* { box-sizing: border-box; }
-
-.pf-float-card {
-  pointer-events: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--pf-accent) 40%, var(--pf-border));
-  border-left: 3px solid var(--pf-accent);
-  background: var(--pf-bg);
-  color: var(--pf-text);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
-  -webkit-app-region: no-drag;
-}
-
-.pf-float-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pf-float-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-weight: 600;
-  font-size: 12.5px;
-}
-
-.pf-float-icon {
-  display: inline-flex;
-  color: var(--pf-accent);
-  flex-shrink: 0;
-}
-
-.pf-float-title {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pf-float-sub {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--pf-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pf-float-chips {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.pf-float-chip {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--pf-surface-2);
-  color: var(--pf-text);
-  font-size: 11px;
-}
-
-.pf-float-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding-top: 1px;
-}
-
-button {
-  -webkit-app-region: no-drag;
-  font-family: inherit;
-  cursor: pointer;
-}
-
-button:focus-visible {
-  outline: 2px solid var(--pf-accent);
-  outline-offset: 1px;
-}
-
-.pf-f-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 25px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--pf-border);
-  background: transparent;
-  color: var(--pf-text);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.pf-f-btn:hover:not(:disabled) {
-  background: var(--pf-hover);
-}
-
-.pf-f-btn.is-primary {
-  border-color: var(--pf-accent);
-  background: var(--pf-accent);
-  color: #ffffff;
-}
-
-.pf-f-btn.is-primary:hover:not(:disabled) {
-  background: var(--pf-accent);
-  filter: brightness(0.95);
-}
-
-.pf-f-btn.is-ghost {
-  border-color: transparent;
-  color: var(--pf-muted);
-  padding: 0 7px;
-}
-
-.pf-f-btn.is-ghost:hover:not(:disabled) {
-  color: var(--pf-text);
-  background: var(--pf-hover);
-}
-
-.pf-f-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--pf-muted);
-  flex-shrink: 0;
-}
-
-.pf-f-close:hover {
-  background: var(--pf-hover);
-  color: var(--pf-text);
-}
+.ekdp-profiles-banner { all: initial; position: fixed; top: 52px; right: 16px; z-index: 2147482900; max-width: min(390px, calc(100vw - 32px)); pointer-events: none; color-scheme: light; font: 12.5px/1.45 var(--ekdp-font-ui); color: var(--ekdp-text); }
+.ekdp-profiles-banner[data-scheme="dark"] { color-scheme: dark; }
+:where(.ekdp-profiles-banner) * { box-sizing: border-box; }
+:where(.ekdp-profiles-banner) .pf-float-card { pointer-events: auto; display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 40%, var(--ekdp-border)); border-color: color-mix(in srgb, var(--ekdp-accent) 42%, var(--ekdp-line)); background: var(--ekdp-bg); color: var(--ekdp-text); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); -webkit-app-region: no-drag; }
+:where(.ekdp-profiles-banner) .pf-float-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+:where(.ekdp-profiles-banner) .pf-float-head { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; font-size: 12.5px; }
+:where(.ekdp-profiles-banner) .pf-float-icon { display: inline-flex; color: var(--ekdp-accent); flex-shrink: 0; }
+:where(.ekdp-profiles-banner) .pf-float-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-profiles-banner) .pf-float-sub { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-profiles-banner) .pf-float-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+:where(.ekdp-profiles-banner) .pf-float-chip { padding: 1px 6px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-size: 11px; }
+:where(.ekdp-profiles-banner) .pf-float-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 1px; }
+:where(.ekdp-profiles-banner) button { -webkit-app-region: no-drag; font-family: inherit; cursor: pointer; }
+:where(.ekdp-profiles-banner) button:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-profiles-banner) .pf-f-btn { display: inline-flex; align-items: center; justify-content: center; height: 25px; padding: 0 9px; white-space: nowrap; }
+:where(.ekdp-profiles-banner) .pf-f-btn.is-primary { border-color: var(--ekdp-accent); }
+:where(.ekdp-profiles-banner) .pf-f-btn.is-primary:hover:not(:disabled) { filter: brightness(0.95); }
+:where(.ekdp-profiles-banner) .pf-f-btn.is-ghost { border-color: transparent; padding: 0 7px; }
+:where(.ekdp-profiles-banner) .pf-f-close { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-muted); flex-shrink: 0; }
+:where(.ekdp-profiles-banner) .pf-f-close:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
 `;
 
 export async function activate(ctx) {
@@ -2324,19 +1476,17 @@ export async function activate(ctx) {
 
       const host = doc.createElement("div");
       host.setAttribute("data-ekdp-profiles-banner", "true");
-      const shadow = host.attachShadow({ mode: "open" });
+      host.classList.add("ekdp-profiles-banner");
       const style = doc.createElement("style");
       style.textContent = FLOATING_PROMPT_CSS;
       const card = doc.createElement("div");
       card.className = "pf-float-card";
       card.setAttribute("role", "status");
       card.setAttribute("aria-live", "polite");
-      shadow.append(style, card);
+      host.append(style, card);
       container.append(host);
 
-      const stopTheme = observeHostTheme(ctx, doc, scheme => {
-        host.setAttribute("data-scheme", scheme);
-      });
+      const stopTheme = observeHostTheme(ctx, host);
 
       const render = data => {
         if (disposed || !data) return;
@@ -2973,9 +2123,6 @@ export async function activate(ctx) {
       : "";
     let poolSyncRes = (!isRollback && prevRun?.poolSyncRes) ? prevRun.poolSyncRes : null;
     let rulesSyncRes = (!isRollback && prevRun?.rulesSyncRes) ? prevRun.rulesSyncRes : null;
-    let anySucceeded = steps.some(s => s.status === "ok");
-    // M1：已成功步骤的回退基线在首次成功时锁定。任何重试都不得改写它。
-    let defaultModelEverSucceeded = steps.some(s => s.key === "defaultModel" && s.status === "ok");
 
     run.preApplyCapture = preApplyCapture;
     run.appliedDefaultModel = appliedDefaultModel;
@@ -2999,44 +2146,12 @@ export async function activate(ctx) {
 
       try {
         if (step.key === "defaultModel") {
-          // M1：区分已成功与未成功步骤的回退基线。
-          // - 首次进入该步骤（未捕获过）：读最新配置捕获原值，作为回退基线；
-          // - 上一轮已成功（applyDefaultModel 已置位）：保留首次写入前捕获的
-          //   原值，不因重试改写；
-          // - 上一轮未成功（冲突/失败后重试）：本次提交所用 revision 对应的
-          //   实际原值刷新回退基线，绝不用过期的首次失败捕获值覆写外部更新。
-          if (!isRollback && !preApplyCapture.applyDefaultModel) {
-            let beforeModel = previewSnapshot?.defaultModelBaseline || state.live?.defaultModel || "";
-            try {
-              const latestCfg = await ctx.core.request("config.get");
-              if (disposed) return;
-              const liveSnap = normalizeLiveConfigSnapshot(latestCfg, null, null);
-              beforeModel = liveSnap.defaultModel;
-            } catch {
-              // 读取失败时退回预览快照基线
-            }
-            // 无论默认模型当前是有值还是被外部清空为 ""，都按真实状态记录
-            // 回退快照，不漏记也不默填。
-            preApplyCapture.applyDefaultModel = true;
-            preApplyCapture.defaultModel = beforeModel;
-          }
-          // 提交前重新读取最新配置，核对默认模型是否仍与预览基线一致；
-          // 不一致（包括已被外部清空为 ""）立即中止写入报冲突，绝不静默覆写。
-          // 预览快照尚未冻结（openInspect 异步 freeze 未落地）时，以刚才
-          // preApplyCapture 读取的真实值作基线，同样不允许静默覆写。
-          // M1：defaultModel 成功过（含之前轮次）后，回退基线锁定为首次
-          // 写入前捕获的原值，重试绝不改写；仅在从未成功的重试路径上，
-          // 以本次提交核对通过的真实基线刷新回退目标。
           if (!isRollback) {
             try {
               const confirmCfg = await ctx.core.request("config.get");
               if (disposed) return;
               const confirmSnap = normalizeLiveConfigSnapshot(confirmCfg, null, null);
-              const baseline = previewSnapshot
-                ? previewSnapshot.defaultModelBaseline
-                : preApplyCapture.applyDefaultModel
-                  ? preApplyCapture.defaultModel
-                  : confirmSnap.defaultModel;
+              const baseline = previewSnapshot?.defaultModelBaseline ?? confirmSnap.defaultModel;
               const currentModel = confirmSnap.defaultModel;
               if (currentModel !== baseline) {
                 step.status = "conflict";
@@ -3047,9 +2162,8 @@ export async function activate(ctx) {
                 notifyUI();
                 break;
               }
-              if (preApplyCapture.applyDefaultModel && !defaultModelEverSucceeded) {
-                preApplyCapture.defaultModel = currentModel;
-              }
+              preApplyCapture.applyDefaultModel = true;
+              preApplyCapture.defaultModel = currentModel;
             } catch (confirmErr) {
               // 提交前重读配置失败：无法确认基线仍成立，中止写入报冲突，
               // 绝不带着未知基线继续覆盖。
@@ -3095,10 +2209,6 @@ export async function activate(ctx) {
             appliedDefaultModel = actual;
             run.appliedDefaultModel = appliedDefaultModel;
           }
-          if (step.status === "ok") {
-            anySucceeded = true;
-            defaultModelEverSucceeded = true;
-          }
         } else if (step.key === "agentPool") {
           // M1：回退执行（含回退的「重试失败步骤」）锁定套用完成后记录的
           // expectedRevision（= appliedPoolRevision），绝不拉最新 revision
@@ -3139,17 +2249,10 @@ export async function activate(ctx) {
               expectedRevision: typeof targetRev === "string" ? targetRev : "",
             };
           };
-          if (!isRollback && !preApplyCapture.applyAgentPool && captureSnap) {
+          if (!isRollback && captureSnap && (!preApplyCapture.applyAgentPool
+            || (targetRev && targetRev !== preApplyCapture.agentPool.expectedRevision))) {
             preApplyCapture.applyAgentPool = true;
             preApplyCapture.agentPool = capturePoolFromSnap(captureSnap);
-          } else if (!isRollback && preApplyCapture.applyAgentPool && captureSnap) {
-            // M1：该步骤上一轮未成功（冲突或失败后重试）。若外部已改动目标域
-            // （revision 与上轮失败时的基线不同），回退基线同步刷新为本次提交
-            // 所用 revision 对应的真实原值，绝不用过期的首次捕获值覆写外部更新。
-            if (typeof targetRev === "string" && targetRev
-              && targetRev !== preApplyCapture.agentPool.expectedRevision) {
-              preApplyCapture.agentPool = capturePoolFromSnap(captureSnap);
-            }
           }
           const payload = buildAgentPoolSetPayload(profile, targetRev);
           const res = await ctx.core.request("agents.pool.set", payload);
@@ -3177,10 +2280,6 @@ export async function activate(ctx) {
               ? `已清空子代理模型池并读回核对${suffix}。`
               : `已写入 ${count} 个模型（默认：${payload.defaultModel}）并读回核对${suffix}。`;
           }
-          if (step.status === "ok") {
-            anySucceeded = true;
-            if (step.key === "defaultModel") defaultModelEverSucceeded = true;
-          }
         } else if (step.key === "rules") {
           // M1：与 agentPool 一致——回退锁定 expectedRevision；套用重试仍按
           // 最新 revision 刷新基线。
@@ -3200,27 +2299,15 @@ export async function activate(ctx) {
             captureSnap = normalizeLiveConfigSnapshot(null, null, latestRules).rules;
             targetRev = typeof latestRules?.revision === "string" ? latestRules.revision : "";
           }
-          if (!isRollback && !preApplyCapture.applyRules && captureSnap) {
+          if (!isRollback && captureSnap && (!preApplyCapture.applyRules
+            || (targetRev && targetRev !== preApplyCapture.rulesExpectedRevision))) {
             preApplyCapture.applyRules = true;
             preApplyCapture.dangerousCommandGuard = captureSnap.dangerousCommandGuard;
-            preApplyCapture.rules = captureSnap.rules.map(r => ({
-              ...r,
-              ...(r.rest ? { rest: { ...r.rest } } : {}),
+            preApplyCapture.rules = captureSnap.rules.map(rule => ({
+              ...rule,
+              ...(rule.rest ? { rest: { ...rule.rest } } : {}),
             }));
-            preApplyCapture.rulesExpectedRevision = typeof targetRev === "string" ? targetRev : "";
-          } else if (!isRollback && preApplyCapture.applyRules && captureSnap) {
-            // M1：该步骤上一轮未成功（失败/冲突后重试）。外部已改动规则域时
-            // （revision 与上轮失败基线不同），回退基线刷新为本次提交所用
-            // revision 对应的真实原值。
-            if (typeof targetRev === "string" && targetRev
-              && targetRev !== preApplyCapture.rulesExpectedRevision) {
-              preApplyCapture.dangerousCommandGuard = captureSnap.dangerousCommandGuard;
-              preApplyCapture.rules = captureSnap.rules.map(r => ({
-                ...r,
-                ...(r.rest ? { rest: { ...r.rest } } : {}),
-              }));
-              preApplyCapture.rulesExpectedRevision = typeof targetRev === "string" ? targetRev : "";
-            }
+            preApplyCapture.rulesExpectedRevision = targetRev;
           }
           const payload = buildAgentRulesSetPayload(profile, targetRev);
           const res = await ctx.core.request("agents.rules.set", payload);
@@ -3234,7 +2321,6 @@ export async function activate(ctx) {
             step.status = "ok";
             step.detail = `危险命令防护已设为${payload.dangerousCommandGuard ? "开启" : "关闭"}，已写入 ${payload.rules.length} 条权限规则并读回核对。`;
           }
-          if (step.status === "ok") anySucceeded = true;
         }
       } catch (err) {
         if (disposed) return;
@@ -3250,6 +2336,7 @@ export async function activate(ctx) {
 
     if (disposed) return;
     const finalSteps = run.steps;
+    const anySucceeded = finalSteps.some(step => step.status === "ok");
     const hasConflict = finalSteps.some(s => s.status === "conflict");
     const hasError = finalSteps.some(s => s.status === "error" || s.status === "conflict" || s.status === "failed");
     const allOk = finalSteps.every(s => s.status === "ok") && finalSteps.length > 0 && !hasError;
@@ -4275,6 +3362,54 @@ export async function activate(ctx) {
     return parts.join(" · ");
   }
 
+  function renderDomainDiffs(doc, { defaultModel, agentPool, rules }) {
+    const row = (label, text, mono = false) => el(doc, "div", { class: "pf-diff-row" }, [
+      el(doc, "span", { class: "pf-diff-k", text: label }),
+      el(doc, "span", { class: mono ? "pf-diff-v pf-mono" : "pf-diff-v", text }),
+    ]);
+    const hint = text => el(doc, "span", { class: "pf-hint", text });
+    const card = (title, domain, disabledHint, contents) => el(doc, "div", { class: "pf-card" }, [
+      el(doc, "div", { class: "pf-card-head" }, [
+        el(doc, "h4", { class: "pf-card-title", text: title }),
+        el(doc, "span", {
+          class: `pf-pill${domain.enabled ? domain.changed ? " is-warn" : " is-ok" : ""}`,
+          text: domain.enabled ? domain.changed ? "将修改" : "已一致" : "本预设未启用",
+        }),
+      ]),
+      domain.enabled ? el(doc, "div", { class: "pf-diff-box" }, contents()) : el(doc, "p", { class: "pf-hint", text: disabledHint }),
+    ]);
+    const poolSummary = phase => renderPoolSummaryText(agentPool[`${phase}Entries`], agentPool[`${phase}Default`],
+      agentPool[`${phase}TimeoutMinutes`], agentPool[`${phase}MaxSteps`]);
+    return [
+      card("1. 默认模型 (default_model)", defaultModel, "未勾选此项，套用时保持本机默认模型不变。", () => [
+        row("本机当前", formatModelLabel(defaultModel.current), true), row("预设目标", formatModelLabel(defaultModel.target), true),
+      ]),
+      card("2. 子代理模型池与上限", agentPool, "未勾选此项，套用时保持子代理模型池与上限不变。", () => [
+        row("本机当前", poolSummary("current")), row("预设目标", poolSummary("target")),
+        hint("模型池与超时于下次派生子代理生效；最大步数于下一轮生效。"),
+      ]),
+      card("3. 权限规则与危险命令防护", rules, "未勾选此项，套用时保持权限规则不变。", () => {
+        const ruleRows = rules.targetRules.slice(0, 8).map(rule => {
+          const tone = rule.decision === "deny" ? "is-danger" : rule.decision === "allow" ? "is-ok" : "is-warn";
+          return el(doc, "div", { class: "pf-rule-preview" }, [
+            el(doc, "span", { class: `pf-pill ${tone}`, text: DECISION_LABELS[rule.decision] || rule.decision }),
+            el(doc, "span", { class: "pf-pill", text: SCOPE_LABELS[rule.scope] || rule.scope }),
+            el(doc, "span", { class: "pf-mono", text: rule.pattern }),
+            rule.reason ? hint(`· ${rule.reason}`) : null,
+          ]);
+        });
+        if (rules.targetRules.length > 8) ruleRows.push(hint(`其余 ${rules.targetRules.length - 8} 条规则将在套用时一并写入。`));
+        const ruleDelta = rules.rulesChanged ? `（+${rules.addedCount} / -${rules.removedCount}）` : "（内容一致）";
+        return [
+          row("危险防护", `${rules.currentGuard ? "当前开启" : "当前关闭"} → ${rules.targetGuard ? "目标开启" : "目标关闭"}`),
+          row("规则数量", `本机 ${rules.currentRules.length} 条 → 预设 ${rules.targetRules.length} 条${ruleDelta}`),
+          ruleRows.length ? el(doc, "div", { class: "pf-sub-list" }, ruleRows) : null,
+          hint("权限规则与危险命令防护在下一次权限判定立即生效。"),
+        ];
+      }),
+    ];
+  }
+
   function renderInspectView(doc, container, footer) {
     const profile = state.profiles.find(p => p.id === state.inspectProfileId);
     if (!profile) {
@@ -4417,7 +3552,7 @@ export async function activate(ctx) {
             ? (step.readbackWarning ? "is-warn" : "is-ok")
             : step.status === "running"
               ? "is-accent"
-              : step.status === "conflict" || step.status === "error"
+              : step.status === "conflict" || step.status === "error" || step.status === "failed"
                 ? "is-danger"
                 : "";
           const badgeText = step.status === "ok"
@@ -4426,7 +3561,7 @@ export async function activate(ctx) {
               ? "执行中…"
               : step.status === "conflict"
                 ? "版本冲突 409"
-                : step.status === "error"
+                : step.status === "error" || step.status === "failed"
                   ? "失败"
                   : "待执行";
           return el(doc, "div", { class: "pf-step-row" }, [
@@ -4487,132 +3622,7 @@ export async function activate(ctx) {
       }
     }
 
-    // Diff cards for each of the 3 managed domains
-    if (diff) {
-      // 1. Default Model Diff
-      const dmBadge = !diff.defaultModel.enabled
-        ? el(doc, "span", { class: "pf-pill", text: "本预设未启用" })
-        : diff.defaultModel.changed
-          ? el(doc, "span", { class: "pf-pill is-warn", text: "将修改" })
-          : el(doc, "span", { class: "pf-pill is-ok", text: "已一致" });
-      const dmCard = el(doc, "div", { class: "pf-card" }, [
-        el(doc, "div", { class: "pf-card-head" }, [
-          el(doc, "h4", { class: "pf-card-title", text: "1. 默认模型 (default_model)" }),
-          dmBadge,
-        ]),
-        diff.defaultModel.enabled
-          ? el(doc, "div", { class: "pf-diff-box" }, [
-            el(doc, "div", { class: "pf-diff-row" }, [
-              el(doc, "span", { class: "pf-diff-k", text: "本机当前" }),
-              el(doc, "span", { class: "pf-diff-v pf-mono", text: formatModelLabel(diff.defaultModel.current) }),
-            ]),
-            el(doc, "div", { class: "pf-diff-row" }, [
-              el(doc, "span", { class: "pf-diff-k", text: "预设目标" }),
-              el(doc, "span", { class: "pf-diff-v pf-mono", text: formatModelLabel(diff.defaultModel.target) }),
-            ]),
-          ])
-          : el(doc, "p", { class: "pf-hint", text: "未勾选此项，套用时保持本机默认模型不变。" }),
-      ]);
-      container.append(dmCard);
-
-      // 2. Agent Pool Diff
-      const poolBadge = !diff.agentPool.enabled
-        ? el(doc, "span", { class: "pf-pill", text: "本预设未启用" })
-        : diff.agentPool.changed
-          ? el(doc, "span", { class: "pf-pill is-warn", text: "将修改" })
-          : el(doc, "span", { class: "pf-pill is-ok", text: "已一致" });
-      const poolCard = el(doc, "div", { class: "pf-card" }, [
-        el(doc, "div", { class: "pf-card-head" }, [
-          el(doc, "h4", { class: "pf-card-title", text: "2. 子代理模型池与上限" }),
-          poolBadge,
-        ]),
-        diff.agentPool.enabled
-          ? el(doc, "div", { class: "pf-diff-box" }, [
-            el(doc, "div", { class: "pf-diff-row" }, [
-              el(doc, "span", { class: "pf-diff-k", text: "本机当前" }),
-              el(doc, "span", {
-                class: "pf-diff-v",
-                text: renderPoolSummaryText(
-                  diff.agentPool.currentEntries,
-                  diff.agentPool.currentDefault,
-                  diff.agentPool.currentTimeoutMinutes,
-                  diff.agentPool.currentMaxSteps,
-                ),
-              }),
-            ]),
-            el(doc, "div", { class: "pf-diff-row" }, [
-              el(doc, "span", { class: "pf-diff-k", text: "预设目标" }),
-              el(doc, "span", {
-                class: "pf-diff-v",
-                text: renderPoolSummaryText(
-                  diff.agentPool.targetEntries,
-                  diff.agentPool.targetDefault,
-                  diff.agentPool.targetTimeoutMinutes,
-                  diff.agentPool.targetMaxSteps,
-                ),
-              }),
-            ]),
-            el(doc, "span", { class: "pf-hint", text: "模型池与超时于下次派生子代理生效；最大步数于下一轮生效。" }),
-          ])
-          : el(doc, "p", { class: "pf-hint", text: "未勾选此项，套用时保持子代理模型池与上限不变。" }),
-      ]);
-      container.append(poolCard);
-
-      // 3. Permission Rules Diff
-      const rulesBadge = !diff.rules.enabled
-        ? el(doc, "span", { class: "pf-pill", text: "本预设未启用" })
-        : diff.rules.changed
-          ? el(doc, "span", { class: "pf-pill is-warn", text: "将修改" })
-          : el(doc, "span", { class: "pf-pill is-ok", text: "已一致" });
-      const rulesCard = el(doc, "div", { class: "pf-card" }, [
-        el(doc, "div", { class: "pf-card-head" }, [
-          el(doc, "h4", { class: "pf-card-title", text: "3. 权限规则与危险命令防护" }),
-          rulesBadge,
-        ]),
-      ]);
-      if (diff.rules.enabled) {
-        const diffBox = el(doc, "div", { class: "pf-diff-box" }, [
-          el(doc, "div", { class: "pf-diff-row" }, [
-            el(doc, "span", { class: "pf-diff-k", text: "危险防护" }),
-            el(doc, "span", {
-              class: "pf-diff-v",
-              text: `${diff.rules.currentGuard ? "当前开启" : "当前关闭"} → ${diff.rules.targetGuard ? "目标开启" : "目标关闭"}`,
-            }),
-          ]),
-          el(doc, "div", { class: "pf-diff-row" }, [
-            el(doc, "span", { class: "pf-diff-k", text: "规则数量" }),
-            el(doc, "span", {
-              class: "pf-diff-v",
-              text: `本机 ${diff.rules.currentRules.length} 条 → 预设 ${diff.rules.targetRules.length} 条${diff.rules.rulesChanged ? `（+${diff.rules.addedCount} / -${diff.rules.removedCount}）` : "（内容一致）"}`,
-            }),
-          ]),
-        ]);
-        if (diff.rules.targetRules.length > 0) {
-          const previewList = el(doc, "div", { class: "pf-sub-list" });
-          for (const rule of diff.rules.targetRules.slice(0, 8)) {
-            const decTone = rule.decision === "deny" ? "is-danger" : (rule.decision === "allow" ? "is-ok" : "is-warn");
-            previewList.append(el(doc, "div", { class: "pf-rule-preview" }, [
-              el(doc, "span", { class: `pf-pill ${decTone}`, text: DECISION_LABELS[rule.decision] || rule.decision }),
-              el(doc, "span", { class: "pf-pill", text: SCOPE_LABELS[rule.scope] || rule.scope }),
-              el(doc, "span", { class: "pf-mono", text: rule.pattern }),
-              rule.reason ? el(doc, "span", { class: "pf-hint", text: `· ${rule.reason}` }) : null,
-            ]));
-          }
-          if (diff.rules.targetRules.length > 8) {
-            previewList.append(el(doc, "span", {
-              class: "pf-hint",
-              text: `其余 ${diff.rules.targetRules.length - 8} 条规则将在套用时一并写入。`,
-            }));
-          }
-          diffBox.append(previewList);
-        }
-        diffBox.append(el(doc, "span", { class: "pf-hint", text: "权限规则与危险命令防护在下一次权限判定立即生效。" }));
-        rulesCard.append(diffBox);
-      } else {
-        rulesCard.append(el(doc, "p", { class: "pf-hint", text: "未勾选此项，套用时保持权限规则不变。" }));
-      }
-      container.append(rulesCard);
-    }
+    if (diff) container.append(...renderDomainDiffs(doc, diff));
 
     const validationErrors = validateProfile(profile);
     if (validationErrors.length > 0) {
@@ -4655,12 +3665,12 @@ export async function activate(ctx) {
     host.style.minHeight = "0";
     host.style.height = "100%";
 
-    const shadow = host.attachShadow({ mode: "open" });
+    host.classList.add("ekdp-profiles-panel");
     const style = doc.createElement("style");
     style.textContent = RIGHT_PANEL_CSS;
 
     const shell = doc.createElement("div");
-    shell.className = "pf-shell";
+    shell.className = "pf-shell ekdp-p-root";
     const head = doc.createElement("header");
     head.className = "pf-head";
     const scroll = doc.createElement("div");
@@ -4669,12 +3679,10 @@ export async function activate(ctx) {
     footer.className = "pf-footer";
 
     shell.append(head, scroll, footer);
-    shadow.append(style, shell);
+    host.append(style, shell);
     container.append(host);
 
-    const stopTheme = observeHostTheme(ctx, doc, scheme => {
-      host.setAttribute("data-scheme", scheme);
-    });
+    const stopTheme = observeHostTheme(ctx, host);
 
     function draw() {
       if (disposed) return;

@@ -1,4 +1,7 @@
 import { createBridge } from "./bridge.js";
+import { createEventPump } from "./event-pump.js";
+import { createSharedReads } from "./shared-reads.js";
+import { watchHostTheme } from "./theme-watch.js";
 import { findComposerToolbarAnchor, findProviderFormAnchor, resolveSettingsSlotTarget } from "./contracts.js";
 import {
   createRedactor,
@@ -154,30 +157,12 @@ function mountSandboxSurface(
     },
   });
   readyHook?.trackSurfaceReady(handle.ready);
-  let themeObserver: MutationObserver | null = null;
-  const docEl = container.ownerDocument?.documentElement;
-  if (docEl && typeof MutationObserver === "function") {
-    try {
-      themeObserver = new MutationObserver(() => {
-        if (disposed) return;
-        try {
-          handle.updateTheme(ctx.ui.theme());
-        } catch {}
-      });
-      themeObserver.observe(docEl, {
-        attributes: true,
-        attributeFilter: ["data-color-scheme", "data-theme"],
-      });
-    } catch {
-      themeObserver = null;
-    }
-  }
+  const themeSubscription = ctx.ui.onThemeChange?.(nextTheme => handle.updateTheme(nextTheme));
   return {
     dispose() {
       if (disposed) return;
       disposed = true;
-      themeObserver?.disconnect();
-      themeObserver = null;
+      themeSubscription?.dispose();
       handle.dispose();
     },
   };
@@ -697,11 +682,40 @@ export function createPluginRuntime(options: RuntimeOptions) {
   const handlers = new Map<string, (args: unknown) => unknown>();
   const theme = options.theme ?? defaultTheme;
   const resolveDoc = (): Document | null => options.document ?? (typeof document !== "undefined" ? document : null);
-  // One pump for the whole renderer, but one independent loop per plugin: a
-  // plugin's five-second long poll or error backoff never delays another.
-  const pump = createEventPump((id, error, code, message, origin) =>
-    reportFailure(id, error, code, message, { origin }),
+  const reads = createSharedReads();
+  const pump = createEventPump<FaultOrigin>(
+    (id, error, code, message, origin) => reportFailure(id, error, code, message, { origin }),
+    reads.invalidate,
+    reads.clear,
   );
+  const themeSubscribers = new Set<(current: PluginTheme) => void>();
+  let themeWatch: Disposable | undefined;
+  let themeSignature = "";
+
+  function subscribeTheme(owner: Scope, listener: (current: PluginTheme) => void): Disposable {
+    if (!themeWatch) {
+      themeSignature = JSON.stringify(theme());
+      themeWatch = watchHostTheme(resolveDoc(), () => {
+        const current = theme();
+        const nextSignature = JSON.stringify(current);
+        if (nextSignature === themeSignature) return;
+        themeSignature = nextSignature;
+        for (const subscriber of [...themeSubscribers]) {
+          if (!themeSubscribers.has(subscriber)) continue;
+          try { subscriber({ scheme: current.scheme, tokens: { ...current.tokens } }); } catch {}
+        }
+      });
+    }
+    const subscription = (current: PluginTheme) => listener(current);
+    themeSubscribers.add(subscription);
+    const handle = { dispose() {
+      if (!themeSubscribers.delete(subscription) || themeSubscribers.size) return;
+      themeWatch?.dispose();
+      themeWatch = undefined;
+    } };
+    owner.add(handle);
+    return handle;
+  }
 
   function ensureDocumentKitStyles(doc: Document | null | undefined): void {
     if (!doc || docStyleHandles.has(doc)) return;
@@ -1163,7 +1177,10 @@ export function createPluginRuntime(options: RuntimeOptions) {
     instance: ActivationInstance,
   ): PluginContext {
     const activationOrigin: FaultOrigin = { kind: "activation", instance };
-    const bridge = createBridge({ token, granted, request: options.request });
+    const bridge = createBridge({
+      token, granted, request: options.request,
+      afterAuthorization: reads.forPlugin(() => isInstanceLive(instance)),
+    });
     // The plugin sees the API version its own manifest declares, not the newest
     // one this host supports: a v1 plugin must not be told it is v2.
     const identity: PluginIdentity = {
@@ -2053,8 +2070,14 @@ export function createPluginRuntime(options: RuntimeOptions) {
       plugin: identity,
       redact: createRedactor(),
       core: {
-        request<T = unknown>(action: string, params?: unknown, callOptions?: BridgeCallOptions): Promise<T> {
-          return bridge.call<T>(action, params, callOptions);
+        async request<T = unknown>(action: string, params?: unknown, callOptions?: BridgeCallOptions): Promise<T> {
+          const value = await bridge.call<T>(action, params, callOptions);
+          if (action === "events.poll") {
+            const page = value as { reset?: boolean; events?: Array<{ scope: string }> } | null;
+            if (page?.reset) reads.clear();
+            for (const event of page?.events ?? []) reads.invalidate(event.scope);
+          }
+          return value;
         },
       },
       // The host's own idea of the focused session. It is an id, not a stream and
@@ -2070,7 +2093,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
           if (!eventScopeGranted(granted, name)) {
             throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", `插件没有订阅 ${name} 事件的能力`);
           }
-          return pump.subscribe(id, bridge, name, listener, scope, activationOrigin);
+          return pump.subscribe(id, token, bridge, name, listener, scope, activationOrigin, event => eventScopeGranted(granted, event));
         },
       },
       ui: {
@@ -2262,6 +2285,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
           );
         },
         theme,
+        onThemeChange: listener => subscribeTheme(scope, listener),
         kit,
         async pickDirectory(pickerOptions?: { title?: string; defaultPath?: string }): Promise<string | null> {
           if (!DIRECTORY_PICKER_CAPABILITIES.some(capability => granted.includes(capability))) {
@@ -2932,6 +2956,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
             redact: createRedactor(),
             ui: {
               ...context.ui,
+              onThemeChange: listener => subscribeTheme(childScope, listener),
               kit: settingsKit,
             },
             onDispose(cleanup) {
@@ -3375,9 +3400,10 @@ export function createPluginRuntime(options: RuntimeOptions) {
       for (const styleHandle of docStyleHandles.values()) styleHandle.dispose();
       docStyleHandles.clear();
       pump.stop();
+      reads.clear();
       hub.dispose();
     },
-    /** Diagnostics: the shared event loop must never be more than one. */
+    /** Diagnostics for active event connections. */
     eventLoops: () => pump.loopCount,
     /** Diagnostics for the plugin page: how many decorators and plugins are live. */
     stats() {
@@ -3388,222 +3414,6 @@ export function createPluginRuntime(options: RuntimeOptions) {
 }
 
 export type PluginRuntime = ReturnType<typeof createPluginRuntime>;
-
-/**
- * One independent event loop per plugin. Every subscription belongs to that
- * plugin's group, and the group's own bridge is polled with its own cursor and
- * its own error backoff. There is never a poll per subscription, and a long
- * poll or a 15-second retry in one plugin cannot delay another plugin's stream.
- */
-interface PumpSubscriber {
-  id: string;
-  scope: string;
-  listener: (payload: unknown) => void;
-}
-
-interface PumpGroup {
-  bridge: ReturnType<typeof createBridge>;
-  origin: FaultOrigin;
-  subscriptions: Set<PumpSubscriber>;
-  cursor: number;
-  bootId: string | null;
-  failures: number;
-  running: boolean;
-  wake: (() => void) | null;
-}
-
-function createEventPump(
-  reportFailure: (id: string, error: unknown, code: string, message: string, origin: FaultOrigin) => void,
-) {
-  // One entry per plugin: the bridge is bound to that plugin's token and grants.
-  const groups = new Map<string, PumpGroup>();
-  const running = new Set<PumpGroup>();
-  let stopped = false;
-
-  function wait(group: PumpGroup, ms: number): Promise<void> {
-    return new Promise(resolve => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        if (group.wake === wake) group.wake = null;
-        resolve();
-      };
-      const timer = setTimeout(finish, ms);
-      // The wait belongs to a subscription, not to the host process: an idle
-      // event loop must never be the reason a page or a test cannot exit.
-      (timer as unknown as { unref?: () => void }).unref?.();
-      const wake = () => {
-        clearTimeout(timer);
-        finish();
-      };
-      group.wake = wake;
-    });
-  }
-
-  function scopesFor(group: PumpGroup): string[] {
-    const wanted = new Set<string>();
-    for (const subscription of group.subscriptions) wanted.add(subscription.scope);
-    return [...wanted];
-  }
-
-  function deliver(id: string, group: PumpGroup, scope: string, event: { sequence?: number; bootId?: string; scope: string; value: unknown }): void {
-    const value = attachEventEnvelope(event.value, event.sequence, event.bootId);
-    for (const subscription of [...group.subscriptions]) {
-      if (subscription.scope !== scope) continue;
-      try {
-        subscription.listener(value);
-      } catch (error) {
-        reportFailure(id, error, "PLUGIN_EVENT_FAILED", `处理 ${scope} 事件失败`, group.origin);
-        group.subscriptions.delete(subscription);
-      }
-    }
-  }
-
-  function attachEventEnvelope(value: unknown, sequence?: number, bootId?: string): unknown {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
-    if ((sequence === undefined || sequence === null) && !bootId) return value;
-    const payload = value as Record<string, unknown>;
-    const enriched: Record<string, unknown> = { ...payload };
-    if (sequence !== undefined && sequence !== null && !("_seq" in enriched)) {
-      enriched._seq = sequence;
-      if (!("seq" in enriched) || enriched.seq === undefined || enriched.seq === null) enriched.seq = sequence;
-    }
-    if (bootId && !("_bootId" in enriched)) {
-      enriched._bootId = bootId;
-    }
-    return enriched;
-  }
-
-  async function runGroup(id: string, group: PumpGroup) {
-    if (group.running || stopped) return;
-    group.running = true;
-    running.add(group);
-    try {
-      while (!stopped && groups.get(id) === group && group.subscriptions.size > 0) {
-        const wanted = scopesFor(group);
-        if (!wanted.length) break;
-        try {
-          const started = Date.now();
-          const page = await group.bridge.call<{
-            events: Array<{ sequence: number; scope: string; value: unknown }>;
-            next: number;
-            reset?: boolean;
-            bootId?: string;
-          }>("events.poll", { after: group.cursor, scopes: wanted, waitMs: 5000 });
-          if (stopped || groups.get(id) !== group) break;
-          const incomingBootId = typeof page.bootId === "string" && page.bootId ? page.bootId : null;
-          const bootChanged = Boolean(incomingBootId && group.bootId && incomingBootId !== group.bootId);
-          if (incomingBootId && !group.bootId) {
-            group.bootId = incomingBootId;
-          }
-          if (bootChanged) {
-            group.bootId = incomingBootId;
-            group.cursor = 0;
-            group.failures = 0;
-            for (const scope of wanted) {
-              if (!scope.startsWith("planner:")) continue;
-              void group.bridge.call<PlannerThread>("planner.get", { id: scope.slice("planner:".length) }).then(snapshot => {
-                if (!stopped && groups.get(id) === group) deliver(id, group, scope, { scope, value: snapshot, bootId: incomingBootId ?? undefined });
-              }).catch(error => {
-                if (!stopped && groups.get(id) === group) {
-                  reportFailure(id, error, "PLUGIN_EVENT_RESET_FAILED", `恢复 ${scope} 状态失败`, group.origin);
-                }
-              });
-            }
-            continue;
-          }
-          group.cursor = page.next;
-          group.failures = 0;
-          for (const event of page.events) deliver(id, group, event.scope, { ...event, bootId: page.bootId });
-          if (page.reset) {
-            for (const scope of wanted) {
-              if (!scope.startsWith("planner:")) continue;
-              // A planner snapshot is authoritative even if the ring lost its final event.
-              void group.bridge.call<PlannerThread>("planner.get", { id: scope.slice("planner:".length) }).then(snapshot => {
-                if (!stopped && groups.get(id) === group) deliver(id, group, scope, { scope, value: snapshot });
-              }).catch(error => {
-                if (!stopped && groups.get(id) === group) {
-                  reportFailure(id, error, "PLUGIN_EVENT_RESET_FAILED", `恢复 ${scope} 状态失败`, group.origin);
-                }
-              });
-            }
-          }
-          // The core long-polls, so a fast answer means the wait was cut short
-          // (or the transport is a stub). Yielding between rounds keeps a fast
-          // hop from starving timers and the page: an event stream has no
-          // natural backpressure, so the loop supplies it.
-          if (Date.now() - started < 50) await wait(group, page.events.length ? 20 : 50);
-        } catch (error) {
-          if (stopped || groups.get(id) !== group) break;
-          group.failures += 1;
-          // A disabled plugin answers every poll with the same refusal, so the
-          // loop reports once and then waits instead of spinning against the core.
-          if (group.failures === 1) reportFailure(id, error, "PLUGIN_EVENT_POLL_FAILED", "事件轮询失败", group.origin);
-          await wait(group, group.failures > 3 ? 15000 : 1000);
-        }
-      }
-    } finally {
-      group.running = false;
-      running.delete(group);
-    }
-  }
-
-  return {
-    subscribe(
-      id: string,
-      bridge: ReturnType<typeof createBridge>,
-      scope: string,
-      listener: (payload: unknown) => void,
-      owner: Scope,
-      origin: FaultOrigin,
-    ): Disposable {
-      let group = groups.get(id);
-      if (!group || group.origin !== origin) {
-        group?.wake?.();
-        group = { bridge, origin, subscriptions: new Set(), cursor: 0, bootId: null, failures: 0, running: false, wake: null };
-        groups.set(id, group);
-      }
-      const subscription: PumpSubscriber = { id, scope, listener };
-      group.subscriptions.add(subscription);
-      // A new interest is a reason to retry now instead of finishing the
-      // previous plugin's backoff.
-      group.wake?.();
-      void runGroup(id, group);
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        // Removing a subscription never touches another plugin's group, so
-        // deactivating one plugin cannot stop the loop for the others.
-        group!.subscriptions.delete(subscription);
-        if (group!.subscriptions.size === 0) {
-          if (groups.get(id) === group) groups.delete(id);
-          group!.wake?.();
-        }
-      };
-      owner.add(release);
-      return { dispose: release };
-    },
-    /** Drops every subscription of one plugin; other plugins keep polling. */
-    release(id: string): void {
-      const group = groups.get(id);
-      groups.delete(id);
-      group?.wake?.();
-    },
-    stop(): void {
-      // The loops leave on their next boundary; `running` is cleared now so a
-      // disposed runtime reports no live loop even while a poll is in flight.
-      stopped = true;
-      for (const group of groups.values()) group.wake?.();
-      groups.clear();
-      running.clear();
-    },
-    get loopCount(): number {
-      return stopped ? 0 : running.size;
-    },
-  };
-}
 
 function createSettingsMountRoot(element: HTMLElement): HTMLElement {
   const fromOwner = element.ownerDocument?.createElement?.("div");
@@ -3719,11 +3529,9 @@ const TOKEN_ALIASES: Partial<Record<keyof PluginThemeTokens, readonly string[]>>
 
 export function defaultTheme(): PluginTheme {
   const doc = typeof document === "undefined" ? null : document.documentElement;
-  const configured = doc?.dataset?.colorScheme;
-  const scheme: "light" | "dark" =
-    configured === "light" || (configured !== "dark" && globalThis.matchMedia?.("(prefers-color-scheme: light)").matches)
-      ? "light"
-      : "dark";
+  const configured = doc?.dataset?.colorScheme ?? doc?.dataset?.theme;
+  const media = globalThis.matchMedia?.("(prefers-color-scheme: dark)");
+  const scheme = configured === "light" || (configured !== "dark" && media?.matches === false) ? "light" : "dark";
   const style = doc && typeof getComputedStyle === "function" ? getComputedStyle(doc) : null;
   const fallback = scheme === "light" ? LIGHT_THEME_TOKENS : DARK_THEME_TOKENS;
   const tokens: PluginThemeTokens = { ...fallback };

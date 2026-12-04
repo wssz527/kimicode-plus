@@ -300,9 +300,34 @@ function createIcon(name, size = 14) {
   return svg;
 }
 
+const SHARED_CLASSES = {
+  "ekl-mono": "ekdp-p-mono",
+  "ekl-title": "ekdp-p-title",
+  "ekl-btn": "ekdp-p-btn ekdp-p-btn-sm",
+  "ekl-select": "ekdp-p-select",
+  "ekl-tab": "ekdp-p-tab",
+  "ekl-textarea": "ekdp-p-textarea",
+  "ekl-tabs": "ekdp-p-tabs",
+  "ekl-card": "ekdp-p-card",
+  "ekl-badge": "ekdp-kit-badge",
+  "ekl-empty": "ekdp-p-empty",
+};
+
+function surfaceClasses(value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
+  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
+    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
-  if (className) node.className = className;
+  if (className) node.className = surfaceClasses(className);
   if (text !== undefined && text !== null) node.textContent = String(text);
   return node;
 }
@@ -799,27 +824,6 @@ export function evaluateCommandVerdict(callRecord, outputText) {
   };
 }
 
-function extractTextFromMessageContent(msg) {
-  if (!msg || typeof msg !== "object") return "";
-  if (typeof msg.text === "string" && msg.text.trim()) return msg.text;
-  if (typeof msg.content === "string" && msg.content.trim()) return msg.content;
-  if (Array.isArray(msg.content)) {
-    const texts = [];
-    for (const block of msg.content) {
-      if (typeof block === "string") {
-        texts.push(block);
-      } else if (block && typeof block === "object") {
-        const type = normalizedStatus(block.type);
-        if ((type === "" || type === "text" || type === "output_text") && typeof block.text === "string") {
-          texts.push(block.text);
-        }
-      }
-    }
-    return texts.join("\n");
-  }
-  return "";
-}
-
 function collectOrderedMessages(view, historyPages) {
   const turnOrdinalMap = new Map();
   const turnTimeMap = new Map();
@@ -843,84 +847,6 @@ function collectOrderedMessages(view, historyPages) {
     }
   }
 
-  function normalizeChunkMessages(sourceMessages, sourceTurns) {
-    const out = [];
-    if (Array.isArray(sourceMessages) && sourceMessages.length > 0) {
-      for (let i = 0; i < sourceMessages.length; i += 1) {
-        const msg = sourceMessages[i];
-        if (msg && typeof msg === "object") out.push(msg);
-      }
-      return out;
-    }
-    if (!Array.isArray(sourceTurns) || sourceTurns.length === 0) return out;
-    for (let tIdx = 0; tIdx < sourceTurns.length; tIdx += 1) {
-      const turn = sourceTurns[tIdx];
-      if (!turn || typeof turn !== "object") continue;
-      registerTurnMeta(turn);
-      const turnId = String(turn.turn_id || turn.turnId || `turn-${tIdx}`).trim();
-      const items = Array.isArray(turn.items) ? turn.items : [];
-      for (let iIdx = 0; iIdx < items.length; iIdx += 1) {
-        const item = items[iIdx];
-        if (!item || typeof item !== "object") continue;
-        const type = normalizedStatus(item.type);
-        if (type === "assistant_message" || type === "user_message") {
-          out.push({
-            id: item.item_id || item.id || `${turnId}-item-${iIdx}`,
-            turnId,
-            role: type === "assistant_message" ? "assistant" : "user",
-            text: item.text || "",
-            content: item.content,
-            toolCalls: item.toolCalls || item.tool_calls,
-            at: item.created_at || item.at || turn.started_at || "",
-          });
-        } else if (type === "tool_call" || type === "tool_use") {
-          out.push({
-            id: item.item_id || item.id || `${turnId}-tool-${iIdx}`,
-            turnId,
-            role: "tool",
-            tool: item.name || item.tool_name || "",
-            text: stringifyOutputValue(item.output),
-            at: item.ended_at || item.started_at || item.created_at || turn.started_at || "",
-            toolCalls: [item],
-          });
-        } else if (type === "tool_result") {
-          out.push({
-            id: item.item_id || item.id || `${turnId}-res-${iIdx}`,
-            turnId,
-            role: "tool",
-            tool_call_id: item.tool_call_id || item.call_id || item.tool_use_id || "",
-            text: stringifyOutputValue(item.output ?? item.content ?? item.text),
-            isError: item.isError ?? item.is_error,
-            exitCode: item.exitCode ?? item.exit_code,
-            error: item.error,
-            status: item.status || item.outcome,
-            at: item.created_at || item.at || turn.ended_at || "",
-          });
-        }
-      }
-      const turnMessages = Array.isArray(turn.messages) ? turn.messages : [];
-      for (const m of turnMessages) {
-        if (m && typeof m === "object") out.push({ ...m, turnId: m.turnId || m.turn_id || turnId });
-      }
-      const turnSteps = Array.isArray(turn.steps) ? turn.steps : [];
-      for (let sIdx = 0; sIdx < turnSteps.length; sIdx += 1) {
-        const step = turnSteps[sIdx];
-        if (!step || typeof step !== "object") continue;
-        const stepCalls = Array.isArray(step.toolCalls) ? step.toolCalls : (Array.isArray(step.tool_calls) ? step.tool_calls : []);
-        if (stepCalls.length > 0) {
-          out.push({
-            id: step.id || `${turnId}-step-${sIdx}`,
-            turnId,
-            role: "tool",
-            toolCalls: stepCalls,
-            at: step.ended_at || step.started_at || turn.started_at || "",
-          });
-        }
-      }
-    }
-    return out;
-  }
-
   // Group each page into turn-blocks so that if a page came in descending turn order
   // (e.g. ordinal 21 before ordinal 19), turns are ordered oldest -> newest while keeping
   // intra-turn item order intact.
@@ -931,7 +857,7 @@ function collectOrderedMessages(view, historyPages) {
 
     for (let idx = 0; idx < messages.length; idx += 1) {
       const msg = messages[idx];
-      const tid = String(msg.turnId || msg.turn_id || "").trim();
+      const tid = String(msg.turnId || "").trim();
       const key = tid || `__noturn_${blocks.length}`;
       if (tid && blockByTurn.has(tid)) {
         blockByTurn.get(tid).items.push(msg);
@@ -970,46 +896,21 @@ function collectOrderedMessages(view, historyPages) {
     return flattened;
   }
 
-  // Older history pages come first, newest view comes last.
-  const orderedChunks = [];
-  for (let p = historyPages.length - 1; p >= 0; p -= 1) {
-    const page = historyPages[p];
-    if (!page) continue;
-    const msgs = normalizeChunkMessages(page.messages, page.turns);
-    if (msgs.length > 0) orderedChunks.push(reorderPageTurnBlocks(msgs));
-  }
-  if (view) {
-    const viewMsgs = normalizeChunkMessages(view.messages, view.turns);
-    if (viewMsgs.length > 0) orderedChunks.push(reorderPageTurnBlocks(viewMsgs));
-  }
-
   const merged = [];
-  const seenKeys = new Set();
-
-  for (let c = 0; c < orderedChunks.length; c += 1) {
-    const chunk = orderedChunks[c];
-    for (let i = 0; i < chunk.length; i += 1) {
-      const msg = chunk[i];
-      const rawId = String(msg.id || msg.item_id || "").trim();
-      const role = normalizedStatus(msg.role || msg.type);
-      const turnId = String(msg.turnId || msg.turn_id || "").trim();
-      const toolKey = String(msg.tool || msg.tool_call_id || "").trim();
-      const dedupeKey = rawId ? `id:${rawId}:${role}:${toolKey}` : "";
-      if (dedupeKey && seenKeys.has(dedupeKey)) {
-        // Prefer richer newer version (e.g. sessions.view over older partial snapshot)
-        const existingIdx = merged.findIndex(item => item.__dedupeKey === dedupeKey);
-        if (existingIdx >= 0) {
-          const prev = merged[existingIdx];
-          const prevLen = (prev.text || "").length + (Array.isArray(prev.toolCalls) ? prev.toolCalls.length * 50 : 0);
-          const nextLen = (msg.text || "").length + (Array.isArray(msg.toolCalls) ? msg.toolCalls.length * 50 : 0);
-          if (nextLen >= prevLen) {
-            merged[existingIdx] = { ...msg, turnId, __dedupeKey: dedupeKey };
-          }
-        }
-        continue;
+  const seen = new Map();
+  for (const source of [...historyPages].reverse().concat(view)) {
+    if (!Array.isArray(source?.messages)) continue;
+    for (const msg of reorderPageTurnBlocks(source.messages.filter(Boolean))) {
+      const key = msg.id && JSON.stringify([msg.id, msg.role, msg.tool]);
+      const previous = key ? seen.get(key) : undefined;
+      if (previous === undefined) {
+        if (key) seen.set(key, merged.length);
+        merged.push(msg);
+      } else {
+        const old = merged[previous];
+        const richness = item => (item.text || "").length + (item.toolCalls?.length || 0) * 50;
+        if (richness(msg) >= richness(old)) merged[previous] = msg;
       }
-      if (dedupeKey) seenKeys.add(dedupeKey);
-      merged.push({ ...msg, turnId, __dedupeKey: dedupeKey });
     }
   }
 
@@ -1018,25 +919,6 @@ function collectOrderedMessages(view, historyPages) {
 
 export function extractLedgerData({ view = null, historyPages = [] } = {}) {
   const { messages, turnOrdinalMap, turnTimeMap } = collectOrderedMessages(view, historyPages);
-
-  // Pre-collect standalone tool_result records keyed by tool_call_id / call_id / tool_use_id.
-  const toolResultByCallId = new Map();
-  for (const msg of messages) {
-    const role = normalizedStatus(msg.role || msg.type);
-    const directCallId = String(msg.tool_call_id || msg.toolCallId || msg.call_id || msg.tool_use_id || "").trim();
-    if (directCallId && (role === "tool" || role === "tool_result")) {
-      toolResultByCallId.set(directCallId, msg);
-    }
-    if (Array.isArray(msg.content)) {
-      for (const block of msg.content) {
-        if (!block || typeof block !== "object") continue;
-        if (normalizedStatus(block.type) === "tool_result") {
-          const cid = String(block.tool_use_id || block.tool_call_id || block.call_id || "").trim();
-          if (cid) toolResultByCallId.set(cid, block);
-        }
-      }
-    }
-  }
 
   const commands = [];
   const assistantMessages = [];
@@ -1051,25 +933,8 @@ export function extractLedgerData({ view = null, historyPages = [] } = {}) {
 
   function recordCommandCall(rawCall, parentMsg) {
     if (!rawCall || typeof rawCall !== "object") return;
-    const callId = String(
-      rawCall.id
-      || rawCall.call_id
-      || rawCall.tool_call_id
-      || rawCall.tool_use_id
-      || rawCall.item_id
-      || parentMsg?.id
-      || "",
-    ).trim();
-
-    const toolName = normalizeToolName(
-      rawCall.name
-      || rawCall.toolName
-      || rawCall.tool_name
-      || rawCall.tool
-      || rawCall.function?.name
-      || parentMsg?.tool
-      || "",
-    );
+    const callId = String(rawCall.id || parentMsg.id || "").trim();
+    const toolName = normalizeToolName(rawCall.name || parentMsg.tool);
 
     if (EDIT_TOOL_NAMES.has(toolName.toLowerCase())) {
       seq += 1;
@@ -1077,41 +942,21 @@ export function extractLedgerData({ view = null, historyPages = [] } = {}) {
       return;
     }
 
-    const rawInput =
-      rawCall.input !== undefined
-        ? rawCall.input
-        : (rawCall.arguments !== undefined
-          ? rawCall.arguments
-          : (rawCall.function?.arguments !== undefined
-            ? rawCall.function.arguments
-            : (rawCall.args !== undefined ? rawCall.args : rawCall.input_text)));
-
+    const rawInput = rawCall.input;
     if (!isCommandTool(toolName, rawInput)) return;
 
     const { command, cwd } = extractCommandAndCwd(rawInput);
     if (!command) return;
-
-    const matchedResult = callId ? toolResultByCallId.get(callId) : null;
-    const mergedRecord = {
-      ...rawCall,
-      ...(matchedResult ? {
-        output: rawCall.output !== undefined && rawCall.output !== "" ? rawCall.output : (matchedResult.output ?? matchedResult.content ?? matchedResult.text),
-        error: rawCall.error !== undefined ? rawCall.error : matchedResult.error,
-        isError: rawCall.isError ?? rawCall.is_error ?? matchedResult.isError ?? matchedResult.is_error,
-        exitCode: rawCall.exitCode ?? rawCall.exit_code ?? matchedResult.exitCode ?? matchedResult.exit_code,
-        status: rawCall.status || rawCall.outcome || matchedResult.status || matchedResult.outcome,
-      } : {}),
-    };
 
     const fallbackToolText =
       normalizedStatus(parentMsg?.role) === "tool" && typeof parentMsg?.text === "string"
         ? (/^\s*[（(]\s*(?:ended|completed|output|)\s*[）)]\s*$/i.test(parentMsg.text) ? "" : parentMsg.text)
         : "";
     const outputText = stringifyOutputValue(
-      mergedRecord.output !== undefined && mergedRecord.output !== null && mergedRecord.output !== ""
-        ? mergedRecord.output
-        : (mergedRecord.error !== undefined && mergedRecord.error !== null
-          ? mergedRecord.error
+      rawCall.output !== undefined && rawCall.output !== null && rawCall.output !== ""
+        ? rawCall.output
+        : (rawCall.error !== undefined && rawCall.error !== null
+          ? rawCall.error
           : fallbackToolText),
     );
 
@@ -1120,7 +965,7 @@ export function extractLedgerData({ view = null, historyPages = [] } = {}) {
     if (dedupeKey) seenCmdKey.add(dedupeKey);
 
     const turnId = String(rawCall.turnId || rawCall.turn_id || parentMsg?.turnId || parentMsg?.turn_id || "").trim();
-    const verdictInfo = evaluateCommandVerdict(mergedRecord, outputText);
+    const verdictInfo = evaluateCommandVerdict(rawCall, outputText);
     const classInfo = classifyCommand(command);
     const startedAt = rawCall.startedAt || rawCall.started_at || parentMsg?.at || "";
     const endedAt = rawCall.endedAt || rawCall.ended_at || "";
@@ -1160,33 +1005,14 @@ export function extractLedgerData({ view = null, historyPages = [] } = {}) {
   for (let i = 0; i < messages.length; i += 1) {
     const msg = messages[i];
     if (!msg || typeof msg !== "object") continue;
-    const role = normalizedStatus(msg.role || msg.type);
-    const turnId = String(msg.turnId || msg.turn_id || "").trim();
+    const role = normalizedStatus(msg.role);
+    const turnId = String(msg.turnId || "").trim();
 
-    const calls = Array.isArray(msg.toolCalls)
-      ? msg.toolCalls
-      : (Array.isArray(msg.tool_calls) ? msg.tool_calls : []);
-    for (const tc of calls) {
-      recordCommandCall(tc, msg);
-    }
+    for (const toolCall of msg.toolCalls || []) recordCommandCall(toolCall, msg);
 
-    if (Array.isArray(msg.content)) {
-      for (const block of msg.content) {
-        if (!block || typeof block !== "object") continue;
-        const bType = normalizedStatus(block.type);
-        if (bType === "tool_use" || bType === "tool_call") {
-          recordCommandCall(block, msg);
-        }
-      }
-    }
-
-    if (calls.length === 0 && (role === "tool" || role === "tool_call") && (msg.tool || msg.name || msg.input || msg.arguments)) {
-      recordCommandCall(msg, msg);
-    }
-
-    if (role === "assistant" || role === "assistant_message") {
-      const text = extractTextFromMessageContent(msg);
-      if (text && text.trim()) {
+    if (role === "assistant") {
+      const text = typeof msg.text === "string" ? msg.text : "";
+      if (text.trim()) {
         seq += 1;
         assistantMessages.push({
           id: String(msg.id || `asst-${seq}`),
@@ -1333,15 +1159,6 @@ function resolveDotSegments(p) {
     out.push(part);
   }
   return `${lead}${out.join("/")}`;
-}
-
-function isSubPathOf(child, parent) {
-  const c = normalizeRepoCwd(child);
-  const p = normalizeRepoCwd(parent);
-  if (!c || !p) return false;
-  if (c === p) return false;
-  if (p === "/") return c.startsWith("/");
-  return c.startsWith(`${p}/`);
 }
 
 const DIR_FLAG_SUBDIR_RE = /(?:^|\s)(?:-C|--directory|--cwd|--workdir|--prefix|-w|--manifest-path|--rootdir)\s+("[^"]+"|'[^']+'|[^\s;&|]+)/gi;
@@ -1547,22 +1364,6 @@ function parseCdInvocation(segment) {
     return { verb, bare: true, target: "" };
   }
   return { verb, bare: false, target: extractCdTargetOperandFromTokens(tokens.slice(1)) };
-}
-
-function isCommandQueryInvocation(segment) {
-  const tokens = tokenizeCdArgs(stripUnquotedShellComments(segment));
-  if (tokens.length < 2 || tokens[0].toLowerCase() !== "command") return false;
-  for (let i = 1; i < tokens.length; i += 1) {
-    const tok = tokens[i];
-    if (tok === "--") return false;
-    if (!tok.startsWith("-") || tok === "-") return false;
-    if (/^-[pvV]+$/.test(tok)) {
-      if (tok.includes("v") || tok.includes("V")) return true;
-      continue;
-    }
-    return false;
-  }
-  return false;
 }
 
 function isShellQueryCommand(segment) {
@@ -2041,10 +1842,6 @@ function extractCdTargetOperandFromTokens(tokens) {
     break;
   }
   return i < tokens.length ? tokens[i].trim() : "";
-}
-
-function extractCdTargetOperand(rawArgs) {
-  return extractCdTargetOperandFromTokens(tokenizeCdArgs(rawArgs));
 }
 
 function effectiveCwdForLastSegment(command, baseCwd) {
@@ -2688,819 +2485,105 @@ function makeExportFilename(sessionTitle) {
 }
 
 const STYLES = `
-:root,
-.ekl-root[data-scheme="light"] {
-  --ekl-bg: var(--color-bg, #ffffff);
-  --ekl-bg-sunken: var(--color-bg-secondary, #f5f5f5);
-  --ekl-surface: var(--color-surface, #ffffff);
-  --ekl-surface-elevated: var(--color-surface-elevated, #ffffff);
-  --ekl-text: var(--color-text, rgba(0, 0, 0, 0.9));
-  --ekl-text-sec: var(--color-text-secondary, #626262);
-  --ekl-text-muted: var(--color-text-muted, #686868);
-  --ekl-line: var(--color-line, rgba(0, 0, 0, 0.12));
-  --ekl-border: var(--color-border, rgba(0, 0, 0, 0.16));
-  --ekl-hover: var(--color-hover, rgba(0, 0, 0, 0.05));
-  --ekl-active: var(--color-active, rgba(0, 0, 0, 0.09));
-  --ekl-accent: var(--color-accent, var(--blue, #1783ff));
-  --ekl-success: var(--color-success, #27865a);
-  --ekl-warning: var(--color-warning, #b4761f);
-  --ekl-danger: var(--color-danger, #c64b52);
-  --ekl-font-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);
-  --ekl-font-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
-  --ekl-radius-sm: var(--radius-sm, 6px);
-  --ekl-radius-md: var(--radius-md, 8px);
-}
-
-.ekl-root[data-scheme="dark"] {
-  --ekl-bg: var(--color-bg, #121212);
-  --ekl-bg-sunken: var(--color-bg-secondary, #1a1a1a);
-  --ekl-surface: var(--color-surface, #1f1f1f);
-  --ekl-surface-elevated: var(--color-surface-elevated, #242424);
-  --ekl-text: var(--color-text, rgba(255, 255, 255, 0.88));
-  --ekl-text-sec: var(--color-text-secondary, #b4b4b4);
-  --ekl-text-muted: var(--color-text-muted, #8f8f8f);
-  --ekl-line: var(--color-line, rgba(255, 255, 255, 0.12));
-  --ekl-border: var(--color-border, rgba(255, 255, 255, 0.16));
-  --ekl-hover: var(--color-hover, rgba(255, 255, 255, 0.06));
-  --ekl-active: var(--color-active, rgba(255, 255, 255, 0.11));
-  --ekl-accent: var(--color-accent, var(--blue, #1a88ff));
-  --ekl-success: var(--color-success, #67ca8c);
-  --ekl-warning: var(--color-warning, #e3b654);
-  --ekl-danger: var(--color-danger, #ff8a8c);
-}
-
-.ekl-root {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  background: var(--ekl-bg);
-  color: var(--ekl-text);
-  font-family: var(--ekl-font-ui);
-  font-size: 13px;
-  line-height: 1.45;
-  overflow: hidden;
-  -webkit-font-smoothing: antialiased;
-}
-
-.ekl-num {
-  font-variant-numeric: tabular-nums;
-}
-
-.ekl-mono {
-  font-family: var(--ekl-font-mono);
-}
-
-.ekl-header {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--ekl-line);
-  background: var(--ekl-bg);
-}
-
-.ekl-header-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ekl-title-group {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.ekl-title-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--ekl-radius-sm);
-  background: color-mix(in srgb, var(--ekl-accent) 12%, transparent);
-  color: var(--ekl-accent);
-  flex: 0 0 auto;
-}
-
-.ekl-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ekl-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ekl-live-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  color: var(--ekl-text-muted);
-  background: var(--ekl-bg-sunken);
-  border: 1px solid var(--ekl-line);
-  white-space: nowrap;
-}
-
-.ekl-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--ekl-success);
-}
-
-.ekl-live-dot.is-loading {
-  background: var(--ekl-accent);
-  animation: ekl-pulse 1.1s ease-in-out infinite;
-}
-
+.ekl-root { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--ekdp-bg); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; overflow: hidden; -webkit-font-smoothing: antialiased; }
+.ekl-num { font-variant-numeric: tabular-nums; }
+.ekl-mono { font-family: var(--ekdp-font-mono); }
+.ekl-header { flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }
+.ekl-header-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ekl-title-group { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ekl-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex: 0 0 auto; }
+.ekl-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ekl-live-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px; font-size: 11px; color: var(--ekdp-text-muted); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); white-space: nowrap; }
+.ekl-live-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--ekdp-success); }
+.ekl-live-dot.is-loading { background: var(--ekdp-accent); animation: ekl-pulse 1.1s ease-in-out infinite; }
 @keyframes ekl-pulse {
   0%, 100% { opacity: 0.35; }
   50% { opacity: 1; }
 }
-
-.ekl-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
-}
-
-.ekl-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--ekl-border);
-  border-radius: var(--ekl-radius-sm);
-  background: var(--ekl-surface);
-  color: var(--ekl-text);
-  font-family: var(--ekl-font-ui);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-.ekl-btn:hover:not(:disabled) {
-  background: var(--ekl-hover);
-}
-
-.ekl-btn:active:not(:disabled) {
-  background: var(--ekl-active);
-}
-
-.ekl-btn:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-
-.ekl-btn:focus-visible,
-.ekl-select:focus-visible,
-.ekl-tab:focus-visible,
-.ekl-chip:focus-visible,
-.ekl-checkbox:focus-visible,
-.ekl-textarea:focus-visible {
-  outline: 2px solid var(--ekl-accent);
-  outline-offset: 1px;
-}
-
-.ekl-btn--icon {
-  width: 28px;
-  padding: 0;
-}
-
-.ekl-btn--primary {
-  border-color: transparent;
-  background: var(--ekl-accent);
-  color: #ffffff;
-}
-
-.ekl-btn--primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ekl-accent) 88%, #000000);
-}
-
-.ekl-btn--ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--ekl-text-sec);
-}
-
-.ekl-btn--ghost:hover:not(:disabled) {
-  background: var(--ekl-hover);
-  color: var(--ekl-text);
-}
-
-.ekl-btn--danger {
-  border-color: color-mix(in srgb, var(--ekl-danger) 40%, transparent);
-  background: color-mix(in srgb, var(--ekl-danger) 10%, transparent);
-  color: var(--ekl-danger);
-}
-
-.ekl-btn--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ekl-danger) 18%, transparent);
-}
-
-.ekl-btn--xs {
-  height: 24px;
-  padding: 0 7px;
-  font-size: 11px;
-}
-
-.ekl-session-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ekl-select {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--ekl-border);
-  border-radius: var(--ekl-radius-sm);
-  background: var(--ekl-surface);
-  color: var(--ekl-text);
-  font-family: var(--ekl-font-ui);
-  font-size: 12.5px;
-}
-
-.ekl-meta-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--ekl-text-muted);
-}
-
-.ekl-cwd {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.ekl-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 14px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.ekl-toast {
-  padding: 7px 10px;
-  border-radius: var(--ekl-radius-sm);
-  font-size: 12px;
-  border: 1px solid var(--ekl-line);
-  background: var(--ekl-bg-sunken);
-  color: var(--ekl-text);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ekl-toast--success {
-  border-color: color-mix(in srgb, var(--ekl-success) 38%, transparent);
-  background: color-mix(in srgb, var(--ekl-success) 10%, transparent);
-  color: var(--ekl-success);
-}
-
-.ekl-toast--warning {
-  border-color: color-mix(in srgb, var(--ekl-warning) 42%, transparent);
-  background: color-mix(in srgb, var(--ekl-warning) 10%, transparent);
-  color: var(--ekl-warning);
-}
-
-.ekl-toast--danger {
-  border-color: color-mix(in srgb, var(--ekl-danger) 42%, transparent);
-  background: color-mix(in srgb, var(--ekl-danger) 10%, transparent);
-  color: var(--ekl-danger);
-}
-
-.ekl-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
+.ekl-header-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.ekl-btn:focus-visible, .ekl-select:focus-visible, .ekl-tab:focus-visible, .ekl-chip:focus-visible, .ekl-checkbox:focus-visible, .ekl-textarea:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+.ekl-btn--icon { width: 28px; padding: 0; }
+.ekl-btn--primary { border-color: transparent; }
+.ekl-btn--ghost { border-color: transparent; }
+.ekl-btn--danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); }
+.ekl-session-row { display: flex; align-items: center; gap: 6px; }
+.ekl-select { flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 8px; }
+.ekl-meta-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--ekdp-text-muted); }
+.ekl-cwd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ekl-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+.ekl-toast { padding: 7px 10px; border-radius: var(--ekdp-radius-sm); font-size: 12px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ekl-toast--success { border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success); }
+.ekl-toast--warning { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-warning); }
+.ekl-toast--danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }
+.ekl-summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 @media (min-width: 680px) {
-  .ekl-summary-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
+  .ekl-summary-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
-
-.ekl-stat-card {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 9px 10px;
-  border-radius: var(--ekl-radius-md);
-  border: 1px solid var(--ekl-line);
-  background: var(--ekl-bg-sunken);
-  min-width: 0;
-}
-
-.ekl-stat-card.is-pass {
-  border-color: color-mix(in srgb, var(--ekl-success) 32%, var(--ekl-line));
-}
-
-.ekl-stat-card.is-fail {
-  border-color: color-mix(in srgb, var(--ekl-danger) 48%, var(--ekl-line));
-  background: color-mix(in srgb, var(--ekl-danger) 8%, var(--ekl-bg-sunken));
-}
-
-.ekl-stat-card.is-warn {
-  border-color: color-mix(in srgb, var(--ekl-warning) 46%, var(--ekl-line));
-  background: color-mix(in srgb, var(--ekl-warning) 8%, var(--ekl-bg-sunken));
-}
-
-.ekl-stat-label {
-  font-size: 11px;
-  color: var(--ekl-text-sec);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ekl-stat-value {
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.15;
-  color: var(--ekl-text);
-  font-variant-numeric: tabular-nums;
-}
-
-.ekl-stat-value.is-pass { color: var(--ekl-success); }
-.ekl-stat-value.is-fail { color: var(--ekl-danger); }
-.ekl-stat-value.is-warn { color: var(--ekl-warning); }
-
-.ekl-stat-sub {
-  font-size: 11px;
-  color: var(--ekl-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ekl-unknown-strip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  border-radius: var(--ekl-radius-sm);
-  border: 1px solid color-mix(in srgb, var(--ekl-warning) 42%, transparent);
-  background: color-mix(in srgb, var(--ekl-warning) 10%, transparent);
-  color: var(--ekl-warning);
-  font-size: 12px;
-}
-
-.ekl-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border-radius: var(--ekl-radius-md);
-  background: var(--ekl-bg-sunken);
-  border: 1px solid var(--ekl-line);
-  overflow-x: auto;
-}
-
-.ekl-tab {
-  flex: 1 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: var(--ekl-radius-sm);
-  background: transparent;
-  color: var(--ekl-text-sec);
-  font-family: var(--ekl-font-ui);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ekl-tab:hover {
-  color: var(--ekl-text);
-  background: var(--ekl-hover);
-}
-
-.ekl-tab.is-active {
-  background: var(--ekl-surface-elevated);
-  border-color: var(--ekl-line);
-  color: var(--ekl-text);
-}
-
-.ekl-tab-count {
-  font-size: 11px;
-  padding: 0 5px;
-  height: 16px;
-  line-height: 16px;
-  border-radius: 999px;
-  background: var(--ekl-hover);
-  color: var(--ekl-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.ekl-tab-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--ekl-danger);
-}
-
-.ekl-tab-dot.is-warn {
-  background: var(--ekl-warning);
-}
-
-.ekl-toolbar {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.ekl-chip-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.ekl-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--ekl-line);
-  background: var(--ekl-surface);
-  color: var(--ekl-text-sec);
-  font-family: var(--ekl-font-ui);
-  font-size: 11.5px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ekl-chip:hover {
-  background: var(--ekl-hover);
-  color: var(--ekl-text);
-}
-
-.ekl-chip.is-active {
-  border-color: color-mix(in srgb, var(--ekl-accent) 45%, transparent);
-  background: color-mix(in srgb, var(--ekl-accent) 13%, transparent);
-  color: var(--ekl-accent);
-  font-weight: 500;
-}
-
-.ekl-selection-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--ekl-text-muted);
-}
-
-.ekl-selection-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.ekl-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ekl-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px 11px;
-  border-radius: var(--ekl-radius-md);
-  border: 1px solid var(--ekl-line);
-  background: var(--ekl-surface);
-}
-
-.ekl-card.is-contradicted {
-  border-left: 3px solid var(--ekl-danger);
-  border-color: color-mix(in srgb, var(--ekl-danger) 36%, var(--ekl-line));
-}
-
-.ekl-card.is-claim-only {
-  border-left: 3px solid var(--ekl-warning);
-  border-color: color-mix(in srgb, var(--ekl-warning) 36%, var(--ekl-line));
-}
-
-.ekl-card.is-confirmed {
-  border-left: 3px solid var(--ekl-success);
-}
-
-.ekl-card.is-failed {
-  border-color: color-mix(in srgb, var(--ekl-danger) 38%, var(--ekl-line));
-}
-
-.ekl-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.ekl-card-head-left {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.ekl-checkbox {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--ekl-accent);
-  cursor: pointer;
-  flex: 0 0 auto;
-}
-
-.ekl-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.ekl-badge--pass {
-  background: color-mix(in srgb, var(--ekl-success) 14%, transparent);
-  color: var(--ekl-success);
-}
-
-.ekl-badge--fail {
-  background: color-mix(in srgb, var(--ekl-danger) 14%, transparent);
-  color: var(--ekl-danger);
-}
-
-.ekl-badge--warn {
-  background: color-mix(in srgb, var(--ekl-warning) 15%, transparent);
-  color: var(--ekl-warning);
-}
-
-.ekl-badge--neutral {
-  background: var(--ekl-bg-sunken);
-  color: var(--ekl-text-sec);
-  border: 1px solid var(--ekl-line);
-}
-
-.ekl-badge--accent {
-  background: color-mix(in srgb, var(--ekl-accent) 13%, transparent);
-  color: var(--ekl-accent);
-}
-
-.ekl-time {
-  font-size: 11px;
-  color: var(--ekl-text-muted);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.ekl-cmd-box {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 7px 9px;
-  border-radius: var(--ekl-radius-sm);
-  background: var(--ekl-bg-sunken);
-  border: 1px solid var(--ekl-line);
-}
-
-.ekl-cmd-code {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-family: var(--ekl-font-mono);
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ekl-text);
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-.ekl-card-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.ekl-output-pre {
-  margin: 0;
-  padding: 8px 9px;
-  border-radius: var(--ekl-radius-sm);
-  border: 1px solid var(--ekl-line);
-  background: var(--ekl-bg-sunken);
-  color: var(--ekl-text-sec);
-  font-family: var(--ekl-font-mono);
-  font-size: 11.5px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 240px;
-  overflow: auto;
-}
-
-.ekl-notice-banner {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  padding: 8px 10px;
-  border-radius: var(--ekl-radius-md);
-  border: 1px solid var(--ekl-line);
-  background: var(--ekl-bg-sunken);
-  color: var(--ekl-text-sec);
-  font-size: 12px;
-}
-
-.ekl-claim-quote {
-  padding: 7px 9px;
-  border-radius: var(--ekl-radius-sm);
-  background: var(--ekl-bg-sunken);
-  color: var(--ekl-text);
-  font-size: 12.5px;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-.ekl-claim-reason {
-  font-size: 12px;
-  color: var(--ekl-text-sec);
-  line-height: 1.45;
-}
-
-.ekl-claim-reason.is-contradicted {
-  color: var(--ekl-danger);
-}
-
-.ekl-claim-reason.is-claim-only {
-  color: var(--ekl-warning);
-}
-
-.ekl-export-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 11px;
-  border-radius: var(--ekl-radius-md);
-  border: 1px solid var(--ekl-line);
-  background: var(--ekl-bg-sunken);
-}
-
-.ekl-toggle-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  font-size: 12px;
-  color: var(--ekl-text-sec);
-}
-
-.ekl-toggle-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-}
-
-.ekl-export-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.ekl-textarea {
-  width: 100%;
-  min-height: 280px;
-  resize: vertical;
-  padding: 10px 11px;
-  border-radius: var(--ekl-radius-md);
-  border: 1px solid var(--ekl-border);
-  background: var(--ekl-surface);
-  color: var(--ekl-text);
-  font-family: var(--ekl-font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
-.ekl-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  gap: 6px;
-  padding: 28px 16px;
-  border-radius: var(--ekl-radius-md);
-  border: 1px dashed var(--ekl-line);
-  color: var(--ekl-text-muted);
-}
-
-.ekl-empty-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ekl-text-sec);
-}
-
-.ekl-empty-desc {
-  font-size: 12px;
-  max-width: 320px;
-}
-
-.ekl-load-more-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 4px 0 6px;
-}
-
-.ekl-snap-item {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 11px;
-  border-radius: var(--ekl-radius-md);
-  border: 1px solid var(--ekl-line);
-  background: var(--ekl-surface);
-}
-
-.ekl-snap-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ekl-text);
-  word-break: break-word;
-}
-
-.ekl-snap-stats {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--ekl-text-sec);
-  font-variant-numeric: tabular-nums;
-}
-
-.ekl-snap-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
+.ekl-stat-card { display: flex; flex-direction: column; gap: 3px; padding: 9px 10px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }
+.ekl-stat-card.is-pass { border-color: color-mix(in srgb, var(--ekdp-success) 32%, var(--ekdp-line)); }
+.ekl-stat-card.is-fail { border-color: color-mix(in srgb, var(--ekdp-danger) 48%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 8%, var(--ekdp-bg-secondary)); }
+.ekl-stat-card.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 8%, var(--ekdp-bg-secondary)); }
+.ekl-stat-label { font-size: 11px; color: var(--ekdp-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ekl-stat-value { font-size: 20px; font-weight: 600; line-height: 1.15; color: var(--ekdp-text); font-variant-numeric: tabular-nums; }
+.ekl-stat-value.is-pass { color: var(--ekdp-success); }
+.ekl-stat-value.is-fail { color: var(--ekdp-danger); }
+.ekl-stat-value.is-warn { color: var(--ekdp-warning); }
+.ekl-stat-sub { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ekl-unknown-strip { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-warning); font-size: 12px; }
+.ekl-tabs { display: flex; align-items: center; gap: 4px; padding: 3px; border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); overflow-x: auto; }
+.ekl-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.ekl-tab:hover { color: var(--ekdp-text); background: var(--ekdp-hover); }
+.ekl-tab.is-active { background: var(--ekdp-surface-elevated); border-color: var(--ekdp-line); color: var(--ekdp-text); }
+.ekl-tab-count { font-size: 11px; padding: 0 5px; height: 16px; line-height: 16px; border-radius: 999px; background: var(--ekdp-hover); color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
+.ekl-tab-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--ekdp-danger); }
+.ekl-tab-dot.is-warn { background: var(--ekdp-warning); }
+.ekl-toolbar { display: flex; flex-direction: column; gap: 7px; }
+.ekl-chip-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.ekl-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+.ekl-chip:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
+.ekl-chip.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); font-weight: 500; }
+.ekl-selection-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--ekdp-text-muted); }
+.ekl-selection-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.ekl-list { display: flex; flex-direction: column; gap: 8px; }
+.ekl-card { display: flex; flex-direction: column; gap: 7px; padding: 10px 11px; }
+.ekl-card.is-contradicted { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); border-color: color-mix(in srgb, var(--ekdp-danger) 36%, var(--ekdp-line)); }
+.ekl-card.is-claim-only { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, var(--ekdp-line)); border-color: color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line)); }
+.ekl-card.is-confirmed { border-color: color-mix(in srgb, var(--ekdp-success) 42%, var(--ekdp-line)); }
+.ekl-card.is-failed { border-color: color-mix(in srgb, var(--ekdp-danger) 38%, var(--ekdp-line)); }
+.ekl-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ekl-card-head-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.ekl-checkbox { width: 14px; height: 14px; margin: 0; accent-color: var(--ekdp-accent); cursor: pointer; flex: 0 0 auto; }
+.ekl-badge { gap: 4px; font-variant-numeric: tabular-nums; }
+.ekl-badge--pass { background: color-mix(in srgb, var(--ekdp-success) 14%, transparent); color: var(--ekdp-success); }
+.ekl-badge--fail { background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger); }
+.ekl-badge--warn { background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent); color: var(--ekdp-warning); }
+.ekl-badge--neutral { background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); border: 1px solid var(--ekdp-line); }
+.ekl-badge--accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }
+.ekl-time { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ekl-cmd-box { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); }
+.ekl-cmd-code { flex: 1 1 auto; min-width: 0; font-family: var(--ekdp-font-mono); font-size: 12px; line-height: 1.45; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+.ekl-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ekl-output-pre { margin: 0; padding: 8px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; }
+.ekl-notice-banner { display: flex; align-items: flex-start; gap: 7px; padding: 8px 10px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; }
+.ekl-claim-quote { padding: 7px 9px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-size: 12.5px; line-height: 1.5; word-break: break-word; }
+.ekl-claim-reason { font-size: 12px; color: var(--ekdp-text-secondary); line-height: 1.45; }
+.ekl-claim-reason.is-contradicted { color: var(--ekdp-danger); }
+.ekl-claim-reason.is-claim-only { color: var(--ekdp-warning); }
+.ekl-export-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }
+.ekl-toggle-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--ekdp-text-secondary); }
+.ekl-toggle-label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.ekl-export-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ekl-textarea { width: 100%; min-height: 280px; resize: vertical; padding: 10px 11px; }
+.ekl-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 6px; padding: 28px 16px; color: var(--ekdp-text-muted); }
+.ekl-empty-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text-secondary); }
+.ekl-empty-desc { font-size: 12px; max-width: 320px; }
+.ekl-load-more-row { display: flex; align-items: center; justify-content: center; padding: 4px 0 6px; }
+.ekl-snap-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }
+.ekl-snap-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-word; }
+.ekl-snap-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; }
+.ekl-snap-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) {
-  .ekl-live-dot.is-loading {
-    animation: none;
-  }
-  .ekl-btn {
-    transition: none;
-  }
+  .ekl-live-dot.is-loading { animation: none; }
 }
 `;
 
@@ -3554,26 +2637,13 @@ export function mount(ctx, root) {
   root.textContent = "";
   root.appendChild(container);
 
-  function applyTheme(themeObj) {
-    if (disposed) return;
-    const scheme = themeObj && themeObj.scheme === "light" ? "light" : "dark";
-    state.theme = scheme;
-    container.dataset.scheme = scheme;
-    if (themeObj && themeObj.tokens && typeof themeObj.tokens === "object") {
-      for (const [key, value] of Object.entries(themeObj.tokens)) {
-        if (key.startsWith("--") && value != null) {
-          container.style.setProperty(key, String(value));
-        }
-      }
-    }
-  }
-
-  try {
-    applyTheme(ctx.ui.theme());
-  } catch {
-    applyTheme({ scheme: "dark", tokens: {} });
-  }
-  const themeSub = ctx.ui.onThemeChange(next => applyTheme(next));
+  const applyTheme = theme => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
 
   function showToast(text, tone = "info") {
     if (disposed) return;

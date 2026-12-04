@@ -53,11 +53,7 @@ export async function activate(ctx) {
   injectStyles(document);
   ctx.onDispose(() => removeStyles(document));
   const blocks = new Set();
-  const popover = createSettingsPopover({ ctx, engine, blocks, root: document });
-
-  function current() {
-    return engine.settings;
-  }
+  const popover = createSettingsPopover(ctx, engine, blocks);
 
   async function reload(source) {
     await engine.loadSettings();
@@ -70,17 +66,7 @@ export async function activate(ctx) {
         // 与独立版的 resetAll 一致：旧译文属于旧设置，必须作废并按新设置重新
         // 调度；否则 done 标记会让 maybeRun 直接跳过，切换语言或服务看起来
         // 毫无效果。state.requested 保留，用户手动发起过的块会继续重译。
-        cancel(state);
-        state.done = false;
-        state.source = "";
-        state.rendered = false;
-        state.skipped = false;
-        state.translatedSource = "";
-        state.translatedPrefix = "";
-        state.completedSource = "";
-        state.completedPrefix = "";
-        state.failedSource = "";
-        state.failedSignature = "";
+        resetTranslation(state);
         state.preferOriginal = false;
         state.body.querySelector(".ekdp-kct-translated")?.remove();
         setView(state, "original");
@@ -111,35 +97,22 @@ export async function activate(ctx) {
     }
     const enhanced = block.matches("[data-ekdp-thinking]");
     const head = enhanced ? block.querySelector("summary") : block.querySelector("button.think-head");
-    const body = enhanced ? block.querySelector("[data-ekdp-thinking-body]") : block.querySelector(".think-body-inner") ?? block.querySelector(".think-body");
+    const body = translationBody(block, enhanced);
     if (!head || !body) return;
     const root = block.getRootNode();
-    const style = enhanced ? injectStyles(root) : null;
+    if (enhanced) injectStyles(root);
 
     const bar = document.createElement("div");
     bar.className = "ekdp-kct-bar";
     bar.dataset.ekdpOwned = "1";
 
-    const status = document.createElement("button");
-    status.type = "button";
-    status.className = "ekdp-kct-btn ekdp-kct-status";
+    const status = toolbarButton("", "", "ekdp-kct-status");
     status.setAttribute("aria-live", "polite");
     status.disabled = true;
 
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "ekdp-kct-btn";
-    toggle.textContent = "翻译";
-    toggle.title = "翻译这段思考";
-    toggle.setAttribute("aria-label", "翻译这段思考");
+    const toggle = toolbarButton("翻译", "翻译这段思考");
     toggle.setAttribute("aria-pressed", "false");
-
-    const settings = document.createElement("button");
-    settings.type = "button";
-    settings.className = "ekdp-kct-btn";
-    settings.textContent = "设置";
-    settings.title = "翻译设置";
-    settings.setAttribute("aria-label", "翻译设置");
+    const settings = toolbarButton("设置", "翻译设置");
     settings.setAttribute("aria-haspopup", "dialog");
     settings.setAttribute("aria-expanded", "false");
 
@@ -151,7 +124,6 @@ export async function activate(ctx) {
       body,
       bar,
       enhanced,
-      style,
       root,
       status,
       toggle,
@@ -190,22 +162,14 @@ export async function activate(ctx) {
         return;
       }
       if (state.running) return;
-      state.failedSource = "";
-      state.failedSignature = "";
-      state.requested = true;
-      schedule(state, true);
+      requestTranslation(state);
     });
     status.addEventListener("click", () => {
       if (status.dataset.state !== "error") return;
       // 用户手动重试就是这个标记唯一的清除入口（另一个是稳定前缀或配置变化）。
-      state.failedSource = "";
-      state.failedSignature = "";
-      state.requested = true;
-      schedule(state, true);
+      requestTranslation(state);
     });
-    const manual = createSettingsPopover({ ctx, engine, blocks: state.enhanced ? new Set([state]) : blocks, root: state.root?.ownerDocument ?? document });
-    state.manual = manual;
-    settings.addEventListener("click", () => manual.toggle(settings));
+    settings.addEventListener("click", () => popover.toggle(settings, enhanced));
 
     let disposed = false;
     const dispose = () => {
@@ -217,9 +181,8 @@ export async function activate(ctx) {
       cancel(state);
       blocks.delete(state);
       for (const node of state.body.querySelectorAll("[data-ekdp-kct-hidden]")) node.removeAttribute("data-ekdp-kct-hidden");
-      state.manual.dispose();
       popover.closeFor(settings);
-      if (state.style) removeStyles(state.root);
+      if (state.enhanced) removeStyles(state.root);
       bar.remove();
       const node = state.body.querySelector(".ekdp-kct-translated");
       node?.remove();
@@ -238,7 +201,7 @@ export async function activate(ctx) {
         if (disposed) return;
         state.info = next;
         bar.hidden = !next.open;
-        if (!next.open) state.manual.closeFor(settings);
+        if (!next.open) popover.closeFor(settings);
         schedule(state, false);
       },
       dispose,
@@ -249,8 +212,7 @@ export async function activate(ctx) {
     window.removeEventListener("ekdp-kct:cache", onCacheCleared);
     popover.dispose();
     decoration.dispose();
-    for (const state of blocks) cancel(state);
-    blocks.clear();
+    for (const state of blocks) state.block[KCT_DISPOSE_KEY]?.();
     engine.dispose();
   });
 
@@ -336,30 +298,38 @@ export async function activate(ctx) {
     state.streamSince = 0;
   }
 
+  function requestTranslation(state) {
+    state.failedSource = "";
+    state.failedSignature = "";
+    state.requested = true;
+    schedule(state, true);
+  }
+
+  function resetTranslation(state) {
+    cancel(state);
+    state.source = "";
+    state.done = false;
+    state.rendered = false;
+    state.skipped = false;
+    state.translatedSource = "";
+    state.translatedPrefix = "";
+    state.completedSource = "";
+    state.completedPrefix = "";
+    state.failedSource = "";
+    state.failedSignature = "";
+  }
+
   async function maybeRun(state, force) {
     if (!state.block.isConnected || !state.info.open) return;
     state.bar.hidden = false;
 
     // 宿主可能替换正文节点（虚拟列表），此时旧译文与旧状态全部作废。
-    const body = state.enhanced ? state.block.querySelector("[data-ekdp-thinking-body]") : state.block.querySelector(".think-body-inner") ?? state.block.querySelector(".think-body");
+    const body = translationBody(state.block, state.enhanced);
     if (!body) return;
     if (body !== state.body) {
-      state.generation += 1;
-      state.running = false;
-      clearTimer(state);
+      resetTranslation(state);
       state.body = body;
       state.sourceNode = state.enhanced ? null : pickSource(body);
-      state.source = "";
-      state.done = false;
-      state.rendered = false;
-      state.skipped = false;
-      state.translatedSource = "";
-      state.translatedPrefix = "";
-      state.completedSource = "";
-      state.completedPrefix = "";
-      state.failedSource = "";
-      state.failedSignature = "";
-      state.streamSince = 0;
       setView(state, "original");
     }
     if (!state.bar.isConnected) {
@@ -395,7 +365,7 @@ export async function activate(ctx) {
       setView(state, state.view);
     }
 
-    const settings = current();
+    const settings = engine.settings;
     if (!state.running && state.info.open && ((!state.enhanced && settings.autoTranslate) || state.requested || force)) {
       if (!source.trim()) return;
       if (source === state.source && state.done) return;
@@ -424,7 +394,7 @@ export async function activate(ctx) {
       return;
     }
     const fullSource = readSource(state);
-    const settings = current();
+    const settings = engine.settings;
     const lang = resolveTarget(settings);
     const signature = translationSignature(settings);
     let source = fullSource;
@@ -1043,28 +1013,38 @@ async function createEngine(ctx) {
 // 每个思考块工具栏上的“设置”共用同一个浮层。浮层写入与设置页相同的存储键并
 // 派发 ekdp-kct:settings，因此内联改动会让已展开的思考块按新设置重译，设置页
 // 也能读到同一份值。
-function createSettingsPopover({ ctx, engine, blocks, root, doc = root.ownerDocument ?? document }) {
+function createSettingsPopover(ctx, engine, blocks) {
   let panel = null;
   let anchor = null;
+  let singleBlock = false;
+  let themeSub;
 
-  function toggle(button) {
+  function toggle(button, enhanced) {
     if (panel && anchor === button) {
       close();
       return;
     }
-    open(button);
+    open(button, enhanced);
   }
 
-  function open(button) {
+  function open(button, enhanced) {
     close();
     anchor = button;
+    singleBlock = enhanced;
     panel = document.createElement("div");
-    panel.className = "ekdp-kct-panel";
+    panel.className = "ekdp-kct-panel ekdp-p-root ekdp-p-card ekdp-p-col";
     panel.dataset.ekdpOwned = "1";
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "思考内容翻译设置");
     anchor.setAttribute("aria-expanded", "true");
-    doc.body.appendChild(panel);
+    const applyTheme = (theme) => {
+      const scheme = theme?.scheme === "dark" ? "dark" : "light";
+      panel.dataset.ekdpScheme = scheme;
+      panel.dataset.colorScheme = scheme;
+    };
+    applyTheme(ctx.ui?.theme?.());
+    themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+    (button.ownerDocument || document).body.appendChild(panel);
     render();
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
@@ -1074,6 +1054,8 @@ function createSettingsPopover({ ctx, engine, blocks, root, doc = root.ownerDocu
 
   function close(restoreFocus = false) {
     if (!panel) return;
+    themeSub?.dispose?.();
+    themeSub = undefined;
     panel.remove();
     panel = null;
     if (anchor?.isConnected) {
@@ -1192,7 +1174,7 @@ function createSettingsPopover({ ctx, engine, blocks, root, doc = root.ownerDocu
     stats.className = "ekdp-kct-note ekdp-kct-stats";
     const refreshStats = () => {
       stats.textContent =
-        `${blocks.size} 个思考块 · 缓存 ${engine.cacheCount()} 段 · ` +
+        `${singleBlock ? 1 : blocks.size} 个思考块 · 缓存 ${engine.cacheCount()} 段 · ` +
         `${PROVIDER_LABELS[engine.settings.provider] ?? engine.settings.provider}`;
     };
     refreshStats();
@@ -2374,6 +2356,23 @@ function hashKey(text) {
 
 // ------------------------------------------------------------------ DOM
 
+function translationBody(block, enhanced) {
+  return enhanced ? block.querySelector("[data-ekdp-thinking-body]")
+    : block.querySelector(".think-body-inner") ?? block.querySelector(".think-body");
+}
+
+function toolbarButton(label, title, extra = "") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = extra ? `ekdp-kct-btn ${extra}` : "ekdp-kct-btn";
+  button.textContent = label;
+  if (title) {
+    button.title = title;
+    button.setAttribute("aria-label", title);
+  }
+  return button;
+}
+
 function pickSource(body) {
   const pres = [...body.querySelectorAll("pre")].filter(el => !el.closest(".ekdp-kct-translated"));
   if (pres.length > 0) return pres[0];
@@ -2400,7 +2399,6 @@ function injectStyles(root) {
   }
   const style = (root.ownerDocument ?? root).createElement("style");
   style.setAttribute("data-ekdp-owned", "1");
-  style.count = 1;
   entry = { node: style, count: 1 };
   injected.set(root, entry);
   style.textContent = `
@@ -2417,7 +2415,8 @@ function injectStyles(root) {
 .ekdp-kct-status[data-state="error"]{color:var(--color-danger,var(--red,light-dark(#b42318,#f97066)))}
 :where(.ekdp-kct-translated){font:var(--text-base,13px)/var(--leading-normal,1.5) var(--font-ui,sans-serif);font-weight:var(--weight-regular,400);color:var(--color-text-muted,var(--color-text-secondary,light-dark(#666,#aaa)));margin:0;padding:6px 0 0}
 .ekdp-kct-translated{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
-.ekdp-kct-panel{position:fixed;z-index:2147483000;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:12px 14px;border:1px solid var(--color-line,var(--line,light-dark(rgba(0,0,0,.14),rgba(255,255,255,.16))));border-radius:10px;background:var(--color-surface,var(--surface-raised,light-dark(#fff,#1e1f22)));color:var(--color-text,light-dark(#222,#eee));box-shadow:0 12px 32px light-dark(rgba(15,23,42,.18),rgba(0,0,0,.5));font:12px/1.5 var(--font-ui,sans-serif);text-align:left}
+.ekdp-kct-panel{position:fixed;z-index:2147483000;gap:10px;box-sizing:border-box;padding:12px 14px;
+  box-shadow:var(--ekdp-shadow-md);font-size:12px;text-align:left}
 .ekdp-kct-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .ekdp-kct-panel-head strong{font-size:13px;font-weight:600}
 .ekdp-kct-field{display:flex;flex-direction:column;gap:4px}

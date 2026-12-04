@@ -33,11 +33,13 @@ export async function renderSettings(ctx, element) {
   let card = null;
   let onExternalChange = null;
   let onCacheChanged = null;
+  let themeSub;
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
     if (onExternalChange) window.removeEventListener("ekdp-kct:settings", onExternalChange);
     if (onCacheChanged) window.removeEventListener("ekdp-kct:cache", onCacheChanged);
+    themeSub?.dispose?.();
     card?.remove();
   };
   ctx.onDispose?.(cleanup);
@@ -57,38 +59,22 @@ export async function renderSettings(ctx, element) {
 
   card = document.createElement("section");
   card.className = "ekdp-settings";
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    card.dataset.ekdpScheme = scheme;
+    card.dataset.colorScheme = scheme;
+  };
+  applyTheme(ctx.ui?.theme?.());
+  themeSub = ctx.ui?.onThemeChange?.(applyTheme);
 
-  const intro = document.createElement("p");
-  intro.className = "ekdp-intro";
-  intro.textContent = "展开思考块后按段落翻译，代码块与链接保持原样。会话文件与模型上下文始终保存原文。";
+  const intro = createNode("p", "ekdp-intro", "展开思考块后按段落翻译，代码块与链接保持原样。会话文件与模型上下文始终保存原文。");
 
-  const primaryGroup = document.createElement("div");
-  primaryGroup.className = "ekdp-group";
+  const primaryGroup = createNode("div", "ekdp-group");
 
-  const languageSelect = document.createElement("select");
-  languageSelect.className = "ekdp-select";
-  languageSelect.setAttribute("aria-label", "目标语言");
-  for (const [value, label] of LANGUAGES) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    languageSelect.append(option);
-  }
-  languageSelect.value = settings.targetLanguage;
+  const languageSelect = createSelect("目标语言", LANGUAGES, settings.targetLanguage);
   const languageRow = settingRow("目标语言", "跟随界面语言时读取宿主当前语言。", languageSelect);
-
-  const serviceSelect = document.createElement("select");
-  serviceSelect.className = "ekdp-select";
-  serviceSelect.setAttribute("aria-label", "翻译服务");
-  for (const [value, label] of SERVICES) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    serviceSelect.append(option);
-  }
-  serviceSelect.value = settings.provider;
-  const serviceHint = document.createElement("small");
-  serviceHint.className = "ekdp-hint";
+  const serviceSelect = createSelect("翻译服务", SERVICES, settings.provider);
+  const serviceHint = createNode("small", "ekdp-hint");
   const serviceRow = settingRow("翻译服务", serviceHint, serviceSelect);
 
   let autoChecked = settings.autoTranslate !== false;
@@ -99,8 +85,7 @@ export async function renderSettings(ctx, element) {
 
   primaryGroup.append(languageRow, serviceRow, autoRow);
 
-  const customGroup = document.createElement("div");
-  customGroup.className = "ekdp-group ekdp-subcard";
+  const customGroup = createNode("div", "ekdp-group ekdp-subcard");
 
   const endpointInput = document.createElement("input");
   endpointInput.type = "url";
@@ -120,8 +105,7 @@ export async function renderSettings(ctx, element) {
   modelInput.value = settings.customModel || "";
   const modelField = stackedField("模型名", "自定义端点需要的模型标识，不要求时可留空。", modelInput);
 
-  const credentialState = document.createElement("small");
-  credentialState.className = "ekdp-hint";
+  const credentialState = createNode("small", "ekdp-hint");
   const credentialInput = document.createElement("input");
   credentialInput.type = "password";
   credentialInput.className = "ekdp-input";
@@ -135,8 +119,7 @@ export async function renderSettings(ctx, element) {
   credentialClear.type = "button";
   credentialClear.className = "ekdp-button ekdp-button-quiet";
   credentialClear.textContent = "清除";
-  const credentialBar = document.createElement("div");
-  credentialBar.className = "ekdp-input-row";
+  const credentialBar = createNode("div", "ekdp-input-row");
   credentialBar.append(credentialInput, credentialSave, credentialClear);
   const credentialField = stackedField("API 密钥（translator）", credentialState, credentialBar);
 
@@ -152,11 +135,8 @@ export async function renderSettings(ctx, element) {
 
   customGroup.append(endpointField, modelField, credentialField, credentialUseRow);
 
-  const cacheGroup = document.createElement("div");
-  cacheGroup.className = "ekdp-group";
-  const cacheState = document.createElement("small");
-  cacheState.className = "ekdp-hint";
-  cacheState.textContent = "正在检查缓存…";
+  const cacheGroup = createNode("div", "ekdp-group");
+  const cacheState = createNode("small", "ekdp-hint", "正在检查缓存…");
   const cacheClear = document.createElement("button");
   cacheClear.type = "button";
   cacheClear.className = "ekdp-button ekdp-button-quiet";
@@ -164,10 +144,8 @@ export async function renderSettings(ctx, element) {
   const cacheRow = settingRow("翻译缓存", cacheState, cacheClear);
   cacheGroup.append(cacheRow);
 
-  const footer = document.createElement("div");
-  footer.className = "ekdp-footer";
-  const status = document.createElement("p");
-  status.className = "ekdp-status";
+  const footer = createNode("div", "ekdp-footer");
+  const status = createNode("p", "ekdp-status");
   status.setAttribute("aria-live", "polite");
   const save = document.createElement("button");
   save.type = "button";
@@ -175,8 +153,7 @@ export async function renderSettings(ctx, element) {
   save.textContent = "保存设置";
   footer.append(status, save);
 
-  const diagnostics = document.createElement("p");
-  diagnostics.className = "ekdp-diag";
+  const diagnostics = createNode("p", "ekdp-diag");
   diagnostics.setAttribute("aria-live", "polite");
   let credentialSummary = "凭据未检查";
   let cacheSummary = "缓存未检查";
@@ -383,46 +360,44 @@ export async function renderSettings(ctx, element) {
   return cleanup;
 }
 
-function settingRow(label, hint, control) {
-  const row = document.createElement("div");
-  row.className = "ekdp-setting-row";
-  const copy = document.createElement("div");
-  copy.className = "ekdp-setting-copy";
-  const heading = document.createElement("strong");
-  heading.className = "ekdp-label";
-  heading.textContent = label;
-  copy.append(heading);
-  if (typeof hint === "string") {
-    const note = document.createElement("small");
-    note.className = "ekdp-hint";
-    note.textContent = hint;
-    copy.append(note);
-  } else if (hint) {
-    copy.append(hint);
+function createNode(tag, className, text) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function createSelect(label, options, value) {
+  const select = createNode("select", "ekdp-select");
+  select.setAttribute("aria-label", label);
+  for (const [key, name] of options) {
+    const option = document.createElement("option");
+    option.value = key;
+    option.textContent = name;
+    select.append(option);
   }
-  const slot = document.createElement("div");
-  slot.className = "ekdp-setting-control";
+  select.value = value;
+  return select;
+}
+
+function fieldCopy(label, hint) {
+  return [createNode("strong", "ekdp-label", label),
+    typeof hint === "string" ? createNode("small", "ekdp-hint", hint) : hint].filter(Boolean);
+}
+
+function settingRow(label, hint, control) {
+  const row = createNode("div", "ekdp-setting-row");
+  const copy = createNode("div", "ekdp-setting-copy");
+  const slot = createNode("div", "ekdp-setting-control");
+  copy.append(...fieldCopy(label, hint));
   slot.append(control);
   row.append(copy, slot);
   return row;
 }
 
 function stackedField(label, hint, control) {
-  const wrapper = document.createElement("div");
-  wrapper.className = "ekdp-field";
-  const heading = document.createElement("strong");
-  heading.className = "ekdp-label";
-  heading.textContent = label;
-  wrapper.append(heading);
-  if (typeof hint === "string") {
-    const note = document.createElement("small");
-    note.className = "ekdp-hint";
-    note.textContent = hint;
-    wrapper.append(note);
-  } else if (hint) {
-    wrapper.append(hint);
-  }
-  wrapper.append(control);
+  const wrapper = createNode("div", "ekdp-field");
+  wrapper.append(...fieldCopy(label, hint), control);
   return wrapper;
 }
 

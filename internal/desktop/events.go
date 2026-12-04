@@ -78,6 +78,11 @@ func (b *EventBus) Publish(scope string, value any) int64 {
 }
 
 func (b *EventBus) Poll(ctx context.Context, after int64, scopes []string, wait time.Duration) EventPage {
+	allowed := make(map[string]bool, len(scopes))
+	for _, scope := range scopes {
+		allowed[scope] = true
+	}
+	var timer *time.Timer
 	for {
 		b.mu.Lock()
 		oldest := b.next - int64(len(b.events)) + 1
@@ -85,14 +90,9 @@ func (b *EventBus) Poll(ctx context.Context, after int64, scopes []string, wait 
 			after = b.next
 		}
 		page := EventPage{Events: []Event{}, Next: min(after, b.next), Reset: after < oldest-1 || after > b.next, BootID: b.bootID}
-		allowed := map[string]bool{}
-		for _, scope := range scopes {
-			allowed[scope] = true
-		}
-		for _, event := range b.events {
-			if event.Sequence <= after {
-				continue
-			}
+		// Ring entries have contiguous sequences, so skip the prefix already read.
+		start := max(0, min(after, b.next)-oldest+1)
+		for _, event := range b.events[start:] {
 			if allowed[event.Scope] {
 				page.Events = append(page.Events, event)
 			}
@@ -109,16 +109,17 @@ func (b *EventBus) Poll(ctx context.Context, after int64, scopes []string, wait 
 			return page
 		default:
 		}
-		timer := time.NewTimer(wait)
+		if timer == nil {
+			timer = time.NewTimer(wait)
+			defer timer.Stop()
+		}
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return page
 		case <-closed:
-			timer.Stop()
 			return page
 		case <-notify:
-			timer.Stop()
+			after = page.Next
 		case <-timer.C:
 			return page
 		}

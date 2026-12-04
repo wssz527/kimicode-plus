@@ -672,6 +672,7 @@ export interface PluginContext {
       options?: { includeEnhanced?: boolean },
     ): Disposable;
     theme(): PluginTheme;
+    onThemeChange?(listener: (theme: PluginTheme) => void): Disposable;
     kit: PluginUIKit;
     pickDirectory?(options?: { title?: string; defaultPath?: string }): Promise<string | null>;
     openSettings?(tab?: string): Promise<void>;

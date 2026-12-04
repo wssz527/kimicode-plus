@@ -44,7 +44,7 @@
     ],
     "settingsSchema": {
       "title": "会话护栏与看门狗设置",
-      "description": "配置工具连续失败熔断、后台任务卡死看门狗、缓存失效率异常预警的判定阈值与巡检间隔。",
+      "description": "配置工具连续失败熔断、后台任务卡死看门狗、缓存失效率异常预警的判定阈值与缓存事件合并间隔。",
       "fields": [
         {
           "key": "toolFailThreshold",
@@ -89,8 +89,8 @@
         {
           "key": "scanIntervalSeconds",
           "type": "number",
-          "title": "后台巡检间隔（秒）",
-          "description": "看门狗定时巡检活跃会话、后台任务与缓存指标的周期。",
+          "title": "缓存事件合并间隔（秒）",
+          "description": "会话回合结束后合并该时间段内的缓存刷新请求。",
           "default": 12,
           "min": 5,
           "max": 120,

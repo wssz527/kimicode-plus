@@ -9,559 +9,169 @@ const AUTO_QUOTA_STALE_MS = 60_000;
 const MAX_LABEL_LENGTH = 80;
 
 const STYLE_TEXT = `
-.ekdp-acc-floating-host {
-  position: fixed;
-  inset: 0;
-  z-index: 9200;
-  pointer-events: auto;
-}
-
+.ekdp-acc-floating-host { position: fixed; inset: 0; z-index: 9200; pointer-events: auto; }
 .ekdp-acc-root {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--ekdp-space-3, 12px);
-  color: var(--ekdp-text, var(--color-text, rgba(0, 0, 0, 0.9)));
-  font-family: var(--ekdp-font-ui, var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif));
-  font-size: var(--ekdp-text-sm, 12.5px);
-  line-height: 1.5;
-  box-sizing: border-box;
+  position: relative; display: flex; flex-direction: column; gap: var(--ekdp-space-3); color: var(--ekdp-text);
+  font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.5; box-sizing: border-box;
 }
-
-.ekdp-acc-root[data-ekdp-scheme="dark"] {
-  --ekdp-bg: var(--color-bg, #121212);
-  --ekdp-bg-secondary: var(--color-bg-secondary, #1a1a1a);
-  --ekdp-surface: var(--color-surface, #1b1b1b);
-  --ekdp-surface-elevated: var(--color-surface-elevated, #242424);
-  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.88));
-  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);
-  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);
-  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));
-  --ekdp-border: var(--color-border, rgba(255, 255, 255, 0.16));
-  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));
-  --ekdp-active: var(--color-active, rgba(255, 255, 255, 0.11));
-  --ekdp-accent: var(--color-accent, #1a88ff);
-  --ekdp-success: var(--color-success, #67ca8c);
-  --ekdp-warning: var(--color-warning, #e3b654);
-  --ekdp-danger: var(--color-danger, #ff8a8c);
+.ekdp-acc-root *, .ekdp-acc-root *::before, .ekdp-acc-root *::after { box-sizing: border-box; }
+.ekdp-acc-header { gap: var(--ekdp-space-2); }
+.ekdp-acc-header-title { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); min-width: 0; }
+.ekdp-acc-heading { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }
+.ekdp-acc-intro { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); line-height: 1.5; }
+.ekdp-acc-header-actions, .ekdp-acc-toolbar, .ekdp-acc-row-actions, .ekdp-acc-banner-actions, .ekdp-acc-inline-form, .ekdp-acc-footer-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
 }
-
-.ekdp-acc-root *,
-.ekdp-acc-root *::before,
-.ekdp-acc-root *::after {
-  box-sizing: border-box;
-}
-
-.ekdp-acc-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-}
-
-.ekdp-acc-header-title {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ekdp-space-2, 8px);
-  min-width: 0;
-}
-
-.ekdp-acc-heading {
-  margin: 0;
-  font-size: var(--ekdp-text-md, 14px);
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
-}
-
-.ekdp-acc-header-actions,
-.ekdp-acc-toolbar,
-.ekdp-acc-row-actions,
-.ekdp-acc-banner-actions,
-.ekdp-acc-inline-form,
-.ekdp-acc-footer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.ekdp-acc-footer-actions {
-  justify-content: flex-end;
-  padding-top: var(--ekdp-space-2, 8px);
-  border-top: 1px solid var(--ekdp-line, var(--color-line));
-}
-
+.ekdp-acc-footer-actions { justify-content: flex-end; padding-top: var(--ekdp-space-2); border-top: 1px solid var(--ekdp-line); }
 .ekdp-acc-alert {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--ekdp-space-2, 8px);
-  margin: 0;
-  padding: 9px 12px;
-  border-radius: var(--ekdp-radius-md, 8px);
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  font-size: var(--ekdp-text-xs, 11.5px);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ekdp-space-2); margin: 0;
+  padding: 9px 12px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line);
+  background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: var(--ekdp-text-xs);
   line-height: 1.5;
 }
-
 .ekdp-acc-alert--info {
-  border-color: color-mix(in srgb, var(--ekdp-accent, #1783ff) 32%, transparent);
-  background: color-mix(in srgb, var(--ekdp-accent, #1783ff) 9%, var(--ekdp-surface, #fff));
-  color: var(--ekdp-text, var(--color-text));
+  border-color: color-mix(in srgb, var(--ekdp-accent) 32%, transparent);
+  background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); color: var(--ekdp-text);
 }
-
 .ekdp-acc-alert--success {
-  border-color: color-mix(in srgb, var(--ekdp-success, #27865a) 36%, transparent);
-  background: color-mix(in srgb, var(--ekdp-success, #27865a) 10%, var(--ekdp-surface, #fff));
-  color: var(--ekdp-success, #27865a);
+  border-color: color-mix(in srgb, var(--ekdp-success) 36%, transparent);
+  background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success);
 }
-
 .ekdp-acc-alert--warning {
-  border-color: color-mix(in srgb, var(--ekdp-warning, #b4761f) 40%, transparent);
-  background: color-mix(in srgb, var(--ekdp-warning, #b4761f) 10%, var(--ekdp-surface, #fff));
-  color: var(--ekdp-warning, #b4761f);
+  border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent);
+  background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning);
 }
-
 .ekdp-acc-alert--danger {
-  border-color: color-mix(in srgb, var(--ekdp-danger, #c64b52) 42%, transparent);
-  background: color-mix(in srgb, var(--ekdp-danger, #c64b52) 10%, var(--ekdp-surface, #fff));
-  color: var(--ekdp-danger, #c64b52);
+  border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent);
+  background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger);
 }
-
 .ekdp-acc-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: var(--ekdp-radius-md, 8px);
-  border: 1px solid color-mix(in srgb, var(--ekdp-accent, #1783ff) 34%, transparent);
-  background: color-mix(in srgb, var(--ekdp-accent, #1783ff) 9%, var(--ekdp-surface, #fff));
+  gap: 10px; padding: 10px 14px; border-radius: var(--ekdp-radius-md);
+  border: 1px solid color-mix(in srgb, var(--ekdp-accent) 34%, transparent);
+  background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface));
 }
-
 .ekdp-acc-banner--pending {
-  border-color: color-mix(in srgb, var(--ekdp-warning, #b4761f) 40%, transparent);
-  background: color-mix(in srgb, var(--ekdp-warning, #b4761f) 9%, var(--ekdp-surface, #fff));
+  border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent);
+  background: color-mix(in srgb, var(--ekdp-warning) 9%, var(--ekdp-surface));
 }
-
-.ekdp-acc-banner-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 220px;
-}
-
+.ekdp-acc-banner-copy { gap: 2px; min-width: 0; flex: 1 1 220px; }
 .ekdp-acc-banner-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--ekdp-text-sm, 12.5px);
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
+  display: inline-flex; align-items: center; gap: 6px; font-size: var(--ekdp-text-sm); font-weight: 600;
+  color: var(--ekdp-text);
 }
-
-.ekdp-acc-banner-desc {
-  font-size: var(--ekdp-text-xs, 11.5px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  line-height: 1.5;
-}
-
+.ekdp-acc-banner-desc { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); line-height: 1.5; }
 .ekdp-acc-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 12px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px;
   min-width: 0;
 }
-
-.ekdp-acc-row.is-current {
-  position: relative;
-}
-
-.ekdp-acc-main {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1 1 220px;
-}
-
+.ekdp-acc-row.is-current { position: relative; }
+.ekdp-acc-main { gap: 10px; min-width: 0; flex: 1 1 220px; }
 .ekdp-acc-avatar {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  object-fit: cover;
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
+  flex: none; width: 30px; height: 30px; border-radius: 50%; object-fit: cover;
+  border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary);
 }
-
 .ekdp-acc-avatar--fallback {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in srgb, var(--ekdp-accent, #1783ff) 16%, var(--ekdp-bg, #fff));
-  color: var(--ekdp-text, var(--color-text));
-  font-size: 12px;
-  font-weight: 600;
-  user-select: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--ekdp-accent) 16%, var(--ekdp-bg)); color: var(--ekdp-text);
+  font-size: 12px; font-weight: 600; user-select: none;
 }
-
-.ekdp-acc-info {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.ekdp-acc-title-line {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
+.ekdp-acc-info { gap: 3px; min-width: 0; flex: 1 1 auto; }
+.ekdp-acc-title-line { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .ekdp-acc-name {
-  font-size: var(--ekdp-text-sm, 12.5px);
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 220px;
+  font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; max-width: 220px;
 }
-
-.ekdp-acc-sub {
-  font-size: var(--ekdp-text-xs, 11px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  line-height: 1.45;
-}
-
-.ekdp-acc-sub--warn {
-  color: var(--ekdp-warning, #b4761f);
-}
-
-.ekdp-acc-quota-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  margin-top: 2px;
-}
-
+.ekdp-acc-sub { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); line-height: 1.45; }
+.ekdp-acc-sub--warn { color: var(--ekdp-warning); }
+.ekdp-acc-quota-group { gap: 6px 12px; margin-top: 2px; }
 .ekdp-acc-quota-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--ekdp-text-xs, 11px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
+  display: inline-flex; align-items: center; gap: 6px; font-size: var(--ekdp-text-xs);
+  color: var(--ekdp-text-secondary);
 }
-
-.ekdp-acc-quota-pct {
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
-  font-variant-numeric: tabular-nums;
-}
-
-.ekdp-acc-quota-used {
-  color: var(--ekdp-text-muted, var(--color-text-muted));
-  font-variant-numeric: tabular-nums;
-}
-
+.ekdp-acc-quota-pct { font-weight: 600; color: var(--ekdp-text); font-variant-numeric: tabular-nums; }
+.ekdp-acc-quota-used { color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
 .ekdp-acc-quota-track {
-  display: inline-block;
-  width: 44px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--ekdp-line, var(--color-line));
-  overflow: hidden;
-  vertical-align: middle;
+  display: inline-block; width: 44px; height: 4px; border-radius: 999px; background: var(--ekdp-line);
+  overflow: hidden; vertical-align: middle;
 }
-
 .ekdp-acc-quota-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--ekdp-success, #27865a);
-  transition: width 0.2s ease;
+  display: block; height: 100%; border-radius: 999px; background: var(--ekdp-success);
 }
-
-.ekdp-acc-quota-fill--warn {
-  background: var(--ekdp-warning, #b4761f);
-}
-
-.ekdp-acc-quota-fill--danger {
-  background: var(--ekdp-danger, #c64b52);
-}
-
-.ekdp-acc-inline-form {
-  width: 100%;
-}
-
-.ekdp-acc-inline-form .ekdp-kit-input {
-  flex: 1 1 160px;
-  min-width: 120px;
-  height: 28px;
-}
-
-.ekdp-acc-preflight-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.ekdp-acc-preflight-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.ekdp-acc-preflight-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.ekdp-acc-preflight-meta strong {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
-}
-
-.ekdp-acc-preflight-meta small {
-  font-size: var(--ekdp-text-xs, 11.5px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-}
-
+.ekdp-acc-quota-fill--warn { background: var(--ekdp-warning); }
+.ekdp-acc-quota-fill--danger { background: var(--ekdp-danger); }
+.ekdp-acc-inline-form { width: 100%; }
+.ekdp-acc-inline-form .ekdp-kit-input { flex: 1 1 160px; min-width: 120px; height: 28px; }
+.ekdp-acc-preflight-body { gap: 10px; }
+.ekdp-acc-preflight-head { gap: 10px; }
+.ekdp-acc-preflight-meta { gap: 2px; min-width: 0; }
+.ekdp-acc-preflight-meta strong { font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }
+.ekdp-acc-preflight-meta small { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }
 .ekdp-acc-busy-box {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: var(--ekdp-radius-md, 8px);
-  border: 1px solid color-mix(in srgb, var(--ekdp-warning, #b4761f) 40%, transparent);
-  background: color-mix(in srgb, var(--ekdp-warning, #b4761f) 9%, transparent);
+  gap: 6px; padding: 10px 12px; border-radius: var(--ekdp-radius-md);
+  border: 1px solid color-mix(in srgb, var(--ekdp-warning) 40%, transparent);
+  background: color-mix(in srgb, var(--ekdp-warning) 9%, transparent);
 }
-
-.ekdp-acc-busy-head {
-  font-size: var(--ekdp-text-sm, 12.5px);
-  font-weight: 600;
-  color: var(--ekdp-text, var(--color-text));
-}
-
-.ekdp-acc-busy-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 150px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.ekdp-acc-busy-item {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-  font-size: var(--ekdp-text-xs, 11.5px);
-}
-
+.ekdp-acc-busy-head { font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text); }
+.ekdp-acc-busy-list { margin: 0; padding: 0; list-style: none; max-height: 150px; overflow-y: auto; gap: 5px; }
+.ekdp-acc-busy-item { display: flex; align-items: baseline; gap: 10px; min-width: 0; font-size: var(--ekdp-text-xs); }
 .ekdp-acc-busy-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ekdp-text, var(--color-text));
-  font-weight: 500;
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--ekdp-text); font-weight: 500;
 }
-
-.ekdp-acc-busy-reason {
-  flex: none;
-  white-space: nowrap;
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-}
-
+.ekdp-acc-busy-reason { flex: none; white-space: nowrap; color: var(--ekdp-text-secondary); }
 .ekdp-acc-warnings {
-  margin: 0;
-  padding: 8px 12px 8px 24px;
-  border-radius: var(--ekdp-radius-md, 8px);
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  font-size: var(--ekdp-text-xs, 11.5px);
+  margin: 0; padding: 8px 12px 8px 24px; border-radius: var(--ekdp-radius-md);
+  background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: var(--ekdp-text-xs);
   line-height: 1.55;
 }
-
-.ekdp-acc-note {
-  margin: 0;
-  font-size: var(--ekdp-text-xs, 11.5px);
-  color: var(--ekdp-text-secondary, var(--color-text-secondary));
-  line-height: 1.5;
-}
-
-.ekdp-acc-relay-settings {
-  padding-block: 10px;
-  border-block: 1px solid var(--ekdp-line, var(--color-line));
-}
-
+.ekdp-acc-note { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); line-height: 1.5; }
+.ekdp-acc-relay-settings { padding-block: 10px; border-block: 1px solid var(--ekdp-line); }
 .ekdp-acc-relay-card {
-  position: fixed;
-  inset: auto 16px 16px auto;
-  width: min(380px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  overflow: auto;
-  overflow-wrap: anywhere;
-  border-radius: var(--ekdp-radius-md, 8px);
-  border: 1px solid var(--ekdp-border, var(--color-border, rgba(0, 0, 0, 0.14)));
-  background: var(--ekdp-surface-elevated, var(--color-surface, #fff));
-  padding: 14px;
-  pointer-events: auto;
-  -webkit-app-region: no-drag;
+  position: fixed; inset: auto 16px 16px auto; width: min(380px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px); overflow: auto; overflow-wrap: anywhere; border-radius: var(--ekdp-radius-md);
+  border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); padding: 14px;
+  pointer-events: auto; -webkit-app-region: no-drag;
 }
-
-.ekdp-acc-relay-card select {
-  width: 100%;
-  min-width: 0;
-}
-
-.ekdp-acc-relay-check {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ekdp-acc-relay-check input {
-  accent-color: var(--ekdp-accent, var(--color-accent, #1783ff));
-}
-
-.ekdp-acc-modal-content {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
+.ekdp-acc-relay-card select { width: 100%; min-width: 0; }
+.ekdp-acc-relay-check { display: flex; align-items: center; gap: 6px; }
+.ekdp-acc-relay-check input { accent-color: var(--ekdp-accent); }
+.ekdp-acc-modal-content { display: flex; flex-direction: column; gap: 12px; }
 .ekdp-acc-delete-target {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: var(--ekdp-radius-md, 8px);
-  border: 1px solid var(--ekdp-line, var(--color-line));
-  background: var(--ekdp-bg-secondary, var(--color-bg-secondary));
+  gap: 10px; padding: 9px 12px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line);
+  background: var(--ekdp-bg-secondary);
 }
-
-.ekdp-acc-modal-list-wrap {
-  max-height: 320px;
-  overflow-y: auto;
-}
-
-.ekdp-acc-menu-group {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.ekdp-acc-menu-sep {
-  height: 1px;
-  margin: 4px 6px;
-  background: var(--ekdp-line, var(--color-line, rgba(128, 128, 128, 0.22)));
-}
-
+.ekdp-acc-modal-list-wrap { max-height: 320px; overflow-y: auto; }
+.ekdp-acc-menu-group { display: block; width: 100%; box-sizing: border-box; }
+.ekdp-acc-menu-sep { height: 1px; margin: 4px 6px; background: var(--ekdp-line); }
 .ekdp-acc-menu-title {
-  padding: 4px 10px 3px;
-  color: var(--ekdp-text-secondary, var(--color-text-secondary, #8e8e93));
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  user-select: none;
+  padding: 4px 10px 3px; color: var(--ekdp-text-secondary); font-size: 11px; font-weight: 500;
+  letter-spacing: 0.02em; user-select: none;
 }
-
 .ekdp-acc-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 30px;
-  margin: 0;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ekdp-text, var(--color-text, inherit));
-  font: 13px/1.4 var(--ekdp-font-ui, var(--font-ui, system-ui));
-  text-align: left;
-  cursor: pointer;
-  appearance: none;
-  -webkit-appearance: none;
-  box-sizing: border-box;
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; margin: 0; padding: 0 10px; border: 0;
+  border-radius: 6px; background: transparent; color: var(--ekdp-text); font: 13px/1.4 var(--ekdp-font-ui);
+  text-align: left; cursor: pointer; appearance: none; -webkit-appearance: none; box-sizing: border-box;
 }
-
-.ekdp-acc-menu-item:hover,
-.ekdp-acc-menu-item:focus-visible {
-  background: var(--ekdp-hover, var(--color-hover, rgba(128, 128, 128, 0.16)));
-  outline: none;
-}
-
+.ekdp-acc-menu-item:hover, .ekdp-acc-menu-item:focus-visible { background: var(--ekdp-hover); outline: none; }
 .ekdp-acc-menu-avatar {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  object-fit: cover;
-  border: 1px solid var(--ekdp-line, var(--color-line, rgba(128, 128, 128, 0.2)));
+  flex: none; width: 18px; height: 18px; border-radius: 50%; object-fit: cover;
+  border: 1px solid var(--ekdp-line);
 }
-
 .ekdp-acc-menu-avatar.is-fallback {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 600;
-  background: color-mix(in srgb, var(--ekdp-accent, var(--color-accent, #5b8def)) 18%, transparent);
-  color: var(--ekdp-text, var(--color-text, inherit));
+  display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600;
+  background: color-mix(in srgb, var(--ekdp-accent) 18%, transparent); color: var(--ekdp-text);
 }
-
-.ekdp-acc-menu-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-}
-
-.ekdp-acc-menu-meta {
-  flex: none;
-  font-size: 11px;
-  color: var(--ekdp-text-secondary, var(--color-text-secondary, #8e8e93));
-}
-
-.ekdp-acc-menu-check {
-  flex: none;
-  color: var(--ekdp-success, var(--color-success, #27865a));
-  font-size: 12px;
-  font-weight: 600;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ekdp-acc-quota-fill {
-    transition: none;
-  }
-}
+.ekdp-acc-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.ekdp-acc-menu-meta { flex: none; font-size: 11px; color: var(--ekdp-text-secondary); }
+.ekdp-acc-menu-check { flex: none; color: var(--ekdp-success); font-size: 12px; font-weight: 600; }
 `;
+
+function createNode(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 
 function formatError(cause) {
   if (!cause) return "操作失败，请稍后重试。";
@@ -664,60 +274,21 @@ function dispatchAccountSwitched(detail) {
   }
 }
 
-function readThemeSafe(ctx) {
-  try {
-    const t = ctx.ui?.theme?.();
-    if (t && (t.scheme === "light" || t.scheme === "dark")) return t;
-  } catch {
-    // ignore
-  }
-  return { scheme: "light", tokens: {} };
+function bindTheme(ctx, root) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
 }
 
-function applyThemeToElement(el, ctx) {
-  if (!el) return;
-  const theme = readThemeSafe(ctx);
-  if (el.dataset) {
-    el.dataset.ekdpScheme = theme.scheme;
-  }
-  const tokens = theme.tokens || {};
-  if (el.style) {
-    const map = [
-      ["--ekdp-bg", "--color-bg"],
-      ["--ekdp-bg-secondary", "--color-bg-secondary"],
-      ["--ekdp-surface", "--color-surface"],
-      ["--ekdp-surface-elevated", "--color-surface-elevated"],
-      ["--ekdp-text", "--color-text"],
-      ["--ekdp-text-secondary", "--color-text-secondary"],
-      ["--ekdp-text-muted", "--color-text-muted"],
-      ["--ekdp-line", "--color-line"],
-      ["--ekdp-border", "--color-border"],
-      ["--ekdp-hover", "--color-hover"],
-      ["--ekdp-active", "--color-active"],
-      ["--ekdp-accent", "--color-accent"],
-      ["--ekdp-success", "--color-success"],
-      ["--ekdp-warning", "--color-warning"],
-      ["--ekdp-danger", "--color-danger"],
-      ["--ekdp-radius-sm", "--radius-sm"],
-      ["--ekdp-radius-md", "--radius-md"],
-      ["--ekdp-radius-lg", "--radius-lg"],
-      ["--ekdp-font-ui", "--font-ui"],
-      ["--ekdp-font-mono", "--font-mono"],
-    ];
-    for (const [cssVar, tokenKey] of map) {
-      if (typeof tokens[tokenKey] === "string" && tokens[tokenKey]) {
-        if (typeof el.style.setProperty === "function") {
-          el.style.setProperty(cssVar, tokens[tokenKey]);
-        } else {
-          el.style[cssVar] = tokens[tokenKey];
-        }
-      }
-    }
-  }
-}
+const accountStyles = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
 
 function createStyleRegistry() {
-  const entries = new Map();
+  const releases = new Set();
 
   function resolveContainer(targetEl) {
     const doc = targetEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
@@ -734,35 +305,30 @@ function createStyleRegistry() {
     const resolved = resolveContainer(targetEl);
     if (!resolved) return () => {};
     const { doc, container } = resolved;
-    let entry = entries.get(container);
+    let entry = accountStyles.get(container);
     if (!entry) {
       const styleEl = doc.createElement("style");
       styleEl.setAttribute(STYLE_ATTR, PLUGIN_ID);
       styleEl.textContent = STYLE_TEXT;
       container.append(styleEl);
       entry = { styleEl, refs: 0 };
-      entries.set(container, entry);
+      accountStyles.set(container, entry);
     }
     entry.refs += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const current = entries.get(container);
-      if (!current) return;
-      current.refs -= 1;
-      if (current.refs <= 0) {
-        current.styleEl.remove?.();
-        entries.delete(container);
+    const release = () => {
+      if (!releases.delete(release)) return;
+      entry.refs -= 1;
+      if (entry.refs === 0) {
+        entry.styleEl.remove?.();
+        accountStyles.delete(container);
       }
     };
+    releases.add(release);
+    return release;
   }
 
   function disposeAll() {
-    for (const entry of entries.values()) {
-      entry.styleEl.remove?.();
-    }
-    entries.clear();
+    for (const release of releases) release();
   }
 
   return { acquire, disposeAll };
@@ -790,15 +356,13 @@ function isSafeAvatarUrl(value) {
 function createAvatarEl(doc, name, avatarUrl) {
   const initial = ((name || "K").trim()[0] || "K").toUpperCase();
   const makeFallback = () => {
-    const span = doc.createElement("span");
-    span.className = "ekdp-acc-avatar ekdp-acc-avatar--fallback";
+    const span = createNode(doc, "span", "ekdp-acc-avatar ekdp-acc-avatar--fallback");
     span.setAttribute("aria-hidden", "true");
     span.textContent = initial;
     return span;
   };
   if (isSafeAvatarUrl(avatarUrl)) {
-    const img = doc.createElement("img");
-    img.className = "ekdp-acc-avatar";
+    const img = createNode(doc, "img", "ekdp-acc-avatar");
     img.src = avatarUrl.trim();
     img.alt = "";
     img.referrerPolicy = "no-referrer";
@@ -813,9 +377,7 @@ function createAvatarEl(doc, name, avatarUrl) {
 function createQuotaNode(doc, account) {
   const needsRelogin = account.status === "relogin_required" || account.quota?.status === "auth_rejected";
   if (needsRelogin) {
-    const sub = doc.createElement("div");
-    sub.className = "ekdp-acc-sub ekdp-acc-sub--warn";
-    sub.textContent = account.statusReason || "令牌已失效，请先重新登录后再切换";
+    const sub = createNode(doc, "div", "ekdp-acc-sub ekdp-acc-sub--warn", account.statusReason || "令牌已失效，请先重新登录后再切换");
     return sub;
   }
 
@@ -824,8 +386,7 @@ function createQuotaNode(doc, account) {
   const w7d = quota ? normalizeQuotaWindow(quota.limit7dUsed, quota.limit7dReset) : null;
 
   if (!w5h && !w7d) {
-    const sub = doc.createElement("div");
-    sub.className = "ekdp-acc-sub";
+    const sub = createNode(doc, "div", "ekdp-acc-sub");
     if (account.current) {
       sub.textContent = "当前活跃账号（官方「套餐用量」区显示实时额度）";
     } else {
@@ -834,33 +395,26 @@ function createQuotaNode(doc, account) {
     return sub;
   }
 
-  const wrap = doc.createElement("div");
-  wrap.className = "ekdp-acc-quota-group";
+  const wrap = createNode(doc, "div", "ekdp-acc-quota-group ekdp-p-row ekdp-p-wrap");
 
   const appendMeter = (prefix, win) => {
-    const item = doc.createElement("span");
-    item.className = "ekdp-acc-quota-item";
+    const item = createNode(doc, "span", "ekdp-acc-quota-item");
     const summaryText = `${prefix} 剩余 ${win.remaining}%（已用 ${win.used}%）`;
     item.title = formatResetTooltip(summaryText, win.resetAt);
     item.setAttribute("aria-label", summaryText);
 
     const lbl = doc.createElement("span");
     lbl.textContent = `${prefix} 剩余 `;
-    const pct = doc.createElement("span");
-    pct.className = "ekdp-acc-quota-pct";
-    pct.textContent = `${win.remaining}%`;
+    const pct = createNode(doc, "span", "ekdp-acc-quota-pct", `${win.remaining}%`);
 
-    const track = doc.createElement("span");
-    track.className = "ekdp-acc-quota-track";
+    const track = createNode(doc, "span", "ekdp-acc-quota-track");
     track.setAttribute("aria-hidden", "true");
     const fill = doc.createElement("span");
     fill.className = `ekdp-acc-quota-fill${win.tone !== "ok" ? ` ekdp-acc-quota-fill--${win.tone}` : ""}`;
     fill.style.width = `${win.remaining}%`;
     track.append(fill);
 
-    const usedEl = doc.createElement("span");
-    usedEl.className = "ekdp-acc-quota-used";
-    usedEl.textContent = `已用 ${win.used}%`;
+    const usedEl = createNode(doc, "span", "ekdp-acc-quota-used", `已用 ${win.used}%`);
 
     item.append(lbl, pct, track, usedEl);
     wrap.append(item);
@@ -870,9 +424,7 @@ function createQuotaNode(doc, account) {
   if (w7d) appendMeter("每周", w7d);
 
   if (account.current) {
-    const hint = doc.createElement("span");
-    hint.className = "ekdp-acc-sub";
-    hint.textContent = "· 实时用量见官方套餐区";
+    const hint = createNode(doc, "span", "ekdp-acc-sub", "· 实时用量见官方套餐区");
     wrap.append(hint);
   }
   return wrap;
@@ -891,18 +443,13 @@ function resolveOpenSettings(ctx) {
 function createVaultLockedNotice(doc, kit, ctx, track, opts = {}) {
   const { compact = false, role = "status", onAfterNavigate = null } = opts;
   const openSettings = resolveOpenSettings(ctx);
-  const banner = doc.createElement("div");
-  banner.className = "ekdp-acc-banner ekdp-acc-banner--pending";
+  const banner = createNode(doc, "div", "ekdp-acc-banner ekdp-acc-banner--pending");
   banner.setAttribute("role", role);
   banner.dataset.ekdpAccVaultLocked = "true";
 
-  const copy = doc.createElement("div");
-  copy.className = "ekdp-acc-banner-copy";
-  const titleLine = doc.createElement("div");
-  titleLine.className = "ekdp-acc-banner-title";
-  titleLine.textContent = compact ? "加密凭据库已锁定" : "本地加密凭据库当前已锁定";
-  const desc = doc.createElement("div");
-  desc.className = "ekdp-acc-banner-desc";
+  const copy = createNode(doc, "div", "ekdp-acc-banner-copy ekdp-p-col");
+  const titleLine = createNode(doc, "div", "ekdp-acc-banner-title", compact ? "加密凭据库已锁定" : "本地加密凭据库当前已锁定");
+  const desc = createNode(doc, "div", "ekdp-acc-banner-desc");
   const fallbackText = compact
     ? "请从左侧设置进入「KimiCode+」→「安全与凭据保险库」解锁或迁移后再切换账号。"
     : "请从左侧设置进入「KimiCode+」→「安全与凭据保险库」解锁或完成迁移后，再执行保存账号、刷新额度或安全切号。";
@@ -915,8 +462,7 @@ function createVaultLockedNotice(doc, kit, ctx, track, opts = {}) {
   banner.append(copy);
 
   if (openSettings) {
-    const actions = doc.createElement("div");
-    actions.className = "ekdp-acc-banner-actions";
+    const actions = createNode(doc, "div", "ekdp-acc-banner-actions");
     actions.append(
       track(kit.createButton({
         label: "前往 KimiCode+ 解锁保险库",
@@ -964,16 +510,13 @@ function buildPreflightBody(doc, ctx, preflight, opts) {
   const canForce = preflight.canForceSwitch ?? (preflight.vaultUnlocked && !preflight.requiresLogin && !target.current);
   const busy = Boolean(busyKind);
 
-  const body = doc.createElement("div");
-  body.className = "ekdp-acc-preflight-body";
+  const body = createNode(doc, "div", "ekdp-acc-preflight-body ekdp-p-col");
   body.dataset.ekdpAccPreflight = "true";
 
-  const head = doc.createElement("div");
-  head.className = "ekdp-acc-preflight-head";
+  const head = createNode(doc, "div", "ekdp-acc-preflight-head ekdp-p-row");
   head.append(createAvatarEl(doc, target.label || target.nickname, target.avatar));
 
-  const meta = doc.createElement("div");
-  meta.className = "ekdp-acc-preflight-meta";
+  const meta = createNode(doc, "div", "ekdp-acc-preflight-meta ekdp-p-col");
   const strong = doc.createElement("strong");
   strong.textContent = `切换到「${target.label || target.nickname || target.userId}」`;
   const small = doc.createElement("small");
@@ -983,8 +526,7 @@ function buildPreflightBody(doc, ctx, preflight, opts) {
   body.append(head);
 
   if (preflight.requiresLogin) {
-    const warn = doc.createElement("p");
-    warn.className = "ekdp-acc-alert ekdp-acc-alert--warning";
+    const warn = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--warning");
     warn.setAttribute("role", "alert");
     warn.textContent = "该账号保存的令牌已失效，无法直接切换。请先重新登录后再切换。";
     body.append(warn);
@@ -999,40 +541,29 @@ function buildPreflightBody(doc, ctx, preflight, opts) {
   }
 
   if (hasBusy) {
-    const box = doc.createElement("div");
-    box.className = "ekdp-acc-busy-box";
-    const boxTitle = doc.createElement("div");
-    boxTitle.className = "ekdp-acc-busy-head";
-    boxTitle.textContent = `以下 ${busySessions.length} 个会话仍在运行中：`;
+    const box = createNode(doc, "div", "ekdp-acc-busy-box ekdp-p-col");
+    const boxTitle = createNode(doc, "div", "ekdp-acc-busy-head", `以下 ${busySessions.length} 个会话仍在运行中：`);
     box.append(boxTitle);
 
-    const ul = doc.createElement("ul");
-    ul.className = "ekdp-acc-busy-list";
+    const ul = createNode(doc, "ul", "ekdp-acc-busy-list ekdp-p-col");
     for (const session of busySessions) {
-      const li = doc.createElement("li");
-      li.className = "ekdp-acc-busy-item";
-      const titleSpan = doc.createElement("span");
-      titleSpan.className = "ekdp-acc-busy-title";
+      const li = createNode(doc, "li", "ekdp-acc-busy-item ekdp-p-between");
+      const titleSpan = createNode(doc, "span", "ekdp-acc-busy-title");
       titleSpan.title = session.title || session.id || "";
       titleSpan.textContent = session.title || session.id || "未命名会话";
-      const reasonSpan = doc.createElement("span");
-      reasonSpan.className = "ekdp-acc-busy-reason";
-      reasonSpan.textContent = session.reason || "运行中";
+      const reasonSpan = createNode(doc, "span", "ekdp-acc-busy-reason", session.reason || "运行中");
       li.append(titleSpan, reasonSpan);
       ul.append(li);
     }
     box.append(ul);
 
-    const tip = doc.createElement("p");
-    tip.className = "ekdp-acc-note";
-    tip.textContent = "建议选择「排队等待空闲后切号」，待当前回合与待审批操作完成后自动切换；也可选择立即切换，运行中的会话后续请求将改用新账号（首次不会命中缓存）。";
+    const tip = createNode(doc, "p", "ekdp-acc-note", "建议选择「排队等待空闲后切号」，待当前回合与待审批操作完成后自动切换；也可选择立即切换，运行中的会话后续请求将改用新账号（首次不会命中缓存）。");
     box.append(tip);
     body.append(box);
   }
 
   if (warnings.length > 0 && !preflight.requiresLogin) {
-    const list = doc.createElement("ul");
-    list.className = "ekdp-acc-warnings";
+    const list = createNode(doc, "ul", "ekdp-acc-warnings");
     for (const item of warnings) {
       const li = doc.createElement("li");
       li.textContent = item;
@@ -1042,15 +573,13 @@ function buildPreflightBody(doc, ctx, preflight, opts) {
   }
 
   if (error) {
-    const errEl = doc.createElement("p");
-    errEl.className = "ekdp-acc-alert ekdp-acc-alert--danger";
+    const errEl = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--danger");
     errEl.setAttribute("role", "alert");
     errEl.textContent = error;
     body.append(errEl);
   }
 
-  const actions = doc.createElement("div");
-  actions.className = "ekdp-acc-footer-actions";
+  const actions = createNode(doc, "div", "ekdp-acc-footer-actions");
 
   if (showBack && typeof onBack === "function") {
     actions.append(
@@ -1132,15 +661,12 @@ function openDeleteConfirmModal(ctx, styles, fallbackContainer, account, callbac
   let submitting = false;
   let closed = false;
 
-  const content = doc.createElement("div");
-  content.className = "ekdp-acc-root ekdp-acc-modal-content";
-  applyThemeToElement(content, ctx);
+  const content = createNode(doc, "div", "ekdp-acc-root ekdp-acc-modal-content");
+  const stopTheme = bindTheme(ctx, content);
 
-  const targetBox = doc.createElement("div");
-  targetBox.className = "ekdp-acc-delete-target";
+  const targetBox = createNode(doc, "div", "ekdp-acc-delete-target ekdp-p-row");
   targetBox.append(createAvatarEl(doc, account.label || account.nickname, account.avatar));
-  const targetMeta = doc.createElement("div");
-  targetMeta.className = "ekdp-acc-preflight-meta";
+  const targetMeta = createNode(doc, "div", "ekdp-acc-preflight-meta ekdp-p-col");
   const targetName = doc.createElement("strong");
   targetName.textContent = account.label || account.nickname || account.userId;
   const targetSub = doc.createElement("small");
@@ -1150,19 +676,15 @@ function openDeleteConfirmModal(ctx, styles, fallbackContainer, account, callbac
   targetMeta.append(targetName, targetSub);
   targetBox.append(targetMeta);
 
-  const desc = doc.createElement("p");
-  desc.className = "ekdp-acc-note";
-  desc.textContent = "确定要从已保存的多账号列表中删除该账号吗？这会移除本地加密保存的该账号令牌，但不会退出当前官方 Kimi Code 登录会话。";
+  const desc = createNode(doc, "p", "ekdp-acc-note", "确定要从已保存的多账号列表中删除该账号吗？这会移除本地加密保存的该账号令牌，但不会退出当前官方 Kimi Code 登录会话。");
 
-  const errorEl = doc.createElement("p");
-  errorEl.className = "ekdp-acc-alert ekdp-acc-alert--danger";
+  const errorEl = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--danger");
   errorEl.setAttribute("role", "alert");
   errorEl.style.display = "none";
 
   content.append(targetBox, desc, errorEl);
 
-  const footer = doc.createElement("div");
-  footer.className = "ekdp-acc-footer-actions";
+  const footer = createNode(doc, "div", "ekdp-acc-footer-actions");
 
   let cancelBtn = null;
   let confirmBtn = null;
@@ -1174,6 +696,7 @@ function openDeleteConfirmModal(ctx, styles, fallbackContainer, account, callbac
     const currentModal = modal;
     modal = null;
     currentModal?.dispose?.();
+    stopTheme();
     const currentRelease = releaseStyle;
     releaseStyle = null;
     currentRelease?.();
@@ -1250,16 +773,27 @@ function openDeleteConfirmModal(ctx, styles, fallbackContainer, account, callbac
   };
 }
 
+const addFlowKey = Symbol.for("kimicode-plus.accounts.add-flow-requests");
+const addFlowRequests = globalThis[addFlowKey] ??= new WeakMap();
+
+function detectCompletedAdd(core) {
+  let request = addFlowRequests.get(core);
+  if (!request) {
+    request = core.request("accounts.completeAdd", {}).finally(() => addFlowRequests.delete(core));
+    addFlowRequests.set(core, request);
+  }
+  return request;
+}
+
 function mountAccountManager(ctx, element, styles, options = {}) {
   const doc = element?.ownerDocument || document;
   const kit = ctx.ui.kit;
   const isFallback = element?.dataset?.ekdpSlotFallback === "true";
 
   const releaseStyle = styles.acquire(element);
-  const root = doc.createElement("div");
-  root.className = "ekdp-acc-root";
+  const root = createNode(doc, options.surface === "settings" ? "section" : "div", "ekdp-acc-root ekdp-p-root");
   root.dataset.ekdpAccountsView = options.surface || "slot";
-  applyThemeToElement(root, ctx);
+  const stopTheme = bindTheme(ctx, root);
   element.replaceChildren(root);
 
   const renderDisposers = [];
@@ -1278,42 +812,40 @@ function mountAccountManager(ctx, element, styles, options = {}) {
   let preflight = null;
   let switchError = null;
   let autoQuotaFetched = false;
-  let addFlowTimer = null;
+  let addFlowTimer;
   let addFlowPolling = false;
   let loadSeq = 0;
 
   function clearAddFlowTimer() {
-    if (addFlowTimer !== null) {
-      clearInterval(addFlowTimer);
-      addFlowTimer = null;
-    }
-    addFlowPolling = false;
+    clearTimeout(addFlowTimer);
+    addFlowTimer = undefined;
   }
 
   function syncAddFlowPolling() {
-    const active = Boolean(!disposed && state?.addFlow?.active);
-    if (!active) {
+    if (disposed || !state?.addFlow?.active) {
       clearAddFlowTimer();
       return;
     }
-    if (addFlowTimer !== null) return;
-    addFlowTimer = setInterval(() => {
-      if (disposed || addFlowPolling || busyAction) return;
+    if (addFlowTimer !== undefined || addFlowPolling) return;
+    addFlowTimer = setTimeout(async () => {
+      addFlowTimer = undefined;
+      if (disposed || !state?.addFlow?.active) return;
       addFlowPolling = true;
-      ctx.core.request("accounts.completeAdd", {})
-        .then((res) => {
-          if (disposed) return;
-          if (res && res.completed && res.account) {
-            error = null;
-            notice = `已保存账号「${res.account.label || res.account.nickname}」。`;
-            clearAddFlowTimer();
-            void loadAccounts(false);
+      try {
+        if (!busyAction) {
+          const result = await detectCompletedAdd(ctx.core);
+          if (!disposed && result?.completed && result.account) {
+            state = { ...state, addFlow: null };
+            notice = `已保存账号「${result.account.label || result.account.nickname}」。`;
+            await loadAccounts(false);
           }
-        })
-        .catch(() => {})
-        .finally(() => {
-          addFlowPolling = false;
-        });
+        }
+      } catch {
+        // The login can still be in progress.
+      } finally {
+        addFlowPolling = false;
+        syncAddFlowPolling();
+      }
     }, ADD_FLOW_POLL_MS);
   }
 
@@ -1433,7 +965,8 @@ function mountAccountManager(ctx, element, styles, options = {}) {
     error = null;
     render();
     try {
-      const res = await ctx.core.request("accounts.completeAdd", cancel ? { cancel: true } : {});
+      if (cancel) await addFlowRequests.get(ctx.core)?.catch(() => {});
+      const res = await (cancel ? ctx.core.request("accounts.completeAdd", { cancel: true }) : detectCompletedAdd(ctx.core));
       if (!disposed) {
         if (res?.cancelled) {
           notice = "已取消添加账号。";
@@ -1617,7 +1150,6 @@ function mountAccountManager(ctx, element, styles, options = {}) {
   function render() {
     if (disposed) return;
     flushDisposers(renderDisposers);
-    applyThemeToElement(root, ctx);
     root.replaceChildren();
 
     const accounts = Array.isArray(state?.accounts) ? state.accounts : [];
@@ -1625,13 +1157,9 @@ function mountAccountManager(ctx, element, styles, options = {}) {
     const currentAlreadySaved = Boolean(state?.currentAccountId);
 
     // Header
-    const header = doc.createElement("div");
-    header.className = "ekdp-acc-header";
-    const titleGroup = doc.createElement("div");
-    titleGroup.className = "ekdp-acc-header-title";
-    const heading = doc.createElement("h3");
-    heading.className = "ekdp-acc-heading";
-    heading.textContent = "多账号管理";
+    const header = createNode(doc, "div", "ekdp-acc-header ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const titleGroup = createNode(doc, "div", "ekdp-acc-header-title ekdp-p-wrap");
+    const heading = createNode(doc, "h3", "ekdp-acc-heading", "多账号管理");
     titleGroup.append(heading);
 
     if (!loading && state) {
@@ -1658,8 +1186,7 @@ function mountAccountManager(ctx, element, styles, options = {}) {
       }
     }
 
-    const headerActions = doc.createElement("div");
-    headerActions.className = "ekdp-acc-header-actions";
+    const headerActions = createNode(doc, "div", "ekdp-acc-header-actions");
     if (vaultUnlocked && accounts.length > 0) {
       headerActions.append(
         track(kit.createButton({
@@ -1686,19 +1213,21 @@ function mountAccountManager(ctx, element, styles, options = {}) {
 
     header.append(titleGroup, headerActions);
     root.append(header);
+    if (options.surface === "settings") {
+      const intro = createNode(doc, "p", "ekdp-acc-intro", "统一管理本地加密保存的多个 Kimi Code 登录账号，支持周期额度巡检、忙碌预检与原子安全切号。该面板与官方「账户」设置区及「快速切换账号」命令实时同步。");
+      root.append(intro);
+    }
     if (relaySettings) root.append(relaySettings.element);
 
     if (isFallback) {
-      const fb = doc.createElement("p");
-      fb.className = "ekdp-acc-alert ekdp-acc-alert--info";
+      const fb = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--info");
       fb.setAttribute("role", "status");
       fb.textContent = "未命中官方「账户」分区原生挂载点，当前已在降级容器内展示多账号管理面板。";
       root.append(fb);
     }
 
     if (error) {
-      const errBox = doc.createElement("div");
-      errBox.className = "ekdp-acc-alert ekdp-acc-alert--danger";
+      const errBox = createNode(doc, "div", "ekdp-acc-alert ekdp-acc-alert--danger");
       errBox.setAttribute("role", "alert");
       const errText = doc.createElement("span");
       errText.textContent = error;
@@ -1721,16 +1250,14 @@ function mountAccountManager(ctx, element, styles, options = {}) {
     }
 
     if (notice) {
-      const okBox = doc.createElement("p");
-      okBox.className = "ekdp-acc-alert ekdp-acc-alert--success";
+      const okBox = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--success");
       okBox.setAttribute("role", "status");
       okBox.textContent = notice;
       root.append(okBox);
     }
 
     if (backupWarning) {
-      const warnBox = doc.createElement("p");
-      warnBox.className = "ekdp-acc-alert ekdp-acc-alert--warning";
+      const warnBox = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--warning");
       warnBox.setAttribute("role", "status");
       warnBox.textContent = backupWarning;
       root.append(warnBox);
@@ -1746,24 +1273,17 @@ function mountAccountManager(ctx, element, styles, options = {}) {
       const busyCount = Array.isArray(pending.busySessionIds) && pending.busySessionIds.length > 0
         ? pending.busySessionIds.length
         : 1;
-      const banner = doc.createElement("div");
-      banner.className = "ekdp-acc-banner ekdp-acc-banner--pending";
+      const banner = createNode(doc, "div", "ekdp-acc-banner ekdp-acc-banner--pending");
       banner.setAttribute("role", "status");
       banner.dataset.ekdpAccPending = "true";
 
-      const copy = doc.createElement("div");
-      copy.className = "ekdp-acc-banner-copy";
-      const titleLine = doc.createElement("div");
-      titleLine.className = "ekdp-acc-banner-title";
-      titleLine.textContent = `排队切号中：目标「${pending.targetLabel || pending.targetId}」`;
+      const copy = createNode(doc, "div", "ekdp-acc-banner-copy ekdp-p-col");
+      const titleLine = createNode(doc, "div", "ekdp-acc-banner-title", `排队切号中：目标「${pending.targetLabel || pending.targetId}」`);
       titleLine.append(track(kit.createBadge({ label: `等待 ${busyCount} 个会话`, tone: "warning" })));
-      const desc = doc.createElement("div");
-      desc.className = "ekdp-acc-banner-desc";
-      desc.textContent = "待运行中的会话与审批全部空闲后，核心将自动执行原子切号。";
+      const desc = createNode(doc, "div", "ekdp-acc-banner-desc", "待运行中的会话与审批全部空闲后，核心将自动执行原子切号。");
       copy.append(titleLine, desc);
 
-      const bannerActions = doc.createElement("div");
-      bannerActions.className = "ekdp-acc-banner-actions";
+      const bannerActions = createNode(doc, "div", "ekdp-acc-banner-actions");
       bannerActions.append(
         track(kit.createButton({
           label: busyAction === "force-pending" ? "切换中…" : "立即切换",
@@ -1790,24 +1310,26 @@ function mountAccountManager(ctx, element, styles, options = {}) {
     // Guided Add / Relogin Flow Banner
     if (state?.addFlow?.active) {
       const flow = state.addFlow;
-      const banner = doc.createElement("div");
-      banner.className = "ekdp-acc-banner";
+      const banner = createNode(doc, "div", "ekdp-acc-banner ekdp-p-row ekdp-p-wrap ekdp-p-between");
       banner.setAttribute("role", "status");
       banner.dataset.ekdpAccAddflow = "true";
 
-      const copy = doc.createElement("div");
-      copy.className = "ekdp-acc-banner-copy";
-      const titleLine = doc.createElement("div");
-      titleLine.className = "ekdp-acc-banner-title";
-      titleLine.textContent = flow.mode === "relogin" ? "正在重新登录账号" : "正在添加另一个账号";
+      const copy = createNode(doc, "div", "ekdp-acc-banner-copy ekdp-p-col");
+      const titleLine = createNode(doc, "div", "ekdp-acc-banner-title", flow.mode === "relogin" ? "正在重新登录账号" : "正在添加另一个账号");
       titleLine.append(track(kit.createBadge({ label: "自动检测中", tone: "info" })));
-      const desc = doc.createElement("div");
-      desc.className = "ekdp-acc-banner-desc";
-      desc.textContent = "当前账号已先加密备份。请在官方账户区退出并登录目标账号，登录完成后会自动检测并保存。";
+      const settingsSurface = options.surface === "settings";
+      const desc = createNode(doc, "div", "ekdp-acc-banner-desc", settingsSurface
+        ? "当前账号已先加密备份。请前往官方「账户」设置页退出并登录目标账号，登录完成后会自动检测并保存。"
+        : "当前账号已先加密备份。请在官方账户区退出并登录目标账号，登录完成后会自动检测并保存。");
       copy.append(titleLine, desc);
 
-      const bannerActions = doc.createElement("div");
-      bannerActions.className = "ekdp-acc-banner-actions";
+      const bannerActions = createNode(doc, "div", "ekdp-acc-banner-actions");
+      if (settingsSurface && typeof ctx.ui.openSettings === "function") {
+        bannerActions.append(track(kit.createButton({
+          label: "前往官方账户页", variant: "ghost", size: "sm", disabled: busyAction !== null,
+          onClick: () => void ctx.ui.openSettings("account").catch(() => {}),
+        })));
+      }
       bannerActions.append(
         track(kit.createButton({
           label: busyAction === "complete-add" ? "检测中…" : "检测并保存",
@@ -1866,16 +1388,13 @@ function mountAccountManager(ctx, element, styles, options = {}) {
           row.dataset.ekdpAccId = account.id;
           row.dataset.ekdpAccCurrent = account.current ? "true" : "false";
 
-          const main = doc.createElement("div");
-          main.className = "ekdp-acc-main";
+          const main = createNode(doc, "div", "ekdp-acc-main ekdp-p-row");
           main.append(createAvatarEl(doc, account.label || account.nickname, account.avatar));
 
-          const info = doc.createElement("div");
-          info.className = "ekdp-acc-info";
+          const info = createNode(doc, "div", "ekdp-acc-info ekdp-p-col");
 
           if (isRenaming) {
-            const form = doc.createElement("form");
-            form.className = "ekdp-acc-inline-form";
+            const form = createNode(doc, "form", "ekdp-acc-inline-form");
             const onFormSubmit = (event) => {
               event.preventDefault();
               void handleRenameSubmit(account.id);
@@ -1926,10 +1445,8 @@ function mountAccountManager(ctx, element, styles, options = {}) {
             form.append(input, saveBtn, cancelBtn);
             info.append(form);
           } else {
-            const titleLine = doc.createElement("div");
-            titleLine.className = "ekdp-acc-title-line";
-            const nameEl = doc.createElement("span");
-            nameEl.className = "ekdp-acc-name";
+            const titleLine = createNode(doc, "div", "ekdp-acc-title-line ekdp-p-wrap");
+            const nameEl = createNode(doc, "span", "ekdp-acc-name");
             nameEl.title = account.label || account.nickname || account.userId;
             nameEl.textContent = account.label || account.nickname || account.userId;
             titleLine.append(nameEl);
@@ -1950,8 +1467,7 @@ function mountAccountManager(ctx, element, styles, options = {}) {
           row.append(main);
 
           if (!isRenaming) {
-            const actions = doc.createElement("div");
-            actions.className = "ekdp-acc-row-actions";
+            const actions = createNode(doc, "div", "ekdp-acc-row-actions");
             if (!account.current) {
               if (needsRelogin) {
                 actions.append(
@@ -2050,8 +1566,7 @@ function mountAccountManager(ctx, element, styles, options = {}) {
     }
 
     // Bottom Toolbar
-    const toolbar = doc.createElement("div");
-    toolbar.className = "ekdp-acc-toolbar";
+    const toolbar = createNode(doc, "div", "ekdp-acc-toolbar");
     if (state?.signedIn) {
       toolbar.append(
         track(kit.createButton({
@@ -2079,9 +1594,7 @@ function mountAccountManager(ctx, element, styles, options = {}) {
       })),
     );
     if (state?.cliRunning) {
-      const cliNote = doc.createElement("span");
-      cliNote.className = "ekdp-acc-note";
-      cliNote.textContent = "检测到本机正在运行 kimi 命令行，切换账号会同步生效。";
+      const cliNote = createNode(doc, "span", "ekdp-acc-note", "检测到本机正在运行 kimi 命令行，切换账号会同步生效。");
       toolbar.append(cliNote);
     }
     root.append(toolbar);
@@ -2127,6 +1640,7 @@ function mountAccountManager(ctx, element, styles, options = {}) {
     }
     activeModals.clear();
     flushDisposers(renderDisposers);
+    stopTheme();
     root.remove?.();
     releaseStyle();
   };
@@ -2153,6 +1667,7 @@ function createQuickSwitchController(ctx, styles) {
     let floatingHandle = null;
     let modal = null;
     let releaseStyle = null;
+    let stopTheme;
     let eventHandle = null;
     const bodyDisposers = [];
 
@@ -2179,6 +1694,7 @@ function createQuickSwitchController(ctx, styles) {
       const currentFloating = floatingHandle;
       floatingHandle = null;
       currentFloating?.dispose?.();
+      stopTheme?.();
       const currentRelease = releaseStyle;
       releaseStyle = null;
       currentRelease?.();
@@ -2195,10 +1711,9 @@ function createQuickSwitchController(ctx, styles) {
         releaseStyle = styles.acquire(doc.documentElement);
       }
 
-      const contentRoot = doc.createElement("div");
-      contentRoot.className = "ekdp-acc-root ekdp-acc-modal-content";
+      const contentRoot = createNode(doc, "div", "ekdp-acc-root ekdp-acc-modal-content");
       contentRoot.dataset.ekdpAccQuickSwitch = "true";
-      applyThemeToElement(contentRoot, ctx);
+      stopTheme = bindTheme(ctx, contentRoot);
 
       const track = (el) => {
         if (el && typeof el.dispose === "function") bodyDisposers.push(() => el.dispose());
@@ -2376,20 +1891,16 @@ function createQuickSwitchController(ctx, styles) {
       function renderBody() {
         if (disposed) return;
         flushDisposers(bodyDisposers);
-        applyThemeToElement(contentRoot, ctx);
         contentRoot.replaceChildren();
 
         if (viewMode === "result" && backupWarning) {
-          const ok = doc.createElement("p");
-          ok.className = "ekdp-acc-alert ekdp-acc-alert--success";
+          const ok = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--success");
           ok.setAttribute("role", "status");
           ok.textContent = "账号切换已完成。";
-          const warn = doc.createElement("p");
-          warn.className = "ekdp-acc-alert ekdp-acc-alert--warning";
+          const warn = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--warning");
           warn.setAttribute("role", "status");
           warn.textContent = backupWarning;
-          const foot = doc.createElement("div");
-          foot.className = "ekdp-acc-footer-actions";
+          const foot = createNode(doc, "div", "ekdp-acc-footer-actions");
           foot.append(
             track(kit.createButton({
               label: "关闭",
@@ -2435,12 +1946,10 @@ function createQuickSwitchController(ctx, styles) {
             return;
           }
 
-          const errEl = doc.createElement("p");
-          errEl.className = "ekdp-acc-alert ekdp-acc-alert--danger";
+          const errEl = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--danger");
           errEl.setAttribute("role", "alert");
           errEl.textContent = error || "无法读取目标账号预检信息。";
-          const foot = doc.createElement("div");
-          foot.className = "ekdp-acc-footer-actions";
+          const foot = createNode(doc, "div", "ekdp-acc-footer-actions");
           if (!openedDirectly) {
             foot.append(
               track(kit.createButton({
@@ -2468,15 +1977,13 @@ function createQuickSwitchController(ctx, styles) {
 
         // Picker view
         if (error) {
-          const errEl = doc.createElement("p");
-          errEl.className = "ekdp-acc-alert ekdp-acc-alert--danger";
+          const errEl = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--danger");
           errEl.setAttribute("role", "alert");
           errEl.textContent = error;
           contentRoot.append(errEl);
         }
         if (notice) {
-          const okEl = doc.createElement("p");
-          okEl.className = "ekdp-acc-alert ekdp-acc-alert--success";
+          const okEl = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--success");
           okEl.setAttribute("role", "status");
           okEl.textContent = notice;
           contentRoot.append(okEl);
@@ -2497,20 +2004,13 @@ function createQuickSwitchController(ctx, styles) {
           const busyCount = Array.isArray(pending.busySessionIds) && pending.busySessionIds.length > 0
             ? pending.busySessionIds.length
             : 1;
-          const banner = doc.createElement("div");
-          banner.className = "ekdp-acc-banner ekdp-acc-banner--pending";
+          const banner = createNode(doc, "div", "ekdp-acc-banner ekdp-acc-banner--pending");
           banner.setAttribute("role", "status");
-          const copy = doc.createElement("div");
-          copy.className = "ekdp-acc-banner-copy";
-          const title = doc.createElement("div");
-          title.className = "ekdp-acc-banner-title";
-          title.textContent = `排队切号：「${pending.targetLabel || pending.targetId}」`;
-          const desc = doc.createElement("div");
-          desc.className = "ekdp-acc-banner-desc";
-          desc.textContent = `等待 ${busyCount} 个忙碌会话空闲后自动切换。`;
+          const copy = createNode(doc, "div", "ekdp-acc-banner-copy ekdp-p-col");
+          const title = createNode(doc, "div", "ekdp-acc-banner-title", `排队切号：「${pending.targetLabel || pending.targetId}」`);
+          const desc = createNode(doc, "div", "ekdp-acc-banner-desc", `等待 ${busyCount} 个忙碌会话空闲后自动切换。`);
           copy.append(title, desc);
-          const acts = doc.createElement("div");
-          acts.className = "ekdp-acc-banner-actions";
+          const acts = createNode(doc, "div", "ekdp-acc-banner-actions");
           acts.append(
             track(kit.createButton({
               label: busyKind === "force" ? "切换中…" : "立即切换",
@@ -2553,8 +2053,7 @@ function createQuickSwitchController(ctx, styles) {
             })),
           );
         } else {
-          const listWrap = doc.createElement("div");
-          listWrap.className = "ekdp-acc-modal-list-wrap";
+          const listWrap = createNode(doc, "div", "ekdp-acc-modal-list-wrap");
           listWrap.append(
             track(kit.createList({
               items: accounts,
@@ -2563,16 +2062,11 @@ function createQuickSwitchController(ctx, styles) {
                 const needsRelogin = account.status === "relogin_required";
                 const row = doc.createElement("div");
                 row.className = `ekdp-acc-row${account.current ? " is-current" : ""}`;
-                const main = doc.createElement("div");
-                main.className = "ekdp-acc-main";
+                const main = createNode(doc, "div", "ekdp-acc-main ekdp-p-row");
                 main.append(createAvatarEl(doc, account.label || account.nickname, account.avatar));
-                const info = doc.createElement("div");
-                info.className = "ekdp-acc-info";
-                const titleLine = doc.createElement("div");
-                titleLine.className = "ekdp-acc-title-line";
-                const nameEl = doc.createElement("span");
-                nameEl.className = "ekdp-acc-name";
-                nameEl.textContent = account.label || account.nickname || account.userId;
+                const info = createNode(doc, "div", "ekdp-acc-info ekdp-p-col");
+                const titleLine = createNode(doc, "div", "ekdp-acc-title-line ekdp-p-wrap");
+                const nameEl = createNode(doc, "span", "ekdp-acc-name", account.label || account.nickname || account.userId);
                 titleLine.append(nameEl);
                 if (account.plan) {
                   titleLine.append(track(kit.createBadge({ label: account.plan, tone: "neutral" })));
@@ -2587,8 +2081,7 @@ function createQuickSwitchController(ctx, styles) {
                 main.append(info);
                 row.append(main);
 
-                const actions = doc.createElement("div");
-                actions.className = "ekdp-acc-row-actions";
+                const actions = createNode(doc, "div", "ekdp-acc-row-actions");
                 if (account.current) {
                   actions.append(
                     track(kit.createButton({
@@ -2627,8 +2120,7 @@ function createQuickSwitchController(ctx, styles) {
           contentRoot.append(listWrap);
         }
 
-        const foot = doc.createElement("div");
-        foot.className = "ekdp-acc-footer-actions";
+        const foot = createNode(doc, "div", "ekdp-acc-footer-actions");
         if (vaultUnlocked && accounts.length > 0) {
           foot.append(
             track(kit.createButton({
@@ -2720,6 +2212,7 @@ function createQuickSwitchController(ctx, styles) {
             const currentModal = modal;
             modal = null;
             currentModal?.dispose?.();
+            stopTheme?.();
             const currentRelease = releaseStyle;
             releaseStyle = null;
             currentRelease?.();
@@ -2759,8 +2252,11 @@ function mountAccountMenu(ctx, container, styles, quickSwitch, cache) {
   let pendingRefresh = false;
   let eventHandle = null;
   let renderedDigest = "";
+  let stopTheme;
 
   function clearMenu() {
+    stopTheme?.();
+    stopTheme = undefined;
     renderedDigest = "";
     if (typeof container.replaceChildren === "function") {
       container.replaceChildren();
@@ -2796,19 +2292,15 @@ function mountAccountMenu(ctx, container, styles, quickSwitch, cache) {
     clearMenu();
     renderedDigest = digest;
 
-    const group = doc.createElement("div");
-    group.className = "ekdp-acc-menu-group";
+    const group = createNode(doc, "div", "ekdp-acc-menu-group");
     group.dataset.ekdpAccountMenu = "true";
-    applyThemeToElement(group, ctx);
+    stopTheme = bindTheme(ctx, group);
 
-    const sep = doc.createElement("div");
-    sep.className = "ui-menu-sep ekdp-acc-menu-sep";
+    const sep = createNode(doc, "div", "ui-menu-sep ekdp-acc-menu-sep");
     sep.setAttribute("role", "separator");
     group.append(sep);
 
-    const title = doc.createElement("div");
-    title.className = "ekdp-acc-menu-title";
-    title.textContent = "切换账号";
+    const title = createNode(doc, "div", "ekdp-acc-menu-title", "切换账号");
     group.append(title);
 
     for (const acc of accounts) {
@@ -2821,16 +2313,14 @@ function mountAccountMenu(ctx, container, styles, quickSwitch, cache) {
       if (acc.id) btn.dataset.ekdpAccountQuickId = String(acc.id);
 
       const makeFallback = () => {
-        const span = doc.createElement("span");
-        span.className = "ekdp-acc-menu-avatar is-fallback";
+        const span = createNode(doc, "span", "ekdp-acc-menu-avatar is-fallback");
         span.setAttribute("aria-hidden", "true");
         span.textContent = initial;
         return span;
       };
 
       if (isSafeAvatarUrl(acc.avatar)) {
-        const img = doc.createElement("img");
-        img.className = "ekdp-acc-menu-avatar";
+        const img = createNode(doc, "img", "ekdp-acc-menu-avatar");
         img.src = acc.avatar.trim();
         img.alt = "";
         img.referrerPolicy = "no-referrer";
@@ -2846,25 +2336,17 @@ function mountAccountMenu(ctx, container, styles, quickSwitch, cache) {
         btn.append(makeFallback());
       }
 
-      const name = doc.createElement("span");
-      name.className = "ekdp-acc-menu-name";
-      name.textContent = displayName;
+      const name = createNode(doc, "span", "ekdp-acc-menu-name", displayName);
       btn.append(name);
 
       if (acc.current) {
-        const check = doc.createElement("span");
-        check.className = "ekdp-acc-menu-check";
-        check.textContent = "✓";
+        const check = createNode(doc, "span", "ekdp-acc-menu-check", "✓");
         btn.append(check);
       } else if (acc.status === "relogin_required") {
-        const meta = doc.createElement("span");
-        meta.className = "ekdp-acc-menu-meta";
-        meta.textContent = "需重登";
+        const meta = createNode(doc, "span", "ekdp-acc-menu-meta", "需重登");
         btn.append(meta);
       } else if (acc.plan) {
-        const meta = doc.createElement("span");
-        meta.className = "ekdp-acc-menu-meta";
-        meta.textContent = String(acc.plan);
+        const meta = createNode(doc, "span", "ekdp-acc-menu-meta", String(acc.plan));
         btn.append(meta);
       }
 
@@ -2941,18 +2423,12 @@ function mountAccountMenu(ctx, container, styles, quickSwitch, cache) {
 }
 
 function createRelaySettings(doc, kit, relay) {
-  const element = doc.createElement("section");
-  element.className = "ekdp-acc-row ekdp-acc-relay-settings";
-  const copy = doc.createElement("div");
-  copy.className = "ekdp-acc-banner-copy";
-  const heading = doc.createElement("h4");
-  heading.className = "ekdp-acc-heading";
-  heading.textContent = "撞限接力";
-  const status = doc.createElement("div");
-  status.className = "ekdp-acc-sub";
+  const element = createNode(doc, "section", "ekdp-acc-row ekdp-acc-relay-settings");
+  const copy = createNode(doc, "div", "ekdp-acc-banner-copy ekdp-p-col");
+  const heading = createNode(doc, "h4", "ekdp-acc-heading", "撞限接力");
+  const status = createNode(doc, "div", "ekdp-acc-sub");
   status.setAttribute("role", "status");
-  const controls = doc.createElement("div");
-  controls.className = "ekdp-acc-banner-actions";
+  const controls = createNode(doc, "div", "ekdp-acc-banner-actions");
   copy.append(heading, status);
   element.append(copy, controls);
   const disposers = [];
@@ -3453,11 +2929,11 @@ function createRelayController(ctx, styles) {
         const kit = ctx.ui.kit;
         const releaseStyle = styles.acquire(element);
         const controls = [];
-        const root = doc.createElement("section");
-        root.className = "ekdp-acc-root ekdp-acc-relay-card";
+        const root = createNode(doc, "section", "ekdp-acc-root ekdp-acc-relay-card");
         root.dataset.ekdpAccRelay = "true";
         root.setAttribute("aria-label", "多账号撞限接力确认卡");
         element.append(root);
+        const stopTheme = bindTheme(ctx, root);
         const track = (control) => {
           controls.push(control);
           return control;
@@ -3470,10 +2946,8 @@ function createRelayController(ctx, styles) {
         };
         renderCard = () => {
           flushDisposers(controls);
-          applyThemeToElement(root, ctx);
           const selecting = flow.phase === "confirm" && !flow.canQueue;
-          const actions = doc.createElement("div");
-          actions.className = "ekdp-acc-footer-actions";
+          const actions = createNode(doc, "div", "ekdp-acc-footer-actions");
           const button = (label, variant, onClick) => track(kit.createButton({ label, variant, size: "sm", onClick }));
           const heading = text("h3", "多账号撞限接力确认卡", "ekdp-acc-heading");
           const session = text("div", flow.entry.title ? `撞限会话 · ${flow.entry.title} (${flow.entry.sessionId})` : `撞限会话 · ${flow.entry.sessionId}`);
@@ -3525,8 +2999,7 @@ function createRelayController(ctx, styles) {
           }
           root.append(status);
           if (flow.preflight?.busySessions?.length && flow.phase === "confirm") {
-            const list = doc.createElement("ul");
-            list.className = "ekdp-acc-warnings";
+            const list = createNode(doc, "ul", "ekdp-acc-warnings");
             for (const session of flow.preflight.busySessions) {
               list.append(text("li", `${session.title || session.id} · ${session.reason || "运行中"}`));
             }
@@ -3538,6 +3011,7 @@ function createRelayController(ctx, styles) {
         renderCard();
         return () => {
           flushDisposers(controls);
+          stopTheme();
           root.remove();
           releaseStyle();
         };
@@ -3683,5 +3157,21 @@ export async function activate(ctx) {
     }
   }
 
+  return cleanup;
+}
+
+export function renderSettings(ctx, element) {
+  const styles = createStyleRegistry();
+  const quickSwitch = createQuickSwitchController(ctx, styles);
+  const unmount = mountAccountManager(ctx, element, styles, {
+    surface: "settings",
+    onOpenQuickSwitch: () => quickSwitch.open(),
+  });
+  const cleanup = () => {
+    unmount();
+    quickSwitch.dispose();
+    styles.disposeAll();
+  };
+  ctx.onDispose?.(cleanup);
   return cleanup;
 }
