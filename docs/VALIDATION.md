@@ -2,6 +2,32 @@
 
 验收使用本项目 `work/` 下的隔离数据目录和独立宿主 profile（Windows 端使用独立临时隔离目录）。当前范围为核心 M0–M6、插件接口 v2（A1）、规划插件（A3）、修正轮（R0–R4）、下一轮（N0–N6）以及 v0.2.4 以来的发布修复。多屏会话插件 A2 延期。
 
+## v0.2.15 微内核与 20 官方插件按需目录、多插件运行时提速与全面精简（2026-12-05）
+
+核心发布版本为 `0.2.15`，标签为 `v0.2.15`（提交 `f513d3f`）。官方插件独立通道 `plugins-latest` 同步更新至全部 20 个签名官方插件：核心兼容四插件（`plugins` 段）更新至 KCT `1.0.10`、Monitor `1.1.4`（上游 v3.8.1）、Planner `1.0.9`、Scheduler `1.1.2`，其余 16 个官方扩展插件（`extendedPlugins` 段）同步上架按需安装；除 Monitor 保持兼容 `0.2.8+` 外，其余 19 个官方插件均声明 `minCoreVersion: "0.2.15"`。
+
+### 交付范围
+
+- 微内核与 20 官方插件按需目录：核心不再内嵌任何官方插件字节，首次运行插件列表为空；`plugins/catalog.go` 内置 20 个官方插件离线目录元数据与 `CurrentOfficialDigests`，并保留 `v0214HistoricDigests`（保障 `v0.2.14` 既有已装 4 插件升级后无须联网即可保持官方签名与完整 v2 权限）。
+- 核心与扩展能力升级：完成阶段 1–4 全部架构与插件交付，涵盖沙箱 iframe 隔离、插件生命周期回滚恢复、宿主 UI 签名热更新、智谱外部额度、统一三类脱敏模块（`web/src/plugin-sdk/redact.ts` + `internal/redact/redact.go`）、服务端 Webhook 去重重试与 16 个新官方扩展插件（`accounts`、`agent-config`、`cache-guard`、`model-config`、`cockpit`、`guard`、`relay`、`ledger`、`notifier`、`diagnostics`、`pet`、`pass`、`profiles`、`tweaks`、`snippets`、`worktree`）。
+- 多插件运行时提速与跨插件大精简：宿主实现单一懒创建主题观察器 `ctx.ui.onThemeChange` 与共享基础样式 `kit.css`（含沙箱 iframe 自动注入）、授权后只读白名单单飞合并与 1,500 ms 共享读缓存（`shared-reads.ts`）、多插件 `events.poll` 连接复用及 Go 核心长轮询后逐 peer 令牌权限复核（`event-pump.ts` / `internal/plugins/actions.go`）、`EventBus.Poll` 环形缓冲区序号跳读（2,000 事件尾部微基准 994 ns → 73 ns，提速 13.6 倍）；会话 Markdown 替换为零依赖安全 React 渲染器并剥离退役页面样式（`enhancement.js` 1,089 KB → 841 KB / -22.8%，V8 解析中位数 8.04 ms → 5.44 ms / -32.3%，`enhancement.css` 149 KB → 96 KB / -35.2%）；19 个非 vendor 插件合并 5 份重复 `settings.js` 并按可见性/活跃任务门控定时器（总行数 83,156 → 58,989 / -29.1%，内嵌 CSS 14,728 → 2,138 / -85.5%；10 插件 70 秒模拟下非轮询核心 RPC 148 → 8 / 降 18.5 倍、空闲定时器唤醒 105 → 0、协议对齐 `events.poll` 219 → 43 / 降 5.1 倍）。
+
+### 验证与复审
+
+| 项目 | 结果 |
+|---|---|
+| 前端 | TypeScript 类型检查、`build:renderer`、`build:host`、`build:sdk` 与 `PLUGIN_REDACT_TEST_HOST=1 npm test` **555/555** 通过 |
+| Go | `sh scripts/build.sh`（版本 `0.2.15`）、改动文件 `gofmt -l` 为 0、`go vet ./cmd/... ./internal/... ./plugins/...` 与全部 26 个包 `go test -count=1` 及 `-race` 通过 |
+| 打包与同步 | `scripts/test_package.py` 11/11、`scripts/test_sync_cnb_release.py` 7/7、`scripts/test_sync_monitor_upstream.py` 10/10、`plugins/monitor-src/build/bundle.mjs --check` 通过 |
+| 真实二进制与 E2E | `scripts/acceptance.py --binary ./dist/enhanced-kimi` 22/22、`work/stage4-simplify-acceptance/run-e2e.mjs` 4/4 通过 |
+| 独立复审 | 阶段 4 精简后经两轮全新只读 GLM（`glm-5-3-flash`，`agent-425`、`agent-430`）审查均为 `VERDICT: CLEAN`；性能优化与跨插件精简后经全新只读 GLM（`agent-441`）独立审查，结论为 `VERDICT: CLEAN`（0 HIGH / 0 MEDIUM / 2 LOW，非阻断项记入 `docs/plans/2026-12-05-stage4-known-issues.md`） |
+| 本机实机联调（Kimi Code `1.6.0`） | 更新本机常驻核心至 `0.2.15`（PID `82419`，监听 `http://127.0.0.1:65385`）后，`com.user.enhanced-kimi.attach` 成功接入运行中的 Kimi Code `1.6.0`（PID `65324`，`status: installed`，`domRevision: 1`，契约检测通过，退出码 `0`） |
+| 线上发布核验 | 核心 `v0.2.15` 为 GitHub 正式 Latest（`isDraft: false`、`isPrerelease: false`）。GitHub 与 CNB 的固定清单（`12539` bytes）均返回 HTTP 200，六个核心资产（`manifest.json`、`SHA256SUMS`、三平台压缩包、`THIRD_PARTY_NOTICES.txt`）逐字节一致且均小于 128 MiB。客户端 `updater` 启用 `RequireManifestSignature` 强制验签模式，在 CNB 主源三平台（`darwin/arm64`、`darwin/amd64`、`windows/amd64`）、CNB 模拟 503 回退 GitHub 源及直连 GitHub 源下均通过 Ed25519 签名校验并返回 `available` / `canApply: true`；三平台 SHA-256 与归档结构检查通过，下载的 macOS ARM64 二进制实测报告 `0.2.15`。`plugins-latest` 独立通道双源清单（`57025` bytes）逐字节一致并通过内置公钥 Ed25519 验签（`plugins` 4 个 + `extendedPlugins` 16 个 = 20 个官方插件），全部 20 个插件压缩包在 GitHub 与 CNB 均返回 HTTP 200、逐字节一致、SHA-256 与解包 `ContentDigest` 均与 `plugins/catalog.go` 一致。 |
+
+### 发布与后续边界
+
+核心通过 `v0.2.15` 注释标签触发 `.github/workflows/release.yml` 完成发布，官方插件通道通过 `.github/workflows/release-plugins.yml` 完成 20 插件签名打包与双源同步。[核心发布工作流](https://github.com/wssz527/kimicode-plus/actions/runs/47506821526) · [v0.2.15 Release](https://github.com/wssz527/kimicode-plus/releases/tag/v0.2.15) · [官方插件发布工作流](https://github.com/wssz527/kimicode-plus/actions/runs/47507301375) · [plugins-latest Channel](https://github.com/wssz527/kimicode-plus/releases/tag/plugins-latest)
+
 ## v0.2.14 修复 macOS 下 Kimi Code 插件子进程导致无法自动接入的问题（2026-12-02）
 
 核心发布版本为 `0.2.14`，标签为 `v0.2.14`（提交 `0c94667`）。本次仅更新核心，四个官方预装插件（KCT `1.0.9`、Planner `1.0.8`、Monitor `1.1.3`、Scheduler `1.1.1`）与独立通道 `plugins-latest` 保持不变。
