@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.cockpit",
-  "name": "Agent 驾驶舱",
-  "version": "1.0.0",
+  "name": "任务总览",
+  "version": "1.0.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "跨会话高优态势驾驶舱与置顶迷你监视条：一屏聚焦待审批交互、异常/卡住任务与运行中会话，支持免切会话直接审批、一键中止与屏幕角落置顶监视条。",
+  "description": "一屏看清所有正在跑和等你点允许的对话，不切窗口就能直接批准或停止。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -31,13 +31,13 @@
     "entries": [
       {
         "id": "cockpit-nav",
-        "title": "驾驶舱",
+        "title": "任务总览",
         "slot": "sidebar-nav",
         "icon": "activity"
       },
       {
         "id": "cockpit-panel",
-        "title": "驾驶舱",
+        "title": "任务总览",
         "slot": "right-panel",
         "icon": "activity"
       }
@@ -45,22 +45,22 @@
     "commands": [
       {
         "id": "kimicode-plus.cockpit.open",
-        "title": "打开 Agent 驾驶舱"
+        "title": "打开任务总览"
       },
       {
         "id": "kimicode-plus.cockpit.toggleHud",
-        "title": "切换置顶迷你监视条"
+        "title": "切换悬浮小窗"
       }
     ],
     "settingsSchema": {
-      "title": "Agent 驾驶舱设置",
-      "description": "配置卡住检测阈值、自动轮询频率与待审批时的迷你监视条行为。",
+      "title": "任务总览设置",
+      "description": "设置多久没动静算卡住、自动刷新间隔以及有待确认操作时的悬浮小窗行为。",
       "fields": [
         {
           "key": "stallMinutes",
           "type": "number",
-          "title": "判定卡住阈值（分钟）",
-          "description": "运行中会话或后台任务超过该分钟数无进展时，归入「卡住异常」。",
+          "title": "多久没动静算卡住（分钟）",
+          "description": "运行中的对话或后台任务超过这个时间无进展时，归入「卡住异常」。",
           "default": 8,
           "min": 2,
           "max": 120,
@@ -69,8 +69,8 @@
         {
           "key": "pollSeconds",
           "type": "number",
-          "title": "刷新间隔（秒）",
-          "description": "驾驶舱自动轮询跨会话状态的间隔秒数。",
+          "title": "自动刷新间隔（秒）",
+          "description": "任务总览自动刷新所有对话状态的间隔秒数。",
           "default": 6,
           "min": 3,
           "max": 60,
@@ -79,8 +79,8 @@
         {
           "key": "hudAutoShow",
           "type": "boolean",
-          "title": "有待审批时自动提示迷你监视条",
-          "description": "检测到新的待审批交互时，自动展开迷你监视条提示处理。",
+          "title": "有待确认操作时自动弹出悬浮小窗",
+          "description": "检测到新的待确认操作时，自动弹出悬浮小窗提醒处理。",
           "default": false
         }
       ]

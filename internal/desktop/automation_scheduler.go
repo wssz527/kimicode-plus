@@ -9,15 +9,60 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	"enhancedkimi/internal/cache"
 	"time"
 
+	"enhancedkimi/internal/cache"
 	"enhancedkimi/internal/security"
 	"enhancedkimi/internal/storage"
 )
 
-const automationCooldown = 5 * time.Minute
+const (
+	automationCooldown          = 5 * time.Minute
+	automationScanInterval      = 5 * time.Second
+	automationQuietScanInterval = 30 * time.Second
+)
+
+type automationScanSchedule struct {
+	lastScan   time.Time
+	nextPolicy time.Time
+	active     bool
+	dirty      bool
+}
+
+func (s *NativeService) wakeAutomation() {
+	select {
+	case s.automationWake <- struct{}{}:
+	default:
+	}
+}
+
+func (schedule *automationScanSchedule) scanDue(now time.Time, recovery RecoverySettings) bool {
+	if schedule == nil || schedule.lastScan.IsZero() || schedule.dirty && !schedule.active {
+		return true
+	}
+	elapsed := now.Sub(schedule.lastScan)
+	if elapsed >= automationQuietScanInterval {
+		return true
+	}
+	if elapsed < automationScanInterval {
+		return false
+	}
+	if schedule.active || schedule.dirty || !schedule.nextPolicy.IsZero() && !now.Before(schedule.nextPolicy) {
+		return true
+	}
+	for _, entry := range recovery.Entries {
+		if recovery.Enabled && entry.Kind == "session" && entry.NextAt != "" && recoveryDue(entry, now) {
+			return true
+		}
+	}
+	return false
+}
+
+func (schedule *automationScanSchedule) consider(at time.Time) {
+	if schedule != nil && !at.IsZero() && (schedule.nextPolicy.IsZero() || at.Before(schedule.nextPolicy)) {
+		schedule.nextPolicy = at
+	}
+}
 
 type automationSnapshot struct {
 	session         NativeSession
@@ -84,6 +129,7 @@ func (s *NativeService) touchSession(id string) {
 	cache.revision++
 	cache.lastActivity = time.Now().UTC()
 	s.cache[id] = cache
+	s.wakeAutomation()
 }
 
 func contextRevision(snapshot automationSnapshot) string {
@@ -164,20 +210,17 @@ func (s *NativeService) beginAutomation(ctx context.Context, kind, sessionID, re
 	return intent, count == 1, err
 }
 
-func (s *NativeService) automationAllowed(ctx context.Context, kind, sessionID, revision string, now time.Time) (bool, error) {
+func (s *NativeService) compactionAllowedAt(ctx context.Context, sessionID, revision string) (time.Time, bool, error) {
 	var previousRevision, state, updated string
-	err := s.db.QueryRowContext(ctx, `SELECT context_revision,state,updated_at FROM automation_intents WHERE kind=? AND session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1`, kind, sessionID).Scan(&previousRevision, &state, &updated)
+	err := s.db.QueryRowContext(ctx, `SELECT context_revision,state,updated_at FROM automation_intents WHERE kind='compaction' AND session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1`, sessionID).Scan(&previousRevision, &state, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
-		return true, nil
+		return time.Time{}, true, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	if kind == "compaction" && previousRevision == revision && state != "failed" {
-		return false, nil
+	if err != nil || previousRevision == revision && state != "failed" {
+		return time.Time{}, false, err
 	}
 	at, err := time.Parse(time.RFC3339Nano, updated)
-	return err == nil && !now.Before(at.Add(automationCooldown)), err
+	return at.Add(automationCooldown), err == nil, err
 }
 
 func (s *NativeService) updateAutomation(ctx context.Context, id, state, result string, now time.Time) error {
@@ -270,9 +313,9 @@ func (s *NativeService) refreshAutomationSnapshot(ctx context.Context, id string
 	return snapshotFromCache(loaded), true, nil
 }
 
-func (s *NativeService) runCompaction(ctx context.Context, settings AutomationSettings, id string, now time.Time) {
+func (s *NativeService) runCompaction(ctx context.Context, settings AutomationSettings, id string, now time.Time) (nextAt time.Time) {
 	snapshot, ok := s.automationSnapshot(id)
-	if !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, s.automationLive(ctx, snapshot)) || s.isIdleKeepAliveProtecting(ctx, settings, id, now) || now.Sub(snapshot.lastActivity) < time.Duration(settings.Compaction.IdleMinutes)*time.Minute {
+	if !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, s.automationLive(ctx, snapshot)) || s.isIdleKeepAliveProtecting(ctx, settings, id, now) {
 		return
 	}
 	// Check the cheap local signals before refreshing: refreshAutomationSnapshot
@@ -282,10 +325,18 @@ func (s *NativeService) runCompaction(ctx context.Context, settings AutomationSe
 		return
 	}
 	revision := contextRevision(snapshot)
-	allowed, err := s.automationAllowed(ctx, "compaction", id, revision, now)
+	allowedAt, allowed, err := s.compactionAllowedAt(ctx, id, revision)
 	if err != nil || !allowed {
 		return
 	}
+	idleAt := snapshot.lastActivity.Add(time.Duration(settings.Compaction.IdleMinutes) * time.Minute)
+	if allowedAt.After(idleAt) {
+		idleAt = allowedAt
+	}
+	if now.Before(idleAt) {
+		return idleAt
+	}
+	nextAt = now.Add(automationScanInterval)
 	snapshot, ok, err = s.refreshAutomationSnapshot(ctx, id, now)
 	if err != nil || !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, s.automationLive(ctx, snapshot)) || s.isIdleKeepAliveProtecting(ctx, settings, id, now) || now.Sub(snapshot.lastActivity) < time.Duration(settings.Compaction.IdleMinutes)*time.Minute {
 		return
@@ -294,8 +345,8 @@ func (s *NativeService) runCompaction(ctx context.Context, settings AutomationSe
 		return
 	}
 	revision = contextRevision(snapshot)
-	allowed, err = s.automationAllowed(ctx, "compaction", id, revision, now)
-	if err != nil || !allowed {
+	allowedAt, allowed, err = s.compactionAllowedAt(ctx, id, revision)
+	if err != nil || !allowed || now.Before(allowedAt) {
 		return
 	}
 	intent, _, err := s.beginAutomation(ctx, "compaction", id, revision, now)
@@ -309,17 +360,19 @@ func (s *NativeService) runCompaction(ctx context.Context, settings AutomationSe
 	}
 	if err = s.WatchSessionInternal(id); err != nil {
 		_ = s.updateAutomation(ctx, intent.ID, "failed", "无法订阅压缩完成事件："+err.Error(), now)
-		return
+		return now.Add(automationCooldown)
 	}
 	_, err = s.kap.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":compact", map[string]any{})
 	if err != nil {
 		note := "官方未接受压缩请求：" + err.Error()
+		nextAt = now.Add(automationCooldown)
 		_ = s.updateAutomation(ctx, intent.ID, "failed", note, now)
 		s.publishAutomationReceipt("compaction", id, "failed", note)
 		return
 	}
 	_ = s.updateAutomation(ctx, intent.ID, "acknowledged", "官方已接受压缩请求，等待完成事件", now)
 	s.publishAutomationReceipt("compaction", id, "acknowledged", "ACK 不是完成，正在等待官方事件")
+	return time.Time{}
 }
 
 // compactionContextOverThreshold answers the local half of the compaction
@@ -420,43 +473,75 @@ func (s *NativeService) syncAutomationSessions(ctx context.Context, now time.Tim
 	return nil
 }
 
+func (s *NativeService) automationHasActiveSessions() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, cached := range s.cache {
+		session := cached.session
+		if sessionIsArchivedOrDone(session) {
+			continue
+		}
+		if session.Busy || session.MainTurnActive || session.Activity == "background" || session.Status == "background" || session.Status == "turn" {
+			return true
+		}
+		for _, task := range cached.tasks {
+			switch task.Status {
+			case "queued", "pending", "running", "stopping":
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *NativeService) automationTick(ctx context.Context, now time.Time) error {
+	return s.automationScheduledTick(ctx, now, nil)
+}
+
+func (s *NativeService) automationScheduledTick(ctx context.Context, now time.Time, schedule *automationScanSchedule) error {
 	s.automationMu.Lock()
 	defer s.automationMu.Unlock()
 	settings, err := s.automationSettings(ctx)
 	if err != nil {
 		return err
 	}
-	if s.isSafe() {
-		return nil
-	}
-	if s.isAutomationPausedForSwitch() {
+	if s.isSafe() || s.isAutomationPausedForSwitch() {
+		if schedule != nil {
+			*schedule = automationScanSchedule{}
+		}
 		return nil
 	}
 	var syncErr error
-	if settings.IdleKeepAlive.Enabled || settings.Compaction.Enabled || settings.Recovery.Enabled {
-		// Refresh the session-record metrics first: keepalive's clock and its
-		// background-subagent condition both come from cache_steps/cache_live, so they
-		// must be current before any policy decision this tick. Creating the store here
-		// also means the scheduler works without waiting for the settings page to read
-		// cache.summary once.
-		if _, scanErr := s.cacheScan(ctx, now, false); scanErr != nil {
-			syncErr = scanErr
-		}
+	needsScan := settings.IdleKeepAlive.Enabled || settings.Compaction.Enabled || settings.Recovery.Enabled
+	scanned := needsScan && schedule.scanDue(now, settings.Recovery)
+	if scanned {
+		// A quiet-to-active transition may occur immediately after a quiet poll.
+		// Follow it with one normal-cadence scan for records flushed after the event.
+		wake := schedule != nil && schedule.dirty && !schedule.active
+		var result cache.ScanResult
+		result, syncErr = s.cacheScan(ctx, now, wake)
 		if syncErr == nil {
 			syncErr = s.syncAutomationSessions(ctx, now)
 		}
+		if schedule != nil {
+			schedule.lastScan = now
+			schedule.nextPolicy = time.Time{}
+			schedule.active = schedule.dirty || syncErr != nil || result.Steps > 0 || s.automationHasActiveSessions()
+			schedule.dirty = false
+		}
+	} else if !needsScan && schedule != nil {
+		*schedule = automationScanSchedule{}
 	}
 	if err = s.expireCompactions(ctx, now); err != nil {
 		return err
 	}
-	if syncErr == nil && (settings.IdleKeepAlive.Enabled || settings.Compaction.Enabled) {
+	if syncErr == nil && scanned && (settings.IdleKeepAlive.Enabled || settings.Compaction.Enabled) {
 		for _, id := range s.automationSessionIDs() {
 			if settings.IdleKeepAlive.Enabled {
-				s.runIdleKeepAliveOnce(ctx, settings, id, now)
+				schedule.consider(s.runIdleKeepAliveOnce(ctx, settings, id, now))
 			}
 			if settings.Compaction.Enabled {
-				s.runCompaction(ctx, settings, id, now)
+				schedule.consider(s.runCompaction(ctx, settings, id, now))
 			}
 		}
 	}
@@ -464,18 +549,32 @@ func (s *NativeService) automationTick(ctx context.Context, now time.Time) error
 }
 
 func (s *NativeService) runAutomation() {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(automationScanInterval)
 	defer ticker.Stop()
+	schedule := automationScanSchedule{}
+	var lastTick time.Time
 	for {
+		var now time.Time
 		select {
 		case <-s.ctx.Done():
 			return
-		case now := <-ticker.C:
-			ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
-			if err := s.automationTick(ctx, now.UTC()); err != nil && ctx.Err() == nil {
-				s.bus.Publish("automation", map[string]any{"type": "scheduler.error", "state": "failed", "note": err.Error()})
+		case <-s.automationWake:
+			if schedule.dirty {
+				continue
 			}
-			cancel()
+			schedule.dirty = true
+			if schedule.active || schedule.lastScan.IsZero() && time.Since(lastTick) < automationScanInterval {
+				continue
+			}
+			now = time.Now()
+			ticker.Reset(automationScanInterval)
+		case now = <-ticker.C:
 		}
+		lastTick = now
+		ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+		if err := s.automationScheduledTick(ctx, now.UTC(), &schedule); err != nil && ctx.Err() == nil {
+			s.bus.Publish("automation", map[string]any{"type": "scheduler.error", "state": "failed", "note": err.Error()})
+		}
+		cancel()
 	}
 }

@@ -15,6 +15,7 @@ const EXPAND_ICON_PATH = "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7";
 const CHEVRON_UP_PATH = "m18 15-6-6-6 6";
 const CHEVRON_DOWN_PATH = "m6 9 6 6 6-6";
 const BACK_ICON_PATH = "M19 12H5m6-6-6 6 6 6";
+const PIN_ICON_PATH = "M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z";
 
 const DEFAULT_SETTINGS = Object.freeze({
   stallMinutes: 8,
@@ -146,9 +147,9 @@ const STYLES = `
 .ekdp-ck-section-count { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }
 .ekdp-ck-list { display: flex; flex-direction: column; gap: 8px; }
 .ekdp-ck-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 0; }
-.ekdp-ck-card.is-approval { border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 3%, var(--ekdp-surface)); }
-.ekdp-ck-card.is-stalled { border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 3%, var(--ekdp-surface)); }
-.ekdp-ck-card.is-running { border-left-color: var(--ekdp-accent); }
+.ekdp-ck-card.is-approval { border-left-width: 3px; border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 3%, var(--ekdp-surface)); }
+.ekdp-ck-card.is-stalled { border-left-width: 3px; border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 3%, var(--ekdp-surface)); }
+.ekdp-ck-card.is-running { border-left-width: 3px; border-left-color: var(--ekdp-accent); }
 .ekdp-ck-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }
 .ekdp-ck-card-ident { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }
 .ekdp-ck-session-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -186,31 +187,57 @@ const STYLES = `
 .ekdp-ck-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; max-width: 420px; }
 .ekdp-ck-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; flex-shrink: 0; flex-wrap: wrap; }
 .ekdp-ck-root.is-compact .ekdp-ck-foot { padding: 7px 12px; }
-.ekdp-ck-root.is-hud { background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; }
-.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 36px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; }
-.ekdp-ck-hud-drag { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; }
+.ekdp-ck-root.is-hud { background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--ekdp-border); }
+.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 36px; padding: 0 6px 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; }
+.ekdp-ck-hud-drag { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 0 1 auto; }
 .ekdp-ck-hud-brand { font-size: 12px; font-weight: 600; color: var(--ekdp-text); white-space: nowrap; }
 .ekdp-ck-hud-nodrag { -webkit-app-region: no-drag; }
-.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 5px; -webkit-app-region: no-drag; }
-.ekdp-ck-hud-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ekdp-ck-hud-pin { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ekdp-text-muted); cursor: pointer; flex-shrink: 0; -webkit-app-region: no-drag; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.ekdp-ck-hud-pin:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
+.ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }
+.ekdp-ck-hud-pin:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
+.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; flex-shrink: 0; }
+.ekdp-ck-hud-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag; transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease; }
+.ekdp-ck-hud-pill:hover { background: var(--ekdp-hover); }
 .ekdp-ck-hud-pill.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }
 .ekdp-ck-hud-pill.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); }
 .ekdp-ck-hud-pill.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 46%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }
-.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; }
-.ekdp-ck-hud-body { display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 8px 10px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-app-region: no-drag; }
+.ekdp-ck-hud-pill.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }
+.ekdp-ck-hud-pill.is-warning.is-selected { border-color: var(--ekdp-warning); box-shadow: 0 0 0 1px var(--ekdp-warning); color: var(--ekdp-warning); }
+.ekdp-ck-hud-pill.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: 0 0 0 1px var(--ekdp-danger); color: var(--ekdp-danger); }
+.ekdp-ck-hud-pill.is-accent.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }
+.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; flex-shrink: 0; }
+.ekdp-ck-hud-icon-btn { width: 24px; height: 24px; padding: 0; -webkit-app-region: no-drag; }
+.ekdp-ck-hud-body { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 6px 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; }
+.ekdp-ck-hud-body::-webkit-scrollbar { width: 5px; height: 5px; }
+.ekdp-ck-hud-body::-webkit-scrollbar-track { background: transparent; }
+.ekdp-ck-hud-body::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ekdp-text-muted) 42%, transparent); border-radius: 999px; }
+.ekdp-ck-hud-body::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ekdp-text-muted) 68%, transparent); }
+.ekdp-ck-hud-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 46px; padding: 6px 8px 6px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-bg-secondary); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; flex-shrink: 0; }
+.ekdp-ck-hud-item:hover { background: var(--ekdp-hover); }
+.ekdp-ck-hud-item.is-approval { border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 5%, var(--ekdp-surface)); }
+.ekdp-ck-hud-item.is-approval:hover { background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }
+.ekdp-ck-hud-item.is-stalled { border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 5%, var(--ekdp-surface)); }
+.ekdp-ck-hud-item.is-stalled:hover { background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }
+.ekdp-ck-hud-item.is-running { border-left-color: var(--ekdp-accent); }
 .ekdp-ck-hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.ekdp-ck-hud-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
-.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ekdp-ck-hud-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.ekdp-ck-hud-title-line > .ekdp-ck-badge { flex-shrink: 0; white-space: nowrap; }
+.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .ekdp-ck-hud-snippet { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
-.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; }
-.ekdp-ck-float { position: fixed; right: 16px; bottom: 16px; z-index: 9010; pointer-events: auto; max-width: min(440px, calc(100vw - 32px)); }
+.ekdp-ck-hud-snippet.is-error { font-family: var(--ekdp-font-ui); color: var(--ekdp-danger); }
+.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; padding: 6px 4px; }
+.ekdp-ck-hud-empty-filter { display: flex; align-items: center; justify-content: center; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--ekdp-line); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease; }
+.ekdp-ck-hud-empty-filter:hover { background: var(--ekdp-hover); color: var(--ekdp-accent); }
+.ekdp-ck-hud-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); color: var(--ekdp-text-secondary); font-size: 11px; flex-shrink: 0; }
+.ekdp-ck-float { position: fixed; right: 16px; bottom: 16px; z-index: 9300; pointer-events: auto; max-width: min(440px, calc(100vw - 32px)); }
 .ekdp-ck-float-card { display: flex; flex-direction: column; border-radius: var(--ekdp-radius-lg); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-md); overflow: hidden; }
 .ekdp-ck-float-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 10px; background: var(--ekdp-bg-secondary); }
 .ekdp-ck-float-card.is-expanded .ekdp-ck-float-bar { border-bottom: 1px solid var(--ekdp-line); }
 .ekdp-ck-float-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px; background: var(--ekdp-surface); }
+.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--ekdp-surface); max-height: 280px; overflow-y: auto; }
 .ekdp-ck-float-mode-note { font-size: 11px; color: var(--ekdp-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 @container (max-width: 440px) {
   .ekdp-ck-triage { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -575,10 +602,10 @@ export function extractPendingApprovals(session, view, activityHint, firstSeenMa
       push(parseApprovalObject({
         id: pendingId,
         kind: isPendingQuestion ? "question" : "approval",
-        toolName: activityHint?.toolName || (isPendingQuestion ? "交互提问" : "待审批操作"),
+        toolName: activityHint?.toolName || (isPendingQuestion ? "等待回复" : "待审批操作"),
         detail: isPendingQuestion
-          ? "会话存在待回答的交互提问，请跳转会话处理"
-          : "会话处于等待审批状态，请刷新同步交互详情或跳转会话处理",
+          ? "对话正在等待回复，请打开对话直接回复"
+          : "对话有待确认操作，请刷新或打开对话处理",
       }, session, activityHint, firstSeenMap, nowMs));
     }
   }
@@ -1122,6 +1149,10 @@ export async function activate(ctx) {
   let floatingHandle = null;
   let refreshSeq = 0;
   let lastSettingsLoadMs = 0;
+  let lastHudHeight = 0;
+  let pendingHudHeight = 0;
+  let hudResizeTimer = null;
+  let hudHintTimer = null;
 
   const viewCache = new Map();
   const tasksCache = new Map();
@@ -1140,6 +1171,10 @@ export async function activate(ctx) {
     noticeTone: "neutral",
     lastUpdatedMs: 0,
     filter: "all",
+    hudFilter: "all",
+    hudPinned: true,
+    hudPinBusy: false,
+    hudHint: "",
     settings: { ...DEFAULT_SETTINGS },
     approvals: [],
     stalledOrError: [],
@@ -1204,6 +1239,107 @@ export async function activate(ctx) {
     notifyRender();
   }
 
+  function showHudHint(text) {
+    state.hudHint = text;
+    if (hudHintTimer !== null) {
+      clearTrackedTimeout(hudHintTimer);
+      hudHintTimer = null;
+    }
+    if (text) {
+      hudHintTimer = scheduleTimeout(() => {
+        hudHintTimer = null;
+        if (state.hudHint === text) {
+          state.hudHint = "";
+          notifyRender();
+        }
+      }, 3200);
+    }
+    notifyRender();
+  }
+
+  function computeHudTargetHeight(visibleCount) {
+    if (visibleCount <= 0) return 88;
+    if (visibleCount === 1) return 110;
+    if (visibleCount === 2) return 170;
+    return 228;
+  }
+
+  function applyHudResize(targetHeight) {
+    if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
+    if (!targetHeight || targetHeight === lastHudHeight) return;
+    lastHudHeight = targetHeight;
+    try {
+      const result = ctx.ui.resizeHud(targetHeight);
+      if (result && typeof result.catch === "function") {
+        result.catch(() => {});
+      }
+    } catch {
+      // ignore unsupported resize on older host
+    }
+  }
+
+  function scheduleHudResize(visibleCount) {
+    if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
+    const targetHeight = computeHudTargetHeight(visibleCount);
+    if (lastHudHeight === 0 && hudResizeTimer === null) {
+      pendingHudHeight = targetHeight;
+      applyHudResize(targetHeight);
+      return;
+    }
+    if (targetHeight === lastHudHeight && hudResizeTimer === null) return;
+    if (targetHeight === pendingHudHeight && hudResizeTimer !== null) return;
+    pendingHudHeight = targetHeight;
+    if (hudResizeTimer !== null) {
+      clearTrackedTimeout(hudResizeTimer);
+      hudResizeTimer = null;
+    }
+    hudResizeTimer = scheduleTimeout(() => {
+      hudResizeTimer = null;
+      applyHudResize(pendingHudHeight);
+    }, 80);
+  }
+
+  async function toggleHudPin() {
+    if (disposed || state.hudPinBusy) return;
+    const nextPinned = !state.hudPinned;
+    if (typeof ctx?.ui?.setAlwaysOnTop !== "function") {
+      showHudHint("当前核心暂不支持切换置顶，默认保持置顶");
+      return;
+    }
+    state.hudPinBusy = true;
+    notifyRender();
+    try {
+      const result = await ctx.ui.setAlwaysOnTop(nextPinned);
+      if (disposed) return;
+      state.hudPinned = typeof result === "boolean"
+        ? result
+        : (typeof result?.alwaysOnTop === "boolean" ? result.alwaysOnTop : nextPinned);
+    } catch (cause) {
+      if (disposed) return;
+      showHudHint(`切换置顶失败：${errorText(cause)}`);
+    } finally {
+      state.hudPinBusy = false;
+      notifyRender();
+    }
+  }
+
+  async function openCockpitFromHud() {
+    if (disposed) return;
+    if (!isCurrentWindowHud()) {
+      openMainArea();
+      return;
+    }
+    if (typeof ctx?.commands?.invoke === "function") {
+      try {
+        await ctx.commands.invoke(COMMAND_OPEN);
+        return;
+      } catch (cause) {
+        ctx.log?.("warn", `从悬浮小窗展开任务总览失败：${errorText(cause)}`);
+      }
+    }
+    showHudHint("请在主窗口打开「任务总览」");
+  }
+
   function hasNativeHudApi() {
     return typeof ctx?.ui?.openHud === "function";
   }
@@ -1222,7 +1358,7 @@ export async function activate(ctx) {
       try {
         listener();
       } catch (cause) {
-        ctx.log?.("warn", `刷新驾驶舱视图失败：${errorText(cause)}`);
+        ctx.log?.("warn", `刷新任务总览视图失败：${errorText(cause)}`);
       }
     }
   }
@@ -1584,7 +1720,7 @@ export async function activate(ctx) {
     maybeAutoShowHud();
     notifyRender();
     if (manual && partialErrors === 0) {
-      setNotice("态势已刷新", "success");
+      setNotice("已刷新", "success");
     }
   }
 
@@ -1800,7 +1936,7 @@ export async function activate(ctx) {
         await ctx.core.request("sessions.open", { id: sessionId });
       }
     } catch (cause) {
-      const msg = `跳转会话失败：${errorText(cause)}`;
+      const msg = `打开对话失败：${errorText(cause)}`;
       state.cardErrors.set(sessionId, msg);
       setNotice(msg, "danger");
     } finally {
@@ -1937,7 +2073,7 @@ export async function activate(ctx) {
   function openFloatingHud(persist = true) {
     if (disposed || isCurrentWindowHud()) return;
     if (!ctx?.ui?.mount) {
-      setNotice("当前宿主不支持应用内悬浮层，无法展示迷你监视条。", "warning");
+      setNotice("当前宿主不支持应用内悬浮层，无法展示悬浮小窗。", "warning");
       return;
     }
     if (floatingHandle) {
@@ -1952,7 +2088,7 @@ export async function activate(ctx) {
       if (persist) persistFloatingPrefs();
       notifyRender();
     } catch (cause) {
-      setNotice(`打开应用内迷你监视条失败：${errorText(cause)}`, "danger");
+      setNotice(`打开悬浮小窗失败：${errorText(cause)}`, "danger");
     }
   }
 
@@ -1961,7 +2097,7 @@ export async function activate(ctx) {
     if (!hasNativeHudApi()) {
       openFloatingHud(true);
       if (!silentFallback) {
-        setNotice("当前宿主未提供窗口置顶 API，已切换为应用内右下角悬浮监视条。", "neutral");
+        setNotice("当前版本暂不支持独立悬浮窗口，已切换为应用内右下角悬浮小窗。", "neutral");
       }
       return true;
     }
@@ -1971,7 +2107,7 @@ export async function activate(ctx) {
       state.nativeHudOpen = true;
       closeFloatingHud(false);
       if (!silentFallback) {
-        setNotice("已开启屏幕置顶迷你监视条。", "success");
+        setNotice("已开启悬浮小窗。", "success");
       }
       notifyRender();
       return true;
@@ -1980,7 +2116,7 @@ export async function activate(ctx) {
       state.nativeHudOpen = false;
       openFloatingHud(true);
       if (!silentFallback) {
-        setNotice(`窗口置顶不可用（${errorText(cause)}），已回退为应用内悬浮监视条。`, "warning");
+        setNotice(`独立悬浮小窗暂不可用（${errorText(cause)}），已回退为应用内悬浮小窗。`, "warning");
       }
       return false;
     }
@@ -1996,7 +2132,7 @@ export async function activate(ctx) {
         if (isCurrentWindowHud()) {
           ctx.window?.close?.().catch?.(() => {});
         } else if (!disposed) {
-          setNotice(`关闭置顶监视条失败：${errorText(cause)}`, "danger");
+          setNotice(`关闭悬浮小窗失败：${errorText(cause)}`, "danger");
         }
       }
     } else if (isCurrentWindowHud()) {
@@ -2021,7 +2157,7 @@ export async function activate(ctx) {
     if (hasNativeHudApi()) {
       if (state.nativeHudOpen) {
         await closeNativeHud();
-        setNotice("已关闭置顶迷你监视条。", "neutral");
+        setNotice("已关闭悬浮小窗。", "neutral");
         return { open: false, mode: "native" };
       }
       const ok = await openNativeHud();
@@ -2029,7 +2165,7 @@ export async function activate(ctx) {
     }
     if (state.floatingHudOpen) {
       closeFloatingHud(true);
-      setNotice("已关闭应用内迷你监视条。", "neutral");
+      setNotice("已关闭悬浮小窗。", "neutral");
       return { open: false, mode: "floating" };
     }
     openFloatingHud(true);
@@ -2050,7 +2186,7 @@ export async function activate(ctx) {
   }
 
   function openMainArea() {
-    if (disposed) return;
+    if (disposed || isCurrentWindowHud()) return;
     if (ctx?.mainArea) {
       if (mainHandle && !mainHostEl?.isConnected) {
         mainHandle = null;
@@ -2141,7 +2277,7 @@ export async function activate(ctx) {
       );
     } else if (item.kind === "question") {
       actionButtons.push(
-        el(doc, "span", { class: "ekdp-ck-badge is-warning", text: "交互提问需在会话内回复" }),
+        el(doc, "span", { class: "ekdp-ck-badge is-warning", text: "请打开对话直接回复" }),
       );
     } else {
       actionButtons.push(
@@ -2149,14 +2285,14 @@ export async function activate(ctx) {
           type: "button",
           class: "ekdp-ck-btn is-approve",
           disabled: true,
-          title: "缺少交互 ID，请跳转会话处理",
+          title: "请打开对话直接回复",
           text: "批准",
         }),
         el(doc, "button", {
           type: "button",
           class: "ekdp-ck-btn is-danger",
           disabled: true,
-          title: "缺少交互 ID，请跳转会话处理",
+          title: "请打开对话直接回复",
           text: "拒绝",
         }),
       );
@@ -2167,7 +2303,7 @@ export async function activate(ctx) {
         type: "button",
         class: "ekdp-ck-btn",
         disabled: state.busyActions.has(`open:${item.sessionId}`),
-        text: "跳转会话",
+        text: "打开对话",
         onClick: () => void jumpToSession(item.sessionId, { closeMain }),
       }),
     );
@@ -2175,7 +2311,7 @@ export async function activate(ctx) {
     const detailNodes = [
       el(doc, "div", { class: "ekdp-ck-tool-row" }, [
         el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: item.toolName }),
-        item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "结构化提问" }) : null,
+        item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
         item.model ? el(doc, "span", { class: "ekdp-ck-badge", text: item.model }) : null,
       ]),
       el(doc, "pre", {
@@ -2260,7 +2396,7 @@ export async function activate(ctx) {
         type: "button",
         class: "ekdp-ck-btn is-primary",
         disabled: state.busyActions.has(`open:${item.sessionId}`),
-        text: "跳转会话",
+        text: "打开对话",
         onClick: () => void jumpToSession(item.sessionId, { closeMain }),
       }),
     ];
@@ -2372,7 +2508,7 @@ export async function activate(ctx) {
           type: "button",
           class: "ekdp-ck-btn is-xs",
           disabled: state.busyActions.has(`open:${item.sessionId}`),
-          text: "跳转会话",
+          text: "打开对话",
           onClick: () => void jumpToSession(item.sessionId, { closeMain }),
         }),
         renderConfirmableButton(doc, {
@@ -2388,11 +2524,199 @@ export async function activate(ctx) {
     ]);
   }
 
-  function renderHudPriorityContent(doc, { inNativeHud }) {
+  function renderHudApprovalRow(doc, item) {
+    const busyKey = `approve:${item.key}`;
+    const isBusy = state.busyActions.has(busyKey);
+    const cardError = state.cardErrors.get(item.key) || state.cardErrors.get(item.sessionId) || "";
+    const btns = [];
+    if (item.canDirectApprove) {
+      btns.push(
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-approve is-xs",
+          disabled: isBusy,
+          text: isBusy ? "…" : "批准",
+          onClick: event => {
+            event.stopPropagation();
+            void submitApproval(item, "approved");
+          },
+        }),
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-danger is-xs",
+          disabled: isBusy,
+          text: isBusy ? "…" : "拒绝",
+          onClick: event => {
+            event.stopPropagation();
+            void submitApproval(item, "rejected");
+          },
+        }),
+      );
+    }
+    btns.push(
+      el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn is-xs",
+        disabled: state.busyActions.has(`open:${item.sessionId}`),
+        text: "打开对话",
+        onClick: event => {
+          event.stopPropagation();
+          void jumpToSession(item.sessionId, { closeMain: false });
+        },
+      }),
+    );
+
+    const snippetText = cardError || truncateText(item.summary.replace(/\s+/g, " "), 120);
+    return el(doc, "div", {
+      class: "ekdp-ck-hud-item is-approval",
+      title: "双击打开对话",
+      "data-ekdp-approval-id": item.interactionId || item.key,
+      onDblclick: () => void jumpToSession(item.sessionId, { closeMain: false }),
+    }, [
+      el(doc, "div", { class: "ekdp-ck-hud-info" }, [
+        el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
+          el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: item.toolName }),
+          item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
+          el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
+          el(doc, "span", {
+            class: "ekdp-ck-timer",
+            "data-ekdp-live-since": String(item.waitingSinceMs),
+            text: formatDuration(item.waitingMs),
+          }),
+        ]),
+        el(doc, "div", {
+          class: `ekdp-ck-hud-snippet${cardError ? " is-error" : ""}`,
+          title: cardError || item.summary,
+          text: snippetText,
+        }),
+      ]),
+      el(doc, "div", {
+        class: "ekdp-ck-hud-btns",
+        onDblclick: event => event.stopPropagation(),
+      }, btns),
+    ]);
+  }
+
+  function renderHudStalledRow(doc, item) {
+    const cardError = state.cardErrors.get(item.sessionId) || "";
+    const snippetText = cardError || truncateText(item.reason, 110);
+    return el(doc, "div", {
+      class: "ekdp-ck-hud-item is-stalled",
+      title: "双击打开对话",
+      "data-ekdp-session-id": item.sessionId,
+      onDblclick: () => void jumpToSession(item.sessionId, { closeMain: false }),
+    }, [
+      el(doc, "div", { class: "ekdp-ck-hud-info" }, [
+        el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
+          el(doc, "span", { class: "ekdp-ck-badge is-danger", text: item.badgeLabel }),
+          el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
+          item.sinceMs
+            ? el(doc, "span", {
+                class: "ekdp-ck-timer",
+                "data-ekdp-live-since": String(item.sinceMs),
+                text: formatDuration(item.durationMs),
+              })
+            : null,
+        ]),
+        el(doc, "div", {
+          class: `ekdp-ck-hud-snippet${cardError ? " is-error" : ""}`,
+          title: cardError || item.reason,
+          text: snippetText,
+        }),
+      ]),
+      el(doc, "div", {
+        class: "ekdp-ck-hud-btns",
+        onDblclick: event => event.stopPropagation(),
+      }, [
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-xs",
+          disabled: state.busyActions.has(`open:${item.sessionId}`),
+          text: "打开对话",
+          onClick: event => {
+            event.stopPropagation();
+            void jumpToSession(item.sessionId, { closeMain: false });
+          },
+        }),
+        item.canAbortSession
+          ? renderConfirmableButton(doc, {
+              confirmKey: `abort:${item.sessionId}`,
+              busyKey: `abort:${item.sessionId}`,
+              label: "中止",
+              confirmLabel: "确认？",
+              busyLabel: "…",
+              extraClass: "is-xs",
+              onConfirm: () => abortSession(item.sessionId, item.sessionTitle),
+            })
+          : null,
+      ]),
+    ]);
+  }
+
+  function renderHudRunningRow(doc, item) {
+    const cardError = state.cardErrors.get(item.sessionId) || "";
+    const meta = [
+      item.model || "",
+      item.activeTool ? `执行 ${item.activeTool}` : "",
+      item.activeTaskCount > 0 ? `${item.activeTaskCount} 个后台任务` : "",
+    ].filter(Boolean).join(" · ") || "对话运行中";
+    const snippetText = cardError || meta;
+    return el(doc, "div", {
+      class: "ekdp-ck-hud-item is-running",
+      title: "双击打开对话",
+      "data-ekdp-session-id": item.sessionId,
+      onDblclick: () => void jumpToSession(item.sessionId, { closeMain: false }),
+    }, [
+      el(doc, "div", { class: "ekdp-ck-hud-info" }, [
+        el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
+          el(doc, "span", { class: "ekdp-ck-dot is-accent is-live", "aria-hidden": "true" }),
+          el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
+          el(doc, "span", {
+            class: "ekdp-ck-timer",
+            "data-ekdp-live-since": String(item.startedAtMs),
+            text: formatDuration(item.elapsedMs),
+          }),
+        ]),
+        el(doc, "div", {
+          class: `ekdp-ck-hud-snippet${cardError ? " is-error" : ""}`,
+          title: snippetText,
+          text: snippetText,
+        }),
+      ]),
+      el(doc, "div", {
+        class: "ekdp-ck-hud-btns",
+        onDblclick: event => event.stopPropagation(),
+      }, [
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-xs",
+          disabled: state.busyActions.has(`open:${item.sessionId}`),
+          text: "打开对话",
+          onClick: event => {
+            event.stopPropagation();
+            void jumpToSession(item.sessionId, { closeMain: false });
+          },
+        }),
+      ]),
+    ]);
+  }
+
+  function renderHudListContent(doc, { inNativeHud }) {
     const nodes = [];
+    if (inNativeHud && state.hudHint) {
+      nodes.push(el(doc, "div", { class: "ekdp-ck-hud-notice", role: "status" }, [
+        el(doc, "span", { text: state.hudHint }),
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn",
+          "aria-label": "关闭提示",
+          onClick: () => showHudHint(""),
+        }, [svgIcon(doc, CLOSE_ICON_PATH, 11)]),
+      ]));
+    }
     if (state.loading && !state.lastUpdatedMs) {
-      nodes.push(el(doc, "div", { class: "ekdp-ck-hud-calm", text: "正在同步跨会话态势…" }));
-      return nodes;
+      nodes.push(el(doc, "div", { class: "ekdp-ck-hud-calm", text: "正在读取所有对话状态…" }));
+      return { nodes, visibleCount: 0 };
     }
     if (state.disconnected) {
       nodes.push(el(doc, "div", { class: "ekdp-ck-hud-row" }, [
@@ -2404,171 +2728,84 @@ export async function activate(ctx) {
           onClick: () => void refreshAll({ manual: true, forceViews: true }),
         }),
       ]));
-      return nodes;
+      return { nodes, visibleCount: 0 };
     }
 
-    if (state.approvals.length > 0) {
-      const idx = Math.min(state.hudApprovalIndex, state.approvals.length - 1);
-      const top = state.approvals[idx];
-      const busyKey = `approve:${top.key}`;
-      const isBusy = state.busyActions.has(busyKey);
-      const cardError = state.cardErrors.get(top.key) || state.cardErrors.get(top.sessionId) || "";
-
-      const btns = [];
-      if (top.canDirectApprove) {
-        btns.push(
-          el(doc, "button", {
-            type: "button",
-            class: "ekdp-ck-btn is-approve is-xs",
-            disabled: isBusy,
-            text: isBusy ? "…" : "批准",
-            onClick: () => void submitApproval(top, "approved"),
-          }),
-          el(doc, "button", {
-            type: "button",
-            class: "ekdp-ck-btn is-danger is-xs",
-            disabled: isBusy,
-            text: isBusy ? "…" : "拒绝",
-            onClick: () => void submitApproval(top, "rejected"),
-          }),
-        );
+    const filter = state.hudFilter;
+    const rows = [];
+    if (filter === "all" || filter === "approvals") {
+      for (const item of state.approvals) {
+        rows.push(renderHudApprovalRow(doc, item));
       }
-      btns.push(
-        el(doc, "button", {
-          type: "button",
-          class: "ekdp-ck-btn is-xs",
-          text: "跳入",
-          onClick: () => void jumpToSession(top.sessionId, { closeMain: false }),
-        }),
-      );
-      if (state.approvals.length > 1) {
-        btns.push(
-          el(doc, "button", {
-            type: "button",
-            class: "ekdp-ck-btn is-ghost is-xs",
-            title: "切换下一条待审批",
-            text: `${idx + 1}/${state.approvals.length}`,
-            onClick: () => {
-              state.hudApprovalIndex = (idx + 1) % state.approvals.length;
-              notifyRender();
-            },
-          }),
-        );
+    }
+    if (filter === "all" || filter === "stalled") {
+      for (const item of state.stalledOrError) {
+        rows.push(renderHudStalledRow(doc, item));
       }
-
-      nodes.push(el(doc, "div", { class: "ekdp-ck-hud-row" }, [
-        el(doc, "div", { class: "ekdp-ck-hud-info" }, [
-          el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
-            el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: top.toolName }),
-            el(doc, "span", { class: "ekdp-ck-hud-session", title: top.sessionTitle, text: top.sessionTitle }),
-            el(doc, "span", {
-              class: "ekdp-ck-timer",
-              "data-ekdp-live-since": String(top.waitingSinceMs),
-              text: formatDuration(top.waitingMs),
-            }),
-          ]),
-          el(doc, "div", {
-            class: "ekdp-ck-hud-snippet",
-            title: top.summary,
-            text: truncateText(top.summary.replace(/\s+/g, " "), 120),
-          }),
-        ]),
-        el(doc, "div", { class: "ekdp-ck-hud-btns" }, btns),
-      ]));
-      if (cardError) {
-        nodes.push(el(doc, "p", { class: "ekdp-ck-card-error", role: "alert", text: cardError }));
+    }
+    if (filter === "all" || filter === "running") {
+      for (const item of state.running) {
+        rows.push(renderHudRunningRow(doc, item));
       }
-      return nodes;
     }
 
-    if (state.stalledOrError.length > 0) {
-      const top = state.stalledOrError[0];
-      nodes.push(el(doc, "div", { class: "ekdp-ck-hud-row" }, [
-        el(doc, "div", { class: "ekdp-ck-hud-info" }, [
-          el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
-            el(doc, "span", { class: "ekdp-ck-badge is-danger", text: top.badgeLabel }),
-            el(doc, "span", { class: "ekdp-ck-hud-session", title: top.sessionTitle, text: top.sessionTitle }),
-          ]),
-          el(doc, "div", { class: "ekdp-ck-hud-snippet", title: top.reason, text: truncateText(top.reason, 110) }),
-        ]),
-        el(doc, "div", { class: "ekdp-ck-hud-btns" }, [
-          el(doc, "button", {
-            type: "button",
-            class: "ekdp-ck-btn is-xs",
-            text: "跳入",
-            onClick: () => void jumpToSession(top.sessionId, { closeMain: false }),
-          }),
-          top.canAbortSession
-            ? renderConfirmableButton(doc, {
-                confirmKey: `abort:${top.sessionId}`,
-                busyKey: `abort:${top.sessionId}`,
-                label: "中止",
-                confirmLabel: "确认？",
-                busyLabel: "…",
-                extraClass: "is-xs",
-                onConfirm: () => abortSession(top.sessionId, top.sessionTitle),
-              })
-            : null,
-        ]),
-      ]));
-      return nodes;
+    if (rows.length > 0) {
+      nodes.push(...rows);
+      return { nodes, visibleCount: rows.length };
     }
 
-    if (state.running.length > 0) {
-      const top = state.running[0];
-      nodes.push(el(doc, "div", { class: "ekdp-ck-hud-row" }, [
-        el(doc, "div", { class: "ekdp-ck-hud-info" }, [
-          el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
-            el(doc, "span", { class: "ekdp-ck-dot is-accent is-live", "aria-hidden": "true" }),
-            el(doc, "span", { class: "ekdp-ck-hud-session", title: top.sessionTitle, text: top.sessionTitle }),
-            el(doc, "span", {
-              class: "ekdp-ck-timer",
-              "data-ekdp-live-since": String(top.startedAtMs),
-              text: formatDuration(top.elapsedMs),
-            }),
-          ]),
-          el(doc, "div", {
-            class: "ekdp-ck-hud-snippet",
-            text: [
-              top.model || "",
-              top.activeTool ? `执行 ${top.activeTool}` : "",
-              state.running.length > 1 ? `另有 ${state.running.length - 1} 个会话运行中` : "",
-            ].filter(Boolean).join(" · ") || "会话运行中",
-          }),
-        ]),
-        el(doc, "div", { class: "ekdp-ck-hud-btns" }, [
-          el(doc, "button", {
-            type: "button",
-            class: "ekdp-ck-btn is-xs",
-            text: "跳入",
-            onClick: () => void jumpToSession(top.sessionId, { closeMain: false }),
-          }),
-        ]),
-      ]));
-      return nodes;
+    if (filter !== "all") {
+      nodes.push(el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-hud-empty-filter",
+        text: "当前无此类对话 · 点击查看全部",
+        onClick: () => {
+          state.hudFilter = "all";
+          notifyRender();
+        },
+      }));
+      return { nodes, visibleCount: 0 };
     }
 
     nodes.push(el(doc, "div", { class: "ekdp-ck-hud-calm" }, [
       el(doc, "span", { class: "ekdp-ck-dot is-success", "aria-hidden": "true" }),
-      el(doc, "span", { text: inNativeHud ? "所有会话运行平稳，无待审批或异常任务" : "当前运行平稳，无待审批或异常任务" }),
+      el(doc, "span", { text: "所有对话运行平稳，无待审批或异常任务" }),
     ]));
-    return nodes;
+    return { nodes, visibleCount: 0 };
   }
 
-  function renderStatusCapsules(doc) {
-    return el(doc, "div", { class: "ekdp-ck-hud-pills" }, [
-      el(doc, "span", {
-        class: `ekdp-ck-hud-pill${state.approvals.length > 0 ? " is-warning" : ""}`,
-        text: `待审批 ${state.approvals.length}`,
-      }),
-      el(doc, "span", {
-        class: `ekdp-ck-hud-pill${state.stalledOrError.length > 0 ? " is-danger" : ""}`,
-        text: `异常 ${state.stalledOrError.length}`,
-      }),
-      el(doc, "span", {
-        class: `ekdp-ck-hud-pill${state.running.length > 0 ? " is-accent" : ""}`,
-        text: `运行 ${state.running.length}`,
-      }),
+  function renderStatusCapsules(doc, { onSelect } = {}) {
+    const makeCapsule = (key, label, count, toneClass) => {
+      const selected = state.hudFilter === key;
+      const cls = [
+        "ekdp-ck-hud-pill",
+        "ekdp-ck-hud-nodrag",
+        count > 0 ? toneClass : "",
+        selected ? "is-selected" : "",
+      ].filter(Boolean).join(" ");
+      return el(doc, "button", {
+        type: "button",
+        role: "tab",
+        class: cls,
+        "aria-selected": String(selected),
+        title: selected ? "点击恢复查看全部" : `只看「${label}」对话`,
+        text: `${label} ${count}`,
+        onClick: () => {
+          state.hudFilter = selected ? "all" : key;
+          if (typeof onSelect === "function") onSelect();
+          notifyRender();
+        },
+      });
+    };
+
+    return el(doc, "div", {
+      class: "ekdp-ck-hud-pills",
+      role: "tablist",
+      "aria-label": "按状态筛选对话",
+    }, [
+      makeCapsule("approvals", "审批", state.approvals.length, "is-warning"),
+      makeCapsule("stalled", "异常", state.stalledOrError.length, "is-danger"),
+      makeCapsule("running", "运行", state.running.length, "is-accent"),
     ]);
   }
 
@@ -2576,34 +2813,60 @@ export async function activate(ctx) {
     root.className = "ekdp-ck-root ekdp-p-root is-hud";
     root.setAttribute("data-ekdp-hud", "true");
 
+    const pulseClass = state.approvals.length > 0
+      ? "is-warning is-live"
+      : state.stalledOrError.length > 0
+        ? "is-danger"
+        : state.running.length > 0
+          ? "is-accent is-live"
+          : "is-success";
+    const pinTitle = state.hudPinned ? "已置顶，点击取消置顶" : "未置顶，点击置顶窗口";
+
     const topBar = el(doc, "header", { class: "ekdp-ck-hud-bar" }, [
       el(doc, "div", { class: "ekdp-ck-hud-drag" }, [
-        el(doc, "span", { class: "ekdp-ck-title-icon", style: "width:20px;height:20px" }, [svgIcon(doc, ACTIVITY_ICON_PATH, 12)]),
-        el(doc, "span", { class: "ekdp-ck-hud-brand", text: "驾驶舱" }),
-        el(doc, "span", { class: "ekdp-ck-badge is-accent", text: "窗口置顶" }),
+        el(doc, "span", { class: `ekdp-ck-dot ${pulseClass}`, "aria-hidden": "true" }),
+        el(doc, "span", { class: "ekdp-ck-hud-brand", text: "任务总览" }),
+        el(doc, "button", {
+          type: "button",
+          class: `ekdp-ck-hud-pin ekdp-ck-hud-nodrag${state.hudPinned ? " is-pinned" : ""}`,
+          title: pinTitle,
+          "aria-label": pinTitle,
+          "aria-pressed": String(state.hudPinned),
+          disabled: state.hudPinBusy,
+          onClick: () => void toggleHudPin(),
+        }, [svgIcon(doc, PIN_ICON_PATH, 13)]),
       ]),
       renderStatusCapsules(doc),
       el(doc, "div", { class: "ekdp-ck-hud-controls" }, [
         el(doc, "button", {
           type: "button",
-          class: "ekdp-ck-icon-btn ekdp-ck-hud-nodrag",
-          title: "立即刷新",
-          "aria-label": "立即刷新",
+          class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+          title: "刷新",
+          "aria-label": "刷新",
           disabled: state.refreshing,
           onClick: () => void refreshAll({ manual: true, forceViews: true }),
         }, [svgIcon(doc, REFRESH_ICON_PATH, 13)]),
         el(doc, "button", {
           type: "button",
-          class: "ekdp-ck-icon-btn ekdp-ck-hud-nodrag",
-          title: "关闭置顶监视条",
-          "aria-label": "关闭置顶监视条",
+          class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+          title: "展开任务总览",
+          "aria-label": "展开任务总览",
+          onClick: () => void openCockpitFromHud(),
+        }, [svgIcon(doc, EXPAND_ICON_PATH, 13)]),
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+          title: "关闭悬浮小窗",
+          "aria-label": "关闭悬浮小窗",
           onClick: () => void closeNativeHud(),
         }, [svgIcon(doc, CLOSE_ICON_PATH, 13)]),
       ]),
     ]);
 
-    const body = el(doc, "div", { class: "ekdp-ck-hud-body" }, renderHudPriorityContent(doc, { inNativeHud: true }));
+    const { nodes, visibleCount } = renderHudListContent(doc, { inNativeHud: true });
+    const body = el(doc, "div", { class: "ekdp-ck-hud-body" }, nodes);
     root.replaceChildren(topBar, body);
+    scheduleHudResize(visibleCount);
   }
 
   function renderFloatingHud(element) {
@@ -2613,7 +2876,7 @@ export async function activate(ctx) {
     const root = doc.createElement("aside");
     root.className = "ekdp-ck-float";
     root.setAttribute("role", "region");
-    root.setAttribute("aria-label", "Agent 驾驶舱迷你监视条");
+    root.setAttribute("aria-label", "任务总览悬浮小窗");
     applyThemeToElement(root, ctx.ui?.theme?.());
     element.replaceChildren(root);
     renderedRoots.add(root);
@@ -2628,14 +2891,21 @@ export async function activate(ctx) {
             class: `ekdp-ck-dot ${state.approvals.length > 0 ? "is-warning is-live" : state.stalledOrError.length > 0 ? "is-danger" : state.running.length > 0 ? "is-accent is-live" : "is-success"}`,
             "aria-hidden": "true",
           }),
-          renderStatusCapsules(doc),
+          renderStatusCapsules(doc, {
+            onSelect: () => {
+              if (state.floatingHudCollapsed) {
+                state.floatingHudCollapsed = false;
+                persistFloatingPrefs();
+              }
+            },
+          }),
         ]),
         el(doc, "div", { class: "ekdp-ck-hud-controls" }, [
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-icon-btn",
-            title: expanded ? "折叠监视条" : "展开监视条",
-            "aria-label": expanded ? "折叠监视条" : "展开监视条",
+            class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn",
+            title: expanded ? "收起悬浮小窗" : "展开悬浮小窗",
+            "aria-label": expanded ? "收起悬浮小窗" : "展开悬浮小窗",
             "aria-expanded": String(expanded),
             onClick: () => {
               state.floatingHudCollapsed = !state.floatingHudCollapsed;
@@ -2645,16 +2915,16 @@ export async function activate(ctx) {
           }, [svgIcon(doc, expanded ? CHEVRON_DOWN_PATH : CHEVRON_UP_PATH, 13)]),
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-icon-btn",
-            title: "打开 Agent 驾驶舱",
-            "aria-label": "打开 Agent 驾驶舱",
+            class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn",
+            title: "展开任务总览",
+            "aria-label": "展开任务总览",
             onClick: () => openMainArea(),
           }, [svgIcon(doc, EXPAND_ICON_PATH, 13)]),
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-icon-btn",
-            title: "关闭迷你监视条",
-            "aria-label": "关闭迷你监视条",
+            class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn",
+            title: "关闭悬浮小窗",
+            "aria-label": "关闭悬浮小窗",
             onClick: () => closeFloatingHud(true),
           }, [svgIcon(doc, CLOSE_ICON_PATH, 13)]),
         ]),
@@ -2663,8 +2933,9 @@ export async function activate(ctx) {
       const cardChildren = [bar];
       if (expanded) {
         const modeText = hasNativeHudApi()
-          ? "应用内悬浮模式（可随时切换为独立窗口置顶）"
-          : "应用内悬浮模式（非窗口置顶）";
+          ? "应用内悬浮模式（可随时切换为独立置顶小窗）"
+          : "应用内悬浮模式";
+        const { nodes } = renderHudListContent(doc, { inNativeHud: false });
         cardChildren.push(
           el(doc, "div", { class: "ekdp-ck-float-body" }, [
             el(doc, "div", { class: "ekdp-ck-float-mode-note" }, [
@@ -2676,7 +2947,7 @@ export async function activate(ctx) {
                 onClick: () => void refreshAll({ manual: true, forceViews: true }),
               }),
             ]),
-            ...renderHudPriorityContent(doc, { inNativeHud: false }),
+            ...nodes,
           ]),
         );
       }
@@ -2723,12 +2994,10 @@ export async function activate(ctx) {
       root.removeAttribute("data-ekdp-hud");
 
       const hudActive = state.nativeHudOpen || state.floatingHudOpen;
-      const hudLabel = hudActive
-        ? (state.nativeHudOpen ? "关闭置顶监视条" : "关闭悬浮监视条")
-        : (hasNativeHudApi() ? "置顶监视条" : "迷你监视条");
+      const hudLabel = hudActive ? "关闭悬浮小窗" : "悬浮小窗";
       const hudTitle = hasNativeHudApi()
-        ? "开启或关闭屏幕角落置顶迷你监视条窗口"
-        : "当前宿主不支持独立置顶窗口，将切换应用内右下角迷你监视条";
+        ? "开启或关闭置顶悬浮小窗"
+        : "开启或关闭应用内右下角悬浮小窗";
 
       const headActions = [
         el(doc, "button", {
@@ -2744,7 +3013,7 @@ export async function activate(ctx) {
           el(doc, "button", {
             type: "button",
             class: "ekdp-ck-btn",
-            title: "在主视图打开完整 Agent 驾驶舱",
+            title: "在主视图打开完整任务总览",
             onClick: () => openMainArea(),
           }, [svgIcon(doc, EXPAND_ICON_PATH, 13), "展开"]),
         );
@@ -2754,7 +3023,7 @@ export async function activate(ctx) {
           type: "button",
           class: "ekdp-ck-btn",
           disabled: state.refreshing,
-          title: "刷新跨会话态势",
+          title: "刷新对话状态",
           onClick: () => void refreshAll({ manual: true, forceViews: true }),
         }, [svgIcon(doc, REFRESH_ICON_PATH, 13), state.refreshing ? "刷新中…" : "刷新"]),
       );
@@ -2776,7 +3045,7 @@ export async function activate(ctx) {
           : state.stalledOrError.length > 0
             ? `${state.stalledOrError.length} 项异常需排查`
             : state.running.length > 0
-              ? `${state.running.length} 个会话运行中`
+              ? `${state.running.length} 个对话运行中`
               : "运行平稳";
 
       const header = el(doc, "header", { class: "ekdp-ck-head" }, [
@@ -2784,7 +3053,7 @@ export async function activate(ctx) {
           el(doc, "span", { class: "ekdp-ck-title-icon" }, [svgIcon(doc, ACTIVITY_ICON_PATH, 14)]),
           el(doc, "div", { class: "ekdp-ck-title-wrap" }, [
             el(doc, "div", { class: "ekdp-ck-title-row" }, [
-              el(doc, "h2", { class: "ekdp-ck-title", text: "Agent 驾驶舱" }),
+              el(doc, "h2", { class: "ekdp-ck-title", text: "任务总览" }),
               el(doc, "span", {
                 class: `ekdp-ck-badge ${state.disconnected || state.stalledOrError.length > 0 ? "is-danger" : state.approvals.length > 0 ? "is-warning" : state.running.length > 0 ? "is-accent" : "is-success"}`,
                 text: statusSummary,
@@ -2793,8 +3062,8 @@ export async function activate(ctx) {
             el(doc, "p", {
               class: "ekdp-ck-subtitle",
               text: state.lastUpdatedMs
-                ? `更新于 ${formatClock(state.lastUpdatedMs)} · 聚焦待审批、异常与运行中会话`
-                : "聚焦待审批、卡住异常与运行中会话",
+                ? `更新于 ${formatClock(state.lastUpdatedMs)} · 聚焦待审批、异常与运行中对话`
+                : "聚焦待审批、卡住异常与运行中对话",
             }),
           ]),
         ]),
@@ -2824,7 +3093,7 @@ export async function activate(ctx) {
         ]);
       };
 
-      const triage = el(doc, "div", { class: "ekdp-ck-triage", role: "group", "aria-label": "跨会话态势计数" }, [
+      const triage = el(doc, "div", { class: "ekdp-ck-triage", role: "group", "aria-label": "对话状态计数" }, [
         makeTriagePill("approvals", "待审批", state.approvals.length, "tone-warning"),
         makeTriagePill("stalled", "卡住异常", state.stalledOrError.length, "tone-danger"),
         makeTriagePill("running", "运行中", state.running.length, "tone-accent"),
@@ -2852,7 +3121,7 @@ export async function activate(ctx) {
         bannerNodes.push(el(doc, "div", { class: "ekdp-ck-banner is-warning", role: "status" }, [
           el(doc, "span", {
             class: "ekdp-ck-banner-text",
-            text: `部分会话详情拉取失败（${state.partialErrorCount} 个），已降级显示基础列表状态。`,
+            text: `部分对话详情拉取失败（${state.partialErrorCount} 个），已降级显示基础列表状态。`,
           }),
           el(doc, "button", {
             type: "button",
@@ -2866,7 +3135,7 @@ export async function activate(ctx) {
         bannerNodes.push(el(doc, "div", { class: "ekdp-ck-banner" }, [
           el(doc, "span", {
             class: "ekdp-ck-banner-text",
-            text: "迷你监视条当前以应用内右下角悬浮模式运行（非独立窗口置顶）。",
+            text: "悬浮小窗当前在应用内右下角展示。",
           }),
         ]));
       }
@@ -2876,13 +3145,13 @@ export async function activate(ctx) {
       const bodyChildren = [];
       if (state.loading && !state.lastUpdatedMs) {
         bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
-          el(doc, "p", { class: "ekdp-ck-state-title", text: "正在聚合跨会话态势…" }),
-          el(doc, "p", { class: "ekdp-ck-state-desc", text: "正在扫描待审批交互、报错或卡住任务与活跃执行中的会话。" }),
+          el(doc, "p", { class: "ekdp-ck-state-title", text: "正在读取所有对话状态…" }),
+          el(doc, "p", { class: "ekdp-ck-state-desc", text: "正在检查待审批操作、报错或卡住任务以及正在运行中的对话。" }),
         ]));
       } else if (state.disconnected) {
         bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state", role: "alert" }, [
           el(doc, "p", { class: "ekdp-ck-state-title", text: "核心服务暂未连接" }),
-          el(doc, "p", { class: "ekdp-ck-state-desc", text: state.error || "无法从本地核心拉取会话状态，请确认 KimiCode+ 核心服务正在运行。" }),
+          el(doc, "p", { class: "ekdp-ck-state-desc", text: state.error || "无法从本地核心读取对话状态，请确认 KimiCode+ 核心服务正在运行。" }),
           el(doc, "button", {
             type: "button",
             class: "ekdp-ck-btn is-primary",
@@ -2893,7 +3162,7 @@ export async function activate(ctx) {
         ]));
       } else if (state.error && state.scannedCount === 0) {
         bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state", role: "alert" }, [
-          el(doc, "p", { class: "ekdp-ck-state-title", text: "会话态势拉取失败" }),
+          el(doc, "p", { class: "ekdp-ck-state-title", text: "读取对话状态失败" }),
           el(doc, "p", { class: "ekdp-ck-state-desc", text: state.error }),
           el(doc, "button", {
             type: "button",
@@ -2950,10 +3219,10 @@ export async function activate(ctx) {
         if (totalActionable === 0) {
           bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
             el(doc, "span", { class: "ekdp-ck-dot is-success", style: "width:10px;height:10px", "aria-hidden": "true" }),
-            el(doc, "p", { class: "ekdp-ck-state-title", text: "当前所有会话运行平稳，无待审批或异常任务" }),
+            el(doc, "p", { class: "ekdp-ck-state-title", text: "当前所有对话运行平稳，无待审批或异常任务" }),
             el(doc, "p", {
               class: "ekdp-ck-state-desc",
-              text: `已巡检 ${state.scannedCount} 个会话（空闲历史会话自动隐藏）· 卡住阈值 ${state.settings.stallMinutes} 分钟 · 每 ${state.settings.pollSeconds} 秒自动刷新`,
+              text: `已检查 ${state.scannedCount} 个对话（空闲历史对话自动隐藏）· 卡住判断 ${state.settings.stallMinutes} 分钟 · 每 ${state.settings.pollSeconds} 秒自动刷新`,
             }),
           ]));
         } else if (!showApprovals && !showStalled && !showRunning) {
@@ -2962,7 +3231,7 @@ export async function activate(ctx) {
             el(doc, "button", {
               type: "button",
               class: "ekdp-ck-btn",
-              text: "查看全部态势",
+              text: "查看全部",
               onClick: () => {
                 state.filter = "all";
                 notifyRender();
@@ -2974,13 +3243,13 @@ export async function activate(ctx) {
 
       const footer = el(doc, "footer", { class: "ekdp-ck-foot" }, [
         el(doc, "span", {
-          text: `已扫描 ${state.scannedCount} 个会话 · 卡住阈值 ${state.settings.stallMinutes} 分钟 · 轮询 ${state.settings.pollSeconds} 秒`,
+          text: `已检查 ${state.scannedCount} 个对话 · 卡住判断 ${state.settings.stallMinutes} 分钟 · 每 ${state.settings.pollSeconds} 秒刷新`,
         }),
         typeof ctx?.ui?.openSettings === "function"
           ? el(doc, "button", {
               type: "button",
               class: "ekdp-ck-link-btn",
-              text: "调整阈值与监视条设置",
+              text: "调整卡住时间与悬浮小窗设置",
               onClick: () => {
                 void ctx.ui.openSettings("plugins").catch(() => {});
               },
@@ -3039,7 +3308,7 @@ export async function activate(ctx) {
     trackCleanup(
       ctx.sidebarNav.add({
         id: "cockpit-nav",
-        title: "驾驶舱",
+        title: "任务总览",
         icon: ACTIVITY_ICON_PATH,
         open: () => openMainArea(),
       }),
@@ -3048,7 +3317,7 @@ export async function activate(ctx) {
 
   if (ctx?.rightPanel?.mount) {
     panelHandle = ctx.rightPanel.mount({
-      title: "驾驶舱",
+      title: "任务总览",
       render: element => renderCockpitSurface(element, { compact: true, isMainArea: false }),
     });
     trackCleanup(panelHandle);
@@ -3058,7 +3327,7 @@ export async function activate(ctx) {
       trackCleanup(
         ctx.entry.add({
           id: "cockpit-panel",
-          title: "驾驶舱",
+          title: "任务总览",
           icon: ACTIVITY_ICON_PATH,
           open: () => {
             panelHandle?.open?.();
@@ -3077,11 +3346,11 @@ export async function activate(ctx) {
     trackCleanup(ctx.ui.mount("floating", element => renderCockpitSurface(element, { compact: true, isMainArea: false })));
   }
 
-  // Register commands.
-  if (ctx?.commands?.register) {
+  // Register commands only in the main window so the HUD window never hijacks command routing.
+  if (ctx?.commands?.register && !isCurrentWindowHud()) {
     try {
       await ctx.commands.register(COMMAND_OPEN, {
-        title: "打开 Agent 驾驶舱",
+        title: "打开任务总览",
         run: () => {
           openMainArea();
           return { opened: true };
@@ -3096,7 +3365,7 @@ export async function activate(ctx) {
 
     try {
       await ctx.commands.register(COMMAND_TOGGLE_HUD, {
-        title: "切换置顶迷你监视条",
+        title: "切换悬浮小窗",
         run: () => toggleHud(),
       });
       trackCleanup(() => {
@@ -3152,6 +3421,10 @@ export async function activate(ctx) {
     }
     activeTimeouts.clear();
     activityDebounceTimer = null;
+    hudResizeTimer = null;
+    hudHintTimer = null;
+    lastHudHeight = 0;
+    pendingHudHeight = 0;
 
     closeFloatingHud(false);
     if (shouldCloseNativeHud) {

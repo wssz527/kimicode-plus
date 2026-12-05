@@ -329,7 +329,7 @@ export function buildRedactedMarkdown({
 
   if (secretHits > 0 || pathHits > 0) {
     blocks.push("---");
-    blocks.push(`_自动脱敏审计：应用 ${secretHits} 处凭据掩码，隐藏 ${pathHits} 处本机路径。_`);
+    blocks.push(`_已自动打码隐藏 ${secretHits} 处密钥和 ${pathHits} 处电脑路径。_`);
   }
 
   return {
@@ -847,8 +847,8 @@ function renderShareCardToCanvas(canvas, { title, messages, stats, scheme = "dar
 
   const footerY = logicalH - footerH;
   const sealText = stats && stats.totalHits > 0
-    ? `自动脱敏已启用 · 已应用 ${stats.secretHits} 处凭据掩码 / ${stats.pathHits} 处路径`
-    : "自动脱敏已启用 · 未检出明文凭据";
+    ? `已自动打码隐藏 ${stats.secretHits} 处密钥和 ${stats.pathHits} 处电脑路径`
+    : "隐私检查通过，内容里没有密钥或密码";
   drawRoundedRect(ctx2d, padX, footerY, cardW, 30, 8);
   ctx2d.fillStyle = palette.sealBg;
   ctx2d.fill();
@@ -903,7 +903,9 @@ const STYLES = `
 .ekdp-snip-canvas-wrap { border: 1px solid var(--ekdp-border); border-radius: var(--ekdp-radius-md); overflow: hidden; background: var(--ekdp-bg-secondary); padding: 8px; }
 .ekdp-snip-toolbar-pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--color-border, rgba(128, 128, 128, 0.25)); background: transparent; color: var(--color-text-secondary, inherit); font-size: 12px; font-weight: 500; cursor: pointer; }
 .ekdp-snip-toolbar-pill:hover { background: var(--color-hover, rgba(128, 128, 128, 0.12)); color: var(--color-text, inherit); }
-.ekdp-snip-popover { position: fixed; z-index: 9999; width: 312px; max-height: 380px; background: var(--ekdp-surface); color: var(--ekdp-text); border: 1px solid var(--ekdp-border); border-radius: var(--ekdp-radius-lg); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); display: flex; flex-direction: column; overflow: hidden; font-size: 12.5px; }
+.ekdp-snip-popover { position: fixed; z-index: 9310; width: 312px; max-height: 380px; background: var(--ekdp-surface); color: var(--ekdp-text); border: 1px solid var(--ekdp-border); border-radius: var(--ekdp-radius-lg); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); display: flex; flex-direction: column; overflow: hidden; font-size: 12.5px; pointer-events: auto; -webkit-app-region: no-drag; }
+.ekdp-snip-popover button, .ekdp-snip-popover input { -webkit-app-region: no-drag; }
+.ekdp-snip-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: var(--ekdp-radius-sm); flex-shrink: 0; -webkit-app-region: no-drag; }
 .ekdp-snip-pop-head { padding: 9px 10px; border-bottom: 1px solid var(--ekdp-border); display: flex; gap: 6px; align-items: center; }
 .ekdp-snip-pop-list { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; max-height: 268px; }
 .ekdp-snip-pop-item { width: 100%; text-align: left; border: 1px solid transparent; background: transparent; color: var(--ekdp-text); border-radius: 8px; padding: 7px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
@@ -1622,7 +1624,7 @@ export async function activate(ctx) {
     });
     head.appendChild(searchInput);
 
-    const closeBtn = el(doc, "button", "ekdp-snip-btn ekl-btn-icon ekdp-snip-btn--ghost");
+    const closeBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-icon-btn ekdp-snip-btn--ghost");
     closeBtn.type = "button";
     closeBtn.setAttribute("aria-label", "关闭提示词弹窗");
     closeBtn.appendChild(createIcon(doc, "close", 14));
@@ -1634,7 +1636,8 @@ export async function activate(ctx) {
     pop.appendChild(listEl);
 
     const foot = el(doc, "div", "ekdp-snip-pop-foot");
-    foot.appendChild(el(doc, "span", "ekdp-snip-card-meta", storageReady ? `${state.prompts.length} 条提示词` : "正在读取提示词…"));    const manageBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-btn--xs", "管理完整面板");
+    foot.appendChild(el(doc, "span", "ekdp-snip-card-meta", storageReady ? `${state.prompts.length} 条提示词` : "正在读取提示词…"));
+    const manageBtn = el(doc, "button", "ekdp-snip-btn ekdp-snip-btn--xs", "管理提示词与收藏");
     manageBtn.type = "button";
     manageBtn.addEventListener("click", () => {
       closePopover();
@@ -1642,6 +1645,24 @@ export async function activate(ctx) {
     });
     foot.appendChild(manageBtn);
     pop.appendChild(foot);
+
+    function updatePopoverPosition() {
+      const rect = anchorEl.getBoundingClientRect();
+      const popWidth = pop.getBoundingClientRect().width || 312;
+      const left = Math.max(12, Math.min(win.innerWidth - popWidth - 12, rect.left));
+      const spaceAbove = rect.top - 12;
+      const spaceBelow = win.innerHeight - rect.bottom - 12;
+      pop.style.left = `${Math.round(left)}px`;
+      if (spaceAbove >= 160 || spaceAbove >= spaceBelow) {
+        pop.style.top = "";
+        pop.style.bottom = `${Math.max(12, Math.round(win.innerHeight - rect.top + 8))}px`;
+        pop.style.maxHeight = `${Math.max(160, Math.min(380, Math.floor(rect.top - 20)))}px`;
+      } else {
+        pop.style.bottom = "";
+        pop.style.top = `${Math.max(12, Math.round(rect.bottom + 8))}px`;
+        pop.style.maxHeight = `${Math.max(160, Math.min(380, Math.floor(win.innerHeight - rect.bottom - 20)))}px`;
+      }
+    }
 
     function renderList() {
       listEl.textContent = "";
@@ -1655,10 +1676,19 @@ export async function activate(ctx) {
 
       if (filtered.length === 0) {
         if (!storageReady) {
-          listEl.appendChild(el(doc, "div", "ekdp-snip-empty", "正在读取已保存的提示词库…"));
+          listEl.appendChild(el(doc, "div", "ekdp-snip-empty", "正在读取已保存的提示词…"));
+          updatePopoverPosition();
           return;
         }
-        listEl.appendChild(el(doc, "div", "ekdp-snip-empty", "没有匹配的提示词"));
+        listEl.appendChild(el(
+          doc,
+          "div",
+          "ekdp-snip-empty",
+          state.prompts.length === 0
+            ? "还没有常用提示词，点下方「管理提示词与收藏」新建一条。"
+            : "没有匹配的提示词，点下方「管理提示词与收藏」可新增或编辑。",
+        ));
+        updatePopoverPosition();
         return;
       }
       for (const item of filtered.slice(0, 14)) {
@@ -1674,19 +1704,16 @@ export async function activate(ctx) {
         btn.addEventListener("click", () => handleUsePrompt(doc, item, { fromPopover: true, anchorEl }));
         listEl.appendChild(btn);
       }
+      updatePopoverPosition();
     }
 
+    const mountTarget = doc.getElementById?.("ekdp-floating-layer") || doc.body;
+    mountTarget.appendChild(pop);
     renderList();
-    doc.body.appendChild(pop);
 
-    const rect = anchorEl.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    const left = Math.max(12, Math.min(win.innerWidth - popRect.width - 12, rect.left));
-    const top = rect.top - popRect.height - 8 > 12
-      ? rect.top - popRect.height - 8
-      : Math.min(win.innerHeight - popRect.height - 12, rect.bottom + 8);
-    pop.style.left = `${Math.round(left)}px`;
-    pop.style.top = `${Math.round(top)}px`;
+    const onResize = () => updatePopoverPosition();
+    win.addEventListener?.("resize", onResize);
+    disposers.push(() => win.removeEventListener?.("resize", onResize));
 
     const onOutside = ev => {
       if (pop.contains(ev.target) || anchorEl.contains(ev.target)) return;
@@ -2289,7 +2316,7 @@ export async function activate(ctx) {
         ctx.log?.("warn", `保存导出偏好失败：${err?.message || err}`);
       });
     });
-    pathToggle.append(pathBox, el(doc, "span", "", "同时将本机路径替换为 <PATH>（敏感凭据始终脱敏）"));
+    pathToggle.append(pathBox, el(doc, "span", "", "同时隐藏电脑文件夹路径（密钥和密码默认自动打码）"));
     controls.appendChild(pathToggle);
 
     if (state.exportSource === "session" && !canUseLoadedSession()) {
@@ -2369,8 +2396,8 @@ export async function activate(ctx) {
         "span",
         "",
         built.stats.totalHits > 0
-          ? `导出前审计：已应用 ${built.stats.secretHits} 处凭据掩码 · ${built.stats.pathHits} 处本机路径`
-          : "导出前审计：已启用脱敏保护，当前选中内容未检出明文凭据",
+          ? `已自动打码隐藏 ${built.stats.secretHits} 处密钥和 ${built.stats.pathHits} 处电脑路径`
+          : "隐私检查通过，内容里没有密钥或密码",
       ),
     );
     container.appendChild(auditBar);
@@ -2545,7 +2572,7 @@ export async function activate(ctx) {
       const titleRow = el(doc, "div", "ekdp-snip-title-row");
       const title = el(doc, "div", "ekdp-snip-title");
       title.appendChild(createIcon(doc, "bookmark", 15));
-      title.appendChild(el(doc, "span", "", "会话摘录与提示词库"));
+      title.appendChild(el(doc, "span", "", "提示词与收藏"));
       titleRow.appendChild(title);
       header.appendChild(titleRow);
 
@@ -2639,7 +2666,7 @@ export async function activate(ctx) {
 
   if (ctx?.rightPanel?.mount) {
     panelHandle = ctx.rightPanel.mount({
-      title: "会话摘录",
+      title: "提示词与收藏",
       render: element => renderPanelSurface(element),
     });
     trackCleanup(panelHandle);
@@ -2647,7 +2674,7 @@ export async function activate(ctx) {
       trackCleanup(
         ctx.entry.add({
           id: "snippets-panel",
-          title: "会话摘录",
+          title: "提示词与收藏",
           icon: BOOKMARK_ICON_PATH,
           open: () => openPanel(),
         }),
@@ -2662,7 +2689,7 @@ export async function activate(ctx) {
   if (ctx?.commands?.register) {
     try {
       await ctx.commands.register(COMMAND_OPEN, {
-        title: "打开会话摘录与提示词库",
+        title: "打开提示词与收藏",
         run: () => {
           openPanel("prompts");
           return { opened: true };
@@ -2677,7 +2704,7 @@ export async function activate(ctx) {
 
     try {
       await ctx.commands.register(COMMAND_EXPORT, {
-        title: "导出当前会话脱敏摘录",
+        title: "导出当前对话（自动打码）",
         run: () => {
           openPanel("export");
           return { opened: true, tab: "export", sessionId: state.loadedSessionId || getActiveSessionId() };

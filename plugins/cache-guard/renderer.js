@@ -233,11 +233,12 @@ const STYLES = `
 .ekdp-cg-pill-text { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 /* Floating session keepalive popover */
 .ekdp-cg-popover {
-  position: fixed; width: 296px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto;
+  position: fixed; z-index: 9310; width: 296px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto;
   padding: 8px; border-radius: 12px; border: 1px solid var(--ekdp-line);
   background: var(--color-menu-bg, var(--ekdp-surface-elevated)); -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px); box-shadow: var(--ekdp-shadow-md); color: var(--ekdp-text);
   font-family: var(--ekdp-font-ui); font-size: 12.5px; line-height: 1.45; gap: 6px; outline: none;
+  -webkit-app-region: no-drag;
 }
 .ekdp-cg-pop-head { gap: 8px; padding: 2px 6px 8px; border-bottom: 1px solid var(--ekdp-line); }
 .ekdp-cg-pop-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
@@ -485,6 +486,7 @@ function createDashboard(ctx, element) {
     notice: "",
     keepAliveAlert: "",
     summary: null,
+    showAllModels: false,
     sessions: [],
     retention: null,
     retentionModel: "",
@@ -808,7 +810,7 @@ function createDashboard(ctx, element) {
 
     const copy = createNode(doc, "div", "ekdp-cg-header-copy ekdp-p-col");
     const title = createNode(doc, "h2", "ekdp-cg-title", "缓存保活与续跑");
-    const sub = createNode(doc, "p", "ekdp-cg-subtitle", "只读汇总本机缓存命中与节省趋势，管理空闲缓存保活及 429 自动续跑；手动压缩请直接使用原生 /compact。");
+    const sub = createNode(doc, "p", "ekdp-cg-subtitle", "查看缓存命中和省额度情况，设置空闲自动保活和限流后自动续跑；想手动压缩上下文直接输入 /compact 即可。");
     copy.append(title, sub);
 
     const actions = createNode(doc, "div", "ekdp-cg-header-actions");
@@ -967,7 +969,7 @@ function createDashboard(ctx, element) {
 
     const todayNote = todayTotals?.reported === CACHE_NOT_REPORTED
       ? "供应商未上报缓存字段"
-      : `读取 ${tokenLabel(todayTotals?.inputCacheRead ?? 0)} · 新建 ${tokenLabel(todayTotals?.inputCacheCreation ?? 0)} · 未命中 ${tokenLabel(todayTotals?.inputOther ?? 0)}`;
+      : `复用缓存 ${tokenLabel(todayTotals?.inputCacheRead ?? 0)} · 新存 ${tokenLabel(todayTotals?.inputCacheCreation ?? 0)} · 重算 ${tokenLabel(todayTotals?.inputOther ?? 0)}`;
     addKpi("今日缓存命中率", hitRateLabel(todayTotals), todayNote);
 
     const hourNote = hourTotals?.reported === CACHE_NOT_REPORTED
@@ -991,7 +993,8 @@ function createDashboard(ctx, element) {
       card.append(note);
     }
 
-    const models = Array.isArray(summary?.models) ? summary.models.slice(0, 6) : [];
+    const allModels = Array.isArray(summary?.models) ? summary.models : [];
+    const models = state.showAllModels ? allModels : allModels.slice(0, 6);
     if (models.length > 0) {
       const list = createNode(doc, "div", "ekdp-cg-models ekdp-p-col");
       for (const model of models) {
@@ -1016,6 +1019,19 @@ function createDashboard(ctx, element) {
 
         row.append(name, meter, rate, spd);
         list.append(row);
+      }
+      if (allModels.length > 6) {
+        const toggleBtn = makeButton({
+          label: state.showAllModels ? "收起模型列表" : `展开其余 ${allModels.length - 6} 个模型`,
+          variant: "ghost",
+          size: "sm",
+          onClick: () => {
+            state.showAllModels = !state.showAllModels;
+            renderOverviewSection();
+          },
+        });
+        if (toggleBtn.dispose) sectionDisposers.overview.push(toggleBtn);
+        list.append(toggleBtn);
       }
       card.append(list);
     }
@@ -1057,7 +1073,7 @@ function createDashboard(ctx, element) {
 
     const points = Array.isArray(state.history?.points) ? state.history.points : [];
     if (points.length === 0) {
-      const empty = makeEmpty("该区间暂无记录", "使用客户端发起对话后，缓存命中与输入节省趋势将展示在这里。");
+      const empty = makeEmpty("这段时间还没有用量记录", "正常开始对话后，缓存帮你省下的用量趋势会显示在这里。");
       if (empty.dispose) sectionDisposers.history.push(empty);
       card.append(empty);
     } else {
@@ -1088,7 +1104,7 @@ function createDashboard(ctx, element) {
         bar.style.height = empty ? "2px" : `${heightPct}%`;
         bar.title = empty
           ? `${pt.bucket}：无记录`
-          : `${pt.bucket}：命中率 ${hitRateLabel(t)} · 读取 ${tokenLabel(read)} · 新建 ${tokenLabel(creation)} · 未命中 ${tokenLabel(other)}`;
+          : `${pt.bucket}：命中率 ${hitRateLabel(t)} · 复用缓存 ${tokenLabel(read)} · 新存 ${tokenLabel(creation)} · 重算 ${tokenLabel(other)}`;
 
         if (!empty && read > 0) {
           const hit = createNode(doc, "span", "ekdp-cg-spark-hit");
@@ -1158,7 +1174,7 @@ function createDashboard(ctx, element) {
 
     const label = "启用全局空闲缓存保活";
     const toggle = policyToggle({ key: "idleKeepAlive", label, message: "全局空闲缓存保活", disposers: sectionDisposers.policy });
-    card.append(policyRow(label, "保活间隔自动依据该模型的缓存窗口观测计算，样本不足时使用默认间隔。", toggle));
+    card.append(policyRow(label, "会自动按各模型的缓存有效期调整保活间隔，数据较少时使用默认间隔。", toggle));
 
     if (idle.enabled) {
       const countCtrl = createNumberControl({
@@ -1207,8 +1223,8 @@ function createDashboard(ctx, element) {
     recoverySlot.replaceChildren();
 
     const { section, head, card } = dashboardSection(
-      "429 额度恢复自动续跑",
-      "监听触发 429 限流或额度不足的会话，额度恢复后自动续跑；遵守目标预算与当前权限。",
+      "限流后自动续跑",
+      "对话遇到限流或额度不足停住时，等额度恢复后自动接着跑。",
     );
 
     const checkBtn = makeButton({
@@ -1226,9 +1242,9 @@ function createDashboard(ctx, element) {
     const recovery = state.policy.recovery;
     const controlsDisabled = !state.policyReady || state.writing;
 
-    const label = "启用 429 额度恢复自动续跑";
-    const toggle = policyToggle({ key: "recovery", label, message: "429 自动续跑", disposers: sectionDisposers.recovery });
-    card.append(policyRow(label, "官方会话按额度窗口恢复自动继续，自定义服务使用受控间隔重试。", toggle));
+    const label = "启用限流后自动续跑";
+    const toggle = policyToggle({ key: "recovery", label, message: "限流后自动续跑", disposers: sectionDisposers.recovery });
+    card.append(policyRow(label, "官方对话在额度恢复后自动继续，自定义服务会按设定间隔重试。", toggle));
 
     if (recovery.enabled) {
       const intervalCtrl = createNumberControl({
@@ -1278,7 +1294,7 @@ function createDashboard(ctx, element) {
     }
 
     if (entries.length === 0) {
-      const empty = makeEmpty("暂无监听中的会话", "可在上方添加当前会话，或在下方活跃会话列表中开启 429 监听。");
+      const empty = makeEmpty("还没有开启自动续跑的对话", "可以点上方添加当前对话，或在下方列表给指定对话开启限流续跑，遇到限流暂停后就会自动接着跑。");
       if (empty.dispose) sectionDisposers.recovery.push(empty);
       card.append(empty);
     } else {
@@ -1333,8 +1349,8 @@ function createDashboard(ctx, element) {
     retentionSlot.replaceChildren();
 
     const { section, card } = dashboardSection(
-      "实测缓存保留观测",
-      state.retention?.note || "统计各空闲时长后首次请求的缓存命中率，作为自动保活间隔的观测依据。",
+      "缓存有效期参考",
+      state.retention?.note || "记录隔多久再发消息时缓存还在，用来参考设置自动保活间隔。",
     );
 
 
@@ -1349,7 +1365,7 @@ function createDashboard(ctx, element) {
 
     if (byModel.length > 0) {
       const topBar = createNode(doc, "div", "ekdp-cg-retention-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
-      const lbl = createNode(doc, "span", "ekdp-cg-kpi-label", "按模型筛选观测样本");
+      const lbl = createNode(doc, "span", "ekdp-cg-kpi-label", "按模型筛选记录");
       const selectWrap = createNode(doc, "div", "ekdp-cg-retention-select");
       const selectOptions = [
         { value: "", label: "全部模型" },
@@ -1362,7 +1378,7 @@ function createDashboard(ctx, element) {
         ? kit.createSelect({
             value: state.retentionModel,
             options: selectOptions,
-            ariaLabel: "按模型筛选观测样本",
+            ariaLabel: "按模型筛选记录",
             onChange: value => {
               state.retentionModel = value;
               renderRetentionSection();
@@ -1390,7 +1406,7 @@ function createDashboard(ctx, element) {
     }
 
     if (buckets.length === 0) {
-      const empty = makeEmpty("暂无保留时长观测样本", "完成多轮带空闲间隔的对话后，这里会自动统计命中衰减分布。");
+      const empty = makeEmpty("还没有足够的数据", "正常多聊几轮、中间隔几分钟再发消息，这里会自动统计缓存大约能保留多久。");
       if (empty.dispose) sectionDisposers.retention.push(empty);
       row.append(empty);
     } else {
@@ -1436,7 +1452,7 @@ function createDashboard(ctx, element) {
 
 
     if (state.sessions.length === 0) {
-      const empty = makeEmpty("暂无活跃会话缓存记录", "在官方客户端发起一次对话后，会话缓存明细会显示在这里。");
+      const empty = makeEmpty("还没有对话缓存记录", "正常开始一段对话后，每个对话的缓存命中和空闲时长就会显示在这里。");
       if (empty.dispose) sectionDisposers.sessions.push(empty);
       card.append(empty);
       sessionsSlot.append(section);
@@ -1524,13 +1540,13 @@ function createDashboard(ctx, element) {
     receiptsSlot.replaceChildren();
 
     const { section, card } = dashboardSection(
-      "近期保活与续跑收据",
-      "按探测回合的真实缓存用量记录发送、命中、未命中及额度恢复续跑回执。",
+      "保活与续跑记录",
+      "记录每次自动保活是否保住缓存，以及限流恢复后自动续跑的执行结果。",
     );
 
 
     if (state.receipts.length === 0) {
-      const empty = makeEmpty("暂无执行收据", "开启全局保活或 429 自动续跑后，每次执行回执会实时展示在这里。");
+      const empty = makeEmpty("还没有保活或续跑记录", "开启上面的缓存保活或限流后自动续跑，每次自动执行的结果会实时显示在这里。");
       if (empty.dispose) sectionDisposers.receipts.push(empty);
       card.append(empty);
     } else {
@@ -1867,7 +1883,7 @@ function summarizePill(sessionId, view, loading) {
       ? `保活 · 已停 (${used}/${limit})`
       : `保活 ${used}/${limit}`;
   } else if (view.mode === "count" && !view.globalEnabled) {
-    text = `保活 · ${view.targetCount} 次(待全局开启)`;
+    text = "保活（未开总开关）";
   } else {
     text = `保活 · ${view.statusLabel || "未启用"}`;
   }

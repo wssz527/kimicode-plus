@@ -394,6 +394,8 @@ html.${SIDEBAR_TIDY_CLASS} aside.side .ch-collapse {
   top: 12px;
   right: 12px;
   z-index: 2;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
 }
 html.${SIDEBAR_TIDY_CLASS} aside.side .rc-dev {
   height: 26px;
@@ -407,6 +409,11 @@ html.${SIDEBAR_TIDY_CLASS} aside.side .rc-dev-trigger {
 html.${SIDEBAR_TIDY_CLASS} aside.side .btn-wrap,
 html.${SIDEBAR_TIDY_CLASS} aside.side .sidebar-actions {
   margin-top: 8px;
+}
+html.${SIDEBAR_TIDY_CLASS} aside.side:has(.ch .ch-collapse):not(:has(.rc-dev)) .btn-wrap,
+html.${SIDEBAR_TIDY_CLASS} aside.side:has(.ch .ch-collapse):not(:has(.rc-dev)) .sidebar-actions {
+  margin-top: 10px;
+  margin-right: 44px;
 }
 html.${SIDEBAR_TIDY_CLASS} aside.side .sidebar-actions .ui-kbd {
   display: none;
@@ -532,6 +539,7 @@ export async function activate(ctx) {
   let disposed = false;
   let styleEl = null;
   let tidyObserver = null;
+  let tidyObserverTarget = null;
   let tidyTimer = null;
   let config = { ...DEFAULT_CONFIG };
   let loadSeq = 0;
@@ -561,6 +569,7 @@ export async function activate(ctx) {
       tidyObserver.disconnect();
       tidyObserver = null;
     }
+    tidyObserverTarget = null;
   }
 
   function syncSidebarTidy() {
@@ -575,7 +584,20 @@ export async function activate(ctx) {
       tidyTimer = null;
       if (disposed || !config.sidebarTidy) return;
       syncSidebarTidy();
+      rebindTidyObserverTarget();
     }, TIDY_OBSERVER_DELAY_MS);
+  }
+
+  function rebindTidyObserverTarget() {
+    if (disposed || !config.sidebarTidy || !tidyObserver || !document?.documentElement) return;
+    const desiredTarget = document.querySelector("aside.side") || document.body || document.documentElement;
+    if (!desiredTarget || (tidyObserverTarget === desiredTarget && desiredTarget.isConnected)) return;
+    tidyObserver.disconnect();
+    tidyObserverTarget = desiredTarget;
+    const isScopedSide = desiredTarget.matches?.("aside.side");
+    tidyObserver.observe(desiredTarget, isScopedSide
+      ? { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden"] }
+      : { childList: true, subtree: true });
   }
 
   function syncTidyObserver() {
@@ -588,16 +610,23 @@ export async function activate(ctx) {
     syncSidebarTidy();
     if (!tidyObserver && typeof MutationObserver === "function") {
       tidyObserver = new MutationObserver(changes => {
-        const header = document.querySelector("aside.side .ch");
+        if (disposed || !config.sidebarTidy) {
+          stopTidyObserver();
+          return;
+        }
+        const side = document.querySelector("aside.side");
+        if (side && tidyObserverTarget !== side) {
+          rebindTidyObserverTarget();
+          scheduleTidyCheck();
+          return;
+        }
+        const header = side?.querySelector(".ch") || document.querySelector("aside.side .ch");
         if (!header || changes.some(({ target }) => header.contains(target) || target.contains(header))) {
           scheduleTidyCheck();
         }
       });
-      tidyObserver.observe(document.documentElement, {
-        childList: true,
-        subtree: true,
-      });
     }
+    rebindTidyObserverTarget();
   }
 
   function applyConfig(nextConfig) {

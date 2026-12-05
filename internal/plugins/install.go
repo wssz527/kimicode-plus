@@ -78,7 +78,7 @@ func (m *Manager) Preview(ctx context.Context, root string) (PackagePreview, err
 	if err := staging.validate(); err != nil {
 		return PackagePreview{}, err
 	}
-	staging.digest, err = DirDigest(staging.pluginDir())
+	staging.digest, err = localDirectoryDigest(staging.pluginDir())
 	if err != nil {
 		return PackagePreview{}, apiError(http.StatusBadRequest, "PLUGIN_PACKAGE_INVALID", redact.Text(err.Error()))
 	}
@@ -194,7 +194,7 @@ func (m *Manager) Install(ctx context.Context, request InstallRequest) (Plugin, 
 		return Plugin{}, err
 	}
 	defer os.RemoveAll(pkg.dir)
-	pkg.digest, err = DirDigest(pkg.pluginDir())
+	pkg.digest, err = localDirectoryDigest(pkg.pluginDir())
 	if err != nil || pkg.digest != strings.ToLower(request.PackageDigest) {
 		return Plugin{}, packageChanged()
 	}
@@ -270,7 +270,7 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 		}
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法写入插件文件")
 	}
-	digest, err := DirDigest(target)
+	digest, err := localDirectoryDigest(target)
 	if err != nil {
 		restoreLocalInstall(target, backup)
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法校验安装后的插件文件")
@@ -543,10 +543,14 @@ func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[str
 				continue
 			}
 			if !newerVersion(manifest.Version, existing) {
-				if local {
+				if existingEntry != nil && (local || existingEntry.manifest.Version == existing) {
 					continue
 				}
-				if err = m.adopt(ctx, id, target, SourceBundled); err != nil {
+				digest := ContentDigest(files)
+				if !digestMatches(target, digest, nil) {
+					digest = ""
+				}
+				if err = m.adoptWithDigest(ctx, id, target, SourceBundled, digest, true); err != nil {
 					return err
 				}
 				continue
@@ -563,7 +567,8 @@ func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[str
 			_ = os.RemoveAll(target)
 			return fmt.Errorf("release bundled plugin %s: %w", id, err)
 		}
-		if err = m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files)); err != nil {
+		if err = m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), true); err != nil {
+			_ = os.RemoveAll(target)
 			return err
 		}
 	}
@@ -657,10 +662,14 @@ func (m *Manager) upgradeBundled(ctx context.Context, id, target string, manifes
 		_ = os.RemoveAll(staging)
 		return err
 	}
-	_ = os.RemoveAll(previous)
-	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files)); err != nil {
+	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), false); err != nil {
+		restoreLocalInstall(target, previous)
+		if wanted {
+			_, _ = m.enable(ctx, id, true)
+		}
 		return err
 	}
+	_ = os.RemoveAll(previous)
 	_ = recordActivity(ctx, m.db, id, ActivityUpgrade, "预装插件已升级到 "+manifest.Version, m.now())
 	if wanted {
 		// The upgrade replaced the files, not the user's decision. Grants were
@@ -710,13 +719,8 @@ func (m *Manager) RestoreBundled(ctx context.Context, id string, files map[strin
 		_ = os.RemoveAll(target)
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_FILES_INVALID", redact.Text(err.Error()))
 	}
-	// The tombstone is cleared only after the files are valid again, so a failed
-	// restore leaves the uninstalled decision exactly as the user left it.
-	if err := deleteRecord(ctx, m.db, id); err != nil {
+	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), false); err != nil {
 		_ = os.RemoveAll(target)
-		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_RESTORE_FAILED", "无法清除卸载记录")
-	}
-	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files)); err != nil {
 		return Plugin{}, err
 	}
 	_ = os.RemoveAll(uninstallPendingDir(target))
@@ -728,10 +732,10 @@ func (m *Manager) RestoreBundled(ctx context.Context, id string, files map[strin
 // validation is kept and marked corrupt rather than deleted, because deleting a
 // user's files to tidy a scan is not the core's decision to make.
 func (m *Manager) adopt(ctx context.Context, id, dir, source string) error {
-	return m.adoptWithDigest(ctx, id, dir, source, "")
+	return m.adoptWithDigest(ctx, id, dir, source, "", false)
 }
 
-func (m *Manager) adoptWithDigest(ctx context.Context, id, dir, source, trustedDigest string) error {
+func (m *Manager) adoptWithDigest(ctx context.Context, id, dir, source, trustedDigest string, autoEnable bool) error {
 	data, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
 	if err != nil {
 		return m.markCorrupt(ctx, id, dir, source, "插件目录缺少 plugin.json")
@@ -758,6 +762,18 @@ func (m *Manager) adoptWithDigest(ctx context.Context, id, dir, source, trustedD
 		return m.markCorrupt(ctx, id, dir, source, err.Error())
 	}
 	desired := false
+	state := StateDisabled
+	var blockedReason string
+	if autoEnable && persisted == nil && trustedDigest != "" && m.officialCatalogEntry(id).DefaultInstalled &&
+		contains(m.officialCandidates(manifest, source), trustedDigest) && digestMatches(dir, trustedDigest, nil) {
+		if m.safe() {
+			state, blockedReason = StateBlocked, "安全模式已阻止插件启动。"
+		} else if code, reason := m.checkEnableGates(ctx, id); code != "" {
+			state, blockedReason = StateBlocked, reason
+		} else {
+			desired = true
+		}
+	}
 	installDigest := trustedDigest
 	var officialManifest []byte
 	if persisted != nil {
@@ -788,7 +804,7 @@ func (m *Manager) adoptWithDigest(ctx context.Context, id, dir, source, trustedD
 	item := &entry{
 		manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
 		source: source, dir: dir, installDigest: installDigest, officialManifest: officialManifest,
-		state: StateDisabled, enabled: desired,
+		state: state, errText: blockedReason, enabled: desired,
 		forced:  desired && !m.compatible(manifest),
 		updated: now, installed: now,
 	}
@@ -818,12 +834,6 @@ func (m *Manager) adoptWithDigest(ctx context.Context, id, dir, source, trustedD
 		item.state = StateEnabled
 		item.errText = ""
 	}
-	m.entries[id] = item
-	if !contains(m.order, id) {
-		m.order = append(m.order, id)
-		sortStrings(m.order)
-	}
-	m.mu.Unlock()
 
 	stored := record{
 		id: manifest.ID, name: manifest.Name, version: manifest.Version,
@@ -839,7 +849,21 @@ func (m *Manager) adoptWithDigest(ctx context.Context, id, dir, source, trustedD
 		// backup the transaction is protecting.
 		stored.desired = false
 	}
-	return saveRecord(ctx, m.db, stored)
+	if err := saveRecord(ctx, m.db, stored); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	item.revision = m.nextRevisionLocked()
+	if item.state == StateEnabled {
+		m.registerDeclarativeCommandsLocked(item)
+	}
+	m.entries[id] = item
+	if !contains(m.order, id) {
+		m.order = append(m.order, id)
+		sortStrings(m.order)
+	}
+	m.mu.Unlock()
+	return nil
 }
 
 // persistedInstall reads the record for one plugin. A missing record is not an

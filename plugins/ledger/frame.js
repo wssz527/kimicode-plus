@@ -2205,7 +2205,7 @@ function formatExitLabel(cmd) {
   if (cmd.verdict === "passed") return "通过（状态完成）";
   if (cmd.verdict === "failed") return "失败（状态）";
   if (cmd.verdict === "running") return "运行中";
-  return "退出码未知";
+  return "结果未明确";
 }
 
 function formatVerdictBadgeText(cmd) {
@@ -2216,7 +2216,7 @@ function formatVerdictBadgeText(cmd) {
     return cmd.exitCode !== null ? `失败 · exit ${cmd.exitCode}` : "失败";
   }
   if (cmd.verdict === "running") return "运行中";
-  return "退出码未知";
+  return "结果未明确";
 }
 
 function formatCategoryBadges(categories) {
@@ -2249,7 +2249,7 @@ export function buildVerificationMarkdown({
   const passedSelected = selectedCmds.filter(c => c.verdict === "passed");
 
   const lines = [];
-  lines.push(`## 验收账本：${ledger.session.title || ledger.session.id || "当前会话"}`);
+  lines.push(`## 实测核对报告：${ledger.session.title || ledger.session.id || "当前会话"}`);
   lines.push("");
   lines.push(`- **会话 ID**：\`${ledger.session.id || "--"}\``);
   if (ledger.session.cwd) {
@@ -3043,7 +3043,7 @@ export function mount(ctx, root) {
     const iconBox = el("span", "ekl-title-icon");
     iconBox.appendChild(createIcon("ledger", 14));
     titleGroup.appendChild(iconBox);
-    titleGroup.appendChild(el("span", "ekl-title", "验收账本"));
+    titleGroup.appendChild(el("span", "ekl-title", "实测核对"));
 
     const livePill = el("span", "ekl-live-pill");
     const dot = el("span", `ekl-live-dot${state.loadingSessionData || state.loadingSessions ? " is-loading" : ""}`);
@@ -3150,16 +3150,16 @@ export function mount(ctx, root) {
     grid.appendChild(c2);
 
     const c3 = el("div", `ekl-stat-card${stats.confirmedClaims > 0 ? " is-pass" : ""}`);
-    c3.appendChild(el("div", "ekl-stat-label", "已证实自述"));
+    c3.appendChild(el("div", "ekl-stat-label", "已核实通过"));
     c3.appendChild(el("div", `ekl-stat-value${stats.confirmedClaims > 0 ? " is-pass" : ""}`, String(stats.confirmedClaims)));
     c3.appendChild(el("div", "ekl-stat-sub", "有真实通过命令支撑"));
     grid.appendChild(c3);
 
     const riskClass = stats.contradictedClaims > 0 ? " is-fail" : (stats.claimOnlyClaims > 0 ? " is-warn" : "");
     const c4 = el("div", `ekl-stat-card${riskClass}`);
-    c4.appendChild(el("div", "ekl-stat-label", "待核实 / 冲突自述"));
+    c4.appendChild(el("div", "ekl-stat-label", "口头说法存疑"));
     c4.appendChild(el("div", `ekl-stat-value${riskClass}`, String(stats.unverifiedOrContradictedClaims)));
-    c4.appendChild(el("div", "ekl-stat-sub ekl-num", `冲突 ${stats.contradictedClaims} · 仅自述 ${stats.claimOnlyClaims}`));
+    c4.appendChild(el("div", "ekl-stat-sub ekl-num", `冲突 ${stats.contradictedClaims} · 无记录 ${stats.claimOnlyClaims}`));
     grid.appendChild(c4);
 
     wrap.appendChild(grid);
@@ -3169,7 +3169,7 @@ export function mount(ctx, root) {
       strip.style.marginTop = "8px";
       strip.appendChild(createIcon("alert", 14));
       const parts = [];
-      if (stats.unknown > 0) parts.push(`${stats.unknown} 条命令退出码未知`);
+      if (stats.unknown > 0) parts.push(`${stats.unknown} 条命令结果未明确`);
       if (stats.running > 0) parts.push(`${stats.running} 条命令仍在运行`);
       strip.appendChild(el("span", "", `${parts.join("，")}；未计入“真实通过命令”，请展开原始输出人工复核。`));
       wrap.appendChild(strip);
@@ -3271,14 +3271,14 @@ export function mount(ctx, root) {
     });
     selActions.appendChild(selectAllBtn);
 
-    const selectRealOnlyBtn = el("button", "ekl-btn ekl-btn--ghost ekl-btn--xs", "仅选真实命令");
+    const selectRealOnlyBtn = el("button", "ekl-btn ekl-btn--ghost ekl-btn--xs", "只选实际跑过的命令");
     selectRealOnlyBtn.type = "button";
-    selectRealOnlyBtn.title = "选中全部真实命令并取消自述勾选";
+    selectRealOnlyBtn.title = "选中全部实际跑过的命令并取消口头说法勾选";
     selectRealOnlyBtn.addEventListener("click", () => {
       state.userTouchedSelection = true;
       state.selectedCommandIds = new Set(ledger.commands.map(c => c.id));
       state.selectedClaimIds.clear();
-      showToast("已切换为仅选真实命令（已清空自述勾选）", "info");
+      showToast("已切换为只选实际跑过的命令", "info");
     });
     selActions.appendChild(selectRealOnlyBtn);
 
@@ -3314,16 +3314,16 @@ export function mount(ctx, root) {
 
     if (filtered.length === 0) {
       const empty = el("div", "ekl-empty");
-      empty.appendChild(el("div", "ekl-empty-title", ledger.commands.length === 0 ? "未检测到真实命令执行记录" : "当前筛选条件下无匹配命令"));
+      empty.appendChild(el("div", "ekl-empty-title", ledger.commands.length === 0 ? "这个对话还没跑过构建或测试命令" : "当前筛选条件下无匹配命令"));
       empty.appendChild(
         el(
           "div",
           "ekl-empty-desc",
           ledger.commands.length === 0
             ? (state.hasMoreHistory
-              ? "当前已加载的近期记录中没有命令行工具调用，可尝试点击下方「加载更早历史」继续向前检索。"
-              : "该会话记录中未出现 Bash / Shell / RunCommand 等命令执行工具调用。")
-            : "尝试切换分类或状态筛选查看全部记录。",
+              ? "最近加载的记录里没有命令行执行记录，点下方「加载更早历史」可以往前多查一些。"
+              : "AI 实际运行过构建、测试或检查命令后，会在这里逐条列出真实结果方便你核对。")
+            : "换个分类或状态筛选，就能看到其他命令记录。",
         ),
       );
       frag.appendChild(empty);
@@ -3567,11 +3567,11 @@ export function mount(ctx, root) {
       headLeft.appendChild(cb);
 
       if (cl.status === "contradicted") {
-        headLeft.appendChild(el("span", "ekl-badge ekl-badge--fail", "冲突警示 · 命令非 0"));
+        headLeft.appendChild(el("span", "ekl-badge ekl-badge--fail", "冲突警示 · 命令未通过"));
       } else if (cl.status === "claim_only") {
-        headLeft.appendChild(el("span", "ekl-badge ekl-badge--warn", "仅模型自述 · 未实证"));
+        headLeft.appendChild(el("span", "ekl-badge ekl-badge--warn", "AI 口头说通过，但没查到运行记录"));
       } else {
-        headLeft.appendChild(el("span", "ekl-badge ekl-badge--pass", "已有真实证据支撑"));
+        headLeft.appendChild(el("span", "ekl-badge ekl-badge--pass", "已核实通过"));
       }
 
       for (const dom of cl.domains) {
@@ -3667,7 +3667,7 @@ export function mount(ctx, root) {
     copyBtn.addEventListener("click", async () => {
       const res = await copyTextWithFallback(markdown, ctx);
       if (res.ok) {
-        showToast("已复制 Markdown 验收块到剪贴板", "success");
+        showToast("已复制核对报告（Markdown）", "success");
       } else {
         previewArea.focus();
         previewArea.select();
@@ -3925,8 +3925,8 @@ export function mount(ctx, root) {
       scroll.appendChild(loading);
     } else if (!state.ledger) {
       const empty = el("div", "ekl-empty");
-      empty.appendChild(el("div", "ekl-empty-title", "请选择一个会话开始验收"));
-      empty.appendChild(el("div", "ekl-empty-desc", "验收账本会自动提取会话中真实执行的构建、测试、检查命令及退出码，并与模型自述交叉核对。"));
+      empty.appendChild(el("div", "ekl-empty-title", "选一个对话开始核对"));
+      empty.appendChild(el("div", "ekl-empty-desc", "实测核对会把 AI 真实跑过的构建、测试和检查命令列出来，再跟它的口头说法一一对照。"));
       scroll.appendChild(empty);
     } else if (state.activeTab === "commands") {
       scroll.appendChild(renderCommandsTab(state.ledger));

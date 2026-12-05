@@ -73,7 +73,7 @@ func (m *Manager) StartDevWatch(ctx context.Context, id, sourceDir string) (DevW
 		return DevWatchState{}, apiError(http.StatusConflict, "PLUGIN_DEV_WATCH_UNSUPPORTED", "只有本地安装的插件支持开发监听")
 	}
 
-	baseline, err := DirDigest(abs)
+	baseline, err := localDirectoryDigest(abs)
 	if err != nil {
 		return DevWatchState{}, apiError(http.StatusBadRequest, "PLUGIN_DEV_WATCH_SOURCE", "无法读取插件源码目录："+redact.Text(err.Error()))
 	}
@@ -184,7 +184,7 @@ func (m *Manager) runDevWatch(ctx context.Context, watch *devWatch, baseline str
 			m.devWatchMu.Unlock()
 			return
 		}
-		digest, err := DirDigest(watch.SourceDir)
+		digest, err := localDirectoryDigest(watch.SourceDir)
 		if err != nil {
 			m.recordDevWatchProblem(watch, "无法读取插件源码目录："+redact.Text(err.Error()))
 			continue
@@ -232,7 +232,7 @@ func (m *Manager) reloadDevWatchedPlugin(ctx context.Context, watch *devWatch, d
 	if err := staged.validate(); err != nil {
 		return err
 	}
-	stagedDigest, err := DirDigest(staged.pluginDir())
+	stagedDigest, err := localDirectoryDigest(staged.pluginDir())
 	if err != nil {
 		return err
 	}

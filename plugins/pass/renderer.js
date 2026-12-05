@@ -45,7 +45,7 @@ export const PRESETS = Object.freeze({
   readonly: Object.freeze({
     id: "readonly",
     label: "只读检查",
-    summary: "git status 仅放行显式携带 -c core.fsmonitor=false --no-optional-locks 的禁钩子形式（防止仓库配置 core.fsmonitor 在刷新索引时触发任意外部程序）、git branch --list/rev-parse/remote -v、git diff/log/show/blame 仅在显式携带 --no-ext-diff --no-textconv 时放行（防止执行仓库配置的外部 diff 或 textconv 程序）、ls、pwd、cat、head/tail、wc、rg/grep、find、node --check 等",
+    summary: "查看文件内容、搜索代码，以及安全模式的 Git 状态/日志/差异查询等只读命令。",
     prefixes: Object.freeze([
       "git -c core.fsmonitor=false --no-optional-locks status",
       "git branch --list",
@@ -485,7 +485,7 @@ const STYLES = `
 .ekdp-ps-filter-btn { height: 23px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; cursor: pointer; }
 .ekdp-ps-filter-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }
 .ekdp-ps-audit-list { display: flex; flex-direction: column; gap: 6px; }
-.ekdp-ps-audit-item { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); min-width: 0; }
+.ekdp-ps-audit-item { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-surface); min-width: 0; }
 .ekdp-ps-audit-item.is-approved { border-left-color: var(--ekdp-success); }
 .ekdp-ps-audit-item.is-blocked { border-left-color: var(--ekdp-danger); }
 .ekdp-ps-audit-item.is-issued { border-left-color: var(--ekdp-accent); }
@@ -2900,21 +2900,21 @@ export async function activate(ctx) {
           el(doc, "button", {
             type: "button",
             class: "ekdp-ps-pill",
-            title: "为当前会话签发限时安全命令通行证（仅当前会话生效，不修改全局配置）",
-            "aria-label": "打开会话限时通行证",
+            title: "为当前对话开启限时免确认（只对当前对话生效，危险命令照拦）",
+            "aria-label": "打开临时免确认",
             onClick: event => {
               event.preventDefault();
               event.stopPropagation();
               openPanel();
             },
-          }, [svgIcon(doc, KEY_ICON_PATH, 12), el(doc, "span", { text: "通行证" })]),
+          }, [svgIcon(doc, KEY_ICON_PATH, 12), el(doc, "span", { text: "免确认" })]),
         );
         return;
       }
 
       const remainingMs = Math.max(0, pass.expiresAt - now);
       const isExpiring = remainingMs <= EXPIRING_SOON_MS;
-      const pillLabel = `通行证 ${formatRemaining(remainingMs)} · 已放行 ${pass.approvedCount}`;
+      const pillLabel = `免确认 ${formatRemaining(remainingMs)} · 已放行 ${pass.approvedCount}`;
 
       if (renderedMode === "active" && renderedSessionId === sid) {
         const grp = wrap.querySelector("[data-ekdp-pass-pill-group]");
@@ -2936,7 +2936,7 @@ export async function activate(ctx) {
           el(doc, "button", {
             type: "button",
             class: "ekdp-ps-pill-main",
-            title: `点击查看当前会话通行证详情与审计日志（目录：${pass.cwd}）`,
+            title: `查看当前对话的免确认状态与自动放行记录（目录：${pass.cwd}）`,
             onClick: event => {
               event.preventDefault();
               event.stopPropagation();
@@ -2951,14 +2951,14 @@ export async function activate(ctx) {
           el(doc, "button", {
             type: "button",
             class: "ekdp-ps-pill-revoke",
-            title: "立即撤销当前会话通行证",
-            "aria-label": "立即撤销当前会话通行证",
+            title: "立即关闭当前对话临时免确认",
+            "aria-label": "立即关闭当前对话临时免确认",
             onClick: event => {
               event.preventDefault();
               event.stopPropagation();
               void revokePass(sid);
             },
-          }, ["× 撤销"]),
+          }, ["× 关闭"]),
         ]),
       );
     };
@@ -3017,7 +3017,7 @@ export async function activate(ctx) {
           type: "button",
           class: "ekdp-ps-btn is-danger",
           onClick: () => void revokePass(pass.sessionId),
-        }, [svgIcon(doc, CLOSE_ICON_PATH, 13), "立即撤销"]),
+        }, [svgIcon(doc, CLOSE_ICON_PATH, 13), "立即关闭"]),
       ]),
       el(doc, "div", { class: "ekdp-ps-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)) }, [
         el(doc, "div", {
@@ -3113,7 +3113,7 @@ export async function activate(ctx) {
         return [el(doc, "p", { class: "ekdp-ps-hint is-danger", text: `已拦截 ${rejected.length} 条不安全自定义前缀：${preview}` })];
       }
       return valid.length ? [el(doc, "p", { class: "ekdp-ps-hint",
-        text: `已识别 ${valid.length} 条受控自定义安全前缀（仍受危险命令与路径硬熔断约束）。`,
+        text: `已添加 ${valid.length} 条自定义安全命令（危险命令与越界操作仍会弹窗确认）。`,
       })] : [];
     }
 
@@ -3191,9 +3191,9 @@ export async function activate(ctx) {
         el(doc, "div", { class: "ekdp-ps-scope-box" }, [
           el(doc, "span", { class: "ekdp-ps-scope-icon" }, [svgIcon(doc, SHIELD_ICON_PATH, 14)]),
           el(doc, "div", {}, [
-            el(doc, "div", { class: "ekdp-ps-scope-title", text: "仅对当前会话有效，到期自动失效，不修改全局配置" }),
+            el(doc, "div", { class: "ekdp-ps-scope-title", text: "只对当前对话有效，到期自动关闭，不修改全局设置" }),
             el(doc, "div", {
-              text: "硬熔断不可绕过：含 ; && || | > < $() 的命令、rm/sudo/curl/git push/eval/exec 等高危命令、写文件工具及目录越界一律拦截并交回人工审批。",
+              text: "安全兜底：改写/删除文件、系统提权、推送代码或超出项目目录的操作，仍然会弹窗让你手动确认。",
             }),
           ]),
         ]),
@@ -3205,7 +3205,7 @@ export async function activate(ctx) {
           onClick: () => void issuePassForCurrentSession(),
         }, [
           svgIcon(doc, KEY_ICON_PATH, 14),
-          `签发当前会话通行证（${state.form.durationMinutes} 分钟）`,
+          `开启临时免确认（${state.form.durationMinutes} 分钟）`,
         ]),
       ]),
     );
@@ -3233,8 +3233,8 @@ export async function activate(ctx) {
     const outcomeMeta = {
       approved: { label: "已放行", cls: "is-success", icon: CHECK_ICON_PATH },
       blocked: { label: "已拦截", cls: "is-danger", icon: ALERT_ICON_PATH },
-      issued: { label: "已签发", cls: "is-accent", icon: KEY_ICON_PATH },
-      revoked: { label: "已撤销", cls: "", icon: CLOSE_ICON_PATH },
+      issued: { label: "已开启", cls: "is-accent", icon: KEY_ICON_PATH },
+      revoked: { label: "已关闭", cls: "", icon: CLOSE_ICON_PATH },
       expired: { label: "已到期", cls: "", icon: CLOSE_ICON_PATH },
       error: { label: "提交失败", cls: "is-warning", icon: ALERT_ICON_PATH },
     };
@@ -3243,8 +3243,8 @@ export async function activate(ctx) {
       ? el(doc, "div", {
           class: "ekdp-ps-empty",
           text: state.auditLog.length === 0
-            ? "暂无审计记录。签发通行证后，每次自动放行与安全拦截都会实时记录于此（最近 50 条）。"
-            : "当前筛选条件下暂无审计记录。",
+            ? "还没有自动放行记录。开启临时免确认后，每次自动放行和拦截的命令都会实时记在这里（保留最近 50 条）。"
+            : "当前筛选条件下没有记录。",
         })
       : el(doc, "div", { class: "ekdp-ps-audit-list" }, filtered.map(entry => {
           const meta = outcomeMeta[entry.outcome] || outcomeMeta.blocked;
@@ -3276,7 +3276,7 @@ export async function activate(ctx) {
     return el(doc, "section", { class: "ekdp-ps-section" }, [
       el(doc, "div", { class: "ekdp-ps-section-head" }, [
         el(doc, "h3", { class: "ekdp-ps-section-title" }, [
-          "实时审计日志",
+          "自动放行记录",
           el(doc, "span", { class: "ekdp-ps-tag", text: `${state.auditLog.length}/${MAX_AUDIT_ENTRIES}` }),
         ]),
         el(doc, "button", {
@@ -3331,14 +3331,14 @@ export async function activate(ctx) {
             class: `ekdp-ps-head-icon${activePass ? (isExpiring ? " is-expiring" : " is-active") : ""}`,
           }, [svgIcon(doc, KEY_ICON_PATH, 14)]),
           el(doc, "div", { class: "ekdp-ps-head-text" }, [
-            el(doc, "h2", { class: "ekdp-ps-title", text: "会话限时通行证" }),
+            el(doc, "h2", { class: "ekdp-ps-title", text: "临时免确认" }),
             el(doc, "p", { class: "ekdp-ps-subtitle", title: meta?.cwd || activePass?.cwd || "", text: subtitle }),
           ]),
         ]),
         el(doc, "button", {
           type: "button",
           class: "ekdp-ps-icon-btn",
-          title: "刷新当前会话信息并检查待审批命令",
+          title: "刷新当前对话信息并检查待确认命令",
           "aria-label": "刷新",
           disabled: !sid || state.loadingSession,
           onClick: () => {
@@ -3356,11 +3356,11 @@ export async function activate(ctx) {
       if (sid && passes.get(sid)?.revoked && !inFlightRevokes.has(sid)) {
         bodyChildren.push(
           el(doc, "div", { class: "ekdp-ps-notice is-danger" }, [
-            el(doc, "span", { text: "当前会话通行证本地已拦截，但共享守卫撤销尚未同步成功。" }),
+            el(doc, "span", { text: "关闭状态未同步到其他窗口，请点重试" }),
             el(doc, "button", {
               type: "button",
               class: "ekdp-ps-btn is-xs is-danger",
-              text: "重试撤销同步",
+              text: "重试同步",
               onClick: () => void revokePass(sid),
             }),
           ]),
@@ -3481,7 +3481,7 @@ export async function activate(ctx) {
 
   if (ctx?.rightPanel?.mount) {
     panelHandle = ctx.rightPanel.mount({
-      title: "限时通行证",
+      title: "临时免确认",
       render: element => renderPanelSurface(element),
     });
     trackCleanup(panelHandle);
@@ -3489,7 +3489,7 @@ export async function activate(ctx) {
       trackCleanup(
         ctx.entry.add({
           id: "pass-panel",
-          title: "限时通行证",
+          title: "临时免确认",
           icon: KEY_ICON_PATH,
           open: () => openPanel(),
         }),
@@ -3504,7 +3504,7 @@ export async function activate(ctx) {
   if (ctx?.commands?.register) {
     try {
       await ctx.commands.register(COMMAND_OPEN, {
-        title: "打开会话限时通行证",
+        title: "打开临时免确认",
         run: () => {
           openPanel();
           return { opened: true, sessionId: state.currentSessionId };
@@ -3519,7 +3519,7 @@ export async function activate(ctx) {
 
     try {
       await ctx.commands.register(COMMAND_REVOKE, {
-        title: "立即撤销当前会话通行证",
+        title: "立即关闭当前对话临时免确认",
         run: async args => {
           const explicit = typeof args === "string"
             ? args.trim()

@@ -145,7 +145,7 @@ export function PluginCredentials({ plugin }: { plugin: PluginRecord }) {
       {ungranted.length > 0 ? (
         <InfoNote tone="warn">
           <p>
-            {ungranted.join("、")} 声明了但你没有授予凭据能力，增强插件无法使用。重新安装这个增强插件并勾选对应能力后才能生效。
+            {ungranted.join("、")} 尚未获得凭据权限，增强插件暂时无法读取。卸载后重新安装即可重新授权。
           </p>
         </InfoNote>
       ) : null}

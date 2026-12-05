@@ -48,8 +48,7 @@
    own settings background must show through, and an opaque fallback would read as
    a white strip during the first Shadow DOM paint. */
 .ekd-surface-settings,
-.ekd-surface-settings-plugins,
-.ekd-surface-settings-lab {
+.ekd-surface-settings-plugins {
   height: auto;
   min-height: 0;
   overflow: visible;

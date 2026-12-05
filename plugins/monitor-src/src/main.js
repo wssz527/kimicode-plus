@@ -31,8 +31,8 @@ import {
   MINI_STORAGE_KEY
 } from "../vendor/content/widget-structure.js";
 import { cancelRenderAll, initRender, renderAll, disposeRender } from "../vendor/content/render.js";
-import { initPet, petUpdateStatus, disposePet } from "../vendor/content/pet-panel.js";
-import { disposeBridge, getSessionId, installBridge, installStatusTicker, markBridgeReady } from "../vendor/panel-app/bridge.js";
+import { initPet, petUpdateStatus, petSetVisibilityPaused, disposePet } from "../vendor/content/pet-panel.js";
+import { disposeBridge, getSessionId, installBridge, installStatusTicker, markBridgeReady, setStatusTickerPaused } from "../vendor/panel-app/bridge.js";
 import { syncLocaleFromPage } from "../vendor/i18n.js";
 import { startDatasource } from "./datasource.js";
 import { ASSETS } from "./shim-assets.js";
@@ -153,10 +153,62 @@ export async function activate(ctx) {
 
   // 配置每次生效后同步侧栏整理。上游的 applySidebarTidy 在 standaloneMode
   // 下是空操作，所以这里挂在自己的写入路径上而不是替换它的实现。
+  // 只有开启 sidebarTidy 时才挂载 MutationObserver，并优先观察 aside.side，
+  // 关闭时立即 disconnect()，避免未开启侧栏整理时监听整棵文档树的流式变动。
+  let tidyTarget = null;
+  let tidyWatch = null;
+  const syncTidyWatch = (enabled) => {
+    if (disposed || !tidyWatch) return;
+    if (!enabled) {
+      if (tidyScan) {
+        clearTimeout(tidyScan);
+        tidyScan = null;
+      }
+      if (tidyTarget) {
+        tidyWatch.disconnect();
+        tidyTarget = null;
+      }
+      return;
+    }
+    const target = document.querySelector("aside.side") || document.documentElement;
+    if (!target) return;
+    if (tidyTarget === target && target.isConnected !== false) return;
+    if (tidyTarget) tidyWatch.disconnect();
+    tidyWatch.observe(target, { childList: true, subtree: true });
+    tidyTarget = target;
+  };
   const syncTidy = () => {
     if (disposed) return;
-    applyTidy(panel.widgetConfig.modules.pet?.sidebarTidy === true);
+    const enabled = panel.widgetConfig.modules.pet?.sidebarTidy === true;
+    applyTidy(enabled);
+    syncTidyWatch(enabled);
   };
+  const scheduleTidyScan = () => {
+    if (tidyScan || disposed) return;
+    tidyScan = setTimeout(() => {
+      tidyScan = null;
+      if (disposed) return;
+      const wanted = panel.widgetConfig.modules.pet?.sidebarTidy === true;
+      if (!wanted) {
+        syncTidyWatch(false);
+        return;
+      }
+      const applied = document.documentElement.classList.contains("ksb-sidebar-tidy");
+      if (wanted !== applied) {
+        syncTidy();
+      } else {
+        syncTidyWatch(true);
+      }
+    }, 250);
+  };
+  tidyWatch = new MutationObserver(scheduleTidyScan);
+  track(() => {
+    if (tidyScan) clearTimeout(tidyScan);
+    tidyScan = null;
+    tidyTarget = null;
+    tidyWatch?.disconnect();
+    tidyWatch = null;
+  });
 
   initWidgetStructure({
     isDisposed,
@@ -244,30 +296,6 @@ export async function activate(ctx) {
   if (disposed) return { status: "disposed" };
   syncTidy();
 
-  // 官方侧栏会随会话切换重建，类挂在 html 上不会丢；但 ≡ 菜单改动配置后
-  // 需要重新评估安全闸，所以每次结构渲染后再同步一次。
-  // The host re-renders the sidebar constantly. Evaluating the safety gate on
-  // every mutation batch measured layout over and over, so the check is
-  // coalesced into one pass after the DOM settles and skipped while the feature
-  // is off.
-  const scheduleTidyScan = () => {
-    if (tidyScan || disposed) return;
-    tidyScan = setTimeout(() => {
-      tidyScan = null;
-      if (disposed) return;
-      const wanted = panel.widgetConfig.modules.pet?.sidebarTidy === true;
-      const applied = document.documentElement.classList.contains("ksb-sidebar-tidy");
-      if (wanted !== applied) syncTidy();
-    }, 250);
-  };
-  const tidyWatch = new MutationObserver(scheduleTidyScan);
-  tidyWatch.observe(document.documentElement, { childList: true, subtree: true });
-  track(() => {
-    if (tidyScan) clearTimeout(tidyScan);
-    tidyScan = null;
-    tidyWatch.disconnect();
-  });
-
   const onSettingsStorage = (event) => {
     const key = event?.detail?.key;
     if (key !== CONFIG_STORAGE_KEY && key !== MINI_STORAGE_KEY) return;
@@ -284,6 +312,22 @@ export async function activate(ctx) {
 
   markBridgeReady();
   installStatusTicker();
+
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    const hidden = document.hidden === true;
+    petSetVisibilityPaused(hidden);
+    setStatusTickerPaused(hidden);
+  };
+  document.addEventListener?.("visibilitychange", onVisibilityChange);
+  track(() => {
+    document.removeEventListener?.("visibilitychange", onVisibilityChange);
+    petSetVisibilityPaused(false);
+    setStatusTickerPaused(false);
+  });
+  if (document.hidden === true) {
+    onVisibilityChange();
+  }
 
   datasource = startDatasource(
     ctx,

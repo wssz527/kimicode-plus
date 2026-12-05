@@ -174,8 +174,8 @@ func TestPluginWindowRoutesCommandsAndReleasesItsScope(t *testing.T) {
 	if !run.HudOpened.OK || !run.HudWindow.Hud || !run.HudWindow.AlwaysOnTop || !run.HudWindow.Frame || !run.HudWindow.ShownInactive || run.HudWindow.PluginID != "kimicode-plus.planner" || !run.HudClosed.OK || !run.HudDestroyed {
 		t.Fatalf("hud window lifecycle failed: %#v", run)
 	}
-	if run.HudWindow.X != 1080 || run.HudWindow.Y != 744 {
-		t.Fatalf("expected HUD first-open corner coordinates (1080, 744), got (%d, %d)", run.HudWindow.X, run.HudWindow.Y)
+	if run.HudWindow.X != 1040 || run.HudWindow.Y != 780 {
+		t.Fatalf("expected HUD first-open corner coordinates (1040, 780), got (%d, %d)", run.HudWindow.X, run.HudWindow.Y)
 	}
 	if len(run.HudEvents) < 2 || !run.HudEvents[0].Open || run.HudEvents[len(run.HudEvents)-1].Open {
 		t.Fatalf("expected ekd:hud-state open=true then open=false broadcasts, got %#v", run.HudEvents)

@@ -49,6 +49,10 @@ import {
 } from "../src/api.js";
 import { entryPath as pluginEntryPath } from "../src/plugin-runtime/loader.js";
 import {
+  collectOfficialCatalogItems,
+  describeOfficialCatalogItem,
+} from "../src/lib/pluginCatalog.js";
+import {
   createDOMContractState,
   evaluateDOMContracts,
   findAccountMenuAnchor,
@@ -4261,42 +4265,6 @@ test("Stage 3 Medium #8: explicit null host resolver for provider-form and compo
 
 test("Stage 3 Low #1: PluginSettings exposes offline official bootstrap catalog metadata without bypassing signature verification", () => {
   const settingsSource = readFileSync("src/components/PluginSettings.tsx", "utf8");
-  const parsed = ts.createSourceFile("PluginSettings.tsx", settingsSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const extracted = parsed.statements
-    .filter(stmt => {
-      if (ts.isVariableStatement(stmt)) {
-        return stmt.declarationList.declarations.some(
-          d => ts.isIdentifier(d.name) && d.name.text === "PLANNER_PLUGIN_ID",
-        );
-      }
-      if (ts.isFunctionDeclaration(stmt)) {
-        return stmt.name?.text === "collectOfficialCatalogItems" || stmt.name?.text === "describeOfficialCatalogItem";
-      }
-      return false;
-    })
-    .map(stmt => stmt.getText(parsed))
-    .join("\n");
-  const { outputText } = ts.transpileModule(extracted, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  });
-  const catalogHelpers = {} as {
-    collectOfficialCatalogItems(
-      updateItems: Record<string, Record<string, unknown>>,
-      installedItems: Array<{ id: string; state: string }>,
-    ): Array<Record<string, unknown>>;
-    describeOfficialCatalogItem(
-      item: Record<string, unknown>,
-      updateState?: string,
-    ): {
-      canOnlineInstall: boolean;
-      awaitingSignatureCheck: boolean;
-      statusTag: string | null;
-      statusHint: string | null;
-      actionLabel: string;
-    };
-  };
-  new Function("exports", outputText)(catalogHelpers);
-
   const offlineBootstrapIds = [
     "kimicode-plus.accounts",
     "kimicode-plus.agent-config",
@@ -4307,12 +4275,15 @@ test("Stage 3 Low #1: PluginSettings exposes offline official bootstrap catalog 
     "kimicode-plus.planner",
     "kimicode-plus.scheduler",
   ];
-  const offlineItems: Record<string, Record<string, unknown>> = {};
+  const offlineItems: Record<string, import("../src/api.js").PluginUpdateItem> = {};
   for (const id of offlineBootstrapIds) {
     offlineItems[id] = {
       pluginId: id,
       name: id.replace("kimicode-plus.", ""),
+      currentVersion: "",
       latestVersion: "1.0.0",
+      updateAvailable: false,
+      needsConsent: false,
       description: `Offline bootstrap description for ${id}`,
       capabilities: ["ui:settings", "ui:settings-slot"],
       installed: false,
@@ -4323,49 +4294,52 @@ test("Stage 3 Low #1: PluginSettings exposes offline official bootstrap catalog 
     };
   }
 
-  const coldStartList = catalogHelpers.collectOfficialCatalogItems(offlineItems, []);
-  assert.equal(coldStartList.length, 7, "all 7 non-planner offline official plugins must be visible before online check");
+  const coldStartList = collectOfficialCatalogItems(offlineItems, []);
+  assert.equal(coldStartList.length, 8, "all 8 offline official plugins including planner must be visible in KimiCode+ catalog");
   assert.equal(
     coldStartList.some(item => item.pluginId === "kimicode-plus.planner"),
-    false,
-    "planner remains in Lab rather than Enhanced Plugins catalog",
+    true,
+    "planner is integrated directly into the KimiCode+ catalog instead of filtered out",
   );
   // Active installed plugin is excluded; UNINSTALLED plugin remains visible.
-  const partialList = catalogHelpers.collectOfficialCatalogItems(offlineItems, [
+  const partialList = collectOfficialCatalogItems(offlineItems, [
     { id: "kimicode-plus.accounts", state: "ENABLED" },
     { id: "kimicode-plus.kct", state: "UNINSTALLED" },
   ]);
   assert.equal(partialList.some(item => item.pluginId === "kimicode-plus.accounts"), false);
   assert.equal(partialList.some(item => item.pluginId === "kimicode-plus.kct"), true);
 
-  const offlineDesc = catalogHelpers.describeOfficialCatalogItem(offlineItems["kimicode-plus.accounts"]!, "idle");
+  const offlineDesc = describeOfficialCatalogItem(offlineItems["kimicode-plus.accounts"]!, "idle");
   assert.equal(offlineDesc.canOnlineInstall, false);
-  assert.equal(offlineDesc.awaitingSignatureCheck, true);
-  assert.equal(offlineDesc.statusTag, "待校验签名");
-  assert.equal(offlineDesc.actionLabel, "先检查签名");
-  assert.match(offlineDesc.statusHint ?? "", /检查更新/);
+  assert.equal(offlineDesc.needsManifestRefresh, true);
+  assert.equal(offlineDesc.blocked, false);
+  assert.equal(offlineDesc.actionLabel, "安装");
 
-  const verifiedDesc = catalogHelpers.describeOfficialCatalogItem(
+  const verifiedDesc = describeOfficialCatalogItem(
     { ...offlineItems["kimicode-plus.accounts"]!, installAvailable: true, canApply: true, cannotApplyReason: "" },
     "ready",
   );
   assert.equal(verifiedDesc.canOnlineInstall, true);
-  assert.equal(verifiedDesc.awaitingSignatureCheck, false);
-  assert.equal(verifiedDesc.actionLabel, "在线安装");
+  assert.equal(verifiedDesc.needsManifestRefresh, false);
+  assert.equal(verifiedDesc.blocked, false);
+  assert.equal(verifiedDesc.actionLabel, "安装");
 
-  const blockedDesc = catalogHelpers.describeOfficialCatalogItem(
+  const blockedDesc = describeOfficialCatalogItem(
     { ...offlineItems["kimicode-plus.accounts"]!, installAvailable: false, canApply: false, cannotApplyReason: "安全模式下无法安装插件" },
     "ready",
   );
   assert.equal(blockedDesc.canOnlineInstall, false);
-  assert.equal(blockedDesc.awaitingSignatureCheck, false);
+  assert.equal(blockedDesc.needsManifestRefresh, false);
+  assert.equal(blockedDesc.blocked, true);
   assert.equal(blockedDesc.actionLabel, "暂不可安装");
 
-  // Source guards: install button binds strictly to installAvailable === true and offline items route to checkUpdates().
-  assert.ok(settingsSource.includes("data-ekd-official-catalog-mode"));
-  assert.ok(settingsSource.includes("data-ekd-catalog-capabilities"));
-  assert.ok(settingsSource.includes("先检查签名"));
-  assert.ok(settingsSource.includes("if (\n      !item.installAvailable"));
+  // Source guards: unverified offline items trigger silent signed-manifest check before calling installOfficial,
+  // and legacy "先检查签名" / "待校验签名" jargon is removed.
+  assert.equal(settingsSource.includes("先检查签名"), false);
+  assert.equal(settingsSource.includes("待校验签名"), false);
+  assert.ok(settingsSource.includes("if (!targetItem.installAvailable)"));
+  assert.ok(settingsSource.includes("api.plugins.checkUpdates()"));
+  assert.ok(settingsSource.includes("if (!targetItem.installAvailable || !targetItem.canApply)"));
 });
 
 test("Stage 3 re-review Medium #4: explicit null resolvers for floating, settings-slot, and account-menu forbid DOM fallback", async () => {

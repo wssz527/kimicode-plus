@@ -819,6 +819,24 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     close: async () => { await transport.request('window.close'); },
     openHud: async (pluginId: string) => { await transport.request('plugin.hud.open', { token: pluginToken(pluginId), sourceSessionId: activeSession() }); },
     closeHud: async (pluginId: string) => { await transport.request('plugin.hud.close', { token: pluginToken(pluginId) }); },
+    setAlwaysOnTop: async (pinned: boolean) => {
+      const res = await transport.request('window.setAlwaysOnTop', { pinned: Boolean(pinned) });
+      if (typeof res === 'boolean') return res;
+      if (typeof res?.pinned === 'boolean') return res.pinned;
+      if (typeof res?.alwaysOnTop === 'boolean') return res.alwaysOnTop;
+      return Boolean(pinned);
+    },
+    getAlwaysOnTop: async () => {
+      const res = await transport.request('window.getAlwaysOnTop');
+      if (typeof res === 'boolean') return res;
+      if (typeof res?.pinned === 'boolean') return res.pinned;
+      return res?.alwaysOnTop === true;
+    },
+    resizeHud: async (height: number) => {
+      const next = Number(height);
+      if (!Number.isFinite(next) || next <= 0) return;
+      await transport.request('window.resizeHud', { height: Math.round(next) });
+    },
   };
   const pluginCommandHost = {
     register: (pluginId: string, name: string, token?: string) => transport.request('plugin.command.register', { token: token || pluginToken(pluginId), name }),

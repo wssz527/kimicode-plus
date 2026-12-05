@@ -193,15 +193,16 @@ const STYLES = `
 .wt-path-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 7px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); min-width: 0; }
 .wt-path-text { font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
 .wt-copy-btn { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 22px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; cursor: pointer; flex-shrink: 0; }
-.wt-sessions-row, .wt-filter-pills, .wt-repo-meta, .wt-stats-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
-.wt-stat-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11.5px; color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; }
+.wt-sessions-row, .wt-filter-pills, .wt-repo-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.wt-stats-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.wt-stat-pill { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
 .wt-stat-pill strong { font-weight: 600; color: var(--ekdp-text); }
-.wt-stat-pill.is-dirty { border-color: color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }
-.wt-stat-pill.is-staged { border-color: color-mix(in srgb, var(--ekdp-success) 34%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); }
+.wt-stat-pill.is-dirty { color: var(--ekdp-text-secondary); }
+.wt-stat-pill.is-staged { color: var(--ekdp-text-secondary); }
 .wt-copy-btn.is-copied, .wt-stat-pill.is-staged strong { color: var(--ekdp-success); }
-.wt-stat-pill.is-unstaged { border-color: color-mix(in srgb, var(--ekdp-warning) 34%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }
+.wt-stat-pill.is-unstaged { color: var(--ekdp-text-secondary); }
 .wt-watch-item-sub.is-warning, .wt-kpi-val.is-warning, .wt-radar-box--warning .wt-radar-box-title, .wt-stat-pill.is-dirty strong, .wt-stat-pill.is-unstaged strong { color: var(--ekdp-warning); }
-.wt-stat-pill.is-untracked { border-color: color-mix(in srgb, var(--ekdp-accent) 32%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); }
+.wt-stat-pill.is-untracked { color: var(--ekdp-text-secondary); }
 .wt-stat-pill.is-untracked strong { color: var(--ekdp-accent); }
 .wt-conflict-wts, .wt-card-sessions { display: flex; flex-direction: column; gap: 4px; }
 .wt-watch-item-sub, .wt-kpi-label, .wt-sub-label { font-size: 11px; color: var(--ekdp-text-muted); }
@@ -1796,7 +1797,7 @@ export function mount(ctx, root) {
     const titleRow = el(doc, "div", { className: "wt-title-row" }, [
       el(doc, "div", { className: "wt-title-group" }, [
         el(doc, "span", { className: "wt-title-icon" }, [createIcon(doc, "gitFork", 14)]),
-        el(doc, "h2", { className: "wt-title", text: "Worktree 管家与冲突预警" }),
+        el(doc, "h2", { className: "wt-title", text: "分支冲突" }),
         el(doc, "span", { className: "wt-readonly-tag", text: "只读" }),
       ]),
       el(doc, "button", {
@@ -2073,7 +2074,7 @@ export function mount(ctx, root) {
                 el(doc, "span", { className: "wt-badge", text: `仓库 · ${sw.repoName}` }),
                 el(doc, "span", {
                   className: `wt-badge wt-num${sw.dirtyCount > 0 ? " wt-badge--warning" : ""}`,
-                  text: `脏文件 ${sw.dirtyCount}`,
+                  text: `${sw.dirtyCount} 个未提交改动`,
                 }),
               ]),
               el(doc, "span", {
@@ -2100,15 +2101,15 @@ export function mount(ctx, root) {
         });
 
         section.appendChild(renderRadarList({
-          tone: "warning", icon: "alertTriangle", title: "提醒 · 多会话共用同一 Worktree", count: `${state.sharedWorktrees.length} 处共用`,
-          description: "多个活跃会话正运行在同一工作目录中，建议改用独立 git worktree 隔离并行任务，防止互相踩踏改动。", cards,
+          tone: "warning", icon: "alertTriangle", title: "提醒 · 多个对话正在改同一个文件夹", count: `${state.sharedWorktrees.length} 处共用`,
+          description: "多个对话正在同一个目录里改代码，建议用独立分支目录隔离并行任务，避免互相覆盖改动。", cards,
         }));
       }
     }
 
     const counters = [
-      ["Git 仓库", state.stats.repoCount], ["Worktree", state.stats.worktreeCount],
-      ["关联会话", state.stats.gitSessionCount], ["含改动树", state.stats.dirtyWorktreeCount, state.stats.dirtyWorktreeCount > 0],
+      ["Git 仓库", state.stats.repoCount], ["分支目录", state.stats.worktreeCount],
+      ["关联会话", state.stats.gitSessionCount], ["有改动的分支", state.stats.dirtyWorktreeCount, state.stats.dirtyWorktreeCount > 0],
     ];
     section.appendChild(el(doc, "div", { className: "wt-kpi-grid" }, counters.map(([label, count, dirty]) =>
       el(doc, "div", { className: "wt-kpi-card" }, [
@@ -2155,7 +2156,7 @@ export function mount(ctx, root) {
 
     const statusBadges = [];
     if (wt.isMain) {
-      statusBadges.push(el(doc, "span", { className: "wt-badge", text: "主工作树" }));
+      statusBadges.push(el(doc, "span", { className: "wt-badge", text: "主目录" }));
     }
     if (wt.detached) {
       statusBadges.push(el(doc, "span", { className: "wt-badge wt-badge--warning", text: "detached HEAD" }));
@@ -2195,7 +2196,7 @@ export function mount(ctx, root) {
 
     const statsRow = el(doc, "div", { className: "wt-stats-row" }, [
       el(doc, "span", { className: `wt-stat-pill${wt.dirtyCount > 0 ? " is-dirty" : ""}` }, [
-        el(doc, "span", { text: "脏文件" }),
+        el(doc, "span", { text: "未提交改动" }),
         el(doc, "strong", { text: String(wt.dirtyCount) }),
       ]),
       el(doc, "span", { className: `wt-stat-pill${wt.stagedCount > 0 ? " is-staged" : ""}` }, [
@@ -2342,7 +2343,7 @@ export function mount(ctx, root) {
     if (filteredRepos.length === 0) {
       container.appendChild(el(doc, "div", { className: "wt-state-box" }, [
         el(doc, "span", { className: "wt-state-icon" }, [createIcon(doc, "search", 16)]),
-        el(doc, "p", { className: "wt-state-title", text: "无匹配的 Worktree" }),
+        el(doc, "p", { className: "wt-state-title", text: "没有找到匹配的分支目录" }),
         el(doc, "p", { className: "wt-state-desc", text: "当前筛选条件或搜索词未命中任何工作树，可清空过滤条件查看全景列表。" }),
         el(doc, "button", {
           type: "button",
@@ -2590,8 +2591,8 @@ export function mount(ctx, root) {
     if (state.loading && state.lastRefreshedAt === 0) {
       wrap.appendChild(el(doc, "div", { className: "wt-state-box" }, [
         el(doc, "span", { className: "wt-state-icon" }, [createIcon(doc, "refresh", 18, "wt-spin")]),
-        el(doc, "p", { className: "wt-state-title", text: "正在巡检活跃会话与 Git Worktree…" }),
-        el(doc, "p", { className: "wt-state-desc", text: "仅执行只读 git worktree list 与 status 检查，不会对仓库产生任何写操作。" }),
+        el(doc, "p", { className: "wt-state-title", text: "正在检查各对话改过的文件…" }),
+        el(doc, "p", { className: "wt-state-desc", text: "正在检查各对话改过的文件（只看不改，不会动你的代码）。" }),
       ]));
       bodyEl.appendChild(wrap);
       return;
@@ -2642,12 +2643,12 @@ export function mount(ctx, root) {
       });
 
       const emptyDesc = state.stats.scannedSessionCount > 0
-        ? `当前 ${state.stats.scannedSessionCount} 个活跃会话目录均未检测到 Git 仓库；你可以在下方添加额外关注的本地仓库路径。`
-        : "当前活跃会话中未发现 Git 仓库工作目录；打开任意 Git 项目会话，或在下方添加额外关注的本地仓库路径即可开始巡检。";
+        ? `当前 ${state.stats.scannedSessionCount} 个对话目录里还没有检测到 Git 代码仓库；也可以在下方手动添加想监控的项目路径。`
+        : "多开对话改同一个 Git 项目时，这里会自动提醒冲突文件；也可以在下方先手动添加想监控的项目路径。";
 
       wrap.appendChild(el(doc, "div", { className: "wt-state-box" }, [
         el(doc, "span", { className: "wt-state-icon" }, [createIcon(doc, "gitFork", 18)]),
-        el(doc, "p", { className: "wt-state-title", text: "暂未发现可巡检的 Git 仓库" }),
+        el(doc, "p", { className: "wt-state-title", text: "还没有检测到可检查的 Git 项目" }),
         el(doc, "p", { className: "wt-state-desc", text: emptyDesc }),
         el(doc, "div", { className: "wt-watch-form wt-empty-form" }, [
           emptyInput,

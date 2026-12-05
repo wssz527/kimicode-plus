@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       notes:
-        description: 'Release notes shown to users in the plugin updater'
+        description: 'Release notes for a newly packaged host UI'
         required: false
         type: string
         default: ''
@@ -94,7 +94,7 @@ jobs:
           fi
       - name: Prepare plugin release metadata
         env:
-          INPUT_NOTES: ${{ inputs.notes }}
+          INPUT_HOST_UI_NOTES: ${{ inputs.notes }}
           INPUT_MIN_CORE: ${{ inputs.min_core_version }}
           INPUT_HOST_UI_DIR: ${{ inputs.host_ui_dir }}
           INPUT_HOST_UI_VERSION: ${{ inputs.host_ui_version }}
@@ -104,13 +104,9 @@ jobs:
           min_core="${INPUT_MIN_CORE:-0.2.8}"
           echo "PLUGIN_MIN_CORE=$min_core" >> "$GITHUB_ENV"
           {
-            echo 'PLUGIN_RELEASE_NOTES<<__EKD_PLUGIN_NOTES__'
-            if [ -n "$INPUT_NOTES" ]; then
-              printf '%s\n' "$INPUT_NOTES"
-            else
-              git log -1 --format=%B
-            fi
-            echo '__EKD_PLUGIN_NOTES__'
+            echo 'PLUGIN_HOST_UI_NOTES<<__EKD_HOST_UI_NOTES__'
+            printf '%s\n' "$INPUT_HOST_UI_NOTES"
+            echo '__EKD_HOST_UI_NOTES__'
           } >> "$GITHUB_ENV"
           # Optional host UI packaging: the flags stay empty unless both the
           # directory and its version were provided, so existing callers and
@@ -215,7 +211,7 @@ jobs:
             --key-env PLUGIN_SIGNING_PRIVATE_KEY \
             --min-core "$PLUGIN_MIN_CORE" \
             --published-at "$PLUGIN_PUBLISHED_AT" \
-            --notes "$PLUGIN_RELEASE_NOTES" \
+            --notes "$PLUGIN_HOST_UI_NOTES" \
             $PLUGIN_HOST_UI_FLAGS
           go run ./cmd/plugin-release verify --dir dist/plugins-release
       - name: Publish to GitHub plugins-latest channel
@@ -254,7 +250,6 @@ jobs:
             --no-prerelease \
             --make-latest false \
             --force-tag \
-            --notes "$PLUGIN_RELEASE_NOTES" \
             dist/plugins-release/*.zip \
             dist/plugins-release/plugins-manifest.json
       - name: Publish the GitHub plugin manifest

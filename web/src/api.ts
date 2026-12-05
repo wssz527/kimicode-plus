@@ -389,6 +389,8 @@ export interface PluginRecord extends PluginUpstream {
   apiVersion?: number;
   official?: boolean;
   hasNotice?: boolean;
+  category?: string;
+  entryHint?: string;
   upstream?: string;
   contributes?: PluginContributes;
   activationEvents?: PluginActivationEvent[];
@@ -474,6 +476,9 @@ export interface PluginUpdateItem {
   description?: string;
   capabilities?: string[];
   apiVersion?: number;
+  category?: string;
+  entryHint?: string;
+  defaultInstalled?: boolean;
 }
 
 export interface PluginUpdateStatus {

@@ -32,7 +32,7 @@ func TestPackageAndVerifyBundledPlugins(t *testing.T) {
 		t.Fatalf("expected the 20 official plugins, got %d", len(bundled))
 	}
 	outDir := t.TempDir()
-	if err := packagePlugins(bundled, nil, outDir, plugins.DefaultOfficialKeyID, priv, "0.2.8", "Fix KCT style", "2026-11-23T00:00:00Z"); err != nil {
+	if err := packagePlugins(bundled, nil, outDir, plugins.DefaultOfficialKeyID, priv, "0.2.8", nil, "2026-11-23T00:00:00Z"); err != nil {
 		t.Fatalf("packagePlugins: %v", err)
 	}
 	keys := map[string]ed25519.PublicKey{plugins.DefaultOfficialKeyID: pub}
@@ -69,7 +69,7 @@ func TestPackagedRealPluginsMatchCatalogMinCoreVersion(t *testing.T) {
 	}
 	const workflowDefaultMinCore = "0.2.8"
 	outDir := t.TempDir()
-	if err := packagePlugins(bundled, nil, outDir, plugins.DefaultOfficialKeyID, priv, workflowDefaultMinCore, "", "2026-12-03T00:00:00Z"); err != nil {
+	if err := packagePlugins(bundled, nil, outDir, plugins.DefaultOfficialKeyID, priv, workflowDefaultMinCore, nil, "2026-12-03T00:00:00Z"); err != nil {
 		t.Fatalf("packagePlugins: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(outDir, plugins.PluginManifestAssetName))
@@ -118,7 +118,7 @@ func TestPackagePluginsPrefersPerPluginMinCoreVersion(t *testing.T) {
 		},
 	}
 	outDir := t.TempDir()
-	if err := packagePlugins(bundled, nil, outDir, plugins.DefaultOfficialKeyID, priv, "9.9.9", "", "2026-11-23T00:00:00Z"); err != nil {
+	if err := packagePlugins(bundled, nil, outDir, plugins.DefaultOfficialKeyID, priv, "9.9.9", nil, "2026-11-23T00:00:00Z"); err != nil {
 		t.Fatalf("packagePlugins: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(outDir, plugins.PluginManifestAssetName))
@@ -182,7 +182,7 @@ func TestPackageHostUIAndExtendedPluginsSplitsLegacyCompatibility(t *testing.T) 
 		t.Fatalf("loadHostUIPackage: %v", err)
 	}
 	outDir := t.TempDir()
-	if err := packagePlugins(futurePluginSet(), hostUI, outDir, plugins.DefaultOfficialKeyID, priv, "", "", "2026-11-23T00:00:00Z"); err != nil {
+	if err := packagePlugins(futurePluginSet(), hostUI, outDir, plugins.DefaultOfficialKeyID, priv, "", nil, "2026-11-23T00:00:00Z"); err != nil {
 		t.Fatalf("packagePlugins: %v", err)
 	}
 
@@ -232,7 +232,7 @@ func TestPackageHostUIAndExtendedPluginsSplitsLegacyCompatibility(t *testing.T) 
 		},
 	}
 	legacyDir := t.TempDir()
-	if err := packagePlugins(legacySet, nil, legacyDir, plugins.DefaultOfficialKeyID, priv, "", "", "2026-11-23T00:00:00Z"); err != nil {
+	if err := packagePlugins(legacySet, nil, legacyDir, plugins.DefaultOfficialKeyID, priv, "", nil, "2026-11-23T00:00:00Z"); err != nil {
 		t.Fatalf("packagePlugins legacy set: %v", err)
 	}
 	legacyRaw, err := os.ReadFile(filepath.Join(legacyDir, plugins.PluginManifestAssetName))

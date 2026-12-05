@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.guard",
-  "name": "会话护栏与看门狗",
-  "version": "1.0.0",
+  "name": "防卡死提醒",
+  "version": "1.0.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "面向日常会话的三重安全护栏：同类工具连续失败自动熔断提醒、后台任务卡死告警与一键终止、缓存失效率异常预警。",
+  "description": "发现 AI 反复报错打转、任务卡住不动或缓存掉太多时及时提醒并一键停止。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],
@@ -27,7 +27,7 @@
     "entries": [
       {
         "id": "guard-panel",
-        "title": "会话护栏",
+        "title": "防卡死提醒",
         "slot": "right-panel",
         "icon": "shield"
       }
@@ -35,22 +35,22 @@
     "commands": [
       {
         "id": "kimicode-plus.guard.open",
-        "title": "打开会话护栏面板"
+        "title": "打开防卡死提醒面板"
       },
       {
         "id": "kimicode-plus.guard.scanNow",
-        "title": "立即执行会话护栏巡检"
+        "title": "立即检查卡死与报错"
       }
     ],
     "settingsSchema": {
-      "title": "会话护栏与看门狗设置",
-      "description": "配置工具连续失败熔断、后台任务卡死看门狗、缓存失效率异常预警的判定阈值与缓存事件合并间隔。",
+      "title": "防卡死提醒设置",
+      "description": "配置 AI 反复报错、后台任务卡住和缓存异常失效时的提醒阈值与刷新间隔。",
       "fields": [
         {
           "key": "toolFailThreshold",
           "type": "number",
-          "title": "同类工具连续失败熔断阈值",
-          "description": "同一工具在会话近期调用中连续失败达到此次数时触发高危熔断提醒。",
+          "title": "同一操作连续失败几次时提醒",
+          "description": "同一工具在对话中连续失败达到此次数时弹出提醒。",
           "default": 3,
           "min": 2,
           "max": 20,
@@ -59,8 +59,8 @@
         {
           "key": "taskStallMinutes",
           "type": "number",
-          "title": "后台任务无进展卡死告警（分钟）",
-          "description": "运行中的后台任务无进展时长超过该分钟数时触发高危告警。",
+          "title": "后台任务卡住多久后提醒（分钟）",
+          "description": "运行中的后台任务无进展时长超过该分钟数时弹出提醒。",
           "default": 10,
           "min": 1,
           "max": 180,
@@ -69,8 +69,8 @@
         {
           "key": "cacheMissThresholdPct",
           "type": "number",
-          "title": "缓存失效率异常预警阈值（%）",
-          "description": "有效轮次缓存失效率达到或超过该百分比时触发异常预警。",
+          "title": "缓存失效超过多少提醒（%）",
+          "description": "对话轮次的缓存失效比例达到或超过该百分比时触发提醒。",
           "default": 60,
           "min": 20,
           "max": 95,
@@ -79,8 +79,8 @@
         {
           "key": "cacheMinInputTokens",
           "type": "number",
-          "title": "缓存预警最低输入 Token 基线",
-          "description": "跳过总输入 token 低于该基线的短轮次，避免小请求造成误报。",
+          "title": "忽略低于多少 Token 的短对话",
+          "description": "跳过输入低于该数量的短轮次，避免小请求造成误报。",
           "default": 8000,
           "min": 1000,
           "max": 200000,
@@ -89,8 +89,8 @@
         {
           "key": "scanIntervalSeconds",
           "type": "number",
-          "title": "缓存事件合并间隔（秒）",
-          "description": "会话回合结束后合并该时间段内的缓存刷新请求。",
+          "title": "刷新合并等待（秒）",
+          "description": "对话回合结束后合并该时间段内的缓存刷新检查。",
           "default": 12,
           "min": 5,
           "max": 120,
@@ -99,8 +99,8 @@
         {
           "key": "showFloatingBanner",
           "type": "boolean",
-          "title": "高危告警顶部浮条",
-          "description": "发现未确认的工具死循环或任务卡死高危告警时，在窗口右上角弹出紧凑告警条。",
+          "title": "卡死或报错打转时在顶部弹出提醒条",
+          "description": "发现未处理的反复报错或后台任务卡住时，在窗口右上角弹出紧凑提醒条。",
           "default": true
         }
       ]

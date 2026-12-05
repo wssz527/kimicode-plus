@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.pass",
-  "name": "会话限时通行证",
-  "version": "1.0.0",
+  "name": "临时免确认",
+  "version": "1.0.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "仅对当前会话签发带倒计时的安全命令临时放行通行证（如 30 分钟内放行当前目录测试或只读命令），严守危险命令硬熔断，到期自动作废，绝不写入全局配置。",
+  "description": "给当前对话开一段限时自动放行，跑测试不用一直点允许，危险命令照拦。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -26,7 +26,7 @@
     "entries": [
       {
         "id": "pass-panel",
-        "title": "限时通行证",
+        "title": "临时免确认",
         "slot": "right-panel",
         "icon": "key"
       }
@@ -34,11 +34,11 @@
     "commands": [
       {
         "id": "kimicode-plus.pass.open",
-        "title": "打开会话限时通行证"
+        "title": "打开临时免确认"
       },
       {
         "id": "kimicode-plus.pass.revoke",
-        "title": "立即撤销当前会话通行证"
+        "title": "立即关闭当前对话临时免确认"
       }
     ]
   }

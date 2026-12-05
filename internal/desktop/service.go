@@ -51,13 +51,13 @@ type cachedSession struct {
 	turnsKnown              bool
 	turnsRevision           uint64
 	interactions            map[string]NativeInteraction
-	tasks               map[string]NativeTask
-	agent               *NativeAgentState
-	todos               []NativeTodoItem
-	notices             []NativeNotice
-	turnsError          string
-	goal                json.RawMessage
-	goalKnown           bool
+	tasks                   map[string]NativeTask
+	agent                   *NativeAgentState
+	todos                   []NativeTodoItem
+	notices                 []NativeNotice
+	turnsError              string
+	goal                    json.RawMessage
+	goalKnown               bool
 	revision                uint64
 	interactionRevision     uint64
 	liveInteractionsCurrent bool
@@ -73,12 +73,13 @@ type NativeService struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu                 sync.Mutex
-	nextSessionViewSeq uint64
-	sessionViewSeq     map[string]uint64
-	removedTurns       map[string]map[string]bool
+	mu                    sync.Mutex
+	nextSessionViewSeq    uint64
+	sessionViewSeq        map[string]uint64
+	removedTurns          map[string]map[string]bool
 	configSaveMu          sync.Mutex
 	automationMu          sync.Mutex
+	automationWake        chan struct{}
 	featureMu             sync.Mutex
 	cacheMu               sync.Mutex
 	providerModelsSemOnce sync.Once
@@ -248,7 +249,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	service := &NativeService{db: db, kap: kap, bus: NewEventBus(), cwd: cwd, safe: safe, ctx: ctx, cancel: cancel, cache: map[string]cachedSession{}, sessionViewSeq: map[string]uint64{}}
+	service := &NativeService{automationWake: make(chan struct{}, 1), db: db, kap: kap, bus: NewEventBus(), cwd: cwd, safe: safe, ctx: ctx, cancel: cancel, cache: map[string]cachedSession{}, sessionViewSeq: map[string]uint64{}}
 	service.quota = newQuotaService(service)
 	if kap != nil {
 		kap.SetOnReplayRejected(service.handleReplayRejected)
@@ -1362,6 +1363,9 @@ func (s *NativeService) sessionView(ctx context.Context, id string) (SessionView
 	}
 	s.cache[id] = loaded
 	s.mu.Unlock()
+	if !hasPrevious || previous.session.UpdatedAt != loaded.session.UpdatedAt || previous.session.MainTurnActive != loaded.session.MainTurnActive {
+		s.wakeAutomation()
+	}
 	return sessionViewFromCache(loaded), nil
 }
 
@@ -2194,6 +2198,10 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 	if frame.SessionID == "" {
 		return
 	}
+	switch frame.Type {
+	case "turn.started", "turn.ended", "turns", "turns.removed", "task", "task.list", "task.output", "agent", "context", "interaction", "goal", "compaction.completed", "compaction.cancelled", "compaction.blocked":
+		defer s.wakeAutomation()
+	}
 	if frame.Type == "task.output" {
 		const maxTaskOutputChunkBytes = 65536
 		text := frame.Text
@@ -2573,6 +2581,7 @@ func (s *NativeService) createSession(ctx context.Context, input map[string]any)
 	if err != nil {
 		return NativeSession{}, err
 	}
+	s.wakeAutomation()
 	return mapNativeSession(raw)
 }
 

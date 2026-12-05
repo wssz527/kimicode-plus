@@ -155,7 +155,7 @@
 
 .btn:hover:not(:disabled) {
   background: var(--surface-sunken);
-  border-color: #a9b7c8;
+  border-color: var(--line-strong);
 }
 
 .btn:active:not(:disabled) {

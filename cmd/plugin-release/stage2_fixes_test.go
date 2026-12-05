@@ -118,7 +118,7 @@ func TestContributesOrActivationEventsForcesExtendedPluginsAndMinCore(t *testing
 	}
 
 	outDir := t.TempDir()
-	if err := packagePlugins(set, nil, outDir, plugins.DefaultOfficialKeyID, priv, "0.2.8", "", "2026-12-03T00:00:00Z"); err != nil {
+	if err := packagePlugins(set, nil, outDir, plugins.DefaultOfficialKeyID, priv, "0.2.8", nil, "2026-12-03T00:00:00Z"); err != nil {
 		t.Fatalf("packagePlugins failed: %v", err)
 	}
 	if err := verifyReleaseDir(outDir, keys); err != nil {
@@ -186,7 +186,7 @@ func TestHostUIEmptyFileRejectedByPackageAndVerify(t *testing.T) {
 		hostVersions:  []string{"1.*"},
 		publishedAt:   "2026-12-03T00:00:00Z",
 	}
-	if err := packagePlugins(futurePluginSet(), hostPkg, outDir, plugins.DefaultOfficialKeyID, priv, "", "", "2026-12-03T00:00:00Z"); err != nil {
+	if err := packagePlugins(futurePluginSet(), hostPkg, outDir, plugins.DefaultOfficialKeyID, priv, "", nil, "2026-12-03T00:00:00Z"); err != nil {
 		t.Fatalf("packagePlugins setup failed: %v", err)
 	}
 	err = verifyReleaseDir(outDir, keys)
@@ -345,7 +345,7 @@ func TestStage4SandboxPluginPackagesAndVerifiesInExtendedPlugins(t *testing.T) {
 		},
 	}
 	outDir := t.TempDir()
-	if err := packagePlugins(set, nil, outDir, plugins.DefaultOfficialKeyID, priv, "", "stage4", "2026-12-03T00:00:00Z"); err != nil {
+	if err := packagePlugins(set, nil, outDir, plugins.DefaultOfficialKeyID, priv, "", nil, "2026-12-03T00:00:00Z"); err != nil {
 		t.Fatalf("packagePlugins for sandbox plugin failed: %v", err)
 	}
 	if err := verifyReleaseDir(outDir, keys); err != nil {

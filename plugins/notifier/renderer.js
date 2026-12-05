@@ -117,7 +117,7 @@ export const BARK_LEVELS = Object.freeze([
   { value: "", label: "默认" },
   { value: "active", label: "默认响铃（active）" },
   { value: "timeSensitive", label: "时效性通知（timeSensitive）" },
-  { value: "passive", label: "静默归档（passive）" },
+  { value: "passive", label: "静默收入通知栏" },
   { value: "critical", label: "重要警告（critical）" },
 ]);
 
@@ -313,11 +313,13 @@ export function stripChannelSecrets(channel) {
   return clean;
 }
 
+const MAX_CHANNELS = 64;
+
 export function normalizeConfig(raw) {
   const defaults = createDefaultConfig();
   const src = raw && typeof raw === "object" ? raw : {};
   const channels = Array.isArray(src.channels)
-    ? src.channels.slice(0, 32).map(item => stripChannelSecrets(normalizeChannel(item)))
+    ? src.channels.map(item => stripChannelSecrets(normalizeChannel(item)))
     : [];
 
   const events = {};
@@ -1072,8 +1074,9 @@ const PANEL_CSS = `
 :where(.ekdp-notifier-host) .nt-pill.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent); color: var(--ekdp-warning); }
 :where(.ekdp-notifier-host) .nt-pill.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }
 :where(.ekdp-notifier-host) .nt-pill.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent); }
-:where(.ekdp-notifier-host) .nt-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }
-:where(.ekdp-notifier-host) .nt-tab { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ekdp-text-muted); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background 120ms ease, color 120ms ease; }
+:where(.ekdp-notifier-host) .nt-tabs { display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); overflow-x: auto; scrollbar-width: none; }
+:where(.ekdp-notifier-host) .nt-tabs::-webkit-scrollbar { display: none; }
+:where(.ekdp-notifier-host) .nt-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ekdp-text-muted); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background 120ms ease, color 120ms ease; }
 :where(.ekdp-notifier-host) .nt-tab:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
 :where(.ekdp-notifier-host) .nt-tab[aria-selected="true"] { background: var(--ekdp-bg-secondary); border-color: var(--ekdp-line); color: var(--ekdp-text); font-weight: 600; }
 :where(.ekdp-notifier-host) .nt-tab-count { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--ekdp-hover); color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
@@ -1544,7 +1547,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     const result = await sendToChannel(ch, {
       event: "test",
       title: "Webhook 连接测试",
-      summary: "来自 KimiCode+ Webhook 推送与提示音插件的连通性测试消息。",
+      summary: "来自 KimiCode+ 消息推送与提示音插件的测试消息。",
       sessionId: activeSessionId || "",
       sessionLabel: activeSessionId ? sanitizeSessionLabel(activeSessionId, sessionTitleCache.get(activeSessionId)) : "测试会话",
     });
@@ -1847,6 +1850,12 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       bump("channels");
       return;
     }
+    const isExisting = state.config.channels.some(item => item.id === checked.channel.id);
+    if (!isExisting && state.config.channels.length >= MAX_CHANNELS) {
+      state.channelFormError = `最多支持配置 ${MAX_CHANNELS} 个推送渠道，请先删除不需要的渠道再新增。`;
+      bump("channels");
+      return;
+    }
     if (!state.vaultLoaded) {
       await refreshVaultStatus();
       if (disposed) return;
@@ -2075,12 +2084,12 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
           el(doc, "span", { class: "nt-head-icon" }, [createSvg(doc, ICONS.bell, 16)]),
           el(doc, "div", { class: "nt-title-wrap" }, [
             el(doc, "div", { class: "nt-title-row" }, [
-              el(doc, "h2", { class: "nt-title", text: "Webhook 推送与提示音" }),
+              el(doc, "h2", { class: "nt-title", text: "消息推送与提示音" }),
               el(doc, "span", { class: `nt-pill ${pillClass}`, role: "status", text: pillText }),
             ]),
             el(doc, "span", {
               class: "nt-sub",
-              text: "多渠道 HTTPS 外推 · 精细过滤 · 自定义 Blob 提示音",
+              text: "推到飞书、钉钉、手机，或播放自定义铃声",
             }),
           ]),
         ]),
@@ -2314,7 +2323,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       } else if (draft.type === "custom") {
         fields.push(
           el(doc, "div", { class: "nt-field" }, [
-            el(doc, "span", { class: "nt-label", text: "标准 JSON 载荷结构" }),
+            el(doc, "span", { class: "nt-label", text: "发送给接口的示例数据" }),
             el(doc, "pre", {
               class: "nt-code",
               text: JSON.stringify({
@@ -2376,7 +2385,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       return el(doc, "div", { class: "nt-card is-editor" }, [
         el(doc, "div", { class: "nt-sec-head" }, [
           el(doc, "strong", { text: isNew ? "新增推送渠道" : `编辑渠道：${draft.name || "未命名"}` }),
-          el(doc, "span", { class: "nt-sec-sub", text: "出站经核心 netproxy 校验 TLS 与 SSRF" }),
+          el(doc, "span", { class: "nt-sec-sub", text: "通过本地加密通道发送，保护你的密钥" }),
         ]),
         ...fields,
       ]);
@@ -2385,7 +2394,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     function renderChannelsPane() {
       const nodes = [
         el(doc, "div", { class: "nt-sec-head" }, [
-          el(doc, "h3", { class: "nt-sec-title", text: "外部 Webhook 渠道" }),
+          el(doc, "h3", { class: "nt-sec-title", text: "推送渠道" }),
           state.channelDraft
             ? null
             : el(doc, "button", {
@@ -2403,8 +2412,8 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       if (state.config.channels.length === 0 && !state.channelDraft) {
         nodes.push(
           el(doc, "div", { class: "nt-empty" }, [
-            el(doc, "strong", { text: "尚未配置外部 Webhook 推送渠道" }),
-            el(doc, "p", { text: "支持飞书、钉钉、Telegram、Bark 与通用 HTTPS Webhook。系统桌面基础弹窗仍由官方设置管理，本插件专注外部外推、精细过滤与自定义提示音。" }),
+            el(doc, "strong", { text: "还没有添加推送渠道" }),
+            el(doc, "p", { text: "支持飞书、钉钉、Telegram、Bark 或自定义地址。添加后，任务跑完、报错或等你确认时就能及时推送到手机或群里。" }),
             el(doc, "div", { class: "nt-actions" }, [
               el(doc, "button", {
                 type: "button",
@@ -2541,7 +2550,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
                 checked: rule.webhook,
                 onChange: e => { void updateEventRule(ev.id, { webhook: e.target.checked }); },
               }),
-              "Webhook 外推",
+              "发手机/群通知",
             ]),
             el(doc, "label", { class: "nt-switch" }, [
               el(doc, "input", {
@@ -2572,7 +2581,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
 
       const filterCard = el(doc, "div", { class: "nt-card" }, [
         el(doc, "div", { class: "nt-sec-head" }, [
-          el(doc, "h3", { class: "nt-sec-title", text: "耗时阈值与防抖过滤" }),
+          el(doc, "h3", { class: "nt-sec-title", text: "防刷屏设置" }),
         ]),
         el(doc, "div", { class: "nt-grid2" }, [
           filterField(fDraft, "minTurnDurationSec", "回合完成最小耗时（秒）", "number", { min: "0", max: "3600" }),
@@ -2625,8 +2634,8 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
 
       rulesPane.replaceChildren(
         el(doc, "div", { class: "nt-sec-head" }, [
-          el(doc, "h3", { class: "nt-sec-title", text: "分事件推送与提示音策略" }),
-          el(doc, "span", { class: "nt-sec-sub", text: "4 类核心事件" }),
+          el(doc, "h3", { class: "nt-sec-title", text: "哪些情况需要提醒" }),
+          el(doc, "span", { class: "nt-sec-sub", text: "4 类提醒场景" }),
         ]),
         ...eventCards,
         filterCard,
@@ -2671,8 +2680,8 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
 
       const builtinCard = el(doc, "div", { class: "nt-card" }, [
         el(doc, "div", { class: "nt-sec-head" }, [
-          el(doc, "h3", { class: "nt-sec-title", text: "内置合成提示音（Web Audio）" }),
-          el(doc, "span", { class: "nt-sec-sub", text: "零外部依赖" }),
+          el(doc, "h3", { class: "nt-sec-title", text: "内置提示音" }),
+          el(doc, "span", { class: "nt-sec-sub", text: "即开即用" }),
         ]),
         el(doc, "div", { class: "nt-list" }, BUILTIN_SOUNDS.filter(s => s.id !== "none").map(sound => (
           el(doc, "div", { class: "nt-row" }, [
@@ -2707,7 +2716,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
       const blobChildren = [
         fileInput,
         el(doc, "div", { class: "nt-sec-head" }, [
-          el(doc, "h3", { class: "nt-sec-title", text: "自定义音频库（独立 Blob 存储）" }),
+          el(doc, "h3", { class: "nt-sec-title", text: "我的自定义铃声" }),
           el(doc, "button", {
             type: "button",
             class: "nt-btn is-primary is-xs",
@@ -2718,27 +2727,27 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
         el(doc, "div", { class: "nt-sec-head" }, [
           el(doc, "span", {
             class: "nt-sec-sub",
-            text: `存储配额：${formatBytes(state.blobs.totalBytes)} / ${formatBytes(quotaBytes)}（${usedPct}%）`,
+            text: `已用空间：${formatBytes(state.blobs.totalBytes)} / ${formatBytes(quotaBytes)}（${usedPct}%）`,
           }),
-          el(doc, "span", { class: "nt-sec-sub", text: `${state.blobs.items.length} 个音频` }),
+          el(doc, "span", { class: "nt-sec-sub", text: `${state.blobs.items.length} 个铃声` }),
         ]),
-        el(doc, "div", { class: "nt-quota-bar", "aria-label": "Blob 配额占用" }, [
+        el(doc, "div", { class: "nt-quota-bar", "aria-label": "自定义铃声存储空间" }, [
           el(doc, "div", { class: `nt-quota-fill ${fillClass}`, style: `width:${usedPct}%` }),
         ]),
-        el(doc, "p", { class: "nt-hint", text: "支持 .mp3 / .wav / .ogg / .webm / .m4a，单文件 ≤ 8 MiB，总配额 32 MiB；导入后可在「规则」页绑定到任意事件。" }),
+        el(doc, "p", { class: "nt-hint", text: "支持 mp3 / wav / ogg / webm / m4a，单个 ≤ 8 MB，总空间 32 MB；导入后可在「规则」页绑定到任意提醒。" }),
       ];
 
       if (!state.blobs.supported) {
         blobChildren.push(
-          el(doc, "div", { class: "nt-test-res is-error", text: "未检测到 storage:blob 能力，无法管理自定义音频。" }),
+          el(doc, "div", { class: "nt-test-res is-error", text: "当前环境暂不支持保存自定义铃声。" }),
         );
       } else if (state.blobs.loading && state.blobs.items.length === 0) {
-        blobChildren.push(el(doc, "p", { class: "nt-hint", text: "正在加载自定义音频库…" }));
+        blobChildren.push(el(doc, "p", { class: "nt-hint", text: "正在加载自定义铃声…" }));
       } else if (state.blobs.items.length === 0) {
         blobChildren.push(
           el(doc, "div", { class: "nt-empty" }, [
-            el(doc, "strong", { text: "暂未导入自定义音频" }),
-            el(doc, "p", { text: "点击上方「导入本地音频」上传你喜欢的提示音文件，支持随时试听与删除。" }),
+            el(doc, "strong", { text: "还没有自定义铃声" }),
+            el(doc, "p", { text: "点击上方「导入本地音频」上传喜欢的提示音，支持随时试听与删除。" }),
           ]),
         );
       } else {
@@ -2779,12 +2788,12 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
 
     function renderLogsPane() {
       const head = el(doc, "div", { class: "nt-sec-head" }, [
-        el(doc, "h3", { class: "nt-sec-title", text: `推送与播音审计日志（最近 ${AUDIT_LIMIT} 条）` }),
+        el(doc, "h3", { class: "nt-sec-title", text: `提醒与推送记录（最近 ${AUDIT_LIMIT} 条）` }),
         el(doc, "button", {
           type: "button",
           class: "nt-btn is-ghost is-xs",
           disabled: state.auditLog.length === 0,
-          text: "清空日志",
+          text: "清空记录",
           onClick: () => { void clearAuditLog(); },
         }),
       ]);
@@ -2793,8 +2802,8 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
         logsPane.replaceChildren(
           head,
           el(doc, "div", { class: "nt-empty" }, [
-            el(doc, "strong", { text: "暂无推送与播音记录" }),
-            el(doc, "p", { text: "发送测试推送或触发会话事件后，这里会记录时间、事件、脱敏目标渠道与执行结果。" }),
+            el(doc, "strong", { text: "还没有提醒记录" }),
+            el(doc, "p", { text: "点右上角「测试推送」或触发对话提醒后，这里会记录触发时间、目标渠道与发送结果。" }),
           ]),
         );
         return;
@@ -2910,7 +2919,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
 
     if (ctx?.rightPanel?.mount) {
       activePanelHandle = ctx.rightPanel.mount({
-        title: "Webhook 推送",
+        title: "消息推送",
         render: element => renderSurface(element, { surface: "right-panel" }),
       });
     }
@@ -2918,7 +2927,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     if (ctx?.entry?.add) {
       entryHandle = ctx.entry.add({
         id: "notifier-panel",
-        title: "Webhook 推送",
+        title: "消息推送",
         icon: BELL_ICON_PATH,
         open: () => openPanel("channels"),
       });
@@ -2927,7 +2936,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
     if (ctx?.commands?.register) {
       try {
         await ctx.commands.register(COMMAND_OPEN, {
-          title: "打开 Webhook 推送与提示音设置",
+          title: "打开消息推送与提示音设置",
           run: () => {
             openPanel("channels");
             return { opened: Boolean(activePanelHandle) };
@@ -2940,7 +2949,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true } = {}) {
 
       try {
         await ctx.commands.register(COMMAND_TEST, {
-          title: "发送测试 Webhook 推送",
+          title: "发送测试推送消息",
           run: () => testAllEnabledChannels(),
         });
         registeredCommands.push(COMMAND_TEST);

@@ -678,6 +678,9 @@ export interface PluginContext {
     openSettings?(tab?: string): Promise<void>;
     openHud?(): Promise<void>;
     closeHud?(): Promise<void>;
+    setAlwaysOnTop?(pinned: boolean): Promise<boolean>;
+    getAlwaysOnTop?(): Promise<boolean>;
+    resizeHud?(height: number): Promise<void>;
   };
   net: {
     fetch(url: string, init?: ProxyRequestInit, callOptions?: BridgeCallOptions): Promise<ProxyResponse>;
@@ -713,7 +716,15 @@ export interface PluginContext {
   mainArea?: { mount(definition: MainAreaDefinition): MainAreaHandle };
   /** A dynamic right-panel tab with a close button. */
   rightPanel?: { mount(definition: RightPanelDefinition): RightPanelHandle };
-  window?: { popout(): Promise<void>; close(): Promise<void>; openHud?(): Promise<void>; closeHud?(): Promise<void> };
+  window?: {
+    popout(): Promise<void>;
+    close(): Promise<void>;
+    openHud?(): Promise<void>;
+    closeHud?(): Promise<void>;
+    setAlwaysOnTop?(pinned: boolean): Promise<boolean>;
+    getAlwaysOnTop?(): Promise<boolean>;
+    resizeHud?(height: number): Promise<void>;
+  };
   layout?: { acquireSidebarCollapse(): Disposable };
   workspace?: {
     worktrees(input: { path: string; includeStatus?: boolean }): Promise<unknown>;

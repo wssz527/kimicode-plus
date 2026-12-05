@@ -1,11 +1,11 @@
 {
   "id": "kimicode-plus.worktree",
-  "name": "Worktree 管家与冲突预警",
-  "version": "1.0.0",
+  "name": "分支冲突提醒",
+  "version": "1.0.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "executionMode": "sandbox",
-  "description": "严格只读的 Git Worktree 全景管家与跨会话文件冲突雷达：自动巡检活跃会话所属工作树与改动文件，提前预警多会话修改同一文件或共用工作树的风险。",
+  "description": "多开对话改代码时，自动检查哪些分支改了同一个文件，提前提醒避免覆盖。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -26,7 +26,7 @@
     "entries": [
       {
         "id": "worktree-panel",
-        "title": "Worktree 管家",
+        "title": "分支冲突",
         "slot": "right-panel",
         "icon": "git-fork"
       }
@@ -34,7 +34,7 @@
     "commands": [
       {
         "id": "kimicode-plus.worktree.open",
-        "title": "打开 Worktree 管家与冲突预警"
+        "title": "打开分支冲突提醒"
       }
     ]
   }

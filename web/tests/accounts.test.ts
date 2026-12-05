@@ -49,9 +49,11 @@ test("account action wrappers send exact action names and payloads", async () =>
 
 test("account switch auth-refresh event bus stays intact in renderer.js while built-in account UI is retired", () => {
   const surface = readFileSync("src/components/SettingsSurface.tsx", "utf8");
+  const catalog = readFileSync("src/lib/pluginCatalog.ts", "utf8");
   assert.equal(surface.includes("AccountsManagerSection"), false, "KimiCode+ should not embed AccountsManagerSection");
   assert.equal(surface.includes("AccountSettingsSection"), false, "KimiCode+ should not embed retired AccountSettingsSection");
-  assert.ok(surface.includes("kimicode-plus.accounts"), "KimiCode+ should guide users to the kimicode-plus.accounts plugin");
+  assert.ok(surface.includes('openSettings("plugins-ekd")'), "KimiCode+ settings should guide users to Plugins -> KimiCode+");
+  assert.ok(catalog.includes("kimicode-plus.accounts"), "KimiCode+ catalog should include the kimicode-plus.accounts plugin");
   const renderer = readFileSync("../internal/desktop/assets/renderer.js", "utf8");
   assert.ok(renderer.includes("refreshOfficialAuth"), "global auth refresh handler must stay intact for account switch events");
   assert.ok(renderer.includes("ekd:account-switched"), "global ekd:account-switched event bus must stay intact");

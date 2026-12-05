@@ -1,10 +1,35 @@
 package plugins
 
-// BundledPlugins used to return the plugin set embedded in the binary. The core
-// no longer embeds any plugin: official plugins install on demand from the
-// signed `plugins-latest` catalog, so the embedded set is permanently empty and
-// the release-restore path never fires. The signature stays so existing callers
-// and tests keep compiling.
+import (
+	"io/fs"
+	"strings"
+
+	"enhancedkimi/internal/pluginpackage"
+)
+
 func BundledPlugins() (map[string]map[string][]byte, error) {
-	return map[string]map[string][]byte{}, nil
+	entries, err := bundledFS.ReadDir(".")
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]map[string][]byte, len(entries))
+	for _, entry := range entries {
+		dir := entry.Name()
+		files := map[string][]byte{}
+		if err := fs.WalkDir(bundledFS, dir, func(name string, item fs.DirEntry, err error) error {
+			if err != nil || item.IsDir() || !pluginpackage.IsRuntimeFile(name) {
+				return err
+			}
+			data, err := bundledFS.ReadFile(name)
+			if err != nil {
+				return err
+			}
+			files[strings.TrimPrefix(name, dir+"/")] = data
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		out["kimicode-plus."+dir] = files
+	}
+	return out, nil
 }

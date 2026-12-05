@@ -82,7 +82,7 @@ type OfficialPluginEntry struct {
 	ArchiveSHA256  string   `json:"archiveSha256"`
 	ContentDigest  string   `json:"contentDigest"`
 	PublishedAt    string   `json:"publishedAt,omitempty"`
-	ReleaseNotes   string   `json:"releaseNotes,omitempty"`
+	ReleaseNotes   string   `json:"releaseNotes"`
 }
 
 // IsValidPluginVersion reports whether a version string matches the strict

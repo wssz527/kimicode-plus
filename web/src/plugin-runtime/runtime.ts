@@ -470,6 +470,9 @@ export interface RuntimeOptions {
     close(): Promise<void>;
     openHud?(pluginId: string): Promise<void>;
     closeHud?(pluginId: string): Promise<void>;
+    setAlwaysOnTop?(pinned: boolean): Promise<boolean>;
+    getAlwaysOnTop?(): Promise<boolean>;
+    resizeHud?(height: number): Promise<void>;
   };
   commandHost?: {
     register(pluginId: string, name: string, token?: string): Promise<unknown>;
@@ -673,7 +676,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
   const docStyleHandles = new Map<Document, UIKitStylesHandle>();
   const activeFloatingLayers = new Set<HTMLElement>();
   const dynamicSlotMounts = new Set<{ slot: SlotName; sync(): void; dispose(): void }>();
-  let floatingZIndexSeq = 9100;
+  let floatingZIndexSeq = 9500;
   let floatingOverlayCount = 0;
   const faultBreaker = options.faultBreaker ?? createFaultBreaker();
   // Command bodies live here, keyed by owner and name. Go owns the registry and
@@ -733,7 +736,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       activeFloatingLayers.delete(el);
       if (floatingOverlayCount <= 0) {
         floatingOverlayCount = 0;
-        floatingZIndexSeq = 9100;
+        floatingZIndexSeq = 9500;
       }
     }
   }
@@ -2306,16 +2309,44 @@ export function createPluginRuntime(options: RuntimeOptions) {
           }
           await options.openSettings(typeof tab === "string" ? tab : "");
         },
-        ...(granted.includes("ui:hud") && options.windowHost?.openHud
+        ...(granted.includes("ui:hud") && options.windowHost
           ? {
-            async openHud() {
-              await bridge.call("ui.hud");
-              await options.windowHost!.openHud!(id);
-            },
-            async closeHud() {
-              await bridge.call("ui.hud");
-              await options.windowHost!.closeHud?.(id);
-            },
+            ...(options.windowHost.openHud
+              ? {
+                async openHud() {
+                  await bridge.call("ui.hud");
+                  await options.windowHost!.openHud!(id);
+                },
+                async closeHud() {
+                  await bridge.call("ui.hud");
+                  await options.windowHost!.closeHud?.(id);
+                },
+              }
+              : {}),
+            ...(options.windowHost.setAlwaysOnTop
+              ? {
+                async setAlwaysOnTop(pinned: boolean) {
+                  await bridge.call("ui.hud");
+                  return await options.windowHost!.setAlwaysOnTop!(Boolean(pinned));
+                },
+              }
+              : {}),
+            ...(options.windowHost.getAlwaysOnTop
+              ? {
+                async getAlwaysOnTop() {
+                  await bridge.call("ui.hud");
+                  return await options.windowHost!.getAlwaysOnTop!();
+                },
+              }
+              : {}),
+            ...(options.windowHost.resizeHud
+              ? {
+                async resizeHud(height: number) {
+                  await bridge.call("ui.hud");
+                  await options.windowHost!.resizeHud!(height);
+                },
+              }
+              : {}),
           }
           : {}),
       },
@@ -2465,16 +2496,44 @@ export function createPluginRuntime(options: RuntimeOptions) {
             await options.windowHost!.popout(id);
           },
           close: () => options.windowHost!.close(),
-          ...(granted.includes("ui:hud") && options.windowHost.openHud
+          ...(granted.includes("ui:hud")
             ? {
-              async openHud() {
-                await bridge.call("ui.hud");
-                await options.windowHost!.openHud!(id);
-              },
-              async closeHud() {
-                await bridge.call("ui.hud");
-                await options.windowHost!.closeHud?.(id);
-              },
+              ...(options.windowHost.openHud
+                ? {
+                  async openHud() {
+                    await bridge.call("ui.hud");
+                    await options.windowHost!.openHud!(id);
+                  },
+                  async closeHud() {
+                    await bridge.call("ui.hud");
+                    await options.windowHost!.closeHud?.(id);
+                  },
+                }
+                : {}),
+              ...(options.windowHost.setAlwaysOnTop
+                ? {
+                  async setAlwaysOnTop(pinned: boolean) {
+                    await bridge.call("ui.hud");
+                    return await options.windowHost!.setAlwaysOnTop!(Boolean(pinned));
+                  },
+                }
+                : {}),
+              ...(options.windowHost.getAlwaysOnTop
+                ? {
+                  async getAlwaysOnTop() {
+                    await bridge.call("ui.hud");
+                    return await options.windowHost!.getAlwaysOnTop!();
+                  },
+                }
+                : {}),
+              ...(options.windowHost.resizeHud
+                ? {
+                  async resizeHud(height: number) {
+                    await bridge.call("ui.hud");
+                    await options.windowHost!.resizeHud!(height);
+                  },
+                }
+                : {}),
             }
             : {}),
         }

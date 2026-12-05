@@ -352,15 +352,15 @@
 }
 
 .ekds-plugins {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 14px;
   min-width: 0;
-  color: var(--ekds-text, var(--color-text, inherit));
+  color: var(--ekds-text, var(--color-text, var(--ink, inherit)));
 }
 
-/* These rows are scoped to the settings surfaces: the same component also
-   renders the standalone 增强插件 page, which keeps its card affordance. */
+/* Panels & inputs inside embedded settings surface */
 :is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .panel {
   border: var(--ekds-hairline, 1px solid var(--color-line, transparent));
   border-radius: var(--ekds-radius, 12px);
@@ -371,110 +371,688 @@
   color: var(--ekds-text, var(--color-text, inherit));
 }
 
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins ul.plugin-list {
+:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .input {
+  height: 32px;
+  padding: 0 10px;
+  border: var(--ekds-hairline, 1px solid var(--color-line, rgba(128, 128, 128, 0.28)));
+  border-radius: 8px;
+  background: var(--ekds-bg, var(--color-bg, transparent));
+  color: var(--ekds-text, var(--color-text, inherit));
+  font: 12.5px/1.4 var(--font-ui, var(--font-sans, system-ui, sans-serif));
+}
+
+:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .input:focus-visible {
+  outline: none;
+  box-shadow: var(--ekds-ring, 0 0 0 2px var(--color-accent, #2563eb));
+}
+
+/* --- Top single-row toolbar & category pills ----------------------------- */
+
+.plugins-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.plugins-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.plugins-summary {
+  font-size: 12px;
+  color: var(--ekds-muted, var(--color-text-secondary, var(--ink-muted, inherit)));
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.plugins-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--ekds-line, var(--color-line, var(--line)));
+  background: color-mix(in srgb, var(--ekds-muted, #888) 7%, transparent);
+}
+
+.plugins-pill {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ekds-muted, var(--color-text-secondary, var(--ink-muted)));
+  font: 500 11.5px/1 var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.plugins-pill:hover {
+  color: var(--ekds-text, var(--color-text, var(--ink-strong)));
+}
+
+.plugins-pill.is-active {
+  background: var(--ekds-surface, var(--color-surface, var(--surface-raised)));
+  color: var(--ekds-text, var(--color-text, var(--ink-strong)));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.plugins-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}
+
+.plugins-tool-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ekds-line, var(--color-line, var(--line)));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ekds-text, var(--color-text, var(--ink)));
+  font: 500 12px/1 var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.plugins-tool-btn:hover:not(:disabled) {
+  background: var(--ekds-hover, var(--color-hover, rgba(128, 128, 128, 0.1)));
+}
+
+.plugins-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.plugins-tool-btn:focus-visible,
+.plugins-pill:focus-visible,
+.plugins-cat-pill:focus-visible {
+  outline: none;
+  box-shadow: var(--ekds-ring, 0 0 0 2px var(--color-accent, var(--accent)));
+}
+
+.plugin-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ekds-accent, var(--color-accent, var(--accent, #2563eb)));
+  flex: none;
+}
+
+.plugins-cat-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.plugins-cat-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.plugins-cat-pill {
+  flex: none;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid var(--ekds-line, var(--color-line, var(--line)));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ekds-muted, var(--color-text-secondary, var(--ink-muted)));
+  font: 500 12px/1 var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.plugins-cat-pill:hover {
+  background: var(--ekds-hover, var(--color-hover, rgba(128, 128, 128, 0.08)));
+  color: var(--ekds-text, var(--color-text, var(--ink-strong)));
+}
+
+.plugins-cat-pill.is-active {
+  border-color: color-mix(in srgb, var(--ekds-accent, var(--accent, #2563eb)) 42%, transparent);
+  background: color-mix(in srgb, var(--ekds-accent, var(--accent, #2563eb)) 12%, transparent);
+  color: var(--ekds-accent, var(--accent, #2563eb));
+}
+
+/* --- 5-Group Catalog & Two-Column Card Grid ------------------------------ */
+
+.plugin-groups {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 18px;
+  min-width: 0;
+}
+
+.plugin-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plugin-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.plugin-group-head h3 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ekds-muted, var(--color-text-secondary, var(--ink-muted)));
+  letter-spacing: 0.01em;
+}
+
+.plugin-group-count {
+  font-size: 11px;
+  color: var(--ekds-faint, var(--color-text-faint, var(--ink-faint)));
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
-  overflow: hidden;
-  border: var(--ekds-hairline, 1px solid var(--color-line, transparent));
-  border-radius: var(--ekds-radius, 14px);
-  background: var(--ekds-surface, var(--color-surface, transparent));
 }
 
-/* A row is a list item, not a card: the left side stays the hit target and a
-   sibling quick toggle sits at the trailing edge instead of wrapping under it. */
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-list > li.plugin {
+@container (max-width: 560px) {
+  .plugin-card-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.plugin-card {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  border: 0;
-  border-top: var(--ekds-hairline, 1px solid var(--color-line, transparent));
-  border-radius: 0;
-  background: transparent;
-  transition: background 120ms ease;
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-list > li.plugin:first-child {
-  border-top: 0;
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-list > li.plugin:hover {
-  background: var(--ekds-hover, var(--color-hover, rgba(128, 128, 128, 0.08)));
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-list > li.plugin.muted {
-  background: transparent;
-  color: var(--ekds-muted, var(--color-text-secondary, inherit));
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-list > li.plugin.muted:hover {
-  background: var(--ekds-hover, var(--color-hover, rgba(128, 128, 128, 0.08)));
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-open {
-  flex: 1 1 auto;
-  min-width: 0;
-  width: auto;
-  align-items: center;
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-row-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: flex-end;
+  flex-direction: column;
   gap: 8px;
-  margin-left: auto;
-  white-space: nowrap;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--ekds-line, var(--color-line, var(--line)));
+  border-radius: 12px;
+  background: var(--ekds-surface, var(--color-surface, var(--surface-raised)));
+  transition: background 120ms ease, border-color 120ms ease;
 }
 
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-line {
+.plugin-card.is-clickable {
+  cursor: pointer;
+}
+
+.plugin-card.is-clickable:hover {
+  border-color: color-mix(in srgb, var(--ekds-text, currentColor) 20%, var(--ekds-line, var(--line)));
+  background: color-mix(in srgb, var(--ekds-hover, rgba(128, 128, 128, 0.08)) 65%, var(--ekds-surface, var(--surface-raised)));
+}
+
+.plugin-card.is-clickable:focus-visible {
+  outline: none;
+  box-shadow: var(--ekds-ring, 0 0 0 2px var(--color-accent, var(--accent)));
+}
+
+.plugin-card.is-faulted {
+  border-color: color-mix(in srgb, var(--color-danger, var(--danger, #c64b52)) 42%, var(--ekds-line, var(--line)));
+}
+
+.plugin-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.plugin-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
   flex: 1 1 auto;
+}
+
+.plugin-card-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--ekds-muted, #888) 11%, transparent);
+  color: var(--ekds-muted, var(--color-text-secondary, var(--ink-muted)));
+  flex: none;
+}
+
+.plugin-card.is-enabled .plugin-card-icon {
+  background: color-mix(in srgb, var(--ekds-accent, var(--accent, #2563eb)) 12%, transparent);
+  color: var(--ekds-accent, var(--accent, #2563eb));
+}
+
+.plugin-card.is-faulted .plugin-card-icon {
+  background: color-mix(in srgb, var(--color-danger, var(--danger, #c64b52)) 14%, transparent);
+  color: var(--color-danger, var(--danger, #c64b52));
+}
+
+.plugin-card-name {
   min-width: 0;
-  gap: 3px;
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-line strong {
-  color: var(--ekds-text, var(--color-text, inherit));
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-line .num {
-  color: var(--ekds-faint, var(--color-text-faint, inherit));
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-desc {
-  min-width: 0;
-  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ekds-text, var(--color-text, var(--ink-strong)));
   overflow: hidden;
-  color: var(--ekds-muted, var(--color-text-secondary, inherit));
-  font-size: 12px;
-  line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-tag {
+.plugin-card-badge {
   display: inline-flex;
-  flex: none;
   align-items: center;
-  padding: 0 7px;
-  border: 1px solid var(--ekds-line, var(--color-line, transparent));
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
   border-radius: 999px;
-  color: var(--ekds-muted, var(--color-text-secondary, inherit));
-  font-size: 11px;
-  line-height: 1.65;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
 }
 
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-tag.is-update {
-  border-color: color-mix(in srgb, var(--ekds-accent, #2563eb) 36%, transparent);
-  background: color-mix(in srgb, var(--ekds-accent, #2563eb) 11%, transparent);
-  color: var(--ekds-accent, #2563eb);
+.plugin-card-badge.is-update {
+  background: color-mix(in srgb, var(--ekds-accent, var(--accent, #2563eb)) 14%, transparent);
+  color: var(--ekds-accent, var(--accent, #2563eb));
+}
+
+.plugin-card-badge.is-error {
+  background: color-mix(in srgb, var(--color-danger, var(--danger, #c64b52)) 14%, transparent);
+  color: var(--color-danger, var(--danger, #c64b52));
+}
+
+.plugin-card-control {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.plugin-card-control .toggle {
+  padding: 0;
+}
+
+.plugin-card-control .toggle-track {
+  width: 36px;
+  height: 20px;
+}
+
+.plugin-card-control .toggle-knob {
+  width: 14px;
+  height: 14px;
+  inset: 3px auto auto 3px;
+}
+
+.plugin-card-control .toggle input:checked + .toggle-track .toggle-knob {
+  transform: translateX(16px);
+}
+
+.plugin-card-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--ekds-line, var(--color-line, var(--line)));
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ekds-text, var(--color-text, var(--ink)));
+  font: 500 12px/1 var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.plugin-card-action:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ekds-accent, var(--accent, #2563eb)) 48%, transparent);
+  background: color-mix(in srgb, var(--ekds-accent, var(--accent, #2563eb)) 10%, transparent);
+  color: var(--ekds-accent, var(--accent, #2563eb));
+}
+
+.plugin-card-action:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.plugin-card-action:focus-visible {
+  outline: none;
+  box-shadow: var(--ekds-ring, 0 0 0 2px var(--color-accent, var(--accent)));
+}
+
+.plugin-card-desc {
+  margin: 0;
+  color: var(--ekds-muted, var(--color-text-secondary, var(--ink-muted)));
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 3em;
+}
+
+.plugin-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 2px;
+  min-width: 0;
+}
+
+.plugin-card-entry {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ekds-faint, var(--color-text-faint, var(--ink-faint)));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-card-link {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ekds-muted, var(--color-text-secondary, var(--ink-muted)));
+  font: 500 11.5px/1.4 var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.plugin-card-link:hover {
+  color: var(--ekds-text, var(--color-text, var(--ink-strong)));
+}
+
+.plugin-card-link.is-update {
+  color: var(--ekds-accent, var(--accent, #2563eb));
+}
+
+.plugin-card-link.is-update:hover {
+  text-decoration: underline;
+}
+
+/* --- Cold-start translucent pulsing skeleton cards ----------------------- */
+
+.plugin-card-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--ekds-line, var(--color-line, rgba(128, 128, 128, 0.16)));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ekds-muted, #888) 8%, transparent);
+  min-height: 116px;
+  animation: plugin-skel-pulse 1.5s ease-in-out infinite;
+}
+
+.plugin-skel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.plugin-skel-bar {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ekds-muted, #888) 16%, transparent);
+}
+
+.plugin-skel-bar.is-title {
+  width: 46%;
+  height: 14px;
+}
+
+.plugin-skel-bar.is-pill {
+  width: 44px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+.plugin-skel-bar.is-line {
+  width: 92%;
+}
+
+.plugin-skel-bar.is-short {
+  width: 64%;
+  height: 10px;
+}
+
+@keyframes plugin-skel-pulse {
+  0%, 100% {
+    opacity: 0.9;
+  }
+  50% {
+    opacity: 0.48;
+  }
+}
+
+/* --- Toast with optional settings link ----------------------------------- */
+
+.plugin-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.plugin-toast-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.plugin-toast-link {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--success, #27865a) 42%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 500 11.5px/1.4 var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  cursor: pointer;
+}
+
+.plugin-toast-link:hover {
+  background: color-mix(in srgb, var(--success, #27865a) 14%, transparent);
+}
+
+/* --- Centered lightweight confirmation modal ----------------------------- */
+
+.plugin-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--ekdp-z-modal, 9500);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(2px);
+}
+
+.plugin-modal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(380px, calc(100vw - 32px));
+  max-height: min(82vh, 540px);
+  overflow-y: auto;
+  padding: 20px;
+  border: 1px solid var(--ekds-line, var(--color-line, var(--line)));
+  border-radius: 14px;
+  background: var(--ekds-surface, var(--color-surface-elevated, var(--surface-raised)));
+  color: var(--ekds-text, var(--color-text, var(--ink)));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+}
+
+.plugin-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.plugin-modal-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ekds-accent, var(--accent, #2563eb)) 12%, transparent);
+  color: var(--ekds-accent, var(--accent, #2563eb));
+  flex: none;
+}
+
+.plugin-modal-icon.is-danger {
+  background: color-mix(in srgb, var(--color-danger, var(--danger, #c64b52)) 14%, transparent);
+  color: var(--color-danger, var(--danger, #c64b52));
+}
+
+.plugin-modal-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plugin-modal-heading h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ekds-text, var(--color-text, var(--ink-strong)));
+}
+
+.plugin-modal-sub {
+  font-size: 11.5px;
+  color: var(--ekds-faint, var(--color-text-faint, var(--ink-faint)));
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-modal-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ekds-text, var(--color-text, var(--ink)));
+}
+
+.plugin-modal-entry {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ekds-muted, #888) 9%, transparent);
+  color: var(--ekds-text, var(--color-text, var(--ink)));
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.plugin-modal-entry strong {
   font-weight: 500;
+  color: var(--ekds-muted, var(--color-text-secondary, var(--ink-muted)));
+  flex: none;
+}
+
+.plugin-modal-notes {
+  margin: 0;
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--ekds-line, var(--color-line, var(--line)));
+  background: color-mix(in srgb, var(--ekds-muted, #888) 6%, transparent);
+  color: var(--ekds-text, var(--color-text, var(--ink)));
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.plugin-modal-trust {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ekds-faint, var(--color-text-faint, var(--ink-faint)));
+}
+
+.plugin-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* --- Detail page styles -------------------------------------------------- */
+
+.plugin-detail-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ekds-line, var(--color-line, var(--line)));
+  background: color-mix(in srgb, var(--ekds-muted, #888) 7%, transparent);
+  font-size: 12.5px;
+  color: var(--ekds-text, var(--color-text, var(--ink)));
+}
+
+.plugin-detail-entry strong {
+  color: var(--ekds-muted, var(--color-text-secondary, var(--ink-muted)));
+  font-weight: 500;
+  flex: none;
+}
+
+.plugin-disclosure-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.plugin-disclosure-chevron {
+  flex: none;
+  color: var(--ekds-faint, var(--color-text-faint, var(--ink-faint)));
+  transition: transform 150ms ease, color 150ms ease;
+}
+
+.plugin-details-disclosure[open] > summary .plugin-disclosure-chevron {
+  transform: rotate(180deg);
+  color: var(--ekds-text, var(--color-text, var(--ink-strong)));
 }
 
 :is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-update-card {
@@ -521,12 +1099,6 @@
   white-space: pre-wrap;
 }
 
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-update-consent {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
 .ekds-row-actions {
   display: inline-flex;
   align-items: center;
@@ -537,14 +1109,6 @@
 :is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-glyph {
   background: color-mix(in srgb, var(--ekds-muted, #888) 12%, transparent);
   color: var(--ekds-muted, var(--color-text-secondary, inherit));
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-chevron {
-  color: var(--ekds-faint, var(--color-text-faint, inherit));
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-open:hover .plugin-chevron {
-  color: var(--ekds-text, var(--color-text, inherit));
 }
 
 :is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugins-detail-head h2,
@@ -577,21 +1141,6 @@
 
 :is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .plugin-details-body {
   border-top: var(--ekds-hairline, 1px solid var(--color-line, transparent));
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .input {
-  height: 32px;
-  padding: 0 10px;
-  border: var(--ekds-hairline, 1px solid var(--color-line, rgba(128, 128, 128, 0.28)));
-  border-radius: 8px;
-  background: var(--ekds-bg, var(--color-bg, transparent));
-  color: var(--ekds-text, var(--color-text, inherit));
-  font: 12.5px/1.4 var(--font-ui, var(--font-sans, system-ui, sans-serif));
-}
-
-:is(.ekd-surface-settings-plugins, .ekds) .ekds-plugins .input:focus-visible {
-  outline: none;
-  box-shadow: var(--ekds-ring, 0 0 0 2px var(--color-accent, #2563eb));
 }
 
 .ekds-plugins .notice-error .notice-copy p {
@@ -627,61 +1176,16 @@
   overflow-wrap: anywhere;
 }
 
-.plugin-catalog-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 16px;
-}
-
-.plugin-catalog-head {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.plugin-catalog-head h3 {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ekds-text, var(--color-text, inherit));
-}
-
-.plugin-catalog-head p {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ekds-muted, var(--color-text-secondary, inherit));
-}
-
-.plugin-catalog-item {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.plugin-catalog-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 10px 14px;
-  box-sizing: border-box;
-}
-
-.plugin-catalog-main {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.plugin-catalog-reason {
-  color: var(--warning, #e3b654);
-}
-
-.plugin-catalog-confirm {
-  margin: 0 14px 12px;
+@media (prefers-reduced-motion: reduce) {
+  .plugin-card-skeleton {
+    animation: none;
+  }
+  .plugin-disclosure-chevron,
+  .plugin-card,
+  .plugin-card-action,
+  .plugins-pill,
+  .plugins-cat-pill,
+  .plugins-tool-btn {
+    transition: none;
+  }
 }

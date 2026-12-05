@@ -95,6 +95,9 @@ type UpdateItem struct {
 	Installed        bool     `json:"installed"`
 	InstallAvailable bool     `json:"installAvailable"`
 	Description      string   `json:"description,omitempty"`
+	Category         string   `json:"category,omitempty"`
+	EntryHint        string   `json:"entryHint,omitempty"`
+	DefaultInstalled bool     `json:"defaultInstalled,omitempty"`
 	Capabilities     []string `json:"capabilities,omitempty"`
 	APIVersion       int      `json:"apiVersion,omitempty"`
 }
@@ -345,6 +348,7 @@ func (m *Manager) UpdateStatus() UpdateStatus {
 	}
 	m.mu.Unlock()
 	safe := m.safe()
+	offlineCatalog := m.OfficialCatalogEntries()
 
 	installedIDs := make(map[string]bool, len(installed))
 	for _, item := range installed {
@@ -382,7 +386,7 @@ func (m *Manager) UpdateStatus() UpdateStatus {
 	// official catalog offers first installs too. The entries carry no archive
 	// metadata, so applying one still requires a signed-catalog check first.
 	if catalog == nil || len(catalog.AllPlugins()) == 0 {
-		for _, entry := range m.OfficialCatalogEntries() {
+		for _, entry := range offlineCatalog {
 			if installedIDs[entry.ID] {
 				continue
 			}
@@ -390,6 +394,14 @@ func (m *Manager) UpdateStatus() UpdateStatus {
 				continue
 			}
 			item := m.evaluateOfflineEntry(entry, host, safe)
+			out.Items[entry.ID] = item
+		}
+	}
+	for _, entry := range offlineCatalog {
+		if item, ok := out.Items[entry.ID]; ok {
+			item.Category = entry.Category
+			item.EntryHint = entry.EntryHint
+			item.DefaultInstalled = entry.DefaultInstalled
 			out.Items[entry.ID] = item
 		}
 	}

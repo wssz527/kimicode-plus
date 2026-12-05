@@ -37,7 +37,7 @@ import (
 	bundledPlugins "enhancedkimi/plugins"
 )
 
-var Version = "0.2.15"
+var Version = "0.2.16"
 
 type Module struct {
 	ID      string `json:"id"`
@@ -197,10 +197,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 			db,
 			cfg.Safe,
 			plugins.WithDataDir(native.DataDir),
-			// The slim core embeds no plugin bytes: official plugins install on
-			// demand from the signed plugins-latest catalog. The compiled digest
-			// sets keep upgraded installs privileged while offline and the catalog
-			// metadata offers first installs before any network check.
+			plugins.WithBundled(bundledPlugins.BundledPlugins),
 			plugins.WithOfficialSets(bundledPlugins.OfficialDigestSets),
 			plugins.WithOfficialCatalog(func() []plugins.OfficialCatalogEntry {
 				entries := bundledPlugins.OfficialCatalog()
@@ -216,6 +213,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 						HostVersions:   append([]string(nil), entry.HostVersions...),
 						Capabilities:   append([]string(nil), entry.Capabilities...),
 						Recommended:    entry.Recommended,
+						Category:       entry.Category, EntryHint: entry.EntryHint, DefaultInstalled: entry.DefaultInstalled,
 					}
 				}
 				return out
@@ -249,8 +247,9 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				s.UseEnableGate(monitorMig)
 				app.monitorMigration = monitorMig
 			}
-			// No plugin bytes ship in the binary any more, so there is nothing to
-			// release on startup; installs arrive through the signed catalog.
+			if native.DataDir != "" {
+				return s.ReleaseBundledOnStartup(context.Background())
+			}
 		}
 		return e
 	})

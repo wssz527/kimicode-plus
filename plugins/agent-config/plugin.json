@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.agent-config",
-  "name": "智能体与权限配置",
-  "version": "1.0.0",
+  "name": "子代理与权限",
+  "version": "1.0.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "管理子代理模型池与优先级排序、子代理超时与单轮最大步数、工具权限规则以及危险命令防护，通过带版本校验的受控原语安全写入配置。",
+  "description": "设置子代理的模型顺序、运行步数上限，以及危险命令的拦截规则。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],
@@ -24,7 +24,7 @@
     "commands": [
       {
         "id": "kimicode-plus.agent-config.open",
-        "title": "打开智能体与权限配置"
+        "title": "打开子代理与权限配置"
       }
     ]
   }

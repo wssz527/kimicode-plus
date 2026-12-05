@@ -85,7 +85,7 @@ func runPackage(args []string) error {
 	keyEnv := fs.String("key-env", "PLUGIN_SIGNING_PRIVATE_KEY", "Environment variable holding base64 Ed25519 private seed")
 	keyFile := fs.String("key-file", "", "Optional file holding base64 Ed25519 private seed (overrides --key-env)")
 	minCore := fs.String("min-core", "", "Minimum KimiCode+ core version required by these plugin packages")
-	notes := fs.String("notes", "", "Release notes attached to catalog entries")
+	notes := fs.String("notes", "", "Release notes for a newly packaged host UI")
 	publishedAt := fs.String("published-at", "", "RFC3339 timestamp for publishedAt/generatedAt (defaults to current UTC time)")
 	hostUIDir := fs.String("host-ui-dir", "", "Optional directory containing the host UI enhancement package (renderer.js, provider_enhance.js, host/enhancement.js, host/enhancement.css)")
 	hostUIVersion := fs.String("host-ui-version", "", "Version recorded for the host UI package (required with --host-ui-dir)")
@@ -103,7 +103,7 @@ func runPackage(args []string) error {
 	if stamp == "" {
 		stamp = time.Now().UTC().Format(time.RFC3339)
 	}
-	bundled, err := bundledPlugins.LoadDiskPlugins(*pluginsDir)
+	bundled, pluginNotes, err := bundledPlugins.LoadDiskPluginsWithNotes(*pluginsDir)
 	if err != nil {
 		return fmt.Errorf("load official plugins from %s: %w", *pluginsDir, err)
 	}
@@ -131,7 +131,7 @@ func runPackage(args []string) error {
 			return err
 		}
 	}
-	if err := packagePlugins(bundled, hostUI, *outDir, strings.TrimSpace(*keyID), privKey, strings.TrimSpace(*minCore), strings.TrimSpace(*notes), stamp); err != nil {
+	if err := packagePlugins(bundled, hostUI, *outDir, strings.TrimSpace(*keyID), privKey, strings.TrimSpace(*minCore), pluginNotes, stamp); err != nil {
 		return err
 	}
 	fmt.Printf("Packaged %d official plugins into %s\n", len(bundled), *outDir)
@@ -466,7 +466,7 @@ func packagePlugins(
 	keyID string,
 	privKey ed25519.PrivateKey,
 	minCore string,
-	notes string,
+	notes map[string]string,
 	publishedAt string,
 ) error {
 	if len(bundled) == 0 {
@@ -534,7 +534,7 @@ func packagePlugins(
 			ArchiveSHA256:  hex.EncodeToString(archiveSum[:]),
 			ContentDigest:  contentDigest,
 			PublishedAt:    publishedAt,
-			ReleaseNotes:   notes,
+			ReleaseNotes:   notes[id],
 		}
 		if legacyCompat {
 			legacyEntries = append(legacyEntries, entry)

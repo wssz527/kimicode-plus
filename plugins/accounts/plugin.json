@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.accounts",
-  "name": "多账号管理",
-  "version": "1.1.0",
+  "name": "多账号切换",
+  "version": "1.1.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "管理多个 Kimi Code 账号与周期额度，支持忙碌预检、原子安全切号，以及 429 撞限时经确认切号并续跑。",
+  "description": "同时登录多个账号并看剩余额度，撞限时一键切号接着跑当前任务。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],

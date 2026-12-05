@@ -1,9 +1,9 @@
 {
   "id": "kimicode-plus.monitor",
   "name": "Monitor",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "apiVersion": 1,
-  "description": "复刻自 kimi-code-monitor 桌面版的模块化侧边栏：Rive 蓝球形象、5h 与每周额度条、加油包与外部供应商余额、每日用量与会话逐轮统计、三区拖拽与迷你模式。",
+  "description": "在左侧栏底部常驻显示 5 小时/每周额度、每日用量和外部余额。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],

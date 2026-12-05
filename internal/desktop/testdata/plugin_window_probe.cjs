@@ -1,3 +1,4 @@
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const Module = require('node:module');
@@ -60,6 +61,8 @@ class FakeWindow {
     this.destroyed = false;
     this.listeners = new Map();
     this.alwaysOnTopArgs = null;
+    this.focusCalls = [];
+    this.bounds = { x: options.x ?? 10, y: options.y ?? 10, width: options.width ?? 640, height: options.height ?? 840 };
     this.contentView = {
       added: [], removed: [],
       addChildView: view => this.contentView.added.push(view),
@@ -69,13 +72,19 @@ class FakeWindow {
   }
   on(event, handler) { this.listeners.set(event, handler); }
   setAlwaysOnTop(flag, level) { this.alwaysOnTopArgs = { flag, level }; }
+  isAlwaysOnTop() { return this.alwaysOnTopArgs?.flag ?? this.options.alwaysOnTop; }
   setVisibleOnAllWorkspaces(flag) { this.visibleAllWorkspaces = flag; }
   isDestroyed() { return this.destroyed; }
-  getBounds() { return { x: 10, y: 10, width: 640, height: 840 }; }
+  getBounds() { return { ...this.bounds }; }
+  setBounds(bounds) { this.bounds = bounds; }
   loadURL(url) { this.webContents.url = url; return Promise.resolve(); }
-  show() { this.shown = true; }
+  isMinimized() { return this.minimized; }
+  restore() { this.minimized = false; this.focusCalls.push('restore'); }
+  isVisible() { return this.shown; }
+  show() { this.shown = true; this.focusCalls.push('show'); }
+  moveTop() { this.focusCalls.push('moveTop'); }
   showInactive() { this.shownInactive = true; }
-  focus() { this.focused = true; }
+  focus() { this.focused = true; this.focusCalls.push('focus'); }
   close() {
     let prevented = false;
     this.listeners.get('close')?.({ preventDefault: () => { prevented = true; } });
@@ -90,7 +99,7 @@ class FakeWindow {
 }
 
 const fakeElectron = {
-  app: { getVersion: () => '9.9.9' },
+  app: { getVersion: () => '9.9.9', focus: options => hostWindow.focusCalls.push(options) },
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 24, width: 1440, height: 876 } }) },
   session: { fromPartition: () => ({}) },
   dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
@@ -205,12 +214,34 @@ async function main() {
   findings.popupRegistration = await bridge(popup, 'plugin.command.register', {
     token: 'planner-token-123456', name: 'planner.refresh',
   });
+  const prepareFocus = () => {
+    hostWindow.focusCalls.length = 0;
+    hostWindow.minimized = true;
+    hostWindow.shown = false;
+  };
+  const expectedFocus = ['restore', 'show', 'moveTop', 'focus'];
+  if (process.platform === 'darwin') expectedFocus.push({ steal: true });
+  prepareFocus();
   findings.crossWindow = await bridge(popup, 'plugin.command.invoke', {
     token: 'planner-token-123456', name: 'multiSession.open', args: { sessionId: 'session-1' },
   });
+  assert.deepEqual(hostWindow.focusCalls, expectedFocus);
+  prepareFocus();
   findings.reverseWindow = await bridge(hostContents, 'plugin.command.invoke', {
     token: 'multi-token-12345678', name: 'planner.refresh', args: null,
   });
+  assert.deepEqual(hostWindow.focusCalls, []);
+  for (const [action, payload] of [
+    ['host.openSession', { id: 'session-1' }], ['host.activateSession', { id: 'session-1' }],
+    ['host.pickSession', { exclude: [] }], ['window.openSettings', { tab: 'plugins' }],
+    ['host.focusMainWindow', {}],
+  ]) {
+    prepareFocus();
+    const answer = await bridge(popup, action, payload);
+    assert.equal(answer.ok, true, action);
+    assert.deepEqual(hostWindow.focusCalls, expectedFocus, action);
+    if (action === 'host.focusMainWindow') assert.deepEqual(answer.value, { focused: true });
+  }
   findings.view = await bridge(popup, 'browser.view.open', {
     token: 'planner-token-123456', viewId: 'web', url: 'https://example.com/',
   });
@@ -258,6 +289,23 @@ async function main() {
     x: hudWin.options?.x,
     y: hudWin.options?.y,
   } : null;
+  const { title, width, height, minWidth, minHeight, maxWidth, maxHeight } = hudWin.options;
+  assert.deepEqual({ title, width, height, minWidth, minHeight, maxWidth, maxHeight }, {
+    title: 'KimiCode+ 悬浮小窗', width: 380, height: 100,
+    minWidth: 320, minHeight: 84, maxWidth: 520, maxHeight: 360,
+  });
+  const hud = hudWin.webContents;
+  assert.deepEqual((await bridge(hud, 'window.getAlwaysOnTop', {})).value, { alwaysOnTop: true, pinned: true });
+  assert.deepEqual((await bridge(hud, 'window.setAlwaysOnTop', { pinned: false })).value, { alwaysOnTop: false, pinned: false });
+  assert.deepEqual(hudWin.alwaysOnTopArgs, { flag: false, level: 'normal' });
+  assert.deepEqual((await bridge(hud, 'window.getAlwaysOnTop', {})).value, { alwaysOnTop: false, pinned: false });
+  assert.deepEqual((await bridge(hud, 'window.setAlwaysOnTop', { pinned: true })).value, { alwaysOnTop: true, pinned: true });
+  assert.deepEqual(hudWin.alwaysOnTopArgs, { flag: true, level: 'floating' });
+  assert.equal((await bridge(hostContents, 'window.resizeHud', { height: 120 })).ok, undefined);
+  assert.deepEqual((await bridge(hud, 'window.resizeHud', { height: '500' })).value, { height: 340 });
+  assert.deepEqual(hudWin.getBounds(), { x: 1040, y: 560, width: 380, height: 340 });
+  assert.deepEqual((await bridge(hud, 'window.resizeHud', { height: 1 })).value, { height: 84 });
+  assert.deepEqual(hudWin.getBounds(), { x: 1040, y: 560, width: 380, height: 84 });
   findings.hudClosed = await bridge(hostContents, 'plugin.hud.close', {
     token: 'planner-token-123456',
   });

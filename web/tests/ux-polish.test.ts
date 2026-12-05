@@ -1,0 +1,471 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  buildCatalogGroups,
+  collectOfficialCatalogItems,
+  describeOfficialCatalogItem,
+  MULTI_SESSION_FEATURE_ID,
+  OFFICIAL_EXTENSION_LIST,
+  PLUGIN_CATEGORIES,
+  pluginSettingsCache,
+  resetPluginSettingsCache,
+  resolveExtensionMeta,
+} from "../src/lib/pluginCatalog.js";
+import type { PluginRecord, PluginUpdateItem } from "../src/api.js";
+import {
+  classifyBodyMutations,
+  createFocusSyncGate,
+} from "../src/host/slot-engine.js";
+import { createPluginRuntime } from "../src/plugin-runtime/runtime.js";
+
+function makeUpdateItem(id: string, overrides: Partial<PluginUpdateItem> = {}): PluginUpdateItem {
+  return {
+    pluginId: id,
+    name: id.replace(/^kimicode-plus\./, ""),
+    currentVersion: "",
+    latestVersion: "1.0.0",
+    updateAvailable: false,
+    needsConsent: false,
+    description: `desc for ${id}`,
+    installed: false,
+    installAvailable: true,
+    canApply: true,
+    hostCompatible: true,
+    ...overrides,
+  };
+}
+
+function makePluginRecord(id: string, overrides: Partial<PluginRecord> = {}): PluginRecord {
+  return {
+    id,
+    name: id.replace(/^kimicode-plus\./, ""),
+    version: "1.0.0",
+    description: `installed desc for ${id}`,
+    source: "BUNDLED",
+    official: true,
+    enabled: true,
+    state: "ENABLED",
+    capabilities: [],
+    activationEvents: [],
+    hasSettings: false,
+    ...overrides,
+  };
+}
+
+test("pluginCatalog: 21 extensions grouped into 5 fixed scenario categories including planner and multiSession", () => {
+  assert.equal(PLUGIN_CATEGORIES.length, 5);
+  assert.deepEqual(
+    PLUGIN_CATEGORIES.map(c => c.key),
+    ["core", "workflow", "automation", "diagnostics", "appearance"],
+  );
+  assert.equal(OFFICIAL_EXTENSION_LIST.length, 21);
+
+  const officialPluginIds = OFFICIAL_EXTENSION_LIST
+    .filter(item => item.id !== MULTI_SESSION_FEATURE_ID)
+    .map(item => item.id);
+  assert.equal(officialPluginIds.length, 20);
+  assert.ok(officialPluginIds.includes("kimicode-plus.planner"), "planner must be included in 20 official plugins");
+
+  const updateItems: Record<string, PluginUpdateItem> = {};
+  for (const id of officialPluginIds) {
+    updateItems[id] = makeUpdateItem(id);
+  }
+
+  // Cold start: nothing installed, multiSession off -> 0 installed, 21 available across 5 groups
+  const cold = buildCatalogGroups({
+    installedPlugins: [],
+    updateItems,
+    multiSessionEnabled: false,
+    statusFilter: "all",
+    categoryFilter: "all",
+  });
+  assert.equal(cold.installedCount, 0);
+  assert.equal(cold.availableCount, 21);
+  assert.deepEqual(
+    cold.groups.map(g => g.key),
+    ["core", "workflow", "automation", "diagnostics", "appearance"],
+  );
+  assert.equal(
+    cold.groups.reduce((acc, g) => acc + g.items.length, 0),
+    21,
+  );
+  const workflowGroup = cold.groups.find(g => g.key === "workflow");
+  assert.ok(workflowGroup);
+  assert.ok(workflowGroup.items.some(item => item.id === "kimicode-plus.planner"));
+  assert.ok(workflowGroup.items.some(item => item.id === MULTI_SESSION_FEATURE_ID && item.kind === "builtin-feature"));
+
+  // Mixed installed + multiSession enabled + third-party local extension
+  const mixed = buildCatalogGroups({
+    installedPlugins: [
+      makePluginRecord("kimicode-plus.monitor"),
+      makePluginRecord("kimicode-plus.kct", { state: "DISABLED", enabled: false }),
+      makePluginRecord("kimicode-plus.planner", { state: "UNINSTALLED", enabled: false }),
+      makePluginRecord("acme.custom-tool", { official: false, source: "LOCAL", name: "Custom Tool" }),
+    ],
+    updateItems: {
+      ...updateItems,
+      "kimicode-plus.monitor": makeUpdateItem("kimicode-plus.monitor", { installed: true, entryHint: "后端覆盖入口" }),
+    },
+    multiSessionEnabled: true,
+    statusFilter: "all",
+    categoryFilter: "all",
+  });
+  // monitor + kct + custom-tool + multiSession(enabled) = 4 installed; 18 remaining available official plugins
+  assert.equal(mixed.installedCount, 4);
+  assert.equal(mixed.availableCount, 18);
+  assert.equal(mixed.groups[mixed.groups.length - 1]?.key, "other");
+  assert.equal(mixed.groups[mixed.groups.length - 1]?.label, "本地扩展");
+  const monitorCard = mixed.groups.find(g => g.key === "core")?.items.find(i => i.id === "kimicode-plus.monitor");
+  assert.equal(monitorCard?.meta.entryHint, "后端覆盖入口", "backend entryHint overrides fallback");
+
+  // Status filter: installed only
+  const installedOnly = buildCatalogGroups({
+    installedPlugins: [makePluginRecord("kimicode-plus.monitor")],
+    updateItems,
+    multiSessionEnabled: true,
+    statusFilter: "installed",
+    categoryFilter: "all",
+  });
+  assert.deepEqual(
+    installedOnly.groups.flatMap(g => g.items.map(i => i.id)),
+    ["kimicode-plus.monitor", MULTI_SESSION_FEATURE_ID],
+  );
+
+  // Category filter: appearance only
+  const appearanceOnly = buildCatalogGroups({
+    installedPlugins: [],
+    updateItems,
+    multiSessionEnabled: false,
+    statusFilter: "available",
+    categoryFilter: "appearance",
+  });
+  assert.deepEqual(
+    appearanceOnly.groups.map(g => g.key),
+    ["appearance"],
+  );
+  assert.deepEqual(
+    appearanceOnly.groups[0]?.items.map(i => i.id),
+    ["kimicode-plus.tweaks", "kimicode-plus.pet"],
+  );
+});
+
+test("pluginCatalog: describeOfficialCatalogItem removes signature jargon and resolveExtensionMeta handles fallback", () => {
+  const unverified = describeOfficialCatalogItem(
+    makeUpdateItem("kimicode-plus.kct", { installAvailable: false, canApply: false }),
+    "idle",
+  );
+  assert.equal(unverified.actionLabel, "安装");
+  assert.equal(unverified.needsManifestRefresh, true);
+  assert.equal(unverified.blocked, false);
+
+  const blocked = describeOfficialCatalogItem(
+    makeUpdateItem("kimicode-plus.kct", { installAvailable: false, canApply: false, cannotApplyReason: "版本过低" }),
+    "ready",
+  );
+  assert.equal(blocked.actionLabel, "暂不可安装");
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.blockedReason, "版本过低");
+
+  const meta = resolveExtensionMeta("kimicode-plus.kct", { entryHint: "  自定义思考块  " });
+  assert.equal(meta.displayName, "思考翻译");
+  assert.equal(meta.entryHint, "自定义思考块");
+
+  const cold = collectOfficialCatalogItems(
+    { "kimicode-plus.planner": makeUpdateItem("kimicode-plus.planner") },
+    [],
+  );
+  assert.equal(cold.length, 1);
+  assert.equal(cold[0]?.pluginId, "kimicode-plus.planner");
+});
+
+test("pluginCatalog: module-level snapshot cache stores and resets state", () => {
+  resetPluginSettingsCache();
+  assert.equal(pluginSettingsCache.list, null);
+  assert.equal(pluginSettingsCache.updates, null);
+  assert.equal(pluginSettingsCache.features, null);
+
+  pluginSettingsCache.features = { multiSession: true, planner: false };
+  assert.equal(pluginSettingsCache.features?.multiSession, true);
+
+  resetPluginSettingsCache();
+  assert.equal(pluginSettingsCache.features, null);
+});
+
+test("classifyBodyMutations filters streaming chat mutations, triggers lightweight thinking path, and keeps host structure full", () => {
+  interface FakeEl {
+    nodeType: number;
+    parentElement: FakeEl | null;
+    matches(sel: string): boolean;
+    closest(sel: string): FakeEl | null;
+    querySelector(sel: string): FakeEl | null;
+  }
+
+  function makeEl(tags: string[], parent: FakeEl | null = null, children: FakeEl[] = []): FakeEl {
+    const matchToken = (sel: string): boolean =>
+      sel.split(",").map(s => s.trim()).some(part => tags.includes(part));
+    const el: FakeEl = {
+      nodeType: 1,
+      parentElement: parent,
+      matches: matchToken,
+      closest(sel: string) {
+        let cur: FakeEl | null = el;
+        while (cur) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(sel: string) {
+        for (const child of children) {
+          if (child.matches(sel)) return child;
+          const nested = child.querySelector(sel);
+          if (nested) return nested;
+        }
+        return null;
+      },
+    };
+    return el;
+  }
+
+  const chatArea = makeEl([".chat-messages"]);
+  const plainSpan = makeEl(["span"], chatArea);
+  const textNode = { nodeType: 3, parentElement: plainSpan } as unknown as Node;
+
+  assert.equal(
+    classifyBodyMutations([
+      {
+        type: "childList",
+        target: plainSpan as unknown as Node,
+        addedNodes: [textNode] as unknown as NodeList,
+        removedNodes: [] as unknown as NodeList,
+      },
+    ]),
+    "ignore",
+    "plain streaming text inside chat message area must be ignored",
+  );
+
+  // Attribute-only class/style mutation is ignored
+  assert.equal(
+    classifyBodyMutations([
+      { type: "attributes", attributeName: "class", target: plainSpan as unknown as Node },
+      { type: "attributes", attributeName: "style", target: plainSpan as unknown as Node },
+    ]),
+    "ignore",
+  );
+
+  // Thinking block inside chat triggers lightweight thinking path
+  const thinkNode = makeEl([".think"], chatArea);
+  assert.equal(
+    classifyBodyMutations([
+      {
+        type: "childList",
+        target: chatArea as unknown as Node,
+        addedNodes: [thinkNode as unknown as Node] as unknown as NodeList,
+        removedNodes: [] as unknown as NodeList,
+      },
+    ]),
+    "thinking",
+    "inserted .think node must route to lightweight thinking check",
+  );
+
+  // Host structure (dialog) inside mutation escalates to full ensure
+  const dialogNode = makeEl(["[role=\"dialog\"]"], chatArea);
+  assert.equal(
+    classifyBodyMutations([
+      {
+        type: "childList",
+        target: chatArea as unknown as Node,
+        addedNodes: [dialogNode as unknown as Node] as unknown as NodeList,
+        removedNodes: [] as unknown as NodeList,
+      },
+    ]),
+    "full",
+    "host dialog structure must trigger full ensure",
+  );
+
+  // Mutation outside streaming chat area escalates to full ensure
+  const sidebar = makeEl(["aside"]);
+  assert.equal(
+    classifyBodyMutations([
+      {
+        type: "childList",
+        target: sidebar as unknown as Node,
+        addedNodes: [] as unknown as NodeList,
+        removedNodes: [] as unknown as NodeList,
+      },
+    ]),
+    "full",
+    "mutations outside chat message container must trigger full ensure",
+  );
+});
+
+test("createFocusSyncGate enforces 15s deduplication cooldown", () => {
+  let now = 1000;
+  const gate = createFocusSyncGate(15000, () => now);
+  assert.equal(gate.shouldSync(), true, "first sync is allowed");
+
+  gate.markSynced();
+  assert.equal(gate.shouldSync(), false, "immediate repeat sync is suppressed");
+
+  now += 14999;
+  assert.equal(gate.shouldSync(), false, "sync within 15s cooldown is still suppressed");
+
+  now += 1;
+  assert.equal(gate.shouldSync(), true, "sync after 15s cooldown is allowed again");
+});
+
+test("createPluginRuntime gates and forwards HUD window methods (setAlwaysOnTop, getAlwaysOnTop, resizeHud) on ui:hud", async () => {
+  const bridgeCalls: Array<{ path: string; body: unknown }> = [];
+  const hostCalls: Array<{ method: string; args: unknown[] }> = [];
+  let pinnedState = false;
+
+  const runtime = createPluginRuntime({
+    slots: {},
+    request: async (path, body) => {
+      bridgeCalls.push({ path, body });
+      return { ok: true };
+    },
+    windowHost: {
+      popout: async () => {},
+      close: async () => {},
+      openHud: async id => { hostCalls.push({ method: "openHud", args: [id] }); },
+      closeHud: async id => { hostCalls.push({ method: "closeHud", args: [id] }); },
+      setAlwaysOnTop: async pinned => {
+        hostCalls.push({ method: "setAlwaysOnTop", args: [pinned] });
+        pinnedState = pinned;
+        return pinnedState;
+      },
+      getAlwaysOnTop: async () => {
+        hostCalls.push({ method: "getAlwaysOnTop", args: [] });
+        return pinnedState;
+      },
+      resizeHud: async height => {
+        hostCalls.push({ method: "resizeHud", args: [height] });
+      },
+    },
+  });
+
+  await runtime.activate(
+    {
+      async activate(ctx) {
+        assert.equal(typeof ctx.ui.setAlwaysOnTop, "function");
+        assert.equal(typeof ctx.ui.getAlwaysOnTop, "function");
+        assert.equal(typeof ctx.ui.resizeHud, "function");
+        assert.equal(typeof ctx.window?.setAlwaysOnTop, "function");
+        assert.equal(typeof ctx.window?.getAlwaysOnTop, "function");
+        assert.equal(typeof ctx.window?.resizeHud, "function");
+
+        assert.equal(await ctx.ui.setAlwaysOnTop!(true), true);
+        assert.equal(await ctx.ui.getAlwaysOnTop!(), true);
+        await ctx.ui.resizeHud!(180);
+
+        assert.equal(await ctx.window!.setAlwaysOnTop!(false), false);
+        assert.equal(await ctx.window!.getAlwaysOnTop!(), false);
+        await ctx.window!.resizeHud!(120);
+      },
+    },
+    {
+      id: "kimicode-plus.cockpit",
+      version: "1.0.0",
+      granted: ["ui:hud"],
+      token: "tok-hud",
+    },
+  );
+
+  assert.equal(
+    bridgeCalls.filter(c => c.path === "/plugin-runtime/ui.hud").length,
+    6,
+    "every HUD window operation must pass through ui.hud bridge guard",
+  );
+  assert.deepEqual(hostCalls, [
+    { method: "setAlwaysOnTop", args: [true] },
+    { method: "getAlwaysOnTop", args: [] },
+    { method: "resizeHud", args: [180] },
+    { method: "setAlwaysOnTop", args: [false] },
+    { method: "getAlwaysOnTop", args: [] },
+    { method: "resizeHud", args: [120] },
+  ]);
+
+  // Without ui:hud (even with ui:right-panel), HUD methods must not be exposed
+  await runtime.activate(
+    {
+      async activate(ctx) {
+        assert.equal(ctx.ui.setAlwaysOnTop, undefined);
+        assert.equal(ctx.ui.getAlwaysOnTop, undefined);
+        assert.equal(ctx.ui.resizeHud, undefined);
+        assert.equal(ctx.window?.setAlwaysOnTop, undefined);
+        assert.equal(ctx.window?.getAlwaysOnTop, undefined);
+        assert.equal(ctx.window?.resizeHud, undefined);
+      },
+    },
+    {
+      id: "kimicode-plus.no-hud",
+      version: "1.0.0",
+      granted: ["ui:right-panel"],
+      token: "tok-no-hud",
+    },
+  );
+
+  runtime.dispose();
+});
+
+test("UX polish contracts: two-column grid, translucent skeleton, 4-block modal, dark border fixes, anti-flash keepalive, z-index layers, and focusMainWindow", () => {
+  const pluginSettings = readFileSync("src/components/PluginSettings.tsx", "utf8");
+  const pluginCreds = readFileSync("src/components/PluginCredentials.tsx", "utf8");
+  const pluginCss = readFileSync("src/styles/plugin-surfaces.css", "utf8");
+  const componentsCss = readFileSync("src/styles/components.css", "utf8");
+  const hostCss = readFileSync("src/styles/host.css", "utf8");
+  const settingsSurface = readFileSync("src/components/SettingsSurface.tsx", "utf8");
+  const nativeSettingsCss = readFileSync("src/styles/native-settings-surface.css", "utf8");
+  const slotEngine = readFileSync("src/host/slot-engine.ts", "utf8");
+  const hostIndex = readFileSync("src/host/index.ts", "utf8");
+  const kitCss = readFileSync("src/plugin-runtime/ui/kit.css", "utf8");
+
+  // Two-column responsive card grid + translucent skeleton
+  assert.ok(pluginCss.includes("repeat(2, minmax(0, 1fr))"));
+  assert.ok(pluginCss.includes("@container (max-width: 560px)"));
+  assert.ok(pluginCss.includes("color-mix(in srgb, var(--ekds-muted"));
+  assert.ok(pluginSettings.includes('data-ekd-plugin-skeleton="true"'));
+
+  // Official install modal is centered 4-block modal without releaseNotes or checkboxes, stays on catalog page with toast
+  assert.ok(pluginSettings.includes("data-ekd-official-install-modal"));
+  assert.ok(pluginSettings.includes("data-ekd-plugin-toast"));
+  assert.ok(pluginSettings.includes("打开设置"));
+  assert.ok(pluginSettings.includes("data-ekd-uninstall-modal"));
+  assert.ok(pluginSettings.includes("data-ekd-force-enable-modal"));
+  assert.ok(pluginSettings.includes("data-ekd-autoattach-prompt"));
+  assert.ok(pluginSettings.includes("data-ekd-plugin-entry-guide"));
+  assert.ok(pluginCss.includes(".plugin-disclosure-chevron"));
+  assert.ok(pluginCss.includes("transform: rotate(180deg)"));
+
+  // Legacy jargon cleaned across PluginSettings and PluginCredentials
+  assert.equal(pluginCreds.includes("私有存储"), false);
+  assert.equal(pluginSettings.includes("预装"), false);
+  assert.equal(pluginSettings.includes("内置副本"), false);
+
+  // Dark-mode hardcoded light borders replaced with theme variables
+  assert.equal(componentsCss.includes("#a9b7c8"), false);
+  assert.equal(hostCss.includes("#b9dcc9"), false);
+
+  // SettingsSurface simplification: Toggle + collapsed advanced details
+  assert.ok(settingsSurface.includes("data-ekd-advanced-diagnostics"));
+  assert.ok(settingsSurface.includes("高级与排查"));
+  assert.ok(settingsSurface.includes("<Toggle"));
+  assert.equal(settingsSurface.includes("预装"), false);
+
+  // Anti-flash keepalive: switching official plugin subtabs toggles visibility instead of unmounting shadow DOM
+  assert.ok(slotEngine.includes("existingPlugins.hostEl.hidden = true"));
+  assert.ok(slotEngine.includes("entry.hostEl.hidden = false"));
+  assert.ok(slotEngine.includes("desired.add('plugins')"));
+
+  // Three-layer z-index规范 and removal of 2147483000
+  assert.ok(kitCss.includes("--ekdp-z-banner: 9100"));
+  assert.ok(kitCss.includes("--ekdp-z-widget: 9300"));
+  assert.ok(kitCss.includes("--ekdp-z-modal: 9500"));
+  assert.equal(slotEngine.includes("2147483000"), false);
+  assert.equal(nativeSettingsCss.includes("2147483000"), false);
+
+  // Scheduler notification requests host main window focus
+  assert.ok(hostIndex.includes("host.focusMainWindow"));
+});

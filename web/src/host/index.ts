@@ -4,7 +4,13 @@ import {
   loadHostModule,
 } from './bridge-client.js';
 import { createPluginHost, type PluginHostController } from './plugin-host.js';
-import { createSlotEngine, shouldWatchActiveSession, type SlotEnginePluginHooks } from './slot-engine.js';
+import {
+  classifyBodyMutations,
+  createFocusSyncGate,
+  createSlotEngine,
+  shouldWatchActiveSession,
+  type SlotEnginePluginHooks,
+} from './slot-engine.js';
 import type {
   RendererInstallOptions,
   RendererInstallResult,
@@ -153,6 +159,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     syncNativeEntries,
     removeEntry,
     ensure,
+    scheduleThinkingCheck,
     reclaimLegacyZombie,
     legacyZombieTimers,
     publishNativeUI,
@@ -327,7 +334,10 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
       document,
       storage: window.localStorage,
       seenTags: state.seenSchedulerNotifyTags,
-      showWindow: () => { window.kimiDesktop?.showWindow?.(); },
+      showWindow: () => {
+        window.kimiDesktop?.showWindow?.();
+        void transport.request('host.focusMainWindow').catch(() => {});
+      },
       focusWindow: () => { window.focus(); },
       openSession: id => { openOfficial(id); },
       openRuns: detail => {
@@ -336,11 +346,13 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     });
   });
 
-  ensure();
+  ensure(true);
   state.observer = new MutationObserver(records => {
-    if (Array.isArray(records) && records.length > 0 && records.every(record => record.type === 'attributes')) {
-      const meaningful = records.some(record => (record.attributeName || '') !== 'class' && (record.attributeName || '') !== 'style');
-      if (!meaningful) return;
+    const kind = classifyBodyMutations(records);
+    if (kind === 'ignore') return;
+    if (kind === 'thinking') {
+      scheduleThinkingCheck();
+      return;
     }
     ensure();
   });
@@ -374,13 +386,22 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     enabled: false,
   });
 
+  const focusSyncGate = createFocusSyncGate(15000);
+  const runPluginSync = () => {
+    focusSyncGate.markSynced();
+    return syncPlugins();
+  };
   const pluginEventHost = makeHost(() => {});
-  const unsubFeatures = pluginEventHost.subscribe('features', () => { void syncPlugins(); });
-  const unsubPlugins = pluginEventHost.subscribe('plugins', () => { void syncPlugins(); });
+  const unsubFeatures = pluginEventHost.subscribe('features', () => { void runPluginSync(); });
+  const unsubPlugins = pluginEventHost.subscribe('plugins', () => { void runPluginSync(); });
   state.unsubscribePlugins = () => { unsubFeatures(); unsubPlugins(); };
-  void syncPlugins();
+  void runPluginSync();
 
-  function pluginRefresh() { void syncPlugins(); }
+  function pluginRefresh() {
+    if (document.visibilityState === 'hidden') return;
+    if (!focusSyncGate.shouldSync()) return;
+    void runPluginSync();
+  }
   slotEngine.setListeners({ pluginRefresh });
   document.addEventListener('visibilitychange', pluginRefresh);
   window.addEventListener('focus', pluginRefresh);

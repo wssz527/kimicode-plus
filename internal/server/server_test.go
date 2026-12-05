@@ -107,11 +107,8 @@ func TestRealLoopbackCoreLifecycle(t *testing.T) {
 		t.Fatal("settings CAS not enforced")
 	}
 	code, b = request("POST", "/plugins/kimicode-plus.monitor/enable", nil, guard.PairingToken())
-	// The slim core installs nothing on startup, so a not-yet-installed plugin is
-	// refused as not-found; safe mode itself is covered by the synthetic install
-	// below through the manager-level tests.
-	if code != 404 || !bytes.Contains(b, []byte("PLUGIN_NOT_FOUND")) {
-		t.Fatalf("expected PLUGIN_NOT_FOUND for the retired bundled monitor, got %d %s", code, b)
+	if code != 409 || !bytes.Contains(b, []byte("SAFE_MODE")) {
+		t.Fatalf("expected safe mode to block the bundled monitor, got %d %s", code, b)
 	}
 	_, b = request("GET", "/settings", nil, guard.PairingToken())
 	json.Unmarshal(b, &settings)
@@ -120,8 +117,6 @@ func TestRealLoopbackCoreLifecycle(t *testing.T) {
 	if code != 200 {
 		t.Fatal(string(b))
 	}
-	// The slim core ships no plugin bytes, so the enable gate is exercised
-	// through an install the test creates locally in the plugin data dir.
 	root := installSyntheticPlugin(t, app)
 	_, b = request("POST", "/plugins/preview", map[string]any{"root": root}, guard.PairingToken())
 	var previewed struct {

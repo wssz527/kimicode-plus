@@ -254,8 +254,9 @@ const STYLES = `
 .diag-select:focus-visible, .diag-input:focus-visible, .diag-btn:focus-visible, .diag-tab:focus-visible, .diag-chip:focus-visible, .diag-toggle-row:focus-visible, .diag-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
 .diag-cwd-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted); min-width: 0; }
 .diag-cwd-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ekdp-font-mono); }
-.diag-tabs { display: flex; align-items: stretch; gap: 2px; margin-top: 2px; }
-.diag-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: color 0.12s ease, border-color 0.12s ease; }
+.diag-tabs { display: flex; align-items: stretch; gap: 2px; margin-top: 2px; overflow-x: auto; scrollbar-width: none; }
+.diag-tabs::-webkit-scrollbar { display: none; }
+.diag-tab { flex: 0 0 auto; position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: color 0.12s ease, border-color 0.12s ease; }
 .diag-tab:hover { color: var(--ekdp-text); }
 .diag-tab.is-active { color: var(--ekdp-text); border-bottom-color: var(--ekdp-accent); font-weight: 600; }
 .diag-tab-count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 17px; padding: 0 5px; border-radius: 999px; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; background: var(--ekdp-hover); color: var(--ekdp-text-secondary); }
@@ -267,7 +268,7 @@ const STYLES = `
 .diag-btn--ghost { border-color: transparent; }
 .diag-link-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 0; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500; cursor: pointer; }
 .diag-link-btn:hover { background: color-mix(in srgb, var(--ekdp-accent) 10%, transparent); }
-.diag-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.diag-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 12px 56px; display: flex; flex-direction: column; gap: 12px; }
 .diag-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 6px; }
 .diag-stat { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); }
 .diag-stat-label { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted); }
@@ -348,7 +349,8 @@ const STYLES = `
 @keyframes diag-spin {
   to { transform: rotate(360deg); }
 }
-.diag-toast { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); color: var(--ekdp-text); font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; z-index: 20; }
+.diag-toast { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); color: var(--ekdp-text); font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; z-index: 20; pointer-events: none; box-shadow: var(--ekdp-shadow-md); }
+.diag-toast button { pointer-events: auto; }
 .diag-toast.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, var(--ekdp-border)); color: var(--ekdp-danger); }
 .diag-toast.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 45%, var(--ekdp-border)); }
 @media (prefers-reduced-motion: reduce) {
@@ -2553,7 +2555,7 @@ export function mount(ctx, root) {
       el(doc, "div", { className: "diag-title-row" }, [
         el(doc, "div", { className: "diag-title-group" }, [
           el(doc, "span", { className: "diag-title-icon" }, [createIcon(doc, "stethoscope", 14)]),
-          el(doc, "h1", { className: "diag-title", text: "MCP 诊断与失败归因" }),
+          el(doc, "h1", { className: "diag-title", text: "报错排查" }),
         ]),
         el(doc, "div", { className: "diag-actions" }, [
           el(doc, "button", {
@@ -2631,7 +2633,7 @@ export function mount(ctx, root) {
           },
         }, [
           createIcon(doc, "layers", 13),
-          el(doc, "span", { text: "失败根因归并" }),
+          el(doc, "span", { text: "报错原因汇总" }),
           el(doc, "span", {
             className: `diag-tab-count${clusterCount > 0 ? " is-danger" : " is-success"}`,
             text: String(clusterCount),
@@ -2722,8 +2724,8 @@ export function mount(ctx, root) {
     ]));
 
     const probeAllLabel = state.probingAll
-      ? `探测中 ${state.probeAllDone}/${state.probeAllTotal}…`
-      : "全部探测";
+      ? `测试中 ${state.probeAllDone}/${state.probeAllTotal}…`
+      : "全部测一下";
 
     container.append(el(doc, "div", { className: "diag-section-bar" }, [
       el(doc, "h2", { className: "diag-section-title" }, [
@@ -2771,13 +2773,13 @@ export function mount(ctx, root) {
 
     if (state.mcpServers.length === 0 && !state.mcpError) {
       const healthyDesc = state.clusters.length === 0
-        ? "当前会话未发现工具失败或异常 MCP 服务；此工作目录下暂未配置 MCP 服务。"
-        : "此工作目录下暂未配置 MCP 服务，可切换至「失败根因归并」排查会话工具失败。";
+        ? "目前对话里没有报错，也没有连不上的外部工具；当前项目暂未添加 MCP 服务。"
+        : "当前项目暂未添加 MCP 服务，可切到「报错原因汇总」查看对话里的报错原因。";
       container.append(el(doc, "div", { className: "diag-state-box" }, [
         el(doc, "span", { className: `diag-state-icon${state.clusters.length === 0 ? " is-success" : ""}` }, [
           createIcon(doc, state.clusters.length === 0 ? "check" : "server", 18),
         ]),
-        el(doc, "p", { className: "diag-state-title", text: "未检测到已配置的 MCP 服务" }),
+        el(doc, "p", { className: "diag-state-title", text: "还没有配置 MCP 外部工具" }),
         el(doc, "p", { className: "diag-state-desc", text: healthyDesc }),
       ]));
     } else if (visibleServers.length === 0) {
@@ -3130,7 +3132,7 @@ export function mount(ctx, root) {
           type: "button",
           className: "diag-btn diag-btn--sm",
           disabled: state.loadingMoreHistory,
-          text: state.loadingMoreHistory ? "正在加载更早历史…" : "扫描更早历史回合",
+          text: state.loadingMoreHistory ? "正在加载更早记录…" : "往前多查一些对话记录",
           onClick: () => { void loadOlderHistory(); },
         }));
       }
@@ -3140,9 +3142,9 @@ export function mount(ctx, root) {
     }
 
     container.append(renderSummary([
-      ["独立根因", state.clusters.length, "danger"],
+      ["出错点", state.clusters.length, "danger"],
       ["原始失败", totalRawFailures],
-      ["已折叠重试", `+${totalCollapsed}`, totalCollapsed > 0 ? "warning" : ""],
+      ["已合并重复重试", `+${totalCollapsed}`, totalCollapsed > 0 ? "warning" : ""],
     ]));
 
     // Category filter pills (only categories present in current clusters)
@@ -3203,7 +3205,7 @@ export function mount(ctx, root) {
           type: "button",
           className: "diag-btn diag-btn--sm",
           disabled: state.loadingMoreHistory,
-          text: state.loadingMoreHistory ? "正在加载更早历史…" : "加载更早历史回合以扩展归因",
+          text: state.loadingMoreHistory ? "正在加载更早记录…" : "往前多查一些对话记录",
           onClick: () => { void loadOlderHistory(); },
         }),
       ]));
@@ -3229,7 +3231,7 @@ export function mount(ctx, root) {
 
     if (filtered.length === 0) {
       listHost.append(el(doc, "div", { className: "diag-state-box", style: "padding:18px 12px;" }, [
-        el(doc, "p", { className: "diag-state-desc", text: "没有符合当前筛选条件的失败根因。" }),
+        el(doc, "p", { className: "diag-state-desc", text: "没有符合当前筛选条件的报错记录。" }),
       ]));
       return;
     }
@@ -3266,7 +3268,7 @@ export function mount(ctx, root) {
         el(doc, "div", { className: "diag-card-head" }, [
           el(doc, "div", { className: "diag-card-title-wrap" }, [
             el(doc, "div", { className: "diag-card-title-line" }, [
-              el(doc, "span", { className: "diag-badge diag-badge--accent", text: "首个根因" }),
+              el(doc, "span", { className: "diag-badge diag-badge--accent", text: "最早出错" }),
               el(doc, "span", { className: `diag-badge ${catBadgeTone}`, text: cat.label }),
               ...codePills,
             ]),
@@ -3320,7 +3322,7 @@ export function mount(ctx, root) {
         adviceChildren.push(el(doc, "button", {
           type: "button",
           className: "diag-btn diag-btn--sm",
-          text: `探测 ${matchedServer}`,
+          text: `测试 ${matchedServer} 连接`,
           onClick: () => {
             state.activeTab = "mcp";
             state.mcpFilter = "all";

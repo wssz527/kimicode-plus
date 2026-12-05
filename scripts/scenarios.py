@@ -35,21 +35,27 @@ OFFICIAL_GUIDANCE = {
 }
 
 
+DEFAULT_OFFICIAL = {
+    'kimicode-plus.monitor', 'kimicode-plus.kct', 'kimicode-plus.model-config', 'kimicode-plus.agent-config',
+}
+
+
 def verify_plugins(core, results, folder):
-    # The slim core ships no plugin bytes: a fresh install starts with an empty
-    # plugin list and the official catalog arrives on demand from the signed
-    # plugins-latest channel.
     items = {v['id']: v for v in core.request('/plugins')['items']}
-    assert items == {}, items
-    results.append('first run installs no plugin: the plugin list starts clean')
+    assert items.keys() == DEFAULT_OFFICIAL, items
+    for item in items.values():
+        assert item['source'] == 'BUNDLED' and item['official'] and item['enabled'] and item['desired'], item
+        assert item['capabilities'] == item['declaredCapabilities'], item
+        assert item['defaultInstalled'] and item['category'] and item['entryHint'], item
+        assert core.request('/plugins/' + item['id'] + '/token', {})['token']
+    results.append('first run enables all four bundled plugins with their declared official capabilities')
 
     updates = core.request('/plugins/updates')
     offered = {v['pluginId'] for v in updates['items'].values()}
-    missing = OFFICIAL_GUIDANCE - offered
-    assert not missing, missing
+    assert offered == OFFICIAL_GUIDANCE - DEFAULT_OFFICIAL, offered
     for entry in updates['items'].values():
-        assert entry['installed'] is False, entry
-    results.append('offline official guidance offers all 20 official plugins for on-demand install')
+        assert entry['installed'] is False and entry['category'] and entry['entryHint'], entry
+    results.append('offline official guidance offers the other 16 plugins for on-demand install')
 
     enabled_plugins = []
     local = 'acceptance.local'

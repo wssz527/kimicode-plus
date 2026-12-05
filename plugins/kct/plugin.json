@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.kct",
-  "name": "思考内容翻译",
-  "version": "1.0.10",
+  "name": "思考翻译",
+  "version": "1.0.11",
   "minCoreVersion": "0.2.15",
   "apiVersion": 1,
-  "description": "为思考内容提供内嵌翻译：展开思考块后按段落翻译，代码块与链接保持原样，可随时切回原文。移植自独立版 kimi-cot-translate。自定义公网 HTTPS 或本机服务会接收待翻译的内容，请确认端点归属。",
+  "description": "把英文思考过程自动翻成中文，代码和链接不变，随时可切回原文。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],

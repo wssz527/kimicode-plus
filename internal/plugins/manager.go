@@ -111,12 +111,14 @@ func WithOfficialCatalog(catalog func() []OfficialCatalogEntry) Option {
 	return func(o *Options) { o.OfficialCatalog = catalog }
 }
 
+func (m *Manager) officialCatalogEntry(id string) OfficialCatalogEntry {
+	return m.officialCatalogByID[id]
+}
+
 // OfficialCatalogEntries returns the offline guidance entries injected at
 // construction, or nil when the core did not supply one.
 func (m *Manager) OfficialCatalogEntries() []OfficialCatalogEntry {
-	m.mu.Lock()
 	load := m.officialCatalogFunc
-	m.mu.Unlock()
 	if load == nil {
 		return nil
 	}
@@ -173,6 +175,9 @@ type Plugin struct {
 	Name                string               `json:"name"`
 	Version             string               `json:"version"`
 	Description         string               `json:"description,omitempty"`
+	Category            string               `json:"category,omitempty"`
+	EntryHint           string               `json:"entryHint,omitempty"`
+	DefaultInstalled    bool                 `json:"defaultInstalled,omitempty"`
 	Author              string               `json:"author,omitempty"`
 	License             string               `json:"license,omitempty"`
 	Source              string               `json:"source"`
@@ -268,6 +273,7 @@ type Manager struct {
 	officialDigests     OfficialDigests
 	officialDigestSets  OfficialDigestSets
 	officialCatalogFunc func() []OfficialCatalogEntry
+	officialCatalogByID map[string]OfficialCatalogEntry
 	officialKeys        map[string]ed25519.PublicKey
 	// officialSet holds the embedded allowlist loaded once; the atomic pointer
 	// lets a test-supplied loader be invalidated without recreating the manager.
@@ -398,6 +404,10 @@ func New(db *sql.DB, safe func() bool, options ...Option) (*Manager, error) {
 		tokens:               make(map[string]string),
 		lookup:               opts.Resolver,
 	}
+	manager.officialCatalogByID = make(map[string]OfficialCatalogEntry)
+	for _, item := range manager.OfficialCatalogEntries() {
+		manager.officialCatalogByID[item.ID] = item
+	}
 	manager.activitySweep.Store(activityNow.Unix())
 	// The data directory is the root every plugin file path is built from; a
 	// symlink there would make every later Lstat-chain check verify a target the
@@ -512,6 +522,14 @@ func (m *Manager) bundledFiles() (map[string]map[string][]byte, error) {
 		return nil, nil
 	}
 	return load()
+}
+
+func (m *Manager) ReleaseBundledOnStartup(ctx context.Context) error {
+	files, err := m.bundledFiles()
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	return m.ReleaseBundled(ctx, files)
 }
 
 func (m *Manager) pluginsDir() string {
@@ -709,19 +727,23 @@ func (m *Manager) restorable(installed map[string]bool) []Plugin {
 		if _, ok := bundled[item.id]; !ok || installed[item.id] {
 			continue
 		}
+		meta := m.officialCatalogEntry(item.id)
 		out = append(out, Plugin{
-			ID:           item.id,
-			Name:         item.name,
-			Version:      item.version,
-			Source:       SourceBundled,
-			State:        StateUninstall,
-			Enabled:      false,
-			Capabilities: []string{},
-			Declared:     []string{},
-			Slots:        []string{},
-			HostVersions: []string{},
-			Restorable:   true,
-			UpdatedAt:    m.now().UTC().Format(time.RFC3339),
+			Category:         meta.Category,
+			EntryHint:        meta.EntryHint,
+			DefaultInstalled: meta.DefaultInstalled,
+			ID:               item.id,
+			Name:             item.name,
+			Version:          item.version,
+			Source:           SourceBundled,
+			State:            StateUninstall,
+			Enabled:          false,
+			Capabilities:     []string{},
+			Declared:         []string{},
+			Slots:            []string{},
+			HostVersions:     []string{},
+			Restorable:       true,
+			UpdatedAt:        m.now().UTC().Format(time.RFC3339),
 		})
 	}
 	return out
@@ -744,6 +766,7 @@ func (m *Manager) present(item entry, host string) Plugin {
 	} else {
 		grants = m.effectiveGrants(item)
 	}
+	meta := m.officialCatalogEntry(item.manifest.ID)
 	privileged := privilegedNames(item.declared)
 	for _, name := range privilegedNames(item.grants.Names()) {
 		if !contains(privileged, name) {
@@ -752,25 +775,28 @@ func (m *Manager) present(item entry, host string) Plugin {
 	}
 	sort.Strings(privileged)
 	plugin := Plugin{
-		ID:           item.manifest.ID,
-		Name:         item.manifest.Name,
-		Version:      item.manifest.Version,
-		Description:  item.manifest.Description,
-		Author:       item.manifest.Author,
-		License:      item.manifest.License,
-		Source:       item.source,
-		State:        item.state,
-		Enabled:      item.state == StateEnabled,
-		Desired:      item.enabled,
-		Forced:       item.forced,
-		Error:        item.errText,
-		Capabilities: grants.Names(),
-		Declared:     append([]string(nil), item.declared...),
-		Official:     official,
-		Slots:        grantedSlots(grants),
-		HostVersions: append([]string(nil), item.manifest.HostVersions...),
-		APIVersion:   item.manifest.APIVersion,
-		Compatible:   hostCompatible(item.manifest, host),
+		Category:         meta.Category,
+		EntryHint:        meta.EntryHint,
+		DefaultInstalled: meta.DefaultInstalled,
+		ID:               item.manifest.ID,
+		Name:             item.manifest.Name,
+		Version:          item.manifest.Version,
+		Description:      item.manifest.Description,
+		Author:           item.manifest.Author,
+		License:          item.manifest.License,
+		Source:           item.source,
+		State:            item.state,
+		Enabled:          item.state == StateEnabled,
+		Desired:          item.enabled,
+		Forced:           item.forced,
+		Error:            item.errText,
+		Capabilities:     grants.Names(),
+		Declared:         append([]string(nil), item.declared...),
+		Official:         official,
+		Slots:            grantedSlots(grants),
+		HostVersions:     append([]string(nil), item.manifest.HostVersions...),
+		APIVersion:       item.manifest.APIVersion,
+		Compatible:       hostCompatible(item.manifest, host),
 		HasSettings: item.manifest.Entry.Settings != "" ||
 			(item.manifest.ExecutionMode == ExecutionModeSandbox && item.manifest.Entry.Frame != "" && grants.Has(CapUISettings)) ||
 			(item.manifest.Contributes != nil && item.manifest.Contributes.SettingsSchema != nil && (len(item.manifest.Contributes.SettingsSchema.Fields) > 0 || len(item.manifest.Contributes.SettingsSchema.Properties) > 0)),
@@ -1010,17 +1036,9 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 		return m.Get2(id), apiError(http.StatusConflict, "PLUGIN_FILES_INVALID", message)
 	}
 
-	m.mu.Lock()
-	gates := append([]EnableGate(nil), m.gates...)
-	m.mu.Unlock()
-	for _, gate := range gates {
-		if gate == nil {
-			continue
-		}
-		if code, message := gate.CheckEnable(ctx, id); code != "" {
-			m.fail(ctx, id, StateBlocked, message, ActivityBlocked, now)
-			return m.Get2(id), apiError(http.StatusConflict, code, message)
-		}
+	if code, message := m.checkEnableGates(ctx, id); code != "" {
+		m.fail(ctx, id, StateBlocked, message, ActivityBlocked, now)
+		return m.Get2(id), apiError(http.StatusConflict, code, message)
 	}
 
 	m.mu.Lock()
@@ -1063,6 +1081,18 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 	plugin.Token = token
 	m.notifyChange()
 	return plugin, nil
+}
+
+func (m *Manager) checkEnableGates(ctx context.Context, id string) (string, string) {
+	m.mu.Lock()
+	gates := append([]EnableGate(nil), m.gates...)
+	m.mu.Unlock()
+	for _, gate := range gates {
+		if code, message := gate.CheckEnable(ctx, id); code != "" {
+			return code, message
+		}
+	}
+	return "", ""
 }
 
 func (m *Manager) nextRevisionLocked() int64 {

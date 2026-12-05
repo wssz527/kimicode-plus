@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.pet",
   "name": "桌面宠物",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "独立轻量桌面宠物：内置精致像素小宠并兼容 Codex 9/11 行精灵图集，支持本地导入 .zip/.webp/.png 图集存储，可选联动会话与驾驶舱状态，点击待审批气泡直达会话。",
+  "description": "窗口里养一只会动的小像素宠，支持导入自定义形象，有审批时举牌提醒。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -34,7 +34,7 @@
     "commands": [
       {
         "id": "kimicode-plus.pet.open",
-        "title": "打开桌面宠物图集与设置"
+        "title": "打开桌面宠物形象与设置"
       },
       {
         "id": "kimicode-plus.pet.toggle",
@@ -43,7 +43,7 @@
     ],
     "settingsSchema": {
       "title": "桌面宠物设置",
-      "description": "配置悬浮宠物显示、尺寸、贴边停靠、巡逻行为与会话态势联动；精灵图集导入与切换请在右侧「桌面宠物」面板操作。",
+      "description": "调整小宠大小、贴边停靠和状态联动；导入新形象请打开右侧「桌面宠物」面板。",
       "fields": [
         {
           "key": "visible",
@@ -74,8 +74,8 @@
         {
           "key": "linkSessions",
           "type": "boolean",
-          "title": "联动会话与驾驶舱状态",
-          "description": "实时感知会话运行、待审批与异常状态；有待审批时举牌提示并支持点击气泡直达会话。",
+          "title": "跟着对话状态做表情（有待确认时举牌）",
+          "description": "实时感知对话运行、待确认与异常状态；有待确认时举牌提示，点气泡直达对话。",
           "default": true
         },
         {

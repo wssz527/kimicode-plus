@@ -769,7 +769,10 @@ test("N5 prompt template preview, capability gates, openSettings, and scheduler 
   // 3. PluginSettings auto-attach prompt wiring for scheduler plugin.
   const pluginSettingsSrc = readFileSync("src/components/PluginSettings.tsx", "utf8");
   assert.ok(pluginSettingsSrc.includes("kimicode-plus.scheduler"));
-  assert.ok(pluginSettingsSrc.includes('data-ekd-autoattach-prompt="true"'));
+  assert.ok(
+    pluginSettingsSrc.includes('data-ekd-autoattach-prompt="true"')
+      || pluginSettingsSrc.includes('"data-ekd-autoattach-prompt": "true"'),
+  );
   assert.ok(pluginSettingsSrc.includes("如果不开启，Kimi Code 重启后，定时任务要等您手动重新接入才会运行"));
   assert.ok(pluginSettingsSrc.includes('host.request("attach.enable"'));
 

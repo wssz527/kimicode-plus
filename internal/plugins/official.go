@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+
+	"enhancedkimi/internal/pluginpackage"
 )
 
 // OfficialDigests is the build-time allowlist of official plugin content. The
@@ -47,7 +49,9 @@ func WithOfficialSets(load OfficialDigestSets) Option {
 func ContentDigest(files map[string][]byte) string {
 	names := make([]string, 0, len(files))
 	for name := range files {
-		names = append(names, name)
+		if pluginpackage.IsRuntimeFile(name) {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 	digest := sha256.New()
@@ -63,7 +67,11 @@ func ContentDigest(files map[string][]byte) string {
 // ContentDigest. Symbolic links and non-regular files make the directory
 // unverifiable, so they fail instead of being skipped.
 func DirDigest(dir string) (string, error) {
-	return directoryDigest(dir, nil)
+	return directoryDigest(dir, nil, true)
+}
+
+func localDirectoryDigest(dir string) (string, error) {
+	return directoryDigest(dir, nil, false)
 }
 
 type servedModule struct {
@@ -83,7 +91,7 @@ type officialDigestSet struct {
 	sets    map[string]map[string][]string
 }
 
-func directoryDigest(dir string, module *servedModule) (string, error) {
+func directoryDigest(dir string, module *servedModule, runtimeOnly bool) (string, error) {
 	root, err := openPluginRoot(dir)
 	if err != nil {
 		return "", err
@@ -98,7 +106,9 @@ func directoryDigest(dir string, module *servedModule) (string, error) {
 			if !entry.Type().IsRegular() {
 				return fmt.Errorf("插件目录含非普通文件：%s", name)
 			}
-			names = append(names, name)
+			if !runtimeOnly || pluginpackage.IsRuntimeFile(name) {
+				names = append(names, name)
+			}
 		}
 		return nil
 	})
@@ -281,10 +291,10 @@ func (m *Manager) signedOfficialDigest(item entry) string {
 }
 
 func digestMatches(dir, expected string, module *servedModule) bool {
-	if expected == "" {
+	if expected == "" || module != nil && !pluginpackage.IsRuntimeFile(module.name) {
 		return false
 	}
-	actual, err := directoryDigest(dir, module)
+	actual, err := directoryDigest(dir, module, true)
 	return err == nil && actual == expected
 }
 
@@ -297,7 +307,8 @@ func (m *Manager) privilegeIntactForModule(item entry, module *servedModule) boo
 	case SourceBundled:
 		return m.officialForEntry(item, module)
 	case SourceLocal:
-		return digestMatches(item.dir, item.installDigest, module)
+		actual, err := directoryDigest(item.dir, module, false)
+		return err == nil && actual == item.installDigest
 	}
 	return false
 }

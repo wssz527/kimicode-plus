@@ -6,7 +6,6 @@ import { errorText } from "./workbench/pieces";
 import { Toggle } from "./ui";
 import {
   FallbackNotice,
-  LabSettingsSection,
   PluginsSettingsSection,
 } from "./OfficialSettingsSections";
 import { resolveSettingsFallbacks } from "../plugin-runtime/contracts";
@@ -36,41 +35,13 @@ export interface ContractReport {
 }
 
 const FEATURE_ENTRIES = [
-  { label: "插件", where: "官方「插件 → KimiCode+」", tab: "plugins-ekd", note: "本地增强插件管理、权限授权与官方目录在线安装。" },
-  { label: "实验室", where: "官方「实验室」标签页", tab: "lab", note: "会话并排与规划等实验性功能。" },
-];
-
-const OFFICIAL_PLUGIN_GUIDES = [
-  {
-    id: "kimicode-plus.agent-config",
-    title: "智能体与权限配置",
-    where: "官方「智能体与会话」设置页",
-    note: "子代理模型池、运行上限与权限规则，按需安装后自动挂载。",
-  },
-  {
-    id: "kimicode-plus.accounts",
-    title: "多账号管理",
-    where: "官方「账户」设置页",
-    note: "多账号切换、额度查看与系统凭据库管理，卸载后不残留界面。",
-  },
-  {
-    id: "kimicode-plus.cache-guard",
-    title: "缓存保活与续跑",
-    where: "「缓存与用量」标签页与输入框工具栏",
-    note: "缓存命中率统计、会话空闲保活与自动续跑策略。",
-  },
-  {
-    id: "kimicode-plus.model-config",
-    title: "模型能力与上限配置",
-    where: "官方「通用」与「模型供应商」表单",
-    note: "图片/视频/工具能力、思考力度、上下文与最大输出上限配置。",
-  },
+  { label: "增强插件", where: "插件 → KimiCode+", tab: "plugins-ekd", note: "按需安装与管理全部 21 项官方扩展、会话并排与本地插件。" },
 ];
 
 /**
  * The KimiCode+ settings tab is the minimal microkernel control surface:
- * core status, safe mode, updates (core + host-ui), diagnostics, on-demand
- * official plugin guidance, and slot fallbacks when official DOM probes fail.
+ * core status, safe mode, core updates, auto-attach, quick link to the plugins
+ * catalog, credential vault, and collapsible advanced diagnostics.
  */
 export function SettingsWindow({
   host,
@@ -80,7 +51,6 @@ export function SettingsWindow({
   initialContracts?: ContractReport | null;
 }) {
   const [contracts, setContracts] = useState<ContractReport | null>(initialContracts);
-  const [inlinePluginsOpen, setInlinePluginsOpen] = useState(false);
   const contractsPromise = useRef<Promise<ContractReport | null> | null>(null);
 
   const loadContracts = useCallback(async () => {
@@ -109,20 +79,41 @@ export function SettingsWindow({
   const fallbacks = resolveSettingsFallbacks(contracts?.probes);
 
   const openPluginsCatalog = useCallback(() => {
-    void host.openSettings("plugins-ekd").catch(() => {
-      setInlinePluginsOpen(true);
-    });
+    void host.openSettings("plugins-ekd").catch(() => {});
   }, [host]);
 
   return (
     <div className="ekds ekds-flat" data-ekd-settings-root="flat">
+      <section className="ekds-sec" data-ekd-section="entries">
+        <div className="ekds-sec-head">
+          <h2 className="ekds-sec-title">功能入口</h2>
+        </div>
+        <div className="ekds-group" data-ekd-entry-summary="true">
+          {FEATURE_ENTRIES.map(entry => (
+            <button
+              type="button"
+              className="ekds-row ekds-row-button"
+              key={entry.label}
+              title={`打开${entry.where}`}
+              onClick={openPluginsCatalog}
+            >
+              <span className="ekds-row-label">
+                <strong>{entry.label}</strong>
+                <small>{entry.note}</small>
+              </span>
+              <span className="ekds-row-aside ekds-entry-link">
+                {entry.where}
+                <span aria-hidden="true">›</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+
       <section className="ekds-sec" data-ekd-section="diagnostics">
         <div className="ekds-sec-head">
           <h2 className="ekds-sec-title">状态与诊断</h2>
         </div>
-        <p className="ekds-sec-desc">
-          查看增强核心与官方客户端的接入状态、安全模式、版本热更新、契约检测结果与接入日志。
-        </p>
         <DiagnosticsSection
           host={host}
           contracts={contracts}
@@ -138,74 +129,6 @@ export function SettingsWindow({
         <CredentialVaultSection host={host} />
       </section>
 
-      <section className="ekds-sec" data-ekd-section="entries">
-        <div className="ekds-sec-head">
-          <h2 className="ekds-sec-title">功能入口</h2>
-        </div>
-        <p className="ekds-sec-desc">KimiCode+ 核心保持极简，各项增强能力均已插件化；零插件时不对官方设置区注入多余界面。点击右侧入口或按需前往插件目录安装。</p>
-        <div className="ekds-group" data-ekd-entry-summary="true">
-          {FEATURE_ENTRIES.map(entry => (
-            <div className="ekds-row" key={entry.label}>
-              <span className="ekds-row-label">
-                <strong>{entry.label}</strong>
-                <small>{entry.note}</small>
-              </span>
-              <button
-                type="button"
-                className="ekds-row-aside ekds-entry-link"
-                title={`打开${entry.where}`}
-                onClick={() => {
-                  if (entry.tab === "plugins-ekd") openPluginsCatalog();
-                  else void host.openSettings(entry.tab).catch(() => {});
-                }}
-              >
-                {entry.where}
-                <span aria-hidden="true">›</span>
-              </button>
-            </div>
-          ))}
-        </div>
-        <div className="ekds-group" data-ekd-official-plugin-guide="true">
-          {OFFICIAL_PLUGIN_GUIDES.map(plugin => (
-            <div className="ekds-row" key={plugin.id} data-ekd-guide-plugin={plugin.id}>
-              <span className="ekds-row-label">
-                <strong>{plugin.title}</strong>
-                <small>{plugin.note}（<code>{plugin.id}</code> · {plugin.where}）</small>
-              </span>
-              <button
-                type="button"
-                className="ekds-btn"
-                onClick={openPluginsCatalog}
-              >
-                前往插件目录
-              </button>
-            </div>
-          ))}
-          {!fallbacks.plugins ? (
-            <div className="ekds-row">
-              <span className="ekds-row-label">
-                <strong>在此处管理增强插件</strong>
-                <small>无需切页即可查看已安装插件或从官方签名目录首次在线安装。</small>
-              </span>
-              <button
-                type="button"
-                className="ekds-btn"
-                data-ekd-inline-plugins-toggle="true"
-                aria-expanded={inlinePluginsOpen}
-                onClick={() => setInlinePluginsOpen(open => !open)}
-              >
-                {inlinePluginsOpen ? "收起插件管理" : "展开插件管理"}
-              </button>
-            </div>
-          ) : null}
-        </div>
-        {!fallbacks.plugins && inlinePluginsOpen ? (
-          <div data-ekd-inline-plugins="true">
-            <PluginsSettingsSection host={host} />
-          </div>
-        ) : null}
-      </section>
-
       {fallbacks.account ? (
         <section className="ekds-sec" data-ekd-fallback="account">
           <div className="ekds-sec-head">
@@ -213,7 +136,7 @@ export function SettingsWindow({
           </div>
           <FallbackNotice
             label="账户"
-            reason={fallbacks.account.reason || "官方「账户」设置页结构已变；如已安装 kimicode-plus.accounts，其界面会自动回落到下方插槽区。"}
+            reason={fallbacks.account.reason || "官方「账户」设置页结构已变；如已安装多账号管理扩展，其界面会自动回落到下方插槽区。"}
           />
         </section>
       ) : null}
@@ -225,7 +148,7 @@ export function SettingsWindow({
           </div>
           <FallbackNotice
             label="智能体与会话"
-            reason={fallbacks.agent.reason || "官方「智能体与会话」设置页结构已变；如已安装 kimicode-plus.agent-config，其界面会自动回落到下方插槽区。"}
+            reason={fallbacks.agent.reason || "官方「智能体与会话」设置页结构已变；如已安装子代理与权限扩展，其界面会自动回落到下方插槽区。"}
           />
         </section>
       ) : null}
@@ -235,15 +158,6 @@ export function SettingsWindow({
           <PluginsSettingsSection
             host={host}
             fallbackReason={fallbacks.plugins.reason || "官方「插件」设置页结构已变"}
-          />
-        </section>
-      ) : null}
-
-      {fallbacks.lab ? (
-        <section className="ekds-sec" data-ekd-fallback="lab">
-          <LabSettingsSection
-            host={host}
-            fallbackReason={fallbacks.lab.reason || "官方「实验室」设置页结构已变"}
           />
         </section>
       ) : null}
@@ -582,7 +496,7 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
         ) : null}
       </div>
       <p className="ekds-note ekds-update-note">
-        {status.canApply ? "更新并重启核心后，预装增强插件会自动平滑升级，原有授权和数据不变。" : status.cannotApplyReason}
+        {status.canApply ? "更新并重启核心后，已安装的增强插件会自动保持兼容，原有配置与数据不变。" : status.cannotApplyReason}
       </p>
       {status.releaseNotes ? <details className="ekds-update-notes">
         <summary>更新说明</summary>
@@ -646,7 +560,7 @@ export function HostUISection({
     <div className="ekds-group" data-ekd-hostui-section="true">
       <div className="ekds-row">
         <span className="ekds-row-label">
-          <strong>宿主界面包（host-ui）</strong>
+          <strong>界面热更新包</strong>
           <small>
             {summary.label}
             {status.checkedAt ? ` · 检查于 ${dateText(status.checkedAt)}` : ""}
@@ -1233,12 +1147,23 @@ function DiagnosticsSection({
     </div>
     <SafeModeSection onChanged={refreshHealth} />
     <CoreUpdateSection host={host} fallbackVersion={health?.version} onVersion={setCoreVersion} onRecovered={reload} />
-    <HostUISection host={host} />
   </>;
   if (!status) {
     return <div className="ekds-body">
       {coreDiagnostics}
       <p className="ekds-note">{error || "正在读取宿主接入状态…"}</p>
+      <details className="ekds-disclosure" data-ekd-advanced-diagnostics="true">
+        <summary className="ekds-disclosure-summary">
+          <span className="ekds-row-label">
+            <strong>高级与排查</strong>
+            <small>界面热更新包、契约检测、模块、接入日志与开源许可</small>
+          </span>
+          <Icon name="chevronDown" size={15} className="ekds-disclosure-chevron" />
+        </summary>
+        <div className="ekds-disclosure-body">
+          <HostUISection host={host} />
+        </div>
+      </details>
     </div>;
   }
   const running = status.host.running === true;
@@ -1258,21 +1183,10 @@ function DiagnosticsSection({
       <div className="ekds-row">
         <span className="ekds-row-label">
           <strong>Kimi Code</strong>
-          <small>{running ? (daily ? "正在使用日常客户端" : "正在运行的隔离宿主") : status.host.reason || "未检测到正在运行的客户端"}</small>
+          <small>{running ? `${daily ? "日常客户端" : "隔离宿主"} · 版本 ${detectedVersion}` : status.host.reason || "未检测到正在运行的客户端"}</small>
         </span>
         <span className={`ekds-state is-${running ? "ready" : "unknown"}`}>{running ? "运行中" : "未运行"}</span>
       </div>
-      {running ? <dl className="ekds-facts is-inset">
-        <div><dt>进程号</dt><dd className="num">{status.host.pid ?? "—"}</dd></div>
-        <div><dt>客户端版本</dt><dd>{detectedVersion}{versionNote ? `（${versionNote}）` : ""}</dd></div>
-        <div><dt>调试开关</dt><dd>{FUSE_TEXT[status.host.fuse ?? ""] ?? "未知"}</dd></div>
-        {isWindowsLauncher && status.host.debugPort ? (
-          <div><dt>本机调试端口</dt><dd className="num">127.0.0.1:{status.host.debugPort}</dd></div>
-        ) : (
-          <div><dt>临时调试端口</dt><dd>{status.host.inspectorBusy ? "已被占用，本次不会接入" : "空闲"}</dd></div>
-        )}
-        {status.host.debugInstance ? <div><dt>启动参数</dt><dd>带调试参数的实例，不会自动接入</dd></div> : null}
-      </dl> : null}
       {debugPortWarning ? <div className="ekds-row" data-ekd-debug-port-warning="true">
         <span className="ekds-row-label">
           <strong>调试端口安全告警</strong>
@@ -1300,16 +1214,13 @@ function DiagnosticsSection({
               : status.unavailableReason}
           </small>
         </span>
-        <button
-          type="button"
-          className="ekds-btn"
-          role="switch"
-          aria-checked={status.agent.enabled}
+        <Toggle
+          label="随 Kimi Code 启动自动接入"
+          hideLabel
+          checked={status.agent.enabled}
           disabled={busy || !status.available}
-          onClick={() => void toggle(!status.agent.enabled)}
-        >
-          {busy ? "处理中…" : status.agent.enabled ? "已开启" : "已关闭"}
-        </button>
+          onChange={value => void toggle(value)}
+        />
       </div>
       {status.platform === "darwin" && status.agent.launcherPath ? <div className="ekds-row">
         <span className="ekds-row-label">
@@ -1336,97 +1247,124 @@ function DiagnosticsSection({
           <WindowsAttachStatusPanel status={status} host={host} refresh={refreshAttach} />
         </div>
       </div> : null}
-      {status.last && status.platform !== "windows" ? <div className="ekds-row">
-        <span className="ekds-row-label">
-          <strong>上次接入</strong>
-          <small>{status.last.error || `已接入进程 ${status.last.hostPid ?? "—"}（客户端 ${status.last.appVersion ?? "未知版本"}）`}</small>
-        </span>
-        <span className={`ekds-state is-${status.last.status === "installed" ? "ready" : "faulted"}`}>{status.last.status === "installed" ? "成功" : "未接入"}</span>
-      </div> : null}
     </div>
     {error ? <p className="ekds-note is-error">{error}</p> : null}
 
-    {contracts ? <section className="ekds-section" data-ekd-contracts="true">
-      <div className="ekds-section-head">
-        <h3>契约检测</h3>
-        <button type="button" className="ekds-btn" onClick={() => void reload()}>重新检测</button>
-      </div>
-      <p className="ekds-note">按界面注入点与官方本地接口逐项检测，单项失效只停用对应功能，官方页探针不通过时对应内容会自动回落到本页。</p>
-      {domProbes.length > 0 ? <div className="ekds-group">
-        {domProbes.map(probe => <div className="ekds-row" key={probe.id} data-ekd-probe={probe.id}>
-          <span className="ekds-row-label">
-            <strong>{probe.label}</strong>
-            <small>{probe.reason || probe.detail || (probe.status === "available" ? "检测通过" : "暂未检测")}</small>
-          </span>
-          <span className={`ekds-state is-${CONTRACT_STATUS_CLASS[probe.status] ?? "unknown"}`}>
-            {CONTRACT_STATUS_TEXT[probe.status] ?? probe.status}
-          </span>
-        </div>)}
-      </div> : null}
-      {apiProbes.length > 0 ? <div className="ekds-group">
-        {apiProbes.map(probe => <div className="ekds-row" key={probe.id} data-ekd-probe={probe.id}>
-          <span className="ekds-row-label">
-            <strong>{probe.label}</strong>
-            <small>{probe.reason || probe.detail || (probe.status === "available" ? "接口与字段检测通过" : "暂未检测")}</small>
-          </span>
-          <span className={`ekds-state is-${CONTRACT_STATUS_CLASS[probe.status] ?? "unknown"}`}>
-            {CONTRACT_STATUS_TEXT[probe.status] ?? probe.status}
-          </span>
-        </div>)}
-      </div> : null}
-    </section> : null}
+    <details className="ekds-disclosure" data-ekd-advanced-diagnostics="true">
+      <summary className="ekds-disclosure-summary">
+        <span className="ekds-row-label">
+          <strong>高级与排查</strong>
+          <small>界面热更新包、契约检测、模块、接入日志与开源许可</small>
+        </span>
+        <Icon name="chevronDown" size={15} className="ekds-disclosure-chevron" />
+      </summary>
+      <div className="ekds-disclosure-body">
+        <HostUISection host={host} />
 
-    <section className="ekds-section">
-      <h3>模块</h3>
-      {modules.length === 0 ? <p className="ekds-note">还没有读到模块状态。</p> : <div className="ekds-group">
-        {modules.map(module => <div className="ekds-row" key={module.id}>
-          <span className="ekds-row-label"><strong>{module.id}</strong><small>{module.message || "可用"}</small></span>
-          <span className={`ekds-state is-${module.state.toLowerCase()}`}>{module.state}</span>
-        </div>)}
-      </div>}
-    </section>
+        {running || (status.last && status.platform !== "windows") ? <div className="ekds-group">
+          {running ? <dl className="ekds-facts is-inset">
+            <div><dt>进程号</dt><dd className="num">{status.host.pid ?? "—"}</dd></div>
+            <div><dt>客户端版本</dt><dd>{detectedVersion}{versionNote ? `（${versionNote}）` : ""}</dd></div>
+            <div><dt>调试开关</dt><dd>{FUSE_TEXT[status.host.fuse ?? ""] ?? "未知"}</dd></div>
+            {isWindowsLauncher && status.host.debugPort ? (
+              <div><dt>本机调试端口</dt><dd className="num">127.0.0.1:{status.host.debugPort}</dd></div>
+            ) : (
+              <div><dt>临时调试端口</dt><dd>{status.host.inspectorBusy ? "已被占用，本次不会接入" : "空闲"}</dd></div>
+            )}
+            {status.host.debugInstance ? <div><dt>启动参数</dt><dd>带调试参数的实例，不会自动接入</dd></div> : null}
+          </dl> : null}
+          {status.last && status.platform !== "windows" ? <div className="ekds-row">
+            <span className="ekds-row-label">
+              <strong>上次接入</strong>
+              <small>{status.last.error || `已接入进程 ${status.last.hostPid ?? "—"}（客户端 ${status.last.appVersion ?? "未知版本"}）`}</small>
+            </span>
+            <span className={`ekds-state is-${status.last.status === "installed" ? "ready" : "faulted"}`}>{status.last.status === "installed" ? "成功" : "未接入"}</span>
+          </div> : null}
+        </div> : null}
 
-    <section className="ekds-section">
-      <h3>日志与许可</h3>
-      <div className="ekds-group">
-        <button
-          type="button"
-          className="ekds-row ekds-row-button"
-          aria-expanded={openLog}
-          onClick={() => setOpenLog(value => !value)}
-        >
-          <span className="ekds-row-label">
-            <strong>接入日志</strong>
-            <small>{log?.available ? `${byteText(log.bytes)} · ${log.note ?? "显示末尾 8 KiB，已脱敏"}` : log?.note || "正在读取"}</small>
-          </span>
-          <Icon name={openLog ? "chevronUp" : "chevronDown"} size={15} className="ekds-chevron" />
-        </button>
-        {openLog && log ? <div className="ekds-file">
-          <p className="ekds-file-path"><code>{log.path}</code></p>
-          {log.available
-            ? <pre className="ekds-log" tabIndex={0} aria-label="接入日志末尾">{log.tail}</pre>
-            : <p className="ekds-note">{log.note}</p>}
-        </div> : null}
-        <button
-          type="button"
-          className="ekds-row ekds-row-button"
-          aria-expanded={openNotices}
-          onClick={() => setOpenNotices(value => !value)}
-        >
-          <span className="ekds-row-label">
-            <strong>开源许可</strong>
-            <small>{notices?.available ? `${byteText(notices.bytes)} · ${notices.note ?? "显示开头 2 KiB"}` : notices?.note || "正在读取"}</small>
-          </span>
-          <Icon name={openNotices ? "chevronUp" : "chevronDown"} size={15} className="ekds-chevron" />
-        </button>
-        {openNotices && notices ? <div className="ekds-file">
-          <p className="ekds-file-path"><code>{notices.path}</code></p>
-          {notices.available
-            ? <pre className="ekds-log" tabIndex={0} aria-label="开源许可开头">{notices.head}</pre>
-            : <p className="ekds-note">{notices.note}。打包后的发行包会把完整许可放在程序同目录。</p>}
-        </div> : null}
+        {contracts ? <section className="ekds-section" data-ekd-contracts="true">
+          <div className="ekds-section-head">
+            <h3>契约检测</h3>
+            <button type="button" className="ekds-btn" onClick={() => void reload()}>重新检测</button>
+          </div>
+          <p className="ekds-note">按界面注入点与官方本地接口逐项检测，单项失效只停用对应功能，官方页探针不通过时对应内容会自动回落到本页。</p>
+          {domProbes.length > 0 ? <div className="ekds-group">
+            {domProbes.map(probe => <div className="ekds-row" key={probe.id} data-ekd-probe={probe.id}>
+              <span className="ekds-row-label">
+                <strong>{probe.label}</strong>
+                <small>{probe.reason || probe.detail || (probe.status === "available" ? "检测通过" : "暂未检测")}</small>
+              </span>
+              <span className={`ekds-state is-${CONTRACT_STATUS_CLASS[probe.status] ?? "unknown"}`}>
+                {CONTRACT_STATUS_TEXT[probe.status] ?? probe.status}
+              </span>
+            </div>)}
+          </div> : null}
+          {apiProbes.length > 0 ? <div className="ekds-group">
+            {apiProbes.map(probe => <div className="ekds-row" key={probe.id} data-ekd-probe={probe.id}>
+              <span className="ekds-row-label">
+                <strong>{probe.label}</strong>
+                <small>{probe.reason || probe.detail || (probe.status === "available" ? "接口与字段检测通过" : "暂未检测")}</small>
+              </span>
+              <span className={`ekds-state is-${CONTRACT_STATUS_CLASS[probe.status] ?? "unknown"}`}>
+                {CONTRACT_STATUS_TEXT[probe.status] ?? probe.status}
+              </span>
+            </div>)}
+          </div> : null}
+        </section> : null}
+
+        <section className="ekds-section">
+          <h3>模块</h3>
+          {modules.length === 0 ? <p className="ekds-note">还没有读到模块状态。</p> : <div className="ekds-group">
+            {modules.map(module => <div className="ekds-row" key={module.id}>
+              <span className="ekds-row-label"><strong>{module.id}</strong><small>{module.message || "可用"}</small></span>
+              <span className={`ekds-state is-${module.state.toLowerCase()}`}>{module.state}</span>
+            </div>)}
+          </div>}
+        </section>
+
+        <section className="ekds-section">
+          <h3>接入日志与开源许可</h3>
+          <div className="ekds-group">
+            <button
+              type="button"
+              className="ekds-row ekds-row-button"
+              aria-expanded={openLog}
+              onClick={() => setOpenLog(value => !value)}
+            >
+              <span className="ekds-row-label">
+                <strong>接入日志</strong>
+                <small>{log?.available ? `${byteText(log.bytes)} · ${log.note ?? "显示末尾 8 KiB，已脱敏"}` : log?.note || "正在读取"}</small>
+              </span>
+              <Icon name={openLog ? "chevronUp" : "chevronDown"} size={15} className="ekds-chevron" />
+            </button>
+            {openLog && log ? <div className="ekds-file">
+              <p className="ekds-file-path"><code>{log.path}</code></p>
+              {log.available
+                ? <pre className="ekds-log" tabIndex={0} aria-label="接入日志末尾">{log.tail}</pre>
+                : <p className="ekds-note">{log.note}</p>}
+            </div> : null}
+            <button
+              type="button"
+              className="ekds-row ekds-row-button"
+              aria-expanded={openNotices}
+              onClick={() => setOpenNotices(value => !value)}
+            >
+              <span className="ekds-row-label">
+                <strong>开源许可</strong>
+                <small>{notices?.available ? `${byteText(notices.bytes)} · ${notices.note ?? "显示开头 2 KiB"}` : notices?.note || "正在读取"}</small>
+              </span>
+              <Icon name={openNotices ? "chevronUp" : "chevronDown"} size={15} className="ekds-chevron" />
+            </button>
+            {openNotices && notices ? <div className="ekds-file">
+              <p className="ekds-file-path"><code>{notices.path}</code></p>
+              {notices.available
+                ? <pre className="ekds-log" tabIndex={0} aria-label="开源许可开头">{notices.head}</pre>
+                : <p className="ekds-note">{notices.note}。打包后的发行包会把完整许可放在程序同目录。</p>}
+            </div> : null}
+          </div>
+          <p className="ekds-note">日志由后台接入器写入，内容在核心侧脱敏后才会到达这里。系统日志里仍可能有未脱敏的原始行。</p>
+        </section>
       </div>
-      <p className="ekds-note">日志由后台接入器写入，内容在核心侧脱敏后才会到达这里。系统日志里仍可能有未脱敏的原始行。</p>
-    </section>
+    </details>
   </div>;
 }

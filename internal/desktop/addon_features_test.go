@@ -207,7 +207,7 @@ func TestRendererFreezesAddonEntries(t *testing.T) {
 	}
 	for _, wanted := range []string{
 		"if (!state.features.multiSession) return [];",
-		"title: '添加同屏会话',",
+		"title: '会话并排',",
 		"if (state.sessionContainer) closeSessions();",
 		"state.unsubscribeFeatures = makeHost(() => {}).subscribe('features'",
 	} {

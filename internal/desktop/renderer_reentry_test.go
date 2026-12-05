@@ -50,7 +50,8 @@ func TestRendererCleanupAllowsReentrantInstall(t *testing.T) {
 	}
 	source := strings.ReplaceAll(rendererSource, "\r\n", "\n")
 	for _, wanted := range []string{
-		"function pluginRefresh() { void syncPlugins(); }",
+		"function pluginRefresh() {",
+		"slotEngine.setListeners({ pluginRefresh });",
 		"await refreshFeatures();\n  if (state.removed) return { status: 'removed', surface: 'host', domRevision: 1 };",
 	} {
 		if !strings.Contains(source, wanted) {

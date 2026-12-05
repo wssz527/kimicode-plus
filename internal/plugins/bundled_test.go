@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -172,8 +173,7 @@ func TestExampleHelloRemovedFromBundledKeepsExistingInstallAndRefusesRestore(t *
 	}
 	prev.Close()
 
-	// Upgrading to the current bundled set must not uninstall the previously
-	// installed example-hello plugin, while bundled plugins start disabled.
+	// Releasing official plugin packages keeps the previous example-hello install.
 	cur, err := New(db, func() bool { return false }, WithDataDir(root), WithBundled(bundle.BundledPlugins), WithOfficial(bundle.OfficialDigests))
 	if err != nil {
 		t.Fatalf("upgraded manager: %v", err)
@@ -214,31 +214,123 @@ func TestExampleHelloRemovedFromBundledKeepsExistingInstallAndRefusesRestore(t *
 	}
 }
 
-// TestBundledPluginsIsEmptyAfterEmbedRetirement pins the slim-core contract: the
-// binary ships no plugin bytes, so a fresh install starts with an empty plugin
-// list and every official plugin arrives through the signed online catalog.
-func TestBundledPluginsIsEmptyAfterEmbedRetirement(t *testing.T) {
-	set, err := bundle.BundledPlugins()
+func TestDefaultOfficialPluginsReleaseAndRespectExistingInstalls(t *testing.T) {
+	ctx := context.Background()
+	bundled, err := bundle.BundledPlugins()
 	if err != nil {
-		t.Fatalf("bundled plugins: %v", err)
+		t.Fatal(err)
 	}
-	if len(set) != 0 {
-		t.Fatalf("core still bundles %d plugins; the embed directive must stay retired", len(set))
-	}
-	digests, err := bundle.OfficialDigests()
+	disk, err := bundle.LoadDiskPlugins("../../plugins")
 	if err != nil {
-		t.Fatalf("official digests: %v", err)
+		t.Fatal(err)
 	}
-	if len(digests) != 20 {
-		t.Fatalf("official digests cover %d plugins, want 20", len(digests))
+	defaults := []string{"kimicode-plus.monitor", "kimicode-plus.kct", "kimicode-plus.model-config", "kimicode-plus.agent-config"}
+	if len(bundled) != len(defaults) {
+		t.Fatalf("embedded %d plugins, want %d", len(bundled), len(defaults))
+	}
+	catalog := make([]OfficialCatalogEntry, 0, len(disk))
+	for _, item := range bundle.OfficialCatalog() {
+		catalog = append(catalog, OfficialCatalogEntry(item))
+	}
+	for _, id := range defaults {
+		if !reflect.DeepEqual(bundled[id], disk[id]) || ContentDigest(bundled[id]) != bundle.CurrentOfficialDigests[id] {
+			t.Fatalf("embedded bytes for %s differ from the released files", id)
+		}
+	}
+	root := t.TempDir()
+	db, err := storage.Open(filepath.Join(root, "plugins.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	open := func() *Manager {
+		t.Helper()
+		mgr, err := New(db, func() bool { return false }, WithDataDir(root), WithBundled(bundle.BundledPlugins),
+			WithOfficialSets(bundle.OfficialDigestSets), WithOfficialCatalog(func() []OfficialCatalogEntry { return catalog }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mgr
+	}
+	mgr := open()
+	legacy := map[string]map[string][]byte{}
+	for id, files := range disk {
+		if _, included := bundled[id]; !included {
+			legacy[id] = files
+		}
+	}
+	if err := mgr.ReleaseBundled(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	const accounts = "kimicode-plus.accounts"
+	if _, err := mgr.Enable(ctx, accounts); err != nil {
+		t.Fatal(err)
+	}
+	legacySnapshot := map[string]Plugin{}
+	for id := range legacy {
+		item, _ := mgr.Get(id)
+		legacySnapshot[id] = item
+	}
+	if err := mgr.ReleaseBundledOnStartup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range defaults {
+		item, ok := mgr.Get(id)
+		if !ok || !item.Enabled || !item.Desired || !item.Official || !item.DefaultInstalled || item.Category == "" || item.EntryHint == "" || !reflect.DeepEqual(item.Capabilities, item.Declared) {
+			t.Fatalf("default plugin %s did not start with its official capabilities: %+v", id, item)
+		}
+	}
+	for id, before := range legacySnapshot {
+		after, ok := mgr.Get(id)
+		if !ok || !reflect.DeepEqual(before, after) {
+			t.Fatalf("startup changed the previous install %s: before=%+v after=%+v", id, before, after)
+		}
+	}
+	const disabled = "kimicode-plus.agent-config"
+	const removed = "kimicode-plus.kct"
+	const newer = "kimicode-plus.model-config"
+	if err := mgr.Disable(ctx, disabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Uninstall(ctx, removed); err != nil {
+		t.Fatal(err)
+	}
+	newerFiles := map[string][]byte{}
+	for name, data := range bundled[newer] {
+		newerFiles[name] = data
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(newerFiles["plugin.json"], &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["version"] = json.RawMessage(`"99.0.0"`)
+	newerFiles["plugin.json"], err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ReleaseBundled(ctx, map[string]map[string][]byte{newer: newerFiles}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Close()
+	mgr = open()
+	defer mgr.Close()
+	if err := mgr.ReleaseBundledOnStartup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if item, ok := mgr.Get(disabled); !ok || item.Enabled || item.Desired {
+		t.Fatalf("manually disabled plugin was re-enabled: %+v", item)
+	}
+	if _, ok := mgr.Get(removed); ok {
+		t.Fatal("tombstoned plugin was automatically reinstalled")
+	}
+	if item, ok := mgr.Get(newer); !ok || item.Version != "99.0.0" || !item.Desired {
+		t.Fatalf("newer install changed on restart: %+v", item)
+	}
+	if item, ok := mgr.Get(accounts); !ok || !item.Enabled || !item.Official || !reflect.DeepEqual(item.Capabilities, item.Declared) {
+		t.Fatalf("non-default official install changed on restart: %+v", item)
 	}
 }
 
-// TestSignedUpdateRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants
-// replays the plugin-refresh path on the slim core: a signed catalog update
-// replaces the installed files, keeps the user's storage and the official v2
-// grants. The core itself releases nothing any more, so the update — not an
-// embedded bundle — is the only way files refresh.
 func TestSignedUpdateRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants(t *testing.T) {
 	ctx := context.Background()
 	bundled, err := bundle.LoadDiskPlugins("../../plugins")
@@ -323,7 +415,7 @@ func TestSignedUpdateRefreshesFilesPreservesStorageAndKeepsOfficialV2Grants(t *t
 		if err := writeBundle(target, files); err != nil {
 			t.Fatalf("write upgraded %s: %v", tc.id, err)
 		}
-		if err := cur.adoptWithDigest(ctx, tc.id, target, SourceBundled, ContentDigest(files)); err != nil {
+		if err := cur.adoptWithDigest(ctx, tc.id, target, SourceBundled, ContentDigest(files), false); err != nil {
 			t.Fatalf("adopt upgraded %s: %v", tc.id, err)
 		}
 	}
@@ -583,8 +675,7 @@ func TestV0214UpgradeKeepsHistoricPluginsPrivileged(t *testing.T) {
 				t.Fatalf("upgraded manager: %v", err)
 			}
 			defer cur.Close()
-			// The slim core releases nothing; the install must survive the restart
-			// purely through the compiled digest sets.
+			// Check the compiled digest set without replacing the historical files.
 			item, ok := cur.Get(id)
 			if !ok {
 				t.Fatal("historic install disappeared on upgrade")

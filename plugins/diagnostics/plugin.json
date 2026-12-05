@@ -1,11 +1,11 @@
 {
   "id": "kimicode-plus.diagnostics",
-  "name": "MCP 诊断与失败归因",
-  "version": "1.0.0",
+  "name": "MCP 与报错排查",
+  "version": "1.0.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "executionMode": "sandbox",
-  "description": "一站式 MCP 服务连通性诊断与工具失败根因归并：展示 MCP 状态与一键探测，并将多轮工具重试自动折叠归并到首个真实失败根因。",
+  "description": "一键检查外部工具是否连得上，把反复重试的一堆报错归成最早的真实原因。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -28,7 +28,7 @@
     "entries": [
       {
         "id": "diagnostics-panel",
-        "title": "MCP 与失败归因",
+        "title": "报错排查",
         "slot": "right-panel",
         "icon": "stethoscope"
       }
@@ -36,7 +36,7 @@
     "commands": [
       {
         "id": "kimicode-plus.diagnostics.open",
-        "title": "打开 MCP 诊断与失败归因"
+        "title": "打开 MCP 与报错排查"
       }
     ]
   }

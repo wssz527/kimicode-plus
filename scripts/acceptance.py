@@ -20,15 +20,23 @@ def core_environment(folder=None):
     env = os.environ.copy()
     env['EKD_DISABLE_OS_KEYCHAIN'] = '1'
     env['EKD_DISABLE_AUTO_UPDATE_CHECK'] = '1'
-    # A full-shape core start: the 11-module health red line the v0.2.14
-    # supervisor checks needs the native host attached, which requires a
-    # discoverable KIMI_CODE_HOME. Point it at a synthetic home inside the
-    # acceptance folder so the run never touches the developer's real client.
     if folder is not None:
-        home = Path(folder) / 'kimi-home'
+        root = Path(folder).resolve()
+        home = root / 'kimi-home'
         (home / 'server' / 'instances').mkdir(parents=True, exist_ok=True)
+        user_home = root / 'user-home'
+        user_home.mkdir(exist_ok=True)
         env['KIMI_CODE_HOME'] = str(home)
+        env['HOME'] = str(user_home)
+        env['USERPROFILE'] = str(user_home)
     return env
+
+
+def core_command(binary, folder):
+    root = Path(folder).resolve()
+    return [str(binary), '--data-dir', str(root), '--kimi-home', str(root / 'kimi-home'),
+            '--host-profile', str(root / 'host-profile')]
+
 
 class Core:
     def __init__(self, binary, folder):
@@ -38,7 +46,7 @@ class Core:
         self.process = None
         try:
             with self.stderr_path.open('wb') as stderr:
-                self.process = subprocess.Popen([str(binary), '--data-dir', str(folder), '--allow-daily-instance'],
+                self.process = subprocess.Popen(core_command(binary, folder),
                                                 stdout=subprocess.DEVNULL, stderr=stderr, env=core_environment(folder))
             runtime = self.folder / 'runtime.json'
             deadline = time.monotonic() + 15
@@ -143,7 +151,7 @@ def run(binary):
             pair = core.request('/pair', {'pairingToken': core.token, 'permissions': ['models:read']}, token=False)
             core.request('/gateways', headers={'Authorization': 'Bearer ' + pair['sessionToken']}, expected=404)
             results.append('pairing / Host / Origin enforcement and retired workbench routes answer 404')
-            second = subprocess.run([str(binary), '--data-dir', folder, '--allow-daily-instance'], capture_output=True, text=True,
+            second = subprocess.run(core_command(binary, folder), capture_output=True, text=True,
                                     timeout=10, env=core_environment(folder))
             second_output = second.stderr + second.stdout
             assert second.returncode != 0, second_output

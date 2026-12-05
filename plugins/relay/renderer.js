@@ -45,9 +45,9 @@ export const GATE_MODES = [
   },
   {
     value: "manual_confirm",
-    label: "人工审核放行",
-    shortLabel: "人工放行",
-    description: "上一阶段结束后暂停，等待人工审核摘要并点击「放行进入下一阶段」或「终止接力」。",
+    label: "人工确认后继续",
+    shortLabel: "等你确认",
+    description: "上一步完成后先暂停，等你看完结果点「继续下一步」再往下走。",
   },
   {
     value: "auto_always",
@@ -60,15 +60,15 @@ export const GATE_MODES = [
 export const TARGET_MODES = [
   {
     value: "new_session",
-    label: "新建独立会话并交接",
-    shortLabel: "新会话交接",
-    description: "通过 handoff.commit 创建独立会话，将渲染后的上下文交给所选模型执行。",
+    label: "新建独立对话并交接",
+    shortLabel: "新对话交接",
+    description: "自动新建一个独立对话，把整理好的上下文交给所选模型执行。",
   },
   {
     value: "current_session",
-    label: "当前会话继续",
-    shortLabel: "当前会话",
-    description: "沿用上一阶段或当前活动会话投递任务；若尚无可用会话则自动新建会话。",
+    label: "当前对话继续",
+    shortLabel: "当前对话",
+    description: "沿用上一步或当前打开的对话继续发消息；如果还没有可用对话会自动新建。",
   },
 ];
 
@@ -90,7 +90,7 @@ export const STAGE_STATUS_META = {
   dispatching: { label: "投递中", tone: "accent" },
   running: { label: "运行中", tone: "accent" },
   awaiting_interaction: { label: "等待审批/回答", tone: "warn" },
-  waiting_gate: { label: "等待门禁放行", tone: "warn" },
+  waiting_gate: { label: "等你确认", tone: "warn" },
   completed: { label: "已完成", tone: "ok" },
   failed: { label: "有错误", tone: "danger" },
   skipped: { label: "已跳过", tone: "neutral" },
@@ -100,7 +100,7 @@ export const STAGE_STATUS_META = {
 
 export const RUN_STATUS_META = {
   running: { label: "执行中", tone: "accent" },
-  waiting_gate: { label: "门禁暂停", tone: "warn" },
+  waiting_gate: { label: "已暂停，等你确认", tone: "warn" },
   completed: { label: "已完成", tone: "ok" },
   failed: { label: "执行失败", tone: "danger" },
   stopped: { label: "已终止", tone: "neutral" },
@@ -1042,7 +1042,7 @@ export function evaluateGateDecision(gate, prevOutcome, pauseRequested = false, 
     return {
       action: "pause",
       reason: "manual_pause",
-      message: "已按暂停指令停留在门禁处，请审核本阶段产出后点击「放行进入下一阶段」或「终止接力」。",
+      message: "已按要求暂停，看完本步结果后点「继续下一步」或「终止接力」。",
     };
   }
   if (prevOutcome?.status === "skipped") {
@@ -1969,7 +1969,7 @@ export async function activate(ctx) {
 
     if (stage.target === "new_session") {
       if (typeof ctx.handoff?.commit === "function") {
-        assertNotCancelled(controller, "handoff.commit 交接");
+        assertNotCancelled(controller, "新建对话交接");
         const payload = {
           text: boundedText,
           mode: stage.handoffMode || "normal",
@@ -1977,9 +1977,9 @@ export async function activate(ctx) {
         };
         if (cwd) payload.cwd = cwd;
         if (stage.model) payload.model = stage.model;
-        appendRunLog(run, "info", `通过 handoff.commit 新建独立会话并交接（模式：${payload.mode}${payload.model ? `，模型：${payload.model}` : ""}）`, stageIndex);
+        appendRunLog(run, "info", `新建独立对话并交接（模式：${payload.mode}${payload.model ? `，模型：${payload.model}` : ""}）`, stageIndex);
         await persistDispatching();
-        assertNotCancelled(controller, "handoff.commit 交接");
+        assertNotCancelled(controller, "新建对话交接");
         let result;
         try {
           result = await ctx.handoff.commit(payload);
@@ -1995,7 +1995,7 @@ export async function activate(ctx) {
           throw new CancellationError("接力已终止");
         }
         const sessionId = String(result?.sessionId || result?.id || "").trim();
-        if (!sessionId) throw new Error("handoff.commit 未返回新会话 ID");
+        if (!sessionId) throw new Error("新建对话交接未返回新会话 ID");
         await markSent(result, sessionId);
         return {
           sessionId,
@@ -3346,7 +3346,7 @@ export async function activate(ctx) {
       resumeStage.status = "waiting_gate";
       cloned.gateReason = cloned.gateReason || "resume_waiting_gate";
       cloned.gateMessage = "接力在门禁处中断，等待人工放行：请审核上一阶段产出后放行、重试或终止，本次不会自动投递。";
-      appendRunLog(cloned, "gate", "检测到上次运行停在门禁等待人工处置，已恢复到门禁暂停状态，等待放行。", resumeIdx);
+      appendRunLog(cloned, "gate", "检测到上次运行停在等待确认的步骤，已恢复暂停状态，等你确认后继续。", resumeIdx);
       state.activeTab = "runner";
       notify("all");
       void persistRun(cloned);
@@ -3725,7 +3725,7 @@ export async function activate(ctx) {
           controller.resolveGate({ action: "approve", note: state.gateNoteDraft });
           state.gateNoteDraft = "";
         },
-      }, [makeSvg(doc, CHECK_ICON, 13), "放行进入下一阶段"]));
+      }, [makeSvg(doc, CHECK_ICON, 13), "继续下一步"]));
 
       if (run.gateReason === "error_blocked") {
         buttons.push(el(doc, "button", {
@@ -3757,8 +3757,8 @@ export async function activate(ctx) {
             run,
             "gate",
             controller.pauseRequested
-              ? "已预约暂停：当前阶段完成后将在进入下一阶段前暂停等待放行。"
-              : "已取消暂停预约，当前阶段完成后将按原门禁继续。",
+              ? "已预约暂停：当前步骤完成后会先停下来等你确认。"
+              : "已取消暂停预约，当前步骤完成后按原设置继续。",
             run.currentStageIndex,
           );
           notify("runner");
@@ -3811,7 +3811,7 @@ export async function activate(ctx) {
         el(doc, "span", { text: `目标：${targetMeta(stage.target).shortLabel}` }),
       ];
       if (idx > 0) {
-        metaChildren.push(el(doc, "span", { text: `准入门禁：${gateMeta(stage.gate).shortLabel}` }));
+        metaChildren.push(el(doc, "span", { text: `下一步怎么触发：${gateMeta(stage.gate).shortLabel}` }));
       }
       if (stage.sessionId) {
         metaChildren.push(el(doc, "button", {
@@ -4095,15 +4095,15 @@ export async function activate(ctx) {
             },
           }),
         ]),
-        selectStageValue("model", "目标模型（来自 models.list）", modelOptions),
-        selectStageValue("target", "执行目标", modeOptions(TARGET_MODES)),
-        stage.target === "new_session" ? selectStageValue("handoffMode", "新会话交接模式", modeOptions(HANDOFF_MODES)) : null,
+        selectStageValue("model", "使用哪个模型", modelOptions),
+        selectStageValue("target", "执行方式", modeOptions(TARGET_MODES)),
+        stage.target === "new_session" ? selectStageValue("handoffMode", "新对话交接模式", modeOptions(HANDOFF_MODES)) : null,
         stageIdx > 0
-          ? selectStageValue("gate", ["准入门禁（上一阶段完成后进入本阶段的条件）", el(doc, "span", { text: gateMeta(stage.gate).description })],
+          ? selectStageValue("gate", ["下一步怎么触发（上一步完成后如何进入这一步）", el(doc, "span", { text: gateMeta(stage.gate).description })],
             modeOptions(GATE_MODES.map(g => ({ ...g, label: `${g.label} — ${g.description}` }))), true)
           : el(doc, "div", { class: "rl-field full" }, [
-              el(doc, "span", { class: "rl-label", text: "准入门禁" }),
-              el(doc, "div", { class: "rl-banner", text: "第 1 阶段作为接力起点，点击启动后立即执行；第 2–4 阶段可独立配置流转门禁。" }),
+              el(doc, "span", { class: "rl-label", text: "下一步怎么触发" }),
+              el(doc, "div", { class: "rl-banner", text: "第 1 步是整个任务的起点，点启动后立即开始；第 2–4 步都可以单独设置自动进入还是等你确认。" }),
             ]),
         el(doc, "div", { class: "rl-field full" }, [
           el(doc, "span", { class: "rl-label" }, [
@@ -4163,7 +4163,7 @@ export async function activate(ctx) {
             }
             startNewRelay(state.editingTemplate, state.draftGoal, state.draftCwd, state.draftBaseSessionId);
           },
-        }, [makeSvg(doc, PLAY_ICON, 13), state.activeController ? "已有接力运行中" : "启动工作流接力"]),
+        }, [makeSvg(doc, PLAY_ICON, 13), state.activeController ? "已有接力运行中" : "开始多步接力"]),
       ]),
       el(doc, "div", { class: "rl-form-grid" }, [
         el(doc, "label", { class: "rl-field full" }, [
@@ -4191,7 +4191,7 @@ export async function activate(ctx) {
                   onClick: async () => {
                     try {
                       const picked = await ctx.ui.pickDirectory({
-                        title: "选择工作流接力工作目录",
+                        title: "选择任务接力工作目录",
                         defaultPath: state.draftCwd || undefined,
                       });
                       if (picked) {
@@ -4210,7 +4210,7 @@ export async function activate(ctx) {
           ]),
         ]),
         el(doc, "label", { class: "rl-field" }, [
-          el(doc, "span", { class: "rl-label", text: "基准会话（供「当前会话继续」使用）" }),
+          el(doc, "span", { class: "rl-label", text: "要在哪个对话里接着做（选「当前对话继续」时生效）" }),
           el(doc, "select", {
             class: "rl-select",
             value: state.draftBaseSessionId,
@@ -4239,12 +4239,12 @@ export async function activate(ctx) {
     if (!run) {
       return [
         el(doc, "div", { class: "rl-empty" }, [
-          el(doc, "strong", { text: "当前没有可查看的接力运行" }),
-          el(doc, "p", { text: "先在「编排与启动」中选择一套模板、填写任务目标并点击启动，即可在此实时追踪各阶段状态与交接摘要。" }),
+          el(doc, "strong", { text: "还没有正在进行的接力任务" }),
+          el(doc, "p", { text: "先选一个步骤模板、写清楚想做的事并点「开始多步接力」，每一步的进度和交接结果都会显示在这里。" }),
           el(doc, "button", {
             type: "button",
             class: "rl-btn primary",
-            text: "前往编排台",
+            text: "去配置并启动",
             onClick: () => {
               state.activeTab = "builder";
               notify("all");
@@ -4289,23 +4289,23 @@ export async function activate(ctx) {
     if (isLive && run.status === "waiting_gate") {
       const prevStage = run.stages[run.currentStageIndex];
       const nextStage = run.stages[run.currentStageIndex + 1];
-      children.push(el(doc, "section", { class: "rl-gate-card", role: "region", "aria-label": "门禁审核区" }, [
+      children.push(el(doc, "section", { class: "rl-gate-card", role: "region", "aria-label": "等待你确认" }, [
         el(doc, "div", { class: "rl-section-head" }, [
-          el(doc, "strong", { text: `门禁暂停 · 即将进入阶段 ${run.currentStageIndex + 2}「${nextStage?.name || ""}」` }),
+          el(doc, "strong", { text: `已暂停，等你确认 · 即将进入第 ${run.currentStageIndex + 2} 步「${nextStage?.name || ""}」` }),
           prevStage?.sessionId
             ? el(doc, "button", {
                 type: "button",
                 class: "rl-btn mini",
                 onClick: () => void openTargetSession(prevStage.sessionId),
-              }, [makeSvg(doc, EXTERNAL_ICON, 11), "打开上一阶段会话"])
+              }, [makeSvg(doc, EXTERNAL_ICON, 11), "打开上一步对话"])
             : null,
         ]),
-        el(doc, "div", { text: run.gateMessage || "请确认上一阶段摘要无误后放行。" }),
+        el(doc, "div", { text: run.gateMessage || "确认上一步结果没问题后，点「继续下一步」接着跑。" }),
         prevStage?.outputSummary
           ? el(doc, "pre", { class: "rl-output-summary", text: prevStage.outputSummary })
           : null,
         el(doc, "label", { class: "rl-field" }, [
-          el(doc, "span", { class: "rl-label", text: "放行补充说明（可选，将追加至下一阶段提示词末尾）" }),
+          el(doc, "span", { class: "rl-label", text: "补充说明（可选，会附在下一步提示词末尾）" }),
           el(doc, "textarea", {
             class: "rl-textarea",
             style: "min-height:56px",
@@ -4348,8 +4348,8 @@ export async function activate(ctx) {
     if (!state.historyIndex.length) {
       return [
         el(doc, "div", { class: "rl-empty" }, [
-          el(doc, "strong", { text: "暂无接力运行记录" }),
-          el(doc, "p", { text: "最近 20 条接力运行会自动持久化保存，重启或重新打开面板后仍可随时回看时间线与关联会话。" }),
+          el(doc, "strong", { text: "还没有跑过的接力记录" }),
+          el(doc, "p", { text: "最近 20 次任务接力会自动保存下来，重启之后也能随时回来查看每一步结果和对应对话。" }),
         ]),
       ];
     }
@@ -4385,7 +4385,7 @@ export async function activate(ctx) {
             el(doc, "button", {
               type: "button",
               class: "rl-btn mini",
-              text: "复用目标到编排台",
+              text: "再用这个目标跑一次",
               onClick: () => {
                 if (state.templates.some(t => t.id === item.templateId)) {
                   selectTemplate(item.templateId);
@@ -4438,17 +4438,17 @@ export async function activate(ctx) {
         el(doc, "div", { class: "rl-head-main" }, [
           el(doc, "div", { class: "rl-head-title-row" }, [
             makeSvg(doc, RELAY_ICON, 16),
-            el(doc, "h2", { class: "rl-title", text: "工作流接力编排台" }),
+            el(doc, "h2", { class: "rl-title", text: "多步任务接力" }),
             isLive
               ? el(doc, "span", { class: `rl-pill ${activeRun.status === "waiting_gate" ? "warn" : "accent"}` }, [
                   activeRun.status === "running" ? el(doc, "span", { class: "rl-pulse" }) : null,
-                  activeRun.status === "waiting_gate" ? "门禁等待放行" : `运行中 ${activeRun.currentStageIndex + 1}/${activeRun.stages.length}`,
+                  activeRun.status === "waiting_gate" ? "已暂停，等你确认" : `运行中 ${activeRun.currentStageIndex + 1}/${activeRun.stages.length}`,
                 ])
               : el(doc, "span", { class: "rl-pill", text: `${state.models.length} 个可用模型` }),
           ]),
           el(doc, "p", {
             class: "rl-subtitle",
-            text: "将 2–4 个跨模型阶段编排为带门禁条件的接力链，自动传递上下文并在关键节点支持人工审核放行。",
+            text: "把任务拆成 2–4 步按顺序交给不同模型接着做，自动传递上下文，关键步骤可先停下来等你确认。",
           }),
         ]),
         el(doc, "div", { class: "rl-head-actions" }, [
@@ -4587,13 +4587,13 @@ export async function activate(ctx) {
       const head = el(doc, "header", { class: "rl-head" }, [
         el(doc, "div", { class: "rl-head-title-row" }, [
           makeSvg(doc, RELAY_ICON, 15),
-          el(doc, "h2", { class: "rl-title", text: "工作流接力" }),
+          el(doc, "h2", { class: "rl-title", text: "多步任务接力" }),
         ]),
         el(doc, "div", { class: "rl-head-actions" }, [
           el(doc, "button", {
             type: "button",
             class: "rl-btn",
-            text: "打开编排台",
+            text: "展开完整页",
             onClick: () => openMainArea("builder"),
           }),
         ]),
@@ -4831,7 +4831,7 @@ export async function activate(ctx) {
   if (ctx.sidebarNav) {
     ctx.sidebarNav.add({
       id: "relay-nav",
-      title: "工作流接力",
+      title: "任务接力",
       icon: RELAY_ICON,
       open: () => openMainArea(),
     });
@@ -4839,7 +4839,7 @@ export async function activate(ctx) {
 
   if (ctx.rightPanel) {
     panelHandle = ctx.rightPanel.mount({
-      title: "工作流接力",
+      title: "任务接力",
       render: renderRightPanel,
     });
   }
@@ -4847,7 +4847,7 @@ export async function activate(ctx) {
   if (ctx.entry) {
     ctx.entry.add({
       id: "relay-panel",
-      title: "工作流接力",
+      title: "任务接力",
       icon: RELAY_ICON,
       open: () => openRightPanel(),
     });
@@ -4855,7 +4855,7 @@ export async function activate(ctx) {
 
   if (ctx.commands?.register) {
     void ctx.commands.register("kimicode-plus.relay.open", {
-      title: "打开工作流接力编排台",
+      title: "打开任务接力",
       run: () => {
         openMainArea();
         return { opened: true };

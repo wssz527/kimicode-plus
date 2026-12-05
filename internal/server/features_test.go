@@ -213,20 +213,28 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 		if !strings.Contains(w.Body.String(), "BLOCKED_NATIVE_UNCONNECTED") {
 			t.Fatal(w.Body.String())
 		}
-		// The slim core installs nothing on startup: the plugin list starts empty
-		// and official plugins arrive through the signed catalog. The assertions
-		// install a local plugin to keep exercising the enable/action contract.
 		w = call("GET", "/plugins", nil, "")
 		require(w, 200)
-		if strings.Contains(w.Body.String(), "kimicode-plus.example-hello") || strings.Contains(w.Body.String(), "kimicode-plus.monitor") {
-			t.Fatalf("no official plugin may ship preinstalled any more: %s", w.Body.String())
+		var defaults struct {
+			Items []struct {
+				ID, Category, EntryHint    string
+				DefaultInstalled, Official bool
+			}
 		}
-		// The offline guidance catalog offers every official plugin for on-demand
-		// install even before any signed-catalog check succeeds.
+		if err := json.Unmarshal(w.Body.Bytes(), &defaults); err != nil || len(defaults.Items) != 4 {
+			t.Fatalf("expected four default official plugins: %s", w.Body.String())
+		}
+		want := map[string]string{"kimicode-plus.monitor": "core", "kimicode-plus.agent-config": "core", "kimicode-plus.model-config": "core", "kimicode-plus.kct": "workflow"}
+		for _, item := range defaults.Items {
+			if want[item.ID] == "" || want[item.ID] != item.Category || item.EntryHint == "" || !item.Official || !item.DefaultInstalled {
+				t.Fatalf("unexpected default plugin metadata: %+v", item)
+			}
+			delete(want, item.ID)
+		}
 		updates := call("GET", "/plugins/updates", nil, "")
 		require(updates, 200)
-		if !strings.Contains(updates.Body.String(), "kimicode-plus.monitor") {
-			t.Fatalf("official catalog guidance missing monitor: %s", updates.Body.String())
+		if !strings.Contains(updates.Body.String(), "kimicode-plus.planner") || strings.Contains(updates.Body.String(), "kimicode-plus.monitor") {
+			t.Fatalf("offline guidance should offer the on-demand plugins: %s", updates.Body.String())
 		}
 		pluginRoot := localPluginRoot(t, app)
 		pv := call("POST", "/plugins/preview", map[string]any{"root": pluginRoot}, "")

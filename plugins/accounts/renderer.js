@@ -127,11 +127,19 @@ const STYLE_TEXT = `
 .ekdp-acc-note { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); line-height: 1.5; }
 .ekdp-acc-relay-settings { padding-block: 10px; border-block: 1px solid var(--ekdp-line); }
 .ekdp-acc-relay-card {
-  position: fixed; inset: auto 16px 16px auto; width: min(380px, calc(100vw - 32px));
+  position: fixed; inset: auto 16px 16px auto; z-index: 9320; width: min(380px, calc(100vw - 32px));
   max-height: calc(100vh - 32px); overflow: auto; overflow-wrap: anywhere; border-radius: var(--ekdp-radius-md);
   border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); padding: 14px;
   pointer-events: auto; -webkit-app-region: no-drag;
 }
+.ekdp-acc-relay-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.ekdp-acc-relay-close {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
+  margin: -3px -4px 0 0; padding: 0; border: 0; border-radius: 6px; background: transparent;
+  color: var(--ekdp-text-secondary); font-size: 16px; line-height: 1; cursor: pointer;
+}
+.ekdp-acc-relay-close:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
+.ekdp-acc-relay-close:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
 .ekdp-acc-relay-card select { width: 100%; min-width: 0; }
 .ekdp-acc-relay-check { display: flex; align-items: center; gap: 6px; }
 .ekdp-acc-relay-check input { accent-color: var(--ekdp-accent); }
@@ -2949,12 +2957,23 @@ function createRelayController(ctx, styles) {
           const selecting = flow.phase === "confirm" && !flow.canQueue;
           const actions = createNode(doc, "div", "ekdp-acc-footer-actions");
           const button = (label, variant, onClick) => track(kit.createButton({ label, variant, size: "sm", onClick }));
+          const head = createNode(doc, "div", "ekdp-acc-relay-head");
           const heading = text("h3", "多账号撞限接力确认卡", "ekdp-acc-heading");
-          const session = text("div", flow.entry.title ? `撞限会话 · ${flow.entry.title} (${flow.entry.sessionId})` : `撞限会话 · ${flow.entry.sessionId}`);
+          const closeBtn = createNode(doc, "button", "ekdp-acc-relay-close");
+          closeBtn.type = "button";
+          closeBtn.textContent = "×";
+          closeBtn.title = "关闭";
+          closeBtn.setAttribute("aria-label", "关闭");
+          const onClose = () => dismiss(true);
+          closeBtn.addEventListener("click", onClose);
+          controls.push(() => closeBtn.removeEventListener("click", onClose));
+          head.append(heading, closeBtn);
+          const session = text("div", `撞限会话 · ${flow.entry.title || "当前对话"}`);
+          if (flow.entry.sessionId) session.title = flow.entry.sessionId;
           const current = text("div", `撞限账号 · ${flow.source.name}`, "ekdp-acc-sub");
           const status = text("p", flow.message, `ekdp-acc-alert ekdp-acc-alert--${flow.tone || "info"}`);
           status.setAttribute("role", flow.tone === "danger" ? "alert" : "status");
-          root.replaceChildren(heading, session, current);
+          root.replaceChildren(head, session, current);
 
           const quota = text("div", relayQuotaLabel(flow.candidate), "ekdp-acc-sub");
           if (selecting && flow.candidates.length > 1) {

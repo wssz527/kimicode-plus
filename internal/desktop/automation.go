@@ -205,6 +205,7 @@ func (s *NativeService) saveAutomationSettings(ctx context.Context, payload json
 	if err := s.storeAutomationSettings(ctx, settings); err != nil {
 		return settings, err
 	}
+	s.wakeAutomation()
 	s.publishAutomationSettings(settings)
 	return settings, nil
 }
@@ -241,6 +242,7 @@ func (s *NativeService) setRecovery(ctx context.Context, payload json.RawMessage
 	if err = s.storeAutomationSettings(ctx, settings); err != nil {
 		return settings.Recovery, err
 	}
+	s.wakeAutomation()
 	s.publishAutomationSettings(settings)
 	return settings.Recovery, nil
 }

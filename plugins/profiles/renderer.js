@@ -1106,7 +1106,7 @@ const RIGHT_PANEL_CSS = `
 `;
 
 const FLOATING_PROMPT_CSS = `
-.ekdp-profiles-banner { all: initial; position: fixed; top: 52px; right: 16px; z-index: 2147482900; max-width: min(390px, calc(100vw - 32px)); pointer-events: none; color-scheme: light; font: 12.5px/1.45 var(--ekdp-font-ui); color: var(--ekdp-text); }
+.ekdp-profiles-banner { all: initial; position: fixed; top: 52px; right: 16px; z-index: 9110; max-width: min(390px, calc(100vw - 32px)); pointer-events: none; color-scheme: light; font: 12.5px/1.45 var(--ekdp-font-ui); color: var(--ekdp-text); transition: top 160ms ease; }
 .ekdp-profiles-banner[data-scheme="dark"] { color-scheme: dark; }
 :where(.ekdp-profiles-banner) * { box-sizing: border-box; }
 :where(.ekdp-profiles-banner) .pf-float-card { pointer-events: auto; display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 40%, var(--ekdp-border)); border-color: color-mix(in srgb, var(--ekdp-accent) 42%, var(--ekdp-line)); background: var(--ekdp-bg); color: var(--ekdp-text); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); -webkit-app-region: no-drag; }
@@ -1472,6 +1472,7 @@ export async function activate(ctx) {
 
     floatingHandle = ctx.ui.mount("floating", container => {
       const doc = container.ownerDocument || document;
+      const win = doc.defaultView || window;
       container.style.pointerEvents = "none";
 
       const host = doc.createElement("div");
@@ -1488,25 +1489,43 @@ export async function activate(ctx) {
 
       const stopTheme = observeHostTheme(ctx, host);
 
+      const syncBannerPosition = () => {
+        if (disposed || !host.isConnected) return;
+        const guardEl = doc.querySelector?.("[data-ekdp-guard-banner]");
+        const guardRect = guardEl?.getBoundingClientRect?.();
+        if (guardRect && guardRect.height > 0 && guardRect.width > 0) {
+          host.style.top = `${Math.round(guardRect.bottom + 10)}px`;
+        } else {
+          host.style.top = "52px";
+        }
+      };
+
+      const watchRoot = doc.getElementById?.("ekdp-floating-layer") || container.parentElement || container;
+      const guardObserver = typeof MutationObserver === "function" && watchRoot
+        ? new MutationObserver(() => syncBannerPosition())
+        : null;
+      guardObserver?.observe(watchRoot, { childList: true, subtree: true });
+      win.addEventListener?.("resize", syncBannerPosition);
+
       const render = data => {
         if (disposed || !data) return;
         const { profile, matchType, diff: currentDiff, cwd, sessionId } = data;
         const dirName = displayBasename(cwd) || cwd;
-        const modeHint = matchType === "exact" ? "精确匹配目录" : "目录前缀匹配";
+        const modeHint = matchType === "exact" ? "精确匹配目录" : "目录及子目录匹配";
 
         const topRow = el(doc, "div", { class: "pf-float-top" }, [
           el(doc, "div", { class: "pf-float-head" }, [
             el(doc, "span", { class: "pf-float-icon" }, [createSvg(doc, ICONS.layers, 14)]),
             el(doc, "span", {
               class: "pf-float-title",
-              text: `检测到工作区匹配预设《${profile.name}》`,
-              title: `检测到工作区匹配预设《${profile.name}》`,
+              text: `检测到项目配置方案《${profile.name}》`,
+              title: `检测到项目配置方案《${profile.name}》`,
             }),
           ]),
           el(doc, "button", {
             type: "button",
             class: "pf-f-close",
-            "aria-label": "忽略本次预设提示",
+            "aria-label": "忽略本次方案提示",
             title: "本次忽略",
             onClick: () => {
               ignorePrompt(profile.id, sessionId, cwd);
@@ -1556,12 +1575,15 @@ export async function activate(ctx) {
         ]);
 
         card.replaceChildren(topRow, sub, chips, actions);
+        syncBannerPosition();
       };
 
       floatingRender = render;
       render(payload);
 
       return () => {
+        guardObserver?.disconnect();
+        win.removeEventListener?.("resize", syncBannerPosition);
         stopTheme();
         if (floatingRender === render) floatingRender = null;
         host.remove();
@@ -2580,10 +2602,10 @@ export async function activate(ctx) {
     if (state.profiles.length === 0) {
       container.append(
         el(doc, "div", { class: "pf-empty" }, [
-          el(doc, "p", { class: "pf-empty-title", text: "还没有工作区配置预设" }),
+          el(doc, "p", { class: "pf-empty-title", text: "还没有项目配置方案" }),
           el(doc, "p", {
             class: "pf-empty-desc",
-            text: "按项目目录保存默认模型、子代理模型池与权限规则。切换项目或新建会话时自动匹配，经你确认后一键套用。",
+            text: "按项目文件夹记住各自常用的模型、子助手顺序和权限规则。切到对应项目时会自动提示，点一下就能切换。",
           }),
           el(doc, "div", { class: "pf-actions" }, [
             el(doc, "button", {
@@ -2591,7 +2613,7 @@ export async function activate(ctx) {
               class: "pf-btn is-primary",
               disabled: state.capturing,
               onClick: () => void captureCurrentConfigToEditor(),
-            }, [createSvg(doc, ICONS.camera, 13), doc.createTextNode(state.capturing ? "采集中…" : "从当前配置一键采集")]),
+            }, [createSvg(doc, ICONS.camera, 13), doc.createTextNode(state.capturing ? "读取中…" : "把当前设置存为方案")]),
             el(doc, "button", {
               type: "button",
               class: "pf-btn",
@@ -2916,7 +2938,7 @@ export async function activate(ctx) {
     dmCard.append(createSwitchButton(doc, {
       checked: draft.applyDefaultModel,
       label: "套用默认模型",
-      description: "套用时通过 config.save 更新 default_model。",
+      description: "切到这个项目时，同步切换默认主模型。",
       onChange: checked => {
         draft.applyDefaultModel = checked;
         if (checked && !draft.defaultModel) {
@@ -2975,8 +2997,8 @@ export async function activate(ctx) {
     const poolCard = el(doc, "div", { class: "pf-card" });
     poolCard.append(createSwitchButton(doc, {
       checked: draft.applyAgentPool,
-      label: "套用子代理模型池与运行上限",
-      description: "套用时通过 agents.pool.set 原子写入优先级顺位、默认子代理模型与超时/步数。",
+      label: "套用子助手模型与运行上限",
+      description: "同步切换子助手的模型顺序、默认子助手模型和运行上限。",
       onChange: checked => {
         draft.applyAgentPool = checked;
         notifyUI();
@@ -3210,8 +3232,8 @@ export async function activate(ctx) {
     const rulesCard = el(doc, "div", { class: "pf-card" });
     rulesCard.append(createSwitchButton(doc, {
       checked: draft.applyRules,
-      label: "套用权限规则与危险命令防护",
-      description: "套用时通过 agents.rules.set 写入危险命令防护与工具权限规则列表。",
+      label: "套用工具权限与危险命令拦截",
+      description: "同步切换工具权限和危险命令拦截。",
       onChange: checked => {
         draft.applyRules = checked;
         notifyUI();
@@ -3534,19 +3556,19 @@ export async function activate(ctx) {
       } else if (activeRun.finished) {
         container.append(
           el(doc, "div", { class: "pf-banner is-ok", role: "status" }, [
-            el(doc, "div", { class: "pf-banner-head", text: activeRun.isRollback ? "已回退至套用前配置" : "预设已安全套用" }),
+            el(doc, "div", { class: "pf-banner-head", text: activeRun.isRollback ? "已恢复到切换前的设置" : "项目方案已套用" }),
             el(doc, "p", {
               class: "pf-banner-msg",
               text: activeRun.isRollback
-                ? "已按套用前快照安全恢复并完成读回校验。"
-                : "所有已启用的配置项均已按顺序提交并核对读回结果。",
+                ? "已恢复到切换前的设置并核对生效。"
+                : "所有勾选的设置均已按顺序生效。",
             }),
           ]),
         );
       }
 
       const runCard = el(doc, "div", { class: "pf-card" }, [
-        el(doc, "h4", { class: "pf-card-title", text: activeRun.isRollback ? "回退执行进度与结果" : "套用执行进度与结果" }),
+        el(doc, "h4", { class: "pf-card-title", text: activeRun.isRollback ? "撤销进度与结果" : "套用进度与结果" }),
         ...activeRun.steps.map(step => {
           const badgeTone = step.status === "ok"
             ? (step.readbackWarning ? "is-warn" : "is-ok")
@@ -3556,11 +3578,11 @@ export async function activate(ctx) {
                 ? "is-danger"
                 : "";
           const badgeText = step.status === "ok"
-            ? (step.readbackWarning ? "读回提醒" : "已生效")
+            ? (step.readbackWarning ? "复核提醒" : "已生效")
             : step.status === "running"
               ? "执行中…"
               : step.status === "conflict"
-                ? "版本冲突 409"
+                ? "配置已变化"
                 : step.status === "error" || step.status === "failed"
                   ? "失败"
                   : "待执行";
@@ -3579,13 +3601,13 @@ export async function activate(ctx) {
     if (availableRollback && !isRunning) {
       const rollbackParts = [];
       if (availableRollback.applyDefaultModel) rollbackParts.push(`默认模型 → ${availableRollback.defaultModel}`);
-      if (availableRollback.applyAgentPool) rollbackParts.push(`子代理池 → ${availableRollback.agentPool.entries.length} 个模型`);
-      if (availableRollback.applyRules) rollbackParts.push(`权限规则 → ${availableRollback.dangerousCommandGuard ? "防护开" : "防护关"} / ${availableRollback.rules.length} 条`);
+      if (availableRollback.applyAgentPool) rollbackParts.push(`子助手模型 → ${availableRollback.agentPool.entries.length} 个`);
+      if (availableRollback.applyRules) rollbackParts.push(`工具权限 → ${availableRollback.dangerousCommandGuard ? "拦截开" : "拦截关"} / ${availableRollback.rules.length} 条`);
       if (rollbackParts.length > 0) {
         container.append(
           el(doc, "div", { class: "pf-banner is-warn", role: "status" }, [
             el(doc, "div", { class: "pf-banner-head" }, [
-              el(doc, "span", { text: `保留了套用前快照（${formatDateTime(availableRollback.capturedAt)}）` }),
+              el(doc, "span", { text: `已备份切换前的设置（${formatDateTime(availableRollback.capturedAt)}）` }),
             ]),
             el(doc, "p", { class: "pf-banner-msg", text: rollbackParts.join("；") }),
             state.confirmRollback
@@ -3593,7 +3615,7 @@ export async function activate(ctx) {
                 el(doc, "button", {
                   type: "button",
                   class: "pf-btn is-xs is-danger",
-                  text: "确认回退到套用前配置",
+                  text: "确认撤销这次切换",
                   onClick: () => void executeProfileApply(profile.id, { rollbackTarget: availableRollback }),
                 }),
                 el(doc, "button", {
@@ -3610,7 +3632,7 @@ export async function activate(ctx) {
                 el(doc, "button", {
                   type: "button",
                   class: "pf-btn is-xs",
-                  text: "回退套用前配置",
+                  text: "撤销这次切换",
                   onClick: () => {
                     state.confirmRollback = true;
                     notifyUI();
@@ -3689,12 +3711,12 @@ export async function activate(ctx) {
 
       const subText = state.activeCwd
         ? `当前：${displayBasename(state.activeCwd)}`
-        : `${state.profiles.length} 个工作区预设`;
+        : `${state.profiles.length} 个项目方案`;
 
       const headLeft = el(doc, "div", { class: "pf-head-left" }, [
         el(doc, "span", { class: "pf-head-icon" }, [createSvg(doc, ICONS.layers, 16)]),
         el(doc, "div", { class: "pf-title-wrap" }, [
-          el(doc, "h3", { class: "pf-title", text: "工作区配置预设" }),
+          el(doc, "h3", { class: "pf-title", text: "项目配置方案" }),
           el(doc, "span", { class: "pf-sub", text: subText, title: state.activeCwd || "" }),
         ]),
       ]);
@@ -3703,8 +3725,8 @@ export async function activate(ctx) {
         el(doc, "button", {
           type: "button",
           class: "pf-icon-btn",
-          title: "刷新工作区与本机配置",
-          "aria-label": "刷新工作区与本机配置",
+          title: "刷新当前项目与本机设置",
+          "aria-label": "刷新当前项目与本机设置",
           disabled: state.liveLoading,
           onClick: () => void evaluateWorkspace({ refreshLive: true, silent: false }),
         }, [createSvg(doc, ICONS.refresh, 13)]),
@@ -3713,9 +3735,9 @@ export async function activate(ctx) {
             type: "button",
             class: "pf-btn is-xs",
             disabled: state.capturing,
-            title: "从本机当前配置一键采集为新预设",
+            title: "把当前设置存为新方案",
             onClick: () => void captureCurrentConfigToEditor(),
-          }, [createSvg(doc, ICONS.camera, 12), doc.createTextNode(state.capturing ? "采集中…" : "一键采集")])
+          }, [createSvg(doc, ICONS.camera, 12), doc.createTextNode(state.capturing ? "读取中…" : "存当前设置")])
           : null,
         state.view === "list"
           ? el(doc, "button", {
@@ -3778,7 +3800,7 @@ export async function activate(ctx) {
 
   if (ctx?.rightPanel?.mount) {
     panelHandle = ctx.rightPanel.mount({
-      title: "工作区预设",
+      title: "项目配置方案",
       render: renderRightPanel,
     });
     if (ctx?.plugin?.surface === "popout") {
@@ -3787,7 +3809,7 @@ export async function activate(ctx) {
       subscriptions.push(
         ctx.entry.add({
           id: ENTRY_ID,
-          title: "工作区预设",
+          title: "项目配置方案",
           icon: LAYERS_ICON_PATH,
           open: () => {
             panelHandle?.open?.();
@@ -3804,7 +3826,7 @@ export async function activate(ctx) {
   if (ctx?.commands?.register) {
     try {
       await ctx.commands.register(COMMAND_OPEN, {
-        title: "打开工作区配置预设",
+        title: "打开项目配置方案",
         run: () => {
           panelHandle?.open?.();
           void Promise.all([
@@ -3821,7 +3843,7 @@ export async function activate(ctx) {
 
     try {
       await ctx.commands.register(COMMAND_CAPTURE, {
-        title: "将当前配置保存为工作区预设",
+        title: "把当前设置存为项目方案",
         run: async () => {
           panelHandle?.open?.();
           await captureCurrentConfigToEditor();

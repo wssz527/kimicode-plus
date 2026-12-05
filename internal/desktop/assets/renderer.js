@@ -335,8 +335,11 @@ const NATIVE_RENDERER_STYLES = `
     .ekdp-main-pane{display:flex;flex:0 0 auto;flex-direction:column;min-width:0;min-height:0;background:var(--color-bg,light-dark(#fff,#121212))}
     .ekdp-main-splitter{flex:0 0 5px;cursor:col-resize;background:var(--color-line,#8884);opacity:.55;touch-action:none}
     .ekdp-main-splitter:hover,.ekdp-main-splitter:focus-visible,.ekdp-main-splitter.dragging{opacity:1;outline:none;background:var(--blue,#5b8def)}
-    #ekdp-floating-layer,.ekdp-floating-layer{position:fixed;inset:0;pointer-events:none;z-index:9000}
-    .ekdp-slot-floating{pointer-events:auto}
+    #ekdp-floating-layer,.ekdp-floating-layer{--ekdp-z-banner:9100;--ekdp-z-widget:9300;--ekdp-z-modal:9500;position:fixed;inset:0;pointer-events:none;z-index:9000}
+    .ekdp-slot-floating{pointer-events:auto;z-index:var(--ekdp-z-banner,9100)}
+    .ekdp-slot-floating[data-ekdp-layer="banner"]{z-index:var(--ekdp-z-banner,9100)}
+    .ekdp-slot-floating[data-ekdp-layer="widget"],.ekdp-slot-floating[data-ekdp-plugin="kimicode-plus.pet"]{z-index:var(--ekdp-z-widget,9300)}
+    .ekdp-slot-floating[data-ekdp-layer="modal"]{z-index:var(--ekdp-z-modal,9500)}
     .ekdp-slot-composer-toolbar{display:inline-flex;flex-direction:row;align-items:center;gap:4px}
     .ekdp-slot-provider-form{display:block;width:100%;min-width:0;box-sizing:border-box}
     .ekdp-slot-account-menu{display:block;width:100%;min-width:0;box-sizing:border-box}
@@ -378,7 +381,7 @@ const NATIVE_RENDERER_STYLES = `
     .ch-tail .upd-pill .upd-pill-icon-wrap{display:inline-flex;flex:none;align-items:center;justify-content:center}
     .ch-tail .upd-pill .upd-pill-icon{flex:none;color:currentColor}
     .ch-tail .upd-pill .upd-pill-text{font-variant-numeric:tabular-nums}
-    .ekd-upd-pop{position:fixed;z-index:2147483000;box-sizing:border-box;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
+    .ekd-upd-pop{position:fixed;z-index:var(--ekdp-z-widget,9300);box-sizing:border-box;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
     .ekd-upd-head{display:flex;align-items:flex-start;gap:10px}
     .ekd-upd-heading{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
     .ekd-upd-title{font-size:13.5px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
@@ -414,6 +417,73 @@ const NATIVE_RENDERER_STYLES = `
     .ekd-upd-link:hover{color:var(--color-text,light-dark(#1a1c20,#eee));text-decoration:underline}
     @media(prefers-reduced-motion:reduce){.ekd-session-picker{scroll-behavior:auto}}
   `;
+
+const STREAMING_CHAT_SELECTOR = '.chat-messages, .msg-list, .message-list, .a-msg, .u-turn';
+const THINKING_NODE_SELECTOR = '.think, [data-ekdp-thinking]';
+const HOST_STRUCTURE_SELECTOR = '.composer, .composer-card, .settings-dialog, .settings-region, [role="dialog"], .user-menu, .side, .side-footer, .pt-shell, .chat-header, .ch-tail, [data-ekd-official-section], .ekd-settings-mount';
+
+function nodeToElement(node) {
+  if (!node) return null;
+  if ((node).nodeType === 1 || typeof (node).closest === 'function') {
+    return node;
+  }
+  return (node).parentElement ?? null;
+}
+
+function elementContainsMatch(el, selector) {
+  if (!el) return false;
+  if (typeof el.matches === 'function' && el.matches(selector)) return true;
+  if (typeof el.querySelector === 'function' && el.querySelector(selector)) return true;
+  return false;
+}
+
+function classifyBodyMutations(records) {
+  if (!Array.isArray(records) || records.length === 0) return 'full';
+  if (records.every(record => record?.type === 'attributes')) {
+    const meaningful = records.some(record => (record?.attributeName || '') !== 'class' && (record?.attributeName || '') !== 'style');
+    if (!meaningful) return 'ignore';
+  }
+  let sawThinking = false;
+  for (const record of records) {
+    if (!record) return 'full';
+    const targetEl = nodeToElement(record.target);
+    if (!targetEl || typeof targetEl.closest !== 'function') return 'full';
+    if (!targetEl.closest(STREAMING_CHAT_SELECTOR)) return 'full';
+    const changedNodes = [];
+    if (record.addedNodes) {
+      for (const node of Array.from(record.addedNodes)) changedNodes.push(node);
+    }
+    if (record.removedNodes) {
+      for (const node of Array.from(record.removedNodes)) changedNodes.push(node);
+    }
+    for (const node of changedNodes) {
+      const el = nodeToElement(node);
+      if (!el) continue;
+      if (elementContainsMatch(el, HOST_STRUCTURE_SELECTOR)) return 'full';
+      if (elementContainsMatch(el, THINKING_NODE_SELECTOR) || Boolean(el.closest?.(THINKING_NODE_SELECTOR))) {
+        sawThinking = true;
+      }
+    }
+    if (Boolean(targetEl.closest(THINKING_NODE_SELECTOR))) {
+      sawThinking = true;
+    }
+  }
+  return sawThinking ? 'thinking' : 'ignore';
+}
+
+function createFocusSyncGate(cooldownMs = 15000, now = () => Date.now()) {
+  let lastSyncedAt = 0;
+  return {
+    markSynced() {
+      lastSyncedAt = now();
+    },
+    shouldSync() {
+      const current = now();
+      if (lastSyncedAt > 0 && current - lastSyncedAt < cooldownMs) return false;
+      return true;
+    },
+  };
+}
 
 function composerStyleProbe(
   composer,
@@ -639,6 +709,10 @@ function createSlotEngine(deps) {
   let publishedUI = null;
   let watchChain = Promise.resolve();
   let lastOverlayPayload = '';
+  let lastEnsureAt = 0;
+  let lastHadUserMenu = false;
+  let ensureThrottleTimer = null;
+  let thinkingCheckTimer = null;
   const legacyZombieTimers = [];
 
   let nativeTabClick = null;
@@ -763,7 +837,7 @@ function createSlotEngine(deps) {
     state.sessionSidebarRelease = null;
   }
   async function mountSessions(extraIds) {
-    if (!state.features.multiSession) throw new Error('会话并排已关闭，请先在「实验室」设置中开启');
+    if (!state.features.multiSession) throw new Error('会话并排已关闭，请先在「插件 → KimiCode+」中开启');
     for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();
     closeSessions();
     const chat = document.querySelector('.chat');
@@ -846,13 +920,6 @@ function createSlotEngine(deps) {
       return;
     }
     const desired = new Set();
-    if (evaluation.byId['dom.settings_lab']?.status !== 'disabled') {
-      const labPanel = module.findOfficialSettingsPanel(document, 'lab');
-      if (labPanel && !module.hasActiveSettingsSubpage(labPanel)) {
-        desired.add('lab');
-        placeSection(labPanel, 'lab', 'settings-lab', { kind: 'append' });
-      }
-    }
     if (evaluation.byId['dom.settings_plugins']?.status !== 'disabled') {
       const pluginsPanel = module.findOfficialSettingsPanel(document, 'plugins');
       if (pluginsPanel) {
@@ -869,6 +936,12 @@ function createSlotEngine(deps) {
         }
         if (officialDetailOpen) {
           clearOfficialPluginsTab(true);
+          const existingPlugins = state.officialSections.get('plugins');
+          if (existingPlugins && existingPlugins.hostEl.isConnected) {
+            desired.add('plugins');
+            existingPlugins.hostEl.hidden = true;
+            existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
+          }
         } else if (seg && officialBtn) {
           if (state.officialPluginsSeg !== seg || !state.officialPluginsTabBtn?.isConnected) {
             clearOfficialPluginsTab(false);
@@ -884,7 +957,12 @@ function createSlotEngine(deps) {
               event.stopPropagation();
               state.officialPluginsTabActive = true;
               applyOfficialPluginsTabState(pluginsPanel, seg, btn);
-              ensure();
+              const existingPlugins = state.officialSections.get('plugins');
+              if (existingPlugins) {
+                existingPlugins.hostEl.hidden = false;
+                existingPlugins.hostEl.removeAttribute('aria-hidden');
+              }
+              ensure(true);
             });
             seg.append(btn);
             const onSegClick = (event) => {
@@ -893,7 +971,12 @@ function createSlotEngine(deps) {
               if (state.officialPluginsTabActive) {
                 state.officialPluginsTabActive = false;
                 applyOfficialPluginsTabState(pluginsPanel, seg, btn);
-                setTimeout(() => ensure(), 20);
+                const existingPlugins = state.officialSections.get('plugins');
+                if (existingPlugins) {
+                  existingPlugins.hostEl.hidden = true;
+                  existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
+                }
+                setTimeout(() => ensure(true), 20);
               }
             };
             seg.addEventListener('click', onSegClick, true);
@@ -905,15 +988,32 @@ function createSlotEngine(deps) {
           applyOfficialPluginsTabState(pluginsPanel, seg, state.officialPluginsTabBtn);
           if (state.officialPluginsTabActive) {
             desired.add('plugins');
-            placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+            const entry = placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+            entry.hostEl.hidden = false;
+            entry.hostEl.removeAttribute('aria-hidden');
+          } else {
+            const existingPlugins = state.officialSections.get('plugins');
+            if (existingPlugins && pluginsPanel.contains(existingPlugins.hostEl) && existingPlugins.hostEl.isConnected) {
+              desired.add('plugins');
+              existingPlugins.hostEl.hidden = true;
+              existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
+            }
           }
         } else {
           clearOfficialPluginsTab(true);
           desired.add('plugins');
-          placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+          const entry = placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+          entry.hostEl.hidden = false;
+          entry.hostEl.removeAttribute('aria-hidden');
         }
       } else {
         clearOfficialPluginsTab(true);
+        const existingPlugins = state.officialSections.get('plugins');
+        if (existingPlugins && existingPlugins.hostEl.isConnected) {
+          desired.add('plugins');
+          existingPlugins.hostEl.hidden = true;
+          existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
+        }
       }
     } else {
       clearOfficialPluginsTab(true);
@@ -1573,7 +1673,7 @@ function createSlotEngine(deps) {
       let retryTimer;
       const dialog = document.createElement('dialog');
       dialog.className = 'ekd-session-picker';
-      dialog.innerHTML = '<div class="ekd-picker-head"><div><strong>添加同屏会话</strong><p>选择一个已有会话，与当前会话并排在主聊天区。</p></div><button type="button" class="ekd-picker-close" aria-label="关闭"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="ekd-picker-search"><span>搜索</span><input type="search" placeholder="搜索会话标题" /></label><div class="ekd-picker-list"></div><p class="ekd-picker-foot">最多 3 个同屏。关闭窗格不会结束会话。</p>';
+      dialog.innerHTML = '<div class="ekd-picker-head"><div><strong>会话并排</strong><p>选择一个已有会话，与当前会话并排在主聊天区。</p></div><button type="button" class="ekd-picker-close" aria-label="关闭"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="ekd-picker-search"><span>搜索</span><input type="search" placeholder="搜索会话标题" /></label><div class="ekd-picker-list"></div><p class="ekd-picker-foot">最多 3 个同屏。关闭窗格不会结束会话。</p>';
       const list = dialog.querySelector('.ekd-picker-list');
       const input = dialog.querySelector('input');
       function finish(id) {
@@ -1695,7 +1795,7 @@ function createSlotEngine(deps) {
     if (!state.features.multiSession) return [];
     return [{
       action: 'split',
-      title: '添加同屏会话',
+      title: '会话并排',
       icon: ENTRY_ICONS.split,
       async open() {
         if (state.sessionHandle) window.dispatchEvent(new CustomEvent('ekd:add-session'));
@@ -1970,12 +2070,8 @@ function createSlotEngine(deps) {
         });
     }
   }
-  function ensure() {
-    if (state.removed || isStale()) {
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
-      return;
-    }
+  const ENSURE_THROTTLE_MS = 120;
+  function scheduleEnsureFrame() {
     if (state.ensureFrame !== null) return;
     const run = () => {
       state.ensureFrame = null;
@@ -1987,12 +2083,61 @@ function createSlotEngine(deps) {
       : setTimeout(run, 16);
     state.ensureCancel = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
   }
+  function ensure(urgent = false) {
+    if (state.removed || isStale()) {
+      state.observer?.disconnect();
+      state.settingsObserver?.disconnect();
+      return;
+    }
+    const hasUserMenu = Boolean(document.querySelector('.user-menu'));
+    const userMenuChanged = hasUserMenu !== lastHadUserMenu;
+    const isCritical = urgent
+      || lastEnsureAt === 0
+      || userMenuChanged
+      || Boolean(state.settingsDialog?.isConnected)
+      || Boolean(state.officialPluginsTabPending)
+      || Boolean(document.querySelector('.settings-dialog, [role="dialog"] .settings-region'));
+    if (isCritical) {
+      if (ensureThrottleTimer !== null) {
+        clearTimeout(ensureThrottleTimer);
+        ensureThrottleTimer = null;
+      }
+      scheduleEnsureFrame();
+      return;
+    }
+    const elapsed = Date.now() - lastEnsureAt;
+    if (elapsed >= ENSURE_THROTTLE_MS) {
+      if (ensureThrottleTimer !== null) {
+        clearTimeout(ensureThrottleTimer);
+        ensureThrottleTimer = null;
+      }
+      scheduleEnsureFrame();
+      return;
+    }
+    if (state.ensureFrame !== null || ensureThrottleTimer !== null) return;
+    ensureThrottleTimer = setTimeout(() => {
+      ensureThrottleTimer = null;
+      if (state.removed || isStale()) return;
+      scheduleEnsureFrame();
+    }, ENSURE_THROTTLE_MS - elapsed);
+  }
+  function scheduleThinkingCheck() {
+    if (state.removed || isStale() || thinkingCheckTimer !== null) return;
+    thinkingCheckTimer = setTimeout(() => {
+      thinkingCheckTimer = null;
+      if (state.removed || isStale()) return;
+      pluginHooks.triggerSlotIfAvailable('thinking');
+      state.plugins?.syncSlots?.();
+    }, ENSURE_THROTTLE_MS);
+  }
   function runEnsure() {
     if (state.removed || isStale()) {
       state.observer?.disconnect();
       state.settingsObserver?.disconnect();
       return;
     }
+    lastEnsureAt = Date.now();
+    lastHadUserMenu = Boolean(document.querySelector('.user-menu'));
     reclaimLegacyZombie();
     state.observer?.disconnect();
     state.settingsObserver?.disconnect();
@@ -2082,6 +2227,14 @@ function createSlotEngine(deps) {
         state.ensureCancel?.(state.ensureFrame);
         state.ensureFrame = null;
       }
+      if (ensureThrottleTimer !== null) {
+        clearTimeout(ensureThrottleTimer);
+        ensureThrottleTimer = null;
+      }
+      if (thinkingCheckTimer !== null) {
+        clearTimeout(thinkingCheckTimer);
+        thinkingCheckTimer = null;
+      }
       while (legacyZombieTimers.length > 0) clearTimeout(legacyZombieTimers.pop());
       state.observer?.disconnect();
       state.settingsObserver?.disconnect();
@@ -2160,6 +2313,7 @@ function createSlotEngine(deps) {
     syncNativeEntries,
     removeEntry,
     ensure,
+    scheduleThinkingCheck,
     runEnsure,
     reclaimLegacyZombie,
     legacyZombieTimers,
@@ -2924,6 +3078,24 @@ function createPluginHost(deps) {
     close: async () => { await transport.request('window.close'); },
     openHud: async (pluginId) => { await transport.request('plugin.hud.open', { token: pluginToken(pluginId), sourceSessionId: activeSession() }); },
     closeHud: async (pluginId) => { await transport.request('plugin.hud.close', { token: pluginToken(pluginId) }); },
+    setAlwaysOnTop: async (pinned) => {
+      const res = await transport.request('window.setAlwaysOnTop', { pinned: Boolean(pinned) });
+      if (typeof res === 'boolean') return res;
+      if (typeof res?.pinned === 'boolean') return res.pinned;
+      if (typeof res?.alwaysOnTop === 'boolean') return res.alwaysOnTop;
+      return Boolean(pinned);
+    },
+    getAlwaysOnTop: async () => {
+      const res = await transport.request('window.getAlwaysOnTop');
+      if (typeof res === 'boolean') return res;
+      if (typeof res?.pinned === 'boolean') return res.pinned;
+      return res?.alwaysOnTop === true;
+    },
+    resizeHud: async (height) => {
+      const next = Number(height);
+      if (!Number.isFinite(next) || next <= 0) return;
+      await transport.request('window.resizeHud', { height: Math.round(next) });
+    },
   };
   const pluginCommandHost = {
     register: (pluginId, name, token) => transport.request('plugin.command.register', { token: token || pluginToken(pluginId), name }),
@@ -4229,6 +4401,7 @@ async function installNativeRenderer(options) {
     syncNativeEntries,
     removeEntry,
     ensure,
+    scheduleThinkingCheck,
     reclaimLegacyZombie,
     legacyZombieTimers,
     publishNativeUI,
@@ -4403,7 +4576,10 @@ async function installNativeRenderer(options) {
       document,
       storage: window.localStorage,
       seenTags: state.seenSchedulerNotifyTags,
-      showWindow: () => { window.kimiDesktop?.showWindow?.(); },
+      showWindow: () => {
+        window.kimiDesktop?.showWindow?.();
+        void transport.request('host.focusMainWindow').catch(() => {});
+      },
       focusWindow: () => { window.focus(); },
       openSession: id => { openOfficial(id); },
       openRuns: detail => {
@@ -4412,11 +4588,13 @@ async function installNativeRenderer(options) {
     });
   });
 
-  ensure();
+  ensure(true);
   state.observer = new MutationObserver(records => {
-    if (Array.isArray(records) && records.length > 0 && records.every(record => record.type === 'attributes')) {
-      const meaningful = records.some(record => (record.attributeName || '') !== 'class' && (record.attributeName || '') !== 'style');
-      if (!meaningful) return;
+    const kind = classifyBodyMutations(records);
+    if (kind === 'ignore') return;
+    if (kind === 'thinking') {
+      scheduleThinkingCheck();
+      return;
     }
     ensure();
   });
@@ -4450,13 +4628,22 @@ async function installNativeRenderer(options) {
     enabled: false,
   });
 
+  const focusSyncGate = createFocusSyncGate(15000);
+  const runPluginSync = () => {
+    focusSyncGate.markSynced();
+    return syncPlugins();
+  };
   const pluginEventHost = makeHost(() => {});
-  const unsubFeatures = pluginEventHost.subscribe('features', () => { void syncPlugins(); });
-  const unsubPlugins = pluginEventHost.subscribe('plugins', () => { void syncPlugins(); });
+  const unsubFeatures = pluginEventHost.subscribe('features', () => { void runPluginSync(); });
+  const unsubPlugins = pluginEventHost.subscribe('plugins', () => { void runPluginSync(); });
   state.unsubscribePlugins = () => { unsubFeatures(); unsubPlugins(); };
-  void syncPlugins();
+  void runPluginSync();
 
-  function pluginRefresh() { void syncPlugins(); }
+  function pluginRefresh() {
+    if (document.visibilityState === 'hidden') return;
+    if (!focusSyncGate.shouldSync()) return;
+    void runPluginSync();
+  }
   slotEngine.setListeners({ pluginRefresh });
   document.addEventListener('visibilitychange', pluginRefresh);
   window.addEventListener('focus', pluginRefresh);

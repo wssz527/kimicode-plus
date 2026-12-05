@@ -52,7 +52,7 @@ RELEASE_REQUIRE_SIGNING=1 RELEASE_PUBLISHED_AT="<ISO8601时间>" RELEASE_NOTES="
 
 ## 官方插件独立在线更新与发布契约
 
-从 `v0.2.8` 起，官方插件支持独立于主程序发版并热更新，无需重装核心或重启 Kimi Code。从 `v0.2.15` 起，核心不再内嵌任何官方插件字节，首次运行插件列表为空；全部 20 个官方插件通过签名通道按需安装与热更新（`plugins/catalog.go` 登记目录元数据与摘要）：
+从 `v0.2.8` 起，官方插件支持独立于主程序发版并热更新，无需重装核心或重启 Kimi Code。从 `v0.2.16` 起，核心仅轻量内嵌 4 个默认安装的基础官方插件（`kimicode-plus.monitor`、`kimicode-plus.kct`、`kimicode-plus.model-config`、`kimicode-plus.agent-config`，首次释放默认启用，卸载后经 tombstone 永不自动重装；老用户既有已装插件升级后保持原样），其余 16 个官方插件通过签名通道按需安装，全部 20 个官方插件均支持独立热更新（`plugins/catalog.go` 登记目录元数据、分类、入口提示与各版本历史摘要）：
 
 - 核心兼容四插件（兼容旧版核心清单的 `plugins` 段）：`kimicode-plus.kct`、`kimicode-plus.monitor`、`kimicode-plus.planner`、`kimicode-plus.scheduler`
 - 扩展官方插件（`extendedPlugins` 段，共 16 个）：`kimicode-plus.accounts`、`kimicode-plus.agent-config`、`kimicode-plus.cache-guard`、`kimicode-plus.model-config`、`kimicode-plus.cockpit`、`kimicode-plus.guard`、`kimicode-plus.relay`、`kimicode-plus.ledger`、`kimicode-plus.notifier`、`kimicode-plus.diagnostics`、`kimicode-plus.pet`、`kimicode-plus.pass`、`kimicode-plus.profiles`、`kimicode-plus.tweaks`、`kimicode-plus.snippets`、`kimicode-plus.worktree`
@@ -72,7 +72,7 @@ https://github.com/wssz527/kimicode-plus/releases/download/plugins-latest/plugin
    - `go run ./cmd/plugin-release package` 打包并签名生成 `*.zip` 与 `plugins-manifest.json`；
    - `go run ./cmd/plugin-release verify` 用内置公钥反向校验签名与每个压缩包的 SHA-256 及目录内容摘要；
    - 上传各版本化 `*.zip` 至 GitHub `plugins-latest`（`--latest=false`），通过 `scripts/sync_cnb_release.py --tag plugins-latest --no-prerelease --make-latest false --force-tag` 同步 CNB 后，再替换 GitHub 的 `plugins-manifest.json`。两端的清单均在各自归档上传完成后发布。
-4. 客户端检查更新时校验证书公钥签名、最低核心版本（`minCoreVersion`）和权限变更：能力未扩权可直接一键热更新，新增能力会要求用户明确确认；已验签清单随插件记录持久化，v2 高权限插件更新及重启后均保持官方签名校验有效。
+4. 客户端检查更新时校验证书公钥签名与最低核心版本（`minCoreVersion`）：官方签名通道的安装与热更新采用轻量二次确认（不再弹出权限条款墙与勾选框，确认按钮直接向核心提交授权确认；核心 API 层同意门禁与本地第三方插件的显式逐项能力审查边界保持不变）；各插件独立展示各自目录的 `RELEASE_NOTES.md`，已验签清单随插件记录持久化，v2 高权限插件更新及重启后均保持官方签名校验有效。
 
 ## 日常开发与验证
 

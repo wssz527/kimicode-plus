@@ -50,6 +50,18 @@ async function installNativeBootstrap(options) {
     if (!live) throw new Error('增强主窗口尚未打开，请从托盘菜单或 Dock 重新打开 Kimi Code 窗口');
     return live;
   }
+  function focusMainWindow() {
+    const live = requireMainWindow();
+    const win = BrowserWindow.fromWebContents(live);
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      if (!win.isVisible()) win.show();
+      if (typeof win.moveTop === 'function') win.moveTop();
+      win.focus();
+      if (process.platform === 'darwin' && app && typeof app.focus === 'function') app.focus({ steal: true });
+    }
+    return live;
+  }
   async function pairCore(pairingToken) {
     const permissions = ['core:read','settings:write','models:read','models:write','usage:read','usage:write','tasks:read','tasks:write','chat:read','chat:write','plugins:read','plugins:write','adapter:write','credentials:read','credentials:write','workspace:read','workspace:write','browser:read','browser:write','update:read','update:write'];
     if (process.platform === 'win32') permissions.push('host:electron-main');
@@ -506,8 +518,8 @@ async function installNativeBootstrap(options) {
       if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch)) return { opened: false, open: false };
       const previous = state.bounds.get(kind);
       const plugin = kind.startsWith('plugin:');
-      const hudWidth = previous?.width || 340;
-      const hudHeight = previous?.height || 136;
+      const hudWidth = previous?.width || 380;
+      const hudHeight = previous?.height || 100;
       let hudX = previous?.x;
       let hudY = previous?.y;
       if (hud && (typeof hudX !== 'number' || typeof hudY !== 'number')) {
@@ -520,11 +532,11 @@ async function installNativeBootstrap(options) {
         } catch {}
       }
       const win = new BrowserWindow(hud ? {
-        title: 'KimiCode+ 迷你监视条',
+        title: 'KimiCode+ 悬浮小窗',
         width: hudWidth,
         height: hudHeight,
         x: hudX, y: hudY,
-        minWidth: 260, minHeight: 88, maxWidth: 560, maxHeight: 360,
+        minWidth: 320, minHeight: 84, maxWidth: 520, maxHeight: 360,
         show: false, frame: false, alwaysOnTop: true, skipTaskbar: true,
         autoHideMenuBar: true, backgroundColor: theme === 'dark' ? '#121212' : '#ffffff',
         webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
@@ -670,7 +682,7 @@ async function installNativeBootstrap(options) {
         const result = Buffer.from(await response.arrayBuffer()).toString('base64');
         return { status: response.status, headers: [['Content-Type', response.headers.get('content-type') || 'application/json']], bodyBase64: result };
       }
-      case 'window.openSettings': return requireMainWindow().executeJavaScript('window.__ekdNativeUI.openSettings(' + JSON.stringify(typeof payload.tab === 'string' ? payload.tab : '') + ')');
+      case 'window.openSettings': return focusMainWindow().executeJavaScript('window.__ekdNativeUI.openSettings(' + JSON.stringify(typeof payload.tab === 'string' ? payload.tab : '') + ')');
       case 'plugin.window.open': {
         const openEpoch = ++state.windowOpEpoch;
         const answer = await corePluginAction('ui.popout', payload.token, {});
@@ -724,6 +736,32 @@ async function installNativeBootstrap(options) {
         return { closed: kinds.length };
       }
       case 'window.close': BrowserWindow.fromWebContents(target)?.close(); return {};
+      case 'window.setAlwaysOnTop': {
+        const win = BrowserWindow.fromWebContents(target);
+        if (!win) throw new Error('窗口已关闭');
+        const pinned = Boolean(payload?.pinned);
+        win.setAlwaysOnTop(pinned, pinned ? 'floating' : 'normal');
+        return { alwaysOnTop: pinned, pinned };
+      }
+      case 'window.getAlwaysOnTop': {
+        const win = BrowserWindow.fromWebContents(target);
+        if (!win) throw new Error('窗口已关闭');
+        const pinned = Boolean(win.isAlwaysOnTop());
+        return { alwaysOnTop: pinned, pinned };
+      }
+      case 'window.resizeHud': {
+        const win = BrowserWindow.fromWebContents(target);
+        const kind = [...state.windows].find(([, candidate]) => candidate === win)?.[0];
+        if (!kind?.startsWith('hud:')) throw new Error('只有悬浮小窗可以调整高度');
+        const height = Number(payload?.height);
+        if (Number.isNaN(height)) throw new Error('无效的悬浮小窗高度');
+        const nextHeight = Math.round(Math.max(84, Math.min(340, height)));
+        const bounds = win.getBounds();
+        const workArea = screen.getPrimaryDisplay().workArea;
+        const y = Math.min(bounds.y, workArea.y + workArea.height - nextHeight);
+        win.setBounds({ ...bounds, y, height: nextHeight });
+        return { height: nextHeight };
+      }
       case 'window.ensureWidth': {
         const win = BrowserWindow.fromWebContents(target);
         if (!win) return {};
@@ -731,9 +769,10 @@ async function installNativeBootstrap(options) {
         if (width > size[0]) win.setSize(Math.min(width, 3000), size[1]);
         return {};
       }
-      case 'host.openSession': return requireMainWindow().executeJavaScript('window.__ekdNativeUI.openOfficial(' + JSON.stringify(payload.id) + ')');
-      case 'host.pickSession': return requireMainWindow().executeJavaScript('window.__ekdNativeUI.pickSession(' + JSON.stringify(payload.exclude || []) + ')');
-      case 'host.activateSession': return requireMainWindow().executeJavaScript('window.__ekdNativeUI.activateSession(' + JSON.stringify(payload.id) + ')');
+      case 'host.openSession': return focusMainWindow().executeJavaScript('window.__ekdNativeUI.openOfficial(' + JSON.stringify(payload.id) + ')');
+      case 'host.pickSession': return focusMainWindow().executeJavaScript('window.__ekdNativeUI.pickSession(' + JSON.stringify(payload.exclude || []) + ')');
+      case 'host.activateSession': return focusMainWindow().executeJavaScript('window.__ekdNativeUI.activateSession(' + JSON.stringify(payload.id) + ')');
+      case 'host.focusMainWindow': focusMainWindow(); return { focused: true };
       case 'host.syncOverlayEntries': {
         if (target !== currentWC) return {};
         state.overlayEntries = sanitizeOverlayEntries(payload.entries);
@@ -961,6 +1000,7 @@ async function installNativeBootstrap(options) {
           error.code = 'PLUGIN_COMMAND_UNAVAILABLE';
           throw error;
         }
+        if (owner === currentWC && target !== currentWC) focusMainWindow();
         const targetCommand = { command: answer.command, ownerId: answer.ownerId, args: answer.args ?? null };
         const value = await owner.executeJavaScript('window.__ekdPlugins ? window.__ekdPlugins.invokeCommand(' + JSON.stringify(targetCommand) + ') : Promise.reject(new Error("命令所属插件的宿主尚未就绪"))');
         return value === undefined ? null : value;

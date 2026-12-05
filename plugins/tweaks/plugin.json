@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.tweaks",
   "name": "外观微调",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "零数据权限外观微调：支持对话区宽屏模式、承接安全闸保护的侧栏去 Logo 整理、自定义强调主题色与紧凑排版密度，停用后完整还原。",
+  "description": "自定义聊天区宽屏、主题色、紧凑排版和代码字号，停用后立即恢复原样。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -21,13 +21,13 @@
   "contributes": {
     "settingsSchema": {
       "title": "外观微调设置",
-      "description": "零数据权限外观自定义：调整对话区宽屏宽度、侧栏去 Logo 整理、主题强调色、排版密度与代码块字号，停用后完整还原官方界面。",
+      "description": "只改界面样式，不碰对话数据，关闭即还原。",
       "fields": [
         {
           "key": "widescreen",
           "type": "boolean",
           "title": "对话区宽屏模式",
-          "description": "放宽主对话消息流与输入框容器的最大宽度，在窄窗或分栏时自动回落至 100% 宽度。",
+          "description": "放宽聊天消息和输入框的最大宽度，窗口较窄时自动贴合窗口宽度。",
           "default": false
         },
         {
@@ -43,15 +43,15 @@
         {
           "key": "sidebarTidy",
           "type": "boolean",
-          "title": "侧栏去 Logo 与紧凑整理",
-          "description": "隐藏侧栏顶部品牌 Logo 并紧凑对齐操作区；内置安全闸，发现设备选择器等额外可见控件时自动跳过。",
+          "title": "精简左侧栏顶部",
+          "description": "隐藏左侧栏顶部 Logo 让列表更紧凑；若顶部出现其他按钮会自动避让。",
           "default": false
         },
         {
           "key": "accentPreset",
           "type": "select",
           "title": "主题强调色预设",
-          "description": "选择亮/暗双色已校准对比度的主题强调色，或切换为自定义十六进制色值。",
+          "description": "选一个喜欢的主题色，或在下方填入自定义颜色代码。",
           "default": "default",
           "options": [
             { "value": "default", "label": "默认（跟随官方）" },
@@ -60,14 +60,14 @@
             { "value": "amber", "label": "琥珀橙 (#d97706)" },
             { "value": "coral", "label": "珊瑚红 (#e11d48)" },
             { "value": "teal", "label": "石墨青 (#0891b2)" },
-            { "value": "custom", "label": "自定义色值" }
+            { "value": "custom", "label": "自定义颜色" }
           ]
         },
         {
           "key": "customAccentHex",
           "type": "string",
-          "title": "自定义强调色（Hex）",
-          "description": "当强调色预设为「自定义色值」时生效，仅接受标准 6 位十六进制颜色（如 #1783ff）。",
+          "title": "自定义颜色代码",
+          "description": "上面选择「自定义颜色」时生效，填写 6 位颜色代码（如 #1783ff）。",
           "placeholder": "#1783ff",
           "default": "",
           "pattern": "^#[0-9a-fA-F]{6}$"
@@ -75,8 +75,8 @@
         {
           "key": "compactDensity",
           "type": "boolean",
-          "title": "紧凑排版密度",
-          "description": "适度收紧对话回合、段落留白与侧栏列表行距，提升单屏信息密度。",
+          "title": "紧凑排版",
+          "description": "缩小间距，一屏多看几行内容。",
           "default": false
         },
         {

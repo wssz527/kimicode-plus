@@ -1871,6 +1871,7 @@ export async function activate(ctx) {
     local: {
       thread: null,
       threads: [],
+      showAllThreads: false,
       models: [],
       model: "",
       preset: "review",
@@ -3307,7 +3308,9 @@ export async function activate(ctx) {
       el.historyList.append(node("p", "ekd-note", "还没有本插件创建的规划线程。"));
       return;
     }
-    for (const thread of state.local.threads.slice(0, 12)) {
+    const totalThreads = state.local.threads.length;
+    const visibleThreads = state.local.showAllThreads ? state.local.threads : state.local.threads.slice(0, 12);
+    for (const thread of visibleThreads) {
       const row = node("div", "ekd-item");
       const actions = threadActions(thread, pluginId);
       if (state.local.renamingId === thread.id) {
@@ -3369,6 +3372,19 @@ export async function activate(ctx) {
         row.append(rename, remove);
       }
       el.historyList.append(row);
+    }
+    if (totalThreads > 12) {
+      const toggle = button(
+        state.local.showAllThreads ? "收起多余记录（仅显示前 12 条）" : `显示全部 ${totalThreads} 条`,
+        "ekd-grow",
+      );
+      toggle.addEventListener("click", () => {
+        state.local.showAllThreads = !state.local.showAllThreads;
+        renderHistory();
+      });
+      const moreRow = node("div", "ekd-row");
+      moreRow.append(toggle);
+      el.historyList.append(moreRow);
     }
   }
 

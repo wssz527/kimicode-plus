@@ -1,5 +1,9 @@
 package plugins
 
-// No plugin source is embedded in the core binary any more. Official plugins
-// install on demand from the signed `plugins-latest` catalog; the metadata they
-// present offline lives in OfficialCatalog (catalog.go).
+import "embed"
+
+//go:embed agent-config/LICENSE agent-config/plugin.json agent-config/renderer.js
+//go:embed kct/LICENSE kct/NOTICE.md kct/plugin.json kct/renderer.js kct/settings.js
+//go:embed model-config/LICENSE model-config/plugin.json model-config/renderer.js
+//go:embed monitor/LICENSE monitor/NOTICE monitor/plugin.json monitor/renderer.js monitor/settings.js
+var bundledFS embed.FS

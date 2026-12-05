@@ -38,6 +38,9 @@
   --ekdp-space-4: var(--space-4, 16px);
   --ekdp-space-5: var(--space-5, 20px);
   --ekdp-space-6: var(--space-6, 24px);
+  --ekdp-z-banner: 9100;
+  --ekdp-z-widget: 9300;
+  --ekdp-z-modal: 9500;
 }
 
 html[data-color-scheme="dark"],
@@ -469,7 +472,7 @@ html[data-color-scheme="dark"] .ekd-root,
 .ekdp-kit-overlay {
   position: fixed;
   inset: 0;
-  z-index: 9500;
+  z-index: var(--ekdp-z-modal, 9500);
   display: flex;
   background: rgba(0, 0, 0, 0.36);
   pointer-events: auto;
@@ -484,6 +487,7 @@ html[data-color-scheme="dark"] .ekd-root,
 .ekdp-kit-overlay-host {
   position: fixed;
   inset: 0;
+  z-index: var(--ekdp-z-modal, 9500);
   pointer-events: auto;
 }
 
@@ -675,6 +679,9 @@ html[data-color-scheme="dark"] .ekd-root,
 
 #ekdp-floating-layer,
 .ekdp-floating-layer {
+  --ekdp-z-banner: 9100;
+  --ekdp-z-widget: 9300;
+  --ekdp-z-modal: 9500;
   position: fixed;
   inset: 0;
   pointer-events: none;
@@ -683,6 +690,20 @@ html[data-color-scheme="dark"] .ekd-root,
 
 .ekdp-slot-floating {
   pointer-events: auto;
+  z-index: var(--ekdp-z-banner, 9100);
+}
+
+.ekdp-slot-floating[data-ekdp-layer="banner"] {
+  z-index: var(--ekdp-z-banner, 9100);
+}
+
+.ekdp-slot-floating[data-ekdp-layer="widget"],
+.ekdp-slot-floating[data-ekdp-plugin="kimicode-plus.pet"] {
+  z-index: var(--ekdp-z-widget, 9300);
+}
+
+.ekdp-slot-floating[data-ekdp-layer="modal"] {
+  z-index: var(--ekdp-z-modal, 9500);
 }
 
 .ekdp-slot-composer-toolbar {

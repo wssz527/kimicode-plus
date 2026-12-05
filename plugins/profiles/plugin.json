@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.profiles",
-  "name": "工作区配置预设",
-  "version": "1.0.0",
+  "name": "项目配置方案",
+  "version": "1.0.1",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "按项目目录绑定默认模型、子代理模型池与权限规则预设；切换项目或新建会话时自动匹配对应预设，经确认一键套用。",
+  "description": "按不同项目文件夹记住各自常用的模型和权限，切项目时一键套用。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -29,7 +29,7 @@
     "entries": [
       {
         "id": "profiles-panel",
-        "title": "工作区预设",
+        "title": "项目配置方案",
         "slot": "right-panel",
         "icon": "layers"
       }
@@ -37,11 +37,11 @@
     "commands": [
       {
         "id": "kimicode-plus.profiles.open",
-        "title": "打开工作区配置预设"
+        "title": "打开项目配置方案"
       },
       {
         "id": "kimicode-plus.profiles.captureCurrent",
-        "title": "将当前配置保存为工作区预设"
+        "title": "把当前设置存为项目方案"
       }
     ]
   }

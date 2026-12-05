@@ -951,9 +951,12 @@ type idleKeepAliveJob struct {
 	sendNote      string
 }
 
-func (s *NativeService) runIdleKeepAliveOnce(ctx context.Context, settings AutomationSettings, id string, now time.Time) {
-	if !settings.IdleKeepAlive.Enabled || s.isAutomationPausedForSwitch() || s.isIdleKeepAliveInFlight(id) {
+func (s *NativeService) runIdleKeepAliveOnce(ctx context.Context, settings AutomationSettings, id string, now time.Time) (nextAt time.Time) {
+	if !settings.IdleKeepAlive.Enabled || s.isAutomationPausedForSwitch() {
 		return
+	}
+	if s.isIdleKeepAliveInFlight(id) {
+		return now.Add(automationScanInterval)
 	}
 	snapshot, ok := s.automationSnapshot(id)
 	if !ok || sessionIsArchivedOrDone(snapshot.session) || idleKeepAliveBlocked(snapshot, s.automationLive(ctx, snapshot)) {
@@ -989,13 +992,26 @@ func (s *NativeService) runIdleKeepAliveOnce(ctx context.Context, settings Autom
 		return
 	}
 	if !decision.due {
-		return
+		if !decision.warm {
+			return
+		}
+		lastRequest := parseSortableOrRFC3339(record.LastRequestAt)
+		intervalAt := lastRequest.Add(time.Duration(policy.IntervalMinutes) * time.Minute)
+		expiresAt := lastRequest.Add(time.Duration(policy.WindowMinutes) * time.Minute)
+		if retryAt := parseSortableOrRFC3339(record.RetryAt); retryAt.After(intervalAt) && decision.reason != "count_exhausted" {
+			intervalAt = retryAt
+		}
+		if intervalAt.Before(expiresAt) {
+			return intervalAt
+		}
+		return expiresAt
 	}
+	nextAt = now.Add(automationScanInterval)
 
 	loaded, err := s.readSession(ctx, id)
 	if err != nil {
 		s.deferIdleKeepAlive(ctx, record, "暂时无法读取会话，稍后重试", now)
-		return
+		return now.Add(idleKeepAliveRetryDelay)
 	}
 	fresh := snapshotFromCache(loaded)
 	if sessionIsArchivedOrDone(fresh.session) || idleKeepAliveBlocked(fresh, s.automationLive(ctx, fresh)) || len(loaded.turns) == 0 || s.isAutomationPausedForSwitch() {
@@ -1003,7 +1019,7 @@ func (s *NativeService) runIdleKeepAliveOnce(ctx context.Context, settings Autom
 	}
 	if !fresh.goalKnown {
 		s.deferIdleKeepAlive(ctx, record, "暂时无法确认目标状态，稍后重试", now)
-		return
+		return now.Add(idleKeepAliveRetryDelay)
 	}
 	if snapshot.session.UpdatedAt != fresh.session.UpdatedAt || snapshot.session.Model != fresh.session.Model {
 		return
@@ -1020,7 +1036,7 @@ func (s *NativeService) runIdleKeepAliveOnce(ctx context.Context, settings Autom
 	preGit, err := gitStatusFingerprint(ctx, fresh.session.CWD)
 	if err != nil {
 		s.deferIdleKeepAlive(ctx, record, "暂时无法确认工作区状态，稍后重试", now)
-		return
+		return now.Add(idleKeepAliveRetryDelay)
 	}
 	latest, ok := s.automationSnapshot(id)
 	if !ok || latest.revision != snapshot.revision || idleKeepAliveBlocked(latest, s.automationLive(ctx, latest)) {
@@ -1048,6 +1064,7 @@ func (s *NativeService) runIdleKeepAliveOnce(ctx context.Context, settings Autom
 		defer s.wg.Done()
 		s.sendIdleKeepAlive(job)
 	}()
+	return
 }
 
 func (s *NativeService) saveKeepAliveChange(ctx context.Context, before, after sessionKeepAliveRecord, now time.Time) bool {
@@ -1519,6 +1536,7 @@ func (s *NativeService) setSessionKeepAlive(ctx context.Context, input map[strin
 	if err != nil {
 		return SessionKeepAliveView{}, err
 	}
+	s.wakeAutomation()
 	view, err := s.sessionKeepAliveView(ctx, id, now)
 	if err == nil {
 		s.bus.Publish("keepalive", map[string]any{"type": "keepalive.session", "sessionId": id, "view": view})

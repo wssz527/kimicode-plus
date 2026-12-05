@@ -5,7 +5,7 @@ import { normalizeColorScheme, rewriteAssetURLs } from "./lib/embed";
 import { createCoreTransport, createEventChannel, createNativeHost, HostScopeContext, type NativeHost, type HostScopeValue } from "./native";
 import { AuthProvider } from "./auth";
 import { SettingsWindow } from "./components/SettingsSurface";
-import { LabSettingsSection, PluginsSettingsSection } from "./components/OfficialSettingsSections";
+import { PluginsSettingsSection } from "./components/OfficialSettingsSections";
 import { SessionGrid } from "./components/SessionGrid";
 import "./styles/base.css";
 import "./styles/components.css";
@@ -185,8 +185,7 @@ function watchColorScheme(
 export type SurfaceName =
   | "sessions"
   | "settings"
-  | "settings-plugins"
-  | "settings-lab";
+  | "settings-plugins";
 export interface SurfaceMountOptions {
   host: NativeHost;
   stylesheetURL: string;
@@ -222,8 +221,6 @@ export function mountSurface(element: HTMLElement, surface: SurfaceName, options
     root.render(wrap(<SessionGrid host={options.host} initialExtraIds={options.initialExtraIds ?? []} onNativeRestore={options.onNativeRestore ?? (() => options.host.close())} />));
   } else if (surface === "settings-plugins") {
     root.render(wrap(<PluginsSettingsSection host={options.host} />));
-  } else if (surface === "settings-lab") {
-    root.render(wrap(<LabSettingsSection host={options.host} />));
   } else {
     root.render(wrap(<AuthProvider><SettingsWindow host={options.host} /></AuthProvider>));
   }

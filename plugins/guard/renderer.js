@@ -1033,9 +1033,13 @@ const RIGHT_PANEL_CSS = `
   :where(.ekdp-guard-panel) .guard-spin svg { animation: none; }
 }
 :where(.ekdp-guard-panel) .guard-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }
-:where(.ekdp-guard-panel) .guard-stat { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }
+:where(.ekdp-guard-panel) .guard-stat { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); min-width: 0; text-align: left; cursor: pointer; appearance: none; transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease; }
+:where(.ekdp-guard-panel) .guard-stat:hover { border-color: color-mix(in srgb, var(--ekdp-accent) 50%, var(--ekdp-line)); background: var(--ekdp-hover); }
 :where(.ekdp-guard-panel) .guard-stat.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, transparent); }
 :where(.ekdp-guard-panel) .guard-stat.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 9%, transparent); }
+:where(.ekdp-guard-panel) .guard-stat.is-selected { border-color: var(--ekdp-accent); box-shadow: inset 0 0 0 1px var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary)); }
+:where(.ekdp-guard-panel) .guard-stat.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: inset 0 0 0 1px var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); }
+:where(.ekdp-guard-panel) .guard-stat.is-warn.is-selected { border-color: var(--ekdp-warning); box-shadow: inset 0 0 0 1px var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 14%, transparent); }
 :where(.ekdp-guard-panel) .guard-stat-label { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :where(.ekdp-guard-panel) .guard-stat-value { font-size: 16px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
 :where(.ekdp-guard-panel) .guard-stat.is-danger .guard-stat-value { color: var(--ekdp-danger); }
@@ -1095,7 +1099,7 @@ const RIGHT_PANEL_CSS = `
 `;
 
 const FLOATING_BANNER_CSS = `
-.ekdp-guard-banner { all: initial; position: fixed; top: 52px; right: 16px; z-index: 2147483000; max-width: min(440px, calc(100vw - 32px)); pointer-events: auto; color-scheme: light; font: 12.5px/1.45 var(--ekdp-font-ui); color: var(--ekdp-text); }
+.ekdp-guard-banner { all: initial; position: fixed; top: 52px; right: 16px; z-index: 9100; max-width: min(440px, calc(100vw - 32px)); pointer-events: auto; color-scheme: light; font: 12.5px/1.45 var(--ekdp-font-ui); color: var(--ekdp-text); }
 .ekdp-guard-banner[data-scheme="dark"] { color-scheme: dark; }
 :where(.ekdp-guard-banner) * { box-sizing: border-box; }
 :where(.ekdp-guard-banner) .guard-banner { display: flex; flex-direction: column; gap: 7px; padding: 9px 11px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-danger) 48%, var(--ekdp-border)); border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); background: var(--ekdp-bg); color: var(--ekdp-text); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); -webkit-app-region: no-drag; }
@@ -1103,7 +1107,10 @@ const FLOATING_BANNER_CSS = `
 :where(.ekdp-guard-banner) .guard-banner-head { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; font-size: 12.5px; }
 :where(.ekdp-guard-banner) .guard-banner-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ekdp-danger); flex-shrink: 0; }
 :where(.ekdp-guard-banner) .guard-banner-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:where(.ekdp-guard-banner) .guard-banner-count { padding: 0 5px; border-radius: 999px; font-size: 11px; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); flex-shrink: 0; }
+:where(.ekdp-guard-banner) .guard-banner-pager { display: inline-flex; align-items: center; gap: 2px; padding: 0 3px; border-radius: 999px; background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); flex-shrink: 0; }
+:where(.ekdp-guard-banner) .guard-banner-page-btn { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 999px; background: transparent; color: inherit; font-size: 12px; line-height: 1; padding: 0; }
+:where(.ekdp-guard-banner) .guard-banner-page-btn:hover { background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }
+:where(.ekdp-guard-banner) .guard-banner-count { padding: 0 3px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 :where(.ekdp-guard-banner) .guard-banner-sub { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :where(.ekdp-guard-banner) .guard-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 :where(.ekdp-guard-banner) button { -webkit-app-region: no-drag; font-family: inherit; cursor: pointer; }
@@ -1186,6 +1193,9 @@ export async function activate(ctx) {
     dismissedKeys: new Set(),
     snoozedTasks: new Map(),
     dismissedBannerFingerprints: new Set(),
+    bannerSelectedId: "",
+    bannerIndex: 0,
+    alertFilter: "",
     seenAuditFingerprints: new Set(),
     taskObservations: new Map(),
     detailsOpen: {
@@ -1336,11 +1346,18 @@ export async function activate(ctx) {
 
       const render = alerts => {
         if (disposed || !alerts.length) return;
-        const primary = alerts[0];
+        let activeIdx = alerts.findIndex(item => item.id === state.bannerSelectedId);
+        if (activeIdx < 0) {
+          activeIdx = Math.max(0, Math.min(state.bannerIndex || 0, alerts.length - 1));
+        }
+        const primary = alerts[activeIdx];
+        state.bannerIndex = activeIdx;
+        state.bannerSelectedId = primary.id;
+
         const busy = state.busyKeys.has(primary.id);
         const headline = primary.kind === "TOOL_LOOP"
-          ? `工具连续失败 · ${primary.toolName} (${primary.failCount} 次)`
-          : `后台任务卡死 · 无进展 ${formatDuration(primary.stalledMs)}`;
+          ? `反复报错 · ${primary.toolName} (${primary.failCount} 次)`
+          : `后台任务卡住 · 无进展 ${formatDuration(primary.stalledMs)}`;
         const subtitle = primary.kind === "TOOL_LOOP"
           ? `${primary.sessionTitle} · ${primary.summary}`
           : `${primary.sessionTitle} · ${primary.title}`;
@@ -1349,24 +1366,53 @@ export async function activate(ctx) {
           ? (busy ? "中止中…" : "中止回合")
           : (busy ? "停止中…" : "停止任务");
 
+        const pagerNode = alerts.length > 1
+          ? el(doc, "div", { class: "guard-banner-pager", role: "group", "aria-label": "切换提醒" }, [
+              el(doc, "button", {
+                type: "button",
+                class: "guard-banner-page-btn",
+                "aria-label": "上一条提醒",
+                title: "上一条提醒",
+                text: "‹",
+                onClick: () => {
+                  const nextIdx = (activeIdx - 1 + alerts.length) % alerts.length;
+                  state.bannerIndex = nextIdx;
+                  state.bannerSelectedId = alerts[nextIdx].id;
+                  render(alerts);
+                },
+              }),
+              el(doc, "span", { class: "guard-banner-count", text: `${activeIdx + 1}/${alerts.length}` }),
+              el(doc, "button", {
+                type: "button",
+                class: "guard-banner-page-btn",
+                "aria-label": "下一条提醒",
+                title: "下一条提醒",
+                text: "›",
+                onClick: () => {
+                  const nextIdx = (activeIdx + 1) % alerts.length;
+                  state.bannerIndex = nextIdx;
+                  state.bannerSelectedId = alerts[nextIdx].id;
+                  render(alerts);
+                },
+              }),
+            ])
+          : null;
+
         const topRow = el(doc, "div", { class: "guard-banner-top" }, [
           el(doc, "div", { class: "guard-banner-head" }, [
             el(doc, "span", { class: "guard-banner-dot", "aria-hidden": "true" }),
             el(doc, "span", { class: "guard-banner-title", text: headline }),
-            alerts.length > 1
-              ? el(doc, "span", { class: "guard-banner-count", text: `+${alerts.length - 1}` })
-              : null,
+            pagerNode,
           ]),
           el(doc, "button", {
             type: "button",
             class: "guard-b-close",
-            "aria-label": "关闭高危告警浮条",
-            title: "关闭浮条（可在右侧护栏面板继续查看）",
+            "aria-label": "忽略当前提醒条",
+            title: "忽略这一条提醒（可在右侧「防卡死提醒」面板查看）",
             onClick: () => {
-              for (const item of alerts) {
-                state.dismissedBannerFingerprints.add(item.fingerprint);
-              }
-              disposeFloatingBanner();
+              state.dismissedBannerFingerprints.add(primary.fingerprint);
+              state.bannerSelectedId = "";
+              syncFloatingBanner();
             },
           }, [createSvg(doc, ICONS.close, 13)]),
         ]);
@@ -1387,6 +1433,16 @@ export async function activate(ctx) {
               }
             },
           }),
+          primary.sessionId
+            ? el(doc, "button", {
+                type: "button",
+                class: "guard-b-btn",
+                text: "跳转会话",
+                onClick: () => {
+                  void openSession(primary.sessionId);
+                },
+              })
+            : null,
           el(doc, "button", {
             type: "button",
             class: "guard-b-btn",
@@ -2106,6 +2162,8 @@ export async function activate(ctx) {
 
     const stripEl = doc.createElement("div");
     stripEl.className = "guard-strip";
+    stripEl.setAttribute("role", "tablist");
+    stripEl.setAttribute("aria-label", "按提醒类别筛选");
 
     const bodyEl = doc.createElement("div");
     bodyEl.className = "guard-body";
@@ -2151,12 +2209,12 @@ export async function activate(ctx) {
 
     const stopTheme = observeHostTheme(ctx, host);
 
-    thresholdSummary.textContent = "护栏设置";
+    thresholdSummary.textContent = "提醒设置";
     function renderThresholdsSection() {
       thresholdBody.replaceChildren(
-        el(doc, "p", { class: "guard-tip", text: `连续失败 ${state.settings.toolFailThreshold} 次 · 后台任务无进展 ${state.settings.taskStallMinutes} 分钟 · 缓存失效率 ${state.settings.cacheMissThresholdPct}%` }),
+        el(doc, "p", { class: "guard-tip", text: `连续失败 ${state.settings.toolFailThreshold} 次 · 后台任务无进展 ${state.settings.taskStallMinutes} 分钟 · 缓存失效 ${state.settings.cacheMissThresholdPct}%` }),
         el(doc, "label", { class: "guard-check-row" }, [
-          el(doc, "span", { text: "高危告警顶部浮条" }),
+          el(doc, "span", { text: "卡死或报错打转时在顶部弹出提醒条" }),
           el(doc, "input", { type: "checkbox", checked: state.settings.showFloatingBanner,
             onChange: e => { void toggleBanner(Boolean(e.target.checked)); } }),
         ]),
@@ -2172,18 +2230,21 @@ export async function activate(ctx) {
       const taskCount = visibleAlerts.filter(a => a.kind === "TASK_STALLED").length;
       const cacheCount = visibleAlerts.filter(a => a.kind === "CACHE_MISS_SPIKE").length;
       const highCount = toolCount + taskCount;
+      const filteredAlerts = state.alertFilter
+        ? visibleAlerts.filter(a => a.kind === state.alertFilter)
+        : visibleAlerts;
 
       const healthClass = highCount > 0 ? "is-danger" : (cacheCount > 0 ? "is-warn" : "");
       const healthLabel = highCount > 0
-        ? `高危 ${highCount}`
-        : (cacheCount > 0 ? `预警 ${cacheCount}` : "正常");
+        ? `紧急 ${highCount}`
+        : (cacheCount > 0 ? `注意 ${cacheCount}` : "正常");
 
       headEl.replaceChildren(
         el(doc, "div", { class: "guard-head-left" }, [
           el(doc, "span", { class: "guard-head-icon" }, [createSvg(doc, ICONS.shield, 17)]),
           el(doc, "div", { class: "guard-title-wrap" }, [
             el(doc, "div", { class: "guard-title-row" }, [
-              el(doc, "h2", { class: "guard-title", text: "会话护栏" }),
+              el(doc, "h2", { class: "guard-title", text: "防卡死提醒" }),
               el(doc, "span", { class: `guard-status-pill ${healthClass}`, role: "status" }, [
                 el(doc, "span", { class: `guard-dot ${healthClass}`, "aria-hidden": "true" }),
                 healthLabel,
@@ -2191,7 +2252,7 @@ export async function activate(ctx) {
             ]),
             el(doc, "span", {
               class: "guard-meta",
-              text: state.lastScanAt ? `上次巡检 ${formatClock(state.lastScanAt)}` : "等待首次巡检…",
+              text: state.lastScanAt ? `上次检查 ${formatClock(state.lastScanAt)}` : "等待首次检查…",
             }),
           ]),
         ]),
@@ -2200,22 +2261,33 @@ export async function activate(ctx) {
           class: `guard-btn ${state.scanning ? "guard-spin" : ""}`,
           disabled: state.scanning,
           onClick: () => { void runScan("manual"); },
-        }, [createSvg(doc, ICONS.refresh, 13), state.scanning ? "巡检中" : "立即巡检"]),
+        }, [createSvg(doc, ICONS.refresh, 13), state.scanning ? "检查中" : "立即检查"]),
       );
 
+      const statTabs = [
+        { kind: "TOOL_LOOP", label: "反复报错", count: toolCount, tone: toolCount > 0 ? "is-danger" : "" },
+        { kind: "TASK_STALLED", label: "任务卡死", count: taskCount, tone: taskCount > 0 ? "is-danger" : "" },
+        { kind: "CACHE_MISS_SPIKE", label: "缓存异常", count: cacheCount, tone: cacheCount > 0 ? "is-warn" : "" },
+      ];
       stripEl.replaceChildren(
-        el(doc, "div", { class: `guard-stat ${toolCount > 0 ? "is-danger" : ""}` }, [
-          el(doc, "span", { class: "guard-stat-label", text: "工具熔断" }),
-          el(doc, "span", { class: "guard-stat-value", text: String(toolCount) }),
-        ]),
-        el(doc, "div", { class: `guard-stat ${taskCount > 0 ? "is-danger" : ""}` }, [
-          el(doc, "span", { class: "guard-stat-label", text: "任务卡死" }),
-          el(doc, "span", { class: "guard-stat-value", text: String(taskCount) }),
-        ]),
-        el(doc, "div", { class: `guard-stat ${cacheCount > 0 ? "is-warn" : ""}` }, [
-          el(doc, "span", { class: "guard-stat-label", text: "缓存异常" }),
-          el(doc, "span", { class: "guard-stat-value", text: String(cacheCount) }),
-        ]),
+        ...statTabs.map(tab => {
+          const selected = state.alertFilter === tab.kind;
+          return el(doc, "button", {
+            type: "button",
+            role: "tab",
+            "aria-selected": selected ? "true" : "false",
+            "aria-pressed": selected ? "true" : "false",
+            class: `guard-stat ${tab.tone} ${selected ? "is-selected" : ""}`.trim(),
+            title: selected ? "再次点击显示全部提醒" : `仅查看「${tab.label}」提醒`,
+            onClick: () => {
+              state.alertFilter = selected ? "" : tab.kind;
+              draw();
+            },
+          }, [
+            el(doc, "span", { class: "guard-stat-label", text: tab.label }),
+            el(doc, "span", { class: "guard-stat-value", text: String(tab.count) }),
+          ]);
+        }),
       );
 
       const noticeNodes = [];
@@ -2233,17 +2305,34 @@ export async function activate(ctx) {
           el(doc, "div", {
             class: "guard-notice is-error",
             role: "alert",
-            text: `部分巡检受限：${state.scanError}`,
+            text: `部分检查受限：${state.scanError}`,
           }),
         );
       }
       noticeSlot.replaceChildren(...noticeNodes);
       noticeSlot.hidden = noticeNodes.length === 0;
 
+      const filterLabel = statTabs.find(t => t.kind === state.alertFilter)?.label || "";
       const alertNodes = [
         el(doc, "div", { class: "guard-sec-head" }, [
-          el(doc, "h3", { class: "guard-sec-title", text: "活跃告警" }),
-          el(doc, "span", { class: "guard-sec-sub", text: `${visibleAlerts.length} 项` }),
+          el(doc, "h3", { class: "guard-sec-title", text: filterLabel ? `当前提醒 · ${filterLabel}` : "当前提醒" }),
+          el(doc, "div", { style: "display:flex;align-items:center;gap:6px" }, [
+            filterLabel
+              ? el(doc, "button", {
+                  type: "button",
+                  class: "guard-btn is-ghost is-xs",
+                  text: "显示全部",
+                  onClick: () => {
+                    state.alertFilter = "";
+                    draw();
+                  },
+                })
+              : null,
+            el(doc, "span", {
+              class: "guard-sec-sub",
+              text: filterLabel ? `${filteredAlerts.length}/${visibleAlerts.length} 项` : `${visibleAlerts.length} 项`,
+            }),
+          ]),
         ]),
       ];
 
@@ -2252,16 +2341,29 @@ export async function activate(ctx) {
           el(doc, "div", { class: "guard-empty" }, [
             el(doc, "div", { class: "guard-empty-head" }, [
               createSvg(doc, ICONS.check, 14),
-              "当前未发现异常告警",
+              "一切正常",
             ]),
             el(doc, "p", {
               class: "guard-empty-desc",
-              text: `已巡检 ${state.inspectedSessions.length} 个会话、${state.runningTasks.length} 个运行中后台任务。`,
+              text: `当 AI 反复报错打转、任务卡住或缓存异常掉线时会第一时间提醒。已检查 ${state.inspectedSessions.length} 个对话、${state.runningTasks.length} 个运行中后台任务。`,
+            }),
+          ]),
+        );
+      } else if (filteredAlerts.length === 0) {
+        alertNodes.push(
+          el(doc, "div", { class: "guard-empty" }, [
+            el(doc, "div", { class: "guard-empty-head" }, [
+              createSvg(doc, ICONS.check, 14),
+              `没有「${filterLabel}」类提醒`,
+            ]),
+            el(doc, "p", {
+              class: "guard-empty-desc",
+              text: `其他分类共有 ${visibleAlerts.length} 条提醒，点击上方选中卡片或「显示全部」即可查看。`,
             }),
           ]),
         );
       } else {
-        for (const alert of visibleAlerts) {
+        for (const alert of filteredAlerts) {
           alertNodes.push(renderAlertCard(doc, alert));
         }
       }
@@ -2418,7 +2520,7 @@ export async function activate(ctx) {
 
   if (ctx?.rightPanel?.mount) {
     panelHandle = ctx.rightPanel.mount({
-      title: "会话护栏",
+      title: "防卡死提醒",
       render: renderRightPanel,
     });
     if (ctx?.plugin?.surface === "popout") {
@@ -2428,7 +2530,7 @@ export async function activate(ctx) {
       subscriptions.push(
         ctx.entry.add({
           id: "guard-panel",
-          title: "会话护栏",
+          title: "防卡死提醒",
           open: () => {
             panelHandle?.open?.();
             void runScan("entry");
@@ -2441,7 +2543,7 @@ export async function activate(ctx) {
   if (ctx?.commands?.register) {
     try {
       await ctx.commands.register(COMMAND_OPEN, {
-        title: "打开会话护栏面板",
+        title: "打开防卡死提醒面板",
         run: () => {
           panelHandle?.open?.();
           void runScan("command");
@@ -2455,7 +2557,7 @@ export async function activate(ctx) {
 
     try {
       await ctx.commands.register(COMMAND_SCAN_NOW, {
-        title: "立即执行会话护栏巡检",
+        title: "立即检查卡死与报错",
         run: () => runScan("command"),
       });
       registeredCommands.push(COMMAND_SCAN_NOW);

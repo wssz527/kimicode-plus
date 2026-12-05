@@ -39,12 +39,14 @@ for file in sorted((ROOT / 'web/public/fonts').glob('OFL-*.txt')):
 # notice file. Each bundled plugin directory must carry a LICENSE; a plugin
 # without one is a packaging error, not a reason to silently omit it.
 embed_text = (ROOT / 'plugins' / 'embed.go').read_text(encoding='utf-8')
-bundled_dirs = []
+bundled_dirs = set()
 for line in embed_text.splitlines():
     stripped = line.strip()
     if stripped.startswith('//go:embed '):
         for token in stripped.removeprefix('//go:embed ').split():
-            bundled_dirs.append(token.removeprefix('all:'))
+            dir_name = token.removeprefix('all:').split('/', 1)[0]
+            if dir_name:
+                bundled_dirs.add(dir_name)
 for name in sorted(bundled_dirs):
     plugin = ROOT / 'plugins' / name
     if not plugin.is_dir():

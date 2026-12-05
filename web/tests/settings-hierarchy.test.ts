@@ -17,7 +17,7 @@ import { FakeDocument } from "./helpers/fake-dom.js";
 
 const source = (path: string) => readFileSync(path, "utf8");
 
-test("KimiCode+ settings tab is slimmed to diagnostics, safe mode, plugin guidance and fallbacks", () => {
+test("KimiCode+ settings tab is slimmed to diagnostics, safe mode, quick catalog entry, collapsible advanced diagnostics, and fallbacks", () => {
   const surface = source("src/components/SettingsSurface.tsx");
   assert.equal(surface.includes("CacheSettingsSurface"), false, "built-in CacheSettingsSurface should be retired");
   assert.equal(surface.includes("<CacheSettings"), false, "built-in CacheSettings should be retired from core settings");
@@ -25,50 +25,64 @@ test("KimiCode+ settings tab is slimmed to diagnostics, safe mode, plugin guidan
   assert.equal(surface.includes("AccountsManagerSection"), false, "built-in AccountsManagerSection should be retired from core settings");
   assert.equal(surface.includes("const SECTIONS"), false, "5-row secondary list should be removed");
   assert.equal(surface.includes("Kimi Code 配置"), false, "native config entry should live in official agent tab");
-  assert.equal(surface.includes("附加功能"), false, "addons entry should live in official lab tab");
+  assert.equal(surface.includes("附加功能"), false, "addons entry should live in plugins catalog");
   assert.equal(surface.includes("Monitor 与故障隔离"), false, "outdated Monitor copy should be removed");
   assert.equal(surface.includes("缓存与额度"), false, "cache section should be named 缓存与用量");
+  assert.equal(surface.includes("OFFICIAL_PLUGIN_GUIDES"), false, "hardcoded 4-card plugin guide list must be removed");
+  assert.equal(surface.includes("data-ekd-official-plugin-guide"), false, "hardcoded plugin guide block must be removed");
+  assert.equal(surface.includes("展开插件管理"), false, "inline nested plugin manager toggle must be removed");
+  assert.equal(surface.includes("LabSettingsSection"), false, "lab section must not be imported or rendered");
 
   assert.equal(surface.includes('data-ekd-section="cache"'), false, "cache is provided on demand by kimicode-plus.cache-guard");
   assert.equal(surface.includes('data-ekd-section="plugins"'), false, "enhanced plugins mount into the official 插件 tab");
   assert.ok(surface.includes('data-ekd-section="diagnostics"'));
   assert.ok(surface.includes('data-ekd-safe-mode-section="true"'));
   assert.ok(surface.includes('data-ekd-hostui-section="true"'));
+  assert.ok(surface.includes('data-ekd-advanced-diagnostics="true"'), "advanced diagnostics must be collapsed inside 高级与排查 details");
+  assert.ok(surface.includes("<strong>高级与排查</strong>"));
+  assert.ok(surface.includes("<strong>界面热更新包</strong>"));
+  assert.ok(surface.includes('label="随 Kimi Code 启动自动接入"'), "auto-attach must use Toggle control");
   assert.ok(surface.includes('data-ekd-section="entries"'));
   assert.ok(surface.includes(">状态与诊断<"));
   assert.ok(surface.includes(">功能入口<"));
   assert.ok(surface.includes('data-ekd-entry-summary="true"'));
-  assert.ok(surface.includes('data-ekd-official-plugin-guide="true"'));
-  for (const label of ["插件", "实验室"]) {
-    assert.ok(surface.includes(`label: "${label}"`), `entry summary must point at ${label}`);
-  }
-  for (const pluginId of [
-    "kimicode-plus.agent-config",
-    "kimicode-plus.accounts",
-    "kimicode-plus.cache-guard",
-    "kimicode-plus.model-config",
-  ]) {
-    assert.ok(surface.includes(pluginId), `settings surface must guide users to ${pluginId}`);
-  }
+  assert.ok(surface.includes('where: "插件 → KimiCode+"'), "entry summary must point directly to 插件 → KimiCode+");
+  assert.equal(surface.includes('label: "实验室"'), false, "lab entry must be removed from settings summary");
 });
 
-test("enhanced plugins keep the 增强插件 name, mount into the official plugins tab, and retire built-in forms", () => {
+test("enhanced plugins keep the 增强插件 name, mount into the official plugins tab, assimilate planner & multiSession, and retire lab injection", () => {
   const pluginSettings = source("src/components/PluginSettings.tsx");
+  const pluginCatalog = source("src/lib/pluginCatalog.ts");
   assert.ok(pluginSettings.includes("返回增强插件"));
   assert.ok(pluginSettings.includes("安装本地增强插件"));
-  assert.ok(pluginSettings.includes("还没有增强插件"));
   assert.ok(pluginSettings.includes("启用增强插件"));
   assert.ok(pluginSettings.includes("停用增强插件"));
-  assert.ok(pluginSettings.includes("item.id !== PLANNER_PLUGIN_ID"), "planner belongs in lab, not enhanced plugins list");
-  assert.ok(pluginSettings.includes('data-ekd-official-catalog="true"'), "official plugin online catalog must be rendered");
+  assert.equal(pluginSettings.includes("PLANNER_PLUGIN_ID"), false, "planner must no longer be filtered out of plugins catalog");
+  assert.ok(pluginCatalog.includes('"kimicode-plus.planner"'), "planner must be included in 21-item catalog metadata");
+  assert.ok(pluginCatalog.includes("MULTI_SESSION_FEATURE_ID"), "multiSession must be assimilated into plugins catalog");
+  assert.ok(pluginSettings.includes('data-ekd-official-catalog="true"'), "official plugin catalog grid must be rendered");
   assert.equal(pluginSettings.includes("返回插件列表"), false);
   assert.equal(pluginSettings.includes("还没有插件"), false);
   assert.equal(pluginSettings.includes("安装本地插件"), false);
+  for (const outdated of ["预装", "内置副本", "私有存储", "先检查签名", "待校验签名"]) {
+    assert.equal(pluginSettings.includes(outdated), false, `PluginSettings.tsx must not retain outdated copy: ${outdated}`);
+  }
+
+  const credentials = source("src/components/PluginCredentials.tsx");
+  assert.equal(credentials.includes("重新安装这个增强插件并勾选对应能力"), false);
 
   const officialSections = source("src/components/OfficialSettingsSections.tsx");
-  assert.ok(officialSections.includes('data-ekd-feature="planner"'));
-  assert.ok(officialSections.includes("「规划」运行异常"));
+  assert.equal(officialSections.includes("LabSettingsSection"), false, "LabSettingsSection must be removed");
   assert.equal(officialSections.includes("AccountsManagerSection"), false, "retired AccountsManagerSection must not be imported");
+
+  const hostEntry = source("src/host-entry.tsx");
+  assert.equal(hostEntry.includes("settings-lab"), false, "host-entry must not mount settings-lab");
+
+  const slotEngine = source("src/host/slot-engine.ts");
+  assert.equal(slotEngine.includes("settings-lab"), false, "slot-engine must not inject into official lab tab");
+  assert.equal(slotEngine.includes("添加同屏会话"), false, "slot-engine must unify label to 会话并排");
+  assert.ok(slotEngine.includes("会话并排已关闭，请先在「插件 → KimiCode+」中开启"));
+  assert.ok(slotEngine.includes("title: '会话并排'"));
 
   const pluginsPage = source("src/pages/PluginsPage.tsx");
   assert.ok(pluginsPage.includes('title="增强插件"'));
@@ -80,7 +94,6 @@ test("enhanced plugins keep the 增强插件 name, mount into the official plugi
   assert.match(renderer, /findOfficialSettingsPanel\(\s*document,\s*['"]plugins['"]\s*\)/, "enhanced plugins mount into the official 插件 tab");
   assert.ok(renderer.includes("data-ekd-plugins-tab"), "official plugins toolbar should receive a dedicated KimiCode+ segmented tab");
   assert.ok(renderer.includes("settings-plugins"));
-  assert.ok(renderer.includes("settings-lab"));
   assert.ok(renderer.includes("hasCacheSettingsSlot"), "cache settings tab must be dynamically driven by cache settings-slot plugins");
   assert.ok(renderer.includes("缓存与用量"));
   assert.ok(renderer.includes(".upd-pill") || renderer.includes("upd-pill"));
@@ -130,15 +143,12 @@ test("resolveSettingsFallbacks activates only disabled official tab probes and k
   const officialSections = source("src/components/OfficialSettingsSections.tsx");
   assert.ok(officialSections.includes("官方页面结构已变，暂时显示在这里"));
   assert.ok(officialSections.includes("export function PluginsSettingsSection"), "enhanced plugins need a mount point for the official 插件 tab");
-  assert.ok(officialSections.includes("export function LabSettingsSection"));
-  const lab = officialSections.slice(officialSections.indexOf("export function LabSettingsSection"));
-  assert.ok(lab.includes("multiSession"), "lab must own the 会话并排 switch");
-  assert.ok(lab.includes("planner"), "lab must own the 规划器 switch");
+  assert.equal(officialSections.includes("export function LabSettingsSection"), false, "lab injection section is retired");
   const surface = source("src/components/SettingsSurface.tsx");
   assert.ok(surface.includes('data-ekd-fallback="account"'));
   assert.ok(surface.includes('data-ekd-fallback="agent"'));
   assert.ok(surface.includes('data-ekd-fallback="plugins"'));
-  assert.ok(surface.includes('data-ekd-fallback="lab"'));
+  assert.equal(surface.includes('data-ekd-fallback="lab"'), false, "lab fallback section is retired");
   assert.ok(surface.includes("<PluginsSettingsSection"));
 });
 

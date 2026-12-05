@@ -32,8 +32,7 @@ func (s *NativeService) cacheStore() (*cache.Store, error) {
 	return store, nil
 }
 
-// cacheScan refreshes cache_steps from the official records. It is called on the
-// automation tick, which is already at the 5 second floor the plan requires.
+// cacheScan refreshes cache_steps from the official records.
 func (s *NativeService) cacheScan(ctx context.Context, now time.Time, force bool) (cache.ScanResult, error) {
 	store, err := s.cacheStore()
 	if err != nil {

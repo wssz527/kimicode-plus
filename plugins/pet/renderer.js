@@ -1229,7 +1229,7 @@ function safeSubscribe(ctx, scopeName, listener) {
 const FLOATING_CSS = `
 .ekdp-pet-floating { pointer-events: none; font-family: var(--ekdp-font-ui); }
 :where(.ekdp-pet-floating) * { box-sizing: border-box; }
-:where(.ekdp-pet-floating) .pet-stage { position: fixed; left: 0; top: 0; pointer-events: auto; user-select: none; touch-action: none; display: inline-flex; flex-direction: column; align-items: center; z-index: 9020; will-change: transform; -webkit-app-region: no-drag; }
+:where(.ekdp-pet-floating) .pet-stage { position: fixed; left: 0; top: 0; pointer-events: auto; user-select: none; touch-action: none; display: inline-flex; flex-direction: column; align-items: center; z-index: 9300; will-change: transform; -webkit-app-region: no-drag; }
 :where(.ekdp-pet-floating) .pet-stage.is-hidden { display: none; }
 :where(.ekdp-pet-floating) .pet-stage.is-snapping { transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
 :where(.ekdp-pet-floating) .pet-body-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 0; margin: 0; border: none; background: transparent; border-radius: var(--ekdp-radius-lg); cursor: grab; outline: none; transition: transform 140ms ease; }
@@ -1246,8 +1246,8 @@ const FLOATING_CSS = `
 :where(.ekdp-pet-floating) .pet-bubble.align-left { left: 0; }
 :where(.ekdp-pet-floating) .pet-bubble.align-right { right: 0; }
 :where(.ekdp-pet-floating) .pet-bubble.pos-below { bottom: auto; top: calc(100% + 8px); }
-:where(.ekdp-pet-floating) .pet-bubble.is-approve { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); font-weight: 600; }
-:where(.ekdp-pet-floating) .pet-bubble.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); font-weight: 500; }
+:where(.ekdp-pet-floating) .pet-bubble.is-approve { border-color: color-mix(in srgb, var(--ekdp-warning) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); font-weight: 600; }
+:where(.ekdp-pet-floating) .pet-bubble.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); font-weight: 500; }
 :where(.ekdp-pet-floating) .pet-bubble-main { display: inline-flex; align-items: center; gap: 6px; border: none; padding: 0; margin: 0; background: transparent; color: inherit; font: inherit; cursor: default; min-width: 0; text-align: left; }
 :where(.ekdp-pet-floating) .pet-bubble-main.is-clickable { cursor: pointer; }
 :where(.ekdp-pet-floating) .pet-bubble-main.is-clickable:hover { text-decoration: underline; }
@@ -1257,9 +1257,17 @@ const FLOATING_CSS = `
 :where(.ekdp-pet-floating) .pet-bubble-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--ekdp-radius-sm); background: transparent; color: inherit; opacity: 0.72; cursor: pointer; flex-shrink: 0; }
 :where(.ekdp-pet-floating) .pet-bubble-close:hover { opacity: 1; background: rgba(127, 127, 127, 0.14); }
 :where(.ekdp-pet-floating) .pet-mini-bar { position: absolute; top: calc(100% + 4px); display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); box-shadow: var(--ekdp-shadow-md); opacity: 0; pointer-events: none; transform: translateY(-2px); transition: opacity 140ms ease, transform 140ms ease; z-index: 3; }
+:where(.ekdp-pet-floating) .pet-mini-bar::before { content: ""; position: absolute; left: -6px; right: -6px; top: -10px; height: 12px; background: transparent; }
 :where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar { opacity: 1; pointer-events: auto; transform: translateY(0); }
 :where(.ekdp-pet-floating) .pet-stage.is-dragging .pet-mini-bar { opacity: 0; pointer-events: none; }
 :where(.ekdp-pet-floating) .pet-mini-bar.pos-above { top: auto; bottom: calc(100% + 4px); }
+:where(.ekdp-pet-floating) .pet-mini-bar.pos-above::before { top: auto; bottom: -10px; height: 12px; }
+:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-left { top: 50%; bottom: auto; left: auto; right: calc(100% + 4px); transform: translateY(-50%) translateX(2px); }
+:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-left::before { top: -6px; bottom: -6px; left: auto; right: -10px; width: 12px; height: auto; }
+:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar.pos-side-left, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar.pos-side-left { transform: translateY(-50%) translateX(0); }
+:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-right { top: 50%; bottom: auto; left: calc(100% + 4px); right: auto; transform: translateY(-50%) translateX(-2px); }
+:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-right::before { top: -6px; bottom: -6px; left: -10px; right: auto; width: 12px; height: auto; }
+:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar.pos-side-right, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar.pos-side-right { transform: translateY(-50%) translateX(0); }
 :where(.ekdp-pet-floating) .pet-mini-btn { border: none; background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; padding: 3px 6px; border-radius: var(--ekdp-radius-sm); cursor: pointer; white-space: nowrap; }
 :where(.ekdp-pet-floating) .pet-mini-btn:hover { background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }
 :where(.ekdp-pet-floating) .pet-mini-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
@@ -1305,6 +1313,10 @@ const PANEL_CSS = `
 :where(.ekdp-pet-panel) .pet-session-bar { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--ekdp-bg-secondary); }
 :where(.ekdp-pet-panel) .pet-session-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }
 :where(.ekdp-pet-panel) .pet-session-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+:where(.ekdp-pet-panel) .pet-session-list { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--ekdp-line); }
+:where(.ekdp-pet-panel) .pet-session-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text); font-size: 11.5px; cursor: pointer; text-align: left; }
+:where(.ekdp-pet-panel) .pet-session-row:hover { border-color: var(--ekdp-accent); background: var(--ekdp-hover); }
+:where(.ekdp-pet-panel) .pet-session-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
 :where(.ekdp-pet-panel) .pet-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 6px; font-size: 12px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }
 :where(.ekdp-pet-panel) .pet-notice.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }
 :where(.ekdp-pet-panel) .pet-notice.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 40%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }
@@ -1542,6 +1554,7 @@ export async function activate(ctx) {
     activeSheetError: "",
     notice: null,
     panelPreviewAction: "",
+    showAllAttention: false,
     sessions: {
       approvals: [],
       errors: [],
@@ -2248,7 +2261,7 @@ export async function activate(ctx) {
       await ctx.commands.invoke(COCKPIT_COMMAND_OPEN);
     } catch (cause) {
       state.cockpitAvailable = false;
-      setNotice("error", `未检测到已启用的 Agent 驾驶舱插件（${errorText(cause)}）`);
+      setNotice("error", `未检测到已启用的「任务总览」插件（${errorText(cause)}）`);
       notifyPanels();
     }
   }
@@ -2954,7 +2967,16 @@ export async function activate(ctx) {
       const nearBottom = y + size > vp.height - 54;
       const onLeftHalf = x + size / 2 < vp.width / 2;
 
-      miniBar.classList.toggle("pos-above", nearBottom && !nearTop);
+      const bubbleIsBelow = Boolean(activeBubble && nearTop);
+      const bubbleIsAbove = Boolean(activeBubble && !nearTop);
+      const wantsMiniAbove = nearBottom && !nearTop;
+      const miniCollidesWithBubble = Boolean(activeBubble) && (
+        (bubbleIsAbove && wantsMiniAbove) || (bubbleIsBelow && !wantsMiniAbove)
+      );
+
+      miniBar.classList.toggle("pos-above", !miniCollidesWithBubble && wantsMiniAbove);
+      miniBar.classList.toggle("pos-side-right", miniCollidesWithBubble && onLeftHalf);
+      miniBar.classList.toggle("pos-side-left", miniCollidesWithBubble && !onLeftHalf);
 
       if (activeBubble) {
         bubbleEl.className = `pet-bubble is-visible ${onLeftHalf ? "align-left" : "align-right"}${nearTop ? " pos-below" : ""}${activeBubble.tone === "approve" ? " is-approve" : (activeBubble.tone === "error" ? " is-error" : "")}`;
@@ -3144,8 +3166,8 @@ export async function activate(ctx) {
         ? (activeCfg?.name || baseName(activeBlob.name))
         : "内置像素小宠";
       const activeDesc = activeBlob && activeCfg
-        ? `${activeCfg.spec === "codex-11" ? "Codex 11 行" : (activeCfg.spec === "codex-9" ? "Codex 9 行" : `自定义 ${activeCfg.rows} 行`)} · ${activeCfg.cols} 帧/行 · ${activeCfg.fps} FPS${activeThumb?.origWidth ? ` · ${activeThumb.origWidth}×${activeThumb.origHeight}` : ""}`
-        : "零外部依赖 Canvas 像素动画 · 自动适配深浅色主题";
+        ? `${activeCfg.spec === "codex-11" ? "11 行扩展图包" : (activeCfg.spec === "codex-9" ? "9 行标准图包" : `自定义 ${activeCfg.rows} 行`)} · ${activeCfg.cols} 帧/行 · ${activeCfg.fps} FPS${activeThumb?.origWidth ? ` · ${activeThumb.origWidth}×${activeThumb.origHeight}` : ""}`
+        : "默认像素小宠 · 自动适配深浅色主题";
 
       const actionKeys = activeCfg && (activeCfg.spec === "codex-11" || activeCfg.rows >= 11)
         ? CODEX_11_ROWS
@@ -3190,7 +3212,7 @@ export async function activate(ctx) {
             ]),
           ]),
         ]),
-        el(doc, "div", { class: "pet-sub", text: "点击动作标签可在上方预览切片帧：" }),
+        el(doc, "div", { class: "pet-sub", text: "点下面的状态按钮预览小宠动作：" }),
         el(doc, "div", { class: "pet-chip-row" }, [
           el(doc, "button", {
             type: "button",
@@ -3235,24 +3257,42 @@ export async function activate(ctx) {
       ];
 
       const sessionActionBtns = [];
-      if (state.sessions.approvals.length > 0) {
-        const firstApproval = state.sessions.approvals[0];
+      const approvalItems = state.sessions.approvals;
+      const errorItems = state.sessions.errors;
+      const totalAttention = approvalItems.length + errorItems.length;
+
+      if (approvalItems.length > 0) {
+        const firstApproval = approvalItems[0];
         sessionActionBtns.push(
           el(doc, "button", {
             type: "button",
             class: "pet-btn is-xs is-primary",
-            text: `前往待审批：${firstApproval.sessionTitle.slice(0, 14)}`,
+            text: `前往待确认：${firstApproval.sessionTitle.slice(0, 14)}`,
             onClick: () => void openSessionById(firstApproval.sessionId),
           }),
         );
-      } else if (state.sessions.errors.length > 0) {
-        const firstErr = state.sessions.errors[0];
+      }
+      if (errorItems.length > 0) {
+        const firstErr = errorItems[0];
         sessionActionBtns.push(
           el(doc, "button", {
             type: "button",
             class: "pet-btn is-xs is-danger",
-            text: `查看异常会话：${firstErr.sessionTitle.slice(0, 14)}`,
+            text: `查看异常对话：${firstErr.sessionTitle.slice(0, 14)}`,
             onClick: () => void openSessionById(firstErr.sessionId),
+          }),
+        );
+      }
+      if (totalAttention > 1) {
+        sessionActionBtns.push(
+          el(doc, "button", {
+            type: "button",
+            class: "pet-btn is-xs",
+            text: state.showAllAttention ? "收起全部" : `查看全部 ${totalAttention} 条`,
+            onClick: () => {
+              state.showAllAttention = !state.showAllAttention;
+              draw();
+            },
           }),
         );
       }
@@ -3260,21 +3300,44 @@ export async function activate(ctx) {
         el(doc, "button", {
           type: "button",
           class: "pet-btn is-xs",
-          title: "调用 Agent 驾驶舱命令查看跨会话全景态势",
+          title: "打开「任务总览」查看所有对话",
           onClick: () => void openCockpit(),
-        }, [svgIcon(doc, ACTIVITY_ICON_PATH, 12), "打开驾驶舱"]),
+        }, [svgIcon(doc, ACTIVITY_ICON_PATH, 12), "打开任务总览"]),
       );
       if (state.settings.linkSessions) {
         sessionActionBtns.push(
           el(doc, "button", {
             type: "button",
             class: "pet-btn is-xs is-ghost",
-            title: "立即刷新会话状态",
+            title: "立即刷新对话状态",
             onClick: () => void refreshSessionStatus({ forceViews: true }),
           }, [svgIcon(doc, REFRESH_ICON_PATH, 12), "刷新"]),
         );
       }
       sessionBarChildren.push(el(doc, "div", { class: "pet-session-actions" }, sessionActionBtns));
+      if (totalAttention > 1 && state.showAllAttention) {
+        const attentionRows = [
+          ...approvalItems.map(item => el(doc, "button", {
+            type: "button",
+            class: "pet-session-row",
+            title: `前往待确认对话：${item.sessionTitle}`,
+            onClick: () => void openSessionById(item.sessionId),
+          }, [
+            el(doc, "span", { class: "pet-badge is-warn", text: "待确认" }),
+            el(doc, "span", { class: "pet-session-row-title", text: item.sessionTitle }),
+          ])),
+          ...errorItems.map(item => el(doc, "button", {
+            type: "button",
+            class: "pet-session-row",
+            title: `查看异常对话：${item.sessionTitle}`,
+            onClick: () => void openSessionById(item.sessionId),
+          }, [
+            el(doc, "span", { class: "pet-badge is-danger", text: "异常" }),
+            el(doc, "span", { class: "pet-session-row-title", text: item.sessionTitle }),
+          ])),
+        ];
+        sessionBarChildren.push(el(doc, "div", { class: "pet-session-list" }, attentionRows));
+      }
 
       behaviorCard.replaceChildren(
         el(doc, "div", { class: "pet-card-head" }, [
@@ -3299,7 +3362,7 @@ export async function activate(ctx) {
         class: "pet-dropzone",
         role: "button",
         tabindex: "0",
-        "aria-label": "选择或拖入精灵图集图片或 ZIP 压缩包",
+        "aria-label": "选择或拖入自定义宠物图片或 ZIP 图包",
         onClick: () => {
           if (!state.importing) fileInput.click();
         },
@@ -3327,11 +3390,11 @@ export async function activate(ctx) {
         svgIcon(doc, UPLOAD_ICON_PATH, 18),
         el(doc, "div", {
           class: "pet-dropzone-title",
-          text: state.importing ? "正在导入并解析图集…" : "导入本地精灵图集（.zip / .webp / .png / .gif）",
+          text: state.importing ? "正在导入并解析形象…" : "导入自定义形象（支持 zip / png / webp / gif）",
         }),
         el(doc, "div", {
           class: "pet-dropzone-sub",
-          text: "兼容 Codex 9 行 / 11 行图集与可选 meta.json · 单图 ≤ 8 MiB · ZIP ≤ 16 MiB",
+          text: "兼容网上常见的像素宠物图包，拖进来自动识别（单图 ≤ 8 MB）",
         }),
       ]);
 
@@ -3367,14 +3430,14 @@ export async function activate(ctx) {
 
         tuningNode = el(doc, "div", { class: "pet-grid-form" }, [
           el(doc, "div", { class: "pet-field" }, [
-            el(doc, "label", { text: "图集规格" }),
+            el(doc, "label", { text: "图包规格（通常自动识别，无需改动）" }),
             el(doc, "select", {
               class: "pet-select",
               value: activeCfg.spec,
               onChange: e => updateSheetCfg({ spec: e.target.value }),
             }, [
-              el(doc, "option", { value: "codex-9", text: "Codex 9 行", selected: activeCfg.spec === "codex-9" }),
-              el(doc, "option", { value: "codex-11", text: "Codex 11 行", selected: activeCfg.spec === "codex-11" }),
+              el(doc, "option", { value: "codex-9", text: "9 行标准图包", selected: activeCfg.spec === "codex-9" }),
+              el(doc, "option", { value: "codex-11", text: "11 行扩展图包", selected: activeCfg.spec === "codex-11" }),
               el(doc, "option", { value: "custom", text: "自定义行列", selected: activeCfg.spec === "custom" }),
             ]),
           ]),
@@ -3595,12 +3658,12 @@ export async function activate(ctx) {
 
         libraryCard.replaceChildren(
           el(doc, "div", { class: "pet-card-head" }, [
-            el(doc, "h3", { class: "pet-card-title", text: "精灵图集库（本地存储）" }),
+            el(doc, "h3", { class: "pet-card-title", text: "已导入的宠物形象" }),
             el(doc, "button", {
               type: "button",
               class: "pet-btn is-xs is-ghost",
               disabled: state.loadingBlobs,
-              title: "刷新图集列表",
+              title: "刷新形象列表",
               onClick: () => void refreshBlobList(),
             }, [svgIcon(doc, REFRESH_ICON_PATH, 12), state.loadingBlobs ? "读取中" : "刷新"]),
           ]),

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"enhancedkimi/internal/pluginpackage"
 )
 
 // OfficialCatalogEntry is the offline guidance metadata for one official plugin.
@@ -15,229 +17,276 @@ import (
 // page can offer on-demand first installs, and the signed catalog fills in the
 // verifiable archive metadata after a successful check.
 type OfficialCatalogEntry struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Description    string   `json:"description,omitempty"`
-	Version        string   `json:"version"`
-	APIVersion     int      `json:"apiVersion,omitempty"`
-	MinCoreVersion string   `json:"minCoreVersion,omitempty"`
-	HostVersions   []string `json:"hostVersions,omitempty"`
-	Capabilities   []string `json:"capabilities,omitempty"`
-	Recommended    bool     `json:"recommended,omitempty"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Description      string   `json:"description,omitempty"`
+	Version          string   `json:"version"`
+	APIVersion       int      `json:"apiVersion,omitempty"`
+	MinCoreVersion   string   `json:"minCoreVersion,omitempty"`
+	HostVersions     []string `json:"hostVersions,omitempty"`
+	Capabilities     []string `json:"capabilities,omitempty"`
+	Category         string   `json:"category,omitempty"`
+	EntryHint        string   `json:"entryHint,omitempty"`
+	DefaultInstalled bool     `json:"defaultInstalled,omitempty"`
+	Recommended      bool     `json:"recommended,omitempty"`
 }
 
 // officialCatalog mirrors the shipped plugins/<dir> manifests. Keep every entry
 // in step with the plugin directory it names; the digest tests catch drift.
 var officialCatalog = []OfficialCatalogEntry{
 	{
-		ID:           "kimicode-plus.monitor",
-		Name:         "Monitor",
-		Version:      "1.1.4",
-		APIVersion:   1,
-		Description:  "复刻自 kimi-code-monitor 桌面版的模块化侧边栏：Rive 蓝球形象、5h 与每周额度条、加油包与外部供应商余额、每日用量与会话逐轮统计、三区拖拽与迷你模式。",
-		HostVersions: []string{"1.*"},
-		Capabilities: []string{"metrics:read", "ui:sidebar", "ui:settings", "storage"},
-		Recommended:  true,
+		ID:               "kimicode-plus.monitor",
+		Name:             "Monitor",
+		Version:          "1.1.5",
+		APIVersion:       1,
+		Description:      "在左侧栏底部常驻显示 5 小时/每周额度、每日用量和外部余额。",
+		HostVersions:     []string{"1.*"},
+		Capabilities:     []string{"metrics:read", "ui:sidebar", "ui:settings", "storage"},
+		Category:         "core",
+		EntryHint:        "左侧栏底部额度看板",
+		DefaultInstalled: true,
+		Recommended:      true,
 	},
 	{
 		ID:             "kimicode-plus.planner",
-		Name:           "规划",
-		Version:        "1.0.9",
+		Name:           "方案规划",
+		Version:        "1.0.10",
 		APIVersion:     2,
-		Description:    "右侧面板里的规划：网页来源按站点去噪提取对话并提供直接提取与可选模型归纳双入口，本地来源使用核心规划引擎，结果经可编辑预览交接给 Code 会话。",
+		Description:    "从网页或本地项目整理需求方案，编辑确认后一键交给新对话执行。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:right-panel", "ui:layout", "browser:view", "planner:run", "handoff", "models:read", "sessions:read", "commands", "storage"},
+		Category:       "workflow",
+		EntryHint:      "右侧面板「方案规划」",
 		Recommended:    true,
 	},
 	{
 		ID:             "kimicode-plus.scheduler",
 		Name:           "定时任务",
-		Version:        "1.1.2",
+		Version:        "1.1.3",
 		APIVersion:     2,
-		Description:    "按时间自动在指定目录新建会话或向已有会话投递提示词，支持错过补跑、已读归档、成本护栏、提示词变量、运行前校验与只读分析模板。",
+		Description:    "按设定的时间自动给指定项目发消息干活，电脑关机错过也能补跑。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:sidebar-nav", "ui:main-area", "ui:entry", "ui:right-panel", "sessions:read", "models:read", "schedule:manage"},
+		Category:       "automation",
+		EntryHint:      "左侧栏「定时任务」",
 		Recommended:    true,
 	},
 	{
-		ID:             "kimicode-plus.kct",
-		Name:           "思考内容翻译",
-		Version:        "1.0.10",
-		APIVersion:     1,
-		Description:    "为思考内容提供内嵌翻译：展开思考块后按段落翻译，代码块与链接保持原样，可随时切回原文。移植自独立版 kimi-cot-translate。自定义公网 HTTPS 或本机服务会接收待翻译的内容，请确认端点归属。",
-		MinCoreVersion: "0.2.15",
-		HostVersions:   []string{"1.*"},
-		Capabilities:   []string{"ui:thinking", "ui:settings", "storage", "net:edge.microsoft.com", "net:translate.googleapis.com", "net:https", "net:127.0.0.1", "net:::1", "net:localhost", "credentials:translator"},
-		Recommended:    true,
+		ID:               "kimicode-plus.kct",
+		Name:             "思考翻译",
+		Version:          "1.0.11",
+		APIVersion:       1,
+		Description:      "把英文思考过程自动翻成中文，代码和链接不变，随时可切回原文。",
+		MinCoreVersion:   "0.2.15",
+		HostVersions:     []string{"1.*"},
+		Capabilities:     []string{"ui:thinking", "ui:settings", "storage", "net:edge.microsoft.com", "net:translate.googleapis.com", "net:https", "net:127.0.0.1", "net:::1", "net:localhost", "credentials:translator"},
+		Category:         "workflow",
+		EntryHint:        "回复里的「思考过程」块",
+		DefaultInstalled: true,
+		Recommended:      true,
 	},
 	{
 		ID:             "kimicode-plus.accounts",
-		Name:           "多账号管理",
-		Version:        "1.1.0",
+		Name:           "多账号切换",
+		Version:        "1.1.1",
 		APIVersion:     2,
-		Description:    "管理多个 Kimi Code 账号与周期额度，支持忙碌预检、原子安全切号，以及 429 撞限时经确认切号并续跑。",
+		Description:    "同时登录多个账号并看剩余额度，撞限时一键切号接着跑当前任务。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:settings", "ui:settings-slot", "ui:floating", "accounts:read", "accounts:manage", "metrics:read", "sessions:read", "sessions:send", "storage", "commands"},
+		Category:       "core",
+		EntryHint:      "设置 → 账户 / 头像菜单",
 		Recommended:    true,
 	},
 	{
-		ID:             "kimicode-plus.agent-config",
-		Name:           "智能体与权限配置",
-		Version:        "1.0.0",
-		APIVersion:     2,
-		Description:    "管理子代理模型池与优先级排序、子代理超时与单轮最大步数、工具权限规则以及危险命令防护，通过带版本校验的受控原语安全写入配置。",
-		MinCoreVersion: "0.2.15",
-		HostVersions:   []string{"1.*"},
-		Capabilities:   []string{"ui:settings", "ui:settings-slot", "config:read", "config:agent:write", "models:read", "commands"},
-		Recommended:    true,
+		ID:               "kimicode-plus.agent-config",
+		Name:             "子代理与权限",
+		Version:          "1.0.1",
+		APIVersion:       2,
+		Description:      "设置子代理的模型顺序、运行步数上限，以及危险命令的拦截规则。",
+		MinCoreVersion:   "0.2.15",
+		HostVersions:     []string{"1.*"},
+		Capabilities:     []string{"ui:settings", "ui:settings-slot", "config:read", "config:agent:write", "models:read", "commands"},
+		Category:         "core",
+		EntryHint:        "设置 → 智能体与会话",
+		DefaultInstalled: true,
+		Recommended:      true,
 	},
 	{
 		ID:             "kimicode-plus.cache-guard",
 		Name:           "缓存保活与续跑",
-		Version:        "1.0.0",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "监控会话缓存命中与节省指标，配置全局与单会话空闲缓存保活策略以及 429 额度恢复自动续跑。",
+		Description:    "定时保住对话缓存帮你省额度，遇到限流暂停时等额度恢复自动续跑。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:settings", "ui:settings-slot", "ui:composer-toolbar", "ui:floating", "metrics:read", "automation:manage", "recovery:manage", "commands"},
+		Category:       "core",
+		EntryHint:      "输入框工具栏 / 设置→缓存",
 		Recommended:    true,
 	},
 	{
-		ID:             "kimicode-plus.model-config",
-		Name:           "模型能力与上限",
-		Version:        "1.0.0",
-		APIVersion:     2,
-		Description:    "查看并精细配置各服务商模型的能力标签（推理/图片/视频）、思考力度、上下文窗口与最大输出上限，支持官方推荐参数一键套用与批量保存。",
-		MinCoreVersion: "0.2.15",
-		HostVersions:   []string{"1.*"},
-		Capabilities:   []string{"ui:settings", "ui:settings-slot", "ui:provider-form", "models:read", "models:write", "commands"},
-		Recommended:    true,
+		ID:               "kimicode-plus.model-config",
+		Name:             "模型能力配置",
+		Version:          "1.0.1",
+		APIVersion:       2,
+		Description:      "给各家模型设置识图、思考深度和字数上限，支持一键套用推荐值。",
+		MinCoreVersion:   "0.2.15",
+		HostVersions:     []string{"1.*"},
+		Capabilities:     []string{"ui:settings", "ui:settings-slot", "ui:provider-form", "models:read", "models:write", "commands"},
+		Category:         "core",
+		EntryHint:        "设置 → 模型供应商 / 通用",
+		DefaultInstalled: true,
+		Recommended:      true,
 	},
 	{
 		ID:             "kimicode-plus.cockpit",
-		Name:           "Agent 驾驶舱",
-		Version:        "1.0.0",
+		Name:           "任务总览",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "跨会话高优态势驾驶舱与置顶迷你监视条：一屏聚焦待审批交互、异常/卡住任务与运行中会话，支持免切会话直接审批、一键中止与屏幕角落置顶监视条。",
+		Description:    "一屏看清所有正在跑和等你点允许的对话，不切窗口就能直接批准或停止。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:sidebar-nav", "ui:main-area", "ui:right-panel", "ui:hud", "ui:floating", "sessions:read", "sessions:approve", "sessions:abort", "metrics:read", "commands", "storage"},
+		Category:       "automation",
+		EntryHint:      "左侧栏「任务总览」",
 		Recommended:    true,
 	},
 	{
 		ID:             "kimicode-plus.guard",
-		Name:           "会话护栏与看门狗",
-		Version:        "1.0.0",
+		Name:           "防卡死提醒",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "面向日常会话的三重安全护栏：同类工具连续失败自动熔断提醒、后台任务卡死告警与一键终止、缓存失效率异常预警。",
+		Description:    "发现 AI 反复报错打转、任务卡住不动或缓存掉太多时及时提醒并一键停止。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:right-panel", "ui:floating", "ui:settings", "sessions:read", "sessions:history", "sessions:abort", "metrics:read", "storage", "commands"},
+		Category:       "diagnostics",
+		EntryHint:      "右侧面板「防卡死提醒」",
 		Recommended:    true,
 	},
 	{
 		ID:             "kimicode-plus.relay",
-		Name:           "工作流接力",
-		Version:        "1.0.0",
+		Name:           "任务接力",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "条件式多步工作流接力：将 2–4 个跨模型阶段（如规划 → 实现 → 审查 → 验收）编排为带门禁条件的接力链，支持无错自动续跑或人工放行、自动交接上下文。",
+		Description:    "把任务拆成规划、开发、审查等几步，自动按顺序交给不同模型接着做。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:sidebar-nav", "ui:main-area", "ui:right-panel", "ui:entry", "sessions:read", "sessions:send", "handoff", "models:read", "storage", "commands"},
+		Category:       "automation",
+		EntryHint:      "左侧栏「任务接力」",
 	},
 	{
 		ID:             "kimicode-plus.ledger",
-		Name:           "验收账本",
-		Version:        "1.0.0",
+		Name:           "实测核对",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "从会话记录自动聚合真实执行过的构建/测试命令与退出码，清晰区分真实命令结果与模型自述宣称，支持一键导出 Markdown 验收块。",
+		Description:    "把 AI 真实跑过的构建测试命令列出来，核对它有没有真测，可导出报告。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:right-panel", "ui:main-area", "sessions:read", "sessions:history", "storage", "commands"},
+		Category:       "diagnostics",
+		EntryHint:      "右侧面板「实测核对」",
 		Recommended:    true,
 	},
 	{
 		ID:             "kimicode-plus.notifier",
-		Name:           "Webhook 推送与提示音",
-		Version:        "1.1.0",
+		Name:           "消息推送与提示音",
+		Version:        "1.1.1",
 		APIVersion:     2,
-		Description:    "面向飞书、钉钉、Telegram、Bark 与自定义 HTTPS Webhook 的分事件外推通知：渠道凭据加密保存在核心凭据库，出站由核心签名代理发送，支持静默时段、防抖过滤与基于独立 Blob 存储的自定义音频提示音。",
+		Description:    "任务跑完、报错或等你确认时，推到飞书、钉钉、手机或播放自定义铃声。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:right-panel", "ui:settings", "sessions:read", "metrics:read", "storage", "storage:blob", "credentials:notifier-channels", "net:https", "commands"},
+		Category:       "automation",
+		EntryHint:      "右侧面板「消息推送」",
 	},
 	{
 		ID:             "kimicode-plus.diagnostics",
-		Name:           "MCP 诊断与失败归因",
-		Version:        "1.0.0",
+		Name:           "MCP 与报错排查",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "一站式 MCP 服务连通性诊断与工具失败根因归并：展示 MCP 状态与一键探测，并将多轮工具重试自动折叠归并到首个真实失败根因。",
+		Description:    "一键检查外部工具是否连得上，把反复重试的一堆报错归成最早的真实原因。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:right-panel", "ui:main-area", "sessions:read", "sessions:history", "mcp:probe", "storage", "commands"},
+		Category:       "diagnostics",
+		EntryHint:      "右侧面板「报错排查」",
 	},
 	{
 		ID:             "kimicode-plus.pet",
 		Name:           "桌面宠物",
-		Version:        "1.0.0",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "独立轻量桌面宠物：内置精致像素小宠并兼容 Codex 9/11 行精灵图集，支持本地导入 .zip/.webp/.png 图集存储，可选联动会话与驾驶舱状态，点击待审批气泡直达会话。",
+		Description:    "窗口里养一只会动的小像素宠，支持导入自定义形象，有审批时举牌提醒。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:floating", "ui:entry", "ui:right-panel", "sessions:read", "storage", "storage:blob", "commands"},
+		Category:       "appearance",
+		EntryHint:      "窗口右下角 / 右侧面板",
 	},
 	{
 		ID:             "kimicode-plus.pass",
-		Name:           "会话限时通行证",
-		Version:        "1.0.0",
+		Name:           "临时免确认",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "仅对当前会话签发带倒计时的安全命令临时放行通行证（如 30 分钟内放行当前目录测试或只读命令），严守危险命令硬熔断，到期自动作废，绝不写入全局配置。",
+		Description:    "给当前对话开一段限时自动放行，跑测试不用一直点允许，危险命令照拦。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:right-panel", "ui:composer-toolbar", "sessions:read", "sessions:approve", "storage", "commands"},
+		Category:       "workflow",
+		EntryHint:      "输入框工具栏「免确认」",
 	},
 	{
 		ID:             "kimicode-plus.profiles",
-		Name:           "工作区配置预设",
-		Version:        "1.0.0",
+		Name:           "项目配置方案",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "按项目目录绑定默认模型、子代理模型池与权限规则预设；切换项目或新建会话时自动匹配对应预设，经确认一键套用。",
+		Description:    "按不同项目文件夹记住各自常用的模型和权限，切项目时一键套用。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:right-panel", "ui:floating", "config:read", "config:write", "config:agent:write", "models:read", "sessions:read", "storage", "commands"},
+		Category:       "core",
+		EntryHint:      "右侧面板「项目配置方案」",
 	},
 	{
 		ID:             "kimicode-plus.tweaks",
 		Name:           "外观微调",
-		Version:        "1.0.0",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "零数据权限外观微调：支持对话区宽屏模式、承接安全闸保护的侧栏去 Logo 整理、自定义强调主题色与紧凑排版密度，停用后完整还原。",
+		Description:    "自定义聊天区宽屏、主题色、紧凑排版和代码字号，停用后立即恢复原样。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:settings", "storage"},
+		Category:       "appearance",
+		EntryHint:      "扩展详情 → 外观微调",
 	},
 	{
 		ID:             "kimicode-plus.worktree",
-		Name:           "Worktree 管家与冲突预警",
-		Version:        "1.0.0",
+		Name:           "分支冲突提醒",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "严格只读的 Git Worktree 全景管家与跨会话文件冲突雷达：自动巡检活跃会话所属工作树与改动文件，提前预警多会话修改同一文件或共用工作树的风险。",
+		Description:    "多开对话改代码时，自动检查哪些分支改了同一个文件，提前提醒避免覆盖。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:right-panel", "workspace:read", "sessions:read", "storage", "commands"},
+		Category:       "diagnostics",
+		EntryHint:      "右侧面板「分支冲突」",
 	},
 	{
 		ID:             "kimicode-plus.snippets",
-		Name:           "会话摘录与提示词库",
-		Version:        "1.0.0",
+		Name:           "提示词与收藏",
+		Version:        "1.0.1",
 		APIVersion:     2,
-		Description:    "集日常提示词库、跨会话消息书签与自动脱敏 Markdown/对话分享卡导出于一体，支持输入框工具栏一键插入提示词并保护敏感凭据不外泄。",
+		Description:    "输入框一键插入常用提示词，收藏好回答，还能自动打码导出分享图。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:entry", "ui:right-panel", "ui:composer-toolbar", "sessions:read", "sessions:history", "storage", "commands"},
+		Category:       "workflow",
+		EntryHint:      "输入框工具栏「提示词」",
 		Recommended:    true,
 	},
 }
@@ -295,57 +344,52 @@ var v0214HistoricDigests = map[string][]string{
 	"kimicode-plus.scheduler": {"382c33716c42fb036d8dd096c5a54de5510eda75810c6d05899bf7d0bc073c19"},
 }
 
-// CurrentOfficialVersions pins the version each current digest belongs to. A
-// historic digest is trusted only while the installed manifest still claims that
-// version, so a stale value can never bless unrelated or modified content.
-var currentOfficialVersions = map[string]string{
-	"kimicode-plus.accounts":     "1.1.0",
-	"kimicode-plus.agent-config": "1.0.0",
-	"kimicode-plus.cache-guard":  "1.0.0",
-	"kimicode-plus.cockpit":      "1.0.0",
-	"kimicode-plus.diagnostics":  "1.0.0",
-	"kimicode-plus.guard":        "1.0.0",
-	"kimicode-plus.kct":          "1.0.10",
-	"kimicode-plus.ledger":       "1.0.0",
-	"kimicode-plus.model-config": "1.0.0",
-	"kimicode-plus.monitor":      "1.1.4",
-	"kimicode-plus.notifier":     "1.1.0",
-	"kimicode-plus.pass":         "1.0.0",
-	"kimicode-plus.pet":          "1.0.0",
-	"kimicode-plus.planner":      "1.0.9",
-	"kimicode-plus.profiles":     "1.0.0",
-	"kimicode-plus.relay":        "1.0.0",
-	"kimicode-plus.scheduler":    "1.1.2",
-	"kimicode-plus.snippets":     "1.0.0",
-	"kimicode-plus.tweaks":       "1.0.0",
-	"kimicode-plus.worktree":     "1.0.0",
+// v0215HistoricDigests pins every v0.2.15 release digest to its plugin version.
+var v0215HistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.accounts":     {"1.1.0", "1131df902e18e31bfea060729499db82104bc3dc1b36c4c650605c20459acdab"},
+	"kimicode-plus.agent-config": {"1.0.0", "04ac40982c88c1d634e6cd6ad740700fb12e74a9dffebcd091912641355d0ec9"},
+	"kimicode-plus.cache-guard":  {"1.0.0", "d2345faa72f0475944ef411db0528221479f5da6a29df62bac312b77e149fad8"},
+	"kimicode-plus.cockpit":      {"1.0.0", "4394e8295f930bb5cf8a816b1800607143d083f06994f8fab5c79dedae55a174"},
+	"kimicode-plus.diagnostics":  {"1.0.0", "c3d110b3e0c693db21bd129c7beb5b3759c088717bb186a1626e73d5c0c00cdf"},
+	"kimicode-plus.guard":        {"1.0.0", "703319bcd3d4d8598e111a2ed74829b1b6a7baaede131d8946c68fdf82d6eb83"},
+	"kimicode-plus.kct":          {"1.0.10", "83943144cc7a396ff0dde05ca0606e5412cfa47a97eaf2645fe000538d506e04"},
+	"kimicode-plus.ledger":       {"1.0.0", "a5df32a91f6fb6491fbba252809e5ceff411cbe89fd5a8ff83d254ba9b264241"},
+	"kimicode-plus.model-config": {"1.0.0", "9a2f5b900d892d9cbb26c40b6b3f0c24a55ef143859f3a2344c321639a6bf8d3"},
+	"kimicode-plus.monitor":      {"1.1.4", "9ac347ab422b613699b30e1b21d8dc8cecb0bd172bffca7294b645b0c08c68eb"},
+	"kimicode-plus.notifier":     {"1.1.0", "8af635eab586528cd8f48e6f6bcf262457ce4a5a6e14f32b6b2e37c3517763ba"},
+	"kimicode-plus.pass":         {"1.0.0", "6bb627b21c7cf80d8a3252ffb85f67fb0a830351b231bfa3bb461b48960a1ccb"},
+	"kimicode-plus.pet":          {"1.0.0", "491c453bc11b247a57ebcf9f135597743a27827766f78836e757eac30135962d"},
+	"kimicode-plus.planner":      {"1.0.9", "7783530f28606c40e50f222b2082e6f904ce688c4bb2a9e8824f002a5c07c0b1"},
+	"kimicode-plus.profiles":     {"1.0.0", "7af1eb3adee9922a4f4b18c95f48957a7ad89d7fdc8be9674e3f3c06b194249a"},
+	"kimicode-plus.relay":        {"1.0.0", "171d2f32b2f0cc312fcd3235afb31b019ad62ac1b9907cf93374795dc9b2eddd"},
+	"kimicode-plus.scheduler":    {"1.1.2", "669d3d37293b5ccbe6085a6b287d63aaa81f285a0cafa88205c6f6d4dd0da4ab"},
+	"kimicode-plus.snippets":     {"1.0.0", "9e639b669bb017acfc45cbc123badbaea5a7ba82dc0b7a52e36cf128208755b8"},
+	"kimicode-plus.tweaks":       {"1.0.0", "873d8bc0098b265716b77ade6e081e8f9d6dc20fe868cefe6dbe8e23ffd6c77e"},
+	"kimicode-plus.worktree":     {"1.0.0", "163922680d9b6ece6e2a53693611cbb600a511109c857fbc23e606af08dee0c6"},
 }
 
-// CurrentOfficialDigests holds the content digest of each official plugin in the
-// repository. The digest is SHA-256 over the directory's sorted relative paths
-// and bytes (ContentDigest's canonical form), so any shipped file change moves
-// it; the digest tests fail until this table is refreshed.
+// CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
-	"kimicode-plus.accounts":     "1131df902e18e31bfea060729499db82104bc3dc1b36c4c650605c20459acdab",
-	"kimicode-plus.agent-config": "04ac40982c88c1d634e6cd6ad740700fb12e74a9dffebcd091912641355d0ec9",
-	"kimicode-plus.cache-guard":  "d2345faa72f0475944ef411db0528221479f5da6a29df62bac312b77e149fad8",
-	"kimicode-plus.cockpit":      "4394e8295f930bb5cf8a816b1800607143d083f06994f8fab5c79dedae55a174",
-	"kimicode-plus.diagnostics":  "c3d110b3e0c693db21bd129c7beb5b3759c088717bb186a1626e73d5c0c00cdf",
-	"kimicode-plus.guard":        "703319bcd3d4d8598e111a2ed74829b1b6a7baaede131d8946c68fdf82d6eb83",
-	"kimicode-plus.kct":          "83943144cc7a396ff0dde05ca0606e5412cfa47a97eaf2645fe000538d506e04",
-	"kimicode-plus.ledger":       "a5df32a91f6fb6491fbba252809e5ceff411cbe89fd5a8ff83d254ba9b264241",
-	"kimicode-plus.model-config": "9a2f5b900d892d9cbb26c40b6b3f0c24a55ef143859f3a2344c321639a6bf8d3",
-	"kimicode-plus.monitor":      "9ac347ab422b613699b30e1b21d8dc8cecb0bd172bffca7294b645b0c08c68eb",
-	"kimicode-plus.notifier":     "8af635eab586528cd8f48e6f6bcf262457ce4a5a6e14f32b6b2e37c3517763ba",
-	"kimicode-plus.pass":         "6bb627b21c7cf80d8a3252ffb85f67fb0a830351b231bfa3bb461b48960a1ccb",
-	"kimicode-plus.pet":          "491c453bc11b247a57ebcf9f135597743a27827766f78836e757eac30135962d",
-	"kimicode-plus.planner":      "7783530f28606c40e50f222b2082e6f904ce688c4bb2a9e8824f002a5c07c0b1",
-	"kimicode-plus.profiles":     "7af1eb3adee9922a4f4b18c95f48957a7ad89d7fdc8be9674e3f3c06b194249a",
-	"kimicode-plus.relay":        "171d2f32b2f0cc312fcd3235afb31b019ad62ac1b9907cf93374795dc9b2eddd",
-	"kimicode-plus.scheduler":    "669d3d37293b5ccbe6085a6b287d63aaa81f285a0cafa88205c6f6d4dd0da4ab",
-	"kimicode-plus.snippets":     "9e639b669bb017acfc45cbc123badbaea5a7ba82dc0b7a52e36cf128208755b8",
-	"kimicode-plus.tweaks":       "873d8bc0098b265716b77ade6e081e8f9d6dc20fe868cefe6dbe8e23ffd6c77e",
-	"kimicode-plus.worktree":     "163922680d9b6ece6e2a53693611cbb600a511109c857fbc23e606af08dee0c6",
+	"kimicode-plus.accounts":     "f8f422518d0a254de7769423fd186506cf4696b81d39f62e2d01bbfccaf5d32e",
+	"kimicode-plus.agent-config": "601e1a679482f507db80175c81486399d898b920c922c651edf4367f20dd8346",
+	"kimicode-plus.cache-guard":  "1badeb23af1f5315a43295db14191d5d3e6ebbdb4107a275202dd5c8f88c678e",
+	"kimicode-plus.cockpit":      "80add791f3a19082eda91931670dfc5dd968d866dc4ec2cfeb52c9ea888466a2",
+	"kimicode-plus.diagnostics":  "3511c62623f8b3e1d3b184e30a38c08cdee01820758955049f641d9fd005363e",
+	"kimicode-plus.guard":        "7e5a49ea03d6473df2795d554ee8cb48c3d3e14d12171fa7adf3206cb212d53b",
+	"kimicode-plus.kct":          "74899409f9094f6d1391bc702373d06c10042c0c5d528be58618e3bbbf994180",
+	"kimicode-plus.ledger":       "b7813cb572a88d9772a1563d9813629239bb902759d71684cb0b966dccf0a403",
+	"kimicode-plus.model-config": "39e7e727a55a7b26a523a341e19f0549933d500bf3b8acfe8a8d28284e9cc4bb",
+	"kimicode-plus.monitor":      "e19f58467d22e42034ad562ff74bba2417e917c668ab640a996d4cbedec504ac",
+	"kimicode-plus.notifier":     "5bb2a7a3b798be91b55022a1395f2d4bc93dd65c7b7ea9dba87c3d5197f66313",
+	"kimicode-plus.pass":         "afc759953b4ee5dd98f60fc3472e903b368bf408f0d54ea049202b71b57b2933",
+	"kimicode-plus.pet":          "183f4afe2a6ff48426413f873c595ed108ce88312ac2ad211dd3b137c2195933",
+	"kimicode-plus.planner":      "4a805ab91e97187cc6c14c90f1247650c2bd5416a5614c488ec30b3076e6436b",
+	"kimicode-plus.profiles":     "fee5b0b03f5f59199778125e25e6364ce3c8c64750d7640d7f9b5c1433329505",
+	"kimicode-plus.relay":        "96d7efcf485f3e98279aacb1e79cc6c77c026a4fe73470176153ed03f0bca150",
+	"kimicode-plus.scheduler":    "3935696a636f08bdab0c66daf714ab37fcc26c784de5612ee193087ca4b1370d",
+	"kimicode-plus.snippets":     "7b469dae5cb87262d34383130d2c39a12b6a9c5fd860b034c98acf5ac6c94639",
+	"kimicode-plus.tweaks":       "0a356aae64358e91fc2550f63f199ab4c62f884a96e6326114b70d2320c6a2c7",
+	"kimicode-plus.worktree":     "688cb95221d8f466aa61a0ac34a642b2e36ecec0e047c0e1bfcd524bdfd15d73",
 }
 
 // OfficialDigestSets returns the build-time allowlist of official plugin
@@ -354,26 +398,15 @@ var CurrentOfficialDigests = map[string]string{
 // claims the version that shipped it, so the manager can pin digests to
 // versions without re-deriving them here.
 func OfficialDigestSets() (map[string]map[string][]string, error) {
-	ids := make([]string, 0, len(currentOfficialVersions)+len(v0214HistoricDigests))
-	for id := range currentOfficialVersions {
-		ids = append(ids, id)
-	}
-	for id := range v0214HistoricDigests {
-		if _, seen := currentOfficialVersions[id]; !seen {
-			ids = append(ids, id)
+	out := make(map[string]map[string][]string, len(officialCatalog))
+	for _, item := range officialCatalog {
+		id := item.ID
+		versions := map[string][]string{item.Version: {CurrentOfficialDigests[id]}}
+		if previous, ok := v0215HistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
-	}
-	sort.Strings(ids)
-	out := make(map[string]map[string][]string, len(ids))
-	for _, id := range ids {
-		versions := make(map[string][]string, len(v0214HistoricDigests[id])+1)
-		for _, digest := range v0214HistoricDigests[id] {
-			// The historic digest ships with the version the v0.2.14 release had;
-			// the digest table and the version pin move together.
-			versions[officialV0214Versions[id]] = append(versions[officialV0214Versions[id]], digest)
-		}
-		if digest, ok := CurrentOfficialDigests[id]; ok {
-			versions[currentOfficialVersions[id]] = append(versions[currentOfficialVersions[id]], digest)
+		if version, ok := officialV0214Versions[id]; ok {
+			versions[version] = append(versions[version], v0214HistoricDigests[id]...)
 		}
 		out[id] = versions
 	}
@@ -407,13 +440,19 @@ func skippedPluginDir(name string) bool {
 }
 
 // LoadDiskPlugins scans dir for official plugin directories (a directory that
-// contains a plugin.json). It is the packaging entry point now that the core no
-// longer embeds the plugin sources, and it skips the template and build-source
-// directories that are not shippable plugins. Everything a plugin directory
-// contains must be a plain directory or regular file: a symlink or any other
-// special entry would make the packaged bytes diverge from what the directory
-// shows on disk, so it is refused outright.
+// contains a plugin.json). The template and build-source directories are skipped.
+// Every entry in a plugin directory must be a regular file or directory.
 func LoadDiskPlugins(dir string) (map[string]map[string][]byte, error) {
+	return loadDiskPlugins(dir, nil)
+}
+
+func LoadDiskPluginsWithNotes(dir string) (map[string]map[string][]byte, map[string]string, error) {
+	notes := map[string]string{}
+	files, err := loadDiskPlugins(dir, notes)
+	return files, notes, err
+}
+
+func loadDiskPlugins(dir string, notes map[string]string) (map[string]map[string][]byte, error) {
 	cleaned := filepath.Clean(dir)
 	dirInfo, err := os.Lstat(cleaned)
 	if err != nil {
@@ -471,7 +510,12 @@ func LoadDiskPlugins(dir string) (map[string]map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		files, err := readPlainPluginTree(pkgRoot, name, info)
+		var releaseNotes string
+		var notesOut *string
+		if notes != nil {
+			notesOut = &releaseNotes
+		}
+		files, err := readPlainPluginTree(pkgRoot, name, info, notesOut)
 		_ = pkgRoot.Close()
 		if err != nil {
 			return nil, err
@@ -493,6 +537,9 @@ func LoadDiskPlugins(dir string) (map[string]map[string][]byte, error) {
 			return nil, fmt.Errorf("plugin id %s appears twice under %s", header.ID, dir)
 		}
 		out[header.ID] = files
+		if notes != nil {
+			notes[header.ID] = releaseNotes
+		}
 	}
 	return out, nil
 }
@@ -502,7 +549,7 @@ func LoadDiskPlugins(dir string) (map[string]map[string][]byte, error) {
 // and file against Lstat via os.SameFile and addressing every child strictly by
 // its direct name inside its pinned parent os.Root so no parent-path swap or
 // check-then-read TOCTOU window can succeed.
-func readPlainPluginTree(root *os.Root, label string, expectedRootInfo os.FileInfo) (map[string][]byte, error) {
+func readPlainPluginTree(root *os.Root, label string, expectedRootInfo os.FileInfo, releaseNotes *string) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	var walkRoot func(relDir string, dirRoot *os.Root, expectedInfo os.FileInfo) error
 	walkRoot = func(relDir string, dirRoot *os.Root, expectedInfo os.FileInfo) error {
@@ -554,6 +601,10 @@ func readPlainPluginTree(root *os.Root, label string, expectedRootInfo os.FileIn
 				}
 				continue
 			}
+			isNotes := releaseNotes != nil && relPath == "RELEASE_NOTES.md"
+			if !isNotes && !pluginpackage.IsRuntimeFile(relPath) {
+				continue
+			}
 			f, err := dirRoot.Open(name)
 			if err != nil {
 				return fmt.Errorf("plugin %s: open %s: %w", label, relPath, err)
@@ -576,7 +627,11 @@ func readPlainPluginTree(root *os.Root, label string, expectedRootInfo os.FileIn
 			if err != nil {
 				return fmt.Errorf("plugin %s: read %s: %w", label, relPath, err)
 			}
-			files[relPath] = data
+			if isNotes {
+				*releaseNotes = strings.TrimSpace(string(data))
+			} else {
+				files[relPath] = data
+			}
 		}
 		return nil
 	}
