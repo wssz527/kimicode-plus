@@ -1,97 +1,182 @@
-# KimiCode+ (Enhanced Kimi Desktop)
+<div align="center">
 
-独立的 Kimi Code Desktop 模块化增强套件（非官方，不修改官方程序安装包）。Go 承担业务、受保护的本机 Loopback HTTP、加密凭据/账号库与纯 Go SQLite，React 静态界面通过 `go:embed` 内嵌发布为单一可执行文件；原生模式直接复用官方客户端已有的 Electron/Chromium，无需额外安装 Node.js 或独立浏览器运行时。
+# KimiCode+
 
-## 核心能力
+**Kimi Code Desktop 开源模块化增强套件**
 
-- **跨版本契约注入（macOS & Windows）**：不再按官方版本号白名单拦截，改为基于进程签名、Electron 调试熔丝与 11 项 DOM/API 运行时契约探针按功能点放行。在 `internal/desktop/cdp.go` 的 `SupportedHosts` 里登记过的版本（当前已包含至 `1.5.1`）显示已验证状态，未来尚未登记的新版本在安全门槛与探针通过时照常运行，并在「状态与诊断」标注"该版本未经人工验证，契约检测通过"；若官方后续改版影响单个注入点，仅停用或回落该功能，不影响其余能力。
-  - **macOS**：开启自动接入后，由 `LaunchAgent` 在登录时启动增强核心，并接入正常打开的 Kimi Code。
-  - **Windows**：开启自动接入后，由登录任务启动增强核心，并在同一桌面会话接入运行中的 Kimi Code。兼容接入可从 `enhanced-kimi launch` 打开客户端。
-- **多账号一键切换（不重启、不断会话）**：在官方「账户」设置页顶部与左下角账号菜单中直接保存与切换多个 Kimi Code 订阅账号。凭证经 PBKDF2-SHA256 + AES-256-GCM 加密保存在独立账号库中，密钥交由系统钥匙串保管（macOS Keychain / Windows DPAPI），启动时免密自动解锁，无需每次输入主口令；旧版主口令库仍可打开，输入一次口令后继续使用。切换时先备份再原子写入官方凭证文件，失败自动回滚，忙态会话支持排队等待完成后切换。
-- **缓存观测与空闲保活**：查看本机缓存命中、会话空闲时长与实际用量；支持统一对空闲会话保活（发送极短探针提示并经官方 `:undo` 撤回该轮，基于模型实测缓存保留分桶自动调度，受单轮最多 2 次、累计 40 万等价 Token 预算与连续未命中熔断护栏保护，保活期间禁压缩，支持单会话在「会话信息」覆盖）、空闲压缩与额度恢复。
-- **Kimi Code 原生配置增强与设置归位**：所有增强设置归位到官方对应标签页，不再维护平行配置页——
-  - 官方「模型供应商」页：每个模型行提供同排「能力与限制」行内抽屉，可视化配置图片输入、视频输入、工具调用、思考模式与思考强度（`low / medium / high / xhigh / max`），支持上下文窗口与最大输出长度解耦及快捷档位、单模型目录建议填入、一键「按目录补全」批量回填 `models.dev` 真实能力与长度限制、原地批量能力模板配置，以及保护目录导入后的扩展字段不被随后的官方覆盖提交丢失。
-  - 官方「智能体与会话」页：配置权限规则与危险命令护栏、子代理模型池、子代理时限与单轮步数上限。
-  - 官方「实验室」页：提供实验性「会话并排」与「规划」实验开关，规划项同时提供插件更新入口。
-  - 官方「缓存与用量」标签页：缓存命中、会话空闲时长、保活与压缩策略、实际用量与最近执行记录。
-  - 官方「插件 → KimiCode+」分段：本地增强插件的安装、启停、能力授权与配置入口。
-  - 官方设置内新增「KimiCode+」标签页：集中展示「状态与诊断」与功能归位索引；若官方页探针失效，对应内容自动回落至本页。
-- **全面插件化的官方扩展矩阵（核心零内嵌，20 个官方插件按需安装）**：瘦核心本身不预装业务插件，首次运行保持零注入；所有官方功能以独立插件形式托管在签名 `plugins-latest` 通道，具备独立能力门禁、故障隔离、在线热更新与许可证查看入口——
-  - **基础配置与运营插件（8 个）**：**定时任务（Scheduler）**、**Monitor**（基于 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor) MIT 适配）、**规划（Planner）**、**思考内容翻译（KCT）**（适配自 [wssz527/kimi-cot-translate](https://github.com/wssz527/kimi-cot-translate) MIT）、**多账号管理（Accounts，支持 429 撞限接力）**、**缓存观测与保活（Cache Guard）**、**模型能力配置（Model Config）**、**智能体与权限规则（Agent Config）**。
-  - **差异化提效与安全插件（12 个）**：**Agent 驾驶舱 + 置顶迷你监视条（Cockpit）**、**会话护栏与失控熔断看门狗（Guard）**、**条件式多步工作流接力（Relay）**、**验收账本（Ledger，沙箱）**、**Webhook 外推与自定义提示音（Notifier）**、**MCP 诊断与工具失败归因（Diagnostics，沙箱）**、**独立桌面宠物（Pet，兼容 Codex 9/11 行图集）**、**会话级限时通行证（Pass）**、**工作区配置预设（Profiles）**、**极简外观微调（Tweaks）**、**会话摘录与脱敏分享（Snippets）**、**只读 Worktree 管家与文件冲突预警（Worktree，沙箱）**。
-  - **三轨独立签名热更新**：核心二进制（`v<X.Y.Z>`）、宿主 UI 资源包（`hostUi`）与 20 个官方插件（`plugins-latest`）三条轨道解耦；清单 `plugins-manifest.json` 内嵌 Ed25519 签名，客户端以内置公钥验签后才核对版本、最低核心版本（`minCoreVersion`）与能力差异；能力未扩权可一键热更新，新增能力需再次确认，已验签清单随插件记录持久化。
-- **第三方增强插件与面板沙箱隔离**：`apiVersion: 2` 全面开放左侧栏导航、主聊天区整页/分栏、右侧面板、独立弹出窗、置顶迷你监视条（`ui:hud`）、悬浮层（`ui:floating`）、输入区工具栏（`ui:composer-toolbar`）与隔离网页视图，并提供 `storage:blob` 文件配额存储、`workspace:read` 只读 Git/Worktree 检视、`mcp:probe` 等受控接口。面板插件可选声明 `"executionMode": "sandbox"`，在 `sandbox="allow-scripts"` 的隔离 iframe 中运行并通过 `MessageChannel` 桥接调用核心能力，避免第三方异常污染官方页面 DOM。平台限制与开发指南见[增强插件开发文档](docs/PLUGINS.md)。
-- **国内镜像优先的自更新**。在「KimiCode+ → 状态与诊断」或顶栏更新胶囊检查新版、查看更新说明并下载与版本和平台匹配的安装包。客户端先读 CNB 国内镜像（`https://cnb.cool/wssz527/kimicode-plus/-/releases/latest/download/manifest.json`），失败再回退 GitHub Releases 的同名入口；两者都只取 `manifest.json` 描述的归档名，并从同一源 `download/v<版本>/` 下载压缩包与 `SHA256SUMS` 完成 SHA-256 校验。不依赖有匿名限流的 GitHub REST API。核心在新版通过健康检查后才确认成功，启动失败会尝试恢复旧核心，诊断页显示结果。
+额度看板 · 思考翻中文 · 模型参数可视化 · 多账号不中断切换 · 任务总览悬浮窗 · 17 项按需官方扩展
 
-下载与版本说明见 [GitHub Releases](https://github.com/wssz527/kimicode-plus/releases)，国内可从 [CNB 镜像](https://cnb.cool/wssz527/kimicode-plus/-/releases) 读取同一发布内容。验证记录与已知边界见 [docs/VALIDATION.md](docs/VALIDATION.md)。
+[![Latest Release](https://img.shields.io/github/v/release/wssz527/kimicode-plus?label=Release&color=1a88ff)](https://github.com/wssz527/kimicode-plus/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-2f3640)](#30-秒上手)
+[![License: MIT](https://img.shields.io/github/license/wssz527/kimicode-plus?color=2ea043)](LICENSE)
+[![CNB 国内镜像](https://img.shields.io/badge/%E5%9B%BD%E5%86%85%E9%95%9C%E5%83%8F-CNB%20%E7%9B%B4%E8%BF%9E-00a870)](https://cnb.cool/wssz527/kimicode-plus/-/releases)
 
-## 第三方增强插件：安装与开发
+不修改官方安装包 · 直接融入原生界面 · 免额外运行环境 · 国内镜像直连与签名热更新
 
-### 如何安装第三方插件
+[效果预览](#效果预览) · [30 秒上手](#30-秒上手) · [功能一览](#功能一览) · [安全与更新](#安全隐私与更新) · [插件开发与源码构建](#开发者与源码构建)
 
-1. 打开 Kimi Code 设置 → 官方「插件」页的 **KimiCode+** 分段 → 点击 **安装本地增强插件**。
-2. 点击 **选择文件夹** 或 **选择 .zip 包**（也可直接粘贴本地路径），点击 **检查增强插件包**。
-3. 核对插件信息、上游来源（如有）与申请的能力列表，按需勾选授权；若包含高权限能力，需勾选风险确认框后完成安装。
-4. 新安装的插件默认处于停用状态，确认无误后点击 **启用增强插件** 即可生效，详情页可随时查看该插件自带的 `LICENSE`、`NOTICE` 与活动记录。
+</div>
 
-### 最小插件结构与开放挂载点
+---
 
-```text
-my-plugin/
-  plugin.json      # 必填：id（发布者.名称）、version、apiVersion（1 或 2）、hostVersions、entry、capabilities
-  renderer.js      # 必填：ES module，导出 activate(ctx)
-  settings.js      # 可选：ES module，导出 renderSettings(ctx, element)
-  assets/          # 可选：插件私有静态资源
-  LICENSE          # 必填：开源或使用许可文件
-  NOTICE           # 可选：上游来源与版权说明（详情页可直接展开查看）
-```
+## 为什么做 KimiCode+
 
-Windows 支持本地 ZIP 和文件夹安装、插件命令、右侧标签和会话信息入口。开启自动接入后，照常打开官方 Kimi Code 即可接入 Electron 主进程，使用独立网页视图、插件弹出窗和官方右侧「+」浮层。兼容模式下，安装预览会列出受限能力和重开入口。
+日常重度使用 Kimi Code Desktop 时，很多高频需求都散落在命令行或配置文件里：看不到 5 小时与每周额度余量、英文思考过程阅读吃力、调整模型思考深度和上下文上限要手改配置、多个订阅账号撞限时要退出重登、同时跑几个任务时要来回切窗口点批准。
 
-可复制 [plugins/example-hello/](plugins/example-hello/) 开始开发。能力清单和挂载示例见 [增强插件开发文档](docs/PLUGINS.md)。
+KimiCode+ 以单一可执行文件在本地运行，**不修改官方客户端安装包**，直接复用 Kimi Code 自身的桌面界面：
 
-## 快速开始
+- **开箱即用 4 项高频体验增强**：首次接入自动启用 `Monitor` 额度看板、`思考翻译`、`模型能力配置`、`子代理与权限`，装完就有直观提升。
+- **17 项官方扩展按需安装**：多账号不中断切换、缓存保活与撞限续跑、会话并排、定时任务、任务总览悬浮小窗、飞书/钉钉完工推送等，全部收纳在官方「设置 → 插件 → KimiCode+」卡片目录中，用哪个装哪个。
+- **原生融入、单点隔离**：增强入口归位在官方对应的设置页、侧栏和输入框工具栏；官方发新版时按运行时契约探针逐项放行，单点变化只回落对应入口，不牵连其他功能。
+- **国内免代理直连 + 签名热更新**：下载、核心自更新与官方插件热更新默认优先走 [CNB 国内镜像](https://cnb.cool/wssz527/kimicode-plus/-/releases)、GitHub 自动兜底，全程执行 Ed25519 签名与 SHA-256 校验。
 
-### 构建单文件二进制
+---
 
-构建需要 Go 1.26+、Node.js 24+、npm 与 Python 3。SQLite 构建使用纯 Go，设置 `CGO_ENABLED=0`。
+## 效果预览
+
+<p align="center">
+  <img src="docs/images/plugin-catalog.png" alt="KimiCode+ 扩展目录" width="100%" />
+  <br />
+  <sub>内嵌在 Kimi Code「设置 → 插件 → KimiCode+」的分场景卡片目录：4 个核心插件开箱启用，其余 17 项扩展按需一键安装</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/images/plugin-install-modal.png" alt="官方签名插件两步极简确认安装" width="100%" />
+      <br />
+      <sub><strong>两步极简安装</strong>：官方签名校验，清楚标明用途与装完入口，无冗长权限墙</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/images/cockpit-hud.png" alt="任务总览置顶悬浮小窗" width="100%" />
+      <br />
+      <sub><strong>任务总览悬浮小窗</strong>：一屏盯紧多个并发会话，不切窗口直接批准、拒绝或跳回对话</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 30 秒上手
+
+### 第 1 步：下载对应平台压缩包
+
+从任意发布源下载最新版压缩包（两边产物逐字节一致，国内优先推荐 CNB 镜像）：
+
+- **国内直连镜像**：[CNB Releases](https://cnb.cool/wssz527/kimicode-plus/-/releases)
+- **GitHub 官方源**：[GitHub Releases](https://github.com/wssz527/kimicode-plus/releases/latest)
+
+| 系统与架构 | 下载文件名 |
+|---|---|
+| macOS Apple Silicon（M1 / M2 / M3 / M4） | `enhanced-kimi-<版本>-darwin-arm64.tar.gz` |
+| macOS Intel | `enhanced-kimi-<版本>-darwin-amd64.tar.gz` |
+| Windows 64 位 | `enhanced-kimi-<版本>-windows-amd64.zip` |
+
+> 每个压缩包仅约 8.5–9 MB，无需安装 Go、Node.js 或独立浏览器运行时。
+
+### 第 2 步：解压并首次接入
+
+#### macOS
+
+1. 正常打开官方 Kimi Code 桌面端。
+2. 解压下载的压缩包，在解压目录打开终端运行（Intel 机型把 `arm64` 换为 `amd64`）：
+
+   ```bash
+   chmod +x ./enhanced-kimi-darwin-arm64
+   ./enhanced-kimi-darwin-arm64 --allow-daily-instance
+   ```
+
+   > 若 macOS 首次提示无法验证开发者：先对照同版本 `SHA256SUMS` 核对文件摘要；尝试运行后前往「系统设置 → 隐私与安全性」点击「仍要打开」并确认，再重新执行上方命令（[Apple 官方步骤](https://support.apple.com/zh-cn/102445)）。
+
+3. 打开终端输出的本地配对地址完成首次接入，然后前往 Kimi Code「设置 → KimiCode+ → 状态与诊断」，开启 **「随 Kimi Code 启动自动接入」**。
+
+   开启后，KimiCode+ 会把核心复制到应用数据目录并在 `~/Applications/KimiCode+.app` 创建手动入口；之后登录系统自动常驻，日常正常打开 Kimi Code 即可自动生效，原下载压缩包可以直接删除。
+
+#### Windows
+
+1. 将 `.zip` 解压到可写目录，在该目录打开 PowerShell 运行：
+
+   ```powershell
+   .\enhanced-kimi-windows-amd64.exe launch --allow-daily-instance
+   ```
+
+   命令会自动启动或复用增强核心，并拉起或接入官方 Kimi Code。
+
+2. 首次接入后，前往 Kimi Code「设置 → KimiCode+ → 状态与诊断」，开启 **「随 Kimi Code 启动自动接入」**。之后登录 Windows 时自动运行增强核心，从开始菜单、桌面或任务栏照常打开 Kimi Code 即可。
+
+---
+
+## 功能一览
+
+### 开箱即用（4 项默认预装插件）
+
+首次启动自动启用；如果你手动关闭或卸载某一项，后续版本更新会保留你的选择，不会强制装回。
+
+| 扩展名 | 解决什么问题 | 使用入口 |
+|---|---|---|
+| **Monitor** | 左侧栏底部常驻显示 5 小时/每周额度、每日用量及 DeepSeek / Moonshot / BigModel 等外部余额 | 左侧栏底部额度看板 |
+| **思考翻译** | 自动把英文思考过程翻成中文，代码块与链接保持原样，随时可切回原文 | 回复里的「思考过程」块 |
+| **模型能力配置** | 可视化配置图片/视频输入、工具调用、思考深度（`low` 到 `max`）与上下文/输出上限，支持 `models.dev` 一键补全 | 设置 → 模型供应商 / 通用 |
+| **子代理与权限** | 可视化调整子代理模型池、运行时限、单轮步数上限与危险命令拦截规则 | 设置 → 智能体与会话 |
+
+### 按需扩展目录（17 项官方扩展）
+
+在 Kimi Code「设置 → 插件 → KimiCode+」按 5 大场景浏览，点「安装 → 确认安装」即可在线拉取并立即生效：
+
+#### 1. 核心配置与额度
+- **多账号切换**：同时登录多个订阅账号并查看余量，撞限时一键切号接着跑当前任务（忙态自动排队等待，凭证经系统钥匙串加密保管）。入口：`设置 → 账户 / 头像菜单`。
+- **缓存保活与续跑**：空闲时按模型实测窗口定时保住对话缓存（发极短探针后经官方 `:undo` 撤回，带预算与熔断保护），遇限流暂停时等待额度恢复自动续跑。入口：`输入框工具栏 / 设置 → 缓存`。
+- **项目配置方案**：按不同项目文件夹记住常用模型与权限预设，切换项目时一键套用。入口：`右侧面板「项目配置方案」`。
+
+#### 2. 对话效率与协作
+- **方案规划**：从网页或本地项目整理需求方案，编辑确认后一键交给新对话或已有对话执行。入口：`右侧面板「方案规划」`。
+- **会话并排**：在同一个聊天窗口里最多并排显示 3 个对话，方便边看边对照。入口：`顶栏会话信息 → 会话并排`。
+- **提示词与收藏**：输入框一键插入常用提示词，收藏优质回答，支持自动打码密钥后导出分享图。入口：`输入框工具栏「提示词」`。
+- **临时免确认**：给当前对话开启限时自动放行，跑测试不再反复点允许，危险命令依然拦截。入口：`输入框工具栏「免确认」`。
+
+#### 3. 自动执行与盯盘
+- **定时任务**：按计划时间自动向指定项目发消息执行任务，电脑关机错过也支持补跑或跳过策略。入口：`左侧栏「定时任务」`。
+- **任务接力**：把复杂任务拆成规划、开发、审查等步骤，按条件自动交给不同模型顺序接力。入口：`左侧栏「任务接力」`。
+- **任务总览**：一屏看清所有运行中、待审批和异常卡住的对话，附带可置顶悬浮小窗，不切窗口就能批准、拒绝或一键拉回前台。入口：`左侧栏「任务总览」`。
+- **消息推送与提示音**：任务完成、报错或等待确认时推送到飞书、钉钉、自定义 Webhook，或播放自定义提示音。入口：`右侧面板「消息推送」`。
+
+#### 4. 排错与防踩坑
+- **防卡死提醒**：发现 AI 反复报错打转、长时间卡住或缓存命中骤降时及时告警，支持一键中止。入口：`右侧面板「防卡死提醒」`。
+- **实测核对**：汇总对话里真实运行过的构建与测试命令及结果，核对 AI 是否真的测过并导出报告（隔离沙箱运行）。入口：`右侧面板「实测核对」`。
+- **分支冲突提醒**：多开对话改代码时只读检查各个 Git Worktree 改动的文件重叠，提前预警避免覆盖（隔离沙箱运行）。入口：`右侧面板「分支冲突」`。
+- **MCP 与报错排查**：一键探测已配置的 MCP 服务连通性，把连续重试的噪音报错归因到最初根因（隔离沙箱运行）。入口：`右侧面板「报错排查」`。
+
+#### 5. 界面与个性
+- **外观微调**：自定义聊天区宽屏、主题强调色、紧凑排版与代码字号，停用后立即恢复原样。入口：`扩展详情 → 外观微调`。
+- **桌面宠物**：在窗口角落养一只会动的小像素宠，支持导入自定义像素图集（兼容 Codex 9/11 行图集），待审批时举牌提醒。入口：`窗口右下角 / 右侧面板`。
+
+---
+
+## 安全、隐私与更新
+
+- **不修改官方包体，跨版本契约兼容**：通过进程签名核验、本机 Loopback 边界检查与 11 项 DOM/API 运行时契约探针按点位接入，不改动官方程序文件。已在 `1.3.4`–`1.5.1` 及更新的 Kimi Code 桌面端版本运行，官方改版影响单个挂载点时自动回落，不影响其余功能。
+- **加密凭据交由系统钥匙串托管**：多账号凭证采用 PBKDF2-SHA256 + AES-256-GCM 加密存放在独立库中，密钥由 macOS Keychain / Windows DPAPI 托管，启动免密自动解锁；切换前先备份再原子写入，失败自动回滚。
+- **三轨独立签名更新（国内镜像优先）**：主程序二进制、宿主 UI 资源包与 20 个官方插件各自独立更新，优先从 CNB 国内镜像拉取、失败自动回退 GitHub Releases，均经内置 Ed25519 公钥验签与 SHA-256 校验；新版健康检查通过后才切换，异常自动回退。
+- **第三方扩展能力门禁与沙箱隔离**：支持从本地文件夹或 `.zip` 安装第三方增强插件；第三方插件安装前必须逐项审查并确认授权清单，高权限能力需显式二次确认，面板类插件支持 `sandbox="allow-scripts"` 隔离 iframe 运行。
+
+---
+
+## 开发者与源码构建
+
+<details>
+<summary><strong>从源码编译、隔离测试与开发模式</strong>（Go 1.26+ / Node.js 24+ / Python 3）</summary>
+
+SQLite 采用纯 Go 实现（`CGO_ENABLED=0`），前端构建后经 `go:embed` 内嵌进单一二进制文件。
 
 ```bash
-sh scripts/build.sh        # 构建前端并生成本机 dist/enhanced-kimi
-sh scripts/crossbuild.sh   # 交叉编译 macOS Apple Silicon / Intel 和 Windows x64 发布产物
+# 构建前端并生成本机 dist/enhanced-kimi
+sh scripts/build.sh
+
+# 交叉编译 macOS (arm64 / amd64) 与 Windows (amd64) 发布产物
+sh scripts/crossbuild.sh
 ```
 
-### macOS 接入官方客户端
-
-如果 macOS 首次拦截从 GitHub Releases 下载的核心，先核对压缩包与该版本 `SHA256SUMS` 中的摘要。尝试运行后，前往「系统设置 → 隐私与安全性」，点击「仍要打开」并确认，再运行下方命令。只为你已核实来源的文件授权。 [Apple 支持](https://support.apple.com/zh-cn/102445)
-
-```bash
-# 1. 启动增强核心（接入日常客户端需显式 --allow-daily-instance）
-./dist/enhanced-kimi --allow-daily-instance
-
-# 2. 使用 runtime.json 中的 url 与 pairingToken 执行单次接入
-./dist/enhanced-kimi attach \
-  --data-dir "$HOME/Library/Application Support/EnhancedKimiDesktop" \
-  --kimi-home "$HOME/.kimi-code" \
-  --allow-daily-instance \
-  --core-url "<runtime.url>" \
-  --pairing-token "<runtime.pairingToken>"
-```
-
-在 KimiCode+「状态与诊断」开启「随 Kimi Code 启动自动接入」后，产品会把核心复制到增强数据目录，并在 `~/Applications/KimiCode+.app` 创建手动启动入口；登录项和自更新使用这份副本，之后可移动或清理下载的原文件。关闭自动接入仅停用下次开机自启，当前运行中的核心会平滑接管保持连接，重启电脑后也可随时从聚焦搜索或访达打开 `KimiCode+.app` 重新启动并接入。
-
-### Windows 接入官方客户端
-
-```powershell
-# 启动或复用增强核心并自动拉起/接入官方 Kimi Code
-.\dist\enhanced-kimi-windows-amd64.exe launch --allow-daily-instance
-```
-
-首次接入后，在 KimiCode+「状态与诊断」开启「随 Kimi Code 启动自动接入」。之后登录 Windows 时会启动增强核心，从开始菜单、桌面或任务栏照常打开 Kimi Code 即可。若增强未接入，打开增强数据目录 `runtime.json` 中的配对地址，在独立管理页的「设置 → Kimi Code 接入」查看状态。兼容模式也可从增强插件页点击「立即重新打开」。
-
-### 隔离测试与验证命令
-
-接入隔离官方宿主时请始终使用独立 `--data-dir`、`--host-profile` 与 `--kimi-home`，避免触碰日常配置：
+隔离测试接入官方客户端时，请始终使用独立 `--data-dir`、`--host-profile` 与 `--kimi-home`，避免影响日常配置：
 
 ```bash
 ./dist/enhanced-kimi \
@@ -100,61 +185,86 @@ sh scripts/crossbuild.sh   # 交叉编译 macOS Apple Silicon / Intel 和 Window
   --kimi-home /absolute/path/to/isolated-kimi-home
 ```
 
-标准测试与构建命令：
+标准验证与开发模式命令：
 
 ```bash
+# 全量单测、静态检查与前端构建
 go test ./cmd/... ./internal/... ./plugins/... -count=1
 go vet ./cmd/... ./internal/... ./plugins/...
-(cd web && npm run typecheck && npm test && npm run build:renderer && npm run build:host && npm run build:sdk)
+(cd web && npm run typecheck && npm test && npm run build && npm run build:host)
 python3 scripts/test_package.py
 python3 scripts/test_sync_cnb_release.py
 python3 scripts/acceptance.py --binary ./dist/enhanced-kimi
-```
 
-开发模式：
-
-```bash
+# 本地开发模式
 go run ./cmd/enhanced-kimi --data-dir ./work/development --port 43125
 (cd web && npm run dev)
 ```
 
-## 目录
+</details>
 
-| 路径 | 责任 |
+<details>
+<summary><strong>安装与开发第三方增强插件</strong>（<code>apiVersion: 2</code> 完整挂载点与沙箱支持）</summary>
+
+### 安装本地第三方插件
+1. 打开 Kimi Code「设置 → 插件 → KimiCode+」，点击右上角 **+ 本地安装**。
+2. 选择插件文件夹或 `.zip` 压缩包并点击 **检查增强插件包**。
+3. 核对插件信息、上游声明与申请的能力列表，按需勾选授权后完成安装；安装后默认停用，确认无误再手动开启。
+
+### 最小插件目录结构
+
+```text
+my-plugin/
+  plugin.json      # 必填：id（发布者.名称）、version、apiVersion（1 或 2）、hostVersions、entry、capabilities
+  renderer.js      # 必填：ES module，导出 activate(ctx)
+  settings.js      # 可选：ES module，导出 renderSettings(ctx, element)
+  assets/          # 可选：插件私有静态资源
+  LICENSE          # 必填：开源或使用许可文件
+  NOTICE           # 可选：上游来源与版权说明（详情页可直接查看）
+```
+
+可直接复制 [plugins/example-hello/](plugins/example-hello/) 作为脚手架，完整能力清单、挂载点（侧栏、主聊天区、右侧面板、悬浮小窗、输入栏、沙箱 iframe 等）与平台说明见 [增强插件开发文档](docs/PLUGINS.md)。
+
+</details>
+
+<details>
+<summary><strong>仓库目录结构</strong></summary>
+
+| 路径 | 职责 |
 |---|---|
-| `cmd/enhanced-kimi` | 启动、数据目录锁、信号退出、运行凭据 |
-| `internal/server`、`security`、`config` | 模块接线、访问控制、安全模式、设置 |
-| `internal/storage` | SQLite、迁移、事务 |
-| `internal/registry`、`usage` | 模型、版本变更、公共目录、独立用量账本 |
-| `internal/provider`、`chat` | Go 供应商协议、账号与显式只读导入、独立聊天与请求状态 |
-| `internal/gateway` | 本机令牌、模型路由、OpenAI/Kimi 流式与工具回环、网关用量归因 |
+| `cmd/enhanced-kimi` | 主程序启动、数据目录锁、信号退出、运行凭据与 Windows 启动器 |
+| `cmd/plugin-release` | 官方插件打包、Ed25519 签名与清单校验工具 |
+| `internal/server`、`security`、`config` | 模块接线、Loopback 访问控制、安全模式与配置 |
+| `internal/storage` | 纯 Go SQLite、迁移与事务 |
+| `internal/registry`、`usage` | 模型注册、公共目录、独立用量账本 |
+| `internal/provider`、`chat`、`gateway` | 供应商协议、本机令牌路由与网关用量归因 |
 | `internal/credentials` | 系统钥匙串托管密钥的加密凭据库（macOS Keychain / Windows DPAPI） |
-| `internal/bridge` | 旧版任务、附件、Outbox 与 Mock transport |
-| `internal/desktop` | KAP 会话/事件、供应商模型能力读写、规划接入、原生运行时 RPC、自动化调度与回执、余额聚合服务 |
-| `internal/quota` | Kimi Code 订阅与加油包额度、DeepSeek / Moonshot / BigModel / 本机 Magpie 余额读取与身份级回退 |
-| `internal/scheduler` | 持久化定时任务调度引擎、错过补跑/跳过判定、单任务互斥与运行记录 |
-| `internal/workspace`、`internal/browserstore` | 本地会话引用、Worktree 与压缩策略；隔离加密浏览器数据与迁移预览 |
-| `internal/plugins`、`plugins` | 可信 Go 插件能力门禁、安装期摘要固化、开源声明读取；核心零内嵌，官方插件经签名目录按需安装 |
-| `internal/updater` | CNB 镜像优先、GitHub 兜底的双源检查、SHA-256 校验、跨平台安全自替换与重启 |
-| `adapters` | 浏览器兼容 TypeScript 适配契约与夹具 |
-| `web/src/host-entry.tsx` | 独立管理页与原生 surface 的可装配 ES 模块 |
-| `internal/desktop/assets` | 宿主入口、面板/设置窗口、WebContentsView 与正式本地 RPC |
-| `web`、`internal/webassets` | React 源码与 Go 内嵌资源 |
-| `scripts`、`.github/workflows` | 构建、打包、验收、测量、CI 与自动发布 Release |
+| `internal/desktop` | KAP 会话与事件、供应商能力读写、原生运行时 RPC、自动化调度与接入 |
+| `internal/quota` | Kimi Code 订阅与加油包额度、DeepSeek / Moonshot / BigModel 等外部余额读取 |
+| `internal/scheduler` | 持久化定时任务调度引擎、错过补跑/跳过判定与运行记录 |
+| `internal/workspace`、`browserstore` | 本地会话、Git Worktree 检视、压缩策略与隔离浏览器数据 |
+| `internal/plugins`、`plugins` | 插件能力门禁、签名验签、官方预装与按需插件源码 |
+| `internal/updater` | CNB 镜像优先、GitHub 兜底的双源检查、Ed25519/SHA-256 校验与自替换 |
+| `web`、`internal/webassets` | React + TypeScript 前端界面、宿主注入资源与 Go 内嵌资产 |
+| `scripts`、`.github/workflows` | 构建、交叉编译、打包、验收、CI 与双源自动发布工作流 |
 
-## 开源协议、上游声明与致谢
+</details>
 
-本项目以 [MIT License](LICENSE) 开源。每个平台的发布包都附带项目的 `LICENSE` 和依赖及上游声明 `THIRD_PARTY_NOTICES.txt`。在「KimiCode+ → 状态与诊断 → 开源许可」可查看第三方声明，在增强插件详情页可查看对应插件的 `LICENSE` 和 `NOTICE`。
+### 相关文档
 
-### 上游适配说明
+[插件开发文档](docs/PLUGINS.md) · [API 契约](docs/API_CONTRACT.md) · [系统架构](docs/ARCHITECTURE.md) · [原生接入门槛](docs/NATIVE_INTEGRATION.md) · [验证结果与修复记录](docs/VALIDATION.md)
 
-- **Monitor 增强插件（`kimicode-plus.monitor`）**：界面结构、样式、交互与中文文案基于开源项目 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor)（commit `1d529f0b424a708971cfac097238df444f3b5beb`，MIT License）二次适配，**感谢原作者十叶**。Rive 运行时与 `kimi_avatar_web-PnsTWI-X.riv` 沿用上游分发方式；余额数据层与核心通信接口为 KimiCode+ 独立实现（源码见 `internal/quota/`）。完整版权与说明见 [plugins/monitor/LICENSE](plugins/monitor/LICENSE) 与 [plugins/monitor/NOTICE](plugins/monitor/NOTICE)。如遇到本适配版的问题，请在本仓库提交 Issue。
-- **思考内容翻译插件（KCT，`kimicode-plus.kct`）**：适配自独立版仓库 [wssz527/kimi-cot-translate](https://github.com/wssz527/kimi-cot-translate)（MIT License），将原有独立注入形态迁移为 KimiCode+ 插件运行时实现。完整说明见 [plugins/kct/LICENSE](plugins/kct/LICENSE) 与 [plugins/kct/NOTICE.md](plugins/kct/NOTICE.md)。
+---
+
+## 开源协议、上游致谢与声明
+
+本项目以 [MIT License](LICENSE) 开源。各平台发布压缩包均附带 `LICENSE` 与第三方声明 `THIRD_PARTY_NOTICES.txt`；在 Kimi Code「设置 → KimiCode+ → 状态与诊断 → 开源许可」及各插件详情页均可直接查看对应声明。
+
+### 上游适配致谢
+
+- **Monitor 增强插件（`kimicode-plus.monitor`）**：界面结构、样式、交互与中文文案基于开源项目 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor)（commit `1d529f0b424a708971cfac097238df444f3b5beb`，MIT License）二次适配，**感谢原作者十叶**。Rive 运行时与 `kimi_avatar_web-PnsTWI-X.riv` 沿用上游分发方式；余额数据层与核心通信接口为 KimiCode+ 独立实现（见 `internal/quota/`）。完整声明见 [plugins/monitor/LICENSE](plugins/monitor/LICENSE) 与 [plugins/monitor/NOTICE](plugins/monitor/NOTICE)。如遇到本适配版问题，请在本仓库提交 Issue。
+- **思考翻译插件（`kimicode-plus.kct`）**：适配自独立版仓库 [wssz527/kimi-cot-translate](https://github.com/wssz527/kimi-cot-translate)（MIT License），迁移为 KimiCode+ 插件运行时实现。完整说明见 [plugins/kct/LICENSE](plugins/kct/LICENSE) 与 [plugins/kct/NOTICE.md](plugins/kct/NOTICE.md)。
 
 ### 非官方与商标声明
 
 KimiCode+ 是非官方社区开源工具，与 Moonshot AI / Kimi 无隶属、赞助或背书关系，不修改官方程序安装包。`Kimi`、`Kimi Code` 及 Monitor 中沿用的官方 Rive 蓝球形象均归其各自权利人所有，此处仅用于说明互操作与界面适配对象。
-
----
-
-[插件开发文档](docs/PLUGINS.md) · [API 契约](docs/API_CONTRACT.md) · [架构](docs/ARCHITECTURE.md) · [验证结果与修复记录](docs/VALIDATION.md) · [原生接入门槛](docs/NATIVE_INTEGRATION.md)
