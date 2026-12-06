@@ -28,7 +28,7 @@ const cockpit = await import(cockpitUrl) as {
   activate(ctx: unknown): Promise<{ dispose(): void }>;
   classifyCockpitSessions(opts: Record<string, unknown>): {
     approvals: Array<{ sessionId: string }>;
-    stalledOrError: Array<{ sessionId: string }>;
+    stalledOrError: Array<{ sessionId: string; reason: string; stalledTasks?: Array<{ taskId: string }> }>;
     running: Array<{ sessionId: string; isBackground?: boolean }>;
     recentIdle: Array<{ sessionId: string; sessionTitle: string; updatedAtMs: number }>;
     scannedCount: number;
@@ -325,6 +325,232 @@ test("pet panel mounts preview canvas without dropping it on initial theme sync 
 });
 
 
+test("cockpit excludes foreground tools and prioritizes the longest stalled background task", () => {
+  const nowMs = Date.now();
+  const result = cockpit.classifyCockpitSessions({
+    nowMs,
+    stallMinutes: 2,
+    rawSessions: [{ ...runningSession, phase: "running", updated_at: nowMs }],
+    tasksById: new Map([["s1", [
+      { task_id: "foreground", status: "running", detached: false, description: "quick shell", started_at: nowMs - 3600_000 },
+      { task_id: "newer", status: "running", detached: true, description: "newer background", started_at: nowMs - 180_000 },
+      { task_id: "oldest", status: "running", detached: true, description: "oldest background", started_at: nowMs - 300_000 },
+    ]]]),
+  });
+  assert.equal(result.stalledOrError.length, 1);
+  assert.deepEqual(result.stalledOrError[0]?.stalledTasks?.map(task => task.taskId), ["oldest", "newer"]);
+  assert.match(result.stalledOrError[0]?.reason, /oldest background/);
+  assert.doesNotMatch(result.stalledOrError[0]?.reason, /quick shell/);
+});
+
+test("cockpit failed task refresh drops unconfirmed cache and recovers a confirmed detached task", async t => {
+  let taskCalls = 0;
+  const h = await startSessionPlugin(t, cockpit, false, {
+    tasks: () => {
+      taskCalls += 1;
+      if (taskCalls === 2) throw new Error("task snapshot unavailable");
+      return {
+        tasks: [{ task_id: "old", status: "running", detached: true, started_at: Date.now() - 3600_000 }],
+      };
+    },
+  });
+  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a long-running detached task is stalled");
+  h.panel.querySelector('[title="刷新对话状态"]')!.click();
+  await h.tick();
+  assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-stalled"), "an unavailable snapshot must not preserve an old stalled task");
+  h.panel.querySelector('[title="刷新对话状态"]')!.click();
+  await h.tick();
+  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a fresh detached snapshot must restore the task");
+  assert.equal(taskCalls, 3);
+});
+
+test("cockpit drops a cached view task when both queries fail", async t => {
+  const old = { task_id: "old", status: "running", detached: true, started_at: 1_800_000_000_000 - 3600_000 };
+  let unavailable = false;
+  const h = await startSessionPlugin(t, cockpit, false, {
+    view: () => {
+      if (unavailable) throw new Error("session snapshot unavailable");
+      return { session: runningSession, tasks: [old] };
+    },
+    tasks: () => { throw new Error("task snapshot unavailable"); },
+  });
+  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a fresh view confirms the task");
+  unavailable = true;
+  h.panel.querySelector('[title="刷新对话状态"]')!.click();
+  await h.tick();
+  assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a failed view refresh cannot confirm the cached task");
+  const warning = h.panel.querySelector(".ekdp-ck-banner.is-warning .ekdp-ck-banner-text");
+  assert.match(warning?.textContent || "", /^1 个对话/);
+});
+
+test("cockpit clears a view task absent from a successful task snapshot", async t => {
+  const old = { task_id: "old", status: "running", detached: true, started_at: 1_800_000_000_000 - 3600_000 };
+  let taskSnapshot: unknown[] = [old];
+  const h = await startSessionPlugin(t, cockpit, false, {
+    view: () => ({ session: runningSession, tasks: [old] }),
+    tasks: () => ({ tasks: taskSnapshot }),
+  });
+  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-stalled"));
+  taskSnapshot = [];
+  h.panel.querySelector('[title="刷新对话状态"]')!.click();
+  await h.tick();
+  assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a successful task query controls snapshot membership");
+});
+
+test("cockpit only uses a fresh task event during a snapshot outage", async t => {
+  const h = await startSessionPlugin(t, cockpit, false, {
+    view: () => { throw new Error("session snapshot unavailable"); },
+    tasks: () => { throw new Error("task snapshot unavailable"); },
+  });
+  const emit = h.listeners.get("activity");
+  assert.ok(emit);
+  emit({ session_id: "s1", type: "task.updated", payload: {
+    taskId: "old", status: "running", detached: true, startedAt: Date.now() - 3600_000,
+  } });
+  await h.tick();
+  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a new task event confirms the task");
+  h.panel.querySelector('[title="刷新对话状态"]')!.click();
+  await h.tick();
+  assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a later failed refresh cannot reuse the same task event");
+});
+
+test("cockpit preserves detached state and task age when later sources omit fields", () => {
+  const nowMs = Date.now();
+  const result = cockpit.classifyCockpitSessions({
+    nowMs,
+    stallMinutes: 2,
+    rawSessions: [{ ...runningSession, phase: "running", updated_at: nowMs }],
+    viewsById: new Map([["s1", { tasks: [
+      { task_id: "foreground", status: "running", detached: false, started_at: nowMs - 3600_000 },
+      { task_id: "oldest", status: "running", detached: true, started_at: nowMs - 300_000 },
+      { task_id: "newer", status: "running", detached: true, started_at: nowMs - 180_000 },
+    ] }]]),
+    tasksById: new Map([["s1", [
+      { task_id: "foreground", status: "running" },
+      { task_id: "newer", status: "running", started_at: nowMs - 180_000 },
+      { task_id: "oldest", status: "running" },
+    ]]]),
+  });
+  assert.deepEqual(result.stalledOrError[0]?.stalledTasks?.map(task => task.taskId), ["oldest", "newer"]);
+});
+
+test("guard ignores explicit foreground shell tasks but retains detached and legacy tasks", async () => {
+  const guardUrl = new URL("../../../../plugins/guard/renderer.js", import.meta.url).href;
+  const guard = await import(guardUrl) as { extractRunningTasks(response: unknown, view?: unknown): Array<{ taskId: string }> };
+  const tasks = guard.extractRunningTasks({ items: [
+    { task_id: "foreground", status: "running", detached: false },
+    { task_id: "foreground-from-view", status: "running" },
+    { task_id: "detached", status: "running", detached: true },
+    { task_id: "legacy", status: "running" },
+  ] }, { tasks: [
+    { task_id: "foreground", status: "running" },
+    { task_id: "foreground-from-view", status: "running", detached: false },
+  ] });
+  assert.deepEqual(tasks.map(task => task.taskId), ["detached", "legacy"]);
+});
+
+
+test("relay runs two stages through the real launch control and persists completion", async t => {
+  class RelayDocument extends FakeDocument {
+    createTextNode(text: string) {
+      const node = this.createElement("text-node");
+      node.textContent = text;
+      return node;
+    }
+    createElementNS(_ns: string, tag: string) { return this.createElement(tag); }
+  }
+  const doc = new RelayDocument();
+  const storage = new Map<string, unknown>([
+    ["relay:templates:v1", [{
+      id: "test-auto-relay",
+      name: "Two automatic stages",
+      stages: [
+        { id: "first", name: "First", target: "current_session", gate: "auto_on_clean", prompt: "First: {{goal}}" },
+        { id: "second", name: "Second", target: "current_session", gate: "auto_on_clean", prompt: "Second: {{prev_output}}" },
+      ],
+    }]],
+    ["relay:draft:v1", {
+      selectedTemplateId: "test-auto-relay",
+      draftGoal: "Verify a two-stage relay",
+      draftCwd: "/workspace",
+      draftBaseSessionId: "s1",
+    }],
+  ]);
+  const sessions = new Map<string, { text: string; index: number }>();
+  let renderMain: ((el: FakeElement) => (() => void) | void) | null = null;
+  let openMain: (() => void) | null = null;
+  const cleanups: Array<() => void> = [];
+  const handle = await relay.activate({
+    plugin: { id: "kimicode-plus.relay", surface: "main" },
+    storage: {
+      async get(k: string) { return storage.get(k); },
+      async set(k: string, v: unknown) { storage.set(k, v); },
+      async delete(k: string) { storage.delete(k); },
+    },
+    models: { async list() { return [{ id: "kimi-k2", name: "Kimi K2" }]; } },
+    core: {
+      async request(method: string, input: Record<string, unknown>) {
+        if (method === "sessions.list") return { items: [{ id: "s1", title: "Base", cwd: "/workspace" }] };
+        if (method === "sessions.send") {
+          const id = String(input.id);
+          const prior = sessions.get(id);
+          const index = (prior?.index ?? 0) + 1;
+          sessions.set(id, { text: String(input.text), index });
+          return { sessionId: id, turnId: `turn-${index}` };
+        }
+        if (method === "sessions.wait") return { session: { id: String(input.id), status: "idle" } };
+        if (method === "sessions.prompts") return { active: null, queued: [], items: [] };
+        if (method === "sessions.view") {
+          const id = String(input.id);
+          const session = sessions.get(id);
+          if (!session) return { session: { id, status: "idle" }, turns: [], messages: [] };
+          return {
+            session: { id, status: "idle", busy: false, main_turn_active: false },
+            turns: [{ turn_id: `turn-${session.index}`, status: "completed", started_at: new Date().toISOString(), ended_at: new Date().toISOString() }],
+            messages: [
+              { id: `user-${session.index}`, turnId: `turn-${session.index}`, role: "user", text: session.text },
+              { id: `assistant-${session.index}`, turnId: `turn-${session.index}`, role: "assistant", text: `stage ${session.index} complete` },
+            ],
+          };
+        }
+        throw new Error(`unexpected request: ${method}`);
+      },
+    },
+    sessions: { activeId: () => "s1" },
+    ui: { theme: () => ({ scheme: "light" }), onThemeChange: () => ({ dispose() {} }) },
+    sidebarNav: { add(entry: { open(): void }) { openMain = entry.open; } },
+    mainArea: { mount(opts: { render: (el: FakeElement) => (() => void) | void }) { renderMain = opts.render; return { dispose() {} }; } },
+    onDispose(fn: () => void) { cleanups.push(fn); },
+    log() {},
+  });
+  void handle;
+  t.after(() => { for (const fn of cleanups) fn(); });
+  await setImmediate();
+  openMain!();
+  const root = doc.createElement("div");
+  doc.body.append(root);
+  const unmount = renderMain!(root);
+  t.after(() => { if (typeof unmount === "function") unmount(); });
+  await setImmediate();
+  const textOf = (node: FakeElement): string => `${node.textContent} ${node.children.map(textOf).join(" ")}`;
+  const start = root.querySelectorAll("button").find(button => textOf(button).includes("开始任务接力"));
+  assert.ok(start, "the primary launch button must be visible");
+  start!.click();
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    const index = storage.get("relay:history:index:v1") as Array<{ status?: string }> | undefined;
+    if (index?.[0]?.status === "completed") break;
+    await setImmediate();
+  }
+  const index = storage.get("relay:history:index:v1") as Array<{ id: string; status: string }> | undefined;
+  assert.equal(index?.[0]?.status, "completed");
+  assert.equal(sessions.get("s1")?.index, 2);
+  const detail = storage.get(`relay:run:${index![0]!.id}`) as { stages: Array<{ status: string; outputSummary: string }> };
+  assert.deepEqual(detail.stages.map(stage => stage.status), ["completed", "completed"]);
+  assert.match(detail.stages[1]!.outputSummary, /stage 2 complete/);
+});
+
+
 class SessionTestDocument extends FakeDocument {
   visibilityState = "visible";
 
@@ -346,7 +572,7 @@ const runningSession = { id: "s1", title: "Session", status: "running", busy: tr
 const idleSession = { ...runningSession, status: "idle", busy: false, pending_interaction: "none" };
 const approval = { id: "a1", toolName: "Shell" };
 
-async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof cockpit, useGlobalDocument = false) {
+async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof cockpit, useGlobalDocument = false, overrides: { tasks?: () => unknown; view?: () => unknown } = {}) {
   const doc = new SessionTestDocument();
   if (useGlobalDocument) {
     const original = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -383,10 +609,13 @@ async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof co
     core: {
       async request(method: string, params: { id: string }) {
         if (method === "sessions.list") return { items: [state.list] };
-        if (method === "tasks.list") return { tasks: [] };
+        if (method === "tasks.list") {
+          if (overrides.tasks) return overrides.tasks();
+          return { tasks: [] };
+        }
         assert.equal(method, "sessions.view");
         viewCalls.push(params.id);
-        return state.view;
+        return overrides.view ? overrides.view() : state.view;
       },
     },
     ui: {
@@ -541,6 +770,18 @@ test("cockpit prioritizes phase for all buckets and marks background work", () =
     assert.deepEqual(result.stalledOrError.map(item => item.sessionId), ["error"]);
     assert.deepEqual(result.recentIdle.map(item => item.sessionId), ["idle"]);
   }
+});
+
+test("cockpit keeps the current turn running when an older turn ends late", async t => {
+  const h = await startSessionPlugin(t, cockpit);
+  const emit = h.listeners.get("activity");
+  assert.ok(emit);
+  emit({ session_id: "s1", type: "turn.started", turn_id: "current" });
+  await h.tick();
+  emit({ session_id: "s1", type: "turn.ended", turn_id: "previous" });
+  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-running [data-ekdp-live-since]"));
+  emit({ session_id: "s1", type: "turn.ended", turn_id: "current" });
+  assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-running [data-ekdp-live-since]"));
 });
 
 for (const type of ["turn.ended", "turns.failed"] as const) {

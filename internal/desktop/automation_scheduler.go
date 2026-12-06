@@ -508,6 +508,7 @@ func (s *NativeService) syncAutomationSessions(ctx context.Context, now time.Tim
 			cached.ignoreTurnActivity = true
 			cached.agent = nil
 			cached.tasks, cached.tasksKnown = nil, nil
+			cached.subagentTurns = nil
 			cached.interactions = retainEndedInteractions(cached.interactions)
 			cached.liveInteractionsCurrent = false
 		}

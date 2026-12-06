@@ -53,6 +53,7 @@ type cachedSession struct {
 	interactions            map[string]NativeInteraction
 	tasks                   map[string]NativeTask
 	tasksKnown              map[string]bool
+	subagentTurns           map[string]string
 	baseState               *sessionState
 	liveForeground          string
 	liveEpoch               uint64
@@ -1215,6 +1216,7 @@ func (s *NativeService) mergeColdSession(loaded *cachedSession, prev cachedSessi
 	if prev.liveEpoch != 0 && s.kap.connectionEpoch() == prev.liveEpoch {
 		loaded.liveEpoch = prev.liveEpoch
 		loaded.tasks, loaded.tasksKnown = prev.tasks, prev.tasksKnown
+		loaded.subagentTurns = prev.subagentTurns
 	}
 	if keepLive {
 		if loaded.session.PendingInteraction != "none" {
@@ -1973,8 +1975,10 @@ func (s *NativeService) clearReleasedAgentsLocked(id string, agents []string) {
 	}
 	cache.tasks = maps.Clone(cache.tasks)
 	cache.tasksKnown = maps.Clone(cache.tasksKnown)
+	cache.subagentTurns = maps.Clone(cache.subagentTurns)
 	for _, aid := range agents {
 		delete(cache.tasksKnown, aid)
+		delete(cache.subagentTurns, aid)
 		for key, task := range cache.tasks {
 			if taskAgentID(task) == aid {
 				delete(cache.tasks, key)
@@ -2017,6 +2021,7 @@ func (s *NativeService) invalidateConnection(epoch uint64) {
 		clearMainLiveState(&cache)
 		cache.liveEpoch = 0
 		cache.tasks, cache.tasksKnown = nil, nil
+		cache.subagentTurns = nil
 		cache.todos, cache.notices = nil, nil
 		cache.revision++
 		cache.session.UpdatedAt = ""
@@ -2067,7 +2072,7 @@ func (s *NativeService) sessionTasks(ctx context.Context, sessionID, statusFilte
 		merged := make(map[string]NativeTask, len(legacy)+len(latest.tasks))
 		for _, task := range legacy {
 			if !latest.tasksKnown[taskAgentID(task)] {
-				merged[task.TaskID] = task
+				merged[task.TaskID] = preserveTaskDetached(task, latest.tasks[task.TaskID])
 			}
 		}
 		for key, task := range latest.tasks {
@@ -2144,6 +2149,11 @@ func (s *NativeService) stopSessionTask(ctx context.Context, sessionID, agentID,
 	return nil, wsErr
 }
 
+func taskStartTime(task NativeTask) time.Time {
+	started, _ := time.Parse(time.RFC3339Nano, task.StartedAt)
+	return started
+}
+
 func sortedTasks(taskMap map[string]NativeTask) []NativeTask {
 	if len(taskMap) == 0 {
 		return nil
@@ -2152,7 +2162,19 @@ func sortedTasks(taskMap map[string]NativeTask) []NativeTask {
 	for id := range taskMap {
 		ids = append(ids, id)
 	}
-	slices.Sort(ids)
+	slices.SortFunc(ids, func(a, b string) int {
+		taskA, taskB := taskMap[a], taskMap[b]
+		if activeA, activeB := activeTask(taskA), activeTask(taskB); activeA != activeB {
+			if activeA {
+				return -1
+			}
+			return 1
+		}
+		if order := taskStartTime(taskA).Compare(taskStartTime(taskB)); order != 0 {
+			return order
+		}
+		return strings.Compare(a, b)
+	})
 	out := make([]NativeTask, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, taskMap[id])
@@ -2176,7 +2198,17 @@ func taskAgentID(task NativeTask) string {
 	return firstNonEmpty(task.AgentID, "main")
 }
 
+func preserveTaskDetached(task, previous NativeTask) NativeTask {
+	if task.Detached == nil && taskAgentID(previous) == taskAgentID(task) {
+		task.Detached = previous.Detached
+	}
+	return task
+}
+
 func activeTask(task NativeTask) bool {
+	if task.Detached != nil && !*task.Detached {
+		return false
+	}
 	switch task.Status {
 	case "queued", "pending", "running", "stopping":
 		return true
@@ -2659,9 +2691,26 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			s.mu.Unlock()
 			return
 		}
-		if frame.Type == "task" || frame.Type == "task.list" {
-			if cache, ok := s.cache[frame.SessionID]; ok && wanted {
-				applyTaskFrameToCache(&cache, frame)
+		if cache, ok := s.cache[frame.SessionID]; ok && wanted {
+			switch frame.Type {
+			case "turn.started":
+				if cache.subagentTurns == nil {
+					cache.subagentTurns = map[string]string{}
+				} else {
+					cache.subagentTurns = maps.Clone(cache.subagentTurns)
+				}
+				cache.subagentTurns[aid] = frameTurnID
+				s.recordFrameActivity(&cache, frame)
+				s.cache[frame.SessionID] = cache
+			case "turn.ended", "task", "task.list":
+				if frame.Type == "turn.ended" {
+					if current := cache.subagentTurns[aid]; current != "" && frameTurnID != "" && current != frameTurnID {
+						break
+					}
+					clearForegroundTasks(&cache, aid)
+				} else {
+					frame = applyTaskFrameToCache(&cache, frame)
+				}
 				s.recordFrameActivity(&cache, frame)
 				reduceSessionState(&cache)
 				s.cache[frame.SessionID] = cache
@@ -2741,6 +2790,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					cache.liveForeground = "idle"
 					cache.interactions = retainEndedInteractions(cache.interactions)
 					cache.liveInteractionsCurrent = true
+					clearForegroundTasks(&cache, aid)
 				}
 			}
 		case "turn.updated":
@@ -2787,7 +2837,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				cache.liveInteractionsCurrent = true
 			}
 		case "task.list", "task":
-			applyTaskFrameToCache(&cache, frame)
+			frame = applyTaskFrameToCache(&cache, frame)
 		case "agent":
 			agentState := frame.AsAgentState()
 			cache.agent = &agentState
@@ -2921,15 +2971,32 @@ func (s *NativeService) recordFrameActivity(cache *cachedSession, frame NativeFr
 	}
 }
 
-func applyTaskFrameToCache(cache *cachedSession, frame NativeFrame) {
-	agentID := frame.AgentID
-	if agentID == "" {
-		agentID = "main"
+func clearForegroundTasks(cache *cachedSession, agentID string) {
+	cache.tasks = maps.Clone(cache.tasks)
+	for key, task := range cache.tasks {
+		if taskAgentID(task) == agentID && task.Detached != nil && !*task.Detached {
+			delete(cache.tasks, key)
+		}
 	}
-	if cache.tasks == nil {
+}
+
+func applyTaskFrameToCache(cache *cachedSession, frame NativeFrame) NativeFrame {
+	agentID := firstNonEmpty(frame.AgentID, "main")
+	previous := cache.tasks
+	if previous == nil {
 		cache.tasks = map[string]NativeTask{}
 	} else {
-		cache.tasks = maps.Clone(cache.tasks)
+		cache.tasks = maps.Clone(previous)
+	}
+	store := func(task NativeTask) NativeTask {
+		if task.TaskID == "" {
+			return task
+		}
+		task.SessionID = firstNonEmpty(task.SessionID, frame.SessionID)
+		task.AgentID = firstNonEmpty(task.AgentID, agentID)
+		task = preserveTaskDetached(task, previous[task.TaskID])
+		cache.tasks[task.TaskID] = task
+		return task
 	}
 	switch frame.Type {
 	case "task.list":
@@ -2939,36 +3006,19 @@ func applyTaskFrameToCache(cache *cachedSession, frame NativeFrame) {
 			cache.tasksKnown = maps.Clone(cache.tasksKnown)
 		}
 		cache.tasksKnown[agentID] = true
-		for id, existing := range cache.tasks {
+		for id, existing := range previous {
 			if taskAgentID(existing) == agentID {
 				delete(cache.tasks, id)
 			}
 		}
-		for _, task := range frame.Tasks {
-			if task.TaskID == "" {
-				continue
-			}
-			if task.SessionID == "" {
-				task.SessionID = frame.SessionID
-			}
-			if task.AgentID == "" {
-				task.AgentID = agentID
-			}
-			cache.tasks[task.TaskID] = task
+		frame.Tasks = slices.Clone(frame.Tasks)
+		for i, task := range frame.Tasks {
+			frame.Tasks[i] = store(task)
 		}
 	case "task":
-		task := frame.AsTask()
-		if task.TaskID == "" {
-			return
-		}
-		if task.SessionID == "" {
-			task.SessionID = frame.SessionID
-		}
-		if task.AgentID == "" {
-			task.AgentID = agentID
-		}
-		cache.tasks[task.TaskID] = task
+		frame.Detached = store(frame.AsTask()).Detached
 	}
+	return frame
 }
 
 func (s *NativeService) createSession(ctx context.Context, input map[string]any) (NativeSession, error) {

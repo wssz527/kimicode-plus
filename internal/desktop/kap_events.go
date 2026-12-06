@@ -45,7 +45,7 @@ type NativeTask struct {
 	Status           string `json:"status,omitempty"`
 	Outcome          string `json:"outcome,omitempty"`
 	Phase            string `json:"phase,omitempty"`
-	Detached         bool   `json:"detached,omitempty"`
+	Detached         *bool  `json:"detached,omitempty"`
 	Description      string `json:"description,omitempty"`
 	ChildAgentID     string `json:"child_agent_id,omitempty"`
 	ParentToolCallID string `json:"parent_tool_call_id,omitempty"`
@@ -183,7 +183,7 @@ type NativeFrame struct {
 	TaskID           string           `json:"task_id,omitempty"`
 	Outcome          string           `json:"outcome,omitempty"`
 	Phase            string           `json:"phase,omitempty"`
-	Detached         bool             `json:"detached,omitempty"`
+	Detached         *bool            `json:"detached,omitempty"`
 	Description      string           `json:"description,omitempty"`
 	ChildAgentID     string           `json:"child_agent_id,omitempty"`
 	ParentToolCallID string           `json:"parent_tool_call_id,omitempty"`
@@ -247,6 +247,9 @@ func (f NativeFrame) AsTask() NativeTask {
 			}
 			if task.AgentID == "" {
 				task.AgentID = f.AgentID
+			}
+			if task.Detached == nil {
+				task.Detached = f.Detached
 			}
 			return task
 		}

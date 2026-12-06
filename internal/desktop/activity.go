@@ -175,8 +175,10 @@ func sanitizeTaskActivity(task NativeTask) map[string]any {
 		"taskId":    task.TaskID,
 		"kind":      task.Kind,
 		"status":    task.Status,
-		"detached":  task.Detached,
 		"startedAt": task.StartedAt,
+	}
+	if task.Detached != nil {
+		item["detached"] = *task.Detached
 	}
 	if task.Outcome != "" {
 		item["outcome"] = task.Outcome

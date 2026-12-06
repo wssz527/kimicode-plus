@@ -3,8 +3,11 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -48,6 +51,173 @@ func TestSessionPhaseProjection(t *testing.T) {
 	}
 }
 
+func TestTurnEndReconcilesForegroundAndDetachedTasks(t *testing.T) {
+	for _, tc := range []struct {
+		name, agentID string
+		detached      bool
+		wantPhase     string
+		wantTasks     int
+	}{
+		{name: "foreground task missing end frame", detached: false, wantPhase: "idle"},
+		{name: "detached task survives turn", detached: true, wantPhase: "background", wantTasks: 1},
+		{name: "subagent foreground task missing end frame", agentID: "agent-1", detached: false, wantPhase: "idle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, _ := newAutomationTestService(t, automationTestSessionHandler(t, nativeTestSession("s1", 0, nil), nil, nil, nil, nil))
+			if err := service.WatchSessionAgents("s1", []string{"main", tc.agentID}); err != nil {
+				t.Fatal(err)
+			}
+			service.applyFrame(NativeFrame{Type: "turn.started", SessionID: "s1", AgentID: tc.agentID, TurnID: "t1"})
+			service.applyFrame(NativeFrame{Type: "task", SessionID: "s1", AgentID: tc.agentID, TaskID: "shell", Detached: boolPtr(tc.detached), NativeInteraction: NativeInteraction{Status: "running"}})
+			service.applyFrame(NativeFrame{Type: "turn.ended", SessionID: "s1", AgentID: tc.agentID, TurnID: "t1", Turn: NativeTurn{Status: "completed", Outcome: "completed"}})
+			snapshot, _ := service.automationSnapshot("s1")
+			view := sessionViewFromCache(serviceCacheSnapshot(service, "s1"))
+			if snapshot.session.Phase != tc.wantPhase || len(view.Tasks) != tc.wantTasks {
+				t.Fatalf("phase = %q, tasks = %+v, want phase = %q, count = %d", snapshot.session.Phase, view.Tasks, tc.wantPhase, tc.wantTasks)
+			}
+		})
+	}
+}
+
+func TestLateTurnEndPreservesNewForegroundTask(t *testing.T) {
+	for _, agentID := range []string{"main", "sub"} {
+		t.Run(agentID, func(t *testing.T) {
+			service, _ := newAutomationTestService(t, automationTestSessionHandler(t, nativeTestSession("s1", 0, nil), nil, nil, nil, nil))
+			service.ensureSessionCache("s1")
+			for _, frame := range []NativeFrame{
+				{Type: "turn.started", TurnID: "old"},
+				{Type: "turn.ended", TurnID: "old"},
+				{Type: "turn.started", TurnID: "new"},
+				{Type: "task", TaskID: "shell", Detached: boolPtr(false), NativeInteraction: NativeInteraction{Status: "running"}},
+				{Type: "turn.ended", TurnID: "old"},
+			} {
+				frame.SessionID, frame.AgentID = "s1", agentID
+				service.applyFrame(frame)
+			}
+			cache := serviceCacheSnapshot(service, "s1")
+			if task := cache.tasks["shell"]; task.Status != "running" {
+				t.Fatalf("old turn removed the current task: %+v", cache.tasks)
+			}
+			service.applyFrame(NativeFrame{Type: "turn.ended", SessionID: "s1", AgentID: agentID, TurnID: "new"})
+			if cache := serviceCacheSnapshot(service, "s1"); len(cache.tasks) != 0 {
+				t.Fatalf("current turn left foreground tasks: %+v", cache.tasks)
+			}
+		})
+	}
+}
+
+func TestTaskFramesKeepKnownDetachedWhenAnUpdateOmitsIt(t *testing.T) {
+	service, _ := newAutomationTestService(t, automationTestSessionHandler(t, nativeTestSession("s1", 0, nil), nil, nil, nil, nil))
+	service.ensureSessionCache("s1")
+	var cursor int64
+	for _, raw := range []string{
+		`{"type":"task","session_id":"s1","task_id":"shell","status":"running","detached":false}`,
+		`{"type":"task","session_id":"s1","task_id":"shell","status":"running"}`,
+		`{"type":"task.list","session_id":"s1","tasks":[{"task_id":"shell","status":"running"}]}`,
+	} {
+		var frame NativeFrame
+		if err := json.Unmarshal([]byte(raw), &frame); err != nil {
+			t.Fatal(err)
+		}
+		frame.Raw = json.RawMessage(raw)
+		service.applyFrame(frame)
+		cache := serviceCacheSnapshot(service, "s1")
+		if task := cache.tasks["shell"]; task.Detached == nil || *task.Detached || activeTask(task) {
+			t.Fatalf("frame %s lost foreground status: %+v", raw, task)
+		}
+		page := service.bus.Poll(context.Background(), cursor, []string{"activity"}, 0)
+		cursor = page.Next
+		if len(page.Events) != 1 {
+			t.Fatalf("foreground activity for %s: %+v", raw, page.Events)
+		}
+		wire, err := json.Marshal(page.Events[0].Value)
+		if err != nil || !strings.Contains(string(wire), `"detached":false`) {
+			t.Fatalf("foreground activity for %s: %s, err = %v", raw, wire, err)
+		}
+	}
+}
+
+func TestTaskDetachedPresenceAndOrderingSurviveProtocolProjection(t *testing.T) {
+	foregroundRaw := json.RawMessage(`{"type":"task","session_id":"s1","task_id":"foreground","kind":"shell","status":"running","detached":false,"description":"quick command","started_at":"2026-12-06T12:00:03Z"}`)
+	var foregroundFrame NativeFrame
+	if err := json.Unmarshal(foregroundRaw, &foregroundFrame); err != nil {
+		t.Fatal(err)
+	}
+	foregroundFrame.Raw = foregroundRaw
+	foreground := foregroundFrame.AsTask()
+	if foreground.Detached == nil || *foreground.Detached || activeTask(foreground) {
+		t.Fatalf("explicit foreground task = %+v", foreground)
+	}
+	legacy := NativeTask{TaskID: "legacy", Status: "running"}
+	if legacy.Detached != nil || !activeTask(legacy) {
+		t.Fatalf("legacy task lost its background semantics: %+v", legacy)
+	}
+	wire, err := json.Marshal(foreground)
+	if err != nil || !strings.Contains(string(wire), `"detached":false`) {
+		t.Fatalf("foreground wire = %s, err = %v", wire, err)
+	}
+	activity := activityForFrame(foregroundFrame)
+	if detached, present := activity.Payload["detached"]; !present || detached != false {
+		t.Fatalf("foreground activity = %+v", activity)
+	}
+	if _, present := activityForFrame(NativeFrame{Type: "task", SessionID: "s1", TaskID: "legacy", NativeInteraction: NativeInteraction{Status: "running"}}).Payload["detached"]; present {
+		t.Fatal("legacy task must not acquire an explicit detached value")
+	}
+	tasks := sortedTasks(map[string]NativeTask{
+		"z-new": {TaskID: "z-new", Status: "running", StartedAt: "2026-12-06T12:00:03Z"},
+		"a-old": {TaskID: "a-old", Status: "running", StartedAt: "2026-12-06T12:00:01Z"},
+		"ended": {TaskID: "ended", Status: "ended", StartedAt: "2026-12-06T11:00:00Z"},
+	})
+	if got := []string{tasks[0].TaskID, tasks[1].TaskID, tasks[2].TaskID}; !reflect.DeepEqual(got, []string{"a-old", "z-new", "ended"}) {
+		t.Fatalf("task ordering = %v", got)
+	}
+}
+
+func TestLegacyTaskSnapshotKeepsKnownForegroundStatus(t *testing.T) {
+	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/sessions/s1/tasks" {
+			http.NotFound(w, r)
+			return
+		}
+		writeNativeTestEnvelope(w, map[string]any{"items": []NativeTask{
+			{TaskID: "shell", Status: "running"},
+			{TaskID: "legacy", Status: "running"},
+		}})
+	}))
+	service.ensureSessionCache("s1")
+	service.applyFrame(NativeFrame{Type: "task", SessionID: "s1", TaskID: "shell", Detached: boolPtr(false), NativeInteraction: NativeInteraction{Status: "running"}})
+	result, err := service.sessionTasks(context.Background(), "s1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := result["tasks"].([]NativeTask)
+	if len(tasks) != 2 || tasks[0].TaskID != "legacy" || tasks[0].Detached != nil ||
+		tasks[1].TaskID != "shell" || tasks[1].Detached == nil || *tasks[1].Detached {
+		t.Fatalf("legacy fallback lost task classification: %+v", tasks)
+	}
+}
+
+func TestSessionTasksDoesNotTreatRemovedLegacyEndpointAsEmpty(t *testing.T) {
+	var requests atomic.Int32
+	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/sessions/s1/tasks" {
+			requests.Add(1)
+			http.NotFound(w, r)
+			return
+		}
+		writeNativeTestEnvelope(w, map[string]any{})
+	}))
+	service.ensureSessionCache("s1")
+	items, err := service.sessionTasks(context.Background(), "s1", "")
+	if err == nil || items != nil || requests.Load() != 1 {
+		t.Fatalf("incomplete tasks must remain an error, items = %+v, err = %v, requests = %d", items, err, requests.Load())
+	}
+	var native *NativeError
+	if !errors.As(err, &native) || native.Status != http.StatusNotFound {
+		t.Fatalf("legacy endpoint error = %#v", err)
+	}
+}
+
 func TestEndedSessionStaysIdleAfterColdRead(t *testing.T) {
 	for _, tc := range []struct{ name, status, activity string }{
 		{"settled HTTP", "ended", "idle"},
@@ -65,7 +235,7 @@ func TestEndedSessionStaysIdleAfterColdRead(t *testing.T) {
 			for _, frame := range []NativeFrame{
 				{Type: "turn.started", Turn: NativeTurn{TurnID: "t1"}},
 				{Type: "agent", NativeInteraction: NativeInteraction{Status: "running"}},
-				{Type: "task", TaskID: "shell", NativeInteraction: NativeInteraction{Status: "running"}},
+				{Type: "task", TaskID: "shell", Detached: boolPtr(true), NativeInteraction: NativeInteraction{Status: "running"}},
 				{Type: "turn.ended", TurnID: "t1", Turn: NativeTurn{Outcome: "completed"}},
 			} {
 				frame.SessionID = "s1"

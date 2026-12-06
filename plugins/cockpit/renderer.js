@@ -713,15 +713,17 @@ export function extractPendingApprovals(session, view, activityHint, firstSeenMa
   return results;
 }
 
-function normalizeTaskItem(raw, sessionId, nowMs) {
-  if (!raw || typeof raw !== "object") return null;
-  const taskId = firstNonEmptyString(raw.task_id, raw.taskId, raw.id);
-  if (!taskId) return null;
+function taskIdOf(task) {
+  return firstNonEmptyString(task?.task_id, task?.taskId, task?.id);
+}
+
+function normalizeTaskItem(raw, taskId, sessionId, nowMs, previous) {
   const status = firstNonEmptyString(raw.status, raw.state).toLowerCase();
   const outcome = firstNonEmptyString(raw.outcome).toLowerCase();
-  const startedAtMs = parseTimestampMs(raw.started_at ?? raw.startedAt ?? raw.created_at ?? raw.createdAt);
+  const startedAtMs = parseTimestampMs(raw.started_at ?? raw.startedAt ?? raw.created_at ?? raw.createdAt) || previous?.startedAtMs || 0;
   const endedAtMs = parseTimestampMs(raw.ended_at ?? raw.endedAt);
-  const active = ACTIVE_TASK_STATES.has(status) && !endedAtMs;
+  const detached = raw.detached ?? previous?.detached;
+  const active = detached !== false && ACTIVE_TASK_STATES.has(status) && !endedAtMs;
   const failed = FAILED_TASK_STATES.has(status) || FAILED_TASK_STATES.has(outcome) || Boolean(firstNonEmptyString(raw.error));
   const elapsedMs = startedAtMs ? Math.max(0, (endedAtMs || nowMs) - startedAtMs) : 0;
 
@@ -732,8 +734,9 @@ function normalizeTaskItem(raw, sessionId, nowMs) {
     kind: firstNonEmptyString(raw.kind) || "task",
     status: status || "unknown",
     outcome,
+    detached,
     phase: firstNonEmptyString(raw.phase),
-    description: firstNonEmptyString(raw.description, raw.command, raw.result_summary, raw.resultSummary, raw.state_reason, raw.stateReason) || `任务 ${taskId.slice(0, 8)}`,
+    description: firstNonEmptyString(raw.description, raw.command, raw.result_summary, raw.resultSummary, raw.state_reason, raw.stateReason, previous?.description) || `任务 ${taskId.slice(0, 8)}`,
     command: firstNonEmptyString(raw.command),
     error: firstNonEmptyString(raw.error),
     startedAtMs,
@@ -746,25 +749,16 @@ function normalizeTaskItem(raw, sessionId, nowMs) {
 
 function mergeSessionTasks(sessionId, view, extraTasks, activityHint, nowMs) {
   const byId = new Map();
-  const ingest = list => {
+  const snapshotIds = extraTasks && new Set(extraTasks.map(taskIdOf));
+  const ingest = (list, allowedIds) => {
     if (!Array.isArray(list)) return;
     for (const raw of list) {
-      const task = normalizeTaskItem(raw, sessionId, nowMs);
-      if (!task) continue;
-      const prev = byId.get(task.taskId);
-      if (!prev) {
-        byId.set(task.taskId, task);
-      } else {
-        byId.set(task.taskId, {
-          ...prev,
-          ...task,
-          description: task.description && !task.description.startsWith("任务 ") ? task.description : prev.description,
-          startedAtMs: task.startedAtMs || prev.startedAtMs,
-        });
-      }
+      const taskId = taskIdOf(raw);
+      if (!taskId || (allowedIds && !allowedIds.has(taskId))) continue;
+      byId.set(taskId, normalizeTaskItem(raw, taskId, sessionId, nowMs, byId.get(taskId)));
     }
   };
-  ingest(view?.tasks);
+  ingest(view?.tasks, snapshotIds);
   ingest(extraTasks);
   if (activityHint?.tasks && activityHint.tasks.size > 0) {
     ingest(Array.from(activityHint.tasks.values()));
@@ -907,7 +901,7 @@ export function classifyCockpitSessions({
 
     const view = viewsById.get(session.id) || null;
     const viewFetchedAt = Number(viewFetchedAtById?.get?.(session.id)) || 0;
-    const extraTasks = tasksById.get(session.id) || [];
+    const extraTasks = tasksById.get(session.id);
     const activityHint = activityById.get(session.id) || null;
     const viewPhase = firstNonEmptyString(view?.session?.phase, view?.phase).toLowerCase();
     const reportedPhase = session.phase || (SESSION_PHASES.has(viewPhase) ? viewPhase : "");
@@ -951,7 +945,9 @@ export function classifyCockpitSessions({
     const tasks = phase === "idle" || phase === "awaiting_approval" || phase === "error" || (turnEnded && !isBackground) || (!phase && listIdle)
       ? [] : mergeSessionTasks(mergedSession.id, isBackground ? view : currentView, extraTasks, activityHint, nowMs);
     const activeTasks = tasks.filter(t => t.active);
-    const stalledTasks = activeTasks.filter(t => t.startedAtMs > 0 && nowMs - t.startedAtMs >= stallMs);
+    const stalledTasks = activeTasks
+      .filter(t => t.startedAtMs > 0 && nowMs - t.startedAtMs >= stallMs)
+      .sort((a, b) => b.elapsedMs - a.elapsedMs);
 
     const sessionApprovals = phase === "awaiting_approval" || (!phase && !turnEnded)
       ? extractPendingApprovals(mergedSession, view, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
@@ -2013,7 +2009,7 @@ export async function activate(ctx) {
       }
     }
 
-    let partialErrors = 0;
+    const partialErrorIds = new Set();
 
     await runWithConcurrency(candidates, MAX_CONCURRENT_VIEWS, async session => {
       if (disposed || seq !== refreshSeq) return;
@@ -2038,7 +2034,10 @@ export async function activate(ctx) {
       );
       if (canReuse) return;
 
-      let view = cached?.view || null;
+      const priorTaskEvents = activityHint?.tasks;
+      if (activityHint) activityHint.tasks = new Map();
+      let view = null;
+      let viewFailed = false;
       const viewFetchStartedAt = Date.now();
       try {
         view = await ctx.core.request("sessions.view", { id: session.id });
@@ -2065,9 +2064,10 @@ export async function activate(ctx) {
         }
       } catch (cause) {
         if (!isCurrent()) return;
-        partialErrors += 1;
+        viewFailed = true;
+        partialErrorIds.add(session.id);
         const latestCached = viewCache.get(session.id);
-        let fallbackView = latestCached?.view || null;
+        let fallbackView = latestCached?.view ? { ...latestCached.view, tasks: undefined } : null;
         const cachedFetchStart = latestCached?.fetchStartedAt || 0;
         if (fallbackView && viewHasActiveApprovals(fallbackView)) {
           const listCleared = parsePendingInteraction(session.raw?.pending_interaction, session.raw?.pendingInteraction).explicitNone
@@ -2098,32 +2098,30 @@ export async function activate(ctx) {
 
       const sessionListIdle = !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
       const sessionConfirmedIdle = session.phase === "idle" || (!session.phase && sessionListIdle);
+      const latestHint = activityById.get(session.id);
+      const eventsDuringView = latestHint?.tasks;
+      if (latestHint) latestHint.tasks = new Map();
       if (sessionConfirmedIdle) {
         tasksCache.delete(session.id);
+        return;
       }
-      const cachedTasks = tasksCache.get(session.id)?.tasks;
-      const hasCachedActiveTasks = Array.isArray(cachedTasks) && cachedTasks.some(t =>
-        t && !t.endedAtMs && ACTIVE_TASK_STATES.has(String(t.status || "").toLowerCase()),
+      const cachedTasks = tasksCache.get(session.id);
+      const hasCachedActiveTasks = cachedTasks?.some(t =>
+        t && t.detached !== false && !(t.ended_at || t.endedAt) && ACTIVE_TASK_STATES.has(String(t.status || "").toLowerCase()),
       );
-      const needTaskProbe = Boolean(
-        !sessionConfirmedIdle && (
-          priority <= 2
-          || (Array.isArray(view?.tasks) && view.tasks.length > 0)
-          || (activityHint?.tasks && activityHint.tasks.size > 0)
-          || hasCachedActiveTasks
-        ),
-      );
-      if (needTaskProbe) {
-        try {
-          const taskResp = await ctx.core.request("tasks.list", { id: session.id });
-          if (!isCurrent()) return;
-          tasksCache.set(session.id, {
-            tasks: normalizeTaskListResponse(taskResp),
-            fetchedAt: Date.now(),
-          });
-        } catch {
-          // Graceful degradation: view.tasks and activity hints still work if tasks.list is unavailable.
-        }
+      const viewTasks = Array.isArray(view?.tasks) ? view.tasks : [];
+      if (priority > 2 && !viewTasks.length && !priorTaskEvents?.size && !eventsDuringView?.size && !hasCachedActiveTasks) return;
+      try {
+        const taskResp = await ctx.core.request("tasks.list", { id: session.id });
+        if (!isCurrent()) return;
+        tasksCache.set(session.id, normalizeTaskListResponse(taskResp));
+      } catch {
+        if (!isCurrent()) return;
+        partialErrorIds.add(session.id);
+        tasksCache.set(session.id, [
+          ...(viewFailed && priorTaskEvents ? priorTaskEvents.values() : viewTasks),
+          ...(eventsDuringView?.values() || []),
+        ]);
       }
     });
 
@@ -2135,7 +2133,7 @@ export async function activate(ctx) {
       if (!liveIds.has(sid)) runningSinceMap.delete(sid);
     }
     updateSessionClassification(liveIds);
-    state.partialErrorCount = partialErrors;
+    state.partialErrorCount = partialErrorIds.size;
     state.error = "";
     state.loading = false;
     state.refreshing = false;
@@ -2143,7 +2141,7 @@ export async function activate(ctx) {
 
     maybeAutoShowHud();
     notifyRender();
-    if (manual && partialErrors === 0) {
+    if (manual && partialErrorIds.size === 0) {
       setNotice("已刷新", "success");
     }
   }
@@ -2158,8 +2156,8 @@ export async function activate(ctx) {
       }
     }
     const tasksById = new Map();
-    for (const [sid, entry] of tasksCache.entries()) {
-      if (Array.isArray(entry?.tasks)) tasksById.set(sid, entry.tasks);
+    for (const [sid, tasks] of tasksCache.entries()) {
+      tasksById.set(sid, tasks);
     }
 
     const classified = classifyCockpitSessions({
@@ -2256,9 +2254,12 @@ export async function activate(ctx) {
 
     if (sessionId) {
       const hint = ensureActivityHint(sessionId, now);
+      const turnId = firstNonEmptyString(event.turn_id, event.turnId);
+      if (type === "turn.ended" && turnId && hint.turnId && turnId !== hint.turnId) return;
       hint.lastActivityMs = now;
 
       if (type === "turn.started") {
+        hint.turnId = turnId;
         hint.turnStartedMs = now;
         hint.turnEndedMs = 0;
         hint.lastError = "";
@@ -3734,7 +3735,7 @@ export async function activate(ctx) {
         bannerNodes.push(el(doc, "div", { class: "ekdp-ck-banner is-warning", role: "status" }, [
           el(doc, "span", {
             class: "ekdp-ck-banner-text",
-            text: `部分对话详情拉取失败（${state.partialErrorCount} 个），已降级显示基础列表状态。`,
+            text: `${state.partialErrorCount} 个对话的详情或任务状态获取失败。`,
           }),
           el(doc, "button", {
             type: "button",

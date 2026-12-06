@@ -494,6 +494,7 @@ export function detectToolLoopAlert({
 
 export function extractRunningTasks(tasksResponse, view = null) {
   const merged = new Map();
+  const detachedById = new Map();
 
   function addRaw(rawList) {
     if (!Array.isArray(rawList)) return;
@@ -501,6 +502,7 @@ export function extractRunningTasks(tasksResponse, view = null) {
       if (!raw || typeof raw !== "object") continue;
       const taskId = String(raw.task_id || raw.taskId || raw.id || "").trim();
       if (!taskId) continue;
+      if (typeof raw.detached === "boolean") detachedById.set(taskId, raw.detached);
       const status = normalizedStatus(raw.status);
       const ended = Boolean(raw.ended_at || raw.endedAt);
       if (ended || (status && TERMINAL_TASK_STATUSES.has(status))) continue;
@@ -540,7 +542,7 @@ export function extractRunningTasks(tasksResponse, view = null) {
   }
   addRaw(view?.tasks);
 
-  return [...merged.values()];
+  return [...merged.values()].filter(task => detachedById.get(task.taskId) !== false);
 }
 
 export function extractSessionLatestTurnMs(view) {

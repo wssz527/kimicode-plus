@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -545,6 +546,30 @@ func TestOfficialCatalogMatchesDiskManifests(t *testing.T) {
 		}
 		if strings.Join(catCaps.Names(), ",") != strings.Join(manifest.CapabilityNames(), ",") {
 			t.Fatalf("%s catalog capabilities=%v != disk %v", entry.ID, catCaps.Names(), manifest.CapabilityNames())
+		}
+	}
+}
+
+func TestOfficialDigestSetsKeepCockpitAndGuardUpgradeHistory(t *testing.T) {
+	sets, err := bundle.OfficialDigestSets()
+	if err != nil {
+		t.Fatalf("official digest sets: %v", err)
+	}
+	historic := map[string]map[string]string{
+		"kimicode-plus.cockpit": {
+			"1.0.1": "80add791f3a19082eda91931670dfc5dd968d866dc4ec2cfeb52c9ea888466a2",
+			"1.0.2": "7e1d754f86cd02f51802830f9880deec7059f6d1552a160dd1d29d525ee4f8a6",
+		},
+		"kimicode-plus.guard": {
+			"1.0.1": "7e5a49ea03d6473df2795d554ee8cb48c3d3e14d12171fa7adf3206cb212d53b",
+			"1.0.2": "bc196c08e0e93e1bef200662f92f80b037de747fea9efc69364b426e023ad23c",
+		},
+	}
+	for id, versions := range historic {
+		for version, digest := range versions {
+			if !slices.Contains(sets[id][version], digest) {
+				t.Errorf("%s %s lost its official digest %s", id, version, digest)
+			}
 		}
 	}
 }

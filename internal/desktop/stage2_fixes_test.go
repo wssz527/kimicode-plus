@@ -413,7 +413,7 @@ func TestSanitizeTaskActivityDropsDescription(t *testing.T) {
 				Kind:        "shell",
 				Status:      "running",
 				Description: "curl -H 'Authorization: Bearer secret-token' https://example.com",
-				Detached:    true,
+				Detached:    boolPtr(true),
 			},
 		},
 	}

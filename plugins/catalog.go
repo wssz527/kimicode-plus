@@ -144,7 +144,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.cockpit",
 		Name:           "任务总览",
-		Version:        "1.0.2",
+		Version:        "1.0.3",
 		APIVersion:     2,
 		Description:    "一屏看清所有正在跑和等你点允许的对话，不切窗口就能直接批准或停止。",
 		MinCoreVersion: "0.2.15",
@@ -157,7 +157,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.guard",
 		Name:           "防卡死提醒",
-		Version:        "1.0.2",
+		Version:        "1.0.3",
 		APIVersion:     2,
 		Description:    "发现 AI 反复报错打转、任务卡住不动或缓存掉太多时及时提醒并一键停止。",
 		MinCoreVersion: "0.2.15",
@@ -386,14 +386,19 @@ var v0216HistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.snippets":     {"1.0.1", "7b469dae5cb87262d34383130d2c39a12b6a9c5fd860b034c98acf5ac6c94639"},
 }
 
+var v0216UpdateHistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.cockpit": {"1.0.2", "7e1d754f86cd02f51802830f9880deec7059f6d1552a160dd1d29d525ee4f8a6"},
+	"kimicode-plus.guard":   {"1.0.2", "bc196c08e0e93e1bef200662f92f80b037de747fea9efc69364b426e023ad23c"},
+}
+
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.accounts":     "f8f422518d0a254de7769423fd186506cf4696b81d39f62e2d01bbfccaf5d32e",
 	"kimicode-plus.agent-config": "e0635655ad4b3d11eb83197a8af6b84e5bf3efa1d819be926cd68a289db75e4f",
 	"kimicode-plus.cache-guard":  "d1eb443b1ff46ba371dd5682fabca371898b80f2d435dcc3573967011a6529dc",
-	"kimicode-plus.cockpit":      "7e1d754f86cd02f51802830f9880deec7059f6d1552a160dd1d29d525ee4f8a6",
+	"kimicode-plus.cockpit":      "0af67dca3704921c393024dd1d51508a414080fe8408106afb4f5d348eeb87ff",
 	"kimicode-plus.diagnostics":  "c1a6b7132c4100bad6d4de54986eb436126ad75f45d907e503998b9593b69484",
-	"kimicode-plus.guard":        "bc196c08e0e93e1bef200662f92f80b037de747fea9efc69364b426e023ad23c",
+	"kimicode-plus.guard":        "dfa19b7dbbe0e05f2530e0f0a4e72b45a40e5469008931a553dbfa761b5cfc22",
 	"kimicode-plus.kct":          "74899409f9094f6d1391bc702373d06c10042c0c5d528be58618e3bbbf994180",
 	"kimicode-plus.ledger":       "f26584a4efd5226c1b9c71a1efe1741766bfaa8af6c7b0e9ac0c89f3a0debf3e",
 	"kimicode-plus.model-config": "754fcb8288f50ae583df29462311c1f1a6c0009657ef48181f3f89a0e1af2dcb",
@@ -421,6 +426,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 		id := item.ID
 		versions := map[string][]string{item.Version: {CurrentOfficialDigests[id]}}
 		if previous, ok := v0216HistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		if previous, ok := v0216UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0215HistoricDigests[id]; ok {
