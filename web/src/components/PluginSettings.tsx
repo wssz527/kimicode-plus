@@ -22,6 +22,7 @@ import {
   type PluginCategoryFilter,
   type PluginStatusFilter,
 } from "../lib/pluginCatalog";
+import { collectPluginUpdateTargets, updatePluginsSequentially, type PluginUpdateBatchResult } from "../lib/pluginUpdates";
 
 export {
   buildCatalogGroups,
@@ -1000,6 +1001,11 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
   const [updatingPluginId, setUpdatingPluginId] = useState<string | null>(null);
+  const [batchUpdateConfirmOpen, setBatchUpdateConfirmOpen] = useState(false);
+  const [batchUpdateRunning, setBatchUpdateRunning] = useState(false);
+  const [batchUpdateProgress, setBatchUpdateProgress] = useState({ completed: 0, total: 0, name: "" });
+  const [batchUpdateResult, setBatchUpdateResult] = useState<PluginUpdateBatchResult | null>(null);
+  const batchUpdateRunningRef = useRef(false);
   const [installingOfficialId, setInstallingOfficialId] = useState<string | null>(null);
   const [officialConfirmId, setOfficialConfirmId] = useState<string | null>(null);
   const [updateConfirmId, setUpdateConfirmId] = useState<string | null>(null);
@@ -1050,7 +1056,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     };
   }, [host]);
 
-  const localOpBusy = action.busy || syncing || featureBusy || Boolean(updatingPluginId) || Boolean(installingOfficialId) || quickBusyIds.length > 0;
+  const localOpBusy = action.busy || syncing || featureBusy || Boolean(updatingPluginId) || batchUpdateRunning || Boolean(installingOfficialId) || quickBusyIds.length > 0;
   const localOpBusyRef = useRef(false);
   localOpBusyRef.current = localOpBusy;
   const reloadPluginsRef = useRef(plugins.reload);
@@ -1100,6 +1106,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   const effectivePluginsData: PluginList | null = plugins.data ?? pluginSettingsCache.list;
   const effectiveUpdates: PluginUpdateStatus | null = updateSnapshot ?? updates.data ?? pluginSettingsCache.updates;
   const updateItems = effectiveUpdates?.items ?? {};
+  const updateOperationsBusy = updatingPluginId !== null || batchUpdateRunning;
 
   const items = useMemo(
     () => effectivePluginsData?.items ?? [],
@@ -1163,7 +1170,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   }
 
   async function checkUpdates() {
-    if (checkingUpdates || updatingPluginId !== null || installingOfficialId !== null) return;
+    if (checkingUpdates || updatingPluginId !== null || batchUpdateRunning || installingOfficialId !== null) return;
     setCheckingUpdates(true);
     setUpdateCheckError(null);
     setQuickError(null);
@@ -1221,6 +1228,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     if (
       installingOfficialId !== null
       || updatingPluginId !== null
+      || batchUpdateRunning
       || checkingUpdates
       || action.busy
       || syncing
@@ -1308,37 +1316,19 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   }
 
   async function applyPluginUpdate(plugin: PluginRecord, update: PluginUpdateItem) {
-    if (updatingPluginId !== null || checkingUpdates || quickBusyRef.current.has(plugin.id) || (detailActive && selected === plugin.id && action.busy)) return;
+    if (updatingPluginId !== null || checkingUpdates || batchUpdateRunningRef.current || quickBusyRef.current.has(plugin.id) || (detailActive && selected === plugin.id && action.busy)) return;
     setUpdatingPluginId(plugin.id);
     setQuickError(null);
     setUpdateCheckError(null);
     setModalError(null);
     action.clearError();
     try {
-      const updated = await api.plugins.update(plugin.id, {
-        expectedVersion: update.latestVersion,
-        confirmCapabilities: true,
-        confirmPrivileged: true,
-      });
-      const syncMessage = await syncPluginHost();
+      const updated = await updateOfficialPlugin(plugin, update);
       setUpdateConfirmId(null);
       setModalError(null);
       const meta = resolveExtensionMeta(updated.id, updated);
-      if (syncMessage) {
-        const message = `已热更新到 v${updated.version}，但界面同步失败：${syncMessage}`;
-        if (selected === plugin.id) setUpdateCheckError(message);
-        else setQuickError(message);
-      } else {
-        showToast(`已将「${meta.displayName}」热更新到 v${updated.version}，无需重启 Kimi Code。`);
-      }
-      plugins.reload();
-      const refreshed = await api.plugins.updates().catch(() => null);
-      if (refreshed) {
-        pluginSettingsCache.updates = refreshed;
-        setUpdateSnapshot(refreshed);
-      } else {
-        updates.reload();
-      }
+      showToast(`已将「${meta.displayName}」热更新到 v${updated.version}，无需重启 Kimi Code。`);
+      await refreshPluginUpdates();
       if (selected === plugin.id) activity.reload();
     } catch (error) {
       const message = errorMessage(error) || "扩展更新失败，已保持原版本。";
@@ -1346,6 +1336,63 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       if (selected === plugin.id) setUpdateCheckError(message);
       else setQuickError(message);
     } finally {
+      setUpdatingPluginId(null);
+    }
+  }
+
+  async function updateOfficialPlugin(plugin: PluginRecord, update: PluginUpdateItem): Promise<PluginRecord> {
+    const updated = await api.plugins.update(plugin.id, {
+      expectedVersion: update.latestVersion,
+      confirmCapabilities: true,
+      confirmPrivileged: true,
+    });
+    const syncMessage = await syncPluginHost();
+    if (syncMessage) throw new Error(`已更新到 v${updated.version}，但界面同步失败：${syncMessage}`);
+    return updated;
+  }
+
+  async function refreshPluginUpdates() {
+    plugins.reload();
+    const refreshed = await api.plugins.updates().catch(() => null);
+    if (refreshed) {
+      pluginSettingsCache.updates = refreshed;
+      setUpdateSnapshot(refreshed);
+    } else {
+      updates.reload();
+    }
+  }
+
+  async function updateAllPlugins(targets: ReturnType<typeof collectPluginUpdateTargets>) {
+    if (batchUpdateRunningRef.current || targets.length === 0) return;
+    batchUpdateRunningRef.current = true;
+    setBatchUpdateRunning(true);
+    setBatchUpdateResult(null);
+    setQuickError(null);
+    setUpdateCheckError(null);
+    setModalError(null);
+    action.clearError();
+    try {
+      const result = await updatePluginsSequentially(targets, async ({ plugin, update }) => {
+        setUpdatingPluginId(plugin.id);
+        try {
+          await updateOfficialPlugin(plugin, update);
+        } finally {
+          setUpdatingPluginId(null);
+        }
+      }, (completed, total, target) => {
+        setBatchUpdateProgress({ completed, total, name: target ? resolveExtensionMeta(target.plugin.id, target.plugin).displayName : "" });
+      });
+      setBatchUpdateResult(result);
+      setBatchUpdateConfirmOpen(false);
+      await refreshPluginUpdates();
+      if (result.failed.length === 0) {
+        showToast(`已完成 ${result.succeeded.length} 个官方扩展更新，无需重启 Kimi Code。`);
+      } else if (result.succeeded.length > 0) {
+        showToast(`已更新 ${result.succeeded.length} 个，${result.failed.length} 个失败；失败原因见下方。`);
+      }
+    } finally {
+      batchUpdateRunningRef.current = false;
+      setBatchUpdateRunning(false);
       setUpdatingPluginId(null);
     }
   }
@@ -1426,6 +1473,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   }
 
   async function run(id: string, kind: "enable" | "disable" | "uninstall", options?: { deleteData?: boolean }) {
+    if (batchUpdateRunningRef.current) return;
     if (kind === "uninstall") {
       const done = await action.run(() => api.plugins.uninstall(id, options));
       if (done) {
@@ -1467,7 +1515,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   /* The list row cannot host a migration panel, so a gated enable lands the user
      on the detail page that owns the confirmation. */
   async function quickToggle(plugin: PluginRecord, next: boolean) {
-    if (!canStartQuickToggle({ pluginId: plugin.id, quickBusyIds: quickBusyRef.current, updatingPluginId })) return;
+    if (batchUpdateRunningRef.current || !canStartQuickToggle({ pluginId: plugin.id, quickBusyIds: quickBusyRef.current, updatingPluginId })) return;
     setQuickError(null);
     markQuickBusy(plugin.id);
     try {
@@ -1894,7 +1942,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
                     setUpdateConfirmId(current.id);
                   }}
                   busy={isUpdatingThis}
-                  disabled={updatingPluginId !== null || checkingUpdates || action.busy || isQuickBusy(current.id)}
+                  disabled={updateOperationsBusy || checkingUpdates || action.busy || isQuickBusy(current.id)}
                 >
                   {isUpdatingThis ? "正在更新…" : `更新到 v${currentUpdate.latestVersion}`}
                 </ActionButton>
@@ -2144,6 +2192,8 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
 
   const coldLoading = (!effectivePluginsData && !plugins.error) || (!effectiveUpdates && !updates.error);
   const availableUpdatesCount = Object.values(updateItems).filter(item => item.updateAvailable).length;
+  const batchUpdateTargets = collectPluginUpdateTargets(items, updateItems);
+  const blockedUpdatesCount = Object.values(updateItems).filter(item => item.updateAvailable && !item.canApply).length;
   const catalogViewModel = buildCatalogGroups({
     installedPlugins: items,
     updateItems,
@@ -2181,11 +2231,27 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
           </div>
         </div>
         <div className="plugins-toolbar-actions">
+          {batchUpdateTargets.length > 0 ? (
+            <button
+              type="button"
+              className="plugins-tool-btn is-primary"
+              data-ekd-update-all="true"
+              onClick={() => {
+                setBatchUpdateResult(null);
+                setModalError(null);
+                setBatchUpdateConfirmOpen(true);
+              }}
+              disabled={checkingUpdates || updateOperationsBusy || installingOfficialId !== null || quickBusyIds.length > 0}
+            >
+              <Icon name="download" size={13} />
+              <span>{batchUpdateRunning ? "批量更新中…" : `全部更新（${batchUpdateTargets.length}）`}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className="plugins-tool-btn"
             onClick={() => void checkUpdates()}
-            disabled={checkingUpdates || updatingPluginId !== null || installingOfficialId !== null}
+            disabled={checkingUpdates || updateOperationsBusy || installingOfficialId !== null}
           >
             <Icon name="refresh" size={13} />
             <span>{checkingUpdates ? "检查中…" : "检查更新"}</span>
@@ -2197,7 +2263,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
             aria-expanded={installOpen}
             title="安装本地增强插件"
             onClick={() => (installOpen ? closeInstall() : setInstallOpen(true))}
-            disabled={safeMode || previewBusy || pickerBusy !== null || action.busy || syncing || updatingPluginId !== null}
+            disabled={safeMode || previewBusy || pickerBusy !== null || action.busy || syncing || updateOperationsBusy}
           >
             <Icon name="plus" size={13} />
             <span>本地安装</span>
@@ -2230,6 +2296,15 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       </div>
 
       {toastBanner}
+      {batchUpdateResult?.failed.length ? (
+        <ErrorNotice
+          message={`${batchUpdateResult.failed.length} 个扩展更新失败：${batchUpdateResult.failed.map(item => {
+            const name = resolveExtensionMeta(item.id, { name: item.name }).displayName;
+            return `${name}：${item.message}`;
+          }).join("；")}`}
+          onDismiss={() => setBatchUpdateResult(null)}
+        />
+      ) : null}
       {updateCheckError ? <ErrorNotice message={updateCheckError} onDismiss={() => setUpdateCheckError(null)} /> : null}
       {autoAttachDialog}
       {updateConfirmModal}
@@ -2425,7 +2500,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
                 icon="download"
                 onClick={() => void checkUpdates()}
                 busy={checkingUpdates}
-                disabled={updatingPluginId !== null || installingOfficialId !== null}
+                disabled={updatingPluginId !== null || installingOfficialId !== null || batchUpdateRunning}
               >
                 检查更新
               </ActionButton>
@@ -2501,7 +2576,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
                                   enabled: Boolean(plugin.enabled),
                                   safeMode,
                                   quickBusyIds,
-                                  updatingPluginId: updatingPluginId ?? installingOfficialId,
+                                  updatingPluginId: updatingPluginId ?? installingOfficialId ?? (batchUpdateRunning ? "batch" : null),
                                   detailBusyForPlugin: detailActive && selected === plugin.id && action.busy,
                                 })}
                                 onChange={next => void quickToggle(plugin, next)}
@@ -2524,7 +2599,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
                             <button
                               type="button"
                               className="plugin-card-link is-update"
-                              disabled={isUpdating || updatingPluginId !== null || installingOfficialId !== null}
+                              disabled={isUpdating || updateOperationsBusy || installingOfficialId !== null}
                               onClick={event => {
                                 event.stopPropagation();
                                 setModalError(null);
@@ -2622,7 +2697,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
                           <button
                             type="button"
                             className="plugin-card-action"
-                            disabled={safeMode || catalogView.blocked || installingOfficialId !== null || updatingPluginId !== null}
+                            disabled={safeMode || catalogView.blocked || installingOfficialId !== null || updateOperationsBusy}
                             title={catalogView.blockedReason ?? `安装「${meta.displayName}」`}
                             onClick={() => {
                               setModalError(null);
@@ -2645,6 +2720,66 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
           ))}
         </div>
       )}
+
+      {batchUpdateConfirmOpen ? (
+        <PluginModal
+          title={`全部更新 ${batchUpdateTargets.length} 个扩展`}
+          subtitle="官方签名 · 一次确认"
+          icon="download"
+          busy={batchUpdateRunning}
+          onClose={() => {
+            if (batchUpdateRunning) return;
+            setBatchUpdateConfirmOpen(false);
+            setModalError(null);
+          }}
+          onConfirm={() => void updateAllPlugins(batchUpdateTargets)}
+          confirmDisabled={batchUpdateRunning || batchUpdateTargets.length === 0}
+          dataAttr={{ "data-ekd-update-all-modal": "true" }}
+        >
+          <p className="plugin-modal-desc">将按顺序更新以下扩展，配置与本地数据会保留，无需逐个点击。</p>
+          <ul className="plugin-batch-update-list">
+            {batchUpdateTargets.map(({ plugin, update }) => {
+              const meta = resolveExtensionMeta(plugin.id, plugin);
+              const active = updatingPluginId === plugin.id;
+              return (
+                <li key={plugin.id} data-ekd-update-all-item={plugin.id}>
+                  <span>{meta.displayName}</span>
+                  <span className="num">v{plugin.version} → v{update.latestVersion}{active ? " · 更新中…" : ""}</span>
+                </li>
+              );
+            })}
+          </ul>
+          {blockedUpdatesCount > 0 ? (
+            <InfoNote tone="warn"><p>另有 {blockedUpdatesCount} 个更新暂不可应用，已跳过，可在对应扩展详情查看原因。</p></InfoNote>
+          ) : null}
+          {batchUpdateRunning ? (
+            <p className="plugin-modal-trust" role="status" aria-live="polite">
+              正在更新 {Math.min(batchUpdateProgress.completed + 1, batchUpdateProgress.total)} / {batchUpdateProgress.total}：{batchUpdateProgress.name}
+            </p>
+          ) : (
+            <p className="plugin-modal-trust">全部通过官方签名接口校验。若某一项失败，其余扩展仍会继续更新，最后统一显示结果。</p>
+          )}
+          {modalError ? <ErrorNotice message={modalError} onDismiss={() => setModalError(null)} /> : null}
+          <div className="plugin-modal-actions">
+            <ActionButton
+              variant="quiet"
+              onClick={() => setBatchUpdateConfirmOpen(false)}
+              disabled={batchUpdateRunning}
+            >
+              取消
+            </ActionButton>
+            <ActionButton
+              variant="primary"
+              icon="download"
+              onClick={() => void updateAllPlugins(batchUpdateTargets)}
+              busy={batchUpdateRunning}
+              disabled={batchUpdateRunning || batchUpdateTargets.length === 0}
+            >
+              {batchUpdateRunning ? "正在更新…" : `确认全部更新（${batchUpdateTargets.length}）`}
+            </ActionButton>
+          </div>
+        </PluginModal>
+      ) : null}
 
       {officialConfirmItem ? (() => {
         const meta = resolveExtensionMeta(officialConfirmItem.pluginId, {

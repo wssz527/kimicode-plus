@@ -453,6 +453,54 @@
   flex: none;
 }
 
+.plugins-tool-btn.is-primary {
+  border-color: var(--ekds-accent, var(--color-accent, #1783ff));
+  background: var(--ekds-accent, var(--color-accent, #1783ff));
+  color: var(--ekds-accent-contrast, #fff);
+}
+
+.plugins-tool-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ekds-accent, var(--color-accent, #1783ff)) 88%, var(--ekds-text, #000));
+}
+
+.plugin-batch-update-list {
+  display: grid;
+  gap: 0;
+  max-height: min(320px, 42vh);
+  margin: 0 0 16px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border-block: 1px solid var(--ekds-line, var(--color-line, rgba(128, 128, 128, 0.28)));
+}
+
+.plugin-batch-update-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+  padding: 9px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.plugin-batch-update-list li + li {
+  border-top: 1px solid var(--ekds-line, var(--color-line, rgba(128, 128, 128, 0.28)));
+}
+
+.plugin-batch-update-list li > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plugin-batch-update-list .num {
+  flex: none;
+  color: var(--ekds-muted, var(--color-text-secondary, #626262));
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
 .plugins-tool-btn {
   position: relative;
   display: inline-flex;
