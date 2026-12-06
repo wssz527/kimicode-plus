@@ -146,6 +146,9 @@ export function createEventPump<Origin>(
       for (const scope of new Set(page.events.map(event => event.scope))) invalidate(scope);
       // Batch bursts of counters while leaving ordinary session events on the normal cadence.
       const activityOnly = peers.length > 0 && page.events.length > 0 && page.events.every(event => event.scope === "activity");
+      const finished = Date.now();
+      const delay = activityOnly ? 250 : finished - started < 50 ? (page.events.length ? 20 : 50) : 0;
+      const nextRetryAt = finished + delay;
       for (const [index, group] of members.entries()) {
         if (!live(group)) continue;
         const granted = index ? page.peerScopes?.[index - 1] : wanted;
@@ -158,8 +161,7 @@ export function createEventPump<Origin>(
         const oldBoot = group.bootId;
         if (page.bootId) group.bootId = page.bootId;
         group.failures = 0;
-        const delay = activityOnly ? 250 : Date.now() - started < 50 ? (page.events.length ? 20 : 50) : 0;
-        group.retryAt = Date.now() + delay;
+        group.retryAt = nextRetryAt;
         if (page.bootId && oldBoot && oldBoot !== page.bootId) {
           group.cursor.clear();
           group.retryAt = 0;

@@ -1178,6 +1178,8 @@ function createSlotEngine(deps) {
       targetTab.setAttribute('aria-selected', 'true');
       pluginHooks.triggerSlotIfAvailable('settings');
       pluginHooks.triggerSlotIfAvailable('settings-slot');
+      if (targetOfficialTab === 'providers') pluginHooks.triggerSlotIfAvailable('provider-form');
+      state.plugins?.syncSlots?.();
       setTimeout(() => ensure(), 40);
       return;
     }

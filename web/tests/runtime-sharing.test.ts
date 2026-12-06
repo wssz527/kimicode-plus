@@ -154,6 +154,37 @@ test("an unauthorized lead poll backs off while the healthy plugin takes over", 
   assert.ok(delivered.every(id => id === "test.healthy"));
 });
 
+test("shared poll keeps all peers coalesced even when clock ticks across member delivery", async t => {
+  const realNow = Date.now;
+  let skewMs = 0;
+  t.mock.method(Date, "now", () => realNow() + skewMs);
+  const polls: { peers: string[]; respond(): void }[] = [];
+  let deliveredCount = 0;
+  const runtime = createPluginRuntime({ slots: {}, request: (path, body) => {
+    if (!path.endsWith("events.poll")) return Promise.resolve({ value: {} });
+    const peers = (body as { params: { peerTokens?: string[] } }).params.peerTokens ?? [];
+    return new Promise(resolve => polls.push({ peers, respond() {
+      resolve({ value: {
+        next: 1,
+        events: [{ sequence: 1, scope: "cache", value: { ok: true } }],
+        peerScopes: peers.map(() => ["cache"]),
+      } });
+    } }));
+  } });
+  t.after(() => runtime.dispose());
+  const ids = Array.from({ length: 10 }, (_, i) => `test.skew${i}`);
+  await Promise.all(ids.map(id => connect(runtime, id, ["metrics:read"], ctx => ctx.events.on("cache", () => {
+    deliveredCount++;
+    if (deliveredCount === 5) skewMs += 60;
+  }))));
+  await until(() => polls.some(poll => poll.peers.length === 9));
+  const first = polls.find(poll => poll.peers.length === 9)!;
+  first.respond();
+  await until(() => deliveredCount === 10);
+  await until(() => polls.some(poll => poll !== first && poll.peers.length === 9));
+  assert.equal(runtime.eventLoops(), 1);
+});
+
 test("theme listeners share one host observer, isolate callbacks, and disconnect with their scopes", async t => {
   const previousObserver = Object.getOwnPropertyDescriptor(globalThis, "MutationObserver");
   let notify!: () => void;
