@@ -52,6 +52,12 @@ type cachedSession struct {
 	turnsRevision           uint64
 	interactions            map[string]NativeInteraction
 	tasks                   map[string]NativeTask
+	tasksKnown              map[string]bool
+	baseState               *sessionState
+	liveForeground          string
+	liveEpoch               uint64
+	ignoreTurnActivity      bool
+	approvals               []NativeApproval
 	agent                   *NativeAgentState
 	todos                   []NativeTodoItem
 	notices                 []NativeNotice
@@ -62,6 +68,7 @@ type cachedSession struct {
 	interactionRevision     uint64
 	liveInteractionsCurrent bool
 	lastActivity            time.Time
+	lastAccess              time.Time
 }
 
 type NativeService struct {
@@ -76,9 +83,12 @@ type NativeService struct {
 	mu                    sync.Mutex
 	nextSessionViewSeq    uint64
 	sessionViewSeq        map[string]uint64
+	sessionReads          map[string]int
+	releasedInteractions  map[string]map[string]NativeInteraction
 	removedTurns          map[string]map[string]bool
 	configSaveMu          sync.Mutex
 	automationMu          sync.Mutex
+	compactionMu          sync.Mutex
 	automationWake        chan struct{}
 	featureMu             sync.Mutex
 	cacheMu               sync.Mutex
@@ -252,7 +262,8 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 	service := &NativeService{automationWake: make(chan struct{}, 1), db: db, kap: kap, bus: NewEventBus(), cwd: cwd, safe: safe, ctx: ctx, cancel: cancel, cache: map[string]cachedSession{}, sessionViewSeq: map[string]uint64{}}
 	service.quota = newQuotaService(service)
 	if kap != nil {
-		kap.SetOnReplayRejected(service.handleReplayRejected)
+		kap.SetOnReplayRejected(service.handleReplayRejectedGens)
+		kap.onDisconnect = service.invalidateConnection
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE automation_intents SET state='unknown',result='核心重启后无法确认原请求结果，不会自动重发',updated_at=? WHERE state IN ('pending','acknowledged') OR (kind='idle_keepalive' AND state='sent')`, storage.SortableTime(time.Now().UTC())); err != nil {
 		cancel()
@@ -327,7 +338,7 @@ func (s *NativeService) UseOnWatchDropped(fn func(kind, sessionID string, agentI
 // WatchActive reports whether the underlying KAP client currently tracks an
 // active subscription for the given session agent or background task.
 func (s *NativeService) WatchActive(kind, sessionID, agentID, taskID string) bool {
-	return s.WatchGen(kind, sessionID, agentID, taskID) != 0
+	return s != nil && s.kap != nil && s.kap.watchActive(kind, sessionID, agentID, taskID)
 }
 
 // WatchGen reports the replay generation of the given subscription (0 when not
@@ -386,6 +397,7 @@ func (s *NativeService) handleReplayRejectedGens(kind, sessionID string, agentID
 		if tid != "" && (curGen == 0 || curGen == droppedGens[aid]) && (droppedGens == nil || storedGen == droppedGens[aid] || storedGen == 0) {
 			delete(s.taskWatchRefs, key)
 			delete(s.taskWatchGens, key)
+			s.clearReleasedTaskLocked(key)
 			droppedAgents = []string{aid}
 			shouldNotify = true
 		}
@@ -463,18 +475,11 @@ func (s *NativeService) handleReplayRejectedGens(kind, sessionID string, agentID
 		}
 	}
 	cb := s.onWatchDropped
-	mainDropped := false
-	for _, aid := range droppedAgents {
-		if aid == "main" {
-			mainDropped = true
-			break
-		}
+	if kind == "session" && len(droppedAgents) > 0 {
+		s.clearReleasedAgentsLocked(sid, droppedAgents)
 	}
 	s.watchMu.Unlock()
 	s.watchOpMu.Unlock()
-	if mainDropped && sid != "" {
-		s.invalidateLiveInteractions(sid)
-	}
 	if shouldNotify && cb != nil {
 		cb(kind, sid, droppedAgents, taskID)
 	}
@@ -637,7 +642,7 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"items": sessions, "total": len(sessions)}, nil
+		return map[string]any{"items": s.projectSessionList(sessions), "total": len(sessions)}, nil
 	case "sessions.view":
 		return s.sessionView(ctx, stringInput(input, "id"))
 	case "sessions.diff":
@@ -786,16 +791,6 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 	case "session.unwatch":
 		id := stringInput(input, "id")
 		s.UnwatchSession(id)
-		// The cache belongs to the session, not to this reader: another pane, a
-		// plugin or automation may still be subscribed, and dropping it here would
-		// make applyFrame discard every later frame for want of a cache entry.
-		// Only a session nobody watches any more is dropped, and the next read
-		// rebuilds it from the official record anyway.
-		if !s.sessionHeld(id) {
-			s.mu.Lock()
-			delete(s.cache, id)
-			s.mu.Unlock()
-		}
 		return map[string]any{"watching": false}, nil
 	case "session.create":
 		return s.createSession(ctx, input)
@@ -1174,7 +1169,7 @@ func (s *NativeService) readSession(ctx context.Context, id string) (cachedSessi
 	if err != nil {
 		return cachedSession{}, err
 	}
-	session, err := mapNativeSession(raw)
+	session, err := decodeNativeSession(raw)
 	if err != nil {
 		return cachedSession{}, err
 	}
@@ -1190,25 +1185,72 @@ func (s *NativeService) readSession(ctx context.Context, id string) (cachedSessi
 			goal = raw
 		}
 	}
-	return cachedSession{session: session, turns: turns, turnsKnown: true, goal: goal, goalKnown: goalKnown}, nil
+	loaded := cachedSession{session: session, turns: turns, turnsKnown: true, goal: goal, goalKnown: goalKnown}
+	reduceSessionState(&loaded)
+	return loaded, nil
 }
 
-// preserveLiveCacheFields carries live-stream-derived fields across HTTP
-// cold-read writebacks because readSession only hydrates session/turns/goal.
-func preserveLiveCacheFields(loaded *cachedSession, prev cachedSession, keepActiveInteractions bool) {
-	loaded.interactionRevision = prev.interactionRevision
-	loaded.liveInteractionsCurrent = prev.liveInteractionsCurrent
-	if keepActiveInteractions {
-		loaded.interactions = prev.interactions
-	} else {
-		loaded.interactions = retainEndedInteractions(prev.interactions)
+func sessionActivityTime(session NativeSession, fallback time.Time) time.Time {
+	if updated, err := time.Parse(time.RFC3339Nano, session.UpdatedAt); err == nil {
+		return updated
 	}
-	loaded.tasks = prev.tasks
-	loaded.agent = prev.agent
-	loaded.todos = prev.todos
-	loaded.notices = prev.notices
-	loaded.turnsError = prev.turnsError
+	return fallback
+}
+
+func (s *NativeService) mergeColdSession(loaded *cachedSession, prev cachedSession, keepLive bool) {
+	loaded.lastAccess = prev.lastAccess
+	loaded.lastActivity = prev.lastActivity
+	loaded.interactionRevision = prev.interactionRevision
 	loaded.turnsRevision = prev.turnsRevision
+	if len(prev.turns) > 0 && !prev.ignoreTurnActivity {
+		last := prev.turns[len(prev.turns)-1]
+		if len(loaded.turns) == 0 && prev.liveForeground == "idle" && terminalTurn(last) && loaded.session.UpdatedAt == prev.session.UpdatedAt {
+			loaded.turns = prev.turns
+		} else if i := len(loaded.turns) - 1; i >= 0 && loaded.turns[i].TurnID == last.TurnID && terminalTurn(last) && !terminalTurn(loaded.turns[i]) {
+			loaded.turns[i] = last
+		}
+	}
+	loaded.interactions = retainEndedInteractions(prev.interactions)
+	loaded.todos, loaded.notices = prev.todos, prev.notices
+	if prev.liveEpoch != 0 && s.kap.connectionEpoch() == prev.liveEpoch {
+		loaded.liveEpoch = prev.liveEpoch
+		loaded.tasks, loaded.tasksKnown = prev.tasks, prev.tasksKnown
+	}
+	if keepLive {
+		if loaded.session.PendingInteraction != "none" {
+			loaded.interactions = prev.interactions
+		}
+		loaded.liveInteractionsCurrent = prev.liveInteractionsCurrent &&
+			(loaded.session.PendingInteraction == "none" || hasActiveLiveInteractions(prev.interactions))
+		if prev.agent != nil && loaded.liveEpoch != 0 {
+			agent := *prev.agent
+			if loaded.session.Model != "" {
+				agent.Model = loaded.session.Model
+			}
+			agent.Status = ""
+			loaded.agent = &agent
+		}
+	}
+}
+
+func (s *NativeService) projectSessionList(sessions []NativeSession) []NativeSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	epoch := s.kap.connectionEpoch()
+	if epoch == 0 {
+		return sessions
+	}
+	for i, session := range sessions {
+		cached := s.cache[session.ID]
+		if cached.liveEpoch != epoch || cached.session.UpdatedAt != "" && cached.session.UpdatedAt != session.UpdatedAt {
+			continue
+		}
+		cached.session = session
+		cached.baseState = stateFromSession(session)
+		reduceSessionState(&cached)
+		sessions[i] = cached.session
+	}
+	return sessions
 }
 
 func (s *NativeService) recordRemovedTurnsLocked(sessionID string, turnIDs []string) {
@@ -1264,109 +1306,139 @@ func (s *NativeService) filterRemovedTurnsLocked(sessionID string, turns []Nativ
 	return filterRemovedTurns(turns, s.removedTurns[sessionID])
 }
 
+func (s *NativeService) beginSessionReadLocked(id string) uint64 {
+	s.nextSessionViewSeq++
+	if s.sessionReads == nil {
+		s.sessionReads = map[string]int{}
+	}
+	s.sessionReads[id]++
+	return s.nextSessionViewSeq
+}
+
+func (s *NativeService) endSessionRead(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessionReads[id] > 1 {
+		s.sessionReads[id]--
+		return
+	}
+	delete(s.sessionReads, id)
+	delete(s.releasedInteractions, id)
+	if _, exists := s.cache[id]; !exists {
+		delete(s.sessionViewSeq, id)
+	}
+}
+
+func (s *NativeService) storeSessionViewSeqLocked(id string, seq uint64) {
+	if s.sessionViewSeq == nil {
+		s.sessionViewSeq = map[string]uint64{}
+	}
+	s.sessionViewSeq[id] = seq
+}
+
+func backfillSession(session *NativeSession, loaded NativeSession) {
+	session.ID = firstNonEmpty(session.ID, loaded.ID)
+	session.Title = firstNonEmpty(session.Title, loaded.Title)
+	session.CWD = firstNonEmpty(session.CWD, loaded.CWD)
+	session.Model = firstNonEmpty(session.Model, loaded.Model)
+	session.UpdatedAt = firstNonEmpty(session.UpdatedAt, loaded.UpdatedAt)
+	session.ParentSessionID = firstNonEmpty(session.ParentSessionID, loaded.ParentSessionID)
+	session.Archived = session.Archived || loaded.Archived
+	session.ArchivedAt = firstNonEmpty(session.ArchivedAt, loaded.ArchivedAt)
+	if session.Metadata == nil {
+		session.Metadata = loaded.Metadata
+	}
+	if session.AgentConfig == nil {
+		session.AgentConfig = loaded.AgentConfig
+	}
+	if session.Usage == nil {
+		session.Usage = loaded.Usage
+	}
+}
+
 func (s *NativeService) sessionView(ctx context.Context, id string) (SessionView, error) {
 	if id == "" {
 		return SessionView{}, errors.New("缺少会话 ID")
 	}
 	s.mu.Lock()
-	s.nextSessionViewSeq++
-	mySeq := s.nextSessionViewSeq
-	startCache := s.cache[id]
-	startRevision := startCache.revision
-	startTurnsRev := startCache.turnsRevision
-	startInteractionRev := startCache.interactionRevision
-	startPending := startCache.session.PendingInteraction
-	startInterLen := len(startCache.interactions)
+	mySeq := s.beginSessionReadLocked(id)
+	start := s.cache[id]
 	s.mu.Unlock()
+	defer s.endSessionRead(id)
 	loaded, err := s.readSession(ctx, id)
 	if err != nil {
 		return SessionView{}, err
 	}
-	held := s.mainAgentHeld(id)
+	return sessionViewFromCache(s.mergeSessionView(id, mySeq, start, loaded)), nil
+}
+
+func (s *NativeService) mergeSessionView(id string, mySeq uint64, start, loaded cachedSession) cachedSession {
+	now := time.Now().UTC()
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	previous, hasPrevious := s.cache[id]
+	if s.sessionViewSeq[id] > mySeq && hasPrevious {
+		previous.lastAccess = now
+		backfillSession(&previous.session, loaded.session)
+		reduceSessionState(&previous)
+		s.cache[id] = previous
+		return previous
+	}
+	loaded.turns = s.filterRemovedTurnsLocked(id, loaded.turns)
 	if s.sessionViewSeq[id] > mySeq {
-		if hasPrevious {
-			s.mu.Unlock()
-			return sessionViewFromCache(previous), nil
+		loaded.interactions = s.releasedInteractions[id]
+		reduceSessionState(&loaded)
+		return loaded
+	}
+	s.storeSessionViewSeqLocked(id, mySeq)
+	held := s.mainAgentHeldLocked(id)
+	disconnected := start.liveEpoch != 0 && previous.liveEpoch == 0
+	if held && !disconnected && previous.revision != start.revision {
+		backfillSession(&previous.session, loaded.session)
+		if previous.baseState == nil || previous.baseState.status == "" {
+			previous.baseState = loaded.baseState
 		}
-		loaded.turns = s.filterRemovedTurnsLocked(id, loaded.turns)
-		s.mu.Unlock()
-		return sessionViewFromCache(loaded), nil
-	}
-	if s.sessionViewSeq == nil {
-		s.sessionViewSeq = map[string]uint64{}
-	}
-	s.sessionViewSeq[id] = mySeq
-	removedTurns := s.removedTurns[id]
-	if held && previous.revision != startRevision && (startRevision > 0 || previous.session.ID != "") {
-		// Live WebSocket frames (turn.started/turn.ended/turns/interaction.*)
-		// advanced the held session while readSession was in flight. Keep the
-		// newer live state intact and only backfill fields live frames may not
-		// have delivered yet (goal, or turns if still empty).
-		changed := false
 		if !previous.goalKnown && loaded.goalKnown {
-			previous.goal = loaded.goal
-			previous.goalKnown = true
-			changed = true
+			previous.goal, previous.goalKnown = loaded.goal, true
 		}
-		if !previous.turnsKnown && len(previous.turns) == 0 && loaded.turnsKnown && len(loaded.turns) > 0 && previous.turnsError == "" {
-			previous.turns = filterRemovedTurns(loaded.turns, removedTurns)
-			previous.turnsKnown = true
-			changed = true
+		if loaded.turnsKnown && previous.turnsRevision == start.turnsRevision {
+			previous.turnsError = ""
+			if !previous.turnsKnown && len(previous.turns) == 0 {
+				previous.turns, previous.turnsKnown = loaded.turns, true
+			}
 		}
-		if changed {
-			s.cache[id] = previous
-		}
-		s.mu.Unlock()
-		return sessionViewFromCache(previous), nil
+		previous.lastAccess = now
+		reduceSessionState(&previous)
+		s.cache[id] = previous
+		return previous
 	}
-	loaded.revision = previous.revision + 1
-	preserveLiveCacheFields(&loaded, previous, true)
-	if len(removedTurns) > 0 {
-		loaded.turns = filterRemovedTurns(loaded.turns, removedTurns)
-	}
-	if previous.turnsRevision != startTurnsRev && len(previous.turns) > 0 {
-		seen := make(map[string]bool, len(loaded.turns))
-		for _, turn := range loaded.turns {
-			seen[turn.TurnID] = true
-		}
-		for _, turn := range previous.turns {
-			if !seen[turn.TurnID] && !removedTurns[turn.TurnID] {
-				loaded.turns = append(loaded.turns, turn)
-				seen[turn.TurnID] = true
+	s.mergeColdSession(&loaded, previous, held)
+	if ended := s.releasedInteractions[id]; len(ended) > 0 {
+		if loaded.interactions == nil {
+			loaded.interactions = ended
+		} else {
+			loaded.interactions = maps.Clone(loaded.interactions)
+			for key, item := range ended {
+				if _, seen := loaded.interactions[key]; !seen {
+					loaded.interactions[key] = item
+				}
 			}
 		}
 	}
-	loaded.lastActivity = time.Now().UTC()
-	liveInteractionAdvanced := previous.interactionRevision != startInteractionRev ||
-		(previous.revision != startRevision && (previous.session.PendingInteraction != startPending || len(previous.interactions) != startInterLen))
-	if liveInteractionAdvanced && held {
-		// A live interaction frame landed while readSession was in flight and the
-		// main agent stream is still held: keep both new pending interactions and
-		// live transitions to "none" so an older HTTP snapshot cannot resurrect an
-		// ended approval or erase a new one. If main was unwatched mid-flight,
-		// fall through to the !held branch so known-ended interactions stay
-		// filtered while any newer HTTP approval can still surface.
-		loaded.liveInteractionsCurrent = true
-		if previous.session.PendingInteraction != "" {
-			loaded.session.PendingInteraction = previous.session.PendingInteraction
-		}
-	} else if loaded.session.PendingInteraction == "none" || loaded.session.PendingInteraction == "" {
-		loaded.interactions = retainEndedInteractions(previous.interactions)
-		if !held {
-			loaded.liveInteractionsCurrent = false
-		}
-	} else if !held {
-		loaded.liveInteractionsCurrent = false
-		loaded.interactions = retainEndedInteractions(previous.interactions)
+	loaded.revision = previous.revision + 1
+	if loaded.lastActivity.IsZero() {
+		loaded.lastActivity = sessionActivityTime(loaded.session, now)
 	}
+	loaded.lastAccess = now
+	reduceSessionState(&loaded)
 	s.cache[id] = loaded
-	s.mu.Unlock()
-	if !hasPrevious || previous.session.UpdatedAt != loaded.session.UpdatedAt || previous.session.MainTurnActive != loaded.session.MainTurnActive {
+	s.pruneSessionCacheLocked(now, nil)
+	if !hasPrevious || previous.session.UpdatedAt != loaded.session.UpdatedAt || previous.session.Phase != loaded.session.Phase {
 		s.wakeAutomation()
 	}
-	return sessionViewFromCache(loaded), nil
+	return loaded
 }
 
 // WatchSession adds one consumer of a session's official event stream. The KAP
@@ -1385,10 +1457,7 @@ func (s *NativeService) ensureSessionCache(id string) bool {
 	s.mu.Lock()
 	_, ok := s.cache[id]
 	if !ok {
-		s.cache[id] = cachedSession{
-			session:      NativeSession{ID: id},
-			lastActivity: time.Now().UTC(),
-		}
+		s.cache[id] = cachedSession{session: NativeSession{ID: id}, lastAccess: time.Now().UTC()}
 	}
 	s.mu.Unlock()
 	return !ok
@@ -1472,12 +1541,10 @@ func (s *NativeService) WatchSessionAgents(id string, agentIDs []string) error {
 			delete(s.agentWatchRefs, id)
 		}
 		s.watchMu.Unlock()
-		if createdCache && !s.sessionHeld(id) {
-			s.mu.Lock()
-			if cur, exists := s.cache[id]; exists && cur.revision == 0 {
-				delete(s.cache, id)
-			}
-			s.mu.Unlock()
+		if createdCache {
+			s.watchMu.Lock()
+			s.clearReleasedAgentsLocked(id, addedAgents)
+			s.watchMu.Unlock()
 		}
 		return err
 	}
@@ -1535,6 +1602,7 @@ func (s *NativeService) UnwatchSessionAgents(id string, agentIDs []string) {
 				delete(agents, aid)
 				if !(aid == "main" && s.internalWatches[id]) {
 					droppedAgents = append(droppedAgents, aid)
+					delete(s.agentWatchGens[id], aid)
 				}
 				released++
 			}
@@ -1550,13 +1618,12 @@ func (s *NativeService) UnwatchSessionAgents(id string, agentIDs []string) {
 			delete(s.watchRefs, id)
 		}
 	}
+	if len(s.agentWatchGens[id]) == 0 {
+		delete(s.agentWatchGens, id)
+	}
 	empty := s.watchRefs[id] == 0 && !s.internalWatches[id]
-	dropMain := false
-	for _, aid := range droppedAgents {
-		if aid == "main" {
-			dropMain = true
-			break
-		}
+	if released > 0 {
+		s.clearReleasedAgentsLocked(id, droppedAgents)
 	}
 	s.watchMu.Unlock()
 	if released == 0 {
@@ -1564,12 +1631,8 @@ func (s *NativeService) UnwatchSessionAgents(id string, agentIDs []string) {
 	}
 	if empty {
 		s.kap.Unwatch(id)
-		s.invalidateLiveInteractions(id)
 	} else if len(droppedAgents) > 0 {
 		s.kap.UnwatchAgents(id, droppedAgents)
-		if dropMain {
-			s.invalidateLiveInteractions(id)
-		}
 	}
 }
 
@@ -1585,6 +1648,7 @@ func (s *NativeService) releaseRef(id string, internal bool) {
 		if s.internalWatches[id] {
 			held = true
 			delete(s.internalWatches, id)
+			delete(s.internalWatchGens, id)
 			if s.agentWatchRefs[id]["main"] == 0 {
 				dropMain = true
 			}
@@ -1609,16 +1673,21 @@ func (s *NativeService) releaseRef(id string, internal bool) {
 		}
 	}
 	empty := s.watchRefs[id] == 0 && !s.internalWatches[id]
+	if dropMain {
+		delete(s.agentWatchGens[id], "main")
+		if len(s.agentWatchGens[id]) == 0 {
+			delete(s.agentWatchGens, id)
+		}
+		s.clearReleasedAgentsLocked(id, []string{"main"})
+	}
 	s.watchMu.Unlock()
 	if !held {
 		return
 	}
 	if empty {
 		s.kap.Unwatch(id)
-		s.invalidateLiveInteractions(id)
 	} else if dropMain {
 		s.kap.UnwatchAgents(id, []string{"main"})
-		s.invalidateLiveInteractions(id)
 	}
 }
 
@@ -1649,6 +1718,7 @@ func (s *NativeService) WatchTask(ctx context.Context, sessionID, agentID, taskI
 	if !first {
 		return nil, nil
 	}
+	createdCache := s.ensureSessionCache(sid)
 	task, err := s.kap.WatchTask(ctx, sid, aid, tid, sinceOffset, tailBytes)
 	if err != nil {
 		s.watchMu.Lock()
@@ -1656,6 +1726,9 @@ func (s *NativeService) WatchTask(ctx context.Context, sessionID, agentID, taskI
 			delete(s.taskWatchRefs, key)
 		} else {
 			s.taskWatchRefs[key] -= 1
+		}
+		if createdCache {
+			s.clearReleasedTaskLocked(key)
 		}
 		s.watchMu.Unlock()
 		return nil, err
@@ -1699,6 +1772,7 @@ func (s *NativeService) UnwatchTask(sessionID, agentID, taskID string) {
 	}
 	delete(s.taskWatchRefs, key)
 	delete(s.taskWatchGens, key)
+	s.clearReleasedTaskLocked(key)
 	s.watchMu.Unlock()
 	s.kap.UnwatchTask(sid, aid, tid)
 }
@@ -1737,9 +1811,13 @@ func (s *NativeService) WatchSessionInternal(id string) error {
 		s.ensureSessionCache(id)
 		return nil
 	}
+	createdCache := s.ensureSessionCache(id)
 	if err := s.kap.Watch(id); err != nil {
 		s.watchMu.Lock()
 		delete(s.internalWatches, id)
+		if createdCache {
+			s.clearReleasedAgentsLocked(id, []string{"main"})
+		}
 		s.watchMu.Unlock()
 		return err
 	}
@@ -1753,7 +1831,6 @@ func (s *NativeService) WatchSessionInternal(id string) error {
 		delete(s.internalWatchGens, id)
 	}
 	s.watchMu.Unlock()
-	s.ensureSessionCache(id)
 	return nil
 }
 
@@ -1797,23 +1874,158 @@ func (s *NativeService) sessionHeld(id string) bool {
 func (s *NativeService) mainAgentHeld(id string) bool {
 	s.watchMu.Lock()
 	defer s.watchMu.Unlock()
-	if s.internalWatches[id] {
+	return s.mainAgentHeldLocked(id)
+}
+
+func (s *NativeService) mainAgentHeldLocked(id string) bool {
+	return s.internalWatches[id] || s.agentWatchRefs[id]["main"] > 0
+}
+
+func (s *NativeService) cacheHeldLocked(id string) bool {
+	if s.watchRefs[id] > 0 || s.internalWatches[id] {
 		return true
 	}
-	if agents := s.agentWatchRefs[id]; agents != nil && agents["main"] > 0 {
-		return true
+	for key := range s.taskWatchRefs {
+		if key.sessionID == id {
+			return true
+		}
 	}
 	return false
 }
 
-func (s *NativeService) invalidateLiveInteractions(id string) {
+func (s *NativeService) deleteSessionCacheLocked(id string) {
+	if s.sessionReads[id] > 0 {
+		if ended := retainEndedInteractions(s.cache[id].interactions); len(ended) > 0 {
+			if s.releasedInteractions == nil {
+				s.releasedInteractions = map[string]map[string]NativeInteraction{}
+			}
+			if saved := s.releasedInteractions[id]; saved != nil {
+				maps.Copy(saved, ended)
+			} else {
+				s.releasedInteractions[id] = ended
+			}
+		}
+	} else {
+		delete(s.sessionViewSeq, id)
+	}
+	delete(s.cache, id)
+}
+
+const (
+	unheldSessionTTL   = 15 * time.Minute
+	unheldSessionLimit = 256
+)
+
+// pruneSessionCacheLocked requires watchMu and mu, in that order.
+func (s *NativeService) pruneSessionCacheLocked(now time.Time, listed map[string]bool) {
+	unheld := make([]string, 0, len(s.cache))
+	for id, cache := range s.cache {
+		if s.cacheHeldLocked(id) || s.sessionReads[id] > 0 {
+			continue
+		}
+		if listed != nil && !listed[id] || !cache.lastAccess.IsZero() && now.Sub(cache.lastAccess) >= unheldSessionTTL {
+			s.deleteSessionCacheLocked(id)
+			continue
+		}
+		unheld = append(unheld, id)
+	}
+	if len(unheld) <= unheldSessionLimit {
+		return
+	}
+	slices.SortFunc(unheld, func(a, b string) int {
+		if order := s.cache[a].lastAccess.Compare(s.cache[b].lastAccess); order != 0 {
+			return order
+		}
+		return strings.Compare(a, b)
+	})
+	for _, id := range unheld[:len(unheld)-unheldSessionLimit] {
+		s.deleteSessionCacheLocked(id)
+	}
+}
+
+func clearMainLiveState(cache *cachedSession) {
+	state := sessionState{status: "idle", activity: "idle", pending: "none"}
+	if cache.baseState != nil {
+		state.lastTurnReason = cache.session.LastTurnReason
+	}
+	if sessionIsArchivedOrDone(cache.session) {
+		state.status = cache.session.Status
+	}
+	cache.baseState = &state
+	cache.agent = nil
+	cache.turnsError = ""
+	cache.liveForeground = ""
+	cache.ignoreTurnActivity = true
+	cache.liveInteractionsCurrent = false
+	cache.interactions = retainEndedInteractions(cache.interactions)
+}
+
+func (s *NativeService) clearReleasedAgentsLocked(id string, agents []string) {
 	s.mu.Lock()
-	if cur, ok := s.cache[id]; ok {
-		cur.liveInteractionsCurrent = false
-		cur.interactions = retainEndedInteractions(cur.interactions)
-		s.cache[id] = cur
+	defer s.mu.Unlock()
+	if !s.cacheHeldLocked(id) {
+		s.deleteSessionCacheLocked(id)
+		return
+	}
+	cache, exists := s.cache[id]
+	if !exists || len(agents) == 0 {
+		return
+	}
+	cache.tasks = maps.Clone(cache.tasks)
+	cache.tasksKnown = maps.Clone(cache.tasksKnown)
+	for _, aid := range agents {
+		delete(cache.tasksKnown, aid)
+		for key, task := range cache.tasks {
+			if taskAgentID(task) == aid {
+				delete(cache.tasks, key)
+			}
+		}
+		if aid == "main" {
+			clearMainLiveState(&cache)
+		}
+	}
+	cache.revision++
+	reduceSessionState(&cache)
+	s.cache[id] = cache
+}
+
+func (s *NativeService) clearReleasedTaskLocked(key watchedTaskKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.cacheHeldLocked(key.sessionID) {
+		s.deleteSessionCacheLocked(key.sessionID)
+		return
+	}
+	if s.agentWatchRefs[key.sessionID][key.agentID] > 0 || key.agentID == "main" && s.internalWatches[key.sessionID] {
+		return
+	}
+	if cache, ok := s.cache[key.sessionID]; ok {
+		cache.tasks = maps.Clone(cache.tasks)
+		delete(cache.tasks, key.taskID)
+		cache.revision++
+		reduceSessionState(&cache)
+		s.cache[key.sessionID] = cache
+	}
+}
+
+func (s *NativeService) invalidateConnection(epoch uint64) {
+	s.mu.Lock()
+	for id, cache := range s.cache {
+		if epoch == 0 || cache.liveEpoch != epoch {
+			continue
+		}
+		clearMainLiveState(&cache)
+		cache.liveEpoch = 0
+		cache.tasks, cache.tasksKnown = nil, nil
+		cache.todos, cache.notices = nil, nil
+		cache.revision++
+		cache.session.UpdatedAt = ""
+		reduceSessionState(&cache)
+		s.cache[id] = cache
+		s.bus.Publish("session:"+id, sessionViewFromCache(cache))
 	}
 	s.mu.Unlock()
+	s.wakeAutomation()
 }
 
 func (s *NativeService) sessionTasks(ctx context.Context, sessionID, statusFilter string) (map[string]any, error) {
@@ -1821,27 +2033,52 @@ func (s *NativeService) sessionTasks(ctx context.Context, sessionID, statusFilte
 	if id == "" {
 		return nil, errors.New("缺少会话 ID")
 	}
+	s.watchMu.Lock()
 	s.mu.Lock()
-	cached, hasCache := s.cache[id]
-	var tasks []NativeTask
-	if hasCache && len(cached.tasks) > 0 {
-		tasks = sortedTasks(cached.tasks)
+	cached := s.cache[id]
+	complete := cached.tasksKnown["main"] && (cached.liveEpoch == 0 || cached.liveEpoch == s.kap.connectionEpoch())
+	for aid := range s.agentWatchRefs[id] {
+		complete = complete && cached.tasksKnown[aid]
+	}
+	for key := range s.taskWatchRefs {
+		if key.sessionID == id {
+			complete = complete && cached.tasksKnown[key.agentID]
+		}
+	}
+	for _, task := range cached.tasks {
+		complete = complete && cached.tasksKnown[taskAgentID(task)]
 	}
 	s.mu.Unlock()
-	if len(tasks) == 0 {
-		if legacy, err := s.kap.LegacySessionTasks(ctx, id, statusFilter); err == nil {
-			tasks = legacy
+	s.watchMu.Unlock()
+	var tasks []NativeTask
+	if complete {
+		tasks = sortedTasks(cached.tasks)
+	} else {
+		legacy, err := s.kap.LegacySessionTasks(ctx, id, statusFilter)
+		if err != nil {
+			return nil, err
 		}
-	}
-	filter := strings.TrimSpace(statusFilter)
-	if filter != "" && len(tasks) > 0 {
-		filtered := make([]NativeTask, 0, len(tasks))
-		for _, task := range tasks {
-			if task.Status == filter {
-				filtered = append(filtered, task)
+		s.mu.Lock()
+		latest := s.cache[id]
+		if latest.liveEpoch != 0 && latest.liveEpoch != s.kap.connectionEpoch() {
+			latest.tasks, latest.tasksKnown = nil, nil
+		}
+		s.mu.Unlock()
+		merged := make(map[string]NativeTask, len(legacy)+len(latest.tasks))
+		for _, task := range legacy {
+			if !latest.tasksKnown[taskAgentID(task)] {
+				merged[task.TaskID] = task
 			}
 		}
-		tasks = filtered
+		for key, task := range latest.tasks {
+			if latest.tasksKnown[taskAgentID(task)] || task != cached.tasks[key] {
+				merged[key] = task
+			}
+		}
+		tasks = sortedTasks(merged)
+	}
+	if filter := strings.TrimSpace(statusFilter); filter != "" {
+		tasks = slices.DeleteFunc(tasks, func(task NativeTask) bool { return task.Status != filter })
 	}
 	if tasks == nil {
 		tasks = []NativeTask{}
@@ -1891,6 +2128,17 @@ func (s *NativeService) stopSessionTask(ctx context.Context, sessionID, agentID,
 	}
 	legacy, legacyErr := s.kap.LegacyCancelTask(ctx, sid, tid)
 	if legacyErr == nil {
+		s.mu.Lock()
+		if cached, ok := s.cache[sid]; ok {
+			cached.tasks = maps.Clone(cached.tasks)
+			cached.tasksKnown = maps.Clone(cached.tasksKnown)
+			delete(cached.tasks, tid)
+			delete(cached.tasksKnown, aid)
+			cached.revision++
+			reduceSessionState(&cached)
+			s.cache[sid] = cached
+		}
+		s.mu.Unlock()
 		return legacy, nil
 	}
 	return nil, wsErr
@@ -1912,12 +2160,161 @@ func sortedTasks(taskMap map[string]NativeTask) []NativeTask {
 	return out
 }
 
+type sessionState struct {
+	status, activity, pending, lastTurnReason string
+	busy, main                                bool
+}
+
+func stateFromSession(session NativeSession) *sessionState {
+	return &sessionState{
+		status: session.Status, activity: session.Activity, pending: session.PendingInteraction,
+		lastTurnReason: session.LastTurnReason, busy: session.Busy, main: session.MainTurnActive,
+	}
+}
+
+func taskAgentID(task NativeTask) string {
+	return firstNonEmpty(task.AgentID, "main")
+}
+
+func activeTask(task NativeTask) bool {
+	switch task.Status {
+	case "queued", "pending", "running", "stopping":
+		return true
+	}
+	return false
+}
+
+func activeState(status string) bool {
+	return status == "running" || status == "turn"
+}
+
+func terminalTurn(turn NativeTurn) bool {
+	if turn.EndedAt != "" || turn.Outcome != "" || turn.EndReason != "" || turn.Error != nil {
+		return true
+	}
+	switch turn.Status {
+	case "ended", "completed", "failed", "error", "cancelled", "canceled", "interrupted", "aborted":
+		return true
+	}
+	return false
+}
+
+func reduceSessionState(cache *cachedSession) {
+	if cache.baseState == nil {
+		cache.baseState = stateFromSession(cache.session)
+	}
+	base := cache.baseState
+	session := &cache.session
+	background := base.activity == "background" || base.status == "background"
+	if cache.tasksKnown["main"] {
+		background = false
+	}
+	for _, task := range cache.tasks {
+		background = background || activeTask(task)
+	}
+	legacyBusy := base.activity != "" && base.activity != "idle" && !activeState(base.activity) && base.activity != "background"
+	running := base.main || activeState(base.activity) || activeState(base.status) ||
+		(base.busy && !legacyBusy && base.activity != "background" && base.status != "background")
+	reason := base.lastTurnReason
+	turnEnded := false
+	if !cache.ignoreTurnActivity && len(cache.turns) > 0 {
+		last := cache.turns[len(cache.turns)-1]
+		turnEnded = terminalTurn(last)
+		switch {
+		case turnEnded:
+			running = false
+			reason = turnEndState(last)
+		case activeState(last.Status):
+			running = true
+		}
+	}
+	if cache.liveForeground != "" {
+		running = cache.liveForeground == "running"
+	}
+
+	pending := base.pending
+	if cache.liveInteractionsCurrent {
+		pending = "none"
+	}
+	for _, interaction := range cache.interactions {
+		if interaction.Status == "ended" {
+			continue
+		}
+		if interaction.Kind == "approval" || pending == "" || pending == "none" {
+			pending = interaction.Kind
+		}
+	}
+	var approvals []NativeApproval
+	if pending != "none" || hasActiveLiveInteractions(cache.interactions) {
+		approvals = turnApprovalsWithInteractions(cache.turns, cache.interactions, cache.liveInteractionsCurrent)
+	}
+	if approvals == nil {
+		approvals = []NativeApproval{}
+	}
+	if len(approvals) > 0 && pending == "" {
+		pending = "approval"
+	}
+	if len(approvals) == 0 && pending != "none" && len(cache.turns) > 0 && !hasActiveLiveInteractions(cache.interactions) {
+		for _, item := range cache.turns[len(cache.turns)-1].Items {
+			if cache.interactions[item.InteractionID].Status == "ended" || turnEnded && item.Stage == "awaiting_approval" {
+				pending = "none"
+				break
+			}
+		}
+	}
+	cache.approvals = approvals
+	session.PendingInteraction = firstNonEmpty(pending, "none")
+	session.MainTurnActive = running
+	session.Busy = running || background || legacyBusy && !turnEnded && cache.liveForeground == ""
+	session.LastTurnReason = reason
+	session.Status, session.Activity = base.status, base.activity
+	if running {
+		session.Status, session.Activity = "running", "turn"
+		if base.status == "turn" && cache.liveForeground == "" {
+			session.Status = "turn"
+		}
+	} else if background {
+		session.Status, session.Activity = "background", "background"
+	} else if !session.Busy {
+		if session.Status == "" || activeState(session.Status) || session.Status == "background" {
+			session.Status = "idle"
+		}
+		if session.Activity != "" || cache.liveForeground != "" {
+			session.Activity = "idle"
+		}
+	}
+	if cache.agent != nil {
+		agent := *cache.agent
+		agent.Status = "idle"
+		if running {
+			agent.Status = "running"
+		}
+		cache.agent = &agent
+	}
+	switch {
+	case session.PendingInteraction != "none":
+		session.Phase = "awaiting_approval"
+	case running:
+		session.Phase = "running"
+	case background:
+		session.Phase = "background"
+	case cache.turnsError != "" || reason == "failed" || reason == "error" ||
+		(session.Status == "failed" || session.Status == "error") && reason == "":
+		session.Phase = "error"
+	default:
+		session.Phase = "idle"
+	}
+}
+
 func sessionViewFromCache(cache cachedSession) SessionView {
+	if cache.baseState == nil {
+		reduceSessionState(&cache)
+	}
 	messages := []NativeMessage{}
 	turns := make([]NativeTurnMeta, 0, len(cache.turns))
 	for index, turn := range cache.turns {
 		current := turnMessages(turn)
-		if index != len(cache.turns)-1 || !cache.session.MainTurnActive && !cache.session.Busy {
+		if index != len(cache.turns)-1 || !cache.session.MainTurnActive {
 			for i := range current {
 				current[i].Streaming = false
 			}
@@ -1943,19 +2340,11 @@ func sessionViewFromCache(cache cachedSession) SessionView {
 			Retry:        turn.Retry,
 		})
 	}
-	hasActiveLive := hasActiveLiveInteractions(cache.interactions)
-	suppressTurnApprovals := cache.session.PendingInteraction == "none" && !hasActiveLive
-	var approvals []NativeApproval
-	if suppressTurnApprovals {
-		approvals = []NativeApproval{}
-	} else {
-		liveAuthoritative := cache.liveInteractionsCurrent
-		approvals = turnApprovalsWithInteractions(cache.turns, cache.interactions, liveAuthoritative)
-	}
 	return SessionView{
 		Session:    cache.session,
+		Phase:      cache.session.Phase,
 		Messages:   messages,
-		Approvals:  approvals,
+		Approvals:  cache.approvals,
 		Goal:       cache.goal,
 		Turns:      turns,
 		Tasks:      sortedTasks(cache.tasks),
@@ -2105,6 +2494,9 @@ func turnApprovalsWithInteractions(turns []NativeTurn, interactions map[string]N
 	approvals := []NativeApproval{}
 	seen := map[string]bool{}
 	for _, turn := range turns {
+		if terminalTurn(turn) {
+			continue
+		}
 		for _, item := range turn.Items {
 			if item.Type != "tool_call" || item.InteractionID == "" || item.Status == "ended" || seen[item.InteractionID] {
 				continue
@@ -2251,8 +2643,14 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		return
 	}
 	isSubagent := frame.AgentID != "" && frame.AgentID != "main"
+	s.watchMu.Lock()
+	s.mu.Lock()
+	aid := firstNonEmpty(frame.AgentID, "main")
+	wanted := frame.epoch == 0 || s.agentWatchRefs[frame.SessionID][aid] > 0 ||
+		(aid == "main" && s.internalWatches[frame.SessionID]) ||
+		(frame.Type == "task" && s.taskWatchRefs[watchedTaskKey{frame.SessionID, aid, frame.AsTask().TaskID}] > 0)
+	s.watchMu.Unlock()
 	if isSubagent {
-		s.mu.Lock()
 		frameTurnID := frame.TurnID
 		if frameTurnID == "" {
 			frameTurnID = frame.Turn.TurnID
@@ -2262,10 +2660,10 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			return
 		}
 		if frame.Type == "task" || frame.Type == "task.list" {
-			if cache, ok := s.cache[frame.SessionID]; ok {
+			if cache, ok := s.cache[frame.SessionID]; ok && wanted {
 				applyTaskFrameToCache(&cache, frame)
-				cache.revision++
-				cache.lastActivity = time.Now().UTC()
+				s.recordFrameActivity(&cache, frame)
+				reduceSessionState(&cache)
 				s.cache[frame.SessionID] = cache
 				s.bus.Publish("session:"+frame.SessionID, sessionViewFromCache(cache))
 			}
@@ -2274,7 +2672,6 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		s.mu.Unlock()
 		return
 	}
-	s.mu.Lock()
 	if frame.Type == "turns.removed" {
 		s.recordRemovedTurnsLocked(frame.SessionID, frame.TurnIDs)
 	} else {
@@ -2288,21 +2685,29 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		}
 	}
 	cache, ok := s.cache[frame.SessionID]
-	if ok {
-		cache.revision++
-		cache.lastActivity = time.Now().UTC()
+	if ok && wanted {
+		s.recordFrameActivity(&cache, frame)
 		switch frame.Type {
 		case "turns":
 			cache.turns = s.filterRemovedTurnsLocked(frame.SessionID, frame.Turns)
 			cache.turnsKnown = true
 			cache.turnsRevision++
 			cache.turnsError = ""
+			cache.ignoreTurnActivity = false
 		case "turns.failed":
+			cache.turnsRevision++
 			cache.turnsError = frame.Msg
 			if cache.turnsError == "" {
 				cache.turnsError = fmt.Sprintf("会话内容加载失败（%d）", frame.CodeInt())
 			}
 		case "turn.started", "turn.ended":
+			frame.Turn.TurnID = firstNonEmpty(frame.Turn.TurnID, frame.TurnID)
+			if frame.Type == "turn.started" && frame.Turn.Status == "" {
+				frame.Turn.Status = "running"
+			} else if frame.Type == "turn.ended" && !terminalTurn(frame.Turn) {
+				frame.Turn.Status = "ended"
+			}
+			cache.ignoreTurnActivity = false
 			cache.turns = slices.Clone(cache.turns)
 			cache.turnsKnown = true
 			cache.turnsRevision++
@@ -2330,15 +2735,13 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			if !found {
 				cache.turns = append(cache.turns, frame.Turn)
 			}
-			cache.session.Busy = frame.Type == "turn.started"
-			cache.session.MainTurnActive = cache.session.Busy
-			if frame.Type == "turn.started" {
-				cache.session.Activity = "turn"
-			} else {
-				cache.session.Activity = "idle"
-				cache.session.PendingInteraction = "none"
-				cache.interactions = retainEndedInteractions(cache.interactions)
-				cache.liveInteractionsCurrent = false
+			if cache.turns[len(cache.turns)-1].TurnID == frame.Turn.TurnID {
+				cache.liveForeground = "running"
+				if frame.Type == "turn.ended" {
+					cache.liveForeground = "idle"
+					cache.interactions = retainEndedInteractions(cache.interactions)
+					cache.liveInteractionsCurrent = true
+				}
 			}
 		case "turn.updated":
 			for index := range cache.turns {
@@ -2371,28 +2774,17 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				break
 			}
 		case "interaction":
-			if frame.NativeInteraction.ID != "" {
+			if id := frame.NativeInteraction.ID; id != "" && cache.interactions[id].Status != "ended" {
 				if cache.interactions == nil {
 					cache.interactions = make(map[string]NativeInteraction)
 				} else {
 					cache.interactions = maps.Clone(cache.interactions)
 				}
-				cache.interactions[frame.NativeInteraction.ID] = frame.NativeInteraction
+				interaction := frame.NativeInteraction
+				interaction.turnID = firstNonEmpty(frame.TurnID, frame.Turn.TurnID)
+				cache.interactions[interaction.ID] = interaction
 				cache.interactionRevision++
 				cache.liveInteractionsCurrent = true
-				pendingKind := "none"
-				for _, item := range cache.interactions {
-					if item.Status != "ended" {
-						if item.Kind == "approval" {
-							pendingKind = "approval"
-							break
-						}
-						if item.Kind == "question" {
-							pendingKind = "question"
-						}
-					}
-				}
-				cache.session.PendingInteraction = pendingKind
 			}
 		case "task.list", "task":
 			applyTaskFrameToCache(&cache, frame)
@@ -2402,15 +2794,11 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			if agentState.Model != "" {
 				cache.session.Model = agentState.Model
 			}
-			if agentState.Status != "" {
-				cache.session.Status = agentState.Status
-				if agentState.Status == "running" {
-					cache.session.Busy = true
-					cache.session.MainTurnActive = true
-					cache.session.Activity = "turn"
-				} else if agentState.Status == "idle" {
-					cache.session.MainTurnActive = false
-				}
+			switch {
+			case activeState(agentState.Status) || agentState.Compacting:
+				cache.liveForeground = "running"
+			case agentState.Status == "idle":
+				cache.liveForeground = "idle"
 			}
 		case "context":
 			if frame.ContextTokens != nil {
@@ -2502,10 +2890,14 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			cache.turns = kept
 			cache.turnsKnown = true
 			cache.turnsRevision++
+			if len(kept) == 0 {
+				cache.liveForeground = "idle"
+			}
 		case "goal":
 			cache.goal = frame.Goal
 			cache.goalKnown = true
 		}
+		reduceSessionState(&cache)
 		s.cache[frame.SessionID] = cache
 		s.bus.Publish("session:"+frame.SessionID, sessionViewFromCache(cache))
 	}
@@ -2517,6 +2909,15 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 	s.noteUserMessageFromFrame(frame)
 	if ok && frame.Type == "turn.ended" && frame.Turn.Error != nil && frame.Turn.Error.StatusCode == http.StatusTooManyRequests {
 		s.publishRateLimitedEvent(frame.SessionID)
+	}
+}
+
+func (s *NativeService) recordFrameActivity(cache *cachedSession, frame NativeFrame) {
+	cache.revision++
+	cache.lastActivity = time.Now().UTC()
+	cache.lastAccess = cache.lastActivity
+	if frame.epoch != 0 {
+		cache.liveEpoch = frame.epoch
 	}
 }
 
@@ -2532,12 +2933,14 @@ func applyTaskFrameToCache(cache *cachedSession, frame NativeFrame) {
 	}
 	switch frame.Type {
 	case "task.list":
+		if cache.tasksKnown == nil {
+			cache.tasksKnown = map[string]bool{}
+		} else {
+			cache.tasksKnown = maps.Clone(cache.tasksKnown)
+		}
+		cache.tasksKnown[agentID] = true
 		for id, existing := range cache.tasks {
-			existingAgent := existing.AgentID
-			if existingAgent == "" {
-				existingAgent = "main"
-			}
-			if existingAgent == agentID {
+			if taskAgentID(existing) == agentID {
 				delete(cache.tasks, id)
 			}
 		}

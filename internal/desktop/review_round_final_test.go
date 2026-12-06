@@ -640,17 +640,13 @@ func TestSessionViewMergesLiveNoneAndFiltersUnbackedTurnApproval(t *testing.T) {
 		t.Fatalf("ended live approval resurrected by older HTTP snapshot: pending=%q approvals=%#v", raced.view.Session.PendingInteraction, raced.view.Approvals)
 	}
 
-	// Now suppose a DIFFERENT active live approval ix-new exists while stale turn still lists ix-old.
-	service.mu.Lock()
-	c = service.cache["s-end-race"]
-	c.interactionRevision++
-	c.liveInteractionsCurrent = true
-	c.session.PendingInteraction = "approval"
+	// A new live approval is authoritative over the old tool item in the HTTP turn.
 	liveNew := NativeInteraction{ID: "ix-new", Kind: "approval", Status: "pending"}
 	liveNew.Request.ToolName = "shell"
 	liveNew.Request.Action = "pwd"
-	c.interactions = map[string]NativeInteraction{"ix-new": liveNew}
-	service.cache["s-end-race"] = c
+	service.applyFrame(NativeFrame{Type: "interaction", SessionID: "s-end-race", NativeInteraction: liveNew})
+	service.mu.Lock()
+	c = service.cache["s-end-race"]
 	service.mu.Unlock()
 
 	view2 := sessionViewFromCache(c)
@@ -1056,8 +1052,11 @@ func TestSessionViewUnwatchIntermediateNoneStillSuppressesEndedApproval(t *testi
 		liveInteractionsCurrent: true,
 		revision:                2,
 	}
+	cache := service.cache["s-unwatch-none"]
+	clearMainLiveState(&cache)
+	reduceSessionState(&cache)
+	service.cache["s-unwatch-none"] = cache
 	service.mu.Unlock()
-	service.invalidateLiveInteractions("s-unwatch-none")
 
 	// First HTTP snapshot after unwatch returns pending_interaction: "none".
 	mu.Lock()
@@ -1331,7 +1330,7 @@ func TestSessionViewStaleSnapshotBlockedAfterInterleavedRecoveryScan(t *testing.
 	}
 }
 
-func TestRecoveryColdReadsPreserveLiveFieldsAndBlockStaleTick(t *testing.T) {
+func TestRecoveryColdReadsDiscardStaleRuntimeAndBlockStaleTick(t *testing.T) {
 	ctx := context.Background()
 	tickGate := make(chan struct{})
 	tickReadStarted := make(chan struct{})
@@ -1342,7 +1341,7 @@ func TestRecoveryColdReadsPreserveLiveFieldsAndBlockStaleTick(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/sessions":
 			writeNativeTestEnvelope(w, map[string]any{
-				"sessions": []map[string]any{
+				"items": []map[string]any{
 					{"id": "s-live-fields", "title": "Live", "updated_at": "2026-12-04T10:05:00Z", "status": "idle", "pending_interaction": "none"},
 				},
 			})
@@ -1395,20 +1394,20 @@ func TestRecoveryColdReadsPreserveLiveFieldsAndBlockStaleTick(t *testing.T) {
 	service.mu.Lock()
 	afterDisc := service.cache["s-live-fields"]
 	service.mu.Unlock()
-	if afterDisc.interactionRevision != 7 || len(afterDisc.tasks) != 1 || len(afterDisc.todos) != 1 || len(afterDisc.notices) != 1 || afterDisc.agent == nil || afterDisc.agent.Status != "running" || afterDisc.turnsError != "prev-warn" {
-		t.Fatalf("discoverRateLimitedSessions dropped live-derived fields: intRev=%d tasks=%d todos=%d notices=%d agent=%+v turnsError=%q",
+	if afterDisc.interactionRevision != 7 || len(afterDisc.tasks) != 0 || len(afterDisc.todos) != 1 || len(afterDisc.notices) != 1 || afterDisc.agent != nil || afterDisc.turnsError != "" || afterDisc.session.Phase != "idle" {
+		t.Fatalf("discoverRateLimitedSessions did not reconcile runtime fields: intRev=%d tasks=%d todos=%d notices=%d agent=%+v turnsError=%q",
 			afterDisc.interactionRevision, len(afterDisc.tasks), len(afterDisc.todos), len(afterDisc.notices), afterDisc.agent, afterDisc.turnsError)
 	}
 
-	// 2. refreshAutomationSnapshot must also preserve live-derived fields and interactionRevision.
+	// 2. refreshAutomationSnapshot must produce the same idle state and keep interactionRevision.
 	if _, ok, err := service.refreshAutomationSnapshot(ctx, "s-live-fields", time.Now().UTC()); err != nil || !ok {
 		t.Fatalf("refreshAutomationSnapshot failed: ok=%v err=%v", ok, err)
 	}
 	service.mu.Lock()
 	afterRefresh := service.cache["s-live-fields"]
 	service.mu.Unlock()
-	if afterRefresh.interactionRevision != 7 || len(afterRefresh.tasks) != 1 || len(afterRefresh.todos) != 1 || len(afterRefresh.notices) != 1 || afterRefresh.agent == nil || afterRefresh.agent.Status != "running" || afterRefresh.turnsError != "prev-warn" {
-		t.Fatalf("refreshAutomationSnapshot dropped live-derived fields: intRev=%d tasks=%d todos=%d notices=%d agent=%+v turnsError=%q",
+	if afterRefresh.interactionRevision != 7 || len(afterRefresh.tasks) != 0 || len(afterRefresh.todos) != 1 || len(afterRefresh.notices) != 1 || afterRefresh.agent != nil || afterRefresh.turnsError != "" || afterRefresh.session.Phase != "idle" {
+		t.Fatalf("refreshAutomationSnapshot did not reconcile runtime fields: intRev=%d tasks=%d todos=%d notices=%d agent=%+v turnsError=%q",
 			afterRefresh.interactionRevision, len(afterRefresh.tasks), len(afterRefresh.todos), len(afterRefresh.notices), afterRefresh.agent, afterRefresh.turnsError)
 	}
 

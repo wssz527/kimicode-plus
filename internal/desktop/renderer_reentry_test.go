@@ -517,7 +517,9 @@ const install = new Function(
 	if got.Concurrent.FirstStatus != "removed" || got.Concurrent.SecondStatus != "installed" {
 		t.Fatalf("concurrent install did not supersede stale call: %+v", got.Concurrent)
 	}
-	if got.Concurrent.ActiveObservers != 1 || got.Concurrent.ActiveChannels != 1 || got.Concurrent.MainBridgeCore != "http://127.0.0.1:1002" {
+	// A live host renderer owns two observers: the body childList observer and
+	// the documentElement theme-sync observer; teardown must still reach 0.
+	if got.Concurrent.ActiveObservers != 2 || got.Concurrent.ActiveChannels != 1 || got.Concurrent.MainBridgeCore != "http://127.0.0.1:1002" {
 		t.Fatalf("concurrent install leaked observers/channels or wrong UI: %+v", got.Concurrent)
 	}
 	if got.Concurrent.RevokedCount < 1 {
@@ -526,7 +528,7 @@ const install = new Function(
 	if got.Zombie.ZombieRemoved != 1 || !got.Zombie.UIRestored || !got.Zombie.PluginsRestored || !got.Zombie.BrowserNavRestored || !got.Zombie.EnsuredAgain {
 		t.Fatalf("legacy zombie recovery failed: %+v", got.Zombie)
 	}
-	if got.Zombie.ActiveObservers != 1 || got.Zombie.ActiveChannels != 1 {
+	if got.Zombie.ActiveObservers != 2 || got.Zombie.ActiveChannels != 1 {
 		t.Fatalf("legacy zombie recovery altered active observer/channel counts: %+v", got.Zombie)
 	}
 	if got.Teardown.UnwatchCalls != 1 || got.Teardown.ElapsedMs < 200 || got.Teardown.ElapsedMs > 1200 || got.Teardown.ActiveObservers != 0 || got.Teardown.ActiveChannels != 0 || got.Teardown.ClosedChannels != 1 {

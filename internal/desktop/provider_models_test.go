@@ -2065,3 +2065,99 @@ func TestRoutedProviderModelKeyMatchesExplicitProviderWithoutCrossContamination(
 		t.Fatalf("magpie PUT leaked routed models: provider=%q models=%v", lastPutProvider, lastPutModels)
 	}
 }
+
+func TestModelsListAndProviderWriteShareSlashModelIdentity(t *testing.T) {
+	const provider = "r2-inspect"
+	const model = "openai/gpt"
+	const key = provider + "/" + model
+	store := newOfficialModelStore(map[string]modelConfig{
+		key:                 {Provider: provider, Model: model, MaxContextSize: 32768},
+		provider + "/alias": {Provider: provider, Model: provider + "/alias", MaxContextSize: 8192},
+	})
+	service, _ := newAutomationTestService(t, store.handler())
+	value, err := service.Action(context.Background(), "models.list", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := value.(map[string]any)["items"].([]NativeModel)
+	if len(models) != 2 || models[1].ID != key || models[1].Provider != provider || models[1].Model != model || models[0].Model != "alias" {
+		t.Fatalf("model catalog identities = %+v", models)
+	}
+	for _, inputKey := range []string{models[1].ID, models[1].Model} {
+		updated, err := updateModelAction(t, service, fmt.Sprintf(`{"providerId":%q,"model":%q,"edit":{"max_context_size":65536}}`, models[1].Provider, inputKey))
+		if err != nil || updated.(map[string]any)["key"] != key || savedModel(t, updated).MaxContextSize != 65536 {
+			t.Fatalf("write through %q = %+v, %v", inputKey, updated, err)
+		}
+	}
+}
+
+func TestSaveOfficialProviderFormMergesOrRejectsConcurrentLimitEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name, limits, conflict string
+	}{
+		{name: "untouched form preserves both stored limits", limits: `"max_context_size":8192`},
+		{name: "same edits converge", limits: `"max_context_size":32768,"max_output_size":16384`},
+		{name: "context conflict", limits: `"maxContextSize":65536`, conflict: "max_context_size"},
+		{name: "output conflict", limits: `"max_context_size":8192,"maxOutputSize":4096`, conflict: "max_output_size"},
+		{name: "clearing a changed output conflicts", limits: `"max_context_size":8192,"max_output_size":null`, conflict: "max_output_size"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := int64(16384)
+			store := newOfficialModelStore(map[string]modelConfig{
+				"r2-inspect/alpha": {Provider: "r2-inspect", Model: "alpha", MaxContextSize: 32768, MaxOutputSize: &output},
+			})
+			service, _ := newAutomationTestService(t, store.handler())
+			payload := fmt.Sprintf(`{"providerId":"r2-inspect","expectedOrigin":%q,
+				"payload":{"models":[{"model":"alpha",%s}]},
+				"opening":{"alpha":{"raw":{"max_context_size":8192,"max_output_size":1024}}}}`, service.kap.base, tc.limits)
+			_, err := service.Action(context.Background(), "providers.saveOfficialForm", json.RawMessage(payload))
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			if tc.conflict != "" {
+				var native *NativeError
+				if !errors.As(err, &native) || native.Code != "PROVIDER_MODEL_CONFLICT" || native.Status != http.StatusConflict ||
+					!strings.Contains(native.Message, tc.conflict) || len(store.bodies) != 0 {
+					t.Fatalf("expected a conflict before PUT on %s; got %v and %d writes", tc.conflict, err, len(store.bodies))
+				}
+				return
+			}
+			stored := store.models["r2-inspect/alpha"]
+			if err != nil || len(store.bodies) != 1 || stored.MaxContextSize != 32768 || stored.MaxOutputSize == nil || *stored.MaxOutputSize != output {
+				t.Fatalf("expected both latest limits, got %+v, %v, %v", stored, err, store.bodies)
+			}
+		})
+	}
+}
+
+func TestProviderModelUpdatePinsReadWriteAndVerificationAfterTokenRefresh(t *testing.T) {
+	home := t.TempDir()
+	store := newOfficialModelStore(inspectModels())
+	var getA, putA, callsB atomic.Int32
+	daemonA := kapServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			getA.Add(1)
+		} else if r.Method == http.MethodPut && putA.Add(1) == 1 {
+			if err := os.WriteFile(filepath.Join(home, "server.token"), []byte("tok-refreshed"), 0o600); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		store.handler().ServeHTTP(w, r)
+	})
+	daemonB := kapServer(t, func(w http.ResponseWriter, r *http.Request) {
+		callsB.Add(1)
+		http.NotFound(w, r)
+	})
+	writeInstanceWithHeartbeat(t, home, "a.json", "127.0.0.1", portOf(t, daemonA), 100, "tok-initial")
+	kap := NewKAPClient(home)
+	if base, _, err := kap.endpoint(); err != nil || base != daemonA.URL {
+		t.Fatalf("initial daemon = %q, %v", base, err)
+	}
+	writeInstanceWithHeartbeat(t, home, "b.json", "127.0.0.1", portOf(t, daemonB), 200, "tok-initial")
+	service := &NativeService{kap: kap, bus: NewEventBus()}
+	value, err := updateModelAction(t, service, `{"providerId":"r2-inspect","model":"alpha","edit":{"max_context_size":196608}}`)
+	if err != nil || savedModel(t, value).MaxContextSize != 196608 || getA.Load() != 2 || putA.Load() != 2 || callsB.Load() != 0 {
+		t.Fatalf("update = %v; GET A=%d, PUT A=%d, daemon B=%d", err, getA.Load(), putA.Load(), callsB.Load())
+	}
+}

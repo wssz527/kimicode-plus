@@ -547,6 +547,27 @@ func TestHostUIApplyRollsBackAndReattachesOnReattachFailure(t *testing.T) {
 	if len(versionsCopy) != 3 || versionsCopy[0] != "0.2.15" || versionsCopy[1] != "0.2.16" || versionsCopy[2] != "0.2.15" {
 		t.Fatalf("unexpected reattach version sequence: %v", versionsCopy)
 	}
+
+	mgr.onApplyReattach = func(context.Context) error { return nil }
+	for i := 0; i < 2; i++ {
+		if _, err := mgr.Apply(context.Background()); err != nil {
+			t.Fatalf("offline apply %d: %v", i, err)
+		}
+		previous, err := os.ReadFile(filepath.Join(dataDir, "host-ui", "previous", hostUIManifestAssetName))
+		if err != nil || string(previous) != string(m1) {
+			t.Fatalf("offline apply %d lost the previous bundle: %v", i, err)
+		}
+	}
+	mgr.onApplyReattach = func(context.Context) error {
+		return recordAttachUnlocked(dataDir, &AttachResult{Status: "installed", HostPID: 23})
+	}
+	if _, err := mgr.Apply(context.Background()); err != nil {
+		t.Fatalf("apply with confirmed host binding: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "host-ui", "previous")); !os.IsNotExist(err) {
+		t.Fatalf("previous not cleaned up after host confirmed binding: %v", err)
+	}
+
 }
 
 func TestHostUIApplyAndResetRefuseSymlinkHostUIDir(t *testing.T) {
@@ -571,7 +592,7 @@ func TestHostUIApplyAndResetRefuseSymlinkHostUIDir(t *testing.T) {
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "untouched" {
 		t.Fatalf("Reset traversed symlink and modified outside directory: %v %q", err, data)
 	}
-	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, HostUIAssets{Source: "embedded"}); err == nil {
+	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, &HostUIAssets{Source: "embedded"}); err == nil {
 		t.Fatal("commitActiveBundle must refuse symlinked host-ui parent directory")
 	}
 }
@@ -782,7 +803,7 @@ func TestHostUIRefusesRuntimeAncestorSymlinkSwap(t *testing.T) {
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "precious" {
 		t.Fatalf("ancestor symlink swap allowed Reset to touch victim directory: %v %q", err, data)
 	}
-	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, HostUIAssets{Source: "embedded"}); err == nil {
+	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, &HostUIAssets{Source: "embedded"}); err == nil {
 		t.Fatal("commitActiveBundle must refuse operation after ancestor directory symlink swap")
 	}
 }

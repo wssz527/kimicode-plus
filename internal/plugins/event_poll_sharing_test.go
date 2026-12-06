@@ -82,3 +82,63 @@ func mustMarshalPollScopes(t *testing.T, scopes [][]string) []byte {
 	}
 	return data
 }
+
+func TestSingleEventPollRevalidatesTokenAndGrants(t *testing.T) {
+	metrics, err := ParseCapabilities([]string{CapMetricsRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		validToken bool
+		wantStatus int
+	}{
+		{"revoked token", false, 401},
+		{"revoked grant", true, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Manager{
+				now:     func() time.Time { return time.Unix(0, 0) },
+				entries: map[string]*entry{"reader": {state: StateEnabled, grants: metrics}},
+				tokens:  map[string]string{"reader": "reader-token"},
+			}
+			m.core = &sharedPollCore{poll: func(scopes []string) EventPage {
+				if len(scopes) != 1 || scopes[0] != "cache" {
+					t.Fatalf("poll scopes = %v", scopes)
+				}
+				m.mu.Lock()
+				if tc.validToken {
+					m.entries["reader"].grants = Grants{}
+				} else {
+					delete(m.tokens, "reader")
+				}
+				m.mu.Unlock()
+				return EventPage{Next: 1, Events: []Event{{Sequence: 1, Scope: "cache", Value: "revoked-content"}}}
+			}}
+			req := httptest.NewRequest("POST", "/plugin-runtime/events.poll", strings.NewReader(`{"token":"reader-token","params":{"scopes":["cache"]}}`))
+			req.SetPathValue("action", "events.poll")
+			w := httptest.NewRecorder()
+			m.handleRuntime(w, req)
+			if w.Code != tc.wantStatus || strings.Contains(w.Body.String(), "revoked-content") {
+				t.Fatalf("poll status = %d, body = %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestPluginListReportsCoreCapabilities(t *testing.T) {
+	m := &Manager{safe: func() bool { return false }, updater: newPluginUpdater(UpdateOptions{CoreVersion: "0.2.73"})}
+	defer m.updater.close()
+	w := httptest.NewRecorder()
+	m.handleList(w, httptest.NewRequest("GET", APIPrefix+"/plugins", nil))
+	var list struct {
+		CoreVersion  string
+		CoreFeatures []string
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 200 || list.CoreVersion != "0.2.73" || strings.Join(list.CoreFeatures, ",") != "session.phase,models.slashKey" {
+		t.Fatalf("plugin list = %d, %+v", w.Code, list)
+	}
+}

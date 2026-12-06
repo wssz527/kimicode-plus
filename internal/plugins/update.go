@@ -1574,28 +1574,35 @@ func (m *Manager) clearPendingUpdateFiles(id, dir string) {
 	_ = os.RemoveAll(dir + ".previous")
 }
 
-func (m *Manager) commitPendingOfficialUpdate(id, token string, rev int64, hasRev bool) (committed bool, stale bool) {
+func (m *Manager) commitPendingOfficialUpdate(id, token string, rev int64, hasRev bool) (committed bool, stale bool, err error) {
 	m.installMu.Lock()
 	defer m.installMu.Unlock()
 	m.mu.Lock()
 	item := m.entries[id]
 	if item == nil || !subtleEqual(m.tokens[id], token) || (hasRev && item.revision != rev) {
 		m.mu.Unlock()
-		return false, true
+		return false, true, nil
 	}
 	if item.pendingUpdate == nil {
 		m.mu.Unlock()
-		return false, false
+		return false, false, nil
 	}
 	if !hasRev || rev <= 0 || item.revision != rev || item.pendingUpdate.NewRevision != rev {
 		m.mu.Unlock()
-		return false, true
+		return false, true, nil
 	}
 	dir := item.dir
+	tx := *item.pendingUpdate
+	tx.Phase = "committed"
+	tx.UpdatedAt = storage.SortableTime(m.now())
+	if err := writeUpdateTx(dir, tx); err != nil {
+		m.mu.Unlock()
+		return false, false, apiError(http.StatusServiceUnavailable, "PLUGIN_UPDATE_COMMIT_FAILED", "无法保存插件激活确认，请重试")
+	}
 	item.pendingUpdate = nil
 	m.mu.Unlock()
 	m.clearPendingUpdateFiles(id, dir)
-	return true, false
+	return true, false, nil
 }
 
 func (m *Manager) tryRollbackPendingOfficialUpdateLocked(ctx context.Context, id, token string, rev int64, hasRev bool, detail string) (rolledBack bool, deferred bool, restoredVersion string, state string) {
@@ -1706,7 +1713,7 @@ func (m *Manager) tryRollbackPendingOfficialUpdateLocked(ctx context.Context, id
 // manager startup by cross-checking SQLite's recorded version/digest against
 // the live directory digest and `.previous` backup digest rather than trusting
 // tx.Phase alone (which can lag behind saveRecord across a crash).
-func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *record, dir string, manifest Manifest, grants Grants, state string) (*updateTransaction, Manifest, Grants, string, string) {
+func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *record, dir string, manifest Manifest, grants Grants, state string, revision int64) (*updateTransaction, Manifest, Grants, string, string) {
 	backup := dir + ".previous"
 	_, mainErr := os.Stat(dir)
 	mainOK := mainErr == nil
@@ -1807,6 +1814,12 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 		mainMatchesOld := mainOK && mainDigest != "" && oldExpected != "" && mainDigest == oldExpected
 		backupMatchesOld := backupOK && backupDigest != "" && oldExpected != "" && backupDigest == oldExpected
 		mainMatchesNew := mainOK && mainDigest != "" && newExpected != "" && mainDigest == newExpected
+		if mainMatchesNew {
+			liveRaw, readErr := os.ReadFile(filepath.Join(dir, "plugin.json"))
+			live, parseErr := ParseManifest(liveRaw)
+			mainMatchesNew = readErr == nil && parseErr == nil && live.ID == rec.id && live.Version == rec.version &&
+				(tx.NewVersion == "" || live.Version == tx.NewVersion)
+		}
 
 		if tx.Phase == "rolling_back" {
 			if mainMatchesOld {
@@ -1939,11 +1952,14 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 			// For enabled plugins with a renderer entry, keep `.previous` and
 			// the pending activation transaction until the renderer reports ready
 			// (even if the crash happened between saveRecord and pending_activation).
-			if rec.desired && manifest.Entry.HasActiveEntry() && backupMatchesOld {
-				txCopy := *tx
-				txCopy.Phase = "pending_activation"
-				_ = writeUpdateTx(dir, txCopy)
-				return &txCopy, manifest, grants, state, ""
+			if tx.Phase != "committed" && rec.desired && manifest.Entry.HasActiveEntry() && backupMatchesOld {
+				tx.Phase = "pending_activation"
+				tx.NewRevision = revision
+				tx.UpdatedAt = storage.SortableTime(m.now())
+				if err := writeUpdateTx(dir, *tx); err != nil {
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, "无法保存重启后的插件激活事务："+redact.Text(err.Error()), m.now())
+				}
+				return tx, manifest, grants, state, ""
 			}
 			if backupOK {
 				_ = os.RemoveAll(backup)

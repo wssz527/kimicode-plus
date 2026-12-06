@@ -365,6 +365,9 @@ func (job supervisorJob) replaceAndRestart(stage string, gate *startupGate, rece
 	if err = backupDatabases(job.DataDir, tx.DBBackupDir); err != nil {
 		return job.failTransaction(tx, receipt, fmt.Errorf("无法备份数据库：%w", err))
 	}
+	if err = tx.setPhase(phaseReplacing); err != nil {
+		return job.failTransaction(tx, receipt, fmt.Errorf("无法记录核心替换意图：%w", err))
+	}
 	if err = updateFile(filepath.Join(stage, "binary"), job.Executable, 0o755); err != nil {
 		return job.rollback(tx, gate, receipt, nil, fmt.Errorf("无法安装新版本核心：%w", err))
 	}

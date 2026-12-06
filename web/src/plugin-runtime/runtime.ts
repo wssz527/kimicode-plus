@@ -29,11 +29,13 @@ import {
   type PluginContributes,
   type PluginExecutionMode,
   type PluginIdentity,
+  type PluginHostInfo,
   type PluginModule,
   type PluginNetDownloadInit,
   type PluginNetDownloadResult,
   type PluginTheme,
   type PluginThemeTokens,
+  type ResizeHudResult,
   type RightPanelHandle,
   type RightPanelHost,
   type RuntimeRequest,
@@ -114,6 +116,7 @@ export interface SandboxPluginModuleMeta {
   contributes?: PluginContributes;
   granted: string[];
   title?: string;
+  kitStylesText?: string;
   onFault?: (error: Error) => void;
 }
 
@@ -135,7 +138,7 @@ function mountSandboxSurface(
   title: string,
   frameSource: string,
   granted: readonly string[],
-  explicitOnFault?: (error: Error) => void,
+  meta: SandboxPluginModuleMeta,
 ): Disposable {
   let disposed = false;
   const readyHook = sandboxReadyHooks.get(ctx);
@@ -149,10 +152,11 @@ function mountSandboxSurface(
     theme: () => ctx.ui.theme(),
     context: ctx,
     title,
+    baseStyles: meta.kitStylesText,
     readyTimeoutMs: readyHook?.readyTimeoutMs,
     authorizeUserAction: readyHook?.authorizeUserAction,
     onFault: error => {
-      explicitOnFault?.(error);
+      meta.onFault?.(error);
       sandboxFaultReporters.get(ctx)?.(error);
     },
   });
@@ -202,7 +206,7 @@ export function createSandboxPluginModule(
                 title,
                 frameSource,
                 granted,
-                meta.onFault,
+                meta,
               );
             },
           });
@@ -227,7 +231,7 @@ export function createSandboxPluginModule(
               title,
               frameSource,
               granted,
-              meta.onFault,
+              meta,
             );
           },
         });
@@ -333,7 +337,7 @@ export function createSandboxPluginModule(
                 fallbackTitle,
                 frameSource,
                 granted,
-                meta.onFault,
+                meta,
               );
             },
           });
@@ -405,7 +409,7 @@ export function createSandboxPluginModule(
           `${fallbackTitle} 设置`,
           frameSource,
           granted,
-          meta.onFault,
+          meta,
         );
       },
     }
@@ -419,6 +423,7 @@ export interface RuntimeOptions {
   slots: Partial<Record<SlotName, () => SlotElement | null>>;
   /** Transport for core requests. The runtime never calls fetch directly. */
   request: RuntimeRequest;
+  host?: { version?: string; features?: readonly string[] };
   theme?: () => PluginTheme;
   /** Optional explicit document for headless tests or isolated containers. */
   document?: Document;
@@ -472,7 +477,7 @@ export interface RuntimeOptions {
     closeHud?(pluginId: string): Promise<void>;
     setAlwaysOnTop?(pinned: boolean): Promise<boolean>;
     getAlwaysOnTop?(): Promise<boolean>;
-    resizeHud?(height: number): Promise<void>;
+    resizeHud?(height: number): Promise<ResizeHudResult | void>;
   };
   commandHost?: {
     register(pluginId: string, name: string, token?: string): Promise<unknown>;
@@ -661,6 +666,10 @@ function unwrapActionPayload(result: unknown): Record<string, unknown> | null {
 }
 
 export function createPluginRuntime(options: RuntimeOptions) {
+  const host: PluginHostInfo = Object.freeze({
+    version: options.host?.version ?? "",
+    features: Object.freeze([...new Set(options.host?.features ?? [])]),
+  });
   const hub = new DecorationHub();
   const active = new Map<string, ActivePlugin>();
   const activating = new Map<string, ActivatingEntry>();
@@ -1036,37 +1045,60 @@ export function createPluginRuntime(options: RuntimeOptions) {
     } catch (error) {
       requestPromise = Promise.reject(error);
     }
-    return requestPromise.then(
-      () => {
-        instance.readyInFlight = false;
-        if (!isStillCurrent()) return;
+    const retryOrRollback = (error: unknown) => {
+      instance.readyInFlight = false;
+      if (!isStillCurrent() || instance.readyReported || !instance.readyPending) return;
+      const retryIndex = instance.readyAttempts;
+      if (retryIndex >= readyRetryDelaysMs.length) {
         instance.readyPending = false;
-        instance.readyReported = true;
-        clearReadyRetryTimer(instance);
-      },
-      () => {
-        instance.readyInFlight = false;
-        if (!isStillCurrent() || instance.readyReported || !instance.readyPending) return;
-        const retryIndex = instance.readyAttempts;
-        if (retryIndex >= readyRetryDelaysMs.length) {
-          instance.readyPending = false;
-          return;
-        }
-        instance.readyAttempts = retryIndex + 1;
-        const rawDelay = readyRetryDelaysMs[retryIndex] ?? 1000;
-        const delay = Number.isFinite(rawDelay) && rawDelay >= 0 ? rawDelay : 0;
-        clearReadyRetryTimer(instance);
-        const timer = setTimeout(() => {
-          if (instance.readyRetryTimer === timer) {
-            instance.readyRetryTimer = null;
-          }
+        const code = "PLUGIN_READY_FAILED";
+        const message = "核心未确认插件激活，请回滚未确认的更新";
+        options.onError?.(instance.id, tagErrorWithCode(error, code, message));
+        void Promise.resolve().then(() => {
           if (!isStillCurrent()) return;
-          void flushPendingReady(instance);
-        }, delay);
-        (timer as unknown as { unref?: () => void }).unref?.();
-        instance.readyRetryTimer = timer;
-      },
-    );
+          return options.request("/plugin-runtime/report.error", {
+            token: instance.token,
+            params: { revision: expectedRevision, fatal: true, pendingUpdateOnly: true, code, message },
+          });
+        }).then(result => {
+          if (!isStillCurrent()) return;
+          const payload = unwrapActionPayload(result);
+          return options.onSyncRequired?.(payload?.rolledBack === true ? "rollback" : "ready-failed", payload);
+        }, failure => {
+          if (!isStillCurrent()) return;
+          const retryError = tagErrorWithCode(failure, code, "无法向核心请求回滚，请重试");
+          options.onError?.(instance.id, retryError);
+          if (typeof console !== "undefined") console.warn(`[plugin:${instance.id}] ${code}`, retryError);
+          return options.onSyncRequired?.("ready-failed", failure);
+        }).catch(() => {});
+        return;
+      }
+      instance.readyAttempts = retryIndex + 1;
+      const rawDelay = readyRetryDelaysMs[retryIndex] ?? 1000;
+      const delay = Number.isFinite(rawDelay) && rawDelay >= 0 ? rawDelay : 0;
+      clearReadyRetryTimer(instance);
+      const timer = setTimeout(() => {
+        if (instance.readyRetryTimer === timer) {
+          instance.readyRetryTimer = null;
+        }
+        if (!isStillCurrent()) return;
+        void flushPendingReady(instance);
+      }, delay);
+      (timer as unknown as { unref?: () => void }).unref?.();
+      instance.readyRetryTimer = timer;
+    };
+    return requestPromise.then(result => {
+      const payload = unwrapActionPayload(result);
+      if (payload?.stale === true || (payload?.committed !== true && payload?.recorded !== true)) {
+        retryOrRollback(new Error(payload?.stale === true ? "插件激活 revision 已失效" : "核心未返回插件激活确认"));
+        return;
+      }
+      instance.readyInFlight = false;
+      if (!isStillCurrent()) return;
+      instance.readyPending = false;
+      instance.readyReported = true;
+      clearReadyRetryTimer(instance);
+    }, retryOrRollback);
   }
 
   function reportFailure(
@@ -2071,6 +2103,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
 
     const builtContext: PluginContext = {
       plugin: identity,
+      host,
       redact: createRedactor(),
       core: {
         async request<T = unknown>(action: string, params?: unknown, callOptions?: BridgeCallOptions): Promise<T> {
@@ -2343,7 +2376,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
               ? {
                 async resizeHud(height: number) {
                   await bridge.call("ui.hud");
-                  await options.windowHost!.resizeHud!(height);
+                  return options.windowHost!.resizeHud!(height);
                 },
               }
               : {}),
@@ -2530,7 +2563,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
                 ? {
                   async resizeHud(height: number) {
                     await bridge.call("ui.hud");
-                    await options.windowHost!.resizeHud!(height);
+                    return options.windowHost!.resizeHud!(height);
                   },
                 }
                 : {}),
@@ -2664,6 +2697,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
           id: install.id,
           contributes: install.contributes,
           granted: install.granted,
+          kitStylesText: options.kitStylesText,
         })
         : null;
     const effectiveModule: PluginModule | null = module ?? sandboxBuilt?.module ?? null;

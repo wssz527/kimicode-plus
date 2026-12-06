@@ -76,7 +76,18 @@ export function SettingsWindow({
   // read and this initial read used to hit `contracts.status` twice on mount.
   const onContractsChange = useCallback((next: ContractReport | null) => setContracts(next), []);
 
-  const fallbacks = resolveSettingsFallbacks(contracts?.probes);
+  const [liveProbes, setLiveProbes] = useState<ContractProbe[] | null>(null);
+  useEffect(() => {
+    const onProbes = (event: Event) => setLiveProbes((event as CustomEvent<ContractProbe[]>).detail);
+    window.addEventListener("ekd:settings-probes", onProbes);
+    return () => window.removeEventListener("ekd:settings-probes", onProbes);
+  }, []);
+
+  const fallbacks = resolveSettingsFallbacks(liveProbes ?? contracts?.probes);
+  const hasSlotFallback = Boolean(fallbacks.account || fallbacks.agent || fallbacks.lab || fallbacks.plugins);
+  const onFallbackHost = useCallback((node: HTMLDivElement | null) => {
+    if (node) window.dispatchEvent(new CustomEvent("ekd:settings-slot-fallback-ready"));
+  }, []);
 
   const openPluginsCatalog = useCallback(() => {
     void host.openSettings("plugins-ekd").catch(() => {});
@@ -162,7 +173,9 @@ export function SettingsWindow({
         </section>
       ) : null}
 
-      <div className="ekds-sec ekds-slot-fallback-host" data-ekd-settings-slot-fallback="true" />
+      {hasSlotFallback ? (
+        <div ref={onFallbackHost} className="ekds-sec ekds-slot-fallback-host" data-ekd-settings-slot-fallback="true" />
+      ) : null}
     </div>
   );
 }

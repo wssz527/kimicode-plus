@@ -71,7 +71,9 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     const keyOwner = hasSlash ? key.slice(0, slash) : '';
     const keyModel = hasSlash ? key.slice(slash + 1) : '';
     if (explicitProvider) {
-      const modelId = explicitModel || (keyOwner === explicitProvider && keyModel ? keyModel : key.trim());
+      const modelId = keyOwner === explicitProvider && (!explicitModel || explicitModel === key)
+        ? keyModel
+        : explicitModel || key.trim();
       return { owner: explicitProvider, modelId };
     }
     if (hasSlash) return { owner: keyOwner, modelId: keyModel };
@@ -178,7 +180,12 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     return fallback && Object.hasOwn(obj, fallback) ? obj[fallback] : undefined;
   }
 
-  function wireCapabilitySnapshot(model = {}) {
+  function wireCapabilitySnapshot(model = {}, recordMissingLimits = false) {
+    const limit = (snake, camel) => {
+      const raw = ownField(model, snake, camel);
+      if (Number.isSafeInteger(raw)) return raw;
+      return raw === null || (raw === undefined && recordMissingLimits) ? null : undefined;
+    };
     const rawAdaptive = ownField(model, 'adaptive_thinking', 'adaptiveThinking');
     const rawDefault = ownField(model, 'default_effort', 'defaultEffort');
     const rawOff = ownField(model, 'off_effort', 'offEffort');
@@ -188,6 +195,8 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
       adaptive_thinking: typeof rawAdaptive === 'boolean' ? rawAdaptive : undefined,
       default_effort: typeof rawDefault === 'string' ? rawDefault.trim() : '',
       off_effort: typeof rawOff === 'string' ? rawOff.trim() : '',
+      max_context_size: limit('max_context_size', 'maxContextSize'),
+      max_output_size: limit('max_output_size', 'maxOutputSize'),
     };
   }
 
@@ -199,7 +208,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     }
     const models = new Map();
     for (const [modelId, model] of providerModels(config, providerId)) {
-      models.set(modelId, { raw: wireCapabilitySnapshot(model), merged: null });
+      models.set(modelId, { raw: wireCapabilitySnapshot(model, true), merged: null });
     }
     openingModels.set(providerId, models);
   }
@@ -227,8 +236,8 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     }
     if (pendingFormOpen?.form === form && pendingFormOpen?.table === table) return;
     openingModels.clear();
-    const openingConfig = cloneOpeningConfig(readOfficialConfigSnapshot());
     const openingOrigin = resolveOfficialBase()?.origin || '';
+    const openingConfig = cloneOpeningConfig(readOfficialConfigSnapshot());
     pendingFormOpen = { form, table, openingConfig, openingOrigin, openingCaptured: new Set() };
     if (openingConfig) {
       const openProviderId = resolveProvider(form, openingConfig);
@@ -360,7 +369,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     return excluded;
   }
 
-  function parseOfficialApiRequest(input, init) {
+  function parseOfficialApiRequest(input, init, openingOrigin = '') {
     const method = String(init?.method ?? (input && typeof input === 'object' ? input.method : '') ?? 'GET').toUpperCase();
     const official = resolveOfficialBase();
     if (!official || official.basePath) return null;
@@ -379,7 +388,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
       return null;
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (parsed.origin !== official.origin) return null;
+    if (parsed.origin !== official.origin && parsed.origin !== openingOrigin) return null;
     if (resolveExcludedOrigins().has(parsed.origin)) return null;
     return { method, origin: parsed.origin, pathname: parsed.pathname };
   }
@@ -407,8 +416,8 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
   }
 
   function matchProviderPut(input, init) {
-    if (typeof init?.body !== 'string') return null;
-    const parsed = parseOfficialApiRequest(input, init);
+    const openingOrigin = pendingFormOpen?.form?.isConnected ? pendingFormOpen.openingOrigin : '';
+    const parsed = parseOfficialApiRequest(input, init, openingOrigin);
     if (!parsed || parsed.method !== 'PUT') return null;
     const match = /^\/api\/v1\/providers\/([^/?#]+)$/.exec(parsed.pathname);
     if (!match) return null;
@@ -474,7 +483,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
 
   function createSaveErrorResponse(err) {
     const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 503;
-    const kapCode = Number.isInteger(err?.kapCode) ? err.kapCode : 50300;
+    const kapCode = Number.isInteger(err?.kapCode) ? err.kapCode : status === 409 ? 40900 : 50300;
     const msg = String(err?.message || '无法读取或合并最新增强模型配置，已中止保存，请重试。');
     return createDaemonJsonResponse(status, { code: kapCode, msg, data: null });
   }
@@ -493,8 +502,9 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
 
   async function forwardMergedProviderPut(providerId, expectedOrigin, payload, signal, { preserveCatalogImport = false } = {}) {
     if (signal?.aborted) throw abortReason(signal);
+    if (!preserveCatalogImport) ensureOpeningCapturedForProvider(providerId);
     const activeFormOrigin = pendingFormOpen?.form?.isConnected ? pendingFormOpen.openingOrigin : '';
-    if (!preserveCatalogImport && activeFormOrigin && activeFormOrigin !== expectedOrigin) {
+    if (resolveOfficialBase()?.origin !== expectedOrigin || (!preserveCatalogImport && activeFormOrigin && activeFormOrigin !== expectedOrigin)) {
       return createDaemonJsonResponse(409, {
         code: 40900,
         msg: '当前窗口连接的官方服务实例已变化，请关闭表单后重新打开再保存。',
@@ -502,7 +512,6 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
       });
     }
     if (preserveCatalogImport) openingModels.delete(providerId);
-    else ensureOpeningCapturedForProvider(providerId);
     const requestPayload = {
       providerId,
       expectedOrigin,
@@ -536,17 +545,26 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     return createDaemonJsonResponse(200, { code: 0, msg: '', data: result?.data ?? null });
   }
 
-  function handleFetch(baseFetch, thisArg, input, init) {
+  async function readFetchJSON(input, init, signal) {
+    if (signal?.aborted) throw abortReason(signal);
+    try {
+      if (typeof init?.body === 'string') return JSON.parse(init.body);
+      if (init?.body == null && typeof Request === 'function' && input instanceof Request && input.body && !input.bodyUsed) {
+        return await raceWithSignal(input.clone().json(), signal);
+      }
+    } catch (err) {
+      if (signal?.aborted) throw abortReason(signal);
+    }
+    return null;
+  }
+
+  async function handleFetch(baseFetch, thisArg, input, init) {
+    const signal = init?.signal !== undefined ? init.signal : (input && typeof input === 'object' ? input.signal : null);
     const catalogImport = matchCatalogImportPost(input, init);
     if (catalogImport) {
-      let requestedId = '';
-      if (typeof init?.body === 'string') {
-        try {
-          const parsedBody = JSON.parse(init.body);
-          const candidate = parsedBody?.id || parsedBody?.catalog_id;
-          if (typeof candidate === 'string') requestedId = candidate.trim();
-        } catch {}
-      }
+      const body = await readFetchJSON(input, init, signal);
+      const candidate = body?.id || body?.catalog_id;
+      const requestedId = typeof candidate === 'string' ? candidate.trim() : '';
       return Promise.resolve(baseFetch.call(thisArg, input, init)).then(async res => {
         if (res?.ok && !removed && enabled) {
           let importedId = requestedId;
@@ -568,16 +586,10 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     }
     const matched = matchProviderPut(input, init);
     if (!matched) return baseFetch.call(thisArg, input, init);
-    let payload;
-    try {
-      payload = JSON.parse(init.body);
-    } catch {
-      return baseFetch.call(thisArg, input, init);
-    }
+    const payload = await readFetchJSON(input, init, signal);
     if (!payload || typeof payload !== 'object' || !Array.isArray(payload.models)) {
       return baseFetch.call(thisArg, input, init);
     }
-    const signal = init?.signal !== undefined ? init.signal : (input && typeof input === 'object' ? input.signal : null);
     const preserveCatalogImport = !isEditForm(findForm()) && hasRecentCatalogImport(matched.origin, matched.providerId);
     return forwardMergedProviderPut(matched.providerId, matched.origin, payload, signal, { preserveCatalogImport });
   }

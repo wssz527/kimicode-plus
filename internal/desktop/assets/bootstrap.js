@@ -504,6 +504,96 @@ async function installNativeBootstrap(options) {
     const closedAt = Math.max(state.closeAllEpoch, pluginId ? (state.pluginCloseEpoch.get(pluginId) || 0) : 0);
     return closedAt > openEpoch;
   }
+  const HUD_WIDTH = 376;
+  const HUD_MIN_HEIGHT = 40;
+  const HUD_MAX_HEIGHT = 380;
+  const HUD_BOTTOM_SNAP = 40;
+  const bottomDockedHudPositions = new WeakMap();
+  let latestThemeChange = null;
+
+  function isPluginWindowKind(kind) {
+    return kind.startsWith('plugin:') || kind.startsWith('hud:');
+  }
+  function pluginWindowKind(win) {
+    if (!win || win.isDestroyed()) return undefined;
+    return [...state.windows].find(([kind, candidate]) => candidate === win && isPluginWindowKind(kind))?.[0];
+  }
+  function requirePluginWindow(target) {
+    const win = BrowserWindow.fromWebContents(target);
+    if (target === currentWC || !pluginWindowKind(win)) throw new Error('只有插件窗口和悬浮小窗支持此操作');
+    return win;
+  }
+  function displayWorkArea(display) {
+    const area = display?.workArea;
+    if (area && [area.x, area.y, area.width, area.height].every(Number.isFinite) && area.width > 0 && area.height > 0) return area;
+  }
+  function primaryWorkArea() {
+    try { return displayWorkArea(screen?.getPrimaryDisplay?.()); } catch { return undefined; }
+  }
+  function matchingWorkArea(bounds) {
+    try {
+      const area = displayWorkArea(screen?.getDisplayMatching?.(bounds));
+      if (area) return area;
+    } catch {}
+    return primaryWorkArea();
+  }
+  function clampHudBounds({ x, y, width, height }, area) {
+    if (area) {
+      x = Math.max(area.x, Math.min(x, area.x + area.width - width));
+      y = Math.max(area.y, Math.min(y, area.y + area.height - height));
+    }
+    return { x, y, width, height };
+  }
+  function restoreHudBounds(previous) {
+    const width = HUD_WIDTH;
+    const height = previous?.collapsed === true ? HUD_MIN_HEIGHT : 100;
+    const primary = primaryWorkArea();
+    let areas = [];
+    try { areas = (screen?.getAllDisplays?.() || []).map(displayWorkArea).filter(Boolean); } catch {}
+    if (!areas.length && primary) areas = [primary];
+    const { x, y } = previous || {};
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      let bestArea;
+      let bestOverlap = 0;
+      for (const area of areas) {
+        const overlapWidth = Math.min(x + width, area.x + area.width) - Math.max(x, area.x);
+        const overlapHeight = Math.min(y + height, area.y + area.height) - Math.max(y, area.y);
+        if (overlapWidth < HUD_MIN_HEIGHT || overlapHeight < HUD_MIN_HEIGHT / 2) continue;
+        const overlap = overlapWidth * overlapHeight;
+        if (overlap <= bestOverlap) continue;
+        bestArea = area;
+        bestOverlap = overlap;
+      }
+      if (bestArea) return clampHudBounds({ x, y, width, height }, bestArea);
+    }
+    const area = primary || areas[0];
+    return clampHudBounds({ x: area && area.x + area.width - width - 24, y: area && area.y + area.height - height - 20, width, height }, area);
+  }
+  function rememberHudBounds(kind, { x, y }, collapsed = state.bounds.get(kind)?.collapsed === true) {
+    state.bounds.set(kind, { x, y, collapsed });
+  }
+  function windowBackground(theme) {
+    return theme === 'dark' ? '#121212' : '#ffffff';
+  }
+  const READ_MAIN_THEME_SCRIPT = `(() => {
+    const root = document.documentElement;
+    const configured = root?.dataset?.colorScheme ?? root?.dataset?.theme;
+    if (configured === 'light' || configured === 'dark') return configured;
+    if (root?.classList?.contains('dark') || root?.classList?.contains('theme-dark')) return 'dark';
+    if (root?.classList?.contains('light') || root?.classList?.contains('theme-light')) return 'light';
+    return window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
+  })()`;
+  async function applyPluginWindowTheme(win, theme) {
+    win.setBackgroundColor(windowBackground(theme));
+    await win.webContents.executeJavaScript(`(() => {
+      const theme = ${JSON.stringify(theme)};
+      const root = document.documentElement;
+      root.dataset.colorScheme = theme;
+      root.dataset.ekdpScheme = theme;
+      root.style.colorScheme = theme;
+      window.dispatchEvent(new CustomEvent('ekd:theme-change', { detail: { theme } }));
+    })()`);
+  }
   function openWindow(kind, source = {}) {
     return serializeWindowOp(kind, async () => {
       if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch)) return { opened: false, open: false };
@@ -514,31 +604,17 @@ async function installNativeBootstrap(options) {
         if (hud) notifyHudState(kind, true);
         return { focused: true, open: true };
       }
-      const theme = await requireMainWindow().executeJavaScript('document.documentElement.dataset.colorScheme||"dark"');
+      const themeChangeAtOpen = latestThemeChange;
+      const mainTheme = await requireMainWindow().executeJavaScript(READ_MAIN_THEME_SCRIPT);
       if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch)) return { opened: false, open: false };
+      let theme = latestThemeChange !== themeChangeAtOpen ? latestThemeChange.theme : (mainTheme === 'light' ? 'light' : 'dark');
       const previous = state.bounds.get(kind);
-      const plugin = kind.startsWith('plugin:');
-      const hudWidth = previous?.width || 380;
-      const hudHeight = previous?.height || 100;
-      let hudX = previous?.x;
-      let hudY = previous?.y;
-      if (hud && (typeof hudX !== 'number' || typeof hudY !== 'number')) {
-        try {
-          const wa = screen?.getPrimaryDisplay?.()?.workArea;
-          if (wa && Number.isFinite(wa.width) && Number.isFinite(wa.height)) {
-            hudX = Math.max(wa.x, Math.round(wa.x + wa.width - hudWidth - 20));
-            hudY = Math.max(wa.y, Math.round(wa.y + wa.height - hudHeight - 20));
-          }
-        } catch {}
-      }
       const win = new BrowserWindow(hud ? {
         title: 'KimiCode+ 悬浮小窗',
-        width: hudWidth,
-        height: hudHeight,
-        x: hudX, y: hudY,
-        minWidth: 320, minHeight: 84, maxWidth: 520, maxHeight: 360,
-        show: false, frame: false, alwaysOnTop: true, skipTaskbar: true,
-        autoHideMenuBar: true, backgroundColor: theme === 'dark' ? '#121212' : '#ffffff',
+        ...restoreHudBounds(previous),
+        minWidth: HUD_WIDTH, maxWidth: HUD_WIDTH, minHeight: HUD_MIN_HEIGHT, maxHeight: HUD_MAX_HEIGHT,
+        show: false, frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true,
+        autoHideMenuBar: true, backgroundColor: windowBackground(theme),
         webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
       } : {
         title: 'KimiCode+ 插件',
@@ -546,7 +622,7 @@ async function installNativeBootstrap(options) {
         height: previous?.height || 840,
         x: previous?.x, y: previous?.y,
         minWidth: 400, minHeight: 500,
-        show: false, autoHideMenuBar: true, backgroundColor: theme === 'dark' ? '#121212' : '#ffffff',
+        show: false, autoHideMenuBar: true, backgroundColor: windowBackground(theme),
         webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
       });
       if (hud) {
@@ -559,8 +635,11 @@ async function installNativeBootstrap(options) {
       const contentsId = win.webContents.id;
       let closing = false;
       win.on('close', event => {
-        if (!win.isDestroyed()) state.bounds.set(kind, win.getBounds());
-        if ((!plugin && !hud) || closing) return;
+        if (!win.isDestroyed()) {
+          if (hud) rememberHudBounds(kind, win.getBounds());
+          else state.bounds.set(kind, win.getBounds());
+        }
+        if (!isPluginWindowKind(kind) || closing) return;
         closing = true;
         event.preventDefault();
         void win.webContents.executeJavaScript('window.__ekdNativeUI?.remove()')
@@ -590,7 +669,15 @@ async function installNativeBootstrap(options) {
       win.webContents.on('will-frame-navigate', createWillFrameNavigateGuard(true));
       try {
         await win.loadURL('about:blank');
+        const themeChangeAtBind = latestThemeChange;
+        if (themeChangeAtBind !== themeChangeAtOpen && themeChangeAtBind.theme !== theme) {
+          theme = themeChangeAtBind.theme;
+          win.setBackgroundColor(windowBackground(theme));
+        }
         await bindRenderer(win.webContents, 'plugin', { popout: true, hud, theme, pluginId: source.pluginId, sourceSessionId: source.sourceSessionId || '' });
+        if (!win.isDestroyed() && latestThemeChange !== themeChangeAtBind && latestThemeChange.theme !== theme) {
+          await applyPluginWindowTheme(win, latestThemeChange.theme).catch(() => {});
+        }
       } catch (err) {
         state.channels.delete(contentsId);
         const wasCurrent = state.windows.get(kind) === win;
@@ -626,6 +713,7 @@ async function installNativeBootstrap(options) {
       const config = {
         endpoint: state.endpoint, bridgeKey: key, instanceId, moduleSource: options.moduleSource, cssSource: options.cssSource,
         coreURL: options.windowsMainBridge ? options.coreURL : '',
+        nativeFeatures: ['hud.compact', 'hud.geometry'],
         bundleHash: options.bundleHash || '',
         appVersion: options.reportedApp || app.getVersion(), electron: process.versions.electron,
         surface, ...extra,
@@ -729,42 +817,51 @@ async function installNativeBootstrap(options) {
           state.closeAllEpoch = ++state.windowOpEpoch;
           const allKinds = new Set([...state.windows.keys(), ...state.windowOps.keys()]);
           for (const kind of allKinds) {
-            if (kind.startsWith('hud:') || kind.startsWith('plugin:')) kinds.push(kind);
+            if (isPluginWindowKind(kind)) kinds.push(kind);
           }
         }
         await Promise.all(kinds.map(kind => closePluginWindowKind(kind, kind.startsWith('hud:'))));
         return { closed: kinds.length };
       }
-      case 'window.close': BrowserWindow.fromWebContents(target)?.close(); return {};
+      case 'window.close': requirePluginWindow(target).close(); return {};
       case 'window.setAlwaysOnTop': {
-        const win = BrowserWindow.fromWebContents(target);
-        if (!win) throw new Error('窗口已关闭');
+        const win = requirePluginWindow(target);
         const pinned = Boolean(payload?.pinned);
         win.setAlwaysOnTop(pinned, pinned ? 'floating' : 'normal');
         return { alwaysOnTop: pinned, pinned };
       }
       case 'window.getAlwaysOnTop': {
-        const win = BrowserWindow.fromWebContents(target);
-        if (!win) throw new Error('窗口已关闭');
+        const win = requirePluginWindow(target);
         const pinned = Boolean(win.isAlwaysOnTop());
         return { alwaysOnTop: pinned, pinned };
       }
       case 'window.resizeHud': {
         const win = BrowserWindow.fromWebContents(target);
-        const kind = [...state.windows].find(([, candidate]) => candidate === win)?.[0];
+        const kind = pluginWindowKind(win);
         if (!kind?.startsWith('hud:')) throw new Error('只有悬浮小窗可以调整高度');
         const height = Number(payload?.height);
         if (Number.isNaN(height)) throw new Error('无效的悬浮小窗高度');
-        const nextHeight = Math.round(Math.max(84, Math.min(340, height)));
+        const nextHeight = Math.round(Math.max(HUD_MIN_HEIGHT, Math.min(HUD_MAX_HEIGHT, height)));
         const bounds = win.getBounds();
-        const workArea = screen.getPrimaryDisplay().workArea;
-        const y = Math.min(bounds.y, workArea.y + workArea.height - nextHeight);
-        win.setBounds({ ...bounds, y, height: nextHeight });
-        return { height: nextHeight };
+        const workArea = matchingWorkArea(bounds);
+        const bottomEdge = bounds.y + bounds.height;
+        const dockedPosition = bottomDockedHudPositions.get(win);
+        const bottomDocked = (dockedPosition?.x === bounds.x && dockedPosition.y === bounds.y) || (workArea && (
+          workArea.y + workArea.height - bottomEdge <= HUD_BOTTOM_SNAP || bounds.y + bounds.height / 2 > workArea.y + workArea.height / 2
+        ));
+        const y = bottomDocked ? bottomEdge - nextHeight : bounds.y;
+        const finalBounds = clampHudBounds({ x: bounds.x, y, width: HUD_WIDTH, height: nextHeight }, workArea);
+        // Windows can reset the size constraints for a non-resizable window in setBounds.
+        win.setBounds(finalBounds);
+        if (bottomDocked) bottomDockedHudPositions.set(win, finalBounds);
+        else bottomDockedHudPositions.delete(win);
+        const collapsed = typeof payload?.collapsed === 'boolean' ? payload.collapsed : nextHeight <= HUD_MIN_HEIGHT;
+        rememberHudBounds(kind, finalBounds, collapsed);
+        return { height: nextHeight, bounds: finalBounds };
       }
       case 'window.ensureWidth': {
         const win = BrowserWindow.fromWebContents(target);
-        if (!win) return {};
+        if (!win || pluginWindowKind(win)?.startsWith('hud:')) return {};
         const size = win.getSize(); const width = Math.max(Number(payload.width) || 0, size[0]);
         if (width > size[0]) win.setSize(Math.min(width, 3000), size[1]);
         return {};
@@ -773,6 +870,18 @@ async function installNativeBootstrap(options) {
       case 'host.pickSession': return focusMainWindow().executeJavaScript('window.__ekdNativeUI.pickSession(' + JSON.stringify(payload.exclude || []) + ')');
       case 'host.activateSession': return focusMainWindow().executeJavaScript('window.__ekdNativeUI.activateSession(' + JSON.stringify(payload.id) + ')');
       case 'host.focusMainWindow': focusMainWindow(); return { focused: true };
+      case 'host.themeChanged': {
+        if (target !== mainWindow()) throw new Error('只有主窗口可以同步主题');
+        const { theme } = payload;
+        if (theme !== 'dark' && theme !== 'light') throw new Error('无效的窗口主题');
+        latestThemeChange = { theme };
+        const pending = [];
+        for (const [kind, win] of state.windows) {
+          if (isPluginWindowKind(kind) && !win.isDestroyed()) pending.push(applyPluginWindowTheme(win, theme));
+        }
+        await Promise.allSettled(pending);
+        return {};
+      }
       case 'host.syncOverlayEntries': {
         if (target !== currentWC) return {};
         state.overlayEntries = sanitizeOverlayEntries(payload.entries);

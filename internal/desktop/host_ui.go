@@ -474,7 +474,11 @@ func resolveHostUIAssetsFromRoot(dataRoot *os.Root, coreVersion string, keys map
 		return resolveEmbeddedHostUIAssets("无法打开外部 host-ui 根目录，已回退内嵌版本")
 	}
 	defer hostRoot.Close()
-	activeRoot, err := openVerifiedSubRoot(hostRoot, "active")
+	return resolveHostUIBundle(hostRoot, "active", coreVersion, keys)
+}
+
+func resolveHostUIBundle(hostRoot *os.Root, name, coreVersion string, keys map[string]ed25519.PublicKey) (HostUIAssets, error) {
+	activeRoot, err := openVerifiedSubRoot(hostRoot, name)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return resolveEmbeddedHostUIAssets(readHostUIFailedReason(hostRoot))
@@ -1163,7 +1167,7 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 	if err := m.withHostUIDirLock(func() error {
 		prevResolved, _ = ResolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
 		var commitErr error
-		hadActive, commitErr = m.commitActiveBundle(signedRaw, files, prevResolved)
+		hadActive, commitErr = m.commitActiveBundle(signedRaw, files, &prevResolved)
 		if commitErr != nil {
 			return commitErr
 		}
@@ -1179,7 +1183,9 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 		return m.Status(), err
 	}
 	var reattachErr error
+	var bound bool
 	if m.onApplyReattach != nil {
+		previousAttach := ReadAttachState(m.dataDir)["at"]
 		// Detach from the caller HTTP request context: when hostui.apply is
 		// invoked through the existing host bridge, bootstrap.js closes old bridge
 		// connections while swapping in the new bridge, which cancels the caller's
@@ -1188,6 +1194,10 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 		reattachCtx, reattachCancel := context.WithTimeout(withHostUIApplyReattach(context.WithoutCancel(ctx)), 45*time.Second)
 		reattachErr = m.onApplyReattach(reattachCtx)
 		reattachCancel()
+		state := ReadAttachState(m.dataDir)
+		stamp, _ := state["at"].(string)
+		bound = stamp != "" && stamp != previousAttach && state["status"] == "installed" &&
+			state["corePid"] == float64(corePID(m.dataDir))
 	}
 	// All reattach outcomes share one locked inspection of disk state so a valid
 	// replacement bundle (even one sharing identical asset bytes under a different
@@ -1208,7 +1218,9 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 			return nil
 		}
 		if reattachErr == nil && sameCommitted {
-			m.cleanupPreviousBundle()
+			if bound {
+				m.cleanupPreviousBundle()
+			}
 			return nil
 		}
 		rbFileErr := m.rollbackAndVerifyLocked(hadActive, prevResolved)
@@ -1534,7 +1546,7 @@ func ensureNoSymlinkInRoot(root *os.Root, name string) error {
 	return nil
 }
 
-func (m *HostUIManager) commitActiveBundle(signedRaw []byte, files map[string][]byte, prevResolved HostUIAssets) (bool, error) {
+func (m *HostUIManager) commitActiveBundle(signedRaw []byte, files map[string][]byte, prevResolved *HostUIAssets) (bool, error) {
 	hostRoot, err := m.openSafeHostUIRootLocked(true)
 	if err != nil {
 		return false, err
@@ -1593,26 +1605,42 @@ func (m *HostUIManager) commitActiveBundle(signedRaw []byte, files map[string][]
 		return false, err
 	}
 
-	hadActive := false
+	backup, _ := resolveHostUIBundle(hostRoot, "previous", m.coreVersion, m.keys)
+	keepPrevious := backup.Source == "hot-update"
+	if keepPrevious {
+		*prevResolved = backup
+	}
+	hadActive := keepPrevious
+	retired := "previous"
 	if _, err := hostRoot.Lstat("active"); err == nil {
 		hadActive = true
-		if err := hostRoot.RemoveAll("previous"); err != nil {
+		if keepPrevious {
+			retired = stagingName + "-retired"
+		} else if err := hostRoot.RemoveAll(retired); err != nil {
 			return false, err
 		}
-		if err := hostRoot.Rename("active", "previous"); err != nil {
+		if err := hostRoot.Rename("active", retired); err != nil {
 			return false, err
 		}
+	} else if !os.IsNotExist(err) {
+		return false, err
 	}
 	if err := hostRoot.Rename(stagingName, "active"); err != nil {
 		_ = hostRoot.RemoveAll(stagingName)
 		stagingCleaned = true
+		if retired != "previous" {
+			return false, errors.Join(err, hostRoot.Rename(retired, "active"))
+		}
 		closeHostRoot()
-		if rbErr := m.rollbackAndVerifyLocked(hadActive, prevResolved); rbErr != nil {
+		if rbErr := m.rollbackAndVerifyLocked(hadActive, *prevResolved); rbErr != nil {
 			return false, fmt.Errorf("切换新 host-ui 目录失败（%w），且校验恢复旧目录失败：%v", err, rbErr)
 		}
 		return false, err
 	}
 	stagingCleaned = true
+	if retired != "previous" {
+		_ = hostRoot.RemoveAll(retired)
+	}
 	return hadActive, nil
 }
 

@@ -647,12 +647,12 @@ function resolveHostSettingsSlotTarget(
     plugins: 'dom.settings_plugins',
   };
   const probeId = probeMap[section];
-  const probeDisabled = Boolean(
-    probeId && (evaluation?.byId?.[probeId]?.status === 'disabled' || state.contracts?.byId?.[probeId]?.status === 'disabled'),
-  );
-  const fallbackHost = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-fallback]')
-    || doc.querySelector('[data-ekd-settings-slot-fallback]')
-    || (state.settingsActiveTab === 'kimicode-plus' ? state.settingsBody : null);
+  const probeDisabled = probeId && (evaluation ?? state.contracts)?.byId[probeId]?.status === 'disabled';
+  if (probeDisabled) {
+    const fallbackHost = state.settingsHost?.shadowRoot?.querySelector('[data-ekd-settings-slot-fallback]')
+      ?? doc.querySelector('[data-ekd-settings-slot-fallback]');
+    return fallbackHost ? { container: fallbackHost, anchor: null, fallback: true } : null;
+  }
   if (section === 'cache') {
     const cacheTarget = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-target="cache"], [data-ekd-settings-root="cache"], [data-ekd-section="cache"]')
       || doc.querySelector('[data-ekd-settings-slot-target="cache"], [data-ekd-settings-root="cache"], [data-ekd-section="cache"]')
@@ -661,14 +661,8 @@ function resolveHostSettingsSlotTarget(
       return { container: cacheTarget, anchor: null, fallback: false };
     }
   }
-  if (!probeDisabled && typeof module.resolveSettingsSlotTarget === 'function') {
-    const target = module.resolveSettingsSlotTarget(doc, section, fallbackHost);
-    if (target) return target;
-  }
-  if (fallbackHost) {
-    return { container: fallbackHost, anchor: null, fallback: true };
-  }
-  return null;
+  const target = module.resolveSettingsSlotTarget?.(doc, section);
+  return target?.fallback ? null : target ?? null;
 }
 
 function shouldWatchActiveSession(
@@ -722,6 +716,10 @@ function createSlotEngine(deps) {
   let onConfigSaved = null;
   let onAccountSwitched = null;
   let pluginRefresh = null;
+  const syncSettingsFallback = () => {
+    if (state.contracts && !state.removed) pluginHooks.syncPluginSettingsSlots(state.contracts);
+  };
+  if (options.surface === 'host') window.addEventListener('ekd:settings-slot-fallback-ready', syncSettingsFallback);
 
   const warnedContracts = new Set();
   function contractDegraded(area, error) {
@@ -1874,6 +1872,7 @@ function createSlotEngine(deps) {
     const send = () => {
       state.contractReportTimer = null;
       if (state.removed) return;
+      window.dispatchEvent(new CustomEvent('ekd:settings-probes', { detail: probes }));
       void transport.request('contracts.report', {
         appVersion: options.appVersion || '',
         electron: options.electron || '',
@@ -2236,6 +2235,7 @@ function createSlotEngine(deps) {
         thinkingCheckTimer = null;
       }
       while (legacyZombieTimers.length > 0) clearTimeout(legacyZombieTimers.pop());
+      window.removeEventListener('ekd:settings-slot-fallback-ready', syncSettingsFallback);
       state.observer?.disconnect();
       state.settingsObserver?.disconnect();
       state.settingsObserver = null;
@@ -2674,8 +2674,7 @@ function createPluginHost(deps) {
       entry.hostEl.remove();
       entry.hostEl = null;
     }
-    entry.mountedContainer = null;
-    entry.mountedFallback = null;
+    entry.mountedTarget = null;
   }
 
   function mountSettingsSlotEntry(
@@ -2692,8 +2691,10 @@ function createPluginHost(deps) {
     if (
       entry.hostEl
       && entry.hostEl.isConnected
-      && entry.mountedContainer === target.container
-      && entry.mountedFallback === Boolean(target.fallback)
+      && entry.mountedTarget?.container === target.container
+      && entry.mountedTarget.anchor === target.anchor
+      && entry.mountedTarget.fallback === target.fallback
+      && entry.hostEl.parentElement === (target.anchor?.parentElement ?? target.container)
     ) {
       return;
     }
@@ -2714,8 +2715,7 @@ function createPluginHost(deps) {
     const childScope = localScope();
     entry.hostEl = hostEl;
     entry.scope = childScope;
-    entry.mountedContainer = target.container;
-    entry.mountedFallback = Boolean(target.fallback);
+    entry.mountedTarget = target;
     const propagate = Boolean(mountOpts?.propagateError);
     const isFirstMount = !entry.hasRenderedOnce;
     try {
@@ -2796,8 +2796,7 @@ function createPluginHost(deps) {
         faultIdentity,
         hostEl: null,
         scope: null,
-        mountedContainer: null,
-        mountedFallback: null,
+        mountedTarget: null,
         hasRenderedOnce: false,
         disposed: false,
         dispose() {
@@ -3094,7 +3093,7 @@ function createPluginHost(deps) {
     resizeHud: async (height) => {
       const next = Number(height);
       if (!Number.isFinite(next) || next <= 0) return;
-      await transport.request('window.resizeHud', { height: Math.round(next) });
+      return transport.request('window.resizeHud', { height: Math.round(next) });
     },
   };
   const pluginCommandHost = {
@@ -3384,6 +3383,10 @@ function createPluginHost(deps) {
         slots: pluginSlots,
         request: pluginRequest,
         kitStylesText: module.UI_KIT_STYLES,
+        host: {
+          version: list?.coreVersion,
+          features: [...new Set([...(list?.coreFeatures ?? []), ...(options.nativeFeatures ?? [])])],
+        },
         surface: options.surface === 'plugin' ? 'popout' : 'host',
         instanceId: options.instanceId,
         activationTimeoutMs,
@@ -4367,6 +4370,18 @@ async function installNativeRenderer(options) {
     disposePluginHost: () => pluginHostRef?.dispose(),
   };
 
+  function applyStandaloneTheme(theme) {
+    const scheme = theme === 'light' ? 'light' : 'dark';
+    const root = document.documentElement;
+    root.dataset.colorScheme = scheme;
+    root.dataset.ekdpScheme = scheme;
+    root.style.colorScheme = scheme;
+  }
+
+  if (options.surface === 'plugin' || options.surface === 'settings') {
+    applyStandaloneTheme(options.theme);
+  }
+
   const slotEngine = createSlotEngine({
     options,
     bridge,
@@ -4411,7 +4426,12 @@ async function installNativeRenderer(options) {
     refreshOfficialAuth,
   } = slotEngine;
 
-  state.remove = slotEngine.createRemove();
+  const remove = slotEngine.createRemove();
+  const stopThemeSync = syncWindowTheme(options.surface, transport.request);
+  state.remove = async () => {
+    stopThemeSync();
+    await remove();
+  };
   session.setActiveRemove(state.remove);
   if (isStale()) {
     await state.remove();
@@ -4465,14 +4485,43 @@ async function installNativeRenderer(options) {
   document.addEventListener('click', settingsTabClick, true);
   document.addEventListener('scroll', settingsScroll, true);
 
-  function applyStandaloneTheme(theme) {
-    const scheme = theme === 'light' ? 'light' : 'dark';
-    document.documentElement.dataset.colorScheme = scheme;
-    document.documentElement.style.colorScheme = scheme;
+  function syncWindowTheme(surface, request) {
+    if (surface === 'plugin') {
+      const onThemeChange = (event) => {
+        const theme = (event).detail?.theme;
+        if (theme === 'light' || theme === 'dark') applyStandaloneTheme(theme);
+      };
+      window.addEventListener('ekd:theme-change', onThemeChange);
+      return () => window.removeEventListener('ekd:theme-change', onThemeChange);
+    }
+    if (surface !== 'host') return () => {};
+
+    const root = document.documentElement;
+    const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const readTheme = () => {
+      const configured = root.dataset?.colorScheme ?? root.dataset?.theme;
+      if (configured === 'light' || configured === 'dark') return configured;
+      if (root.classList?.contains('dark') || root.classList?.contains('theme-dark')) return 'dark';
+      if (root.classList?.contains('light') || root.classList?.contains('theme-light')) return 'light';
+      return systemTheme?.matches ? 'dark' : 'light';
+    };
+    let previousTheme = readTheme();
+    const onThemeChange = () => {
+      const theme = readTheme();
+      if (theme === previousTheme) return;
+      previousTheme = theme;
+      void request('host.themeChanged', { theme }).catch(() => {});
+    };
+    const observer = new MutationObserver(onThemeChange);
+    observer.observe(root, { attributes: true, attributeFilter: ['data-color-scheme', 'data-theme', 'class'] });
+    systemTheme?.addEventListener('change', onThemeChange);
+    return () => {
+      observer.disconnect();
+      systemTheme?.removeEventListener('change', onThemeChange);
+    };
   }
 
   if (options.surface === 'plugin') {
-    applyStandaloneTheme(options.theme);
     document.title = options.hud ? 'KimiCode+ 迷你监视条' : 'KimiCode+ 增强插件';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
     state.popoutRoot = document.createElement('div');
@@ -4481,7 +4530,6 @@ async function installNativeRenderer(options) {
     document.body.replaceChildren(state.popoutRoot);
     window.__ekdNativeUI = publishNativeUI();
   } else if (options.surface === 'settings') {
-    applyStandaloneTheme(options.theme);
     document.title = 'KimiCode+ 设置';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
     const element = document.createElement('div');

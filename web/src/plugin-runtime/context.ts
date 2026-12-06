@@ -13,6 +13,7 @@ import type {
 } from "../plugin-sdk/index.js";
 
 export * from "../plugin-sdk/index.js";
+export type { HudBounds, PluginHostInfo, ResizeHudResult } from "../plugin-sdk/index.js";
 
 /**
  * Host-owned v2 surfaces. The renderer implements these; the runtime only

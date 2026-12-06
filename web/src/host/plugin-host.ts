@@ -415,8 +415,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       entry.hostEl.remove();
       entry.hostEl = null;
     }
-    entry.mountedContainer = null;
-    entry.mountedFallback = null;
+    entry.mountedTarget = null;
   }
 
   function mountSettingsSlotEntry(
@@ -433,8 +432,10 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     if (
       entry.hostEl
       && entry.hostEl.isConnected
-      && entry.mountedContainer === target.container
-      && entry.mountedFallback === Boolean(target.fallback)
+      && entry.mountedTarget?.container === target.container
+      && entry.mountedTarget.anchor === target.anchor
+      && entry.mountedTarget.fallback === target.fallback
+      && entry.hostEl.parentElement === (target.anchor?.parentElement ?? target.container)
     ) {
       return;
     }
@@ -455,8 +456,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     const childScope = localScope();
     entry.hostEl = hostEl;
     entry.scope = childScope;
-    entry.mountedContainer = target.container;
-    entry.mountedFallback = Boolean(target.fallback);
+    entry.mountedTarget = target;
     const propagate = Boolean(mountOpts?.propagateError);
     const isFirstMount = !entry.hasRenderedOnce;
     try {
@@ -537,8 +537,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         faultIdentity,
         hostEl: null,
         scope: null,
-        mountedContainer: null,
-        mountedFallback: null,
+        mountedTarget: null,
         hasRenderedOnce: false,
         disposed: false,
         dispose() {
@@ -835,7 +834,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     resizeHud: async (height: number) => {
       const next = Number(height);
       if (!Number.isFinite(next) || next <= 0) return;
-      await transport.request('window.resizeHud', { height: Math.round(next) });
+      return transport.request('window.resizeHud', { height: Math.round(next) });
     },
   };
   const pluginCommandHost = {
@@ -1054,7 +1053,13 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
 
   async function reconcilePlugins(): Promise<{ pendingActivations: Promise<unknown> } | undefined> {
     if (state.removed || isStale()) return;
-    let list: { items?: PluginDescriptor[]; safeMode?: boolean; platformLimitations?: unknown[] } | null = null;
+    let list: {
+      items?: PluginDescriptor[];
+      safeMode?: boolean;
+      platformLimitations?: unknown[];
+      coreVersion?: string;
+      coreFeatures?: string[];
+    } | null = null;
     try {
       list = await coreGet('/plugins');
     } catch (error: any) {
@@ -1125,6 +1130,10 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         slots: pluginSlots,
         request: pluginRequest,
         kitStylesText: module.UI_KIT_STYLES,
+        host: {
+          version: list?.coreVersion,
+          features: [...new Set([...(list?.coreFeatures ?? []), ...(options.nativeFeatures ?? [])])],
+        },
         surface: options.surface === 'plugin' ? 'popout' : 'host',
         instanceId: options.instanceId,
         activationTimeoutMs,

@@ -605,7 +605,8 @@ func (m *Manager) load() error {
 			}
 		}
 		if m.pluginsDir() != "" {
-			tx, txManifest, txGrants, txRecoveredState, txErr := m.recoverUpdateTransactionOnLoad(ctx, &item, dir, manifest, grants, state)
+			revision := m.nextRevisionLocked()
+			tx, txManifest, txGrants, txRecoveredState, txErr := m.recoverUpdateTransactionOnLoad(ctx, &item, dir, manifest, grants, state, revision)
 			if txErr != "" {
 				item.err = txErr
 			}
@@ -616,7 +617,7 @@ func (m *Manager) load() error {
 				manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
 				source: item.source, dir: dir, installDigest: item.installDigest,
 				officialManifest: item.officialManifest,
-				revision:         m.nextRevisionLocked(),
+				revision:         revision,
 				pendingUpdate:    tx,
 				state:            state, errText: item.err, enabled: item.desired,
 				uninstallFailed: uninstallFailed,
@@ -1780,11 +1781,20 @@ func (m *Manager) handleList(w http.ResponseWriter, r *http.Request) {
 			plugins[index] = m.pluginFor(r.Context(), plugins[index])
 		}
 	}
+	coreVersion := ""
+	if m.updater != nil {
+		coreVersion = m.updater.coreVersion
+	}
+	m.mu.Lock()
+	hostVersion := m.host
+	m.mu.Unlock()
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"items":               plugins,
 		"total":               len(plugins),
 		"safeMode":            m.safe(),
-		"hostVersion":         m.host,
+		"hostVersion":         hostVersion,
+		"coreVersion":         coreVersion,
+		"coreFeatures":        []string{"session.phase", "models.slashKey"},
 		"apiVersion":          APIVersion,
 		"platformLimitations": PlatformLimitations(m.platformFor(r.Context())),
 	})

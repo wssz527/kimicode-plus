@@ -243,3 +243,61 @@ func TestFilesRestoredFailureNeverRestoresDatabaseAgain(t *testing.T) {
 		t.Fatalf("new user data was overwritten: %q, %v", data, err)
 	}
 }
+
+func TestInterruptedReplacementIntentReconcilesExecutableDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase, image, wantDB string
+		wantError, missingDBBackup bool
+	}{
+		{"before swap", phaseReplacing, "previous", "unmodified schema", false, false},
+		{"after swap", phaseReplacing, "target", "old schema", false, false},
+		{"legacy phase after swap", phaseBackedUp, "target", "old schema", false, false},
+		{"unrecognized image", phaseReplacing, "unknown", "unmodified schema", true, false},
+		{"missing database backup", phaseReplacing, "target", "unmodified schema", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			executable := filepath.Join(t.TempDir(), "enhanced-kimi")
+			database := filepath.Join(dataDir, "enhancement.db")
+			writeTestFile(t, executable, "previous", 0o755)
+			writeTestFile(t, database, "old schema", 0o600)
+			tx := newTestTransaction(t, dataDir, executable)
+			if err := updateFile(executable, tx.BackupPath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := backupDatabases(dataDir, tx.DBBackupDir); err != nil {
+				t.Fatal(err)
+			}
+			if tc.missingDBBackup {
+				if err := os.RemoveAll(tx.DBBackupDir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tx.setPhase(tc.phase); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, executable, tc.image, 0o755)
+			writeTestFile(t, database, "unmodified schema", 0o600)
+			if !hasRecoverableActiveTransaction(dataDir) {
+				t.Fatal("startup did not recognize the recorded replacement phase")
+			}
+			recovery, err := recoverInterruptedTransaction(dataDir)
+			if (err != nil) != tc.wantError || (!tc.wantError && recovery.state != Failed) {
+				t.Fatalf("recovery = %+v, %v", recovery, err)
+			}
+			if active := readActiveTransaction(dataDir); (active != nil) != tc.wantError {
+				t.Fatalf("unexpected active transaction after recovery: %+v", active)
+			}
+			wantImage := "previous"
+			if tc.wantError {
+				wantImage = tc.image
+			}
+			if data, err := os.ReadFile(executable); err != nil || string(data) != wantImage {
+				t.Fatalf("executable = %q, %v; want %q", data, err, wantImage)
+			}
+			if data, err := os.ReadFile(database); err != nil || string(data) != tc.wantDB {
+				t.Fatalf("database = %q, %v; want %q", data, err, tc.wantDB)
+			}
+		})
+	}
+}

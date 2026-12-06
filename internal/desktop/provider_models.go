@@ -721,14 +721,6 @@ func (s *NativeService) readConfig(ctx context.Context) (configSnapshot, error) 
 	return snapshot, nil
 }
 
-func (s *NativeService) readAuthoritativeConfig(ctx context.Context) (configSnapshot, error) {
-	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
-	if err != nil {
-		return configSnapshot{}, err
-	}
-	return decodeAuthoritativeConfig(raw)
-}
-
 func (s *NativeService) readAuthoritativeConfigAtOrigin(ctx context.Context, expectedOrigin string) (configSnapshot, error) {
 	raw, err := s.kap.RequestPinnedOrigin(ctx, expectedOrigin, http.MethodGet, "/config", nil)
 	if err != nil {
@@ -871,7 +863,7 @@ type providerModelUpdate struct {
 
 func (s *NativeService) updateProviderModel(ctx context.Context, input map[string]any) (any, error) {
 	providerID := stringInput(input, "providerId")
-	updates, err := s.saveProviderModels(ctx, providerID, []any{input})
+	updates, err := s.saveProviderModels(ctx, providerID, stringInput(input, "expectedOrigin"), []any{input})
 	if err != nil {
 		return nil, err
 	}
@@ -884,7 +876,7 @@ func (s *NativeService) updateProviderModels(ctx context.Context, input map[stri
 	if !ok || len(items) == 0 {
 		return nil, errors.New("请至少选择一个模型")
 	}
-	updates, err := s.saveProviderModels(ctx, providerID, items)
+	updates, err := s.saveProviderModels(ctx, providerID, stringInput(input, "expectedOrigin"), items)
 	if err != nil {
 		return nil, err
 	}
@@ -897,6 +889,10 @@ type wireCapabilitySnapshot struct {
 	AdaptiveThinking *bool    `json:"adaptive_thinking,omitempty"`
 	DefaultEffort    string   `json:"default_effort"`
 	OffEffort        string   `json:"off_effort"`
+	MaxContextSize   *int64   `json:"max_context_size"`
+	MaxOutputSize    *int64   `json:"max_output_size"`
+	hasContextSize   bool
+	hasOutputSize    bool
 }
 
 type officialFormModelOpening struct {
@@ -969,7 +965,13 @@ func extractWireCapabilitySnapshot(itemMap map[string]any) wireCapabilitySnapsho
 		rawOff = itemMap["offEffort"]
 	}
 	offEffort, _ := rawOff.(string)
+	contextSize, hasContext := wireFormLimit(itemMap, "max_context_size", "maxContextSize")
+	outputSize, hasOutput := wireFormLimit(itemMap, "max_output_size", "maxOutputSize")
 	return wireCapabilitySnapshot{
+		MaxContextSize:   contextSize,
+		MaxOutputSize:    outputSize,
+		hasContextSize:   hasContext,
+		hasOutputSize:    hasOutput,
 		Capabilities:     cleanWireStringList(itemMap["capabilities"]),
 		SupportEfforts:   cleanWireStringList(rawEfforts),
 		AdaptiveThinking: adaptive,
@@ -1048,6 +1050,75 @@ func hasAnyMapKey(m map[string]any, keys ...string) bool {
 		}
 	}
 	return false
+}
+
+func wireFormLimit(object map[string]any, snake, camel string) (*int64, bool) {
+	raw, present := object[snake]
+	if !present {
+		raw, present = object[camel]
+	}
+	if !present || raw == nil {
+		return nil, present
+	}
+	number, err := numberValue(raw)
+	if err != nil {
+		return nil, false
+	}
+	return &number, true
+}
+
+func mergeOfficialFormLimit(item map[string]any, modelID, snake, camel string, sent *int64, rawKnown, openingKnown bool, raw, baseline, current *int64) error {
+	present := hasAnyMapKey(item, snake, camel)
+	if present {
+		if _, valid := wireFormLimit(item, snake, camel); !valid {
+			return fmt.Errorf("模型 %s 的 %s 需要整数", modelID, snake)
+		}
+	}
+	if !present || (rawKnown && sameOptionalInt(sent, raw)) || (openingKnown && sameOptionalInt(sent, baseline)) {
+		delete(item, snake)
+		delete(item, camel)
+		if current != nil {
+			item[snake] = *current
+		}
+		return nil
+	}
+	if openingKnown && !sameOptionalInt(current, baseline) && !sameOptionalInt(current, sent) {
+		return &NativeError{
+			Code: "PROVIDER_MODEL_CONFLICT", Status: http.StatusConflict, NativeCode: 40900,
+			Message: fmt.Sprintf("模型 %s 的 %s 已在表单打开后被修改，请重新打开表单后保存", modelID, snake),
+		}
+	}
+	return nil
+}
+
+func mergeOfficialFormLimits(item map[string]any, modelID string, sent wireCapabilitySnapshot, opening *officialFormModelOpening, current modelConfig) error {
+	var raw, baseline wireCapabilitySnapshot
+	if opening != nil {
+		raw, baseline = opening.Raw, opening.Raw
+		if opening.Merged != nil {
+			baseline = *opening.Merged
+		}
+	}
+	var currentContext *int64
+	if current.MaxContextSize > 0 {
+		currentContext = &current.MaxContextSize
+	}
+	if err := mergeOfficialFormLimit(item, modelID, "max_context_size", "maxContextSize", sent.MaxContextSize, raw.hasContextSize, baseline.hasContextSize, raw.MaxContextSize, baseline.MaxContextSize, currentContext); err != nil {
+		return err
+	}
+	if err := mergeOfficialFormLimit(item, modelID, "max_output_size", "maxOutputSize", sent.MaxOutputSize, raw.hasOutputSize, baseline.hasOutputSize, raw.MaxOutputSize, baseline.MaxOutputSize, current.MaxOutputSize); err != nil {
+		return err
+	}
+	contextSize, _ := wireFormLimit(item, "max_context_size", "maxContextSize")
+	outputSize, _ := wireFormLimit(item, "max_output_size", "maxOutputSize")
+	if contextSize != nil && outputSize != nil && *outputSize > *contextSize {
+		if baseline.hasContextSize || baseline.hasOutputSize || sent.hasOutputSize {
+			return &NativeError{Code: "PROVIDER_MODEL_CONFLICT", Status: http.StatusConflict, NativeCode: 40900,
+				Message: fmt.Sprintf("模型 %s 的最大输出长度不能超过上下文长度，请重新核对表单中的长度", modelID)}
+		}
+		delete(item, "max_output_size")
+	}
+	return nil
 }
 
 func sanitizeProviderPutResponse(raw json.RawMessage) any {
@@ -1159,22 +1230,15 @@ func (s *NativeService) saveOfficialProviderForm(ctx context.Context, input map[
 		}
 		rawSnap := extractWireCapabilitySnapshot(itemMap)
 		if stored, _, hasStored := lookupProviderModel(before.Models, providerID, modelID); hasStored {
-			if !hasAnyMapKey(itemMap, "max_output_size", "maxOutputSize") {
-				rawContext, hasSnakeContext := itemMap["max_context_size"]
-				if !hasSnakeContext || rawContext == nil {
-					rawContext = itemMap["maxContextSize"]
-				}
-				if nextContext, err := numberValue(rawContext); err == nil && nextContext > 0 &&
-					stored.MaxOutputSize != nil && *stored.MaxOutputSize > 0 && *stored.MaxOutputSize <= nextContext {
-					itemMap["max_output_size"] = *stored.MaxOutputSize
-				}
-			}
 			var modelOpening *officialFormModelOpening
 			if !preserveCatalogImport {
 				modelOpening = opening[modelID]
 				if modelOpening == nil && opening != nil {
 					modelOpening = opening[providerModelKey(providerID, modelID)]
 				}
+			}
+			if err := mergeOfficialFormLimits(itemMap, modelID, rawSnap, modelOpening, stored); err != nil {
+				return nil, err
 			}
 			if !hasAnyMapKey(itemMap, "capabilities") || isUnchangedFromOpening(modelOpening, "capabilities", rawSnap) {
 				if len(stored.Capabilities) > 0 {
@@ -1236,7 +1300,7 @@ func (s *NativeService) saveOfficialProviderForm(ctx context.Context, input map[
 
 // The official PUT replaces the provider's complete model array. Serialize the
 // read/merge/write/read cycle so concurrent enhancement saves retain each other's edits.
-func (s *NativeService) saveProviderModels(ctx context.Context, providerID string, items []any) ([]providerModelUpdate, error) {
+func (s *NativeService) saveProviderModels(ctx context.Context, providerID, origin string, items []any) ([]providerModelUpdate, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1246,37 +1310,18 @@ func (s *NativeService) saveProviderModels(ctx context.Context, providerID strin
 	if isManagedProvider(providerID) {
 		return nil, errors.New("Kimi 订阅的内置供应商是只读的，不能修改模型能力")
 	}
-	modelIDs := make([]string, 0, len(items))
-	edits := make(map[string]ModelEdit, len(items))
-	for _, raw := range items {
-		item, _ := raw.(map[string]any)
-		key := stringInput(item, "model")
-		if key == "" {
-			return nil, errors.New("缺少模型")
-		}
-		owner, modelID := splitModelKey(key)
-		if owner == "" {
-			modelID = key
-		} else if owner != providerID {
-			return nil, fmt.Errorf("模型键 %s 不属于供应商 %s", key, providerID)
-		}
-		if _, duplicate := edits[modelID]; duplicate {
-			return nil, fmt.Errorf("模型 %s 重复", modelID)
-		}
-		edit, err := decodeModelEdit(item["edit"])
-		if err != nil {
-			return nil, fmt.Errorf("模型 %s：%w", modelID, err)
-		}
-		modelIDs = append(modelIDs, modelID)
-		edits[modelID] = edit
-	}
-
 	unlock, err := s.acquireProviderModelsLock(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	before, err := s.readAuthoritativeConfig(ctx)
+	if origin == "" {
+		origin, _, err = s.kap.endpoint()
+		if err != nil {
+			return nil, err
+		}
+	}
+	before, err := s.readAuthoritativeConfigAtOrigin(ctx, origin)
 	if err != nil {
 		return nil, err
 	}
@@ -1296,17 +1341,40 @@ func (s *NativeService) saveProviderModels(ctx context.Context, providerID strin
 			chosen[modelID] = key
 		}
 	}
-	edited := make(map[string]modelConfig, len(edits))
-	for _, modelID := range modelIDs {
+	modelIDs := make([]string, 0, len(items))
+	edited := make(map[string]modelConfig, len(items))
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		inputKey := stringInput(item, "model")
+		if inputKey == "" {
+			return nil, errors.New("缺少模型")
+		}
+		modelID := inputKey
+		if key, present := before.Models[inputKey]; present {
+			if owner, id := resolveProviderAndModelID(inputKey, key); owner == providerID {
+				modelID = id
+			}
+		} else if _, exists := chosen[inputKey]; !exists {
+			if owner, id := splitModelKey(inputKey); owner == providerID {
+				modelID = id
+			}
+		}
 		key, ok := chosen[modelID]
 		if !ok {
-			return nil, fmt.Errorf("模型 %s 不在官方配置里，先保存供应商", modelID)
+			return nil, fmt.Errorf("模型 %s 不在供应商 %s 的官方配置里，先保存供应商", inputKey, providerID)
 		}
-		edit := edits[modelID]
+		if _, duplicate := edited[modelID]; duplicate {
+			return nil, fmt.Errorf("模型 %s 重复", modelID)
+		}
+		edit, err := decodeModelEdit(item["edit"])
+		if err != nil {
+			return nil, fmt.Errorf("模型 %s：%w", modelID, err)
+		}
 		next := mergeModel(before.Models[key], edit)
 		if (edit.OutputChanged || edit.MaxContextSize > 0) && next.MaxOutputSize != nil && *next.MaxOutputSize > next.MaxContextSize {
 			return nil, fmt.Errorf("模型 %s 的最大输出长度不能超过上下文长度", modelID)
 		}
+		modelIDs = append(modelIDs, modelID)
 		edited[modelID] = next
 	}
 
@@ -1330,12 +1398,12 @@ func (s *NativeService) saveProviderModels(ctx context.Context, providerID strin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err = s.kap.Request(ctx, http.MethodPut, "/providers/"+urlPathValue(providerID), body); err != nil {
+	if _, err = s.kap.RequestPinnedOrigin(ctx, origin, http.MethodPut, "/providers/"+urlPathValue(providerID), body); err != nil {
 		return nil, err
 	}
 	s.invalidateOfficialConfigCache()
 
-	after, err := s.readConfig(ctx)
+	after, err := s.readAuthoritativeConfigAtOrigin(ctx, origin)
 	if err != nil {
 		return nil, fmt.Errorf("已提交，无法读回核对：%w", err)
 	}
@@ -1365,23 +1433,24 @@ func (s *NativeService) saveProviderModels(ctx context.Context, providerID strin
 }
 
 func resolveProviderAndModelID(mapKey string, item modelConfig) (string, string) {
+	mapKey = strings.TrimSpace(mapKey)
 	owner := strings.TrimSpace(item.Provider)
 	modelID := strings.TrimSpace(item.Model)
-	if owner != "" {
-		if modelID == "" {
-			if keyOwner, keyModel := splitModelKey(mapKey); keyOwner == owner && keyModel != "" {
-				modelID = keyModel
-			} else {
-				modelID = strings.TrimSpace(mapKey)
-			}
+	keyOwner, keyModel := splitModelKey(mapKey)
+	if owner == "" {
+		if keyOwner != "" {
+			return keyOwner, keyModel
 		}
-		return owner, modelID
+		if modelID != "" {
+			return "", modelID
+		}
+		return "", mapKey
 	}
-	if keyOwner, keyModel := splitModelKey(mapKey); keyOwner != "" && keyModel != "" {
-		return keyOwner, keyModel
+	if keyOwner == owner && (modelID == "" || modelID == mapKey) {
+		return owner, keyModel
 	}
 	if modelID == "" {
-		modelID = strings.TrimSpace(mapKey)
+		modelID = mapKey
 	}
 	return owner, modelID
 }

@@ -523,16 +523,19 @@ func (m *Manager) reportReady(ctx context.Context, id, token string, r *http.Req
 	// or invalid revision types are rejected outright.
 	switch input.Surface {
 	case "popout":
-		return map[string]any{"recorded": false, "committed": false, "ignored": "popout"}, nil
+		return map[string]any{"recorded": false, "committed": false, "stale": false, "ignored": "popout"}, nil
 	case "host":
 	default:
-		return map[string]any{"recorded": false, "committed": false, "confirmed": false, "ignored": true}, nil
+		return map[string]any{"recorded": false, "committed": false, "stale": false, "confirmed": false, "ignored": true}, nil
 	}
-	committed, stale := m.commitPendingOfficialUpdate(id, token, rev, hasRev)
+	committed, stale, err := m.commitPendingOfficialUpdate(id, token, rev, hasRev)
+	if err != nil {
+		return nil, err
+	}
 	if stale {
 		return map[string]any{"recorded": false, "stale": true, "committed": false}, nil
 	}
-	return map[string]any{"recorded": true, "committed": committed, "confirmed": committed}, nil
+	return map[string]any{"recorded": true, "committed": committed, "stale": false, "confirmed": committed}, nil
 }
 
 func parseStrictOptionalPositiveInt64(raw json.RawMessage) (int64, bool, error) {
@@ -628,10 +631,11 @@ func parseOptionalInt64(v any) (int64, bool) {
 
 func (m *Manager) reportError(ctx context.Context, id, token string, r *http.Request, params json.RawMessage) (any, error) {
 	var input struct {
-		Message  string `json:"message"`
-		Code     string `json:"code"`
-		Fatal    bool   `json:"fatal"`
-		Revision any    `json:"revision"`
+		Message           string `json:"message"`
+		Code              string `json:"code"`
+		Fatal             bool   `json:"fatal"`
+		Revision          any    `json:"revision"`
+		PendingUpdateOnly bool   `json:"pendingUpdateOnly"`
 	}
 	if err := decodeInto(ctx, r, params, &input); err != nil {
 		return nil, err
@@ -671,6 +675,10 @@ func (m *Manager) reportError(ctx context.Context, id, token string, r *http.Req
 		return map[string]any{"recorded": false, "stale": true, "stopped": false}, nil
 	}
 	hasPending := item.pendingUpdate != nil
+	if input.PendingUpdateOnly && (!hasRev || !hasPending || item.pendingUpdate.NewRevision != rev) {
+		m.mu.Unlock()
+		return map[string]any{"recorded": false, "stopped": false, "rolledBack": false}, nil
+	}
 	alreadyStopped := item.state != StateEnabled && item.errText != ""
 	m.mu.Unlock()
 
@@ -1096,11 +1104,8 @@ func (m *Manager) pollEvents(ctx context.Context, token string, grants Grants, r
 			return nil, apiError(http.StatusServiceUnavailable, "PLUGIN_EVENTS_UNAVAILABLE", "事件通道暂不可用")
 		}
 	}
-	if len(input.PeerTokens) == 0 {
-		return page, nil
-	}
 	// Check live tokens and grants after the long poll, before handing events
-	// back to the renderer, so a peer revoked during the wait is skipped.
+	// back to the renderer.
 	leader, ok := m.eventPollInstall(token)
 	if !ok {
 		return nil, apiError(http.StatusUnauthorized, "PLUGIN_IDENTITY_REJECTED", "插件身份令牌无效")
@@ -1116,6 +1121,9 @@ func (m *Manager) pollEvents(ctx context.Context, token string, grants Grants, r
 		}
 	}
 	page.Events = filtered
+	if len(input.PeerTokens) == 0 {
+		return page, nil
+	}
 	peerScopes := make([][]string, len(input.PeerTokens))
 	for i, peerToken := range input.PeerTokens {
 		if peer, ok := m.eventPollInstall(peerToken); ok {

@@ -340,18 +340,6 @@ function appendContent(doc: Document, container: HTMLElement, content: HTMLEleme
   return content;
 }
 
-function applySchemeDataset(element: HTMLElement, theme?: () => PluginTheme): void {
-  if (!theme) return;
-  try {
-    const scheme = theme().scheme;
-    if (scheme === "light" || scheme === "dark") {
-      element.setAttribute("data-ekdp-scheme", scheme);
-    }
-  } catch {
-    // ignore theme query errors in minimal test stubs
-  }
-}
-
 export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIKit {
   function resolveDoc(): Document {
     const doc = factoryOptions.document ?? (typeof document !== "undefined" ? document : null);
@@ -405,7 +393,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     button.type = options.type ?? "button";
     button.setAttribute("type", button.type);
     button.className = `ekdp-kit-btn ekdp-kit-btn--${variant} ekdp-kit-btn--${size}${loading ? " is-loading" : ""}`;
-    applySchemeDataset(button, factoryOptions.theme);
     button.disabled = disabled;
     if (disabled) button.setAttribute("disabled", "");
     if (loading) button.setAttribute("aria-busy", "true");
@@ -440,7 +427,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     input.type = type;
     input.setAttribute("type", type);
     input.className = "ekdp-kit-input";
-    applySchemeDataset(input, factoryOptions.theme);
     input.value = options.value ?? "";
     input.setAttribute("value", input.value);
     if (options.placeholder !== undefined) {
@@ -484,7 +470,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     const doc = resolveDoc();
     const select = doc.createElement("select") as HTMLSelectElement;
     select.className = "ekdp-kit-select";
-    applySchemeDataset(select, factoryOptions.theme);
     if (options.ariaLabel) select.setAttribute("aria-label", options.ariaLabel);
     if (options.required) {
       select.required = true;
@@ -526,7 +511,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     const doc = resolveDoc();
     const row = doc.createElement("div") as HTMLDivElement;
     row.className = "ekdp-kit-switch-row";
-    applySchemeDataset(row, factoryOptions.theme);
 
     let state = Boolean(options.checked);
     const disabled = Boolean(options.disabled);
@@ -603,7 +587,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     const doc = resolveDoc();
     const wrap = doc.createElement("div") as HTMLDivElement;
     wrap.className = "ekdp-kit-list-wrap";
-    applySchemeDataset(wrap, factoryOptions.theme);
 
     let itemDisposers: Array<() => void> = [];
 
@@ -684,7 +667,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     const backdrop = doc.createElement("div") as HTMLDivElement;
     backdrop.className = `ekdp-kit-overlay ekdp-kit-${kind}-backdrop`;
     backdrop.setAttribute("role", "presentation");
-    applySchemeDataset(backdrop, factoryOptions.theme);
 
     const panel = doc.createElement(kind === "drawer" ? "aside" : "div");
     panel.className = `ekdp-kit-${kind}`;
@@ -885,7 +867,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     const doc = resolveDoc();
     const box = doc.createElement("div") as HTMLDivElement;
     box.className = "ekdp-kit-empty";
-    applySchemeDataset(box, factoryOptions.theme);
 
     const titleEl = doc.createElement("div");
     titleEl.className = "ekdp-kit-empty-title";
@@ -921,7 +902,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     box.className = "ekdp-kit-loading";
     box.setAttribute("role", "status");
     box.setAttribute("aria-live", "polite");
-    applySchemeDataset(box, factoryOptions.theme);
 
     const spinner = doc.createElement("span");
     spinner.className = "ekdp-kit-spinner";
@@ -939,7 +919,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     const doc = resolveDoc();
     const card = doc.createElement("section");
     card.className = "ekdp-kit-card";
-    applySchemeDataset(card, factoryOptions.theme);
 
     if (options.title || options.description) {
       const head = doc.createElement("header");
@@ -983,7 +962,6 @@ export function createUIKit(factoryOptions: UIKitFactoryOptions = {}): PluginUIK
     const badge = doc.createElement("span") as HTMLSpanElement;
     const tone = options.tone ?? "neutral";
     badge.className = `ekdp-kit-badge ekdp-kit-badge--${tone}`;
-    applySchemeDataset(badge, factoryOptions.theme);
     badge.textContent = options.label;
     return attachDispose(badge, () => {});
   }

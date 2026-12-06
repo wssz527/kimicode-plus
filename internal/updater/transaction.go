@@ -18,6 +18,7 @@ const (
 
 	phasePrepared      = "prepared"
 	phaseBackedUp      = "backed_up"
+	phaseReplacing     = "replacing"
 	phaseReplaced      = "replaced"
 	phaseVerifying     = "verifying"
 	phaseRollingBack   = "rolling_back"

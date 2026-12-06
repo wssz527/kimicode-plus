@@ -825,6 +825,16 @@ function buildSandboxBootstrapScript(nonce = ""): string {
       onDispose: function(cleanup) { addCleanup(cleanup); }
     };
 
+    if (init.host) {
+      Object.defineProperty(ctx, "host", {
+        enumerable: true,
+        value: Object.freeze({
+          version: init.host.version,
+          features: Object.freeze(init.host.features.slice())
+        })
+      });
+    }
+
     if (hasGrant("commands")) {
       ctx.commands = {
         list: function() { return callRpc("commands.list", {}); },
@@ -954,7 +964,7 @@ export function buildSandboxSrcdoc(
 
   const scheme = opts.theme?.scheme === "light" ? "light" : "dark";
   const themeCss = buildInitialThemeCss(opts.theme);
-  const customCss = opts.baseStyles ? escapeInlineStyle(opts.baseStyles) : "";
+  const kitCss = opts.baseStyles?.trim() ? escapeInlineStyle(opts.baseStyles) : DEFAULT_KIT_STYLES;
   const titleTag = opts.title ? `<title>${escapeHtmlText(opts.title)}</title>` : "";
 
   const rewritten = rewriteSandboxModuleExports(opts.frameSource ?? "");
@@ -999,8 +1009,7 @@ export function buildSandboxSrcdoc(
     themeCss,
     "html,body,#ekdp-sandbox-root{margin:0;padding:0;width:100%;height:100%;box-sizing:border-box;background:transparent;color:var(--color-text,inherit);font-family:var(--font-ui,system-ui,sans-serif);}",
     "*,*::before,*::after{box-sizing:inherit;}",
-    DEFAULT_KIT_STYLES,
-    customCss,
+    kitCss,
     "</style>",
     "</head>",
     "<body>",
@@ -1636,6 +1645,7 @@ export function mountSandboxFrame(options: SandboxFrameOptions): SandboxFrameHan
       slot: options.slot,
       entryId: options.entryId ?? "",
       theme: latestTheme,
+      host: options.context.host,
       granted: [...options.granted],
       activeSessionId: options.activeSessionId
         ? options.activeSessionId()

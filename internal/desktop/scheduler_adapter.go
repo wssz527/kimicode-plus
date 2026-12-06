@@ -80,10 +80,30 @@ func (e *SchedulerExecutor) GetSessionTurns(ctx context.Context, id string, page
 	if err != nil {
 		return nil, err
 	}
+	e.service.mu.Lock()
+	cached := e.service.cache[id]
+	e.service.mu.Unlock()
+	var liveTurnID string
+	if cached.liveInteractionsCurrent && len(cached.turns) > 0 {
+		liveTurnID = cached.turns[len(cached.turns)-1].TurnID
+	}
 	out := make([]scheduler.TurnInfo, 0, len(turns))
-	for _, turn := range turns {
+	for i, turn := range turns {
 		info := scheduler.TurnInfo{TurnID: turn.TurnID}
-		approvals := turnApprovals([]NativeTurn{turn})
+		interactions := make(map[string]NativeInteraction)
+		for _, item := range turn.Items {
+			if interaction, ok := cached.interactions[item.InteractionID]; ok {
+				interactions[item.InteractionID] = interaction
+			}
+		}
+		if i == len(turns)-1 && !terminalTurn(turn) {
+			for id, interaction := range cached.interactions {
+				if interaction.turnID == turn.TurnID || interaction.turnID == "" && interaction.Status != "ended" {
+					interactions[id] = interaction
+				}
+			}
+		}
+		approvals := turnApprovalsWithInteractions([]NativeTurn{turn}, interactions, liveTurnID != "" && liveTurnID == turn.TurnID)
 		if len(approvals) > 0 {
 			info.HasApproval = true
 			info.ApprovalTitle = approvals[0].Title

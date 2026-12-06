@@ -77,6 +77,9 @@ type automationSnapshot struct {
 }
 
 func snapshotFromCache(cache cachedSession) automationSnapshot {
+	if cache.baseState == nil {
+		reduceSessionState(&cache)
+	}
 	quota := false
 	quotaTurnID := ""
 	quotaDetectedAt := ""
@@ -93,10 +96,17 @@ func snapshotFromCache(cache cachedSession) automationSnapshot {
 		}
 	}
 	return automationSnapshot{
-		session: cache.session, revision: cache.revision, lastActivity: cache.lastActivity,
-		approvals: len(turnApprovals(cache.turns)), quota: quota, quotaTurnID: quotaTurnID, quotaDetectedAt: quotaDetectedAt,
+		session: cache.session, revision: cache.revision, lastActivity: latestSessionActivity(cache),
+		approvals: len(cache.approvals), quota: quota, quotaTurnID: quotaTurnID, quotaDetectedAt: quotaDetectedAt,
 		goal: append(json.RawMessage(nil), cache.goal...), goalKnown: cache.goalKnown,
 	}
+}
+
+func latestSessionActivity(cached cachedSession) time.Time {
+	if updated := sessionActivityTime(cached.session, cached.lastActivity); updated.After(cached.lastActivity) {
+		return updated
+	}
+	return cached.lastActivity
 }
 
 func (s *NativeService) automationSnapshot(id string) (automationSnapshot, bool) {
@@ -201,8 +211,11 @@ func (s *NativeService) beginAutomation(ctx context.Context, kind, sessionID, re
 		ID: security.Random()[:24], Kind: kind, HostID: "native", SessionID: sessionID,
 		ContextRevision: revision, State: "pending", CreatedAt: now, UpdatedAt: now,
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO automation_intents(id,kind,host_id,session_id,model_id,context_revision,state,created_at,updated_at,result) VALUES(?,?,?,?,?,?,?,?,?,'')`,
-		intent.ID, intent.Kind, intent.HostID, intent.SessionID, intent.ModelID, intent.ContextRevision, intent.State, storage.SortableTime(intent.CreatedAt), storage.SortableTime(intent.UpdatedAt))
+	result, err := s.db.ExecContext(ctx, `INSERT INTO automation_intents(id,kind,host_id,session_id,model_id,context_revision,state,created_at,updated_at,result)
+		SELECT ?,?,?,?,?,?,?,?,?,'' WHERE ? <> 'compaction' OR NOT EXISTS (
+			SELECT 1 FROM automation_intents WHERE kind='compaction' AND session_id=? AND state IN ('pending','acknowledged')
+		)`, intent.ID, intent.Kind, intent.HostID, intent.SessionID, intent.ModelID, intent.ContextRevision,
+		intent.State, storage.SortableTime(intent.CreatedAt), storage.SortableTime(intent.UpdatedAt), kind, sessionID)
 	if err != nil {
 		return intent, false, err
 	}
@@ -216,7 +229,7 @@ func (s *NativeService) compactionAllowedAt(ctx context.Context, sessionID, revi
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, true, nil
 	}
-	if err != nil || previousRevision == revision && state != "failed" {
+	if err != nil || state == "pending" || state == "acknowledged" || previousRevision == revision && state != "failed" {
 		return time.Time{}, false, err
 	}
 	at, err := time.Parse(time.RFC3339Nano, updated)
@@ -232,17 +245,39 @@ func (s *NativeService) publishAutomationReceipt(kind, sessionID, state, note st
 	s.bus.Publish("automation", map[string]any{"type": kind + "." + state, "kind": kind, "sessionId": sessionID, "state": state, "note": note})
 }
 
+func (s *NativeService) advanceCompaction(ctx context.Context, id, sessionID, expected, state, note, receipt string, now time.Time) error {
+	s.compactionMu.Lock()
+	defer s.compactionMu.Unlock()
+	result, err := s.db.ExecContext(ctx, `UPDATE automation_intents SET state=?,result=?,updated_at=? WHERE id=? AND state=?`,
+		state, note, storage.SortableTime(now), id, expected)
+	if err != nil {
+		return err
+	}
+	if updated, err := result.RowsAffected(); err != nil || updated == 0 {
+		return err
+	}
+	if receipt != "" {
+		s.publishAutomationReceipt("compaction", sessionID, state, receipt)
+	}
+	return nil
+}
+
 func (s *NativeService) finishCompaction(frame NativeFrame) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM automation_intents WHERE kind='compaction' AND session_id=? AND state='acknowledged' ORDER BY updated_at DESC,rowid DESC LIMIT 1`, frame.SessionID).Scan(&id)
-	if err != nil {
+	state := strings.TrimPrefix(frame.Type, "compaction.")
+	note := map[string]string{"completed": "官方确认压缩完成", "cancelled": "官方取消了压缩，未重发", "blocked": "官方阻止了压缩，未重发"}[state]
+	if note == "" {
 		return
 	}
-	state := map[string]string{"compaction.completed": "completed", "compaction.cancelled": "cancelled", "compaction.blocked": "blocked"}[frame.Type]
-	note := map[string]string{"compaction.completed": "官方确认压缩完成", "compaction.cancelled": "官方取消了压缩，未重发", "compaction.blocked": "官方阻止了压缩，未重发"}[frame.Type]
-	if s.updateAutomation(ctx, id, state, note, time.Now().UTC()) == nil {
+	s.compactionMu.Lock()
+	defer s.compactionMu.Unlock()
+	var id string
+	err := s.db.QueryRowContext(ctx, `UPDATE automation_intents SET state=?,result=?,updated_at=? WHERE id=(
+		SELECT id FROM automation_intents WHERE kind='compaction' AND session_id=? AND state IN ('pending','acknowledged')
+		ORDER BY created_at DESC,rowid DESC LIMIT 1) RETURNING id`,
+		state, note, storage.SortableTime(time.Now().UTC()), frame.SessionID).Scan(&id)
+	if err == nil {
 		s.publishAutomationReceipt("compaction", frame.SessionID, state, note)
 	}
 }
@@ -267,10 +302,9 @@ func (s *NativeService) expireCompactions(ctx context.Context, now time.Time) er
 		return err
 	}
 	for _, item := range items {
-		if err = s.updateAutomation(ctx, item.id, "unknown", "压缩 ACK 后两分钟内未收到完成事件，结果 UNKNOWN，未自动重发", now); err != nil {
+		if err = s.advanceCompaction(ctx, item.id, item.sessionID, "acknowledged", "unknown", "压缩 ACK 后两分钟内未收到完成事件，结果 UNKNOWN，未自动重发", "未收到官方完成事件，结果 UNKNOWN", now); err != nil {
 			return err
 		}
-		s.publishAutomationReceipt("compaction", item.sessionID, "unknown", "未收到官方完成事件，结果 UNKNOWN")
 	}
 	return nil
 }
@@ -282,25 +316,24 @@ func (s *NativeService) refreshAutomationSnapshot(ctx context.Context, id string
 		s.mu.Unlock()
 		return automationSnapshot{}, false, nil
 	}
-	s.nextSessionViewSeq++
-	mySeq := s.nextSessionViewSeq
+	mySeq := s.beginSessionReadLocked(id)
 	current := snapshotFromCache(curCache)
 	s.mu.Unlock()
+	defer s.endSessionRead(id)
 	loaded, err := s.readSession(ctx, id)
 	if err != nil {
 		return current, false, err
 	}
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
 	s.mu.Lock()
 	latest, ok := s.cache[id]
 	if !ok || latest.revision != current.revision || s.sessionViewSeq[id] > mySeq {
 		s.mu.Unlock()
 		return automationSnapshot{}, false, nil
 	}
-	if s.sessionViewSeq == nil {
-		s.sessionViewSeq = map[string]uint64{}
-	}
-	s.sessionViewSeq[id] = mySeq
-	preserveLiveCacheFields(&loaded, latest, true)
+	s.storeSessionViewSeqLocked(id, mySeq)
+	s.mergeColdSession(&loaded, latest, s.mainAgentHeldLocked(id))
 	loaded.turns = s.filterRemovedTurnsLocked(id, loaded.turns)
 	loaded.revision = latest.revision
 	loaded.lastActivity = latest.lastActivity
@@ -308,6 +341,7 @@ func (s *NativeService) refreshAutomationSnapshot(ctx context.Context, id string
 		loaded.revision++
 		loaded.lastActivity = now
 	}
+	reduceSessionState(&loaded)
 	s.cache[id] = loaded
 	s.mu.Unlock()
 	return snapshotFromCache(loaded), true, nil
@@ -349,29 +383,27 @@ func (s *NativeService) runCompaction(ctx context.Context, settings AutomationSe
 	if err != nil || !allowed || now.Before(allowedAt) {
 		return
 	}
-	intent, _, err := s.beginAutomation(ctx, "compaction", id, revision, now)
-	if err != nil {
+	intent, inserted, err := s.beginAutomation(ctx, "compaction", id, revision, now)
+	if err != nil || !inserted {
 		return
 	}
 	latest, ok := s.automationSnapshot(id)
 	if !ok || latest.revision != snapshot.revision || latest.session.Busy || latest.session.MainTurnActive || pendingNativeInteraction(latest) || contextRevision(latest) != revision {
-		_ = s.updateAutomation(ctx, intent.ID, "cancelled", "压缩前出现新活动或审批，候选已失效", now)
+		_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "cancelled", "压缩前出现新活动或审批，候选已失效", "", now)
 		return
 	}
 	if err = s.WatchSessionInternal(id); err != nil {
-		_ = s.updateAutomation(ctx, intent.ID, "failed", "无法订阅压缩完成事件："+err.Error(), now)
+		_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "failed", "无法订阅压缩完成事件："+err.Error(), "", now)
 		return now.Add(automationCooldown)
 	}
 	_, err = s.kap.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":compact", map[string]any{})
 	if err != nil {
 		note := "官方未接受压缩请求：" + err.Error()
 		nextAt = now.Add(automationCooldown)
-		_ = s.updateAutomation(ctx, intent.ID, "failed", note, now)
-		s.publishAutomationReceipt("compaction", id, "failed", note)
+		_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "failed", note, note, now)
 		return
 	}
-	_ = s.updateAutomation(ctx, intent.ID, "acknowledged", "官方已接受压缩请求，等待完成事件", now)
-	s.publishAutomationReceipt("compaction", id, "acknowledged", "ACK 不是完成，正在等待官方事件")
+	_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "acknowledged", "官方已接受压缩请求，等待完成事件", "ACK 不是完成，正在等待官方事件", now)
 	return time.Time{}
 }
 
@@ -443,33 +475,59 @@ func (s *NativeService) syncAutomationSessions(ctx context.Context, now time.Tim
 	if err != nil {
 		return err
 	}
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	listed := make(map[string]bool, len(sessions))
+	epoch := s.kap.connectionEpoch()
 	for _, session := range sessions {
-		activity := now
-		if parsed, parseErr := time.Parse(time.RFC3339Nano, session.UpdatedAt); parseErr == nil {
-			activity = parsed
+		id := session.ID
+		listed[id] = !sessionIsArchivedOrDone(session)
+		if !listed[id] && !s.cacheHeldLocked(id) {
+			continue
 		}
-		cache, exists := s.cache[session.ID]
-		if exists && cache.revision != revisions[session.ID] {
+		activity := sessionActivityTime(session, now)
+		cached, exists := s.cache[id]
+		if exists && cached.revision != revisions[id] {
 			continue
 		}
 		if !exists {
-			s.cache[session.ID] = cachedSession{session: session, revision: 1, lastActivity: activity}
+			s.cache[id] = cachedSession{session: session, baseState: stateFromSession(session), revision: 1, lastActivity: activity, lastAccess: now}
 			continue
 		}
-		updated := session.UpdatedAt != cache.session.UpdatedAt
-		stateChanged := session.Busy != cache.session.Busy || session.MainTurnActive != cache.session.MainTurnActive || session.PendingInteraction != cache.session.PendingInteraction
-		cache.session = session
-		if updated || stateChanged {
-			cache.revision++
-			if stateChanged && !updated {
+		if cached.lastAccess.IsZero() {
+			cached.lastAccess = now
+		}
+		previous := cached.session
+		cached.session = session
+		cached.baseState = stateFromSession(session)
+		updated := session.UpdatedAt != previous.UpdatedAt
+		if cached.liveEpoch == 0 || cached.liveEpoch != epoch || updated && (session.Phase == "idle" || session.Phase == "error") {
+			cached.liveForeground = ""
+			cached.ignoreTurnActivity = true
+			cached.agent = nil
+			cached.tasks, cached.tasksKnown = nil, nil
+			cached.interactions = retainEndedInteractions(cached.interactions)
+			cached.liveInteractionsCurrent = false
+		}
+		if updated {
+			cached.ignoreTurnActivity = true
+		}
+		reduceSessionState(&cached)
+		if session.UpdatedAt != previous.UpdatedAt || cached.session.Phase != previous.Phase {
+			cached.revision++
+			if session.UpdatedAt == previous.UpdatedAt {
 				activity = now
 			}
-			cache.lastActivity = activity
+			cached.lastActivity = activity
+			if activity.After(cached.lastAccess) {
+				cached.lastAccess = activity
+			}
 		}
-		s.cache[session.ID] = cache
+		s.cache[id] = cached
 	}
+	s.pruneSessionCacheLocked(now, listed)
 	return nil
 }
 
@@ -477,18 +535,8 @@ func (s *NativeService) automationHasActiveSessions() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, cached := range s.cache {
-		session := cached.session
-		if sessionIsArchivedOrDone(session) {
-			continue
-		}
-		if session.Busy || session.MainTurnActive || session.Activity == "background" || session.Status == "background" || session.Status == "turn" {
+		if !sessionIsArchivedOrDone(cached.session) && (cached.session.Busy || cached.session.Phase == "awaiting_approval") {
 			return true
-		}
-		for _, task := range cached.tasks {
-			switch task.Status {
-			case "queued", "pending", "running", "stopping":
-				return true
-			}
 		}
 	}
 	return false
@@ -531,6 +579,13 @@ func (s *NativeService) automationScheduledTick(ctx context.Context, now time.Ti
 		}
 	} else if !needsScan && schedule != nil {
 		*schedule = automationScanSchedule{}
+	}
+	if !scanned || syncErr != nil {
+		s.watchMu.Lock()
+		s.mu.Lock()
+		s.pruneSessionCacheLocked(now, nil)
+		s.mu.Unlock()
+		s.watchMu.Unlock()
 	}
 	if err = s.expireCompactions(ctx, now); err != nil {
 		return err

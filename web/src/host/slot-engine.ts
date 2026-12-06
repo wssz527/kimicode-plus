@@ -391,12 +391,12 @@ export function resolveHostSettingsSlotTarget(
     plugins: 'dom.settings_plugins',
   };
   const probeId = probeMap[section];
-  const probeDisabled = Boolean(
-    probeId && (evaluation?.byId?.[probeId]?.status === 'disabled' || state.contracts?.byId?.[probeId]?.status === 'disabled'),
-  );
-  const fallbackHost = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-fallback]')
-    || doc.querySelector('[data-ekd-settings-slot-fallback]')
-    || (state.settingsActiveTab === 'kimicode-plus' ? state.settingsBody : null);
+  const probeDisabled = probeId && (evaluation ?? state.contracts)?.byId[probeId]?.status === 'disabled';
+  if (probeDisabled) {
+    const fallbackHost = state.settingsHost?.shadowRoot?.querySelector('[data-ekd-settings-slot-fallback]')
+      ?? doc.querySelector('[data-ekd-settings-slot-fallback]');
+    return fallbackHost ? { container: fallbackHost, anchor: null, fallback: true } : null;
+  }
   if (section === 'cache') {
     const cacheTarget = state.settingsHost?.shadowRoot?.querySelector?.('[data-ekd-settings-slot-target="cache"], [data-ekd-settings-root="cache"], [data-ekd-section="cache"]')
       || doc.querySelector('[data-ekd-settings-slot-target="cache"], [data-ekd-settings-root="cache"], [data-ekd-section="cache"]')
@@ -405,14 +405,8 @@ export function resolveHostSettingsSlotTarget(
       return { container: cacheTarget, anchor: null, fallback: false };
     }
   }
-  if (!probeDisabled && typeof module.resolveSettingsSlotTarget === 'function') {
-    const target = module.resolveSettingsSlotTarget(doc, section, fallbackHost);
-    if (target) return target;
-  }
-  if (fallbackHost) {
-    return { container: fallbackHost, anchor: null, fallback: true };
-  }
-  return null;
+  const target = module.resolveSettingsSlotTarget?.(doc, section);
+  return target?.fallback ? null : target ?? null;
 }
 
 export function shouldWatchActiveSession(
@@ -540,6 +534,10 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   let onConfigSaved: (() => void) | null = null;
   let onAccountSwitched: (() => void) | null = null;
   let pluginRefresh: (() => void) | null = null;
+  const syncSettingsFallback = () => {
+    if (state.contracts && !state.removed) pluginHooks.syncPluginSettingsSlots(state.contracts);
+  };
+  if (options.surface === 'host') window.addEventListener('ekd:settings-slot-fallback-ready', syncSettingsFallback);
 
   const warnedContracts = new Set<string>();
   function contractDegraded(area: string, error: unknown): void {
@@ -1692,6 +1690,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     const send = () => {
       state.contractReportTimer = null;
       if (state.removed) return;
+      window.dispatchEvent(new CustomEvent('ekd:settings-probes', { detail: probes }));
       void transport.request('contracts.report', {
         appVersion: options.appVersion || '',
         electron: options.electron || '',
@@ -2054,6 +2053,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
         thinkingCheckTimer = null;
       }
       while (legacyZombieTimers.length > 0) clearTimeout(legacyZombieTimers.pop());
+      window.removeEventListener('ekd:settings-slot-fallback-ready', syncSettingsFallback);
       state.observer?.disconnect();
       state.settingsObserver?.disconnect();
       state.settingsObserver = null;

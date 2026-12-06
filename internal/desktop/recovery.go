@@ -420,19 +420,16 @@ func (s *NativeService) runRateLimitedDiscovery(ctx context.Context, state *reco
 		}
 		s.mu.Lock()
 		cached, cachedExists := s.cache[session.ID]
-		s.nextSessionViewSeq++
-		mySeq := s.nextSessionViewSeq
+		mySeq := s.beginSessionReadLocked(session.ID)
 		s.mu.Unlock()
 		if cachedExists {
 			// A session an active live subscription feeds needs no cold read:
 			// its cache is fresher than any list answer. Without one, an
 			// UpdatedAt that differs from the cached copy (or a cache written
 			// before the session had any UpdatedAt) is worth a bounded refresh.
-			if s.WatchActive("session", session.ID, "", "") {
-				continue
-			}
 			cachedUpdatedAt := cached.session.UpdatedAt
-			if cachedUpdatedAt != "" && cachedUpdatedAt == session.UpdatedAt {
+			if s.WatchActive("session", session.ID, "", "") || cachedUpdatedAt != "" && cachedUpdatedAt == session.UpdatedAt {
+				s.endSessionRead(session.ID)
 				continue
 			}
 		}
@@ -440,6 +437,7 @@ func (s *NativeService) runRateLimitedDiscovery(ctx context.Context, state *reco
 		prevRevision := cached.revision
 		loaded, readErr := s.readSession(ctx, session.ID)
 		if readErr != nil {
+			s.endSessionRead(session.ID)
 			hadDetailFailure = true
 			continue
 		}
@@ -447,19 +445,19 @@ func (s *NativeService) runRateLimitedDiscovery(ctx context.Context, state *reco
 		cur, nowExists := s.cache[session.ID]
 		stale := coldReadStale(cachedExists, prevRevision, cur, nowExists) || s.sessionViewSeq[session.ID] > mySeq
 		if !stale {
-			if s.sessionViewSeq == nil {
-				s.sessionViewSeq = map[string]uint64{}
-			}
-			s.sessionViewSeq[session.ID] = mySeq
-			if nowExists {
-				preserveLiveCacheFields(&loaded, cur, false)
-			}
+			s.storeSessionViewSeqLocked(session.ID, mySeq)
+			s.mergeColdSession(&loaded, cur, false)
 			loaded.turns = s.filterRemovedTurnsLocked(session.ID, loaded.turns)
 			loaded.revision = prevRevision + 1
-			loaded.lastActivity = time.Now().UTC()
+			if loaded.session.UpdatedAt != cur.session.UpdatedAt || loaded.lastActivity.IsZero() {
+				loaded.lastActivity = sessionActivityTime(loaded.session, time.Now().UTC())
+			}
+			loaded.lastAccess = time.Now().UTC()
+			reduceSessionState(&loaded)
 			s.cache[session.ID] = loaded
 		}
 		s.mu.Unlock()
+		s.endSessionRead(session.ID)
 		if !stale {
 			s.publishRateLimitedEvent(session.ID)
 		}
@@ -807,11 +805,11 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 		snapshot, exists := s.automationSnapshot(id)
 		if !exists {
 			s.mu.Lock()
-			s.nextSessionViewSeq++
-			mySeq := s.nextSessionViewSeq
+			mySeq := s.beginSessionReadLocked(id)
 			s.mu.Unlock()
 			loaded, readErr := s.readSession(ctx, id)
 			if readErr != nil {
+				s.endSessionRead(id)
 				entry := recoveryEntry(settings.Recovery.Entries, kind, id)
 				if entry != nil {
 					entry.Status, entry.Note = "ERROR", readErr.Error()
@@ -824,22 +822,23 @@ func (s *NativeService) recoveryTick(ctx context.Context, settings AutomationSet
 			cur, nowExists := s.cache[id]
 			if nowExists || s.sessionViewSeq[id] > mySeq {
 				s.mu.Unlock()
+				s.endSessionRead(id)
 				if !nowExists {
 					continue
 				}
 				_ = s.WatchSessionInternal(id)
 				snapshot = snapshotFromCache(cur)
 			} else {
-				if s.sessionViewSeq == nil {
-					s.sessionViewSeq = map[string]uint64{}
-				}
-				s.sessionViewSeq[id] = mySeq
+				s.storeSessionViewSeqLocked(id, mySeq)
 				loaded.turns = s.filterRemovedTurnsLocked(id, loaded.turns)
 				loaded.revision = 1
-				loaded.lastActivity = now
+				loaded.lastActivity = sessionActivityTime(loaded.session, now)
+				loaded.lastAccess = now
+				reduceSessionState(&loaded)
 				s.cache[id] = loaded
 				s.mu.Unlock()
 				_ = s.WatchSessionInternal(id)
+				s.endSessionRead(id)
 				snapshot = snapshotFromCache(loaded)
 			}
 		} else {

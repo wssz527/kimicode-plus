@@ -475,7 +475,7 @@ function makeHost(electron, renderers) {
     removeListener(event) { page.listeners.delete(event); return page; },
     setWindowOpenHandler() {},
     async executeJavaScript(expression) {
-      if (expression === 'document.documentElement.dataset.colorScheme||"dark"') return 'dark';
+      if (expression.includes('prefers-color-scheme')) return 'dark';
       if (expression.startsWith('(') && expression.includes('RENDERER(options)') || expression.startsWith('function(options)')) {
         renderers.push(expression);
         if (expression.includes('HANGING_RENDERER')) return new Promise(() => {});

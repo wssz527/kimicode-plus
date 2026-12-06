@@ -45,6 +45,7 @@ type NativeSession struct {
 	Model              string             `json:"model,omitempty"`
 	Status             string             `json:"status,omitempty"`
 	Activity           string             `json:"activity,omitempty"`
+	Phase              string             `json:"phase,omitempty"`
 	Archived           bool               `json:"archived,omitempty"`
 	ArchivedAt         string             `json:"archived_at,omitempty"`
 	UpdatedAt          string             `json:"updated_at,omitempty"`
@@ -139,6 +140,7 @@ type NativeTurnMeta struct {
 
 type SessionView struct {
 	Session    NativeSession     `json:"session"`
+	Phase      string            `json:"phase,omitempty"`
 	Messages   []NativeMessage   `json:"messages"`
 	Approvals  []NativeApproval  `json:"approvals"`
 	Goal       json.RawMessage   `json:"goal,omitempty"`
@@ -205,6 +207,10 @@ type KAPClient struct {
 	watchVer      uint64
 	writeMu       sync.Mutex
 	socket        *websocket.Conn
+	socketEpoch   uint64
+	activeAgents  map[string]map[string]uint64
+	activeTasks   map[watchedTaskKey]uint64
+	onDisconnect  func(uint64)
 	pendingMu     sync.Mutex
 	pendingSeq    uint64
 	pendingFrames map[string]chan NativeFrame
@@ -734,6 +740,16 @@ func decodeNative[T any](raw json.RawMessage, label string) (T, error) {
 }
 
 func mapNativeSession(raw json.RawMessage) (NativeSession, error) {
+	session, err := decodeNativeSession(raw)
+	if err != nil {
+		return NativeSession{}, err
+	}
+	cache := cachedSession{session: session}
+	reduceSessionState(&cache)
+	return cache.session, nil
+}
+
+func decodeNativeSession(raw json.RawMessage) (NativeSession, error) {
 	var value struct {
 		ID                 string             `json:"id"`
 		Title              string             `json:"title"`
@@ -764,10 +780,6 @@ func mapNativeSession(raw json.RawMessage) (NativeSession, error) {
 	}
 	if value.ID == "" {
 		return NativeSession{}, errors.New("会话响应缺少有效 ID")
-	}
-	pending := value.PendingInteraction
-	if pending == "" {
-		pending = "none"
 	}
 	model := ""
 	if value.AgentConfig != nil {
@@ -835,9 +847,9 @@ func mapNativeSession(raw json.RawMessage) (NativeSession, error) {
 		ArchivedAt:         archivedAt,
 		UpdatedAt:          value.UpdatedAt,
 		LastTurnReason:     value.LastTurnReason,
-		Busy:               value.Busy || (activity != "" && activity != "idle"),
-		MainTurnActive:     value.MainTurnActive || activity == "turn",
-		PendingInteraction: pending,
+		Busy:               value.Busy,
+		MainTurnActive:     value.MainTurnActive,
+		PendingInteraction: value.PendingInteraction,
 		ParentSessionID:    parentSessionID,
 		Metadata:           value.Metadata,
 		AgentConfig:        agentConfig,
@@ -1226,30 +1238,14 @@ func (k *KAPClient) Models(ctx context.Context) ([]NativeModel, error) {
 	models, _ := config["models"].(map[string]any)
 	items := []NativeModel{}
 	for id, raw := range models {
-		provider, model := splitModelKey(id)
-		if provider == "" {
-			// An older config can key a model by its bare id. The entry itself may
-			// still name the provider.
-			provider, model = "", id
-		}
-		item := NativeModel{ID: id, Provider: provider, Model: model, Name: id}
 		value, ok := raw.(map[string]any)
+		entryProvider, _ := value["provider"].(string)
+		entryModel, _ := value["model"].(string)
+		provider, model := resolveProviderAndModelID(id, modelConfig{Provider: entryProvider, Model: entryModel})
+		item := NativeModel{ID: id, Provider: provider, Model: model, Name: id}
 		if !ok {
 			items = append(items, item)
 			continue
-		}
-		if entryProvider, entryModel := modelStrings(value); entryProvider != "" || entryModel != "" {
-			if entryProvider != "" {
-				item.Provider = entryProvider
-			}
-			if entryModel != "" {
-				item.Model = modelPart(entryModel)
-				// The catalog key is authoritative: a stale entry must not make one
-				// model appear under two names.
-				if provider != "" && item.ID == provider+"/"+entryModel {
-					item.ID = provider + "/" + item.Model
-				}
-			}
 		}
 		for _, key := range []string{"display_name", "displayName", "name"} {
 			if candidate, ok := value[key].(string); ok && candidate != "" {
@@ -1271,20 +1267,6 @@ func (k *KAPClient) Models(ctx context.Context) ([]NativeModel, error) {
 		return items[i].ID < items[j].ID
 	})
 	return items, nil
-}
-
-// modelPart drops a provider prefix the entry repeated in its own model field.
-func modelPart(value string) string {
-	if index := strings.Index(value, "/"); index > 0 && index < len(value)-1 {
-		return value[index+1:]
-	}
-	return value
-}
-
-func modelStrings(entry map[string]any) (string, string) {
-	provider, _ := entry["provider"].(string)
-	model, _ := entry["model"].(string)
-	return strings.TrimSpace(provider), strings.TrimSpace(model)
 }
 
 func intField(entry map[string]any, keys ...string) int64 {

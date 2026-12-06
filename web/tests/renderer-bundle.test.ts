@@ -210,8 +210,7 @@ test("slot-engine and contracts resolve cache settings slot and provider-form an
   doc.body.append(fallback);
 
   const fallbackTarget = resolveSettingsSlotTarget(doc as unknown as Document, "cache", fallback as unknown as Element);
-  assert.equal(fallbackTarget?.container, fallback as unknown as Element);
-  assert.equal(fallbackTarget?.fallback, true);
+  assert.equal(fallbackTarget, null, "cache has a dedicated tab and no fallback probe");
 
   const cacheSection = doc.createElement("section");
   cacheSection.setAttribute("data-ekd-section", "cache");

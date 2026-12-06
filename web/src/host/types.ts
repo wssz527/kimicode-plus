@@ -97,6 +97,7 @@ export interface RendererInstallOptions {
   popout?: boolean;
   hud?: boolean;
   theme?: string;
+  nativeFeatures?: string[];
   pluginId?: string;
   sourceSessionId?: string;
   activationTimeoutMs?: number;
@@ -299,8 +300,7 @@ export interface PluginSettingsSlotRecord {
   faultIdentity: PluginFaultIdentity;
   hostEl: HTMLDivElement | null;
   scope: LocalScopeHandle | null;
-  mountedContainer: Element | null;
-  mountedFallback: boolean | null;
+  mountedTarget: SettingsSlotTarget | null;
   hasRenderedOnce: boolean;
   disposed: boolean;
   dispose(): void;

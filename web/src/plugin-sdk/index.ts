@@ -651,8 +651,26 @@ export interface TaskWatchResult {
   task?: unknown;
 }
 
+export type PluginHostInfo = {
+  readonly version: string;
+  readonly features: readonly string[];
+};
+
+export interface HudBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ResizeHudResult {
+  height: number;
+  bounds?: HudBounds;
+}
+
 export interface PluginContext {
   plugin: PluginIdentity;
+  readonly host?: PluginHostInfo;
   redact?: PluginRedactor;
   core: { request<T = unknown>(action: string, params?: unknown): Promise<T> };
   /**
@@ -680,7 +698,7 @@ export interface PluginContext {
     closeHud?(): Promise<void>;
     setAlwaysOnTop?(pinned: boolean): Promise<boolean>;
     getAlwaysOnTop?(): Promise<boolean>;
-    resizeHud?(height: number): Promise<void>;
+    resizeHud?(height: number): Promise<ResizeHudResult | void>;
   };
   net: {
     fetch(url: string, init?: ProxyRequestInit, callOptions?: BridgeCallOptions): Promise<ProxyResponse>;
@@ -723,7 +741,7 @@ export interface PluginContext {
     closeHud?(): Promise<void>;
     setAlwaysOnTop?(pinned: boolean): Promise<boolean>;
     getAlwaysOnTop?(): Promise<boolean>;
-    resizeHud?(height: number): Promise<void>;
+    resizeHud?(height: number): Promise<ResizeHudResult | void>;
   };
   layout?: { acquireSidebarCollapse(): Disposable };
   workspace?: {

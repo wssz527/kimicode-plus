@@ -564,6 +564,7 @@ function loadFixture(
     window: windowTarget,
     URL,
     URLSearchParams,
+    Request,
     DOMException,
     AbortController,
     AbortSignal,
@@ -1707,4 +1708,47 @@ test("intercepts post-import_catalog follow-up PUT with preserveCatalogImport an
   assert.deepEqual(capturedSavePayload!["opening"], {});
   assert.ok(calls.some(call => call.action === "providers.saveOfficialForm"));
   enhance.remove();
+});
+
+
+test("fetch(Request) snapshots opening limits, surfaces conflicting saves, and rejects daemon drift", async () => {
+  const openedAt = "http://127.0.0.1:54321";
+  let origin = openedAt;
+  const fixture = loadFixture(undefined, "team", { officialOrigin: () => origin, provideResponse: true });
+  const path = "/api/v1/providers/team";
+  const put = (at = origin, signal?: AbortSignal) => new Request(at + path, {
+    method: "PUT",
+    signal,
+    body: JSON.stringify({ models: [{ model: "beta", max_context_size: 32768 }] }),
+  });
+  let crossedBridge = 0;
+  fixture.setSaveOfficialFormOverride((payload) => {
+    crossedBridge += 1;
+    const opening = (payload.opening as SaveOfficialFormCall["opening"]).beta;
+    assert.equal(payload.expectedOrigin, openedAt);
+    assert.equal(opening?.raw.max_context_size, 65536);
+    assert.equal(opening?.raw.max_output_size, 1024);
+    throw Object.assign(new Error("max_context_size changed after the form opened"), { status: 409 });
+  });
+  try {
+    const request = put();
+    const result = await fixture.context.fetch(request);
+    assert.equal(result.status, 409);
+    assert.match((await result.json()).msg, /max_context_size changed/);
+    assert.equal(crossedBridge, 1);
+    assert.equal(request.bodyUsed, false);
+
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(fixture.context.fetch(put(origin, controller.signal)), { name: "AbortError" });
+    assert.equal(crossedBridge, 1);
+
+    origin = "http://127.0.0.1:54322";
+    assert.equal((await fixture.context.fetch(put(openedAt))).status, 409);
+    assert.equal((await fixture.context.fetch(put())).status, 409);
+    assert.equal(crossedBridge, 1);
+    assert.deepEqual(fixture.fetchCalls, []);
+  } finally {
+    fixture.enhance.remove();
+  }
 });

@@ -50,6 +50,36 @@ test("KimiCode+ settings tab is slimmed to diagnostics, safe mode, quick catalog
   assert.equal(surface.includes('label: "实验室"'), false, "lab entry must be removed from settings summary");
 });
 
+test("SettingsWindow renders a slot fallback only for a disabled settings probe", () => {
+  const surface = source("src/components/SettingsSurface.tsx");
+  const parsed = ts.createSourceFile("SettingsSurface.tsx", surface, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const component = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "SettingsWindow");
+  assert.ok(component);
+  const { outputText } = ts.transpileModule(component.getText(parsed), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React },
+  });
+  const { SettingsWindow } = new Function("React", "resolveSettingsFallbacks", `
+    const exports = {};
+    const { useCallback, useEffect, useRef, useState } = React;
+    const DiagnosticsSection = () => null;
+    const CredentialVaultSection = DiagnosticsSection, FallbackNotice = DiagnosticsSection, PluginsSettingsSection = DiagnosticsSection;
+    const FEATURE_ENTRIES = [];
+    ${outputText}
+    return exports;
+  `)(React, resolveSettingsFallbacks) as { SettingsWindow: React.ComponentType<{ host: object; initialContracts: { probes: Array<{ id: string; status: string }> } }> };
+
+  const render = (id: string, status: string) => renderToStaticMarkup(React.createElement(SettingsWindow, {
+    host: {},
+    initialContracts: { probes: [{ id, status }] },
+  }));
+  const fallback = /data-ekd-settings-slot-fallback="true"/;
+  assert.doesNotMatch(render("dom.settings_account", "available"), fallback);
+  assert.doesNotMatch(render("dom.settings_account", "untested"), fallback);
+  assert.doesNotMatch(render("dom.settings_providers", "disabled"), fallback);
+  assert.match(render("dom.settings_account", "disabled"), fallback);
+  assert.match(render("dom.settings_lab", "disabled"), fallback);
+});
+
 test("enhanced plugins keep the 增强插件 name, mount into the official plugins tab, assimilate planner & multiSession, and retire lab injection", () => {
   const pluginSettings = source("src/components/PluginSettings.tsx");
   const pluginCatalog = source("src/lib/pluginCatalog.ts");

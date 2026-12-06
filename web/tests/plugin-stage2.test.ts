@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { build } from "vite";
 import { actionAllowed } from "../src/plugin-runtime/bridge.js";
 import type { SlotElement } from "../src/plugin-runtime/context.js";
 import {
@@ -196,7 +197,7 @@ test("createUIKit builds interactive .ekdp-kit-* components with theme semantics
   // Button: click, disabled, loading, dispose
   let clicks = 0;
   const btn = kit.createButton({ label: "保存", variant: "primary", size: "sm", onClick: () => { clicks += 1; } });
-  assert.equal(btn.getAttribute("data-ekdp-scheme"), "dark");
+  assert.equal(btn.getAttribute("data-ekdp-scheme"), null);
   assert.ok(btn.classList.contains("ekdp-kit-btn"));
   assert.ok(btn.classList.contains("ekdp-kit-btn--primary"));
   assert.ok(btn.classList.contains("ekdp-kit-btn--sm"));
@@ -306,7 +307,7 @@ test("createUIKit builds interactive .ekdp-kit-* components with theme semantics
     actions: [{ label: "确定", variant: "primary", onClick: () => { actionClicked += 1; } }],
     onClose: () => { modalClosed += 1; },
   });
-  assert.equal(modal.getAttribute("data-ekdp-scheme"), "light");
+  assert.equal(modal.getAttribute("data-ekdp-scheme"), null);
   assert.equal(modal.isOpen, true);
   const actionBtn = (modal as unknown as FakeElement).querySelector(".ekdp-kit-btn--primary")!;
   actionBtn.click();
@@ -1002,10 +1003,24 @@ interface RendererHarnessOptions {
   setupDocument?: (doc: FakeDocument) => void;
   withContracts?: boolean;
   activationTimeoutMs?: number;
+  rendererSource?: string;
+  surface?: "host" | "plugin";
+  nativeFeatures?: string[];
+  onEnsureKitStyles?: (document: FakeDocument) => void;
+}
+
+let rendererBuild: Promise<string> | undefined;
+function buildRendererSource() {
+  return rendererBuild ??= build({ configFile: "vite.renderer.config.ts", logLevel: "silent", build: { write: false } }).then(bundle => {
+    assert.ok(!Array.isArray(bundle) && "output" in bundle);
+    const renderer = bundle.output.find(chunk => chunk.type === "chunk" && chunk.fileName === "renderer.js");
+    assert.ok(renderer?.type === "chunk");
+    return renderer.code;
+  });
 }
 
 async function createRendererHarness(opts: RendererHarnessOptions) {
-  const renderer = readFileSync("../internal/desktop/assets/renderer.js", "utf8");
+  const renderer = opts.rendererSource ?? readFileSync("../internal/desktop/assets/renderer.js", "utf8");
   const tmpDir = mkdtempSync(join(tmpdir(), "ekd-stage2-renderer-"));
   const hookKey = `__ekdStage2Hook_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const doc = new FakeDocument();
@@ -1020,9 +1035,16 @@ async function createRendererHarness(opts: RendererHarnessOptions) {
   }
 
   (globalThis as Record<string, unknown>)[hookKey] = {
-    createPluginRuntime,
+    createPluginRuntime: (options: Parameters<typeof createPluginRuntime>[0]) => createPluginRuntime(opts.rendererSource ? {
+      ...options,
+      document: doc as unknown as Document,
+      theme: () => withMockGlobals({ document: doc }, defaultTheme),
+    } : options),
     ensureFloatingLayer,
-    ensureUIKitStyles,
+    ensureUIKitStyles: (...args: Parameters<typeof ensureUIKitStyles>) => {
+      opts.onEnsureKitStyles?.(doc);
+      return ensureUIKitStyles(...args);
+    },
     UI_KIT_STYLES: opts.uiKitStyles ?? DEFAULT_KIT_STYLES,
     shouldActivateOnStartup,
     pluginEntryPath,
@@ -1103,10 +1125,20 @@ async function createRendererHarness(opts: RendererHarnessOptions) {
     },
   };
 
+  type TestEvent = { type: string; detail?: unknown };
+  type Listener = (event: TestEvent) => void;
+  const listeners = new Map<string, Set<Listener>>();
+  const dispatch = (event: TestEvent) => {
+    for (const listener of listeners.get(event.type) ?? []) listener(event);
+  };
   const windowObj: Record<string, unknown> = {
-    addEventListener() {},
-    removeEventListener() {},
-    dispatchEvent() {},
+    addEventListener(type: string, listener: Listener) {
+      const registered = listeners.get(type) ?? new Set<Listener>();
+      registered.add(listener);
+      listeners.set(type, registered);
+    },
+    removeEventListener(type: string, listener: Listener) { listeners.get(type)?.delete(listener); },
+    dispatchEvent: dispatch,
     requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
     cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
     location: { href: "app://renderer/index.html" },
@@ -1157,7 +1189,10 @@ async function createRendererHarness(opts: RendererHarnessOptions) {
     endpoint: "http://127.0.0.1:19999",
     coreURL: "http://127.0.0.1:19998",
     bridgeKey: "test-key",
-    surface: "host",
+    surface: opts.surface ?? "host",
+    pluginId: opts.surface === "plugin" ? W2_PLUGIN_ID : undefined,
+    theme: "light",
+    nativeFeatures: opts.nativeFeatures,
     instanceId: "inst-stage2",
     transport: opts.transport ?? "electron",
     activationTimeoutMs: opts.activationTimeoutMs,
@@ -1178,6 +1213,7 @@ async function createRendererHarness(opts: RendererHarnessOptions) {
     doc,
     windowObj,
     observers: createdObservers,
+    dispatch,
     pluginsBridge: () => windowObj.__ekdPlugins as {
       sync: (opts?: { waitForActivationMs?: number }) => Promise<void>;
       invokeCommand: (target: { command: string; ownerId?: string; args?: unknown }) => Promise<unknown>;
@@ -3526,7 +3562,7 @@ test("Round 5 Medium #4: report.ready retries with bounded backoff after failure
             remainingFailures -= 1;
             throw new Error("temporary bridge disconnect");
           }
-          return { value: { ok: true } };
+          return { value: { committed: true, stale: false } };
         }
         return { value: { ok: true } };
       },
@@ -3566,7 +3602,7 @@ test("Round 5 Medium #4: report.ready retries with bounded backoff after failure
           if (payload.params.revision === 10) {
             throw new Error("rev 10 transient error");
           }
-          return { value: { ok: true } };
+          return { value: { committed: true, stale: false } };
         }
         return { value: { ok: true } };
       },
@@ -5341,5 +5377,289 @@ test("Windows CDP compat mode refuses to mount sandbox plugins and surfaces PLAT
     );
   } finally {
     await cdpHarness.cleanup();
+  }
+});
+
+
+test("ready retries a stale response and rolls back unconfirmed updates after exhaustion", async () => {
+  for (const committed of [true, false]) {
+    const routes: string[] = [];
+    let signalCompletion!: () => void;
+    const completion = new Promise<void>(resolve => { signalCompletion = resolve; });
+    let readyAttempts = 0;
+    let syncReason: string | undefined;
+    let rollbackBody: unknown;
+    const runtime = createPluginRuntime({
+      slots: {},
+      readyRetryDelaysMs: [0],
+      request: async (path, body) => {
+        routes.push(path);
+        if (path === "/plugin-runtime/report.ready") {
+          readyAttempts += 1;
+          if (committed && readyAttempts === 2) {
+            signalCompletion();
+            return { value: { committed: true, stale: false } };
+          }
+          return { value: { committed: false, stale: true, recorded: false } };
+        }
+        rollbackBody = body;
+        return { value: { rolledBack: true } };
+      },
+      onSyncRequired(reason) {
+        syncReason = reason;
+        signalCompletion();
+      },
+    });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await runtime.activate({ activate() {} }, { id: "acme.stale-ready", revision: 77, token: "tok-stale-ready", version: "1.0.0", granted: [] });
+      await Promise.race([completion, new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("ready retry did not complete")), 1000);
+      })]);
+      assert.deepEqual(routes, ["/plugin-runtime/report.ready", "/plugin-runtime/report.ready", ...(committed ? [] : ["/plugin-runtime/report.error"])]);
+      if (!committed) {
+        const report = rollbackBody as { token: string; params: Record<string, unknown> };
+        assert.equal(report.token, "tok-stale-ready");
+        assert.equal(report.params.revision, 77);
+        assert.equal(report.params.fatal, true);
+        assert.equal(report.params.pendingUpdateOnly, true);
+        assert.equal(syncReason, "rollback");
+      }
+    } finally {
+      clearTimeout(timeout);
+      runtime.dispose();
+    }
+  }
+});
+
+function w2CoreReply(value: unknown) {
+  return { status: 200, bodyBase64: Buffer.from(JSON.stringify(value)).toString("base64") };
+}
+
+const W2_PLUGIN_ID = "fixture.w2";
+
+function w2PluginList(capabilities: string[], host: { coreVersion?: string; coreFeatures?: string[] } = {}) {
+  return w2CoreReply({
+    ...host,
+    items: [{
+      id: W2_PLUGIN_ID,
+      enabled: true,
+      apiVersion: 2,
+      version: "1.0.0",
+      revision: 1,
+      capabilities,
+      token: "fixture-token",
+      entry: { renderer: "renderer.js" },
+    }],
+  });
+}
+
+test("main renderer broadcasts effective theme changes and remounts settings slots at live official anchors", async () => {
+  const broadcasts: unknown[] = [];
+  const slotCleanups: string[] = [];
+  const capabilities = ["ui:settings-slot"];
+  const harness = await createRendererHarness({
+    rendererSource: await buildRendererSource(),
+    withContracts: true,
+    setupDocument(doc) {
+      doc.documentElement.dataset.colorScheme = "light";
+      const dialog = doc.createElement("div");
+      dialog.className = "settings-dialog";
+      const tabs = doc.createElement("div");
+      tabs.className = "settings-tab-list";
+      for (const key of ["agent", "account"]) {
+        const tab = doc.createElement("button");
+        tab.className = "tab";
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("data-tab", key);
+        tab.setAttribute("aria-selected", String(key === "agent"));
+        tabs.append(tab);
+      }
+      const region = doc.createElement("section");
+      region.className = "settings-region";
+      const body = doc.createElement("div");
+      body.className = "body";
+      const panel = doc.createElement("div");
+      panel.className = "panel";
+      addW2AgentAnchor(doc, panel);
+      body.append(panel);
+      region.append(body);
+      dialog.append(tabs, region);
+      const fallback = doc.createElement("div");
+      fallback.setAttribute("data-ekd-settings-slot-fallback", "true");
+      doc.body.append(dialog, fallback);
+    },
+    onBridgeRequest(action, payload) {
+      if (action === "host.themeChanged") {
+        broadcasts.push(payload);
+        throw new Error("unsupported action on older main process");
+      }
+      if (action === "core.fetch") {
+        const path = String(payload.path);
+        if (path.endsWith("/plugins")) return w2PluginList(capabilities);
+        if (path.includes("/assets/")) return w2CoreReply({ source: "fixture", version: "1.0.0", updatedAt: "", capabilities });
+        return w2CoreReply({ value: { committed: true } });
+      }
+      return {};
+    },
+    async loadPluginModule() {
+      return {
+        activate(ctx: PluginContext) {
+          ctx.ui.mountSettingsSlot("agent-permissions", () => () => { slotCleanups.push("agent"); });
+          ctx.ui.mountSettingsSlot("account", () => () => { slotCleanups.push("account"); });
+        },
+      };
+    },
+  });
+
+  const { doc } = harness;
+  const root = doc.documentElement;
+  const themeObserver = harness.observers.find(observer => observer.observed.some(item => item.target === root));
+  const selector = '[data-ekdp-settings-slot="agent-permissions"]';
+  const accountSelector = '[data-ekdp-settings-slot="account"]';
+  const fallback = doc.querySelector("[data-ekd-settings-slot-fallback]")!;
+  const panel = doc.querySelector(".panel")!;
+  const accountTab = doc.querySelector('[data-tab="account"]')!;
+  try {
+    assert.ok(themeObserver);
+    root.dataset.colorScheme = "dark";
+    themeObserver.emit([{ type: "attributes", target: root, attributeName: "data-color-scheme" }]);
+    themeObserver.emit([{ type: "attributes", target: root, attributeName: "class" }]);
+    root.removeAttribute("data-color-scheme");
+    root.classList.add("theme-light");
+    themeObserver.emit([{ type: "attributes", target: root, attributeName: "class" }]);
+    assert.deepEqual(broadcasts, [{ theme: "dark" }, { theme: "light" }]);
+
+    await harness.pluginsBridge().sync();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const firstAnchor = panel.querySelector(".sec")!;
+    const firstMount = panel.querySelector(selector);
+    assert.ok(firstMount);
+    assert.equal(firstAnchor.nextElementSibling, firstMount);
+    assert.equal(fallback.children.length, 0);
+
+    const newAnchor = addW2AgentAnchor(doc, panel);
+    firstAnchor.remove();
+    accountTab.remove();
+    const observer = harness.observers.find(item => item.observed.some(observation => observation.target === doc.body));
+    assert.ok(observer);
+    observer.emit([{ target: panel, addedNodes: [newAnchor], removedNodes: [firstAnchor, accountTab] }]);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(firstMount.isConnected, false);
+    assert.equal(newAnchor.nextElementSibling, panel.querySelector(selector));
+    assert.deepEqual(slotCleanups, ["agent"]);
+    assert.equal(fallback.querySelector(accountSelector)?.dataset.ekdpSlotFallback, "true");
+
+    doc.querySelector(".settings-tab-list")!.append(accountTab);
+    observer.emit([{ target: accountTab.parentElement!, addedNodes: [accountTab] }]);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(fallback.querySelector(accountSelector), null);
+    assert.deepEqual(slotCleanups, ["agent", "account"]);
+  } finally {
+    await harness.cleanup();
+  }
+  assert.equal(themeObserver?.disconnected, true);
+});
+
+function addW2AgentAnchor(doc: FakeDocument, panel: FakeElement) {
+  const anchor = doc.createElement("section");
+  anchor.className = "sec";
+  const heading = doc.createElement("h3");
+  heading.textContent = "Agent Defaults";
+  anchor.append(heading);
+  panel.append(anchor);
+  return anchor;
+}
+
+test("plugin renderer applies theme before styling, updates existing subscribers, and exposes provider capabilities and resize results", async () => {
+  const rendererSource = await buildRendererSource();
+  const initialSchemes: string[] = [];
+  const themeChanges: string[] = [];
+  const hudRequests: unknown[] = [];
+  const bounds = { x: 30, y: 60, width: 376, height: 40 };
+  const capabilities = ["ui:hud"];
+  let context: PluginContext | undefined;
+  const oldObserver = Object.getOwnPropertyDescriptor(globalThis, "MutationObserver");
+  Object.defineProperty(globalThis, "MutationObserver", { configurable: true, value: FakeObserver });
+  try {
+    const harness = await createRendererHarness({
+      rendererSource,
+      withContracts: true,
+      surface: "plugin",
+      nativeFeatures: ["fixture.native", "fixture.shared", "fixture.native"],
+      onEnsureKitStyles(doc) { initialSchemes.push(doc.documentElement.dataset.colorScheme); },
+      onBridgeRequest(action, payload) {
+        assert.notEqual(action, "host.themeChanged", "plugin window must not broadcast to native host");
+        if (action === "window.resizeHud") {
+          hudRequests.push(payload);
+          return hudRequests.length === 1 ? { height: 40, bounds } : undefined;
+        }
+        if (action === "core.fetch") {
+          const path = String(payload.path);
+          if (path.endsWith("/plugins")) return w2PluginList(capabilities, {
+            coreVersion: "7.8.9",
+            coreFeatures: ["fixture.core", "fixture.shared", "fixture.core"],
+          });
+          if (path.includes("/assets/")) return w2CoreReply({ source: "fixture", version: "1.0.0", updatedAt: "", capabilities });
+          return w2CoreReply({ value: { committed: true } });
+        }
+        return {};
+      },
+      async loadPluginModule() {
+        return {
+          activate(ctx: PluginContext) {
+            context = ctx;
+            ctx.ui.onThemeChange?.(theme => themeChanges.push(theme.scheme));
+          },
+        };
+      },
+    });
+    const root = harness.doc.documentElement;
+    try {
+      assert.deepEqual(initialSchemes, ["light"]);
+      await harness.pluginsBridge().sync();
+      const plugin = context;
+      assert.ok(plugin);
+      assert.deepEqual(plugin.host, { version: "7.8.9", features: ["fixture.core", "fixture.shared", "fixture.native"] });
+      assert.deepEqual(await plugin.ui.resizeHud?.(39.7), { height: 40, bounds });
+      assert.equal(await plugin.ui.resizeHud?.(80), undefined);
+      assert.equal(await plugin.ui.resizeHud?.(NaN), undefined);
+      assert.deepEqual(hudRequests, [{ height: 40 }, { height: 80 }]);
+
+      harness.dispatch({ type: "ekd:theme-change", detail: { theme: "invalid" } });
+      assert.equal(root.dataset.colorScheme, "light");
+      for (const scheme of ["dark", "light"]) {
+        harness.dispatch({ type: "ekd:theme-change", detail: { theme: scheme } });
+        assert.equal(root.dataset.colorScheme, scheme);
+        assert.equal(root.dataset.ekdpScheme, scheme);
+        assert.equal(root.style.colorScheme, scheme);
+        FakeObserver.live.find(observer => observer.observed.some(item => item.target === root))?.emit([
+          { type: "attributes", target: root, attributeName: "data-color-scheme" },
+        ]);
+      }
+      assert.deepEqual(themeChanges, ["dark", "light"]);
+    } finally {
+      await harness.cleanup();
+    }
+    harness.dispatch({ type: "ekd:theme-change", detail: { theme: "dark" } });
+    assert.equal(root.dataset.colorScheme, "light");
+  } finally {
+    if (oldObserver) Object.defineProperty(globalThis, "MutationObserver", oldObserver);
+    else Reflect.deleteProperty(globalThis, "MutationObserver");
+  }
+});
+
+
+test("both shared surface styles keep button labels and tab rows on one line", () => {
+  const sheetPaths = ["src/plugin-runtime/ui/kit.css", "src/plugin-runtime/ui/surface-css.ts"];
+  for (const path of sheetPaths) {
+    const source = readFileSync(path, "utf8");
+    const button = source.match(/\.ekdp-p-btn,\.ekdp-p-tab\s*\{([^}]*)\}/)?.[1];
+    assert.match(button ?? "", /white-space\s*:\s*nowrap[;\s}]/, path);
+    assert.match(button ?? "", /flex-shrink\s*:\s*0[;\s}]/, path);
+    const tabs = source.match(/(?:^|\n)\.ekdp-p-tabs\s*\{([^}]*)\}/)?.[1];
+    assert.match(tabs ?? "", /flex-wrap\s*:\s*nowrap[;\s}]/, path);
+    assert.match(tabs ?? "", /overflow-x\s*:\s*auto\s*;?\s*$/, path);
+    assert.doesNotMatch(source, /\.ekdp-p-tabs\s*\{[^}]*flex-wrap\s*:\s*wrap\b/, path);
   }
 });

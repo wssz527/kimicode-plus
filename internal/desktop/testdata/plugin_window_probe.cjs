@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
 const Module = require('node:module');
@@ -10,8 +11,20 @@ let nextId = 100;
 const windows = [];
 
 function fakeContents(url) {
+  const classes = new Set();
   const page = {
     id: nextId++, url, destroyed: false, listeners: new Map(), commands: [],
+    root: {
+      dataset: {},
+      style: {},
+      classList: {
+        contains: name => classes.has(name),
+        add: name => classes.add(name),
+        remove: name => classes.delete(name),
+      },
+    },
+    prefersDark: true,
+    themeEvents: [],
     getURL() { return page.url; },
     isDestroyed() { return page.destroyed; },
     on(event, handler) { page.listeners.set(event, handler); return page; },
@@ -26,9 +39,23 @@ function fakeContents(url) {
       if (expression.includes('PLUGIN_RENDERER')) {
         const start = expression.indexOf(')(');
         page.renderer = JSON.parse(expression.slice(start + 2, -1));
-        return Promise.resolve({ status: 'installed' });
+        return Promise.resolve(page.onBind?.()).then(() => {
+          if (page.renderer.theme) page.root.dataset.colorScheme = page.renderer.theme;
+          return { status: 'installed' };
+        });
       }
-      if (expression === 'document.documentElement.dataset.colorScheme||"dark"') return Promise.resolve('dark');
+      if (expression.includes('prefers-color-scheme')) {
+        const document = { documentElement: page.root };
+        const window = { matchMedia: () => ({ matches: page.prefersDark }) };
+        return Promise.resolve(new Function('document', 'window', 'return ' + expression)(document, window));
+      }
+      if (expression.includes('ekd:theme-change')) {
+        const document = { documentElement: page.root };
+        const window = { dispatchEvent: event => page.themeEvents.push(event) };
+        function CustomEvent(type, { detail }) { Object.assign(this, { type, detail }); }
+        new Function('document', 'window', 'CustomEvent', expression)(document, window, CustomEvent);
+        return Promise.resolve();
+      }
       if (expression === 'window.__ekdNativeUI?.remove()') {
         page.removeCalled = true;
         return Promise.resolve();
@@ -61,6 +88,7 @@ class FakeWindow {
     this.destroyed = false;
     this.listeners = new Map();
     this.alwaysOnTopArgs = null;
+    this.backgroundColor = options.backgroundColor;
     this.focusCalls = [];
     this.bounds = { x: options.x ?? 10, y: options.y ?? 10, width: options.width ?? 640, height: options.height ?? 840 };
     this.contentView = {
@@ -76,7 +104,10 @@ class FakeWindow {
   setVisibleOnAllWorkspaces(flag) { this.visibleAllWorkspaces = flag; }
   isDestroyed() { return this.destroyed; }
   getBounds() { return { ...this.bounds }; }
-  setBounds(bounds) { this.bounds = bounds; }
+  setBounds(bounds) { this.bounds = { ...bounds }; }
+  getSize() { return [this.bounds.width, this.bounds.height]; }
+  setSize(width, height) { Object.assign(this.bounds, { width, height }); }
+  setBackgroundColor(color) { this.backgroundColor = color; }
   loadURL(url) { this.webContents.url = url; return Promise.resolve(); }
   isMinimized() { return this.minimized; }
   restore() { this.minimized = false; this.focusCalls.push('restore'); }
@@ -98,9 +129,26 @@ class FakeWindow {
   }
 }
 
+const primaryDisplay = { workArea: { x: 0, y: 24, width: 1440, height: 876 } };
+const secondaryDisplay = { workArea: { x: -1280, y: -120, width: 1280, height: 900 } };
+let displays = [primaryDisplay, secondaryDisplay];
+let lastDisplayMatch;
+const overlap = (bounds, area) => {
+  const width = Math.min(bounds.x + bounds.width, area.x + area.width) - Math.max(bounds.x, area.x);
+  const height = Math.min(bounds.y + bounds.height, area.y + area.height) - Math.max(bounds.y, area.y);
+  return Math.max(0, width) * Math.max(0, height);
+};
 const fakeElectron = {
   app: { getVersion: () => '9.9.9', focus: options => hostWindow.focusCalls.push(options) },
-  screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 24, width: 1440, height: 876 } }) },
+  ipcMain: new EventEmitter(),
+  screen: {
+    getPrimaryDisplay: () => primaryDisplay,
+    getAllDisplays: () => displays,
+    getDisplayMatching(bounds) {
+      lastDisplayMatch = { ...bounds };
+      return displays.reduce((best, display) => overlap(bounds, display.workArea) > overlap(bounds, best.workArea) ? display : best);
+    },
+  },
   session: { fromPartition: () => ({}) },
   dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
   shell: { openExternal: async () => {} },
@@ -179,7 +227,14 @@ async function main() {
     expectedApp: '9.9.9', expectedElectron: process.versions.electron,
     coreURL: `http://127.0.0.1:${core.address().port}`, pairingToken: 'pair-token',
     rendererSource: 'async function PLUGIN_RENDERER(options) {}', cssSource: '', moduleSource: '',
+    windowsMainBridge: process.argv.includes('--windows-main-bridge'),
   });
+  const assertNativeFeatures = contents => {
+    assert.deepEqual(contents.renderer.nativeFeatures, ['hud.compact', 'hud.geometry']);
+    const expectedCoreURL = process.argv.includes('--windows-main-bridge') ? `http://127.0.0.1:${core.address().port}` : '';
+    assert.equal(contents.renderer.coreURL, expectedCoreURL);
+  };
+  assertNativeFeatures(hostContents);
   const state = globalThis.__ekdNative;
   async function bridge(contents, action, payload) {
     const channel = state.channels.get(contents.id);
@@ -205,6 +260,15 @@ async function main() {
   } : null;
   if (!win) return findings;
   const popup = win.webContents;
+  assertNativeFeatures(popup);
+  assert.equal(popup.renderer.theme, 'dark');
+  assert.equal(win.backgroundColor, '#121212');
+  for (const action of ['window.close', 'window.setAlwaysOnTop', 'window.getAlwaysOnTop']) {
+    const answer = await bridge(hostContents, action, { pinned: true });
+    assert.equal(answer.refused, 'NATIVE_RPC', action);
+  }
+  assert.equal(hostWindow.destroyed, false);
+  assert.equal(hostWindow.alwaysOnTopArgs, null);
   findings.foreignRegistration = await bridge(popup, 'plugin.command.register', {
     token: 'planner-token-123456', name: 'multiSession.open',
   });
@@ -252,7 +316,9 @@ async function main() {
   const mainView = state.pluginViews.get(findings.mainView.value.instanceId + '/kimicode-plus.planner/web');
   findings.distinctInstanceIds = Boolean(findings.view.value?.instanceId && findings.mainView.value?.instanceId && findings.view.value.instanceId !== findings.mainView.value.instanceId);
   findings.beforeCloseViews = state.pluginViews.size;
-  win.close();
+  assert.deepEqual(await bridge(popup, 'window.setAlwaysOnTop', { pinned: true }), { ok: true, value: { alwaysOnTop: true, pinned: true } });
+  assert.deepEqual(await bridge(popup, 'window.getAlwaysOnTop', {}), { ok: true, value: { alwaysOnTop: true, pinned: true } });
+  assert.deepEqual(await bridge(popup, 'window.close', {}), { ok: true, value: {} });
   for (let i = 0; i < 100 && !win.destroyed; i++) {
     await new Promise(resolve => setTimeout(resolve, 10));
   }
@@ -289,23 +355,85 @@ async function main() {
     x: hudWin.options?.x,
     y: hudWin.options?.y,
   } : null;
-  const { title, width, height, minWidth, minHeight, maxWidth, maxHeight } = hudWin.options;
-  assert.deepEqual({ title, width, height, minWidth, minHeight, maxWidth, maxHeight }, {
-    title: 'KimiCode+ 悬浮小窗', width: 380, height: 100,
-    minWidth: 320, minHeight: 84, maxWidth: 520, maxHeight: 360,
+  const { title, width, height, minWidth, minHeight, maxWidth, maxHeight, resizable } = hudWin.options;
+  assert.deepEqual({ title, width, height, minWidth, minHeight, maxWidth, maxHeight, resizable }, {
+    title: 'KimiCode+ 悬浮小窗', width: 376, height: 100,
+    minWidth: 376, minHeight: 40, maxWidth: 376, maxHeight: 380, resizable: false,
   });
   const hud = hudWin.webContents;
+  const hudKind = 'hud:kimicode-plus.planner';
+  const hudToken = state.windowTokens.get(hudKind);
+  assertNativeFeatures(hud);
+  assert.equal(hud.renderer.theme, 'dark');
+  assert.equal(hudWin.backgroundColor, '#121212');
+  assert.equal((await bridge(hostContents, 'plugin.window.open', { token: hudToken })).ok, true);
+  const themedPopup = state.windows.get('plugin:kimicode-plus.planner');
+  const assertTheme = (targetWindow, theme, backgroundColor) => {
+    const contents = targetWindow.webContents;
+    assert.equal(targetWindow.backgroundColor, backgroundColor);
+    assert.deepEqual(contents.root.dataset, { colorScheme: theme, ekdpScheme: theme });
+    assert.equal(contents.root.style.colorScheme, theme);
+    assert.equal(contents.themeEvents.at(-1).type, 'ekd:theme-change');
+    assert.deepEqual(contents.themeEvents.at(-1).detail, { theme });
+  };
+  assert.equal((await bridge(hud, 'host.themeChanged', { theme: 'light' })).refused, 'NATIVE_RPC');
+  assert.equal((await bridge(hostContents, 'host.themeChanged', { theme: 'auto' })).refused, 'NATIVE_RPC');
+  assert.equal(hud.themeEvents.length, 0);
+  for (const [theme, backgroundColor] of [['light', '#ffffff'], ['dark', '#121212'], ['light', '#ffffff']]) {
+    hostContents.root.dataset.colorScheme = theme;
+    assert.equal((await bridge(hostContents, 'host.themeChanged', { theme })).ok, true);
+    assertTheme(hudWin, theme, backgroundColor);
+    assertTheme(themedPopup, theme, backgroundColor);
+  }
+  assert.equal(popup.themeEvents.length, 0);
+  assert.equal(hostContents.themeEvents.length, 0);
+  assert.equal((await bridge(themedPopup.webContents, 'window.resizeHud', { height: 120 })).refused, 'NATIVE_RPC');
+  assert.equal((await bridge(themedPopup.webContents, 'window.close', {})).ok, true);
+  await state.windowClosed.get(themedPopup);
   assert.deepEqual((await bridge(hud, 'window.getAlwaysOnTop', {})).value, { alwaysOnTop: true, pinned: true });
   assert.deepEqual((await bridge(hud, 'window.setAlwaysOnTop', { pinned: false })).value, { alwaysOnTop: false, pinned: false });
   assert.deepEqual(hudWin.alwaysOnTopArgs, { flag: false, level: 'normal' });
   assert.deepEqual((await bridge(hud, 'window.getAlwaysOnTop', {})).value, { alwaysOnTop: false, pinned: false });
   assert.deepEqual((await bridge(hud, 'window.setAlwaysOnTop', { pinned: true })).value, { alwaysOnTop: true, pinned: true });
   assert.deepEqual(hudWin.alwaysOnTopArgs, { flag: true, level: 'floating' });
-  assert.equal((await bridge(hostContents, 'window.resizeHud', { height: 120 })).ok, undefined);
-  assert.deepEqual((await bridge(hud, 'window.resizeHud', { height: '500' })).value, { height: 340 });
-  assert.deepEqual(hudWin.getBounds(), { x: 1040, y: 560, width: 380, height: 340 });
-  assert.deepEqual((await bridge(hud, 'window.resizeHud', { height: 1 })).value, { height: 84 });
-  assert.deepEqual(hudWin.getBounds(), { x: 1040, y: 560, width: 380, height: 84 });
+  assert.equal((await bridge(hostContents, 'window.resizeHud', { height: 120 })).refused, 'NATIVE_RPC');
+  assert.equal((await bridge(hud, 'window.resizeHud', { height: 'invalid' })).refused, 'NATIVE_RPC');
+  const assertResize = async (payload, x, y, height) => {
+    const bounds = { x, y, width: 376, height };
+    assert.deepEqual(await bridge(hud, 'window.resizeHud', payload), { ok: true, value: { height, bounds } });
+    assert.deepEqual(hudWin.getBounds(), bounds);
+  };
+  await assertResize({ height: '500' }, 1040, 500, 380);
+  await assertResize({ height: 1 }, 1040, 840, 40);
+  assert.equal((await bridge(hud, 'window.ensureWidth', { width: 900 })).ok, true);
+  assert.equal(hudWin.getBounds().width, 376);
+
+  const draggedAcrossEdge = { x: -250, y: 704, width: 420, height: 40 };
+  hudWin.setBounds(draggedAcrossEdge);
+  await assertResize({ height: 240, collapsed: false }, -376, 504, 240);
+  assert.deepEqual(lastDisplayMatch, draggedAcrossEdge);
+  await assertResize({ height: 40, collapsed: true }, -376, 704, 40);
+  assert.deepEqual(state.bounds.get(hudKind), { x: -376, y: 704, collapsed: true });
+
+  hudWin.setBounds({ x: -620, y: 340, width: 376, height: 40 });
+  await assertResize({ height: 380 }, -620, 0, 380);
+  assert.equal(state.bounds.get(hudKind).collapsed, false);
+  await assertResize({ height: 40 }, -620, 340, 40);
+  assert.equal(state.bounds.get(hudKind).collapsed, true);
+  hudWin.setBounds({ x: -1285, y: -150, width: 376, height: 40 });
+  await assertResize({ height: 160 }, -1280, -120, 160);
+  assert.equal(state.bounds.get(hudKind).collapsed, false);
+
+  const getDisplayMatching = fakeElectron.screen.getDisplayMatching;
+  fakeElectron.screen.getDisplayMatching = () => { throw new Error('display lookup unavailable'); };
+  hudWin.setBounds({ x: 1450, y: 880, width: 376, height: 40 });
+  await assertResize({ height: 200 }, 1064, 700, 200);
+  assert.equal(state.bounds.get(hudKind).collapsed, false);
+  fakeElectron.screen.getDisplayMatching = getDisplayMatching;
+
+  hudWin.setBounds({ x: -620, y: 740, width: 376, height: 40 });
+  await assertResize({ height: 40 }, -620, 740, 40);
+  assert.equal(state.bounds.get(hudKind).collapsed, true);
   findings.hudClosed = await bridge(hostContents, 'plugin.hud.close', {
     token: 'planner-token-123456',
   });
@@ -314,9 +442,81 @@ async function main() {
   }
   findings.hudDestroyed = Boolean(hudWin && hudWin.destroyed && !state.windows.has('hud:kimicode-plus.planner'));
   findings.hudEvents = hostContents.hudEvents || [];
+  assert.deepEqual(state.bounds.get(hudKind), { x: -620, y: 740, collapsed: true });
+
+  const openHud = async () => {
+    assert.equal((await bridge(hostContents, 'plugin.hud.open', { token: hudToken })).ok, true);
+    return state.windows.get(hudKind);
+  };
+  const closeHud = async () => {
+    assert.equal((await bridge(hostContents, 'plugin.hud.close', { token: hudToken })).ok, true);
+    assert.equal(state.windows.has(hudKind), false);
+  };
+  state.bounds.set(hudKind, { ...state.bounds.get(hudKind), width: 520, height: 300 });
+  const collapsedHud = await openHud();
+  assert.deepEqual(collapsedHud.getBounds(), { x: -620, y: 740, width: 376, height: 40 });
+  assert.equal(collapsedHud.webContents.renderer.theme, 'light');
+  assert.equal(collapsedHud.backgroundColor, '#ffffff');
+  assert.equal((await bridge(collapsedHud.webContents, 'window.resizeHud', { height: 260, collapsed: false })).ok, true);
+  await closeHud();
+  assert.deepEqual(state.bounds.get(hudKind), { x: -620, y: 520, collapsed: false });
+  const expandedHud = await openHud();
+  assert.deepEqual(expandedHud.getBounds(), { x: -620, y: 520, width: 376, height: 100 });
+  assert.equal((await bridge(expandedHud.webContents, 'window.resizeHud', { height: 40 })).ok, true);
+  const implicitCollapsedBounds = expandedHud.getBounds();
+  await closeHud();
+  assert.deepEqual(state.bounds.get(hudKind), { x: implicitCollapsedBounds.x, y: implicitCollapsedBounds.y, collapsed: true });
+  const reopenedImplicitCollapsed = await openHud();
+  assert.deepEqual(reopenedImplicitCollapsed.getBounds(), { x: implicitCollapsedBounds.x, y: implicitCollapsedBounds.y, width: 376, height: 40 });
+  assert.equal((await bridge(reopenedImplicitCollapsed.webContents, 'window.resizeHud', { height: 260 })).ok, true);
+  await closeHud();
+  assert.equal(state.bounds.get(hudKind).collapsed, false);
+
+  displays = [primaryDisplay];
+  assert.deepEqual((await openHud()).getBounds(), { x: 1040, y: 780, width: 376, height: 100 });
+  await closeHud();
+  const getAllDisplays = fakeElectron.screen.getAllDisplays;
+  fakeElectron.screen.getAllDisplays = () => { throw new Error('display list unavailable'); };
+  state.bounds.set(hudKind, { x: 250, y: 300, collapsed: false });
+  assert.deepEqual((await openHud()).getBounds(), { x: 250, y: 300, width: 376, height: 100 });
+  await closeHud();
+  fakeElectron.screen.getAllDisplays = getAllDisplays;
+  displays = [primaryDisplay, secondaryDisplay];
+
+  // System-light main window theme must initialize new HUD and plugin popout in light mode.
+  hostContents.root.dataset.colorScheme = 'system';
+  hostContents.prefersDark = false;
+  const systemLightHud = await openHud();
+  assert.equal(systemLightHud.webContents.renderer.theme, 'light');
+  assert.equal(systemLightHud.backgroundColor, '#ffffff');
+  assert.equal((await bridge(hostContents, 'plugin.window.open', { token: hudToken })).ok, true);
+  const systemLightPopup = state.windows.get('plugin:kimicode-plus.planner');
+  assert.equal(systemLightPopup.webContents.renderer.theme, 'light');
+  assert.equal(systemLightPopup.backgroundColor, '#ffffff');
+  assert.equal((await bridge(systemLightPopup.webContents, 'window.close', {})).ok, true);
+  await state.windowClosed.get(systemLightPopup);
+  await closeHud();
+  hostContents.root.dataset.colorScheme = 'light';
+  hostContents.prefersDark = true;
+
+  const origLoadURL = FakeWindow.prototype.loadURL;
+  let startBinding;
+  let finishBinding;
+  const bindStarted = new Promise(resolve => { startBinding = resolve; });
+  const bindBlocked = new Promise(resolve => { finishBinding = resolve; });
+  FakeWindow.prototype.loadURL = function(url) {
+    this.webContents.onBind = () => { startBinding(); return bindBlocked; };
+    return origLoadURL.call(this, url);
+  };
+  const openingHud = openHud();
+  await bindStarted;
+  hostContents.root.dataset.colorScheme = 'dark';
+  assert.equal((await bridge(hostContents, 'host.themeChanged', { theme: 'dark' })).ok, true);
+  finishBinding();
+  assertTheme(await openingHud, 'dark', '#121212');
+  await closeHud();
 
   // Simulate loadURL failure on HUD open to verify window cleanup (no dangling registry entry).
-  const origLoadURL = FakeWindow.prototype.loadURL;
   let failedOnce = false;
   FakeWindow.prototype.loadURL = function(url) {
     if (!failedOnce) {

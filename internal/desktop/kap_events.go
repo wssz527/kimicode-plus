@@ -213,6 +213,7 @@ type NativeFrame struct {
 	Msg              string           `json:"msg,omitempty"`
 	Raw              json.RawMessage  `json:"-"`
 	NativeInteraction
+	epoch uint64
 }
 
 func (f NativeFrame) CodeInt() int {
@@ -303,6 +304,7 @@ func (f NativeFrame) AsNotice() NativeNotice {
 }
 
 type NativeInteraction struct {
+	turnID  string
 	ID      string `json:"interaction_id"`
 	Kind    string `json:"kind"`
 	Status  string `json:"status"`
@@ -312,6 +314,52 @@ type NativeInteraction struct {
 		Display   json.RawMessage  `json:"tool_input_display"`
 		Questions []NativeQuestion `json:"questions"`
 	} `json:"request"`
+}
+
+func (k *KAPClient) connectionEpoch() uint64 {
+	if k == nil {
+		return 0
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.socket == nil {
+		return 0
+	}
+	return k.socketEpoch
+}
+
+func (k *KAPClient) watchActive(kind, sessionID, agentID, taskID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	aid := firstNonEmpty(strings.TrimSpace(agentID), "main")
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.socket == nil {
+		return false
+	}
+	switch kind {
+	case "session":
+		return k.activeAgents[sid][aid] != 0
+	case "task":
+		return k.activeTasks[watchedTaskKey{sid, aid, strings.TrimSpace(taskID)}] != 0
+	}
+	return false
+}
+
+func (k *KAPClient) activateAgentLocked(sessionID, agentID string, gen uint64) {
+	if k.activeAgents == nil {
+		k.activeAgents = map[string]map[string]uint64{}
+	}
+	if k.activeAgents[sessionID] == nil {
+		k.activeAgents[sessionID] = map[string]uint64{}
+	}
+	k.activeAgents[sessionID][agentID] = gen
+}
+
+func (k *KAPClient) activateTaskLocked(key watchedTaskKey, gen uint64) {
+	if k.activeTasks == nil {
+		k.activeTasks = map[watchedTaskKey]uint64{}
+	}
+	k.activeTasks[key] = gen
 }
 
 func (k *KAPClient) sendFrameTo(conn *websocket.Conn, value any) error {
@@ -469,9 +517,20 @@ func (k *KAPClient) WatchAgents(id string, agentIDs []string) error {
 			return err
 		}
 	}
-	k.mu.Lock()
-	conn := k.socket
-	if conn == nil {
+	for {
+		k.mu.Lock()
+		conn := k.socket
+		if conn != nil {
+			k.mu.Unlock()
+			if err := k.subscribeAgents(conn, id, normalized, effective); err != nil {
+				return err
+			}
+			k.mu.Lock()
+			if k.socket != nil && k.socket != conn {
+				k.mu.Unlock()
+				continue
+			}
+		}
 		if k.watched == nil {
 			k.watched = map[string]map[string]uint64{}
 		}
@@ -483,12 +542,16 @@ func (k *KAPClient) WatchAgents(id string, agentIDs []string) error {
 		for _, aid := range effective {
 			k.watchVer++
 			agents[aid] = k.watchVer
+			if conn != nil && k.socket == conn {
+				k.activateAgentLocked(id, aid, k.watchVer)
+			}
 		}
 		k.mu.Unlock()
 		return nil
 	}
-	k.mu.Unlock()
+}
 
+func (k *KAPClient) subscribeAgents(conn *websocket.Conn, id string, normalized, effective []string) error {
 	reqID, ch := k.nextPendingRequest("sub")
 	defer k.clearPendingRequest(reqID)
 	if err := k.sendFrameTo(conn, buildSubscribeFrame(reqID, id, normalized)); err != nil {
@@ -509,20 +572,6 @@ func (k *KAPClient) WatchAgents(id string, agentIDs []string) error {
 		k.sendBestEffortUnsubscribe(conn, id, effective)
 		return errors.New("等待官方会话订阅确认超时")
 	}
-	k.mu.Lock()
-	if k.watched == nil {
-		k.watched = map[string]map[string]uint64{}
-	}
-	agents := k.watched[id]
-	if agents == nil {
-		agents = map[string]uint64{}
-		k.watched[id] = agents
-	}
-	for _, aid := range effective {
-		k.watchVer++
-		agents[aid] = k.watchVer
-	}
-	k.mu.Unlock()
 	return nil
 }
 
@@ -587,9 +636,14 @@ func (k *KAPClient) UnwatchAgents(id string, agentIDs []string) {
 	k.mu.Lock()
 	if len(normalized) == 0 {
 		delete(k.watched, id)
+		delete(k.activeAgents, id)
 	} else if agents := k.watched[id]; agents != nil {
 		for _, aid := range normalized {
 			delete(agents, aid)
+			delete(k.activeAgents[id], aid)
+		}
+		if len(k.activeAgents[id]) == 0 {
+			delete(k.activeAgents, id)
 		}
 		if len(agents) == 0 {
 			delete(k.watched, id)
@@ -622,20 +676,38 @@ func (k *KAPClient) WatchTask(ctx context.Context, sessionID, agentID, taskID st
 	key := watchedTaskKey{sessionID: sid, agentID: aid, taskID: tid}
 	spec := watchedTaskSpec{sinceOffset: cloneInt64Ptr(sinceOffset), tailBytes: cloneInt64Ptr(tailBytes)}
 
-	k.mu.Lock()
-	conn := k.socket
-	if conn == nil {
+	for {
+		var task *NativeTask
+		k.mu.Lock()
+		conn := k.socket
+		if conn != nil {
+			k.mu.Unlock()
+			var err error
+			task, err = k.subscribeTask(ctx, conn, key, spec)
+			if err != nil {
+				return nil, err
+			}
+			k.mu.Lock()
+			if k.socket != nil && k.socket != conn {
+				k.mu.Unlock()
+				continue
+			}
+		}
 		if k.watchedTasks == nil {
 			k.watchedTasks = map[watchedTaskKey]watchedTaskSpec{}
 		}
 		k.watchVer++
 		spec.gen = k.watchVer
 		k.watchedTasks[key] = spec
+		if conn != nil && k.socket == conn {
+			k.activateTaskLocked(key, spec.gen)
+		}
 		k.mu.Unlock()
-		return nil, nil
+		return task, nil
 	}
-	k.mu.Unlock()
+}
 
+func (k *KAPClient) subscribeTask(ctx context.Context, conn *websocket.Conn, key watchedTaskKey, spec watchedTaskSpec) (*NativeTask, error) {
 	reqID, ch := k.nextPendingRequest("task-watch")
 	defer k.clearPendingRequest(reqID)
 	if err := k.sendFrameTo(conn, buildTaskWatchFrame(reqID, key, spec)); err != nil {
@@ -652,14 +724,6 @@ func (k *KAPClient) WatchTask(ctx context.Context, sessionID, agentID, taskID st
 			}
 			return nil, &NativeError{Code: "NATIVE_ERROR", NativeCode: code, Message: "官方接口返回：" + msg, Status: http.StatusConflict}
 		}
-		k.mu.Lock()
-		if k.watchedTasks == nil {
-			k.watchedTasks = map[watchedTaskKey]watchedTaskSpec{}
-		}
-		k.watchVer++
-		spec.gen = k.watchVer
-		k.watchedTasks[key] = spec
-		k.mu.Unlock()
 		return resp.Task, nil
 	case <-timer.C:
 		k.sendBestEffortTaskUnwatch(conn, key)
@@ -683,6 +747,7 @@ func (k *KAPClient) UnwatchTask(sessionID, agentID, taskID string) {
 	key := watchedTaskKey{sessionID: sid, agentID: aid, taskID: tid}
 	k.mu.Lock()
 	delete(k.watchedTasks, key)
+	delete(k.activeTasks, key)
 	k.watchVer++
 	conn := k.socket
 	k.mu.Unlock()
@@ -853,13 +918,16 @@ func (k *KAPClient) runEventConnection(ctx context.Context, onFrame func(NativeF
 	sentSessions := map[string]map[string]uint64{}
 	sentTasks := map[watchedTaskKey]watchedTaskSpec{}
 	replayTargets := map[string]replayTarget{}
-	var lastVer uint64
+	var lastVer, epoch uint64
 	replayedOnce := false
 	for {
 		k.mu.Lock()
 		curVer := k.watchVer
 		if replayedOnce && curVer == lastVer {
 			k.socket = conn
+			k.socketEpoch++
+			epoch = k.socketEpoch
+			k.activeAgents, k.activeTasks = nil, nil
 			k.mu.Unlock()
 			break
 		}
@@ -1004,7 +1072,21 @@ func (k *KAPClient) runEventConnection(ctx context.Context, onFrame func(NativeF
 			if frame.Type == "response" {
 				if target, isReplay := replayTargets[frame.RequestID]; isReplay {
 					delete(replayTargets, frame.RequestID)
-					if frame.CodeInt() != 0 {
+					if frame.CodeInt() == 0 {
+						k.mu.Lock()
+						if k.socket == conn {
+							if target.kind == "session" {
+								for aid, gen := range target.agentGens {
+									if k.watched[target.sessionID][aid] == gen {
+										k.activateAgentLocked(target.sessionID, aid, gen)
+									}
+								}
+							} else if k.watchedTasks[target.taskKey].gen == target.taskSpec.gen {
+								k.activateTaskLocked(target.taskKey, target.taskSpec.gen)
+							}
+						}
+						k.mu.Unlock()
+					} else {
 						var droppedKind, droppedSession, droppedTask string
 						var droppedAgents []string
 						var droppedGens map[string]uint64
@@ -1065,14 +1147,20 @@ func (k *KAPClient) runEventConnection(ctx context.Context, onFrame func(NativeF
 				k.deliverResponseFrame(frame)
 				continue
 			}
+			frame.epoch = epoch
 			onFrame(frame)
 		}
 	}
 	k.mu.Lock()
 	if k.socket == conn {
 		k.socket = nil
+		k.activeAgents, k.activeTasks = nil, nil
 	}
+	onDisconnect := k.onDisconnect
 	k.mu.Unlock()
+	if epoch != 0 && onDisconnect != nil {
+		onDisconnect(epoch)
+	}
 	_ = conn.Close(websocket.StatusNormalClosure, "reconnect")
 	if !subscribed {
 		return false, errors.New("官方事件连接未能恢复订阅")

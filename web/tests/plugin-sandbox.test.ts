@@ -646,6 +646,48 @@ test("buildSandboxSrcdoc safely escapes </script> and <!-- and ekdp:init never l
   }
 });
 
+test("runtime provides deduplicated host capabilities to plugins and iframe contexts", async () => {
+  for (const provided of [undefined, { version: "fixture-core", features: ["fixture.a", "fixture.a", "fixture.b"] }]) {
+    const expected = provided
+      ? { version: "fixture-core", features: ["fixture.a", "fixture.b"] }
+      : { version: "", features: [] };
+    const doc = new FakeDocument();
+    const parentWindow = new FakeWindow();
+    const { mountedEnvs } = attachAutoIframeHost(doc, parentWindow);
+    const container = doc.createElement("div");
+    doc.body.append(container);
+    const runtime = createPluginRuntime({ slots: {}, host: provided, request: async () => ({}) });
+    let frame: ReturnType<typeof mountSandboxFrame> | undefined;
+    try {
+      await runtime.activate({
+        activate(ctx) {
+          assert.deepEqual(ctx.host, expected);
+          assert.ok(Object.isFrozen(ctx.host) && Object.isFrozen(ctx.host?.features));
+          frame = mountSandboxFrame({
+            container: container as unknown as HTMLElement,
+            frameSource: `export function mount(ctx, root) {
+              root.textContent = JSON.stringify({ host: ctx.host, frozen: Object.isFrozen(ctx.host) && Object.isFrozen(ctx.host.features) });
+            }`,
+            plugin: ctx.plugin,
+            slot: "right-panel",
+            granted: [],
+            theme: makeDarkTheme(),
+            context: ctx,
+            document: doc as unknown as Document,
+            window: parentWindow as unknown as Window,
+          });
+        },
+      }, { id: "thirdparty.host-info", version: "1.0.0", token: "tok-info", granted: [] });
+      assert.ok(frame);
+      await frame.ready;
+      assert.deepEqual(JSON.parse(mountedEnvs[0]!.rootEl.textContent), { host: expected, frozen: true });
+    } finally {
+      frame?.dispose();
+      runtime.dispose();
+    }
+  }
+});
+
 // --- 3. MessageChannel bidirectional RPC (granted vs 403 denied) ------------
 
 test("MessageChannel bidirectional RPC routes granted calls and rejects unauthorized calls with 403 PLUGIN_CAPABILITY_DENIED", async () => {
@@ -1499,11 +1541,13 @@ test("sandbox supports named re-exports, default object exports, unhandledreject
   }
 
   // 3. Lazy sandbox plugin registration via runtime.registerLazy().
+  const kitStylesText = readFileSync("src/plugin-runtime/ui/kit.css", "utf8");
   const rightPanelContainer = doc.createElement("div");
   doc.body.append(rightPanelContainer);
   const entries = new Map<string, { open(): unknown }>();
   const runtime = createPluginRuntime({
     slots: {},
+    kitStylesText,
     request: async () => ({ value: { ok: true } }),
     document: doc as unknown as Document,
     theme: makeDarkTheme,
@@ -1561,7 +1605,9 @@ test("sandbox supports named re-exports, default object exports, unhandledreject
     await placeholder.open();
     await waitTick(25);
     assert.equal(loadedCount, 1);
-    assert.equal(rightPanelContainer.querySelectorAll("iframe").length, 1);
+    const iframe = rightPanelContainer.querySelector("iframe");
+    assert.ok(iframe);
+    assert.ok(iframe.getAttribute("srcdoc")?.includes(kitStylesText), "the iframe should receive the complete kit.css file");
     assert.equal(mountedEnvs[mountedEnvs.length - 1]!.rootEl.textContent, "lazy-mounted:lazy-panel");
   } finally {
     runtime.dispose();

@@ -65,7 +65,7 @@ function fakeContents(url, id) {
         page.renderers.push(JSON.parse(expression.slice(start + 2, -1)));
         return Promise.resolve({ status: 'installed' });
       }
-      if (expression === 'document.documentElement.dataset.colorScheme||"dark"') return Promise.resolve('dark');
+      if (expression.includes('prefers-color-scheme')) return Promise.resolve('dark');
       return Promise.resolve(null);
     },
   };

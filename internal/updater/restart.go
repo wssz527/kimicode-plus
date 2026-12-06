@@ -130,7 +130,7 @@ func hasRecoverableActiveTransaction(dataDir string) bool {
 		return false
 	}
 	switch tx.Phase {
-	case phaseReplaced, phaseVerifying, phaseRollingBack, phaseFailed, phaseCommitted:
+	case phaseBackedUp, phaseReplacing, phaseReplaced, phaseVerifying, phaseRollingBack, phaseFailed, phaseCommitted:
 		return true
 	default:
 		return false
@@ -179,8 +179,9 @@ func AcquireCore(dir string) (*platform.Instance, bool, error) {
 		if result.State == Restarting || hasRecoverableActiveTransaction(instance.Dir) {
 			recovery, err := recoverInterruptedTransaction(instance.Dir)
 			if err != nil {
+				receiptErr := result.finish(instance.Dir, Failed, err.Error())
 				_ = instance.Close()
-				return nil, false, err
+				return nil, false, errors.Join(err, receiptErr)
 			}
 			finalState := recovery.state
 			if finalState == "" {
@@ -217,6 +218,7 @@ func recoverInterruptedTransaction(dataDir string) (interruptedRecovery, error) 
 	if tx == nil {
 		return interruptedRecovery{state: Failed, detail: "更新监督进程已退出，无法确认更新结果"}, nil
 	}
+	ambiguousReplacement := tx.Phase == phaseBackedUp || tx.Phase == phaseReplacing
 	switch tx.Phase {
 	case phaseCommitted:
 		_ = clearActiveTransaction(dataDir)
@@ -224,6 +226,25 @@ func recoverInterruptedTransaction(dataDir string) (interruptedRecovery, error) 
 	case phaseFilesRestored:
 		_ = clearActiveTransaction(dataDir)
 		return interruptedRecovery{state: Failed, detail: "更新回滚已还原数据库与核心文件，但旧核心未恢复健康；不会重复还原旧备份"}, nil
+	case phaseBackedUp, phaseReplacing:
+		// Older supervisors could swap the executable while still at backed_up.
+		sum, err := executableDigest(tx.Executable)
+		if err != nil {
+			return interruptedRecovery{}, fmt.Errorf("无法核对中断更新的核心摘要（%s）：%w", tx.Phase, err)
+		}
+		switch fmt.Sprintf("%x", sum) {
+		case tx.PreviousDigest:
+			if err := clearActiveTransaction(dataDir); err != nil {
+				return interruptedRecovery{}, err
+			}
+			return interruptedRecovery{state: Failed, detail: fmt.Sprintf("更新监督进程在 %s 阶段退出，未替换核心文件，备份保留在 %s", tx.Phase, tx.dir)}, nil
+		case tx.TargetDigest:
+			if !backupMatches(tx.BackupPath, tx.PreviousDigest) {
+				return interruptedRecovery{}, fmt.Errorf("中断的更新已替换核心，但旧核心备份缺失或已损坏：%s", tx.dir)
+			}
+		default:
+			return interruptedRecovery{}, fmt.Errorf("中断的更新无法识别当前核心摘要，已保留事务与备份：%s", tx.dir)
+		}
 	case phaseReplaced, phaseVerifying, phaseRollingBack, phaseFailed:
 	default:
 		_ = clearActiveTransaction(dataDir)
@@ -237,6 +258,9 @@ func recoverInterruptedTransaction(dataDir string) (interruptedRecovery, error) 
 	var problems []string
 	backupCorrupt := false
 	if err := restoreDatabases(dataDir, tx.DBBackupDir); err != nil {
+		if ambiguousReplacement {
+			return interruptedRecovery{}, fmt.Errorf("中断的更新已替换核心，但数据库还原失败：%w", err)
+		}
 		problems = append(problems, fmt.Sprintf("数据库还原失败：%v", err))
 		if errors.Is(err, os.ErrNotExist) {
 			backupCorrupt = true
@@ -251,6 +275,9 @@ func recoverInterruptedTransaction(dataDir string) (interruptedRecovery, error) 
 		backupCorrupt = true
 	}
 	if len(problems) > 0 {
+		if ambiguousReplacement {
+			return interruptedRecovery{}, fmt.Errorf("中断的更新已替换核心，但还原失败，备份保留在 %s：%s", tx.dir, strings.Join(problems, "；"))
+		}
 		if backupCorrupt {
 			_ = clearActiveTransaction(dataDir)
 		}

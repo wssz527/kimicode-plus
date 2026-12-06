@@ -326,6 +326,7 @@ test("createPluginRuntime gates and forwards HUD window methods (setAlwaysOnTop,
       bridgeCalls.push({ path, body });
       return { ok: true };
     },
+    host: { version: "fixture-core", features: ["fixture.hud", "fixture.hud"] },
     windowHost: {
       popout: async () => {},
       close: async () => {},
@@ -342,6 +343,7 @@ test("createPluginRuntime gates and forwards HUD window methods (setAlwaysOnTop,
       },
       resizeHud: async height => {
         hostCalls.push({ method: "resizeHud", args: [height] });
+        return { height: height - 1, bounds: { x: 2, y: 3, width: 376, height: height - 1 } };
       },
     },
   });
@@ -349,6 +351,8 @@ test("createPluginRuntime gates and forwards HUD window methods (setAlwaysOnTop,
   await runtime.activate(
     {
       async activate(ctx) {
+        assert.deepEqual(ctx.host, { version: "fixture-core", features: ["fixture.hud"] });
+        assert.ok(Object.isFrozen(ctx.host) && Object.isFrozen(ctx.host?.features));
         assert.equal(typeof ctx.ui.setAlwaysOnTop, "function");
         assert.equal(typeof ctx.ui.getAlwaysOnTop, "function");
         assert.equal(typeof ctx.ui.resizeHud, "function");
@@ -358,11 +362,11 @@ test("createPluginRuntime gates and forwards HUD window methods (setAlwaysOnTop,
 
         assert.equal(await ctx.ui.setAlwaysOnTop!(true), true);
         assert.equal(await ctx.ui.getAlwaysOnTop!(), true);
-        await ctx.ui.resizeHud!(180);
+        assert.deepEqual(await ctx.ui.resizeHud!(180), { height: 179, bounds: { x: 2, y: 3, width: 376, height: 179 } });
 
         assert.equal(await ctx.window!.setAlwaysOnTop!(false), false);
         assert.equal(await ctx.window!.getAlwaysOnTop!(), false);
-        await ctx.window!.resizeHud!(120);
+        assert.deepEqual(await ctx.window!.resizeHud!(120), { height: 119, bounds: { x: 2, y: 3, width: 376, height: 119 } });
       },
     },
     {

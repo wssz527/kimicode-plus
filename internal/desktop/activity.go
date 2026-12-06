@@ -12,25 +12,25 @@ import (
 // only, and a plugin holding `sessions:read` must not receive conversation
 // bodies through the event stream it was granted for counters.
 type activityEvent struct {
-	Type      string          `json:"type"`
-	SessionID string          `json:"session_id"`
-	AgentID   string          `json:"agent_id,omitempty"`
-	TurnID    string          `json:"turn_id,omitempty"`
-	Payload   map[string]any  `json:"payload,omitempty"`
+	Type      string         `json:"type"`
+	SessionID string         `json:"session_id"`
+	AgentID   string         `json:"agent_id,omitempty"`
+	TurnID    string         `json:"turn_id,omitempty"`
+	Payload   map[string]any `json:"payload,omitempty"`
 }
 
 // toolPhases are the item stages that mean "a tool is being called right now".
 // The panel's rule is that the pet keeps its loading animation and its clock
 // through a tool call, so only the start and the settling stages are published.
 var toolPhases = map[string]string{
-	"started":    "tool.call.started",
-	"streaming":  "tool.call.started",
-	"running":    "tool.call.started",
-	"ended":      "tool.result",
-	"completed":  "tool.result",
-	"failed":     "tool.result",
-	"cancelled":  "tool.result",
-	"aborted":    "tool.result",
+	"started":   "tool.call.started",
+	"streaming": "tool.call.started",
+	"running":   "tool.call.started",
+	"ended":     "tool.result",
+	"completed": "tool.result",
+	"failed":    "tool.result",
+	"cancelled": "tool.result",
+	"aborted":   "tool.result",
 }
 
 // activityForFrame translates one official frame into a sanitized event, or
@@ -46,7 +46,7 @@ func activityForFrame(frame NativeFrame) *activityEvent {
 	if agent == "" {
 		agent = "main"
 	}
-	base := activityEvent{SessionID: frame.SessionID, AgentID: agent, TurnID: frame.TurnID}
+	base := activityEvent{SessionID: frame.SessionID, AgentID: agent, TurnID: firstNonEmpty(frame.TurnID, frame.Turn.TurnID)}
 	switch frame.Type {
 	case "turn.started":
 		if agent != "main" {
@@ -70,19 +70,19 @@ func activityForFrame(frame NativeFrame) *activityEvent {
 		}
 		return &base
 	case "turn.ended":
-		if agent != "main" {
-			base.Type = "subagent.completed"
-			if frame.Turn.Error != nil {
-				base.Type = "subagent.failed"
-			}
-			base.Payload = map[string]any{"subagentId": agent}
-			return &base
-		}
+		state := turnEndState(frame.Turn)
 		base.Type = "turn.ended"
-		if frame.Turn.Error != nil {
-			base.Payload = map[string]any{"state": "failed", "errorCode": frame.Turn.Error.Code}
-		} else {
-			base.Payload = map[string]any{"state": "completed"}
+		base.Payload = map[string]any{"state": state}
+		if agent != "main" {
+			if state == "failed" {
+				base.Type = "subagent.failed"
+			} else {
+				base.Type = "subagent.completed"
+			}
+			base.Payload["subagentId"] = agent
+		}
+		if state == "failed" && frame.Turn.Error != nil {
+			base.Payload["errorCode"] = frame.Turn.Error.Code
 		}
 		return &base
 	case "item.started", "item.updated", "item.ended":
@@ -151,6 +151,23 @@ func activityForFrame(frame NativeFrame) *activityEvent {
 		return &base
 	}
 	return nil
+}
+
+func turnEndState(turn NativeTurn) string {
+	for _, value := range []string{turn.EndReason, turn.Outcome, turn.Status} {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "cancelled", "canceled", "aborted", "manual_abort", "user_abort", "user_cancelled", "user_canceled":
+			return "cancelled"
+		case "interrupted":
+			return "interrupted"
+		case "failed", "error":
+			return "failed"
+		}
+	}
+	if turn.Error != nil {
+		return "failed"
+	}
+	return "completed"
 }
 
 func sanitizeTaskActivity(task NativeTask) map[string]any {

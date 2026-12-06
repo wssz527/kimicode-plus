@@ -266,7 +266,7 @@ func TestEvaluateFirstInstallMinCoreVersionBoundaries(t *testing.T) {
 }
 
 func TestOfficialUpdateRendererReadyAndFatalErrorRollback(t *testing.T) {
-	runScenario := func(t *testing.T, triggerError bool) {
+	runScenario := func(t *testing.T, triggerError, restart bool) {
 		ctx := context.Background()
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -291,12 +291,30 @@ func TestOfficialUpdateRendererReadyAndFatalErrorRollback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		v3Files := map[string][]byte{
+			"plugin.json": []byte(strings.Replace(string(v2Files["plugin.json"]), "1.0.1", "1.0.2", 1)),
+			"renderer.js": []byte("export function activate() { return 'v3'; }\n"),
+			"LICENSE":     v2Files["LICENSE"],
+		}
+		entryV3, archiveV3 := makeSignedEntry(t, v3Files, "", "")
+		signedV3, err := SignPluginCatalog(OfficialPluginCatalog{
+			GeneratedAt: "2026-12-03T00:00:00Z",
+			Plugins:     []OfficialPluginEntry{entryV3},
+		}, DefaultOfficialKeyID, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var catalogMu sync.Mutex
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.HasSuffix(r.URL.Path, PluginManifestAssetName):
+				catalogMu.Lock()
+				defer catalogMu.Unlock()
 				_, _ = w.Write(signed)
 			case strings.HasSuffix(r.URL.Path, entryV2.Archive):
 				_, _ = w.Write(archiveV2)
+			case strings.HasSuffix(r.URL.Path, entryV3.Archive):
+				_, _ = w.Write(archiveV3)
 			default:
 				http.NotFound(w, r)
 			}
@@ -310,23 +328,26 @@ func TestOfficialUpdateRendererReadyAndFatalErrorRollback(t *testing.T) {
 		}
 		defer db.Close()
 		bundledSet := map[string]map[string][]byte{"kimicode-plus.kct": v1Files}
-		mgr, err := New(
-			db,
-			func() bool { return false },
-			WithDataDir(root),
-			WithHostVersion("1.5.1"),
-			WithBundled(func() (map[string]map[string][]byte, error) { return bundledSet, nil }),
-			WithOfficial(func() (map[string]string, error) {
-				return map[string]string{"kimicode-plus.kct": ContentDigest(v1Files)}, nil
-			}),
-			WithUpdater(UpdateOptions{
-				CoreVersion:       "0.2.15",
-				Repo:              "owner/repo",
-				ReleaseBaseURL:    srv.URL,
-				AllowInsecureHTTP: true,
-				OfficialKeys:      keys,
-			}),
-		)
+		newManager := func() (*Manager, error) {
+			return New(
+				db,
+				func() bool { return false },
+				WithDataDir(root),
+				WithHostVersion("1.5.1"),
+				WithBundled(func() (map[string]map[string][]byte, error) { return bundledSet, nil }),
+				WithOfficial(func() (map[string]string, error) {
+					return map[string]string{"kimicode-plus.kct": ContentDigest(v1Files)}, nil
+				}),
+				WithUpdater(UpdateOptions{
+					CoreVersion:       "0.2.15",
+					Repo:              "owner/repo",
+					ReleaseBaseURL:    srv.URL,
+					AllowInsecureHTTP: true,
+					OfficialKeys:      keys,
+				}),
+			)
+		}
+		mgr, err := newManager()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,11 +373,34 @@ func TestOfficialUpdateRendererReadyAndFatalErrorRollback(t *testing.T) {
 		if _, err := os.Stat(updateTxPath(pluginDir)); err != nil {
 			t.Fatalf("expected update-tx.json retained while awaiting renderer ready: %v", err)
 		}
+		oldRevision := updated.Revision
+		if restart {
+			if err := mgr.Close(); err != nil {
+				t.Fatal(err)
+			}
+			mgr, err = newManager()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.Close()
+			updated = mgr.Get2("kimicode-plus.kct")
+			tx, err := readUpdateTx(pluginDir)
+			if err != nil || tx.NewRevision != updated.Revision || updated.Revision == oldRevision {
+				t.Fatalf("pending transaction was not rebound: previous=%d live=%d tx=%+v err=%v", oldRevision, updated.Revision, tx, err)
+			}
+		}
 		tok, err := mgr.Token("kimicode-plus.kct")
 		if err != nil {
 			t.Fatal(err)
 		}
 
+		if restart {
+			payload, _ := json.Marshal(map[string]any{"revision": oldRevision, "surface": "host"})
+			res, err := mgr.runAction(ctx, "kimicode-plus.kct", tok, "report.ready", payload, nil)
+			if err != nil || res.(map[string]any)["stale"] != true || res.(map[string]any)["committed"] != false {
+				t.Fatalf("previous activation ready = %+v, %v", res, err)
+			}
+		}
 		if !triggerError {
 			payload, _ := json.Marshal(map[string]any{"revision": updated.Revision, "surface": "host"})
 			res, err := mgr.runAction(ctx, "kimicode-plus.kct", tok, "report.ready", payload, nil)
@@ -372,6 +416,23 @@ func TestOfficialUpdateRendererReadyAndFatalErrorRollback(t *testing.T) {
 			}
 			if _, err := os.Stat(updateTxPath(pluginDir)); !os.IsNotExist(err) {
 				t.Fatal("update-tx.json not cleaned up after report.ready")
+			}
+			if restart {
+				lateFailure, _ := json.Marshal(map[string]any{"message": "ready response lost", "fatal": true, "revision": updated.Revision, "pendingUpdateOnly": true})
+				res, err := mgr.runAction(ctx, "kimicode-plus.kct", tok, "report.error", lateFailure, nil)
+				if err != nil || res.(map[string]any)["stopped"] != false || mgr.Get2("kimicode-plus.kct").State != StateEnabled {
+					t.Fatalf("late rollback must leave a committed activation enabled: %+v, %v", res, err)
+				}
+				catalogMu.Lock()
+				signed = signedV3
+				catalogMu.Unlock()
+				if _, err := mgr.CheckUpdates(ctx); err != nil {
+					t.Fatal(err)
+				}
+				updated, err = mgr.ApplyUpdate(ctx, "kimicode-plus.kct", UpdateRequest{ExpectedVersion: "1.0.2"})
+				if err != nil || updated.Version != "1.0.2" {
+					t.Fatalf("next official update = %+v, %v", updated, err)
+				}
 			}
 			return
 		}
@@ -400,8 +461,9 @@ func TestOfficialUpdateRendererReadyAndFatalErrorRollback(t *testing.T) {
 		}
 	}
 
-	t.Run("report.ready commits pending update", func(t *testing.T) { runScenario(t, false) })
-	t.Run("fatal report.error rolls back to enabled v1", func(t *testing.T) { runScenario(t, true) })
+	t.Run("report.ready commits pending update", func(t *testing.T) { runScenario(t, false, false) })
+	t.Run("fatal report.error rolls back to enabled v1", func(t *testing.T) { runScenario(t, true, false) })
+	t.Run("restart rebinds report.ready and allows next official update", func(t *testing.T) { runScenario(t, false, true) })
 }
 
 func TestOfficialUpdateStartupRecoveryFromSwappedCrash(t *testing.T) {

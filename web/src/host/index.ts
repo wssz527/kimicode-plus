@@ -125,6 +125,18 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     disposePluginHost: () => pluginHostRef?.dispose(),
   };
 
+  function applyStandaloneTheme(theme?: string): void {
+    const scheme = theme === 'light' ? 'light' : 'dark';
+    const root = document.documentElement;
+    root.dataset.colorScheme = scheme;
+    root.dataset.ekdpScheme = scheme;
+    root.style.colorScheme = scheme;
+  }
+
+  if (options.surface === 'plugin' || options.surface === 'settings') {
+    applyStandaloneTheme(options.theme);
+  }
+
   const slotEngine = createSlotEngine({
     options,
     bridge,
@@ -169,7 +181,12 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     refreshOfficialAuth,
   } = slotEngine;
 
-  state.remove = slotEngine.createRemove();
+  const remove = slotEngine.createRemove();
+  const stopThemeSync = syncWindowTheme(options.surface, transport.request);
+  state.remove = async () => {
+    stopThemeSync();
+    await remove();
+  };
   session.setActiveRemove(state.remove);
   if (isStale()) {
     await state.remove();
@@ -223,14 +240,43 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   document.addEventListener('click', settingsTabClick, true);
   document.addEventListener('scroll', settingsScroll, true);
 
-  function applyStandaloneTheme(theme?: string): void {
-    const scheme = theme === 'light' ? 'light' : 'dark';
-    document.documentElement.dataset.colorScheme = scheme;
-    document.documentElement.style.colorScheme = scheme;
+  function syncWindowTheme(surface: RendererInstallOptions['surface'], request: RendererState['request']): () => void {
+    if (surface === 'plugin') {
+      const onThemeChange = (event: Event) => {
+        const theme = (event as CustomEvent<{ theme?: unknown }>).detail?.theme;
+        if (theme === 'light' || theme === 'dark') applyStandaloneTheme(theme);
+      };
+      window.addEventListener('ekd:theme-change', onThemeChange);
+      return () => window.removeEventListener('ekd:theme-change', onThemeChange);
+    }
+    if (surface !== 'host') return () => {};
+
+    const root = document.documentElement;
+    const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const readTheme = () => {
+      const configured = root.dataset?.colorScheme ?? root.dataset?.theme;
+      if (configured === 'light' || configured === 'dark') return configured;
+      if (root.classList?.contains('dark') || root.classList?.contains('theme-dark')) return 'dark';
+      if (root.classList?.contains('light') || root.classList?.contains('theme-light')) return 'light';
+      return systemTheme?.matches ? 'dark' : 'light';
+    };
+    let previousTheme = readTheme();
+    const onThemeChange = () => {
+      const theme = readTheme();
+      if (theme === previousTheme) return;
+      previousTheme = theme;
+      void request('host.themeChanged', { theme }).catch(() => {});
+    };
+    const observer = new MutationObserver(onThemeChange);
+    observer.observe(root, { attributes: true, attributeFilter: ['data-color-scheme', 'data-theme', 'class'] });
+    systemTheme?.addEventListener('change', onThemeChange);
+    return () => {
+      observer.disconnect();
+      systemTheme?.removeEventListener('change', onThemeChange);
+    };
   }
 
   if (options.surface === 'plugin') {
-    applyStandaloneTheme(options.theme);
     document.title = options.hud ? 'KimiCode+ 迷你监视条' : 'KimiCode+ 增强插件';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
     state.popoutRoot = document.createElement('div');
@@ -239,7 +285,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     document.body.replaceChildren(state.popoutRoot);
     window.__ekdNativeUI = publishNativeUI();
   } else if (options.surface === 'settings') {
-    applyStandaloneTheme(options.theme);
     document.title = 'KimiCode+ 设置';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
     const element = document.createElement('div');

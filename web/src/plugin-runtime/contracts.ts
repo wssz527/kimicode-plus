@@ -476,14 +476,6 @@ export function resolveSettingsSlotTarget(
         return { container: mount, anchor: null, fallback: false };
       }
     }
-    const fallback =
-      fallbackHost
-      ?? document.querySelector("[data-ekd-settings-slot-fallback]")
-      ?? document.querySelector(".ekd-settings-mount")
-      ?? null;
-    if (fallback) {
-      return { container: fallback, anchor: null, fallback: true };
-    }
     return null;
   }
   const tabKey: Exclude<OfficialSettingsTabKey, "archived"> =
@@ -500,15 +492,11 @@ export function resolveSettingsSlotTarget(
     }
     return { container: panel, anchor: null, fallback: false };
   }
-  const fallback =
-    fallbackHost
-    ?? document.querySelector("[data-ekd-settings-slot-fallback]")
-    ?? document.querySelector(".ekd-settings-mount")
-    ?? null;
-  if (fallback) {
-    return { container: fallback, anchor: null, fallback: true };
-  }
-  return null;
+  if (tabKey === "general") return null;
+  const fallback = fallbackHost ?? document.querySelector("[data-ekd-settings-slot-fallback]");
+  if (!fallback) return null;
+  const probe = evaluateDOMContracts(document).byId[TAB_PROBE_META[tabKey].id];
+  return probe?.status === "disabled" ? { container: fallback, anchor: null, fallback: true } : null;
 }
 
 export interface SettingsProbeSummary {
@@ -653,6 +641,7 @@ export function evaluateDOMContracts(document: Document, previous?: DOMContractS
         push(meta.id, meta.label, "disabled", reason);
         continue;
       }
+      const missingPanelReason = `「${meta.title}」设置页缺少内容区容器`;
       if (isOfficialSettingsTabSelected(tab)) {
         const panel = findOfficialSettingsPanel(document, key);
         if (key === "providers") {
@@ -682,10 +671,11 @@ export function evaluateDOMContracts(document: Document, previous?: DOMContractS
           delete state.disabledReasons[meta.id];
           push(meta.id, meta.label, "available");
         } else {
-          const reason = `「${meta.title}」设置页缺少内容区容器`;
-          state.disabledReasons[meta.id] = reason;
-          push(meta.id, meta.label, "disabled", reason);
+          state.disabledReasons[meta.id] = missingPanelReason;
+          push(meta.id, meta.label, "disabled", missingPanelReason);
         }
+      } else if (state.disabledReasons[meta.id] === missingPanelReason) {
+        push(meta.id, meta.label, "disabled", missingPanelReason);
       } else if (state.seen[meta.id]) {
         delete state.disabledReasons[meta.id];
         push(meta.id, meta.label, "available", undefined, "已通过检测");
