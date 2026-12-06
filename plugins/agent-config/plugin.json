@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.agent-config",
   "name": "子代理与权限",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "设置子代理的模型顺序、运行步数上限，以及危险命令的拦截规则。",

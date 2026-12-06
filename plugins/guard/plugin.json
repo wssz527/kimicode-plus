@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.guard",
   "name": "防卡死提醒",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "发现 AI 反复报错打转、任务卡住不动或缓存掉太多时及时提醒并一键停止。",

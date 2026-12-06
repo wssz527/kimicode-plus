@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.relay",
   "name": "任务接力",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "把任务拆成规划、开发、审查等几步，自动按顺序交给不同模型接着做。",

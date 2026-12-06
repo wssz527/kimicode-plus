@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.cockpit",
   "name": "任务总览",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "一屏看清所有正在跑和等你点允许的对话，不切窗口就能直接批准或停止。",

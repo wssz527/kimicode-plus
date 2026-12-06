@@ -1466,7 +1466,7 @@ export function errorText(error) {
 const STYLE = `
 :host{display:flex;flex-direction:column;min-height:0;height:100%;color:var(--ekdp-text);font-family:var(--ekdp-font-ui);font-size:var(--ui-b2,14px);line-height:1.55}
 *,*::before,*::after{box-sizing:border-box}
-.ekd-p{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;background:var(--ekdp-bg);color:var(--ekdp-text)}
+.ekd-p{container-type:inline-size;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;background:var(--ekdp-bg);color:var(--ekdp-text)}
 .ekd-p button,.ekd-p input,.ekd-p select,.ekd-p textarea{font:inherit;color:inherit}
 .ekd-p button{cursor:pointer;background:none;border:0;border-radius:6px;padding:4px 8px;min-height:26px}
 .ekd-p button:hover:not(:disabled){background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 7%,transparent))}
@@ -1572,7 +1572,7 @@ const STYLE = `
 .ekd-check.is-role{display:block;height:100%;padding:8px}
 .ekd-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.ekd-p *{transition:none!important;animation:none!important}}
-@media (max-width:420px){
+@container (max-width: 420px){
   .ekd-tools .ekd-label{display:none}
   .ekd-sites{padding:4px}
   .ekd-scroll{padding:10px}

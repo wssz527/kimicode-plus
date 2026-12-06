@@ -419,22 +419,29 @@ function bindTheme(ctx, root) {
 
 const styleRefs = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
 
-function acquireStyles(doc) {
-  if (!doc?.head) return () => {};
-  let entry = styleRefs.get(doc);
+function acquireStyles(target) {
+  const doc = target.ownerDocument || document;
+  const rootNode = target.getRootNode();
+  const ShadowRootType = doc.defaultView?.ShadowRoot ?? globalThis.ShadowRoot;
+  const root = ShadowRootType && rootNode instanceof ShadowRootType ? rootNode : doc.head;
+  if (!root) return () => {};
+  let entry = styleRefs.get(root);
   if (!entry) {
     const style = doc.createElement("style");
     style.setAttribute(STYLE_ATTR, STYLE_VALUE);
     style.textContent = STYLES;
-    doc.head.append(style);
+    root.append(style);
     entry = { style, refs: 0 };
-    styleRefs.set(doc, entry);
+    styleRefs.set(root, entry);
   }
   entry.refs += 1;
+  let released = false;
   return () => {
+    if (released) return;
+    released = true;
     if (--entry.refs === 0) {
       entry.style.remove();
-      styleRefs.delete(doc);
+      styleRefs.delete(root);
     }
   };
 }
@@ -521,7 +528,7 @@ function createDashboard(ctx, element) {
     receipts: [],
   };
 
-  const permanentDisposers = [acquireStyles(doc), stopTheme];
+  const permanentDisposers = [acquireStyles(element), stopTheme];
 
   const headerSlot = doc.createElement("div");
   const bannersSlot = doc.createElement("div");
@@ -2052,7 +2059,7 @@ export async function activate(ctx) {
       menuEl.setAttribute("role", "dialog");
       menuEl.setAttribute("aria-label", "当前会话缓存保活设置");
       menuEl.tabIndex = -1;
-      localDisposers.push(acquireStyles(doc), bindTheme(ctx, menuEl));
+      localDisposers.push(acquireStyles(container), bindTheme(ctx, menuEl));
       container.append(menuEl);
 
       function reposition() {
@@ -2498,7 +2505,7 @@ export async function activate(ctx) {
   if (typeof ctx.ui?.mount === "function") {
     const toolbarHandle = ctx.ui.mount("composer-toolbar", element => {
       const doc = element.ownerDocument || document;
-      const releaseStyles = acquireStyles(doc);
+      const releaseStyles = acquireStyles(element);
       const btn = doc.createElement("button");
       const stopTheme = bindTheme(ctx, btn);
       btn.type = "button";

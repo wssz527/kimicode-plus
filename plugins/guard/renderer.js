@@ -1002,7 +1002,7 @@ function observeHostTheme(ctx, root) {
 
 const RIGHT_PANEL_CSS = `
 .ekdp-guard-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }
-.ekdp-guard-panel[data-scheme="dark"] { color-scheme: dark; }
+.ekdp-guard-panel:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }
 :where(.ekdp-guard-panel) * { box-sizing: border-box; }
 :where(.ekdp-guard-panel) .guard-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; }
 :where(.ekdp-guard-panel) button, :where(.ekdp-guard-panel) input, :where(.ekdp-guard-panel) summary { -webkit-app-region: no-drag; font-family: inherit; }
@@ -1100,7 +1100,7 @@ const RIGHT_PANEL_CSS = `
 
 const FLOATING_BANNER_CSS = `
 .ekdp-guard-banner { all: initial; position: fixed; top: 52px; right: 16px; z-index: 9100; max-width: min(440px, calc(100vw - 32px)); pointer-events: auto; color-scheme: light; font: 12.5px/1.45 var(--ekdp-font-ui); color: var(--ekdp-text); }
-.ekdp-guard-banner[data-scheme="dark"] { color-scheme: dark; }
+.ekdp-guard-banner:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }
 :where(.ekdp-guard-banner) * { box-sizing: border-box; }
 :where(.ekdp-guard-banner) .guard-banner { display: flex; flex-direction: column; gap: 7px; padding: 9px 11px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-danger) 48%, var(--ekdp-border)); border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); background: var(--ekdp-bg); color: var(--ekdp-text); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); -webkit-app-region: no-drag; }
 :where(.ekdp-guard-banner) .guard-banner-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -2219,7 +2219,7 @@ export async function activate(ctx) {
             onChange: e => { void toggleBanner(Boolean(e.target.checked)); } }),
         ]),
         ...(ctx.ui?.openSettings ? [el(doc, "button", { type: "button", class: "guard-btn is-xs", text: "打开插件设置",
-          onClick: () => { void ctx.ui.openSettings("plugins"); } })] : []),
+          onClick: () => { void ctx.ui.openSettings("plugins-ekd"); } })] : []),
       );
     }
 

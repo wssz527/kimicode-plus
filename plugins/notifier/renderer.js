@@ -1056,7 +1056,7 @@ function createAudioPlayer(ctx) {
 
 const PANEL_CSS = `
 .ekdp-notifier-host { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }
-.ekdp-notifier-host[data-scheme="dark"] { color-scheme: dark; }
+.ekdp-notifier-host:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }
 :where(.ekdp-notifier-host) * { box-sizing: border-box; }
 :where(.ekdp-notifier-host) .nt-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; }
 :where(.ekdp-notifier-host) .nt-shell.is-settings { border: 1px solid var(--ekdp-line); border-radius: 8px; overflow: hidden; }
@@ -1074,7 +1074,7 @@ const PANEL_CSS = `
 :where(.ekdp-notifier-host) .nt-pill.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent); color: var(--ekdp-warning); }
 :where(.ekdp-notifier-host) .nt-pill.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }
 :where(.ekdp-notifier-host) .nt-pill.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent); }
-:where(.ekdp-notifier-host) .nt-tabs { display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); overflow-x: auto; scrollbar-width: none; }
+.ekdp-notifier-host .nt-tabs { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); overflow-x: auto; scrollbar-width: none; }
 :where(.ekdp-notifier-host) .nt-tabs::-webkit-scrollbar { display: none; }
 :where(.ekdp-notifier-host) .nt-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ekdp-text-muted); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background 120ms ease, color 120ms ease; }
 :where(.ekdp-notifier-host) .nt-tab:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }

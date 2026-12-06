@@ -12,10 +12,36 @@ const BACK_ICON = "M19 12H5m6-6-6 6 6 6";
 const FOLDER_ICON = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z";
 const EXTERNAL_ICON = "M14 5h5v5m0-5-9 9M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5";
 const PLUS_ICON = "M12 5v14M5 12h14";
+const HELP_ICON = "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm-2.5-12a2.5 2.5 0 0 1 4.8.9c0 1.6-2.3 2.1-2.3 3.3m0 3h.01";
+const CHEVRON_DOWN_ICON = "m6 9 6 6 6-6";
+const SPARKLE_ICON = "M12 3l1.7 4.6L18.5 9l-4.8 1.5L12 15l-1.7-4.5L5.5 9l4.8-1.4L12 3Z";
+const CLOSE_ICON = "M18 6 6 18M6 6l12 12";
 
 const STORAGE_TEMPLATES_KEY = "relay:templates:v1";
 const STORAGE_DRAFT_KEY = "relay:draft:v1";
+const STORAGE_GUIDE_KEY = "relay:guideDismissed:v1";
 const STORAGE_HISTORY_INDEX_KEY = "relay:history:index:v1";
+
+export const EXAMPLE_GOALS = [
+  {
+    id: "feature-plan-review",
+    label: "加功能：规划 → 实现 → 审查",
+    templateId: "builtin-plan-impl-review",
+    goal: "给当前项目的导出功能补充断点续传与失败重试，补齐关键单元测试，并检查异常边界。",
+  },
+  {
+    id: "fix-and-test",
+    label: "修问题：实现 → 单测 → 验收",
+    templateId: "builtin-impl-test-verify",
+    goal: "定位并修复当前模块报错，补充覆盖边界条件的单元测试，并验证全部检查通过。",
+  },
+  {
+    id: "deep-refactor",
+    label: "深重构：调研 → 方案 → 编码 → 复核",
+    templateId: "builtin-research-design-code-review",
+    goal: "先只读梳理核心模块的数据流与历史坑点，整理重构方案等我确认后再编码和独立复核。",
+  },
+];
 const STORAGE_RUN_PREFIX = "relay:run:";
 const MAX_HISTORY_RUNS = 20;
 const MAX_CUSTOM_TEMPLATES = 20;
@@ -307,6 +333,14 @@ export function truncateText(text, maxChars) {
   const raw = String(text ?? "");
   if (raw.length <= maxChars) return raw;
   return `${raw.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+function shortDirLabel(pathStr) {
+  const raw = String(pathStr ?? "").trim();
+  if (!raw) return "";
+  const parts = raw.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2) return truncateText(raw, 36);
+  return truncateText(parts.slice(-2).join("/"), 36);
 }
 
 export function truncateUtf8Bytes(text, maxBytes) {
@@ -1248,7 +1282,7 @@ function makeSvg(doc, pathD, size = 14) {
 }
 
 const SHARED_CSS = `
-.ekdp-relay-host { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color: var(--ekdp-text); font: 13.5px/1.5 var(--font-ui, system-ui, -apple-system, BlinkMacSystemFont, sans-serif); }
+.ekdp-relay-host { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color: var(--ekdp-text); font: 13.5px/1.5 var(--ekdp-font-ui, system-ui, -apple-system, BlinkMacSystemFont, sans-serif); }
 :where(.ekdp-relay-host) * { box-sizing: border-box; }
 :where(.ekdp-relay-host) button, :where(.ekdp-relay-host) input, :where(.ekdp-relay-host) select, :where(.ekdp-relay-host) textarea { font: inherit; color: inherit; -webkit-app-region: no-drag; }
 :where(.ekdp-relay-host) button:focus-visible, :where(.ekdp-relay-host) input:focus-visible, :where(.ekdp-relay-host) select:focus-visible, :where(.ekdp-relay-host) textarea:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
@@ -1257,82 +1291,136 @@ const SHARED_CSS = `
 :where(.ekdp-relay-host) .rl-shell.compact .rl-head { padding: 10px 12px; gap: 8px; }
 :where(.ekdp-relay-host) .rl-head-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 200px; }
 :where(.ekdp-relay-host) .rl-head-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-:where(.ekdp-relay-host) .rl-title { letter-spacing: -0.01em; }
+:where(.ekdp-relay-host) .rl-title { letter-spacing: -0.015em; }
 :where(.ekdp-relay-host) .rl-shell.compact .rl-title { font-size: 14px; }
-:where(.ekdp-relay-host) .rl-subtitle { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); }
+:where(.ekdp-relay-host) .rl-subtitle { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); line-height: 1.45; }
 :where(.ekdp-relay-host) .rl-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 :where(.ekdp-relay-host) .rl-tabs { display: flex; align-items: center; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; }
-:where(.ekdp-relay-host) .rl-tab { display: inline-flex; align-items: center; gap: 6px; padding: 9px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ekdp-text-muted); font-size: 13px; font-weight: 500; cursor: pointer; }
+:where(.ekdp-relay-host) .rl-tab { display: inline-flex; align-items: center; gap: 6px; padding: 9px 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ekdp-text-muted); font-size: 13px; font-weight: 500; cursor: pointer; }
 :where(.ekdp-relay-host) .rl-tab:hover { color: var(--ekdp-text); }
-:where(.ekdp-relay-host) .rl-tab[aria-selected="true"] { color: var(--ekdp-text); border-bottom-color: var(--ekdp-accent); font-weight: 600; }
+:where(.ekdp-relay-host) .rl-tab[aria-selected="true"] { color: var(--ekdp-text); border-bottom-color: var(--ekdp-accent); font-weight: 600; background: transparent; }
 :where(.ekdp-relay-host) .rl-badge { justify-content: center; min-width: 18px; background: var(--ekdp-surface); color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
 :where(.ekdp-relay-host) .rl-badge.accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }
 :where(.ekdp-relay-host) .rl-badge.warn { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }
-:where(.ekdp-relay-host) .rl-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 14px; }
+:where(.ekdp-relay-host) .rl-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 20px 28px; display: flex; flex-direction: column; gap: 14px; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; }
+:where(.ekdp-relay-host) .rl-body-inner { width: 100%; max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 :where(.ekdp-relay-host) .rl-shell.compact .rl-body { padding: 12px; gap: 10px; }
+:where(.ekdp-relay-host) .rl-shell.compact .rl-body-inner { max-width: none; gap: 10px; }
 :where(.ekdp-relay-host) .rl-banner { padding: 9px 12px; border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-surface); font-size: 12.5px; line-height: 1.5; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 :where(.ekdp-relay-host) .rl-banner.error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }
 :where(.ekdp-relay-host) .rl-banner.warn { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 11%, transparent); color: var(--ekdp-text); }
 :where(.ekdp-relay-host) .rl-banner.ok { border-color: color-mix(in srgb, var(--ekdp-success) 36%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success); }
+:where(.ekdp-relay-host) .rl-guide { border: 1px solid color-mix(in srgb, var(--ekdp-accent) 30%, var(--ekdp-line)); border-radius: 12px; background: color-mix(in srgb, var(--ekdp-accent) 5%, var(--ekdp-surface)); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+:where(.ekdp-relay-host) .rl-guide-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+:where(.ekdp-relay-host) .rl-guide-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }
+:where(.ekdp-relay-host) .rl-guide-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 720px) {
+  :where(.ekdp-relay-host) .rl-guide-steps { grid-template-columns: 1fr; }
+}
+:where(.ekdp-relay-host) .rl-guide-step { display: flex; align-items: flex-start; gap: 9px; min-width: 0; padding-top: 2px; }
+:where(.ekdp-relay-host) .rl-guide-num { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; background: var(--ekdp-accent); color: #ffffff; font-size: 11px; font-weight: 700; flex: none; margin-top: 1px; font-variant-numeric: tabular-nums; }
+:where(.ekdp-relay-host) .rl-guide-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+:where(.ekdp-relay-host) .rl-guide-copy strong { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }
+:where(.ekdp-relay-host) .rl-guide-copy span { font-size: 12px; color: var(--ekdp-text-secondary); line-height: 1.45; }
+:where(.ekdp-relay-host) .rl-compact-guide { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 9px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 6%, var(--ekdp-surface)); font-size: 12px; line-height: 1.45; color: var(--ekdp-text-secondary); }
+:where(.ekdp-relay-host) .rl-compact-guide > span { flex: 1 1 auto; min-width: 0; }
+:where(.ekdp-relay-host) .rl-cwd-hint { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.ekdp-relay-host) .rl-btn { white-space: nowrap; flex-shrink: 0; }
 :where(.ekdp-relay-host) .rl-shell.compact .rl-btn { height: 27px; padding: 0 9px; font-size: 12px; }
+:where(.ekdp-relay-host) .rl-shell.compact .rl-btn.rl-guide-close, :where(.ekdp-relay-host) .rl-btn.rl-guide-close { flex: none; width: 22px; height: 22px; min-height: 22px; padding: 0; justify-content: center; }
 :where(.ekdp-relay-host) .rl-btn[disabled] { opacity: .45; cursor: not-allowed; }
 :where(.ekdp-relay-host) .rl-btn.primary { border-color: transparent; }
 :where(.ekdp-relay-host) .rl-btn.primary:hover:not([disabled]) { filter: brightness(1.06); }
+:where(.ekdp-relay-host) .rl-btn.lg { min-height: 36px; padding: 0 16px; font-size: 13px; font-weight: 600; }
 :where(.ekdp-relay-host) .rl-btn.ok { border-color: transparent; background: var(--ekdp-success); color: #fff; font-weight: 600; }
 :where(.ekdp-relay-host) .rl-btn.warn { border-color: color-mix(in srgb, var(--ekdp-warning) 45%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 13%, transparent); color: var(--ekdp-warning); font-weight: 600; }
 :where(.ekdp-relay-host) .rl-btn.danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); }
-:where(.ekdp-relay-host) .rl-btn.quiet { border-color: transparent; }
-:where(.ekdp-relay-host) .rl-pill { display: inline-flex; align-items: center; gap: 4px; height: 21px; padding: 0 8px; border-radius: 999px; background: var(--ekdp-surface); color: var(--ekdp-text-muted); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+:where(.ekdp-relay-host) .rl-btn.quiet { border-color: transparent; color: var(--ekdp-text-muted); }
+:where(.ekdp-relay-host) .rl-btn.quiet:hover:not([disabled]) { color: var(--ekdp-text); }
+:where(.ekdp-relay-host) .rl-btn.mini { min-height: 24px; padding: 0 8px; font-size: 11.5px; }
+:where(.ekdp-relay-host) .rl-pill { display: inline-flex; align-items: center; gap: 4px; height: 21px; padding: 0 8px; border-radius: 999px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
 :where(.ekdp-relay-host) .rl-pill.accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }
 :where(.ekdp-relay-host) .rl-pill.ok { background: color-mix(in srgb, var(--ekdp-success) 15%, transparent); color: var(--ekdp-success); }
 :where(.ekdp-relay-host) .rl-pill.warn { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }
 :where(.ekdp-relay-host) .rl-pill.danger { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }
-:where(.ekdp-relay-host) .rl-section { border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-surface); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
-:where(.ekdp-relay-host) .rl-shell.compact .rl-section { padding: 11px; gap: 9px; }
-:where(.ekdp-relay-host) .rl-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-:where(.ekdp-relay-host) .rl-section-title { margin: 0; font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
-:where(.ekdp-relay-host) .rl-template-strip { display: flex; gap: 8px; flex-wrap: wrap; }
-:where(.ekdp-relay-host) .rl-tpl-chip { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 11px; border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-bg); cursor: pointer; text-align: left; min-width: 170px; max-width: 240px; }
-:where(.ekdp-relay-host) .rl-tpl-chip:hover { background: var(--ekdp-hover); }
-:where(.ekdp-relay-host) .rl-tpl-chip[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); }
-:where(.ekdp-relay-host) .rl-tpl-chip-name { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:where(.ekdp-relay-host) .rl-tpl-chip-meta { font-size: 11px; color: var(--ekdp-text-muted); }
+:where(.ekdp-relay-host) .rl-section { border: 1px solid var(--ekdp-line); border-radius: 12px; background: var(--ekdp-surface); padding: 15px 16px; display: flex; flex-direction: column; gap: 12px; }
+:where(.ekdp-relay-host) .rl-shell.compact .rl-section { padding: 11px 12px; gap: 10px; border-radius: 10px; }
+:where(.ekdp-relay-host) .rl-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+:where(.ekdp-relay-host) .rl-section-title-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+:where(.ekdp-relay-host) .rl-section-title { margin: 0; font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 7px; color: var(--ekdp-text); }
+:where(.ekdp-relay-host) .rl-template-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+:where(.ekdp-relay-host) .rl-tpl-card { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; padding: 11px 12px; border: 1px solid var(--ekdp-line); border-radius: 10px; background: var(--ekdp-bg); cursor: pointer; text-align: left; transition: border-color 140ms ease, background-color 140ms ease; }
+:where(.ekdp-relay-host) .rl-tpl-card:hover { background: var(--ekdp-hover); border-color: var(--ekdp-border); }
+:where(.ekdp-relay-host) .rl-tpl-card[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ekdp-accent) 32%, transparent); }
+:where(.ekdp-relay-host) .rl-tpl-card-top { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+:where(.ekdp-relay-host) .rl-tpl-chip-name { font-size: 13px; font-weight: 600; color: var(--ekdp-text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.ekdp-relay-host) .rl-tpl-chip-meta { font-size: 11px; color: var(--ekdp-text-muted); flex: none; }
+:where(.ekdp-relay-host) .rl-tpl-desc { font-size: 12px; color: var(--ekdp-text-secondary); line-height: 1.45; }
+:where(.ekdp-relay-host) .rl-chain-preview { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; font-size: 11px; color: var(--ekdp-text-muted); }
+:where(.ekdp-relay-host) .rl-chain-pill { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); }
+:where(.ekdp-relay-host) .rl-chain-pill.is-gate { background: color-mix(in srgb, var(--ekdp-warning) 14%, transparent); color: var(--ekdp-warning); }
+:where(.ekdp-relay-host) .rl-chain-arrow { color: var(--ekdp-text-muted); font-size: 10px; }
 :where(.ekdp-relay-host) .rl-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 12px; }
-:where(.ekdp-relay-host) .rl-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+:where(.ekdp-relay-host) .rl-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 :where(.ekdp-relay-host) .rl-field.full { grid-column: 1 / -1; }
-:where(.ekdp-relay-host) .rl-label { font-size: 12px; font-weight: 500; color: var(--ekdp-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+:where(.ekdp-relay-host) .rl-label { font-size: 12px; font-weight: 500; color: var(--ekdp-text-secondary); display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 :where(.ekdp-relay-host) .rl-input, :where(.ekdp-relay-host) .rl-select, :where(.ekdp-relay-host) .rl-textarea { width: 100%; }
-:where(.ekdp-relay-host) .rl-input, :where(.ekdp-relay-host) .rl-select { height: 31px; padding: 0 9px; }
-:where(.ekdp-relay-host) .rl-textarea { padding: 8px 10px; min-height: 94px; resize: vertical; }
+:where(.ekdp-relay-host) .rl-input, :where(.ekdp-relay-host) .rl-select { height: 32px; padding: 0 9px; }
+:where(.ekdp-relay-host) .rl-textarea { padding: 9px 11px; min-height: 84px; resize: vertical; line-height: 1.5; }
+:where(.ekdp-relay-host) .rl-textarea.is-attention { border-color: var(--ekdp-warning); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-warning) 24%, transparent); }
 :where(.ekdp-relay-host) .rl-input-row { display: flex; align-items: center; gap: 6px; }
 :where(.ekdp-relay-host) .rl-input-row .rl-input { flex: 1 1 auto; min-width: 0; }
-:where(.ekdp-relay-host) .rl-pipeline { display: flex; align-items: stretch; gap: 6px; overflow-x: auto; padding: 4px 2px 6px; }
-:where(.ekdp-relay-host) .rl-stage-node { flex: 1 1 170px; min-width: 158px; max-width: 250px; border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-bg); padding: 10px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; text-align: left; }
-:where(.ekdp-relay-host) .rl-stage-node:hover { background: var(--ekdp-hover); }
-:where(.ekdp-relay-host) .rl-stage-node.selected { border-color: var(--ekdp-accent); box-shadow: inset 0 0 0 1px var(--ekdp-accent); }
+:where(.ekdp-relay-host) .rl-examples { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+:where(.ekdp-relay-host) .rl-examples-label { font-size: 11.5px; color: var(--ekdp-text-muted); }
+:where(.ekdp-relay-host) .rl-example-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-secondary); font-size: 11.5px; cursor: pointer; transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease; }
+:where(.ekdp-relay-host) .rl-example-chip:hover { border-color: var(--ekdp-accent); color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 6%, var(--ekdp-bg)); }
+:where(.ekdp-relay-host) .rl-launch-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--ekdp-line); }
+:where(.ekdp-relay-host) .rl-launch-summary { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 260px; font-size: 12px; color: var(--ekdp-text-secondary); }
+:where(.ekdp-relay-host) .rl-launch-summary strong { color: var(--ekdp-text); font-weight: 600; }
+:where(.ekdp-relay-host) .rl-pipeline { display: flex; align-items: stretch; gap: 8px; overflow-x: auto; padding: 2px 0 4px; }
+:where(.ekdp-relay-host) .rl-stage-card { flex: 1 1 210px; min-width: 196px; border: 1px solid var(--ekdp-line); border-radius: 10px; background: var(--ekdp-bg); padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; transition: border-color 140ms ease; }
+:where(.ekdp-relay-host) .rl-stage-card.selected { border-color: var(--ekdp-accent); }
 :where(.ekdp-relay-host) .rl-stage-node-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-:where(.ekdp-relay-host) .rl-stage-num { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; background: var(--ekdp-surface); color: var(--ekdp-text); font-size: 11.5px; font-weight: 700; flex: none; }
-:where(.ekdp-relay-host) .rl-stage-node.selected .rl-stage-num { background: var(--ekdp-accent); color: #fff; }
-:where(.ekdp-relay-host) .rl-stage-node-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
-:where(.ekdp-relay-host) .rl-stage-node-meta { font-size: 11.5px; color: var(--ekdp-text-muted); display: flex; flex-direction: column; gap: 2px; }
-:where(.ekdp-relay-host) .rl-connector { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 2px; flex: none; min-width: 74px; }
+:where(.ekdp-relay-host) .rl-stage-head-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+:where(.ekdp-relay-host) .rl-stage-num { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-size: 11.5px; font-weight: 700; flex: none; font-variant-numeric: tabular-nums; }
+:where(.ekdp-relay-host) .rl-stage-card.selected .rl-stage-num { background: var(--ekdp-accent); color: #fff; }
+:where(.ekdp-relay-host) .rl-stage-node-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.ekdp-relay-host) .rl-stage-inline-field { display: flex; flex-direction: column; gap: 3px; }
+:where(.ekdp-relay-host) .rl-stage-inline-label { font-size: 11px; color: var(--ekdp-text-muted); }
+:where(.ekdp-relay-host) .rl-stage-inline-select { height: 28px; padding: 0 7px; font-size: 12px; }
+:where(.ekdp-relay-host) .rl-stage-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; padding-top: 6px; border-top: 1px dashed var(--ekdp-line); font-size: 11px; color: var(--ekdp-text-muted); }
+:where(.ekdp-relay-host) .rl-connector { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 0 2px; flex: none; min-width: 72px; }
 :where(.ekdp-relay-host) .rl-connector-line { font-size: 11px; color: var(--ekdp-text-muted); letter-spacing: 1px; }
-:where(.ekdp-relay-host) .rl-gate-chip { padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-muted); white-space: nowrap; }
-:where(.ekdp-relay-host) .rl-gate-chip.manual_confirm { border-color: color-mix(in srgb, var(--ekdp-warning) 45%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, transparent); color: var(--ekdp-warning); }
-:where(.ekdp-relay-host) .rl-gate-chip.auto_on_clean { border-color: color-mix(in srgb, var(--ekdp-success) 40%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }
-:where(.ekdp-relay-host) .rl-gate-chip.auto_always { border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }
+:where(.ekdp-relay-host) .rl-gate-toggle { padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-muted); white-space: nowrap; cursor: pointer; transition: filter 120ms ease; }
+:where(.ekdp-relay-host) .rl-gate-toggle:hover { filter: brightness(0.95); }
+:where(.ekdp-relay-host) .rl-gate-toggle.manual_confirm { border-color: color-mix(in srgb, var(--ekdp-warning) 45%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, transparent); color: var(--ekdp-warning); }
+:where(.ekdp-relay-host) .rl-gate-toggle.auto_on_clean { border-color: color-mix(in srgb, var(--ekdp-success) 40%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }
+:where(.ekdp-relay-host) .rl-gate-toggle.auto_always { border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }
+:where(.ekdp-relay-host) .rl-adv-toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; border: 0; padding: 0; background: transparent; color: var(--ekdp-text); cursor: pointer; text-align: left; }
+:where(.ekdp-relay-host) .rl-adv-chevron { display: inline-flex; color: var(--ekdp-text-muted); transition: transform 160ms ease; }
+:where(.ekdp-relay-host) .rl-adv-chevron.is-open { transform: rotate(180deg); }
+:where(.ekdp-relay-host) .rl-adv-body { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--ekdp-line); }
+:where(.ekdp-relay-host) .rl-stage-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+:where(.ekdp-relay-host) .rl-stage-tab { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-secondary); font-size: 12px; cursor: pointer; }
+:where(.ekdp-relay-host) .rl-stage-tab.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg)); color: var(--ekdp-accent); font-weight: 600; }
 :where(.ekdp-relay-host) .rl-var-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
-:where(.ekdp-relay-host) .rl-preview-box { padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: 6px; background: var(--ekdp-surface); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow-y: auto; color: var(--ekdp-text); }
-:where(.ekdp-relay-host) .rl-gate-card { border: 1px solid color-mix(in srgb, var(--ekdp-warning) 50%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--ekdp-warning) 9%, var(--ekdp-surface)); padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; }
+:where(.ekdp-relay-host) .rl-preview-box { padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: 6px; background: var(--ekdp-bg); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow-y: auto; color: var(--ekdp-text); }
+:where(.ekdp-relay-host) .rl-run-progress { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 4px; }
+:where(.ekdp-relay-host) .rl-run-node { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg); font-size: 12px; color: var(--ekdp-text-secondary); }
+:where(.ekdp-relay-host) .rl-run-node.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-bg)); color: var(--ekdp-success); }
+:where(.ekdp-relay-host) .rl-run-node.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 46%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-bg)); color: var(--ekdp-accent); font-weight: 600; }
+:where(.ekdp-relay-host) .rl-run-node.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 46%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, var(--ekdp-bg)); color: var(--ekdp-warning); font-weight: 600; }
+:where(.ekdp-relay-host) .rl-run-node.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 46%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-bg)); color: var(--ekdp-danger); }
+:where(.ekdp-relay-host) .rl-gate-card { border: 1px solid color-mix(in srgb, var(--ekdp-warning) 50%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--ekdp-warning) 9%, var(--ekdp-surface)); padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; }
 :where(.ekdp-relay-host) .rl-timeline { display: flex; flex-direction: column; gap: 10px; }
-:where(.ekdp-relay-host) .rl-step-card { border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-bg); padding: 11px 12px; display: flex; flex-direction: column; gap: 7px; }
+:where(.ekdp-relay-host) .rl-step-card { border: 1px solid var(--ekdp-line); border-radius: 10px; background: var(--ekdp-bg); padding: 11px 12px; display: flex; flex-direction: column; gap: 7px; }
 :where(.ekdp-relay-host) .rl-step-card.active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 5%, var(--ekdp-bg)); }
 :where(.ekdp-relay-host) .rl-step-card.failed { border-color: color-mix(in srgb, var(--ekdp-danger) 48%, transparent); }
 :where(.ekdp-relay-host) .rl-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 :where(.ekdp-relay-host) .rl-step-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: wrap; }
 :where(.ekdp-relay-host) .rl-step-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--ekdp-text-muted); }
 :where(.ekdp-relay-host) .rl-output-summary { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--ekdp-surface); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 150px; overflow-y: auto; }
-:where(.ekdp-relay-host) .rl-logs { border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-surface); padding: 8px 10px; max-height: 220px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; line-height: 1.55; display: flex; flex-direction: column; gap: 4px; }
+:where(.ekdp-relay-host) .rl-logs { border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-bg); padding: 8px 10px; max-height: 220px; overflow-y: auto; font-family: var(--ekdp-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace); font-size: 11.5px; line-height: 1.55; display: flex; flex-direction: column; gap: 4px; }
 :where(.ekdp-relay-host) .rl-log-row { display: flex; gap: 8px; align-items: flex-start; word-break: break-word; }
 :where(.ekdp-relay-host) .rl-log-time { color: var(--ekdp-text-muted); flex: none; font-variant-numeric: tabular-nums; }
 :where(.ekdp-relay-host) .rl-log-lvl { flex: none; font-weight: 700; min-width: 42px; }
@@ -1342,10 +1430,11 @@ const SHARED_CSS = `
 :where(.ekdp-relay-host) .rl-log-lvl.error { color: var(--ekdp-danger); }
 :where(.ekdp-relay-host) .rl-log-lvl.ok { color: var(--ekdp-success); }
 :where(.ekdp-relay-host) .rl-history-list { display: flex; flex-direction: column; gap: 8px; }
-:where(.ekdp-relay-host) .rl-history-card { border: 1px solid var(--ekdp-line); border-radius: 8px; padding: 11px 12px; background: var(--ekdp-bg); display: flex; flex-direction: column; gap: 7px; }
+:where(.ekdp-relay-host) .rl-history-card { border: 1px solid var(--ekdp-line); border-radius: 10px; padding: 11px 12px; background: var(--ekdp-bg); display: flex; flex-direction: column; gap: 7px; }
 :where(.ekdp-relay-host) .rl-history-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-:where(.ekdp-relay-host) .rl-empty { padding: 24px 16px; text-align: center; color: var(--ekdp-text-muted); display: flex; flex-direction: column; align-items: center; gap: 8px; }
-:where(.ekdp-relay-host) .rl-empty p { margin: 0; font-size: 12.5px; max-width: 380px; }
+:where(.ekdp-relay-host) .rl-empty { padding: 28px 18px; text-align: center; color: var(--ekdp-text-muted); display: flex; flex-direction: column; align-items: center; gap: 10px; border: 1px dashed var(--ekdp-line); border-radius: 12px; background: var(--ekdp-surface); }
+:where(.ekdp-relay-host) .rl-empty strong { color: var(--ekdp-text); font-size: 14px; }
+:where(.ekdp-relay-host) .rl-empty p { margin: 0; font-size: 12.5px; max-width: 440px; line-height: 1.55; }
 :where(.ekdp-relay-host) .rl-pulse { display: inline-block; width: 7px; height: 7px; border-radius: 999px; background: var(--ekdp-accent); animation: rlPulse 1.4s ease-in-out infinite; }
 @keyframes rlPulse {
   0%, 100% { opacity: 1; transform: scale(1); }
@@ -1353,6 +1442,7 @@ const SHARED_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   :where(.ekdp-relay-host) .rl-pulse { animation: none; }
+  :where(.ekdp-relay-host) .rl-adv-chevron { transition: none; }
 }
 `;
 
@@ -1393,6 +1483,9 @@ export async function activate(ctx) {
     gateNoteDraft: "",
     rightQuickTemplateId: BUILTIN_TEMPLATES[0].id,
     rightQuickGoal: "",
+    guideDismissed: false,
+    advancedOpen: false,
+    goalHighlight: false,
   };
 
   function enqueueStorage(key, task) {
@@ -1585,15 +1678,27 @@ export async function activate(ctx) {
     notify("env");
   }
 
+  function setGuideDismissed(dismissed) {
+    state.guideDismissed = Boolean(dismissed);
+    void enqueueStorage(STORAGE_GUIDE_KEY, () => ctx.storage.set(STORAGE_GUIDE_KEY, state.guideDismissed));
+    notify("all");
+  }
+
   async function hydrateFromStorage() {
     try {
-      const [savedTemplates, savedDraft, savedIndex] = await Promise.all([
+      const [savedTemplates, savedDraft, savedIndex, savedGuideDismissed] = await Promise.all([
         ctx.storage?.get(STORAGE_TEMPLATES_KEY).catch(() => null),
         ctx.storage?.get(STORAGE_DRAFT_KEY).catch(() => null),
         ctx.storage?.get(STORAGE_HISTORY_INDEX_KEY).catch(() => null),
+        ctx.storage?.get(STORAGE_GUIDE_KEY).catch(() => null),
       ]);
       if (disposed) return;
       state.templates = mergeLoadedTemplates(savedTemplates);
+      if (typeof savedGuideDismissed === "boolean") {
+        state.guideDismissed = savedGuideDismissed;
+      } else if (Array.isArray(savedIndex) && savedIndex.length > 0) {
+        state.guideDismissed = true;
+      }
       if (savedDraft && typeof savedDraft === "object") {
         state.draftGoal = typeof savedDraft.draftGoal === "string" ? savedDraft.draftGoal : "";
         state.draftCwd = typeof savedDraft.draftCwd === "string" ? savedDraft.draftCwd : "";
@@ -3241,10 +3346,14 @@ export async function activate(ctx) {
     }
     const cleanGoal = String(goal || "").trim();
     if (!cleanGoal) {
-      state.error = "请先填写本次接力的任务目标（将填充 {{goal}} 变量）。";
+      state.goalHighlight = true;
+      state.error = "请先写下本次要完成的任务目标（也可以直接点输入框下方示例体验）。";
       notify("all");
       return;
     }
+    state.goalHighlight = false;
+    state.error = "";
+    state.notice = "";
 
     const cleanCwd = String(cwd || "").trim() || resolveSessionCwd(baseSessionId || state.activeSessionId);
     const run = {
@@ -3852,12 +3961,94 @@ export async function activate(ctx) {
     }));
   }
 
+  function renderTemplateChainPreview(doc, stages) {
+    const items = [];
+    (stages || []).forEach((st, idx) => {
+      if (idx > 0) {
+        items.push(el(doc, "span", { class: "rl-chain-arrow", "aria-hidden": "true", text: "→" }));
+      }
+      const isGate = idx > 0 && st.gate === "manual_confirm";
+      items.push(el(doc, "span", {
+        class: `rl-chain-pill${isGate ? " is-gate" : ""}`,
+        text: isGate ? `${st.name} · 等你确认` : st.name,
+      }));
+    });
+    return el(doc, "div", { class: "rl-chain-preview" }, items);
+  }
+
+  function applyExampleGoal(example, { focusInput = null } = {}) {
+    if (!example) return;
+    if (example.templateId && state.templates.some(t => t.id === example.templateId)) {
+      selectTemplate(example.templateId);
+      state.rightQuickTemplateId = example.templateId;
+    }
+    state.draftGoal = example.goal;
+    state.rightQuickGoal = example.goal;
+    state.goalHighlight = false;
+    state.error = "";
+    state.notice = `已填入示例目标，你可以直接修改后点「开始任务接力」。`;
+    persistDraft();
+    notify("all");
+    if (focusInput && typeof focusInput.focus === "function") {
+      try { focusInput.focus(); } catch {}
+    }
+  }
+
+  function renderOnboardingGuide(doc) {
+    return el(doc, "section", { class: "rl-guide", "aria-label": "任务接力上手说明" }, [
+      el(doc, "div", { class: "rl-guide-head" }, [
+        el(doc, "h3", { class: "rl-guide-title", text: "3 步上手任务接力" }),
+        el(doc, "div", { class: "rl-head-actions" }, [
+          el(doc, "button", {
+            type: "button",
+            class: "rl-btn mini",
+            onClick: () => applyExampleGoal(EXAMPLE_GOALS[0]),
+          }, [makeSvg(doc, SPARKLE_ICON, 12), "填个示例看看"]),
+          el(doc, "button", {
+            type: "button",
+            class: "rl-btn mini quiet",
+            text: "我知道了",
+            onClick: () => setGuideDismissed(true),
+          }),
+        ]),
+      ]),
+      el(doc, "div", { class: "rl-guide-steps" }, [
+        el(doc, "div", { class: "rl-guide-step" }, [
+          el(doc, "span", { class: "rl-guide-num", text: "1" }),
+          el(doc, "div", { class: "rl-guide-copy" }, [
+            el(doc, "strong", { text: "选一条现成流程" }),
+            el(doc, "span", { text: "例如「规划 → 实现 → 审查」，每一步可直接挑最适合的模型。" }),
+          ]),
+        ]),
+        el(doc, "div", { class: "rl-guide-step" }, [
+          el(doc, "span", { class: "rl-guide-num", text: "2" }),
+          el(doc, "div", { class: "rl-guide-copy" }, [
+            el(doc, "strong", { text: "写下要做的事并启动" }),
+            el(doc, "span", { text: "系统会自动按顺序发消息执行，并把上一步结论自动带给下一步。" }),
+          ]),
+        ]),
+        el(doc, "div", { class: "rl-guide-step" }, [
+          el(doc, "span", { class: "rl-guide-num", text: "3" }),
+          el(doc, "div", { class: "rl-guide-copy" }, [
+            el(doc, "strong", { text: "关键步骤自动等你把关" }),
+            el(doc, "span", { text: "标了「等你确认」的步骤前会暂停，你看完方案满意再点放行。" }),
+          ]),
+        ]),
+      ]),
+    ]);
+  }
+
   function renderBuilderView(doc) {
     const tpl = state.editingTemplate;
     const stages = tpl.stages;
     const stageIdx = Math.max(0, Math.min(state.selectedStageIndex, stages.length - 1));
     const stage = stages[stageIdx];
     const isBuiltin = BUILTIN_TEMPLATES.some(item => item.id === tpl.id);
+    const usesCurrentSession = stages.some(st => st.target === "current_session");
+    const effectiveCwd = state.draftCwd || resolveSessionCwd(state.draftBaseSessionId || state.activeSessionId) || "";
+    const manualGates = stages
+      .map((st, idx) => (idx > 0 && st.gate === "manual_confirm" ? `第 ${idx + 1} 步「${st.name}」` : ""))
+      .filter(Boolean);
 
     const previewBox = el(doc, "div", {
       class: "rl-preview-box",
@@ -3865,7 +4056,7 @@ export async function activate(ctx) {
         goal: state.draftGoal || "（示例目标：为导出功能补充断点续传与单元测试）",
         prev_output: stageIdx === 0 ? "（首阶段无上阶段产出）" : "（执行时将自动填入上一阶段最终回复摘要）",
         prev_session: stageIdx === 0 ? "（首阶段）" : "sess-prev-example",
-        cwd: state.draftCwd || resolveSessionCwd(state.draftBaseSessionId || state.activeSessionId) || "/path/to/workspace",
+        cwd: effectiveCwd || "/path/to/workspace",
       }),
     });
 
@@ -3889,122 +4080,263 @@ export async function activate(ctx) {
       });
     };
 
-    const templateSection = el(doc, "section", { class: "rl-section" }, [
-      el(doc, "div", { class: "rl-section-head" }, [
-        el(doc, "h3", { class: "rl-section-title" }, ["接力链模板", dirtyBadge]),
-        el(doc, "div", { class: "rl-head-actions" }, [
-          el(doc, "button", {
-            type: "button",
-            class: "rl-btn",
-            onClick: () => createCustomTemplateFrom(tpl),
-          }, [makeSvg(doc, PLUS_ICON, 13), "复制为新模板"]),
-          el(doc, "button", {
-            type: "button",
-            class: "rl-btn primary",
-            text: "保存模板",
-            onClick: () => saveCurrentTemplate(),
-          }),
-          el(doc, "button", {
-            type: "button",
-            class: isBuiltin ? "rl-btn quiet" : "rl-btn danger",
-            text: isBuiltin ? "恢复默认" : "删除模板",
-            onClick: () => resetOrDeleteCurrentTemplate(),
-          }),
-        ]),
-      ]),
-      el(doc, "div", { class: "rl-template-strip" }, state.templates.map(item => el(doc, "button", {
-        type: "button",
-        class: "rl-tpl-chip",
-        "aria-pressed": item.id === state.selectedTemplateId ? "true" : "false",
-        onClick: () => {
-          selectTemplate(item.id);
-          state.notice = "";
-          state.error = "";
-          notify("all");
-        },
-      }, [
-        el(doc, "span", { class: "rl-tpl-chip-name", text: item.name }),
-        el(doc, "span", {
-          class: "rl-tpl-chip-meta",
-          text: `${item.stages.length} 阶段 · ${item.builtin ? "内置模板" : "自定义"}`,
-        }),
-      ]))),
-      el(doc, "div", { class: "rl-form-grid" }, [
-        el(doc, "label", { class: "rl-field" }, [
-          el(doc, "span", { class: "rl-label", text: "模板名称" }),
-          el(doc, "input", {
-            type: "text",
-            class: "rl-input",
-            value: tpl.name,
-            placeholder: "如：规划 → 实现 → 审查",
-            onInput: e => {
-              tpl.name = e.target.value;
-              markDirty();
-            },
-          }),
-        ]),
-        el(doc, "label", { class: "rl-field" }, [
-          el(doc, "span", { class: "rl-label", text: "模板简介" }),
-          el(doc, "input", {
-            type: "text",
-            class: "rl-input",
-            value: tpl.description,
-            placeholder: "说明该接力链适用的开发场景",
-            onInput: e => {
-              tpl.description = e.target.value;
-              markDirty();
-            },
-          }),
-        ]),
-      ]),
-    ]);
+    const buildModelOptions = currentModel => {
+      const opts = [
+        el(doc, "option", { value: "", text: "使用默认模型" }),
+        ...state.models.map(m => el(doc, "option", { value: m.id, text: formatModelOptionLabel(m) })),
+      ];
+      if (currentModel && !state.models.some(m => m.id === currentModel)) {
+        opts.push(el(doc, "option", { value: currentModel, text: `${currentModel}（已保存）` }));
+      }
+      return opts;
+    };
 
     const pipelineItems = [];
     let selectedNodeTitleEl = null;
     stages.forEach((st, idx) => {
       if (idx > 0) {
         const gm = gateMeta(st.gate);
+        const toggleGate = () => {
+          st.gate = st.gate === "manual_confirm" ? "auto_on_clean" : "manual_confirm";
+          markDirty();
+          notify("all");
+        };
         pipelineItems.push(el(doc, "div", { class: "rl-connector" }, [
-          el(doc, "span", { class: `rl-gate-chip ${st.gate}`, text: gm.shortLabel }),
-          el(doc, "span", { class: "rl-connector-line", text: "───▶" }),
+          el(doc, "button", {
+            type: "button",
+            class: `rl-gate-toggle ${st.gate}`,
+            title: "点击切换：无错自动继续 / 暂停等你确认",
+            text: gm.shortLabel,
+            onClick: toggleGate,
+          }),
+          el(doc, "span", { class: "rl-connector-line", "aria-hidden": "true", text: "───▶" }),
         ]));
       }
-      const modelName = st.model
-        ? (state.models.find(m => m.id === st.model)?.name || st.model)
-        : "默认模型";
-      const nodeTitleEl = el(doc, "span", { class: "rl-stage-node-title", text: st.name || `阶段 ${idx + 1}` });
+      const nodeTitleEl = el(doc, "span", { class: "rl-stage-node-title", text: st.name || `第 ${idx + 1} 步` });
       if (idx === stageIdx) selectedNodeTitleEl = nodeTitleEl;
-      pipelineItems.push(el(doc, "button", {
-        type: "button",
-        class: `rl-stage-node${idx === stageIdx ? " selected" : ""}`,
-        onClick: () => {
-          state.selectedStageIndex = idx;
-          notify("all");
-        },
+      const execHint = st.target === "new_session"
+        ? `新对话 · ${HANDOFF_MODES.find(m => m.value === st.handoffMode)?.label || "常规"}`
+        : "当前对话继续";
+      pipelineItems.push(el(doc, "div", {
+        class: `rl-stage-card${idx === stageIdx && state.advancedOpen ? " selected" : ""}`,
       }, [
         el(doc, "div", { class: "rl-stage-node-top" }, [
-          el(doc, "span", { class: "rl-stage-num", text: String(idx + 1) }),
-          nodeTitleEl,
+          el(doc, "div", { class: "rl-stage-head-left" }, [
+            el(doc, "span", { class: "rl-stage-num", text: String(idx + 1) }),
+            nodeTitleEl,
+          ]),
         ]),
-        el(doc, "div", { class: "rl-stage-node-meta" }, [
-          el(doc, "span", { text: `模型：${truncateText(modelName, 24)}` }),
-          el(doc, "span", { text: `${targetMeta(st.target).shortLabel}${st.target === "new_session" ? ` (${HANDOFF_MODES.find(m => m.value === st.handoffMode)?.label || "常规"})` : ""}` }),
+        el(doc, "label", { class: "rl-stage-inline-field" }, [
+          el(doc, "span", { class: "rl-stage-inline-label", text: "执行模型" }),
+          el(doc, "select", {
+            class: "rl-select rl-stage-inline-select",
+            "aria-label": `第 ${idx + 1} 步「${st.name}」执行模型`,
+            value: st.model || "",
+            onChange: e => {
+              st.model = e.target.value;
+              markDirty();
+              notify("all");
+            },
+          }, buildModelOptions(st.model)),
+        ]),
+        el(doc, "div", { class: "rl-stage-foot" }, [
+          el(doc, "span", { text: execHint }),
+          el(doc, "button", {
+            type: "button",
+            class: "rl-btn mini quiet",
+            text: "调提示词",
+            onClick: () => {
+              state.selectedStageIndex = idx;
+              state.advancedOpen = true;
+              notify("all");
+            },
+          }),
         ]),
       ]));
     });
 
-    const modelOptions = [
-      el(doc, "option", { value: "", text: "跟随默认 / 会话当前模型" }),
-      ...state.models.map(m => el(doc, "option", { value: m.id, text: formatModelOptionLabel(m) })),
+    const workflowSection = el(doc, "section", { class: "rl-section" }, [
+      el(doc, "div", { class: "rl-section-head" }, [
+        el(doc, "div", { class: "rl-section-title-group" }, [
+          el(doc, "h3", { class: "rl-section-title" }, ["选择接力流程与每步模型", dirtyBadge]),
+          el(doc, "p", { class: "rl-subtitle", text: "选一套现成方案即可开跑；在下方步骤卡片中可直接切换每步模型，点步骤间的胶囊可切换是否暂停等你确认。" }),
+        ]),
+      ]),
+      el(doc, "div", { class: "rl-template-grid" }, state.templates.map(item => el(doc, "button", {
+        type: "button",
+        class: "rl-tpl-card",
+        "aria-pressed": item.id === state.selectedTemplateId ? "true" : "false",
+        onClick: () => {
+          selectTemplate(item.id);
+          state.rightQuickTemplateId = item.id;
+          state.notice = "";
+          state.error = "";
+          notify("all");
+        },
+      }, [
+        el(doc, "div", { class: "rl-tpl-card-top" }, [
+          el(doc, "span", { class: "rl-tpl-chip-name", text: item.name }),
+          el(doc, "span", {
+            class: "rl-tpl-chip-meta",
+            text: `${item.stages.length} 步${item.builtin ? "" : " · 自定义"}`,
+          }),
+        ]),
+        item.description
+          ? el(doc, "span", { class: "rl-tpl-desc", text: item.description })
+          : null,
+        renderTemplateChainPreview(doc, item.stages),
+      ]))),
+      el(doc, "div", { class: "rl-pipeline", "aria-label": "当前接力步骤配置" }, pipelineItems),
+    ]);
+
+    const goalTextarea = el(doc, "textarea", {
+      class: `rl-textarea${state.goalHighlight ? " is-attention" : ""}`,
+      value: state.draftGoal,
+      placeholder: "描述你希望接力完成的任务，例如：为导出功能增加断点续传、补齐单元测试并做代码审查",
+      onInput: e => {
+        state.draftGoal = e.target.value;
+        if (state.goalHighlight && state.draftGoal.trim()) {
+          state.goalHighlight = false;
+          goalTextarea.classList.remove("is-attention");
+        }
+        persistDraft();
+        refreshPreviewInPlace();
+      },
+    });
+
+    const cwdInput = el(doc, "input", {
+      type: "text",
+      class: "rl-input",
+      value: state.draftCwd,
+      placeholder: effectiveCwd ? `留空默认使用：${effectiveCwd}` : "留空则自动使用当前对话的工作目录",
+      onInput: e => {
+        state.draftCwd = e.target.value;
+        persistDraft();
+        refreshPreviewInPlace();
+      },
+    });
+
+    const sessionOptions = [
+      el(doc, "option", {
+        value: "",
+        text: state.activeSessionId
+          ? `自动跟随当前对话（${truncateText(state.activeSessionId, 18)}）`
+          : "自动（无活动对话时自动新建）",
+      }),
+      ...state.sessions.slice(0, 40).map(s => el(doc, "option", {
+        value: s.id,
+        text: `${truncateText(s.title || s.id, 36)}${s.cwd ? ` · ${truncateText(s.cwd, 24)}` : ""}`,
+      })),
     ];
-    if (stage.model && !state.models.some(m => m.id === stage.model)) {
-      modelOptions.push(el(doc, "option", { value: stage.model, text: `${stage.model}（已保存）` }));
-    }
+
+    const summaryDetail = [
+      `共 ${stages.length} 步：${stages.map(s => s.name).join(" → ")}`,
+      manualGates.length ? `${manualGates.join("、")} 前暂停等你确认` : "全程自动衔接",
+      effectiveCwd ? `目录：${shortDirLabel(effectiveCwd)}` : "目录：自动跟随当前对话",
+    ].join(" · ");
+
+    const launchSection = el(doc, "section", { class: "rl-section" }, [
+      el(doc, "div", { class: "rl-section-head" }, [
+        el(doc, "div", { class: "rl-section-title-group" }, [
+          el(doc, "h3", { class: "rl-section-title", text: "写下这次要做的事并启动" }),
+          el(doc, "p", { class: "rl-subtitle", text: "不知道怎么写？点下方示例可直接填入模板目标，修改后再运行。" }),
+        ]),
+      ]),
+      el(doc, "div", { class: "rl-form-grid" }, [
+        el(doc, "label", { class: "rl-field full" }, [
+          el(doc, "span", { class: "rl-label", text: "任务目标" }),
+          goalTextarea,
+        ]),
+        el(doc, "div", { class: "rl-field full" }, [
+          el(doc, "div", { class: "rl-examples" }, [
+            el(doc, "span", { class: "rl-examples-label", text: "快速填入示例：" }),
+            ...EXAMPLE_GOALS.map(ex => el(doc, "button", {
+              type: "button",
+              class: "rl-example-chip",
+              onClick: () => applyExampleGoal(ex, { focusInput: goalTextarea }),
+            }, [makeSvg(doc, SPARKLE_ICON, 11), ex.label])),
+          ]),
+        ]),
+        el(doc, "div", { class: usesCurrentSession ? "rl-field" : "rl-field full" }, [
+          el(doc, "span", { class: "rl-label", text: "项目工作目录（可选，留空自动使用当前对话目录）" }),
+          el(doc, "div", { class: "rl-input-row" }, [
+            cwdInput,
+            typeof ctx.ui?.pickDirectory === "function"
+              ? el(doc, "button", {
+                  type: "button",
+                  class: "rl-btn",
+                  onClick: async () => {
+                    try {
+                      const picked = await ctx.ui.pickDirectory({
+                        title: "选择任务接力工作目录",
+                        defaultPath: state.draftCwd || effectiveCwd || undefined,
+                      });
+                      if (picked) {
+                        state.draftCwd = picked;
+                        cwdInput.value = picked;
+                        persistDraft();
+                        refreshPreviewInPlace();
+                      }
+                    } catch (err) {
+                      state.error = `选择目录失败：${errorText(err)}`;
+                      notify("all");
+                    }
+                  },
+                }, [makeSvg(doc, FOLDER_ICON, 13), "选择目录"])
+              : null,
+          ]),
+        ]),
+        usesCurrentSession
+          ? el(doc, "label", { class: "rl-field" }, [
+              el(doc, "span", { class: "rl-label", text: "在哪个对话中继续（本方案含「当前对话继续」步骤）" }),
+              el(doc, "select", {
+                class: "rl-select",
+                value: state.draftBaseSessionId,
+                onChange: e => {
+                  state.draftBaseSessionId = e.target.value;
+                  if (!state.draftCwd) {
+                    const autoCwd = resolveSessionCwd(state.draftBaseSessionId || state.activeSessionId);
+                    if (autoCwd) {
+                      state.draftCwd = autoCwd;
+                      cwdInput.value = autoCwd;
+                    }
+                  }
+                  persistDraft();
+                  refreshPreviewInPlace();
+                },
+              }, sessionOptions),
+            ])
+          : null,
+      ]),
+      el(doc, "div", { class: "rl-launch-bar" }, [
+        el(doc, "div", { class: "rl-launch-summary" }, [
+          el(doc, "strong", { text: `即将运行：${tpl.name}` }),
+          el(doc, "span", { title: effectiveCwd || undefined, text: summaryDetail }),
+        ]),
+        el(doc, "button", {
+          type: "button",
+          class: "rl-btn primary lg",
+          disabled: Boolean(state.activeController),
+          onClick: () => {
+            if (!String(state.draftGoal || "").trim()) {
+              state.goalHighlight = true;
+              state.error = "请先写下本次要完成的任务目标（也可以点上方示例一键填入）。";
+              notify("all");
+              return;
+            }
+            if (state.templateDirty) {
+              if (!saveCurrentTemplate()) return;
+            }
+            startNewRelay(state.editingTemplate, state.draftGoal, state.draftCwd, state.draftBaseSessionId);
+          },
+        }, [makeSvg(doc, PLAY_ICON, 14), state.activeController ? "已有接力运行中" : "开始任务接力"]),
+      ]),
+    ]);
 
     const promptTextarea = el(doc, "textarea", {
       class: "rl-textarea",
       value: stage.prompt,
-      placeholder: "输入本阶段发送给模型的提示词，可点击上方变量芯片插入 {{goal}} / {{prev_output}} / {{prev_session}} / {{cwd}}",
+      placeholder: "输入发给本步模型的提示词，可点上方按钮插入任务目标、上步结论等动态变量",
       onInput: e => {
         stage.prompt = e.target.value;
         markDirty();
@@ -4035,203 +4367,181 @@ export async function activate(ctx) {
       } }, options),
     ]);
     const modeOptions = options => options.map(({ value, label }) => el(doc, "option", { value, text: label }));
+    const stageEditHeading = el(doc, "h4", { class: "rl-section-title", style: "font-size:13px", text: `编辑第 ${stageIdx + 1} 步：${stage.name}` });
 
-    const stageEditHeading = el(doc, "h3", { class: "rl-section-title", text: `编辑阶段 ${stageIdx + 1}：${stage.name}` });
-
-    const stageSection = el(doc, "section", { class: "rl-section" }, [
-      el(doc, "div", { class: "rl-section-head" }, [
-        el(doc, "h3", { class: "rl-section-title" }, [
-          `阶段流水线（${stages.length}/${MAX_STAGES} 阶段）`,
+    const advancedChildren = [
+      el(doc, "button", {
+        type: "button",
+        class: "rl-adv-toggle",
+        "aria-expanded": String(state.advancedOpen),
+        onClick: () => {
+          state.advancedOpen = !state.advancedOpen;
+          notify("all");
+        },
+      }, [
+        el(doc, "div", { class: "rl-section-title-group" }, [
+          el(doc, "span", { class: "rl-section-title" }, ["自定义提示词、增删步骤与模板管理", el(doc, "span", { class: "rl-pill", text: "可选" })]),
+          el(doc, "span", { class: "rl-subtitle", text: "日常使用可直接用内置流程开跑；需要修改某一步的提示词或新建专属模板时再展开。" }),
         ]),
-        el(doc, "div", { class: "rl-head-actions" }, [
-          el(doc, "button", {
-            type: "button",
-            class: "rl-btn",
-            disabled: stages.length >= MAX_STAGES,
-            onClick: () => addStageToEditing(),
-          }, [makeSvg(doc, PLUS_ICON, 13), "添加阶段"]),
+        el(doc, "span", { class: `rl-adv-chevron${state.advancedOpen ? " is-open" : ""}`, "aria-hidden": "true" }, [
+          makeSvg(doc, CHEVRON_DOWN_ICON, 16),
         ]),
       ]),
-      el(doc, "div", { class: "rl-pipeline" }, pipelineItems),
-      el(doc, "div", { class: "rl-section-head", style: "padding-top:4px;border-top:1px solid var(--ekdp-line)" }, [
-        stageEditHeading,
-        el(doc, "div", { class: "rl-head-actions" }, [
-          el(doc, "button", {
-            type: "button",
-            class: "rl-btn mini",
-            disabled: stageIdx === 0,
-            text: "前移",
-            onClick: () => moveStageInEditing(stageIdx, -1),
-          }),
-          el(doc, "button", {
-            type: "button",
-            class: "rl-btn mini",
-            disabled: stageIdx >= stages.length - 1,
-            text: "后移",
-            onClick: () => moveStageInEditing(stageIdx, 1),
-          }),
-          el(doc, "button", {
-            type: "button",
-            class: "rl-btn mini danger",
-            disabled: stages.length <= MIN_STAGES,
-            text: "删除本阶段",
-            onClick: () => removeStageFromEditing(stageIdx),
-          }),
-        ]),
-      ]),
-      el(doc, "div", { class: "rl-form-grid" }, [
-        el(doc, "label", { class: "rl-field" }, [
-          el(doc, "span", { class: "rl-label", text: "阶段名称" }),
-          el(doc, "input", {
-            type: "text",
-            class: "rl-input",
-            value: stage.name,
-            onInput: e => {
-              stage.name = e.target.value;
-              const display = stage.name.trim() || `阶段 ${stageIdx + 1}`;
-              if (selectedNodeTitleEl) selectedNodeTitleEl.textContent = display;
-              stageEditHeading.textContent = `编辑阶段 ${stageIdx + 1}：${display}`;
-              markDirty();
-            },
-          }),
-        ]),
-        selectStageValue("model", "使用哪个模型", modelOptions),
-        selectStageValue("target", "执行方式", modeOptions(TARGET_MODES)),
-        stage.target === "new_session" ? selectStageValue("handoffMode", "新对话交接模式", modeOptions(HANDOFF_MODES)) : null,
-        stageIdx > 0
-          ? selectStageValue("gate", ["下一步怎么触发（上一步完成后如何进入这一步）", el(doc, "span", { text: gateMeta(stage.gate).description })],
-            modeOptions(GATE_MODES.map(g => ({ ...g, label: `${g.label} — ${g.description}` }))), true)
-          : el(doc, "div", { class: "rl-field full" }, [
-              el(doc, "span", { class: "rl-label", text: "下一步怎么触发" }),
-              el(doc, "div", { class: "rl-banner", text: "第 1 步是整个任务的起点，点启动后立即开始；第 2–4 步都可以单独设置自动进入还是等你确认。" }),
-            ]),
-        el(doc, "div", { class: "rl-field full" }, [
-          el(doc, "span", { class: "rl-label" }, [
-            "提示词模板",
-            el(doc, "span", { class: "rl-var-bar" }, PROMPT_VARIABLES.map(v => el(doc, "button", {
-              type: "button",
-              class: "rl-btn mini",
-              title: v.hint,
-              text: `+ ${v.token}`,
-              onClick: () => insertVar(v.token),
-            }))),
-          ]),
-          promptTextarea,
-        ]),
-        el(doc, "div", { class: "rl-field full" }, [
-          el(doc, "span", { class: "rl-label", text: "渲染预览（示例变量替换效果）" }),
-          previewBox,
-        ]),
-      ]),
-    ]);
-
-    const cwdInput = el(doc, "input", {
-      type: "text",
-      class: "rl-input",
-      value: state.draftCwd,
-      placeholder: "绝对路径（留空则使用当前会话或默认目录）",
-      onInput: e => {
-        state.draftCwd = e.target.value;
-        persistDraft();
-        refreshPreviewInPlace();
-      },
-    });
-
-    const sessionOptions = [
-      el(doc, "option", {
-        value: "",
-        text: state.activeSessionId
-          ? `自动跟随当前会话（${truncateText(state.activeSessionId, 18)}）`
-          : "自动（无活动会话时自动新建）",
-      }),
-      ...state.sessions.slice(0, 40).map(s => el(doc, "option", {
-        value: s.id,
-        text: `${truncateText(s.title || s.id, 36)}${s.cwd ? ` · ${truncateText(s.cwd, 24)}` : ""}`,
-      })),
     ];
 
-    const launchSection = el(doc, "section", { class: "rl-section" }, [
-      el(doc, "div", { class: "rl-section-head" }, [
-        el(doc, "h3", { class: "rl-section-title", text: "启动参数与执行" }),
-        el(doc, "button", {
-          type: "button",
-          class: "rl-btn primary",
-          disabled: Boolean(state.activeController),
-          onClick: () => {
-            if (state.templateDirty) {
-              if (!saveCurrentTemplate()) return;
-            }
-            startNewRelay(state.editingTemplate, state.draftGoal, state.draftCwd, state.draftBaseSessionId);
-          },
-        }, [makeSvg(doc, PLAY_ICON, 13), state.activeController ? "已有接力运行中" : "开始多步接力"]),
-      ]),
-      el(doc, "div", { class: "rl-form-grid" }, [
-        el(doc, "label", { class: "rl-field full" }, [
-          el(doc, "span", { class: "rl-label", text: "本次任务目标（填充 {{goal}}）" }),
-          el(doc, "textarea", {
-            class: "rl-textarea",
-            style: "min-height:68px",
-            value: state.draftGoal,
-            placeholder: "例如：为导出模块新增断点续传能力，补齐单测并检查边界错误处理",
-            onInput: e => {
-              state.draftGoal = e.target.value;
-              persistDraft();
-              refreshPreviewInPlace();
-            },
-          }),
-        ]),
-        el(doc, "div", { class: "rl-field" }, [
-          el(doc, "span", { class: "rl-label", text: "目标工作目录（填充 {{cwd}}）" }),
-          el(doc, "div", { class: "rl-input-row" }, [
-            cwdInput,
-            typeof ctx.ui?.pickDirectory === "function"
-              ? el(doc, "button", {
+    if (state.advancedOpen) {
+      advancedChildren.push(
+        el(doc, "div", { class: "rl-adv-body" }, [
+          el(doc, "div", { class: "rl-section-head" }, [
+            el(doc, "span", { class: "rl-section-title", text: `当前模板：${tpl.name}` }),
+            el(doc, "div", { class: "rl-head-actions" }, [
+              el(doc, "button", {
+                type: "button",
+                class: "rl-btn",
+                onClick: () => createCustomTemplateFrom(tpl),
+              }, [makeSvg(doc, PLUS_ICON, 13), "复制为新模板"]),
+              el(doc, "button", {
+                type: "button",
+                class: "rl-btn primary",
+                text: "保存模板",
+                onClick: () => saveCurrentTemplate(),
+              }),
+              el(doc, "button", {
+                type: "button",
+                class: isBuiltin ? "rl-btn quiet" : "rl-btn danger",
+                text: isBuiltin ? "恢复默认" : "删除模板",
+                onClick: () => resetOrDeleteCurrentTemplate(),
+              }),
+            ]),
+          ]),
+          el(doc, "div", { class: "rl-form-grid" }, [
+            el(doc, "label", { class: "rl-field" }, [
+              el(doc, "span", { class: "rl-label", text: "模板名称" }),
+              el(doc, "input", {
+                type: "text",
+                class: "rl-input",
+                value: tpl.name,
+                placeholder: "如：规划 → 实现 → 审查",
+                onInput: e => {
+                  tpl.name = e.target.value;
+                  markDirty();
+                },
+              }),
+            ]),
+            el(doc, "label", { class: "rl-field" }, [
+              el(doc, "span", { class: "rl-label", text: "模板简介" }),
+              el(doc, "input", {
+                type: "text",
+                class: "rl-input",
+                value: tpl.description,
+                placeholder: "说明该流程适用的开发场景",
+                onInput: e => {
+                  tpl.description = e.target.value;
+                  markDirty();
+                },
+              }),
+            ]),
+          ]),
+          el(doc, "div", { class: "rl-section-head", style: "padding-top:6px;border-top:1px solid var(--ekdp-line)" }, [
+            el(doc, "div", { class: "rl-stage-tabs" }, [
+              ...stages.map((st, idx) => el(doc, "button", {
+                type: "button",
+                class: `rl-stage-tab${idx === stageIdx ? " is-active" : ""}`,
+                text: `${idx + 1}. ${st.name || `步骤 ${idx + 1}`}`,
+                onClick: () => {
+                  state.selectedStageIndex = idx;
+                  notify("all");
+                },
+              })),
+              el(doc, "button", {
+                type: "button",
+                class: "rl-btn mini",
+                disabled: stages.length >= MAX_STAGES,
+                onClick: () => addStageToEditing(),
+              }, [makeSvg(doc, PLUS_ICON, 12), `添加步骤 (${stages.length}/${MAX_STAGES})`]),
+            ]),
+          ]),
+          el(doc, "div", { class: "rl-section-head" }, [
+            stageEditHeading,
+            el(doc, "div", { class: "rl-head-actions" }, [
+              el(doc, "button", {
+                type: "button",
+                class: "rl-btn mini",
+                disabled: stageIdx === 0,
+                text: "前移",
+                onClick: () => moveStageInEditing(stageIdx, -1),
+              }),
+              el(doc, "button", {
+                type: "button",
+                class: "rl-btn mini",
+                disabled: stageIdx >= stages.length - 1,
+                text: "后移",
+                onClick: () => moveStageInEditing(stageIdx, 1),
+              }),
+              el(doc, "button", {
+                type: "button",
+                class: "rl-btn mini danger",
+                disabled: stages.length <= MIN_STAGES,
+                text: "删除本步",
+                onClick: () => removeStageFromEditing(stageIdx),
+              }),
+            ]),
+          ]),
+          el(doc, "div", { class: "rl-form-grid" }, [
+            el(doc, "label", { class: "rl-field" }, [
+              el(doc, "span", { class: "rl-label", text: "步骤名称" }),
+              el(doc, "input", {
+                type: "text",
+                class: "rl-input",
+                value: stage.name,
+                onInput: e => {
+                  stage.name = e.target.value;
+                  const display = stage.name.trim() || `第 ${stageIdx + 1} 步`;
+                  if (selectedNodeTitleEl) selectedNodeTitleEl.textContent = display;
+                  stageEditHeading.textContent = `编辑第 ${stageIdx + 1} 步：${display}`;
+                  markDirty();
+                },
+              }),
+            ]),
+            selectStageValue("model", "使用哪个模型", buildModelOptions(stage.model)),
+            selectStageValue("target", "执行方式", modeOptions(TARGET_MODES)),
+            stage.target === "new_session" ? selectStageValue("handoffMode", "新对话交接模式", modeOptions(HANDOFF_MODES)) : null,
+            stageIdx > 0
+              ? selectStageValue("gate", ["下一步怎么触发", el(doc, "span", { text: gateMeta(stage.gate).description })],
+                modeOptions(GATE_MODES.map(g => ({ ...g, label: `${g.label} — ${g.description}` }))), true)
+              : el(doc, "div", { class: "rl-field full" }, [
+                  el(doc, "span", { class: "rl-label", text: "下一步怎么触发" }),
+                  el(doc, "div", { class: "rl-banner", text: "第 1 步是整个任务的起点，启动后立即开始；第 2–4 步都可以设置自动继续或暂停等你确认。" }),
+                ]),
+            el(doc, "div", { class: "rl-field full" }, [
+              el(doc, "span", { class: "rl-label" }, [
+                "发给模型的提示词",
+                el(doc, "span", { class: "rl-var-bar" }, PROMPT_VARIABLES.map(v => el(doc, "button", {
                   type: "button",
-                  class: "rl-btn",
-                  onClick: async () => {
-                    try {
-                      const picked = await ctx.ui.pickDirectory({
-                        title: "选择任务接力工作目录",
-                        defaultPath: state.draftCwd || undefined,
-                      });
-                      if (picked) {
-                        state.draftCwd = picked;
-                        cwdInput.value = picked;
-                        persistDraft();
-                        refreshPreviewInPlace();
-                      }
-                    } catch (err) {
-                      state.error = `选择目录失败：${errorText(err)}`;
-                      notify("all");
-                    }
-                  },
-                }, [makeSvg(doc, FOLDER_ICON, 13), "选择"])
-              : null,
+                  class: "rl-btn mini",
+                  title: `${v.hint}（插入 ${v.token}）`,
+                  text: `+ ${v.label}`,
+                  onClick: () => insertVar(v.token),
+                }))),
+              ]),
+              promptTextarea,
+            ]),
+            el(doc, "div", { class: "rl-field full" }, [
+              el(doc, "span", { class: "rl-label", text: "实际发送效果预览" }),
+              previewBox,
+            ]),
           ]),
         ]),
-        el(doc, "label", { class: "rl-field" }, [
-          el(doc, "span", { class: "rl-label", text: "要在哪个对话里接着做（选「当前对话继续」时生效）" }),
-          el(doc, "select", {
-            class: "rl-select",
-            value: state.draftBaseSessionId,
-            onChange: e => {
-              state.draftBaseSessionId = e.target.value;
-              if (!state.draftCwd) {
-                const autoCwd = resolveSessionCwd(state.draftBaseSessionId || state.activeSessionId);
-                if (autoCwd) {
-                  state.draftCwd = autoCwd;
-                  cwdInput.value = autoCwd;
-                }
-              }
-              persistDraft();
-              refreshPreviewInPlace();
-            },
-          }, sessionOptions),
-        ]),
-      ]),
-    ]);
+      );
+    }
 
-    return [launchSection, templateSection, stageSection];
+    const advancedSection = el(doc, "section", { class: "rl-section" }, advancedChildren);
+    const items = [];
+    if (!state.guideDismissed) {
+      items.push(renderOnboardingGuide(doc));
+    }
+    items.push(workflowSection, launchSection, advancedSection);
+    return items;
   }
 
   function renderRunnerView(doc) {
@@ -4240,16 +4550,27 @@ export async function activate(ctx) {
       return [
         el(doc, "div", { class: "rl-empty" }, [
           el(doc, "strong", { text: "还没有正在进行的接力任务" }),
-          el(doc, "p", { text: "先选一个步骤模板、写清楚想做的事并点「开始多步接力」，每一步的进度和交接结果都会显示在这里。" }),
-          el(doc, "button", {
-            type: "button",
-            class: "rl-btn primary",
-            text: "去配置并启动",
-            onClick: () => {
-              state.activeTab = "builder";
-              notify("all");
-            },
-          }),
+          el(doc, "p", { text: "在「发起接力」选好流程并启动后，这里会实时展示每一步的进度条、对应对话链接与交接结果；遇到「等你确认」的步骤时会在这里停下等你放行。" }),
+          el(doc, "div", { class: "rl-head-actions" }, [
+            el(doc, "button", {
+              type: "button",
+              class: "rl-btn primary",
+              text: "去发起第一个任务接力",
+              onClick: () => {
+                state.activeTab = "builder";
+                notify("all");
+              },
+            }),
+            el(doc, "button", {
+              type: "button",
+              class: "rl-btn",
+              onClick: () => {
+                applyExampleGoal(EXAMPLE_GOALS[0]);
+                state.activeTab = "builder";
+                notify("all");
+              },
+            }, [makeSvg(doc, SPARKLE_ICON, 12), "填个示例先看看"]),
+          ]),
         ]),
       ];
     }
@@ -4265,6 +4586,21 @@ export async function activate(ctx) {
         })
       : el(doc, "span", { class: "rl-pill", text: `总耗时 ${formatDuration(run.durationMs)}` });
 
+    const progressNodes = [];
+    (run.stages || []).forEach((st, idx) => {
+      if (idx > 0) {
+        progressNodes.push(el(doc, "span", { class: "rl-chain-arrow", "aria-hidden": "true", text: "→" }));
+      }
+      const stMeta = STAGE_STATUS_META[st.status] || STAGE_STATUS_META.pending;
+      const toneCls = stMeta.tone && stMeta.tone !== "neutral" ? ` is-${stMeta.tone}` : "";
+      progressNodes.push(el(doc, "span", { class: `rl-run-node${toneCls}` }, [
+        st.status === "running" || st.status === "awaiting_interaction"
+          ? el(doc, "span", { class: "rl-pulse" })
+          : null,
+        `${idx + 1}. ${st.name} · ${stMeta.label}`,
+      ]));
+    });
+
     const children = [
       el(doc, "section", { class: "rl-section" }, [
         el(doc, "div", { class: "rl-section-head" }, [
@@ -4278,6 +4614,7 @@ export async function activate(ctx) {
           ]),
           renderRunControls(doc, run),
         ]),
+        el(doc, "div", { class: "rl-run-progress", "aria-label": "接力步骤进度总览" }, progressNodes),
         el(doc, "div", { class: "rl-step-meta" }, [
           el(doc, "span", { text: `目标：${run.goal}` }),
           run.cwd ? el(doc, "span", { text: `目录：${run.cwd}` }) : null,
@@ -4438,7 +4775,7 @@ export async function activate(ctx) {
         el(doc, "div", { class: "rl-head-main" }, [
           el(doc, "div", { class: "rl-head-title-row" }, [
             makeSvg(doc, RELAY_ICON, 16),
-            el(doc, "h2", { class: "rl-title", text: "多步任务接力" }),
+            el(doc, "h2", { class: "rl-title", text: "任务接力" }),
             isLive
               ? el(doc, "span", { class: `rl-pill ${activeRun.status === "waiting_gate" ? "warn" : "accent"}` }, [
                   activeRun.status === "running" ? el(doc, "span", { class: "rl-pulse" }) : null,
@@ -4448,15 +4785,24 @@ export async function activate(ctx) {
           ]),
           el(doc, "p", {
             class: "rl-subtitle",
-            text: "把任务拆成 2–4 步按顺序交给不同模型接着做，自动传递上下文，关键步骤可先停下来等你确认。",
+            text: "把任务拆成 2–4 步按顺序交给不同模型接着做，自动交接上下文，关键步骤可先停下来等你确认。",
           }),
         ]),
         el(doc, "div", { class: "rl-head-actions" }, [
           el(doc, "button", {
             type: "button",
+            class: `rl-btn${state.guideDismissed ? "" : " quiet"}`,
+            "aria-pressed": String(!state.guideDismissed),
+            onClick: () => {
+              state.activeTab = "builder";
+              setGuideDismissed(!state.guideDismissed);
+            },
+          }, [makeSvg(doc, HELP_ICON, 13), state.guideDismissed ? "使用说明" : "收起说明"]),
+          el(doc, "button", {
+            type: "button",
             class: "rl-btn",
             onClick: () => void refreshEnvironment(),
-          }, [makeSvg(doc, REFRESH_ICON, 13), "刷新模型/会话"]),
+          }, [makeSvg(doc, REFRESH_ICON, 13), "刷新模型"]),
           el(doc, "button", {
             type: "button",
             class: "rl-btn quiet",
@@ -4475,7 +4821,7 @@ export async function activate(ctx) {
             state.activeTab = "builder";
             notify("all");
           },
-        }, ["编排与启动", el(doc, "span", { class: "rl-badge", text: String(state.templates.length) })]),
+        }, ["发起接力", el(doc, "span", { class: "rl-badge", text: String(state.templates.length) })]),
         el(doc, "button", {
           type: "button",
           class: "rl-tab",
@@ -4490,7 +4836,7 @@ export async function activate(ctx) {
           isLive
             ? el(doc, "span", {
                 class: `rl-badge ${activeRun.status === "waiting_gate" ? "warn" : "accent"}`,
-                text: activeRun.status === "waiting_gate" ? "待放行" : "运行中",
+                text: activeRun.status === "waiting_gate" ? "待确认" : "运行中",
               })
             : null,
         ]),
@@ -4537,7 +4883,7 @@ export async function activate(ctx) {
       }
 
       if (state.loading) {
-        bodyItems.push(el(doc, "div", { class: "rl-banner", text: "正在加载接力链模板与历史记录…" }));
+        bodyItems.push(el(doc, "div", { class: "rl-banner", text: "正在加载接力流程与历史记录…" }));
       } else if (state.activeTab === "builder") {
         bodyItems.push(...renderBuilderView(doc));
       } else if (state.activeTab === "runner") {
@@ -4546,7 +4892,13 @@ export async function activate(ctx) {
         bodyItems.push(...renderHistoryView(doc));
       }
 
-      shell.replaceChildren(head, tabs, el(doc, "div", { class: "rl-body" }, bodyItems));
+      shell.replaceChildren(
+        head,
+        tabs,
+        el(doc, "div", { class: "rl-body" }, [
+          el(doc, "div", { class: "rl-body-inner" }, bodyItems),
+        ]),
+      );
     };
 
     surfaceDraws.add(draw);
@@ -4587,7 +4939,7 @@ export async function activate(ctx) {
       const head = el(doc, "header", { class: "rl-head" }, [
         el(doc, "div", { class: "rl-head-title-row" }, [
           makeSvg(doc, RELAY_ICON, 15),
-          el(doc, "h2", { class: "rl-title", text: "多步任务接力" }),
+          el(doc, "h2", { class: "rl-title", text: "任务接力" }),
         ]),
         el(doc, "div", { class: "rl-head-actions" }, [
           el(doc, "button", {
@@ -4602,6 +4954,17 @@ export async function activate(ctx) {
       const bodyItems = [];
       if (state.error) {
         bodyItems.push(el(doc, "div", { class: "rl-banner error", role: "alert", text: state.error }));
+      }
+      if (!state.guideDismissed && !isLive) {
+        bodyItems.push(el(doc, "div", { class: "rl-compact-guide" }, [
+          el(doc, "span", { text: "怎么用：选一条流程 → 写下任务目标 → 点启动。AI 会按顺序跑完每步并自动把上步结论交给下一步。" }),
+          el(doc, "button", {
+            type: "button",
+            class: "rl-btn mini quiet rl-guide-close",
+            "aria-label": "关闭引导提示",
+            onClick: () => setGuideDismissed(true),
+          }, [makeSvg(doc, CLOSE_ICON, 12)]),
+        ]));
       }
 
       if (viewed && (isLive || viewed.status === "waiting_gate" || viewed.status === "interrupted")) {
@@ -4632,13 +4995,15 @@ export async function activate(ctx) {
       }
 
       const quickTpl = state.templates.find(t => t.id === state.rightQuickTemplateId) || state.templates[0];
+      const activeIdForQuick = ctx.sessions?.activeId?.() || ctx.activeSessionId?.() || state.activeSessionId || "";
+      const quickCwd = resolveSessionCwd(activeIdForQuick) || state.draftCwd;
       bodyItems.push(el(doc, "section", { class: "rl-section" }, [
         el(doc, "div", { class: "rl-section-head" }, [
-          el(doc, "h3", { class: "rl-section-title", text: "快速启动接力" }),
-          el(doc, "span", { class: "rl-pill", text: `${quickTpl?.stages?.length || 0} 阶段` }),
+          el(doc, "h3", { class: "rl-section-title", text: "快速发起接力" }),
+          el(doc, "span", { class: "rl-pill", text: `${quickTpl?.stages?.length || 0} 步` }),
         ]),
         el(doc, "label", { class: "rl-field" }, [
-          el(doc, "span", { class: "rl-label", text: "接力模板" }),
+          el(doc, "span", { class: "rl-label", text: "选择流程" }),
           el(doc, "select", {
             class: "rl-select",
             value: quickTpl?.id || "",
@@ -4647,20 +5012,36 @@ export async function activate(ctx) {
               persistDraft();
               notify("all");
             },
-          }, state.templates.map(t => el(doc, "option", { value: t.id, text: `${t.name}（${t.stages.length} 阶段）` }))),
+          }, state.templates.map(t => el(doc, "option", { value: t.id, text: `${t.name}（${t.stages.length} 步）` }))),
         ]),
+        quickTpl ? renderTemplateChainPreview(doc, quickTpl.stages) : null,
         el(doc, "label", { class: "rl-field" }, [
-          el(doc, "span", { class: "rl-label", text: "任务目标" }),
+          el(doc, "span", { class: "rl-label" }, [
+            "任务目标",
+            el(doc, "button", {
+              type: "button",
+              class: "rl-btn mini quiet",
+              onClick: () => {
+                const match = EXAMPLE_GOALS.find(ex => ex.templateId === quickTpl?.id) || EXAMPLE_GOALS[0];
+                state.rightQuickGoal = match.goal;
+                state.error = "";
+                notify("all");
+              },
+            }, [makeSvg(doc, SPARKLE_ICON, 11), "填个示例"]),
+          ]),
           el(doc, "textarea", {
             class: "rl-textarea",
-            style: "min-height:62px",
+            style: "min-height:66px",
             value: state.rightQuickGoal,
-            placeholder: "输入任务目标后立即按模板阶段接力执行",
+            placeholder: "写下想让 AI 按步骤完成的任务目标…",
             onInput: e => {
               state.rightQuickGoal = e.target.value;
             },
           }),
         ]),
+        quickCwd
+          ? el(doc, "div", { class: "rl-cwd-hint", title: quickCwd, text: `目录：${shortDirLabel(quickCwd)}` })
+          : null,
         el(doc, "div", { class: "rl-head-actions" }, [
           el(doc, "button", {
             type: "button",
@@ -4669,7 +5050,7 @@ export async function activate(ctx) {
             onClick: () => {
               const goal = state.rightQuickGoal.trim();
               if (!goal) {
-                state.error = "请填写任务目标后再启动。";
+                state.error = "请先写下任务目标（或点上方「填个示例」体验）。";
                 notify("all");
                 return;
               }
@@ -4679,11 +5060,11 @@ export async function activate(ctx) {
               state.rightQuickGoal = "";
               startNewRelay(quickTpl, goal, cwd, activeId);
             },
-          }, [makeSvg(doc, PLAY_ICON, 12), isLive ? "已有接力运行中" : "启动接力"]),
+          }, [makeSvg(doc, PLAY_ICON, 12), isLive ? "已有接力运行中" : "开始接力"]),
           el(doc, "button", {
             type: "button",
             class: "rl-btn quiet",
-            text: "自定义阶段",
+            text: "配每步模型",
             onClick: () => {
               if (quickTpl) selectTemplate(quickTpl.id);
               if (state.rightQuickGoal.trim()) state.draftGoal = state.rightQuickGoal.trim();

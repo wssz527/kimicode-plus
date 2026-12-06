@@ -254,7 +254,7 @@ const STYLES = `
 .diag-select:focus-visible, .diag-input:focus-visible, .diag-btn:focus-visible, .diag-tab:focus-visible, .diag-chip:focus-visible, .diag-toggle-row:focus-visible, .diag-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
 .diag-cwd-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted); min-width: 0; }
 .diag-cwd-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ekdp-font-mono); }
-.diag-tabs { display: flex; align-items: stretch; gap: 2px; margin-top: 2px; overflow-x: auto; scrollbar-width: none; }
+nav.diag-tabs { display: flex; flex-wrap: nowrap; align-items: stretch; gap: 2px; margin-top: 2px; overflow-x: auto; scrollbar-width: none; }
 .diag-tabs::-webkit-scrollbar { display: none; }
 .diag-tab { flex: 0 0 auto; position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: color 0.12s ease, border-color 0.12s ease; }
 .diag-tab:hover { color: var(--ekdp-text); }
@@ -382,7 +382,6 @@ const SHARED_CLASSES = {
   "diag-select": "ekdp-p-select",
   "diag-input": "ekdp-p-input",
   "diag-btn": "ekdp-p-btn ekdp-p-btn-sm",
-  "diag-tab": "ekdp-p-tab",
   "diag-tabs": "ekdp-p-tabs",
   "diag-card": "ekdp-p-card",
   "diag-badge": "ekdp-kit-badge",

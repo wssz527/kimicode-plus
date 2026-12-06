@@ -1012,7 +1012,7 @@ function createSwitchButton(doc, { checked, label, description, disabled = false
 
 const RIGHT_PANEL_CSS = `
 .ekdp-profiles-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }
-.ekdp-profiles-panel[data-scheme="dark"] { color-scheme: dark; }
+.ekdp-profiles-panel:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }
 :where(.ekdp-profiles-panel) * { box-sizing: border-box; }
 :where(.ekdp-profiles-panel) .pf-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; }
 :where(.ekdp-profiles-panel) button, :where(.ekdp-profiles-panel) input, :where(.ekdp-profiles-panel) select, :where(.ekdp-profiles-panel) textarea, :where(.ekdp-profiles-panel) summary { -webkit-app-region: no-drag; font-family: inherit; }
@@ -1107,7 +1107,7 @@ const RIGHT_PANEL_CSS = `
 
 const FLOATING_PROMPT_CSS = `
 .ekdp-profiles-banner { all: initial; position: fixed; top: 52px; right: 16px; z-index: 9110; max-width: min(390px, calc(100vw - 32px)); pointer-events: none; color-scheme: light; font: 12.5px/1.45 var(--ekdp-font-ui); color: var(--ekdp-text); transition: top 160ms ease; }
-.ekdp-profiles-banner[data-scheme="dark"] { color-scheme: dark; }
+.ekdp-profiles-banner:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }
 :where(.ekdp-profiles-banner) * { box-sizing: border-box; }
 :where(.ekdp-profiles-banner) .pf-float-card { pointer-events: auto; display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 40%, var(--ekdp-border)); border-color: color-mix(in srgb, var(--ekdp-accent) 42%, var(--ekdp-line)); background: var(--ekdp-bg); color: var(--ekdp-text); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); -webkit-app-region: no-drag; }
 :where(.ekdp-profiles-banner) .pf-float-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

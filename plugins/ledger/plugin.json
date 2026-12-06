@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.ledger",
   "name": "实测核对",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "executionMode": "sandbox",

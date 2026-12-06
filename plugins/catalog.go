@@ -50,7 +50,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.planner",
 		Name:           "方案规划",
-		Version:        "1.0.10",
+		Version:        "1.0.11",
 		APIVersion:     2,
 		Description:    "从网页或本地项目整理需求方案，编辑确认后一键交给新对话执行。",
 		MinCoreVersion: "0.2.15",
@@ -103,7 +103,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:               "kimicode-plus.agent-config",
 		Name:             "子代理与权限",
-		Version:          "1.0.1",
+		Version:          "1.0.2",
 		APIVersion:       2,
 		Description:      "设置子代理的模型顺序、运行步数上限，以及危险命令的拦截规则。",
 		MinCoreVersion:   "0.2.15",
@@ -117,7 +117,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.cache-guard",
 		Name:           "缓存保活与续跑",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "定时保住对话缓存帮你省额度，遇到限流暂停时等额度恢复自动续跑。",
 		MinCoreVersion: "0.2.15",
@@ -130,21 +130,21 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:               "kimicode-plus.model-config",
 		Name:             "模型能力配置",
-		Version:          "1.0.1",
+		Version:          "1.0.2",
 		APIVersion:       2,
 		Description:      "给各家模型设置识图、思考深度和字数上限，支持一键套用推荐值。",
 		MinCoreVersion:   "0.2.15",
 		HostVersions:     []string{"1.*"},
-		Capabilities:     []string{"ui:settings", "ui:settings-slot", "ui:provider-form", "models:read", "models:write", "commands"},
+		Capabilities:     []string{"ui:settings", "ui:provider-form", "models:read", "models:write", "commands"},
 		Category:         "core",
-		EntryHint:        "设置 → 模型供应商 / 通用",
+		EntryHint:        "设置 → 模型供应商",
 		DefaultInstalled: true,
 		Recommended:      true,
 	},
 	{
 		ID:             "kimicode-plus.cockpit",
 		Name:           "任务总览",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "一屏看清所有正在跑和等你点允许的对话，不切窗口就能直接批准或停止。",
 		MinCoreVersion: "0.2.15",
@@ -157,7 +157,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.guard",
 		Name:           "防卡死提醒",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "发现 AI 反复报错打转、任务卡住不动或缓存掉太多时及时提醒并一键停止。",
 		MinCoreVersion: "0.2.15",
@@ -170,7 +170,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.relay",
 		Name:           "任务接力",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "把任务拆成规划、开发、审查等几步，自动按顺序交给不同模型接着做。",
 		MinCoreVersion: "0.2.15",
@@ -182,7 +182,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.ledger",
 		Name:           "实测核对",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "把 AI 真实跑过的构建测试命令列出来，核对它有没有真测，可导出报告。",
 		MinCoreVersion: "0.2.15",
@@ -195,7 +195,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.notifier",
 		Name:           "消息推送与提示音",
-		Version:        "1.1.1",
+		Version:        "1.1.2",
 		APIVersion:     2,
 		Description:    "任务跑完、报错或等你确认时，推到飞书、钉钉、手机或播放自定义铃声。",
 		MinCoreVersion: "0.2.15",
@@ -207,7 +207,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.diagnostics",
 		Name:           "MCP 与报错排查",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "一键检查外部工具是否连得上，把反复重试的一堆报错归成最早的真实原因。",
 		MinCoreVersion: "0.2.15",
@@ -219,7 +219,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.pet",
 		Name:           "桌面宠物",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "窗口里养一只会动的小像素宠，支持导入自定义形象，有审批时举牌提醒。",
 		MinCoreVersion: "0.2.15",
@@ -231,7 +231,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.pass",
 		Name:           "临时免确认",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "给当前对话开一段限时自动放行，跑测试不用一直点允许，危险命令照拦。",
 		MinCoreVersion: "0.2.15",
@@ -243,7 +243,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.profiles",
 		Name:           "项目配置方案",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "按不同项目文件夹记住各自常用的模型和权限，切项目时一键套用。",
 		MinCoreVersion: "0.2.15",
@@ -279,7 +279,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.snippets",
 		Name:           "提示词与收藏",
-		Version:        "1.0.1",
+		Version:        "1.0.2",
 		APIVersion:     2,
 		Description:    "输入框一键插入常用提示词，收藏好回答，还能自动打码导出分享图。",
 		MinCoreVersion: "0.2.15",
@@ -368,26 +368,44 @@ var v0215HistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.worktree":     {"1.0.0", "163922680d9b6ece6e2a53693611cbb600a511109c857fbc23e606af08dee0c6"},
 }
 
+// v0216HistoricDigests pins plugin builds shipped in v0.2.16 before independent updates.
+var v0216HistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.agent-config": {"1.0.1", "601e1a679482f507db80175c81486399d898b920c922c651edf4367f20dd8346"},
+	"kimicode-plus.cache-guard":  {"1.0.1", "1badeb23af1f5315a43295db14191d5d3e6ebbdb4107a275202dd5c8f88c678e"},
+	"kimicode-plus.cockpit":      {"1.0.1", "80add791f3a19082eda91931670dfc5dd968d866dc4ec2cfeb52c9ea888466a2"},
+	"kimicode-plus.diagnostics":  {"1.0.1", "3511c62623f8b3e1d3b184e30a38c08cdee01820758955049f641d9fd005363e"},
+	"kimicode-plus.guard":        {"1.0.1", "7e5a49ea03d6473df2795d554ee8cb48c3d3e14d12171fa7adf3206cb212d53b"},
+	"kimicode-plus.ledger":       {"1.0.1", "b7813cb572a88d9772a1563d9813629239bb902759d71684cb0b966dccf0a403"},
+	"kimicode-plus.model-config": {"1.0.1", "39e7e727a55a7b26a523a341e19f0549933d500bf3b8acfe8a8d28284e9cc4bb"},
+	"kimicode-plus.notifier":     {"1.1.1", "5bb2a7a3b798be91b55022a1395f2d4bc93dd65c7b7ea9dba87c3d5197f66313"},
+	"kimicode-plus.pass":         {"1.0.1", "afc759953b4ee5dd98f60fc3472e903b368bf408f0d54ea049202b71b57b2933"},
+	"kimicode-plus.pet":          {"1.0.1", "183f4afe2a6ff48426413f873c595ed108ce88312ac2ad211dd3b137c2195933"},
+	"kimicode-plus.planner":      {"1.0.10", "4a805ab91e97187cc6c14c90f1247650c2bd5416a5614c488ec30b3076e6436b"},
+	"kimicode-plus.profiles":     {"1.0.1", "fee5b0b03f5f59199778125e25e6364ce3c8c64750d7640d7f9b5c1433329505"},
+	"kimicode-plus.relay":        {"1.0.1", "96d7efcf485f3e98279aacb1e79cc6c77c026a4fe73470176153ed03f0bca150"},
+	"kimicode-plus.snippets":     {"1.0.1", "7b469dae5cb87262d34383130d2c39a12b6a9c5fd860b034c98acf5ac6c94639"},
+}
+
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.accounts":     "f8f422518d0a254de7769423fd186506cf4696b81d39f62e2d01bbfccaf5d32e",
-	"kimicode-plus.agent-config": "601e1a679482f507db80175c81486399d898b920c922c651edf4367f20dd8346",
-	"kimicode-plus.cache-guard":  "1badeb23af1f5315a43295db14191d5d3e6ebbdb4107a275202dd5c8f88c678e",
-	"kimicode-plus.cockpit":      "80add791f3a19082eda91931670dfc5dd968d866dc4ec2cfeb52c9ea888466a2",
-	"kimicode-plus.diagnostics":  "3511c62623f8b3e1d3b184e30a38c08cdee01820758955049f641d9fd005363e",
-	"kimicode-plus.guard":        "7e5a49ea03d6473df2795d554ee8cb48c3d3e14d12171fa7adf3206cb212d53b",
+	"kimicode-plus.agent-config": "e0635655ad4b3d11eb83197a8af6b84e5bf3efa1d819be926cd68a289db75e4f",
+	"kimicode-plus.cache-guard":  "d1eb443b1ff46ba371dd5682fabca371898b80f2d435dcc3573967011a6529dc",
+	"kimicode-plus.cockpit":      "7e1d754f86cd02f51802830f9880deec7059f6d1552a160dd1d29d525ee4f8a6",
+	"kimicode-plus.diagnostics":  "c1a6b7132c4100bad6d4de54986eb436126ad75f45d907e503998b9593b69484",
+	"kimicode-plus.guard":        "bc196c08e0e93e1bef200662f92f80b037de747fea9efc69364b426e023ad23c",
 	"kimicode-plus.kct":          "74899409f9094f6d1391bc702373d06c10042c0c5d528be58618e3bbbf994180",
-	"kimicode-plus.ledger":       "b7813cb572a88d9772a1563d9813629239bb902759d71684cb0b966dccf0a403",
-	"kimicode-plus.model-config": "39e7e727a55a7b26a523a341e19f0549933d500bf3b8acfe8a8d28284e9cc4bb",
+	"kimicode-plus.ledger":       "f26584a4efd5226c1b9c71a1efe1741766bfaa8af6c7b0e9ac0c89f3a0debf3e",
+	"kimicode-plus.model-config": "754fcb8288f50ae583df29462311c1f1a6c0009657ef48181f3f89a0e1af2dcb",
 	"kimicode-plus.monitor":      "e19f58467d22e42034ad562ff74bba2417e917c668ab640a996d4cbedec504ac",
-	"kimicode-plus.notifier":     "5bb2a7a3b798be91b55022a1395f2d4bc93dd65c7b7ea9dba87c3d5197f66313",
-	"kimicode-plus.pass":         "afc759953b4ee5dd98f60fc3472e903b368bf408f0d54ea049202b71b57b2933",
-	"kimicode-plus.pet":          "183f4afe2a6ff48426413f873c595ed108ce88312ac2ad211dd3b137c2195933",
-	"kimicode-plus.planner":      "4a805ab91e97187cc6c14c90f1247650c2bd5416a5614c488ec30b3076e6436b",
-	"kimicode-plus.profiles":     "fee5b0b03f5f59199778125e25e6364ce3c8c64750d7640d7f9b5c1433329505",
-	"kimicode-plus.relay":        "96d7efcf485f3e98279aacb1e79cc6c77c026a4fe73470176153ed03f0bca150",
+	"kimicode-plus.notifier":     "bd216015d4aebe128cc8adbf2d47b1cb2b70ee0d4458fce154a247dd2647c01d",
+	"kimicode-plus.pass":         "312f2cad273dda5270eadcd7f76db6c0dd5bb3ac5ecc542f038fba49988b7bd3",
+	"kimicode-plus.pet":          "ae7e68387efb210d189a8cc9c616ab575ed8ceba0d6fedabda545ede2773d097",
+	"kimicode-plus.planner":      "de9b3b2a523cc2683c3ec4091112479f2bfce72e3ff271b62e8755d0803d041e",
+	"kimicode-plus.profiles":     "8684f172096fa70ab65e8551f4f16fd099969e87a455f5ff1988fda36d5d7a35",
+	"kimicode-plus.relay":        "8a40452cda64470bb691d17d1b229d5e8df2ddef6541f798b2c61bd5684e8e78",
 	"kimicode-plus.scheduler":    "3935696a636f08bdab0c66daf714ab37fcc26c784de5612ee193087ca4b1370d",
-	"kimicode-plus.snippets":     "7b469dae5cb87262d34383130d2c39a12b6a9c5fd860b034c98acf5ac6c94639",
+	"kimicode-plus.snippets":     "baf7fdd6168a97ecd36b29298dbcc2ee95b2b1c86f2e0734952d62a569fba5ef",
 	"kimicode-plus.tweaks":       "0a356aae64358e91fc2550f63f199ab4c62f884a96e6326114b70d2320c6a2c7",
 	"kimicode-plus.worktree":     "688cb95221d8f466aa61a0ac34a642b2e36ecec0e047c0e1bfcd524bdfd15d73",
 }
@@ -402,6 +420,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 	for _, item := range officialCatalog {
 		id := item.ID
 		versions := map[string][]string{item.Version: {CurrentOfficialDigests[id]}}
+		if previous, ok := v0216HistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
 		if previous, ok := v0215HistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}

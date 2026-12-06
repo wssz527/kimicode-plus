@@ -6,6 +6,17 @@ const STYLE_ATTR = "data-ekdp-cockpit-style";
 const STYLE_VALUE = "renderer";
 const STORAGE_FLOATING_OPEN = "cockpit.floatingHudOpen";
 const STORAGE_FLOATING_COLLAPSED = "cockpit.floatingHudCollapsed";
+export const STORAGE_HUD_COLLAPSED = "cockpit:hudCollapsed:v1";
+
+const HUD_COMPACT_HEIGHT = 40;
+const HUD_LEGACY_MIN_HEIGHT = 84;
+const HUD_COMPACT_EXPANDED_MIN_HEIGHT = 80;
+const HUD_EXPANDED_MAX_HEIGHT = 380;
+const HUD_MAX_VISIBLE_CARDS = 4;
+const HUD_RESIZE_EPSILON_PX = 2;
+const HUD_RESIZE_DEBOUNCE_MS = 60;
+const HUD_CONTENT_PADDING_Y = 6;
+const HUD_CONTENT_GAP = 6;
 
 const ACTIVITY_ICON_PATH = "M22 12h-4l-3 9L9 3l-3 9H2";
 const REFRESH_ICON_PATH = "M4 4v5h5M20 20v-5h-5M4 9a9 9 0 0 1 14.85-3.36L20 7M20 15a9 9 0 0 1-14.85 3.36L4 17";
@@ -40,8 +51,9 @@ const ACTIVE_SESSION_STATES = new Set([
   "executing",
   "compacting",
   "in_progress",
-  "active",
 ]);
+
+const SESSION_PHASES = new Set(["running", "awaiting_approval", "background", "error", "idle"]);
 
 const ERROR_SESSION_STATES = new Set([
   "error",
@@ -84,8 +96,50 @@ const FAILED_TASK_STATES = new Set([
 ]);
 
 const STYLES = `
-.ekdp-ck-root, .ekdp-ck-float { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; }
+.ekdp-ck-root, .ekdp-ck-float { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; color-scheme: light; }
 .ekdp-ck-root *, .ekdp-ck-float * { box-sizing: border-box; }
+.ekdp-ck-root[data-ekdp-scheme="light"], .ekdp-ck-root[data-color-scheme="light"],
+.ekdp-ck-float[data-ekdp-scheme="light"], .ekdp-ck-float[data-color-scheme="light"] {
+  color-scheme: light;
+  --ekdp-bg: var(--color-bg, #ffffff);
+  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));
+  --ekdp-surface: var(--color-surface, #ffffff);
+  --ekdp-surface-elevated: var(--color-surface-elevated, #ffffff);
+  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));
+  --ekdp-text-secondary: var(--color-text-secondary, #626262);
+  --ekdp-text-muted: var(--color-text-muted, #686868);
+  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));
+  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));
+  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));
+  --ekdp-active: var(--color-active, rgba(0, 0, 0, 0.09));
+  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));
+  --ekdp-success: var(--color-success, #27865a);
+  --ekdp-warning: var(--color-warning, #b4761f);
+  --ekdp-danger: var(--color-danger, #c64b52);
+  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06));
+  --ekdp-shadow-md: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.12));
+}
+.ekdp-ck-root[data-ekdp-scheme="dark"], .ekdp-ck-root[data-color-scheme="dark"],
+.ekdp-ck-float[data-ekdp-scheme="dark"], .ekdp-ck-float[data-color-scheme="dark"] {
+  color-scheme: dark;
+  --ekdp-bg: var(--color-bg, #121212);
+  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));
+  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));
+  --ekdp-surface-elevated: var(--color-surface-elevated, #242424);
+  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.88));
+  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);
+  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);
+  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));
+  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));
+  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));
+  --ekdp-active: var(--color-active, rgba(255, 255, 255, 0.11));
+  --ekdp-accent: var(--color-accent, var(--blue, #1a88ff));
+  --ekdp-success: var(--color-success, #67ca8c);
+  --ekdp-warning: var(--color-warning, #e3b654);
+  --ekdp-danger: var(--color-danger, #ff8a8c);
+  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.28));
+  --ekdp-shadow-md: var(--shadow-md, 0 12px 32px rgba(0, 0, 0, 0.45));
+}
 .ekdp-ck-root { container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; width: 100%; background: var(--ekdp-bg); overflow: hidden; }
 .ekdp-ck-inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: 1040px; margin: 0 auto; }
 .ekdp-ck-root.is-compact .ekdp-ck-inner { max-width: none; }
@@ -98,15 +152,28 @@ const STYLES = `
 .ekdp-ck-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ekdp-ck-subtitle { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ekdp-ck-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ekdp-ck-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; flex-shrink: 0; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease; }
+.ekdp-ck-btn:hover:not(:disabled) { background: var(--ekdp-hover); border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent); }
+.ekdp-ck-btn:active:not(:disabled) { background: var(--ekdp-active); }
+.ekdp-ck-btn:disabled { opacity: 0.52; cursor: not-allowed; }
+.ekdp-ck-btn.is-xs { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: var(--ekdp-radius-sm, 6px); }
 .ekdp-ck-btn:focus-visible, .ekdp-ck-pill-btn:focus-visible, .ekdp-ck-icon-btn:focus-visible, .ekdp-ck-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
-.ekdp-ck-btn.is-primary { border-color: transparent; }
+.ekdp-ck-btn.is-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }
+.ekdp-ck-btn.is-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }
 .ekdp-ck-btn.is-approve { border-color: transparent; background: var(--ekdp-success); color: #ffffff; }
-.ekdp-ck-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); }
-.ekdp-ck-btn.is-danger-solid { border-color: transparent; }
-.ekdp-ck-btn.is-ghost { border-color: transparent; }
+[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve,
+[data-color-scheme="dark"] .ekdp-ck-btn.is-approve { background: #218358; color: #ffffff; }
+[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled),
+[data-color-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled) { background: #269464; }
+.ekdp-ck-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }
+.ekdp-ck-btn.is-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ekdp-danger) 56%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }
+.ekdp-ck-btn.is-danger-solid { border-color: transparent; background: var(--ekdp-danger); color: #ffffff; }
+.ekdp-ck-btn.is-danger-solid:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 88%, #000000); }
+.ekdp-ck-btn.is-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }
+.ekdp-ck-btn.is-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }
 .ekdp-ck-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }
 .ekdp-ck-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }
-.ekdp-ck-link-btn { border: 0; padding: 0; background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; text-decoration: none; }
+.ekdp-ck-link-btn { border: 0; padding: 0; background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; text-decoration: none; white-space: nowrap; flex-shrink: 0; }
 .ekdp-ck-link-btn:hover { text-decoration: underline; }
 .ekdp-ck-triage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 8px; flex-shrink: 0; }
 .ekdp-ck-root.is-compact .ekdp-ck-triage { padding: 10px 12px 6px; gap: 6px; }
@@ -187,18 +254,22 @@ const STYLES = `
 .ekdp-ck-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; max-width: 420px; }
 .ekdp-ck-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; flex-shrink: 0; flex-wrap: wrap; }
 .ekdp-ck-root.is-compact .ekdp-ck-foot { padding: 7px 12px; }
-.ekdp-ck-root.is-hud { background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--ekdp-border); }
-.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 36px; padding: 0 6px 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; }
-.ekdp-ck-hud-drag { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 0 1 auto; }
-.ekdp-ck-hud-brand { font-size: 12px; font-weight: 600; color: var(--ekdp-text); white-space: nowrap; }
+.ekdp-ck-root.is-hud { container-type: inline-size; display: flex; flex-direction: column; background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--ekdp-border); }
+.ekdp-ck-root.is-hud.is-collapsed { justify-content: center; align-items: stretch; -webkit-app-region: drag; }
+.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact { padding: 0; background: var(--ekdp-bg-secondary); border-radius: 10px; }
+.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered { padding: 8px; background: var(--ekdp-bg-secondary); }
+.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; min-height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; min-width: 0; flex-wrap: nowrap; }
+.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact .ekdp-ck-hud-bar { height: 100%; border-bottom: 0; background: transparent; }
+.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered .ekdp-ck-hud-bar { height: 40px; border: 1px solid var(--ekdp-border); border-radius: 10px; background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-sm); }
+.ekdp-ck-hud-left { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }
+.ekdp-ck-hud-calm-tag { font-size: 11px; font-weight: 500; color: var(--ekdp-text-muted); white-space: nowrap; flex-shrink: 0; }
+.ekdp-ck-hud-calm-tag.is-danger { color: var(--ekdp-danger); }
+.ekdp-ck-hud-grip { flex: 1 1 6px; min-width: 4px; height: 100%; -webkit-app-region: drag; }
 .ekdp-ck-hud-nodrag { -webkit-app-region: no-drag; }
-.ekdp-ck-hud-pin { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ekdp-text-muted); cursor: pointer; flex-shrink: 0; -webkit-app-region: no-drag; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
-.ekdp-ck-hud-pin:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
-.ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }
-.ekdp-ck-hud-pin:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
-.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; flex-shrink: 0; }
-.ekdp-ck-hud-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag; transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease; }
-.ekdp-ck-hud-pill:hover { background: var(--ekdp-hover); }
+.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow: hidden; }
+.ekdp-ck-hud-pill { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer; -webkit-app-region: no-drag; transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease, color 0.12s ease; }
+.ekdp-ck-hud-pill.is-calm { background: transparent; color: var(--ekdp-text-muted); border-color: color-mix(in srgb, var(--ekdp-line) 80%, transparent); font-weight: 500; }
+.ekdp-ck-hud-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
 .ekdp-ck-hud-pill.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }
 .ekdp-ck-hud-pill.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); }
 .ekdp-ck-hud-pill.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 46%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }
@@ -206,14 +277,19 @@ const STYLES = `
 .ekdp-ck-hud-pill.is-warning.is-selected { border-color: var(--ekdp-warning); box-shadow: 0 0 0 1px var(--ekdp-warning); color: var(--ekdp-warning); }
 .ekdp-ck-hud-pill.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: 0 0 0 1px var(--ekdp-danger); color: var(--ekdp-danger); }
 .ekdp-ck-hud-pill.is-accent.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }
-.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; flex-shrink: 0; }
-.ekdp-ck-hud-icon-btn { width: 24px; height: 24px; padding: 0; -webkit-app-region: no-drag; }
-.ekdp-ck-hud-body { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 6px 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; }
+.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; flex: 0 0 auto; flex-shrink: 0; flex-wrap: nowrap; }
+.ekdp-ck-hud-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ekdp-text-secondary); cursor: pointer; flex-shrink: 0; -webkit-app-region: no-drag; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.ekdp-ck-hud-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }
+.ekdp-ck-hud-icon-btn:disabled { opacity: 0.45; cursor: default; }
+.ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }
+.ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
+.ekdp-ck-hud-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; }
 .ekdp-ck-hud-body::-webkit-scrollbar { width: 5px; height: 5px; }
 .ekdp-ck-hud-body::-webkit-scrollbar-track { background: transparent; }
 .ekdp-ck-hud-body::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ekdp-text-muted) 42%, transparent); border-radius: 999px; }
 .ekdp-ck-hud-body::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ekdp-text-muted) 68%, transparent); }
-.ekdp-ck-hud-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 46px; padding: 6px 8px 6px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-bg-secondary); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; flex-shrink: 0; }
+.ekdp-ck-hud-content { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 6px 8px; flex-shrink: 0; min-width: 0; }
+.ekdp-ck-hud-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 48px; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-bg-secondary); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; flex-shrink: 0; }
 .ekdp-ck-hud-item:hover { background: var(--ekdp-hover); }
 .ekdp-ck-hud-item.is-approval { border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 5%, var(--ekdp-surface)); }
 .ekdp-ck-hud-item.is-approval:hover { background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }
@@ -222,23 +298,44 @@ const STYLES = `
 .ekdp-ck-hud-item.is-running { border-left-color: var(--ekdp-accent); }
 .ekdp-ck-hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .ekdp-ck-hud-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
-.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: nowrap; }
 .ekdp-ck-hud-title-line > .ekdp-ck-badge { flex-shrink: 0; white-space: nowrap; }
-.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
 .ekdp-ck-hud-snippet { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ekdp-ck-hud-snippet.is-error { font-family: var(--ekdp-font-ui); color: var(--ekdp-danger); }
-.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; padding: 6px 4px; }
+.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: nowrap; }
+.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; padding: 6px 4px; min-height: 28px; }
 .ekdp-ck-hud-empty-filter { display: flex; align-items: center; justify-content: center; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--ekdp-line); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease; }
 .ekdp-ck-hud-empty-filter:hover { background: var(--ekdp-hover); color: var(--ekdp-accent); }
 .ekdp-ck-hud-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); color: var(--ekdp-text-secondary); font-size: 11px; flex-shrink: 0; }
 .ekdp-ck-float { position: fixed; right: 16px; bottom: 16px; z-index: 9300; pointer-events: auto; max-width: min(440px, calc(100vw - 32px)); }
 .ekdp-ck-float-card { display: flex; flex-direction: column; border-radius: var(--ekdp-radius-lg); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-md); overflow: hidden; }
-.ekdp-ck-float-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 10px; background: var(--ekdp-bg-secondary); }
+.ekdp-ck-float-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 40px; padding: 6px 8px; background: var(--ekdp-bg-secondary); flex-wrap: nowrap; }
 .ekdp-ck-float-card.is-expanded .ekdp-ck-float-bar { border-bottom: 1px solid var(--ekdp-line); }
-.ekdp-ck-float-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--ekdp-surface); max-height: 280px; overflow-y: auto; }
+.ekdp-ck-float-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--ekdp-surface); max-height: 280px; overflow-y: auto; scroll-behavior: smooth; }
 .ekdp-ck-float-mode-note { font-size: 11px; color: var(--ekdp-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ekdp-ck-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); font-size: 12px; color: var(--ekdp-text-secondary); }
+.ekdp-ck-recent-list { display: flex; flex-direction: column; gap: 6px; }
+.ekdp-ck-recent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); cursor: pointer; text-align: left; width: 100%; font-family: var(--ekdp-font-ui); transition: background-color 0.12s ease, border-color 0.12s ease; }
+.ekdp-ck-recent-row:hover { background: var(--ekdp-hover); border-color: var(--ekdp-border); }
+.ekdp-ck-recent-row:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
+.ekdp-ck-recent-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.ekdp-ck-recent-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ekdp-ck-recent-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
+.ekdp-ck-state-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+@container (max-width: 360px) {
+  .ekdp-ck-hud-calm-tag { display: none; }
+  .ekdp-ck-hud-pill { padding: 0 6px; font-size: 10.5px; }
+}
+@container (max-width: 332px) {
+  .ekdp-ck-hud-bar { padding: 0 6px; gap: 4px; }
+  .ekdp-ck-hud-pills { gap: 3px; }
+  .ekdp-ck-hud-pill { padding: 0 5px; height: 22px; }
+  .ekdp-ck-hud-controls { gap: 1px; }
+  .ekdp-ck-hud-icon-btn { width: 22px; height: 22px; }
+  .ekdp-ck-hud-open-secondary { display: none; }
+}
 @container (max-width: 440px) {
   .ekdp-ck-triage { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ekdp-ck-pill-btn { padding: 7px 8px; flex-direction: column; align-items: flex-start; gap: 4px; }
@@ -246,7 +343,8 @@ const STYLES = `
 }
 @media (prefers-reduced-motion: reduce) {
   .ekdp-ck-dot.is-live { animation: none; }
-  .ekdp-ck-btn, .ekdp-ck-pill-btn, .ekdp-ck-icon-btn { transition: none; }
+  .ekdp-ck-hud-body, .ekdp-ck-float-body { scroll-behavior: auto; }
+  .ekdp-ck-btn, .ekdp-ck-pill-btn, .ekdp-ck-icon-btn, .ekdp-ck-hud-icon-btn, .ekdp-ck-hud-pill { transition: none; }
 }
 `;
 
@@ -438,7 +536,8 @@ function normalizeSessionItem(raw) {
   const id = firstNonEmptyString(raw.id, raw.session_id, raw.sessionId);
   if (!id) return null;
   const status = firstNonEmptyString(raw.status, raw.state).toLowerCase();
-  const activity = firstNonEmptyString(raw.activity, raw.phase).toLowerCase();
+  const activity = firstNonEmptyString(raw.activity).toLowerCase();
+  const phase = firstNonEmptyString(raw.phase).toLowerCase();
   const cwd = firstNonEmptyString(raw.cwd, raw.workspace, raw.workdir);
   const model = firstNonEmptyString(
     raw.model,
@@ -472,6 +571,7 @@ function normalizeSessionItem(raw) {
     model,
     status,
     activity,
+    phase: SESSION_PHASES.has(phase) ? phase : "",
     archived: Boolean(raw.archived),
     busy: Boolean(raw.busy),
     mainTurnActive: Boolean(raw.main_turn_active ?? raw.mainTurnActive),
@@ -687,7 +787,7 @@ function isReasonAnError(reason) {
 }
 
 function detectSessionError(session, view, activityHint, isRunningNow) {
-  const viewStatus = firstNonEmptyString(view?.session?.status, view?.agent?.status).toLowerCase();
+  const viewStatus = firstNonEmptyString(view?.session?.status).toLowerCase();
   const viewActivity = firstNonEmptyString(view?.session?.activity).toLowerCase();
   if (session.status === "recovering" || session.activity === "recovering" || viewStatus === "recovering" || viewActivity === "recovering") {
     return { kind: "recovering", label: "恢复中", reason: "会话正在从异常中断恢复，如持续停滞可尝试中止回合" };
@@ -764,6 +864,7 @@ function resolveLastProgressMs(session, view, activityHint, runningSinceMap, now
 }
 
 function resolveRunStartMs(session, view, activityHint, runningSinceMap, nowMs) {
+  if (activityHint?.turnStartedMs > 0) return activityHint.turnStartedMs;
   const turns = Array.isArray(view?.turns) ? view.turns : [];
   if (turns.length > 0) {
     const lastTurn = turns[turns.length - 1];
@@ -772,7 +873,6 @@ function resolveRunStartMs(session, view, activityHint, runningSinceMap, nowMs) 
       return started;
     }
   }
-  if (activityHint?.turnStartedMs > 0) return activityHint.turnStartedMs;
   if (runningSinceMap) {
     if (!runningSinceMap.has(session.id)) {
       runningSinceMap.set(session.id, session.updatedAtMs && session.updatedAtMs <= nowMs ? session.updatedAtMs : nowMs);
@@ -797,6 +897,7 @@ export function classifyCockpitSessions({
   const approvals = [];
   const stalledOrError = [];
   const running = [];
+  const recentIdle = [];
   let scannedCount = 0;
 
   for (const raw of rawSessions || []) {
@@ -808,6 +909,13 @@ export function classifyCockpitSessions({
     const viewFetchedAt = Number(viewFetchedAtById?.get?.(session.id)) || 0;
     const extraTasks = tasksById.get(session.id) || [];
     const activityHint = activityById.get(session.id) || null;
+    const viewPhase = firstNonEmptyString(view?.session?.phase, view?.phase).toLowerCase();
+    const reportedPhase = session.phase || (SESSION_PHASES.has(viewPhase) ? viewPhase : "");
+    const turnEnded = activityHint?.turnEndedMs > 0 && session.updatedAtMs <= activityHint.turnEndedMs;
+    const phase = turnEnded && (reportedPhase === "running" || reportedPhase === "awaiting_approval") ? "" : reportedPhase;
+    const isBackground = phase === "background";
+    const listIdle = !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
+    const currentView = turnEnded || listIdle ? null : view;
 
     const viewPendingSpecified = Boolean(
       view?.session
@@ -840,22 +948,29 @@ export function classifyCockpitSessions({
         }
       : session;
 
-    const tasks = mergeSessionTasks(mergedSession.id, view, extraTasks, activityHint, nowMs);
+    const tasks = phase === "idle" || phase === "awaiting_approval" || phase === "error" || (turnEnded && !isBackground) || (!phase && listIdle)
+      ? [] : mergeSessionTasks(mergedSession.id, isBackground ? view : currentView, extraTasks, activityHint, nowMs);
     const activeTasks = tasks.filter(t => t.active);
     const stalledTasks = activeTasks.filter(t => t.startedAtMs > 0 && nowMs - t.startedAtMs >= stallMs);
 
-    const sessionApprovals = extractPendingApprovals(mergedSession, view, activityHint, firstSeenApprovals, nowMs, viewFetchedAt);
-    const hasApproval = sessionApprovals.length > 0;
-    for (const item of sessionApprovals) {
-      approvals.push(item);
+    const sessionApprovals = phase === "awaiting_approval" || (!phase && !turnEnded)
+      ? extractPendingApprovals(mergedSession, view, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
+    if (phase === "awaiting_approval" && sessionApprovals.length === 0) {
+      const source = session.hasPendingInteraction ? session : mergedSession;
+      sessionApprovals.push(parseApprovalObject({ id: source.pendingInteractionId, kind: source.pendingInteractionKind },
+        mergedSession, activityHint, firstSeenApprovals, nowMs));
     }
+    const hasApproval = sessionApprovals.length > 0;
+    approvals.push(...sessionApprovals);
 
-    const isRunning = Boolean(
-      mergedSession.busy
-      || mergedSession.mainTurnActive
-      || ACTIVE_SESSION_STATES.has(mergedSession.status)
-      || ACTIVE_SESSION_STATES.has(mergedSession.activity)
-      || ACTIVE_SESSION_STATES.has(firstNonEmptyString(view?.agent?.status).toLowerCase())
+    const viewStatus = firstNonEmptyString(currentView?.session?.status).toLowerCase();
+    const viewActivity = firstNonEmptyString(currentView?.session?.activity).toLowerCase();
+    const viewIdle = viewStatus === "idle" || viewActivity === "idle";
+    const isRunning = phase ? (phase === "running" || isBackground) : !turnEnded && Boolean(
+      session.busy || session.mainTurnActive || ACTIVE_SESSION_STATES.has(session.activity)
+      || (!listIdle && ACTIVE_SESSION_STATES.has(session.status))
+      || currentView?.session?.busy || currentView?.session?.main_turn_active
+      || ACTIVE_SESSION_STATES.has(viewActivity) || (!viewIdle && ACTIVE_SESSION_STATES.has(viewStatus))
       || activeTasks.length > 0,
     );
 
@@ -867,12 +982,15 @@ export function classifyCockpitSessions({
       runningSinceMap.delete(mergedSession.id);
     }
 
-    const errorInfo = detectSessionError(mergedSession, view, activityHint, isRunning);
-    const lastProgressMs = resolveLastProgressMs(mergedSession, view, activityHint, runningSinceMap, nowMs);
+    const errorInfo = phase === "error" ? {
+      kind: "error", label: "报错中断",
+      reason: firstNonEmptyString(activityHint?.lastError, view?.turnsError, session.lastTurnReason, "会话异常中断"),
+    } : !phase ? detectSessionError(session, currentView, activityHint, isRunning) : null;
+    const lastProgressMs = resolveLastProgressMs(mergedSession, currentView, activityHint, isRunning ? runningSinceMap : null, nowMs);
     const silentMs = Math.max(0, nowMs - lastProgressMs);
     const isSessionStalled = isRunning && !hasApproval && silentMs >= stallMs;
 
-    if (errorInfo || isSessionStalled || stalledTasks.length > 0) {
+    if (errorInfo || (!isBackground && (isSessionStalled || stalledTasks.length > 0))) {
       let kind = "stalled";
       let badgeLabel = "超时卡住";
       let reason = "";
@@ -914,7 +1032,9 @@ export function classifyCockpitSessions({
     }
 
     if (isRunning && !hasApproval) {
-      const startedAtMs = resolveRunStartMs(mergedSession, view, activityHint, runningSinceMap, nowMs);
+      const startedAtMs = isBackground
+        ? Math.min(lastProgressMs, ...activeTasks.map(task => task.startedAtMs || lastProgressMs))
+        : resolveRunStartMs(mergedSession, currentView, activityHint, runningSinceMap, nowMs);
       running.push({
         key: `running:${mergedSession.id}`,
         sessionId: mergedSession.id,
@@ -922,12 +1042,25 @@ export function classifyCockpitSessions({
         cwd: mergedSession.cwd,
         cwdShort: mergedSession.cwdShort,
         model: mergedSession.model,
-        activeTool: activityHint?.activeTool || "",
+        activeTool: isBackground ? "" : (activityHint?.activeTool || ""),
+        isBackground,
         activeTaskCount: activeTasks.length,
         activeTasks,
         startedAtMs,
         elapsedMs: Math.max(0, nowMs - startedAtMs),
         usage: mergedSession.usage,
+      });
+    } else if (!hasApproval && !mergedSession.archived) {
+      const updatedMs = Math.max(mergedSession.updatedAtMs || 0, activityHint?.lastActivityMs || 0);
+      recentIdle.push({
+        key: `recent:${mergedSession.id}`,
+        sessionId: mergedSession.id,
+        sessionTitle: mergedSession.title,
+        cwd: mergedSession.cwd,
+        cwdShort: mergedSession.cwdShort,
+        model: mergedSession.model,
+        updatedAtMs: updatedMs,
+        idleMs: updatedMs > 0 ? Math.max(0, nowMs - updatedMs) : 0,
       });
     }
   }
@@ -939,8 +1072,152 @@ export function classifyCockpitSessions({
     return diff !== 0 ? diff : b.durationMs - a.durationMs;
   });
   running.sort((a, b) => b.elapsedMs - a.elapsedMs);
+  recentIdle.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 
-  return { approvals, stalledOrError, running, scannedCount };
+  return { approvals, stalledOrError, running, recentIdle: recentIdle.slice(0, 6), scannedCount };
+}
+
+export function hasHostFeature(ctx, feature) {
+  return Array.isArray(ctx?.host?.features) && ctx.host.features.includes(feature);
+}
+
+export function resolveCollapsedLayoutMode({ supportsCompact = false, actualHeight = 0 } = {}) {
+  if (!supportsCompact) return "centered";
+  if (Number.isFinite(actualHeight) && actualHeight > HUD_COMPACT_HEIGHT + 4) {
+    return "centered";
+  }
+  return "compact";
+}
+
+function safeGetComputedStyle(el) {
+  if (!el || typeof globalThis.getComputedStyle !== "function") return null;
+  try {
+    return globalThis.getComputedStyle(el);
+  } catch {
+    return null;
+  }
+}
+
+function parseCssPx(value, fallback) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Number.parseFloat(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+export function measureHudTargetHeight(root, {
+  collapsed = false,
+  supportsCompact = false,
+  observedHeights = null,
+} = {}) {
+  if (collapsed) {
+    return supportsCompact ? HUD_COMPACT_HEIGHT : HUD_LEGACY_MIN_HEIGHT;
+  }
+  if (!root) return 0;
+
+  const barEl = root.querySelector?.(".ekdp-ck-hud-bar") || null;
+  const contentEl = root.querySelector?.(".ekdp-ck-hud-content") || root.querySelector?.(".ekdp-ck-hud-body") || null;
+  if (!contentEl) return 0;
+
+  const readHeight = node => {
+    if (!node) return 0;
+    const rect = typeof node.getBoundingClientRect === "function" ? node.getBoundingClientRect() : null;
+    if (rect && Number.isFinite(rect.height) && rect.height > 0) return rect.height;
+    if (Number.isFinite(node.offsetHeight) && node.offsetHeight > 0) return node.offsetHeight;
+    const observed = observedHeights?.get?.(node);
+    if (Number.isFinite(observed) && observed > 0) return observed;
+    if (Number.isFinite(node.scrollHeight) && node.scrollHeight > 0) return node.scrollHeight;
+    return 0;
+  };
+
+  const cs = safeGetComputedStyle(contentEl);
+  const padTop = parseCssPx(cs?.paddingTop, HUD_CONTENT_PADDING_Y);
+  const padBottom = parseCssPx(cs?.paddingBottom, HUD_CONTENT_PADDING_Y);
+  const gap = parseCssPx(cs?.rowGap || cs?.gap, HUD_CONTENT_GAP);
+
+  const rootCs = safeGetComputedStyle(root);
+  const borderY = rootCs
+    ? parseCssPx(rootCs.borderTopWidth, 1) + parseCssPx(rootCs.borderBottomWidth, 1)
+    : 2;
+
+  const barMeasured = readHeight(barEl);
+  const barHeight = barMeasured > 0 ? barMeasured : HUD_COMPACT_HEIGHT;
+
+  const items = typeof contentEl.querySelectorAll === "function"
+    ? Array.from(contentEl.querySelectorAll(".ekdp-ck-hud-item"))
+    : [];
+
+  let bodyHeight = 0;
+  if (items.length > HUD_MAX_VISIBLE_CARDS) {
+    const fourth = items[HUD_MAX_VISIBLE_CARDS - 1];
+    const contentRect = typeof contentEl.getBoundingClientRect === "function" ? contentEl.getBoundingClientRect() : null;
+    const fourthRect = typeof fourth.getBoundingClientRect === "function" ? fourth.getBoundingClientRect() : null;
+    if (
+      contentRect && fourthRect
+      && Number.isFinite(contentRect.top)
+      && Number.isFinite(fourthRect.bottom)
+      && fourthRect.height > 0
+      && fourthRect.bottom > contentRect.top
+    ) {
+      bodyHeight = (fourthRect.bottom - contentRect.top) + padBottom;
+    } else if (
+      Number.isFinite(fourth.offsetTop)
+      && fourth.offsetTop > 0
+      && Number.isFinite(fourth.offsetHeight)
+      && fourth.offsetHeight > 0
+    ) {
+      bodyHeight = fourth.offsetTop + fourth.offsetHeight + padBottom;
+    } else {
+      const noticeEl = contentEl.querySelector?.(".ekdp-ck-hud-notice") || null;
+      const noticeHeight = readHeight(noticeEl);
+      let cardsHeight = 0;
+      let measuredCards = 0;
+      for (let i = 0; i < HUD_MAX_VISIBLE_CARDS; i += 1) {
+        const h = readHeight(items[i]);
+        if (h > 0) {
+          cardsHeight += h;
+          measuredCards += 1;
+        }
+      }
+      if (measuredCards === HUD_MAX_VISIBLE_CARDS) {
+        const noticeBlock = noticeHeight > 0 ? noticeHeight + gap : 0;
+        bodyHeight = padTop + noticeBlock + cardsHeight + gap * (HUD_MAX_VISIBLE_CARDS - 1) + padBottom;
+      } else {
+        const totalMeasured = readHeight(contentEl);
+        if (totalMeasured > 0) {
+          const noticeBlock = noticeHeight > 0 ? noticeHeight + gap : 0;
+          const innerTotal = Math.max(0, totalMeasured - padTop - padBottom - noticeBlock);
+          const perCard = innerTotal / items.length;
+          bodyHeight = padTop + noticeBlock + perCard * HUD_MAX_VISIBLE_CARDS + padBottom;
+        }
+      }
+    }
+  } else {
+    bodyHeight = readHeight(contentEl);
+    if (bodyHeight <= 0) {
+      const kids = Array.from(contentEl.children || []);
+      let sum = 0;
+      let count = 0;
+      for (const kid of kids) {
+        const h = readHeight(kid);
+        if (h > 0) {
+          sum += h;
+          count += 1;
+        }
+      }
+      if (count > 0) {
+        bodyHeight = padTop + sum + gap * Math.max(0, count - 1) + padBottom;
+      }
+    }
+  }
+
+  if (bodyHeight <= 0) return 0;
+
+  const rawTotal = Math.ceil(barHeight + bodyHeight + borderY);
+  const minHeight = supportsCompact ? HUD_COMPACT_EXPANDED_MIN_HEIGHT : HUD_LEGACY_MIN_HEIGHT;
+  return Math.max(minHeight, Math.min(HUD_EXPANDED_MAX_HEIGHT, rawTotal));
 }
 
 export function isNativeHudSurface(ctx, rootEl) {
@@ -1038,40 +1315,68 @@ function svgIcon(doc, pathD, size = 14) {
   return svg;
 }
 
-function applyThemeToElement(element, theme) {
-  const scheme = theme?.scheme === "dark" ? "dark" : "light";
+function resolveThemeScheme(theme, doc) {
+  const raw = typeof theme === "string"
+    ? theme
+    : (theme?.scheme ?? theme?.theme ?? theme?.colorScheme ?? "");
+  const normalized = String(raw || "").trim().toLowerCase();
+  if (normalized === "dark" || normalized === "light") return normalized;
+  const docScheme = doc?.documentElement?.dataset?.colorScheme
+    || doc?.documentElement?.getAttribute?.("data-color-scheme")
+    || doc?.documentElement?.dataset?.ekdpScheme
+    || "";
+  if (docScheme === "dark" || docScheme === "light") return docScheme;
+  return "light";
+}
+
+function applyThemeToElement(element, theme, ctx = null) {
+  const doc = element?.ownerDocument || (typeof document !== "undefined" ? document : null);
+  const scheme = resolveThemeScheme(theme, doc);
   element.dataset.ekdpScheme = scheme;
   element.dataset.colorScheme = scheme;
+  if (element.style) {
+    element.style.colorScheme = scheme;
+  }
+  if (isNativeHudSurface(ctx, element) && doc?.documentElement) {
+    doc.documentElement.dataset.colorScheme = scheme;
+    doc.documentElement.dataset.ekdpScheme = scheme;
+    if (doc.documentElement.style) {
+      doc.documentElement.style.colorScheme = scheme;
+    }
+  }
 }
 
 function createStyleRegistry() {
   const entries = new Map();
   return {
-    acquire(doc) {
-      const targetDoc = doc || (typeof document !== "undefined" ? document : null);
-      if (!targetDoc || !targetDoc.head) return () => {};
-      let entry = entries.get(targetDoc);
+    acquire(doc, targetEl = null) {
+      const targetDoc = doc || targetEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
+      const rootNode = typeof targetEl?.getRootNode === "function" ? targetEl.getRootNode() : null;
+      const isShadow = typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot;
+      const container = isShadow ? rootNode : targetDoc?.head;
+      if (!targetDoc || !container) return () => {};
+      let entry = entries.get(container);
       if (!entry || !entry.style.isConnected) {
-        const existing = targetDoc.head.querySelector(`style[${STYLE_ATTR}="${STYLE_VALUE}"]`);
+        const existing = container.querySelector?.(`style[${STYLE_ATTR}="${STYLE_VALUE}"]`);
         if (existing) existing.remove();
         const style = targetDoc.createElement("style");
         style.setAttribute(STYLE_ATTR, STYLE_VALUE);
         style.textContent = STYLES;
-        targetDoc.head.append(style);
+        container.append(style);
         entry = { style, refs: 0 };
-        entries.set(targetDoc, entry);
+        entries.set(container, entry);
       }
       entry.refs += 1;
       let released = false;
       return () => {
         if (released) return;
         released = true;
-        const cur = entries.get(targetDoc);
+        const cur = entries.get(container);
         if (!cur || cur !== entry) return;
         cur.refs = Math.max(0, cur.refs - 1);
         if (cur.refs === 0) {
           cur.style.remove();
-          entries.delete(targetDoc);
+          entries.delete(container);
         }
       };
     },
@@ -1148,18 +1453,31 @@ export async function activate(ctx) {
   let panelHandle = null;
   let floatingHandle = null;
   let refreshSeq = 0;
+  let latestSessions = [];
   let lastSettingsLoadMs = 0;
   let lastHudHeight = 0;
   let pendingHudHeight = 0;
   let hudResizeTimer = null;
   let hudHintTimer = null;
+  let hudPrefsRestored = !ctx?.storage?.get;
+  let hudCollapsedTouched = false;
+  let pendingImmediateHudResize = false;
+  let currentTheme = ctx?.ui?.theme?.() || null;
 
+  const hudControllers = new WeakMap();
+  const observedHeights = new WeakMap();
   const viewCache = new Map();
   const tasksCache = new Map();
   const activityById = new Map();
   const firstSeenApprovals = new Map();
   const runningSinceMap = new Map();
   const seenAutoHudApprovals = new Set();
+
+  const initialWindowHeight = (
+    typeof window !== "undefined"
+    && Number.isFinite(window.innerHeight)
+    && window.innerHeight > 0
+  ) ? Math.round(window.innerHeight) : 0;
 
   const state = {
     loading: true,
@@ -1172,6 +1490,8 @@ export async function activate(ctx) {
     lastUpdatedMs: 0,
     filter: "all",
     hudFilter: "all",
+    hudCollapsed: false,
+    hudActualHeight: initialWindowHeight,
     hudPinned: true,
     hudPinBusy: false,
     hudHint: "",
@@ -1179,6 +1499,8 @@ export async function activate(ctx) {
     approvals: [],
     stalledOrError: [],
     running: [],
+    recentIdle: [],
+    showRecentInActive: false,
     scannedCount: 0,
     busyActions: new Set(),
     cardErrors: new Map(),
@@ -1257,46 +1579,131 @@ export async function activate(ctx) {
     notifyRender();
   }
 
-  function computeHudTargetHeight(visibleCount) {
-    if (visibleCount <= 0) return 88;
-    if (visibleCount === 1) return 110;
-    if (visibleCount === 2) return 170;
-    return 228;
+  function supportsCompactHud() {
+    return hasHostFeature(ctx, "hud.compact");
   }
 
-  function applyHudResize(targetHeight) {
-    if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
-    if (!targetHeight || targetHeight === lastHudHeight) return;
-    lastHudHeight = targetHeight;
-    try {
-      const result = ctx.ui.resizeHud(targetHeight);
-      if (result && typeof result.catch === "function") {
-        result.catch(() => {});
-      }
-    } catch {
-      // ignore unsupported resize on older host
+  function resolveActualHudHeight(returned) {
+    if (returned && typeof returned === "object" && Number.isFinite(returned.height) && returned.height > 0) {
+      return Math.round(returned.height);
     }
+    if (typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0) {
+      return Math.round(window.innerHeight);
+    }
+    return 0;
   }
 
-  function scheduleHudResize(visibleCount) {
-    if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
-    const targetHeight = computeHudTargetHeight(visibleCount);
-    if (lastHudHeight === 0 && hudResizeTimer === null) {
-      pendingHudHeight = targetHeight;
-      applyHudResize(targetHeight);
+  function applyCollapsedLayoutClass(root) {
+    if (!root) return;
+    if (!state.hudCollapsed) {
+      root.classList.remove("is-collapsed");
+      root.classList.remove("is-collapsed-compact");
+      root.classList.remove("is-collapsed-centered");
+      root.classList.add("is-expanded");
+      root.setAttribute("data-ekdp-hud-collapsed", "false");
+      root.removeAttribute("data-ekdp-hud-collapsed-mode");
       return;
     }
-    if (targetHeight === lastHudHeight && hudResizeTimer === null) return;
-    if (targetHeight === pendingHudHeight && hudResizeTimer !== null) return;
+    const mode = resolveCollapsedLayoutMode({
+      supportsCompact: supportsCompactHud(),
+      actualHeight: state.hudActualHeight || resolveActualHudHeight(null),
+    });
+    root.classList.remove("is-expanded");
+    root.classList.add("is-collapsed");
+    root.classList.toggle("is-collapsed-compact", mode === "compact");
+    root.classList.toggle("is-collapsed-centered", mode === "centered");
+    root.setAttribute("data-ekdp-hud-collapsed", "true");
+    root.setAttribute("data-ekdp-hud-collapsed-mode", mode);
+  }
+
+  function persistHudCollapsed() {
+    if (!ctx?.storage?.set) return;
+    void ctx.storage.set(STORAGE_HUD_COLLAPSED, state.hudCollapsed).catch(() => {});
+  }
+
+  function setHudCollapsed(nextCollapsed, { persist = true, immediateResize = true } = {}) {
+    const target = Boolean(nextCollapsed);
+    hudCollapsedTouched = true;
+    const changed = state.hudCollapsed !== target;
+    state.hudCollapsed = target;
+    if (persist) persistHudCollapsed();
+    if (immediateResize) pendingImmediateHudResize = true;
+    if (changed || immediateResize) {
+      notifyRender();
+    }
+  }
+
+  function applyHudResize(targetHeight, root, { force = false } = {}) {
+    if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
+    if (!Number.isFinite(targetHeight) || targetHeight <= 0) return;
+    const baseline = force && state.hudActualHeight > 0 ? state.hudActualHeight : lastHudHeight;
+    if (baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX) return;
+    lastHudHeight = targetHeight;
+    const handleResult = returned => {
+      if (disposed) return;
+      const actual = resolveActualHudHeight(returned);
+      if (actual > 0 && actual !== state.hudActualHeight) {
+        state.hudActualHeight = actual;
+        if (root && root.isConnected) {
+          applyCollapsedLayoutClass(root);
+        }
+      }
+    };
+    try {
+      const result = ctx.ui.resizeHud(targetHeight);
+      if (result && typeof result.then === "function") {
+        result.then(handleResult, () => {
+          handleResult(null);
+        });
+      } else {
+        handleResult(result);
+      }
+    } catch {
+      handleResult(null);
+    }
+  }
+
+  function scheduleHudResizeFromDom(root, { immediate = false } = {}) {
+    if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
+    if (!hudPrefsRestored && !hudCollapsedTouched) return;
+    const targetHeight = measureHudTargetHeight(root, {
+      collapsed: state.hudCollapsed,
+      supportsCompact: supportsCompactHud(),
+      observedHeights,
+    });
+    if (!Number.isFinite(targetHeight) || targetHeight <= 0) return;
+
+    const baseline = immediate && state.hudActualHeight > 0 ? state.hudActualHeight : lastHudHeight;
+    if (baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX && hudResizeTimer === null) {
+      return;
+    }
+    if (!immediate && hudResizeTimer !== null && Math.abs(targetHeight - pendingHudHeight) < HUD_RESIZE_EPSILON_PX) {
+      return;
+    }
+
     pendingHudHeight = targetHeight;
     if (hudResizeTimer !== null) {
       clearTrackedTimeout(hudResizeTimer);
       hudResizeTimer = null;
     }
+
+    if (immediate || lastHudHeight === 0) {
+      applyHudResize(targetHeight, root, { force: immediate });
+      return;
+    }
+
     hudResizeTimer = scheduleTimeout(() => {
       hudResizeTimer = null;
-      applyHudResize(pendingHudHeight);
-    }, 80);
+      const latestHeight = measureHudTargetHeight(root, {
+        collapsed: state.hudCollapsed,
+        supportsCompact: supportsCompactHud(),
+        observedHeights,
+      }) || pendingHudHeight;
+      if (lastHudHeight > 0 && Math.abs(latestHeight - lastHudHeight) < HUD_RESIZE_EPSILON_PX) {
+        return;
+      }
+      applyHudResize(latestHeight, root);
+    }, HUD_RESIZE_DEBOUNCE_MS);
   }
 
   async function toggleHudPin() {
@@ -1365,8 +1772,9 @@ export async function activate(ctx) {
 
   function applyThemeAll(theme) {
     if (disposed) return;
+    currentTheme = theme;
     for (const root of renderedRoots) {
-      applyThemeToElement(root, theme);
+      applyThemeToElement(root, theme, ctx);
     }
   }
 
@@ -1415,20 +1823,55 @@ export async function activate(ctx) {
     }
   }
 
-  async function restoreFloatingPrefs() {
-    if (!ctx?.storage?.get || isCurrentWindowHud()) return;
+  async function restoreHudPrefs() {
+    if (!ctx?.storage?.get) {
+      hudPrefsRestored = true;
+      return;
+    }
     try {
-      const [openSaved, collapsedSaved] = await Promise.all([
-        ctx.storage.get(STORAGE_FLOATING_OPEN).catch(() => undefined),
-        ctx.storage.get(STORAGE_FLOATING_COLLAPSED).catch(() => undefined),
-      ]);
+      const reads = [
+        ctx.storage.get(STORAGE_HUD_COLLAPSED).catch(() => undefined),
+      ];
+      if (!isCurrentWindowHud()) {
+        reads.push(
+          ctx.storage.get(STORAGE_FLOATING_OPEN).catch(() => undefined),
+          ctx.storage.get(STORAGE_FLOATING_COLLAPSED).catch(() => undefined),
+        );
+      }
+      const results = await Promise.all(reads);
       if (disposed) return;
-      state.floatingHudCollapsed = Boolean(collapsedSaved);
-      if (openSaved === true && !hasNativeHudApi()) {
-        openFloatingHud(false);
+      const hudCollapsedSaved = results[0];
+      if (!hudCollapsedTouched && hudCollapsedSaved !== undefined) {
+        state.hudCollapsed = Boolean(hudCollapsedSaved);
+      }
+      if (!isCurrentWindowHud()) {
+        const openSaved = results[1];
+        const floatingCollapsedSaved = results[2];
+        state.floatingHudCollapsed = floatingCollapsedSaved !== undefined
+          ? Boolean(floatingCollapsedSaved)
+          : Boolean(hudCollapsedSaved);
+        if (openSaved === true && !hasNativeHudApi()) {
+          openFloatingHud(false);
+        }
+      } else if (typeof ctx?.ui?.getAlwaysOnTop === "function") {
+        try {
+          const pinInfo = await ctx.ui.getAlwaysOnTop();
+          if (!disposed) {
+            if (typeof pinInfo === "boolean") state.hudPinned = pinInfo;
+            else if (typeof pinInfo?.alwaysOnTop === "boolean") state.hudPinned = pinInfo.alwaysOnTop;
+          }
+        } catch {
+          // keep default pinned state
+        }
       }
     } catch {
       // ignore storage read error
+    } finally {
+      hudPrefsRestored = true;
+      if (!disposed && isCurrentWindowHud()) {
+        pendingImmediateHudResize = true;
+        notifyRender();
+      }
     }
   }
 
@@ -1436,9 +1879,11 @@ export async function activate(ctx) {
     if (!ctx?.storage?.set) return;
     void ctx.storage.set(STORAGE_FLOATING_OPEN, state.floatingHudOpen).catch(() => {});
     void ctx.storage.set(STORAGE_FLOATING_COLLAPSED, state.floatingHudCollapsed).catch(() => {});
+    void ctx.storage.set(STORAGE_HUD_COLLAPSED, state.floatingHudCollapsed).catch(() => {});
   }
 
   function shouldInspectSession(session, nowMs) {
+    if (session.phase && session.phase !== "idle") return true;
     const cachedView = viewCache.get(session.id)?.view;
     if (cachedView && viewHasActiveApprovals(cachedView)) return true;
     if (session.hasPendingInteraction) return true;
@@ -1460,6 +1905,7 @@ export async function activate(ctx) {
   }
 
   function sessionInspectPriority(session) {
+    if (session.phase) return ["awaiting_approval", "error", "running", "idle"].indexOf(session.phase === "background" ? "running" : session.phase);
     const cachedView = viewCache.get(session.id)?.view;
     if (cachedView && viewHasActiveApprovals(cachedView)) return 0;
     if (session.hasPendingInteraction || WAITING_APPROVAL_STATES.has(session.status) || WAITING_APPROVAL_STATES.has(session.activity)) return 0;
@@ -1469,7 +1915,7 @@ export async function activate(ctx) {
   }
 
   function maybeAutoShowHud() {
-    if (disposed || !state.settings.hudAutoShow || isCurrentWindowHud()) return;
+    if (disposed || !state.settings.hudAutoShow) return;
     const newIds = [];
     for (const item of state.approvals) {
       if (!seenAutoHudApprovals.has(item.key)) {
@@ -1478,6 +1924,13 @@ export async function activate(ctx) {
       }
     }
     if (newIds.length === 0) return;
+
+    if (isCurrentWindowHud()) {
+      if (state.hudCollapsed) {
+        setHudCollapsed(false, { persist: false, immediateResize: true });
+      }
+      return;
+    }
 
     if (hasNativeHudApi()) {
       if (!state.nativeHudOpen) {
@@ -1533,6 +1986,7 @@ export async function activate(ctx) {
       return;
     }
 
+    latestSessions = rawSessions;
     const nowMs = Date.now();
     const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
     const liveIds = new Set(normalized.map(s => s.id));
@@ -1566,6 +2020,8 @@ export async function activate(ctx) {
       const cached = viewCache.get(session.id);
       const priority = sessionInspectPriority(session);
       const activityHint = activityById.get(session.id);
+      const viewRevision = activityHint?.viewRevision || 0;
+      const isCurrent = () => !disposed && seq === refreshSeq && viewRevision === (activityById.get(session.id)?.viewRevision || 0);
       const hasFreshActivity = Boolean(activityHint && cached && activityHint.lastActivityMs > cached.fetchedAt);
       const cachedHadApprovals = Boolean(cached?.view && viewHasActiveApprovals(cached.view));
       const canReuse = Boolean(
@@ -1586,7 +2042,7 @@ export async function activate(ctx) {
       const viewFetchStartedAt = Date.now();
       try {
         view = await ctx.core.request("sessions.view", { id: session.id });
-        if (disposed || seq !== refreshSeq) return;
+        if (!isCurrent()) return;
         viewCache.set(session.id, {
           view,
           fetchedAt: Date.now(),
@@ -1608,7 +2064,7 @@ export async function activate(ctx) {
           }
         }
       } catch (cause) {
-        if (disposed || seq !== refreshSeq) return;
+        if (!isCurrent()) return;
         partialErrors += 1;
         const latestCached = viewCache.get(session.id);
         let fallbackView = latestCached?.view || null;
@@ -1640,15 +2096,27 @@ export async function activate(ctx) {
         });
       }
 
+      const sessionListIdle = !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
+      const sessionConfirmedIdle = session.phase === "idle" || (!session.phase && sessionListIdle);
+      if (sessionConfirmedIdle) {
+        tasksCache.delete(session.id);
+      }
+      const cachedTasks = tasksCache.get(session.id)?.tasks;
+      const hasCachedActiveTasks = Array.isArray(cachedTasks) && cachedTasks.some(t =>
+        t && !t.endedAtMs && ACTIVE_TASK_STATES.has(String(t.status || "").toLowerCase()),
+      );
       const needTaskProbe = Boolean(
-        priority <= 2
-        || (Array.isArray(view?.tasks) && view.tasks.length > 0)
-        || (activityHint?.tasks && activityHint.tasks.size > 0),
+        !sessionConfirmedIdle && (
+          priority <= 2
+          || (Array.isArray(view?.tasks) && view.tasks.length > 0)
+          || (activityHint?.tasks && activityHint.tasks.size > 0)
+          || hasCachedActiveTasks
+        ),
       );
       if (needTaskProbe) {
         try {
           const taskResp = await ctx.core.request("tasks.list", { id: session.id });
-          if (disposed || seq !== refreshSeq) return;
+          if (!isCurrent()) return;
           tasksCache.set(session.id, {
             tasks: normalizeTaskListResponse(taskResp),
             fetchedAt: Date.now(),
@@ -1660,7 +2128,27 @@ export async function activate(ctx) {
     });
 
     if (disposed || seq !== refreshSeq) return;
+    for (const sid of activityById.keys()) {
+      if (!liveIds.has(sid)) activityById.delete(sid);
+    }
+    for (const sid of runningSinceMap.keys()) {
+      if (!liveIds.has(sid)) runningSinceMap.delete(sid);
+    }
+    updateSessionClassification(liveIds);
+    state.partialErrorCount = partialErrors;
+    state.error = "";
+    state.loading = false;
+    state.refreshing = false;
+    state.lastUpdatedMs = Date.now();
 
+    maybeAutoShowHud();
+    notifyRender();
+    if (manual && partialErrors === 0) {
+      setNotice("已刷新", "success");
+    }
+  }
+
+  function updateSessionClassification(liveIds = new Set(latestSessions.map(raw => normalizeSessionItem(raw)?.id))) {
     const viewsById = new Map();
     const viewFetchedAtById = new Map();
     for (const [sid, entry] of viewCache.entries()) {
@@ -1675,7 +2163,7 @@ export async function activate(ctx) {
     }
 
     const classified = classifyCockpitSessions({
-      rawSessions,
+      rawSessions: latestSessions,
       viewsById,
       viewFetchedAtById,
       tasksById,
@@ -1693,9 +2181,6 @@ export async function activate(ctx) {
     for (const key of seenAutoHudApprovals) {
       if (!activeApprovalKeys.has(key)) seenAutoHudApprovals.delete(key);
     }
-    for (const sid of activityById.keys()) {
-      if (!liveIds.has(sid)) activityById.delete(sid);
-    }
     for (const key of state.expandedSummaries) {
       if (!activeApprovalKeys.has(key)) state.expandedSummaries.delete(key);
     }
@@ -1706,21 +2191,10 @@ export async function activate(ctx) {
     state.approvals = classified.approvals;
     state.stalledOrError = classified.stalledOrError;
     state.running = classified.running;
+    state.recentIdle = Array.isArray(classified.recentIdle) ? classified.recentIdle : [];
     state.scannedCount = classified.scannedCount;
     if (state.hudApprovalIndex >= state.approvals.length) {
       state.hudApprovalIndex = 0;
-    }
-
-    state.partialErrorCount = partialErrors;
-    state.error = "";
-    state.loading = false;
-    state.refreshing = false;
-    state.lastUpdatedMs = Date.now();
-
-    maybeAutoShowHud();
-    notifyRender();
-    if (manual && partialErrors === 0) {
-      setNotice("已刷新", "success");
     }
   }
 
@@ -1786,27 +2260,30 @@ export async function activate(ctx) {
 
       if (type === "turn.started") {
         hint.turnStartedMs = now;
+        hint.turnEndedMs = 0;
         hint.lastError = "";
-      } else if (type === "turn.ended") {
+      } else if (type === "turn.ended" || type === "turns.failed") {
         const endMs = publishedMs || now;
+        hint.turnEndedMs = now;
+        hint.turnStartedMs = 0;
         hint.activeTool = "";
         hint.pending.clear();
+        hint.tasks.clear();
         hint.allEndedAtMs = Math.max(hint.allEndedAtMs || 0, endMs);
         hint.allEndedReceivedMs = Math.max(hint.allEndedReceivedMs || 0, now);
-        pruneCachedViewApprovals(sessionId, null);
-        if (payload.state === "failed") {
+        if (type === "turns.failed") {
+          hint.lastError = payload.code ? `回合异常（错误码 ${payload.code}）` : "回合异常中断";
+        } else if (payload.state === "failed") {
           hint.lastError = payload.errorCode ? `回合执行失败（${payload.errorCode}）` : "回合执行失败";
         } else {
           hint.lastError = "";
         }
-      } else if (type === "turns.failed") {
-        const endMs = publishedMs || now;
-        hint.activeTool = "";
-        hint.pending.clear();
-        hint.allEndedAtMs = Math.max(hint.allEndedAtMs || 0, endMs);
-        hint.allEndedReceivedMs = Math.max(hint.allEndedReceivedMs || 0, now);
-        pruneCachedViewApprovals(sessionId, null);
-        hint.lastError = payload.code ? `回合异常（错误码 ${payload.code}）` : "回合异常中断";
+        hint.viewRevision = (hint.viewRevision || 0) + 1;
+        viewCache.delete(sessionId);
+        tasksCache.delete(sessionId);
+        runningSinceMap.delete(sessionId);
+        updateSessionClassification();
+        notifyRender();
       } else if (type === "tool.call.started") {
         if (payload.toolName) hint.activeTool = String(payload.toolName);
       } else if (type === "tool.result") {
@@ -1908,9 +2385,17 @@ export async function activate(ctx) {
       onVisibility();
     }
     doc.addEventListener?.("visibilitychange", onVisibility);
+    const onDocThemeChange = event => {
+      if (disposed) return;
+      const detail = event?.detail;
+      applyThemeAll(detail !== undefined && detail !== null ? detail : ctx.ui?.theme?.());
+    };
+    const attachDocTheme = Boolean(doc && (typeof document === "undefined" || doc !== document) && typeof doc.addEventListener === "function");
+    if (attachDocTheme) doc.addEventListener("ekd:theme-change", onDocThemeChange);
     return () => {
       observer?.disconnect();
       doc.removeEventListener?.("visibilitychange", onVisibility);
+      if (attachDocTheme) doc.removeEventListener?.("ekd:theme-change", onDocThemeChange);
       visibleRoots.delete(root);
       resetPollTimer();
     };
@@ -2219,7 +2704,7 @@ export async function activate(ctx) {
     }
   }
 
-  function renderConfirmableButton(doc, { confirmKey, busyKey, label, confirmLabel, busyLabel, variantClass = "is-danger", extraClass = "", onConfirm }) {
+  function renderConfirmableButton(doc, { confirmKey, busyKey, label, confirmLabel, busyLabel, variantClass = "is-danger", extraClass = "", stopPropagation = false, onConfirm }) {
     const isBusy = state.busyActions.has(busyKey);
     const isArmed = state.confirmKey === confirmKey;
     if (isArmed && !isBusy) {
@@ -2228,13 +2713,17 @@ export async function activate(ctx) {
           type: "button",
           class: `ekdp-ck-btn is-danger-solid ${extraClass}`.trim(),
           text: confirmLabel,
-          onClick: () => void onConfirm(),
+          onClick: event => {
+            if (stopPropagation) event?.stopPropagation?.();
+            void onConfirm();
+          },
         }),
         el(doc, "button", {
           type: "button",
           class: `ekdp-ck-btn is-ghost ${extraClass}`.trim(),
           text: "取消",
-          onClick: () => {
+          onClick: event => {
+            if (stopPropagation) event?.stopPropagation?.();
             clearConfirm();
             notifyRender();
           },
@@ -2246,7 +2735,10 @@ export async function activate(ctx) {
       class: `ekdp-ck-btn ${variantClass} ${extraClass}`.trim(),
       disabled: isBusy,
       text: isBusy ? busyLabel : label,
-      onClick: () => armConfirm(confirmKey),
+      onClick: event => {
+        if (stopPropagation) event?.stopPropagation?.();
+        armConfirm(confirmKey);
+      },
     });
   }
 
@@ -2452,8 +2944,9 @@ export async function activate(ctx) {
     if (item.activeTool) {
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-accent is-mono", text: `工具 ${item.activeTool}` }));
     }
-    if (item.activeTaskCount > 0) {
-      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-tabular", text: `后台任务 ${item.activeTaskCount}` }));
+    if (item.isBackground || item.activeTaskCount > 0) {
+      const label = item.activeTaskCount > 0 ? `后台任务 ${item.activeTaskCount}` : "后台任务";
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-tabular", text: label }));
     }
     if (item.usage) {
       const ctxLabel = item.usage.percent !== null
@@ -2556,9 +3049,10 @@ export async function activate(ctx) {
     btns.push(
       el(doc, "button", {
         type: "button",
-        class: "ekdp-ck-btn is-xs",
+        class: `ekdp-ck-btn is-xs${item.canDirectApprove ? " ekdp-ck-hud-open-secondary" : ""}`,
         disabled: state.busyActions.has(`open:${item.sessionId}`),
-        text: "打开对话",
+        title: "打开对话",
+        text: item.canDirectApprove ? "打开" : "打开对话",
         onClick: event => {
           event.stopPropagation();
           void jumpToSession(item.sessionId, { closeMain: false });
@@ -2569,9 +3063,10 @@ export async function activate(ctx) {
     const snippetText = cardError || truncateText(item.summary.replace(/\s+/g, " "), 120);
     return el(doc, "div", {
       class: "ekdp-ck-hud-item is-approval",
-      title: "双击打开对话",
+      title: "点击打开对话",
       "data-ekdp-approval-id": item.interactionId || item.key,
-      onDblclick: () => void jumpToSession(item.sessionId, { closeMain: false }),
+      "data-ekdp-session-id": item.sessionId,
+      onClick: () => void jumpToSession(item.sessionId, { closeMain: false }),
     }, [
       el(doc, "div", { class: "ekdp-ck-hud-info" }, [
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
@@ -2592,7 +3087,7 @@ export async function activate(ctx) {
       ]),
       el(doc, "div", {
         class: "ekdp-ck-hud-btns",
-        onDblclick: event => event.stopPropagation(),
+        onClick: event => event.stopPropagation(),
       }, btns),
     ]);
   }
@@ -2602,9 +3097,9 @@ export async function activate(ctx) {
     const snippetText = cardError || truncateText(item.reason, 110);
     return el(doc, "div", {
       class: "ekdp-ck-hud-item is-stalled",
-      title: "双击打开对话",
+      title: "点击打开对话",
       "data-ekdp-session-id": item.sessionId,
-      onDblclick: () => void jumpToSession(item.sessionId, { closeMain: false }),
+      onClick: () => void jumpToSession(item.sessionId, { closeMain: false }),
     }, [
       el(doc, "div", { class: "ekdp-ck-hud-info" }, [
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
@@ -2626,13 +3121,14 @@ export async function activate(ctx) {
       ]),
       el(doc, "div", {
         class: "ekdp-ck-hud-btns",
-        onDblclick: event => event.stopPropagation(),
+        onClick: event => event.stopPropagation(),
       }, [
         el(doc, "button", {
           type: "button",
           class: "ekdp-ck-btn is-xs",
           disabled: state.busyActions.has(`open:${item.sessionId}`),
-          text: "打开对话",
+          title: "打开对话",
+          text: "打开",
           onClick: event => {
             event.stopPropagation();
             void jumpToSession(item.sessionId, { closeMain: false });
@@ -2646,6 +3142,7 @@ export async function activate(ctx) {
               confirmLabel: "确认？",
               busyLabel: "…",
               extraClass: "is-xs",
+              stopPropagation: true,
               onConfirm: () => abortSession(item.sessionId, item.sessionTitle),
             })
           : null,
@@ -2655,21 +3152,24 @@ export async function activate(ctx) {
 
   function renderHudRunningRow(doc, item) {
     const cardError = state.cardErrors.get(item.sessionId) || "";
+    const hasBg = Boolean(item.isBackground || item.activeTaskCount > 0);
+    const bgLabel = item.activeTaskCount > 0 ? `后台任务 ${item.activeTaskCount}` : "后台任务";
     const meta = [
       item.model || "",
       item.activeTool ? `执行 ${item.activeTool}` : "",
       item.activeTaskCount > 0 ? `${item.activeTaskCount} 个后台任务` : "",
-    ].filter(Boolean).join(" · ") || "对话运行中";
+    ].filter(Boolean).join(" · ") || (item.isBackground ? "后台任务运行中" : "对话运行中");
     const snippetText = cardError || meta;
     return el(doc, "div", {
-      class: "ekdp-ck-hud-item is-running",
-      title: "双击打开对话",
+      class: `ekdp-ck-hud-item is-running${item.isBackground ? " is-background" : ""}`,
+      title: "点击打开对话",
       "data-ekdp-session-id": item.sessionId,
-      onDblclick: () => void jumpToSession(item.sessionId, { closeMain: false }),
+      onClick: () => void jumpToSession(item.sessionId, { closeMain: false }),
     }, [
       el(doc, "div", { class: "ekdp-ck-hud-info" }, [
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: "ekdp-ck-dot is-accent is-live", "aria-hidden": "true" }),
+          hasBg ? el(doc, "span", { class: "ekdp-ck-badge is-accent is-tabular", text: bgLabel }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           el(doc, "span", {
             class: "ekdp-ck-timer",
@@ -2685,13 +3185,14 @@ export async function activate(ctx) {
       ]),
       el(doc, "div", {
         class: "ekdp-ck-hud-btns",
-        onDblclick: event => event.stopPropagation(),
+        onClick: event => event.stopPropagation(),
       }, [
         el(doc, "button", {
           type: "button",
           class: "ekdp-ck-btn is-xs",
           disabled: state.busyActions.has(`open:${item.sessionId}`),
-          text: "打开对话",
+          title: "打开对话",
+          text: "打开",
           onClick: event => {
             event.stopPropagation();
             void jumpToSession(item.sessionId, { closeMain: false });
@@ -2774,26 +3275,36 @@ export async function activate(ctx) {
     return { nodes, visibleCount: 0 };
   }
 
-  function renderStatusCapsules(doc, { onSelect } = {}) {
+  function renderStatusCapsules(doc, { collapsed = false, onSelect } = {}) {
+    const allZero = state.approvals.length === 0 && state.stalledOrError.length === 0 && state.running.length === 0;
     const makeCapsule = (key, label, count, toneClass) => {
-      const selected = state.hudFilter === key;
+      const selected = !collapsed && state.hudFilter === key;
       const cls = [
         "ekdp-ck-hud-pill",
         "ekdp-ck-hud-nodrag",
-        count > 0 ? toneClass : "",
+        count > 0 ? toneClass : (allZero ? "is-calm" : ""),
         selected ? "is-selected" : "",
       ].filter(Boolean).join(" ");
       return el(doc, "button", {
         type: "button",
         role: "tab",
         class: cls,
+        "data-ekdp-hud-filter": key,
         "aria-selected": String(selected),
-        title: selected ? "点击恢复查看全部" : `只看「${label}」对话`,
+        title: collapsed
+          ? `展开并只看「${label}」对话`
+          : (selected ? "点击恢复查看全部" : `只看「${label}」对话`),
         text: `${label} ${count}`,
         onClick: () => {
+          if (collapsed) {
+            state.hudFilter = key;
+            if (typeof onSelect === "function") onSelect(key);
+            else notifyRender();
+            return;
+          }
           state.hudFilter = selected ? "all" : key;
-          if (typeof onSelect === "function") onSelect();
-          notifyRender();
+          if (typeof onSelect === "function") onSelect(key);
+          else notifyRender();
         },
       });
     };
@@ -2809,82 +3320,182 @@ export async function activate(ctx) {
     ]);
   }
 
+  function ensureHudController(root, doc) {
+    let ctrl = hudControllers.get(root);
+    if (ctrl) return ctrl;
+
+    const barHost = doc.createElement("header");
+    barHost.className = "ekdp-ck-hud-bar";
+
+    const bodyEl = doc.createElement("div");
+    bodyEl.className = "ekdp-ck-hud-body";
+
+    const contentEl = doc.createElement("div");
+    contentEl.className = "ekdp-ck-hud-content";
+    bodyEl.append(contentEl);
+
+    let ro = null;
+    if (typeof globalThis.ResizeObserver === "function") {
+      ro = new globalThis.ResizeObserver(entries => {
+        if (disposed || !root.isConnected) return;
+        for (const entry of entries || []) {
+          const h = entry?.contentRect?.height;
+          if (entry?.target && Number.isFinite(h) && h > 0) {
+            observedHeights.set(entry.target, h);
+          }
+        }
+        if (!state.hudCollapsed) {
+          scheduleHudResizeFromDom(root);
+        }
+      });
+      ro.observe(contentEl);
+      ro.observe(barHost);
+    }
+
+    ctrl = {
+      barHost,
+      bodyEl,
+      contentEl,
+      dispose() {
+        try {
+          ro?.disconnect?.();
+        } catch {
+          // ignore
+        }
+        hudControllers.delete(root);
+      },
+    };
+    hudControllers.set(root, ctrl);
+    return ctrl;
+  }
+
   function renderNativeHudBody(doc, root) {
     root.className = "ekdp-ck-root ekdp-p-root is-hud";
     root.setAttribute("data-ekdp-hud", "true");
+    const ctrl = ensureHudController(root, doc);
 
-    const pulseClass = state.approvals.length > 0
-      ? "is-warning is-live"
-      : state.stalledOrError.length > 0
-        ? "is-danger"
-        : state.running.length > 0
-          ? "is-accent is-live"
-          : "is-success";
+    const collapsed = state.hudCollapsed;
+    const totalActionable = state.approvals.length + state.stalledOrError.length + state.running.length;
+    const allCalm = !state.disconnected && totalActionable === 0;
+    const pulseClass = state.disconnected
+      ? "is-danger"
+      : state.approvals.length > 0
+        ? "is-warning is-live"
+        : state.stalledOrError.length > 0
+          ? "is-danger"
+          : state.running.length > 0
+            ? "is-accent is-live"
+            : "is-success";
     const pinTitle = state.hudPinned ? "已置顶，点击取消置顶" : "未置顶，点击置顶窗口";
+    const collapseTitle = collapsed ? "展开悬浮小窗" : "收起悬浮小窗";
 
-    const topBar = el(doc, "header", { class: "ekdp-ck-hud-bar" }, [
-      el(doc, "div", { class: "ekdp-ck-hud-drag" }, [
-        el(doc, "span", { class: `ekdp-ck-dot ${pulseClass}`, "aria-hidden": "true" }),
-        el(doc, "span", { class: "ekdp-ck-hud-brand", text: "任务总览" }),
+    ctrl.barHost.setAttribute("data-ekdp-hud-calm", String(allCalm));
+    const leftNodes = [
+      el(doc, "span", {
+        class: `ekdp-ck-dot ${pulseClass}`,
+        title: state.disconnected ? "核心暂未连接" : (allCalm ? "所有对话运行平稳" : "任务状态指示"),
+        "aria-hidden": "true",
+      }),
+    ];
+    if (collapsed && state.disconnected) {
+      leftNodes.push(el(doc, "span", { class: "ekdp-ck-hud-calm-tag is-danger", text: "未连接" }));
+    } else if (collapsed && allCalm) {
+      leftNodes.push(el(doc, "span", { class: "ekdp-ck-hud-calm-tag", text: "平稳" }));
+    }
+
+    ctrl.barHost.replaceChildren(
+      el(doc, "div", { class: "ekdp-ck-hud-left" }, leftNodes),
+      renderStatusCapsules(doc, {
+        collapsed,
+        onSelect: () => {
+          if (state.hudCollapsed) {
+            setHudCollapsed(false, { persist: true, immediateResize: true });
+          } else {
+            notifyRender();
+          }
+        },
+      }),
+      el(doc, "div", { class: "ekdp-ck-hud-grip", "aria-hidden": "true" }),
+      el(doc, "div", { class: "ekdp-ck-hud-controls" }, [
         el(doc, "button", {
           type: "button",
-          class: `ekdp-ck-hud-pin ekdp-ck-hud-nodrag${state.hudPinned ? " is-pinned" : ""}`,
+          class: `ekdp-ck-hud-icon-btn ekdp-ck-hud-pin ekdp-ck-hud-nodrag${state.hudPinned ? " is-pinned" : ""}`,
+          "data-ekdp-hud-action": "pin",
           title: pinTitle,
           "aria-label": pinTitle,
           "aria-pressed": String(state.hudPinned),
           disabled: state.hudPinBusy,
           onClick: () => void toggleHudPin(),
         }, [svgIcon(doc, PIN_ICON_PATH, 13)]),
-      ]),
-      renderStatusCapsules(doc),
-      el(doc, "div", { class: "ekdp-ck-hud-controls" }, [
         el(doc, "button", {
           type: "button",
-          class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
-          title: "刷新",
-          "aria-label": "刷新",
-          disabled: state.refreshing,
-          onClick: () => void refreshAll({ manual: true, forceViews: true }),
-        }, [svgIcon(doc, REFRESH_ICON_PATH, 13)]),
+          class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+          "data-ekdp-hud-action": "toggle-collapse",
+          title: collapseTitle,
+          "aria-label": collapseTitle,
+          "aria-expanded": String(!collapsed),
+          onClick: () => setHudCollapsed(!state.hudCollapsed, { persist: true, immediateResize: true }),
+        }, [svgIcon(doc, collapsed ? CHEVRON_DOWN_PATH : CHEVRON_UP_PATH, 13)]),
         el(doc, "button", {
           type: "button",
-          class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
-          title: "展开任务总览",
-          "aria-label": "展开任务总览",
+          class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+          "data-ekdp-hud-action": "open-full",
+          title: "打开完整任务总览",
+          "aria-label": "打开完整任务总览",
           onClick: () => void openCockpitFromHud(),
         }, [svgIcon(doc, EXPAND_ICON_PATH, 13)]),
         el(doc, "button", {
           type: "button",
-          class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+          class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+          "data-ekdp-hud-action": "close",
           title: "关闭悬浮小窗",
           "aria-label": "关闭悬浮小窗",
           onClick: () => void closeNativeHud(),
         }, [svgIcon(doc, CLOSE_ICON_PATH, 13)]),
       ]),
-    ]);
+    );
 
-    const { nodes, visibleCount } = renderHudListContent(doc, { inNativeHud: true });
-    const body = el(doc, "div", { class: "ekdp-ck-hud-body" }, nodes);
-    root.replaceChildren(topBar, body);
-    scheduleHudResize(visibleCount);
+    if (collapsed) {
+      ctrl.contentEl.replaceChildren();
+      if (root.children.length !== 1 || root.children[0] !== ctrl.barHost) {
+        root.replaceChildren(ctrl.barHost);
+      }
+      root.setAttribute("data-ekdp-hud-scrollable", "false");
+      applyCollapsedLayoutClass(root);
+    } else {
+      const { nodes, visibleCount } = renderHudListContent(doc, { inNativeHud: true });
+      ctrl.contentEl.replaceChildren(...nodes);
+      if (root.children.length !== 2 || root.children[0] !== ctrl.barHost || root.children[1] !== ctrl.bodyEl) {
+        root.replaceChildren(ctrl.barHost, ctrl.bodyEl);
+      }
+      const scrollable = visibleCount > HUD_MAX_VISIBLE_CARDS;
+      root.setAttribute("data-ekdp-hud-scrollable", String(scrollable));
+      ctrl.bodyEl.classList.toggle("is-scrollable", scrollable);
+      applyCollapsedLayoutClass(root);
+    }
+
+    const immediate = pendingImmediateHudResize;
+    pendingImmediateHudResize = false;
+    scheduleHudResizeFromDom(root, { immediate });
   }
 
   function renderFloatingHud(element) {
     const doc = element.ownerDocument || document;
-    const removeStyle = styleRegistry.acquire(doc);
+    const removeStyle = styleRegistry.acquire(doc, element);
 
     const root = doc.createElement("aside");
     root.className = "ekdp-ck-float";
     root.setAttribute("role", "region");
     root.setAttribute("aria-label", "任务总览悬浮小窗");
-    applyThemeToElement(root, ctx.ui?.theme?.());
+    applyThemeToElement(root, currentTheme || ctx.ui?.theme?.(), ctx);
     element.replaceChildren(root);
     renderedRoots.add(root);
     const stopWatching = watchSurface(root);
 
     const draw = () => {
       if (disposed || !root.isConnected) return;
-      const expanded = !state.floatingHudCollapsed;
+      const collapsed = state.floatingHudCollapsed;
+      const expanded = !collapsed;
       const bar = el(doc, "div", { class: "ekdp-ck-float-bar" }, [
         el(doc, "div", { class: "ekdp-ck-float-left" }, [
           el(doc, "span", {
@@ -2892,18 +3503,20 @@ export async function activate(ctx) {
             "aria-hidden": "true",
           }),
           renderStatusCapsules(doc, {
+            collapsed,
             onSelect: () => {
               if (state.floatingHudCollapsed) {
                 state.floatingHudCollapsed = false;
                 persistFloatingPrefs();
               }
+              notifyRender();
             },
           }),
         ]),
         el(doc, "div", { class: "ekdp-ck-hud-controls" }, [
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn",
+            class: "ekdp-ck-hud-icon-btn",
             title: expanded ? "收起悬浮小窗" : "展开悬浮小窗",
             "aria-label": expanded ? "收起悬浮小窗" : "展开悬浮小窗",
             "aria-expanded": String(expanded),
@@ -2912,17 +3525,17 @@ export async function activate(ctx) {
               persistFloatingPrefs();
               notifyRender();
             },
-          }, [svgIcon(doc, expanded ? CHEVRON_DOWN_PATH : CHEVRON_UP_PATH, 13)]),
+          }, [svgIcon(doc, expanded ? CHEVRON_UP_PATH : CHEVRON_DOWN_PATH, 13)]),
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn",
-            title: "展开任务总览",
-            "aria-label": "展开任务总览",
+            class: "ekdp-ck-hud-icon-btn",
+            title: "打开完整任务总览",
+            "aria-label": "打开完整任务总览",
             onClick: () => openMainArea(),
           }, [svgIcon(doc, EXPAND_ICON_PATH, 13)]),
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn",
+            class: "ekdp-ck-hud-icon-btn",
             title: "关闭悬浮小窗",
             "aria-label": "关闭悬浮小窗",
             onClick: () => closeFloatingHud(true),
@@ -2971,14 +3584,14 @@ export async function activate(ctx) {
 
   function renderCockpitSurface(element, { compact, isMainArea }) {
     const doc = element.ownerDocument || document;
-    const removeStyle = styleRegistry.acquire(doc);
+    const removeStyle = styleRegistry.acquire(doc, element);
 
     const root = doc.createElement("div");
     root.className = `ekdp-ck-root ekdp-p-root${compact ? " is-compact" : ""}`;
     if (element.dataset?.ekdpHud === "true") {
       root.dataset.ekdpHud = "true";
     }
-    applyThemeToElement(root, ctx.ui?.theme?.());
+    applyThemeToElement(root, currentTheme || ctx.ui?.theme?.(), ctx);
     element.replaceChildren(root);
     renderedRoots.add(root);
     const stopWatching = watchSurface(root);
@@ -3176,6 +3789,41 @@ export async function activate(ctx) {
         const showStalled = (state.filter === "all" || state.filter === "stalled") && state.stalledOrError.length > 0;
         const showRunning = (state.filter === "all" || state.filter === "running") && state.running.length > 0;
         const totalActionable = state.approvals.length + state.stalledOrError.length + state.running.length;
+        const filterNames = { approvals: "待审批", stalled: "卡住异常", running: "运行中" };
+
+        const renderRecentList = items => el(doc, "div", { class: "ekdp-ck-recent-list" }, items.map(item => el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-recent-row",
+          title: `打开对话：${item.sessionTitle}`,
+          onClick: () => void jumpToSession(item.sessionId, { closeMain: isMainArea }),
+        }, [
+          el(doc, "div", { class: "ekdp-ck-recent-main" }, [
+            el(doc, "span", { class: "ekdp-ck-recent-title", text: item.sessionTitle }),
+            el(doc, "div", { class: "ekdp-ck-recent-meta" }, [
+              item.cwdShort ? el(doc, "span", { class: "ekdp-ck-badge is-mono", text: item.cwdShort }) : null,
+              item.model ? el(doc, "span", { text: item.model }) : null,
+              item.updatedAtMs > 0
+                ? el(doc, "span", { text: `最近活动：${item.idleMs < 60000 ? "刚刚" : `${formatDuration(item.idleMs)}前`}` })
+                : null,
+            ]),
+          ]),
+          el(doc, "span", { class: "ekdp-ck-link-btn", text: "打开对话" }),
+        ])));
+
+        if (state.filter !== "all" && totalActionable > 0 && (showApprovals || showStalled || showRunning)) {
+          bodyChildren.push(el(doc, "div", { class: "ekdp-ck-filter-bar" }, [
+            el(doc, "span", { text: `当前仅显示「${filterNames[state.filter] || state.filter}」分组（共 ${totalActionable} 个活跃项）` }),
+            el(doc, "button", {
+              type: "button",
+              class: "ekdp-ck-link-btn",
+              text: "显示全部",
+              onClick: () => {
+                state.filter = "all";
+                notifyRender();
+              },
+            }),
+          ]));
+        }
 
         if (showApprovals) {
           bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "待审批" }, [
@@ -3217,14 +3865,35 @@ export async function activate(ctx) {
         }
 
         if (totalActionable === 0) {
+          const hudNotOpen = !state.nativeHudOpen && !state.floatingHudOpen;
           bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
             el(doc, "span", { class: "ekdp-ck-dot is-success", style: "width:10px;height:10px", "aria-hidden": "true" }),
             el(doc, "p", { class: "ekdp-ck-state-title", text: "当前所有对话运行平稳，无待审批或异常任务" }),
             el(doc, "p", {
               class: "ekdp-ck-state-desc",
-              text: `已检查 ${state.scannedCount} 个对话（空闲历史对话自动隐藏）· 卡住判断 ${state.settings.stallMinutes} 分钟 · 每 ${state.settings.pollSeconds} 秒自动刷新`,
+              text: "同时跑多个对话时，这里会自动集中展示进行中的任务和等你点允许的操作；开启「悬浮小窗」后切到其他窗口也能随时盯盘。",
             }),
+            hudNotOpen
+              ? el(doc, "div", { class: "ekdp-ck-state-actions" }, [
+                  el(doc, "button", {
+                    type: "button",
+                    class: "ekdp-ck-btn is-primary",
+                    onClick: () => void toggleHud(),
+                  }, [svgIcon(doc, HUD_ICON_PATH, 13), "打开悬浮小窗试试"]),
+                ])
+              : null,
           ]));
+          if (state.recentIdle.length > 0) {
+            bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "最近活跃对话" }, [
+              el(doc, "div", { class: "ekdp-ck-section-head" }, [
+                el(doc, "h3", { class: "ekdp-ck-section-title" }, [
+                  "最近对话（点击快速打开）",
+                  el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.recentIdle.length) }),
+                ]),
+              ]),
+              renderRecentList(state.recentIdle.slice(0, 5)),
+            ]));
+          }
         } else if (!showApprovals && !showStalled && !showRunning) {
           bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
             el(doc, "p", { class: "ekdp-ck-state-title", text: "当前筛选分组下暂无条目" }),
@@ -3237,6 +3906,25 @@ export async function activate(ctx) {
                 notifyRender();
               },
             }),
+          ]));
+        } else if (state.filter === "all" && state.recentIdle.length > 0) {
+          bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "最近空闲对话" }, [
+            el(doc, "div", { class: "ekdp-ck-section-head" }, [
+              el(doc, "h3", { class: "ekdp-ck-section-title" }, [
+                "最近空闲对话",
+                el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.recentIdle.length) }),
+              ]),
+              el(doc, "button", {
+                type: "button",
+                class: "ekdp-ck-link-btn",
+                text: state.showRecentInActive ? "收起" : "展开查看",
+                onClick: () => {
+                  state.showRecentInActive = !state.showRecentInActive;
+                  notifyRender();
+                },
+              }),
+            ]),
+            state.showRecentInActive ? renderRecentList(state.recentIdle.slice(0, 5)) : null,
           ]));
         }
       }
@@ -3251,21 +3939,24 @@ export async function activate(ctx) {
               class: "ekdp-ck-link-btn",
               text: "调整卡住时间与悬浮小窗设置",
               onClick: () => {
-                void ctx.ui.openSettings("plugins").catch(() => {});
+                void ctx.ui.openSettings("plugins-ekd").catch(() => {});
               },
             })
           : null,
       ]);
 
+      const prevScrollTop = root.querySelector?.(".ekdp-ck-body")?.scrollTop || 0;
+      const bodyEl = el(doc, "div", { class: "ekdp-ck-body" }, bodyChildren);
       const inner = el(doc, "div", { class: "ekdp-ck-inner" }, [
         header,
         triage,
         banners,
-        el(doc, "div", { class: "ekdp-ck-body" }, bodyChildren),
+        bodyEl,
         footer,
       ]);
 
       root.replaceChildren(inner);
+      if (prevScrollTop > 0) bodyEl.scrollTop = prevScrollTop;
     };
 
     surfaceListeners.add(draw);
@@ -3274,6 +3965,7 @@ export async function activate(ctx) {
     return () => {
       surfaceListeners.delete(draw);
       stopWatching();
+      hudControllers.get(root)?.dispose?.();
       renderedRoots.delete(root);
       root.remove();
       removeStyle();
@@ -3282,9 +3974,43 @@ export async function activate(ctx) {
 
   trackCleanup(ctx.ui?.onThemeChange?.(applyThemeAll));
 
+  const onThemeChangeEvent = event => {
+    if (disposed) return;
+    const detail = event?.detail;
+    const next = detail !== undefined && detail !== null ? detail : ctx.ui?.theme?.();
+    applyThemeAll(next);
+  };
+  if (typeof globalThis.addEventListener === "function") {
+    globalThis.addEventListener("ekd:theme-change", onThemeChangeEvent);
+    trackCleanup(() => globalThis.removeEventListener?.("ekd:theme-change", onThemeChangeEvent));
+  }
+  if (typeof window !== "undefined" && window !== globalThis && typeof window.addEventListener === "function") {
+    window.addEventListener("ekd:theme-change", onThemeChangeEvent);
+    trackCleanup(() => window.removeEventListener?.("ekd:theme-change", onThemeChangeEvent));
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("ekd:theme-change", onThemeChangeEvent);
+    trackCleanup(() => document.removeEventListener?.("ekd:theme-change", onThemeChangeEvent));
+  }
+
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     const onResize = () => {
-      if (ctx?.plugin?.surface === "popout") notifyRender();
+      if (disposed) return;
+      if (isCurrentWindowHud()) {
+        const nextH = Number.isFinite(window.innerHeight) && window.innerHeight > 0
+          ? Math.round(window.innerHeight)
+          : 0;
+        if (nextH > 0 && nextH !== state.hudActualHeight) {
+          state.hudActualHeight = nextH;
+          for (const root of renderedRoots) {
+            if (root.dataset?.ekdpHud === "true") {
+              applyCollapsedLayoutClass(root);
+            }
+          }
+        }
+      } else if (ctx?.plugin?.surface === "popout") {
+        notifyRender();
+      }
     };
     const onFocus = () => {
       if (!disposed) void loadSettings(true);
@@ -3396,7 +4122,7 @@ export async function activate(ctx) {
 
   await loadSettings(true);
   if (!disposed) {
-    await restoreFloatingPrefs();
+    await restoreHudPrefs();
   }
   if (!disposed) {
     resetPollTimer();
@@ -3425,6 +4151,10 @@ export async function activate(ctx) {
     hudHintTimer = null;
     lastHudHeight = 0;
     pendingHudHeight = 0;
+
+    for (const root of renderedRoots) {
+      hudControllers.get(root)?.dispose?.();
+    }
 
     closeFloatingHud(false);
     if (shouldCloseNativeHud) {

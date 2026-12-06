@@ -115,6 +115,7 @@ const STORAGE_KEYS = Object.freeze({
   position: "pet.position",
   activeSource: "pet.activeSource",
   sheetConfigs: "pet.sheetConfigs",
+  motionMode: "pet.motionMode",
 });
 
 const IMAGE_EXT_TO_MIME = Object.freeze({
@@ -158,8 +159,9 @@ const ACTIVE_SESSION_STATES = new Set([
   "executing",
   "compacting",
   "in_progress",
-  "active",
 ]);
+
+const SESSION_PHASES = new Set(["running", "awaiting_approval", "background", "error", "idle"]);
 
 const ERROR_SESSION_STATES = new Set([
   "error",
@@ -500,12 +502,6 @@ export function resolveActionRow(action, config, facing = 1) {
   let idx = layout.indexOf(normalizedAction);
   if (idx >= 0) {
     if (spec === "codex-9" && idx >= 9) idx = 0;
-    if (normalizedAction === "run-left" && facingVal >= 0) {
-      idx = layout.indexOf("run-right");
-    }
-    if (normalizedAction === "run-right" && facingVal < 0) {
-      idx = layout.indexOf("run-left");
-    }
     return clamp(idx, 0, rows - 1);
   }
 
@@ -550,15 +546,65 @@ const ACTION_EYE_COLORS = Object.freeze({
   idle: "#38bdf8",
   walk: "#38bdf8",
   run: "#38bdf8",
+  "run-right": "#38bdf8",
+  "run-left": "#38bdf8",
   work: "#22d3ee",
+  review: "#34d399",
   approve: "#f59e0b",
+  wait: "#f59e0b",
   error: "#fb7185",
+  fail: "#fb7185",
   sleep: "#818cf8",
   happy: "#34d399",
+  jump: "#34d399",
   celebrate: "#facc15",
   drag: "#60a5fa",
   greet: "#38bdf8",
+  wave: "#38bdf8",
+  "look-a": "#38bdf8",
+  "look-b": "#38bdf8",
 });
+
+export function normalizeBuiltinAction(action = "idle", facing = 1) {
+  const raw = String(action || "idle").toLowerCase();
+  const baseFacing = Number(facing) < 0 ? -1 : 1;
+  switch (raw) {
+    case "run-right":
+      return { kind: "run", facing: 1 };
+    case "run-left":
+      return { kind: "run", facing: -1 };
+    case "walk":
+    case "run":
+      return { kind: "run", facing: baseFacing };
+    case "wave":
+    case "greet":
+      return { kind: "wave", facing: baseFacing };
+    case "jump":
+      return { kind: "jump", facing: baseFacing };
+    case "happy":
+    case "celebrate":
+      return { kind: "happy", facing: baseFacing };
+    case "fail":
+    case "error":
+      return { kind: "error", facing: baseFacing };
+    case "wait":
+    case "approve":
+      return { kind: "approve", facing: baseFacing };
+    case "review":
+      return { kind: "review", facing: baseFacing };
+    case "look-a":
+      return { kind: "look", facing: 1 };
+    case "look-b":
+      return { kind: "look", facing: -1 };
+    case "work":
+    case "sleep":
+    case "drag":
+    case "idle":
+      return { kind: raw, facing: baseFacing };
+    default:
+      return { kind: "idle", facing: baseFacing };
+  }
+}
 
 // 16x16 body templates drawn inside a 20x20 canvas with padding for bounce & props.
 const BODY_STAND_A = [
@@ -714,50 +760,66 @@ export function drawBuiltinPet(ctx2d, width, height, {
   const ox = (width - unit * grid) / 2;
   const oy = (height - unit * grid) / 2;
 
+  const normalized = normalizeBuiltinAction(action, facing);
+  const kind = normalized.kind;
+  const effectiveFacing = normalized.facing;
+
   const f = reducedMotion ? 0 : (Math.abs(Math.floor(frame)) % 8);
-  const eyeColor = ACTION_EYE_COLORS[action] || ACTION_EYE_COLORS.idle;
+  const eyeColor = ACTION_EYE_COLORS[String(action || "").toLowerCase()] || ACTION_EYE_COLORS[kind] || ACTION_EYE_COLORS.idle;
   const faceplate = scheme === "dark" ? "#0f172a" : "#1e293b";
 
   let template = BODY_STAND_A;
   let offsetY = 3;
   let offsetX = 2;
 
-  if (action === "idle") {
+  if (kind === "idle") {
     template = (f === 2 || f === 3 || f === 6 || f === 7) ? BODY_STAND_B : BODY_STAND_A;
-  } else if (action === "walk" || action === "run") {
+  } else if (kind === "run") {
     template = f % 2 === 0 ? BODY_WALK_L : BODY_WALK_R;
     offsetY = f % 2 === 0 ? 2 : 3;
-  } else if (action === "work") {
+    offsetX = reducedMotion ? 2 : (f % 4 < 2 ? 2.4 : 1.8);
+  } else if (kind === "work") {
     template = f % 4 < 2 ? BODY_STAND_A : BODY_STAND_B;
     offsetY = 3;
-  } else if (action === "approve") {
-    template = BODY_STAND_A;
+  } else if (kind === "review") {
+    template = (f === 1 || f === 2 || f === 5 || f === 6) ? BODY_STAND_B : BODY_STAND_A;
+    offsetY = f % 4 === 2 ? 2.6 : 3;
+  } else if (kind === "approve") {
+    template = f % 4 < 2 ? BODY_GREET : BODY_STAND_A;
     offsetY = f % 2 === 0 ? 2 : 3;
-  } else if (action === "error") {
+  } else if (kind === "error") {
     template = BODY_STAND_A;
-    offsetX = reducedMotion ? 2 : (f % 2 === 0 ? 1.5 : 2.5);
-    offsetY = 3;
-  } else if (action === "sleep") {
+    offsetX = reducedMotion ? 2 : (f % 2 === 0 ? 1.4 : 2.6);
+    offsetY = f % 4 < 2 ? 2.7 : 3;
+  } else if (kind === "sleep") {
     template = BODY_SLEEP;
     offsetY = (f >= 4 && !reducedMotion) ? 3.5 : 3;
-  } else if (action === "happy" || action === "celebrate") {
-    template = BODY_GREET;
-    offsetY = f % 2 === 0 ? 1.5 : 3;
-  } else if (action === "drag") {
+  } else if (kind === "jump") {
+    const jumpArc = [3, 1.8, 0.5, 0.9, 2.2, 3, 2.5, 3];
+    const jumpIdx = reducedMotion ? 2 : f;
+    template = jumpArc[jumpIdx] < 2.2 ? BODY_DRAG : (jumpIdx === 5 ? BODY_STAND_B : BODY_GREET);
+    offsetY = jumpArc[jumpIdx];
+  } else if (kind === "happy") {
+    template = f % 2 === 0 ? BODY_GREET : BODY_STAND_A;
+    offsetY = f % 2 === 0 ? 1.4 : 3;
+  } else if (kind === "drag") {
     template = BODY_DRAG;
     offsetY = 2;
-  } else if (action === "greet") {
+  } else if (kind === "wave") {
     template = f % 2 === 0 ? BODY_GREET : BODY_STAND_A;
-    offsetY = 2.5;
+    offsetY = f % 2 === 0 ? 2.3 : 3;
+  } else if (kind === "look") {
+    template = f % 4 < 2 ? BODY_STAND_A : BODY_STAND_B;
+    offsetY = 3;
   }
 
   ctx2d.save();
   ctx2d.translate(ox, oy);
 
   // Soft grounding shadow (omitted while dragged)
-  if (action !== "drag") {
+  if (kind !== "drag") {
     const shadowAlpha = scheme === "dark" ? 0.42 : 0.16;
-    const shadowW = action === "sleep" ? 12 : (offsetY < 2.5 ? 8 : 10);
+    const shadowW = kind === "sleep" ? 12 : (offsetY < 1.4 ? 6 : (offsetY < 2.5 ? 8 : 10));
     const shadowX = (grid - shadowW) / 2;
     ctx2d.fillStyle = `rgba(15, 23, 42, ${shadowAlpha})`;
     ctx2d.fillRect(
@@ -770,14 +832,21 @@ export function drawBuiltinPet(ctx2d, width, height, {
 
   // Flip body horizontally for left facing
   ctx2d.save();
-  if (facing < 0) {
+  if (effectiveFacing < 0) {
     ctx2d.translate(grid * unit, 0);
     ctx2d.scale(-1, 1);
   }
 
+  // Motion wind/dust trails behind feet while running
+  if (kind === "run" && !reducedMotion) {
+    const dustX = f % 2 === 0 ? offsetX - 1.5 : offsetX - 0.5;
+    px(ctx2d, Math.max(0, dustX), offsetY + 13, 1.5, 1, "#94a3b8", unit);
+    px(ctx2d, Math.max(0, dustX - 1), offsetY + 11.5, 1, 1, "#cbd5e1", unit);
+  }
+
   // Animated cute pixel tail on the left side
-  if (action !== "sleep") {
-    const tailWag = reducedMotion ? 0 : (f % 4 < 2 ? 0 : -1);
+  if (kind !== "sleep") {
+    const tailWag = reducedMotion ? 0 : (kind === "run" || kind === "happy" || kind === "jump" ? (f % 2 === 0 ? -1 : 0) : (f % 4 < 2 ? 0 : -1));
     px(ctx2d, offsetX - 1, offsetY + 10 + tailWag, 2, 2, BUILTIN_PALETTE_BASE.K, unit);
     px(ctx2d, offsetX - 1, offsetY + 9 + tailWag, 1, 2, BUILTIN_PALETTE_BASE.W, unit);
     px(ctx2d, offsetX - 1, offsetY + 8 + tailWag, 1, 1, BUILTIN_PALETTE_BASE.C, unit);
@@ -802,36 +871,45 @@ export function drawBuiltinPet(ctx2d, width, height, {
   const leftEyeX = offsetX + 6;
   const rightEyeX = offsetX + 9;
 
-  if (action === "sleep") {
+  if (kind === "sleep") {
     px(ctx2d, leftEyeX, eyeRow, 2, 1, eyeColor, unit);
     px(ctx2d, rightEyeX, eyeRow, 2, 1, eyeColor, unit);
-  } else if (action === "happy" || action === "celebrate") {
+  } else if (kind === "happy" || kind === "jump" || kind === "wave") {
     px(ctx2d, leftEyeX, eyeRow + 1, 1, 1, eyeColor, unit);
     px(ctx2d, leftEyeX + 1, eyeRow, 1, 1, eyeColor, unit);
     px(ctx2d, rightEyeX, eyeRow, 1, 1, eyeColor, unit);
     px(ctx2d, rightEyeX + 1, eyeRow + 1, 1, 1, eyeColor, unit);
     px(ctx2d, leftEyeX - 1, eyeRow + 1, 1, 1, "#fb7185", unit);
     px(ctx2d, rightEyeX + 2, eyeRow + 1, 1, 1, "#fb7185", unit);
-  } else if (action === "error") {
+  } else if (kind === "error") {
     px(ctx2d, leftEyeX, eyeRow, 1, 1, eyeColor, unit);
     px(ctx2d, leftEyeX + 1, eyeRow + 1, 1, 1, eyeColor, unit);
     px(ctx2d, rightEyeX + 1, eyeRow, 1, 1, eyeColor, unit);
     px(ctx2d, rightEyeX, eyeRow + 1, 1, 1, eyeColor, unit);
-  } else if (action === "drag") {
+  } else if (kind === "drag") {
     px(ctx2d, leftEyeX, eyeRow, 2, 2, eyeColor, unit);
     px(ctx2d, rightEyeX, eyeRow, 2, 2, eyeColor, unit);
     px(ctx2d, leftEyeX + 1, eyeRow, 1, 1, "#ffffff", unit);
     px(ctx2d, rightEyeX + 1, eyeRow, 1, 1, "#ffffff", unit);
-  } else if (action === "work") {
-    // Focused visor eyes scanning left/right
+  } else if (kind === "work") {
     const scanShift = reducedMotion ? 0 : (f % 4 < 2 ? 0 : 1);
     px(ctx2d, leftEyeX + scanShift, eyeRow + 1, 1, 1, eyeColor, unit);
     px(ctx2d, rightEyeX + scanShift, eyeRow + 1, 1, 1, eyeColor, unit);
     px(ctx2d, leftEyeX, eyeRow, 2, 1, "#0284c7", unit);
     px(ctx2d, rightEyeX, eyeRow, 2, 1, "#0284c7", unit);
+  } else if (kind === "review") {
+    const glance = reducedMotion ? 0 : (f % 4 === 1 ? 1 : (f % 4 === 3 ? -0.5 : 0));
+    px(ctx2d, leftEyeX + glance, eyeRow, 1, 2, eyeColor, unit);
+    px(ctx2d, rightEyeX + glance, eyeRow, 1, 2, eyeColor, unit);
+    px(ctx2d, leftEyeX + glance, eyeRow, 1, 1, "#d1fae5", unit);
+    px(ctx2d, rightEyeX + glance, eyeRow, 1, 1, "#d1fae5", unit);
+  } else if (kind === "look") {
+    const dx = reducedMotion ? 0 : (f % 4 < 2 ? 1 : 0);
+    const dy = reducedMotion ? 0 : (f % 2 === 0 ? 0 : 0.6);
+    px(ctx2d, leftEyeX + dx, eyeRow + dy, 1, 1.5, eyeColor, unit);
+    px(ctx2d, rightEyeX + dx, eyeRow + dy, 1, 1.5, eyeColor, unit);
   } else {
-    // Normal / blink eyes
-    const blinking = !reducedMotion && action === "idle" && f === 7;
+    const blinking = !reducedMotion && kind === "idle" && f === 7;
     if (blinking) {
       px(ctx2d, leftEyeX, eyeRow + 1, 2, 1, eyeColor, unit);
       px(ctx2d, rightEyeX, eyeRow + 1, 2, 1, eyeColor, unit);
@@ -846,25 +924,31 @@ export function drawBuiltinPet(ctx2d, width, height, {
   ctx2d.restore();
 
   // State-specific floating pixel props (unflipped so signs/Zzz stay legible)
-  if (action === "work") {
+  if (kind === "work") {
     const dotPhase = reducedMotion ? 0 : (f % 3);
     px(ctx2d, 7, 1, 1, 1, dotPhase === 0 ? "#22d3ee" : "#94a3b8", unit);
     px(ctx2d, 10, 1, 1, 1, dotPhase === 1 ? "#22d3ee" : "#94a3b8", unit);
     px(ctx2d, 13, 1, 1, 1, dotPhase === 2 ? "#22d3ee" : "#94a3b8", unit);
-  } else if (action === "approve") {
-    // Glowing amber approval sign held above right side
+  } else if (kind === "review") {
+    const bob = reducedMotion ? 0 : (f % 2 === 0 ? 0 : 0.5);
+    px(ctx2d, 14, 1 + bob, 5, 5, "#047857", unit);
+    px(ctx2d, 15, 2 + bob, 3, 3, "#34d399", unit);
+    px(ctx2d, 15.4, 3.2 + bob, 1, 1, "#ffffff", unit);
+    px(ctx2d, 16.2, 3.8 + bob, 1, 1, "#ffffff", unit);
+    px(ctx2d, 17, 2.5 + bob, 1, 1.4, "#ffffff", unit);
+  } else if (kind === "approve") {
     const pulseY = reducedMotion ? 0 : (f % 2 === 0 ? 0 : 0.6);
     px(ctx2d, 14, 1 + pulseY, 5, 5, "#b45309", unit);
     px(ctx2d, 15, 2 + pulseY, 3, 3, "#fbbf24", unit);
     px(ctx2d, 16, 2 + pulseY, 1, 2, "#1e293b", unit);
     px(ctx2d, 16, 4.3 + pulseY, 1, 0.8, "#1e293b", unit);
-  } else if (action === "error") {
+  } else if (kind === "error") {
     const sparkY = reducedMotion ? 0 : (f % 2 === 0 ? 0 : 0.6);
     px(ctx2d, 14, 1 + sparkY, 5, 5, "#9f1239", unit);
     px(ctx2d, 15, 2 + sparkY, 3, 3, "#fb7185", unit);
     px(ctx2d, 16, 2 + sparkY, 1, 2, "#ffffff", unit);
     px(ctx2d, 16, 4.3 + sparkY, 1, 0.8, "#ffffff", unit);
-  } else if (action === "sleep") {
+  } else if (kind === "sleep") {
     const rise = reducedMotion ? 0 : ((f % 4) * 0.5);
     px(ctx2d, 13, 4 - rise, 2, 1, "#818cf8", unit);
     px(ctx2d, 14, 5 - rise, 1, 1, "#818cf8", unit);
@@ -873,18 +957,23 @@ export function drawBuiltinPet(ctx2d, width, height, {
       px(ctx2d, 16, 2 - rise * 0.5, 2, 1, "#a5b4fc", unit);
       px(ctx2d, 16, 3 - rise * 0.5, 2, 1, "#a5b4fc", unit);
     }
-  } else if (action === "happy" || action === "celebrate") {
+  } else if (kind === "happy" || kind === "jump") {
     const floatY = reducedMotion ? 0 : (f % 2 === 0 ? 0 : 0.8);
-    // Tiny pixel sparkle + heart
     px(ctx2d, 4, 1 + floatY, 1, 3, "#facc15", unit);
     px(ctx2d, 3, 2 + floatY, 3, 1, "#facc15", unit);
-    px(ctx2d, 14, 1 + floatY, 1, 1, "#fb7185", unit);
-    px(ctx2d, 16, 1 + floatY, 1, 1, "#fb7185", unit);
-    px(ctx2d, 14, 2 + floatY, 3, 1, "#fb7185", unit);
-    px(ctx2d, 15, 3 + floatY, 1, 1, "#fb7185", unit);
-  } else if (action === "greet") {
-    px(ctx2d, 15, 2, 1, 3, "#38bdf8", unit);
-    px(ctx2d, 14, 3, 3, 1, "#38bdf8", unit);
+    if (kind === "happy") {
+      px(ctx2d, 14, 1 + floatY, 1, 1, "#fb7185", unit);
+      px(ctx2d, 16, 1 + floatY, 1, 1, "#fb7185", unit);
+      px(ctx2d, 14, 2 + floatY, 3, 1, "#fb7185", unit);
+      px(ctx2d, 15, 3 + floatY, 1, 1, "#fb7185", unit);
+    } else {
+      px(ctx2d, 15, 1 + floatY, 1, 3, "#38bdf8", unit);
+      px(ctx2d, 14, 2 + floatY, 3, 1, "#38bdf8", unit);
+    }
+  } else if (kind === "wave") {
+    const waveY = reducedMotion ? 0 : (f % 2 === 0 ? 0 : 0.7);
+    px(ctx2d, 15, 1.5 + waveY, 1, 3, "#38bdf8", unit);
+    px(ctx2d, 14, 2.5 + waveY, 3, 1, "#38bdf8", unit);
   }
 
   ctx2d.restore();
@@ -905,12 +994,14 @@ export function drawSpriteFrame(ctx2d, width, height, sheetSource, {
   const grid = config || inferSpriteGrid(sheetSource.width, sheetSource.height);
   const rows = clampInt(grid.rows, 1, 24, 9);
   const cols = clampInt(grid.cols, 1, 32, 4);
-  const rowIndex = resolveActionRow(action, grid, facing);
+  const normalizedAction = String(action || "idle").toLowerCase();
+  const isCodexLayout = grid.spec === "codex-9" || grid.spec === "codex-11";
+  const rowIndex = resolveActionRow(normalizedAction, grid, facing);
 
   let maxCol = cols;
   const declaredFrames = activeFrames > 0
     ? activeFrames
-    : (grid.spec === "codex-9" || grid.spec === "codex-11" ? resolveActionFrameCount(action, grid, facing) : 0);
+    : (isCodexLayout ? resolveActionFrameCount(normalizedAction, grid, facing) : 0);
   if (declaredFrames > 0) maxCol = Math.min(cols, declaredFrames);
   if (trimFrames > 0) maxCol = Math.min(maxCol, trimFrames);
   if (maxCol < 1) maxCol = 1;
@@ -930,10 +1021,24 @@ export function drawSpriteFrame(ctx2d, width, height, sheetSource, {
   const dx = (width - dw) / 2;
   const dy = (height - dh) / 2;
 
+  // Codex 9/11 sheets draw row 2 ("run-left") already facing left; flipping it
+  // again would invert it back to right. Only mirror when no dedicated row exists.
+  const rowIsDedicatedLeft = isCodexLayout && rowIndex === 2;
+  const rowIsDedicatedRight = isCodexLayout && rowIndex === 1;
+  let shouldFlipX = false;
+  if (normalizedAction === "run-left") {
+    shouldFlipX = !rowIsDedicatedLeft;
+  } else if (normalizedAction === "run-right") {
+    shouldFlipX = false;
+  } else if (rowIsDedicatedLeft || rowIsDedicatedRight) {
+    shouldFlipX = false;
+  } else {
+    shouldFlipX = facing < 0;
+  }
+
   ctx2d.save();
-  // Pixel sprites look sharpest without blurring when small; large HD sheets stay clean too.
   ctx2d.imageSmoothingEnabled = sw > 128 || sh > 128;
-  if (facing < 0) {
+  if (shouldFlipX) {
     ctx2d.translate(width, 0);
     ctx2d.scale(-1, 1);
   }
@@ -972,12 +1077,13 @@ function normalizeListResponse(raw) {
 
 function parsePendingInteraction(...values) {
   for (const raw of values) {
+    if (raw === undefined) continue;
     const text = firstNonEmptyString(raw);
-    if (!text) continue;
     const lower = text.toLowerCase();
-    if (lower === "none" || lower === "null" || lower === "undefined") {
-      return { active: false, kind: "", id: "" };
+    if (raw === null || raw === false || raw === "" || ["none", "null", "undefined"].includes(lower)) {
+      return { active: false, explicitNone: true, kind: "", id: "" };
     }
+    if (!text) continue;
     if (lower === "approval" || lower === "question") {
       return { active: true, kind: lower, id: "" };
     }
@@ -991,13 +1097,15 @@ function normalizeSessionItem(raw) {
   const id = firstNonEmptyString(raw.id, raw.session_id, raw.sessionId);
   if (!id) return null;
   const status = firstNonEmptyString(raw.status, raw.state).toLowerCase();
-  const activity = firstNonEmptyString(raw.activity, raw.phase).toLowerCase();
+  const activity = firstNonEmptyString(raw.activity).toLowerCase();
+  const phase = firstNonEmptyString(raw.phase).toLowerCase();
   const pendingInfo = parsePendingInteraction(raw.pending_interaction, raw.pendingInteraction);
   return {
     id,
     title: firstNonEmptyString(raw.title, raw.name) || `会话 ${id.slice(0, 8)}`,
     status,
     activity,
+    phase: SESSION_PHASES.has(phase) ? phase : "",
     archived: Boolean(raw.archived),
     busy: Boolean(raw.busy),
     mainTurnActive: Boolean(raw.main_turn_active ?? raw.mainTurnActive),
@@ -1005,6 +1113,7 @@ function normalizeSessionItem(raw) {
     pendingInteractionKind: pendingInfo.kind,
     pendingInteractionId: pendingInfo.id,
     hasPendingInteraction: pendingInfo.active,
+    pendingCleared: pendingInfo.explicitNone === true,
     lastTurnReason: firstNonEmptyString(raw.last_turn_reason, raw.lastTurnReason),
     updatedAtMs: parseTimestampMs(
       raw.updated_at ?? raw.updatedAt ?? raw.last_activity ?? raw.lastActivity ?? raw.created_at ?? raw.createdAt,
@@ -1027,7 +1136,7 @@ function isReasonAnError(reason) {
   );
 }
 
-function extractSessionApprovals(session, view, activityHint) {
+function extractSessionApprovals(session, view, activityHint, phase) {
   const found = [];
   const seen = new Set();
   const push = (interactionId, toolName) => {
@@ -1045,14 +1154,47 @@ function extractSessionApprovals(session, view, activityHint) {
 
   const approvals = Array.isArray(view?.approvals) ? view.approvals : [];
   for (const approval of approvals) {
-    if (!approval?.id) continue;
+    if (!approval?.id || activityHint?.endedInteractions?.has(approval.id)) continue;
     push(approval.id, approval.toolName || (approval.questions?.length ? "交互提问" : approval.title));
   }
   for (const [id, info] of activityHint?.pending || []) push(id, info.toolName);
-  if (!found.length && (session.hasPendingInteraction || WAITING_APPROVAL_STATES.has(session.status) || WAITING_APPROVAL_STATES.has(session.activity))) {
-    push(session.pendingInteractionId, session.pendingInteractionKind === "question" ? "交互提问" : "待审批操作");
+  const ended = activityHint?.endedInteractions;
+  const hasPendingFlag = session.hasPendingInteraction || WAITING_APPROVAL_STATES.has(session.status)
+    || WAITING_APPROVAL_STATES.has(session.activity);
+  const pendingId = session.pendingInteractionId;
+  if (!found.length && (phase === "awaiting_approval" || hasPendingFlag && (pendingId ? !ended?.has(pendingId) : !ended?.size))) {
+    push(ended?.has(pendingId) ? "" : pendingId, session.pendingInteractionKind === "question" ? "交互提问" : "待审批操作");
   }
   return found;
+}
+
+function classifyPetSession(session, view, hint) {
+  const viewPhase = firstNonEmptyString(view?.session?.phase, view?.phase).toLowerCase();
+  const phase = session.phase || (SESSION_PHASES.has(viewPhase) ? viewPhase : "");
+  const turnEnded = hint?.turnEndedMs > 0 && session.updatedAtMs <= hint.turnEndedMs;
+  const failureReason = firstNonEmptyString(hint?.lastError, view?.turnsError, session.lastTurnReason, session.status, "会话异常中断");
+  if (phase && !(turnEnded && (phase === "running" || phase === "awaiting_approval"))) {
+    if (phase === "awaiting_approval") return { approvals: extractSessionApprovals(session, view, hint, phase) };
+    return { phase, reason: failureReason };
+  }
+
+  const pending = session.pendingCleared || turnEnded ? [] : extractSessionApprovals(session, view, hint);
+  if (pending.length) return { approvals: pending };
+
+  const viewSession = normalizeSessionItem({ ...view?.session, id: session.id });
+  const listIdle = session.status === "idle" || session.activity === "idle";
+  const viewIdle = viewSession.status === "idle" || viewSession.activity === "idle";
+  const listRunning = session.busy || session.mainTurnActive || ACTIVE_SESSION_STATES.has(session.activity)
+    || (!listIdle && ACTIVE_SESSION_STATES.has(session.status));
+  const viewRunning = viewSession.busy || viewSession.mainTurnActive
+    || ACTIVE_SESSION_STATES.has(viewSession.activity) || (!viewIdle && ACTIVE_SESSION_STATES.has(viewSession.status));
+  const running = !turnEnded && (listRunning || (!listIdle && viewRunning));
+  const error = ERROR_SESSION_STATES.has(session.status) || ERROR_SESSION_STATES.has(session.activity)
+    || (!listIdle && (ERROR_SESSION_STATES.has(viewSession.status) || ERROR_SESSION_STATES.has(viewSession.activity)))
+    || (typeof view?.turnsError === "string" && view.turnsError !== hint?.ignoredTurnsError && view.turnsError.trim())
+    || (!running && (hint?.lastError || isReasonAnError(session.lastTurnReason)));
+  if (error) return { phase: "error", reason: failureReason };
+  return { phase: running ? "running" : "idle" };
 }
 
 export function classifySessionSummary({ rawSessions = [], viewsById = new Map(), activityById = new Map() } = {}) {
@@ -1066,50 +1208,11 @@ export function classifySessionSummary({ rawSessions = [], viewsById = new Map()
     const view = viewsById.get(session.id) || null;
     const hint = activityById.get(session.id) || null;
 
-    const pending = extractSessionApprovals(session, view, hint);
-    if (pending.length > 0) {
-      approvals.push(...pending);
-      continue;
-    }
-
-    const viewStatus = firstNonEmptyString(view?.session?.status, view?.agent?.status).toLowerCase();
-    const viewActivity = firstNonEmptyString(view?.session?.activity).toLowerCase();
-    const isRunningNow = Boolean(
-      session.busy
-      || session.mainTurnActive
-      || ACTIVE_SESSION_STATES.has(session.status)
-      || ACTIVE_SESSION_STATES.has(session.activity)
-      || ACTIVE_SESSION_STATES.has(viewStatus)
-      || ACTIVE_SESSION_STATES.has(viewActivity)
-      || view?.session?.busy === true
-      || view?.session?.main_turn_active === true,
-    );
-
-    const hasError = Boolean(
-      ERROR_SESSION_STATES.has(session.status)
-      || ERROR_SESSION_STATES.has(session.activity)
-      || ERROR_SESSION_STATES.has(viewStatus)
-      || ERROR_SESSION_STATES.has(viewActivity)
-      || (!isRunningNow && isReasonAnError(session.lastTurnReason))
-      || (typeof view?.turnsError === "string" && view.turnsError.trim())
-      || (!isRunningNow && hint?.lastError),
-    );
-
-    if (hasError) {
-      errors.push({
-        sessionId: session.id,
-        sessionTitle: session.title,
-        reason: firstNonEmptyString(hint?.lastError, view?.turnsError, session.lastTurnReason, session.status, "会话异常中断"),
-      });
-      continue;
-    }
-
-    if (isRunningNow) {
-      running.push({
-        sessionId: session.id,
-        sessionTitle: session.title,
-      });
-    }
+    const result = classifyPetSession(session, view, hint);
+    const item = { sessionId: session.id, sessionTitle: session.title };
+    if (result.approvals) approvals.push(...result.approvals);
+    else if (result.phase === "error") errors.push({ ...item, reason: result.reason });
+    else if (result.phase === "running" || result.phase === "background") running.push(item);
   }
 
   return {
@@ -1306,10 +1409,28 @@ const PANEL_CSS = `
 :where(.ekdp-pet-panel) .pet-preview-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
 :where(.ekdp-pet-panel) .pet-preview-name { font-size: 13px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :where(.ekdp-pet-panel) .pet-chip-row { display: flex; flex-wrap: wrap; gap: 5px; }
-:where(.ekdp-pet-panel) .pet-chip { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; cursor: pointer; }
-:where(.ekdp-pet-panel) .pet-chip:hover { color: var(--ekdp-text); }
+:where(.ekdp-pet-panel) .pet-chip { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
+:where(.ekdp-pet-panel) .pet-chip:hover { color: var(--ekdp-text); background: var(--ekdp-hover); }
 :where(.ekdp-pet-panel) .pet-chip.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); font-weight: 600; }
 :where(.ekdp-pet-panel) .pet-chip:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-pet-panel) .pet-motion-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
+:where(.ekdp-pet-panel) .pet-motion-toggle:hover { border-color: var(--ekdp-accent); color: var(--ekdp-text); }
+:where(.ekdp-pet-panel) .pet-motion-toggle.is-smooth { border-color: color-mix(in srgb, var(--ekdp-success) 42%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }
+:where(.ekdp-pet-panel) .pet-motion-toggle:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-pet-panel) .pet-motion-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; flex-shrink: 0; }
+:where(.ekdp-pet-panel) .pet-preview-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ekdp-text-muted); }
+:where(.ekdp-pet-panel) .pet-quick-prefs { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--ekdp-line); }
+:where(.ekdp-pet-panel) .pet-pref-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ekdp-text-secondary); }
+:where(.ekdp-pet-panel) .pet-seg { display: inline-flex; align-items: center; gap: 3px; padding: 2px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }
+:where(.ekdp-pet-panel) .pet-seg-btn { border: none; background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; padding: 3px 8px; border-radius: var(--ekdp-radius-sm); cursor: pointer; }
+:where(.ekdp-pet-panel) .pet-seg-btn:hover { color: var(--ekdp-text); }
+:where(.ekdp-pet-panel) .pet-seg-btn.is-active { background: var(--ekdp-surface); color: var(--ekdp-accent); font-weight: 600; box-shadow: var(--ekdp-shadow-sm); }
+:where(.ekdp-pet-panel) .pet-seg-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
+:where(.ekdp-pet-panel) .pet-switch { position: relative; display: inline-flex; align-items: center; width: 32px; height: 18px; padding: 2px; border-radius: 999px; border: 1px solid var(--ekdp-border); background: var(--ekdp-bg-secondary); cursor: pointer; flex-shrink: 0; transition: background-color 140ms ease, border-color 140ms ease; }
+:where(.ekdp-pet-panel) .pet-switch.is-on { border-color: transparent; background: var(--ekdp-accent); }
+:where(.ekdp-pet-panel) .pet-switch-thumb { width: 12px; height: 12px; border-radius: 999px; background: var(--ekdp-text-muted); transition: transform 140ms ease, background-color 140ms ease; }
+:where(.ekdp-pet-panel) .pet-switch.is-on .pet-switch-thumb { transform: translateX(14px); background: #ffffff; }
+:where(.ekdp-pet-panel) .pet-switch:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; }
 :where(.ekdp-pet-panel) .pet-session-bar { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--ekdp-bg-secondary); }
 :where(.ekdp-pet-panel) .pet-session-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }
 :where(.ekdp-pet-panel) .pet-session-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -1525,6 +1646,7 @@ export async function activate(ctx) {
   let floatingHandle = null;
   let floatingSyncFn = null;
   let rafId = 0;
+  let animTimer = null;
   let patrolTimer = null;
   const sessionSubscriptions = new Map();
   let linkingVisible = false;
@@ -1536,12 +1658,15 @@ export async function activate(ctx) {
   let latestSessions = [];
   const sessionSignatures = new Map();
 
+  let systemReducedMotion = false;
   let reducedMotion = false;
   let motionMediaQuery = null;
   let onMotionChange = null;
+  let interactSeq = 0;
 
   const state = {
     settings: { ...DEFAULT_SETTINGS },
+    motionMode: "auto",
     position: { x: null, y: null, dockSide: "right" },
     activeSource: { type: "builtin", blobId: "" },
     sheetConfigs: {},
@@ -1809,6 +1934,41 @@ export async function activate(ctx) {
     await saveSettingKey(STORAGE_KEYS.sheetConfigs, state.sheetConfigs);
   }
 
+  function syncReducedMotionFlag() {
+    if (state.motionMode === "smooth") reducedMotion = false;
+    else if (state.motionMode === "reduced") reducedMotion = true;
+    else reducedMotion = systemReducedMotion;
+  }
+
+  async function toggleMotionMode() {
+    const nextMode = reducedMotion ? "smooth" : "reduced";
+    state.motionMode = nextMode;
+    syncReducedMotionFlag();
+    if (reducedMotion && state.patrolMode === "walk") {
+      state.patrolMode = "idle";
+    }
+    await saveSettingKey(STORAGE_KEYS.motionMode, nextMode);
+    if (disposed) return;
+    notifyAllUI();
+    startAnimationLoop();
+  }
+
+  function triggerPlayfulInteraction(doubleClick = false) {
+    const cycle = [
+      { action: "happy", phrases: ["摸摸头～状态满格！", "干得漂亮，继续加油！"] },
+      { action: "wave", phrases: ["嗨～我在角落陪你写代码！", "随时叫我，一直在～"] },
+      { action: "jump", phrases: ["跳一个给你打气！", "活力满满，冲鸭～"] },
+      { action: "celebrate", phrases: ["今天节奏超棒！", "需要我帮你盯待审批吗？"] },
+    ];
+    const picked = doubleClick
+      ? cycle[3]
+      : cycle[interactSeq++ % cycle.length];
+    const msg = state.sessions.running.length > 0
+      ? `${state.sessions.running.length} 个对话正在专注推进～`
+      : picked.phrases[Math.floor(Math.random() * picked.phrases.length)];
+    triggerTempAction(picked.action, msg, doubleClick ? 2400 : 1900);
+  }
+
   async function loadPersistedState() {
     if (!ctx?.storage?.get) return;
     const keys = [
@@ -1820,6 +1980,7 @@ export async function activate(ctx) {
       STORAGE_KEYS.position,
       STORAGE_KEYS.activeSource,
       STORAGE_KEYS.sheetConfigs,
+      STORAGE_KEYS.motionMode,
     ];
     const results = await Promise.all(
       keys.map(k => ctx.storage.get(k).catch(() => undefined)),
@@ -1846,6 +2007,10 @@ export async function activate(ctx) {
     if (results[7] && typeof results[7] === "object" && !Array.isArray(results[7])) {
       state.sheetConfigs = { ...results[7] };
     }
+    if (results[8] === "smooth" || results[8] === "reduced" || results[8] === "auto") {
+      state.motionMode = results[8];
+    }
+    syncReducedMotionFlag();
   }
 
   async function decodeImageBlobToCanvas(blobId) {
@@ -2268,12 +2433,9 @@ export async function activate(ctx) {
 
   function shouldFetchSessionView(session, nowMs) {
     if (session.archived) return false;
-    if (session.hasPendingInteraction || session.busy || session.mainTurnActive) return true;
-    if (WAITING_APPROVAL_STATES.has(session.status) || WAITING_APPROVAL_STATES.has(session.activity)) return true;
-    if (ERROR_SESSION_STATES.has(session.status) || ERROR_SESSION_STATES.has(session.activity)) return true;
-    if (ACTIVE_SESSION_STATES.has(session.status) || ACTIVE_SESSION_STATES.has(session.activity)) return true;
-    if (isReasonAnError(session.lastTurnReason)) return true;
     const hint = activityById.get(session.id);
+    const result = classifyPetSession(session, null, hint);
+    if (result.approvals?.length || result.phase !== "idle") return true;
     if (hint && nowMs - hint.lastActivityMs < 5 * 60 * 1000) return true;
     const activeId = typeof ctx?.activeSessionId === "function" ? ctx.activeSessionId() : "";
     if (activeId && session.id === activeId) return true;
@@ -2302,11 +2464,29 @@ export async function activate(ctx) {
     for (const id of viewCache.keys()) {
       if (!liveIds.has(id)) viewCache.delete(id);
     }
+    for (const id of activityById.keys()) {
+      if (!liveIds.has(id)) activityById.delete(id);
+    }
 
-    const candidates = normalized
-      .filter(s => shouldFetchSessionView(s, nowMs))
-      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-      .slice(0, MAX_VIEW_CANDIDATES);
+    const forced = forceViews ? normalized.filter(session => {
+      const view = viewCache.get(session.id)?.view;
+      if (!view || session.archived) return false;
+      const cachedSession = normalizeSessionItem({ ...view.session, id: session.id });
+      const result = classifyPetSession(cachedSession, view);
+      return Array.isArray(view.approvals) && view.approvals.some(approval => approval?.id)
+        || result.approvals?.length || result.phase === "running" || result.phase === "background";
+    }) : [];
+    const forcedIds = new Set(forced.map(session => session.id));
+    for (const session of normalized) {
+      if (session.pendingCleared) activityById.get(session.id)?.pending.clear();
+    }
+    const candidates = [
+      ...forced,
+      ...normalized
+        .filter(session => !forcedIds.has(session.id) && shouldFetchSessionView(session, nowMs))
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+        .slice(0, Math.max(0, MAX_VIEW_CANDIDATES - forced.length)),
+    ];
 
     await Promise.all(
       candidates.map(async session => {
@@ -2322,9 +2502,10 @@ export async function activate(ctx) {
         ) {
           return;
         }
+        const viewRevision = hint?.viewRevision || 0;
         try {
           const view = await ctx.core.request("sessions.view", { id: session.id });
-          if (disposed || seq !== refreshSeq) return;
+          if (disposed || seq !== refreshSeq || viewRevision !== (activityById.get(session.id)?.viewRevision || 0)) return;
           viewCache.set(session.id, {
             view,
             fetchedAt: Date.now(),
@@ -2367,54 +2548,122 @@ export async function activate(ctx) {
     startAnimationLoop();
   }
 
+  function sessionActivityHint(sessionId, now) {
+    if (!activityById.has(sessionId)) {
+      activityById.set(sessionId, { lastActivityMs: now, lastError: "", pending: new Map(), endedInteractions: new Set(), viewRevision: 0 });
+    }
+    const hint = activityById.get(sessionId);
+    hint.lastActivityMs = now;
+    return hint;
+  }
+
+  function invalidateSessionView(sessionId, hint) {
+    viewCache.delete(sessionId);
+    hint.viewRevision++;
+  }
+
+  function endSessionInteractions(sessionId, hint, interactionId) {
+    if (interactionId) {
+      hint.endedInteractions.add(interactionId);
+      hint.pending.delete(interactionId);
+    } else {
+      const approvals = viewCache.get(sessionId)?.view?.approvals;
+      for (const approval of Array.isArray(approvals) ? approvals : []) {
+        if (approval?.id) hint.endedInteractions.add(approval.id);
+      }
+      for (const id of hint.pending.keys()) hint.endedInteractions.add(id);
+      hint.pending.clear();
+    }
+    invalidateSessionView(sessionId, hint);
+  }
+
+  function finishSessionTurn(sessionId, hint, now, reason) {
+    endSessionInteractions(sessionId, hint);
+    hint.turnEndedMs = now;
+    hint.lastError = reason;
+  }
+
   function handleActivityEvent(event) {
     if (!canLinkSessions() || !event || typeof event !== "object") return;
+    const now = Date.now();
     if (event.session?.id) {
-      const session = event.session;
+      const session = { ...event.session, phase: firstNonEmptyString(event.session.phase, event.phase) };
       const sid = session.id;
+      const latestTurn = Array.isArray(event.turns) ? event.turns.at(-1) : null;
+      const turnStartedMs = parseTimestampMs(latestTurn?.started_at ?? latestTurn?.startedAt);
+      const turnEndedMs = parseTimestampMs(latestTurn?.ended_at ?? latestTurn?.endedAt);
       const signature = JSON.stringify([
-        sid, session.title, session.status, session.activity, session.busy, session.main_turn_active,
-        session.pending_interaction, session.last_turn_reason, event.turnsError,
+        sid, session.title, session.phase, session.status, session.activity, session.busy, session.main_turn_active,
+        session.pending_interaction, session.last_turn_reason, event.turnsError, turnStartedMs, turnEndedMs,
         Array.isArray(event.approvals) ? event.approvals.map(item => [item?.id, item?.toolName]) : null,
       ]);
       if (signature === sessionSignatures.get(sid)) return;
       sessionSignatures.set(sid, signature);
+
+      const hint = sessionActivityHint(sid, now);
+      const previous = latestSessions.find(item => item.id === sid);
+      const oldView = viewCache.get(sid)?.view;
+      const current = normalizeSessionItem(session);
+      // Core 0.2.16 publishes snapshots on session:<id> and can leave status stale after a turn.
+      const turnsError = firstNonEmptyString(event.turnsError);
+      const newError = turnsError && turnsError !== hint.viewError;
+      const explicitIdle = !current.busy && !current.mainTurnActive && (current.activity === "idle" || current.status === "idle");
+      const stopped = explicitIdle && !current.hasPendingInteraction && !event.approvals?.length
+        && (turnEndedMs > (hint.turnEndedMs || 0) || previous?.busy || previous?.main_turn_active);
+      if (current.mainTurnActive && turnStartedMs > (hint.turnStartedMs || 0) && turnStartedMs > (hint.turnEndedMs || 0)) {
+        hint.turnStartedMs = turnStartedMs;
+        hint.turnEndedMs = 0;
+        hint.lastError = "";
+        hint.ignoredTurnsError = hint.viewError;
+        hint.endedInteractions.clear();
+      }
+      hint.viewError = turnsError;
+      if (stopped || newError) {
+        finishSessionTurn(sid, hint, now, firstNonEmptyString(turnsError, latestTurn?.error?.message, latestTurn?.error?.code));
+        scheduleSessionRefresh();
+      } else if (current.pendingCleared && (oldView?.approvals?.length || hint.pending.size)) {
+        endSessionInteractions(sid, hint);
+        scheduleSessionRefresh();
+      } else {
+        if (Array.isArray(event.approvals)) hint.pending.clear();
+        viewCache.set(sid, { view: event, fetchedAt: now, updatedAtMs: current.updatedAtMs });
+      }
       latestSessions = [...latestSessions.filter(item => item.id !== sid), session];
-      const hint = activityById.get(sid);
-      if (hint && Array.isArray(event.approvals)) hint.pending.clear();
-      viewCache.set(sid, { view: event, fetchedAt: Date.now(), updatedAtMs: parseTimestampMs(session.updated_at) });
       updateSummary();
       return;
     }
     const sessionId = firstNonEmptyString(event.session_id, event.sessionId);
     const type = firstNonEmptyString(event.type);
     const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
-    const now = Date.now();
-    if (!["turn.started", "turn.ended", "turns.failed", "interaction.pending", "interaction.ended"].includes(type)) return;
+    if (!sessionId || !["turn.started", "turn.ended", "turns.failed", "interaction.pending", "interaction.ended"].includes(type)) return;
 
-    if (sessionId) {
-      let hint = activityById.get(sessionId);
-      if (!hint) {
-        hint = { lastActivityMs: now, lastError: "", pending: new Map() };
-        activityById.set(sessionId, hint);
+    const hint = sessionActivityHint(sessionId, now);
+    if (type === "turn.started") {
+      hint.turnStartedMs = now;
+      hint.turnEndedMs = 0;
+      hint.lastError = "";
+      hint.ignoredTurnsError = hint.viewError;
+      hint.endedInteractions.clear();
+    } else if (type === "turn.ended" || type === "turns.failed") {
+      const reason = type === "turns.failed"
+        ? (payload.code ? `回合异常（${payload.code}）` : "回合异常中断")
+        : (payload.state === "failed" ? (payload.errorCode ? `回合失败（${payload.errorCode}）` : "回合执行失败") : "");
+      finishSessionTurn(sessionId, hint, now, reason);
+      updateSummary();
+    } else if (type === "interaction.pending" && payload.interactionId) {
+      const id = String(payload.interactionId);
+      if (!hint.endedInteractions.has(id)) {
+        hint.pending.set(id, { toolName: payload.toolName || "待审批操作" });
       }
-      hint.lastActivityMs = now;
-      if (type === "turn.started") {
-        hint.lastError = "";
-      } else if (type === "turn.ended") {
-        hint.lastError = payload.state === "failed"
-          ? (payload.errorCode ? `回合失败（${payload.errorCode}）` : "回合执行失败")
-          : "";
-      } else if (type === "turns.failed") {
-        hint.lastError = payload.code ? `回合异常（${payload.code}）` : "回合异常中断";
-      } else if (type === "interaction.pending" && payload.interactionId) {
-        hint.pending.set(String(payload.interactionId), {
-          toolName: payload.toolName || "待审批操作",
-          sinceMs: now,
-        });
-      } else if (type === "interaction.ended" && payload.interactionId) {
-        hint.pending.delete(String(payload.interactionId));
-      }
+    } else if (type === "interaction.ended") {
+      const id = firstNonEmptyString(payload.interactionId);
+      endSessionInteractions(sessionId, hint, id);
+      latestSessions = latestSessions.map(session => {
+        if (session.id !== sessionId) return session;
+        const pending = parsePendingInteraction(session.pending_interaction, session.pendingInteraction);
+        return !id || !pending.id || pending.id === id ? { ...session, pending_interaction: "none" } : session;
+      });
+      updateSummary();
     }
 
     scheduleSessionRefresh(type === "interaction.pending" || type === "interaction.ended");
@@ -2466,18 +2715,34 @@ export async function activate(ctx) {
     });
   }
 
+  function getFloatingDisplayAction() {
+    const live = getCurrentAction();
+    if (state.dragging || live === "approve" || live === "error") return live;
+    if (state.tempOverride && Date.now() < state.tempOverride.until) return live;
+    if (state.panelPreviewAction) return state.panelPreviewAction;
+    return live;
+  }
+
+  function resolveAnimationFps(action) {
+    if (state.activeSource.type === "blob" && state.activeSource.blobId) {
+      return clamp(getActiveSheetConfig(state.activeSource.blobId)?.fps || 8, 1, 24);
+    }
+    const kind = normalizeBuiltinAction(action, state.facing).kind;
+    if (kind === "run" || kind === "jump" || kind === "happy" || kind === "wave") return 7;
+    if (kind === "approve" || kind === "error" || kind === "work" || kind === "review" || kind === "look") return 5;
+    if (kind === "sleep") return 2;
+    return 3;
+  }
+
   function renderAllCanvases() {
     if (disposed) return;
-    const action = getCurrentAction();
+    const floatingAction = getFloatingDisplayAction();
+    const previewAction = state.panelPreviewAction || getCurrentAction();
     if (floatingCanvas && state.settings.visible) {
-      drawPetOnCanvas(floatingCanvas, getPetPixelSize(), action, floatingScheme);
+      drawPetOnCanvas(floatingCanvas, getPetPixelSize(), floatingAction, floatingScheme);
     }
     for (const item of previewCanvases) {
-      if (!item.canvas.isConnected) {
-        previewCanvases.delete(item);
-        continue;
-      }
-      const previewAction = state.panelPreviewAction || action;
+      if (!item.canvas.isConnected) continue;
       drawPetOnCanvas(item.canvas, item.size, previewAction, item.getScheme());
     }
   }
@@ -2561,6 +2826,8 @@ export async function activate(ctx) {
   }
 
   function stopAnimationLoop() {
+    clearTrackedTimeout(animTimer);
+    animTimer = null;
     clearTrackedTimeout(patrolTimer);
     patrolTimer = null;
     if (rafId) {
@@ -2583,55 +2850,89 @@ export async function activate(ctx) {
     renderAllCanvases();
     if (reducedMotion) return;
 
-    const shouldAnimate = () => hasVisibleSurface() && (
-      !["idle", "sleep"].includes(getCurrentAction()) || Boolean(state.panelPreviewAction)
+    const needsWalkRaf = () => Boolean(
+      state.settings.visible
+      && floatingCanvas?.isConnected
+      && state.settings.patrolEnabled
+      && !state.panelPreviewAction
+      && state.patrolMode === "walk",
     );
-    if (!shouldAnimate() && (!state.settings.patrolEnabled || !state.settings.visible || !floatingCanvas?.isConnected)) return;
 
-    state.lastTickAt = performance.now();
-    state.lastFrameStepAt = state.lastTickAt;
-
-    const tick = now => {
-      if (disposed) return;
-      rafId = 0;
-      if (!hasVisibleSurface()) return;
-
-      const dtSec = clamp((now - state.lastTickAt) / 1000, 0, 0.1);
-      state.lastTickAt = now;
-
-      const moved = stepPatrol(Date.now(), dtSec);
-      if (moved) notifyFloating();
-
-      let fps = 6;
-      if (state.activeSource.type === "blob" && state.activeSource.blobId) {
-        fps = getActiveSheetConfig(state.activeSource.blobId)?.fps || 8;
-      } else {
-        const act = getCurrentAction();
-        fps = act === "walk" || act === "run" || act === "approve" || act === "happy" ? 6 : (act === "sleep" ? 2.5 : 4);
+    const schedulePatrolWake = () => {
+      clearTrackedTimeout(patrolTimer);
+      patrolTimer = null;
+      if (!state.settings.patrolEnabled || !floatingCanvas?.isConnected || !state.settings.visible || state.dragging || state.panelPreviewAction) {
+        return;
       }
-
-      const frameIntervalMs = 1000 / clamp(fps, 1, 24);
-      if (now - state.lastFrameStepAt >= frameIntervalMs) {
-        state.lastFrameStepAt = now;
-        state.animFrame = (state.animFrame + 1) % 1024;
-        renderAllCanvases();
-      }
-
-      if (shouldAnimate()) rafId = requestAnimationFrame(tick);
-      else schedulePatrol();
-    };
-
-    function schedulePatrol() {
-      if (!state.settings.patrolEnabled || !floatingCanvas?.isConnected || !state.settings.visible || state.dragging) return;
+      const delay = Math.max(250, Math.min(30000, state.patrolNextSwitchAt - Date.now()));
       patrolTimer = scheduleTimeout(() => {
         patrolTimer = null;
-        state.lastTickAt = performance.now();
-        rafId = requestAnimationFrame(tick);
-      }, Math.max(100, state.patrolNextSwitchAt - Date.now()));
+        if (disposed || !hasVisibleSurface() || reducedMotion) return;
+        const moved = stepPatrol(Date.now(), 0.05);
+        if (moved) notifyFloating();
+        renderAllCanvases();
+        startAnimationLoop();
+      }, delay);
+    };
+
+    const scheduleFrameStep = () => {
+      clearTrackedTimeout(animTimer);
+      animTimer = null;
+      if (disposed || !hasVisibleSurface() || reducedMotion) return;
+      const activeAction = state.panelPreviewAction || getFloatingDisplayAction();
+      const fps = resolveAnimationFps(activeAction);
+      const frameIntervalMs = Math.max(42, Math.round(1000 / fps));
+      animTimer = scheduleTimeout(() => {
+        animTimer = null;
+        if (disposed || !hasVisibleSurface() || reducedMotion) return;
+        state.animFrame = (state.animFrame + 1) % 1024;
+        renderAllCanvases();
+        if (needsWalkRaf()) {
+          startAnimationLoop();
+        } else {
+          scheduleFrameStep();
+        }
+      }, frameIntervalMs);
+    };
+
+    if (needsWalkRaf()) {
+      state.lastTickAt = performance.now();
+      state.lastFrameStepAt = state.lastTickAt;
+
+      const tick = now => {
+        if (disposed) return;
+        rafId = 0;
+        if (!hasVisibleSurface() || reducedMotion) return;
+
+        const dtSec = clamp((now - state.lastTickAt) / 1000, 0, 0.1);
+        state.lastTickAt = now;
+
+        const moved = stepPatrol(Date.now(), dtSec);
+        if (moved) notifyFloating();
+
+        const fps = resolveAnimationFps(state.panelPreviewAction || getFloatingDisplayAction());
+        const frameIntervalMs = 1000 / fps;
+        if (now - state.lastFrameStepAt >= frameIntervalMs) {
+          state.lastFrameStepAt = now;
+          state.animFrame = (state.animFrame + 1) % 1024;
+          renderAllCanvases();
+        }
+
+        if (needsWalkRaf()) {
+          rafId = requestAnimationFrame(tick);
+        } else {
+          renderAllCanvases();
+          scheduleFrameStep();
+          schedulePatrolWake();
+        }
+      };
+
+      rafId = requestAnimationFrame(tick);
+      return;
     }
 
-    if (shouldAnimate()) rafId = requestAnimationFrame(tick);
-    else schedulePatrol();
+    scheduleFrameStep();
+    schedulePatrolWake();
   }
 
   /* ------------------------------------------------------------------------ */
@@ -2865,22 +3166,19 @@ export async function activate(ctx) {
         return;
       }
 
-      // Click / Double-click interaction
+      // Single click triggers immediate playful reaction (or opens urgent session); double-click celebrates.
       const now = Date.now();
       if (now - lastClickAt <= 320) {
         lastClickAt = 0;
-        const phrases = [
-          "干得漂亮，继续加油！",
-          "摸摸头～状态满格！",
-          "需要我盯着待审批吗？",
-          "我在角落陪你写代码～",
-        ];
-        const msg = state.sessions.running.length > 0
-          ? `${state.sessions.running.length} 个会话正在专注推进～`
-          : phrases[Math.floor(Math.random() * phrases.length)];
-        triggerTempAction("happy", msg, 2000);
+        triggerPlayfulInteraction(true);
       } else {
         lastClickAt = now;
+        const bubble = getCurrentBubble();
+        if (bubble?.sessionId) {
+          void openSessionById(bubble.sessionId);
+        } else {
+          triggerPlayfulInteraction(false);
+        }
       }
     };
 
@@ -2942,18 +3240,18 @@ export async function activate(ctx) {
       bodyBtn.style.width = `${size}px`;
       bodyBtn.style.height = `${size}px`;
 
-      const action = getCurrentAction();
+      const action = getFloatingDisplayAction();
       const actionText = ACTION_LABELS[action] || "待机";
       const approvalCount = state.sessions.approvals.length;
       bodyBtn.setAttribute(
         "aria-label",
         approvalCount > 0
-          ? `桌面宠物：${approvalCount} 个待审批，按回车跳转会话，可拖拽移动`
-          : `桌面宠物（${actionText}），双击互动，拖拽可移动位置`,
+          ? `桌面宠物：${approvalCount} 个待审批，点击或按回车跳转对话，可拖拽移动`
+          : `桌面宠物（${actionText}），单击互动，拖拽可移动位置`,
       );
       bodyBtn.title = approvalCount > 0
-        ? `${approvalCount} 个待审批 · 点击上方气泡前往会话`
-        : `桌面宠物 · ${actionText}（拖拽移动 / 双击互动）`;
+        ? `${approvalCount} 个待审批 · 点击前往对话`
+        : `桌面宠物 · ${actionText}（单击互动 / 拖拽移动）`;
 
       statusDot.className = "pet-status-dot";
       if (state.settings.linkSessions) {
@@ -3071,13 +3369,6 @@ export async function activate(ctx) {
     const batchThumbLoadedIds = new Set();
     const MANUAL_THUMB_BATCH = 6;
 
-    const stopTheme = observeHostTheme(ctx, host, scheme => {
-      panelScheme = scheme;
-      host.setAttribute("data-scheme", scheme);
-      renderAllCanvases();
-      draw();
-    });
-
     function buildThumbCanvas(blobId) {
       const c = doc.createElement("canvas");
       const dpr = Math.max(1, Math.min(2, typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1));
@@ -3169,17 +3460,27 @@ export async function activate(ctx) {
         ? `${activeCfg.spec === "codex-11" ? "11 行扩展图包" : (activeCfg.spec === "codex-9" ? "9 行标准图包" : `自定义 ${activeCfg.rows} 行`)} · ${activeCfg.cols} 帧/行 · ${activeCfg.fps} FPS${activeThumb?.origWidth ? ` · ${activeThumb.origWidth}×${activeThumb.origHeight}` : ""}`
         : "默认像素小宠 · 自动适配深浅色主题";
 
-      const actionKeys = activeCfg && (activeCfg.spec === "codex-11" || activeCfg.rows >= 11)
-        ? CODEX_11_ROWS
-        : CODEX_9_ROWS;
+      const actionKeys = activeCfg
+        ? ((activeCfg.spec === "codex-11" || activeCfg.rows >= 11) ? CODEX_11_ROWS : CODEX_9_ROWS)
+        : [...CODEX_9_ROWS, "sleep"];
+
+      const activePreviewLabel = state.panelPreviewAction
+        ? (ACTION_LABELS[state.panelPreviewAction] || state.panelPreviewAction)
+        : "";
 
       previewCard.replaceChildren(
         el(doc, "div", { class: "pet-card-head" }, [
           el(doc, "h3", { class: "pet-card-title", text: "当前形象与动作预览" }),
-          el(doc, "span", {
-            class: "pet-badge",
-            text: reducedMotion ? "减少动效" : "流畅动画",
-          }),
+          el(doc, "button", {
+            type: "button",
+            class: `pet-motion-toggle${reducedMotion ? "" : " is-smooth"}`,
+            "aria-pressed": String(!reducedMotion),
+            title: reducedMotion ? "当前为静态省电模式，点击开启流畅动画" : "当前为流畅动画模式，点击切换静态省电",
+            onClick: () => void toggleMotionMode(),
+          }, [
+            el(doc, "span", { class: "pet-motion-dot", "aria-hidden": "true" }),
+            reducedMotion ? "省电静态" : "流畅动画",
+          ]),
         ]),
         el(doc, "div", { class: "pet-preview-row" }, [
           el(doc, "div", { class: "pet-preview-box" }, [previewCanvas]),
@@ -3193,7 +3494,10 @@ export async function activate(ctx) {
               el(doc, "button", {
                 type: "button",
                 class: "pet-btn is-xs",
-                onClick: () => triggerTempAction("happy", "互动开心！", 2000),
+                onClick: () => {
+                  state.panelPreviewAction = "";
+                  triggerPlayfulInteraction(false);
+                },
               }, [svgIcon(doc, SPARKLE_ICON_PATH, 12), "互动一下"]),
               activeBlob
                 ? el(doc, "button", {
@@ -3212,26 +3516,43 @@ export async function activate(ctx) {
             ]),
           ]),
         ]),
-        el(doc, "div", { class: "pet-sub", text: "点下面的状态按钮预览小宠动作：" }),
+        el(doc, "div", { class: "pet-preview-hint" }, [
+          el(doc, "span", {
+            text: activePreviewLabel
+              ? `正在演示「${activePreviewLabel}」${state.settings.visible ? "（已同步到悬浮小宠）" : ""}`
+              : "点下面任意动作立即预览（关闭面板后自动恢复实时状态）：",
+          }),
+        ]),
         el(doc, "div", { class: "pet-chip-row" }, [
           el(doc, "button", {
             type: "button",
             class: `pet-chip${state.panelPreviewAction === "" ? " is-active" : ""}`,
+            "aria-pressed": String(state.panelPreviewAction === ""),
             text: "跟随实时",
             onClick: () => {
               state.panelPreviewAction = "";
               draw();
+              notifyFloating();
               startAnimationLoop();
             },
           }),
           ...actionKeys.map(act => el(doc, "button", {
             type: "button",
             class: `pet-chip${state.panelPreviewAction === act ? " is-active" : ""}`,
+            "aria-pressed": String(state.panelPreviewAction === act),
             text: ACTION_LABELS[act] || act,
             onClick: () => {
               state.panelPreviewAction = act;
               state.animFrame = 0;
+              if (act === "run-left") state.facing = -1;
+              else if (act === "run-right") state.facing = 1;
+              if (reducedMotion) {
+                state.motionMode = "smooth";
+                syncReducedMotionFlag();
+                void saveSettingKey(STORAGE_KEYS.motionMode, "smooth");
+              }
               draw();
+              notifyFloating();
               startAnimationLoop();
             },
           })),
@@ -3339,17 +3660,50 @@ export async function activate(ctx) {
         sessionBarChildren.push(el(doc, "div", { class: "pet-session-list" }, attentionRows));
       }
 
+      const makeSwitchRow = (label, checked, onToggle) => el(doc, "div", { class: "pet-pref-row" }, [
+        el(doc, "span", { text: label }),
+        el(doc, "button", {
+          type: "button",
+          role: "switch",
+          "aria-checked": String(checked),
+          "aria-label": label,
+          class: `pet-switch${checked ? " is-on" : ""}`,
+          onClick: onToggle,
+        }, [el(doc, "span", { class: "pet-switch-thumb", "aria-hidden": "true" })]),
+      ]);
+
+      const sizeChoices = [
+        { value: "sm", label: "小" },
+        { value: "md", label: "中" },
+        { value: "lg", label: "大" },
+      ];
+
       behaviorCard.replaceChildren(
         el(doc, "div", { class: "pet-card-head" }, [
-          el(doc, "h3", { class: "pet-card-title", text: "会话联动" }),
+          el(doc, "h3", { class: "pet-card-title", text: "状态联动与快捷设置" }),
           ctx.ui?.openSettings ? el(doc, "button", {
             type: "button",
-            class: "pet-btn is-xs",
-            text: "打开插件设置",
+            class: "pet-btn is-xs is-ghost",
+            text: "更多设置",
             onClick: () => void ctx.ui.openSettings("plugins"),
           }) : null,
         ]),
         el(doc, "div", { class: "pet-session-bar" }, sessionBarChildren),
+        el(doc, "div", { class: "pet-quick-prefs" }, [
+          el(doc, "div", { class: "pet-pref-row" }, [
+            el(doc, "span", { text: "显示尺寸" }),
+            el(doc, "div", { class: "pet-seg", role: "group", "aria-label": "宠物显示尺寸" }, sizeChoices.map(opt => el(doc, "button", {
+              type: "button",
+              class: `pet-seg-btn${state.settings.size === opt.value ? " is-active" : ""}`,
+              "aria-pressed": String(state.settings.size === opt.value),
+              text: opt.label,
+              onClick: () => void updateSettings({ size: opt.value }),
+            }))),
+          ]),
+          makeSwitchRow("拖拽后自动贴边停靠", state.settings.dockToEdge, () => void updateSettings({ dockToEdge: !state.settings.dockToEdge })),
+          makeSwitchRow("跟着对话状态做表情", state.settings.linkSessions, () => void updateSettings({ linkSessions: !state.settings.linkSessions })),
+          makeSwitchRow("空闲时轻缓巡逻与打盹", state.settings.patrolEnabled, () => void updateSettings({ patrolEnabled: !state.settings.patrolEnabled })),
+        ]),
       );
 
       // Sprite sheet import, quota & library card
@@ -3656,7 +4010,7 @@ export async function activate(ctx) {
             : null,
         ];
 
-        libraryCard.replaceChildren(
+        libraryCard.replaceChildren(...[
           el(doc, "div", { class: "pet-card-head" }, [
             el(doc, "h3", { class: "pet-card-title", text: "已导入的宠物形象" }),
             el(doc, "button", {
@@ -3682,30 +4036,44 @@ export async function activate(ctx) {
           dropzone,
           tuningNode,
           el(doc, "div", { class: "pet-lib-list" }, libItems),
-        );
+        ].filter(Boolean));
       }
 
       renderAllCanvases();
     }
 
-    previewEntry.visible = typeof IntersectionObserver !== "function";
+    previewEntry.visible = Boolean(host.isConnected && !host.closest?.("[hidden]"));
     const visibility = typeof IntersectionObserver === "function" ? new IntersectionObserver(([entry]) => {
-      previewEntry.visible = entry.isIntersecting;
+      previewEntry.visible = Boolean(entry?.isIntersecting);
+      if (!previewEntry.visible && state.panelPreviewAction && previewCanvases.size <= 1) {
+        state.panelPreviewAction = "";
+        notifyFloating();
+      }
       startAnimationLoop();
     }) : null;
     visibility?.observe(host);
     panelRenderers.add(draw);
-    draw();
+    const stopTheme = observeHostTheme(ctx, host, scheme => {
+      panelScheme = scheme;
+      host.setAttribute("data-scheme", scheme);
+      draw();
+    });
     startAnimationLoop();
 
     return () => {
       visibility?.disconnect();
       panelRenderers.delete(draw);
       previewCanvases.delete(previewEntry);
+      if (previewCanvases.size === 0 && state.panelPreviewAction) {
+        state.panelPreviewAction = "";
+        notifyFloating();
+      }
       stopTheme();
       host.remove();
       if (!state.settings.visible && previewCanvases.size === 0) {
         stopAnimationLoop();
+      } else {
+        startAnimationLoop();
       }
     };
   }
@@ -3717,10 +4085,12 @@ export async function activate(ctx) {
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     try {
       motionMediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-      reducedMotion = Boolean(motionMediaQuery.matches);
+      systemReducedMotion = Boolean(motionMediaQuery.matches);
+      syncReducedMotionFlag();
       onMotionChange = e => {
         if (disposed) return;
-        reducedMotion = Boolean(e.matches);
+        systemReducedMotion = Boolean(e.matches);
+        syncReducedMotionFlag();
         if (reducedMotion && state.patrolMode === "walk") {
           state.patrolMode = "idle";
         }
@@ -3729,7 +4099,8 @@ export async function activate(ctx) {
       };
       motionMediaQuery.addEventListener?.("change", onMotionChange);
     } catch {
-      reducedMotion = false;
+      systemReducedMotion = false;
+      syncReducedMotionFlag();
     }
   }
 
@@ -3748,6 +4119,7 @@ export async function activate(ctx) {
       STORAGE_KEYS.dockToEdge,
       STORAGE_KEYS.linkSessions,
       STORAGE_KEYS.patrolEnabled,
+      STORAGE_KEYS.motionMode,
     ];
     void Promise.all(settingKeys.map(k => ctx.storage.get(k).catch(() => undefined))).then(vals => {
       if (disposed) return;
@@ -3759,6 +4131,13 @@ export async function activate(ctx) {
         linkSessions: vals[3],
         patrolEnabled: vals[4],
       });
+      if (vals[5] === "smooth" || vals[5] === "reduced" || vals[5] === "auto") {
+        state.motionMode = vals[5];
+      }
+      syncReducedMotionFlag();
+      if (reducedMotion && state.patrolMode === "walk") {
+        state.patrolMode = "idle";
+      }
       state.position = clampPosition(state.position);
       if (prevLink !== state.settings.linkSessions || linkingVisible !== canLinkSessions()) syncSessionVisibility();
       notifyAllUI();

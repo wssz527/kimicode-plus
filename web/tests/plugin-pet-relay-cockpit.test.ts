@@ -1,0 +1,646 @@
+import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
+import { test, type TestContext } from "node:test";
+import { FakeDocument, type FakeElement } from "./helpers/fake-dom.js";
+
+const petUrl = new URL("../../../../plugins/pet/renderer.js", import.meta.url).href;
+const relayUrl = new URL("../../../../plugins/relay/renderer.js", import.meta.url).href;
+const cockpitUrl = new URL("../../../../plugins/cockpit/renderer.js", import.meta.url).href;
+
+const pet = await import(petUrl) as {
+  CODEX_9_ROWS: readonly string[];
+  COMMAND_TOGGLE: string;
+  classifySessionSummary(opts: Record<string, unknown>): { approvals: unknown[]; errors: unknown[]; running: unknown[] };
+  normalizeBuiltinAction(action?: string, facing?: number): { kind: string; facing: number };
+  drawBuiltinPet(ctx2d: unknown, width: number, height: number, opts?: Record<string, unknown>): void;
+  resolveActionRow(action: string, config: Record<string, unknown>, facing?: number): number;
+  drawSpriteFrame(ctx2d: unknown, width: number, height: number, sheetSource: unknown, opts?: Record<string, unknown>): void;
+  activate(ctx: unknown): Promise<{ status: string; dispose(): void }>;
+};
+
+const relay = await import(relayUrl) as {
+  EXAMPLE_GOALS: Array<{ id: string; label: string; templateId: string; goal: string }>;
+  BUILTIN_TEMPLATES: Array<{ id: string; name: string; stages: Array<{ id: string; name: string }> }>;
+  activate(ctx: unknown): Promise<{ status: string }>;
+};
+
+const cockpit = await import(cockpitUrl) as {
+  activate(ctx: unknown): Promise<{ dispose(): void }>;
+  classifyCockpitSessions(opts: Record<string, unknown>): {
+    approvals: Array<{ sessionId: string }>;
+    stalledOrError: Array<{ sessionId: string }>;
+    running: Array<{ sessionId: string; isBackground?: boolean }>;
+    recentIdle: Array<{ sessionId: string; sessionTitle: string; updatedAtMs: number }>;
+    scannedCount: number;
+  };
+};
+
+function createRecordingCanvasContext() {
+  const ops: string[] = [];
+  let fillStyle = "";
+  return {
+    ops,
+    imageSmoothingEnabled: true,
+    get fillStyle() { return fillStyle; },
+    set fillStyle(v: string) { fillStyle = v; },
+    clearRect(x: number, y: number, w: number, h: number) { ops.push(`clear:${x},${y},${w},${h}`); },
+    fillRect(x: number, y: number, w: number, h: number) { ops.push(`rect:${fillStyle}:${x},${y},${w},${h}`); },
+    save() { ops.push("save"); },
+    restore() { ops.push("restore"); },
+    translate(x: number, y: number) { ops.push(`translate:${Math.round(x)},${Math.round(y)}`); },
+    scale(x: number, y: number) { ops.push(`scale:${x},${y}`); },
+    drawImage(_src: unknown, sx: number, sy: number, sw: number, sh: number) {
+      ops.push(`draw:${Math.round(sx)},${Math.round(sy)},${Math.round(sw)},${Math.round(sh)}`);
+    },
+  };
+}
+
+test("pet builtin renderer animates every Codex 9-row action and sleep with distinct frames", () => {
+  const actions = [...pet.CODEX_9_ROWS, "sleep"];
+  const idleFrame0 = createRecordingCanvasContext();
+  pet.drawBuiltinPet(idleFrame0, 64, 64, { action: "idle", frame: 0, facing: 1 });
+  const idleSig = idleFrame0.ops.join("|");
+
+  for (const act of actions) {
+    const f0 = createRecordingCanvasContext();
+    const f1 = createRecordingCanvasContext();
+    const f2 = createRecordingCanvasContext();
+    const f4 = createRecordingCanvasContext();
+    pet.drawBuiltinPet(f0, 64, 64, { action: act, frame: 0, facing: 1 });
+    pet.drawBuiltinPet(f1, 64, 64, { action: act, frame: 1, facing: 1 });
+    pet.drawBuiltinPet(f2, 64, 64, { action: act, frame: 2, facing: 1 });
+    pet.drawBuiltinPet(f4, 64, 64, { action: act, frame: 4, facing: 1 });
+
+    const uniqueFrames = new Set([f0.ops.join("|"), f1.ops.join("|"), f2.ops.join("|"), f4.ops.join("|")]);
+    assert.ok(uniqueFrames.size >= 2, `action "${act}" should animate across frames`);
+    if (act !== "idle") {
+      assert.notEqual(f0.ops.join("|"), idleSig, `action "${act}" should visually differ from idle`);
+    }
+  }
+
+  assert.deepEqual(pet.normalizeBuiltinAction("run-right", -1), { kind: "run", facing: 1 });
+  assert.deepEqual(pet.normalizeBuiltinAction("run-left", 1), { kind: "run", facing: -1 });
+  assert.equal(pet.normalizeBuiltinAction("wave", 1).kind, "wave");
+  assert.equal(pet.normalizeBuiltinAction("jump", 1).kind, "jump");
+  assert.equal(pet.normalizeBuiltinAction("fail", 1).kind, "error");
+  assert.equal(pet.normalizeBuiltinAction("wait", 1).kind, "approve");
+  assert.equal(pet.normalizeBuiltinAction("review", 1).kind, "review");
+});
+
+test("pet sprite sheet honors explicit run-left/run-right rows without double-flipping", () => {
+  const cfg = { spec: "codex-9", rows: 9, cols: 8, fps: 8 };
+  assert.equal(pet.resolveActionRow("run-left", cfg, 1), 2);
+  assert.equal(pet.resolveActionRow("run-right", cfg, -1), 1);
+
+  const sheet = { width: 256, height: 288 };
+  const ctxLeft = createRecordingCanvasContext();
+  pet.drawSpriteFrame(ctxLeft, 64, 64, sheet, { action: "run-left", frame: 0, facing: -1, config: cfg });
+  assert.ok(!ctxLeft.ops.includes("scale:-1,1"), "dedicated codex run-left row must not be mirrored horizontally");
+  assert.ok(ctxLeft.ops.some(op => op.startsWith("draw:0,64,")), "run-left must sample row index 2");
+
+  const ctxRight = createRecordingCanvasContext();
+  pet.drawSpriteFrame(ctxRight, 64, 64, sheet, { action: "run-right", frame: 0, facing: -1, config: cfg });
+  assert.ok(!ctxRight.ops.includes("scale:-1,1"), "explicit run-right preview must not be mirrored");
+  assert.ok(ctxRight.ops.some(op => op.startsWith("draw:0,32,")), "run-right must sample row index 1");
+});
+
+test("relay ships onboarding examples, renders guide and collapsible advanced section", async () => {
+  assert.ok(relay.EXAMPLE_GOALS.length >= 3);
+  for (const ex of relay.EXAMPLE_GOALS) {
+    assert.ok(
+      relay.BUILTIN_TEMPLATES.some(t => t.id === ex.templateId),
+      `example ${ex.id} must reference a valid builtin template`,
+    );
+  }
+
+  class RelayDocument extends FakeDocument {
+    createTextNode(text: string) {
+      const node = this.createElement("span");
+      node.textContent = text;
+      return node;
+    }
+    createElementNS(_ns: string, tag: string) {
+      return this.createElement(tag);
+    }
+  }
+  const doc = new RelayDocument();
+  const storage = new Map<string, unknown>();
+  let mountedRender = null as ((el: unknown) => (() => void) | void) | null;
+  let openMain = null as (() => void) | null;
+  const cleanups: Array<() => void> = [];
+
+  await relay.activate({
+    plugin: { id: "kimicode-plus.relay", surface: "main" },
+    storage: {
+      async get(k: string) { return storage.get(k); },
+      async set(k: string, v: unknown) { storage.set(k, v); },
+      async delete(k: string) { storage.delete(k); },
+    },
+    models: {
+      async list() { return [{ id: "kimi-k2", name: "Kimi K2" }]; },
+    },
+    core: {
+      async request(method: string) {
+        if (method === "sessions.list") return { items: [{ id: "s1", title: "Demo", cwd: "/tmp/demo" }] };
+        return {};
+      },
+    },
+    sessions: { activeId: () => "s1" },
+    ui: { theme: () => ({ scheme: "light" }), onThemeChange: () => ({ dispose() {} }) },
+    sidebarNav: {
+      add(entry: { open(): void }) { openMain = entry.open; },
+    },
+    mainArea: {
+      mount(opts: { render: (el: unknown) => (() => void) | void }) {
+        mountedRender = opts.render;
+        return { dispose() {} };
+      },
+    },
+    onDispose(fn: () => void) { cleanups.push(fn); },
+    log() {},
+  });
+
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(openMain, "relay should register sidebarNav opener");
+  openMain!();
+  assert.ok(mountedRender, "relay should mount mainArea on open");
+
+  const container = doc.createElement("div");
+  const unmount = mountedRender!(container);
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  const collectText = (node: unknown): string => {
+    if (!node || typeof node !== "object") return "";
+    const el = node as { textContent?: string; children?: unknown[] };
+    const own = typeof el.textContent === "string" ? el.textContent : "";
+    const kids = Array.isArray(el.children) ? el.children.map(collectText).join(" ") : "";
+    return `${own} ${kids}`.trim();
+  };
+  const htmlText = collectText(container);
+  assert.match(htmlText, /3 步上手任务接力/, "new user without history sees onboarding guide");
+  assert.match(htmlText, /选择接力流程与每步模型/, "shows workflow picker first");
+  assert.match(htmlText, /写下这次要做的事并启动/, "shows goal and launch bar");
+  assert.match(htmlText, /自定义提示词、增删步骤与模板管理/, "shows collapsed advanced disclosure");
+  assert.doesNotMatch(htmlText, /渲染预览（示例变量替换效果）/, "hides raw template prompt preview while collapsed");
+
+  if (typeof unmount === "function") unmount();
+  for (const fn of cleanups) fn();
+});
+
+test("cockpit classifyCockpitSessions preserves active buckets and collects sorted recentIdle", () => {
+  const now = 1_700_000_000_000;
+  const result = cockpit.classifyCockpitSessions({
+    nowMs: now,
+    rawSessions: [
+      { id: "run-1", title: "Running", status: "running", busy: true, updated_at: now - 5_000 },
+      { id: "idle-old", title: "Old Idle", status: "idle", updated_at: now - 120_000 },
+      { id: "idle-new", title: "New Idle", status: "idle", updated_at: now - 15_000 },
+      { id: "archived-1", title: "Archived", status: "idle", archived: true, updated_at: now - 1_000 },
+    ],
+  });
+
+  assert.equal(result.scannedCount, 4);
+  assert.equal(result.running.length, 1);
+  assert.deepEqual(
+    result.recentIdle.map(item => item.sessionId),
+    ["idle-new", "idle-old"],
+    "recentIdle should exclude running and archived sessions and sort newest first",
+  );
+});
+
+test("pet panel mounts preview canvas without dropping it on initial theme sync and responds to every action click", async () => {
+  const canvasContexts = new WeakMap<object, ReturnType<typeof createRecordingCanvasContext>>();
+
+  class PetDocument extends FakeDocument {
+    createElement(tag: string) {
+      const node = super.createElement(tag) as ReturnType<FakeDocument["createElement"]> & {
+        width?: number;
+        height?: number;
+        getContext?: (kind: string) => unknown;
+      };
+      if (tag.toLowerCase() === "canvas") {
+        node.width = 0;
+        node.height = 0;
+        const ctx2d = createRecordingCanvasContext();
+        canvasContexts.set(node, ctx2d);
+        node.getContext = () => ctx2d;
+      }
+      return node;
+    }
+    createTextNode(text: string) {
+      const node = this.createElement("span");
+      node.textContent = text;
+      return node;
+    }
+    createElementNS(_ns: string, tag: string) {
+      return this.createElement(tag);
+    }
+  }
+
+  const doc = new PetDocument();
+  const storage = new Map<string, unknown>();
+  let rightPanelRender = null as ((el: unknown) => (() => void) | void) | null;
+  let floatingRender = null as ((el: unknown) => (() => void) | void) | null;
+
+  const handle = await pet.activate({
+    plugin: { id: "kimicode-plus.pet", surface: "main" },
+    storage: {
+      async get(k: string) { return storage.get(k); },
+      async set(k: string, v: unknown) { storage.set(k, v); },
+      async delete(k: string) { storage.delete(k); },
+      blobs: {
+        async list() { return { items: [], totalBytes: 0, quotaBytes: 32 * 1024 * 1024, maxCount: 256 }; },
+      },
+    },
+    ui: {
+      theme: () => ({ scheme: "light" }),
+      onThemeChange: () => ({ dispose() {} }),
+      mount(slot: string, render: (el: unknown) => (() => void) | void) {
+        if (slot === "floating") floatingRender = render;
+        return { dispose() {} };
+      },
+    },
+    rightPanel: {
+      mount(opts: { render: (el: unknown) => (() => void) | void }) {
+        rightPanelRender = opts.render;
+        return { open() {}, dispose() {} };
+      },
+    },
+    log() {},
+  });
+
+  assert.ok(rightPanelRender, "pet should register rightPanel renderer");
+  assert.ok(floatingRender, "pet should register floating renderer");
+
+  const panelRoot = doc.createElement("div");
+  const floatingRoot = doc.createElement("div");
+  doc.body.append(panelRoot);
+  doc.body.append(floatingRoot);
+
+  const unmountFloat = floatingRender!(floatingRoot);
+  const unmountPanel = rightPanelRender!(panelRoot);
+
+  try {
+    const previewCanvas = panelRoot.querySelector("canvas.pet-preview-canvas");
+    assert.ok(previewCanvas, "preview canvas should be mounted in right panel");
+    const previewCtx = canvasContexts.get(previewCanvas!)!;
+    assert.ok(previewCtx.ops.length > 0, "preview canvas must draw immediately on initial mount");
+
+    const collectText = (node: unknown): string => {
+      if (!node || typeof node !== "object") return "";
+      const el = node as { textContent?: string; children?: unknown[] };
+      const own = typeof el.textContent === "string" ? el.textContent : "";
+      const kids = Array.isArray(el.children) ? el.children.map(collectText).join(" ") : "";
+      return `${own} ${kids}`.trim();
+    };
+    const collectButtons = (root: { children?: unknown[]; tagName?: string; textContent?: string; click?: () => void }) => {
+      const out: Array<typeof root> = [];
+      const walk = (n: typeof root) => {
+        if (n.tagName === "BUTTON") out.push(n);
+        if (Array.isArray(n.children)) {
+          for (const c of n.children) walk(c as typeof root);
+        }
+      };
+      walk(root);
+      return out;
+    };
+
+    for (const label of ["待机", "向右跑", "向左跑", "挥手", "跳跃", "失败反应", "等待", "思考工作", "回顾", "打盹休息"]) {
+      const btn = collectButtons(panelRoot).find(b => collectText(b) === label);
+      assert.ok(btn, `action button "${label}" should exist`);
+      const beforeLen = previewCtx.ops.length;
+      btn!.click!();
+      assert.ok(previewCtx.ops.length > beforeLen, `clicking "${label}" should redraw preview canvas`);
+    }
+
+    const motionBtn = collectButtons(panelRoot).find(b => collectText(b).includes("流畅动画"));
+    assert.ok(motionBtn, "motion mode toggle button should exist");
+    motionBtn!.click!();
+    assert.equal(storage.get("pet.motionMode"), "reduced", "clicking motion toggle persists reduced mode");
+  } finally {
+    if (typeof unmountPanel === "function") unmountPanel();
+    if (typeof unmountFloat === "function") unmountFloat();
+    handle.dispose();
+  }
+});
+
+
+class SessionTestDocument extends FakeDocument {
+  visibilityState = "visible";
+
+  createTextNode(text: string) {
+    const node = this.createElement("text-node");
+    node.textContent = text;
+    return node;
+  }
+
+  createElement(tag: string) {
+    const node = super.createElement(tag);
+    if (tag === "canvas") Object.assign(node, { getContext: () => createRecordingCanvasContext() });
+    return node;
+  }
+}
+
+type SessionRow = Record<string, unknown>;
+const runningSession = { id: "s1", title: "Session", status: "running", busy: true };
+const idleSession = { ...runningSession, status: "idle", busy: false, pending_interaction: "none" };
+const approval = { id: "a1", toolName: "Shell" };
+
+async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof cockpit, useGlobalDocument = false) {
+  const doc = new SessionTestDocument();
+  if (useGlobalDocument) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "document");
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    t.after(() => original ? Object.defineProperty(globalThis, "document", original) : Reflect.deleteProperty(globalThis, "document"));
+  }
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_800_000_000_000 });
+  const panel = doc.createElement("div");
+  const floating = doc.createElement("div");
+  doc.body.append(panel, floating);
+  const listeners = new Map<string, (event: SessionRow) => void>();
+  const commands = new Map<string, () => Promise<unknown>>();
+  const viewCalls: string[] = [];
+  const state = {
+    list: runningSession as SessionRow,
+    view: { session: runningSession, approvals: [] } as SessionRow,
+  };
+  const storageMap = new Map<string, unknown>();
+  const storage = {
+    async get(key: string) { return storageMap.get(key); },
+    async set(key: string, value: unknown) { storageMap.set(key, value); },
+  };
+  const panelMount = ({ render }: { render(node: FakeElement): () => void }) => ({ dispose: render(panel) });
+  const instance = await plugin.activate({
+    plugin: { surface: "main" },
+    storage,
+    events: {
+      on(scope: string, callback: (event: SessionRow) => void) {
+        listeners.set(scope, callback);
+        return { dispose: () => listeners.delete(scope) };
+      },
+    },
+    commands: { async register(id: string, command: { run(): Promise<unknown> }) { commands.set(id, command.run); } },
+    core: {
+      async request(method: string, params: { id: string }) {
+        if (method === "sessions.list") return { items: [state.list] };
+        if (method === "tasks.list") return { tasks: [] };
+        assert.equal(method, "sessions.view");
+        viewCalls.push(params.id);
+        return state.view;
+      },
+    },
+    ui: {
+      mount(slot: string, render: (node: FakeElement) => () => void) {
+        assert.equal(slot, "floating");
+        return { dispose: render(floating) };
+      },
+    },
+    rightPanel: { mount: panelMount },
+  });
+  t.after(() => instance.dispose());
+  const tick = async (ms = 300) => {
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  };
+  await tick();
+  return { doc, panel, state, listeners, commands, viewCalls, storage, tick };
+}
+
+function petMetric(panel: FakeElement, metric: string) {
+  return panel.querySelectorAll(".pet-session-metrics .pet-badge").find(node => node.textContent.startsWith(metric))?.textContent;
+}
+
+for (const source of ["toggle", "visibility", "refresh"] as const) {
+  test(`pet ${source} forces a view reload for idle list rows with cached work or approval`, async t => {
+    const h = await startSessionPlugin(t, pet, true);
+    assert.equal(petMetric(h.panel, "运行中"), "运行中 1");
+    const emit = h.listeners.get("session:s1");
+    assert.ok(emit);
+    emit({ session: runningSession, approvals: [approval] });
+    assert.equal(petMetric(h.panel, "待审批"), "待审批 1");
+    const toggle = h.commands.get(pet.COMMAND_TOGGLE);
+    assert.ok(toggle);
+    const setVisibility = (value: string) => {
+      h.doc.visibilityState = value;
+      h.doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
+    };
+    if (source === "toggle") await toggle();
+    if (source === "visibility") setVisibility("hidden");
+    h.state.list = idleSession;
+    h.state.view = { session: idleSession, approvals: [] };
+    const calls = h.viewCalls.length;
+    if (source === "toggle") await toggle();
+    if (source === "visibility") setVisibility("visible");
+    if (source === "refresh") h.panel.querySelector('[title="立即刷新对话状态"]')!.click();
+    await h.tick();
+    assert.equal(h.viewCalls.length, calls + 1);
+    assert.equal(petMetric(h.panel, "运行中"), "运行中 0");
+    assert.equal(petMetric(h.panel, "待审批"), "待审批 0");
+  });
+}
+
+for (const type of ["turn.ended", "turns.failed", "interaction.ended"] as const) {
+  test(`pet ${type} drops the cached activity synchronously`, async t => {
+    const h = await startSessionPlugin(t, pet, true);
+    const emit = h.listeners.get("session:s1");
+    assert.ok(emit);
+    if (type === "interaction.ended") {
+      emit({ session: { ...idleSession, pending_interaction: "a1" }, approvals: [approval] });
+      assert.equal(petMetric(h.panel, "待审批"), "待审批 1");
+    } else {
+      assert.equal(petMetric(h.panel, "运行中"), "运行中 1");
+    }
+    const calls = h.viewCalls.length;
+    emit({ session_id: "s1", type, payload: { interactionId: "a1" } });
+    assert.equal(h.viewCalls.length, calls);
+    assert.equal(petMetric(h.panel, "运行中"), "运行中 0");
+    assert.equal(petMetric(h.panel, "待审批"), "待审批 0");
+    assert.equal(petMetric(h.panel, "异常"), type === "turns.failed" ? "异常 1" : "异常 0");
+  });
+}
+
+test("pet drops pending activity when a list refresh explicitly clears it", async t => {
+  const h = await startSessionPlugin(t, pet, true);
+  const emit = h.listeners.get("session:s1");
+  assert.ok(emit);
+  emit({ session_id: "s1", type: "interaction.pending", payload: { interactionId: "a1" } });
+  await h.tick();
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 1");
+  h.state.list = idleSession;
+  h.state.view = { session: idleSession, approvals: [] };
+  h.panel.querySelector('[title="立即刷新对话状态"]')!.click();
+  await setImmediate();
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 0");
+  h.state.list = { id: "s1", status: "idle" };
+  h.state.view = { session: h.state.list };
+  h.panel.querySelector('[title="立即刷新对话状态"]')!.click();
+  await setImmediate();
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 0", "the cleared hint must not return when the field is absent");
+});
+
+test("pet legacy classification ignores stale running view data, active, and agent-only status", () => {
+  for (const session of [{ ...idleSession, status: "running" }, { id: "s1", status: "active" }, { id: "s1" }]) {
+    const raw = session.status === "running" ? idleSession : { id: "s1", status: session.status };
+    const result = pet.classifySessionSummary({
+      rawSessions: [raw],
+      viewsById: new Map([["s1", { session, agent: { status: "running" } }]]),
+    });
+    assert.equal(result.running.length, 0, JSON.stringify(session));
+  }
+  const result = pet.classifySessionSummary({
+    rawSessions: [idleSession],
+    viewsById: new Map([["s1", { approvals: [approval] }]]),
+    activityById: new Map([["s1", { pending: new Map([["a1", { toolName: "Shell" }]]) }]]),
+  });
+  assert.equal(result.approvals.length, 0);
+});
+
+test("pet classifies every phase ahead of stale legacy fields", () => {
+  for (const [phase, expected] of Object.entries({ running: [0, 0, 1], background: [0, 0, 1], awaiting_approval: [1, 0, 0], error: [0, 1, 0], idle: [0, 0, 0] })) {
+    for (const fromList of [true, false]) {
+      const legacy = { ...runningSession, pending_interaction: "a1", last_turn_reason: "failed" };
+      const result = pet.classifySessionSummary({
+        rawSessions: [fromList ? { ...legacy, phase } : legacy],
+        viewsById: new Map([["s1", { session: fromList ? legacy : { ...legacy, phase }, approvals: phase === "awaiting_approval" ? [] : [approval] }]]),
+      });
+      assert.deepEqual([result.approvals.length, result.errors.length, result.running.length], expected, phase);
+    }
+  }
+});
+
+test("cockpit idle list outranks a stale running view and idle session ignores agent status", () => {
+  const runningSinceMap = new Map([["s1", Date.now()], ["s2", Date.now()]]);
+  const result = cockpit.classifyCockpitSessions({
+    rawSessions: [idleSession, { ...idleSession, id: "s2" }],
+    viewsById: new Map([
+      ["s1", { session: runningSession, agent: { status: "running" } }],
+      ["s2", { session: { ...idleSession, id: "s2" }, agent: { status: "running" } }],
+    ]),
+    runningSinceMap,
+  });
+  assert.deepEqual(result.running, []);
+  assert.deepEqual(result.recentIdle.map(item => item.sessionId), ["s1", "s2"]);
+  assert.equal(runningSinceMap.size, 0);
+});
+
+test("cockpit prioritizes phase for all buckets and marks background work", () => {
+  const nowMs = Date.now();
+  const phases = ["running", "background", "awaiting_approval", "error", "idle"];
+  for (const fromList of [true, false]) {
+    const rows = phases.map(id => ({ ...runningSession, id, title: id, pending_interaction: "a1", updated_at: nowMs }));
+    const result = cockpit.classifyCockpitSessions({
+      nowMs,
+      rawSessions: rows.map(row => fromList ? { ...row, phase: row.id } : row),
+      viewsById: new Map(rows.map(row => [row.id, {
+        session: fromList ? row : { ...row, phase: row.id }, agent: { status: "running" }, turnsError: "stale error",
+        approvals: row.id === "awaiting_approval" ? [] : [approval],
+      }])),
+    });
+    assert.deepEqual(result.running.map(item => [item.sessionId, item.isBackground === true]), [["running", false], ["background", true]]);
+    assert.deepEqual(result.approvals.map(item => item.sessionId), ["awaiting_approval"]);
+    assert.deepEqual(result.stalledOrError.map(item => item.sessionId), ["error"]);
+    assert.deepEqual(result.recentIdle.map(item => item.sessionId), ["idle"]);
+  }
+});
+
+for (const type of ["turn.ended", "turns.failed"] as const) {
+  test(`cockpit ${type} stops the running clock and stale polls cannot restart it`, async t => {
+    const h = await startSessionPlugin(t, cockpit);
+    const emit = h.listeners.get("activity");
+    assert.ok(emit);
+    assert.ok(h.panel.querySelector(".ekdp-ck-card.is-running [data-ekdp-live-since]"));
+    emit({ session_id: "s1", type });
+    assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-running [data-ekdp-live-since]"));
+    await h.tick();
+    assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-running [data-ekdp-live-since]"));
+    assert.equal(Boolean(h.panel.querySelector(".ekdp-ck-card.is-stalled")), type === "turns.failed");
+    h.state.list = { ...runningSession, updated_at: Date.now() };
+    h.state.view = { session: h.state.list, approvals: [] };
+    emit({ session_id: "s1", type: "turn.started" });
+    await h.tick();
+    assert.equal(h.panel.querySelector(".ekdp-ck-card.is-running [data-ekdp-live-since]")?.getAttribute("data-ekdp-live-since"), String(Date.now() - 300));
+  });
+}
+
+
+test("pet understands 0.2.16 session snapshots for a finished turn and a subsequent new turn", async t => {
+  const h = await startSessionPlugin(t, pet, true);
+  const emit = h.listeners.get("session:s1");
+  assert.ok(emit);
+  emit({
+    session: { ...runningSession, activity: "idle", busy: false, pending_interaction: "none" },
+    agent: { status: "running" },
+    turns: [{ started_at: Date.now() - 1000, ended_at: Date.now(), error: { code: "failed" } }],
+    turnsError: "会话内容加载失败",
+    approvals: [],
+  });
+  assert.equal(petMetric(h.panel, "运行中"), "运行中 0");
+  assert.equal(petMetric(h.panel, "异常"), "异常 1");
+  await h.tick();
+  assert.equal(petMetric(h.panel, "运行中"), "运行中 0", "a stale running list must not restart a finished turn");
+  emit({
+    session: { ...runningSession, activity: "turn", main_turn_active: true, pending_interaction: "none" },
+    turns: [{ started_at: Date.now() }],
+    turnsError: "会话内容加载失败",
+    approvals: [],
+  });
+  assert.equal(petMetric(h.panel, "运行中"), "运行中 1");
+  assert.equal(petMetric(h.panel, "异常"), "异常 0");
+});
+
+test("pet clears an ended approval from the 0.2.16 session snapshot even when the later view is stale", async t => {
+  const h = await startSessionPlugin(t, pet, true);
+  const emit = h.listeners.get("session:s1");
+  assert.ok(emit);
+  const pendingSession = { ...runningSession, pending_interaction: "approval" };
+  emit({ session: pendingSession, approvals: [approval] });
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 1");
+  emit({ session: { ...runningSession, pending_interaction: "none" }, approvals: [] });
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 0");
+  h.state.list = pendingSession;
+  h.state.view = { session: pendingSession, approvals: [approval] };
+  await h.tick();
+  assert.equal(petMetric(h.panel, "待审批"), "待审批 0");
+});
+
+test("cockpit idle list on 0.2.16 ignores stale tasksCache background tasks", () => {
+  const nowMs = Date.now();
+  const result = cockpit.classifyCockpitSessions({
+    nowMs,
+    rawSessions: [idleSession],
+    viewsById: new Map([["s1", { session: idleSession, tasks: [] }]]),
+    tasksById: new Map([["s1", [{ id: "bg-1", status: "running", title: "stale bg", startedAtMs: nowMs - 3600_000 }]]]),
+    runningSinceMap: new Map([["s1", nowMs - 3600_000]]),
+  });
+  assert.deepEqual(result.running, []);
+  assert.deepEqual(result.stalledOrError, []);
+  assert.deepEqual(result.recentIdle.map(item => item.sessionId), ["s1"]);
+});
+
+test("pet onWindowFocus syncs persisted motionMode into runtime animation state", async t => {
+  const focusListeners: Array<() => void> = [];
+  const originalWin = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      innerWidth: 1280,
+      innerHeight: 800,
+      addEventListener(type: string, fn: () => void) { if (type === "focus") focusListeners.push(fn); },
+      removeEventListener(type: string, fn: () => void) {
+        if (type === "focus") {
+          const i = focusListeners.indexOf(fn);
+          if (i >= 0) focusListeners.splice(i, 1);
+        }
+      },
+    },
+  });
+  t.after(() => originalWin ? Object.defineProperty(globalThis, "window", originalWin) : Reflect.deleteProperty(globalThis, "window"));
+  const h = await startSessionPlugin(t, pet, true);
+  assert.equal(h.panel.querySelector(".pet-motion-toggle")?.getAttribute("aria-pressed"), "true");
+  await h.storage.set("pet.motionMode", "reduced");
+  assert.equal(focusListeners.length, 1);
+  focusListeners[0]();
+  await h.tick();
+  assert.equal(h.panel.querySelector(".pet-motion-toggle")?.getAttribute("aria-pressed"), "false");
+  assert.ok(h.panel.querySelector(".pet-motion-toggle")?.getAttribute("title")?.includes("静态省电"));
+});

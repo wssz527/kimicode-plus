@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.profiles",
   "name": "项目配置方案",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "按不同项目文件夹记住各自常用的模型和权限，切项目时一键套用。",

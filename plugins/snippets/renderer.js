@@ -901,8 +901,14 @@ const STYLES = `
 .ekdp-snip-check-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; border: 1px solid var(--ekdp-border); border-radius: 8px; background: var(--ekdp-surface); cursor: pointer; }
 .ekdp-snip-check-row input[type="checkbox"] { margin-top: 2px; flex-shrink: 0; }
 .ekdp-snip-canvas-wrap { border: 1px solid var(--ekdp-border); border-radius: var(--ekdp-radius-md); overflow: hidden; background: var(--ekdp-bg-secondary); padding: 8px; }
-.ekdp-snip-toolbar-pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--color-border, rgba(128, 128, 128, 0.25)); background: transparent; color: var(--color-text-secondary, inherit); font-size: 12px; font-weight: 500; cursor: pointer; }
-.ekdp-snip-toolbar-pill:hover { background: var(--color-hover, rgba(128, 128, 128, 0.12)); color: var(--color-text, inherit); }
+.ekdp-snip-toolbar-pill {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
+  border: 1px solid var(--ekdp-line); border-radius: 999px; background: var(--ekdp-surface);
+  color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500;
+  line-height: 1; cursor: pointer; white-space: nowrap;
+}
+.ekdp-snip-toolbar-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
+.ekdp-snip-toolbar-pill:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
 .ekdp-snip-popover { position: fixed; z-index: 9310; width: 312px; max-height: 380px; background: var(--ekdp-surface); color: var(--ekdp-text); border: 1px solid var(--ekdp-border); border-radius: var(--ekdp-radius-lg); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); display: flex; flex-direction: column; overflow: hidden; font-size: 12.5px; pointer-events: auto; -webkit-app-region: no-drag; }
 .ekdp-snip-popover button, .ekdp-snip-popover input { -webkit-app-region: no-drag; }
 .ekdp-snip-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: var(--ekdp-radius-sm); flex-shrink: 0; -webkit-app-region: no-drag; }
@@ -2638,6 +2644,9 @@ export async function activate(ctx) {
     const doc = element.ownerDocument || document;
     ensureStyles(doc);
     const btn = el(doc, "button", "ekdp-snip-toolbar-pill");
+    btn.dataset.ekdpScheme = state.scheme;
+    btn.dataset.colorScheme = state.scheme;
+    themedRoots.add(btn);
     btn.type = "button";
     btn.setAttribute("aria-haspopup", "dialog");
     btn.title = "快捷插入常用提示词";
@@ -2654,6 +2663,7 @@ export async function activate(ctx) {
 
     return () => {
       btn.removeEventListener("click", onClick);
+      themedRoots.delete(btn);
       closePopover();
       btn.remove();
     };

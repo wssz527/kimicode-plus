@@ -6,6 +6,7 @@ const STYLE_ATTR = "data-ekdp-pass-style";
 const STYLE_VALUE = "renderer";
 
 const PASS_STORAGE_PREFIX = "pass.guardState:";
+const REVOCATION_TOMBSTONES_KEY = "ekdp:pass:revokedTombstones:v1";
 
 export function passGuardStorageKey(sessionId) {
   return `${PASS_STORAGE_PREFIX}${encodeURIComponent(String(sessionId || "").trim())}`;
@@ -2105,6 +2106,35 @@ function normalizeAuditList(raw) {
     }));
 }
 
+function readRevocationTombstones() {
+  const records = Object.create(null);
+  try {
+    const stored = JSON.parse(globalThis.localStorage?.getItem(REVOCATION_TOMBSTONES_KEY) || "{}");
+    for (const [passId, record] of Object.entries(stored || {})) {
+      if (passId && record?.passId === passId && typeof record.sessionId === "string"
+          && record.sessionId && Number.isFinite(Date.parse(record.revokedAt))) records[passId] = record;
+    }
+  } catch {
+    // Some renderer origins do not have access to localStorage.
+  }
+  return records;
+}
+
+function persistRevocationTombstone(tombstone, remove = false) {
+  try {
+    const records = readRevocationTombstones();
+    if (remove) delete records[tombstone.passId];
+    else records[tombstone.passId] = tombstone;
+    if (Object.keys(records).length) {
+      globalThis.localStorage?.setItem(REVOCATION_TOMBSTONES_KEY, JSON.stringify(records));
+    } else {
+      globalThis.localStorage?.removeItem(REVOCATION_TOMBSTONES_KEY);
+    }
+  } catch {
+    // The in-memory revocation is still enforced when localStorage is unavailable.
+  }
+}
+
 export async function activate(ctx) {
   let disposed = false;
   const cleanupHandles = [];
@@ -2120,7 +2150,7 @@ export async function activate(ctx) {
   let sessionMetaSeq = 0;
 
   const passes = new Map();
-  const inFlightRevokes = new Set();
+  const pendingRevocations = new Map();
   const sessionMetaCache = new Map();
   const inFlightApprovals = new Set();
   const approvedInteractions = new Set();
@@ -2186,31 +2216,86 @@ export async function activate(ctx) {
     if (!sessionId) return null;
     const pass = passes.get(sessionId);
     if (!pass) return null;
+    const tombstone = readRevocationTombstones()[pass.passId];
+    if (tombstone) {
+      queueRevocationRetry(trackRevocation(tombstone));
+      queueMicrotask(notifyAllUI);
+      return null;
+    }
     if (nowMs >= pass.expiresAt) {
       expirePass(sessionId, pass);
       return null;
     }
-    return pass.revoked ? null : pass;
+    return pass;
   }
 
-  async function updateGuard(pass, update) {
+  async function updateGuard(pass, update, { forceRevocation = false } = {}) {
     const key = passGuardStorageKey(pass.sessionId);
+    const canUpdate = record => record?.passId === pass.passId && !record.revoked && record.status === "active";
     let current = await ctx.storage.get(key);
     for (let attempt = 0; attempt < 6; attempt += 1) {
-      if (current?.passId !== pass.passId || current.revoked || current.status !== "active") return;
+      if (!canUpdate(current)) return;
       const next = update(current);
       if (!next) return;
       const result = await ctx.storage.compareAndSet(key, current, next);
       if (result.swapped) return;
       current = result.current;
     }
-    throw new Error("共享守卫原子写入冲突重试次数已用尽");
+    if (!forceRevocation) throw new Error("共享守卫原子写入冲突重试次数已用尽");
+    current = await ctx.storage.get(key);
+    if (canUpdate(current)) await ctx.storage.set(key, update(current));
   }
 
   function revokeGuard(pass) {
+    const revokedAt = pass.revokedAt || new Date().toISOString();
     return updateGuard(pass, current => ({
-      ...current, status: "revoked", revoked: true, revokedAt: new Date().toISOString(),
-    }));
+      ...current, status: "revoked", revoked: true, revokedAt,
+    }), { forceRevocation: true });
+  }
+
+  function trackRevocation(tombstone, { failed = true } = {}) {
+    const { passId, sessionId } = tombstone;
+    if (passes.get(sessionId)?.passId === passId) {
+      passes.delete(sessionId);
+      syncActiveTimers();
+    }
+    let pending = pendingRevocations.get(passId);
+    if (!pending) {
+      pending = { tombstone, retryDelayMs: 1000, timer: null, syncing: false, failed: Boolean(failed) };
+      pendingRevocations.set(passId, pending);
+    } else if (failed) {
+      pending.failed = true;
+    }
+    return pending;
+  }
+
+  function queueRevocationRetry(pending) {
+    if (pending.timer !== null || pending.syncing) return;
+    pending.timer = scheduleTimeout(() => void syncRevocation(pending), pending.retryDelayMs);
+    pending.retryDelayMs = Math.min(pending.retryDelayMs * 2, 30_000);
+  }
+
+  async function syncRevocation(pending) {
+    if (disposed || pending.syncing) return null;
+    if (pending.timer !== null) {
+      clearTimeout(pending.timer);
+      activeTimeouts.delete(pending.timer);
+      pending.timer = null;
+    }
+    pending.syncing = true;
+    try {
+      await revokeGuard(pending.tombstone);
+      persistRevocationTombstone(pending.tombstone, true);
+      pendingRevocations.delete(pending.tombstone.passId);
+      return { ok: true };
+    } catch (error) {
+      pending.failed = true;
+      return { ok: false, error };
+    } finally {
+      pending.syncing = false;
+      if (!disposed && pendingRevocations.has(pending.tombstone.passId)) queueRevocationRetry(pending);
+      if (!disposed) notifyAllUI();
+    }
   }
 
   async function incrementPassCount(pass, field) {
@@ -2801,20 +2886,24 @@ export async function activate(ctx) {
       setNotice("当前没有选中的会话。", "neutral");
       return false;
     }
-    if (inFlightRevokes.has(sid)) {
-      return false;
-    }
     const target = passes.get(sid);
     if (!target) {
+      const pending = [...pendingRevocations.values()].find(entry => entry.tombstone.sessionId === sid);
+      if (pending) return (await syncRevocation(pending))?.ok === true;
       setNotice("当前会话没有生效中的通行证。", "neutral");
       return false;
     }
 
-    target.revoked = true;
-    inFlightRevokes.add(sid);
-    try {
-      await revokeGuard(target);
-      if (passes.get(sid)?.passId === target.passId) passes.delete(sid);
+    const tombstone = readRevocationTombstones()[target.passId] || {
+      sessionId: sid, passId: target.passId, revokedAt: new Date().toISOString(),
+    };
+    persistRevocationTombstone(tombstone);
+    const pending = trackRevocation(tombstone, { failed: false });
+    const sync = syncRevocation(pending);
+    notifyAllUI();
+    const result = await sync;
+    if (!result || disposed) return false;
+    if (result.ok) {
       appendAudit({
         sessionId: sid,
         sessionTitle: target.sessionTitle,
@@ -2824,22 +2913,17 @@ export async function activate(ctx) {
         reason: `${reasonText}（本次共放行 ${target.approvedCount} 次，拦截 ${target.blockedCount} 次）`,
       });
       setNotice("已立即撤销当前会话通行证，后续审批将恢复人工确认。", "neutral");
-      syncActiveTimers();
-      return true;
-    } catch (cause) {
+    } else {
       appendAudit({
         sessionId: sid,
         sessionTitle: target.sessionTitle,
         outcome: "error",
         code: "REVOKE_SYNC_FAILED",
-        reason: `共享守卫撤销写回失败：${errorText(cause)}`,
+        reason: `共享守卫撤销写回失败：${errorText(result.error)}`,
       });
-      setNotice("本地已强制拦截该通行证，但共享存储撤销写回失败，请重试撤销以确保其他窗口同步。", "danger");
-      return false;
-    } finally {
-      inFlightRevokes.delete(sid);
       notifyAllUI();
     }
+    return result.ok;
   }
 
   function clearAuditLog() {
@@ -3353,15 +3437,20 @@ export async function activate(ctx) {
       ]);
 
       const bodyChildren = [];
-      if (sid && passes.get(sid)?.revoked && !inFlightRevokes.has(sid)) {
+      for (const pending of pendingRevocations.values()) {
+        if (pending.tombstone.sessionId !== sid || !pending.failed) continue;
         bodyChildren.push(
           el(doc, "div", { class: "ekdp-ps-notice is-danger" }, [
-            el(doc, "span", { text: "关闭状态未同步到其他窗口，请点重试" }),
+            el(doc, "span", { text: "撤销未写入共享存储" }),
             el(doc, "button", {
               type: "button",
               class: "ekdp-ps-btn is-xs is-danger",
               text: "重试同步",
-              onClick: () => void revokePass(sid),
+              disabled: pending.syncing,
+              onClick: () => {
+                void syncRevocation(pending);
+                notifyAllUI();
+              },
             }),
           ]),
         );
@@ -3460,13 +3549,19 @@ export async function activate(ctx) {
   async function restoreGuard(key) {
     try {
       const pass = normalizeStoredPass(await ctx.storage.get(key), key);
-      if (!disposed && pass) passes.set(pass.sessionId, pass);
+      if (disposed || !pass) return;
+      const tombstone = readRevocationTombstones()[pass.passId];
+      if (tombstone) queueRevocationRetry(trackRevocation(tombstone));
+      else if (!pendingRevocations.has(pass.passId)) passes.set(pass.sessionId, pass);
     } catch (cause) {
       ctx.log?.("warn", `读取会话通行证失败：${errorText(cause)}`);
     }
   }
 
   state.currentSessionId = getActiveSessionId();
+  for (const tombstone of Object.values(readRevocationTombstones())) {
+    queueRevocationRetry(trackRevocation(tombstone));
+  }
   await restorePersistedState();
   if (disposed) {
     return { status: "disposed", dispose() {} };

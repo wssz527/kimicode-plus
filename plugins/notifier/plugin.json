@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.notifier",
   "name": "消息推送与提示音",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "任务跑完、报错或等你确认时，推到飞书、钉钉、手机或播放自定义铃声。",

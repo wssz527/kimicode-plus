@@ -227,7 +227,7 @@ const AC_STYLES = `
 }
 `;
 
-const styleRefsByDoc = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
+const styleRefsByRoot = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
 let rowSeq = 0;
 let panelSeq = 0;
 
@@ -248,32 +248,29 @@ function nextPanelId(settings) {
   return `${settings ? "settings" : "slot"}-${panelSeq}`;
 }
 
-function acquireStyles(doc) {
-  const targetDoc = doc || (typeof document !== "undefined" ? document : null);
-  if (!targetDoc || !targetDoc.head) return () => {};
-  let entry = styleRefsByDoc.get(targetDoc);
+function acquireStyles(target) {
+  const doc = target.ownerDocument || document;
+  const rootNode = target.getRootNode();
+  const ShadowRootType = doc.defaultView?.ShadowRoot ?? globalThis.ShadowRoot;
+  const root = ShadowRootType && rootNode instanceof ShadowRootType ? rootNode : doc.head;
+  if (!root) return () => {};
+  let entry = styleRefsByRoot.get(root);
   if (!entry) {
-    let styleEl = targetDoc.head.querySelector(`style[${STYLE_ATTR}="${STYLE_SCOPE}"]`);
-    if (!styleEl) {
-      styleEl = targetDoc.createElement("style");
-      styleEl.setAttribute(STYLE_ATTR, STYLE_SCOPE);
-      styleEl.textContent = AC_STYLES;
-      targetDoc.head.append(styleEl);
-    }
+    const styleEl = doc.createElement("style");
+    styleEl.setAttribute(STYLE_ATTR, STYLE_SCOPE);
+    styleEl.textContent = AC_STYLES;
+    root.append(styleEl);
     entry = { el: styleEl, count: 0 };
-    styleRefsByDoc.set(targetDoc, entry);
+    styleRefsByRoot.set(root, entry);
   }
   entry.count += 1;
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    const current = styleRefsByDoc.get(targetDoc);
-    if (!current) return;
-    current.count -= 1;
-    if (current.count <= 0) {
-      current.el.remove();
-      styleRefsByDoc.delete(targetDoc);
+    if (--entry.count === 0) {
+      entry.el.remove();
+      styleRefsByRoot.delete(root);
     }
   };
 }
@@ -615,7 +612,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
   const doc = hostEl.ownerDocument || document;
   const kit = ctx.ui.kit;
   const panelId = nextPanelId(options.settings);
-  const releaseStyles = acquireStyles(doc);
+  const releaseStyles = acquireStyles(hostEl);
   const mountDisposers = [];
   let disposed = false;
 
@@ -1451,7 +1448,7 @@ function mountPermissionsSection(ctx, hostEl, options = {}) {
   const doc = hostEl.ownerDocument || document;
   const kit = ctx.ui.kit;
   const panelId = nextPanelId(options.settings);
-  const releaseStyles = acquireStyles(doc);
+  const releaseStyles = acquireStyles(hostEl);
   const mountDisposers = [];
   let disposed = false;
 
@@ -2018,7 +2015,7 @@ export async function activate(ctx) {
         run: async () => {
           if (disposed) return;
           if (typeof ctx.ui?.openSettings === "function") {
-            await ctx.ui.openSettings("plugins");
+            await ctx.ui.openSettings("agent");
           }
         },
       });
@@ -2051,7 +2048,7 @@ export async function activate(ctx) {
 export async function renderSettings(ctx, element) {
   const doc = element.ownerDocument || document;
   const kit = ctx.ui.kit;
-  const releaseStyles = acquireStyles(doc);
+  const releaseStyles = acquireStyles(element);
   const disposers = [];
   let disposed = false;
 
