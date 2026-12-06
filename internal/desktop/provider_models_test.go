@@ -1294,6 +1294,10 @@ func TestSaveOfficialProviderFormHandlesOmittedKeysExplicitEditsAndRedaction(t *
 func TestSaveOfficialProviderFormAbortsOnReadConfigFailureAndInvalidInput(t *testing.T) {
 	var getCalls, putCalls atomic.Int32
 	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || strings.HasSuffix(r.URL.Path, "/ws") {
+			http.Error(w, "ws disabled in test", http.StatusServiceUnavailable)
+			return
+		}
 		if r.Method == http.MethodGet {
 			getCalls.Add(1)
 		}
@@ -1345,6 +1349,10 @@ func TestSaveOfficialProviderFormOriginPinningAndMultiInstance(t *testing.T) {
 	t.Run("mismatched expectedOrigin on injected endpoint returns 409 KAP_ORIGIN_MISMATCH with zero requests", func(t *testing.T) {
 		var requests atomic.Int32
 		service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || strings.HasSuffix(r.URL.Path, "/ws") {
+				http.Error(w, "ws disabled in test", http.StatusServiceUnavailable)
+				return
+			}
 			requests.Add(1)
 			writeNativeTestEnvelope(w, map[string]any{"providers": map[string]any{}, "models": map[string]any{}})
 		}))
