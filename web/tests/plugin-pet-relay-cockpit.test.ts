@@ -74,6 +74,10 @@ function createRecordingCanvasContext() {
     restore() { ops.push("restore"); },
     translate(x: number, y: number) { ops.push(`translate:${Math.round(x)},${Math.round(y)}`); },
     scale(x: number, y: number) { ops.push(`scale:${x},${y}`); },
+    rotate(angle: number) { ops.push(`rotate:${angle}`); },
+    beginPath() {},
+    ellipse() {},
+    fill() {},
     drawImage(_src: unknown, sx: number, sy: number, sw: number, sh: number) {
       ops.push(`draw:${Math.round(sx)},${Math.round(sy)},${Math.round(sw)},${Math.round(sh)}`);
     },
@@ -185,8 +189,10 @@ test("ledger merges selected commands in original order without executing them",
   assert.ok(!/^npm run build.*&&/m.test(script), "do not silently chain arbitrary commands");
 });
 
-test("pet exposes four distinct built-in variants without changing classic", () => {
-  assert.deepEqual(pet.BUILTIN_PETS.map(item => item.id), ["classic", "mochi", "spark", "ember"]);
+test("pet exposes nine illustrated variants and preserves the legacy fallback", () => {
+  assert.deepEqual(pet.BUILTIN_PETS.map(item => item.id), [
+    "classic", "gugugaga", "doro", "doraemon", "no-face", "totoro", "mochi", "spark", "ember",
+  ]);
   const signatures = new Set();
   for (const variant of ["classic", "mochi", "spark", "ember", "unknown"]) {
     const ctx2d = createRecordingCanvasContext();
@@ -194,6 +200,24 @@ test("pet exposes four distinct built-in variants without changing classic", () 
     signatures.add(ctx2d.ops.join("|"));
   }
   assert.equal(signatures.size, 4, "four variants must have distinct silhouettes or colors; unknown falls back to classic");
+});
+
+test("pet illustrated sprites select blink and walking frames and respect reduced motion", () => {
+  function draw(action: string, frame: number, reducedMotion = false) {
+    const ctx = createRecordingCanvasContext();
+    pet.drawBuiltinPet(ctx, 64, 64, { action, frame, reducedMotion, variant: "doro", artwork: {} });
+    return ctx.ops;
+  }
+
+  assert.ok(draw("idle", 0).includes("draw:0,0,168,168"));
+  assert.ok(draw("idle", 7).includes("draw:168,0,168,168"));
+  assert.ok(draw("sleep", 0).includes("draw:168,0,168,168"));
+  assert.ok(draw("run-left", 0).includes("draw:336,0,168,168"));
+  assert.ok(draw("run-left", 2).includes("draw:504,0,168,168"));
+  assert.ok(draw("run-right", 0).includes("scale:-1,1"));
+  for (const action of ["idle", "sleep", "run-left", "run-right", "jump", "wave", "approve"]) {
+    assert.deepEqual(draw(action, 0, true), draw(action, 7, true), action);
+  }
 });
 
 test("tweaks defaults leave the official appearance untouched and settings produce concrete CSS", async t => {
@@ -706,7 +730,7 @@ test("pet panel mounts preview canvas without dropping it on initial theme sync 
       assert.ok(previewCtx.ops.length > beforeLen, `clicking "${label}" should redraw preview canvas`);
     }
 
-    for (const variant of ["mochi", "spark", "ember", "classic"]) {
+    for (const { id: variant } of [...pet.BUILTIN_PETS.slice(1), pet.BUILTIN_PETS[0]]) {
       const item = panelRoot.querySelectorAll(".pet-lib-item").find(node =>
         node.querySelector(".pet-lib-name")?.textContent === pet.BUILTIN_PETS.find(pet => pet.id === variant)?.name,
       );

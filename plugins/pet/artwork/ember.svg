@@ -1,0 +1,259 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Cozy tangerine-pumpkin plush fox fur -->
+    <radialGradient id="em-fur-grad" cx="42%" cy="28%" r="74%">
+      <stop offset="0%" stop-color="#FFB15E" />
+      <stop offset="46%" stop-color="#F57A28" />
+      <stop offset="88%" stop-color="#D45414" />
+      <stop offset="100%" stop-color="#B8430E" />
+    </radialGradient>
+    <linearGradient id="em-tail-grad" x1="15%" y1="90%" x2="85%" y2="10%">
+      <stop offset="0%" stop-color="#DC5B18" />
+      <stop offset="52%" stop-color="#FA8532" />
+      <stop offset="100%" stop-color="#FFB463" />
+    </linearGradient>
+    <!-- Creamy marshmallow-ivory cheek tufts, chest bib & fluffy tail tip -->
+    <radialGradient id="em-cream-grad" cx="48%" cy="35%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="72%" stop-color="#FFF7ED" />
+      <stop offset="100%" stop-color="#F2DFCA" />
+    </radialGradient>
+    <!-- Dark cocoa ear-tips & cute little fox socks -->
+    <linearGradient id="em-sock-grad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#693F32" />
+      <stop offset="100%" stop-color="#45271E" />
+    </linearGradient>
+    <!-- Warm luminous amber-honey chibi fox eyes -->
+    <linearGradient id="em-iris-grad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#472112" />
+      <stop offset="46%" stop-color="#9A4E1E" />
+      <stop offset="80%" stop-color="#E6963A" />
+      <stop offset="100%" stop-color="#FFE49C" />
+    </linearGradient>
+    <radialGradient id="em-blush-grad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF7F86" stop-opacity="0.58" />
+      <stop offset="58%" stop-color="#FFA5AA" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#FFA5AA" stop-opacity="0" />
+    </radialGradient>
+    <clipPath id="em-eye-l">
+      <ellipse cx="174" cy="236" rx="21.5" ry="23" />
+    </clipPath>
+    <clipPath id="em-eye-r">
+      <ellipse cx="272" cy="236" rx="21.5" ry="23" />
+    </clipPath>
+    <clipPath id="em-tail-clip">
+      <path d="M 328,378 C 392,390 456,348 468,284 C 478,232 456,178 412,170 C 378,164 352,190 356,226 C 360,256 382,272 372,302 C 364,324 344,336 324,338 Z" />
+    </clipPath>
+    <clipPath id="em-ear-l-clip">
+      <path d="M 122,196 C 102,138 106,74 132,64 C 158,56 196,98 206,144 Z" />
+    </clipPath>
+    <clipPath id="em-ear-r-clip">
+      <path d="M 324,196 C 344,138 340,74 314,64 C 288,56 250,98 240,144 Z" />
+    </clipPath>
+  </defs>
+
+  <!-- LAYER: Huge Lush Curled Fluffy Fox Tail with Snow-White Scalloped Tip! -->
+  <g id="layer-tail-back" data-layer="tail-back" data-pivot="336,356">
+    <path d="M 328,378 C 392,390 456,348 468,284 C 478,232 456,178 412,170 C 378,164 352,190 356,226 C 360,256 382,272 372,302 C 364,324 344,336 324,338 Z"
+          fill="url(#em-tail-grad)" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+    <!-- Snow-White Fluffy Scalloped Tail Tip Clipped Cleanly Inside Tail -->
+    <g clip-path="url(#em-tail-clip)">
+      <path d="M 342,248 C 364,238 386,250 404,236 C 422,222 440,242 468,232 L 478,158 L 342,158 Z"
+            fill="url(#em-cream-grad)" />
+      <!-- Soft warm tail fur highlight -->
+      <path d="M 436,288 C 446,318 424,352 386,364" fill="none" stroke="#FFCE8A" stroke-width="7" stroke-linecap="round" opacity="0.48" />
+    </g>
+    <!-- Crisp outer tail stroke overlay so tip border matches cleanly -->
+    <path d="M 328,378 C 392,390 456,348 468,284 C 478,232 456,178 412,170 C 378,164 352,190 356,226 C 360,256 382,272 372,302 C 364,324 344,336 324,338 Z"
+          fill="none" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+  </g>
+
+  <!-- LAYER: Compact 4 Fox Paws with Dark Cocoa Socks (Idle / Step A / Step B) -->
+  <g id="layer-legs-idle" data-layer="legs-idle">
+    <!-- Far back-left shaded paw -->
+    <path d="M 284,386 C 282,422 290,446 310,446 C 328,446 336,424 334,386 Z"
+          fill="#4A2920" stroke="#3B1E14" stroke-width="5.8" stroke-linejoin="round" />
+    <!-- Cozy Fox Quadruped Body + 3 Foreground Paws -->
+    <g id="layer-body" data-layer="body">
+      <path d="M 148,304
+               C 142,354 148,408 158,434
+               C 164,450 186,454 198,442
+               C 208,432 208,408 206,386
+               C 218,390 230,392 242,392
+               C 242,422 248,450 270,452
+               C 290,454 298,432 298,396
+               C 316,396 334,392 346,386
+               C 346,418 352,446 374,448
+               C 394,450 404,426 398,394
+               C 408,360 398,314 364,296
+               C 340,284 304,284 268,292
+               L 148,304 Z"
+            fill="url(#em-fur-grad)" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+      <!-- Dark Cocoa Fox Socks on Paws -->
+      <path d="M 152,406 C 154,420 156,430 158,434 C 164,450 186,454 198,442 C 204,436 207,422 207,406 Z"
+            fill="url(#em-sock-grad)" stroke="#472316" stroke-width="5.6" stroke-linejoin="round" />
+      <path d="M 242,412 C 244,434 252,450 270,452 C 288,454 297,436 298,412 Z"
+            fill="url(#em-sock-grad)" stroke="#472316" stroke-width="5.6" stroke-linejoin="round" />
+      <path d="M 346,408 C 348,430 356,446 374,448 C 392,450 402,432 400,408 Z"
+            fill="url(#em-sock-grad)" stroke="#472316" stroke-width="5.6" stroke-linejoin="round" />
+      <!-- Fluffy Marshmallow-Cream Chest Bib -->
+      <path d="M 164,314 C 170,356 196,386 226,386 C 254,386 272,358 276,316 Z"
+            fill="url(#em-cream-grad)" stroke="#472316" stroke-width="4.6" stroke-linejoin="round" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-a" data-layer="legs-step-a" style="display:none">
+    <path d="M 290,388 C 290,424 298,448 318,448 C 336,448 344,426 340,388 Z"
+          fill="#4A2920" stroke="#3B1E14" stroke-width="5.8" stroke-linejoin="round" />
+    <path d="M 148,302
+             C 134,348 130,396 140,420
+             C 148,436 170,438 182,428
+             C 192,418 198,398 202,384
+             C 216,390 230,392 244,392
+             C 246,424 254,452 276,454
+             C 296,456 304,432 302,396
+             C 320,396 338,390 350,382
+             C 358,410 370,434 392,432
+             C 412,430 416,406 404,378
+             C 410,348 398,310 364,294
+             C 340,282 304,284 268,292
+             L 148,302 Z"
+          fill="url(#em-fur-grad)" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+    <path d="M 134,392 C 136,406 138,416 140,420 C 148,436 170,438 182,428 C 188,422 194,408 198,394 Z"
+          fill="url(#em-sock-grad)" stroke="#472316" stroke-width="5.4" stroke-linejoin="round" />
+    <path d="M 246,414 C 248,436 258,452 276,454 C 294,456 303,438 302,414 Z"
+          fill="url(#em-sock-grad)" stroke="#472316" stroke-width="5.4" stroke-linejoin="round" />
+    <path d="M 358,402 C 364,420 374,434 392,432 C 410,430 414,412 406,392 Z"
+          fill="url(#em-sock-grad)" stroke="#472316" stroke-width="5.4" stroke-linejoin="round" />
+    <path d="M 164,312 C 170,354 196,384 226,384 C 254,384 272,356 276,314 Z"
+          fill="url(#em-cream-grad)" stroke="#472316" stroke-width="4.6" stroke-linejoin="round" />
+  </g>
+
+  <g id="layer-legs-step-b" data-layer="legs-step-b" style="display:none">
+    <path d="M 274,382 C 272,414 280,434 300,434 C 318,434 326,414 324,384 Z"
+          fill="#4A2920" stroke="#3B1E14" stroke-width="5.8" stroke-linejoin="round" />
+    <path d="M 150,306
+             C 146,356 154,412 164,438
+             C 170,454 192,456 204,444
+             C 214,434 212,410 210,386
+             C 222,390 234,392 246,392
+             C 238,418 244,440 264,442
+             C 284,444 294,424 296,394
+             C 314,396 332,394 342,388
+             C 338,422 346,450 368,452
+             C 388,454 400,430 394,398
+             C 406,364 398,316 364,296
+             C 340,284 304,284 268,292
+             L 150,306 Z"
+          fill="url(#em-fur-grad)" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+    <path d="M 156,410 C 158,424 162,434 164,438 C 170,454 192,456 204,444 C 210,438 212,424 212,410 Z"
+          fill="url(#em-sock-grad)" stroke="#472316" stroke-width="5.4" stroke-linejoin="round" />
+    <path d="M 240,406 C 240,426 248,440 264,442 C 282,444 292,428 295,408 Z"
+          fill="url(#em-sock-grad)" stroke="#472316" stroke-width="5.4" stroke-linejoin="round" />
+    <path d="M 340,412 C 342,434 350,450 368,452 C 386,454 398,436 396,412 Z"
+          fill="url(#em-sock-grad)" stroke="#472316" stroke-width="5.4" stroke-linejoin="round" />
+    <path d="M 164,316 C 170,358 196,386 226,386 C 254,386 272,358 276,318 Z"
+          fill="url(#em-cream-grad)" stroke="#472316" stroke-width="4.6" stroke-linejoin="round" />
+  </g>
+
+  <!-- LAYER: Fox Head, Big Perky Dark-Tipped Ears, Cream Cheek Ruffs & Luminous Amber Eyes -->
+  <g id="layer-head" data-layer="head" data-pivot="222,296">
+    <!-- Left Big Perky Fox Ear with Dark Cocoa Tip & Fluffy Cream Inner -->
+    <g>
+      <path d="M 122,196 C 102,138 106,74 132,64 C 158,56 196,98 206,144 Z"
+            fill="url(#em-fur-grad)" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+      <g clip-path="url(#em-ear-l-clip)">
+        <path d="M 100,56 L 178,56 L 164,112 Q 134,104 106,118 Z" fill="url(#em-sock-grad)" />
+      </g>
+      <path d="M 122,196 C 102,138 106,74 132,64 C 158,56 196,98 206,144 Z"
+            fill="none" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+      <path d="M 136,174 C 126,142 130,108 142,102 C 156,96 178,122 184,150 Z"
+            fill="url(#em-cream-grad)" />
+    </g>
+
+    <!-- Right Big Perky Fox Ear with Dark Cocoa Tip & Fluffy Cream Inner -->
+    <g>
+      <path d="M 324,196 C 344,138 340,74 314,64 C 288,56 250,98 240,144 Z"
+            fill="url(#em-fur-grad)" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+      <g clip-path="url(#em-ear-r-clip)">
+        <path d="M 268,56 L 346,56 L 340,118 Q 312,104 282,112 Z" fill="url(#em-sock-grad)" />
+      </g>
+      <path d="M 324,196 C 344,138 340,74 314,64 C 288,56 250,98 240,144 Z"
+            fill="none" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+      <path d="M 310,174 C 320,142 316,108 304,102 C 290,96 268,122 262,150 Z"
+            fill="url(#em-cream-grad)" />
+    </g>
+
+    <!-- Wide Plush Fox Head Silhouette with Fluffy Cheek Tufts -->
+    <path d="M 104,226
+             C 106,158 156,124 223,124
+             C 290,124 340,158 342,226
+             C 356,240 356,258 340,266
+             C 346,278 334,292 316,296
+             C 292,318 260,326 223,326
+             C 186,326 154,318 130,296
+             C 112,292 100,278 106,266
+             C 90,258 90,240 104,226 Z"
+          fill="url(#em-fur-grad)" stroke="#472316" stroke-width="6.4" stroke-linejoin="round" />
+
+    <!-- Iconic Fluffy Cream Lower-Cheek & Muzzle Mask (classic adorable fox marking!) -->
+    <path d="M 106,264
+             C 122,250 152,254 176,268
+             C 194,254 210,248 223,248
+             C 236,248 252,254 270,268
+             C 294,254 324,250 340,264
+             C 344,276 334,290 316,295
+             C 292,317 260,324 223,324
+             C 186,324 154,317 130,295
+             C 112,290 102,276 106,264 Z"
+          fill="url(#em-cream-grad)" />
+    <!-- Soft forehead highlight -->
+    <ellipse cx="218" cy="156" rx="44" ry="14" fill="#FFD194" opacity="0.48" />
+
+    <!-- Soft Airbrushed Coral-Peach Cheek Blush -->
+    <ellipse cx="148" cy="276" rx="28" ry="18" fill="url(#em-blush-grad)" />
+    <ellipse cx="298" cy="276" rx="28" ry="18" fill="url(#em-blush-grad)" />
+
+    <!-- LAYER: Sparkling Warm Amber-Honey Chibi Fox Eyes (Open) -->
+    <g id="layer-eyes-open" data-layer="eyes-open">
+      <!-- Left Eye -->
+      <g>
+        <g clip-path="url(#em-eye-l)">
+          <ellipse cx="174" cy="236" rx="21.5" ry="23" fill="url(#em-iris-grad)" />
+          <path d="M 150,210 L 198,210 L 198,228 Q 174,234 150,228 Z" fill="#3B1A0D" opacity="0.46" />
+          <ellipse cx="175" cy="236" rx="8" ry="9.5" fill="#2E1309" />
+          <path d="M 160,247 Q 174,258 188,247 Q 174,252 160,247 Z" fill="#FFF3C8" opacity="0.95" />
+          <circle cx="166" cy="226" r="6.2" fill="#FFFFFF" />
+          <circle cx="184" cy="245" r="2.8" fill="#FFFFFF" opacity="0.92" />
+        </g>
+        <ellipse cx="174" cy="236" rx="21.5" ry="23" fill="none" stroke="#3B1C10" stroke-width="4.4" />
+        <path d="M 150,227 C 158,210 184,209 196,224" fill="none" stroke="#3B1C10" stroke-width="6" stroke-linecap="round" />
+      </g>
+      <!-- Right Eye -->
+      <g>
+        <g clip-path="url(#em-eye-r)">
+          <ellipse cx="272" cy="236" rx="21.5" ry="23" fill="url(#em-iris-grad)" />
+          <path d="M 248,210 L 296,210 L 296,228 Q 272,234 248,228 Z" fill="#3B1A0D" opacity="0.46" />
+          <ellipse cx="271" cy="236" rx="8" ry="9.5" fill="#2E1309" />
+          <path d="M 258,247 Q 272,258 286,247 Q 272,252 258,247 Z" fill="#FFF3C8" opacity="0.95" />
+          <circle cx="264" cy="226" r="6.2" fill="#FFFFFF" />
+          <circle cx="282" cy="245" r="2.8" fill="#FFFFFF" opacity="0.92" />
+        </g>
+        <ellipse cx="272" cy="236" rx="21.5" ry="23" fill="none" stroke="#3B1C10" stroke-width="4.4" />
+        <path d="M 296,227 C 288,210 262,209 250,224" fill="none" stroke="#3B1C10" stroke-width="6" stroke-linecap="round" />
+      </g>
+    </g>
+
+    <!-- LAYER: Playful Happy Fox Blink Eyes (^ ^) -->
+    <g id="layer-eyes-blink" data-layer="eyes-blink" style="display:none">
+      <path d="M 152,240 C 162,220 186,220 196,240" fill="none" stroke="#3B1C10" stroke-width="6.6" stroke-linecap="round" />
+      <path d="M 250,240 C 260,220 284,220 294,240" fill="none" stroke="#3B1C10" stroke-width="6.6" stroke-linecap="round" />
+    </g>
+
+    <!-- Cute Dark Button Fox Nose & Sweet :3 Smile -->
+    <path d="M 213,264 Q 223,258 233,264 Q 223,276 213,264 Z" fill="#3B1C10" />
+    <ellipse cx="220" cy="263" rx="3.5" ry="1.8" fill="#FFFFFF" opacity="0.45" />
+    <path d="M 205,282 C 209,292 220,290 223,278 C 226,290 237,292 241,282"
+          fill="none" stroke="#3B1C10" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>

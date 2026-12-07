@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Joyful cerulean blue plush dome shading -->
+    <radialGradient id="dm-blue-grad" cx="42%" cy="24%" r="76%">
+      <stop offset="0%" stop-color="#4EC0FF" />
+      <stop offset="46%" stop-color="#1E96E8" />
+      <stop offset="86%" stop-color="#1474C4" />
+      <stop offset="100%" stop-color="#0F5CA3" />
+    </radialGradient>
+    <linearGradient id="dm-body-blue" x1="25%" y1="0%" x2="75%" y2="100%">
+      <stop offset="0%" stop-color="#2CA4F0" />
+      <stop offset="55%" stop-color="#1A84D6" />
+      <stop offset="100%" stop-color="#1164B0" />
+    </linearGradient>
+    <radialGradient id="dm-white-grad" cx="48%" cy="35%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="76%" stop-color="#FAFBFD" />
+      <stop offset="100%" stop-color="#E7EEF5" />
+    </radialGradient>
+    <!-- Cherry-red glossy nose & collar -->
+    <radialGradient id="dm-red-nose" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FF6B6B" />
+      <stop offset="50%" stop-color="#E62E35" />
+      <stop offset="100%" stop-color="#B01822" />
+    </radialGradient>
+    <linearGradient id="dm-collar-red" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#C9222B" />
+      <stop offset="50%" stop-color="#F2424A" />
+      <stop offset="100%" stop-color="#C21F28" />
+    </linearGradient>
+    <!-- Gleaming golden bell -->
+    <radialGradient id="dm-bell-grad" cx="38%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFF099" />
+      <stop offset="48%" stop-color="#FFD038" />
+      <stop offset="100%" stop-color="#DF9512" />
+    </radialGradient>
+    <radialGradient id="dm-blush-grad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF9196" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#FF9196" stop-opacity="0" />
+    </radialGradient>
+    <clipPath id="dm-mouth-clip">
+      <path d="M 192,238 Q 256,252 320,238 C 316,274 290,290 256,290 C 222,290 196,274 192,238 Z" />
+    </clipPath>
+  </defs>
+
+  <!-- LAYER: Flat Oval White Feet (Idle / Step A / Step B) -->
+  <g id="layer-legs-idle" data-layer="legs-idle">
+    <g id="layer-leg-l" data-pivot="206,444">
+      <ellipse cx="204" cy="446" rx="44" ry="23" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="6.2" />
+    </g>
+    <g id="layer-leg-r" data-pivot="306,444">
+      <ellipse cx="308" cy="446" rx="44" ry="23" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="6.2" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-a" data-layer="legs-step-a" style="display:none">
+    <g transform="translate(-5,-11) rotate(-9 204 446)">
+      <ellipse cx="204" cy="446" rx="44" ry="23" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="6.2" />
+    </g>
+    <g transform="translate(5,3) rotate(6 308 446)">
+      <ellipse cx="308" cy="446" rx="44" ry="23" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="6.2" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-b" data-layer="legs-step-b" style="display:none">
+    <g transform="translate(-5,3) rotate(-6 204 446)">
+      <ellipse cx="204" cy="446" rx="44" ry="23" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="6.2" />
+    </g>
+    <g transform="translate(5,-11) rotate(9 308 446)">
+      <ellipse cx="308" cy="446" rx="44" ry="23" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="6.2" />
+    </g>
+  </g>
+
+  <!-- LAYER: Stubby Blue Arms & Round White Ball Hands -->
+  <g id="layer-arms" data-layer="arms">
+    <g id="layer-arm-l" data-pivot="166,336">
+      <path d="M 176,318 C 142,326 118,348 112,370 L 142,390 C 154,376 168,366 180,358 Z"
+            fill="url(#dm-body-blue)" stroke="#1B3252" stroke-width="6.2" stroke-linejoin="round" />
+      <circle cx="122" cy="378" r="24" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="6" />
+    </g>
+    <g id="layer-arm-r" data-pivot="346,336">
+      <path d="M 336,318 C 370,326 394,348 400,370 L 370,390 C 358,376 344,366 332,358 Z"
+            fill="url(#dm-body-blue)" stroke="#1B3252" stroke-width="6.2" stroke-linejoin="round" />
+      <circle cx="390" cy="378" r="24" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="6" />
+    </g>
+  </g>
+
+  <!-- LAYER: Plump Round Body, White Belly & Signature 4D Pocket -->
+  <g id="layer-body" data-layer="body">
+    <path d="M 172,302 C 154,334 150,384 162,418 C 172,442 208,448 256,448 C 304,448 340,442 350,418 C 362,384 358,334 340,302 Z"
+          fill="url(#dm-body-blue)" stroke="#1B3252" stroke-width="6.4" stroke-linejoin="round" />
+    <!-- Big Clean White Belly Circle -->
+    <ellipse cx="256" cy="376" rx="76" ry="64" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="5.2" />
+    <!-- Iconic Semicircular 4D Pocket -->
+    <path d="M 206,374 L 306,374 C 306,406 284,424 256,424 C 228,424 206,406 206,374 Z"
+          fill="#FFFFFF" stroke="#1B3252" stroke-width="5.2" stroke-linejoin="round" />
+    <!-- Subtle inner pocket shadow -->
+    <path d="M 212,379 L 300,379" stroke="#CBD9E8" stroke-width="3.5" stroke-linecap="round" />
+  </g>
+
+  <!-- LAYER: Big Round Cerulean Head, White Face, Red Nose, Whiskers, Collar & Golden Bell -->
+  <g id="layer-head" data-layer="head" data-pivot="256,306">
+    <!-- Outer Big Round Blue Head -->
+    <ellipse cx="256" cy="186" rx="142" ry="132" fill="url(#dm-blue-grad)" stroke="#1B3252" stroke-width="6.6" />
+    <!-- Soft Glossy Top-Left Dome Sheen -->
+    <ellipse cx="210" cy="92" rx="46" ry="18" transform="rotate(-18 210 92)" fill="#9CE0FF" opacity="0.45" />
+
+    <!-- Iconic Wide White Face Oval -->
+    <ellipse cx="256" cy="216" rx="118" ry="100" fill="url(#dm-white-grad)" stroke="#1B3252" stroke-width="5.4" />
+
+    <!-- Subtle Warm Cheek Tint -->
+    <ellipse cx="176" cy="238" rx="22" ry="14" fill="url(#dm-blush-grad)" />
+    <ellipse cx="336" cy="238" rx="22" ry="14" fill="url(#dm-blush-grad)" />
+
+    <!-- LAYER: Tall Cheerful Oval Eyes (Open) -->
+    <g id="layer-eyes-open" data-layer="eyes-open">
+      <!-- Left White Eye Oval -->
+      <ellipse cx="228" cy="144" rx="28" ry="34" fill="#FFFFFF" stroke="#1B3252" stroke-width="5" />
+      <ellipse cx="236" cy="147" rx="10.5" ry="14" fill="#182233" />
+      <circle cx="233" cy="140" r="4.2" fill="#FFFFFF" />
+      <!-- Right White Eye Oval -->
+      <ellipse cx="284" cy="144" rx="28" ry="34" fill="#FFFFFF" stroke="#1B3252" stroke-width="5" />
+      <ellipse cx="276" cy="147" rx="10.5" ry="14" fill="#182233" />
+      <circle cx="273" cy="140" r="4.2" fill="#FFFFFF" />
+    </g>
+
+    <!-- LAYER: Joyful Happy Blink Eyes -->
+    <g id="layer-eyes-blink" data-layer="eyes-blink" style="display:none">
+      <ellipse cx="228" cy="144" rx="28" ry="34" fill="#FFFFFF" stroke="#1B3252" stroke-width="5" />
+      <path d="M 213,150 C 220,136 238,136 245,150" fill="none" stroke="#182233" stroke-width="6" stroke-linecap="round" />
+      <ellipse cx="284" cy="144" rx="28" ry="34" fill="#FFFFFF" stroke="#1B3252" stroke-width="5" />
+      <path d="M 267,150 C 274,136 292,136 299,150" fill="none" stroke="#182233" stroke-width="6" stroke-linecap="round" />
+    </g>
+
+    <!-- Vertical Center Line & Big Joyful Open Smile -->
+    <path d="M 256,192 L 256,244" stroke="#1B3252" stroke-width="4.8" stroke-linecap="round" />
+    <g id="layer-mouth">
+      <path d="M 192,238 Q 256,252 320,238 C 316,274 290,290 256,290 C 222,290 196,274 192,238 Z"
+            fill="#C9323E" />
+      <g clip-path="url(#dm-mouth-clip)">
+        <ellipse cx="256" cy="285" rx="44" ry="22" fill="#FF7B87" />
+      </g>
+      <path d="M 192,238 Q 256,252 320,238 C 316,274 290,290 256,290 C 222,290 196,274 192,238 Z"
+            fill="none" stroke="#1B3252" stroke-width="5" stroke-linejoin="round" />
+    </g>
+
+    <!-- Crisp Clean 3+3 Symmetrical Whiskers (clear even at 34px!) -->
+    <g stroke="#1B3252" stroke-width="4.8" stroke-linecap="round">
+      <line x1="158" y1="190" x2="210" y2="202" />
+      <line x1="150" y1="212" x2="208" y2="215" />
+      <line x1="158" y1="234" x2="210" y2="227" />
+      <line x1="354" y1="190" x2="302" y2="202" />
+      <line x1="362" y1="212" x2="304" y2="215" />
+      <line x1="354" y1="234" x2="302" y2="227" />
+    </g>
+
+    <!-- Glossy Cherry-Red Button Nose -->
+    <circle cx="256" cy="180" r="19" fill="url(#dm-red-nose)" stroke="#1B3252" stroke-width="4.8" />
+    <ellipse cx="250" cy="173" rx="6.5" ry="4.5" transform="rotate(-24 250 173)" fill="#FFFFFF" opacity="0.92" />
+
+    <!-- Crimson Collar & Gleaming Golden Bell -->
+    <path d="M 170,298 Q 256,322 342,298 C 348,308 344,320 336,324 Q 256,346 176,324 C 168,320 164,308 170,298 Z"
+          fill="url(#dm-collar-red)" stroke="#1B3252" stroke-width="5.4" stroke-linejoin="round" />
+    <!-- Golden Bell -->
+    <g transform="translate(256, 330)">
+      <circle cx="0" cy="0" r="23" fill="url(#dm-bell-grad)" stroke="#1B3252" stroke-width="5.2" />
+      <path d="M -21,-4 Q 0,3 21,-4" fill="none" stroke="#1B3252" stroke-width="4.2" />
+      <path d="M -20,-10 Q 0,-4 20,-10" fill="none" stroke="#FFF6B8" stroke-width="3.2" opacity="0.8" />
+      <circle cx="0" cy="7" r="5" fill="#1B3252" />
+      <line x1="0" y1="11" x2="0" y2="21" stroke="#1B3252" stroke-width="4.2" stroke-linecap="round" />
+    </g>
+  </g>
+</svg>

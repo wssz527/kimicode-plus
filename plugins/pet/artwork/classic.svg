@@ -1,0 +1,207 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Soft cream-ivory kitten fur -->
+    <radialGradient id="cl-fur-grad" cx="44%" cy="30%" r="72%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="65%" stop-color="#F6FAFF" />
+      <stop offset="100%" stop-color="#DCE8F8" />
+    </radialGradient>
+    <linearGradient id="cl-ear-inner" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FFC7D6" />
+      <stop offset="100%" stop-color="#FF9BB6" />
+    </linearGradient>
+    <!-- Cozy sky-cobalt knit scarf -->
+    <linearGradient id="cl-scarf-grad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#5EB2FF" />
+      <stop offset="50%" stop-color="#3182EA" />
+      <stop offset="100%" stop-color="#1E5EC2" />
+    </linearGradient>
+    <linearGradient id="cl-scarf-tail" x1="30%" y1="0%" x2="70%" y2="100%">
+      <stop offset="0%" stop-color="#4B9FF8" />
+      <stop offset="100%" stop-color="#1E60C4" />
+    </linearGradient>
+    <!-- Sparkling sapphire-blue anime kitten eyes -->
+    <linearGradient id="cl-iris-grad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#1D448A" />
+      <stop offset="46%" stop-color="#357CE3" />
+      <stop offset="78%" stop-color="#76C2FF" />
+      <stop offset="100%" stop-color="#D4F2FF" />
+    </linearGradient>
+    <radialGradient id="cl-blush-grad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF94A4" stop-opacity="0.62" />
+      <stop offset="56%" stop-color="#FFB2BE" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#FFB2BE" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="cl-tail-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#EAF0F8" />
+      <stop offset="58%" stop-color="#FFFFFF" />
+      <stop offset="76%" stop-color="#7AC0FF" />
+      <stop offset="100%" stop-color="#3A8AEF" />
+    </linearGradient>
+    <clipPath id="cl-eye-l">
+      <ellipse cx="204" cy="222" rx="23" ry="25" />
+    </clipPath>
+    <clipPath id="cl-eye-r">
+      <ellipse cx="308" cy="222" rx="23" ry="25" />
+    </clipPath>
+  </defs>
+
+  <!-- LAYER: Plush Curved Cat Tail with Sky-Blue Tip -->
+  <g id="layer-tail-back" data-layer="tail-back" data-pivot="332,390">
+    <path d="M 326,406 C 378,412 426,386 436,338 C 444,302 426,274 402,276 C 382,278 376,298 386,314 C 394,328 388,354 366,368 C 350,378 334,380 322,380 Z"
+          fill="url(#cl-tail-grad)" stroke="#23344F" stroke-width="6.4" stroke-linejoin="round" />
+  </g>
+
+  <!-- LAYER: Kitten Paws / Legs (Idle / Step A / Step B) -->
+  <g id="layer-legs-idle" data-layer="legs-idle">
+    <g id="layer-leg-l" data-pivot="206,436">
+      <path d="M 182,422 C 176,446 184,468 206,468 C 228,468 236,448 232,422 Z"
+            fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.2" stroke-linejoin="round" />
+      <path d="M 196,464 L 196,456 M 214,464 L 214,456" stroke="#23344F" stroke-width="3.2" stroke-linecap="round" opacity="0.6" />
+    </g>
+    <g id="layer-leg-r" data-pivot="306,436">
+      <path d="M 280,422 C 276,448 284,468 306,468 C 328,468 336,446 330,422 Z"
+            fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.2" stroke-linejoin="round" />
+      <path d="M 298,464 L 298,456 M 316,464 L 316,456" stroke="#23344F" stroke-width="3.2" stroke-linecap="round" opacity="0.6" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-a" data-layer="legs-step-a" style="display:none">
+    <g transform="translate(-4,-12) rotate(-10 206 440)">
+      <path d="M 182,422 C 176,446 184,468 206,468 C 228,468 236,448 232,422 Z"
+            fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.2" stroke-linejoin="round" />
+    </g>
+    <g transform="translate(5,3) rotate(7 306 440)">
+      <path d="M 280,422 C 276,448 284,468 306,468 C 328,468 336,446 330,422 Z"
+            fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.2" stroke-linejoin="round" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-b" data-layer="legs-step-b" style="display:none">
+    <g transform="translate(-5,3) rotate(-7 206 440)">
+      <path d="M 182,422 C 176,446 184,468 206,468 C 228,468 236,448 232,422 Z"
+            fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.2" stroke-linejoin="round" />
+    </g>
+    <g transform="translate(4,-12) rotate(10 306 440)">
+      <path d="M 280,422 C 276,448 284,468 306,468 C 328,468 336,446 330,422 Z"
+            fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.2" stroke-linejoin="round" />
+    </g>
+  </g>
+
+  <!-- LAYER: Plump Kitten Torso & Cozy Arms -->
+  <g id="layer-body" data-layer="body">
+    <path d="M 180,302 C 160,334 156,386 168,416 C 180,444 214,450 256,450 C 298,450 332,444 344,416 C 356,386 352,334 332,302 Z"
+          fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.4" stroke-linejoin="round" />
+    <!-- Soft tummy shadow -->
+    <ellipse cx="256" cy="396" rx="54" ry="38" fill="#FFFFFF" opacity="0.65" />
+  </g>
+
+  <!-- LAYER: Little Kitten Front Arms -->
+  <g id="layer-arms" data-layer="arms">
+    <g id="layer-arm-l" data-pivot="174,334">
+      <path d="M 178,324 C 150,342 138,370 148,386 C 158,398 180,390 192,370 Z"
+            fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6" stroke-linejoin="round" />
+    </g>
+    <g id="layer-arm-r" data-pivot="338,334">
+      <path d="M 334,324 C 362,342 374,370 364,386 C 354,398 332,390 320,370 Z"
+            fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6" stroke-linejoin="round" />
+    </g>
+  </g>
+
+  <!-- LAYER: Signature Cozy Blue Knit Scarf -->
+  <g id="layer-scarf" data-layer="scarf">
+    <!-- Hanging fluttering scarf tail -->
+    <path d="M 278,322 C 294,354 300,384 294,404 C 288,412 270,414 256,408 C 258,382 256,352 248,326 Z"
+          fill="url(#cl-scarf-tail)" stroke="#1D3354" stroke-width="5.6" stroke-linejoin="round" />
+    <!-- Scarf fringe stripes -->
+    <path d="M 263,392 L 289,390" stroke="#9BD0FF" stroke-width="4" stroke-linecap="round" opacity="0.85" />
+    <!-- Wrap-around plush blue collar scarf -->
+    <path d="M 176,296 C 202,318 310,318 336,296 C 344,308 342,326 330,336 C 296,354 216,354 182,336 C 170,326 168,308 176,296 Z"
+          fill="url(#cl-scarf-grad)" stroke="#1D3354" stroke-width="6" stroke-linejoin="round" />
+    <!-- Knit fold highlight & texture lines -->
+    <path d="M 194,316 Q 256,334 318,316" fill="none" stroke="#9BD3FF" stroke-width="4.2" stroke-linecap="round" opacity="0.72" />
+    <path d="M 224,310 C 222,324 224,336 228,344" fill="none" stroke="#184794" stroke-width="3.2" stroke-linecap="round" opacity="0.45" />
+    <path d="M 288,310 C 290,324 288,336 284,344" fill="none" stroke="#184794" stroke-width="3.2" stroke-linecap="round" opacity="0.45" />
+  </g>
+
+  <!-- LAYER: Fluffy Chibi Kitten Head & Ears -->
+  <g id="layer-head" data-layer="head" data-pivot="256,292">
+    <!-- Left Perky Cat Ear -->
+    <path d="M 146,184 C 136,130 144,82 162,74 C 180,68 212,102 224,132 Z"
+          fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.4" stroke-linejoin="round" />
+    <path d="M 160,164 C 154,132 159,104 169,99 C 179,95 198,118 206,138 Z"
+          fill="url(#cl-ear-inner)" />
+
+    <!-- Right Perky Cat Ear -->
+    <path d="M 366,184 C 376,130 368,82 350,74 C 332,68 300,102 288,132 Z"
+          fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.4" stroke-linejoin="round" />
+    <path d="M 352,164 C 358,132 353,104 343,99 C 333,95 314,118 306,138 Z"
+          fill="url(#cl-ear-inner)" />
+
+    <!-- Big Squishy Round Kitten Head with Cute Cheek Fluff Tufts -->
+    <path d="M 134,218
+             C 132,148 184,114 256,114
+             C 328,114 380,148 378,218
+             C 386,232 386,246 374,254
+             C 378,266 368,280 352,286
+             C 328,308 294,316 256,316
+             C 218,316 184,308 160,286
+             C 144,280 134,266 138,254
+             C 126,246 126,232 134,218 Z"
+          fill="url(#cl-fur-grad)" stroke="#23344F" stroke-width="6.4" stroke-linejoin="round" />
+
+    <!-- Soft cute pastel-blue tabby forehead stripes (distinctive "小蓝" touch!) -->
+    <path d="M 256,118 L 256,144" stroke="#6EB6FA" stroke-width="8" stroke-linecap="round" opacity="0.72" />
+    <path d="M 234,122 L 238,142" stroke="#6EB6FA" stroke-width="6.5" stroke-linecap="round" opacity="0.62" />
+    <path d="M 278,122 L 274,142" stroke="#6EB6FA" stroke-width="6.5" stroke-linecap="round" opacity="0.62" />
+
+    <!-- Soft Airbrushed Rosy Cheek Blush -->
+    <ellipse cx="176" cy="258" rx="30" ry="20" fill="url(#cl-blush-grad)" />
+    <ellipse cx="336" cy="258" rx="30" ry="20" fill="url(#cl-blush-grad)" />
+
+    <!-- LAYER: Sparkling Sapphire Chibi Cat Eyes (Open) -->
+    <g id="layer-eyes-open" data-layer="eyes-open">
+      <!-- Left Eye -->
+      <g>
+        <g clip-path="url(#cl-eye-l)">
+          <ellipse cx="204" cy="222" rx="23" ry="25" fill="url(#cl-iris-grad)" />
+          <path d="M 178,195 L 230,195 L 230,214 Q 204,221 178,214 Z" fill="#173369" opacity="0.48" />
+          <ellipse cx="205" cy="222" rx="8.5" ry="10" fill="#16284A" />
+          <path d="M 189,235 Q 204,246 219,235 Q 204,240 189,235 Z" fill="#E3F7FF" opacity="0.95" />
+          <circle cx="195" cy="211" r="6.8" fill="#FFFFFF" />
+          <circle cx="215" cy="233" r="3.2" fill="#FFFFFF" opacity="0.92" />
+        </g>
+        <ellipse cx="204" cy="222" rx="23" ry="25" fill="none" stroke="#1E304C" stroke-width="4.6" />
+        <path d="M 179,212 C 187,196 214,193 227,208" fill="none" stroke="#1E304C" stroke-width="6.2" stroke-linecap="round" />
+      </g>
+      <!-- Right Eye -->
+      <g>
+        <g clip-path="url(#cl-eye-r)">
+          <ellipse cx="308" cy="222" rx="23" ry="25" fill="url(#cl-iris-grad)" />
+          <path d="M 282,195 L 334,195 L 334,214 Q 308,221 282,214 Z" fill="#173369" opacity="0.48" />
+          <ellipse cx="307" cy="222" rx="8.5" ry="10" fill="#16284A" />
+          <path d="M 293,235 Q 308,246 323,235 Q 308,240 293,235 Z" fill="#E3F7FF" opacity="0.95" />
+          <circle cx="299" cy="211" r="6.8" fill="#FFFFFF" />
+          <circle cx="319" cy="233" r="3.2" fill="#FFFFFF" opacity="0.92" />
+        </g>
+        <ellipse cx="308" cy="222" rx="23" ry="25" fill="none" stroke="#1E304C" stroke-width="4.6" />
+        <path d="M 333,212 C 325,196 298,193 285,208" fill="none" stroke="#1E304C" stroke-width="6.2" stroke-linecap="round" />
+      </g>
+    </g>
+
+    <!-- LAYER: Happy Kitten Blink Eyes -->
+    <g id="layer-eyes-blink" data-layer="eyes-blink" style="display:none">
+      <path d="M 181,226 C 191,206 217,206 227,226" fill="none" stroke="#1E304C" stroke-width="6.8" stroke-linecap="round" />
+      <path d="M 285,226 C 295,206 321,206 331,226" fill="none" stroke="#1E304C" stroke-width="6.8" stroke-linecap="round" />
+    </g>
+
+    <!-- Cute Pink Cat Nose & :3 Mouth -->
+    <path d="M 248,250 Q 256,246 264,250 Q 256,260 248,250 Z" fill="#FF8FA8" />
+    <path d="M 238,266 C 242,276 254,274 256,262 C 258,274 270,276 274,266"
+          fill="none" stroke="#23344F" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round" />
+
+    <!-- Subtle Clean Whisker Accents -->
+    <path d="M 146,244 L 122,240 M 148,262 L 124,268" stroke="#23344F" stroke-width="4" stroke-linecap="round" opacity="0.65" />
+    <path d="M 366,244 L 390,240 M 364,262 L 388,268" stroke="#23344F" stroke-width="4" stroke-linecap="round" opacity="0.65" />
+  </g>
+</svg>

@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Velvety indigo-plum spirit cloak (lifted charcoal-violet + inner rim sheen for dark-theme visibility!) -->
+    <radialGradient id="nf-cloak-grad" cx="46%" cy="22%" r="78%">
+      <stop offset="0%" stop-color="#514A6B" />
+      <stop offset="36%" stop-color="#36314A" />
+      <stop offset="78%" stop-color="#252136" />
+      <stop offset="100%" stop-color="#1B1829" />
+    </radialGradient>
+    <linearGradient id="nf-hem-grad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#28233A" />
+      <stop offset="70%" stop-color="#3B3456" />
+      <stop offset="100%" stop-color="#584E7D" stop-opacity="0.88" />
+    </linearGradient>
+    <!-- Warm ivory ceramic oval mask -->
+    <radialGradient id="nf-mask-grad" cx="46%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="72%" stop-color="#FAF7F2" />
+      <stop offset="100%" stop-color="#E6E0D8" />
+    </radialGradient>
+    <!-- Glowing warm golden nugget & aura -->
+    <radialGradient id="nf-gold-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFE478" stop-opacity="0.72" />
+      <stop offset="52%" stop-color="#FFC233" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#FFC233" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="nf-gold-nugget" cx="38%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFF7B8" />
+      <stop offset="45%" stop-color="#FFD040" />
+      <stop offset="100%" stop-color="#DC8A10" />
+    </radialGradient>
+    <clipPath id="nf-cloak-clip">
+      <path d="M 256,56 C 176,56 144,124 134,216 C 124,306 106,386 100,432 C 118,452 142,456 164,442 C 186,460 218,464 256,456 C 294,464 326,460 348,442 C 370,456 394,452 412,432 C 406,386 388,306 378,216 C 368,124 336,56 256,56 Z" />
+    </clipPath>
+    <clipPath id="nf-cloak-clip-a">
+      <path d="M 256,54 C 176,54 144,122 132,214 C 120,304 94,384 86,428 C 106,450 134,452 158,438 C 182,458 216,460 256,452 C 294,462 324,458 344,442 C 364,454 386,448 400,428 C 396,382 384,304 376,214 C 366,122 336,54 256,54 Z" />
+    </clipPath>
+    <clipPath id="nf-cloak-clip-b">
+      <path d="M 256,54 C 176,54 146,122 136,214 C 128,304 116,382 112,428 C 126,448 148,454 168,442 C 188,458 218,462 256,452 C 296,460 330,458 354,438 C 378,452 406,450 426,428 C 418,384 392,304 380,214 C 368,122 336,54 256,54 Z" />
+    </clipPath>
+  </defs>
+
+  <!-- LAYER: Spirit Cloak & Scalloped Hem (Idle / Step A / Step B gentle gliding sway!) -->
+  <g id="layer-legs-idle" data-layer="legs-idle">
+    <path d="M 256,56
+             C 176,56 144,124 134,216
+             C 124,306 106,386 100,432
+             C 118,452 142,456 164,442
+             C 186,460 218,464 256,456
+             C 294,464 326,460 348,442
+             C 370,456 394,452 412,432
+             C 406,386 388,306 378,216
+             C 368,124 336,56 256,56 Z"
+          fill="url(#nf-cloak-grad)" stroke="#181524" stroke-width="6.4" stroke-linejoin="round" />
+    <!-- Subtle luminous lavender-slate inner rim along entire silhouette (pops clearly on #11141C dark mode!) -->
+    <g clip-path="url(#nf-cloak-clip)">
+      <path d="M 108,426 C 114,380 131,304 141,216 C 151,128 180,63 256,63 C 332,63 361,128 371,216 C 381,304 398,380 404,426"
+            fill="none" stroke="#8C85BA" stroke-width="5.4" stroke-linecap="round" opacity="0.68" />
+      <!-- Soft misty violet lower hem gradient -->
+      <path d="M 96,388 Q 256,412 416,388 L 420,468 L 92,468 Z" fill="url(#nf-hem-grad)" opacity="0.74" />
+      <!-- Subtle soft cloak drapery fold highlights -->
+      <path d="M 164,296 C 156,348 150,396 154,436" fill="none" stroke="#7870A6" stroke-width="4" stroke-linecap="round" opacity="0.38" />
+      <path d="M 348,296 C 356,348 362,396 358,436" fill="none" stroke="#7870A6" stroke-width="4" stroke-linecap="round" opacity="0.38" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-a" data-layer="legs-step-a" style="display:none">
+    <path d="M 256,54
+             C 176,54 144,122 132,214
+             C 120,304 94,384 86,428
+             C 106,450 134,452 158,438
+             C 182,458 216,460 256,452
+             C 294,462 324,458 344,442
+             C 364,454 386,448 400,428
+             C 396,382 384,304 376,214
+             C 366,122 336,54 256,54 Z"
+          fill="url(#nf-cloak-grad)" stroke="#181524" stroke-width="6.4" stroke-linejoin="round" />
+    <g clip-path="url(#nf-cloak-clip-a)">
+      <path d="M 95,422 C 103,378 128,302 139,214 C 149,126 180,61 256,61 C 332,61 361,126 371,214 C 379,302 390,378 393,422"
+            fill="none" stroke="#8C85BA" stroke-width="5.4" stroke-linecap="round" opacity="0.68" />
+      <path d="M 80,388 Q 246,412 412,388 L 416,468 L 76,468 Z" fill="url(#nf-hem-grad)" opacity="0.74" />
+      <path d="M 158,296 C 146,348 138,396 140,434" fill="none" stroke="#7870A6" stroke-width="4" stroke-linecap="round" opacity="0.38" />
+      <path d="M 344,296 C 350,348 352,396 346,434" fill="none" stroke="#7870A6" stroke-width="4" stroke-linecap="round" opacity="0.38" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-b" data-layer="legs-step-b" style="display:none">
+    <path d="M 256,54
+             C 176,54 146,122 136,214
+             C 128,304 116,382 112,428
+             C 126,448 148,454 168,442
+             C 188,458 218,462 256,452
+             C 296,460 330,458 354,438
+             C 378,452 406,450 426,428
+             C 418,384 392,304 380,214
+             C 368,122 336,54 256,54 Z"
+          fill="url(#nf-cloak-grad)" stroke="#181524" stroke-width="6.4" stroke-linejoin="round" />
+    <g clip-path="url(#nf-cloak-clip-b)">
+      <path d="M 119,422 C 122,378 133,302 141,214 C 151,126 180,61 256,61 C 332,61 361,126 373,214 C 384,302 409,378 417,422"
+            fill="none" stroke="#8C85BA" stroke-width="5.4" stroke-linecap="round" opacity="0.68" />
+      <path d="M 100,388 Q 266,412 432,388 L 436,468 L 96,468 Z" fill="url(#nf-hem-grad)" opacity="0.74" />
+      <path d="M 168,296 C 162,348 160,396 166,434" fill="none" stroke="#7870A6" stroke-width="4" stroke-linecap="round" opacity="0.38" />
+      <path d="M 354,296 C 366,348 374,396 372,434" fill="none" stroke="#7870A6" stroke-width="4" stroke-linecap="round" opacity="0.38" />
+    </g>
+  </g>
+
+  <!-- LAYER: Mask Head -->
+  <g id="layer-head" data-layer="head" data-pivot="256,210">
+    <!-- Clean Plump Ivory Oval Mask -->
+    <ellipse cx="256" cy="186" rx="70" ry="90" fill="url(#nf-mask-grad)" stroke="#231E30" stroke-width="5.6" />
+
+    <!-- Iconic Soft Violet-Lavender Mask Markings -->
+    <!-- Upper brow markings -->
+    <path d="M 218,144 L 228,128 L 238,144 Z" fill="#9A7EB8" />
+    <path d="M 274,144 L 284,128 L 294,144 Z" fill="#9A7EB8" />
+    <ellipse cx="228" cy="117" rx="5.5" ry="3.5" fill="#9A7EB8" />
+    <ellipse cx="284" cy="117" rx="5.5" ry="3.5" fill="#9A7EB8" />
+    <!-- Lower cheek triangular markings -->
+    <path d="M 215,190 L 241,190 L 228,224 Z" fill="#9A7EB8" />
+    <path d="M 271,190 L 297,190 L 284,224 Z" fill="#9A7EB8" />
+
+    <!-- LAYER: Gentle Endearing Mask Eyes (Open) -->
+    <g id="layer-eyes-open" data-layer="eyes-open">
+      <!-- Left eye oval + subtle under-lid arc & warm tiny glint -->
+      <ellipse cx="228" cy="168" rx="14.5" ry="11.5" fill="#231D2E" />
+      <circle cx="224" cy="164" r="3" fill="#FFFFFF" opacity="0.72" />
+      <!-- Right eye oval -->
+      <ellipse cx="284" cy="168" rx="14.5" ry="11.5" fill="#231D2E" />
+      <circle cx="280" cy="164" r="3" fill="#FFFFFF" opacity="0.72" />
+    </g>
+
+    <!-- LAYER: Peaceful Closed Mask Eyes (Blink) -->
+    <g id="layer-eyes-blink" data-layer="eyes-blink" style="display:none">
+      <path d="M 214,169 Q 228,178 242,169" fill="none" stroke="#231D2E" stroke-width="5.6" stroke-linecap="round" />
+      <path d="M 270,169 Q 284,178 298,169" fill="none" stroke="#231D2E" stroke-width="5.6" stroke-linecap="round" />
+    </g>
+
+    <!-- Quiet Small Mask Mouth & Chin Accent -->
+    <ellipse cx="256" cy="236" rx="14" ry="7.5" fill="#231D2E" />
+    <ellipse cx="256" cy="254" rx="8" ry="3.4" fill="#9A7EB8" opacity="0.88" />
+  </g>
+
+  <!-- LAYER: Shy Hands Cradling Glowing Golden Nugget! -->
+  <g id="layer-arms" data-layer="arms">
+    <!-- Warm Golden Halo Aura -->
+    <circle cx="256" cy="346" r="56" fill="url(#nf-gold-glow)" />
+
+    <!-- Left shadowy hand reaching in -->
+    <g id="layer-arm-l" data-pivot="184,334">
+      <path d="M 164,314 C 178,342 204,362 232,366 C 242,368 246,356 238,346 C 222,340 202,326 190,308 Z"
+            fill="#342E49" stroke="#181524" stroke-width="5" stroke-linejoin="round" />
+      <path d="M 176,322 C 190,340 210,352 228,356" fill="none" stroke="#7E76A8" stroke-width="2.6" stroke-linecap="round" opacity="0.6" />
+    </g>
+    <!-- Right shadowy hand reaching in -->
+    <g id="layer-arm-r" data-pivot="328,334">
+      <path d="M 348,314 C 334,342 308,362 280,366 C 270,368 266,356 274,346 C 290,340 310,326 322,308 Z"
+            fill="#342E49" stroke="#181524" stroke-width="5" stroke-linejoin="round" />
+      <path d="M 336,322 C 322,340 302,352 284,356" fill="none" stroke="#7E76A8" stroke-width="2.6" stroke-linecap="round" opacity="0.6" />
+    </g>
+
+    <!-- Plump Gleaming Golden Nugget & Sparkle -->
+    <g id="layer-gold">
+      <path d="M 232,346 C 228,332 242,318 258,320 C 274,322 284,334 280,348 C 276,360 264,366 250,364 C 238,362 234,356 232,346 Z"
+            fill="url(#nf-gold-nugget)" stroke="#5C3608" stroke-width="4.6" stroke-linejoin="round" />
+      <ellipse cx="250" cy="332" rx="10" ry="5" transform="rotate(-18 250 332)" fill="#FFFCE0" opacity="0.92" />
+      <!-- Crisp little 4-point golden sparkle above nugget -->
+      <path d="M 284,302 L 287,311 L 296,314 L 287,317 L 284,326 L 281,317 L 272,314 L 281,311 Z"
+            fill="#FFF0A0" />
+      <circle cx="222" cy="316" r="4" fill="#FFE680" opacity="0.9" />
+    </g>
+  </g>
+</svg>

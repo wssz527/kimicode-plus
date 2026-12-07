@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Glossy mint-turquoise ceramic robot chassis -->
+    <linearGradient id="sp-mint-head" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#A6FAEC" />
+      <stop offset="46%" stop-color="#5EE2D1" />
+      <stop offset="100%" stop-color="#2BB5A7" />
+    </linearGradient>
+    <linearGradient id="sp-mint-body" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#87F2E2" />
+      <stop offset="55%" stop-color="#45CFC0" />
+      <stop offset="100%" stop-color="#21998E" />
+    </linearGradient>
+    <!-- Deep glossy navy-slate OLED visor screen -->
+    <linearGradient id="sp-visor-grad" x1="25%" y1="0%" x2="75%" y2="100%">
+      <stop offset="0%" stop-color="#1E314A" />
+      <stop offset="55%" stop-color="#132134" />
+      <stop offset="100%" stop-color="#0D1726" />
+    </linearGradient>
+    <!-- Glowing golden-amber antenna bulb & ear bolts -->
+    <radialGradient id="sp-bulb-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFE46E" stop-opacity="0.72" />
+      <stop offset="55%" stop-color="#FFB92E" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#FFB92E" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="sp-amber-grad" cx="35%" cy="30%" r="72%">
+      <stop offset="0%" stop-color="#FFF4A6" />
+      <stop offset="46%" stop-color="#FFC738" />
+      <stop offset="100%" stop-color="#E58918" />
+    </radialGradient>
+    <!-- Glowing aqua LED eye glow -->
+    <radialGradient id="sp-led-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#96FFF7" />
+      <stop offset="65%" stop-color="#47F2E6" />
+      <stop offset="100%" stop-color="#19C4BA" />
+    </radialGradient>
+    <!-- Chunky dark slate tank treads -->
+    <linearGradient id="sp-tread-grad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#495F78" />
+      <stop offset="50%" stop-color="#2D3E52" />
+      <stop offset="100%" stop-color="#1C2938" />
+    </linearGradient>
+  </defs>
+
+  <!-- LAYER: Twin Chunky Tank-Tread Feet (Idle / Step A / Step B rolling tread animation!) -->
+  <g id="layer-legs-idle" data-layer="legs-idle">
+    <rect x="136" y="404" width="240" height="60" rx="30" ry="30"
+          fill="url(#sp-tread-grad)" stroke="#17313D" stroke-width="6.4" />
+    <!-- Subtle inner rim highlight on dark tread for dark-mode clarity -->
+    <rect x="142" y="410" width="228" height="48" rx="24" ry="24"
+          fill="none" stroke="#6E8AA8" stroke-width="3" opacity="0.55" />
+    <!-- 3 Crisp Mint Drive Wheels -->
+    <circle cx="176" cy="434" r="16" fill="#63E4D4" stroke="#17313D" stroke-width="4.6" />
+    <circle cx="176" cy="434" r="6" fill="#17313D" />
+    <circle cx="256" cy="434" r="16" fill="#63E4D4" stroke="#17313D" stroke-width="4.6" />
+    <circle cx="256" cy="434" r="6" fill="#17313D" />
+    <circle cx="336" cy="434" r="16" fill="#63E4D4" stroke="#17313D" stroke-width="4.6" />
+    <circle cx="336" cy="434" r="6" fill="#17313D" />
+    <!-- Tread cleats -->
+    <path d="M 216,404 L 216,412 M 296,404 L 296,412 M 216,456 L 216,464 M 296,456 L 296,464"
+          stroke="#17313D" stroke-width="4.4" stroke-linecap="round" />
+  </g>
+
+  <g id="layer-legs-step-a" data-layer="legs-step-a" style="display:none">
+    <g transform="translate(0, -5) rotate(-2.5 256 434)">
+      <rect x="136" y="404" width="240" height="60" rx="30" ry="30"
+            fill="url(#sp-tread-grad)" stroke="#17313D" stroke-width="6.4" />
+      <rect x="142" y="410" width="228" height="48" rx="24" ry="24"
+            fill="none" stroke="#6E8AA8" stroke-width="3" opacity="0.55" />
+      <circle cx="176" cy="434" r="16" fill="#63E4D4" stroke="#17313D" stroke-width="4.6" />
+      <path d="M 166,434 L 186,434" stroke="#17313D" stroke-width="4" stroke-linecap="round" />
+      <circle cx="256" cy="434" r="16" fill="#63E4D4" stroke="#17313D" stroke-width="4.6" />
+      <path d="M 246,434 L 266,434" stroke="#17313D" stroke-width="4" stroke-linecap="round" />
+      <circle cx="336" cy="434" r="16" fill="#63E4D4" stroke="#17313D" stroke-width="4.6" />
+      <path d="M 326,434 L 346,434" stroke="#17313D" stroke-width="4" stroke-linecap="round" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-b" data-layer="legs-step-b" style="display:none">
+    <g transform="translate(0, -2) rotate(2.5 256 434)">
+      <rect x="136" y="404" width="240" height="60" rx="30" ry="30"
+            fill="url(#sp-tread-grad)" stroke="#17313D" stroke-width="6.4" />
+      <rect x="142" y="410" width="228" height="48" rx="24" ry="24"
+            fill="none" stroke="#6E8AA8" stroke-width="3" opacity="0.55" />
+      <circle cx="176" cy="434" r="16" fill="#63E4D4" stroke="#17313D" stroke-width="4.6" />
+      <path d="M 176,424 L 176,444" stroke="#17313D" stroke-width="4" stroke-linecap="round" />
+      <circle cx="256" cy="434" r="16" fill="#63E4D4" stroke="#17313D" stroke-width="4.6" />
+      <path d="M 256,424 L 256,444" stroke="#17313D" stroke-width="4" stroke-linecap="round" />
+      <circle cx="336" cy="434" r="16" fill="#63E4D4" stroke="#17313D" stroke-width="4.6" />
+      <path d="M 336,424 L 336,444" stroke="#17313D" stroke-width="4" stroke-linecap="round" />
+    </g>
+  </g>
+
+  <!-- LAYER: Cute Stubby Articulated Mint Arms -->
+  <g id="layer-arms" data-layer="arms">
+    <g id="layer-arm-l" data-pivot="166,342">
+      <path d="M 172,328 C 138,332 114,352 112,374 C 110,390 128,398 144,390 C 156,384 166,372 174,362 Z"
+            fill="url(#sp-mint-body)" stroke="#17313D" stroke-width="6" stroke-linejoin="round" />
+      <circle cx="128" cy="376" r="7" fill="#FFBE40" stroke="#17313D" stroke-width="3.6" />
+    </g>
+    <g id="layer-arm-r" data-pivot="346,342">
+      <path d="M 340,328 C 374,332 398,352 400,374 C 402,390 384,398 368,390 C 356,384 346,372 338,362 Z"
+            fill="url(#sp-mint-body)" stroke="#17313D" stroke-width="6" stroke-linejoin="round" />
+      <circle cx="384" cy="376" r="7" fill="#FFBE40" stroke="#17313D" stroke-width="3.6" />
+    </g>
+  </g>
+
+  <!-- LAYER: Compact Rounded Chest Chassis with Glowing Battery Gauge -->
+  <g id="layer-body" data-layer="body">
+    <!-- Neck joint -->
+    <rect x="220" y="294" width="72" height="28" rx="10" fill="#2B3E52" stroke="#17313D" stroke-width="5.6" />
+    <!-- Rounded torso box -->
+    <rect x="164" y="312" width="184" height="102" rx="34" ry="34"
+          fill="url(#sp-mint-body)" stroke="#17313D" stroke-width="6.4" />
+    <!-- Clean recessed chest panel with glowing green/gold battery indicator -->
+    <rect x="200" y="336" width="112" height="52" rx="16" ry="16"
+          fill="#17273C" stroke="#17313D" stroke-width="4.6" />
+    <!-- 3 Luminous Battery Bars -->
+    <rect x="216" y="349" width="22" height="26" rx="6" fill="#4FF7A8" />
+    <rect x="245" y="349" width="22" height="26" rx="6" fill="#63FFE0" />
+    <rect x="274" y="349" width="22" height="26" rx="6" fill="#FFD754" />
+  </g>
+
+  <!-- LAYER: Glossy TV-Cube Head, Glowing Golden Antenna & OLED Visor Face -->
+  <g id="layer-head" data-layer="head" data-pivot="256,300">
+    <!-- Glowing Golden Antenna Halo + Stalk + Bulb -->
+    <circle cx="256" cy="70" r="46" fill="url(#sp-bulb-glow)" />
+    <path d="M 256,128 L 256,88" stroke="#17313D" stroke-width="11" stroke-linecap="round" />
+    <path d="M 256,128 L 256,88" stroke="#85A2BD" stroke-width="4.5" stroke-linecap="round" />
+    <rect x="234" y="118" width="44" height="18" rx="9" fill="#344B63" stroke="#17313D" stroke-width="5" />
+    <circle cx="256" cy="70" r="22" fill="url(#sp-amber-grad)" stroke="#17313D" stroke-width="5.6" />
+    <ellipse cx="249" cy="62" rx="7" ry="4.5" transform="rotate(-25 249 62)" fill="#FFFFFF" opacity="0.92" />
+
+    <!-- Cute Warm Coral-Amber Side Ear-Bolts -->
+    <rect x="96" y="188" width="32" height="62" rx="14" fill="url(#sp-amber-grad)" stroke="#17313D" stroke-width="5.8" />
+    <rect x="384" y="188" width="32" height="62" rx="14" fill="url(#sp-amber-grad)" stroke="#17313D" stroke-width="5.8" />
+
+    <!-- Rounded Ceramic Mint TV-Cube Head -->
+    <rect x="118" y="130" width="276" height="178" rx="56" ry="56"
+          fill="url(#sp-mint-head)" stroke="#17313D" stroke-width="6.6" />
+    <!-- Glossy white ceramic top specular highlight -->
+    <path d="M 164,146 L 348,146" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" opacity="0.62" />
+
+    <!-- Deep Recessed Glossy Navy OLED Visor -->
+    <rect x="148" y="158" width="216" height="124" rx="34" ry="34"
+          fill="url(#sp-visor-grad)" stroke="#142936" stroke-width="5.4" />
+    <!-- Subtle diagonal glass reflection sheen on visor -->
+    <path d="M 172,166 L 222,166 L 170,224 L 158,210 Z" fill="#FFFFFF" opacity="0.09" />
+    <path d="M 234,166 L 252,166 L 184,244 L 174,234 Z" fill="#FFFFFF" opacity="0.06" />
+
+    <!-- Cute Soft Rosy LED Cheek Glows -->
+    <ellipse cx="178" cy="244" rx="15" ry="7.5" fill="#FF8AA6" opacity="0.72" />
+    <ellipse cx="334" cy="244" rx="15" ry="7.5" fill="#FF8AA6" opacity="0.72" />
+
+    <!-- LAYER: Glowing Cyan Digital Chibi Eyes (Open) -->
+    <g id="layer-eyes-open" data-layer="eyes-open">
+      <!-- Left LED Eye -->
+      <ellipse cx="206" cy="214" rx="20" ry="24" fill="url(#sp-led-glow)" />
+      <circle cx="199" cy="204" r="6.5" fill="#FFFFFF" />
+      <circle cx="214" cy="224" r="3" fill="#FFFFFF" opacity="0.85" />
+      <!-- Right LED Eye -->
+      <ellipse cx="306" cy="214" rx="20" ry="24" fill="url(#sp-led-glow)" />
+      <circle cx="299" cy="204" r="6.5" fill="#FFFFFF" />
+      <circle cx="314" cy="224" r="3" fill="#FFFFFF" opacity="0.85" />
+    </g>
+
+    <!-- LAYER: Happy Glowing Digital Blink Arcs (^ ^) -->
+    <g id="layer-eyes-blink" data-layer="eyes-blink" style="display:none">
+      <path d="M 186,220 C 194,198 218,198 226,220" fill="none" stroke="#78FFF5" stroke-width="8.5" stroke-linecap="round" />
+      <path d="M 286,220 C 294,198 318,198 326,220" fill="none" stroke="#78FFF5" stroke-width="8.5" stroke-linecap="round" />
+    </g>
+
+    <!-- Happy Glowing Cyan Digital Smile -->
+    <path d="M 238,244 Q 256,260 274,244" fill="none" stroke="#78FFF5" stroke-width="6.4" stroke-linecap="round" />
+  </g>
+</svg>

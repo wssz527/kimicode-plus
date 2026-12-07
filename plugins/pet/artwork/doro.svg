@@ -1,0 +1,333 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Marshmallow-white low quadruped body shading -->
+    <radialGradient id="doro-body-grad" cx="46%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="72%" stop-color="#FDFBFD" />
+      <stop offset="100%" stop-color="#EFE5F4" />
+    </radialGradient>
+    <linearGradient id="doro-backleg-grad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#D7C7E0" />
+      <stop offset="100%" stop-color="#E7DCEB" />
+    </linearGradient>
+    <!-- Plump marshmallow white mochi face -->
+    <radialGradient id="doro-face-grad" cx="45%" cy="42%" r="62%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="78%" stop-color="#FFFEFE" />
+      <stop offset="100%" stop-color="#F7ECF3" />
+    </radialGradient>
+    <!-- Large soft rosy-peach airbrushed cheek blush -->
+    <radialGradient id="doro-blush-grad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF969A" stop-opacity="0.62" />
+      <stop offset="54%" stop-color="#FFB4B8" stop-opacity="0.30" />
+      <stop offset="100%" stop-color="#FFB4B8" stop-opacity="0" />
+    </radialGradient>
+    <!-- Luscious pastel sakura-pink hair & rose-petal bun -->
+    <linearGradient id="doro-hair-grad" x1="36%" y1="0%" x2="64%" y2="100%">
+      <stop offset="0%" stop-color="#FFC2D4" />
+      <stop offset="48%" stop-color="#FFA5BF" />
+      <stop offset="100%" stop-color="#F080A6" />
+    </linearGradient>
+    <radialGradient id="doro-bun-grad" cx="42%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#FFC6D7" />
+      <stop offset="56%" stop-color="#FB9BB8" />
+      <stop offset="100%" stop-color="#E7749B" />
+    </radialGradient>
+    <!-- Big luminous dreamy lavender-periwinkle half-lidded eyes -->
+    <linearGradient id="doro-eye-grad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#8F73C8" />
+      <stop offset="46%" stop-color="#B098DE" />
+      <stop offset="80%" stop-color="#DBCBF6" />
+      <stop offset="100%" stop-color="#EFE7FC" />
+    </linearGradient>
+    <!-- Slate-periwinkle bow & crisp white fluttering ribbon tails -->
+    <linearGradient id="doro-bow-grad" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#877EB2" />
+      <stop offset="55%" stop-color="#6A6190" />
+      <stop offset="100%" stop-color="#514972" />
+    </linearGradient>
+    <linearGradient id="doro-white-ribbon" x1="30%" y1="0%" x2="70%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#EFEAF6" />
+    </linearGradient>
+    <!-- Tall plump rounded eye clips (so 75% of juicy purple iris shows below the straight lid!) -->
+    <clipPath id="doro-eye-clip-l">
+      <ellipse cx="-56" cy="4" rx="28.5" ry="26" />
+    </clipPath>
+    <clipPath id="doro-eye-clip-r">
+      <ellipse cx="55" cy="5" rx="28.5" ry="26" />
+    </clipPath>
+  </defs>
+
+  <!-- LAYER: Quadruped White Body & 4 Stubby Paws (Idle / Step A / Step B) -->
+  <g id="layer-legs-idle" data-layer="legs-idle">
+    <!-- Shaded far back-left paw tucked behind belly -->
+    <g id="layer-leg-bl" data-pivot="332,386">
+      <path d="M 308,372 C 306,406 317,428 339,428 C 357,428 369,408 367,376 Z"
+            fill="url(#doro-backleg-grad)" stroke="#391722" stroke-width="6.4" stroke-linejoin="round" />
+    </g>
+    <!-- Low chubby marshmallow-white quadruped body + FL, FR, BR paws -->
+    <g id="layer-body" data-layer="body">
+      <path d="M 122,312
+               C 118,358 122,398 131,416
+               C 140,432 164,435 178,425
+               C 190,416 192,396 190,376
+               C 204,380 216,382 228,383
+               C 230,416 240,446 266,448
+               C 291,450 301,426 300,392
+               C 334,392 370,386 398,373
+               C 396,406 404,436 428,438
+               C 454,440 468,414 458,380
+               C 478,348 477,294 441,264
+               C 418,246 382,248 346,258
+               L 122,312 Z"
+            fill="url(#doro-body-grad)" stroke="#391722" stroke-width="6.6" stroke-linejoin="round" />
+      <!-- Soft lavender under-belly & haunch shadow -->
+      <path d="M 301,385 C 336,385 374,378 404,364 C 400,355 390,356 378,361 C 354,371 324,376 300,376 Z"
+            fill="#DED0E7" opacity="0.64" />
+      <path d="M 192,373 C 204,377 216,379 229,380 L 229,372 C 216,371 204,369 192,365 Z"
+            fill="#DED0E7" opacity="0.52" />
+      <!-- Subtle soft front-leg tuck crease -->
+      <path d="M 185,370 C 177,366 168,358 163,349"
+            fill="none" stroke="#391722" stroke-width="4.2" stroke-linecap="round" opacity="0.82" />
+    </g>
+  </g>
+
+  <!-- Step A gait (trotting forward: FL + BR lifted) -->
+  <g id="layer-legs-step-a" data-layer="legs-step-a" style="display:none">
+    <path d="M 312,374 C 312,408 322,430 344,430 C 362,430 372,410 370,376 Z"
+          fill="url(#doro-backleg-grad)" stroke="#391722" stroke-width="6.4" stroke-linejoin="round" />
+    <path d="M 122,310
+             C 110,350 107,384 117,402
+             C 127,418 151,420 165,410
+             C 177,401 182,386 186,370
+             C 200,376 216,380 230,382
+             C 234,416 246,446 272,448
+             C 296,450 304,426 302,390
+             C 336,390 372,384 400,370
+             C 408,398 422,424 446,422
+             C 470,420 476,394 462,364
+             C 478,336 476,288 441,262
+             C 418,244 382,248 346,258
+             L 122,310 Z"
+          fill="url(#doro-body-grad)" stroke="#391722" stroke-width="6.6" stroke-linejoin="round" />
+    <path d="M 303,383 C 337,383 374,376 404,362 C 400,353 390,354 378,359 C 354,369 324,374 302,374 Z"
+          fill="#DED0E7" opacity="0.62" />
+  </g>
+
+  <!-- Step B gait (opposite trot: FR + BL lifted) -->
+  <g id="layer-legs-step-b" data-layer="legs-step-b" style="display:none">
+    <path d="M 296,370 C 292,400 302,420 324,420 C 342,420 352,402 352,372 Z"
+          fill="url(#doro-backleg-grad)" stroke="#391722" stroke-width="6.4" stroke-linejoin="round" />
+    <path d="M 124,314
+             C 122,360 128,404 138,422
+             C 146,438 170,440 184,430
+             C 194,422 196,400 192,376
+             C 206,380 218,382 230,382
+             C 224,408 230,432 254,434
+             C 278,436 290,416 294,388
+             C 328,390 364,386 390,376
+             C 386,410 394,440 418,442
+             C 444,444 460,418 452,384
+             C 474,354 474,296 441,264
+             C 418,246 382,248 346,258
+             L 124,314 Z"
+          fill="url(#doro-body-grad)" stroke="#391722" stroke-width="6.6" stroke-linejoin="round" />
+    <path d="M 295,383 C 328,385 364,380 394,368 C 390,359 380,360 368,365 C 344,373 316,376 294,376 Z"
+          fill="#DED0E7" opacity="0.62" />
+  </g>
+
+  <!-- LAYER: Crisp Fan-Shaped White Ribbon Tails Behind Rose Bun -->
+  <g id="layer-back-props" data-layer="back-props" data-pivot="380,204">
+    <!-- Top wing -->
+    <path d="M 382,174 C 406,162 428,162 438,174 C 442,184 434,198 422,206 L 376,208 Z"
+          fill="url(#doro-white-ribbon)" stroke="#391722" stroke-width="6" stroke-linejoin="round" />
+    <!-- Middle fan wing -->
+    <path d="M 384,198 C 414,192 438,198 446,214 C 448,226 436,240 420,248 L 374,234 Z"
+          fill="url(#doro-white-ribbon)" stroke="#391722" stroke-width="6" stroke-linejoin="round" />
+    <!-- Lower sweeping ribbon tail -->
+    <path d="M 378,224 L 432,244 C 430,264 416,284 398,300 C 384,280 374,254 368,226 Z"
+          fill="url(#doro-white-ribbon)" stroke="#391722" stroke-width="6" stroke-linejoin="round" />
+  </g>
+
+  <!-- LAYER: Sculpted Layered Rose-Petal Bun (organic rose petals, NOT concentric rings!) -->
+  <g id="layer-rose-bun" data-layer="rose-bun" data-pivot="356,142">
+    <!-- Base plush rose bun silhouette -->
+    <path d="M 294,122 C 314,90 366,86 396,110 C 422,130 424,170 398,194 C 374,214 334,210 314,194 C 294,178 284,144 294,122 Z"
+          fill="url(#doro-bun-grad)" stroke="#391722" stroke-width="6.4" stroke-linejoin="round" />
+    <!-- Soft shaded rose petal depth fills -->
+    <path d="M 334,122 C 362,108 396,122 398,152 C 400,174 378,192 352,186 C 368,176 382,162 378,144 C 374,128 352,122 334,122 Z"
+          fill="#E26D96" opacity="0.34" />
+    <!-- Sculpted overlapping asymmetric rose-petal curves -->
+    <!-- Outer sweeping left-top-right petal -->
+    <path d="M 332,174 C 318,154 326,120 352,110 C 378,100 404,118 406,144 C 408,166 392,188 366,190"
+          fill="none" stroke="#391722" stroke-width="4.4" stroke-linecap="round" />
+    <!-- Lower-left overlapping petal fold -->
+    <path d="M 318,152 C 316,178 342,196 372,188 C 392,182 404,166 404,148"
+          fill="none" stroke="#391722" stroke-width="4.2" stroke-linecap="round" />
+    <!-- Mid inner petal embracing the bud -->
+    <path d="M 340,148 C 340,128 360,116 378,124 C 394,132 396,154 382,168 C 368,180 346,176 338,160"
+          fill="none" stroke="#391722" stroke-width="4.2" stroke-linecap="round" />
+    <!-- Inner rosebud petals -->
+    <path d="M 352,158 C 348,144 358,132 372,136 C 384,140 386,156 374,164 C 364,170 354,164 352,156"
+          fill="none" stroke="#391722" stroke-width="3.8" stroke-linecap="round" />
+    <!-- Tight center rosebud fold -->
+    <path d="M 362,152 C 362,144 371,142 375,149 C 377,154 370,159 365,156"
+          fill="none" stroke="#391722" stroke-width="3.6" stroke-linecap="round" />
+    <path d="M 366,144 C 372,148 370,156 362,156"
+          fill="none" stroke="#391722" stroke-width="3" stroke-linecap="round" />
+    <!-- Glossy petal sheen -->
+    <ellipse cx="348" cy="112" rx="13" ry="5.5" transform="rotate(-15 348 112)" fill="#FFE6EF" opacity="0.78" />
+  </g>
+
+  <!-- LAYER: Head, Iconic Wide Puffy Mochi Cheek, Big Half-Lidded Eyes & Pink Hair -->
+  <g id="layer-head" data-layer="head" data-pivot="210,248">
+    <!-- Back-right pink hair behind ear/neck -->
+    <path d="M 326,184 C 364,202 386,244 384,286 C 382,318 362,342 332,352 C 340,336 342,316 338,296 L 302,296 Z"
+          fill="url(#doro-hair-grad)" stroke="#391722" stroke-width="6.2" stroke-linejoin="round" />
+
+    <!-- Cute peeking right ear -->
+    <path d="M 332,272 C 350,276 356,296 344,312 C 334,324 316,322 310,310 Z"
+          fill="#FFFFFF" stroke="#391722" stroke-width="5.8" stroke-linejoin="round" />
+
+    <!-- Iconic Wide Squishy Mochi Face with Prominent Bulging Left Cheek! -->
+    <path d="M 110,224
+             C 120,154 178,124 244,138
+             C 306,150 338,196 334,256
+             C 330,312 294,346 232,348
+             C 170,350 104,338 78,312
+             C 60,292 64,260 90,242
+             C 100,235 108,230 110,224 Z"
+          fill="url(#doro-face-grad)" stroke="#391722" stroke-width="6.6" stroke-linejoin="round" />
+
+    <!-- Tilted Face Interior (+10.5 deg clockwise) -->
+    <g transform="translate(204, 258) rotate(10.5)">
+      <!-- Lush Large Airbrushed Rosy Cheek Blush on Wide Puffy Cheeks -->
+      <ellipse cx="-96" cy="24" rx="39" ry="28" fill="url(#doro-blush-grad)" />
+      <ellipse cx="78" cy="28" rx="33" ry="24" fill="url(#doro-blush-grad)" />
+
+      <!-- LAYER: Big Plump Half-Lidded Lavender Eyes (75% juicy purple iris visible!) -->
+      <g id="layer-eyes-open" data-layer="eyes-open">
+        <!-- Left Eye -->
+        <g>
+          <g clip-path="url(#doro-eye-clip-l)">
+            <ellipse cx="-56" cy="4" rx="28.5" ry="26" fill="url(#doro-eye-grad)" />
+            <!-- Soft upper iris violet shade right under lid -->
+            <rect x="-88" y="-22" width="64" height="22" fill="#634898" opacity="0.34" />
+            <!-- Bright crisp specular highlight dot tucked under lid -->
+            <ellipse cx="-57" cy="-6" rx="8.5" ry="5.5" fill="#FFFFFF" opacity="0.96" />
+            <circle cx="-39" cy="14" r="2.8" fill="#FFFFFF" opacity="0.58" />
+            <!-- White sclera above half-lid line (ONLY slicing top ~22%!) -->
+            <rect x="-92" y="-34" width="72" height="20" fill="#FFFFFF" />
+          </g>
+          <!-- Plump deep U-bowl lower eye contour -->
+          <path d="M -83,-14 C -87,12 -74,30 -56,30 C -37,30 -24,12 -28,-14"
+                fill="none" stroke="#391722" stroke-width="5.2" stroke-linecap="round" />
+          <!-- Thick iconic straight half-lidded dark-plum upper eyelid -->
+          <path d="M -89,-15 L -21,-13"
+                fill="none" stroke="#391722" stroke-width="7.8" stroke-linecap="round" />
+          <!-- Soft faint upper eyelid crease -->
+          <path d="M -78,-23 Q -56,-27 -33,-22"
+                fill="none" stroke="#856576" stroke-width="2.1" stroke-linecap="round" opacity="0.42" />
+        </g>
+
+        <!-- Right Eye -->
+        <g>
+          <g clip-path="url(#doro-eye-clip-r)">
+            <ellipse cx="55" cy="5" rx="28.5" ry="26" fill="url(#doro-eye-grad)" />
+            <rect x="23" y="-21" width="64" height="22" fill="#634898" opacity="0.34" />
+            <ellipse cx="54" cy="-5" rx="8.5" ry="5.5" fill="#FFFFFF" opacity="0.96" />
+            <circle cx="72" cy="15" r="2.8" fill="#FFFFFF" opacity="0.58" />
+            <rect x="19" y="-33" width="72" height="20" fill="#FFFFFF" />
+          </g>
+          <path d="M 28,-13 C 24,13 37,31 55,31 C 74,31 87,13 83,-13"
+                fill="none" stroke="#391722" stroke-width="5.2" stroke-linecap="round" />
+          <path d="M 22,-14 L 90,-12"
+                fill="none" stroke="#391722" stroke-width="7.8" stroke-linecap="round" />
+          <path d="M 33,-22 Q 55,-26 78,-21"
+                fill="none" stroke="#856576" stroke-width="2.1" stroke-linecap="round" opacity="0.42" />
+        </g>
+      </g>
+
+      <!-- LAYER: Blink Eyes (relaxed tilted gentle curves) -->
+      <g id="layer-eyes-blink" data-layer="eyes-blink" style="display:none">
+        <path d="M -84,2 Q -56,16 -27,2"
+              fill="none" stroke="#391722" stroke-width="6.6" stroke-linecap="round" />
+        <path d="M 26,3 Q 55,17 84,3"
+              fill="none" stroke="#391722" stroke-width="6.6" stroke-linecap="round" />
+      </g>
+
+      <!-- Iconic Cute :3 / ω Cat Smile -->
+      <path d="M -22,33 C -20,46 -6,47 -1,36 C 4,47 18,46 20,33"
+            fill="none" stroke="#391722" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+
+    <!-- Soft ambient shadow cast by pink bangs onto forehead -->
+    <path d="M 148,196 C 170,234 196,260 206,258 C 228,242 254,222 276,214 L 266,178 L 158,170 Z"
+          fill="#CE8BA6" opacity="0.15" />
+
+    <!-- Lush Smooth Sakura-Pink Hair Crown, Graceful Bangs & Sweeping Side-Locks -->
+    <g id="layer-hair-front">
+      <path d="M 224,88
+               C 158,88 102,134 74,184
+               C 62,204 48,210 36,210
+               C 50,218 64,218 72,216
+               C 52,250 50,298 68,330
+               C 82,352 104,358 126,358
+               C 106,340 94,318 86,296
+               C 68,284 68,260 90,242
+               C 114,224 138,196 154,168
+               C 152,196 160,224 176,240
+               C 174,226 175,214 178,204
+               C 184,232 195,252 206,258
+               C 219,244 228,228 232,212
+               C 232,226 230,238 226,248
+               C 246,234 258,212 264,182
+               C 268,208 280,228 296,242
+               C 298,288 282,332 252,356
+               C 276,356 294,344 304,330
+               C 302,344 296,358 286,368
+               C 316,356 340,322 346,274
+               C 354,204 334,132 284,100
+               C 266,90 244,88 224,88 Z"
+            fill="url(#doro-hair-grad)" stroke="#391722" stroke-width="6.6" stroke-linejoin="round" />
+
+      <!-- Delicate crown parting flow lines -->
+      <path d="M 218,116 C 204,98 184,94 166,98"
+            fill="none" stroke="#391722" stroke-width="3.8" stroke-linecap="round" />
+      <path d="M 218,116 C 234,98 258,94 280,102"
+            fill="none" stroke="#391722" stroke-width="3.8" stroke-linecap="round" />
+      <path d="M 214,120 C 186,126 162,150 152,176"
+            fill="none" stroke="#391722" stroke-width="4" stroke-linecap="round" />
+      <path d="M 224,120 C 254,132 282,158 294,190"
+            fill="none" stroke="#391722" stroke-width="4" stroke-linecap="round" />
+      <path d="M 218,122 C 228,130 238,140 244,150"
+            fill="none" stroke="#391722" stroke-width="3.4" stroke-linecap="round" />
+      <path d="M 214,122 C 204,130 196,140 190,150"
+            fill="none" stroke="#391722" stroke-width="3.4" stroke-linecap="round" />
+
+      <!-- Signature Kawaii Glossy Heart Center + Teardrop Highlights -->
+      <path d="M 206,184 C 206,184 188,172 188,160 C 188,152 195,148 201,152 C 204,154 206,157 206,157 C 206,157 208,154 211,152 C 217,148 224,152 224,160 C 224,172 206,184 206,184 Z"
+            fill="#FFE5EF" opacity="0.9" />
+      <ellipse cx="144" cy="164" rx="10" ry="15" transform="rotate(28 144 164)" fill="#FFE5EF" opacity="0.84" />
+      <ellipse cx="268" cy="172" rx="9" ry="15" transform="rotate(-24 268 172)" fill="#FFE5EF" opacity="0.84" />
+      <ellipse cx="322" cy="164" rx="6" ry="12" transform="rotate(-16 322 164)" fill="#FFE5EF" opacity="0.74" />
+    </g>
+
+    <!-- Dainty Slate-Violet Ribbon Bow Perched Cleanly Below Rose Bun -->
+    <g id="layer-bow" data-layer="bow" transform="translate(384, 200) rotate(-6)">
+      <path d="M -8,6 L -24,44 L -2,46 L 4,10 Z"
+            fill="url(#doro-bow-grad)" stroke="#391722" stroke-width="4.8" stroke-linejoin="round" />
+      <path d="M 8,6 L 28,40 L 43,27 L 14,4 Z"
+            fill="url(#doro-bow-grad)" stroke="#391722" stroke-width="4.8" stroke-linejoin="round" />
+      <path d="M -4,-2 C -22,-17 -40,-15 -42,-2 C -44,11 -26,19 -4,6 Z"
+            fill="url(#doro-bow-grad)" stroke="#391722" stroke-width="5" stroke-linejoin="round" />
+      <path d="M 4,-2 C 22,-17 40,-15 42,-2 C 44,11 26,19 4,6 Z"
+            fill="url(#doro-bow-grad)" stroke="#391722" stroke-width="5" stroke-linejoin="round" />
+      <path d="M -12,1 L -26,0" stroke="#391722" stroke-width="3.2" stroke-linecap="round" opacity="0.7" />
+      <path d="M 12,1 L 26,0" stroke="#391722" stroke-width="3.2" stroke-linecap="round" opacity="0.7" />
+      <rect x="-8" y="-8" width="16" height="16" rx="6"
+            fill="#7F75AA" stroke="#391722" stroke-width="4.6" />
+    </g>
+  </g>
+</svg>

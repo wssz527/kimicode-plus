@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Soft plush dove-slate grey forest spirit fur (brightened subtly for dark-mode clarity) -->
+    <radialGradient id="tt-fur-grad" cx="44%" cy="26%" r="76%">
+      <stop offset="0%" stop-color="#A1AAB8" />
+      <stop offset="44%" stop-color="#7D8694" />
+      <stop offset="86%" stop-color="#606875" />
+      <stop offset="100%" stop-color="#4D5461" />
+    </radialGradient>
+    <!-- Creamy butter-ivory round plush belly -->
+    <radialGradient id="tt-belly-grad" cx="48%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#FFFBF0" />
+      <stop offset="74%" stop-color="#F5EBD4" />
+      <stop offset="100%" stop-color="#E4D4B4" />
+    </radialGradient>
+    <!-- Fresh vibrant spring-green head leaf -->
+    <linearGradient id="tt-leaf-grad" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#9BE372" />
+      <stop offset="52%" stop-color="#62BF4E" />
+      <stop offset="100%" stop-color="#3E8F36" />
+    </linearGradient>
+    <radialGradient id="tt-blush-grad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF9C9E" stop-opacity="0.46" />
+      <stop offset="100%" stop-color="#FF9C9E" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- LAYER: Cute Round Plush Feet (Idle / Step A / Step B) -->
+  <g id="layer-legs-idle" data-layer="legs-idle">
+    <g id="layer-leg-l" data-pivot="196,442">
+      <ellipse cx="192" cy="448" rx="34" ry="20" fill="#68707E" stroke="#2D323E" stroke-width="6" />
+      <path d="M 176,456 L 178,447 M 192,458 L 192,448 M 208,456 L 206,447" stroke="#2D323E" stroke-width="3.6" stroke-linecap="round" />
+    </g>
+    <g id="layer-leg-r" data-pivot="316,442">
+      <ellipse cx="320" cy="448" rx="34" ry="20" fill="#68707E" stroke="#2D323E" stroke-width="6" />
+      <path d="M 304,456 L 306,447 M 320,458 L 320,448 M 336,456 L 334,447" stroke="#2D323E" stroke-width="3.6" stroke-linecap="round" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-a" data-layer="legs-step-a" style="display:none">
+    <g transform="translate(-4,-11) rotate(-9 192 448)">
+      <ellipse cx="192" cy="448" rx="34" ry="20" fill="#68707E" stroke="#2D323E" stroke-width="6" />
+      <path d="M 176,456 L 178,447 M 192,458 L 192,448 M 208,456 L 206,447" stroke="#2D323E" stroke-width="3.6" stroke-linecap="round" />
+    </g>
+    <g transform="translate(5,3) rotate(6 320 448)">
+      <ellipse cx="320" cy="448" rx="34" ry="20" fill="#68707E" stroke="#2D323E" stroke-width="6" />
+      <path d="M 304,456 L 306,447 M 320,458 L 320,448 M 336,456 L 334,447" stroke="#2D323E" stroke-width="3.6" stroke-linecap="round" />
+    </g>
+  </g>
+
+  <g id="layer-legs-step-b" data-layer="legs-step-b" style="display:none">
+    <g transform="translate(-5,3) rotate(-6 192 448)">
+      <ellipse cx="192" cy="448" rx="34" ry="20" fill="#68707E" stroke="#2D323E" stroke-width="6" />
+      <path d="M 176,456 L 178,447 M 192,458 L 192,448 M 208,456 L 206,447" stroke="#2D323E" stroke-width="3.6" stroke-linecap="round" />
+    </g>
+    <g transform="translate(4,-11) rotate(9 320 448)">
+      <ellipse cx="320" cy="448" rx="34" ry="20" fill="#68707E" stroke="#2D323E" stroke-width="6" />
+      <path d="M 304,456 L 306,447 M 320,458 L 320,448 M 336,456 L 334,447" stroke="#2D323E" stroke-width="3.6" stroke-linecap="round" />
+    </g>
+  </g>
+
+  <!-- LAYER: Plump Pear-Shaped Body + Perky Pointed Ears + Huge Belly -->
+  <g id="layer-body" data-layer="body">
+    <!-- Left Upright Pointed Ear -->
+    <path d="M 164,162 C 150,114 156,70 172,62 C 188,58 206,96 212,138 Z"
+          fill="url(#tt-fur-grad)" stroke="#2D323E" stroke-width="6.2" stroke-linejoin="round" />
+    <!-- Right Upright Pointed Ear -->
+    <path d="M 348,162 C 362,114 356,70 340,62 C 324,58 306,96 300,138 Z"
+          fill="url(#tt-fur-grad)" stroke="#2D323E" stroke-width="6.2" stroke-linejoin="round" />
+
+    <!-- Plump Pear Silhouette Body & Head Unified -->
+    <path d="M 256,116
+             C 178,116 142,168 128,242
+             C 110,334 114,412 162,438
+             C 192,454 224,458 256,458
+             C 288,458 320,454 350,438
+             C 398,412 402,334 384,242
+             C 370,168 334,116 256,116 Z"
+          fill="url(#tt-fur-grad)" stroke="#2D323E" stroke-width="6.6" stroke-linejoin="round" />
+
+    <!-- Soft upper fur rim highlight for dark-mode polish -->
+    <path d="M 138,244 C 150,174 184,124 256,124 C 328,124 362,174 374,244"
+          fill="none" stroke="#BDC6D4" stroke-width="4.2" stroke-linecap="round" opacity="0.52" />
+
+    <!-- Big Creamy-Butter Round Belly -->
+    <ellipse cx="256" cy="348" rx="112" ry="96" fill="url(#tt-belly-grad)" stroke="#39404E" stroke-width="4.2" />
+
+    <!-- Iconic Bold Grey Belly Chevron (V) Markings (clean & crisp at 34px!) -->
+    <g fill="none" stroke="#646C7A" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Top Row: 3 bold chevrons -->
+      <path d="M 188,308 L 204,295 L 220,308" />
+      <path d="M 240,304 L 256,291 L 272,304" />
+      <path d="M 292,308 L 308,295 L 324,308" />
+      <!-- Bottom Row: 4 bold chevrons -->
+      <path d="M 170,350 L 185,338 L 200,350" />
+      <path d="M 218,348 L 233,336 L 248,348" />
+      <path d="M 264,348 L 279,336 L 294,348" />
+      <path d="M 312,350 L 327,338 L 342,350" />
+    </g>
+  </g>
+
+  <!-- LAYER: Cozy Hugging Plush Side Arms -->
+  <g id="layer-arms" data-layer="arms">
+    <g id="layer-arm-l" data-pivot="132,276">
+      <path d="M 130,256 C 102,284 96,334 114,358 C 126,374 148,366 156,342 C 160,322 154,296 144,274 Z"
+            fill="url(#tt-fur-grad)" stroke="#2D323E" stroke-width="6" stroke-linejoin="round" />
+    </g>
+    <g id="layer-arm-r" data-pivot="380,276">
+      <path d="M 382,256 C 410,284 416,334 398,358 C 386,374 364,366 356,342 C 352,322 358,296 368,274 Z"
+            fill="url(#tt-fur-grad)" stroke="#2D323E" stroke-width="6" stroke-linejoin="round" />
+    </g>
+  </g>
+
+  <!-- LAYER: Head Features, Wide Innocent Eyes, Whiskers & Jaunty Green Leaf -->
+  <g id="layer-head" data-layer="head" data-pivot="256,220">
+    <!-- Subtle Warm Cheek Blush -->
+    <ellipse cx="174" cy="226" rx="22" ry="14" fill="url(#tt-blush-grad)" />
+    <ellipse cx="338" cy="226" rx="22" ry="14" fill="url(#tt-blush-grad)" />
+
+    <!-- LAYER: Wide-Set Bright Innocent Eyes (Open) -->
+    <g id="layer-eyes-open" data-layer="eyes-open">
+      <circle cx="192" cy="198" r="20" fill="#FFFFFF" stroke="#2D323E" stroke-width="4.6" />
+      <circle cx="195" cy="198" r="10.5" fill="#222631" />
+      <circle cx="191" cy="193" r="4.2" fill="#FFFFFF" />
+      <circle cx="320" cy="198" r="20" fill="#FFFFFF" stroke="#2D323E" stroke-width="4.6" />
+      <circle cx="317" cy="198" r="10.5" fill="#222631" />
+      <circle cx="313" cy="193" r="4.2" fill="#FFFFFF" />
+    </g>
+
+    <!-- LAYER: Content Cozy Forest-Nap Blink Eyes -->
+    <g id="layer-eyes-blink" data-layer="eyes-blink" style="display:none">
+      <path d="M 174,200 C 182,186 202,186 210,200" fill="none" stroke="#222631" stroke-width="6.4" stroke-linecap="round" />
+      <path d="M 302,200 C 310,186 330,186 338,200" fill="none" stroke="#222631" stroke-width="6.4" stroke-linecap="round" />
+    </g>
+
+    <!-- Cute Velvety Wide Nose & Sweet Gentle Smile -->
+    <path d="M 240,204 Q 256,196 272,204 Q 256,220 240,204 Z" fill="#2D323E" />
+    <ellipse cx="252" cy="203" rx="5.5" ry="2.5" fill="#6F7788" opacity="0.6" />
+    <path d="M 240,226 Q 256,238 272,226" fill="none" stroke="#2D323E" stroke-width="4.6" stroke-linecap="round" />
+
+    <!-- Bold Clean 3+3 Forest Spirit Whiskers -->
+    <g stroke="#2D323E" stroke-width="4.8" stroke-linecap="round">
+      <line x1="154" y1="212" x2="108" y2="202" />
+      <line x1="152" y1="224" x2="102" y2="224" />
+      <line x1="156" y1="236" x2="112" y2="246" />
+      <line x1="358" y1="212" x2="404" y2="202" />
+      <line x1="360" y1="224" x2="410" y2="224" />
+      <line x1="356" y1="236" x2="400" y2="246" />
+    </g>
+
+    <!-- Jaunty Fresh Spring-Green Leaf on Crown of Head! -->
+    <g id="layer-leaf" transform="translate(256, 108) rotate(-8)">
+      <!-- Little stem -->
+      <path d="M 4,-22 C 8,-34 16,-40 24,-40" fill="none" stroke="#366E2E" stroke-width="6" stroke-linecap="round" />
+      <!-- Plump lush leaf -->
+      <path d="M -56,10 C -42,-20 0,-32 50,-16 C 36,16 -8,28 -56,10 Z"
+            fill="url(#tt-leaf-grad)" stroke="#264D24" stroke-width="5.6" stroke-linejoin="round" />
+      <!-- Crisp leaf midrib & side veins -->
+      <path d="M -44,8 Q 0,-4 40,-12" fill="none" stroke="#C8F7A6" stroke-width="3.6" stroke-linecap="round" opacity="0.88" />
+      <path d="M -14,2 L -2,-12 M 8,-4 L 18,-15" fill="none" stroke="#C8F7A6" stroke-width="2.6" stroke-linecap="round" opacity="0.72" />
+    </g>
+  </g>
+</svg>
