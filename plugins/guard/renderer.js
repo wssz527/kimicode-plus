@@ -1,6 +1,8 @@
 export const PLUGIN_ID = "kimicode-plus.guard";
 export const COMMAND_OPEN = "kimicode-plus.guard.open";
 export const COMMAND_SCAN_NOW = "kimicode-plus.guard.scanNow";
+export const COMMAND_COCKPIT_ALERTS = "kimicode-plus.cockpit.receiveGuardAlerts";
+export const COMMAND_GUARD_SNAPSHOT = "kimicode-plus.guard.alertSnapshot";
 
 const AUDIT_STORAGE_KEY = "guard.auditLog";
 const AUDIT_LIMIT = 20;
@@ -24,6 +26,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   cacheMinInputTokens: 8000,
   scanIntervalSeconds: 12,
   showFloatingBanner: true,
+  linkCockpit: true,
 });
 
 const SETTING_KEYS = Object.freeze([
@@ -33,6 +36,7 @@ const SETTING_KEYS = Object.freeze([
   "cacheMinInputTokens",
   "scanIntervalSeconds",
   "showFloatingBanner",
+  "linkCockpit",
 ]);
 
 const FAILED_TOOL_STATUSES = new Set([
@@ -106,6 +110,18 @@ function clampInt(raw, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.round(num)));
 }
 
+export function reconcileGuardAcknowledgements(linkedIds, alerts, response) {
+  const pendingIds = new Set(alerts.map(alert => alert.id));
+  const received = Array.isArray(response?.received)
+    ? new Set(response.received.filter(id => typeof id === "string" && pendingIds.has(id)))
+    : new Set();
+  for (const id of [...linkedIds]) {
+    if (!pendingIds.has(id) || !received.has(id)) linkedIds.delete(id);
+  }
+  for (const id of received) linkedIds.add(id);
+  return [...received];
+}
+
 export function normalizeSettings(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   return {
@@ -142,6 +158,7 @@ export function normalizeSettings(raw) {
     showFloatingBanner: typeof src.showFloatingBanner === "boolean"
       ? src.showFloatingBanner
       : DEFAULT_SETTINGS.showFloatingBanner,
+    linkCockpit: typeof src.linkCockpit === "boolean" ? src.linkCockpit : DEFAULT_SETTINGS.linkCockpit,
   };
 }
 
@@ -1178,6 +1195,12 @@ export async function activate(ctx) {
   const panelRenderers = new Set();
   const registeredCommands = [];
   const subscriptions = [];
+  const linkedCockpitAlerts = new Set();
+  const cockpitLinkTimeouts = new Set();
+  const canLinkCockpit = ctx?.plugin?.surface !== "popout" && ctx?.plugin?.surface !== "hud";
+  let cockpitLinkSeq = 0;
+  let cockpitLinkKey = "";
+  let cockpitRetryTimer = null;
 
   const state = {
     settings: { ...DEFAULT_SETTINGS },
@@ -1303,6 +1326,59 @@ export async function activate(ctx) {
     } catch {}
   }
 
+  function guardAlertSnapshot() {
+    return {
+      version: 1,
+      source: PLUGIN_ID,
+      alerts: (state.settings.linkCockpit ? getUnackedHighAlerts().slice(0, 20) : []).map(alert => ({
+        id: alert.id.slice(0, 160),
+        sessionId: alert.sessionId.slice(0, 160),
+        sessionTitle: truncateText(alert.sessionTitle, 160),
+        kind: alert.kind,
+        summary: alert.kind === "TASK_STALLED" ? "后台任务超过设定时限仍无进展" : "工具反复调用失败",
+        stalledMs: alert.stalledMs,
+        at: alert.at,
+      })),
+    };
+  }
+
+  function syncCockpitAlerts() {
+    if (disposed || !canLinkCockpit || typeof ctx?.commands?.invoke !== "function") return;
+    const snapshot = guardAlertSnapshot();
+    const key = JSON.stringify(snapshot.alerts.map(({ stalledMs, at, ...alert }) => alert));
+    if (key === cockpitLinkKey || (!cockpitLinkKey && snapshot.alerts.length === 0)) return;
+    cockpitLinkKey = key;
+    clearTimeout(cockpitRetryTimer);
+    cockpitRetryTimer = snapshot.alerts.length ? setTimeout(() => {
+      cockpitLinkKey = "";
+      syncCockpitAlerts();
+    }, 12_000) : null;
+    if (!snapshot.alerts.length) linkedCockpitAlerts.clear();
+    const seq = ++cockpitLinkSeq;
+    let timeout;
+    let settled = false;
+    const finish = response => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      cockpitLinkTimeouts.delete(timeout);
+      if (disposed || seq !== cockpitLinkSeq) return;
+      reconcileGuardAcknowledgements(linkedCockpitAlerts, snapshot.alerts, response);
+      syncFloatingBanner({ link: false });
+    };
+    const expire = new Promise(resolve => {
+      timeout = setTimeout(() => resolve(null), 800);
+      cockpitLinkTimeouts.add(timeout);
+    });
+    let invocation;
+    try {
+      invocation = ctx.commands.invoke(COMMAND_COCKPIT_ALERTS, snapshot);
+    } catch {
+      invocation = null;
+    }
+    void Promise.race([Promise.resolve(invocation).catch(() => null), expire]).then(finish);
+  }
+
   function disposeFloatingBanner() {
     if (floatingHandle) {
       const h = floatingHandle;
@@ -1312,12 +1388,13 @@ export async function activate(ctx) {
     }
   }
 
-  function syncFloatingBanner() {
+  function syncFloatingBanner({ link = true } = {}) {
     if (disposed) {
       disposeFloatingBanner();
       return;
     }
-    const highAlerts = getUnackedHighAlerts();
+    if (link) syncCockpitAlerts();
+    const highAlerts = getUnackedHighAlerts().filter(alert => !linkedCockpitAlerts.has(alert.id));
     if (!state.settings.showFloatingBanner || highAlerts.length === 0) {
       disposeFloatingBanner();
       return;
@@ -1583,6 +1660,18 @@ export async function activate(ctx) {
       await ctx.storage.set("showFloatingBanner", checked);
       if (disposed) return;
       state.settings.showFloatingBanner = checked;
+      notifyUI();
+    } catch (err) {
+      setNotice("error", `保存失败：${errorText(err)}`);
+    }
+  }
+
+  async function toggleCockpitLink(checked) {
+    try {
+      await ctx.storage.set("linkCockpit", checked);
+      if (disposed) return;
+      state.settings.linkCockpit = checked;
+      if (!checked) linkedCockpitAlerts.clear();
       notifyUI();
     } catch (err) {
       setNotice("error", `保存失败：${errorText(err)}`);
@@ -2220,6 +2309,11 @@ export async function activate(ctx) {
           el(doc, "input", { type: "checkbox", checked: state.settings.showFloatingBanner,
             onChange: e => { void toggleBanner(Boolean(e.target.checked)); } }),
         ]),
+        el(doc, "label", { class: "guard-check-row" }, [
+          el(doc, "span", { text: "任务总览显示时，将紧急提醒同步到「异常」分类" }),
+          el(doc, "input", { type: "checkbox", checked: state.settings.linkCockpit,
+            onChange: e => { void toggleCockpitLink(Boolean(e.target.checked)); } }),
+        ]),
         ...(ctx.ui?.openSettings ? [el(doc, "button", { type: "button", class: "guard-btn is-xs", text: "打开插件设置",
           onClick: () => { void ctx.ui.openSettings("plugins-ekd"); } })] : []),
       );
@@ -2566,6 +2660,17 @@ export async function activate(ctx) {
     } catch (err) {
       ctx.log?.("warn", `注册命令 ${COMMAND_SCAN_NOW} 失败：${errorText(err)}`);
     }
+    if (canLinkCockpit) {
+      try {
+        await ctx.commands.register(COMMAND_GUARD_SNAPSHOT, {
+          title: "获取防卡死提醒摘要",
+          run: () => guardAlertSnapshot(),
+        });
+        registeredCommands.push(COMMAND_GUARD_SNAPSHOT);
+      } catch (err) {
+        ctx.log?.("warn", `注册命令 ${COMMAND_GUARD_SNAPSHOT} 失败：${errorText(err)}`);
+      }
+    }
   }
 
   subscriptions.push(safeSubscribe(ctx, "activity", handleActivity));
@@ -2577,6 +2682,18 @@ export async function activate(ctx) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    cockpitLinkSeq += 1;
+    clearTimeout(cockpitRetryTimer);
+    for (const timeout of cockpitLinkTimeouts) clearTimeout(timeout);
+    cockpitLinkTimeouts.clear();
+    linkedCockpitAlerts.clear();
+    try {
+      if (canLinkCockpit && cockpitLinkKey) {
+        void ctx.commands?.invoke?.(COMMAND_COCKPIT_ALERTS, {
+          version: 1, source: PLUGIN_ID, alerts: [],
+        })?.catch?.(() => {});
+      }
+    } catch {}
     clearTimeout(taskDeadline);
     if (eventDebounceTimer) {
       clearTimeout(eventDebounceTimer);

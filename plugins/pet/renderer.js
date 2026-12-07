@@ -745,12 +745,64 @@ function px(ctx2d, x, y, w, h, color, unit) {
   ctx2d.fillRect(Math.round(x * unit), Math.round(y * unit), Math.ceil(w * unit), Math.ceil(h * unit));
 }
 
+export const BUILTIN_PETS = Object.freeze([
+  { id: "classic", name: "小蓝", description: "经典蓝围巾像素小猫", palette: {} },
+  { id: "mochi", name: "团子", description: "长耳朵的奶油小兔", palette: { W: "#fff7ed", S: "#fed7aa", C: "#f472b6", D: "#db2777", E: "#f9a8d4", G: "#ffffff", T: "#fdba74" } },
+  { id: "spark", name: "闪闪", description: "薄荷绿的天线机器人", palette: { W: "#ccfbf1", S: "#99f6e4", C: "#14b8a6", D: "#0f766e", E: "#5eead4", G: "#f0fdfa", T: "#2dd4bf" } },
+  { id: "ember", name: "橘子", description: "尖耳朵的橘色小狐狸", palette: { W: "#ffedd5", S: "#fdba74", C: "#f97316", D: "#c2410c", E: "#fb7185", G: "#fff7ed", T: "#ea580c" } },
+]);
+
+export function normalizeBuiltinVariant(value) {
+  return BUILTIN_PETS.some(pet => pet.id === value) ? value : "classic";
+}
+
+function builtinTemplate(template, variant) {
+  const source = [...template];
+  const isSleep = template === BODY_SLEEP;
+  const isDrag = template === BODY_DRAG;
+  if (variant === "mochi") {
+    if (isSleep || isDrag) return source;
+    source[0] = "...KK......KK...";
+    source[1] = "...KWK....KWK...";
+    source[2] = "...KWK....KWK...";
+    source[3] = "...KWEK..KWEK...";
+    source[4] = "..KWWWKKKKWWWK..";
+    source[5] = "..KWKKKKKKKKWK..";
+  } else if (variant === "spark") {
+    if (isSleep) {
+      source[4] = "......KKKK......";
+      source[5] = "....KKWWWWKK....";
+      source[6] = "..KKWWWWWWWWKK..";
+      source[7] = "..KWWWWWWWWWWK..";
+    } else if (!isDrag) {
+      source[0] = ".......KK.......";
+      source[1] = "......KWWK......";
+      source[2] = "..KKKKKKKKKKKK..";
+      source[3] = "..KWWWWWWWWWWK..";
+      source[4] = "..KWKKKKKKKKWK..";
+    } else {
+      source[0] = ".......KK.......";
+      source[1] = "......KWWK......";
+      source[2] = "..KKKKKKKKKKKK..";
+    }
+  } else if (variant === "ember") {
+    if (isSleep || isDrag) return source;
+    source[0] = "...KK......KK...";
+    source[1] = "..KWWK....KWWK..";
+    source[2] = "..KWEWKKKKWEWK..";
+    source[3] = ".KWWWWWWWWWWWWK.";
+    source[4] = ".KWKKKKKKKKKKWK.";
+  }
+  return source;
+}
+
 export function drawBuiltinPet(ctx2d, width, height, {
   action = "idle",
   frame = 0,
   facing = 1,
   reducedMotion = false,
   scheme = "light",
+  variant = "classic",
 } = {}) {
   ctx2d.clearRect(0, 0, width, height);
   ctx2d.imageSmoothingEnabled = false;
@@ -767,6 +819,8 @@ export function drawBuiltinPet(ctx2d, width, height, {
   const f = reducedMotion ? 0 : (Math.abs(Math.floor(frame)) % 8);
   const eyeColor = ACTION_EYE_COLORS[String(action || "").toLowerCase()] || ACTION_EYE_COLORS[kind] || ACTION_EYE_COLORS.idle;
   const faceplate = scheme === "dark" ? "#0f172a" : "#1e293b";
+  const builtinId = normalizeBuiltinVariant(variant);
+  const palette = { ...BUILTIN_PALETTE_BASE, ...BUILTIN_PETS.find(pet => pet.id === builtinId).palette };
 
   let template = BODY_STAND_A;
   let offsetY = 3;
@@ -847,18 +901,19 @@ export function drawBuiltinPet(ctx2d, width, height, {
   // Animated cute pixel tail on the left side
   if (kind !== "sleep") {
     const tailWag = reducedMotion ? 0 : (kind === "run" || kind === "happy" || kind === "jump" ? (f % 2 === 0 ? -1 : 0) : (f % 4 < 2 ? 0 : -1));
-    px(ctx2d, offsetX - 1, offsetY + 10 + tailWag, 2, 2, BUILTIN_PALETTE_BASE.K, unit);
-    px(ctx2d, offsetX - 1, offsetY + 9 + tailWag, 1, 2, BUILTIN_PALETTE_BASE.W, unit);
-    px(ctx2d, offsetX - 1, offsetY + 8 + tailWag, 1, 1, BUILTIN_PALETTE_BASE.C, unit);
+    px(ctx2d, offsetX - 1, offsetY + 10 + tailWag, 2, 2, palette.K, unit);
+    px(ctx2d, offsetX - 1, offsetY + 9 + tailWag, 1, 2, palette.W, unit);
+    px(ctx2d, offsetX - 1, offsetY + 8 + tailWag, 1, 1, palette.C, unit);
   }
 
-  // Draw 16x16 body matrix
-  for (let r = 0; r < template.length; r += 1) {
-    const row = template[r];
+  // Build once so every row keeps its original index when a variant changes the silhouette.
+  const bodyTemplate = builtinTemplate(template, builtinId);
+  for (let r = 0; r < bodyTemplate.length; r += 1) {
+    const row = bodyTemplate[r];
     for (let c = 0; c < row.length; c += 1) {
       const ch = row[c];
       if (ch === ".") continue;
-      const color = ch === "B" ? faceplate : BUILTIN_PALETTE_BASE[ch];
+      const color = ch === "B" ? faceplate : palette[ch];
       if (!color) continue;
       px(ctx2d, offsetX + c, offsetY + r, 1, 1, color, unit);
     }
@@ -1520,7 +1575,7 @@ export async function activate(ctx) {
       releaseSheetCanvas(lruEntry);
       if (state.activeSource.blobId === lruKey) {
         state.activeSheetError = "";
-        state.activeSource = { type: "builtin", blobId: "" };
+        state.activeSource = { type: "builtin", blobId: "", variant: "classic" };
         void persistActiveSource();
       }
     }
@@ -1668,7 +1723,7 @@ export async function activate(ctx) {
     settings: { ...DEFAULT_SETTINGS },
     motionMode: "auto",
     position: { x: null, y: null, dockSide: "right" },
-    activeSource: { type: "builtin", blobId: "" },
+    activeSource: { type: "builtin", blobId: "", variant: "classic" },
     sheetConfigs: {},
     blobs: [],
     blobTotalBytes: 0,
@@ -1930,6 +1985,15 @@ export async function activate(ctx) {
     await saveSettingKey(STORAGE_KEYS.activeSource, state.activeSource);
   }
 
+  function selectBuiltinPet(variant) {
+    state.activeSource = { type: "builtin", blobId: "", variant: normalizeBuiltinVariant(variant) };
+    state.activeSheetError = "";
+    state.panelPreviewAction = "";
+    void persistActiveSource();
+    notifyAllUI();
+    renderAllCanvases();
+  }
+
   async function persistSheetConfigs() {
     await saveSettingKey(STORAGE_KEYS.sheetConfigs, state.sheetConfigs);
   }
@@ -2002,7 +2066,7 @@ export async function activate(ctx) {
     if (results[6] && typeof results[6] === "object" && results[6].type === "blob" && typeof results[6].blobId === "string" && results[6].blobId) {
       state.activeSource = { type: "blob", blobId: results[6].blobId };
     } else {
-      state.activeSource = { type: "builtin", blobId: "" };
+      state.activeSource = { type: "builtin", blobId: "", variant: normalizeBuiltinVariant(results[6]?.variant) };
     }
     if (results[7] && typeof results[7] === "object" && !Array.isArray(results[7])) {
       state.sheetConfigs = { ...results[7] };
@@ -2100,7 +2164,7 @@ export async function activate(ctx) {
       ctx.log?.("warn", `加载图集 ${blobId} 失败，回退内置小宠：${state.activeSheetError}`);
       // 解码失败（含超限拒绝）时回退内置小宠并持久化，避免每次刷新反复尝试同一损坏图集。
       if (state.activeSource.blobId === blobId) {
-        state.activeSource = { type: "builtin", blobId: "" };
+        state.activeSource = { type: "builtin", blobId: "", variant: "classic" };
         void persistActiveSource();
       }
     }
@@ -2123,7 +2187,7 @@ export async function activate(ctx) {
       // If active blob was removed externally, fall back cleanly to built-in.
       const blobIdSet = new Set(state.blobs.map(b => b.id));
       if (state.activeSource.type === "blob" && state.activeSource.blobId && !blobIdSet.has(state.activeSource.blobId)) {
-        state.activeSource = { type: "builtin", blobId: "" };
+        state.activeSource = { type: "builtin", blobId: "", variant: "classic" };
         state.activeSheetError = "";
         void persistActiveSource();
       }
@@ -2378,7 +2442,7 @@ export async function activate(ctx) {
       delete state.sheetConfigs[blobId];
       state.deleteConfirmId = "";
       if (state.activeSource.type === "blob" && state.activeSource.blobId === blobId) {
-        state.activeSource = { type: "builtin", blobId: "" };
+        state.activeSource = { type: "builtin", blobId: "", variant: "classic" };
         state.activeSheetError = "";
         await persistActiveSource();
       }
@@ -2712,6 +2776,7 @@ export async function activate(ctx) {
       facing: state.facing,
       reducedMotion,
       scheme,
+      variant: state.activeSource.variant,
     });
   }
 
@@ -3369,7 +3434,7 @@ export async function activate(ctx) {
     const batchThumbLoadedIds = new Set();
     const MANUAL_THUMB_BATCH = 6;
 
-    function buildThumbCanvas(blobId) {
+    function buildThumbCanvas(blobId, variant = "classic") {
       const c = doc.createElement("canvas");
       const dpr = Math.max(1, Math.min(2, typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1));
       c.width = Math.round(34 * dpr);
@@ -3379,7 +3444,7 @@ export async function activate(ctx) {
       const c2d = c.getContext("2d");
       if (!c2d) return c;
       if (!blobId) {
-        drawBuiltinPet(c2d, c.width, c.height, { action: "idle", frame: 0, facing: 1, reducedMotion: true, scheme: panelScheme });
+        drawBuiltinPet(c2d, c.width, c.height, { action: "idle", frame: 0, facing: 1, reducedMotion: true, scheme: panelScheme, variant });
       } else {
         const thumb = thumbnailCache.get(blobId);
         if (thumb?.canvas) {
@@ -3453,12 +3518,14 @@ export async function activate(ctx) {
         : null;
       const activeCfg = activeBlob ? getActiveSheetConfig(activeBlob.id) : null;
       const activeThumb = activeBlob ? thumbnailCache.get(activeBlob.id) : null;
-      const activeLabel = activeBlob
-        ? (activeCfg?.name || baseName(activeBlob.name))
-        : "内置像素小宠";
-      const activeDesc = activeBlob && activeCfg
-        ? `${activeCfg.spec === "codex-11" ? "11 行扩展图包" : (activeCfg.spec === "codex-9" ? "9 行标准图包" : `自定义 ${activeCfg.rows} 行`)} · ${activeCfg.cols} 帧/行 · ${activeCfg.fps} FPS${activeThumb?.origWidth ? ` · ${activeThumb.origWidth}×${activeThumb.origHeight}` : ""}`
-        : "默认像素小宠 · 自动适配深浅色主题";
+  const activeVariant = normalizeBuiltinVariant(state.activeSource.variant);
+  const activeBuiltin = BUILTIN_PETS.find(pet => pet.id === activeVariant) || BUILTIN_PETS[0];
+  const activeLabel = activeBlob
+    ? (activeCfg?.name || baseName(activeBlob.name))
+    : `${activeBuiltin.name} · 内置形象`;
+  const activeDesc = activeBlob && activeCfg
+    ? `${activeCfg.spec === "codex-11" ? "11 行扩展图包" : (activeCfg.spec === "codex-9" ? "9 行标准图包" : `自定义 ${activeCfg.rows} 行`)} · ${activeCfg.cols} 帧/行 · ${activeCfg.fps} FPS${activeThumb?.origWidth ? ` · ${activeThumb.origWidth}×${activeThumb.origHeight}` : ""}`
+    : `${activeBuiltin.description} · 自动适配深浅色主题`;
 
       const actionKeys = activeCfg
         ? ((activeCfg.spec === "codex-11" || activeCfg.rows >= 11) ? CODEX_11_ROWS : CODEX_9_ROWS)
@@ -3504,13 +3571,7 @@ export async function activate(ctx) {
                     type: "button",
                     class: "pet-btn is-xs is-ghost",
                     text: "切回内置小宠",
-                    onClick: () => {
-                      state.activeSource = { type: "builtin", blobId: "" };
-                      state.activeSheetError = "";
-                      void persistActiveSource();
-                      notifyAllUI();
-                      renderAllCanvases();
-                    },
+                    onClick: () => selectBuiltinPet(state.activeSource.variant),
                   })
                 : null,
             ]),
@@ -3882,31 +3943,28 @@ export async function activate(ctx) {
       if (libraryRenderKey !== lastLibraryRenderKey && !editingLibraryControl) {
         lastLibraryRenderKey = libraryRenderKey;
         const libItems = [
-          el(doc, "div", {
-            class: `pet-lib-item${state.activeSource.type === "builtin" ? " is-active" : ""}`,
-          }, [
-            el(doc, "div", { class: "pet-thumb" }, [buildThumbCanvas("")]),
-            el(doc, "div", { class: "pet-lib-info" }, [
-              el(doc, "div", { class: "pet-lib-name", text: "内置像素小宠" }),
-              el(doc, "div", { class: "pet-lib-meta", text: "内置 Canvas 像素动画 · 0 B 配额占用" }),
-            ]),
-            el(doc, "div", { class: "pet-lib-actions" }, [
-              state.activeSource.type === "builtin"
-                ? el(doc, "span", { class: "pet-badge is-accent", text: "使用中" })
-                : el(doc, "button", {
-                    type: "button",
-                    class: "pet-btn is-xs",
-                    text: "启用",
-                    onClick: () => {
-                      state.activeSource = { type: "builtin", blobId: "" };
-                      state.activeSheetError = "";
-                      void persistActiveSource();
-                      notifyAllUI();
-                      renderAllCanvases();
-                    },
-                  }),
-            ]),
-          ]),
+          ...BUILTIN_PETS.map(builtin => {
+            const isActive = state.activeSource.type === "builtin" && activeVariant === builtin.id;
+            return el(doc, "div", {
+              class: `pet-lib-item${isActive ? " is-active" : ""}`,
+            }, [
+              el(doc, "div", { class: "pet-thumb" }, [buildThumbCanvas("", builtin.id)]),
+              el(doc, "div", { class: "pet-lib-info" }, [
+                el(doc, "div", { class: "pet-lib-name", text: builtin.name }),
+                el(doc, "div", { class: "pet-lib-meta", text: `${builtin.description} · 不占图集配额` }),
+              ]),
+              el(doc, "div", { class: "pet-lib-actions" }, [
+                isActive
+                  ? el(doc, "span", { class: "pet-badge is-accent", text: "使用中" })
+                  : el(doc, "button", {
+                      type: "button",
+                      class: "pet-btn is-xs",
+                      text: "启用",
+                      onClick: () => selectBuiltinPet(builtin.id),
+                    }),
+              ]),
+            ]);
+          }),
           ...imageBlobs.map((item, idx) => {
             const isActive = state.activeSource.type === "blob" && state.activeSource.blobId === item.id;
             const cfg = getActiveSheetConfig(item.id);
@@ -4012,7 +4070,7 @@ export async function activate(ctx) {
 
         libraryCard.replaceChildren(...[
           el(doc, "div", { class: "pet-card-head" }, [
-            el(doc, "h3", { class: "pet-card-title", text: "已导入的宠物形象" }),
+            el(doc, "h3", { class: "pet-card-title", text: "选择宠物形象" }),
             el(doc, "button", {
               type: "button",
               class: "pet-btn is-xs is-ghost",

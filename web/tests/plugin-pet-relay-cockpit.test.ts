@@ -13,6 +13,7 @@ const pet = await import(petUrl) as {
   classifySessionSummary(opts: Record<string, unknown>): { approvals: unknown[]; errors: unknown[]; running: unknown[] };
   normalizeBuiltinAction(action?: string, facing?: number): { kind: string; facing: number };
   drawBuiltinPet(ctx2d: unknown, width: number, height: number, opts?: Record<string, unknown>): void;
+  BUILTIN_PETS: ReadonlyArray<{ id: string; name: string; description: string }>;
   resolveActionRow(action: string, config: Record<string, unknown>, facing?: number): number;
   drawSpriteFrame(ctx2d: unknown, width: number, height: number, sheetSource: unknown, opts?: Record<string, unknown>): void;
   activate(ctx: unknown): Promise<{ status: string; dispose(): void }>;
@@ -25,6 +26,9 @@ const relay = await import(relayUrl) as {
 };
 
 const cockpit = await import(cockpitUrl) as {
+  COMMAND_RECEIVE_GUARD_ALERTS: string;
+  COMMAND_GUARD_SNAPSHOT: string;
+  COMMAND_TOGGLE_HUD: string;
   activate(ctx: unknown): Promise<{ dispose(): void }>;
   classifyCockpitSessions(opts: Record<string, unknown>): {
     approvals: Array<{ sessionId: string }>;
@@ -33,6 +37,27 @@ const cockpit = await import(cockpitUrl) as {
     recentIdle: Array<{ sessionId: string; sessionTitle: string; updatedAtMs: number }>;
     scannedCount: number;
   };
+};
+
+const guardUrl = new URL("../../../../plugins/guard/renderer.js", import.meta.url).href;
+const guard = await import(guardUrl) as {
+  COMMAND_GUARD_SNAPSHOT: string;
+  COMMAND_COCKPIT_ALERTS: string;
+  activate(ctx: unknown): Promise<{ dispose(): void }>;
+  reconcileGuardAcknowledgements(linked: Set<string>, alerts: Array<{ id: string }>, response: unknown): string[];
+};
+
+const ledgerUrl = new URL("../../../../plugins/ledger/frame.js", import.meta.url).href;
+const ledger = await import(ledgerUrl) as {
+  buildSelectedCommandsScript(commands: Array<Record<string, unknown>>, ids: Set<string>): string;
+  extractLedgerData(input: Record<string, unknown>): { commands: Array<Record<string, unknown>> };
+  mount(ctx: unknown, root: FakeElement): () => void;
+};
+
+const tweaksUrl = new URL("../../../../plugins/tweaks/renderer.js", import.meta.url).href;
+const tweaks = await import(tweaksUrl) as {
+  activate(ctx: unknown): Promise<{ dispose(): void }>;
+  renderSettings(ctx: unknown, element: FakeElement): void | (() => void);
 };
 
 function createRecordingCanvasContext() {
@@ -54,6 +79,62 @@ function createRecordingCanvasContext() {
     },
   };
 }
+
+test("ledger mount copies and exports selected commands through the sandbox host", async t => {
+  const doc = new SessionTestDocument();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+  t.after(() => original ? Object.defineProperty(globalThis, "document", original) : Reflect.deleteProperty(globalThis, "document"));
+  const view = {
+    session: { id: "s1", title: "Demo", cwd: "/repo" },
+    messages: [
+      { id: "call-1", role: "assistant", tool: "Bash", input: { command: "npm run build", cwd: "/repo" }, toolCalls: [{ id: "tc1", name: "Bash", input: { command: "npm run build", cwd: "/repo" }, status: "completed", exitCode: 0, output: "done" }] },
+      { id: "call-2", role: "assistant", tool: "Bash", input: { command: "npm test", cwd: "/repo" }, toolCalls: [{ id: "tc2", name: "Bash", input: { command: "npm test", cwd: "/repo" }, status: "completed", exitCode: 0, output: "passed" }] },
+    ],
+  };
+  const parsed = ledger.extractLedgerData({ view });
+  assert.equal(parsed.commands.length, 2, "the real command extractor must supply both test commands");
+  const copies: string[] = [];
+  const exports: Array<{ filename: string; content: string; mimeType: string }> = [];
+  const root = doc.createElement("div");
+  doc.body.append(root);
+  const cleanup = ledger.mount({
+    ui: {
+      theme: () => ({ scheme: "dark" }),
+      onThemeChange: () => ({ dispose() {} }),
+      async copyText(text: string) { copies.push(text); return { copied: true }; },
+      async exportTextFile(input: { filename: string; content: string; mimeType: string }) { exports.push(input); return { exported: true }; },
+    },
+    core: {
+      async request(method: string) {
+        if (method === "sessions.list") return { items: [view.session] };
+        if (method === "sessions.view") return view;
+        if (method === "sessions.history") return { messages: [], hasMore: false };
+        if (method === "storage.list") return { keys: [] };
+        throw new Error(`unexpected request ${method}`);
+      },
+    },
+    storage: { async list() { return []; }, async get() { return undefined; } },
+    getActiveSessionId: async () => "s1",
+    activeSessionId: () => "s1",
+    events: { on() { return { dispose() {} }; } },
+    onDispose() {},
+  }, root);
+  t.after(cleanup);
+  for (let i = 0; i < 8 && !root.querySelector(".ekl-batch-actions"); i += 1) await setImmediate();
+  assert.ok(root.querySelector(".ekl-workflow-guide"), "the command workflow has an inline guide");
+  const buttons = root.querySelectorAll(".ekl-batch-actions button");
+  assert.equal(buttons.length, 2);
+  buttons[0]!.click();
+  buttons[1]!.click();
+  await setImmediate();
+  assert.equal(copies.length, 1);
+  assert.ok(copies[0]!.includes("npm run build") && copies[0]!.includes("npm test"));
+  assert.equal(exports.length, 1);
+  assert.equal(exports[0]!.mimeType, "text/plain");
+  assert.ok(exports[0]!.filename.endsWith(".sh"));
+  assert.equal(exports[0]!.content, copies[0]);
+});
 
 test("pet builtin renderer animates every Codex 9-row action and sleep with distinct frames", () => {
   const actions = [...pet.CODEX_9_ROWS, "sleep"];
@@ -85,6 +166,318 @@ test("pet builtin renderer animates every Codex 9-row action and sleep with dist
   assert.equal(pet.normalizeBuiltinAction("fail", 1).kind, "error");
   assert.equal(pet.normalizeBuiltinAction("wait", 1).kind, "approve");
   assert.equal(pet.normalizeBuiltinAction("review", 1).kind, "review");
+});
+
+test("ledger merges selected commands in original order without executing them", () => {
+  const commands = [
+    { id: "c1", command: "npm run build\necho done", category: "build", verdict: "passed", exitCode: 0, cwd: "/repo/a" },
+    { id: "c2", command: "go test ./...", category: "test", verdict: "failed", exitCode: 1, cwd: "/repo/b\nnot-a-folder" },
+    { id: "c3", command: "npm test", category: "test", verdict: "running", exitCode: null, cwd: "" },
+  ];
+  assert.equal(ledger.buildSelectedCommandsScript(commands, new Set()), "");
+  const script = ledger.buildSelectedCommandsScript(commands, new Set(["c3", "c1"]));
+  assert.ok(script.indexOf("npm run build") < script.indexOf("npm test"), "checkbox order must not reorder execution history");
+  assert.ok(!script.includes("go test ./..."));
+  assert.match(script, /通过|exit 0/);
+  assert.match(script, /运行中/);
+  assert.match(script, /仅汇总历史命令/);
+  assert.ok(!script.includes("not-a-folder"), "cwd newlines must stay inside a comment");
+  assert.ok(!/^npm run build.*&&/m.test(script), "do not silently chain arbitrary commands");
+});
+
+test("pet exposes four distinct built-in variants without changing classic", () => {
+  assert.deepEqual(pet.BUILTIN_PETS.map(item => item.id), ["classic", "mochi", "spark", "ember"]);
+  const signatures = new Set();
+  for (const variant of ["classic", "mochi", "spark", "ember", "unknown"]) {
+    const ctx2d = createRecordingCanvasContext();
+    pet.drawBuiltinPet(ctx2d, 64, 64, { action: "idle", frame: 0, variant });
+    signatures.add(ctx2d.ops.join("|"));
+  }
+  assert.equal(signatures.size, 4, "four variants must have distinct silhouettes or colors; unknown falls back to classic");
+});
+
+test("tweaks defaults leave the official appearance untouched and settings produce concrete CSS", async t => {
+  const doc = new SessionTestDocument();
+  const events = new EventTarget();
+  const originals = new Map<string, PropertyDescriptor | undefined>();
+  const install = (key: string, value: unknown) => {
+    originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  };
+  install("document", doc);
+  for (const key of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
+    install(key, (events as unknown as Record<string, (...args: unknown[]) => unknown>)[key].bind(events));
+  }
+  t.after(() => instance.dispose());
+  t.after(() => {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const storage = new Map<string, unknown>();
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+    },
+    ui: { theme: () => ({ scheme: "light" }) },
+  });
+  t.after(() => instance.dispose());
+  const style = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
+  assert.ok(style);
+  assert.equal(style.textContent, "", "default settings must not add a rule that overrides official text or density");
+
+  storage.set("bodyFontScale", "120");
+  storage.set("density", "airy");
+  storage.set("cornerStyle", "square");
+  globalThis.dispatchEvent(new Event("storage"));
+  await setImmediate();
+  assert.match(style.textContent || "", /calc\(var\(--text-base, 14px\) \* 1\.20\)/);
+  assert.match(style.textContent || "", /gap: 18px/);
+  assert.match(style.textContent || "", /border-radius: 4px/);
+
+  const form = doc.createElement("form");
+  const field = doc.createElement("div");
+  const input = doc.createElement("select") as FakeElement & { value: string };
+  input.value = "120";
+  field.setAttribute("data-ekdp-field-key", "bodyFontScale");
+  field.append(input);
+  form.append(field);
+  const header = doc.createElement("div");
+  header.className = "ekdp-schema-header";
+  header.append(form);
+  const custom = doc.createElement("div");
+  header.append(custom);
+  doc.body.append(header);
+  const cleanup = tweaks.renderSettings({
+    ui: { theme: () => ({ scheme: "light" }), onThemeChange: () => ({ dispose() {} }) },
+    onDispose(fn: () => void) { t.after(fn); },
+  }, custom);
+  const code = custom.querySelector("code");
+  assert.equal(code?.textContent?.includes("正文 120%"), true);
+  input.dispatchEvent({ type: "input", target: input, preventDefault() {}, stopPropagation() {} });
+  assert.match(style.textContent || "", /1\.20/);
+  cleanup?.();
+});
+
+test("guard alert acknowledgements only cover the current snapshot", () => {
+  const linked = new Set(["old", "a", "b"]);
+  assert.deepEqual(guard.reconcileGuardAcknowledgements(linked, [{ id: "a" }, { id: "b" }], { received: ["a", "other", 2] }), ["a"]);
+  assert.deepEqual([...linked], ["a"]);
+  assert.deepEqual(guard.reconcileGuardAcknowledgements(linked, [{ id: "a" }], null), []);
+  assert.equal(linked.size, 0, "missing or failed acknowledgement restores the independent reminder");
+  assert.deepEqual(guard.reconcileGuardAcknowledgements(linked, [{ id: "a" }, { id: "b" }], { received: ["a", "b"] }), ["a", "b"]);
+});
+
+test("cockpit receives guard alerts through its registered main-window command", async t => {
+  const h = await startSessionPlugin(t, cockpit);
+  const receive = h.commands.get(cockpit.COMMAND_RECEIVE_GUARD_ALERTS);
+  assert.ok(receive);
+  const alerts = [{ id: "task_stalled:s1:one", sessionId: "s1", sessionTitle: "Demo", kind: "TASK_STALLED", summary: "后台任务无进展", stalledMs: 600000, taskId: "one" }];
+  assert.deepEqual(await receive!({ version: 1, source: "kimicode-plus.guard", alerts }), { received: ["task_stalled:s1:one"] });
+  assert.match(h.panel.querySelector(".ekdp-ck-card.is-stalled .ekdp-ck-reason")?.textContent || "", /后台任务无进展/);
+  assert.deepEqual(await receive!({ version: 1, source: "untrusted", alerts }), { received: [] });
+  assert.deepEqual(await receive!({ version: 1, source: "kimicode-plus.guard", alerts: [] }), { received: [] });
+  assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-stalled"));
+});
+
+test("cockpit restores a visible snapshot without overwriting a newer push or mounting a HUD", async t => {
+  let resolveSnapshot!: (value: unknown) => void;
+  let pulls = 0;
+  const h = await startSessionPlugin(t, cockpit, false, {
+    invoke: async id => {
+      if (id !== cockpit.COMMAND_GUARD_SNAPSHOT) return { received: [] };
+      pulls += 1;
+      return new Promise(resolve => { resolveSnapshot = resolve; });
+    },
+  });
+  const receive = h.commands.get(cockpit.COMMAND_RECEIVE_GUARD_ALERTS)!;
+  const newer = { id: "new", sessionId: "s1", kind: "TOOL_LOOP", summary: "最新提醒" };
+  await receive({ version: 1, source: "kimicode-plus.guard", alerts: [newer] });
+  resolveSnapshot({ version: 1, source: "kimicode-plus.guard", alerts: [{ id: "old", sessionId: "s1", kind: "TASK_STALLED", summary: "过期提醒" }] });
+  await setImmediate();
+  assert.equal(h.panel.querySelector(".ekdp-ck-reason")?.textContent, "最新提醒");
+  h.doc.visibilityState = "visible";
+  h.doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
+  await setImmediate();
+  assert.ok(pulls >= 2);
+  resolveSnapshot({ version: 1, source: "kimicode-plus.guard", alerts: [] });
+  await setImmediate();
+  assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-stalled"));
+});
+
+test("cockpit HUD surface does not recursively restore or receive main-window alerts", async t => {
+  const storage = new Map<string, unknown>([["cockpit.floatingHudOpen", true]]);
+  let opened = 0;
+  let pulled = 0;
+  const h = await startSessionPlugin(t, cockpit, false, {
+    surface: "hud",
+    initialStorage: storage,
+    openHud: async () => { opened += 1; },
+    invoke: async () => { pulled += 1; return {}; },
+  });
+  assert.equal(opened, 0);
+  assert.equal(pulled, 0);
+  assert.equal(h.commands.has(cockpit.COMMAND_RECEIVE_GUARD_ALERTS), false);
+  assert.equal(storage.get("cockpit.floatingHudOpen"), true);
+  h.instance.dispose();
+  await setImmediate();
+  assert.equal(storage.get("cockpit.floatingHudOpen"), true, "closing a HUD child must not overwrite the main-window preference");
+});
+
+test("cockpit HUD reads guard summaries from plugin storage without invoking the main window", async t => {
+  const storage = new Map<string, unknown>();
+  const main = await startSessionPlugin(t, cockpit, false, {
+    initialStorage: storage,
+    openHud: async () => {},
+    invoke: async () => undefined,
+    mockTimers: false,
+  });
+  await main.commands.get(cockpit.COMMAND_TOGGLE_HUD)!();
+  main.doc.visibilityState = "hidden";
+  const receive = main.commands.get(cockpit.COMMAND_RECEIVE_GUARD_ALERTS)!;
+  const message = { version: 1, source: "kimicode-plus.guard", alerts: [{ id: "alert", sessionId: "s1", kind: "TOOL_LOOP", summary: "工具连续调用失败" }] };
+  assert.deepEqual(await receive(message), { received: [] }, "a hidden main window must keep the independent reminder available");
+  let invocations = 0;
+  const hud = await startSessionPlugin(t, cockpit, false, {
+    surface: "hud",
+    initialStorage: storage,
+    mockTimers: false,
+    invoke: async () => { invocations += 1; },
+  });
+  assert.equal(hud.panel.querySelector(".ekdp-ck-hud-snippet")?.textContent, "工具连续调用失败");
+  assert.equal(invocations, 0);
+});
+
+test("cockpit saves explicit HUD dismissal and restores only a previously open HUD", async t => {
+  const storage = new Map<string, unknown>();
+  const events = new EventTarget();
+  const originals = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
+    originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, value: (events as unknown as Record<string, (...args: unknown[]) => unknown>)[key].bind(events) });
+  }
+  t.after(() => {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  let opened = 0;
+  let closed = 0;
+  const overrides = {
+    initialStorage: storage,
+    mockTimers: false,
+    openHud: async () => { opened += 1; },
+    closeHud: async () => { closed += 1; },
+  };
+  const first = await startSessionPlugin(t, cockpit, false, overrides);
+  assert.equal(opened, 0);
+  const toggle = first.commands.get(cockpit.COMMAND_TOGGLE_HUD)!;
+  await toggle();
+  assert.equal(opened, 1);
+  assert.equal(storage.get("cockpit.floatingHudOpen"), true);
+  first.instance.dispose();
+  await setImmediate();
+  assert.equal(storage.get("cockpit.floatingHudOpen"), true, "hot update must preserve the open preference");
+
+  const second = await startSessionPlugin(t, cockpit, false, overrides);
+  assert.equal(opened, 2);
+  globalThis.dispatchEvent(new Event("ekd:hud-state"));
+  await setImmediate();
+  assert.equal(storage.get("cockpit.floatingHudOpen"), true);
+  globalThis.dispatchEvent(new CustomEvent("ekd:hud-state", { detail: { pluginId: "kimicode-plus.cockpit", open: false } }));
+  assert.equal(storage.get("cockpit.floatingHudOpen"), false);
+  second.instance.dispose();
+  await setImmediate();
+  const third = await startSessionPlugin(t, cockpit, false, overrides);
+  assert.equal(opened, 2, "an explicitly closed HUD must not reopen at restart");
+  assert.equal(closed, 1, "the first reload closes its child; the explicitly closed state has no child left to close");
+});
+
+test("guard activation does not wait for cockpit and received alerts suppress only acknowledged banners", async t => {
+  const doc = new SessionTestDocument();
+  const emitted: Array<{ args: { alerts: Array<{ id: string }> }; respond(response: unknown): void }> = [];
+  const commands = new Map<string, (args?: unknown) => unknown>();
+  let activity: ((event: SessionRow) => void) | undefined;
+  const instance = await guard.activate({
+    plugin: { surface: "main" },
+    storage: { async get() { return undefined; } },
+    core: { async request() { return { items: [] }; } },
+    events: { on(_scope: string, fn: (event: SessionRow) => void) { activity = fn; return { dispose() {} }; } },
+    commands: {
+      async register(id: string, command: { run(args?: unknown): unknown }) { commands.set(id, command.run); },
+      async unregister(id: string) { commands.delete(id); },
+      invoke(id: string, args: { alerts: Array<{ id: string }> }) {
+        assert.equal(id, guard.COMMAND_COCKPIT_ALERTS);
+        let resolve!: (value: unknown) => void;
+        const response = new Promise(r => { resolve = r; });
+        emitted.push({ args, respond: resolve });
+        return response;
+      },
+    },
+    ui: {
+      mount(_slot: string, render: (node: FakeElement) => void) {
+        const root = doc.createElement("div");
+        doc.body.append(root);
+        render(root);
+        return { dispose() { root.remove(); } };
+      },
+    },
+  });
+  t.after(() => instance.dispose());
+  const alert = (id: string) => ({ type: "task.updated", session_id: "s1", payload: { taskId: id, status: "running", detached: true, startedAt: Date.now() - 20 * 60_000, updatedAt: Date.now() - 20 * 60_000, description: id } });
+  activity!(alert("one"));
+  assert.equal(emitted.length, 1);
+  assert.ok(doc.querySelector(".guard-banner"), "activation and the independent banner do not wait for Cockpit");
+  emitted[0]!.respond({ received: ["task_stalled:s1:one"] });
+  await setImmediate();
+  assert.equal(emitted.length, 1, "acknowledgement must not recursively send a new snapshot");
+  assert.ok(!doc.querySelector(".guard-banner"));
+
+  activity!(alert("two"));
+  const previous = emitted.at(-1)!;
+  assert.equal(previous.args.alerts.length, 2);
+  activity!(alert("three"));
+  const latest = emitted.at(-1)!;
+  assert.equal(latest.args.alerts.length, 3);
+  previous.respond({ received: previous.args.alerts.map(item => item.id) });
+  await setImmediate();
+  assert.ok(doc.querySelector(".guard-banner"), "a stale acknowledgement must not hide newer unacknowledged alerts");
+  latest.respond({ received: [latest.args.alerts[0]!.id] });
+  await setImmediate();
+  assert.ok(doc.querySelector(".guard-banner"), "an unacknowledged alert retains the independent fallback");
+  assert.equal(commands.has(guard.COMMAND_GUARD_SNAPSHOT), true);
+  instance.dispose();
+  await setImmediate();
+  assert.deepEqual(emitted.at(-1)!.args.alerts, [], "disabling Guard clears its Cockpit-owned alerts");
+  assert.equal(emitted.at(-1)!.args.alerts.length, 0);
+});
+
+test("guard late acknowledgement cannot modify a newer snapshot after disposal", async t => {
+  let resolve!: (value: unknown) => void;
+  let activity: ((event: SessionRow) => void) | undefined;
+  let mounts = 0;
+  const instance = await guard.activate({
+    storage: { async get() { return undefined; } },
+    events: { on(_scope: string, fn: (event: SessionRow) => void) { activity = fn; return { dispose() {} }; } },
+    commands: {
+      async register() {},
+      invoke() { return new Promise(r => { resolve = r; }); },
+    },
+    ui: { mount() { mounts += 1; return { dispose() {} }; } },
+  });
+  activity!({ type: "task.updated", session_id: "s1", payload: { taskId: "one", status: "running", detached: true, startedAt: Date.now() - 20 * 60_000, updatedAt: Date.now() - 20 * 60_000 } });
+  instance.dispose();
+  resolve({ received: ["task_stalled:s1:one"] });
+  await setImmediate();
+  assert.equal(mounts, 1);
+});
+test("pet restores the selected builtin variant after a fresh activation", async t => {
+  const h = await startSessionPlugin(t, pet, true, {
+    initialStorage: new Map([["pet.activeSource", { type: "builtin", blobId: "", variant: "ember" }]]),
+  });
+  assert.equal(h.panel.querySelector(".pet-lib-item.is-active .pet-lib-name")?.textContent, "橘子");
 });
 
 test("pet sprite sheet honors explicit run-left/run-right rows without double-flipping", () => {
@@ -311,6 +704,21 @@ test("pet panel mounts preview canvas without dropping it on initial theme sync 
       const beforeLen = previewCtx.ops.length;
       btn!.click!();
       assert.ok(previewCtx.ops.length > beforeLen, `clicking "${label}" should redraw preview canvas`);
+    }
+
+    for (const variant of ["mochi", "spark", "ember", "classic"]) {
+      const item = panelRoot.querySelectorAll(".pet-lib-item").find(node =>
+        node.querySelector(".pet-lib-name")?.textContent === pet.BUILTIN_PETS.find(pet => pet.id === variant)?.name,
+      );
+      const enable = item?.querySelector("button");
+      assert.ok(enable, `${variant} should have an enable button`);
+      enable!.click();
+      await setImmediate();
+      assert.deepEqual(storage.get("pet.activeSource"), { type: "builtin", blobId: "", variant });
+      const active = panelRoot.querySelectorAll(".pet-lib-item.is-active").find(node =>
+        node.querySelector(".pet-lib-name")?.textContent === pet.BUILTIN_PETS.find(pet => pet.id === variant)?.name,
+      );
+      assert.ok(active, `${variant} should be active after its enable button is clicked`);
     }
 
     const motionBtn = collectButtons(panelRoot).find(b => collectText(b).includes("流畅动画"));
@@ -554,14 +962,28 @@ test("relay runs two stages through the real launch control and persists complet
 class SessionTestDocument extends FakeDocument {
   visibilityState = "visible";
 
+  constructor() {
+    super();
+    Object.assign(this.head, { appendChild: (node: FakeElement) => { this.head.append(node); return node; } });
+    Object.assign(this.body, {
+      appendChild: (node: FakeElement) => { this.body.append(node); return node; },
+      removeChild: (node: FakeElement) => { node.remove(); return node; },
+    });
+  }
+
   createTextNode(text: string) {
     const node = this.createElement("text-node");
     node.textContent = text;
     return node;
   }
 
+  createDocumentFragment() {
+    return this.createElement("fragment");
+  }
+
   createElement(tag: string) {
     const node = super.createElement(tag);
+    Object.assign(node, { appendChild: (child: FakeElement) => { node.append(child); return child; } });
     if (tag === "canvas") Object.assign(node, { getContext: () => createRecordingCanvasContext() });
     return node;
   }
@@ -572,32 +994,43 @@ const runningSession = { id: "s1", title: "Session", status: "running", busy: tr
 const idleSession = { ...runningSession, status: "idle", busy: false, pending_interaction: "none" };
 const approval = { id: "a1", toolName: "Shell" };
 
-async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof cockpit, useGlobalDocument = false, overrides: { tasks?: () => unknown; view?: () => unknown } = {}) {
+type SessionOverrides = {
+  tasks?: () => unknown;
+  view?: () => unknown;
+  initialStorage?: Map<string, unknown>;
+  invoke?: (id: string, args?: unknown) => Promise<unknown>;
+  openHud?: () => Promise<void>;
+  closeHud?: () => Promise<void>;
+  surface?: string;
+  mockTimers?: boolean;
+};
+
+async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof cockpit, useGlobalDocument = false, overrides: SessionOverrides = {}) {
   const doc = new SessionTestDocument();
   if (useGlobalDocument) {
     const original = Object.getOwnPropertyDescriptor(globalThis, "document");
     Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
     t.after(() => original ? Object.defineProperty(globalThis, "document", original) : Reflect.deleteProperty(globalThis, "document"));
   }
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_800_000_000_000 });
+  if (overrides.mockTimers !== false) t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_800_000_000_000 });
   const panel = doc.createElement("div");
   const floating = doc.createElement("div");
   doc.body.append(panel, floating);
   const listeners = new Map<string, (event: SessionRow) => void>();
-  const commands = new Map<string, () => Promise<unknown>>();
+  const commands = new Map<string, (args?: unknown) => Promise<unknown> | unknown>();
   const viewCalls: string[] = [];
   const state = {
     list: runningSession as SessionRow,
     view: { session: runningSession, approvals: [] } as SessionRow,
   };
-  const storageMap = new Map<string, unknown>();
+  const storageMap = overrides.initialStorage ?? new Map<string, unknown>();
   const storage = {
     async get(key: string) { return storageMap.get(key); },
     async set(key: string, value: unknown) { storageMap.set(key, value); },
   };
   const panelMount = ({ render }: { render(node: FakeElement): () => void }) => ({ dispose: render(panel) });
   const instance = await plugin.activate({
-    plugin: { surface: "main" },
+    plugin: { surface: overrides.surface || "main" },
     storage,
     events: {
       on(scope: string, callback: (event: SessionRow) => void) {
@@ -605,7 +1038,16 @@ async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof co
         return { dispose: () => listeners.delete(scope) };
       },
     },
-    commands: { async register(id: string, command: { run(): Promise<unknown> }) { commands.set(id, command.run); } },
+    commands: {
+      async register(id: string, command: { run(args?: unknown): Promise<unknown> | unknown }) { commands.set(id, command.run); },
+      async unregister(id: string) { commands.delete(id); },
+      async invoke(id: string, args?: unknown) {
+        if (overrides.invoke) return overrides.invoke(id, args);
+        const command = commands.get(id);
+        if (!command) throw new Error(`command unavailable: ${id}`);
+        return command(args);
+      },
+    },
     core: {
       async request(method: string, params: { id: string }) {
         if (method === "sessions.list") return { items: [state.list] };
@@ -619,6 +1061,8 @@ async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof co
       },
     },
     ui: {
+      openHud: overrides.openHud,
+      closeHud: overrides.closeHud,
       mount(slot: string, render: (node: FakeElement) => () => void) {
         assert.equal(slot, "floating");
         return { dispose: render(floating) };
@@ -628,11 +1072,15 @@ async function startSessionPlugin(t: TestContext, plugin: typeof pet | typeof co
   });
   t.after(() => instance.dispose());
   const tick = async (ms = 300) => {
-    t.mock.timers.tick(ms);
+    if (overrides.mockTimers === false) {
+      await new Promise(resolve => setTimeout(resolve, ms));
+    } else {
+      t.mock.timers.tick(ms);
+    }
     await setImmediate();
   };
   await tick();
-  return { doc, panel, state, listeners, commands, viewCalls, storage, tick };
+  return { doc, panel, floating, state, listeners, commands, viewCalls, storage, tick, instance };
 }
 
 function petMetric(panel: FakeElement, metric: string) {

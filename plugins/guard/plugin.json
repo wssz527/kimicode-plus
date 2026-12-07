@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.guard",
   "name": "防卡死提醒",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "发现 AI 反复报错打转、任务卡住不动或缓存掉太多时及时提醒并一键停止。",
@@ -40,6 +40,10 @@
       {
         "id": "kimicode-plus.guard.scanNow",
         "title": "立即检查卡死与报错"
+      },
+      {
+        "id": "kimicode-plus.guard.alertSnapshot",
+        "title": "获取防卡死提醒摘要"
       }
     ],
     "settingsSchema": {
@@ -95,6 +99,13 @@
           "min": 5,
           "max": 120,
           "step": 1
+        },
+        {
+          "key": "linkCockpit",
+          "type": "boolean",
+          "title": "将提醒汇入任务总览",
+          "description": "任务总览显示时汇入异常分类；不可用、未显示或接收失败时保留独立提醒。",
+          "default": true
         },
         {
           "key": "showFloatingBanner",

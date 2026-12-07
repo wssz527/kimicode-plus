@@ -2445,7 +2445,7 @@ async function downloadMarkdownFile(filename, content, ctx) {
     const res = await ctx.ui.exportTextFile({
       filename,
       content,
-      mimeType: "text/markdown",
+      mimeType: String(filename).toLowerCase().endsWith(".md") ? "text/markdown" : "text/plain",
     });
     if (res && res.exported === false) {
       return { ok: false, error: "宿主未确认文件导出成功" };
@@ -2472,7 +2472,27 @@ async function downloadMarkdownFile(filename, content, ctx) {
   }
 }
 
-function makeExportFilename(sessionTitle) {
+export function buildSelectedCommandsScript(commands, selectedCommandIds) {
+  const selected = commands.filter(command => selectedCommandIds.has(command.id));
+  if (selected.length === 0) return "";
+  const lines = [
+    "# 实测核对 · 已选命令汇总",
+    "# 仅汇总历史命令，不代表可在其他目录或环境中成功执行。",
+    "# 请核对工作目录、失败项和运行中项后，再逐条选择执行。",
+    "",
+  ];
+  selected.forEach((command, index) => {
+    const commandText = String(command.command || "").trim();
+    if (!commandText) return;
+    lines.push(`# ${index + 1} · ${CATEGORY_LABEL_MAP[command.category] || "命令"} · ${formatExitLabel(command)}`);
+    if (command.cwd) lines.push(`# 原工作目录：${String(command.cwd).replace(/[\r\n]+/g, " ")}`);
+    lines.push(commandText, "");
+  });
+  return lines.join("\n").trimEnd() + "\n";
+}
+
+function makeExportFilename(sessionTitle, extension = "md") {
+
   const d = new Date();
   const pad = v => String(v).padStart(2, "0");
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
@@ -2481,7 +2501,11 @@ function makeExportFilename(sessionTitle) {
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 32) || "session";
-  return `verification-ledger-${slug}-${stamp}.md`;
+  return `verification-ledger-${slug}-${stamp}.${extension}`;
+}
+
+function makeCommandScriptFilename(sessionTitle) {
+  return makeExportFilename(sessionTitle, "sh").replace("verification-ledger-", "selected-commands-");
 }
 
 const STYLES = `
@@ -2510,6 +2534,9 @@ const STYLES = `
 .ekl-select { flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 8px; }
 .ekl-meta-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--ekdp-text-muted); }
 .ekl-cwd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ekl-header-guide { color: var(--ekdp-text-secondary); font-size: 11.5px; line-height: 1.55; }
+.ekl-header-guide summary { width: fit-content; color: var(--ekdp-accent); cursor: pointer; }
+.ekl-header-guide p { max-width: 72ch; margin: 6px 0 0; }
 .ekl-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 12px; }
 .ekl-toast { padding: 7px 10px; border-radius: var(--ekdp-radius-sm); font-size: 12px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ekl-toast--success { border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success); }
@@ -2529,8 +2556,10 @@ const STYLES = `
 .ekl-stat-value.is-fail { color: var(--ekdp-danger); }
 .ekl-stat-value.is-warn { color: var(--ekdp-warning); }
 .ekl-stat-sub { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ekl-unknown-strip { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-warning); font-size: 12px; }
-nav.ekl-tabs { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; padding: 3px; border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); overflow-x: auto; }
+.ekl-unknown-strip { display: flex; align-items: flex-start; flex: 0 0 auto; gap: 6px; min-height: 34px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-warning); font-size: 12px; line-height: 1.5; }
+.ekl-unknown-strip > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.ekl-unknown-strip > svg { flex: 0 0 auto; margin-top: 2px; }
+nav.ekl-tabs { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; min-height: 36px; padding: 3px; border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); overflow-x: auto; }
 .ekl-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .ekl-tab:hover { color: var(--ekdp-text); background: var(--ekdp-hover); }
 .ekl-tab.is-active { background: var(--ekdp-surface-elevated); border-color: var(--ekdp-line); color: var(--ekdp-text); }
@@ -2538,6 +2567,14 @@ nav.ekl-tabs { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; 
 .ekl-tab-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--ekdp-danger); }
 .ekl-tab-dot.is-warn { background: var(--ekdp-warning); }
 .ekl-toolbar { display: flex; flex-direction: column; gap: 7px; }
+.ekl-workflow-guide { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px; border-bottom: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); font-size: 12px; line-height: 1.6; }
+.ekl-workflow-guide strong { color: var(--ekdp-text); font-size: 12.5px; font-weight: 600; }
+.ekl-workflow-guide p { margin: 0; }
+.ekl-workflow-guide button { align-self: flex-start; padding: 0; border: 0; background: transparent; color: var(--ekdp-accent); font: inherit; cursor: pointer; }
+.ekl-workflow-guide button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ekl-batch-actions { display: flex; align-items: center; gap: 6px; padding-top: 2px; flex-wrap: wrap; }
+.ekl-batch-actions .ekl-btn { min-height: 30px; }
+.ekl-batch-actions .ekl-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .ekl-chip-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .ekl-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; white-space: nowrap; }
 .ekl-chip:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
@@ -3119,6 +3156,13 @@ export function mount(ctx, root) {
     sessionRow.appendChild(select);
     header.appendChild(sessionRow);
 
+    const guide = el("details", "ekl-header-guide");
+    const guideSummary = el("summary", "", "怎么用：核对结果 → 勾选命令 → 复制或导出");
+    guide.appendChild(guideSummary);
+    guide.appendChild(el("p", "", "这里记录 AI 真正运行过的命令，不把它的口头说法当成测试通过。分类和状态只筛选当前看到的命令；每条左侧勾选框决定整批复制、脚本和报告包含什么。"));
+    guide.appendChild(el("p", "", "先看「真实命令」的退出结果，再到「自述对照」检查说法是否有命令支撑；「导出预览」可生成含证据的 Markdown 报告，「历史快照」留档。下载的 .sh 只是命令汇总，请核对工作目录和失败项后再手动执行。"));
+    header.appendChild(guide);
+
     if (state.ledger) {
       const metaBar = el("div", "ekl-meta-bar");
       const cwdEl = el("span", "ekl-cwd ekl-mono", state.ledger.session.cwd || `会话 ${state.ledger.session.id}`);
@@ -3220,6 +3264,18 @@ export function mount(ctx, root) {
 
     const toolbar = el("div", "ekl-toolbar");
 
+    const guide = el("section", "ekl-workflow-guide");
+    guide.appendChild(el("strong", "", "先筛选查看，再勾选要复用的命令"));
+    guide.appendChild(el("p", "", `当前已选 ${state.selectedCommandIds.size} 条。筛选只改变显示，不会取消勾选；「全选 / 清空」作用于全部命令。复制或下载会按原执行顺序合并全部已选命令。`));
+    const reportLink = el("button", "", "需要结果、输出和自述对照？去「导出预览」生成核对报告 →");
+    reportLink.type = "button";
+    reportLink.addEventListener("click", () => {
+      state.activeTab = "export";
+      render();
+    });
+    guide.appendChild(reportLink);
+    toolbar.appendChild(guide);
+
     const catRow = el("div", "ekl-chip-row");
     const catDefs = [{ id: "all", label: "全部类型" }, ...COMMAND_CATEGORIES];
     for (const cat of catDefs) {
@@ -3302,6 +3358,36 @@ export function mount(ctx, root) {
 
     selBar.appendChild(selActions);
     toolbar.appendChild(selBar);
+
+    const selectedScript = buildSelectedCommandsScript(ledger.commands, state.selectedCommandIds);
+    const batchActions = el("div", "ekl-batch-actions");
+    const copySelectedBtn = el("button", "ekl-btn ekl-btn--primary");
+    copySelectedBtn.type = "button";
+    copySelectedBtn.disabled = selectedScript.length === 0;
+    copySelectedBtn.appendChild(createIcon("copy", 13));
+    copySelectedBtn.appendChild(el("span", "", `复制已选 ${state.selectedCommandIds.size} 条命令`));
+    copySelectedBtn.addEventListener("click", async () => {
+      if (!selectedScript) return;
+      const res = await copyTextWithFallback(selectedScript, ctx);
+      showToast(res.ok ? `已按原顺序复制 ${state.selectedCommandIds.size} 条命令` : "无法直接写入剪贴板，请下载 .sh 或逐条复制", res.ok ? "success" : "warning");
+    });
+    batchActions.appendChild(copySelectedBtn);
+
+    const downloadScriptBtn = el("button", "ekl-btn");
+    downloadScriptBtn.type = "button";
+    downloadScriptBtn.disabled = selectedScript.length === 0;
+    downloadScriptBtn.title = "仅汇总命令，不会自动执行；运行前请核对工作目录与命令状态";
+    downloadScriptBtn.appendChild(createIcon("download", 13));
+    downloadScriptBtn.appendChild(el("span", "", "下载已选命令 (.sh)"));
+    downloadScriptBtn.addEventListener("click", async () => {
+      if (!selectedScript) return;
+      const filename = makeCommandScriptFilename(ledger.session.title);
+      const res = await downloadMarkdownFile(filename, selectedScript, ctx);
+      showToast(res.ok ? `已请求下载「${filename}」，脚本不会自动执行` : `导出不可用：${res.error}；可先点击「复制已选命令」`, res.ok ? "success" : "warning");
+    });
+    batchActions.appendChild(downloadScriptBtn);
+    batchActions.appendChild(el("span", "ekl-time", "含注释与状态 · 不自动执行"));
+    toolbar.appendChild(batchActions);
     frag.appendChild(toolbar);
 
     const filtered = ledger.commands.filter(cmd => {

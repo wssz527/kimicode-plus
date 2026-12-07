@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.tweaks",
   "name": "外观微调",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "自定义聊天区宽屏、主题色、紧凑排版和代码字号，停用后立即恢复原样。",
@@ -88,6 +88,43 @@
           "min": 85,
           "max": 120,
           "step": 1
+        },
+        {
+          "key": "bodyFontScale",
+          "type": "select",
+          "title": "正文字号",
+          "description": "调整对话正文和列表字号，默认 100% 不改变官方字号。",
+          "default": "100",
+          "options": [
+            { "value": "90", "label": "较小 · 90%" },
+            { "value": "100", "label": "默认 · 100%" },
+            { "value": "110", "label": "舒适 · 110%" },
+            { "value": "120", "label": "大字 · 120%" }
+          ]
+        },
+        {
+          "key": "density",
+          "type": "select",
+          "title": "对话间距",
+          "description": "选择舒展或紧凑，让一屏显示的消息密度明显不同；默认跟随官方。",
+          "default": "default",
+          "options": [
+            { "value": "default", "label": "默认间距" },
+            { "value": "airy", "label": "舒展 · 消息间留白更多" },
+            { "value": "compact", "label": "紧凑 · 一屏多看内容" }
+          ]
+        },
+        {
+          "key": "cornerStyle",
+          "type": "select",
+          "title": "输入框与代码块圆角",
+          "description": "选择柔和、直角或保持官方默认；只改外观，不影响点击和输入。",
+          "default": "default",
+          "options": [
+            { "value": "default", "label": "默认圆角" },
+            { "value": "soft", "label": "柔和 · 18px" },
+            { "value": "square", "label": "利落 · 4px" }
+          ]
         }
       ]
     }

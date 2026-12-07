@@ -14,6 +14,9 @@ const CONFIG_KEYS = Object.freeze([
   "customAccentHex",
   "compactDensity",
   "subtleCodeFontScale",
+  "bodyFontScale",
+  "density",
+  "cornerStyle",
 ]);
 
 const DEFAULT_CONFIG = Object.freeze({
@@ -24,6 +27,9 @@ const DEFAULT_CONFIG = Object.freeze({
   customAccentHex: "",
   compactDensity: false,
   subtleCodeFontScale: 100,
+  bodyFontScale: 100,
+  density: "default",
+  cornerStyle: "default",
 });
 
 const ACCENT_PRESETS = Object.freeze({
@@ -145,6 +151,9 @@ function normalizeConfig(raw) {
     customAccentHex: sanitizeHex(source.customAccentHex),
     compactDensity: source.compactDensity === true,
     subtleCodeFontScale: clampInt(source.subtleCodeFontScale, 85, 120, DEFAULT_CONFIG.subtleCodeFontScale),
+    bodyFontScale: clampInt(source.bodyFontScale, 90, 120, DEFAULT_CONFIG.bodyFontScale),
+    density: ["default", "airy", "compact"].includes(source.density) ? source.density : DEFAULT_CONFIG.density,
+    cornerStyle: ["default", "soft", "square"].includes(source.cornerStyle) ? source.cornerStyle : DEFAULT_CONFIG.cornerStyle,
   };
 }
 
@@ -476,6 +485,26 @@ html:root :is(.chat-main, .chat, .a-msg, .u-turn) :not(pre) > code {
 `;
 }
 
+function buildVisibleTweaksCss(config) {
+  const bodyScale = (config.bodyFontScale / 100).toFixed(2);
+  const gap = config.density === "airy" ? "18px" : "8px";
+  const radius = config.cornerStyle === "soft" ? "18px" : "4px";
+  const rules = [];
+  if (config.bodyFontScale !== 100) rules.push(`
+html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(p, li, blockquote) {
+  font-size: calc(var(--text-base, 14px) * ${bodyScale});
+}`);
+  if (config.density !== "default") rules.push(`
+html:root :is(.chat-main, .chat) :is(.chat-messages, .msg-list, .message-list, .turns, .turn-list) {
+  gap: ${gap};
+}`);
+  if (config.cornerStyle !== "default") rules.push(`
+html:root :is(.chat-main, .chat) :is(.composer, .composer-wrap, .composer-box, .composer-shell, pre, .code-block) {
+  border-radius: ${radius};
+}`);
+  return rules.join("\n");
+}
+
 function buildStylesheet(config) {
   const parts = [];
   if (config.widescreen) {
@@ -493,6 +522,9 @@ function buildStylesheet(config) {
   }
   if (config.subtleCodeFontScale !== 100) {
     parts.push(buildCodeFontScaleCss(config.subtleCodeFontScale));
+  }
+  if (config.bodyFontScale !== 100 || config.density !== "default" || config.cornerStyle !== "default") {
+    parts.push(buildVisibleTweaksCss(config));
   }
   return parts.join("\n").trim();
 }
@@ -710,7 +742,7 @@ export function renderSettings(ctx, element) {
   code.className = "ekdp-p-mono";
   const hint = doc.createElement("small");
   hint.className = "ekdp-p-muted";
-  hint.textContent = "修改会立即预览，点击「保存设置」后保留。";
+  hint.textContent = "修改会立即预览，点击「保存设置」后保留；所有「默认」选项即官方原样。";
   root.append(title, code, hint);
   element.append(root);
 
@@ -736,8 +768,8 @@ export function renderSettings(ctx, element) {
     }
     const config = normalizeConfig(values);
     const accent = resolveAccentPalette(config);
-    code.textContent = `代码字号 ${config.subtleCodeFontScale}% · ${config.widescreen ? `宽屏 ${config.chatMaxWidth}px` : "默认宽度"}`;
-    code.style.fontSize = `${config.subtleCodeFontScale}%`;
+    code.textContent = `正文 ${config.bodyFontScale}% · 代码 ${config.subtleCodeFontScale}% · ${config.density === "airy" ? "舒展间距" : config.density === "compact" ? "紧凑间距" : "默认间距"}`;
+    code.style.fontSize = `${config.bodyFontScale}%`;
     code.style.color = accent ? `light-dark(${accent.light.ink}, ${accent.dark.ink})` : "";
     if (event) {
       changed = true;

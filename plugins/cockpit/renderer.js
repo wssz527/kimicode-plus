@@ -1,11 +1,43 @@
 export const PLUGIN_ID = "kimicode-plus.cockpit";
 export const COMMAND_OPEN = "kimicode-plus.cockpit.open";
 export const COMMAND_TOGGLE_HUD = "kimicode-plus.cockpit.toggleHud";
+export const COMMAND_RECEIVE_GUARD_ALERTS = "kimicode-plus.cockpit.receiveGuardAlerts";
+export const COMMAND_GUARD_OPEN = "kimicode-plus.guard.open";
+export const COMMAND_GUARD_SNAPSHOT = "kimicode-plus.guard.alertSnapshot";
+
+export function normalizeGuardAlerts(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  return raw.flatMap(alert => {
+    if (!alert || typeof alert !== "object") return [];
+    const id = typeof alert.id === "string" ? alert.id.trim().slice(0, 160) : "";
+    const sessionId = typeof alert.sessionId === "string" ? alert.sessionId.trim().slice(0, 160) : "";
+    const kind = alert.kind === "TOOL_LOOP" || alert.kind === "TASK_STALLED" || alert.kind === "CACHE_MISS_SPIKE" ? alert.kind : "";
+    if (!id || !sessionId || !kind || seen.has(id)) return [];
+    seen.add(id);
+    return [{
+      id,
+      source: "guard",
+      sessionId,
+      sessionTitle: typeof alert.sessionTitle === "string" ? alert.sessionTitle.trim().slice(0, 160) || sessionId : sessionId,
+      kind,
+      badgeLabel: kind === "TOOL_LOOP" ? "反复报错" : kind === "TASK_STALLED" ? "后台卡住" : "缓存异常",
+      reason: typeof alert.summary === "string" ? alert.summary.trim().slice(0, 500) : "防卡死提醒发现异常，请查看详情。",
+      durationMs: Number.isFinite(alert.stalledMs) && alert.stalledMs >= 0 ? alert.stalledMs : 0,
+      canAbortSession: false,
+      taskId: typeof alert.taskId === "string" ? alert.taskId.slice(0, 160) : "",
+      agentId: typeof alert.agentId === "string" ? alert.agentId.slice(0, 160) : "main",
+      at: Number.isFinite(alert.at) && alert.at > 0 ? alert.at : Date.now(),
+    }];
+  }).slice(0, 20);
+}
 
 const STYLE_ATTR = "data-ekdp-cockpit-style";
 const STYLE_VALUE = "renderer";
 const STORAGE_FLOATING_OPEN = "cockpit.floatingHudOpen";
 const STORAGE_FLOATING_COLLAPSED = "cockpit.floatingHudCollapsed";
+const STORAGE_HUD_GUARD_ALERTS = "cockpit.hudGuardAlerts";
+const GUARD_HUD_ALERT_TTL_MS = 120_000;
 export const STORAGE_HUD_COLLAPSED = "cockpit:hudCollapsed:v1";
 
 const HUD_COMPACT_HEIGHT = 40;
@@ -1456,9 +1488,11 @@ export async function activate(ctx) {
   let hudResizeTimer = null;
   let hudHintTimer = null;
   let hudPrefsRestored = !ctx?.storage?.get;
+  let hudPrefsResolved = false;
   let hudCollapsedTouched = false;
   let pendingImmediateHudResize = false;
   let currentTheme = ctx?.ui?.theme?.() || null;
+  let guardAlertsSeq = 0;
 
   const hudControllers = new WeakMap();
   const observedHeights = new WeakMap();
@@ -1494,6 +1528,7 @@ export async function activate(ctx) {
     settings: { ...DEFAULT_SETTINGS },
     approvals: [],
     stalledOrError: [],
+    guardAlerts: [],
     running: [],
     recentIdle: [],
     showRecentInActive: false,
@@ -1819,12 +1854,43 @@ export async function activate(ctx) {
     }
   }
 
+  function applyGuardAlerts(alerts) {
+    state.guardAlerts = alerts;
+    updateSessionClassification();
+    notifyRender();
+  }
+
+  function saveHudGuardAlerts(alerts) {
+    if (!state.nativeHudOpen || !ctx.storage?.set) return;
+    const snapshot = { expiresAt: Date.now() + GUARD_HUD_ALERT_TTL_MS, alerts };
+    void ctx.storage.set(STORAGE_HUD_GUARD_ALERTS, snapshot).catch(() => {});
+  }
+
+  function restoreGuardAlerts() {
+    if (disposed || isCurrentWindowHud() || (!canRefreshSurfaces() && !state.nativeHudOpen) || typeof ctx?.commands?.invoke !== "function") return;
+    const seq = ++guardAlertsSeq;
+    void Promise.resolve().then(() => ctx.commands.invoke(COMMAND_GUARD_SNAPSHOT)).then(snapshot => {
+      if (disposed || seq !== guardAlertsSeq) return;
+      const alerts = snapshot?.source === "kimicode-plus.guard" && snapshot.version === 1
+        ? normalizeGuardAlerts(snapshot.alerts) : [];
+      applyGuardAlerts(alerts);
+      saveHudGuardAlerts(alerts);
+    }).catch(() => {});
+  }
+
+  function receiveGuardAlerts(input) {
+    if (disposed || isCurrentWindowHud() || input?.source !== "kimicode-plus.guard" || input.version !== 1 || !Array.isArray(input.alerts)) return { received: [] };
+    guardAlertsSeq += 1;
+    const alerts = normalizeGuardAlerts(input.alerts);
+    applyGuardAlerts(alerts);
+    saveHudGuardAlerts(alerts);
+    return { received: canRefreshSurfaces() && !state.loading && !state.disconnected && !(state.error && !state.scannedCount)
+      ? alerts.map(alert => alert.id) : [] };
+  }
+
   async function restoreHudPrefs() {
-    if (!ctx?.storage?.get) {
-      hudPrefsRestored = true;
-      return;
-    }
     try {
+      if (!ctx?.storage?.get) return;
       const reads = [
         ctx.storage.get(STORAGE_HUD_COLLAPSED).catch(() => undefined),
       ];
@@ -1846,8 +1912,12 @@ export async function activate(ctx) {
         state.floatingHudCollapsed = floatingCollapsedSaved !== undefined
           ? Boolean(floatingCollapsedSaved)
           : Boolean(hudCollapsedSaved);
-        if (openSaved === true && !hasNativeHudApi()) {
-          openFloatingHud(false);
+        if (openSaved === true) {
+          if (hasNativeHudApi()) {
+            void openNativeHud({ silentFallback: true, persist: false });
+          } else {
+            openFloatingHud(false);
+          }
         }
       } else if (typeof ctx?.ui?.getAlwaysOnTop === "function") {
         try {
@@ -1864,6 +1934,7 @@ export async function activate(ctx) {
       // ignore storage read error
     } finally {
       hudPrefsRestored = true;
+      hudPrefsResolved = true;
       if (!disposed && isCurrentWindowHud()) {
         pendingImmediateHudResize = true;
         notifyRender();
@@ -1873,7 +1944,8 @@ export async function activate(ctx) {
 
   function persistFloatingPrefs() {
     if (!ctx?.storage?.set) return;
-    void ctx.storage.set(STORAGE_FLOATING_OPEN, state.floatingHudOpen).catch(() => {});
+    void ctx.storage.set(STORAGE_FLOATING_OPEN, state.nativeHudOpen || state.floatingHudOpen).catch(() => {});
+    if (hasNativeHudApi() && !state.floatingHudOpen) return;
     void ctx.storage.set(STORAGE_FLOATING_COLLAPSED, state.floatingHudCollapsed).catch(() => {});
     void ctx.storage.set(STORAGE_HUD_COLLAPSED, state.floatingHudCollapsed).catch(() => {});
   }
@@ -1929,7 +2001,7 @@ export async function activate(ctx) {
     }
 
     if (hasNativeHudApi()) {
-      if (!state.nativeHudOpen) {
+      if (!state.nativeHudOpen && hudPrefsResolved) {
         void openNativeHud({ silentFallback: true });
       }
     } else if (!state.floatingHudOpen || state.floatingHudCollapsed) {
@@ -1964,7 +2036,13 @@ export async function activate(ctx) {
     }
 
     await loadSettings(manual);
+    const hudSnapshot = isCurrentWindowHud() && ctx.storage?.get
+      ? await ctx.storage.get(STORAGE_HUD_GUARD_ALERTS).catch(() => null) : null;
     if (disposed || seq !== refreshSeq) return;
+    if (isCurrentWindowHud()) {
+      state.guardAlerts = hudSnapshot?.expiresAt > Date.now() && Array.isArray(hudSnapshot.alerts)
+        ? hudSnapshot.alerts : [];
+    }
 
     let rawSessions = [];
     try {
@@ -2187,7 +2265,8 @@ export async function activate(ctx) {
     }
 
     state.approvals = classified.approvals;
-    state.stalledOrError = classified.stalledOrError;
+    state.guardAlerts = state.guardAlerts.filter(alert => liveIds.has(alert.sessionId));
+    state.stalledOrError = [...classified.stalledOrError, ...state.guardAlerts];
     state.running = classified.running;
     state.recentIdle = Array.isArray(classified.recentIdle) ? classified.recentIdle : [];
     state.scannedCount = classified.scannedCount;
@@ -2373,7 +2452,10 @@ export async function activate(ctx) {
     const doc = root.ownerDocument;
     const onVisibility = () => {
       resetPollTimer();
-      if (canRefreshSurfaces()) scheduleRefresh(true);
+      if (canRefreshSurfaces()) {
+        scheduleRefresh(true);
+        restoreGuardAlerts();
+      }
     };
     const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting) visibleRoots.add(root);
@@ -2578,10 +2660,10 @@ export async function activate(ctx) {
     }
   }
 
-  async function openNativeHud({ silentFallback = false } = {}) {
+  async function openNativeHud({ silentFallback = false, persist = true } = {}) {
     if (disposed) return false;
     if (!hasNativeHudApi()) {
-      openFloatingHud(true);
+      openFloatingHud(persist);
       if (!silentFallback) {
         setNotice("当前版本暂不支持独立悬浮窗口，已切换为应用内右下角悬浮小窗。", "neutral");
       }
@@ -2591,6 +2673,9 @@ export async function activate(ctx) {
       await ctx.ui.openHud();
       if (disposed) return false;
       state.nativeHudOpen = true;
+      saveHudGuardAlerts([]);
+      restoreGuardAlerts();
+      if (persist) persistFloatingPrefs();
       closeFloatingHud(false);
       if (!silentFallback) {
         setNotice("已开启悬浮小窗。", "success");
@@ -2600,7 +2685,7 @@ export async function activate(ctx) {
     } catch (cause) {
       if (disposed) return false;
       state.nativeHudOpen = false;
-      openFloatingHud(true);
+      openFloatingHud(persist);
       if (!silentFallback) {
         setNotice(`独立悬浮小窗暂不可用（${errorText(cause)}），已回退为应用内悬浮小窗。`, "warning");
       }
@@ -2631,6 +2716,7 @@ export async function activate(ctx) {
       }
     }
     state.nativeHudOpen = false;
+    if (!opts || opts.persist !== false) persistFloatingPrefs();
     if (!disposed) notifyRender();
   }
 
@@ -2855,7 +2941,7 @@ export async function activate(ctx) {
 
   function renderStalledCard(doc, item, { closeMain }) {
     const cardError = state.cardErrors.get(item.sessionId) || "";
-    const tasksToShow = item.stalledTasks.length > 0 ? item.stalledTasks : item.activeTasks;
+    const tasksToShow = item.source === "guard" ? [] : (item.stalledTasks.length > 0 ? item.stalledTasks : item.activeTasks);
 
     const subtaskList = tasksToShow.length > 0
       ? el(doc, "div", { class: "ekdp-ck-subtasks" }, tasksToShow.map(task => {
@@ -2894,7 +2980,19 @@ export async function activate(ctx) {
       }),
     ];
 
-    if (item.canAbortSession) {
+    if (item.source === "guard") {
+      actions.push(el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn",
+        title: "查看完整告警、延后提醒或停止对应任务",
+        text: "防卡死详情",
+        onClick: () => {
+          void ctx.commands?.invoke?.(COMMAND_GUARD_OPEN).catch(() => {
+            setNotice("防卡死提醒暂不可用", "warning");
+          });
+        },
+      }));
+    } else if (item.canAbortSession) {
       actions.push(renderConfirmableButton(doc, {
         confirmKey: `abort:${item.sessionId}`,
         busyKey: `abort:${item.sessionId}`,
@@ -3596,7 +3694,6 @@ export async function activate(ctx) {
     element.replaceChildren(root);
     renderedRoots.add(root);
     const stopWatching = watchSurface(root);
-
     const draw = () => {
       if (disposed || !root.isConnected) return;
       if (isNativeHudSurface(ctx, root) || isNativeHudSurface(ctx, element)) {
@@ -4101,8 +4198,19 @@ export async function activate(ctx) {
     } catch (cause) {
       ctx.log?.("warn", `注册命令 ${COMMAND_TOGGLE_HUD} 失败：${errorText(cause)}`);
     }
-  }
 
+    try {
+      await ctx.commands.register(COMMAND_RECEIVE_GUARD_ALERTS, {
+        title: "接收防卡死提醒摘要",
+        run: receiveGuardAlerts,
+      });
+      trackCleanup(() => {
+        void ctx.commands?.unregister?.(COMMAND_RECEIVE_GUARD_ALERTS)?.catch?.(() => {});
+      });
+    } catch (cause) {
+      ctx.log?.("warn", `注册命令 ${COMMAND_RECEIVE_GUARD_ALERTS} 失败：${errorText(cause)}`);
+    }
+  }
   if (typeof globalThis.addEventListener === "function" && !isCurrentWindowHud()) {
     const onHudState = event => {
       if (disposed) return;
@@ -4112,6 +4220,7 @@ export async function activate(ctx) {
       const nextOpen = Boolean(detail.open);
       if (state.nativeHudOpen !== nextOpen) {
         state.nativeHudOpen = nextOpen;
+        if (hudPrefsResolved) persistFloatingPrefs();
         notifyRender();
       }
     };
@@ -4159,7 +4268,7 @@ export async function activate(ctx) {
 
     closeFloatingHud(false);
     if (shouldCloseNativeHud) {
-      void closeNativeHud({ ignoreDisposed: true });
+      void closeNativeHud({ ignoreDisposed: true, persist: false });
     }
     closeMainArea();
     panelHandle = null;
