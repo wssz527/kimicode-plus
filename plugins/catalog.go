@@ -219,7 +219,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.pet",
 		Name:           "桌面宠物",
-		Version:        "1.0.4",
+		Version:        "1.0.5",
 		APIVersion:     2,
 		Description:    "窗口里养一只会动的小像素宠，支持导入自定义形象，有审批时举牌提醒。",
 		MinCoreVersion: "0.2.15",
@@ -399,8 +399,11 @@ var v0218HistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.tweaks":  {"1.0.1", "0a356aae64358e91fc2550f63f199ab4c62f884a96e6326114b70d2320c6a2c7"},
 }
 
-var v0219UpdateHistoricDigests = map[string]struct{ version, digest string }{
-	"kimicode-plus.pet": {"1.0.3", "bc3c91dae4d230a4a03925e7490a352fa53a3dfed0a7f120a0edbec38a698a2c"},
+var v0219UpdateHistoricDigests = map[string][]struct{ version, digest string }{
+	"kimicode-plus.pet": {
+		{"1.0.3", "bc3c91dae4d230a4a03925e7490a352fa53a3dfed0a7f120a0edbec38a698a2c"},
+		{"1.0.4", "6003776ede577cfa70a91af527ba7135cfe34c7615db8bb1a93b835144a1b33c"},
+	},
 }
 
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
@@ -417,7 +420,7 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.monitor":      "e19f58467d22e42034ad562ff74bba2417e917c668ab640a996d4cbedec504ac",
 	"kimicode-plus.notifier":     "bd216015d4aebe128cc8adbf2d47b1cb2b70ee0d4458fce154a247dd2647c01d",
 	"kimicode-plus.pass":         "312f2cad273dda5270eadcd7f76db6c0dd5bb3ac5ecc542f038fba49988b7bd3",
-	"kimicode-plus.pet":          "6003776ede577cfa70a91af527ba7135cfe34c7615db8bb1a93b835144a1b33c",
+	"kimicode-plus.pet":          "705be00109e8c03f560962ac9d156812b38a34969a58cf777bffcaa0fd209d93",
 	"kimicode-plus.planner":      "de9b3b2a523cc2683c3ec4091112479f2bfce72e3ff271b62e8755d0803d041e",
 	"kimicode-plus.profiles":     "8684f172096fa70ab65e8551f4f16fd099969e87a455f5ff1988fda36d5d7a35",
 	"kimicode-plus.relay":        "8a40452cda64470bb691d17d1b229d5e8df2ddef6541f798b2c61bd5684e8e78",
@@ -443,7 +446,7 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 		if previous, ok := v0218HistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
-		if previous, ok := v0219UpdateHistoricDigests[id]; ok {
+		for _, previous := range v0219UpdateHistoricDigests[id] {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0216UpdateHistoricDigests[id]; ok {

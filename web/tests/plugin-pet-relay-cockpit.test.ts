@@ -189,9 +189,9 @@ test("ledger merges selected commands in original order without executing them",
   assert.ok(!/^npm run build.*&&/m.test(script), "do not silently chain arbitrary commands");
 });
 
-test("pet exposes nine illustrated variants and preserves the legacy fallback", () => {
+test("pet exposes seven illustrated variants and preserves the legacy fallback", () => {
   assert.deepEqual(pet.BUILTIN_PETS.map(item => item.id), [
-    "classic", "gugugaga", "doro", "doraemon", "no-face", "totoro", "mochi", "spark", "ember",
+    "classic", "doraemon", "no-face", "totoro", "mochi", "spark", "ember",
   ]);
   const signatures = new Set();
   for (const variant of ["classic", "mochi", "spark", "ember", "unknown"]) {
@@ -205,7 +205,7 @@ test("pet exposes nine illustrated variants and preserves the legacy fallback", 
 test("pet illustrated sprites select blink and walking frames and respect reduced motion", () => {
   function draw(action: string, frame: number, reducedMotion = false) {
     const ctx = createRecordingCanvasContext();
-    pet.drawBuiltinPet(ctx, 64, 64, { action, frame, reducedMotion, variant: "doro", artwork: {} });
+    pet.drawBuiltinPet(ctx, 64, 64, { action, frame, reducedMotion, variant: "ember", artwork: {} });
     return ctx.ops;
   }
 
@@ -497,12 +497,14 @@ test("guard late acknowledgement cannot modify a newer snapshot after disposal",
   await setImmediate();
   assert.equal(mounts, 1);
 });
-test("pet restores the selected builtin variant after a fresh activation", async t => {
-  const h = await startSessionPlugin(t, pet, true, {
-    initialStorage: new Map([["pet.activeSource", { type: "builtin", blobId: "", variant: "ember" }]]),
+for (const [variant, expected] of [["ember", "橘子"], ["doro", "小蓝"], ["gugugaga", "小蓝"]]) {
+  test(`pet restores ${variant} as ${expected} after activation`, async t => {
+    const h = await startSessionPlugin(t, pet, true, {
+      initialStorage: new Map([["pet.activeSource", { type: "builtin", blobId: "", variant }]]),
+    });
+    assert.equal(h.panel.querySelector(".pet-lib-item.is-active .pet-lib-name")?.textContent, expected);
   });
-  assert.equal(h.panel.querySelector(".pet-lib-item.is-active .pet-lib-name")?.textContent, "橘子");
-});
+}
 
 test("pet sprite sheet honors explicit run-left/run-right rows without double-flipping", () => {
   const cfg = { spec: "codex-9", rows: 9, cols: 8, fps: 8 };
