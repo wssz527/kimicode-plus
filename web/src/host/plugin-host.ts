@@ -597,8 +597,14 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     },
   };
 
+  function emitDismissPopovers(detail: Record<string, unknown>): void {
+    if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail }));
+    }
+  }
+
   function runPluginEntry(pluginId: string, definition: EntryDefinition, faultIdentity: PluginFaultIdentity): void {
-    window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId } }));
+    emitDismissPopovers({ source: 'entry', pluginId });
     Promise.resolve()
       .then(() => definition.open())
       .catch(error => {
@@ -638,7 +644,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       };
       state.pluginMainAreas.set(pluginId, handle);
       syncMainPageFlag();
-      window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'main-area', pluginId } }));
+      emitDismissPopovers({ source: 'main-area', pluginId });
       return handle;
     },
   };
@@ -669,7 +675,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     const body = panelBody();
     const contract = panelContract();
     if (!entry || !body) return;
-    window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'right-panel', pluginId } }));
+    emitDismissPopovers({ source: 'right-panel', pluginId });
     if (state.activePluginPanel && state.activePluginPanel !== pluginId) {
       deactivatePluginPanel(state.activePluginPanel, false);
     }

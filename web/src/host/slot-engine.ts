@@ -1636,7 +1636,9 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       pluginId: entry.pluginId,
       faultIdentity: entry.faultIdentity,
       open: async () => {
-        window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
+        }
         try {
           return await entry.definition.open();
         } catch (error) {
@@ -1656,7 +1658,9 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       pluginId: entry.pluginId,
       faultIdentity: entry.faultIdentity,
       open: async () => {
-        window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
+        }
         try {
           return await entry.definition.open();
         } catch (error) {
@@ -1682,7 +1686,9 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   function invokeEntryPlan(action: string): boolean {
     const plan = allEntryPlans().find(item => item.action === action);
     if (!plan) return false;
-    window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'overlay-entry', pluginId: plan.pluginId || '' } }));
+    if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'overlay-entry', pluginId: plan.pluginId || '' } }));
+    }
     void Promise.resolve()
       .then(() => plan.open())
       .catch((error: any) => {
@@ -1883,7 +1889,9 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       if (dialogOpen) docEl.dataset.ekdpDialogOpen = '1';
       else delete docEl.dataset.ekdpDialogOpen;
       if ((!prevMain && mainPageActive) || (!prevDialog && dialogOpen)) {
-        window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: mainPageActive ? 'main-area' : 'dialog' } }));
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: mainPageActive ? 'main-area' : 'dialog' } }));
+        }
       }
     }
     pluginHooks.syncPluginSettingsSlots(evaluation);

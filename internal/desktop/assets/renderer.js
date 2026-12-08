@@ -1818,7 +1818,9 @@ function createSlotEngine(deps) {
       pluginId: entry.pluginId,
       faultIdentity: entry.faultIdentity,
       open: async () => {
-        window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
+        }
         try {
           return await entry.definition.open();
         } catch (error) {
@@ -1838,7 +1840,9 @@ function createSlotEngine(deps) {
       pluginId: entry.pluginId,
       faultIdentity: entry.faultIdentity,
       open: async () => {
-        window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
+        }
         try {
           return await entry.definition.open();
         } catch (error) {
@@ -1864,7 +1868,9 @@ function createSlotEngine(deps) {
   function invokeEntryPlan(action) {
     const plan = allEntryPlans().find(item => item.action === action);
     if (!plan) return false;
-    window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'overlay-entry', pluginId: plan.pluginId || '' } }));
+    if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'overlay-entry', pluginId: plan.pluginId || '' } }));
+    }
     void Promise.resolve()
       .then(() => plan.open())
       .catch((error) => {
@@ -2065,7 +2071,9 @@ function createSlotEngine(deps) {
       if (dialogOpen) docEl.dataset.ekdpDialogOpen = '1';
       else delete docEl.dataset.ekdpDialogOpen;
       if ((!prevMain && mainPageActive) || (!prevDialog && dialogOpen)) {
-        window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: mainPageActive ? 'main-area' : 'dialog' } }));
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: mainPageActive ? 'main-area' : 'dialog' } }));
+        }
       }
     }
     pluginHooks.syncPluginSettingsSlots(evaluation);
@@ -2880,8 +2888,14 @@ function createPluginHost(deps) {
     },
   };
 
+  function emitDismissPopovers(detail) {
+    if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail }));
+    }
+  }
+
   function runPluginEntry(pluginId, definition, faultIdentity) {
-    window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId } }));
+    emitDismissPopovers({ source: 'entry', pluginId });
     Promise.resolve()
       .then(() => definition.open())
       .catch(error => {
@@ -2921,7 +2935,7 @@ function createPluginHost(deps) {
       };
       state.pluginMainAreas.set(pluginId, handle);
       syncMainPageFlag();
-      window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'main-area', pluginId } }));
+      emitDismissPopovers({ source: 'main-area', pluginId });
       return handle;
     },
   };
@@ -2952,7 +2966,7 @@ function createPluginHost(deps) {
     const body = panelBody();
     const contract = panelContract();
     if (!entry || !body) return;
-    window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'right-panel', pluginId } }));
+    emitDismissPopovers({ source: 'right-panel', pluginId });
     if (state.activePluginPanel && state.activePluginPanel !== pluginId) {
       deactivatePluginPanel(state.activePluginPanel, false);
     }
