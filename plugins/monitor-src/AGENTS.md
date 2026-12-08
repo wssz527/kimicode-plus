@@ -1,6 +1,6 @@
 # Monitor 构建源树
 
-`kimicode-plus.monitor` 1.1.6 使用 `apiVersion: 1` 和默认 `inline` 模式，是四个默认内嵌官方插件之一，支持独立签名热更新。发布包见 [Monitor](../monitor/AGENTS.md)。本目录与发布包由 Monitor 所有者维护，目录元数据和内容摘要由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
+`kimicode-plus.monitor` 1.1.7 使用 `apiVersion: 1` 和默认 `inline` 模式，是四个默认内嵌官方插件之一，支持独立签名热更新。发布包见 [Monitor](../monitor/AGENTS.md)。本目录与发布包由 Monitor 所有者维护，目录元数据和内容摘要由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
 
 ## 代码入口
 
@@ -11,7 +11,7 @@
 | `src/host.js` 与 `src/services/globals.js` | 插件私有的浏览器与存储适配、外链打开、旧挂载兼容及属性恢复 |
 | `src/state/widget-config.js` | 渲染端与设置端共用存储键、字段合并、CAS 和变更通知 |
 | `src/model/status.js` | 将工作状态与额度观测映射为面板文字和灯色 |
-| `src/ui/` 与 `src/styles/` | 首屏状态、侧栏标题整理、模块菜单键盘交互及作用域样式 |
+| `src/ui/` 与 `src/styles/` | 侧栏标题整理、模块菜单键盘交互及作用域样式 |
 | `vendor/` 与 `vendor.lock` | 锁定上游 v3.8.1 的源码、样式与 Rive 资源 |
 
 ## 运行契约

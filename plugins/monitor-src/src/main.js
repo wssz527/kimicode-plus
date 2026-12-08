@@ -9,14 +9,13 @@ import {
   loadWidgetConfig,
   mountWidget
 } from "../vendor/content/widget-structure.js";
-import { disposeRender, initRender, setAgentStatus, setRenderPaused } from "../vendor/content/render.js";
+import { disposeRender, initRender, resetAgentStatusThrottle, setAgentStatus, setRenderPaused } from "../vendor/content/render.js";
 import { initPet, petUpdateStatus, petSetVisibilityPaused, disposePet } from "../vendor/content/pet-panel.js";
 import { disposeBridge, getSessionId, installBridge, installStatusTicker, markBridgeReady, pushBridge, setStatusTickerPaused } from "../vendor/panel-app/bridge.js";
 import { syncLocaleFromPage } from "../vendor/i18n.js";
 import { startDatasource } from "./datasource.js";
 import { CONFIG_KEY, MINI_KEY, STORAGE_EVENT, withDesktopDefaults } from "./state/widget-config.js";
 import { displayStatus } from "./model/status.js";
-import { createOverview } from "./ui/mount.js";
 import { createSidebarTidy } from "./ui/tidy.js";
 
 const PANEL_WIDGET_CONFIG = {
@@ -45,7 +44,7 @@ export async function activate(ctx) {
   let datasource;
   let sideVisible = false;
   let balanceWanted = false;
-  let quotaStatus = "unknown";
+  let quotaStatus = "";
   let configRevision = 0;
   const disposables = [];
   const isDisposed = () => disposed;
@@ -81,7 +80,6 @@ export async function activate(ctx) {
   if (monitorLocalStorage.getItem("kimi-locale")) syncLocaleFromPage();
   const tidy = createSidebarTidy();
   own(tidy);
-  const overview = createOverview(() => void datasource?.refresh());
   const syncPresentation = () => {
     tidy.sync(panel.widgetConfig.modules.pet?.sidebarTidy === true);
     const modules = panel.widgetConfig.modules;
@@ -92,7 +90,6 @@ export async function activate(ctx) {
       || (visible(modules.pet) && modules.pet.stat === "balance"));
     if (next === balanceWanted) return;
     balanceWanted = next;
-    overview.update({ showBalance: next });
     if (next) void datasource?.refreshBalance();
     else datasource?.syncBalanceDemand();
   };
@@ -128,7 +125,6 @@ export async function activate(ctx) {
     const mountPoint = document.createElement("div");
     mountPoint.className = "ekdp-monitor-host";
     element.append(mountPoint);
-    const removeOverview = overview.mount(mountPoint);
     const onExternalClick = (event) => {
       if (!event?.isTrusted || isEditing()) return;
       const target = event.target?.closest?.(".ksb-external-row[data-url], .ksb-external-stat[data-url]");
@@ -155,7 +151,6 @@ export async function activate(ctx) {
       sideVisible = false;
       if (!disposed) syncPresentation();
       mountPoint.removeEventListener("click", onExternalClick);
-      removeOverview();
       disposePet();
       mountPoint.remove();
     };
@@ -198,13 +193,13 @@ export async function activate(ctx) {
   markBridgeReady();
   datasource = startDatasource(ctx, (message) => {
     if (message.type === "status" || message.type === "account") {
-      const next = message.status || "unknown";
+      const next = message.type === "account" ? "" : (message.status || "unknown");
       if (next !== quotaStatus) {
         quotaStatus = next;
+        resetAgentStatusThrottle();
         setAgentStatus(panel.metrics.agentStatus);
       }
-      overview.update(message);
-    } else if (message.type === "monitor") overview.update(message);
+    }
     pushBridge(message);
   }, () => ctx.activeSessionId?.() || "panel", () => balanceWanted);
   own(datasource);

@@ -285,7 +285,6 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
     const state = session(id);
     state.steps.clear();
     send("session", { sid: id, snapshot: { busy: state.busy, updatedAt: state.updatedAt } });
-    send("monitor", { sessionId: id, usage: id === DEFAULT_SESSION ? "no-session" : "loading" });
     flush(id, state, { replay: true });
   }
 
@@ -351,7 +350,6 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
     localJob = job;
     const id = currentSession;
     const hasSession = id !== DEFAULT_SESSION;
-    send("monitor", { localLoading: true });
     job.promise = Promise.all([
       request(job, "cache.summary"),
       request(job, "cache.history", { range: "24h" }),
@@ -383,12 +381,6 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
       publishHistory(hours, days);
       if (Array.isArray(turns)) pushSteps(turns, id);
       publishQuota({ clearWindows: clearSummaryWindows });
-      send("monitor", {
-        localLoading: false,
-        localUpdatedAt: summary?.generatedAt || (summary || hours || days || Array.isArray(turns) ? new Date().toISOString() : undefined),
-        localError: !summary || !hours || !days,
-        usage: !hasSession ? "no-session" : Array.isArray(turns) ? turns.length ? "ready" : "empty" : "error"
-      });
       return true;
     }).finally(() => {
       if (localJob !== job) return;
@@ -407,13 +399,11 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
     balanceJob?.abort();
     const job = new AbortController();
     balanceJob = job;
-    send("monitor", { balanceLoading: true });
     job.promise = request(job, "quota.balances", { refresh: true }).then((balances) => {
       if (job.signal.aborted) return null;
       const cards = balances?.cards;
       const error = balances?.readError || (!balances || (cards != null && !Array.isArray(cards)) ? "供应商余额查询失败" : "");
       if (error) {
-        send("monitor", { balanceLoading: false, balanceError: error, balanceFailedAt: new Date().toISOString() });
         publishQuota();
         return null;
       }
@@ -431,13 +421,6 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
       publishQuota({ clearWindows: authoritativeWindows });
       const external = externalFromBalances(balances);
       if (changed("external", external)) send("external", external);
-      send("monitor", {
-        balanceLoading: false,
-        balanceUpdatedAt: balances.refreshedAt || new Date().toISOString(),
-        balanceError: "",
-        balanceFailedAt: "",
-        balanceState: external.providers.length ? "ready" : external.unsupported.length ? "unsupported" : "unconfigured"
-      });
       return true;
     }).finally(() => {
       if (balanceJob === job) balanceJob = undefined;
@@ -506,7 +489,6 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
       paused = next;
       if (paused) {
         stopRequests();
-        send("monitor", { localLoading: false, balanceLoading: false });
       } else {
         const state = session(currentSession);
         const endedWhileHidden = state.busy === false && state.events.some((event) => isTurnEnd(event.type));
@@ -519,7 +501,6 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
       if (shouldPollBalance()) return;
       balanceJob?.abort();
       balanceJob = undefined;
-      send("monitor", { balanceLoading: false });
     },
     resetForAccountSwitch(id = "") {
       if (disposed) return Promise.resolve(null);

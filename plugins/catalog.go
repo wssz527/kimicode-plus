@@ -37,7 +37,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:               "kimicode-plus.monitor",
 		Name:             "Monitor",
-		Version:          "1.1.6",
+		Version:          "1.1.7",
 		APIVersion:       1,
 		Description:      "在左侧栏底部常驻显示 5 小时/每周额度、每日用量和外部余额。",
 		HostVersions:     []string{"1.*"},
@@ -400,6 +400,9 @@ var v0218HistoricDigests = map[string]struct{ version, digest string }{
 }
 
 var v0219UpdateHistoricDigests = map[string][]struct{ version, digest string }{
+	"kimicode-plus.monitor": {
+		{"1.1.6", "5997c0e6c149b78aab75e1d55ec500abae08a989801bb0318385b3264972833c"},
+	},
 	"kimicode-plus.pet": {
 		{"1.0.3", "bc3c91dae4d230a4a03925e7490a352fa53a3dfed0a7f120a0edbec38a698a2c"},
 		{"1.0.4", "6003776ede577cfa70a91af527ba7135cfe34c7615db8bb1a93b835144a1b33c"},
@@ -446,7 +449,7 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.kct":          "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611",
 	"kimicode-plus.ledger":       "b438abb2427c78933a8348706f8bbdc9521c32e3ca8fc1257d247ce801942b5d",
 	"kimicode-plus.model-config": "c74889ff7b247ba68616f59df72819568740b22857ec5cb607c79ead76c0a779",
-	"kimicode-plus.monitor":      "5997c0e6c149b78aab75e1d55ec500abae08a989801bb0318385b3264972833c",
+	"kimicode-plus.monitor":      "19a7bdec12f2867ea750aa72b51e2f1dcd84ecffbee8c59622633816f97814d8",
 	"kimicode-plus.notifier":     "d20a6102b14b0228ce584dedcdb25a22bc6b446a697a5b4ba65052e5bc53cf50",
 	"kimicode-plus.pass":         "82538c8b3f7edc54b0c474e64a2de2bb2921dfb4217d704a31bb5ebcad3a8899",
 	"kimicode-plus.pet":          "755b061c43fb0914af610790e904f0d6fd9b68e881ad9e576087242c65e58c8d",

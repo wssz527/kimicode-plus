@@ -93,7 +93,7 @@ test("background activity stays in its own session and an account switch drops b
     activity({ type: "turn.ended", session_id: "background" });
     await tick();
     assert.equal(f.find("#ksb-input-tokens")?.textContent, "10");
-    assert.match(f.find(".ekdp-monitor-overview-scope").textContent, /shared/);
+    assert.equal(f.find(".ekdp-monitor-overview"), null);
     f.fire("ekd:active-session", focused = "background");
     await tick();
     assert.equal(f.find("#ksb-input-tokens")?.textContent, "31");
@@ -107,7 +107,6 @@ test("background activity stays in its own session and an account switch drops b
     f.fire("ekd:active-session", focused = "background");
     await tick();
     assert.equal(f.find("#ksb-input-tokens")?.textContent, "0", "the old account's inactive session snapshot cannot be restored");
-    assert.match(f.find(".ekdp-monitor-overview-scope").textContent, /new/);
   } finally {
     f.close();
   }
@@ -117,7 +116,12 @@ test("quota error keeps the last row and observation date, then an authoritative
   const f = fixture();
   let outcome = "ok";
   let quota = "AVAILABLE";
-  f.store.set(layoutKey, { version: 3, modules: { pet: { stat: "balance" } } });
+  f.store.set(layoutKey, {
+    version: 3,
+    modules: { header: { show: "full" }, pet: { stat: "balance" } },
+    orderFull: ["header", "external", "output", "cache", "input", "speed"],
+    orderHidden: ["duration", "agents", "usageChart"]
+  });
   const ctx = monitorPluginCtx(runtime, f.store, f.dispose, {
     coreRequest: async (action) => {
       if (action === "cache.summary") return { generatedAt: observedAt, quota: { state: quota } };
@@ -137,30 +141,26 @@ test("quota error keeps the last row and observation date, then an authoritative
     await (await import(`${renderer}#quota-states`)).activate(ctx);
     await tick();
     const external = () => f.find("#ksb-external-list").innerHTML;
-    const feedback = () => f.find(".ekdp-monitor-overview-feedback").textContent;
+    assert.equal(f.find(".ekdp-monitor-overview"), null);
     assert.match(external(), /Last provider/);
     assert.equal(f.find("#ksb-pet-total-text").textContent, "¥21.00");
-    assert.match(f.find(".ekdp-monitor-overview-line").textContent, /额度可用/);
     assert.equal(f.find("#ksb-pet-status-text").textContent, "空闲");
     outcome = "error";
     quota = "EXHAUSTED";
     f.fire("ekd:official-config-changed");
-    f.find(".ekdp-monitor-overview-line").children.at(-1).dispatchClick();
+    f.find(".ksb-title").dispatchClick();
     await tick();
     assert.match(external(), /Last provider/);
-    assert.match(feedback(), /余额查询失败.*保留.*旧数据/);
-    assert.match(f.find(".ekdp-monitor-overview-line").textContent, /额度耗尽/);
-    assert.match(f.find(".ekdp-monitor-overview-line").children[0].className, /ksb-dot-off/);
-    assert.ok(f.find(".ekdp-monitor-overview-line").children[1].title.includes("2026"));
+    assert.equal(f.find("#ksb-pet-status-text").textContent, "额度耗尽");
+    assert.equal(f.find("#ksb-pet-status").dataset.status, "exhausted");
     outcome = "empty";
     quota = "UNKNOWN";
-    f.find(".ekdp-monitor-overview-line").children.at(-1).dispatchClick();
+    f.find(".ksb-title").dispatchClick();
     await tick();
     assert.doesNotMatch(external(), /Last provider/);
     assert.equal(f.find("#ksb-pet-total-text").textContent, "余额 --");
-    assert.match(feedback(), /未配置外部供应商/);
-    assert.match(f.find(".ekdp-monitor-overview-line").textContent, /额度未知/);
-    assert.match(f.find(".ekdp-monitor-overview-line").children[0].className, /ksb-dot-warn/);
+    assert.equal(f.find("#ksb-pet-status-text").textContent, "额度未知");
+    assert.equal(f.find("#ksb-pet-status").dataset.status, "unknown");
   } finally {
     f.close();
   }
@@ -545,7 +545,8 @@ test("P1-2: focusing a session with a completed background turn stays idle past 
       }
     });
     await tick();
-    assert.match(f.find(".ekdp-monitor-overview-line")?.textContent || "", /额度可用/);
+    assert.equal(f.find(".ekdp-monitor-overview"), null);
+    assert.equal(f.find("#ksb-pet-status-text")?.textContent, "空闲");
 
     // Background session sB completes a full turn while sA is focused
     activity({ type: "turn.started", session_id: "sB" });
@@ -589,11 +590,10 @@ test("P1-2: focusing a session with a completed background turn stays idle past 
   }
 });
 
-test("P1-3 & P2-2: bundled renderer CSS has clean overview selectors, exhausted/unknown pet colors and no stray EOF", async () => {
+test("P1-3 & P2-2: bundled renderer CSS removes outer overview strip, keeps exhausted/unknown pet colors and no stray EOF", async () => {
   const bundleText = readFileSync("../plugins/monitor/renderer.js", "utf8");
-  assert.doesNotMatch(bundleText, /EOF\.ekdp-monitor-overview/);
+  assert.doesNotMatch(bundleText, /ekdp-monitor-overview/);
   assert.doesNotMatch(bundleText, /(?:^|\n)EOF(?:\r?\n|$)/);
-  assert.match(bundleText, /\.ekdp-monitor-overview\s+\.ksb-dot-sub\s*\{/);
   assert.match(bundleText, /\.ksb-pet-status\[data-status="exhausted"\]/);
   assert.match(bundleText, /\.ksb-pet-status\[data-status="unknown"\]/);
 });
@@ -602,6 +602,12 @@ test("P1-4: authoritative empty quota.balances and removed cache.summary windows
   const f = fixture();
   const futureReset = new Date(Date.now() + 3_600_000).toISOString();
   let phase: "balance-ok" | "balance-err" | "balance-empty" | "summary-both" | "summary-5h-only" = "balance-ok";
+  f.store.set(layoutKey, {
+    version: 3,
+    modules: { header: { show: "full" } },
+    orderFull: ["header", "external", "output", "cache", "input", "speed"],
+    orderHidden: ["duration", "agents", "usageChart"]
+  });
   const ctx = monitorPluginCtx(runtime, f.store, f.dispose, {
     coreRequest: async (action) => {
       if (action === "cache.history") return { points: [] };
@@ -662,7 +668,7 @@ test("P1-4: authoritative empty quota.balances and removed cache.summary windows
   try {
     await (await import(`${renderer}#p1-4-clear-quota`)).activate(ctx);
     await tick();
-    const clickRefresh = () => f.find(".ekdp-monitor-overview-line").children.at(-1).dispatchClick();
+    const clickRefresh = () => f.find(".ksb-title").dispatchClick();
     assert.equal(f.find("#ksb-5h-pct")?.textContent, "72%");
     assert.equal(f.find("#ksb-5h-fill")?.style.width, "72%");
     assert.equal(f.find("#ksb-week-pct")?.textContent, "45%");

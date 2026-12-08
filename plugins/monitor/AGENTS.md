@@ -2,7 +2,7 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 标识和版本 | `kimicode-plus.monitor` · `Monitor`（状态监控）· `1.1.6` |
+| 标识和版本 | `kimicode-plus.monitor` · `Monitor`（状态监控）· `1.1.7` |
 | 发行 | 四个默认内嵌官方插件之一，支持独立签名热更新 |
 | API 和执行模式 | `apiVersion: 1`，默认 `inline` |
 | 运行时文件 | `plugin.json`、`LICENSE`、`NOTICE`、`renderer.js`、`settings.js` |
@@ -14,4 +14,4 @@ node plugins/monitor-src/build/bundle.mjs
 node plugins/monitor-src/build/bundle.mjs --check
 ```
 
-侧栏通过 `ctx.ui.mount("sidebar")` 挂载，显示当前会话用量、当前账号额度和各统计窗口的重置时刻。查询失败保留旧数与读数日期并提供重试，成功的空余额响应清空已经删除的账户。侧栏与设置共用插件存储，通过配置变更事件同步。核心动作、宿主事件、兼容桥和独立测试入口见[构建源树](../monitor-src/AGENTS.md)。固定插件 ID 继续供旧独立版迁移门禁识别。
+侧栏通过 `ctx.ui.mount("sidebar")` 仅挂载 Monitor 圆角卡片本体（不附加外置总览条），显示当前会话用量、当前账号额度和各统计窗口的重置时刻。查询失败保留旧数，成功的空余额响应清空已经删除的账户。侧栏与设置共用插件存储，通过配置变更事件同步。核心动作、宿主事件、兼容桥和独立测试入口见[构建源树](../monitor-src/AGENTS.md)。固定插件 ID 继续供旧独立版迁移门禁识别。
