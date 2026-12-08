@@ -8,20 +8,13 @@ import {
 } from "../model/css-plan.js";
 import { sanitizeHex } from "../model/contrast.js";
 import { detectHostSurfaceSupport } from "../services/host-style.js";
-import { isRelevantStorageEvent, readConfigFromStorage } from "../services/settings-store.js";
-import { UPDATED_EVENT } from "../state/activation.js";
+import { isRelevantStorageEvent, readConfigFromStorage, readSkinStateFromStorage } from "../services/settings-store.js";
+import { findSkinById } from "../model/skin-presets.js";
+import { COMMAND_OPEN, COMMAND_TOGGLE_SWITCHER, SKIN_STATE_EVENT, UPDATED_EVENT } from "../state/activation.js";
+import { safeQuery } from "../utils/dom.js";
 
 const PREVIEW_STYLE_ATTR = "data-ekdp-tweaks-preview";
 const SUBMIT_SYNC_DELAYS_MS = Object.freeze([60, 100, 160, 240, 360, 500, 700]);
-
-function safeQuery(root, selector) {
-  if (!root || typeof root.querySelector !== "function") return null;
-  try {
-    return root.querySelector(selector);
-  } catch {
-    return null;
-  }
-}
 
 function findSchemaForm(element) {
   const parent = element?.parentElement;
@@ -243,9 +236,34 @@ export function renderTweaksSettings(ctx, element) {
 
   const footer = doc.createElement("small");
   footer.className = "ekdp-tweaks-preview__footer";
-  footer.textContent = "修改后会立即预览，点击上方「保存设置」持久化；点击「恢复默认」并保存，或停用本插件即可还原官方原样。";
+  footer.textContent = "修改后会立即预览，点击上方「保存设置」持久化；这些排版与强调色选项也可在右侧「外观与皮肤」→「排版」中直接调整并实时生效。";
 
-  root.append(head, summaryCode, noticesEl, compare, surfaceBox, footer);
+  const studioBar = doc.createElement("div");
+  studioBar.className = "ekdp-tweaks-preview__status-row";
+  studioBar.setAttribute("data-ekdp-tweaks-studio-shortcut", "1");
+  const activeSkinBadge = doc.createElement("span");
+  activeSkinBadge.className = "ekdp-p-badge";
+  activeSkinBadge.textContent = "当前皮肤：官方原版";
+  const openStudioBtn = doc.createElement("button");
+  openStudioBtn.type = "button";
+  openStudioBtn.className = "ekdp-p-btn ekdp-p-btn-sm ekdp-p-btn-primary";
+  openStudioBtn.textContent = "打开皮肤工坊";
+  openStudioBtn.hidden = !ctx?.commands?.invoke;
+  openStudioBtn.addEventListener("click", () => {
+    void ctx?.commands?.invoke?.(COMMAND_OPEN, {});
+  });
+  const toggleSwitcherBtn = doc.createElement("button");
+  toggleSwitcherBtn.type = "button";
+  toggleSwitcherBtn.className = "ekdp-p-btn ekdp-p-btn-sm ekdp-p-btn-ghost";
+  toggleSwitcherBtn.setAttribute("data-ekdp-tweaks-toggle-switcher", "1");
+  toggleSwitcherBtn.textContent = "显示/隐藏悬浮换肤钮";
+  toggleSwitcherBtn.hidden = !ctx?.commands?.invoke;
+  toggleSwitcherBtn.addEventListener("click", () => {
+    void ctx?.commands?.invoke?.(COMMAND_TOGGLE_SWITCHER, {});
+  });
+  studioBar.append(activeSkinBadge, openStudioBtn, toggleSwitcherBtn);
+
+  root.append(head, studioBar, summaryCode, noticesEl, compare, surfaceBox, footer);
   element.append(root);
 
   let currentScheme = "light";
@@ -630,8 +648,24 @@ export function renderTweaksSettings(ctx, element) {
     renderCurrent(false);
   });
 
+  function syncSwitcherBtn(mode) {
+    toggleSwitcherBtn.textContent = mode === "hidden" ? "恢复悬浮换肤钮" : "隐藏悬浮换肤钮";
+  }
+
+  function onSkinStateChanged(event) {
+    if (disposed) return;
+    const name = event?.detail?.skinName;
+    if (name) {
+      activeSkinBadge.textContent = `当前皮肤：${name}`;
+    }
+    if (typeof event?.detail?.quickSwitcherMode === "string") {
+      syncSwitcherBtn(event.detail.quickSwitcherMode);
+    }
+  }
+
   discardBtn.addEventListener("click", discardPreview);
   globalThis.addEventListener?.("storage", handleWindowStorage);
+  globalThis.addEventListener?.(SKIN_STATE_EVENT, onSkinStateChanged);
 
   const formEvents = ["input", "change", "click"];
   const controlListeners = [];
@@ -660,12 +694,18 @@ export function renderTweaksSettings(ctx, element) {
   renderCurrent(false);
 
   if (ctx?.storage?.get) {
-    void readConfigFromStorage(ctx).then((loaded) => {
+    void Promise.all([
+      readConfigFromStorage(ctx),
+      readSkinStateFromStorage(ctx),
+    ]).then(([loaded, skinState]) => {
       if (disposed) return;
       savedConfig = loaded.config;
       if (sanitizeHex(savedConfig.customAccentHex)) {
         lastValidCustomHex = sanitizeHex(savedConfig.customAccentHex);
       }
+      const activeSkin = findSkinById(skinState.activeSkinId, skinState.customSkins);
+      activeSkinBadge.textContent = `当前皮肤：${activeSkin.name}`;
+      syncSwitcherBtn(skinState.preferences?.quickSwitcherMode);
       renderCurrent(false);
     });
   }
@@ -675,6 +715,7 @@ export function renderTweaksSettings(ctx, element) {
     disposed = true;
     cancelSubmitSync();
     globalThis.removeEventListener?.("storage", handleWindowStorage);
+    globalThis.removeEventListener?.(SKIN_STATE_EVENT, onSkinStateChanged);
     discardBtn.removeEventListener("click", discardPreview);
     if (form && probe.support !== "degraded") {
       form.removeEventListener("click", handleFormSubmitClick, true);

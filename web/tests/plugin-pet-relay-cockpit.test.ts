@@ -411,6 +411,9 @@ test("cockpit saves explicit HUD dismissal and restores only a previously open H
   globalThis.dispatchEvent(new Event("ekd:hud-state"));
   await setImmediate();
   assert.equal(storage.get("cockpit.floatingHudOpen"), true);
+  globalThis.dispatchEvent(new CustomEvent("ekd:hud-state", { detail: { pluginId: "kimicode-plus.cockpit", open: false, reason: "teardown" } }));
+  assert.equal(storage.get("cockpit.floatingHudOpen"), true, "teardown close must preserve the open preference for next launch");
+  globalThis.dispatchEvent(new CustomEvent("ekd:hud-state", { detail: { pluginId: "kimicode-plus.cockpit", open: true } }));
   globalThis.dispatchEvent(new CustomEvent("ekd:hud-state", { detail: { pluginId: "kimicode-plus.cockpit", open: false } }));
   assert.equal(storage.get("cockpit.floatingHudOpen"), false);
   second.instance.dispose();

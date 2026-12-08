@@ -47,6 +47,7 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 	}
 	for _, tt := range []struct{ id, version, digest string }{
 		{"kimicode-plus.cockpit", "1.0.4", "e3ede7f37204f371e0468a5c29c4ea277b6165fbe7c6a7333e7a9c2e75b8af50"},
+		{"kimicode-plus.cockpit", "1.0.5", "34548783703acd4aaeb4ef7d836df815ea1d41e1bfc2294fed00b9bb0c1ddd1b"},
 		{"kimicode-plus.guard", "1.0.4", "dd4cefad94260a8625f87741d1b24946ab703797dd5d4d07471b9b3e0b3ead30"},
 		{"kimicode-plus.relay", "1.0.2", "8a40452cda64470bb691d17d1b229d5e8df2ddef6541f798b2c61bd5684e8e78"},
 		{"kimicode-plus.snippets", "1.0.2", "baf7fdd6168a97ecd36b29298dbcc2ee95b2b1c86f2e0734952d62a569fba5ef"},
@@ -66,6 +67,7 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 		{"kimicode-plus.pet", "1.0.5", "705be00109e8c03f560962ac9d156812b38a34969a58cf777bffcaa0fd209d93"},
 		{"kimicode-plus.scheduler", "1.1.3", "3935696a636f08bdab0c66daf714ab37fcc26c784de5612ee193087ca4b1370d"},
 		{"kimicode-plus.tweaks", "1.0.2", "fa74dbbbc184166a40b1407e89e7dd875eebdfd2ac2ff621ba24a46cd7bd9705"},
+		{"kimicode-plus.tweaks", "1.0.3", "bcf13bca7680d6632c349222950655df90d6c5fe81ca67fbd43703275648899e"},
 		{"kimicode-plus.worktree", "1.0.1", "688cb95221d8f466aa61a0ac34a642b2e36ecec0e047c0e1bfcd524bdfd15d73"},
 	} {
 		if got := sets[tt.id][tt.version]; !slices.Contains(got, tt.digest) {

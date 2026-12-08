@@ -415,6 +415,11 @@ test("HUD collapsed mode requests 40px on hud.compact core and uses compact sing
   assert.equal(root.getAttribute("data-ekdp-hud-collapsed"), "true");
   assert.equal(root.getAttribute("data-ekdp-hud-collapsed-mode"), "compact");
   assert.ok(root.classList.contains("is-collapsed-compact"));
+  assert.deepEqual(
+    root.querySelectorAll(".ekdp-ck-hud-controls button").map(btn => btn.getAttribute("data-ekdp-hud-action")),
+    ["toggle-collapse"],
+    "collapsed narrow pill must show only the expand control button",
+  );
   assert.equal(root.querySelector(".ekdp-ck-hud-body"), null, "collapsed HUD must not render card list body");
   assert.equal(root.querySelectorAll(".ekdp-ck-hud-item").length, 0, "collapsed HUD must never render half-cards");
   assert.equal(h.storage.get(cockpit.STORAGE_HUD_COLLAPSED), true, "collapsed state must persist to ctx.storage");

@@ -161,7 +161,9 @@
 .ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact { padding: 0; background: var(--ekdp-bg-secondary); border-radius: 10px; }
 .ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered { padding: 8px; background: var(--ekdp-bg-secondary); }
 .ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; min-height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; min-width: 0; flex-wrap: nowrap; }
-.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact .ekdp-ck-hud-bar { height: 100%; border-bottom: 0; background: transparent; }
+.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact .ekdp-ck-hud-bar { height: 100%; border-bottom: 0; background: transparent; gap: 5px; padding: 0 7px; }
+.ekdp-ck-root.is-hud.is-collapsed .ekdp-ck-hud-pills { gap: 3px; }
+.ekdp-ck-root.is-hud.is-collapsed .ekdp-ck-hud-pill { padding: 0 6px; font-size: 10.5px; }
 .ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered .ekdp-ck-hud-bar { height: 40px; border: 1px solid var(--ekdp-border); border-radius: 10px; background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-sm); }
 .ekdp-ck-hud-left { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }
 .ekdp-ck-hud-calm-tag { font-size: 11px; font-weight: 500; color: var(--ekdp-text-muted); white-space: nowrap; flex-shrink: 0; }

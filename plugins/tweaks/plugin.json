@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.tweaks",
-  "name": "外观微调",
-  "version": "1.0.3",
+  "name": "外观与皮肤",
+  "version": "2.0.0",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "自定义聊天区宽屏、主题色、紧凑排版和代码字号，停用后立即恢复原样。",
+  "description": "一键切换内置轻量配色模板与高度自定义主题款式，支持一图自动取色生皮、壁纸毛玻璃、字体与宽屏微调、受检自定义 CSS 及皮肤包导入导出，停用立即还原官方原样。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -16,12 +16,44 @@
   },
   "capabilities": [
     "ui:settings",
-    "storage"
+    "ui:entry",
+    "ui:right-panel",
+    "ui:floating",
+    "sessions:read",
+    "storage",
+    "storage:blob",
+    "commands"
   ],
   "contributes": {
+    "entries": [
+      {
+        "id": "skin-studio",
+        "title": "外观与皮肤",
+        "slot": "right-panel",
+        "icon": "palette"
+      }
+    ],
+    "commands": [
+      {
+        "id": "kimicode-plus.tweaks.open",
+        "title": "打开外观与皮肤工坊"
+      },
+      {
+        "id": "kimicode-plus.tweaks.reset",
+        "title": "恢复官方默认皮肤（安全重置）"
+      },
+      {
+        "id": "kimicode-plus.tweaks.cycle",
+        "title": "切换到下一套皮肤"
+      },
+      {
+        "id": "kimicode-plus.tweaks.toggle-switcher",
+        "title": "显示或隐藏快捷换肤钮"
+      }
+    ],
     "settingsSchema": {
-      "title": "外观微调设置",
-      "description": "只改界面样式，不碰对话数据，关闭即还原。",
+      "title": "外观与皮肤设置",
+      "description": "快捷调整宽屏、字号、间距与强调色；完整主题皮肤画廊、一图生皮、壁纸与导入导出请打开右侧「外观与皮肤」面板。",
       "fields": [
         {
           "key": "widescreen",

@@ -10,7 +10,7 @@ import { PLUGIN_ID, COMMAND_OPEN, COMMAND_TOGGLE_HUD, COMMAND_RECEIVE_GUARD_ALER
 import { STORAGE_FLOATING_OPEN, STORAGE_FLOATING_COLLAPSED, STORAGE_HUD_GUARD_ALERTS, STORAGE_HUD_COLLAPSED, DEFAULT_SETTINGS, normalizeSettings } from "../services/storage.js";
 import { errorText, formatDuration, truncateText, firstNonEmptyString } from "../model/format.js";
 import { normalizeSessionItem, viewHasActiveApprovals, stripApprovalsFromView, classifyCockpitSessions } from "../model/session-classifier.js";
-import { HUD_RESIZE_EPSILON_PX, HUD_RESIZE_DEBOUNCE_MS, hasHostFeature, resolveCollapsedLayoutMode, measureHudTargetHeight, isNativeHudSurface } from "../services/hud-bridge.js";
+import { HUD_EXPANDED_WIDTH, HUD_COLLAPSED_WIDTH, HUD_COLLAPSED_SUSPECTED_WIDTH, HUD_COLLAPSED_DISCONNECTED_WIDTH, HUD_RESIZE_EPSILON_PX, HUD_RESIZE_DEBOUNCE_MS, hasHostFeature, resolveCollapsedLayoutMode, measureHudTargetHeight, isNativeHudSurface } from "../services/hud-bridge.js";
 import { createSessionRefresh } from "../services/sessions.js";
 import { safeSubscribe, turnIdOf, activityTime, applyTurnBoundary, rememberEndedInteraction } from "../services/activity.js";
 import { applyThemeToElement, createStyleRegistry, STYLE_ATTR, STYLE_VALUE, ACTIVITY_ICON_PATH } from "../ui/dom.js";
@@ -54,7 +54,9 @@ export async function activate(ctx) {
   let latestSessions = [];
   let lastSettingsLoadMs = 0;
   let lastHudHeight = 0;
+  let lastHudWidth = 0;
   let pendingHudHeight = 0;
+  let pendingHudWidth = 0;
   let hudResizeTimer = null;
   let hudHintTimer = null;
   let hudPrefsRestored = !ctx?.storage?.get;
@@ -238,12 +240,21 @@ export async function activate(ctx) {
     }
   }
 
-  function applyHudResize(targetHeight, root, { force = false } = {}) {
+  function computeTargetHudWidth() {
+    if (!state.hudCollapsed) return HUD_EXPANDED_WIDTH;
+    if (state.disconnected) return HUD_COLLAPSED_DISCONNECTED_WIDTH;
+    if (state.suspected.length > 0) return HUD_COLLAPSED_SUSPECTED_WIDTH;
+    return HUD_COLLAPSED_WIDTH;
+  }
+
+  function applyHudResize(targetHeight, root, { force = false, targetWidth = computeTargetHudWidth() } = {}) {
     if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
     if (!Number.isFinite(targetHeight) || targetHeight <= 0) return;
     const baseline = force && state.hudActualHeight > 0 ? state.hudActualHeight : lastHudHeight;
-    if (baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX) return;
+    const widthChanged = Number.isFinite(targetWidth) && targetWidth > 0 && lastHudWidth !== targetWidth;
+    if (!widthChanged && baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX) return;
     lastHudHeight = targetHeight;
+    lastHudWidth = targetWidth;
     const handleResult = returned => {
       if (disposed) return;
       const actual = resolveActualHudHeight(returned);
@@ -255,7 +266,8 @@ export async function activate(ctx) {
       }
     };
     try {
-      const result = ctx.ui.resizeHud(targetHeight);
+      const resizeOpts = { width: targetWidth, collapsed: state.hudCollapsed };
+      const result = ctx.ui.resizeHud(targetHeight, resizeOpts);
       if (result && typeof result.then === "function") {
         result.then(handleResult, () => {
           handleResult(null);
@@ -285,33 +297,37 @@ export async function activate(ctx) {
       observedHeights,
     });
     if (!Number.isFinite(targetHeight) || targetHeight <= 0) return;
+    const targetWidth = computeTargetHudWidth();
 
     const baseline = immediate && state.hudActualHeight > 0 ? state.hudActualHeight : lastHudHeight;
-    if (baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX && hudResizeTimer === null) {
+    const widthChanged = lastHudWidth !== targetWidth;
+    if (!widthChanged && baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX && hudResizeTimer === null) {
       return;
     }
-    if (!immediate && hudResizeTimer !== null && Math.abs(targetHeight - pendingHudHeight) < HUD_RESIZE_EPSILON_PX) {
+    if (!immediate && hudResizeTimer !== null && pendingHudWidth === targetWidth && Math.abs(targetHeight - pendingHudHeight) < HUD_RESIZE_EPSILON_PX) {
       return;
     }
 
     pendingHudHeight = targetHeight;
+    pendingHudWidth = targetWidth;
     if (hudResizeTimer !== null) {
       clearTrackedTimeout(hudResizeTimer);
       hudResizeTimer = null;
     }
 
     if (immediate || lastHudHeight === 0) {
-      applyHudResize(targetHeight, root, { force: immediate });
+      applyHudResize(targetHeight, root, { force: immediate, targetWidth });
       return;
     }
 
     hudResizeTimer = scheduleTimeout(() => {
       hudResizeTimer = null;
       const latestHeight = pendingHudHeight;
-      if (lastHudHeight > 0 && Math.abs(latestHeight - lastHudHeight) < HUD_RESIZE_EPSILON_PX) {
+      const latestWidth = pendingHudWidth;
+      if (lastHudHeight > 0 && lastHudWidth === latestWidth && Math.abs(latestHeight - lastHudHeight) < HUD_RESIZE_EPSILON_PX) {
         return;
       }
-      applyHudResize(latestHeight, root);
+      applyHudResize(latestHeight, root, { targetWidth: latestWidth });
     }, HUD_RESIZE_DEBOUNCE_MS);
   }
 
@@ -1060,6 +1076,25 @@ export async function activate(ctx) {
       return true;
     } catch (cause) {
       if (disposed) return false;
+      if (silentFallback && !persist) {
+        await new Promise(resolve => {
+          const timer = scheduleTimeout(resolve, 400);
+          if (timer === null) resolve();
+        });
+        if (disposed) return false;
+        try {
+          await ctx.ui.openHud();
+          if (disposed) return false;
+          state.nativeHudOpen = true;
+          saveHudGuardAlerts(state.guardAlerts);
+          restoreGuardAlerts();
+          closeFloatingHud(false);
+          notifyRender();
+          return true;
+        } catch {
+          if (disposed) return false;
+        }
+      }
       state.nativeHudOpen = false;
       openFloatingHud(persist);
       if (!silentFallback) {
@@ -1333,21 +1368,30 @@ export async function activate(ctx) {
     }
   }
   if (typeof globalThis.addEventListener === "function" && !isCurrentWindowHud()) {
+    let pageUnloading = false;
+    const onUnload = () => {
+      pageUnloading = true;
+    };
     const onHudState = event => {
       if (disposed) return;
       const detail = event?.detail;
       if (!detail || typeof detail !== "object") return;
       if (detail.pluginId && detail.pluginId !== PLUGIN_ID) return;
       const nextOpen = Boolean(detail.open);
+      const isTeardown = detail.reason === "teardown" || detail.reason === "system";
       if (state.nativeHudOpen !== nextOpen) {
         state.nativeHudOpen = nextOpen;
         if (nextOpen) saveHudGuardAlerts(state.guardAlerts);
-        if (hudPrefsResolved) persistFloatingPrefs();
+        if (hudPrefsResolved && !pageUnloading && !(isTeardown && !nextOpen)) persistFloatingPrefs();
         notifyRender();
       }
     };
+    globalThis.addEventListener("beforeunload", onUnload);
+    globalThis.addEventListener("pagehide", onUnload);
     globalThis.addEventListener("ekd:hud-state", onHudState);
     trackCleanup(() => {
+      globalThis.removeEventListener?.("beforeunload", onUnload);
+      globalThis.removeEventListener?.("pagehide", onUnload);
       globalThis.removeEventListener?.("ekd:hud-state", onHudState);
     });
   }

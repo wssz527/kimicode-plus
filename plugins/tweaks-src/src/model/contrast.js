@@ -5,6 +5,18 @@ export const DARK_FOREGROUND = "#111827";
 export const LIGHT_SURFACE_HEX = "#ffffff";
 export const DARK_SURFACE_HEX = "#18181b";
 
+const MAX_CACHE = 512;
+const lumCache = new Map();
+const accentCache = new Map();
+
+function cacheSet(map, key, val) {
+  if (map.size >= MAX_CACHE) {
+    map.delete(map.keys().next().value);
+  }
+  map.set(key, val);
+  return val;
+}
+
 export function sanitizeHex(raw) {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
@@ -12,42 +24,29 @@ export function sanitizeHex(raw) {
 }
 
 export function inspectHexInput(raw) {
-  if (raw == null) {
-    return { status: "empty", valid: false, normalized: "", reason: "" };
-  }
+  if (raw == null) return { status: "empty", valid: false, normalized: "", reason: "" };
   const trimmed = String(raw).trim();
-  if (!trimmed) {
-    return { status: "empty", valid: false, normalized: "", reason: "" };
-  }
+  if (!trimmed) return { status: "empty", valid: false, normalized: "", reason: "" };
   if (HEX_COLOR_RE.test(trimmed)) {
     return { status: "valid", valid: true, normalized: trimmed.toLowerCase(), reason: "" };
   }
-  let reason = "请输入 # 开头的 6 位十六进制颜色代码（如 #1783ff）";
-  if (!trimmed.startsWith("#")) {
-    reason = "颜色代码需以 # 开头，例如 #1783ff";
-  } else if (trimmed.length < 7) {
-    reason = "颜色代码尚未输入完整，需要 # 加 6 位十六进制字符（如 #1783ff）";
-  } else if (trimmed.length > 7) {
-    reason = "颜色代码过长，请填写 # 加 6 位十六进制字符（如 #1783ff）";
-  } else {
-    reason = "颜色代码包含无效字符，仅支持 0-9 与 a-f（如 #1783ff）";
-  }
+  let reason = "颜色代码包含无效字符，仅支持 0-9 与 a-f（如 #1783ff）";
+  if (!trimmed.startsWith("#")) reason = "颜色代码需以 # 开头，例如 #1783ff";
+  else if (trimmed.length < 7) reason = "颜色代码尚未输入完整，需要 # 加 6 位十六进制字符（如 #1783ff）";
+  else if (trimmed.length > 7) reason = "颜色代码过长，请填写 # 加 6 位十六进制字符（如 #1783ff）";
   return { status: "invalid", valid: false, normalized: "", raw: trimmed, reason };
 }
 
 export function parseHexRgb(hex) {
   const clean = sanitizeHex(hex);
   if (!clean) return null;
-  const r = Number.parseInt(clean.slice(1, 3), 16);
-  const g = Number.parseInt(clean.slice(3, 5), 16);
-  const b = Number.parseInt(clean.slice(5, 7), 16);
-  if (!Number.isInteger(r) || !Number.isInteger(g) || !Number.isInteger(b)) return null;
-  return { r, g, b };
+  const n = Number.parseInt(clean.slice(1), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
 }
 
 export function rgbToHex(r, g, b) {
-  const toByte = (v) => Math.min(255, Math.max(0, Math.round(v))).toString(16).padStart(2, "0");
-  return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+  const clamp = (v) => Math.min(255, Math.max(0, Math.round(v))).toString(16).padStart(2, "0");
+  return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
 }
 
 export function rgbToHsl(r, g, b) {
@@ -60,10 +59,9 @@ export function rgbToHsl(r, g, b) {
   if (max === min) return { h: 0, s: 0, l };
   const d = max - min;
   const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h = 0;
-  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
-  else if (max === gn) h = (bn - rn) / d + 2;
-  else h = (rn - gn) / d + 4;
+  const h = max === rn
+    ? (gn - bn) / d + (gn < bn ? 6 : 0)
+    : (max === gn ? (bn - rn) / d + 2 : (rn - gn) / d + 4);
   return { h: h * 60, s, l };
 }
 
@@ -74,28 +72,13 @@ export function hslToRgb(h, s, l) {
   const c = (1 - Math.abs(2 * ln - 1)) * sn;
   const x = c * (1 - Math.abs(((hn / 60) % 2) - 1));
   const m = ln - c / 2;
-  let rn = 0;
-  let gn = 0;
-  let bn = 0;
-  if (hn < 60) {
-    rn = c;
-    gn = x;
-  } else if (hn < 120) {
-    rn = x;
-    gn = c;
-  } else if (hn < 180) {
-    gn = c;
-    bn = x;
-  } else if (hn < 240) {
-    gn = x;
-    bn = c;
-  } else if (hn < 300) {
-    rn = x;
-    bn = c;
-  } else {
-    rn = c;
-    bn = x;
-  }
+  let rn = 0, gn = 0, bn = 0;
+  if (hn < 60) { rn = c; gn = x; }
+  else if (hn < 120) { rn = x; gn = c; }
+  else if (hn < 180) { gn = c; bn = x; }
+  else if (hn < 240) { gn = x; bn = c; }
+  else if (hn < 300) { rn = x; bn = c; }
+  else { rn = c; bn = x; }
   return {
     r: Math.round((rn + m) * 255),
     g: Math.round((gn + m) * 255),
@@ -103,22 +86,41 @@ export function hslToRgb(h, s, l) {
   };
 }
 
+// Precomputed sRGB linearization lookup table for O(1) luminance calculation
+const LINEAR_LUT = (() => {
+  const lut = new Float64Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    const s = i / 255;
+    lut[i] = s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  }
+  return lut;
+})();
+
 export function relativeLuminance(r, g, b) {
-  const linear = (channel) => {
-    const s = Math.min(255, Math.max(0, channel)) / 255;
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  const ri = Math.min(255, Math.max(0, Math.round(r)));
+  const gi = Math.min(255, Math.max(0, Math.round(g)));
+  const bi = Math.min(255, Math.max(0, Math.round(b)));
+  return 0.2126 * LINEAR_LUT[ri] + 0.7152 * LINEAR_LUT[gi] + 0.0722 * LINEAR_LUT[bi];
+}
+
+function hexLuminance(hex) {
+  const clean = sanitizeHex(hex);
+  if (!clean) return -1;
+  const hit = lumCache.get(clean);
+  if (hit !== undefined) return hit;
+  const n = Number.parseInt(clean.slice(1), 16);
+  const lum = 0.2126 * LINEAR_LUT[(n >> 16) & 255]
+    + 0.7152 * LINEAR_LUT[(n >> 8) & 255]
+    + 0.0722 * LINEAR_LUT[n & 255];
+  return cacheSet(lumCache, clean, lum);
 }
 
 export function contrastRatio(hexA, hexB) {
-  const a = parseHexRgb(hexA);
-  const b = parseHexRgb(hexB);
-  if (!a || !b) return 1;
-  const lumA = relativeLuminance(a.r, a.g, a.b);
-  const lumB = relativeLuminance(b.r, b.g, b.b);
-  const lighter = Math.max(lumA, lumB);
-  const darker = Math.min(lumA, lumB);
+  const lumA = hexLuminance(hexA);
+  const lumB = hexLuminance(hexB);
+  if (lumA < 0 || lumB < 0) return 1;
+  const lighter = lumA >= lumB ? lumA : lumB;
+  const darker = lumA >= lumB ? lumB : lumA;
   return (lighter + 0.05) / (darker + 0.05);
 }
 
@@ -144,26 +146,23 @@ export function pickAccessibleForeground(bgHex, candidates = [LIGHT_FOREGROUND, 
 export function ensureAccessibleAccent(hex, { minRatio = WCAG_AA_NORMAL, candidates = [LIGHT_FOREGROUND, DARK_FOREGROUND] } = {}) {
   const clean = sanitizeHex(hex);
   if (!clean) return null;
+  const isDefaultCall = minRatio === WCAG_AA_NORMAL
+    && candidates.length === 2
+    && candidates[0] === LIGHT_FOREGROUND
+    && candidates[1] === DARK_FOREGROUND;
+  if (isDefaultCall && accentCache.has(clean)) {
+    return accentCache.get(clean);
+  }
+
   const direct = pickAccessibleForeground(clean, candidates, minRatio);
   if (direct.passesAA) {
-    return {
-      accent: clean,
-      onAccent: direct.color,
-      ratio: direct.ratio,
-      passesAA: true,
-      adjusted: false,
-    };
+    const res = { accent: clean, onAccent: direct.color, ratio: direct.ratio, passesAA: true, adjusted: false };
+    return isDefaultCall ? cacheSet(accentCache, clean, res) : res;
   }
 
   const rgb = parseHexRgb(clean);
   const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
-  let best = {
-    accent: clean,
-    onAccent: direct.color,
-    ratio: direct.ratio,
-    passesAA: false,
-    adjusted: false,
-  };
+  let best = { accent: clean, onAccent: direct.color, ratio: direct.ratio, passesAA: false, adjusted: false };
 
   for (let step = 1; step <= 45; step += 1) {
     const delta = step * 0.015;
@@ -172,47 +171,34 @@ export function ensureAccessibleAccent(hex, { minRatio = WCAG_AA_NORMAL, candida
       const nextHex = rgbToHex(nextRgb.r, nextRgb.g, nextRgb.b);
       const pick = pickAccessibleForeground(nextHex, candidates, minRatio);
       if (pick.passesAA) {
-        return {
-          accent: nextHex,
-          onAccent: pick.color,
-          ratio: pick.ratio,
-          passesAA: true,
-          adjusted: nextHex !== clean,
-        };
+        const res = { accent: nextHex, onAccent: pick.color, ratio: pick.ratio, passesAA: true, adjusted: nextHex !== clean };
+        return isDefaultCall ? cacheSet(accentCache, clean, res) : res;
       }
       if (pick.ratio > best.ratio) {
-        best = {
-          accent: nextHex,
-          onAccent: pick.color,
-          ratio: pick.ratio,
-          passesAA: false,
-          adjusted: nextHex !== clean,
-        };
+        best = { accent: nextHex, onAccent: pick.color, ratio: pick.ratio, passesAA: false, adjusted: nextHex !== clean };
       }
     }
   }
-  return best;
+  return isDefaultCall ? cacheSet(accentCache, clean, best) : best;
 }
 
-export function ensureAccessibleForForeground(bgHex, fgHex, minRatio = WCAG_AA_NORMAL) {
-  const cleanBg = sanitizeHex(bgHex);
-  const cleanFg = sanitizeHex(fgHex);
-  if (!cleanBg || !cleanFg) return cleanBg || bgHex;
-  if (contrastRatio(cleanBg, cleanFg) >= minRatio) return cleanBg;
-  const bgRgb = parseHexRgb(cleanBg);
-  const fgRgb = parseHexRgb(cleanFg);
-  if (!bgRgb || !fgRgb) return cleanBg;
-  const hsl = rgbToHsl(bgRgb.r, bgRgb.g, bgRgb.b);
-  const fgLum = relativeLuminance(fgRgb.r, fgRgb.g, fgRgb.b);
-  const direction = fgLum > 0.5 ? -1 : 1;
+function searchLightnessForContrast(sourceHex, againstHex, minRatio, { steps, stepSize, minL, maxL }) {
+  const clean = sanitizeHex(sourceHex);
+  const cleanAgainst = sanitizeHex(againstHex);
+  if (!clean || !cleanAgainst) return clean || sourceHex;
+  if (contrastRatio(clean, cleanAgainst) >= minRatio) return clean;
+  const rgb = parseHexRgb(clean);
+  const againstLum = hexLuminance(cleanAgainst);
+  const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
+  const direction = againstLum > 0.5 ? -1 : 1;
 
-  let bestHex = cleanBg;
-  let bestRatio = contrastRatio(cleanBg, cleanFg);
-  for (let step = 1; step <= 95; step += 1) {
-    const nextL = Math.min(0.97, Math.max(0.03, hsl.l + direction * step * 0.01));
+  let bestHex = clean;
+  let bestRatio = contrastRatio(clean, cleanAgainst);
+  for (let step = 1; step <= steps; step += 1) {
+    const nextL = Math.min(maxL, Math.max(minL, hsl.l + direction * step * stepSize));
     const nextRgb = hslToRgb(hsl.h, hsl.s, nextL);
     const nextHex = rgbToHex(nextRgb.r, nextRgb.g, nextRgb.b);
-    const ratio = contrastRatio(nextHex, cleanFg);
+    const ratio = contrastRatio(nextHex, cleanAgainst);
     if (ratio >= minRatio) return nextHex;
     if (ratio > bestRatio) {
       bestRatio = ratio;
@@ -220,31 +206,45 @@ export function ensureAccessibleForForeground(bgHex, fgHex, minRatio = WCAG_AA_N
     }
   }
   return bestHex;
+}
+
+export function ensureAccessibleForForeground(bgHex, fgHex, minRatio = WCAG_AA_NORMAL) {
+  return searchLightnessForContrast(bgHex, fgHex, minRatio, { steps: 95, stepSize: 0.01, minL: 0.03, maxL: 0.97 });
 }
 
 export function ensureAccessibleInk(hex, surfaceHex, minRatio = WCAG_AA_NORMAL) {
   const clean = sanitizeHex(hex);
   if (!clean) return clean;
-  if (contrastRatio(clean, surfaceHex) >= minRatio) return clean;
-  const rgb = parseHexRgb(clean);
-  const surfaceRgb = parseHexRgb(surfaceHex);
-  if (!rgb || !surfaceRgb) return clean;
-  const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
-  const surfaceLum = relativeLuminance(surfaceRgb.r, surfaceRgb.g, surfaceRgb.b);
-  const direction = surfaceLum > 0.5 ? -1 : 1;
+  return searchLightnessForContrast(clean, surfaceHex, minRatio, { steps: 60, stepSize: 0.015, minL: 0.08, maxL: 0.94 });
+}
 
-  let bestHex = clean;
-  let bestRatio = contrastRatio(clean, surfaceHex);
-  for (let step = 1; step <= 60; step += 1) {
-    const nextL = Math.min(0.94, Math.max(0.08, hsl.l + direction * step * 0.015));
-    const nextRgb = hslToRgb(hsl.h, hsl.s, nextL);
-    const nextHex = rgbToHex(nextRgb.r, nextRgb.g, nextRgb.b);
-    const ratio = contrastRatio(nextHex, surfaceHex);
-    if (ratio >= minRatio) return nextHex;
-    if (ratio > bestRatio) {
-      bestRatio = ratio;
-      bestHex = nextHex;
-    }
-  }
-  return bestHex;
+export function mixHex(hexA, hexB, weightA = 0.5) {
+  const a = parseHexRgb(hexA);
+  const b = parseHexRgb(hexB);
+  if (!a && !b) return "#808080";
+  if (!a) return sanitizeHex(hexB) || "#808080";
+  if (!b) return sanitizeHex(hexA) || "#808080";
+  const w = Math.min(1, Math.max(0, Number.isFinite(weightA) ? weightA : 0.5));
+  return rgbToHex(a.r * w + b.r * (1 - w), a.g * w + b.g * (1 - w), a.b * w + b.b * (1 - w));
+}
+
+export function hexToRgba(hex, alpha = 1) {
+  const rgb = parseHexRgb(hex);
+  const a = Math.min(1, Math.max(0, Number.isFinite(alpha) ? alpha : 1));
+  if (!rgb) return `rgba(128, 128, 128, ${Number(a.toFixed(3))})`;
+  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${Number(a.toFixed(3))})`;
+}
+
+export function isLightColor(hex) {
+  return hexLuminance(hex) >= 0.42;
+}
+
+export function shiftHexLightness(hex, deltaL = 0, saturationScale = 1) {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return sanitizeHex(hex) || "#808080";
+  const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
+  const nextL = Math.min(0.98, Math.max(0.03, hsl.l + deltaL));
+  const nextS = Math.min(1, Math.max(0, hsl.s * saturationScale));
+  const out = hslToRgb(hsl.h, nextS, nextL);
+  return rgbToHex(out.r, out.g, out.b);
 }

@@ -1,37 +1,48 @@
-# 外观微调构建源树
+# 外观与皮肤构建源树
 
-`kimicode-plus.tweaks` 1.0.3 使用 `apiVersion: 2` 和默认 `inline` 模式，是按需签名安装的官方扩展，支持独立签名热更新。发布包见 [外观微调](../tweaks/AGENTS.md)。本目录与发布包由 Tweaks 所有者维护，目录元数据与内容摘要交由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
+`kimicode-plus.tweaks` 2.0.0 使用 `apiVersion: 2` 和默认 `inline` 模式，是按需签名安装的官方扩展，支持独立签名热更新。发布包见 [外观与皮肤](../tweaks/AGENTS.md)。本目录与发布包由 Tweaks 所有者维护，目录元数据与内容摘要交由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
 
 ## 模块布局
 
 | 位置 | 职责 |
 | --- | --- |
-| `src/model/contrast.js` | Hex 校验与输入诊断、sRGB 相对亮度、WCAG 2.1 对比度计算、前景选色与明度自动保底 |
-| `src/model/palette.js` | 五套预设与自定义强调色在浅/深主题下的 WCAG AA 达标色板生成 |
-| `src/model/css-plan.js` | 配置归一化、非法色值回退、`density`/`compactDensity` 优先级裁决、四类内容字号与受控名空间 CSS 生成 |
-| `src/services/settings-store.js` | `storage` 事件键名过滤与插件存储读取 |
-| `src/services/host-style.js` | `style[data-ekdp-tweaks="1"]` 节点重建校验、宿主表面命中探测、侧栏安全检查及与 Monitor 的共享所有权管理 |
-| `src/state/activation.js` | 激活生命周期、微任务合并存储重载、窄范围侧栏 `MutationObserver`、`document.hidden` 延期补检与卸载零残留 |
-| `src/ui/settings-preview.js` | 三秒上手并排对比预览、预览/已保存态区分、非法色值内联提示与重置、Monitor 冲突提示、表单缺失安全降级 |
-| `src/styles/{density,typography,sidebar,preview}.css` | 间距、标题/表格字号、侧栏避让及预览卡作用域样式 |
-| `src/entry/renderer.js` | 打包入口，导出 `activate`、`renderSettings` 及纯规则/探测辅助函数 |
+| `src/utils/encoding.js` | 共享 UTF-8 / Base64 / Base64URL 编解码与字节格式化 |
+| `src/utils/dom.js` | 共享安全 DOM 查询、声明式元素构建、CSS 变量读写、剪贴板与下载辅助 |
+| `src/model/contrast.js` | Hex 校验、LUT 查表 sRGB 相对亮度、WCAG 2.1 对比度、前景选色、明度保底与混色辅助 |
+| `src/model/palette.js` | 五套原有强调色预设与自定义强调色 WCAG AA 色板生成（含缓存） |
+| `src/model/css-plan.js` | 10 项微调配置归一化、`density`/`compactDensity` 优先级裁决与记忆化组合样式表编排 |
+| `src/model/skin-schema.js` | 皮肤清单元数据 v1、情绪色板预设、种子色派生及 `kimi-skin-v1:` / `codex-theme-v1:` / VS Code JSONC / Base16 / Base24 全格式解析与 AI 造皮提示词 |
+| `src/model/skin-presets.js` | 10 套精修内置皮肤（5 套轻量护眼 + 5 套氛围高定） |
+| `src/model/css-sanitizer.js` | 高级自定义 CSS 静态清洗（记忆化缓存、拦截 `@import`/脚本/外链、解析 `asset://`、括号配平）与防锁死护栏 |
+| `src/model/skin-css.js` | 双轨样式编译器：冷路径结构样式表 LRU 缓存 + 热路径 `--ekds-*` 变量表（滚动容器严禁 `backdrop-filter`） |
+| `src/model/zip-writer.js` | 零依赖标准 STORE ZIP 编码器，用于导出 `.kimi-skin.zip` |
+| `src/services/settings-store.js` | 原 10 项微调读写、原子 `skin.state` 与分键 `skin.pack.<id>` 持久化、`storage` 事件过滤 |
+| `src/services/host-style.js` | 样式节点重建校验、Monitor 侧栏共享所有权、O(1) 引用缓存语义锚点、热变量 diff 写入与零残留清理 |
+| `src/services/image-palette.js` | 本地 Canvas 像素量化取色与明暗判定，实现「一图生皮」 |
+| `src/services/blob-assets.js` | `storage:blob` 素材上传、`blob:` URL 引用计数缓存与按需回收、`.kimi-skin.zip` 导入回滚与打包导出、孤儿清理 |
+| `src/services/sound-engine.js` | Web Audio 合成提示音（复古 2009 / 柔和风铃）与自定义音频播放 |
+| `src/state/activation.js` | 统一激活状态机、rAF 热变量调度、流式输出首行过滤锚点观察器、单调序号并发防竞态与零残留卸载 |
+| `src/ui/settings-preview.js` | 原设置页并排对比预览与「打开皮肤工坊」快捷条 |
+| `src/ui/controls.js` | 工作室与排版抽屉复用的表单控件辅助 |
+| `src/ui/skin-thumb.js` | O(1) 就地样式更新的皮肤缩略图组件 |
+| `src/ui/studio-panel.js` | 右侧面板「外观与皮肤」壳层（紧凑顶栏、视图路由、整页拖放与提示条） |
+| `src/ui/views/{gallery,studio,import,layout}-view.js` | 持久化 DOM 子视图：换肤画廊 / 三步皮肤工作室 / 导入与共创 / 阅读与排版抽屉 |
+| `src/ui/floating-layer.js` | 背景壁纸容器、纯 CSS GPU 粒子动效层（零 `<canvas>`）、立绘挂件与可折叠快捷换肤钮 |
+| `src/styles/{density,typography,sidebar,preview,studio,floating}.css` | 局部作用域样式表 |
+| `src/entry/renderer.js` | 打包入口，导出 `activate`、`renderSettings` 及全部纯规则辅助函数 |
 | `build/bundle.mjs` | 复用 `web/node_modules/esbuild` 原子输出自包含 `plugins/tweaks/renderer.js` 并支持 `--check` 逐字节校验 |
 
 ## 运行契约与不变量
 
-- 声明能力保持 `["ui:settings", "storage"]`，无核心业务动作与跨插件命令，`minCoreVersion: "0.2.15"`。
-- 宿主样式挂载在 `document.head` 的 `style[data-ekdp-tweaks="1"]`，全默认配置下 `textContent === ""`，停用后移除样式节点、清理 `ekdp-tweaks-sidebar-tidy` 类并仅从 `data-ekdp-sidebar-tidy-owners` 移除 `"tweaks"`（不破坏 Monitor 的 `ksb-sidebar-tidy`）。
-- 间距优先级：显式 `density: "airy" | "compact"` 优先于旧布尔开关 `compactDensity`；仅当 `density === "default"` 且 `compactDensity === true` 时应用兼容紧凑规则，不产生互相覆盖的 `gap`/`padding`/`line-height`。
-- `storage` 事件若 `event.key == null`（含 `new Event("storage")` 与 `storage.clear()`）触发微任务合并重载；非本插件键名直接忽略。
-- 预览卡自身样式通过 `<style data-ekdp-tweaks-preview="1">` 作用域内嵌于 `.ekdp-tweaks-preview` 节点，不污染宿主 `document.head`。
+- 声明能力为 `["ui:settings", "ui:entry", "ui:right-panel", "ui:floating", "sessions:read", "storage", "storage:blob", "commands"]`，`minCoreVersion: "0.2.15"`，零核心业务改动。
+- `official` 皮肤 + 全默认微调配置下，`style[data-ekdp-tweaks="1"]` 的 `textContent === ""`，不挂载壁纸底图与语义锚点属性；停用后清理全部样式、属性、观察器、定时器、音频上下文与 `blob:` URL。
+- 侧栏整理与 Monitor 维持 `ksb-sidebar-tidy` / `data-ekdp-sidebar-tidy-owners` 共享所有权；悬浮层 `z-index: 9010` 始终位于桌面宠物 `9020` 下方。
 
 ## 构建与独立验证
-
-从仓库根目录运行构建与一致性校验（前置已执行 `cd web && npm ci`）：
 
 ```sh
 node plugins/tweaks-src/build/bundle.mjs
 node plugins/tweaks-src/build/bundle.mjs --check
+go test ./plugins -run '^TestOfficialCatalogMatchesCurrentPluginPackages$' -count=1
+(cd web && npm run test:build && node --test .test-build/web/tests/plugin-tweaks-v2.test.js && node --test --test-name-pattern='^tweaks ' .test-build/web/tests/plugin-pet-relay-cockpit.test.js)
 ```
-
-回归测试使用 `work/` 下的独立 tsconfig 继承 `web/tsconfig.test.json` 与独立 `outDir`，同时覆盖新增的 `web/tests/plugin-tweaks-v2.test.ts` 与既有 `web/tests/plugin-pet-relay-cockpit.test.ts` 的 `^tweaks ` 用例，验证完毕清理临时配置和构建输出。

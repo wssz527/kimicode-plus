@@ -66,11 +66,15 @@ export const NATIVE_RENDERER_STYLES = `
     .ekdp-main-pane{display:flex;flex:0 0 auto;flex-direction:column;min-width:0;min-height:0;background:var(--color-bg,light-dark(#fff,#121212))}
     .ekdp-main-splitter{flex:0 0 5px;cursor:col-resize;background:var(--color-line,#8884);opacity:.55;touch-action:none}
     .ekdp-main-splitter:hover,.ekdp-main-splitter:focus-visible,.ekdp-main-splitter.dragging{opacity:1;outline:none;background:var(--blue,#5b8def)}
-    #ekdp-floating-layer,.ekdp-floating-layer{--ekdp-z-banner:9100;--ekdp-z-widget:9300;--ekdp-z-modal:9500;position:fixed;inset:0;pointer-events:none;z-index:9000}
-    .ekdp-slot-floating{pointer-events:auto;z-index:var(--ekdp-z-banner,9100)}
-    .ekdp-slot-floating[data-ekdp-layer="banner"]{z-index:var(--ekdp-z-banner,9100)}
+    #ekdp-floating-layer,.ekdp-floating-layer{--ekdp-z-ambient:9010;--ekdp-z-shortcut:9060;--ekdp-z-banner:9150;--ekdp-z-widget:9300;--ekdp-z-popover:9420;--ekdp-z-modal:9550;position:fixed;inset:0;pointer-events:none;z-index:9000}
+    .ekdp-slot-floating{pointer-events:auto;z-index:var(--ekdp-z-banner,9150)}
+    .ekdp-slot-floating[data-ekdp-layer="ambient"]{pointer-events:none;z-index:var(--ekdp-z-ambient,9010)}
+    .ekdp-slot-floating[data-ekdp-layer="shortcut"]{z-index:var(--ekdp-z-shortcut,9060)}
+    .ekdp-slot-floating[data-ekdp-layer="banner"]{z-index:var(--ekdp-z-banner,9150)}
     .ekdp-slot-floating[data-ekdp-layer="widget"],.ekdp-slot-floating[data-ekdp-plugin="kimicode-plus.pet"]{z-index:var(--ekdp-z-widget,9300)}
-    .ekdp-slot-floating[data-ekdp-layer="modal"]{z-index:var(--ekdp-z-modal,9500)}
+    .ekdp-slot-floating[data-ekdp-layer="popover"]{z-index:var(--ekdp-z-popover,9420)}
+    .ekdp-slot-floating[data-ekdp-layer="modal"]{z-index:var(--ekdp-z-modal,9550)}
+    html:is([data-ekdp-main-page="1"],[data-ekdp-dialog-open="1"]) :is(.ekdp-slot-floating[data-ekdp-layer="shortcut"],[data-ekdp-chat-only="1"]){opacity:0!important;visibility:hidden!important;pointer-events:none!important}
     .ekdp-slot-composer-toolbar{display:inline-flex;flex-direction:row;align-items:center;gap:4px}
     .ekdp-slot-provider-form{display:block;width:100%;min-width:0;box-sizing:border-box}
     .ekdp-slot-account-menu{display:block;width:100%;min-width:0;box-sizing:border-box}
@@ -1632,6 +1636,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       pluginId: entry.pluginId,
       faultIdentity: entry.faultIdentity,
       open: async () => {
+        window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
         try {
           return await entry.definition.open();
         } catch (error) {
@@ -1651,6 +1656,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       pluginId: entry.pluginId,
       faultIdentity: entry.faultIdentity,
       open: async () => {
+        window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId: entry.pluginId } }));
         try {
           return await entry.definition.open();
         } catch (error) {
@@ -1676,6 +1682,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   function invokeEntryPlan(action: string): boolean {
     const plan = allEntryPlans().find(item => item.action === action);
     if (!plan) return false;
+    window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'overlay-entry', pluginId: plan.pluginId || '' } }));
     void Promise.resolve()
       .then(() => plan.open())
       .catch((error: any) => {
@@ -1864,6 +1871,21 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       syncSessionHeaderBound();
     }
     const composer = document.querySelector('.composer-card, .composer');
+    const mainPageActive = [...state.pluginMainAreas.values()].some(h => h.mode === 'page')
+      || Boolean(document.querySelector('.ekdp-main-split[data-ekdp-mode="page"]'));
+    const dialogOpen = Boolean(document.querySelector('.settings-dialog, [role="dialog"] .settings-region, dialog[open]'));
+    const docEl = document.documentElement;
+    if (docEl) {
+      const prevMain = docEl.dataset.ekdpMainPage === '1';
+      const prevDialog = docEl.dataset.ekdpDialogOpen === '1';
+      if (mainPageActive) docEl.dataset.ekdpMainPage = '1';
+      else delete docEl.dataset.ekdpMainPage;
+      if (dialogOpen) docEl.dataset.ekdpDialogOpen = '1';
+      else delete docEl.dataset.ekdpDialogOpen;
+      if ((!prevMain && mainPageActive) || (!prevDialog && dialogOpen)) {
+        window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: mainPageActive ? 'main-area' : 'dialog' } }));
+      }
+    }
     pluginHooks.syncPluginSettingsSlots(evaluation);
     scheduleContractReport([...evaluation.probes, composerStyleProbe(composer)], firstEvaluation || Boolean(module.findSettingsDialogParts(document)));
   }

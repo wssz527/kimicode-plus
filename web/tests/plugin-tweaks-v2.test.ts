@@ -21,6 +21,39 @@ interface TweaksPalette {
   dark: TweaksPaletteTokens;
 }
 
+interface SkinPaletteScheme {
+  bg: string;
+  sidebarBg: string;
+  surface: string;
+  surfaceRaised: string;
+  composerBg: string;
+  userBubbleBg: string;
+  text: string;
+  textMuted: string;
+  line: string;
+  accent: string;
+  accentHover: string;
+  onAccent: string;
+  contrastRatio: number;
+}
+
+interface SkinPack {
+  format: string;
+  schemaVersion: number;
+  id: string;
+  name: string;
+  subtitle: string;
+  tier: string;
+  builtin: boolean;
+  appearance: string;
+  palette: { light: SkinPaletteScheme; dark: SkinPaletteScheme };
+  material: Record<string, unknown>;
+  wallpaper: Record<string, unknown>;
+  ambient: Record<string, unknown>;
+  sound: Record<string, unknown>;
+  customCss: string;
+}
+
 const tweaks = (await import(tweaksUrl)) as {
   CONFIG_KEYS: readonly string[];
   DEFAULT_CONFIG: Record<string, unknown>;
@@ -31,6 +64,21 @@ const tweaks = (await import(tweaksUrl)) as {
   MONITOR_SIDEBAR_TIDY_CLASS: string;
   SIDEBAR_TIDY_OWNERS_ATTR: string;
   UPDATED_EVENT: string;
+  OFFICIAL_SKIN_ID: string;
+  SKIN_STATE_KEY: string;
+  SKIN_ACTIVE_ATTR: string;
+  SKIN_ID_ATTR: string;
+  SKIN_REGION_ATTR: string;
+  SKIN_ROUTE_ATTR: string;
+  SKIN_WALLPAPER_ATTR: string;
+  COMMAND_OPEN: string;
+  COMMAND_RESET: string;
+  COMMAND_CYCLE: string;
+  COMMAND_TOGGLE_SWITCHER: string;
+  BUILTIN_SKINS: readonly SkinPack[];
+  SIMPLE_SKIN_PRESETS: readonly SkinPack[];
+  SHOWCASE_SKIN_PRESETS: readonly SkinPack[];
+  ANTI_LOCKOUT_CSS: string;
   contrastRatio(a: string, b: string): number;
   pickAccessibleForeground(bg: string): { color: string; ratio: number; passesAA: boolean };
   ensureAccessibleAccent(hex: string): { accent: string; onAccent: string; ratio: number; passesAA: boolean; adjusted: boolean } | null;
@@ -44,6 +92,43 @@ const tweaks = (await import(tweaksUrl)) as {
     lineHeight: string | null;
   };
   buildStylesheet(config: Record<string, unknown>): string;
+  buildCompositeStylesheet(input: {
+    tweaksConfig?: Record<string, unknown>;
+    skin?: SkinPack | null;
+    preferences?: Record<string, unknown> | null;
+    assetUrls?: Map<string, string> | Record<string, string> | null;
+    useHotVarDefaults?: boolean;
+  }): {
+    css: string;
+    skinActive: boolean;
+    wallpaperActive: boolean;
+    sanitizedCustomCss: { css: string; warnings: string[]; blockedCount: number; truncated: boolean };
+    hotVars?: Record<string, string> | null;
+  };
+  clearStylesheetCache(): void;
+  getSkinStylesheetCacheStats(): { size: number; hits: number; misses: number };
+  getAnchorProbeStats(): { queries: number };
+  resetAnchorProbeStats(): void;
+  syncSemanticAnchors(doc: unknown, opts?: { enabled?: boolean }): { route: string; regions: Array<{ key: string; matched: boolean }> };
+  cloneSkin(skin: SkinPack): SkinPack;
+  sanitizeCustomCss(
+    rawCss: string,
+    opts?: { assetUrls?: Map<string, string> | Record<string, string> | null; maxBytes?: number },
+  ): { css: string; warnings: string[]; blockedCount: number; truncated: boolean };
+  encodeSkinShareCode(skin: SkinPack): string;
+  decodeSkinShareCode(raw: string): { ok: true; source: string; skin: SkinPack } | { ok: false; error: string };
+  extractPaletteFromPixels(
+    rgbaData: Uint8Array | Uint8ClampedArray,
+    width: number,
+    height: number,
+  ): { scheme: "light" | "dark"; avgLuminance: number; dominantHex: string; accentHex: string };
+  buildSkinFromExtractedColors(input: {
+    name?: string;
+    blobId?: string;
+    assetName?: string;
+    extracted: { scheme: "light" | "dark"; dominantHex: string; accentHex: string };
+  }): SkinPack;
+  buildZipArchive(entries: Array<{ name: string; data: string | Uint8Array }>): Uint8Array;
   detectHostSurfaceSupport(doc: unknown): {
     chatMain: boolean;
     chatMessages: boolean;
@@ -56,7 +141,7 @@ const tweaks = (await import(tweaksUrl)) as {
     missingReasons: Record<string, string>;
   };
   isRelevantStorageEvent(event: unknown): boolean;
-  activate(ctx: unknown): Promise<{ status: string; dispose(): void }>;
+  activate(ctx: unknown): Promise<{ status: string; dispose(): void; runtime?: Record<string, unknown> }>;
   renderSettings(ctx: unknown, element: FakeElement): void | (() => void);
 };
 
@@ -69,6 +154,13 @@ class TweaksTestDocument extends FakeDocument {
     this.head.ownerDocument = this;
     this.body.ownerDocument = this;
     this.documentElement.ownerDocument = this;
+  }
+
+  createTextNode(text: string): FakeElement {
+    const node = new FakeElement("#text");
+    node.textContent = String(text);
+    node.ownerDocument = this;
+    return node;
   }
 }
 
@@ -430,8 +522,9 @@ test("P2-09: filters unrelated storage events, coalesces bursts, narrows Mutatio
     },
   });
 
-  // Initial load calls storage.get once per CONFIG_KEY (10 keys)
-  assert.equal(getCalls, tweaks.CONFIG_KEYS.length);
+  // Initial load calls storage.get once per CONFIG_KEY (10 keys) + 1 atomic skin state key
+  const expectedPerReload = tweaks.CONFIG_KEYS.length + 1;
+  assert.equal(getCalls, expectedPerReload);
   // While hidden, tidyHeaderSafe must NOT measure getBoundingClientRect
   assert.equal(rectCalls, 0, "no layout measurement while document is hidden");
 
@@ -446,11 +539,12 @@ test("P2-09: filters unrelated storage events, coalesces bursts, narrows Mutatio
   assert.equal(tweaks.isRelevantStorageEvent({ key: "unrelated-key" }), false);
   assert.equal(tweaks.isRelevantStorageEvent({ key: null }), true);
   assert.equal(tweaks.isRelevantStorageEvent({ key: "bodyFontScale" }), true);
+  assert.equal(tweaks.isRelevantStorageEvent({ key: tweaks.SKIN_STATE_KEY }), true);
 
   const unrelatedEvent = Object.assign(new Event("storage"), { key: "unrelated-key" });
   globalThis.dispatchEvent(unrelatedEvent);
   await setImmediate();
-  assert.equal(getCalls, tweaks.CONFIG_KEYS.length, "unrelated storage key must trigger zero reads");
+  assert.equal(getCalls, expectedPerReload, "unrelated storage key must trigger zero reads");
 
   // Burst of 3 relevant storage events coalesces into a single reload
   storage.set("density", "airy");
@@ -458,7 +552,7 @@ test("P2-09: filters unrelated storage events, coalesces bursts, narrows Mutatio
   globalThis.dispatchEvent(Object.assign(new Event("storage"), { key: "bodyFontScale" }));
   globalThis.dispatchEvent(new Event("storage"));
   await setImmediate();
-  assert.equal(getCalls, tweaks.CONFIG_KEYS.length * 2, "3 synchronous relevant storage events coalesce into 1 reload");
+  assert.equal(getCalls, expectedPerReload * 2, "3 synchronous relevant storage events coalesce into 1 reload");
 
   // Restore visibility -> deferred measurement runs and blocks tidy because extra control is visible
   doc.hidden = false;
@@ -862,4 +956,712 @@ test("Final audit P1-3: clicking host save button (preventDefault + sync disable
   assert.match(style.textContent, /1\.15/);
 
   cleanup?.();
+});
+
+test("Skin 2.0 presets: 5 simple + 5 showcase skins satisfy WCAG AA contrast and official outputs zero CSS", () => {
+  assert.equal(tweaks.SIMPLE_SKIN_PRESETS.length, 5);
+  assert.equal(tweaks.SHOWCASE_SKIN_PRESETS.length, 5);
+  assert.equal(tweaks.BUILTIN_SKINS.length, 10);
+
+  const official = tweaks.BUILTIN_SKINS.find((s) => s.id === tweaks.OFFICIAL_SKIN_ID);
+  assert.ok(official, "official preset exists");
+
+  const officialRes = tweaks.buildCompositeStylesheet({
+    tweaksConfig: tweaks.DEFAULT_CONFIG,
+    skin: official,
+  });
+  assert.equal(officialRes.skinActive, false);
+  assert.equal(officialRes.wallpaperActive, false);
+  assert.equal(officialRes.css, "");
+
+  for (const skin of tweaks.BUILTIN_SKINS) {
+    for (const scheme of ["light", "dark"] as const) {
+      const p = skin.palette[scheme];
+      assert.ok(tweaks.contrastRatio(p.text, p.bg) >= 4.5, `${skin.id} ${scheme} text/bg >= 4.5`);
+      assert.ok(tweaks.contrastRatio(p.accent, p.onAccent) >= 4.5, `${skin.id} ${scheme} accent/onAccent >= 4.5`);
+      assert.ok(tweaks.contrastRatio(p.accentHover, p.onAccent) >= 4.5, `${skin.id} ${scheme} hover/onAccent >= 4.5`);
+      assert.ok(p.contrastRatio >= 4.5, `${skin.id} ${scheme} recorded contrastRatio >= 4.5`);
+    }
+  }
+});
+
+test("Skin 2.0 L1-L4 composite CSS: respects accent override, wallpaper reading plate, and bans backdrop-filter on .a-msg", () => {
+  const dream = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "dream-glass")!;
+  assert.ok(dream);
+
+  const skinAccentRes = tweaks.buildCompositeStylesheet({
+    tweaksConfig: { ...tweaks.DEFAULT_CONFIG, accentPreset: "coral", widescreen: true, chatMaxWidth: 1280 },
+    skin: dream,
+    preferences: { accentOverrideMode: "skin" },
+  });
+  assert.equal(skinAccentRes.skinActive, true);
+  assert.equal(skinAccentRes.wallpaperActive, true);
+  assert.match(skinAccentRes.css, /--color-bg:/);
+  assert.match(skinAccentRes.css, /--ekdp-tweaks-chat-max-width:\s*1280px/);
+  assert.match(skinAccentRes.css, /--p-content-max:\s*min\(var\(--ekdp-tweaks-chat-max-width\), 100%\)/);
+  assert.match(skinAccentRes.css, /--read-max:\s*min\(var\(--ekdp-tweaks-chat-max-width\), 100%\)/);
+  assert.doesNotMatch(skinAccentRes.css, /--ekdp-tweaks-accent:/, "skin mode does not let tweaks accent overwrite skin");
+
+  const tweaksAccentRes = tweaks.buildCompositeStylesheet({
+    tweaksConfig: { ...tweaks.DEFAULT_CONFIG, accentPreset: "coral" },
+    skin: dream,
+    preferences: { accentOverrideMode: "tweaks" },
+  });
+  assert.match(tweaksAccentRes.css, /--ekdp-tweaks-accent:/, "tweaks override mode layers personal accent over skin");
+
+  // Performance & anti-flicker invariant: never apply live backdrop-filter to
+  // streaming assistant messages (.a-msg) or full-height scrolling containers
+  // (aside.side / .pt-shell), which trigger macOS Metal/CoreAnimation flicker in Electron.
+  for (const skin of tweaks.BUILTIN_SKINS) {
+    const res = tweaks.buildCompositeStylesheet({ tweaksConfig: tweaks.DEFAULT_CONFIG, skin });
+    assert.doesNotMatch(
+      res.css,
+      /\.a-msg[^{]*\{[^}]*backdrop-filter/i,
+      `${skin.id} must not attach backdrop-filter directly to .a-msg`,
+    );
+    assert.doesNotMatch(
+      res.css,
+      /(aside\.side|\.pt-shell)[^{]*\{[^}]*backdrop-filter/i,
+      `${skin.id} must not attach backdrop-filter to scrolling sidebar/right-panel containers`,
+    );
+  }
+});
+
+test("Skin 2.0 L4 CSS sanitizer blocks dangerous rules/URLs, balances braces, resolves local blob assets, and appends anti-lockout", () => {
+  const assets = new Map<string, string>([
+    ["bg.webp", "blob:https://local.test/1111"],
+    ["bad.webp", "https://evil.example/leak.png"],
+  ]);
+  const hostile = [
+    '@import url("https://evil.example/a.css");',
+    '@charset "utf-8";',
+    "</style><script>alert(1)</script>",
+    '.box { background-image: url("https://evil.example/t.png"); color: expression(alert(1)); }',
+    '.ok { background-image: url("asset://bg.webp"); }',
+    '.spoof { background-image: url("asset://bad.webp"); }',
+    '.js { background: url("javascript:alert(1)"); }',
+    ".unclosed { color: red;",
+  ].join("\n");
+
+  const out = tweaks.sanitizeCustomCss(hostile, { assetUrls: assets });
+  assert.ok(out.blockedCount >= 5, `expected >= 5 blocked items, got ${out.blockedCount}`);
+  assert.ok(out.warnings.length >= 3);
+  assert.doesNotMatch(out.css, /@import/i);
+  assert.doesNotMatch(out.css, /<script/i);
+  assert.doesNotMatch(out.css, /https:\/\/evil\.example/i);
+  assert.doesNotMatch(out.css, /javascript:/i);
+  assert.doesNotMatch(out.css, /expression\s*\(/i);
+  assert.match(out.css, /url\("blob:https:\/\/local\.test\/1111"\)/);
+  assert.match(out.css, /\.spoof\s*\{\s*background-image:\s*none;/);
+
+  // Verify braces are balanced
+  const opens = (out.css.match(/\{/g) || []).length;
+  const closes = (out.css.match(/\}/g) || []).length;
+  assert.equal(opens, closes);
+
+  // Verify anti-lockout CSS is always appended when L4 customCss is present
+  const retro = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "retro-qq-2009")!;
+  const compiled = tweaks.buildCompositeStylesheet({ tweaksConfig: tweaks.DEFAULT_CONFIG, skin: retro });
+  assert.ok(compiled.css.includes('[data-ekdp-skin-safe-reset="1"]'));
+  assert.ok(tweaks.ANTI_LOCKOUT_CSS.includes('[data-ekdp-skin-studio="1"]'));
+});
+
+test("Skin 2.0 share codes: kimi-skin-v1 roundtrip and Codex codex-theme-v1 native import", () => {
+  const claude = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "claude-studio")!;
+  const shareCode = tweaks.encodeSkinShareCode(claude);
+  assert.ok(shareCode.startsWith("kimi-skin-v1:"));
+
+  const decoded = tweaks.decodeSkinShareCode(shareCode);
+  assert.equal(decoded.ok, true);
+  if (decoded.ok) {
+    assert.equal(decoded.source, "kimi-skin-v1");
+    assert.equal(decoded.skin.name, claude.name);
+    assert.equal(decoded.skin.builtin, false);
+    assert.equal(decoded.skin.palette.dark.accent, claude.palette.dark.accent);
+  }
+
+  const codexInput = 'codex-theme-v1:{"codeThemeId":"catppuccin-mocha","variant":"dark","theme":{"accent":"#cba6f7","ink":"#cdd6f4","surface":"#1e1e2e","contrast":65}}';
+  const codexDecoded = tweaks.decodeSkinShareCode(codexInput);
+  assert.equal(codexDecoded.ok, true);
+  if (codexDecoded.ok) {
+    assert.equal(codexDecoded.source, "codex-theme-v1");
+    assert.equal(codexDecoded.skin.appearance, "dark");
+    assert.equal(codexDecoded.skin.palette.dark.bg, "#1e1e2e");
+    assert.ok(tweaks.contrastRatio(codexDecoded.skin.palette.dark.text, codexDecoded.skin.palette.dark.bg) >= 4.5);
+    assert.ok(tweaks.contrastRatio(codexDecoded.skin.palette.dark.accent, codexDecoded.skin.palette.dark.onAccent) >= 4.5);
+  }
+
+  const invalid = tweaks.decodeSkinShareCode("not-a-valid-skin");
+  assert.equal(invalid.ok, false);
+});
+
+test("Skin 2.0 one-photo pixel quantization and standard STORE ZIP archive generation", () => {
+  // Light warm sky + vivid blue accent pixels
+  const lightPixels = new Uint8Array(10 * 10 * 4);
+  for (let i = 0; i < 100; i += 1) {
+    const off = i * 4;
+    if (i < 80) {
+      lightPixels[off] = 246;
+      lightPixels[off + 1] = 240;
+      lightPixels[off + 2] = 232;
+      lightPixels[off + 3] = 255;
+    } else {
+      lightPixels[off] = 24;
+      lightPixels[off + 1] = 118;
+      lightPixels[off + 2] = 238;
+      lightPixels[off + 3] = 255;
+    }
+  }
+  const lightExtracted = tweaks.extractPaletteFromPixels(lightPixels, 10, 10);
+  assert.equal(lightExtracted.scheme, "light");
+  assert.match(lightExtracted.accentHex, /^#[0-9a-f]{6}$/);
+
+  const generated = tweaks.buildSkinFromExtractedColors({
+    name: "sunset-sakura.webp",
+    blobId: "blob-1",
+    assetName: "wallpapers/sunset-sakura.webp",
+    extracted: lightExtracted,
+  });
+  assert.equal(generated.wallpaper.mode, "blob");
+  assert.equal(generated.wallpaper.blobId, "blob-1");
+  assert.equal(generated.material.readingPlate, true);
+  assert.ok(tweaks.contrastRatio(generated.palette.light.text, generated.palette.light.bg) >= 4.5);
+
+  // Dark scene pixels
+  const darkPixels = new Uint8Array(10 * 10 * 4);
+  for (let i = 0; i < 100; i += 1) {
+    const off = i * 4;
+    darkPixels[off] = 18;
+    darkPixels[off + 1] = 24;
+    darkPixels[off + 2] = 42;
+    darkPixels[off + 3] = 255;
+  }
+  const darkExtracted = tweaks.extractPaletteFromPixels(darkPixels, 10, 10);
+  assert.equal(darkExtracted.scheme, "dark");
+
+  // ZIP writer produces valid PK0304 local header, PK0102 central directory, PK0506 EOCD
+  const zipBytes = tweaks.buildZipArchive([
+    { name: "skin.json", data: JSON.stringify({ name: "测试皮肤" }) },
+    { name: "../escape/wallpaper.png", data: new Uint8Array([137, 80, 78, 71]) },
+  ]);
+  const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  assert.equal(view.getUint32(0, true), 0x04034b50, "ZIP local file header signature");
+  assert.equal(view.getUint32(zipBytes.length - 22, true), 0x06054b50, "ZIP EOCD signature");
+  assert.equal(view.getUint16(zipBytes.length - 12, true), 2, "ZIP entry count");
+  const asciiText = new TextDecoder().decode(zipBytes);
+  assert.ok(asciiText.includes("skin.json"));
+  assert.ok(asciiText.includes("escape/wallpaper.png"), "path traversal segments stripped");
+  assert.ok(!asciiText.includes("../"));
+});
+
+test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, renders studio panel, resets via command, and disposes cleanly", async (t) => {
+  const { doc } = installTestEnv(t, { withObserver: true });
+
+  // Mount representative official Kimi Code DOM skeleton (home screen)
+  const app = doc.createElement("div");
+  app.className = "app";
+  const side = doc.createElement("aside");
+  side.className = "side";
+  const chatMain = doc.createElement("main");
+  chatMain.className = "con chat-main";
+  const emptyComposer = doc.createElement("div");
+  emptyComposer.className = "empty-composer";
+  const composerCard = doc.createElement("div");
+  composerCard.className = "composer-card";
+  chatMain.append(emptyComposer, composerCard);
+  app.append(side, chatMain);
+  doc.body.append(app);
+
+  const storage = new Map<string, unknown>([
+    [tweaks.SKIN_STATE_KEY, { activeSkinId: "dream-glass", preferences: { quickSwitcherMode: "auto" }, customSkinIds: [] }],
+  ]);
+
+  let panelSpec: { title: string; render: (el: FakeElement) => (() => void) | void } | null = null;
+  let floatingRender: ((el: FakeElement) => (() => void) | void) | null = null;
+  const registeredCommands = new Map<string, () => Promise<unknown> | unknown>();
+  let entryAdded = false;
+
+  const instance = await tweaks.activate({
+    plugin: { surface: "main" },
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+      async delete(key: string) { storage.delete(key); },
+    },
+    rightPanel: {
+      mount(spec: { title: string; render: (el: FakeElement) => (() => void) | void }) {
+        panelSpec = spec;
+        return { open() {}, close() {}, dispose() {} };
+      },
+    },
+    entry: {
+      add() {
+        entryAdded = true;
+        return { dispose() { entryAdded = false; } };
+      },
+    },
+    ui: {
+      theme: () => ({ scheme: "dark" }),
+      onThemeChange: () => ({ dispose() {} }),
+      mount(_slot: string, render: (el: FakeElement) => (() => void) | void) {
+        floatingRender = render;
+        return { dispose() {} };
+      },
+    },
+    commands: {
+      async register(id: string, def: { title: string; run: () => Promise<unknown> | unknown }) {
+        registeredCommands.set(id, def.run);
+        return { dispose() { registeredCommands.delete(id); } };
+      },
+    },
+  });
+
+  // 1) Active skin applied with root attrs, wallpaper backdrop, semantic anchors & route=home
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_ACTIVE_ATTR), "1");
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_ID_ATTR), "dream-glass");
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_WALLPAPER_ATTR), "1");
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_ROUTE_ATTR), "home");
+  assert.equal(side.getAttribute(tweaks.SKIN_REGION_ATTR), "sidebar");
+  assert.equal(chatMain.getAttribute(tweaks.SKIN_REGION_ATTR), "chat-main");
+  assert.equal(composerCard.getAttribute(tweaks.SKIN_REGION_ATTR), "composer");
+  assert.ok(doc.body.querySelector('[data-ekdp-skin-backdrop="1"]'));
+  assert.equal(entryAdded, true);
+  assert.ok(registeredCommands.has(tweaks.COMMAND_OPEN));
+  assert.ok(registeredCommands.has(tweaks.COMMAND_RESET));
+  assert.ok(registeredCommands.has(tweaks.COMMAND_CYCLE));
+
+  // 2) Render rebuilt single-stage Studio Panel, check O(1) persistent cards & sub-views
+  assert.ok(panelSpec);
+  const panelHost = doc.createElement("div");
+  doc.body.append(panelHost);
+  const cleanupPanel = (panelSpec as { render: (el: FakeElement) => (() => void) | void }).render(panelHost);
+  assert.ok(panelHost.querySelector('[data-ekdp-skin-studio="1"]'));
+  assert.ok(panelHost.querySelector('[data-ekdp-skin-safe-reset="1"]'));
+  assert.ok(panelHost.querySelector('[data-ekdp-onboarding="1"]'));
+  const initialCards = panelHost.querySelectorAll('[data-skin-card]');
+  assert.equal(initialCards.length, 10, "gallery renders all 10 built-in skins");
+  const dreamCardBefore = panelHost.querySelector('[data-skin-card="dream-glass"]');
+  assert.ok(dreamCardBefore);
+
+  // Filter chips (全部 / 氛围高定 / 轻量护眼 / 我的皮肤 / 收藏)
+  const filterTabs = panelHost.querySelectorAll('[role="tab"]');
+  assert.equal(filterTabs.length, 5);
+  for (const tab of filterTabs) tab.click();
+  filterTabs[0]!.click();
+
+  // Open each sub-view (studio / import / layout) and verify view switching without errors
+  for (const viewId of ["studio", "import", "layout"]) {
+    const btn = panelHost.querySelector(`[data-ekdp-open-view="${viewId}"]`);
+    assert.ok(btn, `quick button opens ${viewId} view`);
+    btn.click();
+    assert.equal(panelHost.querySelector(`[data-ekdp-view="${viewId}"]`)?.hidden, false);
+  }
+
+  assert.ok(floatingRender);
+  const floatHost = doc.createElement("div");
+  doc.body.append(floatHost);
+  const cleanupFloat = (floatingRender as (el: FakeElement) => (() => void) | void)(floatHost);
+  assert.ok(floatHost.querySelector('[data-ekdp-skin-quick-switcher="1"]'));
+  assert.equal(floatHost.querySelector("canvas"), null, "ambient particles must use pure CSS GPU layers instead of 60fps fullscreen canvas");
+  const particlesHost = floatHost.querySelector('[data-ekdp-skin-particles="1"]');
+  assert.ok(particlesHost, "dream-glass mounts pure-CSS particle layer");
+  assert.ok((particlesHost?.children.length ?? 0) >= 6, "dream-glass populates deterministic stardust particles");
+
+  // Switching to codex-anime-stage (sakura) updates pure-CSS sakura particles AND preserves persistent card DOM identity
+  await (instance as { runtime?: { selectSkin: (id: string) => Promise<void> } }).runtime?.selectSkin("codex-anime-stage");
+  assert.equal(panelHost.querySelector('[data-skin-card="dream-glass"]'), dreamCardBefore, "switching skin must update cards in-place in O(1) without recreating DOM nodes");
+  assert.equal(floatHost.querySelector("canvas"), null);
+  assert.equal(particlesHost?.getAttribute("data-effect"), "sakura");
+  assert.ok((particlesHost?.children.length ?? 0) >= 6, "codex-anime-stage populates deterministic sakura particles");
+
+  // 3) COMMAND_RESET restores official skin & clears semantic anchors, wallpaper backdrop, and stylesheet content
+  await registeredCommands.get(tweaks.COMMAND_RESET)!();
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_ACTIVE_ATTR), null);
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_ID_ATTR), null);
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_ROUTE_ATTR), null);
+  assert.equal(side.getAttribute(tweaks.SKIN_REGION_ATTR), null);
+  assert.equal(doc.body.querySelector('[data-ekdp-skin-backdrop="1"]'), null);
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent, "");
+
+  // 4) Cleanup & dispose leave zero residue
+  cleanupPanel?.();
+  cleanupFloat?.();
+  instance.dispose();
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), null);
+  assert.equal(FakeObserver.live.length, 0);
+  assert.equal(registeredCommands.size, 0);
+  assert.equal(entryAdded, false);
+});
+
+test("Skin 2.0 multi-ecosystem import: VS Code JSONC, Base16 YAML, Base24 JSON, and Codex themes auto-convert with AA contrast", () => {
+  // 1) VS Code JSONC theme with comments & trailing commas
+  const vsCodeJsonc = `{
+    // Tokyo Night inspired sample
+    "name": "Tokyo Night Storm",
+    "type": "dark",
+    "colors": {
+      "editor.background": "#1a1b26",
+      "editor.foreground": "#c0caf5",
+      "sideBar.background": "#16161e",
+      "button.background": "#7aa2f7",
+      "input.background": "#1f2335",
+      "panel.border": "#292e42",
+    },
+    "tokenColors": [
+      { "scope": "string", "settings": { "foreground": "#9ece6a" } },
+      { "scope": ["keyword", "storage.type"], "settings": { "foreground": "#bb9af7" } },
+    ]
+  }`;
+  const vsRes = tweaks.decodeSkinShareCode(vsCodeJsonc);
+  assert.equal(vsRes.ok, true);
+  if (vsRes.ok) {
+    assert.equal(vsRes.source, "vscode-theme");
+    assert.equal(vsRes.skin.appearance, "dark");
+    assert.equal(vsRes.skin.palette.dark.bg, "#1a1b26");
+    assert.ok(tweaks.contrastRatio(vsRes.skin.palette.dark.text, vsRes.skin.palette.dark.bg) >= 4.5);
+    assert.ok(tweaks.contrastRatio(vsRes.skin.palette.dark.accent, vsRes.skin.palette.dark.onAccent) >= 4.5);
+    assert.ok(tweaks.contrastRatio(vsRes.skin.palette.light.text, vsRes.skin.palette.light.bg) >= 4.5);
+  }
+
+  // 2) Base16 YAML with inline comments
+  const base16Yaml = [
+    'scheme: "Gruvbox Dark"',
+    'author: "Dawid Kurek"',
+    'base00: "282828" # background',
+    'base01: "3c3836"',
+    'base02: "504945"',
+    'base03: "665c54"',
+    'base04: "bdae93"',
+    'base05: "d5c4a1" # foreground',
+    'base08: "fb4934"',
+    'base0B: "b8bb26"',
+    'base0D: "83a598" # accent',
+    'base0E: "d3869b"',
+  ].join("\n");
+  const b16Res = tweaks.decodeSkinShareCode(base16Yaml);
+  assert.equal(b16Res.ok, true);
+  if (b16Res.ok) {
+    assert.equal(b16Res.source, "base16");
+    assert.equal(b16Res.skin.name, "Gruvbox Dark");
+    assert.equal(b16Res.skin.palette.dark.bg, "#282828");
+    assert.ok(tweaks.contrastRatio(b16Res.skin.palette.dark.text, b16Res.skin.palette.dark.bg) >= 4.5);
+  }
+
+  // 3) Base24 JSON
+  const base24Json = JSON.stringify({
+    name: "Catppuccin Base24",
+    palette: {
+      base00: "#1e1e2e",
+      base01: "#181825",
+      base05: "#cdd6f4",
+      base0D: "#89b4fa",
+      base10: "#11111b",
+      base16: "#74c7ec",
+      base17: "#cba6f7",
+    },
+  });
+  const b24Res = tweaks.decodeSkinShareCode(base24Json);
+  assert.equal(b24Res.ok, true);
+  if (b24Res.ok) {
+    assert.equal(b24Res.source, "base24");
+    assert.equal(b24Res.skin.palette.dark.sidebarBg, "#11111b");
+  }
+});
+
+test("Skin 2.0 performance: dual-track memoization, rAF hot-var slider updates, zero-scan streaming, and zero backdrop-filter", async (t) => {
+  const { doc } = installTestEnv(t, { withObserver: true });
+
+  // Build full chat DOM with all 7 regions
+  const app = doc.createElement("div");
+  app.className = "app";
+  const side = doc.createElement("aside");
+  side.className = "side";
+  const chatMain = doc.createElement("main");
+  chatMain.className = "con chat-main";
+  const chatHeader = doc.createElement("header");
+  chatHeader.className = "chat-header";
+  const msgs = doc.createElement("div");
+  msgs.className = "chat-messages";
+  const aiMsg = doc.createElement("div");
+  aiMsg.className = "a-msg";
+  msgs.append(aiMsg);
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  const rightPanel = doc.createElement("div");
+  rightPanel.className = "pt-shell";
+  chatMain.append(chatHeader, msgs, composer);
+  app.append(side, chatMain, rightPanel);
+  doc.body.append(app);
+
+  // 1) Dual-track cache hit check
+  tweaks.clearStylesheetCache();
+  const dream = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "dream-glass")!;
+  const r1 = tweaks.buildCompositeStylesheet({ tweaksConfig: tweaks.DEFAULT_CONFIG, skin: dream, useHotVarDefaults: true });
+  const stats1 = tweaks.getSkinStylesheetCacheStats();
+  assert.equal(stats1.misses, 1);
+  assert.equal(stats1.hits, 0);
+
+  // Changing hot numeric sliders hits structural CSS cache directly (0 misses)
+  const modified = tweaks.cloneSkin(dream);
+  modified.wallpaper.dimOpacity = 48;
+  modified.material.sidebarOpacity = 70;
+  const r2 = tweaks.buildCompositeStylesheet({ tweaksConfig: tweaks.DEFAULT_CONFIG, skin: modified, useHotVarDefaults: true });
+  const stats2 = tweaks.getSkinStylesheetCacheStats();
+  assert.equal(stats2.misses, 1, "hot-path slider change must not miss structural CSS cache");
+  assert.equal(stats2.hits, 1);
+  assert.equal(r2.css, r1.css);
+  assert.equal(r2.hotVars?.["--ekds-wp-dim"], "48%");
+  assert.equal(r2.hotVars?.["--ekds-sidebar-alpha"], "70%");
+
+  // Strict anti-flicker: zero backdrop-filter across all 10 built-in skins
+  for (const skin of tweaks.BUILTIN_SKINS) {
+    const out = tweaks.buildCompositeStylesheet({ tweaksConfig: tweaks.DEFAULT_CONFIG, skin });
+    assert.doesNotMatch(out.css, /backdrop-filter/i, `${skin.id} must not emit live backdrop-filter`);
+  }
+
+  // 2) Live runtime: rAF hot-var slider updates do NOT rewrite <style> textContent
+  const storage = new Map<string, unknown>([
+    [tweaks.SKIN_STATE_KEY, { activeSkinId: "dream-glass", preferences: { quickSwitcherMode: "auto" }, customSkinIds: [] }],
+  ]);
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+  });
+  t.after(() => instance.dispose());
+
+  const styleEl = doc.head.querySelector('style[data-ekdp-tweaks="1"]')!;
+  const initialCss = styleEl.textContent;
+  let cssWrites = 0;
+  let backing = initialCss;
+  Object.defineProperty(styleEl, "textContent", {
+    configurable: true,
+    get() { return backing; },
+    set(val: string) { cssWrites += 1; backing = val; },
+  });
+
+  const rt = instance.runtime as { setPreviewHotVars: (skin: SkinPack) => void };
+  for (let i = 10; i <= 60; i += 5) {
+    const next = tweaks.cloneSkin(dream);
+    next.wallpaper.dimOpacity = i;
+    rt.setPreviewHotVars(next);
+  }
+  assert.equal(cssWrites, 0, "hot-var slider updates must never rewrite <style> textContent");
+  assert.equal(doc.documentElement.style["--ekds-wp-dim"], "60%");
+
+  // 3) Streaming message mutations trigger ZERO anchor DOM scans
+  tweaks.resetAnchorProbeStats();
+  assert.ok(FakeObserver.live.length >= 1);
+  const anchorObs = FakeObserver.live[FakeObserver.live.length - 1]!;
+  assert.equal(anchorObs.observed.some((o) => o.target === app), true, "anchor observer narrows to .app instead of body");
+  for (let i = 0; i < 40; i += 1) {
+    const chunk = doc.createElement("span");
+    chunk.textContent = `token-${i}`;
+    aiMsg.append(chunk);
+    anchorObs.emit([{ target: aiMsg, addedNodes: [chunk] }]);
+  }
+  assert.equal(tweaks.getAnchorProbeStats().queries, 0, "streaming AI output inside .a-msg must trigger 0 anchor scans");
+
+  // 4) Repeated syncSemanticAnchors uses O(1) element cache (0 extra queries when regions connected)
+  const rep1 = tweaks.syncSemanticAnchors(doc, { enabled: true });
+  assert.equal(rep1.route, "chat");
+  const afterFirst = tweaks.getAnchorProbeStats().queries;
+  tweaks.syncSemanticAnchors(doc, { enabled: true });
+  tweaks.syncSemanticAnchors(doc, { enabled: true });
+  assert.equal(tweaks.getAnchorProbeStats().queries, afterFirst, "connected regions hit O(1) reference cache");
+});
+
+test("Skin 2.0 concurrency & memory safety: stale async blob loads never overwrite newer skin and dispose revokes all blob URLs", async (t) => {
+  const { doc } = installTestEnv(t);
+
+  const createdUrls: string[] = [];
+  const revokedUrls: string[] = [];
+  const origCreate = URL.createObjectURL;
+  const origRevoke = URL.revokeObjectURL;
+  let urlSeq = 0;
+  URL.createObjectURL = () => {
+    const u = `blob:test://skin/${++urlSeq}`;
+    createdUrls.push(u);
+    return u;
+  };
+  URL.revokeObjectURL = (u: string) => {
+    revokedUrls.push(u);
+  };
+  t.after(() => {
+    URL.createObjectURL = origCreate;
+    URL.revokeObjectURL = origRevoke;
+  });
+
+  let resolveSlowBlob!: (val: { id: string; name: string; contentType: string; dataBase64: string }) => void;
+  const slowBlobPromise = new Promise<{ id: string; name: string; contentType: string; dataBase64: string }>((resolve) => {
+    resolveSlowBlob = resolve;
+  });
+
+  const skinA = {
+    id: "slow-wp-skin",
+    name: "慢速壁纸皮肤",
+    tier: "custom",
+    wallpaper: { mode: "blob", blobId: "blob-slow", assetName: "slow.png" },
+  };
+  const storage = new Map<string, unknown>([
+    [tweaks.SKIN_STATE_KEY, { activeSkinId: "official", preferences: {}, customSkinIds: ["slow-wp-skin"] }],
+    ["skin.pack.slow-wp-skin", skinA],
+  ]);
+
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+      blobs: {
+        async list() { return { items: [], totalBytes: 0, quotaBytes: 1024 * 1024, maxCount: 32 }; },
+        async put() { throw new Error("unused"); },
+        async get(id: string) {
+          if (id === "blob-slow") return slowBlobPromise;
+          return null;
+        },
+      },
+    },
+  });
+
+  const rt = instance.runtime as {
+    selectSkin: (id: string) => Promise<void>;
+    getActiveBlobUrlCount: () => number;
+  };
+
+  // Start selecting skinA (blocks on slow blob fetch), then immediately switch to claude-warm
+  const slowSwitch = rt.selectSkin("slow-wp-skin");
+  await rt.selectSkin("claude-warm");
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_ID_ATTR), "claude-warm");
+
+  // Now let slow blob resolve — stale sequence MUST NOT overwrite claude-warm
+  resolveSlowBlob({ id: "blob-slow", name: "slow.png", contentType: "image/png", dataBase64: "iVBORw0KGgo=" });
+  await slowSwitch;
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_ID_ATTR), "claude-warm", "stale async blob result must not overwrite newer active skin");
+
+  // Disposing revokes every created object URL and zeroes active count
+  instance.dispose();
+  assert.equal(rt.getActiveBlobUrlCount(), 0);
+  for (const url of createdUrls) {
+    assert.ok(revokedUrls.includes(url), `object URL ${url} must be revoked on dispose`);
+  }
+});
+
+test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-scheme] snapshots, sets composer text contrast, and supports standalone snowing composer", async (t) => {
+  const { doc } = installTestEnv(t);
+  doc.documentElement.setAttribute("data-color-scheme", "light");
+
+  // Simulate host UIKit <style data-ekd-kit-styles> with stale dark snapshot on [data-ekdp-scheme="light"]
+  const kitStyle = doc.createElement("style");
+  kitStyle.setAttribute("data-ekd-kit-styles", "1");
+  kitStyle.textContent = '[data-ekdp-scheme="light"]{--ekdp-bg:#090f14;--ekdp-surface:#101921;--ekdp-text:#dcf5f1;}';
+  doc.head.append(kitStyle);
+
+  const app = doc.createElement("div");
+  app.className = "app";
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  const editor = doc.createElement("div");
+  editor.className = "ProseMirror";
+  composer.append(editor);
+  app.append(composer);
+  doc.body.append(app);
+
+  // Verify compiled CSS targets [data-ekdp-scheme], settings mounts, explicit color-scheme, and composer editor text
+  const codex = tweaks.SIMPLE_SKIN_PRESETS.find((s) => s.id === "codex-slate")!;
+  const compiled = tweaks.buildCompositeStylesheet({ tweaksConfig: tweaks.DEFAULT_CONFIG, skin: codex });
+  assert.match(compiled.css, /\[data-ekdp-scheme\]/);
+  assert.match(compiled.css, /color-scheme:light/);
+  assert.match(compiled.css, /color-scheme:dark/);
+  assert.match(compiled.css, /\.ProseMirror/);
+  assert.match(compiled.css, /caret-color:var\(--color-accent\)/);
+
+  // Standalone snowing composer effect works even on official skin without altering official colors
+  const storage = new Map<string, unknown>();
+  let panelSpec: { render: (el: FakeElement) => (() => void) | void } | null = null;
+  const instance = await tweaks.activate({
+    plugin: { surface: "main" },
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+    rightPanel: {
+      mount(spec: { render: (el: FakeElement) => (() => void) | void }) {
+        panelSpec = spec;
+        return { open() {}, close() {}, dispose() {} };
+      },
+    },
+    ui: { theme: () => ({ scheme: "light" }), onThemeChange: () => ({ dispose() {} }) },
+  });
+
+  // Tweaks style element must sit AFTER host kitStyle in document.head
+  const tweaksStyle = doc.head.querySelector('style[data-ekdp-tweaks="1"]')!;
+  assert.ok(tweaksStyle);
+  assert.equal(doc.head.lastElementChild, tweaksStyle, "tweaks style must stay after host UIKit style in head");
+
+  // Toggle snowing composer directly from Skin Center gallery button while on official skin
+  const panelHost = doc.createElement("div");
+  doc.body.append(panelHost);
+  const cleanupPanel = panelSpec!.render(panelHost);
+  const snowBtn = panelHost.querySelector('[data-ekdp-composer-snow-toggle="1"]');
+  assert.ok(snowBtn, "standalone snowing composer toggle exists in Skin Center");
+  snowBtn.click();
+  await setImmediate();
+
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-composer-effect"), "snow");
+  const snowLayer = composer.querySelector('[data-ekdp-composer-fx="snow"]');
+  assert.ok(snowLayer, "pure-CSS outer snow canopy mounts on composer");
+  assert.equal(composer.querySelector("canvas"), null, "snowing composer uses pure CSS without canvas");
+  assert.ok((snowLayer?.children.length ?? 0) >= 20, "3-depth micro-crystal snow canopy has layered flakes + ledge");
+  assert.ok(snowLayer?.querySelector(".ekdp-cfx-ledge"), "outer snow canopy includes subtle frosted ledge");
+  assert.ok(snowLayer?.querySelector(".ekdp-cfx-flake.is-far") && snowLayer?.querySelector(".ekdp-cfx-flake.is-near"));
+  assert.match(tweaksStyle.textContent, /bottom:calc\(100% - 1px\)/, "snow canopy floats above composer instead of inside typing area");
+  assert.doesNotMatch(tweaksStyle.textContent, /#60a5fa|#38bdf8/, "snow effect must not hardcode garish neon blue");
+  assert.doesNotMatch(tweaksStyle.textContent, /--color-bg:/, "official skin with snowing composer leaves official palette untouched");
+
+  // Turning off or disposing cleans up completely
+  snowBtn.click();
+  await setImmediate();
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-composer-effect"), null);
+  assert.equal(composer.querySelector('[data-ekdp-composer-fx="snow"]'), null);
+  assert.equal(tweaksStyle.textContent, "");
+
+  // Verify Monitor (#ksb-widget) token overrides on dark-locked and light-locked skins
+  const cyber = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "cyber-terminal")!;
+  const cyberCompiled = tweaks.buildCompositeStylesheet({ tweaksConfig: tweaks.DEFAULT_CONFIG, skin: cyber });
+  assert.match(cyberCompiled.css, /#ksb-widget/);
+  assert.match(cyberCompiled.css, /--ksb-text:#/);
+  assert.match(cyberCompiled.css, /--ksb-fill-1:rgba\(/);
+  const retro = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "retro-qq-2009")!;
+  const retroCompiled = tweaks.buildCompositeStylesheet({ tweaksConfig: tweaks.DEFAULT_CONFIG, skin: retro });
+  assert.match(retroCompiled.css, /#ksb-widget/);
+  assert.match(retroCompiled.css, /--ksb-text:#/);
+
+  // Verify Skin Center layout view exposes accentPreset + customAccentHex and header restores hidden quick switcher
+  const layoutBtn = panelHost.querySelectorAll("button").find((b) => b.textContent?.includes("排版"));
+  assert.ok(layoutBtn, "layout view button exists");
+  layoutBtn.click();
+  await setImmediate();
+  const accentPresetSelect = panelHost.querySelector('[data-ekdp-layout-accent-preset="1"]') as FakeElement | null;
+  const customHexInput = panelHost.querySelector('[data-ekdp-layout-custom-hex="1"]') as FakeElement | null;
+  assert.ok(accentPresetSelect, "layout view exposes accentPreset selector");
+  assert.ok(customHexInput, "layout view exposes customAccentHex input");
+
+  const restoreSwitcherBtn = panelHost.querySelector('[data-ekdp-restore-switcher="1"]') as FakeElement | null;
+  assert.ok(restoreSwitcherBtn, "Skin Center header includes restore-switcher button");
+  assert.equal(restoreSwitcherBtn.hidden, true, "restore-switcher button is hidden while switcher is enabled");
+  const quickModeSelect = panelHost.querySelectorAll("select").find((s) =>
+    s.children.some((opt) => (opt as unknown as { value?: string }).value === "hidden"),
+  );
+  assert.ok(quickModeSelect, "quickSwitcherMode select exists in layout view");
+  (quickModeSelect as unknown as { value: string }).value = "hidden";
+  quickModeSelect.dispatchEvent({ type: "change", target: quickModeSelect, preventDefault() {}, stopPropagation() {} });
+  await setImmediate();
+  assert.equal(restoreSwitcherBtn.hidden, false, "restore-switcher button appears immediately when quick switcher is hidden");
+  restoreSwitcherBtn.click();
+  await setImmediate();
+  assert.equal(restoreSwitcherBtn.hidden, true, "clicking restore-switcher brings back the floating switcher");
+
+  cleanupPanel?.();
+  instance.dispose();
 });

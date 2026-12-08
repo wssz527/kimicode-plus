@@ -1,4 +1,17 @@
 import { CONFIG_KEYS, CONFIG_KEY_SET, DEFAULT_CONFIG, normalizeConfig } from "../model/css-plan.js";
+import {
+  DEFAULT_PREFERENCES,
+  OFFICIAL_SKIN_ID,
+  normalizePreferences,
+  normalizeSkin,
+  sanitizeSkinId,
+} from "../model/skin-schema.js";
+import { estimateUtf8Bytes } from "../utils/encoding.js";
+
+export const SKIN_STATE_KEY = "skin.state";
+export const SKIN_PACK_KEY_PREFIX = "skin.pack.";
+export const MAX_CUSTOM_SKINS = 32;
+export const MAX_SKIN_STORAGE_BYTES = 28 * 1024;
 
 const KNOWN_KEY_PREFIXES = Object.freeze([
   "kimicode-plus.tweaks:",
@@ -6,6 +19,7 @@ const KNOWN_KEY_PREFIXES = Object.freeze([
   "ekdp:kimicode-plus.tweaks:",
   "ekdp-tweaks:",
   "ekdp.tweaks.",
+  "skin.",
 ]);
 
 export function isRelevantStorageEvent(event) {
@@ -22,11 +36,7 @@ export function isRelevantStorageEvent(event) {
 
 export async function readConfigFromStorage(ctx, options = {}) {
   if (!ctx?.storage?.get) {
-    return {
-      config: { ...DEFAULT_CONFIG },
-      raw: {},
-      hadError: false,
-    };
+    return { config: { ...DEFAULT_CONFIG }, raw: {}, hadError: false };
   }
   const raw = {};
   let hadError = false;
@@ -40,9 +50,131 @@ export async function readConfigFromStorage(ctx, options = {}) {
       }
     }),
   );
-  return {
-    config: normalizeConfig(raw, options),
-    raw,
-    hadError,
+  return { config: normalizeConfig(raw, options), raw, hadError };
+}
+
+export async function writeConfigPatchToStorage(ctx, patch = {}) {
+  if (!ctx?.storage?.set) return false;
+  const normalized = normalizeConfig(patch);
+  const entries = [];
+  for (const key of Object.keys(patch)) {
+    if (!CONFIG_KEY_SET.has(key)) continue;
+    const val = key === "bodyFontScale" ? String(normalized[key]) : normalized[key];
+    entries.push([key, val]);
+  }
+  if (entries.length === 0) return true;
+  await Promise.all(entries.map(([key, val]) => ctx.storage.set(key, val)));
+  return true;
+}
+
+export async function readSkinStateFromStorage(ctx) {
+  if (!ctx?.storage?.get) {
+    return {
+      activeSkinId: OFFICIAL_SKIN_ID,
+      preferences: { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] },
+      customSkins: [],
+    };
+  }
+
+  let activeSkinId = OFFICIAL_SKIN_ID;
+  let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
+  let indexItems = [];
+
+  try {
+    const rawState = await ctx.storage.get(SKIN_STATE_KEY);
+    if (rawState && typeof rawState === "object") {
+      if (typeof rawState.activeSkinId === "string" && rawState.activeSkinId.trim()) {
+        activeSkinId = sanitizeSkinId(rawState.activeSkinId, OFFICIAL_SKIN_ID);
+      }
+      if (rawState.preferences && typeof rawState.preferences === "object") {
+        preferences = normalizePreferences(rawState.preferences);
+      }
+      if (Array.isArray(rawState.customSkinIds)) {
+        indexItems = rawState.customSkinIds.map((id) => sanitizeSkinId(id, "")).filter(Boolean);
+      }
+    }
+  } catch {
+    // keep defaults on corrupted state
+  }
+
+  const uniqueIds = [...new Set(indexItems)].slice(0, MAX_CUSTOM_SKINS);
+  const customSkins = [];
+  if (uniqueIds.length > 0) {
+    await Promise.all(
+      uniqueIds.map(async (id) => {
+        try {
+          const rawPack = await ctx.storage.get(`${SKIN_PACK_KEY_PREFIX}${id}`);
+          if (rawPack && typeof rawPack === "object") {
+            customSkins.push(normalizeSkin({ ...rawPack, id, builtin: false, tier: "custom" }));
+          }
+        } catch {
+          // skip corrupted single entry
+        }
+      }),
+    );
+    const orderMap = new Map(uniqueIds.map((id, idx) => [id, idx]));
+    customSkins.sort((a, b) => (orderMap.get(a.id) ?? 999) - (orderMap.get(b.id) ?? 999));
+  }
+
+  return { activeSkinId, preferences, customSkins };
+}
+
+export async function writeSkinStateMeta(ctx, { activeSkinId, preferences, customSkinIds }) {
+  if (!ctx?.storage?.set) return false;
+  const payload = {
+    activeSkinId: sanitizeSkinId(activeSkinId, OFFICIAL_SKIN_ID),
+    preferences: normalizePreferences(preferences || {}),
+    customSkinIds: [...new Set((Array.isArray(customSkinIds) ? customSkinIds : []).map((id) => sanitizeSkinId(id, "")).filter(Boolean))].slice(0, MAX_CUSTOM_SKINS),
   };
+  await ctx.storage.set(SKIN_STATE_KEY, payload);
+  return true;
+}
+
+export async function saveCustomSkinToStorage(ctx, skin, metaState) {
+  if (!ctx?.storage?.set) {
+    throw new Error("当前运行环境缺少存储写入能力");
+  }
+  const normalized = normalizeSkin({
+    ...skin,
+    builtin: false,
+    tier: "custom",
+    updatedAt: new Date().toISOString(),
+  });
+  if (normalized.id === OFFICIAL_SKIN_ID) {
+    throw new Error("不能覆盖官方原版皮肤");
+  }
+  if (estimateUtf8Bytes(normalized) > MAX_SKIN_STORAGE_BYTES) {
+    throw new Error("皮肤配置超出单条存储上限（28 KiB），请精简高级 CSS 后重试");
+  }
+
+  const existingIds = Array.isArray(metaState?.customSkinIds) ? metaState.customSkinIds : [];
+  const nextIds = [normalized.id, ...existingIds.filter((id) => id && id !== normalized.id)];
+  if (nextIds.length > MAX_CUSTOM_SKINS) {
+    throw new Error(`自建皮肤数量已达上限（最多 ${MAX_CUSTOM_SKINS} 套），请先删除旧皮肤`);
+  }
+
+  await ctx.storage.set(`${SKIN_PACK_KEY_PREFIX}${normalized.id}`, normalized);
+  await writeSkinStateMeta(ctx, {
+    activeSkinId: metaState?.activate ? normalized.id : (metaState?.activeSkinId || OFFICIAL_SKIN_ID),
+    preferences: metaState?.preferences,
+    customSkinIds: nextIds,
+  });
+  return { skin: normalized, index: nextIds };
+}
+
+export async function deleteCustomSkinFromStorage(ctx, skinId, metaState) {
+  const clean = sanitizeSkinId(skinId, "");
+  const existingIds = Array.isArray(metaState?.customSkinIds) ? metaState.customSkinIds : [];
+  if (!clean) return existingIds;
+  const nextIds = existingIds.filter((id) => id !== clean);
+  if (ctx?.storage?.delete) {
+    await ctx.storage.delete(`${SKIN_PACK_KEY_PREFIX}${clean}`).catch(() => {});
+  }
+  const nextActive = metaState?.activeSkinId === clean ? OFFICIAL_SKIN_ID : (metaState?.activeSkinId || OFFICIAL_SKIN_ID);
+  await writeSkinStateMeta(ctx, {
+    activeSkinId: nextActive,
+    preferences: metaState?.preferences,
+    customSkinIds: nextIds,
+  });
+  return nextIds;
 }

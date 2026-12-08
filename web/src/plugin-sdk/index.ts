@@ -663,8 +663,14 @@ export interface HudBounds {
   height: number;
 }
 
+export interface ResizeHudOptions {
+  width?: number;
+  collapsed?: boolean;
+}
+
 export interface ResizeHudResult {
   height: number;
+  width?: number;
   bounds?: HudBounds;
 }
 
@@ -698,7 +704,7 @@ export interface PluginContext {
     closeHud?(): Promise<void>;
     setAlwaysOnTop?(pinned: boolean): Promise<boolean>;
     getAlwaysOnTop?(): Promise<boolean>;
-    resizeHud?(height: number): Promise<ResizeHudResult | void>;
+    resizeHud?(height: number, options?: ResizeHudOptions): Promise<ResizeHudResult | void>;
   };
   net: {
     fetch(url: string, init?: ProxyRequestInit, callOptions?: BridgeCallOptions): Promise<ProxyResponse>;
@@ -741,7 +747,7 @@ export interface PluginContext {
     closeHud?(): Promise<void>;
     setAlwaysOnTop?(pinned: boolean): Promise<boolean>;
     getAlwaysOnTop?(): Promise<boolean>;
-    resizeHud?(height: number): Promise<ResizeHudResult | void>;
+    resizeHud?(height: number, options?: ResizeHudOptions): Promise<ResizeHudResult | void>;
   };
   layout?: { acquireSidebarCollapse(): Disposable };
   workspace?: {

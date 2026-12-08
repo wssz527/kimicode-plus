@@ -35,6 +35,7 @@ import {
   type PluginNetDownloadResult,
   type PluginTheme,
   type PluginThemeTokens,
+  type ResizeHudOptions,
   type ResizeHudResult,
   type RightPanelHandle,
   type RightPanelHost,
@@ -477,7 +478,7 @@ export interface RuntimeOptions {
     closeHud?(pluginId: string): Promise<void>;
     setAlwaysOnTop?(pinned: boolean): Promise<boolean>;
     getAlwaysOnTop?(): Promise<boolean>;
-    resizeHud?(height: number): Promise<ResizeHudResult | void>;
+    resizeHud?(height: number, options?: ResizeHudOptions): Promise<ResizeHudResult | void>;
   };
   commandHost?: {
     register(pluginId: string, name: string, token?: string): Promise<unknown>;
@@ -2374,9 +2375,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
               : {}),
             ...(options.windowHost.resizeHud
               ? {
-                async resizeHud(height: number) {
+                async resizeHud(height: number, resizeOptions?: ResizeHudOptions) {
                   await bridge.call("ui.hud");
-                  return options.windowHost!.resizeHud!(height);
+                  return options.windowHost!.resizeHud!(height, resizeOptions);
                 },
               }
               : {}),
@@ -2561,9 +2562,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
                 : {}),
               ...(options.windowHost.resizeHud
                 ? {
-                  async resizeHud(height: number) {
+                  async resizeHud(height: number, resizeOptions?: ResizeHudOptions) {
                     await bridge.call("ui.hud");
-                    return options.windowHost!.resizeHud!(height);
+                    return options.windowHost!.resizeHud!(height, resizeOptions);
                   },
                 }
                 : {}),

@@ -1,28 +1,27 @@
-# 外观微调维护交接
+# 外观与皮肤维护交接
 
 ## 身份卡
 
-- `kimicode-plus.tweaks`，外观微调，`1.0.3`。按需签名安装的官方扩展，支持独立热更。
+- `kimicode-plus.tweaks`，外观与皮肤，`2.0.0`。按需签名安装的官方扩展，支持独立热更（零核心改动，兼容 `minCoreVersion: 0.2.15`）。
 - `apiVersion: 2`，`executionMode: inline`（清单缺省），`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
-- 运行时文件为 `plugin.json`、`renderer.js`、`LICENSE`。`renderer` 和 `settings` 共用 `renderer.js`，清单声明 `settingsSchema`。
+- 运行时文件为 `plugin.json`、`renderer.js`、`LICENSE`。`renderer` 和 `settings` 共用 `renderer.js`，清单声明 `entries`、`commands` 与兼容旧版 10 项布局微调的 `settingsSchema`。
 - 源码位于独立构建源树 [tweaks-src](../tweaks-src/AGENTS.md)，发行 `renderer.js` 由 `node plugins/tweaks-src/build/bundle.mjs` 生成。
 
 ## 所有权与禁区
 
 - 维护本目录及独立源树 `plugins/tweaks-src/`。源树、测试与构建脚本放在发行目录外，构建输出为自包含的 `renderer.js`。
-- 其他插件、Host UI、`internal/` 与 `cmd/` 交给各自所有者。改版按[五项同步](../AGENTS.md#插件改版的五项同步)交接。
+- 严禁修改官方 Kimi Code 安装包或侵入核心业务运行时；改版按[五项同步](../AGENTS.md#插件改版的五项同步)交接。
 - [`internal/pluginpackage.IsRuntimeFile`](../../internal/pluginpackage/files.go#L8) 排除 `AGENTS.md` 与 `RELEASE_NOTES.md`。两份文档不进入官方 `ContentDigest` 和 ZIP 文件集合。
 
 ## 契约与跨层耦合
 
-- 能力为 `ui:settings`、`storage`。无业务核心动作、SDK `eventScopes`、注册或调用的跨插件命令。窗口内用 `ekdp-tweaks:updated` 同步设置预览，监听浏览器 `storage` 事件时过滤非本插件键名并通过微任务合并重载，另监听 `document` 的 `visibilitychange` 在隐藏恢复后补检侧栏安全状态。
-- 插件读取 `widescreen`、`chatMaxWidth`、`sidebarTidy`、`accentPreset`、`customAccentHex`、`compactDensity`、`subtleCodeFontScale`、`bodyFontScale`、`density`、`cornerStyle`。宿主声明式表单写入这些键，插件设置入口逐项探测 `.ekdp-schema-header form` 与 `[data-ekdp-field-key]`，字段缺失时保留已生效值并安全降级提示。
-- 宿主样式写入 `document.head` 的 `style[data-ekdp-tweaks="1"]`，每次写入按实际挂载节点文本判等以抵御宿主重建 `head`；自定义变量收敛至 `--ekdp-tweaks-*` 名空间；预览卡自身样式独立作用域内嵌于 `.ekdp-tweaks-preview`。
-- 侧栏整理与 Monitor 通过 `document.documentElement` 的 `ksb-sidebar-tidy` 类和 `data-ekdp-sidebar-tidy-owners` 建立共享所有权：自身仅登记/移除 `"tweaks"`，CSS 通过 `html.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy)` 避免规则重复叠加，并在设置预览区提示 Monitor 同时开启的情形。
+- 能力为 `ui:settings`、`ui:entry`、`ui:right-panel`、`ui:floating`、`sessions:read`、`storage`、`storage:blob`、`commands`。
+- 完整保留原有 10 个布局/排版微调键，另将皮肤元状态原子存于 `skin.state`，每套自定义皮肤按 `skin.pack.<id>` 分键持久化（严格低于 32 KiB 单键上限），图片与音频素材存于 `storage:blob`。
+- 宿主样式写入 `document.head` 的 `style[data-ekdp-tweaks="1"]`（冷路径结构样式表记忆化缓存 + 热路径根元素 `--ekds-*` CSS 变量 `rAF` 更新），默认 `official` 皮肤 + 默认微调时输出空串且不注入任何 DOM 节点或属性；非官方皮肤激活时挂载带引用缓存的语义锚点（`data-ekds-region` / `data-ekds-route`，流式输出首行过滤零扫描）、可选壁纸底图节点（`[data-ekdp-skin-backdrop="1"]`）与纯 CSS GPU 粒子悬浮层（`z-index: 9010`，位于桌面宠物 `9020` 下方，零 `<canvas>` 且滚动容器禁 `backdrop-filter`）。
+- 侧栏整理与 Monitor 通过 `document.documentElement` 的 `ksb-sidebar-tidy` 类和 `data-ekdp-sidebar-tidy-owners` 维持共享所有权。
+- 皮肤中心采用「单主舞台画廊 + 工作室 / 导入与共创 / 阅读与排版」持久化 DOM 视图，支持整页拖放生皮及 `kimi-skin-v1:`、`.kimi-skin.zip`、`codex-theme-v1:`、VS Code 颜色主题 JSON/JSONC、Base16/Base24 自动识别导入；高级自定义 CSS 经 `sanitizeCustomCss` 静态剥离 `@import`/脚本/远程 `url()` 并追加防锁死规则。
 
 ## 构建与独立验证
-
-从仓库根目录运行，覆盖单文件产物一致性、包摘要、设置授权与全量回归：
 
 ```sh
 node plugins/tweaks-src/build/bundle.mjs

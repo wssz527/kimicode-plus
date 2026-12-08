@@ -221,9 +221,9 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
   {
     id: "kimicode-plus.tweaks",
     category: "appearance",
-    displayName: "外观微调",
-    shortDescription: "自定义聊天区宽屏、主题色、紧凑排版和代码字号，停用后立即恢复原样。",
-    entryHint: "扩展详情 → 外观微调",
+    displayName: "外观与皮肤",
+    shortDescription: "一键切换内置轻量配色模板与高度自定义主题款式，支持一图生皮、壁纸毛玻璃、宽屏字号微调与皮肤包导入导出。",
+    entryHint: "右侧面板「外观与皮肤」 / 扩展设置",
     icon: "settings",
     order: 410,
   },

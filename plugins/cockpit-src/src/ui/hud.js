@@ -235,24 +235,21 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
     ];
     if (collapsed && state.disconnected) {
       leftNodes.push(el(doc, "span", { class: "ekdp-ck-hud-calm-tag is-danger", text: "未连接" }));
-    } else if (collapsed && allCalm) {
-      leftNodes.push(el(doc, "span", { class: "ekdp-ck-hud-calm-tag", text: "平稳" }));
     }
 
-    reconcileViewChildren(ctrl.barHost, [
-      el(doc, "div", { class: "ekdp-ck-hud-left" }, leftNodes),
-      renderStatusCapsules(doc, {
-        collapsed,
-        onSelect: () => {
-          if (state.hudCollapsed) {
-            setHudCollapsed(false, { persist: true, immediateResize: true });
-          } else {
-            notifyRender();
-          }
-        },
-      }),
-      el(doc, "div", { class: "ekdp-ck-hud-grip", "aria-hidden": "true" }),
-      el(doc, "div", { class: "ekdp-ck-hud-controls" }, [
+    const expandCollapseBtn = el(doc, "button", {
+      type: "button",
+      class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+      "data-ekdp-hud-action": "toggle-collapse",
+      title: collapseTitle,
+      "aria-label": collapseTitle,
+      "aria-expanded": String(!collapsed),
+      onClick: () => setHudCollapsed(!state.hudCollapsed, { persist: true, immediateResize: true }),
+    }, [svgIcon(doc, collapsed ? CHEVRON_DOWN_PATH : CHEVRON_UP_PATH, 13)]);
+
+    const controlButtons = collapsed
+      ? [expandCollapseBtn]
+      : [
         el(doc, "button", {
           type: "button",
           class: `ekdp-ck-hud-icon-btn ekdp-ck-hud-pin ekdp-ck-hud-nodrag${state.hudPinned ? " is-pinned" : ""}`,
@@ -263,15 +260,7 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
           disabled: state.hudPinBusy,
           onClick: () => void toggleHudPin(),
         }, [svgIcon(doc, PIN_ICON_PATH, 13)]),
-        el(doc, "button", {
-          type: "button",
-          class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
-          "data-ekdp-hud-action": "toggle-collapse",
-          title: collapseTitle,
-          "aria-label": collapseTitle,
-          "aria-expanded": String(!collapsed),
-          onClick: () => setHudCollapsed(!state.hudCollapsed, { persist: true, immediateResize: true }),
-        }, [svgIcon(doc, collapsed ? CHEVRON_DOWN_PATH : CHEVRON_UP_PATH, 13)]),
+        expandCollapseBtn,
         el(doc, "button", {
           type: "button",
           class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
@@ -288,7 +277,22 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
           "aria-label": "关闭悬浮小窗",
           onClick: () => void closeNativeHud(),
         }, [svgIcon(doc, CLOSE_ICON_PATH, 13)]),
-      ]),
+      ];
+
+    reconcileViewChildren(ctrl.barHost, [
+      el(doc, "div", { class: "ekdp-ck-hud-left" }, leftNodes),
+      renderStatusCapsules(doc, {
+        collapsed,
+        onSelect: () => {
+          if (state.hudCollapsed) {
+            setHudCollapsed(false, { persist: true, immediateResize: true });
+          } else {
+            notifyRender();
+          }
+        },
+      }),
+      el(doc, "div", { class: "ekdp-ck-hud-grip", "aria-hidden": "true" }),
+      el(doc, "div", { class: "ekdp-ck-hud-controls" }, controlButtons),
     ]);
 
     if (collapsed) {

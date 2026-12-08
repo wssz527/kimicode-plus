@@ -598,6 +598,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   };
 
   function runPluginEntry(pluginId: string, definition: EntryDefinition, faultIdentity: PluginFaultIdentity): void {
+    window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'entry', pluginId } }));
     Promise.resolve()
       .then(() => definition.open())
       .catch(error => {
@@ -607,6 +608,14 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           faultIdentity,
         );
       });
+  }
+
+  function syncMainPageFlag(): void {
+    const docEl = document.documentElement;
+    if (!docEl) return;
+    const hasPage = [...state.pluginMainAreas.values()].some(h => h.mode === 'page');
+    if (hasPage) docEl.dataset.ekdpMainPage = '1';
+    else delete docEl.dataset.ekdpMainPage;
   }
 
   const pluginMainAreaHost: MainAreaHost = {
@@ -619,6 +628,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       const release = () => {
         if (state.pluginMainAreas.get(pluginId) === handle) state.pluginMainAreas.delete(pluginId);
         mount.dispose();
+        syncMainPageFlag();
       };
       const handle: PluginMainAreaRecord = {
         mode: definition?.mode === 'page' ? 'page' : 'split',
@@ -627,6 +637,8 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         dispose: release,
       };
       state.pluginMainAreas.set(pluginId, handle);
+      syncMainPageFlag();
+      window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'main-area', pluginId } }));
       return handle;
     },
   };
@@ -657,6 +669,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     const body = panelBody();
     const contract = panelContract();
     if (!entry || !body) return;
+    window.dispatchEvent(new CustomEvent('ekd:dismiss-popovers', { detail: { source: 'right-panel', pluginId } }));
     if (state.activePluginPanel && state.activePluginPanel !== pluginId) {
       deactivatePluginPanel(state.activePluginPanel, false);
     }
@@ -831,10 +844,17 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       if (typeof res?.pinned === 'boolean') return res.pinned;
       return res?.alwaysOnTop === true;
     },
-    resizeHud: async (height: number) => {
+    resizeHud: async (height: number, resizeOptions?: { width?: number; collapsed?: boolean }) => {
       const next = Number(height);
       if (!Number.isFinite(next) || next <= 0) return;
-      return transport.request('window.resizeHud', { height: Math.round(next) });
+      const payload: Record<string, unknown> = { height: Math.round(next) };
+      if (resizeOptions && Number.isFinite(Number(resizeOptions.width)) && Number(resizeOptions.width) > 0) {
+        payload.width = Math.round(Number(resizeOptions.width));
+      }
+      if (resizeOptions && typeof resizeOptions.collapsed === 'boolean') {
+        payload.collapsed = resizeOptions.collapsed;
+      }
+      return transport.request('window.resizeHud', payload);
     },
   };
   const pluginCommandHost = {
@@ -1940,6 +1960,8 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     for (const slotEntry of [...state.pluginSettingsSlots.values()]) slotEntry.dispose?.();
     state.pluginSettingsSlots.clear();
     document.querySelector('#ekdp-floating-layer')?.remove();
+    delete document.documentElement?.dataset?.ekdpMainPage;
+    delete document.documentElement?.dataset?.ekdpDialogOpen;
     state.faultBreaker?.clear?.();
     state.pluginEntries.clear();
     state.pluginReleases.clear();

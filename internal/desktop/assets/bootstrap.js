@@ -91,6 +91,67 @@ async function installNativeBootstrap(options) {
   let pairing = null;
   const state = { channels: new Map(), windows: new Map(), windowOps: new Map(), windowTokens: new Map(), windowOpEpoch: 0, closeAllEpoch: 0, pluginCloseEpoch: new Map(), windowClosed: new WeakMap(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null };
   globalThis.__ekdNative = state;
+  let appQuitting = false;
+  const teardownClosingKinds = new Set();
+  const hudExpandedHeights = new Map();
+  const programmaticBounds = new WeakMap();
+  const hudBoundsPath = (() => {
+    if (!options.runtimePath) return '';
+    try {
+      const pathMod = req('node:path');
+      return pathMod.join(pathMod.dirname(options.runtimePath), 'hud-bounds.json');
+    } catch {
+      return '';
+    }
+  })();
+  let hudBoundsSaveTimer = null;
+  function loadPersistedHudBounds() {
+    if (!hudBoundsPath) return;
+    try {
+      const raw = req('node:fs').readFileSync(hudBoundsPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      for (const [kind, entry] of Object.entries(parsed)) {
+        if (!kind.startsWith('hud:') || !entry || typeof entry !== 'object') continue;
+        if (Number.isFinite(entry.x) && Number.isFinite(entry.y)) {
+          const item = { x: Math.round(entry.x), y: Math.round(entry.y), collapsed: entry.collapsed === true };
+          if (Number.isFinite(entry.width) && entry.width >= 140 && entry.width < 376) item.width = Math.round(entry.width);
+          state.bounds.set(kind, item);
+          if (Number.isFinite(entry.height) && entry.height >= 40 && entry.height <= 380) {
+            hudExpandedHeights.set(kind, Math.round(entry.height));
+          }
+        }
+      }
+    } catch {}
+  }
+  function flushPersistedHudBounds() {
+    if (hudBoundsSaveTimer) {
+      clearTimeout(hudBoundsSaveTimer);
+      hudBoundsSaveTimer = null;
+    }
+    if (!hudBoundsPath) return;
+    try {
+      const payload = {};
+      for (const [kind, entry] of state.bounds) {
+        if (!kind.startsWith('hud:') || !entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.y)) continue;
+        const out = { x: Math.round(entry.x), y: Math.round(entry.y), collapsed: entry.collapsed === true };
+        if (Number.isFinite(entry.width) && entry.width >= 140 && entry.width < 376) out.width = Math.round(entry.width);
+        const savedH = hudExpandedHeights.get(kind);
+        if (!out.collapsed && Number.isFinite(savedH) && savedH >= 40 && savedH <= 380) out.height = Math.round(savedH);
+        payload[kind] = out;
+      }
+      req('node:fs').writeFileSync(hudBoundsPath, JSON.stringify(payload, null, 2), 'utf8');
+    } catch {}
+  }
+  function schedulePersistHudBounds() {
+    if (!hudBoundsPath) return;
+    if (hudBoundsSaveTimer) clearTimeout(hudBoundsSaveTimer);
+    hudBoundsSaveTimer = setTimeout(() => {
+      hudBoundsSaveTimer = null;
+      flushPersistedHudBounds();
+    }, 150);
+  }
+  loadPersistedHudBounds();
   const browserSession = session.fromPartition('persist:ekd-native-browser');
   function json(response, status, value, origin) {
     response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'content-type,x-ekd-bridge', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Private-Network': 'true', 'Vary': 'Origin' });
@@ -446,13 +507,13 @@ async function installNativeBootstrap(options) {
     if (text.length > 200000) throw new Error('站点适配器返回值超过 200000 字符');
     return JSON.parse(text);
   }
-  function notifyHudState(kind, open) {
+  function notifyHudState(kind, open, reason = 'user') {
     if (typeof kind !== 'string' || !kind.startsWith('hud:')) return;
     const pluginId = kind.slice(4);
     if (!pluginId) return;
     const live = mainWindow();
     if (!live || live.isDestroyed()) return;
-    const detail = JSON.stringify({ pluginId, open: Boolean(open) });
+    const detail = JSON.stringify({ pluginId, open: Boolean(open), reason });
     void live.executeJavaScript('window.dispatchEvent(new CustomEvent("ekd:hud-state",{detail:' + detail + '}))').catch(() => {});
   }
   function createWillFrameNavigateGuard(isPluginWindow) {
@@ -472,18 +533,20 @@ async function installNativeBootstrap(options) {
       }
     };
   }
-  function closePluginWindowKind(kind, emitWhenMissing = false) {
+  function closePluginWindowKind(kind, emitWhenMissing = false, reason = 'user') {
     const hud = kind.startsWith('hud:');
     return serializeWindowOp(kind, async () => {
       const existing = state.windows.get(kind);
       if (existing && !existing.isDestroyed()) {
+        if (hud && reason === 'teardown') teardownClosingKinds.add(kind);
         const closedWait = state.windowClosed.get(existing);
         existing.close();
         if (closedWait) {
           await Promise.race([closedWait, new Promise(resolve => setTimeout(resolve, 400))]);
         }
+        teardownClosingKinds.delete(kind);
       } else if (hud && emitWhenMissing) {
-        notifyHudState(kind, false);
+        notifyHudState(kind, false, reason);
       }
       return { closed: true, open: false };
     });
@@ -505,10 +568,13 @@ async function installNativeBootstrap(options) {
     return closedAt > openEpoch;
   }
   const HUD_WIDTH = 376;
+  const HUD_MIN_WIDTH = 160;
   const HUD_MIN_HEIGHT = 40;
   const HUD_MAX_HEIGHT = 380;
   const HUD_BOTTOM_SNAP = 40;
+  const HUD_RIGHT_SNAP = 48;
   const bottomDockedHudPositions = new WeakMap();
+  const rightDockedHudPositions = new WeakMap();
   let latestThemeChange = null;
 
   function isPluginWindowKind(kind) {
@@ -544,9 +610,14 @@ async function installNativeBootstrap(options) {
     }
     return { x, y, width, height };
   }
-  function restoreHudBounds(previous) {
-    const width = HUD_WIDTH;
-    const height = previous?.collapsed === true ? HUD_MIN_HEIGHT : 100;
+  function restoreHudBounds(previous, kind) {
+    const width = previous?.collapsed === true && Number.isFinite(previous?.width)
+      ? Math.max(HUD_MIN_WIDTH, Math.min(HUD_WIDTH, Math.round(previous.width)))
+      : HUD_WIDTH;
+    const savedExpandedH = kind ? hudExpandedHeights.get(kind) : undefined;
+    const height = previous?.collapsed === true
+      ? HUD_MIN_HEIGHT
+      : (Number.isFinite(savedExpandedH) ? Math.max(HUD_MIN_HEIGHT, Math.min(HUD_MAX_HEIGHT, Math.round(savedExpandedH))) : 100);
     const primary = primaryWorkArea();
     let areas = [];
     try { areas = (screen?.getAllDisplays?.() || []).map(displayWorkArea).filter(Boolean); } catch {}
@@ -566,11 +637,23 @@ async function installNativeBootstrap(options) {
       }
       if (bestArea) return clampHudBounds({ x, y, width, height }, bestArea);
     }
+    const fallbackHeight = previous?.collapsed === true ? HUD_MIN_HEIGHT : 100;
     const area = primary || areas[0];
-    return clampHudBounds({ x: area && area.x + area.width - width - 24, y: area && area.y + area.height - height - 20, width, height }, area);
+    return clampHudBounds({ x: area && area.x + area.width - width - 24, y: area && area.y + area.height - fallbackHeight - 20, width, height: fallbackHeight }, area);
   }
-  function rememberHudBounds(kind, { x, y }, collapsed = state.bounds.get(kind)?.collapsed === true) {
-    state.bounds.set(kind, { x, y, collapsed });
+  function rememberHudBounds(kind, { x, y, width, height }, collapsed = state.bounds.get(kind)?.collapsed === true, immediate = false) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const entry = { x: Math.round(x), y: Math.round(y), collapsed };
+    const effectiveWidth = Number.isFinite(width) ? Math.round(width) : state.bounds.get(kind)?.width;
+    if (collapsed && Number.isFinite(effectiveWidth) && effectiveWidth >= HUD_MIN_WIDTH && effectiveWidth < HUD_WIDTH) {
+      entry.width = effectiveWidth;
+    }
+    if (!collapsed && Number.isFinite(height) && height >= HUD_MIN_HEIGHT && height <= HUD_MAX_HEIGHT) {
+      hudExpandedHeights.set(kind, Math.round(height));
+    }
+    state.bounds.set(kind, entry);
+    if (immediate) flushPersistedHudBounds();
+    else schedulePersistHudBounds();
   }
   function windowBackground(theme) {
     return theme === 'dark' ? '#121212' : '#ffffff';
@@ -611,8 +694,8 @@ async function installNativeBootstrap(options) {
       const previous = state.bounds.get(kind);
       const win = new BrowserWindow(hud ? {
         title: 'KimiCode+ 悬浮小窗',
-        ...restoreHudBounds(previous),
-        minWidth: HUD_WIDTH, maxWidth: HUD_WIDTH, minHeight: HUD_MIN_HEIGHT, maxHeight: HUD_MAX_HEIGHT,
+        ...restoreHudBounds(previous, kind),
+        minWidth: HUD_MIN_WIDTH, maxWidth: HUD_WIDTH, minHeight: HUD_MIN_HEIGHT, maxHeight: HUD_MAX_HEIGHT,
         show: false, frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true,
         autoHideMenuBar: true, backgroundColor: windowBackground(theme),
         webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
@@ -628,6 +711,18 @@ async function installNativeBootstrap(options) {
       if (hud) {
         if (typeof win.setAlwaysOnTop === 'function') win.setAlwaysOnTop(true, 'floating');
         if (typeof win.setVisibleOnAllWorkspaces === 'function') win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+        if (typeof win.on === 'function') {
+          win.on('moved', () => {
+            if (win.isDestroyed()) return;
+            const cur = win.getBounds();
+            const prog = programmaticBounds.get(win);
+            if (prog && cur.x === prog.x && cur.y === prog.y && Date.now() - prog.at < 500) return;
+            programmaticBounds.delete(win);
+            bottomDockedHudPositions.delete(win);
+            rightDockedHudPositions.delete(win);
+            rememberHudBounds(kind, cur);
+          });
+        }
       }
       let resolveClosed;
       state.windowClosed.set(win, new Promise(resolve => { resolveClosed = resolve; }));
@@ -636,7 +731,7 @@ async function installNativeBootstrap(options) {
       let closing = false;
       win.on('close', event => {
         if (!win.isDestroyed()) {
-          if (hud) rememberHudBounds(kind, win.getBounds());
+          if (hud) rememberHudBounds(kind, win.getBounds(), undefined, true);
           else state.bounds.set(kind, win.getBounds());
         }
         if (!isPluginWindowKind(kind) || closing) return;
@@ -656,7 +751,10 @@ async function installNativeBootstrap(options) {
           state.windowTokens.delete(kind);
         }
         releaseOwnedPluginViews(contentsId);
-        if (hud && wasCurrent) notifyHudState(kind, false);
+        const isTeardown = state.cleaned || appQuitting || teardownClosingKinds.delete(kind);
+        if (hud && wasCurrent && !state.cleaned && !appQuitting) {
+          notifyHudState(kind, false, isTeardown ? 'teardown' : 'user');
+        }
         resolveClosed();
       });
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -820,7 +918,7 @@ async function installNativeBootstrap(options) {
             if (isPluginWindowKind(kind)) kinds.push(kind);
           }
         }
-        await Promise.all(kinds.map(kind => closePluginWindowKind(kind, kind.startsWith('hud:'))));
+        await Promise.all(kinds.map(kind => closePluginWindowKind(kind, kind.startsWith('hud:'), 'teardown')));
         return { closed: kinds.length };
       }
       case 'window.close': requirePluginWindow(target).close(); return {};
@@ -842,6 +940,10 @@ async function installNativeBootstrap(options) {
         const height = Number(payload?.height);
         if (Number.isNaN(height)) throw new Error('无效的悬浮小窗高度');
         const nextHeight = Math.round(Math.max(HUD_MIN_HEIGHT, Math.min(HUD_MAX_HEIGHT, height)));
+        const rawWidth = payload?.width !== undefined && payload?.width !== null ? Number(payload.width) : NaN;
+        const nextWidth = Number.isFinite(rawWidth) && rawWidth > 0
+          ? Math.round(Math.max(HUD_MIN_WIDTH, Math.min(HUD_WIDTH, rawWidth)))
+          : HUD_WIDTH;
         const bounds = win.getBounds();
         const workArea = matchingWorkArea(bounds);
         const bottomEdge = bounds.y + bounds.height;
@@ -850,14 +952,24 @@ async function installNativeBootstrap(options) {
           workArea.y + workArea.height - bottomEdge <= HUD_BOTTOM_SNAP || bounds.y + bounds.height / 2 > workArea.y + workArea.height / 2
         ));
         const y = bottomDocked ? bottomEdge - nextHeight : bounds.y;
-        const finalBounds = clampHudBounds({ x: bounds.x, y, width: HUD_WIDTH, height: nextHeight }, workArea);
+        const rightEdge = bounds.x + bounds.width;
+        const rightDockedPos = rightDockedHudPositions.get(win);
+        const rightDocked = (rightDockedPos?.x === bounds.x && rightDockedPos.y === bounds.y) || (workArea && (
+          workArea.x + workArea.width - rightEdge <= HUD_RIGHT_SNAP || bounds.x + bounds.width / 2 > workArea.x + workArea.width / 2
+        ));
+        const x = nextWidth !== bounds.width && rightDocked ? rightEdge - nextWidth : bounds.x;
+        const finalBounds = clampHudBounds({ x, y, width: nextWidth, height: nextHeight }, workArea);
         // Windows can reset the size constraints for a non-resizable window in setBounds.
+        if (typeof win.setMinimumSize === 'function') win.setMinimumSize(HUD_MIN_WIDTH, HUD_MIN_HEIGHT);
+        programmaticBounds.set(win, { x: finalBounds.x, y: finalBounds.y, at: Date.now() });
         win.setBounds(finalBounds);
         if (bottomDocked) bottomDockedHudPositions.set(win, finalBounds);
         else bottomDockedHudPositions.delete(win);
+        if (rightDocked) rightDockedHudPositions.set(win, finalBounds);
+        else rightDockedHudPositions.delete(win);
         const collapsed = typeof payload?.collapsed === 'boolean' ? payload.collapsed : nextHeight <= HUD_MIN_HEIGHT;
         rememberHudBounds(kind, finalBounds, collapsed);
-        return { height: nextHeight, bounds: finalBounds };
+        return { height: nextHeight, width: nextWidth, bounds: finalBounds };
       }
       case 'window.ensureWidth': {
         const win = BrowserWindow.fromWebContents(target);
@@ -1328,11 +1440,17 @@ async function installNativeBootstrap(options) {
     };
     contents.once('did-finish-load', adopt);
   };
-  const onBeforeQuit = () => { void state.cleanup(); };
+  const onBeforeQuit = () => { appQuitting = true; void state.cleanup(); };
   if (typeof app?.on === 'function') app.on('web-contents-created', onWebContentsCreated);
   if (typeof app?.once === 'function') app.once('before-quit', onBeforeQuit);
   state.cleanup = () => (state.cleanupPromise ??= (async () => {
     state.cleaned = true;
+    for (const [kind, win] of state.windows) {
+      if (kind.startsWith('hud:') && win && !win.isDestroyed()) {
+        try { rememberHudBounds(kind, win.getBounds(), undefined, false); } catch {}
+      }
+    }
+    flushPersistedHudBounds();
     if (state.rebindTimer) {
       clearTimeout(state.rebindTimer);
       state.rebindTimer = null;

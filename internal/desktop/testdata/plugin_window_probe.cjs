@@ -358,7 +358,7 @@ async function main() {
   const { title, width, height, minWidth, minHeight, maxWidth, maxHeight, resizable } = hudWin.options;
   assert.deepEqual({ title, width, height, minWidth, minHeight, maxWidth, maxHeight, resizable }, {
     title: 'KimiCode+ 悬浮小窗', width: 376, height: 100,
-    minWidth: 376, minHeight: 40, maxWidth: 376, maxHeight: 380, resizable: false,
+    minWidth: 160, minHeight: 40, maxWidth: 376, maxHeight: 380, resizable: false,
   });
   const hud = hudWin.webContents;
   const hudKind = 'hud:kimicode-plus.planner';
@@ -400,7 +400,7 @@ async function main() {
   assert.equal((await bridge(hud, 'window.resizeHud', { height: 'invalid' })).refused, 'NATIVE_RPC');
   const assertResize = async (payload, x, y, height) => {
     const bounds = { x, y, width: 376, height };
-    assert.deepEqual(await bridge(hud, 'window.resizeHud', payload), { ok: true, value: { height, bounds } });
+    assert.deepEqual(await bridge(hud, 'window.resizeHud', payload), { ok: true, value: { height, width: bounds.width, bounds } });
     assert.deepEqual(hudWin.getBounds(), bounds);
   };
   await assertResize({ height: '500' }, 1040, 500, 380);
@@ -461,7 +461,7 @@ async function main() {
   await closeHud();
   assert.deepEqual(state.bounds.get(hudKind), { x: -620, y: 520, collapsed: false });
   const expandedHud = await openHud();
-  assert.deepEqual(expandedHud.getBounds(), { x: -620, y: 520, width: 376, height: 100 });
+  assert.deepEqual(expandedHud.getBounds(), { x: -620, y: 520, width: 376, height: 260 });
   assert.equal((await bridge(expandedHud.webContents, 'window.resizeHud', { height: 40 })).ok, true);
   const implicitCollapsedBounds = expandedHud.getBounds();
   await closeHud();
@@ -473,12 +473,23 @@ async function main() {
   assert.equal(state.bounds.get(hudKind).collapsed, false);
 
   displays = [primaryDisplay];
-  assert.deepEqual((await openHud()).getBounds(), { x: 1040, y: 780, width: 376, height: 100 });
+  const narrowHud = await openHud();
+  assert.deepEqual(narrowHud.getBounds(), { x: 1040, y: 780, width: 376, height: 100 });
+  const rightEdgeBeforeCollapse = narrowHud.getBounds().x + narrowHud.getBounds().width;
+  assert.equal((await bridge(narrowHud.webContents, 'window.resizeHud', { height: 40, width: 228, collapsed: true })).ok, true);
+  assert.equal(narrowHud.getBounds().width, 228);
+  assert.equal(narrowHud.getBounds().x + narrowHud.getBounds().width, rightEdgeBeforeCollapse, 'right-anchored HUD keeps right edge fixed when collapsing narrow');
+  await closeHud();
+  const reopenedNarrow = await openHud();
+  assert.equal(reopenedNarrow.getBounds().width, 228, 'reopened collapsed HUD preserves narrow width');
+  assert.equal((await bridge(reopenedNarrow.webContents, 'window.resizeHud', { height: 180, width: 376, collapsed: false })).ok, true);
+  assert.equal(reopenedNarrow.getBounds().width, 376);
+  assert.equal(reopenedNarrow.getBounds().x + reopenedNarrow.getBounds().width, rightEdgeBeforeCollapse, 'expanding narrow HUD grows leftward keeping right edge fixed');
   await closeHud();
   const getAllDisplays = fakeElectron.screen.getAllDisplays;
   fakeElectron.screen.getAllDisplays = () => { throw new Error('display list unavailable'); };
   state.bounds.set(hudKind, { x: 250, y: 300, collapsed: false });
-  assert.deepEqual((await openHud()).getBounds(), { x: 250, y: 300, width: 376, height: 100 });
+  assert.deepEqual((await openHud()).getBounds(), { x: 250, y: 300, width: 376, height: 180 });
   await closeHud();
   fakeElectron.screen.getAllDisplays = getAllDisplays;
   displays = [primaryDisplay, secondaryDisplay];
