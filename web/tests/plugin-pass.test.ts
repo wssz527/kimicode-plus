@@ -166,13 +166,14 @@ test("recovers active sessions beyond the host's storage list limit", async t =>
   assert.deepEqual(h.viewed, ["z-active"]);
 });
 
-test("blocks dangerous commands and paths outside the bound root, and attaches the stored guard to allowed approvals", async t => {
+test("blocks dangerous commands, project scripts and paths outside the bound root, and attaches the stored guard to allowed read-only approvals", async t => {
   const shared = createStorage();
   const h = await startPass(t, shared, { mount: true, approvals: [
     { id: "danger", toolName: "Shell", command: "npm test && rm -rf .", cwd },
-    { id: "outside-dir", toolName: "Shell", command: "npm test", cwd: "/workspace/other" },
-    { id: "outside-arg", toolName: "Shell", command: "go test /workspace/other", cwd },
-    { id: "safe", toolName: "Shell", command: "go test ./pkg", cwd },
+    { id: "outside-dir", toolName: "Shell", command: "rg foo .", cwd: "/workspace/other" },
+    { id: "outside-arg", toolName: "Shell", command: "rg foo /workspace/other", cwd },
+    { id: "project-script", toolName: "Shell", command: "go test ./pkg", cwd },
+    { id: "safe", toolName: "Shell", command: "rg foo ./pkg", cwd },
   ] });
   await h.issue();
   assert.deepEqual(h.approvals.map(item => item.interactionId), ["safe"]);
@@ -183,7 +184,7 @@ test("blocks dangerous commands and paths outside the bound root, and attaches t
   assert.equal(guard.allowedRoot, cwd);
   assert.equal(guard.workingDir, cwd);
   assert.equal(guard.truncated, false);
-  assert.equal(record.blockedCount, 3);
+  assert.equal(record.blockedCount, 4);
   assert.equal(record.approvedCount, 1);
   assert.deepEqual(new Set(passWrites(shared)), new Set([prefix + "s1"]));
 });
@@ -208,7 +209,7 @@ test("concurrent issuance commits once and stale revocation cannot overwrite a r
 
 
 const tombstonesKey = "ekdp:pass:revokedTombstones:v1";
-const safeApproval = { id: "safe", toolName: "Shell", command: "go test ./pkg", cwd };
+const safeApproval = { id: "safe", toolName: "Shell", command: "rg foo ./pkg", cwd };
 
 function mockLocalStorage(t: TestContext) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -225,10 +226,11 @@ function mockLocalStorage(t: TestContext) {
   return () => JSON.parse(records.get(tombstonesKey) || "{}") as Record<string, RecordValue>;
 }
 
-test("pass forces the latest guard to revoked after six conflicts", async t => {
+test("pass persists a shared revocation record instead of unguarded overwrite after six CAS conflicts", async t => {
   const shared = createStorage();
   const key = prefix + "s1";
-  shared.records.set(key, guardRecord("s1"));
+  const initial = guardRecord("s1");
+  shared.records.set(key, initial);
   const h = await startPass(t, shared);
   let conflicts = 0;
   shared.storage.compareAndSet = async () => {
@@ -237,14 +239,16 @@ test("pass forces the latest guard to revoked after six conflicts", async t => {
     return { swapped: false, found: true, current: structuredClone(latest) };
   };
   const readsBefore = shared.reads.length;
-  assert.deepEqual(await h.revoke("s1"), { revoked: true, sessionId: "s1" });
+  assert.deepEqual(await h.revoke("s1"), { revoked: false, sessionId: "s1" });
   assert.equal(conflicts, 6);
-  assert.equal(shared.reads.length, readsBefore + 2, "the fallback must read the latest guard after all conflicts");
+  assert.equal(shared.reads.length, readsBefore + 2, "must re-read the latest guard after conflicts");
   const stored = shared.records.get(key) as RecordValue;
   assert.equal(stored.approvedCount, 6);
-  assert.equal(stored.revoked, true);
-  assert.equal(stored.status, "revoked");
-  assert.ok(Date.parse(String(stored.revokedAt)) <= Date.now());
+  assert.equal(stored.revoked, false, "must not overwrite guard without CAS");
+  const sharedRevocation = shared.records.get(`pass.revoked:${encodeURIComponent(String(initial.passId))}`) as RecordValue;
+  assert.equal(sharedRevocation?.revoked, true);
+  assert.equal(sharedRevocation?.status, "revoked");
+  assert.ok(Date.parse(String(sharedRevocation?.revokedAt)) <= Date.now());
 });
 
 test("pass leaves a replacement alone when the last CAS conflict exhausts retries", async t => {

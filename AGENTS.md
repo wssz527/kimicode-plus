@@ -1,5 +1,41 @@
 # KimiCode+ 项目协作与发布规范
 
+## 项目分层架构与跨会话交接总控
+
+六个核心与宿主层用 L0–L5 标记，独立插件包作为 L6 扩展边界单列在最后一行。层号表示维护边界。真实 Go 依赖方向以 [核心包地图](internal/AGENTS.md) 和 [架构蓝图](docs/PROJECT_LAYERING.md) 为准。
+
+| 层 | 代码入口 | 所有权与交接面 |
+| --- | --- | --- |
+| L0 基础设施 | `internal/{httpx,platform,pluginpackage,redact,security,storage,webassets}/` | HTTP 基元、平台文件与进程锁、安全基础、持久化、归档文件规则和静态资源嵌入 |
+| L1 领域服务 | `internal/{cache,config,credentials,provider,quota,registry,scheduler,usage}/` | 领域状态、持久化规则与服务接口 |
+| L2 原生宿主接入与跨平台桥 | `internal/{desktop,bridge,chat,updater}/` | 官方 Kimi Code 附着与会话桥、规划与历史桥接、更新执行 |
+| L3 插件微内核与安全边界 | `internal/plugins/` | 清单、能力和签名校验、生命周期、动作路由、更新与隔离 |
+| L4 控制面与 CLI 入口 | `internal/{server,gateway}/`、`cmd/`、`plugins/` 根级 Go 元数据 | 服务装配、HTTP、CLI 与发布入口。迁移及历史兼容包由控制面装配或保留，详见内部包地图 |
+| L5 前端宿主注入层；L6 独立插件包 | L5 `web/src/host/`、`web/src/host-entry.tsx` 与其导入图；L6 `plugins/<name>/` | L5 提供宿主 UI、运行时与 SDK。L6 通过公开插件 API、清单与贡献点接入 |
+
+### 编辑范围与发布选择
+
+| 会话所有权 | 范围 | 禁区与发布边界 |
+| --- | --- | --- |
+| 核心 | 所领 `cmd/`、`internal/` 包及对应测试。核心发布与根级插件元数据由其契约所有者维护 | 禁止顺手改 `web/src/` 或 `plugins/<name>/`。CLI、Go API、安全门禁、附着与更新执行器、核心内嵌 bootstrap 的运行时变更走核心发版 |
+| Host UI | 所领生产 `web/src/` 导入链、前端构建配置与测试。渲染桥变更由 `build:renderer` 重建受跟踪的 `internal/desktop/assets/renderer.js`，涉及 `provider_enhance.js` 时按 `web/AGENTS.md` 核对载荷 | 禁止顺手改 Go 接口、权限、独立插件或退役工作台。可由现有核心承载的四文件载荷走 Host UI 热更，并随下一核心版同步内嵌。需要新增 Go 契约或更换 bootstrap 时先发布兼容核心，再发布适配的 UI |
+| 单个官方插件 | 所领 `plugins/<name>/` 的运行时文件、发布说明、测试及其已有源树。跨目录版本登记按 `plugins/AGENTS.md` 明确交接 | 禁止改其他插件、前端宿主和 `internal/`、`cmd/`，也禁止把局部功能写进核心。现有 API 可承载的插件改版走签名的独立热更。四个默认内嵌插件随下一核心版同步快照 |
+
+开始跨会话工作时记录所有权、准许编辑的路径、涉及的接口、当前工作区状态和验收入口。发现跨层需求时记录调用方、兼容版本与所需接口，交给对应所有者确认。接手时先读对应 `AGENTS.md` 和真实调用链。交付时记录实际变更路径、接口和发布通道、验证输出与未决事项，并保留其他会话已有修改。隔离测试仍遵循本文件末尾的目录约定。
+
+### 子级 `AGENTS.md` 导航
+
+| 工作入口 | 阅读指引 |
+| --- | --- |
+| 核心 CLI、附着命令与发布工具 | [cmd/AGENTS.md](cmd/AGENTS.md) |
+| 核心包分层、依赖与配置边界 | [internal/AGENTS.md](internal/AGENTS.md) |
+| 宿主附着、KAP、会话状态与注入 | [internal/desktop/AGENTS.md](internal/desktop/AGENTS.md) |
+| 插件微内核、能力、签名及隔离 | [internal/plugins/AGENTS.md](internal/plugins/AGENTS.md) |
+| 生产前端构建、注入与退役工作台 | [web/AGENTS.md](web/AGENTS.md) |
+| 官方插件目录、版本同步与模块化 | [plugins/AGENTS.md](plugins/AGENTS.md) |
+| 单插件维护 | [20 个官方插件目录指南](docs/PLUGIN_AUDIT_BACKLOG.md#20-个官方插件全景)、[Monitor 源树](plugins/monitor-src/AGENTS.md)及 [示例插件](plugins/example-hello/AGENTS.md)等共 30 份子级 `plugins/*/AGENTS.md`（20 个官方发行目录 + 9 份独立 `*-src` 源树指南 + `example-hello`）。风险、改造及验收见[插件审计积压](docs/PLUGIN_AUDIT_BACKLOG.md) |
+| 跨层依赖、拆解与兼容路线 | [docs/PROJECT_LAYERING.md](docs/PROJECT_LAYERING.md) |
+
 ## 发布新版本与自动更新契约
 
 客户端默认按“国内 CNB 镜像优先、GitHub 兜底”的顺序通过固定下载入口检查与下载更新，不依赖限流的 GitHub 匿名 REST API（`v0.2.3` 仅默认 GitHub 清单入口，双源切换随后续版本生效）：

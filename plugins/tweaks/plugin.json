@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.tweaks",
   "name": "外观微调",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "自定义聊天区宽屏、主题色、紧凑排版和代码字号，停用后立即恢复原样。",
@@ -76,14 +76,14 @@
           "key": "compactDensity",
           "type": "boolean",
           "title": "紧凑排版",
-          "description": "缩小间距，一屏多看几行内容。",
+          "description": "兼容旧开关：仅在「对话间距」保持默认时生效；若已显式选择舒展或紧凑，以「对话间距」为准。",
           "default": false
         },
         {
           "key": "subtleCodeFontScale",
           "type": "number",
           "title": "代码块字号缩放（%）",
-          "description": "微调对话区代码块与行内代码的字号比例，100% 为官方默认，范围 85–120%。",
+          "description": "微调对话区代码块与行内代码的字号比例（与正文字号联动），100% 为官方默认，范围 85–120%。",
           "default": 100,
           "min": 85,
           "max": 120,
@@ -93,7 +93,7 @@
           "key": "bodyFontScale",
           "type": "select",
           "title": "正文字号",
-          "description": "调整对话正文和列表字号，默认 100% 不改变官方字号。",
+          "description": "按比例同步调整正文、列表、标题、表格与代码字号，默认 100% 不改变官方字号。",
           "default": "100",
           "options": [
             { "value": "90", "label": "较小 · 90%" },
@@ -106,7 +106,7 @@
           "key": "density",
           "type": "select",
           "title": "对话间距",
-          "description": "选择舒展或紧凑，让一屏显示的消息密度明显不同；默认跟随官方。",
+          "description": "优先于旧版「紧凑排版」开关；统一调整消息间距、内边距与行高，默认跟随官方。",
           "default": "default",
           "options": [
             { "value": "default", "label": "默认间距" },

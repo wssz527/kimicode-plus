@@ -1,596 +1,108 @@
-export const PLUGIN_ID = "kimicode-plus.pass";
-export const COMMAND_OPEN = "kimicode-plus.pass.open";
-export const COMMAND_REVOKE = "kimicode-plus.pass.revoke";
+/* 由 plugins/pass-src/build/bundle.mjs 生成 */
 
-const STYLE_ATTR = "data-ekdp-pass-style";
-const STYLE_VALUE = "renderer";
-
-const PASS_STORAGE_PREFIX = "pass.guardState:";
-const REVOCATION_TOMBSTONES_KEY = "ekdp:pass:revokedTombstones:v1";
-
-export function passGuardStorageKey(sessionId) {
-  return `${PASS_STORAGE_PREFIX}${encodeURIComponent(String(sessionId || "").trim())}`;
-}
-const STORAGE_AUDIT_LOG = "pass.auditLog";
-const STORAGE_FORM_PREFS = "pass.formPrefs";
-
-const MAX_AUDIT_ENTRIES = 50;
-const MAX_COMMAND_LENGTH = 4096;
-const EXPIRING_SOON_MS = 5 * 60 * 1000;
-const SAFETY_POLL_MS = 3000;
-
-export const DURATION_OPTIONS = Object.freeze([10, 15, 30, 60]);
-export const DEFAULT_DURATION_MINUTES = 30;
-
-export const PRESETS = Object.freeze({
-  tests: Object.freeze({
-    id: "tests",
-    label: "测试命令",
-    summary: "go test、npm/pnpm/yarn test、vitest、jest、pytest、cargo/mvn/gradle test",
-    prefixes: Object.freeze([
-      "go test",
-      "npm test",
-      "npm run test",
-      "pnpm test",
-      "yarn test",
-      "vitest",
-      "jest",
-      "pytest",
-      "python -m pytest",
-      "python3 -m pytest",
-      "cargo test",
-      "mvn test",
-      "gradle test",
-    ]),
-  }),
-  readonly: Object.freeze({
-    id: "readonly",
-    label: "只读检查",
-    summary: "查看文件内容、搜索代码，以及安全模式的 Git 状态/日志/差异查询等只读命令。",
-    prefixes: Object.freeze([
-      "git -c core.fsmonitor=false --no-optional-locks status",
-      "git branch --list",
-      "git rev-parse",
-      "git remote -v",
-      "git diff --no-ext-diff --no-textconv",
-      "git log --no-ext-diff --no-textconv",
-      "git show --no-ext-diff --no-textconv",
-      "git blame --no-ext-diff --no-textconv",
-      "ls",
-      "pwd",
-      "cat",
-      "head",
-      "tail",
-      "wc",
-      "rg",
-      "grep",
-      "find",
-      "which",
-      "node --check",
-      "python3 -m json.tool",
-    ]),
-  }),
-  build_lint: Object.freeze({
-    id: "build_lint",
-    label: "构建与静态检查",
-    summary: "go vet/build、tsc、npm run typecheck/build/lint、eslint、cargo check/clippy",
-    prefixes: Object.freeze([
-      "go vet",
-      "go build",
-      "tsc",
-      "npm run typecheck",
-      "npm run build",
-      "npm run lint",
-      "eslint",
-      "cargo check",
-      "cargo clippy",
-    ]),
-  }),
-});
-
-const PRESET_ORDER = Object.freeze(["tests", "readonly", "build_lint"]);
-
-const KEY_ICON_PATH =
-  "M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4";
-const SHIELD_ICON_PATH = "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z";
-const REFRESH_ICON_PATH = "M4 4v5h5M20 20v-5h-5M4 9a9 9 0 0 1 14.85-3.36L20 7M20 15a9 9 0 0 1-14.85 3.36L4 17";
-const CLOSE_ICON_PATH = "M18 6 6 18M6 6l12 12";
-const TRASH_ICON_PATH = "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6";
-const CHECK_ICON_PATH = "M20 6 9 17l-5-5";
-const ALERT_ICON_PATH = "M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z";
-
-const ENDED_INTERACTION_STATUSES = new Set([
-  "ended",
-  "completed",
-  "resolved",
-  "approved",
-  "rejected",
-  "cancelled",
-  "canceled",
-  "dismissed",
-  "closed",
-]);
-
-const ALLOWED_SHELL_TOOLS = new Set([
-  "shell",
-  "bash",
-  "sh",
-  "zsh",
-  "cmd",
-  "command",
-  "runcommand",
-  "executecommand",
-  "execcommand",
-  "terminal",
-  "runshell",
-  "shellcommand",
-  "powershell",
-]);
-
-const WRITE_TOOL_NAMES = new Set([
-  "writefile",
-  "editfile",
-  "deletefile",
-  "strreplacefile",
-  "replacefile",
-  "multiedit",
-  "patchfile",
-  "applypatch",
-  "notebookedit",
-  "createfile",
-  "removefile",
-  "movefile",
-  "renamefile",
-  "updatefile",
-  "savefile",
-  "appendfile",
-  "write",
-  "edit",
-  "delete",
-  "patch",
-  "replace",
-  "unlinkfile",
-]);
-
-const WRITE_TOOL_KEYWORDS = [
-  "write",
-  "edit",
-  "delete",
-  "replace",
-  "patch",
-  "remove",
-  "create",
-  "rename",
-  "move",
-  "save",
-  "append",
-  "mkdir",
-  "touch",
-  "unlink",
-];
-
-const DANGEROUS_EXECUTABLES = new Set([
-  "rm",
-  "sudo",
-  "su",
-  "chmod",
-  "chown",
-  "chgrp",
-  "dd",
-  "mkfs",
-  "curl",
-  "wget",
-  "nc",
-  "ncat",
-  "netcat",
-  "ssh",
-  "scp",
-  "sftp",
-  "kill",
-  "pkill",
-  "killall",
-  "eval",
-  "exec",
-  "sh",
-  "bash",
-  "zsh",
-  "dash",
-  "ksh",
-  "fish",
-  "csh",
-  "tcsh",
-  "doas",
-  "rmdir",
-  "unlink",
-  "shred",
-  "truncate",
-  "xargs",
-  "env",
-  "nohup",
-  "tee",
-  "osascript",
-  "launchctl",
-  "systemctl",
-  "reboot",
-  "shutdown",
-  "halt",
-  "mount",
-  "umount",
-  "fdisk",
-  "diskutil",
-  "crontab",
-  "source",
-  ".",
-]);
-
-const DANGEROUS_EMBEDDED_TOKENS = new Set([
-  "rm",
-  "sudo",
-  "su",
-  "chmod",
-  "chown",
-  "dd",
-  "mkfs",
-  "curl",
-  "wget",
-  "nc",
-  "ssh",
-  "scp",
-  "kill",
-  "pkill",
-  "eval",
-  "exec",
-  "sh",
-  "bash",
-  "zsh",
-]);
-
-const DANGEROUS_GIT_SUBCOMMANDS = new Set([
-  "push",
-  "reset",
-  "clean",
-  "checkout",
-  "rm",
-  "mv",
-  "add",
-  "commit",
-  "rebase",
-  "merge",
-  "stash",
-  "tag",
-  "config",
-  "remote",
-  "fetch",
-  "pull",
-  "clone",
-  "switch",
-  "restore",
-  "apply",
-  "am",
-  "cherry-pick",
-  "revert",
-  "gc",
-  "prune",
-  "submodule",
-  "worktree",
-  "filter-branch",
-  "init",
-]);
-
-const DANGEROUS_GIT_GLOBAL_FLAGS = new Set([
-  "-c",
-  "--config-env",
-  "--exec-path",
-  "--super-prefix",
-  "--namespace",
-  "--git-dir",
-  "--work-tree",
-  "--upload-pack",
-]);
-
-// 这些 Git 子命令在默认配置下可能执行仓库配置里的外部程序
-// （diff.*.external / diff.*.textconv / diff.*.tool、pager.*、interactive.diffFilter 等）。
-const GIT_EXTERNAL_PROGRAM_SUBCOMMANDS = new Set(["diff", "log", "show", "blame", "grep", "difftool", "mergetool"]);
-
-// 显式安全旗标：同时携带 --no-ext-diff 与 --no-textconv 才视为不会触发外部 diff/textconv 程序。
-// 仍会被 pager.* 钩子影响的残余风险由分页器旗标熔断兜底。
-const GIT_SAFE_READONLY_REQUIRED_FLAGS = new Set(["--no-ext-diff", "--no-textconv"]);
-
-const MUTATING_GIT_BRANCH_FLAGS = new Set([
-  "-d",
-  "-D",
-  "-m",
-  "-M",
-  "-c",
-  "-C",
-  "-f",
-  "-u",
-  "--delete",
-  "--move",
-  "--copy",
-  "--force",
-  "--set-upstream-to",
-  "--unset-upstream",
-  "--edit-description",
-  "--track",
-  "--no-track",
-]);
-
-const READONLY_GIT_BRANCH_ARG_FLAGS = new Set([
-  "--list",
-  "-l",
-  "--contains",
-  "--no-contains",
-  "--merged",
-  "--no-merged",
-  "--points-at",
-  "--sort",
-  "--format",
-  "--color",
-]);
-
-const DANGEROUS_FIND_FLAGS = new Set([
-  "-exec",
-  "-execdir",
-  "-ok",
-  "-okdir",
-  "-delete",
-  "-fls",
-  "-fprint",
-  "-fprint0",
-  "-fprintf",
-]);
-
-const DANGEROUS_NPM_SUBCOMMANDS = new Set([
-  "publish",
-  "unpublish",
-  "install",
-  "i",
-  "ci",
-  "add",
-  "remove",
-  "rm",
-  "uninstall",
-  "exec",
-  "x",
-  "dlx",
-  "link",
-  "login",
-  "adduser",
-  "logout",
-  "token",
-  "init",
-  "create",
-  "upgrade",
-  "update",
-  "set-script",
-  "pkg",
-  "config",
-]);
-
-const MULTI_PURPOSE_RUNNERS = new Set([
-  "git",
-  "npm",
-  "pnpm",
-  "yarn",
-  "npx",
-  "python",
-  "python3",
-  "python2",
-  "node",
-  "go",
-  "cargo",
-  "mvn",
-  "gradle",
-  "docker",
-  "kubectl",
-]);
-
-const SAFE_EXEC_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const SHELL_VAR_EXPANSION_RE = /\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*?#!-])/;
-const CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
-const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
-
-const STYLES = `
-.ekdp-ps-root, .ekdp-ps-toolbar { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; }
-.ekdp-ps-root *, .ekdp-ps-toolbar * { box-sizing: border-box; }
-.ekdp-ps-toolbar { display: inline-flex; align-items: center; }
-.ekdp-ps-pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--ekdp-line); border-radius: 999px; background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500; line-height: 1; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
-.ekdp-ps-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); border-color: var(--ekdp-border); }
-.ekdp-ps-pill:focus-visible, .ekdp-ps-pill-main:focus-visible, .ekdp-ps-pill-revoke:focus-visible, .ekdp-ps-btn:focus-visible, .ekdp-ps-icon-btn:focus-visible, .ekdp-ps-dur-btn:focus-visible, .ekdp-ps-filter-btn:focus-visible, .ekdp-ps-textarea:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
-.ekdp-ps-pill-group { display: inline-flex; align-items: center; height: 26px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--ekdp-success) 48%, transparent); background: color-mix(in srgb, var(--ekdp-success) 13%, var(--ekdp-surface)); color: var(--ekdp-success); overflow: hidden; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
-.ekdp-ps-pill-group.is-expiring { border-color: color-mix(in srgb, var(--ekdp-warning) 54%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }
-.ekdp-ps-pill-main { display: inline-flex; align-items: center; gap: 5px; height: 100%; padding: 0 8px 0 9px; border: 0; background: transparent; color: inherit; font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; cursor: pointer; white-space: nowrap; }
-.ekdp-ps-pill-main:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-.ekdp-ps-pill-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; flex-shrink: 0; animation: ekdp-ps-pulse 2s ease-in-out infinite; }
-.ekdp-ps-pill-sep { width: 1px; height: 14px; background: color-mix(in srgb, currentColor 28%, transparent); flex-shrink: 0; }
-.ekdp-ps-pill-revoke { display: inline-flex; align-items: center; gap: 2px; height: 100%; padding: 0 8px 0 7px; border: 0; background: transparent; color: inherit; font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; white-space: nowrap; }
-.ekdp-ps-pill-revoke:hover { background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); }
-@keyframes ekdp-ps-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.38; }
-}
-.ekdp-ps-root { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; width: 100%; background: var(--ekdp-bg); overflow: hidden; }
-.ekdp-ps-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; }
-.ekdp-ps-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
-.ekdp-ps-head-icon { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }
-.ekdp-ps-head-icon.is-active { background: color-mix(in srgb, var(--ekdp-success) 14%, transparent); color: var(--ekdp-success); }
-.ekdp-ps-head-icon.is-expiring { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }
-.ekdp-ps-head-text { display: flex; flex-direction: column; min-width: 0; }
-.ekdp-ps-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ekdp-ps-subtitle { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ekdp-ps-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px; }
-.ekdp-ps-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; word-break: break-word; }
-.ekdp-ps-notice.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }
-.ekdp-ps-notice.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning); }
-.ekdp-ps-notice.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }
-.ekdp-ps-session-card { display: flex; flex-direction: column; gap: 5px; padding: 9px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }
-.ekdp-ps-meta-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12px; }
-.ekdp-ps-meta-label { color: var(--ekdp-text-muted); flex-shrink: 0; font-size: 11.5px; }
-.ekdp-ps-meta-val { color: var(--ekdp-text); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ekdp-ps-meta-val.is-mono { font-family: var(--ekdp-font-mono); font-size: 11.5px; font-weight: 400; }
-.ekdp-ps-hero { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: var(--ekdp-radius-md); border: 1px solid color-mix(in srgb, var(--ekdp-success) 48%, transparent); background: color-mix(in srgb, var(--ekdp-success) 7%, var(--ekdp-surface)); }
-.ekdp-ps-hero.is-expiring { border-color: color-mix(in srgb, var(--ekdp-warning) 54%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 8%, var(--ekdp-surface)); }
-.ekdp-ps-hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.ekdp-ps-hero-clock-wrap { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.ekdp-ps-hero-badge-row { display: flex; align-items: center; gap: 6px; }
-.ekdp-ps-hero-timer { font-size: 28px; font-weight: 700; line-height: 1.1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--ekdp-success); }
-.ekdp-ps-hero.is-expiring .ekdp-ps-hero-timer { color: var(--ekdp-warning); }
-.ekdp-ps-progress-track { width: 100%; height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--ekdp-text) 10%, transparent); overflow: hidden; }
-.ekdp-ps-progress-fill { height: 100%; border-radius: 999px; background: var(--ekdp-success); }
-.ekdp-ps-hero.is-expiring .ekdp-ps-progress-fill { background: var(--ekdp-warning); }
-.ekdp-ps-hero-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.ekdp-ps-stat-box { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }
-.ekdp-ps-stat-label { font-size: 11px; color: var(--ekdp-text-muted); }
-.ekdp-ps-stat-value { font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ekdp-text); }
-.ekdp-ps-stat-value.is-success { color: var(--ekdp-success); }
-.ekdp-ps-stat-value.is-warning { color: var(--ekdp-warning); }
-.ekdp-ps-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-.ekdp-ps-tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-size: 11px; font-weight: 500; line-height: 1.3; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ekdp-ps-tag.is-mono { font-family: var(--ekdp-font-mono); }
-.ekdp-ps-tag.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }
-.ekdp-ps-tag.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); }
-.ekdp-ps-tag.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); }
-.ekdp-ps-tag.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }
-.ekdp-ps-section { display: flex; flex-direction: column; gap: 8px; }
-.ekdp-ps-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ekdp-ps-section-title { margin: 0; font-size: 12px; font-weight: 600; color: var(--ekdp-text-secondary); display: flex; align-items: center; gap: 6px; }
-.ekdp-ps-card { display: flex; flex-direction: column; gap: 11px; padding: 12px; }
-.ekdp-ps-field-label { font-size: 12px; font-weight: 600; color: var(--ekdp-text); margin: 0 0 6px; }
-.ekdp-ps-preset-list { display: flex; flex-direction: column; gap: 6px; }
-.ekdp-ps-preset-item { display: flex; align-items: flex-start; gap: 8px; padding: 8px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease; }
-.ekdp-ps-preset-item:hover { background: var(--ekdp-hover); }
-.ekdp-ps-preset-item.is-checked { border-color: color-mix(in srgb, var(--ekdp-accent) 52%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); }
-.ekdp-ps-preset-item input[type="checkbox"] { margin: 2px 0 0; accent-color: var(--ekdp-accent); cursor: pointer; flex-shrink: 0; }
-.ekdp-ps-preset-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
-.ekdp-ps-preset-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.ekdp-ps-preset-name { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }
-.ekdp-ps-preset-count { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }
-.ekdp-ps-preset-desc { font-size: 11.5px; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-mono); word-break: break-word; }
-.ekdp-ps-textarea { width: 100%; min-height: 62px; padding: 7px 9px; resize: vertical; }
-.ekdp-ps-textarea::placeholder { color: var(--ekdp-text-muted); }
-.ekdp-ps-hint { margin: 4px 0 0; font-size: 11.5px; color: var(--ekdp-text-muted); }
-.ekdp-ps-hint.is-danger { color: var(--ekdp-danger); }
-.ekdp-ps-dur-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.ekdp-ps-dur-btn { height: 30px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-border); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
-.ekdp-ps-dur-btn:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
-.ekdp-ps-dur-btn.is-selected { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); font-weight: 600; }
-.ekdp-ps-scope-box { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 6%, var(--ekdp-bg-secondary)); color: var(--ekdp-text-secondary); font-size: 11.5px; line-height: 1.45; }
-.ekdp-ps-scope-icon { color: var(--ekdp-accent); margin-top: 1px; flex-shrink: 0; }
-.ekdp-ps-scope-title { color: var(--ekdp-text); font-weight: 600; margin-bottom: 2px; }
-.ekdp-ps-btn.is-primary { width: 100%; border-color: transparent; }
-.ekdp-ps-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 46%, transparent); }
-.ekdp-ps-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }
-.ekdp-ps-audit-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-.ekdp-ps-filter-group { display: inline-flex; align-items: center; gap: 4px; }
-.ekdp-ps-filter-btn { height: 23px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; cursor: pointer; }
-.ekdp-ps-filter-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }
-.ekdp-ps-audit-list { display: flex; flex-direction: column; gap: 6px; }
-.ekdp-ps-audit-item { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-surface); min-width: 0; }
-.ekdp-ps-audit-item.is-approved { border-left-color: var(--ekdp-success); }
-.ekdp-ps-audit-item.is-blocked { border-left-color: var(--ekdp-danger); }
-.ekdp-ps-audit-item.is-issued { border-left-color: var(--ekdp-accent); }
-.ekdp-ps-audit-item.is-revoked, .ekdp-ps-audit-item.is-expired { border-left-color: var(--ekdp-text-muted); }
-.ekdp-ps-audit-item.is-error { border-left-color: var(--ekdp-warning); }
-.ekdp-ps-audit-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.ekdp-ps-audit-top-left { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: wrap; }
-.ekdp-ps-audit-time { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.ekdp-ps-audit-cmd { margin: 0; padding: 4px 7px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-all; }
-.ekdp-ps-audit-reason { margin: 0; font-size: 11.5px; color: var(--ekdp-text-secondary); word-break: break-word; }
-.ekdp-ps-empty { padding: 18px 12px; text-align: center; font-size: 12px; color: var(--ekdp-text-muted); }
-.ekdp-ps-other-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11.5px; color: var(--ekdp-text-secondary); }
-@media (prefers-reduced-motion: reduce) {
-  .ekdp-ps-pill-dot { animation: none; }
-  .ekdp-ps-progress-fill, .ekdp-ps-pill, .ekdp-ps-pill-group, .ekdp-ps-btn, .ekdp-ps-dur-btn, .ekdp-ps-preset-item { transition: none; }
-}
-`;
-
-function errorText(cause) {
-  if (!cause) return "未知错误";
-  if (typeof cause === "string") return cause;
-  if (cause instanceof Error && cause.message) return cause.message;
-  if (typeof cause === "object" && typeof cause.message === "string" && cause.message) {
-    return cause.message;
+// plugins/pass-src/src/model/shell-lexer.js
+var MAX_COMMAND_LENGTH = 4096;
+var UNSAFE_UNQUOTED = new Set(";|<>&()`$*?[]{}~!#%^");
+var WINDOWS_UNSAFE_CHAR = /["'`%$^!&|<>;()*?[\]{}~\n\r]/;
+var CONTROL_CHARACTER = /[\x00-\x08\x0a-\x1f\x7f]/;
+function tokenizeCommand(command, { windows = false } = {}) {
+  const reject = (error, code = "PARSE_ERROR") => ({ ok: false, tokens: [], error, code });
+  if (typeof command !== "string") return reject("命令内容不是字符串");
+  if (command.length > MAX_COMMAND_LENGTH) return reject(`命令长度超过 ${MAX_COMMAND_LENGTH} 字符安全上限`, "COMMAND_TOO_LONG");
+  if (CONTROL_CHARACTER.test(command)) return reject("命令包含换行或控制字符", "SHELL_METACHAR_BLOCKED");
+  if (windows) {
+    if (WINDOWS_UNSAFE_CHAR.test(command)) {
+      return reject("无法确认这条命令在 Windows Shell 中的字面参数语义，需手动确认", "SHELL_METACHAR_BLOCKED");
+    }
+    const tokens2 = [];
+    let value2 = "";
+    let inToken2 = false;
+    const push2 = () => {
+      if (inToken2) tokens2.push({ value: value2, quoted: false });
+      value2 = "";
+      inToken2 = false;
+    };
+    for (let i = 0; i < command.length; i += 1) {
+      const ch = command[i];
+      if (ch === " " || ch === "	") {
+        push2();
+      } else if (UNSAFE_UNQUOTED.has(ch)) {
+        return reject(`存在 Shell 展开、运算符或歧义（${ch}）`, "SHELL_METACHAR_BLOCKED");
+      } else {
+        value2 += ch;
+        inToken2 = true;
+      }
+    }
+    push2();
+    return { ok: true, tokens: tokens2 };
   }
-  return String(cause);
-}
-
-function firstNonEmptyString(...values) {
-  for (const val of values) {
-    if (typeof val === "string" && val.trim()) return val.trim();
+  const tokens = [];
+  let value = "";
+  let inToken = false;
+  let quoted = false;
+  let quote = "";
+  const push = () => {
+    if (inToken) tokens.push({ value, quoted });
+    value = "";
+    inToken = false;
+    quoted = false;
+  };
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === quote) quote = "";
+      else value += ch;
+      continue;
+    }
+    if (ch === "\\") {
+      const following = command[i + 1];
+      if (following === void 0) return reject("命令存在未闭合转义字符");
+      if (quote && !'\\"$`'.includes(following)) value += ch;
+      else {
+        value += following;
+        i += 1;
+      }
+      inToken = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === quote) quote = "";
+      else if (ch === "$" || ch === "`" || ch === "!" || ch === "%") {
+        return reject(`双引号内存在 Shell 展开或歧义（${ch}）`, "SHELL_METACHAR_BLOCKED");
+      } else value += ch;
+      continue;
+    }
+    if (ch === " " || ch === "	") push();
+    else if (ch === "'" || ch === '"') {
+      quote = ch;
+      quoted = true;
+      inToken = true;
+    } else if (UNSAFE_UNQUOTED.has(ch)) {
+      return reject(`存在 Shell 展开、运算符或歧义（${ch}）`, "SHELL_METACHAR_BLOCKED");
+    } else {
+      value += ch;
+      inToken = true;
+    }
   }
-  return "";
+  if (quote) return reject("命令存在未闭合引号");
+  push();
+  return { ok: true, tokens };
 }
 
-// 路径/工作目录提取专用：空值判断用 trim 后长度，但原样返回不 trim——
-// 带首尾空格是合法 POSIX 目录名，trim 会改写并破坏路径边界校验。
-function firstNonEmptyRawString(...values) {
-  for (const val of values) {
-    if (typeof val === "string" && val.trim().length > 0) return val;
-  }
-  return "";
-}
-
-// 512 上限按 UTF-8 字节计（与宿主 Go 侧 utf8 字节校验对齐），
-// JavaScript .length 是 UTF-16 码元数，中文等多字节字符会漏判。
-const sharedTextEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
-export function utf8ByteLength(str) {
-  const text = String(str ?? "");
-  if (sharedTextEncoder) return sharedTextEncoder.encode(text).length;
-  let bytes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length
-      && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff) {
-      bytes += 4;
-      i += 1;
-    } else bytes += 3;
-  }
-  return bytes;
-}
-
-function shortWorkdir(cwd) {
-  const raw = typeof cwd === "string" ? cwd.trim() : "";
-  if (!raw) return "";
-  const normalized = raw.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (!normalized) return raw;
-  const parts = normalized.split("/").filter(Boolean);
-  if (parts.length <= 2) return normalized;
-  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
-}
-
-export function formatRemaining(ms) {
-  const totalSec = Number.isFinite(ms) ? Math.max(0, Math.ceil(ms / 1000)) : 0;
-  const hours = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  const pad = n => String(n).padStart(2, "0");
-  if (hours > 0) {
-    return `${hours}:${pad(mins)}:${pad(secs)}`;
-  }
-  return `${pad(mins)}:${pad(secs)}`;
-}
-
-function formatClock(ms) {
-  if (!ms || !Number.isFinite(ms)) return "--:--:--";
-  const d = new Date(ms);
-  const pad = v => String(v).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
+// plugins/pass-src/src/model/path.js
+var WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
+var WINDOWS_DRIVE_REL_RE = /^[A-Za-z]:(?![\\/])/;
 function isWindowsPath(raw) {
-  return typeof raw === "string" && (/^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith("\\\\"));
+  return typeof raw === "string" && (WINDOWS_ABS_RE.test(raw) || raw.startsWith("\\\\"));
 }
-
-export function normalizePath(rawPath) {
+function hasWindowsPathSyntax(command) {
+  return typeof command === "string" && /(?:^|[\s=])(?:[A-Za-z]:\\|\\\\)/.test(command);
+}
+function normalizePath(rawPath) {
   if (typeof rawPath !== "string" || !rawPath.trim()) return "";
-
   const isWinAbs = WINDOWS_ABS_RE.test(rawPath);
   const isUnc = rawPath.startsWith("\\\\");
   if (isUnc) return "";
-
   const unified = isWinAbs ? rawPath.replace(/\\/g, "/") : rawPath;
   let prefix = "";
   let rest = unified;
@@ -601,7 +113,6 @@ export function normalizePath(rawPath) {
     prefix = "/";
     rest = unified.slice(1);
   }
-
   const segments = rest.split("/");
   const stack = [];
   for (const seg of segments) {
@@ -616,48 +127,40 @@ export function normalizePath(rawPath) {
     }
     stack.push(seg);
   }
-
   if (prefix) {
     return stack.length > 0 ? `${prefix}${stack.join("/")}` : prefix;
   }
   return stack.length > 0 ? stack.join("/") : ".";
 }
-
 function isAbsolutePath(rawPath) {
   if (typeof rawPath !== "string" || !rawPath.trim()) return false;
   return rawPath.startsWith("/") || WINDOWS_ABS_RE.test(rawPath);
 }
-
 function isRootPath(normalized) {
   return normalized === "/" || /^[a-z]:\/$/.test(normalized);
 }
-
 function hasDotDotSegment(rawPath, { windows = false } = {}) {
   if (typeof rawPath !== "string" || !rawPath.trim()) return false;
-  const unified = (windows || isWindowsPath(rawPath)) ? rawPath.replace(/\\/g, "/") : rawPath;
-  return unified.split("/").some(seg => seg === "..");
+  const unified = windows || isWindowsPath(rawPath) ? rawPath.replace(/\\/g, "/") : rawPath;
+  return unified.split("/").some((seg) => seg === "..");
 }
-
 function isHomeReference(rawPath) {
   if (typeof rawPath !== "string") return false;
   const trimmed = rawPath.trim();
   return trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\") || /^~[A-Za-z0-9._-]+(?:[\\/]|$)/.test(trimmed);
 }
-
-export function isPathWithinCwd(targetPath, sessionCwd) {
+function isPathWithinCwd(targetPath, sessionCwd) {
   if (typeof targetPath !== "string" || typeof sessionCwd !== "string") return false;
   if (!targetPath.trim() || !sessionCwd.trim()) return false;
   const targetRaw = targetPath;
   const baseRaw = sessionCwd;
   if (isHomeReference(targetRaw) || targetRaw.startsWith("\\\\")) return false;
   if (!isAbsolutePath(baseRaw)) return false;
-
   const baseNorm = normalizePath(baseRaw);
   if (!baseNorm || isRootPath(baseNorm)) return false;
-
   if (hasDotDotSegment(targetRaw, { windows: isWindowsPath(baseRaw) || isWindowsPath(targetRaw) })) return false;
+  if (isWindowsPath(baseRaw) && (targetRaw.startsWith("\\") || WINDOWS_DRIVE_REL_RE.test(targetRaw))) return false;
   if (isWindowsPath(baseRaw) !== isWindowsPath(targetRaw) && isAbsolutePath(targetRaw)) return false;
-
   let resolved;
   const isWinBase = /^[a-z]:\//.test(baseNorm);
   if (isAbsolutePath(targetRaw)) {
@@ -667,437 +170,39 @@ export function isPathWithinCwd(targetPath, sessionCwd) {
     const joined = `${baseNorm.replace(/\/+$/, "")}/${relPart}`;
     resolved = normalizePath(joined);
   }
-
   if (!resolved) return false;
   const cmpBase = isWinBase ? baseNorm.toLowerCase() : baseNorm;
   const cmpResolved = isWinBase ? resolved.toLowerCase() : resolved;
   return cmpResolved === cmpBase || cmpResolved.startsWith(`${cmpBase}/`);
 }
-
-export function tokenizeCommand(command) {
-  if (typeof command !== "string") {
-    return { ok: false, tokens: [], error: "命令内容不是字符串" };
-  }
-  const tokens = [];
-  let current = "";
-  let inToken = false;
-  let hasQuote = false;
-  let quote = "";
-
-  for (let i = 0; i < command.length; i += 1) {
-    const ch = command[i];
-    if (quote) {
-      if (quote === "'" && ch === "'") {
-        quote = "";
-        continue;
-      }
-      if (quote === '"') {
-        if (ch === "\\") {
-          if (i + 1 >= command.length) {
-            return { ok: false, tokens: [], error: "命令存在未闭合转义字符" };
-          }
-          current += command[i + 1];
-          i += 1;
-          continue;
-        }
-        if (ch === '"') {
-          quote = "";
-          continue;
-        }
-      }
-      current += ch;
-      continue;
-    }
-
-    if (ch === " " || ch === "\t") {
-      if (inToken) {
-        tokens.push({ value: current, quoted: hasQuote });
-        current = "";
-        inToken = false;
-        hasQuote = false;
-      }
-      continue;
-    }
-
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      inToken = true;
-      hasQuote = true;
-      continue;
-    }
-
-    if (ch === "\\") {
-      if (i + 1 >= command.length) {
-        return { ok: false, tokens: [], error: "命令末尾存在未闭合反斜杠" };
-      }
-      inToken = true;
-      current += command[i + 1];
-      i += 1;
-      continue;
-    }
-
-    inToken = true;
-    current += ch;
-  }
-
-  if (quote) {
-    return { ok: false, tokens: [], error: "命令存在未闭合引号" };
-  }
-  if (inToken) {
-    tokens.push({ value: current, quoted: hasQuote });
-  }
-  return { ok: true, tokens };
-}
-
-function executableBaseName(token) {
-  const cleaned = String(token || "").replace(/\\/g, "/").trim();
-  if (!cleaned) return "";
-  const parts = cleaned.split("/").filter(Boolean);
-  return (parts[parts.length - 1] || cleaned).toLowerCase();
-}
-
-function findForbiddenShellMeta(command) {
-  if (command.includes("\n") || command.includes("\r")) {
-    return "包含换行符（多行命令）";
-  }
-  if (CONTROL_CHAR_RE.test(command)) {
-    return "包含控制字符";
-  }
-  const orderedMeta = [
-    ["&&", "&&"],
-    ["||", "||"],
-    [">>", ">>"],
-    ["$(", "$("],
-    ["${", "${"],
-    ["<(", "<("],
-    [">(", ">("],
-    [";", ";"],
-    ["|", "|"],
-    [">", ">"],
-    ["<", "<"],
-    ["`", "`"],
-    ["&", "&"],
-  ];
-  for (const [needle, label] of orderedMeta) {
-    if (command.includes(needle)) {
-      return `检测到禁止的 Shell 元字符（${label}）`;
-    }
-  }
-  const varMatch = command.match(SHELL_VAR_EXPANSION_RE);
-  if (varMatch) {
-    return `检测到禁止的 Shell 变量展开（${varMatch[0]}）`;
-  }
-  return "";
-}
-
-function isDangerousShortFlag(token, letter) {
-  return /^-[A-Za-z]+$/.test(token) && token.slice(1).includes(letter);
-}
-
-function findDangerousCommand(tokens) {
-  if (!Array.isArray(tokens) || tokens.length === 0) return "";
-  const values = tokens.map(t => t.value);
-  const firstBase = executableBaseName(values[0]);
-
-  if (DANGEROUS_EXECUTABLES.has(firstBase) || firstBase.startsWith("mkfs.")) {
-    return `命中高危命令硬熔断（${firstBase}）`;
-  }
-
-  for (let i = 0; i < values.length; i += 1) {
-    const base = executableBaseName(values[i]);
-
-    if (base === "sh" || base === "bash" || base === "zsh" || base === "dash" || base === "ksh" || base === "fish") {
-      if (i === 0) {
-        return `命中高危 Shell 解释器熔断（${base}）`;
-      }
-      for (let j = i + 1; j < values.length; j += 1) {
-        const arg = values[j];
-        const argLower = arg.toLowerCase();
-        if (arg === "--" || !arg.startsWith("-")) break;
-        if (
-          arg === "-c"
-          || (arg.startsWith("-c") && arg.length > 2)
-          || isDangerousShortFlag(arg, "c")
-          || argLower === "--command"
-          || argLower.startsWith("--command=")
-        ) {
-          return `命中高危 Shell 子执行熔断（${base} ${arg}）`;
-        }
-      }
-    }
-
-    if (base === "python" || base === "python3" || base === "python2") {
-      for (let j = i + 1; j < values.length; j += 1) {
-        const arg = values[j];
-        if (arg === "-m" || arg === "--" || !arg.startsWith("-")) break;
-        if (arg === "-c" || (arg.startsWith("-c") && arg.length > 2) || isDangerousShortFlag(arg, "c")) {
-          return `命中高危动态代码执行熔断（${base} -c）`;
-        }
-      }
-    }
-
-    if (base === "node") {
-      for (let j = i + 1; j < values.length; j += 1) {
-        const arg = values[j];
-        if (arg === "--") break;
-        if (!arg.startsWith("-")) continue;
-        const head = arg.split("=")[0].toLowerCase();
-        if (
-          head === "-e"
-          || head === "--eval"
-          || head === "-p"
-          || head === "--print"
-          || head === "-r"
-          || head === "--require"
-          || head === "--import"
-          || head === "--loader"
-          || head === "--experimental-loader"
-          || isDangerousShortFlag(arg, "e")
-          || isDangerousShortFlag(arg, "p")
-          || isDangerousShortFlag(arg, "r")
-        ) {
-          return `命中高危脚本执行熔断（node ${arg}）`;
-        }
-      }
-    }
-
-    if (base === "git") {
-      // 恶意仓库可在 .git/config 设置 core.fsmonitor，git status 刷新索引时会
-      // 触发任意外部程序：裸 git status（或未显式禁用 fsmonitor/可选锁的形式）
-      // 一律拒绝自动放行，交回人工确认。唯一例外是同时显式携带
-      // `-c core.fsmonitor=false` 与 `--no-optional-locks` 的形式，其余 `-c`
-      // 注入仍走高危全局旗标熔断。
-      let hasFsmonitorDisable = false;
-      let hasNoOptionalLocks = false;
-      for (let j = i + 1; j < values.length; j += 1) {
-        const arg = values[j];
-        if (!arg.startsWith("-")) break;
-        if (arg === "-c" && values[j + 1] === "core.fsmonitor=false") {
-          hasFsmonitorDisable = true;
-          j += 1;
-          continue;
-        }
-        if (arg === "--no-optional-locks") hasNoOptionalLocks = true;
-      }
-      const statusIdx = values.findIndex((v, idx) => idx > i && !v.startsWith("-") && v.toLowerCase() === "status");
-      if (statusIdx > i) {
-        const fsmonitorDisabled = hasFsmonitorDisable && hasNoOptionalLocks;
-        for (let j = i + 1; j < statusIdx; j += 1) {
-          const arg = values[j];
-          const argLower = arg.toLowerCase();
-          if (DANGEROUS_GIT_GLOBAL_FLAGS.has(arg) || DANGEROUS_GIT_GLOBAL_FLAGS.has(arg.split("=")[0])) {
-            if (fsmonitorDisabled) {
-              if (arg === "--no-optional-locks") continue;
-              if (arg === "-c" && values[j + 1] === "core.fsmonitor=false") {
-                j += 1;
-                continue;
-              }
-            }
-            return `命中高危 Git 参数熔断（git ${arg}）`;
-          }
-          if (argLower === "-c" && !fsmonitorDisabled) {
-            return `命中高危 Git 参数熔断（git -c）`;
-          }
-          if (arg === "--config-env" || arg.startsWith("--config-env=")) {
-            return `命中高危 Git 参数熔断（git --config-env）`;
-          }
-        }
-        if (!fsmonitorDisabled) {
-          return "git status 可能触发仓库配置的 core.fsmonitor 外部程序，缺少 -c core.fsmonitor=false 与 --no-optional-locks 时拒绝自动放行";
-        }
-      }
-      const statusFsmonitorDisabled = statusIdx > i && hasFsmonitorDisable && hasNoOptionalLocks;
-      for (let j = i + 1; j < values.length; j += 1) {
-        const arg = values[j];
-        const argLower = arg.toLowerCase();
-        if (DANGEROUS_GIT_GLOBAL_FLAGS.has(arg) || DANGEROUS_GIT_GLOBAL_FLAGS.has(arg.split("=")[0])) {
-          if (statusFsmonitorDisabled) {
-            if (arg === "--no-optional-locks") continue;
-            if (arg === "-c" && values[j + 1] === "core.fsmonitor=false") {
-              j += 1;
-              continue;
-            }
-          }
-          return `命中高危 Git 参数熔断（git ${arg}）`;
-        }
-        if (arg === "--paginate" || arg === "--no-pager" || arg === "-p" || arg === "--pager" || arg.startsWith("--pager=")) {
-          return `命中高危 Git 分页器参数熔断（git ${arg}）`;
-        }
-        if (arg === "-C" || arg === "--git-dir" || arg === "--work-tree" || arg === "--exec-path") {
-          j += 1;
-          continue;
-        }
-        if (arg.startsWith("-")) continue;
-        if (DANGEROUS_GIT_SUBCOMMANDS.has(argLower)) {
-          if (argLower === "reset" && values.slice(j + 1).includes("--hard")) {
-            return "命中高危 Git 破坏命令熔断（git reset --hard）";
-          }
-          if (argLower === "checkout" && values.slice(j + 1).includes("--")) {
-            return "命中高危 Git 覆盖命令熔断（git checkout --）";
-          }
-          // git remote 仅放行只读查看形式（-v / --verbose / --list / get-url <name>），写形式仍熔断。
-          if (argLower === "remote") {
-            const remoteArgs = values.slice(j + 1).map(v => v.toLowerCase());
-            const onlyFlags = remoteArgs.length > 0 && remoteArgs.every(v => v.startsWith("-"));
-            const readonlySub = (
-              remoteArgs.length === 0
-              || (remoteArgs.length === 1 && (remoteArgs[0] === "-v" || remoteArgs[0] === "--verbose" || remoteArgs[0] === "--list"))
-              || (remoteArgs[0] === "get-url" && remoteArgs.length === 2 && !remoteArgs[1].startsWith("-"))
-            );
-            if (!onlyFlags && !readonlySub) {
-              return `命中高危 Git 远端写操作熔断（git remote ${remoteArgs[0] ?? ""}）`;
-            }
-          } else {
-            return `命中高危 Git 写入/远端操作熔断（git ${argLower}）`;
-          }
-        }
-        if (argLower === "branch") {
-          let prevFlagAllowsArg = false;
-          for (let k = j + 1; k < values.length; k += 1) {
-            const bArg = values[k];
-            const bHead = bArg.split("=")[0];
-            if (MUTATING_GIT_BRANCH_FLAGS.has(bArg) || MUTATING_GIT_BRANCH_FLAGS.has(bHead)) {
-              return `命中高危 Git 分支变更参数熔断（git branch ${bArg}）`;
-            }
-            if (bArg.startsWith("-")) {
-              prevFlagAllowsArg = READONLY_GIT_BRANCH_ARG_FLAGS.has(bHead) && !bArg.includes("=");
-              continue;
-            }
-            if (prevFlagAllowsArg) {
-              prevFlagAllowsArg = false;
-              continue;
-            }
-            return "命中 Git 分支创建操作熔断（仅放行只读分支查看）";
-          }
-        }
-        if (argLower === "diff" || argLower === "log" || argLower === "show" || argLower === "blame" || argLower === "grep" || argLower === "difftool" || argLower === "mergetool") {
-          // 默认配置可能执行仓库 .git/config 中的 diff.*.external / diff.*.textconv 等外部程序：
-          // 未显式携带 --no-ext-diff 与 --no-textconv 时一律拒绝自动放行。
-          const flags = values.slice(j + 1)
-            .filter(v => v.startsWith("-"))
-            .map(v => v.split("=")[0]);
-          if (GIT_EXTERNAL_PROGRAM_SUBCOMMANDS.has(argLower)) {
-            for (const f of GIT_SAFE_READONLY_REQUIRED_FLAGS) {
-              if (!flags.includes(f)) {
-                return `Git ${argLower} 可能执行仓库配置的外部 diff/textconv 程序，缺少 ${f} 时拒绝自动放行`;
-              }
-            }
-          }
-          for (let k = j + 1; k < values.length; k += 1) {
-            const dArg = values[k];
-            const dHead = dArg.split("=")[0];
-            if (dHead === "--output") {
-              return `命中 Git 文件写入参数熔断（${dArg}）`;
-            }
-            if (dHead === "--ext-diff" || dHead === "--textconv") {
-              return `命中 Git 外部程序调用参数熔断（${dArg}）`;
-            }
-            if (dHead === "--no-pager" || dHead === "--paginate" || dHead === "-p") {
-              return `命中 Git 分页器参数熔断（${dArg}）`;
-            }
-          }
-        }
-        break;
-      }
-    }
-
-    if (base === "npm" || base === "pnpm" || base === "yarn") {
-      let checkedSub = false;
-      for (let j = i + 1; j < values.length; j += 1) {
-        const arg = values[j];
-        const argLower = arg.toLowerCase();
-        const head = argLower.split("=")[0];
-        if (
-          head === "--script-shell"
-          || head === "--shell"
-          || head === "--userconfig"
-          || head === "--globalconfig"
-        ) {
-          return `命中高危包管理器参数熔断（${arg}）`;
-        }
-        if (arg.startsWith("-")) continue;
-        if (!checkedSub) {
-          checkedSub = true;
-          if (DANGEROUS_NPM_SUBCOMMANDS.has(argLower)) {
-            return `命中高危包管理器命令熔断（${base} ${argLower}）`;
-          }
-        }
-      }
-    }
-
-    if (base === "cargo") {
-      const sub = (values[i + 1] || "").toLowerCase();
-      if (sub === "publish" || sub === "install" || sub === "uninstall") {
-        return `命中高危 Cargo 命令熔断（cargo ${sub}）`;
-      }
-      if (values.slice(i + 1).includes("--fix")) {
-        return "命中写入参数熔断（cargo --fix）";
-      }
-    }
-  }
-
-  if (firstBase === "find") {
-    for (const arg of values.slice(1)) {
-      if (DANGEROUS_FIND_FLAGS.has(arg)) {
-        return `命中 find 高危执行/删除参数熔断（find ${arg}）`;
-      }
-    }
-  }
-
-  if (firstBase === "go") {
-    for (const arg of values.slice(1)) {
-      const head = arg.split("=")[0];
-      if (head === "-exec" || head === "-toolexec" || head === "-overlay" || head === "-vettool") {
-        return `命中 Go 外部执行钩子熔断（go ${head}）`;
-      }
-    }
-  }
-
-  if (firstBase === "rg" || firstBase === "grep") {
-    for (const arg of values.slice(1)) {
-      const head = arg.split("=")[0];
-      if (head === "--pre" || head === "--pre-glob") {
-        return `命中搜索预处理器命令执行熔断（${head}）`;
-      }
-    }
-  }
-
-  if (firstBase === "eslint") {
-    for (const arg of values.slice(1)) {
-      const head = arg.split("=")[0];
-      if (head === "--fix" || head === "--fix-dry-run" || head === "-o" || head === "--output-file") {
-        return `命中 ESLint 写入参数熔断（${head}）`;
-      }
-    }
-  }
-
-  const isSearchCmd = firstBase === "rg" || firstBase === "grep";
-  for (let i = 1; i < tokens.length; i += 1) {
-    const tok = tokens[i];
-    if (isSearchCmd && tok.quoted) continue;
-    const rawVal = tok.value;
-    const hasSep = rawVal.includes("/") || rawVal.includes("\\");
-    if (!hasSep || isAbsolutePath(rawVal)) {
-      const base = executableBaseName(rawVal);
-      if (DANGEROUS_EMBEDDED_TOKENS.has(base) || base.startsWith("mkfs.")) {
-        return `命令参数包含受限高危关键字（${base}）`;
-      }
-    }
-  }
-
-  return "";
-}
-
 function checkCommandPaths(tokens, sessionCwd, effectiveCwd) {
   const baseCwd = effectiveCwd || sessionCwd;
   const isWinSession = isWindowsPath(sessionCwd) || isWindowsPath(baseCwd);
-  const values = tokens.map(t => t.value);
-  const pathAcceptingFlags = new Set(["-C", "--prefix", "--cwd", "--dir", "--directory", "-f", "--file", "-o", "--output"]);
-
+  const values = tokens.map((t) => t.value);
+  const pathAcceptingFlags = /* @__PURE__ */ new Set([
+    "-C",
+    "--prefix",
+    "--cwd",
+    "--dir",
+    "--directory",
+    "-f",
+    "--file",
+    "--ignore-file",
+    "--ignore-file-case-insensitive",
+    "-files0-from",
+    "--files0-from",
+    "--exclude-from",
+    "--include-from",
+    "-o",
+    "--output"
+  ]);
   const validateCandidate = (rawVal, requireInside = false) => {
     if (!rawVal) return "";
     if (rawVal.startsWith("\\\\")) {
       return `路径包含网络共享路径（${rawVal}），拒绝越界访问`;
+    }
+    if (isWinSession && (rawVal.startsWith("\\") || WINDOWS_DRIVE_REL_RE.test(rawVal))) {
+      return `检测到 Windows 跨盘符或盘根路径（${rawVal}），拒绝越界访问`;
     }
     if (isHomeReference(rawVal)) {
       return `路径包含家目录引用（${rawVal}），无法确认位于绑定目录内`;
@@ -1126,72 +231,582 @@ function checkCommandPaths(tokens, sessionCwd, effectiveCwd) {
     }
     return "";
   };
-
-  // 规范化后的工作目录必须为绝对路径，且任何以绝对路径形式引用的位置都必须落在目录内。
   const normBase = normalizePath(baseCwd || sessionCwd);
   if (!normBase || !isAbsolutePath(baseCwd || sessionCwd) || isRootPath(normBase)) {
     return "绑定工作目录无效，拒绝放行命令";
   }
-
   for (let i = 1; i < values.length; i += 1) {
     const arg = values[i];
     if (!arg) continue;
-
+    if (arg === "--") continue;
     if (arg.startsWith("-") && arg.includes("=")) {
       const eqIdx = arg.indexOf("=");
-      const flag = arg.slice(0, eqIdx);
       const val = arg.slice(eqIdx + 1);
-      const err = validateCandidate(val, pathAcceptingFlags.has(flag));
-      if (err) return err;
-      continue;
+      const err2 = validateCandidate(val, true);
+      if (err2) return err2;
     }
-
-    const gluedShortMatch = /^-[A-Za-z](\/.*|[A-Za-z]:[\\/].*|\.\.(?:[\\/].*)?|~.*)$/.exec(arg);
+    const gluedShortMatch = /^-[A-Za-z]+(\/.*|[A-Za-z]:[\\/].*|\\\\.*|\\.*|\.\.(?:[\\/].*)?|~.*)$/.exec(arg);
     if (gluedShortMatch) {
-      const err = validateCandidate(gluedShortMatch[1], true);
-      if (err) return err;
-      continue;
+      const err2 = validateCandidate(gluedShortMatch[1], true);
+      if (err2) return err2;
     }
-
+    const gluedFlagPathMatch = /^-[A-Za-z]*?[fCo](.+)$/.exec(arg);
+    if (gluedFlagPathMatch) {
+      const err2 = validateCandidate(gluedFlagPathMatch[1], true);
+      if (err2) return err2;
+    }
     if (pathAcceptingFlags.has(arg) && i + 1 < values.length) {
       const nextVal = values[i + 1];
-      const err = validateCandidate(nextVal, true);
-      if (err) return err;
-      i += 1;
-      continue;
+      const err2 = validateCandidate(nextVal, true);
+      if (err2) return err2;
     }
-
     const err = validateCandidate(arg, false);
     if (err) return err;
   }
-
   return "";
 }
 
-let passIssueNonce = 0;
-
-function makeUniquePassId(sessionId, issuedAt) {
-  passIssueNonce += 1;
-  const rand = (globalThis.crypto?.randomUUID?.() || `${Math.random().toString(36).slice(2, 10)}${passIssueNonce.toString(36)}`)
-    .replace(/[^a-zA-Z0-9_-]/g, "")
-    .slice(0, 12);
-  return `${sessionId}:${issuedAt}:${rand}`;
+// plugins/pass-src/src/model/text.js
+function errorText(cause) {
+  if (!cause) return "未知错误";
+  if (typeof cause === "string") return cause;
+  if (cause instanceof Error && cause.message) return cause.message;
+  if (typeof cause === "object" && typeof cause.message === "string" && cause.message) {
+    return cause.message;
+  }
+  return String(cause);
+}
+function firstNonEmptyString(...values) {
+  for (const val of values) {
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return "";
+}
+function firstNonEmptyRawString(...values) {
+  for (const val of values) {
+    if (typeof val === "string" && val.trim().length > 0) return val;
+  }
+  return "";
+}
+var sharedTextEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+function utf8ByteLength(str) {
+  const text = String(str ?? "");
+  if (sharedTextEncoder) return sharedTextEncoder.encode(text).length;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 128) bytes += 1;
+    else if (code < 2048) bytes += 2;
+    else if (code >= 55296 && code <= 56319 && i + 1 < text.length && text.charCodeAt(i + 1) >= 56320 && text.charCodeAt(i + 1) <= 57343) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
 }
 
+// plugins/pass-src/src/model/policy.js
+var DURATION_OPTIONS = Object.freeze([10, 15, 30, 60]);
+var DEFAULT_DURATION_MINUTES = 30;
+var MAX_CUSTOM_RULES = 24;
+var MAX_CUSTOM_RULE_BYTES = 256;
+var MAX_CUSTOM_INPUT_BYTES = 8192;
+var GIT_METADATA = [
+  "git --version",
+  "git --no-pager branch --list",
+  "git --no-pager rev-parse",
+  "git --no-pager remote",
+  "git --no-pager log",
+  "git --no-pager show",
+  "git --no-pager diff"
+];
+var READONLY = /* @__PURE__ */ new Set(["ls", "pwd", "cat", "head", "tail", "wc", "rg", "grep", "find", "which"]);
+var PROJECT_TOOLS = /* @__PURE__ */ new Set([
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "npx",
+  "make",
+  "pytest",
+  "vitest",
+  "jest",
+  "go",
+  "cargo",
+  "mvn",
+  "gradle",
+  "gradlew",
+  "tsc",
+  "eslint",
+  "ruff",
+  "python",
+  "python3",
+  "node",
+  "deno",
+  "uv"
+]);
+var PRESETS = Object.freeze({
+  tests: Object.freeze({
+    id: "tests",
+    label: "测试命令 · 逐次确认",
+    requiresConfirmation: true,
+    summary: "Go、npm、pytest、Cargo 等测试会运行目录内的项目代码或脚本，执行前需在聊天中确认。",
+    prefixes: Object.freeze([
+      "go test",
+      "npm test",
+      "npm run test",
+      "pnpm test",
+      "yarn test",
+      "vitest",
+      "jest",
+      "pytest",
+      "python -m pytest",
+      "python3 -m pytest",
+      "cargo test",
+      "mvn test",
+      "gradle test"
+    ])
+  }),
+  readonly: Object.freeze({
+    id: "readonly",
+    label: "只读检查",
+    summary: "查看文件、搜索目录或读取 Git 元数据。目录外的路径和外部程序调用仍需确认。",
+    prefixes: Object.freeze([...GIT_METADATA, ...READONLY])
+  }),
+  build_lint: Object.freeze({
+    id: "build_lint",
+    label: "构建与检查 · 逐次确认",
+    requiresConfirmation: true,
+    summary: "构建和代码检查可能读取项目配置并执行脚本，执行前需在聊天中确认。",
+    prefixes: Object.freeze([
+      "go vet",
+      "go build",
+      "tsc",
+      "npm run typecheck",
+      "npm run build",
+      "npm run lint",
+      "eslint",
+      "cargo check",
+      "cargo clippy",
+      "make"
+    ])
+  })
+});
+var PRESET_ORDER = Object.freeze(Object.keys(PRESETS));
+var REF = /^(?:HEAD|[A-Za-z0-9][A-Za-z0-9._/-]*)(?:[~^][0-9]*)?$/;
+var REMOTE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+var LOG_COUNT = /^(?:-[1-9]\d{0,2}|--max-count=[1-9]\d{0,2})$/;
+function isReadonlyGit(args) {
+  if (args.length === 1 && args[0] === "--version") return true;
+  if (args[0] !== "--no-pager") return false;
+  const [, subcommand, ...flags] = args;
+  switch (subcommand) {
+    case "rev-parse":
+      return flags.length === 1 && ["--show-toplevel", "--show-prefix", "--git-dir", "--is-inside-work-tree", "HEAD"].includes(flags[0]) || flags.length === 2 && flags[0] === "--verify" && REF.test(flags[1]);
+    case "remote":
+      return flags.length === 0 || flags.length === 1 && ["-v", "--verbose"].includes(flags[0]) || flags.length === 2 && flags[0] === "get-url" && REMOTE.test(flags[1]);
+    case "branch":
+      return flags[0] === "--list" && flags.slice(1).every((flag) => ["--all", "--remotes", "--no-color"].includes(flag));
+    case "log":
+      return flags.includes("--no-show-signature") && flags.every((flag) => ["--no-show-signature", "--oneline", "--no-color", "--no-decorate"].includes(flag) || LOG_COUNT.test(flag));
+    case "show":
+      return flags[0] === "--no-patch" && flags.includes("--no-show-signature") && flags.slice(1).every((flag) => ["--no-show-signature", "--oneline", "--no-color"].includes(flag) || REF.test(flag));
+    case "diff":
+      return ["--cached", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"].every((flag) => flags.includes(flag)) && flags.every((flag) => ["--cached", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--stat", "--name-only", "--no-color"].includes(flag));
+    default:
+      return false;
+  }
+}
+var FIND_DANGER_FLAGS = /* @__PURE__ */ new Set([
+  "-exec",
+  "-execdir",
+  "-ok",
+  "-okdir",
+  "-delete",
+  "-fprint",
+  "-fprint0",
+  "-fprintf",
+  "-fls",
+  "-L",
+  "-H",
+  "-f",
+  "-follow",
+  "-files0-from",
+  "--files0-from"
+]);
+var RG_DANGER_FLAGS = /* @__PURE__ */ new Set([
+  "--pre",
+  "--pre-glob",
+  "--hostname-bin",
+  "--hyperlink-format",
+  "--follow",
+  "-L",
+  "--file",
+  "-f",
+  "--ignore-file",
+  "--ignore-file-case-insensitive"
+]);
+var GREP_DANGER_FLAGS = /* @__PURE__ */ new Set([
+  "--dereference-recursive",
+  "--file",
+  "-f",
+  "--exclude-from",
+  "--include-from"
+]);
+var SHARED_FILE_LIST_FLAGS = /* @__PURE__ */ new Set([
+  "--files0-from",
+  "-files0-from",
+  "--exclude-from",
+  "--include-from"
+]);
+function flagNameOf(arg) {
+  const eq = arg.indexOf("=");
+  return eq === -1 ? arg : arg.slice(0, eq);
+}
+function isSharedFileListFlag(arg) {
+  const name = flagNameOf(arg);
+  return SHARED_FILE_LIST_FLAGS.has(name) || name.startsWith("--files0") || name.startsWith("-files0") || name.startsWith("--exclude-f") || name.startsWith("--include-f");
+}
+function isGrepDangerFlag(arg) {
+  const name = flagNameOf(arg);
+  return GREP_DANGER_FLAGS.has(name) || /^-[^-]*[RSf]/.test(arg) || name.startsWith("--de") || name.startsWith("--exclude-f") || name.startsWith("--include-f");
+}
+function isLsDangerFlag(arg) {
+  const name = flagNameOf(arg);
+  return /^-[^-]*[LH]/.test(arg) || name.startsWith("--de");
+}
+function isWcDangerFlag(arg) {
+  const name = flagNameOf(arg);
+  return name.startsWith("--f");
+}
+function commandPolicy(tokens) {
+  const [tool, ...args] = tokens.map((token) => token.value);
+  if (PROJECT_TOOLS.has(tool)) return { code: "PROJECT_EXECUTION_REQUIRES_CONFIRMATION", reason: "这条命令会读取项目配置或运行项目代码、脚本，需在当前会话逐次确认。" };
+  if (tool === "git") return isReadonlyGit(args) ? null : { code: "GIT_REQUIRES_CONFIRMATION", reason: "此 Git 形式不在只读参数表内，可能执行外部程序或变更仓库，需手动确认。" };
+  if (!READONLY.has(tool)) return { code: "RULE_NOT_MATCHED", reason: "无法证明这个可执行程序只读，需手动确认。" };
+  if (tool === "find" && args.some((arg) => {
+    const name = flagNameOf(arg);
+    return FIND_DANGER_FLAGS.has(name) || /^-[A-Za-z]*[LH]/.test(arg) || name.startsWith("-files0") || name.startsWith("--files0");
+  }) || tool === "rg" && args.some((arg) => RG_DANGER_FLAGS.has(flagNameOf(arg)) || /^-[^-]*[Lf]/.test(arg)) || tool === "grep" && args.some(isGrepDangerFlag) || tool === "ls" && args.some(isLsDangerFlag) || tool === "wc" && args.some(isWcDangerFlag) || args.some(isSharedFileListFlag)) {
+    return { code: "DANGEROUS_COMMAND_BLOCKED", reason: "选项可能调用外部程序、写入文件、跟随软链或读取外部路径，需手动确认。" };
+  }
+  return null;
+}
+function serializeToken(value) {
+  return /^[A-Za-z0-9_:.,=@/+\-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+function sanitizeCustomPrefixes(rawInput) {
+  const lines = Array.isArray(rawInput) ? rawInput : String(rawInput ?? "").split(/\r?\n/);
+  const valid = [];
+  const rejected = [];
+  const seen = /* @__PURE__ */ new Set();
+  let count = 0;
+  let bytes = 0;
+  for (const rawLine of lines) {
+    const line = String(rawLine ?? "");
+    bytes += utf8ByteLength(line) + 1;
+    if (bytes > MAX_CUSTOM_INPUT_BYTES) {
+      rejected.push({ line: "其余规则", reason: `自定义规则合计最多 ${MAX_CUSTOM_INPUT_BYTES} 个 UTF-8 字节` });
+      break;
+    }
+    if (!line.trim()) continue;
+    if (++count > MAX_CUSTOM_RULES) {
+      rejected.push({ line: "其余规则", reason: `最多填写 ${MAX_CUSTOM_RULES} 条自定义规则` });
+      break;
+    }
+    const reject = (reason) => rejected.push({ line: line.trim().slice(0, 80), reason });
+    const parsed = tokenizeCommand(line);
+    if (!parsed.ok) {
+      reject(parsed.error);
+      continue;
+    }
+    const normalized = parsed.tokens.map((token) => serializeToken(token.value)).join(" ");
+    if (utf8ByteLength(line) > MAX_CUSTOM_RULE_BYTES || utf8ByteLength(normalized) > MAX_CUSTOM_RULE_BYTES) {
+      reject(`每条规则最多 ${MAX_CUSTOM_RULE_BYTES} 个 UTF-8 字节`);
+      continue;
+    }
+    const denial = commandPolicy(parsed.tokens);
+    if (denial) reject(denial.reason);
+    else if (!seen.has(normalized)) {
+      seen.add(normalized);
+      valid.push(normalized);
+    }
+  }
+  return { valid, rejected };
+}
+function makeRules(prefixes, source, sourceLabel) {
+  return prefixes.map((prefix) => ({ source, sourceLabel, prefix, values: tokenizeCommand(prefix).tokens.map((token) => token.value) }));
+}
+var readonlyRules = makeRules(PRESETS.readonly.prefixes, "readonly", PRESETS.readonly.label);
+var compiled = /* @__PURE__ */ new WeakMap();
+function compilePassRules(pass) {
+  if (!pass || typeof pass !== "object") return [];
+  if (!compiled.has(pass)) {
+    const rules = Array.isArray(pass.presets) && pass.presets.includes("readonly") ? [...readonlyRules] : [];
+    rules.push(...makeRules(sanitizeCustomPrefixes(pass.customPrefixes).valid, "custom", "自定义前缀"));
+    compiled.set(pass, rules.sort((a, b) => b.values.length - a.values.length));
+  }
+  return compiled.get(pass);
+}
+function evaluateCommand(command, { pass, targetCwd = "" } = {}) {
+  const raw = typeof command === "string" ? command : "";
+  const base = { allowed: false, matchedRule: "", command: raw.slice(0, 4096).trim(), targetCwd };
+  const reject = (code, reason) => ({ ...base, code, reason });
+  const sessionCwd = pass?.cwd;
+  if (!isAbsolutePath(sessionCwd) || isRootPath(normalizePath(sessionCwd))) {
+    return reject("MISSING_CWD", "通行证缺少有效的绑定工作目录，已拒绝自动放行");
+  }
+  if (targetCwd && !isPathWithinCwd(targetCwd, sessionCwd)) {
+    return reject("CWD_OUT_OF_BOUNDS", `工作目录越界（${targetCwd} 不在绑定目录 ${sessionCwd} 内）`);
+  }
+  const windows = isWindowsPath(sessionCwd) || isWindowsPath(targetCwd) || !sessionCwd.startsWith("/") && !String(targetCwd || "").startsWith("/") && hasWindowsPathSyntax(raw);
+  const parsed = tokenizeCommand(raw, { windows });
+  if (!parsed.ok) return reject(parsed.code, parsed.error);
+  if (!parsed.tokens.length) return reject("EMPTY_COMMAND", "未解析到具体命令文本，交回人工审批");
+  const pathError = checkCommandPaths(parsed.tokens, sessionCwd, targetCwd || sessionCwd);
+  if (pathError) return reject("PATH_ESCAPE_BLOCKED", pathError);
+  const denial = commandPolicy(parsed.tokens);
+  if (denial) return reject(denial.code, denial.reason);
+  const matched = compilePassRules(pass).find((rule) => rule.values.every((value, index) => value === parsed.tokens[index]?.value));
+  if (!matched) return reject("RULE_NOT_MATCHED", "命令未命中通行证已授权的白名单前缀，交回人工审批");
+  return {
+    ...base,
+    allowed: true,
+    code: "APPROVED",
+    reason: `命中白名单「${matched.sourceLabel}：${matched.prefix}」`,
+    matchedRule: `${matched.source}:${matched.prefix}`,
+    targetCwd: targetCwd || sessionCwd
+  };
+}
+
+// plugins/pass-src/src/services/guard-store.js
+var PASS_STORAGE_PREFIX = "pass.guardState:";
+function passGuardStorageKey(sessionId) {
+  return `${PASS_STORAGE_PREFIX}${encodeURIComponent(String(sessionId || "").trim())}`;
+}
+var STORAGE_AUDIT_LOG = "pass.auditLog";
+var STORAGE_FORM_PREFS = "pass.formPrefs";
+var MAX_AUDIT_ENTRIES = 50;
+function isActiveGuard(record, nowMs = Date.now()) {
+  return record?.status === "active" && record.revoked === false && Date.parse(record.expiresAt) > nowMs;
+}
+function normalizeStoredPass(raw, key) {
+  if (!isActiveGuard(raw)) return null;
+  const sessionId = firstNonEmptyString(raw.sessionId);
+  const passId = firstNonEmptyString(raw.passId);
+  const cwd = firstNonEmptyRawString(raw.allowedRoot);
+  const issuedAt = Number(raw.issuedAt);
+  if (!sessionId || !passId || passGuardStorageKey(sessionId) !== key || !Number.isFinite(issuedAt) || !isAbsolutePath(cwd) || isRootPath(normalizePath(cwd))) return null;
+  const presets = Array.isArray(raw.presets) ? raw.presets.filter((id) => Boolean(PRESETS[id])) : [];
+  const customPrefixes = sanitizeCustomPrefixes(raw.customPatterns || []).valid;
+  if (!presets.length && !customPrefixes.length) return null;
+  return {
+    passId,
+    sessionId,
+    cwd,
+    issuedAt,
+    presets,
+    customPrefixes,
+    expiresAt: Date.parse(raw.expiresAt),
+    sessionTitle: firstNonEmptyString(raw.sessionTitle) || `会话 ${sessionId.slice(0, 8)}`,
+    durationMinutes: Number(raw.durationMinutes) || DEFAULT_DURATION_MINUTES,
+    approvedCount: Math.max(0, Number(raw.approvedCount) || 0),
+    blockedCount: Math.max(0, Number(raw.blockedCount) || 0)
+  };
+}
+function serializePass(pass) {
+  const { cwd, expiresAt, customPrefixes, ...details } = pass;
+  return {
+    ...details,
+    status: "active",
+    revoked: false,
+    allowedRoot: cwd,
+    expiresAt: new Date(expiresAt).toISOString(),
+    customPatterns: customPrefixes
+  };
+}
+function normalizeAuditList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item) => item && typeof item === "object").slice(0, MAX_AUDIT_ENTRIES).map((item) => ({
+    id: firstNonEmptyString(item.id) || `aud-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    at: Number.isFinite(Number(item.at)) ? Number(item.at) : Date.now(),
+    sessionId: firstNonEmptyString(item.sessionId),
+    sessionTitle: firstNonEmptyString(item.sessionTitle),
+    interactionId: firstNonEmptyString(item.interactionId),
+    outcome: firstNonEmptyString(item.outcome) || "blocked",
+    toolName: firstNonEmptyString(item.toolName),
+    command: typeof item.command === "string" ? item.command : "",
+    targetCwd: firstNonEmptyString(item.targetCwd),
+    rule: firstNonEmptyString(item.rule),
+    code: firstNonEmptyString(item.code),
+    reason: firstNonEmptyString(item.reason)
+  }));
+}
+async function updateGuard(storage, pass, update, { revoke = false } = {}) {
+  const key = passGuardStorageKey(pass.sessionId);
+  const canUpdate = (record) => record?.passId === pass.passId && !record.revoked && record.status === "active";
+  let current = await storage.get(key);
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    if (!canUpdate(current)) return;
+    const next = update(current);
+    if (!next) return;
+    const result = await storage.compareAndSet(key, current, next);
+    if (result.swapped) return;
+    current = result.current;
+  }
+  if (revoke && !canUpdate(await storage.get(key))) return;
+  throw new Error("共享守卫原子写入冲突，请稍后重试");
+}
+function revokeGuard(storage, pass) {
+  const revokedAt = pass.revokedAt || (/* @__PURE__ */ new Date()).toISOString();
+  return updateGuard(storage, pass, (current) => ({
+    ...current,
+    status: "revoked",
+    revoked: true,
+    revokedAt
+  }), { revoke: true });
+}
+
+// plugins/pass-src/src/services/approvals.js
+async function requestApprove(ctx, sessionId, interactionId, pass = null, extractedInfo = null) {
+  const payload = {
+    id: sessionId,
+    interactionId,
+    value: { decision: "approved" }
+  };
+  const passExpiresAt = Number(pass?.expiresAt);
+  if (Number.isFinite(passExpiresAt) && passExpiresAt > 0) {
+    payload.expiresAt = passExpiresAt;
+  }
+  if (pass) {
+    const info = Array.isArray(extractedInfo) ? { paths: extractedInfo, workingDir: "", truncated: false } : extractedInfo && typeof extractedInfo === "object" ? extractedInfo : { paths: [], workingDir: "", truncated: false };
+    payload.passGuard = {
+      passId: pass.passId || "",
+      storageKey: passGuardStorageKey(sessionId),
+      allowedRoot: pass.cwd || "",
+      workingDir: typeof info.workingDir === "string" && info.workingDir.trim() ? info.workingDir : "",
+      truncated: Boolean(info.truncated),
+      paths: (Array.isArray(info.paths) ? info.paths : []).filter((p) => typeof p === "string" && p.length > 0)
+    };
+  }
+  if (typeof ctx?.core?.request === "function") {
+    return ctx.core.request("sessions.approve", payload);
+  }
+  if (typeof ctx?.sessions?.approve === "function") {
+    return ctx.sessions.approve(payload);
+  }
+  throw new Error("当前宿主未提供 sessions.approve 能力");
+}
+
+// plugins/pass-src/src/services/revocations.js
+async function revocationKey(passId) {
+  const key = `pass.revoked:${encodeURIComponent(passId)}`;
+  if (utf8ByteLength(key) <= 200) return key;
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(passId));
+  return `pass.revoked:sha256:${Array.from(new Uint8Array(bytes), (value) => value.toString(16).padStart(2, "0")).join("")}`;
+}
+async function readSharedRevocation(storage, pass) {
+  const raw = await storage.get(await revocationKey(pass.passId));
+  if (raw === void 0) return null;
+  if (raw?.passId !== pass.passId || raw?.sessionId !== pass.sessionId || !Number.isFinite(Date.parse(raw.revokedAt))) {
+    throw new Error("共享撤销记录无法识别");
+  }
+  return raw;
+}
+async function persistSharedRevocation(storage, tombstone) {
+  await storage.set(await revocationKey(tombstone.passId), { ...tombstone, status: "revoked", revoked: true });
+}
+async function removeSharedRevocation(storage, pass) {
+  if (typeof storage.delete === "function") await storage.delete(await revocationKey(pass.passId));
+}
+async function probeGuardCAS(storage) {
+  if (typeof storage?.compareAndSet !== "function" || typeof storage.get !== "function") return "unsupported";
+  try {
+    const result = await storage.compareAndSet("pass.casProbe", { probe: "never stored" }, null);
+    return result?.swapped === false && typeof result.found === "boolean" ? "ready" : "unknown";
+  } catch (error) {
+    const code = error?.code || error?.data?.code;
+    return code === "PLUGIN_ACTION_UNKNOWN" || Number(error?.status) === 404 ? "unsupported" : "unknown";
+  }
+}
+
+// plugins/pass-src/src/model/approval.js
+var ENDED_INTERACTION_STATUSES = /* @__PURE__ */ new Set([
+  "ended",
+  "completed",
+  "resolved",
+  "approved",
+  "rejected",
+  "cancelled",
+  "canceled",
+  "dismissed",
+  "closed"
+]);
+var ALLOWED_SHELL_TOOLS = /* @__PURE__ */ new Set([
+  "shell",
+  "bash",
+  "sh",
+  "zsh",
+  "cmd",
+  "command",
+  "runcommand",
+  "executecommand",
+  "execcommand",
+  "terminal",
+  "runshell",
+  "shellcommand",
+  "powershell"
+]);
+var WRITE_TOOL_NAMES = /* @__PURE__ */ new Set([
+  "writefile",
+  "editfile",
+  "deletefile",
+  "strreplacefile",
+  "replacefile",
+  "multiedit",
+  "patchfile",
+  "applypatch",
+  "notebookedit",
+  "createfile",
+  "removefile",
+  "movefile",
+  "renamefile",
+  "updatefile",
+  "savefile",
+  "appendfile",
+  "write",
+  "edit",
+  "delete",
+  "patch",
+  "replace",
+  "unlinkfile"
+]);
+var WRITE_TOOL_KEYWORDS = [
+  "write",
+  "edit",
+  "delete",
+  "replace",
+  "patch",
+  "remove",
+  "create",
+  "rename",
+  "move",
+  "save",
+  "append",
+  "mkdir",
+  "touch",
+  "unlink"
+];
 function normalizeToolKey(toolName) {
-  return String(toolName || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
+  return String(toolName || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
 }
-
 function classifyTool(toolName) {
   const raw = typeof toolName === "string" ? toolName.trim() : "";
   if (!raw) {
     return { allowed: false, code: "DISALLOWED_TOOL", reason: "无法识别待审批工具类型，交回人工确认" };
   }
   const key = normalizeToolKey(raw);
-  if (WRITE_TOOL_NAMES.has(key) || WRITE_TOOL_KEYWORDS.some(word => key.includes(word))) {
+  if (WRITE_TOOL_NAMES.has(key) || WRITE_TOOL_KEYWORDS.some((word) => key.includes(word))) {
     return { allowed: false, code: "WRITE_TOOL_BLOCKED", reason: `写文件或变更类工具（${raw}）禁止自动放行` };
   }
   if (!ALLOWED_SHELL_TOOLS.has(key)) {
@@ -1199,252 +814,9 @@ function classifyTool(toolName) {
   }
   return { allowed: true, code: "OK", reason: "" };
 }
-
-export function sanitizeCustomPrefixes(rawInput) {
-  const lines = Array.isArray(rawInput)
-    ? rawInput.map(v => String(v ?? ""))
-    : String(rawInput ?? "").split(/\r?\n/);
-
-  const valid = [];
-  const rejected = [];
-  const seen = new Set();
-
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-
-    const metaErr = findForbiddenShellMeta(trimmed);
-    if (metaErr) {
-      rejected.push({ line: trimmed, reason: metaErr });
-      continue;
-    }
-
-    const parsed = tokenizeCommand(trimmed);
-    if (!parsed.ok || parsed.tokens.length === 0) {
-      rejected.push({ line: trimmed, reason: parsed.error || "前缀格式无效" });
-      continue;
-    }
-
-    const firstToken = parsed.tokens[0].value;
-    if (!SAFE_EXEC_NAME_RE.test(firstToken)) {
-      rejected.push({ line: trimmed, reason: "自定义前缀必须以安全可执行名开头（不含路径或特殊符号）" });
-      continue;
-    }
-
-    const firstLower = firstToken.toLowerCase();
-    if (DANGEROUS_EXECUTABLES.has(firstLower) || firstLower.startsWith("mkfs.")) {
-      rejected.push({ line: trimmed, reason: `禁止添加高危可执行命令（${firstToken}）` });
-      continue;
-    }
-
-    if (MULTI_PURPOSE_RUNNERS.has(firstLower) && parsed.tokens.length < 2) {
-      rejected.push({ line: trimmed, reason: `通用工具「${firstToken}」需指定具体安全子命令或参数` });
-      continue;
-    }
-
-    const dangerErr = findDangerousCommand(parsed.tokens);
-    if (dangerErr) {
-      rejected.push({ line: trimmed, reason: dangerErr });
-      continue;
-    }
-
-    const normalized = parsed.tokens.map(t => t.value).join(" ");
-    if (!seen.has(normalized)) {
-      seen.add(normalized);
-      valid.push(normalized);
-    }
-  }
-
-  return { valid, rejected };
-}
-
-function collectPassRules(pass) {
-  const rules = [];
-  const presets = Array.isArray(pass?.presets) ? pass.presets : [];
-  for (const presetId of presets) {
-    const preset = PRESETS[presetId];
-    if (!preset) continue;
-    for (const prefix of preset.prefixes) {
-      const parsed = tokenizeCommand(prefix);
-      if (parsed.ok && parsed.tokens.length > 0) {
-        rules.push({
-          source: preset.id,
-          sourceLabel: preset.label,
-          prefix,
-          tokens: parsed.tokens.map(t => t.value),
-        });
-      }
-    }
-  }
-
-  const sanitizedCustom = sanitizeCustomPrefixes(pass?.customPrefixes || []);
-  for (const prefix of sanitizedCustom.valid) {
-    const parsed = tokenizeCommand(prefix);
-    if (parsed.ok && parsed.tokens.length > 0) {
-      rules.push({
-        source: "custom",
-        sourceLabel: "自定义前缀",
-        prefix,
-        tokens: parsed.tokens.map(t => t.value),
-      });
-    }
-  }
-
-  return rules;
-}
-
-function matchRule(commandTokens, rules) {
-  const cmdVals = commandTokens.map(t => t.value);
-  let best = null;
-  for (const rule of rules) {
-    if (cmdVals.length < rule.tokens.length) continue;
-    let matched = true;
-    for (let i = 0; i < rule.tokens.length; i += 1) {
-      if (cmdVals[i] !== rule.tokens[i]) {
-        matched = false;
-        break;
-      }
-    }
-    if (matched && (!best || rule.tokens.length > best.tokens.length)) {
-      best = rule;
-    }
-  }
-  return best;
-}
-
-export function evaluateCommand(command, { pass, targetCwd = "" } = {}) {
-  const rawCmd = typeof command === "string" ? command.trim() : "";
-  const sessionCwd = typeof pass?.cwd === "string" && pass.cwd.trim() ? pass.cwd : "";
-
-  if (!sessionCwd || !isAbsolutePath(sessionCwd) || isRootPath(normalizePath(sessionCwd))) {
-    return {
-      allowed: false,
-      code: "MISSING_CWD",
-      reason: "通行证缺少有效的绑定工作目录，已拒绝自动放行",
-      matchedRule: "",
-      command: rawCmd,
-      targetCwd,
-    };
-  }
-
-  if (targetCwd && !isPathWithinCwd(targetCwd, sessionCwd)) {
-    return {
-      allowed: false,
-      code: "CWD_OUT_OF_BOUNDS",
-      reason: `工作目录越界（${targetCwd} 不在绑定目录 ${sessionCwd} 内）`,
-      matchedRule: "",
-      command: rawCmd,
-      targetCwd,
-    };
-  }
-
-  if (!rawCmd) {
-    return {
-      allowed: false,
-      code: "EMPTY_COMMAND",
-      reason: "未解析到具体命令文本，交回人工审批",
-      matchedRule: "",
-      command: "",
-      targetCwd,
-    };
-  }
-
-  if (rawCmd.length > MAX_COMMAND_LENGTH) {
-    return {
-      allowed: false,
-      code: "COMMAND_TOO_LONG",
-      reason: `命令长度超过 ${MAX_COMMAND_LENGTH} 字符安全上限，交回人工审批`,
-      matchedRule: "",
-      command: rawCmd.slice(0, 120),
-      targetCwd,
-    };
-  }
-
-  const metaErr = findForbiddenShellMeta(rawCmd);
-  if (metaErr) {
-    return {
-      allowed: false,
-      code: "SHELL_METACHAR_BLOCKED",
-      reason: metaErr,
-      matchedRule: "",
-      command: rawCmd,
-      targetCwd,
-    };
-  }
-
-  const parsed = tokenizeCommand(rawCmd);
-  if (!parsed.ok || parsed.tokens.length === 0) {
-    return {
-      allowed: false,
-      code: "PARSE_ERROR",
-      reason: parsed.error || "命令解析失败，交回人工审批",
-      matchedRule: "",
-      command: rawCmd,
-      targetCwd,
-    };
-  }
-
-  const dangerErr = findDangerousCommand(parsed.tokens);
-  if (dangerErr) {
-    return {
-      allowed: false,
-      code: "DANGEROUS_COMMAND_BLOCKED",
-      reason: dangerErr,
-      matchedRule: "",
-      command: rawCmd,
-      targetCwd,
-    };
-  }
-
-  const pathErr = checkCommandPaths(parsed.tokens, sessionCwd, targetCwd || sessionCwd);
-  if (pathErr) {
-    return {
-      allowed: false,
-      code: "PATH_ESCAPE_BLOCKED",
-      reason: pathErr,
-      matchedRule: "",
-      command: rawCmd,
-      targetCwd,
-    };
-  }
-
-  const rules = collectPassRules(pass);
-  if (rules.length === 0) {
-    return {
-      allowed: false,
-      code: "RULE_NOT_MATCHED",
-      reason: "通行证未配置可用白名单规则",
-      matchedRule: "",
-      command: rawCmd,
-      targetCwd,
-    };
-  }
-
-  const matched = matchRule(parsed.tokens, rules);
-  if (!matched) {
-    return {
-      allowed: false,
-      code: "RULE_NOT_MATCHED",
-      reason: "命令未命中通行证已授权的白名单前缀，交回人工审批",
-      matchedRule: "",
-      command: rawCmd,
-      targetCwd,
-    };
-  }
-
-  return {
-    allowed: true,
-    code: "APPROVED",
-    reason: `命中白名单「${matched.sourceLabel}：${matched.prefix}」`,
-    matchedRule: `${matched.source}:${matched.prefix}`,
-    command: rawCmd,
-    targetCwd: targetCwd || sessionCwd,
-  };
-}
-
-export function evaluateApproval(approval, pass, nowMs = Date.now()) {
+function evaluateApproval(approval, pass, nowMs = Date.now()) {
   const toolName = firstNonEmptyString(approval?.toolName, approval?.tool_name, approval?.tool);
-  const command = firstNonEmptyString(approval?.command, approval?.cmd);
+  const command = firstNonEmptyRawString(approval?.command, approval?.cmd);
   const wdInfo = extractWorkingDirFromObject(approval, { includeTargetCwd: true });
   const hasConflictingCwd = Boolean(approval?.conflictingCwd || wdInfo.conflict);
   const targetCwd = hasConflictingCwd ? "" : wdInfo.value;
@@ -1452,47 +824,32 @@ export function evaluateApproval(approval, pass, nowMs = Date.now()) {
     toolName,
     command,
     targetCwd,
-    matchedRule: "",
+    matchedRule: ""
   };
-
   if (!pass || typeof pass !== "object") {
     return { ...base, allowed: false, code: "NO_PASS", reason: "当前会话未签发通行证" };
   }
-
   if (pass.revoked === true || pass.status === "revoked") {
     return { ...base, allowed: false, code: "REVOKED", reason: "通行证已撤销" };
   }
-
   if (!Number.isFinite(pass.expiresAt) || nowMs >= pass.expiresAt) {
     return { ...base, allowed: false, code: "EXPIRED", reason: "通行证已过期，自动作废" };
   }
-
   const approvalSessionId = firstNonEmptyString(approval?.sessionId, approval?.session_id);
   if (!pass.sessionId || !approvalSessionId || approvalSessionId !== pass.sessionId) {
     return { ...base, allowed: false, code: "SESSION_MISMATCH", reason: "跨会话审批禁止使用其他会话的通行证" };
   }
-
   const approvalSessionCwd = firstNonEmptyRawString(approval?.sessionCwd, approval?.session_cwd);
   if (approvalSessionCwd && !isPathWithinCwd(approvalSessionCwd, pass.cwd)) {
     return { ...base, allowed: false, code: "SESSION_CWD_MISMATCH", reason: `会话目录与通行证绑定目录不一致（${approvalSessionCwd}）` };
   }
-
-  if (
-    approval?.isQuestion
-    || approval?.isPlanReview
-    || approval?.kind === "question"
-    || approval?.kind === "plan_review"
-    || (Array.isArray(approval?.questions) && approval.questions.length > 0)
-  ) {
+  if (approval?.isQuestion || approval?.isPlanReview || approval?.kind === "question" || approval?.kind === "plan_review" || Array.isArray(approval?.questions) && approval.questions.length > 0) {
     return { ...base, allowed: false, code: "NON_COMMAND_APPROVAL", reason: "交互提问或计划评审不在通行证自动放行范围" };
   }
-
   const toolCheck = classifyTool(toolName);
   if (!toolCheck.allowed) {
     return { ...base, allowed: false, code: toolCheck.code, reason: toolCheck.reason };
   }
-
-  // 审批对象必须自带精确命令与工作目录：缺一或冲突即交回人工，绝不用模糊匹配或顺序猜测。
   if (!command) {
     return { ...base, allowed: false, code: "MISSING_COMMAND", reason: "审批对象未携带结构化命令参数，交回人工审批" };
   }
@@ -1502,14 +859,12 @@ export function evaluateApproval(approval, pass, nowMs = Date.now()) {
   if (!targetCwd) {
     return { ...base, allowed: false, code: "MISSING_CWD", reason: "审批对象未携带结构化工作目录，交回人工审批" };
   }
-
   const cmdResult = evaluateCommand(command, { pass, targetCwd });
   return {
     ...cmdResult,
-    toolName,
+    toolName
   };
 }
-
 function tryParseJsonObject(raw) {
   if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
   if (typeof raw !== "string") return null;
@@ -1522,15 +877,37 @@ function tryParseJsonObject(raw) {
     return null;
   }
 }
-
-const CANDIDATE_PATH_KEYS = new Set([
-  "path", "file", "file_path", "filepath", "target", "target_path", "targetpath",
-  "dir", "directory", "cwd", "workdir", "working_dir", "workingdir", "workingdirectory", "working_directory",
-  "paths", "files", "root", "src", "dst", "dest", "source", "destination",
-  "output", "output_path", "outputpath", "notebook_path", "notebookpath",
+var CANDIDATE_PATH_KEYS = /* @__PURE__ */ new Set([
+  "path",
+  "file",
+  "file_path",
+  "filepath",
+  "target",
+  "target_path",
+  "targetpath",
+  "dir",
+  "directory",
+  "cwd",
+  "workdir",
+  "working_dir",
+  "workingdir",
+  "workingdirectory",
+  "working_directory",
+  "paths",
+  "files",
+  "root",
+  "src",
+  "dst",
+  "dest",
+  "source",
+  "destination",
+  "output",
+  "output_path",
+  "outputpath",
+  "notebook_path",
+  "notebookpath"
 ]);
-
-const WORKING_DIR_PRIORITY = [
+var WORKING_DIR_PRIORITY = [
   "targetcwd",
   "cwd",
   "workdir",
@@ -1539,9 +916,8 @@ const WORKING_DIR_PRIORITY = [
   "working_directory",
   "workingdirectory",
   "dir",
-  "directory",
+  "directory"
 ];
-
 function extractWorkingDirFromObject(obj, { includeTargetCwd = false, includeDirAliases = false } = {}) {
   if (!obj || typeof obj !== "object") return { value: "", allValues: [], conflict: false };
   let bestRank = Infinity;
@@ -1565,26 +941,20 @@ function extractWorkingDirFromObject(obj, { includeTargetCwd = false, includeDir
   }
   return { value: bestVal, allValues, conflict: false };
 }
-
-const MAX_CANDIDATE_PATHS = 32;
-const MAX_CANDIDATE_PATH_LENGTH = 512;
-
-function extractCandidatePaths(candidate) {
+var MAX_CANDIDATE_PATHS = 32;
+var MAX_CANDIDATE_PATH_LENGTH = 512;
+function extractCandidatePaths(candidate, sessionCwd = "") {
   const found = [];
   let truncated = false;
   let objWorkingDir = "";
   let objWorkingDirConflict = false;
-  // 路径值全程保留原始字节：空值判断用 trim 后长度，入列/去重/计长/透传
-  // 一律用原样字符串——trim 会改写带首尾空格的合法 POSIX 路径，也会让
-  // 原始长度 > 512 但 trim 后 <= 512 的路径逃过超长拦截。
-  const push = value => {
+  const push = (value, { allowWhitespaceOnly = false } = {}) => {
     if (typeof value !== "string") return;
-    if (!value.trim()) return;
+    if (allowWhitespaceOnly ? value.length === 0 : !value.trim()) return;
     if (utf8ByteLength(value) > MAX_CANDIDATE_PATH_LENGTH) {
       truncated = true;
       return;
     }
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return;
     if (!found.includes(value)) {
       if (found.length >= MAX_CANDIDATE_PATHS) {
         truncated = true;
@@ -1601,7 +971,7 @@ function extractCandidatePaths(candidate) {
     candidate?.args,
     candidate?.params,
     candidate?.arguments,
-    candidate?.parameters,
+    candidate?.parameters
   ];
   for (const src of objSources) {
     const objs = Array.isArray(src) ? src : [src];
@@ -1625,45 +995,12 @@ function extractCandidatePaths(candidate) {
         const lowerKey = String(rawKey || "").toLowerCase();
         if (!CANDIDATE_PATH_KEYS.has(lowerKey)) continue;
         if (typeof value === "string") {
-          push(value);
+          push(value, { allowWhitespaceOnly: true });
         } else if (Array.isArray(value)) {
           for (const v of value) {
-            if (typeof v === "string") push(v);
+            if (typeof v === "string") push(v, { allowWhitespaceOnly: true });
           }
         }
-      }
-    }
-  }
-  const command = firstNonEmptyString(candidate?.command, candidate?.cmd);
-  if (command) {
-    const parsed = tokenizeCommand(command);
-    if (!parsed.ok) {
-      truncated = true;
-    } else {
-      const toks = parsed.tokens;
-      const isGit = toks.length > 0 && toks[0].value.toLowerCase() === "git";
-      for (let i = 0; i < toks.length; i += 1) {
-        const rawVal = String(toks[i].value ?? "");
-        if (!rawVal.trim()) continue;
-        if (i === 0) {
-          if (isAbsolutePath(rawVal) || rawVal.includes("/") || rawVal.includes("\\")) push(rawVal);
-          continue;
-        }
-        if (isGit && rawVal.trim() === "-c") {
-          i += 1;
-          continue;
-        }
-        if (rawVal.startsWith("-")) {
-          const eq = rawVal.indexOf("=");
-          if (eq > 0 && eq < rawVal.length - 1) {
-            const rhs = rawVal.slice(eq + 1);
-            if (rhs.trim() && (isAbsolutePath(rhs) || rhs.startsWith("~") || rhs.includes("/") || rhs.includes("\\") || rhs.startsWith("."))) {
-              push(rhs);
-            }
-          }
-          continue;
-        }
-        push(rawVal);
       }
     }
   }
@@ -1672,11 +1009,54 @@ function extractCandidatePaths(candidate) {
   if (Array.isArray(candidate?.extraWorkingDirs)) {
     for (const extra of candidate.extraWorkingDirs) push(extra);
   }
+  const command = firstNonEmptyRawString(candidate?.command, candidate?.cmd);
+  if (command) {
+    const cwdHints = [
+      sessionCwd,
+      candidate?.sessionCwd,
+      candidate?.session_cwd,
+      candWd.value,
+      objWorkingDir,
+      ...candWd.allValues,
+      ...Array.isArray(candidate?.extraWorkingDirs) ? candidate.extraWorkingDirs : []
+    ];
+    const hasPosixCwd = cwdHints.some((wd) => typeof wd === "string" && wd.startsWith("/"));
+    const windows = cwdHints.some((wd) => isWindowsPath(wd)) || !hasPosixCwd && hasWindowsPathSyntax(command);
+    const parsed = tokenizeCommand(command, { windows });
+    if (!parsed.ok) {
+      truncated = true;
+    } else {
+      const toks = parsed.tokens;
+      for (let i = 0; i < toks.length; i += 1) {
+        const rawVal = String(toks[i].value ?? "");
+        if (rawVal.length === 0) continue;
+        if (i === 0) {
+          if (isAbsolutePath(rawVal) || rawVal.includes("/") || rawVal.includes("\\")) {
+            push(rawVal, { allowWhitespaceOnly: true });
+          }
+          continue;
+        }
+        push(rawVal, { allowWhitespaceOnly: true });
+        if (rawVal.startsWith("-")) {
+          const eq = rawVal.indexOf("=");
+          if (eq > 0 && eq < rawVal.length - 1) {
+            const rhs = rawVal.slice(eq + 1);
+            if (rhs.length > 0) push(rhs, { allowWhitespaceOnly: true });
+          }
+          const gluedPath = /^-[A-Za-z]+(\/.*|[A-Za-z]:[\\/].*|\\\\.*|\\.*|\.\.(?:[\\/].*)?|~.*)$/.exec(rawVal);
+          if (gluedPath && gluedPath[1].length > 0) {
+            push(gluedPath[1], { allowWhitespaceOnly: true });
+          }
+          const gluedFlagVal = /^-[A-Za-z]*?[fCo](.+)$/.exec(rawVal);
+          if (gluedFlagVal && gluedFlagVal[1].length > 0) {
+            push(gluedFlagVal[1], { allowWhitespaceOnly: true });
+          }
+        }
+      }
+    }
+  }
   const hasConflict = Boolean(
-    candidate?.conflictingCwd
-    || candWd.conflict
-    || objWorkingDirConflict
-    || (candWd.value && objWorkingDir && candWd.value !== objWorkingDir),
+    candidate?.conflictingCwd || candWd.conflict || objWorkingDirConflict || candWd.value && objWorkingDir && candWd.value !== objWorkingDir
   );
   const targetCwd = hasConflict ? "" : firstNonEmptyRawString(candWd.value, objWorkingDir);
   if (targetCwd) {
@@ -1689,22 +1069,21 @@ function extractCandidatePaths(candidate) {
   return {
     paths: found,
     workingDir: utf8ByteLength(targetCwd) <= MAX_CANDIDATE_PATH_LENGTH ? targetCwd : "",
-    truncated,
+    truncated
   };
 }
-
 function extractCommandFieldsFromObject(obj) {
   if (!obj || typeof obj !== "object") {
     return { command: "", targetCwd: "", conflictingCwd: false, extraWorkingDirs: [], isPlanReview: false };
   }
   const isPlanReview = obj.kind === "plan_review";
-  const command = firstNonEmptyString(
+  const command = firstNonEmptyRawString(
     obj.command,
     obj.cmd,
     obj.CommandLine,
     obj.command_line,
     obj.shell_command,
-    obj.shellCommand,
+    obj.shellCommand
   );
   const wdInfo = extractWorkingDirFromObject(obj, { includeDirAliases: true });
   return {
@@ -1712,16 +1091,14 @@ function extractCommandFieldsFromObject(obj) {
     targetCwd: wdInfo.value,
     conflictingCwd: wdInfo.conflict,
     extraWorkingDirs: wdInfo.allValues,
-    isPlanReview,
+    isPlanReview
   };
 }
-
 function findMatchingToolCallInput(view, toolName, commandHint, toolCallId = "") {
   const messages = Array.isArray(view?.messages) ? view.messages : [];
   const wantedTool = normalizeToolKey(toolName);
   const wantedId = firstNonEmptyString(toolCallId);
   if (!wantedId) return null;
-
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const calls = Array.isArray(messages[i]?.toolCalls) ? messages[i].toolCalls : [];
     for (let j = calls.length - 1; j >= 0; j -= 1) {
@@ -1740,7 +1117,6 @@ function findMatchingToolCallInput(view, toolName, commandHint, toolCallId = "")
   }
   return null;
 }
-
 function isInteractionEnded(item) {
   if (!item || typeof item !== "object") return false;
   const status = firstNonEmptyString(item.status, item.state, item.resolution).toLowerCase();
@@ -1748,8 +1124,7 @@ function isInteractionEnded(item) {
   if (item.resolved === true || item.ended === true || item.completed === true) return true;
   return false;
 }
-
-export function extractApprovalCandidate(item, session, view) {
+function extractApprovalCandidate(item, session, view) {
   if (!item || typeof item !== "object" || isInteractionEnded(item)) return null;
   const req = item.request && typeof item.request === "object" ? item.request : {};
   const interactionId = firstNonEmptyString(
@@ -1757,24 +1132,17 @@ export function extractApprovalCandidate(item, session, view) {
     item.interaction_id,
     item.id,
     item.approvalId,
-    item.approval_id,
+    item.approval_id
   );
   if (!interactionId) return null;
-
-  const isQuestion = item.kind === "question"
-    || req.kind === "question"
-    || item.title === "需要你的回答"
-    || (Array.isArray(item.questions) && item.questions.length > 0)
-    || (Array.isArray(req.questions) && req.questions.length > 0);
-
+  const isQuestion = item.kind === "question" || req.kind === "question" || item.title === "需要你的回答" || Array.isArray(item.questions) && item.questions.length > 0 || Array.isArray(req.questions) && req.questions.length > 0;
   const toolName = firstNonEmptyString(
     item.toolName,
     item.tool_name,
     item.tool,
     req.tool_name,
-    req.toolName,
+    req.toolName
   );
-
   const toolCallId = firstNonEmptyString(
     item.toolCallId,
     item.tool_call_id,
@@ -1782,16 +1150,9 @@ export function extractApprovalCandidate(item, session, view) {
     item.tool_use_id,
     req.toolCallId,
     req.tool_call_id,
-    req.toolUseId,
+    req.toolUseId
   );
-
-  // 只有审批对象自身携带的结构化命令参数可用于自动放行：
-  // 自由文本 detail/action 无法证明对应命令，直接留空并交回人工。
-  // 命中的全部结构化对象原样保留在候选上（structuredInputs 数组，兼容字段
-  // toolInput 指向首个对象），供 extractCandidatePaths 扫描所有结构化参数中
-  // 的路径（越界、超长 >512、超量 >32）并透传给 Go——toolInput 提供命令而
-  // args/raw 提供路径时，后者不再丢失。
-  let command = firstNonEmptyString(item.command, item.cmd);
+  let command = firstNonEmptyRawString(item.command, item.cmd);
   const topLevelWd = extractWorkingDirFromObject(item, { includeTargetCwd: true });
   let targetCwd = topLevelWd.value;
   let conflictingCwd = topLevelWd.conflict;
@@ -1815,7 +1176,6 @@ export function extractApprovalCandidate(item, session, view) {
   };
   let isPlanReview = item.kind === "plan_review" || req.kind === "plan_review";
   const structuredInputs = [];
-
   const objectSources = [
     item.toolInput,
     item.tool_input,
@@ -1827,7 +1187,7 @@ export function extractApprovalCandidate(item, session, view) {
     item.raw,
     req.tool_input_display,
     item.tool_input_display,
-    req.input,
+    req.input
   ];
   for (const src of objectSources) {
     const obj = tryParseJsonObject(src);
@@ -1836,11 +1196,9 @@ export function extractApprovalCandidate(item, session, view) {
     if (fields.isPlanReview) isPlanReview = true;
     if (!command && fields.command) command = fields.command;
     recordWorkingDir(fields.targetCwd, fields.conflictingCwd, fields.extraWorkingDirs);
-    if (!structuredInputs.some(prev => prev === obj)) structuredInputs.push(obj);
+    if (!structuredInputs.some((prev) => prev === obj)) structuredInputs.push(obj);
   }
-
-  // 仅在精确 toolCallId 一对一关联且命令文本与展示内容完全一致时，才允许从视图工具调用补全。
-  if ((!command || (!targetCwd && !conflictingCwd)) && view && toolCallId) {
+  if ((!command || !targetCwd && !conflictingCwd) && view && toolCallId) {
     const displayHint = command || "";
     const tcFields = findMatchingToolCallInput(view, toolName, displayHint, toolCallId);
     if (tcFields) {
@@ -1848,22 +1206,19 @@ export function extractApprovalCandidate(item, session, view) {
       recordWorkingDir(tcFields.targetCwd, tcFields.conflictingCwd, tcFields.extraWorkingDirs);
     }
   }
-
   if (command && !targetCwd && !conflictingCwd) {
     const sessionId = firstNonEmptyString(item.sessionId, item.session_id, session?.id, view?.session?.id);
     const sessionCwd = firstNonEmptyRawString(session?.cwd, view?.session?.cwd);
     if (sessionCwd) targetCwd = sessionCwd;
     else if (sessionId) targetCwd = "";
   }
-
   const sessionIdOut = firstNonEmptyString(item.sessionId, item.session_id, session?.id, view?.session?.id);
   const sessionCwdOut = firstNonEmptyRawString(session?.cwd, view?.session?.cwd);
-
   return {
     sessionId: sessionIdOut,
     sessionCwd: sessionCwdOut,
     interactionId,
-    kind: isQuestion ? "question" : (isPlanReview ? "plan_review" : "approval"),
+    kind: isQuestion ? "question" : isPlanReview ? "plan_review" : "approval",
     isQuestion,
     isPlanReview,
     toolName,
@@ -1873,19 +1228,17 @@ export function extractApprovalCandidate(item, session, view) {
     conflictingCwd,
     extraWorkingDirs,
     toolInput: structuredInputs.length > 0 ? structuredInputs[0] : null,
-    structuredInputs,
+    structuredInputs
   };
 }
-
-export function extractPendingApprovals(view, session = null) {
+function extractPendingApprovals(view, session = null) {
   const results = [];
-  const seen = new Set();
-  const push = candidate => {
+  const seen = /* @__PURE__ */ new Set();
+  const push = (candidate) => {
     if (!candidate || !candidate.interactionId || seen.has(candidate.interactionId)) return;
     seen.add(candidate.interactionId);
     results.push(candidate);
   };
-
   const sources = [view, view?.session].filter(Boolean);
   const arrayKeys = [
     "approvals",
@@ -1893,10 +1246,9 @@ export function extractPendingApprovals(view, session = null) {
     "pending_approvals",
     "pendingInteractions",
     "pending_interactions",
-    "interactions",
+    "interactions"
   ];
   const singleKeys = ["pendingApproval", "pending_approval", "approvalPending", "approval_pending"];
-
   for (const src of sources) {
     for (const key of arrayKeys) {
       const list = src[key];
@@ -1914,36 +1266,102 @@ export function extractPendingApprovals(view, session = null) {
       }
     }
   }
-
   return results;
 }
 
-const SHARED_CLASSES = {
+// plugins/pass-src/src/state/expiry.js
+var EXPIRING_SOON_MS = 5 * 60 * 1e3;
+var SAFETY_POLL_MS = 3e3;
+function formatRemaining(ms) {
+  const totalSec = Number.isFinite(ms) ? Math.max(0, Math.ceil(ms / 1e3)) : 0;
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor(totalSec % 3600 / 60);
+  const secs = totalSec % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  if (hours > 0) {
+    return `${hours}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
+function formatClock(ms) {
+  if (!ms || !Number.isFinite(ms)) return "--:--:--";
+  const d = new Date(ms);
+  const pad = (v) => String(v).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+// plugins/pass-src/src/state/revocation.js
+var LOCAL_KEY = "ekdp:pass:revokedTombstones:v1";
+var lastLocalValue;
+var localRecords = /* @__PURE__ */ new Map();
+function readRevocationTombstones() {
+  try {
+    const raw = globalThis.localStorage?.getItem(LOCAL_KEY) || "{}";
+    if (raw === lastLocalValue) return localRecords;
+    const records = /* @__PURE__ */ new Map();
+    for (const [passId, record] of Object.entries(JSON.parse(raw) || {})) {
+      if (record?.passId === passId && record.sessionId && Number.isFinite(Date.parse(record.revokedAt))) {
+        records.set(passId, record);
+      }
+    }
+    lastLocalValue = raw;
+    localRecords = records;
+  } catch {
+  }
+  return localRecords;
+}
+function persistRevocationTombstone(tombstone, remove = false) {
+  const records = readRevocationTombstones();
+  if (remove) records.delete(tombstone.passId);
+  else records.set(tombstone.passId, tombstone);
+  try {
+    if (!globalThis.localStorage) {
+      lastLocalValue = void 0;
+      return;
+    }
+    if (records.size) {
+      const serialized = JSON.stringify(Object.fromEntries(records));
+      globalThis.localStorage.setItem(LOCAL_KEY, serialized);
+      lastLocalValue = serialized;
+    } else {
+      globalThis.localStorage.removeItem(LOCAL_KEY);
+      lastLocalValue = "{}";
+    }
+  } catch {
+    lastLocalValue = void 0;
+  }
+}
+
+// plugins/pass-src/src/styles/pass.css
+var pass_default = '.ekdp-ps-root, .ekdp-ps-toolbar { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; }\n.ekdp-ps-root *, .ekdp-ps-toolbar * { box-sizing: border-box; }\n.ekdp-ps-toolbar { display: inline-flex; align-items: center; }\n.ekdp-ps-pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--ekdp-line); border-radius: 999px; background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500; line-height: 1; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }\n.ekdp-ps-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); border-color: var(--ekdp-border); }\n.ekdp-ps-pill:focus-visible, .ekdp-ps-pill-main:focus-visible, .ekdp-ps-pill-revoke:focus-visible, .ekdp-ps-btn:focus-visible, .ekdp-ps-icon-btn:focus-visible, .ekdp-ps-dur-btn:focus-visible, .ekdp-ps-filter-btn:focus-visible, .ekdp-ps-textarea:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ps-pill-group { display: inline-flex; align-items: center; height: 26px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--ekdp-success) 48%, transparent); background: color-mix(in srgb, var(--ekdp-success) 13%, var(--ekdp-surface)); color: var(--ekdp-success); overflow: hidden; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }\n.ekdp-ps-pill-group.is-expiring { border-color: color-mix(in srgb, var(--ekdp-warning) 54%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ps-pill-main { display: inline-flex; align-items: center; gap: 5px; height: 100%; padding: 0 8px 0 9px; border: 0; background: transparent; color: inherit; font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; cursor: pointer; white-space: nowrap; }\n.ekdp-ps-pill-main:hover { background: color-mix(in srgb, currentColor 10%, transparent); }\n.ekdp-ps-pill-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; flex-shrink: 0; animation: ekdp-ps-pulse 2s ease-in-out infinite; }\n.ekdp-ps-pill-sep { width: 1px; height: 14px; background: color-mix(in srgb, currentColor 28%, transparent); flex-shrink: 0; }\n.ekdp-ps-pill-revoke { display: inline-flex; align-items: center; gap: 2px; height: 100%; padding: 0 8px 0 7px; border: 0; background: transparent; color: inherit; font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; white-space: nowrap; }\n.ekdp-ps-pill-revoke:hover { background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); }\n@keyframes ekdp-ps-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.38; }\n}\n.ekdp-ps-root { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; width: 100%; background: var(--ekdp-bg); overflow: hidden; }\n.ekdp-ps-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; }\n.ekdp-ps-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ps-head-icon { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n.ekdp-ps-head-icon.is-active { background: color-mix(in srgb, var(--ekdp-success) 14%, transparent); color: var(--ekdp-success); }\n.ekdp-ps-head-icon.is-expiring { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }\n.ekdp-ps-head-text { display: flex; flex-direction: column; min-width: 0; }\n.ekdp-ps-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ps-subtitle { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ps-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px; }\n.ekdp-ps-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; word-break: break-word; }\n.ekdp-ps-notice.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n.ekdp-ps-notice.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ps-notice.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ps-session-card { display: flex; flex-direction: column; gap: 5px; padding: 9px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }\n.ekdp-ps-meta-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12px; }\n.ekdp-ps-meta-label { color: var(--ekdp-text-muted); flex-shrink: 0; font-size: 11.5px; }\n.ekdp-ps-meta-val { color: var(--ekdp-text); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ps-meta-val.is-mono { font-family: var(--ekdp-font-mono); font-size: 11.5px; font-weight: 400; }\n.ekdp-ps-hero { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: var(--ekdp-radius-md); border: 1px solid color-mix(in srgb, var(--ekdp-success) 48%, transparent); background: color-mix(in srgb, var(--ekdp-success) 7%, var(--ekdp-surface)); }\n.ekdp-ps-hero.is-expiring { border-color: color-mix(in srgb, var(--ekdp-warning) 54%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 8%, var(--ekdp-surface)); }\n.ekdp-ps-hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }\n.ekdp-ps-hero-clock-wrap { display: flex; flex-direction: column; gap: 3px; min-width: 0; }\n.ekdp-ps-hero-badge-row { display: flex; align-items: center; gap: 6px; }\n.ekdp-ps-hero-timer { font-size: 28px; font-weight: 700; line-height: 1.1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--ekdp-success); }\n.ekdp-ps-hero.is-expiring .ekdp-ps-hero-timer { color: var(--ekdp-warning); }\n.ekdp-ps-progress-track { width: 100%; height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--ekdp-text) 10%, transparent); overflow: hidden; }\n.ekdp-ps-progress-fill { height: 100%; border-radius: 999px; background: var(--ekdp-success); }\n.ekdp-ps-hero.is-expiring .ekdp-ps-progress-fill { background: var(--ekdp-warning); }\n.ekdp-ps-hero-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }\n.ekdp-ps-stat-box { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }\n.ekdp-ps-stat-label { font-size: 11px; color: var(--ekdp-text-muted); }\n.ekdp-ps-stat-value { font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ekdp-text); }\n.ekdp-ps-stat-value.is-success { color: var(--ekdp-success); }\n.ekdp-ps-stat-value.is-warning { color: var(--ekdp-warning); }\n.ekdp-ps-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }\n.ekdp-ps-tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-size: 11px; font-weight: 500; line-height: 1.3; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ps-tag.is-mono { font-family: var(--ekdp-font-mono); }\n.ekdp-ps-tag.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n.ekdp-ps-tag.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); }\n.ekdp-ps-tag.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); }\n.ekdp-ps-tag.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ps-section { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ps-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ps-section-title { margin: 0; font-size: 12px; font-weight: 600; color: var(--ekdp-text-secondary); display: flex; align-items: center; gap: 6px; }\n.ekdp-ps-card { display: flex; flex-direction: column; gap: 11px; padding: 12px; }\n.ekdp-ps-field-label { font-size: 12px; font-weight: 600; color: var(--ekdp-text); margin: 0 0 6px; }\n.ekdp-ps-preset-list { display: flex; flex-direction: column; gap: 6px; }\n.ekdp-ps-preset-item { display: flex; align-items: flex-start; gap: 8px; padding: 8px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease; }\n.ekdp-ps-preset-item:hover { background: var(--ekdp-hover); }\n.ekdp-ps-preset-item.is-checked { border-color: color-mix(in srgb, var(--ekdp-accent) 52%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); }\n.ekdp-ps-preset-item.is-manual-only { border-style: dashed; background: color-mix(in srgb, var(--ekdp-warning) 4%, var(--ekdp-bg-secondary)); }\n.ekdp-ps-preset-item.is-manual-only.is-checked { border-color: color-mix(in srgb, var(--ekdp-warning) 48%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 9%, var(--ekdp-surface)); }\n.ekdp-ps-preset-item input[type="checkbox"] { margin: 2px 0 0; accent-color: var(--ekdp-accent); cursor: pointer; flex-shrink: 0; }\n.ekdp-ps-preset-item.is-manual-only input[type="checkbox"] { accent-color: var(--ekdp-warning); }\n.ekdp-ps-preset-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ps-preset-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.ekdp-ps-preset-name { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ps-preset-count { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ps-preset-desc { font-size: 11.5px; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-mono); word-break: break-word; }\n.ekdp-ps-textarea { width: 100%; min-height: 62px; padding: 7px 9px; resize: vertical; }\n.ekdp-ps-textarea::placeholder { color: var(--ekdp-text-muted); }\n.ekdp-ps-hint { margin: 4px 0 0; font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekdp-ps-hint.is-danger { color: var(--ekdp-danger); }\n.ekdp-ps-dur-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }\n.ekdp-ps-dur-btn { height: 30px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-border); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }\n.ekdp-ps-dur-btn:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ps-dur-btn.is-selected { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); font-weight: 600; }\n.ekdp-ps-scope-box { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 6%, var(--ekdp-bg-secondary)); color: var(--ekdp-text-secondary); font-size: 11.5px; line-height: 1.45; }\n.ekdp-ps-scope-icon { color: var(--ekdp-accent); margin-top: 1px; flex-shrink: 0; }\n.ekdp-ps-scope-title { color: var(--ekdp-text); font-weight: 600; margin-bottom: 2px; }\n.ekdp-ps-btn.is-primary { width: 100%; border-color: transparent; }\n.ekdp-ps-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 46%, transparent); }\n.ekdp-ps-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }\n.ekdp-ps-audit-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }\n.ekdp-ps-filter-group { display: inline-flex; align-items: center; gap: 4px; }\n.ekdp-ps-filter-btn { height: 23px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; cursor: pointer; }\n.ekdp-ps-filter-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }\n.ekdp-ps-audit-list { display: flex; flex-direction: column; gap: 6px; }\n.ekdp-ps-audit-item { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-surface); min-width: 0; }\n.ekdp-ps-audit-item.is-approved { border-left-color: var(--ekdp-success); }\n.ekdp-ps-audit-item.is-blocked { border-left-color: var(--ekdp-danger); }\n.ekdp-ps-audit-item.is-issued { border-left-color: var(--ekdp-accent); }\n.ekdp-ps-audit-item.is-revoked, .ekdp-ps-audit-item.is-expired { border-left-color: var(--ekdp-text-muted); }\n.ekdp-ps-audit-item.is-error { border-left-color: var(--ekdp-warning); }\n.ekdp-ps-audit-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.ekdp-ps-audit-top-left { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: wrap; }\n.ekdp-ps-audit-time { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }\n.ekdp-ps-audit-cmd { margin: 0; padding: 4px 7px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-all; }\n.ekdp-ps-audit-reason { margin: 0; font-size: 11.5px; color: var(--ekdp-text-secondary); word-break: break-word; }\n.ekdp-ps-empty { padding: 18px 12px; text-align: center; font-size: 12px; color: var(--ekdp-text-muted); }\n.ekdp-ps-other-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11.5px; color: var(--ekdp-text-secondary); }\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ps-pill-dot { animation: none; }\n  .ekdp-ps-progress-fill, .ekdp-ps-pill, .ekdp-ps-pill-group, .ekdp-ps-btn, .ekdp-ps-dur-btn, .ekdp-ps-preset-item { transition: none; }\n}\n';
+
+// plugins/pass-src/src/ui/dom.js
+var STYLE_ATTR = "data-ekdp-pass-style";
+var STYLE_VALUE = "renderer";
+var SHARED_CLASSES = {
   "ekdp-ps-btn": "ekdp-p-btn ekdp-p-btn-sm",
   "ekdp-ps-icon-btn": "ekdp-kit-icon-btn",
   "ekdp-ps-textarea": "ekdp-p-textarea",
   "ekdp-ps-title": "ekdp-p-title",
   "ekdp-ps-card": "ekdp-p-card",
-  "ekdp-ps-empty": "ekdp-p-empty",
+  "ekdp-ps-empty": "ekdp-p-empty"
 };
-
 function surfaceClasses(value) {
   const classes = String(value);
   const names = classes.split(/\s+/);
-  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
-    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
   }
   return shared.length ? classes + " " + shared.join(" ") : classes;
 }
-
 function el(doc, tag, attrs, children) {
   const node = doc.createElement(tag);
   if (attrs && typeof attrs === "object") {
     for (const [key, value] of Object.entries(attrs)) {
-      if (value === undefined || value === null || value === false) continue;
+      if (value === void 0 || value === null || value === false) continue;
       if (key === "text") {
         node.textContent = String(value);
       } else if (key === "class") {
@@ -1965,7 +1383,7 @@ function el(doc, tag, attrs, children) {
   }
   if (Array.isArray(children)) {
     for (const child of children) {
-      if (child === null || child === undefined || child === false) continue;
+      if (child === null || child === void 0 || child === false) continue;
       if (typeof child === "string" || typeof child === "number") {
         node.append(doc.createTextNode(String(child)));
       } else {
@@ -1979,7 +1397,6 @@ function el(doc, tag, attrs, children) {
   }
   return node;
 }
-
 function svgIcon(doc, pathD, size = 14) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = doc.createElementNS(ns, "svg");
@@ -1997,26 +1414,25 @@ function svgIcon(doc, pathD, size = 14) {
   svg.append(path);
   return svg;
 }
-
 function applyThemeToElement(element, theme) {
   const scheme = theme?.scheme === "dark" ? "dark" : "light";
   element.dataset.ekdpScheme = scheme;
   element.dataset.colorScheme = scheme;
 }
-
 function createStyleRegistry() {
-  const entries = new Map();
+  const entries = /* @__PURE__ */ new Map();
   return {
     acquire(doc) {
       const targetDoc = doc || (typeof document !== "undefined" ? document : null);
-      if (!targetDoc || !targetDoc.head) return () => {};
+      if (!targetDoc || !targetDoc.head) return () => {
+      };
       let entry = entries.get(targetDoc);
       if (!entry || !entry.style.isConnected) {
         const existing = targetDoc.head.querySelector(`style[${STYLE_ATTR}="${STYLE_VALUE}"]`);
         if (existing) existing.remove();
         const style = targetDoc.createElement("style");
         style.setAttribute(STYLE_ATTR, STYLE_VALUE);
-        style.textContent = STYLES;
+        style.textContent = pass_default;
         targetDoc.head.append(style);
         entry = { style, refs: 0 };
         entries.set(targetDoc, entry);
@@ -2040,136 +1456,697 @@ function createStyleRegistry() {
         try {
           entry.style.remove();
         } catch {
-          // ignore
         }
       }
       entries.clear();
-    },
-  };
-}
-
-function isActiveGuard(record, nowMs = Date.now()) {
-  return record?.status === "active" && record.revoked === false && Date.parse(record.expiresAt) > nowMs;
-}
-
-function normalizeStoredPass(raw, key) {
-  if (!isActiveGuard(raw)) return null;
-  const sessionId = firstNonEmptyString(raw.sessionId);
-  const passId = firstNonEmptyString(raw.passId);
-  const cwd = firstNonEmptyRawString(raw.allowedRoot);
-  const issuedAt = Number(raw.issuedAt);
-  if (!sessionId || !passId || passGuardStorageKey(sessionId) !== key || !Number.isFinite(issuedAt)
-      || !isAbsolutePath(cwd) || isRootPath(normalizePath(cwd))) return null;
-  const presets = Array.isArray(raw.presets) ? raw.presets.filter(id => Boolean(PRESETS[id])) : [];
-  const customPrefixes = sanitizeCustomPrefixes(raw.customPatterns || []).valid;
-  if (!presets.length && !customPrefixes.length) return null;
-  return {
-    passId, sessionId, cwd, issuedAt, presets, customPrefixes,
-    expiresAt: Date.parse(raw.expiresAt),
-    sessionTitle: firstNonEmptyString(raw.sessionTitle) || `会话 ${sessionId.slice(0, 8)}`,
-    durationMinutes: Number(raw.durationMinutes) || DEFAULT_DURATION_MINUTES,
-    approvedCount: Math.max(0, Number(raw.approvedCount) || 0),
-    blockedCount: Math.max(0, Number(raw.blockedCount) || 0),
-  };
-}
-
-function serializePass(pass) {
-  const { cwd, expiresAt, customPrefixes, ...details } = pass;
-  return {
-    ...details,
-    status: "active",
-    revoked: false,
-    allowedRoot: cwd,
-    expiresAt: new Date(expiresAt).toISOString(),
-    customPatterns: customPrefixes,
-  };
-}
-
-function normalizeAuditList(raw) {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(item => item && typeof item === "object")
-    .slice(0, MAX_AUDIT_ENTRIES)
-    .map(item => ({
-      id: firstNonEmptyString(item.id) || `aud-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      at: Number.isFinite(Number(item.at)) ? Number(item.at) : Date.now(),
-      sessionId: firstNonEmptyString(item.sessionId),
-      sessionTitle: firstNonEmptyString(item.sessionTitle),
-      interactionId: firstNonEmptyString(item.interactionId),
-      outcome: firstNonEmptyString(item.outcome) || "blocked",
-      toolName: firstNonEmptyString(item.toolName),
-      command: typeof item.command === "string" ? item.command : "",
-      targetCwd: firstNonEmptyString(item.targetCwd),
-      rule: firstNonEmptyString(item.rule),
-      code: firstNonEmptyString(item.code),
-      reason: firstNonEmptyString(item.reason),
-    }));
-}
-
-function readRevocationTombstones() {
-  const records = Object.create(null);
-  try {
-    const stored = JSON.parse(globalThis.localStorage?.getItem(REVOCATION_TOMBSTONES_KEY) || "{}");
-    for (const [passId, record] of Object.entries(stored || {})) {
-      if (passId && record?.passId === passId && typeof record.sessionId === "string"
-          && record.sessionId && Number.isFinite(Date.parse(record.revokedAt))) records[passId] = record;
     }
-  } catch {
-    // Some renderer origins do not have access to localStorage.
-  }
-  return records;
+  };
 }
 
-function persistRevocationTombstone(tombstone, remove = false) {
-  try {
-    const records = readRevocationTombstones();
-    if (remove) delete records[tombstone.passId];
-    else records[tombstone.passId] = tombstone;
-    if (Object.keys(records).length) {
-      globalThis.localStorage?.setItem(REVOCATION_TOMBSTONES_KEY, JSON.stringify(records));
-    } else {
-      globalThis.localStorage?.removeItem(REVOCATION_TOMBSTONES_KEY);
+// plugins/pass-src/src/ui/icons.js
+var KEY_ICON_PATH = "M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4";
+var SHIELD_ICON_PATH = "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z";
+var REFRESH_ICON_PATH = "M4 4v5h5M20 20v-5h-5M4 9a9 9 0 0 1 14.85-3.36L20 7M20 15a9 9 0 0 1-14.85 3.36L4 17";
+var CLOSE_ICON_PATH = "M18 6 6 18M6 6l12 12";
+var TRASH_ICON_PATH = "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6";
+var CHECK_ICON_PATH = "M20 6 9 17l-5-5";
+var ALERT_ICON_PATH = "M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z";
+
+// plugins/pass-src/src/ui/toolbar.js
+function shortWorkdir(cwd) {
+  const raw = typeof cwd === "string" ? cwd.trim() : "";
+  if (!raw) return "";
+  const normalized = raw.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normalized) return raw;
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length <= 2) return normalized;
+  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+}
+function createToolbar({
+  ctx,
+  state,
+  styleRegistry,
+  themedRoots,
+  countdownViews,
+  toolbarRenderers,
+  isDisposed,
+  getActivePass,
+  openPanel,
+  revokePass
+}) {
+  function renderToolbarWidget(element) {
+    const doc = element.ownerDocument || document;
+    const removeStyle = styleRegistry.acquire(doc);
+    const wrap = doc.createElement("div");
+    wrap.className = "ekdp-ps-toolbar";
+    applyThemeToElement(wrap, ctx.ui?.theme?.());
+    element.replaceChildren(wrap);
+    themedRoots.add(wrap);
+    let renderedMode = "";
+    let renderedSessionId = "";
+    let pillGroup = null;
+    let pillText = null;
+    function updateCountdown(pass, now) {
+      const remaining = Math.max(0, pass.expiresAt - now);
+      pillGroup?.classList.toggle("is-expiring", remaining <= EXPIRING_SOON_MS);
+      if (pillText) pillText.textContent = `免确认 ${formatRemaining(remaining)} · 已放行 ${pass.approvedCount}`;
     }
-  } catch {
-    // The in-memory revocation is still enforced when localStorage is unavailable.
+    const draw = () => {
+      if (isDisposed() || !wrap.isConnected) return;
+      const now = Date.now();
+      const sid = state.currentSessionId;
+      const pass = getActivePass(sid, now);
+      if (!pass) {
+        if (renderedMode === "idle" && renderedSessionId === sid) return;
+        countdownViews.delete(wrap);
+        renderedMode = "idle";
+        renderedSessionId = sid;
+        wrap.replaceChildren(
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ps-pill",
+            title: "为当前对话开启限时免确认（只对当前对话生效，危险命令照拦）",
+            "aria-label": "打开临时免确认",
+            onClick: (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              openPanel();
+            }
+          }, [svgIcon(doc, KEY_ICON_PATH, 12), el(doc, "span", { text: "免确认" })])
+        );
+        return;
+      }
+      const remainingMs = Math.max(0, pass.expiresAt - now);
+      const isExpiring = remainingMs <= EXPIRING_SOON_MS;
+      const pillLabel = `免确认 ${formatRemaining(remainingMs)} · 已放行 ${pass.approvedCount}`;
+      if (renderedMode === "active" && renderedSessionId === sid) {
+        updateCountdown(pass, now);
+        return;
+      }
+      renderedMode = "active";
+      renderedSessionId = sid;
+      wrap.replaceChildren(
+        el(doc, "div", {
+          class: `ekdp-ps-pill-group${isExpiring ? " is-expiring" : ""}`,
+          "data-ekdp-pass-pill-group": "true"
+        }, [
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ps-pill-main",
+            title: `查看当前对话的免确认状态与自动放行记录（目录：${pass.cwd}）`,
+            onClick: (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              openPanel();
+            }
+          }, [
+            el(doc, "span", { class: "ekdp-ps-pill-dot", "aria-hidden": "true" }),
+            svgIcon(doc, KEY_ICON_PATH, 12),
+            el(doc, "span", { "data-ekdp-pass-pill-text": "true", text: pillLabel })
+          ]),
+          el(doc, "span", { class: "ekdp-ps-pill-sep", "aria-hidden": "true" }),
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ps-pill-revoke",
+            title: "立即关闭当前对话临时免确认",
+            "aria-label": "立即关闭当前对话临时免确认",
+            onClick: (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              void revokePass(sid);
+            }
+          }, ["× 关闭"])
+        ])
+      );
+      pillGroup = wrap.querySelector("[data-ekdp-pass-pill-group]");
+      pillText = wrap.querySelector("[data-ekdp-pass-pill-text]");
+      countdownViews.set(wrap, updateCountdown);
+    };
+    toolbarRenderers.add(draw);
+    draw();
+    return () => {
+      toolbarRenderers.delete(draw);
+      countdownViews.delete(wrap);
+      themedRoots.delete(wrap);
+      wrap.remove();
+      removeStyle();
+    };
   }
+  return renderToolbarWidget;
 }
 
-export async function activate(ctx) {
+// plugins/pass-src/src/ui/audit.js
+function renderAuditSection(doc, { state, clearAuditLog, notifyPanels }) {
+  const filters = [
+    { id: "all", label: "全部" },
+    { id: "current", label: "当前会话" },
+    { id: "blocked", label: "仅拦截" }
+  ];
+  const filtered = state.auditLog.filter((item) => {
+    if (state.auditFilter === "current") {
+      return Boolean(state.currentSessionId && item.sessionId === state.currentSessionId);
+    }
+    if (state.auditFilter === "blocked") {
+      return item.outcome === "blocked" || item.outcome === "error";
+    }
+    return true;
+  });
+  const outcomeMeta = {
+    approved: { label: "已放行", cls: "is-success", icon: CHECK_ICON_PATH },
+    blocked: { label: "已拦截", cls: "is-danger", icon: ALERT_ICON_PATH },
+    issued: { label: "已开启", cls: "is-accent", icon: KEY_ICON_PATH },
+    revoked: { label: "已关闭", cls: "", icon: CLOSE_ICON_PATH },
+    expired: { label: "已到期", cls: "", icon: CLOSE_ICON_PATH },
+    error: { label: "提交失败", cls: "is-warning", icon: ALERT_ICON_PATH }
+  };
+  const listBody = filtered.length === 0 ? el(doc, "div", {
+    class: "ekdp-ps-empty",
+    text: state.auditLog.length === 0 ? "还没有自动放行记录。开启临时免确认后，每次自动放行和拦截的命令都会实时记在这里（保留最近 50 条）。" : "当前筛选条件下没有记录。"
+  }) : el(doc, "div", { class: "ekdp-ps-audit-list" }, filtered.map((entry) => {
+    const meta = outcomeMeta[entry.outcome] || outcomeMeta.blocked;
+    const badges = [
+      el(doc, "span", { class: `ekdp-ps-tag ${meta.cls}`.trim(), text: meta.label })
+    ];
+    if (entry.toolName) {
+      badges.push(el(doc, "span", { class: "ekdp-ps-tag is-mono", text: entry.toolName }));
+    }
+    if (state.auditFilter !== "current" && entry.sessionTitle) {
+      badges.push(el(doc, "span", { class: "ekdp-ps-tag", text: entry.sessionTitle }));
+    }
+    const rows = [
+      el(doc, "div", { class: "ekdp-ps-audit-top" }, [
+        el(doc, "div", { class: "ekdp-ps-audit-top-left" }, badges),
+        el(doc, "span", { class: "ekdp-ps-audit-time", text: formatClock(entry.at) })
+      ])
+    ];
+    if (entry.command) {
+      rows.push(el(doc, "pre", { class: "ekdp-ps-audit-cmd", text: entry.command }));
+    }
+    if (entry.reason) {
+      rows.push(el(doc, "p", { class: "ekdp-ps-audit-reason", text: entry.reason }));
+    }
+    return el(doc, "article", { class: `ekdp-ps-audit-item is-${entry.outcome}` }, rows);
+  }));
+  return el(doc, "section", { class: "ekdp-ps-section" }, [
+    el(doc, "div", { class: "ekdp-ps-section-head" }, [
+      el(doc, "h3", { class: "ekdp-ps-section-title" }, [
+        "自动放行记录",
+        el(doc, "span", { class: "ekdp-ps-tag", text: `${state.auditLog.length}/${MAX_AUDIT_ENTRIES}` })
+      ]),
+      el(doc, "button", {
+        type: "button",
+        class: "ekdp-ps-btn is-xs",
+        disabled: state.auditLog.length === 0,
+        onClick: () => clearAuditLog()
+      }, [svgIcon(doc, TRASH_ICON_PATH, 12), "清空"])
+    ]),
+    el(doc, "div", { class: "ekdp-ps-audit-controls" }, [
+      el(doc, "div", { class: "ekdp-ps-filter-group" }, filters.map(
+        (f) => el(doc, "button", {
+          type: "button",
+          class: `ekdp-ps-filter-btn${state.auditFilter === f.id ? " is-active" : ""}`,
+          "aria-pressed": String(state.auditFilter === f.id),
+          text: f.label,
+          onClick: () => {
+            state.auditFilter = f.id;
+            notifyPanels();
+          }
+        })
+      ))
+    ]),
+    listBody
+  ]);
+}
+
+// plugins/pass-src/src/ui/panel.js
+function createPanel({
+  ctx,
+  state,
+  styleRegistry,
+  themedRoots,
+  countdownViews,
+  panelRenderers,
+  isDisposed,
+  storageStatus,
+  storeUncertain,
+  issueInProgress,
+  getActivePass,
+  revokePass,
+  sessionMetaCache,
+  issuePassForCurrentSession,
+  notifyPanels,
+  persistFormPrefs,
+  passes,
+  fetchSessionMeta,
+  checkSessionApprovals,
+  pendingRevocations,
+  syncRevocation,
+  notifyAllUI,
+  clearAuditLog
+}) {
+  function renderActiveHero(doc, pass, nowMs) {
+    const remainingMs = Math.max(0, pass.expiresAt - nowMs);
+    const totalMs = Math.max(1e3, pass.expiresAt - pass.issuedAt);
+    const pct = Math.max(0, Math.min(100, remainingMs / totalMs * 100));
+    const isExpiring = remainingMs <= EXPIRING_SOON_MS;
+    const autoRuleTags = [];
+    const manualRuleTags = [];
+    for (const pid of pass.presets) {
+      const preset = PRESETS[pid];
+      if (!preset) continue;
+      if (preset.requiresConfirmation) {
+        manualRuleTags.push(el(doc, "span", {
+          class: "ekdp-ps-tag is-warning",
+          "data-ekdp-pass-manual-rule": pid,
+          text: `${preset.label}（不自动放行）`
+        }));
+      } else {
+        autoRuleTags.push(el(doc, "span", {
+          class: "ekdp-ps-tag is-success",
+          "data-ekdp-pass-auto-rule": pid,
+          text: preset.label
+        }));
+      }
+    }
+    for (const prefix of pass.customPrefixes) {
+      autoRuleTags.push(el(doc, "span", {
+        class: "ekdp-ps-tag is-mono is-accent",
+        "data-ekdp-pass-auto-rule": "custom",
+        text: prefix
+      }));
+    }
+    if (!autoRuleTags.length) {
+      autoRuleTags.push(el(doc, "span", { class: "ekdp-ps-tag", text: "无自动放行规则" }));
+    }
+    return el(doc, "section", {
+      class: `ekdp-ps-hero${isExpiring ? " is-expiring" : ""}`,
+      "data-ekdp-pass-hero": "true"
+    }, [
+      el(doc, "div", { class: "ekdp-ps-hero-top" }, [
+        el(doc, "div", { class: "ekdp-ps-hero-clock-wrap" }, [
+          el(doc, "div", { class: "ekdp-ps-hero-badge-row" }, [
+            el(doc, "span", {
+              class: `ekdp-ps-tag ${isExpiring ? "is-warning" : "is-success"}`,
+              "data-ekdp-pass-hero-badge": "true",
+              text: isExpiring ? "即将到期" : "当前会话生效中"
+            }),
+            el(doc, "span", {
+              class: "ekdp-ps-tag",
+              text: `${pass.durationMinutes} 分钟`
+            })
+          ]),
+          el(doc, "div", {
+            class: "ekdp-ps-hero-timer",
+            "data-ekdp-pass-hero-timer": "true",
+            text: formatRemaining(remainingMs)
+          })
+        ]),
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ps-btn is-danger",
+          onClick: () => void revokePass(pass.sessionId)
+        }, [svgIcon(doc, CLOSE_ICON_PATH, 13), "立即关闭"])
+      ]),
+      el(doc, "div", { class: "ekdp-ps-progress-track", "data-ekdp-pass-progress-track": "true", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)) }, [
+        el(doc, "div", {
+          class: "ekdp-ps-progress-fill",
+          "data-ekdp-pass-progress": "true",
+          style: `width: ${pct.toFixed(1)}%`
+        })
+      ]),
+      el(doc, "div", { class: "ekdp-ps-hero-stats" }, [
+        el(doc, "div", { class: "ekdp-ps-stat-box" }, [
+          el(doc, "span", { class: "ekdp-ps-stat-label", text: "已自动放行" }),
+          el(doc, "span", { class: "ekdp-ps-stat-value is-success", "data-ekdp-pass-approved": "true", text: `${pass.approvedCount} 次` })
+        ]),
+        el(doc, "div", { class: "ekdp-ps-stat-box" }, [
+          el(doc, "span", { class: "ekdp-ps-stat-label", text: "安全拦截" }),
+          el(doc, "span", { class: `ekdp-ps-stat-value${pass.blockedCount > 0 ? " is-warning" : ""}`, "data-ekdp-pass-blocked": "true", text: `${pass.blockedCount} 次` })
+        ]),
+        el(doc, "div", { class: "ekdp-ps-stat-box" }, [
+          el(doc, "span", { class: "ekdp-ps-stat-label", text: "到期作废" }),
+          el(doc, "span", { class: "ekdp-ps-stat-value", text: formatClock(pass.expiresAt) })
+        ])
+      ]),
+      el(doc, "div", { class: "ekdp-ps-session-card" }, [
+        el(doc, "div", { class: "ekdp-ps-meta-row" }, [
+          el(doc, "span", { class: "ekdp-ps-meta-label", text: "绑定会话" }),
+          el(doc, "span", { class: "ekdp-ps-meta-val", title: `${pass.sessionTitle} (${pass.sessionId})`, text: pass.sessionTitle })
+        ]),
+        el(doc, "div", { class: "ekdp-ps-meta-row" }, [
+          el(doc, "span", { class: "ekdp-ps-meta-label", text: "绑定目录" }),
+          el(doc, "span", { class: "ekdp-ps-meta-val is-mono", title: pass.cwd, text: pass.cwd })
+        ]),
+        el(doc, "div", { class: "ekdp-ps-meta-row" }, [
+          el(doc, "span", { class: "ekdp-ps-meta-label", text: "生效规则" }),
+          el(doc, "div", { class: "ekdp-ps-tags", "data-ekdp-pass-active-rules": "true" }, autoRuleTags)
+        ]),
+        ...manualRuleTags.length > 0 ? [
+          el(doc, "div", { class: "ekdp-ps-meta-row" }, [
+            el(doc, "span", { class: "ekdp-ps-meta-label", text: "仍需手动确认" }),
+            el(doc, "div", { class: "ekdp-ps-tags", "data-ekdp-pass-manual-rules": "true" }, manualRuleTags)
+          ])
+        ] : []
+      ]),
+      el(doc, "div", { class: "ekdp-ps-scope-box" }, [
+        el(doc, "span", { class: "ekdp-ps-scope-icon" }, [svgIcon(doc, SHIELD_ICON_PATH, 14)]),
+        el(doc, "div", {}, [
+          "仅对当前会话有效，到期自动失效，不修改全局配置。Shell 链式/管道/重定向、高危命令、写文件工具及越界路径一律硬熔断并交回人工审批。"
+        ])
+      ])
+    ]);
+  }
+  function renderIssueForm(doc, sessionId) {
+    const sessionLabel = el(doc, "span", { class: "ekdp-ps-meta-val" });
+    const cwdLabel = el(doc, "span", { class: "ekdp-ps-meta-val is-mono" });
+    const feedback = el(doc, "p", { class: "ekdp-ps-hint", role: "status" });
+    const scope = el(doc, "p", { class: "ekdp-ps-hint" });
+    let debounceTimer = null;
+    let editing = false;
+    const customTextarea = el(doc, "textarea", {
+      class: "ekdp-ps-textarea",
+      rows: "3",
+      value: state.form.customText,
+      placeholder: "每行一条，例如 rg -n 或 git --no-pager remote -v",
+      "aria-label": "自定义安全命令前缀",
+      onInput: (event) => {
+        state.form.customText = event.target.value;
+        editing = true;
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          editing = false;
+          state.form.customCheck = sanitizeCustomPrefixes(state.form.customText);
+          void persistFormPrefs();
+          notifyPanels();
+        }, 240);
+        update();
+      }
+    });
+    const presets = PRESET_ORDER.map((id) => {
+      const preset = PRESETS[id];
+      const manualOnly = Boolean(preset.requiresConfirmation);
+      const input = el(doc, "input", { type: "checkbox", onChange: (event) => {
+        if (event.target.checked) state.form.presets.add(id);
+        else state.form.presets.delete(id);
+        void persistFormPrefs();
+        notifyPanels();
+      } });
+      const label = el(doc, "label", {
+        class: `ekdp-ps-preset-item${manualOnly ? " is-manual-only" : ""}`,
+        "data-ekdp-pass-preset": id,
+        ...manualOnly ? { "data-ekdp-pass-manual-only": "true" } : {}
+      }, [
+        input,
+        el(doc, "div", { class: "ekdp-ps-preset-body" }, [
+          el(doc, "div", { class: "ekdp-ps-preset-top" }, [
+            el(doc, "span", { class: "ekdp-ps-preset-name", text: preset.label }),
+            ...manualOnly ? [el(doc, "span", { class: "ekdp-ps-tag is-warning", text: "仅作范围记录 · 不会自动放行" })] : [el(doc, "span", { class: "ekdp-ps-tag is-success", text: "自动放行" })]
+          ]),
+          el(doc, "span", { class: "ekdp-ps-preset-desc", text: preset.summary })
+        ])
+      ]);
+      return { id, manualOnly, input, label };
+    });
+    const autoPresetNodes = presets.filter((item) => !item.manualOnly).map((item) => item.label);
+    const manualPresetNodes = presets.filter((item) => item.manualOnly).map((item) => item.label);
+    const durations = DURATION_OPTIONS.map((mins) => ({ mins, button: el(doc, "button", {
+      type: "button",
+      class: "ekdp-ps-dur-btn",
+      text: `${mins} 分钟`,
+      onClick: () => {
+        state.form.durationMinutes = mins;
+        void persistFormPrefs();
+        notifyPanels();
+      }
+    }) }));
+    const issueLabel = el(doc, "span", {});
+    const issue = el(doc, "button", {
+      type: "button",
+      class: "ekdp-ps-btn is-primary",
+      "data-ekdp-pass-issue-btn": "true",
+      onClick: () => void issuePassForCurrentSession()
+    }, [svgIcon(doc, KEY_ICON_PATH, 14), issueLabel]);
+    const row = (label, value) => el(doc, "div", { class: "ekdp-ps-meta-row" }, [el(doc, "span", { class: "ekdp-ps-meta-label", text: label }), value]);
+    const node = el(doc, "section", { class: "ekdp-ps-section" }, [
+      el(doc, "p", { class: "ekdp-ps-hint", text: "在这个会话和目录内，选几类操作临时免点允许。当前没有生效中的通行证。" }),
+      el(doc, "div", { class: "ekdp-ps-session-card" }, [row("当前会话", sessionLabel), row("绑定目录", cwdLabel)]),
+      el(doc, "div", { class: "ekdp-ps-card", "data-ekdp-pass-form": "true" }, [
+        el(doc, "p", { class: "ekdp-ps-field-label", text: "可自动放行（只读范围）" }),
+        el(doc, "div", { class: "ekdp-ps-preset-list", "data-ekdp-pass-auto-presets": "true" }, autoPresetNodes),
+        el(doc, "p", { class: "ekdp-ps-field-label", text: "仅作范围记录 · 仍需逐次确认（不会自动放行）" }),
+        el(doc, "div", { class: "ekdp-ps-preset-list", "data-ekdp-pass-manual-presets": "true" }, manualPresetNodes),
+        el(doc, "p", { class: "ekdp-ps-field-label", text: "自定义只读前缀（可选）" }),
+        customTextarea,
+        feedback,
+        el(doc, "p", { class: "ekdp-ps-field-label", text: "通行证有效期" }),
+        el(doc, "div", { class: "ekdp-ps-dur-grid" }, durations.map((duration) => duration.button)),
+        scope,
+        issue
+      ])
+    ]);
+    function update() {
+      const meta = sessionMetaCache.get(sessionId);
+      sessionLabel.textContent = meta?.title || (sessionId ? `会话 ${sessionId.slice(0, 8)}` : "未选中会话");
+      cwdLabel.textContent = meta?.cwd || (state.loadingSession ? "读取中…" : "未检测到工作目录");
+      cwdLabel.title = meta?.cwd || "";
+      for (const { id, input, label } of presets) {
+        input.checked = state.form.presets.has(id);
+        label.classList.toggle("is-checked", input.checked);
+      }
+      for (const { mins, button } of durations) {
+        const selected = mins === state.form.durationMinutes;
+        button.classList.toggle("is-selected", selected);
+        button.setAttribute("aria-pressed", String(selected));
+      }
+      const { valid, rejected } = state.form.customCheck;
+      const readonly = state.form.presets.has("readonly");
+      const hasScope = readonly || valid.length > 0;
+      const busy = issueInProgress.has(sessionId);
+      const error = rejected.map(({ line, reason }) => `「${line}」${reason}`).slice(0, 3).join("；");
+      feedback.textContent = editing ? "检查自定义规则…" : error || (valid.length ? `已识别 ${valid.length} 条只读规则` : "");
+      feedback.classList.toggle("is-danger", !editing && Boolean(error));
+      issue.disabled = storageStatus() !== "ready" || editing || busy || !hasScope || !sessionId || !isAbsolutePath(meta?.cwd) || isRootPath(normalizePath(meta?.cwd));
+      issueLabel.textContent = busy ? "签发中…" : `开启临时免确认（${state.form.durationMinutes} 分钟）`;
+      scope.textContent = [
+        readonly && "文件查看、代码搜索和 Git 只读查询",
+        valid.length && `自定义 ${valid.length} 条只读前缀`,
+        "测试和构建可能执行项目脚本，仍需逐次确认。"
+      ].filter(Boolean).join(" · ");
+    }
+    return { node, update, dispose: () => clearTimeout(debounceTimer) };
+  }
+  function renderPanelSurface(element) {
+    const doc = element.ownerDocument || document;
+    const removeStyle = styleRegistry.acquire(doc);
+    const root = doc.createElement("div");
+    root.className = "ekdp-ps-root ekdp-p-root";
+    applyThemeToElement(root, ctx.ui?.theme?.());
+    element.replaceChildren(root);
+    themedRoots.add(root);
+    const heading = el(doc, "div", {});
+    const notices = el(doc, "div", {});
+    const editor = el(doc, "div", {});
+    const audit = el(doc, "div", {});
+    root.append(heading, el(doc, "div", { class: "ekdp-ps-body" }, [notices, editor, audit]));
+    let form;
+    let auditLog;
+    let auditFilter;
+    let auditSession;
+    let viewId;
+    const draw = () => {
+      if (isDisposed() || !root.isConnected) return;
+      const now = Date.now();
+      const sid = state.currentSessionId;
+      const activePass = getActivePass(sid, now);
+      const meta = sid ? sessionMetaCache.get(sid) : null;
+      const isExpiring = activePass ? activePass.expiresAt - now <= EXPIRING_SOON_MS : false;
+      const subtitle = activePass ? `${activePass.sessionTitle} · ${shortWorkdir(activePass.cwd)}` : meta ? `${meta.title}${meta.cwd ? ` · ${shortWorkdir(meta.cwd)}` : ""}` : sid ? `会话 ${sid.slice(0, 8)}` : "未选中会话";
+      const head = el(doc, "header", { class: "ekdp-ps-head" }, [
+        el(doc, "div", { class: "ekdp-ps-head-left" }, [
+          el(doc, "span", {
+            class: `ekdp-ps-head-icon${activePass ? isExpiring ? " is-expiring" : " is-active" : ""}`
+          }, [svgIcon(doc, KEY_ICON_PATH, 14)]),
+          el(doc, "div", { class: "ekdp-ps-head-text" }, [
+            el(doc, "h2", { class: "ekdp-ps-title", text: "临时免确认" }),
+            el(doc, "p", { class: "ekdp-ps-subtitle", title: meta?.cwd || activePass?.cwd || "", text: subtitle })
+          ])
+        ]),
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ps-icon-btn",
+          title: "刷新当前对话信息并检查待确认命令",
+          "aria-label": "刷新",
+          disabled: !sid || state.loadingSession,
+          onClick: () => {
+            if (!sid) return;
+            void fetchSessionMeta(sid, { silent: false }).then((res) => {
+              if (!isDisposed() && passes.has(sid)) {
+                void checkSessionApprovals(sid, res?.view || null);
+              }
+            });
+          }
+        }, [svgIcon(doc, REFRESH_ICON_PATH, 14)])
+      ]);
+      const bodyChildren = [];
+      for (const pending of pendingRevocations.values()) {
+        if (pending.tombstone.sessionId !== sid || !pending.failed) continue;
+        bodyChildren.push(
+          el(doc, "div", { class: "ekdp-ps-notice is-danger" }, [
+            el(doc, "span", { text: "撤销未写入共享存储" }),
+            el(doc, "button", {
+              type: "button",
+              class: "ekdp-ps-btn is-xs is-danger",
+              text: "重试同步",
+              disabled: pending.syncing,
+              onClick: () => {
+                void syncRevocation(pending);
+                notifyAllUI();
+              }
+            })
+          ])
+        );
+      }
+      if (state.notice) {
+        bodyChildren.push(
+          el(doc, "div", { class: `ekdp-ps-notice is-${state.noticeTone}` }, [
+            el(doc, "span", { text: state.notice }),
+            el(doc, "button", {
+              type: "button",
+              class: "ekdp-ps-icon-btn",
+              "aria-label": "关闭提示",
+              onClick: () => {
+                state.notice = "";
+                notifyPanels();
+              }
+            }, [svgIcon(doc, CLOSE_ICON_PATH, 12)])
+          ])
+        );
+      }
+      if (state.sessionError) {
+        bodyChildren.push(
+          el(doc, "div", { class: "ekdp-ps-notice is-danger" }, [
+            el(doc, "span", { text: state.sessionError })
+          ])
+        );
+      }
+      if (storageStatus() !== "ready" || storeUncertain()) {
+        const text = storageStatus() === "unsupported" ? `${state.legacyPass ? "发现旧版通行证。" : ""}当前宿主缺少存储 CAS。请升级宿主，审批先在聊天中手动完成。` : "共享存储状态未确认，自动放行已暂停。请重试刷新或在聊天中手动审批。";
+        bodyChildren.push(el(doc, "div", { class: "ekdp-ps-notice is-danger", role: "status", text }));
+      }
+      heading.replaceChildren(head);
+      notices.replaceChildren(...bodyChildren);
+      const nextView = activePass?.passId || `form:${sid}`;
+      if (viewId !== nextView) {
+        viewId = nextView;
+        form?.dispose();
+        form = null;
+        countdownViews.delete(root);
+        if (activePass) {
+          const hero = renderActiveHero(doc, activePass, now);
+          editor.replaceChildren(hero);
+          const timer = hero.querySelector("[data-ekdp-pass-hero-timer]");
+          const badge = hero.querySelector("[data-ekdp-pass-hero-badge]");
+          const progress = hero.querySelector("[data-ekdp-pass-progress]");
+          const track = hero.querySelector("[data-ekdp-pass-progress-track]");
+          const approved = hero.querySelector("[data-ekdp-pass-approved]");
+          const blocked = hero.querySelector("[data-ekdp-pass-blocked]");
+          countdownViews.set(root, (pass, nowMs) => {
+            const remaining = Math.max(0, pass.expiresAt - nowMs);
+            const expiring = remaining <= EXPIRING_SOON_MS;
+            const pct = Math.min(100, remaining / Math.max(1e3, pass.expiresAt - pass.issuedAt) * 100);
+            if (timer) timer.textContent = formatRemaining(remaining);
+            if (progress) progress.style.width = `${pct.toFixed(1)}%`;
+            track?.setAttribute("aria-valuenow", String(Math.round(pct)));
+            hero.classList.toggle("is-expiring", expiring);
+            if (badge) {
+              badge.textContent = expiring ? "即将到期" : "当前会话生效中";
+              badge.classList.toggle("is-warning", expiring);
+              badge.classList.toggle("is-success", !expiring);
+            }
+            if (approved) approved.textContent = `${pass.approvedCount} 次`;
+            if (blocked) {
+              blocked.textContent = `${pass.blockedCount} 次`;
+              blocked.classList.toggle("is-warning", pass.blockedCount > 0);
+            }
+          });
+        } else {
+          form = renderIssueForm(doc, sid);
+          editor.replaceChildren(form.node);
+        }
+      }
+      form?.update();
+      if (activePass) countdownViews.get(root)?.(activePass, now);
+      if (auditLog !== state.auditLog || auditFilter !== state.auditFilter || auditSession !== sid) {
+        auditLog = state.auditLog;
+        auditFilter = state.auditFilter;
+        auditSession = sid;
+        audit.replaceChildren(renderAuditSection(doc, { state, clearAuditLog, notifyPanels }));
+      }
+    };
+    panelRenderers.add(draw);
+    draw();
+    if (state.currentSessionId && !sessionMetaCache.has(state.currentSessionId)) {
+      void fetchSessionMeta(state.currentSessionId, { silent: false });
+    }
+    return () => {
+      panelRenderers.delete(draw);
+      themedRoots.delete(root);
+      countdownViews.delete(root);
+      form?.dispose();
+      root.remove();
+      removeStyle();
+    };
+  }
+  return renderPanelSurface;
+}
+
+// plugins/pass-src/src/state/controller.js
+var PLUGIN_ID = "kimicode-plus.pass";
+var COMMAND_OPEN = "kimicode-plus.pass.open";
+var COMMAND_REVOKE = "kimicode-plus.pass.revoke";
+var passIssueNonce = 0;
+function makeUniquePassId(sessionId, issuedAt) {
+  passIssueNonce += 1;
+  const rand = (globalThis.crypto?.randomUUID?.() || `${Math.random().toString(36).slice(2, 10)}${passIssueNonce.toString(36)}`).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12);
+  return `${sessionId}:${issuedAt}:${rand}`;
+}
+async function activate(ctx) {
   let disposed = false;
   const cleanupHandles = [];
-  const activeTimeouts = new Set();
-  const themedRoots = new Set();
-  const panelRenderers = new Set();
-  const toolbarRenderers = new Set();
+  const activeTimeouts = /* @__PURE__ */ new Set();
+  const themedRoots = /* @__PURE__ */ new Set();
+  const panelRenderers = /* @__PURE__ */ new Set();
+  const toolbarRenderers = /* @__PURE__ */ new Set();
   const styleRegistry = createStyleRegistry();
-
   let panelHandle = null;
   let tickTimer = null;
   let safetyPollTimer = null;
   let sessionMetaSeq = 0;
-
-  const passes = new Map();
-  const pendingRevocations = new Map();
-  const sessionMetaCache = new Map();
-  const inFlightApprovals = new Set();
-  const approvedInteractions = new Set();
-  const uncertainApprovals = new Set();
-  const blockedInteractions = new Set();
-  const checkingSessions = new Set();
-  const pendingRecheckSessions = new Set();
+  let storageCAS = "unknown";
+  const uncertainStore = /* @__PURE__ */ new Set();
+  const passes = /* @__PURE__ */ new Map();
+  const countdownViews = /* @__PURE__ */ new Map();
+  const issueInProgress = /* @__PURE__ */ new Set();
+  const unverifiedGuards = /* @__PURE__ */ new Map();
+  const pendingRevocations = /* @__PURE__ */ new Map();
+  const sessionMetaCache = /* @__PURE__ */ new Map();
+  const inFlightApprovals = /* @__PURE__ */ new Set();
+  const approvedInteractions = /* @__PURE__ */ new Set();
+  const uncertainApprovals = /* @__PURE__ */ new Set();
+  const blockedInteractions = /* @__PURE__ */ new Set();
+  const checkingSessions = /* @__PURE__ */ new Set();
+  const pendingRecheckSessions = /* @__PURE__ */ new Set();
   let storageWriteChain = Promise.resolve();
-
   function enqueueStorageWrite(label, writeFn) {
-    const run = storageWriteChain.then(writeFn).then(() => ({ ok: true, label })).catch(cause => ({
+    const run = storageWriteChain.then(writeFn).then(() => ({ ok: true, label })).catch((cause) => ({
       ok: false,
       label,
-      error: cause,
+      error: cause
     }));
-    storageWriteChain = run.then(() => {});
+    storageWriteChain = run.then(() => {
+    });
     return run;
   }
-
   const state = {
     currentSessionId: "",
     loadingSession: false,
@@ -2179,16 +2156,15 @@ export async function activate(ctx) {
     auditLog: [],
     auditFilter: "all",
     form: {
-      presets: new Set(["tests", "readonly"]),
+      presets: /* @__PURE__ */ new Set(["tests", "readonly"]),
+      customCheck: sanitizeCustomPrefixes(""),
       durationMinutes: DEFAULT_DURATION_MINUTES,
-      customText: "",
-    },
+      customText: ""
+    }
   };
-
   function trackCleanup(handle) {
     if (handle) cleanupHandles.push(handle);
   }
-
   function scheduleTimeout(fn, delayMs) {
     if (disposed) return null;
     const id = setTimeout(() => {
@@ -2198,83 +2174,85 @@ export async function activate(ctx) {
     activeTimeouts.add(id);
     return id;
   }
-
   function getActiveSessionId(eventDetail) {
-    const fromEvent = typeof eventDetail === "string"
-      ? eventDetail.trim()
-      : (eventDetail && typeof eventDetail === "object"
-          ? firstNonEmptyString(eventDetail.sessionId, eventDetail.id)
-          : "");
+    const fromEvent = typeof eventDetail === "string" ? eventDetail.trim() : eventDetail && typeof eventDetail === "object" ? firstNonEmptyString(eventDetail.sessionId, eventDetail.id) : "";
     const fromCtx = firstNonEmptyString(
       typeof ctx?.activeSessionId === "function" ? ctx.activeSessionId() : "",
-      typeof ctx?.sessions?.activeId === "function" ? ctx.sessions.activeId() : "",
+      typeof ctx?.sessions?.activeId === "function" ? ctx.sessions.activeId() : ""
     );
     return fromEvent || fromCtx;
   }
-
   function getActivePass(sessionId, nowMs = Date.now()) {
-    if (!sessionId) return null;
     const pass = passes.get(sessionId);
-    if (!pass) return null;
-    const tombstone = readRevocationTombstones()[pass.passId];
-    if (tombstone) {
+    return storageCAS === "ready" && pass && nowMs < pass.expiresAt && !pendingRevocations.has(pass.passId) ? pass : null;
+  }
+  function reconcileLocalRevocations() {
+    let changed = false;
+    for (const tombstone of readRevocationTombstones().values()) {
+      if (pendingRevocations.has(tombstone.passId)) continue;
       queueRevocationRetry(trackRevocation(tombstone));
-      queueMicrotask(notifyAllUI);
-      return null;
+      changed = true;
     }
-    if (nowMs >= pass.expiresAt) {
-      expirePass(sessionId, pass);
-      return null;
+    if (changed) notifyAllUI();
+  }
+  async function verifySharedRevocation(pass) {
+    const tombstone = await readSharedRevocation(ctx.storage, pass);
+    if (disposed) return false;
+    reconcileLocalRevocations();
+    if (tombstone) {
+      if (!pendingRevocations.has(tombstone.passId)) queueRevocationRetry(trackRevocation(tombstone));
+      notifyAllUI();
     }
-    return pass;
+    return !tombstone && !pendingRevocations.has(pass.passId);
   }
-
-  async function updateGuard(pass, update, { forceRevocation = false } = {}) {
-    const key = passGuardStorageKey(pass.sessionId);
-    const canUpdate = record => record?.passId === pass.passId && !record.revoked && record.status === "active";
-    let current = await ctx.storage.get(key);
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      if (!canUpdate(current)) return;
-      const next = update(current);
-      if (!next) return;
-      const result = await ctx.storage.compareAndSet(key, current, next);
-      if (result.swapped) return;
-      current = result.current;
+  function markStoreUncertain(pass) {
+    if (uncertainStore.has(pass.passId)) return;
+    uncertainStore.add(pass.passId);
+    notifyAllUI();
+  }
+  async function reconcileSharedGuard(pass) {
+    try {
+      const guard = await ctx.storage.get(passGuardStorageKey(pass.sessionId));
+      if (disposed || !await verifySharedRevocation(pass)) return false;
+      if (uncertainStore.delete(pass.passId)) notifyAllUI();
+      if (guard?.passId === pass.passId && guard.allowedRoot === pass.cwd && isActiveGuard(guard)) return true;
+      if (passes.get(pass.sessionId)?.passId === pass.passId) {
+        passes.delete(pass.sessionId);
+        syncActiveTimers();
+        if (pass.sessionId === state.currentSessionId) {
+          state.notice = "共享通行证已撤销、到期或被其他窗口替换，请在聊天中手动确认。";
+          state.noticeTone = "warning";
+        }
+        notifyAllUI();
+      }
+      return false;
+    } catch (cause) {
+      if (!disposed) markStoreUncertain(pass);
+      return false;
     }
-    if (!forceRevocation) throw new Error("共享守卫原子写入冲突重试次数已用尽");
-    current = await ctx.storage.get(key);
-    if (canUpdate(current)) await ctx.storage.set(key, update(current));
   }
-
-  function revokeGuard(pass) {
-    const revokedAt = pass.revokedAt || new Date().toISOString();
-    return updateGuard(pass, current => ({
-      ...current, status: "revoked", revoked: true, revokedAt,
-    }), { forceRevocation: true });
-  }
-
   function trackRevocation(tombstone, { failed = true } = {}) {
     const { passId, sessionId } = tombstone;
+    uncertainStore.delete(passId);
     if (passes.get(sessionId)?.passId === passId) {
       passes.delete(sessionId);
       syncActiveTimers();
     }
     let pending = pendingRevocations.get(passId);
     if (!pending) {
-      pending = { tombstone, retryDelayMs: 1000, timer: null, syncing: false, failed: Boolean(failed) };
+      unverifiedGuards.delete(passGuardStorageKey(sessionId));
+      pending = { tombstone, retryDelayMs: 1e3, timer: null, syncing: false, failed: Boolean(failed) };
       pendingRevocations.set(passId, pending);
     } else if (failed) {
       pending.failed = true;
     }
     return pending;
   }
-
   function queueRevocationRetry(pending) {
-    if (pending.timer !== null || pending.syncing) return;
+    if (storageCAS !== "ready" || pending.timer !== null || pending.syncing) return;
     pending.timer = scheduleTimeout(() => void syncRevocation(pending), pending.retryDelayMs);
-    pending.retryDelayMs = Math.min(pending.retryDelayMs * 2, 30_000);
+    pending.retryDelayMs = Math.min(pending.retryDelayMs * 2, 3e4);
   }
-
   async function syncRevocation(pending) {
     if (disposed || pending.syncing) return null;
     if (pending.timer !== null) {
@@ -2284,12 +2262,19 @@ export async function activate(ctx) {
     }
     pending.syncing = true;
     try {
-      await revokeGuard(pending.tombstone);
+      await revokeGuard(ctx.storage, pending.tombstone);
+      void removeSharedRevocation(ctx.storage, pending.tombstone).catch(() => {
+      });
       persistRevocationTombstone(pending.tombstone, true);
       pendingRevocations.delete(pending.tombstone.passId);
       return { ok: true };
     } catch (error) {
       pending.failed = true;
+      try {
+        await persistSharedRevocation(ctx.storage, pending.tombstone);
+      } catch (writeError) {
+        ctx.log?.("warn", `写入共享撤销记录失败：${errorText(writeError)}`);
+      }
       return { ok: false, error };
     } finally {
       pending.syncing = false;
@@ -2297,18 +2282,20 @@ export async function activate(ctx) {
       if (!disposed) notifyAllUI();
     }
   }
-
   async function incrementPassCount(pass, field) {
     pass[field] += 1;
     try {
-      await updateGuard(pass, current => isActiveGuard(current) ? {
-        ...current, sessionTitle: pass.sessionTitle, [field]: (Number(current[field]) || 0) + 1,
+      await updateGuard(ctx.storage, pass, (current) => isActiveGuard(current) ? {
+        ...current,
+        sessionTitle: pass.sessionTitle,
+        [field]: (Number(current[field]) || 0) + 1
       } : null);
     } catch (cause) {
       ctx.log?.("warn", `更新通行证计数失败：${errorText(cause)}`);
+    } finally {
+      if (!disposed) reconcileLocalRevocations();
     }
   }
-
   async function persistAuditLog() {
     if (!ctx?.storage?.set || disposed) {
       return { ok: false, error: new Error("宿主存储不可用或插件已停用") };
@@ -2316,17 +2303,16 @@ export async function activate(ctx) {
     const result = await enqueueStorageWrite("audit", () => ctx.storage.set(STORAGE_AUDIT_LOG, state.auditLog));
     return result.ok ? { ok: true } : { ok: false, error: result.error };
   }
-
   async function persistFormPrefs() {
     if (!ctx?.storage?.set || disposed) return { ok: false, error: new Error("宿主存储不可用") };
+    if (utf8ByteLength(state.form.customText) > MAX_CUSTOM_INPUT_BYTES) return { ok: false, error: new Error("自定义规则超出字节上限") };
     const result = await enqueueStorageWrite("formPrefs", () => ctx.storage.set(STORAGE_FORM_PREFS, {
       presets: Array.from(state.form.presets),
       durationMinutes: state.form.durationMinutes,
-      customText: state.form.customText,
+      customText: state.form.customText
     }));
     return result.ok ? { ok: true } : { ok: false, error: result.error };
   }
-
   function appendAudit(entry) {
     const record = {
       id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -2340,18 +2326,17 @@ export async function activate(ctx) {
       targetCwd: entry.targetCwd || "",
       rule: entry.rule || "",
       code: entry.code || "",
-      reason: entry.reason || "",
+      reason: entry.reason || ""
     };
     state.auditLog = [record, ...state.auditLog].slice(0, MAX_AUDIT_ENTRIES);
+    while (utf8ByteLength(JSON.stringify(state.auditLog)) > 28 * 1024) state.auditLog.pop();
     persistAuditLog();
   }
-
   function setNotice(text, tone = "neutral") {
     state.notice = text;
     state.noticeTone = tone;
     notifyAllUI();
   }
-
   function notifyPanels() {
     if (disposed) return;
     for (const draw of panelRenderers) {
@@ -2362,7 +2347,6 @@ export async function activate(ctx) {
       }
     }
   }
-
   function notifyToolbars() {
     if (disposed) return;
     for (const draw of toolbarRenderers) {
@@ -2373,19 +2357,16 @@ export async function activate(ctx) {
       }
     }
   }
-
   function notifyAllUI() {
     notifyToolbars();
     notifyPanels();
   }
-
   function applyThemeAll(theme) {
     if (disposed) return;
     for (const root of themedRoots) {
       applyThemeToElement(root, theme);
     }
   }
-
   function stopActiveTimers() {
     if (tickTimer !== null) {
       clearInterval(tickTimer);
@@ -2396,31 +2377,38 @@ export async function activate(ctx) {
       safetyPollTimer = null;
     }
   }
-
   function syncActiveTimers() {
-    if (disposed || passes.size === 0) {
+    if (disposed || passes.size === 0 && unverifiedGuards.size === 0) {
       stopActiveTimers();
       return;
     }
     if (tickTimer === null) {
-      tickTimer = setInterval(onCountdownTick, 1000);
+      tickTimer = setInterval(onCountdownTick, 1e3);
     }
     if (safetyPollTimer === null) {
       safetyPollTimer = setInterval(() => {
         if (disposed) return;
         const now = Date.now();
-        pruneExpiredPasses(now);
+        if (pruneExpiredPasses(now)) notifyAllUI();
+        reconcileLocalRevocations();
+        for (const [key, pass] of unverifiedGuards) {
+          if (now >= pass.expiresAt) {
+            unverifiedGuards.delete(key);
+            uncertainStore.delete(pass.passId);
+          } else void restoreGuard(key);
+        }
         for (const sid of Array.from(passes.keys())) {
           void checkSessionApprovals(sid);
         }
+        syncActiveTimers();
       }, SAFETY_POLL_MS);
     }
   }
-
   function expirePass(sessionId, pass) {
     if (!passes.has(sessionId)) return;
     passes.delete(sessionId);
-    void revokeGuard(pass).catch(cause => {
+    uncertainStore.delete(pass.passId);
+    void revokeGuard(ctx.storage, pass).catch((cause) => {
       ctx.log?.("warn", `同步通行证到期状态失败：${errorText(cause)}`);
     });
     appendAudit({
@@ -2429,16 +2417,13 @@ export async function activate(ctx) {
       outcome: "expired",
       targetCwd: pass.cwd,
       code: "EXPIRED",
-      reason: `通行证到期已自动作废（累计自动放行 ${pass.approvedCount} 次，拦截 ${pass.blockedCount} 次）`,
+      reason: `通行证到期已自动作废（累计自动放行 ${pass.approvedCount} 次，拦截 ${pass.blockedCount} 次）`
     });
     if (sessionId === state.currentSessionId) {
       state.notice = "当前会话通行证已到期并自动作废。";
       state.noticeTone = "warning";
     }
-    syncActiveTimers();
-    notifyAllUI();
   }
-
   function pruneExpiredPasses(nowMs = Date.now()) {
     let changed = false;
     for (const [sid, pass] of Array.from(passes.entries())) {
@@ -2447,66 +2432,24 @@ export async function activate(ctx) {
         changed = true;
       }
     }
+    if (changed) syncActiveTimers();
     return changed;
   }
-
   function updateLiveCountdowns(nowMs) {
-    for (const root of themedRoots) {
-      if (!root.isConnected || root.ownerDocument.visibilityState === "hidden" || root.closest?.("[hidden]")) continue;
-
-      const curPass = passes.get(state.currentSessionId);
-      const remainingMs = curPass ? Math.max(0, curPass.expiresAt - nowMs) : 0;
-      const totalMs = curPass ? Math.max(1000, curPass.expiresAt - curPass.issuedAt) : 1000;
-      const isExpiring = curPass ? remainingMs <= EXPIRING_SOON_MS : false;
-
-      const pillTextNodes = root.querySelectorAll("[data-ekdp-pass-pill-text]");
-      for (const node of pillTextNodes) {
-        if (curPass) {
-          node.textContent = `通行证 ${formatRemaining(remainingMs)} · 已放行 ${curPass.approvedCount}`;
-        }
-      }
-      const pillGroups = root.querySelectorAll("[data-ekdp-pass-pill-group]");
-      for (const grp of pillGroups) {
-        grp.classList.toggle("is-expiring", isExpiring);
-      }
-
-      const heroTimers = root.querySelectorAll("[data-ekdp-pass-hero-timer]");
-      for (const node of heroTimers) {
-        if (curPass) {
-          node.textContent = formatRemaining(remainingMs);
-        }
-      }
-      const progressFills = root.querySelectorAll("[data-ekdp-pass-progress]");
-      for (const bar of progressFills) {
-        if (curPass) {
-          const pct = Math.max(0, Math.min(100, (remainingMs / totalMs) * 100));
-          bar.style.width = `${pct.toFixed(1)}%`;
-        }
-      }
-      const heroCards = root.querySelectorAll("[data-ekdp-pass-hero]");
-      for (const card of heroCards) {
-        const wasExpiring = card.classList.contains("is-expiring");
-        if (wasExpiring !== isExpiring) {
-          notifyAllUI();
-          return;
-        }
-      }
+    const pass = getActivePass(state.currentSessionId, nowMs);
+    if (!pass) return;
+    for (const [root, update] of countdownViews) {
+      if (!root.isConnected || root.closest?.("[hidden]")) continue;
+      const hidden = root.ownerDocument.visibilityState === "hidden";
+      if (!hidden || Math.floor(nowMs / 1e3) % 15 === 0) update(pass, nowMs);
     }
   }
-
   function onCountdownTick() {
     if (disposed) return;
     const now = Date.now();
-    const expiredAny = pruneExpiredPasses(now);
-    if (passes.size === 0) {
-      stopActiveTimers();
-      return;
-    }
-    if (!expiredAny) {
-      updateLiveCountdowns(now);
-    }
+    if (pruneExpiredPasses(now)) notifyAllUI();
+    else updateLiveCountdowns(now);
   }
-
   async function fetchSessionMeta(sessionId, { silent = false } = {}) {
     if (disposed || !sessionId) return null;
     const seq = ++sessionMetaSeq;
@@ -2523,7 +2466,7 @@ export async function activate(ctx) {
         id: sessionId,
         title: firstNonEmptyString(sess.title, sess.name) || `会话 ${sessionId.slice(0, 8)}`,
         cwd: firstNonEmptyRawString(sess.cwd, sess.workspace, sess.workdir),
-        updatedAt: Date.now(),
+        updatedAt: Date.now()
       };
       sessionMetaCache.set(sessionId, meta);
       if (seq === sessionMetaSeq && sessionId === state.currentSessionId) {
@@ -2542,72 +2485,35 @@ export async function activate(ctx) {
       return null;
     }
   }
-
-  async function requestApprove(sessionId, interactionId, pass = null, extractedInfo = null) {
-    const payload = {
-      id: sessionId,
-      interactionId,
-      value: { decision: "approved" },
-    };
-    const passExpiresAt = Number(pass?.expiresAt);
-    if (Number.isFinite(passExpiresAt) && passExpiresAt > 0) {
-      payload.expiresAt = passExpiresAt;
-    }
-    if (pass) {
-      const info = Array.isArray(extractedInfo)
-        ? { paths: extractedInfo, workingDir: "", truncated: false }
-        : (extractedInfo && typeof extractedInfo === "object" ? extractedInfo : { paths: [], workingDir: "", truncated: false });
-      payload.passGuard = {
-        passId: pass.passId || "",
-        storageKey: passGuardStorageKey(sessionId),
-        allowedRoot: pass.cwd || "",
-        workingDir: typeof info.workingDir === "string" && info.workingDir.trim() ? info.workingDir : "",
-        truncated: Boolean(info.truncated),
-        paths: (Array.isArray(info.paths) ? info.paths : [])
-          .filter(p => typeof p === "string" && p.trim().length > 0),
-      };
-    }
-    if (typeof ctx?.core?.request === "function") {
-      return ctx.core.request("sessions.approve", payload);
-    }
-    if (typeof ctx?.sessions?.approve === "function") {
-      return ctx.sessions.approve(payload);
-    }
-    throw new Error("当前宿主未提供 sessions.approve 能力");
-  }
-
   async function checkSessionApprovals(sessionId, preloadedView = null) {
     if (disposed || !sessionId) return;
+    reconcileLocalRevocations();
     const pass = getActivePass(sessionId, Date.now());
     if (!pass) return;
-
     if (checkingSessions.has(sessionId)) {
       pendingRecheckSessions.add(sessionId);
       return;
     }
     checkingSessions.add(sessionId);
-
     try {
+      if (!await reconcileSharedGuard(pass)) return;
       const view = preloadedView || await ctx.core.request("sessions.view", { id: sessionId });
       if (disposed) return;
-
       const freshPass = getActivePass(sessionId, Date.now());
       if (!freshPass) return;
-
       const sessObj = view?.session && typeof view.session === "object" ? view.session : {};
       const meta = {
         id: sessionId,
         title: firstNonEmptyString(sessObj.title, sessObj.name, freshPass.sessionTitle) || `会话 ${sessionId.slice(0, 8)}`,
         cwd: firstNonEmptyRawString(sessObj.cwd, freshPass.cwd),
-        updatedAt: Date.now(),
+        updatedAt: Date.now()
       };
       sessionMetaCache.set(sessionId, meta);
       if (meta.title && freshPass.sessionTitle !== meta.title) {
         freshPass.sessionTitle = meta.title;
       }
-
       const pendingList = extractPendingApprovals(view, meta);
-      const liveIds = new Set(pendingList.map(item => `${sessionId}:${item.interactionId}`));
+      const liveIds = new Set(pendingList.map((item) => `${sessionId}:${item.interactionId}`));
       for (const key of Array.from(approvedInteractions)) {
         if (key.startsWith(`${sessionId}:`) && !liveIds.has(key)) {
           approvedInteractions.delete(key);
@@ -2618,23 +2524,16 @@ export async function activate(ctx) {
           uncertainApprovals.delete(key);
         }
       }
-
       for (const candidate of pendingList) {
         if (disposed) return;
         const stillValidPass = getActivePass(sessionId, Date.now());
         if (!stillValidPass) return;
-
         const approvalKey = `${sessionId}:${candidate.interactionId}`;
-        if (
-          inFlightApprovals.has(approvalKey)
-          || approvedInteractions.has(approvalKey)
-          || uncertainApprovals.has(approvalKey)
-        ) {
+        if (inFlightApprovals.has(approvalKey) || approvedInteractions.has(approvalKey) || uncertainApprovals.has(approvalKey)) {
           continue;
         }
-
         const verdict = evaluateApproval(candidate, stillValidPass, Date.now());
-        const extracted = verdict.allowed ? extractCandidatePaths(candidate) : null;
+        const extracted = verdict.allowed ? extractCandidatePaths(candidate, stillValidPass.cwd) : null;
         if (!verdict.allowed || extracted?.truncated) {
           const blockKey = `${approvalKey}:${stillValidPass.issuedAt}`;
           if (!blockedInteractions.has(blockKey)) {
@@ -2649,37 +2548,21 @@ export async function activate(ctx) {
               command: verdict.command || candidate.command,
               targetCwd: verdict.targetCwd || candidate.targetCwd,
               code: !verdict.allowed ? verdict.code : "PASS_PATH_TRUNCATED",
-              reason: !verdict.allowed
-                ? `安全拦截（已交回人工审批）：${verdict.reason}`
-                : "安全拦截（已交回人工审批）：候选路径超长或数量超过上限（32），无法完成完整路径安全校验。",
+              reason: !verdict.allowed ? `安全拦截（已交回人工审批）：${verdict.reason}` : "安全拦截（已交回人工审批）：候选路径超长或数量超过上限（32），无法完成完整路径安全校验。"
             });
             notifyAllUI();
           }
           continue;
         }
-
         inFlightApprovals.add(approvalKey);
         try {
           if (disposed) return;
           const recheckPass = getActivePass(sessionId, Date.now());
-          if (
-            !recheckPass
-            || recheckPass.passId !== stillValidPass.passId
-            || Date.now() >= recheckPass.expiresAt
-          ) return;
-
-          const guard = await ctx.storage.get(passGuardStorageKey(sessionId));
+          if (!recheckPass || recheckPass.passId !== stillValidPass.passId || Date.now() >= recheckPass.expiresAt) return;
+          if (!await reconcileSharedGuard(recheckPass)) return;
           if (disposed || getActivePass(sessionId)?.passId !== recheckPass.passId) return;
-          if (guard?.passId !== recheckPass.passId || guard?.allowedRoot !== recheckPass.cwd || !isActiveGuard(guard)) {
-            const cause = new Error("共享守卫已撤销、过期或已被其他窗口更新");
-            cause.code = "PASS_REVOKED";
-            throw cause;
-          }
-
-          await requestApprove(sessionId, candidate.interactionId, recheckPass, extracted);
+          await requestApprove(ctx, sessionId, candidate.interactionId, recheckPass, extracted);
           if (disposed) return;
-          // 审批已提交且宿主返回成功：即便在途期间用户点击了撤销，宿主侧
-          // 执行结果不可撤回，审计必须如实记录为 approved。
           approvedInteractions.add(approvalKey);
           void incrementPassCount(recheckPass, "approvedCount");
           appendAudit({
@@ -2692,9 +2575,7 @@ export async function activate(ctx) {
             targetCwd: verdict.targetCwd,
             rule: verdict.matchedRule,
             code: verdict.code,
-            reason: passes.has(sessionId)
-              ? `自动放行：${verdict.reason}`
-              : `自动放行：${verdict.reason}（审批在撤销前已提交并生效）`,
+            reason: passes.has(sessionId) ? `自动放行：${verdict.reason}` : `自动放行：${verdict.reason}（审批在撤销前已提交并生效）`
           });
           notifyAllUI();
         } catch (cause) {
@@ -2713,7 +2594,7 @@ export async function activate(ctx) {
               targetCwd: verdict.targetCwd,
               rule: verdict.matchedRule,
               code: "APPROVAL_OUTCOME_UNKNOWN",
-              reason: `审批提交结果未知（504）：已锁定该交互不再重复自动放行，请先复核官方交互状态（${errorText(cause)}）。`,
+              reason: `审批提交结果未知（504）：已锁定该交互不再重复自动放行，请先复核官方交互状态（${errorText(cause)}）。`
             });
           } else if (errCode === "PASS_REVOKED") {
             const currentLocal = passes.get(sessionId);
@@ -2731,7 +2612,7 @@ export async function activate(ctx) {
               targetCwd: verdict.targetCwd,
               rule: verdict.matchedRule,
               code: "PASS_REVOKED",
-              reason: `宿主拒绝自动放行（通行证已撤销、过期或未激活）：${errorText(cause)}`,
+              reason: `宿主拒绝自动放行（通行证已撤销、过期或未激活）：${errorText(cause)}`
             });
           } else if (errCode === "APPROVAL_EXPIRED" || errStatus === 409) {
             uncertainApprovals.add(approvalKey);
@@ -2745,9 +2626,10 @@ export async function activate(ctx) {
               targetCwd: verdict.targetCwd,
               rule: verdict.matchedRule,
               code: errCode || "APPROVAL_EXPIRED",
-              reason: `审批已过期或已被处理（409）：已停止对该交互重复自动放行（${errorText(cause)}）。`,
+              reason: `审批已过期或已被处理（409）：已停止对该交互重复自动放行（${errorText(cause)}）。`
             });
           } else {
+            if (errStatus === 401 || errStatus === 403) uncertainApprovals.add(approvalKey);
             appendAudit({
               sessionId,
               sessionTitle: stillValidPass.sessionTitle,
@@ -2758,7 +2640,7 @@ export async function activate(ctx) {
               targetCwd: verdict.targetCwd,
               rule: verdict.matchedRule,
               code: errCode || "APPROVE_RPC_ERROR",
-              reason: `自动放行提交失败（请手动审批）：${errorText(cause)}`,
+              reason: errCode === "PASS_PATH_ESCAPE" ? `宿主检测到越界路径，请手动确认（${errorText(cause)}）。` : errStatus === 401 || errStatus === 403 ? `审批权限不足，请在聊天中手动确认（${errorText(cause)}）。` : `自动放行提交失败（请手动审批）：${errorText(cause)}`
             });
           }
           notifyAllUI();
@@ -2778,7 +2660,6 @@ export async function activate(ctx) {
       }
     }
   }
-
   async function issuePassForCurrentSession() {
     if (disposed) return;
     const sessionId = state.currentSessionId || getActiveSessionId();
@@ -2786,7 +2667,16 @@ export async function activate(ctx) {
       setNotice("请先打开或选中一个会话后再签发通行证。", "warning");
       return;
     }
-
+    if (storageCAS !== "ready" || issueInProgress.has(sessionId)) return;
+    issueInProgress.add(sessionId);
+    try {
+      await issueForSession(sessionId);
+    } finally {
+      issueInProgress.delete(sessionId);
+      notifyPanels();
+    }
+  }
+  async function issueForSession(sessionId) {
     let meta = sessionMetaCache.get(sessionId);
     let preloadedView = null;
     if (!meta || !meta.cwd) {
@@ -2795,23 +2685,19 @@ export async function activate(ctx) {
       meta = fetched?.meta || sessionMetaCache.get(sessionId);
       preloadedView = fetched?.view || null;
     }
-
     const cwd = firstNonEmptyRawString(meta?.cwd);
     if (!cwd || !isAbsolutePath(cwd) || isRootPath(normalizePath(cwd))) {
       setNotice("当前会话未绑定有效工作目录（或为系统根目录），为保障路径安全无法签发通行证。", "danger");
       return;
     }
-
-    const selectedPresets = PRESET_ORDER.filter(id => state.form.presets.has(id));
+    if (sessionId !== state.currentSessionId) return;
+    const selectedPresets = PRESET_ORDER.filter((id) => state.form.presets.has(id));
     const customCheck = sanitizeCustomPrefixes(state.form.customText);
-    if (selectedPresets.length === 0 && customCheck.valid.length === 0) {
+    if (!selectedPresets.includes("readonly") && customCheck.valid.length === 0) {
       setNotice("请至少勾选一个安全预设规则，或填写至少一条合法的自定义安全前缀。", "warning");
       return;
     }
-
-    const durationMinutes = DURATION_OPTIONS.includes(state.form.durationMinutes)
-      ? state.form.durationMinutes
-      : DEFAULT_DURATION_MINUTES;
+    const durationMinutes = DURATION_OPTIONS.includes(state.form.durationMinutes) ? state.form.durationMinutes : DEFAULT_DURATION_MINUTES;
     const now = Date.now();
     const pass = {
       passId: makeUniquePassId(sessionId, now),
@@ -2819,14 +2705,13 @@ export async function activate(ctx) {
       sessionTitle: meta?.title || `会话 ${sessionId.slice(0, 8)}`,
       cwd,
       issuedAt: now,
-      expiresAt: now + durationMinutes * 60 * 1000,
+      expiresAt: now + durationMinutes * 60 * 1e3,
       durationMinutes,
       presets: selectedPresets,
       customPrefixes: customCheck.valid,
       approvedCount: 0,
-      blockedCount: 0,
+      blockedCount: 0
     };
-
     const key = passGuardStorageKey(sessionId);
     try {
       const current = await ctx.storage.get(key);
@@ -2838,48 +2723,46 @@ export async function activate(ctx) {
       try {
         result = await ctx.storage.compareAndSet(key, current, serializePass(pass));
       } catch (cause) {
-        const stored = await ctx.storage.get(key).catch(() => undefined);
+        const stored = await ctx.storage.get(key).catch(() => void 0);
         if (stored?.passId !== pass.passId || !isActiveGuard(stored)) throw cause;
         result = { swapped: true };
       }
       if (!result.swapped) throw new Error("其他窗口已更新该会话通行证，请刷新后重试");
       if (disposed) {
-        await revokeGuard(pass);
+        await revokeGuard(ctx.storage, pass);
         return;
       }
     } catch (cause) {
       if (!disposed) setNotice(`签发通行证失败：${errorText(cause)}。`, "danger");
       return;
     }
-
+    compilePassRules(pass);
     passes.set(sessionId, pass);
     void persistFormPrefs();
-
+    const autoLabels = [
+      ...selectedPresets.filter((id) => PRESETS[id] && !PRESETS[id].requiresConfirmation).map((id) => PRESETS[id].label),
+      ...customCheck.valid.length > 0 ? [`自定义 ${customCheck.valid.length} 条`] : []
+    ];
+    const manualLabels = selectedPresets.filter((id) => PRESETS[id]?.requiresConfirmation).map((id) => PRESETS[id].label);
     const ruleSummary = [
-      ...selectedPresets.map(id => PRESETS[id]?.label).filter(Boolean),
-      ...(customCheck.valid.length > 0 ? [`自定义 ${customCheck.valid.length} 条`] : []),
-    ].join("、");
-
+      autoLabels.length ? `自动放行：${autoLabels.join("、")}` : "",
+      manualLabels.length ? `仍需逐次确认：${manualLabels.join("、")}` : ""
+    ].filter(Boolean).join("；");
     appendAudit({
       sessionId,
       sessionTitle: pass.sessionTitle,
       outcome: "issued",
       targetCwd: cwd,
       code: "ISSUED",
-      reason: `已签发 ${durationMinutes} 分钟临时通行证（规则：${ruleSummary}；到期：${formatClock(pass.expiresAt)}）`,
+      reason: `已签发 ${durationMinutes} 分钟临时通行证（规则：${ruleSummary}；到期：${formatClock(pass.expiresAt)}）`
     });
-
-    const rejectedHint = customCheck.rejected.length > 0
-      ? `（已自动忽略 ${customCheck.rejected.length} 条不安全自定义前缀）`
-      : "";
+    const rejectedHint = customCheck.rejected.length > 0 ? `（已自动忽略 ${customCheck.rejected.length} 条不安全自定义前缀）` : "";
     state.notice = `已为当前会话签发 ${durationMinutes} 分钟限时通行证${rejectedHint}。`;
     state.noticeTone = "success";
-
     syncActiveTimers();
     notifyAllUI();
     void checkSessionApprovals(sessionId, preloadedView);
   }
-
   async function revokePass(targetSessionId, reasonText = "用户手动撤销当前会话通行证") {
     const sid = firstNonEmptyString(targetSessionId, state.currentSessionId, getActiveSessionId());
     if (!sid) {
@@ -2888,14 +2771,15 @@ export async function activate(ctx) {
     }
     const target = passes.get(sid);
     if (!target) {
-      const pending = [...pendingRevocations.values()].find(entry => entry.tombstone.sessionId === sid);
-      if (pending) return (await syncRevocation(pending))?.ok === true;
+      const pending2 = [...pendingRevocations.values()].find((entry) => entry.tombstone.sessionId === sid);
+      if (pending2) return (await syncRevocation(pending2))?.ok === true;
       setNotice("当前会话没有生效中的通行证。", "neutral");
       return false;
     }
-
-    const tombstone = readRevocationTombstones()[target.passId] || {
-      sessionId: sid, passId: target.passId, revokedAt: new Date().toISOString(),
+    const tombstone = readRevocationTombstones().get(target.passId) || {
+      sessionId: sid,
+      passId: target.passId,
+      revokedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     persistRevocationTombstone(tombstone);
     const pending = trackRevocation(tombstone, { failed: false });
@@ -2910,7 +2794,7 @@ export async function activate(ctx) {
         outcome: "revoked",
         targetCwd: target.cwd,
         code: "REVOKED",
-        reason: `${reasonText}（本次共放行 ${target.approvedCount} 次，拦截 ${target.blockedCount} 次）`,
+        reason: `${reasonText}（本次共放行 ${target.approvedCount} 次，拦截 ${target.blockedCount} 次）`
       });
       setNotice("已立即撤销当前会话通行证，后续审批将恢复人工确认。", "neutral");
     } else {
@@ -2919,19 +2803,17 @@ export async function activate(ctx) {
         sessionTitle: target.sessionTitle,
         outcome: "error",
         code: "REVOKE_SYNC_FAILED",
-        reason: `共享守卫撤销写回失败：${errorText(result.error)}`,
+        reason: `共享守卫撤销写回失败：${errorText(result.error)}`
       });
       notifyAllUI();
     }
     return result.ok;
   }
-
   function clearAuditLog() {
     state.auditLog = [];
     void persistAuditLog();
     setNotice("已清空审计日志。", "neutral");
   }
-
   function openPanel() {
     if (disposed) return;
     const sid = getActiveSessionId();
@@ -2944,7 +2826,6 @@ export async function activate(ctx) {
       void fetchSessionMeta(state.currentSessionId, { silent: Boolean(sessionMetaCache.get(state.currentSessionId)) });
     }
   }
-
   function handleActiveSessionChange(event) {
     if (disposed) return;
     const nextId = getActiveSessionId(event?.detail);
@@ -2957,581 +2838,68 @@ export async function activate(ctx) {
       void fetchSessionMeta(nextId, { silent: Boolean(sessionMetaCache.get(nextId)) });
     }
   }
-
-  function renderToolbarWidget(element) {
-    const doc = element.ownerDocument || document;
-    const removeStyle = styleRegistry.acquire(doc);
-    const wrap = doc.createElement("div");
-    wrap.className = "ekdp-ps-toolbar";
-    applyThemeToElement(wrap, ctx.ui?.theme?.());
-    element.replaceChildren(wrap);
-    themedRoots.add(wrap);
-
-    let renderedMode = "";
-    let renderedSessionId = "";
-
-    const draw = () => {
-      if (disposed || !wrap.isConnected) return;
-      const now = Date.now();
-      const sid = state.currentSessionId;
-      const pass = getActivePass(sid, now);
-
-      if (!pass) {
-        if (renderedMode === "idle" && renderedSessionId === sid) return;
-        renderedMode = "idle";
-        renderedSessionId = sid;
-        wrap.replaceChildren(
-          el(doc, "button", {
-            type: "button",
-            class: "ekdp-ps-pill",
-            title: "为当前对话开启限时免确认（只对当前对话生效，危险命令照拦）",
-            "aria-label": "打开临时免确认",
-            onClick: event => {
-              event.preventDefault();
-              event.stopPropagation();
-              openPanel();
-            },
-          }, [svgIcon(doc, KEY_ICON_PATH, 12), el(doc, "span", { text: "免确认" })]),
-        );
-        return;
-      }
-
-      const remainingMs = Math.max(0, pass.expiresAt - now);
-      const isExpiring = remainingMs <= EXPIRING_SOON_MS;
-      const pillLabel = `免确认 ${formatRemaining(remainingMs)} · 已放行 ${pass.approvedCount}`;
-
-      if (renderedMode === "active" && renderedSessionId === sid) {
-        const grp = wrap.querySelector("[data-ekdp-pass-pill-group]");
-        const textNode = wrap.querySelector("[data-ekdp-pass-pill-text]");
-        if (grp && textNode) {
-          grp.classList.toggle("is-expiring", isExpiring);
-          textNode.textContent = pillLabel;
-          return;
-        }
-      }
-
-      renderedMode = "active";
-      renderedSessionId = sid;
-      wrap.replaceChildren(
-        el(doc, "div", {
-          class: `ekdp-ps-pill-group${isExpiring ? " is-expiring" : ""}`,
-          "data-ekdp-pass-pill-group": "true",
-        }, [
-          el(doc, "button", {
-            type: "button",
-            class: "ekdp-ps-pill-main",
-            title: `查看当前对话的免确认状态与自动放行记录（目录：${pass.cwd}）`,
-            onClick: event => {
-              event.preventDefault();
-              event.stopPropagation();
-              openPanel();
-            },
-          }, [
-            el(doc, "span", { class: "ekdp-ps-pill-dot", "aria-hidden": "true" }),
-            svgIcon(doc, KEY_ICON_PATH, 12),
-            el(doc, "span", { "data-ekdp-pass-pill-text": "true", text: pillLabel }),
-          ]),
-          el(doc, "span", { class: "ekdp-ps-pill-sep", "aria-hidden": "true" }),
-          el(doc, "button", {
-            type: "button",
-            class: "ekdp-ps-pill-revoke",
-            title: "立即关闭当前对话临时免确认",
-            "aria-label": "立即关闭当前对话临时免确认",
-            onClick: event => {
-              event.preventDefault();
-              event.stopPropagation();
-              void revokePass(sid);
-            },
-          }, ["× 关闭"]),
-        ]),
-      );
-    };
-
-    toolbarRenderers.add(draw);
-    draw();
-
-    return () => {
-      toolbarRenderers.delete(draw);
-      themedRoots.delete(wrap);
-      wrap.remove();
-      removeStyle();
-    };
-  }
-
-  function renderActiveHero(doc, pass, nowMs) {
-    const remainingMs = Math.max(0, pass.expiresAt - nowMs);
-    const totalMs = Math.max(1000, pass.expiresAt - pass.issuedAt);
-    const pct = Math.max(0, Math.min(100, (remainingMs / totalMs) * 100));
-    const isExpiring = remainingMs <= EXPIRING_SOON_MS;
-
-    const ruleTags = [];
-    for (const pid of pass.presets) {
-      const preset = PRESETS[pid];
-      if (preset) {
-        ruleTags.push(el(doc, "span", { class: "ekdp-ps-tag is-success", text: preset.label }));
-      }
-    }
-    for (const prefix of pass.customPrefixes) {
-      ruleTags.push(el(doc, "span", { class: "ekdp-ps-tag is-mono is-accent", text: prefix }));
-    }
-
-    return el(doc, "section", {
-      class: `ekdp-ps-hero${isExpiring ? " is-expiring" : ""}`,
-      "data-ekdp-pass-hero": "true",
-    }, [
-      el(doc, "div", { class: "ekdp-ps-hero-top" }, [
-        el(doc, "div", { class: "ekdp-ps-hero-clock-wrap" }, [
-          el(doc, "div", { class: "ekdp-ps-hero-badge-row" }, [
-            el(doc, "span", {
-              class: `ekdp-ps-tag ${isExpiring ? "is-warning" : "is-success"}`,
-              text: isExpiring ? "即将到期" : "当前会话生效中",
-            }),
-            el(doc, "span", {
-              class: "ekdp-ps-tag",
-              text: `${pass.durationMinutes} 分钟`,
-            }),
-          ]),
-          el(doc, "div", {
-            class: "ekdp-ps-hero-timer",
-            "data-ekdp-pass-hero-timer": "true",
-            text: formatRemaining(remainingMs),
-          }),
-        ]),
-        el(doc, "button", {
-          type: "button",
-          class: "ekdp-ps-btn is-danger",
-          onClick: () => void revokePass(pass.sessionId),
-        }, [svgIcon(doc, CLOSE_ICON_PATH, 13), "立即关闭"]),
-      ]),
-      el(doc, "div", { class: "ekdp-ps-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)) }, [
-        el(doc, "div", {
-          class: "ekdp-ps-progress-fill",
-          "data-ekdp-pass-progress": "true",
-          style: `width: ${pct.toFixed(1)}%`,
-        }),
-      ]),
-      el(doc, "div", { class: "ekdp-ps-hero-stats" }, [
-        el(doc, "div", { class: "ekdp-ps-stat-box" }, [
-          el(doc, "span", { class: "ekdp-ps-stat-label", text: "已自动放行" }),
-          el(doc, "span", { class: "ekdp-ps-stat-value is-success", text: `${pass.approvedCount} 次` }),
-        ]),
-        el(doc, "div", { class: "ekdp-ps-stat-box" }, [
-          el(doc, "span", { class: "ekdp-ps-stat-label", text: "安全拦截" }),
-          el(doc, "span", { class: `ekdp-ps-stat-value${pass.blockedCount > 0 ? " is-warning" : ""}`, text: `${pass.blockedCount} 次` }),
-        ]),
-        el(doc, "div", { class: "ekdp-ps-stat-box" }, [
-          el(doc, "span", { class: "ekdp-ps-stat-label", text: "到期作废" }),
-          el(doc, "span", { class: "ekdp-ps-stat-value", text: formatClock(pass.expiresAt) }),
-        ]),
-      ]),
-      el(doc, "div", { class: "ekdp-ps-session-card" }, [
-        el(doc, "div", { class: "ekdp-ps-meta-row" }, [
-          el(doc, "span", { class: "ekdp-ps-meta-label", text: "绑定会话" }),
-          el(doc, "span", { class: "ekdp-ps-meta-val", title: `${pass.sessionTitle} (${pass.sessionId})`, text: pass.sessionTitle }),
-        ]),
-        el(doc, "div", { class: "ekdp-ps-meta-row" }, [
-          el(doc, "span", { class: "ekdp-ps-meta-label", text: "绑定目录" }),
-          el(doc, "span", { class: "ekdp-ps-meta-val is-mono", title: pass.cwd, text: pass.cwd }),
-        ]),
-        el(doc, "div", { class: "ekdp-ps-meta-row" }, [
-          el(doc, "span", { class: "ekdp-ps-meta-label", text: "生效规则" }),
-          el(doc, "div", { class: "ekdp-ps-tags" }, ruleTags),
-        ]),
-      ]),
-      el(doc, "div", { class: "ekdp-ps-scope-box" }, [
-        el(doc, "span", { class: "ekdp-ps-scope-icon" }, [svgIcon(doc, SHIELD_ICON_PATH, 14)]),
-        el(doc, "div", {}, [
-          "仅对当前会话有效，到期自动失效，不修改全局配置。Shell 链式/管道/重定向、高危命令、写文件工具及越界路径一律硬熔断并交回人工审批。",
-        ]),
-      ]),
-    ]);
-  }
-
-  function renderIssueForm(doc, sessionId, meta) {
-    const customCheck = sanitizeCustomPrefixes(state.form.customText);
-    const hasValidCwd = Boolean(meta?.cwd && isAbsolutePath(meta.cwd) && !isRootPath(normalizePath(meta.cwd)));
-    const hasRule = state.form.presets.size > 0 || customCheck.valid.length > 0;
-    const canIssue = Boolean(sessionId && hasValidCwd && hasRule);
-
-    const presetNodes = PRESET_ORDER.map(id => {
-      const preset = PRESETS[id];
-      const checked = state.form.presets.has(id);
-      return el(doc, "label", { class: `ekdp-ps-preset-item${checked ? " is-checked" : ""}` }, [
-        el(doc, "input", {
-          type: "checkbox",
-          checked,
-          onChange: event => {
-            if (event.target.checked) state.form.presets.add(id);
-            else state.form.presets.delete(id);
-            void persistFormPrefs();
-            notifyPanels();
-          },
-        }),
-        el(doc, "div", { class: "ekdp-ps-preset-body" }, [
-          el(doc, "div", { class: "ekdp-ps-preset-top" }, [
-            el(doc, "span", { class: "ekdp-ps-preset-name", text: preset.label }),
-            el(doc, "span", { class: "ekdp-ps-preset-count", text: `${preset.prefixes.length} 条前缀` }),
-          ]),
-          el(doc, "span", { class: "ekdp-ps-preset-desc", text: preset.summary }),
-        ]),
-      ]);
-    });
-
-    const durationButtons = DURATION_OPTIONS.map(mins =>
-      el(doc, "button", {
-        type: "button",
-        class: `ekdp-ps-dur-btn${state.form.durationMinutes === mins ? " is-selected" : ""}`,
-        "aria-pressed": String(state.form.durationMinutes === mins),
-        text: `${mins} 分钟`,
-        onClick: () => {
-          state.form.durationMinutes = mins;
-          void persistFormPrefs();
-          notifyPanels();
-        },
-      }),
-    );
-
-    function renderCustomFeedback({ rejected, valid }) {
-      if (rejected.length) {
-        const preview = rejected.slice(0, 3).map(({ line, reason }) => `「${line}」：${reason}`).join("；");
-        return [el(doc, "p", { class: "ekdp-ps-hint is-danger", text: `已拦截 ${rejected.length} 条不安全自定义前缀：${preview}` })];
-      }
-      return valid.length ? [el(doc, "p", { class: "ekdp-ps-hint",
-        text: `已添加 ${valid.length} 条自定义安全命令（危险命令与越界操作仍会弹窗确认）。`,
-      })] : [];
-    }
-
-    const sessionRows = [
-      el(doc, "div", { class: "ekdp-ps-meta-row" }, [
-        el(doc, "span", { class: "ekdp-ps-meta-label", text: "当前会话" }),
-        el(doc, "span", {
-          class: "ekdp-ps-meta-val",
-          title: meta ? `${meta.title} (${sessionId})` : "",
-          text: !sessionId
-            ? "未选中会话"
-            : (state.loadingSession && !meta ? "正在读取会话信息…" : (meta?.title || `会话 ${sessionId.slice(0, 8)}`)),
-        }),
-      ]),
-      el(doc, "div", { class: "ekdp-ps-meta-row" }, [
-        el(doc, "span", { class: "ekdp-ps-meta-label", text: "绑定目录" }),
-        el(doc, "span", {
-          class: "ekdp-ps-meta-val is-mono",
-          title: meta?.cwd || "",
-          text: meta?.cwd || (sessionId ? (state.loadingSession ? "读取中…" : "未检测到工作目录（无法签发）") : "--"),
-        }),
-      ]),
-    ];
-
-    const customTextarea = el(doc, "textarea", {
-      class: "ekdp-ps-textarea",
-      rows: "3",
-      value: state.form.customText,
-      placeholder: "可选：每行一条安全命令前缀（仅允许安全可执行名开头）\n例如：make test\nruff check",
-      "aria-label": "自定义安全命令前缀",
-      onInput: event => {
-        state.form.customText = event.target.value;
-        void persistFormPrefs();
-        const formBox = event.target.closest("[data-ekdp-pass-form]");
-        if (formBox) {
-          const check = sanitizeCustomPrefixes(state.form.customText);
-          const submitBtn = formBox.querySelector("[data-ekdp-pass-issue-btn]");
-          const feedbackSlot = formBox.querySelector("[data-ekdp-pass-custom-feedback]");
-          if (submitBtn) {
-            submitBtn.disabled = !(sessionId && hasValidCwd && (state.form.presets.size > 0 || check.valid.length > 0));
-          }
-          feedbackSlot?.replaceChildren(...renderCustomFeedback(check));
-        }
-      },
-    });
-
-    const otherPassesCount = Array.from(passes.keys()).filter(sid => sid !== sessionId).length;
-    const children = [
-      el(doc, "div", { class: "ekdp-ps-session-card" }, sessionRows),
-    ];
-
-    if (otherPassesCount > 0) {
-      children.push(
-        el(doc, "div", { class: "ekdp-ps-other-strip" }, [
-          el(doc, "span", { text: `其他会话有 ${otherPassesCount} 张生效中的通行证（严格隔离，不对当前会话生效）` }),
-        ]),
-      );
-    }
-
-    children.push(
-      el(doc, "div", { class: "ekdp-ps-card", "data-ekdp-pass-form": "true" }, [
-        el(doc, "div", {}, [
-          el(doc, "p", { class: "ekdp-ps-field-label", text: "1. 选择放行安全预设（可多选）" }),
-          el(doc, "div", { class: "ekdp-ps-preset-list" }, presetNodes),
-        ]),
-        el(doc, "div", {}, [
-          el(doc, "p", { class: "ekdp-ps-field-label", text: "2. 自定义安全前缀（可选）" }),
-          customTextarea,
-          el(doc, "div", { "data-ekdp-pass-custom-feedback": "true" }, renderCustomFeedback(customCheck)),
-        ]),
-        el(doc, "div", {}, [
-          el(doc, "p", { class: "ekdp-ps-field-label", text: "3. 通行证有效期" }),
-          el(doc, "div", { class: "ekdp-ps-dur-grid" }, durationButtons),
-        ]),
-        el(doc, "div", { class: "ekdp-ps-scope-box" }, [
-          el(doc, "span", { class: "ekdp-ps-scope-icon" }, [svgIcon(doc, SHIELD_ICON_PATH, 14)]),
-          el(doc, "div", {}, [
-            el(doc, "div", { class: "ekdp-ps-scope-title", text: "只对当前对话有效，到期自动关闭，不修改全局设置" }),
-            el(doc, "div", {
-              text: "安全兜底：改写/删除文件、系统提权、推送代码或超出项目目录的操作，仍然会弹窗让你手动确认。",
-            }),
-          ]),
-        ]),
-        el(doc, "button", {
-          type: "button",
-          class: "ekdp-ps-btn is-primary",
-          "data-ekdp-pass-issue-btn": "true",
-          disabled: !canIssue,
-          onClick: () => void issuePassForCurrentSession(),
-        }, [
-          svgIcon(doc, KEY_ICON_PATH, 14),
-          `开启临时免确认（${state.form.durationMinutes} 分钟）`,
-        ]),
-      ]),
-    );
-
-    return el(doc, "section", { class: "ekdp-ps-section" }, children);
-  }
-
-  function renderAuditSection(doc) {
-    const filters = [
-      { id: "all", label: "全部" },
-      { id: "current", label: "当前会话" },
-      { id: "blocked", label: "仅拦截" },
-    ];
-
-    const filtered = state.auditLog.filter(item => {
-      if (state.auditFilter === "current") {
-        return Boolean(state.currentSessionId && item.sessionId === state.currentSessionId);
-      }
-      if (state.auditFilter === "blocked") {
-        return item.outcome === "blocked" || item.outcome === "error";
-      }
-      return true;
-    });
-
-    const outcomeMeta = {
-      approved: { label: "已放行", cls: "is-success", icon: CHECK_ICON_PATH },
-      blocked: { label: "已拦截", cls: "is-danger", icon: ALERT_ICON_PATH },
-      issued: { label: "已开启", cls: "is-accent", icon: KEY_ICON_PATH },
-      revoked: { label: "已关闭", cls: "", icon: CLOSE_ICON_PATH },
-      expired: { label: "已到期", cls: "", icon: CLOSE_ICON_PATH },
-      error: { label: "提交失败", cls: "is-warning", icon: ALERT_ICON_PATH },
-    };
-
-    const listBody = filtered.length === 0
-      ? el(doc, "div", {
-          class: "ekdp-ps-empty",
-          text: state.auditLog.length === 0
-            ? "还没有自动放行记录。开启临时免确认后，每次自动放行和拦截的命令都会实时记在这里（保留最近 50 条）。"
-            : "当前筛选条件下没有记录。",
-        })
-      : el(doc, "div", { class: "ekdp-ps-audit-list" }, filtered.map(entry => {
-          const meta = outcomeMeta[entry.outcome] || outcomeMeta.blocked;
-          const badges = [
-            el(doc, "span", { class: `ekdp-ps-tag ${meta.cls}`.trim(), text: meta.label }),
-          ];
-          if (entry.toolName) {
-            badges.push(el(doc, "span", { class: "ekdp-ps-tag is-mono", text: entry.toolName }));
-          }
-          if (state.auditFilter !== "current" && entry.sessionTitle) {
-            badges.push(el(doc, "span", { class: "ekdp-ps-tag", text: entry.sessionTitle }));
-          }
-
-          const rows = [
-            el(doc, "div", { class: "ekdp-ps-audit-top" }, [
-              el(doc, "div", { class: "ekdp-ps-audit-top-left" }, badges),
-              el(doc, "span", { class: "ekdp-ps-audit-time", text: formatClock(entry.at) }),
-            ]),
-          ];
-          if (entry.command) {
-            rows.push(el(doc, "pre", { class: "ekdp-ps-audit-cmd", text: entry.command }));
-          }
-          if (entry.reason) {
-            rows.push(el(doc, "p", { class: "ekdp-ps-audit-reason", text: entry.reason }));
-          }
-          return el(doc, "article", { class: `ekdp-ps-audit-item is-${entry.outcome}` }, rows);
-        }));
-
-    return el(doc, "section", { class: "ekdp-ps-section" }, [
-      el(doc, "div", { class: "ekdp-ps-section-head" }, [
-        el(doc, "h3", { class: "ekdp-ps-section-title" }, [
-          "自动放行记录",
-          el(doc, "span", { class: "ekdp-ps-tag", text: `${state.auditLog.length}/${MAX_AUDIT_ENTRIES}` }),
-        ]),
-        el(doc, "button", {
-          type: "button",
-          class: "ekdp-ps-btn is-xs",
-          disabled: state.auditLog.length === 0,
-          onClick: () => clearAuditLog(),
-        }, [svgIcon(doc, TRASH_ICON_PATH, 12), "清空"]),
-      ]),
-      el(doc, "div", { class: "ekdp-ps-audit-controls" }, [
-        el(doc, "div", { class: "ekdp-ps-filter-group" }, filters.map(f =>
-          el(doc, "button", {
-            type: "button",
-            class: `ekdp-ps-filter-btn${state.auditFilter === f.id ? " is-active" : ""}`,
-            "aria-pressed": String(state.auditFilter === f.id),
-            text: f.label,
-            onClick: () => {
-              state.auditFilter = f.id;
-              notifyPanels();
-            },
-          }),
-        )),
-      ]),
-      listBody,
-    ]);
-  }
-
-  function renderPanelSurface(element) {
-    const doc = element.ownerDocument || document;
-    const removeStyle = styleRegistry.acquire(doc);
-    const root = doc.createElement("div");
-    root.className = "ekdp-ps-root ekdp-p-root";
-    applyThemeToElement(root, ctx.ui?.theme?.());
-    element.replaceChildren(root);
-    themedRoots.add(root);
-
-    const draw = () => {
-      if (disposed || !root.isConnected) return;
-      const now = Date.now();
-      const sid = state.currentSessionId;
-      const activePass = getActivePass(sid, now);
-      const meta = sid ? sessionMetaCache.get(sid) : null;
-      const isExpiring = activePass ? (activePass.expiresAt - now <= EXPIRING_SOON_MS) : false;
-
-      const subtitle = activePass
-        ? `${activePass.sessionTitle} · ${shortWorkdir(activePass.cwd)}`
-        : (meta ? `${meta.title}${meta.cwd ? ` · ${shortWorkdir(meta.cwd)}` : ""}` : (sid ? `会话 ${sid.slice(0, 8)}` : "未选中会话"));
-
-      const head = el(doc, "header", { class: "ekdp-ps-head" }, [
-        el(doc, "div", { class: "ekdp-ps-head-left" }, [
-          el(doc, "span", {
-            class: `ekdp-ps-head-icon${activePass ? (isExpiring ? " is-expiring" : " is-active") : ""}`,
-          }, [svgIcon(doc, KEY_ICON_PATH, 14)]),
-          el(doc, "div", { class: "ekdp-ps-head-text" }, [
-            el(doc, "h2", { class: "ekdp-ps-title", text: "临时免确认" }),
-            el(doc, "p", { class: "ekdp-ps-subtitle", title: meta?.cwd || activePass?.cwd || "", text: subtitle }),
-          ]),
-        ]),
-        el(doc, "button", {
-          type: "button",
-          class: "ekdp-ps-icon-btn",
-          title: "刷新当前对话信息并检查待确认命令",
-          "aria-label": "刷新",
-          disabled: !sid || state.loadingSession,
-          onClick: () => {
-            if (!sid) return;
-            void fetchSessionMeta(sid, { silent: false }).then(res => {
-              if (!disposed && passes.has(sid)) {
-                void checkSessionApprovals(sid, res?.view || null);
-              }
-            });
-          },
-        }, [svgIcon(doc, REFRESH_ICON_PATH, 14)]),
-      ]);
-
-      const bodyChildren = [];
-      for (const pending of pendingRevocations.values()) {
-        if (pending.tombstone.sessionId !== sid || !pending.failed) continue;
-        bodyChildren.push(
-          el(doc, "div", { class: "ekdp-ps-notice is-danger" }, [
-            el(doc, "span", { text: "撤销未写入共享存储" }),
-            el(doc, "button", {
-              type: "button",
-              class: "ekdp-ps-btn is-xs is-danger",
-              text: "重试同步",
-              disabled: pending.syncing,
-              onClick: () => {
-                void syncRevocation(pending);
-                notifyAllUI();
-              },
-            }),
-          ]),
-        );
-      }
-      if (state.notice) {
-        bodyChildren.push(
-          el(doc, "div", { class: `ekdp-ps-notice is-${state.noticeTone}` }, [
-            el(doc, "span", { text: state.notice }),
-            el(doc, "button", {
-              type: "button",
-              class: "ekdp-ps-icon-btn",
-              "aria-label": "关闭提示",
-              onClick: () => {
-                state.notice = "";
-                notifyPanels();
-              },
-            }, [svgIcon(doc, CLOSE_ICON_PATH, 12)]),
-          ]),
-        );
-      }
-      if (state.sessionError) {
-        bodyChildren.push(
-          el(doc, "div", { class: "ekdp-ps-notice is-danger" }, [
-            el(doc, "span", { text: state.sessionError }),
-          ]),
-        );
-      }
-
-      if (activePass) {
-        bodyChildren.push(renderActiveHero(doc, activePass, now));
-      } else {
-        bodyChildren.push(renderIssueForm(doc, sid, meta));
-      }
-
-      bodyChildren.push(renderAuditSection(doc));
-
-      const body = el(doc, "div", { class: "ekdp-ps-body" }, bodyChildren);
-      root.replaceChildren(head, body);
-    };
-
-    panelRenderers.add(draw);
-    draw();
-    if (state.currentSessionId && !sessionMetaCache.has(state.currentSessionId)) {
-      void fetchSessionMeta(state.currentSessionId, { silent: false });
-    }
-
-    return () => {
-      panelRenderers.delete(draw);
-      themedRoots.delete(root);
-      root.remove();
-      removeStyle();
-    };
-  }
-
+  const renderToolbarWidget = createToolbar({
+    ctx,
+    state,
+    styleRegistry,
+    themedRoots,
+    countdownViews,
+    toolbarRenderers,
+    isDisposed: () => disposed,
+    getActivePass,
+    openPanel,
+    revokePass
+  });
+  const renderPanelSurface = createPanel({
+    ctx,
+    state,
+    styleRegistry,
+    themedRoots,
+    countdownViews,
+    panelRenderers,
+    isDisposed: () => disposed,
+    storageStatus: () => storageCAS,
+    storeUncertain: () => uncertainStore.size > 0,
+    issueInProgress,
+    getActivePass,
+    openPanel,
+    revokePass,
+    sessionMetaCache,
+    issuePassForCurrentSession,
+    notifyPanels,
+    persistFormPrefs,
+    passes,
+    fetchSessionMeta,
+    checkSessionApprovals,
+    pendingRevocations,
+    syncRevocation,
+    notifyAllUI,
+    clearAuditLog
+  });
   async function restorePersistedState() {
     if (!ctx?.storage?.get) return;
     const [savedAudit, savedPrefs] = await Promise.all([
-      ctx.storage.get(STORAGE_AUDIT_LOG).catch(() => undefined),
-      ctx.storage.get(STORAGE_FORM_PREFS).catch(() => undefined),
+      ctx.storage.get(STORAGE_AUDIT_LOG).catch(() => void 0),
+      ctx.storage.get(STORAGE_FORM_PREFS).catch(() => void 0)
     ]);
     if (disposed) return;
     state.auditLog = normalizeAuditList(savedAudit);
     if (Array.isArray(savedPrefs?.presets)) {
-      state.form.presets = new Set(savedPrefs.presets.filter(id => Boolean(PRESETS[id])));
+      state.form.presets = new Set(savedPrefs.presets.filter((id) => Boolean(PRESETS[id])));
     }
     if (DURATION_OPTIONS.includes(Number(savedPrefs?.durationMinutes))) {
       state.form.durationMinutes = Number(savedPrefs.durationMinutes);
     }
     if (typeof savedPrefs?.customText === "string") state.form.customText = savedPrefs.customText;
-
+    state.form.customCheck = sanitizeCustomPrefixes(state.form.customText);
     try {
       await restoreGuardPrefix(PASS_STORAGE_PREFIX);
     } catch (cause) {
       ctx.log?.("warn", `恢复通行证持久化状态失败：${errorText(cause)}`);
     }
   }
-
   async function restoreGuardPrefix(prefix) {
     const keys = await ctx.storage.list(prefix);
-    // The host returns at most 500 sorted keys. Split fully populated prefixes
-    // so older revoked sessions cannot hide active ones from startup recovery.
     if (keys.length === 500) {
       if (keys.includes(prefix)) await restoreGuard(prefix);
       for (const char of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()%") {
@@ -3545,39 +2913,53 @@ export async function activate(ctx) {
       await restoreGuard(key);
     }
   }
-
   async function restoreGuard(key) {
     try {
       const pass = normalizeStoredPass(await ctx.storage.get(key), key);
-      if (disposed || !pass) return;
-      const tombstone = readRevocationTombstones()[pass.passId];
-      if (tombstone) queueRevocationRetry(trackRevocation(tombstone));
-      else if (!pendingRevocations.has(pass.passId)) passes.set(pass.sessionId, pass);
+      if (disposed || !pass) {
+        unverifiedGuards.delete(key);
+        return;
+      }
+      if (storageCAS !== "ready") {
+        state.legacyPass = true;
+        return;
+      }
+      try {
+        if (await verifySharedRevocation(pass)) {
+          compilePassRules(pass);
+          uncertainStore.delete(pass.passId);
+          passes.set(pass.sessionId, pass);
+        }
+        unverifiedGuards.delete(key);
+        syncActiveTimers();
+        notifyAllUI();
+      } catch (cause) {
+        unverifiedGuards.set(key, pass);
+        markStoreUncertain(pass);
+      }
     } catch (cause) {
       ctx.log?.("warn", `读取会话通行证失败：${errorText(cause)}`);
     }
   }
-
+  ctx?.onDispose?.(dispose);
   state.currentSessionId = getActiveSessionId();
-  for (const tombstone of Object.values(readRevocationTombstones())) {
-    queueRevocationRetry(trackRevocation(tombstone));
-  }
+  reconcileLocalRevocations();
+  storageCAS = await probeGuardCAS(ctx.storage);
+  if (!disposed) for (const pending of pendingRevocations.values()) queueRevocationRetry(pending);
   await restorePersistedState();
   if (disposed) {
-    return { status: "disposed", dispose() {} };
+    return { status: "disposed", dispose() {
+    } };
   }
-
   trackCleanup(ctx.ui?.onThemeChange?.(applyThemeAll));
-
   globalThis.addEventListener?.("ekd:active-session", handleActiveSessionChange);
   trackCleanup(() => {
     globalThis.removeEventListener?.("ekd:active-session", handleActiveSessionChange);
   });
-
   if (ctx?.rightPanel?.mount) {
     panelHandle = ctx.rightPanel.mount({
       title: "临时免确认",
-      render: element => renderPanelSurface(element),
+      render: (element) => renderPanelSurface(element)
     });
     trackCleanup(panelHandle);
     if (ctx?.entry?.add) {
@@ -3586,16 +2968,14 @@ export async function activate(ctx) {
           id: "pass-panel",
           title: "临时免确认",
           icon: KEY_ICON_PATH,
-          open: () => openPanel(),
-        }),
+          open: () => openPanel()
+        })
       );
     }
   }
-
   if (typeof ctx?.ui?.mount === "function") {
-    trackCleanup(ctx.ui.mount("composer-toolbar", element => renderToolbarWidget(element)));
+    trackCleanup(ctx.ui.mount("composer-toolbar", (element) => renderToolbarWidget(element)));
   }
-
   if (ctx?.commands?.register) {
     try {
       await ctx.commands.register(COMMAND_OPEN, {
@@ -3603,42 +2983,39 @@ export async function activate(ctx) {
         run: () => {
           openPanel();
           return { opened: true, sessionId: state.currentSessionId };
-        },
+        }
       });
       trackCleanup(() => {
-        void ctx.commands?.unregister?.(COMMAND_OPEN)?.catch?.(() => {});
+        void ctx.commands?.unregister?.(COMMAND_OPEN)?.catch?.(() => {
+        });
       });
     } catch (cause) {
       ctx.log?.("warn", `注册命令 ${COMMAND_OPEN} 失败：${errorText(cause)}`);
     }
-
     try {
       await ctx.commands.register(COMMAND_REVOKE, {
         title: "立即关闭当前对话临时免确认",
-        run: async args => {
-          const explicit = typeof args === "string"
-            ? args.trim()
-            : (args && typeof args === "object" && typeof args.sessionId === "string" ? args.sessionId.trim() : "");
+        run: async (args) => {
+          const explicit = typeof args === "string" ? args.trim() : args && typeof args === "object" && typeof args.sessionId === "string" ? args.sessionId.trim() : "";
           const targetId = explicit || state.currentSessionId || getActiveSessionId();
           const revoked = await revokePass(targetId);
           return { revoked, sessionId: targetId };
-        },
+        }
       });
       trackCleanup(() => {
-        void ctx.commands?.unregister?.(COMMAND_REVOKE)?.catch?.(() => {});
+        void ctx.commands?.unregister?.(COMMAND_REVOKE)?.catch?.(() => {
+        });
       });
     } catch (cause) {
       ctx.log?.("warn", `注册命令 ${COMMAND_REVOKE} 失败：${errorText(cause)}`);
     }
   }
-
   syncActiveTimers();
   if (passes.size > 0) {
     for (const sid of Array.from(passes.keys())) {
       void checkSessionApprovals(sid);
     }
   }
-
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -3648,26 +3025,25 @@ export async function activate(ctx) {
     }
     activeTimeouts.clear();
     panelHandle = null;
-
     for (const handle of cleanupHandles.splice(0, cleanupHandles.length)) {
       try {
         if (typeof handle === "function") handle();
         else handle?.dispose?.();
       } catch {
-        // ignore cleanup errors
       }
     }
-
     styleRegistry.disposeAll();
     if (typeof document !== "undefined" && document.head) {
       for (const node of Array.from(document.head.querySelectorAll(`style[${STYLE_ATTR}="${STYLE_VALUE}"]`))) {
         node.remove();
       }
     }
-
     panelRenderers.clear();
     toolbarRenderers.clear();
     themedRoots.clear();
+    countdownViews.clear();
+    unverifiedGuards.clear();
+    uncertainStore.clear();
     passes.clear();
     sessionMetaCache.clear();
     inFlightApprovals.clear();
@@ -3676,11 +3052,29 @@ export async function activate(ctx) {
     checkingSessions.clear();
     pendingRecheckSessions.clear();
   }
-
-  ctx?.onDispose?.(dispose);
-
   return {
     status: "active",
-    dispose,
+    dispose
   };
 }
+export {
+  COMMAND_OPEN,
+  COMMAND_REVOKE,
+  DEFAULT_DURATION_MINUTES,
+  DURATION_OPTIONS,
+  PLUGIN_ID,
+  PRESETS,
+  activate,
+  evaluateApproval,
+  evaluateCommand,
+  extractApprovalCandidate,
+  extractCandidatePaths,
+  extractPendingApprovals,
+  formatRemaining,
+  isPathWithinCwd,
+  normalizePath,
+  passGuardStorageKey,
+  sanitizeCustomPrefixes,
+  tokenizeCommand,
+  utf8ByteLength
+};

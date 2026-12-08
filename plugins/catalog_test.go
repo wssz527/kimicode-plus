@@ -1,6 +1,8 @@
 package plugins_test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -35,5 +37,58 @@ func TestOfficialCatalogMatchesCurrentPluginPackages(t *testing.T) {
 		if got := manager.ContentDigest(files); got != plugins.CurrentOfficialDigests[item.ID] {
 			t.Fatalf("%s runtime content digest = %s, want %s", item.ID, got, plugins.CurrentOfficialDigests[item.ID])
 		}
+	}
+}
+
+func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
+	sets, err := plugins.OfficialDigestSets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ id, version, digest string }{
+		{"kimicode-plus.cockpit", "1.0.4", "e3ede7f37204f371e0468a5c29c4ea277b6165fbe7c6a7333e7a9c2e75b8af50"},
+		{"kimicode-plus.guard", "1.0.4", "dd4cefad94260a8625f87741d1b24946ab703797dd5d4d07471b9b3e0b3ead30"},
+		{"kimicode-plus.relay", "1.0.2", "8a40452cda64470bb691d17d1b229d5e8df2ddef6541f798b2c61bd5684e8e78"},
+		{"kimicode-plus.snippets", "1.0.2", "baf7fdd6168a97ecd36b29298dbcc2ee95b2b1c86f2e0734952d62a569fba5ef"},
+		{"kimicode-plus.ledger", "1.0.3", "7c02ce623aabbe86bd9495aa261bbb481025f640b1165bd3e4bea5e0931f7fbe"},
+		{"kimicode-plus.accounts", "1.1.1", "f8f422518d0a254de7769423fd186506cf4696b81d39f62e2d01bbfccaf5d32e"},
+		{"kimicode-plus.agent-config", "1.0.2", "e0635655ad4b3d11eb83197a8af6b84e5bf3efa1d819be926cd68a289db75e4f"},
+		{"kimicode-plus.cache-guard", "1.0.2", "d1eb443b1ff46ba371dd5682fabca371898b80f2d435dcc3573967011a6529dc"},
+		{"kimicode-plus.model-config", "1.0.2", "754fcb8288f50ae583df29462311c1f1a6c0009657ef48181f3f89a0e1af2dcb"},
+		{"kimicode-plus.planner", "1.0.11", "de9b3b2a523cc2683c3ec4091112479f2bfce72e3ff271b62e8755d0803d041e"},
+		{"kimicode-plus.profiles", "1.0.2", "8684f172096fa70ab65e8551f4f16fd099969e87a455f5ff1988fda36d5d7a35"},
+		{"kimicode-plus.diagnostics", "1.0.2", "c1a6b7132c4100bad6d4de54986eb436126ad75f45d907e503998b9593b69484"},
+		{"kimicode-plus.kct", "1.0.11", "74899409f9094f6d1391bc702373d06c10042c0c5d528be58618e3bbbf994180"},
+		{"kimicode-plus.monitor", "1.1.5", "e19f58467d22e42034ad562ff74bba2417e917c668ab640a996d4cbedec504ac"},
+		{"kimicode-plus.notifier", "1.1.2", "bd216015d4aebe128cc8adbf2d47b1cb2b70ee0d4458fce154a247dd2647c01d"},
+		{"kimicode-plus.pass", "1.0.2", "312f2cad273dda5270eadcd7f76db6c0dd5bb3ac5ecc542f038fba49988b7bd3"},
+		{"kimicode-plus.pet", "1.0.5", "705be00109e8c03f560962ac9d156812b38a34969a58cf777bffcaa0fd209d93"},
+		{"kimicode-plus.scheduler", "1.1.3", "3935696a636f08bdab0c66daf714ab37fcc26c784de5612ee193087ca4b1370d"},
+		{"kimicode-plus.tweaks", "1.0.2", "fa74dbbbc184166a40b1407e89e7dd875eebdfd2ac2ff621ba24a46cd7bd9705"},
+		{"kimicode-plus.worktree", "1.0.1", "688cb95221d8f466aa61a0ac34a642b2e36ecec0e047c0e1bfcd524bdfd15d73"},
+	} {
+		if got := sets[tt.id][tt.version]; !slices.Contains(got, tt.digest) {
+			t.Errorf("%s %s trusted digests = %v, missing %s", tt.id, tt.version, got, tt.digest)
+		}
+	}
+}
+
+func TestLoadDiskPluginsSkipsStandaloneSourceTrees(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"future", "future-src", "another-src", ".hidden", "example-hello"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(`{"id":"kimicode-plus.`+name+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := plugins.LoadDiskPlugins(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 1 || loaded["kimicode-plus.future"] == nil {
+		t.Fatalf("expected only the release plugin, got %v", loaded)
 	}
 }

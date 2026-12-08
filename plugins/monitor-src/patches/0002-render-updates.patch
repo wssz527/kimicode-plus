@@ -1,0 +1,277 @@
+--- a/vendor/content/render.js
++++ b/vendor/content/render.js
+@@ -14,7 +14,6 @@
+   aggregateSpeed,
+   formatTokenCount,
+   listDayKeysBetween,
+-  statusAppearance,
+   sumUsageBetween,
+   totalInputTokens,
+   usageDayKey,
+@@ -28,7 +27,8 @@
+   progressClass,
+   PET_ANSWER_STATUSES
+ } from './utils.js';
+-import { t, statusText } from '../i18n.js';
++import { t } from '../i18n.js';
++import { monitorStatusAppearance, monitorStatusText } from '../../src/model/status.js';
+ 
+ const STATUS_MIN_DISPLAY_MS = 1_500;
+ const CHART_RANGE_DAYS = { day: 1, week: 7, month: 30 };
+@@ -100,7 +100,8 @@
+   // undefined 表示“用缓存值重绘”（结构重建后），null/对象则更新缓存。
+   // fetchedAt 是快照的写入时间（桌面端余额的唯一时间戳），存下来给悬停提示用。
+   if (wallet !== undefined) panel.lastWallet = wallet;
+-  if (fetchedAt) panel.lastWalletFetchedAt = fetchedAt;
++  if (wallet === null) panel.lastWalletFetchedAt = '';
++  else if (fetchedAt) panel.lastWalletFetchedAt = fetchedAt;
+   // 余额现在是两个数据位的一种口径（标题行 / 宠物模块），不占独立元素了
+   renderStatSlots();
+ }
+@@ -157,8 +158,8 @@
+   if (!panel.els) return;
+   // 灯点与宠物球共用同一份外观映射（statusAppearance）：标题行是宠物模块的精简版，
+   // 两边永远同色同义，不会各自漂移
+-  if (panel.els.statusDot) panel.els.statusDot.className = `ksb-status-dot ksb-dot-${statusAppearance(display)}`;
+-  if (panel.els.agentStatus) panel.els.agentStatus.textContent = statusText(display);
++  if (panel.els.statusDot) panel.els.statusDot.className = `ksb-status-dot ksb-dot-${monitorStatusAppearance(display)}`;
++  if (panel.els.agentStatus) panel.els.agentStatus.textContent = monitorStatusText(display);
+   hooks.petUpdateStatus?.(display);
+   hooks.roamPetSetStatus?.(display);
+ }
+@@ -179,9 +180,14 @@
+   metrics.agentStatus = status;
+   if (!panel.els) return;
+   // 未授权时状态灯恒红（除非 WS 已断开，优先显示未连接）
+-  const display = panel.quotaAuthRequired && status !== 'offline' ? 'unauthorized' : status;
++  const display = hooks.resolveAgentStatus?.(status) ?? (panel.quotaAuthRequired && status !== 'offline' ? 'unauthorized' : status);
+   // 同状态重绘（如 DOM 重建后）不受最短时长限制
+   if (display === displayedAgentStatus) {
++    if (pendingStatusTimer) {
++      clearTimeout(pendingStatusTimer);
++      pendingStatusTimer = null;
++    }
++    pendingDisplayStatus = null;
+     paintAgentStatus(display);
+     return;
+   }
+@@ -207,15 +208,43 @@
+   }
+ }
+ 
+-export function renderAll() {
++/**
++ * One painted frame per burst of events. A replay of 600 steps used to call the
++ * whole render pipeline 600 times, each reading layout for every sparkline. The
++ * batch collapses them into a single frame and keeps the latest state.
++ */
++let renderFrame = 0;
++let renderPaused = false;
++function renderAllNow() {
++  renderFrame = 0;
++  if (hooks.isDisposed() || renderPaused) return;
+   updateTokenDisplay();
+   updateCacheDisplay();
+   updatePerfDisplay();
+   setAgentStatus(metrics.agentStatus);
+   renderSparks();
+   renderAgents();
+-  renderExternal();
+   renderStatSlots();
++}
++
++export function renderAll() {
++  if (renderPaused) return;
++  if (typeof requestAnimationFrame !== "function") {
++    renderAllNow();
++    return;
++  }
++  if (renderFrame) return;
++  renderFrame = requestAnimationFrame(renderAllNow);
++}
++
++/** Cancels a queued frame; used by dispose so no paint lands after teardown. */
++export function cancelRenderAll() {
++  if (!renderFrame || typeof cancelAnimationFrame !== "function") {
++    renderFrame = 0;
++    return;
++  }
++  cancelAnimationFrame(renderFrame);
++  renderFrame = 0;
+ }
+ 
+ /* ---------- 会话折线（整宽统计模块） ---------- */
+@@ -232,7 +261,6 @@
+   if (!panel.els?.sparks) return;
+   for (const [id, def] of Object.entries(SPARK_DEFS)) {
+     const svg = panel.els.sparks[id];
+-    sparkRectCache.delete(svg);
+     renderSpark(svg, def.values(), def.fmt, def.marks?.());
+   }
+ }
+@@ -240,11 +268,14 @@
+ // 侧栏拖拽改变面板宽度后，圆点反缩放参数（渲染时按当时宽度计算）会过期；
+ // 监听面板尺寸变化重绘折线，任何宽度下圆点保持正圆
+ let sparkResizeRaf = 0;
+-const sparkRectCache = new WeakMap();
++let sparkRectCache = new WeakMap();
+ export const sparkResizeObserver = new ResizeObserver(() => {
+-  if (sparkResizeRaf) return;
++  if (renderPaused || sparkResizeRaf) return;
+   sparkResizeRaf = requestAnimationFrame(() => {
+     sparkResizeRaf = 0;
++    // Only a real size change invalidates the measured rect. Measuring on every
++    // repaint forced a synchronous layout per sparkline per event.
++    sparkRectCache = new WeakMap();
+     renderSparks();
+   });
+ });
+@@ -335,6 +366,7 @@
+ /* ---------- 消耗量图表模块 ---------- */
+ 
+ export function renderChart() {
++  if (renderPaused) return;
+   if (!panel.els?.chartBars || !panel.els.chartTotal) return;
+   const module = panel.els.chartBars.closest('.ksb-module');
+   module?.classList.toggle('ksb-cli-required', !panel.cliUsageConnected);
+@@ -498,7 +530,7 @@
+     const ok = formatExternalValue({ ...provider, error: '' });
+     return {
+       main: ok.main,
+-      sub: ok.sub || age,
++      sub: [t('获取失败'), age].filter(Boolean).join(' · '),
+       note: [age, provider.error].filter(Boolean).join(' · ')
+     };
+   }
+@@ -538,13 +570,19 @@
+ }
+ 
+ export function renderExternal() {
++  if (renderPaused) return;
+   const hiddenAccounts = panel.widgetConfig.modules.external?.hiddenAccounts || [];
+   const visible = panel.externalProviders.filter((p) => !hiddenAccounts.includes(p.id));
+ 
+   // 半宽：标题换成第一个选中账户的名称，大数字是它的余额/用量百分比
+   if (panel.els?.externalTitle) {
++    const statEl = panel.els.externalTitle.closest('.ksb-external-stat');
+     const first = visible[0];
+     panel.els.externalTitle.textContent = first ? first.name : t('外部账户');
++    if (statEl) {
++      if (first?.consoleUrl) statEl.dataset.url = first.consoleUrl;
++      else delete statEl.dataset.url;
++    }
+     if (!first) {
+       panel.els.externalValue.textContent = '--';
+       panel.els.externalSub.hidden = true;
+@@ -563,7 +601,7 @@
+     // 账户来自客户端自己的供应商配置，面板不再要求在这里填 key。
+     // 有未适配的供应商时点明"看到了但查不到"，否则指向客户端里的配置位置。
+     const unsupportedCount = panel.externalUnsupported.length;
+-    const emptyText = panel.standaloneMode
++    const emptyText = hiddenAccounts.length && panel.externalProviders.length ? t('外部账户') + ' · ' + t('隐藏') : panel.standaloneMode
+       ? (unsupportedCount
+         ? t('已配置 {count} 个供应商，暂不支持余额查询（见本模块设置）', { count: unsupportedCount })
+         : t('在客户端里添加供应商后自动显示余额'))
+@@ -582,11 +620,12 @@
+     // 类型前缀与数字分两个 span：过窄时 CSS 先把前缀压没、再省略账户名，
+     // 数字与单位（ksb-external-amount）永不移动
+     if (provider.kind === 'balance') {
+-      const kind = provider.error ? age : t('API余额');
++      const kind = provider.error ? `${t('获取失败')} · ${age}` : t('API余额');
+       return `<span class="ksb-external-kind">${escapeHtml(kind)}</span><span class="ksb-external-amount">${escapeHtml(provider.currency)}${provider.total.toFixed(2)}</span>`;
+     }
+     if (provider.windows?.length) {
+-      return provider.windows
++      const stale = provider.error ? `<span class="ksb-external-stale">${escapeHtml(`${t('获取失败')} · ${age}`)}</span>` : '';
++      return stale + provider.windows
+         .map((w) => `<span class="ksb-external-kind">${escapeHtml(w.label)}</span><span class="ksb-external-amount">${formatPercentage(w.pct)}%</span>`)
+         .join('<span class="ksb-external-sep"> · </span>');
+     }
+@@ -598,8 +637,10 @@
+         ? `${escapeHtml(provider.name)} ·${escapeHtml(provider.keyTail)}`
+         : escapeHtml(provider.name);
+       const formatted = formatExternalValue(provider);
++      const urlAttr = provider.consoleUrl ? ` data-url="${escapeHtml(provider.consoleUrl)}"` : '';
++      const clickable = provider.consoleUrl ? ' ksb-clickable' : '';
+       return `
+-        <div class="ksb-external-row" title="${label}${formatted.note ? ` · ${escapeHtml(formatted.note)}` : ''}">
++        <div class="ksb-external-row${clickable}"${urlAttr} title="${label}${formatted.note ? ` · ${escapeHtml(formatted.note)}` : ''}">
+           <span class="ksb-external-name">${label}</span>
+           <span class="ksb-external-value${provider.error ? ' err' : ''}">${valueHtml(provider)}</span>
+         </div>`;
+@@ -821,7 +862,7 @@
+       : t('即将重置');
+   }
+   setResetTooltip(prefix, fmtCountdownLong(Math.max(diff, 0), resetMs));
+-  if (diff <= 0 && !resetRefetchTimer) {
++  if (diff <= 0 && !renderPaused && !resetRefetchTimer) {
+     resetRefetchTimer = setTimeout(() => {
+       resetRefetchTimer = null;
+       hooks.onQuotaReset?.();
+@@ -855,7 +901,53 @@
+ }
+ 
+ // 页面销毁时清理渲染层持有的定时器与观察器（content.js dispose 调用）
++export function setRenderPaused(hidden) {
++  if (hidden === renderPaused) return;
++  renderPaused = hidden;
++  if (!hidden) {
++    renderAll();
++    renderExternal();
++    renderChart();
++    return;
++  }
++  cancelRenderAll();
++  if (sparkResizeRaf) cancelAnimationFrame(sparkResizeRaf);
++  sparkResizeRaf = 0;
++  if (resetRefetchTimer) clearTimeout(resetRefetchTimer);
++  resetRefetchTimer = null;
++  resetAgentStatusThrottle();
++}
++
++export function clearQuotaWindow(prefix) {
++  panel.lastQuotaPct[prefix] = null;
++  const target = panel.els?.quota[prefix];
++  if (target?.label && prefix === 'week') target.label.textContent = t('本周');
++  if (target?.fill) {
++    target.fill.style.width = '0%';
++    target.fill.className = 'ksb-progress-fill';
++  }
++  if (target?.pct) {
++    target.pct.textContent = '--';
++    target.pct.className = 'ksb-quota-pct';
++  }
++  updateResetText(prefix, null);
++  if (resetRefetchTimer && !['5h', 'week', 'month'].some((key) => Number.isFinite(panel.quotaResetAt[key]))) {
++    clearTimeout(resetRefetchTimer);
++    resetRefetchTimer = null;
++  }
++}
++
++export function clearMonitorQuota() {
++  if (resetRefetchTimer) clearTimeout(resetRefetchTimer);
++  resetRefetchTimer = null;
++  panel.quotaPeriod = 'week';
++  for (const prefix of ['5h', 'week', 'month']) clearQuotaWindow(prefix);
++  updateBalance(null);
++}
++
+ export function disposeRender() {
++  renderPaused = false;
++  cancelRenderAll();
+   if (pendingStatusTimer) clearTimeout(pendingStatusTimer);
+   pendingStatusTimer = null;
+   pendingDisplayStatus = null;
+--- a/vendor/content/utils.js
++++ b/vendor/content/utils.js
+@@ -64,8 +64,8 @@
+ // （配置值 dataLink：none 不跳 / console 控制台 / subscription 充值页）。
+ // 之前两处各写一遍 if/else，改动容易漏一边——统一到这里。
+ export function openDataLink(link) {
+-  if (link === 'console') window.open(CONSOLE_URL, '_blank');
+-  else if (link === 'subscription') window.open(SUBSCRIPTION_URL, '_blank');
++  if (link === 'console') window.open(CONSOLE_URL, '_blank', 'noopener,noreferrer');
++  else if (link === 'subscription') window.open(SUBSCRIPTION_URL, '_blank', 'noopener,noreferrer');
+ }
+ 
+ /* ---------- Remote Control（kimi rc）适配 ----------

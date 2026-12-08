@@ -8,17 +8,17 @@
  * - vendor/ 下的上游 ES 模块由 esbuild 打包进同一作用域；
  * - content.css 作为字符串常量（装配时注入 <style>）；
  * - rive.wasm 与 .riv 转 data URL（宿主 CSP 允许 data:，且不依赖扩展资源目录）；
- * - rive.js 是 UMD 包，求值后落到 globalThis.rive，由 pet-panel 读取。
+ * - rive.js 是 UMD 包，绑定到 bundle 私有对象，由 pet-panel 读取。
  *
  * vendor/ 保持纯净上游（基线见 vendor.lock），桌面适配只存在于两处，都在
  * 构建期套用、不回写仓库：
  * - patches/*.patch 在临时目录里对 vendor/ 副本 git apply；
- * - src/override.css 拼接在裁剪后的 content.css 之后。
+ * - src/styles/sidebar.css 拼接在裁剪后的 content.css 之后。
  *
  * 产物上限 8 MiB（internal/plugins/manager.go 的 assetLimit），超出直接失败。
  */
 
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -79,23 +79,28 @@ function verifyVendor(lock) {
 }
 
 /** 临时候选树：vendor/ + src/ 副本 + patches 逐个干净应用。调用方负责清理。 */
-function buildCandidateTree(lock) {
+function buildCandidateTree() {
   const workDir = mkdtempSync(join(tmpdir(), "ekdp-monitor-bundle-"));
-  cpSync(join(sourceDir, "vendor"), join(workDir, "vendor"), { recursive: true });
-  cpSync(join(sourceDir, "src"), join(workDir, "src"), { recursive: true });
-  const patches = readdirSync(join(sourceDir, "patches"))
-    .filter((name) => name.endsWith(".patch"))
-    .sort();
-  for (const name of patches) {
-    const applied = spawnSync("git", ["apply", "-p1", "--whitespace=nowarn", join(sourceDir, "patches", name)], {
-      cwd: workDir,
-      encoding: "utf8"
-    });
-    if (applied.status !== 0) {
-      throw new Error(`补丁 ${name} 应用失败：${(applied.stderr || applied.stdout || "").trim()}`);
+  try {
+    cpSync(join(sourceDir, "vendor"), join(workDir, "vendor"), { recursive: true });
+    cpSync(join(sourceDir, "src"), join(workDir, "src"), { recursive: true });
+    const patches = readdirSync(join(sourceDir, "patches"))
+      .filter((name) => name.endsWith(".patch"))
+      .sort();
+    for (const name of patches) {
+      const applied = spawnSync("git", ["apply", "-p1", "--whitespace=nowarn", join(sourceDir, "patches", name)], {
+        cwd: workDir,
+        encoding: "utf8"
+      });
+      if (applied.status !== 0) {
+        throw new Error(`补丁 ${name} 应用失败：${(applied.stderr || applied.stdout || "").trim()}`);
+      }
     }
+    return { workDir, patches };
+  } catch (error) {
+    rmSync(workDir, { recursive: true, force: true });
+    throw error;
   }
-  return { workDir, patches };
 }
 
 async function main() {
@@ -114,7 +119,7 @@ async function main() {
     );
   }
 
-  const { workDir, patches } = buildCandidateTree(lock);
+  const { workDir, patches } = buildCandidateTree();
   try {
     const readText = (relative) => readFileSync(join(workDir, relative), "utf8");
     const dataURL = (relative, mime) =>
@@ -137,7 +142,7 @@ async function main() {
     const sections = contentCSSRaw.split(/(?=^\/\* ===== )/m);
     const isBrowserOnly = (section) => /(^|[\s,])\.kbm-|codex-roam-pet/.test(section);
     const contentCSS =
-      sections.filter((section) => !isBrowserOnly(section)).join("") + readText("src/override.css");
+      sections.filter((section) => !isBrowserOnly(section)).join("");
     if (/\bkbm-|codex-roam-pet/.test(contentCSS)) {
       throw new Error("裁剪后仍残留 kbm-/codex-roam-pet 选择器：段落切分与上游结构不符，请人工核对 content.css");
     }
@@ -150,27 +155,34 @@ async function main() {
     }
 
     const define = {
-      MONITOR_CSS: JSON.stringify(contentCSS),
+      MONITOR_CSS: JSON.stringify(contentCSS + readText("src/styles/sidebar.css")),
+      MONITOR_SETTINGS_CSS: JSON.stringify(readText("src/styles/settings.css")),
       MONITOR_ASSETS: JSON.stringify(assets)
     };
 
-    // Rive 运行时作为一段先于业务模块求值的代码注入：pet-panel 在模块顶层拿
-    // globalThis.rive，注入必须排在它之前。
-    //
-    // UMD 包装用 `(this, factory)` 当全局对象，而 ES module 顶层是严格模式，
-    // `this` 为 undefined，`root["rive"] = factory()` 会抛 TypeError。
-    // 只在打包时把 UMD 的 root 实参换成 globalThis，源码本身不动。
-    const riveGlobal = riveSource.replace(/\}\)\(this, \(\) => \{/, "})(globalThis, () => {");
-    if (riveGlobal === riveSource) {
-      throw new Error("rive.js 的 UMD 头部与预期不符：找不到 `})(this, () => {`");
-    }
-    const riveBanner = `/* Rive runtime (MIT) — see ../LICENSE */\n${riveGlobal}\n`;
+    // Rive UMD draws from a module-local root. Legacy embedding surfaces also look up
+    // the runtime globally when they provide no browser extension namespace.
+    const riveRuntime = riveSource.replace(/\}\)\(this, \(\) => \{/, "})(monitorRiveRoot, () => {");
+    if (riveRuntime === riveSource) throw new Error("rive.js UMD root differs from vendor.lock baseline");
+    const riveBanner = `/* Rive runtime (MIT) — see ../LICENSE */
+const monitorRiveRoot = {};
+${riveRuntime}
+const monitorLegacyRive = !("chrome" in globalThis);
+const monitorOwnsRive = monitorLegacyRive && !("rive" in globalThis);
+if (monitorOwnsRive) Object.defineProperty(globalThis, "rive", { value: monitorRiveRoot.rive, configurable: true, writable: true });
+function getMonitorRive() { return (monitorLegacyRive && globalThis.rive) || monitorRiveRoot.rive; }
+function releaseMonitorRive() {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "rive");
+  if (monitorOwnsRive && descriptor?.value === monitorRiveRoot.rive && descriptor.configurable) delete globalThis.rive;
+}
+`;
 
     const targets = [
       { entry: "src/main.js", outfile: "renderer.js", banner: riveBanner },
       { entry: "src/settings.js", outfile: "settings.js", banner: "" }
     ];
 
+    const outputs = new Map();
     for (const target of targets) {
       const result = await build({
         entryPoints: [join(workDir, target.entry)],
@@ -190,6 +202,19 @@ async function main() {
         },
         plugins: [
           {
+            name: "vendor-private-storage",
+            setup(builder) {
+              builder.onLoad({ filter: /(?:i18n|accumulate|widget-structure|pet-panel)\.js$/ }, (args) => {
+                if (!/[\\/]vendor[\\/]/.test(args.path.replaceAll("\\", "/"))) return;
+                const source = readFileSync(args.path, "utf8").replace(/\bglobalThis\.localStorage\b/g, "localStorage");
+                return {
+                  contents: `import { monitorChrome as chrome, monitorLocalStorage as localStorage } from ${JSON.stringify(join(workDir, "src", "host.js"))};\n${source}`,
+                  loader: "js"
+                };
+              });
+            }
+          },
+          {
             name: "vendor-pet-stub",
             setup(builder) {
               // 上游 pet-panel.js 引用浏览器独有的 page-level 桌宠素材模块
@@ -206,7 +231,7 @@ async function main() {
       if (size > assetLimit) {
         throw new Error(`${target.outfile} 有 ${size} 字节，超过宿主上限 ${assetLimit}`);
       }
-      publishOutput(target.outfile, contents);
+      outputs.set(target.outfile, contents);
       console.log(`${target.outfile.padEnd(14)} ${(size / 1024).toFixed(1)} KiB`);
     }
 
@@ -226,7 +251,8 @@ kimi_avatar_web-PnsTWI-X.riv 沿用上游的分发方式；素材为 Kimi 官方
 端点、解析规则与测试数据见 internal/quota/ 的源码。
 `;
 
-    publishOutput("NOTICE", Buffer.from(notice));
+    outputs.set("NOTICE", Buffer.from(notice));
+    publishOutputs(outputs);
     if (!check) {
       console.log(`NOTICE 已更新（上游 ${tagLabel} @ ${lock.upstream.commit.slice(0, 12)}）`);
       console.log(`补丁：${patches.join(", ") || "无"}`);
@@ -236,15 +262,22 @@ kimi_avatar_web-PnsTWI-X.riv 沿用上游的分发方式；素材为 Kimi 官方
   }
 }
 
-function publishOutput(filename, contents) {
-  const path = join(pluginDir, filename);
+function publishOutputs(outputs) {
   if (check) {
-    if (!readFileSync(path).equals(contents)) {
-      throw new Error(`${filename} 与源码构建结果不一致。请运行 node plugins/monitor-src/build/bundle.mjs`);
+    for (const [filename, contents] of outputs) {
+      if (!readFileSync(join(pluginDir, filename)).equals(contents)) {
+        throw new Error(`${filename} 与源码构建结果不一致。请运行 node plugins/monitor-src/build/bundle.mjs`);
+      }
     }
     return;
   }
-  writeFileSync(path, contents);
+  const staging = mkdtempSync(join(here, ".output-"));
+  try {
+    for (const [filename, contents] of outputs) writeFileSync(join(staging, filename), contents, { flag: "wx" });
+    for (const filename of outputs.keys()) renameSync(join(staging, filename), join(pluginDir, filename));
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
 }
 
 await main();

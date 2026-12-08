@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.diagnostics",
   "name": "MCP 与报错排查",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "executionMode": "sandbox",
@@ -17,7 +17,6 @@
   "capabilities": [
     "ui:entry",
     "ui:right-panel",
-    "ui:main-area",
     "sessions:read",
     "sessions:history",
     "mcp:probe",

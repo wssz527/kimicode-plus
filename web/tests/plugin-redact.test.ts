@@ -237,7 +237,7 @@ test("Snippets Markdown redacts credentials with the local path toggle on and of
 
 test("Snippets activation uses ctx.redact in the bookmark, clipboard and share card flows", async () => {
   const snippets = await import(pathToFileURL(resolve("../plugins/snippets/renderer.js")).href);
-  let clipboard = "";
+  const clipboard: string[] = [];
   const canvasLabels: string[] = [];
   const noop = () => {};
   const context2d = {
@@ -247,7 +247,7 @@ test("Snippets activation uses ctx.redact in the bookmark, clipboard and share c
     scale: noop, fillRect: noop, beginPath: noop, moveTo: noop, arcTo: noop, closePath: noop, fill: noop, stroke: noop,
   };
   class SnippetsDocument extends FakeDocument {
-    defaultView = { navigator: { clipboard: { writeText: async (text: string) => { clipboard = text; } } } };
+    defaultView = { navigator: { clipboard: { writeText: async (text: string) => { clipboard.push(text); } } } };
 
     createElement(tag: string): FakeElement {
       const element = super.createElement(tag);
@@ -266,20 +266,21 @@ test("Snippets activation uses ctx.redact in the bookmark, clipboard and share c
   Object.assign(doc.head, { appendChild: doc.head.append.bind(doc.head) });
   const panel = doc.createElement("section");
   doc.body.append(panel);
-  const stored = [
+  const storage = new Map<string, unknown>([["snippets_bookmarks_v1", [
     { id: "saved", sessionTitle: "token=legacy-title", note: "cookie=legacy-note", excerpt: "open /Users/fixture/report.txt\npassword=legacy-value" },
-  ];
+  ]]]);
   const ctx = {
     redact: createRedactor(),
     rightPanel: {
       mount: ({ render }: { render: (root: FakeElement) => () => void }) => ({ dispose: render(panel) }),
     },
     storage: {
-      get: async (key: string) => key === "snippets_bookmarks_v1" ? stored : { items: [] },
-      set: async () => {},
+      get: async (key: string) => storage.get(key),
+      set: async (key: string, value: unknown) => { storage.set(key, value); },
+      delete: async (key: string) => { storage.delete(key); },
     },
   };
-  const handle = await snippets.activate(ctx);
+  let handle = await snippets.activate(ctx);
   const button = (label: string) => {
     const found = panel.querySelectorAll("button").find(element =>
       element.textContent.startsWith(label) || element.children.some(child => child.textContent === label),
@@ -287,26 +288,65 @@ test("Snippets activation uses ctx.redact in the bookmark, clipboard and share c
     assert.ok(found, `Missing button ${label}`);
     return found;
   };
+  const checkbox = (label: string) => {
+    const found = panel.querySelectorAll("label").find(element =>
+      element.children.some(child => child.textContent.startsWith(label)),
+    )?.querySelector("input");
+    assert.ok(found, `Missing checkbox ${label}`);
+    return found as FakeElement & { checked: boolean };
+  };
+  const change = (input: ReturnType<typeof checkbox>, checked: boolean) => {
+    input.checked = checked;
+    input.dispatchEvent({ type: "change", preventDefault: noop, stopPropagation: noop });
+  };
+  const copyButton = () => button("复制脱敏 Markdown") as FakeElement & { disabled: boolean };
+  const reviewCheckbox = () => checkbox("我已复核上方预览");
   try {
     await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(storage.has("snippets_bookmarks_v1"), false, "migration removes the raw legacy record");
+    const index = storage.get("snippets_bookmark_index_v1") as { keys: string[]; slots: string } | undefined;
+    assert.deepEqual(index?.keys, ["saved"]);
+    const migrated = storage.get(`snippets_bookmark_index_v1:item:saved:${index.slots[0]}`) as { pathsRedacted: boolean; excerpt: string } | undefined;
+    assert.ok(migrated);
+    assert.equal(migrated.pathsRedacted, true);
+    assert.match(migrated.excerpt, /open \[PATH\]/);
+    assertHidden(JSON.stringify(migrated), "legacy-title", "legacy-note", "legacy-value", "/Users/fixture");
+
     button("消息书签").click();
     assert.match(panel.querySelector(".ekdp-snip-preview")?.textContent || "", /password=\[REDACTED\]/);
     button("脱敏导出").click();
     button("已藏书签").click();
-    button("复制脱敏 Markdown").click();
-    assert.match(clipboard, /open <PATH>/);
-    assertHidden(clipboard, "legacy-title", "legacy-note", "legacy-value", "/Users/fixture");
-    const toggle = panel.querySelector("input") as FakeElement & { checked: boolean };
-    assert.equal(toggle.checked, true);
-    toggle.checked = false;
-    toggle.dispatchEvent({ type: "change", preventDefault: noop, stopPropagation: noop });
+    assert.equal(reviewCheckbox().checked, false);
+    assert.equal(copyButton().disabled, true);
+    copyButton().click();
     await new Promise<void>(resolve => setImmediate(resolve));
-    button("复制脱敏 Markdown").click();
-    assert.match(clipboard, /\/Users\/fixture\/report\.txt/);
-    assertHidden(clipboard, "legacy-title", "legacy-note", "legacy-value");
+    assert.equal(clipboard.length, 0, "unreviewed content must never reach the clipboard");
+    change(reviewCheckbox(), true);
+    assert.equal(copyButton().disabled, false);
+    copyButton().click();
+    assert.equal(clipboard.length, 1);
+    assert.match(clipboard[0]!, /open \[PATH\]/);
+    assertHidden(clipboard[0]!, "legacy-title", "legacy-note", "legacy-value", "/Users/fixture");
+
+    const toggle = checkbox("遮盖文件路径和内网地址");
+    assert.equal(toggle.checked, true);
+    change(toggle, false);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(reviewCheckbox().checked, false, "changing export preferences invalidates the review");
+    change(reviewCheckbox(), true);
+    copyButton().click();
+    assert.equal(clipboard.length, 2);
+    assert.match(clipboard[1]!, /open \[PATH\]/);
+    assertHidden(clipboard[1]!, "legacy-title", "legacy-note", "legacy-value", "/Users/fixture");
     button("对话分享卡 PNG").click();
     assert.ok(canvasLabels.some(label => label.includes("password=[REDACTED]")));
-    assertHidden(canvasLabels.join("\n"), "legacy-title", "legacy-note", "legacy-value");
+    assertHidden(canvasLabels.join("\n"), "legacy-title", "legacy-note", "legacy-value", "/Users/fixture");
+
+    handle.dispose();
+    handle = await snippets.activate(ctx);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    button("脱敏导出").click();
+    assert.equal(checkbox("遮盖文件路径和内网地址").checked, false, "the preference survives reactivation");
   } finally {
     handle.dispose();
   }

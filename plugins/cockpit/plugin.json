@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.cockpit",
   "name": "任务总览",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "一屏看清所有正在跑和等你点允许的对话，不切窗口就能直接批准或停止。",
+  "description": "一处查看正在跑、等你确认和需要排查的对话，也可以用悬浮小窗看进展。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": [
@@ -58,16 +58,26 @@
     ],
     "settingsSchema": {
       "title": "任务总览设置",
-      "description": "设置多久没动静算卡住、自动刷新间隔以及有待确认操作时的悬浮小窗行为。",
+      "description": "设置任务多久没有可观测进展才提醒、多久刷新和悬浮小窗行为。",
       "fields": [
         {
           "key": "stallMinutes",
           "type": "number",
-          "title": "多久没动静算卡住（分钟）",
-          "description": "运行中的对话或后台任务超过这个时间无进展时，归入「卡住异常」。",
-          "default": 8,
+          "title": "可观测无进展提醒阈值（分钟）",
+          "description": "有任务心跳、输出或步骤记录时，静默达到这个时间才提醒。缺少进展记录的长任务仍显示运行中。",
+          "default": 15,
           "min": 2,
           "max": 120,
+          "step": 1
+        },
+        {
+          "key": "subagentStallMinutes",
+          "type": "number",
+          "title": "子代理无进展提醒阈值（分钟）",
+          "description": "子代理仍在输出或推进步骤时，会继续显示为运行中。",
+          "default": 25,
+          "min": 5,
+          "max": 240,
           "step": 1
         },
         {

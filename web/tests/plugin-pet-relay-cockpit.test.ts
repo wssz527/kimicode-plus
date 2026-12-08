@@ -32,8 +32,9 @@ const cockpit = await import(cockpitUrl) as {
   activate(ctx: unknown): Promise<{ dispose(): void }>;
   classifyCockpitSessions(opts: Record<string, unknown>): {
     approvals: Array<{ sessionId: string }>;
-    stalledOrError: Array<{ sessionId: string; reason: string; stalledTasks?: Array<{ taskId: string }> }>;
-    running: Array<{ sessionId: string; isBackground?: boolean }>;
+    stalledOrError: Array<{ sessionId: string; reason: string; stalledTasks?: Array<{ taskId: string; startedAtMs: number }> }>;
+    suspected: unknown[];
+    running: Array<{ sessionId: string; isBackground?: boolean; activeTasks: Array<{ taskId: string; level: string; confidence: string; elapsedMs: number }> }>;
     recentIdle: Array<{ sessionId: string; sessionTitle: string; updatedAtMs: number }>;
     scannedCount: number;
   };
@@ -419,6 +420,12 @@ test("cockpit saves explicit HUD dismissal and restores only a previously open H
   assert.equal(closed, 1, "the first reload closes its child; the explicitly closed state has no child left to close");
 });
 
+const toolLoopTaskEvent = (taskId: string) => ({
+  type: "task.updated",
+  session_id: "s1",
+  payload: { taskId, status: "running", detached: true, stateReason: "repeated_tool_failure", description: taskId },
+});
+
 test("guard activation does not wait for cockpit and received alerts suppress only acknowledged banners", async t => {
   const doc = new SessionTestDocument();
   const emitted: Array<{ args: { alerts: Array<{ id: string }> }; respond(response: unknown): void }> = [];
@@ -450,19 +457,19 @@ test("guard activation does not wait for cockpit and received alerts suppress on
     },
   });
   t.after(() => instance.dispose());
-  const alert = (id: string) => ({ type: "task.updated", session_id: "s1", payload: { taskId: id, status: "running", detached: true, startedAt: Date.now() - 20 * 60_000, updatedAt: Date.now() - 20 * 60_000, description: id } });
-  activity!(alert("one"));
+  activity!(toolLoopTaskEvent("one"));
   assert.equal(emitted.length, 1);
+  assert.deepEqual(emitted[0]!.args.alerts.map(item => item.id), ["task_stalled:s1:one"]);
   assert.ok(doc.querySelector(".guard-banner"), "activation and the independent banner do not wait for Cockpit");
   emitted[0]!.respond({ received: ["task_stalled:s1:one"] });
   await setImmediate();
   assert.equal(emitted.length, 1, "acknowledgement must not recursively send a new snapshot");
   assert.ok(!doc.querySelector(".guard-banner"));
 
-  activity!(alert("two"));
+  activity!(toolLoopTaskEvent("two"));
   const previous = emitted.at(-1)!;
   assert.equal(previous.args.alerts.length, 2);
-  activity!(alert("three"));
+  activity!(toolLoopTaskEvent("three"));
   const latest = emitted.at(-1)!;
   assert.equal(latest.args.alerts.length, 3);
   previous.respond({ received: previous.args.alerts.map(item => item.id) });
@@ -479,7 +486,7 @@ test("guard activation does not wait for cockpit and received alerts suppress on
 });
 
 test("guard late acknowledgement cannot modify a newer snapshot after disposal", async t => {
-  let resolve!: (value: unknown) => void;
+  const responses: Array<(value: unknown) => void> = [];
   let activity: ((event: SessionRow) => void) | undefined;
   let mounts = 0;
   const instance = await guard.activate({
@@ -487,15 +494,20 @@ test("guard late acknowledgement cannot modify a newer snapshot after disposal",
     events: { on(_scope: string, fn: (event: SessionRow) => void) { activity = fn; return { dispose() {} }; } },
     commands: {
       async register() {},
-      invoke() { return new Promise(r => { resolve = r; }); },
+      invoke() { return new Promise(r => { responses.push(r); }); },
     },
     ui: { mount() { mounts += 1; return { dispose() {} }; } },
   });
-  activity!({ type: "task.updated", session_id: "s1", payload: { taskId: "one", status: "running", detached: true, startedAt: Date.now() - 20 * 60_000, updatedAt: Date.now() - 20 * 60_000 } });
+  t.after(() => instance.dispose());
+  activity!(toolLoopTaskEvent("one"));
+  assert.equal(mounts, 1);
+  assert.equal(responses.length, 1);
   instance.dispose();
-  resolve({ received: ["task_stalled:s1:one"] });
+  const sentBeforeAcknowledgement = responses.length;
+  responses[0]!({ received: ["task_stalled:s1:one"] });
   await setImmediate();
   assert.equal(mounts, 1);
+  assert.equal(responses.length, sentBeforeAcknowledgement);
 });
 for (const [variant, expected] of [["ember", "橘子"], ["doro", "小蓝"], ["gugugaga", "小蓝"]]) {
   test(`pet restores ${variant} as ${expected} after activation`, async t => {
@@ -595,12 +607,32 @@ test("relay ships onboarding examples, renders guide and collapsible advanced se
     const kids = Array.isArray(el.children) ? el.children.map(collectText).join(" ") : "";
     return `${own} ${kids}`.trim();
   };
-  const htmlText = collectText(container);
-  assert.match(htmlText, /3 步上手任务接力/, "new user without history sees onboarding guide");
-  assert.match(htmlText, /选择接力流程与每步模型/, "shows workflow picker first");
-  assert.match(htmlText, /写下这次要做的事并启动/, "shows goal and launch bar");
-  assert.match(htmlText, /自定义提示词、增删步骤与模板管理/, "shows collapsed advanced disclosure");
-  assert.doesNotMatch(htmlText, /渲染预览（示例变量替换效果）/, "hides raw template prompt preview while collapsed");
+  const guide = container.querySelector(".rl-guide");
+  assert.ok(guide, "new user without history sees onboarding guide");
+  assert.match(collectText(guide.querySelector("h3")), /任务接力和普通聊天有什么区别/);
+  const columns = guide.querySelectorAll(".rl-guide-comparison .rl-guide-column");
+  assert.deepEqual(columns.map(column => collectText(column.querySelector("h4"))), ["普通单会话", "任务接力"]);
+  assert.match(collectText(columns[0]), /同一对话：规划 → 实现 → 审查/);
+  assert.match(collectText(columns[1]), /规划 → 等你确认 → 实现 → 独立审查/);
+  assert.match(collectText(container), /选择接力流程与每步模型/, "shows workflow picker first");
+  assert.match(collectText(container), /写下这次要做的事并启动/, "shows goal and launch bar");
+  const execution = container.querySelector(".rl-execution-preview");
+  assert.ok(execution);
+  assert.match(collectText(execution.querySelector(".rl-execution-copy")), /本次.*对话/);
+  assert.match(collectText(execution.querySelector(".rl-stage-card .rl-stage-labels")), /新开独立对话|沿用当前对话/);
+  assert.ok(execution.querySelectorAll(".rl-stage-inline-select option").some(option => collectText(option).includes("Kimi K2")));
+  const advanced = container.querySelector(".rl-adv-toggle");
+  assert.ok(advanced);
+  assert.match(collectText(advanced), /自定义提示词、增删步骤与模板管理/);
+  assert.equal(advanced.getAttribute("aria-expanded"), "false");
+  assert.equal(container.querySelector(".rl-preview-box"), null, "hides raw template prompt preview while collapsed");
+  advanced.click();
+  const advancedOpen = container.querySelector(".rl-adv-toggle");
+  assert.equal(advancedOpen?.getAttribute("aria-expanded"), "true");
+  assert.ok(container.querySelector(".rl-adv-body .rl-preview-box"));
+  advancedOpen.click();
+  assert.equal(container.querySelector(".rl-adv-toggle")?.getAttribute("aria-expanded"), "false");
+  assert.equal(container.querySelector(".rl-preview-box"), null);
 
   if (typeof unmount === "function") unmount();
   for (const fn of cleanups) fn();
@@ -766,15 +798,36 @@ test("cockpit excludes foreground tools and prioritizes the longest stalled back
     stallMinutes: 2,
     rawSessions: [{ ...runningSession, phase: "running", updated_at: nowMs }],
     tasksById: new Map([["s1", [
-      { task_id: "foreground", status: "running", detached: false, description: "quick shell", started_at: nowMs - 3600_000 },
-      { task_id: "newer", status: "running", detached: true, description: "newer background", started_at: nowMs - 180_000 },
-      { task_id: "oldest", status: "running", detached: true, description: "oldest background", started_at: nowMs - 300_000 },
+      { task_id: "foreground", status: "running", detached: false, description: "quick shell", started_at: nowMs - 3600_000, last_output_at: nowMs - 3500_000 },
+      { task_id: "newer", status: "running", detached: true, description: "newer background", started_at: nowMs - 360_000, last_output_at: nowMs - 250_000 },
+      { task_id: "oldest", status: "running", detached: true, description: "oldest background", started_at: nowMs - 600_000, last_output_at: nowMs - 300_000 },
     ]]]),
   });
-  assert.equal(result.stalledOrError.length, 1);
-  assert.deepEqual(result.stalledOrError[0]?.stalledTasks?.map(task => task.taskId), ["oldest", "newer"]);
+  assert.equal(result.stalledOrError.length, 2);
+  assert.deepEqual(result.stalledOrError.map(item => item.stalledTasks?.map(task => task.taskId)), [["oldest"], ["newer"]]);
   assert.match(result.stalledOrError[0]?.reason, /oldest background/);
   assert.doesNotMatch(result.stalledOrError[0]?.reason, /quick shell/);
+});
+
+test("cockpit keeps a long detached task with only a start time in the running bucket", async t => {
+  const startedAt = 1_800_000_000_000 - 3600_000;
+  const task = { task_id: "slow", status: "running", detached: true, started_at: startedAt };
+  const result = cockpit.classifyCockpitSessions({
+    nowMs: startedAt + 3600_000,
+    rawSessions: [runningSession],
+    tasksById: new Map([["s1", [task]]]),
+  });
+  assert.equal(result.stalledOrError.length, 0);
+  assert.equal(result.suspected.length, 0);
+  const active = result.running[0]?.activeTasks[0];
+  assert.equal(active?.taskId, "slow");
+  assert.equal(active.level, "long_running");
+  assert.equal(active.confidence, "unobservable");
+  assert.equal(active.elapsedMs, 3600_000);
+
+  const h = await startSessionPlugin(t, cockpit, false, { tasks: () => ({ tasks: [task] }) });
+  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-running"));
+  assert.equal(h.panel.querySelector(".ekdp-ck-card.is-stalled"), null);
 });
 
 test("cockpit failed task refresh drops unconfirmed cache and recovers a confirmed detached task", async t => {
@@ -784,11 +837,11 @@ test("cockpit failed task refresh drops unconfirmed cache and recovers a confirm
       taskCalls += 1;
       if (taskCalls === 2) throw new Error("task snapshot unavailable");
       return {
-        tasks: [{ task_id: "old", status: "running", detached: true, started_at: Date.now() - 3600_000 }],
+        tasks: [{ task_id: "old", status: "running", detached: true, started_at: Date.now() - 3600_000, state_reason: "quota_exhausted" }],
       };
     },
   });
-  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a long-running detached task is stalled");
+  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a detached task with a confirmed quota failure is stalled");
   h.panel.querySelector('[title="刷新对话状态"]')!.click();
   await h.tick();
   assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-stalled"), "an unavailable snapshot must not preserve an old stalled task");
@@ -799,7 +852,7 @@ test("cockpit failed task refresh drops unconfirmed cache and recovers a confirm
 });
 
 test("cockpit drops a cached view task when both queries fail", async t => {
-  const old = { task_id: "old", status: "running", detached: true, started_at: 1_800_000_000_000 - 3600_000 };
+  const old = { task_id: "old", status: "running", detached: true, started_at: 1_800_000_000_000 - 3600_000, state_reason: "quota_exhausted" };
   let unavailable = false;
   const h = await startSessionPlugin(t, cockpit, false, {
     view: () => {
@@ -818,7 +871,7 @@ test("cockpit drops a cached view task when both queries fail", async t => {
 });
 
 test("cockpit clears a view task absent from a successful task snapshot", async t => {
-  const old = { task_id: "old", status: "running", detached: true, started_at: 1_800_000_000_000 - 3600_000 };
+  const old = { task_id: "old", status: "running", detached: true, started_at: 1_800_000_000_000 - 3600_000, state_reason: "quota_exhausted" };
   let taskSnapshot: unknown[] = [old];
   const h = await startSessionPlugin(t, cockpit, false, {
     view: () => ({ session: runningSession, tasks: [old] }),
@@ -831,7 +884,7 @@ test("cockpit clears a view task absent from a successful task snapshot", async 
   assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a successful task query controls snapshot membership");
 });
 
-test("cockpit only uses a fresh task event during a snapshot outage", async t => {
+test("cockpit keeps a confirmed task event through a snapshot outage until a newer task list event supersedes it", async t => {
   const h = await startSessionPlugin(t, cockpit, false, {
     view: () => { throw new Error("session snapshot unavailable"); },
     tasks: () => { throw new Error("task snapshot unavailable"); },
@@ -839,13 +892,22 @@ test("cockpit only uses a fresh task event during a snapshot outage", async t =>
   const emit = h.listeners.get("activity");
   assert.ok(emit);
   emit({ session_id: "s1", type: "task.updated", payload: {
-    taskId: "old", status: "running", detached: true, startedAt: Date.now() - 3600_000,
+    taskId: "old", status: "running", detached: true, startedAt: Date.now() - 3600_000, stateReason: "quota_exhausted",
   } });
   await h.tick();
   assert.ok(h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a new task event confirms the task");
   h.panel.querySelector('[title="刷新对话状态"]')!.click();
   await h.tick();
-  assert.ok(!h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a later failed refresh cannot reuse the same task event");
+  assert.ok(h.panel.querySelector(".ekdp-ck-card.is-stalled"), "a failed refresh leaves the latest event in effect");
+
+  emit({ session_id: "s1", type: "task.list", payload: { tasks: [] } });
+  await h.tick();
+  assert.equal(h.panel.querySelector(".ekdp-ck-card.is-stalled"), null, "the newer task list supersedes the old event");
+  const viewCallsBeforeRefresh = h.viewCalls.length;
+  h.panel.querySelector('[title="刷新对话状态"]')!.click();
+  await h.tick();
+  assert.ok(h.viewCalls.length > viewCallsBeforeRefresh);
+  assert.equal(h.panel.querySelector(".ekdp-ck-card.is-stalled"), null, "another failed refresh cannot resurrect the superseded event");
 });
 
 test("cockpit preserves detached state and task age when later sources omit fields", () => {
@@ -855,17 +917,21 @@ test("cockpit preserves detached state and task age when later sources omit fiel
     stallMinutes: 2,
     rawSessions: [{ ...runningSession, phase: "running", updated_at: nowMs }],
     viewsById: new Map([["s1", { tasks: [
-      { task_id: "foreground", status: "running", detached: false, started_at: nowMs - 3600_000 },
-      { task_id: "oldest", status: "running", detached: true, started_at: nowMs - 300_000 },
-      { task_id: "newer", status: "running", detached: true, started_at: nowMs - 180_000 },
+      { task_id: "foreground", status: "running", detached: false, started_at: nowMs - 3600_000, last_output_at: nowMs - 3500_000 },
+      { task_id: "oldest", status: "running", detached: true, started_at: nowMs - 600_000, last_output_at: nowMs - 300_000 },
+      { task_id: "newer", status: "running", detached: true, started_at: nowMs - 360_000, last_output_at: nowMs - 250_000 },
     ] }]]),
     tasksById: new Map([["s1", [
       { task_id: "foreground", status: "running" },
-      { task_id: "newer", status: "running", started_at: nowMs - 180_000 },
+      { task_id: "newer", status: "running", started_at: nowMs - 360_000 },
       { task_id: "oldest", status: "running" },
     ]]]),
   });
-  assert.deepEqual(result.stalledOrError[0]?.stalledTasks?.map(task => task.taskId), ["oldest", "newer"]);
+  const tasks = result.stalledOrError.flatMap(item => item.stalledTasks ?? []);
+  assert.deepEqual(tasks.map(task => [task.taskId, task.startedAtMs]), [
+    ["oldest", nowMs - 600_000],
+    ["newer", nowMs - 360_000],
+  ]);
 });
 
 test("guard ignores explicit foreground shell tasks but retains detached and legacy tasks", async () => {
@@ -911,6 +977,7 @@ test("relay runs two stages through the real launch control and persists complet
     }],
   ]);
   const sessions = new Map<string, { text: string; index: number }>();
+  const sent: Array<{ sessionId: string; text: string }> = [];
   let renderMain: ((el: FakeElement) => (() => void) | void) | null = null;
   let openMain: (() => void) | null = null;
   const cleanups: Array<() => void> = [];
@@ -929,7 +996,9 @@ test("relay runs two stages through the real launch control and persists complet
           const id = String(input.id);
           const prior = sessions.get(id);
           const index = (prior?.index ?? 0) + 1;
-          sessions.set(id, { text: String(input.text), index });
+          const text = String(input.text);
+          sent.push({ sessionId: id, text });
+          sessions.set(id, { text, index });
           return { sessionId: id, turnId: `turn-${index}` };
         }
         if (method === "sessions.wait") return { session: { id: String(input.id), status: "idle" } };
@@ -976,12 +1045,41 @@ test("relay runs two stages through the real launch control and persists complet
     if (index?.[0]?.status === "completed") break;
     await setImmediate();
   }
-  const index = storage.get("relay:history:index:v1") as Array<{ id: string; status: string }> | undefined;
-  assert.equal(index?.[0]?.status, "completed");
-  assert.equal(sessions.get("s1")?.index, 2);
-  const detail = storage.get(`relay:run:${index![0]!.id}`) as { stages: Array<{ status: string; outputSummary: string }> };
-  assert.deepEqual(detail.stages.map(stage => stage.status), ["completed", "completed"]);
-  assert.match(detail.stages[1]!.outputSummary, /stage 2 complete/);
+  const index = storage.get("relay:history:index:v1") as Array<{ id: string; status: string; stageCount: number; completedCount: number }> | undefined;
+  assert.equal(index?.length, 1);
+  const [summary] = index;
+  assert.equal(summary.status, "completed");
+  assert.equal(summary.stageCount, 2);
+  assert.equal(summary.completedCount, 2);
+  assert.deepEqual(sent.map(message => message.sessionId), ["s1", "s1"]);
+  assert.match(sent[0]!.text, /First: Verify a two-stage relay/);
+  assert.match(sent[1]!.text, /Second:[\s\S]*stage 1 complete/);
+
+  type StageSummary = { id: string; status: string; sessionId: string; trackedTurnId: string };
+  type StageDetail = StageSummary & { sentPrompt: string; outputSummary: string };
+  const runKey = `relay:run:${summary.id}`;
+  const meta = storage.get(`${runKey}:meta`) as { id: string; status: string; stages: StageSummary[]; stageSlots: number[] } | undefined;
+  assert.ok(meta, "stores run metadata in its own key");
+  assert.equal(meta.id, summary.id);
+  assert.equal(meta.status, "completed");
+  assert.equal(meta.stages.length, 2);
+  assert.equal(meta.stageSlots.length, 2);
+  for (const [i, stageSummary] of meta.stages.entries()) {
+    const slot = meta.stageSlots[i];
+    assert.ok(slot === 0 || slot === 1);
+    const shard = storage.get(`${runKey}:stage:${i}${slot === 1 ? ":alternate" : ""}`) as StageDetail | undefined;
+    assert.ok(shard, `stage ${i + 1} has a committed detail shard`);
+    assert.equal(shard.id, stageSummary.id);
+    assert.equal(shard.status, "completed");
+    assert.equal(shard.status, stageSummary.status);
+    assert.equal(shard.sessionId, "s1");
+    assert.equal(shard.sessionId, stageSummary.sessionId);
+    assert.equal(shard.trackedTurnId, `turn-${i + 1}`);
+    assert.equal(shard.trackedTurnId, stageSummary.trackedTurnId);
+    assert.equal(shard.sentPrompt, sent[i]!.text);
+    assert.match(shard.outputSummary, new RegExp(`stage ${i + 1} complete`));
+  }
+  assert.equal(storage.has(runKey), false, "new runs do not write the legacy single key");
 });
 
 

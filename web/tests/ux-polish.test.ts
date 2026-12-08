@@ -167,9 +167,19 @@ test("pluginCatalog: describeOfficialCatalogItem removes signature jargon and re
   assert.equal(blocked.blocked, true);
   assert.equal(blocked.blockedReason, "版本过低");
 
-  const meta = resolveExtensionMeta("kimicode-plus.kct", { entryHint: "  自定义思考块  " });
+  const meta = resolveExtensionMeta("kimicode-plus.kct", {
+    entryHint: "  自定义思考块  ",
+    description: "  来自清单的实时说明  ",
+  });
   assert.equal(meta.displayName, "思考翻译");
   assert.equal(meta.entryHint, "自定义思考块");
+  assert.equal(meta.shortDescription, "来自清单的实时说明");
+
+  const passMeta = resolveExtensionMeta("kimicode-plus.pass");
+  assert.match(passMeta.shortDescription, /测试与构建仍需确认/);
+  assert.doesNotMatch(passMeta.shortDescription, /跑测试不用一直点允许/);
+  assert.match(resolveExtensionMeta("kimicode-plus.cockpit").shortDescription, /悬浮小窗/);
+  assert.match(resolveExtensionMeta("kimicode-plus.guard").shortDescription, /后台体检/);
 
   const cold = collectOfficialCatalogItems(
     { "kimicode-plus.planner": makeUpdateItem("kimicode-plus.planner") },

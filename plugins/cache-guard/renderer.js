@@ -1,26 +1,16 @@
-const PLUGIN_ID = "kimicode-plus.cache-guard";
-const COMMAND_SESSION_MENU = "kimicode-plus.cache-guard.sessionMenu";
-const STYLE_ATTR = "data-ekdp-cg-style";
-const STYLE_VALUE = "renderer";
-const CACHE_NOT_REPORTED = "NOT_REPORTED";
+/* 由 plugins/cache-guard-src/build/bundle.mjs 生成 */
 
-const DEFAULT_POLICY = Object.freeze({
-  keepAlive: { enabled: false, minutes: 25 },
-  idleKeepAlive: { enabled: false, defaultCount: 2, minQuotaPercent: 10 },
-  compaction: { enabled: false, idleMinutes: 25, contextThreshold: 60 },
-  recovery: { enabled: false, intervalSeconds: 60, entries: [] },
-});
-
-const RECOVERY_STATUS = {
+// plugins/cache-guard-src/src/model/formatters.js
+var CACHE_NOT_REPORTED = "NOT_REPORTED";
+var RECOVERY_STATUS = {
   WATCHING: { label: "已监听", tone: "info" },
   WAITING: { label: "等待额度恢复", tone: "warning" },
   PAUSED: { label: "等待会话可操作", tone: "neutral" },
   BLOCKED: { label: "已被预算或权限阻止", tone: "danger" },
   ERROR: { label: "检查失败", tone: "danger" },
-  UNKNOWN: { label: "结果未知", tone: "neutral" },
+  UNKNOWN: { label: "结果未知", tone: "neutral" }
 };
-
-const RECEIPT_STATE = {
+var RECEIPT_STATE = {
   sent: { label: "已发送", tone: "warning" },
   hit: { label: "命中", tone: "success" },
   miss: { label: "未命中", tone: "danger" },
@@ -31,315 +21,52 @@ const RECEIPT_STATE = {
   failed: { label: "发送失败", tone: "danger" },
   cancelled: { label: "已取消", tone: "neutral" },
   skipped: { label: "未发送", tone: "neutral" },
-  unknown: { label: "结果未知", tone: "neutral" },
+  unknown: { label: "结果未知", tone: "neutral" }
 };
-
-const KIND_LABEL = {
+var KIND_LABEL = {
   keepalive: "后台保活",
   idle_keepalive: "缓存保活",
   compaction: "压缩",
-  recovery: "额度恢复",
+  recovery: "额度恢复"
 };
-
-const HISTORY_RANGES = ["24h", "7d", "30d"];
-
-const STYLES = `
-.ekdp-cg-root {
-  container-type: inline-size; display: flex; flex-direction: column; gap: 16px; min-width: 0;
-  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.5;
-  box-sizing: border-box;
-}
-.ekdp-cg-root *, .ekdp-cg-root *::before, .ekdp-cg-root *::after, .ekdp-cg-popover *, .ekdp-cg-popover *::before, .ekdp-cg-popover *::after {
-  box-sizing: border-box;
-}
-.ekdp-cg-header { display: flex; align-items: flex-start; gap: 12px; }
-.ekdp-cg-header-copy { gap: 2px; min-width: 0; }
-.ekdp-cg-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--ekdp-text); letter-spacing: -0.01em; }
-.ekdp-cg-subtitle { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); }
-.ekdp-cg-header-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
-.ekdp-cg-banner {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 12px;
-  border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary);
-  font-size: 12px; line-height: 1.5;
-}
-.ekdp-cg-banner--error {
-  border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent);
-  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger);
-}
-.ekdp-cg-banner--warning {
-  border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent);
-  background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-text);
-}
-.ekdp-cg-banner--info {
-  border-color: color-mix(in srgb, var(--ekdp-accent) 32%, transparent);
-  background: color-mix(in srgb, var(--ekdp-accent) 8%, transparent); color: var(--ekdp-text);
-}
-.ekdp-cg-banner-stack { display: flex; flex-direction: column; gap: 8px; }
-.ekdp-cg-banner-copy { gap: 2px; min-width: 0; }
-.ekdp-cg-banner-copy strong { font-weight: 600; }
-.ekdp-cg-section { gap: 8px; min-width: 0; }
-.ekdp-cg-section-head { gap: 10px; padding: 0 2px; }
-.ekdp-cg-section-meta { gap: 2px; min-width: 0; }
-.ekdp-cg-section-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text-secondary); }
-.ekdp-cg-section-hint { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); }
-.ekdp-cg-card.ekdp-p-card { overflow: hidden; padding: 0; }
-.ekdp-cg-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--ekdp-line); }
-.ekdp-cg-kpis:last-child { border-bottom: 0; }
-.ekdp-cg-kpi { gap: 4px; min-width: 0; padding: 13px 14px; border-left: 1px solid var(--ekdp-line); }
-.ekdp-cg-kpi:first-child { border-left: 0; }
-.ekdp-cg-kpi-label { font-size: 11.5px; color: var(--ekdp-text-muted); }
-.ekdp-cg-kpi-value {
-  font-size: 20px; font-weight: 600; line-height: 1.2; letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums; color: var(--ekdp-text); gap: 6px;
-}
-.ekdp-cg-kpi-note {
-  font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
-}
-.ekdp-cg-row { gap: 12px; min-height: 50px; padding: 11px 14px; border-top: 1px solid var(--ekdp-line); }
-.ekdp-cg-row:first-child { border-top: 0; }
-.ekdp-cg-row.is-stacked { flex-direction: column; align-items: stretch; gap: 10px; }
-.ekdp-cg-row.is-sub { background: color-mix(in srgb, var(--ekdp-bg-secondary) 52%, transparent); }
-.ekdp-cg-row-label { gap: 2px; min-width: 0; flex: 1 1 auto; }
-.ekdp-cg-row-label strong { font-size: 13px; font-weight: 500; color: var(--ekdp-text); }
-.ekdp-cg-row-label small { font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.45; overflow-wrap: anywhere; }
-.ekdp-cg-row-control { display: inline-flex; align-items: center; gap: 8px; flex: none; }
-.ekdp-cg-num-wrap { align-items: flex-end; gap: 4px; flex: none; }
-.ekdp-cg-num-group { display: inline-flex; align-items: center; gap: 6px; }
-.ekdp-cg-num-group .ekdp-kit-input { width: 78px; height: 30px; text-align: right; font-variant-numeric: tabular-nums; }
-.ekdp-cg-num-group .ekdp-kit-input.is-invalid { border-color: var(--ekdp-danger); }
-.ekdp-cg-unit { font-size: 12px; color: var(--ekdp-text-muted); }
-.ekdp-cg-field-issue { font-size: 11px; color: var(--ekdp-danger); max-width: 240px; text-align: right; }
-.ekdp-cg-note {
-  margin: 0; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); font-size: 11.5px;
-  color: var(--ekdp-text-muted); line-height: 1.5;
-}
-.ekdp-cg-note:first-child { border-top: 0; }
-.ekdp-cg-models { padding: 6px 14px 10px; border-top: 1px solid var(--ekdp-line); gap: 6px; }
-.ekdp-cg-model-row {
-  display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(60px, 0.8fr) auto auto; align-items: center;
-  gap: 10px; font-size: 12px; font-variant-numeric: tabular-nums;
-}
-.ekdp-cg-model-name {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ekdp-text-secondary);
-  font-family: var(--ekdp-font-mono); font-size: 11.5px;
-}
-.ekdp-cg-meter { height: 6px; border-radius: 999px; background: var(--ekdp-hover); overflow: hidden; }
-.ekdp-cg-meter-fill { display: block; height: 100%; border-radius: 999px; background: var(--ekdp-accent); }
-.ekdp-cg-model-rate { color: var(--ekdp-text); font-weight: 500; min-width: 52px; text-align: right; }
-.ekdp-cg-model-speed { color: var(--ekdp-text-muted); min-width: 72px; text-align: right; }
-.ekdp-cg-segmented {
-  display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--ekdp-line); border-radius: 8px;
-  background: var(--ekdp-bg-secondary); gap: 2px;
-}
-.ekdp-cg-seg-btn { min-width: 44px; min-height: 24px; padding: 0 9px; border-radius: 6px; font-size: 11.5px; }
-.ekdp-cg-spark-wrap { padding: 4px 14px 12px; gap: 10px; }
-.ekdp-cg-spark {
-  display: flex; align-items: flex-end; gap: 3px; height: 80px; padding: 6px 0 4px;
-  border-bottom: 1px solid var(--ekdp-line);
-}
-.ekdp-cg-spark-col { flex: 1 1 0; min-width: 3px; max-width: 22px; height: 100%; display: flex; align-items: flex-end; }
-.ekdp-cg-spark-bar {
-  width: 100%; min-height: 2px; border-radius: 3px 3px 0 0;
-  background: color-mix(in srgb, var(--ekdp-accent) 26%, var(--ekdp-line)); display: flex; flex-direction: column;
-  justify-content: flex-end; overflow: hidden; transition: opacity 120ms ease;
-}
-.ekdp-cg-spark-bar.is-empty { background: var(--ekdp-line); opacity: 0.4; }
-.ekdp-cg-spark-hit { width: 100%; background: var(--ekdp-accent); border-radius: 2px 2px 0 0; }
-.ekdp-cg-spark-bar:hover { opacity: 0.92; }
-.ekdp-cg-spark-legend { gap: 8px 16px; font-size: 11.5px; color: var(--ekdp-text-muted); }
-.ekdp-cg-legend-items { display: inline-flex; align-items: center; gap: 12px; }
-.ekdp-cg-legend-dot {
-  display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle;
-}
-.ekdp-cg-legend-dot.is-hit { background: var(--ekdp-accent); }
-.ekdp-cg-legend-dot.is-other { background: color-mix(in srgb, var(--ekdp-accent) 26%, var(--ekdp-line)); }
-.ekdp-cg-totals {
-  display: flex; gap: 6px 16px; font-size: 12px; color: var(--ekdp-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-.ekdp-cg-totals strong { color: var(--ekdp-text); font-weight: 600; }
-.ekdp-cg-retention-head { gap: 10px; }
-.ekdp-cg-retention-select { min-width: 170px; max-width: 260px; }
-.ekdp-cg-retention-select .ekdp-kit-select { height: 28px; font-size: 12px; }
-.ekdp-cg-retention-list { gap: 7px; }
-.ekdp-cg-retention-row {
-  display: grid; grid-template-columns: 88px minmax(0, 1fr) 116px; align-items: center; gap: 10px;
-  font-size: 12px; font-variant-numeric: tabular-nums;
-}
-.ekdp-cg-retention-label { color: var(--ekdp-text-secondary); }
-.ekdp-cg-retention-val { color: var(--ekdp-text-muted); font-size: 11.5px; text-align: right; }
-.ekdp-cg-table-head, .ekdp-cg-table-row {
-  display: grid; grid-template-columns: minmax(0, 1.8fr) 74px 86px auto auto; align-items: center; gap: 10px;
-  padding: 9px 14px;
-}
-.ekdp-cg-table-head {
-  font-size: 11.5px; color: var(--ekdp-text-muted);
-  background: color-mix(in srgb, var(--ekdp-bg-secondary) 65%, transparent);
-  border-bottom: 1px solid var(--ekdp-line);
-}
-.ekdp-cg-table-row { border-top: 1px solid var(--ekdp-line); font-size: 12px; }
-.ekdp-cg-table-head + .ekdp-cg-table-row { border-top: 0; }
-.ekdp-cg-cell-main { gap: 2px; min-width: 0; }
-.ekdp-cg-cell-main strong {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500;
-  color: var(--ekdp-text);
-}
-.ekdp-cg-cell-main small {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ekdp-text-muted);
-  font-family: var(--ekdp-font-mono);
-}
-.ekdp-cg-cell-num { font-variant-numeric: tabular-nums; color: var(--ekdp-text); }
-.ekdp-cg-cell-idle { font-variant-numeric: tabular-nums; color: var(--ekdp-text-muted); }
-.ekdp-cg-recovery-entry { gap: 12px; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); }
-.ekdp-cg-recovery-entry:first-child { border-top: 0; }
-.ekdp-cg-recovery-main { gap: 3px; min-width: 0; flex: 1 1 auto; }
-.ekdp-cg-recovery-title-line { gap: 6px; }
-.ekdp-cg-recovery-title-line strong { font-size: 12.5px; font-weight: 500; color: var(--ekdp-text); }
-.ekdp-cg-recovery-meta { font-size: 11.5px; color: var(--ekdp-text-muted); overflow-wrap: anywhere; }
-.ekdp-cg-recovery-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
-.ekdp-cg-receipt {
-  display: grid; grid-template-columns: auto 62px minmax(88px, 148px) minmax(0, 1fr) auto; align-items: center;
-  gap: 10px; padding: 9px 14px; border-top: 1px solid var(--ekdp-line); font-size: 12px;
-}
-.ekdp-cg-receipt:first-child { border-top: 0; }
-.ekdp-cg-receipt-kind { color: var(--ekdp-text-muted); font-size: 11.5px; }
-.ekdp-cg-receipt-session { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ekdp-text-secondary); }
-.ekdp-cg-receipt-note { color: var(--ekdp-text-muted); line-height: 1.45; overflow-wrap: anywhere; }
-.ekdp-cg-receipt-time { color: var(--ekdp-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ekdp-cg-status-toast {
-  margin: 0; padding: 8px 12px; border-radius: var(--ekdp-radius-md); background: var(--ekdp-hover);
-  color: var(--ekdp-text-secondary); font-size: 12px;
-}
-.ekdp-cg-empty-box { padding: 10px 14px; }
-/* Composer toolbar pill */
-.ekdp-cg-pill {
-  display: inline-flex; align-items: center; gap: 5px; height: 26px; max-width: 196px; padding: 0 9px;
-  border: 1px solid var(--ekdp-line); border-radius: 999px; background: var(--ekdp-surface);
-  color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500;
-  line-height: 1; cursor: pointer; white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-.ekdp-cg-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
-.ekdp-cg-pill:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }
-.ekdp-cg-pill.is-ok, .ekdp-cg-pill.is-active {
-  border-color: color-mix(in srgb, var(--ekdp-success) 40%, var(--ekdp-line)); color: var(--ekdp-text);
-}
-.ekdp-cg-pill.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 45%, var(--ekdp-line)); color: var(--ekdp-text); }
-.ekdp-cg-pill.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, var(--ekdp-line)); color: var(--ekdp-danger); }
-.ekdp-cg-pill-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; opacity: 0.45; flex: none; }
-.ekdp-cg-pill.is-ok .ekdp-cg-pill-dot, .ekdp-cg-pill.is-active .ekdp-cg-pill-dot { background: var(--ekdp-success); opacity: 1; }
-.ekdp-cg-pill.is-warn .ekdp-cg-pill-dot { background: var(--ekdp-warning); opacity: 1; }
-.ekdp-cg-pill.is-error .ekdp-cg-pill-dot { background: var(--ekdp-danger); opacity: 1; }
-.ekdp-cg-pill-text { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-/* Floating session keepalive popover */
-.ekdp-cg-popover {
-  position: fixed; z-index: 9310; width: 296px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto;
-  padding: 8px; border-radius: 12px; border: 1px solid var(--ekdp-line);
-  background: var(--color-menu-bg, var(--ekdp-surface-elevated)); -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px); box-shadow: var(--ekdp-shadow-md); color: var(--ekdp-text);
-  font-family: var(--ekdp-font-ui); font-size: 12.5px; line-height: 1.45; gap: 6px; outline: none;
-  -webkit-app-region: no-drag;
-}
-.ekdp-cg-pop-head { gap: 8px; padding: 2px 6px 8px; border-bottom: 1px solid var(--ekdp-line); }
-.ekdp-cg-pop-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.ekdp-cg-pop-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }
-.ekdp-cg-pop-close {
-  width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
-  color: var(--ekdp-text-muted); cursor: pointer; display: inline-flex; align-items: center;
-  justify-content: center; font-size: 15px; line-height: 1;
-}
-.ekdp-cg-pop-close:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }
-.ekdp-cg-pop-options { gap: 2px; }
-.ekdp-cg-pop-item {
-  gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 7px; background: transparent;
-  color: var(--ekdp-text); font: inherit; text-align: left; cursor: pointer; transition: background 120ms ease;
-}
-.ekdp-cg-pop-item:hover:not(:disabled) { background: var(--ekdp-hover); }
-.ekdp-cg-pop-item[aria-pressed="true"] { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); font-weight: 500; }
-.ekdp-cg-pop-item:disabled { opacity: 0.55; cursor: not-allowed; }
-.ekdp-cg-pop-item small { color: var(--ekdp-text-muted); font-size: 11.5px; font-weight: 400; }
-.ekdp-cg-pop-item:focus-visible, .ekdp-cg-pop-close:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -1px; }
-.ekdp-cg-pop-form { gap: 6px; padding: 6px 8px 4px; }
-.ekdp-cg-pop-form label { font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; }
-.ekdp-cg-pop-form .ekdp-kit-input { height: 28px; flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; }
-.ekdp-cg-pop-footer {
-  gap: 5px; padding: 8px 6px 2px; border-top: 1px solid var(--ekdp-line); font-size: 11.5px;
-  color: var(--ekdp-text-muted);
-}
-.ekdp-cg-pop-metrics { display: grid; gap: 4px; margin: 0; }
-.ekdp-cg-pop-meta-row { display: flex; align-items: baseline; gap: 8px; }
-.ekdp-cg-pop-meta-row dt { margin: 0; color: var(--ekdp-text-muted); }
-.ekdp-cg-pop-meta-row dd {
-  margin: 0; color: var(--ekdp-text); font-weight: 500; font-variant-numeric: tabular-nums; text-align: right;
-}
-.ekdp-cg-pop-note { margin: 0; font-size: 11px; color: var(--ekdp-text-muted); line-height: 1.45; }
-.ekdp-cg-pop-note strong { color: var(--ekdp-text); font-weight: 500; }
-.ekdp-cg-pop-error { margin: 2px 6px 0; color: var(--ekdp-danger); font-size: 11.5px; }
-@container (max-width: 560px) {
-  .ekdp-cg-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ekdp-cg-kpi:nth-child(3) { border-left: 0; }
-  .ekdp-cg-kpi:nth-child(n + 3) { border-top: 1px solid var(--ekdp-line); }
-  .ekdp-cg-table-head { display: none; }
-  .ekdp-cg-table-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
-  .ekdp-cg-receipt { grid-template-columns: auto minmax(0, 1fr); }
-  .ekdp-cg-receipt-note, .ekdp-cg-receipt-time { grid-column: 1 / -1; }
-  .ekdp-cg-model-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .ekdp-cg-model-row .ekdp-cg-meter { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ekdp-cg-pill, .ekdp-cg-pop-item, .ekdp-cg-spark-bar { transition: none; }
-}
-`;
-
-function createNode(doc, tag, className, text) {
-  const node = doc.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
+var HISTORY_RANGES = ["24h", "7d", "30d"];
 function errorText(cause) {
   if (!cause) return "操作失败，请稍后重试。";
   if (typeof cause === "string") return cause;
   if (typeof cause.message === "string" && cause.message.trim()) return cause.message.trim();
   return String(cause);
 }
-
 function hitRateLabel(totals) {
   if (!totals) return "--";
   if (totals.reported === CACHE_NOT_REPORTED) return "未上报";
-  if (totals.hitRate === null || totals.hitRate === undefined || !Number.isFinite(Number(totals.hitRate))) {
+  if (totals.hitRate === null || totals.hitRate === void 0 || !Number.isFinite(Number(totals.hitRate))) {
     return "--";
   }
   return `${(Number(totals.hitRate) * 100).toFixed(1)}%`;
 }
-
 function tokenLabel(value) {
-  if (value === null || value === undefined || !Number.isFinite(Number(value)) || Number(value) < 0) {
+  if (value === null || value === void 0 || !Number.isFinite(Number(value)) || Number(value) < 0) {
     return "--";
   }
   const n = Number(value);
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
   return String(Math.round(n));
 }
-
 function idleLabel(minutes) {
-  if (minutes === null || minutes === undefined || !Number.isFinite(Number(minutes))) return "尚无请求";
+  if (minutes === null || minutes === void 0 || !Number.isFinite(Number(minutes))) return "尚无请求";
   const m = Number(minutes);
   if (m < 1) return "不到 1 分钟";
   if (m < 60) return `${Math.round(m)} 分钟`;
   const hours = m / 60;
   return hours < 48 ? `${hours.toFixed(1)} 小时` : `${Math.round(hours / 24)} 天`;
 }
-
 function speedLabel(speed) {
-  if (!speed || speed.tokensPerSecond === undefined || speed.tokensPerSecond === null || !Number.isFinite(Number(speed.tokensPerSecond))) {
+  if (!speed || speed.tokensPerSecond === void 0 || speed.tokensPerSecond === null || !Number.isFinite(Number(speed.tokensPerSecond))) {
     return "--";
   }
   return `${Number(speed.tokensPerSecond).toFixed(1)} tok/s`;
 }
-
 function formatShortTime(iso) {
   if (!iso) return "";
   const date = new Date(iso);
@@ -350,7 +77,77 @@ function formatShortTime(iso) {
     return "";
   }
 }
+function mapKeepAliveToneToBadgeTone(statusTone) {
+  if (statusTone === "ok" || statusTone === "active") return "success";
+  if (statusTone === "warn") return "warning";
+  if (statusTone === "error") return "danger";
+  return "neutral";
+}
+function summarizePill(sessionId, view, loading) {
+  if (!sessionId) {
+    return { text: "缓存保活", tone: "muted", title: "缓存保活：当前未打开会话" };
+  }
+  if (loading && !view) {
+    return { text: "保活…", tone: "muted", title: "正在读取当前会话缓存保活状态" };
+  }
+  if (!view) {
+    return { text: "缓存保活", tone: "muted", title: "点击管理当前会话缓存保活策略" };
+  }
+  const modeLabel = view.mode === "off" ? "已关闭" : view.mode === "count" ? `指定 ${view.targetCount} 次` : `跟随全局（${view.globalEnabled ? `${view.globalCount} 次` : "全局关闭"}）`;
+  let text = "保活";
+  if (view.mode === "off") {
+    text = "保活 · 关";
+  } else if (view.inFlight) {
+    text = "保活中…";
+  } else if (view.effectiveEnabled) {
+    const used = Number.isFinite(Number(view.usedCount)) ? Number(view.usedCount) : 0;
+    const limit = Number.isFinite(Number(view.effectiveLimit)) ? Number(view.effectiveLimit) : 0;
+    text = view.state === "stopped" ? `保活 · 已停 (${used}/${limit})` : `保活 ${used}/${limit}`;
+  } else if (view.mode === "count" && !view.globalEnabled) {
+    text = "保活（未开总开关）";
+  } else {
+    text = `保活 · ${view.statusLabel || "未启用"}`;
+  }
+  const tipParts = [`当前会话缓存保活：${view.statusLabel || "未启用"}`, `模式：${modeLabel}`];
+  if (view.effectiveEnabled) {
+    tipParts.push(`已用 ${view.usedCount}/${view.effectiveLimit} 次`);
+    if (view.policy?.intervalMinutes > 0) {
+      tipParts.push(`间隔 ${view.policy.intervalMinutes} 分钟`);
+    }
+    if (view.estimatedTokens > 0) {
+      tipParts.push(`估算 ${tokenLabel(view.estimatedTokens)} Token/次`);
+    }
+  }
+  if (view.stoppedDetail) tipParts.push(view.stoppedDetail);
+  else if (view.lastNote) tipParts.push(view.lastNote);
+  return {
+    text,
+    tone: view.statusTone || "muted",
+    title: tipParts.join(" · ")
+  };
+}
+function visiblePercent(ratio, minimum = 2) {
+  const value = Number(ratio);
+  return Number.isFinite(value) && value > 0 ? Math.min(100, Math.max(minimum, value * 100)) : 0;
+}
+function receiptUsage(receipt) {
+  const usage = [];
+  if (Number.isFinite(receipt.spentTokens)) usage.push(`消耗 ${tokenLabel(receipt.spentTokens)} Token`);
+  if (Number.isFinite(receipt.savedTokens)) usage.push(`节省 ${tokenLabel(receipt.savedTokens)} Token`);
+  if (usage.length === 0 && receipt.kind === "idle_keepalive") {
+    if (receipt.state === "hit" || receipt.state === "verified") usage.push("已复用缓存，节省量未上报");
+    else if (receipt.state === "miss" || receipt.state === "invalid") usage.push("未复用缓存，用量未单独上报");
+  }
+  return usage.join(" · ");
+}
 
+// plugins/cache-guard-src/src/model/policy.js
+var DEFAULT_POLICY = Object.freeze({
+  keepAlive: { enabled: false, minutes: 25 },
+  idleKeepAlive: { enabled: false, defaultCount: 2, minQuotaPercent: 10 },
+  compaction: { enabled: false, idleMinutes: 25, contextThreshold: 60 },
+  recovery: { enabled: false, intervalSeconds: 60, entries: [] }
+});
 function parseIntInRange(text, min, max) {
   const trimmed = String(text ?? "").trim();
   if (!/^-?\d+$/.test(trimmed)) return null;
@@ -358,7 +155,6 @@ function parseIntInRange(text, min, max) {
   if (!Number.isInteger(parsed) || parsed < min || parsed > max) return null;
   return parsed;
 }
-
 function normalizePolicy(raw, base = DEFAULT_POLICY) {
   const src = raw && typeof raw === "object" ? raw : {};
   const keepAlive = src.keepAlive && typeof src.keepAlive === "object" ? src.keepAlive : {};
@@ -368,36 +164,25 @@ function normalizePolicy(raw, base = DEFAULT_POLICY) {
   return {
     keepAlive: {
       enabled: keepAlive.enabled ?? base.keepAlive.enabled,
-      minutes: Number.isFinite(Number(keepAlive.minutes)) ? Number(keepAlive.minutes) : base.keepAlive.minutes,
+      minutes: Number.isFinite(Number(keepAlive.minutes)) ? Number(keepAlive.minutes) : base.keepAlive.minutes
     },
     idleKeepAlive: {
       enabled: idleKeepAlive.enabled ?? base.idleKeepAlive.enabled,
-      defaultCount: Number.isFinite(Number(idleKeepAlive.defaultCount))
-        ? Number(idleKeepAlive.defaultCount)
-        : base.idleKeepAlive.defaultCount,
-      minQuotaPercent: Number.isFinite(Number(idleKeepAlive.minQuotaPercent))
-        ? Number(idleKeepAlive.minQuotaPercent)
-        : base.idleKeepAlive.minQuotaPercent,
+      defaultCount: Number.isFinite(Number(idleKeepAlive.defaultCount)) ? Number(idleKeepAlive.defaultCount) : base.idleKeepAlive.defaultCount,
+      minQuotaPercent: Number.isFinite(Number(idleKeepAlive.minQuotaPercent)) ? Number(idleKeepAlive.minQuotaPercent) : base.idleKeepAlive.minQuotaPercent
     },
     compaction: {
       enabled: compaction.enabled ?? base.compaction.enabled,
-      idleMinutes: Number.isFinite(Number(compaction.idleMinutes))
-        ? Number(compaction.idleMinutes)
-        : base.compaction.idleMinutes,
-      contextThreshold: Number.isFinite(Number(compaction.contextThreshold))
-        ? Number(compaction.contextThreshold)
-        : base.compaction.contextThreshold,
+      idleMinutes: Number.isFinite(Number(compaction.idleMinutes)) ? Number(compaction.idleMinutes) : base.compaction.idleMinutes,
+      contextThreshold: Number.isFinite(Number(compaction.contextThreshold)) ? Number(compaction.contextThreshold) : base.compaction.contextThreshold
     },
     recovery: {
       enabled: recovery.enabled ?? base.recovery.enabled,
-      intervalSeconds: Number.isFinite(Number(recovery.intervalSeconds))
-        ? Number(recovery.intervalSeconds)
-        : base.recovery.intervalSeconds,
-      entries: Array.isArray(recovery.entries) ? recovery.entries.slice() : base.recovery.entries.slice(),
-    },
+      intervalSeconds: Number.isFinite(Number(recovery.intervalSeconds)) ? Number(recovery.intervalSeconds) : base.recovery.intervalSeconds,
+      entries: Array.isArray(recovery.entries) ? recovery.entries.slice() : base.recovery.entries.slice()
+    }
   };
 }
-
 function parseRecoveryEntryTarget(entry) {
   const rawId = String(entry?.id ?? "");
   const kind = entry?.kind === "planner" ? "planner" : "session";
@@ -405,7 +190,97 @@ function parseRecoveryEntryTarget(entry) {
   const id = rawId.startsWith(prefix) ? rawId.slice(prefix.length) : rawId;
   return { id, kind };
 }
+function isPolicyEvent(event) {
+  return event && typeof event === "object" && ("idleKeepAlive" in event || "keepAlive" in event);
+}
 
+// plugins/cache-guard-src/src/services/metrics.js
+function coreRequest(ctx, action, params, signal) {
+  return Promise.resolve().then(() => {
+    if (signal?.aborted) throw signal.reason;
+    return ctx.core.request(action, params, signal ? { signal } : void 0);
+  });
+}
+async function timedRead(ctx, action, params, signal) {
+  const timeout = setTimeout(() => signal.abort(new Error("读取超时，请重试。")), 12e3);
+  let onAbort;
+  try {
+    return await Promise.race([
+      coreRequest(ctx, action, params, signal.signal),
+      new Promise((_, reject) => {
+        onAbort = () => reject(signal.signal.reason);
+        if (signal.signal.aborted) onAbort();
+        else signal.signal.addEventListener("abort", onAbort, { once: true });
+      })
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    signal.signal.removeEventListener("abort", onAbort);
+  }
+}
+var readings = {
+  summary: { action: "cache.summary", delay: 350, label: "缓存概览" },
+  sessions: { action: "cache.sessions", params: { limit: 20 }, delay: 750, label: "会话缓存" },
+  history: { action: "cache.history", delay: 1200, label: "用量趋势" },
+  retention: { action: "cache.retention", delay: 3e3, label: "缓存有效期" },
+  receipts: { action: "cache.receipts", params: { limit: 20 }, delay: 350, label: "保活与续跑记录" },
+  policy: { action: "automation.get", label: "自动化策略" },
+  recovery: { action: "recovery.get", label: "续跑状态" }
+};
+function cacheChanges(event) {
+  if (event?.changed === false || event?.type === "heartbeat" || event?.type === "cache.heartbeat") return [];
+  const changed = Array.isArray(event?.changed) ? event.changed : [event?.type];
+  const keys = /* @__PURE__ */ new Set();
+  for (const item of changed) {
+    switch (String(item ?? "").replace(/^cache[.:]/, "")) {
+      case "summary":
+      case "quota":
+        keys.add("summary");
+        break;
+      case "sessions":
+      case "session":
+        keys.add("sessions");
+        break;
+      case "history":
+        keys.add("history");
+        break;
+      case "retention":
+        keys.add("retention");
+        break;
+      case "receipt":
+      case "receipts":
+        keys.add("receipts");
+        break;
+      default:
+        keys.add("summary");
+        keys.add("sessions");
+        keys.add("history");
+        keys.add("retention");
+    }
+  }
+  return keys;
+}
+function subscribe(ctx, scope, listener) {
+  try {
+    return ctx.events?.on?.(scope, listener);
+  } catch (cause) {
+    ctx.log?.("warn", `订阅 ${scope} 事件失败：${String(cause)}`);
+  }
+}
+
+// plugins/cache-guard-src/src/styles/cache-guard.css
+var cache_guard_default = '.ekdp-cg-root {\n  container-type: inline-size; display: flex; flex-direction: column; gap: 16px; min-width: 0;\n  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.5;\n  box-sizing: border-box;\n}\n.ekdp-cg-root *, .ekdp-cg-root *::before, .ekdp-cg-root *::after, .ekdp-cg-popover *, .ekdp-cg-popover *::before, .ekdp-cg-popover *::after {\n  box-sizing: border-box;\n}\n.ekdp-cg-header { display: flex; align-items: flex-start; gap: 12px; }\n.ekdp-cg-header-copy { gap: 2px; min-width: 0; }\n.ekdp-cg-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--ekdp-text); letter-spacing: -0.01em; }\n.ekdp-cg-subtitle { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); }\n.ekdp-cg-header-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }\n.ekdp-cg-banner {\n  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 12px;\n  border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary);\n  font-size: 12px; line-height: 1.5;\n}\n.ekdp-cg-banner--error {\n  border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent);\n  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-cg-banner--warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent);\n  background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-text);\n}\n.ekdp-cg-banner--info {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 32%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 8%, transparent); color: var(--ekdp-text);\n}\n.ekdp-cg-banner-stack { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-cg-banner-copy { gap: 2px; min-width: 0; }\n.ekdp-cg-banner-copy strong { font-weight: 600; }\n.ekdp-cg-section { gap: 8px; min-width: 0; }\n.ekdp-cg-section-head { gap: 10px; padding: 0 2px; }\n.ekdp-cg-section-meta { gap: 2px; min-width: 0; }\n.ekdp-cg-section-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text-secondary); }\n.ekdp-cg-section-hint { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekdp-cg-card.ekdp-p-card { overflow: hidden; padding: 0; }\n.ekdp-cg-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-cg-kpis:last-child { border-bottom: 0; }\n.ekdp-cg-kpi { gap: 4px; min-width: 0; padding: 13px 14px; border-left: 1px solid var(--ekdp-line); }\n.ekdp-cg-kpi:first-child { border-left: 0; }\n.ekdp-cg-kpi-label { font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekdp-cg-kpi-value {\n  font-size: 20px; font-weight: 600; line-height: 1.2; letter-spacing: -0.02em;\n  font-variant-numeric: tabular-nums; color: var(--ekdp-text); gap: 6px;\n}\n.ekdp-cg-kpi-note {\n  font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;\n}\n.ekdp-cg-row { gap: 12px; min-height: 50px; padding: 11px 14px; border-top: 1px solid var(--ekdp-line); }\n.ekdp-cg-row:first-child { border-top: 0; }\n.ekdp-cg-row.is-stacked { flex-direction: column; align-items: stretch; gap: 10px; }\n.ekdp-cg-row.is-sub { background: color-mix(in srgb, var(--ekdp-bg-secondary) 52%, transparent); }\n.ekdp-cg-row-label { gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-cg-row-label strong { font-size: 13px; font-weight: 500; color: var(--ekdp-text); }\n.ekdp-cg-row-label small { font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.45; overflow-wrap: anywhere; }\n.ekdp-cg-row-control { display: inline-flex; align-items: center; gap: 8px; flex: none; }\n.ekdp-cg-num-wrap { align-items: flex-end; gap: 4px; flex: none; }\n.ekdp-cg-num-group { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-cg-num-group .ekdp-kit-input { width: 78px; height: 30px; text-align: right; font-variant-numeric: tabular-nums; }\n.ekdp-cg-num-group .ekdp-kit-input.is-invalid { border-color: var(--ekdp-danger); }\n.ekdp-cg-unit { font-size: 12px; color: var(--ekdp-text-muted); }\n.ekdp-cg-field-issue { font-size: 11px; color: var(--ekdp-danger); max-width: 240px; text-align: right; }\n.ekdp-cg-note {\n  margin: 0; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); font-size: 11.5px;\n  color: var(--ekdp-text-muted); line-height: 1.5;\n}\n.ekdp-cg-note:first-child { border-top: 0; }\n.ekdp-cg-models { padding: 6px 14px 10px; border-top: 1px solid var(--ekdp-line); gap: 6px; }\n.ekdp-cg-model-row {\n  display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(60px, 0.8fr) auto auto; align-items: center;\n  gap: 10px; font-size: 12px; font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-model-name {\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ekdp-text-secondary);\n  font-family: var(--ekdp-font-mono); font-size: 11.5px;\n}\n.ekdp-cg-meter { height: 6px; border-radius: 999px; background: var(--ekdp-hover); overflow: hidden; }\n.ekdp-cg-meter-fill { display: block; height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n.ekdp-cg-model-rate { color: var(--ekdp-text); font-weight: 500; min-width: 52px; text-align: right; }\n.ekdp-cg-model-speed { color: var(--ekdp-text-muted); min-width: 72px; text-align: right; }\n.ekdp-cg-segmented {\n  display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--ekdp-line); border-radius: 8px;\n  background: var(--ekdp-bg-secondary); gap: 2px;\n}\n.ekdp-cg-seg-btn { min-width: 44px; min-height: 24px; padding: 0 9px; border-radius: 6px; font-size: 11.5px; }\n.ekdp-cg-spark-wrap { padding: 4px 14px 12px; gap: 10px; }\n.ekdp-cg-spark {\n  display: flex; align-items: flex-end; gap: 3px; height: 80px; padding: 6px 0 4px;\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-spark-col { flex: 1 1 0; min-width: 3px; max-width: 22px; height: 100%; display: flex; align-items: flex-end; }\n.ekdp-cg-spark-bar {\n  width: 100%; border-radius: 3px 3px 0 0;\n  background: color-mix(in srgb, var(--ekdp-accent) 26%, var(--ekdp-line)); display: flex; flex-direction: column;\n  justify-content: flex-end; overflow: hidden; transition: opacity 120ms ease;\n}\n.ekdp-cg-spark-hit { width: 100%; background: var(--ekdp-accent); border-radius: 2px 2px 0 0; }\n.ekdp-cg-spark-bar:hover { opacity: 0.92; }\n.ekdp-cg-spark-legend { gap: 8px 16px; font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekdp-cg-legend-items { display: inline-flex; align-items: center; gap: 12px; }\n.ekdp-cg-legend-dot {\n  display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle;\n}\n.ekdp-cg-legend-dot.is-hit { background: var(--ekdp-accent); }\n.ekdp-cg-legend-dot.is-other { background: color-mix(in srgb, var(--ekdp-accent) 26%, var(--ekdp-line)); }\n.ekdp-cg-totals {\n  display: flex; gap: 6px 16px; font-size: 12px; color: var(--ekdp-text-muted);\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-totals strong { color: var(--ekdp-text); font-weight: 600; }\n.ekdp-cg-retention-head { gap: 10px; }\n.ekdp-cg-retention-select { min-width: 170px; max-width: 260px; }\n.ekdp-cg-retention-select .ekdp-kit-select { height: 28px; font-size: 12px; }\n.ekdp-cg-retention-list { gap: 7px; }\n.ekdp-cg-retention-row {\n  display: grid; grid-template-columns: 88px minmax(0, 1fr) 116px; align-items: center; gap: 10px;\n  font-size: 12px; font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-retention-label { color: var(--ekdp-text-secondary); }\n.ekdp-cg-retention-val { color: var(--ekdp-text-muted); font-size: 11.5px; text-align: right; }\n.ekdp-cg-table-head, .ekdp-cg-table-row {\n  display: grid; grid-template-columns: minmax(0, 1.8fr) 74px 86px auto auto; align-items: center; gap: 10px;\n  padding: 9px 14px;\n}\n.ekdp-cg-table-head {\n  font-size: 11.5px; color: var(--ekdp-text-muted);\n  background: color-mix(in srgb, var(--ekdp-bg-secondary) 65%, transparent);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-table-row { border-top: 1px solid var(--ekdp-line); font-size: 12px; }\n.ekdp-cg-table-head + .ekdp-cg-table-row { border-top: 0; }\n.ekdp-cg-cell-main { gap: 2px; min-width: 0; }\n.ekdp-cg-cell-main strong {\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-cell-main small {\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ekdp-text-muted);\n  font-family: var(--ekdp-font-mono);\n}\n.ekdp-cg-cell-num { font-variant-numeric: tabular-nums; color: var(--ekdp-text); }\n.ekdp-cg-cell-idle { font-variant-numeric: tabular-nums; color: var(--ekdp-text-muted); }\n.ekdp-cg-recovery-entry { gap: 12px; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); }\n.ekdp-cg-recovery-entry:first-child { border-top: 0; }\n.ekdp-cg-recovery-main { gap: 3px; min-width: 0; flex: 1 1 auto; }\n.ekdp-cg-recovery-title-line { gap: 6px; }\n.ekdp-cg-recovery-title-line strong { font-size: 12.5px; font-weight: 500; color: var(--ekdp-text); }\n.ekdp-cg-recovery-meta { font-size: 11.5px; color: var(--ekdp-text-muted); overflow-wrap: anywhere; }\n.ekdp-cg-recovery-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }\n.ekdp-cg-receipt {\n  display: grid; grid-template-columns: auto 62px minmax(88px, 148px) minmax(0, 1fr) auto; align-items: center;\n  gap: 10px; padding: 9px 14px; border-top: 1px solid var(--ekdp-line); font-size: 12px;\n}\n.ekdp-cg-receipt:first-child { border-top: 0; }\n.ekdp-cg-receipt-kind { color: var(--ekdp-text-muted); font-size: 11.5px; }\n.ekdp-cg-receipt-session { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ekdp-text-secondary); }\n.ekdp-cg-receipt-note { color: var(--ekdp-text-muted); line-height: 1.45; overflow-wrap: anywhere; }\n.ekdp-cg-receipt-time { color: var(--ekdp-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }\n.ekdp-cg-status-toast {\n  margin: 0; padding: 8px 12px; border-radius: var(--ekdp-radius-md); background: var(--ekdp-hover);\n  color: var(--ekdp-text-secondary); font-size: 12px;\n}\n.ekdp-cg-empty-box { padding: 10px 14px; }\n/* Composer toolbar pill */\n.ekdp-cg-pill {\n  display: inline-flex; align-items: center; gap: 5px; height: 26px; max-width: 196px; padding: 0 9px;\n  border: 1px solid var(--ekdp-line); border-radius: 999px; background: var(--ekdp-surface);\n  color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500;\n  line-height: 1; cursor: pointer; white-space: nowrap;\n  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;\n}\n.ekdp-cg-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-cg-pill:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n.ekdp-cg-pill.is-ok, .ekdp-cg-pill.is-active {\n  border-color: color-mix(in srgb, var(--ekdp-success) 40%, var(--ekdp-line)); color: var(--ekdp-text);\n}\n.ekdp-cg-pill.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 45%, var(--ekdp-line)); color: var(--ekdp-text); }\n.ekdp-cg-pill.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, var(--ekdp-line)); color: var(--ekdp-danger); }\n.ekdp-cg-pill-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; opacity: 0.45; flex: none; }\n.ekdp-cg-pill.is-ok .ekdp-cg-pill-dot, .ekdp-cg-pill.is-active .ekdp-cg-pill-dot { background: var(--ekdp-success); opacity: 1; }\n.ekdp-cg-pill.is-warn .ekdp-cg-pill-dot { background: var(--ekdp-warning); opacity: 1; }\n.ekdp-cg-pill.is-error .ekdp-cg-pill-dot { background: var(--ekdp-danger); opacity: 1; }\n.ekdp-cg-pill-text { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }\n/* Floating session keepalive popover */\n.ekdp-cg-popover {\n  position: fixed; z-index: 9310; width: 296px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto;\n  padding: 8px; border-radius: 12px; border: 1px solid var(--ekdp-line);\n  background: var(--color-menu-bg, var(--ekdp-surface-elevated)); -webkit-backdrop-filter: blur(14px);\n  backdrop-filter: blur(14px); box-shadow: var(--ekdp-shadow-md); color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui); font-size: 12.5px; line-height: 1.45; gap: 6px; outline: none;\n  -webkit-app-region: no-drag;\n}\n.ekdp-cg-pop-head { gap: 8px; padding: 2px 6px 8px; border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-cg-pop-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }\n.ekdp-cg-pop-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-cg-pop-close {\n  width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;\n  color: var(--ekdp-text-muted); cursor: pointer; display: inline-flex; align-items: center;\n  justify-content: center; font-size: 15px; line-height: 1;\n}\n.ekdp-cg-pop-close:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-cg-pop-options { gap: 2px; }\n.ekdp-cg-pop-item {\n  gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 7px; background: transparent;\n  color: var(--ekdp-text); font: inherit; text-align: left; cursor: pointer; transition: background 120ms ease;\n}\n.ekdp-cg-pop-item:hover:not(:disabled) { background: var(--ekdp-hover); }\n.ekdp-cg-pop-item[aria-pressed="true"] { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); font-weight: 500; }\n.ekdp-cg-pop-item:disabled { opacity: 0.55; cursor: not-allowed; }\n.ekdp-cg-pop-item small { color: var(--ekdp-text-muted); font-size: 11.5px; font-weight: 400; }\n.ekdp-cg-pop-item:focus-visible, .ekdp-cg-pop-close:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -1px; }\n.ekdp-cg-pop-form { gap: 6px; padding: 6px 8px 4px; }\n.ekdp-cg-pop-form label { font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; }\n.ekdp-cg-pop-form .ekdp-kit-input { height: 28px; flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; }\n.ekdp-cg-pop-footer {\n  gap: 5px; padding: 8px 6px 2px; border-top: 1px solid var(--ekdp-line); font-size: 11.5px;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-cg-pop-metrics { display: grid; gap: 4px; margin: 0; }\n.ekdp-cg-pop-meta-row { display: flex; align-items: baseline; gap: 8px; }\n.ekdp-cg-pop-meta-row dt { margin: 0; color: var(--ekdp-text-muted); }\n.ekdp-cg-pop-meta-row dd {\n  margin: 0; color: var(--ekdp-text); font-weight: 500; font-variant-numeric: tabular-nums; text-align: right;\n}\n.ekdp-cg-pop-note { margin: 0; font-size: 11px; color: var(--ekdp-text-muted); line-height: 1.45; }\n.ekdp-cg-pop-note strong { color: var(--ekdp-text); font-weight: 500; }\n.ekdp-cg-pop-error { margin: 2px 6px 0; color: var(--ekdp-danger); font-size: 11.5px; }\n@container (max-width: 560px) {\n  .ekdp-cg-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .ekdp-cg-kpi:nth-child(3) { border-left: 0; }\n  .ekdp-cg-kpi:nth-child(n + 3) { border-top: 1px solid var(--ekdp-line); }\n  .ekdp-cg-table-head { display: none; }\n  .ekdp-cg-table-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }\n  .ekdp-cg-receipt { grid-template-columns: auto minmax(0, 1fr); }\n  .ekdp-cg-receipt-note, .ekdp-cg-receipt-time { grid-column: 1 / -1; }\n  .ekdp-cg-model-row { grid-template-columns: minmax(0, 1fr) auto; }\n  .ekdp-cg-model-row .ekdp-cg-meter { display: none; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-cg-pill, .ekdp-cg-pop-item, .ekdp-cg-spark-bar { transition: none; }\n}\n\n.ekdp-cg-root [hidden], .ekdp-cg-popover [hidden] { display: none; }\n.ekdp-cg-reading-status { gap: 8px; padding: 9px 14px; font-size: 12px; color: var(--ekdp-text-muted); }\n.ekdp-cg-reading-status [role="alert"], .ekdp-cg-pop-error [role="alert"] { color: var(--ekdp-danger); }\n.ekdp-cg-num-group .ekdp-kit-input[aria-busy="true"] { background: var(--ekdp-bg-secondary); }\n.ekdp-cg-pop-intro { margin-inline: 6px; }\n.ekdp-cg-pop-form label { display: flex; align-items: center; gap: 6px; min-width: 0; }\n.ekdp-cg-pop-form label input { width: 78px; }\n';
+
+// plugins/cache-guard-src/src/ui/dom.js
+var PLUGIN_ID = "kimicode-plus.cache-guard";
+var STYLE_ATTR = "data-ekdp-cg-style";
+var STYLE_VALUE = "renderer";
+function createNode(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  node.className = className;
+  if (text !== void 0) node.textContent = text;
+  return node;
+}
 function bindTheme(ctx, root) {
   const applyTheme = (theme) => {
     const scheme = theme?.scheme === "dark" ? "dark" : "light";
@@ -416,20 +291,19 @@ function bindTheme(ctx, root) {
   const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
   return () => themeSub?.dispose?.();
 }
-
-const styleRefs = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
-
+var styleRefs = globalThis[/* @__PURE__ */ Symbol.for(`${PLUGIN_ID}.styles`)] ??= /* @__PURE__ */ new WeakMap();
 function acquireStyles(target) {
   const doc = target.ownerDocument || document;
   const rootNode = target.getRootNode();
   const ShadowRootType = doc.defaultView?.ShadowRoot ?? globalThis.ShadowRoot;
   const root = ShadowRootType && rootNode instanceof ShadowRootType ? rootNode : doc.head;
-  if (!root) return () => {};
+  if (!root) return () => {
+  };
   let entry = styleRefs.get(root);
   if (!entry) {
     const style = doc.createElement("style");
     style.setAttribute(STYLE_ATTR, STYLE_VALUE);
-    style.textContent = STYLES;
+    style.textContent = cache_guard_default;
     root.append(style);
     entry = { style, refs: 0 };
     styleRefs.set(root, entry);
@@ -445,91 +319,67 @@ function acquireStyles(target) {
     }
   };
 }
-
-function safeSubscribe(ctx, scopeName, listener) {
-  if (!ctx?.events?.on) return { dispose() {} };
-  try {
-    const handle = ctx.events.on(scopeName, listener);
-    if (handle && typeof handle.dispose === "function") return handle;
-    if (typeof handle === "function") return { dispose: handle };
-  } catch (cause) {
-    ctx.log?.("warn", `订阅 ${scopeName} 事件失败：${errorText(cause)}`);
-  }
-  return { dispose() {} };
-}
-
 function disposeKitList(list) {
   for (const item of list.splice(0, list.length)) {
     try {
       if (typeof item === "function") item();
       else item?.dispose?.();
     } catch {
-      // ignore cleanup failures
     }
   }
 }
-
-function mapKeepAliveToneToBadgeTone(statusTone) {
-  if (statusTone === "ok" || statusTone === "active") return "success";
-  if (statusTone === "warn") return "warning";
-  if (statusTone === "error") return "danger";
-  return "neutral";
+function createCleanup() {
+  const items = /* @__PURE__ */ new Set();
+  let closed = false;
+  return {
+    get closed() {
+      return closed;
+    },
+    add(item) {
+      if (!item) return;
+      if (closed) {
+        disposeKitList([item]);
+        return;
+      }
+      items.add(item);
+      return () => {
+        if (items.delete(item)) disposeKitList([item]);
+      };
+    },
+    dispose() {
+      if (closed) return;
+      closed = true;
+      const pending = [...items];
+      items.clear();
+      disposeKitList(pending);
+    }
+  };
+}
+function listen(target, type, listener, options) {
+  target?.addEventListener?.(type, listener, options);
+  return () => target?.removeEventListener?.(type, listener, options);
 }
 
-function createDashboard(ctx, element) {
+// plugins/cache-guard-src/src/ui/dashboard.js
+function createDashboardView(ctx, element, state, actions) {
   const doc = element.ownerDocument || document;
   const kit = ctx.ui?.kit;
-  let disposed = false;
-  let loadSeq = 0;
-  let historySeq = 0;
-  let readingsSeq = 0;
-  let cacheDebounceTimer = null;
-  const isVisible = () => doc.visibilityState !== "hidden";
-
-  const state = {
-    loading: true,
-    refreshing: false,
-    error: "",
-    notice: "",
-    keepAliveAlert: "",
-    summary: null,
-    showAllModels: false,
-    sessions: [],
-    retention: null,
-    retentionModel: "",
-    receipts: [],
-    history: null,
-    range: "24h",
-    rawPolicy: {},
-    policy: normalizePolicy(DEFAULT_POLICY),
-    policyReady: false,
-    writing: false,
-    editingCount: 0,
-    checkingRecovery: false,
-    recoveryBusyKey: "",
-  };
-
-  let policyTail = Promise.resolve();
-  let policyPending = 0;
-
   const root = createNode(doc, "div", "ekdp-cg-root ekdp-p-root");
   const stopTheme = bindTheme(ctx, root);
   element.replaceChildren(root);
-
   const sectionDisposers = {
     header: [],
     banners: [],
     overview: [],
     history: [],
+    historyStatus: [],
     retention: [],
     sessions: [],
-    policy: [],
     recovery: [],
     receipts: [],
+    receiptsStatus: []
   };
-
   const permanentDisposers = [acquireStyles(element), stopTheme];
-
   const headerSlot = doc.createElement("div");
   const bannersSlot = doc.createElement("div");
   const overviewSlot = doc.createElement("div");
@@ -542,7 +392,6 @@ function createDashboard(ctx, element) {
   const toastEl = createNode(doc, "p", "ekdp-cg-status-toast");
   toastEl.setAttribute("role", "status");
   toastEl.hidden = true;
-
   root.append(
     headerSlot,
     bannersSlot,
@@ -553,15 +402,12 @@ function createDashboard(ctx, element) {
     retentionSlot,
     sessionsSlot,
     receiptsSlot,
-    toastEl,
+    toastEl
   );
-
-  function setNotice(text) {
-    state.notice = text || "";
+  function renderNotice() {
     toastEl.textContent = state.notice;
     toastEl.hidden = !state.notice;
   }
-
   function makeBadge(label, tone = "neutral") {
     if (kit?.createBadge) {
       return kit.createBadge({ label, tone });
@@ -571,7 +417,6 @@ function createDashboard(ctx, element) {
     span.textContent = label;
     return span;
   }
-
   function makeButton(options) {
     if (kit?.createButton) {
       return kit.createButton(options);
@@ -582,10 +427,11 @@ function createDashboard(ctx, element) {
     btn.textContent = options.label;
     btn.disabled = Boolean(options.disabled || options.loading);
     if (options.ariaLabel) btn.setAttribute("aria-label", options.ariaLabel);
-    if (options.onClick) btn.addEventListener("click", options.onClick);
+    if (options.onClick) btn.dispose = listen(btn, "click", (event) => {
+      if (!btn.disabled) options.onClick(event);
+    });
     return btn;
   }
-
   function makeEmpty(title, description) {
     if (kit?.createEmptyState) {
       return kit.createEmptyState({ title, description });
@@ -593,275 +439,120 @@ function createDashboard(ctx, element) {
     const box = createNode(doc, "div", "ekdp-cg-empty-box", description ? `${title}：${description}` : title);
     return box;
   }
-
-  function buildPolicyPayload(patch) {
-    const current = normalizePolicy(state.policy);
-    const payload = {};
-    if (patch && typeof patch === "object") {
-      if (patch.idleKeepAlive && typeof patch.idleKeepAlive === "object") {
-        const nextIdle = { ...current.idleKeepAlive, ...patch.idleKeepAlive };
-        payload.idleKeepAlive = {
-          enabled: Boolean(nextIdle.enabled),
-          defaultCount: nextIdle.defaultCount,
-          minQuotaPercent: nextIdle.minQuotaPercent,
-        };
-      }
-      if (patch.recovery && typeof patch.recovery === "object") {
-        const nextRecovery = { ...current.recovery, ...patch.recovery };
-        payload.recovery = {
-          enabled: Boolean(nextRecovery.enabled),
-          intervalSeconds: nextRecovery.intervalSeconds,
-        };
-      }
-    }
-    return payload;
-  }
-
-  function enqueuePolicyPatch(patch, successMessage) {
-    if (disposed || !state.policyReady) return Promise.resolve();
-    state.error = "";
-    setNotice("");
-    renderBanners();
-
-    policyPending += 1;
-    state.writing = true;
-    renderPolicySection();
-    renderRecoverySection();
-
-    const run = async () => {
-      try {
-        const payload = buildPolicyPayload(patch);
-        if (Object.keys(payload).length === 0) return;
-        const saved = await ctx.core.request("automation.set", payload);
-        if (disposed) return;
-        if (saved && typeof saved === "object") {
-          state.rawPolicy = { ...saved };
-          state.policy = normalizePolicy(saved, state.policy);
-        }
-        if (successMessage) setNotice(successMessage);
-      } catch (cause) {
-        if (disposed) return;
-        state.error = `保存策略失败：${errorText(cause)}`;
-        try {
-          const authoritative = await ctx.core.request("automation.get");
-          if (!disposed && authoritative && typeof authoritative === "object") {
-            state.rawPolicy = { ...authoritative };
-            state.policy = normalizePolicy(authoritative);
-          }
-        } catch {
-          // keep current error banner
-        }
-      } finally {
-        policyPending = Math.max(0, policyPending - 1);
-        state.writing = policyPending > 0;
-        if (!disposed) {
-          renderBanners();
-          renderPolicySection();
-          renderRecoverySection();
-          renderSessionsSection();
-        }
-      }
-    };
-
-    const next = policyTail.then(run, run);
-    policyTail = next.catch(() => {});
-    return next;
-  }
-
-  function createNumberControl(options) {
-    const {
-      label,
-      value,
-      min,
-      max,
-      unit,
-      disabled,
-      onCommit,
-      disposers,
-    } = options;
-
+  function createNumberControl({ label, range: [min, max], unit, disposers, onCommit }) {
     const wrap = createNode(doc, "div", "ekdp-cg-num-wrap ekdp-p-col");
-
     const group = createNode(doc, "div", "ekdp-cg-num-group");
-
-    const issueEl = createNode(doc, "span", "ekdp-cg-field-issue");
-    issueEl.setAttribute("role", "status");
-    issueEl.hidden = true;
-
+    const issue = createNode(doc, "span", "ekdp-cg-field-issue");
+    issue.setAttribute("role", "status");
+    issue.hidden = true;
+    const input = kit?.createInput?.({ type: "number", min, max, step: 1, ariaLabel: label }) ?? createNode(doc, "input", "ekdp-kit-input");
+    input.type = "number";
+    input.min = String(min);
+    input.max = String(max);
+    input.step = "1";
+    input.setAttribute("aria-label", label);
+    input.setAttribute("inputmode", "numeric");
     let focused = false;
-    let draft = String(value);
-
-    function validateDraft(text) {
-      const parsed = parseIntInRange(text, min, max);
-      if (parsed === null) {
-        const msg = text.trim() === ""
-          ? `不能为空，须为 ${min}–${max} 的整数`
-          : `须为 ${min}–${max} 之间的整数`;
-        issueEl.textContent = msg;
-        issueEl.hidden = false;
-        inputEl.classList.add("is-invalid");
-        inputEl.setAttribute("aria-invalid", "true");
-        return null;
-      }
-      issueEl.textContent = "";
-      issueEl.hidden = true;
-      inputEl.classList.remove("is-invalid");
-      inputEl.removeAttribute("aria-invalid");
+    let pending = false;
+    let value;
+    function validate() {
+      const parsed = parseIntInRange(input.value, min, max);
+      const invalid = parsed === null;
+      issue.textContent = invalid ? `须为 ${min}–${max} 之间的整数` : "";
+      issue.hidden = !invalid;
+      input.classList.toggle("is-invalid", invalid);
+      if (invalid) input.setAttribute("aria-invalid", "true");
+      else input.removeAttribute("aria-invalid");
       return parsed;
     }
-
-    const inputEl = kit?.createInput
-      ? kit.createInput({
-          type: "number",
-          value: draft,
-          min,
-          max,
-          step: 1,
-          disabled,
-          ariaLabel: label,
-          onInput: nextText => {
-            draft = nextText;
-            validateDraft(draft);
-          },
-        })
-      : (() => {
-          const el = doc.createElement("input");
-          el.type = "number";
-          el.className = "ekdp-kit-input";
-          el.value = draft;
-          el.min = String(min);
-          el.max = String(max);
-          el.step = "1";
-          el.disabled = Boolean(disabled);
-          el.setAttribute("aria-label", label);
-          el.addEventListener("input", () => {
-            draft = el.value;
-            validateDraft(draft);
-          });
-          return el;
-        })();
-
-    inputEl.setAttribute("inputmode", "numeric");
-    if (kit?.createInput) disposers.push(inputEl);
-
-    const onFocus = () => {
+    function update(next, pendingValue, ready) {
+      const finished = pending && pendingValue === void 0;
+      value = next;
+      pending = pendingValue !== void 0;
+      input.disabled = !ready;
+      input.readOnly = pending;
+      if (pending) input.setAttribute("aria-busy", "true");
+      else input.removeAttribute("aria-busy");
+      if (!focused || finished) {
+        input.value = String(pendingValue ?? value);
+        validate();
+        issue.textContent = pending ? "保存中…" : "";
+        issue.hidden = !pending;
+      }
+    }
+    disposers.push(input, listen(input, "input", validate), listen(input, "focus", () => {
       if (focused) return;
       focused = true;
-      state.editingCount += 1;
-    };
-
-    const commitOrRevert = () => {
-      const parsed = validateDraft(draft);
-      if (parsed !== null) {
-        if (parsed !== value) {
-          onCommit(parsed);
+      actions.beginEdit();
+    }), listen(input, "blur", () => {
+      if (!focused) return;
+      focused = false;
+      if (!pending) {
+        const parsed = validate();
+        if (parsed !== null && parsed !== value) {
+          update(value, parsed, true);
+          void onCommit(parsed);
         } else {
-          draft = String(value);
-          inputEl.value = draft;
+          update(value, void 0, true);
         }
-      } else {
-        draft = String(value);
-        inputEl.value = draft;
-        issueEl.textContent = "";
-        issueEl.hidden = true;
-        inputEl.classList.remove("is-invalid");
-        inputEl.removeAttribute("aria-invalid");
       }
-    };
-
-    const onBlur = () => {
-      if (focused) {
-        focused = false;
-        state.editingCount = Math.max(0, state.editingCount - 1);
-      }
-      commitOrRevert();
-    };
-
-    const onKeyDown = event => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        inputEl.blur();
-      } else if (event.key === "Escape") {
-        draft = String(value);
-        inputEl.value = draft;
-        validateDraft(draft);
-        inputEl.blur();
-      }
-    };
-
-    inputEl.addEventListener("focus", onFocus);
-    inputEl.addEventListener("blur", onBlur);
-    inputEl.addEventListener("keydown", onKeyDown);
-    disposers.push(() => {
-      if (focused) {
-        focused = false;
-        state.editingCount = Math.max(0, state.editingCount - 1);
-      }
-      inputEl.removeEventListener("focus", onFocus);
-      inputEl.removeEventListener("blur", onBlur);
-      inputEl.removeEventListener("keydown", onKeyDown);
-    });
-
-    const unitEl = createNode(doc, "span", "ekdp-cg-unit", unit);
-
-    group.append(inputEl, unitEl);
-    wrap.append(group, issueEl);
-    return wrap;
+      actions.endEdit();
+    }), listen(input, "keydown", (event) => {
+      if (event.isComposing || event.key !== "Enter" && event.key !== "Escape") return;
+      event.preventDefault();
+      if (event.key === "Escape" && !pending) input.value = String(value);
+      input.blur();
+    }));
+    group.append(input, createNode(doc, "span", "ekdp-cg-unit", unit));
+    wrap.append(group, issue);
+    return { node: wrap, update };
   }
-
   function renderHeader() {
     disposeKitList(sectionDisposers.header);
     headerSlot.replaceChildren();
-
     const head = createNode(doc, "div", "ekdp-cg-header ekdp-p-wrap ekdp-p-between");
-
     const copy = createNode(doc, "div", "ekdp-cg-header-copy ekdp-p-col");
     const title = createNode(doc, "h2", "ekdp-cg-title", "缓存保活与续跑");
-    const sub = createNode(doc, "p", "ekdp-cg-subtitle", "查看缓存命中和省额度情况，设置空闲自动保活和限流后自动续跑；想手动压缩上下文直接输入 /compact 即可。");
+    const sub = createNode(doc, "p", "ekdp-cg-subtitle", "空闲时保留可复用的对话内容，下次接着问。打开输入框旁的「缓存保活」，可以查看或设置当前会话的保活次数和预计用量。");
     copy.append(title, sub);
-
-    const actions = createNode(doc, "div", "ekdp-cg-header-actions");
+    const headerActions = createNode(doc, "div", "ekdp-cg-header-actions");
     const refreshBtn = makeButton({
       label: state.refreshing ? "刷新中…" : "刷新数据",
       variant: "secondary",
       size: "sm",
       loading: state.refreshing,
       disabled: state.refreshing,
-      onClick: () => void refreshAll(true),
+      onClick: () => actions.refresh()
     });
     if (refreshBtn.dispose) sectionDisposers.header.push(refreshBtn);
-    actions.append(refreshBtn);
-
-    head.append(copy, actions);
+    headerActions.append(refreshBtn);
+    head.append(copy, headerActions);
     headerSlot.append(head);
   }
-
   function renderBanners() {
     disposeKitList(sectionDisposers.banners);
     bannersSlot.replaceChildren();
-
     const stack = createNode(doc, "div", "ekdp-cg-banner-stack ekdp-p-col");
-
-    if (state.error) {
+    const issues = Object.entries(state.readings).filter(([key, reading]) => reading.status === "error" && key !== "history" && key !== "receipts").map(([, reading]) => reading.error);
+    if (state.error || issues.length) {
       const box = createNode(doc, "div", "ekdp-cg-banner ekdp-cg-banner--error");
       box.setAttribute("role", "alert");
       const copy = createNode(doc, "div", "ekdp-cg-banner-copy ekdp-p-col");
       const strong = doc.createElement("strong");
       strong.textContent = "部分数据或策略操作暂不可用";
       const text = doc.createElement("span");
-      text.textContent = state.error;
+      text.textContent = [state.error, ...issues].filter(Boolean).join(" · ");
       copy.append(strong, text);
       const retryBtn = makeButton({
         label: "重试",
         variant: "ghost",
         size: "sm",
-        onClick: () => void refreshAll(true),
+        onClick: () => actions.refresh()
       });
       if (retryBtn.dispose) sectionDisposers.banners.push(retryBtn);
       box.append(copy, retryBtn);
       stack.append(box);
     }
-
     if (state.keepAliveAlert) {
       const alertBox = createNode(doc, "div", "ekdp-cg-banner ekdp-cg-banner--warning");
       alertBox.setAttribute("role", "status");
@@ -878,18 +569,16 @@ function createDashboard(ctx, element) {
         onClick: () => {
           state.keepAliveAlert = "";
           renderBanners();
-        },
+        }
       });
       if (dismissBtn.dispose) sectionDisposers.banners.push(dismissBtn);
       alertBox.append(copy, dismissBtn);
       stack.append(alertBox);
     }
-
-    if (stack.childElementCount > 0) {
+    if (stack.childNodes.length > 0) {
       bannersSlot.append(stack);
     }
   }
-
   function dashboardSection(title, description) {
     const section = createNode(doc, "section", "ekdp-cg-section ekdp-p-col");
     const head = createNode(doc, "div", "ekdp-cg-section-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
@@ -902,7 +591,6 @@ function createDashboard(ctx, element) {
     section.append(head, card);
     return { section, head, card };
   }
-
   function policyRow(label, description, control, secondary = false) {
     const row = doc.createElement("div");
     row.className = `ekdp-cg-row ekdp-p-row ekdp-p-between${secondary ? " is-sub" : ""}`;
@@ -915,51 +603,48 @@ function createDashboard(ctx, element) {
     row.append(copy, control);
     return row;
   }
-
   function policyToggle({ key, label, message, disposers }) {
-    const checked = Boolean(state.policy[key].enabled);
-    const disabled = !state.policyReady || state.writing;
-    const onChange = (enabled) => void enqueuePolicyPatch({ [key]: { enabled } }, `${message}已${enabled ? "开启" : "关闭"}。`);
-    if (kit?.createSwitch) {
-      const control = kit.createSwitch({ checked, disabled, ariaLabel: label, onChange });
-      disposers.push(control);
-      return control;
+    const onChange = (enabled) => void actions.enqueuePolicyPatch({ [key]: { enabled } }, `${message}已${enabled ? "开启" : "关闭"}。`, key, enabled);
+    const kitSwitch = kit?.createSwitch?.({ ariaLabel: label, onChange });
+    if (kitSwitch?.setChecked && kitSwitch.button) {
+      disposers.push(kitSwitch);
+      return { node: kitSwitch, update(checked, disabled) {
+        kitSwitch.setChecked(checked);
+        kitSwitch.button.disabled = disabled;
+      } };
     }
-    const button = makeButton({ label: checked ? "已开启" : "已关闭", disabled, ariaLabel: label, onClick: () => onChange(!checked) });
-    button.setAttribute("role", "switch");
-    button.setAttribute("aria-checked", String(checked));
-    return button;
+    if (kitSwitch?.dispose) disposers.push(kitSwitch);
+    const node = makeButton({ label: "", ariaLabel: label, onClick: () => onChange(node.getAttribute("aria-checked") !== "true") });
+    const text = node.querySelector(".ekdp-kit-btn-label") ?? node;
+    node.setAttribute("role", "switch");
+    disposers.push(node);
+    return { node, update(checked, disabled) {
+      node.setAttribute("aria-checked", String(checked));
+      text.textContent = checked ? "已开启" : "已关闭";
+      node.disabled = disabled;
+    } };
   }
-
   function renderOverviewSection() {
     disposeKitList(sectionDisposers.overview);
     overviewSlot.replaceChildren();
-
     const { section, card } = dashboardSection(
       "缓存效率总览",
-      "数据来自本机会话记录，只读展示，不改动官方会话文件。",
+      "数据来自本机会话记录，只读展示，不改动官方会话文件。"
     );
-
-
-    if (state.loading && !state.summary) {
-      const loadingNode = kit?.createLoadingState
-        ? kit.createLoadingState({ label: "正在读取缓存效率与策略数据…" })
-        : (() => {
-            const p = createNode(doc, "p", "ekdp-cg-note", "正在读取缓存效率与策略数据…");
-            return p;
-          })();
+    if ((!state.readings.summary || state.readings.summary.status === "loading") && !state.summary) {
+      const loadingNode = kit?.createLoadingState ? kit.createLoadingState({ label: "正在读取缓存效率与策略数据…" }) : (() => {
+        const p = createNode(doc, "p", "ekdp-cg-note", "正在读取缓存效率与策略数据…");
+        return p;
+      })();
       if (loadingNode.dispose) sectionDisposers.overview.push(loadingNode);
       card.append(loadingNode);
       overviewSlot.append(section);
       return;
     }
-
     const summary = state.summary;
     const kpis = createNode(doc, "div", "ekdp-cg-kpis");
-
     const todayTotals = summary?.today;
     const hourTotals = summary?.hour;
-
     function addKpi(label, valueNodeOrText, noteText) {
       const kpi = createNode(doc, "div", "ekdp-cg-kpi ekdp-p-col");
       const lbl = createNode(doc, "span", "ekdp-cg-kpi-label", label);
@@ -973,57 +658,39 @@ function createDashboard(ctx, element) {
       kpi.append(lbl, val, note);
       kpis.append(kpi);
     }
-
-    const todayNote = todayTotals?.reported === CACHE_NOT_REPORTED
-      ? "供应商未上报缓存字段"
-      : `复用缓存 ${tokenLabel(todayTotals?.inputCacheRead ?? 0)} · 新存 ${tokenLabel(todayTotals?.inputCacheCreation ?? 0)} · 重算 ${tokenLabel(todayTotals?.inputOther ?? 0)}`;
+    const todayNote = todayTotals?.reported === CACHE_NOT_REPORTED ? "供应商未上报缓存字段" : `复用缓存 ${tokenLabel(todayTotals?.inputCacheRead ?? 0)} · 新存 ${tokenLabel(todayTotals?.inputCacheCreation ?? 0)} · 重算 ${tokenLabel(todayTotals?.inputOther ?? 0)}`;
     addKpi("今日缓存命中率", hitRateLabel(todayTotals), todayNote);
-
-    const hourNote = hourTotals?.reported === CACHE_NOT_REPORTED
-      ? "供应商未上报缓存字段"
-      : `复用 ${tokenLabel(hourTotals?.inputCacheRead ?? 0)} · ${hourTotals?.steps ?? 0} 步`;
+    const hourNote = hourTotals?.reported === CACHE_NOT_REPORTED ? "供应商未上报缓存字段" : `复用 ${tokenLabel(hourTotals?.inputCacheRead ?? 0)} · ${hourTotals?.steps ?? 0} 步`;
     addKpi("近 1 小时命中率", hitRateLabel(hourTotals), hourNote);
-
     addKpi("平均生成速度", speedLabel(summary?.speed), "按服务端解码时长计算");
-
     const quotaState = summary?.quota?.state;
     const quotaTone = quotaState === "AVAILABLE" ? "success" : quotaState === "EXHAUSTED" ? "danger" : "neutral";
     const quotaLabel = quotaState === "AVAILABLE" ? "可用" : quotaState === "EXHAUSTED" ? "已用尽" : "未知";
     const quotaBadge = makeBadge(quotaLabel, quotaTone);
     if (quotaBadge.dispose) sectionDisposers.overview.push(quotaBadge);
     addKpi("当前额度", quotaBadge, summary?.quota?.note || summary?.quota?.source || "官方未返回额度");
-
     card.append(kpis);
-
     if (summary?.reportingNote) {
       const note = createNode(doc, "p", "ekdp-cg-note", summary.reportingNote);
       card.append(note);
     }
-
     const allModels = Array.isArray(summary?.models) ? summary.models : [];
     const models = state.showAllModels ? allModels : allModels.slice(0, 6);
     if (models.length > 0) {
       const list = createNode(doc, "div", "ekdp-cg-models ekdp-p-col");
       for (const model of models) {
         const row = createNode(doc, "div", "ekdp-cg-model-row");
-
         const name = createNode(doc, "span", "ekdp-cg-model-name");
         name.title = model.model || "";
         name.textContent = !model.model || model.model === "UNKNOWN" ? "未关联模型" : model.model;
-
         const meter = createNode(doc, "span", "ekdp-cg-meter");
         meter.setAttribute("aria-hidden", "true");
         const fill = createNode(doc, "span", "ekdp-cg-meter-fill");
-        const pct = model.reported === CACHE_NOT_REPORTED || model.hitRate === null || model.hitRate === undefined
-          ? 0
-          : Math.max(2, Math.min(100, Number(model.hitRate) * 100));
+        const pct = model.reported === CACHE_NOT_REPORTED ? 0 : visiblePercent(model.hitRate);
         fill.style.width = `${pct}%`;
         meter.append(fill);
-
         const rate = createNode(doc, "span", "ekdp-cg-model-rate", hitRateLabel(model));
-
         const spd = createNode(doc, "span", "ekdp-cg-model-speed", speedLabel(model.speed));
-
         row.append(name, meter, rate, spd);
         list.append(row);
       }
@@ -1035,49 +702,55 @@ function createDashboard(ctx, element) {
           onClick: () => {
             state.showAllModels = !state.showAllModels;
             renderOverviewSection();
-          },
+          }
         });
         if (toggleBtn.dispose) sectionDisposers.overview.push(toggleBtn);
         list.append(toggleBtn);
       }
       card.append(list);
     }
-
     overviewSlot.append(section);
   }
-
+  let historyFrame;
+  let drawnHistory;
   function renderHistorySection() {
-    disposeKitList(sectionDisposers.history);
-    historySlot.replaceChildren();
-
-    const { section, head, card } = dashboardSection(
-      "缓存节省与用量趋势",
-      "按小时或天聚合输入 Token 构成，深色段为缓存命中读取。",
-    );
-
-    const segmented = createNode(doc, "div", "ekdp-cg-segmented ekdp-p-tabs");
-    segmented.setAttribute("role", "group");
-    segmented.setAttribute("aria-label", "统计时间区间");
-
-    for (const item of HISTORY_RANGES) {
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = `ekdp-cg-seg-btn ekdp-p-tab${state.range === item ? " is-on is-active" : ""}`;
-      btn.setAttribute("aria-pressed", String(state.range === item));
-      btn.textContent = item;
-      const onClick = () => {
-        if (state.range === item) return;
-        state.range = item;
-        renderHistorySection();
-        void loadHistory();
-      };
-      btn.addEventListener("click", onClick);
-      sectionDisposers.history.push(() => btn.removeEventListener("click", onClick));
-      segmented.append(btn);
+    if (!historyFrame) {
+      const { section, head, card: card2 } = dashboardSection(
+        "缓存节省与用量趋势",
+        "深色表示已复用的 Token。浅色表示新建缓存或重新计算的 Token。"
+      );
+      const segmented = createNode(doc, "div", "ekdp-cg-segmented ekdp-p-tabs");
+      segmented.setAttribute("role", "group");
+      segmented.setAttribute("aria-label", "统计时间区间");
+      const tabs2 = /* @__PURE__ */ new Map();
+      for (const range of HISTORY_RANGES) {
+        const tab = createNode(doc, "button", "ekdp-cg-seg-btn ekdp-p-tab", range);
+        tab.type = "button";
+        permanentDisposers.push(listen(tab, "click", () => actions.chooseRange(range)));
+        tabs2.set(range, tab);
+        segmented.append(tab);
+      }
+      const status2 = doc.createElement("div");
+      const content = doc.createElement("div");
+      head.append(segmented);
+      card2.append(status2, content);
+      historySlot.append(section);
+      historyFrame = { tabs: tabs2, status: status2, content, card: card2 };
     }
-
-    head.append(segmented);
-
+    const { tabs, status, content: card } = historyFrame;
+    disposeKitList(sectionDisposers.historyStatus);
+    for (const [range, tab] of tabs) {
+      const selected = range === state.range;
+      tab.setAttribute("aria-pressed", String(selected));
+      tab.classList.toggle("is-on", selected);
+      tab.classList.toggle("is-active", selected);
+    }
+    renderReadingStatus(status, historyFrame.card, "history", "用量趋势", state.history ? `保留上次读取的 ${state.history.range} 数据。` : "");
+    if (drawnHistory === state.history) return;
+    drawnHistory = state.history;
+    disposeKitList(sectionDisposers.history);
+    card.replaceChildren();
+    if (!state.history) return;
     const points = Array.isArray(state.history?.points) ? state.history.points : [];
     if (points.length === 0) {
       const empty = makeEmpty("这段时间还没有用量记录", "正常开始对话后，缓存帮你省下的用量趋势会显示在这里。");
@@ -1089,12 +762,9 @@ function createDashboard(ctx, element) {
         const total = Number(t.inputOther || 0) + Number(t.inputCacheRead || 0) + Number(t.inputCacheCreation || 0);
         return Math.max(max, total);
       }, 0);
-
       const wrap = createNode(doc, "div", "ekdp-cg-spark-wrap ekdp-p-col");
-
       const spark = createNode(doc, "div", "ekdp-cg-spark");
       spark.setAttribute("aria-label", `${state.history?.range || state.range} 缓存读取与输入分布`);
-
       for (const pt of points) {
         const t = pt?.totals || {};
         const read = Number(t.inputCacheRead || 0);
@@ -1102,43 +772,30 @@ function createDashboard(ctx, element) {
         const other = Number(t.inputOther || 0);
         const total = read + creation + other;
         const empty = total <= 0;
-
         const col = createNode(doc, "div", "ekdp-cg-spark-col");
-
         const bar = doc.createElement("div");
         bar.className = `ekdp-cg-spark-bar${empty ? " is-empty" : ""}`;
-        const heightPct = empty || peak <= 0 ? 2 : Math.max(4, Math.round((total / peak) * 100));
-        bar.style.height = empty ? "2px" : `${heightPct}%`;
-        bar.title = empty
-          ? `${pt.bucket}：无记录`
-          : `${pt.bucket}：命中率 ${hitRateLabel(t)} · 复用缓存 ${tokenLabel(read)} · 新存 ${tokenLabel(creation)} · 重算 ${tokenLabel(other)}`;
-
+        bar.style.height = `${visiblePercent(total / peak, 4)}%`;
+        bar.title = empty ? `${pt.bucket}：无记录` : `${pt.bucket}：命中率 ${hitRateLabel(t)} · 复用缓存 ${tokenLabel(read)} · 新存 ${tokenLabel(creation)} · 重算 ${tokenLabel(other)}`;
         if (!empty && read > 0) {
           const hit = createNode(doc, "span", "ekdp-cg-spark-hit");
-          hit.style.height = `${Math.max(6, Math.round((read / total) * 100))}%`;
+          hit.style.height = `${visiblePercent(read / total, 6)}%`;
           bar.append(hit);
         }
-
         col.append(bar);
         spark.append(col);
       }
-
       const legendRow = createNode(doc, "div", "ekdp-cg-spark-legend ekdp-p-row ekdp-p-wrap ekdp-p-between");
       const legendItems = createNode(doc, "span", "ekdp-cg-legend-items");
-
       const hitLegend = doc.createElement("span");
       const hitDot = createNode(doc, "span", "ekdp-cg-legend-dot is-hit");
       hitLegend.append(hitDot, "缓存命中读取");
-
       const otherLegend = doc.createElement("span");
       const otherDot = createNode(doc, "span", "ekdp-cg-legend-dot is-other");
       otherLegend.append(otherDot, "新建 / 未命中");
-
       legendItems.append(hitLegend, otherLegend);
       legendRow.append(legendItems);
-
       wrap.append(spark, legendRow);
-
       if (state.history?.totals) {
         const totals = state.history.totals;
         const totalsBar = createNode(doc, "div", "ekdp-cg-totals ekdp-p-wrap");
@@ -1147,7 +804,7 @@ function createDashboard(ctx, element) {
           ["缓存读取", tokenLabel(totals.inputCacheRead)],
           ["缓存新建", tokenLabel(totals.inputCacheCreation)],
           ["未命中", tokenLabel(totals.inputOther)],
-          ["输出", tokenLabel(totals.output)],
+          ["输出", tokenLabel(totals.output)]
         ];
         for (const [k, v] of pairs) {
           const item = doc.createElement("span");
@@ -1159,133 +816,99 @@ function createDashboard(ctx, element) {
         }
         wrap.append(totalsBar);
       }
-
       card.append(wrap);
     }
-
-    historySlot.append(section);
   }
-
+  const policyForms = /* @__PURE__ */ new Map();
+  const formDisposers = [];
+  const policyFields = {
+    idleKeepAlive: [
+      { field: "defaultCount", label: "默认保活次数", description: "每次真实对话请求后重置计数（1–20 次）。", range: [1, 20], unit: "次" },
+      { field: "minQuotaPercent", label: "最低剩余额度门槛", description: "剩余订阅额度低于该比例时暂停。设为 0 可取消此门槛。", range: [0, 100], unit: "%" }
+    ],
+    recovery: [
+      { field: "intervalSeconds", label: "额度检测间隔", description: "等待恢复的会话按该间隔检测额度（15–3600 秒）。", range: [15, 3600], unit: "秒" }
+    ]
+  };
+  function policyForm(key, { title, hint, label, description }) {
+    const { section, head, card } = dashboardSection(title, hint);
+    const toggle = policyToggle({ key, label, message: title, disposers: formDisposers });
+    const fields = createNode(doc, "div", "ekdp-cg-policy-fields");
+    card.append(policyRow(label, description, toggle.node), fields);
+    const controls = /* @__PURE__ */ new Map();
+    for (const config of policyFields[key]) {
+      const fieldKey = `${key}.${config.field}`;
+      const control = createNumberControl({ ...config, disposers: formDisposers, onCommit: (next) => actions.enqueuePolicyPatch(
+        { [key]: { [config.field]: next } },
+        `${config.label}已保存。`,
+        fieldKey,
+        next
+      ) });
+      controls.set(config.field, control);
+      fields.append(policyRow(config.label, config.description, control.node, true));
+    }
+    const form = { section, head, card, toggle, fields, controls };
+    policyForms.set(key, form);
+    return form;
+  }
+  function updatePolicyForm(key, form) {
+    const model = state.policy[key];
+    const pending = state.pendingFields.get(key);
+    form.toggle.update(Boolean(pending ?? model.enabled), !state.policyReady || pending !== void 0);
+    form.fields.hidden = !model.enabled;
+    for (const [field, control] of form.controls) {
+      control.update(model[field], state.pendingFields.get(`${key}.${field}`), state.policyReady);
+    }
+  }
   function renderPolicySection() {
-    disposeKitList(sectionDisposers.policy);
-    policySlot.replaceChildren();
-
-    const { section, card } = dashboardSection(
-      "全局空闲缓存保活策略",
-      "仅在空闲会话执行，运行中或等待后台子代理时自动暂停；单会话可在输入框工具栏单独覆写。",
-    );
-
-
-    const idle = state.policy.idleKeepAlive;
-    const controlsDisabled = !state.policyReady || state.writing;
-
-    const label = "启用全局空闲缓存保活";
-    const toggle = policyToggle({ key: "idleKeepAlive", label, message: "全局空闲缓存保活", disposers: sectionDisposers.policy });
-    card.append(policyRow(label, "会自动按各模型的缓存有效期调整保活间隔，数据较少时使用默认间隔。", toggle));
-
-    if (idle.enabled) {
-      const countCtrl = createNumberControl({
-        label: "默认保活次数",
-        value: idle.defaultCount,
-        min: 1,
-        max: 20,
-        unit: "次",
-        disabled: controlsDisabled,
-        disposers: sectionDisposers.policy,
-        onCommit: nextValue => {
-          void enqueuePolicyPatch(
-            { idleKeepAlive: { defaultCount: nextValue } },
-            "默认保活次数已保存。",
-          );
-        },
+    let form = policyForms.get("idleKeepAlive");
+    if (!form) {
+      form = policyForm("idleKeepAlive", {
+        title: "全局空闲缓存保活策略",
+        hint: "可在输入框工具栏为单个会话设定次数。会话在运行或等待后台子代理时暂停保活。",
+        label: "启用全局空闲缓存保活",
+        description: "会按各模型的缓存有效期调整保活间隔，样本较少时使用默认间隔。"
       });
-      card.append(policyRow("默认保活次数", "每次真实对话请求后重置计数（1–20 次）。", countCtrl, true));
-
-      const quotaCtrl = createNumberControl({
-        label: "最低剩余额度门槛",
-        value: idle.minQuotaPercent,
-        min: 0,
-        max: 100,
-        unit: "%",
-        disabled: controlsDisabled,
-        disposers: sectionDisposers.policy,
-        onCommit: nextValue => {
-          void enqueuePolicyPatch(
-            { idleKeepAlive: { minQuotaPercent: nextValue } },
-            "最低剩余额度门槛已保存。",
-          );
-        },
-      });
-      card.append(policyRow("最低剩余额度门槛", "剩余订阅额度低于该百分比时自动停止保活；设为 0 表示不限制（0–100%）。", quotaCtrl, true));
-
-      const safetyNote = createNode(doc, "p", "ekdp-cg-note", "所有供应商均按剩余 Token 预算控制保活发送，连续两次未命中自动停止；保活回合仅在安全校验通过后撤回。");
-      card.append(safetyNote);
+      form.fields.append(createNode(doc, "p", "ekdp-cg-note", "保活请求会消耗额度。连续两次未命中会停止保活，短请求通过安全校验后才会撤回。"));
+      policySlot.append(form.section);
     }
-
-    policySlot.append(section);
+    updatePolicyForm("idleKeepAlive", form);
   }
-
   function renderRecoverySection() {
-    disposeKitList(sectionDisposers.recovery);
-    recoverySlot.replaceChildren();
-
-    const { section, head, card } = dashboardSection(
-      "限流后自动续跑",
-      "对话遇到限流或额度不足停住时，等额度恢复后自动接着跑。",
-    );
-
-    const checkBtn = makeButton({
-      label: state.checkingRecovery ? "检查中…" : "立即检查",
-      variant: "secondary",
-      size: "sm",
-      loading: state.checkingRecovery,
-      disabled: state.checkingRecovery || state.writing,
-      onClick: () => void runRecoveryCheck(),
-    });
-    if (checkBtn.dispose) sectionDisposers.recovery.push(checkBtn);
-
-    head.append(checkBtn);
-
-    const recovery = state.policy.recovery;
-    const controlsDisabled = !state.policyReady || state.writing;
-
-    const label = "启用限流后自动续跑";
-    const toggle = policyToggle({ key: "recovery", label, message: "限流后自动续跑", disposers: sectionDisposers.recovery });
-    card.append(policyRow(label, "官方对话在额度恢复后自动继续，自定义服务会按设定间隔重试。", toggle));
-
-    if (recovery.enabled) {
-      const intervalCtrl = createNumberControl({
-        label: "额度检测间隔",
-        value: recovery.intervalSeconds,
-        min: 15,
-        max: 3600,
-        unit: "秒",
-        disabled: controlsDisabled,
-        disposers: sectionDisposers.recovery,
-        onCommit: nextValue => {
-          void enqueuePolicyPatch(
-            { recovery: { intervalSeconds: nextValue } },
-            "额度检测间隔已保存。",
-          );
-        },
+    let form = policyForms.get("recovery");
+    if (!form) {
+      form = policyForm("recovery", {
+        title: "限流后自动续跑",
+        hint: "对话遇到限流或额度不足停住时，等额度恢复后自动接着跑。",
+        label: "启用限流后自动续跑",
+        description: "官方对话在额度恢复后自动继续，自定义服务会按设定间隔重试。"
       });
-      card.append(policyRow("额度检测间隔", "等待恢复的会话按该间隔检测额度状态（15–3600 秒）。", intervalCtrl, true));
+      form.check = makeButton({ label: "立即检查", variant: "secondary", size: "sm", onClick: actions.runRecoveryCheck });
+      form.checkLabel = form.check.querySelector(".ekdp-kit-btn-label") ?? form.check;
+      formDisposers.push(form.check);
+      form.head.append(form.check);
+      form.details = doc.createElement("div");
+      form.card.append(form.details);
+      recoverySlot.append(form.section);
     }
-
+    updatePolicyForm("recovery", form);
+    form.checkLabel.textContent = state.checkingRecovery ? "检查中…" : "立即检查";
+    form.check.disabled = state.checkingRecovery || Boolean(state.recoveryBusyKey);
+    const signature = JSON.stringify([ctx.activeSessionId?.(), state.policy.recovery.entries, state.checkingRecovery, state.recoveryBusyKey]);
+    if (form.signature === signature) return;
+    form.signature = signature;
+    disposeKitList(sectionDisposers.recovery);
+    const card = form.details;
+    card.replaceChildren();
+    const recovery = state.policy.recovery;
     const activeId = (ctx.activeSessionId?.() || "").trim();
     const entries = Array.isArray(recovery.entries) ? recovery.entries : [];
-    const activeWatched = activeId
-      ? entries.find(entry => {
-          const target = parseRecoveryEntryTarget(entry);
-          return target.kind === "session" && target.id === activeId;
-        })
-      : null;
-
+    const activeWatched = activeId ? entries.find((entry) => {
+      const target = parseRecoveryEntryTarget(entry);
+      return target.kind === "session" && target.id === activeId;
+    }) : null;
     if (activeId) {
-      const description = activeWatched
-        ? `已在续跑监听队列中（${RECOVERY_STATUS[activeWatched.status]?.label || activeWatched.status}）`
-        : `会话 ${activeId.slice(0, 16)} 尚未加入 429 自动续跑监听。`;
-
+      const description = activeWatched ? `已在续跑监听队列中（${RECOVERY_STATUS[activeWatched.status]?.label || activeWatched.status}）` : `会话 ${activeId.slice(0, 16)} 尚未加入 429 自动续跑监听。`;
       const busyKey = `session:${activeId}`;
       const isBusy = state.recoveryBusyKey === busyKey;
       const actionBtn = makeButton({
@@ -1294,12 +917,11 @@ function createDashboard(ctx, element) {
         size: "sm",
         loading: isBusy,
         disabled: isBusy || state.checkingRecovery,
-        onClick: () => void toggleWatchSession(activeId, "session", !activeWatched),
+        onClick: () => actions.toggleWatchSession(activeId, "session", !activeWatched)
       });
       if (actionBtn.dispose) sectionDisposers.recovery.push(actionBtn);
       card.append(policyRow("当前活跃会话", description, actionBtn, true));
     }
-
     if (entries.length === 0) {
       const empty = makeEmpty("还没有开启自动续跑的对话", "可以点上方添加当前对话，或在下方列表给指定对话开启限流续跑，遇到限流暂停后就会自动接着跑。");
       if (empty.dispose) sectionDisposers.recovery.push(empty);
@@ -1309,9 +931,7 @@ function createDashboard(ctx, element) {
         const target = parseRecoveryEntryTarget(entry);
         const statusMeta = RECOVERY_STATUS[entry.status] || { label: entry.status || "未知状态", tone: "neutral" };
         const row = createNode(doc, "div", "ekdp-cg-recovery-entry ekdp-p-row ekdp-p-between");
-
         const main = createNode(doc, "div", "ekdp-cg-recovery-main ekdp-p-col");
-
         const titleLine = createNode(doc, "div", "ekdp-cg-recovery-title-line ekdp-p-row ekdp-p-wrap");
         const strong = doc.createElement("strong");
         strong.textContent = entry.title || target.id.slice(0, 14) || "未命名会话";
@@ -1320,7 +940,6 @@ function createDashboard(ctx, element) {
         if (kindBadge.dispose) sectionDisposers.recovery.push(kindBadge);
         if (statusBadge.dispose) sectionDisposers.recovery.push(statusBadge);
         titleLine.append(strong, kindBadge, statusBadge);
-
         const detailParts = [];
         if (entry.note) detailParts.push(entry.note);
         if (entry.nextAt) {
@@ -1329,8 +948,7 @@ function createDashboard(ctx, element) {
         }
         const metaEl = createNode(doc, "span", "ekdp-cg-recovery-meta", detailParts.join(" · ") || "等待下一次额度状态检测");
         main.append(titleLine, metaEl);
-
-        const actions = createNode(doc, "div", "ekdp-cg-recovery-actions");
+        const entryActions = createNode(doc, "div", "ekdp-cg-recovery-actions");
         const entryKey = `${target.kind}:${target.id}`;
         const unwatchBtn = makeButton({
           label: "停止监听",
@@ -1338,80 +956,68 @@ function createDashboard(ctx, element) {
           size: "sm",
           loading: state.recoveryBusyKey === entryKey,
           disabled: state.recoveryBusyKey === entryKey || state.checkingRecovery,
-          onClick: () => void toggleWatchSession(target.id, target.kind, false),
+          onClick: () => actions.toggleWatchSession(target.id, target.kind, false)
         });
         if (unwatchBtn.dispose) sectionDisposers.recovery.push(unwatchBtn);
-        actions.append(unwatchBtn);
-
-        row.append(main, actions);
+        entryActions.append(unwatchBtn);
+        row.append(main, entryActions);
         card.append(row);
       }
     }
-
-    recoverySlot.append(section);
   }
-
   function renderRetentionSection() {
     disposeKitList(sectionDisposers.retention);
     retentionSlot.replaceChildren();
-
     const { section, card } = dashboardSection(
       "缓存有效期参考",
-      state.retention?.note || "记录隔多久再发消息时缓存还在，用来参考设置自动保活间隔。",
+      state.retention?.note || "记录隔多久再发消息时缓存还在，用来参考设置自动保活间隔。"
     );
-
-
     const byModel = Array.isArray(state.retention?.byModel) ? state.retention.byModel : [];
-    if (state.retentionModel && !byModel.some(item => item.model === state.retentionModel)) {
+    if (state.retentionModel && !byModel.some((item) => item.model === state.retentionModel)) {
       state.retentionModel = "";
     }
-    const activeModel = byModel.find(item => item.model === state.retentionModel);
+    const activeModel = byModel.find((item) => item.model === state.retentionModel);
     const buckets = activeModel?.idleBuckets || state.retention?.idleBuckets || [];
-
     const row = createNode(doc, "div", "ekdp-cg-row ekdp-p-col is-stacked");
-
     if (byModel.length > 0) {
       const topBar = createNode(doc, "div", "ekdp-cg-retention-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
       const lbl = createNode(doc, "span", "ekdp-cg-kpi-label", "按模型筛选记录");
       const selectWrap = createNode(doc, "div", "ekdp-cg-retention-select");
       const selectOptions = [
         { value: "", label: "全部模型" },
-        ...byModel.map(item => ({
+        ...byModel.map((item) => ({
           value: item.model,
-          label: `${item.model}${typeof item.samples === "number" && item.samples > 0 ? `（${item.samples} 次）` : ""}`,
-        })),
+          label: `${item.model}${typeof item.samples === "number" && item.samples > 0 ? `（${item.samples} 次）` : ""}`
+        }))
       ];
-      const selectEl = kit?.createSelect
-        ? kit.createSelect({
-            value: state.retentionModel,
-            options: selectOptions,
-            ariaLabel: "按模型筛选记录",
-            onChange: value => {
-              state.retentionModel = value;
-              renderRetentionSection();
-            },
-          })
-        : (() => {
-            const el = createNode(doc, "select", "ekdp-kit-select");
-            for (const opt of selectOptions) {
-              const o = doc.createElement("option");
-              o.value = opt.value;
-              o.textContent = opt.label;
-              el.append(o);
-            }
-            el.value = state.retentionModel;
-            el.addEventListener("change", () => {
-              state.retentionModel = el.value;
-              renderRetentionSection();
-            });
-            return el;
-          })();
+      const selectEl = kit?.createSelect ? kit.createSelect({
+        value: state.retentionModel,
+        options: selectOptions,
+        ariaLabel: "按模型筛选记录",
+        onChange: (value) => {
+          state.retentionModel = value;
+          renderRetentionSection();
+        }
+      }) : (() => {
+        const el = createNode(doc, "select", "ekdp-kit-select");
+        for (const opt of selectOptions) {
+          const o = doc.createElement("option");
+          o.value = opt.value;
+          o.textContent = opt.label;
+          el.append(o);
+        }
+        el.value = state.retentionModel;
+        el.dispose = listen(el, "change", () => {
+          state.retentionModel = el.value;
+          renderRetentionSection();
+        });
+        return el;
+      })();
       if (selectEl.dispose) sectionDisposers.retention.push(selectEl);
       selectWrap.append(selectEl);
       topBar.append(lbl, selectWrap);
       row.append(topBar);
     }
-
     if (buckets.length === 0) {
       const empty = makeEmpty("还没有足够的数据", "正常多聊几轮、中间隔几分钟再发消息，这里会自动统计缓存大约能保留多久。");
       if (empty.dispose) sectionDisposers.retention.push(empty);
@@ -1420,44 +1026,29 @@ function createDashboard(ctx, element) {
       const list = createNode(doc, "div", "ekdp-cg-retention-list ekdp-p-col");
       for (const bucket of buckets) {
         const bRow = createNode(doc, "div", "ekdp-cg-retention-row");
-
         const bLabel = createNode(doc, "span", "ekdp-cg-retention-label", bucket.label || "--");
-
         const meter = createNode(doc, "span", "ekdp-cg-meter");
         meter.setAttribute("aria-hidden", "true");
         const fill = createNode(doc, "span", "ekdp-cg-meter-fill");
-        const widthPct = bucket.hitRate === null || bucket.hitRate === undefined
-          ? 0
-          : Math.max(2, Math.min(100, Number(bucket.hitRate) * 100));
+        const widthPct = bucket.reported === CACHE_NOT_REPORTED ? 0 : visiblePercent(bucket.hitRate);
         fill.style.width = `${widthPct}%`;
         meter.append(fill);
-
-        const bVal = createNode(doc, "span", "ekdp-cg-retention-val", bucket.reported === CACHE_NOT_REPORTED
-          ? "未上报"
-          : bucket.hitRate === null || bucket.hitRate === undefined
-            ? "无样本"
-            : `${(Number(bucket.hitRate) * 100).toFixed(0)}%（${bucket.samples || 0} 次）`);
-
+        const bVal = createNode(doc, "span", "ekdp-cg-retention-val", bucket.reported === CACHE_NOT_REPORTED ? "未上报" : bucket.hitRate === null || bucket.hitRate === void 0 ? "无样本" : `${(Number(bucket.hitRate) * 100).toFixed(0)}%（${bucket.samples || 0} 次）`);
         bRow.append(bLabel, meter, bVal);
         list.append(bRow);
       }
       row.append(list);
     }
-
     card.append(row);
     retentionSlot.append(section);
   }
-
   function renderSessionsSection() {
     disposeKitList(sectionDisposers.sessions);
     sessionsSlot.replaceChildren();
-
     const { section, card } = dashboardSection(
       "活跃会话缓存状态",
-      "“距上次请求”仅统计主代理模型请求，子代理活动不会重置空闲时长。",
+      "“距上次请求”仅统计主代理模型请求，子代理活动不会重置空闲时长。"
     );
-
-
     if (state.sessions.length === 0) {
       const empty = makeEmpty("还没有对话缓存记录", "正常开始一段对话后，每个对话的缓存命中和空闲时长就会显示在这里。");
       if (empty.dispose) sectionDisposers.sessions.push(empty);
@@ -1465,18 +1056,12 @@ function createDashboard(ctx, element) {
       sessionsSlot.append(section);
       return;
     }
-
     const watchedIds = new Set(
-      (state.policy.recovery.entries || [])
-        .map(parseRecoveryEntryTarget)
-        .filter(item => item.kind === "session")
-        .map(item => item.id),
+      (state.policy.recovery.entries || []).map(parseRecoveryEntryTarget).filter((item) => item.kind === "session").map((item) => item.id)
     );
-
     const table = createNode(doc, "div", "ekdp-cg-table ekdp-p-col");
     table.setAttribute("role", "table");
     table.setAttribute("aria-label", "活跃会话缓存状态");
-
     const headRow = createNode(doc, "div", "ekdp-cg-table-head");
     headRow.setAttribute("role", "row");
     for (const colTitle of ["会话", "命中率", "距上次请求", "状态", "429 监听"]) {
@@ -1486,11 +1071,9 @@ function createDashboard(ctx, element) {
       headRow.append(cell);
     }
     table.append(headRow);
-
     for (const row of state.sessions) {
       const tr = createNode(doc, "div", "ekdp-cg-table-row");
       tr.setAttribute("role", "row");
-
       const main = createNode(doc, "span", "ekdp-cg-cell-main ekdp-p-col");
       main.setAttribute("role", "cell");
       const name = doc.createElement("strong");
@@ -1499,25 +1082,17 @@ function createDashboard(ctx, element) {
       model.title = row.model || "";
       model.textContent = !row.model || row.model === "UNKNOWN" ? "模型未关联" : row.model;
       main.append(name, model);
-
       const rate = createNode(doc, "span", "ekdp-cg-cell-num");
       rate.setAttribute("role", "cell");
       rate.textContent = hitRateLabel(row.recent);
-
       const idle = createNode(doc, "span", "ekdp-cg-cell-idle");
       idle.setAttribute("role", "cell");
       idle.textContent = idleLabel(row.idleMinutes);
-
       const stateCell = doc.createElement("span");
       stateCell.setAttribute("role", "cell");
-      const badge = row.blocked
-        ? makeBadge("阻塞等待中", "warning")
-        : row.openBackground > 0
-          ? makeBadge(`${row.openBackground} 个后台子代理`, "info")
-          : makeBadge("空闲", "neutral");
+      const badge = row.blocked ? makeBadge("阻塞等待中", "warning") : row.openBackground > 0 ? makeBadge(`${row.openBackground} 个后台子代理`, "info") : makeBadge("空闲", "neutral");
       if (badge.dispose) sectionDisposers.sessions.push(badge);
       stateCell.append(badge);
-
       const actionCell = doc.createElement("span");
       actionCell.setAttribute("role", "cell");
       const isWatched = watchedIds.has(row.sessionId);
@@ -1529,1088 +1104,1042 @@ function createDashboard(ctx, element) {
         size: "sm",
         loading: busy,
         disabled: busy || state.checkingRecovery,
-        onClick: () => void toggleWatchSession(row.sessionId, "session", !isWatched),
+        onClick: () => actions.toggleWatchSession(row.sessionId, "session", !isWatched)
       });
       if (watchBtn.dispose) sectionDisposers.sessions.push(watchBtn);
       actionCell.append(watchBtn);
-
       tr.append(main, rate, idle, stateCell, actionCell);
       table.append(tr);
     }
-
     card.append(table);
     sessionsSlot.append(section);
   }
-
+  function renderReadingStatus(slot, card, key, label, retainedNote) {
+    const stateOfReading = state.readings[key] ?? { status: "loading" };
+    slot.replaceChildren();
+    card.setAttribute("aria-busy", String(stateOfReading.status === "loading"));
+    if (stateOfReading.status === "ready") return;
+    const status = createNode(doc, "div", "ekdp-cg-reading-status ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const copy = createNode(doc, "span", "", stateOfReading.status === "loading" ? `正在读取${label}…` : [`${label}读取失败`, stateOfReading.error, retainedNote].filter(Boolean).join(" · "));
+    copy.setAttribute("role", stateOfReading.status === "error" ? "alert" : "status");
+    status.append(copy);
+    if (stateOfReading.status === "error") {
+      const retry = makeButton({ label: "重试", ariaLabel: `重试读取${label}`, variant: "ghost", size: "sm", onClick: () => actions.retry(key) });
+      sectionDisposers[`${key}Status`].push(retry);
+      status.append(retry);
+    }
+    slot.append(status);
+  }
   function renderReceiptsSection() {
     disposeKitList(sectionDisposers.receipts);
+    disposeKitList(sectionDisposers.receiptsStatus);
     receiptsSlot.replaceChildren();
-
     const { section, card } = dashboardSection(
       "保活与续跑记录",
-      "记录每次自动保活是否保住缓存，以及限流恢复后自动续跑的执行结果。",
+      "记录每次自动保活是否保住缓存，以及限流恢复后自动续跑的执行结果。"
     );
-
-
-    if (state.receipts.length === 0) {
+    const status = doc.createElement("div");
+    card.append(status);
+    const readingStatus = state.readings.receipts?.status;
+    renderReadingStatus(status, card, "receipts", "保活与续跑记录", state.receipts.length ? "保留上次读取的记录。" : "");
+    if (state.receipts.length === 0 && readingStatus === "ready") {
       const empty = makeEmpty("还没有保活或续跑记录", "开启上面的缓存保活或限流后自动续跑，每次自动执行的结果会实时显示在这里。");
       if (empty.dispose) sectionDisposers.receipts.push(empty);
       card.append(empty);
-    } else {
+    } else if (state.receipts.length > 0) {
       const list = createNode(doc, "div", "ekdp-cg-receipts ekdp-p-col");
       for (const receipt of state.receipts) {
         const row = createNode(doc, "div", "ekdp-cg-receipt");
-
         const metaState = RECEIPT_STATE[receipt.state] || { label: receipt.state || "未知", tone: "neutral" };
         const badge = makeBadge(metaState.label, metaState.tone);
         if (badge.dispose) sectionDisposers.receipts.push(badge);
-
         const kindEl = createNode(doc, "span", "ekdp-cg-receipt-kind", KIND_LABEL[receipt.kind] || receipt.kind || "未知");
-
         const sessionEl = createNode(doc, "span", "ekdp-cg-receipt-session");
         const label = receipt.sessionTitle || String(receipt.sessionId || "").slice(0, 12) || "--";
         sessionEl.title = label;
         sessionEl.textContent = label;
-
-        const noteEl = createNode(doc, "span", "ekdp-cg-receipt-note", receipt.note || "");
-
+        const noteEl = createNode(doc, "span", "ekdp-cg-receipt-note", [receipt.note, receiptUsage(receipt)].filter(Boolean).join(" · "));
         const timeEl = createNode(doc, "span", "ekdp-cg-receipt-time", formatShortTime(receipt.at));
-
         row.append(badge, kindEl, sessionEl, noteEl, timeEl);
         list.append(row);
       }
       card.append(list);
     }
-
     receiptsSlot.append(section);
   }
-
-  function renderAll() {
-    if (disposed) return;
-    renderHeader();
-    renderBanners();
-    renderOverviewSection();
-    renderHistorySection();
-    renderPolicySection();
-    renderRecoverySection();
-    renderRetentionSection();
-    renderSessionsSection();
-    renderReceiptsSection();
-  }
-
-  async function loadHistory() {
-    const seq = ++historySeq;
-    try {
-      const next = await ctx.core.request("cache.history", { range: state.range });
-      if (disposed || seq !== historySeq) return;
-      state.history = next && typeof next === "object" ? next : null;
-    } catch {
-      if (disposed || seq !== historySeq) return;
-      state.history = null;
+  const sections = {
+    header: renderHeader,
+    banners: renderBanners,
+    summary: renderOverviewSection,
+    history: renderHistorySection,
+    policy: renderPolicySection,
+    recovery: renderRecoverySection,
+    retention: renderRetentionSection,
+    sessions: renderSessionsSection,
+    receipts: renderReceiptsSection,
+    notice: renderNotice
+  };
+  return {
+    root,
+    render(keys) {
+      for (const key of keys) sections[key]();
+    },
+    dispose() {
+      for (const disposers of Object.values(sectionDisposers)) disposeKitList(disposers);
+      disposeKitList(formDisposers);
+      disposeKitList(permanentDisposers);
+      root.remove();
     }
-    if (!disposed) renderHistorySection();
-  }
+  };
+}
 
-  async function loadReceiptsOnly() {
-    if (disposed || !isVisible()) return;
-    try {
-      const next = await ctx.core.request("cache.receipts", { limit: 20 });
-      if (disposed) return;
-      if (Array.isArray(next)) {
-        state.receipts = next;
-        renderReceiptsSection();
+// plugins/cache-guard-src/src/state/dashboard.js
+var allReadings = Object.keys(readings);
+var policySections = ["policy", "recovery", "sessions"];
+function createDashboard(ctx, element) {
+  const doc = element.ownerDocument || document;
+  const lifecycle = createCleanup();
+  const pendingReads = /* @__PURE__ */ new Map();
+  const scheduledReads = /* @__PURE__ */ new Map();
+  const lastReadAt = /* @__PURE__ */ new Map();
+  const pendingDraws = /* @__PURE__ */ new Set();
+  const signatures = /* @__PURE__ */ new Map();
+  let drawTimer;
+  let refreshTimer;
+  let manualRefresh = false;
+  let requestedRefresh = false;
+  let intersecting = null;
+  let wasVisible = false;
+  let policyVersion = 0;
+  let recoveryVersion = 0;
+  let policyTail = Promise.resolve();
+  let policyPending = 0;
+  const writes = new AbortController();
+  const isVisible = () => doc.visibilityState !== "hidden" && (intersecting ?? !element.closest?.("[hidden]"));
+  const state = {
+    refreshing: false,
+    error: "",
+    notice: "",
+    keepAliveAlert: "",
+    summary: null,
+    showAllModels: false,
+    sessions: [],
+    retention: null,
+    retentionModel: "",
+    receipts: [],
+    history: null,
+    range: "24h",
+    readings: {},
+    policy: normalizePolicy(),
+    policyReady: false,
+    pendingFields: /* @__PURE__ */ new Map(),
+    editingCount: 0,
+    checkingRecovery: false,
+    recoveryBusyKey: ""
+  };
+  function queueDraw(...sections) {
+    for (const section of sections) pendingDraws.add(section);
+    if (lifecycle.closed || state.editingCount || !isVisible() || drawTimer !== void 0 || !pendingDraws.size) return;
+    drawTimer = setTimeout(() => {
+      drawTimer = void 0;
+      if (lifecycle.closed || state.editingCount || !isVisible()) return;
+      const sections2 = [...pendingDraws];
+      pendingDraws.clear();
+      view.render(sections2);
+    }, 0);
+  }
+  function beginEdit() {
+    state.editingCount += 1;
+  }
+  function endEdit() {
+    state.editingCount = Math.max(0, state.editingCount - 1);
+    queueDraw();
+    scheduleRefresh();
+  }
+  const view = createDashboardView(ctx, element, state, {
+    refresh: () => requestRefresh(true),
+    beginEdit,
+    endEdit,
+    enqueuePolicyPatch,
+    runRecoveryCheck,
+    toggleWatchSession,
+    chooseRange(range) {
+      if (range === state.range) return;
+      state.range = range;
+      retry("history");
+    },
+    retry
+  });
+  lifecycle.add(view.dispose);
+  lifecycle.add(() => {
+    clearTimeout(drawTimer);
+    clearTimeout(refreshTimer);
+    for (const [key, read] of pendingReads) {
+      pendingReads.delete(key);
+      read.controller.abort();
+    }
+    writes.abort();
+  });
+  function updateRecovery(raw) {
+    if (!raw || typeof raw !== "object") return;
+    const next = normalizePolicy({ recovery: raw }, state.policy).recovery;
+    if (JSON.stringify(state.policy.recovery) === JSON.stringify(next)) return;
+    state.policy = { ...state.policy, recovery: next };
+    queueDraw("recovery", "sessions");
+  }
+  function updatePolicy(raw, preserveRecovery = false) {
+    if (!raw || typeof raw !== "object") return;
+    const previous = state.policy;
+    state.policy = normalizePolicy(raw, previous);
+    if (preserveRecovery) state.policy.recovery = previous.recovery;
+    if (!state.policyReady || JSON.stringify(previous) !== JSON.stringify(state.policy)) queueDraw(...policySections);
+    state.policyReady = true;
+  }
+  function invalidate(key) {
+    const read = pendingReads.get(key);
+    if (!read) return;
+    pendingReads.delete(key);
+    read.controller.abort();
+  }
+  function queueRead(key, fresh = false) {
+    if (lifecycle.closed) return;
+    if (fresh) invalidate(key);
+    const due = fresh ? 0 : Math.max(Date.now() + 120, (lastReadAt.get(key) ?? 0) + (readings[key].delay ?? 0));
+    scheduledReads.set(key, Math.min(scheduledReads.get(key) ?? Infinity, due));
+    scheduleRefresh();
+  }
+  function requestRefresh(manual = false) {
+    requestedRefresh = true;
+    manualRefresh ||= manual;
+    scheduleRefresh();
+  }
+  function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    refreshTimer = void 0;
+    if (lifecycle.closed || state.editingCount || !isVisible() || !requestedRefresh && scheduledReads.size === 0) return;
+    const delay = requestedRefresh ? 0 : Math.max(0, Math.min(...scheduledReads.values()) - Date.now());
+    refreshTimer = setTimeout(flushRefresh, delay);
+  }
+  function flushRefresh() {
+    refreshTimer = void 0;
+    if (lifecycle.closed || state.editingCount || !isVisible()) return;
+    if (requestedRefresh) {
+      const manual = manualRefresh;
+      requestedRefresh = false;
+      manualRefresh = false;
+      scheduledReads.clear();
+      void refreshAll(manual);
+    } else {
+      const now = Date.now();
+      for (const [key, due] of scheduledReads) {
+        if (due > now) continue;
+        scheduledReads.delete(key);
+        void load(key);
       }
-    } catch {
-      // ignore transient receipt refresh error
     }
+    scheduleRefresh();
   }
-
-  async function loadCacheReadings() {
-    const seq = ++readingsSeq;
-    const [summaryRes, sessionsRes, retentionRes, receiptsRes] = await Promise.allSettled([
-      ctx.core.request("cache.summary"),
-      ctx.core.request("cache.sessions", { limit: 20 }),
-      ctx.core.request("cache.retention"),
-      ctx.core.request("cache.receipts", { limit: 20 }),
-    ]);
-    if (disposed || seq !== readingsSeq) return [];
-    const errors = [];
-    if (summaryRes.status === "fulfilled") state.summary = summaryRes.value || null;
-    else errors.push(`缓存概览：${errorText(summaryRes.reason)}`);
-
-    if (sessionsRes.status === "fulfilled") state.sessions = Array.isArray(sessionsRes.value) ? sessionsRes.value : [];
-    else errors.push(`会话缓存：${errorText(sessionsRes.reason)}`);
-
-    if (retentionRes.status === "fulfilled") state.retention = retentionRes.value || null;
-    else errors.push(`保留观测：${errorText(retentionRes.reason)}`);
-
-    if (receiptsRes.status === "fulfilled") state.receipts = Array.isArray(receiptsRes.value) ? receiptsRes.value : [];
-    else errors.push(`执行收据：${errorText(receiptsRes.reason)}`);
-
-    return errors;
+  function retry(key) {
+    queueRead(key, true);
+    state.readings[key] = { status: "loading" };
+    queueDraw(key);
   }
-
-  async function refreshAll(manual = false) {
-    if (disposed) return;
-    const seq = ++loadSeq;
-    state.refreshing = manual;
-    if (manual) {
-      state.error = "";
-      renderHeader();
-      renderBanners();
+  function load(key) {
+    const existing = pendingReads.get(key);
+    if (existing) return existing.promise;
+    const config = readings[key];
+    const params = key === "history" ? { range: state.range } : config.params;
+    const read = { controller: new AbortController() };
+    const policyAtStart = policyVersion;
+    const recoveryAtStart = recoveryVersion;
+    lastReadAt.set(key, Date.now());
+    if (state.readings[key]?.status !== "ready" || key === "history" && state.history?.range !== state.range) {
+      state.readings[key] = { status: "loading" };
+      queueDraw(key, "banners");
     }
-
-    const [cacheErrors, policyRes, recoveryRes] = await Promise.all([
-      loadCacheReadings(),
-      ctx.core.request("automation.get").then(
-        value => ({ ok: true, value }),
-        reason => ({ ok: false, reason }),
-      ),
-      ctx.core.request("recovery.get").then(
-        value => ({ ok: true, value }),
-        reason => ({ ok: false, reason }),
-      ),
-      loadHistory(),
-    ]);
-    if (disposed || seq !== loadSeq) return;
-
-    const allErrors = [...cacheErrors];
-    if (policyRes.ok && policyRes.value && typeof policyRes.value === "object") {
-      if (!state.writing && state.editingCount === 0) {
-        state.rawPolicy = { ...policyRes.value };
-        state.policy = normalizePolicy(policyRes.value);
+    const isCurrent = () => pendingReads.get(key) === read && !lifecycle.closed;
+    read.promise = timedRead(ctx, config.action, params, read.controller).then((value) => {
+      if (!isCurrent()) return;
+      if (key === "policy") {
+        if (!policyPending && policyAtStart === policyVersion) updatePolicy(value, recoveryAtStart !== recoveryVersion);
+      } else if (key === "recovery") {
+        if (recoveryAtStart === recoveryVersion && !state.checkingRecovery && !state.recoveryBusyKey) {
+          recoveryVersion += 1;
+          updateRecovery(value);
+        }
+      } else {
+        const next = key === "history" && value && typeof value === "object" ? { ...value, range: params.range } : Array.isArray(state[key]) ? Array.isArray(value) ? value : [] : value ?? null;
+        const signature = JSON.stringify(next);
+        if (signature !== signatures.get(key)) {
+          signatures.set(key, signature);
+          state[key] = next;
+          queueDraw(key);
+        }
       }
-      state.policyReady = true;
-    } else if (!policyRes.ok) {
-      allErrors.push(`自动化策略：${errorText(policyRes.reason)}`);
-    }
-
-    if (recoveryRes.ok && recoveryRes.value && typeof recoveryRes.value === "object") {
-      if (!state.writing && state.editingCount === 0) {
-        state.policy = normalizePolicy({ ...state.policy, recovery: recoveryRes.value }, state.policy);
-        state.rawPolicy = { ...state.rawPolicy, recovery: state.policy.recovery };
+      if (state.readings[key]?.status !== "ready") {
+        state.readings[key] = { status: "ready" };
+        queueDraw(key, "banners");
       }
-    } else if (!recoveryRes.ok && !policyRes.ok) {
-      allErrors.push(`续跑状态：${errorText(recoveryRes.reason)}`);
-    }
-
-    state.loading = false;
+    }).catch((cause) => {
+      if (!isCurrent()) return;
+      state.readings[key] = { status: "error", error: errorText(cause) };
+      queueDraw(key, "banners");
+    }).finally(() => {
+      if (isCurrent()) pendingReads.delete(key);
+    });
+    pendingReads.set(key, read);
+    return read.promise;
+  }
+  let refreshVersion = 0;
+  async function refreshAll(manual) {
+    const generation = ++refreshVersion;
+    state.refreshing ||= manual;
+    if (manual) state.error = "";
+    queueDraw("header", "banners");
+    await Promise.all(allReadings.map(load));
+    if (lifecycle.closed || generation !== refreshVersion) return;
+    if (state.refreshing && allReadings.every((key) => state.readings[key]?.status === "ready")) state.notice = "数据已刷新。";
     state.refreshing = false;
-    state.error = allErrors.length > 0 ? allErrors.join("；") : "";
-    renderAll();
-    if (manual && !state.error) {
-      setNotice("数据已刷新。");
-    }
+    queueDraw("header", "banners", "notice");
   }
-
-  async function runRecoveryCheck() {
-    if (disposed || state.checkingRecovery) return;
-    state.checkingRecovery = true;
+  function enqueuePolicyPatch(patch, successMessage, field, proposedValue) {
+    if (lifecycle.closed || !state.policyReady) return Promise.resolve();
     state.error = "";
-    setNotice("");
-    renderRecoverySection();
-    renderBanners();
-    try {
-      const next = await ctx.core.request("recovery.check");
-      if (disposed) return;
-      if (next && typeof next === "object") {
-        state.policy = normalizePolicy({ ...state.policy, recovery: next }, state.policy);
-        state.rawPolicy = { ...state.rawPolicy, recovery: state.policy.recovery };
+    state.notice = "";
+    policyPending += 1;
+    policyVersion += 1;
+    if (patch.recovery) recoveryVersion += 1;
+    if (field) state.pendingFields.set(field, proposedValue);
+    queueDraw(...policySections, "banners", "notice");
+    const run = async () => {
+      try {
+        const recoveryAtStart = recoveryVersion;
+        const saved = await coreRequest(ctx, "automation.set", patch, writes.signal);
+        if (lifecycle.closed) return;
+        const key = Object.keys(patch)[0];
+        if (!saved?.[key] || typeof saved[key] !== "object") throw new Error("核心没有返回已保存的策略。");
+        const accepted = key === "recovery" && recoveryAtStart !== recoveryVersion ? { ...saved.recovery, entries: state.policy.recovery.entries } : saved[key];
+        updatePolicy({ [key]: accepted });
+        state.notice = successMessage;
+      } catch (cause) {
+        if (lifecycle.closed) return;
+        state.error = `保存策略失败：${errorText(cause)}`;
+        queueRead("policy", true);
+        if (patch.recovery) queueRead("recovery", true);
+      } finally {
+        policyPending -= 1;
+        if (field) state.pendingFields.delete(field);
+        queueDraw(...policySections, "banners", "notice");
       }
-      setNotice("已执行额度恢复检查。");
-      void loadReceiptsOnly();
+    };
+    policyTail = policyTail.then(run);
+    return policyTail;
+  }
+  async function recoveryAction(action, params, message) {
+    state.error = "";
+    state.notice = "";
+    recoveryVersion += 1;
+    queueDraw("banners", "notice", "recovery", "sessions");
+    try {
+      const next = await coreRequest(ctx, action, params, writes.signal);
+      if (lifecycle.closed) return;
+      recoveryVersion += 1;
+      updateRecovery(next);
+      state.notice = message;
+      if (action === "recovery.check") receiptChanged();
     } catch (cause) {
-      if (disposed) return;
-      state.error = `执行额度检查失败：${errorText(cause)}`;
+      if (!lifecycle.closed) state.error = `续跑操作失败：${errorText(cause)}`;
     } finally {
       state.checkingRecovery = false;
-      if (!disposed) {
-        renderBanners();
-        renderRecoverySection();
-        renderSessionsSection();
-      }
-    }
-  }
-
-  async function toggleWatchSession(sessionId, kind, watch) {
-    if (disposed || !sessionId) return;
-    const key = `${kind}:${sessionId}`;
-    if (state.recoveryBusyKey) return;
-    state.recoveryBusyKey = key;
-    state.error = "";
-    setNotice("");
-    renderRecoverySection();
-    renderSessionsSection();
-    renderBanners();
-    try {
-      const action = watch ? "recovery.watch" : "recovery.unwatch";
-      const next = await ctx.core.request(action, { id: sessionId, kind });
-      if (disposed) return;
-      if (next && typeof next === "object") {
-        state.policy = normalizePolicy({ ...state.policy, recovery: next }, state.policy);
-        state.rawPolicy = { ...state.rawPolicy, recovery: state.policy.recovery };
-      }
-      setNotice(watch ? "已加入 429 自动续跑监听。" : "已停止监听该会话的 429 状态。");
-    } catch (cause) {
-      if (disposed) return;
-      state.error = `${watch ? "添加" : "停止"}监听失败：${errorText(cause)}`;
-    } finally {
       state.recoveryBusyKey = "";
-      if (!disposed) {
-        renderBanners();
-        renderRecoverySection();
-        renderSessionsSection();
-      }
+      queueDraw("banners", "notice", "recovery", "sessions");
     }
   }
-
-  function scheduleCacheRefresh() {
-    if (disposed || !isVisible()) return;
-    if (cacheDebounceTimer) clearTimeout(cacheDebounceTimer);
-    cacheDebounceTimer = setTimeout(() => {
-      cacheDebounceTimer = null;
-      if (disposed || !isVisible()) return;
-      void Promise.all([loadCacheReadings(), loadHistory()]).then(() => {
-        if (!disposed) {
-          renderOverviewSection();
-          renderRetentionSection();
-          renderSessionsSection();
-          renderReceiptsSection();
-        }
-      });
-    }, 500);
+  function runRecoveryCheck() {
+    if (lifecycle.closed || state.checkingRecovery || state.recoveryBusyKey) return;
+    state.checkingRecovery = true;
+    void recoveryAction("recovery.check", void 0, "已执行额度恢复检查。");
   }
+  function toggleWatchSession(id, kind, watch) {
+    if (lifecycle.closed || !id || state.checkingRecovery || state.recoveryBusyKey) return;
+    state.recoveryBusyKey = `${kind}:${id}`;
+    void recoveryAction(watch ? "recovery.watch" : "recovery.unwatch", { id, kind }, watch ? "已加入限流自动续跑监听。" : "已停止监听该会话。");
+  }
+  function receiptChanged() {
+    invalidate("receipts");
+    queueRead("receipts");
+  }
+  lifecycle.add(subscribe(ctx, "cache", (event) => {
+    for (const key of cacheChanges(event)) {
+      if (key === "receipts") receiptChanged();
+      else queueRead(key);
+    }
+  }));
+  lifecycle.add(subscribe(ctx, "automation", (event) => {
+    if (lifecycle.closed) return;
+    if (isPolicyEvent(event) && !policyPending) {
+      policyVersion += 1;
+      if (event.recovery) recoveryVersion += 1;
+      updatePolicy(event);
+    }
+    if (event?.kind) receiptChanged();
+  }));
+  lifecycle.add(subscribe(ctx, "keepalive", (event) => {
+    if (lifecycle.closed) return;
+    if (event?.type === "keepalive.alert" && event.message) {
+      state.keepAliveAlert = String(event.message);
+      queueDraw("banners");
+    }
+  }));
+  lifecycle.add(subscribe(ctx, "recovery", (event) => {
+    if (lifecycle.closed || !event || typeof event !== "object") return;
+    if (("entries" in event || "enabled" in event) && !policyPending && !state.checkingRecovery && !state.recoveryBusyKey) {
+      recoveryVersion += 1;
+      updateRecovery(event);
+    }
+  }));
+  lifecycle.add(listen(globalThis, "ekd:active-session", () => queueDraw("recovery")));
+  function checkVisibility() {
+    if (!isVisible()) {
+      wasVisible = false;
+      clearTimeout(refreshTimer);
+      refreshTimer = void 0;
+      return;
+    }
+    if (!wasVisible) {
+      wasVisible = true;
+      requestRefresh();
+    }
+    queueDraw();
+  }
+  lifecycle.add(listen(doc, "visibilitychange", checkVisibility));
+  const Observer = doc.defaultView?.IntersectionObserver ?? globalThis.IntersectionObserver;
+  if (Observer) {
+    const observer = new Observer((entries) => {
+      intersecting = entries.some((entry) => entry.isIntersecting);
+      checkVisibility();
+    });
+    observer.observe(view.root);
+    lifecycle.add(() => observer.disconnect());
+  }
+  view.render(["header", "banners", "summary", "history", "policy", "recovery", "retention", "sessions", "receipts", "notice"]);
+  checkVisibility();
+  return lifecycle.dispose;
+}
 
-  permanentDisposers.push(
-    safeSubscribe(ctx, "cache", () => {
-      scheduleCacheRefresh();
-    }),
-  );
-
-  permanentDisposers.push(
-    safeSubscribe(ctx, "automation", event => {
-      if (disposed || !event || typeof event !== "object") return;
-      if ("idleKeepAlive" in event || "keepAlive" in event) {
-        if (!state.writing && state.editingCount === 0) {
-          state.rawPolicy = { ...state.rawPolicy, ...event };
-          state.policy = normalizePolicy(event, state.policy);
-          state.policyReady = true;
-          renderPolicySection();
-          renderRecoverySection();
-          renderSessionsSection();
-        }
+// plugins/cache-guard-src/src/services/keepalive.js
+var VIEW_TTL_MS = 1e4;
+var VIEW_CAPACITY = 64;
+function createKeepAliveService(ctx) {
+  const views = /* @__PURE__ */ new Map();
+  const reads = /* @__PURE__ */ new Map();
+  const writes = /* @__PURE__ */ new Set();
+  const writeGenerations = /* @__PURE__ */ new Map();
+  let writeSeq = 0;
+  let disposed = false;
+  function prune(now) {
+    for (const [id, entry] of views) {
+      if (now - entry.fetchedAt >= VIEW_TTL_MS) views.delete(id);
+    }
+  }
+  function publish(id, view) {
+    if (disposed || !id || !view || typeof view !== "object" || view.sessionId && view.sessionId !== id) return;
+    const now = Date.now();
+    prune(now);
+    views.delete(id);
+    views.set(id, { view, fetchedAt: now });
+    if (views.size > VIEW_CAPACITY) views.delete(views.keys().next().value);
+    return view;
+  }
+  function peek(id) {
+    prune(Date.now());
+    return views.get(id)?.view;
+  }
+  function acceptLive(id, view) {
+    const accepted = publish(id, view);
+    if (accepted) {
+      const pending = reads.get(id);
+      if (pending) {
+        reads.delete(id);
+        pending.controller.abort();
       }
-      if (event.kind === "idle_keepalive" || event.kind === "recovery") {
-        void loadReceiptsOnly();
+    }
+    return accepted;
+  }
+  function read(id, force = false) {
+    if (disposed || !id) return Promise.resolve();
+    const cached = peek(id);
+    if (!force && cached) return Promise.resolve(cached);
+    if (reads.has(id)) return reads.get(id).promise;
+    const request = { controller: new AbortController() };
+    request.promise = timedRead(ctx, "keepalive.session.get", { id }, request.controller).then((view) => {
+      if (reads.get(id) !== request) return peek(id);
+      const accepted = publish(id, view);
+      if (!accepted) throw new Error("核心没有返回当前会话的保活状态。");
+      return accepted;
+    }, (cause) => {
+      if (reads.get(id) !== request) return peek(id);
+      throw cause;
+    }).finally(() => {
+      if (reads.get(id) === request) reads.delete(id);
+    });
+    reads.set(id, request);
+    return request.promise;
+  }
+  async function setMode(id, mode, targetCount) {
+    const controller = new AbortController();
+    const gen = ++writeSeq;
+    writeGenerations.delete(id);
+    writeGenerations.set(id, gen);
+    if (writeGenerations.size > VIEW_CAPACITY * 4) writeGenerations.delete(writeGenerations.keys().next().value);
+    writes.add(controller);
+    try {
+      const payload = { id, mode };
+      if (targetCount !== void 0) payload.targetCount = targetCount;
+      const previous = views.get(id);
+      const view = await coreRequest(ctx, "keepalive.session.set", payload, controller.signal);
+      if (disposed || writeGenerations.get(id) !== gen) return peek(id);
+      const latest = views.get(id);
+      if (latest && latest !== previous && latest.view.mode === mode && (mode !== "count" || latest.view.targetCount === targetCount)) {
+        return latest.view;
       }
-    }),
-  );
-
-  permanentDisposers.push(
-    safeSubscribe(ctx, "keepalive", event => {
-      if (disposed || !event || typeof event !== "object") return;
-      if (event.type === "keepalive.alert" && event.message) {
-        state.keepAliveAlert = String(event.message);
-        renderBanners();
-      }
-      if (event.type === "keepalive.session") {
-        void loadReceiptsOnly();
-      }
-    }),
-  );
-
-  permanentDisposers.push(
-    safeSubscribe(ctx, "recovery", event => {
-      if (disposed || !event || typeof event !== "object") return;
-      if (!state.writing && state.editingCount === 0 && ("entries" in event || "enabled" in event)) {
-        state.policy = normalizePolicy({ ...state.policy, recovery: event }, state.policy);
-        state.rawPolicy = { ...state.rawPolicy, recovery: state.policy.recovery };
-        renderRecoverySection();
-        renderSessionsSection();
-      }
-    }),
-  );
-
-  const onActiveSessionChange = () => {
-    if (!disposed) renderRecoverySection();
-  };
-  globalThis.addEventListener?.("ekd:active-session", onActiveSessionChange);
-  permanentDisposers.push(() => {
-    globalThis.removeEventListener?.("ekd:active-session", onActiveSessionChange);
-  });
-
-  const onVisibilityChange = () => {
-    if (!disposed && isVisible()) void refreshAll(false);
-  };
-  doc.addEventListener?.("visibilitychange", onVisibilityChange);
-  permanentDisposers.push(() => doc.removeEventListener?.("visibilitychange", onVisibilityChange));
-
-  renderAll();
-  onVisibilityChange();
-
-  return function cleanup() {
+      return acceptLive(id, view);
+    } finally {
+      writes.delete(controller);
+    }
+  }
+  return { peek, read, acceptLive, setMode, isLoading: (id) => reads.has(id), dispose() {
     if (disposed) return;
     disposed = true;
-    if (cacheDebounceTimer) {
-      clearTimeout(cacheDebounceTimer);
-      cacheDebounceTimer = null;
-    }
-    for (const key of Object.keys(sectionDisposers)) {
-      disposeKitList(sectionDisposers[key]);
-    }
-    disposeKitList(permanentDisposers);
-    root.remove();
-  };
+    for (const { controller } of reads.values()) controller.abort();
+    for (const controller of writes) controller.abort();
+    reads.clear();
+    writes.clear();
+    writeGenerations.clear();
+    views.clear();
+  } };
 }
 
-function summarizePill(sessionId, view, loading) {
-  if (!sessionId) {
-    return { text: "缓存保活", tone: "muted", title: "缓存保活：当前未打开会话" };
-  }
-  if (loading && !view) {
-    return { text: "保活…", tone: "muted", title: "正在读取当前会话缓存保活状态" };
-  }
-  if (!view) {
-    return { text: "缓存保活", tone: "muted", title: "点击管理当前会话缓存保活策略" };
-  }
-  const modeLabel = view.mode === "off"
-    ? "已关闭"
-    : view.mode === "count"
-      ? `指定 ${view.targetCount} 次`
-      : `跟随全局（${view.globalEnabled ? `${view.globalCount} 次` : "全局关闭"}）`;
-  let text = "保活";
-  if (view.mode === "off") {
-    text = "保活 · 关";
-  } else if (view.inFlight) {
-    text = "保活中…";
-  } else if (view.effectiveEnabled) {
-    const used = Number.isFinite(Number(view.usedCount)) ? Number(view.usedCount) : 0;
-    const limit = Number.isFinite(Number(view.effectiveLimit)) ? Number(view.effectiveLimit) : 0;
-    text = view.state === "stopped"
-      ? `保活 · 已停 (${used}/${limit})`
-      : `保活 ${used}/${limit}`;
-  } else if (view.mode === "count" && !view.globalEnabled) {
-    text = "保活（未开总开关）";
-  } else {
-    text = `保活 · ${view.statusLabel || "未启用"}`;
-  }
-
-  const tipParts = [`当前会话缓存保活：${view.statusLabel || "未启用"}`, `模式：${modeLabel}`];
-  if (view.effectiveEnabled) {
-    tipParts.push(`已用 ${view.usedCount}/${view.effectiveLimit} 次`);
-    if (view.policy?.intervalMinutes > 0) {
-      tipParts.push(`间隔 ${view.policy.intervalMinutes} 分钟`);
-    }
-    if (view.estimatedTokens > 0) {
-      tipParts.push(`估算 ${tokenLabel(view.estimatedTokens)} Token/次`);
-    }
-  }
-  if (view.stoppedDetail) tipParts.push(view.stoppedDetail);
-  else if (view.lastNote) tipParts.push(view.lastNote);
-
-  return {
-    text,
-    tone: view.statusTone || "muted",
-    title: tipParts.join(" · "),
-  };
-}
-
-function positionPopover(menuEl, anchorEl) {
-  const winW = globalThis.innerWidth || 1024;
-  const winH = globalThis.innerHeight || 768;
+// plugins/cache-guard-src/src/ui/session-popover.js
+function positionPopover(menuEl, anchorEl, win) {
+  const winW = win.innerWidth || 1024;
+  const winH = win.innerHeight || 768;
   const menuW = Math.min(296, Math.max(220, winW - 24));
   const measuredH = menuEl.getBoundingClientRect().height || menuEl.offsetHeight || 0;
   const menuH = measuredH > 0 ? measuredH : 310;
-
   if (anchorEl && anchorEl.isConnected) {
     const rect = anchorEl.getBoundingClientRect();
     if (rect.width > 0 || rect.height > 0) {
-      let left = rect.right - menuW;
-      if (left < 12) left = Math.min(rect.left, Math.max(12, winW - menuW - 12));
-      if (left + menuW > winW - 12) left = Math.max(12, winW - menuW - 12);
-
-      let top = rect.top - menuH - 8;
-      if (top < 12 && rect.bottom + 8 + menuH <= winH - 12) {
-        top = rect.bottom + 8;
+      let left2 = rect.right - menuW;
+      if (left2 < 12) left2 = Math.min(rect.left, Math.max(12, winW - menuW - 12));
+      if (left2 + menuW > winW - 12) left2 = Math.max(12, winW - menuW - 12);
+      let top2 = rect.top - menuH - 8;
+      if (top2 < 12 && rect.bottom + 8 + menuH <= winH - 12) {
+        top2 = rect.bottom + 8;
       }
-      if (top < 12) top = 12;
-      if (top + menuH > winH - 12) top = Math.max(12, winH - menuH - 12);
-
-      menuEl.style.left = `${Math.round(left)}px`;
-      menuEl.style.top = `${Math.round(top)}px`;
+      if (top2 < 12) top2 = 12;
+      if (top2 + menuH > winH - 12) top2 = Math.max(12, winH - menuH - 12);
+      menuEl.style.left = `${Math.round(left2)}px`;
+      menuEl.style.top = `${Math.round(top2)}px`;
       return;
     }
   }
-
   const left = Math.max(12, Math.round((winW - menuW) / 2));
   const top = Math.max(12, Math.round((winH - menuH) / 2));
   menuEl.style.left = `${left}px`;
   menuEl.style.top = `${top}px`;
 }
-
-export async function activate(ctx) {
-  let disposed = false;
-  const pluginDisposers = [];
-
-  const viewCache = new Map();
-  const inFlightGets = new Map();
-  let currentSessionId = (ctx.activeSessionId?.() || "").trim();
-  let pillButton = null;
-  let pillLoading = false;
-  let popoverState = null;
-
-  function getActiveSessionId() {
-    return (ctx.activeSessionId?.() || "").trim();
+function mountSessionPopover(ctx, container, state, actions) {
+  const doc = container.ownerDocument || document;
+  const win = doc.defaultView ?? globalThis;
+  const kit = ctx.ui?.kit;
+  const disposers = [];
+  const detailDisposers = [];
+  const menu = createNode(doc, "div", "ekdp-cg-popover ekdp-p-col");
+  menu.setAttribute("role", "dialog");
+  menu.setAttribute("aria-label", "当前会话缓存保活设置");
+  menu.tabIndex = -1;
+  disposers.push(acquireStyles(container), bindTheme(ctx, menu));
+  function button(label2, className, onClick) {
+    const node = createNode(doc, "button", className, label2);
+    node.type = "button";
+    if (onClick) disposers.push(listen(node, "click", onClick));
+    return node;
   }
-
-  function updatePillDOM() {
-    if (!pillButton || !pillButton.isConnected) return;
-    const cached = currentSessionId ? viewCache.get(currentSessionId)?.view || null : null;
-    const summary = summarizePill(currentSessionId, cached, pillLoading);
-    pillButton.className = `ekdp-cg-pill is-${summary.tone}`;
-    pillButton.title = summary.title;
-    pillButton.setAttribute("aria-expanded", String(Boolean(popoverState)));
-    const textEl = pillButton.querySelector(".ekdp-cg-pill-text");
-    if (textEl) textEl.textContent = summary.text;
-  }
-
-  async function fetchSessionKeepAlive(sessionId, force = false) {
-    if (disposed || !sessionId) return null;
-    const cached = viewCache.get(sessionId);
-    if (!force && cached && Date.now() - cached.fetchedAt < 10_000) {
-      return cached.view;
-    }
-    if (inFlightGets.has(sessionId)) {
-      return inFlightGets.get(sessionId);
-    }
-    pillLoading = sessionId === currentSessionId && !cached;
-    updatePillDOM();
-
-    const req = ctx.core
-      .request("keepalive.session.get", { id: sessionId })
-      .then(view => {
-        if (!disposed && view && typeof view === "object") {
-          viewCache.set(sessionId, { view, fetchedAt: Date.now() });
-        }
-        return view || null;
-      })
-      .catch(cause => {
-        ctx.log?.("warn", `读取会话保活状态失败：${errorText(cause)}`);
-        return cached?.view || null;
-      })
-      .finally(() => {
-        inFlightGets.delete(sessionId);
-        if (sessionId === currentSessionId) {
-          pillLoading = false;
-          updatePillDOM();
-        }
-      });
-
-    inFlightGets.set(sessionId, req);
-    return req;
-  }
-
-  function closePopover(restoreFocus = false) {
-    if (!popoverState) return;
-    const closing = popoverState;
-    popoverState = null;
-    closing.dispose();
-    updatePillDOM();
-    if (restoreFocus && pillButton && pillButton.isConnected) {
-      try {
-        pillButton.focus();
-      } catch {
-        // ignore focus errors
+  const header = createNode(doc, "div", "ekdp-cg-pop-head ekdp-p-row ekdp-p-between");
+  const title = createNode(doc, "div", "ekdp-cg-pop-head-left");
+  const badgeSlot = doc.createElement("span");
+  title.append(createNode(doc, "strong", "ekdp-cg-pop-title", "缓存保活"), badgeSlot);
+  const close = button("×", "ekdp-cg-pop-close", () => actions.close(true));
+  close.setAttribute("aria-label", "关闭弹窗");
+  header.append(title, close);
+  const intro = createNode(doc, "p", "ekdp-cg-pop-note ekdp-cg-pop-intro");
+  const status = createNode(doc, "p", "ekdp-cg-pop-note ekdp-cg-pop-intro");
+  status.setAttribute("role", "status");
+  const options = createNode(doc, "div", "ekdp-cg-pop-options ekdp-p-col");
+  options.setAttribute("role", "group");
+  options.setAttribute("aria-label", "会话保活策略");
+  const choices = {};
+  for (const [mode, label2] of [["default", "跟随全局"], ["off", "关闭此会话"], ["count", "指定次数"]]) {
+    const node = button(void 0, "ekdp-cg-pop-item ekdp-p-row ekdp-p-between", () => {
+      if (state.saving) return;
+      if (mode !== "count") {
+        actions.applyMode(mode);
+        return;
       }
-    }
+      if (!state.customizing) state.countDraft = String(state.view.mode === "count" ? state.view.targetCount : state.view.globalCount || 2);
+      state.customizing = !state.customizing;
+      state.error = "";
+      state.message = "";
+      render();
+      if (state.customizing) count.focus?.();
+    });
+    const detail = doc.createElement("small");
+    node.append(createNode(doc, "span", "", label2), detail);
+    options.append(node);
+    choices[mode] = { node, detail };
   }
-
-  function openPopover(targetSessionId, anchorEl) {
-    if (disposed) return;
-    const resolvedSessionId = (targetSessionId || getActiveSessionId() || "").trim();
-
-    if (popoverState && popoverState.sessionId === resolvedSessionId) {
-      closePopover(true);
+  const form = createNode(doc, "form", "ekdp-cg-pop-form ekdp-p-row");
+  form.noValidate = true;
+  const label = createNode(doc, "label", "", "保活次数");
+  const count = kit?.createInput?.({ type: "number", min: 1, max: 20, step: 1, ariaLabel: "保活次数" }) ?? createNode(doc, "input", "ekdp-kit-input");
+  count.type = "number";
+  count.min = "1";
+  count.max = "20";
+  count.step = "1";
+  count.setAttribute("inputmode", "numeric");
+  count.setAttribute("aria-label", "保活次数");
+  const save = button("保存", "ekdp-kit-btn ekdp-kit-btn--primary ekdp-kit-btn--sm");
+  save.type = "submit";
+  label.append(count);
+  form.append(label, save);
+  options.append(form);
+  disposers.push(count, listen(count, "input", () => {
+    state.countDraft = count.value;
+  }), listen(form, "submit", (event) => {
+    event.preventDefault();
+    if (state.saving || !state.customizing) return;
+    const parsed = parseIntInRange(state.countDraft, 1, 20);
+    if (parsed === null) {
+      state.error = "保活次数须为 1–20 次";
+      render();
+      count.focus?.();
       return;
     }
-    closePopover(false);
-
-    const localDisposers = [];
-    const kit = ctx.ui?.kit;
-    let menuDisposed = false;
-    let menuEl = null;
-    let sessionId = resolvedSessionId;
-    let view = sessionId ? viewCache.get(sessionId)?.view || null : null;
-    let loading = Boolean(sessionId && !view);
-    let saving = false;
-    let error = "";
-    let customizing = false;
-    let focusCountInput = false;
-    let countDraft = "2";
-    let receivedLiveEvent = false;
-    let requestToken = 0;
-
-    const bodyDisposers = [];
-
-    const floatingHandle = ctx.ui.mount("floating", container => {
-      const doc = container.ownerDocument || document;
-      menuEl = doc.createElement("div");
-      menuEl.className = "ekdp-cg-popover ekdp-p-col";
-      menuEl.setAttribute("role", "dialog");
-      menuEl.setAttribute("aria-label", "当前会话缓存保活设置");
-      menuEl.tabIndex = -1;
-      localDisposers.push(acquireStyles(container), bindTheme(ctx, menuEl));
-      container.append(menuEl);
-
-      function reposition() {
-        if (!menuEl || !menuEl.isConnected) return;
-        positionPopover(menuEl, anchorEl || pillButton);
-      }
-
-      function renderMenu() {
-        if (menuDisposed || !menuEl) return;
-        disposeKitList(bodyDisposers);
-        menuEl.replaceChildren();
-
-        const head = createNode(doc, "div", "ekdp-cg-pop-head ekdp-p-row ekdp-p-between");
-        const headLeft = createNode(doc, "div", "ekdp-cg-pop-head-left");
-        const titleEl = createNode(doc, "span", "ekdp-cg-pop-title", "缓存保活");
-        headLeft.append(titleEl);
-
-        if (view) {
-          const badge = kit?.createBadge
-            ? kit.createBadge({
-                label: view.statusLabel || "未启用",
-                tone: mapKeepAliveToneToBadgeTone(view.statusTone),
-              })
-            : (() => {
-                const s = createNode(doc, "span", "ekdp-kit-badge", view.statusLabel || "未启用");
-                return s;
-              })();
-          badge.setAttribute("role", "status");
-          if (badge.dispose) bodyDisposers.push(badge);
-          headLeft.append(badge);
-        }
-
-        const closeBtn = doc.createElement("button");
-        closeBtn.type = "button";
-        closeBtn.className = "ekdp-cg-pop-close";
-        closeBtn.setAttribute("aria-label", "关闭弹窗");
-        closeBtn.textContent = "×";
-        const onCloseClick = () => closePopover(true);
-        closeBtn.addEventListener("click", onCloseClick);
-        bodyDisposers.push(() => closeBtn.removeEventListener("click", onCloseClick));
-
-        head.append(headLeft, closeBtn);
-        menuEl.append(head);
-
-        if (!sessionId) {
-          const empty = kit?.createEmptyState
-            ? kit.createEmptyState({
-                title: "当前没有活跃会话",
-                description: "请先打开一个会话，再为其单独调整缓存保活策略。",
-              })
-            : (() => {
-                const p = createNode(doc, "p", "ekdp-cg-pop-note", "请先打开一个会话，再为其单独调整缓存保活策略。");
-                return p;
-              })();
-          if (empty.dispose) bodyDisposers.push(empty);
-          menuEl.append(empty);
-          reposition();
-          return;
-        }
-
-        if (loading && !view) {
-          const loadingNode = kit?.createLoadingState
-            ? kit.createLoadingState({ label: "正在读取会话保活状态…" })
-            : (() => {
-                const p = createNode(doc, "p", "ekdp-cg-pop-note", "正在读取会话保活状态…");
-                return p;
-              })();
-          if (loadingNode.dispose) bodyDisposers.push(loadingNode);
-          menuEl.append(loadingNode);
-        }
-
-        if (view) {
-          const optionsGroup = createNode(doc, "div", "ekdp-cg-pop-options ekdp-p-col");
-          optionsGroup.setAttribute("role", "group");
-          optionsGroup.setAttribute("aria-label", "会话保活策略");
-
-          const addOption = (labelText, subText, pressed, expanded, onClick) => {
-            const btn = doc.createElement("button");
-            btn.type = "button";
-            btn.className = "ekdp-cg-pop-item ekdp-p-row ekdp-p-between";
-            btn.setAttribute("aria-pressed", String(Boolean(pressed)));
-            if (expanded !== null) btn.setAttribute("aria-expanded", String(Boolean(expanded)));
-            btn.disabled = saving;
-            const span = doc.createElement("span");
-            span.textContent = labelText;
-            btn.append(span);
-            if (subText) {
-              const small = doc.createElement("small");
-              small.textContent = subText;
-              btn.append(small);
-            }
-            btn.addEventListener("click", onClick);
-            bodyDisposers.push(() => btn.removeEventListener("click", onClick));
-            optionsGroup.append(btn);
-          };
-
-          addOption(
-            "跟随全局",
-            view.globalEnabled ? `${view.globalCount} 次` : "全局已关闭",
-            view.mode === "default",
-            null,
-            () => void applyMode("default"),
-          );
-
-          addOption(
-            "关闭此会话",
-            "",
-            view.mode === "off",
-            null,
-            () => void applyMode("off"),
-          );
-
-          addOption(
-            "指定次数",
-            view.mode === "count" ? `${view.targetCount} 次` : "",
-            view.mode === "count",
-            customizing,
-            () => {
-              countDraft = String(view.mode === "count" ? view.targetCount : view.globalCount || 2);
-              customizing = !customizing;
-              focusCountInput = customizing;
-              error = "";
-              renderMenu();
-            },
-          );
-
-          if (customizing) {
-            const form = createNode(doc, "form", "ekdp-cg-pop-form ekdp-p-row");
-            const inputId = `ekdp-cg-count-${Date.now()}`;
-            const lbl = doc.createElement("label");
-            lbl.setAttribute("for", inputId);
-            lbl.textContent = "保活次数";
-
-            const inputEl = kit?.createInput
-              ? kit.createInput({
-                  type: "number",
-                  value: countDraft,
-                  min: 1,
-                  max: 20,
-                  step: 1,
-                  disabled: saving,
-                  ariaLabel: "保活次数",
-                  onInput: val => {
-                    countDraft = val;
-                  },
-                })
-              : (() => {
-                  const el = doc.createElement("input");
-                  el.type = "number";
-                  el.className = "ekdp-kit-input";
-                  el.value = countDraft;
-                  el.min = "1";
-                  el.max = "20";
-                  el.disabled = saving;
-                  el.addEventListener("input", () => {
-                    countDraft = el.value;
-                  });
-                  return el;
-                })();
-            inputEl.id = inputId;
-            inputEl.setAttribute("inputmode", "numeric");
-            if (inputEl.dispose) bodyDisposers.push(inputEl);
-
-            const submitBtn = kit?.createButton
-              ? kit.createButton({
-                  label: saving ? "保存中…" : "保存",
-                  type: "submit",
-                  variant: "primary",
-                  size: "sm",
-                  loading: saving,
-                  disabled: saving,
-                })
-              : (() => {
-                  const b = doc.createElement("button");
-                  b.type = "submit";
-                  b.className = "ekdp-kit-btn ekdp-kit-btn--primary ekdp-kit-btn--sm";
-                  b.textContent = saving ? "保存中…" : "保存";
-                  b.disabled = saving;
-                  return b;
-                })();
-            if (submitBtn.dispose) bodyDisposers.push(submitBtn);
-
-            const onSubmit = event => {
-              event.preventDefault();
-              const parsed = parseIntInRange(countDraft, 1, 20);
-              if (parsed === null) {
-                error = "保活次数须为 1–20 次";
-                focusCountInput = true;
-                renderMenu();
-                return;
-              }
-              void applyMode("count", parsed);
-            };
-            form.addEventListener("submit", onSubmit);
-            bodyDisposers.push(() => form.removeEventListener("submit", onSubmit));
-            form.append(lbl, inputEl, submitBtn);
-            optionsGroup.append(form);
-            if (focusCountInput) {
-              focusCountInput = false;
-              queueMicrotask(() => {
-                if (!menuDisposed && inputEl.isConnected) {
-                  try {
-                    inputEl.focus();
-                    inputEl.select?.();
-                  } catch {
-                    // ignore focus errors
-                  }
-                }
-              });
-            }
-          }
-
-          menuEl.append(optionsGroup);
-
-          const footer = createNode(doc, "div", "ekdp-cg-pop-footer ekdp-p-col");
-
-          if (view.stoppedDetail) {
-            const p = createNode(doc, "p", "ekdp-cg-pop-note", view.stoppedDetail);
-            footer.append(p);
-          }
-
-          if (!view.globalEnabled && view.mode === "count") {
-            const p = createNode(doc, "p", "ekdp-cg-pop-note", "开启全局保活后，此会话的指定次数才会生效。");
-            footer.append(p);
-          }
-
-          if (view.effectiveEnabled) {
-            const dl = createNode(doc, "dl", "ekdp-cg-pop-metrics");
-
-            const addMetaRow = (dtText, ddText) => {
-              const row = createNode(doc, "div", "ekdp-cg-pop-meta-row ekdp-p-between");
-              const dt = doc.createElement("dt");
-              dt.textContent = dtText;
-              const dd = doc.createElement("dd");
-              dd.textContent = ddText;
-              row.append(dt, dd);
-              dl.append(row);
-            };
-
-            addMetaRow("次数", `${view.usedCount ?? 0} / ${view.effectiveLimit ?? 0}`);
-            if (view.policy && view.policy.intervalMinutes > 0) {
-              const sourceLabel = view.policy.source === "observed" ? "模型实测" : "样本不足，默认值";
-              addMetaRow("间隔", `${view.policy.intervalMinutes} 分钟 · ${sourceLabel}`);
-            }
-            addMetaRow(
-              "每次估算",
-              view.estimatedTokens > 0 ? `${tokenLabel(view.estimatedTokens)} Token` : "暂无用量记录",
-            );
-            addMetaRow(
-              "本轮记账 / 预算",
-              `${tokenLabel(view.spentTokens)} / ${tokenLabel(view.budgetTokens)}`,
-            );
-            footer.append(dl);
-          }
-
-          if (view.lastResult) {
-            const last = createNode(doc, "p", "ekdp-cg-pop-note");
-            const strong = doc.createElement("strong");
-            strong.textContent = `上次${view.lastResultLabel || view.lastResult}`;
-            last.append(strong);
-            if (view.lastNote) last.append(` · ${view.lastNote}`);
-            footer.append(last);
-          }
-
-          if (footer.childElementCount > 0) {
-            menuEl.append(footer);
-          }
-        }
-
-        if (error) {
-          const errEl = createNode(doc, "p", "ekdp-cg-pop-error");
-          errEl.setAttribute("role", "alert");
-          errEl.textContent = error;
-          menuEl.append(errEl);
-        }
-
-        reposition();
-      }
-
-      async function loadForSession(nextId) {
-        sessionId = nextId;
-        if (popoverState) popoverState.sessionId = nextId;
-        receivedLiveEvent = false;
-        customizing = false;
-        error = "";
-        view = sessionId ? viewCache.get(sessionId)?.view || null : null;
-        loading = Boolean(sessionId && !view);
-        renderMenu();
-
-        if (!sessionId) return;
-        const token = ++requestToken;
-        try {
-          const fetched = await ctx.core.request("keepalive.session.get", { id: sessionId });
-          if (menuDisposed || token !== requestToken || receivedLiveEvent) return;
-          if (fetched && typeof fetched === "object") {
-            view = fetched;
-            viewCache.set(sessionId, { view: fetched, fetchedAt: Date.now() });
-            updatePillDOM();
-          }
-        } catch (cause) {
-          if (menuDisposed || token !== requestToken || receivedLiveEvent) return;
-          error = errorText(cause);
-        } finally {
-          if (!menuDisposed && token === requestToken) {
-            loading = false;
-            renderMenu();
-          }
-        }
-      }
-
-      async function applyMode(mode, targetCount) {
-        if (menuDisposed || saving || !sessionId) return;
-        saving = true;
-        error = "";
-        renderMenu();
-        try {
-          const payload = targetCount === undefined
-            ? { id: sessionId, mode }
-            : { id: sessionId, mode, targetCount };
-          const nextView = await ctx.core.request("keepalive.session.set", payload);
-          if (menuDisposed) return;
-          if (nextView && typeof nextView === "object") {
-            viewCache.set(sessionId, { view: nextView, fetchedAt: Date.now() });
-          }
-          updatePillDOM();
-          closePopover(true);
-        } catch (cause) {
-          if (menuDisposed) return;
-          error = errorText(cause);
-          saving = false;
-          renderMenu();
-        }
-      }
-
-      const onKeyDown = event => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          closePopover(true);
-        }
+    actions.applyMode("count", parsed);
+  }));
+  const footer = createNode(doc, "div", "ekdp-cg-pop-footer ekdp-p-col");
+  const alert = createNode(doc, "div", "ekdp-cg-pop-error");
+  const error = createNode(doc, "p", "ekdp-cg-pop-note");
+  error.setAttribute("role", "alert");
+  const retry = button("重试读取", "ekdp-kit-btn ekdp-kit-btn--ghost ekdp-kit-btn--sm", actions.retry);
+  alert.append(error, retry);
+  menu.append(header, intro, status, options, footer, alert);
+  container.append(menu);
+  function reposition() {
+    if (menu.isConnected) positionPopover(menu, state.anchor, win);
+  }
+  function renderDetails(view) {
+    disposeKitList(detailDisposers);
+    badgeSlot.replaceChildren();
+    footer.replaceChildren();
+    footer.hidden = !view;
+    if (!view) return;
+    const badge = kit?.createBadge?.({ label: view.statusLabel || "未启用", tone: mapKeepAliveToneToBadgeTone(view.statusTone) }) ?? createNode(doc, "span", "ekdp-kit-badge", view.statusLabel || "未启用");
+    detailDisposers.push(badge);
+    badgeSlot.append(badge);
+    if (view.stoppedReason === "quota_low") {
+      footer.append(createNode(doc, "p", "ekdp-cg-pop-note", `暂无可用于保活的额度。${view.stoppedDetail || "额度恢复后会重新检查。"}`));
+    } else if (view.stoppedDetail) {
+      footer.append(createNode(doc, "p", "ekdp-cg-pop-note", view.stoppedDetail));
+    }
+    if (!view.globalEnabled && view.mode === "count") {
+      footer.append(createNode(doc, "p", "ekdp-cg-pop-note", "策略尚未生效。请在「缓存与用量」开启全局保活。"));
+    }
+    if (view.effectiveEnabled) {
+      const metrics = createNode(doc, "dl", "ekdp-cg-pop-metrics");
+      const addMetric = (labelText, value) => {
+        const row = createNode(doc, "div", "ekdp-cg-pop-meta-row ekdp-p-between");
+        row.append(createNode(doc, "dt", "", labelText), createNode(doc, "dd", "", value));
+        metrics.append(row);
       };
+      const remaining = view.remainingCount ?? Math.max(0, (view.effectiveLimit ?? 0) - (view.usedCount ?? 0));
+      addMetric("剩余次数", `${remaining} / ${view.effectiveLimit ?? 0} 次`);
+      const interval = view.policy?.intervalMinutes;
+      const nextCheck = formatShortTime(view.nextAt);
+      if (view.inFlight) addMetric("下次检查", "正在核对本次请求");
+      else if (nextCheck) addMetric("下次检查", nextCheck);
+      else if (view.state !== "stopped" && interval > 0) addMetric("下次检查", `空闲后检查 · 保活间隔 ${interval} 分钟`);
+      else if (view.stoppedReason === "quota_low") addMetric("下次检查", "等待额度恢复");
+      addMetric("每次估算", view.estimatedTokens > 0 ? `${tokenLabel(view.estimatedTokens)} Token` : "暂无用量记录");
+      addMetric("本轮记账 / 预算", `${tokenLabel(view.spentTokens)} / ${tokenLabel(view.budgetTokens)} Token`);
+      footer.append(metrics);
+    }
+    const latest = view.lastResultLabel || view.lastResult;
+    const details = [latest, formatShortTime(view.lastKeepAliveAt), view.lastNote].filter(Boolean);
+    if (details.length) footer.append(createNode(doc, "p", "ekdp-cg-pop-note", `最新回执 · ${details.join(" · ")}`));
+    footer.hidden = footer.childNodes.length === 0;
+  }
+  let renderedView;
+  function render() {
+    const view = state.view;
+    intro.textContent = state.id ? "例如这个会话暂时不聊时，保活会用一条短请求尝试留住缓存，下次接着问可复用。短请求会消耗额度。" : "请先打开会话，再为它设置缓存保活。";
+    status.textContent = state.loading ? "正在读取会话保活状态…" : state.message;
+    status.hidden = !status.textContent;
+    options.hidden = !view;
+    for (const [mode, { node, detail }] of Object.entries(choices)) {
+      node.setAttribute("aria-pressed", String(view?.mode === mode));
+      node.disabled = state.saving;
+      if (mode === "default") detail.textContent = view?.globalEnabled ? `${view.globalCount} 次` : "全局已关闭";
+      if (mode === "count") detail.textContent = view?.mode === "count" ? `${view.targetCount} 次` : "";
+    }
+    choices.count.node.setAttribute("aria-expanded", String(state.customizing));
+    form.hidden = !state.customizing;
+    if (count.value !== state.countDraft) count.value = state.countDraft;
+    count.readOnly = state.saving;
+    save.disabled = state.saving;
+    save.textContent = state.saving ? "保存中…" : "保存";
+    error.textContent = state.error;
+    retry.hidden = !state.readFailed;
+    alert.hidden = !state.error;
+    if (renderedView !== view) {
+      renderedView = view;
+      renderDetails(view);
+    }
+    reposition();
+  }
+  disposers.push(listen(win, "keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    actions.close(true);
+  }), listen(win, "resize", reposition), listen(doc, "pointerdown", (event) => {
+    const path = event.composedPath?.() ?? [];
+    if ([menu, state.anchor].some((node) => node && (path.includes(node) || node.contains(event.target)))) return;
+    actions.close(false);
+  }, true));
+  const Observer = win.ResizeObserver ?? globalThis.ResizeObserver;
+  if (Observer) {
+    const observer = new Observer(reposition);
+    observer.observe(menu);
+    disposers.push(() => observer.disconnect());
+  }
+  footer.hidden = true;
+  return { render, focus: () => menu.focus?.(), dispose() {
+    disposeKitList(detailDisposers);
+    disposeKitList(disposers);
+    menu.remove();
+  } };
+}
 
-      const onOutsidePointerDown = event => {
-        const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-        const target = event?.target;
-        const activeAnchor = anchorEl || pillButton;
-        if (menuEl && (path.includes(menuEl) || (target && typeof menuEl.contains === "function" && menuEl.contains(target)))) return;
-        if (activeAnchor && (path.includes(activeAnchor) || (target && typeof activeAnchor.contains === "function" && activeAnchor.contains(target)))) return;
-        closePopover(false);
-      };
-
-      const onResize = () => reposition();
-
-      let resizeObserver = null;
-      if (typeof ResizeObserver === "function") {
-        resizeObserver = new ResizeObserver(() => reposition());
-        resizeObserver.observe(menuEl);
-      }
-
-      doc.addEventListener("pointerdown", onOutsidePointerDown, true);
-      globalThis.addEventListener?.("keydown", onKeyDown);
-      globalThis.addEventListener?.("resize", onResize);
-
-      const keepAliveSub = safeSubscribe(ctx, "keepalive", event => {
-        if (menuDisposed || event?.type !== "keepalive.session" || event.sessionId !== sessionId) return;
-        receivedLiveEvent = true;
-        view = event.view;
-        loading = false;
-        renderMenu();
-      });
-
-      const automationSub = safeSubscribe(ctx, "automation", event => {
-        if (menuDisposed || !sessionId || !event || typeof event !== "object") return;
-        if ("idleKeepAlive" in event || "keepAlive" in event) {
-          void loadForSession(sessionId);
-        }
-      });
-
-      localDisposers.push(() => {
-        menuDisposed = true;
-        disposeKitList(bodyDisposers);
-        keepAliveSub.dispose();
-        automationSub.dispose();
-        resizeObserver?.disconnect();
-        doc.removeEventListener("pointerdown", onOutsidePointerDown, true);
-        globalThis.removeEventListener?.("keydown", onKeyDown);
-        globalThis.removeEventListener?.("resize", onResize);
-        menuEl?.remove();
-      });
-
-      popoverState = {
-        sessionId,
-        switchSession: nextId => {
-          void loadForSession(nextId);
-        },
-        dispose: () => {
-          disposeKitList(localDisposers);
-          floatingHandle.dispose();
-        },
-      };
-
-      updatePillDOM();
-      void loadForSession(sessionId);
-      try {
-        menuEl.focus();
-      } catch {
-        // ignore focus errors
-      }
-
-      return () => {
-        disposeKitList(localDisposers);
-      };
+// plugins/cache-guard-src/src/state/session-menu.js
+function createSessionMenu(ctx, lifecycle) {
+  const service = createKeepAliveService(ctx);
+  const pills = /* @__PURE__ */ new Set();
+  const pendingSaves = /* @__PURE__ */ new Map();
+  const getActiveId = () => (ctx.activeSessionId?.() || "").trim();
+  let activeId = getActiveId();
+  let current = null;
+  function updatePills() {
+    const summary = summarizePill(activeId, service.peek(activeId), service.isLoading(activeId));
+    for (const button of pills) {
+      button.className = `ekdp-cg-pill is-${summary.tone}`;
+      button.title = summary.title;
+      button.setAttribute("aria-expanded", String(current?.anchor === button));
+      button.querySelector(".ekdp-cg-pill-text").textContent = summary.text;
+    }
+  }
+  function closeMenu(menu, restoreFocus, byHost = false) {
+    if (menu.closed) return;
+    menu.closed = true;
+    menu.closedByHost = byHost;
+    if (current?.token === menu.token) current = null;
+    menu.resources.dispose();
+    const floating = menu.handle;
+    menu.handle = null;
+    if (!byHost) floating?.dispose?.();
+    updatePills();
+    if (restoreFocus && menu.focusTarget?.isConnected) menu.focusTarget.focus?.();
+  }
+  function setTarget(menu, id) {
+    Object.assign(menu, {
+      id,
+      target: Symbol(id),
+      view: service.peek(id),
+      loading: false,
+      saving: pendingSaves.has(id),
+      error: "",
+      readFailed: false,
+      message: "",
+      customizing: false,
+      countDraft: "2"
     });
-
-    if (!popoverState) {
-      floatingHandle.dispose();
-    }
   }
-
-  function syncActiveSession(force = false) {
-    if (disposed) return;
-    const nextId = getActiveSessionId();
-    const changed = nextId !== currentSessionId;
-    if (changed) {
-      currentSessionId = nextId;
-      if (popoverState) {
-        popoverState.switchSession(nextId);
-      }
-    }
-    if (nextId && pillButton && pillButton.ownerDocument?.visibilityState !== "hidden" && (changed || force || !viewCache.has(nextId))) {
-      void fetchSessionKeepAlive(nextId, force);
-    } else {
-      updatePillDOM();
-    }
-  }
-
-  // 1. Mount settings dashboard into the "cache" settings slot.
-  if (typeof ctx.ui?.mountSettingsSlot === "function") {
-    const settingsHandle = ctx.ui.mountSettingsSlot("cache", element => createDashboard(ctx, element));
-    pluginDisposers.push(settingsHandle);
-  }
-
-  // 2. Mount current-session keepalive pill into the composer toolbar.
-  if (typeof ctx.ui?.mount === "function") {
-    const toolbarHandle = ctx.ui.mount("composer-toolbar", element => {
-      const doc = element.ownerDocument || document;
-      const releaseStyles = acquireStyles(element);
-      const btn = doc.createElement("button");
-      const stopTheme = bindTheme(ctx, btn);
-      btn.type = "button";
-      btn.className = "ekdp-cg-pill is-muted";
-      btn.setAttribute("aria-haspopup", "dialog");
-      btn.setAttribute("aria-expanded", "false");
-      const svgNamespace = "http://www.w3.org/2000/svg";
-      const icon = doc.createElementNS(svgNamespace, "svg");
-      for (const [name, value] of Object.entries({
-        width: 13, height: 13, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
-        "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true",
-      })) icon.setAttribute(name, String(value));
-      const clock = doc.createElementNS(svgNamespace, "path");
-      clock.setAttribute("d", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-5v5l3 2");
-      icon.append(clock);
-      const dot = createNode(doc, "span", "ekdp-cg-pill-dot");
-      dot.setAttribute("aria-hidden", "true");
-      const label = createNode(doc, "span", "ekdp-cg-pill-text", "缓存保活");
-      btn.append(icon, dot, label);
-
-      const onClick = event => {
-        event.preventDefault();
-        event.stopPropagation();
-        openPopover(getActiveSessionId(), btn);
-      };
-      btn.addEventListener("click", onClick);
-      element.append(btn);
-      pillButton = btn;
-      const onVisibilityChange = () => {
-        if (doc.visibilityState !== "hidden") syncActiveSession(true);
-      };
-      doc.addEventListener?.("visibilitychange", onVisibilityChange);
-      syncActiveSession(false);
-
-      return () => {
-        btn.removeEventListener("click", onClick);
-        doc.removeEventListener?.("visibilitychange", onVisibilityChange);
-        stopTheme();
-        releaseStyles();
-        if (pillButton === btn) pillButton = null;
-        btn.remove();
-      };
-    });
-    pluginDisposers.push(toolbarHandle);
-  }
-
-  // 3. Register command for opening the current-session keepalive floating menu.
-  if (ctx.commands?.register) {
+  async function loadMenu(menu, force = false) {
+    if (menu.closed || !menu.id) return;
+    const { id, target } = menu;
+    const generation = ++menu.readGeneration;
+    const isCurrent = () => !menu.closed && menu.target === target && menu.readGeneration === generation;
+    const request = service.read(id, force);
+    menu.loading = !menu.view;
+    menu.readFailed = false;
+    menu.render?.();
+    updatePills();
     try {
-      await ctx.commands.register(COMMAND_SESSION_MENU, {
-        title: "当前会话缓存保活设置",
-        run: args => {
-          const explicit = typeof args === "string"
-            ? args.trim()
-            : (args && typeof args === "object" && typeof args.sessionId === "string" ? args.sessionId.trim() : "");
-          openPopover(explicit || getActiveSessionId(), pillButton);
-          return { opened: Boolean(popoverState), sessionId: popoverState?.sessionId || "" };
-        },
-      });
+      const view = await request;
+      if (!isCurrent()) return;
+      menu.view = view;
+      menu.loading = false;
+      menu.render?.();
     } catch (cause) {
-      ctx.log?.("warn", `注册命令 ${COMMAND_SESSION_MENU} 失败：${errorText(cause)}`);
+      if (!isCurrent()) return;
+      menu.loading = false;
+      menu.readFailed = true;
+      menu.error = `读取会话保活状态失败：${errorText(cause)}`;
+      menu.render?.();
+    } finally {
+      if (!lifecycle.closed) updatePills();
     }
   }
-
-  // 4. Keep pill & cache synced with live events and active-session changes.
-  pluginDisposers.push(
-    safeSubscribe(ctx, "keepalive", event => {
-      if (disposed || event?.type !== "keepalive.session" || !event.sessionId || !event.view) return;
-      viewCache.set(event.sessionId, { view: event.view, fetchedAt: Date.now() });
-      if (event.sessionId === currentSessionId) {
-        updatePillDOM();
+  async function applyMode(menu, mode, targetCount) {
+    const targetSessionId = menu.id;
+    const target = menu.target;
+    if (menu.closed || !targetSessionId || pendingSaves.has(targetSessionId)) return;
+    const request = { mode, targetCount, confirmed: false };
+    const stillOpen = () => current?.token === menu.token && menu.target === target && menu.id === targetSessionId;
+    pendingSaves.set(targetSessionId, request);
+    menu.saving = true;
+    menu.message = "";
+    menu.error = "";
+    menu.readFailed = false;
+    menu.render?.();
+    try {
+      const view = await service.setMode(targetSessionId, mode, targetCount);
+      if (lifecycle.closed) return;
+      if (view) updatePills();
+      if (request.confirmed) return;
+      if (!view) throw new Error("核心没有返回已保存的会话状态。");
+      if (stillOpen()) closeMenu(menu, true);
+    } catch (cause) {
+      if (!stillOpen() || request.confirmed) return;
+      menu.error = `策略保存结果待确认：${errorText(cause)}`;
+      void loadMenu(menu, true);
+    } finally {
+      if (pendingSaves.get(targetSessionId) === request) pendingSaves.delete(targetSessionId);
+      const opened = current;
+      if (opened?.id === targetSessionId && opened.saving && !pendingSaves.has(targetSessionId)) {
+        opened.saving = false;
+        opened.view = service.peek(targetSessionId) ?? opened.view;
+        opened.render?.();
       }
-    }),
-  );
-
-  pluginDisposers.push(
-    safeSubscribe(ctx, "automation", event => {
-      if (disposed || !event || typeof event !== "object") return;
-      if ("idleKeepAlive" in event || "keepAlive" in event) {
-        const sid = getActiveSessionId();
-        if (sid && pillButton && pillButton.ownerDocument?.visibilityState !== "hidden") void fetchSessionKeepAlive(sid, true);
+    }
+  }
+  function open(id, anchor, followActive, focusTarget = anchor) {
+    if (lifecycle.closed || !ctx.ui?.mount) return { opened: false, sessionId: "" };
+    if (current?.id === id && current.anchor === anchor) {
+      closeMenu(current, true);
+      return { opened: false, sessionId: "" };
+    }
+    if (current) closeMenu(current, false);
+    const menu = {
+      token: /* @__PURE__ */ Symbol("floating"),
+      anchor,
+      focusTarget,
+      followActive,
+      handle: null,
+      closed: false,
+      resources: createCleanup(),
+      readGeneration: 0,
+      render: null
+    };
+    setTarget(menu, id);
+    current = menu;
+    updatePills();
+    try {
+      const handle = ctx.ui.mount("floating", (container) => {
+        if (menu.closed || current?.token !== menu.token) return;
+        const view = mountSessionPopover(ctx, container, menu, {
+          close: (restoreFocus) => closeMenu(menu, restoreFocus),
+          applyMode: (mode, count) => void applyMode(menu, mode, count),
+          retry: () => void loadMenu(menu, true)
+        });
+        menu.resources.add(view.dispose);
+        if (!menu.closed) {
+          menu.render = view.render;
+          menu.render();
+          void loadMenu(menu);
+          if (!menu.closed) view.focus();
+        }
+        return () => closeMenu(menu, true, true);
+      });
+      if (!menu.closed) menu.handle = handle;
+      else if (!menu.closedByHost) handle?.dispose?.();
+    } catch (cause) {
+      closeMenu(menu, true);
+      ctx.log?.("warn", `打开保活设置失败：${errorText(cause)}`);
+    }
+    return { opened: !menu.closed, sessionId: menu.closed ? "" : menu.id };
+  }
+  function syncActive(force = false) {
+    if (lifecycle.closed) return;
+    const id = getActiveId();
+    const changed = activeId !== id;
+    activeId = id;
+    if (changed && current?.followActive) {
+      setTarget(current, id);
+      current.render?.();
+      if (current.render) void loadMenu(current);
+    }
+    if (id && [...pills].some((button) => button.ownerDocument?.visibilityState !== "hidden")) {
+      const request = service.read(id, force);
+      void request.then(updatePills, updatePills);
+    }
+    updatePills();
+  }
+  lifecycle.add(() => {
+    if (current) closeMenu(current, false);
+    service.dispose();
+    pendingSaves.clear();
+  });
+  lifecycle.add(subscribe(ctx, "keepalive", (event) => {
+    if (lifecycle.closed || event?.type !== "keepalive.session") return;
+    const id = event.sessionId;
+    const view = service.acceptLive(id, event.view);
+    if (!view) return;
+    const request = pendingSaves.get(id);
+    if (request && view.mode === request.mode && (request.mode !== "count" || view.targetCount === request.targetCount)) {
+      request.confirmed = true;
+      pendingSaves.delete(id);
+    }
+    if (current?.id === id) {
+      current.readGeneration += 1;
+      current.view = view;
+      current.loading = false;
+      if (current.readFailed) current.error = "";
+      current.readFailed = false;
+      if (request?.confirmed) {
+        current.saving = false;
+        current.message = "已保存";
       }
-    }),
-  );
-
-  const onActiveSession = () => syncActiveSession(false);
-  globalThis.addEventListener?.("ekd:active-session", onActiveSession);
-  pluginDisposers.push(() => {
-    globalThis.removeEventListener?.("ekd:active-session", onActiveSession);
-  });
-
-  ctx.onDispose?.(() => {
-    if (disposed) return;
-    disposed = true;
-    closePopover(false);
-    disposeKitList(pluginDisposers);
-    viewCache.clear();
-    inFlightGets.clear();
-  });
-
-  return { status: "active" };
+      current.render?.();
+    }
+    updatePills();
+  }));
+  lifecycle.add(subscribe(ctx, "automation", (event) => {
+    if (lifecycle.closed || !isPolicyEvent(event)) return;
+    if (current?.render) void loadMenu(current, true);
+    syncActive(true);
+  }));
+  lifecycle.add(listen(globalThis, "ekd:active-session", () => syncActive()));
+  function mountToolbar(element) {
+    if (lifecycle.closed) return;
+    const resources = createCleanup();
+    const doc = element.ownerDocument || document;
+    const button = createNode(doc, "button", "ekdp-cg-pill is-muted");
+    button.type = "button";
+    button.setAttribute("aria-haspopup", "dialog");
+    const svgNamespace = "http://www.w3.org/2000/svg";
+    const icon = doc.createElementNS(svgNamespace, "svg");
+    for (const [name, value] of Object.entries({
+      width: 13,
+      height: 13,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 1.8,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true"
+    })) icon.setAttribute(name, String(value));
+    const clock = doc.createElementNS(svgNamespace, "path");
+    clock.setAttribute("d", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-5v5l3 2");
+    icon.append(clock);
+    const dot = createNode(doc, "span", "ekdp-cg-pill-dot");
+    dot.setAttribute("aria-hidden", "true");
+    button.append(icon, dot, createNode(doc, "span", "ekdp-cg-pill-text", "缓存保活"));
+    element.append(button);
+    pills.add(button);
+    const dispose = () => resources.dispose();
+    resources.add(() => {
+      pills.delete(button);
+      if (current?.anchor === button) closeMenu(current, false);
+      button.remove();
+    });
+    resources.add(acquireStyles(element));
+    resources.add(bindTheme(ctx, button));
+    resources.add(listen(button, "click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      open(getActiveId(), button, true);
+    }));
+    resources.add(listen(doc, "visibilitychange", () => {
+      if (doc.visibilityState !== "hidden") syncActive(true);
+    }));
+    syncActive();
+    return dispose;
+  }
+  return {
+    mountToolbar,
+    runCommand(args) {
+      const explicit = typeof args === "string" ? args.trim() : typeof args?.sessionId === "string" ? args.sessionId.trim() : "";
+      const trigger = [...pills].find((button) => {
+        const root = button.getRootNode?.();
+        return button.isConnected && (root?.activeElement === button || button.ownerDocument?.activeElement === button);
+      });
+      const anchor = trigger ?? [...pills].find((button) => button.isConnected);
+      const doc = anchor?.ownerDocument ?? globalThis.document;
+      const focusTarget = trigger ?? doc?.activeElement;
+      return open(explicit || getActiveId(), anchor, !explicit, focusTarget === doc?.body ? anchor : focusTarget);
+    }
+  };
 }
 
-export function renderSettings(ctx, element) {
-  const cleanup = createDashboard(ctx, element);
-  ctx.onDispose?.(cleanup);
-  return cleanup;
+// plugins/cache-guard-src/src/entry/renderer.js
+var COMMAND_SESSION_MENU = "kimicode-plus.cache-guard.sessionMenu";
+async function activate(ctx) {
+  const lifecycle = createCleanup();
+  ctx.onDispose?.(lifecycle.dispose);
+  if (lifecycle.closed) return;
+  const session = createSessionMenu(ctx, lifecycle);
+  function mount(render) {
+    return (element) => {
+      if (lifecycle.closed) return;
+      return lifecycle.add(render(element));
+    };
+  }
+  try {
+    lifecycle.add(ctx.ui?.mountSettingsSlot?.("cache", mount((element) => createDashboard(ctx, element))));
+    if (lifecycle.closed) return;
+    lifecycle.add(ctx.ui?.mount?.("composer-toolbar", mount(session.mountToolbar)));
+    if (lifecycle.closed) return;
+    if (ctx.commands?.register) {
+      const unregister = () => {
+        void Promise.resolve().then(() => ctx.commands.unregister?.(COMMAND_SESSION_MENU)).catch((cause) => {
+          ctx.log?.("warn", `注销会话保活命令失败：${errorText(cause)}`);
+        });
+      };
+      try {
+        await ctx.commands.register(COMMAND_SESSION_MENU, {
+          title: "当前会话缓存保活设置",
+          run: session.runCommand
+        });
+        lifecycle.add(unregister);
+      } catch (cause) {
+        ctx.log?.("warn", `注册会话保活命令失败：${errorText(cause)}`);
+      }
+    }
+  } catch (cause) {
+    lifecycle.dispose();
+    throw cause;
+  }
+  if (!lifecycle.closed) return { status: "active" };
 }
+function renderSettings(ctx, element) {
+  const lifecycle = createCleanup();
+  ctx.onDispose?.(lifecycle.dispose);
+  if (!lifecycle.closed) lifecycle.add(createDashboard(ctx, element));
+  return lifecycle.dispose;
+}
+export {
+  activate,
+  renderSettings
+};

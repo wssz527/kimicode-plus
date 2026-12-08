@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.model-config",
   "name": "模型能力配置",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "给各家模型设置识图、思考深度和字数上限，支持一键套用推荐值。",

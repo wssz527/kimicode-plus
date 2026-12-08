@@ -1,0 +1,20 @@
+html:root :is(.chat-main, .chat) :is(.u-turn, .a-msg) {
+  padding-top: var(--ekdp-tweaks-turn-py);
+  padding-bottom: var(--ekdp-tweaks-turn-py);
+  line-height: var(--ekdp-tweaks-line-height);
+}
+html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(p, ul, ol, blockquote, pre, table) {
+  margin-top: var(--ekdp-tweaks-block-my);
+  margin-bottom: var(--ekdp-tweaks-block-my);
+}
+html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) li + li {
+  margin-top: var(--ekdp-tweaks-list-gap);
+}
+html:root :is(.chat-main, .chat) .think {
+  margin-top: var(--ekdp-tweaks-think-my);
+  margin-bottom: var(--ekdp-tweaks-think-my);
+}
+html:root :is(.chat-main, .chat) :is(.composer, .composer-wrap) {
+  padding-top: var(--ekdp-tweaks-composer-pt);
+  padding-bottom: var(--ekdp-tweaks-composer-pb);
+}

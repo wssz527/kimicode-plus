@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.kct",
   "name": "思考翻译",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "minCoreVersion": "0.2.15",
   "apiVersion": 1,
   "description": "把英文思考过程自动翻成中文，代码和链接不变，随时可切回原文。",

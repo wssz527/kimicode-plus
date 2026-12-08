@@ -80,9 +80,19 @@ jobs:
         run: |
           go test ./internal/plugins/... ./plugins/... ./cmd/plugin-release/... -count=1
           python3 scripts/test_sync_cnb_release.py
-      - name: Verify the bundled Monitor plugin matches monitor-src
+      - name: Verify all bundled official plugins match their *-src trees
         run: |
           (cd web && npm ci)
+          count=0
+          for script in plugins/*-src/build/bundle.mjs; do
+            echo "Checking $script"
+            node "$script" --check
+            count=$((count + 1))
+          done
+          if [ "$count" -lt 20 ]; then
+            echo "Expected at least 20 plugin source trees, found $count." >&2
+            exit 1
+          fi
           node plugins/monitor-src/build/bundle.mjs
           # Untracked output counts as stale too: a new bundle file that was never
           # committed would otherwise be signed into the release unnoticed.

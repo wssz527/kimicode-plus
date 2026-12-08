@@ -1,0 +1,306 @@
+--- a/vendor/content/widget-structure.js
++++ b/vendor/content/widget-structure.js
+@@ -14,17 +14,19 @@
+ import {
+   renderAll,
+   renderChart,
++  renderExternal,
+   renderPetStats,
+   dataLinkOptions,
+   statMenuOptions,
+   updateBalance,
+   updateProgress,
+   updateResetText,
+   sparkResizeObserver
+ } from './render.js';
+ import { petStart, petHandleToggle, petSyncRendering } from './pet-panel.js';
+-import { start as startWalkthrough } from './walkthrough.js';
++import { start as startWalkthrough, stop as stopWalkthrough } from './walkthrough.js';
+ import { t } from '../i18n.js';
++import { focusModuleMenu, moduleOption, navigateModuleMenu } from '../../src/ui/menu.js';
+ 
+ export const MINI_STORAGE_KEY = 'kimi-statusbar.mini';
+ export const ONBOARDED_STORAGE_KEY = 'kimi-statusbar.onboarded';
+@@ -56,7 +57,11 @@
+   fetchExternalProviders: () => {},
+   // 独立面板（panel-app）没有「连接本地 CLI」的目录授权动作：
+   // 锁位改为状态句（bridge 的 ticker 按 status-copy 等级更新）并禁用点击
+-  cliLockAccumulate: false
++  cliLockAccumulate: false,
++  // 桌面装配层开关：缓存提醒无事件通路、侧栏整理菜单默认隐藏、配置写入后回调
++  disableCacheHint: false,
++  enableSidebarTidyMenu: false,
++  onConfigChange: null
+ };
+ 
+ export function initWidgetStructure(nextDeps) {
+@@ -194,7 +199,7 @@
+   const module = document.createElement('div');
+   module.className = 'ksb-module' + (panel.widgetConfig.modules[id]?.span === 2 ? ' ksb-span-2' : '');
+   module.dataset.module = id;
+-  module.innerHTML = `${id === 'header' ? headerModuleHTML() : MODULE_HTML[id]()}<span class="ksb-module-badge" title="${t('模块设置')}">≡</span>`;
++  module.innerHTML = `${id === 'header' ? headerModuleHTML() : MODULE_HTML[id]()}<button type="button" class="ksb-module-badge" aria-label="${t(MODULE_LABELS[id])} · ${t('模块设置')}" aria-controls="ksb-edit-menu" aria-expanded="false" title="${t('模块设置')}">≡</button>`;
+   module.querySelector('.ksb-module-badge').addEventListener('click', (event) => {
+     event.stopPropagation();
+     if (isUserGesture(event) && editing) openModuleMenu(id);
+@@ -271,6 +277,7 @@
+   cacheElements();
+   applyModeClasses();
+   applySidebarTidy();
+   renderAll();
++  renderExternal();
+   updateBalance(panel.lastWallet);
+   for (const prefix of ['5h', 'week', 'month']) {
+@@ -284,13 +291,19 @@
+ 
+ // 配置入口：归一化后重建结构；persist 时写入 chrome.storage 供跨页面同步
+ export function applyWidgetConfig(next, { persist = false } = {}) {
+-  panel.widgetConfig = normalizeWidgetConfig(next);
++  const previous = panel.widgetConfig;
++  const normalized = normalizeWidgetConfig(deps.resolveConfig ? deps.resolveConfig(next) : next);
++  if (JSON.stringify(previous) === JSON.stringify(normalized)) return;
++  panel.widgetConfig = normalized;
+   renderWidgetStructure();
++  deps.onConfigChange?.(panel.widgetConfig);
+   // 额度模块/余额从隐藏恢复可见时立即补一次拉取（background 有 30s 缓存兜底）
+   if (quotaPollingWanted()) deps.fetchQuota();
+   // 外部账户模块可见时补一次拉取（background 有 60s 缓存兜底）
+   if (panel.widgetConfig.modules.external?.show !== 'hidden') deps.fetchExternalProviders();
+-  if (persist) {
++  if (persist && deps.persistConfig) {
++    void deps.persistConfig(previous, panel.widgetConfig);
++  } else if (persist) {
+     try {
+       chrome.storage.local.set({ [CONFIG_STORAGE_KEY]: panel.widgetConfig }).catch(() => {
+         // 存储不可用时配置仅本次会话生效
+@@ -304,7 +315,9 @@
+ export async function loadWidgetConfig() {
+   if (deps.isDisposed()) return;
+   try {
++    const revision = deps.configRevision?.();
+     const stored = await chrome.storage.local.get(CONFIG_STORAGE_KEY);
++    if (deps.isDisposed() || revision !== deps.configRevision?.()) return;
+     applyWidgetConfig(stored[CONFIG_STORAGE_KEY]);
+   } catch (error) {
+     console.warn('[Kimi Status] 读取面板配置失败', error);
+@@ -314,18 +329,28 @@
+ function createWidget() {
+   const widget = document.createElement('div');
+   widget.id = 'ksb-widget';
+-  widget.setAttribute('role', 'status');
++  widget.setAttribute('role', 'region');
++  widget.setAttribute('aria-label', 'Monitor');
++  widget.tabIndex = 0;
++  widget.addEventListener('keydown', (event) => {
++    if (!isUserGesture(event)) return;
++    if (event.target === widget && !editing && !panel.quotaAuthRequired && (event.key === 'Enter' || event.key === ' ')) {
++      event.preventDefault();
++      enterEditMode();
++      widget.querySelector('.ksb-module-badge')?.focus?.();
++    }
++  });
+   widget.addEventListener('click', handleWidgetClick);
+   widget.addEventListener('keydown', (event) => {
+     if (!isUserGesture(event)) return;
+     if (panel.quotaAuthRequired && (event.key === 'Enter' || event.key === ' ')) {
+       event.preventDefault();
+       deps.beginOAuth();
+     }
+   });
+   widget.innerHTML = `
+     <div class="ksb-auth-banner" id="ksb-auth-banner" hidden><span class="ksb-auth-banner-text" id="ksb-auth-banner-text">点击完成 Kimi 授权</span><small>授权后显示额度与预警</small></div>
+     <div class="ksb-region ksb-region-full"></div>
+     <div class="ksb-region ksb-region-mini"></div>
+-    <div class="ksb-edit-menu" id="ksb-edit-menu" hidden></div>
++    <div class="ksb-edit-menu" id="ksb-edit-menu" role="menu" aria-label="${t('模块设置')}" hidden></div>
+   `;
+@@ -342,7 +364,18 @@
+     event.stopPropagation();
+     if (!isUserGesture(event)) return;
+     const opt = event.target.closest('.ksb-menu-opt');
+-    if (opt && menuModuleId) applyMenuOption(menuModuleId, opt.dataset.kind, opt.dataset.value);
++    if (opt?.dataset.kind && menuModuleId) applyMenuOption(menuModuleId, opt.dataset.kind, opt.dataset.value);
++  });
++  const menu = widget.querySelector('#ksb-edit-menu');
++  menu.addEventListener('keydown', (event) => {
++    if (event.key === 'Escape') {
++      event.preventDefault();
++      event.stopPropagation();
++      hideModuleMenu({ restoreFocus: true });
++      menuModuleId = null;
++      return;
++    }
++    navigateModuleMenu(event, menu);
+   });
+   // 长按进入编辑模式（鼠标/触摸统一走 pointer 事件）
+   widget.addEventListener('pointerdown', handleLongPressStart);
+@@ -486,13 +519,14 @@
+   }
+ }
+ 
+-function applyModeClasses() {
++export function applyModeClasses() {
+   const widget = panel.els?.widget;
+   if (!widget) return;
+   // 没有沉底模块时 Mini 不可用，退回完整模式（不覆盖用户存储的偏好）
+   const miniAvailable = panel.widgetConfig.orderMini.length > 0;
+   widget.classList.toggle('ksb-mini', miniAvailable && readMiniMode());
+   petSyncRendering();
++  deps.onModeChange?.();
+ }
+ 
+ // 侧栏改造（去 logo + 新建对话上移对齐伸缩按钮）总开关，宠物 ≡ 菜单可切；
+@@ -500,6 +534,7 @@
+ // 安全闸：头部存在 logo 与收起按钮之外的可见内容时跳过改造——RC 环境的
+ // 设备选择器会留在被压平的头部，与绝对定位的收起按钮重叠（issue #8）
+ export function applySidebarTidy() {
++  if (deps.enableSidebarTidyMenu) return;
+   const pet = panel.widgetConfig.modules.pet;
+   // 独立面板（桌面客户端注入）不做侧栏改造：改造样式按网页端侧栏结构假设，
+   // 套在客户端自己的侧栏上可能破坏布局
+@@ -581,13 +616,14 @@
+-export function exitEditMode() {
++export function exitEditMode({ restoreFocus = false } = {}) {
+   editing = false;
+   suppressExitClick = false;
+   clearDrag();
+   menuModuleId = null;
+   hideModuleMenu();
+   panel.els?.widget?.classList.remove('ksb-editing');
+   // 重建以卸下隐藏区，隐藏模块回到不可见
+   renderWidgetStructure();
++  if (restoreFocus) panel.els?.widget?.focus?.();
+   setConnectionHint('');
+   document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+   document.removeEventListener('keydown', handleEditKeydown);
+ }
+@@ -601,5 +637,8 @@
+ }
+ 
+ function handleEditKeydown(event) {
+-  if (event.key === 'Escape') exitEditMode();
++  if (event.key === 'Escape') {
++    event.preventDefault();
++    exitEditMode({ restoreFocus: true });
++  }
+ }
+@@ -606,7 +645,7 @@
+ 
+ function menuOpts(kind, options, current) {
+   const opts = options
+-    .map(([value, label]) => `<span class="ksb-menu-opt ${String(current) === String(value) ? 'ksb-on' : ''}" data-kind="${kind}" data-value="${value}">${label}</span>`)
++    .map(([value, label]) => moduleOption(kind, value, label, String(current) === String(value)))
+     .join('');
+   return `<div class="ksb-menu-opts">${opts}</div>`;
+ }
+@@ -648,13 +683,12 @@
+       <div class="ksb-menu-label">${t('点击小球跳转')}</div>${menuOpts('ballLink', dataLinkOptions(), mod.ballLink || 'none')}`
+     : '';
+   // 缓存提醒只在桌面补丁生效（事件与快照来自 kap-server）；网页端没有这条通路
+-  const cacheHintRow = id === 'pet' && panel.standaloneMode
++  const cacheHintRow = id === 'pet' && panel.standaloneMode && !deps.disableCacheHint
+     ? `<div class="ksb-menu-label">${t('缓存提醒')}</div>${menuOpts('cacheHint', [[true, t('开启')], [false, t('关闭')]], mod.cacheHint === true)}`
+     : '';
+-  // 侧栏改造只作用于网页端侧栏；独立面板（桌面客户端注入）本就不生效
+-  // （applySidebarTidy 在 standaloneMode 下强制关闭），菜单里不显示这个死开关
+-  const tidyRow = id === 'pet' && !panel.standaloneMode
+-    ? `<div class="ksb-menu-label">${t('侧栏改造（去 logo 上移）')}</div>${menuOpts('sidebarTidy', [[true, t('开启')], [false, t('关闭')]], mod.sidebarTidy !== false)}`
++  // 侧栏改造默认只在网页端显示；独立面板如提供宿主适配可显式开启菜单项
++  const tidyRow = id === 'pet' && (!panel.standaloneMode || deps.enableSidebarTidyMenu)
++    ? `<div class="ksb-menu-label">${t('侧栏改造（去 logo 上移）')}</div>${menuOpts('sidebarTidy', [[true, t('开启')], [false, t('关闭')]], panel.standaloneMode ? mod.sidebarTidy === true : mod.sidebarTidy !== false)}`
+     : '';
+   return `
+     ${widthRow}
+@@ -685,10 +719,10 @@
+       const label = account.keyTail
+         ? `${escapeHtml(account.name)} · ${escapeHtml(account.keyTail)}`
+         : escapeHtml(account.name);
+-      return `<span class="ksb-menu-opt ${visible ? 'ksb-on' : ''}" data-kind="accountToggle" data-value="${escapeHtml(account.id)}">${label}</span>`;
++      return moduleOption('accountToggle', account.id, label, visible);
+     })
+     .join('');
+-  return `<div class="ksb-menu-opts">${opts}</div>`;
++  return `<div class="ksb-menu-opts">${opts}${unsupported}</div>`;
+ }
+ 
+ // 子代理模块的显隐开关：每个本会话出现过的代理一项（附模型名区分），点亮为显示，可连续切换
+@@ -699,16 +739,18 @@
+       const visible = !hidden.includes(agentId);
+       const model = agentModelLabel(agentId);
+       const label = `${agentDisplayName(agentId)}${model ? ` · ${escapeHtml(model)}` : ''}`;
+-      return `<span class="ksb-menu-opt ${visible ? 'ksb-on' : ''}" data-kind="agentToggle" data-value="${escapeHtml(agentId)}">${label}</span>`;
++      return moduleOption('agentToggle', agentId, label, visible);
+     })
+     .join('');
+   return `<div class="ksb-menu-opts">${opts}</div>`;
+ }
+ 
+-function openModuleMenu(id) {
++function openModuleMenu(id, previous) {
++  hideModuleMenu();
+   menuModuleId = id;
+   const menu = panel.els?.editMenu;
+   if (!menu) return;
++  menu.setAttribute('aria-label', `${t(MODULE_LABELS[id])} · ${t('模块设置')}`);
+   // 断掉 shrink-to-fit 的正反馈：绝对定位菜单的可用宽度由 left 决定，而 left 又按
+   // 上一次的宽度算——不归零就量，每开一次菜单宽一点（外部账户的长选项最明显）。
+   // 先把 left/top 归零再测量，每次的基准一致。
+@@ -719,6 +754,7 @@
+   // 锚定到对应模块的角标下方，横向不越出卡片
+   const anchor = panel.els.widget.querySelector(`.ksb-module[data-module="${id}"] .ksb-module-badge`);
+   if (anchor) {
++    anchor.setAttribute('aria-expanded', 'true');
+     const widgetRect = panel.els.widget.getBoundingClientRect();
+     const rect = anchor.getBoundingClientRect();
+     const belowTop = rect.bottom - widgetRect.top + 4;
+@@ -732,10 +768,14 @@
+     }
+     menu.style.left = `${Math.max(0, Math.min(rect.left - widgetRect.left, widgetRect.width - menu.offsetWidth - 4))}px`;
+   }
+-}
+-
+-function hideModuleMenu() {
++  focusModuleMenu(menu, previous);
++}
++
++function hideModuleMenu({ restoreFocus = false } = {}) {
+   if (panel.els?.editMenu) panel.els.editMenu.hidden = true;
++  const anchor = menuModuleId && panel.els?.widget?.querySelector(`.ksb-module[data-module="${menuModuleId}"] .ksb-module-badge`);
++  anchor?.setAttribute('aria-expanded', 'false');
++  if (restoreFocus) anchor?.focus?.();
+ }
+ 
+ function applyMenuOption(id, kind, value) {
+@@ -780,12 +820,11 @@
+   applyWidgetConfig(next, { persist: true });
+   // 显隐开关支持连续操作：菜单保持打开并刷新勾选状态
+   if (kind === 'agentToggle' || kind === 'accountToggle') {
+-    openModuleMenu(id);
++    openModuleMenu(id, { kind, value });
+     return;
+   }
+-  // 选项生效后即关闭菜单
++  hideModuleMenu({ restoreFocus: true });
+   menuModuleId = null;
+-  hideModuleMenu();
+ }
+ 
+ function beginModuleDrag(event, moduleEl) {
+@@ -965,3 +1004,17 @@
+     onSkip: markOnboarded
+   });
+ }
++
++export function disposeWidgetStructure() {
++  editing = false;
++  suppressExitClick = false;
++  menuModuleId = null;
++  stopWalkthrough();
++  cancelLongPress();
++  clearDrag();
++  hideModuleMenu();
++  document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
++  document.removeEventListener('keydown', handleEditKeydown);
++  panel.els?.widget?.classList.remove('ksb-editing');
++  panel.els = null;
++}

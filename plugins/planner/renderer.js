@@ -1,180 +1,226 @@
-// 规划插件 · 预装，默认关闭
-//
-// 一个“规划”入口：右侧面板里切换网页来源与本地来源，结果经可编辑预览交接
-// 给 Code 会话。网页视图、规划线程与交接都由宿主 v2 接口提供，本插件只编排
-// 界面和请求，不直接访问核心私有通道。
-//
-// 本文件必须保持单文件：插件 loader 以 blob URL 导入，相对 import 无法解析。
-// 纯函数单独导出，供 Node 测试读取真实文件后按 data URL 导入。
+/* 由 plugins/planner-src/build/bundle.mjs 生成 */
 
-export const PLUGIN_ID = "kimicode-plus.planner";
-
-// Official rows are cloned, so the entry carries only the path drawn into the
-// official icon slot. The compass is the planner's own mark.
-export const PLANNER_ENTRY_ICON = "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Zm3.5 5-2 5-5 2 2-5 5-2Z";
-
-export const MAX_SITES = 12;
-export const MAX_MESSAGES = 80;
-export const MAX_MESSAGE_CHARS = 6000;
-export const MAX_EXTRACT_TOTAL = 60000;
-
-// 默认站点即计划 A-D7 的五个适配器站点；用户可增删，但删空后仍可重新添加。
-export const DEFAULT_SITES = [
+// plugins/planner-src/src/services/site-adapters.js
+var MAX_SITES = 12;
+var MAX_MESSAGES = 80;
+var MAX_MESSAGE_CHARS = 6e3;
+var MAX_EXTRACT_TOTAL = 6e4;
+var DEFAULT_SITES = [
   { id: "kimi", label: "Kimi", url: "https://www.kimi.com" },
   { id: "deepseek", label: "DeepSeek", url: "https://chat.deepseek.com" },
   { id: "gemini", label: "Gemini", url: "https://gemini.google.com/app" },
   { id: "claude", label: "Claude", url: "https://claude.ai/new" },
-  { id: "chatgpt", label: "ChatGPT", url: "https://chatgpt.com" },
+  { id: "chatgpt", label: "ChatGPT", url: "https://chatgpt.com" }
 ];
-
-const CHROME_EXCLUDE = [
+var CHROME_EXCLUDE = [
   "nav",
   "aside",
   "header",
   "footer",
   "dialog",
-  "[role=\"navigation\"]",
-  "[role=\"complementary\"]",
-  "[role=\"banner\"]",
-  "[role=\"contentinfo\"]",
-  "[aria-hidden=\"true\"]",
-  "[contenteditable=\"true\"]",
-  "textarea",
+  '[role="navigation"]',
+  '[role="complementary"]',
+  '[role="banner"]',
+  '[role="contentinfo"]',
+  '[aria-hidden="true"]',
+  '[contenteditable="true"]',
+  "textarea"
 ];
-
-const COMMON_STRIP = [
+var COMMON_STRIP = [
   "button",
-  "[role=\"button\"]",
-  "[role=\"toolbar\"]",
-  "[role=\"menu\"]",
+  '[role="button"]',
+  '[role="toolbar"]',
+  '[role="menu"]',
   "svg",
   "style",
   "script",
   "noscript",
-  "[aria-hidden=\"true\"]",
-  "details:not([open]) > :not(summary)",
+  '[aria-hidden="true"]',
+  "details:not([open]) > :not(summary)"
 ];
-
-const SITE_SPECS = {
+var SITE_SPECS = {
   kimi: {
     selectors: ["[data-message-author-role]", "[data-role]", ".chat-content-item", ".segment-user", ".segment-assistant", ".chat-item"],
     exclude: [".sidebar", ".sider", ".history-list", ".session-list", ".chat-input", ".editor-container", ".recommend-prompts", ".welcome-page"],
     strip: [".segment-actions", ".message-actions", ".copy-btn", ".think-header", ".tool-bar"],
-    inputs: ["#chat-input", "div[contenteditable=\"true\"]", "textarea"],
+    inputs: ["#chat-input", 'div[contenteditable="true"]', "textarea"]
   },
   deepseek: {
     selectors: ["[data-message-author-role]", ".ds-message", ".ds-markdown", "[data-role]", ".chat-message"],
     exclude: [".ds-sidebar", ".chat-sidebar", "#chat-input", ".ds-input", ".welcome-container"],
     strip: [".ds-flex-actions", ".md-code-block-action", ".ds-think-header", ".ds-icon-button"],
-    inputs: ["#chat-input", "div[contenteditable=\"true\"]", "textarea"],
+    inputs: ["#chat-input", 'div[contenteditable="true"]', "textarea"]
   },
   gemini: {
     selectors: ["user-query", "model-response", "message-content", "[data-message-author-role]"],
     exclude: ["bard-sidenav", "side-navigation", "input-area-v2", "rich-textarea", "hallucination-disclaimer"],
     strip: ["message-actions", "tts-control", "thumb-up-button", "thumb-down-button", ".response-footer"],
-    inputs: ["div[contenteditable=\"true\"]", "rich-textarea", "textarea"],
+    inputs: ['div[contenteditable="true"]', "rich-textarea", "textarea"]
   },
   claude: {
-    selectors: ["[data-testid=\"user-message\"]", "[data-testid=\"assistant-message\"]", ".font-claude-message", ".font-claude-response", "[data-message-author-role]", ".chat-message"],
-    exclude: ["[data-testid=\"chat-menu\"]", "[data-testid=\"sidebar\"]", "fieldset", ".composer"],
-    strip: ["[data-testid=\"action-bar\"]", ".message-actions"],
-    inputs: ["div[contenteditable=\"true\"]", "textarea"],
+    selectors: ['[data-testid="user-message"]', '[data-testid="assistant-message"]', ".font-claude-message", ".font-claude-response", "[data-message-author-role]", ".chat-message"],
+    exclude: ['[data-testid="chat-menu"]', '[data-testid="sidebar"]', "fieldset", ".composer"],
+    strip: ['[data-testid="action-bar"]', ".message-actions"],
+    inputs: ['div[contenteditable="true"]', "textarea"]
   },
   chatgpt: {
-    selectors: ["[data-message-author-role]", "[data-testid=\"conversation-turn\"]", "[data-testid^=\"conversation-turn-\"]", "article"],
-    exclude: ["#stage-slideover-sidebar", "[data-testid=\"composer-background\"]", "#prompt-textarea", "form"],
-    strip: [".sr-only", "[data-testid=\"copy-turn-action-button\"]"],
-    inputs: ["#prompt-textarea", "div[contenteditable=\"true\"]", "textarea"],
+    selectors: ["[data-message-author-role]", '[data-testid="conversation-turn"]', '[data-testid^="conversation-turn-"]', "article"],
+    exclude: ["#stage-slideover-sidebar", '[data-testid="composer-background"]', "#prompt-textarea", "form"],
+    strip: [".sr-only", '[data-testid="copy-turn-action-button"]'],
+    inputs: ["#prompt-textarea", 'div[contenteditable="true"]', "textarea"]
   },
   doubao: {
-    selectors: ["[data-testid=\"receive_message\"]", "[data-testid=\"send_message\"]", "[data-message-id]", "[class*=\"message-block\"]", "[class*=\"chat-message\"]"],
-    exclude: ["[data-testid=\"sider\"]", "[class*=\"sidebar\"]", "[class*=\"sider\"]", "[data-testid=\"chat_input\"]", "[class*=\"chat-input\"]"],
-    strip: ["[data-testid*=\"message_action\"]", "[class*=\"action-bar\"]", "[class*=\"suggest\"]"],
-    inputs: ["[data-testid=\"chat_input_input\"]", "textarea", "div[contenteditable=\"true\"]"],
+    selectors: ['[data-testid="receive_message"]', '[data-testid="send_message"]', "[data-message-id]", '[class*="message-block"]', '[class*="chat-message"]'],
+    exclude: ['[data-testid="sider"]', '[class*="sidebar"]', '[class*="sider"]', '[data-testid="chat_input"]', '[class*="chat-input"]'],
+    strip: ['[data-testid*="message_action"]', '[class*="action-bar"]', '[class*="suggest"]'],
+    inputs: ['[data-testid="chat_input_input"]', "textarea", 'div[contenteditable="true"]']
   },
   qwen: {
-    selectors: ["[data-message-author-role]", "[class*=\"answerItem\"]", "[class*=\"questionItem\"]", "[class*=\"chatItem\"]", ".chat-message"],
-    exclude: ["[class*=\"sidebar\"]", "[class*=\"sessionList\"]", "[class*=\"inputWrap\"]", "[class*=\"chatInput\"]"],
-    strip: ["[class*=\"operateBar\"]", "[class*=\"actionBar\"]", "[class*=\"recommend\"]"],
-    inputs: ["textarea", "div[contenteditable=\"true\"]"],
+    selectors: ["[data-message-author-role]", '[class*="answerItem"]', '[class*="questionItem"]', '[class*="chatItem"]', ".chat-message"],
+    exclude: ['[class*="sidebar"]', '[class*="sessionList"]', '[class*="inputWrap"]', '[class*="chatInput"]'],
+    strip: ['[class*="operateBar"]', '[class*="actionBar"]', '[class*="recommend"]'],
+    inputs: ["textarea", 'div[contenteditable="true"]']
   },
   yuanbao: {
-    selectors: ["[data-conv-speaker]", ".agent-chat__list__item", "[class*=\"hyc-content\"]", "[data-message-author-role]", ".chat-message"],
-    exclude: [".yb-nav", "[class*=\"sidebar\"]", ".agent-dialogue__tool", "[class*=\"input-box\"]"],
-    strip: ["[class*=\"toolbar\"]", "[class*=\"action\"]", "[class*=\"think-header\"]"],
-    inputs: [".ql-editor", "div[contenteditable=\"true\"]", "textarea"],
-  },
+    selectors: ["[data-conv-speaker]", ".agent-chat__list__item", '[class*="hyc-content"]', "[data-message-author-role]", ".chat-message"],
+    exclude: [".yb-nav", '[class*="sidebar"]', ".agent-dialogue__tool", '[class*="input-box"]'],
+    strip: ['[class*="toolbar"]', '[class*="action"]', '[class*="think-header"]'],
+    inputs: [".ql-editor", 'div[contenteditable="true"]', "textarea"]
+  }
 };
-
-const NOISE_LINE_PATTERNS = [
+var NOISE_LINE_PATTERNS = [
   /^(复制|复制代码|复制全文|Copy|Copy code|Copied|重试|重新生成|Regenerate|编辑|Edit|分享|Share|朗读|Read aloud|好|不好|点赞|点踩)$/i,
   /^(已深度思考|思考完成|Thought for \d+|Thinking process)(?:[（(].*[)）])?$/i,
-  /^(AI\s*生成的内容可能不准确.*|内容由\s*AI\s*大模型生成.*|ChatGPT\s*也可能会犯错.*|ChatGPT can make mistakes.*|Claude can make mistakes.*|Gemini\s*可能会显示不准确的信息.*|Kimi\s*可能会犯错.*|请核实重要信息.*)$/i,
+  /^(AI\s*生成的内容可能不准确.*|内容由\s*AI\s*大模型生成.*|ChatGPT\s*也可能会犯错.*|ChatGPT can make mistakes.*|Claude can make mistakes.*|Gemini\s*可能会显示不准确的信息.*|Kimi\s*可能会犯错.*|请核实重要信息.*)$/i
 ];
-
-export function stripWebNoise(raw, _site = "") {
+function stripWebNoise(raw, _site = "") {
   const source = String(raw ?? "").replace(/\r\n/g, "\n");
   if (!source.trim()) return "";
   const lines = source.split("\n");
   const out = [];
-  let inFence = false;
+  let fenceLength = 0;
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^```/.test(trimmed)) {
-      inFence = !inFence;
+    const marker = trimmed.match(/^`{3,}/)?.[0].length || 0;
+    if (marker) {
+      if (!fenceLength) fenceLength = marker;
+      else if (marker >= fenceLength) fenceLength = 0;
       out.push(line);
       continue;
     }
-    if (!inFence && trimmed) {
-      if (NOISE_LINE_PATTERNS.some(pattern => pattern.test(trimmed))) continue;
+    if (!fenceLength && !trimmed && out.at(-1) === "") continue;
+    if (!fenceLength && trimmed) {
+      if (NOISE_LINE_PATTERNS.some((pattern) => pattern.test(trimmed))) continue;
     }
     out.push(line);
   }
-  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return out.join("\n").trim();
 }
-
-const PAGE_BLOCK_TAGS = [
-  "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE",
-  "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P",
-  "PRE", "SECTION", "TABLE", "TBODY", "TD", "TFOOT", "TH", "THEAD", "TR", "UL",
+var PAGE_BLOCK_TAGS = [
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "DD",
+  "DIV",
+  "DL",
+  "DT",
+  "FIELDSET",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "FORM",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HEADER",
+  "HR",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "TABLE",
+  "TBODY",
+  "TD",
+  "TFOOT",
+  "TH",
+  "THEAD",
+  "TR",
+  "UL"
 ];
-
-function serializePageText(root) {
+function serializePageText(root, blockTags) {
   const parts = [];
-  const pushBreak = () => {
-    if (parts.length && parts[parts.length - 1] !== '\n') parts.push('\n');
+  let afterListPrefix = false;
+  const line = () => {
+    while (parts.length && /^\s+$/.test(parts.at(-1)) && !parts.at(-1).includes("\n")) parts.pop();
+    if (parts.length && !parts.at(-1).endsWith("\n")) parts.push("\n");
+    afterListPrefix = false;
   };
-  const walk = (node) => {
+  function walk(node, list = null, prefix = "") {
     if (!node) return;
-    const nodeType = node.nodeType;
-    const textNode = nodeType === 3 || (nodeType === undefined && (!node.tagName || node.tagName === '#TEXT'));
-    if (textNode) {
-      parts.push(String(node.nodeValue ?? node.textContent ?? ''));
+    if (node.nodeType === 3) {
+      const normalized = String(node.nodeValue ?? node.textContent ?? "").replace(/[ \t\r\n]+/g, " ");
+      if (afterListPrefix && !normalized.trim()) return;
+      if (normalized.trim()) afterListPrefix = false;
+      parts.push(normalized);
       return;
     }
-    if (nodeType !== undefined && nodeType !== 1) return;
-    const tag = String(node.tagName || '').toUpperCase();
-    if (tag === 'BR') {
-      parts.push('\n');
+    if (node.nodeType !== void 0 && node.nodeType !== 1) return;
+    const tag = String(node.tagName || "").toUpperCase();
+    if (tag === "BR") {
+      parts.push("\n");
+      afterListPrefix = false;
       return;
     }
     const block = blockTags.has(tag);
-    if (block) pushBreak();
-    const children = node.childNodes ? Array.from(node.childNodes) : (Array.isArray(node.children) ? node.children : []);
-    if (tag === 'PRE') {
-      const text = typeof node.textContent === 'string' ? node.textContent : '';
-      if (text) parts.push(text);
-    } else if (children.length) {
-      for (const child of children) walk(child);
-    } else if (typeof node.textContent === 'string') {
-      parts.push(node.textContent);
+    if (block && !(afterListPrefix && (tag === "P" || tag === "DIV"))) line();
+    const children = Array.from(node.childNodes ?? node.children ?? []);
+    const heading = /^H([1-6])$/.exec(tag);
+    if (heading) {
+      parts.push("#".repeat(Number(heading[1])) + " ");
+      afterListPrefix = false;
     }
-    if (block) pushBreak();
-  };
+    if (prefix) {
+      parts.push(prefix);
+      afterListPrefix = true;
+    }
+    if (tag === "PRE") {
+      const code = String(node.textContent || "").replace(/\r\n/g, "\n");
+      const language = /(?:^|\s)language-([\w-]+)/.exec(String(node.querySelector?.("code")?.className || ""))?.[1] || "";
+      const ticks = Math.max(3, ...Array.from(code.matchAll(/`+/g), (match) => match[0].length + 1));
+      const fence = "`".repeat(ticks);
+      parts.push(fence + language + "\n" + code + (code.endsWith("\n") ? "" : "\n") + fence + "\n");
+      afterListPrefix = false;
+    } else if (tag === "UL" || tag === "OL") {
+      const items = children.filter((item) => item.tagName?.toUpperCase() === "LI");
+      const depth = (list?.depth ?? -1) + 1;
+      let number = Number(node.getAttribute?.("start") || 1);
+      for (const child of children) {
+        if (child.tagName?.toUpperCase() !== "LI") {
+          walk(child, list);
+          continue;
+        }
+        const marker = tag === "OL" ? number++ + ". " : items.length > 1 || child.parentElement || depth ? "- " : "";
+        walk(child, { depth }, "  ".repeat(depth) + marker);
+      }
+    } else if (children.length) {
+      for (const child of children) walk(child, list);
+    } else {
+      const leaf = String(node.innerText || node.textContent || "");
+      if (leaf.trim()) afterListPrefix = false;
+      parts.push(leaf);
+    }
+    if (block) line();
+  }
   walk(root);
-  return parts.join('');
+  return parts.join("");
 }
-
 function adapterText(node, strip, serialize, clean) {
   let target = node;
   if (typeof node.cloneNode === "function") {
@@ -186,15 +232,14 @@ function adapterText(node, strip, serialize, clean) {
       target = node;
     }
   }
-  return clean(typeof target.innerText === "string" && target.innerText ? target.innerText : serialize(target));
+  return clean(serialize(target));
 }
-
 function leafNodesInDocumentOrder(nodes) {
   const found = new Set(nodes);
-  const parents = new Set();
+  const parents = /* @__PURE__ */ new Set();
   for (const node of nodes) {
     if (!("parentElement" in node)) {
-      if (node.contains && nodes.some(other => other !== node && node.contains(other))) parents.add(node);
+      if (node.contains && nodes.some((other) => other !== node && node.contains(other))) parents.add(node);
       continue;
     }
     for (let parent = node.parentElement; parent; parent = parent.parentElement) {
@@ -202,26 +247,24 @@ function leafNodesInDocumentOrder(nodes) {
       if (found.has(parent)) parents.add(parent);
     }
   }
-  return nodes.filter(node => !parents.has(node)).sort((a, b) => {
+  return nodes.filter((node) => !parents.has(node)).sort((a, b) => {
     const position = a.compareDocumentPosition?.(b) || 0;
     return position & 4 ? -1 : position & 2 ? 1 : 0;
   });
 }
-
-const PAGE_ADAPTER_HELPERS = [
+var PAGE_ADAPTER_HELPERS = [
   `const blockTags = new Set(${JSON.stringify(PAGE_BLOCK_TAGS)});`,
-  ...[serializePageText, adapterText, leafNodesInDocumentOrder].map(fn => fn.toString()),
+  ...[serializePageText, adapterText, leafNodesInDocumentOrder].map((fn) => fn.toString())
 ].join("\n");
-
 function adapterSource(site, spec) {
   const config = JSON.stringify({
     site,
     selectors: spec.selectors,
-    exclude: [...CHROME_EXCLUDE, ...(spec.exclude || [])].join(", "),
-    strip: [...COMMON_STRIP, ...(spec.strip || [])].join(", "),
+    exclude: [...CHROME_EXCLUDE, ...spec.exclude || []].join(", "),
+    strip: [...COMMON_STRIP, ...spec.strip || []].join(", "),
     limit: 60,
     maxLen: MAX_MESSAGE_CHARS,
-    totalMax: MAX_EXTRACT_TOTAL,
+    totalMax: MAX_EXTRACT_TOTAL
   });
   return `(args) => {
   ${PAGE_ADAPTER_HELPERS}
@@ -258,17 +301,24 @@ function adapterSource(site, spec) {
       /^(已深度思考|思考完成|Thought for \\d+|Thinking process)(?:[（(].*[)）])?$/i,
       /^(AI\\s*生成的内容可能不准确.*|内容由\\s*AI\\s*大模型生成.*|ChatGPT\\s*也可能会犯错.*|ChatGPT can make mistakes.*|Claude can make mistakes.*|Gemini\\s*可能会显示不准确的信息.*|Kimi\\s*可能会犯错.*|请核实重要信息.*)$/i
     ];
-    let inFence = false;
+    let fenceLength = 0;
     const keptLines = [];
     for (const line of text.split('\\n')) {
       const trimmed = line.trim();
-      if (/^\`\`\`/.test(trimmed)) { inFence = !inFence; keptLines.push(line); continue; }
-      if (!inFence && trimmed && noise.some(re => re.test(trimmed))) continue;
+      const marker = trimmed.match(/^\`{3,}/)?.[0].length || 0;
+      if (marker) {
+        if (!fenceLength) fenceLength = marker;
+        else if (marker >= fenceLength) fenceLength = 0;
+        keptLines.push(line);
+        continue;
+      }
+      if (!fenceLength && !trimmed && keptLines.at(-1) === '') continue;
+      if (!fenceLength && trimmed && noise.some(re => re.test(trimmed))) continue;
       keptLines.push(line);
     }
-    return keptLines.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+    return keptLines.join('\\n').trim();
   };
-  const bodyText = node => adapterText(node, spec.strip, serializePageText, cleanLines);
+  const bodyText = node => adapterText(node, spec.strip, root => serializePageText(root, blockTags), cleanLines);
   const nodes = [];
   const seen = new Set();
   for (const selector of spec.selectors) {
@@ -337,14 +387,10 @@ function adapterSource(site, spec) {
   return { site: spec.site, messages, truncated, total, selectorMatches: nodes.length };
 }`;
 }
-
-export const SITE_ADAPTERS = Object.fromEntries(
-  Object.entries(SITE_SPECS).map(([site, spec]) => [site, adapterSource(site, spec)]),
+var SITE_ADAPTERS = Object.fromEntries(
+  Object.entries(SITE_SPECS).map(([site, spec]) => [site, adapterSource(site, spec)])
 );
-
-// 通用网页去噪提取器：用于未命中五大预设域名的其他对话站点（如通义、豆包、Poe、Perplexity）
-// 或技术文档页面，主动剔除侧边栏、导航栏、输入区、弹窗和按钮栏等常驻界面噪音。
-export const GENERIC_PAGE_ADAPTER_SOURCE = `(args) => {
+var GENERIC_PAGE_ADAPTER_SOURCE = `(args) => {
   ${PAGE_ADAPTER_HELPERS}
   const clamp = (value, min, max, fallback) => {
     const number = Number(value);
@@ -374,15 +420,22 @@ export const GENERIC_PAGE_ADAPTER_SOURCE = `(args) => {
       /^(已深度思考|思考完成|Thought for \\d+|Thinking process)(?:[（(].*[)）])?$/i,
       /^(AI\\s*生成的内容可能不准确.*|内容由\\s*AI\\s*大模型生成.*|.*can make mistakes.*)$/i
     ];
-    let inFence = false;
+    let fenceLength = 0;
     const kept = [];
     for (const line of text.split('\\n')) {
       const trimmed = line.trim();
-      if (/^\`\`\`/.test(trimmed)) { inFence = !inFence; kept.push(line); continue; }
-      if (!inFence && trimmed && noise.some(re => re.test(trimmed))) continue;
+      const marker = trimmed.match(/^\`{3,}/)?.[0].length || 0;
+      if (marker) {
+        if (!fenceLength) fenceLength = marker;
+        else if (marker >= fenceLength) fenceLength = 0;
+        kept.push(line);
+        continue;
+      }
+      if (!fenceLength && !trimmed && kept.at(-1) === '') continue;
+      if (!fenceLength && trimmed && noise.some(re => re.test(trimmed))) continue;
       kept.push(line);
     }
-    return kept.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+    return kept.join('\\n').trim();
   };
   try {
     const selected = typeof window !== 'undefined' && window.getSelection ? String(window.getSelection() || '').trim() : '';
@@ -392,7 +445,7 @@ export const GENERIC_PAGE_ADAPTER_SOURCE = `(args) => {
     }
   } catch (error) {}
 
-  const readNode = node => adapterText(node, chromeSelector + ', ' + stripSelector, serializePageText, cleanText);
+  const readNode = node => adapterText(node, chromeSelector + ', ' + stripSelector, root => serializePageText(root, blockTags), cleanText);
 
   const turnSelectors = [
     '[data-message-author-role]',
@@ -461,10 +514,7 @@ export const GENERIC_PAGE_ADAPTER_SOURCE = `(args) => {
     total: clipped.length,
   };
 }`;
-
-// 只填入，不发送：read 读取输入框现有草稿，write 写入并读回。任何站点都没有
-// 提交动作，插件也不提供发送控件。
-export const COMPOSER_SOURCE = `async (args) => {
+var COMPOSER_SOURCE = `async (args) => {
   const selectors = Array.isArray(args && args.selectors) ? args.selectors : [];
   const mode = args && args.mode === 'write' ? 'write' : 'read';
   const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -496,17 +546,29 @@ export const COMPOSER_SOURCE = `async (args) => {
   }
   delete globalThis[key];
   const text = typeof args.text === 'string' ? args.text : '';
+  const doc = node.ownerDocument || document;
+  const win = doc.defaultView || globalThis;
+  const emit = (type) => {
+    try {
+      const event = type === 'input' && typeof win.InputEvent === 'function'
+        ? new win.InputEvent(type, { bubbles: true, composed: true, inputType: 'insertReplacementText', data: text })
+        : new win.Event(type, { bubbles: true, composed: true });
+      node.dispatchEvent(event);
+    } catch (error) {}
+  };
   let method = 'value';
   if (typeof node.value === 'string') {
-    node.value = text;
-    try { node.dispatchEvent(new Event('input', { bubbles: true })); } catch (error) {}
-    try { node.dispatchEvent(new Event('change', { bubbles: true })); } catch (error) {}
+    const prototype = node.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement?.prototype : win.HTMLInputElement?.prototype;
+    const setValue = prototype && Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+    if (setValue) setValue.call(node, text);
+    else node.value = text;
+    emit('input');
+    emit('change');
   } else {
     method = 'text';
     let inserted = false;
     try {
       node.focus();
-      const doc = node.ownerDocument || document;
       const selection = doc.getSelection ? doc.getSelection() : null;
       const range = doc.createRange ? doc.createRange() : null;
       if (selection && range) { range.selectNodeContents(node); selection.removeAllRanges(); selection.addRange(range); }
@@ -515,18 +577,18 @@ export const COMPOSER_SOURCE = `async (args) => {
     } catch (error) { inserted = false; }
     if (!inserted) {
       node.textContent = text;
-      try { node.dispatchEvent(new Event('input', { bubbles: true })); } catch (error) {}
+      emit('input');
     }
   }
   await wait(60);
-  return { ok: true, before, text: read(node), tag: String(node.tagName || ''), method };
+  if (find() !== node || String(location.href) !== url) return { ok: false, reason: 'composer-changed' };
+  const actual = read(node);
+  return { ok: actual.replace(/\\r\\n/g, '\\n').trim() === text.replace(/\\r\\n/g, '\\n').trim(), before, text: actual, tag: String(node.tagName || ''), method };
 }`;
-
-export const CURRENT_URL_SOURCE = `(args) => {
+var CURRENT_URL_SOURCE = `(args) => {
   try { return String(location.href); } catch (error) { return ''; }
 }`;
-
-const SITE_ALIASES = {
+var SITE_ALIASES = {
   kimi: ["kimi.com"],
   deepseek: ["deepseek.com"],
   gemini: ["gemini.google.com"],
@@ -534,10 +596,9 @@ const SITE_ALIASES = {
   chatgpt: ["chatgpt.com"],
   doubao: ["doubao.com"],
   qwen: ["qianwen.com", "tongyi.aliyun.com", "chat.qwen.ai"],
-  yuanbao: ["yuanbao.tencent.com"],
+  yuanbao: ["yuanbao.tencent.com"]
 };
-
-export function normalizeUrl(raw) {
+function normalizeUrl(raw) {
   if (typeof raw !== "string") return "";
   const value = raw.trim();
   if (!value || value.length > 2048) return "";
@@ -548,12 +609,10 @@ export function normalizeUrl(raw) {
     return "";
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
-  if (!parsed.hostname || parsed.username || parsed["pass" + "word"]) return "";
+  if (!parsed.hostname || parsed.username || parsed["password"]) return "";
   return parsed.toString();
 }
-
-/** Returns the adapter site id for a URL, or "" when no site matches. */
-export function matchSite(raw) {
+function matchSite(raw) {
   if (typeof raw !== "string" || !raw.trim()) return "";
   let host;
   try {
@@ -568,25 +627,18 @@ export function matchSite(raw) {
   }
   return "";
 }
-
-export function adapterFor(raw) {
+function adapterFor(raw) {
   const site = matchSite(raw);
   return site ? { site, source: SITE_ADAPTERS[site] } : null;
 }
-
-export function composerFor(raw) {
+function composerFor(raw) {
   const site = matchSite(raw);
   return site ? { site, inputs: SITE_SPECS[site].inputs, source: COMPOSER_SOURCE } : null;
 }
-
-/** Sanitises the persisted site list. Invalid entries are dropped, ids are made
- * stable and duplicates are removed by URL. A list that is empty stays empty:
- * the user may delete every site, and the built-in defaults are only used on a
- * first run (no stored value at all). */
-export function normalizeSites(raw) {
-  if (!Array.isArray(raw)) return DEFAULT_SITES.map(site => ({ ...site }));
+function normalizeSites(raw) {
+  if (!Array.isArray(raw)) return DEFAULT_SITES.map((site) => ({ ...site }));
   const out = [];
-  const urls = new Set();
+  const urls = /* @__PURE__ */ new Set();
   for (const item of raw) {
     if (out.length >= MAX_SITES) break;
     if (!item || typeof item !== "object") continue;
@@ -594,36 +646,31 @@ export function normalizeSites(raw) {
     if (!url || urls.has(url)) continue;
     const label = typeof item.label === "string" ? item.label.trim().slice(0, 24) : "";
     urls.add(url);
-    const builtin = DEFAULT_SITES.find(site => site.url === url);
+    const builtin = DEFAULT_SITES.find((site) => site.url === url);
     out.push({ id: typeof item.id === "string" && item.id ? item.id.slice(0, 40) : builtin ? builtin.id : "site-" + (out.length + 1), label: label || builtin?.label || new URL(url).hostname.slice(0, 24), url });
   }
   return out;
 }
-
-export function addSite(list, entry) {
+function addSite(list, entry) {
   const current = Array.isArray(list) ? list : [];
   if (current.length >= MAX_SITES) return { ok: false, error: `最多保存 ${MAX_SITES} 个常用站点`, sites: current };
   const url = normalizeUrl(entry?.url);
   if (!url) return { ok: false, error: "站点地址只能是完整的 http 或 https 地址", sites: current };
-  if (current.some(site => site.url === url)) return { ok: false, error: "这个站点已经在列表里", sites: current };
+  if (current.some((site) => site.url === url)) return { ok: false, error: "这个站点已经在列表里", sites: current };
   const label = String(entry?.label || "").trim().slice(0, 24) || new URL(url).hostname.slice(0, 24);
-  // The site id is only a handle: two custom URLs on the same site must not share
-  // one, or removing either row would remove both.
   const base = matchSite(url) || "site-" + (current.length + 1) + "-" + url.length;
   let id = base;
   let suffix = 2;
-  while (current.some(site => site.id === id)) {
+  while (current.some((site) => site.id === id)) {
     id = base + "-" + suffix;
     suffix += 1;
   }
   return { ok: true, sites: [...current, { id, label, url }] };
 }
-
-export function removeSite(list, idOrUrl) {
+function removeSite(list, idOrUrl) {
   const current = Array.isArray(list) ? list : [];
-  return current.filter(site => site.id !== idOrUrl && site.url !== idOrUrl);
+  return current.filter((site) => site.id !== idOrUrl && site.url !== idOrUrl);
 }
-
 function roleLabel(role) {
   if (role === "user") return "用户";
   if (role === "assistant") return "助手";
@@ -631,24 +678,31 @@ function roleLabel(role) {
   if (role === "page") return "网页正文";
   return "未知";
 }
-
-/** Turns an adapter answer into the bounded message list the picker shows. */
-export function normalizeMessages(raw, options = {}) {
+function normalizeMessages(raw, options = {}) {
   const limit = Math.min(MAX_MESSAGES, Math.max(1, Number(options.limit) || MAX_MESSAGES));
   const maxChars = Math.min(MAX_MESSAGE_CHARS, Math.max(200, Number(options.maxChars) || MAX_MESSAGE_CHARS));
   const rawList = Array.isArray(raw) ? raw : Array.isArray(raw?.messages) ? raw.messages : [];
   const messages = [];
   let total = 0;
   let truncated = Boolean(raw?.truncated);
-  const ids = new Set();
+  const ids = /* @__PURE__ */ new Set();
   for (const item of rawList) {
-    if (messages.length >= limit) { truncated = true; break; }
+    if (messages.length >= limit) {
+      truncated = true;
+      break;
+    }
     if (!item || typeof item !== "object") continue;
     const text = String(item.text ?? "").replace(/\r\n/g, "\n").trim();
     if (!text) continue;
     let clipped = text;
-    if (clipped.length > maxChars) { clipped = clipped.slice(0, maxChars) + "…"; truncated = true; }
-    if (total + clipped.length > MAX_EXTRACT_TOTAL) { truncated = true; break; }
+    if (clipped.length > maxChars) {
+      clipped = clipped.slice(0, maxChars) + "…";
+      truncated = true;
+    }
+    if (total + clipped.length > MAX_EXTRACT_TOTAL) {
+      truncated = true;
+      break;
+    }
     total += clipped.length;
     let id = typeof item.id === "string" && item.id ? item.id.slice(0, 80) : "m" + (messages.length + 1);
     while (ids.has(id)) id = id + "-" + messages.length;
@@ -658,14 +712,7 @@ export function normalizeMessages(raw, options = {}) {
   }
   return { messages, truncated, total };
 }
-
-/**
- * Decides between an adapter parse and the selection/body fallback. `adapter`
- * is the raw answer of `view.adapter`, `pageText` is `view.extract()`. The
- * notice is shown to the user verbatim, so an empty parse never looks like a
- * successful extraction.
- */
-export function chooseExtraction({ site = "", adapter = null, genericAdapter = null, adapterError = "", pageText = "" } = {}) {
+function chooseExtraction({ site = "", adapter = null, genericAdapter = null, adapterError = "", pageText = "" } = {}) {
   const parsed = adapter ? normalizeMessages(adapter) : { messages: [], truncated: false, total: 0 };
   if (parsed.messages.length) {
     return {
@@ -673,25 +720,19 @@ export function chooseExtraction({ site = "", adapter = null, genericAdapter = n
       site,
       messages: parsed.messages,
       truncated: parsed.truncated || Boolean(adapter?.truncated),
-      notice: site
-        ? `已按 ${site} 站点规则去噪解析 ${parsed.messages.length} 条对话（已剔除侧边栏与常驻控件）；默认已聚焦规划内容。`
-        : `已解析 ${parsed.messages.length} 条消息。`,
+      notice: site ? `已按 ${site} 站点规则去噪解析 ${parsed.messages.length} 条对话（已剔除侧边栏与常驻控件）；默认已聚焦规划内容。` : `已解析 ${parsed.messages.length} 条消息。`
     };
   }
   const genericParsed = genericAdapter ? normalizeMessages(genericAdapter) : { messages: [], truncated: false, total: 0 };
   if (genericParsed.messages.length) {
     const kind = genericAdapter?.kind || "main";
-    const notice = kind === "selection"
-      ? "已提取当前鼠标选中的文本。"
-      : kind === "chat"
-        ? `已按通用对话结构去噪解析 ${genericParsed.messages.length} 条消息（已剔除导航栏与侧边栏）。`
-        : "已提取页面主内容区并剔除导航栏、侧边栏与常驻控件；可自由编辑或使用模型归纳提炼规划。";
+    const notice = kind === "selection" ? "已提取当前鼠标选中的文本。" : kind === "chat" ? `已按通用对话结构去噪解析 ${genericParsed.messages.length} 条消息（已剔除导航栏与侧边栏）。` : "已提取页面主内容区并剔除导航栏、侧边栏与常驻控件；可自由编辑或使用模型归纳提炼规划。";
     return {
       mode: kind === "chat" ? "adapter" : "generic",
       site,
       messages: genericParsed.messages,
       truncated: genericParsed.truncated || Boolean(genericAdapter?.truncated),
-      notice,
+      notice
     };
   }
   const text = stripWebNoise(pageText, site);
@@ -704,14 +745,12 @@ export function chooseExtraction({ site = "", adapter = null, genericAdapter = n
       site,
       messages: [{ id: "page-1", role: "page", text: clipped, label: "网页正文" }],
       truncated: text.length > MAX_EXTRACT_TOTAL,
-      notice: `${reason}${detail}，已回退为去噪后的选区/正文。`,
+      notice: `${reason}${detail}，已回退为去噪后的选区/正文。`
     };
   }
   return { mode: "empty", site, messages: [], truncated: false, notice: "当前页面没有可提取的选区或正文。" };
 }
-
-/** Identifies whether a message carries structured or substantive planning content. */
-export function isPlanningMessage(message) {
+function isPlanningMessage(message) {
   if (!message || typeof message !== "object") return false;
   const text = String(message.text || "").trim();
   if (!text) return false;
@@ -723,208 +762,270 @@ export function isPlanningMessage(message) {
   }
   return message.role === "assistant" && text.length >= 160;
 }
-
-export function selectPlanningIds(messages) {
-  const list = Array.isArray(messages) ? messages.filter(item => item && item.id) : [];
-  const assistants = list.filter(item => item.role === "assistant");
+function selectPlanningIds(messages) {
+  const list = Array.isArray(messages) ? messages.filter((item) => item && item.id) : [];
+  const assistants = list.filter((item) => item.role === "assistant");
   const planning = assistants.filter(isPlanningMessage);
   const selected = planning.length ? planning : assistants;
-  if (!selected.length) return new Set(list.map(item => item.id));
-  const ids = new Set(selected.map(item => item.id));
-  return new Set(list.filter(item => item.role === "user" || ids.has(item.id)).map(item => item.id));
+  if (!selected.length) return new Set(list.map((item) => item.id));
+  const ids = new Set(selected.map((item) => item.id));
+  return new Set(list.filter((item) => item.role === "user" || ids.has(item.id)).map((item) => item.id));
 }
 
-function utf8Bytes(text) {
-  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text).length;
-  return unescape(encodeURIComponent(text)).length;
+// plugins/planner-src/src/model/plan.js
+var PRESETS = [
+  { id: "pure", label: "纯净规划", hint: "不注入上下文、不加载 Skill、不开放工具" },
+  { id: "review", label: "项目审查", hint: "注入上下文，仅项目内只读工具" },
+  { id: "full", label: "全功能", hint: "注入上下文与 Skill，写文件需审批" },
+  { id: "custom", label: "自定义", hint: "三项分别开关；关闭工具即只读" }
+];
+function planOptions(preset, custom = {}) {
+  if (preset === "pure") return { context: false, skills: false, tools: false, readOnly: true };
+  if (preset === "review") return { context: true, skills: false, tools: true, readOnly: true };
+  if (preset === "full") return { context: true, skills: true, tools: true, readOnly: false };
+  const tools = custom?.tools === true;
+  return { context: custom?.context === true, skills: custom?.skills === true, tools, readOnly: !tools || custom?.readOnly === true };
+}
+function plannerSettings(thread) {
+  const opts = thread?.options || {};
+  const custom = planOptions("custom", opts);
+  const matches = (preset2) => Object.keys(custom).every((key) => planOptions(preset2)[key] === custom[key]);
+  const preset = thread?.preset === "custom" || PRESETS.some((item) => item.id === thread?.preset && matches(item.id)) ? thread.preset : PRESETS.find((item) => item.id !== "custom" && matches(item.id))?.id || "custom";
+  return { model: String(thread?.model || ""), preset, custom };
+}
+function threadActions(thread, pluginId) {
+  const owned = Boolean(thread) && Boolean(pluginId) && thread.pluginOwner === pluginId;
+  return {
+    owned,
+    canOpen: Boolean(thread),
+    canDelete: owned,
+    canRename: owned
+  };
 }
 
-function clipToUtf8Bytes(text, maxBytes) {
-  const raw = String(text || "");
-  if (utf8Bytes(raw) <= maxBytes) return { text: raw, truncated: false };
-  let low = 0;
-  let high = raw.length;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (utf8Bytes(raw.slice(0, mid)) <= maxBytes) low = mid;
-    else high = mid - 1;
+// plugins/planner-src/src/services/planner-api.js
+function normalizeModelItems(result) {
+  return (Array.isArray(result) ? result : []).map((item) => ({
+    id: String(item?.id || ""),
+    name: String(item?.name || item?.id || "")
+  })).filter((item) => item.id);
+}
+async function loadPlannerModels({ planner, models } = {}) {
+  if (models && typeof models.list === "function") {
+    return normalizeModelItems(await models.list());
   }
-  return { text: raw.slice(0, Math.max(0, low)).trimEnd() + "\n…（内容较长，已按归纳输入上限截断）", truncated: true };
+  if (planner && typeof planner.models === "function") {
+    return normalizeModelItems(await planner.models());
+  }
+  return [];
+}
+function pickHandoffModel(localModel, handoffModels = []) {
+  const target = String(localModel || "").trim();
+  if (!target) return "";
+  return Array.isArray(handoffModels) && handoffModels.some((model) => model?.id === target) ? target : "";
+}
+function openTarget(commands, sessionId) {
+  const list = Array.isArray(commands) ? commands : [];
+  const match = list.find((item) => item?.name === "multiSession.open");
+  if (match && sessionId) return { mode: "same-screen", action: "multiSession.open", args: { sessionId } };
+  return { mode: "same-window", action: "sessions.open", args: { sessionId } };
+}
+function openButtonState(target, apis) {
+  const sameScreen = target?.mode === "same-screen";
+  const usable = sameScreen ? Boolean(apis?.commands) : Boolean(apis?.sessions);
+  return {
+    mode: target?.mode || "same-window",
+    label: sameScreen ? "在同屏打开" : "打开会话",
+    disabled: !usable,
+    title: sameScreen ? "经 multiSession.open 在同屏会话中打开" : usable ? "在 Code 里打开这个会话" : "当前宿主没有开放打开会话的接口（sessions:read）"
+  };
+}
+async function openSessionTarget(apis, target) {
+  if (!target?.args?.sessionId) throw new Error("没有可打开的会话");
+  if (target.mode === "same-screen") {
+    if (!apis?.commands) throw new Error("当前宿主没有开放命令接口");
+    await apis.commands.invoke(target.action, target.args);
+    return { via: "command" };
+  }
+  if (!apis?.sessions) throw new Error("当前宿主没有开放打开会话的接口（sessions:read）");
+  await apis.sessions.open(target.args.sessionId);
+  return { via: "sessions" };
+}
+async function renamePlannerThread(apis, threadId, title) {
+  const value = String(title ?? "").trim();
+  const bytes = new TextEncoder().encode(value).length;
+  if (bytes < 1) throw new Error("标题不能为空");
+  if (bytes > 200) throw new Error("标题最多 200 字节（中文约 66 个字）");
+  if (!apis?.planner?.rename) throw new Error("当前宿主没有开放重命名接口（planner:run）");
+  const thread = await apis.planner.rename(threadId, value);
+  const threads = typeof apis.planner.threads === "function" ? await apis.planner.threads() : [];
+  return { thread, threads: Array.isArray(threads) ? threads : [] };
+}
+async function sendPlanMessage(api, input) {
+  const options = planOptions(input.preset, input.custom);
+  let thread = input.thread || null;
+  if (!thread) {
+    thread = await api.create({ model: input.model, options });
+  } else {
+    thread = await api.configure(thread.id, { model: input.model, options });
+  }
+  return api.send(thread.id, input.text);
+}
+async function approvePlan(api, threadId, approvalId, allow) {
+  return api.approve(threadId, approvalId, Boolean(allow));
+}
+async function stopPlan(api, threadId) {
+  return api.stop(threadId);
+}
+function errorText(error) {
+  if (error instanceof Error && error.message) return error.message;
+  if (typeof error === "string" && error) return error;
+  return "操作没有完成，请稍后重试。";
 }
 
-/**
- * Builds a bounded prompt (under PlannerService's 32000-byte limit) asking the
- * chosen model to distill web conversation content into an actionable plan.
- */
-export function buildSummarizePrompt(rawText, meta = {}) {
-  const sourceLabel = meta.site ? `（来源站点：${meta.site}）` : "";
-  const header = [
-    `请将以下从网页端提取的内容${sourceLabel}归纳整理为一份可直接交接给代码会话执行的【结构化规划方案】。`,
-    "要求：",
-    "1. 剔除寒暄、重复讨论、跑题对话以及残留的网页常驻提示词，只保留与规划和实现直接相关的内容。",
-    "2. 保留所有明确的技术选型、文件路径、接口字段、代码片段、边界约束与验收标准，不要编造原文没有提到的需求。",
-    "3. 按「目标与范围」「关键方案与决策」「实施步骤」「验证步骤」「待确认项」分段输出。",
-    "4. 保留用户原话中的约束；把冲突、缺失信息和推测明确列为待确认项，不能当成既定决策。没有待确认项时注明原文未提出。",
-    "",
-    "--- 提取原文开始 ---",
-  ].join("\n");
-  const footer = "\n--- 提取原文结束 ---";
-  const budget = 29500 - utf8Bytes(header) - utf8Bytes(footer);
-  const body = clipToUtf8Bytes(String(rawText || "").trim(), Math.max(2000, budget));
-  return header + "\n" + body.text + footer;
+// plugins/planner-src/src/model/markdown.js
+function splitCodeBlocks(text) {
+  const source = String(text || "");
+  const out = [];
+  const pattern = /```([\w-]*)\n([\s\S]*?)```/g;
+  let index = 0;
+  let match;
+  while (match = pattern.exec(source)) {
+    if (match.index > index) out.push({ type: "text", text: source.slice(index, match.index) });
+    out.push({ type: "code", lang: match[1] || "", code: match[2].replace(/\n$/, "") });
+    index = pattern.lastIndex;
+  }
+  if (index < source.length) out.push({ type: "text", text: source.slice(index) });
+  return out.length ? out : [{ type: "text", text: source }];
 }
-
-/**
- * Runs a temporary read-only `pure` planner thread to distill extracted web
- * content into a clean plan, cleaning up the temporary thread afterwards.
- */
-export async function runWebSummarization(apis, { model, text, site = "", onProgress } = {}) {
-  const plannerApi = apis?.planner;
-  const eventsApi = apis?.events;
-  if (!plannerApi || typeof plannerApi.create !== "function" || typeof plannerApi.send !== "function") {
-    throw new Error("当前环境未开放规划模型归纳接口，请使用直接提取。");
-  }
-  const chosenModel = String(model || "").trim();
-  if (!chosenModel) {
-    throw new Error("尚未选择可用的归纳模型，请先配置模型或使用「直接交接所选」。");
-  }
-  const cleanedInput = String(text || "").trim();
-  if (!cleanedInput) {
-    throw new Error("没有可供归纳的内容。");
-  }
-  const prompt = buildSummarizePrompt(cleanedInput, { site });
-  const thread = await plannerApi.create({
-    title: "网页规划归纳（临时）",
-    model: chosenModel,
-    options: planOptions("pure"),
+var planListItem = /^(\s*)(?:(\d+)[.)、]|[-*+•])\s+(.+)$/;
+var planHeading = /^(#{1,6})\s+(.+)$/;
+var planTableRule = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+function planTableCells(line) {
+  return line.trim().replace(/^\||\|$/g, "").split(new RegExp("(?<!\\\\)\\|")).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+}
+function parseTail(text, streaming) {
+  let offset = 0;
+  const lines = (text.match(/[^\n]*\n|[^\n]+$/g) || []).map((raw) => {
+    offset += raw.length;
+    const complete = raw.endsWith("\n");
+    return { text: complete ? raw.slice(0, -1) : raw, end: offset, complete };
   });
-  let sub = null;
-  let stopped = false;
-  let sending = null;
-  let stopping = null;
-  let resolveDone;
-  let rejectDone;
-  const donePromise = new Promise((resolve, reject) => {
-    resolveDone = resolve;
-    rejectDone = reject;
-  });
-
-  // Cancellation may arrive before send settles. Keep the rejection handled while the
-  // in-flight send reaches a state that can be stopped and removed.
-  void donePromise.catch(() => {});
-  const stop = () => {
-    if (!stopping && typeof plannerApi.stop === "function") {
-      stopping = Promise.resolve(sending).catch(() => {}).then(() => plannerApi.stop(thread.id));
-      void stopping.catch(() => {});
-    }
-    return stopping;
-  };
-  let newestRevision = -1;
-  let terminalStatus = "";
-  const extractAssistantReply = snapshot => {
-    const msgs = Array.isArray(snapshot?.messages) ? snapshot.messages : [];
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i]?.role === "assistant" && String(msgs[i]?.text || "").trim()) {
-        return String(msgs[i].text).trim();
+  const blocks = [];
+  let stableCount = 0;
+  let stableEnd = 0;
+  let prefixClosed = true;
+  const lineAt = (index) => lines[index]?.text || "";
+  const tableAt = (index) => lineAt(index).includes("|") && planTableRule.test(lineAt(index + 1));
+  const fence = /^\s*(`{3,}|~{3,})([\w-]*)\s*$/;
+  for (let i = 0; i < lines.length; ) {
+    const line = lineAt(i).trim();
+    const opening = line.match(fence);
+    const heading = line.match(planHeading);
+    const item = lineAt(i).match(planListItem);
+    let block;
+    let closed;
+    if (!line) {
+      closed = lines[i++].complete;
+    } else if (opening) {
+      const code = [];
+      const closing = new RegExp("^\\s*" + opening[1][0] + "{" + opening[1].length + ",}\\s*$");
+      i++;
+      while (i < lines.length && !closing.test(lineAt(i))) code.push(lineAt(i++));
+      closed = Boolean(lines[i]?.complete);
+      if (i < lines.length) i++;
+      block = { type: "code", lang: opening[2], code: code.join("\n") };
+    } else if (heading) {
+      block = { type: "heading", level: heading[1].length, text: heading[2] };
+      closed = lines[i++].complete;
+    } else if (tableAt(i)) {
+      const header = planTableCells(line);
+      const rows = [];
+      i += 2;
+      while (i < lines.length && lineAt(i).includes("|")) rows.push(planTableCells(lineAt(i++)));
+      block = { type: "table", header, rows };
+      closed = Boolean(lines[i]?.complete);
+    } else if (item) {
+      const items = [];
+      for (let match = item; match; match = lineAt(++i).match(planListItem)) {
+        items.push({ indent: match[1].replace(/\t/g, "    ").length, order: Number(match[2]) || 0, text: match[3] });
       }
-    }
-    return "";
-  };
-
-  const inspectSnapshot = (snapshot, direct = false) => {
-    if (!snapshot || snapshot.id !== thread.id || stopped) return false;
-    const revision = Number(snapshot.revision ?? 0);
-    if (revision < newestRevision || !direct && !snapshot.messages?.length && snapshot.status === "idle") return false;
-    newestRevision = revision;
-    const partial = extractAssistantReply(snapshot);
-    if (partial && typeof onProgress === "function") onProgress(partial);
-    if (snapshot.status === "running") return false;
-    terminalStatus = snapshot.status;
-    if (snapshot.status === "stopped" || stopped) {
-      rejectDone(new Error("已取消模型归纳"));
-      return true;
-    }
-    if (["error", "quota", "truncated"].includes(snapshot.status)) {
-      rejectDone(new Error(snapshot.error || (snapshot.status === "quota" ? "模型额度等待中，请改用直接提取或切换其他模型" : "模型归纳未完成")));
-      return true;
-    }
-    if (snapshot.status === "idle") {
-      const reply = extractAssistantReply(snapshot);
-      if (reply) {
-        resolveDone(reply);
-        return true;
+      block = { type: "list", items };
+      closed = Boolean(lines[i]?.complete);
+    } else {
+      const paragraph = [line];
+      i++;
+      while (i < lines.length && lineAt(i).trim() && !planHeading.test(lineAt(i).trim()) && !planListItem.test(lineAt(i)) && !fence.test(lineAt(i)) && !tableAt(i)) {
+        paragraph.push(lineAt(i++).trim());
       }
-      // A thread that is idle with no assistant text has finished without
-      // producing a plan. Waiting for another event would hang the panel until
-      // the user cancels, so this is reported as a failure the user can act on.
-      rejectDone(new Error(snapshot.error || "模型归纳已结束但没有返回内容，请改用直接提取或更换模型"));
-      return true;
+      block = { type: "paragraph", text: paragraph.join("\n") };
+      closed = Boolean(lines[i]?.complete && (!tableAt(i) || lines[i + 1]?.complete));
     }
-    return false;
-  };
-
-
-  let pollTimer = null;
-  // A long-running thread keeps the panel in "归纳中" forever without a bound.
-  // 180 seconds is generous for a distillation pass and short enough that a wedged
-  // run surfaces as an error the user can retry.
-  const overallTimer = setTimeout(() => {
-    if (stopped) return;
-    rejectDone(new Error("模型归纳超过 180 秒仍未完成，请改用直接提取或稍后重试"));
-    stopped = true;
-    if (pollTimer) clearTimeout(pollTimer);
-    void stop();
-  }, 180000);
-  if (overallTimer && typeof overallTimer.unref === "function") overallTimer.unref();
-  const startPolling = () => {
-    if (typeof plannerApi.get !== "function") return;
-    const tick = async () => {
-      if (stopped) return;
-      try {
-        const latest = await plannerApi.get(thread.id);
-        if (inspectSnapshot(latest)) return;
-      } catch {
-        /* 事件通道仍在监听 */
-      }
-      if (!stopped) pollTimer = setTimeout(tick, 350);
-    };
-    pollTimer = setTimeout(tick, 350);
-  };
-
-  const cancel = async () => {
-    stopped = true;
-    if (pollTimer) clearTimeout(pollTimer);
-    rejectDone(new Error("已取消模型归纳"));
-    await stop();
-  };
-
-  try {
-    if (eventsApi && typeof eventsApi.on === "function") {
-      sub = eventsApi.on("planner:" + thread.id, payload => inspectSnapshot(payload));
-    }
-    if (typeof apis?.onCancelReady === "function") apis.onCancelReady(cancel);
-    if (stopped) return await donePromise;
-    sending = plannerApi.send(thread.id, prompt);
-    const sent = await sending;
-    if (!stopped && !inspectSnapshot(sent, true)) {
-      startPolling();
-    }
-    return await donePromise;
-  } finally {
-    clearTimeout(overallTimer);
-    if (pollTimer) clearTimeout(pollTimer);
-    sub?.dispose?.();
-    try {
-      if (stopped || !terminalStatus || terminalStatus === "quota") await stop();
-    } finally {
-      if (typeof plannerApi.remove === "function") await plannerApi.remove(thread.id);
+    if (block) blocks.push(block);
+    prefixClosed = prefixClosed && (!streaming || closed);
+    if (prefixClosed) {
+      stableCount = blocks.length;
+      stableEnd = lines[i - 1].end;
     }
   }
+  return { blocks, stableCount, stableEnd };
+}
+function parsePlanMarkdown(text) {
+  return parseTail(String(text || "").replace(/\r\n/g, "\n"), false).blocks;
+}
+function createPlanMarkdownCache() {
+  let previous = "";
+  let offset = 0;
+  let stable = [];
+  return {
+    update(text) {
+      const source = String(text || "").replace(/\r\n/g, "\n");
+      if (!source.startsWith(previous) || offset === previous.length && source !== previous && previous && !previous.endsWith("\n")) {
+        offset = 0;
+        stable = [];
+      }
+      const retained = stable.length;
+      const next = parseTail(source.slice(offset), true);
+      const blocks = stable.concat(next.blocks);
+      if (next.stableCount) stable = stable.concat(next.blocks.slice(0, next.stableCount));
+      offset += next.stableEnd;
+      previous = source;
+      return { blocks, retained };
+    }
+  };
+}
+function planHandoffSummary(text) {
+  const sections = [];
+  let section = null;
+  for (const block of parsePlanMarkdown(text)) {
+    if (block.type === "heading") {
+      if (section && block.level > section.level && !/(决策|取舍|验证|验收|测试|decision|validation|verification|test)/i.test(block.text)) {
+        section.lines.push(block.text);
+        continue;
+      }
+      const heading = /(决策|取舍|decision|trade.off)/i.test(block.text) ? "关键决策" : /(验证|验收|测试|validation|verification|test)/i.test(block.text) ? "验证步骤" : "";
+      section = heading ? { title: heading, level: block.level, lines: [] } : null;
+      if (section) sections.push(section);
+    } else if (section && block.type === "list") {
+      section.lines.push(...block.items.map((item) => item.text));
+    } else if (section && block.type === "paragraph") {
+      section.lines.push(...block.text.split("\n"));
+    } else if (section && block.type === "code") {
+      section.lines.push("```" + block.lang + "\n" + block.code + "\n```");
+    } else if (section && block.type === "table") {
+      section.lines.push(...block.rows.map((row) => row.join(" · ")));
+    }
+  }
+  return sections.filter((item) => item.lines.length).map((item) => {
+    const summary = item.lines.slice(0, 5).map((line) => line.startsWith("```") ? line.slice(0, 1200).replace(/\n```$/, "") + "\n```" : "- " + line.slice(0, 300)).join("\n");
+    return "### " + item.title + "\n" + summary;
+  }).join("\n\n");
 }
 
-export function buildHandoffText(messages, selectedIds, meta = {}) {
+// plugins/planner-src/src/model/handoff.js
+function buildHandoffText(messages, selectedIds, meta = {}) {
   const wanted = selectedIds instanceof Set ? selectedIds : new Set(Array.isArray(selectedIds) ? selectedIds : []);
-  const chosen = (Array.isArray(messages) ? messages : []).filter(message => wanted.has(message.id));
+  const chosen = (Array.isArray(messages) ? messages : []).filter((message) => wanted.has(message.id));
   if (!chosen.length) return "";
   const source = meta.site ? `来自 ${meta.site} 的网页对话` : meta.sessionTitle ? `来自 Code 会话《${meta.sessionTitle}》` : "规划交接";
   const lines = [`${source}（${chosen.length} 条消息，原文摘录）`, ""];
@@ -933,77 +1034,33 @@ export function buildHandoffText(messages, selectedIds, meta = {}) {
     lines.push(message.text);
     lines.push("");
   }
-  const summary = meta.sessionTitle ? planHandoffSummary(chosen.filter(message => message.role === "assistant").map(message => message.text).join("\n\n")) : "";
+  const summary = meta.sessionTitle ? planHandoffSummary(chosen.filter((message) => message.role === "assistant").map((message) => message.text).join("\n\n")) : "";
   if (summary) lines.splice(2, 0, "## 决策与验证摘要", "", summary, "", "## 所选规划原文", "");
   return lines.join("\n").trim();
 }
-
-export const PRESETS = [
-  { id: "pure", label: "纯净规划", hint: "不注入上下文、不加载 Skill、不开放工具" },
-  { id: "review", label: "项目审查", hint: "注入上下文，仅项目内只读工具" },
-  { id: "full", label: "全功能", hint: "注入上下文与 Skill，写文件需审批" },
-  { id: "custom", label: "自定义", hint: "三项分别开关；关闭工具即只读" },
-];
-
-/** The exact options object sent to planner.create/configure. The core makes
- * tools=false imply readOnly=true; sending it explicitly keeps the request
- * readable and matches the plan's table. */
-export function planOptions(preset, custom = {}) {
-  if (preset === "pure") return { context: false, skills: false, tools: false, readOnly: true };
-  if (preset === "review") return { context: true, skills: false, tools: true, readOnly: true };
-  if (preset === "full") return { context: true, skills: true, tools: true, readOnly: false };
-  const tools = custom?.tools === true;
-  return { context: custom?.context === true, skills: custom?.skills === true, tools, readOnly: !tools || custom?.readOnly === true };
-}
-
-export function plannerSettings(thread) {
-  const opts = thread?.options || {};
-  const custom = planOptions("custom", opts);
-  const matches = preset => Object.keys(custom).every(key => planOptions(preset)[key] === custom[key]);
-  const preset = thread?.preset === "custom" || PRESETS.some(item => item.id === thread?.preset && matches(item.id))
-    ? thread.preset
-    : PRESETS.find(item => item.id !== "custom" && matches(item.id))?.id || "custom";
-  return { model: String(thread?.model || ""), preset, custom };
-}
-
 function defaultHandoffMode(targetId) {
   return targetId ? "inherit" : "plan";
 }
-
-/**
- * Builds the handoff payload. `cwd`, `model` and `title` belong to a new session
- * only; an existing target must never carry them, because the core would ignore
- * them but the UI would still imply the existing session was reconfigured.
- */
-export function handoffInput({ text = "", targetId = "", target = "", mode = "", cwd = "", model = "", title = "" } = {}) {
+function handoffInput({ text = "", targetId = "", target = "", mode = "", cwd = "", model = "", title = "" } = {}) {
   const lines = String(text || "").trim();
   const resolvedTarget = String(targetId || target || "").trim();
-  const allowed = ["normal", "plan", "tower", ...(resolvedTarget ? ["inherit"] : [])];
+  const allowed = ["normal", "plan", "tower", ...resolvedTarget ? ["inherit"] : []];
   const payload = { text: lines, mode: allowed.includes(mode) ? mode : defaultHandoffMode(resolvedTarget) };
   if (resolvedTarget) {
     payload.targetId = resolvedTarget;
     return payload;
   }
   for (const key of ["cwd", "model", "title"]) {
-    const value = ({ cwd, model, title })[key];
+    const value = { cwd, model, title }[key];
     if (typeof value === "string" && value.trim()) payload[key] = value.trim();
   }
   return payload;
 }
-
-export function sameHandoffPayload(a, b) {
+function sameHandoffPayload(a, b) {
   if (!a || !b) return false;
-  return a.text === b.text
-    && (a.targetId || "") === (b.targetId || "")
-    && (a.mode || defaultHandoffMode(a.targetId)) === (b.mode || defaultHandoffMode(b.targetId))
-    && (a.cwd || "") === (b.cwd || "")
-    && (a.model || "") === (b.model || "")
-    && (a.title || "") === (b.title || "");
+  return a.text === b.text && (a.targetId || "") === (b.targetId || "") && (a.mode || defaultHandoffMode(a.targetId)) === (b.mode || defaultHandoffMode(b.targetId)) && (a.cwd || "") === (b.cwd || "") && (a.model || "") === (b.model || "") && (a.title || "") === (b.title || "");
 }
-
-/** Decides what a fill should do before touching the page input. A non-empty
- * draft is never overwritten without an explicit append/replace choice. */
-export function fillPlan({ before = "", text = "", choice = "" } = {}) {
+function fillPlan({ before = "", text = "", choice = "" } = {}) {
   const existing = String(before || "");
   const incoming = String(text || "");
   if (!incoming.trim()) return { ok: false, error: "没有可填入的内容" };
@@ -1012,24 +1069,18 @@ export function fillPlan({ before = "", text = "", choice = "" } = {}) {
     const separator = existing.endsWith("\n") ? "\n" : "\n\n";
     return { ok: true, text: existing.replace(/[ \t]+$/g, "") + separator + incoming, append: true, mode: "append" };
   }
-  // `append: false` is what the host uses to clear the composer first. Marking a
-  // replace as append would leave the old draft in front of the new text.
   if (choice === "replace") return { ok: true, text: incoming, append: false, mode: "replace" };
   return { ok: false, needsChoice: true, error: "网页输入框已有内容，请选择追加或覆盖" };
 }
-
-export function verifyDraftFill(expected, readBack) {
-  const normalize = value => String(value ?? "").replace(/\r\n/g, "\n").trim();
+function verifyDraftFill(expected, readBack) {
+  const normalize = (value) => String(value ?? "").replace(/\r\n/g, "\n").trim();
   const wanted = normalize(expected);
   const got = normalize(readBack);
   return { ok: Boolean(wanted) && wanted === got, wanted, got };
 }
-
-/** Builds a text summary from a real `sessions.view` answer. Only text the core
- * returned is used; tool names are kept, tool output is not invented. */
-export function sessionSummary(view, options = {}) {
+function sessionSummary(view, options = {}) {
   const maxMessages = Math.min(40, Math.max(1, Number(options.maxMessages) || 16));
-  const maxChars = Math.min(12000, Math.max(500, Number(options.maxChars) || 4000));
+  const maxChars = Math.min(12e3, Math.max(500, Number(options.maxChars) || 4e3));
   const session = view?.session || {};
   const title = String(session.title || "未命名会话");
   const raw = Array.isArray(view?.messages) ? view.messages : [];
@@ -1049,17 +1100,14 @@ export function sessionSummary(view, options = {}) {
     }
     lines.push(head, body, "");
     total += head.length + body.length;
-    if (total >= maxChars) { truncated = true; break; }
+    if (total >= maxChars) {
+      truncated = true;
+      break;
+    }
   }
   return { title, text: lines.join("\n").trim(), truncated };
 }
-
-/**
- * Extracts explicit diff blocks from a session's messages when the host does
- * not expose a git working-tree diff or the working tree is clean. Never
- * fabricates changes that were not present in the session record.
- */
-export function extractMessageDiffs(view, maxChars = 8000) {
+function extractMessageDiffs(view, maxChars = 8e3) {
   const raw = Array.isArray(view?.messages) ? view.messages : [];
   const blocks = [];
   const fencePattern = /```diff\r?\n([\s\S]*?)```/g;
@@ -1069,7 +1117,7 @@ export function extractMessageDiffs(view, maxChars = 8000) {
     let foundFence = false;
     fencePattern.lastIndex = 0;
     let match;
-    while ((match = fencePattern.exec(text))) {
+    while (match = fencePattern.exec(text)) {
       const body = String(match[1] || "").trim();
       if (body) {
         blocks.push(body);
@@ -1087,13 +1135,8 @@ export function extractMessageDiffs(view, maxChars = 8000) {
   if (combined.length <= maxChars) return { text: combined, truncated: false };
   return { text: combined.slice(0, maxChars) + "\n…（Diff 已按长度上限截断）", truncated: true };
 }
-
-/**
- * Shapes a session's workspace git diff (from `sessions.diff`) or message diff
- * snippets into text safe for filling into a web composer without auto-sending.
- */
-export function sessionDiff(diffAnswer, view, options = {}) {
-  const maxChars = Math.min(16000, Math.max(500, Number(options.maxChars) || 8000));
+function sessionDiff(diffAnswer, view, options = {}) {
+  const maxChars = Math.min(16e3, Math.max(500, Number(options.maxChars) || 8e3));
   const title = String(diffAnswer?.title || view?.session?.title || "未命名会话");
   const status = String(diffAnswer?.status || "").trim();
   const diff = String(diffAnswer?.diff || "").trim();
@@ -1121,9 +1164,13 @@ export function sessionDiff(diffAnswer, view, options = {}) {
     return {
       ok: true,
       title,
-      text: `Code 会话《${title}》消息中的 Diff 片段\n\n\`\`\`diff\n${fromMessages.text}\n\`\`\``,
+      text: `Code 会话《${title}》消息中的 Diff 片段
+
+\`\`\`diff
+${fromMessages.text}
+\`\`\``,
       source: "messages",
-      truncated: fromMessages.truncated,
+      truncated: fromMessages.truncated
     };
   }
   return {
@@ -1131,1036 +1178,326 @@ export function sessionDiff(diffAnswer, view, options = {}) {
     title,
     text: "",
     truncated: false,
-    error: String(diffAnswer?.reason || "").trim() || "该会话工作区没有未提交的 Git 变更，也没有可提取的 Diff 片段，请改选“会话摘要”。",
+    error: String(diffAnswer?.reason || "").trim() || "该会话工作区没有未提交的 Git 变更，也没有可提取的 Diff 片段，请改选“会话摘要”。"
   };
 }
 
-/**
- * Decides whether a captured host interaction should close the "更多" menu so
- * the underlying WebContentsView is not kept hidden behind an abandoned menu.
- */
-export function shouldCloseMenuOnInteraction(event, menu, moreBtn) {
-  if (!menu || menu.hidden) return false;
-  if (event?.type === "keydown") return event.key === "Escape";
-  if (event?.type !== "pointerdown" && event?.type !== "focusin") return false;
-  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-  if (path.length) return !path.includes(menu) && !(moreBtn && path.includes(moreBtn));
-  const target = event.target;
-  if (!target) return false;
-  if (typeof menu.contains === "function" && menu.contains(target)) return false;
-  if (moreBtn && typeof moreBtn.contains === "function" && moreBtn.contains(target)) return false;
-  return true;
+// plugins/planner-src/src/state/thread.js
+function localRunLocked(local) {
+  return Boolean(local.operation || local.stopping || local.thread?.status === "running");
 }
-
-export function draftWith(drafts, source, text) {
-  const base = drafts && typeof drafts === "object" ? drafts : { web: "", local: "" };
-  return { web: String(base.web || ""), local: String(base.local || ""), [source]: String(text ?? "").slice(0, 24000) };
+function threadCanContinue(thread) {
+  return Boolean(thread && thread.status !== "running" && !thread.approval && (thread.canContinue || ["quota", "error", "truncated"].includes(thread.status)));
 }
-
-export function normalizeModelItems(result) {
-  return (Array.isArray(result) ? result : [])
-    .map(item => ({
-      id: String(item?.id || ""),
-      name: String(item?.name || item?.id || ""),
-    }))
-    .filter(item => item.id);
+function sameSettings(a, b) {
+  return Boolean(a && b && a.model === b.model && a.preset === b.preset && Object.keys(b.options).every((key) => a.options?.[key] === b.options[key]));
 }
-
-/**
- * Local planner models come from the official catalog (`models.list`), the same
- * source the subagent pool and handoff read. `planner.models` is kept as a
- * fallback for a core that predates that change; on this core both answer the
- * same provider-qualified keys.
- */
-export async function loadPlannerModels({ planner, models } = {}) {
-  if (models && typeof models.list === "function") {
-    return normalizeModelItems(await models.list());
+function confirmsSettings(thread, input) {
+  return sameSettings(thread && { ...thread, preset: thread.preset || plannerSettings(thread).preset }, input);
+}
+function createPlannerConfigQueue(apply, accept) {
+  let epoch = 0;
+  let latest = null;
+  let tail = Promise.resolve();
+  function submit(id, input) {
+    const ticket = { id, input, epoch: ++epoch, failed: false };
+    latest = ticket;
+    ticket.done = tail.then(async () => {
+      if (ticket.epoch !== epoch) return;
+      const snapshot = await apply(id, input);
+      if (ticket.epoch === epoch) accept(snapshot);
+    }).catch((error) => {
+      ticket.failed = true;
+      if (ticket.epoch === epoch) throw error;
+    });
+    tail = ticket.done.catch(() => {
+    });
+    return ticket;
   }
-  if (planner && typeof planner.models === "function") {
-    return normalizeModelItems(await planner.models());
-  }
-  return [];
-}
-
-export function pickHandoffModel(localModel, handoffModels = []) {
-  const target = String(localModel || "").trim();
-  if (!target) return "";
-  return Array.isArray(handoffModels) && handoffModels.some(model => model?.id === target) ? target : "";
-}
-
-/**
- * A planner thread belongs to whoever created it. `pluginOwner` is set by the
- * core when a plugin creates the thread; an empty owner means the built-in UI
- * created it, which is not this plugin's to change.
- */
-export function threadActions(thread, pluginId) {
-  const owned = Boolean(thread) && Boolean(pluginId) && thread.pluginOwner === pluginId;
-  return {
-    owned,
-    canOpen: Boolean(thread),
-    canDelete: owned,
-    canRename: owned,
-  };
-}
-
-/**
- * Resolves how a committed session can be opened. A2's `multiSession.open`
- * puts the session on the same screen; without it `sessions.open` is the
- * host's own navigation, which every plugin with `sessions:read` gets.
- */
-export function openTarget(commands, sessionId) {
-  const list = Array.isArray(commands) ? commands : [];
-  const match = list.find(item => item?.name === "multiSession.open");
-  if (match && sessionId) return { mode: "same-screen", action: "multiSession.open", args: { sessionId } };
-  return { mode: "same-window", action: "sessions.open", args: { sessionId } };
-}
-
-/**
- * What the preview's "open session" button shows. A host without `sessions`
- * disables it and says why; it never claims the session was opened.
- */
-export function openButtonState(target, apis) {
-  const sameScreen = target?.mode === "same-screen";
-  const usable = sameScreen ? Boolean(apis?.commands) : Boolean(apis?.sessions);
-  return {
-    mode: target?.mode || "same-window",
-    label: sameScreen ? "在同屏打开" : "打开会话",
-    disabled: !usable,
-    title: sameScreen
-      ? "经 multiSession.open 在同屏会话中打开"
-      : usable
-        ? "在 Code 里打开这个会话"
-        : "当前宿主没有开放打开会话的接口（sessions:read）",
-  };
-}
-
-/**
- * Runs one navigation action on the plugin's own browser view. `back` reports
- * whether the host actually had somewhere to go; `reload` and `external` have
- * no such answer, so they only report success.
- */
-export async function runPageAction(view, kind) {
-  if (!view) throw new Error("网页视图还没有打开");
-  if (kind === "back") return { moved: Boolean(await view.back()) };
-  if (kind === "reload") {
-    await view.reload();
-    return { moved: true };
-  }
-  if (kind === "external") {
-    await view.openExternal();
-    return { moved: true };
-  }
-  throw new Error("未知的页面动作：" + kind);
-}
-
-/**
- * Moves the panel into its own window. The host opens a window that mounts the
- * same plugin; closing this tab's panel only drops this mount, so the instance
- * (and its storage) keeps running in the popout. A popout that asks to pop out
- * again is refused instead of opening a third window.
- */
-export async function popoutIntoWindow(apis) {
-  if (!apis?.window) throw new Error("当前宿主没有开放弹出窗口的接口（ui:right-panel）");
-  if (apis.surface === "popout") throw new Error("当前已经在独立窗口里");
-  await apis.window.popout();
-  if (apis.panel?.close) apis.panel.close();
-  return { surface: "popout" };
-}
-
-/** Closes the popout the panel is mounted in. A host surface has no window. */
-export async function closePopoutWindow(apis) {
-  if (!apis?.window) throw new Error("当前宿主没有开放窗口接口（ui:right-panel）");
-  if (apis.surface !== "popout") throw new Error("当前不在独立窗口里");
-  await apis.window.close();
-  return { surface: "host" };
-}
-
-/**
- * Opens a committed session through whichever path the host actually offers:
- * A2's same-screen command when it is published, the host's own session
- * navigation otherwise. A host with neither refuses instead of pretending.
- */
-export async function openSessionTarget(apis, target) {
-  if (!target?.args?.sessionId) throw new Error("没有可打开的会话");
-  if (target.mode === "same-screen") {
-    if (!apis?.commands) throw new Error("当前宿主没有开放命令接口");
-    await apis.commands.invoke(target.action, target.args);
-    return { via: "command" };
-  }
-  if (!apis?.sessions) throw new Error("当前宿主没有开放打开会话的接口（sessions:read）");
-  await apis.sessions.open(target.args.sessionId);
-  return { via: "sessions" };
-}
-
-/**
- * Renames a planner thread through the core, then reads the list back so the
- * history shows what was really stored. A caller without a rename-capable
- * planner refuses before touching anything.
- */
-export async function renamePlannerThread(apis, threadId, title) {
-  const value = String(title ?? "").trim();
-  // The core measures the limit in bytes, so a 100-character Chinese title is
-  // already 300 bytes; refuse here with the same rule instead of a round trip.
-  const bytes = new TextEncoder().encode(value).length;
-  if (bytes < 1) throw new Error("标题不能为空");
-  if (bytes > 200) throw new Error("标题最多 200 字节（中文约 66 个字）");
-  if (!apis?.planner?.rename) throw new Error("当前宿主没有开放重命名接口（planner:run）");
-  const thread = await apis.planner.rename(threadId, value);
-  const threads = typeof apis.planner.threads === "function" ? await apis.planner.threads() : [];
-  return { thread, threads: Array.isArray(threads) ? threads : [] };
-}
-
-/**
- * What the plugin actually sends for a local turn. Exported so tests can
- * assert the create/configure payload without a browser. */
-export async function sendPlanMessage(api, input) {
-  const options = planOptions(input.preset, input.custom);
-  let thread = input.thread || null;
-  if (!thread) {
-    thread = await api.create({ model: input.model, options });
-  } else {
-    thread = await api.configure(thread.id, { model: input.model, options });
-  }
-  return api.send(thread.id, input.text);
-}
-
-export async function approvePlan(api, threadId, approvalId, allow) {
-  return api.approve(threadId, approvalId, Boolean(allow));
-}
-
-export async function stopPlan(api, threadId) {
-  return api.stop(threadId);
-}
-
-/**
- * The view is an OS-level layer: it must be hidden whenever the panel's own
- * HTML is on top of it (menu, sheet, handoff preview) or the panel is closed.
- * `apply()` reads fresh state each time, so a stale resize cannot show it again
- * after a menu opened.
- */
-export function createBrowserSync(options) {
-  let visible = false;
-  let disposed = false;
-  let queued = Promise.resolve();
-  const view = options.view;
-  const getRect = options.getRect;
-  const isCovered = options.isCovered || (() => false);
-
-  // show and hide are two async native calls against one OS-level layer. Running
-  // them concurrently lets a hide land after a show (or the reverse), which is
-  // how the view ended up covering a panel it had already been told to leave.
-  // Every apply waits for the previous one, and the last state wins.
-  async function run() {
-    if (disposed) return { visible: false };
-    const rect = getRect();
-    const covered = Boolean(isCovered());
-    const usable = rect && rect.width > 2 && rect.height > 2 && !covered;
-    if (usable) {
-      await view.show({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
-      visible = true;
-      // The layer needs a moment to appear; a menu or sheet may have opened while
-      // the native call was in flight, and it must not be left underneath.
-      if (disposed || isCovered()) {
-        await view.hide().catch(() => {});
-        visible = false;
-      }
-    } else if (visible) {
-      await view.hide();
-      visible = false;
-    }
-    return { visible };
-  }
-
-  function apply() {
-    const next = queued.then(run, run);
-    // Keep the chain alive after a rejection without swallowing the caller's.
-    queued = next.then(() => undefined, () => undefined);
-    return next;
-  }
-
-  return {
-    apply,
-    get visible() { return visible; },
-    async dispose() {
-      if (disposed) return;
-      disposed = true;
-      await queued.catch(() => {});
-      if (visible) {
-        visible = false;
-        await view.hide().catch(() => {});
-      }
-    },
-  };
-}
-
-export function createViewLauncher({ open, defaultUrl, onOpen, onError }) {
-  let view = null;
-  let pending = null;
-  let autoFailed = false;
-
-  async function ensure(targetUrl = "") {
-    if (view) return view;
-    if (pending) {
-      await pending;
-      if (view) return view;
-      if (!targetUrl) return null;
-    }
-    const url = normalizeUrl(targetUrl) || normalizeUrl(defaultUrl?.());
-    if (!url) return null;
-    const attempt = (async () => {
+  async function confirm(id, input) {
+    if (latest?.id !== id || latest.failed || !sameSettings(latest.input, input)) submit(id, input);
+    while (latest?.id === id) {
+      const ticket = latest;
       try {
-        const opened = await open(url);
-        if (!opened) return null;
-        view = opened;
-        autoFailed = false;
-        onOpen?.(opened, url);
-        return opened;
+        await ticket.done;
       } catch (error) {
-        autoFailed = true;
-        onError?.(error);
-        return null;
+        if (ticket === latest) throw error;
       }
-    })();
-    pending = attempt;
+      if (ticket === latest) return;
+    }
+    throw new Error("规划线程已切换，请重新发送");
+  }
+  return { submit, confirm, isCurrent: (ticket) => latest === ticket, reset() {
+    epoch++;
+    latest = null;
+  } };
+}
+function createThreadState(app) {
+  const { ctx, planner, modelsApi, state, el, mount, STORAGE_KEYS: STORAGE_KEYS2 } = app;
+  const { actions } = app;
+  const local = state.local;
+  let configurationSnapshot = null;
+  const configuration = createPlannerConfigQueue(async (id, input) => {
+    if (mount.disposed || local.thread?.id !== id) throw new Error("规划线程已切换");
+    const known = configurationSnapshot?.id === id && configurationSnapshot.revision >= local.thread.revision ? configurationSnapshot : local.thread;
+    if (confirmsSettings(known, input)) return known;
+    let result = await planner.configure(id, input);
+    if (result?.id !== id || !confirmsSettings(result, input)) result = await planner.get(id);
+    configurationSnapshot = result;
+    if (result?.id !== id || !confirmsSettings(result, input)) throw new Error("核心未确认最新规划配置，草稿已保留");
+    return result;
+  }, acceptThread);
+  async function loadModels() {
+    if (state.local.models.length) return state.local.models;
+    const list = await loadPlannerModels({ planner, models: modelsApi });
+    state.local.models = list;
+    if (!state.local.model) state.local.model = list[0]?.id || "";
+    return list;
+  }
+  async function loadHandoffModels() {
+    if (state.handoffModels.length) return state.handoffModels;
+    if (!modelsApi || typeof modelsApi.list !== "function") return [];
     try {
-      return await attempt;
-    } finally {
-      if (pending === attempt) pending = null;
+      const list = normalizeModelItems(await modelsApi.list());
+      state.handoffModels = list;
+      return list;
+    } catch {
+      return [];
     }
   }
-
-  async function openTo(rawUrl) {
-    const url = normalizeUrl(rawUrl);
-    if (!url) throw new Error("地址必须是完整的 http 或 https 链接");
-    autoFailed = false;
-    const alreadyOpen = Boolean(view);
-    if (pending) await pending;
-    if (!view) return ensure(url);
-    if (alreadyOpen || normalizeUrl(view.url) !== url) {
-      await view.navigate(url);
-    }
-    return view;
-  }
-
-  return {
-    get view() { return view; },
-    get pending() { return Boolean(pending); },
-    get autoFailed() { return autoFailed; },
-    ensure,
-    openTo,
-    resetAutoFailure() { autoFailed = false; },
-    clear() { view = null; autoFailed = false; },
-  };
-}
-
-export function errorText(error) {
-  if (error instanceof Error && error.message) return error.message;
-  if (typeof error === "string" && error) return error;
-  return "操作没有完成，请稍后重试。";
-}
-
-// ---------------------------------------------------------------------------
-// 界面
-// ---------------------------------------------------------------------------
-
-const STYLE = `
-:host{display:flex;flex-direction:column;min-height:0;height:100%;color:var(--ekdp-text);font-family:var(--ekdp-font-ui);font-size:var(--ui-b2,14px);line-height:1.55}
-*,*::before,*::after{box-sizing:border-box}
-.ekd-p{container-type:inline-size;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;background:var(--ekdp-bg);color:var(--ekdp-text)}
-.ekd-p button,.ekd-p input,.ekd-p select,.ekd-p textarea{font:inherit;color:inherit}
-.ekd-p button{cursor:pointer;background:none;border:0;border-radius:6px;padding:4px 8px;min-height:26px}
-.ekd-p button:hover:not(:disabled){background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 7%,transparent))}
-.ekd-p button:focus-visible,.ekd-p input:focus-visible,.ekd-p select:focus-visible,.ekd-p textarea:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:1px}
-.ekd-p button:disabled{opacity:.45;cursor:not-allowed}
-.ekd-p :is(input:not([type="checkbox"]),select,textarea){border:1px solid var(--ekdp-line);border-radius:6px;background:var(--ekdp-bg)}
-.ekd-p [hidden]{display:none!important}
-.ekd-bar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);flex:0 0 auto;min-width:0}
-.ekd-src{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--ekdp-bg-secondary);flex:0 0 auto}
-.ekd-src button{min-height:24px;padding:2px 10px;border-radius:6px;color:var(--ekdp-text-secondary)}
-.ekd-src button[aria-pressed=true]{background:var(--ekdp-bg);color:var(--ekdp-text);box-shadow:0 0 0 1px var(--ekdp-line)}
-.ekd-tools{display:flex;align-items:center;gap:2px;margin-left:auto;min-width:0;flex-wrap:nowrap;overflow:hidden}
-.ekd-tools button{white-space:nowrap;flex:0 0 auto}
-.ekd-icon{width:26px;padding:2px;display:inline-flex;align-items:center;justify-content:center}
-.ekd-icon svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
-.ekd-more{position:relative}
-.ekd-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:236px;max-width:min(320px,90vw);max-height:calc(100vh - 110px);overflow:auto;overscroll-behavior:contain;padding:6px;border-radius:8px;background:var(--ekdp-bg);border:1px solid var(--ekdp-line);box-shadow:0 10px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:4px}
-.ekd-menu label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ekdp-text-secondary);padding:4px 6px}
-.ekd-menu input{min-height:28px;padding:4px 8px}
-.ekd-menu .ekd-row{display:flex;gap:4px}
-.ekd-menu .ekd-row input{flex:1 1 auto}
-.ekd-sep{height:1px;background:var(--ekdp-line);margin:2px 0}
-.ekd-web-status{position:absolute;left:12px;bottom:10px}
-.ekd-menu.ekd-inline-picker{position:static;margin:6px}
-.ekd-note{padding:4px 6px;font-size:12px;color:var(--ekdp-text-secondary)}
-.ekd-sites{display:flex;gap:2px;padding:0;min-width:0;overflow-x:auto;scrollbar-width:none}
-.ekd-sites::-webkit-scrollbar{display:none}
-.ekd-sites button,.ekd-site{min-height:24px;padding:2px 8px;border:1px solid var(--ekdp-line);border-radius:999px;font-size:12px;flex:0 0 auto;white-space:nowrap}
-.ekd-sites button[aria-pressed=true]{border-color:var(--ekdp-accent);color:var(--ekdp-accent);background:var(--soft,color-mix(in srgb,var(--ekdp-accent) 12%,var(--ekdp-bg)))}
-.ekd-menu .ekd-sites{flex-wrap:wrap;overflow:visible;padding:2px 6px}
-.ekd-draftbar{display:flex;align-items:center;gap:6px;font-size:12px;padding:5px 10px;border-top:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);color:var(--ekdp-text-secondary);flex:0 0 auto}
-.ekd-draftbar .ekd-grow{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ekd-body{position:relative;flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}
-.ekd-view{display:flex;flex-direction:column;position:absolute;inset:0;min-width:0;min-height:0}
-.ekd-fallback{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:var(--ekdp-text-secondary);background:var(--ekdp-bg);z-index:2}
-.ekd-fallback p{margin:0;max-width:42ch}
-.ekd-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 14px 20px;display:flex;flex-direction:column;gap:10px}
-.ekd-empty{margin:auto;text-align:center;color:var(--ekdp-text-secondary);display:flex;flex-direction:column;gap:6px;align-items:center;padding:24px}
-.ekd-msg{display:flex;flex-direction:column;gap:4px;border-radius:8px;padding:8px 10px;background:var(--ekdp-bg-secondary);border:1px solid transparent;min-width:0}
-.ekd-msg.is-mine{align-self:flex-end;width:fit-content;max-width:86%;background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 6%,var(--ekdp-bg)))}
-.ekd-msg:not(.is-mine){background:transparent}
-.ekd-workspace{font-size:12px;color:var(--ekdp-text-secondary);overflow-wrap:anywhere}
-.ekd-msg.is-pick{border-color:var(--ekdp-accent)}
-.ekd-msg-head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ekdp-text-secondary);min-width:0}
-.ekd-msg-head .ekd-who{font-weight:600;color:var(--ekdp-text)}
-.ekd-msg-head time{margin-left:auto;flex:0 0 auto;opacity:0;transition:opacity .12s}
-.ekd-msg:hover .ekd-msg-head time,.ekd-msg:focus-within .ekd-msg-head time{opacity:1}
-.ekd-msg-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
-.ekd-msg-actions{display:flex;gap:4px;opacity:0;transition:opacity .12s}
-.ekd-msg:hover .ekd-msg-actions,.ekd-msg:focus-within .ekd-msg-actions{opacity:1}
-.ekd-msg-actions button{font-size:12px;min-height:22px;padding:0 6px;color:var(--ekdp-text-secondary)}
-.ekd-tool{font-size:12px;color:var(--ekdp-text-secondary);background:color-mix(in srgb,var(--ekdp-bg-secondary) 80%,transparent);border-radius:6px;padding:4px 8px;white-space:pre-wrap;overflow-wrap:anywhere}
-.ekd-tool summary{cursor:pointer;min-height:22px}
-.ekd-tool summary:focus-visible,.ekd-plan-table:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:2px}
-.ekd-reasoning{margin:2px 0;font-size:inherit;line-height:1.5}
-.ekd-reasoning>div{padding:4px 0 6px}
-.ekd-plan-text{min-width:0;overflow-wrap:anywhere;line-height:1.55}
-.ekd-plan-text:empty{display:none}
-.ekd-plan-text p{margin:5px 0;white-space:pre-wrap}
-.ekd-plan-text :is(h2,h3,h4,h5,h6){margin:14px 0 4px;line-height:1.35;font-size:1em;font-weight:600}
-.ekd-plan-text h2{font-size:1.15em}
-.ekd-plan-text :is(ol,ul){padding-inline-start:20px;margin:4px 0 8px}
-.ekd-plan-text li+li{margin-top:2px}
-.ekd-plan-text li> :is(ol,ul){margin-block:3px}
-.ekd-plan-text :not(pre)>code{font-family:var(--ekdp-font-mono);font-size:.93em;background:var(--color-hover,transparent);border-radius:6px;padding:1px 3px}
-.ekd-plan-table{max-width:100%;overflow-x:auto;margin:8px 0}
-.ekd-plan-table table{border-collapse:collapse;text-align:start;width:100%;font-variant-numeric:tabular-nums}
-.ekd-plan-table :is(th,td){text-align:start;vertical-align:top;border:1px solid var(--color-line,color-mix(in srgb,currentColor 20%,transparent));padding:4px 7px}
-.ekd-plan-table th{font-weight:600;background:var(--color-hover,transparent)}
-.ekd-retry{align-self:flex-start}
-.ekd-code{position:relative;display:block;margin:6px 0 0;padding:28px 10px 8px;border-radius:6px;background:var(--ekdp-bg-secondary);font-family:var(--ekdp-font-mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
-.ekd-code button{position:absolute;right:4px;top:4px;font-size:11px;min-height:20px;padding:0 6px}
-.ekd-composer{flex:0 0 auto;border-top:1px solid var(--ekdp-line);padding:8px 10px;display:flex;flex-direction:column;gap:6px;background:var(--ekdp-bg)}
-.ekd-composer textarea{width:100%;min-height:64px;max-height:34vh;resize:vertical;border:1px solid var(--ekdp-line);border-radius:8px;padding:8px 10px;background:var(--ekdp-bg);line-height:1.5}
-.ekd-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
-.ekd-foot select{min-height:26px;max-width:46%;padding:2px 6px;min-width:0}
-.ekd-foot .ekd-spacer{flex:1 1 auto}
-.ekd-chip{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--color-hover,rgba(0,0,0,.05));color:var(--ekdp-text-secondary);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.ekd-outline{border:1px solid var(--ekdp-line)!important;padding:3px 9px!important}
-.ekd-primary{background:var(--ekdp-accent)!important;color:#fff!important;padding:4px 10px!important}
-.ekd-primary:hover:not(:disabled){filter:brightness(1.06)}
-.ekd-danger{color:var(--ekdp-danger)!important}
-.ekd-subbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);flex:0 0 auto;min-width:0}
-.ekd-subbar select{min-height:26px;max-width:170px;padding:2px 6px;font-size:12px;min-width:0}
-.ekd-filter-btn{min-height:22px!important;padding:1px 8px!important;font-size:12px!important;border:1px solid var(--ekdp-line)!important;border-radius:999px!important}
-.ekd-variant-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;border-radius:8px;border:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);font-size:12px}
-.ekd-variant-bar select{min-height:24px;max-width:160px;padding:1px 6px;font-size:12px}
-.ekd-status{font-size:12px;color:var(--ekdp-text-secondary);min-width:0;overflow-wrap:anywhere}
-.ekd-status.is-error{color:var(--ekdp-danger)}
-.ekd-banner{display:flex;gap:6px;align-items:flex-start;font-size:12px;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);background:color-mix(in srgb,var(--ekdp-warning) 16%,transparent)}
-.ekd-preview{display:flex;flex-direction:column;gap:8px;min-height:0;flex:1 1 auto;overflow-y:auto;padding:12px 14px 18px}
-.ekd-preview textarea{width:100%;min-height:150px;flex:1 1 auto;resize:vertical;border:1px solid var(--ekdp-line);border-radius:8px;padding:8px 10px;background:var(--ekdp-bg);line-height:1.5}
-.ekd-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px}
-.ekd-field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--ekdp-text-secondary);min-width:0}
-.ekd-field input,.ekd-field select{min-height:28px;padding:3px 7px;min-width:0}
-.ekd-list{display:flex;flex-direction:column;gap:4px;min-width:0}
-.ekd-item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;border:1px solid var(--ekdp-line);min-width:0;text-align:left;width:100%;background:none}
-.ekd-item .ekd-grow{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ekd-item small{color:var(--ekdp-text-secondary);white-space:nowrap}
-.ekd-check{display:flex;gap:6px;align-items:flex-start;padding:6px 8px;border-radius:6px;border:1px solid var(--ekdp-line);min-width:0;font-size:13px;cursor:pointer}
-.ekd-check input{margin-top:3px;flex:0 0 auto}
-.ekd-check span{overflow-wrap:anywhere;min-width:0}
-.ekd-check.is-role{display:block;height:100%;padding:8px}
-.ekd-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.ekd-p *{transition:none!important;animation:none!important}}
-@container (max-width: 420px){
-  .ekd-tools .ekd-label{display:none}
-  .ekd-sites{padding:4px}
-  .ekd-scroll{padding:10px}
-}
-`;
-
-// ---------------------------------------------------------------------------
-
-function node(tag, className = "", text = "") {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text) element.textContent = text;
-  return element;
-}
-
-function icon(name) {
-  const paths = {
-    back: "M10 5l-5 5 5 5M5 10h9",
-    reload: "M4 8a6 6 0 1 1 2 4.4M4 4v4h4",
-    more: "M4 4h8M4 8h8M4 12h8",
-    extract: "M7 3h4l3 3v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M8 3v3h3",
-    close: "M4 4l8 8M12 4l-8 8",
-    send: "M3 8h9M8 4l4 4-4 4",
-    stop: "M5 5h6v6H5z",
-    check: "M3 8l3 3 5-6",
-    plus: "M8 4v8M4 8h8",
-    copy: "M5 5h6v7H5zM3 3h6v2",
-  };
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("d", paths[name] || paths.more);
-  svg.append(path);
-  return svg;
-}
-
-function button(label, className = "", title = "") {
-  const element = node("button", className);
-  element.type = "button";
-  element.textContent = label;
-  if (title) element.title = title;
-  return element;
-}
-
-function iconButton(name, label) {
-  const element = button("", "ekd-icon");
-  element.setAttribute("aria-label", label);
-  element.title = label;
-  element.append(icon(name));
-  return element;
-}
-
-function field(label, control) {
-  const wrapper = node("label", "ekd-field");
-  wrapper.append(node("span", "", label), control);
-  return wrapper;
-}
-
-/** Only a reader already at the bottom should be carried along by new output. */
-function nearBottom(element) {
-  if (!element) return true;
-  return element.scrollHeight - element.scrollTop - element.clientHeight < 48;
-}
-
-function clockText(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-}
-
-/** Splits assistant text into plain runs and fenced code blocks, so a fence gets
- * its own “交接此段” button instead of a markdown renderer dependency. */
-export function splitCodeBlocks(text) {
-  const source = String(text || "");
-  const out = [];
-  const pattern = /```([\w-]*)\n([\s\S]*?)```/g;
-  let index = 0;
-  let match;
-  while ((match = pattern.exec(source))) {
-    if (match.index > index) out.push({ type: "text", text: source.slice(index, match.index) });
-    out.push({ type: "code", lang: match[1] || "", code: match[2].replace(/\n$/, "") });
-    index = pattern.lastIndex;
-  }
-  if (index < source.length) out.push({ type: "text", text: source.slice(index) });
-  return out.length ? out : [{ type: "text", text: source }];
-}
-
-
-const planListItem = /^(\s*)(?:(\d+)[.)、]|[-*+•])\s+(.+)$/;
-const planHeading = /^(#{1,6})\s+(.+)$/;
-const planTableRule = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
-
-function planTableCells(line) {
-  return line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g, "|"));
-}
-
-export function parsePlanMarkdown(text) {
-  const blocks = [];
-  for (const part of splitCodeBlocks(text)) {
-    if (part.type === "code") {
-      blocks.push(part);
-      continue;
-    }
-    const lines = part.text.replace(/\r\n/g, "\n").split("\n");
-    for (let i = 0; i < lines.length;) {
-      const line = lines[i].trim();
-      const heading = line.match(planHeading);
-      const item = lines[i].match(planListItem);
-      if (!line) {
-        i++;
-      } else if (heading) {
-        blocks.push({ type: "heading", level: heading[1].length, text: heading[2] });
-        i++;
-      } else if (line.includes("|") && planTableRule.test(lines[i + 1] || "")) {
-        const header = planTableCells(line);
-        const rows = [];
-        i += 2;
-        while (i < lines.length && lines[i].includes("|")) rows.push(planTableCells(lines[i++]));
-        blocks.push({ type: "table", header, rows });
-      } else if (item) {
-        const items = [];
-        for (let match = item; match; match = (lines[++i] || "").match(planListItem)) {
-          items.push({ indent: match[1].replace(/\t/g, "    ").length, order: Number(match[2]) || 0, text: match[3] });
-        }
-        blocks.push({ type: "list", items });
-      } else {
-        const paragraph = [line];
-        i++;
-        while (i < lines.length && lines[i].trim() && !planHeading.test(lines[i].trim()) && !planListItem.test(lines[i])
-          && !(lines[i].includes("|") && planTableRule.test(lines[i + 1] || ""))) {
-          paragraph.push(lines[i++].trim());
-        }
-        blocks.push({ type: "paragraph", text: paragraph.join("\n") });
-      }
+  function acceptThread(snapshot) {
+    const { window } = app;
+    const { renderThread } = actions;
+    const current = state.local.thread;
+    if (mount.disposed || !snapshot || snapshot.id !== current?.id || (snapshot.revision ?? 0) < (current.revision ?? 0)) return;
+    state.local.thread = snapshot;
+    if (mount.mountHost && window && mount.threadFrame === null) {
+      mount.threadFrame = -1;
+      const frame = window.requestAnimationFrame(() => {
+        mount.threadFrame = null;
+        if (!mount.disposed) renderThread();
+      });
+      if (mount.threadFrame !== null) mount.threadFrame = frame;
     }
   }
-  return blocks;
-}
-
-export function planHandoffSummary(text) {
-  const sections = [];
-  let section = null;
-  for (const block of parsePlanMarkdown(text)) {
-    if (block.type === "heading") {
-      if (section && block.level > section.level && !/(决策|取舍|验证|验收|测试|decision|validation|verification|test)/i.test(block.text)) {
-        section.lines.push(block.text);
-        continue;
-      }
-      const heading = /(决策|取舍|decision|trade.off)/i.test(block.text) ? "关键决策"
-        : /(验证|验收|测试|validation|verification|test)/i.test(block.text) ? "验证步骤" : "";
-      section = heading ? { title: heading, level: block.level, lines: [] } : null;
-      if (section) sections.push(section);
-    } else if (section && block.type === "list") {
-      section.lines.push(...block.items.map(item => item.text));
-    } else if (section && block.type === "paragraph") {
-      section.lines.push(...block.text.split("\n"));
-    } else if (section && block.type === "code") {
-      section.lines.push("```" + block.lang + "\n" + block.code + "\n```");
-    } else if (section && block.type === "table") {
-      section.lines.push(...block.rows.map(row => row.join(" · ")));
-    }
-  }
-  return sections.filter(item => item.lines.length).map(item => {
-    const summary = item.lines.slice(0, 5).map(line => line.startsWith("```")
-      ? line.slice(0, 1200).replace(/\n```$/, "") + "\n```" : "- " + line.slice(0, 300)).join("\n");
-    return "### " + item.title + "\n" + summary;
-  }).join("\n\n");
-}
-
-function appendPlanInline(element, text) {
-  const inline = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
-  let index = 0;
-  for (const match of text.matchAll(inline)) {
-    element.append(document.createTextNode(text.slice(index, match.index)));
-    const code = match[0][0] === "`";
-    element.append(node(code ? "code" : "strong", "", match[0].slice(code ? 1 : 2, code ? -1 : -2)));
-    index = match.index + match[0].length;
-  }
-  element.append(document.createTextNode(text.slice(index)));
-}
-
-function planBlockView(block, onCode) {
-  if (block.type === "code") {
-    const pre = node("pre", "ekd-code");
-    pre.append(node("code", "", block.code));
-    const send = button("交接此段");
-    send.addEventListener("click", () => onCode(block.code));
-    pre.append(send);
-    return pre;
-  }
-  if (block.type === "table") {
-    const frame = node("div", "ekd-plan-table");
-    frame.tabIndex = 0;
-    frame.setAttribute("aria-label", "规划表格");
-    const table = node("table");
-    const header = node("thead");
-    const body = node("tbody");
-    const appendRow = (parent, tag, cells) => {
-      const row = node("tr");
-      for (const text of cells) {
-        const cell = node(tag);
-        if (tag === "th") cell.scope = "col";
-        appendPlanInline(cell, text);
-        row.append(cell);
-      }
-      parent.append(row);
-    };
-    appendRow(header, "th", block.header);
-    for (const row of block.rows) appendRow(body, "td", row);
-    table.append(header, body);
-    frame.append(table);
-    return frame;
-  }
-  if (block.type === "list") {
-    const lists = node("div", "ekd-plan-lists");
-    const stack = [];
-    for (const item of block.items) {
-      while (stack.length && stack.at(-1).indent > item.indent) stack.pop();
-      let level = stack.at(-1);
-      if (level?.indent === item.indent && level.ordered !== Boolean(item.order)) {
-        stack.pop();
-        level = stack.at(-1);
-      }
-      if (!level || level.indent < item.indent) {
-        const list = node(item.order ? "ol" : "ul");
-        if (item.order) list.start = item.order;
-        (level?.last || lists).append(list);
-        level = { indent: item.indent, ordered: Boolean(item.order), list, last: null };
-        stack.push(level);
-      }
-      const entry = node("li");
-      if (item.order) entry.value = item.order;
-      appendPlanInline(entry, item.text);
-      level.list.append(entry);
-      level.last = entry;
-    }
-    return lists;
-  }
-  const element = node(block.type === "heading" ? "h" + Math.min(6, block.level + 1) : "p");
-  appendPlanInline(element, block.text);
-  return element;
-}
-
-
-const STORAGE_KEYS = {
-  sites: "planner.sites",
-  lastWeb: "planner.lastWebUrl",
-  source: "planner.source",
-  drafts: "planner.drafts",
-  settings: "planner.settings",
-};
-
-const GAPS = {
-  directory: "插件接口没有目录选择器，新会话工作目录需要手工输入已存在的路径。",
-};
-
-export async function activate(ctx) {
-  if (typeof document === "undefined") return;
-  const pluginId = ctx.plugin?.id || PLUGIN_ID;
-  const { storage, planner, handoff, browser, commands, sessions, models: modelsApi } = ctx;
-  const supported = feature => !ctx.plugin?.platformLimitations?.some(item => item.feature === feature);
-  const webAvailable = supported("browser.view");
-  const windowHost = supported("window.popout") ? ctx.window : undefined;
-  const surface = ctx.plugin?.surface === "popout" ? "popout" : "host";
-
-  const state = {
-    source: webAvailable ? "web" : "local",
-    sites: DEFAULT_SITES.map(site => ({ ...site })),
-    lastWebUrl: DEFAULT_SITES[0].url,
-    drafts: { web: "", local: "" },
-    view: null,
-    viewUrl: "",
-    extraction: null,
-    selected: new Set(),
-    pickOpen: false,
-    previewSeq: 0,
-    previewDraftSeq: 0,
-    preview: null,
-    committed: null,
-    status: "",
-    statusError: false,
-    busy: "",
-    fillMode: "summary",
-    pendingFill: null,
-    fillGeneration: 0,
-    fillInFlight: false,
-    summarize: {
-      busy: false,
-      model: "",
-      cancel: null,
-      seq: 0,
-    },
-    local: {
-      thread: null,
-      threads: [],
-      showAllThreads: false,
-      models: [],
-      model: "",
-      preset: "review",
-      custom: { context: true, skills: false, tools: false, readOnly: true },
-      sourceSessionId: ctx.activeSessionId?.() || "",
-      settingsDirty: false,
-      configuring: false,
-      busy: false,
-      sending: false,
-      draftRevision: 0,
-      selectionGeneration: 0,
-      confirmingDelete: "",
-      renamingId: "",
-      renameDraft: "",
-      renameBusy: false,
-    },
-    handoffModels: [],
-    sessions: null,
-  };
-
-  const el = {};
-  let panelHandle = null;
-  let mountHost = null;
-  let shadow = null;
-  let root = null;
-  let sync = null;
-  let syncFrame = null;
-  let sidebarRelease = null;
-  let panelObserver = null;
-  let disposed = false;
-  let threadSubscription = null;
-  let threadFrame = null;
-  let renderedThread = null;
-  let modelChoices = null;
-  let threadFooter = null;
-  const messageViews = new Map();
-  let viewNavSubscription = null;
-  let previewDraftTimer = null;
-  let draftsDirty = false;
-  const viewLauncher = createViewLauncher({
-    defaultUrl: webUrl,
-    open: async targetUrl => {
-      const view = await browser.open("planner-web", targetUrl);
-      if (disposed) {
-        await view.close().catch(() => {});
-        return null;
-      }
-      return view;
-    },
-    onOpen: (view, targetUrl) => {
-      state.view = view;
-      state.viewUrl = view.url || targetUrl;
-      viewNavSubscription?.dispose?.();
-      viewNavSubscription = typeof view.onNavigate === "function"
-        ? view.onNavigate(nextUrl => { syncViewUrl(nextUrl); })
-        : null;
-      if (sync) void sync.dispose().catch(() => {});
-      sync = createBrowserSync({ view, getRect: () => rectOf(el.viewport), isCovered: obscuring });
-      if (el.fallback) el.fallback.hidden = true;
-      if (el.webStatus) el.webStatus.textContent = "";
-      scheduleSync();
-    },
-    onError: error => {
-      showFallback("内嵌网页无法打开：" + errorText(error) + "。可以先在系统浏览器里打开并登录，再用“粘贴内容导入”。");
-      renderToolbar();
-    },
-  });
-
-  // --- status --------------------------------------------------------------
-  function setStatus(text, isError = false) {
-    state.status = String(text || "");
-    state.statusError = Boolean(isError) && Boolean(text);
-    if (!el.banner) return;
-    el.banner.hidden = !state.status;
-    el.banner.classList.toggle("is-error", state.statusError);
-    el.banner.textContent = state.status;
-  }
-
-  function setMenuOpen(open) {
-    if (!el.menu) return;
-    const next = Boolean(open);
-    el.menu.hidden = !next;
-    if (el.moreBtn) el.moreBtn.setAttribute("aria-expanded", String(next));
-  }
-
-  // --- persistence ---------------------------------------------------------
-  async function persist(key, value) {
-    try {
-      await storage.set(key, value);
-    } catch (error) {
-      ctx.log("warn", "规划插件未能保存 " + key + "：" + errorText(error));
-    }
-  }
-  function queueDrafts() {
-    draftsDirty = true;
-    window.clearTimeout(previewDraftTimer);
-    previewDraftTimer = window.setTimeout(() => {
-      previewDraftTimer = null;
-      draftsDirty = false;
-      void persist(STORAGE_KEYS.drafts, state.drafts);
-    }, 400);
-  }
-  function flushDrafts() {
-    window.clearTimeout(previewDraftTimer);
-    previewDraftTimer = null;
-    if (!draftsDirty) return;
-    draftsDirty = false;
-    void persist(STORAGE_KEYS.drafts, state.drafts);
-  }
-  function setDraft(source, text) {
-    state.drafts = draftWith(state.drafts, source, text);
-  }
-
-  async function restore() {
-    const keys = [STORAGE_KEYS.sites, STORAGE_KEYS.lastWeb, STORAGE_KEYS.source, STORAGE_KEYS.drafts, STORAGE_KEYS.settings];
-    const settled = await Promise.allSettled(keys.map(key => storage.get(key)));
-    const value = index => (settled[index].status === "fulfilled" ? settled[index].value : undefined);
-    const sites = value(0);
-    if (Array.isArray(sites)) state.sites = normalizeSites(sites);
-    const lastWeb = normalizeUrl(value(1));
-    if (lastWeb) state.lastWebUrl = lastWeb;
-    const source = value(2);
-    if ((webAvailable && source === "web") || source === "local") state.source = source;
-    const drafts = value(3);
-    if (drafts && typeof drafts === "object") {
-      state.drafts = { web: String(drafts.web || ""), local: String(drafts.local || "") };
-    }
-    const settings = value(4);
-    if (settings && typeof settings === "object") {
-      Object.assign(state.local, plannerSettings({ ...settings, options: planOptions(settings.preset, settings.custom) }));
-    }
-  }
-
-  // --- browser view --------------------------------------------------------
-  function webUrl() {
-    return normalizeUrl(state.viewUrl) || normalizeUrl(state.lastWebUrl) || state.sites[0]?.url || DEFAULT_SITES[0].url;
-  }
-
-  function obscuring() {
-    if (!root || !root.isConnected) return true;
-    // A closed panel leaves the mount in the DOM but hidden; the OS-level view
-    // must not stay on screen above whatever the host shows instead.
-    if (!panelVisible()) return true;
-    if (state.source !== "web") return true;
-    if (state.preview) return true;
-    if (state.pickOpen) return true;
-    if (el.menu && !el.menu.hidden) return true;
-    if (el.fillChoice && !el.fillChoice.hidden) return true;
-    if (el.sessionPicker && !el.sessionPicker.hidden) return true;
-    if (document.querySelector(".settings-dialog, dialog[open], .ekd-session-picker[open]")) return true;
-    return false;
-  }
-
-  function rectOf(element) {
-    if (!element) return null;
-    const rect = element.getBoundingClientRect();
-    if (!rect || rect.width <= 2 || rect.height <= 2) return null;
-    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-  }
-
-  function scheduleSync() {
-    if (syncFrame !== null) return;
-    syncFrame = window.requestAnimationFrame(() => {
-      syncFrame = null;
-      if (!sync) return;
-      sync.apply().catch(error => ctx.log("warn", "网页视图同步失败：" + errorText(error)));
+  function subscribeThread(threadId) {
+    mount.threadSubscription?.dispose();
+    mount.threadSubscription = null;
+    if (!threadId) return;
+    mount.threadSubscription = ctx.events?.on("planner:" + threadId, acceptThread);
+    void planner.get(threadId).then(acceptThread).catch(() => {
     });
   }
-
-  function syncViewUrl(rawUrl) {
-    const url = normalizeUrl(rawUrl);
-    if (!url || url === state.viewUrl) return false;
-    state.viewUrl = url;
-    state.lastWebUrl = url;
-    if (state.pendingFill || state.fillInFlight || (el.sessionPicker && !el.sessionPicker.hidden)) resetFillUi();
-    void persist(STORAGE_KEYS.lastWeb, url);
-    renderToolbar();
-    return true;
-  }
-
-  async function ensureView(initialUrl = "") {
-    if (state.view) return state.view;
-    if (!browser) {
-      showFallback("当前宿主没有提供网页视图能力（browser:view），无法在内嵌页面里登录。");
-      return null;
+  async function changePlannerSettings() {
+    const { persist, renderThread, setStatus } = actions;
+    const { model, preset, custom, thread } = local;
+    void persist(STORAGE_KEYS2.settings, { model, preset, custom: { ...custom } });
+    renderThread();
+    if (!thread) return;
+    const ticket = configuration.submit(thread.id, currentPlannerInput());
+    try {
+      await ticket.done;
+    } catch (error) {
+      if (!mount.disposed && configuration.isCurrent(ticket)) setStatus("保存规划配置失败：" + errorText(error), true);
     }
-    return viewLauncher.ensure(initialUrl);
   }
-
-  function showFallback(text) {
-    if (!el.fallback) return;
-    el.fallback.hidden = false;
-    el.fallbackText.textContent = text;
+  function currentPlannerInput() {
+    const { model, preset, custom } = local;
+    return { model, preset, options: planOptions(preset, custom) };
   }
-
-  async function navigate(raw) {
-    const url = normalizeUrl(raw);
-    if (!url) {
-      setStatus("地址必须是完整的 http 或 https 链接", true);
+  async function confirmCurrentSettings() {
+    const id = local.thread.id;
+    const input = currentPlannerInput();
+    await configuration.confirm(id, input);
+    if (local.thread?.id !== id || !confirmsSettings(local.thread, currentPlannerInput())) {
+      throw new Error("核心未确认最新规划配置，草稿已保留");
+    }
+  }
+  async function sendLocal() {
+    const { setStatus, renderThread, setDraft, flushDrafts } = actions;
+    if (localRunLocked(local)) return;
+    const text = String(el.draft.value || "").trim();
+    if (!text) {
+      setStatus("请输入规划内容。", true);
       return;
     }
-    if (!browser) {
-      showFallback("当前宿主没有提供网页视图能力（browser:view），无法在内嵌页面里登录。");
+    if (local.thread?.status === "quota") {
+      setStatus("额度等待中，请从当前进度继续。", true);
       return;
     }
-    state.busy = "navigate";
-    renderToolbar();
+    const draftRevision = local.draftRevision;
+    local.selectionGeneration++;
+    local.operation = "send";
+    renderThread();
     try {
-      const view = await viewLauncher.openTo(url);
-      if (!view) return;
-      if (el.fallback) el.fallback.hidden = true;
-      state.viewUrl = url;
-      state.lastWebUrl = url;
-      await persist(STORAGE_KEYS.lastWeb, url);
-      renderToolbar();
-      scheduleSync();
-      setStatus("已打开 " + new URL(url).hostname);
-    } catch (error) {
-      setStatus("打开失败：" + errorText(error), true);
-    } finally {
-      state.busy = "";
-      renderToolbar();
-    }
-  }
-
-  async function pageAction(kind, label) {
-    if (!state.view) {
-      setStatus("网页视图还没有打开", true);
-      return;
-    }
-    try {
-      const result = await runPageAction(state.view, kind);
-      await refreshCurrentUrl();
-      if (result.moved === false) setStatus("没有可返回的历史页面");
-      else setStatus(label + "完成");
-    } catch (error) {
-      setStatus(label + "失败：" + errorText(error), true);
-    }
-  }
-
-  async function openExternal() {
-    if (!state.view) {
-      setStatus("先打开网页再在系统浏览器里打开。", true);
-      return;
-    }
-    try {
-      await runPageAction(state.view, "external");
-      setStatus("已在系统浏览器打开当前页面");
-    } catch (error) {
-      setStatus("打开系统浏览器失败：" + errorText(error), true);
-    }
-  }
-
-  async function popOut() {
-    setMenuOpen(false);
-    try {
-      await popoutIntoWindow({ window: windowHost, surface, panel: panelHandle });
-      setStatus("已在独立窗口打开规划面板");
-    } catch (error) {
-      setStatus("弹出窗口失败：" + errorText(error), true);
-    }
-  }
-
-  async function closePopout() {
-    setMenuOpen(false);
-    try {
-      await closePopoutWindow({ window: windowHost, surface });
-    } catch (error) {
-      setStatus("关闭窗口失败：" + errorText(error), true);
-    }
-  }
-
-  async function refreshCurrentUrl() {
-    if (!state.view) return;
-    try {
-      const current = await state.view.adapter(CURRENT_URL_SOURCE, {});
-      const url = normalizeUrl(current);
-      if (url && url !== state.viewUrl) {
-        state.viewUrl = url;
-        state.lastWebUrl = url;
-        await persist(STORAGE_KEYS.lastWeb, url);
-        renderToolbar();
+      await loadModels();
+      if (!local.model) {
+        setStatus("没有可用模型。请先配置模型，草稿已保留。", true);
+        return;
       }
-    } catch {
-      /* 页面跳转中的地址读取失败不影响其余操作 */
+      if (!local.thread) {
+        const input = currentPlannerInput();
+        const thread = await planner.create({ ...input, sourceSessionId: local.sourceSessionId });
+        if (mount.disposed) return;
+        if (!thread?.id) throw new Error("核心没有返回已创建的规划线程");
+        local.thread = thread;
+        subscribeThread(thread.id);
+        if (thread.options || !sameSettings(input, currentPlannerInput())) {
+          await confirmCurrentSettings();
+        }
+      } else {
+        await confirmCurrentSettings();
+      }
+      if (mount.disposed) return;
+      const sent = await planner.send(local.thread.id, text, local.sourceSessionId);
+      acceptThread(sent);
+      if (mount.disposed) return;
+      if (local.draftRevision === draftRevision) {
+        setDraft("local", "");
+        if (el.draft) el.draft.value = "";
+        flushDrafts();
+      }
+      setStatus("");
+    } catch (error) {
+      setStatus(errorText(error), true);
+    } finally {
+      local.operation = "";
+      if (!mount.disposed) renderThread();
     }
   }
+  async function stopLocal() {
+    const { renderThread, setStatus } = actions;
+    const thread = local.thread;
+    if (local.stopping || thread?.status !== "running") return;
+    local.stopping = true;
+    renderThread();
+    try {
+      acceptThread(await planner.stop(thread.id));
+    } catch (error) {
+      setStatus("停止失败：" + errorText(error), true);
+    } finally {
+      local.stopping = false;
+      if (!mount.disposed) renderThread();
+    }
+  }
+  async function retryLocal() {
+    const { renderThread, setStatus } = actions;
+    const thread = local.thread;
+    if (localRunLocked(local) || !threadCanContinue(thread)) return;
+    local.operation = "retry";
+    renderThread();
+    try {
+      await confirmCurrentSettings();
+      if (mount.disposed) return;
+      acceptThread(await planner.retry(thread.id, local.thread.revision));
+      setStatus("");
+    } catch (error) {
+      setStatus("继续失败：" + errorText(error), true);
+    } finally {
+      local.operation = "";
+      if (!mount.disposed) renderThread();
+    }
+  }
+  function resetThread() {
+    configuration.reset();
+    configurationSnapshot = null;
+    local.selectionGeneration++;
+    local.thread = null;
+    local.sourceSessionId = ctx.activeSessionId?.() || "";
+    subscribeThread(null);
+  }
+  async function approveLocal(approvalId, allow) {
+    const { setStatus, renderThread } = actions;
+    const thread = state.local.thread;
+    if (!thread) return;
+    try {
+      acceptThread(await planner.approve(thread.id, approvalId, allow));
+    } catch (error) {
+      setStatus("审批失败：" + errorText(error), true);
+    }
+    renderThread();
+  }
+  async function loadThreads() {
+    const { setStatus, renderHistory } = actions;
+    try {
+      state.local.threads = await planner.threads();
+    } catch (error) {
+      setStatus("读取规划历史失败：" + errorText(error), true);
+      return;
+    }
+    renderHistory();
+  }
+  async function openThread(id) {
+    const { setMenuOpen, setSource, renderThread, setStatus } = actions;
+    if (localRunLocked(local)) return;
+    const generation = ++state.local.selectionGeneration;
+    const sourceSessionId = ctx.activeSessionId?.() || "";
+    try {
+      const thread = await planner.get(id);
+      if (localRunLocked(local) || mount.disposed || generation !== local.selectionGeneration) return;
+      configuration.reset();
+      configurationSnapshot = null;
+      state.local.thread = thread;
+      Object.assign(state.local, plannerSettings(thread));
+      state.local.sourceSessionId = sourceSessionId;
+      state.local.confirmingDelete = "";
+      setMenuOpen(false);
+      subscribeThread(thread.id);
+      setSource("local");
+      renderThread();
+      setStatus("已打开规划线程《" + (thread.title || "未命名规划") + "》");
+    } catch (error) {
+      setStatus("打开规划线程失败：" + errorText(error), true);
+    }
+  }
+  async function deleteThread(id) {
+    const { renderThread, setStatus } = actions;
+    try {
+      await planner.remove(id);
+      if (state.local.thread?.id === id) {
+        resetThread();
+      }
+      state.local.confirmingDelete = "";
+      await loadThreads();
+      renderThread();
+      setStatus("规划线程已删除");
+    } catch (error) {
+      setStatus("删除失败：" + errorText(error), true);
+    }
+  }
+  async function renameThread(id, title) {
+    const { setStatus, renderHistory, renderThread } = actions;
+    const value = String(title ?? "").trim();
+    if (!value) {
+      setStatus("标题不能为空", true);
+      return;
+    }
+    state.local.renameBusy = true;
+    renderHistory();
+    try {
+      const stored = await renamePlannerThread({ planner }, id, value);
+      if (state.local.thread?.id === id) acceptThread(stored.thread);
+      state.local.threads = stored.threads;
+      state.local.renamingId = "";
+      state.local.renameDraft = "";
+      renderThread();
+      setStatus("标题已改为《" + (stored.thread?.title || value) + "》");
+    } catch (error) {
+      setStatus("重命名失败：" + errorText(error), true);
+    } finally {
+      state.local.renameBusy = false;
+      renderHistory();
+    }
+  }
+  return { loadModels, loadHandoffModels, acceptThread, subscribeThread, changePlannerSettings, resetThread, sendLocal, stopLocal, retryLocal, approveLocal, loadThreads, openThread, deleteThread, renameThread };
+}
 
+// plugins/planner-src/src/ui/web-pane.js
+function createWebPane(app) {
+  const { ctx, sessions, state, el, node, button, webAvailable, iconButton, windowHost, surface, STORAGE_KEYS: STORAGE_KEYS2, GAPS: GAPS2 } = app;
+  const { actions } = app;
   async function extract(options = {}) {
+    const { setStatus, refreshCurrentUrl, setMenuOpen, loadModels, applyChrome, summarizeToPreview } = actions;
     const wantSummarize = Boolean(options && options.summarize);
     if (!state.view) {
       setStatus("先打开网页再提取。", true);
@@ -2194,9 +1531,7 @@ export async function activate(ctx) {
     }
     let pageText = "";
     let pageError = "";
-    const hasStructured =
-      (Array.isArray(answer?.messages) && answer.messages.length > 0) ||
-      (Array.isArray(genericAdapter?.messages) && genericAdapter.messages.length > 0);
+    const hasStructured = Array.isArray(answer?.messages) && answer.messages.length > 0 || Array.isArray(genericAdapter?.messages) && genericAdapter.messages.length > 0;
     if (!hasStructured) {
       try {
         pageText = await state.view.extract();
@@ -2209,12 +1544,12 @@ export async function activate(ctx) {
       adapter: answer,
       genericAdapter,
       adapterError,
-      pageText,
+      pageText
     });
     state.busy = "";
     renderToolbar();
     if (!result.messages.length) {
-      setStatus(result.notice + (pageError ? " 读取正文失败：" + pageError : ""), true);
+      setStatus(result.notice + (pageError ? " 读取正文失败：" + pageError : "") + "。现有草稿已保留。", true, true);
       return;
     }
     state.extraction = result;
@@ -2226,7 +1561,7 @@ export async function activate(ctx) {
     }
     if (wantSummarize) {
       const chosen = selectedMessages();
-      const rawText = buildHandoffText(chosen.length ? chosen : result.messages, new Set((chosen.length ? chosen : result.messages).map(item => item.id)), { site: result.site || "" });
+      const rawText = buildHandoffText(chosen.length ? chosen : result.messages, new Set((chosen.length ? chosen : result.messages).map((item) => item.id)), { site: result.site || "" });
       if (!state.summarize.model) {
         state.pickOpen = true;
         renderPicker();
@@ -2242,122 +1577,20 @@ export async function activate(ctx) {
     applyChrome();
     setStatus(result.notice, result.mode === "fallback");
   }
-
-  async function cancelSummarize() {
-    if (!state.summarize.busy) return;
-    const cancellation = ++state.summarize.seq;
-    const cancel = state.summarize.cancel;
-    state.summarize.cancel = null;
-    state.summarize.busy = false;
-    renderToolbar();
-    renderPicker();
-    renderPreview();
-    if (typeof cancel === "function") {
-      try {
-        await cancel();
-      } catch (error) {
-        if (!disposed && state.summarize.seq === cancellation) setStatus("无法确认归纳已停止：" + errorText(error), true);
-        return;
-      }
-    }
-    if (!disposed && state.summarize.seq === cancellation) setStatus("已取消模型归纳；仍可使用「直接提取 / 直接交接所选」。");
-  }
-
-  async function summarizeToPreview(rawText, meta = {}) {
-    const cleaned = String(rawText || "").trim();
-    if (!cleaned) {
-      setStatus("请先选择或填写要归纳的内容。", true);
-      return;
-    }
-    await loadModels().catch(() => []);
-    const model = state.summarize.model || state.local.model || state.local.models[0]?.id || "";
-    if (!model) {
-      setStatus("没有可用的归纳模型，请先在模型供应商里配置模型，或直接使用「直接交接所选」。", true);
-      if (meta.fallbackToPicker && state.extraction) {
-        state.pickOpen = true;
-        renderPicker();
-        applyChrome();
-      }
-      return;
-    }
-    state.summarize.model = model;
-    const seq = ++state.summarize.seq;
-    state.summarize.busy = true;
-    state.summarize.cancel = null;
-    renderToolbar();
-    renderPicker();
-    renderPreview();
-    setStatus("正在用模型归纳提炼规划内容（可随时点「取消归纳」）…");
-    try {
-      const distilled = await runWebSummarization(
-        {
-          planner,
-          events: ctx.events,
-          onCancelReady: fn => {
-            if (state.summarize.seq === seq) state.summarize.cancel = fn;
-            else void fn().catch(error => ctx.log("warn", "取消模型归纳失败：" + errorText(error)));
-          },
-        },
-        {
-          model,
-          text: cleaned,
-          site: meta.site || "",
-          onProgress: partial => {
-            if (state.summarize.seq !== seq) return;
-            setStatus("正在用模型归纳规划内容…（已生成 " + partial.length + " 字符）");
-          },
-        },
-      );
-      if (disposed || state.summarize.seq !== seq) return;
-      state.summarize.busy = false;
-      state.summarize.cancel = null;
-      const prefix = meta.site ? `来自 ${meta.site} 的网页规划（经模型归纳）\n\n` : "网页规划（经模型归纳）\n\n";
-      const summaryFull = prefix + distilled;
-      openPreview(summaryFull, "web", {
-        rawText: cleaned,
-        summarizedText: summaryFull,
-        variant: "summary",
-        site: meta.site || "",
-        preserveFields: Boolean(meta.preserveFields),
-      });
-      setStatus("已完成模型归纳，可在下方编辑或随时切回提取原文。");
-    } catch (error) {
-      if (disposed || state.summarize.seq !== seq) return;
-      state.summarize.busy = false;
-      state.summarize.cancel = null;
-      const msg = errorText(error);
-      if (meta.fallbackToPicker && state.extraction) {
-        state.pickOpen = true;
-        renderPicker();
-        applyChrome();
-      }
-      setStatus("模型归纳未完成：" + msg + "。你仍可直接交接提取原文。", true);
-    } finally {
-      if (!disposed) {
-        renderToolbar();
-        renderPicker();
-        renderPreview();
-      }
-    }
-  }
-
   function selectedMessages() {
-    return (state.extraction?.messages || []).filter(message => state.selected.has(message.id));
+    return (state.extraction?.messages || []).filter((message) => state.selected.has(message.id));
   }
-
-  // --- code to web ---------------------------------------------------------
   function selectedHandoffText() {
     return buildHandoffText(selectedMessages(), state.selected, { site: state.extraction?.site || "" });
   }
-
   async function loadSessions(force = false) {
     if (state.sessions && !force) return state.sessions;
     const page = await ctx.core.request("sessions.list", {});
     state.sessions = Array.isArray(page?.items) ? page.items : [];
     return state.sessions;
   }
-
   function resetFillUi() {
+    const { scheduleSync } = actions;
     state.fillGeneration++;
     state.pendingFill = null;
     if (el.fillChoice) {
@@ -2370,8 +1603,8 @@ export async function activate(ctx) {
     }
     scheduleSync();
   }
-
   async function pickSessionForFill(mode = state.fillMode) {
+    const { setMenuOpen, setStatus, panelVisible, scheduleSync } = actions;
     if (state.fillInFlight) return;
     resetFillUi();
     const generation = state.fillGeneration;
@@ -2379,13 +1612,13 @@ export async function activate(ctx) {
     setMenuOpen(false);
     setStatus("正在读取 Code 会话列表…");
     try {
-      const sessions = await loadSessions(true);
+      const sessions2 = await loadSessions(true);
       if (generation !== state.fillGeneration || state.source !== "web" || !panelVisible()) return;
-      if (!sessions.length) {
+      if (!sessions2.length) {
         setStatus("还没有可用的 Code 会话。", true);
         return;
       }
-      renderSessionPicker(sessions);
+      renderSessionPicker(sessions2);
       el.sessionPicker.hidden = false;
       scheduleSync();
       setStatus("");
@@ -2393,28 +1626,26 @@ export async function activate(ctx) {
       setStatus("读取会话失败：" + errorText(error), true);
     }
   }
-
-  function renderSessionPicker(sessions) {
+  function renderSessionPicker(sessions2) {
+    const { setStatus } = actions;
     el.sessionPickerList.replaceChildren();
-    const modeNote = state.fillMode === "diff"
-      ? "选择要填入网页输入框的 Code 会话 Diff（只读工作区变更与消息片段，经核心脱敏后填入）："
-      : "选择要填入网页输入框的 Code 会话（只读摘要，不会改动会话）：";
+    const modeNote = state.fillMode === "diff" ? "选择要填入网页输入框的 Code 会话 Diff（只读工作区变更与消息片段，经核心脱敏后填入）：" : "选择要填入网页输入框的 Code 会话（只读摘要，不会改动会话）：";
     const modeRow = node("div", "ekd-row");
     const summaryTab = button("会话摘要", state.fillMode === "summary" ? "ekd-primary" : "");
     summaryTab.setAttribute("aria-pressed", String(state.fillMode === "summary"));
     summaryTab.addEventListener("click", () => {
       state.fillMode = "summary";
-      renderSessionPicker(sessions);
+      renderSessionPicker(sessions2);
     });
     const diffTab = button("工作区 Diff", state.fillMode === "diff" ? "ekd-primary" : "");
     diffTab.setAttribute("aria-pressed", String(state.fillMode === "diff"));
     diffTab.addEventListener("click", () => {
       state.fillMode = "diff";
-      renderSessionPicker(sessions);
+      renderSessionPicker(sessions2);
     });
     modeRow.append(summaryTab, diffTab);
     el.sessionPicker.replaceChildren(modeRow, node("p", "ekd-note", modeNote), el.sessionPickerList);
-    for (const session of sessions) {
+    for (const session of sessions2) {
       const item = button("", "ekd-item");
       item.dataset.sessionId = String(session.id);
       const grow = node("span", "ekd-grow", String(session.title || session.id));
@@ -2429,8 +1660,8 @@ export async function activate(ctx) {
     });
     el.sessionPicker.append(cancel);
   }
-
   async function prepareFill(session, mode = state.fillMode) {
+    const { setStatus, panelVisible, scheduleSync } = actions;
     if (state.fillInFlight) return;
     const kind = mode === "diff" ? "diff" : "summary";
     el.sessionPicker.hidden = true;
@@ -2465,16 +1696,16 @@ export async function activate(ctx) {
         if (diffAnswer?.available && !diffAnswer?.clean && (diffAnswer.diff || diffAnswer.status)) {
           fill = sessionDiff(diffAnswer, { session });
         } else {
-          const view = await ctx.core.request("sessions.view", { id: session.id });
-          fill = sessionDiff(diffAnswer, { ...view, session: view?.session || session });
+          const view2 = await ctx.core.request("sessions.view", { id: session.id });
+          fill = sessionDiff(diffAnswer, { ...view2, session: view2?.session || session });
         }
         if (!fill.ok) {
           setStatus(fill.error, true);
           return;
         }
       } else {
-        const view = await ctx.core.request("sessions.view", { id: session.id });
-        fill = sessionSummary({ ...view, session: view?.session || session });
+        const view2 = await ctx.core.request("sessions.view", { id: session.id });
+        fill = sessionSummary({ ...view2, session: view2?.session || session });
       }
       if (generation !== state.fillGeneration || state.source !== "web" || !panelVisible()) return;
       state.pendingFill = { mode: kind, summary: fill, before: String(reading.text || ""), inputs: composer.inputs, ticket: reading.ticket, view };
@@ -2490,8 +1721,8 @@ export async function activate(ctx) {
       scheduleSync();
     }
   }
-
   function renderFillChoice() {
+    const { setStatus, scheduleSync } = actions;
     const pending = state.pendingFill;
     if (!pending || !el.fillChoice) return;
     el.fillChoice.replaceChildren();
@@ -2512,10 +1743,10 @@ export async function activate(ctx) {
     el.fillChoice.append(node("p", "ekd-note", "填入后只读回校验，不会发送。"));
     scheduleSync();
   }
-
   async function writeFill(choice, automatic = false) {
+    const { panelVisible, setStatus } = actions;
     const pending = state.pendingFill;
-    if (!pending || (state.fillInFlight && !automatic) || pending.view !== state.view || state.source !== "web" || !panelVisible()) return;
+    if (!pending || state.fillInFlight && !automatic || pending.view !== state.view || state.source !== "web" || !panelVisible()) return;
     const plan = fillPlan({ before: pending.before, text: pending.summary.text, choice });
     if (!plan.ok) {
       if (plan.needsChoice) renderFillChoice();
@@ -2527,11 +1758,18 @@ export async function activate(ctx) {
       const written = await pending.view.adapter(COMPOSER_SOURCE, { mode: "write", selectors: pending.inputs, text: plan.text, ticket: pending.ticket });
       if (state.pendingFill !== pending) return;
       if (!written?.ok) {
-        resetFillUi();
-        setStatus(written?.reason === "composer-changed" || written?.reason === "no-input"
-          ? "网页或草稿已变化，未写入。请重新发起回填。"
-          : "未收到网页写入确认，请先检查输入框。", true);
-        return;
+        if (!written?.reason && typeof written?.text === "string") {
+          const check2 = verifyDraftFill(plan.text, written.text);
+          if (!check2.ok) {
+            resetFillUi();
+            setStatus("写入后读回的内容与预期不一致（预期 " + check2.wanted.length + " 字符，实际 " + check2.got.length + " 字符）。没有发送任何内容，请手动核对。", true);
+            return;
+          }
+        } else {
+          resetFillUi();
+          setStatus(written?.reason === "composer-changed" || written?.reason === "no-input" ? "网页或草稿已变化，未写入。请重新发起回填。" : "未收到网页写入确认，请先检查输入框。", true);
+          return;
+        }
       }
       const check = verifyDraftFill(plan.text, written.text);
       if (!check.ok) {
@@ -2551,8 +1789,8 @@ export async function activate(ctx) {
       state.fillInFlight = false;
     }
   }
-
   async function pasteImport() {
+    const { setMenuOpen, openPreview, setStatus } = actions;
     setMenuOpen(false);
     if (state.drafts.web.trim()) {
       openPreview(state.drafts.web, "web");
@@ -2561,482 +1799,8 @@ export async function activate(ctx) {
     setStatus("请在交接预览里粘贴网页内容；也可以先从网页勾选消息再进入。");
     openPreview("", "web");
   }
-
-  // --- local planner -------------------------------------------------------
-  async function loadModels() {
-    if (state.local.models.length) return state.local.models;
-    const list = await loadPlannerModels({ planner, models: modelsApi });
-    state.local.models = list;
-    if (!state.local.model) state.local.model = list[0]?.id || "";
-    return list;
-  }
-
-  async function loadHandoffModels() {
-    if (state.handoffModels.length) return state.handoffModels;
-    if (!modelsApi || typeof modelsApi.list !== "function") return [];
-    try {
-      const list = normalizeModelItems(await modelsApi.list());
-      state.handoffModels = list;
-      return list;
-    } catch {
-      return [];
-    }
-  }
-
-  function acceptThread(snapshot) {
-    const current = state.local.thread;
-    if (disposed || !snapshot || snapshot.id !== current?.id || (snapshot.revision ?? 0) < (current.revision ?? 0)) return;
-    state.local.thread = snapshot;
-    state.local.busy = snapshot.status === "running";
-    if (threadFrame === null) {
-      threadFrame = -1;
-      const frame = window.requestAnimationFrame(() => {
-        threadFrame = null;
-        if (!disposed) renderThread();
-      });
-      if (threadFrame !== null) threadFrame = frame;
-    }
-  }
-
-  function subscribeThread(threadId) {
-    threadSubscription?.dispose();
-    threadSubscription = null;
-    if (!threadId) return;
-    threadSubscription = ctx.events.on("planner:" + threadId, acceptThread);
-    void planner.get(threadId).then(acceptThread).catch(() => {});
-  }
-
-  async function changePlannerSettings() {
-    const thread = state.local.thread;
-    state.local.settingsDirty = Boolean(thread);
-    const { model, preset, custom } = state.local;
-    void persist(STORAGE_KEYS.settings, { model, preset, custom: { ...custom } });
-    if (!thread || state.local.configuring) {
-      renderThread();
-      return;
-    }
-    state.local.configuring = true;
-    renderThread();
-    try {
-      await applyPlannerSettings(thread);
-    } catch (error) {
-      setStatus("保存规划配置失败：" + errorText(error), true);
-    } finally {
-      state.local.configuring = false;
-      if (!disposed) renderThread();
-    }
-  }
-
-  function currentPlannerInput() {
-    const { model, preset, custom } = state.local;
-    return { model, preset, options: planOptions(preset, custom) };
-  }
-
-  async function applyPlannerSettings(thread) {
-    if (!state.local.settingsDirty) return;
-    const input = currentPlannerInput();
-    const old = plannerSettings(thread);
-    const oldOptions = planOptions(old.preset, old.custom);
-    if (input.model === old.model && input.preset === old.preset && Object.keys(oldOptions).every(key => input.options[key] === oldOptions[key])) {
-      state.local.settingsDirty = false;
-      return;
-    }
-    const configured = await planner.configure(thread.id, input);
-    acceptThread(configured);
-    state.local.settingsDirty = false;
-  }
-
-  async function sendLocal() {
-    if (state.local.sending || state.local.configuring || state.local.busy) return;
-    const text = String(el.draft.value || "").trim();
-    if (!text) {
-      setStatus("请输入规划内容。", true);
-      return;
-    }
-    const status = state.local.thread?.status;
-    if (status === "running" || status === "quota") {
-      setStatus("请先停止当前生成或解除额度等待。", true);
-      return;
-    }
-    const draftRevision = state.local.draftRevision;
-    state.local.selectionGeneration++;
-    let thread = state.local.thread;
-    state.local.sending = true;
-    renderThread();
-    try {
-      await loadModels();
-      if (!state.local.model) {
-        setStatus("没有可用模型。请先在模型与凭据里配置，再发送这份草稿。", true);
-        return;
-      }
-      if (!thread) {
-        thread = await planner.create({ ...currentPlannerInput(), sourceSessionId: state.local.sourceSessionId });
-        if (disposed) return;
-        state.local.thread = thread;
-        subscribeThread(thread.id);
-      } else {
-        await applyPlannerSettings(thread);
-      }
-      if (disposed) return;
-      const sent = await planner.send(thread.id, text, state.local.sourceSessionId);
-      acceptThread(sent);
-      if (disposed) return;
-      if (state.local.draftRevision === draftRevision) {
-        setDraft("local", "");
-        el.draft.value = "";
-        draftsDirty = true;
-        flushDrafts();
-      }
-      setStatus("");
-    } catch (error) {
-      setStatus(errorText(error), true);
-    } finally {
-      state.local.sending = false;
-      if (!disposed) renderThread();
-    }
-  }
-
-  async function stopLocal() {
-    const thread = state.local.thread;
-    if (!thread) return;
-    state.local.busy = true;
-    renderThread();
-    try {
-      acceptThread(await planner.stop(thread.id));
-    } catch (error) {
-      setStatus("停止失败：" + errorText(error), true);
-    } finally {
-      state.local.busy = false;
-      renderThread();
-    }
-  }
-
-  async function retryLocal() {
-    if (state.local.configuring || state.local.busy) return;
-    const thread = state.local.thread;
-    if (!thread) return;
-    state.local.busy = true;
-    renderThread();
-    try {
-      await applyPlannerSettings(thread);
-      acceptThread(await planner.retry(thread.id, state.local.thread.revision));
-    } catch (error) {
-      setStatus("继续失败：" + errorText(error), true);
-    } finally {
-      state.local.busy = false;
-      renderThread();
-    }
-  }
-
-  async function approveLocal(approvalId, allow) {
-    const thread = state.local.thread;
-    if (!thread) return;
-    try {
-      acceptThread(await planner.approve(thread.id, approvalId, allow));
-    } catch (error) {
-      setStatus("审批失败：" + errorText(error), true);
-    }
-    renderThread();
-  }
-
-  async function loadThreads() {
-    try {
-      state.local.threads = await planner.threads();
-    } catch (error) {
-      setStatus("读取规划历史失败：" + errorText(error), true);
-      return;
-    }
-    renderHistory();
-  }
-
-  async function openThread(id) {
-    if (state.local.sending || state.local.configuring || state.local.busy) return;
-    const generation = ++state.local.selectionGeneration;
-    const sourceSessionId = ctx.activeSessionId?.() || "";
-    try {
-      const thread = await planner.get(id);
-      if (state.local.sending || state.local.configuring || disposed || generation !== state.local.selectionGeneration) return;
-      state.local.thread = thread;
-      Object.assign(state.local, plannerSettings(thread));
-      state.local.settingsDirty = false;
-      state.local.sourceSessionId = sourceSessionId;
-      state.local.busy = thread.status === "running";
-      state.local.confirmingDelete = "";
-      setMenuOpen(false);
-      subscribeThread(thread.id);
-      setSource("local");
-      renderThread();
-      setStatus("已打开规划线程《" + (thread.title || "未命名规划") + "》");
-    } catch (error) {
-      setStatus("打开规划线程失败：" + errorText(error), true);
-    }
-  }
-
-  async function deleteThread(id) {
-    try {
-      await planner.remove(id);
-      if (state.local.thread?.id === id) {
-        state.local.thread = null;
-        if (threadSubscription) {
-          threadSubscription.dispose();
-          threadSubscription = null;
-        }
-      }
-      state.local.confirmingDelete = "";
-      await loadThreads();
-      renderThread();
-      setStatus("规划线程已删除");
-    } catch (error) {
-      setStatus("删除失败：" + errorText(error), true);
-    }
-  }
-
-  async function renameThread(id, title) {
-    const value = String(title ?? "").trim();
-    if (!value) {
-      setStatus("标题不能为空", true);
-      return;
-    }
-    state.local.renameBusy = true;
-    renderHistory();
-    try {
-      const stored = await renamePlannerThread({ planner }, id, value);
-      if (state.local.thread?.id === id) state.local.thread = stored.thread;
-      state.local.threads = stored.threads;
-      state.local.renamingId = "";
-      state.local.renameDraft = "";
-      renderThread();
-      setStatus("标题已改为《" + (stored.thread?.title || value) + "》");
-    } catch (error) {
-      setStatus("重命名失败：" + errorText(error), true);
-    } finally {
-      state.local.renameBusy = false;
-      renderHistory();
-    }
-  }
-
-  // --- handoff -------------------------------------------------------------
-  /** Re-opens the message picker with the previous selection intact. */
-  function returnToPicker() {
-    if (!state.extraction?.messages?.length) return;
-    state.pickOpen = true;
-    renderPicker();
-  }
-
-  function openPreview(text, from, extra = {}) {
-    const preserved = extra.preserveFields && state.preview ? state.preview : null;
-    state.pickOpen = false;
-    state.committed = null;
-    state.previewSeq = (Number(state.previewSeq) || 0) + 1;
-    state.previewDraftSeq = (Number(state.previewDraftSeq) || 0) + 1;
-    const draftId = state.previewDraftSeq;
-    const initialText = String(text || "");
-    state.preview = {
-      draftId,
-      seq: state.previewSeq,
-      text: initialText,
-      rawText: typeof extra.rawText === "string" ? extra.rawText : (from === "web" ? initialText : ""),
-      summarizedText: typeof extra.summarizedText === "string" ? extra.summarizedText : "",
-      variant: extra.variant === "summary" ? "summary" : "raw",
-      site: String(extra.site || state.extraction?.site || ""),
-      from,
-      target: preserved ? preserved.target : "",
-      mode: preserved ? preserved.mode : defaultHandoffMode(""),
-      cwd: preserved ? preserved.cwd : "",
-      model: preserved ? preserved.model : pickHandoffModel(state.local.model, state.handoffModels),
-      title: preserved ? preserved.title : "",
-      confirmed: null,
-      confirmedPayload: null,
-    };
-    renderPreview();
-    applyChrome();
-    // Model loading is async. Re-rendering the whole preview when it returns
-    // rewrites the textarea value and moves the caret away from whatever the
-    // user has typed meanwhile; only the controls that depend on models are
-    // refreshed.
-    void loadModels()
-      .then(() => {
-        if (!state.preview || state.preview.draftId !== draftId) return;
-        renderPreviewStructure(state.preview, { keepText: true });
-        syncPreviewControls(state.preview);
-      })
-      .catch(() => {});
-    void populatePreviewTargets(draftId);
-    void populatePreviewModels(draftId);
-  }
-
-  async function populatePreviewModels(draftId = state.preview?.draftId) {
-    if (!el.previewModel) return;
-    const list = await loadHandoffModels();
-    if (!state.preview || (draftId && state.preview.draftId !== draftId)) return;
-    if (!state.preview.model && !state.preview.confirmed && !state.preview.busy && !state.preview.committing) {
-      state.preview.model = pickHandoffModel(state.local.model, list);
-    }
-    renderPreviewModels(state.preview.model, list);
-    syncPreviewControls(state.preview);
-  }
-
-  async function populatePreviewTargets(draftId = state.preview?.draftId) {
-    if (!el.previewTarget) return;
-    try {
-      const sessions = await loadSessions(true);
-      if (!state.preview || (draftId && state.preview.draftId !== draftId)) return;
-      const fragment = document.createDocumentFragment();
-      const fresh = document.createElement("option");
-      fresh.value = "";
-      fresh.textContent = "新会话";
-      fragment.append(fresh);
-      for (const session of sessions) {
-        const option = document.createElement("option");
-        option.value = String(session.id);
-        option.textContent = String(session.title || session.id);
-        fragment.append(option);
-      }
-      el.previewTarget.replaceChildren(fragment);
-      el.previewTarget.value = state.preview?.target || "";
-    } catch (error) {
-      setStatus("读取会话列表失败：" + errorText(error), true);
-    }
-  }
-
-  function previewValues() {
-    if (!state.preview) return null;
-    return {
-      text: String(el.previewText?.value ?? state.preview.text),
-      target: String(el.previewTarget?.value ?? state.preview.target),
-      mode: String(el.previewMode?.value ?? state.preview.mode),
-      cwd: String(el.previewCwd?.value ?? state.preview.cwd),
-      model: String(el.previewModel?.value ?? state.preview.model),
-      title: String(el.previewTitle?.value ?? state.preview.title),
-    };
-  }
-
-  async function previewHandoff() {
-    const current = previewValues();
-    if (!current) return;
-    const payload = handoffInput(current);
-    const nextSeq = Math.max(Number(state.previewSeq) || 0, Number(state.preview?.seq) || 0) + 1;
-    state.previewSeq = nextSeq;
-    if (!payload.text) {
-      state.committed = null;
-      state.preview = { ...state.preview, ...current, seq: nextSeq, confirmed: null, confirmedPayload: null, busy: false, error: "交接内容不能为空" };
-      renderPreview();
-      return;
-    }
-    state.committed = null;
-    state.preview = { ...state.preview, ...current, seq: nextSeq, error: "", confirmed: null, confirmedPayload: null, busy: true };
-    renderPreview();
-    try {
-      const confirmed = await handoff.preview(payload);
-      if (!state.preview || state.preview.seq !== nextSeq) return;
-      const latest = previewValues();
-      if (!latest || !sameHandoffPayload(handoffInput(latest), payload)) {
-        state.preview = { ...state.preview, ...latest, confirmed: null, confirmedPayload: null, busy: false };
-        renderPreview();
-        return;
-      }
-      state.preview = { ...state.preview, confirmed, confirmedPayload: payload, busy: false };
-    } catch (error) {
-      if (!state.preview || state.preview.seq !== nextSeq) return;
-      state.preview = { ...state.preview, confirmed: null, confirmedPayload: null, busy: false, error: errorText(error) };
-    }
-    renderPreview();
-  }
-
-  async function commitHandoff() {
-    const preview = state.preview;
-    if (!preview || preview.committing || preview.busy || state.committed) return;
-    const current = previewValues();
-    if (!current) return;
-    const payload = handoffInput(current);
-    if (!preview.confirmed || !preview.confirmedPayload || !sameHandoffPayload(preview.confirmedPayload, payload)) {
-      state.preview = {
-        ...preview,
-        ...current,
-        confirmed: null,
-        confirmedPayload: null,
-        error: preview.confirmed ? "交接内容或目标已变更，请重新预览确认。" : "请先预览确认内容与目标。",
-      };
-      renderPreview();
-      return;
-    }
-    const commitDraftId = preview.draftId || 0;
-    state.preview = { ...preview, ...current, committing: true, error: "" };
-    renderPreview();
-    try {
-      const result = await handoff.commit(payload);
-      const sessionId = String(result?.sessionId || "");
-      setStatus("已交接，会话 " + sessionId);
-      if (!state.preview || (commitDraftId && state.preview.draftId !== commitDraftId)) return;
-      state.committed = { sessionId, created: result?.created !== false };
-      state.preview = { ...state.preview, committing: false, confirmed: null, confirmedPayload: null };
-      // The plan has been delivered, so the web draft that produced it is spent.
-      // Keeping it would offer to hand the same content over a second time.
-      setDraft("web", "");
-      queueDrafts();
-      void refreshOpenButton();
-    } catch (error) {
-      if (!state.preview || (commitDraftId && state.preview.draftId !== commitDraftId)) return;
-      state.preview = { ...state.preview, committing: false, error: errorText(error) };
-    }
-    renderPreview();
-  }
-
-  async function availableCommands() {
-    try {
-      return await commands?.list() || [];
-    } catch {
-      return [];
-    }
-  }
-
-  async function refreshOpenButton() {
-    if (!el.openSessionBtn) return;
-    const list = await availableCommands();
-    const target = openTarget(list, state.committed?.sessionId || "");
-    const view = openButtonState(target, { commands, sessions });
-    el.openSessionBtn.dataset.mode = view.mode;
-    el.openSessionBtn.disabled = view.disabled;
-    el.openSessionBtn.textContent = view.label;
-    el.openSessionBtn.title = view.title;
-    scheduleSync();
-  }
-
-  async function openCommitted() {
-    if (!state.committed) return;
-    const list = await availableCommands();
-    const target = openTarget(list, state.committed.sessionId);
-    try {
-      const result = await openSessionTarget({ commands, sessions }, target);
-      setStatus(result.via === "command"
-        ? "已请求在同屏会话中打开 " + target.args.sessionId
-        : "已在 Code 中打开会话 " + target.args.sessionId);
-    } catch (error) {
-      setStatus("打开会话失败：" + errorText(error), true);
-    }
-  }
-
-  // --- rendering -----------------------------------------------------------
-  function applyChrome() {
-    for (const [name, target] of Object.entries(el.sourceButtons || {})) {
-      target.setAttribute("aria-pressed", String(state.source === name));
-    }
-    if (el.webPane) el.webPane.hidden = state.source !== "web" || state.pickOpen || Boolean(state.preview);
-    if (el.localPane) el.localPane.hidden = state.source !== "local" || state.pickOpen || Boolean(state.preview);
-    if (el.pickPane) el.pickPane.hidden = !state.pickOpen;
-    if (el.previewPane) el.previewPane.hidden = !state.preview;
-    if (el.webTools) el.webTools.hidden = state.source !== "web";
-    if (el.localTools) el.localTools.hidden = state.source !== "local";
-    if (el.composer) el.composer.hidden = state.source !== "local" || state.pickOpen || Boolean(state.preview);
-    if (el.webDraft) {
-      const has = Boolean(state.drafts.web.trim());
-      el.webDraft.hidden = !has || state.source !== "web" || state.pickOpen || Boolean(state.preview);
-      if (has) el.webDraftText.textContent = "网页草稿 · " + state.drafts.web.length + " 字符";
-    }
-    scheduleSync();
-  }
-
   function renderToolbar() {
+    const { navigate } = actions;
     if (!el.siteChips) return;
     el.siteChips.replaceChildren();
     for (const site of state.sites) {
@@ -3065,13 +1829,13 @@ export async function activate(ctx) {
       el.cancelSummarizeBtn.hidden = !state.summarize.busy;
     }
     if (el.webStatus) {
-      el.webStatus.textContent = state.view ? "" : "网页视图尚未打开";
+      el.webStatus.textContent = state.view ? "" : "选择上方站点，或从「更多」粘贴内容导入";
       el.webStatus.hidden = Boolean(state.view);
     }
     renderSiteEditors();
   }
-
   function renderSiteEditors() {
+    const { persist } = actions;
     if (!el.siteEditorList) return;
     el.siteEditorList.replaceChildren();
     for (const site of state.sites) {
@@ -3080,11 +1844,9 @@ export async function activate(ctx) {
       name.title = site.url;
       const remove = button("移除", "ekd-danger");
       remove.addEventListener("click", () => {
-        // A list saved before ids were made unique can hold several rows with the
-        // same id; the URL identifies exactly the row the user clicked.
-        const duplicated = state.sites.filter(item => item.id === site.id).length > 1;
+        const duplicated = state.sites.filter((item) => item.id === site.id).length > 1;
         state.sites = removeSite(state.sites, duplicated ? site.url : site.id);
-        void persist(STORAGE_KEYS.sites, state.sites);
+        void persist(STORAGE_KEYS2.sites, state.sites);
         renderToolbar();
         renderSiteEditors();
       });
@@ -3093,8 +1855,508 @@ export async function activate(ctx) {
     }
     if (!state.sites.length) el.siteEditorList.append(node("p", "ekd-note", "站点列表为空；默认站点只在首次运行时写入。"));
   }
+  function renderSummarizeSelect(selectNode) {
+    const { document } = app;
+    if (!selectNode) return;
+    selectNode.replaceChildren();
+    const list = state.local.models;
+    if (!list.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "无可用归纳模型";
+      selectNode.append(opt);
+      selectNode.disabled = true;
+      return;
+    }
+    for (const model of list) {
+      const opt = document.createElement("option");
+      opt.value = model.id;
+      opt.textContent = model.name;
+      selectNode.append(opt);
+    }
+    const wanted = state.summarize.model || state.local.model || list[0]?.id || "";
+    state.summarize.model = wanted;
+    selectNode.value = wanted;
+    selectNode.disabled = state.summarize.busy;
+  }
+  function renderPicker() {
+    const { document } = app;
+    const extraction = state.extraction;
+    if (!el.pickList) return;
+    el.pickList.replaceChildren();
+    el.pickNotice.textContent = extraction?.notice || "";
+    renderSummarizeSelect(el.pickSummarizeModel);
+    if (!extraction) {
+      updatePickCount();
+      return;
+    }
+    for (const message of extraction.messages) {
+      const label = document.createElement("label");
+      label.className = "ekd-check";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = state.selected.has(message.id);
+      box.addEventListener("change", () => {
+        if (box.checked) state.selected.add(message.id);
+        else state.selected.delete(message.id);
+        updatePickCount();
+      });
+      const body = node("span", "");
+      const roleTag = isPlanningMessage(message) && message.role === "assistant" ? (message.label || "助手") + " · 规划内容" : message.label || "";
+      body.append(node("strong", "", roleTag), document.createTextNode("\n"), node("span", "", message.text.slice(0, 300)));
+      label.append(box, body);
+      el.pickList.append(label);
+    }
+    if (extraction.truncated) el.pickList.append(node("p", "ekd-note", "内容过长，已按上限截断。"));
+    updatePickCount();
+  }
+  function updatePickCount() {
+    if (!el.pickCount) return;
+    const total = state.extraction?.messages.length || 0;
+    const empty = state.selected.size === 0;
+    el.pickCount.textContent = "已选 " + state.selected.size + " / " + total;
+    if (el.pickGo) el.pickGo.disabled = empty || state.summarize.busy;
+    if (el.pickSummarizeBtn) {
+      el.pickSummarizeBtn.hidden = state.summarize.busy;
+      el.pickSummarizeBtn.disabled = empty || !state.local.models.length;
+    }
+    if (el.pickCancelSummarizeBtn) {
+      el.pickCancelSummarizeBtn.hidden = !state.summarize.busy;
+    }
+  }
+  function siteChips() {
+    const wrap = node("div", "ekd-sites");
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-label", "站点快切");
+    return wrap;
+  }
+  function buildBar() {
+    const { document } = app;
+    const { setSource, pageAction, cancelSummarize, resetThread, renderThread, setStatus, setMenuOpen, renderHistory, loadThreads, refreshCurrentUrl, scheduleSync, navigate, persist, openExternal, closePopout, popOut } = actions;
+    const bar = node("div", "ekd-bar");
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-label", "规划工具条");
+    const sourceGroup = node("div", "ekd-src");
+    sourceGroup.setAttribute("role", "group");
+    sourceGroup.setAttribute("aria-label", "规划来源");
+    el.sourceButtons = {};
+    for (const [id, label] of [["web", "网页"], ["local", "本地"]]) {
+      if (id === "web" && !webAvailable) continue;
+      const item = button(label);
+      item.setAttribute("aria-pressed", String(state.source === id));
+      item.addEventListener("click", () => setSource(id));
+      el.sourceButtons[id] = item;
+      sourceGroup.append(item);
+    }
+    bar.append(sourceGroup);
+    const webTools = node("div", "ekd-tools");
+    el.webTools = webTools;
+    el.backBtn = iconButton("back", "后退");
+    el.backBtn.addEventListener("click", () => void pageAction("back", "后退"));
+    el.reloadBtn = iconButton("reload", "刷新");
+    el.reloadBtn.addEventListener("click", () => void pageAction("reload", "刷新"));
+    el.siteChips = siteChips();
+    el.extractBtn = button("直接提取", "ekd-outline", "按站点去噪提取页面对话，勾选后直接交接（不经模型归纳）");
+    el.extractBtn.addEventListener("click", () => void extract({ summarize: false }));
+    el.summarizeExtractBtn = button("模型归纳", "ekd-primary", "提取页面对话并由模型归纳提炼规划方案（可选项）");
+    el.summarizeExtractBtn.addEventListener("click", () => void extract({ summarize: true }));
+    el.cancelSummarizeBtn = button("取消归纳", "ekd-danger", "取消正在进行的模型归纳");
+    el.cancelSummarizeBtn.hidden = true;
+    el.cancelSummarizeBtn.addEventListener("click", () => void cancelSummarize());
+    webTools.append(el.backBtn, el.reloadBtn, el.siteChips, el.extractBtn, el.summarizeExtractBtn, el.cancelSummarizeBtn);
+    bar.append(webTools);
+    const localTools = node("div", "ekd-tools");
+    el.localTools = localTools;
+    el.threadTitle = node("span", "ekd-chip", "新规划");
+    const newThread = button("新建规划");
+    el.newThread = newThread;
+    newThread.addEventListener("click", () => {
+      if (localRunLocked(state.local)) return;
+      resetThread();
+      renderThread();
+      setStatus("");
+      el.draft.focus();
+    });
+    localTools.append(el.threadTitle, newThread);
+    bar.append(localTools);
+    const more = node("div", "ekd-more");
+    el.moreBtn = iconButton("more", "更多");
+    el.moreBtn.setAttribute("aria-haspopup", "true");
+    el.moreBtn.setAttribute("aria-expanded", "false");
+    el.menu = node("div", "ekd-menu");
+    el.menu.hidden = true;
+    el.menu.setAttribute("role", "menu");
+    el.moreBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const open = el.menu.hidden;
+      setMenuOpen(open);
+      if (open) {
+        renderHistory();
+        void loadThreads();
+        if (webAvailable) {
+          renderSiteEditors();
+          el.address.value = state.viewUrl || state.lastWebUrl || "";
+          el.address.focus();
+          void refreshCurrentUrl();
+        }
+      }
+      scheduleSync();
+    });
+    el.menu.addEventListener("click", (event) => event.stopPropagation());
+    const addressLabel = document.createElement("label");
+    addressLabel.append(node("span", "", "地址（仅 http/https）"));
+    el.address = document.createElement("input");
+    el.address.type = "url";
+    el.address.placeholder = "https://";
+    el.address.setAttribute("inputmode", "url");
+    el.address.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      setMenuOpen(false);
+      void navigate(el.address.value);
+    });
+    const go = button("打开");
+    go.addEventListener("click", () => {
+      setMenuOpen(false);
+      void navigate(el.address.value);
+    });
+    const addressRow = node("div", "ekd-row");
+    addressRow.append(el.address, go);
+    addressLabel.append(addressRow);
+    if (webAvailable) el.menu.append(addressLabel, node("div", "ekd-sep"), node("p", "ekd-note", "常用站点"));
+    el.siteEditorList = node("div", "ekd-list");
+    if (webAvailable) el.menu.append(el.siteEditorList);
+    const addRow = node("div", "ekd-row");
+    el.newSiteLabel = document.createElement("input");
+    el.newSiteLabel.placeholder = "名称";
+    el.newSiteLabel.setAttribute("aria-label", "站点名称");
+    el.newSiteUrl = document.createElement("input");
+    el.newSiteUrl.placeholder = "https://";
+    el.newSiteUrl.setAttribute("aria-label", "站点地址");
+    el.newSiteUrl.setAttribute("inputmode", "url");
+    const add = iconButton("plus", "添加站点");
+    add.addEventListener("click", () => {
+      const result = addSite(state.sites, { label: el.newSiteLabel.value, url: el.newSiteUrl.value });
+      if (!result.ok) {
+        setStatus(result.error, true);
+        return;
+      }
+      state.sites = result.sites;
+      el.newSiteLabel.value = "";
+      el.newSiteUrl.value = "";
+      void persist(STORAGE_KEYS2.sites, state.sites);
+      renderToolbar();
+      renderSiteEditors();
+      setStatus("站点已添加");
+    });
+    addRow.append(el.newSiteLabel, el.newSiteUrl, add);
+    if (webAvailable) el.menu.append(addRow, node("div", "ekd-sep"));
+    const paste = button("粘贴内容导入");
+    paste.addEventListener("click", () => void pasteImport());
+    const fillSummary = button("把会话摘要填入网页");
+    fillSummary.addEventListener("click", () => void pickSessionForFill("summary"));
+    const fillDiff = button("把会话 Diff 填入网页");
+    fillDiff.addEventListener("click", () => void pickSessionForFill("diff"));
+    el.menu.append(paste);
+    if (webAvailable) el.menu.append(fillSummary, fillDiff, node("p", "ekd-note", "只填入输入框并读回校验，不发送、不读取网页回复。"));
+    if (webAvailable || windowHost) el.menu.append(node("div", "ekd-sep"), node("p", "ekd-note", "窗口"));
+    const external = button("在系统浏览器打开");
+    external.addEventListener("click", () => {
+      setMenuOpen(false);
+      void openExternal();
+    });
+    if (webAvailable) el.menu.append(external);
+    if (surface === "popout") {
+      const closeWindow = button("关闭窗口");
+      closeWindow.addEventListener("click", () => void closePopout());
+      el.menu.append(closeWindow);
+    } else if (windowHost) {
+      const popout = button("弹出独立窗口");
+      popout.title = "在独立窗口里继续这个规划面板；原右侧面板会关闭，插件不会被停用";
+      popout.addEventListener("click", () => void popOut());
+      el.menu.append(popout);
+    }
+    el.menu.append(node("div", "ekd-sep"), node("p", "ekd-note", "规划线程"));
+    el.historyList = node("div", "ekd-list");
+    el.menu.append(el.historyList);
+    el.menu.append(node("p", "ekd-note", GAPS2.directory));
+    more.append(el.moreBtn, el.menu);
+    bar.append(more);
+    return bar;
+  }
+  function buildWebPane() {
+    const { openPreview, setDraft, flushDrafts, applyChrome } = actions;
+    const pane = node("div", "ekd-view");
+    el.webPane = pane;
+    el.viewport = node("div", "ekd-view");
+    el.viewport.setAttribute("aria-label", "网页内容");
+    el.fallback = node("div", "ekd-fallback");
+    el.fallbackText = node("p", "");
+    const switchToLocal = button("换来源", "ekd-outline");
+    switchToLocal.addEventListener("click", () => actions.setSource("local"));
+    el.fallback.append(node("strong", "", "网页视图不可用"), el.fallbackText, switchToLocal);
+    el.fallback.hidden = true;
+    el.webStatus = node("div", "ekd-status ekd-web-status");
+    el.fillChoice = node("div", "ekd-menu ekd-inline-picker");
+    el.fillChoice.hidden = true;
+    el.fillChoice.dataset.ekdPicker = "fill-choice";
+    el.fillChoice.setAttribute("aria-label", "选择填入方式");
+    el.sessionPicker = node("div", "ekd-menu ekd-inline-picker");
+    el.sessionPicker.hidden = true;
+    el.sessionPicker.dataset.ekdPicker = "session";
+    el.sessionPicker.setAttribute("aria-label", "选择代码会话");
+    el.sessionPickerList = node("div", "ekd-list");
+    el.webDraft = node("div", "ekd-draftbar");
+    el.webDraft.hidden = true;
+    el.webDraftText = node("span", "ekd-grow", "");
+    const resume = button("继续编辑");
+    el.webDraftResume = resume;
+    resume.addEventListener("click", () => openPreview(state.drafts.web, "web"));
+    const clear = button("清空草稿", "ekd-danger");
+    el.webDraftClear = clear;
+    clear.addEventListener("click", () => {
+      setDraft("web", "");
+      flushDrafts();
+      applyChrome();
+    });
+    el.webDraft.append(el.webDraftText, resume, clear);
+    pane.append(el.viewport, el.webStatus, el.fallback, el.webDraft, el.fillChoice, el.sessionPicker);
+    return pane;
+  }
+  function buildPickPane() {
+    const { document } = app;
+    const { applyChrome, openPreview, summarizeToPreview, cancelSummarize } = actions;
+    const pane = node("div", "ekd-view");
+    el.pickPane = pane;
+    const head = node("div", "ekd-bar");
+    head.append(node("strong", "", "提取结果"));
+    el.pickCount = node("span", "ekd-chip", "已选 0 / 0");
+    const spacer = node("span", "ekd-spacer");
+    spacer.style.flex = "1 1 auto";
+    const back = button("返回");
+    back.addEventListener("click", () => {
+      state.pickOpen = false;
+      applyChrome();
+    });
+    head.append(el.pickCount, spacer, back);
+    const filterBar = node("div", "ekd-subbar");
+    const onlyPlan = button("仅选规划内容", "ekd-filter-btn", "只勾选助手回复中的规划正文，跳过提问与寒暄");
+    onlyPlan.addEventListener("click", () => {
+      if (!state.extraction) return;
+      state.selected = selectPlanningIds(state.extraction.messages);
+      renderPicker();
+    });
+    const onlyLatest = button("仅选最新回复", "ekd-filter-btn", "只勾选最后一条助手回复");
+    onlyLatest.addEventListener("click", () => {
+      const list = state.extraction?.messages || [];
+      const lastAssistant = [...list].reverse().find((item) => item.role === "assistant") || list[list.length - 1];
+      state.selected = lastAssistant ? /* @__PURE__ */ new Set([lastAssistant.id]) : /* @__PURE__ */ new Set();
+      renderPicker();
+    });
+    const selectAll = button("全选", "ekd-filter-btn");
+    selectAll.addEventListener("click", () => {
+      state.selected = new Set((state.extraction?.messages || []).map((item) => item.id));
+      renderPicker();
+    });
+    const clearAll = button("清空", "ekd-filter-btn");
+    clearAll.addEventListener("click", () => {
+      state.selected = /* @__PURE__ */ new Set();
+      renderPicker();
+    });
+    filterBar.append(onlyPlan, onlyLatest, selectAll, clearAll);
+    const actionBar = node("div", "ekd-subbar");
+    el.pickSummarizeModel = document.createElement("select");
+    el.pickSummarizeModel.setAttribute("aria-label", "归纳模型");
+    el.pickSummarizeModel.title = "选择用于归纳提炼规划内容的模型（可选功能）";
+    el.pickSummarizeModel.addEventListener("change", () => {
+      state.summarize.model = el.pickSummarizeModel.value;
+    });
+    const actionSpacer = node("span", "ekd-spacer");
+    actionSpacer.style.flex = "1 1 auto";
+    el.pickGo = button("直接交接所选", "ekd-outline", "不经过模型归纳，直接将所选去噪内容带入交接预览");
+    el.pickGo.addEventListener("click", () => {
+      const rawText = selectedHandoffText();
+      if (!rawText) return;
+      openPreview(rawText, "web", { rawText, variant: "raw", site: state.extraction?.site || "" });
+    });
+    el.pickSummarizeBtn = button("模型归纳后交接", "ekd-primary", "用所选模型把勾选内容提炼为结构化规划后再进入交接预览");
+    el.pickSummarizeBtn.addEventListener("click", () => {
+      const rawText = selectedHandoffText();
+      if (!rawText) return;
+      void summarizeToPreview(rawText, { site: state.extraction?.site || "", fallbackToPicker: false });
+    });
+    el.pickCancelSummarizeBtn = button("取消归纳", "ekd-danger");
+    el.pickCancelSummarizeBtn.hidden = true;
+    el.pickCancelSummarizeBtn.addEventListener("click", () => void cancelSummarize());
+    actionBar.append(el.pickSummarizeModel, actionSpacer, el.pickGo, el.pickSummarizeBtn, el.pickCancelSummarizeBtn);
+    const scroll = node("div", "ekd-scroll");
+    el.pickNotice = node("p", "ekd-note");
+    el.pickList = node("div", "ekd-list");
+    scroll.append(el.pickNotice, el.pickList);
+    pane.append(head, filterBar, actionBar, scroll);
+    return pane;
+  }
+  return { extract, selectedMessages, selectedHandoffText, loadSessions, resetFillUi, pickSessionForFill, renderSessionPicker, prepareFill, renderFillChoice, writeFill, pasteImport, renderToolbar, renderSiteEditors, renderSummarizeSelect, renderPicker, updatePickCount, siteChips, buildBar, buildWebPane, buildPickPane };
+}
 
+// plugins/planner-src/src/ui/dom.js
+function nearBottom(element) {
+  if (!element) return true;
+  return element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+}
+function clockText(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+}
+function createDom(getDocument) {
+  function node(tag, className = "", text = "") {
+    const element = getDocument().createElement(tag);
+    if (className) element.className = className;
+    if (text) element.textContent = text;
+    return element;
+  }
+  function icon(name) {
+    const paths = {
+      back: "M10 5l-5 5 5 5M5 10h9",
+      reload: "M4 8a6 6 0 1 1 2 4.4M4 4v4h4",
+      more: "M4 4h8M4 8h8M4 12h8",
+      extract: "M7 3h4l3 3v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M8 3v3h3",
+      close: "M4 4l8 8M12 4l-8 8",
+      send: "M3 8h9M8 4l4 4-4 4",
+      stop: "M5 5h6v6H5z",
+      check: "M3 8l3 3 5-6",
+      plus: "M8 4v8M4 8h8",
+      copy: "M5 5h6v7H5zM3 3h6v2"
+    };
+    const svg = getDocument().createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const path = getDocument().createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", paths[name] || paths.more);
+    svg.append(path);
+    return svg;
+  }
+  function button(label, className = "", title = "") {
+    const element = node("button", className);
+    element.type = "button";
+    element.textContent = label;
+    if (title) element.title = title;
+    return element;
+  }
+  function iconButton(name, label) {
+    const element = button("", "ekd-icon");
+    element.setAttribute("aria-label", label);
+    element.title = label;
+    element.append(icon(name));
+    return element;
+  }
+  function field(label, control) {
+    const wrapper = node("label", "ekd-field");
+    wrapper.append(node("span", "", label), control);
+    return wrapper;
+  }
+  function appendPlanInline(element, text) {
+    const inline = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+    let index = 0;
+    for (const match of text.matchAll(inline)) {
+      element.append(getDocument().createTextNode(text.slice(index, match.index)));
+      const code = match[0][0] === "`";
+      element.append(node(code ? "code" : "strong", "", match[0].slice(code ? 1 : 2, code ? -1 : -2)));
+      index = match.index + match[0].length;
+    }
+    element.append(getDocument().createTextNode(text.slice(index)));
+  }
+  function planBlockView(block, onCode) {
+    if (block.type === "code") {
+      const pre = node("pre", "ekd-code");
+      pre.append(node("code", "", block.code));
+      const send = button("交接此段");
+      send.addEventListener("click", () => onCode(block.code));
+      pre.append(send);
+      return pre;
+    }
+    if (block.type === "table") {
+      const frame = node("div", "ekd-plan-table");
+      frame.tabIndex = 0;
+      frame.setAttribute("aria-label", "规划表格");
+      const table = node("table");
+      const header = node("thead");
+      const body = node("tbody");
+      const appendRow = (parent, tag, cells) => {
+        const row = node("tr");
+        for (const text of cells) {
+          const cell = node(tag);
+          if (tag === "th") cell.scope = "col";
+          appendPlanInline(cell, text);
+          row.append(cell);
+        }
+        parent.append(row);
+      };
+      appendRow(header, "th", block.header);
+      for (const row of block.rows) appendRow(body, "td", row);
+      table.append(header, body);
+      frame.append(table);
+      return frame;
+    }
+    if (block.type === "list") {
+      const lists = node("div", "ekd-plan-lists");
+      const stack = [];
+      for (const item of block.items) {
+        while (stack.length && stack.at(-1).indent > item.indent) stack.pop();
+        let level = stack.at(-1);
+        if (level?.indent === item.indent && level.ordered !== Boolean(item.order)) {
+          stack.pop();
+          level = stack.at(-1);
+        }
+        if (!level || level.indent < item.indent) {
+          const list = node(item.order ? "ol" : "ul");
+          if (item.order) list.start = item.order;
+          (level?.last || lists).append(list);
+          level = { indent: item.indent, ordered: Boolean(item.order), list, last: null };
+          stack.push(level);
+        }
+        const entry = node("li");
+        if (item.order) entry.value = item.order;
+        appendPlanInline(entry, item.text);
+        level.list.append(entry);
+        level.last = entry;
+      }
+      return lists;
+    }
+    const element = node(block.type === "heading" ? "h" + Math.min(6, block.level + 1) : "p");
+    appendPlanInline(element, block.text);
+    return element;
+  }
+  return { node, button, iconButton, field, planBlockView };
+}
+function shouldCloseMenuOnInteraction(event, menu, moreBtn) {
+  if (!menu || menu.hidden) return false;
+  if (event?.type === "keydown") return event.key === "Escape";
+  if (event?.type !== "pointerdown" && event?.type !== "focusin") return false;
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+  if (path.length) return !path.includes(menu) && !(moreBtn && path.includes(moreBtn));
+  const target = event.target;
+  if (!target) return false;
+  if (typeof menu.contains === "function" && menu.contains(target)) return false;
+  if (moreBtn && typeof moreBtn.contains === "function" && moreBtn.contains(target)) return false;
+  return true;
+}
+
+// plugins/planner-src/src/ui/local-pane.js
+function createLocalPane(app) {
+  const { el, state, node, button, surface, planBlockView, pluginId, iconButton } = app;
+  const { actions: panelActions } = app;
+  let renderedThread = null;
+  let modelChoices = null;
+  let threadFooter = null;
+  const messageViews = /* @__PURE__ */ new Map();
   function renderThread() {
+    const { document } = app;
+    const { retryLocal, renderScope } = panelActions;
+    renderScope();
     if (!el.threadList) return;
     const stickToBottom = el.threadScroll && nearBottom(el.threadScroll);
     const thread = state.local.thread;
@@ -3106,13 +2368,13 @@ export async function activate(ctx) {
       el.threadList.append(threadFooter);
       if (!thread) {
         const empty = node("div", "ekd-empty");
-        empty.append(node("strong", "", "开始一次本地规划"), node("span", "", "交接到 Code 时可以创建会话。"));
+        empty.append(node("strong", "", "从一个目标开始"), node("span", "", "在下方写下想解决的问题和希望达成的结果。"));
         threadFooter.append(empty);
       }
     }
     if (thread) {
       const messages = thread.messages || [];
-      const ids = new Set(messages.map(item => item.id));
+      const ids = new Set(messages.map((item) => item.id));
       for (const [id, view] of messageViews) {
         if (ids.has(id)) continue;
         view.wrapper.remove();
@@ -3131,49 +2393,54 @@ export async function activate(ctx) {
       }
       const approval = thread.approval;
       const error = thread.error || "";
-      const canContinue = thread.canContinue || ["quota", "error", "truncated"].includes(thread.status);
+      const canContinue = threadCanContinue(thread);
       const footerKey = JSON.stringify([approval?.id, error, canContinue, thread.status]);
       if (threadFooter.dataset.revisionKey !== footerKey) {
         threadFooter.dataset.revisionKey = footerKey;
         threadFooter.replaceChildren();
         if (approval) threadFooter.append(approvalCard(approval));
         if (error) {
-          const wrap = node("div", "ekd-msg");
-          wrap.append(node("div", thread.status === "truncated" ? "ekd-status" : "ekd-status is-error", error));
-          if (canContinue) {
-            const retry = button(thread.status === "truncated" ? "从截断处继续" : thread.status === "quota" ? "解除等待后继续" : "继续生成");
-            retry.classList.add("ekd-retry");
-            retry.addEventListener("click", () => void retryLocal());
-            wrap.append(retry);
-          }
-          threadFooter.append(wrap);
+          const banner = node("div", thread.status === "truncated" ? "ekd-status" : "ekd-status is-error", error);
+          banner.setAttribute("role", "status");
+          threadFooter.append(banner);
+        }
+        if (canContinue) {
+          const retry2 = button(thread.status === "truncated" ? "从截断处继续" : thread.status === "quota" ? "解除等待后继续" : "继续生成");
+          retry2.classList.add("ekd-retry");
+          retry2.addEventListener("click", () => void retryLocal());
+          const row = node("div", "ekd-row");
+          row.append(retry2);
+          threadFooter.append(row);
         }
       }
       const retry = threadFooter.querySelector(".ekd-retry");
-      if (retry) retry.disabled = state.local.busy || state.local.sending || state.local.configuring;
+      if (retry) retry.disabled = localRunLocked(state.local);
     }
     const status = thread?.status || "";
     if (el.runStatus) {
-      el.runStatus.textContent = status === "running" ? "生成中…" : status === "quota" ? "等待额度恢复" : status === "truncated" ? "输出已截断" : status === "error" ? "上次未完成" : status === "stopped" ? "已停止" : "";
+      el.runStatus.textContent = status === "running" ? "生成中…" : status === "quota" ? "等待额度恢复" : status === "truncated" ? "输出已截断" : status === "error" ? "上次未完成" : status === "stopped" ? "已停止" : state.local.operation === "send" ? "准备生成…" : "";
       el.runStatus.hidden = !el.runStatus.textContent;
     }
-    if (el.stopBtn) el.stopBtn.hidden = status !== "running";
+    if (el.stopBtn) {
+      el.stopBtn.hidden = status !== "running";
+      el.stopBtn.disabled = state.local.stopping;
+    }
     if (el.sendBtn) {
-      el.sendBtn.disabled = state.local.sending || state.local.configuring || state.local.busy || status === "running" || status === "quota";
-      el.sendBtn.textContent = state.local.sending ? "发送中…" : "发送";
+      el.sendBtn.disabled = localRunLocked(state.local) || status === "quota";
+      el.sendBtn.textContent = state.local.operation === "send" ? "发送中…" : "发送";
     }
     if (el.threadTitle) el.threadTitle.textContent = thread?.title || "新规划";
-    if (el.newThread) el.newThread.disabled = state.local.sending || state.local.configuring || state.local.busy || status === "running";
+    if (el.newThread) el.newThread.disabled = localRunLocked(state.local);
     if (el.workspace) {
       const workspace = thread?.workspace || "";
       el.workspace.textContent = workspace || (surface === "popout" ? "首轮使用弹出时的项目目录" : "首轮使用当前项目目录");
       el.workspace.title = workspace;
     }
-    const locked = state.local.sending || state.local.configuring || state.local.busy || status === "quota";
+    const locked = localRunLocked(state.local) || status === "quota";
     if (el.modelSelect) {
       const models = state.local.models;
       const saved = state.local.model;
-      const missing = saved && !models.some(model => model.id === saved) ? saved : "";
+      const missing = saved && !models.some((model) => model.id === saved) ? saved : "";
       if (!modelChoices || modelChoices.list !== models || modelChoices.missing !== missing) {
         modelChoices = { list: models, missing };
         const choices = missing ? [...models, { id: saved, name: saved + "（目录未列出）" }] : models;
@@ -3202,8 +2469,9 @@ export async function activate(ctx) {
       el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
     }
   }
-
   function messageView(message) {
+    const { document, navigator, window } = app;
+    const { openPreview } = panelActions;
     const mine = message.role === "user";
     const wrapper = node("article", "ekd-msg" + (mine ? " is-mine" : ""));
     wrapper.dataset.messageId = message.id;
@@ -3228,7 +2496,8 @@ export async function activate(ctx) {
     const pick = button("选择交接");
     let current = null;
     let rendered = [];
-    const handoffMessage = item => openPreview(buildHandoffText([item], new Set([item.id]), { sessionTitle: state.local.thread?.title }), "local");
+    const markdown = createPlanMarkdownCache();
+    const handoffMessage = (item) => openPreview(buildHandoffText([item], /* @__PURE__ */ new Set([item.id]), { sessionTitle: state.local.thread?.title }), "local");
     copy.addEventListener("click", async () => {
       try {
         if (!navigator.clipboard) throw new Error("当前宿主没有剪贴板接口");
@@ -3237,7 +2506,9 @@ export async function activate(ctx) {
       } catch {
         copy.textContent = "复制失败";
       }
-      window.setTimeout(() => { copy.textContent = "复制"; }, 1600);
+      window.setTimeout(() => {
+        copy.textContent = "复制";
+      }, 1600);
     });
     pick.addEventListener("click", () => handoffMessage(current));
     actions.append(copy, pick);
@@ -3249,7 +2520,7 @@ export async function activate(ctx) {
         current = next;
         const thinking = Boolean(next.reasoning && !next.tool);
         details.toggleAttribute("data-streaming", thinking && streaming);
-        if (!previous || previous.reasoning !== next.reasoning || previous.tool !== next.tool || (next.tool && previous.text !== next.text)) {
+        if (!previous || previous.reasoning !== next.reasoning || previous.tool !== next.tool || next.tool && previous.text !== next.text) {
           details.hidden = !next.reasoning && !next.tool;
           details.toggleAttribute("data-ekdp-thinking", thinking);
           reasoning.toggleAttribute("data-ekdp-thinking-body", thinking);
@@ -3266,27 +2537,28 @@ export async function activate(ctx) {
           content.textContent = next.text || "";
           return;
         }
-        const blocks = parsePlanMarkdown(next.text || "");
-        const updated = [];
-        for (const [index, block] of blocks.entries()) {
+        const { blocks, retained } = markdown.update(next.text || "");
+        const updated = rendered.slice(0, retained);
+        for (let index = retained; index < blocks.length; index++) {
+          const block = blocks[index];
           const key = JSON.stringify(block);
           const cached = rendered[index];
           if (key === cached?.key) {
             updated.push(cached);
             continue;
           }
-          const view = planBlockView(block, code => handoffMessage({ ...current, text: code, label: "代码段" }));
+          const view = planBlockView(block, (code) => handoffMessage({ ...current, text: code, label: "代码段" }));
           content.insertBefore(view, cached?.view || null);
           cached?.view.remove();
           updated.push({ key, view });
         }
         for (const entry of rendered.slice(updated.length)) entry.view.remove();
         rendered = updated;
-      },
+      }
     };
   }
-
   function approvalCard(approval) {
+    const { approveLocal } = panelActions;
     const card = node("div", "ekd-msg");
     card.append(node("strong", "", "需要审批：" + (approval.title || "工具写入")));
     if (state.local.thread?.workspace) card.append(node("div", "ekd-workspace", "工作目录 · " + state.local.thread.workspace));
@@ -3300,8 +2572,9 @@ export async function activate(ctx) {
     card.append(row);
     return card;
   }
-
   function renderHistory() {
+    const { document } = app;
+    const { renameThread, openThread, deleteThread } = panelActions;
     if (!el.historyList) return;
     el.historyList.replaceChildren();
     if (!state.local.threads.length) {
@@ -3324,7 +2597,7 @@ export async function activate(ctx) {
         input.addEventListener("input", () => {
           state.local.renameDraft = input.value;
         });
-        input.addEventListener("keydown", event => {
+        input.addEventListener("keydown", (event) => {
           if (event.key === "Enter") {
             event.preventDefault();
             void renameThread(thread.id, input.value);
@@ -3376,7 +2649,7 @@ export async function activate(ctx) {
     if (totalThreads > 12) {
       const toggle = button(
         state.local.showAllThreads ? "收起多余记录（仅显示前 12 条）" : `显示全部 ${totalThreads} 条`,
-        "ekd-grow",
+        "ekd-grow"
       );
       toggle.addEventListener("click", () => {
         state.local.showAllThreads = !state.local.showAllThreads;
@@ -3387,424 +2660,17 @@ export async function activate(ctx) {
       el.historyList.append(moreRow);
     }
   }
-
   function startRename(thread) {
     state.local.renamingId = thread.id;
     state.local.renameDraft = String(thread.title || "");
     state.local.confirmingDelete = "";
     renderHistory();
   }
-
   function cancelRename() {
     state.local.renamingId = "";
     state.local.renameDraft = "";
     renderHistory();
   }
-
-  function renderSummarizeSelect(selectNode) {
-    if (!selectNode) return;
-    selectNode.replaceChildren();
-    const list = state.local.models;
-    if (!list.length) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "无可用归纳模型";
-      selectNode.append(opt);
-      selectNode.disabled = true;
-      return;
-    }
-    for (const model of list) {
-      const opt = document.createElement("option");
-      opt.value = model.id;
-      opt.textContent = model.name;
-      selectNode.append(opt);
-    }
-    const wanted = state.summarize.model || state.local.model || list[0]?.id || "";
-    state.summarize.model = wanted;
-    selectNode.value = wanted;
-    selectNode.disabled = state.summarize.busy;
-  }
-
-  function renderPicker() {
-    const extraction = state.extraction;
-    if (!el.pickList) return;
-    el.pickList.replaceChildren();
-    el.pickNotice.textContent = extraction?.notice || "";
-    renderSummarizeSelect(el.pickSummarizeModel);
-    if (!extraction) {
-      updatePickCount();
-      return;
-    }
-    for (const message of extraction.messages) {
-      const label = document.createElement("label");
-      label.className = "ekd-check";
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.checked = state.selected.has(message.id);
-      box.addEventListener("change", () => {
-        if (box.checked) state.selected.add(message.id);
-        else state.selected.delete(message.id);
-        updatePickCount();
-      });
-      const body = node("span", "");
-      const roleTag = isPlanningMessage(message) && message.role === "assistant"
-        ? (message.label || "助手") + " · 规划内容"
-        : (message.label || "");
-      body.append(node("strong", "", roleTag), document.createTextNode("\n"), node("span", "", message.text.slice(0, 300)));
-      label.append(box, body);
-      el.pickList.append(label);
-    }
-    if (extraction.truncated) el.pickList.append(node("p", "ekd-note", "内容过长，已按上限截断。"));
-    updatePickCount();
-  }
-
-  function updatePickCount() {
-    if (!el.pickCount) return;
-    const total = state.extraction?.messages.length || 0;
-    const empty = state.selected.size === 0;
-    el.pickCount.textContent = "已选 " + state.selected.size + " / " + total;
-    if (el.pickGo) el.pickGo.disabled = empty || state.summarize.busy;
-    if (el.pickSummarizeBtn) {
-      el.pickSummarizeBtn.hidden = state.summarize.busy;
-      el.pickSummarizeBtn.disabled = empty || !state.local.models.length;
-    }
-    if (el.pickCancelSummarizeBtn) {
-      el.pickCancelSummarizeBtn.hidden = !state.summarize.busy;
-    }
-  }
-
-  function renderPreviewModels(selectedModel, list = state.handoffModels) {
-    if (!el.previewModel) return;
-    el.previewModel.replaceChildren();
-    const fallback = document.createElement("option");
-    fallback.value = "";
-    fallback.textContent = "默认（跟随官方客户端）";
-    el.previewModel.append(fallback);
-    for (const model of list) {
-      const option = document.createElement("option");
-      option.value = model.id;
-      option.textContent = model.name;
-      el.previewModel.append(option);
-    }
-    if (selectedModel && !list.some(model => model.id === selectedModel)) {
-      const option = document.createElement("option");
-      option.value = selectedModel;
-      option.textContent = selectedModel;
-      el.previewModel.append(option);
-    }
-    el.previewModel.value = selectedModel || "";
-  }
-
-  function renderPreviewStructure(preview, options = {}) {
-    if (!preview || !el.previewPane) return;
-    // keepText leaves the textarea value alone, so an async model refresh cannot
-    // move the caret away from whatever the user is typing.
-    if (el.previewText && !options.keepText) el.previewText.value = preview.text;
-    if (el.previewMode) {
-      const inherit = el.previewInheritOption;
-      inherit.disabled = !preview.target;
-      inherit.hidden = !preview.target;
-      el.previewMode.value = preview.mode;
-    }
-    if (el.previewTarget) el.previewTarget.value = preview.target;
-    if (el.previewCwd) el.previewCwd.value = preview.cwd;
-    if (el.previewTitle) el.previewTitle.value = preview.title;
-    renderPreviewModels(preview.model, state.handoffModels);
-    if (el.previewVariantBar) {
-      const isWeb = preview.from === "web";
-      el.previewVariantBar.hidden = !isWeb;
-      if (isWeb) {
-        renderSummarizeSelect(el.previewSummarizeModel);
-        const hasBoth = Boolean(preview.summarizedText && preview.rawText);
-        if (el.previewVariantLabel) {
-          el.previewVariantLabel.textContent = hasBoth
-            ? (preview.variant === "summary" ? "当前：模型归纳版" : "当前：直接提取原文")
-            : "当前：直接提取 / 粘贴原文";
-        }
-        if (el.previewToggleVariantBtn) {
-          el.previewToggleVariantBtn.hidden = !hasBoth;
-          el.previewToggleVariantBtn.disabled = state.summarize.busy || Boolean(preview.committing);
-          el.previewToggleVariantBtn.textContent = preview.variant === "summary" ? "切回提取原文" : "切回模型归纳版";
-        }
-        if (el.previewRunSummarizeBtn) {
-          el.previewRunSummarizeBtn.hidden = state.summarize.busy;
-          el.previewRunSummarizeBtn.disabled = Boolean(preview.committing) || !state.local.models.length;
-          el.previewRunSummarizeBtn.textContent = hasBoth ? "重新归纳" : "用模型归纳规划";
-        }
-        if (el.previewCancelSummarizeBtn) {
-          el.previewCancelSummarizeBtn.hidden = !state.summarize.busy;
-        }
-      }
-    }
-  }
-
-  function renderPreview() {
-    const preview = state.preview;
-    if (!preview || !el.previewPane) return;
-    renderPreviewStructure(preview);
-    syncPreviewControls(preview);
-    scheduleSync();
-  }
-
-  /**
-   * Re-renders only what a keystroke can change. Rewriting the textarea's value
-   * on every input would move the caret to the end mid-sentence, so the value is
-   * written by renderPreviewStructure and left alone while the user types.
-   */
-  function syncPreviewControls(preview) {
-    if (!preview || !el.previewPane) return;
-    // The textarea owns its own value while the user types; only the structural
-    // render writes it.
-    const existing = Boolean(preview.target);
-    const locked = Boolean(preview.committing);
-    const summarizing = Boolean(state.summarize.busy);
-    if (el.previewNewFields) el.previewNewFields.hidden = existing;
-    if (el.previewExistingNote) el.previewExistingNote.hidden = !existing;
-    if (el.previewText) el.previewText.disabled = locked || summarizing;
-    if (el.previewTarget) el.previewTarget.disabled = locked;
-    if (el.previewMode) el.previewMode.disabled = locked;
-    if (el.previewCwd) el.previewCwd.disabled = locked;
-    if (el.previewTitle) el.previewTitle.disabled = locked;
-    if (el.previewModel) el.previewModel.disabled = existing || locked;
-    const currentValues = previewValues() || preview;
-    const validConfirmed = preview.confirmed && preview.confirmedPayload && sameHandoffPayload(preview.confirmedPayload, handoffInput(currentValues))
-      ? preview.confirmed
-      : null;
-    if (el.previewConfirm) {
-      el.previewConfirm.hidden = Boolean(state.committed);
-      el.previewConfirm.disabled = Boolean(preview.busy || preview.committing || summarizing || state.committed);
-      el.previewConfirm.textContent = preview.busy ? "预览中…" : "预览";
-    }
-    if (el.previewCommit) {
-      el.previewCommit.hidden = !validConfirmed;
-      el.previewCommit.disabled = Boolean(preview.committing || summarizing) || !validConfirmed;
-      el.previewCommit.textContent = preview.committing ? "交接中…" : validConfirmed?.newSession ? "创建会话并交接" : "交接到已有会话";
-    }
-    if (el.previewSummary) {
-      el.previewSummary.hidden = !validConfirmed;
-      el.previewSummary.textContent = validConfirmed
-        ? "将写入：" + (validConfirmed.newSession ? "新会话" : "会话 " + validConfirmed.targetId) + " · 模式 " + (validConfirmed.mode === "inherit" ? "保留会话模式" : validConfirmed.mode) + " · " + validConfirmed.bytes + " 字节"
-        : "";
-    }
-    if (el.previewError) {
-      el.previewError.hidden = !preview.error;
-      el.previewError.textContent = preview.error || "";
-    }
-    if (el.previewResult) {
-      el.previewResult.hidden = !state.committed;
-      if (state.committed) {
-        el.previewResultText.textContent = "已交接，会话 ID：" + state.committed.sessionId + (state.committed.created ? "（新建）" : "（已有会话）");
-      }
-    }
-  }
-
-  // --- skeleton ------------------------------------------------------------
-  function siteChips() {
-    const wrap = node("div", "ekd-sites");
-    wrap.setAttribute("role", "group");
-    wrap.setAttribute("aria-label", "站点快切");
-    return wrap;
-  }
-
-  function buildBar() {
-    const bar = node("div", "ekd-bar");
-    bar.setAttribute("role", "toolbar");
-    bar.setAttribute("aria-label", "规划工具条");
-
-    const sourceGroup = node("div", "ekd-src");
-    sourceGroup.setAttribute("role", "group");
-    sourceGroup.setAttribute("aria-label", "规划来源");
-    el.sourceButtons = {};
-    for (const [id, label] of [["web", "网页"], ["local", "本地"]]) {
-      if (id === "web" && !webAvailable) continue;
-      const item = button(label);
-      item.setAttribute("aria-pressed", String(state.source === id));
-      item.addEventListener("click", () => setSource(id));
-      el.sourceButtons[id] = item;
-      sourceGroup.append(item);
-    }
-    bar.append(sourceGroup);
-
-    const webTools = node("div", "ekd-tools");
-    el.webTools = webTools;
-    el.backBtn = iconButton("back", "后退");
-    el.backBtn.addEventListener("click", () => void pageAction("back", "后退"));
-    el.reloadBtn = iconButton("reload", "刷新");
-    el.reloadBtn.addEventListener("click", () => void pageAction("reload", "刷新"));
-    el.siteChips = siteChips();
-    el.extractBtn = button("直接提取", "ekd-outline", "按站点去噪提取页面对话，勾选后直接交接（不经模型归纳）");
-    el.extractBtn.addEventListener("click", () => void extract({ summarize: false }));
-    el.summarizeExtractBtn = button("模型归纳", "ekd-primary", "提取页面对话并由模型归纳提炼规划方案（可选项）");
-    el.summarizeExtractBtn.addEventListener("click", () => void extract({ summarize: true }));
-    el.cancelSummarizeBtn = button("取消归纳", "ekd-danger", "取消正在进行的模型归纳");
-    el.cancelSummarizeBtn.hidden = true;
-    el.cancelSummarizeBtn.addEventListener("click", () => void cancelSummarize());
-    webTools.append(el.backBtn, el.reloadBtn, el.siteChips, el.extractBtn, el.summarizeExtractBtn, el.cancelSummarizeBtn);
-    bar.append(webTools);
-
-    const localTools = node("div", "ekd-tools");
-    el.localTools = localTools;
-    el.threadTitle = node("span", "ekd-chip", "新规划");
-    const newThread = button("新建规划");
-    el.newThread = newThread;
-    newThread.addEventListener("click", () => {
-      if (state.local.sending || state.local.configuring || state.local.busy || state.local.thread?.status === "running") return;
-      state.local.selectionGeneration++;
-      subscribeThread(null);
-      state.local.thread = null;
-      state.local.busy = false;
-      state.local.settingsDirty = false;
-      state.local.sourceSessionId = ctx.activeSessionId?.() || "";
-      renderThread();
-      setStatus("");
-      el.draft.focus();
-    });
-    localTools.append(el.threadTitle, newThread);
-    bar.append(localTools);
-
-    const more = node("div", "ekd-more");
-    el.moreBtn = iconButton("more", "更多");
-    el.moreBtn.setAttribute("aria-haspopup", "true");
-    el.moreBtn.setAttribute("aria-expanded", "false");
-    el.menu = node("div", "ekd-menu");
-    el.menu.hidden = true;
-    el.menu.setAttribute("role", "menu");
-    el.moreBtn.addEventListener("click", event => {
-      event.stopPropagation();
-      const open = el.menu.hidden;
-      setMenuOpen(open);
-      if (open) {
-        renderHistory();
-        void loadThreads();
-        if (webAvailable) {
-          renderSiteEditors();
-          el.address.value = state.viewUrl || state.lastWebUrl || "";
-          el.address.focus();
-          void refreshCurrentUrl();
-        }
-      }
-      scheduleSync();
-    });
-    el.menu.addEventListener("click", event => event.stopPropagation());
-
-    const addressLabel = document.createElement("label");
-    addressLabel.append(node("span", "", "地址（仅 http/https）"));
-    el.address = document.createElement("input");
-    el.address.type = "url";
-    el.address.placeholder = "https://";
-    el.address.setAttribute("inputmode", "url");
-    el.address.addEventListener("keydown", event => {
-      if (event.key !== "Enter") return;
-      event.preventDefault();
-      setMenuOpen(false);
-      void navigate(el.address.value);
-    });
-    const go = button("打开");
-    go.addEventListener("click", () => {
-      setMenuOpen(false);
-      void navigate(el.address.value);
-    });
-    const addressRow = node("div", "ekd-row");
-    addressRow.append(el.address, go);
-    addressLabel.append(addressRow);
-    if (webAvailable) el.menu.append(addressLabel, node("div", "ekd-sep"), node("p", "ekd-note", "常用站点"));
-    el.siteEditorList = node("div", "ekd-list");
-    if (webAvailable) el.menu.append(el.siteEditorList);
-    const addRow = node("div", "ekd-row");
-    el.newSiteLabel = document.createElement("input");
-    el.newSiteLabel.placeholder = "名称";
-    el.newSiteLabel.setAttribute("aria-label", "站点名称");
-    el.newSiteUrl = document.createElement("input");
-    el.newSiteUrl.placeholder = "https://";
-    el.newSiteUrl.setAttribute("aria-label", "站点地址");
-    el.newSiteUrl.setAttribute("inputmode", "url");
-    const add = iconButton("plus", "添加站点");
-    add.addEventListener("click", () => {
-      const result = addSite(state.sites, { label: el.newSiteLabel.value, url: el.newSiteUrl.value });
-      if (!result.ok) {
-        setStatus(result.error, true);
-        return;
-      }
-      state.sites = result.sites;
-      el.newSiteLabel.value = "";
-      el.newSiteUrl.value = "";
-      void persist(STORAGE_KEYS.sites, state.sites);
-      renderToolbar();
-      renderSiteEditors();
-      setStatus("站点已添加");
-    });
-    addRow.append(el.newSiteLabel, el.newSiteUrl, add);
-    if (webAvailable) el.menu.append(addRow, node("div", "ekd-sep"));
-    const paste = button("粘贴内容导入");
-    paste.addEventListener("click", () => void pasteImport());
-    const fillSummary = button("把会话摘要填入网页");
-    fillSummary.addEventListener("click", () => void pickSessionForFill("summary"));
-    const fillDiff = button("把会话 Diff 填入网页");
-    fillDiff.addEventListener("click", () => void pickSessionForFill("diff"));
-    el.menu.append(paste);
-    if (webAvailable) el.menu.append(fillSummary, fillDiff, node("p", "ekd-note", "只填入输入框并读回校验，不发送、不读取网页回复。"));
-    if (webAvailable || windowHost) el.menu.append(node("div", "ekd-sep"), node("p", "ekd-note", "窗口"));
-    const external = button("在系统浏览器打开");
-    external.addEventListener("click", () => {
-      setMenuOpen(false);
-      void openExternal();
-    });
-    if (webAvailable) el.menu.append(external);
-    if (surface === "popout") {
-      const closeWindow = button("关闭窗口");
-      closeWindow.addEventListener("click", () => void closePopout());
-      el.menu.append(closeWindow);
-    } else if (windowHost) {
-      const popout = button("弹出独立窗口");
-      popout.title = "在独立窗口里继续这个规划面板；原右侧面板会关闭，插件不会被停用";
-      popout.addEventListener("click", () => void popOut());
-      el.menu.append(popout);
-    }
-    el.menu.append(node("div", "ekd-sep"), node("p", "ekd-note", "规划线程"));
-    el.historyList = node("div", "ekd-list");
-    el.menu.append(el.historyList);
-    el.menu.append(node("p", "ekd-note", GAPS.directory));
-    more.append(el.moreBtn, el.menu);
-    bar.append(more);
-    return bar;
-  }
-
-  function buildWebPane() {
-    const pane = node("div", "ekd-view");
-    el.webPane = pane;
-    el.viewport = node("div", "ekd-view");
-    el.viewport.setAttribute("aria-label", "网页内容");
-    el.fallback = node("div", "ekd-fallback");
-    el.fallbackText = node("p", "");
-    const hint = node("p", "", "登录风险：Google 账号可能拒绝在内嵌页面登录；claude.ai 与 chatgpt.com 可能出现人机验证。人机验证只能在可见网页里由你本人完成，本插件不做任何绕过。");
-    el.fallback.append(node("strong", "", "网页视图不可用"), el.fallbackText, hint);
-    el.fallback.hidden = true;
-    el.webStatus = node("div", "ekd-status ekd-web-status");
-    el.fillChoice = node("div", "ekd-menu ekd-inline-picker");
-    el.fillChoice.hidden = true;
-    el.fillChoice.dataset.ekdPicker = "fill-choice";
-    el.fillChoice.setAttribute("aria-label", "选择填入方式");
-    el.sessionPicker = node("div", "ekd-menu ekd-inline-picker");
-    el.sessionPicker.hidden = true;
-    el.sessionPicker.dataset.ekdPicker = "session";
-    el.sessionPicker.setAttribute("aria-label", "选择代码会话");
-    el.sessionPickerList = node("div", "ekd-list");
-    el.webDraft = node("div", "ekd-draftbar");
-    el.webDraft.hidden = true;
-    el.webDraftText = node("span", "ekd-grow", "");
-    const resume = button("继续编辑");
-    resume.addEventListener("click", () => openPreview(state.drafts.web, "web"));
-    const clear = button("清空草稿", "ekd-danger");
-    clear.addEventListener("click", () => {
-      setDraft("web", "");
-      void persist(STORAGE_KEYS.drafts, state.drafts);
-      renderPreview();
-    });
-    el.webDraft.append(el.webDraftText, resume, clear);
-    pane.append(el.viewport, el.webStatus, el.fallback, el.webDraft, el.fillChoice, el.sessionPicker);
-    return pane;
-  }
-
   function buildLocalPane() {
     const pane = node("div", "ekd-view");
     el.localPane = pane;
@@ -3816,8 +2682,9 @@ export async function activate(ctx) {
     pane.append(el.threadScroll);
     return pane;
   }
-
   function buildComposer() {
+    const { document } = app;
+    const { setDraft, queueDrafts, sendLocal, changePlannerSettings, stopLocal } = panelActions;
     const composer = node("div", "ekd-composer");
     el.composer = composer;
     el.draft = document.createElement("textarea");
@@ -3829,8 +2696,8 @@ export async function activate(ctx) {
       setDraft("local", el.draft.value);
       queueDrafts();
     });
-    el.draft.addEventListener("keydown", event => {
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    el.draft.addEventListener("keydown", (event) => {
+      if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === "Enter") {
         event.preventDefault();
         void sendLocal();
       }
@@ -3844,6 +2711,7 @@ export async function activate(ctx) {
     el.modelSelect = document.createElement("select");
     el.modelSelect.setAttribute("aria-label", "规划模型");
     el.modelSelect.addEventListener("change", () => {
+      if (localRunLocked(state.local)) return;
       state.local.model = el.modelSelect.value;
       void changePlannerSettings();
     });
@@ -3857,6 +2725,7 @@ export async function activate(ctx) {
       el.presetSelect.append(option);
     }
     el.presetSelect.addEventListener("change", () => {
+      if (localRunLocked(state.local)) return;
       state.local.preset = el.presetSelect.value;
       void changePlannerSettings();
     });
@@ -3867,7 +2736,6 @@ export async function activate(ctx) {
     el.sendBtn.addEventListener("click", () => void sendLocal());
     foot.append(el.modelSelect, el.presetSelect, el.runStatus, node("span", "ekd-spacer"), el.stopBtn, el.sendBtn);
     composer.append(foot);
-
     el.customRow = node("div", "ekd-foot");
     el.customRow.hidden = true;
     const toggle = (label, key) => {
@@ -3879,6 +2747,7 @@ export async function activate(ctx) {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.addEventListener("change", () => {
+        if (localRunLocked(state.local)) return;
         state.local.custom[key] = box.checked;
         void changePlannerSettings();
       });
@@ -3897,103 +2766,348 @@ export async function activate(ctx) {
     composer.append(el.customRow);
     return composer;
   }
+  return { renderThread, messageView, approvalCard, renderHistory, startRename, cancelRename, buildLocalPane, buildComposer };
+}
 
-  function buildPickPane() {
-    const pane = node("div", "ekd-view");
-    el.pickPane = pane;
-    const head = node("div", "ekd-bar");
-    head.append(node("strong", "", "提取结果"));
-    el.pickCount = node("span", "ekd-chip", "已选 0 / 0");
-    const spacer = node("span", "ekd-spacer");
-    spacer.style.flex = "1 1 auto";
-    const back = button("返回");
-    back.addEventListener("click", () => {
-      state.pickOpen = false;
-      applyChrome();
-    });
-    head.append(el.pickCount, spacer, back);
-
-    const filterBar = node("div", "ekd-subbar");
-    const onlyPlan = button("仅选规划内容", "ekd-filter-btn", "只勾选助手回复中的规划正文，跳过提问与寒暄");
-    onlyPlan.addEventListener("click", () => {
-      if (!state.extraction) return;
-      state.selected = selectPlanningIds(state.extraction.messages);
-      renderPicker();
-    });
-    const onlyLatest = button("仅选最新回复", "ekd-filter-btn", "只勾选最后一条助手回复");
-    onlyLatest.addEventListener("click", () => {
-      const list = state.extraction?.messages || [];
-      const lastAssistant = [...list].reverse().find(item => item.role === "assistant") || list[list.length - 1];
-      state.selected = lastAssistant ? new Set([lastAssistant.id]) : new Set();
-      renderPicker();
-    });
-    const selectAll = button("全选", "ekd-filter-btn");
-    selectAll.addEventListener("click", () => {
-      state.selected = new Set((state.extraction?.messages || []).map(item => item.id));
-      renderPicker();
-    });
-    const clearAll = button("清空", "ekd-filter-btn");
-    clearAll.addEventListener("click", () => {
-      state.selected = new Set();
-      renderPicker();
-    });
-    filterBar.append(onlyPlan, onlyLatest, selectAll, clearAll);
-
-    const actionBar = node("div", "ekd-subbar");
-    el.pickSummarizeModel = document.createElement("select");
-    el.pickSummarizeModel.setAttribute("aria-label", "归纳模型");
-    el.pickSummarizeModel.title = "选择用于归纳提炼规划内容的模型（可选功能）";
-    el.pickSummarizeModel.addEventListener("change", () => {
-      state.summarize.model = el.pickSummarizeModel.value;
-    });
-    const actionSpacer = node("span", "ekd-spacer");
-    actionSpacer.style.flex = "1 1 auto";
-    el.pickGo = button("直接交接所选", "ekd-outline", "不经过模型归纳，直接将所选去噪内容带入交接预览");
-    el.pickGo.addEventListener("click", () => {
-      const rawText = selectedHandoffText();
-      if (!rawText) return;
-      openPreview(rawText, "web", { rawText, variant: "raw", site: state.extraction?.site || "" });
-    });
-    el.pickSummarizeBtn = button("模型归纳后交接", "ekd-primary", "用所选模型把勾选内容提炼为结构化规划后再进入交接预览");
-    el.pickSummarizeBtn.addEventListener("click", () => {
-      const rawText = selectedHandoffText();
-      if (!rawText) return;
-      void summarizeToPreview(rawText, { site: state.extraction?.site || "", fallbackToPicker: false });
-    });
-    el.pickCancelSummarizeBtn = button("取消归纳", "ekd-danger");
-    el.pickCancelSummarizeBtn.hidden = true;
-    el.pickCancelSummarizeBtn.addEventListener("click", () => void cancelSummarize());
-    actionBar.append(el.pickSummarizeModel, actionSpacer, el.pickGo, el.pickSummarizeBtn, el.pickCancelSummarizeBtn);
-
-    const scroll = node("div", "ekd-scroll");
-    el.pickNotice = node("p", "ekd-note");
-    el.pickList = node("div", "ekd-list");
-    scroll.append(el.pickNotice, el.pickList);
-    pane.append(head, filterBar, actionBar, scroll);
-    return pane;
+// plugins/planner-src/src/ui/preview.js
+function createPreviewPane(app) {
+  const { ctx, commands, sessions, handoff, state, el, node, button, field } = app;
+  const { actions: panelActions } = app;
+  function returnToPicker() {
+    const { renderPicker } = panelActions;
+    if (!state.extraction?.messages?.length) return;
+    state.pickOpen = true;
+    renderPicker();
   }
-
+  function openPreview(text, from, extra = {}) {
+    const { applyChrome, loadModels, setDraft, queueDrafts } = panelActions;
+    const preserved = extra.preserveFields && state.preview ? state.preview : null;
+    state.pickOpen = false;
+    state.committed = null;
+    state.previewSeq = (Number(state.previewSeq) || 0) + 1;
+    state.previewDraftSeq = (Number(state.previewDraftSeq) || 0) + 1;
+    const draftId = state.previewDraftSeq;
+    const initialText = String(text || "");
+    state.preview = {
+      draftId,
+      seq: state.previewSeq,
+      text: initialText,
+      rawText: typeof extra.rawText === "string" ? extra.rawText : from === "web" ? initialText : "",
+      summarizedText: typeof extra.summarizedText === "string" ? extra.summarizedText : "",
+      variant: extra.variant === "summary" ? "summary" : "raw",
+      site: String(extra.site || state.extraction?.site || ""),
+      from,
+      target: preserved ? preserved.target : "",
+      mode: preserved ? preserved.mode : defaultHandoffMode(""),
+      cwd: preserved ? preserved.cwd : "",
+      model: preserved ? preserved.model : pickHandoffModel(state.local.model, state.handoffModels),
+      title: preserved ? preserved.title : "",
+      confirmed: null,
+      confirmedPayload: null
+    };
+    if (from === "web" && initialText) {
+      setDraft("web", initialText);
+      queueDrafts();
+    }
+    renderPreview();
+    applyChrome();
+    if (from === "example") return;
+    void loadModels().then(() => {
+      if (!state.preview || state.preview.draftId !== draftId) return;
+      renderPreviewStructure(state.preview, { keepText: true });
+      syncPreviewControls(state.preview);
+    }).catch(() => {
+    });
+    void populatePreviewTargets(draftId);
+    void populatePreviewModels(draftId);
+  }
+  async function populatePreviewModels(draftId = state.preview?.draftId) {
+    const { loadHandoffModels } = panelActions;
+    if (!el.previewModel) return;
+    const list = await loadHandoffModels();
+    if (!state.preview || draftId && state.preview.draftId !== draftId) return;
+    if (!state.preview.model && !state.preview.confirmed && !state.preview.busy && !state.preview.committing) {
+      state.preview.model = pickHandoffModel(state.local.model, list);
+    }
+    renderPreviewModels(state.preview.model, list);
+    syncPreviewControls(state.preview);
+  }
+  async function populatePreviewTargets(draftId = state.preview?.draftId) {
+    const { document } = app;
+    const { loadSessions, setStatus: setStatus2 } = panelActions;
+    if (!el.previewTarget) return;
+    try {
+      const sessions2 = await loadSessions(true);
+      if (!state.preview || draftId && state.preview.draftId !== draftId) return;
+      const fragment = document.createDocumentFragment();
+      const fresh = document.createElement("option");
+      fresh.value = "";
+      fresh.textContent = "新会话";
+      fragment.append(fresh);
+      for (const session of sessions2) {
+        const option = document.createElement("option");
+        option.value = String(session.id);
+        option.textContent = String(session.title || session.id);
+        fragment.append(option);
+      }
+      el.previewTarget.replaceChildren(fragment);
+      el.previewTarget.value = state.preview?.target || "";
+    } catch (error) {
+      setStatus2("读取会话列表失败：" + errorText(error), true);
+    }
+  }
+  function previewValues() {
+    if (!state.preview) return null;
+    return {
+      text: String(el.previewText?.value ?? state.preview.text),
+      target: String(el.previewTarget?.value ?? state.preview.target),
+      mode: String(el.previewMode?.value ?? state.preview.mode),
+      cwd: String(el.previewCwd?.value ?? state.preview.cwd),
+      model: String(el.previewModel?.value ?? state.preview.model),
+      title: String(el.previewTitle?.value ?? state.preview.title)
+    };
+  }
+  async function previewHandoff() {
+    const current = previewValues();
+    if (!current || state.preview?.from === "example") return;
+    const payload = handoffInput(current);
+    const nextSeq = Math.max(Number(state.previewSeq) || 0, Number(state.preview?.seq) || 0) + 1;
+    state.previewSeq = nextSeq;
+    if (!payload.text) {
+      state.committed = null;
+      state.preview = { ...state.preview, ...current, seq: nextSeq, confirmed: null, confirmedPayload: null, busy: false, error: "交接内容不能为空" };
+      renderPreview();
+      return;
+    }
+    state.committed = null;
+    state.preview = { ...state.preview, ...current, seq: nextSeq, error: "", confirmed: null, confirmedPayload: null, busy: true };
+    renderPreview();
+    try {
+      const confirmed = await handoff.preview(payload);
+      if (!state.preview || state.preview.seq !== nextSeq) return;
+      const latest = previewValues();
+      if (!latest || !sameHandoffPayload(handoffInput(latest), payload)) {
+        state.preview = { ...state.preview, ...latest, confirmed: null, confirmedPayload: null, busy: false };
+        renderPreview();
+        return;
+      }
+      state.preview = { ...state.preview, confirmed, confirmedPayload: payload, busy: false };
+    } catch (error) {
+      if (!state.preview || state.preview.seq !== nextSeq) return;
+      state.preview = { ...state.preview, confirmed: null, confirmedPayload: null, busy: false, error: errorText(error) };
+    }
+    renderPreview();
+  }
+  const { setStatus } = panelActions;
+  async function commitHandoff(onCommitted) {
+    const preview = state.preview;
+    if (!preview || preview.from === "example" || preview.committing || preview.busy || state.committed) return;
+    const current = previewValues();
+    if (!current) return;
+    const payload = handoffInput(current);
+    if (!preview.confirmed || !preview.confirmedPayload || !sameHandoffPayload(preview.confirmedPayload, payload)) {
+      state.preview = {
+        ...preview,
+        ...current,
+        confirmed: null,
+        confirmedPayload: null,
+        error: preview.confirmed ? "交接内容或目标已变更，请重新预览确认。" : "请先预览确认内容与目标。"
+      };
+      renderPreview();
+      return;
+    }
+    const commitDraftId = preview.draftId || 0;
+    state.preview = { ...preview, ...current, committing: true, error: "" };
+    renderPreview();
+    try {
+      const result = await handoff.commit(payload);
+      const sessionId = String(result?.sessionId || "");
+      if (!sessionId) throw new Error("核心未返回会话标识，请核对交接结果");
+      setStatus("已交接，会话 " + sessionId);
+      if (!state.preview || commitDraftId && state.preview.draftId !== commitDraftId) return;
+      state.committed = { sessionId, created: result?.created !== false };
+      state.preview = { ...state.preview, committing: false, confirmed: null, confirmedPayload: null };
+      onCommitted?.(preview, current);
+      void refreshOpenButton();
+    } catch (error) {
+      if (!state.preview || commitDraftId && state.preview.draftId !== commitDraftId) return;
+      state.preview = { ...state.preview, committing: false, error: errorText(error) };
+    }
+    renderPreview();
+  }
+  async function availableCommands() {
+    try {
+      return await commands?.list() || [];
+    } catch {
+      return [];
+    }
+  }
+  async function refreshOpenButton() {
+    const { scheduleSync } = panelActions;
+    if (!el.openSessionBtn) return;
+    const list = await availableCommands();
+    const target = openTarget(list, state.committed?.sessionId || "");
+    const view = openButtonState(target, { commands, sessions });
+    el.openSessionBtn.dataset.mode = view.mode;
+    el.openSessionBtn.disabled = view.disabled;
+    el.openSessionBtn.textContent = view.label;
+    el.openSessionBtn.title = view.title;
+    scheduleSync();
+  }
+  async function openCommitted() {
+    const { setStatus: setStatus2 } = panelActions;
+    if (!state.committed) return;
+    const list = await availableCommands();
+    const target = openTarget(list, state.committed.sessionId);
+    try {
+      const result = await openSessionTarget({ commands, sessions }, target);
+      setStatus2(result.via === "command" ? "已请求在同屏会话中打开 " + target.args.sessionId : "已在 Code 中打开会话 " + target.args.sessionId);
+    } catch (error) {
+      setStatus2("打开会话失败：" + errorText(error), true);
+    }
+  }
+  function renderPreviewModels(selectedModel, list = state.handoffModels) {
+    const { document } = app;
+    if (!el.previewModel) return;
+    el.previewModel.replaceChildren();
+    const fallback = document.createElement("option");
+    fallback.value = "";
+    fallback.textContent = "默认（跟随官方客户端）";
+    el.previewModel.append(fallback);
+    for (const model of list) {
+      const option = document.createElement("option");
+      option.value = model.id;
+      option.textContent = model.name;
+      el.previewModel.append(option);
+    }
+    if (selectedModel && !list.some((model) => model.id === selectedModel)) {
+      const option = document.createElement("option");
+      option.value = selectedModel;
+      option.textContent = selectedModel;
+      el.previewModel.append(option);
+    }
+    el.previewModel.value = selectedModel || "";
+  }
+  function renderPreviewStructure(preview, options = {}) {
+    const { renderSummarizeSelect } = panelActions;
+    if (!preview || !el.previewPane) return;
+    if (el.previewText && !options.keepText) el.previewText.value = preview.text;
+    if (el.previewMode) {
+      const inherit = el.previewInheritOption;
+      inherit.disabled = !preview.target;
+      inherit.hidden = !preview.target;
+      el.previewMode.value = preview.mode;
+    }
+    if (el.previewTarget) el.previewTarget.value = preview.target;
+    if (el.previewCwd) el.previewCwd.value = preview.cwd;
+    if (el.previewTitle) el.previewTitle.value = preview.title;
+    renderPreviewModels(preview.model, state.handoffModels);
+    if (el.previewVariantBar) {
+      const isWeb = preview.from === "web";
+      el.previewVariantBar.hidden = !isWeb;
+      if (isWeb) {
+        renderSummarizeSelect(el.previewSummarizeModel);
+        const hasBoth = Boolean(preview.summarizedText && preview.rawText);
+        if (el.previewVariantLabel) {
+          el.previewVariantLabel.textContent = hasBoth ? preview.variant === "summary" ? "当前：模型归纳版" : "当前：直接提取原文" : "当前：直接提取 / 粘贴原文";
+        }
+        if (el.previewToggleVariantBtn) {
+          el.previewToggleVariantBtn.hidden = !hasBoth;
+          el.previewToggleVariantBtn.disabled = state.summarize.busy || Boolean(preview.committing);
+          el.previewToggleVariantBtn.textContent = preview.variant === "summary" ? "切回提取原文" : "切回模型归纳版";
+        }
+        if (el.previewRunSummarizeBtn) {
+          el.previewRunSummarizeBtn.hidden = state.summarize.busy;
+          el.previewRunSummarizeBtn.disabled = Boolean(preview.committing) || !state.local.models.length;
+          el.previewRunSummarizeBtn.textContent = hasBoth ? "重新归纳" : "用模型归纳规划";
+        }
+        if (el.previewCancelSummarizeBtn) {
+          el.previewCancelSummarizeBtn.hidden = !state.summarize.busy;
+        }
+      }
+    }
+  }
+  function renderPreview() {
+    const { scheduleSync } = panelActions;
+    const preview = state.preview;
+    if (!preview || !el.previewPane) return;
+    renderPreviewStructure(preview);
+    syncPreviewControls(preview);
+    scheduleSync();
+  }
+  function syncPreviewControls(preview) {
+    if (!preview || !el.previewPane) return;
+    const example = preview.from === "example";
+    const existing = Boolean(preview.target);
+    if (el.previewTargetFields) el.previewTargetFields.hidden = example;
+    if (el.previewOrigin) el.previewOrigin.textContent = example ? "示例方案" : "交接预览";
+    if (el.previewSourceBtn) el.previewSourceBtn.hidden = example;
+    const locked = Boolean(preview.committing);
+    const summarizing = Boolean(state.summarize.busy);
+    if (el.previewNewFields) el.previewNewFields.hidden = existing || example;
+    if (el.previewExistingNote) el.previewExistingNote.hidden = !existing || example;
+    if (el.previewText) {
+      el.previewText.disabled = locked || summarizing;
+      el.previewText.readOnly = example;
+    }
+    if (el.previewTarget) el.previewTarget.disabled = locked;
+    if (el.previewMode) el.previewMode.disabled = locked;
+    if (el.previewCwd) el.previewCwd.disabled = locked;
+    if (el.previewTitle) el.previewTitle.disabled = locked;
+    if (el.previewModel) el.previewModel.disabled = existing || locked;
+    const currentValues = previewValues() || preview;
+    const validConfirmed = preview.confirmed && preview.confirmedPayload && sameHandoffPayload(preview.confirmedPayload, handoffInput(currentValues)) ? preview.confirmed : null;
+    if (el.previewConfirm) {
+      el.previewConfirm.hidden = example || Boolean(state.committed);
+      el.previewConfirm.disabled = Boolean(example || preview.busy || preview.committing || summarizing || state.committed);
+      el.previewConfirm.textContent = preview.busy ? "预览中…" : "预览";
+    }
+    if (el.previewCommit) {
+      el.previewCommit.hidden = !validConfirmed;
+      el.previewCommit.disabled = Boolean(preview.committing || summarizing) || !validConfirmed;
+      el.previewCommit.textContent = preview.committing ? "交接中…" : validConfirmed?.newSession ? "创建会话并交接" : "交接到已有会话";
+    }
+    if (el.previewSummary) {
+      el.previewSummary.hidden = !validConfirmed;
+      el.previewSummary.textContent = validConfirmed ? "将写入：" + (validConfirmed.newSession ? "新会话" : "会话 " + validConfirmed.targetId) + " · 模式 " + (validConfirmed.mode === "inherit" ? "保留会话模式" : validConfirmed.mode) + " · " + validConfirmed.bytes + " 字节" : "";
+    }
+    if (el.previewError) {
+      el.previewError.hidden = !preview.error;
+      el.previewError.textContent = preview.error || "";
+    }
+    if (el.previewResult) {
+      el.previewResult.hidden = !state.committed;
+      if (state.committed) {
+        el.previewResultText.textContent = "已交接，会话 ID：" + state.committed.sessionId + (state.committed.created ? "（新建）" : "（已有会话）");
+      }
+    }
+  }
+  /*! // --- skeleton */
   function buildPreviewPane() {
+    const { document } = app;
+    const { applyChrome, setDraft, queueDrafts, setStatus: setStatus2, summarizeToPreview, cancelSummarize } = panelActions;
     const pane = node("div", "ekd-preview");
     el.previewPane = pane;
     const head = node("div", "ekd-bar");
-    head.append(node("strong", "", "交接预览"));
+    el.previewOrigin = node("strong", "", "交接预览");
+    head.append(el.previewOrigin);
     const spacer = node("span", "ekd-spacer");
     spacer.style.flex = "1 1 auto";
     const back = button("返回");
-    back.addEventListener("click", () => {
+    const closePreview = (viewSource = false) => {
+      const from = state.preview?.from;
       const fromPicker = Boolean(state.preview?.from === "web" && state.extraction?.messages?.length);
       state.previewSeq = (Number(state.previewSeq) || 0) + 1;
       state.preview = null;
       state.committed = null;
-      // Coming back from a preview that was built on a multi-select list should
-      // land on that list again, not on an empty web pane that forgets the
-      // selection the user just made.
+      if (viewSource && (from === "web" || from === "local")) panelActions.setSource(from);
       if (fromPicker) returnToPicker();
       applyChrome();
-    });
-    head.append(spacer, back);
-
+    };
+    back.addEventListener("click", () => closePreview());
+    el.previewSourceBtn = button("查看来源");
+    el.previewSourceBtn.addEventListener("click", () => closePreview(true));
+    head.append(spacer, el.previewSourceBtn, back);
     function invalidatePreviewConfirmation() {
       if (!state.preview) return;
       state.committed = null;
@@ -4005,7 +3119,6 @@ export async function activate(ctx) {
       state.preview.error = "";
       syncPreviewControls(state.preview);
     }
-
     function bindPreviewField(control, events, apply) {
       const handler = () => {
         if (!state.preview) return;
@@ -4014,7 +3127,6 @@ export async function activate(ctx) {
       };
       for (const name of events) control.addEventListener(name, handler);
     }
-
     el.previewVariantBar = node("div", "ekd-variant-bar");
     el.previewVariantBar.hidden = true;
     el.previewVariantLabel = node("span", "ekd-status", "当前：直接提取 / 粘贴原文");
@@ -4045,14 +3157,14 @@ export async function activate(ctx) {
       if (!state.preview || state.preview.from !== "web") return;
       const sourceText = (state.preview.rawText || el.previewText?.value || state.preview.text || "").trim();
       if (!sourceText) {
-        setStatus("请先输入或提取要归纳的内容。", true);
+        setStatus2("请先输入或提取要归纳的内容。", true);
         return;
       }
       state.preview.rawText = sourceText;
       void summarizeToPreview(sourceText, {
         site: state.preview.site || state.extraction?.site || "",
         fallbackToPicker: false,
-        preserveFields: true,
+        preserveFields: true
       });
     });
     el.previewCancelSummarizeBtn = button("取消归纳", "ekd-danger");
@@ -4064,9 +3176,8 @@ export async function activate(ctx) {
       el.previewToggleVariantBtn,
       el.previewSummarizeModel,
       el.previewRunSummarizeBtn,
-      el.previewCancelSummarizeBtn,
+      el.previewCancelSummarizeBtn
     );
-
     el.previewText = document.createElement("textarea");
     el.previewText.setAttribute("aria-label", "交接内容");
     bindPreviewField(el.previewText, ["input", "change"], () => {
@@ -4082,7 +3193,6 @@ export async function activate(ctx) {
       }
       applyChrome();
     });
-
     el.previewTarget = document.createElement("select");
     el.previewTarget.setAttribute("aria-label", "交接目标");
     const fresh = document.createElement("option");
@@ -4094,7 +3204,6 @@ export async function activate(ctx) {
       state.preview.mode = defaultHandoffMode(state.preview.target);
       renderPreviewStructure(state.preview, { keepText: true });
     });
-
     el.previewMode = document.createElement("select");
     el.previewMode.setAttribute("aria-label", "交接模式");
     for (const [value, label] of [["inherit", "保留会话模式"], ["normal", "普通"], ["plan", "Plan"], ["tower", "Tower"]]) {
@@ -4107,7 +3216,6 @@ export async function activate(ctx) {
     bindPreviewField(el.previewMode, ["change"], () => {
       state.preview.mode = el.previewMode.value;
     });
-
     el.previewCwd = document.createElement("input");
     el.previewCwd.placeholder = "工作目录（留空使用核心默认）";
     el.previewCwd.setAttribute("aria-label", "新会话工作目录");
@@ -4129,51 +3237,1092 @@ export async function activate(ctx) {
     el.previewNewFields.append(field("工作目录", el.previewCwd), field("会话标题", el.previewTitle), field("模型", el.previewModel));
     el.previewExistingNote = node("p", "ekd-note", "已有会话保持自己的模型、目录和标题；这三项不会随交接提交。");
     el.previewExistingNote.hidden = true;
-
     el.previewSummary = node("p", "ekd-note");
     el.previewSummary.hidden = true;
     el.previewError = node("p", "ekd-status is-error");
     el.previewError.hidden = true;
-
     const actions = node("div", "ekd-row");
     el.previewConfirm = button("预览", "ekd-primary");
     el.previewConfirm.addEventListener("click", () => void previewHandoff());
     el.previewCommit = button("交接", "ekd-primary");
     el.previewCommit.hidden = true;
-    el.previewCommit.addEventListener("click", () => void commitHandoff());
+    el.previewCommit.addEventListener("click", () => void commitHandoff((preview, current) => {
+      if (preview.from === "web" && state.drafts.web === current.text) {
+        setDraft("web", "");
+        queueDrafts();
+      }
+    }));
     actions.append(el.previewConfirm, el.previewCommit);
-
     el.previewResult = node("div", "ekd-msg");
     el.previewResult.hidden = true;
     el.previewResultText = node("div", "ekd-msg-text");
     el.openSessionBtn = button("打开会话");
     el.openSessionBtn.addEventListener("click", () => void openCommitted());
     el.previewResult.append(el.previewResultText, el.openSessionBtn);
-
     const targetField = node("div", "ekd-grid");
+    el.previewTargetFields = targetField;
     targetField.append(field("目标", el.previewTarget), field("模式", el.previewMode));
     pane.append(head, el.previewVariantBar, el.previewText, targetField, el.previewNewFields, el.previewExistingNote, actions, el.previewSummary, el.previewError, el.previewResult);
     return pane;
   }
+  return { returnToPicker, openPreview, populatePreviewModels, populatePreviewTargets, previewValues, previewHandoff, commitHandoff, availableCommands, refreshOpenButton, openCommitted, renderPreviewModels, renderPreviewStructure, renderPreview, syncPreviewControls, buildPreviewPane };
+}
 
+// plugins/planner-src/src/state/web-summary.js
+function utf8Bytes(text) {
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text).length;
+  return unescape(encodeURIComponent(text)).length;
+}
+function clipToUtf8Bytes(text, maxBytes) {
+  const raw = String(text || "");
+  if (utf8Bytes(raw) <= maxBytes) return { text: raw, truncated: false };
+  let low = 0;
+  let high = raw.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (utf8Bytes(raw.slice(0, mid)) <= maxBytes) low = mid;
+    else high = mid - 1;
+  }
+  return { text: raw.slice(0, Math.max(0, low)).trimEnd() + "\n…（内容较长，已按归纳输入上限截断）", truncated: true };
+}
+function buildSummarizePrompt(rawText, meta = {}) {
+  const sourceLabel = meta.site ? `（来源站点：${meta.site}）` : "";
+  const header = [
+    `请将以下从网页端提取的内容${sourceLabel}归纳整理为一份可直接交接给代码会话执行的【结构化规划方案】。`,
+    "要求：",
+    "1. 剔除寒暄、重复讨论、跑题对话以及残留的网页常驻提示词，只保留与规划和实现直接相关的内容。",
+    "2. 保留所有明确的技术选型、文件路径、接口字段、代码片段、边界约束与验收标准，不要编造原文没有提到的需求。",
+    "3. 按「目标与范围」「关键方案与决策」「实施步骤」「验证步骤」「待确认项」分段输出。",
+    "4. 保留用户原话中的约束；把冲突、缺失信息和推测明确列为待确认项，不能当成既定决策。没有待确认项时注明原文未提出。",
+    "",
+    "--- 提取原文开始 ---"
+  ].join("\n");
+  const footer = "\n--- 提取原文结束 ---";
+  const budget = 29500 - utf8Bytes(header) - utf8Bytes(footer);
+  const body = clipToUtf8Bytes(String(rawText || "").trim(), Math.max(2e3, budget));
+  return header + "\n" + body.text + footer;
+}
+async function runWebSummarization(apis, { model, text, site = "", onProgress } = {}) {
+  const plannerApi = apis?.planner;
+  const eventsApi = apis?.events;
+  if (!plannerApi || typeof plannerApi.create !== "function" || typeof plannerApi.send !== "function") {
+    throw new Error("当前环境未开放规划模型归纳接口，请使用直接提取。");
+  }
+  const chosenModel = String(model || "").trim();
+  if (!chosenModel) {
+    throw new Error("尚未选择可用的归纳模型，请先配置模型或使用「直接交接所选」。");
+  }
+  const cleanedInput = String(text || "").trim();
+  if (!cleanedInput) {
+    throw new Error("没有可供归纳的内容。");
+  }
+  const prompt = buildSummarizePrompt(cleanedInput, { site });
+  const thread = await plannerApi.create({
+    title: "网页规划归纳（临时）",
+    model: chosenModel,
+    options: planOptions("pure")
+  });
+  const { initial = 1e3, max = 12e3, timeout = 18e4 } = apis?.wait || {};
+  let sub;
+  let sending;
+  let stopping;
+  let timer;
+  let polling = false;
+  let sent = false;
+  let terminal = false;
+  let needsStop = false;
+  let delay = initial;
+  let eventEpoch = 0;
+  let latestRevision = -1;
+  let resolveResult;
+  let rejectResult;
+  const result = new Promise((resolve, reject) => {
+    resolveResult = resolve;
+    rejectResult = reject;
+  });
+  void result.catch(() => {
+  });
+  function scheduleRead() {
+    clearTimeout(timer);
+    if (sent && !polling && !terminal && typeof plannerApi.get === "function") timer = setTimeout(read, delay);
+  }
+  async function read() {
+    if (terminal) return;
+    polling = true;
+    const epoch = eventEpoch;
+    try {
+      const snapshot = await plannerApi.get(thread.id);
+      if (epoch === eventEpoch) inspect(snapshot, "read");
+    } catch {
+    } finally {
+      polling = false;
+      if (epoch === eventEpoch) delay = Math.min(max, delay * 2);
+      scheduleRead();
+    }
+  }
+  function finish(error, text2) {
+    if (terminal) return;
+    terminal = true;
+    clearTimeout(timer);
+    if (error) rejectResult(error);
+    else resolveResult(text2);
+  }
+  function inspect(snapshot, origin) {
+    if (terminal || snapshot?.id !== thread.id || (snapshot.revision ?? 0) < latestRevision) return;
+    if (origin === "event" && !snapshot.messages?.length && snapshot.status === "idle") return;
+    latestRevision = snapshot.revision ?? 0;
+    if (origin === "event") {
+      eventEpoch++;
+      delay = initial;
+      scheduleRead();
+    }
+    const messages = snapshot.messages || [];
+    let reply = "";
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message?.role === "assistant" && message.text?.trim()) {
+        reply = message.text.trim();
+        break;
+      }
+    }
+    if (reply) onProgress?.(reply);
+    if (snapshot.status === "running") return;
+    if (snapshot.status === "quota") {
+      needsStop = true;
+      finish(new Error(snapshot.error || "模型额度等待中，请直接提取或切换其他模型"));
+    } else if (snapshot.status === "error" || snapshot.status === "truncated") {
+      finish(new Error(snapshot.error || "模型归纳未完成"));
+    } else if (snapshot.status === "stopped") {
+      finish(new Error("已取消模型归纳"));
+    } else if (snapshot.status === "idle") {
+      if (reply) finish(null, reply);
+      else finish(new Error(snapshot.error || "模型归纳已结束但没有返回内容，请直接提取或更换模型"));
+    }
+  }
+  function stop() {
+    if (!stopping && typeof plannerApi.stop === "function") {
+      stopping = Promise.resolve(sending).catch(() => {
+      }).then(() => plannerApi.stop(thread.id));
+    }
+    return stopping;
+  }
+  async function cancel() {
+    if (!terminal) {
+      needsStop = true;
+      finish(new Error("已取消模型归纳"));
+    }
+    if (needsStop) await stop();
+  }
+  async function cleanup(label, operation) {
+    try {
+      await operation();
+    } catch (error) {
+      try {
+        apis.onCleanupError?.(label, error);
+      } catch {
+      }
+    }
+  }
+  const deadline = setTimeout(() => {
+    if (terminal) return;
+    needsStop = true;
+    finish(new Error("模型归纳超时，请直接提取或稍后重试"));
+  }, timeout);
+  try {
+    sub = eventsApi?.on("planner:" + thread.id, (payload) => inspect(payload, "event"));
+    apis?.onCancelReady?.(cancel);
+    if (!terminal) {
+      sending = Promise.resolve(plannerApi.send(thread.id, prompt));
+      void sending.then((snapshot) => {
+        sent = true;
+        inspect(snapshot, "send");
+        scheduleRead();
+      }).catch((error) => {
+        if (terminal) return;
+        needsStop = true;
+        finish(error);
+      });
+    }
+    return await result;
+  } finally {
+    clearTimeout(deadline);
+    clearTimeout(timer);
+    await cleanup("解除归纳订阅", () => sub?.dispose?.());
+    if (needsStop) await cleanup("停止临时归纳线程", stop);
+    await cleanup("清理临时归纳线程", () => plannerApi.remove?.(thread.id));
+  }
+}
+function createWebSummary(app) {
+  const { ctx, planner, state, mount } = app;
+  const { actions } = app;
+  async function cancelSummarize() {
+    const { renderToolbar, renderPicker, renderPreview, setStatus } = actions;
+    if (!state.summarize.busy) return;
+    const cancellation = ++state.summarize.seq;
+    const cancel = state.summarize.cancel;
+    state.summarize.cancel = null;
+    state.summarize.busy = false;
+    renderToolbar();
+    renderPicker();
+    renderPreview();
+    if (typeof cancel === "function") {
+      try {
+        await cancel();
+      } catch (error) {
+        if (!mount.disposed && state.summarize.seq === cancellation) setStatus("无法确认归纳已停止：" + errorText(error), true);
+        return;
+      }
+    }
+    if (!mount.disposed && state.summarize.seq === cancellation) setStatus("已取消模型归纳；仍可使用「直接提取 / 直接交接所选」。");
+  }
+  async function summarizeToPreview(rawText, meta = {}) {
+    const { setStatus, loadModels, renderPicker, applyChrome, renderToolbar, renderPreview, openPreview } = actions;
+    if (state.summarize.busy || mount.disposed) return;
+    const cleaned = String(rawText || "").trim();
+    if (!cleaned) {
+      setStatus("请先选择或填写要归纳的内容。", true);
+      return;
+    }
+    await loadModels().catch(() => []);
+    if (state.summarize.busy || mount.disposed) return;
+    const model = state.summarize.model || state.local.model || state.local.models[0]?.id || "";
+    if (!model) {
+      setStatus("没有可用的归纳模型，请先在模型供应商里配置模型，或直接使用「直接交接所选」。", true);
+      if (meta.fallbackToPicker && state.extraction) {
+        state.pickOpen = true;
+        renderPicker();
+        applyChrome();
+      }
+      return;
+    }
+    state.summarize.model = model;
+    const seq = ++state.summarize.seq;
+    state.summarize.busy = true;
+    state.summarize.cancel = null;
+    renderToolbar();
+    renderPicker();
+    renderPreview();
+    setStatus("正在归纳 · " + model + " · 可随时取消");
+    try {
+      const distilled = await runWebSummarization(
+        {
+          planner,
+          events: ctx.events,
+          onCleanupError: (label, error) => ctx.log("warn", label + "失败：" + errorText(error)),
+          onCancelReady: (fn) => {
+            if (state.summarize.seq === seq) state.summarize.cancel = fn;
+            else void fn().catch((error) => ctx.log("warn", "取消模型归纳失败：" + errorText(error)));
+          }
+        },
+        {
+          model,
+          text: cleaned,
+          site: meta.site || "",
+          onProgress: (partial) => {
+            if (state.summarize.seq !== seq) return;
+            setStatus("正在归纳 · " + model + " · 已生成 " + partial.length + " 字符");
+          }
+        }
+      );
+      if (mount.disposed || state.summarize.seq !== seq) return;
+      state.summarize.busy = false;
+      state.summarize.cancel = null;
+      const prefix = meta.site ? `来自 ${meta.site} 的网页规划（经模型归纳）
+
+` : "网页规划（经模型归纳）\n\n";
+      const summaryFull = prefix + distilled;
+      actions.setDraft("web", summaryFull);
+      actions.flushDrafts();
+      openPreview(summaryFull, "web", {
+        rawText: cleaned,
+        summarizedText: summaryFull,
+        variant: "summary",
+        site: meta.site || "",
+        preserveFields: Boolean(meta.preserveFields)
+      });
+      setStatus("已完成模型归纳，可在下方编辑或随时切回提取原文。");
+    } catch (error) {
+      if (mount.disposed || state.summarize.seq !== seq) return;
+      state.summarize.busy = false;
+      state.summarize.cancel = null;
+      const msg = errorText(error);
+      if (meta.fallbackToPicker && state.extraction) {
+        state.pickOpen = true;
+        renderPicker();
+        applyChrome();
+      }
+      setStatus("模型归纳未完成：" + msg + "。你仍可直接交接提取原文。", true);
+    } finally {
+      if (!mount.disposed) {
+        renderToolbar();
+        renderPicker();
+        renderPreview();
+      }
+    }
+  }
+  return { cancelSummarize, summarizeToPreview };
+}
+
+// plugins/planner-src/src/state/drafts.js
+var DRAFT_BUDGET = 28e3;
+var DRAFT_KEYS = {
+  local: "planner.drafts.local",
+  web: "planner.drafts.web",
+  legacy: "planner.drafts"
+};
+function draftWith(drafts, source, text) {
+  return { web: String(drafts?.web || ""), local: String(drafts?.local || ""), [source]: String(text ?? "") };
+}
+function boundDraft(value) {
+  const text = String(value ?? "");
+  const encoder = new TextEncoder();
+  const size = (input) => encoder.encode(JSON.stringify(input)).length;
+  const originalBytes = size(text);
+  if (originalBytes <= DRAFT_BUDGET) return { text, bytes: originalBytes, omitted: 0 };
+  let bytes = 2;
+  let end = 0;
+  let kept = 0;
+  for (const character of text) {
+    const next = bytes + size(character) - 2;
+    if (next > DRAFT_BUDGET) break;
+    bytes = next;
+    end += character.length;
+    kept++;
+  }
+  const omitted = [...text.slice(end)].length;
+  return { text: text.slice(0, end), bytes, kept, omitted, originalBytes };
+}
+async function restoreDrafts(storage, onIssue = () => {
+}) {
+  const sources = ["local", "web"];
+  const [legacy, ...entries] = await Promise.allSettled([DRAFT_KEYS.legacy, ...sources.map((source) => DRAFT_KEYS[source])].map((key) => storage.get(key)));
+  const drafts = { local: "", web: "" };
+  const old = legacy.status === "fulfilled" && legacy.value && typeof legacy.value === "object" ? legacy.value : null;
+  let verified = Boolean(old);
+  await Promise.all(sources.map(async (source, index) => {
+    const entry = entries[index];
+    if (entry.status === "fulfilled" && typeof entry.value === "string") {
+      drafts[source] = entry.value;
+      return;
+    }
+    drafts[source] = String(old?.[source] || "");
+    if (entry.status === "rejected") {
+      verified = false;
+      onIssue(source, { error: "读取草稿失败：" + errorText(entry.reason) });
+      return;
+    }
+    if (!old) {
+      if (legacy.status === "rejected") onIssue(source, { error: "读取旧草稿失败：" + errorText(legacy.reason) });
+      return;
+    }
+    const bounded = boundDraft(drafts[source]);
+    try {
+      await storage.set(DRAFT_KEYS[source], bounded.text);
+      if (await storage.get(DRAFT_KEYS[source]) !== bounded.text) throw new Error("新草稿读回不一致");
+      if (bounded.omitted) onIssue(source, bounded);
+    } catch (error) {
+      verified = false;
+      onIssue(source, { ...bounded, error: "迁移草稿失败：" + errorText(error) });
+    }
+  }));
+  if (verified && typeof storage.delete === "function") {
+    try {
+      await storage.delete(DRAFT_KEYS.legacy);
+    } catch (error) {
+      onIssue("local", { error: "新草稿已保存，清理旧草稿失败：" + errorText(error) });
+    }
+  }
+  return drafts;
+}
+function createPersistence(app) {
+  const { ctx, storage, state, webAvailable, STORAGE_KEYS: STORAGE_KEYS2, actions } = app;
+  const pending = /* @__PURE__ */ new Map();
+  const dirty = /* @__PURE__ */ new Set();
+  const revisions = { local: 0, web: 0 };
+  let timer = null;
+  function enqueue(key, value) {
+    const prior = pending.get(key) || Promise.resolve();
+    const next = prior.catch(() => {
+    }).then(() => storage.set(key, value));
+    pending.set(key, next);
+    const release = () => {
+      if (pending.get(key) === next) pending.delete(key);
+    };
+    void next.then(release, release);
+    return next;
+  }
+  async function persist(key, value) {
+    try {
+      await enqueue(key, value);
+    } catch (error) {
+      ctx.log("warn", "规划插件未能保存 " + key + "：" + errorText(error));
+    }
+  }
+  function report(source, issue) {
+    state.draftStatus[source] = issue;
+    actions.renderDraftStatus();
+  }
+  function queueDrafts() {
+    clearTimeout(timer);
+    timer = setTimeout(flushDrafts, 400);
+  }
+  function flushDrafts() {
+    clearTimeout(timer);
+    timer = null;
+    for (const source of dirty) {
+      const revision = revisions[source];
+      const bounded = boundDraft(state.drafts[source]);
+      const reportLatest = (issue) => {
+        if (revisions[source] === revision) report(source, issue);
+      };
+      void enqueue(DRAFT_KEYS[source], bounded.text).then(
+        () => reportLatest(bounded.omitted ? bounded : null),
+        (error) => reportLatest({ ...bounded, error: "保存草稿失败：" + errorText(error) })
+      );
+    }
+    dirty.clear();
+  }
+  function setDraft(source, text) {
+    if (state.drafts[source] === text) return;
+    state.drafts = draftWith(state.drafts, source, text);
+    revisions[source]++;
+    dirty.add(source);
+  }
+  function retryDraft(source) {
+    dirty.add(source);
+    flushDrafts();
+  }
+  async function restore() {
+    const keys = [STORAGE_KEYS2.sites, STORAGE_KEYS2.lastWeb, STORAGE_KEYS2.source, STORAGE_KEYS2.settings];
+    const [settled, drafts] = await Promise.all([
+      Promise.allSettled(keys.map((key) => storage.get(key))),
+      restoreDrafts(storage, report)
+    ]);
+    const value = (index) => settled[index].status === "fulfilled" ? settled[index].value : void 0;
+    const sites = value(0);
+    if (Array.isArray(sites)) state.sites = normalizeSites(sites);
+    const lastWeb = normalizeUrl(value(1));
+    if (lastWeb) state.lastWebUrl = lastWeb;
+    const source = value(2);
+    if (webAvailable && source === "web" || source === "local") state.source = source;
+    state.drafts = drafts;
+    const settings = value(3);
+    if (settings && typeof settings === "object") {
+      Object.assign(state.local, plannerSettings({ ...settings, options: planOptions(settings.preset, settings.custom) }));
+    }
+  }
+  return { persist, queueDrafts, flushDrafts, setDraft, retryDraft, restore };
+}
+
+// plugins/planner-src/src/services/browser-sync.js
+async function runPageAction(view, kind) {
+  if (!view) throw new Error("网页视图还没有打开");
+  if (kind === "back") return { moved: Boolean(await view.back()) };
+  if (kind === "reload") {
+    await view.reload();
+    return { moved: true };
+  }
+  if (kind === "external") {
+    await view.openExternal();
+    return { moved: true };
+  }
+  throw new Error("未知的页面动作：" + kind);
+}
+async function popoutIntoWindow(apis) {
+  if (!apis?.window) throw new Error("当前宿主没有开放弹出窗口的接口（ui:right-panel）");
+  if (apis.surface === "popout") throw new Error("当前已经在独立窗口里");
+  await apis.window.popout();
+  if (apis.panel?.close) apis.panel.close();
+  return { surface: "popout" };
+}
+async function closePopoutWindow(apis) {
+  if (!apis?.window) throw new Error("当前宿主没有开放窗口接口（ui:right-panel）");
+  if (apis.surface !== "popout") throw new Error("当前不在独立窗口里");
+  await apis.window.close();
+  return { surface: "host" };
+}
+function createBrowserSync(options) {
+  const { view, getRect, isCovered = () => false } = options;
+  let visible = false;
+  let applied = "";
+  let disposed = false;
+  let pending = null;
+  function desiredBounds() {
+    if (disposed || isCovered()) return null;
+    const rect = getRect();
+    if (!rect) return null;
+    const { x, y, width, height } = rect;
+    if (![x, y, width, height].every(Number.isFinite) || width <= 2 || height <= 2) return null;
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  }
+  async function reconcile() {
+    for (; ; ) {
+      const bounds = desiredBounds();
+      const key = bounds ? JSON.stringify(bounds) : "";
+      if (key === applied) return { visible };
+      if (bounds) await view.show(bounds);
+      else await view.hide();
+      visible = Boolean(bounds);
+      applied = key;
+    }
+  }
+  function apply() {
+    if (disposed) return Promise.resolve({ visible: false });
+    if (!pending) pending = Promise.resolve().then(reconcile).finally(() => {
+      pending = null;
+    });
+    return pending;
+  }
+  return {
+    apply,
+    get visible() {
+      return visible;
+    },
+    async dispose() {
+      if (disposed) return;
+      disposed = true;
+      await pending?.catch(() => {
+      });
+      if (visible) {
+        await view.hide();
+        visible = false;
+        applied = "";
+      }
+    }
+  };
+}
+function createViewLauncher({ open, defaultUrl, onOpen, onError }) {
+  let view = null;
+  let pending = null;
+  let autoFailed = false;
+  async function ensure(targetUrl = "") {
+    if (view) return view;
+    if (pending) {
+      await pending;
+      if (view) return view;
+      if (!targetUrl) return null;
+    }
+    const url = normalizeUrl(targetUrl) || normalizeUrl(defaultUrl?.());
+    if (!url) return null;
+    const attempt = (async () => {
+      try {
+        const opened = await open(url);
+        if (!opened) return null;
+        view = opened;
+        autoFailed = false;
+        onOpen?.(opened, url);
+        return opened;
+      } catch (error) {
+        autoFailed = true;
+        onError?.(error);
+        return null;
+      }
+    })();
+    pending = attempt;
+    try {
+      return await attempt;
+    } finally {
+      if (pending === attempt) pending = null;
+    }
+  }
+  async function openTo(rawUrl) {
+    const url = normalizeUrl(rawUrl);
+    if (!url) throw new Error("地址必须是完整的 http 或 https 链接");
+    autoFailed = false;
+    const alreadyOpen = Boolean(view);
+    if (pending) await pending;
+    if (!view) return ensure(url);
+    if (alreadyOpen || normalizeUrl(view.url) !== url) {
+      await view.navigate(url);
+    }
+    return view;
+  }
+  return {
+    get view() {
+      return view;
+    },
+    get pending() {
+      return Boolean(pending);
+    },
+    get autoFailed() {
+      return autoFailed;
+    },
+    ensure,
+    openTo,
+    resetAutoFailure() {
+      autoFailed = false;
+    },
+    clear() {
+      view = null;
+      autoFailed = false;
+    }
+  };
+}
+function createPanelBrowser(app) {
+  const { ctx, state, el, browser, windowHost, surface, mount, STORAGE_KEYS: STORAGE_KEYS2 } = app;
+  const { actions } = app;
+  let released = Promise.resolve();
+  let sync = null;
+  let viewNavSubscription = null;
+  let bindingEpoch = 0;
+  function unbindBrowserMount() {
+    bindingEpoch++;
+    if (mount.syncFrame !== null) app.window?.cancelAnimationFrame(mount.syncFrame);
+    mount.syncFrame = null;
+    if (sync) {
+      released = sync.dispose().catch((error) => ctx.log("warn", "隐藏网页视图失败：" + errorText(error)));
+      sync = null;
+    }
+    return released;
+  }
+  async function bindBrowserMount() {
+    const view = state.view;
+    const host = mount.mountHost;
+    if (!view || !host || mount.disposed) return;
+    const epoch = ++bindingEpoch;
+    await released;
+    if (epoch !== bindingEpoch || mount.disposed || state.view !== view || mount.mountHost !== host) return;
+    sync = createBrowserSync({ view, getRect: () => rectOf(el.viewport), isCovered: obscuring });
+    scheduleSync();
+  }
+  function disposeBrowser() {
+    const view = state.view;
+    state.view = null;
+    viewNavSubscription?.dispose?.();
+    viewNavSubscription = null;
+    viewLauncher.clear();
+    void unbindBrowserMount().then(() => view?.close()).catch((error) => ctx.log("warn", "关闭网页视图失败：" + errorText(error)));
+  }
+  const viewLauncher = createViewLauncher({
+    defaultUrl: webUrl,
+    open: async (targetUrl) => {
+      const view = await browser.open("planner-web", targetUrl);
+      if (mount.disposed) {
+        await view.close().catch(() => {
+        });
+        return null;
+      }
+      return view;
+    },
+    onOpen: (view, targetUrl) => {
+      state.view = view;
+      state.viewUrl = view.url || targetUrl;
+      viewNavSubscription?.dispose?.();
+      viewNavSubscription = typeof view.onNavigate === "function" ? view.onNavigate((nextUrl) => {
+        syncViewUrl(nextUrl);
+      }) : null;
+      void bindBrowserMount();
+      if (el.fallback) el.fallback.hidden = true;
+      if (el.webStatus) el.webStatus.textContent = "";
+      scheduleSync();
+    },
+    onError: (error) => {
+      showFallback("内嵌网页无法打开：" + errorText(error) + "。可以先在系统浏览器里打开并登录，再用“粘贴内容导入”。");
+      actions.renderToolbar();
+    }
+  });
+  function webUrl() {
+    return normalizeUrl(state.viewUrl) || normalizeUrl(state.lastWebUrl) || state.sites[0]?.url || DEFAULT_SITES[0].url;
+  }
+  function obscuring() {
+    const { document } = app;
+    const { panelVisible } = actions;
+    if (!mount.root || !mount.root.isConnected) return true;
+    if (document.hidden || !panelVisible()) return true;
+    if (state.source !== "web") return true;
+    if (state.preview) return true;
+    if (state.pickOpen) return true;
+    if (el.menu && !el.menu.hidden) return true;
+    if (el.fillChoice && !el.fillChoice.hidden) return true;
+    if (el.sessionPicker && !el.sessionPicker.hidden) return true;
+    if (document.querySelector(".settings-dialog, dialog[open], .ekd-session-picker[open]")) return true;
+    return false;
+  }
+  function rectOf(element) {
+    if (!element) return null;
+    const rect = element.getBoundingClientRect();
+    if (!rect || rect.width <= 2 || rect.height <= 2) return null;
+    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+  }
+  function scheduleSync() {
+    const { window } = app;
+    if (!sync || !window || mount.syncFrame !== null) return;
+    mount.syncFrame = -1;
+    const frame = window.requestAnimationFrame(() => {
+      mount.syncFrame = null;
+      if (!sync) return;
+      sync.apply().catch((error) => ctx.log("warn", "网页视图同步失败：" + errorText(error)));
+    });
+    if (mount.syncFrame !== null) mount.syncFrame = frame;
+  }
+  function syncViewUrl(rawUrl) {
+    const { resetFillUi, persist, renderToolbar } = actions;
+    const url = normalizeUrl(rawUrl);
+    if (!url || url === state.viewUrl) return false;
+    state.viewUrl = url;
+    state.lastWebUrl = url;
+    if (state.pendingFill || state.fillInFlight || el.sessionPicker && !el.sessionPicker.hidden) resetFillUi();
+    void persist(STORAGE_KEYS2.lastWeb, url);
+    renderToolbar();
+    return true;
+  }
+  async function ensureView(initialUrl = "") {
+    if (state.view) return state.view;
+    if (!browser) {
+      showFallback("当前宿主没有提供网页视图能力（browser:view），无法在内嵌页面里登录。");
+      return null;
+    }
+    return viewLauncher.ensure(initialUrl);
+  }
+  function showFallback(text) {
+    if (!el.fallback) return;
+    el.fallback.hidden = false;
+    el.fallbackText.textContent = text;
+  }
+  async function navigate(raw) {
+    const { setStatus, renderToolbar, persist } = actions;
+    const url = normalizeUrl(raw);
+    if (!url) {
+      setStatus("地址必须是完整的 http 或 https 链接", true);
+      return;
+    }
+    if (!browser) {
+      showFallback("当前宿主没有提供网页视图能力（browser:view），无法在内嵌页面里登录。");
+      return;
+    }
+    state.busy = "navigate";
+    renderToolbar();
+    try {
+      const view = await viewLauncher.openTo(url);
+      if (!view) return;
+      if (el.fallback) el.fallback.hidden = true;
+      state.viewUrl = url;
+      state.lastWebUrl = url;
+      await persist(STORAGE_KEYS2.lastWeb, url);
+      renderToolbar();
+      scheduleSync();
+      setStatus("已打开 " + new URL(url).hostname);
+    } catch (error) {
+      setStatus("打开失败：" + errorText(error), true);
+    } finally {
+      state.busy = "";
+      renderToolbar();
+    }
+  }
+  async function pageAction(kind, label) {
+    const { setStatus } = actions;
+    if (!state.view) {
+      setStatus("网页视图还没有打开", true);
+      return;
+    }
+    try {
+      const result = await runPageAction(state.view, kind);
+      await refreshCurrentUrl();
+      if (result.moved === false) setStatus("没有可返回的历史页面");
+      else setStatus(label + "完成");
+    } catch (error) {
+      setStatus(label + "失败：" + errorText(error), true);
+    }
+  }
+  async function openExternal() {
+    const { setStatus } = actions;
+    if (!state.view) {
+      setStatus("先打开网页再在系统浏览器里打开。", true);
+      return;
+    }
+    try {
+      await runPageAction(state.view, "external");
+      setStatus("已在系统浏览器打开当前页面");
+    } catch (error) {
+      setStatus("打开系统浏览器失败：" + errorText(error), true);
+    }
+  }
+  async function popOut() {
+    const { setMenuOpen, setStatus } = actions;
+    setMenuOpen(false);
+    try {
+      const panelHandle = mount.panelHandle;
+      await popoutIntoWindow({ window: windowHost, surface, panel: panelHandle });
+      setStatus("已在独立窗口打开规划面板");
+    } catch (error) {
+      setStatus("弹出窗口失败：" + errorText(error), true);
+    }
+  }
+  async function closePopout() {
+    const { setMenuOpen, setStatus } = actions;
+    setMenuOpen(false);
+    try {
+      await closePopoutWindow({ window: windowHost, surface });
+    } catch (error) {
+      setStatus("关闭窗口失败：" + errorText(error), true);
+    }
+  }
+  async function refreshCurrentUrl() {
+    const { persist, renderToolbar } = actions;
+    if (!state.view) return;
+    try {
+      const current = await state.view.adapter(CURRENT_URL_SOURCE, {});
+      const url = normalizeUrl(current);
+      if (url && url !== state.viewUrl) {
+        state.viewUrl = url;
+        state.lastWebUrl = url;
+        await persist(STORAGE_KEYS2.lastWeb, url);
+        renderToolbar();
+      }
+    } catch {
+    }
+  }
+  return { rectOf, scheduleSync, ensureView, navigate, pageAction, openExternal, popOut, closePopout, refreshCurrentUrl, viewLauncher, bindBrowserMount, unbindBrowserMount, disposeBrowser };
+}
+
+// plugins/planner-src/src/styles/planner.css
+var planner_default = ':host{display:flex;flex-direction:column;min-height:0;height:100%;color:var(--ekdp-text);font-family:var(--ekdp-font-ui);font-size:var(--ui-b2,14px);line-height:1.55}\n*,*::before,*::after{box-sizing:border-box}\n.ekd-p{container-type:inline-size;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;background:var(--ekdp-bg);color:var(--ekdp-text)}\n.ekd-p button,.ekd-p input,.ekd-p select,.ekd-p textarea{font:inherit;color:inherit}\n.ekd-p button{cursor:pointer;background:none;border:0;border-radius:6px;padding:4px 8px;min-height:26px}\n.ekd-p button:hover:not(:disabled){background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 7%,transparent))}\n.ekd-p button:focus-visible,.ekd-p input:focus-visible,.ekd-p select:focus-visible,.ekd-p textarea:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:1px}\n.ekd-p button:disabled{opacity:.45;cursor:not-allowed}\n.ekd-p :is(input:not([type="checkbox"]),select,textarea){border:1px solid var(--ekdp-line);border-radius:6px;background:var(--ekdp-bg)}\n.ekd-p [hidden]{display:none!important}\n.ekd-bar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);flex:0 0 auto;min-width:0}\n.ekd-src{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--ekdp-bg-secondary);flex:0 0 auto}\n.ekd-src button{min-height:24px;padding:2px 10px;border-radius:6px;color:var(--ekdp-text-secondary)}\n.ekd-src button[aria-pressed=true]{background:var(--ekdp-bg);color:var(--ekdp-text);box-shadow:0 0 0 1px var(--ekdp-line)}\n.ekd-tools{display:flex;align-items:center;gap:2px;margin-left:auto;min-width:0;flex-wrap:nowrap;overflow:hidden}\n.ekd-tools button{white-space:nowrap;flex:0 0 auto}\n.ekd-icon{width:26px;padding:2px;display:inline-flex;align-items:center;justify-content:center}\n.ekd-icon svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}\n.ekd-more{position:relative}\n.ekd-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:236px;max-width:min(320px,90vw);max-height:calc(100vh - 110px);overflow:auto;overscroll-behavior:contain;padding:6px;border-radius:8px;background:var(--ekdp-bg);border:1px solid var(--ekdp-line);box-shadow:0 10px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:4px}\n.ekd-menu label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ekdp-text-secondary);padding:4px 6px}\n.ekd-menu input{min-height:28px;padding:4px 8px}\n.ekd-menu .ekd-row{display:flex;gap:4px}\n.ekd-menu .ekd-row input{flex:1 1 auto}\n.ekd-sep{height:1px;background:var(--ekdp-line);margin:2px 0}\n.ekd-web-status{position:absolute;left:12px;bottom:10px}\n.ekd-menu.ekd-inline-picker{position:static;margin:6px}\n.ekd-note{padding:4px 6px;font-size:12px;color:var(--ekdp-text-secondary)}\n.ekd-sites{display:flex;gap:2px;padding:0;min-width:0;overflow-x:auto;scrollbar-width:none}\n.ekd-sites::-webkit-scrollbar{display:none}\n.ekd-sites button,.ekd-site{min-height:24px;padding:2px 8px;border:1px solid var(--ekdp-line);border-radius:999px;font-size:12px;flex:0 0 auto;white-space:nowrap}\n.ekd-sites button[aria-pressed=true]{border-color:var(--ekdp-accent);color:var(--ekdp-accent);background:var(--soft,color-mix(in srgb,var(--ekdp-accent) 12%,var(--ekdp-bg)))}\n.ekd-menu .ekd-sites{flex-wrap:wrap;overflow:visible;padding:2px 6px}\n.ekd-draftbar{display:flex;align-items:center;gap:6px;font-size:12px;padding:5px 10px;border-top:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);color:var(--ekdp-text-secondary);flex:0 0 auto}\n.ekd-draftbar .ekd-grow{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekd-body{position:relative;flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}\n.ekd-view{display:flex;flex-direction:column;position:absolute;inset:0;min-width:0;min-height:0}\n.ekd-fallback{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:var(--ekdp-text-secondary);background:var(--ekdp-bg);z-index:2}\n.ekd-fallback p{margin:0;max-width:42ch}\n.ekd-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 14px 20px;display:flex;flex-direction:column;gap:10px}\n.ekd-empty{margin:auto;text-align:center;color:var(--ekdp-text-secondary);display:flex;flex-direction:column;gap:6px;align-items:center;padding:24px}\n.ekd-msg{display:flex;flex-direction:column;gap:4px;border-radius:8px;padding:8px 10px;background:var(--ekdp-bg-secondary);border:1px solid transparent;min-width:0}\n.ekd-msg.is-mine{align-self:flex-end;width:fit-content;max-width:86%;background:var(--color-hover,color-mix(in srgb,var(--ekdp-text) 6%,var(--ekdp-bg)))}\n.ekd-msg:not(.is-mine){background:transparent}\n.ekd-workspace{font-size:12px;color:var(--ekdp-text-secondary);overflow-wrap:anywhere}\n.ekd-msg.is-pick{border-color:var(--ekdp-accent)}\n.ekd-msg-head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ekdp-text-secondary);min-width:0}\n.ekd-msg-head .ekd-who{font-weight:600;color:var(--ekdp-text)}\n.ekd-msg-head time{margin-left:auto;flex:0 0 auto;opacity:0;transition:opacity .12s}\n.ekd-msg:hover .ekd-msg-head time,.ekd-msg:focus-within .ekd-msg-head time{opacity:1}\n.ekd-msg-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}\n.ekd-msg-actions{display:flex;gap:4px;opacity:0;transition:opacity .12s}\n.ekd-msg:hover .ekd-msg-actions,.ekd-msg:focus-within .ekd-msg-actions{opacity:1}\n.ekd-msg-actions button{font-size:12px;min-height:22px;padding:0 6px;color:var(--ekdp-text-secondary)}\n.ekd-tool{font-size:12px;color:var(--ekdp-text-secondary);background:color-mix(in srgb,var(--ekdp-bg-secondary) 80%,transparent);border-radius:6px;padding:4px 8px;white-space:pre-wrap;overflow-wrap:anywhere}\n.ekd-tool summary{cursor:pointer;min-height:22px}\n.ekd-tool summary:focus-visible,.ekd-plan-table:focus-visible{outline:2px solid var(--ekdp-accent);outline-offset:2px}\n.ekd-reasoning{margin:2px 0;font-size:inherit;line-height:1.5}\n.ekd-reasoning>div{padding:4px 0 6px}\n.ekd-plan-text{min-width:0;overflow-wrap:anywhere;line-height:1.55}\n.ekd-plan-text:empty{display:none}\n.ekd-plan-text p{margin:5px 0;white-space:pre-wrap}\n.ekd-plan-text :is(h2,h3,h4,h5,h6){margin:14px 0 4px;line-height:1.35;font-size:1em;font-weight:600}\n.ekd-plan-text h2{font-size:1.15em}\n.ekd-plan-text :is(ol,ul){padding-inline-start:20px;margin:4px 0 8px}\n.ekd-plan-text li+li{margin-top:2px}\n.ekd-plan-text li> :is(ol,ul){margin-block:3px}\n.ekd-plan-text :not(pre)>code{font-family:var(--ekdp-font-mono);font-size:.93em;background:var(--color-hover,transparent);border-radius:6px;padding:1px 3px}\n.ekd-plan-table{max-width:100%;overflow-x:auto;margin:8px 0}\n.ekd-plan-table table{border-collapse:collapse;text-align:start;width:100%;font-variant-numeric:tabular-nums}\n.ekd-plan-table :is(th,td){text-align:start;vertical-align:top;border:1px solid var(--color-line,color-mix(in srgb,currentColor 20%,transparent));padding:4px 7px}\n.ekd-plan-table th{font-weight:600;background:var(--color-hover,transparent)}\n.ekd-retry{align-self:flex-start}\n.ekd-code{position:relative;display:block;margin:6px 0 0;padding:28px 10px 8px;border-radius:6px;background:var(--ekdp-bg-secondary);font-family:var(--ekdp-font-mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}\n.ekd-code button{position:absolute;right:4px;top:4px;font-size:11px;min-height:20px;padding:0 6px}\n.ekd-composer{flex:0 0 auto;border-top:1px solid var(--ekdp-line);padding:8px 10px;display:flex;flex-direction:column;gap:6px;background:var(--ekdp-bg)}\n.ekd-composer textarea{width:100%;min-height:64px;max-height:34vh;resize:vertical;border:1px solid var(--ekdp-line);border-radius:8px;padding:8px 10px;background:var(--ekdp-bg);line-height:1.5}\n.ekd-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}\n.ekd-foot select{min-height:26px;max-width:46%;padding:2px 6px;min-width:0}\n.ekd-foot .ekd-spacer{flex:1 1 auto}\n.ekd-chip{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--color-hover,rgba(0,0,0,.05));color:var(--ekdp-text-secondary);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}\n.ekd-outline{border:1px solid var(--ekdp-line)!important;padding:3px 9px!important}\n.ekd-primary{background:var(--ekdp-accent)!important;color:#fff!important;padding:4px 10px!important}\n.ekd-primary:hover:not(:disabled){filter:brightness(1.06)}\n.ekd-danger{color:var(--ekdp-danger)!important}\n.ekd-subbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);flex:0 0 auto;min-width:0}\n.ekd-subbar select{min-height:26px;max-width:170px;padding:2px 6px;font-size:12px;min-width:0}\n.ekd-filter-btn{min-height:22px!important;padding:1px 8px!important;font-size:12px!important;border:1px solid var(--ekdp-line)!important;border-radius:999px!important}\n.ekd-variant-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;border-radius:8px;border:1px solid var(--ekdp-line);background:var(--ekdp-bg-secondary);font-size:12px}\n.ekd-variant-bar select{min-height:24px;max-width:160px;padding:1px 6px;font-size:12px}\n.ekd-status{font-size:12px;color:var(--ekdp-text-secondary);min-width:0;overflow-wrap:anywhere}\n.ekd-status.is-error{color:var(--ekdp-danger)}\n.ekd-banner{display:flex;gap:6px;align-items:flex-start;font-size:12px;padding:6px 10px;border-bottom:1px solid var(--ekdp-line);background:color-mix(in srgb,var(--ekdp-warning) 16%,transparent)}\n.ekd-preview{display:flex;flex-direction:column;gap:8px;min-height:0;flex:1 1 auto;overflow-y:auto;padding:12px 14px 18px}\n.ekd-preview textarea{width:100%;min-height:150px;flex:1 1 auto;resize:vertical;border:1px solid var(--ekdp-line);border-radius:8px;padding:8px 10px;background:var(--ekdp-bg);line-height:1.5}\n.ekd-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px}\n.ekd-field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--ekdp-text-secondary);min-width:0}\n.ekd-field input,.ekd-field select{min-height:28px;padding:3px 7px;min-width:0}\n.ekd-list{display:flex;flex-direction:column;gap:4px;min-width:0}\n.ekd-item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;border:1px solid var(--ekdp-line);min-width:0;text-align:left;width:100%;background:none}\n.ekd-item .ekd-grow{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekd-item small{color:var(--ekdp-text-secondary);white-space:nowrap}\n.ekd-check{display:flex;gap:6px;align-items:flex-start;padding:6px 8px;border-radius:6px;border:1px solid var(--ekdp-line);min-width:0;font-size:13px;cursor:pointer}\n.ekd-check input{margin-top:3px;flex:0 0 auto}\n.ekd-check span{overflow-wrap:anywhere;min-width:0}\n.ekd-check.is-role{display:block;height:100%;padding:8px}\n.ekd-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}\n@media (prefers-reduced-motion:reduce){.ekd-p *{transition:none!important;animation:none!important}}\n@container (max-width: 420px){\n  .ekd-tools .ekd-label{display:none}\n  .ekd-sites{padding:4px}\n  .ekd-scroll{padding:10px}\n}\n.ekd-guide{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:space-between;padding:8px 12px 3px}\n.ekd-guide>span{font-weight:600}\n.ekd-scope{padding:3px 12px 7px;color:var(--ekdp-muted);font-size:12px}\n.ekd-scope.allows-changes{color:var(--ekdp-text);font-weight:600}\n.ekd-banner>button{margin-inline-start:8px}\n';
+
+// plugins/planner-src/src/entry/renderer.js
+var PLUGIN_ID = "kimicode-plus.planner";
+var PLANNER_ENTRY_ICON = "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16Zm3 5-2 4-4 2 2-4Z";
+var STORAGE_KEYS = {
+  sites: "planner.sites",
+  lastWeb: "planner.lastWebUrl",
+  source: "planner.source",
+  settings: "planner.settings"
+};
+var GAPS = {
+  directory: "插件接口没有目录选择器，新会话工作目录需要手工输入已存在的路径。"
+};
+export async function activate(ctx) {
+  const pluginId = ctx.plugin?.id || PLUGIN_ID;
+  const { storage, planner, handoff, browser, commands, sessions, models: modelsApi } = ctx;
+  const supported = (feature) => !ctx.plugin?.platformLimitations?.some((item) => item.feature === feature);
+  const webAvailable = supported("browser.view");
+  const windowHost = supported("window.popout") ? ctx.window : undefined;
+  const surface = ctx.plugin?.surface === "popout" ? "popout" : "host";
+  const state = {
+    source: webAvailable ? "web" : "local",
+    sites: DEFAULT_SITES.map((site) => ({ ...site })),
+    lastWebUrl: DEFAULT_SITES[0].url,
+    drafts: { web: "", local: "" },
+    draftStatus: { web: null, local: null },
+    view: null,
+    viewUrl: "",
+    extraction: null,
+    selected: /* @__PURE__ */ new Set(),
+    pickOpen: false,
+    previewSeq: 0,
+    previewDraftSeq: 0,
+    preview: null,
+    committed: null,
+    status: "",
+    statusError: false,
+    recoverSource: false,
+    busy: "",
+    fillMode: "summary",
+    pendingFill: null,
+    fillGeneration: 0,
+    fillInFlight: false,
+    summarize: {
+      busy: false,
+      model: "",
+      cancel: null,
+      seq: 0
+    },
+    local: {
+      thread: null,
+      threads: [],
+      showAllThreads: false,
+      models: [],
+      model: "",
+      preset: "review",
+      custom: { context: true, skills: false, tools: false, readOnly: true },
+      sourceSessionId: ctx.activeSessionId?.() || "",
+      operation: "",
+      stopping: false,
+      draftRevision: 0,
+      selectionGeneration: 0,
+      confirmingDelete: "",
+      renamingId: "",
+      renameDraft: "",
+      renameBusy: false
+    },
+    handoffModels: [],
+    sessions: null
+  };
+  const el = {};
+  const mount = {
+    panelHandle: null,
+    mountHost: null,
+    shadow: null,
+    root: null,
+    syncFrame: null,
+    sidebarRelease: null,
+    panelObserver: null,
+    disposed: false,
+    threadSubscription: null,
+    threadFrame: null,
+    cleanup: null
+  };
+  const actions = { setStatus, setMenuOpen, applyChrome, renderDraftStatus, renderScope, setSource, panelVisible };
+  const app = {
+    ctx,
+    pluginId,
+    storage,
+    planner,
+    handoff,
+    browser,
+    commands,
+    sessions,
+    modelsApi,
+    webAvailable,
+    windowHost,
+    surface,
+    state,
+    el,
+    mount,
+    STORAGE_KEYS,
+    GAPS,
+    actions,
+    get document() {
+      return mount.mountHost?.ownerDocument ?? globalThis.document;
+    },
+    get window() {
+      return app.document?.defaultView ?? globalThis.window;
+    },
+    get navigator() {
+      return app.window?.navigator;
+    },
+    get ResizeObserver() {
+      return app.window?.ResizeObserver;
+    },
+    ...createDom(() => app.document)
+  };
+  const { node, button } = app;
+  Object.assign(actions, createPersistence(app));
+  const panelBrowser = createPanelBrowser(app);
+  Object.assign(actions, panelBrowser, createWebSummary(app), createThreadState(app), createWebPane(app), createLocalPane(app), createPreviewPane(app));
+  const {
+    resetFillUi,
+    renderToolbar,
+    renderPicker,
+    buildBar,
+    buildWebPane,
+    buildPickPane,
+    renderThread,
+    buildLocalPane,
+    buildComposer,
+    renderPreview,
+    buildPreviewPane,
+    openPreview,
+    loadModels,
+    persist,
+    flushDrafts,
+    retryDraft,
+    restore,
+    rectOf,
+    scheduleSync,
+    ensureView,
+    refreshCurrentUrl,
+    viewLauncher,
+    bindBrowserMount,
+    unbindBrowserMount,
+    disposeBrowser
+  } = actions;
+  function setStatus(text, isError = false, recoverSource = false) {
+    state.status = String(text || "");
+    state.statusError = Boolean(isError) && Boolean(text);
+    state.recoverSource = recoverSource;
+    if (!el.banner) return;
+    el.banner.hidden = !state.status;
+    el.banner.classList.toggle("is-error", state.statusError);
+    el.bannerText.textContent = state.status;
+    el.changeSource.hidden = !recoverSource || !webAvailable;
+    scheduleSync();
+  }
+  function renderScope() {
+    if (!el.scope) return;
+    const source = state.preview?.from || state.source;
+    const canWrite = source === "local" && !planOptions(state.local.preset, state.local.custom).readOnly;
+    el.scope.textContent = source === "example" ? "示例 · 仅供预览" : (source === "web" ? "网页来源" : "本地来源") + " · " + (canWrite ? "允许改动（需审批）" : "仅讨论");
+    el.scope.classList.toggle("allows-changes", canWrite);
+  }
+  function renderDraftStatus() {
+    if (!el.draftIssue) return;
+    const source = state.preview?.from === "web" ? "web" : state.source;
+    const issue = state.draftStatus[source];
+    el.draftIssue.hidden = !issue;
+    if (!issue) return;
+    const label = source === "web" ? "网页草稿" : "本地草稿";
+    const detail = issue.omitted ? `（第 ${issue.kept + 1}–${issue.kept + issue.omitted} 字符，${issue.originalBytes - issue.bytes} 字节）` : "";
+    el.draftIssueText.textContent = issue.error ? label + " · " + issue.error + (detail ? " · 此范围超出保存上限" + detail : "") : `${label}已保存前 ${issue.kept} 个字符（${issue.bytes} 字节），末尾${detail}仅保留在当前面板。`;
+    el.retryDraft.hidden = !issue.error;
+    scheduleSync();
+  }
+  function setMenuOpen(open) {
+    if (!el.menu) return;
+    const next = Boolean(open);
+    el.menu.hidden = !next;
+    if (el.moreBtn) el.moreBtn.setAttribute("aria-expanded", String(next));
+  }
+  function applyChrome() {
+    for (const [name, target] of Object.entries(el.sourceButtons || {})) {
+      target.setAttribute("aria-pressed", String(state.source === name));
+    }
+    if (el.webPane) el.webPane.hidden = state.source !== "web" || state.pickOpen || Boolean(state.preview);
+    if (el.localPane) el.localPane.hidden = state.source !== "local" || state.pickOpen || Boolean(state.preview);
+    if (el.pickPane) el.pickPane.hidden = !state.pickOpen;
+    if (el.previewPane) el.previewPane.hidden = !state.preview;
+    if (el.webTools) el.webTools.hidden = state.source !== "web";
+    if (el.localTools) el.localTools.hidden = state.source !== "local";
+    if (el.composer) el.composer.hidden = state.source !== "local" || state.pickOpen || Boolean(state.preview);
+    if (el.webDraft) {
+      const has = Boolean(state.drafts.web.trim());
+      el.webDraft.hidden = !has || state.source !== "web" || state.pickOpen || Boolean(state.preview);
+      el.webDraftResume.disabled = !has;
+      el.webDraftClear.disabled = !has;
+      el.webDraftText.textContent = has ? "网页草稿 · " + state.drafts.web.length + " 字符" : "";
+    }
+    if (el.guide) el.guide.hidden = Boolean(state.preview || state.pickOpen);
+    renderScope();
+    renderDraftStatus();
+    scheduleSync();
+  }
   function renderRoot() {
-    root = node("div", "ekd-p");
-    root.append(buildBar());
+    mount.root = node("div", "ekd-p");
+    mount.root.append(buildBar());
+    const guide = node("div", "ekd-guide");
+    el.guide = guide;
+    const example = button("预览示例方案", "ekd-outline");
+    example.addEventListener("click", () => openPreview(
+      "## 目标与范围\n让新成员能在五分钟内运行项目。\n\n## 实施步骤\n1. 核对启动命令与依赖。\n2. 补充快速开始和常见错误。\n\n## 验证步骤\n在干净目录运行启动命令，确认页面可打开。",
+      "example"
+    ));
+    guide.append(node("span", "", "先理清方案，再把确认过的计划发给执行对话"), example);
+    el.scope = node("div", "ekd-scope");
     el.banner = node("div", "ekd-banner");
-    el.banner.hidden = true;
-    el.banner.setAttribute("role", "status");
-    root.append(el.banner);
+    el.bannerText = node("span");
+    el.bannerText.setAttribute("role", "status");
+    el.changeSource = button("换来源", "ekd-outline");
+    el.changeSource.addEventListener("click", () => {
+      setStatus("");
+      setSource(state.source === "web" ? "local" : "web");
+    });
+    el.banner.append(el.bannerText, el.changeSource);
+    el.draftIssue = node("div", "ekd-banner");
+    el.draftIssueText = node("span");
+    el.draftIssueText.setAttribute("role", "status");
+    el.retryDraft = button("重试保存", "ekd-outline");
+    el.retryDraft.addEventListener("click", () => retryDraft(state.preview?.from === "web" ? "web" : state.source));
+    el.draftIssue.append(el.draftIssueText, el.retryDraft);
+    mount.root.append(guide, el.scope, el.banner, el.draftIssue);
+    setStatus(state.status, state.statusError, state.recoverSource);
     const body = node("div", "ekd-body");
     body.append(buildWebPane(), buildLocalPane(), buildPickPane(), buildPreviewPane());
-    root.append(body, buildComposer());
+    mount.root.append(body, buildComposer());
     renderToolbar();
     renderThread();
     renderPicker();
     renderPreview();
     applyChrome();
   }
-
-  // --- lifecycle -----------------------------------------------------------
   function setSource(source) {
     if (source !== "local" && (source !== "web" || !webAvailable)) return;
     if (state.source === source) {
@@ -4183,6 +4332,12 @@ export async function activate(ctx) {
     flushDrafts();
     resetFillUi();
     state.source = source;
+    if (state.preview && !state.preview.committing) {
+      state.preview = null;
+      state.committed = null;
+      state.previewSeq++;
+    }
+    state.pickOpen = false;
     setMenuOpen(false);
     void persist(STORAGE_KEYS.source, source);
     if (source === "web") {
@@ -4190,29 +4345,25 @@ export async function activate(ctx) {
       void ensureView().then(() => renderToolbar());
     } else {
       if (el.draft) el.draft.value = state.drafts.local;
-      void loadModels().then(() => renderThread()).catch(error => setStatus("读取模型失败：" + errorText(error), true));
+      void loadModels().then(() => renderThread()).catch((error) => setStatus("读取模型失败：" + errorText(error), true));
     }
     applyChrome();
   }
-
   function panelVisible() {
-    if (!mountHost || !mountHost.isConnected) return false;
-    // The right-panel host toggles `hidden` on the container it handed us when
-    // another tab becomes active or the tab is closed.
-    if (mountHost.hidden) return false;
-    return Boolean(rectOf(mountHost));
+    if (!mount.mountHost || !mount.mountHost.isConnected) return false;
+    if (mount.mountHost.hidden) return false;
+    return Boolean(rectOf(mount.mountHost));
   }
-
   function panelStateChanged() {
     const visible = panelVisible();
-    if (visible && !sidebarRelease && ctx.layout) sidebarRelease = ctx.layout.acquireSidebarCollapse();
-    if (!visible && sidebarRelease) {
-      sidebarRelease.dispose();
-      sidebarRelease = null;
+    if (visible && !mount.sidebarRelease && ctx.layout) mount.sidebarRelease = ctx.layout.acquireSidebarCollapse();
+    if (!visible && mount.sidebarRelease) {
+      mount.sidebarRelease.dispose();
+      mount.sidebarRelease = null;
     }
     if (!visible) {
       flushDrafts();
-      if (state.pendingFill || state.fillInFlight || (el.sessionPicker && !el.sessionPicker.hidden)) resetFillUi();
+      if (state.pendingFill || state.fillInFlight || el.sessionPicker && !el.sessionPicker.hidden) resetFillUi();
     }
     if (visible) {
       if (!state.view && !viewLauncher.pending && !viewLauncher.autoFailed && state.source === "web") {
@@ -4221,33 +4372,29 @@ export async function activate(ctx) {
         void refreshCurrentUrl();
       }
       if (!state.local.models.length) {
-        void loadModels().then(() => renderThread()).catch(error => setStatus("读取模型失败：" + errorText(error), true));
+        void loadModels().then(() => renderThread()).catch((error) => setStatus("读取模型失败：" + errorText(error), true));
       }
       renderToolbar();
     }
     scheduleSync();
   }
-
   function observePanel() {
-    if (!mountHost) return;
+    const { ResizeObserver, window, document } = app;
+    if (!mount.mountHost) return;
     if (typeof ResizeObserver !== "undefined") {
-      panelObserver = new ResizeObserver(() => panelStateChanged());
-      panelObserver.observe(mountHost);
-      if (mountHost.parentElement) panelObserver.observe(mountHost.parentElement);
+      mount.panelObserver = new ResizeObserver(() => panelStateChanged());
+      mount.panelObserver.observe(mount.mountHost);
+      if (mount.mountHost.parentElement) mount.panelObserver.observe(mount.mountHost.parentElement);
+      if (el.viewport) mount.panelObserver.observe(el.viewport);
     }
     window.addEventListener("resize", scheduleSync);
     document.addEventListener("visibilitychange", scheduleSync);
-    // The host's settings sheet and pickers are Vue nodes the plugin must not
-    // observe globally (PLUGINS.md: one host-owned decoration observer). They
-    // open and close on user interaction, so re-check the layer on interaction
-    // and on focus changes instead of watching the whole document.
     document.addEventListener("pointerdown", onHostInteraction, true);
     document.addEventListener("focusin", onHostInteraction, true);
     document.addEventListener("keydown", onHostInteraction, true);
   }
-
   function onHostInteraction(event) {
-    if (!mountHost) return;
+    if (!mount.mountHost) return;
     if (shouldCloseMenuOnInteraction(event, el.menu, el.moreBtn)) {
       if (event?.type === "keydown" && event.key === "Escape") {
         event.stopPropagation?.();
@@ -4257,45 +4404,59 @@ export async function activate(ctx) {
     }
     scheduleSync();
   }
-
   function releasePanelObservers() {
-    panelObserver?.disconnect();
-    panelObserver = null;
-    window.removeEventListener("resize", scheduleSync);
-    document.removeEventListener("visibilitychange", scheduleSync);
-    document.removeEventListener("pointerdown", onHostInteraction, true);
-    document.removeEventListener("focusin", onHostInteraction, true);
-    document.removeEventListener("keydown", onHostInteraction, true);
+    const { window, document } = app;
+    mount.panelObserver?.disconnect();
+    mount.panelObserver = null;
+    window?.removeEventListener("resize", scheduleSync);
+    document?.removeEventListener("visibilitychange", scheduleSync);
+    document?.removeEventListener("pointerdown", onHostInteraction, true);
+    document?.removeEventListener("focusin", onHostInteraction, true);
+    document?.removeEventListener("keydown", onHostInteraction, true);
   }
-
-  // --- wiring --------------------------------------------------------------
+  ctx.onDispose(() => {
+    mount.disposed = true;
+    state.summarize.seq++;
+    const pendingSummarizeCancel = state.summarize.cancel;
+    state.summarize.cancel = null;
+    state.summarize.busy = false;
+    if (typeof pendingSummarizeCancel === "function") {
+      void pendingSummarizeCancel().catch(() => {
+      });
+    }
+    flushDrafts();
+    mount.cleanup?.();
+    mount.threadSubscription?.dispose();
+    mount.threadSubscription = null;
+    disposeBrowser();
+  });
   await restore();
-
+  if (mount.disposed) return;
   if (ctx.entry) {
     ctx.entry.add({
       id: "planner",
       title: "规划",
       icon: PLANNER_ENTRY_ICON,
       open: () => {
-        if (!panelHandle) {
+        if (!mount.panelHandle) {
           setStatus("右侧面板尚未就绪，请稍后再试。", true);
           return;
         }
-        panelHandle.open();
+        mount.panelHandle.open();
         panelStateChanged();
-      },
+      }
     });
   }
-
   if (!ctx.rightPanel) {
     ctx.log("warn", "规划插件没有获得右侧面板能力（ui:right-panel），面板不会出现。");
     return { status: "degraded" };
   }
-
-  panelHandle = ctx.rightPanel.mount({
+  mount.panelHandle = ctx.rightPanel.mount({
     title: "规划",
-    render: element => {
-      mountHost = element;
+    render: (element) => {
+      mount.cleanup?.();
+      mount.mountHost = element;
+      const { document } = app;
       const host = document.createElement("div");
       host.setAttribute("data-ekdp-thinking-root", "");
       const applyTheme = (theme) => {
@@ -4306,71 +4467,118 @@ export async function activate(ctx) {
       applyTheme(ctx.ui?.theme?.());
       const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
       host.style.cssText = "display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;height:100%";
-      shadow = host.attachShadow({ mode: "open" });
+      mount.shadow = host.attachShadow({ mode: "open" });
       const style = document.createElement("style");
-      style.textContent = STYLE;
-      shadow.append(style);
+      style.textContent = planner_default;
+      mount.shadow.append(style);
       element.append(host);
       renderRoot();
-      shadow.append(root);
+      mount.shadow.append(mount.root);
       observePanel();
+      void bindBrowserMount();
       panelStateChanged();
-      return () => {
+      const cleanup = () => {
+        if (mount.cleanup !== cleanup) return;
+        mount.cleanup = null;
         themeSub?.dispose?.();
+        flushDrafts();
+        resetFillUi();
         releasePanelObservers();
-        // The panel is going away, so the layout grant it held has to go with it
-        // and the web layer must not stay on screen over an empty slot.
-        sidebarRelease?.dispose();
-        sidebarRelease = null;
-        sync?.dispose().catch(() => {});
-        sync = null;
-        root?.remove();
+        mount.sidebarRelease?.dispose();
+        mount.sidebarRelease = null;
+        void unbindBrowserMount();
+        if (mount.threadFrame !== null) app.window?.cancelAnimationFrame(mount.threadFrame);
+        mount.threadFrame = null;
         host.remove();
-        root = null;
-        shadow = null;
-        mountHost = null;
+        mount.root = null;
+        mount.shadow = null;
+        mount.mountHost = null;
+        for (const key of Object.keys(el)) delete el[key];
       };
-    },
-  });
-
-  ctx.onDispose(() => {
-    disposed = true;
-    state.summarize.seq++;
-    const pendingSummarizeCancel = state.summarize.cancel;
-    state.summarize.cancel = null;
-    state.summarize.busy = false;
-    if (typeof pendingSummarizeCancel === "function") {
-      void pendingSummarizeCancel().catch(() => {});
+      mount.cleanup = cleanup;
+      return cleanup;
     }
-    flushDrafts();
-    if (syncFrame !== null) window.cancelAnimationFrame(syncFrame);
-    if (threadFrame !== null) window.cancelAnimationFrame(threadFrame);
-    window.clearTimeout(previewDraftTimer);
-    releasePanelObservers();
-    sidebarRelease?.dispose();
-    sidebarRelease = null;
-    threadSubscription?.dispose();
-    threadSubscription = null;
-    viewNavSubscription?.dispose?.();
-    viewNavSubscription = null;
-    if (sync) void sync.dispose().catch(() => {});
-    if (state.view) void state.view.close().catch(() => {});
-    viewLauncher.clear();
-    state.view = null;
-    root?.remove();
-    // mountHost belongs to the host's right-panel container; removing it would
-    // take a host node the plugin does not own. Only the wrapper created here is
-    // ours to remove.
-    shadow?.host?.remove?.();
-    root = null;
-    shadow = null;
-    mountHost = null;
   });
-
   return {
     status: "active",
     panel() {
-      return { open: () => panelHandle?.open(), close: () => panelHandle?.close(), open_: Boolean(panelHandle?.open_) };
-    },
+      return { open: () => mount.panelHandle?.open(), close: () => mount.panelHandle?.close(), open_: Boolean(mount.panelHandle?.open_) };
+    }
   };
 }
+export {
+  COMPOSER_SOURCE,
+  CURRENT_URL_SOURCE,
+  DEFAULT_SITES,
+  DRAFT_BUDGET,
+  DRAFT_KEYS,
+  GENERIC_PAGE_ADAPTER_SOURCE,
+  MAX_EXTRACT_TOTAL,
+  MAX_MESSAGES,
+  MAX_MESSAGE_CHARS,
+  MAX_SITES,
+  PLANNER_ENTRY_ICON,
+  PLUGIN_ID,
+  PRESETS,
+  SITE_ADAPTERS,
+  adapterFor,
+  addSite,
+  approvePlan,
+  boundDraft,
+  buildHandoffText,
+  buildSummarizePrompt,
+  chooseExtraction,
+  clockText,
+  closePopoutWindow,
+  composerFor,
+  createBrowserSync,
+  createDom,
+  createPanelBrowser,
+  createPersistence,
+  createPlanMarkdownCache,
+  createPlannerConfigQueue,
+  createViewLauncher,
+  createWebSummary,
+  defaultHandoffMode,
+  draftWith,
+  errorText,
+  extractMessageDiffs,
+  fillPlan,
+  handoffInput,
+  isPlanningMessage,
+  loadPlannerModels,
+  localRunLocked,
+  matchSite,
+  nearBottom,
+  normalizeMessages,
+  normalizeModelItems,
+  normalizeSites,
+  normalizeUrl,
+  openButtonState,
+  openSessionTarget,
+  openTarget,
+  parsePlanMarkdown,
+  pickHandoffModel,
+  planHandoffSummary,
+  planOptions,
+  plannerSettings,
+  popoutIntoWindow,
+  removeSite,
+  renamePlannerThread,
+  restoreDrafts,
+  roleLabel,
+  runPageAction,
+  runWebSummarization,
+  sameHandoffPayload,
+  selectPlanningIds,
+  sendPlanMessage,
+  sessionDiff,
+  sessionSummary,
+  shouldCloseMenuOnInteraction,
+  splitCodeBlocks,
+  stopPlan,
+  stripWebNoise,
+  threadActions,
+  threadCanContinue,
+  verifyDraftFill
+};

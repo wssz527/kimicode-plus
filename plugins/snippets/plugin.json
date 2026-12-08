@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.snippets",
   "name": "提示词与收藏",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "输入框一键插入常用提示词，收藏好回答，还能自动打码导出分享图。",

@@ -1,0 +1,15 @@
+html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) h1 {
+  font-size: calc(var(--ekdp-tweaks-body-size) * 1.55);
+}
+html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) h2 {
+  font-size: calc(var(--ekdp-tweaks-body-size) * 1.35);
+}
+html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) h3 {
+  font-size: calc(var(--ekdp-tweaks-body-size) * 1.18);
+}
+html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(h4, h5, h6) {
+  font-size: calc(var(--ekdp-tweaks-body-size) * 1.06);
+}
+html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(table, th, td) {
+  font-size: calc(var(--ekdp-tweaks-body-size) * 0.94);
+}

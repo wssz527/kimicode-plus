@@ -10,8 +10,34 @@ function pluginFile(plugin: string, file = "renderer.js") {
   return new URL(`../../../../plugins/${plugin}/${file}`, import.meta.url);
 }
 
+function decodeStringLiteral(literal: string) {
+  const quote = literal[0];
+  let out = "";
+  for (let i = 1; i < literal.length - 1; i += 1) {
+    const ch = literal[i]!;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    i += 1;
+    const esc = literal[i];
+    if (esc === "n") out += "\n";
+    else if (esc === "r") out += "\r";
+    else if (esc === "t") out += "\t";
+    else if (esc === "\\" || esc === quote || esc === "'" || esc === '"') out += esc;
+    else out += `\\${esc ?? ""}`;
+  }
+  return out;
+}
+
 function source(plugin: string, file?: string) {
-  return readFileSync(pluginFile(plugin, file), "utf8");
+  const raw = readFileSync(pluginFile(plugin, file), "utf8");
+  const decoded: string[] = [raw];
+  const literalRe = /^var\s+\w+_default\s*=\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*');$/gm;
+  for (const match of raw.matchAll(literalRe)) {
+    decoded.push(decodeStringLiteral(match[1]!));
+  }
+  return decoded.join("\n");
 }
 
 function rule(css: string, selector: string) {
