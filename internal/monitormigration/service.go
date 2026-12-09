@@ -165,7 +165,7 @@ func (s *Service) candidates() []string {
 
 func distCandidates(platform, home string, env func(string) string, overrides []string) []string {
 	if len(overrides) > 0 {
-		return uniquePaths(overrides...)
+		return uniquePaths(platform, overrides...)
 	}
 	var out []string
 	if appDir := strings.TrimSpace(env("KIMI_CODE_APP_DIR")); appDir != "" {
@@ -196,7 +196,7 @@ func distCandidates(platform, home string, env func(string) string, overrides []
 			out = append(out, joinPath(platform, home, "Applications", "Kimi Code.app", "Contents", "Resources", distDirName))
 		}
 	}
-	return uniquePaths(out...)
+	return uniquePaths(platform, out...)
 }
 
 // joinPath keeps candidate generation independent of the host that runs the
@@ -208,16 +208,25 @@ func joinPath(platform string, parts ...string) string {
 	return path.Join(parts...)
 }
 
-func uniquePaths(paths ...string) []string {
+func uniquePaths(platform string, paths ...string) []string {
 	out := make([]string, 0, len(paths))
 	seen := make(map[string]bool, len(paths))
-	for _, path := range paths {
-		path = strings.TrimSpace(path)
-		if path == "" || seen[path] {
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
 			continue
 		}
-		seen[path] = true
-		out = append(out, filepath.Clean(path))
+		var cleaned string
+		if platform == "windows" {
+			cleaned = strings.ReplaceAll(path.Clean(strings.ReplaceAll(p, `\`, "/")), "/", `\`)
+		} else {
+			cleaned = path.Clean(p)
+		}
+		if seen[cleaned] {
+			continue
+		}
+		seen[cleaned] = true
+		out = append(out, cleaned)
 	}
 	return out
 }

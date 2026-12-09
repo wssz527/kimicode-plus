@@ -1737,6 +1737,7 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 		svc := newAgentPoolTestService(t, store)
 		snap := mustAction(t, svc, "agents.pool.get", `{}`)
 		fired := false
+		var renameErr error
 		testBeforeAtomicSwapHook = func() {
 			if !fired {
 				fired = true
@@ -1744,7 +1745,15 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 				if rErr == nil {
 					otherTmp := store.configPath + ".thirdparty.tmp"
 					if wErr := os.WriteFile(otherTmp, append(cur, []byte(concurrentAppend)...), 0o600); wErr == nil {
-						_ = os.Rename(otherTmp, store.configPath)
+						if otherRoot, oErr := os.OpenRoot(filepath.Dir(store.configPath)); oErr == nil {
+							renameErr = otherRoot.Rename(filepath.Base(otherTmp), filepath.Base(store.configPath))
+							_ = otherRoot.Close()
+						} else {
+							renameErr = os.Rename(otherTmp, store.configPath)
+						}
+						if renameErr != nil {
+							_ = os.Remove(otherTmp)
+						}
 					}
 				}
 			}
@@ -1756,6 +1765,9 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 			"entries": [{"key":"prov/b","desc":"Beta"}],
 			"defaultModel": "prov/b"
 		}`))
+		if renameErr != nil {
+			t.Skipf("OS refused concurrent atomic rename while config.toml handle is open (target already protected): %v", renameErr)
+		}
 		wantNativeFailure(t, err, "AGENT_CONFIG_CONFLICT", http.StatusConflict)
 		got, err := os.ReadFile(store.configPath)
 		if err != nil {
@@ -2080,10 +2092,19 @@ func TestAgentsPoolFallbackNonSwapFourthWriterLeapSecondAndKeyOrderValidation(t 
 
 		atomicSwapFn = func(string, string, string) error { return errAtomicSwapUnsupported }
 		replacement := append(append([]byte(nil), orig...), []byte("\n[providers.atomic]\ntype = \"openai\"\n")...)
+		var renameErr error
 		testBeforeAtomicSwapHook = func() {
 			other := filepath.Join(dir, "thirdparty.tmp")
 			if wErr := os.WriteFile(other, replacement, 0o600); wErr == nil {
-				_ = os.Rename(other, cfgPath)
+				if otherRoot, oErr := os.OpenRoot(dir); oErr == nil {
+					renameErr = otherRoot.Rename("thirdparty.tmp", "config.toml")
+					_ = otherRoot.Close()
+				} else {
+					renameErr = os.Rename(other, cfgPath)
+				}
+				if renameErr != nil {
+					_ = os.Remove(other)
+				}
 			}
 		}
 		defer func() {
@@ -2092,6 +2113,9 @@ func TestAgentsPoolFallbackNonSwapFourthWriterLeapSecondAndKeyOrderValidation(t 
 		}()
 
 		err = writeSafeConfigTOMLAtomicIfUnchanged(root, orig, []byte("default_model = \"changed\"\n"))
+		if renameErr != nil {
+			t.Skipf("OS refused concurrent atomic rename while config.toml handle is open (target already protected): %v", renameErr)
+		}
 		if !errors.Is(err, errConfigTOMLChangedConcurrently) {
 			t.Fatalf("fallback atomic-rename err = %v, want errConfigTOMLChangedConcurrently", err)
 		}

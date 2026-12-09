@@ -1106,7 +1106,13 @@ func TestRound3KAPReplayRejectionClearsServiceRefsAndCancelSendsTaskUnwatch(t *t
 		holdTaskWatch  atomic.Bool
 	)
 	rejectTaskOnce.Store(true)
+	allowConnect := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-allowConnect:
+		case <-r.Context().Done():
+			return
+		}
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -1174,6 +1180,7 @@ func TestRound3KAPReplayRejectionClearsServiceRefsAndCancelSendsTaskUnwatch(t *t
 	if err := svc.WatchSessionAgents("s-rep", []string{"main"}); err != nil {
 		t.Fatalf("offline WatchSessionAgents failed: %v", err)
 	}
+	close(allowConnect)
 
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {

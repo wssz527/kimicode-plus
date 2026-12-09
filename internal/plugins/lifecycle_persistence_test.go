@@ -39,7 +39,12 @@ func newManagerAt(t *testing.T, root string, options ...Option) (*Manager, error
 		return nil, err
 	}
 	t.Cleanup(func() { db.Close() })
-	return New(db, func() bool { return false }, append([]Option{WithDataDir(root)}, options...)...)
+	manager, err := New(db, func() bool { return false }, append([]Option{WithDataDir(root)}, options...)...)
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { manager.Close() })
+	return manager, nil
 }
 
 func TestEnableDecisionSurvivesShutdown(t *testing.T) {
