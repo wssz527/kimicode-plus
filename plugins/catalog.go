@@ -452,9 +452,9 @@ var v0220Wave2To4HistoricDigests = map[string]struct{ version, digest string }{
 }
 
 // v0222UpdateHistoricDigests pins plugin builds superseded by the v0.2.23-era
-// official plugin updates. Tweaks 2.0.3 (M8 31e0653) and Monitor 1.1.8
-// (M9 fc6ec67) both move the sidebar tidy layer onto the host shared buses and
-// require the matching core release.
+// official plugin updates. Tweaks 2.0.3 (M8 final tip 37adc69) and Monitor
+// 1.1.8 (M9 merged at 0673757) both move the sidebar tidy layer onto the host
+// shared buses and require the matching core release.
 var v0222UpdateHistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.monitor": {"1.1.7", "19a7bdec12f2867ea750aa72b51e2f1dcd84ecffbee8c59622633816f97814d8"},
 	"kimicode-plus.tweaks":  {"2.0.2", "1fe33e5d5c5a34ce1ed72a1561ecdcad9cbc139bab667b3d9f2bf791234033c8"},
@@ -480,9 +480,10 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.relay":        "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1",
 	"kimicode-plus.scheduler":    "8864757ccf134e5994fa857b12086564faef8a047825ffbcb2c09a2481c19fcc",
 	"kimicode-plus.snippets":     "2fd283600912efbdd2c1707a0efdb12614638d6762e77822ea900f4c445a20a0",
-	// Tweaks 2.0.3 = M8 最终发行字节（rebase 后 tip 17e022f，minCoreVersion 0.2.23）；
-	// 31e0653 的 ac21ac18… 与 43ff3c5 的 140c4db0… 均为返工前过渡字节，不随发布。
-	"kimicode-plus.tweaks":   "e19b90e3f349b960ae3f2058ac15e98beb369aaabac3efe359f97f1e22bd34e9",
+	// Tweaks 2.0.3 = M8 R5 终稿发行字节（37adc69，合入 main acc3084 时 rebase 为
+	// f3e41d1，minCoreVersion 0.2.23）；31e0653 的 ac21ac18…、17e022f 的
+	// e19b90e3… 与 43ff3c5 的 140c4db0… 均为返工前过渡字节，不随发布。
+	"kimicode-plus.tweaks":   "18aa2758dfba518ff18e81bfe34c74c3c96cda689ee4cda76d90dde62a92e9e6",
 	"kimicode-plus.worktree": "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
 }
 
