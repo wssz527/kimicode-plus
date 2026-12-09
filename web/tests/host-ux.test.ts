@@ -41,7 +41,6 @@ function extract(file: string, names: string[], extra = ""): Record<string, unkn
 const approvalCardFile = "src/components/workbench/ApprovalCard.tsx";
 const piecesFile = "src/components/workbench/pieces.tsx";
 const agentPoolFile = "../plugins/agent-config-src/src/state/pool.js";
-const cacheDashboardFile = "../plugins/cache-guard-src/src/state/dashboard.js";
 
 test("an in-flight plugin view keeps its own close callback when its plugin updates", async () => {
   const calls: Array<{ action: string; token: string }> = [];
@@ -170,7 +169,7 @@ test("an unset number setting opens clean while an erased one explains the range
   assert.equal(numbers.validateNumberInput("0", "0", 0, 10000, "步"), null);
 });
 
-// ------------------------------------------------------ 缓存策略串行写入
+// ------------------------------------------------------ 缓存策略合并
 
 type Policy = {
   keepAlive: { enabled: boolean; minutes: number };
@@ -208,12 +207,6 @@ test("the active cache policy merge preserves fields the current edit did not to
   assert.deepEqual(merged.idleKeepAlive, base.idleKeepAlive);
   assert.deepEqual(merged.recovery, base.recovery);
   assert.deepEqual(cachePolicy.normalizePolicy(null, base), base);
-});
-
-test("the active cache dashboard refuses writes before its policy read and serializes later writes", () => {
-  const source = readFileSync(cacheDashboardFile, "utf8");
-  assert.match(source, /if \(lifecycle\.closed \|\| !state\.policyReady\) return Promise\.resolve\(\)/);
-  assert.match(source, /policyTail = policyTail\.then\(run\)/);
 });
 
 // ------------------------------------------------------ 长轮询退避

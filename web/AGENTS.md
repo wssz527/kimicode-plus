@@ -17,7 +17,7 @@
 仍有效的旧回归已接到真实实现：
 
 - 模型目录、模型池、数字校验与权限读回：`plugins/agent-config-src/`，由 `tests/models.test.ts`、`settings-readback.test.ts`、`dangerous-guard.test.ts`、`management-window.test.ts` 和 `host-ux.test.ts` 覆盖。
-- 缓存指标、策略合并、保活浮层与图表：`plugins/cache-guard-src/`，由 `tests/cache-settings.test.ts` 和 `tests/plugin-cache-guard-v2.test.ts` 覆盖。
+- 缓存指标、策略合并、策略写入的读取门控/串行/编辑保护与图表：`plugins/cache-guard-src/`，由 `tests/cache-settings.test.ts` 和 `tests/plugin-cache-guard-v2.test.ts` 覆盖。
 - 账号额度、忙碌会话切号与原生菜单：`plugins/accounts-src/` 及发行包，由 `tests/accounts.test.ts` 覆盖。
 - 退役文件、旧 npm 脚本与生产插件挂载点：`tests/removed-pages.test.ts`、`tests/settings-hierarchy.test.ts`。
 
