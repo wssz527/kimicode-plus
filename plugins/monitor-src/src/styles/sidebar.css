@@ -59,16 +59,6 @@ aside.side > .col:has(> .side-footer--shadowed) > .ekdp-sidebar-anchor:has(#ksb-
   color: var(--ksb-text);
 }
 
-html.ksb-sidebar-tidy aside.side .ch:not(:has(.ch-collapse)) {
-  height: 42px;
-  min-height: 42px;
-  padding: 0;
-}
-html.ksb-sidebar-tidy aside.side:has(.ch:not(:has(.ch-collapse))) .btn-wrap,
-html.ksb-sidebar-tidy aside.side:has(.ch:not(:has(.ch-collapse))) .sidebar-actions {
-  margin-top: 2px;
-}
-
 .ekdp-monitor-host button.ksb-menu-opt:focus-visible,
 .ekdp-monitor-host button.ksb-module-badge:focus-visible {
   outline: 2px solid var(--blue, #1783ff);

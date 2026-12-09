@@ -363,6 +363,26 @@ function runSyncInner(options, reader, target) {
       }
       const newFiles = {};
       for (const [lockKey, blob] of blobs) newFiles[lockKey] = sha256(blob);
+      // 补丁清单随锁重建：从本地 patches/ 目录的实际文件重算 SHA-256。
+      // 补丁是本地已提交、已审查的适配层，上游同步永不生成、改写或接纳新补丁；
+      // 重算只保证下一次构建的 verifyPatches 不会因缺清单而静默跳过哈希校验。
+      const patches = patchNames.map((name) => ({
+        file: name,
+        sha256: sha256(readFileSync(join(patchDir, name))),
+      }));
+      // 与旧清单的差异只进报告：补丁漂移是正常的人工适配演进（补丁编辑后
+      // 重算哈希），新增补丁文件必须经正常提交审查，这里不接纳也不阻断。
+      if (Array.isArray(lock.patches)) {
+        const previous = new Map(lock.patches.map((entry) => [entry.file, entry.sha256]));
+        const drift = [];
+        for (const entry of patches) {
+          if (previous.get(entry.file) !== entry.sha256) drift.push(entry.file);
+        }
+        for (const file of previous.keys()) {
+          if (!patches.some((entry) => entry.file === file)) drift.push(file);
+        }
+        if (drift.length) report.audit.patchDrift = drift;
+      }
       const licenseAfter = reader.cat(target.sha, LICENSE_FILE);
       const newLock = {
         upstream: {
@@ -375,6 +395,7 @@ function runSyncInner(options, reader, target) {
         },
         // 目标 commit 的 src/ 与 rive/ 文件清单：下一次同步据此精确算出新增文件
         upstreamFiles: targetUpstreamFiles ?? (Array.isArray(lock.upstreamFiles) ? lock.upstreamFiles : []),
+        patches,
         vendoredAt: new Date().toISOString().slice(0, 10),
         files: newFiles,
       };
@@ -470,6 +491,11 @@ function renderMarkdown(report) {
     for (const [name, info] of patchEntries) {
       lines.push(`- ${info.status === "applied" ? "✅" : "❌"} \`${name}\`${info.detail ? ` — ${info.detail.split("\n")[0]}` : ""}`);
     }
+    lines.push("");
+  }
+  if (report.audit.patchDrift?.length) {
+    lines.push(`## 补丁清单漂移（哈希已按本地现状重算进 lock）`);
+    for (const name of report.audit.patchDrift) lines.push(`- \`${name}\``);
     lines.push("");
   }
   if (report.writes) {

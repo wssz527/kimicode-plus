@@ -10,7 +10,16 @@ import {
   mountWidget
 } from "../vendor/content/widget-structure.js";
 import { disposeRender, initRender, resetAgentStatusThrottle, setAgentStatus, setRenderPaused } from "../vendor/content/render.js";
-import { initPet, petUpdateStatus, petSetVisibilityPaused, disposePet } from "../vendor/content/pet-panel.js";
+import {
+  initPet,
+  petUpdateStatus,
+  petSetMounted,
+  petSetIntersecting,
+  petSetPageVisible,
+  petSetWindowFocused,
+  petSyncRendering,
+  disposePet
+} from "../vendor/content/pet-panel.js";
 import { disposeBridge, getSessionId, installBridge, installStatusTicker, markBridgeReady, pushBridge, setStatusTickerPaused } from "../vendor/panel-app/bridge.js";
 import { syncLocaleFromPage } from "../vendor/i18n.js";
 import { startDatasource } from "./datasource.js";
@@ -43,6 +52,7 @@ export async function activate(ctx) {
   let disposed = false;
   let datasource;
   let sideVisible = false;
+  let windowFocused = document.hasFocus?.() !== false;
   let balanceWanted = false;
   let quotaStatus = "";
   let configRevision = 0;
@@ -78,10 +88,23 @@ export async function activate(ctx) {
 
   panel.standaloneMode = true;
   if (monitorLocalStorage.getItem("kimi-locale")) syncLocaleFromPage();
-  const tidy = createSidebarTidy();
+  const tidy = createSidebarTidy(() => ctx.log("warn", "侧栏整理需要更新宿主后生效"));
   own(tidy);
+  function syncLifecycle() {
+    const hidden = document.hidden === true;
+    const suspended = hidden || !windowFocused || !sideVisible;
+    petSetPageVisible(!hidden);
+    petSetWindowFocused(windowFocused);
+    petSetIntersecting(sideVisible);
+    petSyncRendering();
+    setStatusTickerPaused(suspended);
+    setRenderPaused(suspended);
+    datasource?.setPaused(hidden);
+  }
+
   const syncPresentation = () => {
     tidy.sync(panel.widgetConfig.modules.pet?.sidebarTidy === true);
+    petSyncRendering();
     const modules = panel.widgetConfig.modules;
     const mini = panel.els?.widget?.classList.contains("ksb-mini");
     const visible = (module) => Boolean(module && module.show !== "hidden" && (!mini || module.show === "mini"));
@@ -133,22 +156,30 @@ export async function activate(ctx) {
       openExternalUrl(target.dataset.url);
     };
     mountPoint.addEventListener("click", onExternalClick);
+    petSetMounted(true);
     mountWidget(mountPoint);
     let observer;
     if (typeof IntersectionObserver === "function") {
       observer = new IntersectionObserver(([entry]) => {
         if (disposed) return;
         sideVisible = entry.isIntersecting;
+        syncLifecycle();
         syncPresentation();
       });
       observer.observe(mountPoint);
     } else {
       sideVisible = true;
+      syncLifecycle();
       syncPresentation();
     }
+    petSetPageVisible(document.hidden !== true);
+    petSetWindowFocused(windowFocused);
+    petSyncRendering();
     return () => {
       observer?.disconnect();
       sideVisible = false;
+      petSetMounted(false);
+      petSetIntersecting(false);
       if (!disposed) syncPresentation();
       mountPoint.removeEventListener("click", onExternalClick);
       disposePet();
@@ -211,17 +242,17 @@ export async function activate(ctx) {
     void datasource.resetForAccountSwitch(event.detail?.accountId || event.detail?.account?.id || "");
   });
   listen(globalThis, "ekd:official-config-changed", () => void datasource.refreshBalance({ replace: true }));
-  const onVisibilityChange = () => {
-    const hidden = document.hidden === true;
-    tidy.visibilityChanged();
-    petSetVisibilityPaused(hidden);
-    setStatusTickerPaused(hidden);
-    setRenderPaused(hidden);
-    datasource.setPaused(hidden);
-  };
-  listen(document, "visibilitychange", onVisibilityChange);
-  onVisibilityChange();
-  if (!document.hidden) installStatusTicker();
+  listen(document, "visibilitychange", syncLifecycle);
+  listen(globalThis, "focus", () => {
+    windowFocused = true;
+    syncLifecycle();
+  });
+  listen(globalThis, "blur", () => {
+    windowFocused = false;
+    syncLifecycle();
+  });
+  syncLifecycle();
+  if (!document.hidden && windowFocused && sideVisible) installStatusTicker();
   void datasource.start();
   return { status: "active" };
 }

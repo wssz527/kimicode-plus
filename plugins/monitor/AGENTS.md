@@ -2,7 +2,8 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 标识和版本 | `kimicode-plus.monitor` · `Monitor`（状态监控）· `1.1.7` |
+| 标识和版本 | `kimicode-plus.monitor` · `Monitor`（状态监控）· `1.1.8` |
+| 最低核心 | `minCoreVersion: 0.2.23`（宿主共享整理总线落地版本；核心侧更新门禁拦截更低核心） |
 | 发行 | 四个默认内嵌官方插件之一，支持独立签名热更新 |
 | API 和执行模式 | `apiVersion: 1`，默认 `inline` |
 | 运行时文件 | `plugin.json`、`LICENSE`、`NOTICE`、`renderer.js`、`settings.js` |
@@ -14,4 +15,4 @@ node plugins/monitor-src/build/bundle.mjs
 node plugins/monitor-src/build/bundle.mjs --check
 ```
 
-侧栏通过 `ctx.ui.mount("sidebar")` 仅挂载 Monitor 圆角卡片本体（不附加外置总览条），显示当前会话用量、当前账号额度和各统计窗口的重置时刻。查询失败保留旧数，成功的空余额响应清空已经删除的账户。侧栏与设置共用插件存储，通过配置变更事件同步。核心动作、宿主事件、兼容桥和独立测试入口见[构建源树](../monitor-src/AGENTS.md)。固定插件 ID 继续供旧独立版迁移门禁识别。
+侧栏通过 `ctx.ui.mount("sidebar")` 仅挂载 Monitor 圆角卡片本体（不附加外置总览条），显示当前会话用量、当前账号额度和各统计窗口的重置时刻。查询失败保留旧数，成功的空余额响应清空已经删除的账户。侧栏与设置共用插件存储，通过配置变更事件同步。宠物渲染由单一状态驱动：空闲静止、回答播放、一次性动作播完即停，折叠/隐藏/失焦/零尺寸统一暂停。侧栏整理的开关只声明所有权，规则由宿主共享整理总线（`Symbol.for("ekdp.sidebar-tidy.v1")`）应用；该总线是硬依赖，`minCoreVersion: 0.2.23` 保证安装它的核心已提供总线，缺失服务的一次性告警仅作为异常环境的兜底诊断，不构成兼容路径。核心动作、宿主事件、兼容桥和独立测试入口见[构建源树](../monitor-src/AGENTS.md)。固定插件 ID 继续供旧独立版迁移门禁识别。

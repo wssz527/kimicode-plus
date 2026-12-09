@@ -247,6 +247,12 @@ export function makeMiniNode(tag = "div", attrs: Record<string, string> = {}): M
   for (const [k, v] of Object.entries(attrs)) {
     if (k.startsWith("data-")) node.dataset[k.slice(5)] = v;
   }
+  // 宠物生命周期以画布尺寸为零做门控：桩 DOM 默认全是 0×0，会让面板永远停在
+  // 「挂载但无尺寸」状态。canvas 一律给真实外观尺寸，模拟布局完成后的侧栏；
+  // 需要零尺寸场景的测试自行覆盖 getBoundingClientRect。
+  if (node.tag === "canvas") {
+    node.getBoundingClientRect = () => ({ top: 0, left: 0, width: 79, height: 79, bottom: 79, right: 79 });
+  }
   return node;
 }
 

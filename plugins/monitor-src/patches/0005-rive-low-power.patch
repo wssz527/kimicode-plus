@@ -1,0 +1,11 @@
+--- a/vendor/rive/rive.js
++++ b/vendor/rive/rive.js
+@@ -495,7 +495,7 @@
+ const pa = "createConicGradient createImageData createLinearGradient createPattern createRadialGradient getContextAttributes getImageData getLineDash getTransform isContextLost isPointInPath isPointInStroke measureText".split(" "), qa = new function() {
+   function b() {
+     if (!a) {
+-      var g = document.createElement("canvas"), t = {alpha:1, depth:0, stencil:0, antialias:0, premultipliedAlpha:1, preserveDrawingBuffer:0, powerPreference:"high-performance", failIfMajorPerformanceCaveat:0, enableExtensionsByDefault:1, explicitSwapControl:1, renderViaOffscreenBackBuffer:1,};
++      var g = document.createElement("canvas"), t = {alpha:1, depth:0, stencil:0, antialias:0, premultipliedAlpha:1, preserveDrawingBuffer:0, powerPreference:"low-power", failIfMajorPerformanceCaveat:0, enableExtensionsByDefault:1, explicitSwapControl:1, renderViaOffscreenBackBuffer:1,};
+       let q;
+       if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+         if (q = g.getContext("webgl", t), c = 1, !q) {

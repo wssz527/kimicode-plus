@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { installMiniDomHarness, makeMiniNode } from "./helpers/monitor-dom.js";
-import { monitorPluginCtx, stubRive } from "./helpers/monitor-runtime.js";
+import { monitorPluginCtx, stubRive, stubRiveLifecycle } from "./helpers/monitor-runtime.js";
 
 const runtime = globalThis as unknown as Record<string, any>;
 const dataUrl = (path: string) => `data:text/javascript;base64,${readFileSync(path).toString("base64")}`;
@@ -708,71 +708,85 @@ test("P1-4: authoritative empty quota.balances and removed cache.summary windows
   }
 });
 
-test("P2-1: sidebar tidy observes late-mounted aside.side, narrows targets and catches nested .ch insertions", async () => {
+test("P2-1: sidebar tidy delegates to the host shared bus and releases on toggle and dispose", async () => {
   const f = fixture();
-  const dom = withEnhancedDom(f);
-  const observers: Array<{ callback: (records: any[]) => void; targets: Array<{ target: any; options: any }> }> = [];
-  runtime.MutationObserver = class {
-    entry: { callback: (records: any[]) => void; targets: Array<{ target: any; options: any }> };
-    constructor(callback: (records: any[]) => void) {
-      this.entry = { callback, targets: [] };
-      observers.push(this.entry);
-    }
-    observe(target: any, options: any) { this.entry.targets.push({ target, options }); }
-    disconnect() { this.entry.targets.length = 0; }
+  const service = Symbol.for("ekdp.sidebar-tidy.v1");
+  const bus = runtime as unknown as Record<symbol, any>;
+  const calls: Array<{ owner: string; value: boolean }> = [];
+  const releases: Array<() => void> = [];
+  bus[service] = {
+    sync(owner: string, value: boolean) {
+      calls.push({ owner, value });
+      const release = () => releases.push(release);
+      return release;
+    },
   };
   f.store.set(layoutKey, { version: 3, modules: { pet: { sidebarTidy: true } } });
   const ctx = monitorPluginCtx(runtime, f.store, f.dispose);
   try {
-    await (await import(`${renderer}#p2-1-tidy`)).activate(ctx);
+    await (await import(`${renderer}#p2-1-tidy-service`)).activate(ctx);
     await tick();
-    const tidyObs = observers.find((o) => o.targets.length > 0);
-    assert.ok(tidyObs, "tidy installs a fallback observer when aside.side is not yet mounted");
-    assert.equal(runtime.document.documentElement.classList.contains("ksb-sidebar-tidy"), false);
-    assert.equal(tidyObs!.targets[0].target, runtime.document.body);
-    assert.equal(tidyObs!.targets[0].options.subtree, true);
+    assert.deepEqual(calls, [{ owner: "monitor", value: true }], "activation claims tidy for the monitor owner");
 
-    // Mount aside.side with an extra visible control (device picker) inside .ch
-    const aside = dom.patchTree(makeMiniNode("aside", { class: "side" }));
-    const col = dom.patchTree(makeMiniNode("div", { class: "col" }));
-    const ch = dom.patchTree(makeMiniNode("div", { class: "ch" }));
-    const brand = dom.patchTree(makeMiniNode("span", { class: "ch-brand" }));
-    const picker = dom.patchTree(makeMiniNode("div", { class: "device-picker" }));
-    picker.getBoundingClientRect = () => ({ top: 0, left: 0, width: 80, height: 24, bottom: 24, right: 80 });
-    ch.append(brand, picker);
-    col.append(ch);
-    aside.append(col);
-    runtime.document.body.append(aside);
+    // 用户在模块菜单关掉改造：同步释放宿主侧的整理声明
+    calls.length = 0;
+    releases.length = 0;
+    const updated = structuredClone(f.store.get(layoutKey) as any);
+    updated.modules.pet.sidebarTidy = false;
+    f.store.set(layoutKey, updated);
+    f.fire("ekdp-monitor-storage-changed", { key: layoutKey, value: updated });
+    await tick();
+    assert.deepEqual(calls, [{ owner: "monitor", value: false }], "config change re-syncs the shared bus");
+    assert.equal(releases.length, 1, "toggling off releases the previous claim");
+  } finally {
+    f.close();
+    delete bus[service];
+  }
+  // 停用插件：宿主侧不得残留 monitor 的整理声明
+  assert.equal(releases.length, 2, "dispose releases the final claim");
+});
 
-    tidyObs!.callback([{ target: runtime.document.body, addedNodes: [aside], removedNodes: [] }]);
-    await new Promise((resolve) => setTimeout(resolve, 110));
-    assert.equal(runtime.document.documentElement.classList.contains("ksb-sidebar-tidy"), false, "unsafe extra control blocks tidy");
-    assert.ok(tidyObs!.targets.some((t) => t.target === ch), "observer narrows to header");
-    assert.ok(!tidyObs!.targets.some((t) => t.target === runtime.document.body), "observer disconnects from document.body");
-
-    // Removing the extra control enables tidy
-    picker.remove();
-    tidyObs!.callback([{ target: ch, addedNodes: [], removedNodes: [picker] }]);
-    await new Promise((resolve) => setTimeout(resolve, 110));
-    assert.equal(runtime.document.documentElement.classList.contains("ksb-sidebar-tidy"), true);
-
-    // Replacing header with a wrapped nested .ch carrying an extra visible control disables tidy
-    ch.remove();
-    ch.isConnected = false;
-    const wrapper = dom.patchTree(makeMiniNode("div", { class: "ch-wrap" }));
-    const nestedCh = dom.patchTree(makeMiniNode("div", { class: "ch" }));
-    const extra = dom.patchTree(makeMiniNode("div", { class: "rc-badge" }));
-    extra.getBoundingClientRect = () => ({ top: 0, left: 0, width: 40, height: 18, bottom: 18, right: 40 });
-    nestedCh.append(extra);
-    wrapper.append(nestedCh);
-    col.append(wrapper);
-
-    tidyObs!.callback([{ target: col, addedNodes: [wrapper], removedNodes: [] }]);
-    await new Promise((resolve) => setTimeout(resolve, 110));
-    assert.equal(runtime.document.documentElement.classList.contains("ksb-sidebar-tidy"), false, "nested .ch insertion triggers recheck and removes tidy");
+test("P2-1: sidebar tidy warns once when the host bus is missing", async () => {
+  const f = fixture();
+  const service = Symbol.for("ekdp.sidebar-tidy.v1");
+  const bus = runtime as unknown as Record<symbol, any>;
+  f.store.set(layoutKey, { version: 3, modules: { pet: { sidebarTidy: true } } });
+  const warnings: string[] = [];
+  const ctx = { ...monitorPluginCtx(runtime, f.store, f.dispose), log: (level: string, message: string) => {
+    if (level === "warn") warnings.push(message);
+  } };
+  try {
+    assert.equal(bus[service], undefined, "no host bus is installed");
+    await (await import(`${renderer}#p2-1-tidy-legacy-host`)).activate(ctx);
+    await tick();
+    assert.equal(warnings.length, 1, "missing bus warns exactly once while enabled");
+    assert.match(warnings[0], /侧栏整理/);
+    // 关掉后重新打开：服务仍缺失，但告警不重复
+    const updated = structuredClone(f.store.get(layoutKey) as any);
+    updated.modules.pet.sidebarTidy = false;
+    f.fire("ekdp-monitor-storage-changed", { key: layoutKey, value: updated });
+    await tick();
+    updated.modules.pet.sidebarTidy = true;
+    f.fire("ekdp-monitor-storage-changed", { key: layoutKey, value: updated });
+    await tick();
+    assert.equal(warnings.length, 1, "warn-once is not repeated for the same activation");
   } finally {
     f.close();
   }
+});
+
+test("P2-1: neither the bundle nor the source tree toggles the tidy class anymore", () => {
+  // 类名与样式统一归宿主共享总线所有：Monitor 只声明所有权，不直接改 DOM
+  const bundleText = readFileSync("../plugins/monitor/renderer.js", "utf8");
+  assert.doesNotMatch(bundleText, /ksb-sidebar-tidy/);
+  const tidySource = readFileSync("../plugins/monitor-src/src/ui/tidy.js", "utf8");
+  assert.match(tidySource, /ekdp\.sidebar-tidy\.v1/);
+  assert.match(tidySource, /service\.sync\("monitor"/);
+  assert.doesNotMatch(tidySource, /documentElement/);
+  assert.doesNotMatch(tidySource, /MutationObserver/);
+  // 设置键继续由 Monitor 持有：菜单与设置页写入同一存储字段
+  const settingsSource = readFileSync("../plugins/monitor-src/src/settings.js", "utf8");
+  assert.match(settingsSource, /modules\.pet\.sidebarTidy/);
 });
 
 test("P2-2: keyboard edit mode enforces user gesture, provides menu ARIA and restores focus on Escape", async () => {
@@ -810,6 +824,252 @@ test("P2-2: keyboard edit mode enforces user gesture, provides menu ARIA and res
     assert.equal(widget.classList.contains("ksb-editing"), false);
     assert.equal(dom.getFocused(), widget);
   } finally {
+    f.close();
+  }
+});
+
+test("pet lifecycle: idle stays a static frame, status animations play, finite playback stops rendering", async () => {
+  const f = fixture();
+  const pet = stubRiveLifecycle(runtime);
+  if (runtime.window === undefined) runtime.window = globalThis;
+  const origOpen = runtime.window.open;
+  runtime.window.open = () => null; // 点球跳转在桩环境里无处可开
+  let activity = (_payload: any) => {};
+  const ctx = monitorPluginCtx(runtime, f.store, f.dispose, {
+    activeSessionId: () => "s1",
+    coreRequest: async (action) => {
+      if (action === "cache.summary") return { generatedAt: observedAt, quota: { state: "AVAILABLE" } };
+      if (action === "cache.history") return { points: [] };
+      if (action !== "cache.turns") return null;
+      return [{ stepId: "s1-hist", inputOther: 5 }];
+    }
+  });
+  try {
+    await (await import(`${renderer}#pet-lifecycle-static`)).activate({
+      ...ctx,
+      events: { on: (_scope: string, callback: typeof activity) => {
+        activity = callback;
+        return { dispose() {} };
+      } }
+    });
+    await tick();
+    const instance = pet.latest();
+    assert.ok(instance, "rive instance created for the pet canvas");
+    assert.equal(instance.loaded, true, "stub onLoad fired");
+    assert.equal(instance.calls.some((c: string) => c.startsWith("play:")), false, "idle never starts a looping animation");
+    assert.ok(instance.calls.includes("stopRendering"), "idle stops the render loop");
+    assert.ok(instance.calls.includes("drawFrame"), "idle paints one static frame");
+
+    // 回答状态：loading 动画播放且渲染循环重启
+    activity({ type: "turn.started", session_id: "s1" });
+    await tick();
+    assert.ok(instance.calls.includes("play:loading"), "answering status plays the loading animation");
+    assert.ok(instance.calls.includes("startRendering"), "rendering loop restarts while playing");
+
+    // 一轮结束回到 idle：动画停掉，渲染循环再次停止并补一帧静态画面
+    activity({ type: "turn.ended", session_id: "s1" });
+    await new Promise((resolve) => setTimeout(resolve, 1700));
+    const tail = instance.calls.slice(instance.calls.lastIndexOf("play:loading") + 1);
+    assert.ok(tail.includes("stop"), "idle stops the playing animation");
+    assert.ok(tail.includes("stopRendering"), "idle stops the render loop again");
+    assert.ok(tail.includes("drawFrame"), "idle repaints the static frame");
+
+    // 用户点击：一次性动作播放，自然结束后回到静态并停止渲染
+    const before = instance.calls.length;
+    f.find("#ksb-pet-canvas")!.dispatchClick();
+    await tick();
+    const clickPlay = instance.calls.slice(before).find((c: string) => c.startsWith("play:"));
+    assert.ok(clickPlay, "user gesture plays a one-shot animation");
+    const motion = clickPlay!.slice("play:".length);
+    instance.finish(motion);
+    await tick();
+    const afterFinish = instance.calls.slice(before);
+    assert.ok(afterFinish.includes("stopRendering"), "finite playback ends with stopRendering");
+    assert.equal(instance.isPlaying, false, "nothing keeps the render loop alive after finish");
+  } finally {
+    if (origOpen === undefined) delete runtime.window.open;
+    else runtime.window.open = origOpen;
+    pet.restore();
+    f.close();
+  }
+});
+test("pet lifecycle: page hidden suspends clock and rendering, rebuilds and status updates do not flush it, visible resumes", async () => {
+  const f = fixture();
+  const pet = stubRiveLifecycle(runtime);
+  const docListeners = new Map<string, Set<(event?: any) => void>>();
+  const origDocAdd = runtime.document.addEventListener.bind(runtime.document);
+  const origDocRemove = runtime.document.removeEventListener.bind(runtime.document);
+  runtime.document.addEventListener = (type: string, fn: (event?: any) => void) => {
+    origDocAdd(type, fn);
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type)!.add(fn);
+  };
+  runtime.document.removeEventListener = (type: string, fn: (event?: any) => void) => {
+    origDocRemove(type, fn);
+    docListeners.get(type)?.delete(fn);
+  };
+  const intervals = new Set<number>();
+  const origSetInterval = runtime.setInterval;
+  const origClearInterval = runtime.clearInterval;
+  let nextInterval = 500;
+  runtime.setInterval = (fn: () => void, ms?: number) => {
+    const id = ++nextInterval;
+    intervals.add(id);
+    return id as unknown as ReturnType<typeof setInterval>;
+  };
+  runtime.clearInterval = (id: number) => { intervals.delete(Number(id)); };
+  const ambientTimeouts = new Set<number>();
+  const origSetTimeout = runtime.setTimeout;
+  const origClearTimeout = runtime.clearTimeout;
+  // Math.random 钉成 0：闲置氛围延时固定 8000ms——全进程唯一落在这个档位的
+  // 定时器（datasource 的中止兜底是 12s/30s，周期是 60s），可以精确追踪
+  const origRandom = Math.random;
+  Math.random = () => 0;
+  runtime.setTimeout = (fn: () => void, ms?: number) => {
+    const id = origSetTimeout(fn, ms);
+    if (Number(ms) === 8_000) ambientTimeouts.add(id as unknown as number);
+    return id;
+  };
+  runtime.clearTimeout = (id: number) => {
+    // Node 的定时器句柄是对象：按原引用删除，不做数值化（Number(Timeout) 恒为 NaN）
+    origClearTimeout(id as unknown as ReturnType<typeof setTimeout>);
+    ambientTimeouts.delete(id as unknown as number);
+  };
+  const setHidden = (hidden: boolean) => {
+    runtime.document.hidden = hidden;
+    for (const fn of docListeners.get("visibilitychange") || []) fn();
+  };
+  try {
+    await (await import(`${renderer}#pet-lifecycle-suspend`)).activate(monitorPluginCtx(runtime, f.store, f.dispose, {
+      coreRequest: async (action) => {
+        if (action === "cache.summary") return { generatedAt: observedAt, quota: { state: "AVAILABLE" } };
+        if (action === "cache.history") return { points: [] };
+        return null;
+      }
+    }));
+    await tick();
+    const instance = pet.latest();
+    assert.ok(instance && instance.loaded, "pet loaded while visible");
+    assert.equal(ambientTimeouts.size, 1, "idle schedules the ambient one-shot");
+    assert.ok(intervals.size >= 1, "pet clock and status ticker run while visible");
+
+    // 页面隐藏：时钟与氛围定时器清掉，渲染循环停掉
+    const callsBeforeHide = instance.calls.length;
+    setHidden(true);
+    await tick();
+    assert.equal(intervals.size, 0, "all tickers stop when hidden");
+    assert.equal(ambientTimeouts.size, 0, "ambient one-shot cleared when hidden");
+    assert.ok(instance.calls.slice(callsBeforeHide).includes("stopRendering"), "render loop stops when hidden");
+
+    // 隐藏期间的结构重建：新 canvas 走 petStart，onLoad 再触发也不得冲掉暂停
+    const updated = structuredClone(f.store.get(layoutKey) ?? { version: 3, modules: {}, orderFull: [], orderMini: [], orderHidden: [] } as any);
+    updated.modules = { ...(updated.modules || {}), usageChart: { ...(updated.modules?.usageChart || {}), chartRange: "month" } };
+    f.fire("ekdp-monitor-storage-changed", { key: layoutKey, value: updated });
+    await tick();
+    const rebuilt = pet.latest();
+    assert.ok(rebuilt && rebuilt !== instance, "structure rebuild created a fresh rive instance");
+    assert.ok(rebuilt.loaded, "rebuild onLoad fired while hidden");
+    assert.equal(rebuilt.calls.some((c: string) => c.startsWith("play:")), false, "hidden onLoad never starts animations");
+    assert.equal(intervals.size, 0, "hidden onLoad never restarts tickers");
+    assert.equal(ambientTimeouts.size, 0, "hidden onLoad never reschedules the ambient");
+
+    // 隐藏期间的状态更新（等过 1500ms 最短展示窗后真正落到宠物）：保持暂停
+    runtime.__kcm?.push({ v: 1, type: "event", sessionId: "s9", event: { type: "turn.started", session_id: "s9", agent_id: "main" } });
+    await new Promise((resolve) => setTimeout(resolve, 1700));
+    assert.equal(rebuilt.calls.some((c: string) => c.startsWith("play:")), false, "hidden petUpdateStatus never starts animations");
+    assert.equal(intervals.size, 0, "hidden petUpdateStatus never restarts tickers");
+
+    // 恢复可见：被抑制的 thinking 状态补放 loading，时钟与氛围回到运行态
+    const callsBeforeResume = rebuilt.calls.length;
+    setHidden(false);
+    await tick();
+    assert.ok(rebuilt.calls.slice(callsBeforeResume).includes("play:loading"), "suppressed thinking status flushes into the loading animation on resume");
+    assert.ok(intervals.size >= 1, "tickers resume when visible");
+    assert.equal(ambientTimeouts.size, 0, "non-idle status keeps the ambient off");
+  } finally {
+    Math.random = origRandom;
+    runtime.setTimeout = origSetTimeout;
+    runtime.clearTimeout = origClearTimeout;
+    runtime.setInterval = origSetInterval;
+    runtime.clearInterval = origClearInterval;
+    runtime.document.addEventListener = origDocAdd;
+    runtime.document.removeEventListener = origDocRemove;
+    pet.restore();
+    f.close();
+  }
+});
+
+test("P1: external balances received while unfocused paint on focus resume", async () => {
+  const f = fixture();
+  const ctx = monitorPluginCtx(runtime, f.store, f.dispose, {
+    coreRequest: async (action) => {
+      if (action === "cache.summary") return { generatedAt: observedAt, quota: { state: "AVAILABLE" } };
+      if (action === "cache.history") return { points: [] };
+      if (action !== "quota.balances") return null;
+      return { cards: [] };
+    }
+  });
+  try {
+    await (await import(`${renderer}#p1-blur-resume`)).activate(ctx);
+    await tick();
+    const external = () => f.find("#ksb-external-list")!.innerHTML;
+    assert.doesNotMatch(external(), /Blur Provider/);
+
+    // 失焦窗口：turn 事件让 renderAll 置脏，external 更新了 panel 数据但绘制被暂停丢弃
+    f.fire("blur");
+    await tick();
+    runtime.__kcm?.push({ v: 1, type: "event", sessionId: "s1", event: { type: "turn.step.completed", session_id: "s1", agent_id: "main", seq: 1, payload: { stepId: "blur-step", usage: { inputOther: 10 } } } });
+    runtime.__kcm?.push({ v: 1, type: "external", providers: [{ id: "blur-1", name: "Blur Provider", kind: "balance", currency: "¥", total: 7, granted: 0, paid: 7 }] });
+    await tick();
+    assert.doesNotMatch(external(), /Blur Provider/, "paused window keeps the paint dropped");
+
+    // 恢复焦点：dirty 分支也必须补 renderExternal/renderChart（数据源去重不会重发）
+    f.fire("focus");
+    await tick();
+    assert.match(external(), /Blur Provider/, "resume repaints external rows unconditionally");
+    assert.match(external(), /¥7\.00/, "balance value survives the resume repaint");
+  } finally {
+    f.close();
+  }
+});
+
+test("P2: pet wall clock repaints after structure rebuilds and foreign writes within the same minute", async () => {
+  const f = fixture();
+  const pet = stubRiveLifecycle(runtime);
+  try {
+    await (await import(`${renderer}#p2-clock-rebuild`)).activate(monitorPluginCtx(runtime, f.store, f.dispose, {
+      coreRequest: async (action) => {
+        if (action === "cache.summary") return { generatedAt: observedAt, quota: { state: "AVAILABLE" } };
+        if (action === "cache.history") return { points: [] };
+        return null;
+      }
+    }));
+    await tick();
+    const num = () => f.find("#ksb-pet-clock-num")!;
+    const ampm = () => f.find("#ksb-pet-ampm")!;
+    assert.ok(num(), "clock node exists");
+    // 激活期 loadWidgetConfig 会触发一次结构重建（审查复现的空白场景）：
+    // 修复前同一分钟的字符串判重让新节点空白到分钟变化，现在靠 DOM 判重补写
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.match(num().textContent, /^\d{1,2}:\d{2}$/, "wall clock repainted after the activation rebuild in the same minute");
+    assert.match(ampm().textContent, /^(AM|PM)$/, "ampm label painted");
+
+    // 再次结构重建（同一分钟内）：新节点为空，下一次 tick 必须完整写回
+    const updated = structuredClone(f.store.get(layoutKey) ?? { version: 3, modules: {}, orderFull: [], orderMini: [], orderHidden: [] } as any);
+    updated.modules = { ...(updated.modules || {}), usageChart: { ...(updated.modules?.usageChart || {}), chartRange: "month" } };
+    f.fire("ekdp-monitor-storage-changed", { key: layoutKey, value: updated });
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.match(num().textContent, /^\d{1,2}:\d{2}$/, "clock text survives a rebuild in the same minute");
+    assert.match(ampm().textContent, /^(AM|PM)$/, "ampm label survives a rebuild in the same minute");
+
+    // 外部写穿（缓存提醒退出残留形状）：同一分钟内恢复挂钟，不留旧文本
+    num().textContent = "STALE";
+    ampm().textContent = "";
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.match(num().textContent, /^\d{1,2}:\d{2}$/, "clock repainted over foreign text within the same minute");
+    assert.match(ampm().textContent, /^(AM|PM)$/, "ampm restored over residue within the same minute");
+  } finally {
+    pet.restore();
     f.close();
   }
 });

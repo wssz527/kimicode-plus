@@ -422,14 +422,19 @@ test("the settings page writes before it commits and explains a failure", () => 
   assert.match(settingsEntry, /style\.remove\(\)/);
 });
 
-test("sidebar tidy is a persisted switch and is removed when the plugin stops", () => {
-  // 开关本身：切类名 + 写同一个 storage 键
-  assert.match(source, /documentElement\.classList\.toggle\("ksb-sidebar-tidy"/);
-  // 停用时必须把类摘掉，否则用户卸插件后侧栏还是改造过的样子
-  assert.match(source, /classList\.remove\("ksb-sidebar-tidy"\)/);
-  // 安全闸沿用上游：头部出现 logo 与折叠按钮之外的可见内容时不改造
-  assert.match(source, /ch-brand/);
-  assert.match(source, /ch-collapse/);
+test("sidebar tidy is a persisted switch owned by the host shared bus", () => {
+  // Monitor 只声明所有权，不再直接改 DOM 类名：观察器与样式统一由宿主共享总线实现
+  const tidySource = monitorSource("src/ui/tidy.js");
+  assert.match(tidySource, /Symbol\.for\("ekdp\.sidebar-tidy\.v1"\)/);
+  assert.match(tidySource, /service\.sync\("monitor"/);
+  assert.doesNotMatch(tidySource, /documentElement|MutationObserver/);
+  // 旧宿主没有总线时降级为一次性告警，不抛错
+  assert.match(tidySource, /onUnavailable/);
+  // 开关本身持久化在同一存储键；停用必须释放宿主侧的整理声明
+  assert.match(monitorSource("src/main.js"), /modules\.pet\?\.sidebarTidy === true/);
+  assert.match(tidySource, /dispose\(\)[\s\S]*?release\?\.\(\)/);
+  // 设置页继续持有开关
+  assert.match(monitorSource("src/settings.js"), /modules\.pet\.sidebarTidy/);
 });
 
 test("the panel never logs or forwards a provider key", () => {
@@ -460,15 +465,10 @@ test("deactivate clears timers, listeners, globals and rive instance", async () 
   };
   let riveCleanups = 0;
   let observerDisconnects = 0;
-  let mutationDisconnects = 0;
   runtime.ResizeObserver = class {
     observe() {}
     unobserve() {}
     disconnect() { observerDisconnects += 1; }
-  };
-  runtime.MutationObserver = class {
-    observe() {}
-    disconnect() { mutationDisconnects += 1; }
   };
   const origRive = runtime.rive;
   const origGetById = runtime.document.getElementById;
@@ -539,7 +539,6 @@ test("deactivate clears timers, listeners, globals and rive instance", async () 
     assert.equal(runtime.chrome, undefined, "chrome shim removed on dispose");
     assert.equal(riveCleanups, 1, "Rive instance cleaned up on dispose");
     assert.ok(observerDisconnects >= 1, "ResizeObserver disconnected on dispose");
-    assert.ok(mutationDisconnects >= 1, "MutationObserver disconnected on dispose");
     assert.equal(mountedEl.children.length, 0, "mounted node removed on dispose");
   } finally {
     runtime.setInterval = origSetInterval;
