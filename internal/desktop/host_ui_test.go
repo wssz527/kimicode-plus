@@ -90,7 +90,7 @@ func TestHostUIManagerCheckApplyResolveAndReset(t *testing.T) {
 		"host/enhancement.css": []byte(".ekdp-hot { color: red; }"),
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
-	entry := hostUITestEntry("0.2.23", "0.2.14", archive, archiveSHA, contentDigest)
+	entry := hostUITestEntry("0.2.24", "0.2.14", archive, archiveSHA, contentDigest)
 	entry.ReleaseNotes = "DOM probe hotfix"
 	manifestBytes := signTestHostUIManifest(t, priv, "test-key", entry)
 
@@ -271,7 +271,7 @@ func TestHostUIManagerDualSourceMirrorFallback(t *testing.T) {
 		"host/enhancement.css": []byte("body{}"),
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
-	entry := hostUITestEntry("0.2.23", "0.2.14", archive, archiveSHA, contentDigest)
+	entry := hostUITestEntry("0.2.24", "0.2.14", archive, archiveSHA, contentDigest)
 	manifest := signTestHostUIManifest(t, priv, "test-key", entry)
 
 	brokenMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

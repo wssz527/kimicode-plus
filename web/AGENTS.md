@@ -25,10 +25,10 @@
 
 ### 宿主共享 DOM 能力
 
-`installNativeRenderer` 在插件激活前安装两个全局能力。宿主自身（body 结构观察、root 主题属性观察、设置对话框观察、`plugin-runtime/theme-watch.ts` 的主题监听）已全部通过总线消费，不再自建观察器；官方插件的迁移是独立任务（Tweaks 仍自建 3 个 observer、Monitor 1 个，迁移到 `ekdp.sidebar-tidy.v1` 属后续目标态，当前没有任何插件消费该服务）：
+`installNativeRenderer` 在插件激活前安装两个全局能力。宿主自身（body 结构观察、root 主题属性观察、设置对话框观察、`plugin-runtime/theme-watch.ts` 的主题监听）已全部通过总线消费，不再自建观察器；官方插件已接入同一总线——Tweaks 全量消费 `ekdp.dom-observer.v1`（无本地 MutationObserver 降级）并以 `tweaks` owner 消费 `ekdp.sidebar-tidy.v1`，不再自建侧栏整理样式；Monitor 以 `monitor` owner 按需消费 `ekdp.sidebar-tidy.v1`。服务缺失时显式诊断且注册可重试，两条总线均需 0.2.23+ 核心：
 
 - `globalThis[Symbol.for('ekdp.dom-observer.v1')]`：`observe({ target, childList?, subtree?, attributes?, attributeFilter? }, callback)` 返回幂等 dispose。相同 target/options 共享底层 `MutationObserver`，回调接收原生 records。托管判定为「节点自身或任一祖先带 `data-ekdp-managed`」：目标位于托管子树内的记录整体按自写规则静默（宿主写入与嵌套其中的插件节点变更同样过滤，杜绝 ensure 回环）；目标在托管子树外时，纯 managed 新增静默，managed 节点被外部移除照常投递（守护方可感知重建）。无轮询、无空回调，插件卸载必须释放订阅。宿主创建并挂入页面的元素一律经 `markSelfManaged` 打标（`web/tests/host-theme-observer.test.ts` 有源码扫描守卫）。
-- `globalThis[Symbol.for('ekdp.sidebar-tidy.v1')]`：`sync(owner, enabled)` 同步注册 owner 并返回幂等 dispose。宿主集中维护安全测量、共享 CSS、`ksb-sidebar-tidy` 和 `data-ekdp-sidebar-tidy-owners`；最后一个 owner 释放时恢复进入服务前的 class/attr。侧栏缺失时只以 body childList（非 subtree）定向等待挂载，侧栏存在时只观察 aside 自身与直接父节点并在重挂时释放旧 target；设计上 Tweaks 使用 `tweaks` owner、Monitor 使用 `monitor` owner（迁移后生效）。
+- `globalThis[Symbol.for('ekdp.sidebar-tidy.v1')]`：`sync(owner, enabled)` 同步注册 owner 并返回幂等 dispose。宿主集中维护安全测量、共享 CSS、`ksb-sidebar-tidy` 和 `data-ekdp-sidebar-tidy-owners`；最后一个 owner 释放时恢复进入服务前的 class/attr。侧栏缺失时只以 body childList（非 subtree）定向等待挂载，侧栏存在时只观察 aside 自身与直接父节点并在重挂时释放旧 target；Tweaks 注册 `tweaks` owner、Monitor 以 `monitor` owner 按需消费，均经 `sync(owner, enabled)` 注册并在关闭或卸载时释放。
 
 宿主 body 结构观察、root 主题属性观察和设置对话框观察均通过该总线；主题同步从定向观察同步派发，不依赖 rAF、无 promise 队列。payload 携带 `themeEpoch`/`themeSeq`：仅最新 `themeSeq` 的失败会安排 250ms 重试，且重试无条件重发当前快照（不与任何历史快照去重，否则较早请求胜出而最新失败时 HUD 会停在旧主题）；`{stale:true}` 视为未应用。bootstrap 在主窗口每次绑定成功时按 config 下发的单调 `themeEpoch`（bootstrap 自增分配，重载后的新页面 epoch 严格大于旧页面，旧页晚到事件既不会被应用也不会推高基线）重置基线并拒绝更旧的 (epoch, seq)；复用 HUD 读取主窗带 150ms 超时与错误隔离（主窗销毁或卡住不影响 focus 与窗口操作队列，失败保留当前主题），读与写之间以 `latestThemeChange` 守卫；背景色仅接受 `#hex` 与逗号式 `rgb()/rgba()` 且 `setBackgroundColor` 失败不阻断 DOM 主题镜像。bootstrap 在主窗口绑定/重载后主动对齐 HUD，复用 HUD 时重新读取主窗口皮肤。
 

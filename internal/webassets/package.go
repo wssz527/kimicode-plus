@@ -32,7 +32,14 @@ const (
 // EmbeddedHostUIVersion is the version of the four Host UI files compiled into
 // the core. It is independent of the core release version: a core release may
 // ship unchanged UI assets. Update it whenever those embedded files change.
-const EmbeddedHostUIVersion = "0.2.22"
+// 0.2.23 carries M7's shared DOM observation and sidebar host services.
+const EmbeddedHostUIVersion = "0.2.23"
+
+// MinHostUICoreVersion is the minimum core version the current external Host UI
+// line requires: hot-update bundles built from 0.2.23 assets depend on the
+// shared DOM/sidebar host bus, which older cores do not provide. The plugin
+// release workflow enforces this floor via TestHostUIReleaseMinCoreGate.
+const MinHostUICoreVersion = "0.2.23"
 
 var (
 	sha256HexPattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)

@@ -73,13 +73,13 @@ func TestHostUIReleaseVersionGateMatrix(t *testing.T) {
 		version, embedded string
 		want              bool
 	}{
-		{"0.2.19", "0.2.22", false},
-		{"0.2.22", "0.2.22", false},
-		{"0.2.22-rc.1", "0.2.22", false},
-		{"0.2.23-rc.1", "0.2.22", true},
-		{"0.2.23", "0.2.22", true},
-		{"0.2.23", "0.2.19", true},
-		{"invalid", "0.2.22", false},
+		{"0.2.19", "0.2.23", false},
+		{"0.2.23", "0.2.23", false},
+		{"0.2.23-rc.1", "0.2.23", false},
+		{"0.2.24-rc.1", "0.2.23", true},
+		{"0.2.24", "0.2.23", true},
+		{"0.2.24", "0.2.19", true},
+		{"invalid", "0.2.23", false},
 	} {
 		if got := hostUIReleaseVersionAllowed(tc.version, tc.embedded); got != tc.want {
 			t.Fatalf("hostUIReleaseVersionAllowed(%q, %q) = %v, want %v", tc.version, tc.embedded, got, tc.want)
@@ -94,6 +94,19 @@ func TestHostUIReleaseVersionGate(t *testing.T) {
 	}
 	if !hostUIReleaseVersionAllowed(version, EmbeddedHostUIVersion) {
 		t.Fatalf("hostUi.version %q must be a valid version strictly greater than embedded Host UI %q", version, EmbeddedHostUIVersion)
+	}
+}
+
+func TestHostUIReleaseMinCoreGate(t *testing.T) {
+	version := os.Getenv("EKD_HOST_UI_MIN_CORE")
+	if version == "" {
+		t.Skip("EKD_HOST_UI_MIN_CORE is only set by the host UI release workflow")
+	}
+	if !IsValidCoreVersion(version) {
+		t.Fatalf("hostUi.minCoreVersion %q is not a valid core version", version)
+	}
+	if cmp, ok := CompareCoreSemver(version, MinHostUICoreVersion); !ok || cmp < 0 {
+		t.Fatalf("hostUi.minCoreVersion %q must be >= %q: the current Host UI line needs the shared DOM/sidebar host bus", version, MinHostUICoreVersion)
 	}
 }
 
