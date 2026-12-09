@@ -1405,8 +1405,9 @@ function buildComposerEffectCss(effect) {
   if (effect !== "snow") return "";
   return `:where(html[data-ekdp-composer-effect="snow"]){--ekdp-snow-core:rgba(100,116,139,.66);--ekdp-snow-halo:rgba(255,255,255,.88);}
 :where(html[data-ekdp-composer-effect="snow"]:is([data-color-scheme="dark"],[data-theme="dark"],.dark,.theme-dark),html[data-ekdp-composer-effect="snow"][data-ekdp-effective-scheme="dark"]){--ekdp-snow-core:rgba(241,245,249,.94);--ekdp-snow-halo:rgba(226,232,240,.36);}
-[data-ekdp-composer-fx="snow"]{position:fixed;left:0;right:0;bottom:0;height:108px;pointer-events:none;overflow:hidden;z-index:9009;contain:strict;background:transparent;}
-.ekdp-cfx-flake{position:absolute;top:-6px;width:var(--cfx-s,2.2px);height:var(--cfx-s,2.2px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
+html[data-ekdp-composer-effect="snow"] :where(.composer-card,.composer,[data-ekds-region="composer"]){position:relative!important;overflow:visible!important;}
+[data-ekdp-composer-fx="snow"]{position:absolute;left:24px;right:24px;bottom:calc(100% + 2px);height:108px;pointer-events:none;overflow:hidden;z-index:2;contain:strict;isolation:isolate;background:transparent;}
+.ekdp-cfx-flake{position:absolute;top:-6px;left:var(--cfx-x,50%);width:var(--cfx-s,2.2px);height:var(--cfx-s,2.2px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
 .ekdp-cfx-flake.is-far{opacity:var(--cfx-o,.26);}
 .ekdp-cfx-flake.is-mid{box-shadow:0 0 2.5px var(--ekdp-snow-halo,transparent);}
 .ekdp-cfx-flake.is-near{box-shadow:0 0 4.5px var(--ekdp-snow-halo,transparent);}
@@ -1478,7 +1479,12 @@ function buildSurfaceAndWallpaperLayer(skin, resolvedWallpaperUrl, { useHotVarDe
     const mediaBg = skin.wallpaper.mode === "blob" && resolvedWallpaperUrl ? `background-image:url("${resolvedWallpaperUrl}");background-size:${skin.wallpaper.fit};background-position:${v("--ekds-wp-pos-x", "50%")} ${v("--ekds-wp-pos-y", "35%")};background-repeat:no-repeat;` : buildProceduralBackdropCss(skin.wallpaper.procedural);
     parts.push(
       `${W} body{background:transparent!important;}${W} :is(.app,.con,.chat-main,.chat,[data-ekds-region="chat-main"]){background:transparent!important;}${W} .chat-dock::before{background:linear-gradient(180deg,transparent 0%,color-mix(in srgb,var(--color-bg) 52%,transparent) 100%)!important;}`,
-      `[data-ekdp-skin-backdrop="1"]{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;background:var(--color-bg);contain:strict;}`,
+      // Local stacking context instead of overriding official #app: negative
+      // z-index paints behind all body content (including a static #app) while
+      // staying above the root background canvas. Requires the transparent
+      // body background emitted with the wallpaper attribute. Real-host layer
+      // verification is mandatory before release.
+      `[data-ekdp-skin-backdrop="1"]{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;background:var(--color-bg);contain:strict;}`,
       `[data-ekdp-skin-backdrop-media="1"]{position:absolute;inset:${v("--ekds-wp-inset", "0px")};opacity:${v("--ekds-wp-opacity", "0.92")};filter:blur(${v("--ekds-wp-blur", "0px")});${mediaBg}}`,
       `[data-ekdp-skin-backdrop-scrim="1"]{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 42%,rgba(0,0,0,${v("--ekds-wp-vignette", "0.18")}) 100%),color-mix(in srgb,var(--color-bg) ${v("--ekds-wp-dim", "20%")},transparent);}`
     );
@@ -2801,43 +2807,6 @@ function buildZipArchive(entries) {
   return output;
 }
 
-// plugins/tweaks-src/src/services/host-observer.js
-function getHostDomObserver() {
-  try {
-    return globalThis[/* @__PURE__ */ Symbol.for("ekdp.dom-observer.v1")] || null;
-  } catch {
-    return null;
-  }
-}
-function observeHostDom(options, callback) {
-  const bus = getHostDomObserver();
-  if (typeof bus?.observe !== "function") return null;
-  try {
-    const dispose = bus.observe(options, callback);
-    return typeof dispose === "function" ? dispose : null;
-  } catch {
-    return null;
-  }
-}
-function isVisibleDocument(docProvider = () => globalThis.document) {
-  const doc = docProvider();
-  return Boolean(doc && doc.hidden !== true && doc.visibilityState !== "hidden");
-}
-function hasDocumentFocus(docProvider = () => globalThis.document) {
-  const doc = docProvider();
-  const view = doc?.defaultView || globalThis;
-  if (!doc || typeof view.hasFocus !== "function") return true;
-  return view.hasFocus() !== false;
-}
-function shouldAnimate(docProvider = () => globalThis.document) {
-  return isVisibleDocument(docProvider) && hasDocumentFocus(docProvider);
-}
-function setLayerPaused(layer, paused) {
-  if (!layer) return;
-  layer.dataset.paused = paused ? "1" : "0";
-  if (layer.hasAttribute?.("data-ekdp-skin-particles") || layer.hasAttribute?.("data-ekdp-composer-fx")) layer.hidden = paused;
-}
-
 // plugins/tweaks-src/src/utils/dom.js
 function safeQuery(root, selector) {
   if (!root || typeof root.querySelector !== "function") return null;
@@ -2942,6 +2911,51 @@ function watchMotionPreference(listener) {
     }
   };
 }
+var warnedKeys = /* @__PURE__ */ new Set();
+function warnOnce(key, message) {
+  if (warnedKeys.has(key)) return;
+  warnedKeys.add(key);
+  try {
+    console.warn(`[KimiCode+][tweaks] ${message}`);
+  } catch {
+  }
+}
+function watchLowPowerBattery(listener) {
+  let battery = null;
+  let disposed = false;
+  let lastLow = false;
+  const evaluate = () => {
+    if (disposed || !battery) return;
+    const level = Number(battery.level);
+    const low = Number.isFinite(level) && level <= 0.2 && battery.charging === false;
+    if (low === lastLow) return;
+    lastLow = low;
+    listener(low);
+  };
+  try {
+    const getBattery = globalThis.navigator?.getBattery;
+    if (typeof getBattery !== "function") return () => {
+    };
+    Promise.resolve(getBattery.call(globalThis.navigator)).then((resolved) => {
+      if (disposed || !resolved) return;
+      battery = resolved;
+      battery.addEventListener?.("levelchange", evaluate);
+      battery.addEventListener?.("chargingchange", evaluate);
+      evaluate();
+    }).catch(() => {
+    });
+  } catch {
+  }
+  return () => {
+    disposed = true;
+    try {
+      battery?.removeEventListener?.("levelchange", evaluate);
+      battery?.removeEventListener?.("chargingchange", evaluate);
+    } catch {
+    }
+    battery = null;
+  };
+}
 async function copyTextToClipboard(text) {
   if (globalThis.navigator?.clipboard?.writeText) {
     try {
@@ -2985,6 +2999,50 @@ function triggerFileDownload(bytes, filename, mime = "application/octet-stream")
     }
   }, 1500);
   return true;
+}
+
+// plugins/tweaks-src/src/services/host-observer.js
+function getHostDomObserver() {
+  try {
+    return globalThis[/* @__PURE__ */ Symbol.for("ekdp.dom-observer.v1")] || null;
+  } catch {
+    return null;
+  }
+}
+function observeHostDom(options, callback) {
+  const bus = getHostDomObserver();
+  if (typeof bus?.observe !== "function") {
+    warnOnce(
+      "host-dom-observer-bus",
+      "宿主共享 DOM 观察总线 ekdp.dom-observer.v1 不可用（需 0.2.23+ 核心）：语义锚点与样式自愈降级为事件补偿，功能保持可重试"
+    );
+    return null;
+  }
+  try {
+    const dispose = bus.observe(options, callback);
+    return typeof dispose === "function" ? dispose : null;
+  } catch (error) {
+    warnOnce("host-dom-observer-bus-error", `宿主 DOM 观察总线订阅失败，将在下次同步时重试：${error?.message || error}`);
+    return null;
+  }
+}
+function isVisibleDocument(docProvider = () => globalThis.document) {
+  const doc = docProvider();
+  return Boolean(doc && doc.hidden !== true && doc.visibilityState !== "hidden");
+}
+function hasDocumentFocus(docProvider = () => globalThis.document) {
+  const doc = docProvider();
+  const view = doc?.defaultView || globalThis;
+  if (!doc || typeof view.hasFocus !== "function") return true;
+  return view.hasFocus() !== false;
+}
+function shouldAnimate(docProvider = () => globalThis.document) {
+  return isVisibleDocument(docProvider) && hasDocumentFocus(docProvider);
+}
+function setLayerPaused(layer, paused) {
+  if (!layer) return;
+  layer.dataset.paused = paused ? "1" : "0";
+  if (layer.hasAttribute?.("data-ekdp-skin-particles") || layer.hasAttribute?.("data-ekdp-composer-fx")) layer.hidden = paused;
 }
 
 // plugins/tweaks-src/src/services/host-style.js
@@ -3059,6 +3117,13 @@ function readSidebarTidyOwners(doc = globalThis.document) {
   const raw = doc?.documentElement?.getAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR) || "";
   return new Set(raw.split(",").map((part) => part.trim()).filter(Boolean));
 }
+function getSidebarTidyService() {
+  try {
+    return globalThis[/* @__PURE__ */ Symbol.for("ekdp.sidebar-tidy.v1")] || null;
+  } catch {
+    return null;
+  }
+}
 function detectMonitorSidebarTidy(doc = globalThis.document) {
   const root = doc?.documentElement;
   return Boolean(root?.classList?.contains?.(MONITOR_SIDEBAR_TIDY_CLASS) || readSidebarTidyOwners(doc).has(MONITOR_OWNER_ID));
@@ -3090,6 +3155,8 @@ function detectHostSurfaceSupport(doc = globalThis.document) {
   const cornerSupported = composer || chatMain || chatMessages;
   const sidebarTidySupported = sidebar;
   const monitorSidebarTidyActive = detectMonitorSidebarTidy(doc);
+  const hostDomObserverReady = typeof getHostDomObserver()?.observe === "function";
+  const sidebarTidyServiceReady = typeof getSidebarTidyService()?.sync === "function";
   const missingReasons = {};
   if (!widescreenSupported) {
     missingReasons.widescreen = "当前视图未挂载对话主区或输入框，返回聊天页后将自动按设置生效";
@@ -3099,6 +3166,12 @@ function detectHostSurfaceSupport(doc = globalThis.document) {
   }
   if (!sidebarTidySupported) {
     missingReasons.sidebarTidy = "当前视图未检测到左侧栏（aside.side），打开侧栏后才会生效";
+  }
+  if (!hostDomObserverReady) {
+    missingReasons.hostDomObserver = "宿主共享 DOM 观察总线未就绪（需 0.2.23+ 核心），皮肤锚点与样式自愈暂以事件补偿";
+  }
+  if (!sidebarTidyServiceReady) {
+    missingReasons.sidebarTidyService = "宿主侧栏整理共享服务未就绪（需 0.2.23+ 核心），服务可用后会自动生效";
   }
   return {
     chatMain,
@@ -3116,6 +3189,8 @@ function detectHostSurfaceSupport(doc = globalThis.document) {
     cornerSupported,
     sidebarTidySupported,
     monitorSidebarTidyActive,
+    hostDomObserverReady,
+    sidebarTidyServiceReady,
     matchedSelectors,
     missingReasons
   };
@@ -3320,7 +3395,6 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
       } else {
         styleEl = doc.createElement("style");
         styleEl.setAttribute(STYLE_ATTR, STYLE_ATTR_VALUE);
-        styleEl.setAttribute("data-ekdp-managed", "1");
         doc.head.append(styleEl);
       }
     }
@@ -4302,18 +4376,19 @@ function createComposerEffectManager(docProvider = () => globalThis.document) {
     activeEffect = "none";
     for (const stale of doc?.querySelectorAll?.("[data-ekdp-composer-fx]") || []) stale.remove?.();
   }
-  function sync(effect) {
+  function sync(effect, { lowPower = false } = {}) {
     const currentDoc = docProvider();
     if (!currentDoc?.body || effect !== "snow") {
       remove();
       return;
     }
-    if (!safeQueryFirst(currentDoc, COMPOSER_FX_SELECTORS)?.element) {
+    const composer = safeQueryFirst(currentDoc, COMPOSER_FX_SELECTORS)?.element;
+    if (!composer?.isConnected) {
       remove();
       return;
     }
-    const paused = !shouldAnimate(docProvider) || prefersReducedMotion();
-    if (fxEl?.isConnected && activeEffect === effect) {
+    const paused = lowPower || !shouldAnimate(docProvider) || prefersReducedMotion();
+    if (fxEl?.isConnected && activeEffect === effect && fxEl.parentElement === composer) {
       setLayerPaused(fxEl, paused);
       return;
     }
@@ -4346,7 +4421,7 @@ function createComposerEffectManager(docProvider = () => globalThis.document) {
       setCssVar(flake, "--cfx-o", (0.28 + index % 3 * 0.16).toFixed(2));
       layer.append(flake);
     }
-    currentDoc.body.append(layer);
+    composer.append(layer);
     fxEl = layer;
     activeEffect = effect;
     setLayerPaused(fxEl, paused);
@@ -4432,6 +4507,7 @@ function createFloatingSkinRenderer(runtime) {
     let lastRightOffsetPx = -1;
     let resizeRaf = null;
     let resizeObserver = null;
+    const observedPanels = /* @__PURE__ */ new Set();
     function closeMenu() {
       if (!menuOpen) return;
       menuOpen = false;
@@ -4536,7 +4612,7 @@ function createFloatingSkinRenderer(runtime) {
       const official = !skin || skin.id === OFFICIAL_SKIN_ID;
       const effect = official ? "none" : skin.ambient?.effect || "none";
       const intensity = skin?.ambient?.intensity ?? 50;
-      const paused = !shouldAnimate(() => doc) || prefersReducedMotion();
+      const paused = snap.lowPower === true || !shouldAnimate(() => doc) || prefersReducedMotion();
       const wantsParticles = effect === "sakura" || effect === "snow" || effect === "stardust";
       if (effect === "scanlines" || effect === "aurora-glow") {
         particlesEl.replaceChildren();
@@ -4599,10 +4675,18 @@ function createFloatingSkinRenderer(runtime) {
     }
     function observeQuickPanels() {
       if (!resizeObserver) return;
-      for (const panel of [...resizeObserver.observed || []]) {
-        if (!panel.isConnected || !panel.matches?.(QUICK_PANEL_SELECTORS)) resizeObserver.unobserve(panel);
+      for (const panel of [...observedPanels]) {
+        if (!panel.isConnected || !panel.matches?.(QUICK_PANEL_SELECTORS)) {
+          resizeObserver.unobserve(panel);
+          observedPanels.delete(panel);
+        }
       }
-      for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) resizeObserver.observe(panel);
+      for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) {
+        if (!observedPanels.has(panel)) {
+          resizeObserver.observe(panel);
+          observedPanels.add(panel);
+        }
+      }
     }
     const onResize = () => {
       if (resizeRaf !== null || disposed || !shouldAnimate(() => doc)) return;
@@ -4667,6 +4751,7 @@ function createFloatingSkinRenderer(runtime) {
       unsubscribe();
       stopMotion();
       resizeObserver?.disconnect();
+      observedPanels.clear();
       doc.removeEventListener?.("pointerdown", onDocPointerDown, true);
       doc.removeEventListener?.("click", onDocPointerDown);
       doc.removeEventListener?.("keydown", onKeyDown);
@@ -6337,6 +6422,7 @@ async function activateTweaks(ctx) {
   let anchorTarget = null;
   let sidebarTidyDispose = null;
   let sidebarTidyEnabled = false;
+  let lowPower = false;
   let hotVarRafId = null;
   let pendingHotVars = null;
   let storageReloadQueued = false;
@@ -6444,15 +6530,30 @@ async function activateTweaks(ctx) {
   }
   function syncSidebarTidy() {
     const enabled = !disposed && config.sidebarTidy;
-    if (enabled === sidebarTidyEnabled) return;
-    sidebarTidyEnabled = enabled;
-    sidebarTidyDispose?.();
-    sidebarTidyDispose = null;
-    if (!enabled) return;
+    if (!enabled) {
+      if (sidebarTidyEnabled || sidebarTidyDispose) {
+        sidebarTidyEnabled = false;
+        sidebarTidyDispose?.();
+        sidebarTidyDispose = null;
+      }
+      return;
+    }
+    if (sidebarTidyEnabled) return;
+    const service = getSidebarTidyService();
+    if (typeof service?.sync !== "function") {
+      warnOnce(
+        "sidebar-tidy-service",
+        "宿主侧栏整理共享服务 ekdp.sidebar-tidy.v1 不可用（需 0.2.23+ 核心）：开关已保存，服务就绪后自动生效"
+      );
+      return;
+    }
     try {
-      const service = globalThis[/* @__PURE__ */ Symbol.for("ekdp.sidebar-tidy.v1")];
-      sidebarTidyDispose = service?.sync?.(TWEAKS_OWNER_ID, true) || null;
-    } catch {
+      const dispose2 = service.sync(TWEAKS_OWNER_ID, true);
+      if (typeof dispose2 !== "function") return;
+      sidebarTidyDispose = dispose2;
+      sidebarTidyEnabled = true;
+    } catch (error) {
+      warnOnce("sidebar-tidy-service-error", `侧栏整理 owner 注册失败，将在下次同步时重试：${error?.message || error}`);
     }
   }
   function stopAnchorObserver() {
@@ -6484,7 +6585,7 @@ async function activateTweaks(ctx) {
         anchorTimer = null;
         if (disposed) return;
         if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
-        if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect);
+        if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower });
       }, ANCHOR_OBSERVER_DELAY_MS);
     });
   }
@@ -6589,7 +6690,7 @@ async function activateTweaks(ctx) {
     }
     applySkinHotVars(doc, result.skinActive ? result.hotVars : null);
     backdropManager.sync(result.wallpaperActive);
-    composerFxManager.sync(result.composerEffect);
+    composerFxManager.sync(result.composerEffect, { lowPower });
     syncSidebarTidy();
     syncAnchorObserver(result.skinActive, result.composerEffect);
     syncSessionSoundWatcher();
@@ -6673,11 +6774,11 @@ async function activateTweaks(ctx) {
     });
   }
   function updateWindowActivity() {
-    const active = shouldAnimate(getDoc) && !prefersReducedMotion();
+    const active = shouldAnimate(getDoc) && !prefersReducedMotion() && !lowPower;
     const root = getDoc()?.documentElement;
     if (active) root?.setAttribute?.("data-ekdp-window-active", "1");
     else root?.removeAttribute?.("data-ekdp-window-active");
-    if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect);
+    if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower });
     if (!active) {
       if (anchorTimer) {
         clearTimeout(anchorTimer);
@@ -6707,7 +6808,8 @@ async function activateTweaks(ctx) {
         blobQuota,
         scheme: hostScheme,
         effectiveScheme: resolveEffectiveScheme(eff, hostScheme),
-        isPreview: Boolean(previewSkin)
+        isPreview: Boolean(previewSkin),
+        lowPower
       };
     },
     getAllSkins,
@@ -6896,7 +6998,8 @@ async function activateTweaks(ctx) {
     stopSessionSoundWatcher();
     for (const d of disposables) {
       try {
-        d?.dispose?.();
+        if (typeof d === "function") d();
+        else d?.dispose?.();
       } catch {
       }
     }
@@ -6943,6 +7046,12 @@ async function activateTweaks(ctx) {
   getDoc()?.addEventListener?.("visibilitychange", onVisibilityChange);
   getDoc()?.defaultView?.addEventListener?.("focus", updateWindowActivity);
   getDoc()?.defaultView?.addEventListener?.("blur", updateWindowActivity);
+  disposables.push(watchLowPowerBattery((low) => {
+    if (disposed) return;
+    lowPower = low;
+    updateWindowActivity();
+    notifySubscribers();
+  }));
   updateWindowActivity();
   await reloadFromStorage();
   if (disposed) return { status: "disposed", dispose };
@@ -7392,6 +7501,9 @@ function renderTweaksSettings(ctx, element) {
     const missingNotes = [];
     if (config.widescreen && !surface.widescreenSupported && surface.missingReasons.widescreen) {
       missingNotes.push(surface.missingReasons.widescreen);
+    }
+    if (config.sidebarTidy && !surface.sidebarTidyServiceReady && surface.missingReasons.sidebarTidyService) {
+      missingNotes.push(surface.missingReasons.sidebarTidyService);
     }
     if (config.sidebarTidy && !surface.sidebarTidySupported && surface.missingReasons.sidebarTidy) {
       missingNotes.push(surface.missingReasons.sidebarTidy);

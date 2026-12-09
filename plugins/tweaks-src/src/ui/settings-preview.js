@@ -444,6 +444,9 @@ export function renderTweaksSettings(ctx, element) {
     if (config.widescreen && !surface.widescreenSupported && surface.missingReasons.widescreen) {
       missingNotes.push(surface.missingReasons.widescreen);
     }
+    if (config.sidebarTidy && !surface.sidebarTidyServiceReady && surface.missingReasons.sidebarTidyService) {
+      missingNotes.push(surface.missingReasons.sidebarTidyService);
+    }
     if (config.sidebarTidy && !surface.sidebarTidySupported && surface.missingReasons.sidebarTidy) {
       missingNotes.push(surface.missingReasons.sidebarTidy);
     }

@@ -1,5 +1,5 @@
 import { OFFICIAL_SKIN_ID } from "../model/skin-schema.js";
-import { observeHostDom } from "./host-observer.js";
+import { getHostDomObserver, observeHostDom } from "./host-observer.js";
 import { SKIN_HOT_VAR_NAMES } from "../model/skin-css.js";
 import { removeCssVar, safeQuery, safeQueryAll, safeQueryFirst, setCssVar } from "../utils/dom.js";
 
@@ -89,6 +89,14 @@ export function readSidebarTidyOwners(doc = globalThis.document) {
   return new Set(raw.split(",").map((part) => part.trim()).filter(Boolean));
 }
 
+export function getSidebarTidyService() {
+  try {
+    return globalThis[Symbol.for("ekdp.sidebar-tidy.v1")] || null;
+  } catch {
+    return null;
+  }
+}
+
 export function detectMonitorSidebarTidy(doc = globalThis.document) {
   const root = doc?.documentElement;
   return Boolean(root?.classList?.contains?.(MONITOR_SIDEBAR_TIDY_CLASS) || readSidebarTidyOwners(doc).has(MONITOR_OWNER_ID));
@@ -124,6 +132,8 @@ export function detectHostSurfaceSupport(doc = globalThis.document) {
   const cornerSupported = composer || chatMain || chatMessages;
   const sidebarTidySupported = sidebar;
   const monitorSidebarTidyActive = detectMonitorSidebarTidy(doc);
+  const hostDomObserverReady = typeof getHostDomObserver()?.observe === "function";
+  const sidebarTidyServiceReady = typeof getSidebarTidyService()?.sync === "function";
 
   const missingReasons = {};
   if (!widescreenSupported) {
@@ -134,6 +144,12 @@ export function detectHostSurfaceSupport(doc = globalThis.document) {
   }
   if (!sidebarTidySupported) {
     missingReasons.sidebarTidy = "当前视图未检测到左侧栏（aside.side），打开侧栏后才会生效";
+  }
+  if (!hostDomObserverReady) {
+    missingReasons.hostDomObserver = "宿主共享 DOM 观察总线未就绪（需 0.2.23+ 核心），皮肤锚点与样式自愈暂以事件补偿";
+  }
+  if (!sidebarTidyServiceReady) {
+    missingReasons.sidebarTidyService = "宿主侧栏整理共享服务未就绪（需 0.2.23+ 核心），服务可用后会自动生效";
   }
 
   return {
@@ -152,6 +168,8 @@ export function detectHostSurfaceSupport(doc = globalThis.document) {
     cornerSupported,
     sidebarTidySupported,
     monitorSidebarTidyActive,
+    hostDomObserverReady,
+    sidebarTidyServiceReady,
     matchedSelectors,
     missingReasons,
   };
@@ -354,6 +372,9 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
     if (observerTarget !== doc.head) {
       headObserver?.();
       observerTarget = doc.head;
+      // The style node deliberately carries no data-ekdp-managed marker: the
+      // host bus drops records whose changed nodes are all managed, which
+      // would silence exactly the external-removal event this guard heals.
       headObserver = observeHostDom({ target: doc.head, childList: true }, () => {
         if (!isStyleMounted() && mountedCss) ensureMounted();
       });
@@ -371,7 +392,6 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
       } else {
         styleEl = doc.createElement("style");
         styleEl.setAttribute(STYLE_ATTR, STYLE_ATTR_VALUE);
-        styleEl.setAttribute("data-ekdp-managed", "1");
         doc.head.append(styleEl);
       }
     }

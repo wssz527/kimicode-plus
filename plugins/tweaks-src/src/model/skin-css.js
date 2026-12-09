@@ -231,10 +231,13 @@ ${readabilityCss}`;
 
 export function buildComposerEffectCss(effect) {
   if (effect !== "snow") return "";
+  // Scoped, snow-only geometry gate: keep the composer a positioning anchor so
+  // the layer can hover over its top edge. Everything else stays official.
   return `:where(html[data-ekdp-composer-effect="snow"]){--ekdp-snow-core:rgba(100,116,139,.66);--ekdp-snow-halo:rgba(255,255,255,.88);}
 :where(html[data-ekdp-composer-effect="snow"]:is([data-color-scheme="dark"],[data-theme="dark"],.dark,.theme-dark),html[data-ekdp-composer-effect="snow"][data-ekdp-effective-scheme="dark"]){--ekdp-snow-core:rgba(241,245,249,.94);--ekdp-snow-halo:rgba(226,232,240,.36);}
-[data-ekdp-composer-fx="snow"]{position:fixed;left:0;right:0;bottom:0;height:108px;pointer-events:none;overflow:hidden;z-index:9009;contain:strict;background:transparent;}
-.ekdp-cfx-flake{position:absolute;top:-6px;width:var(--cfx-s,2.2px);height:var(--cfx-s,2.2px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
+html[data-ekdp-composer-effect="snow"] :where(.composer-card,.composer,[data-ekds-region="composer"]){position:relative!important;overflow:visible!important;}
+[data-ekdp-composer-fx="snow"]{position:absolute;left:24px;right:24px;bottom:calc(100% + 2px);height:108px;pointer-events:none;overflow:hidden;z-index:2;contain:strict;isolation:isolate;background:transparent;}
+.ekdp-cfx-flake{position:absolute;top:-6px;left:var(--cfx-x,50%);width:var(--cfx-s,2.2px);height:var(--cfx-s,2.2px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
 .ekdp-cfx-flake.is-far{opacity:var(--cfx-o,.26);}
 .ekdp-cfx-flake.is-mid{box-shadow:0 0 2.5px var(--ekdp-snow-halo,transparent);}
 .ekdp-cfx-flake.is-near{box-shadow:0 0 4.5px var(--ekdp-snow-halo,transparent);}
@@ -315,7 +318,12 @@ function buildSurfaceAndWallpaperLayer(skin, resolvedWallpaperUrl, { useHotVarDe
 
     parts.push(
       `${W} body{background:transparent!important;}${W} :is(.app,.con,.chat-main,.chat,[data-ekds-region="chat-main"]){background:transparent!important;}${W} .chat-dock::before{background:linear-gradient(180deg,transparent 0%,color-mix(in srgb,var(--color-bg) 52%,transparent) 100%)!important;}`,
-      `[data-ekdp-skin-backdrop="1"]{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;background:var(--color-bg);contain:strict;}`,
+      // Local stacking context instead of overriding official #app: negative
+      // z-index paints behind all body content (including a static #app) while
+      // staying above the root background canvas. Requires the transparent
+      // body background emitted with the wallpaper attribute. Real-host layer
+      // verification is mandatory before release.
+      `[data-ekdp-skin-backdrop="1"]{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;background:var(--color-bg);contain:strict;}`,
       `[data-ekdp-skin-backdrop-media="1"]{position:absolute;inset:${v("--ekds-wp-inset", "0px")};opacity:${v("--ekds-wp-opacity", "0.92")};filter:blur(${v("--ekds-wp-blur", "0px")});${mediaBg}}`,
       `[data-ekdp-skin-backdrop-scrim="1"]{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 42%,rgba(0,0,0,${v("--ekds-wp-vignette", "0.18")}) 100%),color-mix(in srgb,var(--color-bg) ${v("--ekds-wp-dim", "20%")},transparent);}`,
     );

@@ -19,18 +19,21 @@ export function createComposerEffectManager(docProvider = () => globalThis.docum
     for (const stale of doc?.querySelectorAll?.("[data-ekdp-composer-fx]") || []) stale.remove?.();
   }
 
-  function sync(effect) {
+  function sync(effect, { lowPower = false } = {}) {
     const currentDoc = docProvider();
     if (!currentDoc?.body || effect !== "snow") {
       remove();
       return;
     }
-    if (!safeQueryFirst(currentDoc, COMPOSER_FX_SELECTORS)?.element) {
+    // The layer lives inside the composer card and hovers over its top edge,
+    // so it can never paint over the composer itself, dialogs or the pet.
+    const composer = safeQueryFirst(currentDoc, COMPOSER_FX_SELECTORS)?.element;
+    if (!composer?.isConnected) {
       remove();
       return;
     }
-    const paused = !shouldAnimate(docProvider) || prefersReducedMotion();
-    if (fxEl?.isConnected && activeEffect === effect) {
+    const paused = lowPower || !shouldAnimate(docProvider) || prefersReducedMotion();
+    if (fxEl?.isConnected && activeEffect === effect && fxEl.parentElement === composer) {
       setLayerPaused(fxEl, paused);
       return;
     }
@@ -58,7 +61,7 @@ export function createComposerEffectManager(docProvider = () => globalThis.docum
       setCssVar(flake, "--cfx-o", (0.28 + (index % 3) * 0.16).toFixed(2));
       layer.append(flake);
     }
-    currentDoc.body.append(layer);
+    composer.append(layer);
     fxEl = layer;
     activeEffect = effect;
     setLayerPaused(fxEl, paused);
@@ -147,6 +150,7 @@ export function createFloatingSkinRenderer(runtime) {
     let lastRightOffsetPx = -1;
     let resizeRaf = null;
     let resizeObserver = null;
+    const observedPanels = new Set();
 
     function closeMenu() {
       if (!menuOpen) return;
@@ -222,7 +226,7 @@ export function createFloatingSkinRenderer(runtime) {
       const official = !skin || skin.id === OFFICIAL_SKIN_ID;
       const effect = official ? "none" : skin.ambient?.effect || "none";
       const intensity = skin?.ambient?.intensity ?? 50;
-      const paused = !shouldAnimate(() => doc) || prefersReducedMotion();
+      const paused = snap.lowPower === true || !shouldAnimate(() => doc) || prefersReducedMotion();
       const wantsParticles = effect === "sakura" || effect === "snow" || effect === "stardust";
 
       if (effect === "scanlines" || effect === "aurora-glow") {
@@ -291,10 +295,20 @@ export function createFloatingSkinRenderer(runtime) {
 
     function observeQuickPanels() {
       if (!resizeObserver) return;
-      for (const panel of [...(resizeObserver.observed || [])]) {
-        if (!panel.isConnected || !panel.matches?.(QUICK_PANEL_SELECTORS)) resizeObserver.unobserve(panel);
+      // Own bookkeeping: ResizeObserver exposes no target list, so pruned
+      // entries must be tracked here or removed panels accumulate forever.
+      for (const panel of [...observedPanels]) {
+        if (!panel.isConnected || !panel.matches?.(QUICK_PANEL_SELECTORS)) {
+          resizeObserver.unobserve(panel);
+          observedPanels.delete(panel);
+        }
       }
-      for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) resizeObserver.observe(panel);
+      for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) {
+        if (!observedPanels.has(panel)) {
+          resizeObserver.observe(panel);
+          observedPanels.add(panel);
+        }
+      }
     }
 
     const onResize = () => {
@@ -356,6 +370,7 @@ export function createFloatingSkinRenderer(runtime) {
       unsubscribe();
       stopMotion();
       resizeObserver?.disconnect();
+      observedPanels.clear();
       doc.removeEventListener?.("pointerdown", onDocPointerDown, true);
       doc.removeEventListener?.("click", onDocPointerDown);
       doc.removeEventListener?.("keydown", onKeyDown);

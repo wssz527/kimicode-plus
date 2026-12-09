@@ -172,6 +172,8 @@ const tweaks = (await import(tweaksUrl)) as {
     typographySupported: boolean;
     sidebarTidySupported: boolean;
     monitorSidebarTidyActive: boolean;
+    hostDomObserverReady: boolean;
+    sidebarTidyServiceReady: boolean;
     missingReasons: Record<string, string>;
   };
   isRelevantStorageEvent(event: unknown): boolean;
@@ -249,7 +251,14 @@ function installTestEnv(t: TestContext, opts: { withObserver?: boolean; sidebarT
   const events = new EventTarget();
   const bus = makeRecordingBus();
   const originals = new Map<string, PropertyDescriptor | undefined>();
-  const resizeObservers: Array<{ observed: Set<unknown>; frames: Array<FrameRequestCallback>; observe(target: unknown): void; unobserve(target: unknown): void; disconnect(): void; emit(entries: ResizeObserverEntry[]): void }> = [];
+  const resizeObservers: Array<{
+    registry: Set<unknown>;
+    isObserved(target: unknown): boolean;
+    observe(target: unknown): void;
+    unobserve(target: unknown): void;
+    disconnect(): void;
+    emit(entries: ResizeObserverEntry[]): void;
+  }> = [];
   const install = (key: string, value: unknown) => {
     originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -262,21 +271,25 @@ function installTestEnv(t: TestContext, opts: { withObserver?: boolean; sidebarT
   install("cancelAnimationFrame", () => {});
   install("ResizeObserver", class {
     callback: (entries: ResizeObserverEntry[]) => void;
+    // Mock-internal registry, mirroring the real browser's private target list.
+    // The plugin-facing surface stays the standard observe/unobserve/disconnect.
+    registry = new Set<unknown>();
     constructor(callback: (entries: ResizeObserverEntry[]) => void) {
       this.callback = callback;
       this.frames = frames;
       resizeObservers.push(this);
     }
+    isObserved(target: unknown) { return this.registry.has(target); }
+    observe(target: unknown) { this.registry.add(target); }
+    unobserve(target: unknown) { this.registry.delete(target); }
+    disconnect() { this.registry.clear(); }
     emit(entries: ResizeObserverEntry[]) {
-      this.callback(entries);
+      // Real browsers only deliver entries for currently observed targets.
+      this.callback(entries.filter((entry) => this.registry.has(entry.target)));
       const pending = this.frames.splice(0);
       for (const callback of pending) callback(0);
     }
-    observed = new Set<unknown>();
     frames: Array<FrameRequestCallback> = [];
-    observe(target: unknown) { this.observed.add(target); }
-    unobserve(target: unknown) { this.observed.delete(target); }
-    disconnect() { this.observed.clear(); }
   });
   for (const key of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
     install(key, (events as unknown as Record<string, (...args: unknown[]) => unknown>)[key].bind(events));
@@ -439,7 +452,7 @@ test("P2-05: all 5 presets and custom colors guarantee WCAG 2.1 AA >= 4.5:1 in l
 });
 
 test("P2-04: style node removal or head replacement rewrites CSS even when config signature is unchanged", async (t) => {
-  const { doc } = installTestEnv(t);
+  const { doc, bus } = installTestEnv(t);
   const storage = new Map<string, unknown>([["bodyFontScale", "120"]]);
   const instance = await tweaks.activate({
     storage: { async get(key: string) { return storage.get(key); } },
@@ -469,6 +482,18 @@ test("P2-04: style node removal or head replacement rewrites CSS even when confi
   const headReplacedStyle = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
   assert.ok(headReplacedStyle, "style element recreated inside replaced head");
   assert.match(headReplacedStyle.textContent, /1\.20/);
+
+  // The style node must stay unmanaged so the host bus delivers its removal:
+  // the head guard then re-mounts it with no config change in between.
+  assert.equal(headReplacedStyle.hasAttribute("data-ekdp-managed"), false, "style node must not carry the managed marker");
+  headReplacedStyle.remove();
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), null);
+  const headSub = bus.subscriptions.find((item) => item.options.target === doc.head);
+  assert.ok(headSub, "style head guard subscribes through the host bus");
+  headSub.callback([{ target: doc.head, addedNodes: [], removedNodes: [headReplacedStyle] } as unknown as MutationRecord]);
+  const healedStyle = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
+  assert.ok(healedStyle, "removal notification re-mounts the stylesheet without any config event");
+  assert.match(healedStyle.textContent, /1\.20/);
 });
 
 test("P2-01 & P2-06: detectHostSurfaceSupport reports real hits/misses and keeps preview styles out of head", async (t) => {
@@ -1235,13 +1260,14 @@ test("M8: official defaults, explicit snow, visibility focus, reset and dispose 
   });
   const runtime = instance.runtime!;
   assert.equal(doc.documentElement.getAttribute(tweaks.COMPOSER_EFFECT_ATTR), null);
-  assert.equal(doc.body.querySelector("[data-ekdp-composer-fx]"), null, "official defaults never mount snow");
+  assert.equal(doc.querySelector("[data-ekdp-composer-fx]"), null, "official defaults never mount snow");
   assert.equal(doc.documentElement.hasAttribute("data-color-scheme"), false);
   assert.equal(doc.documentElement.hasAttribute("data-theme"), false);
 
   await runtime.updatePreferences({ composerEffect: "snow" });
-  const snow = doc.body.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
+  const snow = doc.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
   assert.ok(snow, "explicit independent snow setting is respected on official skin");
+  assert.equal(snow.parentElement, composer, "snow mounts inside the composer card instead of a body-level layer");
   assert.equal(snow.children.length, 8);
   assert.equal(snow.hidden, true, "blurred windows do not run snow");
   assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null);
@@ -1261,15 +1287,117 @@ test("M8: official defaults, explicit snow, visibility focus, reset and dispose 
   await runtime.selectSkin("dream-glass");
   await runtime.resetToOfficial();
   assert.equal(states.at(-1)?.skinId, "official", "reset broadcasts official state without host theme attributes");
-  assert.equal(doc.body.querySelector("[data-ekdp-composer-fx]"), snow, "independent snow survives a skin round-trip");
+  assert.equal(doc.querySelector("[data-ekdp-composer-fx]"), snow, "independent snow survives a skin round-trip");
   instance.dispose();
-  assert.equal(doc.body.querySelector("[data-ekdp-composer-fx]"), null, "dispose removes snow and all effect attributes");
+  assert.equal(doc.querySelector("[data-ekdp-composer-fx]"), null, "dispose removes snow and all effect attributes");
   assert.equal(doc.documentElement.getAttribute(tweaks.COMPOSER_EFFECT_ATTR), null);
   assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null, "dispose removes the window-activity attribute");
   assert.equal(bus.subscriptions.length > 0 && bus.subscriptions.every((item) => item.disposed), true, "dispose releases every host bus subscription");
   assert.equal(frames.length, 0, "no rAF frame stays scheduled after dispose");
   assert.equal(states.at(-1)?.skinId, "official", "dispose broadcasts the same official skin-state primitive");
   assert.equal(states.at(-1)?.isPreview, false);
+});
+
+test("M8 P2-2: missing host services stay retryable and surface explicit diagnostics", async (t) => {
+  const { doc } = installTestEnv(t);
+  // Drop the shared bus entirely: a missing service must not break mounting and must be diagnosable.
+  Reflect.deleteProperty(globalThis, observerBusKey);
+  const storage = new Map<string, unknown>([["sidebarTidy", true]]);
+  const instance = await tweaks.activate({
+    storage: { async get(key: string) { return storage.get(key); } },
+  });
+  t.after(() => instance.dispose());
+
+  assert.ok(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), "missing bus must not break stylesheet mounting");
+  const support = tweaks.detectHostSurfaceSupport(doc);
+  assert.equal(support.hostDomObserverReady, false);
+  assert.equal(support.sidebarTidyServiceReady, false);
+  assert.match(support.missingReasons.sidebarTidyService || "", /0\.2\.23/);
+
+  const { custom } = mountFullForm(doc, { sidebarTidy: true });
+  const cleanup = tweaks.renderSettings({
+    ui: { theme: () => ({ scheme: "light" }), onThemeChange: () => ({ dispose() {} }) },
+    onDispose(fn: () => void) { t.after(fn); },
+  }, custom);
+  const note = custom.querySelector('[data-ekdp-tweaks-surface-note="1"]');
+  assert.ok(note, "settings surface shows the explicit missing-service diagnostic");
+  assert.match(note?.textContent || "", /共享服务未就绪/);
+  cleanup?.();
+
+  // Owner registration must stay retryable and never latch on the first failure.
+  const owners = installSidebarTidyStub(t);
+  doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
+  assert.ok(owners.has("tweaks"), "owner registers once the service becomes available");
+
+  storage.set("sidebarTidy", false);
+  globalThis.dispatchEvent(new Event("storage"));
+  await setImmediate();
+  assert.equal(owners.has("tweaks"), false, "owner is released after the setting turns off");
+});
+
+test("M8 P2-4: battery low-power gates animations until charging resumes", async (t) => {
+  const { doc } = installTestEnv(t);
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  doc.body.append(composer);
+
+  const batteryListeners = new Map<string, Set<() => void>>();
+  const battery = {
+    level: 1,
+    charging: true,
+    addEventListener(type: string, listener: () => void) {
+      const set = batteryListeners.get(type) ?? new Set();
+      set.add(listener);
+      batteryListeners.set(type, set);
+    },
+    removeEventListener(type: string, listener: () => void) {
+      batteryListeners.get(type)?.delete(listener);
+    },
+    dispatch(type: string) {
+      for (const listener of [...(batteryListeners.get(type) || [])]) listener();
+    },
+  };
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { getBattery: () => Promise.resolve(battery) },
+  });
+  t.after(() => {
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  });
+
+  const storage = new Map<string, unknown>();
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, value: unknown) { storage.set(key, value); },
+    },
+  });
+  const runtime = instance.runtime!;
+  await runtime.updatePreferences({ composerEffect: "snow" });
+  await setImmediate();
+
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1", "full battery keeps animations active");
+  const snow = doc.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
+  assert.ok(snow);
+  assert.equal(snow.hidden, false);
+
+  battery.level = 0.15;
+  battery.charging = false;
+  battery.dispatch("levelchange");
+  battery.dispatch("chargingchange");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null, "a <=20% discharging battery removes the active flag");
+  assert.equal(snow.hidden, true, "low power pauses and hides the snow layer");
+
+  battery.charging = true;
+  battery.dispatch("chargingchange");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1", "plugging in restores animations");
+  assert.equal(snow.hidden, false);
+
+  instance.dispose();
+  assert.equal(batteryListeners.get("levelchange")?.size ?? 0, 0, "dispose releases battery event listeners");
+  assert.equal(batteryListeners.get("chargingchange")?.size ?? 0, 0);
 });
 
 test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, renders studio panel, resets via command, follows panel resize, and disposes cleanly", async (t) => {
@@ -1407,12 +1535,12 @@ test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, r
   resizeObservers[0]!.emit([{ target: panel, contentRect: panelBounds } as unknown as ResizeObserverEntry]);
   await setImmediate();
   assert.equal(quickWrap.style.right, "334px", "re-expanding restores the same offset");
-  assert.ok(resizeObservers[0]!.observed.size <= 2, "quick switcher keeps a bounded panel subscription");
+  assert.ok(resizeObservers[0]!.registry.size <= 2, "quick switcher keeps a bounded panel subscription");
 
   panel.remove();
   doc.body.append(doc.createElement("div"));
   resizeObservers[0]!.emit([]);
-  assert.equal(resizeObservers[0]!.observed.has(panel), false, "removed panels are unobserved instead of accumulating");
+  assert.equal(resizeObservers[0]!.isObserved(panel), false, "removed panels are unobserved instead of accumulating");
 
   // Switching to codex-anime-stage (sakura) updates pure-CSS sakura particles AND preserves persistent card DOM identity
   await (instance as { runtime?: { selectSkin: (id: string) => Promise<void> } }).runtime?.selectSkin("codex-anime-stage");
@@ -1807,14 +1935,18 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   await setImmediate();
 
   assert.equal(doc.documentElement.getAttribute("data-ekdp-composer-effect"), "snow");
-  const snowLayer = doc.body.querySelector('[data-ekdp-composer-fx="snow"]');
-  assert.ok(snowLayer, "pure-CSS snow layer mounts once without changing composer layout");
+  const snowLayer = doc.querySelector('[data-ekdp-composer-fx="snow"]');
+  assert.ok(snowLayer, "pure-CSS snow layer mounts once inside the composer card");
+  assert.equal((snowLayer as FakeElement).parentElement, composer, "snow attaches to the composer card, not document.body");
   assert.equal(composer.querySelector("canvas"), null, "snowing composer uses pure CSS without canvas");
   assert.equal(snowLayer?.children.length, 8, "snow keeps three depth bands with eight compositor particles");
   assert.equal(snowLayer?.querySelector(".ekdp-cfx-ledge"), null, "outer snow canopy has no horizontal ledge bar");
   assert.ok(snowLayer?.querySelector(".ekdp-cfx-flake.is-far") && snowLayer?.querySelector(".ekdp-cfx-flake.is-near"));
-  assert.match(tweaksStyle.textContent, /\[data-ekdp-composer-fx="snow"\]\{position:fixed/, "snow uses one fixed overlay without composer geometry changes");
-  assert.doesNotMatch(tweaksStyle.textContent, /mask-image|position:relative!important|overflow:visible!important/);
+  assert.match(tweaksStyle.textContent, /\[data-ekdp-composer-fx="snow"\]\{position:absolute/, "snow is a composer-local absolute layer hovering over its top edge");
+  assert.match(tweaksStyle.textContent, /bottom:calc\(100% \+ 2px\)/);
+  assert.ok(String(tweaksStyle.textContent).includes('html[data-ekdp-composer-effect="snow"] :where(.composer-card,.composer,[data-ekds-region="composer"]){position:relative!important'), "snow geometry overrides stay scoped to the composer rule");
+  assert.doesNotMatch(tweaksStyle.textContent, /mask-image/i, "snow canopy uses pure transparency without a mask");
+  assert.doesNotMatch(tweaksStyle.textContent, /position:fixed[^{]*data-ekdp-composer-fx|z-index:9009/, "no body-level fullscreen snow layer remains");
   assert.match(tweaksStyle.textContent, /background:transparent/, "snow canopy uses pure transparent air with no strip background");
   assert.doesNotMatch(tweaksStyle.textContent, /#60a5fa|#38bdf8/, "snow effect must not hardcode garish neon blue");
   assert.doesNotMatch(tweaksStyle.textContent, /--color-bg:/, "official skin with snowing composer leaves official palette untouched");
@@ -1823,7 +1955,7 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   snowBtn.click();
   await setImmediate();
   assert.equal(doc.documentElement.getAttribute("data-ekdp-composer-effect"), null);
-  assert.equal(doc.body.querySelector('[data-ekdp-composer-fx="snow"]'), null);
+  assert.equal(doc.querySelector('[data-ekdp-composer-fx="snow"]'), null);
   assert.equal(tweaksStyle.textContent, "");
 
   // Verify Monitor (#ksb-widget) token overrides on dark-locked and light-locked skins

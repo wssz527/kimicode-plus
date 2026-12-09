@@ -20,7 +20,7 @@ import {
   syncSemanticAnchors,
   syncSkinRootAttributes,
 } from "../services/host-style.js";
-import { TWEAKS_OWNER_ID } from "../services/host-style.js";
+import { TWEAKS_OWNER_ID, getSidebarTidyService } from "../services/host-style.js";
 import { isVisibleDocument, observeHostDom, shouldAnimate } from "../services/host-observer.js";
 import {
   deleteCustomSkinFromStorage,
@@ -34,7 +34,7 @@ import {
 import { createSoundEngine } from "../services/sound-engine.js";
 import { createBackdropManager, createComposerEffectManager, createFloatingSkinRenderer } from "../ui/floating-layer.js";
 import { createStudioPanelRenderer } from "../ui/studio-panel.js";
-import { prefersReducedMotion, safeQuery } from "../utils/dom.js";
+import { prefersReducedMotion, warnOnce, watchLowPowerBattery, safeQuery } from "../utils/dom.js";
 
 export const UPDATED_EVENT = "ekdp-tweaks:updated";
 export const SKIN_STATE_EVENT = "ekdp-tweaks:skin-state";
@@ -74,6 +74,7 @@ export async function activateTweaks(ctx) {
   let anchorTarget = null;
   let sidebarTidyDispose = null;
   let sidebarTidyEnabled = false;
+  let lowPower = false;
   let hotVarRafId = null;
   let pendingHotVars = null;
   let storageReloadQueued = false;
@@ -193,15 +194,34 @@ export async function activateTweaks(ctx) {
 
   function syncSidebarTidy() {
     const enabled = !disposed && config.sidebarTidy;
-    if (enabled === sidebarTidyEnabled) return;
-    sidebarTidyEnabled = enabled;
-    sidebarTidyDispose?.();
-    sidebarTidyDispose = null;
-    if (!enabled) return;
+    if (!enabled) {
+      if (sidebarTidyEnabled || sidebarTidyDispose) {
+        sidebarTidyEnabled = false;
+        sidebarTidyDispose?.();
+        sidebarTidyDispose = null;
+      }
+      return;
+    }
+    // Registration must stay retryable: a missing or failing host service never
+    // latches sidebarTidyEnabled, so later syncs (storage/theme/visibility)
+    // register the owner as soon as the service becomes available.
+    if (sidebarTidyEnabled) return;
+    const service = getSidebarTidyService();
+    if (typeof service?.sync !== "function") {
+      warnOnce(
+        "sidebar-tidy-service",
+        "宿主侧栏整理共享服务 ekdp.sidebar-tidy.v1 不可用（需 0.2.23+ 核心）：开关已保存，服务就绪后自动生效",
+      );
+      return;
+    }
     try {
-      const service = globalThis[Symbol.for("ekdp.sidebar-tidy.v1")];
-      sidebarTidyDispose = service?.sync?.(TWEAKS_OWNER_ID, true) || null;
-    } catch {}
+      const dispose = service.sync(TWEAKS_OWNER_ID, true);
+      if (typeof dispose !== "function") return;
+      sidebarTidyDispose = dispose;
+      sidebarTidyEnabled = true;
+    } catch (error) {
+      warnOnce("sidebar-tidy-service-error", `侧栏整理 owner 注册失败，将在下次同步时重试：${error?.message || error}`);
+    }
   }
 
   function stopAnchorObserver() {
@@ -234,7 +254,7 @@ export async function activateTweaks(ctx) {
         anchorTimer = null;
         if (disposed) return;
         if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
-        if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect);
+        if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower });
       }, ANCHOR_OBSERVER_DELAY_MS);
     });
   }
@@ -351,7 +371,7 @@ export async function activateTweaks(ctx) {
 
     applySkinHotVars(doc, result.skinActive ? result.hotVars : null);
     backdropManager.sync(result.wallpaperActive);
-    composerFxManager.sync(result.composerEffect);
+    composerFxManager.sync(result.composerEffect, { lowPower });
     syncSidebarTidy();
     syncAnchorObserver(result.skinActive, result.composerEffect);
     syncSessionSoundWatcher();
@@ -441,11 +461,11 @@ export async function activateTweaks(ctx) {
   }
 
   function updateWindowActivity() {
-    const active = shouldAnimate(getDoc) && !prefersReducedMotion();
+    const active = shouldAnimate(getDoc) && !prefersReducedMotion() && !lowPower;
     const root = getDoc()?.documentElement;
     if (active) root?.setAttribute?.("data-ekdp-window-active", "1");
     else root?.removeAttribute?.("data-ekdp-window-active");
-    if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect);
+    if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower });
     if (!active) {
       if (anchorTimer) { clearTimeout(anchorTimer); anchorTimer = null; }
       return;
@@ -475,6 +495,7 @@ export async function activateTweaks(ctx) {
         scheme: hostScheme,
         effectiveScheme: resolveEffectiveScheme(eff, hostScheme),
         isPreview: Boolean(previewSkin),
+        lowPower,
       };
     },
     getAllSkins,
@@ -662,7 +683,7 @@ export async function activateTweaks(ctx) {
     stopAnchorObserver();
     stopSessionSoundWatcher();
     for (const d of disposables) {
-      try { d?.dispose?.(); } catch {}
+      try { if (typeof d === "function") d(); else d?.dispose?.(); } catch {}
     }
     disposables.length = 0;
     try { floatingHandle?.dispose?.(); } catch {}
@@ -704,6 +725,12 @@ export async function activateTweaks(ctx) {
   getDoc()?.addEventListener?.("visibilitychange", onVisibilityChange);
   getDoc()?.defaultView?.addEventListener?.("focus", updateWindowActivity);
   getDoc()?.defaultView?.addEventListener?.("blur", updateWindowActivity);
+  disposables.push(watchLowPowerBattery((low) => {
+    if (disposed) return;
+    lowPower = low;
+    updateWindowActivity();
+    notifySubscribers();
+  }));
   updateWindowActivity();
 
   await reloadFromStorage();
