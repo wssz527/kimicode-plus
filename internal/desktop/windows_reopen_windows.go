@@ -16,7 +16,7 @@ import (
 )
 
 func findWindowsAttachHost(ctx context.Context, dataDir, executable, profile string) (WindowsProcessInfo, error) {
-	payload, err := windowsDiscoverRawWithDataDir(ctx, dataDir)
+	payload, err := windowsDiscoverForAttach(ctx, dataDir, profile)
 	if err != nil {
 		return WindowsProcessInfo{}, err
 	}
@@ -24,7 +24,7 @@ func findWindowsAttachHost(ctx context.Context, dataDir, executable, profile str
 	if err != nil {
 		return WindowsProcessInfo{}, err
 	}
-	matches, err := SelectWindowsMainProcesses(payload.SID, payload.desktopProcesses(), executable, profile)
+	payload, matches, err := selectWindowsMainProcessesDiscovered(ctx, dataDir, profile, executable)
 	if err != nil {
 		return WindowsProcessInfo{}, err
 	}

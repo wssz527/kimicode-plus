@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -9,8 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -93,8 +92,6 @@ func windowsShortcutManifestPath(dataDir string) string {
 	return filepath.Join(windowsShortcutBackupDir(dataDir), windowsShortcutManifestName)
 }
 
-var windowsVBEnvironmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
 func escapeVBScriptString(value string) string {
 	return strings.ReplaceAll(value, `"`, `""`)
 }
@@ -130,38 +127,55 @@ func windowsEscapeArguments(args []string) []string {
 	return escaped
 }
 
-// windowsEscapeArgument follows the Windows CRT argv rules. syscall.EscapeArg is
-// only available on Windows, so the equivalent algorithm keeps rendering
-// testable on every host.
+// windowsEscapeArgumentPortable mirrors syscall.EscapeArg (exec_windows.go
+// appendEscapeArg): trailing backslashes are doubled only when the argument is
+// quoted (contains a space or tab), and a run of backslashes before an
+// embedded quote is flushed plus one. Keeping the algorithms identical makes
+// the cross-platform rendering comparable against the real Windows syscall.
 func windowsEscapeArgumentPortable(arg string) string {
 	if arg == "" {
 		return `""`
 	}
-	needsEscape := strings.ContainsAny(arg, "\"\\ \t")
-	if !needsEscape {
+	needsBackslash := false
+	hasSpace := false
+	for i := 0; i < len(arg); i++ {
+		switch arg[i] {
+		case '"', '\\':
+			needsBackslash = true
+		case ' ', '\t':
+			hasSpace = true
+		}
+	}
+	if !needsBackslash && !hasSpace {
 		return arg
 	}
+	if !needsBackslash {
+		return `"` + arg + `"`
+	}
 	var out strings.Builder
-	if strings.ContainsAny(arg, " \t") {
+	if hasSpace {
 		out.WriteByte('"')
 	}
 	slashes := 0
 	for i := 0; i < len(arg); i++ {
-		switch arg[i] {
+		c := arg[i]
+		switch c {
+		default:
+			slashes = 0
 		case '\\':
 			slashes++
 		case '"':
-			out.WriteString(strings.Repeat(`\`, slashes*2+1))
-			out.WriteByte('"')
-			slashes = 0
-		default:
 			out.WriteString(strings.Repeat(`\`, slashes))
+			out.WriteByte('\\')
 			slashes = 0
-			out.WriteByte(arg[i])
 		}
+		out.WriteByte(c)
 	}
-	out.WriteString(strings.Repeat(`\`, slashes*2))
-	if strings.ContainsAny(arg, " \t") {
+	if hasSpace {
+		// The loop already emitted each trailing backslash once; append one
+		// more per slash so the quoted form carries 2N, exactly like the
+		// syscall's final flush.
+		out.WriteString(strings.Repeat(`\`, slashes))
 		out.WriteByte('"')
 	}
 	return out.String()
@@ -192,12 +206,9 @@ func renderWindowsVBScript(args []string, exitAfter bool) string {
 		if i > 0 {
 			body.WriteString(" \" & \"")
 		}
-		envName := fmt.Sprintf("EKD_ARG_%d", i)
-		if windowsVBEnvironmentName.MatchString(envName) {
-			fmt.Fprintf(&body, "%%%s%%", envName)
-		} else {
-			body.WriteString(escapeVBScriptString(args[i]))
-		}
+		// EKD_ARG_n is a generated name, so the environment expansion always
+		// applies; the raw fallback for invalid names was unreachable.
+		fmt.Fprintf(&body, "%%EKD_ARG_%d%%", i)
 	}
 	body.WriteString("\")\r\n")
 	if exitAfter {
@@ -230,21 +241,6 @@ func decodeWindowsVBScript(data []byte) (string, error) {
 		units[i] = binary.LittleEndian.Uint16(data[2+i*2:])
 	}
 	return string(utf16.Decode(units)), nil
-}
-
-func readWindowsLauncherScript(scriptPath string) (string, error) {
-	data, err := os.ReadFile(scriptPath)
-	if err != nil {
-		return "", err
-	}
-	text, err := decodeWindowsVBScript(data)
-	if err != nil && runtime.GOOS != "windows" {
-		text = string(data)
-	}
-	if err != nil && runtime.GOOS == "windows" {
-		return "", fmt.Errorf("无法读取旧版 Windows 启动脚本：%w", err)
-	}
-	return text, nil
 }
 
 // ReadWindowsShortcutManifest loads the saved shortcut backup manifest, if any.
@@ -385,16 +381,9 @@ func InstallWindowsLauncherAndShortcuts(
 		}
 	}
 
-	wscriptTarget, err := windowsScriptHostPath()
-	if err != nil {
-		return LaunchAgentState{Path: scriptPath}, nil, err
-	}
 	wscriptArgs := fmt.Sprintf(`//B //Nologo "%s"`, scriptPath)
 	entries := make([]WindowsShortcutBackup, 0, len(shortcuts))
 	for _, sc := range shortcuts {
-		if sc.Elevated {
-			return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 被设置为以管理员身份运行；请先取消提权后再接管，避免增强核心权限被静默提升", sc.Path)
-		}
 		if stateBackend, ok := backend.(WindowsShortcutStateBackend); ok {
 			managed, stateErr := stateBackend.ShortcutStillManaged(sc.Path, scriptPath)
 			if stateErr != nil {
@@ -403,6 +392,12 @@ func InstallWindowsLauncherAndShortcuts(
 			if managed {
 				prev := existingByPath[strings.ToLower(cleanWindowsPath(sc.Path))]
 				if raw, readErr := os.ReadFile(prev.BackupPath); readErr == nil && sha256Hex(raw) == prev.SHA256 {
+					// A user may have re-enabled "Run as administrator" on a
+					// shortcut after takeover; the live lnk bytes decide.
+					current, curErr := os.ReadFile(sc.Path)
+					if curErr == nil && (windowsShortcutElevatedBytes(current) || sc.Elevated) {
+						return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 被设置为以管理员身份运行；请先取消提权后再接管，避免增强核心权限被静默提升", sc.Path)
+					}
 					entries = append(entries, prev)
 					continue
 				}
@@ -413,6 +408,10 @@ func InstallWindowsLauncherAndShortcuts(
 		if prev, ok := existingByPath[key]; ok {
 			// Preserve the original unmodified backup on re-install.
 			if raw, readErr := os.ReadFile(prev.BackupPath); readErr == nil && sha256Hex(raw) == prev.SHA256 {
+				current, curErr := os.ReadFile(sc.Path)
+				if curErr == nil && (windowsShortcutElevatedBytes(current) || sc.Elevated) {
+					return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 被设置为以管理员身份运行；请先取消提权后再接管，避免增强核心权限被静默提升", sc.Path)
+				}
 				entries = append(entries, prev)
 				continue
 			}
@@ -420,6 +419,9 @@ func InstallWindowsLauncherAndShortcuts(
 		raw, err := os.ReadFile(sc.Path)
 		if err != nil {
 			return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("备份快捷方式 %s 失败：%w", sc.Path, err)
+		}
+		if windowsShortcutElevatedBytes(raw) || sc.Elevated {
+			return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 被设置为以管理员身份运行；请先取消提权后再接管，避免增强核心权限被静默提升", sc.Path)
 		}
 		digest := sha256Hex(raw)
 		backupName := fmt.Sprintf("%s-%s", digest[:12], filepath.Base(sc.Path))
@@ -460,6 +462,12 @@ func InstallWindowsLauncherAndShortcuts(
 
 	// Retarget each shortcut to wscript.exe invoking the fixed-path .vbs shim,
 	// preserving Kimi Code's original icon. Roll back any modified shortcuts on error.
+	// The wscript lookup happens after every cheap validation: it is the last
+	// dependency the retarget step needs.
+	wscriptTarget, err := windowsScriptHostPath()
+	if err != nil {
+		return LaunchAgentState{Path: scriptPath}, nil, err
+	}
 	modified := make([]WindowsShortcutBackup, 0, len(entries))
 	for _, entry := range entries {
 		icon := entry.OriginalIcon
@@ -498,6 +506,25 @@ func writeFileDirect(path string, data []byte) error {
 		return err
 	}
 	return platform.AtomicPrivateFile(path, data)
+}
+
+// windowsShortcutElevatedBytes reports the shell link RunAsUser flag
+// (MS-SHLLINK LinkFlags 0x2000, header byte 0x15 bit 0x20), which Explorer
+// uses for "Run as administrator". Files that are not shell links compare
+// false so unknown formats never block a takeover.
+func windowsShortcutElevatedBytes(raw []byte) bool {
+	if len(raw) < 0x18 || raw[0] != 0x4C || raw[1] != 0x00 || raw[2] != 0x00 || raw[3] != 0x00 {
+		return false
+	}
+	if !bytes.Equal(raw[0x04:0x14], windowsShellLinkCLSID) {
+		return false
+	}
+	return raw[0x15]&0x20 != 0
+}
+
+var windowsShellLinkCLSID = []byte{
+	0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
 }
 
 func windowsScriptHostPath() (string, error) {

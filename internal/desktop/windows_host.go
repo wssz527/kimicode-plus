@@ -50,7 +50,7 @@ type windowsDiscoverPayload struct {
 	Processes []WindowsProcessInfo `json:"processes"`
 }
 
-var windowsFastDiscovery = func(context.Context, string) (windowsDiscoverPayload, error) {
+var windowsFastDiscovery = func(context.Context, string, windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
 	return windowsDiscoverPayload{}, os.ErrNotExist
 }
 
@@ -58,8 +58,19 @@ var windowsSlowDiscovery = func(context.Context) (windowsDiscoverPayload, error)
 	return windowsDiscoverPayload{}, ErrUnsupportedPlatform
 }
 
-func windowsDiscoverWithFastPath(ctx context.Context, dataDir string) (windowsDiscoverPayload, error) {
-	payload, err := windowsFastDiscovery(ctx, dataDir)
+// windowsDiscoveryIntent tells the discovery layer what the caller needs. A
+// verified lease probe can only return the leased daily instance, so callers
+// that must see every Kimi Code process (isolated profiles, empty selections,
+// ambiguity checks) request the full enumeration instead.
+type windowsDiscoveryIntent int
+
+const (
+	windowsDiscoverLeased windowsDiscoveryIntent = iota
+	windowsDiscoverFull
+)
+
+func windowsDiscoverWithFastPath(ctx context.Context, dataDir string, intent windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+	payload, err := windowsFastDiscovery(ctx, dataDir, intent)
 	if err == nil {
 		return payload, nil
 	}
@@ -67,6 +78,61 @@ func windowsDiscoverWithFastPath(ctx context.Context, dataDir string) (windowsDi
 		return windowsDiscoverPayload{}, ctxErr
 	}
 	return windowsSlowDiscovery(ctx)
+}
+
+// windowsDiscoverForAttach discovers the process snapshot with the intent the
+// caller's profile implies: isolated profiles need full enumeration because a
+// leased daily instance can never match them.
+func windowsDiscoverForAttach(ctx context.Context, dataDir, profile string) (windowsDiscoverPayload, error) {
+	if strings.TrimSpace(profile) != "" {
+		return windowsDiscoverWithFastPath(ctx, dataDir, windowsDiscoverFull)
+	}
+	return windowsDiscoverWithFastPath(ctx, dataDir, windowsDiscoverLeased)
+}
+
+// selectWindowsMainProcessesDiscovered discovers the current Kimi Code process
+// snapshot honoring the caller's profile and selects verified main processes.
+// A valid lease probe returns only the leased daily instance, so an isolated
+// profile (which can never match it) or an empty selection degrades to a full
+// native enumeration before any PowerShell slow path runs.
+func selectWindowsMainProcessesDiscovered(ctx context.Context, dataDir, profile, expectedExecutable string) (windowsDiscoverPayload, []WindowsProcessInfo, error) {
+	intent := windowsDiscoverLeased
+	if strings.TrimSpace(profile) != "" {
+		intent = windowsDiscoverFull
+	}
+	payload, err := windowsDiscoverWithFastPath(ctx, dataDir, intent)
+	if err != nil {
+		return windowsDiscoverPayload{}, nil, err
+	}
+	matches, err := SelectWindowsMainProcesses(payload.SID, payload.desktopProcesses(), expectedExecutable, profile)
+	if err != nil {
+		return payload, nil, err
+	}
+	// Only a lease-truncated snapshot (exactly one process) can hide the
+	// processes the caller needs; a full snapshot that already found nothing
+	// or many must not be re-enumerated on every idle status poll.
+	if len(matches) > 0 || intent == windowsDiscoverFull || len(payload.Processes) != 1 {
+		return payload, matches, nil
+	}
+	full, fullErr := windowsDiscoverWithFastPath(ctx, dataDir, windowsDiscoverFull)
+	if fullErr != nil {
+		return payload, matches, nil
+	}
+	fullMatches, selErr := SelectWindowsMainProcesses(full.SID, full.desktopProcesses(), expectedExecutable, profile)
+	if selErr != nil {
+		return payload, matches, nil
+	}
+	return full, fullMatches, nil
+}
+
+func (p windowsDiscoverPayload) desktopProcesses() []WindowsProcessInfo {
+	var processes []WindowsProcessInfo
+	for _, proc := range p.Processes {
+		if p.SessionID != 0 && proc.SessionID == p.SessionID {
+			processes = append(processes, proc)
+		}
+	}
+	return processes
 }
 
 // WindowsProcessInfo captures the identity of a running Kimi Code process on Windows.
@@ -176,6 +242,38 @@ func DefaultWindowsKimiExecutable(localAppData, explicitExe string) (string, err
 	return joinWindowsPath(base, "Programs", "Kimi Code", WindowsKimiExecutableName), nil
 }
 
+// EffectiveKimiHomeDefault is the single KimiHome default used by the CLI
+// (attach/launch/core) and the Windows launcher: an explicit value wins, daily
+// instances fall back to KIMI_CODE_HOME and then ~/.kimi-code, and isolated
+// profiles must always be explicit.
+func EffectiveKimiHomeDefault(explicit, profile string, allowDaily bool) string {
+	if strings.TrimSpace(explicit) != "" {
+		return explicit
+	}
+	if strings.TrimSpace(profile) != "" || !allowDaily {
+		return ""
+	}
+	if envHome := strings.TrimSpace(os.Getenv("KIMI_CODE_HOME")); envHome != "" {
+		return envHome
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".kimi-code")
+	}
+	return ""
+}
+
+// windowsLeaseProbeAliveNative answers whether the saved launcher lease still
+// describes a live, matching host. The Windows platform file registers the
+// native probe; it never runs the debug-port audit so restart-time consent
+// checks cannot swallow the audit budget.
+var windowsLeaseProbeAliveNative = func(string) bool { return false }
+
+// WindowsLauncherLeaseAlive reports whether the launcher lease names a running
+// host: same PID, same start time, same executable and same debugging port.
+func WindowsLauncherLeaseAlive(dataDir string) bool {
+	return windowsLeaseProbeAliveNative(dataDir)
+}
+
 var windowsDriveRelativePath = regexp.MustCompile(`^[A-Za-z]:[^\\/]`)
 
 func cleanWindowsPath(p string) string {
@@ -222,6 +320,10 @@ func cleanWindowsPath(p string) string {
 		}
 	} else if len(p) >= 2 && p[1] == ':' {
 		root, rest = p[:2]+`\`, p[2:]
+	} else if strings.HasPrefix(p, `\`) {
+		// A single leading backslash is the drive-relative rooted form
+		// (\Apps\Kimi Code.exe); dropping it would turn the path relative.
+		root, rest = `\`, p[1:]
 	}
 	parts := strings.Split(strings.Trim(rest, `\`), `\`)
 	cleaned := make([]string, 0, len(parts))
@@ -249,15 +351,29 @@ func joinWindowsPath(parts ...string) string {
 			continue
 		}
 		part = cleanWindowsPath(part)
-		if runtime.GOOS != "windows" && windowsDriveRelativePath.MatchString(part) {
-			part = `\` + part
+		if part == "" || part == `\` || part == `\\` || part == `/` {
+			continue
 		}
-		part = strings.Trim(part, `\`)
-		if part != "" {
-			cleaned = append(cleaned, part)
-		}
+		cleaned = append(cleaned, part)
 	}
-	return strings.Join(cleaned, `\`)
+	if len(cleaned) == 0 {
+		return ""
+	}
+	// cleanWindowsPath preserves each part's root (drive, UNC, drive-relative
+	// or POSIX), so the join only inserts separators; trimming here would
+	// strip the root off UNC candidates like \\NAS\Tools.
+	joined := cleaned[0]
+	separator := `\`
+	if strings.HasPrefix(joined, "/") {
+		separator = `/`
+	}
+	for _, part := range cleaned[1:] {
+		if !strings.HasSuffix(joined, separator) && !strings.HasPrefix(part, separator) {
+			joined += separator
+		}
+		joined += part
+	}
+	return joined
 }
 
 func isWindowsAbsPath(p string) bool {
@@ -587,14 +703,6 @@ func WindowsExecutableFromCommandLine(commandLine string) string {
 		return ""
 	}
 	return args[0]
-}
-
-func windowsExplicitExecutableMatches(args []string, expected string) bool {
-	if len(args) == 0 || expected == "" {
-		return false
-	}
-	declared := WindowsExecutableFromCommandLine(strings.Join(args, " "))
-	return WindowsPathEqual(declared, expected)
 }
 
 func windowsCommandLineWithoutExecutable(commandLine string) string {

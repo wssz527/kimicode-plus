@@ -173,14 +173,9 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 			return nil, errors.New("核心未运行且缺少增强核心可执行文件路径，无法自动拉起")
 		}
 		coreArgs := []string{"--data-dir", opts.DataDir}
-		effectiveHome := strings.TrimSpace(opts.KimiHome)
-		if effectiveHome == "" && opts.Profile == "" {
-			if envHome := strings.TrimSpace(os.Getenv("KIMI_CODE_HOME")); envHome != "" {
-				effectiveHome = envHome
-			} else if homeDir, hErr := os.UserHomeDir(); hErr == nil && homeDir != "" {
-				effectiveHome = filepath.Join(homeDir, ".kimi-code")
-			}
-		}
+		// allowDaily=true keeps the launcher's own core spawn unchanged: the
+		// consent gate for the default home is enforced by the CLI entry.
+		effectiveHome := EffectiveKimiHomeDefault(opts.KimiHome, opts.Profile, true)
 		if effectiveHome != "" {
 			coreArgs = append(coreArgs, "--kimi-home", effectiveHome)
 		}

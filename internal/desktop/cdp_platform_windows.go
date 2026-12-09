@@ -41,6 +41,7 @@ func init() {
 	windowsAttachHealthyInstanceAliveDefault = windowsHealthyInstanceAlive
 	windowsFastDiscovery = windowsNativeDiscovery
 	windowsSlowDiscovery = windowsDiscoverRawPowerShell
+	windowsLeaseProbeAliveNative = windowsLauncherLeaseAliveNative
 	windowsEscapeArgument = syscall.EscapeArg
 }
 
@@ -164,22 +165,26 @@ func windowsCurrentSID(ctx context.Context) (string, error) {
 	return owner, err
 }
 
-func (p windowsDiscoverPayload) desktopProcesses() []WindowsProcessInfo {
-	var processes []WindowsProcessInfo
-	for _, proc := range p.Processes {
-		if p.SessionID != 0 && proc.SessionID == p.SessionID {
-			processes = append(processes, proc)
-		}
-	}
-	return processes
-}
-
 func windowsListProcesses(ctx context.Context) ([]WindowsProcessInfo, error) {
 	payload, err := windowsDiscoverRaw(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return payload.desktopProcesses(), nil
+}
+
+// windowsListProcessesForAttach feeds the launcher's process seam with the
+// profile-aware discovery and the lease→full degradation shared by attach,
+// discover, live and reopen. It returns the raw desktop snapshot (not the
+// selection) so lease-expiry checks keep seeing every process.
+func windowsListProcessesForAttach(dataDir, profile, expectedExecutable string) func(context.Context) ([]WindowsProcessInfo, error) {
+	return func(ctx context.Context) ([]WindowsProcessInfo, error) {
+		payload, _, err := selectWindowsMainProcessesDiscovered(ctx, dataDir, profile, expectedExecutable)
+		if err != nil {
+			return nil, err
+		}
+		return payload.desktopProcesses(), nil
+	}
 }
 
 func windowsListListeners(ctx context.Context, port int) ([]WindowsPortListener, error) {
@@ -293,6 +298,11 @@ foreach ($r in $roots) {
                 ([System.IO.Path]::GetFileName($tp).Equals('Kimi Code.exe', [System.StringComparison]::OrdinalIgnoreCase)) -or
                 ($_.Name -match 'Kimi\s*Code' -and $args -match 'enhanced-kimi-launcher\.vbs')
       if ($isKimi) {
+        $elevated = $false
+        try {
+          $bytes = [IO.File]::ReadAllBytes($_.FullName)
+          if ($bytes.Length -ge 0x18) { $elevated = (($bytes[0x15] -band 0x20) -ne 0) }
+        } catch {}
         $found += [pscustomobject]@{
           path = $_.FullName
           targetPath = $tp
@@ -300,6 +310,7 @@ foreach ($r in $roots) {
           workingDirectory = [string]$sc.WorkingDirectory
           iconLocation = [string]$sc.IconLocation
           location = $r.location
+          elevated = $elevated
         }
       }
     } catch {}
@@ -523,7 +534,7 @@ foreach ($root in $roots) {
 }
 
 func discoverHostPlatform(ctx context.Context, profile, dataDir string) (map[string]any, error) {
-	payload, err := windowsDiscoverRawWithDataDir(ctx, dataDir)
+	payload, err := windowsDiscoverForAttach(ctx, dataDir, profile)
 	if err != nil {
 		return map[string]any{"running": false, "reason": err.Error()}, nil
 	}
@@ -536,7 +547,7 @@ func discoverHostPlatform(ctx context.Context, profile, dataDir string) (map[str
 	if err != nil {
 		return map[string]any{"running": false, "reason": err.Error()}, nil
 	}
-	matches, err := SelectWindowsMainProcesses(payload.SID, payload.desktopProcesses(), kimiExe, profile)
+	payload, matches, err := selectWindowsMainProcessesDiscovered(ctx, dataDir, profile, kimiExe)
 	if err != nil {
 		return map[string]any{"running": false, "reason": err.Error()}, nil
 	}
@@ -594,7 +605,7 @@ func attachNativePlatform(ctx context.Context, options AttachOptions) (*AttachRe
 	if options.CoreURL == "" || len(options.PairingToken) < AttachTokenMinLength {
 		return nil, errors.New("缺少增强核心地址或配对凭据")
 	}
-	payload, err := windowsDiscoverRawWithDataDir(ctx, options.DataDir)
+	payload, err := windowsDiscoverForAttach(ctx, options.DataDir, options.Profile)
 	if err != nil {
 		return nil, err
 	}
@@ -602,7 +613,7 @@ func attachNativePlatform(ctx context.Context, options AttachOptions) (*AttachRe
 	if err != nil {
 		return nil, err
 	}
-	matches, err := SelectWindowsMainProcesses(payload.SID, payload.desktopProcesses(), kimiExe, options.Profile)
+	payload, matches, err := selectWindowsMainProcessesDiscovered(ctx, options.DataDir, options.Profile, kimiExe)
 	if err != nil {
 		return nil, err
 	}
@@ -649,8 +660,10 @@ func attachNativePlatform(ctx context.Context, options AttachOptions) (*AttachRe
 				if err := VerifyWindowsDebugPortOwner(listeners, debugPort, proc.PID); err != nil {
 					return err
 				}
-				// Re-check process identity right before connecting.
-				recheck, err := windowsDiscoverRawWithDataDir(verifyCtx, options.DataDir)
+				// Re-check process identity right before connecting. Isolated
+				// profiles need full enumeration; the leased snapshot would
+				// never contain them.
+				recheck, err := windowsDiscoverForAttach(verifyCtx, options.DataDir, options.Profile)
 				if err != nil {
 					return err
 				}
@@ -743,7 +756,7 @@ func RunWindowsLauncherPlatform(ctx context.Context, opts WindowsLaunchOptions) 
 	opts.KimiExecutable = kimiExe
 	result, err := RunWindowsLauncher(ctx, opts, WindowsLauncherDeps{
 		CurrentSID:      windowsCurrentSID,
-		ListProcesses:   windowsListProcesses,
+		ListProcesses:   windowsListProcessesForAttach(opts.DataDir, opts.Profile, opts.KimiExecutable),
 		ListListeners:   windowsListListeners,
 		ListConnections: windowsListConnections,
 		RefreshLauncher: refreshWindowsLauncherScript,
@@ -862,12 +875,38 @@ func (probe windowsNativeProcessProbe) close() {
 	}
 }
 
+var (
+	errWindowsHostElevated              = errors.New("Windows 宿主进程提权状态与增强核心不一致")
+	errWindowsHostSessionMismatch       = errors.New("Windows 宿主进程位于其他桌面会话")
+	errWindowsHostCommandLineUnreadable = errors.New("Windows 宿主进程命令行不可读")
+	errWindowsHostAccessDenied          = errors.New("Windows 宿主进程访问被拒绝")
+)
+
 func windowsInspectNativeProcess(pid uint32, parentProcessID uint32, currentSID string, currentSession uint32, currentElevated bool) (WindowsProcessInfo, error) {
 	if pid == 0 {
 		return WindowsProcessInfo{}, errors.New("Windows 进程号无效")
 	}
-	access := uint32(windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.PROCESS_VM_READ)
-	handle, err := windows.OpenProcess(access, false, pid)
+	handle, err := windows.OpenProcess(uint32(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_VM_READ), false, pid)
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		// Same-user hosts running at a higher integrity level deny VM_READ.
+		// Fall back to a limited probe so the discovery layer can report an
+		// explicit diagnostic instead of silently pretending the process does
+		// not exist.
+		handle, err = windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+		if err != nil {
+			return WindowsProcessInfo{}, fmt.Errorf("%w（PID %d）：%v", errWindowsHostAccessDenied, pid, err)
+		}
+		probe := windowsNativeProcessProbe{handle: handle, pid: int(pid)}
+		defer probe.close()
+		info, limitedErr := probe.limitedIdentity(currentSID)
+		if limitedErr != nil {
+			return WindowsProcessInfo{}, limitedErr
+		}
+		if info.OwnerSID == currentSID {
+			return info, fmt.Errorf("%w（PID %d，可能以管理员身份运行）", errWindowsHostCommandLineUnreadable, pid)
+		}
+		return WindowsProcessInfo{}, fmt.Errorf("Windows 进程属于其他用户：%s", info.OwnerSID)
+	}
 	if err != nil {
 		return WindowsProcessInfo{}, err
 	}
@@ -899,19 +938,53 @@ func windowsInspectNativeProcess(pid uint32, parentProcessID uint32, currentSID 
 	}
 	probe.started = time.Unix(0, created.Nanoseconds()).UTC().Format(time.RFC3339Nano)
 	if probe.commandLine, err = windowsProcessCommandLine(handle); err != nil {
-		return WindowsProcessInfo{}, err
+		return WindowsProcessInfo{}, fmt.Errorf("%w（PID %d）", errWindowsHostCommandLineUnreadable, pid)
 	}
 	if probe.elevated, probe.elevationErr = windowsProcessElevated(handle); probe.elevationErr == nil && probe.elevated != currentElevated {
-		return WindowsProcessInfo{}, fmt.Errorf("Windows 宿主进程提权状态与增强核心不一致，请在相同权限级别重新打开 Kimi Code")
+		return WindowsProcessInfo{}, fmt.Errorf("%w，请在相同权限级别重新打开 Kimi Code", errWindowsHostElevated)
 	}
 	info := WindowsProcessInfo{
 		PID: probe.pid, ParentProcessID: int(parentProcessID), SessionID: probe.sessionID, OwnerSID: probe.ownerSID,
 		Executable: probe.executable, CommandLine: probe.commandLine, Started: probe.started, Elevated: probe.elevated,
 	}
 	if session != currentSession {
-		return info, fmt.Errorf("Windows 宿主进程位于其他桌面会话（PID %d，session %d，当前 %d）", pid, session, currentSession)
+		return info, fmt.Errorf("%w（PID %d，session %d，当前 %d）", errWindowsHostSessionMismatch, pid, session, currentSession)
 	}
 	return info, nil
+}
+
+// limitedIdentity reads everything a PROCESS_QUERY_LIMITED_INFORMATION handle
+// can provide: session, image path, owner and start time. The command line is
+// intentionally absent — VM_READ was denied.
+func (probe *windowsNativeProcessProbe) limitedIdentity(currentSID string) (WindowsProcessInfo, error) {
+	var session uint32
+	if err := windows.ProcessIdToSessionId(uint32(probe.pid), &session); err != nil {
+		return WindowsProcessInfo{}, err
+	}
+	probe.sessionID = int(session)
+	buf := make([]uint16, 32768)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(probe.handle, 0, &buf[0], &size); err != nil {
+		return WindowsProcessInfo{}, err
+	}
+	probe.executable = windows.UTF16ToString(buf[:size])
+	ownerSID, err := windowsProcessOwnerSID(probe.handle)
+	if err != nil {
+		return WindowsProcessInfo{}, err
+	}
+	probe.ownerSID = ownerSID
+	var created, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(probe.handle, &created, &exited, &kernel, &user); err != nil {
+		return WindowsProcessInfo{}, err
+	}
+	if exited != (windows.Filetime{}) {
+		return WindowsProcessInfo{}, errors.New("Windows 进程已经退出")
+	}
+	probe.started = time.Unix(0, created.Nanoseconds()).UTC().Format(time.RFC3339Nano)
+	return WindowsProcessInfo{
+		PID: probe.pid, SessionID: probe.sessionID, OwnerSID: probe.ownerSID,
+		Executable: probe.executable, Started: probe.started,
+	}, nil
 }
 
 func windowsNativeSIDAndSession() (string, uint32, bool, error) {
@@ -928,9 +1001,11 @@ func windowsNativeSIDAndSession() (string, uint32, bool, error) {
 	return owner, session, elevated, err
 }
 
-func windowsNativeDiscovery(ctx context.Context, dataDir string) (windowsDiscoverPayload, error) {
-	if payload, err := windowsNativeLeaseProbe(ctx, dataDir); err == nil {
-		return payload, nil
+func windowsNativeDiscovery(ctx context.Context, dataDir string, intent windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+	if intent == windowsDiscoverLeased {
+		if payload, err := windowsNativeLeaseProbe(ctx, dataDir); err == nil {
+			return payload, nil
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return windowsDiscoverPayload{}, err
@@ -950,6 +1025,7 @@ func windowsNativeDiscovery(ctx context.Context, dataDir string) (windowsDiscove
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	payload := windowsDiscoverPayload{SID: owner, SessionID: int(session)}
 	var diagnostics []string
+	seen := 0
 	for err := windows.Process32First(snapshot, &entry); ; err = windows.Process32Next(snapshot, &entry) {
 		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 			break
@@ -960,20 +1036,26 @@ func windowsNativeDiscovery(ctx context.Context, dataDir string) (windowsDiscove
 		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), WindowsKimiExecutableName) {
 			continue
 		}
+		seen++
 		if err := ctx.Err(); err != nil {
 			return windowsDiscoverPayload{}, err
 		}
 		proc, inspectErr := windowsInspectNativeProcess(entry.ProcessID, entry.ParentProcessID, owner, session, elevated)
 		if inspectErr != nil {
-			if strings.Contains(inspectErr.Error(), "提权") || strings.Contains(inspectErr.Error(), "桌面会话") {
+			switch {
+			case errors.Is(inspectErr, errWindowsHostElevated), errors.Is(inspectErr, errWindowsHostSessionMismatch),
+				errors.Is(inspectErr, errWindowsHostCommandLineUnreadable), errors.Is(inspectErr, errWindowsHostAccessDenied):
 				diagnostics = append(diagnostics, inspectErr.Error())
 			}
 			continue
 		}
 		payload.Processes = append(payload.Processes, proc)
 	}
-	if len(payload.Processes) == 0 && len(diagnostics) > 0 {
-		return windowsDiscoverPayload{}, errors.New(strings.Join(diagnostics, "；"))
+	if len(payload.Processes) == 0 && seen > 0 {
+		if len(diagnostics) > 0 {
+			return windowsDiscoverPayload{}, fmt.Errorf("检测到 %d 个 Kimi Code 进程但无法校验身份：%s", seen, strings.Join(diagnostics, "；"))
+		}
+		return windowsDiscoverPayload{}, fmt.Errorf("检测到 %d 个 Kimi Code 进程但无法读取其身份", seen)
 	}
 	return payload, nil
 }
@@ -1016,7 +1098,18 @@ func windowsDiscoverRaw(ctx context.Context) (windowsDiscoverPayload, error) {
 }
 
 func windowsDiscoverRawWithDataDir(ctx context.Context, dataDir string) (windowsDiscoverPayload, error) {
-	return windowsDiscoverWithFastPath(ctx, dataDir)
+	return windowsDiscoverWithFastPath(ctx, dataDir, windowsDiscoverLeased)
+}
+
+// windowsLauncherLeaseAliveNative runs only the native lease probe: PID, start
+// time, executable and debug port against the saved lease. It never spawns
+// PowerShell and never runs the debug-port audit, so restart-time consent
+// checks cannot swallow the audit budget.
+func windowsLauncherLeaseAliveNative(dataDir string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := windowsNativeLeaseProbe(ctx, dataDir)
+	return err == nil
 }
 
 func windowsDiscoverRawPowerShell(ctx context.Context) (windowsDiscoverPayload, error) {
@@ -1028,6 +1121,8 @@ $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'Kimi Code.exe'" | ForE
   try {
     $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid
     if ($owner.ReturnValue -eq 0 -and $owner.Sid -eq $sid) {
+      $started = ''
+      if ($_.CreationDate) { $started = $_.CreationDate.ToUniversalTime().ToString('o') }
       [pscustomobject]@{
         pid = [int]$_.ProcessId
         parentProcessId = [int]$_.ParentProcessId
@@ -1035,7 +1130,7 @@ $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'Kimi Code.exe'" | ForE
         ownerSid = $owner.Sid
         executable = [string]$_.ExecutablePath
         commandLine = [string]$_.CommandLine
-        started = $_.CreationDate.ToUniversalTime().ToString('o')
+        started = [string]$started
       }
     }
   } catch {}

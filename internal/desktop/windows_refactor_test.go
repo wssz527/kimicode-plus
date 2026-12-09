@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,10 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 			`"D:\Apps\Kimi Code.exe"`:         `D:\Apps\Kimi Code.exe`,
 			`D:\Apps\Kimi Code`:               `D:\Apps\Kimi Code\Kimi Code.exe`,
 			`\\NAS\Tools\Kimi Code.exe,0`:     `\\NAS\Tools\Kimi Code.exe`,
+			// UNC 目录候选必须保留 \\server\share 根，不能被裁成相对路径。
+			`\\NAS\Tools`: `\\NAS\Tools\Kimi Code.exe`,
+			// 扩展 UNC（\\?\UNC\...）原样保留并追加 exe。
+			`\\?\UNC\server\share\dir`: `\\?\UNC\server\share\dir\Kimi Code.exe`,
 		} {
 			if got := windowsInstallationCandidate(input); !WindowsPathEqual(got, want) {
 				t.Errorf("windowsInstallationCandidate(%q) = %q, want %q", input, got, want)
@@ -47,12 +53,29 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 				t.Errorf("launcher script lost %q:\n%s", want, decoded)
 			}
 		}
+		// P2-2：portable 转义必须与 syscall.EscapeArg 逐字节等价，尤其
+		// “无空格末尾反斜杠不翻倍不加引号”和内嵌引号的 CRT 规则。
+		for input, want := range map[string]string{
+			`D:\Data\`:           `D:\Data\`,
+			`D:\Dir with space\`: `"D:\Dir with space\\"`,
+			`a"b`:                `a\"b`,
+			`a\"b`:               `a\\\"b`,
+			`a b`:                `"a b"`,
+			`plain`:              `plain`,
+		} {
+			if got := windowsEscapeArgumentPortable(input); got != want {
+				t.Errorf("portable escape %q = %q, want %q", input, got, want)
+			}
+		}
 		if got := windowsEscapeArgument(`D:\Dir with space\`); got != `"D:\Dir with space\\"` {
 			t.Errorf("trailing backslash escaping = %q", got)
 		}
 	})
 
-	t.Run("03_valid_fast_path_skips_powershell_and_recovers", func(t *testing.T) {
+	t.Run("03_lease_fast_path_skips_powershell_mocked_local_reference", func(t *testing.T) {
+		// 本地为照（mock closure，非 Windows 原生实测）：验证分层快路径在有效
+		// lease 时不触达慢路径并在失效后恢复；Toolhelp32+PEB 的真实时延必须
+		// 在 Windows 实机测量，这里只做结构性预算对照。
 		previousFast, previousSlow := windowsFastDiscovery, windowsSlowDiscovery
 		t.Cleanup(func() { windowsFastDiscovery, windowsSlowDiscovery = previousFast, previousSlow })
 		dir := t.TempDir()
@@ -64,8 +87,8 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 			t.Fatal(err)
 		}
 		slowCalls := 0
-		windowsFastDiscovery = func(_ context.Context, dataDir string) (windowsDiscoverPayload, error) {
-			cfg, err := ReadWindowsLauncherConfig(dataDir)
+		windowsFastDiscovery = func(_ context.Context, _ string, _ windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+			cfg, err := ReadWindowsLauncherConfig(dir)
 			if err != nil || cfg == nil || cfg.KimiExecutable == "" {
 				return windowsDiscoverPayload{}, os.ErrNotExist
 			}
@@ -77,24 +100,87 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 			return windowsDiscoverPayload{SID: "slow"}, nil
 		}
 		started := time.Now()
-		payload, err := windowsDiscoverWithFastPath(context.Background(), dir)
+		payload, err := windowsDiscoverWithFastPath(context.Background(), dir, windowsDiscoverLeased)
 		fastElapsed := time.Since(started)
 		if err != nil || payload.SID != "S-1-5-21-1" || slowCalls != 0 {
 			t.Fatalf("fast path missed: payload=%+v err=%v slowCalls=%d", payload, err, slowCalls)
 		}
+		// The 30ms budget is structural: if the fast path ever reached the slow
+		// path the 120ms sleep would blow it. The absolute number is a local
+		// mock reference, not a Windows-native measurement.
 		if fastElapsed >= 30*time.Millisecond {
-			t.Fatalf("pure-Go fast path exceeded 30ms: %s", fastElapsed)
+			t.Fatalf("mocked fast path exceeded the local 30ms structural budget: %s", fastElapsed)
 		}
 		baseline := 120 * time.Millisecond
 		if float64(baseline)/float64(fastElapsed) < 100 {
-			t.Fatalf("controlled baseline/fast ratio below 100x: baseline=%s fast=%s", baseline, fastElapsed)
+			t.Fatalf("controlled local baseline/mock ratio below 100x: baseline=%s fast=%s", baseline, fastElapsed)
 		}
-		t.Logf("controlled discovery latency: fast=%s simulated PowerShell baseline=%s ratio=%.1fx", fastElapsed, baseline, float64(baseline)/float64(fastElapsed))
-		windowsFastDiscovery = func(context.Context, string) (windowsDiscoverPayload, error) {
+		t.Logf("本地模拟对照：fast=%s simulated PowerShell baseline=%s ratio=%.1fx（Windows 原生实测待验）", fastElapsed, baseline, float64(baseline)/float64(fastElapsed))
+		windowsFastDiscovery = func(context.Context, string, windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
 			return windowsDiscoverPayload{}, os.ErrNotExist
 		}
-		if payload, err := windowsDiscoverWithFastPath(context.Background(), dir); err != nil || payload.SID != "slow" || slowCalls != 1 {
+		if payload, err := windowsDiscoverWithFastPath(context.Background(), dir, windowsDiscoverLeased); err != nil || payload.SID != "slow" || slowCalls != 1 {
 			t.Fatalf("invalid fast path did not recover through slow discovery: payload=%+v err=%v slowCalls=%d", payload, err, slowCalls)
+		}
+	})
+
+	t.Run("03b_isolated_profile_degrades_lease_to_full_enumeration", func(t *testing.T) {
+		// 有效租约只携带日常实例；隔离 profile 选择必然 0 命中，发现层必须
+		// 降级为全量枚举（仍不先 PowerShell）而不是报“找到 0 个”。
+		previousFast, previousSlow := windowsFastDiscovery, windowsSlowDiscovery
+		t.Cleanup(func() { windowsFastDiscovery, windowsSlowDiscovery = previousFast, previousSlow })
+		daily := WindowsProcessInfo{
+			PID: 100, ParentProcessID: 10, SessionID: 1, OwnerSID: "S-1-5-21-1",
+			Executable:  `D:\Apps\Kimi Code\Kimi Code.exe`,
+			CommandLine: `"D:\Apps\Kimi Code\Kimi Code.exe" --remote-debugging-port=9222`,
+			Started:     "2026-12-09T10:00:00Z",
+		}
+		isolated := daily
+		isolated.PID, isolated.CommandLine = 200,
+			`"D:\Apps\Kimi Code\Kimi Code.exe" --remote-debugging-port=9222 --user-data-dir="D:\Profiles\Iso"`
+		slowCalls := 0
+		windowsFastDiscovery = func(_ context.Context, _ string, intent windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+			switch intent {
+			case windowsDiscoverLeased:
+				// 有效租约：只返回被租约的日常实例。
+				return windowsDiscoverPayload{SID: "S-1-5-21-1", SessionID: 1, Processes: []WindowsProcessInfo{daily}}, nil
+			case windowsDiscoverFull:
+				return windowsDiscoverPayload{SID: "S-1-5-21-1", SessionID: 1, Processes: []WindowsProcessInfo{daily, isolated}}, nil
+			default:
+				return windowsDiscoverPayload{}, errors.New("unknown intent")
+			}
+		}
+		windowsSlowDiscovery = func(context.Context) (windowsDiscoverPayload, error) {
+			slowCalls++
+			return windowsDiscoverPayload{}, errors.New("slow path must not run")
+		}
+		// 隔离 profile：租约快路径被跳过，直接全量枚举并命中隔离实例。
+		_, matches, err := selectWindowsMainProcessesDiscovered(context.Background(), "D:\\Data", `D:\Profiles\Iso`, `D:\Apps\Kimi Code\Kimi Code.exe`)
+		if err != nil || len(matches) != 1 || matches[0].PID != 200 || slowCalls != 0 {
+			t.Fatalf("isolated profile was truncated by the lease fast path: matches=%+v err=%v slowCalls=%d", matches, err, slowCalls)
+		}
+		// 日常 profile：租约快路径直接命中日常实例，不降级。
+		_, matches, err = selectWindowsMainProcessesDiscovered(context.Background(), "D:\\Data", "", `D:\Apps\Kimi Code\Kimi Code.exe`)
+		if err != nil || len(matches) != 1 || matches[0].PID != 100 || slowCalls != 0 {
+			t.Fatalf("daily profile lost the leased fast path: matches=%+v err=%v slowCalls=%d", matches, err, slowCalls)
+		}
+		// 日常 profile 但租约进程无法满足选择（0 命中）：降级全量枚举，仍不先 PowerShell。
+		windowsFastDiscovery = func(_ context.Context, _ string, intent windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+			switch intent {
+			case windowsDiscoverLeased:
+				stale := daily
+				stale.Executable = `E:\Gone\Kimi Code.exe`
+				stale.CommandLine = `"E:\Gone\Kimi Code.exe" --remote-debugging-port=9222`
+				return windowsDiscoverPayload{SID: "S-1-5-21-1", SessionID: 1, Processes: []WindowsProcessInfo{stale}}, nil
+			case windowsDiscoverFull:
+				return windowsDiscoverPayload{SID: "S-1-5-21-1", SessionID: 1, Processes: []WindowsProcessInfo{isolated}}, nil
+			default:
+				return windowsDiscoverPayload{}, errors.New("unknown intent")
+			}
+		}
+		_, matches, err = selectWindowsMainProcessesDiscovered(context.Background(), "D:\\Data", "", `D:\Apps\Kimi Code\Kimi Code.exe`)
+		if err != nil || len(matches) != 1 || matches[0].PID != 200 || slowCalls != 0 {
+			t.Fatalf("empty lease selection did not degrade to full enumeration: matches=%+v err=%v slowCalls=%d", matches, err, slowCalls)
 		}
 	})
 
@@ -188,6 +274,19 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		if got, err := WindowsExecutablePath(`D:\Apps\Kimi Code`, false); err != nil || !WindowsPathEqual(got, `D:\Apps\Kimi Code\Kimi Code.exe`) {
 			t.Fatalf("omitted exe was not normalized: %q %v", got, err)
 		}
+		// P2-4：盘符相对根（单前导反斜杠）与扩展 UNC 不能被规范化丢弃。
+		if got := cleanWindowsPath(`\Apps\Kimi Code.exe`); got != `\Apps\Kimi Code.exe` {
+			t.Errorf("drive-relative rooted path lost its root: %q", got)
+		}
+		if got := cleanWindowsPath(`\\?\UNC\server\share\dir`); got != `\\?\UNC\server\share\dir` {
+			t.Errorf("extended UNC path was not preserved: %q", got)
+		}
+		if got := joinWindowsPath(`\\NAS\Tools`, `Kimi Code.exe`); got != `\\NAS\Tools\Kimi Code.exe` {
+			t.Errorf("UNC directory candidate lost its root: %q", got)
+		}
+		if got := joinWindowsPath(`D:\Apps`, `Kimi Code.exe`); got != `D:\Apps\Kimi Code.exe` {
+			t.Errorf("drive-rooted join broke: %q", got)
+		}
 	})
 
 	t.Run("07_profile_filter_precedes_expected_executable_and_binary_is_verified", func(t *testing.T) {
@@ -268,6 +367,16 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		if !bytes.Equal(got, current) {
 			t.Fatalf("restore overwrote a shortcut moved to another installation: %q", got)
 		}
+		// 受管快捷方式的逐字恢复：原始 icon/workdir 为空时必须原样传给恢复
+		// 后端，不得保留接管时写入的 wscript 图标与工作目录。
+		managedRestore := &managedShortcutBackend{fakeShortcutBackend: backend, managed: true}
+		if _, count, err := restoreWindowsShortcuts(dataDir, managedRestore); err != nil || count != 1 {
+			t.Fatalf("managed shortcut restore failed: count=%d err=%v", count, err)
+		}
+		recorded := backend.retargeted[lnk]
+		if recorded.target != `D:\Kimi Code.exe` || recorded.workDir != "" || recorded.icon != "" {
+			t.Fatalf("restore did not pass empty original fields verbatim: %+v", recorded)
+		}
 	})
 
 	t.Run("10_onedrive_allusers_taskbar_and_dynamic_wscript", func(t *testing.T) {
@@ -288,6 +397,20 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		if got, err := windowsScriptHostPath(); err != nil || got != host {
 			t.Fatalf("dynamic wscript path = %q, %v", got, err)
 		}
+		// 带空格的 SystemRoot 同样按字面解析，快捷方式参数由调用方加引号。
+		spacedRoot := filepath.Join(root, "Windows Dir")
+		spacedHost := filepath.Join(spacedRoot, "System32", "wscript.exe")
+		if err := os.MkdirAll(filepath.Dir(spacedHost), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(spacedHost, []byte("host"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("SystemRoot", spacedRoot)
+		if got, err := windowsScriptHostPath(); err != nil || got != spacedHost {
+			t.Fatalf("spaced SystemRoot wscript path = %q, %v", got, err)
+		}
+		t.Setenv("SystemRoot", root)
 		locations := map[string]bool{}
 		for _, shortcutRoot := range windowsShortcutSearchRoots() {
 			locations[shortcutRoot.Location] = true
@@ -299,26 +422,75 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		}
 	})
 
-	t.Run("11_registry_and_squirrel_discovery_boundaries", func(t *testing.T) {
+	t.Run("11_registry_and_squirrel_discovery_structural_boundaries", func(t *testing.T) {
+		// 静态结构验证（非执行）：从源码中提取 PowerShell 脚本字面量后按
+		// 语法结构断言注册表根、投影字段与 try/catch 边界。真实执行仍需
+		// Windows 实机。
 		source, err := os.ReadFile("cdp_platform_windows.go")
 		if err != nil {
 			t.Fatal(err)
 		}
-		script := string(source)
+		installScript := scriptLiteralFromFunction(t, string(source), "func discoverWindowsKimiInstallations")
+		processScript := scriptLiteralFromFunction(t, string(source), "func windowsDiscoverRawPowerShell")
+
+		roots := quotedLiterals(installScript)
 		for _, want := range []string{
+			`HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*`,
 			`HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*`,
-			`DisplayName -match '^\s*Kimi\s*Code\s*$'`,
-			`[Environment]::ExpandEnvironmentVariables`,
+			`HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*`,
+			`HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*`,
+			`HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\Kimi Code.exe`,
+			`HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\Kimi Code.exe`,
+			`HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths\Kimi Code.exe`,
+			`HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\Kimi Code.exe`,
 			`Squirrel\Kimi Code`,
-			`ParentProcessId`,
-			`GetOwnerSid`,
 		} {
-			if !strings.Contains(script, want) {
-				t.Errorf("installation discovery lost %q", want)
+			if !slices.Contains(roots, want) {
+				t.Errorf("installation discovery lost registry/squirrel literal %q", want)
 			}
 		}
-		if strings.Contains(script, `.Split(',')[0]`) {
-			t.Fatal("installation discovery still truncates icon paths at commas")
+		if !slices.Contains(roots, `^\s*Kimi\s*Code\s*$`) {
+			t.Error("DisplayName filter literal drifted from ^\\s*Kimi\\s*Code\\s*$")
+		}
+
+		// 投影字段必须与 WindowsProcessInfo 的 JSON tag 逐项对应，字段改名
+		// 会在编译期与测试期同时暴露。PS 投影无法判定提权状态，elevated 由
+		// 原生路径填充，此处排除。
+		projection := pscustomObjectKeys(processScript)
+		wantKeys := jsonFieldNames(WindowsProcessInfo{})
+		wantKeys = slices.DeleteFunc(wantKeys, func(key string) bool { return key == "elevated" })
+		for _, key := range wantKeys {
+			if !slices.Contains(projection, key) {
+				t.Errorf("process discovery projection lost %q (json tags: %v)", key, wantKeys)
+			}
+		}
+		for _, key := range projection {
+			if !slices.Contains(wantKeys, key) {
+				t.Errorf("process discovery projection has unknown field %q", key)
+			}
+		}
+		tokens := scriptTokens(processScript)
+		if !slices.Contains(tokens, "GetOwnerSid") {
+			t.Error("process discovery lost GetOwnerSid")
+		}
+		if !slices.ContainsFunc(tokens, func(tok string) bool { return strings.HasSuffix(tok, ".ParentProcessId") }) {
+			t.Error("process discovery lost the ParentProcessId projection")
+		}
+		if slices.ContainsFunc(tokens, func(tok string) bool {
+			return strings.HasPrefix(tok, ".Split(")
+		}) {
+			t.Error("discovery script still truncates icon paths at commas")
+		}
+
+		// 每个高风险调用必须位于 try 块内（逐进程容错）。
+		for _, script := range []string{installScript, processScript} {
+			unguarded := riskyCallsOutsideTry(script)
+			if len(unguarded) > 0 {
+				t.Errorf("script has %d risky calls outside try blocks, e.g. %q", len(unguarded), unguarded[0])
+			}
+		}
+		if !strings.Contains(installScript, "[Environment]::ExpandEnvironmentVariables") {
+			t.Error("installation discovery lost [Environment]::ExpandEnvironmentVariables")
 		}
 	})
 
@@ -356,7 +528,9 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		}
 	})
 
-	t.Run("13_relative_uninstall_and_cli_defaults_are_consistent", func(t *testing.T) {
+	t.Run("13_relative_uninstall_task_name_matches_absolute_path", func(t *testing.T) {
+		// 相对目录与绝对目录必须命中同一个计划任务名；CLI 默认值一致性由
+		// cmd/enhanced-kimi 的 TestEffectiveCommandKimiHomeMatchesLauncherDefaults 覆盖。
 		root := t.TempDir()
 		t.Chdir(root)
 		relative, err := windowsResidentTaskName("data")
@@ -368,6 +542,127 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 			t.Fatalf("relative uninstall targets another task: relative=%q absolute=%q err=%v", relative, absolute, err)
 		}
 	})
+}
+
+// scriptLiteralFromFunction extracts the first PowerShell `const script = \`...`
+// literal declared inside the given function of the platform source file.
+func scriptLiteralFromFunction(t *testing.T, source, fnDecl string) string {
+	t.Helper()
+	at := strings.Index(source, fnDecl)
+	if at < 0 {
+		t.Fatalf("function %q not found in platform source", fnDecl)
+	}
+	marker := "const script = `"
+	from := strings.Index(source[at:], marker)
+	if from < 0 {
+		t.Fatalf("no script literal found in %q", fnDecl)
+	}
+	from = at + from + len(marker)
+	end := strings.IndexByte(source[from:], '`')
+	if end < 0 {
+		t.Fatalf("unterminated script literal in %q", fnDecl)
+	}
+	return source[from : from+end]
+}
+
+// quotedLiterals returns every single-quoted PowerShell string literal.
+func quotedLiterals(script string) []string {
+	var literals []string
+	for i := 0; i < len(script); i++ {
+		if script[i] != '\'' {
+			continue
+		}
+		end := strings.IndexByte(script[i+1:], '\'')
+		if end < 0 {
+			break
+		}
+		literals = append(literals, script[i+1:i+1+end])
+		i += end + 1
+	}
+	return literals
+}
+
+// pscustomObjectKeys extracts the keys of the first [pscustomobject]@{...}
+// block, coupling the test to the actual projection rather than raw text.
+func pscustomObjectKeys(script string) []string {
+	at := strings.Index(script, "[pscustomobject]@{")
+	if at < 0 {
+		return nil
+	}
+	body := script[at+len("[pscustomobject]@{"):]
+	depth := 1
+	var keys []string
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		for _, ch := range trimmed {
+			switch ch {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+		}
+		if depth <= 0 {
+			break
+		}
+		if eq := strings.Index(trimmed, "="); eq > 0 {
+			keys = append(keys, strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(trimmed[:eq]), ",")))
+		}
+	}
+	return keys
+}
+
+// jsonFieldNames lists the JSON keys of a struct via its tags.
+func jsonFieldNames(v any) []string {
+	typ := reflect.TypeOf(v)
+	var names []string
+	for i := 0; i < typ.NumField(); i++ {
+		tag := typ.Field(i).Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		if comma := strings.Index(tag, ","); comma >= 0 {
+			tag = tag[:comma]
+		}
+		names = append(names, tag)
+	}
+	return names
+}
+
+// scriptTokens splits a script on whitespace for token-level assertions.
+func scriptTokens(script string) []string {
+	return strings.Fields(script)
+}
+
+// riskyCallsOutsideTry walks the script line by line: every risky cmdlet call
+// must sit between a `try {` line and its matching `} catch` line.
+func riskyCallsOutsideTry(script string) []string {
+	risky := []string{"Get-ItemProperty", "Get-ChildItem", "Invoke-CimMethod", "CreateShortcut"}
+	var unguarded []string
+	tryDepth := 0
+	for _, line := range strings.Split(script, "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "try {") || strings.HasPrefix(trimmed, "try{"):
+			tryDepth++
+		case strings.HasPrefix(trimmed, "} catch") || strings.HasPrefix(trimmed, "}catch"):
+			if tryDepth > 0 {
+				tryDepth--
+			}
+		}
+		if tryDepth == 0 {
+			for _, call := range risky {
+				if strings.Contains(trimmed, call) {
+					unguarded = append(unguarded, strings.TrimSpace(line))
+					break
+				}
+			}
+		}
+	}
+	return unguarded
 }
 
 type managedShortcutBackend struct {

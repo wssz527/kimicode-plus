@@ -138,12 +138,11 @@ func attachRunningWindowsMainUnlocked(ctx context.Context, options AttachOptions
 }
 
 func validateLiveWindowsHost(ctx context.Context, options AttachOptions, proc WindowsProcessInfo) error {
-	payload, err := windowsDiscoverRawWithDataDir(ctx, options.DataDir)
+	payload, matches, err := selectWindowsMainProcessesDiscovered(ctx, options.DataDir, options.Profile, proc.Executable)
 	if err != nil {
 		return err
 	}
-	matches, err := SelectWindowsMainProcesses(payload.SID, payload.desktopProcesses(), proc.Executable, options.Profile)
-	if err != nil || len(matches) != 1 {
+	if len(matches) != 1 {
 		return errors.New("无法确认唯一的 Kimi Code 主进程，请稍后重试")
 	}
 	if err := VerifyWindowsProcessIdentity(proc, matches[0]); err != nil {
