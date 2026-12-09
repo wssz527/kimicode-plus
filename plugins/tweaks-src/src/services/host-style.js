@@ -364,6 +364,20 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
     return Boolean(doc?.head && styleEl && styleEl.isConnected && styleEl.parentNode === doc.head);
   }
 
+  // Keep our stylesheet after host UIKit's <style data-ekd-kit-styles> so skin
+  // tokens win the cascade: the host rebuilds that node on re-entry and the
+  // fresh node can land after ours. Only our node ever gets re-appended.
+  function isStyleTrailing(doc) {
+    if (!styleEl || styleEl.parentNode !== doc?.head) return false;
+    const kitStyle = safeQuery(doc.head, "style[data-ekd-kit-styles]");
+    if (!kitStyle || kitStyle === styleEl) return true;
+    if (typeof styleEl.compareDocumentPosition === "function") {
+      return Boolean(styleEl.compareDocumentPosition(kitStyle) & 2); // PRECEDING: kit before ours
+    }
+    const children = [...(doc.head.children || [])];
+    return children.indexOf(kitStyle) < children.indexOf(styleEl);
+  }
+
   function ensureMounted() {
     const doc = docProvider();
     if (!doc?.head) return null;
@@ -376,7 +390,7 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
       // host bus drops records whose changed nodes are all managed, which
       // would silence exactly the external-removal event this guard heals.
       headObserver = observeHostDom({ target: doc.head, childList: true }, () => {
-        if (!isStyleMounted() && mountedCss) ensureMounted();
+        if (!isStyleMounted() || !isStyleTrailing(docProvider())) ensureMounted();
       });
     }
     return node;
@@ -395,6 +409,7 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
         doc.head.append(styleEl);
       }
     }
+    if (!isStyleTrailing(doc)) doc.head.append(styleEl);
     return styleEl;
   }
 

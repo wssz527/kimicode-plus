@@ -1478,7 +1478,10 @@ function buildSurfaceAndWallpaperLayer(skin, resolvedWallpaperUrl, { useHotVarDe
     const edge = skin.material.surfaceStyle === "glass" ? "box-shadow:inset 0 1px 0 color-mix(in srgb,var(--color-text) 7%,transparent);" : "";
     const mediaBg = skin.wallpaper.mode === "blob" && resolvedWallpaperUrl ? `background-image:url("${resolvedWallpaperUrl}");background-size:${skin.wallpaper.fit};background-position:${v("--ekds-wp-pos-x", "50%")} ${v("--ekds-wp-pos-y", "35%")};background-repeat:no-repeat;` : buildProceduralBackdropCss(skin.wallpaper.procedural);
     parts.push(
-      `${W} body{background:transparent!important;}${W} :is(.app,.con,.chat-main,.chat,[data-ekds-region="chat-main"]){background:transparent!important;}${W} .chat-dock::before{background:linear-gradient(180deg,transparent 0%,color-mix(in srgb,var(--color-bg) 52%,transparent) 100%)!important;}`,
+      // Wallpaper visibility insurance: the backdrop is a z-index:-1 sibling, so
+      // any opaque official background on body/#app would hide it. Position and
+      // inset of #app stay untouched.
+      `${W} body{background:transparent!important;}${W} #app{background:transparent;}${W} :is(.app,.con,.chat-main,.chat,[data-ekds-region="chat-main"]){background:transparent!important;}${W} .chat-dock::before{background:linear-gradient(180deg,transparent 0%,color-mix(in srgb,var(--color-bg) 52%,transparent) 100%)!important;}`,
       // Local stacking context instead of overriding official #app: negative
       // z-index paints behind all body content (including a static #app) while
       // staying above the root background canvas. Requires the transparent
@@ -3032,9 +3035,8 @@ function isVisibleDocument(docProvider = () => globalThis.document) {
 }
 function hasDocumentFocus(docProvider = () => globalThis.document) {
   const doc = docProvider();
-  const view = doc?.defaultView || globalThis;
-  if (!doc || typeof view.hasFocus !== "function") return true;
-  return view.hasFocus() !== false;
+  if (!doc || typeof doc.hasFocus !== "function") return true;
+  return doc.hasFocus() !== false;
 }
 function shouldAnimate(docProvider = () => globalThis.document) {
   return isVisibleDocument(docProvider) && hasDocumentFocus(docProvider);
@@ -3371,6 +3373,16 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
     const doc = docProvider();
     return Boolean(doc?.head && styleEl && styleEl.isConnected && styleEl.parentNode === doc.head);
   }
+  function isStyleTrailing(doc) {
+    if (!styleEl || styleEl.parentNode !== doc?.head) return false;
+    const kitStyle = safeQuery(doc.head, "style[data-ekd-kit-styles]");
+    if (!kitStyle || kitStyle === styleEl) return true;
+    if (typeof styleEl.compareDocumentPosition === "function") {
+      return Boolean(styleEl.compareDocumentPosition(kitStyle) & 2);
+    }
+    const children = [...doc.head.children || []];
+    return children.indexOf(kitStyle) < children.indexOf(styleEl);
+  }
   function ensureMounted() {
     const doc = docProvider();
     if (!doc?.head) return null;
@@ -3380,7 +3392,7 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
       headObserver?.();
       observerTarget = doc.head;
       headObserver = observeHostDom({ target: doc.head, childList: true }, () => {
-        if (!isStyleMounted() && mountedCss) ensureMounted();
+        if (!isStyleMounted() || !isStyleTrailing(docProvider())) ensureMounted();
       });
     }
     return node;
@@ -3398,6 +3410,7 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
         doc.head.append(styleEl);
       }
     }
+    if (!isStyleTrailing(doc)) doc.head.append(styleEl);
     return styleEl;
   }
   function applyStylesheet(css) {
@@ -4618,6 +4631,7 @@ function createFloatingSkinRenderer(runtime) {
         particlesEl.replaceChildren();
         particlesEl.hidden = true;
         lastParticleKey = "none";
+        overlayEl.hidden = false;
         overlayEl.setAttribute("data-effect", effect);
         setCssVar(overlayEl, "--ekdp-ambient-alpha", (0.04 + intensity / 1400).toFixed(3));
         setLayerPaused(overlayEl, paused);
@@ -7499,6 +7513,9 @@ function renderTweaksSettings(ctx, element) {
       createSurfaceBadge(doc, "左侧栏", surface.sidebarTidySupported)
     );
     const missingNotes = [];
+    if (!surface.hostDomObserverReady && surface.missingReasons.hostDomObserver) {
+      missingNotes.push(surface.missingReasons.hostDomObserver);
+    }
     if (config.widescreen && !surface.widescreenSupported && surface.missingReasons.widescreen) {
       missingNotes.push(surface.missingReasons.widescreen);
     }

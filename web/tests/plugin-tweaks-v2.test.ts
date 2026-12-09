@@ -204,13 +204,15 @@ class TweaksTestDocument extends FakeDocument {
     addEventListener(type: string, listener: EventListener) { this.events.addEventListener(type, listener); },
     removeEventListener(type: string, listener: EventListener) { this.events.removeEventListener(type, listener); },
     dispatchEvent(event: Event) { return this.events.dispatchEvent(event); },
-    hasFocus: () => true,
   };
+
+  // Standard Document API only: browsers focus-check via document.hasFocus(),
+  // so the mock must not fabricate a Window.hasFocus shortcut.
+  hasFocus(): boolean { return this.focused; }
 
   constructor(focused = true) {
     super();
     this.focused = focused;
-    this.defaultView.hasFocus = () => this.focused;
     this.head.ownerDocument = this;
     this.body.ownerDocument = this;
     this.documentElement.ownerDocument = this;
@@ -1084,6 +1086,7 @@ test("Skin 2.0 L1-L4 composite CSS: respects accent override, wallpaper reading 
   assert.match(skinAccentRes.css, /--ekdp-tweaks-chat-max-width:\s*1280px/);
   assert.match(skinAccentRes.css, /--p-content-max:\s*min\(var\(--ekdp-tweaks-chat-max-width\), 100%\)/);
   assert.doesNotMatch(skinAccentRes.css, /#app\{[^}]*position\s*:/i, "skins must not override official #app positioning");
+  assert.match(skinAccentRes.css, /html\[data-ekdp-skin-wallpaper="1"\] #app\{background:transparent;\}/, "opaque official #app background insurance for the z-index:-1 backdrop");
   assert.match(skinAccentRes.css, /--read-max:\s*min\(var\(--ekdp-tweaks-chat-max-width\), 100%\)/);
   assert.doesNotMatch(skinAccentRes.css, /--ekdp-tweaks-accent:/, "skin mode does not let tweaks accent overwrite skin");
 
@@ -1275,6 +1278,13 @@ test("M8: official defaults, explicit snow, visibility focus, reset and dispose 
   doc.focused = true;
   doc.defaultView.dispatchEvent(new Event("focus"));
   assert.equal(snow.hidden, false, "focus resumes the existing snow layer");
+  doc.focused = false;
+  doc.defaultView.dispatchEvent(new Event("blur"));
+  assert.equal(snow.hidden, true, "blur pauses snow via standard document.hasFocus()");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null, "blur removes the window-active flag");
+  doc.focused = true;
+  doc.defaultView.dispatchEvent(new Event("focus"));
+  assert.equal(snow.hidden, false, "refocus resumes snow");
   doc.hidden = true;
   doc.visibilityState = "hidden";
   doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
@@ -1322,6 +1332,7 @@ test("M8 P2-2: missing host services stay retryable and surface explicit diagnos
   const note = custom.querySelector('[data-ekdp-tweaks-surface-note="1"]');
   assert.ok(note, "settings surface shows the explicit missing-service diagnostic");
   assert.match(note?.textContent || "", /共享服务未就绪/);
+  assert.match(note?.textContent || "", /DOM 观察总线未就绪/, "missing DOM-observer bus is diagnosed in the settings surface, not only the console");
   cleanup?.();
 
   // Owner registration must stay retryable and never latch on the first failure.
@@ -1398,6 +1409,71 @@ test("M8 P2-4: battery low-power gates animations until charging resumes", async
   instance.dispose();
   assert.equal(batteryListeners.get("levelchange")?.size ?? 0, 0, "dispose releases battery event listeners");
   assert.equal(batteryListeners.get("chargingchange")?.size ?? 0, 0);
+});
+
+test("M8 R2: scanlines and aurora ambient overlays stay visible, including under reduced motion", async (t) => {
+  const { doc } = installTestEnv(t, { withObserver: true });
+  // Reduced motion active from the start: floating.css styles a static aurora,
+  // so the overlay branches must still render instead of staying hidden.
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+  Object.defineProperty(globalThis, "matchMedia", {
+    configurable: true,
+    value: (query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  });
+  t.after(() => {
+    if (originalMatchMedia) Object.defineProperty(globalThis, "matchMedia", originalMatchMedia);
+    else Reflect.deleteProperty(globalThis, "matchMedia");
+  });
+
+  const app = doc.createElement("div");
+  app.className = "app";
+  doc.body.append(app);
+
+  const storage = new Map<string, unknown>([
+    [tweaks.SKIN_STATE_KEY, { activeSkinId: "cyber-terminal", preferences: { quickSwitcherMode: "always" }, customSkinIds: [] }],
+  ]);
+  let floatingRender: ((el: FakeElement) => (() => void) | void) | null = null;
+  const instance = await tweaks.activate({
+    plugin: { surface: "main" },
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+    ui: {
+      theme: () => ({ scheme: "dark" }),
+      onThemeChange: () => ({ dispose() {} }),
+      mount(_slot: string, render: (el: FakeElement) => (() => void) | void) {
+        floatingRender = render;
+        return { dispose() {} };
+      },
+    },
+  });
+
+  const floatHost = doc.createElement("div");
+  doc.body.append(floatHost);
+  const cleanupFloat = floatingRender!(floatHost);
+  const overlay = floatHost.querySelector(".ekdp-skin-ambient-overlay") as FakeElement;
+  assert.ok(overlay, "ambient overlay exists for non-particle effects");
+  assert.equal(overlay.getAttribute("data-effect"), "scanlines");
+  assert.equal(overlay.hidden, false, "scanlines overlay stays visible (cyber-terminal regression guard)");
+
+  const dream = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "dream-glass")!;
+  const auroraSkin = tweaks.cloneSkin(dream);
+  auroraSkin.id = "aurora-test";
+  auroraSkin.name = "Aurora Test";
+  auroraSkin.builtin = false;
+  auroraSkin.tier = "custom";
+  auroraSkin.ambient = { effect: "aurora-glow", intensity: 60 };
+  await (instance.runtime as unknown as { saveCustomSkin: (skin: SkinPack) => Promise<SkinPack> }).saveCustomSkin(auroraSkin);
+  assert.equal(overlay.getAttribute("data-effect"), "aurora-glow");
+  assert.equal(overlay.hidden, false, "aurora-glow overlay stays visible under reduced motion");
+
+  cleanupFloat?.();
+  instance.dispose();
 });
 
 test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, renders studio panel, resets via command, follows panel resize, and disposes cleanly", async (t) => {
@@ -1874,7 +1950,7 @@ test("Skin 2.0 concurrency & memory safety: stale async blob loads never overwri
 });
 
 test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-scheme] snapshots, sets composer text contrast, and supports standalone snowing composer", async (t) => {
-  const { doc } = installTestEnv(t);
+  const { doc, bus } = installTestEnv(t);
   doc.documentElement.setAttribute("data-color-scheme", "light");
 
   // Simulate host UIKit <style data-ekd-kit-styles> with stale dark snapshot on [data-ekdp-scheme="light"]
@@ -1923,7 +1999,28 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   // Tweaks style element must sit AFTER host kitStyle in document.head
   const tweaksStyle = doc.head.querySelector('style[data-ekdp-tweaks="1"]')!;
   assert.ok(tweaksStyle);
-  assert.equal(doc.head.querySelector('style[data-ekd-kit-styles="1"]'), kitStyle, "Tweaks must not reorder the host UIKit stylesheet");
+  assert.equal(doc.head.querySelector('style[data-ekd-kit-styles="1"]'), kitStyle, "Tweaks moves only its own node, never the host UIKit stylesheet");
+  {
+    const headChildren = [...doc.head.children];
+    assert.ok(headChildren.indexOf(tweaksStyle) > headChildren.indexOf(kitStyle), "skin tokens sit after the UIKit stylesheet to win the cascade");
+  }
+
+  // Host UIKit rebuild (slot-engine re-entry) lands its node after ours; the
+  // head guard re-appends OUR node only, so the cascade guarantee self-heals.
+  kitStyle.remove();
+  const rebuiltKit = doc.createElement("style");
+  rebuiltKit.setAttribute("data-ekd-kit-styles", "1");
+  rebuiltKit.textContent = '[data-ekdp-scheme="light"]{--ekdp-bg:#090f14;}';
+  doc.head.append(rebuiltKit);
+  const headSub = bus.subscriptions.find((item) => item.options.target === doc.head);
+  assert.ok(headSub, "style head guard subscribes through the host bus");
+  headSub.callback([{ type: "childList", target: doc.head, addedNodes: [rebuiltKit], removedNodes: [] } as unknown as MutationRecord]);
+  const ourStyleAfterRebuild = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
+  assert.equal(ourStyleAfterRebuild, tweaksStyle, "order guard re-appends the same node instead of recreating it");
+  {
+    const headChildren = [...doc.head.children];
+    assert.ok(headChildren.indexOf(rebuiltKit) < headChildren.indexOf(ourStyleAfterRebuild!), "rebuilt UIKit node sits before the skin stylesheet again");
+  }
 
   // Toggle snowing composer directly from Skin Center gallery button while on official skin
   const panelHost = doc.createElement("div");

@@ -233,6 +233,7 @@ export function createFloatingSkinRenderer(runtime) {
         particlesEl.replaceChildren();
         particlesEl.hidden = true;
         lastParticleKey = "none";
+        overlayEl.hidden = false;
         overlayEl.setAttribute("data-effect", effect);
         setCssVar(overlayEl, "--ekdp-ambient-alpha", (0.04 + intensity / 1400).toFixed(3));
         setLayerPaused(overlayEl, paused);

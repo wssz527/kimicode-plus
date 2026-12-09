@@ -441,6 +441,9 @@ export function renderTweaksSettings(ctx, element) {
       createSurfaceBadge(doc, "左侧栏", surface.sidebarTidySupported),
     );
     const missingNotes = [];
+    if (!surface.hostDomObserverReady && surface.missingReasons.hostDomObserver) {
+      missingNotes.push(surface.missingReasons.hostDomObserver);
+    }
     if (config.widescreen && !surface.widescreenSupported && surface.missingReasons.widescreen) {
       missingNotes.push(surface.missingReasons.widescreen);
     }

@@ -1,4 +1,7 @@
 - 2.0.3 观察器与样式层进一步收敛：
+  - 失焦停帧改用标准 `document.hasFocus()`（Window 无 hasFocus API），窗口失焦但可见时可靠停帧，配套测试只 mock 标准 API。
+  - 恢复 `cyber-terminal` 扫描线与工作室 `aurora-glow` 非粒子环境层显示（此前被 hidden 永久遮蔽），reduced-motion 下按静态样式保持可见。
+  - 壁纸底图保留 `z-index:-1` 本地堆叠上下文，同时恢复 `#app{background:transparent}` 保险（不改官方定位），避免官方不透明背景盖住壁纸；UIKit 样式在宿主重建后由头部守护把 Tweaks 样式重排回其后（仅移动自身节点）。
   - 悬浮层移除 `#app` 全子树 MutationObserver：快捷换肤钮改为事件驱动跟随面板（指针按下、焦点切换、宿主 `ekd:dismiss-popovers` 布局事件与窗口尺寸变化时按需测量），插件自持已观察面板集合，面板移除后真实退订，卸载后总线订阅、rAF 与文档监听全部归零。
   - DOM 观察只走宿主 `ekdp.dom-observer.v1` 单一总线（统一 `data-ekdp-managed` 过滤），插件不再自带旧宿主 MutationObserver 降级路径；样式节点不再带 managed 标记，宿主外部移除后由总线移除通知真实自愈重挂。
   - 移除已被宿主共享服务取代的侧栏整理样式层（`ekdp-tweaks-sidebar-tidy`），侧栏整理 CSS 由宿主 `ksb-sidebar-tidy` 统一持有；Tweaks 仅注册 `tweaks` owner 并保留 Monitor 重叠提示；宿主总线或共享服务缺失时在设置页与控制台显式诊断，owner 注册失败保持可重试、不再被状态位锁死。

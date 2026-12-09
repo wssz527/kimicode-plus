@@ -36,7 +36,7 @@
 ## 运行契约与不变量
 
 - 声明能力为 `["ui:settings", "ui:entry", "ui:right-panel", "ui:floating", "sessions:read", "storage", "storage:blob", "commands"]`，`minCoreVersion: "0.2.23"`，零核心业务改动。
-- `official` 皮肤 + 全默认微调配置下，`style[data-ekdp-tweaks="1"]` 的 `textContent === ""`，不挂载壁纸底图与语义锚点属性；样式节点故意不带 `data-ekdp-managed`，外部移除经总线移除通知驱动自愈重挂；停用后清理全部样式、属性、观察器、定时器、rAF、音频上下文与 `blob:` URL。
+- `official` 皮肤 + 全默认微调配置下，`style[data-ekdp-tweaks="1"]` 的 `textContent === ""`，不挂载壁纸底图与语义锚点属性；样式节点故意不带 `data-ekdp-managed`，外部移除经总线移除通知驱动自愈重挂，且头部守护会把自身节点重排到宿主 `style[data-ekd-kit-styles]` 之后（只移动自己的节点，保证皮肤 token 级联优先，宿主 UIKit 重建后自愈）；停用后清理全部样式、属性、观察器、定时器、rAF、音频上下文与 `blob:` URL。
 - 侧栏整理由宿主 `ekdp.sidebar-tidy.v1` 统一维护 `ksb-sidebar-tidy` / `data-ekdp-sidebar-tidy-owners` 及其样式层，Tweaks 只注册 `tweaks` owner，不再输出侧栏 CSS；服务缺失显式诊断且注册可重试；悬浮层 `z-index: 9010` 始终位于桌面宠物 `9020` 下方。
 - 非官方皮肤不覆写官方 `#app` 的 `position`/`inset`；动画在文档隐藏、窗口失焦、减少动态、省电模式或电量 ≤20% 未充电（Battery API，事件动态更新）时停帧。独立落雪默认关闭，仅用户显式启用后挂载（官方皮肤下同样生效），且为输入框卡片内的局部效果层，不用 body 级全屏层。
 - 全部 DOM 观察走宿主 `ekdp.dom-observer.v1` 单一总线并统一 `data-ekdp-managed` 过滤；快捷换肤钮经指针按下、焦点、`ekd:dismiss-popovers` 与窗口尺寸变化事件驱动跟随面板（插件自持已观察面板集合并真实退订），不挂全子树观察器。需与提供该总线的 Host UI 同轮发布。

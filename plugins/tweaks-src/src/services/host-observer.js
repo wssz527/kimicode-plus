@@ -37,9 +37,10 @@ export function isVisibleDocument(docProvider = () => globalThis.document) {
 
 export function hasDocumentFocus(docProvider = () => globalThis.document) {
   const doc = docProvider();
-  const view = doc?.defaultView || globalThis;
-  if (!doc || typeof view.hasFocus !== "function") return true;
-  return view.hasFocus() !== false;
+  // Standard Document API only: Window has no hasFocus, so a missing method
+  // (non-browser embedding) must not be treated as "blurred".
+  if (!doc || typeof doc.hasFocus !== "function") return true;
+  return doc.hasFocus() !== false;
 }
 
 export function shouldAnimate(docProvider = () => globalThis.document) {

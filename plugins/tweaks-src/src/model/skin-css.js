@@ -317,7 +317,10 @@ function buildSurfaceAndWallpaperLayer(skin, resolvedWallpaperUrl, { useHotVarDe
       : buildProceduralBackdropCss(skin.wallpaper.procedural);
 
     parts.push(
-      `${W} body{background:transparent!important;}${W} :is(.app,.con,.chat-main,.chat,[data-ekds-region="chat-main"]){background:transparent!important;}${W} .chat-dock::before{background:linear-gradient(180deg,transparent 0%,color-mix(in srgb,var(--color-bg) 52%,transparent) 100%)!important;}`,
+      // Wallpaper visibility insurance: the backdrop is a z-index:-1 sibling, so
+      // any opaque official background on body/#app would hide it. Position and
+      // inset of #app stay untouched.
+      `${W} body{background:transparent!important;}${W} #app{background:transparent;}${W} :is(.app,.con,.chat-main,.chat,[data-ekds-region="chat-main"]){background:transparent!important;}${W} .chat-dock::before{background:linear-gradient(180deg,transparent 0%,color-mix(in srgb,var(--color-bg) 52%,transparent) 100%)!important;}`,
       // Local stacking context instead of overriding official #app: negative
       // z-index paints behind all body content (including a static #app) while
       // staying above the root background canvas. Requires the transparent
