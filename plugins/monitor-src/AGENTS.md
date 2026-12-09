@@ -37,7 +37,7 @@
 | `0007-compositor-css.patch` | 移除 `ksb-sidebar-tidy` 规则；宠物球与指示元素改相对位移、去合成滤镜 |
 | `0008-render-dirty.patch` | 绘制暂停期间合并脏标记，恢复可见时按需补绘 |
 
-从仓库根目录用已安装的 `web/` esbuild 生成。`renderer.js`、`settings.js` 和 `NOTICE` 先写临时文件再逐个原子替换，`--check` 校验锁文件（含 `patches` 补丁哈希清单）并逐字节比较三份产物。产物 CSS 不允许再出现 `ksb-sidebar-tidy` 规则（整理已移交宿主共享总线）。
+从仓库根目录用已安装的 `web/` esbuild 生成。`monitor-src/build/bundle.mjs` 保留兼容入口，实际专用流程位于 `plugins/build/monitor.mjs`，与普通插件共享单文件门禁和原子写入。`renderer.js`、`settings.js` 和 `NOTICE` 先写临时文件再逐个原子替换，`--check` 校验锁文件（含 `patches` 补丁哈希清单）并逐字节比较三份产物。产物 CSS 不允许再出现 `ksb-sidebar-tidy` 规则（整理已移交宿主共享总线）。
 
 ```sh
 node plugins/monitor-src/build/bundle.mjs

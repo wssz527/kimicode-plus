@@ -7,7 +7,7 @@
 | 根级核心元数据 | `catalog.go`、`embed.go`、`registry.go`、`official_keys.go`，由 `catalog_test.go` 校验一致性 | 核心。分别负责目录、当前与历史摘要及磁盘读取；内嵌文件表；默认内嵌包加载；官方 Ed25519 公钥 |
 | 默认内嵌的四个官方插件 | `agent-config`、`kct`、`model-config`、`monitor` | 包独立维护。核心首次释放使用这四个内嵌快照，卸载保留 tombstone |
 | 其余 16 个按需签名安装包 | `accounts`、`cache-guard`、`cockpit`、`diagnostics`、`guard`、`ledger`、`notifier`、`pass`、`pet`、`planner`、`profiles`、`relay`、`scheduler`、`snippets`、`tweaks`、`worktree` | 包独立维护，皆可独立签名热更。签名清单的历史兼容 `plugins` 分段与默认内嵌名单是两项不同设置 |
-| 独立构建源树 | 全部 20 个官方插件均已独立拆分源树 `plugins/<name>-src/`（含 `monitor-src/{src,vendor,patches,build}/` 与 `vendor.lock`，以及其余 19 个插件的 `<name>-src/{src,build}/`） | 各插件源码与单文件打包脚本；维护源头后再生成对应发布包。`catalog.go` 自动跳过所有 `*-src` 目录 |
+| 独立构建源树 | 全部 20 个官方插件均已独立拆分源树 `plugins/<name>-src/`（含 `monitor-src/{src,vendor,patches,build}/` 与 `vendor.lock`，以及其余 19 个插件的 `<name>-src/{src,build}/`） | 各插件源码与兼容构建入口；构建实现统一位于 `plugins/build/`，维护源头后再生成对应发布包。`catalog.go` 自动跳过所有 `*-src` 目录 |
 | 示例 | `example-hello/` | 本地插件模板，`catalog.go` 明确从官方磁盘加载排除 |
 
 ### 插件改版的五项同步
@@ -20,7 +20,9 @@
 
 ### 模块化源码与单文件发布
 
-以 `monitor-src/build/bundle.mjs` 为现有范式。计划拆分的插件将源树与发布树分开，源树内按 `src/model`（类型、解析和纯规则）、`src/services`（SDK 调用与持久化适配）、`src/state`（唯一运行状态和订阅处理）、`src/ui`（挂载、视图及清理）、`src/styles`（局部样式与主题）组织。入口只负责装配与生命周期。每个已声明的 `renderer.js`、`frame.js` 或 `settings.js` 都由构建独立合并成可加载的单文件。各包的目标源树位置见[插件审计积压](../docs/PLUGIN_AUDIT_BACKLOG.md#官方插件逐项积压)，当前验证入口见各目录交接指南。
+20 个官方插件共用 `plugins/build/` 构建期实现：`config.mjs` 声明每个源树的入口、产物和差异选项，`cli.mjs` 执行 esbuild、单文件门禁和原子发布，`monitor.mjs` 保留 vendor 锁、临时补丁、Rive 与 `NOTICE` 专用流程。各源树的 `build/bundle.mjs` 只保留三行兼容入口，原命令不变。构建实现不进入任何发行包，也不形成运行时跨插件依赖。
+
+计划拆分的插件将源树与发布树分开，源树内按 `src/model`（类型、解析和纯规则）、`src/services`（SDK 调用与持久化适配）、`src/state`（唯一运行状态和订阅处理）、`src/ui`（挂载、视图及清理）、`src/styles`（局部样式与主题）组织。入口只负责装配与生命周期。每个已声明的 `renderer.js`、`frame.js` 或 `settings.js` 都由构建独立合并成可加载的单文件。各包的目标源树位置见[插件审计积压](../docs/PLUGIN_AUDIT_BACKLOG.md#官方插件逐项积压)，当前验证入口见各目录交接指南。
 
 当前打包会递归收取插件发行目录里的普通文件，`src/`、测试或工具代码放进发行目录会进入 ZIP 和内容摘要。将其放在独立构建源树，或经明确的发行 staging 只交付清单、运行时入口、声明资源和许可。宿主通过 `web/src/plugin-runtime/loader.ts` 将入口源码放入 Blob URL 并动态导入。保留清单里的导出和路径契约，禁止在运行时增加外部 chunk、相对模块导入或跨插件导入；资产沿现有声明和桥接路径访问。共享工具优先来自公开 SDK/UIKit，必要的纯工具在构建时内联，每个发布包可单独验签和执行。
 
@@ -28,7 +30,7 @@
 
 ```sh
 (cd web && npm ci)
-node plugins/monitor-src/build/bundle.mjs
+python3 scripts/test_plugin_builds.py
 go test ./internal/pluginpackage/... ./plugins/... ./cmd/plugin-release/... -count=1
 ```
 
