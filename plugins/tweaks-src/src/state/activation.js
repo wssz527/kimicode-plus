@@ -15,14 +15,12 @@ import {
   clearSkinHotVars,
   createHostStyleManager,
   detectHostScheme,
-  isDocumentHidden,
   notifyHostThemeSync,
   probeSemanticAnchors,
-  setTweaksSidebarTidyState,
   syncSemanticAnchors,
   syncSkinRootAttributes,
-  tidyHeaderSafe,
 } from "../services/host-style.js";
+import { createDirectionalObserver, isVisibleDocument, shouldAnimate } from "../services/host-observer.js";
 import {
   deleteCustomSkinFromStorage,
   isRelevantStorageEvent,
@@ -35,7 +33,7 @@ import {
 import { createSoundEngine } from "../services/sound-engine.js";
 import { createBackdropManager, createComposerEffectManager, createFloatingSkinRenderer } from "../ui/floating-layer.js";
 import { createStudioPanelRenderer } from "../ui/studio-panel.js";
-import { safeQuery } from "../utils/dom.js";
+import { prefersReducedMotion, safeQuery } from "../utils/dom.js";
 
 export const UPDATED_EVENT = "ekdp-tweaks:updated";
 export const SKIN_STATE_EVENT = "ekdp-tweaks:skin-state";
@@ -45,21 +43,21 @@ export const COMMAND_CYCLE = "kimicode-plus.tweaks.cycle";
 export const COMMAND_TOGGLE_SWITCHER = "kimicode-plus.tweaks.toggle-switcher";
 
 const PALETTE_ICON_PATH = "M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2a1.8 1.8 0 0 1 1.3-3h2.1A5.3 5.3 0 0 0 22 10.7C22 5.9 17.5 2 12 2zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z";
-const TIDY_OBSERVER_DELAY_MS = 120;
 const ANCHOR_OBSERVER_DELAY_MS = 180;
 
-const PLUGIN_OWNED_SELECTOR = '[data-ekdp-skin-studio="1"], [data-ekdp-skin-backdrop="1"], [data-ekdp-composer-fx], #ekdp-floating-layer, .ekdp-slot-floating';
 const STREAMING_CONTENT_SELECTOR = ".chat-messages, .msg-list, .message-list, .turns, .turn-list, .a-msg, .u-turn, .u-bub, .q-bub, pre, code";
 
-function isHeaderRecord(records, observedParent, observedHeader) {
-  if (!records || records.length === 0) return true;
-  if (!observedParent) return true;
-  const allParentOnly = records.every((record) => {
-    if (record.target !== observedParent) return false;
-    const touched = [...(record.addedNodes || []), ...(record.removedNodes || [])];
-    return !touched.some((node) => node === observedHeader || node?.matches?.(".ch"));
-  });
-  return !allParentOnly;
+function shouldIgnoreAnchorRecords(records, route = "chat") {
+  if (!records?.length) return true;
+  for (const record of records) {
+    const target = record?.target;
+    if (!target || target.nodeType !== 1) continue;
+    if (typeof target.closest !== "function") return false;
+    if (target.closest("[data-ekdp-managed]")) continue;
+    if (route === "chat" && target.closest(STREAMING_CONTENT_SELECTOR)) continue;
+    return false;
+  }
+  return true;
 }
 
 function getSkinBlobKey(skin) {
@@ -70,16 +68,13 @@ function getSkinBlobKey(skin) {
 
 export async function activateTweaks(ctx) {
   let disposed = false;
-  let tidyObserver = null;
-  let observedHeader = null;
-  let observedParent = null;
-  let observedMountRoot = null;
-  let tidyTimer = null;
   let anchorObserver = null;
   let anchorTimer = null;
+  let anchorTarget = null;
+  let sidebarTidyDispose = null;
+  let sidebarTidyEnabled = false;
   let hotVarRafId = null;
   let pendingHotVars = null;
-  let pendingVisibilityCheck = false;
   let storageReloadQueued = false;
 
   let config = { ...DEFAULT_CONFIG };
@@ -138,21 +133,23 @@ export async function activateTweaks(ctx) {
     return hostScheme;
   }
 
+  function broadcastSkinState() {
+    const active = disposed ? { id: OFFICIAL_SKIN_ID, name: "官方原版" } : getEffectiveSkin();
+    globalThis.dispatchEvent?.(new CustomEvent(SKIN_STATE_EVENT, {
+      detail: {
+        skinId: active.id,
+        skinName: active.name,
+        isPreview: disposed ? false : Boolean(previewSkin),
+        quickSwitcherMode: disposed ? "auto" : preferences.quickSwitcherMode,
+      },
+    }));
+  }
+
   function notifySubscribers() {
     for (const listener of [...subscribers]) {
       try { listener(); } catch {}
     }
-    const active = getEffectiveSkin();
-    globalThis.dispatchEvent?.(
-      new CustomEvent(SKIN_STATE_EVENT, {
-        detail: {
-          skinId: active.id,
-          skinName: active.name,
-          isPreview: Boolean(previewSkin),
-          quickSwitcherMode: preferences.quickSwitcherMode,
-        },
-      }),
-    );
+    broadcastSkinState();
   }
 
   function getEffectiveSkin() {
@@ -193,19 +190,17 @@ export async function activateTweaks(ctx) {
     }
   }
 
-  function stopTidyObserver() {
-    if (tidyTimer) {
-      clearTimeout(tidyTimer);
-      tidyTimer = null;
-    }
-    if (tidyObserver) {
-      tidyObserver.disconnect();
-      tidyObserver = null;
-    }
-    observedHeader = null;
-    observedParent = null;
-    observedMountRoot = null;
-    pendingVisibilityCheck = false;
+  function syncSidebarTidy() {
+    const enabled = !disposed && config.sidebarTidy;
+    if (enabled === sidebarTidyEnabled) return;
+    sidebarTidyEnabled = enabled;
+    sidebarTidyDispose?.();
+    sidebarTidyDispose = null;
+    if (!enabled) return;
+    try {
+      const service = globalThis[Symbol.for("ekdp.sidebar-tidy.v1")];
+      sidebarTidyDispose = service?.sync?.("tweaks", true) || null;
+    } catch {}
   }
 
   function stopAnchorObserver() {
@@ -214,152 +209,10 @@ export async function activateTweaks(ctx) {
       anchorTimer = null;
     }
     if (anchorObserver) {
-      anchorObserver.disconnect();
+      anchorObserver.dispose?.();
       anchorObserver = null;
     }
-  }
-
-  function syncSidebarTidy() {
-    const doc = getDoc();
-    if (disposed || !doc?.documentElement) return;
-    if (!config.sidebarTidy) {
-      pendingVisibilityCheck = false;
-      setTweaksSidebarTidyState(doc, false);
-      return;
-    }
-    if (isDocumentHidden(doc)) {
-      pendingVisibilityCheck = true;
-      return;
-    }
-    pendingVisibilityCheck = false;
-    setTweaksSidebarTidyState(doc, tidyHeaderSafe(doc));
-  }
-
-  function createTidyObserver() {
-    if (typeof MutationObserver !== "function") return null;
-    return new MutationObserver((records) => {
-      if (disposed || !config.sidebarTidy) {
-        stopTidyObserver();
-        return;
-      }
-      const doc = getDoc();
-      if (isDocumentHidden(doc)) {
-        pendingVisibilityCheck = true;
-        return;
-      }
-      if (observedMountRoot) {
-        if (!safeQuery(doc, "aside.side .ch") && !safeQuery(doc, "aside.side")) return;
-        syncSidebarTidy();
-        rebindTidyObserverTarget();
-        return;
-      }
-      if (!observedHeader && observedParent && safeQuery(doc, "aside.side .ch")) {
-        syncSidebarTidy();
-        rebindTidyObserverTarget();
-        return;
-      }
-      if (!isHeaderRecord(records, observedParent, observedHeader)) return;
-      scheduleTidyCheck();
-    });
-  }
-
-  function rebindTidyObserverTarget() {
-    const doc = getDoc();
-    if (disposed || !config.sidebarTidy || !doc?.documentElement || typeof MutationObserver !== "function") return;
-    const nextHeader = safeQuery(doc, "aside.side .ch");
-    const candidateParent = nextHeader?.parentElement || safeQuery(doc, "aside.side");
-    const nextParent = candidateParent && candidateParent !== doc.body && candidateParent !== doc.documentElement
-      ? candidateParent
-      : null;
-    const nextMountRoot = !nextHeader && !nextParent ? (doc.body || doc.documentElement) : null;
-
-    if (
-      tidyObserver
-      && observedHeader === nextHeader
-      && observedParent === nextParent
-      && observedMountRoot === nextMountRoot
-      && (!observedHeader || observedHeader.isConnected)
-      && (!observedParent || observedParent.isConnected)
-      && (!observedMountRoot || observedMountRoot.isConnected !== false)
-    ) {
-      return;
-    }
-
-    if (tidyObserver) {
-      tidyObserver.disconnect();
-      tidyObserver = null;
-    }
-    observedHeader = nextHeader;
-    observedParent = nextParent;
-    observedMountRoot = nextMountRoot;
-
-    tidyObserver = createTidyObserver();
-    if (!tidyObserver) return;
-
-    if (observedMountRoot) {
-      tidyObserver.observe(observedMountRoot, { childList: true, subtree: true });
-      return;
-    }
-    if (observedParent) {
-      tidyObserver.observe(observedParent, observedHeader ? { childList: true } : { childList: true, subtree: true });
-    }
-    if (observedHeader) {
-      tidyObserver.observe(observedHeader, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["class", "style", "hidden", "aria-hidden"],
-      });
-    }
-  }
-
-  function scheduleTidyCheck() {
-    const doc = getDoc();
-    if (disposed || !config.sidebarTidy) return;
-    if (isDocumentHidden(doc)) {
-      pendingVisibilityCheck = true;
-      if (tidyTimer) { clearTimeout(tidyTimer); tidyTimer = null; }
-      return;
-    }
-    if (tidyTimer) return;
-    tidyTimer = setTimeout(() => {
-      tidyTimer = null;
-      if (disposed || !config.sidebarTidy) return;
-      if (isDocumentHidden(getDoc())) {
-        pendingVisibilityCheck = true;
-        return;
-      }
-      syncSidebarTidy();
-      rebindTidyObserverTarget();
-    }, TIDY_OBSERVER_DELAY_MS);
-  }
-
-  function syncTidyObserver() {
-    const doc = getDoc();
-    if (disposed || !doc?.documentElement) return;
-    if (!config.sidebarTidy) {
-      stopTidyObserver();
-      setTweaksSidebarTidyState(doc, false);
-      return;
-    }
-    syncSidebarTidy();
-    rebindTidyObserverTarget();
-  }
-
-  // Fast O(1) first-line MutationObserver filter:
-  // ignores text/characterData, plugin-owned nodes, and streaming message updates once in chat route.
-  function shouldIgnoreAnchorRecords(records) {
-    if (!Array.isArray(records) || records.length === 0) return true;
-    const inChat = anchorReport.route === "chat";
-    for (let i = 0; i < records.length; i += 1) {
-      const target = records[i]?.target;
-      if (!target || target.nodeType !== 1) continue;
-      if (typeof target.closest !== "function") return false;
-      if (target.closest(PLUGIN_OWNED_SELECTOR)) continue;
-      if (inChat && target.closest(STREAMING_CONTENT_SELECTOR)) continue;
-      return false;
-    }
-    return true;
+    anchorTarget = null;
   }
 
   function syncAnchorObserver(skinActive, composerEffect = "none") {
@@ -371,32 +224,24 @@ export async function activateTweaks(ctx) {
       anchorReport = { route: "chat", regions: [] };
       return;
     }
-
-    if (skinActive) {
-      anchorReport = syncSemanticAnchors(doc, { enabled: true });
-    }
-
-    if (!anchorObserver && typeof MutationObserver === "function") {
-      const targetRoot = safeQuery(doc, "#app") || safeQuery(doc, ".app") || doc.body;
-      if (!targetRoot) return;
-      anchorObserver = new MutationObserver((records) => {
-        if (disposed || isDocumentHidden(getDoc())) return;
-        if (shouldIgnoreAnchorRecords(records)) return;
-        if (anchorTimer) return;
-        anchorTimer = setTimeout(() => {
-          anchorTimer = null;
-          if (disposed) return;
-          const eff = getEffectiveSkin();
-          if (eff.id !== OFFICIAL_SKIN_ID) {
-            anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
-          }
-          if (preferences.composerEffect !== "none") {
-            composerFxManager.sync(preferences.composerEffect);
-          }
-        }, ANCHOR_OBSERVER_DELAY_MS);
-      });
-      anchorObserver.observe(targetRoot, { childList: true, subtree: true });
-    }
+    if (skinActive) anchorReport = syncSemanticAnchors(doc, { enabled: true });
+    const target = safeQuery(doc, "#app") || safeQuery(doc, ".app") || doc.body;
+    if (!target || (anchorObserver && anchorTarget === target)) return;
+    stopAnchorObserver();
+    anchorTarget = target;
+    anchorObserver = createDirectionalObserver(() => getDoc(), {
+      target,
+      childList: true,
+      subtree: true,
+    }, (records) => {
+      if (disposed || !isVisibleDocument(getDoc) || shouldIgnoreAnchorRecords(records, anchorReport.route) || anchorTimer) return;
+      anchorTimer = setTimeout(() => {
+        anchorTimer = null;
+        if (disposed) return;
+        if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
+        if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect);
+      }, ANCHOR_OBSERVER_DELAY_MS);
+    });
   }
 
   function stopSessionSoundWatcher() {
@@ -512,7 +357,7 @@ export async function activateTweaks(ctx) {
     applySkinHotVars(doc, result.skinActive ? result.hotVars : null);
     backdropManager.sync(result.wallpaperActive);
     composerFxManager.sync(result.composerEffect);
-    syncTidyObserver();
+    syncSidebarTidy();
     syncAnchorObserver(result.skinActive, result.composerEffect);
     syncSessionSoundWatcher();
     if (skinPolarityChanged || (cssChanged && result.skinActive)) {
@@ -600,29 +445,23 @@ export async function activateTweaks(ctx) {
     });
   }
 
-  function onVisibilityChange() {
-    if (disposed) return;
-    const doc = getDoc();
-    if (isDocumentHidden(doc)) {
-      if (tidyTimer) { clearTimeout(tidyTimer); tidyTimer = null; }
-      if (config.sidebarTidy) pendingVisibilityCheck = true;
-      if (preferences.composerEffect !== "none") {
-        composerFxManager.sync(preferences.composerEffect);
-      }
+  function updateWindowActivity() {
+    const active = shouldAnimate(getDoc) && !prefersReducedMotion();
+    const root = getDoc()?.documentElement;
+    if (active) root?.setAttribute?.("data-ekdp-window-active", "1");
+    else root?.removeAttribute?.("data-ekdp-window-active");
+    if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect);
+    if (!active) {
+      if (anchorTimer) { clearTimeout(anchorTimer); anchorTimer = null; }
       return;
     }
-    if (config.sidebarTidy && (pendingVisibilityCheck || !observedHeader?.isConnected)) {
-      pendingVisibilityCheck = false;
-      syncSidebarTidy();
-      rebindTidyObserverTarget();
-    }
-    const eff = getEffectiveSkin();
-    if (eff.id !== OFFICIAL_SKIN_ID) {
-      anchorReport = syncSemanticAnchors(doc, { enabled: true });
-    }
-    if (preferences.composerEffect !== "none") {
-      composerFxManager.sync(preferences.composerEffect);
-    }
+    if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
+  }
+
+  function onVisibilityChange() {
+    if (disposed) return;
+    updateWindowActivity();
+    if (config.sidebarTidy) syncSidebarTidy();
   }
 
   const runtime = {
@@ -822,7 +661,9 @@ export async function activateTweaks(ctx) {
     if (disposed) return;
     disposed = true;
     cancelHotVarRaf();
-    stopTidyObserver();
+    sidebarTidyDispose?.();
+    sidebarTidyDispose = null;
+    sidebarTidyEnabled = false;
     stopAnchorObserver();
     stopSessionSoundWatcher();
     for (const d of disposables) {
@@ -836,7 +677,9 @@ export async function activateTweaks(ctx) {
     globalThis.removeEventListener?.(UPDATED_EVENT, onTweaksUpdated);
     globalThis.removeEventListener?.("storage", onWindowStorage);
     getDoc()?.removeEventListener?.("visibilitychange", onVisibilityChange);
-    setTweaksSidebarTidyState(getDoc(), false);
+    getDoc()?.defaultView?.removeEventListener?.("focus", updateWindowActivity);
+    getDoc()?.defaultView?.removeEventListener?.("blur", updateWindowActivity);
+    getDoc()?.documentElement?.removeAttribute?.("data-ekdp-window-active");
     clearSkinHotVars(getDoc());
     clearSemanticAnchors(getDoc());
     syncSkinRootAttributes(getDoc(), { active: false, composerEffect: "none" });
@@ -847,6 +690,7 @@ export async function activateTweaks(ctx) {
     blobAssets.dispose();
     soundEngine.dispose();
     subscribers.clear();
+    broadcastSkinState();
   }
 
   ctx?.onDispose?.(dispose);
@@ -863,6 +707,9 @@ export async function activateTweaks(ctx) {
   globalThis.addEventListener?.(UPDATED_EVENT, onTweaksUpdated);
   globalThis.addEventListener?.("storage", onWindowStorage);
   getDoc()?.addEventListener?.("visibilitychange", onVisibilityChange);
+  getDoc()?.defaultView?.addEventListener?.("focus", updateWindowActivity);
+  getDoc()?.defaultView?.addEventListener?.("blur", updateWindowActivity);
+  updateWindowActivity();
 
   await reloadFromStorage();
   if (disposed) return { status: "disposed", dispose };

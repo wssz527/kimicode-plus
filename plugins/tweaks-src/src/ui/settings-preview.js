@@ -181,6 +181,7 @@ export function renderTweaksSettings(ctx, element) {
   const root = doc.createElement("section");
   root.className = "ekdp-p-card ekdp-p-col ekdp-tweaks-preview";
   root.setAttribute("data-ekdp-tweaks-preview-root", "1");
+  root.setAttribute("data-ekdp-managed", "1");
 
   const styleEl = doc.createElement("style");
   styleEl.setAttribute(PREVIEW_STYLE_ATTR, "1");

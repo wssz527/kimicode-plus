@@ -1,175 +1,122 @@
 import floatingCss from "../styles/floating.css";
 import { OFFICIAL_SKIN_ID } from "../model/skin-schema.js";
-import { el, prefersReducedMotion, safeQueryFirst, setCssVar } from "../utils/dom.js";
+import { createDirectionalObserver, setLayerPaused, shouldAnimate } from "../services/host-observer.js";
+import { el, prefersReducedMotion, safeQueryFirst, setCssVar, watchMotionPreference } from "../utils/dom.js";
 
 const COMPOSER_FX_SELECTORS = Object.freeze([".composer-card", ".composer", '[data-ekds-region="composer"]']);
 const QUICK_PANEL_SELECTORS = '.pt-shell, aside.session-info, [data-ekdp-skin-studio="1"]';
 
-// Scoped pure-CSS Antigravity-style snowing composer overlay (zero canvas, zero backdrop-filter)
 export function createComposerEffectManager(docProvider = () => globalThis.document) {
   let fxEl = null;
-  let mountedHost = null;
   let activeEffect = "none";
-
-  function buildSnowFlakes(container, doc) {
-    container.replaceChildren();
-    // Three atmospheric depth planes floating in pure clear air (zero horizontal bar/box):
-    // 9 far micro-motes, 8 mid crystals, 5 near glints
-    const planes = [
-      { cls: "is-far", count: 9, minSize: 1.4, maxSize: 1.9, minDur: 10.5, maxDur: 14.5, minOp: 0.22, maxOp: 0.36, amp: 8 },
-      { cls: "is-mid", count: 8, minSize: 2.0, maxSize: 2.6, minDur: 7.4, maxDur: 10.2, minOp: 0.38, maxOp: 0.58, amp: 14 },
-      { cls: "is-near", count: 5, minSize: 2.7, maxSize: 3.4, minDur: 5.4, maxDur: 7.2, minOp: 0.58, maxOp: 0.82, amp: 18 },
-    ];
-    let idx = 0;
-    for (const p of planes) {
-      for (let i = 0; i < p.count; i += 1, idx += 1) {
-        const u1 = seededUnit(idx * 13 + 3);
-        const u2 = seededUnit(idx * 13 + 7);
-        const u3 = seededUnit(idx * 13 + 11);
-        const u4 = seededUnit(idx * 13 + 17);
-        const flake = doc.createElement("span");
-        flake.className = `ekdp-cfx-flake ${p.cls}`;
-        const dur = (p.minDur + u2 * (p.maxDur - p.minDur)).toFixed(2);
-        const swayA = Math.round((u4 - 0.5) * 2 * p.amp);
-        const swayB = Math.round((0.5 - u1) * 1.6 * p.amp);
-        const drift = Math.round((u3 - 0.5) * 1.4 * p.amp);
-        setCssVar(flake, "--cfx-x", `${(u1 * 94 + 3).toFixed(1)}%`);
-        setCssVar(flake, "--cfx-s", `${(p.minSize + u4 * (p.maxSize - p.minSize)).toFixed(1)}px`);
-        setCssVar(flake, "--cfx-d", `${dur}s`);
-        setCssVar(flake, "--cfx-delay", `${(-u3 * Number(dur)).toFixed(2)}s`);
-        setCssVar(flake, "--cfx-sway-a", `${swayA}px`);
-        setCssVar(flake, "--cfx-sway-b", `${swayB}px`);
-        setCssVar(flake, "--cfx-drift", `${drift}px`);
-        setCssVar(flake, "--cfx-o", (p.minOp + u4 * (p.maxOp - p.minOp)).toFixed(2));
-        container.append(flake);
-      }
-    }
-  }
+  const doc = docProvider();
+  const stopMotion = doc ? watchMotionPreference(() => sync(activeEffect)) : () => {};
 
   function remove() {
-    if (fxEl) {
-      fxEl.remove?.();
-      fxEl = null;
-    }
-    mountedHost = null;
+    fxEl?.remove?.();
+    fxEl = null;
     activeEffect = "none";
-    const doc = docProvider();
-    if (doc?.querySelectorAll) {
-      try {
-        for (const stale of doc.querySelectorAll("[data-ekdp-composer-fx]")) stale.remove?.();
-      } catch {}
-    }
+    for (const stale of doc?.querySelectorAll?.("[data-ekdp-composer-fx]") || []) stale.remove?.();
   }
 
   function sync(effect) {
-    const doc = docProvider();
-    if (!doc?.body || effect !== "snow") {
+    const currentDoc = docProvider();
+    if (!currentDoc?.body || effect !== "snow") {
       remove();
       return;
     }
-    const hit = safeQueryFirst(doc, COMPOSER_FX_SELECTORS);
-    const host = hit?.element;
-    if (!host) return;
-    const paused = Boolean(doc.hidden || prefersReducedMotion());
-    if (fxEl && fxEl.isConnected && mountedHost === host && activeEffect === effect) {
-      fxEl.dataset.paused = paused ? "1" : "0";
+    if (!safeQueryFirst(currentDoc, COMPOSER_FX_SELECTORS)?.element) {
+      remove();
+      return;
+    }
+    const paused = !shouldAnimate(docProvider) || prefersReducedMotion();
+    if (fxEl?.isConnected && activeEffect === effect) {
+      setLayerPaused(fxEl, paused);
       return;
     }
     remove();
-    const layer = el(doc, "div", { "data-ekdp-composer-fx": "snow", "aria-hidden": "true" });
-    layer.dataset.paused = paused ? "1" : "0";
-    buildSnowFlakes(layer, doc);
-    if (host.firstChild) host.insertBefore(layer, host.firstChild);
-    else host.append(layer);
+    const layer = el(currentDoc, "div", {
+      "data-ekdp-composer-fx": "snow",
+      "data-ekdp-managed": "1",
+      "aria-hidden": "true",
+    });
+    const flakes = [
+      [-0.18, 0.92, 10.8], [0.12, 0.62, 9.4], [0.42, 0.78, 11.6],
+      [-0.08, 0.42, 8.2], [0.28, 0.55, 7.4], [0.62, 0.7, 10.2],
+      [0.05, 0.25, 6.8], [0.48, 0.34, 7.8],
+    ];
+    for (let index = 0; index < flakes.length; index += 1) {
+      const [drift, size, duration] = flakes[index];
+      const flake = el(currentDoc, "span", { class: `ekdp-cfx-flake is-${index < 3 ? "far" : index < 6 ? "mid" : "near"}` });
+      setCssVar(flake, "--cfx-x", `${8 + index * 12}%`);
+      setCssVar(flake, "--cfx-s", `${size}px`);
+      setCssVar(flake, "--cfx-d", `${duration}s`);
+      setCssVar(flake, "--cfx-delay", `${(-index * 1.37).toFixed(2)}s`);
+      setCssVar(flake, "--cfx-drift", `${Math.round(drift * 80)}px`);
+      setCssVar(flake, "--cfx-sway-a", `${index % 2 ? 7 : -7}px`);
+      setCssVar(flake, "--cfx-sway-b", `${index % 2 ? -5 : 5}px`);
+      setCssVar(flake, "--cfx-o", (0.28 + (index % 3) * 0.16).toFixed(2));
+      layer.append(flake);
+    }
+    currentDoc.body.append(layer);
     fxEl = layer;
-    mountedHost = host;
     activeEffect = effect;
+    setLayerPaused(fxEl, paused);
   }
 
-  return { sync, remove };
+  return { sync, remove() { stopMotion(); remove(); } };
 }
 
 export function createBackdropManager(docProvider = () => globalThis.document) {
   let backdropEl = null;
 
+  function remove() {
+    backdropEl?.remove?.();
+    backdropEl = null;
+    for (const stale of docProvider()?.querySelectorAll?.('[data-ekdp-skin-backdrop="1"]') || []) stale.remove?.();
+  }
+
   function sync(active) {
     const doc = docProvider();
-    if (!doc?.body) return;
-    if (!active) {
+    if (!doc?.body || !active) {
       remove();
       return;
     }
-    if (backdropEl && backdropEl.isConnected && backdropEl.parentNode === doc.body) {
-      return;
-    }
+    if (backdropEl?.isConnected && backdropEl.parentNode === doc.body) return;
     remove();
-    const root = el(doc, "div", { "data-ekdp-skin-backdrop": "1", "aria-hidden": "true" },
+    backdropEl = el(doc, "div", { "data-ekdp-skin-backdrop": "1", "data-ekdp-managed": "1", "aria-hidden": "true" },
       el(doc, "div", { "data-ekdp-skin-backdrop-media": "1" }),
       el(doc, "div", { "data-ekdp-skin-backdrop-scrim": "1" }),
     );
-    if (doc.body.firstChild) {
-      doc.body.insertBefore(root, doc.body.firstChild);
-    } else {
-      doc.body.append(root);
-    }
-    backdropEl = root;
-  }
-
-  function remove() {
-    if (backdropEl) {
-      backdropEl.remove?.();
-      backdropEl = null;
-    }
-    const doc = docProvider();
-    if (doc?.querySelectorAll) {
-      try {
-        for (const stale of doc.querySelectorAll('[data-ekdp-skin-backdrop="1"]')) {
-          stale.remove?.();
-        }
-      } catch {
-        // ignore synthetic document errors
-      }
-    }
+    doc.body.insertBefore(backdropEl, doc.body.firstChild || null);
   }
 
   return { sync, remove };
 }
 
 function seededUnit(seed) {
-  const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
-  return x - Math.floor(x);
+  const value = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return value - Math.floor(value);
 }
 
 function buildCssParticles(container, doc, effect, intensity) {
   container.replaceChildren();
-  const baseCount = effect === "stardust" ? 18 : (effect === "sakura" ? 14 : 16);
-  const count = Math.max(6, Math.min(20, Math.round((baseCount * intensity) / 60)));
-  const alphaScale = 0.42 + (intensity / 100) * 0.48;
-
-  for (let i = 0; i < count; i += 1) {
-    const u1 = seededUnit(i * 7 + 1);
-    const u2 = seededUnit(i * 7 + 2);
-    const u3 = seededUnit(i * 7 + 3);
-    const u4 = seededUnit(i * 7 + 4);
-    const u5 = seededUnit(i * 7 + 5);
-
-    const p = doc.createElement("span");
-    p.className = `ekdp-skin-particle is-${effect}`;
-    const durationSec = effect === "stardust"
-      ? (14 + u2 * 12).toFixed(2)
-      : (effect === "sakura" ? (11 + u2 * 10).toFixed(2) : (10 + u2 * 9).toFixed(2));
-    const driftPx = effect === "sakura" ? Math.round(-45 - u4 * 90) : Math.round((u4 - 0.5) * 70);
-    const sizePx = effect === "sakura"
-      ? (6 + u5 * 5).toFixed(1)
-      : (effect === "snow" ? (3 + u5 * 3.5).toFixed(1) : (2.4 + u5 * 3.2).toFixed(1));
-
-    p.style.left = `${(u1 * 96 + 2).toFixed(2)}%`;
-    setCssVar(p, "--ekdp-p-dur", `${durationSec}s`);
-    setCssVar(p, "--ekdp-p-delay", `${(-u3 * Number(durationSec)).toFixed(2)}s`);
-    setCssVar(p, "--ekdp-p-drift", `${driftPx}px`);
-    setCssVar(p, "--ekdp-p-size", `${sizePx}px`);
-    setCssVar(p, "--ekdp-p-opacity", ((0.28 + u5 * 0.44) * alphaScale).toFixed(3));
-    container.append(p);
+  const count = Math.max(6, Math.min(12, Math.round((effect === "stardust" ? 18 : 14) * intensity / 120)));
+  for (let index = 0; index < count; index += 1) {
+    const u1 = seededUnit(index * 7 + 1);
+    const u2 = seededUnit(index * 7 + 2);
+    const u3 = seededUnit(index * 7 + 3);
+    const u4 = seededUnit(index * 7 + 4);
+    const u5 = seededUnit(index * 7 + 5);
+    const duration = effect === "sakura" ? 11 + u2 * 10 : effect === "snow" ? 10 + u2 * 9 : 14 + u2 * 12;
+    const particle = el(doc, "span", { class: `ekdp-skin-particle is-${effect}` });
+    particle.style.left = `${(u1 * 96 + 2).toFixed(2)}%`;
+    setCssVar(particle, "--ekdp-p-dur", `${duration.toFixed(2)}s`);
+    setCssVar(particle, "--ekdp-p-delay", `${(-u3 * duration).toFixed(2)}s`);
+    setCssVar(particle, "--ekdp-p-drift", `${Math.round(effect === "sakura" ? -45 - u4 * 90 : (u4 - 0.5) * 70)}px`);
+    setCssVar(particle, "--ekdp-p-size", `${(effect === "sakura" ? 6 + u5 * 5 : effect === "snow" ? 3 + u5 * 3.5 : 2.4 + u5 * 3.2).toFixed(1)}px`);
+    setCssVar(particle, "--ekdp-p-opacity", (0.28 + u5 * 0.44).toFixed(3));
+    container.append(particle);
   }
 }
 
@@ -177,21 +124,20 @@ export function createFloatingSkinRenderer(runtime) {
   return function renderFloatingLayer(element) {
     const doc = element.ownerDocument || globalThis.document;
     if (!doc) return () => {};
-
     Object.assign(element.style, { pointerEvents: "none", position: "fixed", inset: "0" });
-    if (element.dataset) element.dataset.ekdpLayer = "ambient";
+    element.dataset.ekdpLayer = "ambient";
+    element.dataset.ekdpManaged = "1";
 
-    const styleEl = el(doc, "style", { text: floatingCss });
+    const styleEl = el(doc, "style", { text: floatingCss, "data-ekdp-managed": "1" });
     const particlesEl = el(doc, "div", { class: "ekdp-skin-particles", "data-ekdp-skin-particles": "1", "aria-hidden": "true", hidden: true });
     const overlayEl = el(doc, "div", { class: "ekdp-skin-ambient-overlay", "aria-hidden": "true", hidden: true });
     const stickerImg = el(doc, "img", { class: "ekdp-skin-sticker", alt: "", "aria-hidden": "true", hidden: true });
-
     const pillDot = el(doc, "span", { class: "ekdp-skin-quick-swatch" });
     const pillLabel = el(doc, "span");
     const pillBtn = el(doc, "button", { type: "button", class: "ekdp-skin-quick-pill" }, pillDot, pillLabel);
     const menuEl = el(doc, "div", { class: "ekdp-skin-quick-menu", hidden: true });
     const quickWrap = el(doc, "div", { class: "ekdp-skin-quick-wrap", "data-ekdp-skin-quick-switcher": "1", "data-ekdp-chat-only": "1", hidden: true }, pillBtn, menuEl);
-    const host = el(doc, "div", { class: "ekdp-skin-floating" }, styleEl, particlesEl, overlayEl, stickerImg, quickWrap);
+    const host = el(doc, "div", { class: "ekdp-skin-floating", "data-ekdp-managed": "1" }, styleEl, particlesEl, overlayEl, stickerImg, quickWrap);
     element.replaceChildren(host);
 
     let menuOpen = false;
@@ -202,13 +148,12 @@ export function createFloatingSkinRenderer(runtime) {
     let resizeRaf = null;
     let resizeObserver = null;
     let panelObserver = null;
-    let observedPanels = new Set();
 
     function closeMenu() {
       if (!menuOpen) return;
       menuOpen = false;
       menuEl.hidden = true;
-      if (element.dataset) element.dataset.ekdpLayer = "ambient";
+      element.dataset.ekdpLayer = "ambient";
     }
 
     function renderQuickMenu() {
@@ -216,61 +161,51 @@ export function createFloatingSkinRenderer(runtime) {
       const active = snap.effectiveSkin;
       const prefs = snap.preferences;
       const scheme = snap.scheme === "dark" ? "dark" : "light";
-      const allSkins = runtime.getAllSkins();
-      const favSet = new Set(prefs.favoriteSkinIds || []);
+      const favorites = new Set(prefs.favoriteSkinIds || []);
       const ordered = [
-        ...allSkins.filter((s) => s.id === OFFICIAL_SKIN_ID),
-        ...allSkins.filter((s) => s.id !== OFFICIAL_SKIN_ID && favSet.has(s.id)),
-        ...allSkins.filter((s) => s.id !== OFFICIAL_SKIN_ID && !favSet.has(s.id)),
+        ...runtime.getAllSkins().filter((skin) => skin.id === OFFICIAL_SKIN_ID),
+        ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && favorites.has(skin.id)),
+        ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && !favorites.has(skin.id)),
       ].slice(0, 12);
-
       const list = el(doc, "div", { class: "ekdp-skin-quick-list" });
       for (const skin of ordered) {
-        const tagText = skin.id === OFFICIAL_SKIN_ID ? "原版" : (skin.tier === "showcase" ? "高定" : (skin.tier === "custom" ? "自建" : "轻量"));
-        const btn = el(doc, "button", {
+        const tag = skin.id === OFFICIAL_SKIN_ID ? "原版" : skin.tier === "showcase" ? "高定" : skin.tier === "custom" ? "自建" : "轻量";
+        list.append(el(doc, "button", {
           type: "button",
           class: "ekdp-skin-quick-item" + (skin.id === active.id ? " is-active" : ""),
-          onClick: (e) => {
-            e.stopPropagation();
-            void runtime.selectSkin(skin.id);
-            closeMenu();
-          },
+          onClick: (event) => { event.stopPropagation(); void runtime.selectSkin(skin.id); closeMenu(); },
         },
           el(doc, "span", { class: "ekdp-skin-quick-swatch", style: { background: skin.palette?.[scheme]?.accent || "#1783ff" } }),
           el(doc, "span", { class: "ekdp-skin-quick-item__name", text: skin.name }),
-          el(doc, "span", { class: "ekdp-skin-quick-item__tag", text: tagText }),
-        );
-        list.append(btn);
+          el(doc, "span", { class: "ekdp-skin-quick-item__tag", text: tag }),
+        ));
       }
-
-      const head = el(doc, "div", { class: "ekdp-skin-quick-menu__head" },
-        el(doc, "span", { text: "快捷换肤" }),
-        el(doc, "button", { type: "button", class: "ekdp-skin-quick-close", text: "收起", onClick: (e) => { e.stopPropagation(); closeMenu(); } }),
+      menuEl.replaceChildren(
+        el(doc, "div", { class: "ekdp-skin-quick-menu__head" },
+          el(doc, "span", { text: "快捷换肤" }),
+          el(doc, "button", { type: "button", class: "ekdp-skin-quick-close", text: "收起", onClick: (event) => { event.stopPropagation(); closeMenu(); } }),
+        ),
+        list,
+        el(doc, "div", { class: "ekdp-skin-quick-foot" },
+          el(doc, "button", { type: "button", text: "打开皮肤中心", onClick: (event) => { event.stopPropagation(); closeMenu(); runtime.openStudio("gallery"); } }),
+          el(doc, "button", { type: "button", text: prefs.quickSwitcherCollapsed ? "展开胶囊" : "收成圆点", onClick: (event) => { event.stopPropagation(); closeMenu(); void runtime.updatePreferences({ quickSwitcherCollapsed: !prefs.quickSwitcherCollapsed }); } }),
+          el(doc, "button", { type: "button", text: prefs.soundMuted ? "开启提示音" : "静音", onClick: (event) => { event.stopPropagation(); closeMenu(); void runtime.updatePreferences({ soundMuted: !prefs.soundMuted }); } }),
+          el(doc, "button", { type: "button", title: "隐藏后可随时在外观与皮肤面板一键恢复", text: "暂时隐藏", onClick: (event) => { event.stopPropagation(); closeMenu(); void runtime.updatePreferences({ quickSwitcherMode: "hidden" }); } }),
+        ),
       );
-
-      const foot = el(doc, "div", { class: "ekdp-skin-quick-foot" },
-        el(doc, "button", { type: "button", text: "打开皮肤中心", onClick: (e) => { e.stopPropagation(); closeMenu(); runtime.openStudio("gallery"); } }),
-        el(doc, "button", { type: "button", text: prefs.quickSwitcherCollapsed ? "展开胶囊" : "收成圆点", onClick: (e) => { e.stopPropagation(); closeMenu(); void runtime.updatePreferences({ quickSwitcherCollapsed: !prefs.quickSwitcherCollapsed }); } }),
-        el(doc, "button", { type: "button", text: prefs.soundMuted ? "开启提示音" : "静音", onClick: (e) => { e.stopPropagation(); void runtime.updatePreferences({ soundMuted: !prefs.soundMuted }); } }),
-        el(doc, "button", { type: "button", title: "隐藏后可随时在「外观与皮肤」顶部、排版设置或插件设置页一键恢复", text: "暂时隐藏", onClick: (e) => { e.stopPropagation(); closeMenu(); void runtime.updatePreferences({ quickSwitcherMode: "hidden" }); } }),
-      );
-
-      menuEl.replaceChildren(head, list, foot);
     }
 
     function syncQuickOffset() {
+      if (disposed || !shouldAnimate(() => doc)) return;
       let rightOffsetPx = 16;
       try {
-        const winWidth = Number((doc.defaultView || globalThis).innerWidth) || 0;
-        if (winWidth > 0 && typeof doc.querySelectorAll === "function") {
-          const panels = doc.querySelectorAll(QUICK_PANEL_SELECTORS);
-          for (const panel of panels) {
-            if (typeof panel.getBoundingClientRect !== "function") continue;
-            const rect = panel.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0 && rect.right >= winWidth - 28 && rect.left > 160) {
-              const candidate = Math.round(winWidth - rect.left + 14);
-              if (candidate > rightOffsetPx && candidate < winWidth - 160) rightOffsetPx = candidate;
-            }
+        const width = Number((doc.defaultView || globalThis).innerWidth) || 0;
+        if (width > 0) {
+          for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) {
+            const rect = panel.getBoundingClientRect?.();
+            if (!rect || rect.width <= 0 || rect.height <= 0 || rect.right < width - 28 || rect.left <= 160) continue;
+            const candidate = Math.round(width - rect.left + 14);
+            if (candidate > rightOffsetPx && candidate < width - 160) rightOffsetPx = candidate;
           }
         }
       } catch {}
@@ -285,39 +220,38 @@ export function createFloatingSkinRenderer(runtime) {
       const snap = runtime.getSnapshot();
       const skin = snap.effectiveSkin;
       const prefs = snap.preferences;
-      const isOfficial = !skin || skin.id === OFFICIAL_SKIN_ID;
-
-      const eff = isOfficial ? "none" : (skin.ambient?.effect || "none");
+      const official = !skin || skin.id === OFFICIAL_SKIN_ID;
+      const effect = official ? "none" : skin.ambient?.effect || "none";
       const intensity = skin?.ambient?.intensity ?? 50;
-      const wantsParticles = eff === "sakura" || eff === "snow" || eff === "stardust";
-      const reduced = prefersReducedMotion();
-      const paused = Boolean(doc.hidden || reduced);
+      const paused = !shouldAnimate(() => doc) || prefersReducedMotion();
+      const wantsParticles = effect === "sakura" || effect === "snow" || effect === "stardust";
 
-      if (eff === "scanlines" || eff === "aurora-glow") {
-        if (lastParticleKey !== "none") { particlesEl.replaceChildren(); lastParticleKey = "none"; }
+      if (effect === "scanlines" || effect === "aurora-glow") {
+        particlesEl.replaceChildren();
         particlesEl.hidden = true;
-        overlayEl.setAttribute("data-effect", eff);
-        setCssVar(overlayEl, "--ekdp-ambient-alpha", (0.04 + (intensity / 100) * 0.14).toFixed(3));
-        overlayEl.hidden = false;
-      } else if (wantsParticles && !reduced) {
+        lastParticleKey = "none";
+        overlayEl.setAttribute("data-effect", effect);
+        setCssVar(overlayEl, "--ekdp-ambient-alpha", (0.04 + intensity / 1400).toFixed(3));
+        setLayerPaused(overlayEl, paused);
+      } else if (wantsParticles && !prefersReducedMotion()) {
         overlayEl.hidden = true;
         const bucket = Math.max(10, Math.round(intensity / 10) * 10);
-        const nextParticleKey = `${eff}:${bucket}`;
-        if (lastParticleKey !== nextParticleKey) {
-          particlesEl.setAttribute("data-effect", eff);
-          buildCssParticles(particlesEl, doc, eff, bucket);
-          lastParticleKey = nextParticleKey;
+        const key = `${effect}:${bucket}`;
+        if (lastParticleKey !== key) {
+          particlesEl.setAttribute("data-effect", effect);
+          buildCssParticles(particlesEl, doc, effect, bucket);
+          lastParticleKey = key;
         }
-        particlesEl.dataset.paused = paused ? "1" : "0";
-        particlesEl.hidden = false;
+        setLayerPaused(particlesEl, paused);
       } else {
         overlayEl.hidden = true;
-        if (lastParticleKey !== "none") { particlesEl.replaceChildren(); lastParticleKey = "none"; }
+        particlesEl.replaceChildren();
         particlesEl.hidden = true;
+        lastParticleKey = "none";
       }
 
-      const stickerUrl = !isOfficial && skin?.sticker?.enabled
-        ? (snap.assetUrls?.get?.("sticker") || snap.assetUrls?.get?.(skin.sticker.blobId) || "")
+      const stickerUrl = !official && skin?.sticker?.enabled
+        ? snap.assetUrls?.get?.("sticker") || snap.assetUrls?.get?.(skin.sticker.blobId) || ""
         : "";
       if (stickerUrl) {
         if (stickerImg.src !== stickerUrl) stickerImg.src = stickerUrl;
@@ -330,24 +264,23 @@ export function createFloatingSkinRenderer(runtime) {
         stickerImg.hidden = true;
       }
 
-      const showQuick = prefs.quickSwitcherMode === "always" || (prefs.quickSwitcherMode === "auto" && !isOfficial);
-      quickWrap.hidden = !showQuick;
-      if (!showQuick) {
+      quickWrap.hidden = !(prefs.quickSwitcherMode === "always" || (prefs.quickSwitcherMode === "auto" && !official));
+      if (quickWrap.hidden) {
         closeMenu();
         return;
       }
-
-      const scheme = snap.effectiveScheme || (snap.scheme === "dark" ? "dark" : "light");
+      const scheme = snap.effectiveScheme || snap.scheme || "light";
       if (host.dataset.ekdpScheme !== scheme) host.dataset.ekdpScheme = scheme;
-      observeQuickPanels();
-      syncQuickOffset();
-
+      if (shouldAnimate(() => doc)) {
+        observeQuickPanels();
+        syncQuickOffset();
+      }
       const accent = skin?.palette?.[scheme]?.accent || "#1783ff";
       const skinName = skin?.name || "官方原版";
       const collapsed = Boolean(prefs.quickSwitcherCollapsed);
-      const nextPillKey = `${skin?.id || OFFICIAL_SKIN_ID}|${skinName}|${accent}|${collapsed ? "1" : "0"}`;
-      if (lastPillKey !== nextPillKey) {
-        lastPillKey = nextPillKey;
+      const key = `${skin?.id || OFFICIAL_SKIN_ID}|${skinName}|${accent}|${collapsed ? 1 : 0}`;
+      if (lastPillKey !== key) {
+        lastPillKey = key;
         pillDot.style.background = accent;
         pillLabel.hidden = collapsed;
         pillLabel.textContent = collapsed ? "" : skinName;
@@ -357,87 +290,95 @@ export function createFloatingSkinRenderer(runtime) {
       if (menuOpen) renderQuickMenu();
     }
 
-    pillBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
+    function observeQuickPanels() {
+      if (!resizeObserver) return;
+      for (const panel of [...(resizeObserver.observed || [])]) {
+        if (!panel.isConnected || !panel.matches?.(QUICK_PANEL_SELECTORS)) resizeObserver.unobserve(panel);
+      }
+      for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) resizeObserver.observe(panel);
+    }
+
+    const onResize = () => {
+      if (resizeRaf !== null || disposed || !shouldAnimate(() => doc)) return;
+      if (typeof globalThis.requestAnimationFrame === "function") {
+        resizeRaf = globalThis.requestAnimationFrame(() => { resizeRaf = null; observeQuickPanels(); syncQuickOffset(); });
+      } else {
+        resizeRaf = setTimeout(() => { resizeRaf = null; observeQuickPanels(); syncQuickOffset(); }, 0);
+      }
+    };
+    const onActivity = () => sync();
+    const onDocPointerDown = (event) => { if (menuOpen && !quickWrap.contains?.(event.target)) closeMenu(); };
+    const onKeyDown = (event) => { if (menuOpen && event?.key === "Escape") closeMenu(); };
+    const onDismissPopovers = (event) => {
+      if (menuOpen && event?.detail?.source !== "tweaks-quick-switcher") closeMenu();
+      observeQuickPanels();
+      onResize();
+    };
+
+    pillBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
       menuOpen = !menuOpen;
       menuEl.hidden = !menuOpen;
-      if (element.dataset) element.dataset.ekdpLayer = menuOpen ? "popover" : "ambient";
+      element.dataset.ekdpLayer = menuOpen ? "popover" : "ambient";
       if (menuOpen) {
         globalThis.dispatchEvent?.(new CustomEvent("ekd:dismiss-popovers", { detail: { source: "tweaks-quick-switcher" } }));
         renderQuickMenu();
       }
     });
-
-    const onDocPointerDown = (e) => {
-      if (menuOpen && !quickWrap.contains?.(e.target)) closeMenu();
-    };
-    const onKeyDown = (e) => {
-      if (menuOpen && e?.key === "Escape") closeMenu();
-    };
-    const onDismissPopovers = (e) => {
-      if (menuOpen && e?.detail?.source !== "tweaks-quick-switcher") closeMenu();
-      onResize();
-    };
-    const onVisibility = () => sync();
-    function observeQuickPanels() {
-      if (!resizeObserver) return;
-      try {
-        for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) {
-          if (!panel || observedPanels.has(panel)) continue;
-          resizeObserver.observe(panel);
-          observedPanels.add(panel);
-        }
-      } catch {}
-    }
-    function observeQuickContainer() {
-      if (!panelObserver || !doc.documentElement) return;
-      try {
-        panelObserver.observe(doc.documentElement, { childList: true, subtree: true });
-      } catch {}
-    }
-    const onResize = () => {
-      if (resizeRaf !== null) return;
-      if (typeof globalThis.requestAnimationFrame === "function") {
-        resizeRaf = globalThis.requestAnimationFrame(() => { resizeRaf = null; syncQuickOffset(); });
-      } else {
-        syncQuickOffset();
-      }
-    };
-
     doc.addEventListener?.("pointerdown", onDocPointerDown, true);
     doc.addEventListener?.("click", onDocPointerDown);
     doc.addEventListener?.("keydown", onKeyDown);
-    doc.addEventListener?.("visibilitychange", onVisibility);
+    doc.addEventListener?.("visibilitychange", onActivity);
+    doc.addEventListener?.("focusin", onActivity);
+    doc.addEventListener?.("focusout", onActivity);
+    doc.defaultView?.addEventListener?.("focus", onActivity);
+    doc.defaultView?.addEventListener?.("blur", onActivity);
     globalThis.addEventListener?.("ekd:dismiss-popovers", onDismissPopovers);
     globalThis.addEventListener?.("resize", onResize);
+    const stopMotion = watchMotionPreference(onActivity);
     const ResizeObserverClass = (doc.defaultView || globalThis).ResizeObserver;
-    if (typeof ResizeObserverClass === "function") {
-      resizeObserver = new ResizeObserverClass(onResize);
-    }
-    const MutationObserverClass = (doc.defaultView || globalThis).MutationObserver;
-    if (typeof MutationObserverClass === "function") {
-      panelObserver = new MutationObserverClass(() => { observeQuickPanels(); onResize(); });
-      observeQuickContainer();
-    }
+    if (typeof ResizeObserverClass === "function") resizeObserver = new ResizeObserverClass(onResize);
+    panelObserver = createDirectionalObserver(() => doc, {
+      target: doc.querySelector("#app") || doc.querySelector(".app") || doc.body,
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden"],
+    }, (records) => {
+      const relevant = records.some((record) => {
+        if (record.type === "attributes") return Boolean(record.target?.closest?.(QUICK_PANEL_SELECTORS));
+        return [...(record.addedNodes || []), ...(record.removedNodes || [])].some((node) =>
+          node?.nodeType === 1 && (node.matches?.(QUICK_PANEL_SELECTORS) || node.querySelector?.(QUICK_PANEL_SELECTORS)),
+        );
+      });
+      if (relevant) {
+        observeQuickPanels();
+        onResize();
+      }
+    });
     const unsubscribe = runtime.subscribe(sync);
     sync();
 
     return () => {
       disposed = true;
-      if (resizeRaf !== null && typeof globalThis.cancelAnimationFrame === "function") {
-        globalThis.cancelAnimationFrame(resizeRaf);
-        resizeRaf = null;
+      if (resizeRaf !== null) {
+        globalThis.cancelAnimationFrame?.(resizeRaf);
+        clearTimeout(resizeRaf);
       }
       unsubscribe();
+      stopMotion();
+      panelObserver?.dispose();
+      resizeObserver?.disconnect();
       doc.removeEventListener?.("pointerdown", onDocPointerDown, true);
       doc.removeEventListener?.("click", onDocPointerDown);
       doc.removeEventListener?.("keydown", onKeyDown);
-      doc.removeEventListener?.("visibilitychange", onVisibility);
+      doc.removeEventListener?.("visibilitychange", onActivity);
+      doc.removeEventListener?.("focusin", onActivity);
+      doc.removeEventListener?.("focusout", onActivity);
+      doc.defaultView?.removeEventListener?.("focus", onActivity);
+      doc.defaultView?.removeEventListener?.("blur", onActivity);
       globalThis.removeEventListener?.("ekd:dismiss-popovers", onDismissPopovers);
       globalThis.removeEventListener?.("resize", onResize);
-      resizeObserver?.disconnect();
-      panelObserver?.disconnect();
-      observedPanels.clear();
       host.remove();
     };
   };

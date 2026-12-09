@@ -87,10 +87,22 @@ export function el(doc, tag, props = null, ...children) {
 
 export function prefersReducedMotion() {
   try {
-    return Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return true;
+    return Boolean(globalThis.navigator?.connection?.saveData);
   } catch {
     return false;
   }
+}
+
+export function watchMotionPreference(listener) {
+  let media = null;
+  try {
+    media = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+    media?.addEventListener?.("change", listener);
+  } catch {}
+  return () => {
+    try { media?.removeEventListener?.("change", listener); } catch {}
+  };
 }
 
 export async function copyTextToClipboard(text) {

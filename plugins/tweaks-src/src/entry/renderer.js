@@ -96,15 +96,13 @@ export {
   detectHostSurfaceSupport,
   detectMonitorSidebarTidy,
   getAnchorProbeStats,
-  isDocumentHidden,
   notifyHostThemeSync,
   readSidebarTidyOwners,
   resetAnchorProbeStats,
-  setTweaksSidebarTidyState,
   syncSemanticAnchors,
   syncSkinRootAttributes,
-  tidyHeaderSafe,
 } from "../services/host-style.js";
+export { createDirectionalObserver, recordIsManaged } from "../services/host-observer.js";
 export {
   SKIN_PACK_KEY_PREFIX,
   SKIN_STATE_KEY,

@@ -5,6 +5,39 @@ import { FakeDocument, FakeElement, FakeObserver } from "./helpers/fake-dom.js";
 
 const tweaksUrl = new URL("../../../../plugins/tweaks/renderer.js", import.meta.url).href;
 
+const observerBusKey = Symbol.for("ekdp.dom-observer.v1");
+const sidebarTidyKey = Symbol.for("ekdp.sidebar-tidy.v1");
+const originalObserverBus = Object.getOwnPropertyDescriptor(globalThis, observerBusKey);
+const originalSidebarTidy = Object.getOwnPropertyDescriptor(globalThis, sidebarTidyKey);
+
+function restoreGlobalSymbol(key: symbol, descriptor: PropertyDescriptor | undefined) {
+  if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+  else Reflect.deleteProperty(globalThis, key);
+}
+
+function installSidebarTidyStub(t: TestContext) {
+  const owners = new Map<string, boolean>();
+  Object.defineProperty(globalThis, sidebarTidyKey, {
+    configurable: true,
+    value: {
+      version: 1,
+      sync(owner: string, enabled: boolean) {
+        if (!enabled) {
+          owners.delete(owner);
+          return () => {};
+        }
+        owners.set(owner, true);
+        return () => owners.delete(owner);
+      },
+    },
+  });
+  t.after(() => {
+    owners.clear();
+    restoreGlobalSymbol(sidebarTidyKey, originalSidebarTidy);
+  });
+  return owners;
+}
+
 interface TweaksPaletteTokens {
   accent: string;
   hover: string;
@@ -75,6 +108,8 @@ const tweaks = (await import(tweaksUrl)) as {
   COMMAND_RESET: string;
   COMMAND_CYCLE: string;
   COMMAND_TOGGLE_SWITCHER: string;
+  SKIN_STATE_EVENT: string;
+  COMPOSER_EFFECT_ATTR: string;
   BUILTIN_SKINS: readonly SkinPack[];
   SIMPLE_SKIN_PRESETS: readonly SkinPack[];
   SHOWCASE_SKIN_PRESETS: readonly SkinPack[];
@@ -141,21 +176,40 @@ const tweaks = (await import(tweaksUrl)) as {
     missingReasons: Record<string, string>;
   };
   isRelevantStorageEvent(event: unknown): boolean;
-  activate(ctx: unknown): Promise<{ status: string; dispose(): void; runtime?: Record<string, unknown> }>;
+  activate(ctx: unknown): Promise<{
+    status: string;
+    dispose(): void;
+    runtime?: {
+      updatePreferences(patch: Record<string, unknown>): Promise<void>;
+      resetToOfficial(): Promise<void>;
+      selectSkin(id: string): Promise<void>;
+      getSnapshot(): { preferences: Record<string, unknown>; effectiveSkin: SkinPack };
+      setPreviewHotVars(skin: SkinPack): void;
+      getActiveBlobUrlCount(): number;
+    };
+  }>;
   renderSettings(ctx: unknown, element: FakeElement): void | (() => void);
 };
 
 class TweaksTestDocument extends FakeDocument {
   hidden = false;
   visibilityState = "visible";
+  focused = true;
   defaultView = {
     innerWidth: 1440,
+    events: new EventTarget(),
     get ResizeObserver() { return globalThis.ResizeObserver; },
     get MutationObserver() { return globalThis.MutationObserver; },
+    addEventListener(type: string, listener: EventListener) { this.events.addEventListener(type, listener); },
+    removeEventListener(type: string, listener: EventListener) { this.events.removeEventListener(type, listener); },
+    dispatchEvent(event: Event) { return this.events.dispatchEvent(event); },
+    hasFocus: () => true,
   };
 
-  constructor() {
+  constructor(focused = true) {
     super();
+    this.focused = focused;
+    this.defaultView.hasFocus = () => this.focused;
     this.head.ownerDocument = this;
     this.body.ownerDocument = this;
     this.documentElement.ownerDocument = this;
@@ -169,26 +223,38 @@ class TweaksTestDocument extends FakeDocument {
   }
 }
 
-function installTestEnv(t: TestContext, opts: { withObserver?: boolean } = {}) {
-  const doc = new TweaksTestDocument();
+function installTestEnv(t: TestContext, opts: { withObserver?: boolean; sidebarTidy?: boolean; focused?: boolean } = {}) {
+  const doc = new TweaksTestDocument(opts.focused !== false);
   const events = new EventTarget();
   const originals = new Map<string, PropertyDescriptor | undefined>();
-  const resizeObservers: Array<{ observe(target: unknown): void; disconnect(): void; emit(entries: ResizeObserverEntry[]): void }> = [];
+  const resizeObservers: Array<{ observed: Set<unknown>; frames: Array<FrameRequestCallback>; observe(target: unknown): void; unobserve(target: unknown): void; disconnect(): void; emit(entries: ResizeObserverEntry[]): void }> = [];
   const install = (key: string, value: unknown) => {
     originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, value });
   };
   install("document", doc);
   install("innerWidth", 1440);
+  const frames: FrameRequestCallback[] = [];
+  install("animationFrames", frames);
+  install("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
+  install("cancelAnimationFrame", () => {});
   install("ResizeObserver", class {
     callback: (entries: ResizeObserverEntry[]) => void;
     constructor(callback: (entries: ResizeObserverEntry[]) => void) {
       this.callback = callback;
+      this.frames = frames;
       resizeObservers.push(this);
     }
-    observe(_target: unknown) {}
-    disconnect() {}
-    emit(entries: ResizeObserverEntry[]) { this.callback(entries); }
+    emit(entries: ResizeObserverEntry[]) {
+      this.callback(entries);
+      const pending = this.frames.splice(0);
+      for (const callback of pending) callback(0);
+    }
+    observed = new Set<unknown>();
+    frames: Array<FrameRequestCallback> = [];
+    observe(target: unknown) { this.observed.add(target); }
+    unobserve(target: unknown) { this.observed.delete(target); }
+    disconnect() { this.observed.clear(); }
   });
   for (const key of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
     install(key, (events as unknown as Record<string, (...args: unknown[]) => unknown>)[key].bind(events));
@@ -197,14 +263,16 @@ function installTestEnv(t: TestContext, opts: { withObserver?: boolean } = {}) {
     FakeObserver.live = [];
     install("MutationObserver", FakeObserver);
   }
+  if (opts.sidebarTidy) installSidebarTidyStub(t);
   t.after(() => {
     FakeObserver.live = [];
+    restoreGlobalSymbol(observerBusKey, originalObserverBus);
     for (const [key, descriptor] of originals) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
     }
   });
-  return { doc, events, resizeObservers };
+  return { doc, events, resizeObservers, frames };
 }
 
 function makeField(
@@ -415,7 +483,7 @@ test("P2-01 & P2-06: detectHostSurfaceSupport reports real hits/misses and keeps
 });
 
 test("P2-07: shared sidebar tidy ownership preserves Monitor ksb-sidebar-tidy and shows warning in settings", async (t) => {
-  const { doc } = installTestEnv(t);
+  const { doc } = installTestEnv(t, { sidebarTidy: true });
   doc.documentElement.classList.add(tweaks.MONITOR_SIDEBAR_TIDY_CLASS);
   doc.documentElement.setAttribute(tweaks.SIDEBAR_TIDY_OWNERS_ATTR, "monitor");
 
@@ -426,11 +494,10 @@ test("P2-07: shared sidebar tidy ownership preserves Monitor ksb-sidebar-tidy an
 
   const owners = doc.documentElement.getAttribute(tweaks.SIDEBAR_TIDY_OWNERS_ATTR) || "";
   assert.ok(owners.split(",").includes("monitor"));
-  assert.ok(owners.split(",").includes("tweaks"));
   assert.equal(doc.documentElement.classList.contains("ksb-sidebar-tidy"), true);
 
   const style = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
-  assert.match(style?.textContent || "", /html\.ekdp-tweaks-sidebar-tidy:not\(\.ksb-sidebar-tidy\)/);
+  assert.match(style?.textContent || "", /html\.ekdp-tweaks-sidebar-tidy/);
 
   const { custom } = mountFullForm(doc, { sidebarTidy: true });
   const cleanup = tweaks.renderSettings({
@@ -447,6 +514,7 @@ test("P2-07: shared sidebar tidy ownership preserves Monitor ksb-sidebar-tidy an
   assert.equal(doc.documentElement.classList.contains("ksb-sidebar-tidy"), true);
   assert.equal(doc.documentElement.classList.contains(tweaks.SIDEBAR_TIDY_CLASS), false);
   assert.equal(doc.documentElement.getAttribute(tweaks.SIDEBAR_TIDY_OWNERS_ATTR), "monitor");
+  assert.equal(FakeObserver.live.length, 0, "tweaks must not create a second sidebar observer");
 });
 
 test("P2-08: invalid/partial hex gives inline feedback, preserves last valid accent, and supports one-click reset", async (t) => {
@@ -498,7 +566,7 @@ test("P2-08: invalid/partial hex gives inline feedback, preserves last valid acc
   cleanup?.();
 });
 
-test("P2-09: filters unrelated storage events, coalesces bursts, narrows MutationObserver, and defers while hidden", async (t) => {
+test("P2-09: filters unrelated storage events, coalesces bursts, and defers host DOM work while hidden", async (t) => {
   const { doc } = installTestEnv(t, { withObserver: true });
 
   // Build sidebar structure with extra control spy
@@ -545,12 +613,11 @@ test("P2-09: filters unrelated storage events, coalesces bursts, narrows Mutatio
   // While hidden, tidyHeaderSafe must NOT measure getBoundingClientRect
   assert.equal(rectCalls, 0, "no layout measurement while document is hidden");
 
-  // Narrow MutationObserver must observe ONLY col (without subtree) and header (with subtree), NEVER body/documentElement
+  // Sidebar structure and measurement belong to the host service, not Tweaks.
   assert.equal(FakeObserver.live.length, 1);
-  const obs = FakeObserver.live[0]!;
-  assert.equal(obs.observed.some((o) => o.target === doc.body || o.target === doc.documentElement), false);
-  assert.equal(obs.observed.some((o) => o.target === col && !o.options.subtree), true);
-  assert.equal(obs.observed.some((o) => o.target === header && o.options.subtree === true), true);
+  assert.equal(FakeObserver.live[0]!.observed.some((item) => item.target === doc.head), true, "only the style head is observed");
+  assert.equal(FakeObserver.live[0]!.observed.some((item) => item.target === side || item.target === header || item.target === col), false);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null);
 
   // Unrelated storage events must be completely ignored
   assert.equal(tweaks.isRelevantStorageEvent({ key: "unrelated-key" }), false);
@@ -571,19 +638,20 @@ test("P2-09: filters unrelated storage events, coalesces bursts, narrows Mutatio
   await setImmediate();
   assert.equal(getCalls, expectedPerReload * 2, "3 synchronous relevant storage events coalesce into 1 reload");
 
-  // Restore visibility -> deferred measurement runs and blocks tidy because extra control is visible
+  // Restoring visibility only re-enables the host subscription; Tweaks never measures the header.
   doc.hidden = false;
   doc.visibilityState = "visible";
   doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
-  assert.ok(rectCalls > 0, "visibilitychange triggers deferred sidebar header measurement");
-  assert.equal(doc.documentElement.classList.contains(tweaks.SIDEBAR_TIDY_CLASS), false);
+  assert.equal(rectCalls, 0, "sidebar header measurement stays in the host service");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1");
 
   // Dispose cleans up everything with zero residue
   instance.dispose();
   assert.equal(FakeObserver.live.length, 0);
   assert.equal(doc.listenerCount("visibilitychange"), 0);
   assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), null);
-  assert.equal(doc.documentElement.getAttribute(tweaks.SIDEBAR_TIDY_OWNERS_ATTR), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null);
+  assert.equal(FakeObserver.live.length, 0);
 });
 
 test("P2-10 & onboarding: missing/partial form degrades safely, shows side-by-side preview, and discard restores saved state", async (t) => {
@@ -710,70 +778,22 @@ test("W34 P1-1: primary buttons apply onAccent foreground and all presets + boun
   assert.match(yellowCss, /:hover[\s\S]*background: var\(--ekdp-tweaks-accent-hover[\s\S]*color: var\(--ekdp-tweaks-on-accent/);
 });
 
-test("W34 P1-3: sidebarTidy activated before aside.side mounts watches for mount, backs off on extra control, and narrows observer", async (t) => {
-  const { doc } = installTestEnv(t, { withObserver: true });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-
+test("W34 P1-3: sidebarTidy delegates structure to the host service without a second observer", async (t) => {
+  const { doc } = installTestEnv(t, { withObserver: true, sidebarTidy: true });
   const storage = new Map<string, unknown>([["sidebarTidy", true]]);
   const instance = await tweaks.activate({
     storage: { async get(key: string) { return storage.get(key); } },
   });
   t.after(() => instance.dispose());
 
-  // Initially aside.side is not mounted: tidy class is applied and a temporary mount observer watches body
-  assert.equal(doc.documentElement.classList.contains(tweaks.SIDEBAR_TIDY_CLASS), true);
-  assert.equal(doc.documentElement.getAttribute(tweaks.SIDEBAR_TIDY_OWNERS_ATTR), "tweaks");
-  assert.equal(FakeObserver.live.length, 1);
-  const waitObs = FakeObserver.live[0]!;
-  assert.equal(waitObs.observed.some((o) => o.target === doc.body && o.options.subtree === true), true);
+  assert.equal(FakeObserver.live.length, 1, "only the style head is observed");
+  assert.equal(FakeObserver.live[0]!.observed.some((item) => item.target === doc.head), true);
+  assert.equal(FakeObserver.live[0]!.observed.some((item) => item.target === doc.body || item.target === doc.documentElement), false, "Tweaks must not observe sidebar mounts or header mutations");
+  assert.equal(doc.documentElement.classList.contains(tweaks.SIDEBAR_TIDY_CLASS), false, "host owns the visual tidy class");
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent.includes("ekdp-tweaks-sidebar-tidy"), true);
 
-  // Unrelated DOM mutation before sidebar mounts keeps waiting without switching observer
-  const unrelated = doc.createElement("div");
-  doc.body.append(unrelated);
-  waitObs.emit([{ target: doc.body, addedNodes: [unrelated] }]);
-  assert.equal(FakeObserver.live.length, 1);
-  assert.equal(FakeObserver.live[0], waitObs);
-
-  // SPA mounts aside.side > .col > .ch with a visible extra device selector
-  const side = doc.createElement("aside");
-  side.className = "side";
-  const col = doc.createElement("div");
-  col.className = "col";
-  const header = doc.createElement("div");
-  header.className = "ch";
-  const brand = doc.createElement("div");
-  brand.className = "ch-brand";
-  let extraVisible = true;
-  const deviceSelector = doc.createElement("div");
-  deviceSelector.className = "device-selector";
-  Object.assign(deviceSelector, {
-    getBoundingClientRect() {
-      return extraVisible ? { width: 48, height: 24 } : { width: 0, height: 0 };
-    },
-  });
-  header.append(brand, deviceSelector);
-  col.append(header);
-  side.append(col);
-  doc.body.append(side);
-
-  waitObs.emit([{ target: doc.body, addedNodes: [side] }]);
-
-  // Safety guard backs off immediately and switches to a narrow observer on col + header only
-  assert.equal(doc.documentElement.classList.contains(tweaks.SIDEBAR_TIDY_CLASS), false);
-  assert.equal(doc.documentElement.getAttribute(tweaks.SIDEBAR_TIDY_OWNERS_ATTR), null);
-  assert.equal(waitObs.disconnected, true, "wide mount observer must be disconnected once sidebar mounts");
-  assert.equal(FakeObserver.live.length, 1);
-  const narrowObs = FakeObserver.live[0]!;
-  assert.equal(narrowObs.observed.some((o) => o.target === doc.body || o.target === doc.documentElement), false);
-  assert.equal(narrowObs.observed.some((o) => o.target === col && !o.options.subtree), true);
-  assert.equal(narrowObs.observed.some((o) => o.target === header && o.options.subtree === true), true);
-
-  // If the extra control later hides, the narrow observer restores sidebarTidy cleanly
-  extraVisible = false;
-  narrowObs.emit([{ target: header, type: "attributes", attributeName: "hidden" }]);
-  t.mock.timers.tick(150);
-  assert.equal(doc.documentElement.classList.contains(tweaks.SIDEBAR_TIDY_CLASS), true);
-  assert.equal(doc.documentElement.getAttribute(tweaks.SIDEBAR_TIDY_OWNERS_ATTR), "tweaks");
+  doc.body.append(doc.createElement("aside"));
+  assert.equal(FakeObserver.live.length, 1, "DOM churn does not create a replacement observer");
 });
 
 test("W34 P2-3: discardPreview restores form controls so theme change never resurrects draft, and slow submit >120ms syncs saved status", async (t) => {
@@ -1016,6 +1036,7 @@ test("Skin 2.0 L1-L4 composite CSS: respects accent override, wallpaper reading 
   assert.match(skinAccentRes.css, /--color-bg:/);
   assert.match(skinAccentRes.css, /--ekdp-tweaks-chat-max-width:\s*1280px/);
   assert.match(skinAccentRes.css, /--p-content-max:\s*min\(var\(--ekdp-tweaks-chat-max-width\), 100%\)/);
+  assert.doesNotMatch(skinAccentRes.css, /#app\{[^}]*position\s*:/i, "skins must not override official #app positioning");
   assert.match(skinAccentRes.css, /--read-max:\s*min\(var\(--ekdp-tweaks-chat-max-width\), 100%\)/);
   assert.doesNotMatch(skinAccentRes.css, /--ekdp-tweaks-accent:/, "skin mode does not let tweaks accent overwrite skin");
 
@@ -1171,8 +1192,64 @@ test("Skin 2.0 one-photo pixel quantization and standard STORE ZIP archive gener
   assert.ok(!asciiText.includes("../"));
 });
 
+test("M8: official defaults, explicit snow, visibility focus, reset and dispose share one state broadcast", async (t) => {
+  const { doc } = installTestEnv(t, { focused: false });
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  doc.body.append(composer);
+  const states: Array<{ skinId: string; isPreview: boolean }> = [];
+  const onSkinState = (event: Event) => states.push((event as CustomEvent).detail);
+  globalThis.addEventListener(tweaks.SKIN_STATE_EVENT, onSkinState);
+  t.after(() => {
+    if (typeof globalThis.removeEventListener === "function") globalThis.removeEventListener(tweaks.SKIN_STATE_EVENT, onSkinState);
+  });
+
+  const storage = new Map<string, unknown>();
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, value: unknown) { storage.set(key, value); },
+    },
+  });
+  const runtime = instance.runtime!;
+  assert.equal(doc.documentElement.getAttribute(tweaks.COMPOSER_EFFECT_ATTR), null);
+  assert.equal(doc.body.querySelector("[data-ekdp-composer-fx]"), null, "official defaults never mount snow");
+  assert.equal(doc.documentElement.hasAttribute("data-color-scheme"), false);
+  assert.equal(doc.documentElement.hasAttribute("data-theme"), false);
+
+  await runtime.updatePreferences({ composerEffect: "snow" });
+  const snow = doc.body.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
+  assert.ok(snow, "explicit independent snow setting is respected on official skin");
+  assert.equal(snow.children.length, 8);
+  assert.equal(snow.hidden, true, "blurred windows do not run snow");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null);
+
+  doc.focused = true;
+  doc.defaultView.dispatchEvent(new Event("focus"));
+  assert.equal(snow.hidden, false, "focus resumes the existing snow layer");
+  doc.hidden = true;
+  doc.visibilityState = "hidden";
+  doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
+  assert.equal(snow.hidden, true, "hidden windows stop snow");
+  doc.hidden = false;
+  doc.visibilityState = "visible";
+  doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
+  assert.equal(snow.hidden, false, "visibility restores snow only when focused");
+
+  await runtime.selectSkin("dream-glass");
+  await runtime.resetToOfficial();
+  assert.equal(states.at(-1)?.skinId, "official", "reset broadcasts official state without host theme attributes");
+  assert.equal(doc.body.querySelector("[data-ekdp-composer-fx]"), snow, "independent snow survives a skin round-trip");
+  instance.dispose();
+  assert.equal(doc.body.querySelector("[data-ekdp-composer-fx]"), null, "dispose removes snow and all effect attributes");
+  assert.equal(doc.documentElement.getAttribute(tweaks.COMPOSER_EFFECT_ATTR), null);
+  assert.equal(states.at(-1)?.skinId, "official", "dispose broadcasts the same official skin-state primitive");
+  assert.equal(states.at(-1)?.isPreview, false);
+});
+
 test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, renders studio panel, resets via command, follows panel resize, and disposes cleanly", async (t) => {
-  const { doc, resizeObservers } = installTestEnv(t, { withObserver: true });
+  const { doc, resizeObservers, frames } = installTestEnv(t, { withObserver: true });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
 
   // Mount representative official Kimi Code DOM skeleton (home screen)
   const app = doc.createElement("div");
@@ -1286,7 +1363,7 @@ test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, r
   assert.equal(floatHost.querySelector("canvas"), null, "ambient particles must use pure CSS GPU layers instead of 60fps fullscreen canvas");
   const particlesHost = floatHost.querySelector('[data-ekdp-skin-particles="1"]');
   assert.ok(particlesHost, "dream-glass mounts pure-CSS particle layer");
-  assert.ok((particlesHost?.children.length ?? 0) >= 6, "dream-glass populates deterministic stardust particles");
+  assert.equal(particlesHost?.children.length, 6, "dream-glass populates six bounded stardust particles");
   const quickWrap = floatHost.querySelector('[data-ekdp-skin-quick-switcher="1"]')!;
   assert.equal(quickWrap.style.right, "16px", "default quick switcher stays at the window edge");
   const panel = doc.createElement("aside") as FakeElement & { getBoundingClientRect(): { width: number; height: number; left: number; right: number } };
@@ -1295,20 +1372,29 @@ test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, r
   panel.getBoundingClientRect = () => panelBounds;
   doc.body.append(panel);
   resizeObservers[0]!.emit([{ target: panel, contentRect: panelBounds } as unknown as ResizeObserverEntry]);
+  await setImmediate();
   assert.equal(quickWrap.style.right, "334px", "right offset follows the panel's actual left edge");
   panelBounds = { ...panelBounds, width: 48, height: 44, left: 1392 };
   resizeObservers[0]!.emit([{ target: panel, contentRect: panelBounds } as unknown as ResizeObserverEntry]);
+  await setImmediate();
   assert.equal(quickWrap.style.right, "62px", "collapsing the panel moves the switcher without a reopen or window resize");
   panelBounds = { ...panelBounds, width: 320, left: 1120 };
   resizeObservers[0]!.emit([{ target: panel, contentRect: panelBounds } as unknown as ResizeObserverEntry]);
+  await setImmediate();
   assert.equal(quickWrap.style.right, "334px", "re-expanding restores the same offset");
+  assert.ok(resizeObservers[0]!.observed.size <= 2, "quick switcher keeps a bounded panel subscription");
+
+  panel.remove();
+  doc.body.append(doc.createElement("div"));
+  resizeObservers[0]!.emit([]);
+  assert.equal(resizeObservers[0]!.observed.has(panel), false, "removed panels are unobserved instead of accumulating");
 
   // Switching to codex-anime-stage (sakura) updates pure-CSS sakura particles AND preserves persistent card DOM identity
   await (instance as { runtime?: { selectSkin: (id: string) => Promise<void> } }).runtime?.selectSkin("codex-anime-stage");
   assert.equal(panelHost.querySelector('[data-skin-card="dream-glass"]'), dreamCardBefore, "switching skin must update cards in-place in O(1) without recreating DOM nodes");
   assert.equal(floatHost.querySelector("canvas"), null);
   assert.equal(particlesHost?.getAttribute("data-effect"), "sakura");
-  assert.ok((particlesHost?.children.length ?? 0) >= 6, "codex-anime-stage populates deterministic sakura particles");
+  assert.equal(particlesHost?.children.length, 6, "codex-anime-stage populates six bounded sakura particles");
 
   // 3) COMMAND_RESET restores official skin & clears semantic anchors, wallpaper backdrop, and stylesheet content
   await registeredCommands.get(tweaks.COMMAND_RESET)!();
@@ -1319,10 +1405,41 @@ test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, r
   assert.equal(doc.body.querySelector('[data-ekdp-skin-backdrop="1"]'), null);
   assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent, "");
 
+  tweaks.resetAnchorProbeStats();
+  const bus = {
+    version: 1,
+    subscriptions: [] as Array<{ options: MutationObserverInit & { target: unknown }; callback: (records: MutationRecord[]) => void; disposed: boolean }>,
+    observe(options: MutationObserverInit & { target: unknown }, callback: (records: MutationRecord[]) => void) {
+      const subscription = { options, callback, disposed: false };
+      this.subscriptions.push(subscription);
+      return () => { subscription.disposed = true; };
+    },
+  };
+  Object.defineProperty(globalThis, observerBusKey, { configurable: true, value: bus });
+  await registeredCommands.get(tweaks.COMMAND_CYCLE)!();
+  const streamingMessage = doc.createElement("div");
+  streamingMessage.className = "a-msg";
+  chatMain.append(streamingMessage);
+  emptyComposer.remove();
+  const anchorSub = bus.subscriptions.find((item) => item.options.target === app && item.options.childList);
+  assert.ok(anchorSub, "switching skins subscribes through the host DOM bus");
+  anchorSub.callback([{ target: chatMain, addedNodes: [streamingMessage] } as unknown as MutationRecord]);
+  t.mock.timers.tick(200);
+  const routeBefore = doc.documentElement.getAttribute(tweaks.SKIN_ROUTE_ATTR);
+  assert.equal(routeBefore, "chat");
+  const queriesBefore = tweaks.getAnchorProbeStats().queries;
+  const framesBefore = frames.length;
+  anchorSub.callback([{ target: streamingMessage, addedNodes: [doc.createElement("span")] } as unknown as MutationRecord]);
+  t.mock.timers.tick(200);
+  assert.equal(tweaks.getAnchorProbeStats().queries, queriesBefore, "idle DOM churn does not trigger per-frame measurements");
+  assert.equal(doc.documentElement.getAttribute(tweaks.SKIN_ROUTE_ATTR), routeBefore);
+  assert.equal(frames.length, framesBefore, "idle streaming mutations schedule no layout frame");
+  instance.dispose();
+  assert.equal(bus.subscriptions.every((item) => item.disposed), true);
+
   // 4) Cleanup & dispose leave zero residue
   cleanupPanel?.();
   cleanupFloat?.();
-  instance.dispose();
   assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), null);
   assert.equal(FakeObserver.live.length, 0);
   assert.equal(registeredCommands.size, 0);
@@ -1405,7 +1522,17 @@ test("Skin 2.0 multi-ecosystem import: VS Code JSONC, Base16 YAML, Base24 JSON, 
 });
 
 test("Skin 2.0 performance: dual-track memoization, rAF hot-var slider updates, zero-scan streaming, and zero backdrop-filter", async (t) => {
-  const { doc } = installTestEnv(t, { withObserver: true });
+  const { doc, frames } = installTestEnv(t, { withObserver: true });
+  const bus = {
+    version: 1,
+    subscriptions: [] as Array<{ options: MutationObserverInit & { target: unknown }; callback: (records: MutationRecord[]) => void; disposed: boolean }>,
+    observe(options: MutationObserverInit & { target: unknown }, callback: (records: MutationRecord[]) => void) {
+      const subscription = { options, callback, disposed: false };
+      this.subscriptions.push(subscription);
+      return () => { subscription.disposed = true; };
+    },
+  };
+  Object.defineProperty(globalThis, observerBusKey, { configurable: true, value: bus });
 
   // Build full chat DOM with all 7 regions
   const app = doc.createElement("div");
@@ -1449,10 +1576,13 @@ test("Skin 2.0 performance: dual-track memoization, rAF hot-var slider updates, 
   assert.equal(r2.hotVars?.["--ekds-wp-dim"], "48%");
   assert.equal(r2.hotVars?.["--ekds-sidebar-alpha"], "70%");
 
-  // Strict anti-flicker: zero backdrop-filter across all 10 built-in skins
+  // Strict anti-flicker: no positive-cost backdrop blur across built-in skins.
   for (const skin of tweaks.BUILTIN_SKINS) {
     const out = tweaks.buildCompositeStylesheet({ tweaksConfig: tweaks.DEFAULT_CONFIG, skin });
-    assert.doesNotMatch(out.css, /backdrop-filter/i, `${skin.id} must not emit live backdrop-filter`);
+    assert.doesNotMatch(out.css, /backdrop-filter\s*:\s*(?!none)/i, `${skin.id} must not emit live backdrop blur`);
+    if (skin.id !== tweaks.OFFICIAL_SKIN_ID) {
+      assert.match(out.css, /topbar[^{]*\{[^}]*backdrop-filter:none!important/, "official vibrancy surfaces are neutralized for non-official skins");
+    }
   }
 
   // 2) Live runtime: rAF hot-var slider updates do NOT rewrite <style> textContent
@@ -1484,20 +1614,25 @@ test("Skin 2.0 performance: dual-track memoization, rAF hot-var slider updates, 
     rt.setPreviewHotVars(next);
   }
   assert.equal(cssWrites, 0, "hot-var slider updates must never rewrite <style> textContent");
+  const hotFrames = frames.splice(0);
+  for (const callback of hotFrames) callback(0);
   assert.equal(doc.documentElement.style["--ekds-wp-dim"], "60%");
 
-  // 3) Streaming message mutations trigger ZERO anchor DOM scans
+  // 3) Streaming message mutations use the host bus and trigger zero anchor DOM scans.
   tweaks.resetAnchorProbeStats();
-  assert.ok(FakeObserver.live.length >= 1);
-  const anchorObs = FakeObserver.live[FakeObserver.live.length - 1]!;
-  assert.equal(anchorObs.observed.some((o) => o.target === app), true, "anchor observer narrows to .app instead of body");
+  assert.equal(FakeObserver.live.length, 0, "host bus replaces the plugin-owned observer");
+  const anchorSub = bus.subscriptions.find((item) => item.options.target === app && item.options.childList);
+  assert.ok(anchorSub, "anchor subscription narrows to .app instead of body");
   for (let i = 0; i < 40; i += 1) {
     const chunk = doc.createElement("span");
     chunk.textContent = `token-${i}`;
     aiMsg.append(chunk);
-    anchorObs.emit([{ target: aiMsg, addedNodes: [chunk] }]);
+    anchorSub.callback([{ target: aiMsg, addedNodes: [chunk] } as unknown as MutationRecord]);
   }
   assert.equal(tweaks.getAnchorProbeStats().queries, 0, "streaming AI output inside .a-msg must trigger 0 anchor scans");
+  assert.equal(frames.length, 0, "streaming DOM does not schedule layout frames");
+  instance.dispose();
+  assert.equal(bus.subscriptions.every((item) => item.disposed), true, "dispose releases every host subscription");
 
   // 4) Repeated syncSemanticAnchors uses O(1) element cache (0 extra queries when regions connected)
   const rep1 = tweaks.syncSemanticAnchors(doc, { enabled: true });
@@ -1633,7 +1768,7 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   // Tweaks style element must sit AFTER host kitStyle in document.head
   const tweaksStyle = doc.head.querySelector('style[data-ekdp-tweaks="1"]')!;
   assert.ok(tweaksStyle);
-  assert.equal(doc.head.lastElementChild, tweaksStyle, "tweaks style must stay after host UIKit style in head");
+  assert.equal(doc.head.querySelector('style[data-ekd-kit-styles="1"]'), kitStyle, "Tweaks must not reorder the host UIKit stylesheet");
 
   // Toggle snowing composer directly from Skin Center gallery button while on official skin
   const panelHost = doc.createElement("div");
@@ -1645,13 +1780,14 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   await setImmediate();
 
   assert.equal(doc.documentElement.getAttribute("data-ekdp-composer-effect"), "snow");
-  const snowLayer = composer.querySelector('[data-ekdp-composer-fx="snow"]');
-  assert.ok(snowLayer, "pure-CSS outer snow canopy mounts on composer");
+  const snowLayer = doc.body.querySelector('[data-ekdp-composer-fx="snow"]');
+  assert.ok(snowLayer, "pure-CSS snow layer mounts once without changing composer layout");
   assert.equal(composer.querySelector("canvas"), null, "snowing composer uses pure CSS without canvas");
-  assert.ok((snowLayer?.children.length ?? 0) >= 20, "3-depth micro-crystal snow canopy has layered flakes");
+  assert.equal(snowLayer?.children.length, 8, "snow keeps three depth bands with eight compositor particles");
   assert.equal(snowLayer?.querySelector(".ekdp-cfx-ledge"), null, "outer snow canopy has no horizontal ledge bar");
   assert.ok(snowLayer?.querySelector(".ekdp-cfx-flake.is-far") && snowLayer?.querySelector(".ekdp-cfx-flake.is-near"));
-  assert.match(tweaksStyle.textContent, /bottom:calc\(100% \+ 2px\)/, "snow canopy floats cleanly above composer");
+  assert.match(tweaksStyle.textContent, /\[data-ekdp-composer-fx="snow"\]\{position:fixed/, "snow uses one fixed overlay without composer geometry changes");
+  assert.doesNotMatch(tweaksStyle.textContent, /mask-image|position:relative!important|overflow:visible!important/);
   assert.match(tweaksStyle.textContent, /background:transparent/, "snow canopy uses pure transparent air with no strip background");
   assert.doesNotMatch(tweaksStyle.textContent, /#60a5fa|#38bdf8/, "snow effect must not hardcode garish neon blue");
   assert.doesNotMatch(tweaksStyle.textContent, /--color-bg:/, "official skin with snowing composer leaves official palette untouched");
@@ -1660,7 +1796,7 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   snowBtn.click();
   await setImmediate();
   assert.equal(doc.documentElement.getAttribute("data-ekdp-composer-effect"), null);
-  assert.equal(composer.querySelector('[data-ekdp-composer-fx="snow"]'), null);
+  assert.equal(doc.body.querySelector('[data-ekdp-composer-fx="snow"]'), null);
   assert.equal(tweaksStyle.textContent, "");
 
   // Verify Monitor (#ksb-widget) token overrides on dark-locked and light-locked skins

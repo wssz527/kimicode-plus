@@ -1,4 +1,5 @@
 import { OFFICIAL_SKIN_ID } from "../model/skin-schema.js";
+import { createDirectionalObserver } from "./host-observer.js";
 import { SKIN_HOT_VAR_NAMES } from "../model/skin-css.js";
 import { removeCssVar, safeQuery, safeQueryAll, safeQueryFirst, setCssVar } from "../utils/dom.js";
 
@@ -84,86 +85,14 @@ function getDocAnchorCache(doc) {
   return cache;
 }
 
-function collectDescendants(root, out = []) {
-  if (!root || !root.children) return out;
-  for (const child of root.children) {
-    out.push(child);
-    collectDescendants(child, out);
-  }
-  return out;
-}
-
-export function isDocumentHidden(doc = globalThis.document) {
-  if (!doc) return false;
-  return doc.hidden === true || doc.visibilityState === "hidden";
-}
-
 export function readSidebarTidyOwners(doc = globalThis.document) {
   const raw = doc?.documentElement?.getAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR) || "";
-  const owners = new Set();
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim();
-    if (trimmed) owners.add(trimmed);
-  }
-  return owners;
-}
-
-export function writeSidebarTidyOwners(doc = globalThis.document, owners = new Set()) {
-  const root = doc?.documentElement;
-  if (!root) return;
-  const list = [...owners].filter(Boolean);
-  if (list.length === 0) {
-    root.removeAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR);
-  } else {
-    root.setAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR, list.join(","));
-  }
+  return new Set(raw.split(",").map((part) => part.trim()).filter(Boolean));
 }
 
 export function detectMonitorSidebarTidy(doc = globalThis.document) {
   const root = doc?.documentElement;
-  if (!root) return false;
-  if (root.classList?.contains?.(MONITOR_SIDEBAR_TIDY_CLASS)) return true;
-  return readSidebarTidyOwners(doc).has(MONITOR_OWNER_ID);
-}
-
-export function setTweaksSidebarTidyState(doc = globalThis.document, active = false) {
-  const root = doc?.documentElement;
-  if (!root) return;
-  const owners = readSidebarTidyOwners(doc);
-  if (active) {
-    owners.add(TWEAKS_OWNER_ID);
-    writeSidebarTidyOwners(doc, owners);
-    root.classList?.toggle?.(SIDEBAR_TIDY_CLASS, true);
-  } else {
-    owners.delete(TWEAKS_OWNER_ID);
-    writeSidebarTidyOwners(doc, owners);
-    root.classList?.remove?.(SIDEBAR_TIDY_CLASS);
-  }
-}
-
-export function tidyHeaderSafe(doc = globalThis.document) {
-  const header = safeQuery(doc, "aside.side .ch");
-  if (!header) return true;
-  const allowed = new Set();
-  for (const selector of [".ch-brand", ".ch-collapse"]) {
-    const element = safeQuery(header, selector);
-    if (!element) continue;
-    for (let node = element; node && node !== header; node = node.parentElement) {
-      allowed.add(node);
-    }
-    for (const descendant of collectDescendants(element)) {
-      allowed.add(descendant);
-    }
-  }
-  const allNodes = collectDescendants(header);
-  return !allNodes.some((element) => {
-    if (allowed.has(element)) return false;
-    if (typeof element.getBoundingClientRect === "function") {
-      const rect = element.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    }
-    return !element.hidden;
-  });
+  return Boolean(root?.classList?.contains?.(MONITOR_SIDEBAR_TIDY_CLASS) || readSidebarTidyOwners(doc).has(MONITOR_OWNER_ID));
 }
 
 export function detectHostSurfaceSupport(doc = globalThis.document) {
@@ -409,10 +338,31 @@ export function clearSemanticAnchors(doc = globalThis.document) {
 
 export function createHostStyleManager(docProvider = () => globalThis.document) {
   let styleEl = null;
+  let headObserver = null;
+  let mountedCss = "";
+  let observerTarget = null;
 
   function isStyleMounted() {
     const doc = docProvider();
     return Boolean(doc?.head && styleEl && styleEl.isConnected && styleEl.parentNode === doc.head);
+  }
+
+  function ensureMounted() {
+    const doc = docProvider();
+    if (!doc?.head) return null;
+    const node = ensureStyleElement();
+    if (node && node.textContent !== mountedCss) node.textContent = mountedCss;
+    if (observerTarget !== doc.head) {
+      headObserver?.dispose();
+      observerTarget = doc.head;
+      headObserver = createDirectionalObserver(() => docProvider(), {
+        target: doc.head,
+        childList: true,
+      }, () => {
+        if (!isStyleMounted() && mountedCss) ensureMounted();
+      });
+    }
+    return node;
   }
 
   function ensureStyleElement() {
@@ -425,29 +375,24 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
       } else {
         styleEl = doc.createElement("style");
         styleEl.setAttribute(STYLE_ATTR, STYLE_ATTR_VALUE);
+        styleEl.setAttribute("data-ekdp-managed", "1");
         doc.head.append(styleEl);
       }
-    }
-    // Keep our stylesheet after host UIKit's <style data-ekd-kit-styles> so skin tokens win cascade
-    const kitStyle = safeQuery(doc.head, "style[data-ekd-kit-styles]");
-    if (kitStyle && kitStyle.parentNode === doc.head && doc.head.lastElementChild !== styleEl) {
-      doc.head.append(styleEl);
     }
     return styleEl;
   }
 
   function applyStylesheet(css) {
-    const node = ensureStyleElement();
-    if (!node) return null;
-    const expected = typeof css === "string" ? css : "";
-    if ((node.textContent ?? "") !== expected) {
-      node.textContent = expected;
-    }
-    return node;
+    mountedCss = typeof css === "string" ? css : "";
+    return ensureMounted();
   }
 
   function removeStylesheet() {
     const doc = docProvider();
+    mountedCss = "";
+    headObserver?.dispose();
+    headObserver = null;
+    observerTarget = null;
     if (styleEl) {
       styleEl.remove?.();
       styleEl = null;

@@ -246,7 +246,7 @@ export function createStudioPanelRenderer(runtime) {
       layoutView.el,
     );
 
-    const root = el(doc, "div", { class: "ekds-root", "data-ekdp-skin-studio": "1" },
+    const root = el(doc, "div", { class: "ekds-root", "data-ekdp-skin-studio": "1", "data-ekdp-managed": "1" },
       styleEl,
       header,
       toastEl,

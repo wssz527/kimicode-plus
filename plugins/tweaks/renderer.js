@@ -328,7 +328,7 @@ function resolveAccentPalette(config) {
 var density_default = "html:root :is(.chat-main, .chat) :is(.u-turn, .a-msg) {\n  padding-top: var(--ekdp-tweaks-turn-py);\n  padding-bottom: var(--ekdp-tweaks-turn-py);\n  line-height: var(--ekdp-tweaks-line-height);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(p, ul, ol, blockquote, pre, table) {\n  margin-top: var(--ekdp-tweaks-block-my);\n  margin-bottom: var(--ekdp-tweaks-block-my);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) li + li {\n  margin-top: var(--ekdp-tweaks-list-gap);\n}\nhtml:root :is(.chat-main, .chat) .think {\n  margin-top: var(--ekdp-tweaks-think-my);\n  margin-bottom: var(--ekdp-tweaks-think-my);\n}\nhtml:root :is(.chat-main, .chat) :is(.composer, .composer-wrap) {\n  padding-top: var(--ekdp-tweaks-composer-pt);\n  padding-bottom: var(--ekdp-tweaks-composer-pb);\n}\n";
 
 // plugins/tweaks-src/src/styles/sidebar.css
-var sidebar_default = "html.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side .ch {\n  position: relative;\n  height: 0;\n  min-height: 0;\n  padding: 0;\n  overflow: visible;\n}\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side .ch-brand {\n  display: none;\n}\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side .ch-collapse {\n  position: absolute;\n  top: 12px;\n  right: 12px;\n  z-index: 2;\n  pointer-events: auto;\n  -webkit-app-region: no-drag;\n}\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side .rc-dev {\n  height: 26px;\n  margin: 12px 46px 0 0;\n  padding: 0 0 0 8px;\n}\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side .rc-dev-trigger {\n  height: 26px;\n  padding: 4px 8px;\n}\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side .btn-wrap,\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side .sidebar-actions {\n  margin-top: 8px;\n}\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side:has(.ch .ch-collapse):not(:has(.rc-dev)) .btn-wrap,\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side:has(.ch .ch-collapse):not(:has(.rc-dev)) .sidebar-actions {\n  margin-top: 10px;\n  margin-right: 44px;\n}\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side .sidebar-actions .ui-kbd {\n  display: none;\n}\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side .ch:not(:has(.ch-collapse)) {\n  height: 42px;\n  min-height: 42px;\n  padding: 0;\n}\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side:has(.ch:not(:has(.ch-collapse))) .btn-wrap,\nhtml.ekdp-tweaks-sidebar-tidy:not(.ksb-sidebar-tidy) aside.side:has(.ch:not(:has(.ch-collapse))) .sidebar-actions {\n  margin-top: 2px;\n}\n";
+var sidebar_default = "html.ekdp-tweaks-sidebar-tidy aside.side .ch-brand {\n  display: none;\n}\n";
 
 // plugins/tweaks-src/src/styles/typography.css
 var typography_default = "html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) h1 {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 1.55);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) h2 {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 1.35);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) h3 {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 1.18);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(h4, h5, h6) {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 1.06);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(table, th, td) {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 0.94);\n}\n";
@@ -1406,18 +1406,16 @@ ${readabilityCss}`;
 }
 function buildComposerEffectCss(effect) {
   if (effect !== "snow") return "";
-  const SYS_DARK = ':not([data-color-scheme="light"]):not([data-theme="light"]):not(.light):not(.theme-light)';
   return `:where(html[data-ekdp-composer-effect="snow"]){--ekdp-snow-core:rgba(100,116,139,.66);--ekdp-snow-halo:rgba(255,255,255,.88);}
 :where(html[data-ekdp-composer-effect="snow"]:is([data-color-scheme="dark"],[data-theme="dark"],.dark,.theme-dark),html[data-ekdp-composer-effect="snow"][data-ekdp-effective-scheme="dark"]){--ekdp-snow-core:rgba(241,245,249,.94);--ekdp-snow-halo:rgba(226,232,240,.36);}
-@media(prefers-color-scheme:dark){:where(html[data-ekdp-composer-effect="snow"]${SYS_DARK}){--ekdp-snow-core:rgba(241,245,249,.94);--ekdp-snow-halo:rgba(226,232,240,.36);}}
-html[data-ekdp-composer-effect="snow"] :where(.composer-card,.composer,[data-ekds-region="composer"]){position:relative!important;overflow:visible!important;}
-html[data-ekdp-composer-effect="snow"] [data-ekdp-composer-fx="snow"]{position:absolute;left:24px;right:24px;bottom:calc(100% + 2px);height:108px;pointer-events:none;overflow:hidden;z-index:2;contain:strict;isolation:isolate;background:transparent;-webkit-mask-image:linear-gradient(to bottom,transparent 0%,rgba(0,0,0,.85) 26%,rgba(0,0,0,.95) 82%,transparent 100%);mask-image:linear-gradient(to bottom,transparent 0%,rgba(0,0,0,.85) 26%,rgba(0,0,0,.95) 82%,transparent 100%);}
-.ekdp-cfx-flake{position:absolute;top:-6px;left:var(--cfx-x,50%);width:var(--cfx-s,2.2px);height:var(--cfx-s,2.2px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
+[data-ekdp-composer-fx="snow"]{position:fixed;left:0;right:0;bottom:0;height:108px;pointer-events:none;overflow:hidden;z-index:9009;contain:strict;background:transparent;}
+.ekdp-cfx-flake{position:absolute;top:-6px;width:var(--cfx-s,2.2px);height:var(--cfx-s,2.2px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
 .ekdp-cfx-flake.is-far{opacity:var(--cfx-o,.26);}
 .ekdp-cfx-flake.is-mid{box-shadow:0 0 2.5px var(--ekdp-snow-halo,transparent);}
 .ekdp-cfx-flake.is-near{box-shadow:0 0 4.5px var(--ekdp-snow-halo,transparent);}
 [data-ekdp-composer-fx="snow"][data-paused="1"] .ekdp-cfx-flake{animation-play-state:paused;}
-@keyframes ekdp-cfx-drift{0%{transform:translate3d(0,-6px,0)}33%{transform:translate3d(var(--cfx-sway-a,8px),36px,0)}67%{transform:translate3d(var(--cfx-sway-b,-6px),74px,0)}100%{transform:translate3d(var(--cfx-drift,4px),112px,0)}}
+html:not([data-ekdp-window-active="1"]) .ekdp-cfx-flake{animation-play-state:paused!important;}
+@keyframes ekdp-cfx-drift{0%{transform:translate3d(var(--cfx-sway-a,0),-6px,0)}33%{transform:translate3d(var(--cfx-sway-b,0),36px,0)}67%{transform:translate3d(var(--cfx-drift,0),74px,0)}100%{transform:translate3d(0,112px,0)}}
 @media(prefers-reduced-motion:reduce){.ekdp-cfx-flake{animation:none!important;display:none;}}`;
 }
 function buildTypographyAndGeometryLayer(skin) {
@@ -1482,8 +1480,8 @@ function buildSurfaceAndWallpaperLayer(skin, resolvedWallpaperUrl, { useHotVarDe
     const edge = skin.material.surfaceStyle === "glass" ? "box-shadow:inset 0 1px 0 color-mix(in srgb,var(--color-text) 7%,transparent);" : "";
     const mediaBg = skin.wallpaper.mode === "blob" && resolvedWallpaperUrl ? `background-image:url("${resolvedWallpaperUrl}");background-size:${skin.wallpaper.fit};background-position:${v("--ekds-wp-pos-x", "50%")} ${v("--ekds-wp-pos-y", "35%")};background-repeat:no-repeat;` : buildProceduralBackdropCss(skin.wallpaper.procedural);
     parts.push(
-      `${W} body{background:transparent!important;}${W} #app{position:relative;z-index:1;background:transparent;}${W} :is(.app,.con,.chat-main,.chat,[data-ekds-region="chat-main"]){background:transparent!important;}${W} .chat-dock::before{background:linear-gradient(180deg,transparent 0%,color-mix(in srgb,var(--color-bg) 52%,transparent) 100%)!important;}`,
-      `[data-ekdp-skin-backdrop="1"]{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;background:var(--color-bg);transform:translateZ(0);contain:strict;isolation:isolate;}`,
+      `${W} body{background:transparent!important;}${W} :is(.app,.con,.chat-main,.chat,[data-ekds-region="chat-main"]){background:transparent!important;}${W} .chat-dock::before{background:linear-gradient(180deg,transparent 0%,color-mix(in srgb,var(--color-bg) 52%,transparent) 100%)!important;}`,
+      `[data-ekdp-skin-backdrop="1"]{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;background:var(--color-bg);contain:strict;}`,
       `[data-ekdp-skin-backdrop-media="1"]{position:absolute;inset:${v("--ekds-wp-inset", "0px")};opacity:${v("--ekds-wp-opacity", "0.92")};filter:blur(${v("--ekds-wp-blur", "0px")});${mediaBg}}`,
       `[data-ekdp-skin-backdrop-scrim="1"]{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 42%,rgba(0,0,0,${v("--ekds-wp-vignette", "0.18")}) 100%),color-mix(in srgb,var(--color-bg) ${v("--ekds-wp-dim", "20%")},transparent);}`
     );
@@ -1502,6 +1500,7 @@ function buildSurfaceAndWallpaperLayer(skin, resolvedWallpaperUrl, { useHotVarDe
       );
     }
   }
+  parts.push('html[data-ekdp-skin-active="1"] :is(.topbar,.code-block-header,.mermaid-block-header,.dock-workbar :is(.ui-pill,.chip-trigger)){-webkit-backdrop-filter:none!important;backdrop-filter:none!important;}');
   if (skin.material.surfaceStyle === "paper") {
     parts.push('html[data-ekdp-skin-active="1"] :is(pre,.code-block){border:1px solid var(--color-line);}');
   }
@@ -2806,6 +2805,91 @@ function buildZipArchive(entries) {
   return output;
 }
 
+// plugins/tweaks-src/src/services/host-observer.js
+function getHostDomObserver() {
+  try {
+    return globalThis[/* @__PURE__ */ Symbol.for("ekdp.dom-observer.v1")] || null;
+  } catch {
+    return null;
+  }
+}
+function observeHostDom(options, callback) {
+  const bus = getHostDomObserver();
+  if (typeof bus?.observe !== "function") return null;
+  try {
+    const dispose = bus.observe(options, callback);
+    return typeof dispose === "function" ? dispose : null;
+  } catch {
+    return null;
+  }
+}
+function recordIsManaged(record) {
+  const target = record?.target;
+  if (target?.nodeType === 1 && target.closest?.("[data-ekdp-managed]")) return true;
+  for (const node of [...record?.addedNodes || [], ...record?.removedNodes || []]) {
+    if (node?.nodeType === 1 && (node.matches?.("[data-ekdp-managed]") || node.closest?.("[data-ekdp-managed]"))) return true;
+  }
+  return false;
+}
+function createDirectionalObserver(docProvider, options, callback) {
+  const doc = docProvider();
+  if (!doc) return { dispose() {
+  }, supported: false };
+  let dispose = null;
+  let disposed = false;
+  let observer = null;
+  const Observer = (doc.defaultView || globalThis).MutationObserver;
+  const deliver = (records) => {
+    if (disposed || !records?.length) return;
+    const filtered = records.filter((record) => !recordIsManaged(record));
+    if (filtered.length) callback(filtered);
+  };
+  const refresh = () => {
+    if (disposed || !options.target) return;
+    dispose?.();
+    dispose = null;
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    dispose = observeHostDom({ ...options, target: options.target }, deliver);
+    if (dispose || typeof Observer !== "function" || options.target.isConnected === false) return;
+    observer = new Observer(deliver);
+    observer.observe(options.target, options);
+  };
+  refresh();
+  return {
+    supported: true,
+    refresh,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      dispose?.();
+      observer?.disconnect();
+      dispose = null;
+      observer = null;
+    }
+  };
+}
+function isVisibleDocument(docProvider = () => globalThis.document) {
+  const doc = docProvider();
+  return Boolean(doc && doc.hidden !== true && doc.visibilityState !== "hidden");
+}
+function hasDocumentFocus(docProvider = () => globalThis.document) {
+  const doc = docProvider();
+  const view = doc?.defaultView || globalThis;
+  if (!doc || typeof view.hasFocus !== "function") return true;
+  return view.hasFocus() !== false;
+}
+function shouldAnimate(docProvider = () => globalThis.document) {
+  return isVisibleDocument(docProvider) && hasDocumentFocus(docProvider);
+}
+function setLayerPaused(layer, paused) {
+  if (!layer) return;
+  layer.dataset.paused = paused ? "1" : "0";
+  if (layer.hasAttribute?.("data-ekdp-skin-particles") || layer.hasAttribute?.("data-ekdp-composer-fx")) layer.hidden = paused;
+}
+
 // plugins/tweaks-src/src/utils/dom.js
 function safeQuery(root, selector) {
   if (!root || typeof root.querySelector !== "function") return null;
@@ -2890,10 +2974,25 @@ function el(doc, tag, props = null, ...children) {
 }
 function prefersReducedMotion() {
   try {
-    return Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return true;
+    return Boolean(globalThis.navigator?.connection?.saveData);
   } catch {
     return false;
   }
+}
+function watchMotionPreference(listener) {
+  let media = null;
+  try {
+    media = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+    media?.addEventListener?.("change", listener);
+  } catch {
+  }
+  return () => {
+    try {
+      media?.removeEventListener?.("change", listener);
+    } catch {
+    }
+  };
 }
 async function copyTextToClipboard(text) {
   if (globalThis.navigator?.clipboard?.writeText) {
@@ -2946,7 +3045,6 @@ var STYLE_ATTR_VALUE = "1";
 var SIDEBAR_TIDY_CLASS = "ekdp-tweaks-sidebar-tidy";
 var MONITOR_SIDEBAR_TIDY_CLASS = "ksb-sidebar-tidy";
 var SIDEBAR_TIDY_OWNERS_ATTR = "data-ekdp-sidebar-tidy-owners";
-var TWEAKS_OWNER_ID = "tweaks";
 var MONITOR_OWNER_ID = "monitor";
 var SKIN_ACTIVE_ATTR = "data-ekdp-skin-active";
 var SKIN_ID_ATTR = "data-ekdp-skin-id";
@@ -3009,80 +3107,13 @@ function getDocAnchorCache(doc) {
   }
   return cache;
 }
-function collectDescendants(root, out = []) {
-  if (!root || !root.children) return out;
-  for (const child of root.children) {
-    out.push(child);
-    collectDescendants(child, out);
-  }
-  return out;
-}
-function isDocumentHidden(doc = globalThis.document) {
-  if (!doc) return false;
-  return doc.hidden === true || doc.visibilityState === "hidden";
-}
 function readSidebarTidyOwners(doc = globalThis.document) {
   const raw = doc?.documentElement?.getAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR) || "";
-  const owners = /* @__PURE__ */ new Set();
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim();
-    if (trimmed) owners.add(trimmed);
-  }
-  return owners;
-}
-function writeSidebarTidyOwners(doc = globalThis.document, owners = /* @__PURE__ */ new Set()) {
-  const root = doc?.documentElement;
-  if (!root) return;
-  const list = [...owners].filter(Boolean);
-  if (list.length === 0) {
-    root.removeAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR);
-  } else {
-    root.setAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR, list.join(","));
-  }
+  return new Set(raw.split(",").map((part) => part.trim()).filter(Boolean));
 }
 function detectMonitorSidebarTidy(doc = globalThis.document) {
   const root = doc?.documentElement;
-  if (!root) return false;
-  if (root.classList?.contains?.(MONITOR_SIDEBAR_TIDY_CLASS)) return true;
-  return readSidebarTidyOwners(doc).has(MONITOR_OWNER_ID);
-}
-function setTweaksSidebarTidyState(doc = globalThis.document, active = false) {
-  const root = doc?.documentElement;
-  if (!root) return;
-  const owners = readSidebarTidyOwners(doc);
-  if (active) {
-    owners.add(TWEAKS_OWNER_ID);
-    writeSidebarTidyOwners(doc, owners);
-    root.classList?.toggle?.(SIDEBAR_TIDY_CLASS, true);
-  } else {
-    owners.delete(TWEAKS_OWNER_ID);
-    writeSidebarTidyOwners(doc, owners);
-    root.classList?.remove?.(SIDEBAR_TIDY_CLASS);
-  }
-}
-function tidyHeaderSafe(doc = globalThis.document) {
-  const header = safeQuery(doc, "aside.side .ch");
-  if (!header) return true;
-  const allowed = /* @__PURE__ */ new Set();
-  for (const selector of [".ch-brand", ".ch-collapse"]) {
-    const element = safeQuery(header, selector);
-    if (!element) continue;
-    for (let node = element; node && node !== header; node = node.parentElement) {
-      allowed.add(node);
-    }
-    for (const descendant of collectDescendants(element)) {
-      allowed.add(descendant);
-    }
-  }
-  const allNodes = collectDescendants(header);
-  return !allNodes.some((element) => {
-    if (allowed.has(element)) return false;
-    if (typeof element.getBoundingClientRect === "function") {
-      const rect = element.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    }
-    return !element.hidden;
-  });
+  return Boolean(root?.classList?.contains?.(MONITOR_SIDEBAR_TIDY_CLASS) || readSidebarTidyOwners(doc).has(MONITOR_OWNER_ID));
 }
 function detectHostSurfaceSupport(doc = globalThis.document) {
   const matchedSelectors = [];
@@ -3310,9 +3341,29 @@ function clearSemanticAnchors(doc = globalThis.document) {
 }
 function createHostStyleManager(docProvider = () => globalThis.document) {
   let styleEl = null;
+  let headObserver = null;
+  let mountedCss = "";
+  let observerTarget = null;
   function isStyleMounted() {
     const doc = docProvider();
     return Boolean(doc?.head && styleEl && styleEl.isConnected && styleEl.parentNode === doc.head);
+  }
+  function ensureMounted() {
+    const doc = docProvider();
+    if (!doc?.head) return null;
+    const node = ensureStyleElement();
+    if (node && node.textContent !== mountedCss) node.textContent = mountedCss;
+    if (observerTarget !== doc.head) {
+      headObserver?.dispose();
+      observerTarget = doc.head;
+      headObserver = createDirectionalObserver(() => docProvider(), {
+        target: doc.head,
+        childList: true
+      }, () => {
+        if (!isStyleMounted() && mountedCss) ensureMounted();
+      });
+    }
+    return node;
   }
   function ensureStyleElement() {
     const doc = docProvider();
@@ -3324,26 +3375,22 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
       } else {
         styleEl = doc.createElement("style");
         styleEl.setAttribute(STYLE_ATTR, STYLE_ATTR_VALUE);
+        styleEl.setAttribute("data-ekdp-managed", "1");
         doc.head.append(styleEl);
       }
-    }
-    const kitStyle = safeQuery(doc.head, "style[data-ekd-kit-styles]");
-    if (kitStyle && kitStyle.parentNode === doc.head && doc.head.lastElementChild !== styleEl) {
-      doc.head.append(styleEl);
     }
     return styleEl;
   }
   function applyStylesheet(css) {
-    const node = ensureStyleElement();
-    if (!node) return null;
-    const expected = typeof css === "string" ? css : "";
-    if ((node.textContent ?? "") !== expected) {
-      node.textContent = expected;
-    }
-    return node;
+    mountedCss = typeof css === "string" ? css : "";
+    return ensureMounted();
   }
   function removeStylesheet() {
     const doc = docProvider();
+    mountedCss = "";
+    headObserver?.dispose();
+    headObserver = null;
+    observerTarget = null;
     if (styleEl) {
       styleEl.remove?.();
       styleEl = null;
@@ -4293,159 +4340,125 @@ function createSoundEngine() {
 }
 
 // plugins/tweaks-src/src/styles/floating.css
-var floating_default = '.ekdp-skin-floating{position:fixed;inset:0;pointer-events:none;font-family:var(--ekdp-font-ui,system-ui,-apple-system,sans-serif)}\n.ekdp-skin-floating [hidden]{display:none!important}\n.ekdp-skin-particles,.ekdp-skin-ambient-overlay{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1;contain:strict;isolation:isolate}\n.ekdp-skin-particle{position:absolute;top:-18px;pointer-events:none;will-change:transform;opacity:var(--ekdp-p-opacity,.45);animation:var(--ekdp-p-dur,14s) linear var(--ekdp-p-delay,0s) infinite}\n.ekdp-skin-particles[data-paused="1"] .ekdp-skin-particle{animation-play-state:paused}\n.ekdp-skin-particle.is-sakura{width:var(--ekdp-p-size,8px);height:calc(var(--ekdp-p-size,8px)*.58);border-radius:70% 30% 65% 35%;background:#f9a8d4;animation-name:ekdp-particle-fall}\n.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;animation-name:ekdp-particle-fall}\n.ekdp-skin-particle.is-stardust{top:auto;bottom:-14px;width:var(--ekdp-p-size,3.5px);height:var(--ekdp-p-size,3.5px);border-radius:999px;background:#93c5fd;animation-name:ekdp-particle-rise}\n@keyframes ekdp-particle-fall{0%{transform:translate3d(0,-16px,0) rotate(0)}100%{transform:translate3d(var(--ekdp-p-drift,-60px),calc(100vh + 32px),0) rotate(240deg)}}\n@keyframes ekdp-particle-rise{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(var(--ekdp-p-drift,32px),calc(-100vh - 32px),0)}}\n.ekdp-skin-ambient-overlay[data-effect="scanlines"]{background-image:repeating-linear-gradient(0deg,rgba(0,0,0,var(--ekdp-ambient-alpha,.12)) 0 1px,transparent 1px 3px)}\n.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{box-shadow:inset 0 0 64px color-mix(in srgb,var(--color-accent,#3b82f6) 24%,transparent),inset 0 0 120px color-mix(in srgb,var(--color-accent,#3b82f6) 10%,transparent);animation:ekdp-skin-breathe 8s ease-in-out infinite}\n@keyframes ekdp-skin-breathe{0%,100%{opacity:.45}50%{opacity:.9}}\n@media(prefers-reduced-motion:reduce){.ekdp-skin-particle{animation:none!important;display:none}.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{animation:none;opacity:.55}}\n.ekdp-skin-sticker{position:fixed;pointer-events:none;z-index:2;object-fit:contain;user-select:none;filter:drop-shadow(0 8px 18px rgba(0,0,0,.22))}\n.ekdp-skin-sticker[data-pos="bottom-right"]{right:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="bottom-left"]{left:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="welcome-top"]{left:50%;top:72px;transform:translateX(-50%)}\nhtml[data-ekds-route="chat"] .ekdp-skin-sticker[data-pos="welcome-top"]{display:none}\n.ekdp-skin-quick-wrap{position:fixed;right:16px;top:56px;z-index:5;pointer-events:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px}\n.ekdp-skin-quick-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px 0 8px;border-radius:999px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));font-size:11.5px;font-weight:500;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16);transition:transform .14s,border-color .14s,opacity .14s}\n.ekdp-skin-quick-pill:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekdp-skin-quick-pill:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:2px}\n.ekdp-skin-quick-pill.is-dot{width:20px;height:20px;padding:0;justify-content:center;opacity:.78}\n.ekdp-skin-quick-pill.is-dot:hover{opacity:1;transform:scale(1.1)}\n.ekdp-skin-quick-swatch{width:9px;height:9px;border-radius:999px;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}\n.ekdp-skin-quick-menu{width:236px;max-height:min(380px,65vh);overflow-y:auto;padding:8px;border-radius:12px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));box-shadow:0 14px 36px rgba(0,0,0,.26);display:flex;flex-direction:column;gap:6px}\n.ekdp-skin-quick-menu__head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 4px 6px;border-bottom:1px solid var(--ekdp-line,rgba(128,128,128,.16));font-size:12px;font-weight:600}\n.ekdp-skin-quick-close{border:0;background:transparent;color:var(--ekdp-text-secondary,#888);font-size:11px;padding:2px 6px;border-radius:6px;cursor:pointer}\n.ekdp-skin-quick-close:hover{background:var(--ekdp-hover,rgba(128,128,128,.12));color:var(--ekdp-text,inherit)}\n.ekdp-skin-quick-list{display:flex;flex-direction:column;gap:2px}\n.ekdp-skin-quick-item{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer}\n.ekdp-skin-quick-item:hover{background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekdp-skin-quick-item.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);font-weight:600}\n.ekdp-skin-quick-item__name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekdp-skin-quick-item__tag{font-size:10px;color:var(--ekdp-text-muted,#888);flex-shrink:0}\n.ekdp-skin-quick-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding-top:6px;border-top:1px solid var(--ekdp-line,rgba(128,128,128,.16))}\n.ekdp-skin-quick-foot button{height:26px;padding:0 8px;border-radius:7px;border:0;background:var(--ekdp-hover,rgba(128,128,128,.1));color:inherit;font-size:11px;cursor:pointer}\n.ekdp-skin-quick-foot button:hover{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 16%,transparent)}\n';
+var floating_default = '.ekdp-skin-floating{position:fixed;inset:0;pointer-events:none;font-family:var(--ekdp-font-ui,system-ui,-apple-system,sans-serif)}\n.ekdp-skin-floating [hidden]{display:none!important}\nhtml:not([data-ekdp-window-active="1"]) :is(.ekdp-skin-particles,.ekdp-skin-ambient-overlay,.ekdp-skin-sticker){animation-play-state:paused!important}\nhtml:not([data-ekdp-window-active="1"]) .ekdp-skin-ambient-overlay{visibility:hidden}\n.ekdp-skin-particles,.ekdp-skin-ambient-overlay{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1;contain:strict;isolation:isolate}\n.ekdp-skin-particle{position:absolute;top:-18px;pointer-events:none;will-change:transform;opacity:var(--ekdp-p-opacity,.45);animation:var(--ekdp-p-dur,14s) linear var(--ekdp-p-delay,0s) infinite}\n.ekdp-skin-particles[data-paused="1"] .ekdp-skin-particle{animation-play-state:paused}\n.ekdp-skin-particle.is-sakura{width:var(--ekdp-p-size,8px);height:calc(var(--ekdp-p-size,8px)*.58);border-radius:70% 30% 65% 35%;background:#f9a8d4;animation-name:ekdp-particle-fall}\n.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;animation-name:ekdp-particle-fall}\n.ekdp-skin-particle.is-stardust{top:auto;bottom:-14px;width:var(--ekdp-p-size,3.5px);height:var(--ekdp-p-size,3.5px);border-radius:999px;background:#93c5fd;animation-name:ekdp-particle-rise}\n@keyframes ekdp-particle-fall{0%{transform:translate3d(0,-16px,0) rotate(0)}100%{transform:translate3d(var(--ekdp-p-drift,-60px),calc(100vh + 32px),0) rotate(240deg)}}\n@keyframes ekdp-particle-rise{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(var(--ekdp-p-drift,32px),calc(-100vh - 32px),0)}}\n.ekdp-skin-ambient-overlay[data-effect="scanlines"]{background-image:repeating-linear-gradient(0deg,rgba(0,0,0,var(--ekdp-ambient-alpha,.12)) 0 1px,transparent 1px 3px)}\n.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{box-shadow:inset 0 0 64px color-mix(in srgb,var(--color-accent,#3b82f6) 24%,transparent),inset 0 0 120px color-mix(in srgb,var(--color-accent,#3b82f6) 10%,transparent);animation:ekdp-skin-breathe 8s ease-in-out infinite}\n@keyframes ekdp-skin-breathe{0%,100%{opacity:.45}50%{opacity:.9}}\n@media(prefers-reduced-motion:reduce){.ekdp-skin-particle{animation:none!important;display:none}.ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{animation:none;opacity:.55}}\n.ekdp-skin-sticker{position:fixed;pointer-events:none;z-index:2;object-fit:contain;user-select:none;filter:drop-shadow(0 8px 18px rgba(0,0,0,.22))}\n.ekdp-skin-sticker[data-pos="bottom-right"]{right:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="bottom-left"]{left:18px;bottom:22px}\n.ekdp-skin-sticker[data-pos="welcome-top"]{left:50%;top:72px;transform:translateX(-50%)}\nhtml[data-ekds-route="chat"] .ekdp-skin-sticker[data-pos="welcome-top"]{display:none}\n.ekdp-skin-quick-wrap{position:fixed;right:16px;top:56px;z-index:5;pointer-events:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px}\n.ekdp-skin-quick-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px 0 8px;border-radius:999px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));font-size:11.5px;font-weight:500;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.16);transition:transform .14s,border-color .14s,opacity .14s}\n.ekdp-skin-quick-pill:hover{border-color:var(--ekdp-accent,#1783ff)}\n.ekdp-skin-quick-pill:focus-visible{outline:2px solid var(--ekdp-accent,#1783ff);outline-offset:2px}\n.ekdp-skin-quick-pill.is-dot{width:20px;height:20px;padding:0;justify-content:center;opacity:.78}\n.ekdp-skin-quick-pill.is-dot:hover{opacity:1;transform:scale(1.1)}\n.ekdp-skin-quick-swatch{width:9px;height:9px;border-radius:999px;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}\n.ekdp-skin-quick-menu{width:236px;max-height:min(380px,65vh);overflow-y:auto;padding:8px;border-radius:12px;border:1px solid var(--ekdp-line,var(--color-line,rgba(128,128,128,.24)));background:var(--ekdp-surface-elevated,var(--color-surface-raised,#1e222c));color:var(--ekdp-text,var(--color-text,inherit));box-shadow:0 14px 36px rgba(0,0,0,.26);display:flex;flex-direction:column;gap:6px}\n.ekdp-skin-quick-menu__head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 4px 6px;border-bottom:1px solid var(--ekdp-line,rgba(128,128,128,.16));font-size:12px;font-weight:600}\n.ekdp-skin-quick-close{border:0;background:transparent;color:var(--ekdp-text-secondary,#888);font-size:11px;padding:2px 6px;border-radius:6px;cursor:pointer}\n.ekdp-skin-quick-close:hover{background:var(--ekdp-hover,rgba(128,128,128,.12));color:var(--ekdp-text,inherit)}\n.ekdp-skin-quick-list{display:flex;flex-direction:column;gap:2px}\n.ekdp-skin-quick-item{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:inherit;font-size:12px;text-align:left;cursor:pointer}\n.ekdp-skin-quick-item:hover{background:var(--ekdp-hover,rgba(128,128,128,.1))}\n.ekdp-skin-quick-item.is-active{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 14%,transparent);font-weight:600}\n.ekdp-skin-quick-item__name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.ekdp-skin-quick-item__tag{font-size:10px;color:var(--ekdp-text-muted,#888);flex-shrink:0}\n.ekdp-skin-quick-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding-top:6px;border-top:1px solid var(--ekdp-line,rgba(128,128,128,.16))}\n.ekdp-skin-quick-foot button{height:26px;padding:0 8px;border-radius:7px;border:0;background:var(--ekdp-hover,rgba(128,128,128,.1));color:inherit;font-size:11px;cursor:pointer}\n.ekdp-skin-quick-foot button:hover{background:color-mix(in srgb,var(--ekdp-accent,#1783ff) 16%,transparent)}\n';
 
 // plugins/tweaks-src/src/ui/floating-layer.js
 var COMPOSER_FX_SELECTORS = Object.freeze([".composer-card", ".composer", '[data-ekds-region="composer"]']);
 var QUICK_PANEL_SELECTORS = '.pt-shell, aside.session-info, [data-ekdp-skin-studio="1"]';
 function createComposerEffectManager(docProvider = () => globalThis.document) {
   let fxEl = null;
-  let mountedHost = null;
   let activeEffect = "none";
-  function buildSnowFlakes(container, doc) {
-    container.replaceChildren();
-    const planes = [
-      { cls: "is-far", count: 9, minSize: 1.4, maxSize: 1.9, minDur: 10.5, maxDur: 14.5, minOp: 0.22, maxOp: 0.36, amp: 8 },
-      { cls: "is-mid", count: 8, minSize: 2, maxSize: 2.6, minDur: 7.4, maxDur: 10.2, minOp: 0.38, maxOp: 0.58, amp: 14 },
-      { cls: "is-near", count: 5, minSize: 2.7, maxSize: 3.4, minDur: 5.4, maxDur: 7.2, minOp: 0.58, maxOp: 0.82, amp: 18 }
-    ];
-    let idx = 0;
-    for (const p of planes) {
-      for (let i = 0; i < p.count; i += 1, idx += 1) {
-        const u1 = seededUnit(idx * 13 + 3);
-        const u2 = seededUnit(idx * 13 + 7);
-        const u3 = seededUnit(idx * 13 + 11);
-        const u4 = seededUnit(idx * 13 + 17);
-        const flake = doc.createElement("span");
-        flake.className = `ekdp-cfx-flake ${p.cls}`;
-        const dur = (p.minDur + u2 * (p.maxDur - p.minDur)).toFixed(2);
-        const swayA = Math.round((u4 - 0.5) * 2 * p.amp);
-        const swayB = Math.round((0.5 - u1) * 1.6 * p.amp);
-        const drift = Math.round((u3 - 0.5) * 1.4 * p.amp);
-        setCssVar(flake, "--cfx-x", `${(u1 * 94 + 3).toFixed(1)}%`);
-        setCssVar(flake, "--cfx-s", `${(p.minSize + u4 * (p.maxSize - p.minSize)).toFixed(1)}px`);
-        setCssVar(flake, "--cfx-d", `${dur}s`);
-        setCssVar(flake, "--cfx-delay", `${(-u3 * Number(dur)).toFixed(2)}s`);
-        setCssVar(flake, "--cfx-sway-a", `${swayA}px`);
-        setCssVar(flake, "--cfx-sway-b", `${swayB}px`);
-        setCssVar(flake, "--cfx-drift", `${drift}px`);
-        setCssVar(flake, "--cfx-o", (p.minOp + u4 * (p.maxOp - p.minOp)).toFixed(2));
-        container.append(flake);
-      }
-    }
-  }
+  const doc = docProvider();
+  const stopMotion = doc ? watchMotionPreference(() => sync(activeEffect)) : () => {
+  };
   function remove() {
-    if (fxEl) {
-      fxEl.remove?.();
-      fxEl = null;
-    }
-    mountedHost = null;
+    fxEl?.remove?.();
+    fxEl = null;
     activeEffect = "none";
-    const doc = docProvider();
-    if (doc?.querySelectorAll) {
-      try {
-        for (const stale of doc.querySelectorAll("[data-ekdp-composer-fx]")) stale.remove?.();
-      } catch {
-      }
-    }
+    for (const stale of doc?.querySelectorAll?.("[data-ekdp-composer-fx]") || []) stale.remove?.();
   }
   function sync(effect) {
-    const doc = docProvider();
-    if (!doc?.body || effect !== "snow") {
+    const currentDoc = docProvider();
+    if (!currentDoc?.body || effect !== "snow") {
       remove();
       return;
     }
-    const hit = safeQueryFirst(doc, COMPOSER_FX_SELECTORS);
-    const host = hit?.element;
-    if (!host) return;
-    const paused = Boolean(doc.hidden || prefersReducedMotion());
-    if (fxEl && fxEl.isConnected && mountedHost === host && activeEffect === effect) {
-      fxEl.dataset.paused = paused ? "1" : "0";
+    if (!safeQueryFirst(currentDoc, COMPOSER_FX_SELECTORS)?.element) {
+      remove();
+      return;
+    }
+    const paused = !shouldAnimate(docProvider) || prefersReducedMotion();
+    if (fxEl?.isConnected && activeEffect === effect) {
+      setLayerPaused(fxEl, paused);
       return;
     }
     remove();
-    const layer = el(doc, "div", { "data-ekdp-composer-fx": "snow", "aria-hidden": "true" });
-    layer.dataset.paused = paused ? "1" : "0";
-    buildSnowFlakes(layer, doc);
-    if (host.firstChild) host.insertBefore(layer, host.firstChild);
-    else host.append(layer);
+    const layer = el(currentDoc, "div", {
+      "data-ekdp-composer-fx": "snow",
+      "data-ekdp-managed": "1",
+      "aria-hidden": "true"
+    });
+    const flakes = [
+      [-0.18, 0.92, 10.8],
+      [0.12, 0.62, 9.4],
+      [0.42, 0.78, 11.6],
+      [-0.08, 0.42, 8.2],
+      [0.28, 0.55, 7.4],
+      [0.62, 0.7, 10.2],
+      [0.05, 0.25, 6.8],
+      [0.48, 0.34, 7.8]
+    ];
+    for (let index = 0; index < flakes.length; index += 1) {
+      const [drift, size, duration] = flakes[index];
+      const flake = el(currentDoc, "span", { class: `ekdp-cfx-flake is-${index < 3 ? "far" : index < 6 ? "mid" : "near"}` });
+      setCssVar(flake, "--cfx-x", `${8 + index * 12}%`);
+      setCssVar(flake, "--cfx-s", `${size}px`);
+      setCssVar(flake, "--cfx-d", `${duration}s`);
+      setCssVar(flake, "--cfx-delay", `${(-index * 1.37).toFixed(2)}s`);
+      setCssVar(flake, "--cfx-drift", `${Math.round(drift * 80)}px`);
+      setCssVar(flake, "--cfx-sway-a", `${index % 2 ? 7 : -7}px`);
+      setCssVar(flake, "--cfx-sway-b", `${index % 2 ? -5 : 5}px`);
+      setCssVar(flake, "--cfx-o", (0.28 + index % 3 * 0.16).toFixed(2));
+      layer.append(flake);
+    }
+    currentDoc.body.append(layer);
     fxEl = layer;
-    mountedHost = host;
     activeEffect = effect;
+    setLayerPaused(fxEl, paused);
   }
-  return { sync, remove };
+  return { sync, remove() {
+    stopMotion();
+    remove();
+  } };
 }
 function createBackdropManager(docProvider = () => globalThis.document) {
   let backdropEl = null;
+  function remove() {
+    backdropEl?.remove?.();
+    backdropEl = null;
+    for (const stale of docProvider()?.querySelectorAll?.('[data-ekdp-skin-backdrop="1"]') || []) stale.remove?.();
+  }
   function sync(active) {
     const doc = docProvider();
-    if (!doc?.body) return;
-    if (!active) {
+    if (!doc?.body || !active) {
       remove();
       return;
     }
-    if (backdropEl && backdropEl.isConnected && backdropEl.parentNode === doc.body) {
-      return;
-    }
+    if (backdropEl?.isConnected && backdropEl.parentNode === doc.body) return;
     remove();
-    const root = el(
+    backdropEl = el(
       doc,
       "div",
-      { "data-ekdp-skin-backdrop": "1", "aria-hidden": "true" },
+      { "data-ekdp-skin-backdrop": "1", "data-ekdp-managed": "1", "aria-hidden": "true" },
       el(doc, "div", { "data-ekdp-skin-backdrop-media": "1" }),
       el(doc, "div", { "data-ekdp-skin-backdrop-scrim": "1" })
     );
-    if (doc.body.firstChild) {
-      doc.body.insertBefore(root, doc.body.firstChild);
-    } else {
-      doc.body.append(root);
-    }
-    backdropEl = root;
-  }
-  function remove() {
-    if (backdropEl) {
-      backdropEl.remove?.();
-      backdropEl = null;
-    }
-    const doc = docProvider();
-    if (doc?.querySelectorAll) {
-      try {
-        for (const stale of doc.querySelectorAll('[data-ekdp-skin-backdrop="1"]')) {
-          stale.remove?.();
-        }
-      } catch {
-      }
-    }
+    doc.body.insertBefore(backdropEl, doc.body.firstChild || null);
   }
   return { sync, remove };
 }
 function seededUnit(seed) {
-  const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
-  return x - Math.floor(x);
+  const value = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return value - Math.floor(value);
 }
 function buildCssParticles(container, doc, effect, intensity) {
   container.replaceChildren();
-  const baseCount = effect === "stardust" ? 18 : effect === "sakura" ? 14 : 16;
-  const count = Math.max(6, Math.min(20, Math.round(baseCount * intensity / 60)));
-  const alphaScale = 0.42 + intensity / 100 * 0.48;
-  for (let i = 0; i < count; i += 1) {
-    const u1 = seededUnit(i * 7 + 1);
-    const u2 = seededUnit(i * 7 + 2);
-    const u3 = seededUnit(i * 7 + 3);
-    const u4 = seededUnit(i * 7 + 4);
-    const u5 = seededUnit(i * 7 + 5);
-    const p = doc.createElement("span");
-    p.className = `ekdp-skin-particle is-${effect}`;
-    const durationSec = effect === "stardust" ? (14 + u2 * 12).toFixed(2) : effect === "sakura" ? (11 + u2 * 10).toFixed(2) : (10 + u2 * 9).toFixed(2);
-    const driftPx = effect === "sakura" ? Math.round(-45 - u4 * 90) : Math.round((u4 - 0.5) * 70);
-    const sizePx = effect === "sakura" ? (6 + u5 * 5).toFixed(1) : effect === "snow" ? (3 + u5 * 3.5).toFixed(1) : (2.4 + u5 * 3.2).toFixed(1);
-    p.style.left = `${(u1 * 96 + 2).toFixed(2)}%`;
-    setCssVar(p, "--ekdp-p-dur", `${durationSec}s`);
-    setCssVar(p, "--ekdp-p-delay", `${(-u3 * Number(durationSec)).toFixed(2)}s`);
-    setCssVar(p, "--ekdp-p-drift", `${driftPx}px`);
-    setCssVar(p, "--ekdp-p-size", `${sizePx}px`);
-    setCssVar(p, "--ekdp-p-opacity", ((0.28 + u5 * 0.44) * alphaScale).toFixed(3));
-    container.append(p);
+  const count = Math.max(6, Math.min(12, Math.round((effect === "stardust" ? 18 : 14) * intensity / 120)));
+  for (let index = 0; index < count; index += 1) {
+    const u1 = seededUnit(index * 7 + 1);
+    const u2 = seededUnit(index * 7 + 2);
+    const u3 = seededUnit(index * 7 + 3);
+    const u4 = seededUnit(index * 7 + 4);
+    const u5 = seededUnit(index * 7 + 5);
+    const duration = effect === "sakura" ? 11 + u2 * 10 : effect === "snow" ? 10 + u2 * 9 : 14 + u2 * 12;
+    const particle = el(doc, "span", { class: `ekdp-skin-particle is-${effect}` });
+    particle.style.left = `${(u1 * 96 + 2).toFixed(2)}%`;
+    setCssVar(particle, "--ekdp-p-dur", `${duration.toFixed(2)}s`);
+    setCssVar(particle, "--ekdp-p-delay", `${(-u3 * duration).toFixed(2)}s`);
+    setCssVar(particle, "--ekdp-p-drift", `${Math.round(effect === "sakura" ? -45 - u4 * 90 : (u4 - 0.5) * 70)}px`);
+    setCssVar(particle, "--ekdp-p-size", `${(effect === "sakura" ? 6 + u5 * 5 : effect === "snow" ? 3 + u5 * 3.5 : 2.4 + u5 * 3.2).toFixed(1)}px`);
+    setCssVar(particle, "--ekdp-p-opacity", (0.28 + u5 * 0.44).toFixed(3));
+    container.append(particle);
   }
 }
 function createFloatingSkinRenderer(runtime) {
@@ -4454,8 +4467,9 @@ function createFloatingSkinRenderer(runtime) {
     if (!doc) return () => {
     };
     Object.assign(element.style, { pointerEvents: "none", position: "fixed", inset: "0" });
-    if (element.dataset) element.dataset.ekdpLayer = "ambient";
-    const styleEl = el(doc, "style", { text: floating_default });
+    element.dataset.ekdpLayer = "ambient";
+    element.dataset.ekdpManaged = "1";
+    const styleEl = el(doc, "style", { text: floating_default, "data-ekdp-managed": "1" });
     const particlesEl = el(doc, "div", { class: "ekdp-skin-particles", "data-ekdp-skin-particles": "1", "aria-hidden": "true", hidden: true });
     const overlayEl = el(doc, "div", { class: "ekdp-skin-ambient-overlay", "aria-hidden": "true", hidden: true });
     const stickerImg = el(doc, "img", { class: "ekdp-skin-sticker", alt: "", "aria-hidden": "true", hidden: true });
@@ -4464,7 +4478,7 @@ function createFloatingSkinRenderer(runtime) {
     const pillBtn = el(doc, "button", { type: "button", class: "ekdp-skin-quick-pill" }, pillDot, pillLabel);
     const menuEl = el(doc, "div", { class: "ekdp-skin-quick-menu", hidden: true });
     const quickWrap = el(doc, "div", { class: "ekdp-skin-quick-wrap", "data-ekdp-skin-quick-switcher": "1", "data-ekdp-chat-only": "1", hidden: true }, pillBtn, menuEl);
-    const host = el(doc, "div", { class: "ekdp-skin-floating" }, styleEl, particlesEl, overlayEl, stickerImg, quickWrap);
+    const host = el(doc, "div", { class: "ekdp-skin-floating", "data-ekdp-managed": "1" }, styleEl, particlesEl, overlayEl, stickerImg, quickWrap);
     element.replaceChildren(host);
     let menuOpen = false;
     let disposed = false;
@@ -4474,95 +4488,93 @@ function createFloatingSkinRenderer(runtime) {
     let resizeRaf = null;
     let resizeObserver = null;
     let panelObserver = null;
-    let observedPanels = /* @__PURE__ */ new Set();
     function closeMenu() {
       if (!menuOpen) return;
       menuOpen = false;
       menuEl.hidden = true;
-      if (element.dataset) element.dataset.ekdpLayer = "ambient";
+      element.dataset.ekdpLayer = "ambient";
     }
     function renderQuickMenu() {
       const snap = runtime.getSnapshot();
       const active = snap.effectiveSkin;
       const prefs = snap.preferences;
       const scheme = snap.scheme === "dark" ? "dark" : "light";
-      const allSkins = runtime.getAllSkins();
-      const favSet = new Set(prefs.favoriteSkinIds || []);
+      const favorites = new Set(prefs.favoriteSkinIds || []);
       const ordered = [
-        ...allSkins.filter((s) => s.id === OFFICIAL_SKIN_ID),
-        ...allSkins.filter((s) => s.id !== OFFICIAL_SKIN_ID && favSet.has(s.id)),
-        ...allSkins.filter((s) => s.id !== OFFICIAL_SKIN_ID && !favSet.has(s.id))
+        ...runtime.getAllSkins().filter((skin) => skin.id === OFFICIAL_SKIN_ID),
+        ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && favorites.has(skin.id)),
+        ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && !favorites.has(skin.id))
       ].slice(0, 12);
       const list = el(doc, "div", { class: "ekdp-skin-quick-list" });
       for (const skin of ordered) {
-        const tagText = skin.id === OFFICIAL_SKIN_ID ? "原版" : skin.tier === "showcase" ? "高定" : skin.tier === "custom" ? "自建" : "轻量";
-        const btn = el(
+        const tag = skin.id === OFFICIAL_SKIN_ID ? "原版" : skin.tier === "showcase" ? "高定" : skin.tier === "custom" ? "自建" : "轻量";
+        list.append(el(
           doc,
           "button",
           {
             type: "button",
             class: "ekdp-skin-quick-item" + (skin.id === active.id ? " is-active" : ""),
-            onClick: (e) => {
-              e.stopPropagation();
+            onClick: (event) => {
+              event.stopPropagation();
               void runtime.selectSkin(skin.id);
               closeMenu();
             }
           },
           el(doc, "span", { class: "ekdp-skin-quick-swatch", style: { background: skin.palette?.[scheme]?.accent || "#1783ff" } }),
           el(doc, "span", { class: "ekdp-skin-quick-item__name", text: skin.name }),
-          el(doc, "span", { class: "ekdp-skin-quick-item__tag", text: tagText })
-        );
-        list.append(btn);
+          el(doc, "span", { class: "ekdp-skin-quick-item__tag", text: tag })
+        ));
       }
-      const head = el(
-        doc,
-        "div",
-        { class: "ekdp-skin-quick-menu__head" },
-        el(doc, "span", { text: "快捷换肤" }),
-        el(doc, "button", { type: "button", class: "ekdp-skin-quick-close", text: "收起", onClick: (e) => {
-          e.stopPropagation();
-          closeMenu();
-        } })
+      menuEl.replaceChildren(
+        el(
+          doc,
+          "div",
+          { class: "ekdp-skin-quick-menu__head" },
+          el(doc, "span", { text: "快捷换肤" }),
+          el(doc, "button", { type: "button", class: "ekdp-skin-quick-close", text: "收起", onClick: (event) => {
+            event.stopPropagation();
+            closeMenu();
+          } })
+        ),
+        list,
+        el(
+          doc,
+          "div",
+          { class: "ekdp-skin-quick-foot" },
+          el(doc, "button", { type: "button", text: "打开皮肤中心", onClick: (event) => {
+            event.stopPropagation();
+            closeMenu();
+            runtime.openStudio("gallery");
+          } }),
+          el(doc, "button", { type: "button", text: prefs.quickSwitcherCollapsed ? "展开胶囊" : "收成圆点", onClick: (event) => {
+            event.stopPropagation();
+            closeMenu();
+            void runtime.updatePreferences({ quickSwitcherCollapsed: !prefs.quickSwitcherCollapsed });
+          } }),
+          el(doc, "button", { type: "button", text: prefs.soundMuted ? "开启提示音" : "静音", onClick: (event) => {
+            event.stopPropagation();
+            closeMenu();
+            void runtime.updatePreferences({ soundMuted: !prefs.soundMuted });
+          } }),
+          el(doc, "button", { type: "button", title: "隐藏后可随时在外观与皮肤面板一键恢复", text: "暂时隐藏", onClick: (event) => {
+            event.stopPropagation();
+            closeMenu();
+            void runtime.updatePreferences({ quickSwitcherMode: "hidden" });
+          } })
+        )
       );
-      const foot = el(
-        doc,
-        "div",
-        { class: "ekdp-skin-quick-foot" },
-        el(doc, "button", { type: "button", text: "打开皮肤中心", onClick: (e) => {
-          e.stopPropagation();
-          closeMenu();
-          runtime.openStudio("gallery");
-        } }),
-        el(doc, "button", { type: "button", text: prefs.quickSwitcherCollapsed ? "展开胶囊" : "收成圆点", onClick: (e) => {
-          e.stopPropagation();
-          closeMenu();
-          void runtime.updatePreferences({ quickSwitcherCollapsed: !prefs.quickSwitcherCollapsed });
-        } }),
-        el(doc, "button", { type: "button", text: prefs.soundMuted ? "开启提示音" : "静音", onClick: (e) => {
-          e.stopPropagation();
-          void runtime.updatePreferences({ soundMuted: !prefs.soundMuted });
-        } }),
-        el(doc, "button", { type: "button", title: "隐藏后可随时在「外观与皮肤」顶部、排版设置或插件设置页一键恢复", text: "暂时隐藏", onClick: (e) => {
-          e.stopPropagation();
-          closeMenu();
-          void runtime.updatePreferences({ quickSwitcherMode: "hidden" });
-        } })
-      );
-      menuEl.replaceChildren(head, list, foot);
     }
     function syncQuickOffset() {
+      if (disposed || !shouldAnimate(() => doc)) return;
       let rightOffsetPx = 16;
       try {
-        const winWidth = Number((doc.defaultView || globalThis).innerWidth) || 0;
-        if (winWidth > 0 && typeof doc.querySelectorAll === "function") {
-          const panels = doc.querySelectorAll(QUICK_PANEL_SELECTORS);
-          for (const panel of panels) {
-            if (typeof panel.getBoundingClientRect !== "function") continue;
-            const rect = panel.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0 && rect.right >= winWidth - 28 && rect.left > 160) {
-              const candidate = Math.round(winWidth - rect.left + 14);
-              if (candidate > rightOffsetPx && candidate < winWidth - 160) rightOffsetPx = candidate;
-            }
+        const width = Number((doc.defaultView || globalThis).innerWidth) || 0;
+        if (width > 0) {
+          for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) {
+            const rect = panel.getBoundingClientRect?.();
+            if (!rect || rect.width <= 0 || rect.height <= 0 || rect.right < width - 28 || rect.left <= 160) continue;
+            const candidate = Math.round(width - rect.left + 14);
+            if (candidate > rightOffsetPx && candidate < width - 160) rightOffsetPx = candidate;
           }
         }
       } catch {
@@ -4577,41 +4589,35 @@ function createFloatingSkinRenderer(runtime) {
       const snap = runtime.getSnapshot();
       const skin = snap.effectiveSkin;
       const prefs = snap.preferences;
-      const isOfficial = !skin || skin.id === OFFICIAL_SKIN_ID;
-      const eff = isOfficial ? "none" : skin.ambient?.effect || "none";
+      const official = !skin || skin.id === OFFICIAL_SKIN_ID;
+      const effect = official ? "none" : skin.ambient?.effect || "none";
       const intensity = skin?.ambient?.intensity ?? 50;
-      const wantsParticles = eff === "sakura" || eff === "snow" || eff === "stardust";
-      const reduced = prefersReducedMotion();
-      const paused = Boolean(doc.hidden || reduced);
-      if (eff === "scanlines" || eff === "aurora-glow") {
-        if (lastParticleKey !== "none") {
-          particlesEl.replaceChildren();
-          lastParticleKey = "none";
-        }
+      const paused = !shouldAnimate(() => doc) || prefersReducedMotion();
+      const wantsParticles = effect === "sakura" || effect === "snow" || effect === "stardust";
+      if (effect === "scanlines" || effect === "aurora-glow") {
+        particlesEl.replaceChildren();
         particlesEl.hidden = true;
-        overlayEl.setAttribute("data-effect", eff);
-        setCssVar(overlayEl, "--ekdp-ambient-alpha", (0.04 + intensity / 100 * 0.14).toFixed(3));
-        overlayEl.hidden = false;
-      } else if (wantsParticles && !reduced) {
+        lastParticleKey = "none";
+        overlayEl.setAttribute("data-effect", effect);
+        setCssVar(overlayEl, "--ekdp-ambient-alpha", (0.04 + intensity / 1400).toFixed(3));
+        setLayerPaused(overlayEl, paused);
+      } else if (wantsParticles && !prefersReducedMotion()) {
         overlayEl.hidden = true;
         const bucket = Math.max(10, Math.round(intensity / 10) * 10);
-        const nextParticleKey = `${eff}:${bucket}`;
-        if (lastParticleKey !== nextParticleKey) {
-          particlesEl.setAttribute("data-effect", eff);
-          buildCssParticles(particlesEl, doc, eff, bucket);
-          lastParticleKey = nextParticleKey;
+        const key2 = `${effect}:${bucket}`;
+        if (lastParticleKey !== key2) {
+          particlesEl.setAttribute("data-effect", effect);
+          buildCssParticles(particlesEl, doc, effect, bucket);
+          lastParticleKey = key2;
         }
-        particlesEl.dataset.paused = paused ? "1" : "0";
-        particlesEl.hidden = false;
+        setLayerPaused(particlesEl, paused);
       } else {
         overlayEl.hidden = true;
-        if (lastParticleKey !== "none") {
-          particlesEl.replaceChildren();
-          lastParticleKey = "none";
-        }
+        particlesEl.replaceChildren();
         particlesEl.hidden = true;
+        lastParticleKey = "none";
       }
-      const stickerUrl = !isOfficial && skin?.sticker?.enabled ? snap.assetUrls?.get?.("sticker") || snap.assetUrls?.get?.(skin.sticker.blobId) || "" : "";
+      const stickerUrl = !official && skin?.sticker?.enabled ? snap.assetUrls?.get?.("sticker") || snap.assetUrls?.get?.(skin.sticker.blobId) || "" : "";
       if (stickerUrl) {
         if (stickerImg.src !== stickerUrl) stickerImg.src = stickerUrl;
         stickerImg.setAttribute("data-pos", skin.sticker.position || "bottom-right");
@@ -4622,22 +4628,23 @@ function createFloatingSkinRenderer(runtime) {
       } else {
         stickerImg.hidden = true;
       }
-      const showQuick = prefs.quickSwitcherMode === "always" || prefs.quickSwitcherMode === "auto" && !isOfficial;
-      quickWrap.hidden = !showQuick;
-      if (!showQuick) {
+      quickWrap.hidden = !(prefs.quickSwitcherMode === "always" || prefs.quickSwitcherMode === "auto" && !official);
+      if (quickWrap.hidden) {
         closeMenu();
         return;
       }
-      const scheme = snap.effectiveScheme || (snap.scheme === "dark" ? "dark" : "light");
+      const scheme = snap.effectiveScheme || snap.scheme || "light";
       if (host.dataset.ekdpScheme !== scheme) host.dataset.ekdpScheme = scheme;
-      observeQuickPanels();
-      syncQuickOffset();
+      if (shouldAnimate(() => doc)) {
+        observeQuickPanels();
+        syncQuickOffset();
+      }
       const accent = skin?.palette?.[scheme]?.accent || "#1783ff";
       const skinName = skin?.name || "官方原版";
       const collapsed = Boolean(prefs.quickSwitcherCollapsed);
-      const nextPillKey = `${skin?.id || OFFICIAL_SKIN_ID}|${skinName}|${accent}|${collapsed ? "1" : "0"}`;
-      if (lastPillKey !== nextPillKey) {
-        lastPillKey = nextPillKey;
+      const key = `${skin?.id || OFFICIAL_SKIN_ID}|${skinName}|${accent}|${collapsed ? 1 : 0}`;
+      if (lastPillKey !== key) {
+        lastPillKey = key;
         pillDot.style.background = accent;
         pillLabel.hidden = collapsed;
         pillLabel.textContent = collapsed ? "" : skinName;
@@ -4646,92 +4653,104 @@ function createFloatingSkinRenderer(runtime) {
       }
       if (menuOpen) renderQuickMenu();
     }
-    pillBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
+    function observeQuickPanels() {
+      if (!resizeObserver) return;
+      for (const panel of [...resizeObserver.observed || []]) {
+        if (!panel.isConnected || !panel.matches?.(QUICK_PANEL_SELECTORS)) resizeObserver.unobserve(panel);
+      }
+      for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) resizeObserver.observe(panel);
+    }
+    const onResize = () => {
+      if (resizeRaf !== null || disposed || !shouldAnimate(() => doc)) return;
+      if (typeof globalThis.requestAnimationFrame === "function") {
+        resizeRaf = globalThis.requestAnimationFrame(() => {
+          resizeRaf = null;
+          observeQuickPanels();
+          syncQuickOffset();
+        });
+      } else {
+        resizeRaf = setTimeout(() => {
+          resizeRaf = null;
+          observeQuickPanels();
+          syncQuickOffset();
+        }, 0);
+      }
+    };
+    const onActivity = () => sync();
+    const onDocPointerDown = (event) => {
+      if (menuOpen && !quickWrap.contains?.(event.target)) closeMenu();
+    };
+    const onKeyDown = (event) => {
+      if (menuOpen && event?.key === "Escape") closeMenu();
+    };
+    const onDismissPopovers = (event) => {
+      if (menuOpen && event?.detail?.source !== "tweaks-quick-switcher") closeMenu();
+      observeQuickPanels();
+      onResize();
+    };
+    pillBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
       menuOpen = !menuOpen;
       menuEl.hidden = !menuOpen;
-      if (element.dataset) element.dataset.ekdpLayer = menuOpen ? "popover" : "ambient";
+      element.dataset.ekdpLayer = menuOpen ? "popover" : "ambient";
       if (menuOpen) {
         globalThis.dispatchEvent?.(new CustomEvent("ekd:dismiss-popovers", { detail: { source: "tweaks-quick-switcher" } }));
         renderQuickMenu();
       }
     });
-    const onDocPointerDown = (e) => {
-      if (menuOpen && !quickWrap.contains?.(e.target)) closeMenu();
-    };
-    const onKeyDown = (e) => {
-      if (menuOpen && e?.key === "Escape") closeMenu();
-    };
-    const onDismissPopovers = (e) => {
-      if (menuOpen && e?.detail?.source !== "tweaks-quick-switcher") closeMenu();
-      onResize();
-    };
-    const onVisibility = () => sync();
-    function observeQuickPanels() {
-      if (!resizeObserver) return;
-      try {
-        for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) {
-          if (!panel || observedPanels.has(panel)) continue;
-          resizeObserver.observe(panel);
-          observedPanels.add(panel);
-        }
-      } catch {
-      }
-    }
-    function observeQuickContainer() {
-      if (!panelObserver || !doc.documentElement) return;
-      try {
-        panelObserver.observe(doc.documentElement, { childList: true, subtree: true });
-      } catch {
-      }
-    }
-    const onResize = () => {
-      if (resizeRaf !== null) return;
-      if (typeof globalThis.requestAnimationFrame === "function") {
-        resizeRaf = globalThis.requestAnimationFrame(() => {
-          resizeRaf = null;
-          syncQuickOffset();
-        });
-      } else {
-        syncQuickOffset();
-      }
-    };
     doc.addEventListener?.("pointerdown", onDocPointerDown, true);
     doc.addEventListener?.("click", onDocPointerDown);
     doc.addEventListener?.("keydown", onKeyDown);
-    doc.addEventListener?.("visibilitychange", onVisibility);
+    doc.addEventListener?.("visibilitychange", onActivity);
+    doc.addEventListener?.("focusin", onActivity);
+    doc.addEventListener?.("focusout", onActivity);
+    doc.defaultView?.addEventListener?.("focus", onActivity);
+    doc.defaultView?.addEventListener?.("blur", onActivity);
     globalThis.addEventListener?.("ekd:dismiss-popovers", onDismissPopovers);
     globalThis.addEventListener?.("resize", onResize);
+    const stopMotion = watchMotionPreference(onActivity);
     const ResizeObserverClass = (doc.defaultView || globalThis).ResizeObserver;
-    if (typeof ResizeObserverClass === "function") {
-      resizeObserver = new ResizeObserverClass(onResize);
-    }
-    const MutationObserverClass = (doc.defaultView || globalThis).MutationObserver;
-    if (typeof MutationObserverClass === "function") {
-      panelObserver = new MutationObserverClass(() => {
+    if (typeof ResizeObserverClass === "function") resizeObserver = new ResizeObserverClass(onResize);
+    panelObserver = createDirectionalObserver(() => doc, {
+      target: doc.querySelector("#app") || doc.querySelector(".app") || doc.body,
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden"]
+    }, (records) => {
+      const relevant = records.some((record) => {
+        if (record.type === "attributes") return Boolean(record.target?.closest?.(QUICK_PANEL_SELECTORS));
+        return [...record.addedNodes || [], ...record.removedNodes || []].some(
+          (node) => node?.nodeType === 1 && (node.matches?.(QUICK_PANEL_SELECTORS) || node.querySelector?.(QUICK_PANEL_SELECTORS))
+        );
+      });
+      if (relevant) {
         observeQuickPanels();
         onResize();
-      });
-      observeQuickContainer();
-    }
+      }
+    });
     const unsubscribe = runtime.subscribe(sync);
     sync();
     return () => {
       disposed = true;
-      if (resizeRaf !== null && typeof globalThis.cancelAnimationFrame === "function") {
-        globalThis.cancelAnimationFrame(resizeRaf);
-        resizeRaf = null;
+      if (resizeRaf !== null) {
+        globalThis.cancelAnimationFrame?.(resizeRaf);
+        clearTimeout(resizeRaf);
       }
       unsubscribe();
+      stopMotion();
+      panelObserver?.dispose();
+      resizeObserver?.disconnect();
       doc.removeEventListener?.("pointerdown", onDocPointerDown, true);
       doc.removeEventListener?.("click", onDocPointerDown);
       doc.removeEventListener?.("keydown", onKeyDown);
-      doc.removeEventListener?.("visibilitychange", onVisibility);
+      doc.removeEventListener?.("visibilitychange", onActivity);
+      doc.removeEventListener?.("focusin", onActivity);
+      doc.removeEventListener?.("focusout", onActivity);
+      doc.defaultView?.removeEventListener?.("focus", onActivity);
+      doc.defaultView?.removeEventListener?.("blur", onActivity);
       globalThis.removeEventListener?.("ekd:dismiss-popovers", onDismissPopovers);
       globalThis.removeEventListener?.("resize", onResize);
-      resizeObserver?.disconnect();
-      panelObserver?.disconnect();
-      observedPanels.clear();
       host.remove();
     };
   };
@@ -6305,7 +6324,7 @@ function createStudioPanelRenderer(runtime) {
     const root = el(
       doc,
       "div",
-      { class: "ekds-root", "data-ekdp-skin-studio": "1" },
+      { class: "ekds-root", "data-ekdp-skin-studio": "1", "data-ekdp-managed": "1" },
       styleEl,
       header,
       toastEl,
@@ -6366,19 +6385,19 @@ var COMMAND_RESET = "kimicode-plus.tweaks.reset";
 var COMMAND_CYCLE = "kimicode-plus.tweaks.cycle";
 var COMMAND_TOGGLE_SWITCHER = "kimicode-plus.tweaks.toggle-switcher";
 var PALETTE_ICON_PATH = "M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2a1.8 1.8 0 0 1 1.3-3h2.1A5.3 5.3 0 0 0 22 10.7C22 5.9 17.5 2 12 2zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z";
-var TIDY_OBSERVER_DELAY_MS = 120;
 var ANCHOR_OBSERVER_DELAY_MS = 180;
-var PLUGIN_OWNED_SELECTOR = '[data-ekdp-skin-studio="1"], [data-ekdp-skin-backdrop="1"], [data-ekdp-composer-fx], #ekdp-floating-layer, .ekdp-slot-floating';
 var STREAMING_CONTENT_SELECTOR = ".chat-messages, .msg-list, .message-list, .turns, .turn-list, .a-msg, .u-turn, .u-bub, .q-bub, pre, code";
-function isHeaderRecord(records, observedParent, observedHeader) {
-  if (!records || records.length === 0) return true;
-  if (!observedParent) return true;
-  const allParentOnly = records.every((record) => {
-    if (record.target !== observedParent) return false;
-    const touched = [...record.addedNodes || [], ...record.removedNodes || []];
-    return !touched.some((node) => node === observedHeader || node?.matches?.(".ch"));
-  });
-  return !allParentOnly;
+function shouldIgnoreAnchorRecords(records, route = "chat") {
+  if (!records?.length) return true;
+  for (const record of records) {
+    const target = record?.target;
+    if (!target || target.nodeType !== 1) continue;
+    if (typeof target.closest !== "function") return false;
+    if (target.closest("[data-ekdp-managed]")) continue;
+    if (route === "chat" && target.closest(STREAMING_CONTENT_SELECTOR)) continue;
+    return false;
+  }
+  return true;
 }
 function getSkinBlobKey(skin) {
   if (!skin || skin.id === OFFICIAL_SKIN_ID) return "";
@@ -6387,16 +6406,13 @@ function getSkinBlobKey(skin) {
 }
 async function activateTweaks(ctx) {
   let disposed = false;
-  let tidyObserver = null;
-  let observedHeader = null;
-  let observedParent = null;
-  let observedMountRoot = null;
-  let tidyTimer = null;
   let anchorObserver = null;
   let anchorTimer = null;
+  let anchorTarget = null;
+  let sidebarTidyDispose = null;
+  let sidebarTidyEnabled = false;
   let hotVarRafId = null;
   let pendingHotVars = null;
-  let pendingVisibilityCheck = false;
   let storageReloadQueued = false;
   let config = { ...DEFAULT_CONFIG };
   let activeSkinId = OFFICIAL_SKIN_ID;
@@ -6446,6 +6462,17 @@ async function activateTweaks(ctx) {
     if (skin.appearance === "dark") return "dark";
     return hostScheme;
   }
+  function broadcastSkinState() {
+    const active = disposed ? { id: OFFICIAL_SKIN_ID, name: "官方原版" } : getEffectiveSkin();
+    globalThis.dispatchEvent?.(new CustomEvent(SKIN_STATE_EVENT, {
+      detail: {
+        skinId: active.id,
+        skinName: active.name,
+        isPreview: disposed ? false : Boolean(previewSkin),
+        quickSwitcherMode: disposed ? "auto" : preferences.quickSwitcherMode
+      }
+    }));
+  }
   function notifySubscribers() {
     for (const listener of [...subscribers]) {
       try {
@@ -6453,17 +6480,7 @@ async function activateTweaks(ctx) {
       } catch {
       }
     }
-    const active = getEffectiveSkin();
-    globalThis.dispatchEvent?.(
-      new CustomEvent(SKIN_STATE_EVENT, {
-        detail: {
-          skinId: active.id,
-          skinName: active.name,
-          isPreview: Boolean(previewSkin),
-          quickSwitcherMode: preferences.quickSwitcherMode
-        }
-      })
-    );
+    broadcastSkinState();
   }
   function getEffectiveSkin() {
     if (previewSkin) return previewSkin;
@@ -6499,19 +6516,18 @@ async function activateTweaks(ctx) {
       flush();
     }
   }
-  function stopTidyObserver() {
-    if (tidyTimer) {
-      clearTimeout(tidyTimer);
-      tidyTimer = null;
+  function syncSidebarTidy() {
+    const enabled = !disposed && config.sidebarTidy;
+    if (enabled === sidebarTidyEnabled) return;
+    sidebarTidyEnabled = enabled;
+    sidebarTidyDispose?.();
+    sidebarTidyDispose = null;
+    if (!enabled) return;
+    try {
+      const service = globalThis[/* @__PURE__ */ Symbol.for("ekdp.sidebar-tidy.v1")];
+      sidebarTidyDispose = service?.sync?.("tweaks", true) || null;
+    } catch {
     }
-    if (tidyObserver) {
-      tidyObserver.disconnect();
-      tidyObserver = null;
-    }
-    observedHeader = null;
-    observedParent = null;
-    observedMountRoot = null;
-    pendingVisibilityCheck = false;
   }
   function stopAnchorObserver() {
     if (anchorTimer) {
@@ -6519,133 +6535,10 @@ async function activateTweaks(ctx) {
       anchorTimer = null;
     }
     if (anchorObserver) {
-      anchorObserver.disconnect();
+      anchorObserver.dispose?.();
       anchorObserver = null;
     }
-  }
-  function syncSidebarTidy() {
-    const doc = getDoc();
-    if (disposed || !doc?.documentElement) return;
-    if (!config.sidebarTidy) {
-      pendingVisibilityCheck = false;
-      setTweaksSidebarTidyState(doc, false);
-      return;
-    }
-    if (isDocumentHidden(doc)) {
-      pendingVisibilityCheck = true;
-      return;
-    }
-    pendingVisibilityCheck = false;
-    setTweaksSidebarTidyState(doc, tidyHeaderSafe(doc));
-  }
-  function createTidyObserver() {
-    if (typeof MutationObserver !== "function") return null;
-    return new MutationObserver((records) => {
-      if (disposed || !config.sidebarTidy) {
-        stopTidyObserver();
-        return;
-      }
-      const doc = getDoc();
-      if (isDocumentHidden(doc)) {
-        pendingVisibilityCheck = true;
-        return;
-      }
-      if (observedMountRoot) {
-        if (!safeQuery(doc, "aside.side .ch") && !safeQuery(doc, "aside.side")) return;
-        syncSidebarTidy();
-        rebindTidyObserverTarget();
-        return;
-      }
-      if (!observedHeader && observedParent && safeQuery(doc, "aside.side .ch")) {
-        syncSidebarTidy();
-        rebindTidyObserverTarget();
-        return;
-      }
-      if (!isHeaderRecord(records, observedParent, observedHeader)) return;
-      scheduleTidyCheck();
-    });
-  }
-  function rebindTidyObserverTarget() {
-    const doc = getDoc();
-    if (disposed || !config.sidebarTidy || !doc?.documentElement || typeof MutationObserver !== "function") return;
-    const nextHeader = safeQuery(doc, "aside.side .ch");
-    const candidateParent = nextHeader?.parentElement || safeQuery(doc, "aside.side");
-    const nextParent = candidateParent && candidateParent !== doc.body && candidateParent !== doc.documentElement ? candidateParent : null;
-    const nextMountRoot = !nextHeader && !nextParent ? doc.body || doc.documentElement : null;
-    if (tidyObserver && observedHeader === nextHeader && observedParent === nextParent && observedMountRoot === nextMountRoot && (!observedHeader || observedHeader.isConnected) && (!observedParent || observedParent.isConnected) && (!observedMountRoot || observedMountRoot.isConnected !== false)) {
-      return;
-    }
-    if (tidyObserver) {
-      tidyObserver.disconnect();
-      tidyObserver = null;
-    }
-    observedHeader = nextHeader;
-    observedParent = nextParent;
-    observedMountRoot = nextMountRoot;
-    tidyObserver = createTidyObserver();
-    if (!tidyObserver) return;
-    if (observedMountRoot) {
-      tidyObserver.observe(observedMountRoot, { childList: true, subtree: true });
-      return;
-    }
-    if (observedParent) {
-      tidyObserver.observe(observedParent, observedHeader ? { childList: true } : { childList: true, subtree: true });
-    }
-    if (observedHeader) {
-      tidyObserver.observe(observedHeader, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["class", "style", "hidden", "aria-hidden"]
-      });
-    }
-  }
-  function scheduleTidyCheck() {
-    const doc = getDoc();
-    if (disposed || !config.sidebarTidy) return;
-    if (isDocumentHidden(doc)) {
-      pendingVisibilityCheck = true;
-      if (tidyTimer) {
-        clearTimeout(tidyTimer);
-        tidyTimer = null;
-      }
-      return;
-    }
-    if (tidyTimer) return;
-    tidyTimer = setTimeout(() => {
-      tidyTimer = null;
-      if (disposed || !config.sidebarTidy) return;
-      if (isDocumentHidden(getDoc())) {
-        pendingVisibilityCheck = true;
-        return;
-      }
-      syncSidebarTidy();
-      rebindTidyObserverTarget();
-    }, TIDY_OBSERVER_DELAY_MS);
-  }
-  function syncTidyObserver() {
-    const doc = getDoc();
-    if (disposed || !doc?.documentElement) return;
-    if (!config.sidebarTidy) {
-      stopTidyObserver();
-      setTweaksSidebarTidyState(doc, false);
-      return;
-    }
-    syncSidebarTidy();
-    rebindTidyObserverTarget();
-  }
-  function shouldIgnoreAnchorRecords(records) {
-    if (!Array.isArray(records) || records.length === 0) return true;
-    const inChat = anchorReport.route === "chat";
-    for (let i = 0; i < records.length; i += 1) {
-      const target = records[i]?.target;
-      if (!target || target.nodeType !== 1) continue;
-      if (typeof target.closest !== "function") return false;
-      if (target.closest(PLUGIN_OWNED_SELECTOR)) continue;
-      if (inChat && target.closest(STREAMING_CONTENT_SELECTOR)) continue;
-      return false;
-    }
-    return true;
+    anchorTarget = null;
   }
   function syncAnchorObserver(skinActive, composerEffect = "none") {
     const doc = getDoc();
@@ -6656,30 +6549,24 @@ async function activateTweaks(ctx) {
       anchorReport = { route: "chat", regions: [] };
       return;
     }
-    if (skinActive) {
-      anchorReport = syncSemanticAnchors(doc, { enabled: true });
-    }
-    if (!anchorObserver && typeof MutationObserver === "function") {
-      const targetRoot = safeQuery(doc, "#app") || safeQuery(doc, ".app") || doc.body;
-      if (!targetRoot) return;
-      anchorObserver = new MutationObserver((records) => {
-        if (disposed || isDocumentHidden(getDoc())) return;
-        if (shouldIgnoreAnchorRecords(records)) return;
-        if (anchorTimer) return;
-        anchorTimer = setTimeout(() => {
-          anchorTimer = null;
-          if (disposed) return;
-          const eff = getEffectiveSkin();
-          if (eff.id !== OFFICIAL_SKIN_ID) {
-            anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
-          }
-          if (preferences.composerEffect !== "none") {
-            composerFxManager.sync(preferences.composerEffect);
-          }
-        }, ANCHOR_OBSERVER_DELAY_MS);
-      });
-      anchorObserver.observe(targetRoot, { childList: true, subtree: true });
-    }
+    if (skinActive) anchorReport = syncSemanticAnchors(doc, { enabled: true });
+    const target = safeQuery(doc, "#app") || safeQuery(doc, ".app") || doc.body;
+    if (!target || anchorObserver && anchorTarget === target) return;
+    stopAnchorObserver();
+    anchorTarget = target;
+    anchorObserver = createDirectionalObserver(() => getDoc(), {
+      target,
+      childList: true,
+      subtree: true
+    }, (records) => {
+      if (disposed || !isVisibleDocument(getDoc) || shouldIgnoreAnchorRecords(records, anchorReport.route) || anchorTimer) return;
+      anchorTimer = setTimeout(() => {
+        anchorTimer = null;
+        if (disposed) return;
+        if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
+        if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect);
+      }, ANCHOR_OBSERVER_DELAY_MS);
+    });
   }
   function stopSessionSoundWatcher() {
     if (sessionWatchStop) {
@@ -6783,7 +6670,7 @@ async function activateTweaks(ctx) {
     applySkinHotVars(doc, result.skinActive ? result.hotVars : null);
     backdropManager.sync(result.wallpaperActive);
     composerFxManager.sync(result.composerEffect);
-    syncTidyObserver();
+    syncSidebarTidy();
     syncAnchorObserver(result.skinActive, result.composerEffect);
     syncSessionSoundWatcher();
     if (skinPolarityChanged || cssChanged && result.skinActive) {
@@ -6865,32 +6752,25 @@ async function activateTweaks(ctx) {
       void reloadFromStorage();
     });
   }
-  function onVisibilityChange() {
-    if (disposed) return;
-    const doc = getDoc();
-    if (isDocumentHidden(doc)) {
-      if (tidyTimer) {
-        clearTimeout(tidyTimer);
-        tidyTimer = null;
-      }
-      if (config.sidebarTidy) pendingVisibilityCheck = true;
-      if (preferences.composerEffect !== "none") {
-        composerFxManager.sync(preferences.composerEffect);
+  function updateWindowActivity() {
+    const active = shouldAnimate(getDoc) && !prefersReducedMotion();
+    const root = getDoc()?.documentElement;
+    if (active) root?.setAttribute?.("data-ekdp-window-active", "1");
+    else root?.removeAttribute?.("data-ekdp-window-active");
+    if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect);
+    if (!active) {
+      if (anchorTimer) {
+        clearTimeout(anchorTimer);
+        anchorTimer = null;
       }
       return;
     }
-    if (config.sidebarTidy && (pendingVisibilityCheck || !observedHeader?.isConnected)) {
-      pendingVisibilityCheck = false;
-      syncSidebarTidy();
-      rebindTidyObserverTarget();
-    }
-    const eff = getEffectiveSkin();
-    if (eff.id !== OFFICIAL_SKIN_ID) {
-      anchorReport = syncSemanticAnchors(doc, { enabled: true });
-    }
-    if (preferences.composerEffect !== "none") {
-      composerFxManager.sync(preferences.composerEffect);
-    }
+    if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
+  }
+  function onVisibilityChange() {
+    if (disposed) return;
+    updateWindowActivity();
+    if (config.sidebarTidy) syncSidebarTidy();
   }
   const runtime = {
     getSnapshot() {
@@ -7089,7 +6969,9 @@ async function activateTweaks(ctx) {
     if (disposed) return;
     disposed = true;
     cancelHotVarRaf();
-    stopTidyObserver();
+    sidebarTidyDispose?.();
+    sidebarTidyDispose = null;
+    sidebarTidyEnabled = false;
     stopAnchorObserver();
     stopSessionSoundWatcher();
     for (const d of disposables) {
@@ -7112,7 +6994,9 @@ async function activateTweaks(ctx) {
     globalThis.removeEventListener?.(UPDATED_EVENT, onTweaksUpdated);
     globalThis.removeEventListener?.("storage", onWindowStorage);
     getDoc()?.removeEventListener?.("visibilitychange", onVisibilityChange);
-    setTweaksSidebarTidyState(getDoc(), false);
+    getDoc()?.defaultView?.removeEventListener?.("focus", updateWindowActivity);
+    getDoc()?.defaultView?.removeEventListener?.("blur", updateWindowActivity);
+    getDoc()?.documentElement?.removeAttribute?.("data-ekdp-window-active");
     clearSkinHotVars(getDoc());
     clearSemanticAnchors(getDoc());
     syncSkinRootAttributes(getDoc(), { active: false, composerEffect: "none" });
@@ -7123,6 +7007,7 @@ async function activateTweaks(ctx) {
     blobAssets.dispose();
     soundEngine.dispose();
     subscribers.clear();
+    broadcastSkinState();
   }
   ctx?.onDispose?.(dispose);
   if (disposed) return { status: "disposed", dispose };
@@ -7136,6 +7021,9 @@ async function activateTweaks(ctx) {
   globalThis.addEventListener?.(UPDATED_EVENT, onTweaksUpdated);
   globalThis.addEventListener?.("storage", onWindowStorage);
   getDoc()?.addEventListener?.("visibilitychange", onVisibilityChange);
+  getDoc()?.defaultView?.addEventListener?.("focus", updateWindowActivity);
+  getDoc()?.defaultView?.addEventListener?.("blur", updateWindowActivity);
+  updateWindowActivity();
   await reloadFromStorage();
   if (disposed) return { status: "disposed", dispose };
   if (ctx?.rightPanel?.mount) {
@@ -7350,6 +7238,7 @@ function renderTweaksSettings(ctx, element) {
   const root = doc.createElement("section");
   root.className = "ekdp-p-card ekdp-p-col ekdp-tweaks-preview";
   root.setAttribute("data-ekdp-tweaks-preview-root", "1");
+  root.setAttribute("data-ekdp-managed", "1");
   const styleEl = doc.createElement("style");
   styleEl.setAttribute(PREVIEW_STYLE_ATTR, "1");
   styleEl.textContent = preview_default;
@@ -7910,6 +7799,7 @@ export {
   configsEqual,
   contrastRatio,
   crc32,
+  createDirectionalObserver,
   createHostStyleManager,
   decodeSkinShareCode,
   derivePaletteFromSeeds,
@@ -7929,7 +7819,6 @@ export {
   hexToRgba,
   inspectHexInput,
   isDefaultConfig,
-  isDocumentHidden,
   isLightColor,
   isNormalizedSkin,
   isRelevantStorageEvent,
@@ -7946,6 +7835,7 @@ export {
   readConfigFromStorage,
   readSidebarTidyOwners,
   readSkinStateFromStorage,
+  recordIsManaged,
   relativeLuminance,
   renderTweaksSettings as renderSettings,
   resetAnchorProbeStats,
@@ -7955,9 +7845,7 @@ export {
   sanitizeHex,
   sanitizeSkinId,
   serializeSkinForExport,
-  setTweaksSidebarTidyState,
   shiftHexLightness,
   syncSemanticAnchors,
-  syncSkinRootAttributes,
-  tidyHeaderSafe
+  syncSkinRootAttributes
 };

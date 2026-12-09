@@ -17,8 +17,8 @@
 
 - 能力为 `ui:settings`、`ui:entry`、`ui:right-panel`、`ui:floating`、`sessions:read`、`storage`、`storage:blob`、`commands`。
 - 完整保留原有 10 个布局/排版微调键，另将皮肤元状态原子存于 `skin.state`，每套自定义皮肤按 `skin.pack.<id>` 分键持久化（严格低于 32 KiB 单键上限），图片与音频素材存于 `storage:blob`。
-- 宿主样式写入 `document.head` 的 `style[data-ekdp-tweaks="1"]`（冷路径结构样式表记忆化缓存 + 热路径根元素 `--ekds-*` CSS 变量 `rAF` 更新），默认 `official` 皮肤 + 默认微调时输出空串且不注入任何 DOM 节点或属性；非官方皮肤激活时挂载带引用缓存的语义锚点（`data-ekds-region` / `data-ekds-route`，流式输出首行过滤零扫描）、可选壁纸底图节点（`[data-ekdp-skin-backdrop="1"]`）与纯 CSS GPU 粒子悬浮层（`z-index: 9010`，位于桌面宠物 `9020` 下方，零 `<canvas>` 且滚动容器禁 `backdrop-filter`）。
-- 侧栏整理与 Monitor 通过 `document.documentElement` 的 `ksb-sidebar-tidy` 类和 `data-ekdp-sidebar-tidy-owners` 维持共享所有权。
+- 宿主样式写入 `document.head` 的 `style[data-ekdp-tweaks="1"]`（冷路径结构样式表记忆化缓存 + 热路径根元素 `--ekds-*` CSS 变量 `rAF` 更新），默认 `official` 皮肤 + 默认微调时输出空串且不注入任何 DOM 节点或属性；非官方皮肤激活时挂载带引用缓存的语义锚点（`data-ekds-region` / `data-ekds-route`，流式输出首行过滤零扫描）、可选壁纸底图节点（`[data-ekdp-skin-backdrop="1"]`）与有界纯 CSS 粒子悬浮层（`z-index: 9010`，位于桌面宠物 `9020` 下方，零 `<canvas>`）。非官方皮肤会关闭官方 vibrancy 表面的实时 `backdrop-filter`，不改官方 `#app` 定位。
+- 侧栏整理由宿主 `ekdp.sidebar-tidy.v1` 统一维护 `ksb-sidebar-tidy` 类和 `data-ekdp-sidebar-tidy-owners`；Tweaks 与 Monitor 分别只注册 `tweaks` / `monitor` owner。DOM 观察复用 `ekdp.dom-observer.v1`，插件自写节点统一标记 `data-ekdp-managed`。
 - 皮肤中心采用「单主舞台画廊 + 工作室 / 导入与共创 / 阅读与排版」持久化 DOM 视图，支持整页拖放生皮及 `kimi-skin-v1:`、`.kimi-skin.zip`、`codex-theme-v1:`、VS Code 颜色主题 JSON/JSONC、Base16/Base24 自动识别导入；高级自定义 CSS 经 `sanitizeCustomCss` 静态剥离 `@import`/脚本/远程 `url()` 并追加防锁死规则。
 
 ## 构建与独立验证
