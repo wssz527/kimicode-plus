@@ -40,8 +40,6 @@ func main() {
 	}
 }
 
-const restartLeaseProbeTimeout = 3 * time.Second
-
 // restartStateForCore decides how the restarted core reattaches. An installed
 // attach record is replayed exactly as recorded. A Windows launcher lease is
 // only trusted when the host it names is actually running: an expired lease must
@@ -65,37 +63,25 @@ func restartStateForCore(dataDir string, port int, hostProfile string, allowDail
 		state.ReattachDaily = state.ReattachDaily || last["daily"] == true
 		return state
 	}
-	if !liveWindowsLauncherLease(dataDir, lease) {
+	if !desktop.WindowsLauncherLeaseAlive(dataDir) {
 		return state
 	}
 	// A live, matching lease means the launcher still owns the host. Daily
 	// consent is only widened when this run was explicitly allowed to touch the
-	// client the user is actually using.
+	// client the user is actually using. WindowsLauncherLeaseAlive runs only
+	// the native lease probe (PID, start time, executable, debugging port) and
+	// never the full status discovery, whose PowerShell debug-port audit would
+	// otherwise be cut off by this restart probe's budget; the audit itself
+	// runs on every real attach.
 	state.Reattach = true
-	state.ReattachDaily = last["daily"] == true || (hostProfile == "" && allowDaily)
+	state.ReattachDaily = desktop.WindowsRecordedDailyConsent(last) || (hostProfile == "" && allowDaily)
 	return state
 }
 
-// liveWindowsLauncherLease confirms the lease still describes the running host:
-// same PID, same loopback debugging port and not a debug instance.
-func liveWindowsLauncherLease(dataDir string, lease *desktop.WindowsLauncherState) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), restartLeaseProbeTimeout)
-	defer cancel()
-	discovered, err := desktop.DiscoverHostWithDataDir(ctx, "", dataDir)
-	if err != nil || discovered == nil {
-		return false
-	}
-	running, _ := discovered["running"].(bool)
-	pid, _ := discovered["pid"].(int)
-	if !running || pid != lease.PID {
-		return false
-	}
-	port, _ := discovered["debugPort"].(int)
-	if port != lease.DebugPort {
-		return false
-	}
-	debug, _ := discovered["debugInstance"].(bool)
-	return !debug
+// effectiveCommandKimiHome delegates to the shared launcher default so the
+// attach, launch and core entries can never drift apart.
+func effectiveCommandKimiHome(explicit, profile string, allowDaily bool) string {
+	return desktop.EffectiveKimiHomeDefault(explicit, profile, allowDaily)
 }
 
 // newHTTPServer keeps the process-wide budgets in one place. WriteTimeout is
@@ -139,14 +125,7 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 	if *hostProfile != "" && *kimiHome == "" {
 		return fmt.Errorf("--host-profile requires --kimi-home")
 	}
-	effectiveKimiHome := *kimiHome
-	if effectiveKimiHome == "" && *hostProfile == "" && *allowDaily {
-		if envHome := os.Getenv("KIMI_CODE_HOME"); envHome != "" {
-			effectiveKimiHome = envHome
-		} else if userHome, homeErr := os.UserHomeDir(); homeErr == nil && userHome != "" {
-			effectiveKimiHome = filepath.Join(userHome, ".kimi-code")
-		}
-	}
+	effectiveKimiHome := effectiveCommandKimiHome(*kimiHome, *hostProfile, *allowDaily)
 	if *dir == "" {
 		defaultDir, err := platform.DefaultDataDir()
 		if err != nil {

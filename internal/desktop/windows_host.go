@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -42,14 +44,162 @@ var (
 	ErrWindowsDebugInstance = errors.New("检测到非本启动器拉起的调试或测试实例，增强不会自动接入")
 )
 
+type windowsDiscoverPayload struct {
+	SID       string               `json:"sid"`
+	SessionID int                  `json:"sessionId"`
+	Processes []WindowsProcessInfo `json:"processes"`
+}
+
+var windowsFastDiscovery = func(context.Context, string, windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+	return windowsDiscoverPayload{}, os.ErrNotExist
+}
+
+var windowsSlowDiscovery = func(context.Context) (windowsDiscoverPayload, error) {
+	return windowsDiscoverPayload{}, ErrUnsupportedPlatform
+}
+
+// windowsDiscoveryIntent tells the discovery layer what the caller needs. A
+// verified lease probe can only return the leased daily instance, so callers
+// that must see every Kimi Code process (isolated profiles, empty selections,
+// ambiguity checks) request the full enumeration instead.
+type windowsDiscoveryIntent int
+
+const (
+	windowsDiscoverLeased windowsDiscoveryIntent = iota
+	windowsDiscoverFull
+)
+
+var (
+	// ErrWindowsHostElevated 等四类哨兵跨越平台文件共享：原生发现的诊断
+	// 必须能穿透 windowsDiscoverWithFastPath 的慢路径回退，并在纯逻辑选择
+	// 层给出可判定的错误。
+	ErrWindowsHostElevated              = errors.New("Windows 宿主进程以管理员身份运行，而增强核心未提权")
+	ErrWindowsHostSessionMismatch       = errors.New("Windows 宿主进程位于其他桌面会话")
+	ErrWindowsHostCommandLineUnreadable = errors.New("Windows 宿主进程命令行不可读")
+	ErrWindowsHostAccessDenied          = errors.New("Windows 宿主进程访问被拒绝")
+)
+
+// windowsProcessSession resolves a pid's terminal-services session. The
+// Windows platform file registers the real ProcessIdToSessionId; resolution
+// failures keep an entry inspectable (the process may just have exited).
+var windowsProcessSession = func(pid uint32) (uint32, error) {
+	return 0, errors.New("Windows 会话解析仅在 Windows 上可用")
+}
+
+// windowsEntrySessionMatches reports whether a Toolhelp entry belongs to the
+// caller's session. The snapshot is system-wide, and ProcessIdToSessionId
+// needs PROCESS_QUERY_INFORMATION on the target: resolution fails exactly for
+// processes this user has no query rights on (another user's instance), so the
+// filter is fail-closed like desktopProcesses and windowsHostCandidates — such
+// entries are dropped before counting and their access-denied diagnostics
+// never surface as this user's discovery failure. Same-user hosts resolve
+// successfully (the owner keeps query rights even when elevated); their
+// unreadable command lines still reach the user through the PowerShell slow
+// path and the ErrWindowsHostCommandLineUnreadable sentinel.
+func windowsEntrySessionMatches(entryPID uint32, currentSession uint32) bool {
+	entrySession, err := windowsProcessSession(entryPID)
+	return err == nil && entrySession == currentSession
+}
+
+// windowsElevationRejected reports whether the host's elevation blocks attach:
+// only a host running above the core's integrity level is rejected (the core
+// could not read its command line); an elevated core attaching a normal host
+// is allowed.
+func windowsElevationRejected(hostElevated, coreElevated bool) bool {
+	return hostElevated && !coreElevated
+}
+
+func windowsDiscoveryDiagnostic(err error) bool {
+	return errors.Is(err, ErrWindowsHostElevated) ||
+		errors.Is(err, ErrWindowsHostSessionMismatch) ||
+		errors.Is(err, ErrWindowsHostCommandLineUnreadable) ||
+		errors.Is(err, ErrWindowsHostAccessDenied)
+}
+
+func windowsDiscoverWithFastPath(ctx context.Context, dataDir string, intent windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+	payload, fastErr := windowsFastDiscovery(ctx, dataDir, intent)
+	if fastErr == nil {
+		return payload, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return windowsDiscoverPayload{}, ctxErr
+	}
+	slowPayload, slowErr := windowsSlowDiscovery(ctx)
+	// 慢路径同样 0 命中或失败时，快路径收集的显式诊断（提权/会话/命令行
+	// 不可读/拒绝访问）不能被吞掉，否则用户只会看到“找到 0 个”。
+	if (slowErr != nil || len(slowPayload.Processes) == 0) && windowsDiscoveryDiagnostic(fastErr) {
+		return windowsDiscoverPayload{}, fastErr
+	}
+	return slowPayload, slowErr
+}
+
+// windowsDiscoverForAttach discovers the process snapshot with the intent the
+// caller's profile implies: isolated profiles need full enumeration because a
+// leased daily instance can never match them.
+func windowsDiscoverForAttach(ctx context.Context, dataDir, profile string) (windowsDiscoverPayload, error) {
+	if strings.TrimSpace(profile) != "" {
+		return windowsDiscoverWithFastPath(ctx, dataDir, windowsDiscoverFull)
+	}
+	return windowsDiscoverWithFastPath(ctx, dataDir, windowsDiscoverLeased)
+}
+
+// selectWindowsMainProcessesFromDiscovery selects verified main processes from
+// an already discovered snapshot, degrading a lease-truncated snapshot (exactly
+// one process) to a full native enumeration when the selection comes up empty.
+// A full snapshot that found nothing or many is never re-enumerated, so idle
+// status polls do not pay for a second snapshot.
+func selectWindowsMainProcessesFromDiscovery(ctx context.Context, dataDir string, payload windowsDiscoverPayload, profile, expectedExecutable string) (windowsDiscoverPayload, []WindowsProcessInfo, error) {
+	matches, err := SelectWindowsMainProcesses(payload.SID, payload.desktopProcesses(), expectedExecutable, profile)
+	if err != nil {
+		return payload, nil, err
+	}
+	if len(matches) > 0 || len(payload.Processes) != 1 {
+		return payload, matches, nil
+	}
+	full, fullErr := windowsDiscoverWithFastPath(ctx, dataDir, windowsDiscoverFull)
+	if fullErr != nil {
+		return payload, matches, nil
+	}
+	fullMatches, selErr := SelectWindowsMainProcesses(full.SID, full.desktopProcesses(), expectedExecutable, profile)
+	if selErr != nil {
+		return payload, matches, nil
+	}
+	return full, fullMatches, nil
+}
+
+// selectWindowsMainProcessesDiscovered discovers the current Kimi Code process
+// snapshot honoring the caller's profile and selects verified main processes.
+// A valid lease probe returns only the leased daily instance, so an isolated
+// profile (which can never match it) or an empty selection degrades to a full
+// native enumeration before any PowerShell slow path runs.
+func selectWindowsMainProcessesDiscovered(ctx context.Context, dataDir, profile, expectedExecutable string) (windowsDiscoverPayload, []WindowsProcessInfo, error) {
+	payload, err := windowsDiscoverForAttach(ctx, dataDir, profile)
+	if err != nil {
+		return windowsDiscoverPayload{}, nil, err
+	}
+	return selectWindowsMainProcessesFromDiscovery(ctx, dataDir, payload, profile, expectedExecutable)
+}
+
+func (p windowsDiscoverPayload) desktopProcesses() []WindowsProcessInfo {
+	var processes []WindowsProcessInfo
+	for _, proc := range p.Processes {
+		if p.SessionID != 0 && proc.SessionID == p.SessionID {
+			processes = append(processes, proc)
+		}
+	}
+	return processes
+}
+
 // WindowsProcessInfo captures the identity of a running Kimi Code process on Windows.
 type WindowsProcessInfo struct {
-	PID         int    `json:"pid"`
-	SessionID   int    `json:"sessionId"`
-	OwnerSID    string `json:"ownerSid"`
-	Executable  string `json:"executable"`
-	CommandLine string `json:"commandLine"`
-	Started     string `json:"started"`
+	PID             int    `json:"pid"`
+	ParentProcessID int    `json:"parentProcessId,omitempty"`
+	SessionID       int    `json:"sessionId"`
+	OwnerSID        string `json:"ownerSid"`
+	Executable      string `json:"executable"`
+	CommandLine     string `json:"commandLine"`
+	Started         string `json:"started"`
+	Elevated        bool   `json:"elevated,omitempty"`
 }
 
 // WindowsLauncherState records the exact Kimi Code process and loopback debug
@@ -60,6 +210,7 @@ type WindowsLauncherState struct {
 	DebugPort     int    `json:"debugPort"`
 	InspectorPort int    `json:"inspectorPort,omitempty"`
 	OwnerSID      string `json:"ownerSid,omitempty"`
+	SessionID     int    `json:"sessionId,omitempty"`
 	Executable    string `json:"executable"`
 	Started       string `json:"started"`
 	LaunchedByUs  bool   `json:"launchedByUs"`
@@ -110,6 +261,17 @@ func (info WindowsBinaryInfo) supportsLiveAttach() bool {
 	return info.supportsInspector() && info.RunAsNodeFuseOn
 }
 
+func windowsResidentTaskName(dir string) (string, error) {
+	if dir == "" {
+		return "", errors.New("缺少增强数据目录")
+	}
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("无法解析后台接入数据目录：%w", err)
+	}
+	return "KimiCodePlus-" + sha256Hex([]byte(strings.ToLower(cleanWindowsPath(absolute))))[:16], nil
+}
+
 // WindowsLauncherPaths returns the fixed launcher locations under dataDir.
 func WindowsLauncherPaths(dataDir string) (launcherDir, scriptPath, configPath, statePath string) {
 	launcherDir = filepath.Join(dataDir, "launcher")
@@ -122,10 +284,11 @@ func WindowsLauncherPaths(dataDir string) (launcherDir, scriptPath, configPath, 
 // DefaultWindowsKimiExecutable resolves the standard per-user Kimi Code.exe path.
 func DefaultWindowsKimiExecutable(localAppData, explicitExe string) (string, error) {
 	if trimmed := strings.TrimSpace(explicitExe); trimmed != "" {
-		if !isWindowsAbsPath(trimmed) {
-			return "", errors.New("Windows Kimi Code 可执行文件路径必须是绝对路径")
+		candidate, err := WindowsExecutablePath(trimmed, runtime.GOOS == "windows")
+		if err != nil {
+			return "", err
 		}
-		return cleanWindowsPath(trimmed), nil
+		return candidate, nil
 	}
 	base := strings.TrimSpace(localAppData)
 	if !isWindowsAbsPath(base) {
@@ -134,34 +297,332 @@ func DefaultWindowsKimiExecutable(localAppData, explicitExe string) (string, err
 	return joinWindowsPath(base, "Programs", "Kimi Code", WindowsKimiExecutableName), nil
 }
 
-func windowsPathBase(path string) string {
-	trimmed := strings.TrimRight(strings.TrimSpace(path), `/\`)
+// EffectiveKimiHomeDefault is the single KimiHome default used by the CLI
+// (attach/launch/core) and the Windows launcher: an explicit value wins, daily
+// instances fall back to KIMI_CODE_HOME and then ~/.kimi-code, and isolated
+// profiles must always be explicit.
+func EffectiveKimiHomeDefault(explicit, profile string, allowDaily bool) string {
+	if strings.TrimSpace(explicit) != "" {
+		return explicit
+	}
+	if strings.TrimSpace(profile) != "" || !allowDaily {
+		return ""
+	}
+	if envHome := strings.TrimSpace(os.Getenv("KIMI_CODE_HOME")); envHome != "" {
+		return envHome
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".kimi-code")
+	}
+	return ""
+}
+
+// windowsLegacyResidentTaskName derives the scheduled-task name the
+// pre-refactor installer hashed from the raw directory (possibly relative), so
+// upgrading an old relative --data-dir install can still unregister its task.
+func windowsLegacyResidentTaskName(dir string) string {
+	return "KimiCodePlus-" + sha256Hex([]byte(strings.ToLower(filepath.Clean(dir))))[:16]
+}
+
+// windowsLeaseProbeAliveNative answers whether the saved launcher lease still
+// describes a live, matching host. The Windows platform file registers the
+// native probe; it never runs the debug-port audit so restart-time consent
+// checks cannot swallow the audit budget.
+var windowsLeaseProbeAliveNative = func(string) bool { return false }
+
+// WindowsLauncherLeaseAlive reports whether the launcher lease names a running
+// host: same PID, same start time, same executable and same debugging port.
+func WindowsLauncherLeaseAlive(dataDir string) bool {
+	return windowsLeaseProbeAliveNative(dataDir)
+}
+
+var windowsDriveRelativePath = regexp.MustCompile(`^[A-Za-z]:[^\\/]`)
+
+func cleanWindowsPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	// A path that is already absolute in the host's own syntax (POSIX form,
+	// no drive or backslash) must round-trip unchanged: rewriting separators
+	// would corrupt it into a relative Windows-shaped string. A leading
+	// double slash is the forward-slash UNC form and stays on the Windows path.
+	if filepath.IsAbs(p) && !strings.HasPrefix(p, "//") && !strings.ContainsAny(p, `:\`) {
+		return filepath.Clean(p)
+	}
+	p = strings.ReplaceAll(p, "/", `\`)
+	// 扩展长度（\\?\C:\...）与设备（\\.\...）形态：卷/设备元素原样保留，
+	// 只规范化其余部分；按 UNC 解析会把 \\?\C: 丢成 \\?\C。
+	if strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\.\`) {
+		if len(p) >= 7 && isWindowsDriveByte(p[4]) && p[5] == ':' {
+			if p[6] == '\\' {
+				return p[:7] + cleanWindowsRelative(p[7:], true)
+			}
+			return p[:6] + `\` + cleanWindowsRelative(p[6:], true)
+		}
+		// 设备名等其他形态原样保留。
+		return p
+	}
+	root := ""
+	rest := p
+	if strings.HasPrefix(p, `\\`) {
+		if p == `\\` {
+			return p
+		}
+		// UNC form: keep exactly \\server\share as the root so the remainder
+		// is cleaned like any relative part; consuming the whole remainder
+		// here would duplicate it into the result.
+		root = `\\`
+		rest = strings.TrimLeft(p[2:], `\`)
+		if slash := strings.IndexByte(rest, '\\'); slash < 0 {
+			root += rest
+			rest = ""
+		} else {
+			server := rest[:slash]
+			rest = rest[slash+1:]
+			share := rest
+			if shareEnd := strings.IndexByte(rest, '\\'); shareEnd >= 0 {
+				share = rest[:shareEnd]
+				rest = rest[shareEnd+1:]
+			} else {
+				rest = ""
+			}
+			root += server + `\` + share
+			if rest != "" {
+				root += `\`
+			}
+		}
+	} else if len(p) >= 2 && p[1] == ':' {
+		root, rest = p[:2]+`\`, p[2:]
+	} else if strings.HasPrefix(p, `\`) {
+		// A single leading backslash is the drive-relative rooted form
+		// (\Apps\Kimi Code.exe); dropping it would turn the path relative.
+		root, rest = `\`, p[1:]
+	}
+	return root + cleanWindowsRelative(rest, root != "")
+}
+
+func isWindowsDriveByte(b byte) bool {
+	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+// cleanWindowsRelative resolves . / .. and empty segments against a root that
+// is already established; on a relative path leading .. survive verbatim.
+func cleanWindowsRelative(rest string, rooted bool) string {
+	parts := strings.Split(strings.Trim(rest, `\`), `\`)
+	cleaned := make([]string, 0, len(parts))
+	for _, part := range parts {
+		switch part {
+		case "", ".":
+		case "..":
+			if len(cleaned) > 0 && cleaned[len(cleaned)-1] != ".." {
+				cleaned = cleaned[:len(cleaned)-1]
+			} else if !rooted {
+				cleaned = append(cleaned, part)
+			}
+		default:
+			cleaned = append(cleaned, part)
+		}
+	}
+	return strings.Join(cleaned, `\`)
+}
+
+func joinWindowsPath(parts ...string) string {
+	cleaned := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		part = cleanWindowsPath(part)
+		if part == "" || part == `\` || part == `\\` || part == `/` {
+			continue
+		}
+		cleaned = append(cleaned, part)
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	// cleanWindowsPath preserves each part's root (drive, UNC, drive-relative
+	// or POSIX), so the join only inserts separators; trimming here would
+	// strip the root off UNC candidates like \\NAS\Tools.
+	joined := cleaned[0]
+	separator := `\`
+	if strings.HasPrefix(joined, "/") {
+		separator = `/`
+	}
+	for _, part := range cleaned[1:] {
+		if !strings.HasSuffix(joined, separator) && !strings.HasPrefix(part, separator) {
+			joined += separator
+		}
+		joined += part
+	}
+	return joined
+}
+
+func isWindowsAbsPath(p string) bool {
+	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
+		return true
+	}
+	return strings.HasPrefix(p, `\\`) || filepath.IsAbs(p)
+}
+
+func windowsPathBase(p string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(p), `/\`)
 	if separator := strings.LastIndexAny(trimmed, `/\`); separator >= 0 {
 		return trimmed[separator+1:]
 	}
 	return trimmed
 }
 
-func windowsInstallationCandidate(value string) string {
-	candidate := strings.Trim(strings.TrimSpace(value), `"`)
-	if comma := strings.LastIndex(candidate, ","); comma >= 0 {
-		if _, err := strconv.Atoi(strings.TrimSpace(candidate[comma+1:])); err == nil {
-			candidate = strings.Trim(strings.TrimSpace(candidate[:comma]), `"`)
+var windowsEnvironmentPattern = regexp.MustCompile(`%([^%]+)%`)
+
+func windowsExpandEnvironment(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		value = strings.TrimSpace(value[1 : len(value)-1])
+	}
+	return windowsEnvironmentPattern.ReplaceAllStringFunc(value, func(token string) string {
+		name := token[1 : len(token)-1]
+		if expanded, ok := os.LookupEnv(name); ok {
+			return expanded
+		}
+		return token
+	})
+}
+
+func windowsStripIconLocation(value string) string {
+	candidate := strings.TrimSpace(value)
+	if strings.HasPrefix(candidate, `"`) {
+		if end := strings.IndexByte(candidate[1:], '"'); end >= 0 {
+			candidate = strings.TrimSpace(candidate[1 : end+1])
 		}
 	}
-	if strings.EqualFold(windowsPathBase(candidate), WindowsKimiExecutableName) && isWindowsAbsPath(candidate) {
-		if runtime.GOOS == "windows" {
-			candidate = cleanWindowsPath(candidate)
+	if comma := strings.LastIndexByte(candidate, ','); comma >= 0 {
+		if index := strings.TrimSpace(candidate[comma+1:]); index != "" {
+			valid := true
+			for i, r := range index {
+				if (i == 0 && (r == '-' || r == '+')) || (r < '0' || r > '9') {
+					valid = false
+					break
+				}
+			}
+			if valid && index != "-" && index != "+" {
+				return strings.TrimSpace(candidate[:comma])
+			}
 		}
-		return candidate
+	}
+	return candidate
+}
+
+// WindowsExecutablePath normalizes explicit host paths, accepting a directory,
+// an omitted .exe suffix and a relative path against the working directory.
+func WindowsExecutablePath(value string, resolveFinal bool) (string, error) {
+	candidate := strings.TrimSpace(value)
+	if candidate == "" {
+		return "", errors.New("Windows Kimi Code 可执行文件路径不能为空")
+	}
+	if len(candidate) >= 2 && candidate[0] == '"' && candidate[len(candidate)-1] == '"' {
+		candidate = strings.TrimSpace(candidate[1 : len(candidate)-1])
+	}
+	if runtime.GOOS != "windows" && windowsDriveRelativePath.MatchString(candidate) {
+		candidate = `\` + candidate
+	}
+	if !isWindowsAbsPath(candidate) {
+		if runtime.GOOS == "windows" {
+			absolute, err := filepath.Abs(windowsStripIconLocation(candidate))
+			if err != nil {
+				return "", fmt.Errorf("无法解析 Windows 宿主相对路径：%w", err)
+			}
+			candidate = absolute
+		} else if filepath.IsAbs(candidate) {
+			candidate = filepath.Clean(candidate)
+		} else {
+			return "", errors.New("Windows Kimi Code 可执行文件路径必须是绝对路径，或相对于当前目录的路径")
+		}
+	}
+	if strings.EqualFold(windowsPathBase(candidate), WindowsKimiExecutableName) {
+		candidate = cleanWindowsPath(candidate)
+	} else {
+		base := windowsPathBase(candidate)
+		if len(base) >= 4 && strings.EqualFold(base[len(base)-4:], ".exe") {
+			return "", fmt.Errorf("Windows 宿主可执行文件必须命名为 %s", WindowsKimiExecutableName)
+		}
+		candidate = joinWindowsPath(candidate, WindowsKimiExecutableName)
+	}
+	if runtime.GOOS == "windows" && resolveFinal {
+		if final, err := windowsFinalPath(candidate); err == nil {
+			candidate = final
+		}
+	}
+	return candidate, nil
+}
+
+func windowsInstallationCandidate(value string) string {
+	candidate := windowsStripIconLocation(windowsExpandEnvironment(value))
+	if candidate == "" {
+		return ""
+	}
+	if strings.EqualFold(windowsPathBase(candidate), WindowsKimiExecutableName) {
+		if !isWindowsAbsPath(candidate) {
+			return ""
+		}
+		return cleanWindowsPath(candidate)
 	}
 	if isWindowsAbsPath(candidate) {
 		return joinWindowsPath(candidate, WindowsKimiExecutableName)
 	}
-	if filepath.IsAbs(candidate) && candidate != "" {
+	if filepath.IsAbs(candidate) && filepath.Base(candidate) != "." {
 		return filepath.Join(candidate, WindowsKimiExecutableName)
 	}
 	return ""
+}
+
+var windowsFinalPathNative = func(string) (string, error) {
+	return "", errors.New("Windows 最终路径仅在 Windows 上可用")
+}
+
+func windowsFinalPath(candidate string) (string, error) {
+	return windowsFinalPathNative(candidate)
+}
+
+var windowsAttachHealthyInstanceAliveDefault = func(context.Context, int, int, string) bool { return false }
+
+// windowsCanonicalIdentity resolves a path to the filesystem's own name for the
+// same file when possible; ok reports whether Windows could resolve it.
+func windowsCanonicalIdentity(candidate string) (string, bool) {
+	final, err := windowsFinalPath(candidate)
+	if err != nil || strings.TrimSpace(final) == "" {
+		return candidate, false
+	}
+	return cleanWindowsPath(final), true
+}
+
+// WindowsPathEqual compares logical paths first, then asks Windows for their
+// final filesystem identities. The final lookup handles 8.3 names, junctions,
+// Scoop shims and UNC aliases without treating unrelated directories as equal.
+// A one-sided resolution still compares against the other path's logical form:
+// the side that failed to resolve may simply not exist (yet).
+func WindowsPathEqual(a, b string) bool {
+	a, b = windowsExpandEnvironment(a), windowsExpandEnvironment(b)
+	if a == "" || b == "" {
+		return false
+	}
+	a, b = cleanWindowsPath(a), cleanWindowsPath(b)
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	canonicalA, okA := windowsCanonicalIdentity(a)
+	canonicalB, okB := windowsCanonicalIdentity(b)
+	switch {
+	case okA && okB:
+		return strings.EqualFold(canonicalA, canonicalB)
+	case okA:
+		return strings.EqualFold(canonicalA, b)
+	case okB:
+		return strings.EqualFold(a, canonicalB)
+	}
+	return false
 }
 
 type WindowsExecutableDiscovery struct {
@@ -180,23 +641,36 @@ func ResolveWindowsKimiExecutable(localAppData, explicitExe string, saved *Windo
 	}
 	if discovery.SID != "" && len(discovery.Processes) > 0 {
 		procs, err := SelectWindowsMainProcesses(discovery.SID, discovery.Processes, "", "")
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrWindowsHostCommandLineUnreadable) {
 			return "", err
 		}
-		var executable string
-		paths := map[string]bool{}
-		for _, proc := range procs {
-			if !isWindowsAbsPath(proc.Executable) || !strings.EqualFold(windowsPathBase(proc.Executable), WindowsKimiExecutableName) {
-				continue
+		// 命令行不可读的提权宿主不阻断解析：继续走保存配置/注册表候选，
+		// 显式诊断由后续按 exe 的选择层给出。
+		if err == nil {
+			var executable string
+			paths := map[string]bool{}
+			for _, proc := range procs {
+				if !isWindowsAbsPath(proc.Executable) || !strings.EqualFold(windowsPathBase(proc.Executable), WindowsKimiExecutableName) {
+					continue
+				}
+				pathKey := strings.ToLower(cleanWindowsPath(proc.Executable))
+				if !paths[pathKey] {
+					for existing := range paths {
+						if WindowsPathEqual(existing, proc.Executable) {
+							pathKey = existing
+							break
+						}
+					}
+				}
+				paths[pathKey] = true
+				executable = cleanWindowsPath(proc.Executable)
 			}
-			paths[strings.ToLower(cleanWindowsPath(proc.Executable))] = true
-			executable = cleanWindowsPath(proc.Executable)
-		}
-		if len(paths) > 1 {
-			return "", errors.New("检测到多个不同安装目录的 Kimi Code 主进程，请关闭多余的客户端，或使用 --kimi-exe 显式指定 Kimi Code.exe 的完整路径")
-		}
-		if executable != "" {
-			return executable, nil
+			if len(paths) > 1 {
+				return "", errors.New("检测到多个不同安装目录的 Kimi Code 主进程，请关闭多余的客户端，或使用 --kimi-exe 显式指定 Kimi Code.exe 的完整路径")
+			}
+			if executable != "" {
+				return executable, nil
+			}
 		}
 	}
 	var savedPath string
@@ -214,7 +688,17 @@ func ResolveWindowsKimiExecutable(localAppData, explicitExe string, saved *Windo
 			continue
 		}
 		key := strings.ToLower(candidate)
-		if seen[key] {
+		duplicate := seen[key]
+		if !duplicate {
+			for existing := range seen {
+				if WindowsPathEqual(existing, candidate) {
+					key = existing
+					duplicate = true
+					break
+				}
+			}
+		}
+		if duplicate {
 			continue
 		}
 		seen[key] = true
@@ -226,80 +710,182 @@ func ResolveWindowsKimiExecutable(localAppData, explicitExe string, saved *Windo
 	return "", errors.New("未找到 Kimi Code.exe。若 Kimi Code 安装在自定义目录，请使用 --kimi-exe 指定完整路径，例如 --kimi-exe \"D:\\Apps\\Kimi Code\\Kimi Code.exe\"")
 }
 
-func isWindowsAbsPath(p string) bool {
-	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
-		return true
-	}
-	return strings.HasPrefix(p, `\\`) || filepath.IsAbs(p)
-}
-
-func cleanWindowsPath(p string) string {
-	p = strings.TrimSpace(p)
-	p = strings.ReplaceAll(p, "/", `\`)
-	for strings.Contains(p, `\\`) && !strings.HasPrefix(p, `\\`) {
-		p = strings.ReplaceAll(p, `\\`, `\`)
-	}
-	return strings.TrimRight(p, `\`)
-}
-
-func joinWindowsPath(parts ...string) string {
-	cleaned := make([]string, 0, len(parts))
-	for _, part := range parts {
-		part = strings.Trim(strings.ReplaceAll(strings.TrimSpace(part), "/", `\`), `\`)
-		if part != "" {
-			cleaned = append(cleaned, part)
-		}
-	}
-	return strings.Join(cleaned, `\`)
-}
-
-// WindowsPathEqual compares two Windows paths case-insensitively with normalized slashes.
-func WindowsPathEqual(a, b string) bool {
-	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
-		return false
-	}
-	return strings.EqualFold(cleanWindowsPath(a), cleanWindowsPath(b))
-}
-
-// SplitWindowsCommandLine splits a Windows process command line into argv tokens,
-// honoring double-quoted segments containing spaces (such as "C:\...\Kimi Code.exe").
+// SplitWindowsCommandLine applies the Windows CRT argv rules: backslashes only
+// escape a following quote and a run before the closing quote is halved.
 func SplitWindowsCommandLine(commandLine string) []string {
 	var args []string
-	var cur strings.Builder
-	inQuotes := false
-	hasToken := false
-	for i := 0; i < len(commandLine); i++ {
-		ch := commandLine[i]
-		switch ch {
-		case '"':
-			hasToken = true
-			if inQuotes && i+1 < len(commandLine) && commandLine[i+1] == '"' {
-				cur.WriteByte('"')
-				i++
-			} else {
+	for len(strings.TrimSpace(commandLine)) > 0 {
+		commandLine = strings.TrimLeft(commandLine, " \t\r\n")
+		if commandLine == "" {
+			break
+		}
+		var cur strings.Builder
+		inQuotes := false
+		for len(commandLine) > 0 {
+			slashes := 0
+			for len(commandLine) > 0 && commandLine[0] == '\\' {
+				slashes++
+				commandLine = commandLine[1:]
+			}
+			if len(commandLine) > 0 && commandLine[0] == '"' {
+				cur.WriteString(strings.Repeat(`\`, slashes/2))
+				if slashes%2 == 1 {
+					cur.WriteByte('"')
+					commandLine = commandLine[1:]
+					continue
+				}
+				if inQuotes && len(commandLine) > 1 && commandLine[1] == '"' {
+					cur.WriteByte('"')
+					commandLine = commandLine[2:]
+					continue
+				}
 				inQuotes = !inQuotes
+				commandLine = commandLine[1:]
+				continue
 			}
-		case ' ', '\t', '\r', '\n':
-			if inQuotes {
-				cur.WriteByte(ch)
-			} else if hasToken {
-				args = append(args, cur.String())
-				cur.Reset()
-				hasToken = false
+			cur.WriteString(strings.Repeat(`\`, slashes))
+			if commandLine == "" {
+				break
 			}
-		default:
-			hasToken = true
+			ch := commandLine[0]
+			commandLine = commandLine[1:]
+			if !inQuotes && (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+				break
+			}
 			cur.WriteByte(ch)
 		}
-	}
-	if hasToken {
 		args = append(args, cur.String())
 	}
 	return args
 }
 
+// WindowsExecutableFromCommandLine accepts a quoted path or a legacy unquoted
+// path by anchoring the argv[0] boundary at the final .exe suffix.
+func WindowsExecutableFromCommandLine(commandLine string) string {
+	trimmed := strings.TrimSpace(commandLine)
+	if trimmed == "" {
+		return ""
+	}
+	if trimmed[0] != '"' {
+		if lower := strings.ToLower(trimmed); strings.HasPrefix(lower, WindowsKimiExecutableName) {
+			rest := trimmed[len(WindowsKimiExecutableName):]
+			if rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+				return WindowsKimiExecutableName
+			}
+		}
+		if args := SplitWindowsCommandLine(trimmed); len(args) > 0 && strings.EqualFold(args[0], WindowsKimiExecutableName) {
+			return args[0]
+		}
+		if end := strings.Index(strings.ToLower(trimmed), strings.ToLower(WindowsKimiExecutableName)); end >= 0 {
+			after := end + len(WindowsKimiExecutableName)
+			if after == len(trimmed) || trimmed[after] == ' ' || trimmed[after] == '\t' {
+				candidate := strings.TrimSpace(trimmed[:after])
+				if isWindowsAbsPath(candidate) || strings.Contains(candidate, `\`) || strings.Contains(candidate, "/") {
+					return candidate
+				}
+			}
+		}
+	}
+	args := SplitWindowsCommandLine(trimmed)
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
+}
+
+func windowsCommandLineWithoutExecutable(commandLine string) string {
+	trimmed := strings.TrimLeft(commandLine, " \t\r\n")
+	if trimmed == "" {
+		return ""
+	}
+	declared := WindowsExecutableFromCommandLine(trimmed)
+	if declared == "" {
+		return ""
+	}
+	if trimmed[0] == '"' {
+		if end := strings.IndexByte(trimmed[1:], '"'); end >= 0 {
+			return strings.TrimLeft(trimmed[end+2:], " \t\r\n")
+		}
+		return ""
+	}
+	if strings.HasPrefix(trimmed, declared) {
+		return strings.TrimLeft(trimmed[len(declared):], " \t\r\n")
+	}
+	if end := strings.Index(strings.ToLower(trimmed), strings.ToLower(declared)); end >= 0 {
+		return strings.TrimLeft(trimmed[end+len(declared):], " \t\r\n")
+	}
+	return ""
+}
+
+func windowsArgumentsForMainProcess(commandLine string) []string {
+	return SplitWindowsCommandLine(windowsCommandLineWithoutExecutable(commandLine))
+}
+
+var windowsFlagValuePrefixes = []string{
+	"--remote-debugging-port", "--remote-debugging-address", "--user-data-dir", "--user-data-path",
+	"--session-data-dir", "--inspect", "--inspect-brk", "--profile",
+}
+
+func windowsArgumentConsumesValue(index int, args []string) bool {
+	if index < 0 || index >= len(args) {
+		return false
+	}
+	arg := strings.ToLower(args[index])
+	for _, prefix := range windowsFlagValuePrefixes {
+		if arg == prefix {
+			return true
+		}
+	}
+	return false
+}
+
+func isWindowsOpeningArgument(arg string) bool {
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" || trimmed[0] == '-' {
+		return false
+	}
+	if isWindowsAbsPath(trimmed) || filepath.IsAbs(trimmed) || strings.ContainsAny(trimmed, `/\`) {
+		return true
+	}
+	return strings.Contains(trimmed, ":")
+}
+
+func windowsHasPositionalOpenTarget(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		if windowsArgumentConsumesValue(i-1, args) {
+			continue
+		}
+		if isWindowsOpeningArgument(args[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func expectedExecutableOrDeclared(expected, declared string) string {
+	if expected != "" {
+		return expected
+	}
+	return declared
+}
+
+func windowsProcessMatchesProfile(args []string, profile string) bool {
+	for i, arg := range args {
+		lower := strings.ToLower(arg)
+		for _, flag := range []string{"--user-data-dir", "--user-data-path", "--session-data-dir"} {
+			if strings.HasPrefix(lower, flag+"=") && WindowsPathEqual(arg[len(flag)+1:], profile) {
+				return true
+			}
+			if lower == flag && i+1 < len(args) && WindowsPathEqual(args[i+1], profile) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func extractDebugPortArg(args []string) (int, bool) {
-	for i := 1; i < len(args); i++ {
+	for i := 0; i < len(args); i++ {
 		lower := strings.ToLower(args[i])
 		if strings.HasPrefix(lower, "--remote-debugging-port=") {
 			val := strings.TrimPrefix(lower, "--remote-debugging-port=")
@@ -343,19 +929,22 @@ func windowsLauncherOwnsProcess(launcher *WindowsLauncherState, info WindowsProc
 		launcher.PID == info.PID &&
 		launcher.OwnerSID != "" && launcher.OwnerSID == info.OwnerSID &&
 		launcher.Started != "" &&
-		launcher.Started == info.Started &&
+		hostStartedEqual(launcher.Started, info.Started) &&
+		(launcher.SessionID == 0 || launcher.SessionID == info.SessionID) &&
 		WindowsPathEqual(launcher.Executable, info.Executable)
 }
 
 // windowsLauncherLeaseExpired reports whether a saved lease points at a process
 // that no longer exists in the active process list. Leases are matched by pid
-// and start time so pid reuse cannot keep an old lease alive.
+// and start time so pid reuse cannot keep an old lease alive. Start times are
+// compared through hostStartedEqual: leases written by the PowerShell path
+// carry seven fractional digits while the native probe trims trailing zeros.
 func windowsLauncherLeaseExpired(lease *WindowsLauncherState, processes []WindowsProcessInfo) bool {
 	if lease == nil {
 		return false
 	}
 	for _, proc := range processes {
-		if proc.PID == lease.PID && lease.Started != "" && proc.Started == lease.Started {
+		if proc.PID == lease.PID && lease.Started != "" && hostStartedEqual(lease.Started, proc.Started) {
 			return false
 		}
 	}
@@ -368,7 +957,7 @@ func windowsLauncherLeaseExpired(lease *WindowsLauncherState, processes []Window
 // match the launcher lease is treated as a daily instance (returns false), while
 // any other debug/alternate-profile flag is still treated as a debug instance.
 func IsWindowsDebugInstance(info WindowsProcessInfo, launcher *WindowsLauncherState) bool {
-	args := SplitWindowsCommandLine(info.CommandLine)
+	args := windowsArgumentsForMainProcess(info.CommandLine)
 	matchesLauncher := windowsLauncherOwnsProcess(launcher, info) && launcher.DebugPort > 0
 
 	expectedPortFlag := ""
@@ -376,7 +965,7 @@ func IsWindowsDebugInstance(info WindowsProcessInfo, launcher *WindowsLauncherSt
 		expectedPortFlag = fmt.Sprintf("--remote-debugging-port=%d", launcher.DebugPort)
 	}
 
-	for i := 1; i < len(args); i++ {
+	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		lower := strings.ToLower(arg)
 		if matchesLauncher {
@@ -419,7 +1008,14 @@ func SelectWindowsMainProcesses(
 	if currentSID == "" {
 		return nil, errors.New("无法确定当前 Windows 用户 SID，拒绝接入")
 	}
+	kimiPIDs := map[int]bool{}
+	for _, proc := range processes {
+		if proc.PID > 0 && strings.EqualFold(windowsPathBase(proc.Executable), WindowsKimiExecutableName) {
+			kimiPIDs[proc.PID] = true
+		}
+	}
 	var matches []WindowsProcessInfo
+	var unreadableErr error
 	for _, proc := range processes {
 		if proc.PID <= 0 {
 			continue
@@ -427,14 +1023,29 @@ func SelectWindowsMainProcesses(
 		if strings.TrimSpace(proc.OwnerSID) != currentSID {
 			continue
 		}
-		args := SplitWindowsCommandLine(proc.CommandLine)
-		if len(args) == 0 {
+		if proc.ParentProcessID > 0 && kimiPIDs[proc.ParentProcessID] {
 			continue
 		}
-		// Skip Electron helper processes (--type=renderer/gpu/utility/...)
+		declaredExecutable := WindowsExecutableFromCommandLine(proc.CommandLine)
+		if declaredExecutable == "" {
+			if strings.TrimSpace(proc.Executable) != "" {
+				// 同用户的 Kimi Code.exe 记录缺少命令行几乎总是提权宿主：
+				// 收集诊断而不是静默跳过，但同快照里的有效主进程优先，
+				// 只在没有任何有效匹配时才把诊断返回给用户。
+				unreadableErr = fmt.Errorf("%w（PID %d，可能以管理员身份运行）；请在相同权限级别重新打开 Kimi Code", ErrWindowsHostCommandLineUnreadable, proc.PID)
+			}
+			continue
+		}
+		if expectedExecutable != "" && !WindowsPathEqual(declaredExecutable, expectedExecutable) {
+			continue
+		}
+		args := windowsArgumentsForMainProcess(proc.CommandLine)
+		if windowsHasPositionalOpenTarget(args) {
+			continue
+		}
 		isHelper := false
-		for _, a := range args[1:] {
-			lower := strings.ToLower(a)
+		for _, arg := range args {
+			lower := strings.ToLower(arg)
 			if strings.HasPrefix(lower, "--type=") || lower == "--type" || strings.HasPrefix(lower, "-type=") {
 				isHelper = true
 				break
@@ -443,51 +1054,19 @@ func SelectWindowsMainProcesses(
 		if isHelper {
 			continue
 		}
-		// Kimi Code launches internal Node helper scripts with the same EXE followed by a script path.
-		hasScriptArg := false
-		for i := 1; i < len(args); i++ {
-			a := args[i]
-			if !strings.HasPrefix(a, "-") {
-				// Allow value immediately following a known two-token flag.
-				prev := strings.ToLower(args[i-1])
-				if prev == "--remote-debugging-port" || prev == "--remote-debugging-address" || prev == "--user-data-dir" {
-					continue
-				}
-				hasScriptArg = true
-				break
-			}
-		}
-		if hasScriptArg {
-			continue
-		}
 		if _, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(proc.Started)); err != nil {
 			return nil, errors.New("无法解析 Windows 宿主进程启动时间，拒绝接入")
 		}
-		if expectedExecutable != "" {
-			if !WindowsPathEqual(proc.Executable, expectedExecutable) || !WindowsPathEqual(args[0], expectedExecutable) {
-				return nil, errors.New("运行中的 Kimi Code 主进程与预期安装路径不一致，拒绝接入")
-			}
-		} else if !WindowsPathEqual(proc.Executable, args[0]) {
+		if !WindowsPathEqual(proc.Executable, expectedExecutableOrDeclared(expectedExecutable, declaredExecutable)) {
 			return nil, errors.New("运行中的 Kimi Code 进程可执行文件与命令行不一致，拒绝接入")
 		}
-		if profile != "" {
-			want := "--user-data-dir=" + profile
-			matchedProfile := false
-			for i := 1; i < len(args); i++ {
-				if WindowsPathEqual(args[i], want) || strings.EqualFold(args[i], want) {
-					matchedProfile = true
-					break
-				}
-				if strings.EqualFold(args[i], "--user-data-dir") && i+1 < len(args) && WindowsPathEqual(args[i+1], profile) {
-					matchedProfile = true
-					break
-				}
-			}
-			if !matchedProfile {
-				continue
-			}
+		if profile != "" && !windowsProcessMatchesProfile(args, profile) {
+			continue
 		}
 		matches = append(matches, proc)
+	}
+	if len(matches) == 0 && unreadableErr != nil {
+		return nil, unreadableErr
 	}
 	return matches, nil
 }
@@ -505,7 +1084,10 @@ func VerifyWindowsProcessIdentity(expected, current WindowsProcessInfo) error {
 	if current.SessionID != expected.SessionID {
 		return errors.New("Windows 宿主桌面会话已变化，拒绝接入")
 	}
-	if expected.Started == "" || current.Started != expected.Started {
+	// Start times compare through hostStartedEqual: the PowerShell discovery
+	// and the native probe serialize the same instant with different trailing
+	// zeros, and PID reuse must still be caught by a genuinely different time.
+	if expected.Started == "" || !hostStartedEqual(expected.Started, current.Started) {
 		return errors.New("Windows 宿主进程启动时间已变化（可能发生 PID 复用），已停止接入")
 	}
 	if !WindowsPathEqual(expected.Executable, current.Executable) {

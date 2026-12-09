@@ -42,11 +42,15 @@ func runLaunch(args []string) error {
 	if err != nil {
 		return err
 	}
+	effectiveHome := effectiveCommandKimiHome(*kimiHome, *profile, *allowDaily)
+	if *profile != "" && effectiveHome == "" {
+		return fmt.Errorf("--host-profile requires --kimi-home")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	result, err := desktop.RunWindowsLauncherPlatform(ctx, desktop.WindowsLaunchOptions{
 		DataDir:            *dataDir,
-		KimiHome:           *kimiHome,
+		KimiHome:           effectiveHome,
 		KimiExecutable:     *kimiExe,
 		Executable:         executable,
 		Profile:            *profile,

@@ -642,23 +642,7 @@ func defaultAttachHealthyInstanceAlive(ctx context.Context, corePid, hostPid int
 		}
 		return slices.Contains(kimiExecutables(), info.Executable)
 	case "windows":
-		if hostStarted == "" {
-			script := fmt.Sprintf(
-				"$ErrorActionPreference='Stop';$c=Get-CimInstance Win32_Process -Filter 'ProcessId=%d';if(-not $c){exit 1};$h=Get-CimInstance Win32_Process -Filter 'ProcessId=%d';if(-not $h -or $h.Name -ine '%s'){exit 1}",
-				corePid, hostPid, WindowsKimiExecutableName,
-			)
-			return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", EncodeWindowsPowerShellCommand(script)).Run() == nil
-		}
-		script := fmt.Sprintf(
-			"$ErrorActionPreference='Stop';$c=Get-CimInstance Win32_Process -Filter 'ProcessId=%d';if(-not $c){exit 1};$h=Get-CimInstance Win32_Process -Filter 'ProcessId=%d';if(-not $h){exit 1};if($h.CreationDate){Write-Output $h.CreationDate.ToUniversalTime().ToString('o')}",
-			corePid, hostPid,
-		)
-		out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", EncodeWindowsPowerShellCommand(script)).Output()
-		if err != nil {
-			return false
-		}
-		actualStarted := strings.TrimSpace(string(out))
-		return hostStartedEqual(hostStarted, actualStarted)
+		return windowsAttachHealthyInstanceAliveDefault(ctx, corePid, hostPid, hostStarted)
 	default:
 		return false
 	}

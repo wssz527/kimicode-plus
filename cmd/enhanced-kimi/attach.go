@@ -61,7 +61,7 @@ func runAttach(args []string) error {
 	if err := set.Parse(args); err != nil {
 		return err
 	}
-	if options.dataDir == "" && (options.status || options.uninstall) {
+	if options.dataDir == "" {
 		dir, err := platform.DefaultDataDir()
 		if err != nil {
 			return err
@@ -97,13 +97,9 @@ func runAttach(args []string) error {
 			return fmt.Errorf("后台接入参数校验失败，未写入接入定义：%w", err)
 		}
 		if config.KimiHome == "" {
-			config.KimiHome = os.Getenv("KIMI_CODE_HOME")
+			config.KimiHome = effectiveCommandKimiHome(config.KimiHome, config.Profile, config.AllowDailyInstance)
 			if config.KimiHome == "" {
-				home, err := os.UserHomeDir()
-				if err != nil {
-					return err
-				}
-				config.KimiHome = filepath.Join(home, ".kimi-code")
+				return errors.New("无法确定 Kimi Code 数据目录：日常实例请加 --allow-daily-instance，隔离实例请指定 --host-profile 与 --kimi-home")
 			}
 		}
 		installed, err := installLaunchAgent(config)

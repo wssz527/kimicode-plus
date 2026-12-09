@@ -3,11 +3,46 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"enhancedkimi/internal/desktop"
 	"enhancedkimi/internal/server"
 )
+
+// TestEffectiveCommandKimiHomeMatchesLauncherDefaults locks the single KimiHome
+// default shared by the attach, launch and core entries: explicit wins, daily
+// instances fall back to KIMI_CODE_HOME then ~/.kimi-code, isolated profiles
+// and consent-less installs must stay explicit.
+func TestEffectiveCommandKimiHomeMatchesLauncherDefaults(t *testing.T) {
+	t.Setenv("KIMI_CODE_HOME", "")
+	if got := effectiveCommandKimiHome(`D:\Home`, "", true); got != `D:\Home` {
+		t.Fatalf("explicit kimi-home must win: %q", got)
+	}
+	if got := effectiveCommandKimiHome("", `D:\Profile`, true); got != "" {
+		t.Fatalf("isolated profile must stay explicit: %q", got)
+	}
+	if got := effectiveCommandKimiHome("", "", false); got != "" {
+		t.Fatalf("consent-less install must stay explicit: %q", got)
+	}
+	t.Setenv("KIMI_CODE_HOME", `D:\EnvHome`)
+	if got := effectiveCommandKimiHome("", "", true); got != `D:\EnvHome` {
+		t.Fatalf("daily instance must honor KIMI_CODE_HOME: %q", got)
+	}
+	t.Setenv("KIMI_CODE_HOME", "")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no user home: %v", err)
+	}
+	if got := effectiveCommandKimiHome("", "", true); got != filepath.Join(home, ".kimi-code") {
+		t.Fatalf("daily instance must default to ~/.kimi-code: %q", got)
+	}
+	if effectiveCommandKimiHome("", "", true) != desktop.EffectiveKimiHomeDefault("", "", true) {
+		t.Fatal("CLI default drifted from the shared launcher default")
+	}
+}
 
 // A server-wide WriteTimeout would cap every generation at one value. The chat
 // path needs its own, larger budget, so the global field must stay unset.
