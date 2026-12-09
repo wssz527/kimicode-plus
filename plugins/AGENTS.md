@@ -7,7 +7,7 @@
 | 根级核心元数据 | `catalog.go`、`embed.go`、`registry.go`、`official_keys.go`，由 `catalog_test.go` 校验一致性 | 核心。分别负责目录、当前与历史摘要及磁盘读取；内嵌文件表；默认内嵌包加载；官方 Ed25519 公钥 |
 | 默认内嵌的四个官方插件 | `agent-config`、`kct`、`model-config`、`monitor` | 包独立维护。核心首次释放使用这四个内嵌快照，卸载保留 tombstone |
 | 其余 16 个按需签名安装包 | `accounts`、`cache-guard`、`cockpit`、`diagnostics`、`guard`、`ledger`、`notifier`、`pass`、`pet`、`planner`、`profiles`、`relay`、`scheduler`、`snippets`、`tweaks`、`worktree` | 包独立维护，皆可独立签名热更。签名清单的历史兼容 `plugins` 分段与默认内嵌名单是两项不同设置 |
-| 独立构建源树 | 全部 20 个官方插件均已独立拆分源树 `plugins/<name>-src/`（含 `monitor-src/{src,vendor,patches,build}/` 与 `vendor.lock`，以及其余 19 个插件的 `<name>-src/{src,build}/`） | 各插件源码与兼容构建入口；构建实现统一位于 `plugins/build/`，维护源头后再生成对应发布包。`catalog.go` 自动跳过所有 `*-src` 目录 |
+| 独立构建源树 | 全部 20 个官方插件均已独立拆分源树 `plugins/<name>-src/`（含 `monitor-src/{src,vendor,patches,build}/` 与 `vendor.lock`，以及其余 19 个插件的 `<name>-src/{src,build}/`） | 各插件源码与兼容构建入口；构建实现统一位于 `plugins/build/`，维护源头后再生成对应发布包。`catalog.go` 自动跳过共享构建目录 `build/` 与所有 `*-src` 目录 |
 | 示例 | `example-hello/` | 本地插件模板，`catalog.go` 明确从官方磁盘加载排除 |
 
 ### 插件改版的五项同步

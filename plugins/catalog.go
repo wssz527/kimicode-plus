@@ -255,10 +255,10 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.tweaks",
 		Name:           "外观与皮肤",
-		Version:        "2.0.2",
+		Version:        "2.0.3",
 		APIVersion:     2,
 		Description:    "一键切换内置轻量配色模板与高度自定义主题款式，支持一图自动取色生皮、壁纸毛玻璃、字体与宽屏微调、受检自定义 CSS 及皮肤包导入导出，停用立即还原官方原样。",
-		MinCoreVersion: "0.2.15",
+		MinCoreVersion: "0.2.23",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:settings", "ui:entry", "ui:right-panel", "ui:floating", "sessions:read", "storage", "storage:blob", "commands"},
 		Category:       "appearance",
@@ -450,6 +450,13 @@ var v0220Wave2To4HistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.worktree":    {"1.0.1", "688cb95221d8f466aa61a0ac34a642b2e36ecec0e047c0e1bfcd524bdfd15d73"},
 }
 
+// v0222UpdateHistoricDigests pins plugin builds superseded by the v0.2.23-era
+// official plugin updates. Tweaks 2.0.3 moves the observer/tidy layer onto the
+// host shared buses and requires the matching core release.
+var v0222UpdateHistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.tweaks": {"2.0.2", "1fe33e5d5c5a34ce1ed72a1561ecdcad9cbc139bab667b3d9f2bf791234033c8"},
+}
+
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.accounts":     "8a05626d621a01960011a99647ed6fedc6d56896d335eea16683c4e1fa91ece9",
@@ -470,7 +477,9 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.relay":        "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1",
 	"kimicode-plus.scheduler":    "8864757ccf134e5994fa857b12086564faef8a047825ffbcb2c09a2481c19fcc",
 	"kimicode-plus.snippets":     "2fd283600912efbdd2c1707a0efdb12614638d6762e77822ea900f4c445a20a0",
-	"kimicode-plus.tweaks":       "1fe33e5d5c5a34ce1ed72a1561ecdcad9cbc139bab667b3d9f2bf791234033c8",
+	// Tweaks 2.0.3 = M8 43ff3c5 的发布文件，manifest 仅将 minCoreVersion 升为 0.2.23；
+	// 43ff3c5 原始字节（minCoreVersion 0.2.15）的摘要 140c4db0… 不会随最终 manifest 发布。
+	"kimicode-plus.tweaks":       "560e4e2787a134c40c26dfb48ebd5868d26eec06a4e0b0378f30a9a0cd8d19d6",
 	"kimicode-plus.worktree":     "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
 }
 
@@ -500,6 +509,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0220Wave2To4HistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		if previous, ok := v0222UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0216UpdateHistoricDigests[id]; ok {
@@ -535,14 +547,16 @@ func OfficialDigests() (map[string]string, error) {
 	return out, nil
 }
 
-// skippedPluginDir excludes the hello template, standalone source trees and
-// dot directories from packaged releases.
+// skippedPluginDir excludes the hello template, the shared build
+// implementation, standalone source trees and dot directories from packaged
+// releases.
 func skippedPluginDir(name string) bool {
-	return strings.HasPrefix(name, ".") || name == "example-hello" || strings.HasSuffix(name, "-src")
+	return strings.HasPrefix(name, ".") || name == "example-hello" || name == "build" || strings.HasSuffix(name, "-src")
 }
 
 // LoadDiskPlugins scans dir for official plugin directories (a directory that
-// contains a plugin.json). The template and build-source directories are skipped.
+// contains a plugin.json). The template, the shared build implementation and
+// the build-source directories are skipped.
 // Every entry in a plugin directory must be a regular file or directory.
 func LoadDiskPlugins(dir string) (map[string]map[string][]byte, error) {
 	return loadDiskPlugins(dir, nil)

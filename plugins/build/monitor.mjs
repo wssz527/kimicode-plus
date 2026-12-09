@@ -53,6 +53,34 @@ function verifyVendor(lock, sourceDir) {
   }
 }
 
+function verifyPatches(lock, sourceDir) {
+  // vendor.lock 声明 patches 清单后，补丁就是 vendor 之上唯一允许的适配层：
+  // 目录与清单一一对应、逐补丁锁哈希，同一 lock 到处构建出同一产物。
+  // 旧 lock 尚未登记补丁清单时跳过，保持既有构建可用。
+  const listed = lock.patches;
+  if (listed === undefined) return;
+  if (!Array.isArray(listed)) {
+    throw new Error("vendor.lock 的 patches 必须是清单数组：补丁必须一并锁哈希");
+  }
+  const actual = readdirSync(join(sourceDir, "patches"))
+    .filter((name) => name.endsWith(".patch"))
+    .sort();
+  const listedNames = listed.map((entry) => entry.file).sort();
+  const missing = actual.filter((name) => !listedNames.includes(name));
+  const extra = listedNames.filter((name) => !actual.includes(name));
+  if (missing.length || extra.length) {
+    throw new Error(
+      `patches/ 目录与 vendor.lock 的补丁清单不符。缺少：${missing.join(", ") || "无"}；多出：${extra.join(", ") || "无"}`
+    );
+  }
+  for (const { file, sha256: expected } of listed) {
+    const digest = sha256(readFileSync(join(sourceDir, "patches", file)));
+    if (digest !== expected) {
+      throw new Error(`patches/${file} 与 vendor.lock 的 SHA-256 不符：实际 ${digest}，期望 ${expected}；改动补丁请同步更新 vendor.lock`);
+    }
+  }
+}
+
 function buildCandidateTree(sourceDir) {
   const workDir = mkdtempSync(join(tmpdir(), "ekdp-monitor-bundle-"));
   try {
@@ -81,6 +109,7 @@ export async function runMonitor({ sourceDir, check }) {
   const here = join(sourceDir, "build");
   const lock = readLock(sourceDir);
   verifyVendor(lock, sourceDir);
+  verifyPatches(lock, sourceDir);
   const build = await loadEsbuild();
   const { workDir, patches } = buildCandidateTree(sourceDir);
   try {
@@ -101,14 +130,21 @@ export async function runMonitor({ sourceDir, check }) {
     if (/\bkbm-|codex-roam-pet/.test(contentCSS)) {
       throw new Error("裁剪后仍残留 kbm-/codex-roam-pet 选择器：段落切分与上游结构不符，请人工核对 content.css");
     }
+    const sidebarCss = readText("src/styles/sidebar.css");
     const tidyBefore = (contentCSSRaw.match(/html\.ksb-sidebar-tidy/g) || []).length;
     const tidyAfter = (contentCSS.match(/html\.ksb-sidebar-tidy/g) || []).length;
-    if (!(tidyAfter > 0 && tidyAfter === tidyBefore)) {
+    if (tidyBefore === 0) {
+      // 侧栏整理已移交宿主共享总线（补丁移除 vendor 规则、src 移除自带样式）：
+      // 流水线内容已无 tidy 规则时拒绝回流——漏删说明补丁没套上或上游挪了规则位置。
+      if (/ksb-sidebar-tidy/.test(contentCSS + sidebarCss)) {
+        throw new Error("产物 CSS 仍包含 ksb-sidebar-tidy 规则：侧栏整理已移交宿主共享总线，请核对补丁是否完整移除");
+      }
+    } else if (tidyAfter !== tidyBefore) {
       throw new Error(`侧栏整理规则裁剪前后不一致（${tidyBefore} -> ${tidyAfter}）：段落切分误伤规则块`);
     }
 
     const define = {
-      MONITOR_CSS: JSON.stringify(contentCSS + readText("src/styles/sidebar.css")),
+      MONITOR_CSS: JSON.stringify(contentCSS + sidebarCss),
       MONITOR_SETTINGS_CSS: JSON.stringify(readText("src/styles/settings.css")),
       MONITOR_ASSETS: JSON.stringify(assets)
     };

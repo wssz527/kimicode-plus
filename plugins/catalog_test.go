@@ -71,6 +71,7 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 		{"kimicode-plus.tweaks", "1.0.2", "fa74dbbbc184166a40b1407e89e7dd875eebdfd2ac2ff621ba24a46cd7bd9705"},
 		{"kimicode-plus.tweaks", "1.0.3", "bcf13bca7680d6632c349222950655df90d6c5fe81ca67fbd43703275648899e"},
 		{"kimicode-plus.tweaks", "2.0.0", "480ba457d474dcbf429feddfc2f091420f69b21f778a29d805734a7763ccb3ac"},
+		{"kimicode-plus.tweaks", "2.0.2", "1fe33e5d5c5a34ce1ed72a1561ecdcad9cbc139bab667b3d9f2bf791234033c8"},
 		{"kimicode-plus.worktree", "1.0.1", "688cb95221d8f466aa61a0ac34a642b2e36ecec0e047c0e1bfcd524bdfd15d73"},
 	} {
 		if got := sets[tt.id][tt.version]; !slices.Contains(got, tt.digest) {
@@ -81,7 +82,7 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 
 func TestLoadDiskPluginsSkipsStandaloneSourceTrees(t *testing.T) {
 	root := t.TempDir()
-	for _, name := range []string{"future", "future-src", "another-src", ".hidden", "example-hello"} {
+	for _, name := range []string{"future", "future-src", "another-src", ".hidden", "example-hello", "build"} {
 		dir := filepath.Join(root, name)
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
