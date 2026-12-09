@@ -37,6 +37,8 @@ class PluginBuildTest(unittest.TestCase):
             env=env or self.env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=180,
         )
 
@@ -83,6 +85,8 @@ class PluginBuildTest(unittest.TestCase):
             env=self.env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -101,6 +105,8 @@ class PluginBuildTest(unittest.TestCase):
             env=self.env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -137,6 +143,8 @@ class PluginBuildTest(unittest.TestCase):
             env=self.env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
