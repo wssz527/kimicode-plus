@@ -77,7 +77,10 @@ type WindowsShortcutBackend interface {
 }
 
 type WindowsShortcutStateBackend interface {
-	ShortcutStillManaged(lnkPath, launcherScript string) (bool, error)
+	// ShortcutStillManaged reports whether the shortcut still points at this
+	// product's launcher shim. The launcher script name is fixed, so the check
+	// is data-dir agnostic and needs no script path.
+	ShortcutStillManaged(lnkPath string) (bool, error)
 }
 
 func windowsShortcutBackupDir(dataDir string) string {
@@ -367,7 +370,7 @@ func InstallWindowsLauncherAndShortcuts(
 	entries := make([]WindowsShortcutBackup, 0, len(shortcuts))
 	for _, sc := range shortcuts {
 		if stateBackend, ok := backend.(WindowsShortcutStateBackend); ok {
-			managed, stateErr := stateBackend.ShortcutStillManaged(sc.Path, scriptPath)
+			managed, stateErr := stateBackend.ShortcutStillManaged(sc.Path)
 			if stateErr != nil {
 				return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("无法确认快捷方式 %s 是否仍由本启动器接管：%w", sc.Path, stateErr)
 			}
@@ -490,6 +493,22 @@ func writeFileDirect(path string, data []byte) error {
 	return platform.AtomicPrivateFile(path, data)
 }
 
+// windowsShortcutManagedBytes recognizes the takeover marker our installer
+// writes into the .lnk arguments (the fixed launcher script name) directly
+// from raw bytes, so a restore without a live backend can still refuse to
+// overwrite a shortcut that is no longer ours.
+func windowsShortcutManagedBytes(raw []byte) bool {
+	const scriptName = "enhanced-kimi-launcher.vbs"
+	if len(raw) == 0 {
+		return false
+	}
+	unicode := make([]byte, 0, len(scriptName)*2)
+	for _, r := range []byte(scriptName) {
+		unicode = append(unicode, r, 0)
+	}
+	return bytes.Contains(raw, unicode) || bytes.Contains(raw, []byte(scriptName))
+}
+
 // windowsShortcutElevatedBytes reports the shell link RunAsUser flag
 // (MS-SHLLINK LinkFlags 0x2000, header byte 0x15 bit 0x20), which Explorer
 // uses for "Run as administrator". Files that are not shell links compare
@@ -586,11 +605,22 @@ func restoreWindowsShortcuts(dataDir string, backend WindowsShortcutBackend) (La
 			return LaunchAgentState{Path: scriptPath}, restored, fmt.Errorf("快捷方式备份校验和不匹配，拒绝覆盖 %s", entry.OriginalPath)
 		}
 		if stateBackend, ok := backend.(WindowsShortcutStateBackend); ok {
-			managed, stateErr := stateBackend.ShortcutStillManaged(entry.OriginalPath, scriptPath)
+			managed, stateErr := stateBackend.ShortcutStillManaged(entry.OriginalPath)
 			if stateErr != nil {
 				return LaunchAgentState{Path: scriptPath, Error: stateErr.Error()}, restored, fmt.Errorf("无法确认快捷方式 %s 是否仍由启动器接管：%w", entry.OriginalPath, stateErr)
 			}
 			if !managed {
+				continue
+			}
+		} else {
+			// 无可用后端时的安全缺省：从当前 lnk 字节识别接管标记。识别不到
+			// 就视为已指向别处并跳过，绝不无条件覆盖；文件已消失时按恢复
+			// 原始快捷方式处理（重写的是备份里校验过的原始内容）。
+			current, curErr := os.ReadFile(entry.OriginalPath)
+			if curErr != nil && !errors.Is(curErr, os.ErrNotExist) {
+				return LaunchAgentState{Path: scriptPath, Error: curErr.Error()}, restored, fmt.Errorf("无法读取当前快捷方式 %s：%w", entry.OriginalPath, curErr)
+			}
+			if curErr == nil && !windowsShortcutManagedBytes(current) {
 				continue
 			}
 		}

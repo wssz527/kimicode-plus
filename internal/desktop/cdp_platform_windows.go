@@ -42,6 +42,11 @@ func init() {
 	windowsFastDiscovery = windowsNativeDiscovery
 	windowsSlowDiscovery = windowsDiscoverRawPowerShell
 	windowsLeaseProbeAliveNative = windowsLauncherLeaseAliveNative
+	windowsProcessSession = func(pid uint32) (uint32, error) {
+		var session uint32
+		err := windows.ProcessIdToSessionId(pid, &session)
+		return session, err
+	}
 	windowsEscapeArgument = syscall.EscapeArg
 }
 
@@ -380,7 +385,7 @@ $sc.Save()
 	return err
 }
 
-func (windowsShortcutPSBackend) ShortcutStillManaged(lnkPath, launcherScript string) (bool, error) {
+func (windowsShortcutPSBackend) ShortcutStillManaged(lnkPath string) (bool, error) {
 	const script = `
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
@@ -1060,6 +1065,12 @@ func windowsNativeDiscovery(ctx context.Context, dataDir string, intent windowsD
 			return windowsDiscoverPayload{}, err
 		}
 		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), WindowsKimiExecutableName) {
+			continue
+		}
+		// Toolhelp 枚举是系统级的：其他会话（通常是其他用户）的 Kimi
+		// Code.exe 在计数与检视之前先跳过——它们的拒绝访问不能被当成
+		// 本用户的发现诊断，desktopProcesses 本来也会丢弃这些条目。
+		if !windowsEntrySessionMatches(entry.ProcessID, session) {
 			continue
 		}
 		seen++

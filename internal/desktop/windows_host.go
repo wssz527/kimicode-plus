@@ -79,6 +79,23 @@ var (
 	ErrWindowsHostAccessDenied          = errors.New("Windows 宿主进程访问被拒绝")
 )
 
+// windowsProcessSession resolves a pid's terminal-services session. The
+// Windows platform file registers the real ProcessIdToSessionId; resolution
+// failures keep an entry inspectable (the process may just have exited).
+var windowsProcessSession = func(pid uint32) (uint32, error) {
+	return 0, errors.New("Windows 会话解析仅在 Windows 上可用")
+}
+
+// windowsEntrySessionMatches reports whether a Toolhelp entry belongs to the
+// caller's session. The snapshot is system-wide, so entries from other
+// sessions (typically other users' instances) are filtered before counting or
+// inspecting: their access-denied diagnostics must never surface as this
+// user's discovery failure.
+func windowsEntrySessionMatches(entryPID uint32, currentSession uint32) bool {
+	entrySession, err := windowsProcessSession(entryPID)
+	return err != nil || entrySession == currentSession
+}
+
 // windowsElevationRejected reports whether the host's elevation blocks attach:
 // only a host running above the core's integrity level is rejected (the core
 // could not read its command line); an elevated core attaching a normal host
@@ -329,6 +346,18 @@ func cleanWindowsPath(p string) string {
 		return filepath.Clean(p)
 	}
 	p = strings.ReplaceAll(p, "/", `\`)
+	// 扩展长度（\\?\C:\...）与设备（\\.\...）形态：卷/设备元素原样保留，
+	// 只规范化其余部分；按 UNC 解析会把 \\?\C: 丢成 \\?\C。
+	if strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\.\`) {
+		if len(p) >= 7 && isWindowsDriveByte(p[4]) && p[5] == ':' {
+			if p[6] == '\\' {
+				return p[:7] + cleanWindowsRelative(p[7:], true)
+			}
+			return p[:6] + `\` + cleanWindowsRelative(p[6:], true)
+		}
+		// 设备名等其他形态原样保留。
+		return p
+	}
 	root := ""
 	rest := p
 	if strings.HasPrefix(p, `\\`) {
@@ -365,6 +394,16 @@ func cleanWindowsPath(p string) string {
 		// (\Apps\Kimi Code.exe); dropping it would turn the path relative.
 		root, rest = `\`, p[1:]
 	}
+	return root + cleanWindowsRelative(rest, root != "")
+}
+
+func isWindowsDriveByte(b byte) bool {
+	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+// cleanWindowsRelative resolves . / .. and empty segments against a root that
+// is already established; on a relative path leading .. survive verbatim.
+func cleanWindowsRelative(rest string, rooted bool) string {
 	parts := strings.Split(strings.Trim(rest, `\`), `\`)
 	cleaned := make([]string, 0, len(parts))
 	for _, part := range parts {
@@ -373,14 +412,14 @@ func cleanWindowsPath(p string) string {
 		case "..":
 			if len(cleaned) > 0 && cleaned[len(cleaned)-1] != ".." {
 				cleaned = cleaned[:len(cleaned)-1]
-			} else if root == "" {
+			} else if !rooted {
 				cleaned = append(cleaned, part)
 			}
 		default:
 			cleaned = append(cleaned, part)
 		}
 	}
-	return root + strings.Join(cleaned, `\`)
+	return strings.Join(cleaned, `\`)
 }
 
 func joinWindowsPath(parts ...string) string {
@@ -971,6 +1010,7 @@ func SelectWindowsMainProcesses(
 		}
 	}
 	var matches []WindowsProcessInfo
+	var unreadableErr error
 	for _, proc := range processes {
 		if proc.PID <= 0 {
 			continue
@@ -985,8 +1025,9 @@ func SelectWindowsMainProcesses(
 		if declaredExecutable == "" {
 			if strings.TrimSpace(proc.Executable) != "" {
 				// 同用户的 Kimi Code.exe 记录缺少命令行几乎总是提权宿主：
-				// 显式给出诊断而不是静默跳过，避免“实际找到 0 个”。
-				return nil, fmt.Errorf("%w（PID %d，可能以管理员身份运行）；请在相同权限级别重新打开 Kimi Code", ErrWindowsHostCommandLineUnreadable, proc.PID)
+				// 收集诊断而不是静默跳过，但同快照里的有效主进程优先，
+				// 只在没有任何有效匹配时才把诊断返回给用户。
+				unreadableErr = fmt.Errorf("%w（PID %d，可能以管理员身份运行）；请在相同权限级别重新打开 Kimi Code", ErrWindowsHostCommandLineUnreadable, proc.PID)
 			}
 			continue
 		}
@@ -1018,6 +1059,9 @@ func SelectWindowsMainProcesses(
 			continue
 		}
 		matches = append(matches, proc)
+	}
+	if len(matches) == 0 && unreadableErr != nil {
+		return nil, unreadableErr
 	}
 	return matches, nil
 }

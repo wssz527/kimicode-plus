@@ -307,6 +307,16 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		if got := cleanWindowsPath(`\\?\UNC\server\share\dir`); got != `\\?\UNC\server\share\dir` {
 			t.Errorf("extended UNC path was not preserved: %q", got)
 		}
+		// R5 观察项：扩展长度盘符形态按卷元素保留，不再被丢成 \\?\C。
+		if got := cleanWindowsPath(`\\?\C:\Apps\Kimi Code.exe`); got != `\\?\C:\Apps\Kimi Code.exe` {
+			t.Errorf("extended-length drive path was corrupted: %q", got)
+		}
+		if got := cleanWindowsPath(`\\?\C:\Apps\Sub\..\Kimi Code.exe`); got != `\\?\C:\Apps\Kimi Code.exe` {
+			t.Errorf("extended-length drive path did not resolve ..: %q", got)
+		}
+		if got := cleanWindowsPath(`\\.\PhysicalDrive0`); got != `\\.\PhysicalDrive0` {
+			t.Errorf("device form was rewritten: %q", got)
+		}
 		if got := joinWindowsPath(`\\NAS\Tools`, `Kimi Code.exe`); got != `\\NAS\Tools\Kimi Code.exe` {
 			t.Errorf("UNC directory candidate lost its root: %q", got)
 		}
@@ -702,6 +712,17 @@ func TestSelectWindowsMainProcessesUnreadableCommandLine(t *testing.T) {
 	if _, err := SelectWindowsMainProcesses(sid, []WindowsProcessInfo{elevated}, "", ""); !errors.Is(err, ErrWindowsHostCommandLineUnreadable) {
 		t.Fatalf("empty command line with a readable image path must fail explicitly: %v", err)
 	}
+	// 同快照里的有效主进程优先：提权记录只收集诊断，不短路整批选择。
+	normal := WindowsProcessInfo{
+		PID: 100, SessionID: 1, OwnerSID: sid, Executable: exe,
+		CommandLine: `"` + exe + `" --remote-debugging-port=9222`, Started: started,
+	}
+	for _, procs := range [][]WindowsProcessInfo{{normal, elevated}, {elevated, normal}} {
+		matches, err := SelectWindowsMainProcesses(sid, procs, "", "")
+		if err != nil || len(matches) != 1 || matches[0].PID != 100 {
+			t.Fatalf("valid process was short-circuited by an unreadable record: matches=%+v err=%v", matches, err)
+		}
+	}
 	blank := elevated
 	blank.Executable = ""
 	if matches, err := SelectWindowsMainProcesses(sid, []WindowsProcessInfo{blank}, "", ""); err != nil || len(matches) != 0 {
@@ -755,6 +776,91 @@ func TestWindowsElevationDirectionAndLegacyTaskName(t *testing.T) {
 	}
 	if legacyForAbs != absolute {
 		t.Fatal("absolute dirs must keep the same task name across versions")
+	}
+}
+
+func TestWindowsEntrySessionFilter(t *testing.T) {
+	previous := windowsProcessSession
+	t.Cleanup(func() { windowsProcessSession = previous })
+	t.Run("other session filtered", func(t *testing.T) {
+		windowsProcessSession = func(uint32) (uint32, error) { return 3, nil }
+		if windowsEntrySessionMatches(4242, 1) {
+			t.Fatal("another session's instance must be filtered before counting")
+		}
+	})
+	t.Run("same session kept", func(t *testing.T) {
+		windowsProcessSession = func(uint32) (uint32, error) { return 1, nil }
+		if !windowsEntrySessionMatches(4242, 1) {
+			t.Fatal("this session's instance must stay inspectable")
+		}
+	})
+	t.Run("resolution failure keeps the entry", func(t *testing.T) {
+		windowsProcessSession = func(uint32) (uint32, error) { return 0, errors.New("exited") }
+		if !windowsEntrySessionMatches(4242, 1) {
+			t.Fatal("unresolvable sessions must stay inspectable instead of vanishing")
+		}
+	})
+}
+
+func TestWindowsShortcutManagedBytesAndSafeRestore(t *testing.T) {
+	marker := make([]byte, 0, 64)
+	for _, r := range []byte("enhanced-kimi-launcher.vbs") {
+		marker = append(marker, r, 0)
+	}
+	if windowsShortcutManagedBytes([]byte("ORIGINAL")) {
+		t.Fatal("plain bytes reported managed")
+	}
+	if !windowsShortcutManagedBytes(append([]byte("prefix "), marker...)) {
+		t.Fatal("takeover marker not recognized")
+	}
+	if windowsShortcutManagedBytes(nil) {
+		t.Fatal("empty bytes reported managed")
+	}
+
+	// 无后端的公开恢复入口必须安全：非本启动器的快捷方式跳过，不覆盖；
+	// 携带接管标记的快捷方式恢复为校验过的原始备份字节。
+	root := t.TempDir()
+	t.Setenv("SystemRoot", root)
+	wscript := filepath.Join(root, "System32", "wscript.exe")
+	if err := os.MkdirAll(filepath.Dir(wscript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wscript, []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	lnk := filepath.Join(dir, "Kimi Code.lnk")
+	original := []byte("ORIGINAL")
+	if err := os.WriteFile(lnk, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &fakeShortcutBackend{shortcuts: []WindowsShortcutInfo{{Path: lnk, TargetPath: `D:\Kimi Code.exe`}}}
+	cfg := WindowsLauncherConfig{DataDir: dataDir, Executable: `D:\enhanced-kimi.exe`, KimiExecutable: `D:\Kimi Code.exe`, AllowDailyInstance: true}
+	if _, _, err := InstallWindowsLauncherAndShortcuts(cfg, backend); err != nil {
+		t.Fatal(err)
+	}
+	foreign := []byte("FOREIGN-REPOINTED")
+	if err := os.WriteFile(lnk, foreign, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state, count, err := RestoreWindowsShortcuts(dataDir); err != nil || count != 0 || state.Enabled {
+		t.Fatalf("foreign shortcut restore result: state=%+v count=%d err=%v", state, count, err)
+	}
+	got, _ := os.ReadFile(lnk)
+	if !bytes.Equal(got, foreign) {
+		t.Fatalf("restore overwrote a foreign shortcut without a backend: %q", got)
+	}
+	takeover := append([]byte("MODIFIED "), marker...)
+	if err := os.WriteFile(lnk, takeover, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state, count, err := RestoreWindowsShortcuts(dataDir); err != nil || count != 1 || state.Enabled {
+		t.Fatalf("managed shortcut restore result: state=%+v count=%d err=%v", state, count, err)
+	}
+	got, _ = os.ReadFile(lnk)
+	if !bytes.Equal(got, original) {
+		t.Fatalf("managed shortcut was not restored from the verified backup bytes: %q", got)
 	}
 }
 
@@ -931,6 +1037,6 @@ type managedShortcutBackend struct {
 	managed bool
 }
 
-func (b *managedShortcutBackend) ShortcutStillManaged(string, string) (bool, error) {
+func (b *managedShortcutBackend) ShortcutStillManaged(string) (bool, error) {
 	return b.managed, nil
 }
