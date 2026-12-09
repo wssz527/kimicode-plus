@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"enhancedkimi/internal/platform"
 )
 
 const (
@@ -319,14 +321,143 @@ $sc.Save()
 	return err
 }
 
-func resolveWindowsKimiExecutable(dataDir, explicit string) (string, error) {
+func windowsExecutablePathOnHost(candidate string) (string, error) {
+	candidate = strings.TrimSpace(candidate)
+	if !strings.Contains(candidate, `\`) && !filepath.IsAbs(candidate) {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate, nil
+		}
+	}
+	if windowsInstallationCandidate(candidate) == "" || !strings.EqualFold(windowsPathBase(candidate), WindowsKimiExecutableName) {
+		return "", errors.New("Kimi Code 安装路径必须是 Kimi Code.exe 的绝对路径")
+	}
+	info, err := os.Stat(candidate)
+	if err != nil {
+		return "", fmt.Errorf("无法读取 Windows 宿主可执行文件 %s：%w；请确认实际安装目录并使用 --kimi-exe 指定 Kimi Code.exe", candidate, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("Windows 宿主路径不是可执行文件：%s", candidate)
+	}
+	return candidate, nil
+}
+
+func resolveWindowsKimiExecutable(ctx context.Context, dataDir, explicit string, discovery WindowsExecutableDiscovery) (string, error) {
 	if strings.TrimSpace(explicit) != "" {
-		return DefaultWindowsKimiExecutable(os.Getenv("LOCALAPPDATA"), explicit)
+		resolved, err := DefaultWindowsKimiExecutable(os.Getenv("LOCALAPPDATA"), explicit)
+		if err != nil {
+			return "", err
+		}
+		return windowsExecutablePathOnHost(resolved)
 	}
-	if cfg, err := ReadWindowsLauncherConfig(dataDir); err == nil && cfg != nil && cfg.KimiExecutable != "" {
-		return cfg.KimiExecutable, nil
+	saved, configErr := ReadWindowsLauncherConfig(dataDir)
+	if configErr != nil {
+		saved = nil
 	}
-	return DefaultWindowsKimiExecutable(os.Getenv("LOCALAPPDATA"), "")
+	if discovery.SID == "" && len(discovery.Processes) == 0 {
+		if payload, discoverErr := windowsDiscoverRaw(ctx); discoverErr == nil {
+			discovery.SID = payload.SID
+			discovery.Processes = payload.desktopProcesses()
+		} else if saved == nil {
+			if configErr != nil {
+				return "", fmt.Errorf("无法读取 Windows 启动器配置：%w；可使用 --kimi-exe 指定实际路径以重建配置", configErr)
+			}
+			return "", fmt.Errorf("无法发现 Kimi Code 安装目录：%w；请使用 --kimi-exe 指定 Kimi Code.exe 的完整路径", discoverErr)
+		}
+	}
+	if len(discovery.Installed) == 0 {
+		if installed, discoverErr := discoverWindowsKimiInstallations(ctx); discoverErr == nil {
+			discovery.Installed = installed
+		}
+	}
+	resolved, err := ResolveWindowsKimiExecutable(os.Getenv("LOCALAPPDATA"), explicit, saved, discovery)
+	if err != nil {
+		return "", err
+	}
+	resolved, err = windowsExecutablePathOnHost(resolved)
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+// discoverWindowsKimiInstallations reads Windows' own registration and shortcut
+// targets instead of assuming that per-user programs live on the C: drive.
+func discoverWindowsKimiInstallations(ctx context.Context) ([]string, error) {
+	const script = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$found = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$addExecutable = {
+  param([string]$path)
+  if ([string]::IsNullOrWhiteSpace($path)) { return }
+  $candidate = $path.Trim().Trim('"')
+  if ($candidate -match ',\s*-?\d+$') { $candidate = ($candidate -replace ',\s*-?\d+$', '').Trim() }
+  if ([IO.Path]::IsPathRooted($candidate) -and (Test-Path -LiteralPath $candidate -PathType Container)) {
+    $candidate = Join-Path $candidate 'Kimi Code.exe'
+  }
+  if ([IO.Path]::GetFileName($candidate).Equals('Kimi Code.exe', [StringComparison]::OrdinalIgnoreCase) -and
+      [IO.Path]::IsPathRooted($candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+    [void]$found.Add([IO.Path]::GetFullPath($candidate))
+  }
+}
+$roots = @(
+  'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+foreach ($root in $roots) {
+  Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | Where-Object {
+    $_.DisplayName -match '^\s*Kimi\s*Code\s*$'
+  } | ForEach-Object {
+    & $addExecutable ([string]$_.DisplayIcon)
+    & $addExecutable ([string]$_.InstallLocation)
+    if ($_.InstallLocation) { & $addExecutable (Join-Path ([string]$_.InstallLocation) 'Kimi Code.exe') }
+  }
+}
+$appPaths = @(
+  'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\Kimi Code.exe',
+  'HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths\Kimi Code.exe',
+  'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\Kimi Code.exe'
+)
+foreach ($path in $appPaths) {
+  & $addExecutable ([string](Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue).'(default)')
+}
+$roots = @(
+  (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'),
+  (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'),
+  [Environment]::GetFolderPath('Desktop'),
+  [Environment]::GetFolderPath('CommonDesktopDirectory')
+)
+$shell = New-Object -ComObject WScript.Shell
+foreach ($root in $roots) {
+  if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
+  Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+    try {
+      $shortcut = $shell.CreateShortcut($_.FullName)
+      $icon = ([string]$shortcut.IconLocation).Split(',')[0]
+      & $addExecutable ([string]$shortcut.TargetPath)
+      & $addExecutable $icon
+    } catch {}
+  }
+}
+@($found) | Sort-Object | ConvertTo-Json -Compress
+`
+	raw, err := runWindowsPowerShell(ctx, script)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var installed []string
+	if err := json.Unmarshal(raw, &installed); err != nil {
+		var single string
+		if singleErr := json.Unmarshal(raw, &single); singleErr == nil {
+			return []string{single}, nil
+		}
+		return nil, fmt.Errorf("解析 Kimi Code 安装记录失败：%w", err)
+	}
+	return installed, nil
 }
 
 func discoverHostPlatform(ctx context.Context, profile, dataDir string) (map[string]any, error) {
@@ -339,7 +470,10 @@ func discoverHostPlatform(ctx context.Context, profile, dataDir string) (map[str
 		_ = ClearWindowsLauncherState(dataDir)
 		lease = nil
 	}
-	kimiExe, _ := resolveWindowsKimiExecutable(dataDir, "")
+	kimiExe, err := resolveWindowsKimiExecutable(ctx, dataDir, "", WindowsExecutableDiscovery{SID: payload.SID, Processes: payload.desktopProcesses()})
+	if err != nil {
+		return map[string]any{"running": false, "reason": err.Error()}, nil
+	}
 	matches, err := SelectWindowsMainProcesses(payload.SID, payload.desktopProcesses(), kimiExe, profile)
 	if err != nil {
 		return map[string]any{"running": false, "reason": err.Error()}, nil
@@ -402,7 +536,10 @@ func attachNativePlatform(ctx context.Context, options AttachOptions) (*AttachRe
 	if err != nil {
 		return nil, err
 	}
-	kimiExe, _ := resolveWindowsKimiExecutable(options.DataDir, options.KimiExecutable)
+	kimiExe, err := resolveWindowsKimiExecutable(ctx, options.DataDir, options.KimiExecutable, WindowsExecutableDiscovery{SID: payload.SID, Processes: payload.desktopProcesses()})
+	if err != nil {
+		return nil, err
+	}
 	matches, err := SelectWindowsMainProcesses(payload.SID, payload.desktopProcesses(), kimiExe, options.Profile)
 	if err != nil {
 		return nil, err
@@ -425,6 +562,11 @@ func attachNativePlatform(ctx context.Context, options AttachOptions) (*AttachRe
 	binary, err := VerifyWindowsBinaryFile(proc.Executable)
 	if err != nil && !errors.Is(err, ErrInspectorDisabled) {
 		return nil, err
+	}
+	if options.DataDir != "" {
+		if err := RememberWindowsKimiExecutable(options.DataDir, proc.Executable); err != nil {
+			return nil, err
+		}
 	}
 	debugPort := options.DebugPort
 	if debugPort <= 0 {
@@ -508,18 +650,38 @@ func disableAutoAttachPlatform(dataDir string) (LaunchAgentState, error) {
 	return LaunchAgentState{}, nil
 }
 
+func refreshWindowsLauncherScript(opts WindowsLaunchOptions) error {
+	_, scriptPath, _, _ := WindowsLauncherPaths(opts.DataDir)
+	current, err := os.ReadFile(scriptPath)
+	if err != nil {
+		return nil
+	}
+	script, err := RenderWindowsLauncherVBS(opts.Executable, opts.DataDir, opts.KimiHome, opts.DebugPort)
+	if err != nil {
+		return err
+	}
+	if string(current) == script {
+		return nil
+	}
+	if err := platform.AtomicPrivateFile(scriptPath, []byte(script)); err != nil {
+		return fmt.Errorf("无法更新 Windows 启动脚本：%w", err)
+	}
+	return nil
+}
+
 // RunWindowsLauncherPlatform executes the Windows launcher with real OS deps.
 func RunWindowsLauncherPlatform(ctx context.Context, opts WindowsLaunchOptions) (*WindowsLaunchResult, error) {
-	kimiExe, err := resolveWindowsKimiExecutable(opts.DataDir, opts.KimiExecutable)
+	kimiExe, err := resolveWindowsKimiExecutable(ctx, opts.DataDir, opts.KimiExecutable, WindowsExecutableDiscovery{})
 	if err != nil {
 		return nil, err
 	}
 	opts.KimiExecutable = kimiExe
-	return RunWindowsLauncher(ctx, opts, WindowsLauncherDeps{
+	result, err := RunWindowsLauncher(ctx, opts, WindowsLauncherDeps{
 		CurrentSID:      windowsCurrentSID,
 		ListProcesses:   windowsListProcesses,
 		ListListeners:   windowsListListeners,
 		ListConnections: windowsListConnections,
+		RefreshLauncher: refreshWindowsLauncherScript,
 		VerifyBinary:    VerifyWindowsBinaryFile,
 		SpawnDetached: func(executable string, args []string) (int, error) {
 			return windowsSpawnDetached(executable, args, opts.KimiHome)
@@ -533,6 +695,12 @@ func RunWindowsLauncherPlatform(ctx context.Context, opts WindowsLaunchOptions) 
 		CheckCoreHealth: defaultCheckCoreHealth,
 		SelfPID:         os.Getpid,
 	})
+	if opts.Executable != "" {
+		if err := refreshWindowsLauncherScript(opts); err != nil {
+			return nil, err
+		}
+	}
+	return result, err
 }
 
 // Ensure strconv is referenced cleanly if needed.

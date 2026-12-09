@@ -124,13 +124,13 @@ func TestOfficialPluginOnlineUpdateDualSourceAndV2Persistence(t *testing.T) {
 
 	// Bundled v1.0.0 privileged v2 plugin.
 	v1Files := map[string][]byte{
-		"plugin.json": []byte(`{"id":"kimicode-plus.scheduler","name":"定时任务","version":"1.0.0","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["ui:sidebar-nav","schedule:manage","storage"]}`),
+		"plugin.json": []byte(`{"id":"kimicode-plus.scheduler","name":"外观微调","version":"1.0.0","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["ui:sidebar-nav","schedule:manage","storage"]}`),
 		"renderer.js": []byte("export function activate() { return 'v1'; }\n"),
 		"LICENSE":     []byte("MIT\n"),
 	}
 	// Online v1.0.1 update with the same capabilities.
 	v2Files := map[string][]byte{
-		"plugin.json": []byte(`{"id":"kimicode-plus.scheduler","name":"定时任务","version":"1.0.1","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["ui:sidebar-nav","schedule:manage","storage"]}`),
+		"plugin.json": []byte(`{"id":"kimicode-plus.scheduler","name":"外观与皮肤","version":"1.0.1","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["ui:sidebar-nav","schedule:manage","storage"]}`),
 		"renderer.js": []byte("export function activate() { return 'v2-fixed'; }\n"),
 		"LICENSE":     []byte("MIT\n"),
 	}
@@ -253,6 +253,9 @@ func TestOfficialPluginOnlineUpdateDualSourceAndV2Persistence(t *testing.T) {
 	if updated.Version != "1.0.1" || !updated.Enabled || !updated.Official {
 		t.Fatalf("expected enabled official v1.0.1 after hot update, got %+v", updated)
 	}
+	if updated.Name != "外观与皮肤" {
+		t.Fatalf("rename must replace the installed record and response, got %q", updated.Name)
+	}
 	if updated.Token == "" || updated.Token == oldToken {
 		t.Fatalf("expected rotated renderer token after update")
 	}
@@ -287,6 +290,9 @@ func TestOfficialPluginOnlineUpdateDualSourceAndV2Persistence(t *testing.T) {
 	}
 	if afterRestart.Version != "1.0.1" || !afterRestart.Official || !afterRestart.Enabled {
 		t.Fatalf("expected persisted official v1.0.1 after restart, got %+v", afterRestart)
+	}
+	if afterRestart.Name != "外观与皮肤" {
+		t.Fatalf("rename must survive a core restart, got %q", afterRestart.Name)
 	}
 	if !contains(afterRestart.Capabilities, CapScheduleManage) {
 		t.Fatalf("expected v2 privileged capability to stay intact after restart: %+v", afterRestart.Capabilities)

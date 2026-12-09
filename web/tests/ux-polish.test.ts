@@ -172,6 +172,10 @@ test("pluginCatalog: describeOfficialCatalogItem removes signature jargon and re
     description: "  来自清单的实时说明  ",
   });
   assert.equal(meta.displayName, "思考翻译");
+  assert.equal(resolveExtensionMeta("kimicode-plus.tweaks", {
+    name: "外观微调",
+    description: "旧版安装记录",
+  }).displayName, "外观与皮肤", "legacy installed names resolve to the current plugin name");
   assert.equal(meta.entryHint, "自定义思考块");
   assert.equal(meta.shortDescription, "来自清单的实时说明");
 

@@ -36,12 +36,13 @@ type WindowsLaunchOptions struct {
 
 // WindowsLaunchResult summarizes one execution of the Windows launcher.
 type WindowsLaunchResult struct {
-	CoreReused bool          `json:"coreReused"`
-	CoreURL    string        `json:"coreUrl"`
-	KimiReused bool          `json:"kimiReused"`
-	KimiPID    int           `json:"kimiPid"`
-	DebugPort  int           `json:"debugPort"`
-	Attach     *AttachResult `json:"attach,omitempty"`
+	CoreReused  bool          `json:"coreReused"`
+	CoreURL     string        `json:"coreUrl"`
+	KimiReused  bool          `json:"kimiReused"`
+	KimiPID     int           `json:"kimiPid"`
+	DebugPort   int           `json:"debugPort"`
+	Attach      *AttachResult `json:"attach,omitempty"`
+	PathWarning string        `json:"pathWarning,omitempty"`
 }
 
 // WindowsLauncherDeps holds the OS operations required by RunWindowsLauncher so
@@ -51,6 +52,7 @@ type WindowsLauncherDeps struct {
 	ListProcesses       func(ctx context.Context) ([]WindowsProcessInfo, error)
 	ListListeners       func(ctx context.Context, port int) ([]WindowsPortListener, error)
 	ListConnections     func(ctx context.Context, port int) ([]WindowsTCPConnection, error)
+	RefreshLauncher     func(WindowsLaunchOptions) error
 	VerifyBinary        func(executable string) (WindowsBinaryInfo, error)
 	SpawnDetached       func(executable string, args []string) (int, error)
 	PickPort            func() (int, error)
@@ -223,7 +225,7 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 	kimiReused := false
 
 	if len(matches) > 1 {
-		return nil, fmt.Errorf("检测到 %d 个 Kimi Code 主进程，无法确定接入目标", len(matches))
+		return nil, fmt.Errorf("检测到 %d 个同一安装目录的 Kimi Code 主进程，请保留要接入的一个客户端窗口，或使用 --host-profile 指定隔离配置", len(matches))
 	}
 	if len(matches) == 1 {
 		candidate := matches[0]
@@ -234,6 +236,12 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 		if !hasPort {
 			if deps.AttachRunning == nil {
 				return nil, errors.New("当前客户端无法在运行中接入，请从 KimiCode+ 入口重新打开 Kimi Code")
+			}
+			var procPathWarning string
+			if opts.DataDir != "" {
+				if err := RememberWindowsKimiExecutable(opts.DataDir, candidate.Executable); err != nil {
+					procPathWarning = err.Error()
+				}
 			}
 			result, err := deps.AttachRunning(ctx, AttachOptions{
 				DataDir: opts.DataDir, Profile: opts.Profile, CoreURL: coreRec.URL, PairingToken: coreRec.PairingToken, CoreVersion: coreRec.Version,
@@ -251,7 +259,7 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 				}
 				_ = RecordAttach(opts.DataDir, result)
 			}
-			return &WindowsLaunchResult{CoreReused: coreReused, CoreURL: coreRec.URL, KimiReused: true, KimiPID: candidate.PID, Attach: result}, nil
+			return &WindowsLaunchResult{CoreReused: coreReused, CoreURL: coreRec.URL, KimiReused: true, KimiPID: candidate.PID, Attach: result, PathWarning: procPathWarning}, nil
 		}
 		targetProc = candidate
 		debugPort = port
@@ -360,6 +368,18 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 		return nil, markAttachPersistFailed(fmt.Errorf("无法更新接入状态文件，已中止接入以免破坏现有增强桥：%w", invalidateErr))
 	}
 
+	pathWarning := ""
+	if opts.DataDir != "" {
+		if err := RememberWindowsKimiExecutable(opts.DataDir, targetProc.Executable); err != nil {
+			pathWarning = err.Error()
+		}
+	}
+	if deps.RefreshLauncher != nil {
+		if err := deps.RefreshLauncher(opts); err != nil {
+			return nil, recordLaunchFailure(err)
+		}
+	}
+
 	// Step 5: Attach the native bridge, with Chromium CDP as the compatibility path.
 	var auditFn func(ctx context.Context, port, hostPID int) ([]WindowsDebugClientAlert, error)
 	if deps.ListConnections != nil {
@@ -441,11 +461,12 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 	}
 
 	return &WindowsLaunchResult{
-		CoreReused: coreReused,
-		CoreURL:    coreRec.URL,
-		KimiReused: kimiReused,
-		KimiPID:    targetProc.PID,
-		DebugPort:  debugPort,
-		Attach:     attachResult,
+		CoreReused:  coreReused,
+		CoreURL:     coreRec.URL,
+		KimiReused:  kimiReused,
+		KimiPID:     targetProc.PID,
+		DebugPort:   debugPort,
+		Attach:      attachResult,
+		PathWarning: pathWarning,
 	}, nil
 }

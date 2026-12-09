@@ -71,9 +71,11 @@ function verifyVendor(lock) {
     );
   }
   for (const rel of expected) {
-    const digest = sha256(readFileSync(join(sourceDir, rel)));
+    const contents = readFileSync(join(sourceDir, rel));
+    const digest = sha256(contents);
     if (digest !== lock.files[rel]) {
-      throw new Error(`vendor/${rel} 与 vendor.lock 的 SHA-256 不符：vendor/ 必须保持纯净上游，桌面适配请写入 patches/ 或 src/`);
+      const crlfCount = contents.toString("utf8").split("\r\n").length - 1;
+      throw new Error(`vendor/${rel} 与 vendor.lock 的 SHA-256 不符：实际 ${digest}，期望 ${lock.files[rel]}，CRLF ${crlfCount} 处；vendor/ 必须保持纯净上游，桌面适配请写入 patches/ 或 src/`);
     }
   }
 }

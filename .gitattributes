@@ -1,0 +1,3 @@
+plugins/monitor-src/vendor/** text eol=lf
+plugins/monitor-src/vendor/rive/*.riv -text
+plugins/monitor-src/vendor/rive/*.wasm -text

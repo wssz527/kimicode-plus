@@ -148,6 +148,11 @@ const tweaks = (await import(tweaksUrl)) as {
 class TweaksTestDocument extends FakeDocument {
   hidden = false;
   visibilityState = "visible";
+  defaultView = {
+    innerWidth: 1440,
+    get ResizeObserver() { return globalThis.ResizeObserver; },
+    get MutationObserver() { return globalThis.MutationObserver; },
+  };
 
   constructor() {
     super();
@@ -168,11 +173,23 @@ function installTestEnv(t: TestContext, opts: { withObserver?: boolean } = {}) {
   const doc = new TweaksTestDocument();
   const events = new EventTarget();
   const originals = new Map<string, PropertyDescriptor | undefined>();
+  const resizeObservers: Array<{ observe(target: unknown): void; disconnect(): void; emit(entries: ResizeObserverEntry[]): void }> = [];
   const install = (key: string, value: unknown) => {
     originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, value });
   };
   install("document", doc);
+  install("innerWidth", 1440);
+  install("ResizeObserver", class {
+    callback: (entries: ResizeObserverEntry[]) => void;
+    constructor(callback: (entries: ResizeObserverEntry[]) => void) {
+      this.callback = callback;
+      resizeObservers.push(this);
+    }
+    observe(_target: unknown) {}
+    disconnect() {}
+    emit(entries: ResizeObserverEntry[]) { this.callback(entries); }
+  });
   for (const key of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
     install(key, (events as unknown as Record<string, (...args: unknown[]) => unknown>)[key].bind(events));
   }
@@ -187,7 +204,7 @@ function installTestEnv(t: TestContext, opts: { withObserver?: boolean } = {}) {
       else Reflect.deleteProperty(globalThis, key);
     }
   });
-  return { doc, events };
+  return { doc, events, resizeObservers };
 }
 
 function makeField(
@@ -1154,8 +1171,8 @@ test("Skin 2.0 one-photo pixel quantization and standard STORE ZIP archive gener
   assert.ok(!asciiText.includes("../"));
 });
 
-test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, renders studio panel, resets via command, and disposes cleanly", async (t) => {
-  const { doc } = installTestEnv(t, { withObserver: true });
+test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, renders studio panel, resets via command, follows panel resize, and disposes cleanly", async (t) => {
+  const { doc, resizeObservers } = installTestEnv(t, { withObserver: true });
 
   // Mount representative official Kimi Code DOM skeleton (home screen)
   const app = doc.createElement("div");
@@ -1176,9 +1193,10 @@ test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, r
     [tweaks.SKIN_STATE_KEY, { activeSkinId: "dream-glass", preferences: { quickSwitcherMode: "auto" }, customSkinIds: [] }],
   ]);
 
-  let panelSpec: { title: string; render: (el: FakeElement) => (() => void) | void } | null = null;
+  let panelSpec: { title: string; render: (el: FakeElement) => (() => void) | void } | undefined;
   let floatingRender: ((el: FakeElement) => (() => void) | void) | null = null;
   const registeredCommands = new Map<string, () => Promise<unknown> | unknown>();
+  let entrySpec: { id: string; title: string } | undefined;
   let entryAdded = false;
 
   const instance = await tweaks.activate({
@@ -1195,7 +1213,8 @@ test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, r
       },
     },
     entry: {
-      add() {
+      add(spec: { id: string; title: string }) {
+        entrySpec = spec;
         entryAdded = true;
         return { dispose() { entryAdded = false; } };
       },
@@ -1226,6 +1245,8 @@ test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, r
   assert.equal(composerCard.getAttribute(tweaks.SKIN_REGION_ATTR), "composer");
   assert.ok(doc.body.querySelector('[data-ekdp-skin-backdrop="1"]'));
   assert.equal(entryAdded, true);
+  assert.equal(entrySpec?.title, "外观与皮肤", "upgraded legacy entry and panel use the new plugin name");
+  assert.equal(panelSpec?.title, "外观与皮肤");
   assert.ok(registeredCommands.has(tweaks.COMMAND_OPEN));
   assert.ok(registeredCommands.has(tweaks.COMMAND_RESET));
   assert.ok(registeredCommands.has(tweaks.COMMAND_CYCLE));
@@ -1266,6 +1287,21 @@ test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, r
   const particlesHost = floatHost.querySelector('[data-ekdp-skin-particles="1"]');
   assert.ok(particlesHost, "dream-glass mounts pure-CSS particle layer");
   assert.ok((particlesHost?.children.length ?? 0) >= 6, "dream-glass populates deterministic stardust particles");
+  const quickWrap = floatHost.querySelector('[data-ekdp-skin-quick-switcher="1"]')!;
+  assert.equal(quickWrap.style.right, "16px", "default quick switcher stays at the window edge");
+  const panel = doc.createElement("aside") as FakeElement & { getBoundingClientRect(): { width: number; height: number; left: number; right: number } };
+  panel.className = "session-info";
+  let panelBounds = { width: 320, height: 600, left: 1120, right: 1440 };
+  panel.getBoundingClientRect = () => panelBounds;
+  doc.body.append(panel);
+  resizeObservers[0]!.emit([{ target: panel, contentRect: panelBounds } as unknown as ResizeObserverEntry]);
+  assert.equal(quickWrap.style.right, "334px", "right offset follows the panel's actual left edge");
+  panelBounds = { ...panelBounds, width: 48, height: 44, left: 1392 };
+  resizeObservers[0]!.emit([{ target: panel, contentRect: panelBounds } as unknown as ResizeObserverEntry]);
+  assert.equal(quickWrap.style.right, "62px", "collapsing the panel moves the switcher without a reopen or window resize");
+  panelBounds = { ...panelBounds, width: 320, left: 1120 };
+  resizeObservers[0]!.emit([{ target: panel, contentRect: panelBounds } as unknown as ResizeObserverEntry]);
+  assert.equal(quickWrap.style.right, "334px", "re-expanding restores the same offset");
 
   // Switching to codex-anime-stage (sakura) updates pure-CSS sakura particles AND preserves persistent card DOM identity
   await (instance as { runtime?: { selectSkin: (id: string) => Promise<void> } }).runtime?.selectSkin("codex-anime-stage");

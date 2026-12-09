@@ -1348,6 +1348,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     });
     const syncMessage = await syncPluginHost();
     if (syncMessage) throw new Error(`已更新到 v${updated.version}，但界面同步失败：${syncMessage}`);
+    await plugins.reload();
     return updated;
   }
 

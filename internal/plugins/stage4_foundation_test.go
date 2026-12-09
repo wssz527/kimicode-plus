@@ -779,18 +779,18 @@ func TestStage4PinnedHTTPDownloadViaProxy(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
 		hijack, ok := w.(http.Hijacker)
 		if !ok {
 			_ = originConn.Close()
 			return
 		}
-		clientConn, _, hijErr := hijack.Hijack()
+		clientConn, buffered, hijErr := hijack.Hijack()
 		if hijErr != nil {
 			_ = originConn.Close()
 			return
 		}
-		_, _ = clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+		_, _ = buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+		_ = buffered.Flush()
 		pipeBoth(clientConn, originConn)
 	}))
 	defer proxySrv.Close()

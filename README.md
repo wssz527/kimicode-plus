@@ -100,7 +100,13 @@ KimiCode+ 以单一可执行文件在本地运行，**不修改官方客户端�
    .\enhanced-kimi-windows-amd64.exe launch --allow-daily-instance
    ```
 
-   命令会自动启动或复用增强核心，并拉起或接入官方 Kimi Code。
+   命令会自动启动或复用增强核心，并拉起或接入官方 Kimi Code，支持安装在非 C 盘的客户端。若启动器找不到宿主，可将 `--kimi-exe` 指定为实际的 `Kimi Code.exe` 完整路径（路径含空格时保留引号）：
+
+   ```powershell
+   .\enhanced-kimi-windows-amd64.exe launch --allow-daily-instance --kimi-exe "D:\Apps\Kimi Code\Kimi Code.exe"
+   ```
+
+   校验通过的安装路径会保存在启动器配置中，供后续启动、核心更新和自动接入继续使用；如果移动了 Kimi Code 的安装目录，重新指定一次即可。
 
 2. 首次接入后，前往 Kimi Code「设置 → KimiCode+ → 状态与诊断」，开启 **「随 Kimi Code 启动自动接入」**。之后登录 Windows 时自动运行增强核心，从开始菜单、桌面或任务栏照常打开 Kimi Code 即可。
 

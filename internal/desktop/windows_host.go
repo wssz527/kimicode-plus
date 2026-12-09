@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -131,6 +132,98 @@ func DefaultWindowsKimiExecutable(localAppData, explicitExe string) (string, err
 		return "", errors.New("无法定位 LOCALAPPDATA 目录，请显式指定 Kimi Code.exe 路径")
 	}
 	return joinWindowsPath(base, "Programs", "Kimi Code", WindowsKimiExecutableName), nil
+}
+
+func windowsPathBase(path string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(path), `/\`)
+	if separator := strings.LastIndexAny(trimmed, `/\`); separator >= 0 {
+		return trimmed[separator+1:]
+	}
+	return trimmed
+}
+
+func windowsInstallationCandidate(value string) string {
+	candidate := strings.Trim(strings.TrimSpace(value), `"`)
+	if comma := strings.LastIndex(candidate, ","); comma >= 0 {
+		if _, err := strconv.Atoi(strings.TrimSpace(candidate[comma+1:])); err == nil {
+			candidate = strings.Trim(strings.TrimSpace(candidate[:comma]), `"`)
+		}
+	}
+	if strings.EqualFold(windowsPathBase(candidate), WindowsKimiExecutableName) && isWindowsAbsPath(candidate) {
+		if runtime.GOOS == "windows" {
+			candidate = cleanWindowsPath(candidate)
+		}
+		return candidate
+	}
+	if isWindowsAbsPath(candidate) {
+		return joinWindowsPath(candidate, WindowsKimiExecutableName)
+	}
+	if filepath.IsAbs(candidate) && candidate != "" {
+		return filepath.Join(candidate, WindowsKimiExecutableName)
+	}
+	return ""
+}
+
+type WindowsExecutableDiscovery struct {
+	SID       string
+	Processes []WindowsProcessInfo
+	Installed []string
+}
+
+// ResolveWindowsKimiExecutable discovers an installation without weakening the
+// existing process identity, PE and Electron checks. Only previously saved and
+// OS-discovered candidates require an existing file here; an explicit path is
+// diagnosed by VerifyWindowsBinaryFile so its original error is preserved.
+func ResolveWindowsKimiExecutable(localAppData, explicitExe string, saved *WindowsLauncherConfig, discovery WindowsExecutableDiscovery) (string, error) {
+	if strings.TrimSpace(explicitExe) != "" {
+		return DefaultWindowsKimiExecutable(localAppData, explicitExe)
+	}
+	if discovery.SID != "" && len(discovery.Processes) > 0 {
+		procs, err := SelectWindowsMainProcesses(discovery.SID, discovery.Processes, "", "")
+		if err != nil {
+			return "", err
+		}
+		var executable string
+		paths := map[string]bool{}
+		for _, proc := range procs {
+			if !isWindowsAbsPath(proc.Executable) || !strings.EqualFold(windowsPathBase(proc.Executable), WindowsKimiExecutableName) {
+				continue
+			}
+			paths[strings.ToLower(cleanWindowsPath(proc.Executable))] = true
+			executable = cleanWindowsPath(proc.Executable)
+		}
+		if len(paths) > 1 {
+			return "", errors.New("检测到多个不同安装目录的 Kimi Code 主进程，请关闭多余的客户端，或使用 --kimi-exe 显式指定 Kimi Code.exe 的完整路径")
+		}
+		if executable != "" {
+			return executable, nil
+		}
+	}
+	var savedPath string
+	if saved != nil {
+		savedPath = saved.KimiExecutable
+	}
+	candidates := append([]string{savedPath}, discovery.Installed...)
+	if base := strings.TrimSpace(localAppData); isWindowsAbsPath(base) {
+		candidates = append(candidates, filepath.Join(base, "Programs", "Kimi Code", WindowsKimiExecutableName))
+	}
+	seen := map[string]bool{}
+	for _, candidate := range candidates {
+		candidate = windowsInstallationCandidate(candidate)
+		if candidate == "" || !strings.EqualFold(windowsPathBase(candidate), WindowsKimiExecutableName) {
+			continue
+		}
+		key := strings.ToLower(candidate)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		info, err := os.Stat(candidate)
+		if err == nil && info.Mode().IsRegular() {
+			return candidate, nil
+		}
+	}
+	return "", errors.New("未找到 Kimi Code.exe。若 Kimi Code 安装在自定义目录，请使用 --kimi-exe 指定完整路径，例如 --kimi-exe \"D:\\Apps\\Kimi Code\\Kimi Code.exe\"")
 }
 
 func isWindowsAbsPath(p string) bool {

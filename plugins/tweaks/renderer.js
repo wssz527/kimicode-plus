@@ -4297,6 +4297,7 @@ var floating_default = '.ekdp-skin-floating{position:fixed;inset:0;pointer-event
 
 // plugins/tweaks-src/src/ui/floating-layer.js
 var COMPOSER_FX_SELECTORS = Object.freeze([".composer-card", ".composer", '[data-ekds-region="composer"]']);
+var QUICK_PANEL_SELECTORS = '.pt-shell, aside.session-info, [data-ekdp-skin-studio="1"]';
 function createComposerEffectManager(docProvider = () => globalThis.document) {
   let fxEl = null;
   let mountedHost = null;
@@ -4471,6 +4472,9 @@ function createFloatingSkinRenderer(runtime) {
     let lastPillKey = "";
     let lastRightOffsetPx = -1;
     let resizeRaf = null;
+    let resizeObserver = null;
+    let panelObserver = null;
+    let observedPanels = /* @__PURE__ */ new Set();
     function closeMenu() {
       if (!menuOpen) return;
       menuOpen = false;
@@ -4551,11 +4555,11 @@ function createFloatingSkinRenderer(runtime) {
       try {
         const winWidth = Number((doc.defaultView || globalThis).innerWidth) || 0;
         if (winWidth > 0 && typeof doc.querySelectorAll === "function") {
-          const panels = doc.querySelectorAll('.pt-shell, aside.session-info, [data-ekdp-skin-studio="1"]');
+          const panels = doc.querySelectorAll(QUICK_PANEL_SELECTORS);
           for (const panel of panels) {
             if (typeof panel.getBoundingClientRect !== "function") continue;
             const rect = panel.getBoundingClientRect();
-            if (rect.width >= 160 && rect.height >= 120 && rect.right >= winWidth - 28 && rect.left > 160) {
+            if (rect.width > 0 && rect.height > 0 && rect.right >= winWidth - 28 && rect.left > 160) {
               const candidate = Math.round(winWidth - rect.left + 14);
               if (candidate > rightOffsetPx && candidate < winWidth - 160) rightOffsetPx = candidate;
             }
@@ -4626,6 +4630,7 @@ function createFloatingSkinRenderer(runtime) {
       }
       const scheme = snap.effectiveScheme || (snap.scheme === "dark" ? "dark" : "light");
       if (host.dataset.ekdpScheme !== scheme) host.dataset.ekdpScheme = scheme;
+      observeQuickPanels();
       syncQuickOffset();
       const accent = skin?.palette?.[scheme]?.accent || "#1783ff";
       const skinName = skin?.name || "官方原版";
@@ -4662,6 +4667,24 @@ function createFloatingSkinRenderer(runtime) {
       onResize();
     };
     const onVisibility = () => sync();
+    function observeQuickPanels() {
+      if (!resizeObserver) return;
+      try {
+        for (const panel of doc.querySelectorAll(QUICK_PANEL_SELECTORS)) {
+          if (!panel || observedPanels.has(panel)) continue;
+          resizeObserver.observe(panel);
+          observedPanels.add(panel);
+        }
+      } catch {
+      }
+    }
+    function observeQuickContainer() {
+      if (!panelObserver || !doc.documentElement) return;
+      try {
+        panelObserver.observe(doc.documentElement, { childList: true, subtree: true });
+      } catch {
+      }
+    }
     const onResize = () => {
       if (resizeRaf !== null) return;
       if (typeof globalThis.requestAnimationFrame === "function") {
@@ -4679,6 +4702,18 @@ function createFloatingSkinRenderer(runtime) {
     doc.addEventListener?.("visibilitychange", onVisibility);
     globalThis.addEventListener?.("ekd:dismiss-popovers", onDismissPopovers);
     globalThis.addEventListener?.("resize", onResize);
+    const ResizeObserverClass = (doc.defaultView || globalThis).ResizeObserver;
+    if (typeof ResizeObserverClass === "function") {
+      resizeObserver = new ResizeObserverClass(onResize);
+    }
+    const MutationObserverClass = (doc.defaultView || globalThis).MutationObserver;
+    if (typeof MutationObserverClass === "function") {
+      panelObserver = new MutationObserverClass(() => {
+        observeQuickPanels();
+        onResize();
+      });
+      observeQuickContainer();
+    }
     const unsubscribe = runtime.subscribe(sync);
     sync();
     return () => {
@@ -4694,6 +4729,9 @@ function createFloatingSkinRenderer(runtime) {
       doc.removeEventListener?.("visibilitychange", onVisibility);
       globalThis.removeEventListener?.("ekd:dismiss-popovers", onDismissPopovers);
       globalThis.removeEventListener?.("resize", onResize);
+      resizeObserver?.disconnect();
+      panelObserver?.disconnect();
+      observedPanels.clear();
       host.remove();
     };
   };

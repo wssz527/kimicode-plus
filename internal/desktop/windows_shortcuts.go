@@ -53,9 +53,8 @@ type WindowsShortcutManifest struct {
 	Entries        []WindowsShortcutBackup `json:"entries"`
 }
 
-// WindowsLauncherConfig is persisted alongside the fixed-path launcher shim so
-// shortcut launches pick up the configured Kimi executable and debug port even
-// after Kimi Code updates itself.
+// WindowsLauncherConfig caches the verified installation for later launches.
+// It is not an attach-state transaction and never grants trust by itself.
 type WindowsLauncherConfig struct {
 	DataDir            string `json:"dataDir"`
 	Executable         string `json:"executable"`
@@ -87,7 +86,7 @@ func escapeVBScriptString(value string) string {
 
 // RenderWindowsLauncherVBS builds a silent VBScript launcher at a fixed path so
 // Start Menu and Desktop shortcuts open Kimi Code without flashing a console.
-func RenderWindowsLauncherVBS(executable, dataDir, kimiHome, kimiExe string, debugPort int) (string, error) {
+func RenderWindowsLauncherVBS(executable, dataDir, kimiHome string, debugPort int) (string, error) {
 	if strings.TrimSpace(executable) == "" {
 		return "", errors.New("缺少增强核心可执行文件路径，无法生成 Windows 启动器")
 	}
@@ -106,11 +105,9 @@ func RenderWindowsLauncherVBS(executable, dataDir, kimiHome, kimiExe string, deb
 		cmd.WriteString(escapeVBScriptString(kimiHome))
 		cmd.WriteString(`" & """`)
 	}
-	if strings.TrimSpace(kimiExe) != "" {
-		cmd.WriteString(` --kimi-exe """ & "`)
-		cmd.WriteString(escapeVBScriptString(kimiExe))
-		cmd.WriteString(`" & """`)
-	}
+	// The shim resolves the verified installation from the core's saved config,
+	// current process or OS installation records on every launch. Never pin a
+	// historical Kimi Code path in a shortcut that outlives a client migration.
 	if debugPort > 0 && debugPort <= 65535 {
 		cmd.WriteString(` --debug-port `)
 		cmd.WriteString(strconv.Itoa(debugPort))
@@ -161,6 +158,37 @@ func ReadWindowsLauncherConfig(dataDir string) (*WindowsLauncherConfig, error) {
 	return &cfg, nil
 }
 
+// RememberWindowsKimiExecutable preserves the verified host path across core
+// updates and shortcut launches without resetting the other launcher settings.
+func RememberWindowsKimiExecutable(dataDir, executable string) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return errors.New("缺少增强数据目录，无法保存 Kimi Code 安装路径")
+	}
+	if _, err := DefaultWindowsKimiExecutable("", executable); err != nil {
+		return err
+	}
+	cfg, err := ReadWindowsLauncherConfig(dataDir)
+	if err != nil {
+		cfg = nil
+	}
+	if cfg == nil {
+		cfg = &WindowsLauncherConfig{DataDir: dataDir}
+	}
+	_, _, configPath, _ := WindowsLauncherPaths(dataDir)
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+		return err
+	}
+	cfg.KimiExecutable = cleanWindowsPath(executable)
+	encoded, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := platform.AtomicPrivateFile(configPath, append(encoded, '\n')); err != nil {
+		return fmt.Errorf("无法保存 Kimi Code 安装路径：%w", err)
+	}
+	return nil
+}
+
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -191,7 +219,7 @@ func InstallWindowsLauncherAndShortcuts(
 	if err := os.MkdirAll(launcherDir, 0o700); err != nil {
 		return LaunchAgentState{}, nil, fmt.Errorf("无法创建启动器目录：%w", err)
 	}
-	script, err := RenderWindowsLauncherVBS(cfg.Executable, cfg.DataDir, cfg.KimiHome, cfg.KimiExecutable, cfg.DebugPort)
+	script, err := RenderWindowsLauncherVBS(cfg.Executable, cfg.DataDir, cfg.KimiHome, cfg.DebugPort)
 	if err != nil {
 		return LaunchAgentState{}, nil, err
 	}

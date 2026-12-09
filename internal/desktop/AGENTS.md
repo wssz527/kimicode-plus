@@ -17,6 +17,8 @@
 
 ### 锁与状态所有权
 
+- Windows 宿主路径优先使用显式参数、已验证的当前进程及安装记录；`launcher-config.json` 保存通过 PE/Electron 校验的实际宿主路径供核心更新与自动接入复用。移动安装目录后可重新发现或用 `--kimi-exe` 指定，不得回退为仅查 `%LOCALAPPDATA%\Programs\Kimi Code`。
+
 - 守卫式续跑的顺序为 `switchMu` → `automationMu`，见 `recovery.go` 的检查并提交路径。账号切换使用 `switchMu`，从而不能插入续跑的身份核对与提交之间。账号草稿及快照用 `accountMu`，当前 `switchMu` 外层的用法见 `accounts.go`。保留跨进程附着锁与 `attachOpMu` 的现有串行边界，所有重附着路径复用它们。
 - `watchOpMu` 串行化订阅状态转换和 RPC，`watchMu` 保护引用及 generation；RPC 期间释放引用表锁。取消/重放失败只能清理所对应的 generation。首订阅与末释放共享官方连接，核心内部监听独立保留；禁止插件关闭时取消别的持有者的官方订阅。`KAPClient` 连接 epoch、`NativeService` 引用映射及 `EventBus` 游标各自负责所对应的状态，前端消费其投影。
 - 子代理池和供应商模型写入共用 `acquireProviderModelsLock`，必要的 `config.toml` 事务在该路径内使用文件锁、原子替换及 KAP 回读。官方配置值由 KAP 回读，禁止增加 UI 或插件私有副本作为配置权威。

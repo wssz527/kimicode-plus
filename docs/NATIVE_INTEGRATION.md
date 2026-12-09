@@ -49,6 +49,8 @@ EKD 由 `internal/desktop/inject.go`、`cdp.go`、`contracts.go`、`inspector_fu
 
 开启「随 Kimi Code 启动自动接入」后，Windows 登录任务以当前用户的交互会话和普通权限启动增强核心。登录任务借助 Windows Script Host 隐藏核心控制台，直接运行 CLI 时保留标准输出。核心用 Win32 进程快照检测同一桌面会话中的候选 PID 和创建时间，候选变化时才执行完整校验。运行中的官方客户端可使用 Electron 自带的 Node 调试接口开启临时 inspector。接入前检查客户端路径、进程属主、启动时间、桌面会话及 Electron fuse，随后校验环回监听属主和 inspector 目标。安装与 macOS 共用的主进程桥后关闭临时端口。开始菜单、桌面和任务栏继续使用官方入口。旧版已改写的快捷方式在迁移时从备份恢复。
 
+`launch` 与自动接入不假定 Kimi Code 安装在 C 盘。未传 `--kimi-exe` 时，启动器从当前用户的已验证主进程、启动器已保存路径、Windows 安装记录和快捷方式定位宿主，最后才尝试 `%LOCALAPPDATA%\Programs\Kimi Code`。通过 PE/Electron 校验的实际路径写入 `launcher/launcher-config.json`，供后续启动、自动接入与核心更新复用；多个运行中的安装目录需要显式选择。移动安装目录后可重新发现，或重新用 `--kimi-exe` 指定实际的 `Kimi Code.exe` 完整路径。
+
 通过 `enhanced-kimi launch` 打开客户端时，增强仍可使用经校验的 Chromium 端口接入渲染进程。该兼容模式保留右侧面板等能力。独立网页、插件窗口和右侧「+」浮层需要主进程桥，增强插件页会提示从 KimiCode+ 入口重新打开并提供「立即重新打开」。重开动作通过客户端实例记录与监听属主核对会话服务，发现活动回合、待处理交互或无法确认状态时保留当前客户端。空闲时，兼容模式通过 Electron 请求正常退出，普通启动的实例通过 Windows Restart Manager 请求正常退出。确认旧进程退出后才启动。完全未接入时，可在独立工作台「设置 → Kimi Code 接入」查看状态和重开。
 
 ### macOS 登录常驻与事件驱动接入

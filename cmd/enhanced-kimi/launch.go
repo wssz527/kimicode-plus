@@ -12,7 +12,7 @@ import (
 	"enhancedkimi/internal/platform"
 )
 
-// runLaunch implements `enhanced-kimi launch`, the fixed-path Windows launcher
+// runLaunch implements `enhanced-kimi launch`, the Windows launcher entry point
 // entry point that starts or reuses the enhancement core, launches Kimi Code
 // with a loopback-only debugging port, verifies the host process and port owner,
 // and injects the shared renderer enhancement over Chromium CDP.

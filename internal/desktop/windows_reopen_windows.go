@@ -20,7 +20,7 @@ func findWindowsAttachHost(ctx context.Context, dataDir, executable, profile str
 	if err != nil {
 		return WindowsProcessInfo{}, err
 	}
-	executable, err = resolveWindowsKimiExecutable(dataDir, executable)
+	executable, err = resolveWindowsKimiExecutable(ctx, dataDir, executable, WindowsExecutableDiscovery{SID: payload.SID, Processes: payload.desktopProcesses()})
 	if err != nil {
 		return WindowsProcessInfo{}, err
 	}
