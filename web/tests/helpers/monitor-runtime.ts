@@ -45,6 +45,78 @@ export function stubRiveCanvasElement(runtime: Record<string, any>) {
   };
 }
 
+/**
+ * 带状态机的 Rive 桩：镜像 vendored rive.js 的生命周期语义——
+ * play() 置 isPlaying 并记录命名动画，stop() 清空，stopRendering/startRendering
+ * 只记录不改变播放状态（与运行时一致：stopRendering 不打断播放标记）。
+ * onLoad 在微任务中触发（真实运行时在 wasm 装载完成后异步回调），
+ * onStop 由测试按一次性动画的自然结束手动派发。
+ */
+export function stubRiveLifecycle(runtime: Record<string, any>) {
+  const instances: Array<Record<string, any>> = [];
+  const original = runtime.rive;
+  runtime.rive = {
+    RuntimeLoader: { setWasmUrl() {}, setWasmFallbackUrl() {} },
+    Fit: { Contain: "contain" },
+    Alignment: { Center: "center" },
+    Rive: class {
+      loaded = false;
+      isPlaying = false;
+      playingAnimationNames: string[] = [];
+      animator = { isPaused: false };
+      calls: string[] = [];
+      config: Record<string, any>;
+      constructor(config: Record<string, any>) {
+        this.config = config;
+        instances.push(this);
+        queueMicrotask(() => {
+          if (!this.config.onLoad) return;
+          this.loaded = true;
+          this.config.onLoad();
+        });
+      }
+      stop() {
+        this.calls.push("stop");
+        this.isPlaying = false;
+        this.playingAnimationNames = [];
+      }
+      play(name: string) {
+        this.calls.push(`play:${name}`);
+        this.isPlaying = true;
+        this.playingAnimationNames = [name];
+      }
+      startRendering() {
+        this.calls.push("startRendering");
+      }
+      stopRendering() {
+        this.calls.push("stopRendering");
+      }
+      drawFrame() {
+        this.calls.push("drawFrame");
+      }
+      cleanup() {
+        this.calls.push("cleanup");
+      }
+      finish(motion: string) {
+        this.calls.push(`finish:${motion}`);
+        this.isPlaying = false;
+        this.playingAnimationNames = [];
+        this.config.onStop?.({ data: [motion] });
+      }
+    },
+  };
+  return {
+    instances,
+    latest() {
+      return instances.at(-1);
+    },
+    restore() {
+      if (original === undefined) delete runtime.rive;
+      else runtime.rive = original;
+    },
+  };
+}
+
 export type MonitorStore = Map<string, unknown>;
 
 export function monitorPluginCtx(

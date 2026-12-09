@@ -28,6 +28,16 @@
     "vendor/rive/rive.wasm": "f1b908d5fcb66ad506903c7a1e56e7e4032f7d9edde36e7d15341fcdb41f666a",
     "vendor/transcript.js": "e6d632d6f8fd8463ae03652ee327ab4b250bc74f40fe5fe0d76252998876dc88"
   },
+  "patches": [
+    { "file": "0001-pet-lifecycle.patch", "sha256": "4a1d2437b926334fe74e65d9b91d881698882f6afe1221dfa13d4880260e9adb" },
+    { "file": "0002-render-updates.patch", "sha256": "fea717dcb4070829ea0d7166fca01f8ed0d340f3f0a9c8ab35ea3957e6633053" },
+    { "file": "0003-widget-config-and-menu.patch", "sha256": "146d773faf83e15af4850c130d6103a9af341ea8a119874db9001282cba88941" },
+    { "file": "0004-bridge-session-and-refresh.patch", "sha256": "06c72b1b415f770f122baf72edcc19d4ca6ea6f195a2eb99edd0cb29afacca53" },
+    { "file": "0005-rive-low-power.patch", "sha256": "fd851790e3c667ece9eb091012c930da0df76817b0b28ced93d9050aeea0456f" },
+    { "file": "0006-widget-tidy-removal.patch", "sha256": "360b31a8f9367b6949716336ec59a1ec1e5fe2f1844263b9749fc53b604a6431" },
+    { "file": "0007-compositor-css.patch", "sha256": "7ffa8a58bfe97c9f641a5cb80b0282e6e060f16574f59882329c1899a3dbfe35" },
+    { "file": "0008-render-dirty.patch", "sha256": "9c9c0bdb0be3501b9fa591c328790a8d96b3cb6e98637c209a04e004bcdb4a5f" }
+  ],
   "upstreamFiles": [
     "rive/kimi_avatar_default-srYjF2HV.riv",
     "rive/kimi_avatar_web-PnsTWI-X.riv",

@@ -1,6 +1,6 @@
 # Monitor 构建源树
 
-`kimicode-plus.monitor` 1.1.7 使用 `apiVersion: 1` 和默认 `inline` 模式，是四个默认内嵌官方插件之一，支持独立签名热更新。发布包见 [Monitor](../monitor/AGENTS.md)。本目录与发布包由 Monitor 所有者维护，目录元数据和内容摘要由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
+`kimicode-plus.monitor` 1.1.8 使用 `apiVersion: 1` 和默认 `inline` 模式，是四个默认内嵌官方插件之一，支持独立签名热更新。发布包见 [Monitor](../monitor/AGENTS.md)。本目录与发布包由 Monitor 所有者维护，目录元数据和内容摘要由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
 
 ## 代码入口
 
@@ -11,8 +11,8 @@
 | `src/host.js` 与 `src/services/globals.js` | 插件私有的浏览器与存储适配、外链打开、旧挂载兼容及属性恢复 |
 | `src/state/widget-config.js` | 渲染端与设置端共用存储键、字段合并、CAS 和变更通知 |
 | `src/model/status.js` | 将工作状态与额度观测映射为面板文字和灯色 |
-| `src/ui/` 与 `src/styles/` | 侧栏标题整理、模块菜单键盘交互及作用域样式 |
-| `vendor/` 与 `vendor.lock` | 锁定上游 v3.8.1 的源码、样式与 Rive 资源 |
+| `src/ui/` 与 `src/styles/` | 模块菜单键盘交互、宿主共享整理总线的所有权声明及作用域样式 |
+| `vendor/` 与 `vendor.lock` | 锁定上游 v3.8.1 的源码、样式与 Rive 资源；`patches` 字段锁定适配补丁的 SHA-256 |
 
 ## 运行契约
 
@@ -23,16 +23,20 @@
 
 ## 构建与补丁
 
-上游升级前保持 `vendor/` 和 `vendor.lock` 的文件集合与哈希一致。桌面适配写在 `src/`，接触上游内部状态或渲染点时才修改 `patches/`。补丁按文件名顺序应用到临时副本。
+上游升级前保持 `vendor/` 和 `vendor.lock` 的文件集合与哈希一致；`vendor.lock` 的 `patches` 字段同时锁定适配补丁的 SHA-256，改动补丁必须同步更新清单。桌面适配写在 `src/`，接触上游内部状态或渲染点时才修改 `patches/`。补丁按文件名顺序应用到临时副本。
 
 | 补丁 | 作用 |
 | --- | --- |
-| `0001-pet-lifecycle.patch` | 私有 Rive 实例、宠物状态映射和可见性暂停及清理 |
+| `0001-pet-lifecycle.patch` | 私有 Rive 实例、单一状态驱动的宠物渲染生命周期（空闲静止、有限播放停止渲染）与挂载/可见/焦点/折叠/零尺寸统一门控 |
 | `0002-render-updates.patch` | 帧合并、绘制暂停、外部账户读数与安全数据链接 |
 | `0003-widget-config-and-menu.patch` | 配置和 Mini 模式钩子、键盘菜单、编辑模式清理 |
 | `0004-bridge-session-and-refresh.patch` | 会话快照及账号隔离、权威历史、重放去重与桥生命周期 |
+| `0005-rive-low-power.patch` | Rive WebGL 上下文 `powerPreference` 降为 `low-power` |
+| `0006-widget-tidy-removal.patch` | 移除上游侧栏整理开关的实现，整理改走宿主共享总线 |
+| `0007-compositor-css.patch` | 移除 `ksb-sidebar-tidy` 规则；宠物球与指示元素改相对位移、去合成滤镜 |
+| `0008-render-dirty.patch` | 绘制暂停期间合并脏标记，恢复可见时按需补绘 |
 
-从仓库根目录用已安装的 `web/` esbuild 生成。`renderer.js`、`settings.js` 和 `NOTICE` 先写临时文件再逐个原子替换，`--check` 校验锁文件并逐字节比较三份产物。
+从仓库根目录用已安装的 `web/` esbuild 生成。`renderer.js`、`settings.js` 和 `NOTICE` 先写临时文件再逐个原子替换，`--check` 校验锁文件并逐字节比较三份产物。产物 CSS 不允许再出现 `ksb-sidebar-tidy` 规则（整理已移交宿主共享总线）。
 
 ```sh
 node plugins/monitor-src/build/bundle.mjs
