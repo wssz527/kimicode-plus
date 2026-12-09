@@ -24,7 +24,7 @@ func findWindowsAttachHost(ctx context.Context, dataDir, executable, profile str
 	if err != nil {
 		return WindowsProcessInfo{}, err
 	}
-	payload, matches, err := selectWindowsMainProcessesDiscovered(ctx, dataDir, profile, executable)
+	payload, matches, err := selectWindowsMainProcessesFromDiscovery(ctx, dataDir, payload, profile, executable)
 	if err != nil {
 		return WindowsProcessInfo{}, err
 	}

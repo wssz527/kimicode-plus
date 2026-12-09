@@ -229,20 +229,6 @@ func RenderWindowsLauncherVBS(executable, dataDir, kimiHome string, debugPort in
 	return renderWindowsVBScript(args, false), nil
 }
 
-func decodeWindowsVBScript(data []byte) (string, error) {
-	if len(data) < 2 || data[0] != 0xff || data[1] != 0xfe {
-		return "", errors.New("Windows 启动脚本不是 UTF-16LE BOM 编码")
-	}
-	if len(data)%2 != 0 {
-		return "", errors.New("Windows 启动脚本 UTF-16LE 数据不完整")
-	}
-	units := make([]uint16, (len(data)-2)/2)
-	for i := range units {
-		units[i] = binary.LittleEndian.Uint16(data[2+i*2:])
-	}
-	return string(utf16.Decode(units)), nil
-}
-
 // ReadWindowsShortcutManifest loads the saved shortcut backup manifest, if any.
 func ReadWindowsShortcutManifest(dataDir string) (*WindowsShortcutManifest, error) {
 	if strings.TrimSpace(dataDir) == "" {

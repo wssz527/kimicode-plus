@@ -25,11 +25,6 @@ func windowsAutoAttachMarker(dir string) string {
 	return filepath.Join(dir, "windows-auto-attach")
 }
 
-func windowsAutoAttachTask(dir string) string {
-	name, _ := windowsResidentTaskName(dir)
-	return name
-}
-
 func windowsAutoAttachEnabled(dir string) bool {
 	if dir == "" {
 		return false

@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func TestWindowsRefactorThirteenDefects(t *testing.T) {
@@ -204,6 +206,29 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 			if windowsLauncherOwnsProcess(lease, changed) {
 				t.Errorf("lease accepted changed %s", name)
 			}
+		}
+		// P1-1（R2）：租约与运行进程的启动时间可能来自不同序列化来源——
+		// PowerShell 'o' 固定 7 位小数 vs 原生 RFC3339Nano 去尾零。等值判定
+		// 必须走 hostStartedEqual，否则约 1/10 的有效租约被误判过期后删除，
+		// 用户日常实例被当成调试实例拒绝接入。
+		if windowsLauncherLeaseExpired(lease, []WindowsProcessInfo{proc}) {
+			t.Error("mixed-precision equivalent start time was judged expired")
+		}
+		reused := proc
+		reused.Started = "2026-12-09T10:00:01.0000001Z"
+		if !windowsLauncherLeaseExpired(lease, []WindowsProcessInfo{reused}) {
+			t.Error("PID reuse with a different start time kept the lease alive")
+		}
+		if err := VerifyWindowsProcessIdentity(proc, proc); err != nil {
+			t.Fatalf("identical process failed identity re-check: %v", err)
+		}
+		psFormat := proc
+		psFormat.Started = "2026-12-09T10:00:00.1234560Z"
+		if err := VerifyWindowsProcessIdentity(proc, psFormat); err != nil {
+			t.Fatalf("mixed-format start time failed identity re-check: %v", err)
+		}
+		if err := VerifyWindowsProcessIdentity(proc, reused); err == nil {
+			t.Fatal("PID reuse with a different start time passed identity re-check")
 		}
 	})
 
@@ -469,7 +494,7 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 				t.Errorf("process discovery projection has unknown field %q", key)
 			}
 		}
-		tokens := scriptTokens(processScript)
+		tokens := scriptTokensWithBraces(processScript)
 		if !slices.Contains(tokens, "GetOwnerSid") {
 			t.Error("process discovery lost GetOwnerSid")
 		}
@@ -482,7 +507,18 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 			t.Error("discovery script still truncates icon paths at commas")
 		}
 
-		// 每个高风险调用必须位于 try 块内（逐进程容错）。
+		// P2-1（R2）：ConvertFrom-Json 的快捷方式根是带 dir/location 的对象，
+		// Test-Path/Get-ChildItem 必须使用 $root.dir，禁止把对象当路径用。
+		installTokens := scriptTokensWithBraces(installScript)
+		if !slices.Contains(installTokens, "$root.dir") {
+			t.Error("installation discovery shortcut loop lost $root.dir")
+		}
+		if slices.Contains(installTokens, "$root)") {
+			t.Error("installation discovery still passes the shortcut root object as a path")
+		}
+
+		// 每个高风险调用必须位于 try 块内（逐进程容错），单行 try/catch 也
+		// 必须按花括号配对闭合。
 		for _, script := range []string{installScript, processScript} {
 			unguarded := riskyCallsOutsideTry(script)
 			if len(unguarded) > 0 {
@@ -491,6 +527,25 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		}
 		if !strings.Contains(installScript, "[Environment]::ExpandEnvironmentVariables") {
 			t.Error("installation discovery lost [Environment]::ExpandEnvironmentVariables")
+		}
+
+		// P2-2（R2）：恢复路径的空 icon/workdir 必须无条件写回。
+		retargetScript := scriptLiteralFromFunction(t, string(source), "func (windowsShortcutPSBackend) RetargetShortcut")
+		assertUnconditionalAssignment(t, retargetScript, "$sc.WorkingDirectory", "$env:EKD_SC_WORKDIR")
+		assertUnconditionalAssignment(t, retargetScript, "$sc.IconLocation", "$env:EKD_SC_ICON")
+	})
+
+	t.Run("11b_try_boundary_scanner_brace_pairing", func(t *testing.T) {
+		// 单行 try/catch 与跨行 try/catch 混排：块内调用受保护，块外调用被
+		// 标记。这是对 riskyCallsOutsideTry 花括号配对的直接回归。
+		script := "try { Get-ItemProperty X } catch {}\n" +
+			"Get-ChildItem Y\n" +
+			"try {\n  Invoke-CimMethod Z\n} catch {}\n" +
+			"try { Get-ItemProperty A } catch {}\n" +
+			"foreach ($x in $xs) {\n  CreateShortcut W\n}\n"
+		unguarded := riskyCallsOutsideTry(script)
+		if !slices.Equal(unguarded, []string{"Get-ChildItem", "CreateShortcut"}) {
+			t.Fatalf("scanner misjudged try boundaries: %v", unguarded)
 		}
 	})
 
@@ -542,6 +597,23 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 			t.Fatalf("relative uninstall targets another task: relative=%q absolute=%q err=%v", relative, absolute, err)
 		}
 	})
+}
+
+// decodeWindowsVBScript validates the UTF-16LE BOM encoding that wscript.exe
+// expects and decodes the script text back; test-only counterpart of
+// EncodeWindowsVBScript.
+func decodeWindowsVBScript(data []byte) (string, error) {
+	if len(data) < 2 || data[0] != 0xff || data[1] != 0xfe {
+		return "", errors.New("Windows 启动脚本不是 UTF-16LE BOM 编码")
+	}
+	if len(data)%2 != 0 {
+		return "", errors.New("Windows 启动脚本 UTF-16LE 数据不完整")
+	}
+	units := make([]uint16, (len(data)-2)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(data[2+i*2:])
+	}
+	return string(utf16.Decode(units)), nil
 }
 
 // scriptLiteralFromFunction extracts the first PowerShell `const script = \`...`
@@ -632,37 +704,84 @@ func jsonFieldNames(v any) []string {
 	return names
 }
 
-// scriptTokens splits a script on whitespace for token-level assertions.
-func scriptTokens(script string) []string {
-	return strings.Fields(script)
+// scriptTokensWithBraces splits a script into word tokens with braces kept
+// standalone even when attached to a word (`} catch {}`, `[pscustomobject]@{`),
+// so brace pairing can drive the try-boundary check.
+func scriptTokensWithBraces(script string) []string {
+	var tokens []string
+	var word strings.Builder
+	flush := func() {
+		if word.Len() > 0 {
+			tokens = append(tokens, word.String())
+			word.Reset()
+		}
+	}
+	for _, r := range script {
+		switch r {
+		case '{', '}':
+			flush()
+			tokens = append(tokens, string(r))
+		case ' ', '\t', '\r', '\n':
+			flush()
+		default:
+			word.WriteRune(r)
+		}
+	}
+	flush()
+	return tokens
 }
 
-// riskyCallsOutsideTry walks the script line by line: every risky cmdlet call
-// must sit between a `try {` line and its matching `} catch` line.
+// riskyCallsOutsideTry walks the token stream pairing braces, so single-line
+// `try { ... } catch {}` blocks close correctly and calls after them are no
+// longer mistaken for guarded code. Every risky cmdlet call must sit inside an
+// open try block.
 func riskyCallsOutsideTry(script string) []string {
 	risky := []string{"Get-ItemProperty", "Get-ChildItem", "Invoke-CimMethod", "CreateShortcut"}
 	var unguarded []string
-	tryDepth := 0
-	for _, line := range strings.Split(script, "\n") {
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(trimmed, "try {") || strings.HasPrefix(trimmed, "try{"):
-			tryDepth++
-		case strings.HasPrefix(trimmed, "} catch") || strings.HasPrefix(trimmed, "}catch"):
-			if tryDepth > 0 {
-				tryDepth--
+	depth := 0
+	var tryDepths []int
+	prevWord := ""
+	for _, tok := range scriptTokensWithBraces(script) {
+		switch tok {
+		case "{":
+			depth++
+			if prevWord == "try" {
+				tryDepths = append(tryDepths, depth)
 			}
-		}
-		if tryDepth == 0 {
+			prevWord = ""
+		case "}":
+			if n := len(tryDepths); n > 0 && tryDepths[n-1] == depth {
+				tryDepths = tryDepths[:n-1]
+			}
+			depth--
+			prevWord = ""
+		default:
 			for _, call := range risky {
-				if strings.Contains(trimmed, call) {
-					unguarded = append(unguarded, strings.TrimSpace(line))
+				if strings.Contains(tok, call) && len(tryDepths) == 0 {
+					unguarded = append(unguarded, tok)
 					break
 				}
 			}
+			prevWord = strings.Trim(tok, ",;()")
 		}
 	}
 	return unguarded
+}
+
+// assertUnconditionalAssignment checks that the script assigns the target
+// field unconditionally (`field = env` without a guarding if).
+func assertUnconditionalAssignment(t *testing.T, script, field, env string) {
+	t.Helper()
+	tokens := scriptTokensWithBraces(script)
+	for i := 0; i+2 < len(tokens); i++ {
+		if tokens[i] == field && tokens[i+1] == "=" && tokens[i+2] == env {
+			if i > 0 && tokens[i-1] == "if" {
+				t.Fatalf("%s assignment is still guarded by an if: %v", field, tokens[max(0, i-3):i+3])
+			}
+			return
+		}
+	}
+	t.Fatalf("%s is not assigned from %s in the script", field, env)
 }
 
 type managedShortcutBackend struct {

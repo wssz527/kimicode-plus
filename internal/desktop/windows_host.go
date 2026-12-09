@@ -90,28 +90,17 @@ func windowsDiscoverForAttach(ctx context.Context, dataDir, profile string) (win
 	return windowsDiscoverWithFastPath(ctx, dataDir, windowsDiscoverLeased)
 }
 
-// selectWindowsMainProcessesDiscovered discovers the current Kimi Code process
-// snapshot honoring the caller's profile and selects verified main processes.
-// A valid lease probe returns only the leased daily instance, so an isolated
-// profile (which can never match it) or an empty selection degrades to a full
-// native enumeration before any PowerShell slow path runs.
-func selectWindowsMainProcessesDiscovered(ctx context.Context, dataDir, profile, expectedExecutable string) (windowsDiscoverPayload, []WindowsProcessInfo, error) {
-	intent := windowsDiscoverLeased
-	if strings.TrimSpace(profile) != "" {
-		intent = windowsDiscoverFull
-	}
-	payload, err := windowsDiscoverWithFastPath(ctx, dataDir, intent)
-	if err != nil {
-		return windowsDiscoverPayload{}, nil, err
-	}
+// selectWindowsMainProcessesFromDiscovery selects verified main processes from
+// an already discovered snapshot, degrading a lease-truncated snapshot (exactly
+// one process) to a full native enumeration when the selection comes up empty.
+// A full snapshot that found nothing or many is never re-enumerated, so idle
+// status polls do not pay for a second snapshot.
+func selectWindowsMainProcessesFromDiscovery(ctx context.Context, dataDir string, payload windowsDiscoverPayload, profile, expectedExecutable string) (windowsDiscoverPayload, []WindowsProcessInfo, error) {
 	matches, err := SelectWindowsMainProcesses(payload.SID, payload.desktopProcesses(), expectedExecutable, profile)
 	if err != nil {
 		return payload, nil, err
 	}
-	// Only a lease-truncated snapshot (exactly one process) can hide the
-	// processes the caller needs; a full snapshot that already found nothing
-	// or many must not be re-enumerated on every idle status poll.
-	if len(matches) > 0 || intent == windowsDiscoverFull || len(payload.Processes) != 1 {
+	if len(matches) > 0 || len(payload.Processes) != 1 {
 		return payload, matches, nil
 	}
 	full, fullErr := windowsDiscoverWithFastPath(ctx, dataDir, windowsDiscoverFull)
@@ -123,6 +112,19 @@ func selectWindowsMainProcessesDiscovered(ctx context.Context, dataDir, profile,
 		return payload, matches, nil
 	}
 	return full, fullMatches, nil
+}
+
+// selectWindowsMainProcessesDiscovered discovers the current Kimi Code process
+// snapshot honoring the caller's profile and selects verified main processes.
+// A valid lease probe returns only the leased daily instance, so an isolated
+// profile (which can never match it) or an empty selection degrades to a full
+// native enumeration before any PowerShell slow path runs.
+func selectWindowsMainProcessesDiscovered(ctx context.Context, dataDir, profile, expectedExecutable string) (windowsDiscoverPayload, []WindowsProcessInfo, error) {
+	payload, err := windowsDiscoverForAttach(ctx, dataDir, profile)
+	if err != nil {
+		return windowsDiscoverPayload{}, nil, err
+	}
+	return selectWindowsMainProcessesFromDiscovery(ctx, dataDir, payload, profile, expectedExecutable)
 }
 
 func (p windowsDiscoverPayload) desktopProcesses() []WindowsProcessInfo {
@@ -848,13 +850,15 @@ func windowsLauncherOwnsProcess(launcher *WindowsLauncherState, info WindowsProc
 
 // windowsLauncherLeaseExpired reports whether a saved lease points at a process
 // that no longer exists in the active process list. Leases are matched by pid
-// and start time so pid reuse cannot keep an old lease alive.
+// and start time so pid reuse cannot keep an old lease alive. Start times are
+// compared through hostStartedEqual: leases written by the PowerShell path
+// carry seven fractional digits while the native probe trims trailing zeros.
 func windowsLauncherLeaseExpired(lease *WindowsLauncherState, processes []WindowsProcessInfo) bool {
 	if lease == nil {
 		return false
 	}
 	for _, proc := range processes {
-		if proc.PID == lease.PID && lease.Started != "" && proc.Started == lease.Started {
+		if proc.PID == lease.PID && lease.Started != "" && hostStartedEqual(lease.Started, proc.Started) {
 			return false
 		}
 	}
@@ -984,7 +988,10 @@ func VerifyWindowsProcessIdentity(expected, current WindowsProcessInfo) error {
 	if current.SessionID != expected.SessionID {
 		return errors.New("Windows 宿主桌面会话已变化，拒绝接入")
 	}
-	if expected.Started == "" || current.Started != expected.Started {
+	// Start times compare through hostStartedEqual: the PowerShell discovery
+	// and the native probe serialize the same instant with different trailing
+	// zeros, and PID reuse must still be caught by a genuinely different time.
+	if expected.Started == "" || !hostStartedEqual(expected.Started, current.Started) {
 		return errors.New("Windows 宿主进程启动时间已变化（可能发生 PID 复用），已停止接入")
 	}
 	if !WindowsPathEqual(expected.Executable, current.Executable) {

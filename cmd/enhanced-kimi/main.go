@@ -68,18 +68,14 @@ func restartStateForCore(dataDir string, port int, hostProfile string, allowDail
 	}
 	// A live, matching lease means the launcher still owns the host. Daily
 	// consent is only widened when this run was explicitly allowed to touch the
-	// client the user is actually using.
+	// client the user is actually using. WindowsLauncherLeaseAlive runs only
+	// the native lease probe (PID, start time, executable, debugging port) and
+	// never the full status discovery, whose PowerShell debug-port audit would
+	// otherwise be cut off by this restart probe's budget; the audit itself
+	// runs on every real attach.
 	state.Reattach = true
 	state.ReattachDaily = desktop.WindowsRecordedDailyConsent(last) || (hostProfile == "" && allowDaily)
 	return state
-}
-
-// WindowsLauncherLeaseAlive runs only the native lease probe (PID, start time,
-// executable, debugging port) and never the full status discovery, whose
-// PowerShell debug-port audit would otherwise be cut off by this restart
-// probe's budget. The audit itself runs on every real attach.
-func liveWindowsLauncherLease(dataDir string, lease *desktop.WindowsLauncherState) bool {
-	return lease != nil && desktop.WindowsLauncherLeaseAlive(dataDir)
 }
 
 // effectiveCommandKimiHome delegates to the shared launcher default so the

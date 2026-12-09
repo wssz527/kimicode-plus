@@ -348,8 +348,10 @@ $shell = New-Object -ComObject WScript.Shell
 $sc = $shell.CreateShortcut($env:EKD_SC_PATH)
 $sc.TargetPath = $env:EKD_SC_TARGET
 $sc.Arguments = $env:EKD_SC_ARGS
-if ($env:EKD_SC_WORKDIR) { $sc.WorkingDirectory = $env:EKD_SC_WORKDIR }
-if ($env:EKD_SC_ICON) { $sc.IconLocation = $env:EKD_SC_ICON }
+# 无条件赋值：恢复路径必须把原始空值也写回（清掉接管期写入的 wscript
+# workdir/icon），否则不是逐字恢复。
+$sc.WorkingDirectory = $env:EKD_SC_WORKDIR
+$sc.IconLocation = $env:EKD_SC_ICON
 $sc.Save()
 `
 	_, err := runWindowsPowerShell(
@@ -499,8 +501,8 @@ $roots = ConvertFrom-Json $env:EKD_SHORTCUT_ROOTS
 $shell = New-Object -ComObject WScript.Shell
 foreach ($root in $roots) {
   try {
-    if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
-    Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+    if (-not $root.dir -or -not (Test-Path -LiteralPath $root.dir)) { continue }
+    Get-ChildItem -LiteralPath $root.dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
       try {
         $shortcut = $shell.CreateShortcut($_.FullName)
         & $addExecutable ([string]$shortcut.TargetPath)
@@ -547,7 +549,7 @@ func discoverHostPlatform(ctx context.Context, profile, dataDir string) (map[str
 	if err != nil {
 		return map[string]any{"running": false, "reason": err.Error()}, nil
 	}
-	payload, matches, err := selectWindowsMainProcessesDiscovered(ctx, dataDir, profile, kimiExe)
+	payload, matches, err := selectWindowsMainProcessesFromDiscovery(ctx, dataDir, payload, profile, kimiExe)
 	if err != nil {
 		return map[string]any{"running": false, "reason": err.Error()}, nil
 	}
@@ -613,7 +615,7 @@ func attachNativePlatform(ctx context.Context, options AttachOptions) (*AttachRe
 	if err != nil {
 		return nil, err
 	}
-	payload, matches, err := selectWindowsMainProcessesDiscovered(ctx, options.DataDir, options.Profile, kimiExe)
+	payload, matches, err := selectWindowsMainProcessesFromDiscovery(ctx, options.DataDir, payload, options.Profile, kimiExe)
 	if err != nil {
 		return nil, err
 	}
