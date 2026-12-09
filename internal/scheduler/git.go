@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -24,11 +25,26 @@ var executablePath = func(name string) (string, error) { return exec.LookPath(na
 // must be resolved through PATH before it is accepted; without that, the first
 // entry would always win and every absolute fallback below it would be dead
 // code, so a GUI-launched core with a minimal PATH would never find git.
+func isExecutableFile(path string, info os.FileInfo) bool {
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".exe", ".cmd", ".bat", ".com":
+			return true
+		default:
+			return false
+		}
+	}
+	return info.Mode().Perm()&0o111 != 0
+}
+
 func resolveGitExecutable() (string, error) {
 	for _, binary := range gitExecutables {
 		if strings.ContainsRune(binary, filepath.Separator) {
 			info, err := os.Stat(binary)
-			if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			if err != nil || !isExecutableFile(binary, info) {
 				continue
 			}
 			return binary, nil

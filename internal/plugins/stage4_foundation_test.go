@@ -638,7 +638,8 @@ func TestStage4GitFilterNeutralization(t *testing.T) {
 	}
 	runGit("add", ".gitattributes")
 	runGit("commit", "-m", "attributes")
-	config := "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[filter \"evil\"]\n\tclean = /bin/sh -c 'touch " + marker + "'\n\tsmudge = /bin/sh -c 'true'\n\trequired = true\n[diff \"evil\"]\n\ttextconv = /bin/sh -c 'true'\n"
+	markerSlash := filepath.ToSlash(marker)
+	config := "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[filter \"evil\"]\n\tclean = /bin/sh -c 'touch " + markerSlash + "'\n\tsmudge = /bin/sh -c 'true'\n\trequired = true\n[diff \"evil\"]\n\ttextconv = /bin/sh -c 'true'\n"
 	if err := os.WriteFile(filepath.Join(repo, ".git", "config"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

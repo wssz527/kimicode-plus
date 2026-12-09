@@ -237,6 +237,7 @@ func TestPreCommitSetStateFailureKeepsTransactionAndBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	v1Files := map[string][]byte{
 		"plugin.json": []byte(`{"id":"kimicode-plus.sb1","name":"SB1","version":"1.0.0","apiVersion":2,"hostVersions":["1.*"],"entry":{"renderer":"renderer.js"},"capabilities":["ui:thinking"]}`),
 		"renderer.js": []byte("export function activate() { return 'v1'; }\n"),
@@ -255,6 +256,7 @@ func TestPreCommitSetStateFailureKeepsTransactionAndBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { m.Close() })
 	if err := m.ReleaseBundled(ctx, map[string]map[string][]byte{"kimicode-plus.sb1": v1Files}); err != nil {
 		t.Fatal(err)
 	}

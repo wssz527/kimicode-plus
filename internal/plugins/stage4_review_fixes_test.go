@@ -786,13 +786,14 @@ func TestStage4ReviewShadowGitStatusImmuneToFilters(t *testing.T) {
 	// per line, all pointing at the same marker file. The process filter with
 	// required=true would also fail the fixture's own worktree checkout, so the
 	// full hostile config is applied after the fixture worktree exists.
+	markerSlash := filepath.ToSlash(marker)
 	config := "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" +
-		"\tfsmonitor = /bin/sh -c 'touch " + marker + "'\n" +
-		"[filter \"MyEvilFilter\"]\n\tclean = /bin/sh -c 'touch " + marker + "'\n" +
-		"\tsmudge = /bin/sh -c 'touch " + marker + "'\n\trequired = true\n" +
-		"[diff \"MyDiff\"]\n\ttextconv = /bin/sh -c 'touch " + marker + "'\n\tcommand = /bin/sh -c 'touch " + marker + "'\n" +
-		"[merge \"Ours\"]\n\tdriver = /bin/sh -c 'touch " + marker + "'\n" +
-		"[diff]\n\texternal = /bin/sh -c 'touch " + marker + "'\n"
+		"\tfsmonitor = /bin/sh -c 'touch " + markerSlash + "'\n" +
+		"[filter \"MyEvilFilter\"]\n\tclean = /bin/sh -c 'touch " + markerSlash + "'\n" +
+		"\tsmudge = /bin/sh -c 'touch " + markerSlash + "'\n\trequired = true\n" +
+		"[diff \"MyDiff\"]\n\ttextconv = /bin/sh -c 'touch " + markerSlash + "'\n\tcommand = /bin/sh -c 'touch " + markerSlash + "'\n" +
+		"[merge \"Ours\"]\n\tdriver = /bin/sh -c 'touch " + markerSlash + "'\n" +
+		"[diff]\n\texternal = /bin/sh -c 'touch " + markerSlash + "'\n"
 	if err := os.WriteFile(filepath.Join(repo, ".git", "config"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +810,7 @@ func TestStage4ReviewShadowGitStatusImmuneToFilters(t *testing.T) {
 	runGitEnv(repo, "worktree", "add", "-b", "wt-main", mainTree)
 	// Arm the process filter (required=true) only after the fixture checkout:
 	// git's own worktree add runs the process protocol and would fail on it.
-	config = config + "\tprocess = /bin/sh -c 'touch " + marker + "'\n"
+	config = config + "\tprocess = /bin/sh -c 'touch " + markerSlash + "'\n"
 	if err := os.WriteFile(filepath.Join(repo, ".git", "config"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -975,7 +976,8 @@ func TestStage4ReviewGitFilterNeutralized(t *testing.T) {
 	}
 	runGit("add", ".gitattributes")
 	runGit("commit", "-m", "attributes")
-	config := "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[filter \"MyEvilFilter\"]\n\tclean = /bin/sh -c 'touch " + marker + "'\n\tsmudge = /bin/sh -c 'true'\n\trequired = true\n"
+	markerSlash := filepath.ToSlash(marker)
+	config := "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[filter \"MyEvilFilter\"]\n\tclean = /bin/sh -c 'touch " + markerSlash + "'\n\tsmudge = /bin/sh -c 'true'\n\trequired = true\n"
 	if err := os.WriteFile(filepath.Join(repo, ".git", "config"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
