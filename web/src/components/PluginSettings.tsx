@@ -6,7 +6,7 @@ import { Icon, type IconName } from "./Icon";
 import { ActionButton, Badge, EmptyState, ErrorNotice, Field, InfoNote, Panel, SkeletonRows, StateBadge, Toggle } from "./ui";
 import { PluginCredentials } from "./PluginCredentials";
 import { requestWindowsReopen } from "./WindowsAttachStatus";
-import { PageError } from "../AppShell";
+import { PageError } from "./Surfaces";
 import { errorMessage, errorRecovery, useAction, useResource } from "../lib/useResource";
 import { fmtBytes, fmtDateTime, stateLabel, stateTone } from "../lib/format";
 import {

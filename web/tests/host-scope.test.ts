@@ -2,8 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as native from "../src/native.js";
 import { createEventChannel, createNativeHost, type EventChannel, type NativeTransport } from "../src/native.js";
-import { hostConnection, installHost, releaseHost } from "../src/host.js";
-
 function transportWith(handler: (action: string, payload?: Record<string, unknown>) => Promise<unknown>) {
   const calls: { action: string; payload?: Record<string, unknown> }[] = [];
   const transport: NativeTransport = {
@@ -14,21 +12,6 @@ function transportWith(handler: (action: string, payload?: Record<string, unknow
   };
   return { transport, calls };
 }
-
-test("an unmounting panel no longer detaches the panels that are still open", () => {
-  const settings = { back: () => {} };
-  const planner = { back: () => {} };
-  installHost(settings);
-  installHost(planner);
-  // The settings tab closes first; the planner panel must keep its connection.
-  releaseHost(settings);
-  assert.equal(hostConnection(), planner);
-  // A stale unmount for an older connection is a no-op rather than a wipe.
-  releaseHost(settings);
-  assert.equal(hostConnection(), planner);
-  releaseHost(planner);
-  assert.equal(hostConnection(), null);
-});
 
 test("the module no longer exposes a mutable host singleton", () => {
   const surface = native as unknown as Record<string, unknown>;

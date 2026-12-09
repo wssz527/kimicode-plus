@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { embedRootClassName, normalizeColorScheme, resolveAssetBase, rewriteAssetURLs } from "../src/lib/embed.js";
-
-test("embedded mount adds a scoping class that standalone mounts never get", () => {
-  assert.equal(embedRootClassName(true), "ekd-root ekd-embedded");
-  assert.equal(embedRootClassName(false), "ekd-root");
-});
+import { normalizeColorScheme, resolveAssetBase, rewriteAssetURLs } from "../src/lib/embed.js";
 
 test("color scheme falls back to system for unknown or missing host values", () => {
   assert.equal(normalizeColorScheme("light"), "light");

@@ -1,6 +1,5 @@
 import type {
   AdapterStatus,
-  SessionReference,
 } from "../../adapters/types.js";
 import type {
   PluginActivationEvent,
@@ -8,7 +7,7 @@ import type {
   PluginPlatformLimitation,
 } from "./plugin-sdk/index.js";
 
-export type { AdapterStatus, PluginPlatformLimitation, SessionReference };
+export type { AdapterStatus, PluginPlatformLimitation };
 
 export interface ApiList<T> {
   items: T[];
@@ -207,157 +206,6 @@ export interface Settings {
   compactionIdleMinutes: number;
   defaultChatSource: string;
   modules: Record<string, boolean>;
-}
-
-export interface UsagePrice {
-  input: number | null;
-  output: number | null;
-  cacheRead: number | null;
-  cacheWrite: number | null;
-  currency: string | null;
-  source: string;
-  fetchedAt: string | null;
-  unit?: string;
-}
-
-export interface UsageEvent {
-  observationState?: "PARTIAL" | "FINAL" | "CORRECTION";
-  sequence?: number;
-  conflictStatus?: string;
-  id?: number;
-  canonicalKey?: string;
-  providerId: string;
-  model: string;
-  requestId: string;
-  attemptId: string;
-  sessionId: string;
-  projectId: string;
-  agentId: string;
-  role: string;
-  requestKind?: string;
-  protocol: string;
-  source: string;
-  authoritative?: boolean;
-  kind?: string;
-  at: string;
-  fresh?: number | null;
-  input?: number | null;
-  output?: number | null;
-  cacheRead?: number | null;
-  cacheWrite?: number | null;
-  price?: UsagePrice | null;
-  raw: unknown;
-  observedAt?: string;
-}
-
-export interface FieldTotal {
-  sum: number | null;
-  known: number;
-  total: number;
-  complete: boolean;
-}
-
-export interface UsageCoverage {
-  input: FieldTotal;
-  fresh: FieldTotal;
-  output: FieldTotal;
-  cacheRead: FieldTotal;
-  cacheWrite: FieldTotal;
-}
-
-export interface UsageEstimate {
-  kind: string;
-  amount: number | null;
-  currency: string | null;
-  currencies: string[];
-  complete: boolean;
-  pricedEvents: number;
-  unpricedEvents: number;
-  unknownUsageEvents: number;
-  partialKnown: boolean;
-  priceSources: string[];
-  priceFetchedAt: string | null;
-  costBasis?: string;
-  latePriceFallbackEvents?: number;
-  unknownProtocolEvents?: number;
-  unit?: string;
-  note?: string;
-}
-
-export interface ActualBilling {
-  kind: string;
-  amount: number | null;
-  currency: string | null;
-  currencies: string[];
-  attribution?: string;
-  note?: string;
-}
-
-export interface SubscriptionLedger {
-  kind: string;
-  remaining: string | null;
-  resetAt: string | null;
-  source: string | null;
-  observedAt: string | null;
-  note: string;
-}
-
-export interface UsageSummary {
-  requests: number;
-  knownRequests: number;
-  partialKnownRequests?: number;
-  unknownRequests: number;
-  input: number | null;
-  output: number | null;
-  fresh?: number | null;
-  cacheRead: number | null;
-  cacheWrite: number | null;
-  coverage?: Record<string, number>;
-  partialKnown?: UsageCoverage;
-  estimate: UsageEstimate;
-  actual: ActualBilling;
-  subscription: SubscriptionLedger;
-  filters?: Record<string, unknown>;
-  generatedAt?: string;
-  note?: string;
-}
-
-export interface QuotaSnapshot {
-  id: number;
-  ledger: string;
-  providerId: string;
-  scope: string;
-  remaining: string | null;
-  limit: string | null;
-  unit: string | null;
-  resetAt: string | null;
-  currency: string | null;
-  source: string;
-  observedAt: string;
-  note: string;
-}
-
-export interface LedgerOverview {
-  ledger: string;
-  label: string;
-  remaining: number | null;
-  known: boolean;
-  note: string;
-}
-
-export interface QuotaResponse extends ApiList<QuotaSnapshot> {
-  ledgers: LedgerOverview[];
-}
-
-export interface Gateway {
-  id: string;
-  name: string;
-  kind: string;
-  balance: number | null;
-  currency: string | null;
-  checkedAt: string | null;
-  note: string;
-  readOnly: boolean;
 }
 
 export interface PluginUpstream {
@@ -600,41 +448,8 @@ export interface MonitorMigrationResult {
   message: string;
 }
 
-export interface ChatSource {
-  id: string;
-  name: string;
-  url: string;
-  adapterStatus?: string;
-}
-
-export interface ChatMessage {
-  id: string;
-  role: string;
-  text: string;
-  at: string;
-}
-
-export interface ChatThread {
-  id: string;
-  title: string;
-  sourceId: string;
-  model?: string;
-  messages?: ChatMessage[];
-  mode?: string;
-}
-
-export interface UsageFilters {
-  projectId?: string;
-  sessionId?: string;
-  agentId?: string;
-  model?: string;
-  from?: string;
-  to?: string;
-}
-
 const API_BASE = "/enhance/v1";
 const REQUEST_TIMEOUT_MS = 20_000;
-const DEFAULT_LIMIT = 100;
 
 let sessionToken: string | null = null;
 let sessionExpiresAt: string | null = null;
@@ -865,11 +680,6 @@ function asList<T>(value: unknown): ApiList<T> {
   return { items: [], total: 0 };
 }
 
-function pageQuery(offset = 0, limit = DEFAULT_LIMIT): Record<string, number> {
-  return { offset, limit };
-}
-
-
 function installPlugin(root: string, packageDigest: string, capabilities: string[], confirmPrivileged?: boolean) {
   return request<PluginRecord>("/plugins/install", { method: "POST", body: { root, packageDigest, capabilities, confirmPrivileged } });
 }
@@ -945,43 +755,6 @@ export const api = {
     get: () => request<Settings>("/settings"),
     put: (settings: Settings) => request<Settings>("/settings", { method: "PUT", body: settings }),
   },
-  gateways: async () => asList<Gateway>(await request<unknown>("/gateways")),
-  usage: {
-    list: async (filters: UsageFilters = {}, offset = 0, limit = DEFAULT_LIMIT) =>
-      asList<UsageEvent>(
-        await request<unknown>("/usage", {
-          query: { ...filters, ...pageQuery(offset, limit) },
-        }),
-      ),
-    add: (events: UsageEvent[]) =>
-      request<{ added: number; duplicates: number; updated: number; unresolved: number }>("/usage", {
-        method: "POST",
-        body: { events },
-      }),
-    summary: (filters: UsageFilters = {}) =>
-      request<UsageSummary>("/usage/summary", { query: { ...filters } }),
-    quotas: async () => {
-      const value = await request<unknown>("/quotas");
-      const base = asList<QuotaSnapshot>(value);
-      const ledgers =
-        value && typeof value === "object" && Array.isArray((value as { ledgers?: unknown }).ledgers)
-          ? ((value as { ledgers: LedgerOverview[] }).ledgers)
-          : [];
-      return { ...base, ledgers };
-    },
-    clearDemo: () => request<{events:number;unlinked:number;quotas:number;preserved:number}>("/usage/demo/clear", {method:"POST",body:{}}),
-    demo: () =>
-      request<{ added: number; duplicates: number; updated: number; unresolved: number }>("/usage/demo", {
-        method: "POST",
-        body: {},
-      }),
-  },
-  adapter: {
-    get: () => request<AdapterStatus>("/adapter"),
-    setMode: (mode: "AVAILABLE" | "UNAVAILABLE" | "CHANGED") =>
-      request<AdapterStatus>("/adapter", { method: "PUT", body: { mode } }),
-  },
-  sessions: async () => asList<SessionReference>(await request<unknown>("/sessions")),
   plugins: {
     list: () => request<PluginList>("/plugins"),
     get: (id: string) => request<PluginRecord>(`/plugins/${encodeURIComponent(id)}`),
@@ -1013,26 +786,4 @@ export const api = {
     monitorMigration: () => request<MonitorMigrationReport>("/plugins/monitor/migration"),
     confirmMonitorMigration: () => request<MonitorMigrationResult>("/plugins/monitor/migration/confirm", { method: "POST", body: {} }),
   },
-  chat: {
-    sources: async () => asList<ChatSource>(await request<unknown>("/chat/sources")),
-    addSource: (body: { id: string; name: string; url: string }) =>
-      request<ChatSource>("/chat/sources", { method: "POST", body }),
-    threads: async (offset = 0, limit = DEFAULT_LIMIT) =>
-      asList<ChatThread>(await request<unknown>("/chat/threads", { query: pageQuery(offset, limit) })),
-    createThread: (body: { title: string; sourceId: string; model?: string }) =>
-      request<ChatThread>("/chat/threads", { method: "POST", body }),
-    thread: (id: string) => request<ChatThread>(`/chat/threads/${encodeURIComponent(id)}`),
-    send: (id: string, text: string, intent = randomKey()) =>
-      request<ChatThread>(`/chat/threads/${encodeURIComponent(id)}/messages`, {
-        method: "POST",
-        body: { text },
-        headers: { "Idempotency-Key": intent },
-      }),
-  },
 };
-
-function randomKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-}
-
