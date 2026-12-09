@@ -1084,7 +1084,7 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 	// this Apply succeeding.
 	var finalErr error
 	var needRollbackReattach bool
-	_ = m.withHostUIDirLock(func() error {
+	lockErr := m.withHostUIDirLock(func() error {
 		diskResolved, diskErr := m.resolveHostUIAssetsLocked()
 		sameCommitted := diskErr == nil && sameHostUIBundle(diskResolved, entry.Version, entry.ContentDigest, expectedManifestSHA)
 		if diskErr == nil && diskResolved.Source == "hot-update" && !sameCommitted {
@@ -1125,6 +1125,18 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 		}
 		return nil
 	})
+	// withHostUIDirLock returns early — without running the closure — when the
+	// data dir can no longer be opened (removed/renamed/ancestor swap during the
+	// reattach window). A failed reattach must never be reported as success and
+	// ReattachError must not be cleared; file rollback is impossible without the
+	// directory, so no rollback or rollback reattach is forced here.
+	if lockErr != nil && finalErr == nil {
+		if reattachErr != nil {
+			finalErr = errors.Join(reattachErr, fmt.Errorf("重接后无法打开 host-ui 数据目录，跳过回滚检查：%w", lockErr))
+		} else {
+			finalErr = fmt.Errorf("重接后无法打开 host-ui 数据目录，无法确认安装结果：%w", lockErr)
+		}
+	}
 	if finalErr != nil {
 		if needRollbackReattach && m.onApplyReattach != nil {
 			rbCtx, rbCancel := context.WithTimeout(withHostUIRollbackReattach(context.WithoutCancel(ctx)), 45*time.Second)

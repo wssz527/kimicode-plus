@@ -398,6 +398,67 @@ func TestHostUIApplyRollbackAfterReattachFailure(t *testing.T) {
 	}
 }
 
+func TestHostUIApplyReportsReattachFailureWhenDataDirVanishes(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]ed25519.PublicKey{"test": pub}
+	files := map[string][]byte{
+		"renderer.js":          []byte("renderer"),
+		"provider_enhance.js":  []byte("provider"),
+		"host/enhancement.js":  []byte("module"),
+		"host/enhancement.css": []byte("css"),
+	}
+	archive, archiveSHA, digest := buildTestHostUIArchive(t, files)
+	entry := HostUIEntry{
+		Version: "0.2.23", MinCoreVersion: "0.2.22", Archive: "host-ui-0.2.23.zip",
+		ArchiveBytes: int64(len(archive)), ArchiveSHA256: archiveSHA, ContentDigest: digest,
+	}
+	manifest := signTestHostUIManifest(t, priv, "test", entry)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "plugins-manifest.json") {
+			_, _ = w.Write(manifest)
+			return
+		}
+		_, _ = w.Write(archive)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	moved := dir + "-vanished"
+	t.Cleanup(func() {
+		// Give the path back so t.TempDir's own cleanup can remove it.
+		if _, statErr := os.Stat(dir); os.IsNotExist(statErr) {
+			_ = os.Rename(moved, dir)
+		}
+	})
+	mgr := NewHostUIManager(HostUIOptions{
+		DataDir: dir, CoreVersion: "0.2.22", ReleaseBaseURL: srv.URL,
+		AllowInsecureHTTP: true, OfficialKeys: keys,
+		OnApplyReattach: func(context.Context) error {
+			// The reattach callback runs outside the directory mutex: make the
+			// data dir unreadable mid-reattach (as a rename/removal or ancestor
+			// swap would) AND fail, so the post-reattach locked inspection can
+			// never run. Apply must still surface the reattach failure instead
+			// of reporting success and clearing ReattachError.
+			if renameErr := os.Rename(dir, moved); renameErr != nil {
+				t.Fatalf("could not move data dir during reattach: %v", renameErr)
+			}
+			return errors.New("renderer threw")
+		},
+	})
+	status, err := mgr.Apply(context.Background())
+	if err == nil {
+		t.Fatal("Apply reported success after a failed reattach with an unreadable data dir")
+	}
+	if !strings.Contains(err.Error(), "renderer threw") {
+		t.Fatalf("reattach failure must be propagated, got %v", err)
+	}
+	if status.ReattachError == "" {
+		t.Fatalf("ReattachError must not be cleared, got %+v", status)
+	}
+}
+
 func TestHostUIManagerLazyPinsCreatedDataDir(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "created-later")
 	mgr := NewHostUIManager(HostUIOptions{DataDir: dataDir, CoreVersion: "0.2.22"})
