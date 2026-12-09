@@ -30,8 +30,11 @@
 
 ```sh
 (cd web && npm ci)
+node plugins/<name>-src/build/bundle.mjs [--check]
 python3 scripts/test_plugin_builds.py
 go test ./internal/pluginpackage/... ./plugins/... ./cmd/plugin-release/... -count=1
 ```
+
+`node plugins/<name>-src/build/bundle.mjs [--check]` 直接构建/校验单个插件；全量入口/字节/补丁回归走 `test_plugin_builds.py`（真实 checkout 中本套件 TMPDIR 位于仓库内，兼作构建器仓库边界守护）。
 
 30 份子目录级 `plugins/*/AGENTS.md`（20 个官方插件目录 + 9 份独立 `*-src` 源树目录 + `example-hello`）可从[20 个官方插件目录指南](../docs/PLUGIN_AUDIT_BACKLOG.md#20-个官方插件全景)、[Monitor 源树](monitor-src/AGENTS.md)及[示例插件](example-hello/AGENTS.md)进入。各包已审计的问题、模块拆分蓝图、验收与波次见[插件审计积压](../docs/PLUGIN_AUDIT_BACKLOG.md)。官方包的 `AGENTS.md` 仅用于维护交接，纯文档改动须保持摘要和 ZIP 一致，交付归档排除这些指南。

@@ -26,6 +26,8 @@ jobs:
       - run: npm ci
         working-directory: web
       - run: node plugins/monitor-src/build/bundle.mjs --check
+      - shell: bash
+        run: python3 scripts/test_plugin_builds.py
       - run: npm run build:renderer && npm run typecheck && npm test && npm run build:host && npm run build:sdk
         working-directory: web
       - shell: bash

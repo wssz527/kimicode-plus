@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -90,12 +90,26 @@ function buildCandidateTree(sourceDir) {
       .filter((name) => name.endsWith(".patch"))
       .sort();
     for (const name of patches) {
-      const applied = spawnSync("git", ["apply", "-p1", "--whitespace=nowarn", join(sourceDir, "patches", name)], {
-        cwd: workDir,
-        encoding: "utf8"
-      });
+      const applyGit = (args) =>
+        spawnSync("git", ["apply", "-p1", "--whitespace=nowarn", ...args, join(sourceDir, "patches", name)], {
+          cwd: workDir,
+          encoding: "utf8",
+          // 候选树可能落在某个 git 仓库内（如仓库内 TMPDIR）：仓库子目录里的
+          // git apply 会按仓库相对路径静默跳过 cwd 前缀之外的补丁并 exit 0。
+          // 用 GIT_CEILING_DIRECTORIES 封顶目录发现，强制按普通目录语义应用。
+          env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(workDir) }
+        });
+      const applied = applyGit([]);
       if (applied.status !== 0) {
         throw new Error(`补丁 ${name} 应用失败：${(applied.stderr || applied.stdout || "").trim()}`);
+      }
+      // exit 0 不代表补丁生效：反向 --check 断言补丁后像确实在候选树里，
+      // 任何静默跳过/半途失败在这里立即报错，而不是等 esbuild 缺导出才暴露。
+      const reverse = applyGit(["--check", "-R"]);
+      if (reverse.status !== 0) {
+        throw new Error(
+          `补丁 ${name} 未实际生效（git apply 报告成功但候选树不包含补丁后像）：${(reverse.stderr || reverse.stdout || "").trim()}`
+        );
       }
     }
     return { workDir, patches };
@@ -259,7 +273,6 @@ function publishOutputs(outputs, check, here) {
   }
   const staging = mkdtempSync(join(here, ".output-"));
   try {
-    for (const { filename, contents } of entries) writeFileSync(join(staging, filename), contents, { flag: "wx" });
     writeOutputs(entries.map(({ outfile, contents }) => ({ outfile, contents })), staging);
   } finally {
     rmSync(staging, { recursive: true, force: true });

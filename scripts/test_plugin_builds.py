@@ -157,6 +157,22 @@ class PluginBuildTest(unittest.TestCase):
         finally:
             output.write_bytes(original)
 
+    def test_monitor_applies_all_patches_with_in_repo_tmpdir(self):
+        # git apply 在仓库子目录里会按仓库相对路径静默跳过 cwd 前缀之外的补丁并
+        # exit 0（"Skipped patch …"）。本套件 TMPDIR 位于仓库内，正是该缺陷的真实
+        # checkout 触发面；这里再用一个层级更深的仓库内 TMPDIR 完整跑一次 monitor：
+        # 构建器以 GIT_CEILING_DIRECTORIES 封顶目录发现、并对每个补丁做反向
+        # --check 断言，补丁被跳过或未生效时先于 esbuild 报错；若漏网，产物字节
+        # 与已发布产物不一致，--check 也会立即失败。
+        hostile = self.work / "tmp-nested" / "ekdp-monitor"
+        hostile.mkdir(parents=True, exist_ok=True)
+        result = self.run_node(
+            PLUGINS / "monitor-src" / "build" / "bundle.mjs",
+            "--check",
+            env={**self.env, "TMPDIR": str(hostile)},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_monitor_rejects_vendor_drift_before_esbuild(self):
         project = self.work / "monitor-drift"
         if project.exists():
