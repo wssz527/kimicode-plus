@@ -37,11 +37,15 @@
 | `0007-compositor-css.patch` | 移除 `ksb-sidebar-tidy` 规则；宠物球与指示元素改相对位移、去合成滤镜 |
 | `0008-render-dirty.patch` | 绘制暂停期间合并脏标记，恢复可见时按需补绘 |
 
-从仓库根目录用已安装的 `web/` esbuild 生成。`renderer.js`、`settings.js` 和 `NOTICE` 先写临时文件再逐个原子替换，`--check` 校验锁文件并逐字节比较三份产物。产物 CSS 不允许再出现 `ksb-sidebar-tidy` 规则（整理已移交宿主共享总线）。
+从仓库根目录用已安装的 `web/` esbuild 生成。`renderer.js`、`settings.js` 和 `NOTICE` 先写临时文件再逐个原子替换，`--check` 校验锁文件（含 `patches` 补丁哈希清单）并逐字节比较三份产物。产物 CSS 不允许再出现 `ksb-sidebar-tidy` 规则（整理已移交宿主共享总线）。
 
 ```sh
 node plugins/monitor-src/build/bundle.mjs
 node plugins/monitor-src/build/bundle.mjs --check
 ```
+
+锁文件规则：改动 `patches/*.patch` 必须同步更新 `vendor.lock` 的 `patches` 哈希；`scripts/sync-monitor-upstream.mjs` 在上游同步写回锁文件时按 `patches/` 目录现状重算该清单（不接纳、不生成、不改写补丁，漂移只进报告）。构建器入口 `build/bundle.mjs` 在 M10 共享构建器落地后是兼容 shim，真正的断言（tidy 拒回流、verifyPatches）在 `plugins/build/monitor.mjs`。
+
+验收边界（如实）：新入库的 unified diff 补丁文件（0006/0007/0008 等）的空上下文行会带尾随空格，`git diff --check` 会如实报告这些条目——这是 diff 格式固有形态（0001 当年入库时同样如此），不是功能问题。M9 分支 tip 上单独运行 `node plugins/monitor-src/build/bundle.mjs --check` 会因旧 tidy 存活断言报 `0 -> 0`，必须叠加 M10 的 `plugins/build/monitor.mjs` 双态断言才通过——单分支不宣称构建通过，M9 合并后须紧接 M10。
 
 用 `work/` 下单独的 tsconfig 继承 `web/tsconfig.test.json` 并指向独立 `outDir`。包含 `web/tests/plugin-monitor-v2.test.ts`、`web/tests/monitor-bundle.test.ts` 和 `web/tests/monitor-plugin.test.ts`。从 `web/` 运行编译后的三个 `node --test` 入口，新增套件至少跑一次 `TZ=Asia/Shanghai`。既有历史夹具用 UTC 字段生成无时区输入并与本地日期比较，对应套件用 `TZ=UTC` 执行。运行后清理该任务的临时 tsconfig 与输出目录。

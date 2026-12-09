@@ -1,6 +1,8 @@
+diff --git a/vendor/content/render.js b/vendor/content/render.js
+index 14edbfc..6e20da7 100644
 --- a/vendor/content/render.js
 +++ b/vendor/content/render.js
-@@ -220,9 +220,14 @@
+@@ -220,9 +220,14 @@ export function setAgentStatus(status) {
   */
  let renderFrame = 0;
  let renderPaused = false;
@@ -16,7 +18,7 @@
    updateTokenDisplay();
    updateCacheDisplay();
    updatePerfDisplay();
-@@ -233,6 +238,7 @@
+@@ -233,6 +238,7 @@ function renderAllNow() {
  }
  
  export function renderAll() {
@@ -24,19 +26,15 @@
    if (renderPaused) return;
    if (typeof requestAnimationFrame !== "function") {
      renderAllNow();
-@@ -905,9 +911,12 @@
+@@ -905,7 +911,10 @@ export function setRenderPaused(hidden) {
    if (hidden === renderPaused) return;
    renderPaused = hidden;
    if (!hidden) {
 -    renderAll();
--    renderExternal();
--    renderChart();
++    // 暂停期间 external/usageDaily 已更新 panel 数据但被丢弃出屏；恢复时
++    // 两个入口无条件补绘，dirty 分支也要补（数据源去重不会让它们再来一次）
 +    if (renderDirty) renderAll();
-+    else {
-+      renderAllNow();
-+      renderExternal();
-+      renderChart();
-+    }
++    else renderAllNow();
+     renderExternal();
+     renderChart();
      return;
-   }
-   cancelRenderAll();

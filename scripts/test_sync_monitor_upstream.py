@@ -461,6 +461,69 @@ class SyncMonitorUpstreamTest(unittest.TestCase):
         self.assertEqual(report["audit"]["removed"], [])
         self.assertTrue(all(v["status"] == "applied" for v in report["patches"].values()))
 
+    def test_rebuilt_lock_carries_recomputed_patch_hashes(self):
+        # P3 回归：newLock 重建必须携带 patches 清单并重算本地实际补丁哈希。
+        # 缺清单时 verifyPatches 会静默跳过补丁哈希校验（M9 审查发现的静默降级）。
+        project, src = self._sandbox()
+        upstream = self.tmp / "upstream"
+        evolved = dict(BASE_COMMIT_FILES)
+        evolved["src/content/render.js"] = "export function renderAll() {}\nexport function renderMore() {}\n"
+        new_sha = make_fake_upstream(self.tmp, evolved, commit_message="evolve")
+
+        # 旧 lock 带 patches 清单且哈希故意过期（模拟补丁在锁定后被编辑）
+        lock_path = src / "vendor.lock"
+        lock = json.loads(lock_path.read_text())
+        lock["patches"] = [{"file": "0001-demo.patch", "sha256": "0" * 64}]
+        lock_path.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+        patch_path = src / "patches" / "0001-demo.patch"
+        patch_bytes = patch_path.read_bytes()
+        actual_hash = hashlib.sha256(patch_bytes).hexdigest()
+        self.assertNotEqual(actual_hash, "0" * 64)
+
+        report_path = self.tmp / "report-patches.json"
+        result = run_sync(project, "--ref", new_sha, "--source-dir", str(upstream), "--report-json", str(report_path))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(report_path.read_text())
+        self.assertEqual(report["status"], "synced")
+        self.assertEqual(report["audit"]["patchDrift"], ["0001-demo.patch"])
+
+        new_lock = json.loads(lock_path.read_text())
+        self.assertEqual(
+            new_lock["patches"],
+            [{"file": "0001-demo.patch", "sha256": actual_hash}],
+            "重建的 lock 必须携带与本地补丁文件逐字节一致的哈希清单",
+        )
+        # 上游同步不接纳、不改写补丁：文件内容保持原样
+        self.assertEqual(patch_path.read_bytes(), patch_bytes)
+
+    def test_lock_without_patches_field_gains_manifest_after_sync(self):
+        # 修复前的具体病灶：newLock 重建遗漏 patches 字段，同步一次后清单消失
+        project, src = self._sandbox()
+        upstream = self.tmp / "upstream"
+        evolved = dict(BASE_COMMIT_FILES)
+        evolved["src/content/render.js"] = "export function renderAll() {}\nexport function renderMore() {}\n"
+        new_sha = make_fake_upstream(self.tmp, evolved, commit_message="evolve")
+
+        lock_path = src / "vendor.lock"
+        self.assertNotIn("patches", json.loads(lock_path.read_text()))
+
+        report_path = self.tmp / "report-no-field.json"
+        result = run_sync(project, "--ref", new_sha, "--source-dir", str(upstream), "--report-json", str(report_path))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        new_lock = json.loads(lock_path.read_text())
+        actual_hash = hashlib.sha256((src / "patches" / "0001-demo.patch").read_bytes()).hexdigest()
+        self.assertEqual(
+            new_lock["patches"],
+            [{"file": "0001-demo.patch", "sha256": actual_hash}],
+        )
+        # 既有契约不变：upstream/files 仍按上游演进后的内容锁定
+        self.assertEqual(new_lock["upstream"]["commit"], new_sha)
+        self.assertEqual(
+            new_lock["files"]["vendor/content/render.js"],
+            hashlib.sha256(evolved["src/content/render.js"].encode()).hexdigest(),
+        )
+
     def test_already_recorded_upstream_suspicious_file_does_not_reblock(self):
         project, src = self._sandbox()
         upstream = self.tmp / "upstream"

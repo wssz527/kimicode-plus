@@ -998,3 +998,78 @@ test("pet lifecycle: page hidden suspends clock and rendering, rebuilds and stat
     f.close();
   }
 });
+
+test("P1: external balances received while unfocused paint on focus resume", async () => {
+  const f = fixture();
+  const ctx = monitorPluginCtx(runtime, f.store, f.dispose, {
+    coreRequest: async (action) => {
+      if (action === "cache.summary") return { generatedAt: observedAt, quota: { state: "AVAILABLE" } };
+      if (action === "cache.history") return { points: [] };
+      if (action !== "quota.balances") return null;
+      return { cards: [] };
+    }
+  });
+  try {
+    await (await import(`${renderer}#p1-blur-resume`)).activate(ctx);
+    await tick();
+    const external = () => f.find("#ksb-external-list")!.innerHTML;
+    assert.doesNotMatch(external(), /Blur Provider/);
+
+    // 失焦窗口：turn 事件让 renderAll 置脏，external 更新了 panel 数据但绘制被暂停丢弃
+    f.fire("blur");
+    await tick();
+    runtime.__kcm?.push({ v: 1, type: "event", sessionId: "s1", event: { type: "turn.step.completed", session_id: "s1", agent_id: "main", seq: 1, payload: { stepId: "blur-step", usage: { inputOther: 10 } } } });
+    runtime.__kcm?.push({ v: 1, type: "external", providers: [{ id: "blur-1", name: "Blur Provider", kind: "balance", currency: "¥", total: 7, granted: 0, paid: 7 }] });
+    await tick();
+    assert.doesNotMatch(external(), /Blur Provider/, "paused window keeps the paint dropped");
+
+    // 恢复焦点：dirty 分支也必须补 renderExternal/renderChart（数据源去重不会重发）
+    f.fire("focus");
+    await tick();
+    assert.match(external(), /Blur Provider/, "resume repaints external rows unconditionally");
+    assert.match(external(), /¥7\.00/, "balance value survives the resume repaint");
+  } finally {
+    f.close();
+  }
+});
+
+test("P2: pet wall clock repaints after structure rebuilds and foreign writes within the same minute", async () => {
+  const f = fixture();
+  const pet = stubRiveLifecycle(runtime);
+  try {
+    await (await import(`${renderer}#p2-clock-rebuild`)).activate(monitorPluginCtx(runtime, f.store, f.dispose, {
+      coreRequest: async (action) => {
+        if (action === "cache.summary") return { generatedAt: observedAt, quota: { state: "AVAILABLE" } };
+        if (action === "cache.history") return { points: [] };
+        return null;
+      }
+    }));
+    await tick();
+    const num = () => f.find("#ksb-pet-clock-num")!;
+    const ampm = () => f.find("#ksb-pet-ampm")!;
+    assert.ok(num(), "clock node exists");
+    // 激活期 loadWidgetConfig 会触发一次结构重建（审查复现的空白场景）：
+    // 修复前同一分钟的字符串判重让新节点空白到分钟变化，现在靠 DOM 判重补写
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.match(num().textContent, /^\d{1,2}:\d{2}$/, "wall clock repainted after the activation rebuild in the same minute");
+    assert.match(ampm().textContent, /^(AM|PM)$/, "ampm label painted");
+
+    // 再次结构重建（同一分钟内）：新节点为空，下一次 tick 必须完整写回
+    const updated = structuredClone(f.store.get(layoutKey) ?? { version: 3, modules: {}, orderFull: [], orderMini: [], orderHidden: [] } as any);
+    updated.modules = { ...(updated.modules || {}), usageChart: { ...(updated.modules?.usageChart || {}), chartRange: "month" } };
+    f.fire("ekdp-monitor-storage-changed", { key: layoutKey, value: updated });
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.match(num().textContent, /^\d{1,2}:\d{2}$/, "clock text survives a rebuild in the same minute");
+    assert.match(ampm().textContent, /^(AM|PM)$/, "ampm label survives a rebuild in the same minute");
+
+    // 外部写穿（缓存提醒退出残留形状）：同一分钟内恢复挂钟，不留旧文本
+    num().textContent = "STALE";
+    ampm().textContent = "";
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.match(num().textContent, /^\d{1,2}:\d{2}$/, "clock repainted over foreign text within the same minute");
+    assert.match(ampm().textContent, /^(AM|PM)$/, "ampm restored over residue within the same minute");
+  } finally {
+    pet.restore();
+    f.close();
+  }
+});
