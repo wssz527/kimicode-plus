@@ -1524,6 +1524,84 @@ test("M8 R2: scanlines and aurora overlays render while frozen, animations gate 
   assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "dispose clears the freeze flag");
 });
 
+test("M8 R5: motion-frozen follows reduce-motion and saveData preference changes at runtime", async (t) => {
+  const { doc } = installTestEnv(t);
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  doc.body.append(composer);
+
+  // Standard-API mocks with fireable change listeners: the reduced-motion
+  // media query and navigator.connection.saveData.
+  const mediaListeners = new Set<() => void>();
+  const mediaQuery = {
+    matches: false,
+    addEventListener(_type: string, listener: () => void) { mediaListeners.add(listener); },
+    removeEventListener(_type: string, listener: () => void) { mediaListeners.delete(listener); },
+  };
+  const connectionListeners = new Set<() => void>();
+  const connection = {
+    saveData: false,
+    addEventListener(_type: string, listener: () => void) { connectionListeners.add(listener); },
+    removeEventListener(_type: string, listener: () => void) { connectionListeners.delete(listener); },
+  };
+  const originalMatchMedia = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => mediaQuery });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { connection } });
+  t.after(() => {
+    if (originalMatchMedia) Object.defineProperty(globalThis, "matchMedia", originalMatchMedia);
+    else Reflect.deleteProperty(globalThis, "matchMedia");
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  });
+
+  const storage = new Map<string, unknown>();
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, value: unknown) { storage.set(key, value); },
+    },
+  });
+  const runtime = instance.runtime!;
+  await runtime.updatePreferences({ composerEffect: "snow" });
+  const snow = doc.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
+  assert.ok(snow);
+  assert.ok(mediaListeners.size >= 2, "activation and composer layers subscribe to the media preference");
+  assert.ok(connectionListeners.size >= 2, "activation and composer layers subscribe to connection changes");
+
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null);
+  assert.equal(snow.hidden, false);
+
+  // reduce-motion ON at runtime: root freezes without any focus/visibility event.
+  mediaQuery.matches = true;
+  for (const listener of [...mediaListeners]) listener();
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), "1", "runtime reduce-motion change freezes animations");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1", "reduce-motion keeps the visible focused window active");
+  assert.equal(snow.hidden, true, "snow layer pauses and hides under runtime reduce-motion");
+
+  // reduce-motion OFF: root unfreezes through the same subscription.
+  mediaQuery.matches = false;
+  for (const listener of [...mediaListeners]) listener();
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "turning reduce-motion off unfreezes without focus/visibility events");
+  assert.equal(snow.hidden, false, "snow resumes after reduce-motion turns off");
+
+  // saveData toggles flow through the same preference layer and freeze machine.
+  connection.saveData = true;
+  for (const listener of [...connectionListeners]) listener();
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), "1", "saveData change freezes through the shared preference layer");
+  assert.equal(snow.hidden, true);
+
+  connection.saveData = false;
+  for (const listener of [...connectionListeners]) listener();
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "saveData off unfreezes");
+  assert.equal(snow.hidden, false);
+
+  instance.dispose();
+  assert.equal(mediaListeners.size, 0, "dispose releases the matchMedia preference listeners");
+  assert.equal(connectionListeners.size, 0, "dispose releases the connection preference listeners");
+});
+
 test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, renders studio panel, resets via command, follows panel resize, and disposes cleanly", async (t) => {
   const { doc, resizeObservers, frames } = installTestEnv(t, { withObserver: true });
   t.mock.timers.enable({ apis: ["setTimeout"] });

@@ -34,7 +34,7 @@ import {
 import { createSoundEngine } from "../services/sound-engine.js";
 import { createBackdropManager, createComposerEffectManager, createFloatingSkinRenderer } from "../ui/floating-layer.js";
 import { createStudioPanelRenderer } from "../ui/studio-panel.js";
-import { prefersReducedMotion, warnOnce, watchLowPowerBattery, safeQuery } from "../utils/dom.js";
+import { prefersReducedMotion, safeQuery, warnOnce, watchLowPowerBattery, watchMotionPreference } from "../utils/dom.js";
 
 export const UPDATED_EVENT = "ekdp-tweaks:updated";
 export const SKIN_STATE_EVENT = "ekdp-tweaks:skin-state";
@@ -737,6 +737,13 @@ export async function activateTweaks(ctx) {
     lowPower = low;
     updateWindowActivity();
     notifySubscribers();
+  }));
+  // Runtime preference switches (reduced-motion media query, connection
+  // saveData) must re-run the single freeze computation in
+  // updateWindowActivity, or data-ekdp-motion-frozen goes stale.
+  disposables.push(watchMotionPreference(() => {
+    if (disposed) return;
+    updateWindowActivity();
   }));
   updateWindowActivity();
 

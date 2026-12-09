@@ -6,7 +6,7 @@
   - DOM 观察只走宿主 `ekdp.dom-observer.v1` 单一总线（统一 `data-ekdp-managed` 过滤），插件不再自带旧宿主 MutationObserver 降级路径；样式节点不再带 managed 标记，宿主外部移除后由总线移除通知真实自愈重挂。
   - 移除已被宿主共享服务取代的侧栏整理样式层（`ekdp-tweaks-sidebar-tidy`），侧栏整理 CSS 由宿主 `ksb-sidebar-tidy` 统一持有；Tweaks 仅注册 `tweaks` owner 并保留 Monitor 重叠提示；宿主总线或共享服务缺失时在设置页与控制台显式诊断，owner 注册失败保持可重试、不再被状态位锁死。
   - 「输入框落雪」恢复为输入框卡片内的局部效果层：雪片悬于输入框上沿大气过渡区（`bottom:calc(100% + 2px)`，卡片内绝对定位局部堆叠），不再使用 body 级全屏 `position:fixed` 层，不会覆盖官方输入框、对话框或桌面宠物。
-  - 新增低电停帧：Battery API 电量 ≤20% 且未充电时自动停帧（level/charging 事件动态恢复），不支持电量的环境保持原有隐藏、失焦、减少动态与省电门控；动画冻结统一由 `data-ekdp-motion-frozen` 表达（`data-ekdp-window-active` 仅表示可见且聚焦），静态环境层冻结时保持渲染。
+  - 新增低电停帧：Battery API 电量 ≤20% 且未充电时自动停帧（level/charging 事件动态恢复），不支持电量的环境保持原有隐藏、失焦、减少动态与省电门控；动画冻结统一由 `data-ekdp-motion-frozen` 表达（`data-ekdp-window-active` 仅表示可见且聚焦），静态环境层冻结时保持渲染；减少动态与省电（saveData）偏好在运行时切换时经同一偏好观察层实时更新冻结状态，关闭后动画立即恢复，无需再触发焦点/可见性事件。
   - 壁纸底图改用本地堆叠上下文（`z-index:-1`，body 首子节点 + 壁纸激活时透明 body 背景），不依赖官方 `#app` 的定位方式，仍不覆写官方 `#app` 的 `position`/`inset`。
   - `minCoreVersion` 提升为 `0.2.23`（与提供共享总线的核心/Host UI 同轮发布声明）。
 - 2.0.2 升级与布局跟随修复：

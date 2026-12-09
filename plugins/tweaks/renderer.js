@@ -2902,14 +2902,24 @@ function prefersReducedMotion() {
 }
 function watchMotionPreference(listener) {
   let media = null;
+  let connection = null;
   try {
     media = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
     media?.addEventListener?.("change", listener);
   } catch {
   }
+  try {
+    connection = globalThis.navigator?.connection;
+    connection?.addEventListener?.("change", listener);
+  } catch {
+  }
   return () => {
     try {
       media?.removeEventListener?.("change", listener);
+    } catch {
+    }
+    try {
+      connection?.removeEventListener?.("change", listener);
     } catch {
     }
   };
@@ -7074,6 +7084,10 @@ async function activateTweaks(ctx) {
     lowPower = low;
     updateWindowActivity();
     notifySubscribers();
+  }));
+  disposables.push(watchMotionPreference(() => {
+    if (disposed) return;
+    updateWindowActivity();
   }));
   updateWindowActivity();
   await reloadFromStorage();

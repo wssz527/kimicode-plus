@@ -94,14 +94,24 @@ export function prefersReducedMotion() {
   }
 }
 
+// Preference-observation layer for prefersReducedMotion()'s two inputs:
+// the reduced-motion media query and navigator.connection.saveData. Both
+// changes retrigger the same listener; the freeze state machine itself lives
+// in the caller (updateWindowActivity), never here.
 export function watchMotionPreference(listener) {
   let media = null;
+  let connection = null;
   try {
     media = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
     media?.addEventListener?.("change", listener);
   } catch {}
+  try {
+    connection = globalThis.navigator?.connection;
+    connection?.addEventListener?.("change", listener);
+  } catch {}
   return () => {
     try { media?.removeEventListener?.("change", listener); } catch {}
+    try { connection?.removeEventListener?.("change", listener); } catch {}
   };
 }
 
