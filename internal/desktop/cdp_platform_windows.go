@@ -285,7 +285,21 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $targetExe = $env:EKD_TARGET_EXE
 $shell = New-Object -ComObject WScript.Shell
-$roots = ConvertFrom-Json $env:EKD_SHORTCUT_ROOTS
+$roots = @(ConvertFrom-Json $env:EKD_SHORTCUT_ROOTS)
+# Go 侧 env 根之外合并 Shell 的真实桌面位置（随“位置”页签重定向而变），
+# 空值跳过并按规范化路径去重。
+$shellRoots = @(
+  @{ dir = [Environment]::GetFolderPath('Desktop'); location = 'desktop' },
+  @{ dir = [Environment]::GetFolderPath('CommonDesktopDirectory'); location = 'common_desktop' }
+)
+$seenRoots = @{}
+$roots = @(@($roots) + $shellRoots | Where-Object {
+  if (-not $_.dir) { return $false }
+  $key = $_.dir.TrimEnd('\\').ToLowerInvariant()
+  if ($seenRoots.ContainsKey($key)) { return $false }
+  $seenRoots[$key] = $true
+  return $true
+})
 $found = @()
 foreach ($r in $roots) {
   if (-not $r.dir -or -not (Test-Path -LiteralPath $r.dir)) { continue }
@@ -372,19 +386,17 @@ $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $sc = $shell.CreateShortcut($env:EKD_SC_PATH)
 if ([IO.Path]::GetFileName($sc.TargetPath) -ine 'wscript.exe') { Write-Output 'false'; return }
-$managed = $sc.Arguments -match [regex]::Escape($env:EKD_SC_SCRIPT)
+# 换 data-dir 重装后 scriptPath 不同：识别任一 launcher vbs，避免把他人
+# 接管的快捷方式当原始备份。
+$managed = $sc.Arguments -match 'enhanced-kimi-launcher\.vbs'
 Write-Output ($(if ($managed) { 'true' } else { 'false' }))
 `
 	raw, err := runWindowsPowerShell(context.Background(), script,
-		"EKD_SC_PATH="+lnkPath, "EKD_SC_SCRIPT="+launcherScript)
+		"EKD_SC_PATH="+lnkPath)
 	if err != nil {
 		return false, err
 	}
 	return strings.TrimSpace(string(raw)) == "true", nil
-}
-
-func (windowsShortcutPSBackend) RestoreShortcutFields(lnkPath, target, arguments, workingDir, iconLocation string) error {
-	return windowsShortcutPSBackend{}.RetargetShortcut(lnkPath, target, arguments, workingDir, iconLocation)
 }
 
 func windowsExecutablePathOnHost(candidate string) (string, error) {
@@ -497,7 +509,21 @@ foreach ($squirrelRoot in $squirrelRoots) {
     }
   } catch {}
 }
-$roots = ConvertFrom-Json $env:EKD_SHORTCUT_ROOTS
+$roots = @(ConvertFrom-Json $env:EKD_SHORTCUT_ROOTS)
+# Go 侧 env 根之外合并 Shell 的真实桌面位置（随“位置”页签重定向而变），
+# 空值跳过并按规范化路径去重。
+$shellRoots = @(
+  @{ dir = [Environment]::GetFolderPath('Desktop'); location = 'desktop' },
+  @{ dir = [Environment]::GetFolderPath('CommonDesktopDirectory'); location = 'common_desktop' }
+)
+$seenRoots = @{}
+$roots = @(@($roots) + $shellRoots | Where-Object {
+  if (-not $_.dir) { return $false }
+  $key = $_.dir.TrimEnd('\\').ToLowerInvariant()
+  if ($seenRoots.ContainsKey($key)) { return $false }
+  $seenRoots[$key] = $true
+  return $true
+})
 $shell = New-Object -ComObject WScript.Shell
 foreach ($root in $roots) {
   try {
@@ -670,7 +696,10 @@ func attachNativePlatform(ctx context.Context, options AttachOptions) (*AttachRe
 					return err
 				}
 				recheckMatches, err := SelectWindowsMainProcesses(recheck.SID, recheck.desktopProcesses(), kimiExe, options.Profile)
-				if err != nil || len(recheckMatches) != 1 {
+				if err != nil {
+					return err
+				}
+				if len(recheckMatches) != 1 {
 					return errors.New("Windows 宿主进程在接入过程中退出")
 				}
 				return VerifyWindowsProcessIdentity(proc, recheckMatches[0])
@@ -877,13 +906,6 @@ func (probe windowsNativeProcessProbe) close() {
 	}
 }
 
-var (
-	errWindowsHostElevated              = errors.New("Windows 宿主进程提权状态与增强核心不一致")
-	errWindowsHostSessionMismatch       = errors.New("Windows 宿主进程位于其他桌面会话")
-	errWindowsHostCommandLineUnreadable = errors.New("Windows 宿主进程命令行不可读")
-	errWindowsHostAccessDenied          = errors.New("Windows 宿主进程访问被拒绝")
-)
-
 func windowsInspectNativeProcess(pid uint32, parentProcessID uint32, currentSID string, currentSession uint32, currentElevated bool) (WindowsProcessInfo, error) {
 	if pid == 0 {
 		return WindowsProcessInfo{}, errors.New("Windows 进程号无效")
@@ -896,7 +918,7 @@ func windowsInspectNativeProcess(pid uint32, parentProcessID uint32, currentSID 
 		// not exist.
 		handle, err = windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 		if err != nil {
-			return WindowsProcessInfo{}, fmt.Errorf("%w（PID %d）：%v", errWindowsHostAccessDenied, pid, err)
+			return WindowsProcessInfo{}, fmt.Errorf("%w（PID %d）：%v", ErrWindowsHostAccessDenied, pid, err)
 		}
 		probe := windowsNativeProcessProbe{handle: handle, pid: int(pid)}
 		defer probe.close()
@@ -905,7 +927,7 @@ func windowsInspectNativeProcess(pid uint32, parentProcessID uint32, currentSID 
 			return WindowsProcessInfo{}, limitedErr
 		}
 		if info.OwnerSID == currentSID {
-			return info, fmt.Errorf("%w（PID %d，可能以管理员身份运行）", errWindowsHostCommandLineUnreadable, pid)
+			return info, fmt.Errorf("%w（PID %d，可能以管理员身份运行）", ErrWindowsHostCommandLineUnreadable, pid)
 		}
 		return WindowsProcessInfo{}, fmt.Errorf("Windows 进程属于其他用户：%s", info.OwnerSID)
 	}
@@ -940,17 +962,19 @@ func windowsInspectNativeProcess(pid uint32, parentProcessID uint32, currentSID 
 	}
 	probe.started = time.Unix(0, created.Nanoseconds()).UTC().Format(time.RFC3339Nano)
 	if probe.commandLine, err = windowsProcessCommandLine(handle); err != nil {
-		return WindowsProcessInfo{}, fmt.Errorf("%w（PID %d）", errWindowsHostCommandLineUnreadable, pid)
+		return WindowsProcessInfo{}, fmt.Errorf("%w（PID %d）", ErrWindowsHostCommandLineUnreadable, pid)
 	}
-	if probe.elevated, probe.elevationErr = windowsProcessElevated(handle); probe.elevationErr == nil && probe.elevated != currentElevated {
-		return WindowsProcessInfo{}, fmt.Errorf("%w，请在相同权限级别重新打开 Kimi Code", errWindowsHostElevated)
+	// 只拒绝“宿主已提权而核心未提权”：核心已提权时宿主命令行可读、CDP 可
+	// 接入，反向判断会迫使管理员终端里的每次发现都退回 PowerShell 慢路径。
+	if probe.elevated, probe.elevationErr = windowsProcessElevated(handle); probe.elevationErr == nil && windowsElevationRejected(probe.elevated, currentElevated) {
+		return WindowsProcessInfo{}, fmt.Errorf("%w，请在相同权限级别重新打开 Kimi Code", ErrWindowsHostElevated)
 	}
 	info := WindowsProcessInfo{
 		PID: probe.pid, ParentProcessID: int(parentProcessID), SessionID: probe.sessionID, OwnerSID: probe.ownerSID,
 		Executable: probe.executable, CommandLine: probe.commandLine, Started: probe.started, Elevated: probe.elevated,
 	}
 	if session != currentSession {
-		return info, fmt.Errorf("%w（PID %d，session %d，当前 %d）", errWindowsHostSessionMismatch, pid, session, currentSession)
+		return info, fmt.Errorf("%w（PID %d，session %d，当前 %d）", ErrWindowsHostSessionMismatch, pid, session, currentSession)
 	}
 	return info, nil
 }
@@ -1026,7 +1050,7 @@ func windowsNativeDiscovery(ctx context.Context, dataDir string, intent windowsD
 	defer windows.CloseHandle(snapshot)
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	payload := windowsDiscoverPayload{SID: owner, SessionID: int(session)}
-	var diagnostics []string
+	var diagnostics []error
 	seen := 0
 	for err := windows.Process32First(snapshot, &entry); ; err = windows.Process32Next(snapshot, &entry) {
 		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
@@ -1045,9 +1069,9 @@ func windowsNativeDiscovery(ctx context.Context, dataDir string, intent windowsD
 		proc, inspectErr := windowsInspectNativeProcess(entry.ProcessID, entry.ParentProcessID, owner, session, elevated)
 		if inspectErr != nil {
 			switch {
-			case errors.Is(inspectErr, errWindowsHostElevated), errors.Is(inspectErr, errWindowsHostSessionMismatch),
-				errors.Is(inspectErr, errWindowsHostCommandLineUnreadable), errors.Is(inspectErr, errWindowsHostAccessDenied):
-				diagnostics = append(diagnostics, inspectErr.Error())
+			case errors.Is(inspectErr, ErrWindowsHostElevated), errors.Is(inspectErr, ErrWindowsHostSessionMismatch),
+				errors.Is(inspectErr, ErrWindowsHostCommandLineUnreadable), errors.Is(inspectErr, ErrWindowsHostAccessDenied):
+				diagnostics = append(diagnostics, inspectErr)
 			}
 			continue
 		}
@@ -1055,7 +1079,12 @@ func windowsNativeDiscovery(ctx context.Context, dataDir string, intent windowsD
 	}
 	if len(payload.Processes) == 0 && seen > 0 {
 		if len(diagnostics) > 0 {
-			return windowsDiscoverPayload{}, fmt.Errorf("检测到 %d 个 Kimi Code 进程但无法校验身份：%s", seen, strings.Join(diagnostics, "；"))
+			parts := make([]string, 0, len(diagnostics))
+			for _, d := range diagnostics {
+				parts = append(parts, d.Error())
+			}
+			return windowsDiscoverPayload{}, fmt.Errorf("检测到 %d 个 Kimi Code 进程但无法校验身份（%s）：%w",
+				seen, strings.Join(parts, "；"), errors.Join(diagnostics...))
 		}
 		return windowsDiscoverPayload{}, fmt.Errorf("检测到 %d 个 Kimi Code 进程但无法读取其身份", seen)
 	}

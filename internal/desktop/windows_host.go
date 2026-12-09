@@ -69,15 +69,46 @@ const (
 	windowsDiscoverFull
 )
 
+var (
+	// ErrWindowsHostElevated 等四类哨兵跨越平台文件共享：原生发现的诊断
+	// 必须能穿透 windowsDiscoverWithFastPath 的慢路径回退，并在纯逻辑选择
+	// 层给出可判定的错误。
+	ErrWindowsHostElevated              = errors.New("Windows 宿主进程以管理员身份运行，而增强核心未提权")
+	ErrWindowsHostSessionMismatch       = errors.New("Windows 宿主进程位于其他桌面会话")
+	ErrWindowsHostCommandLineUnreadable = errors.New("Windows 宿主进程命令行不可读")
+	ErrWindowsHostAccessDenied          = errors.New("Windows 宿主进程访问被拒绝")
+)
+
+// windowsElevationRejected reports whether the host's elevation blocks attach:
+// only a host running above the core's integrity level is rejected (the core
+// could not read its command line); an elevated core attaching a normal host
+// is allowed.
+func windowsElevationRejected(hostElevated, coreElevated bool) bool {
+	return hostElevated && !coreElevated
+}
+
+func windowsDiscoveryDiagnostic(err error) bool {
+	return errors.Is(err, ErrWindowsHostElevated) ||
+		errors.Is(err, ErrWindowsHostSessionMismatch) ||
+		errors.Is(err, ErrWindowsHostCommandLineUnreadable) ||
+		errors.Is(err, ErrWindowsHostAccessDenied)
+}
+
 func windowsDiscoverWithFastPath(ctx context.Context, dataDir string, intent windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
-	payload, err := windowsFastDiscovery(ctx, dataDir, intent)
-	if err == nil {
+	payload, fastErr := windowsFastDiscovery(ctx, dataDir, intent)
+	if fastErr == nil {
 		return payload, nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return windowsDiscoverPayload{}, ctxErr
 	}
-	return windowsSlowDiscovery(ctx)
+	slowPayload, slowErr := windowsSlowDiscovery(ctx)
+	// 慢路径同样 0 命中或失败时，快路径收集的显式诊断（提权/会话/命令行
+	// 不可读/拒绝访问）不能被吞掉，否则用户只会看到“找到 0 个”。
+	if (slowErr != nil || len(slowPayload.Processes) == 0) && windowsDiscoveryDiagnostic(fastErr) {
+		return windowsDiscoverPayload{}, fastErr
+	}
+	return slowPayload, slowErr
 }
 
 // windowsDiscoverForAttach discovers the process snapshot with the intent the
@@ -262,6 +293,13 @@ func EffectiveKimiHomeDefault(explicit, profile string, allowDaily bool) string 
 		return filepath.Join(home, ".kimi-code")
 	}
 	return ""
+}
+
+// windowsLegacyResidentTaskName derives the scheduled-task name the
+// pre-refactor installer hashed from the raw directory (possibly relative), so
+// upgrading an old relative --data-dir install can still unregister its task.
+func windowsLegacyResidentTaskName(dir string) string {
+	return "KimiCodePlus-" + sha256Hex([]byte(strings.ToLower(filepath.Clean(dir))))[:16]
 }
 
 // windowsLeaseProbeAliveNative answers whether the saved launcher lease still
@@ -559,32 +597,36 @@ func ResolveWindowsKimiExecutable(localAppData, explicitExe string, saved *Windo
 	}
 	if discovery.SID != "" && len(discovery.Processes) > 0 {
 		procs, err := SelectWindowsMainProcesses(discovery.SID, discovery.Processes, "", "")
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrWindowsHostCommandLineUnreadable) {
 			return "", err
 		}
-		var executable string
-		paths := map[string]bool{}
-		for _, proc := range procs {
-			if !isWindowsAbsPath(proc.Executable) || !strings.EqualFold(windowsPathBase(proc.Executable), WindowsKimiExecutableName) {
-				continue
-			}
-			pathKey := strings.ToLower(cleanWindowsPath(proc.Executable))
-			if !paths[pathKey] {
-				for existing := range paths {
-					if WindowsPathEqual(existing, proc.Executable) {
-						pathKey = existing
-						break
+		// 命令行不可读的提权宿主不阻断解析：继续走保存配置/注册表候选，
+		// 显式诊断由后续按 exe 的选择层给出。
+		if err == nil {
+			var executable string
+			paths := map[string]bool{}
+			for _, proc := range procs {
+				if !isWindowsAbsPath(proc.Executable) || !strings.EqualFold(windowsPathBase(proc.Executable), WindowsKimiExecutableName) {
+					continue
+				}
+				pathKey := strings.ToLower(cleanWindowsPath(proc.Executable))
+				if !paths[pathKey] {
+					for existing := range paths {
+						if WindowsPathEqual(existing, proc.Executable) {
+							pathKey = existing
+							break
+						}
 					}
 				}
+				paths[pathKey] = true
+				executable = cleanWindowsPath(proc.Executable)
 			}
-			paths[pathKey] = true
-			executable = cleanWindowsPath(proc.Executable)
-		}
-		if len(paths) > 1 {
-			return "", errors.New("检测到多个不同安装目录的 Kimi Code 主进程，请关闭多余的客户端，或使用 --kimi-exe 显式指定 Kimi Code.exe 的完整路径")
-		}
-		if executable != "" {
-			return executable, nil
+			if len(paths) > 1 {
+				return "", errors.New("检测到多个不同安装目录的 Kimi Code 主进程，请关闭多余的客户端，或使用 --kimi-exe 显式指定 Kimi Code.exe 的完整路径")
+			}
+			if executable != "" {
+				return executable, nil
+			}
 		}
 	}
 	var savedPath string
@@ -941,6 +983,11 @@ func SelectWindowsMainProcesses(
 		}
 		declaredExecutable := WindowsExecutableFromCommandLine(proc.CommandLine)
 		if declaredExecutable == "" {
+			if strings.TrimSpace(proc.Executable) != "" {
+				// 同用户的 Kimi Code.exe 记录缺少命令行几乎总是提权宿主：
+				// 显式给出诊断而不是静默跳过，避免“实际找到 0 个”。
+				return nil, fmt.Errorf("%w（PID %d，可能以管理员身份运行）；请在相同权限级别重新打开 Kimi Code", ErrWindowsHostCommandLineUnreadable, proc.PID)
+			}
 			continue
 		}
 		if expectedExecutable != "" && !WindowsPathEqual(declaredExecutable, expectedExecutable) {

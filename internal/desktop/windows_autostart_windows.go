@@ -65,6 +65,14 @@ func windowsResidentNeedsMigration(dir string) bool {
 }
 
 func windowsResidentTask(config AttachConfig, install bool) error {
+	taskName, err := windowsResidentTaskName(config.DataDir)
+	if err != nil {
+		return err
+	}
+	return windowsResidentTaskNamed(taskName, config, install)
+}
+
+func windowsResidentTaskNamed(taskName string, config AttachConfig, install bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const script = `
@@ -98,10 +106,6 @@ Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Princi
 		enable = "yes"
 	}
 	hostExe, err := windowsScriptHostPath()
-	if err != nil {
-		return err
-	}
-	taskName, err := windowsResidentTaskName(config.DataDir)
 	if err != nil {
 		return err
 	}
@@ -141,8 +145,19 @@ func removeWindowsResident(dir string) error {
 	if err != nil {
 		return fmt.Errorf("无法解析后台接入数据目录：%w", err)
 	}
-	if err := windowsResidentTask(AttachConfig{DataDir: absoluteDir}, false); err != nil {
+	newName, err := windowsResidentTaskName(absoluteDir)
+	if err != nil {
+		return fmt.Errorf("无法解析后台接入数据目录：%w", err)
+	}
+	if err := windowsResidentTaskNamed(newName, AttachConfig{DataDir: absoluteDir}, false); err != nil {
 		return fmt.Errorf("无法移除 KimiCode+ 登录任务：%w", err)
+	}
+	// 旧版本用未绝对化的相对 --data-dir 派生任务名（hash("data")），升级后
+	// 新名按绝对路径派生，需要一并反注册；PS 的注销分支对缺失任务静默返回。
+	if legacy := windowsLegacyResidentTaskName(dir); legacy != newName {
+		if err := windowsResidentTaskNamed(legacy, AttachConfig{DataDir: absoluteDir}, false); err != nil {
+			return fmt.Errorf("无法移除旧版相对目录派生的 KimiCode+ 登录任务：%w", err)
+		}
 	}
 	var failures []error
 	for _, filePath := range []string{windowsResidentScript(dir), windowsResidentScript(absoluteDir)} {

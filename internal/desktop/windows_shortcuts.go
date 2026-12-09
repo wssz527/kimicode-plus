@@ -80,10 +80,6 @@ type WindowsShortcutStateBackend interface {
 	ShortcutStillManaged(lnkPath, launcherScript string) (bool, error)
 }
 
-type WindowsShortcutRestoreBackend interface {
-	RestoreShortcutFields(lnkPath, target, arguments, workingDir, iconLocation string) error
-}
-
 func windowsShortcutBackupDir(dataDir string) string {
 	return filepath.Join(dataDir, "shortcut-backups")
 }
@@ -387,7 +383,7 @@ func InstallWindowsLauncherAndShortcuts(
 					entries = append(entries, prev)
 					continue
 				}
-				return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 仍由启动器接管，但原始备份不可用，拒绝覆盖", sc.Path)
+				return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 已被某个增强数据目录的启动器接管，而本目录没有它的原始备份；请先在原数据目录执行 attach --uninstall，或手动恢复该快捷方式后再接管，拒绝覆盖", sc.Path)
 			}
 		}
 		key := strings.ToLower(cleanWindowsPath(sc.Path))
@@ -598,11 +594,9 @@ func restoreWindowsShortcuts(dataDir string, backend WindowsShortcutBackend) (La
 				continue
 			}
 		}
-		if restoreBackend, ok := backend.(WindowsShortcutRestoreBackend); ok {
-			if err := restoreBackend.RestoreShortcutFields(entry.OriginalPath, entry.OriginalTarget, entry.OriginalArgs, entry.OriginalWorkDir, entry.OriginalIcon); err != nil {
-				return LaunchAgentState{Path: scriptPath, Error: err.Error()}, restored, fmt.Errorf("恢复快捷方式 %s 失败：%w", entry.OriginalPath, err)
-			}
-		} else if err := writeFileDirect(entry.OriginalPath, raw); err != nil {
+		// 优先写回已通过 SHA-256 校验的原始备份字节：字段重写会丢失
+		// RunAsUser 位与未知扩展数据块，不是逐字恢复。
+		if err := writeFileDirect(entry.OriginalPath, raw); err != nil {
 			return LaunchAgentState{Path: scriptPath}, restored, fmt.Errorf("恢复快捷方式 %s 失败：%w", entry.OriginalPath, err)
 		}
 		restored++

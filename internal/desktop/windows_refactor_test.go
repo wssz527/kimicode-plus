@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -392,15 +393,15 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		if !bytes.Equal(got, current) {
 			t.Fatalf("restore overwrote a shortcut moved to another installation: %q", got)
 		}
-		// 受管快捷方式的逐字恢复：原始 icon/workdir 为空时必须原样传给恢复
-		// 后端，不得保留接管时写入的 wscript 图标与工作目录。
+		// 受管快捷方式的逐字恢复：写回已校验的原始备份字节（保留 RunAsUser
+		// 位与未知扩展数据块），而不是字段重写。
 		managedRestore := &managedShortcutBackend{fakeShortcutBackend: backend, managed: true}
 		if _, count, err := restoreWindowsShortcuts(dataDir, managedRestore); err != nil || count != 1 {
 			t.Fatalf("managed shortcut restore failed: count=%d err=%v", count, err)
 		}
-		recorded := backend.retargeted[lnk]
-		if recorded.target != `D:\Kimi Code.exe` || recorded.workDir != "" || recorded.icon != "" {
-			t.Fatalf("restore did not pass empty original fields verbatim: %+v", recorded)
+		restoredBytes, err := os.ReadFile(lnk)
+		if err != nil || !bytes.Equal(restoredBytes, original) {
+			t.Fatalf("restore did not write back the verified backup bytes: %q err=%v", restoredBytes, err)
 		}
 	})
 
@@ -517,6 +518,27 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 			t.Error("installation discovery still passes the shortcut root object as a path")
 		}
 
+		// P2-1（R4）：重定向桌面来源必须在 PS 侧合并 GetFolderPath，空值
+		// 跳过并按规范化路径去重；两个消费点都要覆盖。
+		listScript := scriptLiteralFromFunction(t, string(source), "func (windowsShortcutPSBackend) ListKimiShortcuts")
+		for name, script := range map[string]string{"installation": installScript, "shortcuts": listScript} {
+			scriptToks := scriptTokensWithBraces(script)
+			for _, want := range []string{"GetFolderPath('Desktop')", "GetFolderPath('CommonDesktopDirectory')", "$seenRoots"} {
+				if !slices.ContainsFunc(scriptToks, func(tok string) bool { return strings.Contains(tok, want) }) {
+					t.Errorf("%s discovery lost %q", name, want)
+				}
+			}
+		}
+		// R4 观察项：接管识别必须兼容换 data-dir 的任一 launcher vbs。
+		managedScript := scriptLiteralFromFunction(t, string(source), "func (windowsShortcutPSBackend) ShortcutStillManaged")
+		managedTokens := scriptTokensWithBraces(managedScript)
+		if !slices.Contains(managedTokens, `'enhanced-kimi-launcher\.vbs'`) {
+			t.Error("managed recognition must match any launcher vbs")
+		}
+		if slices.Contains(managedTokens, "$env:EKD_SC_SCRIPT") {
+			t.Error("managed recognition still pins a single data-dir script path")
+		}
+
 		// 每个高风险调用必须位于 try 块内（逐进程容错），单行 try/catch 也
 		// 必须按花括号配对闭合。
 		for _, script := range []string{installScript, processScript} {
@@ -614,6 +636,126 @@ func decodeWindowsVBScript(data []byte) (string, error) {
 		units[i] = binary.LittleEndian.Uint16(data[2+i*2:])
 	}
 	return string(utf16.Decode(units)), nil
+}
+
+func TestWindowsFastPathSurfacesDiagnosticsWhenSlowEmpty(t *testing.T) {
+	previousFast, previousSlow := windowsFastDiscovery, windowsSlowDiscovery
+	t.Cleanup(func() { windowsFastDiscovery, windowsSlowDiscovery = previousFast, previousSlow })
+	fastDiagnostic := fmt.Errorf("检测到 1 个 Kimi Code 进程但无法校验身份：%w", ErrWindowsHostCommandLineUnreadable)
+	slowProcesses := func(context.Context) (windowsDiscoverPayload, error) {
+		return windowsDiscoverPayload{SID: "slow", Processes: []WindowsProcessInfo{{PID: 1}}}, nil
+	}
+	slowEmpty := func(context.Context) (windowsDiscoverPayload, error) { return windowsDiscoverPayload{}, nil }
+	slowFailure := func(context.Context) (windowsDiscoverPayload, error) {
+		return windowsDiscoverPayload{}, errors.New("powershell failed")
+	}
+
+	t.Run("slow empty surfaces fast diagnostic", func(t *testing.T) {
+		windowsFastDiscovery = func(context.Context, string, windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+			return windowsDiscoverPayload{}, fastDiagnostic
+		}
+		windowsSlowDiscovery = slowEmpty
+		if _, err := windowsDiscoverWithFastPath(context.Background(), "", windowsDiscoverLeased); !errors.Is(err, ErrWindowsHostCommandLineUnreadable) {
+			t.Fatalf("fast diagnostic was swallowed by an empty slow result: %v", err)
+		}
+	})
+	t.Run("slow failure surfaces fast diagnostic", func(t *testing.T) {
+		windowsFastDiscovery = func(context.Context, string, windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+			return windowsDiscoverPayload{}, fastDiagnostic
+		}
+		windowsSlowDiscovery = slowFailure
+		if _, err := windowsDiscoverWithFastPath(context.Background(), "", windowsDiscoverLeased); !errors.Is(err, ErrWindowsHostCommandLineUnreadable) {
+			t.Fatalf("fast diagnostic was swallowed by a slow failure: %v", err)
+		}
+	})
+	t.Run("slow success wins over fast diagnostic", func(t *testing.T) {
+		windowsFastDiscovery = func(context.Context, string, windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+			return windowsDiscoverPayload{}, fastDiagnostic
+		}
+		windowsSlowDiscovery = slowProcesses
+		payload, err := windowsDiscoverWithFastPath(context.Background(), "", windowsDiscoverLeased)
+		if err != nil || payload.SID != "slow" || len(payload.Processes) != 1 {
+			t.Fatalf("successful slow payload was discarded: payload=%+v err=%v", payload, err)
+		}
+	})
+	t.Run("benign fast miss keeps slow semantics", func(t *testing.T) {
+		windowsFastDiscovery = func(context.Context, string, windowsDiscoveryIntent) (windowsDiscoverPayload, error) {
+			return windowsDiscoverPayload{}, os.ErrNotExist
+		}
+		windowsSlowDiscovery = slowEmpty
+		payload, err := windowsDiscoverWithFastPath(context.Background(), "", windowsDiscoverLeased)
+		if err != nil || len(payload.Processes) != 0 {
+			t.Fatalf("benign fast miss must keep the empty slow result: payload=%+v err=%v", payload, err)
+		}
+		windowsSlowDiscovery = slowFailure
+		if _, err := windowsDiscoverWithFastPath(context.Background(), "", windowsDiscoverLeased); err == nil || errors.Is(err, ErrWindowsHostCommandLineUnreadable) {
+			t.Fatalf("benign fast miss must return the slow error, got %v", err)
+		}
+	})
+}
+
+func TestSelectWindowsMainProcessesUnreadableCommandLine(t *testing.T) {
+	sid := "S-1-5-21-1"
+	exe := `D:\Apps\Kimi Code\Kimi Code.exe`
+	started := "2026-12-09T10:00:00Z"
+	elevated := WindowsProcessInfo{PID: 7, SessionID: 1, OwnerSID: sid, Executable: exe, Started: started}
+	if _, err := SelectWindowsMainProcesses(sid, []WindowsProcessInfo{elevated}, "", ""); !errors.Is(err, ErrWindowsHostCommandLineUnreadable) {
+		t.Fatalf("empty command line with a readable image path must fail explicitly: %v", err)
+	}
+	blank := elevated
+	blank.Executable = ""
+	if matches, err := SelectWindowsMainProcesses(sid, []WindowsProcessInfo{blank}, "", ""); err != nil || len(matches) != 0 {
+		t.Fatalf("a record without executable or command line must be skipped silently: matches=%+v err=%v", matches, err)
+	}
+}
+
+func TestResolveWindowsKimiExecutableFallsBackPastUnreadableHost(t *testing.T) {
+	root := t.TempDir()
+	exe := filepath.Join(root, WindowsKimiExecutableName)
+	if err := os.WriteFile(exe, []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started := "2026-12-09T10:00:00Z"
+	procs := []WindowsProcessInfo{
+		{PID: 7, SessionID: 1, OwnerSID: "S-1-5-21-1", Executable: `D:\Apps\Kimi Code\Kimi Code.exe`, Started: started},
+	}
+	saved := &WindowsLauncherConfig{KimiExecutable: exe}
+	resolved, err := ResolveWindowsKimiExecutable("", "", saved, WindowsExecutableDiscovery{SID: "S-1-5-21-1", Processes: procs})
+	if err != nil || !WindowsPathEqual(resolved, exe) {
+		t.Fatalf("unreadable host blocked the saved-candidate fallback: %q err=%v", resolved, err)
+	}
+}
+
+func TestWindowsElevationDirectionAndLegacyTaskName(t *testing.T) {
+	if !windowsElevationRejected(true, false) {
+		t.Fatal("host above core must be rejected")
+	}
+	if windowsElevationRejected(false, true) {
+		t.Fatal("elevated core attaching a normal host must be allowed")
+	}
+	if windowsElevationRejected(false, false) || windowsElevationRejected(true, true) {
+		t.Fatal("same-level combinations must not be rejected")
+	}
+	legacy := windowsLegacyResidentTaskName("data")
+	if legacy != windowsLegacyResidentTaskName(filepath.Clean("data")) {
+		t.Fatalf("legacy name must hash the raw relative dir: %q", legacy)
+	}
+	absolutized, err := windowsResidentTaskName("data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy == absolutized {
+		t.Fatal("legacy name must differ from the absolutized name for relative dirs")
+	}
+	abs := t.TempDir()
+	legacyForAbs := windowsLegacyResidentTaskName(abs)
+	absolute, err := windowsResidentTaskName(abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyForAbs != absolute {
+		t.Fatal("absolute dirs must keep the same task name across versions")
+	}
 }
 
 // scriptLiteralFromFunction extracts the first PowerShell `const script = \`...`
@@ -791,8 +933,4 @@ type managedShortcutBackend struct {
 
 func (b *managedShortcutBackend) ShortcutStillManaged(string, string) (bool, error) {
 	return b.managed, nil
-}
-
-func (b *managedShortcutBackend) RestoreShortcutFields(lnkPath, target, arguments, workingDir, iconLocation string) error {
-	return b.RetargetShortcut(lnkPath, target, arguments, workingDir, iconLocation)
 }
