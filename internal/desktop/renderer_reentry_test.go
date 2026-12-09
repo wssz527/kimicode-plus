@@ -134,7 +134,7 @@ async function run(responses, action = 'update.apply') {
 	}
 }
 
-func TestRendererConcurrentInstallAndLegacyZombieRecovery(t *testing.T) {
+func TestRendererConcurrentInstallAndReentrantCleanup(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed; the renderer reentry probe needs it")
@@ -423,32 +423,34 @@ const install = new Function(
     revokedCount: fakeURL.revoked.length,
   };
 
-  // 2. Simulate legacy v0.2.6 zombie waking up late, hijacking __ekdNativeUI, and wiping globals in remove().
+  // 2. A stale published surface must only remove its own installation. The
+  // install session serializes teardown before the replacement publishes.
   const savedUI = windowObj.__ekdNativeUI;
-  const savedPlugins = windowObj.__ekdPlugins;
-  const savedBrowserNav = windowObj.__ekdPluginBrowserNavigated;
-  let zombieRemoved = 0;
-  windowObj.__ekdNativeUI = {
+  await savedUI.remove();
+  const staleUI = {
     mainBridgeCore: 'http://127.0.0.1:1001',
     async remove() {
-      zombieRemoved += 1;
       delete windowObj.__ekdPlugins;
       delete windowObj.__ekdPluginBrowserNavigated;
       await new Promise(resolve => setTimeout(resolve, 20));
-      delete windowObj.__ekdNativeUI;
+      if (windowObj.__ekdNativeUI === staleUI) delete windowObj.__ekdNativeUI;
     },
   };
-  const ensureBefore = ensureSyncCount;
-  // Trigger the active observer callback so ensure() runs reclaimLegacyZombie().
-  const liveObserver = observerCallbacks.find(o => o.connected);
-  liveObserver.cb();
-  await new Promise(resolve => setTimeout(resolve, 60));
-  out.zombie = {
-    zombieRemoved,
-    uiRestored: windowObj.__ekdNativeUI === savedUI,
-    pluginsRestored: windowObj.__ekdPlugins === savedPlugins,
-    browserNavRestored: windowObj.__ekdPluginBrowserNavigated === savedBrowserNav,
-    ensuredAgain: ensureSyncCount > ensureBefore,
+  windowObj.__ekdNativeUI = staleUI;
+  const replacement = install({
+    endpoint: 'http://bridge-2',
+    bridgeKey: 'key-2',
+    surface: 'host',
+    coreURL: 'http://127.0.0.1:1002',
+    moduleSource: buildModuleSource(false),
+    cssSource: '',
+  });
+  out.reentrantCleanup = {
+    replacementStatus: (await replacement).status,
+    staleDetached: windowObj.__ekdNativeUI !== staleUI,
+    currentUIActive: typeof windowObj.__ekdNativeUI?.mountSessions === 'function',
+    pluginsPresent: Boolean(windowObj.__ekdPlugins),
+    browserNavPresent: Boolean(windowObj.__ekdPluginBrowserNavigated),
     activeObservers,
     activeChannels,
   };
@@ -484,22 +486,22 @@ const install = new Function(
 	}
 	var got struct {
 		Concurrent struct {
-			FirstStatus    string `json:"firstStatus"`
-			SecondStatus   string `json:"secondStatus"`
-			ActiveObservers int   `json:"activeObservers"`
-			ActiveChannels int    `json:"activeChannels"`
-			MainBridgeCore string `json:"mainBridgeCore"`
-			RevokedCount   int    `json:"revokedCount"`
+			FirstStatus     string `json:"firstStatus"`
+			SecondStatus    string `json:"secondStatus"`
+			ActiveObservers int    `json:"activeObservers"`
+			ActiveChannels  int    `json:"activeChannels"`
+			MainBridgeCore  string `json:"mainBridgeCore"`
+			RevokedCount    int    `json:"revokedCount"`
 		} `json:"concurrent"`
-		Zombie struct {
-			ZombieRemoved      int  `json:"zombieRemoved"`
-			UIRestored         bool `json:"uiRestored"`
-			PluginsRestored    bool `json:"pluginsRestored"`
-			BrowserNavRestored bool `json:"browserNavRestored"`
-			EnsuredAgain       bool `json:"ensuredAgain"`
-			ActiveObservers    int  `json:"activeObservers"`
-			ActiveChannels     int  `json:"activeChannels"`
-		} `json:"zombie"`
+		ReentrantCleanup struct {
+			ReplacementStatus string `json:"replacementStatus"`
+			StaleDetached     bool   `json:"staleDetached"`
+			CurrentUIActive   bool   `json:"currentUIActive"`
+			PluginsPresent    bool   `json:"pluginsPresent"`
+			BrowserNavPresent bool   `json:"browserNavPresent"`
+			ActiveObservers   int    `json:"activeObservers"`
+			ActiveChannels    int    `json:"activeChannels"`
+		} `json:"reentrantCleanup"`
 		Teardown struct {
 			ElapsedMs         int  `json:"elapsedMs"`
 			UnwatchCalls      int  `json:"unwatchCalls"`
@@ -517,21 +519,22 @@ const install = new Function(
 	if got.Concurrent.FirstStatus != "removed" || got.Concurrent.SecondStatus != "installed" {
 		t.Fatalf("concurrent install did not supersede stale call: %+v", got.Concurrent)
 	}
-	// A live host renderer owns two observers: the body childList observer and
-	// the documentElement theme-sync observer; teardown must still reach 0.
+	// The shared bus owns the body and documentElement buckets; teardown must
+	// disconnect both once the last renderer is gone.
 	if got.Concurrent.ActiveObservers != 2 || got.Concurrent.ActiveChannels != 1 || got.Concurrent.MainBridgeCore != "http://127.0.0.1:1002" {
 		t.Fatalf("concurrent install leaked observers/channels or wrong UI: %+v", got.Concurrent)
 	}
 	if got.Concurrent.RevokedCount < 1 {
 		t.Fatalf("stale moduleURL was not revoked: %+v", got.Concurrent)
 	}
-	if got.Zombie.ZombieRemoved != 1 || !got.Zombie.UIRestored || !got.Zombie.PluginsRestored || !got.Zombie.BrowserNavRestored || !got.Zombie.EnsuredAgain {
-		t.Fatalf("legacy zombie recovery failed: %+v", got.Zombie)
+	cleanup := got.ReentrantCleanup
+	if cleanup.ReplacementStatus != "installed" || !cleanup.StaleDetached || !cleanup.CurrentUIActive || !cleanup.PluginsPresent || !cleanup.BrowserNavPresent {
+		t.Fatalf("reentrant cleanup did not publish a usable replacement: %+v", cleanup)
 	}
-	if got.Zombie.ActiveObservers != 2 || got.Zombie.ActiveChannels != 1 {
-		t.Fatalf("legacy zombie recovery altered active observer/channel counts: %+v", got.Zombie)
+	if cleanup.ActiveObservers != 2 || cleanup.ActiveChannels != 1 {
+		t.Fatalf("reentrant cleanup altered active observer/channel counts: %+v", cleanup)
 	}
-	if got.Teardown.UnwatchCalls != 1 || got.Teardown.ElapsedMs < 200 || got.Teardown.ElapsedMs > 1200 || got.Teardown.ActiveObservers != 0 || got.Teardown.ActiveChannels != 0 || got.Teardown.ClosedChannels != 1 {
+	if got.Teardown.UnwatchCalls != 1 || got.Teardown.ElapsedMs < 200 || got.Teardown.ElapsedMs > 1200 || got.Teardown.ActiveObservers != 0 || got.Teardown.ActiveChannels != 0 || got.Teardown.ClosedChannels != 2 {
 		t.Fatalf("renderer teardown leaked resources or stalled: %+v", got.Teardown)
 	}
 	if !got.Teardown.UICleared || !got.Teardown.PluginsCleared || !got.Teardown.BrowserNavCleared {

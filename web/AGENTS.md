@@ -25,6 +25,15 @@
 
 生产 CSS 仍包含 `src/styles/base.css`、`components.css`、`host.css`、`theme.css`、`surfaces.css`、`plugin-surfaces.css`、`workbench.css`、`native-settings-surface.css` 和 `src/plugin-runtime/ui/kit.css`。`host-entry.tsx` 的 side-effect imports 包括 `workbench.css`，UIKit 还通过 `?raw` 导出。`web/public/` 由嵌入脚本复制，现有 favicon、字体和许可证也属于发行物。
 
+### 宿主共享 DOM 能力
+
+`installNativeRenderer` 在插件激活前安装两个全局能力，官方插件只消费公开入口，不复制全局观察器或侧栏整理判断：
+
+- `globalThis[Symbol.for('ekdp.dom-observer.v1')]`：`observe({ target, childList?, subtree?, attributes?, attributeFilter? }, callback)` 返回幂等 dispose。相同 target/options 共享底层 `MutationObserver`，回调接收原生 records；目标或变更节点完全位于 `[data-ekdp-managed]` 内的自写记录被过滤。无轮询、无空回调，插件卸载必须释放订阅。
+- `globalThis[Symbol.for('ekdp.sidebar-tidy.v1')]`：`sync(owner, enabled)` 同步注册 owner 并返回幂等 dispose。宿主集中维护安全测量、共享 CSS、`ksb-sidebar-tidy` 和 `data-ekdp-sidebar-tidy-owners`；最后一个 owner 释放时恢复进入服务前的 class/attr。Tweaks 使用 `tweaks` owner，Monitor 使用 `monitor` owner。
+
+宿主 body 结构观察、root 主题属性观察和设置对话框观察均通过该总线；主题同步从定向观察直接发送，不依赖 rAF，请求成功才提交 previous，失败重试。bootstrap 在主窗口绑定/重载后主动对齐 HUD，复用 HUD 时重新读取主窗口皮肤。
+
 ### 发布和验收
 
 - Host UI 热更工作流从同一提交构建并签名 `renderer.js`、`provider_enhance.js`、`host/enhancement.js`、`host/enhancement.css`，用 `hostUi.version` 与 `minCoreVersion` 表达兼容。`internal/desktop/assets/bootstrap.js` 随 Go 二进制发行。更改其契约时先验证老 bootstrap 与新 UI 的兼容范围，再选择对应核心版本与热更门槛。

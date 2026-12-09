@@ -453,6 +453,15 @@ export interface SlotEngineDeps {
   isStale(): boolean;
   pendingUI: { remove(): Promise<void> };
   pluginHooks: SlotEnginePluginHooks;
+  domObserver: {
+    observe(options: {
+      target: Element | Document | DocumentFragment;
+      childList?: boolean;
+      subtree?: boolean;
+      attributes?: boolean;
+      attributeFilter?: readonly string[];
+    }, callback: (records: MutationRecord[]) => void): () => void;
+  };
 }
 
 export interface SlotEngine {
@@ -486,8 +495,6 @@ export interface SlotEngine {
   ensure(urgent?: boolean): void;
   scheduleThinkingCheck(): void;
   runEnsure(): void;
-  reclaimLegacyZombie(): void;
-  legacyZombieTimers: Array<ReturnType<typeof setTimeout>>;
   publishNativeUI(): NativePublishedUI;
   syncActiveSessionWatch(targetId: string): Promise<void>;
   unwatchActiveSession(): Promise<void>;
@@ -519,6 +526,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     isStale,
     pendingUI,
     pluginHooks,
+    domObserver,
   } = deps;
   const { transport, windowsLoopback, nativeStringify } = bridge;
 
@@ -529,7 +537,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   let lastHadUserMenu = false;
   let ensureThrottleTimer: ReturnType<typeof setTimeout> | null = null;
   let thinkingCheckTimer: ReturnType<typeof setTimeout> | null = null;
-  const legacyZombieTimers: Array<ReturnType<typeof setTimeout>> = [];
 
   let nativeTabClick: ((event: Event) => void) | null = null;
   let sidebarResetClick: ((event: Event) => void) | null = null;
@@ -880,22 +887,22 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
 
   // --- Settings tab injection & activation ---------------------------------
   function attachSettingsObserver(dialog: Element | null): void {
-    state.settingsObserver?.disconnect();
+    state.settingsObserver?.();
     state.settingsObserver = null;
     if (!dialog || state.removed) return;
-    state.settingsObserver = new MutationObserver(records => {
+    state.settingsObserver = domObserver.observe({
+      target: dialog,
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
+    }, records => {
       const relevant = records.some(record => {
         const target = record.target;
         if (!(target instanceof Element)) return true;
         return !target.closest('[data-ekd-official-section], .ekd-settings-mount, [data-ekd-settings-tab], [data-ekd-plugins-tab]');
       });
       if (relevant) ensure();
-    });
-    state.settingsObserver.observe(dialog, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
     });
   }
   function hasCacheSettingsSlot(): boolean {
@@ -924,7 +931,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   function detachSettings(): void {
     state.officialPluginsTabPending = false;
-    state.settingsObserver?.disconnect();
+    state.settingsObserver?.();
     state.settingsObserver = null;
     unmountAllOfficialSections();
     for (const button of state.settingsTabs.values()) button.remove();
@@ -1898,27 +1905,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     scheduleContractReport([...evaluation.probes, composerStyleProbe(composer)], firstEvaluation || Boolean(module.findSettingsDialogParts(document)));
   }
 
-  function reclaimLegacyZombie(): void {
-    if (state.removed || isStale() || !publishedUI) return;
-    const current = window.__ekdNativeUI;
-    if (!current || current === publishedUI || current === pendingUI) return;
-    window.__ekdNativeUI = publishedUI;
-    if (typeof current.remove === 'function') {
-      void Promise.resolve()
-        .then(() => current.remove())
-        .catch(() => {})
-        .finally(() => {
-          if (!state.removed && !isStale()) {
-            if (publishedUI && window.__ekdNativeUI !== publishedUI) window.__ekdNativeUI = publishedUI;
-            const publishedPlugins = pluginHooks.getPublishedPlugins();
-            if (publishedPlugins && window.__ekdPlugins !== publishedPlugins) window.__ekdPlugins = publishedPlugins;
-            const publishedBrowserNav = pluginHooks.getPublishedBrowserNav();
-            if (publishedBrowserNav && window.__ekdPluginBrowserNavigated !== publishedBrowserNav) window.__ekdPluginBrowserNavigated = publishedBrowserNav;
-            queueMicrotask(() => { if (!state.removed && !isStale()) ensure(); });
-          }
-        });
-    }
-  }
   const ENSURE_THROTTLE_MS = 120;
   function scheduleEnsureFrame(): void {
     if (state.ensureFrame !== null) return;
@@ -1934,8 +1920,8 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   function ensure(urgent = false): void {
     if (state.removed || isStale()) {
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
+      state.observer?.();
+      state.settingsObserver?.();
       return;
     }
     const hasUserMenu = Boolean(document.querySelector('.user-menu'));
@@ -1981,30 +1967,13 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   function runEnsure(): void {
     if (state.removed || isStale()) {
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
+      state.observer?.();
+      state.settingsObserver?.();
       return;
     }
     lastEnsureAt = Date.now();
     lastHadUserMenu = Boolean(document.querySelector('.user-menu'));
-    reclaimLegacyZombie();
-    state.observer?.disconnect();
-    state.settingsObserver?.disconnect();
-    try {
-      syncNativeEntries();
-    } finally {
-      if (!state.removed && !isStale()) {
-        state.observer?.observe(document.body, { childList: true, subtree: true });
-        if (state.settingsDialog?.isConnected && state.settingsObserver) {
-          state.settingsObserver.observe(state.settingsDialog, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
-          });
-        }
-      }
-    }
+    syncNativeEntries();
   }
 
   function syncActiveSessionWatch(targetId: string): Promise<void> {
@@ -2084,10 +2053,9 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
         clearTimeout(thinkingCheckTimer);
         thinkingCheckTimer = null;
       }
-      while (legacyZombieTimers.length > 0) clearTimeout(legacyZombieTimers.pop());
       window.removeEventListener('ekd:settings-slot-fallback-ready', syncSettingsFallback);
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
+      state.observer?.();
+      state.settingsObserver?.();
       state.settingsObserver = null;
       state.unsubscribeSession?.();
       state.unsubscribeConfig?.();
@@ -2165,8 +2133,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     ensure,
     scheduleThinkingCheck,
     runEnsure,
-    reclaimLegacyZombie,
-    legacyZombieTimers,
     publishNativeUI,
     syncActiveSessionWatch,
     unwatchActiveSession,

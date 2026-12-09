@@ -701,6 +701,7 @@ function createSlotEngine(deps) {
     isStale,
     pendingUI,
     pluginHooks,
+    domObserver,
   } = deps;
   const { transport, windowsLoopback, nativeStringify } = bridge;
 
@@ -711,7 +712,6 @@ function createSlotEngine(deps) {
   let lastHadUserMenu = false;
   let ensureThrottleTimer = null;
   let thinkingCheckTimer = null;
-  const legacyZombieTimers = [];
 
   let nativeTabClick = null;
   let sidebarResetClick = null;
@@ -1062,22 +1062,22 @@ function createSlotEngine(deps) {
 
   // --- Settings tab injection & activation ---------------------------------
   function attachSettingsObserver(dialog) {
-    state.settingsObserver?.disconnect();
+    state.settingsObserver?.();
     state.settingsObserver = null;
     if (!dialog || state.removed) return;
-    state.settingsObserver = new MutationObserver(records => {
+    state.settingsObserver = domObserver.observe({
+      target: dialog,
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
+    }, records => {
       const relevant = records.some(record => {
         const target = record.target;
         if (!(target instanceof Element)) return true;
         return !target.closest('[data-ekd-official-section], .ekd-settings-mount, [data-ekd-settings-tab], [data-ekd-plugins-tab]');
       });
       if (relevant) ensure();
-    });
-    state.settingsObserver.observe(dialog, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
     });
   }
   function hasCacheSettingsSlot() {
@@ -1106,7 +1106,7 @@ function createSlotEngine(deps) {
   }
   function detachSettings() {
     state.officialPluginsTabPending = false;
-    state.settingsObserver?.disconnect();
+    state.settingsObserver?.();
     state.settingsObserver = null;
     unmountAllOfficialSections();
     for (const button of state.settingsTabs.values()) button.remove();
@@ -2080,27 +2080,6 @@ function createSlotEngine(deps) {
     scheduleContractReport([...evaluation.probes, composerStyleProbe(composer)], firstEvaluation || Boolean(module.findSettingsDialogParts(document)));
   }
 
-  function reclaimLegacyZombie() {
-    if (state.removed || isStale() || !publishedUI) return;
-    const current = window.__ekdNativeUI;
-    if (!current || current === publishedUI || current === pendingUI) return;
-    window.__ekdNativeUI = publishedUI;
-    if (typeof current.remove === 'function') {
-      void Promise.resolve()
-        .then(() => current.remove())
-        .catch(() => {})
-        .finally(() => {
-          if (!state.removed && !isStale()) {
-            if (publishedUI && window.__ekdNativeUI !== publishedUI) window.__ekdNativeUI = publishedUI;
-            const publishedPlugins = pluginHooks.getPublishedPlugins();
-            if (publishedPlugins && window.__ekdPlugins !== publishedPlugins) window.__ekdPlugins = publishedPlugins;
-            const publishedBrowserNav = pluginHooks.getPublishedBrowserNav();
-            if (publishedBrowserNav && window.__ekdPluginBrowserNavigated !== publishedBrowserNav) window.__ekdPluginBrowserNavigated = publishedBrowserNav;
-            queueMicrotask(() => { if (!state.removed && !isStale()) ensure(); });
-          }
-        });
-    }
-  }
   const ENSURE_THROTTLE_MS = 120;
   function scheduleEnsureFrame() {
     if (state.ensureFrame !== null) return;
@@ -2116,8 +2095,8 @@ function createSlotEngine(deps) {
   }
   function ensure(urgent = false) {
     if (state.removed || isStale()) {
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
+      state.observer?.();
+      state.settingsObserver?.();
       return;
     }
     const hasUserMenu = Boolean(document.querySelector('.user-menu'));
@@ -2163,30 +2142,13 @@ function createSlotEngine(deps) {
   }
   function runEnsure() {
     if (state.removed || isStale()) {
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
+      state.observer?.();
+      state.settingsObserver?.();
       return;
     }
     lastEnsureAt = Date.now();
     lastHadUserMenu = Boolean(document.querySelector('.user-menu'));
-    reclaimLegacyZombie();
-    state.observer?.disconnect();
-    state.settingsObserver?.disconnect();
-    try {
-      syncNativeEntries();
-    } finally {
-      if (!state.removed && !isStale()) {
-        state.observer?.observe(document.body, { childList: true, subtree: true });
-        if (state.settingsDialog?.isConnected && state.settingsObserver) {
-          state.settingsObserver.observe(state.settingsDialog, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
-          });
-        }
-      }
-    }
+    syncNativeEntries();
   }
 
   function syncActiveSessionWatch(targetId) {
@@ -2266,10 +2228,9 @@ function createSlotEngine(deps) {
         clearTimeout(thinkingCheckTimer);
         thinkingCheckTimer = null;
       }
-      while (legacyZombieTimers.length > 0) clearTimeout(legacyZombieTimers.pop());
       window.removeEventListener('ekd:settings-slot-fallback-ready', syncSettingsFallback);
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
+      state.observer?.();
+      state.settingsObserver?.();
       state.settingsObserver = null;
       state.unsubscribeSession?.();
       state.unsubscribeConfig?.();
@@ -2347,8 +2308,6 @@ function createSlotEngine(deps) {
     ensure,
     scheduleThinkingCheck,
     runEnsure,
-    reclaimLegacyZombie,
-    legacyZombieTimers,
     publishNativeUI,
     syncActiveSessionWatch,
     unwatchActiveSession,
@@ -4322,7 +4281,332 @@ function createPluginBrowserHost(
 // `core.fetch` carries the request body as base64 (`bodyBase64`) and ignores a
 // string `body`; that encoding lives in bridge-client.ts.
 
+const REGISTRY_KEY$1 = Symbol.for('ekdp.dom-observer.v1');
+const CONTEXT_KEY$1 = Symbol.for('ekdp.dom-observer.context');
+
+function isObservedNode(value) {
+  if (!value || typeof value !== 'object') return false;
+  const node = value;
+  return node.nodeType === 1 || node.nodeType === 9 || node.nodeType === 11
+    || typeof node.observe === 'function'
+    || (node.nodeType === undefined && Boolean(node.dataset || node.style || node.nodeName));
+}
+
+function hasManagedAncestor(node) {
+  for (let current = node; current; current = current.parentNode) {
+    const element = current;
+    if (element.nodeType === 1 && element.hasAttribute?.('data-ekdp-managed')) return true;
+  }
+  return false;
+}
+
+function filterManagedRecord(record) {
+  if (hasManagedAncestor(record.target)) return null;
+  const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
+  if (changed.length > 0 && changed.every(hasManagedAncestor)) return null;
+  return record;
+}
+
+function createSharedDOMObserver(
+  MutationObserverCtor = typeof MutationObserver === 'function' ? MutationObserver : undefined,
+) {
+  const buckets = new Map();
+  let subscriptions = 0;
+
+  function deliver(bucket, records) {
+    for (const subscription of [...bucket.subscriptions]) {
+      if (!bucket.subscriptions.has(subscription)) continue;
+      const filtered = records
+        .map(filterManagedRecord)
+        .filter((record) => record !== null);
+      if (filtered.length === 0) continue;
+      try {
+        subscription.callback(filtered);
+      } catch (error) {
+        if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
+        else console.error('[KimiCode+] DOM observer callback failed', error);
+      }
+    }
+  }
+
+  function releaseBucket(target, bucket) {
+    bucket.observer.disconnect();
+    bucket.subscriptions.clear();
+    const byOptions = buckets.get(target);
+    if (!byOptions) return;
+    for (const [key, candidate] of byOptions) {
+      if (candidate === bucket) byOptions.delete(key);
+    }
+    if (byOptions.size === 0) buckets.delete(target);
+  }
+
+  return {
+    version: 1,
+    observe(options, callback) {
+      if (!isObservedNode(options?.target)) throw new TypeError('DOM observer target 无效');
+      if (typeof callback !== 'function') throw new TypeError('DOM observer callback 无效');
+      if (typeof MutationObserverCtor !== 'function') return () => {};
+      const observerOptions = {
+        childList: options.childList === true,
+        subtree: options.subtree === true,
+        attributes: options.attributes === true,
+        ...(options.attributeFilter?.length ? { attributeFilter: [...options.attributeFilter] } : {}),
+      };
+      if (!observerOptions.childList && !observerOptions.attributes) throw new TypeError('DOM observer 必须指定 childList 或 attributes');
+      const key = JSON.stringify(observerOptions);
+      let byOptions = buckets.get(options.target);
+      if (!byOptions) {
+        byOptions = new Map();
+        buckets.set(options.target, byOptions);
+      }
+      let bucket = byOptions.get(key);
+      if (!bucket) {
+        let currentBucket;
+        const observer = new MutationObserverCtor(records => deliver(currentBucket, records));
+        currentBucket = { observer, options: observerOptions, subscriptions: new Set() };
+        observer.observe(options.target, observerOptions);
+        bucket = currentBucket;
+        byOptions.set(key, bucket);
+      }
+      const subscription = { callback };
+      bucket.subscriptions.add(subscription);
+      subscriptions += 1;
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        bucket.subscriptions.delete(subscription);
+        subscriptions -= 1;
+        if (bucket.subscriptions.size === 0) releaseBucket(options.target, bucket);
+      };
+    },
+    subscriptionCount() {
+      return subscriptions;
+    },
+  };
+}
+
+function installSharedDOMObserver(MutationObserverCtor) {
+  const target = globalThis;
+  const context = target.window ?? target;
+  const existing = target[REGISTRY_KEY$1];
+  if (existing?.version === 1 && typeof existing.observe === 'function' && existing[CONTEXT_KEY$1] === context) return existing;
+  const Controller = MutationObserverCtor ?? target.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : undefined);
+  const controller = createSharedDOMObserver(Controller);
+  Object.defineProperty(controller, CONTEXT_KEY$1, { value: context });
+  Object.defineProperty(target, REGISTRY_KEY$1, { value: controller, configurable: true, enumerable: false, writable: false });
+  return controller;
+}
+
+const REGISTRY_KEY = Symbol.for('ekdp.sidebar-tidy.v1');
+const CONTEXT_KEY = Symbol.for('ekdp.sidebar-tidy.context');
+const OBSERVER_KEY = Symbol.for('ekdp.dom-observer.v1');
+const OWNERS_ATTR = 'data-ekdp-sidebar-tidy-owners';
+const ACTIVE_CLASS = 'ksb-sidebar-tidy';
+const TIDY_SELECTOR = 'aside.side';
+
+const SIDEBAR_TIDY_CSS = `
+html.ksb-sidebar-tidy aside.side .ch{position:relative;height:0;min-height:0;padding:0;overflow:visible}
+html.ksb-sidebar-tidy aside.side .ch-brand{display:none}
+html.ksb-sidebar-tidy aside.side .ch-collapse{position:absolute;top:12px;right:12px;z-index:2;pointer-events:auto;-webkit-app-region:no-drag}
+html.ksb-sidebar-tidy aside.side .rc-dev{height:26px;margin:12px 46px 0 0;padding:0 0 0 8px}
+html.ksb-sidebar-tidy aside.side .rc-dev-trigger{height:26px;padding:4px 8px}
+html.ksb-sidebar-tidy aside.side .btn-wrap,html.ksb-sidebar-tidy aside.side .sidebar-actions{margin-top:8px}
+html.ksb-sidebar-tidy aside.side:has(.ch .ch-collapse):not(:has(.rc-dev)) .btn-wrap,html.ksb-sidebar-tidy aside.side:has(.ch .ch-collapse):not(:has(.rc-dev)) .sidebar-actions{margin-top:10px;margin-right:44px}
+html.ksb-sidebar-tidy aside.side .sidebar-actions .ui-kbd{display:none}
+html.ksb-sidebar-tidy aside.side .ch:not(:has(.ch-collapse)){height:42px;min-height:42px;padding:0}
+html.ksb-sidebar-tidy aside.side:has(.ch:not(:has(.ch-collapse))) .btn-wrap,html.ksb-sidebar-tidy aside.side:has(.ch:not(:has(.ch-collapse))) .sidebar-actions{margin-top:2px}
+`;
+
+function registryValue(key) {
+  return (globalThis)[key];
+}
+
+function descendants(root, output = []) {
+  for (const child of Array.from(root.children)) {
+    output.push(child);
+    descendants(child, output);
+  }
+  return output;
+}
+
+function sidebarTidyHeaderSafe(doc = document) {
+  const header = doc.querySelector('aside.side .ch');
+  if (!header) return true;
+  const allowed = new Set();
+  for (const selector of ['.ch-brand', '.ch-collapse']) {
+    const element = header.querySelector(selector);
+    if (!element) continue;
+    for (let node = element; node && node !== header; node = node.parentElement) allowed.add(node);
+    for (const descendant of descendants(element)) allowed.add(descendant);
+  }
+  return !descendants(header).some((element) => {
+    if (allowed.has(element)) return false;
+    if (typeof element.getBoundingClientRect === 'function') {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    }
+    return !(element).hidden;
+  });
+}
+
+function setOwners(root, owners) {
+  if (owners.length > 0) root.setAttribute(OWNERS_ATTR, owners.join(','));
+  else root.removeAttribute(OWNERS_ATTR);
+}
+
+function setActive(root, active) {
+  if (root.classList.contains(ACTIVE_CLASS) === active) return;
+  root.classList.toggle(ACTIVE_CLASS, active);
+}
+
+function observeSidebar(state) {
+  if (![...state.owners.values()].some((registration) => registration.enabled)) {
+    state.stopObservation?.();
+    state.stopObservation = null;
+    return;
+  }
+  if (state.stopObservation) return;
+  const doc = document;
+  if (!doc.documentElement || !doc.body) return;
+  const observers = registryValue(OBSERVER_KEY);
+  if (!observers) return;
+  const evaluate = () => {
+    if (![...state.owners.values()].some((registration) => registration.enabled) || doc.hidden === true || doc.visibilityState === 'hidden') return;
+    state.active = sidebarTidyHeaderSafe(doc);
+    setActive(doc.documentElement, state.active);
+  };
+  const onVisibility = () => evaluate();
+  doc.addEventListener?.('visibilitychange', onVisibility);
+  state.stopVisibility = () => doc.removeEventListener?.('visibilitychange', onVisibility);
+  let sidebarDispose = null;
+  let parentDispose = null;
+  let mountDispose = null;
+  const clearTargets = () => {
+    sidebarDispose?.();
+    parentDispose?.();
+    mountDispose?.();
+    sidebarDispose = null;
+    parentDispose = null;
+    mountDispose = null;
+  };
+  const rebind = () => {
+    clearTargets();
+    const sidebar = doc.querySelector(TIDY_SELECTOR);
+    if (!sidebar) {
+      state.active = false;
+      setActive(doc.documentElement, false);
+      mountDispose = observers.observe({ target: doc.body, childList: true, subtree: true }, () => {
+        if (doc.querySelector(TIDY_SELECTOR)) rebind();
+      });
+      return;
+    }
+    sidebarDispose = observers.observe({
+      target: sidebar,
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'],
+    }, evaluate);
+    const parent = sidebar.parentElement;
+    if (parent) parentDispose = observers.observe({ target: parent, childList: true }, rebind);
+    evaluate();
+  };
+  state.stopObservation = () => {
+    clearTargets();
+    state.stopVisibility?.();
+    state.stopVisibility = null;
+  };
+  rebind();
+}
+
+function syncState(state) {
+  const root = document.documentElement;
+  if (!root) return;
+  if (![...state.owners.values()].some((registration) => registration.enabled)) {
+    state.stopObservation?.();
+    state.stopObservation = null;
+    state.stopVisibility?.();
+    state.stopVisibility = null;
+    state.style?.remove();
+    state.style = null;
+    setActive(root, state.originalClass);
+    if (state.originalOwners === null) root.removeAttribute(OWNERS_ATTR);
+    else root.setAttribute(OWNERS_ATTR, state.originalOwners);
+    state.active = false;
+    return;
+  }
+  if (!state.style) {
+    state.style = document.createElement('style');
+    state.style.dataset.ekdpSidebarTidy = '1';
+    state.style.textContent = SIDEBAR_TIDY_CSS;
+    document.head.append(state.style);
+  }
+  const owners = [...state.owners].filter(([, registration]) => registration.enabled).map(([owner]) => owner);
+  setOwners(root, owners);
+  if (document.hidden !== true && document.visibilityState !== 'hidden') {
+    state.active = sidebarTidyHeaderSafe(document);
+    setActive(root, state.active);
+  }
+  observeSidebar(state);
+}
+
+function createSidebarTidyService() {
+  const state = {
+    owners: new Map(),
+    stopObservation: null,
+    stopVisibility: null,
+    style: null,
+    active: false,
+    originalClass: document.documentElement?.classList?.contains(ACTIVE_CLASS) === true,
+    originalOwners: document.documentElement?.getAttribute?.(OWNERS_ATTR) ?? null,
+  };
+  return {
+    version: 1,
+    sync(owner, enabled) {
+      if (typeof owner !== 'string' || !owner.trim() || owner.length > 64) throw new TypeError('sidebar tidy owner 无效');
+      const key = owner.trim();
+      let registration = state.owners.get(key);
+      if (!registration) {
+        registration = { enabled: false, release: () => {} };
+        state.owners.set(key, registration);
+      }
+      const wasEnabled = registration.enabled;
+      if (wasEnabled && enabled !== true) {
+        registration.release();
+        return () => {};
+      }
+      registration.enabled = enabled === true;
+      syncState(state);
+      if (wasEnabled || !registration.enabled) return registration.release;
+      let disposed = false;
+      const release = () => {
+        if (disposed) return;
+        disposed = true;
+        if (state.owners.get(key) !== registration) return;
+        state.owners.delete(key);
+        syncState(state);
+      };
+      registration.release = release;
+      return release;
+    },
+  };
+}
+
+function installSidebarTidyService() {
+  const target = globalThis;
+  const context = (globalThis).window ?? target;
+  const existing = target[REGISTRY_KEY];
+  if (existing?.version === 1 && typeof existing.sync === 'function' && existing[CONTEXT_KEY] === context) return existing;
+  const service = createSidebarTidyService();
+  Object.defineProperty(service, CONTEXT_KEY, { value: context });
+  Object.defineProperty(target, REGISTRY_KEY, { value: service, configurable: true, enumerable: false, writable: false });
+  return service;
+}
+
 async function installNativeRenderer(options) {
+  const domObserver = installSharedDOMObserver(MutationObserver);
+  installSidebarTidyService();
   const session = createInstallSession();
   const { freeze, installCtrl, mySeq, isStale, pendingUI, teardownDone } = session;
   await teardownDone;
@@ -4454,6 +4738,7 @@ async function installNativeRenderer(options) {
     isStale,
     pendingUI,
     pluginHooks,
+    domObserver,
   });
 
   const {
@@ -4477,8 +4762,6 @@ async function installNativeRenderer(options) {
     removeEntry,
     ensure,
     scheduleThinkingCheck,
-    reclaimLegacyZombie,
-    legacyZombieTimers,
     publishNativeUI,
     syncActiveSessionWatch,
     pluginSlots,
@@ -4588,49 +4871,78 @@ async function installNativeRenderer(options) {
       const bg = (cs.getPropertyValue('--ekdp-bg-secondary') || cs.getPropertyValue('--ekdp-surface') || cs.getPropertyValue('--color-bg') || '').trim();
       return {
         skinCss: parts.join(''),
-        skinBg: /^#[0-9a-fA-F]{6}$/.test(bg) ? bg : '',
+        skinBg: bg,
         effectiveTheme: eff === 'dark' || eff === 'light' ? eff : '',
       };
+    };
+    const skinBgValue = (value) => {
+      const color = value.trim();
+      if (/^#[0-9a-fA-F]{6}$/.test(color)) return color;
+      const rgb = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})(?:\s*[,/]\s*(\d*\.?\d+%?))?\s*\)$/i.exec(color);
+      if (!rgb) return '';
+      const channels = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+      if (channels.some(channel => channel > 255)) return '';
+      if (rgb[4] && Number.parseFloat(rgb[4]) > (rgb[4].endsWith('%') ? 100 : 1)) return '';
+      const hex = channels.map(channel => channel.toString(16).padStart(2, '0')).join('');
+      return '#' + hex;
     };
     const buildSnapshot = () => {
       const mirror = readSkinMirror();
       const theme = mirror.effectiveTheme || readTheme();
-      return { theme, skinCss: mirror.skinCss, skinBg: mirror.skinBg };
+      return { theme, skinCss: mirror.skinCss, skinBg: skinBgValue(mirror.skinBg) };
     };
     let previous = buildSnapshot();
-    let themeRaf = null;
-    const emitIfChanged = () => {
-      const next = buildSnapshot();
-      if (next.theme === previous.theme && next.skinCss === previous.skinCss && next.skinBg === previous.skinBg) return;
-      previous = next;
+    let stopped = false;
+    let retryTimer = null;
+    let lastSent = null;
+    let requestSeq = 0;
+    const sameSnapshot = (left, right) => Boolean(
+      left && left.theme === right.theme && left.skinCss === right.skinCss && left.skinBg === right.skinBg,
+    );
+    const send = (next) => {
+      lastSent = next;
+      const seq = ++requestSeq;
       const payload = next.skinCss
         ? { theme: next.theme, skinCss: next.skinCss, skinBg: next.skinBg }
         : { theme: next.theme };
-      void request('host.themeChanged', payload).catch(() => {});
-    };
-    const onThemeChange = () => {
-      if (typeof requestAnimationFrame === 'function') {
-        if (themeRaf !== null) return;
-        themeRaf = requestAnimationFrame(() => {
-          themeRaf = null;
+      void request('host.themeChanged', payload).then(() => {
+        if (!stopped && seq === requestSeq) previous = next;
+      }).catch(() => {
+        if (stopped || seq !== requestSeq) return;
+        clearTimeout(retryTimer ?? undefined);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
           emitIfChanged();
-        });
-      } else {
-        emitIfChanged();
-      }
+        }, 250);
+      });
     };
-    const observer = new MutationObserver(onThemeChange);
-    observer.observe(root, {
+    const emitIfChanged = () => {
+      if (stopped) return;
+      const next = buildSnapshot();
+      if (sameSnapshot(previous, next)) return;
+      send(next);
+    };
+    const schedule = () => {
+      if (stopped) return;
+      const next = buildSnapshot();
+      if (sameSnapshot(lastSent, next)) return;
+      clearTimeout(retryTimer ?? undefined);
+      retryTimer = null;
+      send(next);
+    };
+    const stop = domObserver.observe({
+      target: root,
       attributes: true,
-      attributeFilter: ['data-color-scheme', 'data-theme', 'class', 'data-ekdp-skin-active', 'data-ekdp-skin-id', 'data-ekdp-effective-scheme'],
-    });
-    systemTheme?.addEventListener('change', onThemeChange);
-    window.addEventListener?.('ekdp-tweaks:skin-state', onThemeChange);
+      attributeFilter: ['data-color-scheme', 'data-theme', 'class', 'data-ekdp-skin-active', 'data-ekdp-skin-id', 'data-ekdp-effective-scheme', 'style'],
+    }, schedule);
+    systemTheme?.addEventListener('change', schedule);
+    window.addEventListener?.('ekdp-tweaks:skin-state', schedule);
     return () => {
-      if (themeRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(themeRaf);
-      observer.disconnect();
-      systemTheme?.removeEventListener('change', onThemeChange);
-      window.removeEventListener?.('ekdp-tweaks:skin-state', onThemeChange);
+      stopped = true;
+      stop();
+      clearTimeout(retryTimer ?? undefined);
+      systemTheme?.removeEventListener('change', schedule);
+      window.removeEventListener?.('ekdp-tweaks:skin-state', schedule);
     };
   }
 
@@ -4664,7 +4976,6 @@ async function installNativeRenderer(options) {
     return { status: 'removed', surface: 'host', domRevision: 1 };
   }
 
-  legacyZombieTimers.push(setTimeout(reclaimLegacyZombie, 300), setTimeout(reclaimLegacyZombie, 1000));
   state.unsubscribeFeatures = makeHost(() => {}).subscribe('features', value => applyFeatures(value, false));
   if (options.surface === 'host') {
     state.unsubscribeUpdate = makeHost(() => {}).subscribe('update', applyUpdateStatus);
@@ -4750,7 +5061,7 @@ async function installNativeRenderer(options) {
   });
 
   ensure(true);
-  state.observer = new MutationObserver(records => {
+  state.observer = domObserver.observe({ target: document.body, childList: true, subtree: true }, records => {
     const kind = classifyBodyMutations(records);
     if (kind === 'ignore') return;
     if (kind === 'thinking') {
@@ -4759,7 +5070,6 @@ async function installNativeRenderer(options) {
     }
     ensure();
   });
-  state.observer.observe(document.body, { childList: true, subtree: true });
 
   pluginHostRef = createPluginHost({
     options,

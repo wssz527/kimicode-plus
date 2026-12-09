@@ -4,6 +4,8 @@ import {
   loadHostModule,
 } from './bridge-client.js';
 import { createPluginHost, type PluginHostController } from './plugin-host.js';
+import { installSharedDOMObserver } from './dom-observer.js';
+import { installSidebarTidyService } from './sidebar-tidy.js';
 import {
   classifyBodyMutations,
   createFocusSyncGate,
@@ -18,6 +20,8 @@ import type {
 } from './types.js';
 
 export async function installNativeRenderer(options: RendererInstallOptions): Promise<RendererInstallResult> {
+  const domObserver = installSharedDOMObserver(MutationObserver);
+  installSidebarTidyService();
   const session = createInstallSession();
   const { freeze, installCtrl, mySeq, isStale, pendingUI, teardownDone } = session;
   await teardownDone;
@@ -149,6 +153,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     isStale,
     pendingUI,
     pluginHooks,
+    domObserver,
   });
 
   const {
@@ -172,8 +177,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     removeEntry,
     ensure,
     scheduleThinkingCheck,
-    reclaimLegacyZombie,
-    legacyZombieTimers,
     publishNativeUI,
     syncActiveSessionWatch,
     pluginSlots,
@@ -283,49 +286,78 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
       const bg = (cs.getPropertyValue('--ekdp-bg-secondary') || cs.getPropertyValue('--ekdp-surface') || cs.getPropertyValue('--color-bg') || '').trim();
       return {
         skinCss: parts.join(''),
-        skinBg: /^#[0-9a-fA-F]{6}$/.test(bg) ? bg : '',
+        skinBg: bg,
         effectiveTheme: eff === 'dark' || eff === 'light' ? eff : '',
       };
+    };
+    const skinBgValue = (value: string): string => {
+      const color = value.trim();
+      if (/^#[0-9a-fA-F]{6}$/.test(color)) return color;
+      const rgb = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})(?:\s*[,/]\s*(\d*\.?\d+%?))?\s*\)$/i.exec(color);
+      if (!rgb) return '';
+      const channels = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+      if (channels.some(channel => channel > 255)) return '';
+      if (rgb[4] && Number.parseFloat(rgb[4]) > (rgb[4].endsWith('%') ? 100 : 1)) return '';
+      const hex = channels.map(channel => channel.toString(16).padStart(2, '0')).join('');
+      return '#' + hex;
     };
     const buildSnapshot = () => {
       const mirror = readSkinMirror();
       const theme = mirror.effectiveTheme || readTheme();
-      return { theme, skinCss: mirror.skinCss, skinBg: mirror.skinBg };
+      return { theme, skinCss: mirror.skinCss, skinBg: skinBgValue(mirror.skinBg) };
     };
     let previous = buildSnapshot();
-    let themeRaf: number | null = null;
-    const emitIfChanged = () => {
-      const next = buildSnapshot();
-      if (next.theme === previous.theme && next.skinCss === previous.skinCss && next.skinBg === previous.skinBg) return;
-      previous = next;
+    let stopped = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastSent: ReturnType<typeof buildSnapshot> | null = null;
+    let requestSeq = 0;
+    const sameSnapshot = (left: ReturnType<typeof buildSnapshot> | null, right: ReturnType<typeof buildSnapshot>) => Boolean(
+      left && left.theme === right.theme && left.skinCss === right.skinCss && left.skinBg === right.skinBg,
+    );
+    const send = (next: ReturnType<typeof buildSnapshot>) => {
+      lastSent = next;
+      const seq = ++requestSeq;
       const payload = next.skinCss
         ? { theme: next.theme, skinCss: next.skinCss, skinBg: next.skinBg }
         : { theme: next.theme };
-      void request('host.themeChanged', payload).catch(() => {});
-    };
-    const onThemeChange = () => {
-      if (typeof requestAnimationFrame === 'function') {
-        if (themeRaf !== null) return;
-        themeRaf = requestAnimationFrame(() => {
-          themeRaf = null;
+      void request('host.themeChanged', payload).then(() => {
+        if (!stopped && seq === requestSeq) previous = next;
+      }).catch(() => {
+        if (stopped || seq !== requestSeq) return;
+        clearTimeout(retryTimer ?? undefined);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
           emitIfChanged();
-        });
-      } else {
-        emitIfChanged();
-      }
+        }, 250);
+      });
     };
-    const observer = new MutationObserver(onThemeChange);
-    observer.observe(root, {
+    const emitIfChanged = () => {
+      if (stopped) return;
+      const next = buildSnapshot();
+      if (sameSnapshot(previous, next)) return;
+      send(next);
+    };
+    const schedule = () => {
+      if (stopped) return;
+      const next = buildSnapshot();
+      if (sameSnapshot(lastSent, next)) return;
+      clearTimeout(retryTimer ?? undefined);
+      retryTimer = null;
+      send(next);
+    };
+    const stop = domObserver.observe({
+      target: root,
       attributes: true,
-      attributeFilter: ['data-color-scheme', 'data-theme', 'class', 'data-ekdp-skin-active', 'data-ekdp-skin-id', 'data-ekdp-effective-scheme'],
-    });
-    systemTheme?.addEventListener('change', onThemeChange);
-    window.addEventListener?.('ekdp-tweaks:skin-state', onThemeChange);
+      attributeFilter: ['data-color-scheme', 'data-theme', 'class', 'data-ekdp-skin-active', 'data-ekdp-skin-id', 'data-ekdp-effective-scheme', 'style'],
+    }, schedule);
+    systemTheme?.addEventListener('change', schedule);
+    window.addEventListener?.('ekdp-tweaks:skin-state', schedule);
     return () => {
-      if (themeRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(themeRaf);
-      observer.disconnect();
-      systemTheme?.removeEventListener('change', onThemeChange);
-      window.removeEventListener?.('ekdp-tweaks:skin-state', onThemeChange);
+      stopped = true;
+      stop();
+      clearTimeout(retryTimer ?? undefined);
+      systemTheme?.removeEventListener('change', schedule);
+      window.removeEventListener?.('ekdp-tweaks:skin-state', schedule);
     };
   }
 
@@ -359,7 +391,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     return { status: 'removed', surface: 'host', domRevision: 1 };
   }
 
-  legacyZombieTimers.push(setTimeout(reclaimLegacyZombie, 300), setTimeout(reclaimLegacyZombie, 1000));
   state.unsubscribeFeatures = makeHost(() => {}).subscribe('features', value => applyFeatures(value, false));
   if (options.surface === 'host') {
     state.unsubscribeUpdate = makeHost(() => {}).subscribe('update', applyUpdateStatus);
@@ -445,7 +476,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   });
 
   ensure(true);
-  state.observer = new MutationObserver(records => {
+  state.observer = domObserver.observe({ target: document.body, childList: true, subtree: true }, records => {
     const kind = classifyBodyMutations(records);
     if (kind === 'ignore') return;
     if (kind === 'thinking') {
@@ -454,7 +485,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     }
     ensure();
   });
-  state.observer.observe(document.body, { childList: true, subtree: true });
 
   pluginHostRef = createPluginHost({
     options,
