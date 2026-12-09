@@ -200,16 +200,16 @@ func renderWindowsVBScript(args []string, exitAfter bool) string {
 	for i, arg := range windowsEscapeArguments(args) {
 		fmt.Fprintf(&body, "shell.Environment(\"Process\")(\"EKD_ARG_%d\") = \"%s\"\r\n", i, escapeVBScriptString(arg))
 	}
-	body.WriteString("cmd = shell.ExpandEnvironmentStrings(\"")
+	// WScript.Shell.Run 自身会对命令字符串做一次非递归环境变量展开；
+	// 不再预先调用 ExpandEnvironmentStrings，避免路径中的字面 %TEMP% 被二次展开。
+	body.WriteString("cmd = \"")
 	for i := range args {
 		if i > 0 {
 			body.WriteString(" \" & \"")
 		}
-		// EKD_ARG_n is a generated name, so the environment expansion always
-		// applies; the raw fallback for invalid names was unreachable.
 		fmt.Fprintf(&body, "%%EKD_ARG_%d%%", i)
 	}
-	body.WriteString("\")\r\n")
+	body.WriteString("\"\r\n")
 	if exitAfter {
 		body.WriteString("WScript.Quit shell.Run(cmd, 0, True)\r\n")
 	} else {
@@ -505,16 +505,55 @@ func windowsShortcutManagedBytes(raw []byte) bool {
 	if len(raw) == 0 {
 		return false
 	}
-	return (bytes.Contains(raw, utf16LEBytes(scriptName)) || bytes.Contains(raw, []byte(scriptName))) &&
-		(bytes.Contains(raw, utf16LEBytes(hostName)) || bytes.Contains(raw, []byte(hostName)))
+	return (bytesContainsFoldUTF16LE(raw, scriptName) || bytesContainsFoldASCII(raw, scriptName)) &&
+		(bytesContainsFoldUTF16LE(raw, hostName) || bytesContainsFoldASCII(raw, hostName))
 }
 
-func utf16LEBytes(s string) []byte {
-	out := make([]byte, 0, len(s)*2)
-	for _, r := range []byte(s) {
-		out = append(out, r, 0)
+func foldASCIIByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
 	}
-	return out
+	return b
+}
+
+func bytesContainsFoldASCII(haystack []byte, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(haystack) < n {
+		return false
+	}
+	for i := 0; i <= len(haystack)-n; i++ {
+		matched := true
+		for j := 0; j < n; j++ {
+			if foldASCIIByte(haystack[i+j]) != foldASCIIByte(needle[j]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func bytesContainsFoldUTF16LE(haystack []byte, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(haystack) < n*2 {
+		return false
+	}
+	for i := 0; i <= len(haystack)-n*2; i++ {
+		matched := true
+		for j := 0; j < n; j++ {
+			if foldASCIIByte(haystack[i+j*2]) != foldASCIIByte(needle[j]) || haystack[i+j*2+1] != 0 {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 // windowsShortcutElevatedBytes reports the shell link RunAsUser flag
@@ -609,8 +648,8 @@ func restoreWindowsShortcuts(dataDir string, backend WindowsShortcutBackend) (La
 		if err != nil {
 			return LaunchAgentState{Path: scriptPath, Error: err.Error()}, restored, fmt.Errorf("无法读取快捷方式备份 %s：%w", entry.BackupPath, err)
 		}
-		if entry.SHA256 != "" && sha256Hex(raw) != entry.SHA256 {
-			return LaunchAgentState{Path: scriptPath}, restored, fmt.Errorf("快捷方式备份校验和不匹配，拒绝覆盖 %s", entry.OriginalPath)
+		if strings.TrimSpace(entry.SHA256) == "" || sha256Hex(raw) != entry.SHA256 {
+			return LaunchAgentState{Path: scriptPath}, restored, fmt.Errorf("快捷方式备份校验和缺失或不匹配，拒绝覆盖 %s", entry.OriginalPath)
 		}
 		if stateBackend, ok := backend.(WindowsShortcutStateBackend); ok {
 			managed, stateErr := stateBackend.ShortcutStillManaged(entry.OriginalPath)

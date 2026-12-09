@@ -7,11 +7,16 @@ html[data-ekdp-motion-frozen="1"] :is(.ekdp-skin-particles,.ekdp-skin-ambient-ov
 .ekdp-skin-particles,.ekdp-skin-ambient-overlay{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1;contain:strict;isolation:isolate}
 .ekdp-skin-particle{position:absolute;top:-18px;pointer-events:none;will-change:transform;opacity:var(--ekdp-p-opacity,.45);animation:var(--ekdp-p-dur,14s) linear var(--ekdp-p-delay,0s) infinite}
 .ekdp-skin-particles[data-paused="1"] .ekdp-skin-particle{animation-play-state:paused}
-.ekdp-skin-particle.is-sakura{width:var(--ekdp-p-size,8px);height:calc(var(--ekdp-p-size,8px)*.58);border-radius:70% 30% 65% 35%;background:#f9a8d4;animation-name:ekdp-particle-fall}
-.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;animation-name:ekdp-particle-fall}
-.ekdp-skin-particle.is-stardust{top:auto;bottom:-14px;width:var(--ekdp-p-size,3.5px);height:var(--ekdp-p-size,3.5px);border-radius:999px;background:#93c5fd;animation-name:ekdp-particle-rise}
-@keyframes ekdp-particle-fall{0%{transform:translate3d(0,-16px,0) rotate(0)}100%{transform:translate3d(var(--ekdp-p-drift,-60px),calc(100vh + 32px),0) rotate(240deg)}}
-@keyframes ekdp-particle-rise{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(var(--ekdp-p-drift,32px),calc(-100vh - 32px),0)}}
+.ekdp-skin-particle.is-sakura{width:var(--ekdp-p-size,8px);height:calc(var(--ekdp-p-size,8px)*.58);border-radius:70% 30% 65% 35%;background:#f9a8d4;animation-name:ekdp-particle-fall-a}
+.ekdp-skin-particle.is-sakura:nth-child(even){animation-name:ekdp-particle-fall-b}
+.ekdp-skin-particle.is-snow{width:var(--ekdp-p-size,4px);height:var(--ekdp-p-size,4px);border-radius:999px;background:#e2eeff;animation-name:ekdp-particle-fall-a}
+.ekdp-skin-particle.is-snow:nth-child(even){animation-name:ekdp-particle-fall-b}
+.ekdp-skin-particle.is-stardust{top:auto;bottom:-14px;width:var(--ekdp-p-size,3.5px);height:var(--ekdp-p-size,3.5px);border-radius:999px;background:#93c5fd;animation-name:ekdp-particle-rise-a}
+.ekdp-skin-particle.is-stardust:nth-child(even){animation-name:ekdp-particle-rise-b}
+@keyframes ekdp-particle-fall-a{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-56px,1120px,0) rotate(240deg)}}
+@keyframes ekdp-particle-fall-b{0%{transform:translate3d(0,-16px,0) rotate(0deg)}100%{transform:translate3d(-92px,1120px,0) rotate(210deg)}}
+@keyframes ekdp-particle-rise-a{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(28px,-1120px,0)}}
+@keyframes ekdp-particle-rise-b{0%{transform:translate3d(0,16px,0)}100%{transform:translate3d(-24px,-1120px,0)}}
 .ekdp-skin-ambient-overlay[data-effect="scanlines"]{background-image:repeating-linear-gradient(0deg,rgba(0,0,0,var(--ekdp-ambient-alpha,.12)) 0 1px,transparent 1px 3px)}
 .ekdp-skin-ambient-overlay[data-effect="aurora-glow"]{box-shadow:inset 0 0 64px color-mix(in srgb,var(--color-accent,#3b82f6) 24%,transparent),inset 0 0 120px color-mix(in srgb,var(--color-accent,#3b82f6) 10%,transparent);animation:ekdp-skin-breathe 8s ease-in-out infinite}
 @keyframes ekdp-skin-breathe{0%,100%{opacity:.45}50%{opacity:.9}}

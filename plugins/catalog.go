@@ -483,7 +483,7 @@ var CurrentOfficialDigests = map[string]string{
 	// Tweaks 2.0.3 = M8 R5 终稿发行字节（37adc69，合入 main acc3084 时 rebase 为
 	// f3e41d1，minCoreVersion 0.2.23）；31e0653 的 ac21ac18…、17e022f 的
 	// e19b90e3… 与 43ff3c5 的 140c4db0… 均为返工前过渡字节，不随发布。
-	"kimicode-plus.tweaks":   "18aa2758dfba518ff18e81bfe34c74c3c96cda689ee4cda76d90dde62a92e9e6",
+	"kimicode-plus.tweaks":   "647e99abe554bab220e3dfaf5fc46de1a7ac90edeb79a532fc3018002ace6409",
 	"kimicode-plus.worktree": "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
 }
 

@@ -500,17 +500,13 @@ $appPaths = @(
 foreach ($path in $appPaths) {
   try { & $addExecutable ([string](Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue).'(default)') } catch {}
 }
-# Squirrel 根来自环境变量：为空时 Join-Path 在 $ErrorActionPreference='Stop'
-# 下会终止整个脚本，把构造包进 try 并过滤空值，注册表/App Paths/快捷方式
-# 来源不受牵连。
-$squirrelRoots = @()
-try {
-  $squirrelRoots = @(
-    (Join-Path $env:ProgramFiles 'Squirrel\Kimi Code'),
-    (Join-Path ${env:ProgramFiles(x86)} 'Squirrel\Kimi Code'),
-    (Join-Path $env:LOCALAPPDATA 'Squirrel\Kimi Code')
-  ) | Where-Object { $_ }
-} catch {}
+# Squirrel 根来自环境变量：逐项过滤非空并单独包进 try，避免单个缺失环境变量
+# （如 ARM64 缺少 ProgramFiles(x86)）连带丢弃其余 Squirrel 根。
+$squirrelRoots = @(
+  @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) | Where-Object { $_ } | ForEach-Object {
+    try { Join-Path $_ 'Squirrel\Kimi Code' } catch {}
+  } | Where-Object { $_ }
+)
 foreach ($squirrelRoot in $squirrelRoots) {
   try {
     if ($squirrelRoot -and (Test-Path -LiteralPath $squirrelRoot)) {
@@ -535,18 +531,21 @@ $roots = @(@($roots) + $shellRoots | Where-Object {
   $seenRoots[$key] = $true
   return $true
 })
-$shell = New-Object -ComObject WScript.Shell
-foreach ($root in $roots) {
-  try {
-    if (-not $root.dir -or -not (Test-Path -LiteralPath $root.dir)) { continue }
-    Get-ChildItem -LiteralPath $root.dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-      try {
-        $shortcut = $shell.CreateShortcut($_.FullName)
-        & $addExecutable ([string]$shortcut.TargetPath)
-        & $addExecutable ([string]$shortcut.IconLocation)
-      } catch {}
-    }
-  } catch {}
+$shell = $null
+try { $shell = New-Object -ComObject WScript.Shell } catch {}
+if ($shell) {
+  foreach ($root in $roots) {
+    try {
+      if (-not $root.dir -or -not (Test-Path -LiteralPath $root.dir)) { continue }
+      Get-ChildItem -LiteralPath $root.dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+        try {
+          $shortcut = $shell.CreateShortcut($_.FullName)
+          & $addExecutable ([string]$shortcut.TargetPath)
+          & $addExecutable ([string]$shortcut.IconLocation)
+        } catch {}
+      }
+    } catch {}
+  }
 }
 @($found) | Sort-Object | ConvertTo-Json -Compress
 `
@@ -1063,6 +1062,7 @@ func windowsNativeDiscovery(ctx context.Context, dataDir string, intent windowsD
 	payload := windowsDiscoverPayload{SID: owner, SessionID: int(session)}
 	var diagnostics []error
 	seen := 0
+	unresolvable := 0
 	for err := windows.Process32First(snapshot, &entry); ; err = windows.Process32Next(snapshot, &entry) {
 		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 			break
@@ -1073,10 +1073,15 @@ func windowsNativeDiscovery(ctx context.Context, dataDir string, intent windowsD
 		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), WindowsKimiExecutableName) {
 			continue
 		}
-		// Toolhelp 枚举是系统级的：其他会话（通常是其他用户）的 Kimi
-		// Code.exe 在计数与检视之前先跳过——它们的拒绝访问不能被当成
-		// 本用户的发现诊断，desktopProcesses 本来也会丢弃这些条目。
-		if !windowsEntrySessionMatches(entry.ProcessID, session) {
+		// Toolhelp 枚举是系统级的：明确位于其他会话的进程直接跳过；
+		// 无法解析会话的条目不计入诊断错误（防止跨用户拒绝访问误报），
+		// 仅在未命中任何同会话宿主时通过非诊断 miss 回退一次 WMI 慢路径，
+		// 以识别同用户高完整性提权宿主并保留跨用户过滤。
+		switch windowsEntrySessionState(entry.ProcessID, session) {
+		case windowsSessionOther:
+			continue
+		case windowsSessionUnresolvable:
+			unresolvable++
 			continue
 		}
 		seen++
@@ -1104,6 +1109,9 @@ func windowsNativeDiscovery(ctx context.Context, dataDir string, intent windowsD
 				seen, strings.Join(parts, "；"), errors.Join(diagnostics...))
 		}
 		return windowsDiscoverPayload{}, fmt.Errorf("检测到 %d 个 Kimi Code 进程但无法读取其身份", seen)
+	}
+	if len(payload.Processes) == 0 && seen == 0 && unresolvable > 0 {
+		return windowsDiscoverPayload{}, errWindowsNativeSessionUnresolvable
 	}
 	return payload, nil
 }

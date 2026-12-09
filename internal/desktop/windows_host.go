@@ -80,25 +80,44 @@ var (
 )
 
 // windowsProcessSession resolves a pid's terminal-services session. The
-// Windows platform file registers the real ProcessIdToSessionId; resolution
-// failures keep an entry inspectable (the process may just have exited).
+// Windows platform file registers the real ProcessIdToSessionId.
 var windowsProcessSession = func(pid uint32) (uint32, error) {
 	return 0, errors.New("Windows 会话解析仅在 Windows 上可用")
 }
 
-// windowsEntrySessionMatches reports whether a Toolhelp entry belongs to the
-// caller's session. The snapshot is system-wide, and ProcessIdToSessionId
-// needs PROCESS_QUERY_INFORMATION on the target: resolution fails exactly for
-// processes this user has no query rights on (another user's instance), so the
-// filter is fail-closed like desktopProcesses and windowsHostCandidates — such
-// entries are dropped before counting and their access-denied diagnostics
-// never surface as this user's discovery failure. Same-user hosts resolve
-// successfully (the owner keeps query rights even when elevated); their
-// unreadable command lines still reach the user through the PowerShell slow
-// path and the ErrWindowsHostCommandLineUnreadable sentinel.
-func windowsEntrySessionMatches(entryPID uint32, currentSession uint32) bool {
+type windowsSessionMatch uint8
+
+const (
+	windowsSessionSame windowsSessionMatch = iota
+	windowsSessionOther
+	windowsSessionUnresolvable
+)
+
+// errWindowsNativeSessionUnresolvable is a non-diagnostic miss signaling that
+// Toolhelp found candidate executables whose session could not be queried
+// (either another user's instance or a same-user elevated UAC host). Returning
+// it lets windowsDiscoverWithFastPath run the WMI slow path once, where
+// Win32_Process + GetOwnerSid cleanly drops other users while surfacing
+// same-user elevated hosts via ErrWindowsHostCommandLineUnreadable.
+var errWindowsNativeSessionUnresolvable = errors.New("Windows 原生发现遇到无法解析会话的 Kimi Code 进程")
+
+// windowsEntrySessionState classifies a Toolhelp entry against the caller's
+// session: same-session entries are inspected directly, explicitly foreign
+// sessions are dropped, and resolution failures trigger a non-diagnostic slow
+// path fallback only when no same-session instance was found.
+func windowsEntrySessionState(entryPID uint32, currentSession uint32) windowsSessionMatch {
 	entrySession, err := windowsProcessSession(entryPID)
-	return err == nil && entrySession == currentSession
+	if err != nil {
+		return windowsSessionUnresolvable
+	}
+	if entrySession != currentSession {
+		return windowsSessionOther
+	}
+	return windowsSessionSame
+}
+
+func windowsEntrySessionMatches(entryPID uint32, currentSession uint32) bool {
+	return windowsEntrySessionState(entryPID, currentSession) == windowsSessionSame
 }
 
 // windowsElevationRejected reports whether the host's elevation blocks attach:
@@ -502,7 +521,10 @@ func windowsStripIconLocation(value string) string {
 		if index := strings.TrimSpace(candidate[comma+1:]); index != "" {
 			valid := true
 			for i, r := range index {
-				if (i == 0 && (r == '-' || r == '+')) || (r < '0' || r > '9') {
+				if i == 0 && (r == '-' || r == '+') {
+					continue
+				}
+				if r < '0' || r > '9' {
 					valid = false
 					break
 				}
@@ -767,7 +789,7 @@ func WindowsExecutableFromCommandLine(commandLine string) string {
 		return ""
 	}
 	if trimmed[0] != '"' {
-		if lower := strings.ToLower(trimmed); strings.HasPrefix(lower, WindowsKimiExecutableName) {
+		if lower := strings.ToLower(trimmed); strings.HasPrefix(lower, strings.ToLower(WindowsKimiExecutableName)) {
 			rest := trimmed[len(WindowsKimiExecutableName):]
 			if rest == "" || rest[0] == ' ' || rest[0] == '\t' {
 				return WindowsKimiExecutableName

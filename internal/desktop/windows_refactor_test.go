@@ -21,11 +21,13 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 	t.Run("01_display_icon_quotes_comma_index_and_environment", func(t *testing.T) {
 		t.Setenv("EKD_M6_ROOT", `D:\Apps,Kimi`)
 		for input, want := range map[string]string{
-			`"D:\Apps,Kimi\Kimi Code.exe",-1`: `D:\Apps,Kimi\Kimi Code.exe`,
-			`"%EKD_M6_ROOT%\Kimi Code.exe",0`: `D:\Apps,Kimi\Kimi Code.exe`,
-			`"D:\Apps\Kimi Code.exe"`:         `D:\Apps\Kimi Code.exe`,
-			`D:\Apps\Kimi Code`:               `D:\Apps\Kimi Code\Kimi Code.exe`,
-			`\\NAS\Tools\Kimi Code.exe,0`:     `\\NAS\Tools\Kimi Code.exe`,
+			`"D:\Apps,Kimi\Kimi Code.exe",-1`:    `D:\Apps,Kimi\Kimi Code.exe`,
+			`D:\Apps\Kimi Code\Kimi Code.exe,-1`: `D:\Apps\Kimi Code\Kimi Code.exe`,
+			`D:\Apps\Kimi Code\Kimi Code.exe,+2`: `D:\Apps\Kimi Code\Kimi Code.exe`,
+			`"%EKD_M6_ROOT%\Kimi Code.exe",0`:    `D:\Apps,Kimi\Kimi Code.exe`,
+			`"D:\Apps\Kimi Code.exe"`:            `D:\Apps\Kimi Code.exe`,
+			`D:\Apps\Kimi Code`:                  `D:\Apps\Kimi Code\Kimi Code.exe`,
+			`\\NAS\Tools\Kimi Code.exe,0`:        `\\NAS\Tools\Kimi Code.exe`,
 			// UNC 目录候选必须保留 \\server\share 根，不能被裁成相对路径。
 			`\\NAS\Tools`: `\\NAS\Tools\Kimi Code.exe`,
 			// 扩展 UNC（\\?\UNC\...）原样保留并追加 exe。
@@ -51,7 +53,10 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		if err != nil || decoded != script {
 			t.Fatalf("UTF-16LE round trip failed: %v", err)
 		}
-		for _, want := range []string{"shell.ExpandEnvironmentStrings", "%EKD_ARG_0%", "%EKD_ARG_5%", `D:\工具\enhanced-kimi.exe`, `D:\数据,%TEMP%\`} {
+		if strings.Contains(decoded, "shell.ExpandEnvironmentStrings") {
+			t.Errorf("launcher script must not double-expand environment variables via ExpandEnvironmentStrings:\n%s", decoded)
+		}
+		for _, want := range []string{"%EKD_ARG_0%", "%EKD_ARG_5%", `D:\工具\enhanced-kimi.exe`, `D:\数据,%TEMP%\`} {
 			if !strings.Contains(decoded, want) {
 				t.Errorf("launcher script lost %q:\n%s", want, decoded)
 			}
@@ -794,16 +799,27 @@ func TestWindowsEntrySessionFilter(t *testing.T) {
 			t.Fatal("this session's instance must stay inspectable")
 		}
 	})
-	t.Run("resolution failure drops the entry", func(t *testing.T) {
-		// ProcessIdToSessionId 需要 PROCESS_QUERY_INFORMATION：解析失败正是
-		// 当前用户无查询权限（其他用户实例）的形态，与 desktopProcesses 和
-		// windowsHostCandidates 一致按 fail-closed 丢弃，避免其拒绝访问
-		// 诊断经慢路径空结果被提升为本用户的致命错误。
+	t.Run("resolution failure marks unresolvable and triggers slow fallback", func(t *testing.T) {
 		windowsProcessSession = func(uint32) (uint32, error) { return 0, errors.New("access denied") }
 		if windowsEntrySessionMatches(4242, 1) {
-			t.Fatal("unresolvable sessions must be dropped, not kept as inspectable")
+			t.Fatal("unresolvable sessions must not be treated as same-session")
+		}
+		if got := windowsEntrySessionState(4242, 1); got != windowsSessionUnresolvable {
+			t.Fatalf("windowsEntrySessionState = %v, want windowsSessionUnresolvable", got)
+		}
+		if windowsDiscoveryDiagnostic(errWindowsNativeSessionUnresolvable) {
+			t.Fatal("session unresolvable fallback sentinel must remain non-diagnostic")
 		}
 	})
+}
+
+func TestWindowsExecutableFromCommandLineBareName(t *testing.T) {
+	if got := WindowsExecutableFromCommandLine(`Kimi Code.exe --remote-debugging-port=9222`); got != WindowsKimiExecutableName {
+		t.Fatalf("bare unquoted command line = %q, want %q", got, WindowsKimiExecutableName)
+	}
+	if got := WindowsExecutableFromCommandLine(`kimi code.exe`); got != WindowsKimiExecutableName {
+		t.Fatalf("lowercase bare command line = %q, want %q", got, WindowsKimiExecutableName)
+	}
 }
 
 func TestWindowsShortcutManagedBytesAndSafeRestore(t *testing.T) {
@@ -820,6 +836,14 @@ func TestWindowsShortcutManagedBytesAndSafeRestore(t *testing.T) {
 	}
 	if !windowsShortcutManagedBytes(append(append([]byte("prefix "), hostMarker...), scriptMarker...)) {
 		t.Fatal("takeover marker not recognized")
+	}
+	// Real Windows .lnk files often store 8.3 short names in uppercase (WSCRIPT.EXE) or mixed case (WScript.exe).
+	upperHostUTF16 := make([]byte, 0, 32)
+	for _, r := range []byte("WSCRIPT.EXE") {
+		upperHostUTF16 = append(upperHostUTF16, r, 0)
+	}
+	if !windowsShortcutManagedBytes(append(append([]byte("IDList "), upperHostUTF16...), []byte("Enhanced-Kimi-Launcher.VBS")...)) {
+		t.Fatal("case-insensitive takeover marker not recognized")
 	}
 	if windowsShortcutManagedBytes(append([]byte("foreign-target "), scriptMarker...)) {
 		t.Fatal("arguments-only marker must not be treated as ours without a wscript target")

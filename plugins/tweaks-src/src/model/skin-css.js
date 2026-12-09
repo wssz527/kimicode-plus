@@ -237,13 +237,15 @@ export function buildComposerEffectCss(effect) {
 :where(html[data-ekdp-composer-effect="snow"]:is([data-color-scheme="dark"],[data-theme="dark"],.dark,.theme-dark),html[data-ekdp-composer-effect="snow"][data-ekdp-effective-scheme="dark"]){--ekdp-snow-core:rgba(241,245,249,.94);--ekdp-snow-halo:rgba(226,232,240,.36);}
 html[data-ekdp-composer-effect="snow"] :where(.composer-card,.composer,[data-ekds-region="composer"]){position:relative!important;overflow:visible!important;}
 [data-ekdp-composer-fx="snow"]{position:absolute;left:24px;right:24px;bottom:calc(100% + 2px);height:108px;pointer-events:none;overflow:hidden;z-index:2;contain:strict;isolation:isolate;background:transparent;}
-.ekdp-cfx-flake{position:absolute;top:-6px;left:var(--cfx-x,50%);width:var(--cfx-s,2.2px);height:var(--cfx-s,2.2px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
-.ekdp-cfx-flake.is-far{opacity:var(--cfx-o,.26);}
-.ekdp-cfx-flake.is-mid{box-shadow:0 0 2.5px var(--ekdp-snow-halo,transparent);}
-.ekdp-cfx-flake.is-near{box-shadow:0 0 4.5px var(--ekdp-snow-halo,transparent);}
+.ekdp-cfx-flake{position:absolute;top:-6px;left:var(--cfx-x,50%);width:var(--cfx-s,2.2px);height:var(--cfx-s,2.2px);border-radius:999px;pointer-events:none;will-change:transform;opacity:var(--cfx-o,.46);background:var(--ekdp-snow-core,rgba(241,245,249,.92));animation:ekdp-cfx-drift-a var(--cfx-d,9s) linear var(--cfx-delay,0s) infinite;}
+.ekdp-cfx-flake.is-far{opacity:var(--cfx-o,.26);animation-name:ekdp-cfx-drift-a;}
+.ekdp-cfx-flake.is-mid{opacity:var(--cfx-o,.44);animation-name:ekdp-cfx-drift-b;}
+.ekdp-cfx-flake.is-near{opacity:var(--cfx-o,.62);animation-name:ekdp-cfx-drift-c;}
 [data-ekdp-composer-fx="snow"][data-paused="1"] .ekdp-cfx-flake{animation-play-state:paused;}
 html[data-ekdp-motion-frozen="1"] .ekdp-cfx-flake{animation-play-state:paused!important;}
-@keyframes ekdp-cfx-drift{0%{transform:translate3d(var(--cfx-sway-a,0),-6px,0)}33%{transform:translate3d(var(--cfx-sway-b,0),36px,0)}67%{transform:translate3d(var(--cfx-drift,0),74px,0)}100%{transform:translate3d(0,112px,0)}}
+@keyframes ekdp-cfx-drift-a{0%{transform:translate3d(-6px,-6px,0)}33%{transform:translate3d(4px,36px,0)}67%{transform:translate3d(-12px,74px,0)}100%{transform:translate3d(0,112px,0)}}
+@keyframes ekdp-cfx-drift-b{0%{transform:translate3d(6px,-6px,0)}33%{transform:translate3d(-5px,36px,0)}67%{transform:translate3d(16px,74px,0)}100%{transform:translate3d(0,112px,0)}}
+@keyframes ekdp-cfx-drift-c{0%{transform:translate3d(-4px,-6px,0)}33%{transform:translate3d(6px,36px,0)}67%{transform:translate3d(26px,74px,0)}100%{transform:translate3d(0,112px,0)}}
 @media(prefers-reduced-motion:reduce){.ekdp-cfx-flake{animation:none!important;display:none;}}`;
 }
 

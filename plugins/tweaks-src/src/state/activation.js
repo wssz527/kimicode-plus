@@ -75,6 +75,7 @@ export async function activateTweaks(ctx) {
   let sidebarTidyDispose = null;
   let sidebarTidyEnabled = false;
   let lowPower = false;
+  let vibrancyActive = false;
   let hotVarRafId = null;
   let pendingHotVars = null;
   let storageReloadQueued = false;
@@ -254,7 +255,7 @@ export async function activateTweaks(ctx) {
         anchorTimer = null;
         if (disposed) return;
         if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
-        if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower });
+        if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower: lowPower || vibrancyActive });
       }, ANCHOR_OBSERVER_DELAY_MS);
     });
   }
@@ -371,7 +372,7 @@ export async function activateTweaks(ctx) {
 
     applySkinHotVars(doc, result.skinActive ? result.hotVars : null);
     backdropManager.sync(result.wallpaperActive);
-    composerFxManager.sync(result.composerEffect, { lowPower });
+    composerFxManager.sync(result.composerEffect, { lowPower: lowPower || vibrancyActive });
     syncSidebarTidy();
     syncAnchorObserver(result.skinActive, result.composerEffect);
     syncSessionSoundWatcher();
@@ -460,28 +461,52 @@ export async function activateTweaks(ctx) {
     });
   }
 
+  async function probeHostVibrancy() {
+    try {
+      const fn = getDoc()?.defaultView?.kimiDesktop?.getVibrancy ?? globalThis?.kimiDesktop?.getVibrancy;
+      if (typeof fn !== "function") return;
+      const next = Boolean(await fn());
+      if (disposed || next === vibrancyActive) return;
+      vibrancyActive = next;
+      updateWindowActivity();
+      notifySubscribers();
+    } catch {
+      // Host vibrancy API absent or rejected: keep existing state.
+    }
+  }
+
   function updateWindowActivity() {
     // data-ekdp-window-active means "visible and focused" only. Animation
-    // freezing (hidden/blur/reduced-motion/low-power) is data-ekdp-motion-frozen,
-    // so static layers like scanlines/aurora keep rendering while frozen.
+    // freezing (hidden/blur/reduced-motion/low-power/macos-vibrancy) is
+    // data-ekdp-motion-frozen, so static layers like scanlines/aurora keep
+    // rendering while continuous particle animations do not fight macOS
+    // NSVisualEffectView vibrancy compositing.
     const active = shouldAnimate(getDoc);
-    const frozen = !active || prefersReducedMotion() || lowPower;
+    const motionConstrained = lowPower || vibrancyActive;
+    const frozen = !active || prefersReducedMotion() || motionConstrained;
     const root = getDoc()?.documentElement;
     if (active) root?.setAttribute?.("data-ekdp-window-active", "1");
     else root?.removeAttribute?.("data-ekdp-window-active");
     if (frozen) root?.setAttribute?.("data-ekdp-motion-frozen", "1");
     else root?.removeAttribute?.("data-ekdp-motion-frozen");
-    if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower });
-    if (frozen) {
+    if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower: motionConstrained });
+    if (!active) {
       if (anchorTimer) { clearTimeout(anchorTimer); anchorTimer = null; }
       return;
     }
     if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
   }
 
+  function onWindowFocus() {
+    if (disposed) return;
+    updateWindowActivity();
+    void probeHostVibrancy();
+  }
+
   function onVisibilityChange() {
     if (disposed) return;
     updateWindowActivity();
+    if (isVisibleDocument(getDoc)) void probeHostVibrancy();
     if (config.sidebarTidy) syncSidebarTidy();
   }
 
@@ -501,7 +526,8 @@ export async function activateTweaks(ctx) {
         scheme: hostScheme,
         effectiveScheme: resolveEffectiveScheme(eff, hostScheme),
         isPreview: Boolean(previewSkin),
-        lowPower,
+        lowPower: lowPower || vibrancyActive,
+        vibrancyActive,
       };
     },
     getAllSkins,
@@ -699,7 +725,7 @@ export async function activateTweaks(ctx) {
     globalThis.removeEventListener?.(UPDATED_EVENT, onTweaksUpdated);
     globalThis.removeEventListener?.("storage", onWindowStorage);
     getDoc()?.removeEventListener?.("visibilitychange", onVisibilityChange);
-    getDoc()?.defaultView?.removeEventListener?.("focus", updateWindowActivity);
+    getDoc()?.defaultView?.removeEventListener?.("focus", onWindowFocus);
     getDoc()?.defaultView?.removeEventListener?.("blur", updateWindowActivity);
     getDoc()?.documentElement?.removeAttribute?.("data-ekdp-window-active");
     getDoc()?.documentElement?.removeAttribute?.("data-ekdp-motion-frozen");
@@ -730,7 +756,7 @@ export async function activateTweaks(ctx) {
   globalThis.addEventListener?.(UPDATED_EVENT, onTweaksUpdated);
   globalThis.addEventListener?.("storage", onWindowStorage);
   getDoc()?.addEventListener?.("visibilitychange", onVisibilityChange);
-  getDoc()?.defaultView?.addEventListener?.("focus", updateWindowActivity);
+  getDoc()?.defaultView?.addEventListener?.("focus", onWindowFocus);
   getDoc()?.defaultView?.addEventListener?.("blur", updateWindowActivity);
   disposables.push(watchLowPowerBattery((low) => {
     if (disposed) return;
@@ -746,6 +772,7 @@ export async function activateTweaks(ctx) {
     updateWindowActivity();
   }));
   updateWindowActivity();
+  void probeHostVibrancy();
 
   await reloadFromStorage();
   if (disposed) return { status: "disposed", dispose };

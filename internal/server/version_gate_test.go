@@ -221,8 +221,8 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 	if accountsEntry.MinCoreVersion != "0.2.15" {
 		t.Fatalf("real accounts minCoreVersion = %q, want 0.2.15", accountsEntry.MinCoreVersion)
 	}
-	if monitorEntry.MinCoreVersion != "0.2.8" {
-		t.Fatalf("real monitor minCoreVersion = %q, want 0.2.8", monitorEntry.MinCoreVersion)
+	if monitorEntry.MinCoreVersion != "0.2.23" {
+		t.Fatalf("real monitor minCoreVersion = %q, want 0.2.23", monitorEntry.MinCoreVersion)
 	}
 	signed, err := plugins.SignPluginCatalog(plugins.OfficialPluginCatalog{
 		GeneratedAt:     "2026-12-03T00:00:00Z",
@@ -281,8 +281,26 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 	if !stCur.Items["kimicode-plus.accounts"].CanApply {
 		t.Fatalf("core %s must allow installing real accounts plugin: %+v", Version, stCur.Items["kimicode-plus.accounts"])
 	}
+	if !stCur.Items["kimicode-plus.monitor"].CanApply {
+		t.Fatalf("core %s must allow installing real monitor plugin: %+v", Version, stCur.Items["kimicode-plus.monitor"])
+	}
 	if _, err := curMgr.ApplyUpdate(ctx, "kimicode-plus.accounts", plugins.UpdateRequest{ExpectedVersion: accountsEntry.Version, ConfirmCapabilities: true, ConfirmPrivileged: true}); err != nil {
 		t.Fatalf("install real accounts plugin on core %s: %v", Version, err)
+	}
+
+	midMgr := newMgr("0.2.15")
+	stMid, err := midMgr.CheckUpdates(ctx)
+	if err != nil {
+		t.Fatalf("check updates at 0.2.15: %v", err)
+	}
+	if !stMid.Items["kimicode-plus.accounts"].CanApply {
+		t.Fatalf("core 0.2.15 must allow installing real accounts plugin: %+v", stMid.Items["kimicode-plus.accounts"])
+	}
+	if stMid.Items["kimicode-plus.monitor"].CanApply {
+		t.Fatalf("core 0.2.15 must block real monitor plugin requiring 0.2.23: %+v", stMid.Items["kimicode-plus.monitor"])
+	}
+	if !strings.Contains(stMid.Items["kimicode-plus.monitor"].CannotApplyReason, "0.2.23") {
+		t.Fatalf("monitor block reason on 0.2.15 must cite 0.2.23: %q", stMid.Items["kimicode-plus.monitor"].CannotApplyReason)
 	}
 
 	oldMgr := newMgr("0.2.14")
@@ -296,7 +314,10 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 	if !strings.Contains(stOld.Items["kimicode-plus.accounts"].CannotApplyReason, "0.2.15") {
 		t.Fatalf("accounts block reason must cite 0.2.15: %q", stOld.Items["kimicode-plus.accounts"].CannotApplyReason)
 	}
-	if !stOld.Items["kimicode-plus.monitor"].CanApply {
-		t.Fatalf("core 0.2.14 must remain compatible with real monitor plugin: %+v", stOld.Items["kimicode-plus.monitor"])
+	if stOld.Items["kimicode-plus.monitor"].CanApply {
+		t.Fatalf("core 0.2.14 must block real monitor plugin requiring 0.2.23: %+v", stOld.Items["kimicode-plus.monitor"])
+	}
+	if !strings.Contains(stOld.Items["kimicode-plus.monitor"].CannotApplyReason, "0.2.23") {
+		t.Fatalf("monitor block reason on 0.2.14 must cite 0.2.23: %q", stOld.Items["kimicode-plus.monitor"].CannotApplyReason)
 	}
 }

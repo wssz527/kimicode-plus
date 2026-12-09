@@ -2220,3 +2220,47 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   cleanupPanel?.();
   instance.dispose();
 });
+
+test("macOS host vibrancy freezes continuous particle animations while keeping window active and keyframes literal", async (t) => {
+  const { doc } = installTestEnv(t, { withObserver: true });
+  doc.focused = true;
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  doc.body.append(composer);
+
+  let vibrancy = true;
+  (doc.defaultView as unknown as { kimiDesktop?: { getVibrancy: () => Promise<boolean> } }).kimiDesktop = {
+    async getVibrancy() { return vibrancy; },
+  };
+  t.after(() => {
+    delete (doc.defaultView as unknown as { kimiDesktop?: unknown }).kimiDesktop;
+  });
+
+  const storage = new Map<string, unknown>();
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, value: unknown) { storage.set(key, value); },
+    },
+  });
+  t.after(() => instance.dispose());
+
+  const runtime = instance.runtime!;
+  await runtime.updatePreferences({ composerEffect: "snow" });
+  await setImmediate();
+
+  const snow = doc.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
+  assert.ok(snow);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1", "vibrancy keeps focused window active");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), "1", "macOS vibrancy freezes continuous particle animations");
+  assert.equal(snow.hidden, true, "macOS vibrancy hides continuous snow layer to avoid NSVisualEffectView re-compositing");
+
+  const tweaksStyle = doc.head.querySelector('style[data-ekdp-tweaks="1"]') as FakeElement;
+  assert.doesNotMatch(tweaksStyle.textContent, /@keyframes\s+ekdp-cfx-drift[^{]*\{[^}]*var\(/, "snow keyframes must not reference CSS custom properties");
+
+  vibrancy = false;
+  doc.defaultView.dispatchEvent(new Event("focus"));
+  await setImmediate();
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "turning host vibrancy off unfreezes animations on focus");
+  assert.equal(snow.hidden, false, "snow layer resumes once host vibrancy is disabled");
+});
