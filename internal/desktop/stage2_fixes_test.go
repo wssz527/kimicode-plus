@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"enhancedkimi/internal/storage"
+	"enhancedkimi/internal/webassets"
 
 	"github.com/coder/websocket"
 )
@@ -64,7 +65,7 @@ func TestHostUIRejectsSymlinkParentAndZipTraversal(t *testing.T) {
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
 	entry := HostUIEntry{
-		Version:        "0.2.15",
+		Version:        "0.2.24",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.15.zip",
 		ArchiveBytes:   int64(len(archive)),
@@ -166,13 +167,13 @@ func TestTriggerHostUIReattachSerializesAndReportsError(t *testing.T) {
 	}
 	defer service.Close()
 
-	mgr := NewHostUIManager(HostUIOptions{DataDir: dataDir, CoreVersion: "0.2.15"})
+	mgr := NewHostUIManager(HostUIOptions{DataDir: dataDir, CoreVersion: "0.2.23"})
 	service.UseHostUI(mgr)
 	service.UseAttach(AttachConfig{
 		DataDir:      dataDir,
 		CoreURL:      "http://127.0.0.1:18999",
 		PairingToken: strings.Repeat("a", AttachTokenMinLength),
-		CoreVersion:  "0.2.15",
+		CoreVersion:  "0.2.23",
 	})
 
 	firstStarted := make(chan struct{})
@@ -466,8 +467,8 @@ func TestHostUIApplyRollsBackAndReattachesOnReattachFailure(t *testing.T) {
 	}
 	arch1, sha1, dig1 := buildTestHostUIArchive(t, v1Files)
 	arch2, sha2, dig2 := buildTestHostUIArchive(t, v2Files)
-	e1 := HostUIEntry{Version: "0.2.15", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.15.zip", ArchiveBytes: int64(len(arch1)), ArchiveSHA256: sha1, ContentDigest: dig1}
-	e2 := HostUIEntry{Version: "0.2.16", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.16.zip", ArchiveBytes: int64(len(arch2)), ArchiveSHA256: sha2, ContentDigest: dig2}
+	e1 := HostUIEntry{Version: "0.2.24", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.15.zip", ArchiveBytes: int64(len(arch1)), ArchiveSHA256: sha1, ContentDigest: dig1}
+	e2 := HostUIEntry{Version: "0.2.25", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.16.zip", ArchiveBytes: int64(len(arch2)), ArchiveSHA256: sha2, ContentDigest: dig2}
 	m1 := signTestHostUIManifest(t, priv, "test-key", e1)
 	m2 := signTestHostUIManifest(t, priv, "test-key", e2)
 
@@ -498,7 +499,7 @@ func TestHostUIApplyRollsBackAndReattachesOnReattachFailure(t *testing.T) {
 	)
 	mgr := NewHostUIManager(HostUIOptions{
 		DataDir:           dataDir,
-		CoreVersion:       "0.2.15",
+		CoreVersion:       "0.2.23",
 		ReleaseBaseURL:    srv.URL,
 		AllowInsecureHTTP: true,
 		OfficialKeys:      keys,
@@ -534,8 +535,8 @@ func TestHostUIApplyRollsBackAndReattachesOnReattachFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected v2 Apply to fail when host reattach fails")
 	}
-	if status.Source != "hot-update" || status.ActiveVersion != "0.2.15" {
-		t.Fatalf("expected rollback to v1 0.2.15, got %+v", status)
+	if status.Source != "hot-update" || status.ActiveVersion != "0.2.24" {
+		t.Fatalf("expected rollback to v1 0.2.24, got %+v", status)
 	}
 	if status.ReattachError == "" {
 		t.Fatalf("expected ReattachError recorded on rollback, got %+v", status)
@@ -544,7 +545,7 @@ func TestHostUIApplyRollsBackAndReattachesOnReattachFailure(t *testing.T) {
 	versionsCopy := append([]string(nil), seenVersions...)
 	reattachMu.Unlock()
 	// Sequence: v1 install -> v2 failed attach -> v1 rollback reattach.
-	if len(versionsCopy) != 3 || versionsCopy[0] != "0.2.15" || versionsCopy[1] != "0.2.16" || versionsCopy[2] != "0.2.15" {
+	if len(versionsCopy) != 3 || versionsCopy[0] != "0.2.24" || versionsCopy[1] != "0.2.25" || versionsCopy[2] != "0.2.24" {
 		t.Fatalf("unexpected reattach version sequence: %v", versionsCopy)
 	}
 
@@ -585,7 +586,7 @@ func TestHostUIApplyAndResetRefuseSymlinkHostUIDir(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 
-	mgr := NewHostUIManager(HostUIOptions{DataDir: dataDir, CoreVersion: "0.2.15"})
+	mgr := NewHostUIManager(HostUIOptions{DataDir: dataDir, CoreVersion: "0.2.23"})
 	if _, err := mgr.Reset(context.Background()); err == nil {
 		t.Fatal("Reset must refuse symlinked host-ui parent directory")
 	}
@@ -673,7 +674,7 @@ func TestHostUISyncReattachSurvivesCallerCancelAndRunsRollbackAfterErrorState(t 
 		DataDir:      dataDir,
 		CoreURL:      "http://127.0.0.1:18080",
 		PairingToken: strings.Repeat("a", AttachTokenMinLength),
-		CoreVersion:  "0.2.15",
+		CoreVersion:  "0.2.23",
 	})
 	if err := writeAttachState(dataDir, map[string]any{
 		"status": "installed",
@@ -695,7 +696,7 @@ func TestHostUISyncReattachSurvivesCallerCancelAndRunsRollbackAfterErrorState(t 
 		"host/enhancement.css": []byte(".ekd-v1{}\n"),
 	}
 	zipV1, shaV1, digV1 := buildTestHostUIArchive(t, filesV1)
-	entryV1 := HostUIEntry{Version: "0.2.15", MinCoreVersion: "0.2.15", Archive: "host-ui-0.2.15.zip", ArchiveBytes: int64(len(zipV1)), ArchiveSHA256: shaV1, ContentDigest: digV1}
+	entryV1 := HostUIEntry{Version: "0.2.24", MinCoreVersion: "0.2.23", Archive: "host-ui-0.2.15.zip", ArchiveBytes: int64(len(zipV1)), ArchiveSHA256: shaV1, ContentDigest: digV1}
 	manifestV1 := signTestHostUIManifest(t, priv, "k1", entryV1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -717,7 +718,7 @@ func TestHostUISyncReattachSurvivesCallerCancelAndRunsRollbackAfterErrorState(t 
 	var activeSources []string
 	svc.reattachFn = func(attachCtx context.Context, opts AttachOptions) (*AttachResult, error) {
 		calls = append(calls, opts)
-		resolved, _ := ResolveHostUIAssets(dataDir, "0.2.15", keys)
+		resolved, _ := ResolveHostUIAssets(dataDir, "0.2.23", keys)
 		activeSources = append(activeSources, resolved.Source)
 		if len(calls) == 1 {
 			// Simulate old bridge closing HTTP connection mid-attach.
@@ -741,7 +742,7 @@ func TestHostUISyncReattachSurvivesCallerCancelAndRunsRollbackAfterErrorState(t 
 
 	mgr := NewHostUIManager(HostUIOptions{
 		DataDir:           dataDir,
-		CoreVersion:       "0.2.15",
+		CoreVersion:       "0.2.23",
 		ReleaseBaseURL:    srv.URL,
 		AllowInsecureHTTP: true,
 		OfficialKeys:      keys,
@@ -785,7 +786,7 @@ func TestHostUIRefusesRuntimeAncestorSymlinkSwap(t *testing.T) {
 	}
 
 	// Construct HostUIManager while realParent is a genuine directory.
-	mgr := NewHostUIManager(HostUIOptions{DataDir: dataDir, CoreVersion: "0.2.15"})
+	mgr := NewHostUIManager(HostUIOptions{DataDir: dataDir, CoreVersion: "0.2.23"})
 
 	// Now swap the ANCESTOR realParent with a symlink pointing to victimParent
 	// (whose leaf `data` and `host-ui` are ordinary non-symlink directories).
@@ -986,7 +987,7 @@ func TestRound3HostUIResetRestoreQuarantineSymlinkAndWindowsBundleHash(t *testin
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
 	entry := HostUIEntry{
-		Version:        "0.2.15",
+		Version:        "0.2.24",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.15.zip",
 		ArchiveBytes:   int64(len(archive)),
@@ -1011,7 +1012,7 @@ func TestRound3HostUIResetRestoreQuarantineSymlinkAndWindowsBundleHash(t *testin
 	failReattach := false
 	mgr := NewHostUIManager(HostUIOptions{
 		DataDir:           dataDir,
-		CoreVersion:       "0.2.15",
+		CoreVersion:       "0.2.23",
 		ReleaseBaseURL:    srv.URL,
 		AllowInsecureHTTP: true,
 		HTTPClient:        srv.Client(),
@@ -1302,7 +1303,7 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 	}
 	arch1, sha1, dig1 := buildTestHostUIArchive(t, v1Files)
 	e1 := HostUIEntry{
-		Version:        "0.2.15",
+		Version:        "0.2.24",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.15.zip",
 		ArchiveBytes:   int64(len(arch1)),
@@ -1336,7 +1337,7 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 	)
 	mgr := NewHostUIManager(HostUIOptions{
 		DataDir:           dataDir,
-		CoreVersion:       "0.2.15",
+		CoreVersion:       "0.2.23",
 		ReleaseBaseURL:    srv.URL,
 		AllowInsecureHTTP: true,
 		OfficialKeys:      keys,
@@ -1376,14 +1377,14 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected Reset to fail when embedded reattach fails")
 	}
-	if st.Source != "hot-update" || st.ActiveVersion != "0.2.15" {
-		t.Fatalf("expected active 0.2.15 restored after failed Reset, got %+v", st)
+	if st.Source != "hot-update" || st.ActiveVersion != "0.2.24" {
+		t.Fatalf("expected active 0.2.24 restored after failed Reset, got %+v", st)
 	}
 	rcMu.Lock()
 	gotCalls := append([]reattachCall(nil), calls...)
 	rcMu.Unlock()
-	if len(gotCalls) != 3 || gotCalls[1].version != "embedded" || gotCalls[1].rollback || gotCalls[2].version != "0.2.15" || !gotCalls[2].rollback {
-		t.Fatalf("expected Reset failure to trigger rollback reattach of 0.2.15, got calls=%+v", gotCalls)
+	if len(gotCalls) != 3 || gotCalls[1].version != webassets.EmbeddedHostUIVersion || gotCalls[1].rollback || gotCalls[2].version != "0.2.24" || !gotCalls[2].rollback {
+		t.Fatalf("expected Reset failure to trigger rollback reattach of 0.2.24, got calls=%+v", gotCalls)
 	}
 	rcMu.Lock()
 	failNextNonRB = true
@@ -1400,7 +1401,7 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 	darwinDir := t.TempDir()
 	darwinMgr := NewHostUIManager(HostUIOptions{
 		DataDir:           darwinDir,
-		CoreVersion:       "0.2.15",
+		CoreVersion:       "0.2.23",
 		ReleaseBaseURL:    srv.URL,
 		AllowInsecureHTTP: true,
 		OfficialKeys:      keys,
@@ -1415,7 +1416,7 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 		DataDir:      darwinDir,
 		CoreURL:      "http://127.0.0.1:18999",
 		PairingToken: strings.Repeat("b", AttachTokenMinLength),
-		CoreVersion:  "0.2.15",
+		CoreVersion:  "0.2.23",
 	}, "", nil, nil)
 	if attachErr != nil {
 		t.Fatalf("expected darwin attach to quarantine timed-out hot-update and succeed with embedded, got %v", attachErr)
@@ -1438,7 +1439,7 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 		DataDir:      darwinDir,
 		CoreURL:      "http://127.0.0.1:18999",
 		PairingToken: strings.Repeat("b", AttachTokenMinLength),
-		CoreVersion:  "0.2.15",
+		CoreVersion:  "0.2.23",
 	}, "", nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected explicit context.Canceled to abort without fallback, got %v", err)
 	}
@@ -1451,7 +1452,7 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 	winDir := t.TempDir()
 	winMgr := NewHostUIManager(HostUIOptions{
 		DataDir:           winDir,
-		CoreVersion:       "0.2.15",
+		CoreVersion:       "0.2.23",
 		ReleaseBaseURL:    srv.URL,
 		AllowInsecureHTTP: true,
 		OfficialKeys:      keys,
@@ -1547,7 +1548,7 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 		CoreURL:      coreSrv.URL,
 		PairingToken: pairToken,
 		DataDir:      winDir,
-		CoreVersion:  "0.2.15",
+		CoreVersion:  "0.2.23",
 		Profile:      `C:\Temp\iso-r4`,
 	})
 	if winErr != nil || winRes == nil || !sawWinEmbedded.Load() {

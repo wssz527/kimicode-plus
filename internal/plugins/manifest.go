@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"enhancedkimi/internal/webassets"
 )
 
 // APIVersion is the newest plugin API the host implements. Version 1 manifests
@@ -389,7 +391,7 @@ func (m Manifest) Validate() error {
 			}
 		}
 	}
-	if m.MinCoreVersion != "" && !coreSemverPattern.MatchString(strings.TrimSpace(m.MinCoreVersion)) {
+	if m.MinCoreVersion != "" && !webassets.IsValidCoreVersion(strings.TrimSpace(m.MinCoreVersion)) {
 		return errors.New("minCoreVersion 必须是 vX.Y.Z 形式")
 	}
 	if len(m.Description) > 500 {

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"enhancedkimi/internal/webassets"
 )
 
 func buildTestHostUIArchive(t *testing.T, files map[string][]byte) ([]byte, string, string) {
@@ -64,6 +66,13 @@ func signTestHostUIManifest(t *testing.T, priv ed25519.PrivateKey, keyID string,
 	return env
 }
 
+func hostUITestEntry(version, minCore string, archive []byte, archiveSHA, contentDigest string) HostUIEntry {
+	return HostUIEntry{
+		Version: version, MinCoreVersion: minCore, Archive: "host-ui-" + version + ".zip",
+		ArchiveBytes: int64(len(archive)), ArchiveSHA256: archiveSHA, ContentDigest: contentDigest,
+	}
+}
+
 func TestHostUIManagerCheckApplyResolveAndReset(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -81,15 +90,8 @@ func TestHostUIManagerCheckApplyResolveAndReset(t *testing.T) {
 		"host/enhancement.css": []byte(".ekdp-hot { color: red; }"),
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
-	entry := HostUIEntry{
-		Version:        "0.2.15",
-		MinCoreVersion: "0.2.14",
-		Archive:        "host-ui-0.2.15.zip",
-		ArchiveBytes:   int64(len(archive)),
-		ArchiveSHA256:  archiveSHA,
-		ContentDigest:  contentDigest,
-		ReleaseNotes:   "DOM probe hotfix",
-	}
+	entry := hostUITestEntry("0.2.24", "0.2.14", archive, archiveSHA, contentDigest)
+	entry.ReleaseNotes = "DOM probe hotfix"
 	manifestBytes := signTestHostUIManifest(t, priv, "test-key", entry)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +125,7 @@ func TestHostUIManagerCheckApplyResolveAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Check failed: %v", err)
 	}
-	if status.Source != "embedded" || !status.UpdateAvailable || status.LatestVersion != "0.2.15" || !status.CoreCompatible {
+	if status.Source != "embedded" || !status.UpdateAvailable || status.LatestVersion != entry.Version || !status.CoreCompatible || status.ActiveVersion != webassets.EmbeddedHostUIVersion {
 		t.Fatalf("unexpected pre-apply status: %+v", status)
 	}
 
@@ -131,7 +133,7 @@ func TestHostUIManagerCheckApplyResolveAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply failed: %v", err)
 	}
-	if status.Source != "hot-update" || status.ActiveVersion != "0.2.15" || status.UpdateAvailable {
+	if status.Source != "hot-update" || status.ActiveVersion != entry.Version || status.UpdateAvailable {
 		t.Fatalf("unexpected post-apply status: %+v", status)
 	}
 	if applied.Load() != 1 {
@@ -167,7 +169,7 @@ func TestHostUIManagerCheckApplyResolveAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reset failed: %v", err)
 	}
-	if resetStatus.Source != "embedded" || resetStatus.FallbackReason != "" {
+	if resetStatus.Source != "embedded" || resetStatus.FallbackReason != "" || resetStatus.ActiveVersion != webassets.EmbeddedHostUIVersion {
 		t.Fatalf("unexpected post-reset status: %+v", resetStatus)
 	}
 	if applied.Load() != 2 {
@@ -194,14 +196,7 @@ func TestHostUIManagerRejectsBadSignatureAndMinCoreMismatch(t *testing.T) {
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
 
 	t.Run("bad signature rejected", func(t *testing.T) {
-		entry := HostUIEntry{
-			Version:        "0.2.16",
-			MinCoreVersion: "0.2.14",
-			Archive:        "host-ui-0.2.16.zip",
-			ArchiveBytes:   int64(len(archive)),
-			ArchiveSHA256:  archiveSHA,
-			ContentDigest:  contentDigest,
-		}
+		entry := hostUITestEntry("0.2.24", "0.2.14", archive, archiveSHA, contentDigest)
 		badManifest := signTestHostUIManifest(t, wrongPriv, "test-key", entry)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(badManifest)
@@ -276,14 +271,7 @@ func TestHostUIManagerDualSourceMirrorFallback(t *testing.T) {
 		"host/enhancement.css": []byte("body{}"),
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
-	entry := HostUIEntry{
-		Version:        "0.2.15",
-		MinCoreVersion: "0.2.14",
-		Archive:        "host-ui-0.2.15.zip",
-		ArchiveBytes:   int64(len(archive)),
-		ArchiveSHA256:  archiveSHA,
-		ContentDigest:  contentDigest,
-	}
+	entry := hostUITestEntry("0.2.24", "0.2.14", archive, archiveSHA, contentDigest)
 	manifest := signTestHostUIManifest(t, priv, "test-key", entry)
 
 	brokenMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

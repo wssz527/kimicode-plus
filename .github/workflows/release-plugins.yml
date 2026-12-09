@@ -31,7 +31,7 @@ on:
         type: string
         default: ''
       host_ui_min_core:
-        description: 'Minimum core version recorded for the host UI package'
+        description: 'Minimum core version recorded for the host UI package (0.2.23 or higher: shared DOM/sidebar host bus)'
         required: false
         type: string
         default: ''
@@ -135,6 +135,8 @@ jobs:
               echo 'host_ui_dir was set without host_ui_min_core; refusing to package a host UI bundle without a minimum core version.' >&2
               exit 1
             fi
+            EKD_HOST_UI_VERSION="$host_ui_version" go test ./internal/webassets -run '^TestHostUIReleaseVersionGate$' -count=1
+            EKD_HOST_UI_MIN_CORE="$host_ui_min_core" go test ./internal/webassets -run '^TestHostUIReleaseMinCoreGate$' -count=1
             if [ "$host_ui_dir" = "build" ]; then
               build_host_ui="true"
               host_ui_dir="dist/host-ui-staging"

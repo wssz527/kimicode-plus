@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"enhancedkimi/internal/pluginpackage"
+	"enhancedkimi/internal/webassets"
 )
 
 // OfficialDigests is the build-time allowlist of official plugin content. The
@@ -47,20 +48,13 @@ func WithOfficialSets(load OfficialDigestSets) Option {
 // named `a` followed by `b`. It is the single canonical form used for both the
 // bundled allowlist and an installed directory.
 func ContentDigest(files map[string][]byte) string {
-	names := make([]string, 0, len(files))
-	for name := range files {
+	runtimeFiles := make(map[string][]byte, len(files))
+	for name, data := range files {
 		if pluginpackage.IsRuntimeFile(name) {
-			names = append(names, name)
+			runtimeFiles[name] = data
 		}
 	}
-	sort.Strings(names)
-	digest := sha256.New()
-	for _, name := range names {
-		data := files[name]
-		fmt.Fprintf(digest, "%s\x00%d\x00", name, len(data))
-		digest.Write(data)
-	}
-	return hex.EncodeToString(digest.Sum(nil))
+	return webassets.ContentDigest(runtimeFiles)
 }
 
 // DirDigest hashes an installed plugin directory with the same canonical form as

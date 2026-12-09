@@ -4,39 +4,27 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strings"
+
+	"enhancedkimi/internal/webassets"
 )
 
 const (
-	PluginManifestFormat    = "kimicode-plus.plugins-manifest.v1"
-	PluginManifestDomain    = "kimicode-plus-plugins-manifest-v1\n"
+	PluginManifestFormat    = webassets.PluginManifestFormat
+	PluginManifestDomain    = webassets.PluginManifestDomain
 	DefaultOfficialKeyID    = "official-ed25519-2026"
 	DefaultPluginReleaseTag = "plugins-latest"
-	PluginManifestAssetName = "plugins-manifest.json"
-	maxPluginManifestBytes  = 2 << 20
+	PluginManifestAssetName = webassets.PluginManifestAssetName
+	maxPluginManifestBytes  = webassets.MaxPluginManifestBytes
 )
 
-var (
-	sha256HexPattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	archiveZipPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$`)
-	coreSemverPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
-)
+type SignedPluginManifest = webassets.SignedPluginManifest
 
-// SignedPluginManifest wraps the signed official plugin catalog in a single
-// atomic file. The Ed25519 signature covers PluginManifestDomain concatenated
-// with the exact raw UTF-8 bytes of Manifest.
-type SignedPluginManifest struct {
-	Format    string          `json:"format"`
-	KeyID     string          `json:"keyId"`
-	Signature string          `json:"signature"`
-	Manifest  json.RawMessage `json:"manifest"`
-}
+type OfficialHostUIEntry = webassets.OfficialHostUIEntry
 
 // OfficialPluginCatalog is the signed payload listing every official plugin
 // available for independent online updates.
@@ -51,20 +39,6 @@ type OfficialPluginCatalog struct {
 	Plugins         []OfficialPluginEntry `json:"plugins"`
 	ExtendedPlugins []OfficialPluginEntry `json:"extendedPlugins,omitempty"`
 	HostUI          *OfficialHostUIEntry  `json:"hostUi,omitempty"`
-}
-
-// OfficialHostUIEntry describes the signed host UI enhancement package. It is
-// metadata only: the core never downloads or verifies this archive itself.
-type OfficialHostUIEntry struct {
-	Version        string   `json:"version"`
-	MinCoreVersion string   `json:"minCoreVersion,omitempty"`
-	HostVersions   []string `json:"hostVersions,omitempty"`
-	Archive        string   `json:"archive"`
-	ArchiveBytes   int64    `json:"archiveBytes"`
-	ArchiveSHA256  string   `json:"archiveSha256"`
-	ContentDigest  string   `json:"contentDigest"`
-	PublishedAt    string   `json:"publishedAt,omitempty"`
-	ReleaseNotes   string   `json:"releaseNotes,omitempty"`
 }
 
 // OfficialPluginEntry describes one signed official plugin release package.
@@ -91,7 +65,7 @@ func IsValidPluginVersion(version string) bool { return versionPattern.MatchStri
 
 // IsValidCoreVersion reports whether a version string matches the core semver
 // grammar. The release CLI uses it for --host-ui-min-core.
-func IsValidCoreVersion(version string) bool { return coreSemverPattern.MatchString(version) }
+func IsValidCoreVersion(version string) bool { return webassets.IsValidCoreVersion(version) }
 
 func (c OfficialPluginCatalog) Find(id string) (OfficialPluginEntry, bool) {
 	for _, entry := range c.Plugins {
@@ -108,7 +82,7 @@ func (c OfficialPluginCatalog) Find(id string) (OfficialPluginEntry, bool) {
 }
 
 // AllPlugins merges the legacy and extended plugin arrays in a stable order
-// (legacy first, then extended). It is the list every consumer that wants the
+// (legacy first, then extended). This is the list every consumer that wants the
 // full official offering iterates.
 func (c OfficialPluginCatalog) AllPlugins() []OfficialPluginEntry {
 	out := make([]OfficialPluginEntry, 0, len(c.Plugins)+len(c.ExtendedPlugins))
@@ -154,10 +128,7 @@ func ParseOfficialPrivateKey(encoded string) (ed25519.PrivateKey, error) {
 }
 
 func manifestSigningMessage(rawManifest []byte) []byte {
-	msg := make([]byte, len(PluginManifestDomain)+len(rawManifest))
-	copy(msg, PluginManifestDomain)
-	copy(msg[len(PluginManifestDomain):], rawManifest)
-	return msg
+	return webassets.ManifestSigningMessage(rawManifest)
 }
 
 // SignPluginCatalog validates and signs an OfficialPluginCatalog with Ed25519.
@@ -207,39 +178,12 @@ func SignPluginCatalog(catalog OfficialPluginCatalog, keyID string, privateKey e
 // VerifySignedPluginManifest validates the envelope, verifies the Ed25519
 // signature against the trusted key set, and checks every catalog entry.
 func VerifySignedPluginManifest(raw []byte, keys map[string]ed25519.PublicKey) (OfficialPluginCatalog, error) {
-	if len(raw) == 0 || len(raw) > maxPluginManifestBytes {
-		return OfficialPluginCatalog{}, errors.New("插件更新清单为空或超过大小限制")
-	}
-	if len(keys) == 0 {
-		return OfficialPluginCatalog{}, errors.New("未配置官方插件签名公钥，无法验证插件更新")
-	}
-	var env SignedPluginManifest
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if err := dec.Decode(&env); err != nil {
-		return OfficialPluginCatalog{}, errors.New("插件更新清单格式无效")
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return OfficialPluginCatalog{}, errors.New("插件更新清单包含多余内容")
-	}
-	if env.Format != PluginManifestFormat {
-		return OfficialPluginCatalog{}, errors.New("不支持的插件更新清单格式")
-	}
-	pub, ok := keys[strings.TrimSpace(env.KeyID)]
-	if !ok || len(pub) != ed25519.PublicKeySize {
-		return OfficialPluginCatalog{}, errors.New("插件更新清单签名密钥不受信任")
-	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(env.Signature))
-	if err != nil || len(sig) != ed25519.SignatureSize {
-		return OfficialPluginCatalog{}, errors.New("插件更新清单签名格式无效")
-	}
-	if len(env.Manifest) == 0 {
-		return OfficialPluginCatalog{}, errors.New("插件更新清单缺少内容")
-	}
-	if !ed25519.Verify(pub, manifestSigningMessage(env.Manifest), sig) {
-		return OfficialPluginCatalog{}, errors.New("插件更新清单签名校验失败，已拒绝")
+	manifestBytes, err := webassets.VerifySignedPluginManifest(raw, keys)
+	if err != nil {
+		return OfficialPluginCatalog{}, err
 	}
 	var catalog OfficialPluginCatalog
-	if err := json.Unmarshal(env.Manifest, &catalog); err != nil {
+	if err := json.Unmarshal(manifestBytes, &catalog); err != nil {
 		return OfficialPluginCatalog{}, errors.New("插件更新清单内容无法解析")
 	}
 	if err := validateCatalog(catalog); err != nil {
@@ -264,19 +208,19 @@ func validateCatalog(catalog OfficialPluginCatalog) error {
 		if entry.APIVersion < 1 {
 			return fmt.Errorf("插件 %s apiVersion 无效", entry.ID)
 		}
-		if !archiveZipPattern.MatchString(entry.Archive) || strings.Contains(entry.Archive, "..") {
+		if !webassets.IsValidArchiveName(entry.Archive) {
 			return fmt.Errorf("插件 %s 压缩包文件名无效：%s", entry.ID, entry.Archive)
 		}
 		if entry.ArchiveBytes <= 0 || entry.ArchiveBytes > zipLimit {
 			return fmt.Errorf("插件 %s 压缩包大小超出限制", entry.ID)
 		}
-		if !sha256HexPattern.MatchString(entry.ArchiveSHA256) {
+		if !webassets.IsSHA256(entry.ArchiveSHA256) {
 			return fmt.Errorf("插件 %s 压缩包校验值无效", entry.ID)
 		}
-		if _, err := hex.DecodeString(entry.ContentDigest); err != nil || !sha256HexPattern.MatchString(entry.ContentDigest) {
+		if !webassets.IsSHA256(entry.ContentDigest) {
 			return fmt.Errorf("插件 %s 内容摘要无效", entry.ID)
 		}
-		if entry.MinCoreVersion != "" && !coreSemverPattern.MatchString(entry.MinCoreVersion) {
+		if entry.MinCoreVersion != "" && !webassets.IsValidCoreVersion(entry.MinCoreVersion) {
 			return fmt.Errorf("插件 %s 最低核心版本格式无效：%s", entry.ID, entry.MinCoreVersion)
 		}
 		if _, err := ParseCapabilities(entry.Capabilities); err != nil {
@@ -315,39 +259,17 @@ func futureCapabilityErr(caps []string) error {
 
 // IsValidHostUIVersion reports whether value is a strict bare SemVer string
 // without leading zeros (matching the desktop client's host-ui validation).
-func IsValidHostUIVersion(value string) bool {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" || trimmed != value || strings.HasPrefix(trimmed, "v") || strings.Contains(trimmed, "+") {
-		return false
-	}
-	_, ok := parseCoreSemver(trimmed)
-	return ok
-}
+func IsValidHostUIVersion(value string) bool { return webassets.IsValidHostUIVersion(value) }
 
 func validateHostUIEntry(hostUI *OfficialHostUIEntry) error {
 	if hostUI == nil {
 		return nil
 	}
-	if !IsValidHostUIVersion(hostUI.Version) {
-		return errors.New("hostUi 版本号格式无效")
-	}
-	if strings.TrimSpace(hostUI.MinCoreVersion) == "" {
-		return errors.New("hostUi 缺少最低核心版本（minCoreVersion）")
-	}
-	if _, ok := parseCoreSemver(hostUI.MinCoreVersion); !ok {
-		return errors.New("hostUi 最低核心版本格式无效")
-	}
-	if !archiveZipPattern.MatchString(hostUI.Archive) || strings.Contains(hostUI.Archive, "..") {
-		return fmt.Errorf("hostUi 压缩包文件名无效：%s", hostUI.Archive)
-	}
-	if hostUI.ArchiveBytes <= 0 || hostUI.ArchiveBytes > zipLimit {
+	if hostUI.ArchiveBytes > zipLimit {
 		return errors.New("hostUi 压缩包大小超出限制")
 	}
-	if !sha256HexPattern.MatchString(hostUI.ArchiveSHA256) {
-		return errors.New("hostUi 压缩包校验值无效")
-	}
-	if _, err := hex.DecodeString(hostUI.ContentDigest); err != nil || !sha256HexPattern.MatchString(hostUI.ContentDigest) {
-		return errors.New("hostUi 内容摘要无效")
+	if err := webassets.ValidateHostUIEntry(*hostUI); err != nil {
+		return err
 	}
 	for _, pattern := range hostUI.HostVersions {
 		if !hostPattern.MatchString(strings.TrimSpace(pattern)) {
@@ -357,86 +279,6 @@ func validateHostUIEntry(hostUI *OfficialHostUIEntry) error {
 	return nil
 }
 
-type coreSemver struct {
-	numbers [3]string
-	pre     []string
-}
-
-func parseCoreSemver(value string) (coreSemver, bool) {
-	parts := coreSemverPattern.FindStringSubmatch(strings.TrimSpace(value))
-	if parts == nil {
-		return coreSemver{}, false
-	}
-	v := coreSemver{numbers: [3]string{parts[1], parts[2], parts[3]}}
-	if parts[4] != "" {
-		v.pre = strings.Split(parts[4], ".")
-		for _, id := range v.pre {
-			if len(id) > 1 && id[0] == '0' && strings.Trim(id, "0123456789") == "" {
-				return coreSemver{}, false
-			}
-		}
-	}
-	return v, true
-}
-
 func compareCoreSemver(left, right string) (int, bool) {
-	a, okA := parseCoreSemver(left)
-	b, okB := parseCoreSemver(right)
-	if !okA || !okB {
-		return 0, false
-	}
-	for i := 0; i < 3; i++ {
-		if len(a.numbers[i]) != len(b.numbers[i]) {
-			if len(a.numbers[i]) < len(b.numbers[i]) {
-				return -1, true
-			}
-			return 1, true
-		}
-		if cmp := strings.Compare(a.numbers[i], b.numbers[i]); cmp != 0 {
-			return cmp, true
-		}
-	}
-	if len(a.pre) == 0 || len(b.pre) == 0 {
-		switch {
-		case len(a.pre) == 0 && len(b.pre) == 0:
-			return 0, true
-		case len(a.pre) == 0:
-			return 1, true
-		default:
-			return -1, true
-		}
-	}
-	for i := 0; i < len(a.pre) && i < len(b.pre); i++ {
-		pa, pb := a.pre[i], b.pre[i]
-		numA := strings.Trim(pa, "0123456789") == ""
-		numB := strings.Trim(pb, "0123456789") == ""
-		switch {
-		case numA && numB:
-			if len(pa) != len(pb) {
-				if len(pa) < len(pb) {
-					return -1, true
-				}
-				return 1, true
-			}
-			if cmp := strings.Compare(pa, pb); cmp != 0 {
-				return cmp, true
-			}
-		case numA:
-			return -1, true
-		case numB:
-			return 1, true
-		default:
-			if cmp := strings.Compare(pa, pb); cmp != 0 {
-				return cmp, true
-			}
-		}
-	}
-	switch {
-	case len(a.pre) < len(b.pre):
-		return -1, true
-	case len(a.pre) > len(b.pre):
-		return 1, true
-	default:
-		return 0, true
-	}
+	return webassets.CompareCoreSemver(left, right)
 }
