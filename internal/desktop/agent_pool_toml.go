@@ -183,6 +183,14 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 	if openErr != nil {
 		return errConfigTOMLChangedConcurrently
 	}
+	// Stat the open handle immediately so Windows populates FileIndex/Volume
+	// eagerly via GetFileInformationByHandle; root.Lstat populates FileID lazily
+	// by path during os.SameFile, which would re-open a concurrently renamed file.
+	origFileInfo, origStatErr := origFile.Stat()
+	if origStatErr != nil || !origFileInfo.Mode().IsRegular() {
+		_ = origFile.Close()
+		return errConfigTOMLChangedConcurrently
+	}
 	current, readErr := io.ReadAll(origFile)
 	if readErr != nil || !bytes.Equal(current, expectedOriginal) {
 		_ = origFile.Close()
@@ -236,7 +244,7 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 	// re-verify the directory entry still points to the same inode right before
 	// Rename, then re-read the opened inode to catch and restore in-place appends
 	// without re-acquiring flock.
-	if afterInfo, stErr := root.Lstat("config.toml"); stErr != nil || !os.SameFile(origInfo, afterInfo) {
+	if afterInfo, stErr := root.Lstat("config.toml"); stErr != nil || afterInfo.Mode()&os.ModeSymlink != 0 || !afterInfo.Mode().IsRegular() || !os.SameFile(origFileInfo, afterInfo) {
 		_ = origFile.Close()
 		return errConfigTOMLChangedConcurrently
 	}

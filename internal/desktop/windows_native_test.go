@@ -1005,7 +1005,8 @@ func TestAttachWindowsMainCarriesRuntimePathAndMainBridgeFlag(t *testing.T) {
 		t.Fatalf("unexpected attach result: %+v", attached)
 	}
 	wantRuntime, _ := filepath.Abs(filepath.Join(dataDir, "runtime.json"))
-	if !strings.Contains(evaluatedExpr, `"runtimePath":"`+wantRuntime+`"`) {
+	wantRuntimeJSON, _ := json.Marshal(wantRuntime)
+	if !strings.Contains(evaluatedExpr, `"runtimePath":`+string(wantRuntimeJSON)) {
 		t.Fatalf("runtime.json path missing from the injected config: %s", evaluatedExpr)
 	}
 	if !strings.Contains(evaluatedExpr, `"windowsMainBridge":true`) {
