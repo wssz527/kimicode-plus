@@ -19,6 +19,7 @@ BUILD = PLUGINS / "build"
 class PluginBuildTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        (ROOT / "work").mkdir(parents=True, exist_ok=True)
         cls.work = Path(tempfile.mkdtemp(prefix="ekd-plugin-build-", dir=ROOT / "work"))
         cls.tmp = cls.work / "tmp"
         cls.tmp.mkdir()
@@ -52,13 +53,12 @@ class PluginBuildTest(unittest.TestCase):
                 self.run_checked(script, "--check")
 
     def test_rebuilds_preserve_every_published_output(self):
-        paths = (
-            sorted(PLUGINS.glob("*/renderer.js"))
-            + sorted(PLUGINS.glob("*/frame.js"))
-            + sorted(PLUGINS.glob("*/settings.js"))
-            + [PLUGINS / "monitor" / "NOTICE"]
-        )
-        paths = [path for path in paths if path.exists()]
+        paths = []
+        for name in self.names:
+            manifest = json.loads((PLUGINS / name / "plugin.json").read_text(encoding="utf-8"))
+            paths.extend(PLUGINS / name / output for output in set(manifest["entry"].values()))
+        paths.append(PLUGINS / "monitor" / "NOTICE")
+        self.assertEqual(len(paths), 23)
         before = {path: path.read_bytes() for path in paths}
         try:
             for name in self.names:
@@ -152,6 +152,7 @@ class PluginBuildTest(unittest.TestCase):
             result = self.run_node(script, "--check")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("不一致", result.stderr)
+            self.assertNotIn(" · verified", result.stdout)
             self.assertEqual(output.read_bytes(), stale)
         finally:
             output.write_bytes(original)

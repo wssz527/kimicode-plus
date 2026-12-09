@@ -95,10 +95,12 @@ export async function buildDeclaredPlugin(name, { check = false } = {}) {
     const contents = Buffer.from(text);
     if (contents.length > assetLimit) throw new Error(`插件入口 ${name}/${target.outfile} 超过 8 MiB。`);
     staged.push({ outfile, contents });
-    console.log(`${name}/${target.outfile} · ${contents.length} bytes${check ? " · verified" : ""}`);
   }
   if (check) verifyOutputs(staged);
-  else writeOutputs(staged, sourceDir);
+  else writeOutputs(staged, join(sourceDir, "build"));
+  for (const { outfile, contents } of staged) {
+    console.log(`${name}/${basename(outfile)} · ${contents.length} bytes${check ? " · verified" : ""}`);
+  }
   return staged;
 }
 
