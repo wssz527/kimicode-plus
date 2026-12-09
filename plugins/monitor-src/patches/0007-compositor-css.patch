@@ -1,0 +1,140 @@
+--- a/vendor/content.css
++++ b/vendor/content.css
+@@ -59,57 +59,6 @@
+   opacity: 1;
+ }
+ 
+-/* 侧栏顶部改造（宠物 ≡ 菜单「侧栏改造」开关控制，默认开启）：
+-   隐藏品牌 logo，工作区上移；伸缩按钮原位绝对定位，新建对话行上移与其居中对齐。
+-   注意页面规则有 min-height: calc(26px + 2*space)，必须一并清掉。
+-   安全闸在 JS 侧（widget-structure.js sidebarHeaderTidySafe）：头部 .ch 内出现 logo 与
+-   收起按钮之外的可见内容时不挂 ksb-sidebar-tidy，本组规则整体不生效（issue #8）。
+-   RC 环境的设备选择器（.rc-dev，.ch 的兄弟行）有专属避让样式，见下方规则 */
+-html.ksb-sidebar-tidy aside.side .ch {
+-  position: relative;
+-  height: 0;
+-  min-height: 0;
+-  padding: 0;
+-  overflow: visible;
+-}
+-
+-html.ksb-sidebar-tidy aside.side .ch-brand {
+-  display: none;
+-}
+-
+-html.ksb-sidebar-tidy aside.side .ch-collapse {
+-  position: absolute;
+-  top: 12px;
+-  right: 12px;
+-  z-index: 2;
+-}
+-
+-/* RC 设备选择器（.rc-dev，仅 code-rc.kimi.com 存在）：头部压平后它与右上角
+-   绝对定位的收起按钮重叠（issue #8）。改为与按钮同一行：同顶缘（12px）、
+-   同高（26px），右侧让出按钮位（12 页边距 + 26 按钮 + 8 间隙 = 46px），
+-   设备名超宽时由原生 text-overflow: ellipsis 截断 */
+-html.ksb-sidebar-tidy aside.side .rc-dev {
+-  height: 26px;
+-  margin: 12px 46px 0 0;
+-  padding: 0 0 0 8px;
+-}
+-
+-html.ksb-sidebar-tidy aside.side .rc-dev-trigger {
+-  height: 26px;
+-  padding: 4px 8px;
+-}
+-
+-/* .btn-wrap 为旧版新建对话容器；现版本为 .sidebar-actions（新建会话 + 搜索），两者都保留兼容 */
+-html.ksb-sidebar-tidy aside.side .btn-wrap,
+-html.ksb-sidebar-tidy aside.side .sidebar-actions {
+-  margin-top: 8px;
+-}
+-
+-/* 侧栏改造后收起按钮悬于右上，hover 新建对话/搜索时右端的快捷键提示会与它重叠，隐藏 */
+-html.ksb-sidebar-tidy aside.side .sidebar-actions .ui-kbd {
+-  display: none;
+-}
+-
+ /* ===== Kimi Web Status Widget =====
+  * 视觉值对齐 Kimi 设计 token：
+  * labels / fills / separator / status(kimiBlue, positiveGreen, orange, danger)
+@@ -679,7 +628,7 @@
+ /* --- 待授权横幅：与 CLI 提醒框同一格式（虚线描边 + 浅底 + 左对齐），红字红框警示；
+    面板顶部显眼提示，整卡可点，Mini 模式也常驻 --- */
+ .ksb-auth-banner {
+-  margin: -2px 0 10px;
++  margin: 0 0 10px;
+   padding: 5px 8px;
+   border: 1px dashed var(--ksb-danger);
+   border-radius: 7px;
+@@ -756,10 +705,10 @@
+ /* 匀速参照：按窗口已流逝比例定位的竖标，上下各凸出 1px，置顶不被用量填充盖住 */
+ .ksb-pace {
+   position: absolute;
+-  top: -1px;
+-  bottom: -1px;
++  top: 0;
++  bottom: 0;
+   width: 2px;
+-  margin-left: -1px;
++  margin-left: 0;
+   border-radius: 1px;
+   background: var(--ksb-text-tertiary);
+   transition: left 300ms cubic-bezier(0.23, 1, 0.32, 1);
+@@ -1487,8 +1436,7 @@
+   max-width: 100%;
+ }
+ 
+-/* 画板自带留白：放大 ~1.55 倍后负边距居中，球视觉撑满 51px 框（全宽统一高度）；
+-   裁切设为 visible——大摆幅动画（摇一摇等）允许越出边界，不被切 */
++/* 画板自带留白：放大后以相对位移居中，避免负边距参与侧栏合成。 */
+ .ksb-pet-clip {
+   width: 51px;
+   height: 51px;
+@@ -1500,10 +1448,11 @@
+   display: block;
+   width: 79px;
+   height: 79px;
+-  margin: -14px 0 0 -14px;
++  position: relative;
++  left: -14px;
++  top: -14px;
+   cursor: pointer;
+   opacity: 1;
+-  filter: none;
+   /* 颜色瞬时切换：filter 从 none 过渡到 hue-rotate(190deg) 会经过红色，
+      缓存提醒会出现「先闪红再变黄」。只保留透明度过渡。 */
+   transition: opacity 180ms ease;
+@@ -1511,12 +1460,11 @@
+ 
+ /* 动作由 Rive 命名动画控制；灰/红仅作为独立语义外观，移除后立即恢复默认蓝。 */
+ .ksb-pet-canvas[data-appearance="gray"] {
+-  filter: grayscale(1) saturate(0.2);
+   opacity: 0.72;
+ }
+ 
+ .ksb-pet-canvas[data-appearance="red"] {
+-  filter: hue-rotate(140deg) saturate(1.35);
++  opacity: 0.86;
+ }
+ 
+ /* Mini 折叠时宠物快速淡出：避免球被 region-full 的 max-height 裁切露出半张脸 */
+@@ -1612,7 +1560,7 @@
+ }
+ 
+ .ksb-pet-total {
+-  margin-top: -2px;
++  margin-top: 0;
+   font-size: 14px;
+   font-weight: 500;
+   font-variant-numeric: tabular-nums;
+@@ -1635,7 +1583,8 @@
+ .ksb-module:not(.ksb-span-2) .ksb-pet-canvas {
+   width: 57px;
+   height: 57px;
+-  margin: -10px 0 0 -10px;
++  left: -10px;
++  top: -10px;
+ }
+ 
+ .ksb-module:not(.ksb-span-2) .ksb-pet-total-row {

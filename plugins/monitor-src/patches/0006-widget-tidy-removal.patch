@@ -1,0 +1,50 @@
+--- a/vendor/content/widget-structure.js
++++ b/vendor/content/widget-structure.js
+@@ -276,7 +276,6 @@
+   renderRegions(widget);
+   cacheElements();
+   applyModeClasses();
+-  applySidebarTidy();
+   renderAll();
+   renderExternal();
+   updateBalance(panel.lastWallet);
+@@ -530,39 +529,6 @@
+   widget.classList.toggle('ksb-mini', miniAvailable && readMiniMode());
+   petSyncRendering();
+   deps.onModeChange?.();
+-}
+-
+-// 侧栏改造（去 logo + 新建对话上移对齐伸缩按钮）总开关，宠物 ≡ 菜单可切；
+-// 宠物模块隐藏（在灰色区）时改造自动取消。
+-// 安全闸：头部存在 logo 与收起按钮之外的可见内容时跳过改造——RC 环境的
+-// 设备选择器会留在被压平的头部，与绝对定位的收起按钮重叠（issue #8）
+-export function applySidebarTidy() {
+-  if (deps.enableSidebarTidyMenu) return;
+-  const pet = panel.widgetConfig.modules.pet;
+-  // 独立面板（桌面客户端注入）不做侧栏改造：改造样式按网页端侧栏结构假设，
+-  // 套在客户端自己的侧栏上可能破坏布局
+-  const tidy = !panel.standaloneMode
+-    && pet?.sidebarTidy !== false && pet?.show !== 'hidden' && sidebarHeaderTidySafe();
+-  document.documentElement.classList.toggle('ksb-sidebar-tidy', tidy);
+-}
+-
+-// 头部允许出现的内容：品牌 logo（.ch-brand）与收起按钮（.ch-collapse）及各自的
+-// 祖先/后代（.ch-collapse 在部分版本里包在 .ch-tail 容器中）。其余可见元素
+-// （如 RC 头部的设备选择器）在头部被压成 height:0 后仍可见，会被右上角
+-// 绝对定位的收起按钮压住
+-function sidebarHeaderTidySafe() {
+-  const header = document.querySelector('aside.side .ch');
+-  if (!header) return true;
+-  const allowed = new Set();
+-  for (const selector of ['.ch-brand', '.ch-collapse']) {
+-    const el = header.querySelector(selector);
+-    if (!el) continue;
+-    for (let node = el; node && node !== header; node = node.parentElement) allowed.add(node);
+-    el.querySelectorAll('*').forEach((node) => allowed.add(node));
+-  }
+-  return ![...header.querySelectorAll('*')].some(
+-    (el) => !allowed.has(el) && el.getClientRects().length > 0
+-  );
+ }
+ 
+ function toggleMini() {

@@ -1,0 +1,42 @@
+--- a/vendor/content/render.js
++++ b/vendor/content/render.js
+@@ -220,9 +220,14 @@
+  */
+ let renderFrame = 0;
+ let renderPaused = false;
++let renderDirty = false;
+ function renderAllNow() {
+   renderFrame = 0;
+-  if (hooks.isDisposed() || renderPaused) return;
++  if (hooks.isDisposed() || renderPaused) {
++    renderDirty = true;
++    return;
++  }
++  renderDirty = false;
+   updateTokenDisplay();
+   updateCacheDisplay();
+   updatePerfDisplay();
+@@ -233,6 +238,7 @@
+ }
+ 
+ export function renderAll() {
++  renderDirty = true;
+   if (renderPaused) return;
+   if (typeof requestAnimationFrame !== "function") {
+     renderAllNow();
+@@ -905,9 +911,12 @@
+   if (hidden === renderPaused) return;
+   renderPaused = hidden;
+   if (!hidden) {
+-    renderAll();
+-    renderExternal();
+-    renderChart();
++    if (renderDirty) renderAll();
++    else {
++      renderAllNow();
++      renderExternal();
++      renderChart();
++    }
+     return;
+   }
+   cancelRenderAll();
