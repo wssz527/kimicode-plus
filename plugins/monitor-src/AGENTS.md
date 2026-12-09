@@ -16,6 +16,7 @@
 
 ## 运行契约
 
+- `minCoreVersion: 0.2.23`：侧栏整理依赖宿主共享总线（M7），是硬依赖而非可选增强；更低核心由更新门禁拦截，不提供降级路径。`src/ui/tidy.js` 缺失总线时的一次性告警仅用于异常环境诊断。
 - 声明能力为 `metrics:read`、`ui:sidebar`、`ui:settings`、`storage`。核心动作是 `cache.summary`、`cache.history`、`cache.turns`、`quota.balances`。历史的无时区小时桶是本地日历字段，显式偏移的兼容输入按实际时间转换。
 - `activity` 只累积到所属会话。侧栏焦点跟随 `ekd:active-session`，账号切换由 `ekd:account-switched` 驱动，并作废在途快照和桥内会话缓存。侧栏用 `visibilitychange` 暂停周期与补查，用挂载点可见性和模块需求控制余额。`ekd:official-config-changed` 请求重新读取可见的供应商余额。
 - 设置与侧栏通过 `ekdp-monitor-storage-changed` 同步 `kimi-statusbar.config` 和 `kimi-statusbar.mini`，优先用 SDK CAS 合并所属字段。浏览器适配只持久化 `kimi-statusbar.` 和 `kcm.` 前缀，在具备原生 Chrome 对象的宿主中以私有依赖接入。旧嵌入面按原始属性描述符管理兼容桥；清除操作只清本插件键。保留语言、宠物位置与旧日用量键以兼容迁移。
