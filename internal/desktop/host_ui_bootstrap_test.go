@@ -29,7 +29,10 @@ function fakeContents(url) {
     skinVars: {},
     executeJavaScript(expression) {
       if (page.destroyed) return Promise.reject(new Error('destroyed'));
-      if (expression.includes('HUD_TEST_RENDERER')) return Promise.resolve({ status: 'installed', themeEpoch: 7 });
+      if (expression.includes('HUD_TEST_RENDERER')) {
+        const match = /"themeEpoch":(\d+)/.exec(expression);
+        return Promise.resolve({ status: 'installed', themeEpoch: match ? Number(match[1]) : 0 });
+      }
       if (expression.includes('ekdpSkinActive') || expression.includes('prefers-color-scheme')) {
         const evaluate = () => {
           const document = { documentElement: page.root };
@@ -228,13 +231,26 @@ async function bridge(state, contents, action, payload = {}) {
     themeEvents: hud?.webContents.themeEvents?.at(-1)?.theme,
     rendererBound: state.channels.has(host.id),
   };
+  const pageEpoch = state.themeStamp?.epoch ?? 0;
+  const oldEpoch = Math.max(0, pageEpoch - 1);
+
+  // A payload from the previous page generation (older bootstrap-assigned
+  // epoch) arriving after the fresh page's bind must never be applied nor
+  // push the stamp above the new page's baseline.
+  const beforeOldPage = { theme: hud?.webContents.themeEvents?.at(-1)?.theme, background: hud?.backgroundColor };
+  await bridge(state, host, 'host.themeChanged', { theme: 'dark', themeEpoch: oldEpoch, themeSeq: 9 });
+  const oldPageLate = {
+    theme: hud?.webContents.themeEvents?.at(-1)?.theme,
+    background: hud?.backgroundColor,
+    stampKept: state.themeStamp?.epoch === pageEpoch,
+  };
 
   // A concurrent host.themeChanged that lands while the reuse path is still
   // reading the main window must win over the stale snapshot it read.
   themeReadDelayMs = 80;
   const raceOpen = bridge(state, host, 'plugin.hud.open', { token: 't'.repeat(32) });
   await new Promise(resolve => setTimeout(resolve, 25));
-  await bridge(state, host, 'host.themeChanged', { theme: 'dark', skinCss: '--ekdp-surface:#0a0a0a;', skinBg: 'rgb(10, 10, 10)', themeEpoch: 7, themeSeq: 1 });
+  await bridge(state, host, 'host.themeChanged', { theme: 'dark', skinCss: '--ekdp-surface:#0a0a0a;', skinBg: 'rgb(10, 10, 10)', themeEpoch: pageEpoch, themeSeq: 1 });
   const raced = await raceOpen;
   themeReadDelayMs = 0;
   const raceState = {
@@ -257,25 +273,25 @@ async function bridge(state, contents, action, payload = {}) {
   };
 
   // Out-of-order and stale-generation theme pushes are rejected by the stamp.
-  await bridge(state, host, 'host.themeChanged', { theme: 'dark', skinCss: '--ekdp-surface:#111111;', skinBg: 'rgb(17, 17, 17)', themeEpoch: 7, themeSeq: 2 });
+  await bridge(state, host, 'host.themeChanged', { theme: 'dark', skinCss: '--ekdp-surface:#111111;', skinBg: 'rgb(17, 17, 17)', themeEpoch: pageEpoch, themeSeq: 2 });
   const staleAfterNew = {
     theme: hud?.webContents.themeEvents?.at(-1)?.theme,
     background: hud?.backgroundColor,
     mirror: (hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#111111'),
   };
-  await bridge(state, host, 'host.themeChanged', { theme: 'light', skinCss: '--ekdp-surface:#eeeeee;', skinBg: 'rgb(238, 238, 238)', themeEpoch: 7, themeSeq: 1 });
+  await bridge(state, host, 'host.themeChanged', { theme: 'light', skinCss: '--ekdp-surface:#eeeeee;', skinBg: 'rgb(238, 238, 238)', themeEpoch: pageEpoch, themeSeq: 1 });
   const staleRejected = {
     theme: hud?.webContents.themeEvents?.at(-1)?.theme,
     background: hud?.backgroundColor,
     mirrorKept: (hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#111111'),
     mirrorNoNew: !(hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#eeeeee'),
   };
-  await bridge(state, host, 'host.themeChanged', { theme: 'light', themeEpoch: 6, themeSeq: 9 });
+  await bridge(state, host, 'host.themeChanged', { theme: 'light', themeEpoch: oldEpoch, themeSeq: 9 });
   const staleEpochRejected = {
     theme: hud?.webContents.themeEvents?.at(-1)?.theme,
     background: hud?.backgroundColor,
   };
-  await bridge(state, host, 'host.themeChanged', { theme: 'light', skinCss: '', skinBg: '', themeEpoch: 7, themeSeq: 3 });
+  await bridge(state, host, 'host.themeChanged', { theme: 'light', skinCss: '', skinBg: '', themeEpoch: pageEpoch, themeSeq: 3 });
   const freshAccepted = {
     theme: hud?.webContents.themeEvents?.at(-1)?.theme,
     background: hud?.backgroundColor,
@@ -284,14 +300,14 @@ async function bridge(state, contents, action, payload = {}) {
 
   // A rejected background color must not block the DOM theme/skin mirror.
   hud.setBackgroundColor = () => { throw new Error('boom'); };
-  await bridge(state, host, 'host.themeChanged', { theme: 'light', skinCss: '--ekdp-surface:#cfcfcf;', skinBg: 'rgb(207, 207, 207)', themeEpoch: 7, themeSeq: 4 });
+  await bridge(state, host, 'host.themeChanged', { theme: 'light', skinCss: '--ekdp-surface:#cfcfcf;', skinBg: 'rgb(207, 207, 207)', themeEpoch: pageEpoch, themeSeq: 4 });
   const bgFailure = {
     theme: hud?.webContents.themeEvents?.at(-1)?.theme,
     mirrorKept: (hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#cfcfcf'),
   };
   await state.cleanup();
   await new Promise(resolve => core.close(resolve));
-  process.stdout.write(JSON.stringify({ initial, reusedState, sanitized, officialState, disabledState, reloaded, raceState, spaceBg, percentBg, alphaBg, staleAfterNew, staleRejected, staleEpochRejected, freshAccepted, bgFailure }));
+  process.stdout.write(JSON.stringify({ initial, reusedState, sanitized, officialState, disabledState, reloaded, oldPageLate, raceState, spaceBg, percentBg, alphaBg, staleAfterNew, staleRejected, staleEpochRejected, freshAccepted, bgFailure }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
 
@@ -353,6 +369,11 @@ func TestBootstrapHUDThemeAndSkinAlignment(t *testing.T) {
 			ThemeEvents   string `json:"themeEvents"`
 			RendererBound bool   `json:"rendererBound"`
 		} `json:"reloaded"`
+		OldPageLate struct {
+			Theme      string `json:"theme"`
+			Background string `json:"background"`
+			StampKept  bool   `json:"stampKept"`
+		} `json:"oldPageLate"`
 		Race struct {
 			Focused    bool   `json:"focused"`
 			Theme      string `json:"theme"`
@@ -378,19 +399,19 @@ func TestBootstrapHUDThemeAndSkinAlignment(t *testing.T) {
 			Mirror     bool   `json:"mirror"`
 		} `json:"staleAfterNew"`
 		StaleRejected struct {
-			Theme      string `json:"theme"`
-			Background string `json:"background"`
-			MirrorKept bool   `json:"mirrorKept"`
-			MirrorNoNew bool  `json:"mirrorNoNew"`
+			Theme       string `json:"theme"`
+			Background  string `json:"background"`
+			MirrorKept  bool   `json:"mirrorKept"`
+			MirrorNoNew bool   `json:"mirrorNoNew"`
 		} `json:"staleRejected"`
 		StaleEpochRejected struct {
 			Theme      string `json:"theme"`
 			Background string `json:"background"`
 		} `json:"staleEpochRejected"`
 		FreshAccepted struct {
-			Theme        string `json:"theme"`
-			Background   string `json:"background"`
-			MirrorCleared bool  `json:"mirrorCleared"`
+			Theme         string `json:"theme"`
+			Background    string `json:"background"`
+			MirrorCleared bool   `json:"mirrorCleared"`
 		} `json:"freshAccepted"`
 		BgFailure struct {
 			Theme      string `json:"theme"`
@@ -417,6 +438,9 @@ func TestBootstrapHUDThemeAndSkinAlignment(t *testing.T) {
 	}
 	if got.Reloaded.ThemeEvents != "light" || !got.Reloaded.RendererBound {
 		t.Fatalf("main reload did not realign the HUD: %+v", got.Reloaded)
+	}
+	if got.OldPageLate.Theme != "light" || got.OldPageLate.Background != "#ffffff" || !got.OldPageLate.StampKept {
+		t.Fatalf("late payload from the old page generation was applied: %+v", got.OldPageLate)
 	}
 	if !got.Race.Focused || got.Race.Theme != "dark" || got.Race.Background != "rgb(10, 10, 10)" || !got.Race.Mirror {
 		t.Fatalf("reuse-path theme race kept a stale snapshot: %+v", got.Race)

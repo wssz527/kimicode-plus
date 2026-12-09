@@ -89,7 +89,7 @@ async function installNativeBootstrap(options) {
   let pairedWith = options.pairingToken;
   const pairedVersion = typeof options.coreVersion === 'string' ? options.coreVersion.trim() : '';
   let pairing = null;
-  const state = { channels: new Map(), windows: new Map(), windowOps: new Map(), windowTokens: new Map(), windowOpEpoch: 0, closeAllEpoch: 0, pluginCloseEpoch: new Map(), windowClosed: new WeakMap(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null, themeStamp: null };
+  const state = { channels: new Map(), windows: new Map(), windowOps: new Map(), windowTokens: new Map(), windowOpEpoch: 0, closeAllEpoch: 0, pluginCloseEpoch: new Map(), windowClosed: new WeakMap(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null, themeStamp: null, themeEpoch: 0 };
   globalThis.__ekdNative = state;
   let appQuitting = false;
   const teardownClosingKinds = new Set();
@@ -784,19 +784,33 @@ async function installNativeBootstrap(options) {
       if (existing && !existing.isDestroyed()) {
         existing.show(); existing.focus();
         if (hud) {
-          const themeChangeAtRead = latestThemeChange;
-          const existingWC = requireMainWindow();
-          const existingTheme = await existingWC.executeJavaScript(READ_MAIN_THEME_SCRIPT);
-          const existingRawSkin = await existingWC.executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null);
-          if (!existing.isDestroyed()) {
-            const existingSkin = sanitizeMirroredSkin(existingRawSkin);
-            const snapshot = latestThemeChange !== themeChangeAtRead
-              ? latestThemeChange
-              : { theme: activeSkinTheme(existingTheme, existingSkin), skin: existingSkin };
-            latestThemeChange = snapshot;
-            await applyPluginWindowTheme(existing, snapshot.theme, snapshot.skin).catch(() => {});
+          // Focus must never depend on theme alignment: the main window may be
+          // gone, destroyed mid-read or wedged, so every step below is
+          // best-effort and the queue only ever waits for the short timeout.
+          try {
+            const themeChangeAtRead = latestThemeChange;
+            const readMain = Promise.all([
+              requireMainWindow().executeJavaScript(READ_MAIN_THEME_SCRIPT),
+              requireMainWindow().executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null),
+            ]).then(([mainTheme, rawMainSkin]) => ({ ok: true, mainTheme, rawMainSkin }));
+            const read = await Promise.race([
+              readMain,
+              new Promise(resolve => setTimeout(() => resolve({ ok: false }), 150)),
+            ]).catch(() => ({ ok: false }));
+            if (read.ok && !existing.isDestroyed()) {
+              const mainSkin = sanitizeMirroredSkin(read.rawMainSkin);
+              const snapshot = latestThemeChange !== themeChangeAtRead
+                ? latestThemeChange
+                : { theme: activeSkinTheme(read.mainTheme, mainSkin), skin: mainSkin };
+              latestThemeChange = snapshot;
+              if (!existing.isDestroyed()) {
+                await applyPluginWindowTheme(existing, snapshot.theme, snapshot.skin).catch(() => {});
+              }
+            }
+          } catch (error) {
+            console.warn('KimiCode+ 复用窗口主题对齐失败，保留当前主题', error?.message || String(error));
           }
-          notifyHudState(kind, true);
+          if (!existing.isDestroyed()) notifyHudState(kind, true);
         }
         return { focused: true, open: true };
       }
@@ -930,15 +944,18 @@ async function installNativeBootstrap(options) {
   async function alignPluginWindowsToMain(contents) {
     if (state.cleaned || !contents || contents.isDestroyed()) return;
     const themeChangeAtRead = latestThemeChange;
-    const [mainTheme, rawMainSkin] = await Promise.all([
-      contents.executeJavaScript(READ_MAIN_THEME_SCRIPT),
-      contents.executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null),
-    ]);
-    if (state.cleaned || contents.isDestroyed()) return;
-    const skin = sanitizeMirroredSkin(rawMainSkin);
+    const read = await Promise.race([
+      Promise.all([
+        contents.executeJavaScript(READ_MAIN_THEME_SCRIPT),
+        contents.executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null),
+      ]).then(([mainTheme, rawMainSkin]) => ({ ok: true, mainTheme, rawMainSkin })),
+      new Promise(resolve => setTimeout(() => resolve({ ok: false }), 150)),
+    ]).catch(() => ({ ok: false }));
+    if (!read.ok || state.cleaned || contents.isDestroyed()) return;
+    const skin = sanitizeMirroredSkin(read.rawMainSkin);
     const snapshot = latestThemeChange !== themeChangeAtRead
       ? latestThemeChange
-      : { theme: activeSkinTheme(mainTheme, skin), skin };
+      : { theme: activeSkinTheme(read.mainTheme, skin), skin };
     latestThemeChange = snapshot;
     await Promise.allSettled([...state.windows]
       .filter(([kind, win]) => isPluginWindowKind(kind) && !win.isDestroyed())
@@ -954,13 +971,18 @@ async function installNativeBootstrap(options) {
       const key = crypto.randomBytes(32).toString('base64url');
       const instanceId = crypto.randomBytes(16).toString('base64url');
       state.channels.set(contentsId, { key, instanceId, expectedOrigin: target === currentWC ? 'app://renderer' : 'null' });
+      // Theme epochs are assigned by the bootstrap, not the page: a reload
+      // gives the new page a strictly larger epoch than any event the old
+      // page can still have in flight, so a late stale payload can neither
+      // be applied nor push the stamp above the fresh page's baseline.
+      const themeEpoch = surface === 'host' ? ++state.themeEpoch : 0;
       const config = {
         endpoint: state.endpoint, bridgeKey: key, instanceId, moduleSource: options.moduleSource, cssSource: options.cssSource,
         coreURL: options.windowsMainBridge ? options.coreURL : '',
         nativeFeatures: ['hud.compact', 'hud.geometry'],
         bundleHash: options.bundleHash || '',
         appVersion: options.reportedApp || app.getVersion(), electron: process.versions.electron,
-        surface, ...extra,
+        surface, themeEpoch, ...extra,
       };
       // The page-side promise cannot be cancelled, so the wait races against a
       // guard that fires when a newer boot takes the epoch or the deadline
@@ -982,8 +1004,7 @@ async function installNativeBootstrap(options) {
       const attempt = target.executeJavaScript('(' + options.rendererSource + ')(' + JSON.stringify(config) + ')');
       const mounted = await Promise.race([attempt, bindGuard]).finally(() => { if (bindTimer) clearInterval(bindTimer); });
       if (surface === 'host' && mounted?.status === 'installed' && target === mainWindow()) {
-        const themeEpoch = Number(mounted?.themeEpoch);
-        state.themeStamp = Number.isFinite(themeEpoch) ? { epoch: themeEpoch, seq: 0 } : null;
+        state.themeStamp = { epoch: themeEpoch, seq: 0 };
         await alignPluginWindowsToMain(target).catch(error => console.warn('KimiCode+ host theme alignment failed', error?.message || String(error)));
       }
       return mounted;

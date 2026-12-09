@@ -107,7 +107,7 @@ test("shared DOM observer rejects idle subscriptions and supports directed attri
   dispose();
 });
 
-test("shared DOM observer delivers removals of managed nodes but still filters pure managed additions", () => {
+test("shared DOM observer filters whole managed subtrees but delivers external removals of managed nodes", () => {
   ObserverDouble.instances = [];
   const bodyNode = node(1);
   const body = bodyNode as unknown as Element;
@@ -116,21 +116,27 @@ test("shared DOM observer delivers removals of managed nodes but still filters p
   const managedInner = node(1);
   managedInner.parentNode = managed;
   const official = node(1);
+  const pluginNode = node(1);
+  pluginNode.parentNode = managed;
   const hub = createSharedDOMObserver(ObserverDouble as unknown as typeof MutationObserver);
   const batches: MutationRecord[][] = [];
   const dispose = hub.observe({ target: body, childList: true, subtree: true }, records => batches.push(records));
   const observer = ObserverDouble.instances[0]!;
-  // Pure managed additions (host self-writes) stay silent.
+  // Everything inside a managed subtree follows the self-write rule — host
+  // writes and nested plugin nodes alike (the node or any ancestor carries
+  // the mark), so neither can loop ensure.
   observer.emit([{ target: body, addedNodes: [managed as unknown as Node] }]);
   observer.emit([{ target: managed as unknown as Element, addedNodes: [managedInner as unknown as Node] }]);
   observer.emit([{ target: managed as unknown as Element, removedNodes: [managedInner as unknown as Node] }]);
+  observer.emit([{ target: managed as unknown as Element, addedNodes: [pluginNode as unknown as Node] }]);
+  observer.emit([{ target: managed as unknown as Element, removedNodes: [pluginNode as unknown as Node] }]);
   assert.equal(batches.length, 0);
   // An external actor removing a managed node (e.g. a guarded style) must be
   // delivered so owners can react instead of silently losing their node.
   observer.emit([{ target: body, removedNodes: [managed as unknown as Node] }]);
   assert.equal(batches.length, 1);
-  // Official content moving inside a managed container stays observable.
-  observer.emit([{ target: managed as unknown as Element, addedNodes: [official as unknown as Node] }]);
+  // Official content added outside managed containers stays observable.
+  observer.emit([{ target: body, addedNodes: [official as unknown as Node] }]);
   assert.equal(batches.length, 2);
   dispose();
 });
@@ -370,7 +376,7 @@ function createThemeHarness(): ThemeHarness {
   return harness;
 }
 
-test("theme synchronization sends directly without rAF and only advances previous after success", async () => {
+test("theme synchronization sends directly without rAF and retries failures unconditionally", async () => {
   const harness = createThemeHarness();
   try {
     const { root, requests, install, themeObserver } = harness;
@@ -495,6 +501,70 @@ test("theme sync honors only the latest pending sequence across stale responses"
   }
 });
 
+test("failure retry resends the current snapshot even when an older request won", async () => {
+  const harness = createThemeHarness();
+  try {
+    const { root, requests, install, themeObserver } = harness;
+    let releaseFirst: (() => void) | null = null;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    let firstSeen = false;
+    const baseHandler = harness.handleRequest.bind(harness);
+    harness.handleRequest = async req => {
+      if (req.action === "host.themeChanged") {
+        const seq = Number((req.payload as { themeSeq?: number }).themeSeq);
+        if (seq === 1 && !firstSeen) {
+          firstSeen = true;
+          await firstGate;
+        }
+        if (seq === 2) return { ok: false, status: 500, json: async () => ({ protocol: 1, id: req.id ?? "", error: { code: "HTTP_500", message: "fail" } }) };
+      }
+      return baseHandler(req);
+    };
+    await install();
+    const themeObserverInstance = themeObserver();
+    // seq1 (dark) is held in flight; seq2 (light, the current DOM state) is
+    // dispatched and fails. seq1 then succeeds late — bootstrap applies the
+    // older dark theme, and nothing advanced any remembered snapshot.
+    root.dataset.colorScheme = "dark";
+    themeObserverInstance.emit("data-color-scheme");
+    root.dataset.colorScheme = "light";
+    themeObserverInstance.emit("data-color-scheme");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(requests.length, 2);
+    releaseFirst!();
+    // The retry must resend the current snapshot unconditionally: skipping it
+    // because the snapshot matches the unadvanced previous would leave the
+    // HUD on the older dark theme until the next real change.
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.deepEqual(requests.map(item => item.payload.theme), ["dark", "light", "light"]);
+    assert.deepEqual(requests.map(item => item.payload.themeSeq), [1, 2, 3]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a stale verdict is not a failure: no retry churn after it", async () => {
+  const harness = createThemeHarness();
+  try {
+    const { root, requests, install, themeObserver } = harness;
+    const baseHandler = harness.handleRequest.bind(harness);
+    harness.handleRequest = req => {
+      if (req.action === "host.themeChanged") {
+        return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id ?? "", result: { stale: true } }) };
+      }
+      return baseHandler(req);
+    };
+    await install();
+    root.dataset.colorScheme = "dark";
+    themeObserver().emit("data-color-scheme");
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]!.payload.theme, "dark");
+  } finally {
+    await harness.close();
+  }
+});
+
 test("host self-writes converge on the shared bus: managed additions stay silent, removals deliver", () => {
   ObserverDouble.instances = [];
   const bodyNode = node(1);
@@ -513,12 +583,17 @@ test("host self-writes converge on the shared bus: managed additions stay silent
   const observer = ObserverDouble.instances[0]!;
   // Bursts of host self-writes (every created node is marked) must not loop
   // ensure; the bus filters them before classifyBodyMutations ever sees them.
+  // Nested plugin changes inside managed containers follow the same rule.
+  const pluginNode = node(1);
+  pluginNode.parentNode = managedRoot;
   for (let burst = 0; burst < 50; burst += 1) {
     const fresh = node(1);
     fresh.parentNode = managedRoot;
     observer.emit([
       { target: body, addedNodes: [managedChild as unknown as Node] },
       { target: managedRoot as unknown as Element, addedNodes: [fresh as unknown as Node] },
+      { target: managedRoot as unknown as Element, addedNodes: [pluginNode as unknown as Node] },
+      { target: managedRoot as unknown as Element, removedNodes: [pluginNode as unknown as Node] },
     ]);
   }
   assert.equal(ensureCalls, 0);

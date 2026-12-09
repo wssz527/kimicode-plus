@@ -118,7 +118,10 @@ function observeSidebar(state: TidyState): void {
     if (!sidebar) {
       state.active = false;
       setActive(doc.documentElement, false);
-      mountDispose = observers.observe({ target: doc.body, childList: true, subtree: true }, () => {
+      // Directed wait only: a plain childList observer on body (no subtree)
+      // wakes when the app shell mounts; deep re-insertion is picked up when
+      // the owning plugin re-syncs its owner.
+      mountDispose = observers.observe({ target: doc.body, childList: true }, () => {
         if (doc.querySelector(TIDY_SELECTOR)) rebind();
       });
       return;

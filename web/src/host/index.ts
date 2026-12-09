@@ -24,6 +24,10 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   installSidebarTidyService();
   const session = createInstallSession();
   const { freeze, installCtrl, mySeq, isStale, pendingUI, teardownDone } = session;
+  // Bootstrap assigns a persistent monotonic theme epoch per host bind (see
+  // internal/desktop/assets/bootstrap.js); old cores omit it, so the install
+  // seq keeps the payload stamped in that case.
+  const themeEpoch = Number.isFinite(options.themeEpoch) ? Math.trunc(Number(options.themeEpoch)) : mySeq;
   await teardownDone;
   if (isStale()) return { status: 'removed', surface: options.surface || 'host', domRevision: 1 };
 
@@ -295,7 +299,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
       const theme = mirror.effectiveTheme || readTheme();
       return { theme, skinCss: mirror.skinCss, skinBg: mirror.skinBg };
     };
-    let previous = buildSnapshot();
     let stopped = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let lastSent: ReturnType<typeof buildSnapshot> | null = null;
@@ -303,34 +306,30 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     const sameSnapshot = (left: ReturnType<typeof buildSnapshot> | null, right: ReturnType<typeof buildSnapshot>) => Boolean(
       left && left.theme === right.theme && left.skinCss === right.skinCss && left.skinBg === right.skinBg,
     );
-    // Dispatch stays synchronous (slots/settings remount on the same tick);
-    // ordering is enforced by the stamps: only the latest sequence advances
-    // `previous` or schedules a retry, and bootstrap rejects any payload whose
-    // (epoch, seq) is older than what it already applied.
+    // Dispatch stays synchronous (slots/settings remount on the same tick).
+    // Ordering is enforced by stamps, not a queue: bootstrap rejects any
+    // payload whose (epoch, seq) is older than what it already applied, so a
+    // superseded in-flight request can never overwrite the current skin.
+    // Only the latest sequence may schedule the retry, and the retry resends
+    // the current snapshot unconditionally — the newest dispatch may have
+    // failed while an older one won, so deduplicating against a remembered
+    // snapshot would leave the HUD on a stale theme.
     const send = (next: ReturnType<typeof buildSnapshot>) => {
       lastSent = next;
       const seq = ++requestSeq;
-      const payload: Record<string, unknown> = { theme: next.theme, themeEpoch: mySeq, themeSeq: seq };
+      const payload: Record<string, unknown> = { theme: next.theme, themeEpoch, themeSeq: seq };
       if (next.skinCss) {
         payload.skinCss = next.skinCss;
         payload.skinBg = next.skinBg;
       }
-      void request('host.themeChanged', payload).then(() => {
-        if (!stopped && seq === requestSeq) previous = next;
-      }).catch(() => {
+      void request('host.themeChanged', payload).catch(() => {
         if (stopped || seq !== requestSeq) return;
         clearTimeout(retryTimer ?? undefined);
         retryTimer = setTimeout(() => {
           retryTimer = null;
-          emitIfChanged();
+          send(buildSnapshot());
         }, 250);
       });
-    };
-    const emitIfChanged = () => {
-      if (stopped) return;
-      const next = buildSnapshot();
-      if (sameSnapshot(previous, next)) return;
-      send(next);
     };
     const schedule = () => {
       if (stopped) return;
@@ -528,5 +527,5 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   slotEngine.setListeners({ pluginRefresh });
   document.addEventListener('visibilitychange', pluginRefresh);
   window.addEventListener('focus', pluginRefresh);
-  return { status: 'installed', surface: 'host', domRevision: 1, themeEpoch: mySeq };
+  return { status: 'installed', surface: 'host', domRevision: 1, themeEpoch };
 }

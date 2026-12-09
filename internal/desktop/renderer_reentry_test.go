@@ -1,12 +1,30 @@
 package desktop
 
 import (
+	"context"
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func runNodeProbe(node string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, args...)
+	cmd.WaitDelay = 5 * time.Second
+	return cmd.Output()
+}
+
+func runNodeProbeCombined(node string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, args...)
+	cmd.WaitDelay = 5 * time.Second
+	return cmd.CombinedOutput()
+}
 
 func TestRendererCleanupAllowsReentrantInstall(t *testing.T) {
 	// The published surface is an explicit object, not the internal state: the
@@ -107,7 +125,7 @@ async function run(responses, action = 'update.apply') {
   process.stdout.write(JSON.stringify(results));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
-	output, err := exec.Command(node, "-e", script, source).Output()
+	output, err := runNodeProbe(node, "-e", script, source)
 	if err != nil {
 		t.Fatalf("renderer bridge probe failed: %v\n%s", err, output)
 	}
@@ -498,7 +516,7 @@ const install = new Function(
   process.exitCode = 1;
 });
 `
-	output, err := exec.Command(node, "-e", script, source).CombinedOutput()
+	output, err := runNodeProbeCombined(node, "-e", script, source)
 	if err != nil {
 		t.Fatalf("renderer concurrency probe failed: %v\n%s", err, output)
 	}
@@ -833,7 +851,7 @@ const install = new Function(
   }
 })().catch(err => { console.error(err); process.exitCode = 1; });
 `
-	output, err := exec.Command(node, "-e", script, rendererAbs).CombinedOutput()
+	output, err := runNodeProbeCombined(node, "-e", script, rendererAbs)
 	if err != nil {
 		t.Fatalf("hot-reload probe failed: %v\n%s", err, output)
 	}

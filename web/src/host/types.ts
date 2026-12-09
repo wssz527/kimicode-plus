@@ -95,6 +95,8 @@ export interface RendererInstallOptions {
   bundleHash?: string;
   appVersion?: string;
   electron?: string;
+  /** Bootstrap-assigned monotonic theme epoch; falls back to the install seq when absent (old core). */
+  themeEpoch?: number;
   surface?: 'host' | 'settings' | 'plugin';
   transport?: string;
   popout?: boolean;

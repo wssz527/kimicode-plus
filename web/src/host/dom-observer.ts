@@ -45,11 +45,14 @@ function hasManagedAncestor(node: Node | null): boolean {
 }
 
 function filterManagedRecord(record: MutationRecord): MutationRecord | null {
-  if (hasManagedAncestor(record.target)) {
-    const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
-    if (changed.some(node => node && !hasManagedAncestor(node))) return record;
-    return null;
-  }
+  // A managed subtree is owner territory as a whole: "managed" means the node
+  // itself or one of its ancestors carries the mark, so anything inserted,
+  // mutated or removed inside such a subtree — including plugin nodes that
+  // are not marked themselves — follows the self-write rule and stays silent.
+  // Records whose target lives outside every managed subtree are delivered
+  // unless they are pure managed additions, so an external actor removing a
+  // managed node (e.g. a guarded style) still reaches its owner.
+  if (hasManagedAncestor(record.target)) return null;
   const added = [...Array.from(record.addedNodes)];
   if (added.length > 0 && added.every(hasManagedAncestor)) {
     const removed = [...Array.from(record.removedNodes)];
