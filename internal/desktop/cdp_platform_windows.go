@@ -500,11 +500,17 @@ $appPaths = @(
 foreach ($path in $appPaths) {
   try { & $addExecutable ([string](Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue).'(default)') } catch {}
 }
-$squirrelRoots = @(
-  (Join-Path $env:ProgramFiles 'Squirrel\Kimi Code'),
-  (Join-Path ${env:ProgramFiles(x86)} 'Squirrel\Kimi Code'),
-  (Join-Path $env:LOCALAPPDATA 'Squirrel\Kimi Code')
-)
+# Squirrel 根来自环境变量：为空时 Join-Path 在 $ErrorActionPreference='Stop'
+# 下会终止整个脚本，把构造包进 try 并过滤空值，注册表/App Paths/快捷方式
+# 来源不受牵连。
+$squirrelRoots = @()
+try {
+  $squirrelRoots = @(
+    (Join-Path $env:ProgramFiles 'Squirrel\Kimi Code'),
+    (Join-Path ${env:ProgramFiles(x86)} 'Squirrel\Kimi Code'),
+    (Join-Path $env:LOCALAPPDATA 'Squirrel\Kimi Code')
+  ) | Where-Object { $_ }
+} catch {}
 foreach ($squirrelRoot in $squirrelRoots) {
   try {
     if ($squirrelRoot -and (Test-Path -LiteralPath $squirrelRoot)) {

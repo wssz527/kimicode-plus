@@ -794,24 +794,35 @@ func TestWindowsEntrySessionFilter(t *testing.T) {
 			t.Fatal("this session's instance must stay inspectable")
 		}
 	})
-	t.Run("resolution failure keeps the entry", func(t *testing.T) {
-		windowsProcessSession = func(uint32) (uint32, error) { return 0, errors.New("exited") }
-		if !windowsEntrySessionMatches(4242, 1) {
-			t.Fatal("unresolvable sessions must stay inspectable instead of vanishing")
+	t.Run("resolution failure drops the entry", func(t *testing.T) {
+		// ProcessIdToSessionId 需要 PROCESS_QUERY_INFORMATION：解析失败正是
+		// 当前用户无查询权限（其他用户实例）的形态，与 desktopProcesses 和
+		// windowsHostCandidates 一致按 fail-closed 丢弃，避免其拒绝访问
+		// 诊断经慢路径空结果被提升为本用户的致命错误。
+		windowsProcessSession = func(uint32) (uint32, error) { return 0, errors.New("access denied") }
+		if windowsEntrySessionMatches(4242, 1) {
+			t.Fatal("unresolvable sessions must be dropped, not kept as inspectable")
 		}
 	})
 }
 
 func TestWindowsShortcutManagedBytesAndSafeRestore(t *testing.T) {
-	marker := make([]byte, 0, 64)
+	scriptMarker := make([]byte, 0, 64)
 	for _, r := range []byte("enhanced-kimi-launcher.vbs") {
-		marker = append(marker, r, 0)
+		scriptMarker = append(scriptMarker, r, 0)
+	}
+	hostMarker := make([]byte, 0, 32)
+	for _, r := range []byte("wscript.exe") {
+		hostMarker = append(hostMarker, r, 0)
 	}
 	if windowsShortcutManagedBytes([]byte("ORIGINAL")) {
 		t.Fatal("plain bytes reported managed")
 	}
-	if !windowsShortcutManagedBytes(append([]byte("prefix "), marker...)) {
+	if !windowsShortcutManagedBytes(append(append([]byte("prefix "), hostMarker...), scriptMarker...)) {
 		t.Fatal("takeover marker not recognized")
+	}
+	if windowsShortcutManagedBytes(append([]byte("foreign-target "), scriptMarker...)) {
+		t.Fatal("arguments-only marker must not be treated as ours without a wscript target")
 	}
 	if windowsShortcutManagedBytes(nil) {
 		t.Fatal("empty bytes reported managed")
@@ -851,7 +862,7 @@ func TestWindowsShortcutManagedBytesAndSafeRestore(t *testing.T) {
 	if !bytes.Equal(got, foreign) {
 		t.Fatalf("restore overwrote a foreign shortcut without a backend: %q", got)
 	}
-	takeover := append([]byte("MODIFIED "), marker...)
+	takeover := append(append([]byte("takeover wscript.exe "), hostMarker...), scriptMarker...)
 	if err := os.WriteFile(lnk, takeover, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -861,6 +872,17 @@ func TestWindowsShortcutManagedBytesAndSafeRestore(t *testing.T) {
 	got, _ = os.ReadFile(lnk)
 	if !bytes.Equal(got, original) {
 		t.Fatalf("managed shortcut was not restored from the verified backup bytes: %q", got)
+	}
+	// lnk 已消失：无后端恢复按重写备份内容处理（文件不存在不构成覆盖风险）。
+	if err := os.Remove(lnk); err != nil {
+		t.Fatal(err)
+	}
+	if state, count, err := RestoreWindowsShortcuts(dataDir); err != nil || count != 1 || state.Enabled {
+		t.Fatalf("missing-lnk restore result: state=%+v count=%d err=%v", state, count, err)
+	}
+	got, _ = os.ReadFile(lnk)
+	if !bytes.Equal(got, original) {
+		t.Fatalf("missing lnk was not recreated from the verified backup bytes: %q", got)
 	}
 }
 
@@ -954,7 +976,8 @@ func jsonFieldNames(v any) []string {
 
 // scriptTokensWithBraces splits a script into word tokens with braces kept
 // standalone even when attached to a word (`} catch {}`, `[pscustomobject]@{`),
-// so brace pairing can drive the try-boundary check.
+// so brace pairing can drive the try-boundary check. PS comment lines are
+// dropped: they are not code and must not participate in the boundary scan.
 func scriptTokensWithBraces(script string) []string {
 	var tokens []string
 	var word strings.Builder
@@ -964,18 +987,23 @@ func scriptTokensWithBraces(script string) []string {
 			word.Reset()
 		}
 	}
-	for _, r := range script {
-		switch r {
-		case '{', '}':
-			flush()
-			tokens = append(tokens, string(r))
-		case ' ', '\t', '\r', '\n':
-			flush()
-		default:
-			word.WriteRune(r)
+	for _, line := range strings.Split(script, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
 		}
+		for _, r := range line {
+			switch r {
+			case '{', '}':
+				flush()
+				tokens = append(tokens, string(r))
+			case ' ', '\t', '\r':
+				flush()
+			default:
+				word.WriteRune(r)
+			}
+		}
+		flush()
 	}
-	flush()
 	return tokens
 }
 
@@ -984,7 +1012,7 @@ func scriptTokensWithBraces(script string) []string {
 // longer mistaken for guarded code. Every risky cmdlet call must sit inside an
 // open try block.
 func riskyCallsOutsideTry(script string) []string {
-	risky := []string{"Get-ItemProperty", "Get-ChildItem", "Invoke-CimMethod", "CreateShortcut"}
+	risky := []string{"Get-ItemProperty", "Get-ChildItem", "Invoke-CimMethod", "CreateShortcut", "Join-Path"}
 	var unguarded []string
 	depth := 0
 	var tryDepths []int

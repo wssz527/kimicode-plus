@@ -87,13 +87,18 @@ var windowsProcessSession = func(pid uint32) (uint32, error) {
 }
 
 // windowsEntrySessionMatches reports whether a Toolhelp entry belongs to the
-// caller's session. The snapshot is system-wide, so entries from other
-// sessions (typically other users' instances) are filtered before counting or
-// inspecting: their access-denied diagnostics must never surface as this
-// user's discovery failure.
+// caller's session. The snapshot is system-wide, and ProcessIdToSessionId
+// needs PROCESS_QUERY_INFORMATION on the target: resolution fails exactly for
+// processes this user has no query rights on (another user's instance), so the
+// filter is fail-closed like desktopProcesses and windowsHostCandidates — such
+// entries are dropped before counting and their access-denied diagnostics
+// never surface as this user's discovery failure. Same-user hosts resolve
+// successfully (the owner keeps query rights even when elevated); their
+// unreadable command lines still reach the user through the PowerShell slow
+// path and the ErrWindowsHostCommandLineUnreadable sentinel.
 func windowsEntrySessionMatches(entryPID uint32, currentSession uint32) bool {
 	entrySession, err := windowsProcessSession(entryPID)
-	return err != nil || entrySession == currentSession
+	return err == nil && entrySession == currentSession
 }
 
 // windowsElevationRejected reports whether the host's elevation blocks attach:

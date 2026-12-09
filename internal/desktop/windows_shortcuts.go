@@ -493,20 +493,28 @@ func writeFileDirect(path string, data []byte) error {
 	return platform.AtomicPrivateFile(path, data)
 }
 
-// windowsShortcutManagedBytes recognizes the takeover marker our installer
-// writes into the .lnk arguments (the fixed launcher script name) directly
-// from raw bytes, so a restore without a live backend can still refuse to
-// overwrite a shortcut that is no longer ours.
+// windowsShortcutManagedBytes recognizes the takeover our installer writes
+// into the .lnk directly from raw bytes: the target must be wscript.exe AND
+// the arguments must reference the fixed launcher script name, so an external
+// shortcut whose arguments merely contain the script name is never treated as
+// ours. Used by the backend-less restore facade to refuse overwriting a
+// shortcut that is no longer ours.
 func windowsShortcutManagedBytes(raw []byte) bool {
 	const scriptName = "enhanced-kimi-launcher.vbs"
+	const hostName = "wscript.exe"
 	if len(raw) == 0 {
 		return false
 	}
-	unicode := make([]byte, 0, len(scriptName)*2)
-	for _, r := range []byte(scriptName) {
-		unicode = append(unicode, r, 0)
+	return (bytes.Contains(raw, utf16LEBytes(scriptName)) || bytes.Contains(raw, []byte(scriptName))) &&
+		(bytes.Contains(raw, utf16LEBytes(hostName)) || bytes.Contains(raw, []byte(hostName)))
+}
+
+func utf16LEBytes(s string) []byte {
+	out := make([]byte, 0, len(s)*2)
+	for _, r := range []byte(s) {
+		out = append(out, r, 0)
 	}
-	return bytes.Contains(raw, unicode) || bytes.Contains(raw, []byte(scriptName))
+	return out
 }
 
 // windowsShortcutElevatedBytes reports the shell link RunAsUser flag
