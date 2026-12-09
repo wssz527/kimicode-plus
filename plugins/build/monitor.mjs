@@ -91,12 +91,14 @@ function buildCandidateTree(sourceDir) {
       .sort();
     for (const name of patches) {
       const applyGit = (args) =>
-        spawnSync("git", ["apply", "-p1", "--whitespace=nowarn", ...args, join(sourceDir, "patches", name)], {
+        spawnSync("git", ["-c", "core.autocrlf=false", "-c", "core.eol=lf", "apply", "-p1", "--whitespace=nowarn", ...args, join(sourceDir, "patches", name)], {
           cwd: workDir,
           encoding: "utf8",
           // 候选树可能落在某个 git 仓库内（如仓库内 TMPDIR）：仓库子目录里的
           // git apply 会按仓库相对路径静默跳过 cwd 前缀之外的补丁并 exit 0。
           // 用 GIT_CEILING_DIRECTORIES 封顶目录发现，强制按普通目录语义应用。
+          // 显式关闭 core.autocrlf 并锁定 core.eol=lf，防止 Windows 上 git apply
+          // 把 rive.js / content.css 重写成 CRLF 导致产物与校验失配。
           env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(workDir) }
         });
       const applied = applyGit([]);
