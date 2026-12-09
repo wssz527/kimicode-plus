@@ -471,7 +471,7 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.kct":          "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611",
 	"kimicode-plus.ledger":       "b438abb2427c78933a8348706f8bbdc9521c32e3ca8fc1257d247ce801942b5d",
 	"kimicode-plus.model-config": "c74889ff7b247ba68616f59df72819568740b22857ec5cb607c79ead76c0a779",
-	"kimicode-plus.monitor":      "3b6323c13f29c9bd16526e3374453bf7ef30d7b05e4e585e40ed9f2eb66878cc",
+	"kimicode-plus.monitor":      "2be6f07ea12556ac48856b1023aa2ddf3744d905727ae3224c3fc860faa06ebc",
 	"kimicode-plus.notifier":     "d20a6102b14b0228ce584dedcdb25a22bc6b446a697a5b4ba65052e5bc53cf50",
 	"kimicode-plus.pass":         "82538c8b3f7edc54b0c474e64a2de2bb2921dfb4217d704a31bb5ebcad3a8899",
 	"kimicode-plus.pet":          "755b061c43fb0914af610790e904f0d6fd9b68e881ad9e576087242c65e58c8d",
@@ -480,10 +480,9 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.relay":        "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1",
 	"kimicode-plus.scheduler":    "8864757ccf134e5994fa857b12086564faef8a047825ffbcb2c09a2481c19fcc",
 	"kimicode-plus.snippets":     "2fd283600912efbdd2c1707a0efdb12614638d6762e77822ea900f4c445a20a0",
-	// Tweaks 摘要跟随 M8 tip（当前 31e0653，minCoreVersion 0.2.23），M8 返工定稿后
-	// 需按最终发布文件重算；43ff3c5 原始字节（minCoreVersion 0.2.15）的摘要
-	// 140c4db0… 不会随最终 manifest 发布。
-	"kimicode-plus.tweaks":   "ac21ac180bbcf8239aa6a1cca492d30cee7f6873e666a2f70837bf301177f334",
+	// Tweaks 2.0.3 = M8 最终发行字节（rebase 后 tip 17e022f，minCoreVersion 0.2.23）；
+	// 31e0653 的 ac21ac18… 与 43ff3c5 的 140c4db0… 均为返工前过渡字节，不随发布。
+	"kimicode-plus.tweaks":   "e19b90e3f349b960ae3f2058ac15e98beb369aaabac3efe359f97f1e22bd34e9",
 	"kimicode-plus.worktree": "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
 }
 
