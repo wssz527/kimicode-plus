@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -114,12 +114,6 @@ test("enhanced plugins keep the 增强插件 name, mount into the official plugi
   assert.ok(slotEngine.includes("会话并排已关闭，请先在「插件 → KimiCode+」中开启"));
   assert.ok(slotEngine.includes("title: '会话并排'"));
 
-  const pluginsPage = source("src/pages/PluginsPage.tsx");
-  assert.ok(pluginsPage.includes('title="增强插件"'));
-
-  const routes = source("src/routes.ts");
-  assert.ok(routes.includes('label: "增强插件"'));
-
   const renderer = source("../internal/desktop/assets/renderer.js");
   assert.match(renderer, /findOfficialSettingsPanel\(\s*document,\s*['"]plugins['"]\s*\)/, "enhanced plugins mount into the official 插件 tab");
   assert.ok(renderer.includes("data-ekd-plugins-tab"), "official plugins toolbar should receive a dedicated KimiCode+ segmented tab");
@@ -145,6 +139,14 @@ test("enhanced plugins keep the 增强插件 name, mount into the official plugi
   assert.ok(kct.includes('ctx.ui.openSettings("plugins-ekd")'), "KCT settings must open the enhanced section in the official plugins tab");
   assert.ok(pluginSettings.includes('name === "net:https"'), "the broad HTTPS grant needs accurate consent copy");
   assert.ok(pluginSettings.includes("访问任意公网 HTTPS 服务"));
+});
+
+test("the active host keeps the enhanced plugins name and mount point without a standalone shell", () => {
+  assert.equal(existsSync("src/AppShell.tsx"), false);
+  assert.equal(existsSync("src/routes.ts"), false);
+  assert.ok(source("src/host-entry.tsx").includes('surface === "settings-plugins"'));
+  assert.ok(source("src/components/PluginSettings.tsx").includes("返回增强插件"));
+  assert.ok(source("src/components/PluginSettings.tsx").includes('data-ekd-official-catalog="true"'));
 });
 
 test("resolveSettingsFallbacks activates only disabled official tab probes and keeps KimiCode+ fallback copy", () => {
@@ -280,10 +282,6 @@ test("findOfficialSettingsPanel ignores hidden v-show panels and locates officia
 test("embedded plugin settings space actions from list, align row status columns, and explain unverified host versions", () => {
   const pluginSurfacesCss = source("src/styles/plugin-surfaces.css");
   assert.match(pluginSurfacesCss, /\.ekds-plugins\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column[^}]*gap:\s*14px/s);
-
-  const pagesCss = source("src/styles/pages.css");
-  assert.match(pagesCss, /\.plugin-open\s*>\s*\.state\s*\{[^}]*min-width:\s*68px/s);
-  assert.match(pagesCss, /\.plugin-count\s*\{[^}]*min-width:\s*5\.5em[^}]*text-align:\s*right/s);
 
   const surface = source("src/components/SettingsSurface.tsx");
   assert.ok(surface.includes("自动兼容"));

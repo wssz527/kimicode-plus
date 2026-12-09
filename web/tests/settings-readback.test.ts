@@ -1,115 +1,73 @@
-import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesModelPool, matchesPermissionRules, readSubagentPoolState } from "../src/native.js";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+function loadFunctions(path: string, names: string[], globals: Record<string, unknown>): Record<string, (...args: never[]) => unknown> {
+  const source = readFileSync(path, "utf8");
+  const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const found = new Set(names);
+  const body = parsed.statements
+    .filter((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && found.has(statement.name?.text ?? ""))
+    .map(statement => statement.getText(parsed))
+    .join("\n");
+  assert.ok(body);
+  const { outputText } = ts.transpileModule(`${body}\nexport { ${names.join(", ")} };`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  const exports: Record<string, (...args: never[]) => unknown> = {};
+  new Function("exports", ...Object.keys(globals), outputText)(exports, ...Object.values(globals));
+  return exports;
+}
 
-const pool = {
-  models: { "demo-local": "演示实现与规划", "demo-fast": "快速执行" },
-  defaultModel: "demo-local",
+const { normalizePoolResponse } = loadFunctions("../plugins/agent-config-src/src/services/agents.js", ["normalizePoolResponse"], {
+  nextRowId: (prefix: string) => `${prefix}-test`,
+  NORMALIZED_POOL: Symbol("normalizedPool"),
+  readTimeoutMs: (pool: { timeoutMs?: number }) => pool.timeoutMs ?? 0,
+  timeoutSecondsText: (ms: number) => ms > 0 ? String(ms / 1000) : "",
+}) as {
+  normalizePoolResponse(raw: unknown): {
+    entries: Array<{ key: string; desc: string }>;
+    defaultModel: string;
+    timeoutText: string;
+    stepsText: string;
+    readbackMatched: boolean;
+  };
+};
+const { resolveEffectiveDefaultModel } = loadFunctions("../plugins/agent-config-src/src/model/models.js", ["resolveEffectiveDefaultModel"], {}) as {
+  resolveEffectiveDefaultModel(entries: Array<{ key: string }>, preferred?: string): string;
 };
 
-const rules = [
-  { decision: "ask", scope: "user", pattern: "read", reason: "读取项目文件前询问", note: "保留字段" },
-  { decision: "deny", scope: "project", pattern: "bash(rm -rf*)", reason: "禁止递归删除" },
-];
-
-test("a model pool read back unchanged matches, in either section spelling", () => {
-  assert.equal(matchesModelPool({ secondary_model: { models: pool.models, defaultModel: "demo-local" } }, pool), true);
-  assert.equal(matchesModelPool({ secondaryModel: { models: pool.models, defaultModel: "demo-local" } }, pool), true);
-  // The write uses default_model; the core reports defaultModel.
-  assert.equal(matchesModelPool({ secondary_model: { models: pool.models, default_model: "demo-local" } }, pool), true);
-});
-
-test("a pool with the same key count but another key does not match", () => {
-  const written = { models: { "demo-local": "演示实现与规划", "demo-other": "快速执行" }, defaultModel: "demo-local" };
-  assert.equal(matchesModelPool({ secondary_model: written }, pool), false);
-});
-
-test("other fields kept in the section do not break the comparison", () => {
-  // `defaultEffort` and friends are legitimate neighbours in `secondaryModel`;
-  // only the model map and the default model decide the read back.
-  const written = { models: pool.models, defaultModel: "demo-local", defaultEffort: "high" };
-  assert.equal(matchesModelPool({ secondary_model: written }, pool), true);
-});
-
-test("a pool that kept the keys but changed a description does not match", () => {
-  const written = { models: { "demo-local": "演示实现与规划", "demo-fast": "旧描述" }, defaultModel: "demo-local" };
-  assert.equal(matchesModelPool({ secondary_model: written }, pool), false);
-});
-
-test("a pool whose default model differs does not match", () => {
-  assert.equal(
-    matchesModelPool({ secondary_model: { models: pool.models, defaultModel: "demo-fast" } }, pool),
-    false,
-  );
-  assert.equal(matchesModelPool({ secondary_model: { models: pool.models } }, pool), false);
-});
-
-test("a pool with the same keys and descriptions in another order does not match", () => {
-  const reordered = {
-    models: { "demo-fast": "快速执行", "demo-local": "演示实现与规划" },
+test("the active pool response preserves entry order, descriptions, timeout and step limits", () => {
+  const snapshot = normalizePoolResponse({
+    revision: 7,
+    entries: [
+      { key: "demo-local", desc: "演示实现与规划" },
+      { key: "demo-fast", description: "快速执行" },
+    ],
     defaultModel: "demo-local",
-  };
-  assert.equal(matchesModelPool({ secondary_model: reordered }, pool), false);
-});
-
-test("permission rules read back unchanged match, field by field and in order", () => {
-  assert.equal(matchesPermissionRules({ permission: { rules } }, rules), true);
-  assert.equal(matchesPermissionRules({ permission: { rules, dangerousCommandGuard: false } }, rules), true);
-  assert.equal(matchesPermissionRules({ permission: { rules: [] } }, []), true);
-});
-
-test("rules with the submitted length but a changed field do not match", () => {
-  const changedDecision = [{ ...rules[0]!, decision: "allow" }, rules[1]!];
-  const changedPattern = [{ ...rules[0]!, pattern: "write" }, rules[1]!];
-  assert.equal(matchesPermissionRules({ permission: { rules: changedDecision } }, rules), false);
-  assert.equal(matchesPermissionRules({ permission: { rules: changedPattern } }, rules), false);
-  // Same length, same set, other order: the rules are evaluated top down, so a
-  // reorder is a different configuration.
-  assert.equal(matchesPermissionRules({ permission: { rules: [rules[1]!, rules[0]!] } }, rules), false);
-});
-
-test("a rule that dropped a preserved field does not match", () => {
-  const written = [{ decision: "ask", scope: "user", pattern: "read", reason: "读取项目文件前询问" }, rules[1]!];
-  assert.equal(matchesPermissionRules({ permission: { rules: written } }, rules), false);
-});
-
-test("a rule list of another length or another shape does not match", () => {
-  assert.equal(matchesPermissionRules({ permission: { rules: [rules[0]!] } }, rules), false);
-  assert.equal(matchesPermissionRules({ permission: {} }, rules), false);
-  assert.equal(matchesPermissionRules({}, rules), false);
-  assert.equal(matchesPermissionRules({ permission: { rules: "read" } }, rules), false);
-});
-
-test("subagent pool reads empty when official single-select cleared secondary_model to null", () => {
-  const cleared = readSubagentPoolState({ secondary_model: null });
-  assert.deepEqual(cleared.entries, []);
-  assert.equal(cleared.existingDefaultModel, "");
-  assert.deepEqual(cleared.rest, {});
-
-  const omitted = readSubagentPoolState({});
-  assert.deepEqual(omitted.entries, []);
-  assert.equal(omitted.existingDefaultModel, "");
-});
-
-test("subagent pool shares secondary_model with official single-select without losing effort or order", () => {
-  const singleOnly = readSubagentPoolState({
-    secondaryModel: { defaultModel: "kimi/k2.5", defaultEffort: "high" },
+    timeoutMs: 7_200_000,
+    maxStepsPerTurn: 256,
+    defaultEffort: "high",
   });
-  assert.deepEqual(singleOnly.entries, [{ key: "kimi/k2.5", desc: "" }]);
-  assert.equal(singleOnly.existingDefaultModel, "kimi/k2.5");
-  assert.deepEqual(singleOnly.rest, { defaultEffort: "high" });
-
-  const sharedPool = readSubagentPoolState({
-    secondaryModel: {
-      defaultModel: "kimi/fast",
-      defaultEffort: "medium",
-      models: { "kimi/k2.5": "深度实现", "kimi/fast": "快速审查" },
-    },
-  });
-  assert.deepEqual(sharedPool.entries, [
-    { key: "kimi/k2.5", desc: "深度实现" },
-    { key: "kimi/fast", desc: "快速审查" },
+  assert.deepEqual(snapshot.entries.map(({ key, desc }) => ({ key, desc })), [
+    { key: "demo-local", desc: "演示实现与规划" },
+    { key: "demo-fast", desc: "快速执行" },
   ]);
-  assert.equal(sharedPool.existingDefaultModel, "kimi/fast");
-  assert.deepEqual(sharedPool.rest, { defaultEffort: "medium" });
+  assert.equal(snapshot.defaultModel, "demo-local");
+  assert.equal(snapshot.timeoutText, "7200");
+  assert.equal(snapshot.stepsText, "256");
+  assert.equal(snapshot.readbackMatched, true);
+});
+
+test("an empty pool stays empty and a missing default resolves to the first entry", () => {
+  const snapshot = normalizePoolResponse({ entries: [], defaultModel: "" });
+  assert.deepEqual(snapshot.entries, []);
+  assert.equal(snapshot.defaultModel, "");
+  assert.equal(snapshot.timeoutText, "");
+  assert.equal(snapshot.stepsText, "");
+  const entries = normalizePoolResponse({ entries: [{ key: "a" }, { key: "b" }], defaultModel: "b" }).entries;
+  assert.equal(resolveEffectiveDefaultModel(entries, "missing"), "a");
+  assert.equal(resolveEffectiveDefaultModel(entries, "b"), "b");
+});
+
+test("an ignored pool write is visible through the readback result", () => {
+  assert.equal(normalizePoolResponse({ entries: [{ key: "a" }], readbackMatched: false }).readbackMatched, false);
 });

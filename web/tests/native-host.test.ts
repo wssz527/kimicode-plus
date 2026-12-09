@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createCoreTransport, createNativeHost, followNativeSession, preferPlannerThread } from "../src/native.js";
+import { createCoreTransport, createNativeHost, followNativeSession } from "../src/native.js";
 
 test("native sidebar changes follow the primary pane and preserve extra panes", () => {
   assert.deepEqual(followNativeSession(["a", "b", "c"], "d"), ["d", "b", "c"]);
@@ -65,12 +65,4 @@ test("core transport constructs valid Response for HTTP 204 empty bodies", async
   const response = await transport("/enhance/v1/credentials/translator", { method: "DELETE" });
   assert.equal(response.status, 204);
   assert.equal(await response.text(), "");
-});
-
-test("planner state refill accepts current revision and rejects stale running snapshots", () => {
-  const base = { id: "p", title: "规划", model: "m", options: { context: false, skills: false, tools: false, readOnly: true }, messages: [], status: "idle" as const, revision: 3 };
-  assert.equal(preferPlannerThread(null, base), true);
-  assert.equal(preferPlannerThread(base, { ...base, status: "running", revision: 2 }), false);
-  assert.equal(preferPlannerThread(base, { ...base, revision: 4 }), true);
-  assert.equal(preferPlannerThread(base, { ...base, id: "other", revision: 0 }), true);
 });

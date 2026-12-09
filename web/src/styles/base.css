@@ -190,19 +190,3 @@ hr {
 *::-webkit-scrollbar-track {
   background: transparent;
 }
-
-.skip-link {
-  position: absolute;
-  left: 12px;
-  top: -48px;
-  z-index: 40;
-  padding: 8px 14px;
-  background: var(--ink-strong);
-  color: #fff;
-  border-radius: var(--radius-sm);
-  transition: top 140ms ease-out;
-}
-
-.skip-link:focus {
-  top: 12px;
-}

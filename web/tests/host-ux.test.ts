@@ -40,8 +40,7 @@ function extract(file: string, names: string[], extra = ""): Record<string, unkn
 
 const approvalCardFile = "src/components/workbench/ApprovalCard.tsx";
 const piecesFile = "src/components/workbench/pieces.tsx";
-const nativeSettingsFile = "src/components/NativeSettings.tsx";
-const cacheSettingsFile = "src/components/CacheSettings.tsx";
+const agentPoolFile = "../plugins/agent-config-src/src/state/pool.js";
 
 test("an in-flight plugin view keeps its own close callback when its plugin updates", async () => {
   const calls: Array<{ action: string; token: string }> = [];
@@ -145,34 +144,32 @@ test("only explicit http, https and mailto links survive markdown rendering", ()
 
 // -------------------------------------------------------- 未配置数字不报红
 
-const numbers = extract(nativeSettingsFile, ["numberFieldIssue"], `
-function commitNumberField(text: string, min: number, max: number): number | null {
-  const trimmed = text.trim();
-  if (!/^-?\\d+$/.test(trimmed)) return null;
-  const value = Number(trimmed);
-  if (!Number.isInteger(value) || value < min || value > max) return null;
-  return value;
-}
-`) as {
-  numberFieldIssue(value: string, text: string, min: number, max: number): string | null;
-};
+const agentPoolSource = readFileSync(agentPoolFile, "utf8");
+const agentPoolParsed = ts.createSourceFile(agentPoolFile, agentPoolSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const agentPoolFunctions = agentPoolParsed.statements
+  .filter((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && ["parseIntInRange", "validateNumberInput"].includes(statement.name?.text ?? ""))
+  .map(statement => statement.getText(agentPoolParsed).replace(/^export\s+/, ""))
+  .join("\n");
+const numberExports = {} as { validateNumberInput(value: string, text: string, min: number, max: number, unit: string): string | null };
+new Function("exports", ts.transpileModule(`${agentPoolFunctions}\nexports.validateNumberInput = validateNumberInput;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(numberExports);
+const numbers = numberExports;
 
 test("an unset number setting opens clean while an erased one explains the range", () => {
   // The core omits an unset timeout/steps, so the field starts as "" and must
   // not look like a validation failure on open.
-  assert.equal(numbers.numberFieldIssue("", "", 1, 10080), null);
-  assert.equal(numbers.numberFieldIssue("", "", 0, 10000), null);
+  assert.equal(numbers.validateNumberInput("", "", 1, 10080, "分钟"), null);
+  assert.equal(numbers.validateNumberInput("", "", 0, 10000, "步"), null);
   // Erasing a value that was set is the case the hint exists for.
-  assert.match(String(numbers.numberFieldIssue("120", "", 1, 10080)), /不能留空/);
-  assert.match(String(numbers.numberFieldIssue("256", "   ", 0, 10000)), /不能留空/);
+  assert.match(String(numbers.validateNumberInput("120", "", 1, 10080, "分钟")), /不能留空/);
+  assert.match(String(numbers.validateNumberInput("256", "   ", 0, 10000, "步")), /不能留空/);
   // A partial or out-of-range edit explains the range instead.
-  assert.match(String(numbers.numberFieldIssue("120", "abc", 1, 10080)), /1–10080/);
-  assert.match(String(numbers.numberFieldIssue("120", "0", 1, 10080)), /1–10080/);
-  assert.equal(numbers.numberFieldIssue("120", "30", 1, 10080), null);
-  assert.equal(numbers.numberFieldIssue("0", "0", 0, 10000), null);
+  assert.match(String(numbers.validateNumberInput("120", "abc", 1, 10080, "分钟")), /1–10080/);
+  assert.match(String(numbers.validateNumberInput("120", "0", 1, 10080, "分钟")), /1–10080/);
+  assert.equal(numbers.validateNumberInput("120", "30", 1, 10080, "分钟"), null);
+  assert.equal(numbers.validateNumberInput("0", "0", 0, 10000, "步"), null);
 });
 
-// ------------------------------------------------------ 缓存策略串行写入
+// ------------------------------------------------------ 缓存策略合并
 
 type Policy = {
   keepAlive: { enabled: boolean; minutes: number };
@@ -185,137 +182,31 @@ type Policy = {
   recovery: { enabled: boolean; intervalSeconds: number; entries: unknown[] };
 };
 
-const policyHelpers = extract(cacheSettingsFile, ["policyPatch", "createPolicyQueue"], `
-const DEFAULTS = {
+const cachePolicySource = readFileSync("../plugins/cache-guard-src/src/model/policy.js", "utf8");
+const cachePolicyParsed = ts.createSourceFile("policy.js", cachePolicySource, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const cachePolicyFunctions = cachePolicyParsed.statements
+  .filter((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === "normalizePolicy")
+  .map(statement => statement.getText(cachePolicyParsed).replace(/^export\s+/, ""))
+  .join("\n");
+const cachePolicy = {} as { DEFAULT_POLICY: Policy; normalizePolicy(raw: unknown, base?: Policy): Policy };
+new Function("exports", ts.transpileModule(`${cachePolicyFunctions}\nexports.normalizePolicy = normalizePolicy;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(cachePolicy);
+cachePolicy.DEFAULT_POLICY = {
   keepAlive: { enabled: false, minutes: 25 },
-  idleKeepAlive: {
-    enabled: false,
-    defaultCount: 2,
-    minQuotaPercent: 10,
-  },
+  idleKeepAlive: { enabled: false, defaultCount: 2, minQuotaPercent: 10 },
   compaction: { enabled: false, idleMinutes: 25, contextThreshold: 60 },
   recovery: { enabled: false, intervalSeconds: 60, entries: [] },
 };
-function mergePolicy(base, patch) {
-  if (!patch || typeof patch !== "object") return base;
-  const merge = (left, right) => {
-    if (!right || typeof right !== "object") return left;
-    const next = { ...left };
-    for (const [key, value] of Object.entries(right)) {
-      next[key] = value && typeof value === "object" && !Array.isArray(value) && left?.[key] && typeof left[key] === "object"
-        ? merge(left[key], value)
-        : value;
-    }
-    return next;
-  };
-  return merge(base, patch);
-}
-`) as {
-  policyPatch(base: Policy, next: Policy): Record<string, unknown> | null;
-  createPolicyQueue(options: {
-    read: () => Policy;
-    write: (payload: Record<string, unknown>) => Promise<Policy>;
-    apply: (next: Policy) => void;
-    fail: (cause: unknown) => void;
-    busy?: (busy: boolean) => void;
-  }): (next: Policy, enabled: boolean) => Promise<void>;
-};
 
-const basePolicy = (): Policy => JSON.parse(JSON.stringify({
-  keepAlive: { enabled: false, minutes: 25 },
-  idleKeepAlive: {
-    enabled: false,
-    defaultCount: 2,
-    minQuotaPercent: 10,
-  },
-  compaction: { enabled: false, idleMinutes: 25, contextThreshold: 60 },
-  recovery: { enabled: false, intervalSeconds: 60, entries: [] },
-})) as Policy;
+const basePolicy = (): Policy => structuredClone(cachePolicy.DEFAULT_POLICY);
 
-test("a policy patch carries only the fields the edit actually changed", () => {
+test("the active cache policy merge preserves fields the current edit did not touch", () => {
   const base = basePolicy();
-  const minutes = { ...base, keepAlive: { ...base.keepAlive, minutes: 40 } };
-  assert.deepEqual(policyHelpers.policyPatch(base, minutes), { keepAlive: { minutes: 40 } });
-
-  const quota = basePolicy();
-  quota.idleKeepAlive.minQuotaPercent = 20;
-  assert.deepEqual(policyHelpers.policyPatch(base, quota), { idleKeepAlive: { minQuotaPercent: 20 } });
-
-  // A switch carries only its own flag, never the neighbours it was built from.
-  const compaction = basePolicy();
-  compaction.compaction.enabled = true;
-  assert.deepEqual(policyHelpers.policyPatch(base, compaction), { compaction: { enabled: true } });
-
-  // An unchanged copy is not a write at all.
-  assert.equal(policyHelpers.policyPatch(base, basePolicy()), null);
-});
-
-test("a queued write is not dropped and never resurrects an older snapshot", async () => {
-  let policy = basePolicy();
-  const writes: Record<string, unknown>[] = [];
-  const busyStates: boolean[] = [];
-  const gate: { release?: () => void } = {};
-
-  const enqueue = policyHelpers.createPolicyQueue({
-    read: () => policy,
-    write: async payload => {
-      writes.push(payload);
-      // The first write stays in flight long enough for the second edit to land.
-      if (writes.length === 1) await new Promise<void>(resolve => { gate.release = resolve; });
-      // The core merges a section key by key; the stub does the same so a
-      // one-field switch patch cannot be mistaken for a whole-section rewrite.
-      const merged = structuredClone(policy) as Record<string, unknown>;
-      for (const [section, value] of Object.entries(payload)) {
-        merged[section] = { ...(merged[section] as object), ...(value as object) };
-      }
-      policy = merged as unknown as Policy;
-      return policy;
-    },
-    apply: next => { policy = next; },
-    fail: cause => { throw cause; },
-    busy: value => busyStates.push(value),
-  });
-
-  // A number edit followed immediately by a switch: both must reach the core.
-  const withMinutes = { ...policy, keepAlive: { ...policy.keepAlive, minutes: 40 } };
-  const first = enqueue(withMinutes, true);
-  const withToggle = { ...withMinutes, compaction: { ...policy.compaction, enabled: true } };
-  const second = enqueue(withToggle, true);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(writes.length, 1, "the second write waits for the first");
-  gate.release?.();
-  await Promise.all([first, second]);
-
-  assert.equal(writes.length, 2, "the queued switch was not silently dropped");
-  // The payload sent for the switch carries the merged section, and it was built
-  // from the policy that already contains the minute edit.
-  const secondCompaction = writes[1]?.compaction as { enabled: boolean; idleMinutes: number };
-  assert.equal(secondCompaction.enabled, true);
-  assert.equal(secondCompaction.idleMinutes, 25);
-  const firstKeepAlive = writes[0]?.keepAlive as { enabled: boolean; minutes: number };
-  assert.equal(firstKeepAlive.minutes, 40);
-  assert.equal((policy.compaction as { enabled: boolean }).enabled, true);
-  assert.equal(policy.keepAlive.minutes, 40, "the later write kept the earlier edit");
-  // Busy turns on for each accepted edit and only turns off when the queue drains.
-  assert.equal(busyStates[0], true);
-  assert.equal(busyStates[busyStates.length - 1], false);
-  assert.equal(busyStates.filter(value => value === false).length, 1);
-});
-
-test("a write is refused until the persisted policy has been read", async () => {
-  let policy = basePolicy();
-  const writes: unknown[] = [];
-  const enqueue = policyHelpers.createPolicyQueue({
-    read: () => policy,
-    write: async payload => { writes.push(payload); return policy; },
-    apply: next => { policy = next; },
-    fail: () => {},
-  });
-  const next = { ...policy, keepAlive: { ...policy.keepAlive, enabled: true } };
-  await enqueue(next, false);
-  assert.deepEqual(writes, [], "nothing may be written before automation.get succeeds");
-  await enqueue(next, true);
-  assert.equal(writes.length, 1);
+  const merged = cachePolicy.normalizePolicy({ compaction: { contextThreshold: 80 } }, base);
+  assert.equal(merged.compaction.contextThreshold, 80);
+  assert.equal(merged.compaction.idleMinutes, base.compaction.idleMinutes);
+  assert.deepEqual(merged.idleKeepAlive, base.idleKeepAlive);
+  assert.deepEqual(merged.recovery, base.recovery);
+  assert.deepEqual(cachePolicy.normalizePolicy(null, base), base);
 });
 
 // ------------------------------------------------------ 长轮询退避

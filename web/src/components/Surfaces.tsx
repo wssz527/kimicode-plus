@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { DemoBootstrap, NativeHost } from "../native";
 import { errorText } from "./workbench/pieces";
+import { ErrorNotice } from "./ui";
+import { errorRecovery } from "../lib/useResource";
+
+export function PageError({ error }: { error: unknown }) {
+  if (!error) return null;
+  return <ErrorNotice message={error instanceof Error ? error.message : String(error)} recovery={errorRecovery(error)} />;
+}
 
 export function useNativeBootstrap(host: NativeHost) {
   const [boot, setBoot] = useState<DemoBootstrap | null>(null);

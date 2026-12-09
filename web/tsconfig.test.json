@@ -21,11 +21,8 @@
   },
   "include": [
     "tests",
-    "src/lib/contract.ts",
     "src/lib/format.ts",
-    "src/lib/models.ts",
     "src/lib/pluginCredentials.ts",
-    "src/lib/usage.ts",
     "src/host",
     "src/plugin-runtime",
     "src/plugin-sdk",

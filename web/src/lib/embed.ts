@@ -4,10 +4,6 @@ export function normalizeColorScheme(value: string | null | undefined): ColorSch
   return value === "light" || value === "dark" ? value : "system";
 }
 
-export function embedRootClassName(embed: boolean): string {
-  return embed ? "ekd-root ekd-embedded" : "ekd-root";
-}
-
 export function resolveAssetBase(assetBaseURL: string | undefined): string | null {
   const value = assetBaseURL?.trim();
   if (!value) return null;

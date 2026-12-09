@@ -1,6 +1,6 @@
 # 注入式前端与插件宿主
 
-本目录生产入口只有下表三条。修改前先从入口沿 imports 找到目标，提高 UI 或插件的能力需要与 [核心所有者](../internal/AGENTS.md) 交接。独立工作台的遗留源文件仅供兼容追踪和清退。
+本目录生产入口只有下表三条。修改前先从入口沿 imports 找到目标，提高 UI 或插件的能力需要与 [核心所有者](../internal/AGENTS.md) 交接。独立工作台已退役，不再保留 `dev`、`build`、`preview` 脚本或 `web/dist` 产物。
 
 | 构建命令（在 `web/`） | 入口 | 产物与消费者 |
 | --- | --- | --- |
@@ -8,22 +8,20 @@
 | `npm run build:host` | `vite.host.config.ts` → `src/host-entry.tsx` 的 `mountSurface` 及运行时导出 | `dist-host/enhancement.js`、`dist-host/enhancement.css`。`../scripts/embed_webassets.sh` 拷贝到 `../internal/webassets/dist/host/` 并生成核心状态根页 |
 | `npm run build:sdk` | `tsconfig.sdk.json` → `src/plugin-sdk/index.ts`、`src/plugin-sdk/redact.ts` | `dist-sdk/index.d.ts`、`dist-sdk/redact.d.ts`，仅声明输出。运行时实现由生产 Host UI 提供 |
 
-`src/host/` 维护 DOM 挂载、宿主桥与插件宿主接线。`src/host-entry.tsx`、`src/components/SettingsSurface.tsx`、`src/components/OfficialSettingsSections.tsx`、`src/components/PluginSettings.tsx`、`src/components/SessionGrid.tsx` 是现役宿主 UI 的查找入口。`src/plugin-runtime/` 管理插件载入、能力桥、沙箱、挂载、事件与 UIKit。`src/plugin-sdk/` 定义公开插件契约。`src/api.ts`、`src/native.ts`、`src/host.ts` 和 `src/lib/` 同时包含共享或历史代码，按下面的生产导入链及实际符号判断。
+`src/host/` 维护 DOM 挂载、宿主桥与插件宿主接线。`src/host-entry.tsx`、`src/components/SettingsSurface.tsx`、`src/components/OfficialSettingsSections.tsx`、`src/components/PluginSettings.tsx`、`src/components/SessionGrid.tsx` 是现役宿主 UI 的查找入口。`src/plugin-runtime/` 管理插件载入、能力桥、沙箱、挂载、事件与 UIKit。`src/plugin-sdk/` 定义公开插件契约。`src/api.ts`、`src/native.ts` 和 `src/lib/` 只保留生产入口或现役插件契约实际使用的符号。
 
-### 已退役工作台与生产链外文件
+### 退役边界与回归位置
 
-使用实际 Vite 配置执行两条不写盘构建，结合入口静态导入、CSS side-effect/`?raw` 与 SDK 的 `tsc --listFilesOnly` 核实。以下列出生产三条入口导入并集之外的全部 26 个受跟踪 `src/` 文件。`index.html` 与 `vite.config.ts` 仍连接旧 `npm run dev`、`npm run build`、`npm run preview`，旧输出为 `web/dist/`，根级生产脚本不使用该输出。
+独立工作台的 `App`、`AppShell`、`PairingScreen`、`main`、`pages/`、旧路由与宿主单例均已删除。`PageError` 位于现役 `components/Surfaces.tsx`，由 `PluginSettings` 使用。旧管理窗口、模型/凭据页、任务桥页面及 workspace/browser/chat/usage 导入分支不再进入生产图。
 
-| 用途 | 文件 |
-| --- | --- |
-| 遗留工作台入口与页面 | `src/main.tsx`、`src/App.tsx`、`src/PairingScreen.tsx`、`src/pages/BrowserPage.tsx`、`src/pages/ChatPage.tsx`、`src/pages/HomePage.tsx`、`src/pages/OverviewPage.tsx`、`src/pages/PluginsPage.tsx`、`src/pages/SettingsPage.tsx`、`src/pages/UsagePage.tsx`、`src/pages/WorkspacePage.tsx` |
-| 遗留组件或已断开组件 | `src/components/AccountsSection.tsx`、`src/components/CacheSettings.tsx`、`src/components/ModelSelect.tsx`、`src/components/NativeSettings.tsx`、`src/components/SessionKeepAliveMenu.tsx`、`src/components/UsageImport.tsx` |
-| 历史或测试使用的辅助模块 | `src/lib/contract.ts`、`src/lib/importFile.ts`、`src/lib/models.ts`、`src/lib/usage.ts` |
-| 遗留或已断开的样式 | `src/styles/app.css`、`src/styles/cache-settings.css`、`src/styles/native-settings.css`、`src/styles/pages.css`、`src/styles/session-keepalive.css` |
+仍有效的旧回归已接到真实实现：
 
-`contract.ts`、`models.ts` 和 `usage.ts` 有测试导入。部分旧页面和组件还被 `removed-pages.test.ts`、`settings-hierarchy.test.ts`、`accounts.test.ts`、`cache-settings.test.ts`、`host-ux.test.ts` 读取或抽取源码，清退前先将适用断言迁往真实入口。生产功能禁止写入上表文件。`src/AppShell.tsx` 与 `src/routes.ts` 仍在生产导入图中，回收其独立工作台分支须先核对现有消费者。
+- 模型目录、模型池、数字校验与权限读回：`plugins/agent-config-src/`，由 `tests/models.test.ts`、`settings-readback.test.ts`、`dangerous-guard.test.ts`、`management-window.test.ts` 和 `host-ux.test.ts` 覆盖。
+- 缓存指标、策略合并、策略写入的读取门控/串行/编辑保护与图表：`plugins/cache-guard-src/`，由 `tests/cache-settings.test.ts` 和 `tests/plugin-cache-guard-v2.test.ts` 覆盖。
+- 账号额度、忙碌会话切号与原生菜单：`plugins/accounts-src/` 及发行包，由 `tests/accounts.test.ts` 覆盖。
+- 退役文件、旧 npm 脚本与生产插件挂载点：`tests/removed-pages.test.ts`、`tests/settings-hierarchy.test.ts`。
 
-生产 CSS 仍包含 `src/styles/base.css`、`components.css`、`host.css`、`theme.css`、`surfaces.css`、`plugin-surfaces.css`、`workbench.css`、`native-settings-surface.css` 和 `src/plugin-runtime/ui/kit.css`。`host-entry.tsx` 的 side-effect imports 包括 `workbench.css`，UIKit 还通过 `?raw` 导出。`web/public/` 由嵌入脚本复制，现有 favicon、字体和许可证也属于发行物。
+生产 CSS 包含 `src/styles/base.css`、`components.css`、`host.css`、`theme.css`、`surfaces.css`、`plugin-surfaces.css`、`workbench.css`、`native-settings-surface.css` 和 `src/plugin-runtime/ui/kit.css`。`host-entry.tsx` 的 side-effect imports 包括 `workbench.css`，UIKit 还通过 `?raw` 导出。`web/public/` 由嵌入脚本复制，现有 favicon、字体和许可证也属于发行物。
 
 ### 宿主共享 DOM 能力
 
