@@ -4,6 +4,8 @@ import {
   loadHostModule,
 } from './bridge-client.js';
 import { createPluginHost, type PluginHostController } from './plugin-host.js';
+import { installSharedDOMObserver, markSelfManaged } from './dom-observer.js';
+import { installSidebarTidyService } from './sidebar-tidy.js';
 import {
   classifyBodyMutations,
   createFocusSyncGate,
@@ -18,8 +20,14 @@ import type {
 } from './types.js';
 
 export async function installNativeRenderer(options: RendererInstallOptions): Promise<RendererInstallResult> {
+  const domObserver = installSharedDOMObserver(MutationObserver);
+  installSidebarTidyService();
   const session = createInstallSession();
   const { freeze, installCtrl, mySeq, isStale, pendingUI, teardownDone } = session;
+  // Bootstrap assigns a persistent monotonic theme epoch per host bind (see
+  // internal/desktop/assets/bootstrap.js); old cores omit it, so the install
+  // seq keeps the payload stamped in that case.
+  const themeEpoch = Number.isFinite(options.themeEpoch) ? Math.trunc(Number(options.themeEpoch)) : mySeq;
   await teardownDone;
   if (isStale()) return { status: 'removed', surface: options.surface || 'host', domRevision: 1 };
 
@@ -149,6 +157,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     isStale,
     pendingUI,
     pluginHooks,
+    domObserver,
   });
 
   const {
@@ -172,8 +181,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     removeEntry,
     ensure,
     scheduleThinkingCheck,
-    reclaimLegacyZombie,
-    legacyZombieTimers,
     publishNativeUI,
     syncActiveSessionWatch,
     pluginSlots,
@@ -283,7 +290,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
       const bg = (cs.getPropertyValue('--ekdp-bg-secondary') || cs.getPropertyValue('--ekdp-surface') || cs.getPropertyValue('--color-bg') || '').trim();
       return {
         skinCss: parts.join(''),
-        skinBg: /^#[0-9a-fA-F]{6}$/.test(bg) ? bg : '',
+        skinBg: bg,
         effectiveTheme: eff === 'dark' || eff === 'light' ? eff : '',
       };
     };
@@ -292,47 +299,66 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
       const theme = mirror.effectiveTheme || readTheme();
       return { theme, skinCss: mirror.skinCss, skinBg: mirror.skinBg };
     };
-    let previous = buildSnapshot();
-    let themeRaf: number | null = null;
-    const emitIfChanged = () => {
-      const next = buildSnapshot();
-      if (next.theme === previous.theme && next.skinCss === previous.skinCss && next.skinBg === previous.skinBg) return;
-      previous = next;
-      const payload = next.skinCss
-        ? { theme: next.theme, skinCss: next.skinCss, skinBg: next.skinBg }
-        : { theme: next.theme };
-      void request('host.themeChanged', payload).catch(() => {});
-    };
-    const onThemeChange = () => {
-      if (typeof requestAnimationFrame === 'function') {
-        if (themeRaf !== null) return;
-        themeRaf = requestAnimationFrame(() => {
-          themeRaf = null;
-          emitIfChanged();
-        });
-      } else {
-        emitIfChanged();
+    let stopped = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastSent: ReturnType<typeof buildSnapshot> | null = null;
+    let requestSeq = 0;
+    const sameSnapshot = (left: ReturnType<typeof buildSnapshot> | null, right: ReturnType<typeof buildSnapshot>) => Boolean(
+      left && left.theme === right.theme && left.skinCss === right.skinCss && left.skinBg === right.skinBg,
+    );
+    // Dispatch stays synchronous (slots/settings remount on the same tick).
+    // Ordering is enforced by stamps, not a queue: bootstrap rejects any
+    // payload whose (epoch, seq) is older than what it already applied, so a
+    // superseded in-flight request can never overwrite the current skin.
+    // Only the latest sequence may schedule the retry, and the retry resends
+    // the current snapshot unconditionally — the newest dispatch may have
+    // failed while an older one won, so deduplicating against a remembered
+    // snapshot would leave the HUD on a stale theme.
+    const send = (next: ReturnType<typeof buildSnapshot>) => {
+      lastSent = next;
+      const seq = ++requestSeq;
+      const payload: Record<string, unknown> = { theme: next.theme, themeEpoch, themeSeq: seq };
+      if (next.skinCss) {
+        payload.skinCss = next.skinCss;
+        payload.skinBg = next.skinBg;
       }
+      void request('host.themeChanged', payload).catch(() => {
+        if (stopped || seq !== requestSeq) return;
+        clearTimeout(retryTimer ?? undefined);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          send(buildSnapshot());
+        }, 250);
+      });
     };
-    const observer = new MutationObserver(onThemeChange);
-    observer.observe(root, {
+    const schedule = () => {
+      if (stopped) return;
+      const next = buildSnapshot();
+      if (sameSnapshot(lastSent, next)) return;
+      clearTimeout(retryTimer ?? undefined);
+      retryTimer = null;
+      send(next);
+    };
+    const stop = domObserver.observe({
+      target: root,
       attributes: true,
-      attributeFilter: ['data-color-scheme', 'data-theme', 'class', 'data-ekdp-skin-active', 'data-ekdp-skin-id', 'data-ekdp-effective-scheme'],
-    });
-    systemTheme?.addEventListener('change', onThemeChange);
-    window.addEventListener?.('ekdp-tweaks:skin-state', onThemeChange);
+      attributeFilter: ['data-color-scheme', 'data-theme', 'class', 'data-ekdp-skin-active', 'data-ekdp-skin-id', 'data-ekdp-effective-scheme', 'style'],
+    }, schedule);
+    systemTheme?.addEventListener('change', schedule);
+    window.addEventListener?.('ekdp-tweaks:skin-state', schedule);
     return () => {
-      if (themeRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(themeRaf);
-      observer.disconnect();
-      systemTheme?.removeEventListener('change', onThemeChange);
-      window.removeEventListener?.('ekdp-tweaks:skin-state', onThemeChange);
+      stopped = true;
+      stop();
+      clearTimeout(retryTimer ?? undefined);
+      systemTheme?.removeEventListener('change', schedule);
+      window.removeEventListener?.('ekdp-tweaks:skin-state', schedule);
     };
   }
 
   if (options.surface === 'plugin') {
     document.title = options.hud ? 'KimiCode+ 迷你监视条' : 'KimiCode+ 增强插件';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
-    state.popoutRoot = document.createElement('div');
+    state.popoutRoot = markSelfManaged(document.createElement('div'));
     state.popoutRoot.style.cssText = 'height:100vh;min-height:0;overflow:hidden';
     if (options.hud) state.popoutRoot.dataset.ekdpHud = 'true';
     document.body.replaceChildren(state.popoutRoot);
@@ -340,7 +366,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   } else if (options.surface === 'settings') {
     document.title = 'KimiCode+ 设置';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
-    const element = document.createElement('div');
+    const element = markSelfManaged(document.createElement('div'));
     element.style.cssText = 'height:100vh;min-height:0';
     document.body.replaceChildren(element);
     const host = makeHost(() => { void transport.request('window.close'); });
@@ -359,7 +385,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     return { status: 'removed', surface: 'host', domRevision: 1 };
   }
 
-  legacyZombieTimers.push(setTimeout(reclaimLegacyZombie, 300), setTimeout(reclaimLegacyZombie, 1000));
   state.unsubscribeFeatures = makeHost(() => {}).subscribe('features', value => applyFeatures(value, false));
   if (options.surface === 'host') {
     state.unsubscribeUpdate = makeHost(() => {}).subscribe('update', applyUpdateStatus);
@@ -445,7 +470,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   });
 
   ensure(true);
-  state.observer = new MutationObserver(records => {
+  state.observer = domObserver.observe({ target: document.body, childList: true, subtree: true }, records => {
     const kind = classifyBodyMutations(records);
     if (kind === 'ignore') return;
     if (kind === 'thinking') {
@@ -454,7 +479,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     }
     ensure();
   });
-  state.observer.observe(document.body, { childList: true, subtree: true });
 
   pluginHostRef = createPluginHost({
     options,
@@ -503,5 +527,5 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   slotEngine.setListeners({ pluginRefresh });
   document.addEventListener('visibilitychange', pluginRefresh);
   window.addEventListener('focus', pluginRefresh);
-  return { status: 'installed', surface: 'host', domRevision: 1 };
+  return { status: 'installed', surface: 'host', domRevision: 1, themeEpoch };
 }

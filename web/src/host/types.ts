@@ -82,6 +82,9 @@ export type {
   SlotName,
 };
 
+export type { SharedDOMObserver, SharedDOMObserverOptions } from './dom-observer.js';
+export type { SidebarTidyService } from './sidebar-tidy.js';
+
 export interface RendererInstallOptions {
   endpoint: string;
   bridgeKey: string;
@@ -92,6 +95,8 @@ export interface RendererInstallOptions {
   bundleHash?: string;
   appVersion?: string;
   electron?: string;
+  /** Bootstrap-assigned monotonic theme epoch; falls back to the install seq when absent (old core). */
+  themeEpoch?: number;
   surface?: 'host' | 'settings' | 'plugin';
   transport?: string;
   popout?: boolean;
@@ -107,6 +112,7 @@ export interface RendererInstallResult {
   status: 'installed' | 'removed';
   surface: string;
   domRevision?: number;
+  themeEpoch?: number;
 }
 
 export interface BridgeRequestOptions {
@@ -392,7 +398,7 @@ export interface RendererState {
   entryMount: EntryMountManager | null;
   sidebarRefs: number;
   sidebarCollapsed: boolean | null;
-  observer: MutationObserver | null;
+  observer: (() => void) | null;
   ensureFrame: number | ReturnType<typeof setTimeout> | null;
   ensureCancel: ((handle: any) => void) | null;
   sessionContainer: Element | null;
@@ -412,7 +418,7 @@ export interface RendererState {
   settingsHandle: SurfaceHandle | null;
   settingsActiveTab: string | null;
   settingsRelease: (() => void) | null;
-  settingsObserver: MutationObserver | null;
+  settingsObserver: (() => void) | null;
   settingsScrollTimer?: ReturnType<typeof setTimeout> | null;
   updateStatus: UpdateStatusPayload | null;
   updatePill: HTMLButtonElement | null;

@@ -1,3 +1,4 @@
+import { markSelfManaged } from './dom-observer.js';
 import { shouldWatchActiveSession, syncProviderEnhanceBridge } from './slot-engine.js';
 import type {
   BridgeError,
@@ -441,7 +442,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     }
     unmountSettingsSlotEntry(entry);
     const ownerDoc = target.container.ownerDocument || document;
-    const hostEl = ownerDoc.createElement('div');
+    const hostEl = markSelfManaged(ownerDoc.createElement('div'));
     hostEl.className = target.fallback
       ? 'ekdp-slot ekdp-slot-settings-slot ekdp-slot-settings-fallback'
       : 'ekdp-slot ekdp-slot-settings-slot';
@@ -761,27 +762,27 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         };
       }
       if (state.pluginPanels.has(pluginId)) state.pluginPanels.get(pluginId)?.dispose?.();
-      const wrapper = document.createElement("div");
+      const wrapper = markSelfManaged(document.createElement("div"));
       wrapper.className = "ptb-tab";
       wrapper.dataset.ekdpPluginPanel = pluginId;
-      const tab = document.createElement("button");
+      const tab = markSelfManaged(document.createElement("button"));
       tab.type = "button";
       tab.className = "ptb-tab-main";
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", "false");
       tab.tabIndex = 0;
-      const titleSpan = document.createElement("span");
+      const titleSpan = markSelfManaged(document.createElement("span"));
       titleSpan.className = "panel-tab-title";
       titleSpan.textContent = definition?.title || "插件面板";
       tab.append(titleSpan);
-      const close = document.createElement("button");
+      const close = markSelfManaged(document.createElement("button"));
       close.type = "button";
       close.className = "ptb-x";
       close.setAttribute("aria-label", "关闭面板");
       close.tabIndex = 0;
       close.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M17.9542 4.77253C18.3056 4.42106 18.8761 4.42106 19.2276 4.77253C19.579 5.12401 19.579 5.69452 19.2276 6.04597L13.2735 12.0001L19.2276 17.9542C19.5791 18.3056 19.5791 18.8761 19.2276 19.2276C18.8761 19.5791 18.3056 19.5791 17.9542 19.2276L12.0001 13.2735L6.04595 19.2276C5.69451 19.5791 5.12399 19.579 4.77252 19.2276C4.42104 18.8761 4.42104 18.3056 4.77252 17.9542L10.7266 12.0001L4.77252 6.04597C4.42104 5.6945 4.42104 5.124 4.77252 4.77253C5.12399 4.42107 5.69448 4.42106 6.04595 4.77253L12.0001 10.7266L17.9542 4.77253Z" fill="currentColor"></path></svg>';
       wrapper.append(tab, close);
-      const host = document.createElement("div");
+      const host = markSelfManaged(document.createElement("div"));
       host.className = "ekdp-panel-host";
       host.dataset.ekdpPlugin = pluginId;
       host.hidden = true;
@@ -1207,26 +1208,26 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
             if (confirmPending || !document.body) return false;
             confirmPending = true;
             return new Promise<boolean>(resolve => {
-              const overlay = document.createElement('div');
+              const overlay = markSelfManaged(document.createElement('div'));
               overlay.setAttribute('role', 'dialog');
               overlay.setAttribute('aria-modal', 'true');
               overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483640;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.45);';
-              const card = document.createElement('div');
+              const card = markSelfManaged(document.createElement('div'));
               card.style.cssText = 'width:min(380px,90vw);padding:16px;border-radius:10px;background:var(--color-bg-elevated,#1f2329);color:var(--color-text,#f2f4f8);border:1px solid var(--color-border,rgba(255,255,255,0.14));box-shadow:0 12px 32px rgba(0,0,0,0.4);font-size:13px;line-height:1.5;';
-              const heading = document.createElement('div');
+              const heading = markSelfManaged(document.createElement('div'));
               heading.style.cssText = 'font-weight:600;font-size:14px;margin-bottom:8px;';
               heading.textContent = '允许插件导出文件？';
-              const detail = document.createElement('div');
+              const detail = markSelfManaged(document.createElement('div'));
               detail.style.cssText = 'margin-bottom:14px;opacity:0.88;word-break:break-all;';
               const sizeKB = req.bytes >= 1024 ? `${(req.bytes / 1024).toFixed(1)} KiB` : `${req.bytes} B`;
               detail.textContent = `插件 ${req.pluginId} 请求导出 ${req.filename || 'export.txt'}（${req.mimeType || 'text/plain'}，${sizeKB}）。`;
-              const actions = document.createElement('div');
+              const actions = markSelfManaged(document.createElement('div'));
               actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;';
-              const cancelBtn = document.createElement('button');
+              const cancelBtn = markSelfManaged(document.createElement('button'));
               cancelBtn.type = 'button';
               cancelBtn.textContent = '取消';
               cancelBtn.style.cssText = 'padding:6px 12px;border-radius:6px;border:1px solid var(--color-border,rgba(255,255,255,0.18));background:transparent;color:inherit;cursor:pointer;';
-              const okBtn = document.createElement('button');
+              const okBtn = markSelfManaged(document.createElement('button'));
               okBtn.type = 'button';
               okBtn.textContent = '确认保存';
               okBtn.style.cssText = 'padding:6px 12px;border-radius:6px;border:none;background:var(--color-accent,#3b82f6);color:#fff;cursor:pointer;font-weight:500;';

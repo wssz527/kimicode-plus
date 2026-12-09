@@ -1,3 +1,4 @@
+import { markSelfManaged } from './dom-observer.js';
 import type {
   DOMContractEvaluation,
   DOMContractProbe,
@@ -280,7 +281,7 @@ export function placeOfficialSection(
     if (!entry || extra !== entry.hostEl) extra.remove();
   }
   if (!entry) {
-    const hostEl = doc.createElement('div');
+    const hostEl = markSelfManaged(doc.createElement('div'));
     hostEl.className = 'ekd-official-section';
     hostEl.dataset.ekdOfficialSection = key;
     const handle = mountFn(hostEl, surface, makeHostFn(() => {}));
@@ -453,6 +454,15 @@ export interface SlotEngineDeps {
   isStale(): boolean;
   pendingUI: { remove(): Promise<void> };
   pluginHooks: SlotEnginePluginHooks;
+  domObserver: {
+    observe(options: {
+      target: Element | Document | DocumentFragment;
+      childList?: boolean;
+      subtree?: boolean;
+      attributes?: boolean;
+      attributeFilter?: readonly string[];
+    }, callback: (records: MutationRecord[]) => void): () => void;
+  };
 }
 
 export interface SlotEngine {
@@ -486,8 +496,6 @@ export interface SlotEngine {
   ensure(urgent?: boolean): void;
   scheduleThinkingCheck(): void;
   runEnsure(): void;
-  reclaimLegacyZombie(): void;
-  legacyZombieTimers: Array<ReturnType<typeof setTimeout>>;
   publishNativeUI(): NativePublishedUI;
   syncActiveSessionWatch(targetId: string): Promise<void>;
   unwatchActiveSession(): Promise<void>;
@@ -519,6 +527,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     isStale,
     pendingUI,
     pluginHooks,
+    domObserver,
   } = deps;
   const { transport, windowsLoopback, nativeStringify } = bridge;
 
@@ -529,7 +538,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   let lastHadUserMenu = false;
   let ensureThrottleTimer: ReturnType<typeof setTimeout> | null = null;
   let thinkingCheckTimer: ReturnType<typeof setTimeout> | null = null;
-  const legacyZombieTimers: Array<ReturnType<typeof setTimeout>> = [];
 
   let nativeTabClick: ((event: Event) => void) | null = null;
   let sidebarResetClick: ((event: Event) => void) | null = null;
@@ -667,7 +675,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.sessionSidebarRelease ??= acquireSidebarCollapseBound();
     state.sessionContainer = container;
     state.sessionRelease = contain(container, 'sessions');
-    const element = document.createElement('div');
+    const element = markSelfManaged(document.createElement('div'));
     element.className = 'ekd-session-host';
     container.append(element);
     state.sessionHostElement = element;
@@ -765,7 +773,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
         } else if (seg && officialBtn) {
           if (state.officialPluginsSeg !== seg || !state.officialPluginsTabBtn?.isConnected) {
             clearOfficialPluginsTab(false);
-            const btn = officialBtn.cloneNode(false) as HTMLElement;
+            const btn = markSelfManaged(officialBtn.cloneNode(false) as HTMLElement);
             btn.classList.remove('is-on');
             btn.removeAttribute('disabled');
             btn.dataset.ekdPluginsTab = 'true';
@@ -880,22 +888,22 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
 
   // --- Settings tab injection & activation ---------------------------------
   function attachSettingsObserver(dialog: Element | null): void {
-    state.settingsObserver?.disconnect();
+    state.settingsObserver?.();
     state.settingsObserver = null;
     if (!dialog || state.removed) return;
-    state.settingsObserver = new MutationObserver(records => {
+    state.settingsObserver = domObserver.observe({
+      target: dialog,
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
+    }, records => {
       const relevant = records.some(record => {
         const target = record.target;
         if (!(target instanceof Element)) return true;
         return !target.closest('[data-ekd-official-section], .ekd-settings-mount, [data-ekd-settings-tab], [data-ekd-plugins-tab]');
       });
       if (relevant) ensure();
-    });
-    state.settingsObserver.observe(dialog, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
     });
   }
   function hasCacheSettingsSlot(): boolean {
@@ -924,7 +932,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   function detachSettings(): void {
     state.officialPluginsTabPending = false;
-    state.settingsObserver?.disconnect();
+    state.settingsObserver?.();
     state.settingsObserver = null;
     unmountAllOfficialSections();
     for (const button of state.settingsTabs.values()) button.remove();
@@ -957,7 +965,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.settingsActiveTab = resolvedKind;
     markSettingsActive();
     state.settingsRelease = contain(state.settingsBody, 'settings');
-    const element = document.createElement('div');
+    const element = markSelfManaged(document.createElement('div'));
     element.className = 'ekd-settings-mount';
     if (resolvedKind === 'cache') {
       element.dataset.ekdSettingsSlotTarget = 'cache';
@@ -1084,7 +1092,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.settingsTabs.clear();
     const archived = module.findOfficialSettingsTab(document, 'archived');
     const makeTab = (kind: string, label: string, paintFn: (button: Element) => void) => {
-      const button = nativeTab.cloneNode(true) as HTMLElement;
+      const button = markSelfManaged(nativeTab.cloneNode(true) as HTMLElement);
       button.classList.remove('on');
       button.setAttribute('aria-selected', 'false');
       button.dataset.ekdSettingsTab = '';
@@ -1191,7 +1199,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     popover.style.top = `${Math.round(Math.max(12, top))}px`;
   }
   function appendUpdateAction(node: Element, text: string, className: string, onClick: () => void): HTMLButtonElement {
-    const button = document.createElement('button');
+    const button = markSelfManaged(document.createElement('button'));
     button.type = 'button';
     button.className = className;
     button.textContent = text;
@@ -1215,11 +1223,11 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       const bullet = /^[-*•]\s+(.+)$/.exec(line);
       if (bullet) {
         if (!list) {
-          list = document.createElement('ul');
+          list = markSelfManaged(document.createElement('ul'));
           list.className = 'ekd-upd-list';
           container.append(list);
         }
-        const li = document.createElement('li');
+        const li = markSelfManaged(document.createElement('li'));
         li.textContent = bullet[1] ?? '';
         list.append(li);
         continue;
@@ -1227,13 +1235,13 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       list = null;
       const heading = /^#{1,4}\s+(.+)$/.exec(line);
       if (heading) {
-        const h = document.createElement('h5');
+        const h = markSelfManaged(document.createElement('h5'));
         h.className = 'ekd-upd-h';
         h.textContent = heading[1] ?? '';
         container.append(h);
         continue;
       }
-      const p = document.createElement('p');
+      const p = markSelfManaged(document.createElement('p'));
       p.className = 'ekd-upd-p';
       p.textContent = line;
       container.append(p);
@@ -1271,18 +1279,18 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.updatePainted = painted;
     popover.replaceChildren();
     if (!status) return;
-    const head = document.createElement('div');
+    const head = markSelfManaged(document.createElement('div'));
     head.className = 'ekd-upd-head';
-    const title = document.createElement('strong');
+    const title = markSelfManaged(document.createElement('strong'));
     title.className = 'ekd-upd-title';
     title.textContent = status.state === 'available'
       ? `发现新版本 v${status.latestVersion || ''}`
       : `KimiCode+ ${updatePillLabel(status)}`;
     painted.title = title;
-    const meta = document.createElement('span');
+    const meta = markSelfManaged(document.createElement('span'));
     meta.className = 'ekd-upd-meta';
     meta.textContent = status.currentVersion ? `KimiCode+ · 当前 v${status.currentVersion}` : 'KimiCode+';
-    const close = document.createElement('button');
+    const close = markSelfManaged(document.createElement('button'));
     close.type = 'button';
     close.className = 'ekd-upd-close';
     close.setAttribute('aria-label', '关闭更新提示');
@@ -1292,50 +1300,50 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       event.stopPropagation();
       closeUpdatePopover();
     });
-    const heading = document.createElement('div');
+    const heading = markSelfManaged(document.createElement('div'));
     heading.className = 'ekd-upd-heading';
     heading.append(title, meta);
     head.append(heading, close);
 
-    const body = document.createElement('div');
+    const body = markSelfManaged(document.createElement('div'));
     body.className = 'ekd-upd-body';
     const message = status.error || status.note || status.cannotApplyReason || '';
     if (status.state === 'downloading') {
       const percent = updatePercent(status);
-      const bar = document.createElement('div');
+      const bar = markSelfManaged(document.createElement('div'));
       bar.className = 'ekd-upd-bar';
-      const fill = document.createElement('span');
+      const fill = markSelfManaged(document.createElement('span'));
       fill.style.width = `${percent}%`;
       bar.append(fill);
       body.append(bar);
-      const progress = document.createElement('p');
+      const progress = markSelfManaged(document.createElement('p'));
       progress.className = 'ekd-upd-message';
       progress.textContent = `正在下载更新… ${percent}%`;
       body.append(progress);
       painted.fill = fill;
       painted.progress = progress;
     } else if (message) {
-      const note = document.createElement('p');
+      const note = markSelfManaged(document.createElement('p'));
       note.className = 'ekd-upd-message';
       note.textContent = message;
       body.append(note);
     }
     if (status.releaseNotes) {
-      const notes = document.createElement('div');
+      const notes = markSelfManaged(document.createElement('div'));
       notes.className = 'ekd-upd-notes';
-      const notesTitle = document.createElement('h4');
+      const notesTitle = markSelfManaged(document.createElement('h4'));
       notesTitle.className = 'ekd-upd-notes-title';
       notesTitle.textContent = '更新内容';
-      const notesBody = document.createElement('div');
+      const notesBody = markSelfManaged(document.createElement('div'));
       notesBody.className = 'ekd-upd-notes-body';
       appendReleaseNotes(notesBody, status.releaseNotes);
       notes.append(notesTitle, notesBody);
       body.append(notes);
     }
 
-    const foot = document.createElement('div');
+    const foot = markSelfManaged(document.createElement('div'));
     foot.className = 'ekd-upd-foot';
-    const links = document.createElement('div');
+    const links = markSelfManaged(document.createElement('div'));
     links.className = 'ekd-upd-links';
     const releaseUrl = typeof status.releaseUrl === 'string' ? status.releaseUrl : '';
     if (/^https:\/\//i.test(releaseUrl)) {
@@ -1347,7 +1355,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       closeUpdatePopover();
       void openSettings('kimicode-plus').catch(() => {});
     });
-    const actions = document.createElement('div');
+    const actions = markSelfManaged(document.createElement('div'));
     actions.className = 'ekd-upd-actions';
     if (status.state === 'available' && status.latestVersion) {
       const versionToDismiss = status.latestVersion;
@@ -1366,7 +1374,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
           .then(next => { if (next && typeof next === 'object') applyUpdateStatus(next); })
           .catch((error: any) => {
             applyButton.disabled = false;
-            const text = document.createElement('p');
+            const text = markSelfManaged(document.createElement('p'));
             text.className = 'ekd-upd-message is-error';
             text.textContent = error?.message || '更新启动失败';
             body.append(text);
@@ -1380,7 +1388,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   function openUpdatePopover(): void {
     if (state.updatePopover || !state.updatePill || state.removed) return;
-    const popover = document.createElement('div');
+    const popover = markSelfManaged(document.createElement('div'));
     popover.className = 'ekd-upd-pop';
     popover.dataset.ekdUpdatePopover = 'true';
     popover.setAttribute('role', 'dialog');
@@ -1430,7 +1438,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     if (state.updatePill?.parentElement === tail && digest === state.updatePillDigest) return;
     state.updatePillDigest = digest;
     if (!state.updatePill) {
-      const pill = document.createElement('button');
+      const pill = markSelfManaged(document.createElement('button'));
       pill.type = 'button';
       pill.className = 'upd-pill';
       pill.dataset.ekdUpdatePill = 'true';
@@ -1451,10 +1459,10 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       ? `KimiCode+ v${status.latestVersion || ''} 可用，点击查看更新`
       : label;
     pill.replaceChildren();
-    const icon = document.createElement('span');
+    const icon = markSelfManaged(document.createElement('span'));
     icon.className = 'upd-pill-icon-wrap';
     icon.innerHTML = UPDATE_ICON;
-    const text = document.createElement('span');
+    const text = markSelfManaged(document.createElement('span'));
     text.className = 'upd-pill-text';
     text.textContent = label;
     pill.append(icon, text);
@@ -1493,7 +1501,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       let items: Array<{ id: string; title?: string; cwd?: string }> | null = null;
       let loadError = '';
       let retryTimer: ReturnType<typeof setTimeout> | undefined;
-      const dialog = document.createElement('dialog');
+      const dialog = markSelfManaged(document.createElement('dialog'));
       dialog.className = 'ekd-session-picker';
       dialog.innerHTML = '<div class="ekd-picker-head"><div><strong>会话并排</strong><p>选择一个已有会话，与当前会话并排在主聊天区。</p></div><button type="button" class="ekd-picker-close" aria-label="关闭"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="ekd-picker-search"><span>搜索</span><input type="search" placeholder="搜索会话标题" /></label><div class="ekd-picker-list"></div><p class="ekd-picker-foot">最多 3 个同屏。关闭窗格不会结束会话。</p>';
       const list = dialog.querySelector('.ekd-picker-list') as HTMLDivElement;
@@ -1530,13 +1538,13 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
         const sessions = items?.filter(session => !query || (session.title || session.id).toLowerCase().includes(query)) || [];
         list.replaceChildren();
         if (!sessions.length) {
-          const empty = document.createElement('p');
+          const empty = markSelfManaged(document.createElement('p'));
           empty.className = 'ekd-picker-empty';
           empty.setAttribute('role', 'status');
           empty.textContent = loadError || (items === null ? '正在读取会话…' : '没有可添加的已有会话。');
           list.append(empty);
           if (loadError || items?.length === 0) {
-            const retry = document.createElement('button');
+            const retry = markSelfManaged(document.createElement('button'));
             retry.type = 'button';
             retry.textContent = '刷新会话';
             retry.addEventListener('click', () => {
@@ -1550,11 +1558,11 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
           return;
         }
         for (const session of sessions) {
-          const button = document.createElement('button');
+          const button = markSelfManaged(document.createElement('button'));
           button.type = 'button';
           button.dataset.sessionId = session.id;
-          const titleEl = document.createElement('strong'); titleEl.textContent = session.title || session.id.slice(0, 8);
-          const detail = document.createElement('small'); detail.textContent = session.cwd || session.id;
+          const titleEl = markSelfManaged(document.createElement('strong')); titleEl.textContent = session.title || session.id.slice(0, 8);
+          const detail = markSelfManaged(document.createElement('small')); detail.textContent = session.cwd || session.id;
           button.append(titleEl, detail);
           button.addEventListener('click', () => finish(session.id));
           list.append(button);
@@ -1593,7 +1601,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
 
   // --- Style injection & entry mount manager -------------------------------
-  const nativeStyle = document.createElement('style');
+  const nativeStyle = markSelfManaged(document.createElement('style'));
   nativeStyle.textContent = NATIVE_RENDERER_STYLES;
   document.head.append(nativeStyle);
   if (!state.removed && !isStale()) {
@@ -1754,7 +1762,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     if (!footer || !column) return null;
     let anchor = column.querySelector('[data-ekdp-sidebar-anchor]') as HTMLDivElement | null;
     if (!anchor) {
-      anchor = document.createElement('div');
+      anchor = markSelfManaged(document.createElement('div'));
       anchor.dataset.ekdpSidebarAnchor = '';
       anchor.className = 'ekdp-sidebar-anchor';
       column.insertBefore(anchor, footer);
@@ -1770,7 +1778,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     if (!document.body) return null;
     let layer = document.querySelector('#ekdp-floating-layer') as HTMLDivElement | null;
     if (!layer) {
-      layer = document.createElement('div');
+      layer = markSelfManaged(document.createElement('div'));
       layer.id = 'ekdp-floating-layer';
       layer.className = 'ekdp-floating-layer';
       layer.setAttribute('data-ekdp-floating-layer', 'true');
@@ -1898,27 +1906,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     scheduleContractReport([...evaluation.probes, composerStyleProbe(composer)], firstEvaluation || Boolean(module.findSettingsDialogParts(document)));
   }
 
-  function reclaimLegacyZombie(): void {
-    if (state.removed || isStale() || !publishedUI) return;
-    const current = window.__ekdNativeUI;
-    if (!current || current === publishedUI || current === pendingUI) return;
-    window.__ekdNativeUI = publishedUI;
-    if (typeof current.remove === 'function') {
-      void Promise.resolve()
-        .then(() => current.remove())
-        .catch(() => {})
-        .finally(() => {
-          if (!state.removed && !isStale()) {
-            if (publishedUI && window.__ekdNativeUI !== publishedUI) window.__ekdNativeUI = publishedUI;
-            const publishedPlugins = pluginHooks.getPublishedPlugins();
-            if (publishedPlugins && window.__ekdPlugins !== publishedPlugins) window.__ekdPlugins = publishedPlugins;
-            const publishedBrowserNav = pluginHooks.getPublishedBrowserNav();
-            if (publishedBrowserNav && window.__ekdPluginBrowserNavigated !== publishedBrowserNav) window.__ekdPluginBrowserNavigated = publishedBrowserNav;
-            queueMicrotask(() => { if (!state.removed && !isStale()) ensure(); });
-          }
-        });
-    }
-  }
   const ENSURE_THROTTLE_MS = 120;
   function scheduleEnsureFrame(): void {
     if (state.ensureFrame !== null) return;
@@ -1934,8 +1921,8 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   function ensure(urgent = false): void {
     if (state.removed || isStale()) {
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
+      state.observer?.();
+      state.settingsObserver?.();
       return;
     }
     const hasUserMenu = Boolean(document.querySelector('.user-menu'));
@@ -1981,30 +1968,13 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   function runEnsure(): void {
     if (state.removed || isStale()) {
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
+      state.observer?.();
+      state.settingsObserver?.();
       return;
     }
     lastEnsureAt = Date.now();
     lastHadUserMenu = Boolean(document.querySelector('.user-menu'));
-    reclaimLegacyZombie();
-    state.observer?.disconnect();
-    state.settingsObserver?.disconnect();
-    try {
-      syncNativeEntries();
-    } finally {
-      if (!state.removed && !isStale()) {
-        state.observer?.observe(document.body, { childList: true, subtree: true });
-        if (state.settingsDialog?.isConnected && state.settingsObserver) {
-          state.settingsObserver.observe(state.settingsDialog, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['style', 'hidden', 'aria-selected', 'class'],
-          });
-        }
-      }
-    }
+    syncNativeEntries();
   }
 
   function syncActiveSessionWatch(targetId: string): Promise<void> {
@@ -2084,10 +2054,9 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
         clearTimeout(thinkingCheckTimer);
         thinkingCheckTimer = null;
       }
-      while (legacyZombieTimers.length > 0) clearTimeout(legacyZombieTimers.pop());
       window.removeEventListener('ekd:settings-slot-fallback-ready', syncSettingsFallback);
-      state.observer?.disconnect();
-      state.settingsObserver?.disconnect();
+      state.observer?.();
+      state.settingsObserver?.();
       state.settingsObserver = null;
       state.unsubscribeSession?.();
       state.unsubscribeConfig?.();
@@ -2165,8 +2134,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     ensure,
     scheduleThinkingCheck,
     runEnsure,
-    reclaimLegacyZombie,
-    legacyZombieTimers,
     publishNativeUI,
     syncActiveSessionWatch,
     unwatchActiveSession,
