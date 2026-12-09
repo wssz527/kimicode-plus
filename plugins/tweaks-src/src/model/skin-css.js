@@ -242,7 +242,7 @@ html[data-ekdp-composer-effect="snow"] :where(.composer-card,.composer,[data-ekd
 .ekdp-cfx-flake.is-mid{box-shadow:0 0 2.5px var(--ekdp-snow-halo,transparent);}
 .ekdp-cfx-flake.is-near{box-shadow:0 0 4.5px var(--ekdp-snow-halo,transparent);}
 [data-ekdp-composer-fx="snow"][data-paused="1"] .ekdp-cfx-flake{animation-play-state:paused;}
-html:not([data-ekdp-window-active="1"]) .ekdp-cfx-flake{animation-play-state:paused!important;}
+html[data-ekdp-motion-frozen="1"] .ekdp-cfx-flake{animation-play-state:paused!important;}
 @keyframes ekdp-cfx-drift{0%{transform:translate3d(var(--cfx-sway-a,0),-6px,0)}33%{transform:translate3d(var(--cfx-sway-b,0),36px,0)}67%{transform:translate3d(var(--cfx-drift,0),74px,0)}100%{transform:translate3d(0,112px,0)}}
 @media(prefers-reduced-motion:reduce){.ekdp-cfx-flake{animation:none!important;display:none;}}`;
 }

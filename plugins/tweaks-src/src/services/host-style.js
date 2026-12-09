@@ -385,13 +385,21 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
     if (node && node.textContent !== mountedCss) node.textContent = mountedCss;
     if (observerTarget !== doc.head) {
       headObserver?.();
-      observerTarget = doc.head;
+      headObserver = null;
+      observerTarget = null;
       // The style node deliberately carries no data-ekdp-managed marker: the
       // host bus drops records whose changed nodes are all managed, which
       // would silence exactly the external-removal event this guard heals.
-      headObserver = observeHostDom({ target: doc.head, childList: true }, () => {
+      // Record the target only after a successful subscription: a failed attempt
+      // (bus briefly unavailable) stays retryable on the next ensureMounted call
+      // and never registers twice.
+      const dispose = observeHostDom({ target: doc.head, childList: true }, () => {
         if (!isStyleMounted() || !isStyleTrailing(docProvider())) ensureMounted();
       });
+      if (dispose) {
+        headObserver = dispose;
+        observerTarget = doc.head;
+      }
     }
     return node;
   }

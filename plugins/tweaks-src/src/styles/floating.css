@@ -1,7 +1,9 @@
 .ekdp-skin-floating{position:fixed;inset:0;pointer-events:none;font-family:var(--ekdp-font-ui,system-ui,-apple-system,sans-serif)}
 .ekdp-skin-floating [hidden]{display:none!important}
-html:not([data-ekdp-window-active="1"]) :is(.ekdp-skin-particles,.ekdp-skin-ambient-overlay,.ekdp-skin-sticker){animation-play-state:paused!important}
-html:not([data-ekdp-window-active="1"]) .ekdp-skin-ambient-overlay{visibility:hidden}
+/* Single freeze semantics: data-ekdp-motion-frozen pauses every ambient
+   animation. Static layers (overlay/sticker) stay rendered with zero cost;
+   particle layers are additionally hidden by JS (setLayerPaused). */
+html[data-ekdp-motion-frozen="1"] :is(.ekdp-skin-particles,.ekdp-skin-ambient-overlay,.ekdp-skin-sticker){animation-play-state:paused!important}
 .ekdp-skin-particles,.ekdp-skin-ambient-overlay{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1;contain:strict;isolation:isolate}
 .ekdp-skin-particle{position:absolute;top:-18px;pointer-events:none;will-change:transform;opacity:var(--ekdp-p-opacity,.45);animation:var(--ekdp-p-dur,14s) linear var(--ekdp-p-delay,0s) infinite}
 .ekdp-skin-particles[data-paused="1"] .ekdp-skin-particle{animation-play-state:paused}

@@ -461,12 +461,18 @@ export async function activateTweaks(ctx) {
   }
 
   function updateWindowActivity() {
-    const active = shouldAnimate(getDoc) && !prefersReducedMotion() && !lowPower;
+    // data-ekdp-window-active means "visible and focused" only. Animation
+    // freezing (hidden/blur/reduced-motion/low-power) is data-ekdp-motion-frozen,
+    // so static layers like scanlines/aurora keep rendering while frozen.
+    const active = shouldAnimate(getDoc);
+    const frozen = !active || prefersReducedMotion() || lowPower;
     const root = getDoc()?.documentElement;
     if (active) root?.setAttribute?.("data-ekdp-window-active", "1");
     else root?.removeAttribute?.("data-ekdp-window-active");
+    if (frozen) root?.setAttribute?.("data-ekdp-motion-frozen", "1");
+    else root?.removeAttribute?.("data-ekdp-motion-frozen");
     if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower });
-    if (!active) {
+    if (frozen) {
       if (anchorTimer) { clearTimeout(anchorTimer); anchorTimer = null; }
       return;
     }
@@ -696,6 +702,7 @@ export async function activateTweaks(ctx) {
     getDoc()?.defaultView?.removeEventListener?.("focus", updateWindowActivity);
     getDoc()?.defaultView?.removeEventListener?.("blur", updateWindowActivity);
     getDoc()?.documentElement?.removeAttribute?.("data-ekdp-window-active");
+    getDoc()?.documentElement?.removeAttribute?.("data-ekdp-motion-frozen");
     clearSkinHotVars(getDoc());
     clearSemanticAnchors(getDoc());
     syncSkinRootAttributes(getDoc(), { active: false, composerEffect: "none" });

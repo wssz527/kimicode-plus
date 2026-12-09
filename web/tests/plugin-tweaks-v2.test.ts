@@ -667,6 +667,7 @@ test("P2-09: filters unrelated storage events, coalesces bursts, and defers host
   assert.equal(bus.subscriptions.length, 1, "only the style head subscription exists");
   assert.equal(bus.subscriptions[0]!.options.target, doc.head);
   assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), "1", "hidden document freezes animations");
 
   // Unrelated storage events must be completely ignored
   assert.equal(tweaks.isRelevantStorageEvent({ key: "unrelated-key" }), false);
@@ -693,6 +694,7 @@ test("P2-09: filters unrelated storage events, coalesces bursts, and defers host
   doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
   assert.equal(rectCalls, 0, "sidebar header measurement stays in the host service");
   assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "visible focused document unfreezes animations");
 
   // Dispose cleans up everything with zero residue
   instance.dispose();
@@ -1282,9 +1284,11 @@ test("M8: official defaults, explicit snow, visibility focus, reset and dispose 
   doc.defaultView.dispatchEvent(new Event("blur"));
   assert.equal(snow.hidden, true, "blur pauses snow via standard document.hasFocus()");
   assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null, "blur removes the window-active flag");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), "1", "blur freezes ambient animations");
   doc.focused = true;
   doc.defaultView.dispatchEvent(new Event("focus"));
   assert.equal(snow.hidden, false, "refocus resumes snow");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "refocus unfreezes animations");
   doc.hidden = true;
   doc.visibilityState = "hidden";
   doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
@@ -1302,6 +1306,7 @@ test("M8: official defaults, explicit snow, visibility focus, reset and dispose 
   assert.equal(doc.querySelector("[data-ekdp-composer-fx]"), null, "dispose removes snow and all effect attributes");
   assert.equal(doc.documentElement.getAttribute(tweaks.COMPOSER_EFFECT_ATTR), null);
   assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null, "dispose removes the window-activity attribute");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "dispose removes the motion-frozen attribute");
   assert.equal(bus.subscriptions.length > 0 && bus.subscriptions.every((item) => item.disposed), true, "dispose releases every host bus subscription");
   assert.equal(frames.length, 0, "no rAF frame stays scheduled after dispose");
   assert.equal(states.at(-1)?.skinId, "official", "dispose broadcasts the same official skin-state primitive");
@@ -1309,7 +1314,7 @@ test("M8: official defaults, explicit snow, visibility focus, reset and dispose 
 });
 
 test("M8 P2-2: missing host services stay retryable and surface explicit diagnostics", async (t) => {
-  const { doc } = installTestEnv(t);
+  const { doc, bus } = installTestEnv(t);
   // Drop the shared bus entirely: a missing service must not break mounting and must be diagnosable.
   Reflect.deleteProperty(globalThis, observerBusKey);
   const storage = new Map<string, unknown>([["sidebarTidy", true]]);
@@ -1339,6 +1344,19 @@ test("M8 P2-2: missing host services stay retryable and surface explicit diagnos
   const owners = installSidebarTidyStub(t);
   doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
   assert.ok(owners.has("tweaks"), "owner registers once the service becomes available");
+
+  // Head guard retry: once the bus returns, the style subscription registers on
+  // the next CSS change and never duplicates across repeated syncs.
+  Object.defineProperty(globalThis, observerBusKey, { configurable: true, value: bus });
+  const liveHeadSubs = () => bus.subscriptions.filter((item) => item.options.target === doc.head && !item.disposed);
+  storage.set("bodyFontScale", "120");
+  globalThis.dispatchEvent(new Event("storage"));
+  await setImmediate();
+  assert.equal(liveHeadSubs().length, 1, "head guard retries its subscription after the bus returns");
+  storage.set("bodyFontScale", "110");
+  globalThis.dispatchEvent(new Event("storage"));
+  await setImmediate();
+  assert.equal(liveHeadSubs().length, 1, "repeated syncs never duplicate the head subscription");
 
   storage.set("sidebarTidy", false);
   globalThis.dispatchEvent(new Event("storage"));
@@ -1389,7 +1407,8 @@ test("M8 P2-4: battery low-power gates animations until charging resumes", async
   await runtime.updatePreferences({ composerEffect: "snow" });
   await setImmediate();
 
-  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1", "full battery keeps animations active");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1", "full battery keeps the window active");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "full battery keeps animations unfrozen");
   const snow = doc.querySelector('[data-ekdp-composer-fx="snow"]') as FakeElement;
   assert.ok(snow);
   assert.equal(snow.hidden, false);
@@ -1398,12 +1417,13 @@ test("M8 P2-4: battery low-power gates animations until charging resumes", async
   battery.charging = false;
   battery.dispatch("levelchange");
   battery.dispatch("chargingchange");
-  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null, "a <=20% discharging battery removes the active flag");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1", "low power does not deactivate a visible focused window");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), "1", "a <=20% discharging battery freezes animations");
   assert.equal(snow.hidden, true, "low power pauses and hides the snow layer");
 
   battery.charging = true;
   battery.dispatch("chargingchange");
-  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1", "plugging in restores animations");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "plugging in unfreezes animations");
   assert.equal(snow.hidden, false);
 
   instance.dispose();
@@ -1411,10 +1431,10 @@ test("M8 P2-4: battery low-power gates animations until charging resumes", async
   assert.equal(batteryListeners.get("chargingchange")?.size ?? 0, 0);
 });
 
-test("M8 R2: scanlines and aurora ambient overlays stay visible, including under reduced motion", async (t) => {
+test("M8 R2: scanlines and aurora overlays render while frozen, animations gate separately", async (t) => {
   const { doc } = installTestEnv(t, { withObserver: true });
-  // Reduced motion active from the start: floating.css styles a static aurora,
-  // so the overlay branches must still render instead of staying hidden.
+  // Reduced motion active from the start: static ambient layers must render
+  // (frozen), not be hidden by any visibility/display rule.
   const originalMatchMedia = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
   Object.defineProperty(globalThis, "matchMedia", {
     configurable: true,
@@ -1457,10 +1477,30 @@ test("M8 R2: scanlines and aurora ambient overlays stay visible, including under
   doc.body.append(floatHost);
   const cleanupFloat = floatingRender!(floatHost);
   const overlay = floatHost.querySelector(".ekdp-skin-ambient-overlay") as FakeElement;
-  assert.ok(overlay, "ambient overlay exists for non-particle effects");
-  assert.equal(overlay.getAttribute("data-effect"), "scanlines");
-  assert.equal(overlay.hidden, false, "scanlines overlay stays visible (cyber-terminal regression guard)");
+  const particles = floatHost.querySelector('[data-ekdp-skin-particles="1"]') as FakeElement;
+  assert.ok(overlay && particles, "ambient layers exist");
 
+  // Render/playback split: reduced motion freezes animations but never deactivates
+  // the window, and the frozen overlay must not match any hiding rule.
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1", "reduced motion does not deactivate a visible focused window");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), "1", "reduced motion freezes ambient animations");
+  assert.equal(overlay.getAttribute("data-effect"), "scanlines");
+  assert.equal(overlay.hidden, false, "scanlines overlay renders for cyber-terminal");
+  assert.equal(particles.hidden, true, "particle layers keep their hide-when-frozen behavior");
+  const floatingCssText = (floatHost.querySelector("style")?.textContent || "").trim();
+  assert.ok(floatingCssText.includes(".ekdp-skin-ambient-overlay"), "floating stylesheet is readable from the mounted layer");
+  assert.doesNotMatch(floatingCssText, /visibility\s*:/, "no CSS rule may hide the static ambient overlay");
+  assert.ok(floatingCssText.includes('html[data-ekdp-motion-frozen="1"] :is(.ekdp-skin-particles,.ekdp-skin-ambient-overlay,.ekdp-skin-sticker){animation-play-state:paused!important}'), "the single freeze rule pauses animations without hiding layers");
+
+  // Blur: animations stop, static overlay still renders.
+  doc.focused = false;
+  doc.defaultView.dispatchEvent(new Event("blur"));
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), "1");
+  assert.equal(overlay.hidden, false, "static overlay is not hidden while blurred");
+  assert.equal(particles.hidden, true);
+
+  // Aurora via the real save flow keeps the same guarantees.
   const dream = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "dream-glass")!;
   const auroraSkin = tweaks.cloneSkin(dream);
   auroraSkin.id = "aurora-test";
@@ -1470,10 +1510,18 @@ test("M8 R2: scanlines and aurora ambient overlays stay visible, including under
   auroraSkin.ambient = { effect: "aurora-glow", intensity: 60 };
   await (instance.runtime as unknown as { saveCustomSkin: (skin: SkinPack) => Promise<SkinPack> }).saveCustomSkin(auroraSkin);
   assert.equal(overlay.getAttribute("data-effect"), "aurora-glow");
-  assert.equal(overlay.hidden, false, "aurora-glow overlay stays visible under reduced motion");
+  assert.equal(overlay.hidden, false, "aurora-glow overlay renders while frozen");
+
+  // Refocus (still reduced motion): window active again, animations stay frozen.
+  doc.focused = true;
+  doc.defaultView.dispatchEvent(new Event("focus"));
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), "1");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), "1", "reduced motion keeps animations frozen after refocus");
+  assert.equal(overlay.hidden, false);
 
   cleanupFloat?.();
   instance.dispose();
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "dispose clears the freeze flag");
 });
 
 test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, renders studio panel, resets via command, follows panel resize, and disposes cleanly", async (t) => {
