@@ -91,7 +91,7 @@ flowchart LR
 | 1. 固定原生子域所有权 | [desktop 文件表](../internal/desktop/AGENTS.md) 覆盖 117 个受跟踪文件中除 59 个 `_test.go` 文件外的全部 58 个文件。先缩小 `NativeService` 内部边界，保留 `NativeService` 对外动作、Go 类型和进程生命周期 |
 | 2. 提取纯逻辑与 I/O 边界 | 先分离协议值、版本和路径校验，再按垂直边界提取 KAP 传输和 Host UI 校验。保留连接 epoch、watch generation、事件游标、bootstrap 的公开入口、附着锁和平台 build tags |
 | 3. 提取带状态的子系统 | 官方配置与账号一并核对写入锁，自动化一并迁移状态、事务与重启恢复；迁移期间走一个兼容入口，禁止双写。规划和定时经接口继续接入控制面 |
-| 4. 清退独立工作台 | 以 [web 生产链外清单](../web/AGENTS.md) 为依据，先将生产行为断言移至 Host UI、真实插件或核心。再收束旧 `vite.config.ts`、`index.html`、工作台页面及 `web/dist` 构建。保留生产 CSS、公共静态资源、活跃的 `AppShell.tsx` 导出及路由工具，逐符号核对 |
+| 4. 清退独立工作台 | 旧 `vite.config.ts`、`index.html`、`App`/`AppShell`/`routes`、工作台页面及 `web/dist` 构建已删除，生产行为断言移至 Host UI 与真实插件源树。现役入口为 [`src/host/index.ts`](../web/src/host/index.ts) 的 `installNativeRenderer` 与 [`host-entry.tsx`](../web/src/host-entry.tsx) 的 `mountSurface`，`PageError` 位于 [`components/Surfaces.tsx`](../web/src/components/Surfaces.tsx)。生产 CSS、公共静态资源与三条前端构建保留，逐符号核对 |
 | 5. 拆出旧 API 与迁移支线 | `internal/bridge` 已脱离控制面，先核对其测试、文档和可能的外部调用。`desktop.Mock` 的 `/enhance/v1/adapter`、`browserstore`、`workspace` 和 `chat` 兼容路由仍注册。按客户端、API 和持久化数据逐项建立退役证据。`chat` 的规划服务与现役 scheduler、KCT/Monitor 的启用门禁须独立保留至各自兼容窗口结束 |
 
 实际清退要对照 `internal/server/server.go` 的 [旧适配器装配](../internal/server/server.go#L123)、[历史 API](../internal/server/server.go#L294)、[规划装配](../internal/server/server.go#L383) 和 [迁移门禁](../internal/server/server.go#L235)。清理完成的标准包括三条前端产物保持可用、原生宿主入口及插件生命周期回归通过、历史安装和本地存储可按保留条例正常读取。涵盖 macOS 和 Windows 的行为须分别验收。
@@ -120,6 +120,6 @@ flowchart LR
 | `src/ui`、`src/styles` | 视图、输入、挂载与释放，使用 SDK/UIKit 的主题和宿主能力；测试 DOM 生命周期、错误反馈与不同宿主布局 |
 | 构建入口与共享工具 | 入口只装配并导出清单需要的激活、设置或 frame 契约。稳定共享工具优先沉淀到公开 SDK/UIKit，其余纯工具作为编译期依赖内联，按插件独立测试 |
 
-将源树、测试和工具与运行时包隔离，沿用 Monitor 的源树、补丁与构建产物分离方式。用可复现构建生成一个 `renderer.js` 或 `frame.js`，有 `settings.js` 的包为其生成独立单文件。通过真实 loader 测试 Blob URL 导入、声明资源、生命周期、清单能力及签名 ZIP 一致性。运行期禁止相对导入、动态分块、跨插件代码依赖和源文件混入发行包。许可证和归档中既有运行资源继续纳入摘要。[Monitor 构建入口](../plugins/monitor-src/build/bundle.mjs) · [插件 Blob loader](../web/src/plugin-runtime/loader.ts) · [插件目录维护指南](../plugins/AGENTS.md)
+将源树、测试和工具与运行时包隔离，沿用 Monitor 的源树、补丁与构建产物分离方式。用可复现构建生成一个 `renderer.js` 或 `frame.js`，有 `settings.js` 的包为其生成独立单文件。通过真实 loader 测试 Blob URL 导入、声明资源、生命周期、清单能力及签名 ZIP 一致性。运行期禁止相对导入、动态分块、跨插件代码依赖和源文件混入发行包。许可证和归档中既有运行资源继续纳入摘要。[Monitor 构建入口](../plugins/build/monitor.mjs) · [插件 Blob loader](../web/src/plugin-runtime/loader.ts) · [插件目录维护指南](../plugins/AGENTS.md)
 
 [插件审计积压](PLUGIN_AUDIT_BACKLOG.md)记录各包的风险、演进次序、验收条件和发布边界。[20 个官方插件目录指南](PLUGIN_AUDIT_BACKLOG.md#20-个官方插件全景)、[Monitor 源树](../plugins/monitor-src/AGENTS.md)及[示例插件](../plugins/example-hello/AGENTS.md)等共 30 份子级 `plugins/*/AGENTS.md`（20 个官方发行目录 + 9 份独立 `*-src` 源树指南 + `example-hello`），可查实际入口、模块责任、验证命令、权限、生命周期与兼容约束。

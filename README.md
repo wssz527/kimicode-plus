@@ -197,14 +197,13 @@ sh scripts/crossbuild.sh
 # 全量单测、静态检查与前端构建
 go test ./cmd/... ./internal/... ./plugins/... -count=1
 go vet ./cmd/... ./internal/... ./plugins/...
-(cd web && npm run typecheck && npm test && npm run build && npm run build:host)
+(cd web && npm run typecheck && npm test && npm run build:renderer && npm run build:host && npm run build:sdk)
 python3 scripts/test_package.py
 python3 scripts/test_sync_cnb_release.py
 python3 scripts/acceptance.py --binary ./dist/enhanced-kimi
 
 # 本地开发模式
 go run ./cmd/enhanced-kimi --data-dir ./work/development --port 43125
-(cd web && npm run dev)
 ```
 
 </details>
