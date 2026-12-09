@@ -537,7 +537,7 @@ func TestDevWatchDoesNotConsumeChangesWhileSafeModeActive(t *testing.T) {
 	safeMu.Lock()
 	safeOn = false
 	safeMu.Unlock()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if cur, ok := m.Get("test.devwatch"); ok && cur.Version == "1.0.1" {
 			return

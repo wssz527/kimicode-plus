@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -121,10 +122,24 @@ class Core:
             if self.connection is not None:
                 self.connection.close()
 
+def remove_tree_with_retry(path):
+    for attempt in range(15):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if attempt == 14:
+                shutil.rmtree(path, ignore_errors=True)
+                return
+            time.sleep(0.2)
+
 def run(binary):
     Path('work').mkdir(exist_ok=True)
     results = []
-    with tempfile.TemporaryDirectory(prefix='acceptance-', dir='work') as folder:
+    folder = tempfile.mkdtemp(prefix='acceptance-', dir='work')
+    try:
         core = Core(binary, folder)
         try:
             health = core.request('/health')
@@ -152,6 +167,7 @@ def run(binary):
             core.request('/gateways', headers={'Authorization': 'Bearer ' + pair['sessionToken']}, expected=404)
             results.append('pairing / Host / Origin enforcement and retired workbench routes answer 404')
             second = subprocess.run(core_command(binary, folder), capture_output=True, text=True,
+                                    encoding='utf-8', errors='replace',
                                     timeout=10, env=core_environment(folder))
             second_output = second.stderr + second.stdout
             assert second.returncode != 0, second_output
@@ -200,6 +216,8 @@ def run(binary):
             results.append('compaction runs on the native scheduler and workspace policies persist')
         finally:
             core.stop()
+    finally:
+        remove_tree_with_retry(folder)
     for text in results:
         print('PASS ' + text)
     print(json.dumps({'passed': len(results), 'failed': 0, 'binary': binary.name}, ensure_ascii=False))
