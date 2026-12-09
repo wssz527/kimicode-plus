@@ -37,9 +37,10 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:               "kimicode-plus.monitor",
 		Name:             "Monitor",
-		Version:          "1.1.7",
+		Version:          "1.1.8",
 		APIVersion:       1,
 		Description:      "在左侧栏底部常驻显示 5 小时/每周额度、每日用量和外部余额。",
+		MinCoreVersion:   "0.2.23",
 		HostVersions:     []string{"1.*"},
 		Capabilities:     []string{"metrics:read", "ui:sidebar", "ui:settings", "storage"},
 		Category:         "core",
@@ -255,10 +256,10 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.tweaks",
 		Name:           "外观与皮肤",
-		Version:        "2.0.2",
+		Version:        "2.0.3",
 		APIVersion:     2,
 		Description:    "一键切换内置轻量配色模板与高度自定义主题款式，支持一图自动取色生皮、壁纸毛玻璃、字体与宽屏微调、受检自定义 CSS 及皮肤包导入导出，停用立即还原官方原样。",
-		MinCoreVersion: "0.2.15",
+		MinCoreVersion: "0.2.23",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:settings", "ui:entry", "ui:right-panel", "ui:floating", "sessions:read", "storage", "storage:blob", "commands"},
 		Category:       "appearance",
@@ -450,6 +451,15 @@ var v0220Wave2To4HistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.worktree":    {"1.0.1", "688cb95221d8f466aa61a0ac34a642b2e36ecec0e047c0e1bfcd524bdfd15d73"},
 }
 
+// v0222UpdateHistoricDigests pins plugin builds superseded by the v0.2.23-era
+// official plugin updates. Tweaks 2.0.3 (M8 final tip 37adc69) and Monitor
+// 1.1.8 (M9 merged at 0673757) both move the sidebar tidy layer onto the host
+// shared buses and require the matching core release.
+var v0222UpdateHistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.monitor": {"1.1.7", "19a7bdec12f2867ea750aa72b51e2f1dcd84ecffbee8c59622633816f97814d8"},
+	"kimicode-plus.tweaks":  {"2.0.2", "1fe33e5d5c5a34ce1ed72a1561ecdcad9cbc139bab667b3d9f2bf791234033c8"},
+}
+
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.accounts":     "8a05626d621a01960011a99647ed6fedc6d56896d335eea16683c4e1fa91ece9",
@@ -461,7 +471,7 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.kct":          "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611",
 	"kimicode-plus.ledger":       "b438abb2427c78933a8348706f8bbdc9521c32e3ca8fc1257d247ce801942b5d",
 	"kimicode-plus.model-config": "c74889ff7b247ba68616f59df72819568740b22857ec5cb607c79ead76c0a779",
-	"kimicode-plus.monitor":      "19a7bdec12f2867ea750aa72b51e2f1dcd84ecffbee8c59622633816f97814d8",
+	"kimicode-plus.monitor":      "2be6f07ea12556ac48856b1023aa2ddf3744d905727ae3224c3fc860faa06ebc",
 	"kimicode-plus.notifier":     "d20a6102b14b0228ce584dedcdb25a22bc6b446a697a5b4ba65052e5bc53cf50",
 	"kimicode-plus.pass":         "82538c8b3f7edc54b0c474e64a2de2bb2921dfb4217d704a31bb5ebcad3a8899",
 	"kimicode-plus.pet":          "755b061c43fb0914af610790e904f0d6fd9b68e881ad9e576087242c65e58c8d",
@@ -470,8 +480,11 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.relay":        "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1",
 	"kimicode-plus.scheduler":    "8864757ccf134e5994fa857b12086564faef8a047825ffbcb2c09a2481c19fcc",
 	"kimicode-plus.snippets":     "2fd283600912efbdd2c1707a0efdb12614638d6762e77822ea900f4c445a20a0",
-	"kimicode-plus.tweaks":       "1fe33e5d5c5a34ce1ed72a1561ecdcad9cbc139bab667b3d9f2bf791234033c8",
-	"kimicode-plus.worktree":     "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
+	// Tweaks 2.0.3 = M8 R5 终稿发行字节（37adc69，合入 main acc3084 时 rebase 为
+	// f3e41d1，minCoreVersion 0.2.23）；31e0653 的 ac21ac18…、17e022f 的
+	// e19b90e3… 与 43ff3c5 的 140c4db0… 均为返工前过渡字节，不随发布。
+	"kimicode-plus.tweaks":   "18aa2758dfba518ff18e81bfe34c74c3c96cda689ee4cda76d90dde62a92e9e6",
+	"kimicode-plus.worktree": "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
 }
 
 // OfficialDigestSets returns the build-time allowlist of official plugin
@@ -500,6 +513,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0220Wave2To4HistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		if previous, ok := v0222UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0216UpdateHistoricDigests[id]; ok {
@@ -535,14 +551,16 @@ func OfficialDigests() (map[string]string, error) {
 	return out, nil
 }
 
-// skippedPluginDir excludes the hello template, standalone source trees and
-// dot directories from packaged releases.
+// skippedPluginDir excludes the hello template, the shared build
+// implementation, standalone source trees and dot directories from packaged
+// releases.
 func skippedPluginDir(name string) bool {
-	return strings.HasPrefix(name, ".") || name == "example-hello" || strings.HasSuffix(name, "-src")
+	return strings.HasPrefix(name, ".") || name == "example-hello" || name == "build" || strings.HasSuffix(name, "-src")
 }
 
 // LoadDiskPlugins scans dir for official plugin directories (a directory that
-// contains a plugin.json). The template and build-source directories are skipped.
+// contains a plugin.json). The template, the shared build implementation and
+// the build-source directories are skipped.
 // Every entry in a plugin directory must be a regular file or directory.
 func LoadDiskPlugins(dir string) (map[string]map[string][]byte, error) {
 	return loadDiskPlugins(dir, nil)

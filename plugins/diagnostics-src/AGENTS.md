@@ -6,7 +6,7 @@
 | --- | --- |
 | 对应插件 ID、版本 | `kimicode-plus.diagnostics` · `1.0.3` |
 | 构建入口与目标产物 | `src/entry/frame.js` → `../diagnostics/frame.js`（单文件非压缩 ESM，sandbox `srcdoc` 装载） |
-| 构建脚本 | `build/bundle.mjs`（复用 `web/node_modules/esbuild/lib/main.js`，原子写 + `--check` 逐字节核对） |
+| 构建脚本 | `build/bundle.mjs` 兼容入口；由 `plugins/build/config.mjs` 声明目标，共享构建器复用 `web/node_modules/esbuild/lib/main.js`，原子写 + `--check` 逐字节核对 |
 
 ## 模块分层
 

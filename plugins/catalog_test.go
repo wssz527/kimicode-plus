@@ -64,6 +64,7 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 		{"kimicode-plus.kct", "1.0.11", "74899409f9094f6d1391bc702373d06c10042c0c5d528be58618e3bbbf994180"},
 		{"kimicode-plus.monitor", "1.1.5", "e19f58467d22e42034ad562ff74bba2417e917c668ab640a996d4cbedec504ac"},
 		{"kimicode-plus.monitor", "1.1.6", "5997c0e6c149b78aab75e1d55ec500abae08a989801bb0318385b3264972833c"},
+		{"kimicode-plus.monitor", "1.1.7", "19a7bdec12f2867ea750aa72b51e2f1dcd84ecffbee8c59622633816f97814d8"},
 		{"kimicode-plus.notifier", "1.1.2", "bd216015d4aebe128cc8adbf2d47b1cb2b70ee0d4458fce154a247dd2647c01d"},
 		{"kimicode-plus.pass", "1.0.2", "312f2cad273dda5270eadcd7f76db6c0dd5bb3ac5ecc542f038fba49988b7bd3"},
 		{"kimicode-plus.pet", "1.0.5", "705be00109e8c03f560962ac9d156812b38a34969a58cf777bffcaa0fd209d93"},
@@ -71,6 +72,7 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 		{"kimicode-plus.tweaks", "1.0.2", "fa74dbbbc184166a40b1407e89e7dd875eebdfd2ac2ff621ba24a46cd7bd9705"},
 		{"kimicode-plus.tweaks", "1.0.3", "bcf13bca7680d6632c349222950655df90d6c5fe81ca67fbd43703275648899e"},
 		{"kimicode-plus.tweaks", "2.0.0", "480ba457d474dcbf429feddfc2f091420f69b21f778a29d805734a7763ccb3ac"},
+		{"kimicode-plus.tweaks", "2.0.2", "1fe33e5d5c5a34ce1ed72a1561ecdcad9cbc139bab667b3d9f2bf791234033c8"},
 		{"kimicode-plus.worktree", "1.0.1", "688cb95221d8f466aa61a0ac34a642b2e36ecec0e047c0e1bfcd524bdfd15d73"},
 	} {
 		if got := sets[tt.id][tt.version]; !slices.Contains(got, tt.digest) {
@@ -81,7 +83,7 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 
 func TestLoadDiskPluginsSkipsStandaloneSourceTrees(t *testing.T) {
 	root := t.TempDir()
-	for _, name := range []string{"future", "future-src", "another-src", ".hidden", "example-hello"} {
+	for _, name := range []string{"future", "future-src", "another-src", ".hidden", "example-hello", "build"} {
 		dir := filepath.Join(root, name)
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)

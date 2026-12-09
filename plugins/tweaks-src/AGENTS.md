@@ -31,7 +31,7 @@
 | `src/ui/floating-layer.js` | 背景壁纸容器、有界纯 CSS 粒子动效层（零 `<canvas>`）、8 粒子独立落雪、立绘挂件与可折叠快捷换肤钮（事件驱动跟随面板，无全子树观察器） |
 | `src/styles/{density,typography,preview,studio,floating}.css` | 局部作用域样式表 |
 | `src/entry/renderer.js` | 打包入口，导出 `activate`、`renderSettings` 及全部纯规则辅助函数 |
-| `build/bundle.mjs` | 复用 `web/node_modules/esbuild` 原子输出自包含 `plugins/tweaks/renderer.js` 并支持 `--check` 逐字节校验 |
+| `build/bundle.mjs` | 兼容入口；复用 `plugins/build/` 的共享 esbuild 构建，原子输出自包含 `plugins/tweaks/renderer.js` 并支持 `--check` 逐字节校验 |
 
 ## 运行契约与不变量
 
