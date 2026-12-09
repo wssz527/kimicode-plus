@@ -411,6 +411,10 @@ func ResolveHostUIAssets(dataDir, coreVersion string, keys map[string]ed25519.Pu
 	if strings.TrimSpace(dataDir) == "" {
 		return resolveEmbeddedHostUIAssets("")
 	}
+	return resolveHostUIAssets(dataDir, coreVersion, keys)
+}
+
+func resolveHostUIAssets(dataDir, coreVersion string, keys map[string]ed25519.PublicKey) (HostUIAssets, error) {
 	dataRoot, realDir, _, err := openPinnedHostUIDataRoot(dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -685,8 +689,6 @@ func hostUIFallbackContext(parent context.Context) (context.Context, context.Can
 // back and resetting signed external host-ui bundles from the plugins-latest channel.
 type HostUIManager struct {
 	dataDir           string
-	pinnedRealDir     string
-	pinnedInfo        os.FileInfo
 	coreVersion       string
 	releaseTag        string
 	sources           []string
@@ -719,17 +721,18 @@ func (m *HostUIManager) SetReattachError(err error) {
 	m.mu.Unlock()
 }
 
-func (m *HostUIManager) pinDataDirLocked() {
-	if m.dataDir == "" || m.pinnedRealDir != "" {
+// pinDataDir registers the data directory's real path and file identity in the
+// process-wide pin at construction time, so any later swap of the directory or
+// an ancestor is rejected by every subsequent openPinnedHostUIDataRoot call.
+func (m *HostUIManager) pinDataDir() {
+	if m.dataDir == "" {
 		return
 	}
-	root, real, info, err := openPinnedHostUIDataRoot(m.dataDir)
+	root, _, _, err := openPinnedHostUIDataRoot(m.dataDir)
 	if err != nil {
 		return
 	}
 	root.Close()
-	m.pinnedRealDir = real
-	m.pinnedInfo = info
 }
 
 func NewHostUIManager(cfg HostUIOptions) *HostUIManager {
@@ -741,7 +744,7 @@ func NewHostUIManager(cfg HostUIOptions) *HostUIManager {
 		onApplyReattach:   cfg.OnApplyReattach,
 		onApplied:         cfg.OnApplied,
 	}
-	m.pinDataDirLocked()
+	m.pinDataDir()
 	if m.releaseTag == "" {
 		m.releaseTag = hostUIDefaultReleaseTag
 	}
@@ -822,18 +825,7 @@ func (m *HostUIManager) resolveCurrentAssets() (HostUIAssets, error) {
 	if m.dataDir == "" {
 		return resolveEmbeddedHostUIAssets("")
 	}
-	dataRoot, realDir, _, err := openPinnedHostUIDataRoot(m.dataDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return resolveEmbeddedHostUIAssets("")
-		}
-		return resolveEmbeddedHostUIAssets(err.Error() + "，已回退内嵌版本")
-	}
-	defer dataRoot.Close()
-	lock := hostUIDirMutex(realDir)
-	lock.Lock()
-	defer lock.Unlock()
-	return m.resolveHostUIAssetsLocked()
+	return resolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
 }
 
 func (m *HostUIManager) Status() HostUIStatus {
@@ -987,8 +979,12 @@ func (m *HostUIManager) withHostUIDirLock(fn func() error) error {
 	return fn()
 }
 
+// resolveHostUIAssetsLocked resolves without taking the per-directory mutex;
+// callers must already hold it. The data dir is re-pinned through the
+// process-wide pin map, which rejects any path or identity change since the
+// first open.
 func (m *HostUIManager) resolveHostUIAssetsLocked() (HostUIAssets, error) {
-	dataRoot, realDir, info, err := openPinnedHostUIDataRoot(m.dataDir)
+	dataRoot, _, _, err := openPinnedHostUIDataRoot(m.dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return resolveEmbeddedHostUIAssets("")
@@ -996,12 +992,6 @@ func (m *HostUIManager) resolveHostUIAssetsLocked() (HostUIAssets, error) {
 		return resolveEmbeddedHostUIAssets(err.Error() + "，已回退内嵌版本")
 	}
 	defer dataRoot.Close()
-	if m.pinnedRealDir == "" {
-		m.pinnedRealDir = realDir
-		m.pinnedInfo = info
-	} else if realDir != m.pinnedRealDir || m.pinnedInfo != nil && !os.SameFile(m.pinnedInfo, info) {
-		return resolveEmbeddedHostUIAssets("数据目录或祖先路径被重定向，已回退内嵌版本")
-	}
 	return resolveHostUIAssetsFromRoot(dataRoot, m.coreVersion, m.keys)
 }
 
@@ -1287,19 +1277,11 @@ func extractVerifiedHostUIZip(archive []byte, expectedDigest string) (map[string
 }
 
 func (m *HostUIManager) openSafeHostUIRootLocked(create bool) (*os.Root, error) {
-	dataRoot, real, curInfo, err := openPinnedHostUIDataRoot(m.dataDir)
+	dataRoot, _, _, err := openPinnedHostUIDataRoot(m.dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("拒绝操作 host-ui：%w", err)
 	}
 	defer dataRoot.Close()
-	if m.pinnedRealDir != "" {
-		if real != m.pinnedRealDir || (m.pinnedInfo != nil && !os.SameFile(m.pinnedInfo, curInfo)) {
-			return nil, errors.New("数据目录或祖先路径被重定向，拒绝操作 host-ui")
-		}
-	} else {
-		m.pinnedRealDir = real
-		m.pinnedInfo = curInfo
-	}
 	if hst, err := dataRoot.Lstat("host-ui"); err != nil {
 		if os.IsNotExist(err) {
 			if !create {

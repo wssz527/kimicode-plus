@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,12 +20,6 @@ const (
 	DefaultPluginReleaseTag = "plugins-latest"
 	PluginManifestAssetName = webassets.PluginManifestAssetName
 	maxPluginManifestBytes  = webassets.MaxPluginManifestBytes
-)
-
-var (
-	sha256HexPattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	archiveZipPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$`)
-	coreSemverPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 )
 
 type SignedPluginManifest = webassets.SignedPluginManifest
@@ -135,10 +128,7 @@ func ParseOfficialPrivateKey(encoded string) (ed25519.PrivateKey, error) {
 }
 
 func manifestSigningMessage(rawManifest []byte) []byte {
-	msg := make([]byte, len(PluginManifestDomain)+len(rawManifest))
-	copy(msg, PluginManifestDomain)
-	copy(msg[len(PluginManifestDomain):], rawManifest)
-	return msg
+	return webassets.ManifestSigningMessage(rawManifest)
 }
 
 // SignPluginCatalog validates and signs an OfficialPluginCatalog with Ed25519.
@@ -218,19 +208,19 @@ func validateCatalog(catalog OfficialPluginCatalog) error {
 		if entry.APIVersion < 1 {
 			return fmt.Errorf("插件 %s apiVersion 无效", entry.ID)
 		}
-		if !archiveZipPattern.MatchString(entry.Archive) || strings.Contains(entry.Archive, "..") {
+		if !webassets.IsValidArchiveName(entry.Archive) {
 			return fmt.Errorf("插件 %s 压缩包文件名无效：%s", entry.ID, entry.Archive)
 		}
 		if entry.ArchiveBytes <= 0 || entry.ArchiveBytes > zipLimit {
 			return fmt.Errorf("插件 %s 压缩包大小超出限制", entry.ID)
 		}
-		if !sha256HexPattern.MatchString(entry.ArchiveSHA256) {
+		if !webassets.IsSHA256(entry.ArchiveSHA256) {
 			return fmt.Errorf("插件 %s 压缩包校验值无效", entry.ID)
 		}
-		if _, err := hex.DecodeString(entry.ContentDigest); err != nil || !sha256HexPattern.MatchString(entry.ContentDigest) {
+		if !webassets.IsSHA256(entry.ContentDigest) {
 			return fmt.Errorf("插件 %s 内容摘要无效", entry.ID)
 		}
-		if entry.MinCoreVersion != "" && !coreSemverPattern.MatchString(entry.MinCoreVersion) {
+		if entry.MinCoreVersion != "" && !webassets.IsValidCoreVersion(entry.MinCoreVersion) {
 			return fmt.Errorf("插件 %s 最低核心版本格式无效：%s", entry.ID, entry.MinCoreVersion)
 		}
 		if _, err := ParseCapabilities(entry.Capabilities); err != nil {
@@ -287,10 +277,6 @@ func validateHostUIEntry(hostUI *OfficialHostUIEntry) error {
 		}
 	}
 	return nil
-}
-
-func parseCoreSemver(value string) (webassets.CoreSemver, bool) {
-	return webassets.ParseCoreSemver(value)
 }
 
 func compareCoreSemver(left, right string) (int, bool) {

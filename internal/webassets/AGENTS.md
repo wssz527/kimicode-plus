@@ -10,7 +10,7 @@
 
 ## 共享纯原语
 
-- `VerifySignedPluginManifest` / `VerifyHostUIEntry`：冻结 `kimicode-plus.plugins-manifest.v1` 格式、`kimicode-plus-plugins-manifest-v1\n` 签名域、原始 manifest 字节和 Ed25519 信任键校验。
+- `VerifySignedPluginManifest` / `VerifyHostUIEntry`：冻结 `kimicode-plus.plugins-manifest.v1` 格式、`kimicode-plus-plugins-manifest-v1\n` 签名域、原始 manifest 字节和 Ed25519 信任键校验；`ManifestSigningMessage` 是签名与验证共用的唯一消息构造，禁止在消费方重拼字节。
 - `CompareCoreSemver` / `IsValidCoreVersion` / `IsValidHostUIVersion`：统一核心与 Host UI 的 SemVer 2.0 比较、预发布顺序和严格版本语法。
 - `ContentDigest` / `SHA256`：统一按相对路径、长度和字节计算目录摘要；调用方负责自己的运行时文件过滤。
 - `ValidateHostUIEntry` / `ExtractHostUIArchive`：统一 Host UI 元数据、归档大小、路径、符号链接、重复项、必需文件和整包摘要校验。

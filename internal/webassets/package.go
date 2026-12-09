@@ -168,8 +168,6 @@ type Semver struct {
 	pre     []string
 }
 
-type CoreSemver = Semver
-
 func ParseCoreSemver(value string) (Semver, bool) {
 	parts := coreSemverPattern.FindStringSubmatch(strings.TrimSpace(value))
 	if parts == nil {
@@ -185,6 +183,17 @@ func ParseCoreSemver(value string) (Semver, bool) {
 		}
 	}
 	return v, true
+}
+
+// ManifestSigningMessage returns the exact bytes Ed25519 signs and verifies for
+// a signed plugin manifest: the frozen domain separator followed by the raw
+// manifest bytes. Signers and verifiers must both use this helper so the
+// message construction can never drift apart.
+func ManifestSigningMessage(rawManifest []byte) []byte {
+	msg := make([]byte, len(PluginManifestDomain)+len(rawManifest))
+	copy(msg, PluginManifestDomain)
+	copy(msg[len(PluginManifestDomain):], rawManifest)
+	return msg
 }
 
 func VerifySignedPluginManifest(raw []byte, keys map[string]ed25519.PublicKey) ([]byte, error) {
@@ -216,10 +225,7 @@ func VerifySignedPluginManifest(raw []byte, keys map[string]ed25519.PublicKey) (
 	if len(env.Manifest) == 0 {
 		return nil, errors.New("插件更新清单缺少内容")
 	}
-	msg := make([]byte, len(PluginManifestDomain)+len(env.Manifest))
-	copy(msg, PluginManifestDomain)
-	copy(msg[len(PluginManifestDomain):], env.Manifest)
-	if !ed25519.Verify(pub, msg, sig) {
+	if !ed25519.Verify(pub, ManifestSigningMessage(env.Manifest), sig) {
 		return nil, errors.New("插件更新清单签名校验失败，已拒绝")
 	}
 	return env.Manifest, nil
