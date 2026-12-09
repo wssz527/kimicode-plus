@@ -4875,21 +4875,10 @@ async function installNativeRenderer(options) {
         effectiveTheme: eff === 'dark' || eff === 'light' ? eff : '',
       };
     };
-    const skinBgValue = (value) => {
-      const color = value.trim();
-      if (/^#[0-9a-fA-F]{6}$/.test(color)) return color;
-      const rgb = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})(?:\s*[,/]\s*(\d*\.?\d+%?))?\s*\)$/i.exec(color);
-      if (!rgb) return '';
-      const channels = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
-      if (channels.some(channel => channel > 255)) return '';
-      if (rgb[4] && Number.parseFloat(rgb[4]) > (rgb[4].endsWith('%') ? 100 : 1)) return '';
-      const hex = channels.map(channel => channel.toString(16).padStart(2, '0')).join('');
-      return '#' + hex;
-    };
     const buildSnapshot = () => {
       const mirror = readSkinMirror();
       const theme = mirror.effectiveTheme || readTheme();
-      return { theme, skinCss: mirror.skinCss, skinBg: skinBgValue(mirror.skinBg) };
+      return { theme, skinCss: mirror.skinCss, skinBg: mirror.skinBg };
     };
     let previous = buildSnapshot();
     let stopped = false;
