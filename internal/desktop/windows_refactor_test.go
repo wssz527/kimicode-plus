@@ -150,6 +150,7 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 		child := base
 		child.PID, child.ParentProcessID = 101, 100
 		child.CommandLine = `"` + exe + `"`
+		base.CommandLine = `"` + exe + `" --remote-debugging-port=9222`
 		matches, err := SelectWindowsMainProcesses(sid, []WindowsProcessInfo{base, child}, exe, "")
 		if err != nil || len(matches) != 1 || matches[0].PID != 100 {
 			t.Fatalf("child process was not filtered by ParentProcessId: matches=%+v err=%v", matches, err)
@@ -234,6 +235,15 @@ func TestWindowsRefactorThirteenDefects(t *testing.T) {
 	})
 
 	t.Run("09_restore_never_overwrites_shortcut_repointed_elsewhere", func(t *testing.T) {
+		root := t.TempDir()
+		t.Setenv("SystemRoot", root)
+		wscript := filepath.Join(root, "System32", "wscript.exe")
+		if err := os.MkdirAll(filepath.Dir(wscript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(wscript, []byte("host"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		dir := t.TempDir()
 		dataDir := filepath.Join(dir, "data")
 		lnk := filepath.Join(dir, "Kimi Code.lnk")

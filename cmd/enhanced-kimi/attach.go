@@ -99,7 +99,7 @@ func runAttach(args []string) error {
 		if config.KimiHome == "" {
 			config.KimiHome = effectiveCommandKimiHome(config.KimiHome, config.Profile, config.AllowDailyInstance)
 			if config.KimiHome == "" {
-				return errors.New("无法确定 Kimi Code 数据目录，请显式指定 --kimi-home")
+				return errors.New("无法确定 Kimi Code 数据目录：日常实例请加 --allow-daily-instance，隔离实例请指定 --host-profile 与 --kimi-home")
 			}
 		}
 		installed, err := installLaunchAgent(config)

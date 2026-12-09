@@ -389,6 +389,17 @@ func (f *fakeShortcutBackend) RetargetShortcut(lnkPath, targetPath, arguments, w
 }
 
 func TestWindowsShortcutBackupRetargetRollbackAndRestore(t *testing.T) {
+	// wscript.exe is resolved dynamically now; any host (including macOS CI)
+	// can run this test by provisioning a fake Windows root.
+	root := t.TempDir()
+	t.Setenv("SystemRoot", root)
+	wscript := filepath.Join(root, "System32", "wscript.exe")
+	if err := os.MkdirAll(filepath.Dir(wscript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wscript, []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	dataDir := filepath.Join(dir, "ekd-data")
 	startLnk := filepath.Join(dir, "StartMenu", "Kimi Code.lnk")

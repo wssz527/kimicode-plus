@@ -183,6 +183,13 @@ func cleanWindowsPath(p string) string {
 	if p == "" {
 		return ""
 	}
+	// A path that is already absolute in the host's own syntax (POSIX form,
+	// no drive or backslash) must round-trip unchanged: rewriting separators
+	// would corrupt it into a relative Windows-shaped string. A leading
+	// double slash is the forward-slash UNC form and stays on the Windows path.
+	if filepath.IsAbs(p) && !strings.HasPrefix(p, "//") && !strings.ContainsAny(p, `:\`) {
+		return filepath.Clean(p)
+	}
 	p = strings.ReplaceAll(p, "/", `\`)
 	root := ""
 	rest := p
@@ -190,18 +197,28 @@ func cleanWindowsPath(p string) string {
 		if p == `\\` {
 			return p
 		}
+		// UNC form: keep exactly \\server\share as the root so the remainder
+		// is cleaned like any relative part; consuming the whole remainder
+		// here would duplicate it into the result.
 		root = `\\`
 		rest = strings.TrimLeft(p[2:], `\`)
-		if slash := strings.IndexByte(rest, '\\'); slash >= 0 {
-			root += rest[:slash] + `\` + rest[slash+1:]
-			rest = rest[slash+1:]
-			if slash := strings.IndexByte(rest, '\\'); slash >= 0 {
-				root += rest[:slash] + `\`
-				rest = rest[slash+1:]
-			}
-		} else {
+		if slash := strings.IndexByte(rest, '\\'); slash < 0 {
 			root += rest
 			rest = ""
+		} else {
+			server := rest[:slash]
+			rest = rest[slash+1:]
+			share := rest
+			if shareEnd := strings.IndexByte(rest, '\\'); shareEnd >= 0 {
+				share = rest[:shareEnd]
+				rest = rest[shareEnd+1:]
+			} else {
+				rest = ""
+			}
+			root += server + `\` + share
+			if rest != "" {
+				root += `\`
+			}
 		}
 	} else if len(p) >= 2 && p[1] == ':' {
 		root, rest = p[:2]+`\`, p[2:]
@@ -366,17 +383,26 @@ var windowsFinalPathNative = func(string) (string, error) {
 }
 
 func windowsFinalPath(candidate string) (string, error) {
-	if runtime.GOOS != "windows" {
-		return "", errors.New("Windows 最终路径仅在 Windows 上可用")
-	}
 	return windowsFinalPathNative(candidate)
 }
 
 var windowsAttachHealthyInstanceAliveDefault = func(context.Context, int, int, string) bool { return false }
 
+// windowsCanonicalIdentity resolves a path to the filesystem's own name for the
+// same file when possible; ok reports whether Windows could resolve it.
+func windowsCanonicalIdentity(candidate string) (string, bool) {
+	final, err := windowsFinalPath(candidate)
+	if err != nil || strings.TrimSpace(final) == "" {
+		return candidate, false
+	}
+	return cleanWindowsPath(final), true
+}
+
 // WindowsPathEqual compares logical paths first, then asks Windows for their
 // final filesystem identities. The final lookup handles 8.3 names, junctions,
 // Scoop shims and UNC aliases without treating unrelated directories as equal.
+// A one-sided resolution still compares against the other path's logical form:
+// the side that failed to resolve may simply not exist (yet).
 func WindowsPathEqual(a, b string) bool {
 	a, b = windowsExpandEnvironment(a), windowsExpandEnvironment(b)
 	if a == "" || b == "" {
@@ -386,9 +412,17 @@ func WindowsPathEqual(a, b string) bool {
 	if strings.EqualFold(a, b) {
 		return true
 	}
-	finalA, errA := windowsFinalPath(a)
-	finalB, errB := windowsFinalPath(b)
-	return errA == nil && errB == nil && strings.EqualFold(finalA, finalB)
+	canonicalA, okA := windowsCanonicalIdentity(a)
+	canonicalB, okB := windowsCanonicalIdentity(b)
+	switch {
+	case okA && okB:
+		return strings.EqualFold(canonicalA, canonicalB)
+	case okA:
+		return strings.EqualFold(canonicalA, b)
+	case okB:
+		return strings.EqualFold(a, canonicalB)
+	}
+	return false
 }
 
 type WindowsExecutableDiscovery struct {

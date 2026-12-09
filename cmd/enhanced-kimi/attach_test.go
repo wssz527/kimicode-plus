@@ -86,12 +86,18 @@ func TestAttachInstallValidatesBeforeWriting(t *testing.T) {
 	}
 	t.Cleanup(func() { installLaunchAgent = previous })
 	err := runAttach([]string{"--install"})
-	if err == nil || !strings.Contains(err.Error(), "--data-dir") {
+	// data-dir now defaults like `launch` does, so a bare install fails on the
+	// missing daily-instance consent (an isolated install needs profile+home).
+	if err == nil || !strings.Contains(err.Error(), "--allow-daily-instance") {
 		t.Fatalf("failure does not name the missing input: %v", err)
 	}
 	if installs != 0 {
 		t.Fatalf("install wrote an agent before validating its arguments: %d installs", installs)
 	}
+	if err = runAttach([]string{"--install", "--allow-daily-instance"}); err != nil || installs != 1 {
+		t.Fatalf("daily install with default data dir and home failed: installs=%d, error=%v", installs, err)
+	}
+	installs = 0
 	if err = runAttach([]string{"--install", "--data-dir", t.TempDir(), "--host-profile", t.TempDir(), "--kimi-home", t.TempDir()}); err != nil || installs != 1 {
 		t.Fatalf("install without fixed credentials failed: installs=%d, error=%v", installs, err)
 	}
