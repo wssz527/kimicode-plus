@@ -14,6 +14,8 @@
  * what keeps a disabled plugin from leaving an observer behind.
  */
 
+import { markSelfManaged } from '../host/dom-observer.js';
+
 import type { Cleanup, MainAreaDefinition, MainAreaHandle } from "./context.js";
 import {
   findRightPanelContainers,
@@ -115,7 +117,7 @@ function setLabel(document: Document, element: Element, title: string): void {
   const icon = element.querySelector("svg");
   element.textContent = "";
   if (icon) element.append(icon);
-  const span = document.createElement("span");
+  const span = markSelfManaged(document.createElement("span"));
   span.className = "sit-name";
   span.textContent = title;
   element.append(span);
@@ -131,7 +133,7 @@ function setIcon(element: Element, icon: string | undefined): void {
   svg.setAttribute("stroke-width", "1.6");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
-  const path = element.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "path");
+  const path = markSelfManaged(element.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "path"));
   path.setAttribute("d", icon);
   svg.replaceChildren(path);
 }
@@ -141,7 +143,7 @@ function removeShortcuts(element: Element): void {
 }
 
 function prepareClonedButton(template: Element): HTMLElement {
-  const button = template.cloneNode(true) as HTMLElement;
+  const button = markSelfManaged(template.cloneNode(true) as HTMLElement);
   button.removeAttribute("disabled");
   button.removeAttribute("aria-disabled");
   button.removeAttribute("aria-current");
@@ -373,22 +375,22 @@ export function mountMainAreaSurface(options: MainAreaMountOptions): MainAreaHan
   const hostWindow = options.window ?? null;
   const mode = definition?.mode === "page" ? "page" : "split";
 
-  const row = document.createElement("div");
+  const row = markSelfManaged(document.createElement("div"));
   row.className = "ekdp-main-split";
   row.dataset.ekdpPlugin = pluginId;
   row.dataset.ekdpMode = mode;
 
-  const native = document.createElement("div");
+  const native = markSelfManaged(document.createElement("div"));
   native.className = "ekdp-main-native";
 
-  const splitter = document.createElement("div");
+  const splitter = markSelfManaged(document.createElement("div"));
   splitter.className = "ekdp-main-splitter";
   splitter.setAttribute("role", "separator");
   splitter.setAttribute("aria-orientation", "vertical");
   splitter.setAttribute("aria-label", "调整同屏宽度");
   splitter.tabIndex = 0;
 
-  const pane = document.createElement("div");
+  const pane = markSelfManaged(document.createElement("div"));
   pane.className = "ekdp-main-pane";
   pane.dataset.ekdpPlugin = pluginId;
 

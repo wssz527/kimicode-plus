@@ -4,7 +4,7 @@ import {
   loadHostModule,
 } from './bridge-client.js';
 import { createPluginHost, type PluginHostController } from './plugin-host.js';
-import { installSharedDOMObserver } from './dom-observer.js';
+import { installSharedDOMObserver, markSelfManaged } from './dom-observer.js';
 import { installSidebarTidyService } from './sidebar-tidy.js';
 import {
   classifyBodyMutations,
@@ -303,12 +303,18 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     const sameSnapshot = (left: ReturnType<typeof buildSnapshot> | null, right: ReturnType<typeof buildSnapshot>) => Boolean(
       left && left.theme === right.theme && left.skinCss === right.skinCss && left.skinBg === right.skinBg,
     );
+    // Dispatch stays synchronous (slots/settings remount on the same tick);
+    // ordering is enforced by the stamps: only the latest sequence advances
+    // `previous` or schedules a retry, and bootstrap rejects any payload whose
+    // (epoch, seq) is older than what it already applied.
     const send = (next: ReturnType<typeof buildSnapshot>) => {
       lastSent = next;
       const seq = ++requestSeq;
-      const payload = next.skinCss
-        ? { theme: next.theme, skinCss: next.skinCss, skinBg: next.skinBg }
-        : { theme: next.theme };
+      const payload: Record<string, unknown> = { theme: next.theme, themeEpoch: mySeq, themeSeq: seq };
+      if (next.skinCss) {
+        payload.skinCss = next.skinCss;
+        payload.skinBg = next.skinBg;
+      }
       void request('host.themeChanged', payload).then(() => {
         if (!stopped && seq === requestSeq) previous = next;
       }).catch(() => {
@@ -353,7 +359,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   if (options.surface === 'plugin') {
     document.title = options.hud ? 'KimiCode+ 迷你监视条' : 'KimiCode+ 增强插件';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
-    state.popoutRoot = document.createElement('div');
+    state.popoutRoot = markSelfManaged(document.createElement('div'));
     state.popoutRoot.style.cssText = 'height:100vh;min-height:0;overflow:hidden';
     if (options.hud) state.popoutRoot.dataset.ekdpHud = 'true';
     document.body.replaceChildren(state.popoutRoot);
@@ -361,7 +367,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   } else if (options.surface === 'settings') {
     document.title = 'KimiCode+ 设置';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
-    const element = document.createElement('div');
+    const element = markSelfManaged(document.createElement('div'));
     element.style.cssText = 'height:100vh;min-height:0';
     document.body.replaceChildren(element);
     const host = makeHost(() => { void transport.request('window.close'); });
@@ -522,5 +528,5 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   slotEngine.setListeners({ pluginRefresh });
   document.addEventListener('visibilitychange', pluginRefresh);
   window.addEventListener('focus', pluginRefresh);
-  return { status: 'installed', surface: 'host', domRevision: 1 };
+  return { status: 'installed', surface: 'host', domRevision: 1, themeEpoch: mySeq };
 }

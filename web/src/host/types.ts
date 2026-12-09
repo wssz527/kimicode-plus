@@ -110,6 +110,7 @@ export interface RendererInstallResult {
   status: 'installed' | 'removed';
   surface: string;
   domRevision?: number;
+  themeEpoch?: number;
 }
 
 export interface BridgeRequestOptions {

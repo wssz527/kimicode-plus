@@ -5528,7 +5528,13 @@ test("main renderer broadcasts effective theme changes and remounts settings slo
     root.removeAttribute("data-color-scheme");
     root.classList.add("theme-light");
     themeObserver.emit([{ type: "attributes", target: root, attributeName: "class" }]);
-    assert.deepEqual(broadcasts, [{ theme: "dark" }, { theme: "light" }]);
+    // Theme pushes now carry themeEpoch/themeSeq ordering stamps alongside the
+    // effective theme; the stamps must advance monotonically per install.
+    assert.deepEqual(broadcasts.map(item => {
+      const { themeEpoch: _epoch, themeSeq: _seq, ...rest } = item as Record<string, unknown>;
+      return rest;
+    }), [{ theme: "dark" }, { theme: "light" }]);
+    assert.deepEqual(broadcasts.map(item => (item as { themeSeq?: number }).themeSeq), [1, 2]);
 
     await harness.pluginsBridge().sync();
     await new Promise(resolve => setTimeout(resolve, 25));

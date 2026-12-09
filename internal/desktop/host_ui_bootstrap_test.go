@@ -1,11 +1,14 @@
 package desktop
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 const hostUIBootstrapProbe = `
@@ -16,6 +19,7 @@ const path = require('node:path');
 const source = fs.readFileSync(path.resolve(process.argv[2]), 'utf8');
 process.versions.electron = '99.0.0';
 let nextId = 800;
+let themeReadDelayMs = 0;
 let electron;
 
 function fakeContents(url) {
@@ -25,12 +29,18 @@ function fakeContents(url) {
     skinVars: {},
     executeJavaScript(expression) {
       if (page.destroyed) return Promise.reject(new Error('destroyed'));
-      if (expression.includes('HUD_TEST_RENDERER')) return Promise.resolve({ status: 'installed' });
+      if (expression.includes('HUD_TEST_RENDERER')) return Promise.resolve({ status: 'installed', themeEpoch: 7 });
       if (expression.includes('ekdpSkinActive') || expression.includes('prefers-color-scheme')) {
-        const document = { documentElement: page.root };
-        const window = { matchMedia: () => ({ matches: false }) };
-        const getComputedStyle = () => ({ getPropertyValue: name => page.skinVars[name] || '' });
-        return Promise.resolve(new Function('document', 'window', 'getComputedStyle', 'return ' + expression)(document, window, getComputedStyle));
+        const evaluate = () => {
+          const document = { documentElement: page.root };
+          const window = { matchMedia: () => ({ matches: false }) };
+          const getComputedStyle = () => ({ getPropertyValue: name => page.skinVars[name] || '' });
+          return new Function('document', 'window', 'getComputedStyle', 'return ' + expression)(document, window, getComputedStyle);
+        };
+        if (themeReadDelayMs > 0 && expression.includes('prefers-color-scheme') && !expression.includes('ekdpSkinActive')) {
+          return new Promise(resolve => setTimeout(() => resolve(evaluate()), themeReadDelayMs));
+        }
+        return Promise.resolve(evaluate());
       }
       if (expression.includes('ekd:theme-change')) {
         page.themeEvents = page.themeEvents || [];
@@ -218,9 +228,70 @@ async function bridge(state, contents, action, payload = {}) {
     themeEvents: hud?.webContents.themeEvents?.at(-1)?.theme,
     rendererBound: state.channels.has(host.id),
   };
+
+  // A concurrent host.themeChanged that lands while the reuse path is still
+  // reading the main window must win over the stale snapshot it read.
+  themeReadDelayMs = 80;
+  const raceOpen = bridge(state, host, 'plugin.hud.open', { token: 't'.repeat(32) });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  await bridge(state, host, 'host.themeChanged', { theme: 'dark', skinCss: '--ekdp-surface:#0a0a0a;', skinBg: 'rgb(10, 10, 10)', themeEpoch: 7, themeSeq: 1 });
+  const raced = await raceOpen;
+  themeReadDelayMs = 0;
+  const raceState = {
+    focused: raced?.result?.focused === true,
+    theme: hud?.webContents.themeEvents?.at(-1)?.theme,
+    background: hud?.backgroundColor,
+    mirror: (hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#0a0a0a'),
+  };
+
+  // Only #hex and comma-separated rgb()/rgba() reach setBackgroundColor.
+  await bridge(state, host, 'host.themeChanged', { theme: 'dark', skinCss: '', skinBg: 'rgb(18 18 18)' });
+  const spaceBg = { background: hud?.backgroundColor, rejected: hud?.backgroundColor === '#121212' };
+  await bridge(state, host, 'host.themeChanged', { theme: 'dark', skinCss: '', skinBg: 'rgba(0, 0, 0, 50%)' });
+  const percentBg = { background: hud?.backgroundColor, rejected: hud?.backgroundColor === '#121212' };
+  await bridge(state, host, 'host.themeChanged', { theme: 'dark', skinCss: '--ekdp-bg-secondary:rgba(250, 248, 242, 0.9);', skinBg: 'rgba(250, 248, 242, 0.9)' });
+  const alphaBg = {
+    background: hud?.backgroundColor,
+    kept: hud?.backgroundColor === 'rgba(250, 248, 242, 0.9)',
+    mirrorKept: (hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('rgba(250, 248, 242, 0.9)'),
+  };
+
+  // Out-of-order and stale-generation theme pushes are rejected by the stamp.
+  await bridge(state, host, 'host.themeChanged', { theme: 'dark', skinCss: '--ekdp-surface:#111111;', skinBg: 'rgb(17, 17, 17)', themeEpoch: 7, themeSeq: 2 });
+  const staleAfterNew = {
+    theme: hud?.webContents.themeEvents?.at(-1)?.theme,
+    background: hud?.backgroundColor,
+    mirror: (hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#111111'),
+  };
+  await bridge(state, host, 'host.themeChanged', { theme: 'light', skinCss: '--ekdp-surface:#eeeeee;', skinBg: 'rgb(238, 238, 238)', themeEpoch: 7, themeSeq: 1 });
+  const staleRejected = {
+    theme: hud?.webContents.themeEvents?.at(-1)?.theme,
+    background: hud?.backgroundColor,
+    mirrorKept: (hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#111111'),
+    mirrorNoNew: !(hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#eeeeee'),
+  };
+  await bridge(state, host, 'host.themeChanged', { theme: 'light', themeEpoch: 6, themeSeq: 9 });
+  const staleEpochRejected = {
+    theme: hud?.webContents.themeEvents?.at(-1)?.theme,
+    background: hud?.backgroundColor,
+  };
+  await bridge(state, host, 'host.themeChanged', { theme: 'light', skinCss: '', skinBg: '', themeEpoch: 7, themeSeq: 3 });
+  const freshAccepted = {
+    theme: hud?.webContents.themeEvents?.at(-1)?.theme,
+    background: hud?.backgroundColor,
+    mirrorCleared: !(hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#111111'),
+  };
+
+  // A rejected background color must not block the DOM theme/skin mirror.
+  hud.setBackgroundColor = () => { throw new Error('boom'); };
+  await bridge(state, host, 'host.themeChanged', { theme: 'light', skinCss: '--ekdp-surface:#cfcfcf;', skinBg: 'rgb(207, 207, 207)', themeEpoch: 7, themeSeq: 4 });
+  const bgFailure = {
+    theme: hud?.webContents.themeEvents?.at(-1)?.theme,
+    mirrorKept: (hud?.webContents.themeEvents?.at(-1)?.expression || '').includes('#cfcfcf'),
+  };
   await state.cleanup();
   await new Promise(resolve => core.close(resolve));
-  process.stdout.write(JSON.stringify({ initial, reusedState, sanitized, officialState, disabledState, reloaded }));
+  process.stdout.write(JSON.stringify({ initial, reusedState, sanitized, officialState, disabledState, reloaded, raceState, spaceBg, percentBg, alphaBg, staleAfterNew, staleRejected, staleEpochRejected, freshAccepted, bgFailure }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
 
@@ -238,7 +309,11 @@ func TestBootstrapHUDThemeAndSkinAlignment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command(node, probe, source).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, probe, source)
+	cmd.WaitDelay = 5 * time.Second
+	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("host UI bootstrap probe failed: %v\n%s", err, output)
 	}
@@ -278,8 +353,51 @@ func TestBootstrapHUDThemeAndSkinAlignment(t *testing.T) {
 			ThemeEvents   string `json:"themeEvents"`
 			RendererBound bool   `json:"rendererBound"`
 		} `json:"reloaded"`
+		Race struct {
+			Focused    bool   `json:"focused"`
+			Theme      string `json:"theme"`
+			Background string `json:"background"`
+			Mirror     bool   `json:"mirror"`
+		} `json:"raceState"`
+		SpaceBg struct {
+			Background string `json:"background"`
+			Rejected   bool   `json:"rejected"`
+		} `json:"spaceBg"`
+		PercentBg struct {
+			Background string `json:"background"`
+			Rejected   bool   `json:"rejected"`
+		} `json:"percentBg"`
+		AlphaBg struct {
+			Background string `json:"background"`
+			Kept       bool   `json:"kept"`
+			MirrorKept bool   `json:"mirrorKept"`
+		} `json:"alphaBg"`
+		StaleAfterNew struct {
+			Theme      string `json:"theme"`
+			Background string `json:"background"`
+			Mirror     bool   `json:"mirror"`
+		} `json:"staleAfterNew"`
+		StaleRejected struct {
+			Theme      string `json:"theme"`
+			Background string `json:"background"`
+			MirrorKept bool   `json:"mirrorKept"`
+			MirrorNoNew bool  `json:"mirrorNoNew"`
+		} `json:"staleRejected"`
+		StaleEpochRejected struct {
+			Theme      string `json:"theme"`
+			Background string `json:"background"`
+		} `json:"staleEpochRejected"`
+		FreshAccepted struct {
+			Theme        string `json:"theme"`
+			Background   string `json:"background"`
+			MirrorCleared bool  `json:"mirrorCleared"`
+		} `json:"freshAccepted"`
+		BgFailure struct {
+			Theme      string `json:"theme"`
+			MirrorKept bool   `json:"mirrorKept"`
+		} `json:"bgFailure"`
 	}
-	if err := json.Unmarshal(output, &got); err != nil {
+	if err := json.Unmarshal(output[bytes.IndexByte(output, '{'):], &got); err != nil {
 		t.Fatalf("unreadable probe JSON: %v\n%s", err, output)
 	}
 	if !got.Initial.Opened || got.Initial.Theme != "dark" || got.Initial.Background != "rgb(18, 18, 18)" {
@@ -299,5 +417,29 @@ func TestBootstrapHUDThemeAndSkinAlignment(t *testing.T) {
 	}
 	if got.Reloaded.ThemeEvents != "light" || !got.Reloaded.RendererBound {
 		t.Fatalf("main reload did not realign the HUD: %+v", got.Reloaded)
+	}
+	if !got.Race.Focused || got.Race.Theme != "dark" || got.Race.Background != "rgb(10, 10, 10)" || !got.Race.Mirror {
+		t.Fatalf("reuse-path theme race kept a stale snapshot: %+v", got.Race)
+	}
+	if !got.SpaceBg.Rejected || !got.PercentBg.Rejected {
+		t.Fatalf("non-Electron background shapes were not rejected: %+v %+v", got.SpaceBg, got.PercentBg)
+	}
+	if !got.AlphaBg.Kept || !got.AlphaBg.MirrorKept || got.AlphaBg.Background != "rgba(250, 248, 242, 0.9)" {
+		t.Fatalf("rgba alpha was not preserved end to end: %+v", got.AlphaBg)
+	}
+	if got.StaleAfterNew.Theme != "dark" || got.StaleAfterNew.Background != "rgb(17, 17, 17)" || !got.StaleAfterNew.Mirror {
+		t.Fatalf("fresh theme push did not land: %+v", got.StaleAfterNew)
+	}
+	if got.StaleRejected.Theme != "dark" || got.StaleRejected.Background != "rgb(17, 17, 17)" || !got.StaleRejected.MirrorKept || !got.StaleRejected.MirrorNoNew {
+		t.Fatalf("stale sequence was applied over the newer skin: %+v", got.StaleRejected)
+	}
+	if got.StaleEpochRejected.Theme != "dark" || got.StaleEpochRejected.Background != "rgb(17, 17, 17)" {
+		t.Fatalf("stale generation was applied over the newer skin: %+v", got.StaleEpochRejected)
+	}
+	if got.FreshAccepted.Theme != "light" || got.FreshAccepted.Background != "#ffffff" || !got.FreshAccepted.MirrorCleared {
+		t.Fatalf("fresh push after stale ones was rejected: %+v", got.FreshAccepted)
+	}
+	if got.BgFailure.Theme != "light" || !got.BgFailure.MirrorKept {
+		t.Fatalf("background failure blocked the DOM theme mirror: %+v", got.BgFailure)
 	}
 }

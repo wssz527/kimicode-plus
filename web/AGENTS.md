@@ -27,12 +27,12 @@
 
 ### 宿主共享 DOM 能力
 
-`installNativeRenderer` 在插件激活前安装两个全局能力，官方插件只消费公开入口，不复制全局观察器或侧栏整理判断：
+`installNativeRenderer` 在插件激活前安装两个全局能力。宿主自身（body 结构观察、root 主题属性观察、设置对话框观察、`plugin-runtime/theme-watch.ts` 的主题监听）已全部通过总线消费，不再自建观察器；官方插件的迁移是独立任务（Tweaks 仍自建 3 个 observer、Monitor 1 个，迁移到 `ekdp.sidebar-tidy.v1` 属后续目标态，当前没有任何插件消费该服务）：
 
-- `globalThis[Symbol.for('ekdp.dom-observer.v1')]`：`observe({ target, childList?, subtree?, attributes?, attributeFilter? }, callback)` 返回幂等 dispose。相同 target/options 共享底层 `MutationObserver`，回调接收原生 records；目标或变更节点完全位于 `[data-ekdp-managed]` 内的自写记录被过滤。无轮询、无空回调，插件卸载必须释放订阅。
-- `globalThis[Symbol.for('ekdp.sidebar-tidy.v1')]`：`sync(owner, enabled)` 同步注册 owner 并返回幂等 dispose。宿主集中维护安全测量、共享 CSS、`ksb-sidebar-tidy` 和 `data-ekdp-sidebar-tidy-owners`；最后一个 owner 释放时恢复进入服务前的 class/attr。Tweaks 使用 `tweaks` owner，Monitor 使用 `monitor` owner。
+- `globalThis[Symbol.for('ekdp.dom-observer.v1')]`：`observe({ target, childList?, subtree?, attributes?, attributeFilter? }, callback)` 返回幂等 dispose。相同 target/options 共享底层 `MutationObserver`，回调接收原生 records；过滤规则：目标位于 `[data-ekdp-managed]` 内且不含外部变更节点的记录静默，纯 managed 新增的宿主自写记录静默，managed 节点被外部移除或记录中含外部（未标记）节点时照常投递。无轮询、无空回调，插件卸载必须释放订阅。宿主创建并挂入页面的元素一律经 `markSelfManaged` 打标（`web/tests/host-theme-observer.test.ts` 有源码扫描守卫），因此自写不回环 ensure。
+- `globalThis[Symbol.for('ekdp.sidebar-tidy.v1')]`：`sync(owner, enabled)` 同步注册 owner 并返回幂等 dispose。宿主集中维护安全测量、共享 CSS、`ksb-sidebar-tidy` 和 `data-ekdp-sidebar-tidy-owners`；最后一个 owner 释放时恢复进入服务前的 class/attr。设计上 Tweaks 使用 `tweaks` owner、Monitor 使用 `monitor` owner（迁移后生效）。
 
-宿主 body 结构观察、root 主题属性观察和设置对话框观察均通过该总线；主题同步从定向观察直接发送，不依赖 rAF，请求成功才提交 previous，失败重试。bootstrap 在主窗口绑定/重载后主动对齐 HUD，复用 HUD 时重新读取主窗口皮肤。
+宿主 body 结构观察、root 主题属性观察和设置对话框观察均通过该总线；主题同步从定向观察直接发送，不依赖 rAF。renderer 端发送按快照构建顺序串行（promise 链），被更新快照取代的序列不再上线，payload 携带 `themeEpoch`/`themeSeq`；bootstrap 在主窗口绑定成功后按 `themeEpoch` 重置基线并拒绝更旧的 (epoch, seq)，复用 HUD 读取主窗与写回之间以 `latestThemeChange` 守卫，背景色仅接受 `#hex` 与逗号式 `rgb()/rgba()` 且 `setBackgroundColor` 失败不阻断 DOM 主题镜像。bootstrap 在主窗口绑定/重载后主动对齐 HUD，复用 HUD 时重新读取主窗口皮肤。
 
 ### 发布和验收
 

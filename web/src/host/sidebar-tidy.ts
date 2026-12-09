@@ -1,4 +1,4 @@
-import type { SharedDOMObserver } from './dom-observer.js';
+import { markSelfManaged, type SharedDOMObserver } from './dom-observer.js';
 
 export interface SidebarTidyService {
   version: 1;
@@ -159,7 +159,7 @@ function syncState(state: TidyState): void {
     return;
   }
   if (!state.style) {
-    state.style = document.createElement('style');
+    state.style = markSelfManaged(document.createElement('style'));
     state.style.dataset.ekdpSidebarTidy = '1';
     state.style.textContent = SIDEBAR_TIDY_CSS;
     document.head.append(state.style);

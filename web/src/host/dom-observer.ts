@@ -45,10 +45,24 @@ function hasManagedAncestor(node: Node | null): boolean {
 }
 
 function filterManagedRecord(record: MutationRecord): MutationRecord | null {
-  if (hasManagedAncestor(record.target)) return null;
-  const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
-  if (changed.length > 0 && changed.every(hasManagedAncestor)) return null;
+  if (hasManagedAncestor(record.target)) {
+    const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
+    if (changed.some(node => node && !hasManagedAncestor(node))) return record;
+    return null;
+  }
+  const added = [...Array.from(record.addedNodes)];
+  if (added.length > 0 && added.every(hasManagedAncestor)) {
+    const removed = [...Array.from(record.removedNodes)];
+    if (removed.every(hasManagedAncestor)) return null;
+  }
   return record;
+}
+
+export function markSelfManaged<T extends Element>(element: T): T {
+  if (typeof element.setAttribute === 'function') {
+    element.setAttribute('data-ekdp-managed', 'true');
+  }
+  return element;
 }
 
 export function createSharedDOMObserver(

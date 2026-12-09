@@ -455,6 +455,24 @@ const install = new Function(
     activeChannels,
   };
 
+  // 2b. Every element the renderer attached into the live document carries
+  // data-ekdp-managed, so the shared bus can tell host self-writes apart.
+  const walkUnmanaged = root => {
+    const unmanaged = [];
+    const visit = node => {
+      for (const child of node.children || []) {
+        if (!child.hasAttribute?.('data-ekdp-managed')) unmanaged.push(child.tagName || '?');
+        visit(child);
+      }
+    };
+    visit(root);
+    return unmanaged;
+  };
+  out.managedDom = {
+    head: walkUnmanaged(document.head),
+    body: walkUnmanaged(document.body),
+  };
+
   // 3. Idempotent remove() closes channel and does not hang when session.unwatch stalls.
   holdUnwatch = true;
   const activeUI = windowObj.__ekdNativeUI;
@@ -502,6 +520,10 @@ const install = new Function(
 			ActiveObservers   int    `json:"activeObservers"`
 			ActiveChannels    int    `json:"activeChannels"`
 		} `json:"reentrantCleanup"`
+		ManagedDom struct {
+			Head []string `json:"head"`
+			Body []string `json:"body"`
+		} `json:"managedDom"`
 		Teardown struct {
 			ElapsedMs         int  `json:"elapsedMs"`
 			UnwatchCalls      int  `json:"unwatchCalls"`
@@ -533,6 +555,9 @@ const install = new Function(
 	}
 	if cleanup.ActiveObservers != 2 || cleanup.ActiveChannels != 1 {
 		t.Fatalf("reentrant cleanup altered active observer/channel counts: %+v", cleanup)
+	}
+	if len(got.ManagedDom.Head) != 0 || len(got.ManagedDom.Body) != 0 {
+		t.Fatalf("renderer attached unmanaged elements: %+v", got.ManagedDom)
 	}
 	if got.Teardown.UnwatchCalls != 1 || got.Teardown.ElapsedMs < 200 || got.Teardown.ElapsedMs > 1200 || got.Teardown.ActiveObservers != 0 || got.Teardown.ActiveChannels != 0 || got.Teardown.ClosedChannels != 2 {
 		t.Fatalf("renderer teardown leaked resources or stalled: %+v", got.Teardown)

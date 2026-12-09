@@ -89,7 +89,7 @@ async function installNativeBootstrap(options) {
   let pairedWith = options.pairingToken;
   const pairedVersion = typeof options.coreVersion === 'string' ? options.coreVersion.trim() : '';
   let pairing = null;
-  const state = { channels: new Map(), windows: new Map(), windowOps: new Map(), windowTokens: new Map(), windowOpEpoch: 0, closeAllEpoch: 0, pluginCloseEpoch: new Map(), windowClosed: new WeakMap(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null };
+  const state = { channels: new Map(), windows: new Map(), windowOps: new Map(), windowTokens: new Map(), windowOpEpoch: 0, closeAllEpoch: 0, pluginCloseEpoch: new Map(), windowClosed: new WeakMap(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null, themeStamp: null };
   globalThis.__ekdNative = state;
   let appQuitting = false;
   const teardownClosingKinds = new Set();
@@ -710,8 +710,12 @@ async function installNativeBootstrap(options) {
   }
   function safeMirroredBackground(value) {
     const color = String(value || '').trim();
+    // Electron's setBackgroundColor documents only #hex and comma-separated
+    // rgb()/rgba() with a decimal alpha; stricter shapes are rejected here so
+    // a user-crafted skin cannot wedge the window background path.
     if (/^#[0-9a-fA-F]{6}$/.test(color)) return color;
-    return /^rgba?\(/i.test(color) ? safeMirroredColor(color) : '';
+    if (!/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*\d*\.?\d+\s*)?\)$/i.test(color)) return '';
+    return safeMirroredColor(color);
   }
   function sanitizeMirroredSkin(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -740,7 +744,11 @@ async function installNativeBootstrap(options) {
   async function applyPluginWindowTheme(win, theme, skin = null) {
     const cleanSkin = sanitizeMirroredSkin(skin);
     const effectiveTheme = cleanSkin?.theme || (theme === 'light' ? 'light' : 'dark');
-    win.setBackgroundColor(cleanSkin?.bg || windowBackground(effectiveTheme));
+    try {
+      win.setBackgroundColor(cleanSkin?.bg || windowBackground(effectiveTheme));
+    } catch (error) {
+      console.warn('KimiCode+ 窗口背景色应用失败，继续同步主题与皮肤镜像', error?.message || String(error));
+    }
     await win.webContents.executeJavaScript(`(() => {
       const theme = ${JSON.stringify(effectiveTheme)};
       const skinCss = ${JSON.stringify(cleanSkin?.css || '')};
@@ -776,10 +784,18 @@ async function installNativeBootstrap(options) {
       if (existing && !existing.isDestroyed()) {
         existing.show(); existing.focus();
         if (hud) {
+          const themeChangeAtRead = latestThemeChange;
           const existingWC = requireMainWindow();
           const existingTheme = await existingWC.executeJavaScript(READ_MAIN_THEME_SCRIPT);
           const existingRawSkin = await existingWC.executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null);
-          if (!existing.isDestroyed()) await applyPluginWindowTheme(existing, existingTheme, existingRawSkin).catch(() => {});
+          if (!existing.isDestroyed()) {
+            const existingSkin = sanitizeMirroredSkin(existingRawSkin);
+            const snapshot = latestThemeChange !== themeChangeAtRead
+              ? latestThemeChange
+              : { theme: activeSkinTheme(existingTheme, existingSkin), skin: existingSkin };
+            latestThemeChange = snapshot;
+            await applyPluginWindowTheme(existing, snapshot.theme, snapshot.skin).catch(() => {});
+          }
           notifyHudState(kind, true);
         }
         return { focused: true, open: true };
@@ -875,7 +891,11 @@ async function installNativeBootstrap(options) {
         if (themeChangeAtBind !== themeChangeAtOpen) {
           activeSkin = themeChangeAtBind.skin || null;
           theme = themeChangeAtBind.theme;
-          win.setBackgroundColor(activeSkin?.bg || windowBackground(theme));
+          try {
+            win.setBackgroundColor(activeSkin?.bg || windowBackground(theme));
+          } catch (error) {
+            console.warn('KimiCode+ 窗口背景色应用失败，继续同步主题与皮肤镜像', error?.message || String(error));
+          }
         }
         await bindRenderer(win.webContents, 'plugin', { popout: true, hud, theme, pluginId: source.pluginId, sourceSessionId: source.sourceSessionId || '' });
         if (!win.isDestroyed()) {
@@ -962,6 +982,8 @@ async function installNativeBootstrap(options) {
       const attempt = target.executeJavaScript('(' + options.rendererSource + ')(' + JSON.stringify(config) + ')');
       const mounted = await Promise.race([attempt, bindGuard]).finally(() => { if (bindTimer) clearInterval(bindTimer); });
       if (surface === 'host' && mounted?.status === 'installed' && target === mainWindow()) {
+        const themeEpoch = Number(mounted?.themeEpoch);
+        state.themeStamp = Number.isFinite(themeEpoch) ? { epoch: themeEpoch, seq: 0 } : null;
         await alignPluginWindowsToMain(target).catch(error => console.warn('KimiCode+ host theme alignment failed', error?.message || String(error)));
       }
       return mounted;
@@ -1116,8 +1138,16 @@ async function installNativeBootstrap(options) {
         if (target !== mainWindow()) throw new Error('只有主窗口可以同步主题');
         const { theme } = payload;
         if (theme !== 'dark' && theme !== 'light') throw new Error('无效的窗口主题');
+        const epoch = Number(payload?.themeEpoch);
+        const seq = Number(payload?.themeSeq);
+        const stamp = state.themeStamp;
+        if (Number.isFinite(epoch) && Number.isFinite(seq) && stamp
+          && (epoch < stamp.epoch || (epoch === stamp.epoch && seq < stamp.seq))) {
+          return { stale: true };
+        }
         const skin = sanitizeMirroredSkin({ css: payload?.skinCss, bg: payload?.skinBg, theme });
         latestThemeChange = { theme, skin };
+        if (Number.isFinite(epoch) && Number.isFinite(seq)) state.themeStamp = { epoch, seq };
         const pending = [];
         for (const [kind, win] of state.windows) {
           if (isPluginWindowKind(kind) && !win.isDestroyed()) pending.push(applyPluginWindowTheme(win, theme, skin));

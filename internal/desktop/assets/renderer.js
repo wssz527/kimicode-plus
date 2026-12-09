@@ -290,6 +290,137 @@ async function loadHostModule(
   return { module, moduleURL };
 }
 
+const REGISTRY_KEY$1 = Symbol.for('ekdp.dom-observer.v1');
+const CONTEXT_KEY$1 = Symbol.for('ekdp.dom-observer.context');
+
+function isObservedNode(value) {
+  if (!value || typeof value !== 'object') return false;
+  const node = value;
+  return node.nodeType === 1 || node.nodeType === 9 || node.nodeType === 11
+    || typeof node.observe === 'function'
+    || (node.nodeType === undefined && Boolean(node.dataset || node.style || node.nodeName));
+}
+
+function hasManagedAncestor(node) {
+  for (let current = node; current; current = current.parentNode) {
+    const element = current;
+    if (element.nodeType === 1 && element.hasAttribute?.('data-ekdp-managed')) return true;
+  }
+  return false;
+}
+
+function filterManagedRecord(record) {
+  if (hasManagedAncestor(record.target)) {
+    const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
+    if (changed.some(node => node && !hasManagedAncestor(node))) return record;
+    return null;
+  }
+  const added = [...Array.from(record.addedNodes)];
+  if (added.length > 0 && added.every(hasManagedAncestor)) {
+    const removed = [...Array.from(record.removedNodes)];
+    if (removed.every(hasManagedAncestor)) return null;
+  }
+  return record;
+}
+
+function markSelfManaged(element) {
+  if (typeof element.setAttribute === 'function') {
+    element.setAttribute('data-ekdp-managed', 'true');
+  }
+  return element;
+}
+
+function createSharedDOMObserver(
+  MutationObserverCtor = typeof MutationObserver === 'function' ? MutationObserver : undefined,
+) {
+  const buckets = new Map();
+  let subscriptions = 0;
+
+  function deliver(bucket, records) {
+    for (const subscription of [...bucket.subscriptions]) {
+      if (!bucket.subscriptions.has(subscription)) continue;
+      const filtered = records
+        .map(filterManagedRecord)
+        .filter((record) => record !== null);
+      if (filtered.length === 0) continue;
+      try {
+        subscription.callback(filtered);
+      } catch (error) {
+        if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
+        else console.error('[KimiCode+] DOM observer callback failed', error);
+      }
+    }
+  }
+
+  function releaseBucket(target, bucket) {
+    bucket.observer.disconnect();
+    bucket.subscriptions.clear();
+    const byOptions = buckets.get(target);
+    if (!byOptions) return;
+    for (const [key, candidate] of byOptions) {
+      if (candidate === bucket) byOptions.delete(key);
+    }
+    if (byOptions.size === 0) buckets.delete(target);
+  }
+
+  return {
+    version: 1,
+    observe(options, callback) {
+      if (!isObservedNode(options?.target)) throw new TypeError('DOM observer target 无效');
+      if (typeof callback !== 'function') throw new TypeError('DOM observer callback 无效');
+      if (typeof MutationObserverCtor !== 'function') return () => {};
+      const observerOptions = {
+        childList: options.childList === true,
+        subtree: options.subtree === true,
+        attributes: options.attributes === true,
+        ...(options.attributeFilter?.length ? { attributeFilter: [...options.attributeFilter] } : {}),
+      };
+      if (!observerOptions.childList && !observerOptions.attributes) throw new TypeError('DOM observer 必须指定 childList 或 attributes');
+      const key = JSON.stringify(observerOptions);
+      let byOptions = buckets.get(options.target);
+      if (!byOptions) {
+        byOptions = new Map();
+        buckets.set(options.target, byOptions);
+      }
+      let bucket = byOptions.get(key);
+      if (!bucket) {
+        let currentBucket;
+        const observer = new MutationObserverCtor(records => deliver(currentBucket, records));
+        currentBucket = { observer, options: observerOptions, subscriptions: new Set() };
+        observer.observe(options.target, observerOptions);
+        bucket = currentBucket;
+        byOptions.set(key, bucket);
+      }
+      const subscription = { callback };
+      bucket.subscriptions.add(subscription);
+      subscriptions += 1;
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        bucket.subscriptions.delete(subscription);
+        subscriptions -= 1;
+        if (bucket.subscriptions.size === 0) releaseBucket(options.target, bucket);
+      };
+    },
+    subscriptionCount() {
+      return subscriptions;
+    },
+  };
+}
+
+function installSharedDOMObserver(MutationObserverCtor) {
+  const target = globalThis;
+  const context = target.window ?? target;
+  const existing = target[REGISTRY_KEY$1];
+  if (existing?.version === 1 && typeof existing.observe === 'function' && existing[CONTEXT_KEY$1] === context) return existing;
+  const Controller = MutationObserverCtor ?? target.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : undefined);
+  const controller = createSharedDOMObserver(Controller);
+  Object.defineProperty(controller, CONTEXT_KEY$1, { value: context });
+  Object.defineProperty(target, REGISTRY_KEY$1, { value: controller, configurable: true, enumerable: false, writable: false });
+  return controller;
+}
+
 const FAULT_IDENTITY_SYMBOL = Symbol.for('ekdp.faultIdentity');
 
 const SETTINGS_ICON = 'm12 3 2.5 5 5.5 1-4 4 .8 5.5L12 16l-4.8 2.5L8 13 4 9l5.5-1L12 3Z';
@@ -536,7 +667,7 @@ function placeOfficialSection(
     if (!entry || extra !== entry.hostEl) extra.remove();
   }
   if (!entry) {
-    const hostEl = doc.createElement('div');
+    const hostEl = markSelfManaged(doc.createElement('div'));
     hostEl.className = 'ekd-official-section';
     hostEl.dataset.ekdOfficialSection = key;
     const handle = mountFn(hostEl, surface, makeHostFn(() => {}));
@@ -849,7 +980,7 @@ function createSlotEngine(deps) {
     state.sessionSidebarRelease ??= acquireSidebarCollapseBound();
     state.sessionContainer = container;
     state.sessionRelease = contain(container, 'sessions');
-    const element = document.createElement('div');
+    const element = markSelfManaged(document.createElement('div'));
     element.className = 'ekd-session-host';
     container.append(element);
     state.sessionHostElement = element;
@@ -947,7 +1078,7 @@ function createSlotEngine(deps) {
         } else if (seg && officialBtn) {
           if (state.officialPluginsSeg !== seg || !state.officialPluginsTabBtn?.isConnected) {
             clearOfficialPluginsTab(false);
-            const btn = officialBtn.cloneNode(false);
+            const btn = markSelfManaged(officialBtn.cloneNode(false));
             btn.classList.remove('is-on');
             btn.removeAttribute('disabled');
             btn.dataset.ekdPluginsTab = 'true';
@@ -1139,7 +1270,7 @@ function createSlotEngine(deps) {
     state.settingsActiveTab = resolvedKind;
     markSettingsActive();
     state.settingsRelease = contain(state.settingsBody, 'settings');
-    const element = document.createElement('div');
+    const element = markSelfManaged(document.createElement('div'));
     element.className = 'ekd-settings-mount';
     if (resolvedKind === 'cache') {
       element.dataset.ekdSettingsSlotTarget = 'cache';
@@ -1266,7 +1397,7 @@ function createSlotEngine(deps) {
     state.settingsTabs.clear();
     const archived = module.findOfficialSettingsTab(document, 'archived');
     const makeTab = (kind, label, paintFn) => {
-      const button = nativeTab.cloneNode(true);
+      const button = markSelfManaged(nativeTab.cloneNode(true));
       button.classList.remove('on');
       button.setAttribute('aria-selected', 'false');
       button.dataset.ekdSettingsTab = '';
@@ -1373,7 +1504,7 @@ function createSlotEngine(deps) {
     popover.style.top = `${Math.round(Math.max(12, top))}px`;
   }
   function appendUpdateAction(node, text, className, onClick) {
-    const button = document.createElement('button');
+    const button = markSelfManaged(document.createElement('button'));
     button.type = 'button';
     button.className = className;
     button.textContent = text;
@@ -1397,11 +1528,11 @@ function createSlotEngine(deps) {
       const bullet = /^[-*•]\s+(.+)$/.exec(line);
       if (bullet) {
         if (!list) {
-          list = document.createElement('ul');
+          list = markSelfManaged(document.createElement('ul'));
           list.className = 'ekd-upd-list';
           container.append(list);
         }
-        const li = document.createElement('li');
+        const li = markSelfManaged(document.createElement('li'));
         li.textContent = bullet[1] ?? '';
         list.append(li);
         continue;
@@ -1409,13 +1540,13 @@ function createSlotEngine(deps) {
       list = null;
       const heading = /^#{1,4}\s+(.+)$/.exec(line);
       if (heading) {
-        const h = document.createElement('h5');
+        const h = markSelfManaged(document.createElement('h5'));
         h.className = 'ekd-upd-h';
         h.textContent = heading[1] ?? '';
         container.append(h);
         continue;
       }
-      const p = document.createElement('p');
+      const p = markSelfManaged(document.createElement('p'));
       p.className = 'ekd-upd-p';
       p.textContent = line;
       container.append(p);
@@ -1453,18 +1584,18 @@ function createSlotEngine(deps) {
     state.updatePainted = painted;
     popover.replaceChildren();
     if (!status) return;
-    const head = document.createElement('div');
+    const head = markSelfManaged(document.createElement('div'));
     head.className = 'ekd-upd-head';
-    const title = document.createElement('strong');
+    const title = markSelfManaged(document.createElement('strong'));
     title.className = 'ekd-upd-title';
     title.textContent = status.state === 'available'
       ? `发现新版本 v${status.latestVersion || ''}`
       : `KimiCode+ ${updatePillLabel(status)}`;
     painted.title = title;
-    const meta = document.createElement('span');
+    const meta = markSelfManaged(document.createElement('span'));
     meta.className = 'ekd-upd-meta';
     meta.textContent = status.currentVersion ? `KimiCode+ · 当前 v${status.currentVersion}` : 'KimiCode+';
-    const close = document.createElement('button');
+    const close = markSelfManaged(document.createElement('button'));
     close.type = 'button';
     close.className = 'ekd-upd-close';
     close.setAttribute('aria-label', '关闭更新提示');
@@ -1474,50 +1605,50 @@ function createSlotEngine(deps) {
       event.stopPropagation();
       closeUpdatePopover();
     });
-    const heading = document.createElement('div');
+    const heading = markSelfManaged(document.createElement('div'));
     heading.className = 'ekd-upd-heading';
     heading.append(title, meta);
     head.append(heading, close);
 
-    const body = document.createElement('div');
+    const body = markSelfManaged(document.createElement('div'));
     body.className = 'ekd-upd-body';
     const message = status.error || status.note || status.cannotApplyReason || '';
     if (status.state === 'downloading') {
       const percent = updatePercent(status);
-      const bar = document.createElement('div');
+      const bar = markSelfManaged(document.createElement('div'));
       bar.className = 'ekd-upd-bar';
-      const fill = document.createElement('span');
+      const fill = markSelfManaged(document.createElement('span'));
       fill.style.width = `${percent}%`;
       bar.append(fill);
       body.append(bar);
-      const progress = document.createElement('p');
+      const progress = markSelfManaged(document.createElement('p'));
       progress.className = 'ekd-upd-message';
       progress.textContent = `正在下载更新… ${percent}%`;
       body.append(progress);
       painted.fill = fill;
       painted.progress = progress;
     } else if (message) {
-      const note = document.createElement('p');
+      const note = markSelfManaged(document.createElement('p'));
       note.className = 'ekd-upd-message';
       note.textContent = message;
       body.append(note);
     }
     if (status.releaseNotes) {
-      const notes = document.createElement('div');
+      const notes = markSelfManaged(document.createElement('div'));
       notes.className = 'ekd-upd-notes';
-      const notesTitle = document.createElement('h4');
+      const notesTitle = markSelfManaged(document.createElement('h4'));
       notesTitle.className = 'ekd-upd-notes-title';
       notesTitle.textContent = '更新内容';
-      const notesBody = document.createElement('div');
+      const notesBody = markSelfManaged(document.createElement('div'));
       notesBody.className = 'ekd-upd-notes-body';
       appendReleaseNotes(notesBody, status.releaseNotes);
       notes.append(notesTitle, notesBody);
       body.append(notes);
     }
 
-    const foot = document.createElement('div');
+    const foot = markSelfManaged(document.createElement('div'));
     foot.className = 'ekd-upd-foot';
-    const links = document.createElement('div');
+    const links = markSelfManaged(document.createElement('div'));
     links.className = 'ekd-upd-links';
     const releaseUrl = typeof status.releaseUrl === 'string' ? status.releaseUrl : '';
     if (/^https:\/\//i.test(releaseUrl)) {
@@ -1529,7 +1660,7 @@ function createSlotEngine(deps) {
       closeUpdatePopover();
       void openSettings('kimicode-plus').catch(() => {});
     });
-    const actions = document.createElement('div');
+    const actions = markSelfManaged(document.createElement('div'));
     actions.className = 'ekd-upd-actions';
     if (status.state === 'available' && status.latestVersion) {
       const versionToDismiss = status.latestVersion;
@@ -1548,7 +1679,7 @@ function createSlotEngine(deps) {
           .then(next => { if (next && typeof next === 'object') applyUpdateStatus(next); })
           .catch((error) => {
             applyButton.disabled = false;
-            const text = document.createElement('p');
+            const text = markSelfManaged(document.createElement('p'));
             text.className = 'ekd-upd-message is-error';
             text.textContent = error?.message || '更新启动失败';
             body.append(text);
@@ -1562,7 +1693,7 @@ function createSlotEngine(deps) {
   }
   function openUpdatePopover() {
     if (state.updatePopover || !state.updatePill || state.removed) return;
-    const popover = document.createElement('div');
+    const popover = markSelfManaged(document.createElement('div'));
     popover.className = 'ekd-upd-pop';
     popover.dataset.ekdUpdatePopover = 'true';
     popover.setAttribute('role', 'dialog');
@@ -1612,7 +1743,7 @@ function createSlotEngine(deps) {
     if (state.updatePill?.parentElement === tail && digest === state.updatePillDigest) return;
     state.updatePillDigest = digest;
     if (!state.updatePill) {
-      const pill = document.createElement('button');
+      const pill = markSelfManaged(document.createElement('button'));
       pill.type = 'button';
       pill.className = 'upd-pill';
       pill.dataset.ekdUpdatePill = 'true';
@@ -1633,10 +1764,10 @@ function createSlotEngine(deps) {
       ? `KimiCode+ v${status.latestVersion || ''} 可用，点击查看更新`
       : label;
     pill.replaceChildren();
-    const icon = document.createElement('span');
+    const icon = markSelfManaged(document.createElement('span'));
     icon.className = 'upd-pill-icon-wrap';
     icon.innerHTML = UPDATE_ICON;
-    const text = document.createElement('span');
+    const text = markSelfManaged(document.createElement('span'));
     text.className = 'upd-pill-text';
     text.textContent = label;
     pill.append(icon, text);
@@ -1675,7 +1806,7 @@ function createSlotEngine(deps) {
       let items = null;
       let loadError = '';
       let retryTimer;
-      const dialog = document.createElement('dialog');
+      const dialog = markSelfManaged(document.createElement('dialog'));
       dialog.className = 'ekd-session-picker';
       dialog.innerHTML = '<div class="ekd-picker-head"><div><strong>会话并排</strong><p>选择一个已有会话，与当前会话并排在主聊天区。</p></div><button type="button" class="ekd-picker-close" aria-label="关闭"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="ekd-picker-search"><span>搜索</span><input type="search" placeholder="搜索会话标题" /></label><div class="ekd-picker-list"></div><p class="ekd-picker-foot">最多 3 个同屏。关闭窗格不会结束会话。</p>';
       const list = dialog.querySelector('.ekd-picker-list');
@@ -1712,13 +1843,13 @@ function createSlotEngine(deps) {
         const sessions = items?.filter(session => !query || (session.title || session.id).toLowerCase().includes(query)) || [];
         list.replaceChildren();
         if (!sessions.length) {
-          const empty = document.createElement('p');
+          const empty = markSelfManaged(document.createElement('p'));
           empty.className = 'ekd-picker-empty';
           empty.setAttribute('role', 'status');
           empty.textContent = loadError || (items === null ? '正在读取会话…' : '没有可添加的已有会话。');
           list.append(empty);
           if (loadError || items?.length === 0) {
-            const retry = document.createElement('button');
+            const retry = markSelfManaged(document.createElement('button'));
             retry.type = 'button';
             retry.textContent = '刷新会话';
             retry.addEventListener('click', () => {
@@ -1732,11 +1863,11 @@ function createSlotEngine(deps) {
           return;
         }
         for (const session of sessions) {
-          const button = document.createElement('button');
+          const button = markSelfManaged(document.createElement('button'));
           button.type = 'button';
           button.dataset.sessionId = session.id;
-          const titleEl = document.createElement('strong'); titleEl.textContent = session.title || session.id.slice(0, 8);
-          const detail = document.createElement('small'); detail.textContent = session.cwd || session.id;
+          const titleEl = markSelfManaged(document.createElement('strong')); titleEl.textContent = session.title || session.id.slice(0, 8);
+          const detail = markSelfManaged(document.createElement('small')); detail.textContent = session.cwd || session.id;
           button.append(titleEl, detail);
           button.addEventListener('click', () => finish(session.id));
           list.append(button);
@@ -1775,7 +1906,7 @@ function createSlotEngine(deps) {
   }
 
   // --- Style injection & entry mount manager -------------------------------
-  const nativeStyle = document.createElement('style');
+  const nativeStyle = markSelfManaged(document.createElement('style'));
   nativeStyle.textContent = NATIVE_RENDERER_STYLES;
   document.head.append(nativeStyle);
   if (!state.removed && !isStale()) {
@@ -1936,7 +2067,7 @@ function createSlotEngine(deps) {
     if (!footer || !column) return null;
     let anchor = column.querySelector('[data-ekdp-sidebar-anchor]');
     if (!anchor) {
-      anchor = document.createElement('div');
+      anchor = markSelfManaged(document.createElement('div'));
       anchor.dataset.ekdpSidebarAnchor = '';
       anchor.className = 'ekdp-sidebar-anchor';
       column.insertBefore(anchor, footer);
@@ -1952,7 +2083,7 @@ function createSlotEngine(deps) {
     if (!document.body) return null;
     let layer = document.querySelector('#ekdp-floating-layer');
     if (!layer) {
-      layer = document.createElement('div');
+      layer = markSelfManaged(document.createElement('div'));
       layer.id = 'ekdp-floating-layer';
       layer.className = 'ekdp-floating-layer';
       layer.setAttribute('data-ekdp-floating-layer', 'true');
@@ -2691,7 +2822,7 @@ function createPluginHost(deps) {
     }
     unmountSettingsSlotEntry(entry);
     const ownerDoc = target.container.ownerDocument || document;
-    const hostEl = ownerDoc.createElement('div');
+    const hostEl = markSelfManaged(ownerDoc.createElement('div'));
     hostEl.className = target.fallback
       ? 'ekdp-slot ekdp-slot-settings-slot ekdp-slot-settings-fallback'
       : 'ekdp-slot ekdp-slot-settings-slot';
@@ -3011,27 +3142,27 @@ function createPluginHost(deps) {
         };
       }
       if (state.pluginPanels.has(pluginId)) state.pluginPanels.get(pluginId)?.dispose?.();
-      const wrapper = document.createElement("div");
+      const wrapper = markSelfManaged(document.createElement("div"));
       wrapper.className = "ptb-tab";
       wrapper.dataset.ekdpPluginPanel = pluginId;
-      const tab = document.createElement("button");
+      const tab = markSelfManaged(document.createElement("button"));
       tab.type = "button";
       tab.className = "ptb-tab-main";
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", "false");
       tab.tabIndex = 0;
-      const titleSpan = document.createElement("span");
+      const titleSpan = markSelfManaged(document.createElement("span"));
       titleSpan.className = "panel-tab-title";
       titleSpan.textContent = definition?.title || "插件面板";
       tab.append(titleSpan);
-      const close = document.createElement("button");
+      const close = markSelfManaged(document.createElement("button"));
       close.type = "button";
       close.className = "ptb-x";
       close.setAttribute("aria-label", "关闭面板");
       close.tabIndex = 0;
       close.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M17.9542 4.77253C18.3056 4.42106 18.8761 4.42106 19.2276 4.77253C19.579 5.12401 19.579 5.69452 19.2276 6.04597L13.2735 12.0001L19.2276 17.9542C19.5791 18.3056 19.5791 18.8761 19.2276 19.2276C18.8761 19.5791 18.3056 19.5791 17.9542 19.2276L12.0001 13.2735L6.04595 19.2276C5.69451 19.5791 5.12399 19.579 4.77252 19.2276C4.42104 18.8761 4.42104 18.3056 4.77252 17.9542L10.7266 12.0001L4.77252 6.04597C4.42104 5.6945 4.42104 5.124 4.77252 4.77253C5.12399 4.42107 5.69448 4.42106 6.04595 4.77253L12.0001 10.7266L17.9542 4.77253Z" fill="currentColor"></path></svg>';
       wrapper.append(tab, close);
-      const host = document.createElement("div");
+      const host = markSelfManaged(document.createElement("div"));
       host.className = "ekdp-panel-host";
       host.dataset.ekdpPlugin = pluginId;
       host.hidden = true;
@@ -3443,26 +3574,26 @@ function createPluginHost(deps) {
             if (confirmPending || !document.body) return false;
             confirmPending = true;
             return new Promise(resolve => {
-              const overlay = document.createElement('div');
+              const overlay = markSelfManaged(document.createElement('div'));
               overlay.setAttribute('role', 'dialog');
               overlay.setAttribute('aria-modal', 'true');
               overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483640;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.45);';
-              const card = document.createElement('div');
+              const card = markSelfManaged(document.createElement('div'));
               card.style.cssText = 'width:min(380px,90vw);padding:16px;border-radius:10px;background:var(--color-bg-elevated,#1f2329);color:var(--color-text,#f2f4f8);border:1px solid var(--color-border,rgba(255,255,255,0.14));box-shadow:0 12px 32px rgba(0,0,0,0.4);font-size:13px;line-height:1.5;';
-              const heading = document.createElement('div');
+              const heading = markSelfManaged(document.createElement('div'));
               heading.style.cssText = 'font-weight:600;font-size:14px;margin-bottom:8px;';
               heading.textContent = '允许插件导出文件？';
-              const detail = document.createElement('div');
+              const detail = markSelfManaged(document.createElement('div'));
               detail.style.cssText = 'margin-bottom:14px;opacity:0.88;word-break:break-all;';
               const sizeKB = req.bytes >= 1024 ? `${(req.bytes / 1024).toFixed(1)} KiB` : `${req.bytes} B`;
               detail.textContent = `插件 ${req.pluginId} 请求导出 ${req.filename || 'export.txt'}（${req.mimeType || 'text/plain'}，${sizeKB}）。`;
-              const actions = document.createElement('div');
+              const actions = markSelfManaged(document.createElement('div'));
               actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;';
-              const cancelBtn = document.createElement('button');
+              const cancelBtn = markSelfManaged(document.createElement('button'));
               cancelBtn.type = 'button';
               cancelBtn.textContent = '取消';
               cancelBtn.style.cssText = 'padding:6px 12px;border-radius:6px;border:1px solid var(--color-border,rgba(255,255,255,0.18));background:transparent;color:inherit;cursor:pointer;';
-              const okBtn = document.createElement('button');
+              const okBtn = markSelfManaged(document.createElement('button'));
               okBtn.type = 'button';
               okBtn.textContent = '确认保存';
               okBtn.style.cssText = 'padding:6px 12px;border-radius:6px;border:none;background:var(--color-accent,#3b82f6);color:#fff;cursor:pointer;font-weight:500;';
@@ -4281,123 +4412,6 @@ function createPluginBrowserHost(
 // `core.fetch` carries the request body as base64 (`bodyBase64`) and ignores a
 // string `body`; that encoding lives in bridge-client.ts.
 
-const REGISTRY_KEY$1 = Symbol.for('ekdp.dom-observer.v1');
-const CONTEXT_KEY$1 = Symbol.for('ekdp.dom-observer.context');
-
-function isObservedNode(value) {
-  if (!value || typeof value !== 'object') return false;
-  const node = value;
-  return node.nodeType === 1 || node.nodeType === 9 || node.nodeType === 11
-    || typeof node.observe === 'function'
-    || (node.nodeType === undefined && Boolean(node.dataset || node.style || node.nodeName));
-}
-
-function hasManagedAncestor(node) {
-  for (let current = node; current; current = current.parentNode) {
-    const element = current;
-    if (element.nodeType === 1 && element.hasAttribute?.('data-ekdp-managed')) return true;
-  }
-  return false;
-}
-
-function filterManagedRecord(record) {
-  if (hasManagedAncestor(record.target)) return null;
-  const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
-  if (changed.length > 0 && changed.every(hasManagedAncestor)) return null;
-  return record;
-}
-
-function createSharedDOMObserver(
-  MutationObserverCtor = typeof MutationObserver === 'function' ? MutationObserver : undefined,
-) {
-  const buckets = new Map();
-  let subscriptions = 0;
-
-  function deliver(bucket, records) {
-    for (const subscription of [...bucket.subscriptions]) {
-      if (!bucket.subscriptions.has(subscription)) continue;
-      const filtered = records
-        .map(filterManagedRecord)
-        .filter((record) => record !== null);
-      if (filtered.length === 0) continue;
-      try {
-        subscription.callback(filtered);
-      } catch (error) {
-        if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
-        else console.error('[KimiCode+] DOM observer callback failed', error);
-      }
-    }
-  }
-
-  function releaseBucket(target, bucket) {
-    bucket.observer.disconnect();
-    bucket.subscriptions.clear();
-    const byOptions = buckets.get(target);
-    if (!byOptions) return;
-    for (const [key, candidate] of byOptions) {
-      if (candidate === bucket) byOptions.delete(key);
-    }
-    if (byOptions.size === 0) buckets.delete(target);
-  }
-
-  return {
-    version: 1,
-    observe(options, callback) {
-      if (!isObservedNode(options?.target)) throw new TypeError('DOM observer target 无效');
-      if (typeof callback !== 'function') throw new TypeError('DOM observer callback 无效');
-      if (typeof MutationObserverCtor !== 'function') return () => {};
-      const observerOptions = {
-        childList: options.childList === true,
-        subtree: options.subtree === true,
-        attributes: options.attributes === true,
-        ...(options.attributeFilter?.length ? { attributeFilter: [...options.attributeFilter] } : {}),
-      };
-      if (!observerOptions.childList && !observerOptions.attributes) throw new TypeError('DOM observer 必须指定 childList 或 attributes');
-      const key = JSON.stringify(observerOptions);
-      let byOptions = buckets.get(options.target);
-      if (!byOptions) {
-        byOptions = new Map();
-        buckets.set(options.target, byOptions);
-      }
-      let bucket = byOptions.get(key);
-      if (!bucket) {
-        let currentBucket;
-        const observer = new MutationObserverCtor(records => deliver(currentBucket, records));
-        currentBucket = { observer, options: observerOptions, subscriptions: new Set() };
-        observer.observe(options.target, observerOptions);
-        bucket = currentBucket;
-        byOptions.set(key, bucket);
-      }
-      const subscription = { callback };
-      bucket.subscriptions.add(subscription);
-      subscriptions += 1;
-      let disposed = false;
-      return () => {
-        if (disposed) return;
-        disposed = true;
-        bucket.subscriptions.delete(subscription);
-        subscriptions -= 1;
-        if (bucket.subscriptions.size === 0) releaseBucket(options.target, bucket);
-      };
-    },
-    subscriptionCount() {
-      return subscriptions;
-    },
-  };
-}
-
-function installSharedDOMObserver(MutationObserverCtor) {
-  const target = globalThis;
-  const context = target.window ?? target;
-  const existing = target[REGISTRY_KEY$1];
-  if (existing?.version === 1 && typeof existing.observe === 'function' && existing[CONTEXT_KEY$1] === context) return existing;
-  const Controller = MutationObserverCtor ?? target.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : undefined);
-  const controller = createSharedDOMObserver(Controller);
-  Object.defineProperty(controller, CONTEXT_KEY$1, { value: context });
-  Object.defineProperty(target, REGISTRY_KEY$1, { value: controller, configurable: true, enumerable: false, writable: false });
-  return controller;
-}
-
 const REGISTRY_KEY = Symbol.for('ekdp.sidebar-tidy.v1');
 const CONTEXT_KEY = Symbol.for('ekdp.sidebar-tidy.context');
 const OBSERVER_KEY = Symbol.for('ekdp.dom-observer.v1');
@@ -4537,7 +4551,7 @@ function syncState(state) {
     return;
   }
   if (!state.style) {
-    state.style = document.createElement('style');
+    state.style = markSelfManaged(document.createElement('style'));
     state.style.dataset.ekdpSidebarTidy = '1';
     state.style.textContent = SIDEBAR_TIDY_CSS;
     document.head.append(state.style);
@@ -4888,12 +4902,18 @@ async function installNativeRenderer(options) {
     const sameSnapshot = (left, right) => Boolean(
       left && left.theme === right.theme && left.skinCss === right.skinCss && left.skinBg === right.skinBg,
     );
+    // Dispatch stays synchronous (slots/settings remount on the same tick);
+    // ordering is enforced by the stamps: only the latest sequence advances
+    // `previous` or schedules a retry, and bootstrap rejects any payload whose
+    // (epoch, seq) is older than what it already applied.
     const send = (next) => {
       lastSent = next;
       const seq = ++requestSeq;
-      const payload = next.skinCss
-        ? { theme: next.theme, skinCss: next.skinCss, skinBg: next.skinBg }
-        : { theme: next.theme };
+      const payload = { theme: next.theme, themeEpoch: mySeq, themeSeq: seq };
+      if (next.skinCss) {
+        payload.skinCss = next.skinCss;
+        payload.skinBg = next.skinBg;
+      }
       void request('host.themeChanged', payload).then(() => {
         if (!stopped && seq === requestSeq) previous = next;
       }).catch(() => {
@@ -4938,7 +4958,7 @@ async function installNativeRenderer(options) {
   if (options.surface === 'plugin') {
     document.title = options.hud ? 'KimiCode+ 迷你监视条' : 'KimiCode+ 增强插件';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
-    state.popoutRoot = document.createElement('div');
+    state.popoutRoot = markSelfManaged(document.createElement('div'));
     state.popoutRoot.style.cssText = 'height:100vh;min-height:0;overflow:hidden';
     if (options.hud) state.popoutRoot.dataset.ekdpHud = 'true';
     document.body.replaceChildren(state.popoutRoot);
@@ -4946,7 +4966,7 @@ async function installNativeRenderer(options) {
   } else if (options.surface === 'settings') {
     document.title = 'KimiCode+ 设置';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
-    const element = document.createElement('div');
+    const element = markSelfManaged(document.createElement('div'));
     element.style.cssText = 'height:100vh;min-height:0';
     document.body.replaceChildren(element);
     const host = makeHost(() => { void transport.request('window.close'); });
@@ -5107,5 +5127,5 @@ async function installNativeRenderer(options) {
   slotEngine.setListeners({ pluginRefresh });
   document.addEventListener('visibilitychange', pluginRefresh);
   window.addEventListener('focus', pluginRefresh);
-  return { status: 'installed', surface: 'host', domRevision: 1 };
+  return { status: 'installed', surface: 'host', domRevision: 1, themeEpoch: mySeq };
 }
