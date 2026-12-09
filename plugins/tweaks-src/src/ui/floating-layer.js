@@ -1,6 +1,6 @@
 import floatingCss from "../styles/floating.css";
 import { OFFICIAL_SKIN_ID } from "../model/skin-schema.js";
-import { createDirectionalObserver, setLayerPaused, shouldAnimate } from "../services/host-observer.js";
+import { setLayerPaused, shouldAnimate } from "../services/host-observer.js";
 import { el, prefersReducedMotion, safeQueryFirst, setCssVar, watchMotionPreference } from "../utils/dom.js";
 
 const COMPOSER_FX_SELECTORS = Object.freeze([".composer-card", ".composer", '[data-ekds-region="composer"]']);
@@ -147,7 +147,6 @@ export function createFloatingSkinRenderer(runtime) {
     let lastRightOffsetPx = -1;
     let resizeRaf = null;
     let resizeObserver = null;
-    let panelObserver = null;
 
     function closeMenu() {
       if (!menuOpen) return;
@@ -306,8 +305,15 @@ export function createFloatingSkinRenderer(runtime) {
         resizeRaf = setTimeout(() => { resizeRaf = null; observeQuickPanels(); syncQuickOffset(); }, 0);
       }
     };
+    // Event-driven panel tracking: any pointer press, focus shift, popover
+    // dismissal or resize re-measures the bounded panel subscription. Panels can
+    // only mount through user interaction or host layout events, so no
+    // full-subtree MutationObserver is needed.
     const onActivity = () => sync();
-    const onDocPointerDown = (event) => { if (menuOpen && !quickWrap.contains?.(event.target)) closeMenu(); };
+    const onDocPointerDown = (event) => {
+      if (menuOpen && !quickWrap.contains?.(event.target)) closeMenu();
+      onResize();
+    };
     const onKeyDown = (event) => { if (menuOpen && event?.key === "Escape") closeMenu(); };
     const onDismissPopovers = (event) => {
       if (menuOpen && event?.detail?.source !== "tweaks-quick-switcher") closeMenu();
@@ -338,24 +344,6 @@ export function createFloatingSkinRenderer(runtime) {
     const stopMotion = watchMotionPreference(onActivity);
     const ResizeObserverClass = (doc.defaultView || globalThis).ResizeObserver;
     if (typeof ResizeObserverClass === "function") resizeObserver = new ResizeObserverClass(onResize);
-    panelObserver = createDirectionalObserver(() => doc, {
-      target: doc.querySelector("#app") || doc.querySelector(".app") || doc.body,
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden"],
-    }, (records) => {
-      const relevant = records.some((record) => {
-        if (record.type === "attributes") return Boolean(record.target?.closest?.(QUICK_PANEL_SELECTORS));
-        return [...(record.addedNodes || []), ...(record.removedNodes || [])].some((node) =>
-          node?.nodeType === 1 && (node.matches?.(QUICK_PANEL_SELECTORS) || node.querySelector?.(QUICK_PANEL_SELECTORS)),
-        );
-      });
-      if (relevant) {
-        observeQuickPanels();
-        onResize();
-      }
-    });
     const unsubscribe = runtime.subscribe(sync);
     sync();
 
@@ -367,7 +355,6 @@ export function createFloatingSkinRenderer(runtime) {
       }
       unsubscribe();
       stopMotion();
-      panelObserver?.dispose();
       resizeObserver?.disconnect();
       doc.removeEventListener?.("pointerdown", onDocPointerDown, true);
       doc.removeEventListener?.("click", onDocPointerDown);

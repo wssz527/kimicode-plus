@@ -20,7 +20,8 @@ import {
   syncSemanticAnchors,
   syncSkinRootAttributes,
 } from "../services/host-style.js";
-import { createDirectionalObserver, isVisibleDocument, shouldAnimate } from "../services/host-observer.js";
+import { TWEAKS_OWNER_ID } from "../services/host-style.js";
+import { isVisibleDocument, observeHostDom, shouldAnimate } from "../services/host-observer.js";
 import {
   deleteCustomSkinFromStorage,
   isRelevantStorageEvent,
@@ -199,7 +200,7 @@ export async function activateTweaks(ctx) {
     if (!enabled) return;
     try {
       const service = globalThis[Symbol.for("ekdp.sidebar-tidy.v1")];
-      sidebarTidyDispose = service?.sync?.("tweaks", true) || null;
+      sidebarTidyDispose = service?.sync?.(TWEAKS_OWNER_ID, true) || null;
     } catch {}
   }
 
@@ -208,10 +209,8 @@ export async function activateTweaks(ctx) {
       clearTimeout(anchorTimer);
       anchorTimer = null;
     }
-    if (anchorObserver) {
-      anchorObserver.dispose?.();
-      anchorObserver = null;
-    }
+    anchorObserver?.();
+    anchorObserver = null;
     anchorTarget = null;
   }
 
@@ -229,11 +228,7 @@ export async function activateTweaks(ctx) {
     if (!target || (anchorObserver && anchorTarget === target)) return;
     stopAnchorObserver();
     anchorTarget = target;
-    anchorObserver = createDirectionalObserver(() => getDoc(), {
-      target,
-      childList: true,
-      subtree: true,
-    }, (records) => {
+    anchorObserver = observeHostDom({ target, childList: true, subtree: true }, (records) => {
       if (disposed || !isVisibleDocument(getDoc) || shouldIgnoreAnchorRecords(records, anchorReport.route) || anchorTimer) return;
       anchorTimer = setTimeout(() => {
         anchorTimer = null;

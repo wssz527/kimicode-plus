@@ -327,9 +327,6 @@ function resolveAccentPalette(config) {
 // plugins/tweaks-src/src/styles/density.css
 var density_default = "html:root :is(.chat-main, .chat) :is(.u-turn, .a-msg) {\n  padding-top: var(--ekdp-tweaks-turn-py);\n  padding-bottom: var(--ekdp-tweaks-turn-py);\n  line-height: var(--ekdp-tweaks-line-height);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(p, ul, ol, blockquote, pre, table) {\n  margin-top: var(--ekdp-tweaks-block-my);\n  margin-bottom: var(--ekdp-tweaks-block-my);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) li + li {\n  margin-top: var(--ekdp-tweaks-list-gap);\n}\nhtml:root :is(.chat-main, .chat) .think {\n  margin-top: var(--ekdp-tweaks-think-my);\n  margin-bottom: var(--ekdp-tweaks-think-my);\n}\nhtml:root :is(.chat-main, .chat) :is(.composer, .composer-wrap) {\n  padding-top: var(--ekdp-tweaks-composer-pt);\n  padding-bottom: var(--ekdp-tweaks-composer-pb);\n}\n";
 
-// plugins/tweaks-src/src/styles/sidebar.css
-var sidebar_default = "html.ekdp-tweaks-sidebar-tidy aside.side .ch-brand {\n  display: none;\n}\n";
-
 // plugins/tweaks-src/src/styles/typography.css
 var typography_default = "html:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) h1 {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 1.55);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) h2 {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 1.35);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) h3 {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 1.18);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(h4, h5, h6) {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 1.06);\n}\nhtml:root :is(.chat-main, .chat) :is(.a-msg, .u-turn) :is(table, th, td) {\n  font-size: calc(var(--ekdp-tweaks-body-size) * 0.94);\n}\n";
 
@@ -1948,7 +1945,6 @@ function buildStylesheet(rawConfig, options = {}) {
   if (cached !== void 0) return cached;
   const parts = [];
   if (config.widescreen) parts.push(buildWidescreenCss(config.chatMaxWidth));
-  if (config.sidebarTidy) parts.push(sidebar_default.trim());
   if (includeAccent) {
     const accentPalette = resolveAccentPalette(config);
     if (accentPalette) parts.push(buildAccentCss(accentPalette));
@@ -2823,54 +2819,6 @@ function observeHostDom(options, callback) {
     return null;
   }
 }
-function recordIsManaged(record) {
-  const target = record?.target;
-  if (target?.nodeType === 1 && target.closest?.("[data-ekdp-managed]")) return true;
-  for (const node of [...record?.addedNodes || [], ...record?.removedNodes || []]) {
-    if (node?.nodeType === 1 && (node.matches?.("[data-ekdp-managed]") || node.closest?.("[data-ekdp-managed]"))) return true;
-  }
-  return false;
-}
-function createDirectionalObserver(docProvider, options, callback) {
-  const doc = docProvider();
-  if (!doc) return { dispose() {
-  }, supported: false };
-  let dispose = null;
-  let disposed = false;
-  let observer = null;
-  const Observer = (doc.defaultView || globalThis).MutationObserver;
-  const deliver = (records) => {
-    if (disposed || !records?.length) return;
-    const filtered = records.filter((record) => !recordIsManaged(record));
-    if (filtered.length) callback(filtered);
-  };
-  const refresh = () => {
-    if (disposed || !options.target) return;
-    dispose?.();
-    dispose = null;
-    if (observer) {
-      observer.disconnect();
-      observer = null;
-    }
-    dispose = observeHostDom({ ...options, target: options.target }, deliver);
-    if (dispose || typeof Observer !== "function" || options.target.isConnected === false) return;
-    observer = new Observer(deliver);
-    observer.observe(options.target, options);
-  };
-  refresh();
-  return {
-    supported: true,
-    refresh,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      dispose?.();
-      observer?.disconnect();
-      dispose = null;
-      observer = null;
-    }
-  };
-}
 function isVisibleDocument(docProvider = () => globalThis.document) {
   const doc = docProvider();
   return Boolean(doc && doc.hidden !== true && doc.visibilityState !== "hidden");
@@ -3042,9 +2990,9 @@ function triggerFileDownload(bytes, filename, mime = "application/octet-stream")
 // plugins/tweaks-src/src/services/host-style.js
 var STYLE_ATTR = "data-ekdp-tweaks";
 var STYLE_ATTR_VALUE = "1";
-var SIDEBAR_TIDY_CLASS = "ekdp-tweaks-sidebar-tidy";
 var MONITOR_SIDEBAR_TIDY_CLASS = "ksb-sidebar-tidy";
 var SIDEBAR_TIDY_OWNERS_ATTR = "data-ekdp-sidebar-tidy-owners";
+var TWEAKS_OWNER_ID = "tweaks";
 var MONITOR_OWNER_ID = "monitor";
 var SKIN_ACTIVE_ATTR = "data-ekdp-skin-active";
 var SKIN_ID_ATTR = "data-ekdp-skin-id";
@@ -3354,12 +3302,9 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
     const node = ensureStyleElement();
     if (node && node.textContent !== mountedCss) node.textContent = mountedCss;
     if (observerTarget !== doc.head) {
-      headObserver?.dispose();
+      headObserver?.();
       observerTarget = doc.head;
-      headObserver = createDirectionalObserver(() => docProvider(), {
-        target: doc.head,
-        childList: true
-      }, () => {
+      headObserver = observeHostDom({ target: doc.head, childList: true }, () => {
         if (!isStyleMounted() && mountedCss) ensureMounted();
       });
     }
@@ -3388,7 +3333,7 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
   function removeStylesheet() {
     const doc = docProvider();
     mountedCss = "";
-    headObserver?.dispose();
+    headObserver?.();
     headObserver = null;
     observerTarget = null;
     if (styleEl) {
@@ -4487,7 +4432,6 @@ function createFloatingSkinRenderer(runtime) {
     let lastRightOffsetPx = -1;
     let resizeRaf = null;
     let resizeObserver = null;
-    let panelObserver = null;
     function closeMenu() {
       if (!menuOpen) return;
       menuOpen = false;
@@ -4679,6 +4623,7 @@ function createFloatingSkinRenderer(runtime) {
     const onActivity = () => sync();
     const onDocPointerDown = (event) => {
       if (menuOpen && !quickWrap.contains?.(event.target)) closeMenu();
+      onResize();
     };
     const onKeyDown = (event) => {
       if (menuOpen && event?.key === "Escape") closeMenu();
@@ -4711,24 +4656,6 @@ function createFloatingSkinRenderer(runtime) {
     const stopMotion = watchMotionPreference(onActivity);
     const ResizeObserverClass = (doc.defaultView || globalThis).ResizeObserver;
     if (typeof ResizeObserverClass === "function") resizeObserver = new ResizeObserverClass(onResize);
-    panelObserver = createDirectionalObserver(() => doc, {
-      target: doc.querySelector("#app") || doc.querySelector(".app") || doc.body,
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden"]
-    }, (records) => {
-      const relevant = records.some((record) => {
-        if (record.type === "attributes") return Boolean(record.target?.closest?.(QUICK_PANEL_SELECTORS));
-        return [...record.addedNodes || [], ...record.removedNodes || []].some(
-          (node) => node?.nodeType === 1 && (node.matches?.(QUICK_PANEL_SELECTORS) || node.querySelector?.(QUICK_PANEL_SELECTORS))
-        );
-      });
-      if (relevant) {
-        observeQuickPanels();
-        onResize();
-      }
-    });
     const unsubscribe = runtime.subscribe(sync);
     sync();
     return () => {
@@ -4739,7 +4666,6 @@ function createFloatingSkinRenderer(runtime) {
       }
       unsubscribe();
       stopMotion();
-      panelObserver?.dispose();
       resizeObserver?.disconnect();
       doc.removeEventListener?.("pointerdown", onDocPointerDown, true);
       doc.removeEventListener?.("click", onDocPointerDown);
@@ -6525,7 +6451,7 @@ async function activateTweaks(ctx) {
     if (!enabled) return;
     try {
       const service = globalThis[/* @__PURE__ */ Symbol.for("ekdp.sidebar-tidy.v1")];
-      sidebarTidyDispose = service?.sync?.("tweaks", true) || null;
+      sidebarTidyDispose = service?.sync?.(TWEAKS_OWNER_ID, true) || null;
     } catch {
     }
   }
@@ -6534,10 +6460,8 @@ async function activateTweaks(ctx) {
       clearTimeout(anchorTimer);
       anchorTimer = null;
     }
-    if (anchorObserver) {
-      anchorObserver.dispose?.();
-      anchorObserver = null;
-    }
+    anchorObserver?.();
+    anchorObserver = null;
     anchorTarget = null;
   }
   function syncAnchorObserver(skinActive, composerEffect = "none") {
@@ -6554,11 +6478,7 @@ async function activateTweaks(ctx) {
     if (!target || anchorObserver && anchorTarget === target) return;
     stopAnchorObserver();
     anchorTarget = target;
-    anchorObserver = createDirectionalObserver(() => getDoc(), {
-      target,
-      childList: true,
-      subtree: true
-    }, (records) => {
+    anchorObserver = observeHostDom({ target, childList: true, subtree: true }, (records) => {
       if (disposed || !isVisibleDocument(getDoc) || shouldIgnoreAnchorRecords(records, anchorReport.route) || anchorTimer) return;
       anchorTimer = setTimeout(() => {
         anchorTimer = null;
@@ -7753,7 +7673,6 @@ export {
   MOOD_PALETTE_PRESETS,
   OFFICIAL_SKIN_ID,
   SHOWCASE_SKIN_PRESETS,
-  SIDEBAR_TIDY_CLASS,
   SIDEBAR_TIDY_OWNERS_ATTR,
   SIMPLE_SKIN_PRESETS,
   SKIN_ACTIVE_ATTR,
@@ -7799,7 +7718,6 @@ export {
   configsEqual,
   contrastRatio,
   crc32,
-  createDirectionalObserver,
   createHostStyleManager,
   decodeSkinShareCode,
   derivePaletteFromSeeds,
@@ -7835,7 +7753,6 @@ export {
   readConfigFromStorage,
   readSidebarTidyOwners,
   readSkinStateFromStorage,
-  recordIsManaged,
   relativeLuminance,
   renderTweaksSettings as renderSettings,
   resetAnchorProbeStats,

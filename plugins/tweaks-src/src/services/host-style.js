@@ -1,11 +1,10 @@
 import { OFFICIAL_SKIN_ID } from "../model/skin-schema.js";
-import { createDirectionalObserver } from "./host-observer.js";
+import { observeHostDom } from "./host-observer.js";
 import { SKIN_HOT_VAR_NAMES } from "../model/skin-css.js";
 import { removeCssVar, safeQuery, safeQueryAll, safeQueryFirst, setCssVar } from "../utils/dom.js";
 
 export const STYLE_ATTR = "data-ekdp-tweaks";
 export const STYLE_ATTR_VALUE = "1";
-export const SIDEBAR_TIDY_CLASS = "ekdp-tweaks-sidebar-tidy";
 export const MONITOR_SIDEBAR_TIDY_CLASS = "ksb-sidebar-tidy";
 export const SIDEBAR_TIDY_OWNERS_ATTR = "data-ekdp-sidebar-tidy-owners";
 export const TWEAKS_OWNER_ID = "tweaks";
@@ -353,12 +352,9 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
     const node = ensureStyleElement();
     if (node && node.textContent !== mountedCss) node.textContent = mountedCss;
     if (observerTarget !== doc.head) {
-      headObserver?.dispose();
+      headObserver?.();
       observerTarget = doc.head;
-      headObserver = createDirectionalObserver(() => docProvider(), {
-        target: doc.head,
-        childList: true,
-      }, () => {
+      headObserver = observeHostDom({ target: doc.head, childList: true }, () => {
         if (!isStyleMounted() && mountedCss) ensureMounted();
       });
     }
@@ -390,7 +386,7 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
   function removeStylesheet() {
     const doc = docProvider();
     mountedCss = "";
-    headObserver?.dispose();
+    headObserver?.();
     headObserver = null;
     observerTarget = null;
     if (styleEl) {

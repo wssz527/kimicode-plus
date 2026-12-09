@@ -6,6 +6,8 @@ export function getHostDomObserver() {
   }
 }
 
+// Single observation channel: the host bus owns MutationObservers and the
+// data-ekdp-managed filter. Subscribers only ever receive unmanaged records.
 export function observeHostDom(options, callback) {
   const bus = getHostDomObserver();
   if (typeof bus?.observe !== "function") return null;
@@ -15,55 +17,6 @@ export function observeHostDom(options, callback) {
   } catch {
     return null;
   }
-}
-
-export function recordIsManaged(record) {
-  const target = record?.target;
-  if (target?.nodeType === 1 && target.closest?.("[data-ekdp-managed]")) return true;
-  for (const node of [...(record?.addedNodes || []), ...(record?.removedNodes || [])]) {
-    if (node?.nodeType === 1 && (node.matches?.("[data-ekdp-managed]") || node.closest?.("[data-ekdp-managed]"))) return true;
-  }
-  return false;
-}
-
-export function createDirectionalObserver(docProvider, options, callback) {
-  const doc = docProvider();
-  if (!doc) return { dispose() {}, supported: false };
-  let dispose = null;
-  let disposed = false;
-  let observer = null;
-  const Observer = (doc.defaultView || globalThis).MutationObserver;
-  const deliver = (records) => {
-    if (disposed || !records?.length) return;
-    const filtered = records.filter((record) => !recordIsManaged(record));
-    if (filtered.length) callback(filtered);
-  };
-  const refresh = () => {
-    if (disposed || !options.target) return;
-    dispose?.();
-    dispose = null;
-    if (observer) {
-      observer.disconnect();
-      observer = null;
-    }
-    dispose = observeHostDom({ ...options, target: options.target }, deliver);
-    if (dispose || typeof Observer !== "function" || options.target.isConnected === false) return;
-    observer = new Observer(deliver);
-    observer.observe(options.target, options);
-  };
-  refresh();
-  return {
-    supported: true,
-    refresh,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      dispose?.();
-      observer?.disconnect();
-      dispose = null;
-      observer = null;
-    },
-  };
 }
 
 export function isVisibleDocument(docProvider = () => globalThis.document) {

@@ -18,7 +18,7 @@
 | `src/model/zip-writer.js` | 零依赖标准 STORE ZIP 编码器，用于导出 `.kimi-skin.zip` |
 | `src/services/settings-store.js` | 原 10 项微调读写、原子 `skin.state` 与分键 `skin.pack.<id>` 持久化、`storage` 事件过滤 |
 | `src/services/host-style.js` | 样式节点重建校验、O(1) 引用缓存语义锚点、热变量 diff 写入与零残留清理；侧栏整理只消费宿主 `ekdp.sidebar-tidy.v1` |
-| `src/services/host-observer.js` | 复用宿主 `ekdp.dom-observer.v1` 单总线，统一 `data-ekdp-managed` 过滤与旧宿主定向降级 |
+| `src/services/host-observer.js` | 复用宿主 `ekdp.dom-observer.v1` 单总线（唯一 DOM 观察通道，无本地 MutationObserver 降级）、可见/聚焦门控与粒子停帧 |
 | `src/services/image-palette.js` | 本地 Canvas 像素量化取色与明暗判定，实现「一图生皮」 |
 | `src/services/blob-assets.js` | `storage:blob` 素材上传、`blob:` URL 引用计数缓存与按需回收、`.kimi-skin.zip` 导入回滚与打包导出、孤儿清理 |
 | `src/services/sound-engine.js` | Web Audio 合成提示音（复古 2009 / 柔和风铃）与自定义音频播放 |
@@ -28,17 +28,18 @@
 | `src/ui/skin-thumb.js` | O(1) 就地样式更新的皮肤缩略图组件 |
 | `src/ui/studio-panel.js` | 右侧面板「外观与皮肤」壳层（紧凑顶栏、视图路由、整页拖放与提示条） |
 | `src/ui/views/{gallery,studio,import,layout}-view.js` | 持久化 DOM 子视图：换肤画廊 / 三步皮肤工作室 / 导入与共创 / 阅读与排版抽屉 |
-| `src/ui/floating-layer.js` | 背景壁纸容器、有界纯 CSS 粒子动效层（零 `<canvas>`）、8 粒子独立落雪、立绘挂件与可折叠快捷换肤钮 |
-| `src/styles/{density,typography,sidebar,preview,studio,floating}.css` | 局部作用域样式表 |
+| `src/ui/floating-layer.js` | 背景壁纸容器、有界纯 CSS 粒子动效层（零 `<canvas>`）、8 粒子独立落雪、立绘挂件与可折叠快捷换肤钮（事件驱动跟随面板，无全子树观察器） |
+| `src/styles/{density,typography,preview,studio,floating}.css` | 局部作用域样式表 |
 | `src/entry/renderer.js` | 打包入口，导出 `activate`、`renderSettings` 及全部纯规则辅助函数 |
 | `build/bundle.mjs` | 复用 `web/node_modules/esbuild` 原子输出自包含 `plugins/tweaks/renderer.js` 并支持 `--check` 逐字节校验 |
 
 ## 运行契约与不变量
 
 - 声明能力为 `["ui:settings", "ui:entry", "ui:right-panel", "ui:floating", "sessions:read", "storage", "storage:blob", "commands"]`，`minCoreVersion: "0.2.15"`，零核心业务改动。
-- `official` 皮肤 + 全默认微调配置下，`style[data-ekdp-tweaks="1"]` 的 `textContent === ""`，不挂载壁纸底图与语义锚点属性；停用后清理全部样式、属性、观察器、定时器、音频上下文与 `blob:` URL。
-- 侧栏整理由宿主 `ekdp.sidebar-tidy.v1` 统一维护 `ksb-sidebar-tidy` / `data-ekdp-sidebar-tidy-owners`，Tweaks 只注册 `tweaks` owner；悬浮层 `z-index: 9010` 始终位于桌面宠物 `9020` 下方。
-- 非官方皮肤不覆写官方 `#app` 的 `position`/`inset`；动画在文档隐藏、窗口失焦、减少动态或省电模式下停帧。独立落雪默认关闭，仅用户显式启用后挂载。
+- `official` 皮肤 + 全默认微调配置下，`style[data-ekdp-tweaks="1"]` 的 `textContent === ""`，不挂载壁纸底图与语义锚点属性；停用后清理全部样式、属性、观察器、定时器、rAF、音频上下文与 `blob:` URL。
+- 侧栏整理由宿主 `ekdp.sidebar-tidy.v1` 统一维护 `ksb-sidebar-tidy` / `data-ekdp-sidebar-tidy-owners` 及其样式层，Tweaks 只注册 `tweaks` owner，不再输出侧栏 CSS；悬浮层 `z-index: 9010` 始终位于桌面宠物 `9020` 下方。
+- 非官方皮肤不覆写官方 `#app` 的 `position`/`inset`；动画在文档隐藏、窗口失焦、减少动态或省电模式下停帧。独立落雪默认关闭，仅用户显式启用后挂载，且在官方皮肤下同样生效。
+- 全部 DOM 观察走宿主 `ekdp.dom-observer.v1` 单一总线并统一 `data-ekdp-managed` 过滤；快捷换肤钮经指针按下、焦点、`ekd:dismiss-popovers` 与窗口尺寸变化事件驱动跟随面板，不挂全子树观察器。需与提供该总线的 Host UI 同轮发布。
 
 ## 构建与独立验证
 

@@ -1,3 +1,7 @@
+- 2.0.3 观察器与样式层进一步收敛：
+  - 悬浮层移除 `#app` 全子树 MutationObserver：快捷换肤钮改为事件驱动跟随面板（指针按下、焦点切换、宿主 `ekd:dismiss-popovers` 布局事件与窗口尺寸变化时按需测量），仍保留有界 ResizeObserver 订阅并在面板移除后自动退订。
+  - DOM 观察只走宿主 `ekdp.dom-observer.v1` 单一总线（统一 `data-ekdp-managed` 过滤），插件不再自带旧宿主 MutationObserver 降级路径；停用后总线订阅、rAF 与文档监听全部归零。
+  - 移除已被宿主共享服务取代的侧栏整理样式层（`ekdp-tweaks-sidebar-tidy`），侧栏整理 CSS 由宿主 `ksb-sidebar-tidy` 统一持有；Tweaks 仅注册 `tweaks` owner 并保留 Monitor 重叠提示。需与提供共享总线的 Host UI 同轮发布。
 - 2.0.2 合成层与观察器收敛：
   - 修复官方皮肤、切回官方与停用后的独立落雪残留；落雪默认关闭，显式开启后保留，并改为 8 个有界粒子，不再使用 mask 或改写输入框定位。
   - 非官方皮肤不再覆写官方 `#app` 定位；隐藏、失焦、减少动态与省电模式停帧，官方 vibrancy 表面关闭实时背景模糊。

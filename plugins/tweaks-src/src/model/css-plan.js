@@ -1,5 +1,4 @@
 import densityCss from "../styles/density.css";
-import sidebarCss from "../styles/sidebar.css";
 import typographyCss from "../styles/typography.css";
 import { inspectHexInput, sanitizeHex } from "./contrast.js";
 import { VALID_PRESETS, resolveAccentPalette } from "./palette.js";
@@ -345,7 +344,6 @@ export function buildStylesheet(rawConfig, options = {}) {
 
   const parts = [];
   if (config.widescreen) parts.push(buildWidescreenCss(config.chatMaxWidth));
-  if (config.sidebarTidy) parts.push(sidebarCss.trim());
   if (includeAccent) {
     const accentPalette = resolveAccentPalette(config);
     if (accentPalette) parts.push(buildAccentCss(accentPalette));

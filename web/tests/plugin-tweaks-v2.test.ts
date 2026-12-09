@@ -93,7 +93,6 @@ const tweaks = (await import(tweaksUrl)) as {
   ACCENT_PRESETS: Record<string, TweaksPalette>;
   STYLE_ATTR: string;
   STYLE_ATTR_VALUE: string;
-  SIDEBAR_TIDY_CLASS: string;
   MONITOR_SIDEBAR_TIDY_CLASS: string;
   SIDEBAR_TIDY_OWNERS_ATTR: string;
   UPDATED_EVENT: string;
@@ -223,9 +222,32 @@ class TweaksTestDocument extends FakeDocument {
   }
 }
 
+interface RecordingBus {
+  version: number;
+  subscriptions: Array<{
+    options: MutationObserverInit & { target: unknown };
+    callback: (records: MutationRecord[]) => void;
+    disposed: boolean;
+  }>;
+  observe(options: MutationObserverInit & { target: unknown }, callback: (records: MutationRecord[]) => void): () => void;
+}
+
+function makeRecordingBus(): RecordingBus {
+  return {
+    version: 1,
+    subscriptions: [],
+    observe(options, callback) {
+      const subscription = { options, callback, disposed: false };
+      this.subscriptions.push(subscription);
+      return () => { subscription.disposed = true; };
+    },
+  };
+}
+
 function installTestEnv(t: TestContext, opts: { withObserver?: boolean; sidebarTidy?: boolean; focused?: boolean } = {}) {
   const doc = new TweaksTestDocument(opts.focused !== false);
   const events = new EventTarget();
+  const bus = makeRecordingBus();
   const originals = new Map<string, PropertyDescriptor | undefined>();
   const resizeObservers: Array<{ observed: Set<unknown>; frames: Array<FrameRequestCallback>; observe(target: unknown): void; unobserve(target: unknown): void; disconnect(): void; emit(entries: ResizeObserverEntry[]): void }> = [];
   const install = (key: string, value: unknown) => {
@@ -259,6 +281,7 @@ function installTestEnv(t: TestContext, opts: { withObserver?: boolean; sidebarT
   for (const key of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
     install(key, (events as unknown as Record<string, (...args: unknown[]) => unknown>)[key].bind(events));
   }
+  Object.defineProperty(globalThis, observerBusKey, { configurable: true, value: bus });
   if (opts.withObserver) {
     FakeObserver.live = [];
     install("MutationObserver", FakeObserver);
@@ -272,7 +295,7 @@ function installTestEnv(t: TestContext, opts: { withObserver?: boolean; sidebarT
       else Reflect.deleteProperty(globalThis, key);
     }
   });
-  return { doc, events, resizeObservers, frames };
+  return { doc, bus, events, resizeObservers, frames };
 }
 
 function makeField(
@@ -497,7 +520,7 @@ test("P2-07: shared sidebar tidy ownership preserves Monitor ksb-sidebar-tidy an
   assert.equal(doc.documentElement.classList.contains("ksb-sidebar-tidy"), true);
 
   const style = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
-  assert.match(style?.textContent || "", /html\.ekdp-tweaks-sidebar-tidy/);
+  assert.equal(style?.textContent, "", "sidebar tidy CSS belongs to the host service, not the tweaks stylesheet");
 
   const { custom } = mountFullForm(doc, { sidebarTidy: true });
   const cleanup = tweaks.renderSettings({
@@ -512,7 +535,6 @@ test("P2-07: shared sidebar tidy ownership preserves Monitor ksb-sidebar-tidy an
   // Disposing tweaks must remove only "tweaks" and keep Monitor intact
   instance.dispose();
   assert.equal(doc.documentElement.classList.contains("ksb-sidebar-tidy"), true);
-  assert.equal(doc.documentElement.classList.contains(tweaks.SIDEBAR_TIDY_CLASS), false);
   assert.equal(doc.documentElement.getAttribute(tweaks.SIDEBAR_TIDY_OWNERS_ATTR), "monitor");
   assert.equal(FakeObserver.live.length, 0, "tweaks must not create a second sidebar observer");
 });
@@ -567,7 +589,7 @@ test("P2-08: invalid/partial hex gives inline feedback, preserves last valid acc
 });
 
 test("P2-09: filters unrelated storage events, coalesces bursts, and defers host DOM work while hidden", async (t) => {
-  const { doc } = installTestEnv(t, { withObserver: true });
+  const { doc, bus } = installTestEnv(t, { withObserver: true });
 
   // Build sidebar structure with extra control spy
   const side = doc.createElement("aside");
@@ -614,9 +636,9 @@ test("P2-09: filters unrelated storage events, coalesces bursts, and defers host
   assert.equal(rectCalls, 0, "no layout measurement while document is hidden");
 
   // Sidebar structure and measurement belong to the host service, not Tweaks.
-  assert.equal(FakeObserver.live.length, 1);
-  assert.equal(FakeObserver.live[0]!.observed.some((item) => item.target === doc.head), true, "only the style head is observed");
-  assert.equal(FakeObserver.live[0]!.observed.some((item) => item.target === side || item.target === header || item.target === col), false);
+  assert.equal(FakeObserver.live.length, 0, "no plugin-owned MutationObserver is ever constructed");
+  assert.equal(bus.subscriptions.length, 1, "only the style head subscription exists");
+  assert.equal(bus.subscriptions[0]!.options.target, doc.head);
   assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null);
 
   // Unrelated storage events must be completely ignored
@@ -648,10 +670,10 @@ test("P2-09: filters unrelated storage events, coalesces bursts, and defers host
   // Dispose cleans up everything with zero residue
   instance.dispose();
   assert.equal(FakeObserver.live.length, 0);
+  assert.equal(bus.subscriptions.every((item) => item.disposed), true, "dispose releases every host bus subscription");
   assert.equal(doc.listenerCount("visibilitychange"), 0);
   assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), null);
   assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null);
-  assert.equal(FakeObserver.live.length, 0);
 });
 
 test("P2-10 & onboarding: missing/partial form degrades safely, shows side-by-side preview, and discard restores saved state", async (t) => {
@@ -779,21 +801,21 @@ test("W34 P1-1: primary buttons apply onAccent foreground and all presets + boun
 });
 
 test("W34 P1-3: sidebarTidy delegates structure to the host service without a second observer", async (t) => {
-  const { doc } = installTestEnv(t, { withObserver: true, sidebarTidy: true });
+  const { doc, bus } = installTestEnv(t, { withObserver: true, sidebarTidy: true });
   const storage = new Map<string, unknown>([["sidebarTidy", true]]);
   const instance = await tweaks.activate({
     storage: { async get(key: string) { return storage.get(key); } },
   });
   t.after(() => instance.dispose());
 
-  assert.equal(FakeObserver.live.length, 1, "only the style head is observed");
-  assert.equal(FakeObserver.live[0]!.observed.some((item) => item.target === doc.head), true);
-  assert.equal(FakeObserver.live[0]!.observed.some((item) => item.target === doc.body || item.target === doc.documentElement), false, "Tweaks must not observe sidebar mounts or header mutations");
-  assert.equal(doc.documentElement.classList.contains(tweaks.SIDEBAR_TIDY_CLASS), false, "host owns the visual tidy class");
-  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent.includes("ekdp-tweaks-sidebar-tidy"), true);
+  assert.equal(FakeObserver.live.length, 0, "no plugin-owned MutationObserver is ever constructed");
+  assert.equal(bus.subscriptions.length, 1, "only the style head is observed");
+  assert.equal(bus.subscriptions[0]!.options.target, doc.head);
+  assert.notEqual(bus.subscriptions[0]!.options.target, doc.body);
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent, "", "host owns the visual tidy class and its CSS");
 
   doc.body.append(doc.createElement("aside"));
-  assert.equal(FakeObserver.live.length, 1, "DOM churn does not create a replacement observer");
+  assert.equal(bus.subscriptions.length, 1, "DOM churn does not create a replacement observer");
 });
 
 test("W34 P2-3: discardPreview restores form controls so theme change never resurrects draft, and slow submit >120ms syncs saved status", async (t) => {
@@ -1193,7 +1215,7 @@ test("Skin 2.0 one-photo pixel quantization and standard STORE ZIP archive gener
 });
 
 test("M8: official defaults, explicit snow, visibility focus, reset and dispose share one state broadcast", async (t) => {
-  const { doc } = installTestEnv(t, { focused: false });
+  const { doc, bus, frames } = installTestEnv(t, { focused: false });
   const composer = doc.createElement("div");
   composer.className = "composer-card";
   doc.body.append(composer);
@@ -1243,6 +1265,9 @@ test("M8: official defaults, explicit snow, visibility focus, reset and dispose 
   instance.dispose();
   assert.equal(doc.body.querySelector("[data-ekdp-composer-fx]"), null, "dispose removes snow and all effect attributes");
   assert.equal(doc.documentElement.getAttribute(tweaks.COMPOSER_EFFECT_ATTR), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-window-active"), null, "dispose removes the window-activity attribute");
+  assert.equal(bus.subscriptions.length > 0 && bus.subscriptions.every((item) => item.disposed), true, "dispose releases every host bus subscription");
+  assert.equal(frames.length, 0, "no rAF frame stays scheduled after dispose");
   assert.equal(states.at(-1)?.skinId, "official", "dispose broadcasts the same official skin-state primitive");
   assert.equal(states.at(-1)?.isPreview, false);
 });
@@ -1442,6 +1467,8 @@ test("Skin 2.0 lifecycle: activates skin, mounts wallpaper & semantic anchors, r
   cleanupFloat?.();
   assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), null);
   assert.equal(FakeObserver.live.length, 0);
+  assert.equal(doc.listenerCount("pointerdown"), 0, "floating layer releases its document listeners");
+  assert.equal(doc.listenerCount("visibilitychange"), 0, "activation releases its document listeners");
   assert.equal(registeredCommands.size, 0);
   assert.equal(entryAdded, false);
 });
