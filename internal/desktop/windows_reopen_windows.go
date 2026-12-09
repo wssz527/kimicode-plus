@@ -16,7 +16,7 @@ import (
 )
 
 func findWindowsAttachHost(ctx context.Context, dataDir, executable, profile string) (WindowsProcessInfo, error) {
-	payload, err := windowsDiscoverRaw(ctx)
+	payload, err := windowsDiscoverRawWithDataDir(ctx, dataDir)
 	if err != nil {
 		return WindowsProcessInfo{}, err
 	}
@@ -61,7 +61,7 @@ func reopenWindowsHost(ctx context.Context, s *NativeService) (map[string]any, e
 	if _, err := VerifyWindowsBinaryFile(proc.Executable); err != nil && !errors.Is(err, ErrInspectorDisabled) {
 		return nil, errors.New("无法确认官方客户端，Kimi Code 保持打开")
 	}
-	_, hasDebugPort := extractDebugPortArg(SplitWindowsCommandLine(proc.CommandLine))
+	_, hasDebugPort := extractDebugPortArg(windowsArgumentsForMainProcess(proc.CommandLine))
 	if hasDebugPort {
 		conn, err := windowsCompatibilityBrowser(ctx, proc, cfg.Profile)
 		if err != nil {
@@ -125,7 +125,7 @@ func reopenWindowsHost(ctx context.Context, s *NativeService) (map[string]any, e
 
 func windowsCompatibilityBrowser(ctx context.Context, proc WindowsProcessInfo, profile string) (*websocket.Conn, error) {
 	unknown := errors.New("无法确认当前客户端处于兼容接入模式。请从客户端菜单退出，再从 KimiCode+ 入口打开。")
-	port, ok := extractDebugPortArg(SplitWindowsCommandLine(proc.CommandLine))
+	port, ok := extractDebugPortArg(windowsArgumentsForMainProcess(proc.CommandLine))
 	if !ok {
 		return nil, unknown
 	}

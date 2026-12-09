@@ -51,6 +51,20 @@ func currentCorePID(dir string) int {
 	return pid
 }
 
+func windowsRecordedDailyConsent(prev map[string]any) bool {
+	if prev == nil {
+		return false
+	}
+	daily, _ := prev["daily"].(bool)
+	return daily
+}
+
+// WindowsRecordedDailyConsent reports explicit daily-instance consent retained
+// across transient Windows attach failures.
+func WindowsRecordedDailyConsent(prev map[string]any) bool {
+	return windowsRecordedDailyConsent(prev)
+}
+
 func shouldPreserveWindowsInstalledAttachState(prev map[string]any, proc WindowsProcessInfo, currentCore int) bool {
 	if currentCore <= 0 || prev == nil || prev["status"] != "installed" {
 		return false
@@ -118,6 +132,9 @@ func recordWindowsAttachState(dir string, proc WindowsProcessInfo, state string,
 		"at": time.Now().UTC().Format(time.RFC3339Nano), "status": state,
 		"hostPid": proc.PID, "hostStarted": proc.Started, "platform": "windows",
 		"corePid": currentCorePID(dir),
+	}
+	if previous := ReadAttachState(dir); previous != nil && windowsRecordedDailyConsent(previous) {
+		payload["daily"] = true
 	}
 	if err != nil {
 		payload["error"] = err.Error()
@@ -451,6 +468,11 @@ func windowsCurrentAttachState(proc WindowsProcessInfo, last map[string]any, has
 // windowsCurrentAttachStateForCore rejects records left behind by an earlier
 // core. In compatibility mode the bridge session lives in core memory, so the
 // same host process is not attached after the core restarts.
+func hostStateStarted(last map[string]any) string {
+	started, _ := last["hostStarted"].(string)
+	return started
+}
+
 func windowsCurrentAttachStateForCore(proc WindowsProcessInfo, last map[string]any, hasDebugPort bool, corePID int) string {
 	staleCore := false
 	if corePID > 0 {
@@ -466,7 +488,8 @@ func windowsCurrentAttachStateForCore(proc WindowsProcessInfo, last map[string]a
 			return "reopening"
 		}
 	}
-	if last["hostPid"] != float64(proc.PID) || last["hostStarted"] != proc.Started {
+	recordedPID, validPID := attachStatePID(last["hostPid"])
+	if !validPID || recordedPID != proc.PID || !hostStartedEqual(hostStateStarted(last), proc.Started) {
 		return "unattached"
 	}
 	if staleCore {
@@ -672,7 +695,7 @@ func runWindowsBackgroundAttachStep(ctx context.Context, cfg AttachConfig, retri
 	if !retries.due(target, now()) {
 		return
 	}
-	_, hasDebugPort := extractDebugPortArg(SplitWindowsCommandLine(proc.CommandLine))
+	_, hasDebugPort := extractDebugPortArg(windowsArgumentsForMainProcess(proc.CommandLine))
 	lease := deps.readLease()
 	ownedByLauncher := windowsLauncherOwnsProcess(lease, proc)
 	if hasDebugPort && !ownedByLauncher {

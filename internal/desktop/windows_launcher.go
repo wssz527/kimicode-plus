@@ -103,6 +103,18 @@ func defaultCheckCoreHealth(ctx context.Context, coreURL string) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
+func windowsLauncherScriptBytes(opts WindowsLaunchOptions) ([]byte, error) {
+	script, err := RenderWindowsLauncherVBS(opts.Executable, opts.DataDir, opts.KimiHome, opts.DebugPort)
+	if err != nil {
+		return nil, err
+	}
+	return EncodeWindowsVBScript(script)
+}
+
+func shouldRefreshWindowsLauncher(opts WindowsLaunchOptions, result *WindowsLaunchResult, err error) bool {
+	return err == nil && result != nil && strings.TrimSpace(opts.Executable) != ""
+}
+
 // RunWindowsLauncher ensures Enhanced Kimi Core is running (reusing an active
 // instance if healthy), starts or reuses Kimi Code on a loopback debugging port,
 // verifies SID/executable/start-time/PE/fuse/port-owner, attaches via CDP, and
@@ -232,7 +244,7 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 		if opts.Profile == "" && IsWindowsDebugInstance(candidate, existingLease) {
 			return nil, ErrWindowsDebugInstance
 		}
-		port, hasPort := extractDebugPortArg(SplitWindowsCommandLine(candidate.CommandLine))
+		port, hasPort := extractDebugPortArg(windowsArgumentsForMainProcess(candidate.CommandLine))
 		if !hasPort {
 			if deps.AttachRunning == nil {
 				return nil, errors.New("当前客户端无法在运行中接入，请从 KimiCode+ 入口重新打开 Kimi Code")
@@ -323,6 +335,7 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 			DebugPort:     debugPort,
 			InspectorPort: inspectorPort,
 			OwnerSID:      targetProc.OwnerSID,
+			SessionID:     targetProc.SessionID,
 			Executable:    targetProc.Executable,
 			Started:       targetProc.Started,
 			LaunchedByUs:  true,

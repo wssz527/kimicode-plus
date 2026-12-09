@@ -138,7 +138,7 @@ func attachRunningWindowsMainUnlocked(ctx context.Context, options AttachOptions
 }
 
 func validateLiveWindowsHost(ctx context.Context, options AttachOptions, proc WindowsProcessInfo) error {
-	payload, err := windowsDiscoverRaw(ctx)
+	payload, err := windowsDiscoverRawWithDataDir(ctx, options.DataDir)
 	if err != nil {
 		return err
 	}

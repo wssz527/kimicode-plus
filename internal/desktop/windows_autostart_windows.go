@@ -4,12 +4,10 @@ package desktop
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -28,7 +26,8 @@ func windowsAutoAttachMarker(dir string) string {
 }
 
 func windowsAutoAttachTask(dir string) string {
-	return "KimiCodePlus-" + sha256Hex([]byte(strings.ToLower(filepath.Clean(dir))))[:16]
+	name, _ := windowsResidentTaskName(dir)
+	return name
 }
 
 func windowsAutoAttachEnabled(dir string) bool {
@@ -39,30 +38,28 @@ func windowsAutoAttachEnabled(dir string) bool {
 	return err == nil
 }
 
-const windowsResidentVersion = "silent-v1\n"
+const windowsResidentVersion = "silent-v2\n"
 
 func windowsResidentScript(dir string) string {
 	return filepath.Join(dir, "windows-resident.vbs")
 }
 
 func installWindowsResidentScript(config AttachConfig) error {
+	if config.DataDir == "" || config.KimiHome == "" {
+		return errors.New("后台接入缺少增强数据目录或 Kimi Code 数据目录")
+	}
+	absoluteDataDir, err := filepath.Abs(config.DataDir)
+	if err != nil {
+		return fmt.Errorf("无法解析后台接入数据目录：%w", err)
+	}
+	config.DataDir = absoluteDataDir
 	args := []string{config.Executable, "--resident", "--data-dir", config.DataDir, "--kimi-home", config.KimiHome}
 	if config.Profile != "" {
 		args = append(args, "--host-profile", config.Profile)
 	}
-	for i := range args {
-		args[i] = syscall.EscapeArg(args[i])
-	}
-	script := "Option Explicit\r\nDim shell\r\nSet shell = CreateObject(\"WScript.Shell\")\r\n" +
-		"shell.Environment(\"Process\")(\"EKD_RESIDENT_COMMAND\") = \"" + escapeVBScriptString(strings.Join(args, " ")) + "\"\r\n" +
-		"WScript.Quit shell.Run(\"%EKD_RESIDENT_COMMAND%\", 0, True)\r\n"
-	text, err := windows.UTF16FromString(script)
+	data, err := EncodeWindowsVBScript(renderWindowsVBScript(args, true))
 	if err != nil {
 		return err
-	}
-	data := []byte{0xff, 0xfe}
-	for _, code := range text[:len(text)-1] {
-		data = binary.LittleEndian.AppendUint16(data, code)
 	}
 	return platform.AtomicPrivateFile(windowsResidentScript(config.DataDir), data)
 }
@@ -86,7 +83,7 @@ if ($env:EKD_TASK_ENABLE -ne 'yes') {
   return
 }
 $user=[Security.Principal.WindowsIdentity]::GetCurrent().Name
-$hostExe=Join-Path $env:SystemRoot 'System32\wscript.exe'
+$hostExe=$env:EKD_TASK_HOST
 if (!(Test-Path -LiteralPath $hostExe -PathType Leaf)) { throw 'Windows Script Host unavailable' }
 $action=New-ScheduledTaskAction -Execute $hostExe -Argument $env:EKD_TASK_ARGS -WorkingDirectory $env:EKD_TASK_DIR
 $trigger=New-ScheduledTaskTrigger -AtLogOn -User $user
@@ -95,12 +92,27 @@ $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -A
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 `
 	args := "//B //Nologo " + syscall.EscapeArg(windowsResidentScript(config.DataDir))
+	if config.DataDir != "" {
+		if absolute, absErr := filepath.Abs(config.DataDir); absErr == nil {
+			config.DataDir = absolute
+			args = "//B //Nologo " + syscall.EscapeArg(windowsResidentScript(config.DataDir))
+		}
+	}
 	enable := "no"
 	if install {
 		enable = "yes"
 	}
-	_, err := runWindowsPowerShell(ctx, script, "EKD_TASK_NAME="+windowsAutoAttachTask(config.DataDir),
-		"EKD_TASK_ENABLE="+enable, "EKD_TASK_ARGS="+args, "EKD_TASK_DIR="+config.DataDir)
+	hostExe, err := windowsScriptHostPath()
+	if err != nil {
+		return err
+	}
+	taskName, err := windowsResidentTaskName(config.DataDir)
+	if err != nil {
+		return err
+	}
+	_, err = runWindowsPowerShell(ctx, script, "EKD_TASK_NAME="+taskName,
+		"EKD_TASK_ENABLE="+enable, "EKD_TASK_ARGS="+args, "EKD_TASK_DIR="+config.DataDir,
+		"EKD_TASK_HOST="+hostExe)
 	return err
 }
 
@@ -108,6 +120,11 @@ func installWindowsResident(config AttachConfig) (LaunchAgentState, error) {
 	if config.DataDir == "" || config.KimiHome == "" || !filepath.IsAbs(config.Executable) {
 		return LaunchAgentState{}, errors.New("后台接入缺少增强核心或 Kimi Code 数据目录")
 	}
+	absoluteDataDir, err := filepath.Abs(config.DataDir)
+	if err != nil {
+		return LaunchAgentState{}, fmt.Errorf("无法解析后台接入数据目录：%w", err)
+	}
+	config.DataDir = absoluteDataDir
 	if err := installWindowsResidentScript(config); err != nil {
 		return LaunchAgentState{}, fmt.Errorf("无法写入无窗口启动项：%w", err)
 	}
@@ -125,12 +142,18 @@ func removeWindowsResident(dir string) error {
 	if dir == "" {
 		return errors.New("缺少增强数据目录")
 	}
-	if err := windowsResidentTask(AttachConfig{DataDir: dir}, false); err != nil {
+	absoluteDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("无法解析后台接入数据目录：%w", err)
+	}
+	if err := windowsResidentTask(AttachConfig{DataDir: absoluteDir}, false); err != nil {
 		return fmt.Errorf("无法移除 KimiCode+ 登录任务：%w", err)
 	}
 	var failures []error
-	if err := os.Remove(windowsResidentScript(dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		failures = append(failures, err)
+	for _, filePath := range []string{windowsResidentScript(dir), windowsResidentScript(absoluteDir)} {
+		if err := os.Remove(filePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, err)
+		}
 	}
 	// The marker is the only enablement source of truth, so always clear it even
 	// when the helper script was already missing or could not be deleted.
@@ -158,7 +181,7 @@ func watchWindowsAttach(s *NativeService) {
 	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session); err != nil || session == 0 {
 		return
 	}
-	ticker := time.NewTicker(6 * time.Second)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var retries *windowsAttachRetries
 	for {
@@ -174,6 +197,10 @@ func watchWindowsAttach(s *NativeService) {
 		}
 		candidates, err := windowsHostCandidates(session)
 		if err != nil {
+			continue
+		}
+		if len(candidates) == 0 {
+			retries = nil
 			continue
 		}
 		corePID := currentCorePID(cfg.DataDir)

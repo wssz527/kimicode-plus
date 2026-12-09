@@ -2,15 +2,19 @@ package desktop
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"enhancedkimi/internal/platform"
 )
@@ -25,6 +29,7 @@ type WindowsShortcutInfo struct {
 	WorkingDirectory string `json:"workingDirectory"`
 	IconLocation     string `json:"iconLocation"`
 	Location         string `json:"location"` // "start_menu" | "desktop"
+	Elevated         bool   `json:"elevated,omitempty"`
 }
 
 // WindowsShortcutBackup records one backed-up original Kimi Code .lnk shortcut.
@@ -72,6 +77,14 @@ type WindowsShortcutBackend interface {
 	RetargetShortcut(lnkPath, targetPath, arguments, workingDir, iconLocation string) error
 }
 
+type WindowsShortcutStateBackend interface {
+	ShortcutStillManaged(lnkPath, launcherScript string) (bool, error)
+}
+
+type WindowsShortcutRestoreBackend interface {
+	RestoreShortcutFields(lnkPath, target, arguments, workingDir, iconLocation string) error
+}
+
 func windowsShortcutBackupDir(dataDir string) string {
 	return filepath.Join(dataDir, "shortcut-backups")
 }
@@ -80,43 +93,158 @@ func windowsShortcutManifestPath(dataDir string) string {
 	return filepath.Join(windowsShortcutBackupDir(dataDir), windowsShortcutManifestName)
 }
 
+var windowsVBEnvironmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 func escapeVBScriptString(value string) string {
 	return strings.ReplaceAll(value, `"`, `""`)
+}
+
+// WindowsLaunchArguments renders the command shared by both VBScript launchers.
+// It deliberately does not pin a Kimi Code path: every launch re-resolves the
+// verified installation from the saved config or a live process.
+func WindowsLaunchArguments(executable, dataDir, kimiHome string, debugPort int) ([]string, error) {
+	if strings.TrimSpace(executable) == "" {
+		return nil, errors.New("缺少增强核心可执行文件路径，无法生成 Windows 启动器")
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		return nil, errors.New("缺少增强数据目录，无法生成 Windows 启动器")
+	}
+	if debugPort < 0 || debugPort > 65535 {
+		return nil, errors.New("Windows 启动器调试端口超出范围")
+	}
+	args := []string{executable, "launch", "--data-dir", dataDir, "--allow-daily-instance"}
+	if strings.TrimSpace(kimiHome) != "" {
+		args = append(args, "--kimi-home", kimiHome)
+	}
+	if debugPort > 0 {
+		args = append(args, "--debug-port", strconv.Itoa(debugPort))
+	}
+	return args, nil
+}
+
+func windowsEscapeArguments(args []string) []string {
+	escaped := make([]string, len(args))
+	for i, arg := range args {
+		escaped[i] = windowsEscapeArgument(arg)
+	}
+	return escaped
+}
+
+// windowsEscapeArgument follows the Windows CRT argv rules. syscall.EscapeArg is
+// only available on Windows, so the equivalent algorithm keeps rendering
+// testable on every host.
+func windowsEscapeArgumentPortable(arg string) string {
+	if arg == "" {
+		return `""`
+	}
+	needsEscape := strings.ContainsAny(arg, "\"\\ \t")
+	if !needsEscape {
+		return arg
+	}
+	var out strings.Builder
+	if strings.ContainsAny(arg, " \t") {
+		out.WriteByte('"')
+	}
+	slashes := 0
+	for i := 0; i < len(arg); i++ {
+		switch arg[i] {
+		case '\\':
+			slashes++
+		case '"':
+			out.WriteString(strings.Repeat(`\`, slashes*2+1))
+			out.WriteByte('"')
+			slashes = 0
+		default:
+			out.WriteString(strings.Repeat(`\`, slashes))
+			slashes = 0
+			out.WriteByte(arg[i])
+		}
+	}
+	out.WriteString(strings.Repeat(`\`, slashes*2))
+	if strings.ContainsAny(arg, " \t") {
+		out.WriteByte('"')
+	}
+	return out.String()
+}
+
+var windowsEscapeArgument = windowsEscapeArgumentPortable
+
+// EncodeWindowsVBScript returns the UTF-16LE BOM representation wscript.exe
+// expects, preserving non-ASCII installation paths.
+func EncodeWindowsVBScript(script string) ([]byte, error) {
+	units := utf16.Encode([]rune(script))
+	data := make([]byte, 2+len(units)*2)
+	binary.LittleEndian.PutUint16(data, 0xfeff)
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(data[2+i*2:], unit)
+	}
+	return data, nil
+}
+
+func renderWindowsVBScript(args []string, exitAfter bool) string {
+	var body strings.Builder
+	body.WriteString("Option Explicit\r\nDim shell, cmd\r\nSet shell = CreateObject(\"WScript.Shell\")\r\n")
+	for i, arg := range windowsEscapeArguments(args) {
+		fmt.Fprintf(&body, "shell.Environment(\"Process\")(\"EKD_ARG_%d\") = \"%s\"\r\n", i, escapeVBScriptString(arg))
+	}
+	body.WriteString("cmd = shell.ExpandEnvironmentStrings(\"")
+	for i := range args {
+		if i > 0 {
+			body.WriteString(" \" & \"")
+		}
+		envName := fmt.Sprintf("EKD_ARG_%d", i)
+		if windowsVBEnvironmentName.MatchString(envName) {
+			fmt.Fprintf(&body, "%%%s%%", envName)
+		} else {
+			body.WriteString(escapeVBScriptString(args[i]))
+		}
+	}
+	body.WriteString("\")\r\n")
+	if exitAfter {
+		body.WriteString("WScript.Quit shell.Run(cmd, 0, True)\r\n")
+	} else {
+		body.WriteString("shell.Run cmd, 0, False\r\n")
+	}
+	return body.String()
 }
 
 // RenderWindowsLauncherVBS builds a silent VBScript launcher at a fixed path so
 // Start Menu and Desktop shortcuts open Kimi Code without flashing a console.
 func RenderWindowsLauncherVBS(executable, dataDir, kimiHome string, debugPort int) (string, error) {
-	if strings.TrimSpace(executable) == "" {
-		return "", errors.New("缺少增强核心可执行文件路径，无法生成 Windows 启动器")
+	args, err := WindowsLaunchArguments(executable, dataDir, kimiHome, debugPort)
+	if err != nil {
+		return "", err
 	}
-	if strings.TrimSpace(dataDir) == "" {
-		return "", errors.New("缺少增强数据目录，无法生成 Windows 启动器")
+	return renderWindowsVBScript(args, false), nil
+}
+
+func decodeWindowsVBScript(data []byte) (string, error) {
+	if len(data) < 2 || data[0] != 0xff || data[1] != 0xfe {
+		return "", errors.New("Windows 启动脚本不是 UTF-16LE BOM 编码")
 	}
-	// Construct a VBScript command line string with doubled quotes inside quotes.
-	var cmd strings.Builder
-	cmd.WriteString(`"""" & "`)
-	cmd.WriteString(escapeVBScriptString(executable))
-	cmd.WriteString(`" & """ launch --data-dir """ & "`)
-	cmd.WriteString(escapeVBScriptString(dataDir))
-	cmd.WriteString(`" & """ --allow-daily-instance`)
-	if strings.TrimSpace(kimiHome) != "" {
-		cmd.WriteString(` --kimi-home """ & "`)
-		cmd.WriteString(escapeVBScriptString(kimiHome))
-		cmd.WriteString(`" & """`)
+	if len(data)%2 != 0 {
+		return "", errors.New("Windows 启动脚本 UTF-16LE 数据不完整")
 	}
-	// The shim resolves the verified installation from the core's saved config,
-	// current process or OS installation records on every launch. Never pin a
-	// historical Kimi Code path in a shortcut that outlives a client migration.
-	if debugPort > 0 && debugPort <= 65535 {
-		cmd.WriteString(` --debug-port `)
-		cmd.WriteString(strconv.Itoa(debugPort))
+	units := make([]uint16, (len(data)-2)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(data[2+i*2:])
 	}
-	cmd.WriteString(`"`)
-	return fmt.Sprintf(
-		"Option Explicit\r\nDim shell, cmd\r\nSet shell = CreateObject(\"WScript.Shell\")\r\ncmd = %s\r\nshell.Run cmd, 0, False\r\n",
-		cmd.String(),
-	), nil
+	return string(utf16.Decode(units)), nil
+}
+
+func readWindowsLauncherScript(scriptPath string) (string, error) {
+	data, err := os.ReadFile(scriptPath)
+	if err != nil {
+		return "", err
+	}
+	text, err := decodeWindowsVBScript(data)
+	if err != nil && runtime.GOOS != "windows" {
+		text = string(data)
+	}
+	if err != nil && runtime.GOOS == "windows" {
+		return "", fmt.Errorf("无法读取旧版 Windows 启动脚本：%w", err)
+	}
+	return text, nil
 }
 
 // ReadWindowsShortcutManifest loads the saved shortcut backup manifest, if any.
@@ -223,7 +351,11 @@ func InstallWindowsLauncherAndShortcuts(
 	if err != nil {
 		return LaunchAgentState{}, nil, err
 	}
-	if err := platform.AtomicPrivateFile(scriptPath, []byte(script)); err != nil {
+	encodedScript, err := EncodeWindowsVBScript(script)
+	if err != nil {
+		return LaunchAgentState{}, nil, err
+	}
+	if err := platform.AtomicPrivateFile(scriptPath, encodedScript); err != nil {
 		return LaunchAgentState{}, nil, fmt.Errorf("无法写入 Windows 启动器脚本：%w", err)
 	}
 	cfg.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -253,8 +385,30 @@ func InstallWindowsLauncherAndShortcuts(
 		}
 	}
 
+	wscriptTarget, err := windowsScriptHostPath()
+	if err != nil {
+		return LaunchAgentState{Path: scriptPath}, nil, err
+	}
+	wscriptArgs := fmt.Sprintf(`//B //Nologo "%s"`, scriptPath)
 	entries := make([]WindowsShortcutBackup, 0, len(shortcuts))
 	for _, sc := range shortcuts {
+		if sc.Elevated {
+			return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 被设置为以管理员身份运行；请先取消提权后再接管，避免增强核心权限被静默提升", sc.Path)
+		}
+		if stateBackend, ok := backend.(WindowsShortcutStateBackend); ok {
+			managed, stateErr := stateBackend.ShortcutStillManaged(sc.Path, scriptPath)
+			if stateErr != nil {
+				return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("无法确认快捷方式 %s 是否仍由本启动器接管：%w", sc.Path, stateErr)
+			}
+			if managed {
+				prev := existingByPath[strings.ToLower(cleanWindowsPath(sc.Path))]
+				if raw, readErr := os.ReadFile(prev.BackupPath); readErr == nil && sha256Hex(raw) == prev.SHA256 {
+					entries = append(entries, prev)
+					continue
+				}
+				return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 仍由启动器接管，但原始备份不可用，拒绝覆盖", sc.Path)
+			}
+		}
 		key := strings.ToLower(cleanWindowsPath(sc.Path))
 		if prev, ok := existingByPath[key]; ok {
 			// Preserve the original unmodified backup on re-install.
@@ -306,8 +460,6 @@ func InstallWindowsLauncherAndShortcuts(
 
 	// Retarget each shortcut to wscript.exe invoking the fixed-path .vbs shim,
 	// preserving Kimi Code's original icon. Roll back any modified shortcuts on error.
-	wscriptTarget := `C:\Windows\System32\wscript.exe`
-	wscriptArgs := fmt.Sprintf(`//B //Nologo "%s"`, scriptPath)
 	modified := make([]WindowsShortcutBackup, 0, len(entries))
 	for _, entry := range entries {
 		icon := entry.OriginalIcon
@@ -348,9 +500,61 @@ func writeFileDirect(path string, data []byte) error {
 	return platform.AtomicPrivateFile(path, data)
 }
 
+func windowsScriptHostPath() (string, error) {
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	candidates := []string{
+		filepath.Join(root, "System32", "wscript.exe"),
+		filepath.Join(root, "SysWOW64", "wscript.exe"),
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			return candidate, nil
+		}
+	}
+	return "", errors.New("无法定位 Windows Script Host（wscript.exe）")
+}
+
+type windowsShortcutRoot struct {
+	Dir      string `json:"dir"`
+	Location string `json:"location"`
+}
+
+func windowsShortcutSearchRoots() []windowsShortcutRoot {
+	roots := []windowsShortcutRoot{}
+	add := func(base, suffix, location string) {
+		if strings.TrimSpace(base) != "" {
+			roots = append(roots, windowsShortcutRoot{Dir: filepath.Join(base, suffix), Location: location})
+		}
+	}
+	appData := os.Getenv("APPDATA")
+	programData := os.Getenv("ProgramData")
+	userProfile := os.Getenv("USERPROFILE")
+	publicDesktop := os.Getenv("PUBLIC")
+	add(appData, `Microsoft\Windows\Start Menu\Programs`, "start_menu")
+	add(programData, `Microsoft\Windows\Start Menu\Programs`, "common_start_menu")
+	add(userProfile, "Desktop", "desktop")
+	add(publicDesktop, "Desktop", "common_desktop")
+	add(appData, `Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`, "taskbar")
+	add(programData, `Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`, "common_taskbar")
+	for _, key := range []string{"OneDrive", "OneDriveConsumer", "OneDriveCommercial"} {
+		if root := os.Getenv(key); root != "" {
+			add(root, "Desktop", "onedrive_desktop")
+			add(root, `Microsoft\Windows\Start Menu\Programs`, "onedrive_start_menu")
+		}
+	}
+	return roots
+}
+
 // RestoreWindowsShortcuts restores every backed-up Start Menu / Desktop .lnk
 // shortcut verbatim after verifying each backup's SHA-256 digest.
 func RestoreWindowsShortcuts(dataDir string) (LaunchAgentState, int, error) {
+	return restoreWindowsShortcuts(dataDir, nil)
+}
+
+func restoreWindowsShortcuts(dataDir string, backend WindowsShortcutBackend) (LaunchAgentState, int, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return LaunchAgentState{}, 0, errors.New("缺少增强数据目录，无法恢复快捷方式")
 	}
@@ -372,7 +576,20 @@ func RestoreWindowsShortcuts(dataDir string) (LaunchAgentState, int, error) {
 		if entry.SHA256 != "" && sha256Hex(raw) != entry.SHA256 {
 			return LaunchAgentState{Path: scriptPath}, restored, fmt.Errorf("快捷方式备份校验和不匹配，拒绝覆盖 %s", entry.OriginalPath)
 		}
-		if err := writeFileDirect(entry.OriginalPath, raw); err != nil {
+		if stateBackend, ok := backend.(WindowsShortcutStateBackend); ok {
+			managed, stateErr := stateBackend.ShortcutStillManaged(entry.OriginalPath, scriptPath)
+			if stateErr != nil {
+				return LaunchAgentState{Path: scriptPath, Error: stateErr.Error()}, restored, fmt.Errorf("无法确认快捷方式 %s 是否仍由启动器接管：%w", entry.OriginalPath, stateErr)
+			}
+			if !managed {
+				continue
+			}
+		}
+		if restoreBackend, ok := backend.(WindowsShortcutRestoreBackend); ok {
+			if err := restoreBackend.RestoreShortcutFields(entry.OriginalPath, entry.OriginalTarget, entry.OriginalArgs, entry.OriginalWorkDir, entry.OriginalIcon); err != nil {
+				return LaunchAgentState{Path: scriptPath, Error: err.Error()}, restored, fmt.Errorf("恢复快捷方式 %s 失败：%w", entry.OriginalPath, err)
+			}
+		} else if err := writeFileDirect(entry.OriginalPath, raw); err != nil {
 			return LaunchAgentState{Path: scriptPath}, restored, fmt.Errorf("恢复快捷方式 %s 失败：%w", entry.OriginalPath, err)
 		}
 		restored++
@@ -407,10 +624,16 @@ func WindowsLauncherStatus(dataDir string) LaunchAgentState {
 	if manifest == nil {
 		return LaunchAgentState{Enabled: false, Path: scriptPath}
 	}
-	return LaunchAgentState{
+	state := LaunchAgentState{
 		Enabled:       manifest.Enabled && scriptExists,
 		Path:          scriptPath,
 		ShortcutCount: len(manifest.Entries),
 		BackupDir:     windowsShortcutBackupDir(dataDir),
 	}
+	if manifest.Enabled && !scriptExists {
+		state.Enabled = false
+		state.NeedsMigration = true
+		state.Note = "检测到旧版快捷方式接管记录，但启动脚本缺失；可恢复原快捷方式后重新安装"
+	}
+	return state
 }

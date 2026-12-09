@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -40,7 +41,7 @@ func main() {
 	}
 }
 
-const restartLeaseProbeTimeout = 3 * time.Second
+const restartLeaseProbeTimeout = 750 * time.Millisecond
 
 // restartStateForCore decides how the restarted core reattaches. An installed
 // attach record is replayed exactly as recorded. A Windows launcher lease is
@@ -72,7 +73,7 @@ func restartStateForCore(dataDir string, port int, hostProfile string, allowDail
 	// consent is only widened when this run was explicitly allowed to touch the
 	// client the user is actually using.
 	state.Reattach = true
-	state.ReattachDaily = last["daily"] == true || (hostProfile == "" && allowDaily)
+	state.ReattachDaily = desktop.WindowsRecordedDailyConsent(last) || (hostProfile == "" && allowDaily)
 	return state
 }
 
@@ -96,6 +97,22 @@ func liveWindowsLauncherLease(dataDir string, lease *desktop.WindowsLauncherStat
 	}
 	debug, _ := discovered["debugInstance"].(bool)
 	return !debug
+}
+
+func effectiveCommandKimiHome(explicit, profile string, allowDaily bool) string {
+	if explicit != "" {
+		return explicit
+	}
+	if profile != "" || !allowDaily {
+		return ""
+	}
+	if envHome := strings.TrimSpace(os.Getenv("KIMI_CODE_HOME")); envHome != "" {
+		return envHome
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".kimi-code")
+	}
+	return ""
 }
 
 // newHTTPServer keeps the process-wide budgets in one place. WriteTimeout is
@@ -139,14 +156,7 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 	if *hostProfile != "" && *kimiHome == "" {
 		return fmt.Errorf("--host-profile requires --kimi-home")
 	}
-	effectiveKimiHome := *kimiHome
-	if effectiveKimiHome == "" && *hostProfile == "" && *allowDaily {
-		if envHome := os.Getenv("KIMI_CODE_HOME"); envHome != "" {
-			effectiveKimiHome = envHome
-		} else if userHome, homeErr := os.UserHomeDir(); homeErr == nil && userHome != "" {
-			effectiveKimiHome = filepath.Join(userHome, ".kimi-code")
-		}
-	}
+	effectiveKimiHome := effectiveCommandKimiHome(*kimiHome, *hostProfile, *allowDaily)
 	if *dir == "" {
 		defaultDir, err := platform.DefaultDataDir()
 		if err != nil {
