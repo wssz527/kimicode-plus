@@ -1,8 +1,8 @@
 {
   "id": "kimicode-plus.tweaks",
   "name": "外观与皮肤",
-  "version": "2.0.2",
-  "minCoreVersion": "0.2.15",
+  "version": "2.0.3",
+  "minCoreVersion": "0.2.23",
   "apiVersion": 2,
   "description": "一键切换内置轻量配色模板与高度自定义主题款式，支持一图自动取色生皮、壁纸毛玻璃、字体与宽屏微调、受检自定义 CSS 及皮肤包导入导出，停用立即还原官方原样。",
   "author": "KimiCode+",

@@ -87,10 +87,78 @@ export function el(doc, tag, props = null, ...children) {
 
 export function prefersReducedMotion() {
   try {
-    return Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return true;
+    return Boolean(globalThis.navigator?.connection?.saveData);
   } catch {
     return false;
   }
+}
+
+// Preference-observation layer for prefersReducedMotion()'s two inputs:
+// the reduced-motion media query and navigator.connection.saveData. Both
+// changes retrigger the same listener; the freeze state machine itself lives
+// in the caller (updateWindowActivity), never here.
+export function watchMotionPreference(listener) {
+  let media = null;
+  let connection = null;
+  try {
+    media = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+    media?.addEventListener?.("change", listener);
+  } catch {}
+  try {
+    connection = globalThis.navigator?.connection;
+    connection?.addEventListener?.("change", listener);
+  } catch {}
+  return () => {
+    try { media?.removeEventListener?.("change", listener); } catch {}
+    try { connection?.removeEventListener?.("change", listener); } catch {}
+  };
+}
+
+const warnedKeys = new Set();
+
+export function warnOnce(key, message) {
+  if (warnedKeys.has(key)) return;
+  warnedKeys.add(key);
+  try {
+    console.warn(`[KimiCode+][tweaks] ${message}`);
+  } catch {}
+}
+
+// Low-power gate: navigator.getBattery() level <= 20% while discharging.
+// Unsupported environments simply never report low power and keep the other
+// motion gates (hidden/blur/reduced-motion/saveData) intact.
+export function watchLowPowerBattery(listener) {
+  let battery = null;
+  let disposed = false;
+  let lastLow = false;
+  const evaluate = () => {
+    if (disposed || !battery) return;
+    const level = Number(battery.level);
+    const low = Number.isFinite(level) && level <= 0.2 && battery.charging === false;
+    if (low === lastLow) return;
+    lastLow = low;
+    listener(low);
+  };
+  try {
+    const getBattery = globalThis.navigator?.getBattery;
+    if (typeof getBattery !== "function") return () => {};
+    Promise.resolve(getBattery.call(globalThis.navigator)).then((resolved) => {
+      if (disposed || !resolved) return;
+      battery = resolved;
+      battery.addEventListener?.("levelchange", evaluate);
+      battery.addEventListener?.("chargingchange", evaluate);
+      evaluate();
+    }).catch(() => {});
+  } catch {}
+  return () => {
+    disposed = true;
+    try {
+      battery?.removeEventListener?.("levelchange", evaluate);
+      battery?.removeEventListener?.("chargingchange", evaluate);
+    } catch {}
+    battery = null;
+  };
 }
 
 export async function copyTextToClipboard(text) {

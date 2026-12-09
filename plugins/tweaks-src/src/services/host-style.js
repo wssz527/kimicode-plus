@@ -1,10 +1,10 @@
 import { OFFICIAL_SKIN_ID } from "../model/skin-schema.js";
+import { getHostDomObserver, observeHostDom } from "./host-observer.js";
 import { SKIN_HOT_VAR_NAMES } from "../model/skin-css.js";
 import { removeCssVar, safeQuery, safeQueryAll, safeQueryFirst, setCssVar } from "../utils/dom.js";
 
 export const STYLE_ATTR = "data-ekdp-tweaks";
 export const STYLE_ATTR_VALUE = "1";
-export const SIDEBAR_TIDY_CLASS = "ekdp-tweaks-sidebar-tidy";
 export const MONITOR_SIDEBAR_TIDY_CLASS = "ksb-sidebar-tidy";
 export const SIDEBAR_TIDY_OWNERS_ATTR = "data-ekdp-sidebar-tidy-owners";
 export const TWEAKS_OWNER_ID = "tweaks";
@@ -84,86 +84,22 @@ function getDocAnchorCache(doc) {
   return cache;
 }
 
-function collectDescendants(root, out = []) {
-  if (!root || !root.children) return out;
-  for (const child of root.children) {
-    out.push(child);
-    collectDescendants(child, out);
-  }
-  return out;
-}
-
-export function isDocumentHidden(doc = globalThis.document) {
-  if (!doc) return false;
-  return doc.hidden === true || doc.visibilityState === "hidden";
-}
-
 export function readSidebarTidyOwners(doc = globalThis.document) {
   const raw = doc?.documentElement?.getAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR) || "";
-  const owners = new Set();
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim();
-    if (trimmed) owners.add(trimmed);
-  }
-  return owners;
+  return new Set(raw.split(",").map((part) => part.trim()).filter(Boolean));
 }
 
-export function writeSidebarTidyOwners(doc = globalThis.document, owners = new Set()) {
-  const root = doc?.documentElement;
-  if (!root) return;
-  const list = [...owners].filter(Boolean);
-  if (list.length === 0) {
-    root.removeAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR);
-  } else {
-    root.setAttribute?.(SIDEBAR_TIDY_OWNERS_ATTR, list.join(","));
+export function getSidebarTidyService() {
+  try {
+    return globalThis[Symbol.for("ekdp.sidebar-tidy.v1")] || null;
+  } catch {
+    return null;
   }
 }
 
 export function detectMonitorSidebarTidy(doc = globalThis.document) {
   const root = doc?.documentElement;
-  if (!root) return false;
-  if (root.classList?.contains?.(MONITOR_SIDEBAR_TIDY_CLASS)) return true;
-  return readSidebarTidyOwners(doc).has(MONITOR_OWNER_ID);
-}
-
-export function setTweaksSidebarTidyState(doc = globalThis.document, active = false) {
-  const root = doc?.documentElement;
-  if (!root) return;
-  const owners = readSidebarTidyOwners(doc);
-  if (active) {
-    owners.add(TWEAKS_OWNER_ID);
-    writeSidebarTidyOwners(doc, owners);
-    root.classList?.toggle?.(SIDEBAR_TIDY_CLASS, true);
-  } else {
-    owners.delete(TWEAKS_OWNER_ID);
-    writeSidebarTidyOwners(doc, owners);
-    root.classList?.remove?.(SIDEBAR_TIDY_CLASS);
-  }
-}
-
-export function tidyHeaderSafe(doc = globalThis.document) {
-  const header = safeQuery(doc, "aside.side .ch");
-  if (!header) return true;
-  const allowed = new Set();
-  for (const selector of [".ch-brand", ".ch-collapse"]) {
-    const element = safeQuery(header, selector);
-    if (!element) continue;
-    for (let node = element; node && node !== header; node = node.parentElement) {
-      allowed.add(node);
-    }
-    for (const descendant of collectDescendants(element)) {
-      allowed.add(descendant);
-    }
-  }
-  const allNodes = collectDescendants(header);
-  return !allNodes.some((element) => {
-    if (allowed.has(element)) return false;
-    if (typeof element.getBoundingClientRect === "function") {
-      const rect = element.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    }
-    return !element.hidden;
-  });
+  return Boolean(root?.classList?.contains?.(MONITOR_SIDEBAR_TIDY_CLASS) || readSidebarTidyOwners(doc).has(MONITOR_OWNER_ID));
 }
 
 export function detectHostSurfaceSupport(doc = globalThis.document) {
@@ -196,6 +132,8 @@ export function detectHostSurfaceSupport(doc = globalThis.document) {
   const cornerSupported = composer || chatMain || chatMessages;
   const sidebarTidySupported = sidebar;
   const monitorSidebarTidyActive = detectMonitorSidebarTidy(doc);
+  const hostDomObserverReady = typeof getHostDomObserver()?.observe === "function";
+  const sidebarTidyServiceReady = typeof getSidebarTidyService()?.sync === "function";
 
   const missingReasons = {};
   if (!widescreenSupported) {
@@ -206,6 +144,12 @@ export function detectHostSurfaceSupport(doc = globalThis.document) {
   }
   if (!sidebarTidySupported) {
     missingReasons.sidebarTidy = "当前视图未检测到左侧栏（aside.side），打开侧栏后才会生效";
+  }
+  if (!hostDomObserverReady) {
+    missingReasons.hostDomObserver = "宿主共享 DOM 观察总线未就绪（需 0.2.23+ 核心），皮肤锚点与样式自愈暂以事件补偿";
+  }
+  if (!sidebarTidyServiceReady) {
+    missingReasons.sidebarTidyService = "宿主侧栏整理共享服务未就绪（需 0.2.23+ 核心），服务可用后会自动生效";
   }
 
   return {
@@ -224,6 +168,8 @@ export function detectHostSurfaceSupport(doc = globalThis.document) {
     cornerSupported,
     sidebarTidySupported,
     monitorSidebarTidyActive,
+    hostDomObserverReady,
+    sidebarTidyServiceReady,
     matchedSelectors,
     missingReasons,
   };
@@ -409,10 +355,53 @@ export function clearSemanticAnchors(doc = globalThis.document) {
 
 export function createHostStyleManager(docProvider = () => globalThis.document) {
   let styleEl = null;
+  let headObserver = null;
+  let mountedCss = "";
+  let observerTarget = null;
 
   function isStyleMounted() {
     const doc = docProvider();
     return Boolean(doc?.head && styleEl && styleEl.isConnected && styleEl.parentNode === doc.head);
+  }
+
+  // Keep our stylesheet after host UIKit's <style data-ekd-kit-styles> so skin
+  // tokens win the cascade: the host rebuilds that node on re-entry and the
+  // fresh node can land after ours. Only our node ever gets re-appended.
+  function isStyleTrailing(doc) {
+    if (!styleEl || styleEl.parentNode !== doc?.head) return false;
+    const kitStyle = safeQuery(doc.head, "style[data-ekd-kit-styles]");
+    if (!kitStyle || kitStyle === styleEl) return true;
+    if (typeof styleEl.compareDocumentPosition === "function") {
+      return Boolean(styleEl.compareDocumentPosition(kitStyle) & 2); // PRECEDING: kit before ours
+    }
+    const children = [...(doc.head.children || [])];
+    return children.indexOf(kitStyle) < children.indexOf(styleEl);
+  }
+
+  function ensureMounted() {
+    const doc = docProvider();
+    if (!doc?.head) return null;
+    const node = ensureStyleElement();
+    if (node && node.textContent !== mountedCss) node.textContent = mountedCss;
+    if (observerTarget !== doc.head) {
+      headObserver?.();
+      headObserver = null;
+      observerTarget = null;
+      // The style node deliberately carries no data-ekdp-managed marker: the
+      // host bus drops records whose changed nodes are all managed, which
+      // would silence exactly the external-removal event this guard heals.
+      // Record the target only after a successful subscription: a failed attempt
+      // (bus briefly unavailable) stays retryable on the next ensureMounted call
+      // and never registers twice.
+      const dispose = observeHostDom({ target: doc.head, childList: true }, () => {
+        if (!isStyleMounted() || !isStyleTrailing(docProvider())) ensureMounted();
+      });
+      if (dispose) {
+        headObserver = dispose;
+        observerTarget = doc.head;
+      }
+    }
+    return node;
   }
 
   function ensureStyleElement() {
@@ -428,26 +417,21 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
         doc.head.append(styleEl);
       }
     }
-    // Keep our stylesheet after host UIKit's <style data-ekd-kit-styles> so skin tokens win cascade
-    const kitStyle = safeQuery(doc.head, "style[data-ekd-kit-styles]");
-    if (kitStyle && kitStyle.parentNode === doc.head && doc.head.lastElementChild !== styleEl) {
-      doc.head.append(styleEl);
-    }
+    if (!isStyleTrailing(doc)) doc.head.append(styleEl);
     return styleEl;
   }
 
   function applyStylesheet(css) {
-    const node = ensureStyleElement();
-    if (!node) return null;
-    const expected = typeof css === "string" ? css : "";
-    if ((node.textContent ?? "") !== expected) {
-      node.textContent = expected;
-    }
-    return node;
+    mountedCss = typeof css === "string" ? css : "";
+    return ensureMounted();
   }
 
   function removeStylesheet() {
     const doc = docProvider();
+    mountedCss = "";
+    headObserver?.();
+    headObserver = null;
+    observerTarget = null;
     if (styleEl) {
       styleEl.remove?.();
       styleEl = null;

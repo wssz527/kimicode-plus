@@ -77,7 +77,6 @@ export { buildZipArchive, crc32 } from "../model/zip-writer.js";
 export {
   COMPOSER_EFFECT_ATTR,
   MONITOR_SIDEBAR_TIDY_CLASS,
-  SIDEBAR_TIDY_CLASS,
   SIDEBAR_TIDY_OWNERS_ATTR,
   SKIN_ACTIVE_ATTR,
   SKIN_EFFECTIVE_SCHEME_ATTR,
@@ -96,14 +95,11 @@ export {
   detectHostSurfaceSupport,
   detectMonitorSidebarTidy,
   getAnchorProbeStats,
-  isDocumentHidden,
   notifyHostThemeSync,
   readSidebarTidyOwners,
   resetAnchorProbeStats,
-  setTweaksSidebarTidyState,
   syncSemanticAnchors,
   syncSkinRootAttributes,
-  tidyHeaderSafe,
 } from "../services/host-style.js";
 export {
   SKIN_PACK_KEY_PREFIX,

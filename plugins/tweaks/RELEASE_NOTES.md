@@ -1,3 +1,14 @@
+- 2.0.3 观察器与样式层进一步收敛：
+  - 失焦停帧改用标准 `document.hasFocus()`（Window 无 hasFocus API），窗口失焦但可见时可靠停帧，配套测试只 mock 标准 API。
+  - 恢复 `cyber-terminal` 扫描线与工作室 `aurora-glow` 非粒子环境层显示（此前被 hidden 永久遮蔽），reduced-motion 下按静态样式保持可见、动画冻结；环境层无任何 visibility/display 隐藏规则。
+  - 壁纸底图保留 `z-index:-1` 本地堆叠上下文，同时恢复 `#app{background:transparent}` 保险（不改官方定位），避免官方不透明背景盖住壁纸；UIKit 样式在宿主重建后由头部守护把 Tweaks 样式重排回其后（仅移动自身节点）。
+  - 悬浮层移除 `#app` 全子树 MutationObserver：快捷换肤钮改为事件驱动跟随面板（指针按下、焦点切换、宿主 `ekd:dismiss-popovers` 布局事件与窗口尺寸变化时按需测量），插件自持已观察面板集合，面板移除后真实退订，卸载后总线订阅、rAF 与文档监听全部归零。
+  - DOM 观察只走宿主 `ekdp.dom-observer.v1` 单一总线（统一 `data-ekdp-managed` 过滤），插件不再自带旧宿主 MutationObserver 降级路径；样式节点不再带 managed 标记，宿主外部移除后由总线移除通知真实自愈重挂。
+  - 移除已被宿主共享服务取代的侧栏整理样式层（`ekdp-tweaks-sidebar-tidy`），侧栏整理 CSS 由宿主 `ksb-sidebar-tidy` 统一持有；Tweaks 仅注册 `tweaks` owner 并保留 Monitor 重叠提示；宿主总线或共享服务缺失时在设置页与控制台显式诊断，owner 注册失败保持可重试、不再被状态位锁死。
+  - 「输入框落雪」恢复为输入框卡片内的局部效果层：雪片悬于输入框上沿大气过渡区（`bottom:calc(100% + 2px)`，卡片内绝对定位局部堆叠），不再使用 body 级全屏 `position:fixed` 层，不会覆盖官方输入框、对话框或桌面宠物。
+  - 新增低电停帧：Battery API 电量 ≤20% 且未充电时自动停帧（level/charging 事件动态恢复），不支持电量的环境保持原有隐藏、失焦、减少动态与省电门控；动画冻结统一由 `data-ekdp-motion-frozen` 表达（`data-ekdp-window-active` 仅表示可见且聚焦），静态环境层冻结时保持渲染；减少动态与省电（saveData）偏好在运行时切换时经同一偏好观察层实时更新冻结状态，关闭后动画立即恢复，无需再触发焦点/可见性事件。
+  - 壁纸底图改用本地堆叠上下文（`z-index:-1`，body 首子节点 + 壁纸激活时透明 body 背景），不依赖官方 `#app` 的定位方式，仍不覆写官方 `#app` 的 `position`/`inset`。
+  - `minCoreVersion` 提升为 `0.2.23`（与提供共享总线的核心/Host UI 同轮发布声明）。
 - 2.0.2 升级与布局跟随修复：
   - 旧版「外观微调」升级后，插件中心、会话信息入口与右侧标签统一显示「外观与皮肤」；更新完成后等待安装记录刷新，避免界面保留旧名称。
   - 快捷换肤悬浮按钮持续观察右侧面板实际边界，侧边栏收起、展开与宽度变化时即时跟随，无需重新打开；面板重建后自动重新绑定，停用时清理全部观察器。

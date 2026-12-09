@@ -181,6 +181,7 @@ export function renderTweaksSettings(ctx, element) {
   const root = doc.createElement("section");
   root.className = "ekdp-p-card ekdp-p-col ekdp-tweaks-preview";
   root.setAttribute("data-ekdp-tweaks-preview-root", "1");
+  root.setAttribute("data-ekdp-managed", "1");
 
   const styleEl = doc.createElement("style");
   styleEl.setAttribute(PREVIEW_STYLE_ATTR, "1");
@@ -440,8 +441,14 @@ export function renderTweaksSettings(ctx, element) {
       createSurfaceBadge(doc, "左侧栏", surface.sidebarTidySupported),
     );
     const missingNotes = [];
+    if (!surface.hostDomObserverReady && surface.missingReasons.hostDomObserver) {
+      missingNotes.push(surface.missingReasons.hostDomObserver);
+    }
     if (config.widescreen && !surface.widescreenSupported && surface.missingReasons.widescreen) {
       missingNotes.push(surface.missingReasons.widescreen);
+    }
+    if (config.sidebarTidy && !surface.sidebarTidyServiceReady && surface.missingReasons.sidebarTidyService) {
+      missingNotes.push(surface.missingReasons.sidebarTidyService);
     }
     if (config.sidebarTidy && !surface.sidebarTidySupported && surface.missingReasons.sidebarTidy) {
       missingNotes.push(surface.missingReasons.sidebarTidy);
