@@ -66,8 +66,8 @@ function verifyPatches(lock, sourceDir) {
     .filter((name) => name.endsWith(".patch"))
     .sort();
   const listedNames = listed.map((entry) => entry.file).sort();
-  const missing = actual.filter((name) => !listedNames.includes(name));
-  const extra = listedNames.filter((name) => !actual.includes(name));
+  const missing = listedNames.filter((name) => !actual.includes(name));
+  const extra = actual.filter((name) => !listedNames.includes(name));
   if (missing.length || extra.length) {
     throw new Error(
       `patches/ 目录与 vendor.lock 的补丁清单不符。缺少：${missing.join(", ") || "无"}；多出：${extra.join(", ") || "无"}`

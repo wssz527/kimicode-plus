@@ -480,10 +480,11 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.relay":        "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1",
 	"kimicode-plus.scheduler":    "8864757ccf134e5994fa857b12086564faef8a047825ffbcb2c09a2481c19fcc",
 	"kimicode-plus.snippets":     "2fd283600912efbdd2c1707a0efdb12614638d6762e77822ea900f4c445a20a0",
-	// Tweaks 2.0.3 = M8 31e0653 的发布文件（含复审修复与 minCoreVersion 0.2.23）；
-	// 43ff3c5 原始字节（minCoreVersion 0.2.15）的摘要 140c4db0… 不会随最终 manifest 发布。
-	"kimicode-plus.tweaks":       "ac21ac180bbcf8239aa6a1cca492d30cee7f6873e666a2f70837bf301177f334",
-	"kimicode-plus.worktree":     "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
+	// Tweaks 摘要跟随 M8 tip（当前 31e0653，minCoreVersion 0.2.23），M8 返工定稿后
+	// 需按最终发布文件重算；43ff3c5 原始字节（minCoreVersion 0.2.15）的摘要
+	// 140c4db0… 不会随最终 manifest 发布。
+	"kimicode-plus.tweaks":   "ac21ac180bbcf8239aa6a1cca492d30cee7f6873e666a2f70837bf301177f334",
+	"kimicode-plus.worktree": "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
 }
 
 // OfficialDigestSets returns the build-time allowlist of official plugin
