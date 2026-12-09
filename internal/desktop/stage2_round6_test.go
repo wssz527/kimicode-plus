@@ -35,8 +35,8 @@ func TestHostUIApplyReportsRollbackFailureWhenPreviousBackupMissing(t *testing.T
 	}
 	a1, s1, d1 := buildTestHostUIArchive(t, v1Files)
 	a2, s2, d2 := buildTestHostUIArchive(t, v2Files)
-	e1 := HostUIEntry{Version: "0.2.21", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
-	e2 := HostUIEntry{Version: "0.2.22", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.22.zip", ArchiveBytes: int64(len(a2)), ArchiveSHA256: s2, ContentDigest: d2}
+	e1 := HostUIEntry{Version: "0.2.26", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
+	e2 := HostUIEntry{Version: "0.2.27", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.22.zip", ArchiveBytes: int64(len(a2)), ArchiveSHA256: s2, ContentDigest: d2}
 	m1 := signTestHostUIManifest(t, priv, "test-key", e1)
 	m2 := signTestHostUIManifest(t, priv, "test-key", e2)
 	serveV2 := false
@@ -208,7 +208,7 @@ func TestHostUIRollbackAndVerifyDetectsCorruptedPrevious(t *testing.T) {
 		"host/enhancement.css": []byte(".v1{}"),
 	}
 	a1, s1, d1 := buildTestHostUIArchive(t, v1Files)
-	e1 := HostUIEntry{Version: "0.2.21", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
+	e1 := HostUIEntry{Version: "0.2.26", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
 	m1 := signTestHostUIManifest(t, priv, "test-key", e1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -359,7 +359,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 
 		mgr := NewHostUIManager(HostUIOptions{
 			DataDir:           dir,
-			CoreVersion:       "0.2.15",
+			CoreVersion:       "0.2.23",
 			ReleaseBaseURL:    srv.URL,
 			AllowInsecureHTTP: true,
 			OfficialKeys:      keys,
@@ -412,7 +412,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 
 		mgr := NewHostUIManager(HostUIOptions{
 			DataDir:           dir,
-			CoreVersion:       "0.2.15",
+			CoreVersion:       "0.2.23",
 			ReleaseBaseURL:    srv.URL,
 			AllowInsecureHTTP: true,
 			OfficialKeys:      keys,
@@ -472,7 +472,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 
 		mgr := NewHostUIManager(HostUIOptions{
 			DataDir:           dir,
-			CoreVersion:       "0.2.15",
+			CoreVersion:       "0.2.23",
 			ReleaseBaseURL:    srv.URL,
 			AllowInsecureHTTP: true,
 			OfficialKeys:      keys,
@@ -536,7 +536,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 
 		mgr := NewHostUIManager(HostUIOptions{
 			DataDir:           dir,
-			CoreVersion:       "0.2.15",
+			CoreVersion:       "0.2.23",
 			ReleaseBaseURL:    srv.URL,
 			AllowInsecureHTTP: true,
 			OfficialKeys:      keys,
@@ -598,7 +598,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 
 		mgr := NewHostUIManager(HostUIOptions{
 			DataDir:           dir,
-			CoreVersion:       "0.2.15",
+			CoreVersion:       "0.2.23",
 			ReleaseBaseURL:    srv.URL,
 			AllowInsecureHTTP: true,
 			OfficialKeys:      keys,

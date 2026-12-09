@@ -1,13 +1,9 @@
 package desktop
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +15,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -29,20 +24,17 @@ import (
 )
 
 const (
-	hostUIManifestFormat     = "kimicode-plus.plugins-manifest.v1"
-	hostUIManifestDomain     = "kimicode-plus-plugins-manifest-v1\n"
-	hostUIManifestAssetName  = "plugins-manifest.json"
-	hostUIFailedMarkerName   = "failed-bundle.json"
-	hostUIDefaultReleaseTag  = "plugins-latest"
-	hostUIDefaultRepo        = "wssz527/kimicode-plus"
-	hostUIDefaultCNBBase     = "https://cnb.cool"
-	hostUIDefaultGitHubBase  = "https://github.com"
-	hostUIMaxManifestBytes   = 2 << 20
-	hostUIMaxArchiveBytes    = 32 << 20
-	hostUIMaxExtractedBytes  = 32 << 20
-	hostUIMaxSingleFileBytes = 16 << 20
-	hostUICheckTimeout       = 8 * time.Second
-	hostUIDownloadTimeout    = 60 * time.Second
+	hostUIManifestFormat    = webassets.PluginManifestFormat
+	hostUIManifestDomain    = webassets.PluginManifestDomain
+	hostUIManifestAssetName = webassets.PluginManifestAssetName
+	hostUIFailedMarkerName  = "failed-bundle.json"
+	hostUIDefaultReleaseTag = "plugins-latest"
+	hostUIDefaultRepo       = "wssz527/kimicode-plus"
+	hostUIDefaultCNBBase    = "https://cnb.cool"
+	hostUIDefaultGitHubBase = "https://github.com"
+	hostUIMaxManifestBytes  = webassets.MaxPluginManifestBytes
+	hostUICheckTimeout      = 8 * time.Second
+	hostUIDownloadTimeout   = 60 * time.Second
 )
 
 var (
@@ -52,27 +44,10 @@ var (
 		"host/enhancement.js",
 		"host/enhancement.css",
 	}
-	hostUISHA256Pattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	hostUIArchivePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$`)
-	hostUIRepoPattern    = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	hostUISemverPattern  = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
-	hostUIDigitsPattern  = regexp.MustCompile(`^[0-9]+$`)
+	hostUIRepoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 )
 
-// HostUIEntry mirrors plugins.OfficialHostUIEntry inside the signed
-// plugins-manifest.json catalog. Kept in package desktop so desktop never has
-// to import internal/plugins (avoiding test import cycles).
-type HostUIEntry struct {
-	Version        string   `json:"version"`
-	MinCoreVersion string   `json:"minCoreVersion,omitempty"`
-	HostVersions   []string `json:"hostVersions,omitempty"`
-	Archive        string   `json:"archive"`
-	ArchiveBytes   int64    `json:"archiveBytes"`
-	ArchiveSHA256  string   `json:"archiveSha256"`
-	ContentDigest  string   `json:"contentDigest"`
-	PublishedAt    string   `json:"publishedAt,omitempty"`
-	ReleaseNotes   string   `json:"releaseNotes,omitempty"`
-}
+type HostUIEntry = webassets.OfficialHostUIEntry
 
 // HostUIAssets holds the resolved host UI script and stylesheet bundle used by
 // all three injection paths (macOS inspector, Windows main bridge, Windows CDP).
@@ -177,10 +152,7 @@ func computeInjectBundleHash(bootstrap, bundle, moduleJS, css string) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-func hostUIManifestSHA256(raw []byte) string {
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
+func hostUIManifestSHA256(raw []byte) string { return webassets.SHA256(raw) }
 
 func sameHostUIBundle(resolved HostUIAssets, version, contentDigest, manifestSHA256 string) bool {
 	if resolved.Source != "hot-update" {
@@ -197,20 +169,7 @@ func sameHostUIBundle(resolved HostUIAssets, version, contentDigest, manifestSHA
 
 // HostUIContentDigest computes the deterministic directory digest matching
 // plugins.ContentDigest so cmd/plugin-release and desktop verify the exact same hash.
-func HostUIContentDigest(files map[string][]byte) string {
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	h := sha256.New()
-	for _, name := range names {
-		data := files[name]
-		fmt.Fprintf(h, "%s\x00%d\x00", name, len(data))
-		h.Write(data)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
+func HostUIContentDigest(files map[string][]byte) string { return webassets.ContentDigest(files) }
 
 func resolveEmbeddedHostUIAssets(fallbackReason string) (HostUIAssets, error) {
 	assets := webassets.FS()
@@ -231,7 +190,7 @@ func resolveEmbeddedHostUIAssets(fallbackReason string) (HostUIAssets, error) {
 	bundle := buildRendererBundle(providerEnhanceSource, rendererSource)
 	return HostUIAssets{
 		Source:         "embedded",
-		Version:        "embedded",
+		Version:        webassets.EmbeddedHostUIVersion,
 		RendererJS:     rendererSource,
 		ProviderJS:     providerEnhanceSource,
 		ModuleJS:       string(moduleBytes),
@@ -445,13 +404,14 @@ func QuarantineFailedHostUIBundle(dataDir, failedDigest, reason string) error {
 }
 
 // ResolveHostUIAssets loads the verified active external host-ui hot-update
-// bundle when present, validly Ed25519-signed, intact on disk and compatible
-// with coreVersion; otherwise it falls back cleanly to the embedded assets.
+// bundle only when it is newer than the embedded Host UI, validly Ed25519-signed,
+// intact on disk and compatible with coreVersion; otherwise it falls back cleanly
+// to the embedded assets.
 func ResolveHostUIAssets(dataDir, coreVersion string, keys map[string]ed25519.PublicKey) (HostUIAssets, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return resolveEmbeddedHostUIAssets("")
 	}
-	dataRoot, _, _, err := openPinnedHostUIDataRoot(dataDir)
+	dataRoot, realDir, _, err := openPinnedHostUIDataRoot(dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return resolveEmbeddedHostUIAssets("")
@@ -459,6 +419,9 @@ func ResolveHostUIAssets(dataDir, coreVersion string, keys map[string]ed25519.Pu
 		return resolveEmbeddedHostUIAssets(err.Error() + "，已回退内嵌版本")
 	}
 	defer dataRoot.Close()
+	lock := hostUIDirMutex(realDir)
+	lock.Lock()
+	defer lock.Unlock()
 	return resolveHostUIAssetsFromRoot(dataRoot, coreVersion, keys)
 }
 
@@ -485,16 +448,22 @@ func resolveHostUIBundle(hostRoot *os.Root, name, coreVersion string, keys map[s
 		}
 		return resolveEmbeddedHostUIAssets("外部 host-ui 目录无效，已回退内嵌版本")
 	}
-	defer activeRoot.Close()
+	defer func() {
+		if activeRoot != nil {
+			activeRoot.Close()
+		}
+	}()
 	if st, err := activeRoot.Lstat(hostUIManifestAssetName); err != nil {
 		if os.IsNotExist(err) {
 			return resolveEmbeddedHostUIAssets("")
 		}
 		return resolveEmbeddedHostUIAssets("无法读取外部 host-ui 签名清单，已回退内嵌版本")
+	} else if st.Size() <= 0 || st.Size() > hostUIMaxManifestBytes {
+		return resolveEmbeddedHostUIAssets("外部 host-ui 签名清单文件无效，已回退内嵌版本")
 	} else if !st.Mode().IsRegular() {
 		return resolveEmbeddedHostUIAssets("外部 host-ui 签名清单文件无效，已回退内嵌版本")
 	}
-	rawManifest, err := activeRoot.ReadFile(hostUIManifestAssetName)
+	rawManifest, err := readVerifiedRegularFile(activeRoot, hostUIManifestAssetName, hostUIMaxManifestBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return resolveEmbeddedHostUIAssets("")
@@ -510,6 +479,18 @@ func resolveHostUIBundle(hostRoot *os.Root, name, coreVersion string, keys map[s
 	}
 	if !hostUICoreCompatible(coreVersion, entry.MinCoreVersion) {
 		return resolveEmbeddedHostUIAssets(fmt.Sprintf("外部 host-ui 需要核心版本 >= %s，已回退内嵌版本", entry.MinCoreVersion))
+	}
+	if !compareHostUIVersionNewer(entry.Version, webassets.EmbeddedHostUIVersion) {
+		reason := fmt.Sprintf("外部 host-ui 版本 %s 不高于内嵌版本 %s，已回退内嵌版本", entry.Version, webassets.EmbeddedHostUIVersion)
+		if err := activeRoot.Close(); err != nil {
+			reason += "；清理陈旧包失败：" + err.Error()
+		} else {
+			activeRoot = nil
+			if err := removeStaleHostUIBundle(hostRoot, name, rawManifest, entry.ContentDigest); err != nil {
+				reason += "；清理陈旧包失败：" + err.Error()
+			}
+		}
+		return resolveEmbeddedHostUIAssets(reason)
 	}
 	files, err := readVerifiedHostUIRoot(activeRoot)
 	if err != nil {
@@ -536,6 +517,46 @@ func resolveHostUIBundle(hostRoot *os.Root, name, coreVersion string, keys map[s
 		ContentDigest:  digest,
 		ManifestSHA256: hostUIManifestSHA256(rawManifest),
 	}, nil
+}
+
+func removeStaleHostUIBundle(hostRoot *os.Root, name string, rawManifest []byte, contentDigest string) error {
+	if err := ensureNoSymlinkInRoot(hostRoot, name); err != nil {
+		return err
+	}
+	activeRoot, err := openVerifiedSubRoot(hostRoot, name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	currentManifest, readErr := readVerifiedRegularFile(activeRoot, hostUIManifestAssetName, hostUIMaxManifestBytes)
+	if readErr != nil {
+		activeRoot.Close()
+		return readErr
+	}
+	if hostUIManifestSHA256(currentManifest) != hostUIManifestSHA256(rawManifest) {
+		activeRoot.Close()
+		return errors.New("活动包已被替换，拒绝清理")
+	}
+	files, readErr := readVerifiedHostUIRoot(activeRoot)
+	if readErr != nil {
+		activeRoot.Close()
+		return readErr
+	}
+	if HostUIContentDigest(files) != contentDigest {
+		activeRoot.Close()
+		return errors.New("活动包内容已变化，拒绝清理")
+	}
+	if err := activeRoot.Close(); err != nil {
+		return err
+	}
+	retired := fmt.Sprintf("stale-%d", time.Now().UTC().UnixNano())
+	if err := hostRoot.Rename(name, retired); err != nil {
+		return err
+	}
+	// Never move a partially removed stale tree back into the active path.
+	return hostRoot.RemoveAll(retired)
 }
 
 func injectBundleHashFor(dataDir, coreVersion string) string {
@@ -568,20 +589,13 @@ func readVerifiedHostUIRoot(activeRoot *os.Root) (map[string][]byte, error) {
 				return nil, fmt.Errorf("无效目录：%s", rel)
 			}
 		}
-		st, stErr := filesRoot.Lstat(rel)
-		if stErr != nil || !st.Mode().IsRegular() {
-			return nil, fmt.Errorf("缺少必需文件：%s", rel)
-		}
-		if st.Size() <= 0 || st.Size() > hostUIMaxSingleFileBytes {
-			return nil, fmt.Errorf("文件大小超出限制：%s", rel)
-		}
-		total += st.Size()
-		if total > hostUIMaxExtractedBytes {
-			return nil, errors.New("host-ui 资源总大小超出限制")
-		}
-		data, readErr := filesRoot.ReadFile(rel)
+		data, readErr := readVerifiedRegularFile(filesRoot, rel, webassets.MaxHostUIFileBytes)
 		if readErr != nil {
-			return nil, readErr
+			return nil, fmt.Errorf("无法读取必需文件 %s：%w", rel, readErr)
+		}
+		total += int64(len(data))
+		if total > webassets.MaxHostUIExtractedBytes {
+			return nil, errors.New("host-ui 资源总大小超出限制")
 		}
 		files[rel] = data
 	}
@@ -595,182 +609,21 @@ func verifySignedHostUIManifest(raw []byte, keys map[string]ed25519.PublicKey) (
 	if len(keys) == 0 {
 		return HostUIEntry{}, errors.New("未配置官方签名公钥")
 	}
-	var env struct {
-		Format    string          `json:"format"`
-		KeyID     string          `json:"keyId"`
-		Signature string          `json:"signature"`
-		Manifest  json.RawMessage `json:"manifest"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if err := dec.Decode(&env); err != nil {
-		return HostUIEntry{}, errors.New("签名清单格式无效")
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return HostUIEntry{}, errors.New("签名清单包含多余内容")
-	}
-	if env.Format != hostUIManifestFormat {
-		return HostUIEntry{}, errors.New("不支持的签名清单格式")
-	}
-	pub, ok := keys[strings.TrimSpace(env.KeyID)]
-	if !ok || len(pub) != ed25519.PublicKeySize {
-		return HostUIEntry{}, errors.New("签名密钥不受信任")
-	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(env.Signature))
-	if err != nil || len(sig) != ed25519.SignatureSize {
-		return HostUIEntry{}, errors.New("签名格式无效")
-	}
-	if len(env.Manifest) == 0 {
-		return HostUIEntry{}, errors.New("签名清单缺少内容")
-	}
-	msg := make([]byte, len(hostUIManifestDomain)+len(env.Manifest))
-	copy(msg, hostUIManifestDomain)
-	copy(msg[len(hostUIManifestDomain):], env.Manifest)
-	if !ed25519.Verify(pub, msg, sig) {
-		return HostUIEntry{}, errors.New("Ed25519 签名校验失败")
-	}
-	var payload struct {
-		HostUI *HostUIEntry `json:"hostUi"`
-	}
-	if err := json.Unmarshal(env.Manifest, &payload); err != nil {
-		return HostUIEntry{}, errors.New("清单内容无法解析")
-	}
-	if payload.HostUI == nil {
-		return HostUIEntry{}, errors.New("清单中不包含 hostUi 资源包")
-	}
-	entry := *payload.HostUI
-	if err := validateHostUIEntry(entry); err != nil {
-		return HostUIEntry{}, err
-	}
-	return entry, nil
-}
-
-func isStrictHostUISemver(value string, allowVPrefix bool) bool {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" || trimmed != value {
-		return false
-	}
-	if !allowVPrefix && (strings.HasPrefix(trimmed, "v") || strings.Contains(trimmed, "+")) {
-		return false
-	}
-	parts := hostUISemverPattern.FindStringSubmatch(trimmed)
-	if parts == nil {
-		return false
-	}
-	if parts[4] != "" {
-		for _, id := range strings.Split(parts[4], ".") {
-			if len(id) > 1 && id[0] == '0' && hostUIDigitsPattern.MatchString(id) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func validateHostUIEntry(entry HostUIEntry) error {
-	if !isStrictHostUISemver(entry.Version, false) {
-		return fmt.Errorf("hostUi 版本号无效：%s", entry.Version)
-	}
-	if strings.TrimSpace(entry.MinCoreVersion) == "" || !isStrictHostUISemver(entry.MinCoreVersion, true) {
-		return fmt.Errorf("hostUi 最低核心版本无效：%s", entry.MinCoreVersion)
-	}
-	if !hostUIArchivePattern.MatchString(entry.Archive) || strings.Contains(entry.Archive, "..") {
-		return fmt.Errorf("hostUi 压缩包文件名无效：%s", entry.Archive)
-	}
-	if entry.ArchiveBytes <= 0 || entry.ArchiveBytes > hostUIMaxArchiveBytes {
-		return errors.New("hostUi 压缩包大小超出限制")
-	}
-	if !hostUISHA256Pattern.MatchString(entry.ArchiveSHA256) {
-		return errors.New("hostUi 压缩包 SHA-256 无效")
-	}
-	if !hostUISHA256Pattern.MatchString(entry.ContentDigest) {
-		return errors.New("hostUi 内容摘要无效")
-	}
-	return nil
+	return webassets.VerifyHostUIEntry(raw, keys)
 }
 
 func hostUICoreCompatible(coreVersion, minCoreVersion string) bool {
 	min := strings.TrimSpace(minCoreVersion)
-	if min == "" {
-		return false
-	}
 	cur := strings.TrimSpace(coreVersion)
-	if cur == "" {
+	if min == "" || cur == "" {
 		return false
 	}
 	cmp, ok := compareHostUISemver(cur, min)
-	if !ok {
-		return false
-	}
-	return cmp >= 0
+	return ok && cmp >= 0
 }
 
 func compareHostUISemver(left, right string) (int, bool) {
-	a := hostUISemverPattern.FindStringSubmatch(strings.TrimSpace(left))
-	b := hostUISemverPattern.FindStringSubmatch(strings.TrimSpace(right))
-	if a == nil || b == nil {
-		return 0, false
-	}
-	for i := 1; i <= 3; i++ {
-		if cmp := compareNumericSegment(a[i], b[i]); cmp != 0 {
-			return cmp, true
-		}
-	}
-	preA, preB := a[4], b[4]
-	if preA == "" && preB == "" {
-		return 0, true
-	}
-	if preA == "" {
-		return 1, true
-	}
-	if preB == "" {
-		return -1, true
-	}
-	partsA := strings.Split(preA, ".")
-	partsB := strings.Split(preB, ".")
-	limit := len(partsA)
-	if len(partsB) < limit {
-		limit = len(partsB)
-	}
-	for i := 0; i < limit; i++ {
-		pa, pb := partsA[i], partsB[i]
-		if pa == pb {
-			continue
-		}
-		numA := hostUIDigitsPattern.MatchString(pa)
-		numB := hostUIDigitsPattern.MatchString(pb)
-		switch {
-		case numA && numB:
-			if cmp := compareNumericSegment(pa, pb); cmp != 0 {
-				return cmp, true
-			}
-		case numA != numB:
-			if numA {
-				return -1, true
-			}
-			return 1, true
-		default:
-			return strings.Compare(pa, pb), true
-		}
-	}
-	if len(partsA) < len(partsB) {
-		return -1, true
-	}
-	if len(partsA) > len(partsB) {
-		return 1, true
-	}
-	return 0, true
-}
-
-func compareNumericSegment(a, b string) int {
-	a = strings.TrimLeft(a, "0")
-	b = strings.TrimLeft(b, "0")
-	if len(a) != len(b) {
-		if len(a) < len(b) {
-			return -1
-		}
-		return 1
-	}
-	return strings.Compare(a, b)
+	return webassets.CompareCoreSemver(left, right)
 }
 
 type hostUIRollbackReattachKey struct{}
@@ -969,7 +822,7 @@ func (m *HostUIManager) resolveCurrentAssets() (HostUIAssets, error) {
 	if m.dataDir == "" {
 		return resolveEmbeddedHostUIAssets("")
 	}
-	dataRoot, real, curInfo, err := openPinnedHostUIDataRoot(m.dataDir)
+	dataRoot, realDir, _, err := openPinnedHostUIDataRoot(m.dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return resolveEmbeddedHostUIAssets("")
@@ -977,12 +830,10 @@ func (m *HostUIManager) resolveCurrentAssets() (HostUIAssets, error) {
 		return resolveEmbeddedHostUIAssets(err.Error() + "，已回退内嵌版本")
 	}
 	defer dataRoot.Close()
-	if m.pinnedRealDir != "" {
-		if real != m.pinnedRealDir || (m.pinnedInfo != nil && !os.SameFile(m.pinnedInfo, curInfo)) {
-			return resolveEmbeddedHostUIAssets("数据目录或祖先路径被重定向，已回退内嵌版本")
-		}
-	}
-	return resolveHostUIAssetsFromRoot(dataRoot, m.coreVersion, m.keys)
+	lock := hostUIDirMutex(realDir)
+	lock.Lock()
+	defer lock.Unlock()
+	return m.resolveHostUIAssetsLocked()
 }
 
 func (m *HostUIManager) Status() HostUIStatus {
@@ -1016,10 +867,9 @@ func (m *HostUIManager) Status() HostUIStatus {
 		status.ArchiveBytes = m.latest.ArchiveBytes
 		status.PublishedAt = m.latest.PublishedAt
 		status.ReleaseNotes = m.latest.ReleaseNotes
-		if status.CoreCompatible && m.latest.ContentDigest != resolved.ContentDigest {
-			if resolved.Source == "embedded" || compareHostUIVersionNewer(m.latest.Version, resolved.Version) {
-				status.UpdateAvailable = true
-			}
+		if status.CoreCompatible && compareHostUIVersionNewer(m.latest.Version, webassets.EmbeddedHostUIVersion) &&
+			(resolved.Source == "embedded" || compareHostUIVersionNewer(m.latest.Version, resolved.Version)) {
+			status.UpdateAvailable = true
 		}
 	}
 	return status
@@ -1027,10 +877,7 @@ func (m *HostUIManager) Status() HostUIStatus {
 
 func compareHostUIVersionNewer(candidate, current string) bool {
 	cmp, ok := compareHostUISemver(candidate, current)
-	if !ok {
-		return candidate != current
-	}
-	return cmp > 0
+	return ok && cmp > 0
 }
 
 func (m *HostUIManager) Check(ctx context.Context) (HostUIStatus, error) {
@@ -1053,16 +900,26 @@ func (m *HostUIManager) Check(ctx context.Context) (HostUIStatus, error) {
 }
 
 func (m *HostUIManager) fetchManifestWithFallback(ctx context.Context) (HostUIEntry, []byte, string, error) {
+	var entry HostUIEntry
+	body, source, err := m.fetchAssetWithFallback(ctx, hostUIManifestAssetName, "manifest", hostUICheckTimeout, hostUIMaxManifestBytes, func(body []byte) error {
+		var verifyErr error
+		entry, verifyErr = verifySignedHostUIManifest(body, m.keys)
+		return verifyErr
+	})
+	return entry, body, source, err
+}
+
+func (m *HostUIManager) fetchAssetWithFallback(ctx context.Context, asset, kind string, timeout time.Duration, maxBytes int64, validate func([]byte) error) ([]byte, string, error) {
 	var firstErr error
 	for _, base := range m.sources {
-		reqURL, err := m.assetURL(base, hostUIManifestAssetName)
+		reqURL, err := m.assetURL(base, asset)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		perCtx, cancel := context.WithTimeout(ctx, hostUICheckTimeout)
+		perCtx, cancel := context.WithTimeout(ctx, timeout)
 		req, err := http.NewRequestWithContext(perCtx, http.MethodGet, reqURL, nil)
 		if err != nil {
 			cancel()
@@ -1079,44 +936,73 @@ func (m *HostUIManager) fetchManifestWithFallback(ctx context.Context) (HostUIEn
 			}
 			continue
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, hostUIMaxManifestBytes+1))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		resp.Body.Close()
 		cancel()
 		if resp.StatusCode != http.StatusOK {
 			if firstErr == nil {
-				firstErr = fmt.Errorf("host-ui 清单服务返回 HTTP %d", resp.StatusCode)
+				if kind == "manifest" {
+					firstErr = fmt.Errorf("host-ui 清单服务返回 HTTP %d", resp.StatusCode)
+				} else {
+					firstErr = fmt.Errorf("下载 host-ui 压缩包返回 HTTP %d", resp.StatusCode)
+				}
 			}
 			continue
 		}
-		if readErr != nil || len(body) > hostUIMaxManifestBytes {
+		if readErr != nil || int64(len(body)) > maxBytes {
 			if firstErr == nil {
-				firstErr = errors.New("无法读取 host-ui 清单或文件过大")
+				if kind == "manifest" {
+					firstErr = errors.New("无法读取 host-ui 清单或文件过大")
+				} else {
+					firstErr = errors.New("host-ui 压缩包大小与签名清单不匹配")
+				}
 			}
 			continue
 		}
-		entry, verifyErr := verifySignedHostUIManifest(body, m.keys)
-		if verifyErr != nil {
-			if firstErr == nil {
-				firstErr = verifyErr
+		if validate != nil {
+			if validateErr := validate(body); validateErr != nil {
+				if firstErr == nil {
+					firstErr = validateErr
+				}
+				continue
 			}
-			continue
 		}
-		return entry, body, base, nil
+		return body, base, nil
 	}
 	if firstErr == nil {
 		firstErr = errors.New("未配置有效的 host-ui 更新源")
 	}
-	return HostUIEntry{}, nil, "", firstErr
+	return nil, "", firstErr
 }
 
 func (m *HostUIManager) withHostUIDirLock(fn func() error) error {
-	if dataRoot, realDir, _, rootErr := openPinnedHostUIDataRoot(m.dataDir); rootErr == nil {
-		dataRoot.Close()
-		lock := hostUIDirMutex(realDir)
-		lock.Lock()
-		defer lock.Unlock()
+	dataRoot, realDir, _, rootErr := openPinnedHostUIDataRoot(m.dataDir)
+	if rootErr != nil {
+		return rootErr
 	}
+	defer dataRoot.Close()
+	lock := hostUIDirMutex(realDir)
+	lock.Lock()
+	defer lock.Unlock()
 	return fn()
+}
+
+func (m *HostUIManager) resolveHostUIAssetsLocked() (HostUIAssets, error) {
+	dataRoot, realDir, info, err := openPinnedHostUIDataRoot(m.dataDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return resolveEmbeddedHostUIAssets("")
+		}
+		return resolveEmbeddedHostUIAssets(err.Error() + "，已回退内嵌版本")
+	}
+	defer dataRoot.Close()
+	if m.pinnedRealDir == "" {
+		m.pinnedRealDir = realDir
+		m.pinnedInfo = info
+	} else if realDir != m.pinnedRealDir || m.pinnedInfo != nil && !os.SameFile(m.pinnedInfo, info) {
+		return resolveEmbeddedHostUIAssets("数据目录或祖先路径被重定向，已回退内嵌版本")
+	}
+	return resolveHostUIAssetsFromRoot(dataRoot, m.coreVersion, m.keys)
 }
 
 // Apply downloads, verifies, atomically activates the latest signed host-ui
@@ -1153,6 +1039,9 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 	if !hostUICoreCompatible(m.coreVersion, entry.MinCoreVersion) {
 		return m.Status(), fmt.Errorf("该 host-ui 资源包需要核心版本 >= %s", entry.MinCoreVersion)
 	}
+	if !compareHostUIVersionNewer(entry.Version, webassets.EmbeddedHostUIVersion) {
+		return m.Status(), fmt.Errorf("该 host-ui 资源包版本必须高于内嵌版本 %s", webassets.EmbeddedHostUIVersion)
+	}
 	archiveBytes, err := m.downloadArchiveWithFallback(ctx, entry)
 	if err != nil {
 		return m.Status(), err
@@ -1165,13 +1054,13 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 	var hadActive bool
 	var prevResolved HostUIAssets
 	if err := m.withHostUIDirLock(func() error {
-		prevResolved, _ = ResolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
+		prevResolved, _ = m.resolveHostUIAssetsLocked()
 		var commitErr error
 		hadActive, commitErr = m.commitActiveBundle(signedRaw, files, &prevResolved)
 		if commitErr != nil {
 			return commitErr
 		}
-		resolved, resErr := ResolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
+		resolved, resErr := m.resolveHostUIAssetsLocked()
 		if resErr != nil || !sameHostUIBundle(resolved, entry.Version, entry.ContentDigest, expectedManifestSHA) {
 			if rbErr := m.rollbackAndVerifyLocked(hadActive, prevResolved); rbErr != nil {
 				return fmt.Errorf("新 host-ui 资源包激活后校验失败，且回滚旧文件失败：%w", rbErr)
@@ -1206,7 +1095,7 @@ func (m *HostUIManager) Apply(ctx context.Context) (HostUIStatus, error) {
 	var finalErr error
 	var needRollbackReattach bool
 	_ = m.withHostUIDirLock(func() error {
-		diskResolved, diskErr := ResolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
+		diskResolved, diskErr := m.resolveHostUIAssetsLocked()
 		sameCommitted := diskErr == nil && sameHostUIBundle(diskResolved, entry.Version, entry.ContentDigest, expectedManifestSHA)
 		if diskErr == nil && diskResolved.Source == "hot-update" && !sameCommitted {
 			replaceErr := errors.New("新 host-ui 资源包在重接期间已被另一个外部资源包替换，不能视为本次安装成功")
@@ -1381,120 +1270,20 @@ func (m *HostUIManager) Reset(ctx context.Context) (HostUIStatus, error) {
 }
 
 func (m *HostUIManager) downloadArchiveWithFallback(ctx context.Context, entry HostUIEntry) ([]byte, error) {
-	var firstErr error
-	for _, base := range m.sources {
-		reqURL, err := m.assetURL(base, entry.Archive)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
+	body, _, err := m.fetchAssetWithFallback(ctx, entry.Archive, "archive", hostUIDownloadTimeout, webassets.MaxHostUIArchiveBytes, func(body []byte) error {
+		if int64(len(body)) != entry.ArchiveBytes {
+			return errors.New("host-ui 压缩包大小与签名清单不匹配")
 		}
-		perCtx, cancel := context.WithTimeout(ctx, hostUIDownloadTimeout)
-		req, err := http.NewRequestWithContext(perCtx, http.MethodGet, reqURL, nil)
-		if err != nil {
-			cancel()
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
+		if webassets.SHA256(body) != entry.ArchiveSHA256 {
+			return errors.New("host-ui 压缩包 SHA-256 校验失败")
 		}
-		resp, err := m.client.Do(req)
-		if err != nil {
-			cancel()
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, hostUIMaxArchiveBytes+1))
-		resp.Body.Close()
-		cancel()
-		if resp.StatusCode != http.StatusOK {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("下载 host-ui 压缩包返回 HTTP %d", resp.StatusCode)
-			}
-			continue
-		}
-		if readErr != nil || int64(len(body)) != entry.ArchiveBytes {
-			if firstErr == nil {
-				firstErr = errors.New("host-ui 压缩包大小与签名清单不匹配")
-			}
-			continue
-		}
-		sum := sha256.Sum256(body)
-		if hex.EncodeToString(sum[:]) != entry.ArchiveSHA256 {
-			if firstErr == nil {
-				firstErr = errors.New("host-ui 压缩包 SHA-256 校验失败")
-			}
-			continue
-		}
-		return body, nil
-	}
-	if firstErr == nil {
-		firstErr = errors.New("无法下载 host-ui 资源包")
-	}
-	return nil, firstErr
+		return nil
+	})
+	return body, err
 }
 
 func extractVerifiedHostUIZip(archive []byte, expectedDigest string) (map[string][]byte, error) {
-	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
-	if err != nil {
-		return nil, errors.New("host-ui 压缩包格式无效")
-	}
-	allowed := make(map[string]bool, len(hostUIRequiredFiles))
-	for _, name := range hostUIRequiredFiles {
-		allowed[name] = true
-	}
-	files := make(map[string][]byte, len(hostUIRequiredFiles))
-	var total int64
-	for _, zf := range zr.File {
-		if zf.FileInfo().IsDir() {
-			continue
-		}
-		if zf.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.New("host-ui 压缩包不允许包含符号链接")
-		}
-		rawName := strings.ReplaceAll(zf.Name, "\\", "/")
-		if strings.HasPrefix(rawName, "/") || strings.Contains(rawName, "\x00") {
-			return nil, fmt.Errorf("host-ui 压缩包包含非法路径：%s", zf.Name)
-		}
-		for _, seg := range strings.Split(rawName, "/") {
-			if seg == ".." {
-				return nil, fmt.Errorf("host-ui 压缩包包含越界路径：%s", zf.Name)
-			}
-		}
-		clean := path.Clean(rawName)
-		if strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") || !allowed[clean] {
-			return nil, fmt.Errorf("host-ui 压缩包包含未授权文件：%s", zf.Name)
-		}
-		if _, dup := files[clean]; dup {
-			return nil, fmt.Errorf("host-ui 压缩包包含重复文件：%s", clean)
-		}
-		rc, err := zf.Open()
-		if err != nil {
-			return nil, err
-		}
-		data, readErr := io.ReadAll(io.LimitReader(rc, hostUIMaxSingleFileBytes+1))
-		rc.Close()
-		if readErr != nil || len(data) == 0 || int64(len(data)) > hostUIMaxSingleFileBytes {
-			return nil, fmt.Errorf("host-ui 文件内容无效或超限：%s", clean)
-		}
-		total += int64(len(data))
-		if total > hostUIMaxExtractedBytes {
-			return nil, errors.New("host-ui 解压总大小超出限制")
-		}
-		files[clean] = data
-	}
-	for _, req := range hostUIRequiredFiles {
-		if _, ok := files[req]; !ok {
-			return nil, fmt.Errorf("host-ui 压缩包缺少必需文件：%s", req)
-		}
-	}
-	if HostUIContentDigest(files) != expectedDigest {
-		return nil, errors.New("host-ui 内容摘要与签名清单不匹配")
-	}
-	return files, nil
+	return webassets.ExtractHostUIArchive(archive, hostUIRequiredFiles, expectedDigest)
 }
 
 func (m *HostUIManager) openSafeHostUIRootLocked(create bool) (*os.Root, error) {
@@ -1544,6 +1333,36 @@ func ensureNoSymlinkInRoot(root *os.Root, name string) error {
 		return fmt.Errorf("拒绝沿符号链接操作：%s", name)
 	}
 	return nil
+}
+
+func readVerifiedRegularFile(root *os.Root, name string, maxBytes int64) ([]byte, error) {
+	st, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxBytes {
+		return nil, fmt.Errorf("文件无效或超过大小限制：%s", name)
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
+		return nil, fmt.Errorf("文件在打开前被替换：%s", name)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != st.Size() {
+		return nil, fmt.Errorf("文件读取期间大小变化：%s", name)
+	}
+	return data, nil
 }
 
 func (m *HostUIManager) commitActiveBundle(signedRaw []byte, files map[string][]byte, prevResolved *HostUIAssets) (bool, error) {
@@ -1660,7 +1479,7 @@ func (m *HostUIManager) verifyPreviousBackupLocked(hostRoot *os.Root, prevResolv
 	if err != nil || !st.Mode().IsRegular() {
 		return errors.New("回滚备份目录 previous 缺少有效签名清单")
 	}
-	rawManifest, err := prevRoot.ReadFile(hostUIManifestAssetName)
+	rawManifest, err := readVerifiedRegularFile(prevRoot, hostUIManifestAssetName, hostUIMaxManifestBytes)
 	if err != nil {
 		return fmt.Errorf("读取回滚备份签名清单失败：%w", err)
 	}
@@ -1674,6 +1493,9 @@ func (m *HostUIManager) verifyPreviousBackupLocked(hostRoot *os.Root, prevResolv
 	}
 	if !hostUICoreCompatible(m.coreVersion, entry.MinCoreVersion) {
 		return fmt.Errorf("回滚备份与当前核心版本 %s 不兼容", m.coreVersion)
+	}
+	if !compareHostUIVersionNewer(entry.Version, webassets.EmbeddedHostUIVersion) {
+		return errors.New("回滚备份版本不高于内嵌 Host UI，拒绝恢复")
 	}
 	files, err := readVerifiedHostUIRoot(prevRoot)
 	if err != nil {
@@ -1693,7 +1515,7 @@ func (m *HostUIManager) rollbackAndVerifyLocked(hadActive bool, prevResolved Hos
 	if err := m.rollbackActiveBundle(hadActive, prevResolved); err != nil {
 		return err
 	}
-	after, afterErr := ResolveHostUIAssets(m.dataDir, m.coreVersion, m.keys)
+	after, afterErr := m.resolveHostUIAssetsLocked()
 	if afterErr != nil {
 		return fmt.Errorf("回滚后读取当前界面包失败：%w", afterErr)
 	}
