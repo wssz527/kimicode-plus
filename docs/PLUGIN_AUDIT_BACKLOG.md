@@ -76,7 +76,7 @@ Inline 入口从 Blob 导入宿主同一 realm，SDK 能力只限制跨桥动作
 
 ### 5. 模块化源树与单文件交付
 
-源树统一为 `plugins/<name>-src/src/{model,services,state,ui,styles}`，分别承载纯规则、SDK 适配、唯一运行状态、视图、样式。每个源树的 `build/bundle.mjs` 保留三行兼容入口，构建实现统一位于 `plugins/build/`（`config.mjs` 声明各源树入口与产物，`cli.mjs` 执行 esbuild、单文件门禁与原子发布，`monitor.mjs` 保留 vendor 锁、补丁与 `NOTICE` 专用流程），生成清单声明的自包含 `renderer.js`、`frame.js` 或 `settings.js`，设置与主入口可各自独立成包内文件。`plugins/<name>/` 仅存发布入口、清单、声明资源与相应许可，`src/`、构建脚本、测试绝不放进发行目录。公开 SDK/UIKit 优先，稳定的小型控件、存储、主题和生命周期纯工具可作为构建依赖内联、tree-shake，各包独立签名与运行。证据见 [插件维护规则](../plugins/AGENTS.md)、[`loader.ts:4–29`](../web/src/plugin-runtime/loader.ts#L4-L29)、[`sandbox.ts:956–979`](../web/src/plugin-runtime/sandbox.ts#L956-L979)、[`plugins/build/monitor.mjs:34–78`](../plugins/build/monitor.mjs#L34-L78)。
+源树统一为 `plugins/<name>-src/src/{model,services,state,ui,styles}`，分别承载纯规则、SDK 适配、唯一运行状态、视图、样式。每个源树的 `build/bundle.mjs` 保留三行兼容入口，构建实现统一位于 `plugins/build/`（`config.mjs` 声明各源树入口与产物，`cli.mjs` 执行 esbuild、单文件门禁与原子发布，`monitor.mjs` 保留 vendor 锁、补丁与 `NOTICE` 专用流程），生成清单声明的自包含 `renderer.js`、`frame.js` 或 `settings.js`，设置与主入口可各自独立成包内文件。`plugins/<name>/` 仅存发布入口、清单、声明资源与相应许可，`src/`、构建脚本、测试绝不放进发行目录。公开 SDK/UIKit 优先，稳定的小型控件、存储、主题和生命周期纯工具可作为构建依赖内联、tree-shake，各包独立签名与运行。证据见 [插件维护规则](../plugins/AGENTS.md)、[`loader.ts:4–29`](../web/src/plugin-runtime/loader.ts#L4-L29)、[`sandbox.ts:956–979`](../web/src/plugin-runtime/sandbox.ts#L956-L979)、[`plugins/build/monitor.mjs`](../plugins/build/monitor.mjs) 的 `verifyVendor`、`verifyPatches` 与 `buildCandidateTree`。
 
 先抽纯模型和测试，再迁 RPC 与存储，随后稳定状态和 DOM 生命周期，最后拆样式与挂载装配。验证无运行时相对 import、跨插件 import 或外部 chunk，测试实际 Blob/iframe 入口、重复构建、声明资源、包内容摘要、ZIP、签名及历史客户端可安装。Monitor 继续从现有源树改，产物由构建生成。
 
@@ -310,7 +310,7 @@ Inline 入口从 Blob 导入宿主同一 realm，SDK 能力只限制跨桥动作
 - **P1-07 设置页旧快照覆盖面板拖拽。** 按字段保存或 CAS，读最新快照并保留布局、隐藏账号等其他写入，订阅相应配置变更。 [`monitor-src/src/settings.js:200–217`](../plugins/monitor-src/src/settings.js#L200-L217)、[`318`](../plugins/monitor-src/src/settings.js#L318)
 - **P2-01 刷新创建新引用使图表短路失效。** 比较内容签名或保留稳定引用，只发变化的范围，分区域重绘。 [`monitor-src/src/datasource.js:291–374`](../plugins/monitor-src/src/datasource.js#L291-L374)、[`monitor-src/vendor/panel-app/bridge.js:438–453`](../plugins/monitor-src/vendor/panel-app/bridge.js#L438-L453)
 - **P2-02 账号切换可能恢复另一账号的同会话缓存。** 当前只清数据源。用账号与会话联合键并确认清 bridge 缓存和序列。依赖 bridge 恢复路径，批审未验证真实切号。 [`monitor-src/src/datasource.js:470–493`](../plugins/monitor-src/src/datasource.js#L470-L493)
-- **P2-03 多个 vendor 补丁重叠，升级诊断弱。** 聚合可注入适配，记录剩余补丁目的。vendor 锁与按序补丁候选树集中在 [`plugins/build/monitor.mjs:34–78`](../plugins/build/monitor.mjs#L34-L78)，单文件门禁与原子发布由共享 `cli.mjs` 执行，CI 经 `scripts/test_plugin_builds.py` 核对补丁可应用与产物。 [补丁目录](../plugins/monitor-src/patches)
+- **P2-03 多个 vendor 补丁重叠，升级诊断弱。** 聚合可注入适配，记录剩余补丁目的。vendor 锁与按序补丁候选树集中在 [`plugins/build/monitor.mjs`](../plugins/build/monitor.mjs) 的 `verifyVendor`、`verifyPatches`、`buildCandidateTree`，单文件门禁与原子发布由共享 `cli.mjs` 执行；`python3 scripts/test_plugin_builds.py` 做本地回归，CI 经各源树 `bundle.mjs --check` 核对补丁可应用与产物。 [补丁目录](../plugins/monitor-src/patches)
 - **P2-04 模块菜单无键盘语义。** 将点击用的 `span` 换成具备选择语义、键盘导航和读屏状态的按钮。 [`monitor/renderer.js:10097–10114`](../plugins/monitor/renderer.js#L10097-L10114)
 - **P2-05 侧栏观察范围大。** 缩至标题相关子节点与属性，缓存布局判断，隐藏时不测量。 [`monitor-src/src/main.js:99–108`](../plugins/monitor-src/src/main.js#L99-L108)、[`158–204`](../plugins/monitor-src/src/main.js#L158-L204)
 

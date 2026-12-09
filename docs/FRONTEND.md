@@ -63,7 +63,7 @@ npm run build:sdk      # tsc -p tsconfig.sdk.json，输出 dist-sdk 声明
 
 ## 原生 surface
 
-`mountSurface` 将规划、会话、设置或 Monitor 挂入宿主提供的元素。`createNativeHost` 通过主进程 loopback RPC 调用真实动作，`events.poll` 按 session/规划 scope 分发更新；`createCoreTransport` 将 Core 请求交给主进程 `core.fetch`，不向 renderer 暴露 Bearer token。设置窗口由 AuthProvider 包裹，但已安装 transport 时不需要再次手工配对。
+`mountSurface` 将会话、设置与插件设置三类原生 surface 挂入宿主提供的元素；Monitor 等插件 surface 经插件槽位挂载。`createNativeHost` 通过主进程 loopback RPC 调用真实动作，`events.poll` 按 session/规划 scope 分发更新；`createCoreTransport` 将 Core 请求交给主进程 `core.fetch`，不向 renderer 暴露 Bearer token。设置窗口由 AuthProvider 包裹，但已安装 transport 时不需要再次手工配对。
 
 原生功能边界：统一规划入口默认网页，来源、地址与配置放菜单；本地规划有流式、停止、预设、工具审批和交接，网页只提取增强自建页面的选区/正文并交接 Code，不是网站内自动聊天。菜单、设置及会话选择弹层出现时隐藏网页子视图。多会话最多三个，同一入口逐次追加。主窗格跟随官方侧栏，已显示会话交换位置。`SessionInputProvider` 按会话保存草稿、模型、权限、发送模式、思考和待发附件，本机存储按两窗格或三窗格恢复比例。`NativeComposer` 的同一个 36 px 按钮切换发送与停止。附件可通过文件选择、拖入或粘贴添加，每条消息最多 16 个附件。无本机路径的剪贴板图片以内联方式发送，合计上限 1 MiB。
 
@@ -71,7 +71,7 @@ npm run build:sdk      # tsc -p tsconfig.sdk.json，输出 dist-sdk 声明
 
 同屏通过 `session.send` 的 `clientMessageId` 去重，同一发送意图重试时复用标识。核心以会话 ID 和消息标识为键，通过两分钟内存窗口复用已接收或送达状态不明的结果。审批卡接受可选反馈，未知自定义选项须明确选择允许或拒绝，问答卡按问题 ID 提交 `answers`。
 
-设置不再使用单层 5 项列表加子页返回，改为官方原生标签归位：官方「账户」页的多账号列表与切换由 accounts 插件提供（钥匙串可用时直接显示免密解锁状态，宿主保留探针失效时的回落插槽区）；官方「模型供应商」模型行由 `internal/desktop/assets/provider_enhance.js` 提供同排「能力与限制」按钮、行内展开抽屉与原地批量配置；官方「智能体与会话」页的子代理模型池、子代理时限、单轮步数上限与权限规则由 agent-config 插件提供；实验室页注入已退役，会话并排归入官方「插件」页的 KimiCode+ 分段；官方「插件」页新增 KimiCode+ 分段承载增强插件的安装、启停与授权（宿主同步采用有界激活等待避免单个慢速/挂起插件阻塞其余插件开关，`loadPluginAsset` 与核心资产接口按 `version`/`updatedAt`/`capabilities` 强绑定修订并在导入与缓存前 fail-closed 核验，`mountPluginSettings` 按面板所展示的目标修订等待同步与激活、遇 `PLUGIN_REVISION_MISMATCH` 自动重同步并有限重试且响应 `AbortSignal` 取消）；「缓存与用量」标签页由 cache-guard 插件按 `settings-cache` 插槽提供缓存、保活、压缩与实际用量；「KimiCode+」标签页由 `SettingsSurface.tsx` 提供状态与诊断、功能归位索引，以及任一官方页探针失效时的回落小节。凭据增改删嵌入申请该凭据的插件详情页（`PluginCredentials.tsx`）。浏览器权限复用已有 `Toggle`。opaque origin 的请求 ID 使用随机回退；缓存、布局、权限、供应商能力补齐和子代理模型池的实机流程已通过。
+设置不再使用单层 5 项列表加子页返回，改为官方原生标签归位：官方「账户」页的多账号列表与切换由 accounts 插件提供（钥匙串可用时直接显示免密解锁状态，宿主保留探针失效时的回落插槽区）；官方「模型供应商」模型行由 `internal/desktop/assets/provider_enhance.js` 提供同排「能力与限制」按钮、行内展开抽屉与原地批量配置；官方「智能体与会话」页的子代理模型池、子代理时限、单轮步数上限与权限规则由 agent-config 插件提供；实验室页注入已退役，会话并排归入官方「插件」页的 KimiCode+ 分段；官方「插件」页新增 KimiCode+ 分段承载增强插件的安装、启停与授权（宿主同步采用有界激活等待避免单个慢速/挂起插件阻塞其余插件开关，`loadPluginAsset` 与核心资产接口按 `version`/`updatedAt`/`capabilities` 强绑定修订并在导入与缓存前 fail-closed 核验，`mountPluginSettings` 按面板所展示的目标修订等待同步与激活、遇 `PLUGIN_REVISION_MISMATCH` 自动重同步并有限重试且响应 `AbortSignal` 取消）；「缓存与用量」标签页由 cache-guard 插件按 `cache` 设置插槽提供缓存、保活、压缩与实际用量；「KimiCode+」标签页由 `SettingsSurface.tsx` 提供状态与诊断、功能归位索引，以及任一官方页探针失效时的回落小节。凭据增改删嵌入申请该凭据的插件详情页（`PluginCredentials.tsx`）。浏览器权限复用已有 `Toggle`。opaque origin 的请求 ID 使用随机回退；缓存、布局、权限、供应商能力补齐和子代理模型池的实机流程已通过。
 
 原生视觉沿用官方右侧面板、主聊天区和侧栏结构，不再使用常驻工作台外壳、会话选择栏、空闲状态带或多会话常驻底部恢复栏。renderer 通过容器属性与 CSS 持续隐藏 Vue 动态重建的官方子节点，原生工具/标签切换时释放。插件 `ui:entry` 同时注入官方“会话信息 → 可打开”、右侧空白面板列表与 `+` `browser-overlay` 菜单，`ui:sidebar-nav` 注入左侧栏“新建会话”下方；`Monitor`（`plugins/monitor/`）按上游桌面客户端版复刻模块化面板、Rive 蓝球形象与三区拖拽，并展示 Kimi Code 额度、加油包与外部供应商余额。自动化总开关与额度恢复自动继续策略统一位于「缓存与用量」，三项均默认关闭。
 
