@@ -12,12 +12,12 @@ export function createComposerEffectManager(docProvider = () => globalThis.docum
 
   function buildSnowFlakes(container, doc) {
     container.replaceChildren();
-    container.append(el(doc, "span", { class: "ekdp-cfx-ledge", "aria-hidden": "true" }));
-    // Three atmospheric depth planes: 9 far micro-motes, 8 mid crystals, 5 near glints
+    // Three atmospheric depth planes floating in pure clear air (zero horizontal bar/box):
+    // 9 far micro-motes, 8 mid crystals, 5 near glints
     const planes = [
-      { cls: "is-far", count: 9, minSize: 1.2, maxSize: 1.6, minDur: 10.5, maxDur: 14.5, minOp: 0.18, maxOp: 0.32, amp: 8 },
-      { cls: "is-mid", count: 8, minSize: 1.7, maxSize: 2.2, minDur: 7.4, maxDur: 10.2, minOp: 0.34, maxOp: 0.54, amp: 14 },
-      { cls: "is-near", count: 5, minSize: 2.3, maxSize: 2.9, minDur: 5.4, maxDur: 7.2, minOp: 0.54, maxOp: 0.78, amp: 18 },
+      { cls: "is-far", count: 9, minSize: 1.4, maxSize: 1.9, minDur: 10.5, maxDur: 14.5, minOp: 0.22, maxOp: 0.36, amp: 8 },
+      { cls: "is-mid", count: 8, minSize: 2.0, maxSize: 2.6, minDur: 7.4, maxDur: 10.2, minOp: 0.38, maxOp: 0.58, amp: 14 },
+      { cls: "is-near", count: 5, minSize: 2.7, maxSize: 3.4, minDur: 5.4, maxDur: 7.2, minOp: 0.58, maxOp: 0.82, amp: 18 },
     ];
     let idx = 0;
     for (const p of planes) {

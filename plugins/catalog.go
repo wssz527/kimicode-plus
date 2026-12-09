@@ -144,7 +144,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.cockpit",
 		Name:           "任务总览",
-		Version:        "1.0.6",
+		Version:        "1.0.7",
 		APIVersion:     2,
 		Description:    "一处查看正在跑、等你确认和需要排查的对话，也可以用悬浮小窗看进展。",
 		MinCoreVersion: "0.2.15",
@@ -170,7 +170,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.relay",
 		Name:           "任务接力",
-		Version:        "1.0.3",
+		Version:        "1.0.4",
 		APIVersion:     2,
 		Description:    "把任务拆成规划、开发、审查等几步，自动按顺序交给不同模型接着做。",
 		MinCoreVersion: "0.2.15",
@@ -255,7 +255,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.tweaks",
 		Name:           "外观与皮肤",
-		Version:        "2.0.0",
+		Version:        "2.0.1",
 		APIVersion:     2,
 		Description:    "一键切换内置轻量配色模板与高度自定义主题款式，支持一图自动取色生皮、壁纸毛玻璃、字体与宽屏微调、受检自定义 CSS 及皮肤包导入导出，停用立即还原官方原样。",
 		MinCoreVersion: "0.2.15",
@@ -400,6 +400,9 @@ var v0218HistoricDigests = map[string]struct{ version, digest string }{
 }
 
 var v0219UpdateHistoricDigests = map[string][]struct{ version, digest string }{
+	"kimicode-plus.cockpit": {
+		{"1.0.6", "54ff16dfb5796ce1c3a8ab6215b2e7915e42e42478eb1f46cf082a523d5a2306"},
+	},
 	"kimicode-plus.monitor": {
 		{"1.1.6", "5997c0e6c149b78aab75e1d55ec500abae08a989801bb0318385b3264972833c"},
 	},
@@ -407,8 +410,12 @@ var v0219UpdateHistoricDigests = map[string][]struct{ version, digest string }{
 		{"1.0.3", "bc3c91dae4d230a4a03925e7490a352fa53a3dfed0a7f120a0edbec38a698a2c"},
 		{"1.0.4", "6003776ede577cfa70a91af527ba7135cfe34c7615db8bb1a93b835144a1b33c"},
 	},
+	"kimicode-plus.relay": {
+		{"1.0.3", "5d8dd181dc4d31cfa3888d6a68983157beffadd4d59e54549b281efcc92f2c97"},
+	},
 	"kimicode-plus.tweaks": {
 		{"1.0.3", "bcf13bca7680d6632c349222950655df90d6c5fe81ca67fbd43703275648899e"},
+		{"2.0.0", "480ba457d474dcbf429feddfc2f091420f69b21f778a29d805734a7763ccb3ac"},
 	},
 }
 
@@ -447,7 +454,7 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.accounts":     "8a05626d621a01960011a99647ed6fedc6d56896d335eea16683c4e1fa91ece9",
 	"kimicode-plus.agent-config": "177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266",
 	"kimicode-plus.cache-guard":  "f61179f84e5ce0f4df692552b2ff6fae764ee9ed7ef130a43d76f1733187d64a",
-	"kimicode-plus.cockpit":      "54ff16dfb5796ce1c3a8ab6215b2e7915e42e42478eb1f46cf082a523d5a2306",
+	"kimicode-plus.cockpit":      "cf86bc3047fec956cd0c8355acae4c732219944adcd1bedc0fe604928c3a9dee",
 	"kimicode-plus.diagnostics":  "875f27a0295f075439770fc3f935670228e129bf681795fbb70e766adcb2a7ae",
 	"kimicode-plus.guard":        "0ade379062ff96146cc3f9273251794ad384ba2e105a0e6110858d090a89abc4",
 	"kimicode-plus.kct":          "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611",
@@ -459,10 +466,10 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.pet":          "755b061c43fb0914af610790e904f0d6fd9b68e881ad9e576087242c65e58c8d",
 	"kimicode-plus.planner":      "137e5a893a2b5fadc747d26350bc97b0eae302d71e3ff754c85c99717d5005cf",
 	"kimicode-plus.profiles":     "06869b95b2e685752b33766b37c511051238d0ddd46fa1d632521bfc3aa74c2f",
-	"kimicode-plus.relay":        "5d8dd181dc4d31cfa3888d6a68983157beffadd4d59e54549b281efcc92f2c97",
+	"kimicode-plus.relay":        "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1",
 	"kimicode-plus.scheduler":    "8864757ccf134e5994fa857b12086564faef8a047825ffbcb2c09a2481c19fcc",
 	"kimicode-plus.snippets":     "2fd283600912efbdd2c1707a0efdb12614638d6762e77822ea900f4c445a20a0",
-	"kimicode-plus.tweaks":       "480ba457d474dcbf429feddfc2f091420f69b21f778a29d805734a7763ccb3ac",
+	"kimicode-plus.tweaks":       "7a474fe802c593c4beb8cc5cd6f32c5566cbaa20b3c38ddb08a05b7166246963",
 	"kimicode-plus.worktree":     "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
 }
 

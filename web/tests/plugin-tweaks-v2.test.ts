@@ -1612,10 +1612,11 @@ test("Skin 2.0 readability & plugin surface sync: overrides stale [data-ekdp-sch
   const snowLayer = composer.querySelector('[data-ekdp-composer-fx="snow"]');
   assert.ok(snowLayer, "pure-CSS outer snow canopy mounts on composer");
   assert.equal(composer.querySelector("canvas"), null, "snowing composer uses pure CSS without canvas");
-  assert.ok((snowLayer?.children.length ?? 0) >= 20, "3-depth micro-crystal snow canopy has layered flakes + ledge");
-  assert.ok(snowLayer?.querySelector(".ekdp-cfx-ledge"), "outer snow canopy includes subtle frosted ledge");
+  assert.ok((snowLayer?.children.length ?? 0) >= 20, "3-depth micro-crystal snow canopy has layered flakes");
+  assert.equal(snowLayer?.querySelector(".ekdp-cfx-ledge"), null, "outer snow canopy has no horizontal ledge bar");
   assert.ok(snowLayer?.querySelector(".ekdp-cfx-flake.is-far") && snowLayer?.querySelector(".ekdp-cfx-flake.is-near"));
-  assert.match(tweaksStyle.textContent, /bottom:calc\(100% - 1px\)/, "snow canopy floats above composer instead of inside typing area");
+  assert.match(tweaksStyle.textContent, /bottom:calc\(100% \+ 2px\)/, "snow canopy floats cleanly above composer");
+  assert.match(tweaksStyle.textContent, /background:transparent/, "snow canopy uses pure transparent air with no strip background");
   assert.doesNotMatch(tweaksStyle.textContent, /#60a5fa|#38bdf8/, "snow effect must not hardcode garish neon blue");
   assert.doesNotMatch(tweaksStyle.textContent, /--color-bg:/, "official skin with snowing composer leaves official palette untouched");
 

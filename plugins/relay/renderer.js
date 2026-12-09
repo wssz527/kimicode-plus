@@ -836,6 +836,87 @@ function renderTemplatePrompt(template, vars = {}) {
   return source.replace(/\{\{(goal|prev_output|prev_session|cwd)\}\}/g, (token) => replacements[token] ?? token);
 }
 
+// plugins/relay-src/src/model/cockpit-snapshot.js
+var COMMAND_STATUS_SNAPSHOT = "kimicode-plus.relay.statusSnapshot";
+var COMMAND_COCKPIT_RECEIVE_RELAY = "kimicode-plus.cockpit.receiveRelaySnapshot";
+function parseTimeMs(value, fallback) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value);
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.round(parsed);
+  }
+  return fallback;
+}
+function buildRelayStatusSnapshot(run, nowMs = Date.now()) {
+  const updatedAt = Number.isFinite(nowMs) && nowMs > 0 ? Math.round(nowMs) : Date.now();
+  const base = {
+    source: "kimicode-plus.relay",
+    version: 1,
+    updatedAt,
+    run: null
+  };
+  if (!run || typeof run !== "object") return base;
+  const stages = Array.isArray(run.stages) ? run.stages : [];
+  if (stages.length === 0) return base;
+  const rawStatus = String(run.status || "").trim();
+  const idx = Math.max(0, Math.min(stages.length - 1, Number.isInteger(run.currentStageIndex) ? run.currentStageIndex : 0));
+  const stage = stages[idx] || {};
+  const stageStatus = String(stage.status || "").trim();
+  let status = "";
+  if (rawStatus === "waiting_gate" || stageStatus === "waiting_gate" || stageStatus === "delivery_unverified") {
+    status = "waiting_gate";
+  } else if (rawStatus === "failed" || stageStatus === "failed") {
+    status = "failed";
+  } else if (rawStatus === "running") {
+    status = stageStatus === "awaiting_interaction" ? "awaiting_interaction" : "running";
+  } else {
+    return base;
+  }
+  const stageName = truncateText(String(stage.name || `阶段 ${idx + 1}`).trim(), 60);
+  const goal = truncateText(String(run.goal || "").trim(), 120);
+  const templateName = truncateText(String(run.templateName || "").trim(), 60);
+  const model = truncateText(String(stage.actualModel || stage.modelLabel || stage.model || "").trim(), 80);
+  const sessionId = typeof stage.sessionId === "string" ? stage.sessionId.trim() : "";
+  const startedAtMs = parseTimeMs(stage.startedAt || run.startedAt, updatedAt);
+  let summary = "";
+  if (status === "waiting_gate") {
+    summary = truncateText(
+      String(run.gateMessage || (stageStatus === "delivery_unverified" ? `第 ${idx + 1}/${stages.length} 棒「${stageName}」投递待核对，请确认交棒状态。` : `第 ${idx + 1}/${stages.length} 棒「${stageName}」暂停把关，等你审核交接包并放行。`)).trim(),
+      240
+    );
+  } else if (status === "failed") {
+    summary = truncateText(
+      String(stage.errorMessage || `第 ${idx + 1}/${stages.length} 棒「${stageName}」执行失败，请前往任务接力处理或重试。`).trim(),
+      240
+    );
+  } else if (status === "awaiting_interaction") {
+    summary = truncateText(`第 ${idx + 1}/${stages.length} 棒「${stageName}」正在等待审批或回复`, 200);
+  } else {
+    summary = truncateText(`正在执行第 ${idx + 1}/${stages.length} 棒「${stageName}」`, 200);
+  }
+  return {
+    ...base,
+    run: {
+      id: String(run.id || "").trim(),
+      goal,
+      templateName,
+      status,
+      stageIndex: idx,
+      stageCount: stages.length,
+      stageName,
+      sessionId,
+      model,
+      startedAtMs,
+      summary
+    }
+  };
+}
+function relaySnapshotSignature(snapshot) {
+  if (!snapshot?.run) return "null";
+  const r = snapshot.run;
+  return JSON.stringify([r.id, r.status, r.stageIndex, r.stageCount, r.stageName, r.sessionId, r.model, r.summary, r.goal]);
+}
+
 // plugins/relay-src/src/model/attribution.js
 function promptSignatureOf(promptText) {
   const raw = String(promptText || "");
@@ -4007,6 +4088,7 @@ async function activate(ctx) {
   let mainElement = null;
   let panelHandle = null;
   let elapsedTimer = null;
+  let lastPushedRelaySig = "";
   const surfaceDraws = /* @__PURE__ */ new Set();
   const surfaceHosts = /* @__PURE__ */ new Set();
   const activeSession = () => ctx.sessions?.activeId?.() || ctx.activeSessionId?.() || "";
@@ -4044,8 +4126,23 @@ async function activate(ctx) {
     advancedOpen: false,
     goalHighlight: false
   };
+  function pushCockpitRelaySnapshot(forceEmpty = false) {
+    if (typeof ctx.commands?.invoke !== "function") return;
+    const snapshot = buildRelayStatusSnapshot(forceEmpty ? null : state.currentRun);
+    const sig = relaySnapshotSignature(snapshot);
+    if (!forceEmpty && sig === lastPushedRelaySig) return;
+    lastPushedRelaySig = sig;
+    try {
+      void Promise.resolve(ctx.commands.invoke(COMMAND_COCKPIT_RECEIVE_RELAY, snapshot)).catch(() => {
+        if (!forceEmpty && lastPushedRelaySig === sig) lastPushedRelaySig = "";
+      });
+    } catch {
+      if (!forceEmpty && lastPushedRelaySig === sig) lastPushedRelaySig = "";
+    }
+  }
   function notify(scope = "all") {
     if (state.disposed) return;
+    pushCockpitRelaySnapshot(false);
     const ticking = state.activeController && state.currentRun?.status === "running";
     if (ticking && !elapsedTimer) elapsedTimer = setInterval(() => {
       for (const host of surfaceHosts) {
@@ -4324,15 +4421,30 @@ async function activate(ctx) {
   ctx.sidebarNav?.add({ id: "relay-nav", title: "任务接力", icon: RELAY_ICON, open: () => openMainArea() });
   panelHandle = ctx.rightPanel?.mount({ title: "任务接力", render: renderRightPanel });
   ctx.entry?.add({ id: "relay-panel", title: "任务接力", icon: RELAY_ICON, open: openRightPanel });
-  void ctx.commands?.register(COMMAND, { title: "打开任务接力", run: () => {
-    openMainArea();
-    return { opened: true };
-  } })?.catch((error) => {
+  void ctx.commands?.register(COMMAND, {
+    title: "打开任务接力",
+    run: (input) => {
+      const requestedTab = input && typeof input === "object" && ["builder", "runner", "history"].includes(input.tab) ? input.tab : state.currentRun ? "runner" : void 0;
+      openMainArea(requestedTab);
+      return { opened: true, tab: state.activeTab };
+    }
+  })?.catch((error) => {
     if (!state.disposed) ctx.log?.("warn", `注册接力命令失败：${errorText(error)}`);
+  });
+  void ctx.commands?.register(COMMAND_STATUS_SNAPSHOT, {
+    title: "读取当前任务接力状态摘要",
+    run: () => buildRelayStatusSnapshot(state.currentRun)
+  })?.catch((error) => {
+    if (!state.disposed) ctx.log?.("warn", `注册接力状态命令失败：${errorText(error)}`);
   });
   function dispose() {
     if (state.disposed) return;
     state.disposed = true;
+    pushCockpitRelaySnapshot(true);
+    void ctx.commands?.unregister?.(COMMAND)?.catch?.(() => {
+    });
+    void ctx.commands?.unregister?.(COMMAND_STATUS_SNAPSHOT)?.catch?.(() => {
+    });
     storage.dispose();
     clearInterval(elapsedTimer);
     state.activeController?.abort("dispose");
@@ -4360,6 +4472,8 @@ async function activate(ctx) {
 }
 export {
   BUILTIN_TEMPLATES,
+  COMMAND_COCKPIT_RECEIVE_RELAY,
+  COMMAND_STATUS_SNAPSHOT,
   DRAFT_KEY,
   DRAFT_TEMPLATE_KEY,
   EXAMPLE_GOALS,
@@ -4374,6 +4488,7 @@ export {
   WAIT_CHUNK_MS,
   activate,
   buildHandoffPackage,
+  buildRelayStatusSnapshot,
   completeStageResult,
   createRelayStorage,
   evaluateGateDecision,
@@ -4396,6 +4511,7 @@ export {
   promptPrefixSignatureOf,
   promptSignatureOf,
   recommendStageModels,
+  relaySnapshotSignature,
   renderTemplatePrompt,
   resolvePrevCompletedRefs,
   serializeRunShards,

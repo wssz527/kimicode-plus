@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.cockpit",
   "name": "任务总览",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "一处查看正在跑、等你确认和需要排查的对话，也可以用悬浮小窗看进展。",
@@ -54,6 +54,10 @@
       {
         "id": "kimicode-plus.cockpit.receiveGuardAlerts",
         "title": "接收防卡死提醒摘要"
+      },
+      {
+        "id": "kimicode-plus.cockpit.receiveRelaySnapshot",
+        "title": "接收任务接力状态摘要"
       }
     ],
     "settingsSchema": {

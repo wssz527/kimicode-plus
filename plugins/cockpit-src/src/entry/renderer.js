@@ -7,7 +7,8 @@ import { createCockpitCards } from "../ui/cards.js";
 import { createCockpitPanel } from "../ui/panel.js";
 import { createCockpitHud, createFrameScheduler } from "../ui/hud.js";
 import { PLUGIN_ID, COMMAND_OPEN, COMMAND_TOGGLE_HUD, COMMAND_RECEIVE_GUARD_ALERTS, COMMAND_GUARD_SNAPSHOT, normalizeGuardAlerts, budgetHudGuardSnapshot, mergeGuardAlerts, guardAlertKey } from "../model/guard-alerts.js";
-import { STORAGE_FLOATING_OPEN, STORAGE_FLOATING_COLLAPSED, STORAGE_HUD_GUARD_ALERTS, STORAGE_HUD_COLLAPSED, DEFAULT_SETTINGS, normalizeSettings } from "../services/storage.js";
+import { COMMAND_RECEIVE_RELAY_SNAPSHOT, COMMAND_RELAY_SNAPSHOT, COMMAND_RELAY_OPEN, normalizeRelaySnapshot, mergeRelayStatus } from "../model/relay-status.js";
+import { STORAGE_FLOATING_OPEN, STORAGE_FLOATING_COLLAPSED, STORAGE_HUD_GUARD_ALERTS, STORAGE_HUD_RELAY_SNAPSHOT, STORAGE_HUD_COLLAPSED, DEFAULT_SETTINGS, normalizeSettings } from "../services/storage.js";
 import { errorText, formatDuration, truncateText, firstNonEmptyString } from "../model/format.js";
 import { normalizeSessionItem, viewHasActiveApprovals, stripApprovalsFromView, classifyCockpitSessions } from "../model/session-classifier.js";
 import { HUD_EXPANDED_WIDTH, HUD_COLLAPSED_WIDTH, HUD_COLLAPSED_SUSPECTED_WIDTH, HUD_COLLAPSED_DISCONNECTED_WIDTH, HUD_RESIZE_EPSILON_PX, HUD_RESIZE_DEBOUNCE_MS, hasHostFeature, resolveCollapsedLayoutMode, measureHudTargetHeight, isNativeHudSurface } from "../services/hud-bridge.js";
@@ -16,6 +17,7 @@ import { safeSubscribe, turnIdOf, activityTime, applyTurnBoundary, rememberEnded
 import { applyThemeToElement, createStyleRegistry, STYLE_ATTR, STYLE_VALUE, ACTIVITY_ICON_PATH } from "../ui/dom.js";
 
 export * from "../model/guard-alerts.js";
+export * from "../model/relay-status.js";
 export { evaluateTaskProgress, classifyTaskKind } from "../model/stall-policy.js";
 export { normalizeSettings, STORAGE_HUD_COLLAPSED } from "../services/storage.js";
 export { shortWorkdir, formatDuration, formatTokens } from "../model/format.js";
@@ -41,6 +43,8 @@ export async function activate(ctx) {
   let hasSessionSnapshot = false;
   let guardSnapshotGreatestTime = 0;
   let guardStorageWrites = Promise.resolve();
+  let relaySnapshotGreatestTime = 0;
+  let relayStorageWrites = Promise.resolve();
   const activityTypes = new Set([
     "turn.started", "turn.ended", "turns.failed", "tool.call.started", "tool.result",
     "interaction.pending", "interaction.ended", "task.list", "task.updated", "task.ended", "task.output",
@@ -65,6 +69,7 @@ export async function activate(ctx) {
   let pendingImmediateHudResize = false;
   let currentTheme = ctx?.ui?.theme?.() || null;
   let guardAlertsSeq = 0;
+  let relaySnapshotSeq = 0;
 
   const hudControllers = new WeakMap();
   const observedHeights = new WeakMap();
@@ -117,6 +122,8 @@ export async function activate(ctx) {
     suspected: [],
     guardSyncError: "",
     guardSnapshotUpdatedAt: 0,
+    relayRun: null,
+    relaySnapshotUpdatedAt: 0,
     readback: new Set(),
   };
 
@@ -504,6 +511,81 @@ export async function activate(ctx) {
       ? input.alerts.filter(alert => typeof alert?.id === "string" && accepted.has(guardAlertKey(alert))).map(alert => alert.id) : [] };
   }
 
+  function applyRelayRun(run, updatedAt) {
+    if (updatedAt && updatedAt < relaySnapshotGreatestTime) return false;
+    relaySnapshotGreatestTime = Math.max(relaySnapshotGreatestTime, updatedAt || 0);
+    state.relayRun = run || null;
+    state.relaySnapshotUpdatedAt = updatedAt || state.relaySnapshotUpdatedAt;
+    updateSessionClassification();
+    maybeAutoShowHud();
+    notifyRender();
+    return true;
+  }
+
+  function saveHudRelaySnapshot(run, updatedAt = Date.now()) {
+    if (!state.nativeHudOpen || !ctx.storage?.set) return;
+    const payload = {
+      source: "kimicode-plus.relay",
+      version: 1,
+      updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.round(updatedAt) : Date.now(),
+      run: run || null,
+    };
+    relayStorageWrites = relayStorageWrites.then(async () => {
+      if (disposed) return;
+      try {
+        await ctx.storage.set(STORAGE_HUD_RELAY_SNAPSHOT, payload);
+      } catch {
+        // ignore HUD relay snapshot persistence failure
+      }
+    });
+  }
+
+  function restoreRelaySnapshot() {
+    if (disposed || isCurrentWindowHud() || (!canRefreshSurfaces() && !state.nativeHudOpen) || typeof ctx?.commands?.invoke !== "function") return;
+    const seq = ++relaySnapshotSeq;
+    void Promise.resolve().then(() => ctx.commands.invoke(COMMAND_RELAY_SNAPSHOT)).then(raw => {
+      if (disposed || seq !== relaySnapshotSeq) return;
+      const normalized = normalizeRelaySnapshot(raw);
+      if (!normalized) return;
+      if (applyRelayRun(normalized.run, normalized.updatedAt)) {
+        saveHudRelaySnapshot(normalized.run, normalized.updatedAt);
+      }
+    }).catch(error => {
+      if (!disposed && seq === relaySnapshotSeq && ["PLUGIN_COMMAND_UNKNOWN", "PLUGIN_COMMAND_UNAVAILABLE"].includes(error?.code)) {
+        if (state.relayRun) {
+          applyRelayRun(null, Date.now());
+          saveHudRelaySnapshot(null, Date.now());
+        }
+      }
+    });
+  }
+
+  function receiveRelaySnapshot(input) {
+    if (disposed || isCurrentWindowHud()) return { received: false };
+    const normalized = normalizeRelaySnapshot(input);
+    if (!normalized) return { received: false };
+    relaySnapshotSeq += 1;
+    if (!applyRelayRun(normalized.run, normalized.updatedAt)) return { received: false };
+    saveHudRelaySnapshot(normalized.run, normalized.updatedAt);
+    return { received: true, active: Boolean(normalized.run) };
+  }
+
+  async function openRelayRunner({ closeMain = false } = {}) {
+    if (disposed) return;
+    if (typeof ctx?.commands?.invoke !== "function") {
+      if (isCurrentWindowHud()) showHudHint("请在主窗口打开「任务接力」");
+      else setNotice("任务接力插件暂不可用。", "warning");
+      return;
+    }
+    try {
+      if (closeMain && !isCurrentWindowHud()) closeMainArea();
+      await ctx.commands.invoke(COMMAND_RELAY_OPEN, { tab: "runner" });
+    } catch {
+      if (isCurrentWindowHud()) showHudHint("任务接力插件暂不可用");
+      else setNotice("任务接力插件暂不可用。", "warning");
+    }
+  }
+
   async function restoreHudPrefs() {
     try {
       if (!ctx?.storage?.get) return;
@@ -611,6 +693,18 @@ export async function activate(ctx) {
       } catch (cause) {
         state.guardSyncError = `提醒同步暂不可用：${errorText(cause)}`;
       }
+      try {
+        const relayRaw = await ctx.storage.get(STORAGE_HUD_RELAY_SNAPSHOT);
+        if (disposed) return;
+        const normalized = normalizeRelaySnapshot(relayRaw);
+        if (normalized && normalized.updatedAt >= relaySnapshotGreatestTime) {
+          state.relayRun = normalized.run;
+          relaySnapshotGreatestTime = normalized.updatedAt;
+          state.relaySnapshotUpdatedAt = normalized.updatedAt;
+        }
+      } catch {
+        // ignore relay snapshot read error in HUD
+      }
     }
   }
 
@@ -628,6 +722,7 @@ export async function activate(ctx) {
       tasksById.set(sid, tasks);
     }
 
+    const nowMs = Date.now();
     const classified = classifyCockpitSessions({
       rawSessions: latestSessions,
       viewsById,
@@ -639,10 +734,24 @@ export async function activate(ctx) {
       stallMinutes: state.settings.stallMinutes,
       subagentStallMinutes: state.settings.subagentStallMinutes,
       taskObservations,
-      nowMs: Date.now(),
+      nowMs,
     });
 
-    const activeApprovalKeys = new Set(classified.approvals.map(a => a.key));
+    if (hasSessionSnapshot) state.guardAlerts = state.guardAlerts.filter(alert => liveIds.has(alert.sessionId));
+    const mergedGuard = mergeGuardAlerts(classified, state.guardAlerts, hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map(alert => alert.sessionId)));
+    const issueSessions = new Set(
+      [...mergedGuard.stalledOrError, ...mergedGuard.suspected]
+        .filter(item => item.kind !== "CACHE_MISS_SPIKE")
+        .map(item => item.sessionId),
+    );
+    const mergedRelay = mergeRelayStatus({
+      approvals: classified.approvals,
+      stalledOrError: mergedGuard.stalledOrError,
+      suspected: mergedGuard.suspected,
+      running: classified.running.filter(item => !issueSessions.has(item.sessionId)),
+    }, state.relayRun, nowMs);
+
+    const activeApprovalKeys = new Set(mergedRelay.approvals.map(a => a.key));
     for (const key of firstSeenApprovals.keys()) {
       if (!activeApprovalKeys.has(key)) firstSeenApprovals.delete(key);
     }
@@ -656,15 +765,10 @@ export async function activate(ctx) {
       if (!activeApprovalKeys.has(key) && !liveIds.has(key)) state.cardErrors.delete(key);
     }
 
-    state.approvals = classified.approvals;
-    if (hasSessionSnapshot) state.guardAlerts = state.guardAlerts.filter(alert => liveIds.has(alert.sessionId));
-    Object.assign(state, mergeGuardAlerts(classified, state.guardAlerts, hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map(alert => alert.sessionId))));
-    const issueSessions = new Set(
-      [...state.stalledOrError, ...state.suspected]
-        .filter(item => item.kind !== "CACHE_MISS_SPIKE")
-        .map(item => item.sessionId),
-    );
-    state.running = classified.running.filter(item => !issueSessions.has(item.sessionId));
+    state.approvals = mergedRelay.approvals;
+    state.stalledOrError = mergedRelay.stalledOrError;
+    state.suspected = mergedRelay.suspected;
+    state.running = mergedRelay.running;
     state.recentIdle = classified.recentIdle.filter(item => !issueSessions.has(item.sessionId));
     state.scannedCount = classified.scannedCount;
   }
@@ -818,7 +922,10 @@ export async function activate(ctx) {
       return;
     }
     pollTimer = setInterval(() => {
-      if (canRefreshSurfaces()) void refreshAll();
+      if (canRefreshSurfaces()) {
+        void refreshAll();
+        if (state.relayRun && !isCurrentWindowHud()) restoreRelaySnapshot();
+      }
     }, state.settings.pollSeconds * 1000);
     tickTimer ??= setInterval(updateLiveClocks, 1000);
   }
@@ -830,6 +937,7 @@ export async function activate(ctx) {
       if (canRefreshSurfaces()) {
         scheduleRefresh(true);
         restoreGuardAlerts();
+        restoreRelaySnapshot();
       }
     };
     const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(([entry]) => {
@@ -1067,6 +1175,8 @@ export async function activate(ctx) {
       state.nativeHudOpen = true;
       saveHudGuardAlerts(state.guardAlerts);
       restoreGuardAlerts();
+      saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
+      restoreRelaySnapshot();
       if (persist) persistFloatingPrefs();
       closeFloatingHud(false);
       if (!silentFallback) {
@@ -1088,6 +1198,8 @@ export async function activate(ctx) {
           state.nativeHudOpen = true;
           saveHudGuardAlerts(state.guardAlerts);
           restoreGuardAlerts();
+          saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
+          restoreRelaySnapshot();
           closeFloatingHud(false);
           notifyRender();
           return true;
@@ -1208,7 +1320,7 @@ export async function activate(ctx) {
     viewCache, tasksCache, activityById, runningSinceMap, updateSessionClassification, maybeAutoShowHud, notifyRender, setNotice,
   });
   const refreshAll = createRefreshQueue(refreshSnapshot, () => disposed);
-  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint });
+  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner });
   const { renderNativeHudBody, renderFloatingHud } = createCockpitHud({
     ctx, state, isDisposed: () => disposed, getTheme: () => currentTheme, styleRegistry, renderedRoots, visibleRoots, surfaceListeners,
     surfaceRegistry, watchSurface, hudControllers, observedHeights, scheduleHudResizeFromDom, applyCollapsedLayoutClass,
@@ -1366,6 +1478,18 @@ export async function activate(ctx) {
     } catch (cause) {
       ctx.log?.("warn", `注册命令 ${COMMAND_RECEIVE_GUARD_ALERTS} 失败：${errorText(cause)}`);
     }
+
+    try {
+      await ctx.commands.register(COMMAND_RECEIVE_RELAY_SNAPSHOT, {
+        title: "接收任务接力状态摘要",
+        run: receiveRelaySnapshot,
+      });
+      trackCleanup(() => {
+        void ctx.commands?.unregister?.(COMMAND_RECEIVE_RELAY_SNAPSHOT)?.catch?.(() => {});
+      });
+    } catch (cause) {
+      ctx.log?.("warn", `注册命令 ${COMMAND_RECEIVE_RELAY_SNAPSHOT} 失败：${errorText(cause)}`);
+    }
   }
   if (typeof globalThis.addEventListener === "function" && !isCurrentWindowHud()) {
     let pageUnloading = false;
@@ -1381,7 +1505,10 @@ export async function activate(ctx) {
       const isTeardown = detail.reason === "teardown" || detail.reason === "system";
       if (state.nativeHudOpen !== nextOpen) {
         state.nativeHudOpen = nextOpen;
-        if (nextOpen) saveHudGuardAlerts(state.guardAlerts);
+        if (nextOpen) {
+          saveHudGuardAlerts(state.guardAlerts);
+          saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
+        }
         if (hudPrefsResolved && !pageUnloading && !(isTeardown && !nextOpen)) persistFloatingPrefs();
         notifyRender();
       }

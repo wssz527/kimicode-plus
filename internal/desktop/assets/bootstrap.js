@@ -666,14 +666,71 @@ async function installNativeBootstrap(options) {
     if (root?.classList?.contains('light') || root?.classList?.contains('theme-light')) return 'light';
     return window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
   })()`;
-  async function applyPluginWindowTheme(win, theme) {
-    win.setBackgroundColor(windowBackground(theme));
+  const READ_MAIN_SKIN_SCRIPT = `(() => {
+    const root = document.documentElement;
+    if (root?.dataset?.ekdpSkinActive !== '1' || typeof getComputedStyle !== 'function') return null;
+    const cs = getComputedStyle(root);
+    const names = [
+      '--ekdp-bg','--ekdp-bg-secondary','--ekdp-surface','--ekdp-surface-elevated',
+      '--ekdp-text','--ekdp-text-secondary','--ekdp-text-muted','--ekdp-border','--ekdp-line',
+      '--ekdp-hover','--ekdp-active','--ekdp-accent','--ekdp-text-on-accent',
+      '--ekdp-warning','--ekdp-danger','--ekdp-success',
+      '--color-bg','--color-bg-secondary','--color-surface','--color-surface-elevated',
+      '--color-text','--color-text-secondary','--color-text-muted','--color-line','--color-border',
+      '--color-hover','--color-active','--color-accent','--color-success','--color-warning','--color-danger',
+    ];
+    const parts = [];
+    for (const n of names) {
+      const v = cs.getPropertyValue(n).trim();
+      if (v) parts.push(n + ':' + v + ';');
+    }
+    if (!parts.length) return null;
+    const eff = root.dataset.ekdpEffectiveScheme;
+    const bg = (cs.getPropertyValue('--ekdp-bg-secondary') || cs.getPropertyValue('--ekdp-surface') || cs.getPropertyValue('--color-bg') || '').trim();
+    return { theme: eff === 'dark' || eff === 'light' ? eff : '', css: parts.join(''), bg };
+  })()`;
+  function sanitizeMirroredSkin(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawCss = typeof raw.css === 'string' ? raw.css.trim() : '';
+    if (!rawCss || rawCss.length > 4096 || /<\/style|@import|url\s*\(|expression\s*\(|\/\*|[{}]|\\/i.test(rawCss)) return null;
+    const validDecls = [];
+    for (const part of rawCss.split(';')) {
+      const decl = part.trim();
+      if (!decl) continue;
+      if (!/^--(?:ekdp|color)-[a-z0-9-]+:\s*[^;{}\r\n\\]+$/i.test(decl)) return null;
+      validDecls.push(decl);
+    }
+    if (!validDecls.length) return null;
+    const css = validDecls.join(';') + ';';
+    const bg = typeof raw.bg === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.bg.trim()) ? raw.bg.trim() : '';
+    const theme = raw.theme === 'dark' || raw.theme === 'light' ? raw.theme : '';
+    return { css, bg, theme };
+  }
+  async function applyPluginWindowTheme(win, theme, skin = null) {
+    const cleanSkin = sanitizeMirroredSkin(skin);
+    const effectiveTheme = cleanSkin?.theme || theme;
+    win.setBackgroundColor(cleanSkin?.bg || windowBackground(effectiveTheme));
     await win.webContents.executeJavaScript(`(() => {
-      const theme = ${JSON.stringify(theme)};
+      const theme = ${JSON.stringify(effectiveTheme)};
+      const skinCss = ${JSON.stringify(cleanSkin?.css || '')};
       const root = document.documentElement;
       root.dataset.colorScheme = theme;
       root.dataset.ekdpScheme = theme;
       root.style.colorScheme = theme;
+      if (document.head && typeof document.createElement === 'function') {
+        let tag = document.head.querySelector('style[data-ekd-skin-mirror="1"]');
+        if (skinCss) {
+          if (!tag) {
+            tag = document.createElement('style');
+            tag.setAttribute('data-ekd-skin-mirror', '1');
+            document.head.appendChild(tag);
+          }
+          tag.textContent = ':root,html,body,[data-ekdp-scheme],html .ekdp-ck-root,html .ekdp-ck-root[data-ekdp-scheme],html .ekdp-ck-root[data-color-scheme],html .ekdp-p-root[data-ekdp-scheme],html .ekdp-p-root[data-color-scheme]{' + skinCss + '}';
+          document.head.appendChild(tag);
+        } else if (tag) {
+          tag.remove();
+        }
+      }
       window.dispatchEvent(new CustomEvent('ekd:theme-change', { detail: { theme } }));
     })()`);
   }
@@ -689,15 +746,20 @@ async function installNativeBootstrap(options) {
       }
       const themeChangeAtOpen = latestThemeChange;
       const mainTheme = await requireMainWindow().executeJavaScript(READ_MAIN_THEME_SCRIPT);
+      const rawMainSkin = await requireMainWindow().executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null);
+      const mainSkin = sanitizeMirroredSkin(rawMainSkin);
       if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch)) return { opened: false, open: false };
-      let theme = latestThemeChange !== themeChangeAtOpen ? latestThemeChange.theme : (mainTheme === 'light' ? 'light' : 'dark');
+      let activeSkin = latestThemeChange !== themeChangeAtOpen ? (latestThemeChange.skin || null) : mainSkin;
+      let theme = latestThemeChange !== themeChangeAtOpen
+        ? latestThemeChange.theme
+        : (activeSkin?.theme || (mainTheme === 'light' ? 'light' : 'dark'));
       const previous = state.bounds.get(kind);
       const win = new BrowserWindow(hud ? {
         title: 'KimiCode+ 悬浮小窗',
         ...restoreHudBounds(previous, kind),
         minWidth: HUD_MIN_WIDTH, maxWidth: HUD_WIDTH, minHeight: HUD_MIN_HEIGHT, maxHeight: HUD_MAX_HEIGHT,
         show: false, frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true,
-        autoHideMenuBar: true, backgroundColor: windowBackground(theme),
+        autoHideMenuBar: true, backgroundColor: activeSkin?.bg || windowBackground(theme),
         webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
       } : {
         title: 'KimiCode+ 插件',
@@ -705,7 +767,7 @@ async function installNativeBootstrap(options) {
         height: previous?.height || 840,
         x: previous?.x, y: previous?.y,
         minWidth: 400, minHeight: 500,
-        show: false, autoHideMenuBar: true, backgroundColor: windowBackground(theme),
+        show: false, autoHideMenuBar: true, backgroundColor: activeSkin?.bg || windowBackground(theme),
         webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
       });
       if (hud) {
@@ -768,13 +830,18 @@ async function installNativeBootstrap(options) {
       try {
         await win.loadURL('about:blank');
         const themeChangeAtBind = latestThemeChange;
-        if (themeChangeAtBind !== themeChangeAtOpen && themeChangeAtBind.theme !== theme) {
+        if (themeChangeAtBind !== themeChangeAtOpen) {
+          activeSkin = themeChangeAtBind.skin || null;
           theme = themeChangeAtBind.theme;
-          win.setBackgroundColor(windowBackground(theme));
+          win.setBackgroundColor(activeSkin?.bg || windowBackground(theme));
         }
         await bindRenderer(win.webContents, 'plugin', { popout: true, hud, theme, pluginId: source.pluginId, sourceSessionId: source.sourceSessionId || '' });
-        if (!win.isDestroyed() && latestThemeChange !== themeChangeAtBind && latestThemeChange.theme !== theme) {
-          await applyPluginWindowTheme(win, latestThemeChange.theme).catch(() => {});
+        if (!win.isDestroyed()) {
+          if (latestThemeChange !== themeChangeAtBind) {
+            await applyPluginWindowTheme(win, latestThemeChange.theme, latestThemeChange.skin || null).catch(() => {});
+          } else if (activeSkin || themeChangeAtBind !== themeChangeAtOpen) {
+            await applyPluginWindowTheme(win, theme, activeSkin).catch(() => {});
+          }
         }
       } catch (err) {
         state.channels.delete(contentsId);
@@ -986,10 +1053,11 @@ async function installNativeBootstrap(options) {
         if (target !== mainWindow()) throw new Error('只有主窗口可以同步主题');
         const { theme } = payload;
         if (theme !== 'dark' && theme !== 'light') throw new Error('无效的窗口主题');
-        latestThemeChange = { theme };
+        const skin = sanitizeMirroredSkin({ css: payload?.skinCss, bg: payload?.skinBg, theme });
+        latestThemeChange = { theme, skin };
         const pending = [];
         for (const [kind, win] of state.windows) {
-          if (isPluginWindowKind(kind) && !win.isDestroyed()) pending.push(applyPluginWindowTheme(win, theme));
+          if (isPluginWindowKind(kind) && !win.isDestroyed()) pending.push(applyPluginWindowTheme(win, theme, skin));
         }
         await Promise.allSettled(pending);
         return {};

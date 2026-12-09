@@ -46,7 +46,7 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
         }, [svgIcon(doc, CLOSE_ICON_PATH, 11)]) : null,
       ]));
     }
-    if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length) {
+    if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length && !state.relayRun) {
       nodes.push(el(doc, "div", { class: "ekdp-ck-hud-calm", text: "正在读取所有对话状态…" }));
       return { nodes, visibleCount: 0 };
     }

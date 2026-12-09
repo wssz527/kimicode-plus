@@ -3,6 +3,7 @@ import { DEFAULT_SHELL_STALL_MINUTES, DEFAULT_SUBAGENT_STALL_MINUTES } from "../
 export const STORAGE_FLOATING_OPEN = "cockpit.floatingHudOpen";
 export const STORAGE_FLOATING_COLLAPSED = "cockpit.floatingHudCollapsed";
 export const STORAGE_HUD_GUARD_ALERTS = "cockpit.hudGuardAlerts";
+export const STORAGE_HUD_RELAY_SNAPSHOT = "cockpit.hudRelaySnapshot";
 export const STORAGE_HUD_COLLAPSED = "cockpit:hudCollapsed:v1";
 export const DEFAULT_SETTINGS = Object.freeze({
   stallMinutes: DEFAULT_SHELL_STALL_MINUTES,

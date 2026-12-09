@@ -22,13 +22,23 @@ const pet = await import(petUrl) as {
 const relay = await import(relayUrl) as {
   EXAMPLE_GOALS: Array<{ id: string; label: string; templateId: string; goal: string }>;
   BUILTIN_TEMPLATES: Array<{ id: string; name: string; stages: Array<{ id: string; name: string }> }>;
-  activate(ctx: unknown): Promise<{ status: string }>;
+  COMMAND_STATUS_SNAPSHOT: string;
+  buildRelayStatusSnapshot(run: unknown, nowMs?: number): { source: string; version: number; updatedAt: number; run: Record<string, unknown> | null };
+  activate(ctx: unknown): Promise<{ status: string; dispose?(): void }>;
 };
 
 const cockpit = await import(cockpitUrl) as {
   COMMAND_RECEIVE_GUARD_ALERTS: string;
   COMMAND_GUARD_SNAPSHOT: string;
+  COMMAND_RECEIVE_RELAY_SNAPSHOT: string;
+  COMMAND_RELAY_SNAPSHOT: string;
+  COMMAND_RELAY_OPEN: string;
   COMMAND_TOGGLE_HUD: string;
+  mergeRelayStatus(
+    buckets: { approvals: Array<Record<string, unknown>>; stalledOrError: Array<Record<string, unknown>>; suspected: Array<Record<string, unknown>>; running: Array<Record<string, unknown>> },
+    relayRun: Record<string, unknown> | null,
+    nowMs?: number,
+  ): { approvals: Array<Record<string, unknown>>; stalledOrError: Array<Record<string, unknown>>; suspected: Array<Record<string, unknown>>; running: Array<Record<string, unknown>> };
   activate(ctx: unknown): Promise<{ dispose(): void }>;
   classifyCockpitSessions(opts: Record<string, unknown>): {
     approvals: Array<{ sessionId: string }>;
@@ -1459,4 +1469,106 @@ test("pet onWindowFocus syncs persisted motionMode into runtime animation state"
   await h.tick();
   assert.equal(h.panel.querySelector(".pet-motion-toggle")?.getAttribute("aria-pressed"), "false");
   assert.ok(h.panel.querySelector(".pet-motion-toggle")?.getAttribute("title")?.includes("静态省电"));
+});
+
+test("relay builds active status snapshots and cockpit/HUD surfaces waiting_gate, failed, and running linkage without double counting", async t => {
+  const gateSnapshot = relay.buildRelayStatusSnapshot({
+    id: "run-42",
+    goal: "重构登录认证流程",
+    templateName: "规划 → 实现 → 审查",
+    status: "waiting_gate",
+    currentStageIndex: 1,
+    gateMessage: "阶段 1 已输出实施方案，确认后交给模型 2 编码实现。",
+    stages: [
+      { id: "s1", name: "规划方案", status: "completed", sessionId: "sess-plan" },
+      { id: "s2", name: "编码实现", status: "waiting_gate", sessionId: "sess-impl", model: "kimi-k2" },
+      { id: "s3", name: "独立审查", status: "pending" },
+    ],
+  }, 1700000000000);
+  assert.equal(gateSnapshot.source, "kimicode-plus.relay");
+  assert.equal(gateSnapshot.version, 1);
+  assert.equal(gateSnapshot.run?.status, "waiting_gate");
+  assert.equal(gateSnapshot.run?.stageIndex, 1);
+  assert.equal(gateSnapshot.run?.stageCount, 3);
+  assert.equal(gateSnapshot.run?.stageName, "编码实现");
+
+  const doneSnapshot = relay.buildRelayStatusSnapshot({
+    id: "run-42",
+    status: "completed",
+    currentStageIndex: 2,
+    stages: [{ id: "s1", name: "规划", status: "completed" }],
+  });
+  assert.equal(doneSnapshot.run, null);
+
+  // Deduplication check: running relay sharing an already-listed session tags it without adding a duplicate row.
+  const mergedRunning = cockpit.mergeRelayStatus({
+    approvals: [],
+    stalledOrError: [],
+    suspected: [],
+    running: [{ key: "run:s1", sessionId: "s1", sessionTitle: "主会话" }],
+  }, {
+    id: "run-99",
+    goal: "联动验证",
+    status: "running",
+    stageIndex: 0,
+    stageCount: 3,
+    stageName: "规划方案",
+    sessionId: "s1",
+    startedAtMs: 1700000000000,
+    summary: "正在执行第 1/3 棒",
+  }, 1700000005000);
+  assert.equal(mergedRunning.running.length, 1);
+  assert.equal(mergedRunning.running[0].relayTag, "接力 1/3 · 规划方案");
+
+  // End-to-end: main cockpit receives relay waiting_gate, persists for HUD, and HUD opens relay runner on click.
+  const storage = new Map<string, unknown>();
+  const invoked: Array<{ id: string; args?: unknown }> = [];
+  const main = await startSessionPlugin(t, cockpit, false, {
+    initialStorage: storage,
+    openHud: async () => {},
+    invoke: async (id, args) => {
+      invoked.push({ id, args });
+      return undefined;
+    },
+    mockTimers: false,
+  });
+  await main.commands.get(cockpit.COMMAND_TOGGLE_HUD)!();
+  const receiveRelay = main.commands.get(cockpit.COMMAND_RECEIVE_RELAY_SNAPSHOT);
+  assert.ok(receiveRelay);
+  assert.deepEqual(await receiveRelay!(gateSnapshot), { received: true, active: true });
+  assert.match(main.panel.querySelector(".ekdp-ck-card.is-approval .ekdp-ck-summary")?.textContent || "", /确认后交给模型 2 编码实现/);
+
+  const hud = await startSessionPlugin(t, cockpit, false, {
+    surface: "hud",
+    initialStorage: storage,
+    mockTimers: false,
+    invoke: async (id, args) => {
+      invoked.push({ id, args });
+      return { opened: true };
+    },
+  });
+  const hudRelayRow = hud.panel.querySelector('[data-ekdp-relay-item="gate"]');
+  assert.ok(hudRelayRow, "native HUD must render relay waiting_gate row from synced plugin storage");
+  assert.match(hud.panel.querySelector('[data-ekdp-hud-filter="approvals"]')?.textContent || "", /审批 1/);
+  const confirmBtn = hudRelayRow.querySelector("button");
+  assert.ok(confirmBtn);
+  confirmBtn.click();
+  await setImmediate();
+  assert.ok(invoked.some(call => call.id === cockpit.COMMAND_RELAY_OPEN && (call.args as { tab?: string })?.tab === "runner"));
+
+  // Failed relay run bumps 异常 count and clears when relay finishes.
+  const failedSnapshot = relay.buildRelayStatusSnapshot({
+    id: "run-42",
+    goal: "重构登录认证流程",
+    status: "failed",
+    currentStageIndex: 1,
+    stages: [
+      { id: "s1", name: "规划方案", status: "completed" },
+      { id: "s2", name: "编码实现", status: "failed", errorMessage: "单测断言失败" },
+    ],
+  }, Date.now() + 1000);
+  assert.deepEqual(await receiveRelay!(failedSnapshot), { received: true, active: true });
+  assert.match(main.panel.querySelector(".ekdp-ck-card.is-stalled .ekdp-ck-reason")?.textContent || "", /单测断言失败/);
+  assert.deepEqual(await receiveRelay!({ source: "kimicode-plus.relay", version: 1, updatedAt: Date.now() + 2000, run: null }), { received: true, active: false });
+  assert.ok(!main.panel.querySelector(".ekdp-ck-card.is-stalled"));
 });

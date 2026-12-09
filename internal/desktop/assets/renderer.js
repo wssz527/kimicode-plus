@@ -4565,19 +4565,72 @@ async function installNativeRenderer(options) {
       if (root.classList?.contains('light') || root.classList?.contains('theme-light')) return 'light';
       return systemTheme?.matches ? 'dark' : 'light';
     };
-    let previousTheme = readTheme();
+    const SKIN_MIRROR_VARS = [
+      '--ekdp-bg', '--ekdp-bg-secondary', '--ekdp-surface', '--ekdp-surface-elevated',
+      '--ekdp-text', '--ekdp-text-secondary', '--ekdp-text-muted', '--ekdp-border', '--ekdp-line',
+      '--ekdp-hover', '--ekdp-active', '--ekdp-accent', '--ekdp-text-on-accent',
+      '--ekdp-warning', '--ekdp-danger', '--ekdp-success',
+      '--color-bg', '--color-bg-secondary', '--color-surface', '--color-surface-elevated',
+      '--color-text', '--color-text-secondary', '--color-text-muted', '--color-line', '--color-border',
+      '--color-hover', '--color-active', '--color-accent', '--color-success', '--color-warning', '--color-danger',
+    ];
+    const readSkinMirror = () => {
+      if (root.dataset?.ekdpSkinActive !== '1' || typeof getComputedStyle !== 'function') {
+        return { skinCss: '', skinBg: '', effectiveTheme: '' };
+      }
+      const cs = getComputedStyle(root);
+      const parts = [];
+      for (const name of SKIN_MIRROR_VARS) {
+        const val = cs.getPropertyValue(name).trim();
+        if (val) parts.push(`${name}:${val};`);
+      }
+      const eff = root.dataset?.ekdpEffectiveScheme;
+      const bg = (cs.getPropertyValue('--ekdp-bg-secondary') || cs.getPropertyValue('--ekdp-surface') || cs.getPropertyValue('--color-bg') || '').trim();
+      return {
+        skinCss: parts.join(''),
+        skinBg: /^#[0-9a-fA-F]{6}$/.test(bg) ? bg : '',
+        effectiveTheme: eff === 'dark' || eff === 'light' ? eff : '',
+      };
+    };
+    const buildSnapshot = () => {
+      const mirror = readSkinMirror();
+      const theme = mirror.effectiveTheme || readTheme();
+      return { theme, skinCss: mirror.skinCss, skinBg: mirror.skinBg };
+    };
+    let previous = buildSnapshot();
+    let themeRaf = null;
+    const emitIfChanged = () => {
+      const next = buildSnapshot();
+      if (next.theme === previous.theme && next.skinCss === previous.skinCss && next.skinBg === previous.skinBg) return;
+      previous = next;
+      const payload = next.skinCss
+        ? { theme: next.theme, skinCss: next.skinCss, skinBg: next.skinBg }
+        : { theme: next.theme };
+      void request('host.themeChanged', payload).catch(() => {});
+    };
     const onThemeChange = () => {
-      const theme = readTheme();
-      if (theme === previousTheme) return;
-      previousTheme = theme;
-      void request('host.themeChanged', { theme }).catch(() => {});
+      if (typeof requestAnimationFrame === 'function') {
+        if (themeRaf !== null) return;
+        themeRaf = requestAnimationFrame(() => {
+          themeRaf = null;
+          emitIfChanged();
+        });
+      } else {
+        emitIfChanged();
+      }
     };
     const observer = new MutationObserver(onThemeChange);
-    observer.observe(root, { attributes: true, attributeFilter: ['data-color-scheme', 'data-theme', 'class'] });
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ['data-color-scheme', 'data-theme', 'class', 'data-ekdp-skin-active', 'data-ekdp-skin-id', 'data-ekdp-effective-scheme'],
+    });
     systemTheme?.addEventListener('change', onThemeChange);
+    window.addEventListener?.('ekdp-tweaks:skin-state', onThemeChange);
     return () => {
+      if (themeRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(themeRaf);
       observer.disconnect();
       systemTheme?.removeEventListener('change', onThemeChange);
+      window.removeEventListener?.('ekdp-tweaks:skin-state', onThemeChange);
     };
   }
 

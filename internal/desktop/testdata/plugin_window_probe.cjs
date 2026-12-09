@@ -524,7 +524,27 @@ async function main() {
   hostContents.root.dataset.colorScheme = 'dark';
   assert.equal((await bridge(hostContents, 'host.themeChanged', { theme: 'dark' })).ok, true);
   finishBinding();
-  assertTheme(await openingHud, 'dark', '#121212');
+  const darkHud = await openingHud;
+  assertTheme(darkHud, 'dark', '#121212');
+  // Verify mirrored skin background color updates live HUD window backgroundColor and rejects rule breakout CSS.
+  assert.equal((await bridge(hostContents, 'host.themeChanged', {
+    theme: 'light',
+    skinCss: '--ekdp-surface:#f5efe4;--ekdp-text:#2c261f;',
+    skinBg: '#f5efe4',
+  })).ok, true);
+  assert.equal(darkHud.backgroundColor, '#f5efe4');
+  assert.equal((await bridge(hostContents, 'host.themeChanged', {
+    theme: 'light',
+    skinCss: ':root{body{display:none}}',
+    skinBg: '#112233',
+  })).ok, true);
+  assert.equal(darkHud.backgroundColor, '#ffffff', 'malformed CSS with braces must be rejected');
+  assert.equal((await bridge(hostContents, 'host.themeChanged', {
+    theme: 'dark',
+    skinCss: '',
+    skinBg: '',
+  })).ok, true);
+  assert.equal(darkHud.backgroundColor, '#121212');
   await closeHud();
 
   // Simulate loadURL failure on HUD open to verify window cleanup (no dangling registry entry).

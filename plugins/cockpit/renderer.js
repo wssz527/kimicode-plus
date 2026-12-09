@@ -993,7 +993,7 @@ function progressActionLabel(item) {
 function issueEvidence(item) {
   return [item.lastProgressMs ? `最后进展 ${formatClock(item.lastProgressMs)}` : "", item.evidenceSource ? `依据：${item.evidenceSource}` : ""].filter(Boolean).join(" · ");
 }
-function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint }) {
+function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner }) {
   function renderConfirmableButton(doc, { confirmKey, busyKey, label, confirmLabel, busyLabel, variantClass = "is-danger", extraClass = "", stopPropagation = false, onConfirm }) {
     const isBusy = state.busyActions.has(busyKey);
     const isArmed = state.confirmKey === confirmKey;
@@ -1037,8 +1037,29 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
     const isExpanded = state.expandedSummaries.has(item.key);
     const cardError = state.cardErrors.get(item.key) || state.cardErrors.get(item.sessionId) || "";
     const isLongSummary = item.summary.length > 140 || item.summary.includes("\n");
+    const isRelayGate = item.source === "relay";
     const actionButtons = [];
-    if (item.canDirectApprove) {
+    if (isRelayGate) {
+      actionButtons.push(
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-primary",
+          text: "去任务接力确认",
+          onClick: () => void openRelayRunner({ closeMain })
+        })
+      );
+      if (item.sessionId) {
+        actionButtons.push(
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-btn",
+            disabled: state.busyActions.has(`open:${item.sessionId}`),
+            text: "打开对话",
+            onClick: () => void jumpToSession(item.sessionId, { closeMain })
+          })
+        );
+      }
+    } else if (item.canDirectApprove) {
       actionButtons.push(
         el(doc, "button", {
           type: "button",
@@ -1077,18 +1098,32 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         })
       );
     }
-    actionButtons.push(
-      el(doc, "button", {
-        type: "button",
-        class: "ekdp-ck-btn",
-        disabled: state.busyActions.has(`open:${item.sessionId}`),
-        text: "打开对话",
-        onClick: () => void jumpToSession(item.sessionId, { closeMain })
-      })
-    );
+    if (!isRelayGate) {
+      actionButtons.push(
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn",
+          disabled: state.busyActions.has(`open:${item.sessionId}`),
+          text: "打开对话",
+          onClick: () => void jumpToSession(item.sessionId, { closeMain })
+        })
+      );
+      if (item.relayTag) {
+        actionButtons.push(
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-btn",
+            text: "看接力",
+            onClick: () => void openRelayRunner({ closeMain })
+          })
+        );
+      }
+    }
     const detailNodes = [
       el(doc, "div", { class: "ekdp-ck-tool-row" }, [
         el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: item.toolName }),
+        isRelayGate ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: "等待交棒确认" }) : null,
+        !isRelayGate && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
         item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
         item.model ? el(doc, "span", { class: "ekdp-ck-badge", text: item.model }) : null
       ]),
@@ -1116,7 +1151,10 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
             class: "ekdp-ck-session-title",
             title: item.sessionTitle,
             text: item.sessionTitle,
-            onClick: () => void jumpToSession(item.sessionId, { closeMain })
+            onClick: () => {
+              if (isRelayGate) void openRelayRunner({ closeMain });
+              else void jumpToSession(item.sessionId, { closeMain });
+            }
           }),
           item.cwdShort ? el(doc, "span", { class: "ekdp-ck-badge is-mono", title: item.cwd, text: item.cwdShort }) : null
         ]),
@@ -1160,7 +1198,22 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         })
       ]);
     })) : null;
-    const actions = [
+    const isRelayFailed = item.source === "relay";
+    const actions = isRelayFailed ? [
+      el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn is-primary",
+        text: "去任务接力处理",
+        onClick: () => void openRelayRunner({ closeMain })
+      }),
+      ...item.sessionId ? [el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn",
+        disabled: state.busyActions.has(`open:${item.sessionId}`),
+        text: "打开对话",
+        onClick: () => void jumpToSession(item.sessionId, { closeMain })
+      })] : []
+    ] : [
       el(doc, "button", {
         type: "button",
         class: "ekdp-ck-btn is-primary",
@@ -1169,6 +1222,14 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         onClick: () => void jumpToSession(item.sessionId, { closeMain })
       })
     ];
+    if (!isRelayFailed && item.relayTag) {
+      actions.push(el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn",
+        text: "看接力",
+        onClick: () => void openRelayRunner({ closeMain })
+      }));
+    }
     if (item.source === "guard" || item.guardDetails) {
       actions.push(el(doc, "button", {
         type: "button",
@@ -1195,12 +1256,16 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
       el(doc, "div", { class: "ekdp-ck-card-top" }, [
         el(doc, "div", { class: "ekdp-ck-card-ident" }, [
           el(doc, "span", { class: `ekdp-ck-badge ${item.level === "suspected_stall" ? "is-warning" : "is-danger"}`, text: item.badgeLabel }),
+          !isRelayFailed && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
           el(doc, "button", {
             type: "button",
             class: "ekdp-ck-session-title",
             title: item.sessionTitle,
             text: item.sessionTitle,
-            onClick: () => void jumpToSession(item.sessionId, { closeMain })
+            onClick: () => {
+              if (isRelayFailed) void openRelayRunner({ closeMain });
+              else void jumpToSession(item.sessionId, { closeMain });
+            }
           }),
           item.cwdShort ? el(doc, "span", { class: "ekdp-ck-badge is-mono", title: item.cwd, text: item.cwdShort }) : null
         ]),
@@ -1223,8 +1288,12 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
     ]);
   }
   function renderRunningCard(doc, item, { closeMain }) {
+    const isRelayOnly = item.source === "relay";
     const cardError = state.cardErrors.get(item.sessionId) || "";
     const metaBadges = [];
+    if (item.relayTag) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }));
+    }
     if (item.model) {
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-mono", text: item.model }));
     }
@@ -1268,7 +1337,10 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
             class: "ekdp-ck-session-title",
             title: item.sessionTitle,
             text: item.sessionTitle,
-            onClick: () => void jumpToSession(item.sessionId, { closeMain })
+            onClick: () => {
+              if (isRelayOnly) void openRelayRunner({ closeMain });
+              else void jumpToSession(item.sessionId, { closeMain });
+            }
           }),
           item.cwdShort ? el(doc, "span", { class: "ekdp-ck-badge is-mono", title: item.cwd, text: item.cwdShort }) : null
         ]),
@@ -1280,9 +1352,24 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         })
       ]),
       metaBadges.length > 0 ? el(doc, "div", { class: "ekdp-ck-meta-strip" }, metaBadges) : null,
+      isRelayOnly && item.relaySummary ? el(doc, "p", { class: "ekdp-ck-reason", text: item.relaySummary }) : null,
       taskRows.length > 0 ? el(doc, "div", { class: "ekdp-ck-subtasks" }, taskRows) : null,
       cardError ? el(doc, "p", { class: "ekdp-ck-card-error", role: "alert", text: cardError }) : null,
-      el(doc, "div", { class: "ekdp-ck-actions" }, [
+      el(doc, "div", { class: "ekdp-ck-actions" }, isRelayOnly ? [
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-xs is-primary",
+          text: "看接力",
+          onClick: () => void openRelayRunner({ closeMain })
+        }),
+        ...item.sessionId ? [el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-xs",
+          disabled: state.busyActions.has(`open:${item.sessionId}`),
+          text: "打开对话",
+          onClick: () => void jumpToSession(item.sessionId, { closeMain })
+        })] : []
+      ] : [
         el(doc, "button", {
           type: "button",
           class: "ekdp-ck-btn is-xs",
@@ -1290,6 +1377,12 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           text: item.activeTaskCount ? "查看实时进展" : "打开对话",
           onClick: () => void jumpToSession(item.sessionId, { closeMain })
         }),
+        item.relayTag ? el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-xs",
+          text: "看接力",
+          onClick: () => void openRelayRunner({ closeMain })
+        }) : null,
         !item.isBackground ? renderConfirmableButton(doc, {
           confirmKey: `abort:${item.sessionId}`,
           busyKey: `abort:${item.sessionId}`,
@@ -1303,58 +1396,93 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
     ]);
   }
   function renderHudApprovalRow(doc, item) {
+    const isRelayGate = item.source === "relay";
     const busyKey = `approve:${item.key}`;
     const isBusy = state.busyActions.has(busyKey);
     const cardError = state.cardErrors.get(item.key) || state.cardErrors.get(item.sessionId) || "";
     const btns = [];
-    if (item.canDirectApprove) {
+    if (isRelayGate) {
       btns.push(
         el(doc, "button", {
           type: "button",
-          class: "ekdp-ck-btn is-approve is-xs",
-          disabled: isBusy,
-          text: isBusy ? "…" : "批准",
+          class: "ekdp-ck-btn is-primary is-xs",
+          title: "打开任务接力确认交棒",
+          text: "去确认",
           onClick: (event) => {
             event.stopPropagation();
-            void submitApproval(item, "approved");
-          }
-        }),
-        el(doc, "button", {
-          type: "button",
-          class: "ekdp-ck-btn is-danger is-xs",
-          disabled: isBusy,
-          text: isBusy ? "…" : "拒绝",
-          onClick: (event) => {
-            event.stopPropagation();
-            void submitApproval(item, "rejected");
+            void openRelayRunner({ closeMain: false });
           }
         })
       );
+    } else {
+      if (item.canDirectApprove) {
+        btns.push(
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-btn is-approve is-xs",
+            disabled: isBusy,
+            text: isBusy ? "…" : "批准",
+            onClick: (event) => {
+              event.stopPropagation();
+              void submitApproval(item, "approved");
+            }
+          }),
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-btn is-danger is-xs",
+            disabled: isBusy,
+            text: isBusy ? "…" : "拒绝",
+            onClick: (event) => {
+              event.stopPropagation();
+              void submitApproval(item, "rejected");
+            }
+          })
+        );
+      }
+      btns.push(
+        el(doc, "button", {
+          type: "button",
+          class: `ekdp-ck-btn is-xs${item.canDirectApprove ? " ekdp-ck-hud-open-secondary" : ""}`,
+          disabled: state.busyActions.has(`open:${item.sessionId}`),
+          title: "打开对话",
+          text: item.canDirectApprove ? "打开" : "打开对话",
+          onClick: (event) => {
+            event.stopPropagation();
+            void jumpToSession(item.sessionId, { closeMain: false });
+          }
+        })
+      );
+      if (item.relayTag) {
+        btns.push(
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-btn is-xs",
+            title: "打开任务接力",
+            text: "接力",
+            onClick: (event) => {
+              event.stopPropagation();
+              void openRelayRunner({ closeMain: false });
+            }
+          })
+        );
+      }
     }
-    btns.push(
-      el(doc, "button", {
-        type: "button",
-        class: `ekdp-ck-btn is-xs${item.canDirectApprove ? " ekdp-ck-hud-open-secondary" : ""}`,
-        disabled: state.busyActions.has(`open:${item.sessionId}`),
-        title: "打开对话",
-        text: item.canDirectApprove ? "打开" : "打开对话",
-        onClick: (event) => {
-          event.stopPropagation();
-          void jumpToSession(item.sessionId, { closeMain: false });
-        }
-      })
-    );
     const snippetText = cardError || truncateText(item.summary.replace(/\s+/g, " "), 120);
     return el(doc, "div", {
       class: "ekdp-ck-hud-item is-approval",
-      title: "点击打开对话",
+      title: isRelayGate ? "点击打开任务接力确认交棒" : "点击打开对话",
       "data-ekdp-approval-id": item.interactionId || item.key,
       "data-ekdp-session-id": item.sessionId,
-      onClick: () => void jumpToSession(item.sessionId, { closeMain: false })
+      "data-ekdp-relay-item": isRelayGate ? "gate" : void 0,
+      onClick: () => {
+        if (isRelayGate) void openRelayRunner({ closeMain: false });
+        else void jumpToSession(item.sessionId, { closeMain: false });
+      }
     }, [
       el(doc, "div", { class: "ekdp-ck-hud-info" }, [
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: item.toolName }),
+          !isRelayGate && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
           item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           el(doc, "span", {
@@ -1376,18 +1504,24 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
     ]);
   }
   function renderHudStalledRow(doc, item) {
+    const isRelayFailed = item.source === "relay";
     const cardError = state.cardErrors.get(item.sessionId) || "";
     const snippetText = cardError || truncateText([item.reason, issueEvidence(item)].filter(Boolean).join(" · "), 160);
     return el(doc, "div", {
       class: `ekdp-ck-hud-item ${item.level === "suspected_stall" ? "is-suspected" : "is-stalled"}`,
       "data-view-key": item.key,
-      title: "点击打开对话",
+      title: isRelayFailed ? "点击打开任务接力处理" : "点击打开对话",
       "data-ekdp-session-id": item.sessionId,
-      onClick: () => void jumpToSession(item.sessionId, { closeMain: false })
+      "data-ekdp-relay-item": isRelayFailed ? "failed" : void 0,
+      onClick: () => {
+        if (isRelayFailed) void openRelayRunner({ closeMain: false });
+        else void jumpToSession(item.sessionId, { closeMain: false });
+      }
     }, [
       el(doc, "div", { class: "ekdp-ck-hud-info" }, [
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: `ekdp-ck-badge ${item.level === "suspected_stall" ? "is-warning" : "is-danger"}`, text: item.badgeLabel }),
+          !isRelayFailed && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           item.sinceMs ? el(doc, "span", {
             class: "ekdp-ck-timer",
@@ -1404,7 +1538,18 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
       el(doc, "div", {
         class: "ekdp-ck-hud-btns",
         onClick: (event) => event.stopPropagation()
-      }, [
+      }, isRelayFailed ? [
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-primary is-xs",
+          title: "打开任务接力处理异常",
+          text: "去处理",
+          onClick: (event) => {
+            event.stopPropagation();
+            void openRelayRunner({ closeMain: false });
+          }
+        })
+      ] : [
         el(doc, "button", {
           type: "button",
           class: "ekdp-ck-btn is-xs",
@@ -1416,6 +1561,16 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
             void jumpToSession(item.sessionId, { closeMain: false });
           }
         }),
+        item.relayTag ? el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-xs",
+          title: "打开任务接力",
+          text: "接力",
+          onClick: (event) => {
+            event.stopPropagation();
+            void openRelayRunner({ closeMain: false });
+          }
+        }) : null,
         item.source === "guard" || item.guardDetails ? el(doc, "button", {
           type: "button",
           class: "ekdp-ck-btn is-xs",
@@ -1448,6 +1603,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
     ]);
   }
   function renderHudRunningRow(doc, item) {
+    const isRelayOnly = item.source === "relay";
     const cardError = state.cardErrors.get(item.sessionId) || "";
     const hasBg = Boolean(item.isBackground || item.activeTaskCount > 0);
     const bgLabel = item.activeTaskCount > 0 ? `后台任务 ${item.activeTaskCount}` : "后台任务";
@@ -1457,16 +1613,21 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
       item.activeTaskCount > 0 ? `${item.activeTaskCount} 个后台任务` : ""
     ].filter(Boolean).join(" · ") || (item.isBackground ? "后台任务运行中" : "对话运行中");
     const task = item.activeTasks.find((task2) => task2.elapsedMs >= (task2.thresholdMs || 15 * 6e4)) || item.activeTasks[0];
-    const snippetText = cardError || (task ? `${taskKindLabel(task.kind)} · ${task.label}` : meta);
+    const snippetText = cardError || (isRelayOnly ? item.relaySummary || meta : task ? `${taskKindLabel(task.kind)} · ${task.label}` : meta);
     return el(doc, "div", {
       class: `ekdp-ck-hud-item is-running${item.isBackground ? " is-background" : ""}`,
-      title: "点击打开对话",
+      title: isRelayOnly ? "点击打开任务接力" : "点击打开对话",
       "data-ekdp-session-id": item.sessionId,
-      onClick: () => void jumpToSession(item.sessionId, { closeMain: false })
+      "data-ekdp-relay-item": isRelayOnly ? "running" : void 0,
+      onClick: () => {
+        if (isRelayOnly) void openRelayRunner({ closeMain: false });
+        else void jumpToSession(item.sessionId, { closeMain: false });
+      }
     }, [
       el(doc, "div", { class: "ekdp-ck-hud-info" }, [
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: "ekdp-ck-dot is-accent is-live", "aria-hidden": "true" }),
+          item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
           hasBg ? el(doc, "span", { class: "ekdp-ck-badge is-accent is-tabular", text: bgLabel }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           el(doc, "span", {
@@ -1484,7 +1645,18 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
       el(doc, "div", {
         class: "ekdp-ck-hud-btns",
         onClick: (event) => event.stopPropagation()
-      }, [
+      }, isRelayOnly ? [
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-xs",
+          title: "打开任务接力",
+          text: "看接力",
+          onClick: (event) => {
+            event.stopPropagation();
+            void openRelayRunner({ closeMain: false });
+          }
+        })
+      ] : [
         el(doc, "button", {
           type: "button",
           class: "ekdp-ck-btn is-xs",
@@ -1495,7 +1667,17 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
             event.stopPropagation();
             void jumpToSession(item.sessionId, { closeMain: false });
           }
-        })
+        }),
+        item.relayTag ? el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-xs",
+          title: "打开任务接力",
+          text: "接力",
+          onClick: (event) => {
+            event.stopPropagation();
+            void openRelayRunner({ closeMain: false });
+          }
+        }) : null
       ])
     ]);
   }
@@ -1695,7 +1877,7 @@ function createCockpitPanel({
       }
       const banners = el(doc, "div", { class: "ekdp-ck-banners" }, bannerNodes);
       const bodyChildren = [];
-      if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length) {
+      if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length && !state.relayRun) {
         bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
           el(doc, "p", { class: "ekdp-ck-state-title", text: "正在读取所有对话状态…" }),
           el(doc, "p", { class: "ekdp-ck-state-desc", text: "正在读取等你确认和需要排查的对话。" })
@@ -1978,7 +2160,7 @@ function createCockpitHud({
         }, [svgIcon(doc, CLOSE_ICON_PATH, 11)]) : null
       ]));
     }
-    if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length) {
+    if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length && !state.relayRun) {
       nodes.push(el(doc, "div", { class: "ekdp-ck-hud-calm", text: "正在读取所有对话状态…" }));
       return { nodes, visibleCount: 0 };
     }
@@ -2312,10 +2494,149 @@ function createCockpitHud({
   return { renderNativeHudBody, renderFloatingHud };
 }
 
+// plugins/cockpit-src/src/model/relay-status.js
+var COMMAND_RECEIVE_RELAY_SNAPSHOT = "kimicode-plus.cockpit.receiveRelaySnapshot";
+var COMMAND_RELAY_SNAPSHOT = "kimicode-plus.relay.statusSnapshot";
+var COMMAND_RELAY_OPEN = "kimicode-plus.relay.open";
+var ACTIVE_STATUSES = /* @__PURE__ */ new Set(["running", "waiting_gate", "awaiting_interaction", "failed"]);
+function trim2(value, limit) {
+  return typeof value === "string" ? Array.from(value.trim()).slice(0, limit).join("") : "";
+}
+function formatRelayBadge(run) {
+  if (!run) return "";
+  const idx = Math.max(0, Number(run.stageIndex) || 0) + 1;
+  const total = Math.max(idx, Number(run.stageCount) || 1);
+  const name = trim2(run.stageName, 28);
+  return name ? `接力 ${idx}/${total} · ${name}` : `接力 ${idx}/${total}`;
+}
+function normalizeRelaySnapshot(raw, nowMs = Date.now()) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.source !== "kimicode-plus.relay" || raw.version !== 1) return null;
+  const updatedAt = Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0 ? Math.round(Number(raw.updatedAt)) : Math.round(nowMs);
+  if (raw.run === null || raw.run === void 0) {
+    return { updatedAt, run: null };
+  }
+  const run = raw.run;
+  if (typeof run !== "object") return null;
+  const status = trim2(run.status, 32);
+  if (!ACTIVE_STATUSES.has(status)) {
+    return { updatedAt, run: null };
+  }
+  const stageCount = Math.max(1, Math.min(20, Math.round(Number(run.stageCount) || 1)));
+  const stageIndex = Math.max(0, Math.min(stageCount - 1, Math.round(Number(run.stageIndex) || 0)));
+  const startedAtMs = Number.isFinite(Number(run.startedAtMs)) && Number(run.startedAtMs) > 0 ? Math.round(Number(run.startedAtMs)) : updatedAt;
+  return {
+    updatedAt,
+    run: {
+      id: trim2(run.id, 120) || "active-relay",
+      goal: trim2(run.goal, 120),
+      templateName: trim2(run.templateName, 60),
+      status,
+      stageIndex,
+      stageCount,
+      stageName: trim2(run.stageName, 60) || `阶段 ${stageIndex + 1}`,
+      sessionId: trim2(run.sessionId, 160),
+      model: trim2(run.model, 80),
+      startedAtMs,
+      summary: trim2(run.summary, 240) || "任务接力正在推进中"
+    }
+  };
+}
+function mergeRelayStatus(buckets, relayRun, nowMs = Date.now()) {
+  const approvals = Array.isArray(buckets?.approvals) ? buckets.approvals : [];
+  const stalledOrError = Array.isArray(buckets?.stalledOrError) ? buckets.stalledOrError : [];
+  const suspected = Array.isArray(buckets?.suspected) ? buckets.suspected : [];
+  const running = Array.isArray(buckets?.running) ? buckets.running : [];
+  if (!relayRun || !ACTIVE_STATUSES.has(relayRun.status)) {
+    return { approvals, stalledOrError, suspected, running };
+  }
+  const relayTag = formatRelayBadge(relayRun);
+  const tagIfMatch = (list) => list.map((item) => relayRun.sessionId && item?.sessionId === relayRun.sessionId ? { ...item, relayTag } : item);
+  const nextApprovals = tagIfMatch(approvals);
+  const nextStalled = tagIfMatch(stalledOrError);
+  const nextSuspected = tagIfMatch(suspected);
+  const nextRunning = tagIfMatch(running);
+  const title = relayRun.goal || relayRun.templateName || "任务接力";
+  const sinceMs = relayRun.startedAtMs || nowMs;
+  const elapsedMs = Math.max(0, nowMs - sinceMs);
+  if (relayRun.status === "waiting_gate") {
+    nextApprovals.unshift({
+      key: `relay:gate:${relayRun.id}:${relayRun.stageIndex}`,
+      source: "relay",
+      kind: "relay_gate",
+      canDirectApprove: false,
+      interactionId: "",
+      sessionId: relayRun.sessionId,
+      sessionTitle: title,
+      cwd: "",
+      cwdShort: "",
+      model: relayRun.model,
+      toolName: relayTag,
+      summary: relayRun.summary,
+      waitingSinceMs: sinceMs,
+      waitingMs: elapsedMs,
+      relayTag,
+      relayRun
+    });
+  } else if (relayRun.status === "failed") {
+    const alreadyInStalled = Boolean(relayRun.sessionId) && nextStalled.some((item) => item.sessionId === relayRun.sessionId);
+    if (!alreadyInStalled) {
+      nextStalled.unshift({
+        key: `relay:failed:${relayRun.id}:${relayRun.stageIndex}`,
+        source: "relay",
+        level: "confirmed_anomaly",
+        kind: "RELAY_FAILED",
+        badgeLabel: `接力异常 ${relayRun.stageIndex + 1}/${relayRun.stageCount}`,
+        sessionId: relayRun.sessionId,
+        sessionTitle: title,
+        cwd: "",
+        cwdShort: "",
+        reason: relayRun.summary,
+        sinceMs,
+        durationMs: elapsedMs,
+        canAbortSession: false,
+        stalledTasks: [],
+        relayTag,
+        relayRun
+      });
+    }
+  } else {
+    const coveredByExisting = Boolean(relayRun.sessionId) && (nextApprovals.some((item) => item.sessionId === relayRun.sessionId) || nextStalled.some((item) => item.sessionId === relayRun.sessionId) || nextSuspected.some((item) => item.sessionId === relayRun.sessionId) || nextRunning.some((item) => item.sessionId === relayRun.sessionId));
+    if (!coveredByExisting) {
+      nextRunning.unshift({
+        key: `relay:run:${relayRun.id}:${relayRun.stageIndex}`,
+        source: "relay",
+        sessionId: relayRun.sessionId,
+        sessionTitle: title,
+        cwd: "",
+        cwdShort: "",
+        model: relayRun.model,
+        activeTool: "",
+        isBackground: false,
+        activeTaskCount: 0,
+        activeTasks: [],
+        startedAtMs: sinceMs,
+        elapsedMs,
+        usage: null,
+        relayTag,
+        relaySummary: relayRun.summary,
+        relayRun
+      });
+    }
+  }
+  return {
+    approvals: nextApprovals,
+    stalledOrError: nextStalled,
+    suspected: nextSuspected,
+    running: nextRunning
+  };
+}
+
 // plugins/cockpit-src/src/services/storage.js
 var STORAGE_FLOATING_OPEN = "cockpit.floatingHudOpen";
 var STORAGE_FLOATING_COLLAPSED = "cockpit.floatingHudCollapsed";
 var STORAGE_HUD_GUARD_ALERTS = "cockpit.hudGuardAlerts";
+var STORAGE_HUD_RELAY_SNAPSHOT = "cockpit.hudRelaySnapshot";
 var STORAGE_HUD_COLLAPSED = "cockpit:hudCollapsed:v1";
 var DEFAULT_SETTINGS = Object.freeze({
   stallMinutes: DEFAULT_SHELL_STALL_MINUTES,
@@ -3226,6 +3547,8 @@ async function activate(ctx) {
   let hasSessionSnapshot = false;
   let guardSnapshotGreatestTime = 0;
   let guardStorageWrites = Promise.resolve();
+  let relaySnapshotGreatestTime = 0;
+  let relayStorageWrites = Promise.resolve();
   const activityTypes = /* @__PURE__ */ new Set([
     "turn.started",
     "turn.ended",
@@ -3263,6 +3586,7 @@ async function activate(ctx) {
   let pendingImmediateHudResize = false;
   let currentTheme = ctx?.ui?.theme?.() || null;
   let guardAlertsSeq = 0;
+  let relaySnapshotSeq = 0;
   const hudControllers = /* @__PURE__ */ new WeakMap();
   const observedHeights = /* @__PURE__ */ new WeakMap();
   const viewCache = /* @__PURE__ */ new Map();
@@ -3308,6 +3632,8 @@ async function activate(ctx) {
     suspected: [],
     guardSyncError: "",
     guardSnapshotUpdatedAt: 0,
+    relayRun: null,
+    relaySnapshotUpdatedAt: 0,
     readback: /* @__PURE__ */ new Set()
   };
   function trackCleanup(item) {
@@ -3659,6 +3985,75 @@ async function activate(ctx) {
     const accepted = new Set(alerts.filter((alert) => visibleIds.has(alert.sessionId)).map(guardAlertKey));
     return { received: canRefreshSurfaces() && !state.loading && !state.disconnected && !(state.error && !state.scannedCount) ? input.alerts.filter((alert) => typeof alert?.id === "string" && accepted.has(guardAlertKey(alert))).map((alert) => alert.id) : [] };
   }
+  function applyRelayRun(run, updatedAt) {
+    if (updatedAt && updatedAt < relaySnapshotGreatestTime) return false;
+    relaySnapshotGreatestTime = Math.max(relaySnapshotGreatestTime, updatedAt || 0);
+    state.relayRun = run || null;
+    state.relaySnapshotUpdatedAt = updatedAt || state.relaySnapshotUpdatedAt;
+    updateSessionClassification();
+    maybeAutoShowHud();
+    notifyRender();
+    return true;
+  }
+  function saveHudRelaySnapshot(run, updatedAt = Date.now()) {
+    if (!state.nativeHudOpen || !ctx.storage?.set) return;
+    const payload = {
+      source: "kimicode-plus.relay",
+      version: 1,
+      updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.round(updatedAt) : Date.now(),
+      run: run || null
+    };
+    relayStorageWrites = relayStorageWrites.then(async () => {
+      if (disposed) return;
+      try {
+        await ctx.storage.set(STORAGE_HUD_RELAY_SNAPSHOT, payload);
+      } catch {
+      }
+    });
+  }
+  function restoreRelaySnapshot() {
+    if (disposed || isCurrentWindowHud() || !canRefreshSurfaces() && !state.nativeHudOpen || typeof ctx?.commands?.invoke !== "function") return;
+    const seq = ++relaySnapshotSeq;
+    void Promise.resolve().then(() => ctx.commands.invoke(COMMAND_RELAY_SNAPSHOT)).then((raw) => {
+      if (disposed || seq !== relaySnapshotSeq) return;
+      const normalized = normalizeRelaySnapshot(raw);
+      if (!normalized) return;
+      if (applyRelayRun(normalized.run, normalized.updatedAt)) {
+        saveHudRelaySnapshot(normalized.run, normalized.updatedAt);
+      }
+    }).catch((error) => {
+      if (!disposed && seq === relaySnapshotSeq && ["PLUGIN_COMMAND_UNKNOWN", "PLUGIN_COMMAND_UNAVAILABLE"].includes(error?.code)) {
+        if (state.relayRun) {
+          applyRelayRun(null, Date.now());
+          saveHudRelaySnapshot(null, Date.now());
+        }
+      }
+    });
+  }
+  function receiveRelaySnapshot(input) {
+    if (disposed || isCurrentWindowHud()) return { received: false };
+    const normalized = normalizeRelaySnapshot(input);
+    if (!normalized) return { received: false };
+    relaySnapshotSeq += 1;
+    if (!applyRelayRun(normalized.run, normalized.updatedAt)) return { received: false };
+    saveHudRelaySnapshot(normalized.run, normalized.updatedAt);
+    return { received: true, active: Boolean(normalized.run) };
+  }
+  async function openRelayRunner({ closeMain = false } = {}) {
+    if (disposed) return;
+    if (typeof ctx?.commands?.invoke !== "function") {
+      if (isCurrentWindowHud()) showHudHint("请在主窗口打开「任务接力」");
+      else setNotice("任务接力插件暂不可用。", "warning");
+      return;
+    }
+    try {
+      if (closeMain && !isCurrentWindowHud()) closeMainArea();
+      await ctx.commands.invoke(COMMAND_RELAY_OPEN, { tab: "runner" });
+    } catch {
+      if (isCurrentWindowHud()) showHudHint("任务接力插件暂不可用");
+      else setNotice("任务接力插件暂不可用。", "warning");
+    }
+  }
   async function restoreHudPrefs() {
     try {
       if (!ctx?.storage?.get) return;
@@ -3760,6 +4155,17 @@ async function activate(ctx) {
       } catch (cause) {
         state.guardSyncError = `提醒同步暂不可用：${errorText(cause)}`;
       }
+      try {
+        const relayRaw = await ctx.storage.get(STORAGE_HUD_RELAY_SNAPSHOT);
+        if (disposed) return;
+        const normalized = normalizeRelaySnapshot(relayRaw);
+        if (normalized && normalized.updatedAt >= relaySnapshotGreatestTime) {
+          state.relayRun = normalized.run;
+          relaySnapshotGreatestTime = normalized.updatedAt;
+          state.relaySnapshotUpdatedAt = normalized.updatedAt;
+        }
+      } catch {
+      }
     }
   }
   function updateSessionClassification(liveIds = new Set(latestSessions.map((raw) => normalizeSessionItem(raw)?.id))) {
@@ -3775,6 +4181,7 @@ async function activate(ctx) {
     for (const [sid, tasks] of tasksCache.entries()) {
       tasksById.set(sid, tasks);
     }
+    const nowMs = Date.now();
     const classified = classifyCockpitSessions({
       rawSessions: latestSessions,
       viewsById,
@@ -3786,9 +4193,20 @@ async function activate(ctx) {
       stallMinutes: state.settings.stallMinutes,
       subagentStallMinutes: state.settings.subagentStallMinutes,
       taskObservations,
-      nowMs: Date.now()
+      nowMs
     });
-    const activeApprovalKeys = new Set(classified.approvals.map((a) => a.key));
+    if (hasSessionSnapshot) state.guardAlerts = state.guardAlerts.filter((alert) => liveIds.has(alert.sessionId));
+    const mergedGuard = mergeGuardAlerts(classified, state.guardAlerts, hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map((alert) => alert.sessionId)));
+    const issueSessions = new Set(
+      [...mergedGuard.stalledOrError, ...mergedGuard.suspected].filter((item) => item.kind !== "CACHE_MISS_SPIKE").map((item) => item.sessionId)
+    );
+    const mergedRelay = mergeRelayStatus({
+      approvals: classified.approvals,
+      stalledOrError: mergedGuard.stalledOrError,
+      suspected: mergedGuard.suspected,
+      running: classified.running.filter((item) => !issueSessions.has(item.sessionId))
+    }, state.relayRun, nowMs);
+    const activeApprovalKeys = new Set(mergedRelay.approvals.map((a) => a.key));
     for (const key2 of firstSeenApprovals.keys()) {
       if (!activeApprovalKeys.has(key2)) firstSeenApprovals.delete(key2);
     }
@@ -3801,13 +4219,10 @@ async function activate(ctx) {
     for (const key2 of state.cardErrors.keys()) {
       if (!activeApprovalKeys.has(key2) && !liveIds.has(key2)) state.cardErrors.delete(key2);
     }
-    state.approvals = classified.approvals;
-    if (hasSessionSnapshot) state.guardAlerts = state.guardAlerts.filter((alert) => liveIds.has(alert.sessionId));
-    Object.assign(state, mergeGuardAlerts(classified, state.guardAlerts, hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map((alert) => alert.sessionId))));
-    const issueSessions = new Set(
-      [...state.stalledOrError, ...state.suspected].filter((item) => item.kind !== "CACHE_MISS_SPIKE").map((item) => item.sessionId)
-    );
-    state.running = classified.running.filter((item) => !issueSessions.has(item.sessionId));
+    state.approvals = mergedRelay.approvals;
+    state.stalledOrError = mergedRelay.stalledOrError;
+    state.suspected = mergedRelay.suspected;
+    state.running = mergedRelay.running;
     state.recentIdle = classified.recentIdle.filter((item) => !issueSessions.has(item.sessionId));
     state.scannedCount = classified.scannedCount;
   }
@@ -3956,7 +4371,10 @@ async function activate(ctx) {
       return;
     }
     pollTimer = setInterval(() => {
-      if (canRefreshSurfaces()) void refreshAll();
+      if (canRefreshSurfaces()) {
+        void refreshAll();
+        if (state.relayRun && !isCurrentWindowHud()) restoreRelaySnapshot();
+      }
     }, state.settings.pollSeconds * 1e3);
     tickTimer ??= setInterval(updateLiveClocks, 1e3);
   }
@@ -3967,6 +4385,7 @@ async function activate(ctx) {
       if (canRefreshSurfaces()) {
         scheduleRefresh(true);
         restoreGuardAlerts();
+        restoreRelaySnapshot();
       }
     };
     const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(([entry]) => {
@@ -4190,6 +4609,8 @@ async function activate(ctx) {
       state.nativeHudOpen = true;
       saveHudGuardAlerts(state.guardAlerts);
       restoreGuardAlerts();
+      saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
+      restoreRelaySnapshot();
       if (persist) persistFloatingPrefs();
       closeFloatingHud(false);
       if (!silentFallback) {
@@ -4211,6 +4632,8 @@ async function activate(ctx) {
           state.nativeHudOpen = true;
           saveHudGuardAlerts(state.guardAlerts);
           restoreGuardAlerts();
+          saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
+          restoreRelaySnapshot();
           closeFloatingHud(false);
           notifyRender();
           return true;
@@ -4341,7 +4764,7 @@ async function activate(ctx) {
     setNotice
   });
   const refreshAll = createRefreshQueue(refreshSnapshot, () => disposed);
-  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint });
+  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner });
   const { renderNativeHudBody, renderFloatingHud } = createCockpitHud({
     ctx,
     state,
@@ -4535,6 +4958,18 @@ async function activate(ctx) {
     } catch (cause) {
       ctx.log?.("warn", `注册命令 ${COMMAND_RECEIVE_GUARD_ALERTS} 失败：${errorText(cause)}`);
     }
+    try {
+      await ctx.commands.register(COMMAND_RECEIVE_RELAY_SNAPSHOT, {
+        title: "接收任务接力状态摘要",
+        run: receiveRelaySnapshot
+      });
+      trackCleanup(() => {
+        void ctx.commands?.unregister?.(COMMAND_RECEIVE_RELAY_SNAPSHOT)?.catch?.(() => {
+        });
+      });
+    } catch (cause) {
+      ctx.log?.("warn", `注册命令 ${COMMAND_RECEIVE_RELAY_SNAPSHOT} 失败：${errorText(cause)}`);
+    }
   }
   if (typeof globalThis.addEventListener === "function" && !isCurrentWindowHud()) {
     let pageUnloading = false;
@@ -4550,7 +4985,10 @@ async function activate(ctx) {
       const isTeardown = detail.reason === "teardown" || detail.reason === "system";
       if (state.nativeHudOpen !== nextOpen) {
         state.nativeHudOpen = nextOpen;
-        if (nextOpen) saveHudGuardAlerts(state.guardAlerts);
+        if (nextOpen) {
+          saveHudGuardAlerts(state.guardAlerts);
+          saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
+        }
         if (hudPrefsResolved && !pageUnloading && !(isTeardown && !nextOpen)) persistFloatingPrefs();
         notifyRender();
       }
@@ -4644,6 +5082,9 @@ export {
   COMMAND_GUARD_SNAPSHOT,
   COMMAND_OPEN,
   COMMAND_RECEIVE_GUARD_ALERTS,
+  COMMAND_RECEIVE_RELAY_SNAPSHOT,
+  COMMAND_RELAY_OPEN,
+  COMMAND_RELAY_SNAPSHOT,
   COMMAND_TOGGLE_HUD,
   HUD_GUARD_BUDGET_BYTES,
   PLUGIN_ID,
@@ -4655,13 +5096,16 @@ export {
   evaluateTaskProgress,
   extractPendingApprovals,
   formatDuration,
+  formatRelayBadge,
   formatTokens,
   guardAlertKey,
   hasHostFeature,
   isNativeHudSurface,
   measureHudTargetHeight,
   mergeGuardAlerts,
+  mergeRelayStatus,
   normalizeGuardAlerts,
+  normalizeRelaySnapshot,
   normalizeSettings,
   resolveCollapsedLayoutMode,
   shortWorkdir

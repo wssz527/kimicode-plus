@@ -189,7 +189,7 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
       const banners = el(doc, "div", { class: "ekdp-ck-banners" }, bannerNodes);
 
       const bodyChildren = [];
-      if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length) {
+      if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length && !state.relayRun) {
         bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
           el(doc, "p", { class: "ekdp-ck-state-title", text: "正在读取所有对话状态…" }),
           el(doc, "p", { class: "ekdp-ck-state-desc", text: "正在读取等你确认和需要排查的对话。" }),

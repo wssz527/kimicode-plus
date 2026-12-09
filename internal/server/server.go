@@ -37,7 +37,7 @@ import (
 	bundledPlugins "enhancedkimi/plugins"
 )
 
-var Version = "0.2.20"
+var Version = "0.2.21"
 
 type Module struct {
 	ID      string `json:"id"`
