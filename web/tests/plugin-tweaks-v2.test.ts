@@ -2264,3 +2264,53 @@ test("macOS host vibrancy freezes continuous particle animations while keeping w
   assert.equal(doc.documentElement.getAttribute("data-ekdp-motion-frozen"), null, "turning host vibrancy off unfreezes animations on focus");
   assert.equal(snow.hidden, false, "snow layer resumes once host vibrancy is disabled");
 });
+
+test("quick switcher menu preserves button nodes across pointerdown/focusin so clicking a skin switches immediately", async (t) => {
+  const { doc } = installTestEnv(t, { withObserver: true });
+  doc.focused = true;
+  const floatingHost = doc.createElement("div");
+  doc.body.append(floatingHost);
+  let cleanupFloating: (() => void) | null = null;
+  const storage = new Map<string, unknown>();
+
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, value: unknown) { storage.set(key, value); },
+    },
+    ui: {
+      mount(slot: string, render: (el: unknown) => () => void) {
+        if (slot === "floating") cleanupFloating = render(floatingHost);
+        return { dispose() { cleanupFloating?.(); } };
+      },
+    },
+  });
+  t.after(() => instance.dispose());
+
+  const runtime = instance.runtime!;
+  await runtime.updatePreferences({ quickSwitcherMode: "always" });
+  await setImmediate();
+
+  const pillBtn = floatingHost.querySelector(".ekdp-skin-quick-pill") as FakeElement;
+  const menuEl = floatingHost.querySelector(".ekdp-skin-quick-menu") as FakeElement;
+  assert.ok(pillBtn && menuEl);
+
+  pillBtn.click();
+  assert.equal(menuEl.hidden, false, "clicking quick switcher pill opens menu");
+
+  const targetItem = menuEl.querySelectorAll(".ekdp-skin-quick-item").find(
+    (btn) => btn.querySelector(".ekdp-skin-quick-item__name")?.textContent === "Claude 暖纸陶橙",
+  ) as FakeElement | undefined;
+  assert.ok(targetItem, "target skin item exists in quick switcher menu");
+
+  // Simulate real browser click sequence: pointerdown -> focusin -> click.
+  doc.dispatchEvent({ type: "pointerdown", target: targetItem, preventDefault() {}, stopPropagation() {} });
+  doc.dispatchEvent({ type: "focusin", target: targetItem, preventDefault() {}, stopPropagation() {} });
+  assert.equal(targetItem.isConnected, true, "focusin must not tear down the clicked menu button before click fires");
+  assert.equal(menuEl.hidden, false, "menu stays open during pointerdown/focusin on its own item");
+
+  targetItem.click();
+  await setImmediate();
+  assert.equal(runtime.getSnapshot().effectiveSkin.id, "claude-warm", "clicking quick switcher item switches active skin");
+  assert.equal(menuEl.hidden, true, "menu closes after selecting a skin");
+});

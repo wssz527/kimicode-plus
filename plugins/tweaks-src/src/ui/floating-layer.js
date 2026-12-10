@@ -147,6 +147,7 @@ export function createFloatingSkinRenderer(runtime) {
     let disposed = false;
     let lastParticleKey = "";
     let lastPillKey = "";
+    let lastMenuKey = "";
     let lastRightOffsetPx = -1;
     let resizeRaf = null;
     let resizeObserver = null;
@@ -155,11 +156,12 @@ export function createFloatingSkinRenderer(runtime) {
     function closeMenu() {
       if (!menuOpen) return;
       menuOpen = false;
+      lastMenuKey = "";
       menuEl.hidden = true;
       element.dataset.ekdpLayer = "ambient";
     }
 
-    function renderQuickMenu() {
+    function renderQuickMenu({ force = false } = {}) {
       const snap = runtime.getSnapshot();
       const active = snap.effectiveSkin;
       const prefs = snap.preferences;
@@ -170,6 +172,17 @@ export function createFloatingSkinRenderer(runtime) {
         ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && favorites.has(skin.id)),
         ...runtime.getAllSkins().filter((skin) => skin.id !== OFFICIAL_SKIN_ID && !favorites.has(skin.id)),
       ].slice(0, 12);
+      const menuKey = [
+        active.id,
+        scheme,
+        prefs.quickSwitcherCollapsed ? 1 : 0,
+        prefs.soundMuted ? 1 : 0,
+        ordered.map((skin) => `${skin.id}:${skin.name}:${skin.palette?.[scheme]?.accent || ""}`).join(","),
+      ].join("|");
+      // Keep live interactive menu buttons mounted across focus/activity events;
+      // replacing children between pointerdown/focusin and click drops the click.
+      if (!force && menuKey === lastMenuKey && menuEl.childElementCount > 0) return;
+      lastMenuKey = menuKey;
       const list = el(doc, "div", { class: "ekdp-skin-quick-list" });
       for (const skin of ordered) {
         const tag = skin.id === OFFICIAL_SKIN_ID ? "原版" : skin.tier === "showcase" ? "高定" : skin.tier === "custom" ? "自建" : "轻量";
@@ -325,8 +338,13 @@ export function createFloatingSkinRenderer(runtime) {
     // only mount through user interaction or host layout events, so no
     // full-subtree MutationObserver is needed.
     const onActivity = () => sync();
+    const onFocusShift = (event) => {
+      if (quickWrap.contains?.(event?.target)) return;
+      onResize();
+    };
     const onDocPointerDown = (event) => {
-      if (menuOpen && !quickWrap.contains?.(event.target)) closeMenu();
+      if (quickWrap.contains?.(event?.target)) return;
+      if (menuOpen) closeMenu();
       onResize();
     };
     const onKeyDown = (event) => { if (menuOpen && event?.key === "Escape") closeMenu(); };
@@ -343,15 +361,17 @@ export function createFloatingSkinRenderer(runtime) {
       element.dataset.ekdpLayer = menuOpen ? "popover" : "ambient";
       if (menuOpen) {
         globalThis.dispatchEvent?.(new CustomEvent("ekd:dismiss-popovers", { detail: { source: "tweaks-quick-switcher" } }));
-        renderQuickMenu();
+        renderQuickMenu({ force: true });
+      } else {
+        lastMenuKey = "";
       }
     });
     doc.addEventListener?.("pointerdown", onDocPointerDown, true);
     doc.addEventListener?.("click", onDocPointerDown);
     doc.addEventListener?.("keydown", onKeyDown);
     doc.addEventListener?.("visibilitychange", onActivity);
-    doc.addEventListener?.("focusin", onActivity);
-    doc.addEventListener?.("focusout", onActivity);
+    doc.addEventListener?.("focusin", onFocusShift);
+    doc.addEventListener?.("focusout", onFocusShift);
     doc.defaultView?.addEventListener?.("focus", onActivity);
     doc.defaultView?.addEventListener?.("blur", onActivity);
     globalThis.addEventListener?.("ekd:dismiss-popovers", onDismissPopovers);
@@ -376,8 +396,8 @@ export function createFloatingSkinRenderer(runtime) {
       doc.removeEventListener?.("click", onDocPointerDown);
       doc.removeEventListener?.("keydown", onKeyDown);
       doc.removeEventListener?.("visibilitychange", onActivity);
-      doc.removeEventListener?.("focusin", onActivity);
-      doc.removeEventListener?.("focusout", onActivity);
+      doc.removeEventListener?.("focusin", onFocusShift);
+      doc.removeEventListener?.("focusout", onFocusShift);
       doc.defaultView?.removeEventListener?.("focus", onActivity);
       doc.defaultView?.removeEventListener?.("blur", onActivity);
       globalThis.removeEventListener?.("ekd:dismiss-popovers", onDismissPopovers);

@@ -1,3 +1,5 @@
+- 2.0.4 快捷换肤悬浮窗修复：
+  - 修复点击快捷换肤悬浮窗菜单项时，文档级 `focusin` 触发 `sync()` 重建菜单 DOM（`menuEl.replaceChildren`）导致按钮在 `click` 触发前被销毁、点击换肤与底部按钮无响应的问题；`focusin`/`focusout` 改为仅在焦点落于菜单外时刷新面板偏移，并为快捷换肤菜单增加状态签名缓存避免无变化重建。
 - 2.0.3 观察器与样式层进一步收敛：
   - 失焦停帧改用标准 `document.hasFocus()`（Window 无 hasFocus API），窗口失焦但可见时可靠停帧，配套测试只 mock 标准 API。
   - 恢复 `cyber-terminal` 扫描线与工作室 `aurora-glow` 非粒子环境层显示（此前被 hidden 永久遮蔽），reduced-motion 下按静态样式保持可见、动画冻结；环境层无任何 visibility/display 隐藏规则。

@@ -256,7 +256,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.tweaks",
 		Name:           "外观与皮肤",
-		Version:        "2.0.3",
+		Version:        "2.0.4",
 		APIVersion:     2,
 		Description:    "一键切换内置轻量配色模板与高度自定义主题款式，支持一图自动取色生皮、壁纸毛玻璃、字体与宽屏微调、受检自定义 CSS 及皮肤包导入导出，停用立即还原官方原样。",
 		MinCoreVersion: "0.2.23",
@@ -460,6 +460,10 @@ var v0222UpdateHistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.tweaks":  {"2.0.2", "1fe33e5d5c5a34ce1ed72a1561ecdcad9cbc139bab667b3d9f2bf791234033c8"},
 }
 
+var v0223UpdateHistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.tweaks": {"2.0.3", "647e99abe554bab220e3dfaf5fc46de1a7ac90edeb79a532fc3018002ace6409"},
+}
+
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.accounts":     "8a05626d621a01960011a99647ed6fedc6d56896d335eea16683c4e1fa91ece9",
@@ -483,7 +487,7 @@ var CurrentOfficialDigests = map[string]string{
 	// Tweaks 2.0.3 = M8 R5 终稿发行字节（37adc69，合入 main acc3084 时 rebase 为
 	// f3e41d1，minCoreVersion 0.2.23）；31e0653 的 ac21ac18…、17e022f 的
 	// e19b90e3… 与 43ff3c5 的 140c4db0… 均为返工前过渡字节，不随发布。
-	"kimicode-plus.tweaks":   "647e99abe554bab220e3dfaf5fc46de1a7ac90edeb79a532fc3018002ace6409",
+	"kimicode-plus.tweaks":   "e5a9c2d39566c6852ff2f934671b2d3159aa9128fd0734b52c7adab4d3b3c74c",
 	"kimicode-plus.worktree": "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
 }
 
@@ -516,6 +520,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0222UpdateHistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		if previous, ok := v0223UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0216UpdateHistoricDigests[id]; ok {
