@@ -1644,7 +1644,7 @@ func normalizePluginWaitTimeout(payload map[string]any) int {
 // 400 names the field the plugin got wrong.
 func validateSessionAction(action string, payload map[string]any) error {
 	switch action {
-	case "tools.list", "mcp.servers":
+	case "tools.list", "mcp.servers", "recovery.get":
 		return nil
 	case "mcp.test":
 		if stringValue(payload["name"]) == "" {
@@ -2903,6 +2903,9 @@ func (m *Manager) enforceSessionApprovalPassGuard(ctx context.Context, item entr
 		"expiresAt":     input["expiresAt"],
 		"interactionId": input["interactionId"],
 		"value":         input["value"],
+	}
+	if exp, ok := input["passExpiresAt"]; ok && exp != nil {
+		out["passExpiresAt"] = exp
 	}
 	return out, nil
 }

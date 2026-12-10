@@ -5,14 +5,14 @@ const sharedActions = new Set([
   "tools.list", "mcp.servers", "cache.summary", "cache.sessions", "cache.history", "cache.turns", "quota.balances",
   "cache.retention", "tasks.list", "agents.pool.get", "agents.rules.get", "accounts.list", "automation.get",
   "keepalive.session.get", "config.get", "workspace.worktrees", "workspace.conflicts", "schedule.status",
-  "schedule.list", "schedule.prefs",
+  "schedule.list",
 ]);
 
 const scopes: Record<string, readonly string[]> = {
   activity: ["sessions", "tasks", "workspace"],
   cache: ["cache", "quota"],
-  recovery: ["recovery"],
-  automation: ["automation", "keepalive"],
+  recovery: ["recovery", "automation"],
+  automation: ["automation", "keepalive", "recovery"],
   config: ["config", "agents", "models", "tools", "mcp"],
   accounts: ["accounts"],
   schedule: ["schedule"],
@@ -24,13 +24,13 @@ const writes: Record<string, readonly string[]> = {
   automation: ["automation.set", "keepalive.session.set"],
   config: ["config.save", "agents.pool.set", "agents.rules.set", "providers.updateModel", "providers.updateModels"],
   accounts: ["accounts.refreshQuotas", "accounts.switch", "accounts.cancelPending", "accounts.saveCurrent", "accounts.beginAdd", "accounts.completeAdd", "accounts.rename", "accounts.delete"],
-  schedule: ["schedule.save", "schedule.delete", "schedule.toggle", "schedule.runNow", "schedule.markRead", "schedule.markAllRead", "schedule.archiveRun"],
+  schedule: ["schedule.save", "schedule.delete", "schedule.toggle", "schedule.runNow", "schedule.markRead", "schedule.markAllRead", "schedule.archiveRun", "schedule.prefs"],
 };
 const writeScopes = new Map(Object.entries(writes).flatMap(([scope, actions]) => actions.map(action => [action, scope] as const)));
 const readTTL = 1500;
 const privilegedReads = new Set([
   "sessions.history", "models.list", "accounts.list", "workspace.worktrees", "workspace.conflicts",
-  "schedule.status", "schedule.list", "schedule.prefs",
+  "schedule.status", "schedule.list",
 ]);
 
 interface ReadEntry {

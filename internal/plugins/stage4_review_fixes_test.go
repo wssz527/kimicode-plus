@@ -152,14 +152,16 @@ func TestStage4ReviewEventScopeRecoveryForMetricsRead(t *testing.T) {
 type fakeCoreAction struct {
 	responses map[string]any
 	calls     []string
+	payloads  []json.RawMessage
 }
 
 func (f *fakeCoreAction) WatchActive(string, string, string, string) bool { return true }
 
 func (f *fakeCoreAction) WatchGen(string, string, string, string) uint64 { return 1 }
 
-func (f *fakeCoreAction) Action(_ context.Context, action string, _ json.RawMessage) (any, error) {
+func (f *fakeCoreAction) Action(_ context.Context, action string, payload json.RawMessage) (any, error) {
 	f.calls = append(f.calls, action)
+	f.payloads = append(f.payloads, append(json.RawMessage(nil), payload...))
 	value, ok := f.responses[action]
 	if !ok {
 		return map[string]any{}, nil
@@ -2083,23 +2085,99 @@ func TestStage4ReviewFinishBlobDirRemovalRejectsIllegalNames(t *testing.T) {
 }
 
 // TestStage4ReviewRecoveryGetForceForwarded covers Medium 4 on the plugin
-// side: recovery.get forwards only the boolean force flag to the host — extra
-// fields a plugin sends are dropped — and the fake core observes the exact
-// forwarded payload.
+// side: recovery.get does not require a session id, forwards only the boolean
+// force flag to the host — extra fields a plugin sends are dropped — and the
+// fake core observes the exact forwarded payload.
 func TestStage4ReviewRecoveryGetForceForwarded(t *testing.T) {
 	manager, _ := testManager(t, func() bool { return false })
-	token := enableWithCore(t, manager, "kimicode-plus.recoveryforce", []string{CapMetricsRead})
+	token := enableWithCore(t, manager, "kimicode-plus.recoveryforce", []string{CapMetricsRead, CapSessionsRead})
 	core := &fakeCoreAction{responses: map[string]any{
 		"recovery.get": map[string]any{"enabled": false, "rateLimitedSessions": []any{}},
 	}}
 	manager.UseCore(core)
-	if code, resp := callPlugin(t, manager, token, "recovery.get", map[string]any{
-		"force": true, "sneaky": "value", "id": "extra",
-	}); code != http.StatusOK {
-		t.Fatalf("recovery.get => %d %#v", code, resp)
+
+	cases := []struct {
+		name     string
+		params   any
+		wantJSON string
+	}{
+		{name: "nil params", params: nil, wantJSON: `{}`},
+		{name: "empty object", params: map[string]any{}, wantJSON: `{}`},
+		{name: "force true without id", params: map[string]any{"force": true}, wantJSON: `{"force":true}`},
+		{name: "force false without id", params: map[string]any{"force": false}, wantJSON: `{"force":false}`},
+		{name: "force true strips extra fields", params: map[string]any{"force": true, "sneaky": "value", "id": "extra"}, wantJSON: `{"force":true}`},
+		{name: "non-bool force dropped", params: map[string]any{"force": "yes"}, wantJSON: `{}`},
 	}
-	if len(core.calls) == 0 {
-		t.Fatal("recovery.get was not forwarded")
+
+	for i, tc := range cases {
+		code, resp := callPlugin(t, manager, token, "recovery.get", tc.params)
+		if code != http.StatusOK {
+			t.Fatalf("%s: recovery.get => %d %#v", tc.name, code, resp)
+		}
+		if len(core.calls) != i+1 || len(core.payloads) != i+1 {
+			t.Fatalf("%s: expected %d forwarded calls, got calls=%d payloads=%d", tc.name, i+1, len(core.calls), len(core.payloads))
+		}
+		if core.calls[i] != "recovery.get" {
+			t.Fatalf("%s: forwarded action = %q, want recovery.get", tc.name, core.calls[i])
+		}
+		if got := string(core.payloads[i]); got != tc.wantJSON {
+			t.Fatalf("%s: forwarded payload = %s, want %s", tc.name, got, tc.wantJSON)
+		}
+	}
+
+	// Session-scoped actions must still reject missing session ids.
+	for _, action := range []string{"sessions.prompts", "tasks.list"} {
+		code, resp := callPlugin(t, manager, token, action, map[string]any{})
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s without id => %d %#v, want 400", action, code, resp)
+		}
+		errObj, _ := resp["error"].(map[string]any)
+		if errObj["code"] != "PLUGIN_SESSION_REQUIRED" {
+			t.Fatalf("%s without id error = %#v, want PLUGIN_SESSION_REQUIRED", action, resp)
+		}
+	}
+}
+
+func TestPassGuardPreservesLegacyPassExpiresAt(t *testing.T) {
+	manager, _ := testManager(t, func() bool { return false })
+	core := &fakeCoreAction{responses: map[string]any{
+		"session.reply": map[string]any{"ok": true},
+	}}
+	manager.UseCore(core)
+	token := enableWithCore(t, manager, "kimicode-plus.passlegacy", []string{CapSessionsApprove, CapStorage})
+
+	root := t.TempDir()
+	activeGuard, _ := json.Marshal(map[string]any{
+		"passId": "pass-legacy", "status": "active", "revoked": false,
+		"expiresAt": "2099-01-01T00:00:00Z", "allowedRoot": root,
+	})
+	scope := pluginStorageScope(SourceLocal, "kimicode-plus.passlegacy")
+	if err := storageSet(context.Background(), manager.db, scope, "pass.guardState", activeGuard, manager.now()); err != nil {
+		t.Fatal(err)
+	}
+
+	code, resp := callPlugin(t, manager, token, "sessions.approve", map[string]any{
+		"id":            "s1",
+		"interactionId": "i1",
+		"value":         map[string]any{"decision": "approved"},
+		"passExpiresAt": float64(1893456000000),
+		"passGuard":     map[string]any{"passId": "pass-legacy", "storageKey": "pass.guardState"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("sessions.approve with passGuard + passExpiresAt => %d %#v", code, resp)
+	}
+	if len(core.calls) != 1 || core.calls[0] != "session.reply" {
+		t.Fatalf("forwarded calls = %#v, want [session.reply]", core.calls)
+	}
+	var forwarded map[string]any
+	if err := json.Unmarshal(core.payloads[0], &forwarded); err != nil {
+		t.Fatalf("decode forwarded payload: %v (%s)", err, core.payloads[0])
+	}
+	if _, hasGuard := forwarded["passGuard"]; hasGuard {
+		t.Fatalf("passGuard leaked to core: %s", core.payloads[0])
+	}
+	if got, ok := forwarded["expiresAt"].(float64); !ok || got != 1893456000000 {
+		t.Fatalf("forwarded expiresAt = %#v, want 1893456000000 (raw=%s)", forwarded["expiresAt"], core.payloads[0])
 	}
 }
 

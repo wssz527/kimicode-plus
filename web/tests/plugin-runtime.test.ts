@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { actionAllowed, createBridge } from "../src/plugin-runtime/bridge.js";
+import { createSharedReads } from "../src/plugin-runtime/shared-reads.js";
 import { Scope } from "../src/plugin-runtime/scope.js";
 import { createPluginRuntime, defaultTheme } from "../src/plugin-runtime/runtime.js";
 import { pluginHostBridge, syncPluginHost } from "../src/plugin-runtime/host.js";
@@ -1837,4 +1838,34 @@ test("ctx.storage.compareAndSet sends expectedExists and decodes JSON current va
   } finally {
     runtime.dispose();
   }
+});
+
+test("createSharedReads treats schedule.prefs as a write and cross-invalidates automation and recovery", async () => {
+  const reads = createSharedReads();
+  const gate = reads.forPlugin(() => true);
+  let listCalls = 0;
+  let prefsCalls = 0;
+  let recoveryCalls = 0;
+  let automationCalls = 0;
+
+  await gate("schedule.list", {}, undefined, async () => ({ rev: ++listCalls }));
+  const cachedList = await gate("schedule.list", {}, undefined, async () => ({ rev: ++listCalls }));
+  assert.deepEqual(cachedList, { rev: 1 });
+
+  await gate("schedule.prefs", { autoMarkRead: true }, undefined, async () => ({ n: ++prefsCalls }));
+  await gate("schedule.prefs", { autoMarkRead: true }, undefined, async () => ({ n: ++prefsCalls }));
+  assert.equal(prefsCalls, 2, "schedule.prefs must never be served from read cache");
+
+  const refreshedList = await gate("schedule.list", {}, undefined, async () => ({ rev: ++listCalls }));
+  assert.deepEqual(refreshedList, { rev: 2 }, "schedule.prefs must invalidate cached schedule.list");
+
+  await gate("recovery.get", {}, undefined, async () => ({ rev: ++recoveryCalls }));
+  await gate("automation.set", { recovery: { enabled: true } }, undefined, async () => ({ ok: true }));
+  const refreshedRecovery = await gate("recovery.get", {}, undefined, async () => ({ rev: ++recoveryCalls }));
+  assert.deepEqual(refreshedRecovery, { rev: 2 }, "automation.set must invalidate cached recovery.get");
+
+  await gate("automation.get", {}, undefined, async () => ({ rev: ++automationCalls }));
+  await gate("recovery.watch", { id: "s1", kind: "session" }, undefined, async () => ({ ok: true }));
+  const refreshedAutomation = await gate("automation.get", {}, undefined, async () => ({ rev: ++automationCalls }));
+  assert.deepEqual(refreshedAutomation, { rev: 2 }, "recovery.watch must invalidate cached automation.get");
 });

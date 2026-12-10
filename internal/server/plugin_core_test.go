@@ -267,3 +267,37 @@ func TestPluginHistoryPagesByOrdinal(t *testing.T) {
 		t.Fatalf("non-official plugin paged history: %d %s", code, body)
 	}
 }
+
+func TestPluginRecoveryGetReachesNativeService(t *testing.T) {
+	manager, _, token := newPluginCoreFixture(t, []string{"metrics:read"})
+	cases := []struct {
+		name   string
+		params any
+	}{
+		{name: "nil params", params: nil},
+		{name: "empty object", params: map[string]any{}},
+		{name: "force true", params: map[string]any{"force": true}},
+	}
+	for _, tc := range cases {
+		code, body := callRuntime(t, manager, "recovery.get", token, tc.params)
+		if code != http.StatusOK {
+			t.Fatalf("%s: recovery.get => %d %s", tc.name, code, body)
+		}
+		if strings.Contains(string(body), "PLUGIN_SESSION_REQUIRED") || strings.Contains(string(body), "缺少会话 ID") {
+			t.Fatalf("%s: unexpected session-id error: %s", tc.name, body)
+		}
+		var decoded struct {
+			Value struct {
+				Enabled             *bool `json:"enabled"`
+				IntervalSeconds     int   `json:"intervalSeconds"`
+				RateLimitedSessions []any `json:"rateLimitedSessions"`
+			} `json:"value"`
+		}
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			t.Fatalf("%s: decode response: %v (%s)", tc.name, err, body)
+		}
+		if decoded.Value.Enabled == nil {
+			t.Fatalf("%s: missing recovery.enabled in response: %s", tc.name, body)
+		}
+	}
+}
