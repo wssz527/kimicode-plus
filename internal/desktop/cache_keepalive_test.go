@@ -24,9 +24,14 @@ type keepAliveFixture struct {
 
 func (f keepAliveFixture) write(t *testing.T, model string) {
 	t.Helper()
+	f.writeSession(t, "s1", model)
+}
+
+func (f keepAliveFixture) writeSession(t *testing.T, id, model string) {
+	t.Helper()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	mainAt := now.Add(-f.mainAge)
-	dir := filepath.Join(f.home, "sessions", "wd_test", "session_s1", "agents", "main")
+	dir := filepath.Join(f.home, "sessions", "wd_test", "session_"+id, "agents", "main")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +51,8 @@ func (f keepAliveFixture) write(t *testing.T, model string) {
 	if err := os.WriteFile(filepath.Join(dir, "wire.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state := fmt.Sprintf(`{"id":"s1","cwd":"/tmp/synthetic","createdAt":%d,"updatedAt":%d,"agents":{"main":{"type":"main"}}}`, now.Add(-time.Hour).UnixMilli(), now.UnixMilli())
-	if err := os.WriteFile(filepath.Join(f.home, "sessions", "wd_test", "session_s1", "state.json"), []byte(state), 0o600); err != nil {
+	state := fmt.Sprintf(`{"id":%q,"cwd":"/tmp/synthetic","createdAt":%d,"updatedAt":%d,"agents":{"main":{"type":"main"}}}`, id, now.Add(-time.Hour).UnixMilli(), now.UnixMilli())
+	if err := os.WriteFile(filepath.Join(f.home, "sessions", "wd_test", "session_"+id, "state.json"), []byte(state), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

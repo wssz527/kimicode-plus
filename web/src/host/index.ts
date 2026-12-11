@@ -1,3 +1,4 @@
+import type { PluginUpdateStatus } from '../api.js';
 import {
   createBridgeTransport,
   createInstallSession,
@@ -14,6 +15,7 @@ import {
   type SlotEnginePluginHooks,
 } from './slot-engine.js';
 import type {
+  PluginUpdateBannerItem,
   RendererInstallOptions,
   RendererInstallResult,
   RendererState,
@@ -514,35 +516,28 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   });
 
   const focusSyncGate = createFocusSyncGate(15000);
+  let pluginUpdatesRequest = 0;
   const refreshPluginUpdates = async () => {
     if (options.surface !== 'host' || state.removed || isStale()) return;
+    const request = ++pluginUpdatesRequest;
     try {
-      const [installedRes, updatesRes] = await Promise.all([
-        bridge.coreFetch('GET', '/plugins'),
-        bridge.coreFetch('GET', '/plugins/updates'),
-      ]);
-      if (state.removed || isStale()) return;
-      const installedItems = Array.isArray(installedRes?.items) ? installedRes.items : [];
-      const updateMap = updatesRes?.items && typeof updatesRes.items === 'object' ? updatesRes.items : {};
-      const installedById = new Map<string, { name?: string; version?: string }>();
-      for (const item of installedItems) {
-        if (item && typeof item.id === 'string' && item.id) {
-          installedById.set(item.id, item);
-        }
-      }
-      const next: import('./types.js').PluginUpdateBannerItem[] = [];
-      for (const [id, installed] of installedById.entries()) {
-        const upd = updateMap[id];
-        if (!upd || !upd.available) continue;
+      const updatesRes: PluginUpdateStatus = await bridge.coreFetch('GET', '/plugins/updates');
+      if (state.removed || isStale() || request !== pluginUpdatesRequest) return;
+      const next: PluginUpdateBannerItem[] = [];
+      for (const [id, upd] of Object.entries(updatesRes?.items ?? {})) {
+        if (!upd?.installed || !upd.updateAvailable) continue;
         next.push({
           id,
-          name: String(upd.name || installed.name || id),
-          currentVersion: String(upd.currentVersion || installed.version || ''),
-          latestVersion: String(upd.latestVersion || ''),
-          canApply: Boolean(upd.canApply),
-          cannotApplyReason: typeof upd.cannotApplyReason === 'string' ? upd.cannotApplyReason : undefined,
-          requiresCoreUpdate: Boolean(upd.minCoreVersion && !upd.canApply && String(upd.cannotApplyReason || '').includes('核心')),
-          releaseNotes: typeof upd.releaseNotes === 'string' ? upd.releaseNotes : undefined,
+          name: upd.name || id,
+          currentVersion: upd.currentVersion,
+          latestVersion: upd.latestVersion,
+          canApply: upd.canApply === true,
+          canBatch: upd.canApply === true && typeof upd.requiresCoreUpdate === 'boolean',
+          cannotApplyReason: upd.cannotApplyReason,
+          requiresCoreUpdate: !upd.canApply && (upd.requiresCoreUpdate ?? (upd.hostCompatible === false && Boolean(upd.minCoreVersion))),
+          needsConsent: upd.needsConsent === true,
+          addedCapabilities: Array.isArray(upd.addedCapabilities) ? upd.addedCapabilities : [],
+          addedPrivileged: Array.isArray(upd.addedPrivileged) ? upd.addedPrivileged : [],
         });
       }
       applyPluginUpdates(next);

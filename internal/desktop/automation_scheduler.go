@@ -534,7 +534,7 @@ func (s *NativeService) isSessionRecoveryOwned(settings AutomationSettings, sess
 			continue
 		}
 		switch strings.ToUpper(strings.TrimSpace(entry.Status)) {
-		case "WATCHING", "WAITING", "PAUSED":
+		case "WAITING", "PAUSED":
 			return true
 		}
 	}
@@ -544,6 +544,56 @@ func (s *NativeService) isSessionRecoveryOwned(settings AutomationSettings, sess
 	return false
 }
 
+func (s *NativeService) compactionWindow(ctx context.Context, settings CompactionSettings, snap automationSnapshot, now time.Time, prefetch *automationTickPrefetch) (time.Time, time.Time, bool) {
+	if settings.PinnedOnly {
+		record, err := prefetch.recordFor(ctx, s, snap.session.ID)
+		binding, _ := parseKeepAliveLeaseBinding(record.BindingJSON)
+		if err != nil || !binding.Pinned {
+			return time.Time{}, time.Time{}, false
+		}
+	}
+	idle := time.Duration(settings.IdleMinutes) * time.Minute
+	if !settings.WarmOnly {
+		return snap.lastActivity.Add(idle), time.Time{}, true
+	}
+	store := s.initializedCacheStore()
+	if store == nil {
+		return time.Time{}, time.Time{}, false
+	}
+	id := snap.session.ID
+	step, found, err := prefetch.lastStepFor(ctx, store, id)
+	if err != nil || !found || step.TurnID == "" || step.Model == "" || step.Model == cache.ModelUnknown ||
+		(step.InputCacheRead <= 0 && step.InputCacheCreation <= 0) {
+		return time.Time{}, time.Time{}, false
+	}
+	config := s.cachedOfficialConfig(ctx, now)
+	model := firstNonEmpty(snap.sessionModel, snap.session.Model)
+	policy := applyRetentionPolicy(resolveCachePolicyFromConfig(model, config), nil)
+	stepPolicy := resolveCachePolicyFromConfig(step.Model, config)
+	if model == "" || policy.Provider != stepPolicy.Provider || policy.ProviderType != stepPolicy.ProviderType || policy.Model != stepPolicy.Model {
+		return time.Time{}, time.Time{}, false
+	}
+	anchor, _ := s.resolveStepAnchor(id, step)
+	expiresAt := anchor.Add(time.Duration(policy.WindowMinutes) * time.Minute)
+	idleAt := anchor.Add(idle)
+	if anchor.IsZero() || now.Before(anchor) || !now.Before(expiresAt) || !idleAt.Before(expiresAt) {
+		return time.Time{}, time.Time{}, false
+	}
+	if prefetch == nil {
+		s.mu.Lock()
+		turns := s.cache[id].turns
+		s.mu.Unlock()
+		if len(turns) == 0 {
+			return time.Time{}, time.Time{}, false
+		}
+		last := turns[len(turns)-1]
+		if last.TurnID != step.TurnID || last.Error != nil || !terminalTurn(last) {
+			return time.Time{}, time.Time{}, false
+		}
+	}
+	return idleAt, expiresAt, true
+}
+
 func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings AutomationSettings, id string, now time.Time, prefetch *automationTickPrefetch) (nextAt time.Time) {
 	if s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(settings, id) {
 		return
@@ -551,26 +601,6 @@ func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings 
 	snapshot, ok := s.automationSnapshot(id)
 	if !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, prefetch.liveFor(ctx, s, snapshot)) || s.isIdleKeepAliveProtectingWithPrefetch(ctx, settings, id, now, prefetch) {
 		return
-	}
-	warmRef := snapshot.lastActivity
-	if settings.Compaction.PinnedOnly || settings.Compaction.WarmOnly {
-		rec, recErr := prefetch.recordFor(ctx, s, id)
-		if recErr != nil {
-			return
-		}
-		binding, _ := parseKeepAliveLeaseBinding(rec.BindingJSON)
-		if settings.Compaction.PinnedOnly && !binding.Pinned {
-			return
-		}
-		if lastProbe := parseSortableOrRFC3339(rec.LastKeepAliveAt); lastProbe.After(warmRef) {
-			warmRef = lastProbe
-		}
-		if settings.Compaction.WarmOnly {
-			window := 30 * time.Minute
-			if warmRef.IsZero() || now.Sub(warmRef) >= window {
-				return
-			}
-		}
 	}
 	// Check the cheap local signals before refreshing: refreshAutomationSnapshot
 	// makes official requests, and running it for every historical idle session
@@ -583,7 +613,10 @@ func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings 
 	if err != nil || !allowed {
 		return
 	}
-	idleAt := warmRef.Add(time.Duration(settings.Compaction.IdleMinutes) * time.Minute)
+	idleAt, expiresAt, eligible := s.compactionWindow(ctx, settings.Compaction, snapshot, now, prefetch)
+	if !eligible || (!expiresAt.IsZero() && !allowedAt.Before(expiresAt)) {
+		return
+	}
 	if allowedAt.After(idleAt) {
 		idleAt = allowedAt
 	}
@@ -595,29 +628,6 @@ func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings 
 	if err != nil || !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, s.automationLive(ctx, snapshot)) || s.isIdleKeepAliveProtecting(ctx, settings, id, now) {
 		return
 	}
-	freshWarmRef := snapshot.lastActivity
-	if settings.Compaction.PinnedOnly || settings.Compaction.WarmOnly {
-		rec, recErr := s.loadSessionKeepAlive(ctx, id)
-		if recErr != nil {
-			return
-		}
-		binding, _ := parseKeepAliveLeaseBinding(rec.BindingJSON)
-		if settings.Compaction.PinnedOnly && !binding.Pinned {
-			return
-		}
-		if lastProbe := parseSortableOrRFC3339(rec.LastKeepAliveAt); lastProbe.After(freshWarmRef) {
-			freshWarmRef = lastProbe
-		}
-		if settings.Compaction.WarmOnly {
-			window := 30 * time.Minute
-			if freshWarmRef.IsZero() || now.Sub(freshWarmRef) >= window {
-				return
-			}
-		}
-	}
-	if now.Sub(freshWarmRef) < time.Duration(settings.Compaction.IdleMinutes)*time.Minute {
-		return
-	}
 	if !compactionContextOverThreshold(snapshot.session.Usage, settings.Compaction.ContextThreshold) {
 		return
 	}
@@ -626,21 +636,45 @@ func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings 
 	if err != nil || !allowed || now.Before(allowedAt) {
 		return
 	}
-	binding, _, _ := s.resolveLivePrincipalBinding(ctx)
-
 	leaveCommit, entered := s.tryEnterAutomationCommit()
 	if !entered {
 		return now.Add(automationScanInterval)
 	}
 	defer leaveCommit()
 
+	binding, principalOK, bindingErr := s.resolveLivePrincipalBinding(ctx)
+	commitAt := now
+	if settings.Compaction.WarmOnly {
+		commitAt = maxTime(now, time.Now().UTC())
+	}
+	idleAt, expiresAt, eligible = s.compactionWindow(ctx, settings.Compaction, snapshot, commitAt, nil)
+	if !eligible || commitAt.Before(idleAt) {
+		return
+	}
+	if settings.Compaction.WarmOnly {
+		if bindingErr != nil || binding.BindingEpoch == 0 {
+			return
+		}
+		policy := resolveCachePolicyFromConfig(firstNonEmpty(snapshot.sessionModel, snapshot.session.Model), s.cachedOfficialConfig(ctx, commitAt))
+		if policy.ProviderType == ProviderTypeSubscription && !principalOK {
+			return
+		}
+		state, found, err := s.loadBindingScopeState(ctx, binding.ConfigScopeID)
+		bindingAt := parseSortableOrRFC3339(state.UpdatedAt)
+		requestAt := idleAt.Add(-time.Duration(settings.Compaction.IdleMinutes) * time.Minute)
+		if err != nil || !found || !SameExecutionBinding(state.Principal, binding) || bindingAt.IsZero() || requestAt.Before(bindingAt) {
+			return
+		}
+	}
+
 	s.automationMu.Lock()
-	if s.isSafe() || s.isAutomationPausedForSwitch() {
+	freshSettings, settingsErr := s.automationSettings(ctx)
+	if settingsErr != nil || freshSettings.Compaction != settings.Compaction || s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(freshSettings, id) {
 		s.automationMu.Unlock()
 		return
 	}
 	latest, ok := s.automationSnapshot(id)
-	if !ok || latest.revision != snapshot.revision || latest.session.Busy || latest.session.MainTurnActive || pendingNativeInteraction(latest) || contextRevision(latest) != revision || sessionIsArchivedOrDone(latest.session) || goalBlocksIdle(latest) {
+	if !ok || latest.revision != snapshot.revision || latest.sessionModel != snapshot.sessionModel || latest.session.Busy || latest.session.MainTurnActive || pendingNativeInteraction(latest) || contextRevision(latest) != revision || sessionIsArchivedOrDone(latest.session) || goalBlocksIdle(latest) {
 		s.automationMu.Unlock()
 		return
 	}
@@ -665,6 +699,10 @@ func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings 
 		_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "failed", "无法订阅压缩完成事件："+err.Error(), "", time.Now().UTC())
 		persistCancel()
 		return now.Add(automationCooldown)
+	}
+	if !expiresAt.IsZero() && !maxTime(now, time.Now().UTC()).Before(expiresAt) {
+		_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "cancelled", "发送前缓存窗口已结束", "", time.Now().UTC())
+		return
 	}
 	_, err = s.kap.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":compact", map[string]any{})
 	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

@@ -285,7 +285,8 @@ function isPolicyEvent(event) {
 }
 function matchesKeepAliveLeaseView(liveView, rpcView, payload = {}) {
   if (!liveView || !rpcView || typeof liveView !== "object" || typeof rpcView !== "object") return false;
-  if (liveView.mode !== payload.mode || liveView.mode !== rpcView.mode) return false;
+  if (payload.mode !== "pin" && liveView.mode !== payload.mode) return false;
+  if (liveView.mode !== rpcView.mode) return false;
   if (payload.pinned !== void 0 && Boolean(liveView.pinned) !== Boolean(payload.pinned)) return false;
   if (payload.mode === "count") {
     if (liveView.targetCount !== rpcView.targetCount) return false;
@@ -298,8 +299,9 @@ function matchesKeepAliveLeaseView(liveView, rpcView, payload = {}) {
 }
 function matchesPendingKeepAliveConfirm(request, view) {
   if (!request || !view || typeof view !== "object") return false;
-  if (view.mode !== request.mode) return false;
   if (request.pinned !== void 0 && Boolean(view.pinned) !== Boolean(request.pinned)) return false;
+  if (request.mode === "pin") return true;
+  if (view.mode !== request.mode) return false;
   if (request.mode !== "count") {
     return !view.leaseId;
   }
@@ -877,7 +879,7 @@ function createSessionLeaseCard(ctx, doc, controller, options = {}) {
     const view = state.view;
     const hours = clampLeaseHours(state.hoursDraft);
     const hasSession = Boolean(state.id);
-    const isRunning = Boolean(view?.effectiveEnabled && view?.state !== "stopped");
+    const isRunning = Boolean(view?.inFlight || view?.leaseId && view.effectiveEnabled && view.state !== "stopped");
     const isPinned = Boolean(view?.pinned);
     const stopAlert = friendlyStopAlert(view?.stoppedReason, view?.stoppedDetail);
     const sessionTitle = options.getSessionTitle?.(state.id) || state.pinnedItems?.find?.((item) => item.sessionId === state.id)?.title || "";
@@ -1525,7 +1527,7 @@ function createDashboardView(ctx, element, state, actions, options = {}) {
         sessionId: curId,
         title: titleFromSessions,
         pinned: true,
-        active: Boolean(curView.effectiveEnabled && curView.state !== "stopped"),
+        active: Boolean(curView.inFlight || curView.leaseId && curView.effectiveEnabled && curView.state !== "stopped"),
         pinnedDurationMinutes: curView.pinnedDurationMinutes || sessionController.state.hoursDraft * 60,
         untilAt: curView.untilAt || existing.untilAt
       });
@@ -2164,7 +2166,7 @@ function createDashboard(ctx, element, options = {}) {
     state.unpinningId = id;
     queueDraw("policy");
     try {
-      await coreRequest(ctx, "keepalive.session.set", { id, mode: "off", pinned: false }, writes.signal);
+      await coreRequest(ctx, "keepalive.session.set", { id, mode: "pin", pinned: false }, writes.signal);
       if (lifecycle.closed) return;
       state.settingsPinnedItems = state.settingsPinnedItems.filter((item) => item.sessionId !== id);
       state.notice = "已取消常驻标记。";
@@ -2811,7 +2813,6 @@ function createSessionLeaseController(ctx, lifecycle) {
       targetCount: hoursToCount(hours),
       durationMinutes: mins,
       allowWallet: Boolean(state.allowWalletDraft),
-      pinned,
       pinnedDurationMinutes: pinned ? mins : void 0
     }, pinned ? `已开启常驻保活（本轮 ${hours} 小时）` : `已开启单次保活 ${hours} 小时`);
   }
@@ -2826,33 +2827,17 @@ function createSessionLeaseController(ctx, lifecycle) {
       targetCount: hoursToCount(nextHours),
       durationMinutes: mins,
       allowWallet: Boolean(state.allowWalletDraft),
-      pinned,
       pinnedDurationMinutes: pinned ? mins : void 0
     }, nextHours >= MAX_LEASE_HOURS ? "已延长至最长上限 8 小时" : `已延长至 ${nextHours} 小时`);
   }
   function stop() {
-    const pinned = Boolean(state.view?.pinned);
-    const mins = clampLeaseHours(state.hoursDraft) * 60;
-    return applyMode("off", {
-      pinned,
-      pinnedDurationMinutes: pinned ? mins : void 0
-    }, "已停止当前保活");
+    return applyMode("off", void 0, "已停止当前保活");
   }
   function togglePin() {
     const nextPinned = !Boolean(state.view?.pinned);
     const hours = clampLeaseHours(state.hoursDraft);
     const mins = hours * 60;
-    const isRunning = Boolean(state.view?.mode === "count" && state.view?.effectiveEnabled && state.view?.state !== "stopped");
-    if (isRunning) {
-      return applyMode("count", {
-        targetCount: hoursToCount(hours),
-        durationMinutes: mins,
-        allowWallet: Boolean(state.allowWalletDraft),
-        pinned: nextPinned,
-        pinnedDurationMinutes: nextPinned ? mins : void 0
-      }, nextPinned ? "已标记为常驻会话" : "已取消常驻标记");
-    }
-    return applyMode("default", {
+    return applyMode("pin", {
       pinned: nextPinned,
       pinnedDurationMinutes: nextPinned ? mins : void 0
     }, nextPinned ? "已标记为常驻会话，离开后将自动续保" : "已取消常驻标记");
@@ -2867,7 +2852,7 @@ function createSessionLeaseController(ctx, lifecycle) {
     state.unpinningId = id;
     emit();
     try {
-      await service.setMode(id, "off", { pinned: false });
+      await service.setMode(id, "pin", { pinned: false });
       state.pinnedItems = state.pinnedItems.filter((item) => item.sessionId !== id);
       void loadPinnedList();
     } catch (cause) {

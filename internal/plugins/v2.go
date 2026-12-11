@@ -1842,7 +1842,7 @@ func validateSessionAction(action string, payload map[string]any) error {
 		}
 	case "keepalive.session.set":
 		mode, _, modeValid := parsePluginStringField(payload["mode"])
-		if !modeValid || (mode != "default" && mode != "off" && mode != "count") {
+		if !modeValid || (mode != "default" && mode != "off" && mode != "count" && mode != "pin") {
 			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "保活模式无效")
 		}
 		if tc, present, valid := parsePluginIntField(payload["targetCount"]); present && (!valid || tc < 1 || tc > 20) {
@@ -1866,7 +1866,7 @@ func validateSessionAction(action string, payload map[string]any) error {
 		if _, _, valid := parsePluginBoolField(payload["allowWallet"]); !valid {
 			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "allowWallet 必须是布尔值")
 		}
-		if _, _, valid := parsePluginBoolField(payload["pinned"]); !valid {
+		if _, present, valid := parsePluginBoolField(payload["pinned"]); !valid || (mode == "pin" && !present) {
 			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "pinned 必须是布尔值")
 		}
 		if pinnedMins, present, valid := parsePluginIntField(payload["pinnedDurationMinutes"]); present && (!valid || pinnedMins < 60 || pinnedMins > 480) {

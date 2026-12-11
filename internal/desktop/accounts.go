@@ -3568,7 +3568,9 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		nowText := storage.SortableTime(nowSwitch)
 		// Clear warm anchors and active leases on account switch so B's cache is never
 		// falsely treated as warm from A's prior activity.
-		_, _ = s.db.ExecContext(ctx, `UPDATE session_keepalive_state SET lease_id='', anchor_at='', anchor_source='', last_request_at='', stopped_reason=CASE WHEN lease_id <> '' THEN 'account_switched' ELSE stopped_reason END, stopped_detail=CASE WHEN lease_id <> '' THEN '已切换账号，原保活租约已失效' ELSE stopped_detail END, updated_at=? WHERE lease_id <> '' OR anchor_at <> '' OR last_request_at <> ''`, nowText)
+		s.idleStateMu.Lock()
+		_, _ = s.db.ExecContext(ctx, `UPDATE session_keepalive_state SET lease_id='', anchor_at='', anchor_source='', last_request_at='', last_keepalive_at='', stopped_reason=CASE WHEN lease_id <> '' THEN 'account_switched' ELSE stopped_reason END, stopped_detail=CASE WHEN lease_id <> '' THEN '已切换账号，原保活租约已失效' ELSE stopped_detail END, updated_at=? WHERE lease_id <> '' OR anchor_at <> '' OR last_request_at <> '' OR last_keepalive_at <> ''`, nowText)
+		s.idleStateMu.Unlock()
 		s.bus.Publish("keepalive", map[string]any{"type": "keepalive.reset", "reason": "account_switched"})
 		s.bus.Publish("automation", map[string]any{"type": "keepalive.reset", "reason": "account_switched"})
 		busySet := map[string]bool{}

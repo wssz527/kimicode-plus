@@ -90,7 +90,7 @@ func TestHostUIManagerCheckApplyResolveAndReset(t *testing.T) {
 		"host/enhancement.css": []byte(".ekdp-hot { color: red; }"),
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
-	entry := hostUITestEntry("0.2.27", "0.2.14", archive, archiveSHA, contentDigest)
+	entry := hostUITestEntry("0.2.28", "0.2.14", archive, archiveSHA, contentDigest)
 	entry.ReleaseNotes = "DOM probe hotfix"
 	manifestBytes := signTestHostUIManifest(t, priv, "test-key", entry)
 
@@ -196,7 +196,7 @@ func TestHostUIManagerRejectsBadSignatureAndMinCoreMismatch(t *testing.T) {
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
 
 	t.Run("bad signature rejected", func(t *testing.T) {
-		entry := hostUITestEntry("0.2.27", "0.2.14", archive, archiveSHA, contentDigest)
+		entry := hostUITestEntry("0.2.28", "0.2.14", archive, archiveSHA, contentDigest)
 		badManifest := signTestHostUIManifest(t, wrongPriv, "test-key", entry)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(badManifest)
@@ -271,7 +271,7 @@ func TestHostUIManagerDualSourceMirrorFallback(t *testing.T) {
 		"host/enhancement.css": []byte("body{}"),
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
-	entry := hostUITestEntry("0.2.27", "0.2.14", archive, archiveSHA, contentDigest)
+	entry := hostUITestEntry("0.2.28", "0.2.14", archive, archiveSHA, contentDigest)
 	manifest := signTestHostUIManifest(t, priv, "test-key", entry)
 
 	brokenMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

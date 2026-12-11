@@ -66,6 +66,13 @@ func clampPinnedDurationMinutes(minutes int) int {
 	return minutes
 }
 
+func pinnedKeepAliveMinutes(binding keepAliveLeaseBinding) int {
+	if binding.PinnedDurationMinutes <= 0 {
+		return 120
+	}
+	return clampPinnedDurationMinutes(binding.PinnedDurationMinutes)
+}
+
 func keepAliveCountForDuration(minutes int) int {
 	if minutes < 30 {
 		minutes = 30
@@ -816,7 +823,7 @@ func (s *NativeService) hasActiveManualKeepAliveLease(ctx context.Context) bool 
 		return false
 	}
 	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM session_keepalive_state WHERE mode='count' AND lease_id <> '' AND stopped_reason = '' AND (binding_json = '' OR COALESCE(json_extract(binding_json, '$.leaseSource'), '') <> 'auto_bounded') LIMIT 1`).Scan(&one)
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM session_keepalive_state WHERE mode='count' AND lease_id <> '' AND stopped_reason = '' AND (binding_json = '' OR COALESCE(json_extract(binding_json, '$.leaseSource'), '') NOT IN ('auto_bounded','pinned_auto')) LIMIT 1`).Scan(&one)
 	return err == nil
 }
 
@@ -1119,6 +1126,10 @@ func (s *NativeService) listSessionKeepAlives(ctx context.Context, now time.Time
 	if err != nil {
 		return nil, err
 	}
+	settings, err := s.automationSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]KeepAliveListItem, 0, len(records))
 	for _, rec := range records {
 		leaseID := strings.TrimSpace(rec.LeaseID)
@@ -1138,7 +1149,8 @@ func (s *NativeService) listSessionKeepAlives(ctx context.Context, now time.Time
 				expired = true
 			}
 		}
-		active := inFlight || (rec.Mode == IdleModeCount && leaseID != "" && strings.TrimSpace(rec.StoppedReason) == "" && !expired && (rec.TargetCount <= 0 || remaining > 0))
+		enabled, _ := effectiveIdleConfig(settings, rec)
+		active := inFlight || (enabled && rec.Mode == IdleModeCount && leaseID != "" && strings.TrimSpace(rec.StoppedReason) == "" && !expired && (rec.TargetCount <= 0 || remaining > 0))
 		if !active && !pinned {
 			continue
 		}
@@ -1241,7 +1253,7 @@ func (s *NativeService) noteUserMessage(ctx context.Context, id string, at time.
 	record, err := s.loadSessionKeepAlive(ctx, id)
 	anchor := parseSortableOrRFC3339(record.AnchorAt)
 	binding, hasBinding := parseKeepAliveLeaseBinding(record.BindingJSON)
-	isAutoBounded := hasBinding && (binding.LeaseSource == "auto_bounded" || binding.LeaseSource == "pinned_auto" || binding.Pinned)
+	isAutoBounded := hasBinding && (isAutomaticKeepAlive(binding) || binding.Pinned)
 	isAutoFinished := isAutoBounded && (strings.TrimSpace(record.LeaseID) == "" || record.StoppedReason == "count_exhausted" || (record.TargetCount > 0 && record.UsedCount >= record.TargetCount))
 	changed := err == nil && (at.After(anchor) || (record.Mode == IdleModeCount && strings.TrimSpace(record.LeaseID) != "" && !at.Before(anchor)))
 	if err == nil && isAutoFinished && !at.Before(anchor) && binding.PendingUserTurnAt == "" {
@@ -1342,7 +1354,13 @@ func (s *NativeService) resolveSessionPolicy(ctx context.Context, snapshot autom
 	return applyRetentionPolicy(resolveCachePolicyFromConfig(model, s.cachedOfficialConfig(ctx, now)), nil)
 }
 
+func isAutomaticKeepAlive(binding keepAliveLeaseBinding) bool {
+	return binding.LeaseSource == "auto_bounded" || binding.LeaseSource == "pinned_auto"
+}
+
 func effectiveIdleConfig(settings AutomationSettings, record sessionKeepAliveRecord) (bool, int) {
+	binding, _ := parseKeepAliveLeaseBinding(record.BindingJSON)
+	autoAllowed := settings.IdleKeepAlive.Enabled && (!settings.IdleKeepAlive.PinnedOnly || binding.Pinned)
 	if record.Mode == IdleModeOff {
 		return false, 0
 	}
@@ -1351,12 +1369,12 @@ func effectiveIdleConfig(settings AutomationSettings, record sessionKeepAliveRec
 		if strings.TrimSpace(record.LeaseID) == "" {
 			return false, 0
 		}
-		if binding, ok := parseKeepAliveLeaseBinding(record.BindingJSON); ok && binding.LeaseSource == "auto_bounded" && !settings.IdleKeepAlive.Enabled {
+		if isAutomaticKeepAlive(binding) && !autoAllowed {
 			return false, 0
 		}
 		return true, record.TargetCount
 	}
-	if !settings.IdleKeepAlive.Enabled {
+	if !autoAllowed {
 		return false, 0
 	}
 	_, targetCount, _, _ := boundedAutoKeepAlivePolicy(settings)
@@ -1586,7 +1604,7 @@ func (s *NativeService) observeRealStep(ctx context.Context, record *sessionKeep
 	lastRequestAt := parseSortableOrRFC3339(record.LastRequestAt)
 	leaseBinding, hasBinding := parseKeepAliveLeaseBinding(record.BindingJSON)
 	pendingAt := parseSortableOrRFC3339(leaseBinding.PendingUserTurnAt)
-	pendingCycleReady := hasBinding && (leaseBinding.LeaseSource == "auto_bounded" || leaseBinding.LeaseSource == "pinned_auto" || leaseBinding.Pinned) && strings.TrimSpace(record.LeaseID) == "" &&
+	pendingCycleReady := hasBinding && (isAutomaticKeepAlive(leaseBinding) || leaseBinding.Pinned) && strings.TrimSpace(record.LeaseID) == "" &&
 		!pendingAt.IsZero() && !step.At.Before(pendingAt) &&
 		(step.TurnID == "" || leaseBinding.AnchorTurnID == "" || step.TurnID != leaseBinding.AnchorTurnID)
 	if !step.At.After(lastRequestAt) || (!pendingCycleReady && !step.At.After(anchorAt)) {
@@ -1710,13 +1728,17 @@ func (s *NativeService) isIdleKeepAliveProtectingWithPrefetch(ctx context.Contex
 		return false
 	}
 	s.observeRealStep(ctx, &record, step)
-	leaseBinding, hasBinding := parseKeepAliveLeaseBinding(record.BindingJSON)
+	leaseBinding, _ := parseKeepAliveLeaseBinding(record.BindingJSON)
+	enabled, limit = effectiveIdleConfig(settings, record)
+	if !enabled {
+		return false
+	}
 	if record.Mode == IdleModeDefault {
 		minCtx, _, _, maxSessions := boundedAutoKeepAlivePolicy(settings)
-		if sessionContextTokens(snapshot.session, step) < minCtx || record.StoppedReason != "" {
+		if (!leaseBinding.Pinned && sessionContextTokens(snapshot.session, step) < minCtx) || record.StoppedReason != "" {
 			return false
 		}
-		if hasBinding && leaseBinding.LeaseSource == "auto_bounded" && leaseBinding.AnchorTurnID != "" &&
+		if isAutomaticKeepAlive(leaseBinding) && leaseBinding.AnchorTurnID != "" &&
 			(step.TurnID == "" || step.TurnID == leaseBinding.AnchorTurnID) {
 			return false
 		}
@@ -1728,6 +1750,9 @@ func (s *NativeService) isIdleKeepAliveProtectingWithPrefetch(ctx context.Contex
 		}
 		if activeAutoCount >= maxSessions {
 			return false
+		}
+		if leaseBinding.Pinned {
+			limit = keepAliveCountForDuration(pinnedKeepAliveMinutes(leaseBinding))
 		}
 	}
 	policy := s.resolveSessionPolicy(ctx, snapshot, step, store, now)
@@ -1816,7 +1841,7 @@ func (s *NativeService) authorizeSingleAutoKeepAliveLease(
 	if record.Mode != IdleModeDefault || strings.TrimSpace(record.LeaseID) != "" || strings.TrimSpace(record.StoppedReason) != "" {
 		return record, false
 	}
-	if hasPrevBinding && (prevBinding.LeaseSource == "auto_bounded" || prevBinding.LeaseSource == "pinned_auto") && prevBinding.AnchorTurnID != "" {
+	if hasPrevBinding && isAutomaticKeepAlive(prevBinding) && prevBinding.AnchorTurnID != "" {
 		if step.TurnID == "" || step.TurnID == prevBinding.AnchorTurnID {
 			return record, false
 		}
@@ -1824,10 +1849,7 @@ func (s *NativeService) authorizeSingleAutoKeepAliveLease(
 	minCtx, targetCount, maxDuration, maxSessions := boundedAutoKeepAlivePolicy(settings)
 	leaseSource := "auto_bounded"
 	if isPinned {
-		pinnedMins := clampPinnedDurationMinutes(prevBinding.PinnedDurationMinutes)
-		if prevBinding.PinnedDurationMinutes <= 0 {
-			pinnedMins = 120
-		}
+		pinnedMins := pinnedKeepAliveMinutes(prevBinding)
 		targetCount = keepAliveCountForDuration(pinnedMins)
 		maxDuration = time.Duration(pinnedMins) * time.Minute
 		leaseSource = "pinned_auto"
@@ -2022,7 +2044,7 @@ func (s *NativeService) authorizeBoundedAutoKeepAliveLeasesWithPrefetch(ctx cont
 		if record.Mode != IdleModeDefault || strings.TrimSpace(record.LeaseID) != "" || strings.TrimSpace(record.StoppedReason) != "" {
 			continue
 		}
-		if hasPrevBinding && (prevBinding.LeaseSource == "auto_bounded" || prevBinding.LeaseSource == "pinned_auto") && prevBinding.AnchorTurnID != "" {
+		if hasPrevBinding && isAutomaticKeepAlive(prevBinding) && prevBinding.AnchorTurnID != "" {
 			if step.TurnID == "" || step.TurnID == prevBinding.AnchorTurnID {
 				continue
 			}
@@ -2231,7 +2253,9 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 		return now.Add(automationScanInterval)
 	}
 	s.automationMu.Lock()
-	if s.isSafe() || s.isAutomationPausedForSwitch() || s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode) {
+	freshSettings, settingsErr := s.automationSettings(ctx)
+	stillEnabled, _ := effectiveIdleConfig(freshSettings, record)
+	if settingsErr != nil || !stillEnabled || s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(freshSettings, id) || s.hasUnresolvedAutomationIntent(ctx, id, record.LeaseID, record.Mode) {
 		s.automationMu.Unlock()
 		releaseConsume()
 		leaveCommit()
@@ -2363,6 +2387,14 @@ func (s *NativeService) sendIdleKeepAlive(job idleKeepAliveJob, leaveCommit, rel
 		len(loaded.turns) == 0 || loaded.turns[len(loaded.turns)-1].TurnID != job.preLastTurnID || s.isAutomationPausedForSwitch() {
 		cancel()
 		s.finishIdleKeepAlive(job, "", "cancelled", "发送前无法确认会话仍处于原空闲回合，稍后重试", "", false, true)
+		return
+	}
+	settings, err = s.automationSettings(ctx)
+	record, recordErr = s.loadSessionKeepAlive(ctx, job.sessionID)
+	enabled, _ = effectiveIdleConfig(settings, record)
+	if err != nil || recordErr != nil || !enabled || record.LeaseID != job.leaseID || s.isSessionRecoveryOwned(settings, job.sessionID) {
+		cancel()
+		s.finishIdleKeepAlive(job, "", "cancelled", "发送前会话或设置发生变化", "", false, true)
 		return
 	}
 	body := map[string]any{"content": []any{map[string]string{"type": "text", "text": job.message}}}
@@ -3249,7 +3281,7 @@ func (s *NativeService) setSessionKeepAlive(ctx context.Context, input map[strin
 	if id == "" {
 		return SessionKeepAliveView{}, errors.New("缺少会话 ID")
 	}
-	if mode != IdleModeDefault && mode != IdleModeOff && mode != IdleModeCount {
+	if mode != IdleModeDefault && mode != IdleModeOff && mode != IdleModeCount && mode != "pin" {
 		return SessionKeepAliveView{}, errors.New("保活模式无效")
 	}
 	now := time.Now().UTC()
@@ -3258,47 +3290,26 @@ func (s *NativeService) setSessionKeepAlive(ctx context.Context, input map[strin
 
 	var leaseID string
 	var untilAt string
-	var bindingJSON string
+	var newLeaseBinding keepAliveLeaseBinding
 	var admissionReason string
 	var admissionDetail string
-
-	s.idleStateMu.Lock()
-	existingRec, _ := s.loadSessionKeepAlive(ctx, id)
-	s.idleStateMu.Unlock()
-	existingBinding, _ := parseKeepAliveLeaseBinding(existingRec.BindingJSON)
-	nextPinned := existingBinding.Pinned
-	nextPinnedDuration := existingBinding.PinnedDurationMinutes
-	if rawPinned, hasPinned := input["pinned"].(bool); hasPinned {
-		nextPinned = rawPinned
-	}
-	if pinnedMins := intInput(input, "pinnedDurationMinutes", 0); pinnedMins > 0 {
-		nextPinnedDuration = clampPinnedDurationMinutes(pinnedMins)
-	} else if nextPinned && nextPinnedDuration <= 0 {
-		if durMins := intInput(input, "durationMinutes", 0); durMins > 0 {
-			nextPinnedDuration = clampPinnedDurationMinutes(durMins)
-		} else {
-			nextPinnedDuration = 120
-		}
-	}
-	if !nextPinned {
-		nextPinnedDuration = 0
-	}
-
 	var derivedCount int
+	var durationMinutes int
+	pin, hasPin := input["pinned"].(bool)
+	if mode == "pin" && !hasPin {
+		return SessionKeepAliveView{}, errors.New("缺少常驻标记")
+	}
+
 	if mode == IdleModeCount {
 		targetCount := intInput(input, "targetCount", 0)
-		durMins := intInput(input, "durationMinutes", 0)
-		if targetCount == 0 && durMins > 0 {
-			if durMins > 480 {
-				return SessionKeepAliveView{}, errors.New("手动保活持续时长不能超过 8 小时（480 分钟）")
-			}
-			targetCount = keepAliveCountForDuration(durMins)
-			derivedCount = targetCount
+		durationMinutes = intInput(input, "durationMinutes", 0)
+		if _, supplied := input["durationMinutes"]; supplied && (durationMinutes <= 0 || durationMinutes > 480) {
+			return SessionKeepAliveView{}, errors.New("手动保活持续时长须为 1–480 分钟")
 		}
-		if targetCount == 0 {
-			targetCount = existingRec.TargetCount
+		if targetCount == 0 && durationMinutes > 0 {
+			derivedCount = keepAliveCountForDuration(durationMinutes)
 		}
-		if targetCount < idleKeepAliveMinCount || targetCount > idleKeepAliveMaxCount {
+		if targetCount != 0 && (targetCount < idleKeepAliveMinCount || targetCount > idleKeepAliveMaxCount) {
 			return SessionKeepAliveView{}, errors.New("单会话保活次数须为 1–20 次")
 		}
 		untilTime := now.Add(2 * time.Hour)
@@ -3311,15 +3322,11 @@ func (s *NativeService) setSessionKeepAlive(ctx context.Context, input map[strin
 				return SessionKeepAliveView{}, errors.New("手动保活截止时间无效或已过期")
 			}
 			untilTime = parsed.UTC()
-		} else if _, hasDur := input["durationMinutes"]; hasDur {
-			mins := durMins
-			if mins <= 0 {
-				return SessionKeepAliveView{}, errors.New("手动保活持续时长无效")
-			}
-			if mins > 480 {
-				return SessionKeepAliveView{}, errors.New("手动保活持续时长不能超过 8 小时（480 分钟）")
-			}
-			untilTime = now.Add(time.Duration(mins) * time.Minute)
+		} else if durationMinutes > 0 {
+			untilTime = now.Add(time.Duration(durationMinutes) * time.Minute)
+		}
+		if untilTime.Sub(now) > 8*time.Hour {
+			return SessionKeepAliveView{}, errors.New("手动保活持续时长不能超过 8 小时（480 分钟）")
 		}
 		untilAt = storage.SortableTime(untilTime)
 
@@ -3370,25 +3377,44 @@ func (s *NativeService) setSessionKeepAlive(ctx context.Context, input map[strin
 		if admissionReason == "" {
 			leaseID = "lease_" + security.Random()[:16]
 			maxCtx := resolveEffectiveModelContextLimit(snapshot.session, s.cachedOfficialConfig(ctx, now), policy.Model, keepAliveLeaseBinding{})
-			encodedBinding, _ := json.Marshal(keepAliveLeaseBinding{
-				Principal:             liveBinding,
-				LeaseSource:           "manual",
-				ModelID:               policy.Model,
-				MaxContextTokens:      maxCtx,
-				AllowWallet:           allowWallet,
-				CreatedAt:             storage.SortableTime(now),
-				AnchorTurnID:          anchorTurnID,
-				Pinned:                nextPinned,
-				PinnedDurationMinutes: nextPinnedDuration,
-			})
-			bindingJSON = string(encodedBinding)
+			newLeaseBinding = keepAliveLeaseBinding{
+				Principal:        liveBinding,
+				LeaseSource:      "manual",
+				ModelID:          policy.Model,
+				MaxContextTokens: maxCtx,
+				AllowWallet:      allowWallet,
+				CreatedAt:        storage.SortableTime(now),
+				AnchorTurnID:     anchorTurnID,
+			}
 		}
 	}
 
 	s.idleStateMu.Lock()
 	record, err := s.loadSessionKeepAlive(ctx, id)
 	if err == nil {
-		if mode == IdleModeCount {
+		binding, _ := parseKeepAliveLeaseBinding(record.BindingJSON)
+		pinned, pinnedDuration := binding.Pinned, binding.PinnedDurationMinutes
+		if hasPin {
+			pinned = pin
+		}
+		if mins := intInput(input, "pinnedDurationMinutes", 0); mins > 0 {
+			pinnedDuration = clampPinnedDurationMinutes(mins)
+		} else if pinned && pinnedDuration <= 0 {
+			pinnedDuration = pinnedKeepAliveMinutes(keepAliveLeaseBinding{PinnedDurationMinutes: durationMinutes})
+		}
+		if !pinned {
+			pinnedDuration = 0
+		}
+		switch mode {
+		case "pin":
+			if pinned && !binding.Pinned && record.Mode == IdleModeOff {
+				record.Mode = IdleModeDefault
+			}
+			if !pinned && binding.LeaseSource == "pinned_auto" {
+				record.Mode = IdleModeDefault
+				record.LeaseID, record.UntilAt = "", ""
+			}
+		case IdleModeCount:
 			if derivedCount > 0 {
 				record.TargetCount = derivedCount
 			} else {
@@ -3404,15 +3430,11 @@ func (s *NativeService) setSessionKeepAlive(ctx context.Context, input map[strin
 				record.UntilAt = ""
 				record.StoppedReason = admissionReason
 				record.StoppedDetail = admissionDetail
-				if nextPinned {
-					if enc, encErr := json.Marshal(keepAliveLeaseBinding{Pinned: true, PinnedDurationMinutes: nextPinnedDuration}); encErr == nil {
-						record.BindingJSON = string(enc)
-					}
-				}
+				binding = keepAliveLeaseBinding{}
 			} else {
 				record.LeaseID = leaseID
 				record.UntilAt = untilAt
-				record.BindingJSON = bindingJSON
+				binding = newLeaseBinding
 				record.UsedCount = 0
 				record.Misses = 0
 				record.SpentTokens = 0
@@ -3423,20 +3445,20 @@ func (s *NativeService) setSessionKeepAlive(ctx context.Context, input map[strin
 				record.StoppedReason = ""
 				record.StoppedDetail = ""
 			}
-		} else {
+		default:
 			record.Mode = mode
 			record.LeaseID = ""
 			record.UntilAt = ""
-			if nextPinned {
-				if enc, encErr := json.Marshal(keepAliveLeaseBinding{Pinned: true, PinnedDurationMinutes: nextPinnedDuration}); encErr == nil {
-					record.BindingJSON = string(enc)
-				}
-			} else {
-				record.BindingJSON = ""
-			}
+			binding = keepAliveLeaseBinding{}
 			if mode == IdleModeOff || record.StoppedReason == "legacy_until_removed" {
 				record.StoppedReason, record.StoppedDetail = "", ""
 			}
+		}
+		binding.Pinned, binding.PinnedDurationMinutes = pinned, pinnedDuration
+		record.BindingJSON = ""
+		if binding != (keepAliveLeaseBinding{}) {
+			encoded, _ := json.Marshal(binding)
+			record.BindingJSON = string(encoded)
 		}
 		err = s.saveSessionKeepAlive(ctx, record, now)
 	}

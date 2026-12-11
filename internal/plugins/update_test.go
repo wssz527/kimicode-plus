@@ -384,7 +384,7 @@ func TestOfficialPluginUpdateConsentAndMinCoreGates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	if st.Items["kimicode-plus.kct"].CanApply || !strings.Contains(st.Items["kimicode-plus.kct"].CannotApplyReason, "0.2.8") {
+	if item := st.Items["kimicode-plus.kct"]; item.CanApply || !item.RequiresCoreUpdate || !item.HostCompatible || !strings.Contains(item.CannotApplyReason, "0.2.8") {
 		t.Fatalf("expected minCoreVersion block, got %+v", st.Items["kimicode-plus.kct"])
 	}
 	oldCoreMgr.Close()
@@ -424,7 +424,7 @@ func TestOfficialPluginUpdateConsentAndMinCoreGates(t *testing.T) {
 	if _, err := mgr.ApplyUpdate(ctx, "kimicode-plus.kct", UpdateRequest{ExpectedVersion: "1.1.0"}); err == nil || !strings.Contains(err.Error(), "PLUGIN_UPDATE_CONSENT_REQUIRED") {
 		t.Fatalf("expected consent error without confirmation, got %v", err)
 	}
-	updated, err := mgr.ApplyUpdate(ctx, "kimicode-plus.kct", UpdateRequest{ExpectedVersion: "1.1.0", ConfirmCapabilities: true})
+	updated, err := mgr.ApplyUpdate(ctx, "kimicode-plus.kct", UpdateRequest{ExpectedVersion: "1.1.0", InstalledOnly: true, ConfirmCapabilities: true})
 	if err != nil {
 		t.Fatalf("confirmed apply failed: %v", err)
 	}

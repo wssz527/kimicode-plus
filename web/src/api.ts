@@ -318,6 +318,7 @@ export interface PluginUpdateItem {
   publishedAt?: string;
   releaseNotes?: string;
   minCoreVersion?: string;
+  requiresCoreUpdate?: boolean;
   hostCompatible: boolean;
   installed?: boolean;
   installAvailable?: boolean;
@@ -340,6 +341,7 @@ export interface PluginUpdateStatus {
 
 export interface PluginUpdateRequest {
   expectedVersion?: string;
+  installedOnly?: boolean;
   confirmCapabilities?: boolean;
   confirmPrivileged?: boolean;
 }

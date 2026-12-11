@@ -204,7 +204,7 @@ export function createSessionLeaseCard(ctx, doc, controller, options = {}) {
     const view = state.view;
     const hours = clampLeaseHours(state.hoursDraft);
     const hasSession = Boolean(state.id);
-    const isRunning = Boolean(view?.effectiveEnabled && view?.state !== "stopped");
+    const isRunning = Boolean(view?.inFlight || (view?.leaseId && view.effectiveEnabled && view.state !== "stopped"));
     const isPinned = Boolean(view?.pinned);
     const stopAlert = friendlyStopAlert(view?.stoppedReason, view?.stoppedDetail);
 

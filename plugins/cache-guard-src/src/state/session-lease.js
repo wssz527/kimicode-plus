@@ -204,7 +204,6 @@ export function createSessionLeaseController(ctx, lifecycle) {
       targetCount: hoursToCount(hours),
       durationMinutes: mins,
       allowWallet: Boolean(state.allowWalletDraft),
-      pinned,
       pinnedDurationMinutes: pinned ? mins : undefined,
     }, pinned ? `已开启常驻保活（本轮 ${hours} 小时）` : `已开启单次保活 ${hours} 小时`);
   }
@@ -220,35 +219,19 @@ export function createSessionLeaseController(ctx, lifecycle) {
       targetCount: hoursToCount(nextHours),
       durationMinutes: mins,
       allowWallet: Boolean(state.allowWalletDraft),
-      pinned,
       pinnedDurationMinutes: pinned ? mins : undefined,
     }, nextHours >= MAX_LEASE_HOURS ? "已延长至最长上限 8 小时" : `已延长至 ${nextHours} 小时`);
   }
 
   function stop() {
-    const pinned = Boolean(state.view?.pinned);
-    const mins = clampLeaseHours(state.hoursDraft) * 60;
-    return applyMode("off", {
-      pinned,
-      pinnedDurationMinutes: pinned ? mins : undefined,
-    }, "已停止当前保活");
+    return applyMode("off", undefined, "已停止当前保活");
   }
 
   function togglePin() {
     const nextPinned = !Boolean(state.view?.pinned);
     const hours = clampLeaseHours(state.hoursDraft);
     const mins = hours * 60;
-    const isRunning = Boolean(state.view?.mode === "count" && state.view?.effectiveEnabled && state.view?.state !== "stopped");
-    if (isRunning) {
-      return applyMode("count", {
-        targetCount: hoursToCount(hours),
-        durationMinutes: mins,
-        allowWallet: Boolean(state.allowWalletDraft),
-        pinned: nextPinned,
-        pinnedDurationMinutes: nextPinned ? mins : undefined,
-      }, nextPinned ? "已标记为常驻会话" : "已取消常驻标记");
-    }
-    return applyMode("default", {
+    return applyMode("pin", {
       pinned: nextPinned,
       pinnedDurationMinutes: nextPinned ? mins : undefined,
     }, nextPinned ? "已标记为常驻会话，离开后将自动续保" : "已取消常驻标记");
@@ -264,7 +247,7 @@ export function createSessionLeaseController(ctx, lifecycle) {
     state.unpinningId = id;
     emit();
     try {
-      await service.setMode(id, "off", { pinned: false });
+      await service.setMode(id, "pin", { pinned: false });
       state.pinnedItems = state.pinnedItems.filter(item => item.sessionId !== id);
       void loadPinnedList();
     } catch (cause) {

@@ -1,8 +1,8 @@
 {
   "id": "kimicode-plus.cache-guard",
   "name": "缓存保活与续跑",
-  "version": "1.0.5",
-  "minCoreVersion": "0.2.26",
+  "version": "1.0.6",
+  "minCoreVersion": "0.2.27",
   "apiVersion": 2,
   "description": "在右侧面板用 1–8 小时滚轮开启单次或常驻缓存保活，支持临期趁热压缩，遇限流暂停时额度刷新优先续跑原任务。",
   "author": "KimiCode+",

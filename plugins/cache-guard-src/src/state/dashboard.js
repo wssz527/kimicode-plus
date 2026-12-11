@@ -88,7 +88,7 @@ export function createDashboard(ctx, element, options = {}) {
     state.unpinningId = id;
     queueDraw("policy");
     try {
-      await coreRequest(ctx, "keepalive.session.set", { id, mode: "off", pinned: false }, writes.signal);
+      await coreRequest(ctx, "keepalive.session.set", { id, mode: "pin", pinned: false }, writes.signal);
       if (lifecycle.closed) return;
       state.settingsPinnedItems = state.settingsPinnedItems.filter(item => item.sessionId !== id);
       state.notice = "已取消常驻标记。";

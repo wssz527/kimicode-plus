@@ -311,10 +311,10 @@ async function openA(h: ReturnType<typeof harness>) {
   return panel(h.doc);
 }
 
-test("release uses a self-contained entry and keeps the 1.0.5 right-panel manifest contract for core 0.2.26", () => {
+test("release uses a self-contained entry and keeps the 1.0.6 right-panel manifest contract for core 0.2.27", () => {
   const manifest = JSON.parse(readFileSync(new URL("plugin.json", release), "utf8"));
-  assert.equal(manifest.version, "1.0.5");
-  assert.equal(manifest.minCoreVersion, "0.2.26");
+  assert.equal(manifest.version, "1.0.6");
+  assert.equal(manifest.minCoreVersion, "0.2.27");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:entry", "ui:right-panel", "ui:settings", "metrics:read", "automation:manage", "recovery:manage", "commands"]);
   assert.deepEqual(manifest.contributes.entries, [{ id: "cache-guard-panel", title: "缓存保活", slot: "right-panel", icon: "database" }]);
@@ -440,11 +440,11 @@ test("single-column hour wheel presets, start/extend/stop, pin/unpin, and pinned
           return session("S-OTHER", { mode: "off", pinned: false });
         }
         return session(String(params?.id || "A"), {
-          mode: String(params?.mode || "default"),
-          effectiveEnabled: params?.mode === "count",
-          state: params?.mode === "count" ? "keeping_alive" : "disabled",
+          mode: params?.mode === "pin" ? "count" : String(params?.mode || "default"),
+          effectiveEnabled: params?.mode === "count" || params?.mode === "pin",
+          state: params?.mode === "count" || params?.mode === "pin" ? "keeping_alive" : "disabled",
           targetCount: Number(params?.targetCount || 0),
-          leaseId: params?.mode === "count" ? "lease_new_1" : "",
+          leaseId: params?.mode === "count" || params?.mode === "pin" ? "lease_new_1" : "",
           pinned: Boolean(params?.pinned),
           pinnedDurationMinutes: Number(params?.pinnedDurationMinutes || 0),
           untilAt: params?.mode === "count" ? new Date(Date.now() + Number(params?.durationMinutes || 120) * 60_000).toISOString() : "",
@@ -471,7 +471,6 @@ test("single-column hour wheel presets, start/extend/stop, pin/unpin, and pinned
     targetCount: 10,
     durationMinutes: 240,
     allowWallet: false,
-    pinned: false,
   });
 
   // Running state exposes 延长 1 小时 & 停止保活
@@ -484,8 +483,9 @@ test("single-column hour wheel presets, start/extend/stop, pin/unpin, and pinned
   // Pin current session
   one(view, '[data-ekdp-cg-pin="true"]').click();
   await until(() => h.requests("keepalive.session.set").length === 3);
-  assert.equal(h.requests("keepalive.session.set")[2]?.params?.pinned, true);
-  assert.equal(h.requests("keepalive.session.set")[2]?.params?.pinnedDurationMinutes, 300);
+  assert.deepEqual(h.requests("keepalive.session.set")[2]?.params, {
+    id: "A", mode: "pin", pinned: true, pinnedDurationMinutes: 300,
+  });
 
   // Unpin other session from pinned list
   const unpinBtns = view.querySelectorAll(".ekdp-cg-pinned-item button");
@@ -758,4 +758,20 @@ test("live keepalive.session confirmation unlocks follow-up save before slow RPC
   firstRpc.resolve(session("A", { mode: "count", targetCount: 5, leaseId: "lease_new" }));
   await sleep(10);
   assert.equal(h.requests("keepalive.session.set")[1]?.params?.mode, "off");
+});
+
+
+test("an enabled default view without a lease offers single keepalive", async t => {
+  const h = harness(t, {
+    handle(action, params) {
+      if (action === "keepalive.session.get") {
+        return session(String(params?.id || "A"), { mode: "default", pinned: false, effectiveEnabled: true, globalEnabled: true, state: "active", leaseId: "" });
+      }
+      return defaultValue(action, params);
+    },
+  });
+  const view = await openA(h);
+  assert.match(text(one(view, '[data-ekdp-cg-start="true"]')), /单次保活/);
+  assert.equal(one(view, '[data-ekdp-cg-start="true"]').parentElement!.hidden, false);
+  assert.equal(one(view, '[data-ekdp-cg-stop="true"]').parentElement!.hidden, true);
 });

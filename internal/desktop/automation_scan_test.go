@@ -2,10 +2,14 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"enhancedkimi/internal/storage"
 )
 
 func TestAutomationQuietScanAndEventWake(t *testing.T) {
@@ -283,35 +287,65 @@ func TestKeepAliveDurationDerivationPinnedListAndRecoveryPriority(t *testing.T) 
 		t.Fatalf("keepAliveCountForDuration(480) = %d, want 20", got)
 	}
 
-	now := time.Now().UTC().Truncate(time.Second)
+	now := time.Now().UTC()
 	limit := int64(1000)
-	s1 := nativeTestSession("s1", 800, &limit)
-	s1["updated_at"] = now.Add(-26 * time.Minute).Format(time.RFC3339)
-	sCold := nativeTestSession("s-cold", 800, &limit)
-	sCold["updated_at"] = now.Add(-35 * time.Minute).Format(time.RFC3339)
+	home := t.TempDir()
+	const subscription = "kimi-code/kimi-for-coding"
+	const other = "synthetic/test"
+	models := map[string]string{"s1": subscription, "s-cold": subscription, "s-other": other, "s-unverified": subscription}
+	ages := map[string]time.Duration{"s1": 26 * time.Minute, "s-cold": 35 * time.Minute, "s-other": 26 * time.Minute, "s-unverified": 26 * time.Minute}
+	var sessions []any
+	sessionsByID := map[string]map[string]any{}
+	for id, model := range models {
+		session := nativeTestSession(id, 800, &limit)
+		session["agent_config"] = map[string]any{"model": model}
+		session["updated_at"] = now.Add(-26 * time.Minute).Format(time.RFC3339Nano)
+		sessions = append(sessions, session)
+		sessionsByID[id] = session
+		if id != "s-unverified" {
+			keepAliveFixture{home: home, mainAge: ages[id], lastCacheRead: 500}.writeSession(t, id, model)
+		}
+	}
 
 	var compactions []string
-	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/sessions":
-			writeNativeTestEnvelope(w, map[string]any{"items": []any{s1, sCold}})
-		case "/api/v1/sessions/s1":
-			writeNativeTestEnvelope(w, s1)
-		case "/api/v1/sessions/s-cold":
-			writeNativeTestEnvelope(w, sCold)
-		case "/api/v1/sessions/s1:compact":
-			compactions = append(compactions, "s1")
+	service, db := newAutomationTestServiceWithHome(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/sessions":
+			writeNativeTestEnvelope(w, map[string]any{"items": sessions})
+		case r.URL.Path == "/api/v1/config":
+			writeNativeTestEnvelope(w, map[string]any{"providers": map[string]any{defaultManagedProviderID: map[string]any{}}})
+		case r.URL.Path == "/api/v1/oauth/userinfo":
+			writeNativeTestEnvelope(w, map[string]any{"userId": "subscriber"})
+		case strings.HasSuffix(r.URL.Path, "/turns"):
+			writeNativeTestEnvelope(w, map[string]any{"turns": []NativeTurn{{TurnID: "turn-user-1", Status: "completed"}}})
+		case strings.HasSuffix(r.URL.Path, ":compact"):
+			compactions = append(compactions, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), ":compact"))
 			writeNativeTestEnvelope(w, map[string]any{"ok": true})
-		case "/api/v1/sessions/s-cold:compact":
-			compactions = append(compactions, "s-cold")
-			writeNativeTestEnvelope(w, map[string]any{"ok": true})
+		case sessionsByID[strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/")] != nil:
+			writeNativeTestEnvelope(w, sessionsByID[strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/")])
 		default:
 			writeNativeTestEnvelope(w, map[string]any{"items": []any{}})
 		}
-	}))
+	}), home)
 	service.cancel()
 	service.wg.Wait()
 	ctx := context.Background()
+	binding, ok, err := service.resolveLivePrincipalBinding(ctx)
+	if err != nil || !ok {
+		t.Fatalf("test account not verified: %+v, %v, %v", binding, ok, err)
+	}
+	setBindingTime := func(at time.Time) {
+		t.Helper()
+		state := persistedBindingScopeState{BindingEpoch: binding.BindingEpoch, Principal: binding, UpdatedAt: storage.SortableTime(at)}
+		data, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE native_state SET data=? WHERE key=?`, string(data), bindingScopeStateKey(binding.ConfigScopeID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setBindingTime(now.Add(-time.Hour))
 
 	// Duration-derived count + pinning works without explicit targetCount.
 	view, err := service.setSessionKeepAlive(ctx, map[string]any{
@@ -366,7 +400,12 @@ func TestKeepAliveDurationDerivationPinnedListAndRecoveryPriority(t *testing.T) 
 		WarmOnly:         true,
 		PinnedOnly:       true,
 	}
-	// When s1 is recovery-owned, warm-only compaction must skip it too.
+	for _, id := range []string{"s-other", "s-unverified"} {
+		if _, err := service.setSessionKeepAlive(ctx, map[string]any{"id": id, "mode": "pin", "pinned": true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A recovery wait owns the warm session.
 	settings.Recovery.Entries = []RecoveryEntry{{ID: "session:s1", Status: "WAITING"}}
 	if err := service.storeAutomationSettings(ctx, settings); err != nil {
 		t.Fatal(err)
@@ -379,10 +418,26 @@ func TestKeepAliveDurationDerivationPinnedListAndRecoveryPriority(t *testing.T) 
 		t.Fatalf("recovery-owned s1 and cold s-cold must not compact, got %v", compactions)
 	}
 
-	// Clearing recovery ownership lets warm pinned s1 (26m < 30m) compact while cold s-cold (35m >= 30m) stays skipped.
-	settings.Recovery.Entries = nil
+	// A healthy watch remains compatible with compaction, but a request from before the current account binding cannot warm it.
+	settings.Recovery.Entries = []RecoveryEntry{{ID: "session:s1", Status: "WATCHING"}}
 	if err := service.storeAutomationSettings(ctx, settings); err != nil {
 		t.Fatal(err)
+	}
+	setBindingTime(now.Add(-24 * time.Minute))
+	schedule = automationScanSchedule{}
+	if err := service.automationScheduledTick(ctx, now, &schedule); err != nil {
+		t.Fatal(err)
+	}
+	if len(compactions) != 0 {
+		t.Fatalf("pre-binding requests must not warm the current account: %v", compactions)
+	}
+	setBindingTime(now.Add(-time.Hour))
+	schedule = automationScanSchedule{}
+	if err := service.automationScheduledTick(ctx, now.Add(-9*time.Minute), &schedule); err != nil {
+		t.Fatal(err)
+	}
+	if len(compactions) != 0 {
+		t.Fatalf("a stale scheduling tick must not dispatch a cold compaction: %v", compactions)
 	}
 	schedule = automationScanSchedule{}
 	if err := service.automationScheduledTick(ctx, now, &schedule); err != nil {

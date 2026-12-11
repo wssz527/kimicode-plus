@@ -83,6 +83,7 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 		{"kimicode-plus.planner", "1.0.12", "137e5a893a2b5fadc747d26350bc97b0eae302d71e3ff754c85c99717d5005cf"},
 		{"kimicode-plus.relay", "1.0.4", "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1"},
 		{"kimicode-plus.accounts", "1.1.3", "b60491a4ff115118aa8d61a0904f007d19b98137fad23442abbe4317497bcd0d"},
+		{"kimicode-plus.cache-guard", "1.0.5", "dd4d0dca7aeee97bd45f78f2de640bf24185aaa9a40bc61a7251c57e44f07ee2"},
 		{"kimicode-plus.cache-guard", "1.0.4", "790bda70de4a8332d05227b6636ead35ae8d0753a8dcc67989441bd50637bc36"},
 	} {
 		if got := sets[tt.id][tt.version]; !slices.Contains(got, tt.digest) {

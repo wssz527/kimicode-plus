@@ -139,7 +139,8 @@ export function isPolicyEvent(event) {
 
 export function matchesKeepAliveLeaseView(liveView, rpcView, payload = {}) {
   if (!liveView || !rpcView || typeof liveView !== "object" || typeof rpcView !== "object") return false;
-  if (liveView.mode !== payload.mode || liveView.mode !== rpcView.mode) return false;
+  if (payload.mode !== "pin" && liveView.mode !== payload.mode) return false;
+  if (liveView.mode !== rpcView.mode) return false;
   if (payload.pinned !== undefined && Boolean(liveView.pinned) !== Boolean(payload.pinned)) return false;
   if (payload.mode === "count") {
     if (liveView.targetCount !== rpcView.targetCount) return false;
@@ -154,8 +155,9 @@ export function matchesKeepAliveLeaseView(liveView, rpcView, payload = {}) {
 
 export function matchesPendingKeepAliveConfirm(request, view) {
   if (!request || !view || typeof view !== "object") return false;
-  if (view.mode !== request.mode) return false;
   if (request.pinned !== undefined && Boolean(view.pinned) !== Boolean(request.pinned)) return false;
+  if (request.mode === "pin") return true;
+  if (view.mode !== request.mode) return false;
   if (request.mode !== "count") {
     return !view.leaseId;
   }

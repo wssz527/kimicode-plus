@@ -519,7 +519,7 @@ const NATIVE_RENDERER_STYLES = `
     .ch-tail .upd-pill .upd-pill-icon-wrap{display:inline-flex;flex:none;align-items:center;justify-content:center}
     .ch-tail .upd-pill .upd-pill-icon{flex:none;color:currentColor}
     .ch-tail .upd-pill .upd-pill-text{font-variant-numeric:tabular-nums}
-    .ekd-upd-pop{position:fixed;z-index:var(--ekdp-z-widget,9300);box-sizing:border-box;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
+    .ekd-upd-pop{position:fixed;z-index:var(--ekdp-z-widget,9300);box-sizing:border-box;max-height:calc(100vh - 24px);overflow-y:auto;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
     .ekd-upd-head{display:flex;align-items:flex-start;gap:10px}
     .ekd-upd-heading{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
     .ekd-upd-title{font-size:13.5px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
@@ -545,7 +545,7 @@ const NATIVE_RENDERER_STYLES = `
     .ekd-upd-p:last-child{margin-bottom:0}
     .ekd-upd-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--color-line,rgba(128,128,128,.2))}
     .ekd-upd-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-    .ekd-upd-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto}
+    .ekd-upd-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;max-width:100%;margin-left:auto}
     .ekd-upd-secondary{height:30px;padding:0 10px;border:1px solid var(--color-line,rgba(128,128,128,.28));border-radius:8px;background:transparent;color:var(--color-text,light-dark(#1a1c20,#eee));font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
     .ekd-upd-secondary:hover{background:var(--color-hover,rgba(128,128,128,.12))}
     .ekd-upd-primary{height:30px;padding:0 12px;border:0;border-radius:8px;background:var(--color-accent,#2563eb);color:var(--color-text-on-accent,#fff);font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
@@ -557,6 +557,8 @@ const NATIVE_RENDERER_STYLES = `
     .ekd-upd-plugin-box:first-child{padding-top:0;border-top:0}
     .ekd-upd-plugin-list{display:flex;flex-direction:column;gap:6px;max-height:200px;overflow-y:auto}
     .ekd-upd-plugin-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--color-line,rgba(128,128,128,.2));border-radius:8px;background:var(--color-hover,rgba(128,128,128,.06))}
+    .ekd-upd-plugin-permissions{font-size:11px;overflow-wrap:anywhere}
+    .ekd-upd-plugin-risk{display:flex;align-items:flex-start;gap:6px;font-size:11.5px}
     .ekd-upd-plugin-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
     .ekd-upd-plugin-name{font-size:12px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .ekd-upd-plugin-ver{font-size:11px;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93));font-variant-numeric:tabular-nums}
@@ -1903,9 +1905,7 @@ function createSlotEngine(deps) {
   }
   function pluginUpdateVisible() {
     if (state.pluginUpdateBusy) return true;
-    const applicable = applicablePluginUpdates();
-    if (applicable.length === 0) return false;
-    return !pluginUpdatesDismissed(applicable);
+    return state.pluginUpdates.length > 0 && !pluginUpdatesDismissed(state.pluginUpdates);
   }
   function updatePercent(status) {
     const total = Number(status?.totalBytes) || 0;
@@ -1927,7 +1927,7 @@ function createSlotEngine(deps) {
     if (state.pluginUpdateBusy) return '正在更新插件…';
     const applicable = applicablePluginUpdates();
     if (applicable.length > 0) return `${applicable.length} 个插件可更新`;
-    return '有新版本';
+    return '有插件新版本';
   }
   function updatePillVisible(status) {
     return coreUpdateVisible(status) || pluginUpdateVisible();
@@ -2018,10 +2018,10 @@ function createSlotEngine(deps) {
         if (typeof window.open === 'function') window.open(safe, '_blank', 'noopener,noreferrer');
       });
   }
-  async function runBatchPluginUpdates() {
+  async function runBatchPluginUpdates(confirmPrivileged) {
     if (state.pluginUpdateBusy || state.removed) return;
-    const targets = applicablePluginUpdates();
-    if (targets.length === 0) return;
+    const targets = state.pluginUpdates.filter(item => item.canBatch);
+    if (targets.length === 0 || (!confirmPrivileged && targets.some(item => item.addedPrivileged.length > 0))) return;
     state.pluginUpdateBusy = true;
     state.pluginUpdateError = '';
     const failures = [];
@@ -2032,7 +2032,13 @@ function createSlotEngine(deps) {
       state.pluginUpdateNote = `正在更新「${item.name}」（${i + 1}/${targets.length}）…`;
       syncUpdatePill();
       try {
-        await bridge.coreFetch('POST', `/plugins/${encodeURIComponent(item.id)}/update`, {});
+        const request = {
+          installedOnly: true,
+          expectedVersion: item.latestVersion,
+          confirmCapabilities: true,
+          confirmPrivileged: confirmPrivileged && item.addedPrivileged.length > 0,
+        };
+        await bridge.coreFetch('POST', `/plugins/${encodeURIComponent(item.id)}/update`, request);
         updatedCount += 1;
       } catch (cause) {
         failures.push(`${item.name}：${cause?.message || '更新失败'}`);
@@ -2056,9 +2062,11 @@ function createSlotEngine(deps) {
     const status = state.updateStatus;
     if (!popover) return;
     const hasCore = coreUpdateVisible(status);
-    const pluginsToShow = hasCore ? state.pluginUpdates : applicablePluginUpdates();
-    const hasPlugins = pluginsToShow.length > 0 || state.pluginUpdateBusy || Boolean(state.pluginUpdateError);
-    const pluginSig = pluginsToShow.map(item => `${item.id}:${item.currentVersion}->${item.latestVersion}:${item.canApply ? '1' : '0'}`).join(';');
+    const showPlugins = pluginUpdateVisible();
+    const pluginsToShow = showPlugins ? state.pluginUpdates : [];
+    const hasPlugins = showPlugins || Boolean(state.pluginUpdateError);
+    const targets = pluginsToShow.filter(item => item.canBatch);
+    const pluginSig = JSON.stringify(pluginsToShow);
     const previous = state.updatePainted;
     const shape = [
       hasCore && status ? [status.state, status.error || '', status.note || '', status.cannotApplyReason || '', status.releaseNotes || '', status.releaseUrl || '', status.latestVersion || '', status.canApply ? '1' : '0'].join('|') : 'no-core',
@@ -2196,6 +2204,20 @@ function createSlotEngine(deps) {
           ver.className = 'ekd-upd-plugin-ver';
           ver.textContent = `v${item.currentVersion} → v${item.latestVersion}`;
           copy.append(name, ver);
+          if (item.canApply && (item.needsConsent || item.addedCapabilities.length > 0)) {
+            const capabilities = markSelfManaged(document.createElement('span'));
+            capabilities.className = 'ekd-upd-plugin-permissions';
+            capabilities.textContent = item.addedCapabilities.length > 0
+              ? `新增权限：${item.addedCapabilities.join('、')}`
+              : '更新需要确认新增权限';
+            copy.append(capabilities);
+          }
+          if (item.canApply && item.addedPrivileged.length > 0) {
+            const privileged = markSelfManaged(document.createElement('span'));
+            privileged.className = 'ekd-upd-plugin-permissions';
+            privileged.textContent = `新增高权限：${item.addedPrivileged.join('、')}`;
+            copy.append(privileged);
+          }
           const tag = markSelfManaged(document.createElement('span'));
           tag.className = `ekd-upd-plugin-tag${item.canApply ? '' : ' is-blocked'}`;
           tag.textContent = item.canApply ? '可热更新' : (item.requiresCoreUpdate ? '需先升核心' : '暂不可更新');
@@ -2223,7 +2245,8 @@ function createSlotEngine(deps) {
         closeUpdatePopover();
         void openSettings('kimicode-plus').catch(() => {});
       });
-    } else {
+    }
+    if (hasPlugins) {
       appendUpdateAction(links, '打开插件页', 'ekd-upd-link', () => {
         closeUpdatePopover();
         void openSettings('plugins-ekd').catch(() => {});
@@ -2238,8 +2261,9 @@ function createSlotEngine(deps) {
         closeUpdatePopover();
         syncUpdatePill();
       });
-    } else if (!hasCore && pluginsToShow.length > 0 && !state.pluginUpdateBusy) {
-      const sigToDismiss = pluginUpdatesSignature(applicablePluginUpdates());
+    }
+    if (pluginsToShow.length > 0 && !state.pluginUpdateBusy) {
+      const sigToDismiss = pluginUpdatesSignature(pluginsToShow);
       appendUpdateAction(actions, '忽略本次更新', 'ekd-upd-secondary', () => {
         writePluginUpdatesDismissed(sigToDismiss);
         closeUpdatePopover();
@@ -2261,17 +2285,38 @@ function createSlotEngine(deps) {
             body.append(text);
           });
       });
-    } else if (!hasCore && applicablePluginUpdates().length > 0) {
+    }
+    if (targets.length > 0 || state.pluginUpdateBusy) {
+      const needsPrivileged = targets.some(item => item.addedPrivileged.length > 0);
+      const needsConsent = targets.some(item => item.needsConsent || item.addedCapabilities.length > 0);
+      const confirmPrivileged = needsPrivileged ? markSelfManaged(document.createElement('input')) : null;
+      if (confirmPrivileged && !state.pluginUpdateBusy) {
+        const risk = markSelfManaged(document.createElement('label'));
+        risk.className = 'ekd-upd-plugin-risk';
+        confirmPrivileged.type = 'checkbox';
+        const riskText = markSelfManaged(document.createElement('span'));
+        riskText.textContent = '新增高权限可能允许插件访问敏感数据或执行操作。我已核对并同意授予这些权限。';
+        risk.append(confirmPrivileged, riskText);
+        body.append(risk);
+      } else if (needsConsent && !state.pluginUpdateBusy) {
+        const consent = markSelfManaged(document.createElement('p'));
+        consent.className = 'ekd-upd-message';
+        consent.textContent = '点击「一键全部更新」即同意授予以上新增权限。';
+        body.append(consent);
+      }
       const batchButton = appendUpdateAction(
         actions,
         state.pluginUpdateBusy ? '更新中…' : '一键全部更新',
         'ekd-upd-primary',
         () => {
-          if (state.pluginUpdateBusy) return;
-          void runBatchPluginUpdates();
+          if (batchButton.disabled || state.pluginUpdateBusy) return;
+          void runBatchPluginUpdates(Boolean(confirmPrivileged?.checked));
         },
       );
-      batchButton.disabled = state.pluginUpdateBusy;
+      batchButton.disabled = state.pluginUpdateBusy || needsPrivileged;
+      confirmPrivileged?.addEventListener('change', () => {
+        batchButton.disabled = state.pluginUpdateBusy || !confirmPrivileged.checked;
+      });
     }
     if (links.childElementCount > 0) foot.append(links);
     if (actions.childElementCount > 0) foot.append(actions);
@@ -2323,14 +2368,14 @@ function createSlotEngine(deps) {
     }
     const hasCore = coreUpdateVisible(status);
     const pillState = hasCore && status ? status.state : (state.pluginUpdateBusy ? 'downloading' : 'available');
-    const applicableCount = applicablePluginUpdates().length;
+    const applicableCount = pluginUpdateVisible() ? applicablePluginUpdates().length : 0;
     const digest = [
       pillState,
       updatePillLabel(status),
       hasCore && status ? (status.latestVersion || '') : '',
       hasCore && status ? (status.canApply ? '1' : '0') : '0',
       hasCore && status ? (status.error || status.note || status.cannotApplyReason || '') : '',
-      pluginUpdatesSignature(state.pluginUpdates),
+      JSON.stringify(state.pluginUpdates),
       String(applicableCount),
       state.pluginUpdateBusy ? '1' : '0',
       state.pluginUpdateNote,
@@ -2361,7 +2406,7 @@ function createSlotEngine(deps) {
         ? `KimiCode+ v${status.latestVersion || ''} 及 ${applicableCount} 个已安装插件有新版本，点击查看`
         : `KimiCode+ v${status.latestVersion || ''} 可用，点击查看更新`;
     } else if (!hasCore && applicableCount > 0) {
-      pill.title = `${applicableCount} 个已安装插件有新版本，点击查看并一键更新`;
+      pill.title = `${applicableCount} 个已安装插件有新版本，点击查看`;
     } else {
       pill.title = label;
     }
@@ -5851,35 +5896,28 @@ async function installNativeRenderer(options) {
   });
 
   const focusSyncGate = createFocusSyncGate(15000);
+  let pluginUpdatesRequest = 0;
   const refreshPluginUpdates = async () => {
     if (options.surface !== 'host' || state.removed || isStale()) return;
+    const request = ++pluginUpdatesRequest;
     try {
-      const [installedRes, updatesRes] = await Promise.all([
-        bridge.coreFetch('GET', '/plugins'),
-        bridge.coreFetch('GET', '/plugins/updates'),
-      ]);
-      if (state.removed || isStale()) return;
-      const installedItems = Array.isArray(installedRes?.items) ? installedRes.items : [];
-      const updateMap = updatesRes?.items && typeof updatesRes.items === 'object' ? updatesRes.items : {};
-      const installedById = new Map();
-      for (const item of installedItems) {
-        if (item && typeof item.id === 'string' && item.id) {
-          installedById.set(item.id, item);
-        }
-      }
+      const updatesRes = await bridge.coreFetch('GET', '/plugins/updates');
+      if (state.removed || isStale() || request !== pluginUpdatesRequest) return;
       const next = [];
-      for (const [id, installed] of installedById.entries()) {
-        const upd = updateMap[id];
-        if (!upd || !upd.available) continue;
+      for (const [id, upd] of Object.entries(updatesRes?.items ?? {})) {
+        if (!upd?.installed || !upd.updateAvailable) continue;
         next.push({
           id,
-          name: String(upd.name || installed.name || id),
-          currentVersion: String(upd.currentVersion || installed.version || ''),
-          latestVersion: String(upd.latestVersion || ''),
-          canApply: Boolean(upd.canApply),
-          cannotApplyReason: typeof upd.cannotApplyReason === 'string' ? upd.cannotApplyReason : undefined,
-          requiresCoreUpdate: Boolean(upd.minCoreVersion && !upd.canApply && String(upd.cannotApplyReason || '').includes('核心')),
-          releaseNotes: typeof upd.releaseNotes === 'string' ? upd.releaseNotes : undefined,
+          name: upd.name || id,
+          currentVersion: upd.currentVersion,
+          latestVersion: upd.latestVersion,
+          canApply: upd.canApply === true,
+          canBatch: upd.canApply === true && typeof upd.requiresCoreUpdate === 'boolean',
+          cannotApplyReason: upd.cannotApplyReason,
+          requiresCoreUpdate: !upd.canApply && (upd.requiresCoreUpdate ?? (upd.hostCompatible === false && Boolean(upd.minCoreVersion))),
+          needsConsent: upd.needsConsent === true,
+          addedCapabilities: Array.isArray(upd.addedCapabilities) ? upd.addedCapabilities : [],
+          addedPrivileged: Array.isArray(upd.addedPrivileged) ? upd.addedPrivileged : [],
         });
       }
       applyPluginUpdates(next);

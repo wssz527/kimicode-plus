@@ -74,21 +74,22 @@ func WithOfficialKeys(keys map[string]ed25519.PublicKey) Option {
 // or the first-install availability of one official plugin from the catalog that
 // is not installed yet.
 type UpdateItem struct {
-	PluginID          string   `json:"pluginId"`
-	Name              string   `json:"name,omitempty"`
-	CurrentVersion    string   `json:"currentVersion"`
-	LatestVersion     string   `json:"latestVersion"`
-	UpdateAvailable   bool     `json:"updateAvailable"`
-	CanApply          bool     `json:"canApply"`
-	CannotApplyReason string   `json:"cannotApplyReason,omitempty"`
-	NeedsConsent      bool     `json:"needsConsent"`
-	AddedCapabilities []string `json:"addedCapabilities,omitempty"`
-	AddedPrivileged   []string `json:"addedPrivileged,omitempty"`
-	ArchiveBytes      int64    `json:"archiveBytes,omitempty"`
-	PublishedAt       string   `json:"publishedAt,omitempty"`
-	ReleaseNotes      string   `json:"releaseNotes,omitempty"`
-	MinCoreVersion    string   `json:"minCoreVersion,omitempty"`
-	HostCompatible    bool     `json:"hostCompatible"`
+	PluginID           string   `json:"pluginId"`
+	Name               string   `json:"name,omitempty"`
+	CurrentVersion     string   `json:"currentVersion"`
+	LatestVersion      string   `json:"latestVersion"`
+	UpdateAvailable    bool     `json:"updateAvailable"`
+	CanApply           bool     `json:"canApply"`
+	CannotApplyReason  string   `json:"cannotApplyReason,omitempty"`
+	NeedsConsent       bool     `json:"needsConsent"`
+	AddedCapabilities  []string `json:"addedCapabilities,omitempty"`
+	AddedPrivileged    []string `json:"addedPrivileged,omitempty"`
+	ArchiveBytes       int64    `json:"archiveBytes,omitempty"`
+	PublishedAt        string   `json:"publishedAt,omitempty"`
+	ReleaseNotes       string   `json:"releaseNotes,omitempty"`
+	MinCoreVersion     string   `json:"minCoreVersion,omitempty"`
+	RequiresCoreUpdate bool     `json:"requiresCoreUpdate"`
+	HostCompatible     bool     `json:"hostCompatible"`
 	// Installed is false for catalog entries that are not installed (including
 	// uninstalled tombstones); those items offer a first online install instead
 	// of an update.
@@ -115,6 +116,7 @@ type UpdateStatus struct {
 // UpdateRequest carries optional confirmation flags when applying a plugin update.
 type UpdateRequest struct {
 	ExpectedVersion     string `json:"expectedVersion,omitempty"`
+	InstalledOnly       bool   `json:"installedOnly,omitempty"`
 	ConfirmCapabilities bool   `json:"confirmCapabilities,omitempty"`
 	ConfirmPrivileged   bool   `json:"confirmPrivileged,omitempty"`
 }
@@ -471,9 +473,11 @@ func (m *Manager) evaluateFirstInstall(remote OfficialPluginEntry, host string, 
 	case !hostOK:
 		res.CannotApplyReason = fmt.Sprintf("该插件版本未声明支持当前 KimiCode+ 宿主版本（%s），无法在线安装", host)
 	case remote.APIVersion > APIVersion:
+		res.RequiresCoreUpdate = true
 		res.CannotApplyReason = "该插件需要更新版本的插件接口，请先更新 KimiCode+ 核心"
 	case remote.MinCoreVersion != "" && m.updater != nil && m.updater.coreVersion != "":
 		if cmp, ok := compareCoreSemver(m.updater.coreVersion, remote.MinCoreVersion); ok && cmp < 0 {
+			res.RequiresCoreUpdate = true
 			res.CannotApplyReason = fmt.Sprintf("该插件版本需要 KimiCode+ v%s 或更高版本，请先更新核心", strings.TrimPrefix(remote.MinCoreVersion, "v"))
 		}
 	}
@@ -515,9 +519,11 @@ func (m *Manager) evaluateUpdate(item entry, remote OfficialPluginEntry, host st
 	case !hostOK:
 		res.CannotApplyReason = fmt.Sprintf("该插件版本未声明支持当前 KimiCode+ 宿主版本（%s），无法在线更新", host)
 	case remote.APIVersion > APIVersion:
+		res.RequiresCoreUpdate = true
 		res.CannotApplyReason = "该插件需要更新版本的插件接口，请先更新 KimiCode+ 核心"
 	case remote.MinCoreVersion != "" && m.updater != nil && m.updater.coreVersion != "":
 		if cmp, ok := compareCoreSemver(m.updater.coreVersion, remote.MinCoreVersion); ok && cmp < 0 {
+			res.RequiresCoreUpdate = true
 			res.CannotApplyReason = fmt.Sprintf("该插件版本需要 KimiCode+ v%s 或更高版本，请先更新核心", strings.TrimPrefix(remote.MinCoreVersion, "v"))
 		}
 	}
@@ -793,6 +799,9 @@ func (m *Manager) ApplyUpdate(ctx context.Context, id string, req UpdateRequest)
 	m.mu.Unlock()
 	if closed {
 		return Plugin{}, m.closedError()
+	}
+	if req.InstalledOnly && !ok {
+		return Plugin{}, apiError(http.StatusNotFound, "PLUGIN_NOT_INSTALLED", "插件已卸载，无法应用更新")
 	}
 	if ok && snapshot.pendingUpdate != nil {
 		// Refuse before any compatibility evaluation or download: a pending

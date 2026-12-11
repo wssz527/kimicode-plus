@@ -4,7 +4,7 @@
 
 ## 内嵌 Host UI 版本
 
-- `EmbeddedHostUIVersion` 是四文件内嵌 Host UI 的独立版本，当前为 `0.2.26`（内嵌顶栏已安装插件更新提示、M7 共享 DOM 观察/sidebar 宿主服务、插件页已安装/未安装分区、L5 保活探针折叠优化、切号共享读缓存失效及 `keepalive.list`）。它不等于 `server.Version`：核心发版可能不改变 UI 资产。
+- `EmbeddedHostUIVersion` 是四文件内嵌 Host UI 的独立版本，当前为 `0.2.27`（内嵌顶栏已安装插件更新提醒、独立批次确认与关闭、M7 共享 DOM 观察/sidebar 宿主服务、插件页已安装/未安装分区、L5 保活探针折叠优化、切号共享读缓存失效及 `keepalive.list`）。它不等于 `server.Version`：核心发版可能不改变 UI 资产。
 - 内嵌文件为 `internal/desktop/assets/renderer.js`、`internal/desktop/assets/provider_enhance.js`，以及由 `web/dist-host` 复制到 `dist/host/` 的 `enhancement.js`、`enhancement.css`。
 - 任一内嵌文件变化时同步递增该常量，并在发布核对中确认 `hostUi.version` 高于常量、`hostUi.minCoreVersion` 不低于 `MinHostUICoreVersion`（当前 `0.2.23`，当前 Host UI 线依赖共享 DOM/sidebar 宿主总线）才允许外部热更；`release-plugins.yml` 通过 `EKD_HOST_UI_VERSION`/`EKD_HOST_UI_MIN_CORE` 分别运行 `TestHostUIReleaseVersionGate` 与 `TestHostUIReleaseMinCoreGate` 执行这两个门禁。不得用核心版本代替 UI 版本。
 

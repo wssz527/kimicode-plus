@@ -32,10 +32,9 @@ const (
 // EmbeddedHostUIVersion is the version of the four Host UI files compiled into
 // the core. It is independent of the core release version: a core release may
 // ship unchanged UI assets. Update it whenever those embedded files change.
-// 0.2.26 adds topbar notifications for installed plugin updates alongside
-// core updates, recovery-first scheduling over keepalive/compaction, pinned
-// session auto-renew keepalive, and warm-only pre-expiry auto-compaction.
-const EmbeddedHostUIVersion = "0.2.26"
+// 0.2.27 reads the installed-plugin update contract and supports independently
+// dismissing and confirming plugin batches alongside core updates.
+const EmbeddedHostUIVersion = "0.2.27"
 
 // MinHostUICoreVersion is the minimum core version the current external Host UI
 // line requires: hot-update bundles built from 0.2.23 assets depend on the

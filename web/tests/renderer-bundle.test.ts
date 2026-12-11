@@ -659,7 +659,7 @@ function installRendererInHarness(opts: {
   pluginModules?: Record<string, { activate(ctx: PluginContext): unknown }>;
   updateStatusProvider?: () => Record<string, unknown>;
   pluginUpdatesProvider?: () => Record<string, Record<string, unknown>>;
-  onPluginUpdate?: (id: string) => void | Promise<void>;
+  onPluginUpdate?: (id: string, request: import("../src/api.js").PluginUpdateRequest) => void | Promise<void>;
 }) {
   const rendererSource = readFileSync(RENDERER_PATH, "utf8");
   const tmpDir = mkdtempSync(join(tmpdir(), "ekd-zero-plugin-"));
@@ -806,7 +806,7 @@ function installRendererInHarness(opts: {
     },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     fetch: async (_url: string, init: { body: string }) => {
-      const req = JSON.parse(init.body) as { id: string; action: string; payload?: { method?: string; path?: string } };
+      const req = JSON.parse(init.body) as { id: string; action: string; payload?: { method?: string; path?: string; bodyBase64?: string } };
       recordedActions.push(req.action);
       let result: unknown = {};
       if (req.action === "features.get") {
@@ -826,7 +826,8 @@ function installRendererInHarness(opts: {
         } else if (reqMethod === "POST" && /\/plugins\/([^/]+)\/update$/.test(reqPath)) {
           const idMatch = /\/plugins\/([^/]+)\/update$/.exec(reqPath);
           const pluginId = idMatch?.[1] ? decodeURIComponent(idMatch[1]) : "";
-          await opts.onPluginUpdate?.(pluginId);
+          const request = JSON.parse(Buffer.from(req.payload?.bodyBase64 ?? "", "base64").toString());
+          await opts.onPluginUpdate?.(pluginId, request);
           payload = { ok: true, id: pluginId };
         } else {
           const idMatch = /\/plugins\/([^/]+)\/asset/.exec(reqPath);
@@ -1661,8 +1662,12 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
       name: "缓存保活",
       currentVersion: "1.0.4",
       latestVersion: "1.0.5",
-      available: true,
+      updateAvailable: true,
+      installed: true,
       canApply: true,
+      requiresCoreUpdate: false,
+      needsConsent: true,
+      addedCapabilities: ["ui:right-panel"],
     },
     // Uninstalled plugin in catalog updates MUST NOT trigger topbar alerts
     "kimicode-plus.uninstalled-extra": {
@@ -1670,7 +1675,9 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
       name: "未安装插件",
       currentVersion: "",
       latestVersion: "2.0.0",
-      available: true,
+      updateAvailable: false,
+      installAvailable: true,
+      installed: false,
       canApply: true,
     },
   };
@@ -1681,7 +1688,13 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
     pluginsProvider: () => installedPlugins,
     updateStatusProvider: () => coreUpdateStatus,
     pluginUpdatesProvider: () => pluginUpdates,
-    onPluginUpdate(id) {
+    onPluginUpdate(id, request) {
+      assert.deepEqual(request, {
+        installedOnly: true,
+        expectedVersion: pluginUpdates[id]?.latestVersion,
+        confirmCapabilities: true,
+        confirmPrivileged: id === "kimicode-plus.accounts",
+      });
       updatedPluginIds.push(id);
       delete pluginUpdates[id];
       installedPlugins = installedPlugins.map(item =>
@@ -1710,6 +1723,8 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
     assert.ok(deepText(pop).includes("缓存保活"));
     assert.ok(deepText(pop).includes("v1.0.4 → v1.0.5"));
     assert.equal(deepText(pop).includes("未安装插件"), false, "uninstalled plugin must not appear in update popover");
+    assert.match(deepText(pop), /新增权限：ui:right-panel/);
+    assert.match(deepText(pop), /即同意授予以上新增权限/);
 
     // 2) Dismiss current batch -> pill hides, then a newer version re-surfaces it.
     const dismissBtn = Array.from(pop.querySelectorAll("button")).find(b => deepText(b).trim() === "忽略本次更新");
@@ -1722,8 +1737,13 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
       name: "多账号切换",
       currentVersion: "1.1.3",
       latestVersion: "1.1.4",
-      available: true,
+      updateAvailable: true,
+      installed: true,
       canApply: true,
+      requiresCoreUpdate: false,
+      needsConsent: true,
+      addedCapabilities: ["process:spawn"],
+      addedPrivileged: ["process:spawn"],
     };
     harness.emitEvent("plugins", { type: "plugins.updates_checked" });
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -1732,16 +1752,31 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
     assert.ok(pill2, "new plugin update batch must re-surface pill after prior dismiss");
     assert.ok(deepText(pill2).includes("2 个插件可更新"), `expected 2 plugins updatable, got ${deepText(pill2)}`);
 
-    // 3) Click 一键全部更新 -> updates both installed plugins sequentially and clears pill.
+    // Both update sections keep their actions. Privileged consent is explicit.
+    coreUpdateStatus = {
+      state: "available", currentVersion: "0.2.26", latestVersion: "0.2.27", updateAvailable: true, canApply: true,
+    };
+    harness.emitEvent("update", coreUpdateStatus);
     pill2.click();
     const pop2 = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement | null;
     assert.ok(pop2);
-    const batchBtn = Array.from(pop2.querySelectorAll("button")).find(b => deepText(b).trim() === "一键全部更新");
-    assert.ok(batchBtn, "popover must render 一键全部更新 button");
+    assert.match(deepText(pop2), /下载并更新/);
+    assert.match(deepText(pop2), /忽略本次更新/);
+    assert.match(deepText(pop2), /新增高权限：process:spawn/);
+    const batchBtn = Array.from(pop2.querySelectorAll("button")).find(b => deepText(b).trim() === "一键全部更新") as (FakeElement & { disabled: boolean }) | undefined;
+    assert.ok(batchBtn?.disabled);
+    batchBtn.click();
+    assert.deepEqual(updatedPluginIds, []);
+    const consent = pop2.querySelector("input") as (FakeElement & { checked: boolean }) | null;
+    assert.ok(consent);
+    consent.checked = true;
+    consent.dispatchEvent({ type: "change", target: consent, preventDefault() {}, stopPropagation() {} });
+    assert.equal(batchBtn.disabled, false);
     batchBtn.click();
     await new Promise(resolve => setTimeout(resolve, 60));
-    assert.deepEqual(updatedPluginIds.sort(), ["kimicode-plus.accounts", "kimicode-plus.cache-guard"]);
-    assert.equal(chTail.querySelector('[data-ekd-update-pill="true"]'), null, "pill hides once all installed plugin updates complete");
+    assert.deepEqual(updatedPluginIds, ["kimicode-plus.cache-guard", "kimicode-plus.accounts"]);
+    assert.ok(chTail.querySelector('[data-ekd-update-pill="true"]'), "independent core update remains visible");
+    pill2.click();
 
     // 4) Unified Core + Installed Plugin (blocked by minCoreVersion) popover.
     coreUpdateStatus = {
@@ -1756,12 +1791,15 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
       "kimicode-plus.cache-guard": {
         id: "kimicode-plus.cache-guard",
         name: "缓存保活",
-        currentVersion: "1.0.4",
-        latestVersion: "1.0.5",
-        available: true,
+        currentVersion: "1.0.5",
+        latestVersion: "1.0.6",
+        updateAvailable: true,
+        installed: true,
         canApply: false,
-        minCoreVersion: "0.2.26",
-        cannotApplyReason: "需要先更新 KimiCode+ 核心到 0.2.26",
+        hostCompatible: true,
+        minCoreVersion: "0.2.27",
+        requiresCoreUpdate: true,
+        cannotApplyReason: "Needs a higher version",
       },
     };
     harness.emitEvent("update", coreUpdateStatus);
@@ -1777,6 +1815,15 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
     assert.ok(deepText(pop3).includes("发现新版本 v0.2.26"));
     assert.ok(deepText(pop3).includes("已安装插件更新（1）"));
     assert.ok(deepText(pop3).includes("需先升核心"));
+    const ignoreCore = Array.from(pop3.querySelectorAll("button")).find(b => deepText(b).trim() === "忽略此版本");
+    assert.ok(ignoreCore);
+    ignoreCore.click();
+    const pluginsOnly = chTail.querySelector('[data-ekd-update-pill="true"]') as FakeElement | null;
+    assert.ok(pluginsOnly);
+    pluginsOnly.click();
+    const blocked = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement;
+    assert.match(deepText(blocked), /需先升核心/);
+    assert.doesNotMatch(deepText(blocked), /一键全部更新/);
   } finally {
     await harness.cleanup();
   }

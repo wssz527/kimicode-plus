@@ -39,7 +39,7 @@ func TestHostUIHotUpdateChildTimeoutFiresBeforeParent(t *testing.T) {
 	}
 	archive, sha, digest := buildTestHostUIArchive(t, hotFiles)
 	entry := HostUIEntry{
-		Version:        "0.2.27",
+		Version:        "0.2.28",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.20.zip",
 		ArchiveBytes:   int64(len(archive)),
@@ -604,7 +604,7 @@ func TestHostUIApplyAndResetDoNotDeadlockWhenReattachQuarantines(t *testing.T) {
 	}
 	archive, sha, digest := buildTestHostUIArchive(t, hotFiles)
 	entry := HostUIEntry{
-		Version:        "0.2.27",
+		Version:        "0.2.28",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.21.zip",
 		ArchiveBytes:   int64(len(archive)),

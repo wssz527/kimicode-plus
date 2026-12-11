@@ -615,6 +615,10 @@ func TestCompactionTerminalEventCanPrecedeHTTPAck(t *testing.T) {
 				t.Fatal(err)
 			}
 			settings := defaultAutomationSettings()
+			settings.Compaction.Enabled = true
+			if err := service.storeAutomationSettings(ctx, settings); err != nil {
+				t.Fatal(err)
+			}
 			now := time.Date(2026, 11, 16, 1, 0, 0, 0, time.UTC)
 			service.runCompaction(ctx, settings, "s1", now)
 			var state string

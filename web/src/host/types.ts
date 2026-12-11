@@ -378,9 +378,12 @@ export interface PluginUpdateBannerItem {
   currentVersion: string;
   latestVersion: string;
   canApply: boolean;
+  canBatch: boolean;
   cannotApplyReason?: string;
-  requiresCoreUpdate?: boolean;
-  releaseNotes?: string;
+  requiresCoreUpdate: boolean;
+  needsConsent: boolean;
+  addedCapabilities: string[];
+  addedPrivileged: string[];
 }
 
 export interface UpdatePaintedState {

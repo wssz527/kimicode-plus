@@ -1289,6 +1289,14 @@ func TestInterruptedFirstOnlineInstallCleanedAndRetryable(t *testing.T) {
 	if _, err := mgr.CheckUpdates(ctx); err != nil {
 		t.Fatal(err)
 	}
+	mux := http.NewServeMux()
+	mgr.Register(mux)
+	updateOnly := httptest.NewRequest(http.MethodPost, "/enhance/v1/plugins/kimicode-plus.fresh/update", strings.NewReader(`{"installedOnly":true,"confirmCapabilities":true,"confirmPrivileged":true}`))
+	refused := httptest.NewRecorder()
+	mux.ServeHTTP(refused, updateOnly)
+	if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), "PLUGIN_NOT_INSTALLED") {
+		t.Fatalf("an update-only request must not install a catalog offer: %d %s", refused.Code, refused.Body.String())
+	}
 	installed, err := mgr.ApplyUpdate(ctx, "kimicode-plus.fresh", UpdateRequest{ConfirmCapabilities: true})
 	if err != nil {
 		t.Fatalf("retrying interrupted first online install failed: %v", err)

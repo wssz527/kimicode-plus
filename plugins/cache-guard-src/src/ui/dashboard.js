@@ -625,7 +625,7 @@ export function createDashboardView(ctx, element, state, actions, options = {}) 
         sessionId: curId,
         title: titleFromSessions,
         pinned: true,
-        active: Boolean(curView.effectiveEnabled && curView.state !== "stopped"),
+        active: Boolean(curView.inFlight || (curView.leaseId && curView.effectiveEnabled && curView.state !== "stopped")),
         pinnedDurationMinutes: curView.pinnedDurationMinutes || (sessionController.state.hoursDraft * 60),
         untilAt: curView.untilAt || existing.untilAt,
       });

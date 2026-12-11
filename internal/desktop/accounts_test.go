@@ -999,6 +999,13 @@ func TestAccountSwitchKeepsOAuthKeysIsolated(t *testing.T) {
 			if tc.rollback {
 				service.hostPIDProvider = func() int { return 9999 }
 			}
+			warmAt := time.Now().UTC()
+			if err := service.saveSessionKeepAlive(ctx, sessionKeepAliveRecord{
+				SessionID: "pinned-session", Mode: IdleModeDefault, TargetCount: 2, LastKeepAliveAt: warmAt.Format(time.RFC3339Nano),
+				BindingJSON: `{"pinned":true,"pinnedDurationMinutes":240}`,
+			}, warmAt); err != nil {
+				t.Fatal(err)
+			}
 			payload, _ := json.Marshal(map[string]any{"id": accB.ID, "expectedPid": 4242})
 			_, switchErr := service.Action(ctx, "accounts.switch", payload)
 			if tc.rollback {
@@ -1027,6 +1034,11 @@ func TestAccountSwitchKeepsOAuthKeysIsolated(t *testing.T) {
 			}
 			if switchErr != nil {
 				t.Fatalf("switch: %v", switchErr)
+			}
+			rec, err := service.loadSessionKeepAlive(ctx, "pinned-session")
+			pin, _ := parseKeepAliveLeaseBinding(rec.BindingJSON)
+			if err != nil || rec.LastKeepAliveAt != "" || !pin.Pinned || pin.PinnedDurationMinutes != 240 {
+				t.Fatalf("account switch must clear cached warmth and preserve the pin: %+v, %v", rec, err)
 			}
 			// The stale token that lived at account-b.json must never reach A's record,
 			// and A's rotated disk token must reach it only through A's own record.

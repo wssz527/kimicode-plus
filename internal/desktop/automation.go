@@ -15,7 +15,7 @@ import (
 
 type IdleKeepAliveSettings struct {
 	Enabled                bool `json:"enabled"`
-	PinnedOnly             bool `json:"pinnedOnly,omitempty"`
+	PinnedOnly             bool `json:"pinnedOnly"`
 	DefaultCount           int  `json:"defaultCount"`
 	MinQuotaPercent        int  `json:"minQuotaPercent"`
 	AutoMinContextTokens   int  `json:"autoMinContextTokens"`
@@ -37,8 +37,8 @@ type CompactionSettings struct {
 	Enabled          bool `json:"enabled"`
 	IdleMinutes      int  `json:"idleMinutes"`
 	ContextThreshold int  `json:"contextThreshold"`
-	WarmOnly         bool `json:"warmOnly,omitempty"`
-	PinnedOnly       bool `json:"pinnedOnly,omitempty"`
+	WarmOnly         bool `json:"warmOnly"`
+	PinnedOnly       bool `json:"pinnedOnly"`
 }
 
 type RecoveryEntry struct {
@@ -111,6 +111,9 @@ func defaultAutomationSettings() AutomationSettings {
 
 func (s *NativeService) automationSettings(ctx context.Context) (AutomationSettings, error) {
 	settings := defaultAutomationSettings()
+	settings.IdleKeepAlive.PinnedOnly = true
+	settings.Compaction.WarmOnly = true
+	settings.Compaction.PinnedOnly = true
 	var raw string
 	err := s.db.QueryRowContext(ctx, `SELECT data FROM native_state WHERE key='automation'`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {

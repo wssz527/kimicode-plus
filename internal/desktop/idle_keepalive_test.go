@@ -2682,3 +2682,139 @@ func TestReadCombinedSubscriptionQuotaLiveOAuthNotMaskedByCache(t *testing.T) {
 		}
 	})
 }
+
+func TestIdleKeepAliveLegacyPolicyDefaultsAndAutomaticLeaseGates(t *testing.T) {
+	h := newIdleTestHarness("kimi-code/kimi-for-coding")
+	service, db := newAutomationTestService(t, h.handler(t))
+	service.cancel()
+	service.wg.Wait()
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO native_state(key,data) VALUES('automation',?)`, `{"idleKeepAlive":{"enabled":true},"compaction":{"enabled":true}}`); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := service.automationSettings(ctx)
+	if err != nil || !settings.IdleKeepAlive.PinnedOnly || !settings.Compaction.PinnedOnly || !settings.Compaction.WarmOnly {
+		t.Fatalf("legacy policy must pick up new protection: %+v, %v", settings, err)
+	}
+	view, err := service.sessionKeepAliveView(ctx, "s1", time.Now().UTC())
+	if err != nil || view.EffectiveEnabled || view.LeaseID != "" {
+		t.Fatalf("unmarked default session is not enabled: %+v, %v", view, err)
+	}
+	for _, source := range []string{"auto_bounded", "pinned_auto", "manual"} {
+		record := sessionKeepAliveRecord{SessionID: "s1", Mode: IdleModeCount, TargetCount: 3, LeaseID: "existing", BindingJSON: fmt.Sprintf(`{"leaseSource":%q,"pinned":%t}`, source, source == "pinned_auto")}
+		if err := service.saveSessionKeepAlive(ctx, record, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		if enabled, _ := effectiveIdleConfig(settings, record); enabled != (source != "auto_bounded") {
+			t.Fatalf("unexpected enabled state for %s with pinned-only policy: %v", source, enabled)
+		}
+		off := settings
+		off.IdleKeepAlive.Enabled = false
+		if enabled, _ := effectiveIdleConfig(off, record); enabled != (source == "manual") {
+			t.Fatalf("unexpected enabled state for %s with global policy off: %v", source, enabled)
+		}
+		if manual := service.hasActiveManualKeepAliveLease(ctx); manual != (source == "manual") {
+			t.Fatalf("misclassified %s lease as manual: %v", source, manual)
+		}
+	}
+	if _, err := service.saveAutomationSettings(ctx, json.RawMessage(`{"idleKeepAlive":{"pinnedOnly":false},"compaction":{"pinnedOnly":false,"warmOnly":false}}`)); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = service.automationSettings(ctx)
+	if err != nil || settings.IdleKeepAlive.PinnedOnly || settings.Compaction.PinnedOnly || settings.Compaction.WarmOnly {
+		t.Fatalf("explicit false must survive a persisted round trip: %+v, %v", settings, err)
+	}
+}
+
+func TestIdleKeepAlivePinPatchAndLegacyWriteRace(t *testing.T) {
+	h := newIdleTestHarness("kimi-code/kimi-for-coding")
+	admitting, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	handler := h.handler(t)
+	var block atomic.Bool
+	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/oauth/userinfo" && block.CompareAndSwap(true, false) {
+			close(admitting)
+			<-release
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer unblock()
+	service.cancel()
+	service.wg.Wait()
+	ctx := context.Background()
+	block.Store(true)
+	result := make(chan error, 1)
+	go func() {
+		_, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": "count", "durationMinutes": 120})
+		result <- err
+	}()
+	select {
+	case <-admitting:
+	case <-time.After(3 * time.Second):
+		t.Fatal("legacy write did not reach admission")
+	}
+	if _, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": "pin", "pinned": true, "pinnedDurationMinutes": 240}); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	before, err := service.loadSessionKeepAlive(ctx, "s1")
+	binding, _ := parseKeepAliveLeaseBinding(before.BindingJSON)
+	if err != nil || !binding.Pinned || binding.PinnedDurationMinutes != 240 {
+		t.Fatalf("slow legacy request erased the new pin: %+v, %v", before, err)
+	}
+	// Seed the admitted manual lease independently of the wallet's fail-closed state.
+	before.LeaseID, before.UntilAt = "manual-lease", storage.SortableTime(time.Now().Add(time.Hour))
+	before.StoppedReason, before.StoppedDetail = "", ""
+	binding.LeaseSource = "manual"
+	encoded, err := json.Marshal(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.BindingJSON = string(encoded)
+	if err := service.saveSessionKeepAlive(ctx, before, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	view, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": "pin", "pinned": false})
+	if err != nil || view.Pinned || view.LeaseID != before.LeaseID || view.UntilAt != before.UntilAt {
+		t.Fatalf("unpinning must preserve the manual lease: %+v, %v", view, err)
+	}
+	if _, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": "pin", "pinned": true}); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.usage = map[string]any{"kind": "ok", "quota": map[string]any{"usages": map[string]any{"limit5h": map[string]any{"usedRatio": 1}}}}
+	h.mu.Unlock()
+	view, err = service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": "count", "durationMinutes": 120, "pinned": false})
+	if err != nil || view.Pinned || view.LeaseID != "" || (view.StoppedReason != "quota_low" && view.StoppedReason != "wallet_unauthorized") {
+		t.Fatalf("rejected admission must still save explicit unpin: %+v, %v", view, err)
+	}
+}
+
+func TestIdleKeepAliveAbsoluteDeadlineLimit(t *testing.T) {
+	h := newIdleTestHarness("custom/model")
+	service, _ := newAutomationTestService(t, h.handler(t))
+	service.cancel()
+	service.wg.Wait()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		deadline time.Time
+		minutes  int
+		ok       bool
+	}{
+		{now.Add(8 * time.Hour), 120, true},
+		{now.Add(8*time.Hour + time.Minute), 120, false},
+		{now.Add(2 * time.Hour), 481, false},
+	} {
+		until := tc.deadline.Format(time.RFC3339Nano)
+		view, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": "count", "targetCount": 10, "durationMinutes": tc.minutes, "untilAt": until})
+		if (err == nil) != tc.ok || (tc.ok && !parseSortableOrRFC3339(view.UntilAt).Equal(tc.deadline)) {
+			t.Fatalf("deadline=%s minutes=%d: view=%+v err=%v", until, tc.minutes, view, err)
+		}
+	}
+}
