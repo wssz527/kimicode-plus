@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -87,8 +88,15 @@ func newFakeAccountKAP(t *testing.T) *fakeAccountKAP {
 	return f
 }
 
-func (f *fakeAccountKAP) credPath() string {
+func (f *fakeAccountKAP) credPathLocked() string {
 	return f.credPathFor(f.oauthKey)
+}
+
+func (f *fakeAccountKAP) credPath() string {
+	f.mu.Lock()
+	key := f.oauthKey
+	f.mu.Unlock()
+	return f.credPathFor(key)
 }
 
 func (f *fakeAccountKAP) credPathFor(oauthKey string) string {
@@ -97,7 +105,10 @@ func (f *fakeAccountKAP) credPathFor(oauthKey string) string {
 
 func (f *fakeAccountKAP) writeDiskToken(t *testing.T, access, refresh string, expiresAt int64) {
 	t.Helper()
-	if err := f.writeDiskTokenFor(f.oauthKey, access, refresh, expiresAt); err != nil {
+	f.mu.Lock()
+	key := f.oauthKey
+	f.mu.Unlock()
+	if err := f.writeDiskTokenFor(key, access, refresh, expiresAt); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -123,7 +134,10 @@ func (f *fakeAccountKAP) writeDiskTokenFor(oauthKey, access, refresh string, exp
 
 func (f *fakeAccountKAP) readDiskToken(t *testing.T) rawOAuthTokenFields {
 	t.Helper()
-	return f.readDiskTokenFor(t, f.oauthKey)
+	f.mu.Lock()
+	key := f.oauthKey
+	f.mu.Unlock()
+	return f.readDiskTokenFor(t, key)
 }
 
 func (f *fakeAccountKAP) readDiskTokenFor(t *testing.T, oauthKey string) rawOAuthTokenFields {
@@ -224,7 +238,7 @@ func (f *fakeAccountKAP) handle(w http.ResponseWriter, r *http.Request) {
 			writeNativeTestEnvelope(w, map[string]any{"kind": "error", "status": 401, "message": "unauthenticated"})
 			return
 		}
-		raw, err := os.ReadFile(f.credPath())
+		raw, err := os.ReadFile(f.credPathLocked())
 		if err != nil {
 			writeNativeTestEnvelope(w, map[string]any{"kind": "error", "status": 401, "message": "missing token"})
 			return
@@ -246,7 +260,7 @@ func (f *fakeAccountKAP) handle(w http.ResponseWriter, r *http.Request) {
 			tok.AccessToken = rotated
 			tok.RefreshToken = "refresh-" + rotated
 			if encoded, err := json.Marshal(tok); err == nil {
-				_ = os.WriteFile(f.credPath(), encoded, 0o600)
+				_ = os.WriteFile(f.credPathLocked(), encoded, 0o600)
 			}
 		}
 		prof, ok := f.tokens[tok.AccessToken]
@@ -543,14 +557,22 @@ func TestAccountSwitchRollbackBackup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			service, fake, _ := newAccountTestService(t)
 			_, target := saveTwoTestAccounts(t, service, fake)
-			credPath := fake.credPath()
+			targetRow := accountRowForTest(t, context.Background(), service, target.UserID)
+			credPath := fake.credPathFor(targetRow.OAuthKey)
 			backupPath := credPath + ".ekd-bak"
-			original, err := os.ReadFile(credPath)
-			if err != nil {
-				t.Fatal(err)
+			if !tc.missingCredential {
+				fake.mu.Lock()
+				fake.tokens["tok-stale-prev"] = AccountProfile{UserID: "uid-stale-prev", Nickname: "Prev"}
+				fake.mu.Unlock()
+				if err := fake.writeDiskTokenFor(targetRow.OAuthKey, "tok-stale-prev", "ref-stale-prev", time.Now().Add(time.Hour).Unix()); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if tc.missingCredential {
-				if err := os.Remove(credPath); err != nil {
+			var original []byte
+			if !tc.missingCredential {
+				var err error
+				original, err = os.ReadFile(credPath)
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -575,7 +597,7 @@ func TestAccountSwitchRollbackBackup(t *testing.T) {
 				return 9999
 			}
 			payload, _ := json.Marshal(map[string]any{"id": target.ID, "expectedPid": 4242})
-			_, err = service.Action(context.Background(), "accounts.switch", payload)
+			_, err := service.Action(context.Background(), "accounts.switch", payload)
 			if err == nil {
 				t.Fatal("expected switch to fail")
 			}
@@ -631,7 +653,8 @@ func TestAccountSwitchRollbackBackup(t *testing.T) {
 func TestAccountSwitchReportsBackupCleanupFailure(t *testing.T) {
 	service, fake, _ := newAccountTestService(t)
 	_, target := saveTwoTestAccounts(t, service, fake)
-	backupPath := fake.credPath() + ".ekd-bak"
+	targetRow := accountRowForTest(t, context.Background(), service, target.UserID)
+	backupPath := fake.credPathFor(targetRow.OAuthKey) + ".ekd-bak"
 	service.hostPIDProvider = func() int {
 		backup, err := os.ReadFile(backupPath)
 		if err != nil {
@@ -705,7 +728,11 @@ func TestAccountPayloadsNeverLeakTokensAndVaultIsolated(t *testing.T) {
 	ctx := context.Background()
 
 	// Plugin vault HTTP listing and Vault.Get must NOT expose kimi account refs.
-	if _, getErr := vault.Get(ctx, accountVaultRef(accB.ID)); !errors.Is(getErr, credentials.ErrNotFound) {
+	rowBForRef, err := service.loadAccountRow(ctx, accB.ID)
+	if err != nil {
+		t.Fatalf("loadAccountRow(B): %v", err)
+	}
+	if _, getErr := vault.Get(ctx, accountVaultRefForVersion(accB.ID, rowBForRef.CredentialVersion)); !errors.Is(getErr, credentials.ErrNotFound) {
 		t.Fatalf("plugin vault.Get unexpectedly returned account secret: %v", getErr)
 	}
 	mux := http.NewServeMux()
@@ -716,18 +743,26 @@ func TestAccountPayloadsNeverLeakTokensAndVaultIsolated(t *testing.T) {
 		t.Fatalf("GET /enhance/v1/credentials exposed account ref: %s", rec.Body.String())
 	}
 
-	// Set up mock codeusage endpoint for non-current account B.
+	// Set up mock codeusage endpoint for both A and B (accountsRefreshQuotas now refreshes current account too).
 	usageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tok-acc-b-secret-1" {
+		switch r.Header.Get("Authorization") {
+		case "Bearer tok-acc-b-secret-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"usages": map[string]any{
+					"limit_5h": map[string]any{"used_ratio": 0.35},
+					"limit_7d": map[string]any{"used_ratio": 0.80},
+				},
+			})
+		case "Bearer tok-acc-a-secret-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"usages": map[string]any{
+					"limit_5h": map[string]any{"used_ratio": 0.15},
+					"limit_7d": map[string]any{"used_ratio": 0.25},
+				},
+			})
+		default:
 			w.WriteHeader(http.StatusUnauthorized)
-			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"usages": map[string]any{
-				"limit_5h": map[string]any{"used_ratio": 0.35},
-				"limit_7d": map[string]any{"used_ratio": 0.80},
-			},
-		})
 	}))
 	t.Cleanup(usageServer.Close)
 	service.codeUsageEndpointOverride = usageServer.URL
@@ -843,9 +878,13 @@ func TestAccountSwitchPausesSchedulerAndDetectsCLIAndUnknownQuota(t *testing.T) 
 	}
 }
 
-func savedAccountSecret(t *testing.T, ctx context.Context, vault *credentials.Vault, accountID string) []byte {
+func savedAccountSecret(t *testing.T, ctx context.Context, service *NativeService, vault *credentials.Vault, accountID string) []byte {
 	t.Helper()
-	raw, err := vault.KimiAccountStore().Get(ctx, accountVaultRef(accountID))
+	row, err := service.loadAccountRow(ctx, accountID)
+	if err != nil {
+		t.Fatalf("load account row for %s: %v", accountID, err)
+	}
+	raw, err := vault.KimiAccountStore().Get(ctx, accountVaultRefForVersion(row.ID, row.CredentialVersion))
 	if err != nil {
 		t.Fatalf("read saved secret for %s: %v", accountID, err)
 	}
@@ -904,7 +943,7 @@ func TestAccountSwitchKeepsOAuthKeysIsolated(t *testing.T) {
 				t.Fatal(err)
 			}
 			var targetSecret storedKimiAccountSecret
-			if err := json.Unmarshal(savedAccountSecret(t, ctx, vault, accB.ID), &targetSecret); err != nil {
+			if err := json.Unmarshal(savedAccountSecret(t, ctx, service, vault, accB.ID), &targetSecret); err != nil {
 				t.Fatal(err)
 			}
 			targetSecret.BaseURL = "https://target.example/v1"
@@ -913,7 +952,11 @@ func TestAccountSwitchKeepsOAuthKeysIsolated(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := vault.KimiAccountStore().Put(ctx, accountVaultRef(accB.ID), targetSecretJSON); err != nil {
+			rowB, err := service.loadAccountRow(ctx, accB.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := vault.KimiAccountStore().Put(ctx, accountVaultRefForVersion(rowB.ID, rowB.CredentialVersion), targetSecretJSON); err != nil {
 				t.Fatal(err)
 			}
 			fake.mu.Lock()
@@ -947,7 +990,7 @@ func TestAccountSwitchKeepsOAuthKeysIsolated(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			secretBefore := savedAccountSecret(t, ctx, vault, accA.ID)
+			secretBefore := savedAccountSecret(t, ctx, service, vault, accA.ID)
 			if !bytes.Contains(secretBefore, []byte("tok-a-v1")) {
 				t.Fatalf("saved account A record does not start from the pre-rotation token: %s", secretBefore)
 			}
@@ -962,7 +1005,7 @@ func TestAccountSwitchKeepsOAuthKeysIsolated(t *testing.T) {
 				if switchErr == nil || !strings.Contains(switchErr.Error(), tc.wantErrKey) || !strings.Contains(switchErr.Error(), "已自动恢复原账号") {
 					t.Fatalf("switch error = %v", switchErr)
 				}
-				if after := savedAccountSecret(t, ctx, vault, accA.ID); !bytes.Equal(after, secretBefore) {
+				if after := savedAccountSecret(t, ctx, service, vault, accA.ID); !bytes.Equal(after, secretBefore) {
 					t.Fatalf("outgoing account record was not restored:\nbefore=%s\nafter=%s", secretBefore, after)
 				}
 				if after := accountRowForTest(t, ctx, service, accA.UserID); after != rowBefore {
@@ -987,10 +1030,10 @@ func TestAccountSwitchKeepsOAuthKeysIsolated(t *testing.T) {
 			}
 			// The stale token that lived at account-b.json must never reach A's record,
 			// and A's rotated disk token must reach it only through A's own record.
-			if after := savedAccountSecret(t, ctx, vault, accA.ID); bytes.Contains(after, []byte(staleToken)) {
+			if after := savedAccountSecret(t, ctx, service, vault, accA.ID); bytes.Contains(after, []byte(staleToken)) {
 				t.Fatalf("outgoing account record received the target path's stale token")
 			}
-			if after := savedAccountSecret(t, ctx, vault, accA.ID); !bytes.Contains(after, []byte("tok-a-v2")) {
+			if after := savedAccountSecret(t, ctx, service, vault, accA.ID); !bytes.Contains(after, []byte("tok-a-v2")) {
 				t.Fatalf("outgoing account record was not re-snapshotted from its own credential file: %s", after)
 			}
 			if after, err := os.ReadFile(fake.credPathFor("account-a")); err != nil || !bytes.Equal(after, currentBytes) {
@@ -1051,8 +1094,8 @@ func TestAccountSwitchRollsBackDatabaseOnSameOAuthKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storedABefore := savedAccountSecret(t, ctx, vault, accA.ID)
-	storedBBefore := savedAccountSecret(t, ctx, vault, accB.ID)
+	storedABefore := savedAccountSecret(t, ctx, service, vault, accA.ID)
+	storedBBefore := savedAccountSecret(t, ctx, service, vault, accB.ID)
 	rowABefore := accountRowForTest(t, ctx, service, accA.UserID)
 	rowBBefore := accountRowForTest(t, ctx, service, accB.UserID)
 
@@ -1062,10 +1105,10 @@ func TestAccountSwitchRollsBackDatabaseOnSameOAuthKey(t *testing.T) {
 		t.Fatalf("switch error = %v", err)
 	}
 
-	if after := savedAccountSecret(t, ctx, vault, accA.ID); !bytes.Equal(after, storedABefore) {
+	if after := savedAccountSecret(t, ctx, service, vault, accA.ID); !bytes.Equal(after, storedABefore) {
 		t.Fatalf("account A record was not restored after rollback:\nbefore=%s\nafter=%s", storedABefore, after)
 	}
-	if after := savedAccountSecret(t, ctx, vault, accB.ID); !bytes.Equal(after, storedBBefore) {
+	if after := savedAccountSecret(t, ctx, service, vault, accB.ID); !bytes.Equal(after, storedBBefore) {
 		t.Fatalf("account B record changed during rollback")
 	}
 	if after := accountRowForTest(t, ctx, service, accA.UserID); after != rowABefore {
@@ -1097,11 +1140,11 @@ func TestAccountSwitchRollsBackOnResnapshotFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storedABefore := savedAccountSecret(t, ctx, vault, accA.ID)
+	storedABefore := savedAccountSecret(t, ctx, service, vault, accA.ID)
 	rowABefore := accountRowForTest(t, ctx, service, accA.UserID)
 
-	// Fail only INSERT (used by upsertAccountWithSecret) while allowing UPDATE (used by restoreAccountRecord).
-	if _, err := service.db.ExecContext(ctx, `CREATE TRIGGER fail_kimi_accounts_insert BEFORE INSERT ON kimi_accounts BEGIN SELECT RAISE(ABORT, 'injected upsert failure'); END;`); err != nil {
+	// Fail CAS UPDATE (used by upsertAccountWithSecret when credential_version rotates) while allowing restoreAccountRecord (same credential_version).
+	if _, err := service.db.ExecContext(ctx, `CREATE TRIGGER fail_kimi_accounts_insert BEFORE UPDATE ON kimi_accounts WHEN NEW.credential_version <> OLD.credential_version AND NEW.credential_version <> '' BEGIN SELECT RAISE(ABORT, 'injected upsert failure'); END;`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1110,7 +1153,7 @@ func TestAccountSwitchRollsBackOnResnapshotFailure(t *testing.T) {
 	if switchErr == nil || !strings.Contains(switchErr.Error(), "切换前更新当前账号凭据快照失败") || !strings.Contains(switchErr.Error(), "已自动恢复原账号") {
 		t.Fatalf("switch error = %v", switchErr)
 	}
-	if after := savedAccountSecret(t, ctx, vault, accA.ID); !bytes.Equal(after, storedABefore) {
+	if after := savedAccountSecret(t, ctx, service, vault, accA.ID); !bytes.Equal(after, storedABefore) {
 		t.Fatalf("account A vault secret was not restored after resnapshot failure:\nbefore=%s\nafter=%s", storedABefore, after)
 	}
 	if after := accountRowForTest(t, ctx, service, accA.UserID); after != rowABefore {
@@ -1213,7 +1256,7 @@ func TestAccountSwitchSavesUnsavedCurrentAccountBeforeOverwriting(t *testing.T) 
 		t.Fatalf("expected nickname fallback label, got %q", saved.Label)
 	}
 	vault := service.currentAccountVault()
-	secret, err := vault.Get(ctx, accountVaultRef(saved.ID))
+	secret, err := vault.Get(ctx, accountVaultRefForVersion(saved.ID, saved.CredentialVersion))
 	if err != nil {
 		t.Fatalf("read saved secret: %v", err)
 	}
@@ -1318,12 +1361,20 @@ func TestAccountSwitchForceWhileBusySucceedsAndCancelsPending(t *testing.T) {
 		t.Fatalf("expected ACCOUNT_SWITCH_BUSY without force, got %v", err)
 	}
 
-	// Queue a pending switch, then force-switch immediately and ensure the queue is cleared.
+	// Force without confirmForce when busy must reject with CONFIRMATION_STALE (HTTP 409).
+	unconfirmedForcePayload, _ := json.Marshal(map[string]any{"id": accB.ID, "force": true})
+	_, unconfirmedErr := service.Action(ctx, "accounts.switch", unconfirmedForcePayload)
+	var staleErr *NativeError
+	if !errors.As(unconfirmedErr, &staleErr) || staleErr.Code != "CONFIRMATION_STALE" || staleErr.Status != http.StatusConflict {
+		t.Fatalf("expected 409 CONFIRMATION_STALE for force without confirmForce, got %v", unconfirmedErr)
+	}
+
+	// Queue a pending switch, then force-switch with confirmForce: true and ensure the queue is cleared.
 	queuePayload, _ := json.Marshal(map[string]any{"id": accB.ID, "waitUntilIdle": true})
 	if _, err := service.Action(ctx, "accounts.switch", queuePayload); err != nil {
 		t.Fatalf("queue waitUntilIdle: %v", err)
 	}
-	forcePayload, _ := json.Marshal(map[string]any{"id": accB.ID, "force": true})
+	forcePayload, _ := json.Marshal(map[string]any{"id": accB.ID, "force": true, "confirmForce": true})
 	swRaw, err := service.Action(ctx, "accounts.switch", forcePayload)
 	if err != nil {
 		t.Fatalf("force switch while busy: %v", err)
@@ -1530,13 +1581,758 @@ func TestDeleteAccountRecordKeepsRowWhenVaultDeleteFails(t *testing.T) {
 	if unlockErr := vault.Unlock(ctx, "test-passphrase-1234"); unlockErr != nil {
 		t.Fatal(unlockErr)
 	}
+	rowABeforeDelete, err := service.loadAccountRow(ctx, accA.ID)
+	if err != nil {
+		t.Fatalf("load row A: %v", err)
+	}
 	if err := service.deleteAccountRecord(ctx, accA.ID); err != nil {
 		t.Fatalf("delete after unlock: %v", err)
 	}
 	if _, rowErr := service.loadAccountRow(ctx, accA.ID); !errors.Is(rowErr, sql.ErrNoRows) {
 		t.Fatalf("metadata row survived a successful delete: %v", rowErr)
 	}
-	if exists, existsErr := vault.KimiAccountStore().Exists(ctx, accountVaultRef(accA.ID)); existsErr != nil || exists {
+	if exists, existsErr := vault.KimiAccountStore().Exists(ctx, accountVaultRefForVersion(accA.ID, rowABeforeDelete.CredentialVersion)); existsErr != nil || exists {
 		t.Fatalf("ciphertext survived delete: exists=%v err=%v", exists, existsErr)
+	}
+}
+
+func TestUpsertAccountWithSecretCASPreservesOldSecretOnFailure(t *testing.T) {
+	ctx := context.Background()
+	service, fake, vault := newAccountTestService(t)
+	accA, _ := saveTwoTestAccounts(t, service, fake)
+	rowBefore, err := service.loadAccountRow(ctx, accA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSecretBefore := savedAccountSecret(t, ctx, service, vault, accA.ID)
+
+	if _, err := service.db.ExecContext(ctx, `CREATE TRIGGER fail_cas_update BEFORE UPDATE ON kimi_accounts WHEN NEW.credential_version <> OLD.credential_version BEGIN SELECT RAISE(ABORT, 'injected cas failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	rotatedRaw, _ := json.Marshal(map[string]any{
+		"access_token":  "tok-acc-a-rotated-cas-fail",
+		"refresh_token": "ref-acc-a-rotated-cas-fail",
+		"expires_at":    time.Now().Add(2 * time.Hour).Unix(),
+		"token_type":    "Bearer",
+	})
+	_, upsertErr := service.upsertAccountWithSecret(ctx, &AccountProfile{UserID: accA.UserID, Nickname: "账号A"}, rotatedRaw, defaultManagedOAuthKey, "", defaultManagedBaseURL, accA.Label)
+	if upsertErr == nil {
+		t.Fatal("expected CAS update to fail")
+	}
+
+	rowAfter, err := service.loadAccountRow(ctx, accA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rowAfter.CredentialVersion != rowBefore.CredentialVersion {
+		t.Fatalf("credential_version changed on failed CAS: %q -> %q", rowBefore.CredentialVersion, rowAfter.CredentialVersion)
+	}
+	oldSecretAfter := savedAccountSecret(t, ctx, service, vault, accA.ID)
+	if !bytes.Equal(oldSecretBefore, oldSecretAfter) {
+		t.Fatalf("old committed vault secret was modified or deleted on failed CAS")
+	}
+	// Verify no orphaned rotated ref leaked in vault.
+	var orphanCount int
+	if err := service.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vault_kimi_accounts WHERE ref LIKE ? AND ref <> ?`,
+		accountVaultRef(accA.ID)+"/%", accountVaultRefForVersion(accA.ID, rowBefore.CredentialVersion)).Scan(&orphanCount); err != nil {
+		t.Fatal(err)
+	}
+	if orphanCount != 0 {
+		t.Fatalf("orphaned failed CAS ref remained in vault: count=%d", orphanCount)
+	}
+}
+
+func TestSaveCurrentAccountRejectsMissingManagedConfig(t *testing.T) {
+	ctx := context.Background()
+	service, fake, _ := newAccountTestService(t)
+	fake.mu.Lock()
+	fake.tokens["tok-missing-cfg"] = AccountProfile{UserID: "uid-missing-cfg", Nickname: "NoCfg"}
+	fake.hasManaged = false
+	fake.mu.Unlock()
+	fake.writeDiskToken(t, "tok-missing-cfg", "ref-missing-cfg", time.Now().Add(time.Hour).Unix())
+
+	if _, err := service.Action(ctx, "accounts.saveCurrent", json.RawMessage(`{"label":"NoCfg"}`)); err == nil {
+		t.Fatal("expected saveCurrent to reject missing managed:kimi-code config instead of falling back to kimi-code.json")
+	}
+}
+
+func TestAccountsRefreshQuotasRefreshesCurrentAccountAndSummaryWindows(t *testing.T) {
+	ctx := context.Background()
+	service, fake, _ := newAccountTestService(t)
+	accA, accB := saveTwoTestAccounts(t, service, fake)
+
+	usageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer tok-acc-a-secret-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"usages": map[string]any{
+					"limit_5h":          map[string]any{"used_ratio": 0.2},
+					"limit_month_total": map[string]any{"used_ratio": 0.4},
+					"limit_month_code":  map[string]any{"used_ratio": 0.1},
+				},
+				"wallet": map[string]any{"monthlyChargeLimitEnabled": false},
+			})
+		case "Bearer tok-acc-b-secret-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"usages": map[string]any{
+					"limit_5h": map[string]any{"used_ratio": 0.5},
+					"limit_7d": map[string]any{"used_ratio": 0.7},
+				},
+				"wallet": map[string]any{"monthlyChargeLimitEnabled": true},
+			})
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(usageServer.Close)
+	service.codeUsageEndpointOverride = usageServer.URL
+
+	raw, err := service.Action(ctx, "accounts.refreshQuotas", nil)
+	if err != nil {
+		t.Fatalf("accounts.refreshQuotas: %v", err)
+	}
+	byID := raw.(map[string]AccountQuotaSummary)
+	sumA, okA := byID[accA.ID]
+	if !okA || sumA.Status != "ok" || sumA.SevenDayApplicability != QuotaWindowNotApplicable || sumA.LimitMonthTotal == nil || sumA.LimitMonthCode == nil || sumA.Wallet == nil || sumA.Wallet.Status != "disabled" {
+		t.Fatalf("unexpected current account A quota summary (present=%v): %+v", okA, sumA)
+	}
+	sumB, okB := byID[accB.ID]
+	if !okB || sumB.Status != "ok" || sumB.SevenDayApplicability != QuotaWindowKnown || sumB.Wallet == nil || sumB.Wallet.Status != "enabled" {
+		t.Fatalf("unexpected account B quota summary (present=%v): %+v", okB, sumB)
+	}
+	listRaw, err := service.Action(ctx, "accounts.list", nil)
+	if err != nil {
+		t.Fatalf("accounts.list: %v", err)
+	}
+	listState := listRaw.(AccountsState)
+	var foundACurrent bool
+	for _, a := range listState.Accounts {
+		if a.ID == accA.ID {
+			foundACurrent = a.Current && a.Quota != nil && a.Quota.SevenDayApplicability == QuotaWindowNotApplicable
+		}
+	}
+	if !foundACurrent {
+		t.Fatalf("accounts.list did not surface refreshed QuotaSummary for current account A: %+v", listState.Accounts)
+	}
+}
+
+func TestAccountSwitchRollbackPreservesRefreshedTargetAndToleratesArchivedSessions(t *testing.T) {
+	ctx := context.Background()
+	service, fake, vault := newAccountTestService(t)
+	_ = saveAccountUnderOAuthKey(t, service, fake, "oauth-a", "tok-a-1", "ref-a-1", "A")
+	accB := saveAccountUnderOAuthKey(t, service, fake, "oauth-b", "tok-b-1", "ref-b-1", "B")
+	fake.mu.Lock()
+	fake.oauthKey = "oauth-a"
+	fake.rotateNext["tok-b-1"] = "tok-b-refreshed-2"
+	fake.tokens["tok-b-refreshed-2"] = AccountProfile{UserID: accB.UserID, Nickname: "B", Plan: "Moderato", Region: "cn"}
+	fake.mu.Unlock()
+	if err := fake.writeDiskTokenFor("oauth-b", "tok-stale-old", "ref-stale", time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	service.hostPIDProvider = func() int { return 9999 }
+	_, switchErr := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q,"expectedPid":4242}`, accB.ID)))
+	if switchErr == nil || !strings.Contains(switchErr.Error(), "已自动恢复原账号") {
+		t.Fatalf("expected rollback error, got %v", switchErr)
+	}
+	if diskB := fake.readDiskTokenFor(t, "oauth-b"); diskB.AccessToken != "tok-b-refreshed-2" {
+		t.Fatalf("target disk token was overwritten with stale backup instead of preserving refreshed token: %+v", diskB)
+	}
+	if secretB := savedAccountSecret(t, ctx, service, vault, accB.ID); !bytes.Contains(secretB, []byte("tok-b-refreshed-2")) {
+		t.Fatalf("target vault record did not preserve refreshed token: %s", secretB)
+	}
+
+	// Explicitly archived/deleted sessions must not trigger rollback, while unexplained loss must.
+	service.markSessionExplicitlyRemoved("sess-archived")
+	before := []NativeSession{{ID: "sess-1"}, {ID: "sess-archived"}}
+	afterTolerated := []NativeSession{{ID: "sess-1"}}
+	if !sessionsPreservedWithRemoved(before, afterTolerated, service.explicitlyRemovedSessionsSnapshot(time.Now().UTC())) {
+		t.Fatal("explicitly removed session triggered false rollback")
+	}
+	if sessionsPreservedWithRemoved([]NativeSession{{ID: "sess-1"}, {ID: "sess-unexplained"}}, []NativeSession{{ID: "sess-1"}}, service.explicitlyRemovedSessionsSnapshot(time.Now().UTC())) {
+		t.Fatal("unexplained missing session was not detected by sessionsPreserved")
+	}
+}
+
+func TestAccountsReloginVerifiesUserIDAndTokenChange(t *testing.T) {
+	ctx := context.Background()
+	service, fake, _ := newAccountTestService(t)
+	accA, _ := saveTwoTestAccounts(t, service, fake)
+
+	beginRaw, err := service.Action(ctx, "accounts.beginAdd", json.RawMessage(fmt.Sprintf(`{"reloginAccountId":%q}`, accA.ID)))
+	if err != nil {
+		t.Fatalf("beginAdd relogin: %v", err)
+	}
+	beginMap := beginRaw.(map[string]any)
+	flow := beginMap["addFlow"].(*AccountAddFlow)
+	if !flow.Active || flow.Mode != "relogin" || flow.ReloginAccountID != accA.ID {
+		t.Fatalf("unexpected addFlow: %+v", flow)
+	}
+
+	// Unchanged token must be rejected.
+	resUnchanged, err := service.Action(ctx, "accounts.completeAdd", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("completeAdd unchanged unexpected err: %v", err)
+	}
+	if m, _ := resUnchanged.(map[string]any); m["completed"] != false {
+		t.Fatalf("expected relogin with unchanged token not to complete, got %+v", resUnchanged)
+	}
+
+	// Wrong user_id must be rejected.
+	fake.mu.Lock()
+	fake.tokens["tok-wrong-user"] = AccountProfile{UserID: "uid-someone-else", Nickname: "Other"}
+	fake.mu.Unlock()
+	fake.writeDiskToken(t, "tok-wrong-user", "ref-wrong-user", time.Now().Add(time.Hour).Unix())
+	resWrongUser, err := service.Action(ctx, "accounts.completeAdd", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("completeAdd wrong user unexpected err: %v", err)
+	}
+	if m, _ := resWrongUser.(map[string]any); m["completed"] != false {
+		t.Fatalf("expected relogin with mismatched user_id not to complete, got %+v", resWrongUser)
+	}
+
+	// Matching user_id + rotated token succeeds and rotates credential_version.
+	rowBefore, _ := service.loadAccountRow(ctx, accA.ID)
+	fake.mu.Lock()
+	fake.tokens["tok-acc-a-relogin-v2"] = AccountProfile{UserID: accA.UserID, Nickname: "账号A", Plan: "Allegretto", Region: "cn"}
+	fake.mu.Unlock()
+	fake.writeDiskToken(t, "tok-acc-a-relogin-v2", "ref-acc-a-relogin-v2", time.Now().Add(time.Hour).Unix())
+	resOK, err := service.Action(ctx, "accounts.completeAdd", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("expected valid relogin to succeed, got %v", err)
+	}
+	if m, _ := resOK.(map[string]any); m["completed"] != true {
+		t.Fatalf("expected valid relogin completed=true, got %+v", resOK)
+	}
+	rowAfter, _ := service.loadAccountRow(ctx, accA.ID)
+	if rowAfter.CredentialVersion == rowBefore.CredentialVersion {
+		t.Fatalf("expected credential_version rotation after relogin, stayed %q", rowAfter.CredentialVersion)
+	}
+}
+
+func makeStep3QuotaSummary(userID string, now time.Time, rem5h float64, reset5h *string, rem7d *float64, reset7d *string, walletStatus string) AccountQuotaSummary {
+	u5 := 100 - rem5h
+	w := map[string]AccountQuotaWindow{
+		"limit_5h": {
+			Key:              "limit_5h",
+			Label:            "5小时窗口",
+			Status:           QuotaWindowKnown,
+			UsedPercent:      &u5,
+			RemainingPercent: &rem5h,
+			ResetAt:          reset5h,
+			ObservedAt:       storage.SortableTime(now),
+		},
+	}
+	app := QuotaWindowNotApplicable
+	var u7Ptr *float64
+	if rem7d != nil {
+		app = QuotaWindowKnown
+		u7 := 100 - *rem7d
+		u7Ptr = &u7
+		w["limit_7d"] = AccountQuotaWindow{
+			Key:              "limit_7d",
+			Label:            "每周窗口",
+			Status:           QuotaWindowKnown,
+			UsedPercent:      &u7,
+			RemainingPercent: rem7d,
+			ResetAt:          reset7d,
+			ObservedAt:       storage.SortableTime(now),
+		}
+	} else {
+		w["limit_7d"] = AccountQuotaWindow{
+			Key:        "limit_7d",
+			Label:      "每周窗口",
+			Status:     QuotaWindowNotApplicable,
+			ObservedAt: storage.SortableTime(now),
+		}
+	}
+	return AccountQuotaSummary{
+		Status:                "ok",
+		Principal:             &PrincipalBinding{UserID: userID, ProviderID: defaultManagedProviderID},
+		Limit5hUsed:           &u5,
+		Limit5hReset:          reset5h,
+		Limit7dUsed:           u7Ptr,
+		Limit7dReset:          reset7d,
+		SevenDayApplicability: app,
+		Windows:               w,
+		Wallet:                &AccountWalletSummary{Present: walletStatus != "not_applicable", Status: walletStatus, ObservedAt: storage.SortableTime(now)},
+		CheckedAt:             storage.SortableTime(now),
+	}
+}
+
+func TestStep3LexicographicSelectionAndWaitTarget(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	future := now.Add(2 * time.Hour).Format(time.RFC3339)
+
+	t.Run("N=1 keeps current when feasible and computes wait target when exhausted", func(t *testing.T) {
+		service, fake, _ := newAccountTestService(t)
+		fake.mu.Lock()
+		fake.tokens["tok-only-1"] = AccountProfile{UserID: "uid-only-1", Nickname: "Only1", Plan: "Moderato"}
+		fake.mu.Unlock()
+		fake.writeDiskToken(t, "tok-only-1", "ref-only-1", time.Now().Add(time.Hour).Unix())
+		raw, err := service.Action(ctx, "accounts.saveCurrent", json.RawMessage(`{"label":"Only1"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		acc := raw.(AccountSummary)
+		service.saveAccountQuota(ctx, acc.ID, makeStep3QuotaSummary(acc.UserID, now, 70, &future, nil, nil, "disabled"))
+
+		listRaw, err := service.Action(ctx, "accounts.list", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := listRaw.(AccountsState)
+		if st.Relay == nil || !st.Relay.KeepCurrent || st.Relay.Selected == nil || st.Relay.Selected.AccountID != acc.ID {
+			t.Fatalf("N=1 healthy must keep current, got %+v", st.Relay)
+		}
+
+		// Exhaust N=1 and verify wait target.
+		service.saveAccountQuota(ctx, acc.ID, makeStep3QuotaSummary(acc.UserID, now, 0, &future, nil, nil, "disabled"))
+		listRaw2, err := service.Action(ctx, "accounts.list", json.RawMessage(`{"trigger":"quota_exhausted"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st2 := listRaw2.(AccountsState)
+		if st2.Relay == nil || st2.Relay.Selected != nil || st2.WaitTarget == nil || !st2.WaitTarget.Known || st2.WaitTarget.AccountID != acc.ID {
+			t.Fatalf("N=1 exhausted expected WaitTarget for %s, got %+v", acc.ID, st2.WaitTarget)
+		}
+	})
+
+	t.Run("N=3+ enforces lexicographic tuple priority -> pressureBucket -> -netWork -> accountID", func(t *testing.T) {
+		service, fake, _ := newAccountTestService(t)
+		exp := time.Now().Add(time.Hour).Unix()
+		saveNamed := func(tok, uid, label string) AccountSummary {
+			fake.mu.Lock()
+			fake.tokens[tok] = AccountProfile{UserID: uid, Nickname: label, Plan: "Moderato"}
+			fake.mu.Unlock()
+			fake.writeDiskToken(t, tok, "ref-"+uid, exp)
+			raw, err := service.Action(ctx, "accounts.saveCurrent", json.RawMessage(fmt.Sprintf(`{"label":%q}`, label)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw.(AccountSummary)
+		}
+		accA := saveNamed("tok-a", "uid-a", "A")
+		accB := saveNamed("tok-b", "uid-b", "B")
+		accC := saveNamed("tok-c", "uid-c", "C")
+		accD := saveNamed("tok-d", "uid-d", "D")
+		fake.writeDiskToken(t, "tok-a", "ref-uid-a", exp)
+
+		rem80 := 80.0
+		rem20 := 20.0 // 80% used -> longTermPressureBucket 2
+		rem75 := 75.0 // 25% used -> longTermPressureBucket 0
+		service.saveAccountQuota(ctx, accA.ID, makeStep3QuotaSummary(accA.UserID, now, 0, &future, &rem80, &future, "disabled"))
+		// B has high long-term pressure (bucket 2), C has low pressure (bucket 0) but lower 5h than D? No, D has lower 5h (50) vs C (80), same bucket 0.
+		service.saveAccountQuota(ctx, accB.ID, makeStep3QuotaSummary(accB.UserID, now, 95, &future, &rem20, &future, "disabled"))
+		service.saveAccountQuota(ctx, accC.ID, makeStep3QuotaSummary(accC.UserID, now, 80, &future, &rem75, &future, "disabled"))
+		service.saveAccountQuota(ctx, accD.ID, makeStep3QuotaSummary(accD.UserID, now, 50, &future, &rem75, &future, "disabled"))
+
+		// Without explicit priority override, C beats B (bucket 0 < bucket 2) and C beats D (netWork 79.5 > 49.5).
+		stRaw, err := service.Action(ctx, "accounts.list", json.RawMessage(`{"trigger":"quota_exhausted"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := stRaw.(AccountsState)
+		if st.Relay == nil || st.Relay.Selected == nil || st.Relay.Selected.AccountID != accC.ID {
+			t.Fatalf("expected C to win on (pressureBucket, -netWork), got %+v", st.Relay)
+		}
+
+		// Explicit userPriority=-1 on D overrides pressureBucket & netWork.
+		if err := service.setAccountPriority(ctx, accD.ID, -1); err != nil {
+			t.Fatal(err)
+		}
+		stRaw2, err := service.Action(ctx, "accounts.list", json.RawMessage(`{"trigger":"quota_exhausted"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st2 := stRaw2.(AccountsState)
+		if st2.Relay == nil || st2.Relay.Selected == nil || st2.Relay.Selected.AccountID != accD.ID {
+			t.Fatalf("expected userPriority=-1 on D to win, got %+v", st2.Relay)
+		}
+
+		// Wallet enabled without authorization excludes candidate, and per-event dedup prevents repeat attempt.
+		if err := service.setAccountPriority(ctx, accD.ID, 0); err != nil {
+			t.Fatal(err)
+		}
+		service.saveAccountQuota(ctx, accC.ID, makeStep3QuotaSummary(accC.UserID, now, 80, &future, &rem75, &future, "enabled"))
+		if err := service.recordRecoveryEventAttempt(ctx, "evt-1", accD.ID); err != nil {
+			t.Fatal(err)
+		}
+		stRaw3, err := service.Action(ctx, "accounts.list", json.RawMessage(`{"trigger":"quota_exhausted","eventKey":"evt-1"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st3 := stRaw3.(AccountsState)
+		if st3.Relay == nil || st3.Relay.Selected == nil || st3.Relay.Selected.AccountID != accB.ID {
+			t.Fatalf("expected B to win when C is wallet-blocked and D already attempted in evt-1, got %+v", st3.Relay)
+		}
+	})
+
+	t.Run("all-unavailable computes min_i max_w t_{i,w} and ignores missing ResetAt or auth_rejected", func(t *testing.T) {
+		service, fake, _ := newAccountTestService(t)
+		exp := time.Now().Add(time.Hour).Unix()
+		saveNamed := func(tok, uid, label string) AccountSummary {
+			fake.mu.Lock()
+			fake.tokens[tok] = AccountProfile{UserID: uid, Nickname: label, Plan: "Moderato"}
+			fake.mu.Unlock()
+			fake.writeDiskToken(t, tok, "ref-"+uid, exp)
+			raw, _ := service.Action(ctx, "accounts.saveCurrent", json.RawMessage(fmt.Sprintf(`{"label":%q}`, label)))
+			return raw.(AccountSummary)
+		}
+		acc1 := saveNamed("tok-w1", "uid-w1", "W1")
+		acc2 := saveNamed("tok-w2", "uid-w2", "W2")
+		acc3 := saveNamed("tok-w3", "uid-w3", "W3")
+		acc4 := saveNamed("tok-w4", "uid-w4", "W4")
+
+		r1h := now.Add(1 * time.Hour).Format(time.RFC3339)
+		r2h := now.Add(2 * time.Hour).Format(time.RFC3339)
+		r24h := now.Add(24 * time.Hour).Format(time.RFC3339)
+		rem0 := 0.0
+		rem60 := 60.0
+
+		// acc1: 5h blocked (+1h) AND 7d blocked (+24h) -> t_1 = max = +24h.
+		service.saveAccountQuota(ctx, acc1.ID, makeStep3QuotaSummary(acc1.UserID, now, 0, &r1h, &rem0, &r24h, "disabled"))
+		// acc2: 5h blocked (+2h) AND 7d healthy (60% > demand) -> t_2 = +2h (WINNER!).
+		service.saveAccountQuota(ctx, acc2.ID, makeStep3QuotaSummary(acc2.UserID, now, 0, &r2h, &rem60, &r24h, "disabled"))
+		// acc3: 5h blocked with MISSING ResetAt -> not promised!
+		service.saveAccountQuota(ctx, acc3.ID, makeStep3QuotaSummary(acc3.UserID, now, 0, nil, nil, nil, "disabled"))
+		// acc4: auth_rejected -> not promised!
+		service.saveAccountQuota(ctx, acc4.ID, AccountQuotaSummary{Status: "auth_rejected", CheckedAt: storage.SortableTime(now)})
+
+		stRaw, err := service.Action(ctx, "accounts.list", json.RawMessage(`{"trigger":"quota_exhausted"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := stRaw.(AccountsState)
+		if st.WaitTarget == nil || !st.WaitTarget.Known || st.WaitTarget.AccountID != acc2.ID || !st.WaitTarget.NeedsRefresh {
+			t.Fatalf("expected WaitTarget=acc2 (+2h), got %+v", st.WaitTarget)
+		}
+		gotWait, ok := parseQuotaResetTime(st.WaitTarget.WaitUntil)
+		if !ok || !gotWait.Equal(now.Add(2*time.Hour)) {
+			t.Fatalf("WaitUntil = %q, want %s", st.WaitTarget.WaitUntil, now.Add(2*time.Hour).Format(time.RFC3339))
+		}
+	})
+}
+
+func TestStep3BusySessionProviderFilteringAndApprovalGating(t *testing.T) {
+	ctx := context.Background()
+	service, fake, _ := newAccountTestService(t)
+	_, accB := saveTwoTestAccounts(t, service, fake)
+
+	// Add non-kimi provider/model to fake config.
+	fake.mu.Lock()
+	fake.models = map[string]any{
+		"managed:kimi-code/k2.8": map[string]any{"provider": "managed:kimi-code", "model": "k2.8"},
+		"moonshot/kimi-k2":       map[string]any{"provider": "moonshot", "model": "kimi-k2"},
+	}
+	fake.sessions = []map[string]any{
+		// Unrelated busy non-kimi session (main turn + non-kimi subagent).
+		{"id": "sess-nonkimi", "title": "外部会话", "model": "moonshot/kimi-k2", "busy": true, "main_turn_active": true, "pending_interaction": "none"},
+		// Idle kimi session.
+		{"id": "sess-kimi-idle", "title": "闲置Kimi", "model": "managed:kimi-code/k2.8", "busy": false, "main_turn_active": false, "pending_interaction": "none"},
+	}
+	fake.mu.Unlock()
+	// Override /config to include moonshot provider.
+	origServer := fake.server
+	customSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.TrimPrefix(r.URL.Path, NativeAPI) == "/config" && r.Method == http.MethodGet {
+			fake.mu.Lock()
+			oauthKey := fake.oauthKey
+			baseURL := fake.baseURL
+			hasManaged := fake.hasManaged
+			models := fake.models
+			fake.mu.Unlock()
+			providers := map[string]any{
+				"moonshot": map[string]any{"type": "openai_legacy", "baseUrl": "https://api.moonshot.cn/v1"},
+			}
+			if hasManaged {
+				providers["managed:kimi-code"] = map[string]any{"type": "kimi", "baseUrl": baseURL, "oauth": map[string]any{"storage": "file", "key": "oauth/" + sanitizeOAuthKey(oauthKey)}}
+			}
+			writeNativeTestEnvelope(w, map[string]any{"providers": providers, "models": models, "default_model": "managed:kimi-code/k2.8"})
+			return
+		}
+		fake.handle(w, r)
+	}))
+	t.Cleanup(customSrv.Close)
+	service.kap.mu.Lock()
+	service.kap.base = customSrv.URL
+	service.kap.mu.Unlock()
+	_ = origServer
+
+	// Seed non-kimi subagent task on sess-nonkimi -> confirmed unrelated, so CanSwitch == true!
+	service.mu.Lock()
+	service.cache["sess-nonkimi"] = cachedSession{
+		session: NativeSession{ID: "sess-nonkimi", Model: "moonshot/kimi-k2"},
+		tasks:   map[string]NativeTask{"t1": {TaskID: "t1", Kind: "subagent", ChildAgentID: "sub-1", Status: "running", Model: "moonshot/kimi-k2"}},
+	}
+	service.mu.Unlock()
+
+	preRaw, err := service.Action(ctx, "accounts.switchPreflight", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := preRaw.(AccountSwitchPreflight)
+	if !pre.CanSwitch || len(pre.BusySessions) != 0 || len(pre.ImpactItems) != 0 {
+		t.Fatalf("unrelated non-kimi session must be excluded from busySessions/impactItems: %+v", pre)
+	}
+
+	// Non-kimi main session with active KIMI subagent MUST stay busy!
+	service.mu.Lock()
+	service.cache["sess-nonkimi"] = cachedSession{
+		session: NativeSession{ID: "sess-nonkimi", Model: "moonshot/kimi-k2"},
+		tasks:   map[string]NativeTask{"t1": {TaskID: "t1", Kind: "subagent", ChildAgentID: "sub-1", Status: "running", Model: "managed:kimi-code/k2.8"}},
+	}
+	service.mu.Unlock()
+	preRaw2, _ := service.Action(ctx, "accounts.switchPreflight", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
+	if pre2 := preRaw2.(AccountSwitchPreflight); pre2.CanSwitch || len(pre2.BusySessions) != 1 || pre2.BusySessions[0].ID != "sess-nonkimi" {
+		t.Fatalf("non-kimi session with kimi subagent must remain busy: %+v", pre2)
+	}
+
+	// Unknown model session MUST stay busy!
+	service.mu.Lock()
+	delete(service.cache, "sess-nonkimi")
+	service.mu.Unlock()
+	fake.mu.Lock()
+	fake.sessions[0]["model"] = ""
+	fake.mu.Unlock()
+	preRaw3, _ := service.Action(ctx, "accounts.switchPreflight", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
+	if pre3 := preRaw3.(AccountSwitchPreflight); pre3.CanSwitch || len(pre3.BusySessions) != 1 {
+		t.Fatalf("unknown model busy session must remain busy: %+v", pre3)
+	}
+
+	// Stationary approval gating:
+	// (a) Official Electron UI attached (hostPID=4242) -> stays in BusySessions + ImpactItems (confirmation-gated).
+	fake.mu.Lock()
+	fake.sessions = []map[string]any{
+		{"id": "sess-ap", "title": "审批会话", "model": "managed:kimi-code/k2.8", "busy": false, "main_turn_active": false, "pending_interaction": "approval"},
+	}
+	fake.mu.Unlock()
+	preRaw4, _ := service.Action(ctx, "accounts.switchPreflight", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
+	pre4 := preRaw4.(AccountSwitchPreflight)
+	if pre4.CanSwitch || !pre4.CanForceSwitch || len(pre4.BusySessions) != 1 || len(pre4.ImpactItems) != 1 || pre4.ImpactItems[0].ImpactOnly {
+		t.Fatalf("official-UI-reachable approval must remain confirmation-gated in BusySessions: %+v", pre4)
+	}
+
+	// (b) Exclusively covered KimiCode+ approval (hostPID=0, cliRunning=false) -> stationary approval downgraded to ImpactItems (ImpactOnly=true), CanSwitch=true!
+	service.hostPIDProvider = func() int { return 0 }
+	service.cliDetector = func(context.Context) bool { return false }
+	preRaw5, _ := service.Action(ctx, "accounts.switchPreflight", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
+	pre5 := preRaw5.(AccountSwitchPreflight)
+	if !pre5.CanSwitch || len(pre5.BusySessions) != 0 || len(pre5.ImpactItems) != 1 || !pre5.ImpactItems[0].ImpactOnly || !pre5.ImpactItems[0].Affected {
+		t.Fatalf("covered-only stationary approval should downgrade to ImpactItems only: %+v", pre5)
+	}
+}
+
+func TestStep3ConfirmBoundForceSwitchAndSingleTurnContinue(t *testing.T) {
+	ctx := context.Background()
+	var continueCalls atomic.Int32
+	service, fake, _ := newAccountTestService(t)
+	accA, accB := saveTwoTestAccounts(t, service, fake)
+
+	turns := []NativeTurn{{
+		TurnID: "turn-429-biz",
+		Items:  []NativeItem{{ItemID: "msg-u1", Type: "user_message", Text: "run task"}},
+		Error:  &NativeTurnError{StatusCode: http.StatusTooManyRequests, Message: "429"},
+	}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, NativeAPI)
+		switch {
+		case p == "/sessions/sess-1":
+			fake.mu.Lock()
+			s := map[string]any{
+				"id": "sess-1", "title": "主会话", "updated_at": "2026-12-10T10:00:00Z",
+				"busy": true, "main_turn_active": true, "pending_interaction": "none",
+				"agent_config": map[string]any{"model": "managed:kimi-code/k2.8"},
+			}
+			fake.mu.Unlock()
+			writeNativeTestEnvelope(w, s)
+		case p == "/sessions/sess-1/agents/main/turns":
+			writeNativeTestEnvelope(w, map[string]any{"turns": turns})
+		case p == "/sessions/sess-1/goal":
+			writeNativeTestEnvelope(w, map[string]any{"status": "active"})
+		case p == "/sessions/sess-1:continue":
+			continueCalls.Add(1)
+			writeNativeTestEnvelope(w, map[string]any{"continued": true})
+		default:
+			fake.handle(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	service.kap.mu.Lock()
+	service.kap.base = srv.URL
+	service.kap.mu.Unlock()
+
+	fake.mu.Lock()
+	fake.sessions[0]["busy"] = true
+	fake.sessions[0]["main_turn_active"] = true
+	fake.sessions[0]["updated_at"] = "2026-12-10T10:00:00Z"
+	fake.mu.Unlock()
+
+	binding, _, err := service.resolveLivePrincipalBinding(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale expectedBindingEpoch rejected with 409 CONFIRMATION_STALE without mutating credentials.
+	stalePayload, _ := json.Marshal(map[string]any{
+		"id":                      accB.ID,
+		"force":                   true,
+		"confirmForce":            true,
+		"expectedSourceUserId":    accA.UserID,
+		"expectedTargetId":        accB.ID,
+		"expectedTargetUserId":    accB.UserID,
+		"expectedSessionId":       "sess-1",
+		"expectedContextRevision": "2026-12-10T10:00:00Z",
+		"expectedTurnId":          "turn-429-biz",
+		"expectedBindingEpoch":    binding.BindingEpoch + 99,
+		"continueTurnId":          "turn-429-biz",
+	})
+	_, staleErr := service.Action(ctx, "accounts.switch", stalePayload)
+	var ne *NativeError
+	if !errors.As(staleErr, &ne) || ne.Code != "CONFIRMATION_STALE" || ne.Status != http.StatusConflict {
+		t.Fatalf("expected 409 CONFIRMATION_STALE on stale bindingEpoch, got %v", staleErr)
+	}
+	if fake.readDiskToken(t).AccessToken != "tok-acc-a-secret-1" || continueCalls.Load() != 0 {
+		t.Fatalf("stale confirm switch mutated state or continued")
+	}
+
+	// Missing/unknown quota on target account must fail closed when continueTurnId is set.
+	unavailQuotaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(unavailQuotaSrv.Close)
+	service.codeUsageEndpointOverride = unavailQuotaSrv.URL
+
+	missingQuotaPayload, _ := json.Marshal(map[string]any{
+		"id":                      accB.ID,
+		"force":                   true,
+		"confirmForce":            true,
+		"expectedSourceUserId":    accA.UserID,
+		"expectedTargetId":        accB.ID,
+		"expectedTargetUserId":    accB.UserID,
+		"expectedSessionId":       "sess-1",
+		"expectedContextRevision": "2026-12-10T10:00:00Z",
+		"expectedTurnId":          "turn-429-biz",
+		"expectedBindingEpoch":    binding.BindingEpoch,
+		"continueTurnId":          "turn-429-biz",
+	})
+	_, missingQuotaErr := service.Action(ctx, "accounts.switch", missingQuotaPayload)
+	if !errors.As(missingQuotaErr, &ne) || ne.Code != "QUOTA_UNKNOWN" || ne.Status != http.StatusConflict {
+		t.Fatalf("expected 409 QUOTA_UNKNOWN when target quota is missing/unknown, got %v", missingQuotaErr)
+	}
+	if fake.readDiskToken(t).AccessToken != "tok-acc-a-secret-1" || continueCalls.Load() != 0 {
+		t.Fatalf("missing quota switch mutated state or continued")
+	}
+
+	// Seed valid fresh quota on B, then verify confirm-bound force switch switches to B and continues ONLY turn-429-biz once.
+	now := time.Now().UTC()
+	future := now.Add(2 * time.Hour).Format(time.RFC3339)
+	service.saveAccountQuota(ctx, accB.ID, makeStep3QuotaSummary(accB.UserID, now, 80, &future, nil, nil, "disabled"))
+
+	validPayload, _ := json.Marshal(map[string]any{
+		"id":                      accB.ID,
+		"force":                   true,
+		"confirmForce":            true,
+		"expectedSourceUserId":    accA.UserID,
+		"expectedTargetId":        accB.ID,
+		"expectedTargetUserId":    accB.UserID,
+		"expectedSessionId":       "sess-1",
+		"expectedContextRevision": "2026-12-10T10:00:00Z",
+		"expectedTurnId":          "turn-429-biz",
+		"expectedBindingEpoch":    binding.BindingEpoch,
+		"continueTurnId":          "turn-429-biz",
+	})
+	swRaw, err := service.Action(ctx, "accounts.switch", validPayload)
+	if err != nil {
+		t.Fatalf("valid confirm-bound force switch failed: %v", err)
+	}
+	sw := swRaw.(AccountSwitchResult)
+	if !sw.Switched || !sw.Continued || sw.BindingEpoch <= binding.BindingEpoch || continueCalls.Load() != 1 {
+		t.Fatalf("expected Switched=true Continued=true bumped epoch and 1 continue, got %+v (continues=%d)", sw, continueCalls.Load())
+	}
+}
+
+func TestStep3IndependentOAuthKeyPointerMoveAndCrossBoundaryAttribution(t *testing.T) {
+	ctx := context.Background()
+	service, fake, _ := newAccountTestService(t)
+	accA, accB := saveTwoTestAccounts(t, service, fake)
+	rowA := accountRowForTest(t, ctx, service, accA.UserID)
+	rowB := accountRowForTest(t, ctx, service, accB.UserID)
+
+	if strings.HasSuffix(rowA.OAuthKey, ".json") || !strings.HasPrefix(rowA.OAuthKey, "kimi-code-") {
+		t.Fatalf("account A expected independent kimi-code-<id> without .json, got %q", rowA.OAuthKey)
+	}
+	if strings.HasSuffix(rowB.OAuthKey, ".json") || !strings.HasPrefix(rowB.OAuthKey, "kimi-code-") || rowB.OAuthKey == rowA.OAuthKey {
+		t.Fatalf("account B expected distinct kimi-code-<id> without .json, got %q", rowB.OAuthKey)
+	}
+
+	// Pre-populate B's disk file with a newer valid token already belonging to B;
+	// switching to B must move /config pointer WITHOUT overwriting B's disk file.
+	fake.mu.Lock()
+	fake.tokens["tok-b-already-fresh"] = AccountProfile{UserID: accB.UserID, Nickname: "备号B", Plan: "Free", Region: "cn"}
+	fake.mu.Unlock()
+	if err := fake.writeDiskTokenFor(rowB.OAuthKey, "tok-b-already-fresh", "ref-b-fresh", time.Now().Add(2*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	writeCalls := 0
+	service.writeAccountFileHook = func(target string, data []byte) error {
+		writeCalls++
+		return writeFileAtomic0600(target, data)
+	}
+
+	// Seed an unresolved in-flight intent & warm keepalive anchor under A before switch.
+	nowStr := storage.SortableTime(time.Now().UTC())
+	if _, err := service.db.ExecContext(ctx, `INSERT INTO session_keepalive_state(session_id,mode,target_count,until_at,lease_id,anchor_at,anchor_source,last_request_at) VALUES('sess-1','count',2,'2026-12-10T20:00:00Z','lease-a',?,'client_submit',?)`, nowStr, nowStr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.db.ExecContext(ctx, `INSERT INTO automation_intents(id,kind,host_id,session_id,model_id,context_revision,state,created_at,updated_at,result,guard_json) VALUES('ka-inflight-1','idle_keepalive','native','sess-1','','r1','sent',?,?,?,?)`,
+		nowStr, nowStr, `{"leaseId":"lease-a","origin":"keepalive_probe","state":"sent"}`, `{"principal":{"userId":"uid-a","bindingEpoch":1}}`); err != nil {
+		t.Fatal(err)
+	}
+
+	swRaw, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
+	if err != nil {
+		t.Fatalf("switch to B: %v", err)
+	}
+	if sw := swRaw.(AccountSwitchResult); !sw.Switched {
+		t.Fatalf("expected Switched=true, got %+v", sw)
+	}
+	if writeCalls != 0 {
+		t.Fatalf("expected 0 disk overwrites when B's file already held valid credentials for B, got %d", writeCalls)
+	}
+	if disk := fake.readDiskTokenFor(t, rowB.OAuthKey); disk.AccessToken != "tok-b-already-fresh" {
+		t.Fatalf("B's fresh disk token was overwritten: %+v", disk)
+	}
+
+	// Cross-boundary in-flight receipt must record uncertain_cross_switch and clear B's warm anchor.
+	var resRaw string
+	if err := service.db.QueryRowContext(ctx, `SELECT result FROM automation_intents WHERE id='ka-inflight-1'`).Scan(&resRaw); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := parseAutomationIntentReceipt(resRaw)
+	if rec.AttributionCertainty != "uncertain_cross_switch" || !rec.Anomaly {
+		t.Fatalf("expected uncertain_cross_switch + anomaly on cross-boundary intent, got %+v", rec)
+	}
+	var leaseID, anchorAt, lastReq string
+	if err := service.db.QueryRowContext(ctx, `SELECT lease_id,anchor_at,last_request_at FROM session_keepalive_state WHERE session_id='sess-1'`).Scan(&leaseID, &anchorAt, &lastReq); err != nil {
+		t.Fatal(err)
+	}
+	if leaseID != "" || anchorAt != "" || lastReq != "" {
+		t.Fatalf("cross-switch did not clear B's warm anchor/lease: lease=%q anchor=%q lastReq=%q", leaseID, anchorAt, lastReq)
+	}
+
+	// External /config modification mid-switch must be rejected with CONFIG_CONFLICT.
+	// Inject the drift right when writeCredentialFile runs (between Step 3 snapshot and configSaveMu recheck).
+	service.writeAccountFileHook = func(target string, data []byte) error {
+		fake.mu.Lock()
+		fake.oauthHost = "https://external-drift.example"
+		fake.mu.Unlock()
+		return writeFileAtomic0600(target, data)
+	}
+	_, conflictErr := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accA.ID)))
+	var ne *NativeError
+	if !errors.As(conflictErr, &ne) || ne.Code != "CONFIG_CONFLICT" {
+		t.Fatalf("expected CONFIG_CONFLICT on external /config drift, got %v", conflictErr)
 	}
 }

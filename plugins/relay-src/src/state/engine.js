@@ -198,7 +198,7 @@ export function createRunEngine({ state, notify, createRunController, persistRun
       if (state.disposed) return;
       if (controller.aborted) {
         for (const stage of run.stages) {
-          if (["pending", "running", "dispatching", "awaiting_interaction", "waiting_gate", "delivery_unverified", "interrupted"].includes(stage.status)) stage.status = "stopped";
+          if (["pending", "running", "dispatching", "awaiting_interaction", "awaiting_recovery", "waiting_gate", "delivery_unverified", "interrupted"].includes(stage.status)) stage.status = "stopped";
         }
       }
       run.status = controller.aborted ? "stopped" : run.stages.some(stage => stage.status === "failed") ? "failed" : "completed";

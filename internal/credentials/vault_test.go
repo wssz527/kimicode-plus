@@ -1101,3 +1101,107 @@ func TestDeleteManyIsAtomic(t *testing.T) {
 		t.Fatalf("unrelated ref changed: %q %v", got, err)
 	}
 }
+
+func TestKimiAccountRefForVersionAndImmutableStorage(t *testing.T) {
+	// Legacy unversioned compatibility.
+	legacyRef, err := KimiAccountRefForVersion("acc_1", "")
+	if err != nil || legacyRef != KimiAccountRefPrefix+"acc_1" {
+		t.Fatalf("legacy ref = %q, err = %v", legacyRef, err)
+	}
+	if !ValidKimiAccountRef(legacyRef) {
+		t.Fatalf("ValidKimiAccountRef(%q) = false", legacyRef)
+	}
+
+	// Versioned immutable ref.
+	v1Ref, err := KimiAccountRefForVersion("acc_1", "cv_0123456789abcdef")
+	if err != nil || v1Ref != KimiAccountRefPrefix+"acc_1/cv_0123456789abcdef" {
+		t.Fatalf("v1 ref = %q, err = %v", v1Ref, err)
+	}
+	if !ValidKimiAccountRef(v1Ref) {
+		t.Fatalf("ValidKimiAccountRef(%q) = false", v1Ref)
+	}
+
+	// Exact 200-char boundary passes; 201-char fails.
+	verLen200 := strings.Repeat("v", KimiAccountRefMaxLen-len(KimiAccountRefPrefix)-len("acc_1/"))
+	maxRef, err := KimiAccountRefForVersion("acc_1", verLen200)
+	if err != nil || len(maxRef) != KimiAccountRefMaxLen || !ValidKimiAccountRef(maxRef) {
+		t.Fatalf("200-char boundary failed: len=%d err=%v", len(maxRef), err)
+	}
+	if _, err := KimiAccountRefForVersion("acc_1", verLen200+"x"); err == nil {
+		t.Fatal("201-char ref accepted")
+	}
+
+	// Invalid IDs / versions / traversal segments rejected.
+	for _, tc := range []struct{ id, ver string }{
+		{"", ""},
+		{" acc_1", ""},
+		{"acc/1", "cv_1"},
+		{"acc..1", "cv_1"},
+		{"acc_1", " "},
+		{"acc_1", "cv/1"},
+		{"acc_1", "cv..1"},
+		{"acc_1", "cv 1"},
+	} {
+		if ref, err := KimiAccountRefForVersion(tc.id, tc.ver); err == nil {
+			t.Fatalf("accepted invalid (%q, %q) -> %q", tc.id, tc.ver, ref)
+		}
+	}
+	for _, badRef := range []string{
+		KimiAccountRefPrefix,
+		KimiAccountRefPrefix + "acc_1/../other",
+		"provider/acc_1/cv_1",
+		KimiAccountRefPrefix + strings.Repeat("a", KimiAccountRefMaxLen),
+	} {
+		if ValidKimiAccountRef(badRef) {
+			t.Fatalf("ValidKimiAccountRef(%q) = true, want false", badRef)
+		}
+	}
+
+	// Write-before-CAS semantics: new versioned ref coexists independently from old
+	// committed ref and legacy ref; deleting failed candidate leaves committed intact.
+	ctx := context.Background()
+	v := openVault(t, vaultDB(t), "versioned-account-pass")
+	accounts := v.KimiAccountStore()
+
+	v2Ref, err := KimiAccountRefForVersion("acc_1", "cv_fedcba9876543210")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.Put(ctx, legacyRef, []byte("legacy-token")); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.Put(ctx, v1Ref, []byte("v1-token")); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.Put(ctx, v2Ref, []byte("v2-token")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate failed CAS on v2Ref: clean up only v2Ref, v1Ref and legacyRef survive.
+	if err := accounts.Delete(ctx, v2Ref); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := accounts.Exists(ctx, v2Ref); err != nil || exists {
+		t.Fatalf("failed v2Ref still exists: %v %v", exists, err)
+	}
+	if got, err := accounts.Get(ctx, v1Ref); err != nil || string(got) != "v1-token" {
+		t.Fatalf("v1Ref damaged after v2 cleanup: %q %v", got, err)
+	}
+	if got, err := accounts.Get(ctx, legacyRef); err != nil || string(got) != "legacy-token" {
+		t.Fatalf("legacyRef damaged after v2 cleanup: %q %v", got, err)
+	}
+
+	// Simulate successful CAS on v2Ref: write v2Ref, then delete superseded v1Ref.
+	if err := accounts.Put(ctx, v2Ref, []byte("v2-token-final")); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.Delete(ctx, v1Ref); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := accounts.Exists(ctx, v1Ref); err != nil || exists {
+		t.Fatalf("superseded v1Ref still exists: %v %v", exists, err)
+	}
+	if got, err := accounts.Get(ctx, v2Ref); err != nil || string(got) != "v2-token-final" {
+		t.Fatalf("v2Ref unreadable: %q %v", got, err)
+	}
+}

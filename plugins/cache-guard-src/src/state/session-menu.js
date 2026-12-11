@@ -1,5 +1,5 @@
-import { errorText, summarizePill } from "../model/formatters.js";
-import { isPolicyEvent } from "../model/policy.js";
+import { errorText, stopReasonLabel, summarizePill } from "../model/formatters.js";
+import { DEFAULT_LEASE_DURATION_MINUTES, isPolicyEvent, matchesPendingKeepAliveConfirm } from "../model/policy.js";
 import { createKeepAliveService } from "../services/keepalive.js";
 import { subscribe } from "../services/metrics.js";
 import { acquireStyles, bindTheme, createCleanup, createNode, listen } from "../ui/dom.js";
@@ -39,7 +39,8 @@ export function createSessionMenu(ctx, lifecycle) {
   function setTarget(menu, id) {
     Object.assign(menu, {
       id, target: Symbol(id), view: service.peek(id), loading: false, saving: pendingSaves.has(id),
-      error: "", readFailed: false, message: "", customizing: false, countDraft: "2",
+      compacting: false, error: "", readFailed: false, message: "", customizing: false,
+      countDraft: "2", durationDraft: String(DEFAULT_LEASE_DURATION_MINUTES), allowWalletDraft: false,
     });
   }
 
@@ -70,11 +71,23 @@ export function createSessionMenu(ctx, lifecycle) {
     }
   }
 
-  async function applyMode(menu, mode, targetCount) {
+  async function applyMode(menu, mode, options) {
     const targetSessionId = menu.id;
     const target = menu.target;
     if (menu.closed || !targetSessionId || pendingSaves.has(targetSessionId)) return;
-    const request = { mode, targetCount, confirmed: false };
+    const opts = typeof options === "number"
+      ? { targetCount: options }
+      : (options && typeof options === "object" ? options : {});
+    const request = {
+      mode,
+      targetCount: opts.targetCount,
+      durationMinutes: opts.durationMinutes,
+      untilAt: opts.untilAt,
+      allowWallet: opts.allowWallet,
+      previousLeaseId: menu.view?.leaseId || "",
+      previousUntilAt: menu.view?.untilAt || "",
+      confirmed: false,
+    };
     const stillOpen = () => current?.token === menu.token && menu.target === target && menu.id === targetSessionId;
     pendingSaves.set(targetSessionId, request);
     menu.saving = true;
@@ -83,11 +96,20 @@ export function createSessionMenu(ctx, lifecycle) {
     menu.readFailed = false;
     menu.render?.();
     try {
-      const view = await service.setMode(targetSessionId, mode, targetCount);
+      const view = await service.setMode(targetSessionId, mode, opts);
       if (lifecycle.closed) return;
       if (view) updatePills();
       if (request.confirmed) return;
       if (!view) throw new Error("核心没有返回已保存的会话状态。");
+      if (mode === "count" && !view.leaseId && view.stoppedReason) {
+        if (stillOpen()) {
+          menu.view = view;
+          menu.saving = false;
+          menu.error = view.stoppedDetail || stopReasonLabel(view.stoppedReason) || "保活租约开启失败";
+          menu.render?.();
+        }
+        return;
+      }
       if (stillOpen()) closeMenu(menu, true);
     } catch (cause) {
       if (!stillOpen() || request.confirmed) return;
@@ -101,6 +123,34 @@ export function createSessionMenu(ctx, lifecycle) {
         opened.view = service.peek(targetSessionId) ?? opened.view;
         opened.render?.();
       }
+    }
+  }
+
+  async function compactSession(menu) {
+    const targetSessionId = menu.id;
+    const target = menu.target;
+    if (menu.closed || !targetSessionId || menu.compacting) return;
+    const stillOpen = () => current?.token === menu.token && menu.target === target && menu.id === targetSessionId;
+    menu.compacting = true;
+    menu.error = "";
+    menu.message = "";
+    menu.render?.();
+    try {
+      await service.compact(targetSessionId);
+      if (lifecycle.closed) return;
+      if (stillOpen()) {
+        menu.compacting = false;
+        menu.message = "已提交手动压缩请求，正在后台更新会话状态";
+        menu.render?.();
+        void loadMenu(menu, true);
+      } else {
+        void service.read(targetSessionId, true).then(updatePills, updatePills);
+      }
+    } catch (cause) {
+      if (!stillOpen()) return;
+      menu.compacting = false;
+      menu.error = `手动压缩失败：${errorText(cause)}`;
+      menu.render?.();
     }
   }
 
@@ -123,7 +173,8 @@ export function createSessionMenu(ctx, lifecycle) {
         if (menu.closed || current?.token !== menu.token) return;
         const view = mountSessionPopover(ctx, container, menu, {
           close: restoreFocus => closeMenu(menu, restoreFocus),
-          applyMode: (mode, count) => void applyMode(menu, mode, count),
+          applyMode: (mode, options) => void applyMode(menu, mode, options),
+          compact: () => void compactSession(menu),
           retry: () => void loadMenu(menu, true),
         });
         menu.resources.add(view.dispose);
@@ -166,13 +217,26 @@ export function createSessionMenu(ctx, lifecycle) {
     service.dispose();
     pendingSaves.clear();
   });
+  function handleKeepAliveReset() {
+    if (lifecycle.closed) return;
+    service.invalidateAll?.();
+    pendingSaves.clear();
+    if (current?.render) void loadMenu(current, true);
+    syncActive(true);
+    updatePills();
+  }
   lifecycle.add(subscribe(ctx, "keepalive", event => {
-    if (lifecycle.closed || event?.type !== "keepalive.session") return;
+    if (lifecycle.closed) return;
+    if (event?.type === "keepalive.reset") {
+      handleKeepAliveReset();
+      return;
+    }
+    if (event?.type !== "keepalive.session") return;
     const id = event.sessionId;
     const view = service.acceptLive(id, event.view);
     if (!view) return;
     const request = pendingSaves.get(id);
-    if (request && view.mode === request.mode && (request.mode !== "count" || view.targetCount === request.targetCount)) {
+    if (request && matchesPendingKeepAliveConfirm(request, view)) {
       request.confirmed = true;
       pendingSaves.delete(id);
     }
@@ -191,11 +255,17 @@ export function createSessionMenu(ctx, lifecycle) {
     updatePills();
   }));
   lifecycle.add(subscribe(ctx, "automation", event => {
-    if (lifecycle.closed || !isPolicyEvent(event)) return;
+    if (lifecycle.closed) return;
+    if (event?.type === "keepalive.reset") {
+      handleKeepAliveReset();
+      return;
+    }
+    if (!isPolicyEvent(event)) return;
     if (current?.render) void loadMenu(current, true);
     syncActive(true);
   }));
   lifecycle.add(listen(globalThis, "ekd:active-session", () => syncActive()));
+  lifecycle.add(listen(globalThis, "ekd:account-switched", () => handleKeepAliveReset()));
 
   function mountToolbar(element) {
     if (lifecycle.closed) return;

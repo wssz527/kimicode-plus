@@ -82,6 +82,9 @@ test("pluginCatalog: 21 extensions grouped into 5 fixed scenario categories incl
   });
   assert.equal(cold.installedCount, 0);
   assert.equal(cold.availableCount, 21);
+  assert.deepEqual(cold.sections.map(s => s.key), ["available"]);
+  assert.equal(cold.sections[0]?.label, "未安装插件");
+  assert.equal(cold.sections[0]?.count, 21);
   assert.deepEqual(
     cold.groups.map(g => g.key),
     ["core", "workflow", "automation", "diagnostics", "appearance"],
@@ -114,6 +117,20 @@ test("pluginCatalog: 21 extensions grouped into 5 fixed scenario categories incl
   // monitor + kct + custom-tool + multiSession(enabled) = 4 installed; 18 remaining available official plugins
   assert.equal(mixed.installedCount, 4);
   assert.equal(mixed.availableCount, 18);
+  assert.deepEqual(mixed.sections.map(s => s.key), ["installed", "available"]);
+  assert.equal(mixed.sections[0]?.label, "已安装插件");
+  assert.equal(mixed.sections[0]?.count, 4);
+  assert.equal(mixed.sections[1]?.label, "未安装插件");
+  assert.equal(mixed.sections[1]?.count, 18);
+  assert.deepEqual(
+    new Set(mixed.sections[0]?.items.map(i => i.id)),
+    new Set(["kimicode-plus.monitor", "kimicode-plus.kct", "acme.custom-tool", MULTI_SESSION_FEATURE_ID]),
+  );
+  assert.equal(
+    mixed.sections[1]?.items.some(i => i.id === "kimicode-plus.monitor" || i.id === MULTI_SESSION_FEATURE_ID),
+    false,
+    "installed plugins must not appear inside the uninstalled section",
+  );
   assert.equal(mixed.groups[mixed.groups.length - 1]?.key, "other");
   assert.equal(mixed.groups[mixed.groups.length - 1]?.label, "本地扩展");
   const monitorCard = mixed.groups.find(g => g.key === "core")?.items.find(i => i.id === "kimicode-plus.monitor");
@@ -131,6 +148,7 @@ test("pluginCatalog: 21 extensions grouped into 5 fixed scenario categories incl
     installedOnly.groups.flatMap(g => g.items.map(i => i.id)),
     ["kimicode-plus.monitor", MULTI_SESSION_FEATURE_ID],
   );
+  assert.deepEqual(installedOnly.sections.map(s => s.key), ["installed"]);
 
   // Category filter: appearance only
   const appearanceOnly = buildCatalogGroups({
@@ -140,6 +158,7 @@ test("pluginCatalog: 21 extensions grouped into 5 fixed scenario categories incl
     statusFilter: "available",
     categoryFilter: "appearance",
   });
+  assert.deepEqual(appearanceOnly.sections.map(s => s.key), ["available"]);
   assert.deepEqual(
     appearanceOnly.groups.map(g => g.key),
     ["appearance"],

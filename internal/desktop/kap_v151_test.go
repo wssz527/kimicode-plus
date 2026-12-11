@@ -194,6 +194,30 @@ func TestKAP151ActionsAndWSSubscribeAgentIDsAndTaskStop(t *testing.T) {
 			}
 		}
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+			writeNativeTestEnvelope(w, map[string]any{
+				"default_model": "managed:kimi-code/kimi-for-coding",
+				"providers": map[string]any{
+					"managed:kimi-code": map[string]any{"type": "kimi", "oauth": map[string]any{"key": "oauth/kimi-code"}},
+				},
+				"models": map[string]any{
+					"managed:kimi-code/kimi-for-coding": map[string]any{"provider": "managed:kimi-code", "model": "kimi-for-coding"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/s1":
+			s1 := nativeTestSession("s1", 0, nil)
+			s1["agent_config"] = map[string]any{"model": "managed:kimi-code/kimi-for-coding"}
+			writeNativeTestEnvelope(w, s1)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/s1/agents/main/turns":
+			writeNativeTestEnvelope(w, map[string]any{
+				"turns": []NativeTurn{{
+					TurnID: "turn-429-s1",
+					Items:  []NativeItem{{ItemID: "msg-u-s1", Type: "user_message", Text: "continue work"}},
+					Error:  &NativeTurnError{StatusCode: http.StatusTooManyRequests, Message: "rate limited"},
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/s1/goal":
+			writeNativeTestEnvelope(w, map[string]any{"status": "active"})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/s1/prompts":
 			writeNativeTestEnvelope(w, map[string]any{"active": map[string]any{"prompt_id": "p1", "status": "running"}, "queued": []any{}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/s1:wait":

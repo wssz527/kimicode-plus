@@ -765,12 +765,85 @@ export async function activate(ctx) {
       if (!activeApprovalKeys.has(key) && !liveIds.has(key)) state.cardErrors.delete(key);
     }
 
-    state.approvals = mergedRelay.approvals;
-    state.stalledOrError = mergedRelay.stalledOrError;
-    state.suspected = mergedRelay.suspected;
-    state.running = mergedRelay.running;
-    state.recentIdle = classified.recentIdle.filter(item => !issueSessions.has(item.sessionId));
+    state.approvals = mergedRelay.approvals.map(decorateSessionBadges);
+    state.stalledOrError = mergedRelay.stalledOrError.map(decorateSessionBadges);
+    state.suspected = mergedRelay.suspected.map(decorateSessionBadges);
+    state.running = mergedRelay.running.map(decorateSessionBadges);
+    state.recentIdle = classified.recentIdle.filter(item => !issueSessions.has(item.sessionId)).map(decorateSessionBadges);
     state.scannedCount = classified.scannedCount;
+  }
+
+  const keepaliveById = new Map();
+  const recoveryById = new Map();
+
+  function applyKeepAliveSnapshot(raw) {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.items)) return false;
+    keepaliveById.clear();
+    for (const item of raw.items) {
+      const sid = firstNonEmptyString(item?.sessionId, item?.session_id);
+      if (!sid || !item.active) continue;
+      const rem = Number(item.remainingCount);
+      const label = Number.isFinite(rem) && rem > 0 ? `保活中（剩 ${rem} 次）` : "缓存保活中";
+      keepaliveById.set(sid, label);
+    }
+    return true;
+  }
+
+  function applyRecoverySnapshot(raw) {
+    if (!raw || typeof raw !== "object") return false;
+    if (!Array.isArray(raw.entries) && !Array.isArray(raw.rateLimitedSessions)) return false;
+    recoveryById.clear();
+    const entries = Array.isArray(raw.entries) ? raw.entries : [];
+    for (const entry of entries) {
+      if (!entry || entry.kind === "planner") continue;
+      const rawId = firstNonEmptyString(entry.id);
+      const sid = rawId.startsWith("session:") ? rawId.slice("session:".length) : rawId;
+      if (!sid) continue;
+      const st = String(entry.status || "").toUpperCase();
+      if (st === "WAITING" || st === "RESUMING") {
+        recoveryById.set(sid, st === "RESUMING" ? "429 自动续跑中" : "429 等待恢复");
+      }
+    }
+    const rateLimited = Array.isArray(raw.rateLimitedSessions) ? raw.rateLimitedSessions : [];
+    for (const item of rateLimited) {
+      const sid = firstNonEmptyString(item?.sessionId, item?.session_id, item?.id);
+      if (!sid || recoveryById.has(sid)) continue;
+      recoveryById.set(sid, raw.enabled ? "429 等待恢复" : "429 待切号/恢复");
+    }
+    return true;
+  }
+
+  function decorateSessionBadges(item) {
+    if (!item || !item.sessionId) return item;
+    const keepaliveTag = keepaliveById.get(item.sessionId) || "";
+    const recoveryTag = recoveryById.get(item.sessionId) || "";
+    if (!keepaliveTag && !recoveryTag) return item;
+    return { ...item, keepaliveTag, recoveryTag };
+  }
+
+  function refreshKeepAliveListOnly() {
+    if (disposed || typeof ctx?.core?.request !== "function") return;
+    void Promise.resolve()
+      .then(() => ctx.core.request("keepalive.list", {}))
+      .then(raw => {
+        if (disposed || !applyKeepAliveSnapshot(raw)) return;
+        updateSessionClassification();
+        notifyRender();
+      })
+      .catch(() => {});
+  }
+
+  function refreshAuxiliaryStatus() {
+    if (disposed || typeof ctx?.core?.request !== "function") return;
+    refreshKeepAliveListOnly();
+    void Promise.resolve()
+      .then(() => ctx.core.request("recovery.get", {}))
+      .then(raw => {
+        if (disposed || !applyRecoverySnapshot(raw)) return;
+        updateSessionClassification();
+        notifyRender();
+      })
+      .catch(() => {});
   }
 
   function pruneCachedViewApprovals(sessionId, interactionId = null) {
@@ -819,10 +892,11 @@ export async function activate(ctx) {
 
   function handleActivityEvent(event) {
     if (disposed || !event || typeof event !== "object") return;
+    const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
+    if (event.origin?.kind === "keepalive_probe" || payload.origin?.kind === "keepalive_probe") return;
     const sessionId = firstNonEmptyString(event.session_id, event.sessionId);
     const type = firstNonEmptyString(event.type);
     if (!activityTypes.has(type)) return;
-    const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
     const now = Date.now();
     const publishedMs = activityTime(event);
 
@@ -1317,6 +1391,7 @@ export async function activate(ctx) {
   const refreshSnapshot = createSessionRefresh({
     ctx, state, isDisposed: () => disposed, loadSettings, readHudSnapshot,
     setSessions(sessions) { latestSessions = sessions; hasSessionSnapshot = true; },
+    refreshAuxiliaryStatus,
     viewCache, tasksCache, activityById, runningSinceMap, updateSessionClassification, maybeAutoShowHud, notifyRender, setNotice,
   });
   const refreshAll = createRefreshQueue(refreshSnapshot, () => disposed);
@@ -1388,8 +1463,24 @@ export async function activate(ctx) {
     });
   }
 
-  // Subscribe to real-time sanitized activity events.
+  // Subscribe to real-time sanitized activity, recovery, and automation keepalive events.
   trackCleanup(safeSubscribe(ctx, "activity", handleActivityEvent));
+  trackCleanup(safeSubscribe(ctx, "recovery", event => {
+    if (disposed || !event || typeof event !== "object") return;
+    if ("entries" in event || "rateLimitedSessions" in event) {
+      applyRecoverySnapshot(event);
+      updateSessionClassification();
+      notifyRender();
+    } else if (event.type === "recovery.resumed" || event.type === "recovery.rate_limited") {
+      if (canRefreshSurfaces()) scheduleRefresh();
+    }
+  }));
+  trackCleanup(safeSubscribe(ctx, "automation", event => {
+    if (disposed || !event || typeof event !== "object") return;
+    if (event.type === "keepalive.changed" || event.type === "keepalive.reset") {
+      void refreshKeepAliveListOnly();
+    }
+  }));
   trackCleanup(watchPluginSettings(PLUGIN_ID, () => { if (!disposed) void loadSettings(true); }));
   const onActiveSession = () => { if (canRefreshSurfaces()) scheduleRefresh(); };
   globalThis.addEventListener?.("ekd:active-session", onActiveSession);

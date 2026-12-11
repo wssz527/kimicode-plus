@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +45,7 @@ type CodeUsageWindow struct {
 	UsedPercent      float64 `json:"usedPercent"`
 	RemainingPercent float64 `json:"remainingPercent"`
 	ResetAt          *string `json:"resetAt"`
+	ObservedAt       *string `json:"observedAt,omitempty"`
 }
 
 // CodeUsageWallet is the prepaid booster the same reply carries. A field the
@@ -56,6 +57,7 @@ type CodeUsageWallet struct {
 	MonthlyLimitCents   *float64 `json:"monthlyChargeLimitCents"`
 	MonthlyUsedCents    *float64 `json:"monthlyUsedCents"`
 	MonthlyLimitEnabled *bool    `json:"monthlyChargeLimitEnabled"`
+	ObservedAt          *string  `json:"observedAt,omitempty"`
 }
 
 // CodeUsagePayload is one parsed reply.
@@ -96,6 +98,14 @@ type CodeUsageState struct {
 	FreshnessMS    int64             `json:"freshnessMs"`
 }
 
+// CodeCredentialResolution is the active subscription credential and principal
+// identity key returned by an injected CredentialResolver during Refresh.
+type CodeCredentialResolution struct {
+	Source      string
+	Secret      string
+	IdentityKey string
+}
+
 // CodeUsageOptions wires one reader. A resolver returns only a key: the masked
 // account shown to a person is a hash of the key that actually answered, so the
 // card can never claim an account the reading did not come from.
@@ -110,17 +120,21 @@ type CodeUsageOptions struct {
 	// ManualKey, when set, is offered as a second source. The host does not set
 	// it today; the reader supports it so the panel never has to invent a second
 	// code path.
-	ManualKey  func() string
-	HTTPClient *http.Client
-	Now        func() int64
-	TimeoutMS  int64
-	FreshnessMS int64
-	ThrottleMS int64
+	ManualKey func() string
+	// CredentialResolver, when set, resolves the active subscription credential
+	// during Refresh (outside CodeUsage's state lock). State() never invokes it.
+	CredentialResolver func(ctx context.Context) (CodeCredentialResolution, bool)
+	HTTPClient         *http.Client
+	Now                func() int64
+	TimeoutMS          int64
+	FreshnessMS        int64
+	ThrottleMS         int64
 }
 
 type codeIdentity struct {
-	source  string
-	account string
+	source      string
+	account     string
+	identityKey string
 }
 
 type codeReading struct {
@@ -133,38 +147,50 @@ type codeReading struct {
 
 // CodeUsage is the Kimi Code subscription reader.
 type CodeUsage struct {
-	mu        sync.Mutex
-	refreshMu sync.Mutex
-	kimiHome  string
-	homeDir   string
-	manualKey func() string
-	client    *http.Client
-	now       func() int64
-	timeoutMS int64
-	freshnessMS int64
-	throttleMS  int64
+	mu                 sync.Mutex
+	refreshMu          sync.Mutex
+	kimiHome           string
+	homeDir            string
+	manualKey          func() string
+	credentialResolver func(ctx context.Context) (CodeCredentialResolution, bool)
+	client             *http.Client
+	now                func() int64
+	timeoutMS          int64
+	freshnessMS        int64
+	throttleMS         int64
 
-	availability map[string]string
-	accounts     map[string]string
-	reading      *codeReading
-	lastAttempt  *int64
-	lastError    string
-	lastStatus   string
+	availability      map[string]string
+	accounts          map[string]string
+	reading           *codeReading
+	lastResolved      *codeIdentity
+	lastAttempt       *int64
+	lastError         string
+	lastStatus        string
+	invalidatedReason string
+	epoch             uint64
 }
 
 // NewCodeUsage builds the reader.
 func NewCodeUsage(options CodeUsageOptions) *CodeUsage {
 	reader := &CodeUsage{
-		kimiHome:     options.KimiHome,
-		homeDir:      options.HomeDir,
-		manualKey:    options.ManualKey,
-		client:       options.HTTPClient,
-		now:          options.Now,
-		timeoutMS:    options.TimeoutMS,
-		freshnessMS:  options.FreshnessMS,
-		throttleMS:   options.ThrottleMS,
-		availability: map[string]string{},
-		accounts:     map[string]string{},
+		kimiHome:           options.KimiHome,
+		homeDir:            options.HomeDir,
+		manualKey:          options.ManualKey,
+		credentialResolver: options.CredentialResolver,
+		client:             options.HTTPClient,
+		now:                options.Now,
+		timeoutMS:          options.TimeoutMS,
+		freshnessMS:        options.FreshnessMS,
+		throttleMS:         options.ThrottleMS,
+		availability:       map[string]string{},
+		accounts:           map[string]string{},
+	}
+	if reader.credentialResolver != nil {
+		reader.availability[CodeSourceManual] = CodeUnavailable
+		reader.availability[CodeSourceLocal] = CodeAvailable
+		if reader.manualKey != nil {
+			reader.availability[CodeSourceManual] = CodeMissing
+		}
 	}
 	if reader.now == nil {
 		reader.now = func() int64 { return time.Now().UnixMilli() }
@@ -266,16 +292,21 @@ func ParseCodeUsageReply(document any) (CodeUsagePayload, string) {
 	if !ok {
 		return CodeUsagePayload{}, "invalid_response"
 	}
+	hasExplicitUsages := false
 	usages, ok := root["usages"].(map[string]any)
-	if !ok {
-		if data, present := root["data"].(map[string]any); present {
-			usages, ok = data["usages"].(map[string]any)
+	if ok {
+		hasExplicitUsages = true
+	} else if data, present := root["data"].(map[string]any); present {
+		usages, ok = data["usages"].(map[string]any)
+		if ok {
+			hasExplicitUsages = true
 		}
 	}
 	if !ok {
 		usages = root
 	}
 	payload := CodeUsagePayload{Windows: []CodeUsageWindow{}, Notes: []string{}}
+	seen := map[string]bool{}
 	for _, entry := range []struct {
 		key   string
 		alias string
@@ -286,6 +317,8 @@ func ParseCodeUsageReply(document any) (CodeUsagePayload, string) {
 		{"limit_month_total", "monthTotal", "月度总额"},
 		{"limit_month_code", "monthCode", "月度（Kimi Code 部分）"},
 	} {
+		seen[entry.key] = true
+		seen[entry.alias] = true
 		raw, present := usages[entry.key]
 		if !present || raw == nil {
 			raw, present = usages[entry.alias]
@@ -303,7 +336,43 @@ func ParseCodeUsageReply(document any) (CodeUsagePayload, string) {
 			break
 		}
 	}
+	if len(payload.Windows) < maxCodeWindows {
+		extraKeys := make([]string, 0, len(usages))
+		for key := range usages {
+			if seen[key] {
+				continue
+			}
+			if !hasExplicitUsages {
+				switch key {
+				case "boosterWallet", "booster_wallet", "wallet", "data":
+					continue
+				}
+			}
+			extraKeys = append(extraKeys, key)
+		}
+		sort.Strings(extraKeys)
+		for _, key := range extraKeys {
+			if len(payload.Windows) >= maxCodeWindows {
+				break
+			}
+			raw := usages[key]
+			if raw == nil {
+				continue
+			}
+			window, code := parseCodeWindow(key, key, raw)
+			if code != "" {
+				payload.Notes = append(payload.Notes, code+":"+key)
+				continue
+			}
+			payload.Windows = append(payload.Windows, window)
+		}
+	}
 	payload.Wallet = parseCodeWallet(root)
+	if payload.Wallet == nil {
+		if data, present := root["data"].(map[string]any); present {
+			payload.Wallet = parseCodeWallet(data)
+		}
+	}
 	if len(payload.Windows) == 0 && payload.Wallet == nil {
 		return CodeUsagePayload{}, "invalid_response"
 	}
@@ -343,14 +412,10 @@ func parseCodeWindow(key, label string, raw any) (CodeUsageWindow, string) {
 	return window, ""
 }
 
-// microToCents is the official reader's own conversion: the wallet carries
-// millionths of a cent, and a positive fraction below one cent bills as one cent.
+// microToCents converts millionths of a cent into exact decimal cents without
+// integer rounding.
 func microToCents(value float64) float64 {
-	cents := value / 1e6
-	if cents > 0 && cents < 1 {
-		return 1
-	}
-	return round6(math.Round(cents))
+	return round6(value / 1e6)
 }
 
 func parseCodeWallet(root map[string]any) *CodeUsageWallet {
@@ -364,31 +429,40 @@ func parseCodeWallet(root map[string]any) *CodeUsageWallet {
 	if wallet == nil {
 		return nil
 	}
-	balance, ok := wallet["balance"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	if kind, _ := balance["type"].(string); kind != "BOOSTER" {
-		return nil
-	}
-	total := ToAmount(balance["amount"])
-	if total == nil || *total <= 0 {
-		return nil
-	}
 	result := &CodeUsageWallet{}
-	totalCents := microToCents(*total)
-	result.TotalCents = &totalCents
-	if left := ToAmount(balance["amountLeft"]); left != nil {
-		balanceCents := microToCents(*left)
-		result.BalanceCents = &balanceCents
+	hasBoosterPositive := false
+	if balance, ok := wallet["balance"].(map[string]any); ok {
+		if kind, _ := balance["type"].(string); kind == "BOOSTER" {
+			if total := ToAmount(balance["amount"]); total != nil && *total > 0 {
+				hasBoosterPositive = true
+				totalCents := microToCents(*total)
+				result.TotalCents = &totalCents
+				left := ToAmount(balance["amountLeft"])
+				if left == nil {
+					left = ToAmount(balance["amount_left"])
+				}
+				if left != nil {
+					balanceCents := microToCents(*left)
+					result.BalanceCents = &balanceCents
+				}
+			}
+		}
 	}
-	if limit := parseCodeMoney(wallet["monthlyChargeLimit"]); limit != nil {
+	limitVal := wallet["monthlyChargeLimit"]
+	if limitVal == nil {
+		limitVal = wallet["monthly_charge_limit"]
+	}
+	if limit := parseCodeMoney(limitVal); limit != nil {
 		result.MonthlyLimitCents = &limit.cents
 		if limit.currency != "" {
 			result.Currency = optString(limit.currency)
 		}
 	}
-	if used := parseCodeMoney(wallet["monthlyUsed"]); used != nil {
+	usedVal := wallet["monthlyUsed"]
+	if usedVal == nil {
+		usedVal = wallet["monthly_used"]
+	}
+	if used := parseCodeMoney(usedVal); used != nil {
 		result.MonthlyUsedCents = &used.cents
 		if result.Currency == nil && used.currency != "" {
 			result.Currency = optString(used.currency)
@@ -396,6 +470,11 @@ func parseCodeWallet(root map[string]any) *CodeUsageWallet {
 	}
 	if enabled, ok := wallet["monthlyChargeLimitEnabled"].(bool); ok {
 		result.MonthlyLimitEnabled = &enabled
+	} else if enabled, ok := wallet["monthly_charge_limit_enabled"].(bool); ok {
+		result.MonthlyLimitEnabled = &enabled
+	}
+	if !hasBoosterPositive && result.MonthlyLimitCents == nil && result.MonthlyUsedCents == nil && result.MonthlyLimitEnabled == nil {
+		return nil
 	}
 	return result
 }
@@ -411,6 +490,9 @@ func parseCodeMoney(value any) *codeMoney {
 		return nil
 	}
 	cents := ToAmount(object["priceInCents"])
+	if cents == nil {
+		cents = ToAmount(object["price_in_cents"])
+	}
 	if cents == nil {
 		return nil
 	}
@@ -497,39 +579,121 @@ func requestCodeUsage(ctx context.Context, client *http.Client, timeoutMS int64,
 	return document, "", nil
 }
 
+// Invalidate clears any cached reading and taints the active identity until a
+// subsequent Refresh resolves and succeeds for the current principal.
+func (c *CodeUsage) Invalidate(reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	c.reading = nil
+	c.lastResolved = nil
+	c.lastError = ""
+	c.lastStatus = ""
+	for source := range c.accounts {
+		c.accounts[source] = ""
+	}
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
+		trimmed = "identity_changed"
+	}
+	c.invalidatedReason = trimmed
+}
+
 // Refresh is the only method that makes a request.
 func (c *CodeUsage) Refresh(ctx context.Context) CodeUsageState {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 
 	c.mu.Lock()
-	c.detectLocked()
-	source, secret := c.resolveLocked()
+	entryEpoch := c.epoch
+	resolver := c.credentialResolver
+	c.mu.Unlock()
+
+	var (
+		extResolved CodeCredentialResolution
+		extOK       bool
+	)
+	if resolver != nil {
+		// Resolve outside c.mu so State() never blocks on KAP/keychain I/O.
+		extResolved, extOK = resolver(ctx)
+	}
+
+	c.mu.Lock()
+	if c.epoch != entryEpoch {
+		c.mu.Unlock()
+		return c.State()
+	}
+	var (
+		source      string
+		secret      string
+		identityKey string
+	)
+	if resolver != nil {
+		for _, src := range []string{CodeSourceManual, CodeSourceLocal} {
+			c.availability[src] = CodeMissing
+			c.accounts[src] = ""
+		}
+		if c.manualKey == nil {
+			c.availability[CodeSourceManual] = CodeUnavailable
+		}
+		if extOK {
+			if validSecret, ok := readSecret(extResolved.Secret); ok {
+				secret = validSecret
+				source = strings.TrimSpace(extResolved.Source)
+				if source == "" {
+					source = CodeSourceLocal
+				}
+				identityKey = strings.TrimSpace(extResolved.IdentityKey)
+			}
+		}
+	} else {
+		c.detectLocked()
+		source, secret = c.resolveLocked()
+	}
+
 	attemptedAt := c.now()
 	c.lastAttempt = &attemptedAt
 	if secret == "" {
+		c.reading = nil
+		c.lastResolved = nil
+		c.invalidatedReason = ""
 		c.lastStatus = "not_configured"
 		c.lastError = "credential_missing"
 		c.mu.Unlock()
 		return c.State()
 	}
+
 	tag := AccountTag(secret)
-	previous := c.reading
-	if previous != nil && (previous.source != source || previous.account != tag) {
-		// A different sign-in is a different account: its figures are not reused.
-		previous = nil
+	if c.credentialResolver != nil {
+		c.availability[source] = CodeAvailable
+		c.accounts[source] = tag
+		c.lastResolved = &codeIdentity{source: source, account: tag, identityKey: identityKey}
 	}
+	if c.reading != nil && (c.reading.source != source || c.reading.account != tag || c.reading.identityKey != identityKey) {
+		// A different sign-in or identity key is a different principal: clear
+		// c.reading immediately so a failed refresh never leaks A's figures as "stale" for B.
+		c.reading = nil
+		c.lastStatus = ""
+		c.lastError = ""
+	}
+	c.invalidatedReason = ""
+	previous := c.reading
+	startEpoch := c.epoch
 	c.mu.Unlock()
 
 	document, code, _ := c.request(ctx, secret)
 	if code != "" {
 		c.mu.Lock()
+		if c.epoch != startEpoch {
+			c.mu.Unlock()
+			return c.State()
+		}
 		c.lastStatus = "error"
 		c.lastError = code
 		if source == CodeSourceLocal && code == "auth_rejected" {
 			c.lastError = "local_signin_expired"
 		}
-		if previous != nil {
+		if previous != nil && c.reading == previous {
 			c.lastStatus = "stale"
 		}
 		c.mu.Unlock()
@@ -538,30 +702,82 @@ func (c *CodeUsage) Refresh(ctx context.Context) CodeUsageState {
 	parsed, code := ParseCodeUsageReply(document)
 	if code != "" {
 		c.mu.Lock()
+		if c.epoch != startEpoch {
+			c.mu.Unlock()
+			return c.State()
+		}
 		c.lastStatus = "error"
 		c.lastError = code
-		if previous != nil {
+		if previous != nil && c.reading == previous {
 			c.lastStatus = "stale"
 		}
 		c.mu.Unlock()
 		return c.State()
 	}
+
+	observedAt := optISO(&attemptedAt)
+	for i := range parsed.Windows {
+		parsed.Windows[i].ObservedAt = observedAt
+	}
+	if parsed.Wallet != nil {
+		parsed.Wallet.ObservedAt = observedAt
+	}
+
 	c.mu.Lock()
-	c.reading = &codeReading{codeIdentity: codeIdentity{source: source, account: tag},
-		windows: parsed.Windows, wallet: parsed.Wallet, notes: parsed.Notes, at: attemptedAt}
+	if c.epoch != startEpoch {
+		c.mu.Unlock()
+		return c.State()
+	}
+	c.reading = &codeReading{
+		codeIdentity: codeIdentity{source: source, account: tag, identityKey: identityKey},
+		windows:      parsed.Windows,
+		wallet:       parsed.Wallet,
+		notes:        parsed.Notes,
+		at:           attemptedAt,
+	}
 	c.lastStatus = "ok"
 	c.lastError = ""
+	c.invalidatedReason = ""
 	c.mu.Unlock()
 	return c.State()
 }
 
-// State builds the payload without making a request.
+// State builds the payload without making a request or calling CredentialResolver.
 func (c *CodeUsage) State() CodeUsageState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Detection reads this machine's sign-in file and never makes a request, so a
-	// pure payload can still report which source would answer.
-	c.detectLocked()
+
+	hasCredential := true
+	if c.credentialResolver == nil {
+		// Detection reads this machine's sign-in file and never makes a request, so a
+		// pure payload can still report which source would answer.
+		c.detectLocked()
+		source, secret := c.resolveLocked()
+		if secret == "" {
+			hasCredential = false
+			if c.reading != nil {
+				c.reading = nil
+			}
+			c.invalidatedReason = ""
+		} else if c.reading != nil && (c.reading.source != source || c.reading.account != AccountTag(secret)) {
+			c.reading = nil
+			c.lastError = ""
+			c.lastStatus = ""
+			c.invalidatedReason = "identity_changed"
+		}
+	} else {
+		if c.reading != nil && c.lastResolved != nil &&
+			(c.reading.source != c.lastResolved.source || c.reading.account != c.lastResolved.account || c.reading.identityKey != c.lastResolved.identityKey) {
+			c.reading = nil
+			c.lastError = ""
+			c.lastStatus = ""
+			c.invalidatedReason = "identity_changed"
+		}
+		if c.lastStatus == "not_configured" {
+			hasCredential = false
+		}
+	}
+
 	state := CodeUsageState{SchemaVersion: 1, Endpoint: CodeUsageEndpoint,
 		Status: "not_read", Windows: []CodeUsageWindow{}, Notes: []string{},
 		Sources: []CodeSourceView{}, FreshnessMS: c.freshnessMS,
@@ -579,11 +795,13 @@ func (c *CodeUsage) State() CodeUsageState {
 	if c.reading != nil {
 		state.ReadingSource = optString(c.reading.source)
 		state.AccountMasked = optString(c.reading.account)
-		state.Windows = c.reading.windows
-		state.Wallet = c.reading.wallet
-		state.Notes = c.reading.notes
-		if state.Notes == nil {
-			state.Notes = []string{}
+		state.Windows = append([]CodeUsageWindow(nil), c.reading.windows...)
+		if c.reading.wallet != nil {
+			walletCopy := *c.reading.wallet
+			state.Wallet = &walletCopy
+		}
+		if len(c.reading.notes) > 0 {
+			state.Notes = append([]string(nil), c.reading.notes...)
 		}
 		state.ObservedAt = optISO(&c.reading.at)
 		age := c.now() - c.reading.at
@@ -604,11 +822,17 @@ func (c *CodeUsage) State() CodeUsageState {
 		default:
 			state.Status = "error"
 		}
+	} else if c.reading == nil && c.invalidatedReason != "" {
+		state.Status = "not_read"
+		state.ErrorReason = optString(c.invalidatedReason)
+		state.Windows = []CodeUsageWindow{}
+		state.Wallet = nil
 	}
-	if source, secret := c.resolveLocked(); secret == "" {
+	if !hasCredential {
 		state.Status = "not_configured"
 		state.ErrorReason = optString("credential_missing")
-		_ = source
+		state.Windows = []CodeUsageWindow{}
+		state.Wallet = nil
 	}
 	return state
 }
@@ -618,6 +842,9 @@ func (c *CodeUsage) State() CodeUsageState {
 func (c *CodeUsage) CredentialPresent() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.credentialResolver != nil {
+		return c.lastStatus != "not_configured"
+	}
 	_, secret := c.resolveLocked()
 	return secret != ""
 }

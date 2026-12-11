@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"enhancedkimi/internal/desktop"
@@ -23,6 +26,7 @@ import (
 // real code path instead of being answered by a mock core.
 type fakeKAP struct {
 	server *httptest.Server
+	mu     sync.Mutex
 	paths  []string
 }
 
@@ -55,7 +59,9 @@ func newFakeKAP(t *testing.T) *fakeKAP {
 	t.Helper()
 	fake := &fakeKAP{}
 	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.mu.Lock()
 		fake.paths = append(fake.paths, r.Method+" "+r.URL.Path)
+		fake.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions":
@@ -299,5 +305,137 @@ func TestPluginRecoveryGetReachesNativeService(t *testing.T) {
 		if decoded.Value.Enabled == nil {
 			t.Fatalf("%s: missing recovery.enabled in response: %s", tc.name, body)
 		}
+	}
+}
+
+func TestPluginCorePropagatesNativeErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
+		wantMsg    string
+	}{
+		{
+			name:       "confirmation stale 409",
+			err:        &desktop.NativeError{Status: http.StatusConflict, Code: "CONFIRMATION_STALE", Message: "会话上下文已变化，请刷新后重试"},
+			wantStatus: http.StatusConflict,
+			wantCode:   "CONFIRMATION_STALE",
+			wantMsg:    "会话上下文已变化，请刷新后重试",
+		},
+		{
+			name:       "quota unknown 409",
+			err:        &desktop.NativeError{Status: http.StatusConflict, Code: "QUOTA_UNKNOWN", Message: "无法核实账号额度"},
+			wantStatus: http.StatusConflict,
+			wantCode:   "QUOTA_UNKNOWN",
+			wantMsg:    "无法核实账号额度",
+		},
+		{
+			name:       "wallet unauthorized 400",
+			err:        &desktop.NativeError{Status: http.StatusBadRequest, Code: "WALLET_UNAUTHORIZED", Message: "未授权使用钱包额度"},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "WALLET_UNAUTHORIZED",
+			wantMsg:    "未授权使用钱包额度",
+		},
+		{
+			name:       "goal blocked 409",
+			err:        &desktop.NativeError{Status: http.StatusConflict, Code: "GOAL_BLOCKED", Message: "Goal 已达到硬预算"},
+			wantStatus: http.StatusConflict,
+			wantCode:   "GOAL_BLOCKED",
+			wantMsg:    "Goal 已达到硬预算",
+		},
+		{
+			name:       "account switch busy 409",
+			err:        &desktop.NativeError{Status: http.StatusConflict, Code: "ACCOUNT_SWITCH_BUSY", Message: "已有会话正在运行"},
+			wantStatus: http.StatusConflict,
+			wantCode:   "ACCOUNT_SWITCH_BUSY",
+			wantMsg:    "已有会话正在运行",
+		},
+		{
+			name:       "wrapped zero-status defaults to 409",
+			err:        fmt.Errorf("wrap: %w", &desktop.NativeError{Code: "ACCOUNT_RELOGIN_REQUIRED", Message: "需要重新登录"}),
+			wantStatus: http.StatusConflict,
+			wantCode:   "ACCOUNT_RELOGIN_REQUIRED",
+			wantMsg:    "需要重新登录",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			translated := translateNativeError("accounts.switch", tc.err)
+			var pe *plugins.Error
+			if !errors.As(translated, &pe) {
+				t.Fatalf("expected *plugins.Error, got %T (%v)", translated, translated)
+			}
+			if pe.Status != tc.wantStatus || pe.Code != tc.wantCode || pe.Message != tc.wantMsg {
+				t.Fatalf("got (%d, %q, %q), want (%d, %q, %q)", pe.Status, pe.Code, pe.Message, tc.wantStatus, tc.wantCode, tc.wantMsg)
+			}
+		})
+	}
+
+	// End-to-end check through real NativeService -> pluginCore -> plugins.Manager HTTP runtime:
+	// stale expectedContextRevision on sessions.compact must surface as HTTP 409 CONFIRMATION_STALE.
+	root := t.TempDir()
+	db, err := storage.Open(filepath.Join(root, "core.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	home := t.TempDir()
+	kap := desktop.NewKAPClient(home)
+	fake := newFakeKAP(t)
+	writeInstanceRecord(t, home, fake.server.URL)
+	service, err := desktop.NewNativeService(db, kap, root, func() bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(service.Close)
+	manager, err := plugins.New(db, func() bool { return false }, plugins.WithDataDir(root), plugins.WithHostVersion("1.5.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { manager.Close() })
+	manager.UseCore(pluginCore{service: service})
+
+	dir := filepath.Join(t.TempDir(), "v2plugin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	caps := []string{"automation:manage"}
+	manifest, _ := json.Marshal(map[string]any{
+		"id": "test.compact", "name": "Compact", "version": "1.0.0", "apiVersion": 2,
+		"hostVersions": []string{"1.*"},
+		"entry":        map[string]any{"renderer": "renderer.js"},
+		"capabilities": caps,
+	})
+	for name, content := range map[string][]byte{
+		"plugin.json": manifest,
+		"renderer.js": []byte("export function activate(){}\n"),
+		"LICENSE":     []byte("MIT\n"),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	preview, err := manager.Preview(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Install(context.Background(), plugins.InstallRequest{
+		Root: dir, PackageDigest: preview.PackageDigest, Capabilities: &caps, ConfirmPrivileged: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enabled, err := manager.Enable(context.Background(), "test.compact")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := callRuntime(t, manager, "sessions.compact", enabled.Token, map[string]any{
+		"id":                      "s1",
+		"expectedContextRevision": "stale-rev-xyz",
+	})
+	if code != http.StatusConflict || !strings.Contains(string(body), `"CONFIRMATION_STALE"`) {
+		t.Fatalf("sessions.compact stale revision => %d %s, want 409 CONFIRMATION_STALE", code, body)
 	}
 }

@@ -300,22 +300,34 @@ export function detectSessionError(session, view, activityHint, isRunningNow) {
 
   const turns = Array.isArray(view?.turns) ? view.turns : [];
   if (turns.length > 0 && !isRunningNow) {
-    const latestTurn = turns[turns.length - 1];
-    const turnErr = latestTurn?.error;
-    const turnOutcome = firstNonEmptyString(latestTurn?.outcome, latestTurn?.status, latestTurn?.end_reason).toLowerCase();
-    if (turnErr && (turnErr.message || turnErr.code)) {
-      const parts = [turnErr.code, turnErr.message].filter(Boolean);
-      return { kind: "error", label: "报错中断", reason: parts.join("：") };
+    let latestTurn = null;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      if (turns[i]?.origin?.kind === "keepalive_probe") continue;
+      latestTurn = turns[i];
+      break;
     }
-    if (turnOutcome === "failed" || turnOutcome === "error" || turnOutcome === "timeout" || turnOutcome === "rate_limited") {
-      return { kind: "error", label: "报错中断", reason: `最近回合结束异常（${turnOutcome}）` };
+    if (latestTurn) {
+      const turnErr = latestTurn?.error;
+      const turnOutcome = firstNonEmptyString(latestTurn?.outcome, latestTurn?.status, latestTurn?.end_reason).toLowerCase();
+      if (turnErr && (turnErr.message || turnErr.code)) {
+        const parts = [turnErr.code, turnErr.message].filter(Boolean);
+        return { kind: "error", label: "报错中断", reason: parts.join("：") };
+      }
+      if (turnOutcome === "failed" || turnOutcome === "error" || turnOutcome === "timeout" || turnOutcome === "rate_limited") {
+        return { kind: "error", label: "报错中断", reason: `最近回合结束异常（${turnOutcome}）` };
+      }
     }
   }
 
   const messages = Array.isArray(view?.messages) ? view.messages : [];
   if (messages.length > 0 && !isRunningNow) {
-    const lastMsg = messages[messages.length - 1];
-    if (lastMsg?.role === "error" || lastMsg?.errorCode) {
+    let lastMsg = null;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.origin?.kind === "keepalive_probe") continue;
+      lastMsg = messages[i];
+      break;
+    }
+    if (lastMsg && (lastMsg?.role === "error" || lastMsg?.errorCode)) {
       const msg = firstNonEmptyString(lastMsg.text, lastMsg.errorCode) || "最近消息包含错误";
       return { kind: "error", label: "报错中断", reason: truncateText(msg, 180) };
     }

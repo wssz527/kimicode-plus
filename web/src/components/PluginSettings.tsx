@@ -19,6 +19,7 @@ import {
   pluginSettingsCache,
   resetPluginSettingsCache,
   resolveExtensionMeta,
+  type CatalogCardItem,
   type PluginCategoryFilter,
   type PluginStatusFilter,
 } from "../lib/pluginCatalog";
@@ -2205,18 +2206,214 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
 
   const officialConfirmItem = officialConfirmId ? updateItems[officialConfirmId] ?? null : null;
 
+  function renderCatalogCard(card: CatalogCardItem) {
+    if (card.kind === "installed-plugin") {
+      const { plugin, meta, update } = card;
+      const hasUpdate = Boolean(update?.updateAvailable);
+      const isFaulted = plugin.state === "FAULTED" || plugin.state === "CORRUPT" || plugin.state === "BLOCKED";
+      const isUpdating = updatingPluginId === plugin.id;
+      const badge = isFaulted
+        ? { label: "异常", tone: "error" as const }
+        : hasUpdate
+          ? { label: "可更新", tone: "update" as const }
+          : null;
+      return (
+        <li
+          key={card.id}
+          ref={node => {
+            if (node) rowRefs.current.set(plugin.id, node);
+            else rowRefs.current.delete(plugin.id);
+          }}
+          className={`plugin-card is-clickable ${plugin.enabled ? "is-enabled" : ""} ${isFaulted ? "is-faulted" : ""}`}
+          data-ekd-plugin-card={plugin.id}
+          data-ekd-card-state="installed"
+          tabIndex={0}
+          onClick={() => openDetail(plugin.id)}
+          onKeyDown={event => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openDetail(plugin.id);
+            }
+          }}
+        >
+          <div className="plugin-card-top">
+            <div className="plugin-card-title-wrap">
+              <span className="plugin-card-icon" aria-hidden="true">
+                <Icon name={isFaulted ? "alert" : meta.icon} size={15} />
+              </span>
+              <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
+              {badge ? (
+                <span className={`plugin-card-badge is-${badge.tone}`}>{badge.label}</span>
+              ) : null}
+            </div>
+            <div
+              className="plugin-card-control"
+              onClick={event => event.stopPropagation()}
+              onKeyDown={event => event.stopPropagation()}
+            >
+              {canQuickToggle(plugin) ? (
+                <Toggle
+                  hideLabel
+                  label={plugin.enabled ? `停用「${meta.displayName}」` : `启用「${meta.displayName}」`}
+                  checked={Boolean(plugin.enabled)}
+                  disabled={isPluginToggleDisabled({
+                    pluginId: plugin.id,
+                    enabled: Boolean(plugin.enabled),
+                    safeMode,
+                    quickBusyIds,
+                    updatingPluginId: updatingPluginId ?? installingOfficialId ?? (batchUpdateRunning ? "batch" : null),
+                    detailBusyForPlugin: detailActive && selected === plugin.id && action.busy,
+                  })}
+                  onChange={next => void quickToggle(plugin, next)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="plugin-card-action"
+                  onClick={() => openDetail(plugin.id)}
+                >
+                  查看
+                </button>
+              )}
+            </div>
+          </div>
+          <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
+          <div className="plugin-card-foot">
+            <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
+            {hasUpdate && update ? (
+              <button
+                type="button"
+                className="plugin-card-link is-update"
+                disabled={isUpdating || updateOperationsBusy || installingOfficialId !== null}
+                onClick={event => {
+                  event.stopPropagation();
+                  setModalError(null);
+                  setUpdateConfirmId(plugin.id);
+                }}
+              >
+                {isUpdating ? "更新中…" : `更新 v${update.latestVersion}`}
+              </button>
+            ) : plugin.hasSettings ? (
+              <button
+                type="button"
+                className="plugin-card-link"
+                onClick={event => {
+                  event.stopPropagation();
+                  openDetail(plugin.id);
+                }}
+              >
+                设置 ›
+              </button>
+            ) : null}
+          </div>
+        </li>
+      );
+    }
+
+    if (card.kind === "builtin-feature") {
+      const { meta, enabled } = card;
+      return (
+        <li
+          key={card.id}
+          className={`plugin-card ${enabled ? "is-enabled" : ""}`}
+          data-ekd-plugin-card={card.id}
+          data-ekd-card-state={enabled ? "installed" : "available"}
+        >
+          <div className="plugin-card-top">
+            <div className="plugin-card-title-wrap">
+              <span className="plugin-card-icon" aria-hidden="true">
+                <Icon name={meta.icon} size={15} />
+              </span>
+              <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
+            </div>
+            <div className="plugin-card-control">
+              {enabled ? (
+                <Toggle
+                  hideLabel
+                  label="关闭「会话并排」"
+                  checked
+                  disabled={!host || featureBusy}
+                  onChange={next => void toggleMultiSession(next)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="plugin-card-action"
+                  disabled={!host || featureBusy}
+                  title={host ? "开启会话并排" : "请在 Kimi Code 桌面端开启"}
+                  onClick={() => {
+                    setModalError(null);
+                    setFeatureConfirmOpen(true);
+                  }}
+                >
+                  {featureBusy ? "开启中…" : "开启"}
+                </button>
+              )}
+            </div>
+          </div>
+          <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
+          <div className="plugin-card-foot">
+            <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
+          </div>
+        </li>
+      );
+    }
+
+    const { update: item, meta } = card;
+    const catalogView = describeOfficialCatalogItem(item, effectiveUpdates?.state);
+    const isInstalling = installingOfficialId === item.pluginId;
+    return (
+      <li
+        key={card.id}
+        className="plugin-card"
+        data-ekd-plugin-card={item.pluginId}
+        data-ekd-catalog-plugin={item.pluginId}
+        data-ekd-card-state="available"
+        data-ekd-catalog-installable={catalogView.blocked ? "false" : "true"}
+      >
+        <div className="plugin-card-top">
+          <div className="plugin-card-title-wrap">
+            <span className="plugin-card-icon" aria-hidden="true">
+              <Icon name={meta.icon} size={15} />
+            </span>
+            <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
+          </div>
+          <div className="plugin-card-control">
+            <button
+              type="button"
+              className="plugin-card-action"
+              disabled={safeMode || catalogView.blocked || installingOfficialId !== null || updateOperationsBusy}
+              title={catalogView.blockedReason ?? `安装「${meta.displayName}」`}
+              onClick={() => {
+                setModalError(null);
+                setOfficialConfirmId(item.pluginId);
+              }}
+            >
+              {isInstalling ? "安装中…" : catalogView.actionLabel}
+            </button>
+          </div>
+        </div>
+        <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
+        <div className="plugin-card-foot">
+          <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
+        </div>
+      </li>
+    );
+  }
+
   return (
     <div className={embedded ? "ekds-plugins" : "page"}>
       <div className="plugins-toolbar" data-ekd-plugins-toolbar="true">
         <div className="plugins-toolbar-left">
           <span className="plugins-summary" data-ekd-plugins-summary="true">
-            {coldLoading ? "加载中…" : `已安装 ${catalogViewModel.installedCount} · 可扩展 ${catalogViewModel.availableCount}`}
+            {coldLoading ? "加载中…" : `已安装 ${catalogViewModel.installedCount} · 未安装 ${catalogViewModel.availableCount}`}
           </span>
           <div className="plugins-filter-pills" role="tablist" aria-label="按安装状态筛选">
             {([
               ["all", "全部"],
               ["installed", "已安装"],
-              ["available", "可安装"],
+              ["available", "未安装"],
             ] as const).map(([key, label]) => (
               <button
                 key={key}
@@ -2478,7 +2675,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
         </div>
       ) : plugins.error && !effectivePluginsData ? (
         <PageError error={plugins.error} />
-      ) : catalogViewModel.groups.length === 0 ? (
+      ) : catalogViewModel.sections.length === 0 ? (
         <EmptyState icon="plugins" title={statusFilter === "installed" ? "还没有已安装的增强插件" : "还没有匹配的增强插件"}>
           <p>
             {statusFilter === "installed"
@@ -2509,214 +2706,40 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
           </div>
         </EmptyState>
       ) : (
-        <div className="plugin-groups" data-ekd-official-catalog="true">
-          {catalogViewModel.groups.map(group => (
+        <div className="plugin-sections" data-ekd-official-catalog="true">
+          {catalogViewModel.sections.map(section => (
             <section
-              key={group.key}
-              className="plugin-group"
-              data-ekd-catalog-group={group.key}
+              key={section.key}
+              className={`plugin-section is-${section.key}`}
+              data-ekd-catalog-section={section.key}
             >
-              <div className="plugin-group-head">
-                <h3>{group.label}</h3>
-                <span className="plugin-group-count">{group.items.length}</span>
+              <div className="plugin-section-head">
+                <h2>{section.label}</h2>
+                <span className="plugin-section-count">{section.count}</span>
               </div>
-              <ul className="plugin-card-grid">
-                {group.items.map(card => {
-                  if (card.kind === "installed-plugin") {
-                    const { plugin, meta, update } = card;
-                    const hasUpdate = Boolean(update?.updateAvailable);
-                    const isFaulted = plugin.state === "FAULTED" || plugin.state === "CORRUPT" || plugin.state === "BLOCKED";
-                    const isUpdating = updatingPluginId === plugin.id;
-                    const badge = isFaulted
-                      ? { label: "异常", tone: "error" as const }
-                      : hasUpdate
-                        ? { label: "可更新", tone: "update" as const }
-                        : null;
-                    return (
-                      <li
-                        key={card.id}
-                        ref={node => {
-                          if (node) rowRefs.current.set(plugin.id, node);
-                          else rowRefs.current.delete(plugin.id);
-                        }}
-                        className={`plugin-card is-clickable ${plugin.enabled ? "is-enabled" : ""} ${isFaulted ? "is-faulted" : ""}`}
-                        data-ekd-plugin-card={plugin.id}
-                        data-ekd-card-state="installed"
-                        tabIndex={0}
-                        onClick={() => openDetail(plugin.id)}
-                        onKeyDown={event => {
-                          if (event.target !== event.currentTarget) return;
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            openDetail(plugin.id);
-                          }
-                        }}
-                      >
-                        <div className="plugin-card-top">
-                          <div className="plugin-card-title-wrap">
-                            <span className="plugin-card-icon" aria-hidden="true">
-                              <Icon name={isFaulted ? "alert" : meta.icon} size={15} />
-                            </span>
-                            <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
-                            {badge ? (
-                              <span className={`plugin-card-badge is-${badge.tone}`}>{badge.label}</span>
-                            ) : null}
-                          </div>
-                          <div
-                            className="plugin-card-control"
-                            onClick={event => event.stopPropagation()}
-                            onKeyDown={event => event.stopPropagation()}
-                          >
-                            {canQuickToggle(plugin) ? (
-                              <Toggle
-                                hideLabel
-                                label={plugin.enabled ? `停用「${meta.displayName}」` : `启用「${meta.displayName}」`}
-                                checked={Boolean(plugin.enabled)}
-                                disabled={isPluginToggleDisabled({
-                                  pluginId: plugin.id,
-                                  enabled: Boolean(plugin.enabled),
-                                  safeMode,
-                                  quickBusyIds,
-                                  updatingPluginId: updatingPluginId ?? installingOfficialId ?? (batchUpdateRunning ? "batch" : null),
-                                  detailBusyForPlugin: detailActive && selected === plugin.id && action.busy,
-                                })}
-                                onChange={next => void quickToggle(plugin, next)}
-                              />
-                            ) : (
-                              <button
-                                type="button"
-                                className="plugin-card-action"
-                                onClick={() => openDetail(plugin.id)}
-                              >
-                                查看
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
-                        <div className="plugin-card-foot">
-                          <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
-                          {hasUpdate && update ? (
-                            <button
-                              type="button"
-                              className="plugin-card-link is-update"
-                              disabled={isUpdating || updateOperationsBusy || installingOfficialId !== null}
-                              onClick={event => {
-                                event.stopPropagation();
-                                setModalError(null);
-                                setUpdateConfirmId(plugin.id);
-                              }}
-                            >
-                              {isUpdating ? "更新中…" : `更新 v${update.latestVersion}`}
-                            </button>
-                          ) : plugin.hasSettings ? (
-                            <button
-                              type="button"
-                              className="plugin-card-link"
-                              onClick={event => {
-                                event.stopPropagation();
-                                openDetail(plugin.id);
-                              }}
-                            >
-                              设置 ›
-                            </button>
-                          ) : null}
-                        </div>
-                      </li>
-                    );
-                  }
-
-                  if (card.kind === "builtin-feature") {
-                    const { meta, enabled } = card;
-                    return (
-                      <li
-                        key={card.id}
-                        className={`plugin-card ${enabled ? "is-enabled" : ""}`}
-                        data-ekd-plugin-card={card.id}
-                        data-ekd-card-state={enabled ? "installed" : "available"}
-                      >
-                        <div className="plugin-card-top">
-                          <div className="plugin-card-title-wrap">
-                            <span className="plugin-card-icon" aria-hidden="true">
-                              <Icon name={meta.icon} size={15} />
-                            </span>
-                            <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
-                          </div>
-                          <div className="plugin-card-control">
-                            {enabled ? (
-                              <Toggle
-                                hideLabel
-                                label="关闭「会话并排」"
-                                checked
-                                disabled={!host || featureBusy}
-                                onChange={next => void toggleMultiSession(next)}
-                              />
-                            ) : (
-                              <button
-                                type="button"
-                                className="plugin-card-action"
-                                disabled={!host || featureBusy}
-                                title={host ? "开启会话并排" : "请在 Kimi Code 桌面端开启"}
-                                onClick={() => {
-                                  setModalError(null);
-                                  setFeatureConfirmOpen(true);
-                                }}
-                              >
-                                {featureBusy ? "开启中…" : "开启"}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
-                        <div className="plugin-card-foot">
-                          <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
-                        </div>
-                      </li>
-                    );
-                  }
-
-                  const { update: item, meta } = card;
-                  const catalogView = describeOfficialCatalogItem(item, effectiveUpdates?.state);
-                  const isInstalling = installingOfficialId === item.pluginId;
-                  return (
-                    <li
-                      key={card.id}
-                      className="plugin-card"
-                      data-ekd-plugin-card={item.pluginId}
-                      data-ekd-catalog-plugin={item.pluginId}
-                      data-ekd-card-state="available"
-                      data-ekd-catalog-installable={catalogView.blocked ? "false" : "true"}
+              {section.key === "installed" ? (
+                <ul className="plugin-card-grid">
+                  {section.items.map(card => renderCatalogCard(card))}
+                </ul>
+              ) : (
+                <div className="plugin-groups">
+                  {section.groups.map(group => (
+                    <div
+                      key={group.key}
+                      className="plugin-group"
+                      data-ekd-catalog-group={group.key}
                     >
-                      <div className="plugin-card-top">
-                        <div className="plugin-card-title-wrap">
-                          <span className="plugin-card-icon" aria-hidden="true">
-                            <Icon name={meta.icon} size={15} />
-                          </span>
-                          <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
-                        </div>
-                        <div className="plugin-card-control">
-                          <button
-                            type="button"
-                            className="plugin-card-action"
-                            disabled={safeMode || catalogView.blocked || installingOfficialId !== null || updateOperationsBusy}
-                            title={catalogView.blockedReason ?? `安装「${meta.displayName}」`}
-                            onClick={() => {
-                              setModalError(null);
-                              setOfficialConfirmId(item.pluginId);
-                            }}
-                          >
-                            {isInstalling ? "安装中…" : catalogView.actionLabel}
-                          </button>
-                        </div>
+                      <div className="plugin-group-head">
+                        <h3>{group.label}</h3>
+                        <span className="plugin-group-count">{group.items.length}</span>
                       </div>
-                      <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
-                      <div className="plugin-card-foot">
-                        <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+                      <ul className="plugin-card-grid">
+                        {group.items.map(card => renderCatalogCard(card))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
           ))}
         </div>

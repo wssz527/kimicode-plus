@@ -1,3 +1,4 @@
+import { matchesKeepAliveLeaseView } from "../model/policy.js";
 import { coreRequest, timedRead } from "./metrics.js";
 
 const VIEW_TTL_MS = 10_000;
@@ -65,7 +66,7 @@ export function createKeepAliveService(ctx) {
     return request.promise;
   }
 
-  async function setMode(id, mode, targetCount) {
+  async function setMode(id, mode, options) {
     const controller = new AbortController();
     const gen = ++writeSeq;
     writeGenerations.delete(id);
@@ -73,13 +74,19 @@ export function createKeepAliveService(ctx) {
     if (writeGenerations.size > VIEW_CAPACITY * 4) writeGenerations.delete(writeGenerations.keys().next().value);
     writes.add(controller);
     try {
+      const opts = typeof options === "number"
+        ? { targetCount: options }
+        : (options && typeof options === "object" ? options : {});
       const payload = { id, mode };
-      if (targetCount !== undefined) payload.targetCount = targetCount;
+      if (opts.targetCount !== undefined) payload.targetCount = opts.targetCount;
+      if (opts.durationMinutes !== undefined) payload.durationMinutes = opts.durationMinutes;
+      if (opts.untilAt !== undefined && opts.untilAt !== "") payload.untilAt = opts.untilAt;
+      if (opts.allowWallet !== undefined) payload.allowWallet = Boolean(opts.allowWallet);
       const previous = views.get(id);
       const view = await coreRequest(ctx, "keepalive.session.set", payload, controller.signal);
       if (disposed || writeGenerations.get(id) !== gen) return peek(id);
       const latest = views.get(id);
-      if (latest && latest !== previous && latest.view.mode === mode && (mode !== "count" || latest.view.targetCount === targetCount)) {
+      if (latest && latest !== previous && matchesKeepAliveLeaseView(latest.view, view, payload)) {
         return latest.view;
       }
       return acceptLive(id, view);
@@ -88,7 +95,24 @@ export function createKeepAliveService(ctx) {
     }
   }
 
-  return { peek, read, acceptLive, setMode, isLoading: id => reads.has(id), dispose() {
+  async function compact(id) {
+    if (disposed || !id) throw new Error("缺少会话 ID");
+    const controller = new AbortController();
+    writes.add(controller);
+    try {
+      return await coreRequest(ctx, "sessions.compact", { id }, controller.signal);
+    } finally {
+      writes.delete(controller);
+    }
+  }
+
+  function invalidateAll() {
+    for (const { controller } of reads.values()) controller.abort();
+    reads.clear();
+    views.clear();
+  }
+
+  return { peek, read, acceptLive, invalidateAll, setMode, compact, isLoading: id => reads.has(id), dispose() {
     if (disposed) return;
     disposed = true;
     for (const { controller } of reads.values()) controller.abort();

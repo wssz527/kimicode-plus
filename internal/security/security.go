@@ -175,7 +175,7 @@ func nativeActionPermission(action string) string {
 		return "models:read"
 	case "providers.updateModel", "providers.updateModels", "providers.saveOfficialForm":
 		return "models:write"
-	case "session.view", "session.watch", "session.unwatch", "sessions.list", "sessions.view", "sessions.history", "sessions.diff", "sessions.watch", "sessions.unwatch", "sessions.prompts", "sessions.wait", "tools.list", "mcp.servers", "tasks.list", "tasks.watch", "tasks.unwatch", "keepalive.session.get", "schedule.list", "schedule.runs", "schedule.checkGit":
+	case "session.view", "session.watch", "session.unwatch", "sessions.list", "sessions.view", "sessions.history", "sessions.diff", "sessions.watch", "sessions.unwatch", "sessions.prompts", "sessions.wait", "tools.list", "mcp.servers", "tasks.list", "tasks.watch", "tasks.unwatch", "keepalive.session.get", "keepalive.list", "schedule.list", "schedule.runs", "schedule.checkGit":
 		return "tasks:read"
 	case "managed.usage", "cache.summary", "cache.sessions", "cache.history", "cache.turns", "cache.retention", "cache.receipts", "quota.balances":
 		return "usage:read"

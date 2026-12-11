@@ -5,9 +5,31 @@ var accounts_default = ".ekdp-acc-floating-host { position: fixed; inset: 0; z-i
 
 // plugins/accounts-src/src/model/quota.js
 var AUTO_QUOTA_STALE_MS = 6e4;
+var WINDOW_LABELS = {
+  limit_5h: "5小时",
+  limit_7d: "每周",
+  limit_month_total: "月总",
+  limit_month_code: "月Code"
+};
 function clampPercent(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   return Math.max(0, Math.min(100, Math.round(value)));
+}
+function relayQuotaPercent(used) {
+  return typeof used === "number" && Number.isFinite(used) && used >= 0 && used <= 100 ? 100 - used : null;
+}
+function windowRemainingPercent(win) {
+  if (!win || typeof win !== "object" || win.status !== "known") return null;
+  let rem = null;
+  if (typeof win.remainingPercent === "number" && Number.isFinite(win.remainingPercent)) {
+    rem = win.remainingPercent;
+  } else if (typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
+    rem = 100 - win.usedPercent;
+  } else if (typeof win.usedRatio === "number" && Number.isFinite(win.usedRatio)) {
+    rem = (1 - win.usedRatio) * 100;
+  }
+  if (rem === null || !Number.isFinite(rem)) return null;
+  return Math.max(0, Math.min(100, rem));
 }
 function normalizeQuotaWindow(usedValue, resetAt) {
   const used = clampPercent(usedValue);
@@ -21,6 +43,58 @@ function normalizeQuotaWindow(usedValue, resetAt) {
     resetAt: typeof resetAt === "string" && resetAt.trim() ? resetAt.trim() : ""
   };
 }
+function normalizeWindowEntry(win, fallbackUsed, fallbackReset) {
+  if (win && typeof win === "object") {
+    if (win.status === "not_applicable") {
+      return { status: "not_applicable", resetAt: "" };
+    }
+    if (win.status !== "known") {
+      return { status: "unknown", resetAt: "" };
+    }
+    const exactRemaining = windowRemainingPercent(win);
+    if (exactRemaining === null) {
+      return { status: "unknown", resetAt: "" };
+    }
+    const used = Math.max(0, Math.min(100, Math.round(100 - exactRemaining)));
+    const remaining = Math.max(0, 100 - used);
+    const tone = remaining <= 15 ? "danger" : remaining <= 40 ? "warn" : "ok";
+    const resetAt = typeof win.resetAt === "string" && win.resetAt.trim() ? win.resetAt.trim() : "";
+    return {
+      status: "known",
+      used,
+      remaining,
+      exactRemaining,
+      tone,
+      resetAt,
+      label: typeof win.label === "string" ? win.label.trim() : ""
+    };
+  }
+  if (fallbackUsed !== void 0 && fallbackUsed !== null) {
+    const norm = normalizeQuotaWindow(fallbackUsed, fallbackReset);
+    if (norm) {
+      return {
+        status: "known",
+        ...norm,
+        exactRemaining: relayQuotaPercent(fallbackUsed),
+        label: ""
+      };
+    }
+  }
+  return null;
+}
+function formatWalletStatusLabel(wallet) {
+  if (!wallet || typeof wallet !== "object") return "";
+  if (wallet.status === "enabled") {
+    if (typeof wallet.balanceCents === "number" && Number.isFinite(wallet.balanceCents)) {
+      const currency = wallet.currency || "¥";
+      return `按量钱包：已开启（余额 ${currency}${(wallet.balanceCents / 100).toFixed(2)}）`;
+    }
+    return "按量钱包：已开启";
+  }
+  if (wallet.status === "unknown") return "按量钱包：状态未知";
+  if (wallet.status === "disabled" && wallet.present) return "按量钱包：未开启";
+  return "";
+}
 function formatQuotaSummary(quota) {
   if (!quota || quota.status === "unknown") {
     return quota && quota.error ? `5小时：未知 · 每周：未知（${quota.error}）` : "5小时：未知 · 每周：未知";
@@ -28,11 +102,31 @@ function formatQuotaSummary(quota) {
   if (quota.status === "auth_rejected") {
     return "令牌已失效，需要重新登录";
   }
-  const w5h = normalizeQuotaWindow(quota.limit5hUsed, quota.limit5hReset);
-  const w7d = normalizeQuotaWindow(quota.limit7dUsed, quota.limit7dReset);
+  const w5h = normalizeWindowEntry(quota.windows?.limit_5h, quota.limit5hUsed, quota.limit5hReset);
+  const w7d = quota.sevenDayApplicability === "not_applicable" || quota.windows?.limit_7d?.status === "not_applicable" ? { status: "not_applicable" } : normalizeWindowEntry(quota.windows?.limit_7d, quota.limit7dUsed, quota.limit7dReset);
+  const wMonthTotal = normalizeWindowEntry(quota.limitMonthTotal || quota.windows?.limit_month_total);
+  const wMonthCode = normalizeWindowEntry(quota.limitMonthCode || quota.windows?.limit_month_code);
   const parts = [];
-  parts.push(w5h ? `5小时 剩余 ${w5h.remaining}%（已用 ${w5h.used}%）` : "5小时：未知");
-  parts.push(w7d ? `每周 剩余 ${w7d.remaining}%（已用 ${w7d.used}%）` : "每周：未知");
+  parts.push(w5h?.status === "known" ? `5小时 剩余 ${w5h.remaining}%（已用 ${w5h.used}%）` : "5小时：未知");
+  if (w7d?.status === "not_applicable") {
+    parts.push("每周：不适用");
+  } else if (w7d?.status === "known") {
+    parts.push(`每周 剩余 ${w7d.remaining}%（已用 ${w7d.used}%）`);
+  } else {
+    parts.push("每周：未知");
+  }
+  if (wMonthTotal?.status === "known") {
+    parts.push(`月总 剩余 ${wMonthTotal.remaining}%（已用 ${wMonthTotal.used}%）`);
+  } else if (wMonthTotal?.status === "unknown") {
+    parts.push("月总：未知");
+  }
+  if (wMonthCode?.status === "known") {
+    parts.push(`月Code 剩余 ${wMonthCode.remaining}%（已用 ${wMonthCode.used}%）`);
+  } else if (wMonthCode?.status === "unknown") {
+    parts.push("月Code：未知");
+  }
+  const walletLabel = formatWalletStatusLabel(quota.wallet);
+  if (walletLabel) parts.push(walletLabel);
   return parts.join(" · ");
 }
 function formatResetTooltip(label, resetAt) {
@@ -53,30 +147,324 @@ function formatResetTooltip(label, resetAt) {
   }
   return `${label} · 重置时间 ${resetAt}`;
 }
-function relayQuotaPercent(used) {
-  return typeof used === "number" && used >= 0 && used <= 100 ? 100 - used : null;
+function formatShortResetTime(resetAt) {
+  if (!resetAt) return "";
+  const parsed = Date.parse(resetAt);
+  if (!Number.isFinite(parsed)) return String(resetAt);
+  try {
+    return new Date(parsed).toLocaleString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  } catch {
+    return String(resetAt);
+  }
 }
-function relayQuotaFresh(quota, now) {
-  return quota?.status === "ok" && Date.parse(quota.checkedAt) >= now - AUTO_QUOTA_STALE_MS && relayQuotaPercent(quota.limit5hUsed) !== null && relayQuotaPercent(quota.limit7dUsed) !== null;
+function isFreshTimestamp(value, now) {
+  if (typeof value !== "string" || !value.trim()) return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && parsed >= now - AUTO_QUOTA_STALE_MS;
+}
+function isResetValidForNow(resetAt, now) {
+  if (resetAt === void 0 || resetAt === null) return true;
+  if (typeof resetAt !== "string") return false;
+  const trimmed = resetAt.trim();
+  if (!trimmed) return true;
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) && now < parsed;
+}
+function walletAuthorized(wallet, now, allowWallet) {
+  if (wallet === void 0 || wallet === null) return true;
+  if (typeof wallet !== "object") return false;
+  const status = wallet.status;
+  if (!status || status === "unknown") return false;
+  if (wallet.observedAt && !isFreshTimestamp(wallet.observedAt, now)) return false;
+  if (status === "enabled") return Boolean(allowWallet);
+  return status === "disabled" || status === "not_applicable";
+}
+function collectAccountWindows(quota) {
+  if (!quota || typeof quota !== "object") return [];
+  const entries = /* @__PURE__ */ new Map();
+  if (quota.windows && typeof quota.windows === "object") {
+    for (const [key, win] of Object.entries(quota.windows)) {
+      entries.set(key, win);
+    }
+  }
+  if (!entries.has("limit_5h") && quota.limit5hUsed !== void 0) {
+    entries.set("limit_5h", {
+      key: "limit_5h",
+      label: "5小时",
+      status: "known",
+      usedPercent: quota.limit5hUsed,
+      resetAt: quota.limit5hReset
+    });
+  }
+  if (!entries.has("limit_7d")) {
+    if (quota.sevenDayApplicability === "not_applicable") {
+      entries.set("limit_7d", { key: "limit_7d", label: "每周", status: "not_applicable" });
+    } else if (quota.sevenDayApplicability === "unknown") {
+      entries.set("limit_7d", { key: "limit_7d", label: "每周", status: "unknown" });
+    } else if (quota.limit7dUsed !== void 0) {
+      entries.set("limit_7d", {
+        key: "limit_7d",
+        label: "每周",
+        status: "known",
+        usedPercent: quota.limit7dUsed,
+        resetAt: quota.limit7dReset
+      });
+    } else {
+      entries.set("limit_7d", { key: "limit_7d", label: "每周", status: "unknown" });
+    }
+  }
+  if (quota.limitMonthTotal && !entries.has("limit_month_total")) {
+    entries.set("limit_month_total", quota.limitMonthTotal);
+  }
+  if (quota.limitMonthCode && !entries.has("limit_month_code")) {
+    entries.set("limit_month_code", quota.limitMonthCode);
+  }
+  return Array.from(entries.entries()).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+}
+function relayQuotaFresh(quota, now = Date.now(), options = {}) {
+  if (!quota || typeof quota !== "object" || quota.status !== "ok") return false;
+  if (!isFreshTimestamp(quota.checkedAt, now)) return false;
+  if (options.account?.userId && quota.principal?.userId && quota.principal.userId.trim() && quota.principal.userId.trim() !== options.account.userId) {
+    return false;
+  }
+  if (quota.sevenDayApplicability === "unknown") return false;
+  if (quota.sevenDayApplicability !== void 0 && quota.sevenDayApplicability !== "known" && quota.sevenDayApplicability !== "not_applicable") {
+    return false;
+  }
+  if (!walletAuthorized(quota.wallet, now, options.allowWallet)) return false;
+  const checkExplicitWindow = (win) => {
+    if (win === void 0 || win === null) return true;
+    if (typeof win !== "object") return false;
+    if (win.status === "not_applicable") return true;
+    if (win.status !== "known") return false;
+    if (win.observedAt && !isFreshTimestamp(win.observedAt, now)) return false;
+    if (!isResetValidForNow(win.resetAt, now)) return false;
+    return windowRemainingPercent(win) !== null;
+  };
+  if (!checkExplicitWindow(quota.limitMonthTotal) || !checkExplicitWindow(quota.limitMonthCode)) return false;
+  const windows = collectAccountWindows(quota);
+  if (windows.length === 0) return false;
+  let knownCount = 0;
+  let has5h = false;
+  for (const [key, win] of windows) {
+    if (!win || typeof win !== "object") return false;
+    if (win.status === "not_applicable") continue;
+    if (win.status !== "known") return false;
+    if (win.observedAt && !isFreshTimestamp(win.observedAt, now)) return false;
+    if (!isResetValidForNow(win.resetAt, now)) return false;
+    if (windowRemainingPercent(win) === null) return false;
+    if (key === "limit_5h") has5h = true;
+    knownCount += 1;
+  }
+  if (knownCount === 0) return false;
+  if (!has5h && quota.windows?.limit_5h?.status !== "not_applicable") return false;
+  return true;
 }
 function relayAlternateAccounts(state) {
   return (state?.accounts || []).filter((account) => account.id && !account.current && account.id !== state.currentAccountId && account.status === "ready" && account.credentialSaved !== false && account.quota?.status !== "auth_rejected");
 }
-function relayCandidates(state, now) {
+function longTermPressureBucket(quota) {
+  if (!quota || typeof quota !== "object") return 0;
+  let maxUsed = 0;
+  const check = (win, fallbackUsed) => {
+    const entry = normalizeWindowEntry(win, fallbackUsed);
+    if (entry?.status === "known" && typeof entry.exactRemaining === "number") {
+      const used = 100 - entry.exactRemaining;
+      if (used > maxUsed) maxUsed = used;
+    }
+  };
+  check(quota.windows?.limit_7d, quota.sevenDayApplicability === "not_applicable" ? void 0 : quota.limit7dUsed);
+  check(quota.limitMonthTotal || quota.windows?.limit_month_total);
+  check(quota.limitMonthCode || quota.windows?.limit_month_code);
+  if (maxUsed >= 90) return 3;
+  if (maxUsed >= 75) return 2;
+  if (maxUsed >= 50) return 1;
+  return 0;
+}
+function relayCandidates(state, now = Date.now(), options = {}) {
+  const excluded = new Set(Array.isArray(state?.relay?.excludedByEvent) ? state.relay.excludedByEvent : []);
+  const coreCandidates = new Map(
+    (Array.isArray(state?.relay?.candidates) ? state.relay.candidates : []).filter((item) => item && item.accountId).map((item) => [item.accountId, item])
+  );
   return relayAlternateAccounts(state).flatMap((account) => {
-    if (!relayQuotaFresh(account.quota, now)) return [];
-    const remaining5h = relayQuotaPercent(account.quota.limit5hUsed);
-    const remaining7d = relayQuotaPercent(account.quota.limit7dUsed);
-    if (remaining5h <= 0 || remaining7d <= 0) return [];
-    return [{ account, remaining5h, remaining7d }];
-  }).sort((a, b) => Math.min(b.remaining5h, b.remaining7d) - Math.min(a.remaining5h, a.remaining7d) || b.remaining5h + b.remaining7d - (a.remaining5h + a.remaining7d));
+    if (excluded.has(account.id)) return [];
+    const coreCand = coreCandidates.get(account.id);
+    if (!coreCand && !relayQuotaFresh(account.quota, now, { ...options, account })) return [];
+    const windows = collectAccountWindows(account.quota);
+    let bottleneckRemaining = Infinity;
+    let bottleneckWindow = "";
+    let remaining5h = null;
+    let remaining7d = null;
+    let remainingMonthTotal = null;
+    let remainingMonthCode = null;
+    let exhausted = false;
+    for (const [key, win] of windows) {
+      if (!win || win.status === "not_applicable") continue;
+      const rem = windowRemainingPercent(win);
+      if (rem === null || rem <= 0) {
+        exhausted = true;
+        break;
+      }
+      if (key === "limit_5h") remaining5h = rem;
+      else if (key === "limit_7d") remaining7d = rem;
+      else if (key === "limit_month_total") remainingMonthTotal = rem;
+      else if (key === "limit_month_code") remainingMonthCode = rem;
+      if (rem < bottleneckRemaining) {
+        bottleneckRemaining = rem;
+        bottleneckWindow = win.label || WINDOW_LABELS[key] || key;
+      }
+    }
+    if (exhausted || !Number.isFinite(bottleneckRemaining)) return [];
+    const newActivePenalty = account.current ? 0 : 1;
+    const userPriority = typeof coreCand?.userPriority === "number" ? coreCand.userPriority : typeof account.priority === "number" ? account.priority : 0;
+    const pressureBucket = typeof coreCand?.longTermPressureBucket === "number" ? coreCand.longTermPressureBucket : longTermPressureBucket(account.quota);
+    const netExecutableWork = typeof coreCand?.netExecutableWork === "number" ? coreCand.netExecutableWork : bottleneckRemaining - (account.current ? 0 : 0.5);
+    return [{
+      account,
+      remaining5h,
+      remaining7d,
+      remainingMonthTotal,
+      remainingMonthCode,
+      sevenDayApplicability: account.quota.sevenDayApplicability || account.quota.windows?.limit_7d?.status || (remaining7d !== null ? "known" : "unknown"),
+      walletStatus: account.quota.wallet?.status || "",
+      bottleneckRemaining,
+      bottleneckWindow: coreCand?.bottleneckWindow || bottleneckWindow,
+      newActivePenalty,
+      userPriority,
+      longTermPressureBucket: pressureBucket,
+      netExecutableWork
+    }];
+  }).sort((a, b) => {
+    if (a.newActivePenalty !== b.newActivePenalty) return a.newActivePenalty - b.newActivePenalty;
+    if (a.userPriority !== b.userPriority) return a.userPriority - b.userPriority;
+    if (a.longTermPressureBucket !== b.longTermPressureBucket) return a.longTermPressureBucket - b.longTermPressureBucket;
+    if (Math.abs(a.netExecutableWork - b.netExecutableWork) > 1e-6) return b.netExecutableWork - a.netExecutableWork;
+    return a.account.id < b.account.id ? -1 : a.account.id > b.account.id ? 1 : 0;
+  });
+}
+function computeRelayWaitTarget(state, now = Date.now(), options = {}) {
+  const coreWait = state?.waitTarget || state?.relay?.waitTarget;
+  if (coreWait && typeof coreWait === "object" && coreWait.known && coreWait.waitUntil) {
+    const ms = Date.parse(coreWait.waitUntil);
+    if (Number.isFinite(ms) && ms > now) return coreWait;
+  }
+  let best = null;
+  for (const account of state?.accounts || []) {
+    if (!account || !account.id || account.status === "relogin_required" || account.credentialSaved === false) continue;
+    const quota = account.quota;
+    if (!quota || quota.status !== "ok") continue;
+    if (quota.wallet && (quota.wallet.status === "unknown" || quota.wallet.status === "enabled" && !options.allowWallet)) {
+      continue;
+    }
+    const windows = collectAccountWindows(quota);
+    let maxResetMs = 0;
+    let maxWindow = "";
+    let definite = true;
+    let hasBlocking = false;
+    for (const [key, win] of windows) {
+      if (!win || win.status === "not_applicable") continue;
+      if (win.status !== "known") {
+        definite = false;
+        break;
+      }
+      const rem = windowRemainingPercent(win);
+      if (rem === null) {
+        definite = false;
+        break;
+      }
+      let resetMs = 0;
+      let hasFutureReset = false;
+      if (typeof win.resetAt === "string" && win.resetAt.trim()) {
+        const parsed = Date.parse(win.resetAt);
+        if (Number.isFinite(parsed) && parsed > now) {
+          resetMs = parsed;
+          hasFutureReset = true;
+        } else {
+          definite = false;
+          break;
+        }
+      }
+      if (rem <= 0) {
+        hasBlocking = true;
+        if (!hasFutureReset) {
+          definite = false;
+          break;
+        }
+        if (resetMs > maxResetMs) {
+          maxResetMs = resetMs;
+          maxWindow = win.label || WINDOW_LABELS[key] || key;
+        }
+      }
+    }
+    if (!definite || !hasBlocking || maxResetMs <= 0) continue;
+    if (!best || maxResetMs < best.maxResetMs || maxResetMs === best.maxResetMs && account.id < best.account.id) {
+      best = { account, maxResetMs, maxWindow };
+    }
+  }
+  if (!best) {
+    return {
+      available: false,
+      known: false,
+      reason: "所有账号均不可用且缺少明确的重置时间（或需要重新登录）"
+    };
+  }
+  return {
+    available: true,
+    known: true,
+    accountId: best.account.id,
+    userId: best.account.userId || "",
+    label: best.account.label || best.account.nickname || best.account.id,
+    waitUntil: new Date(best.maxResetMs).toISOString(),
+    blockingWindow: best.maxWindow,
+    needsRefresh: true
+  };
 }
 function relayQuotaLabel(candidate) {
   const percent = (value) => value < 0.1 ? "<0.1%" : `${Number(value.toFixed(1))}%`;
-  return `5 小时剩余 ${percent(candidate.remaining5h)} · 每周剩余 ${percent(candidate.remaining7d)}`;
+  const parts = [];
+  if (typeof candidate.remaining5h === "number") {
+    parts.push(`5 小时剩余 ${percent(candidate.remaining5h)}`);
+  }
+  if (typeof candidate.remaining7d === "number") {
+    parts.push(`每周剩余 ${percent(candidate.remaining7d)}`);
+  } else if (candidate.sevenDayApplicability === "not_applicable") {
+    parts.push("每周不适用");
+  }
+  if (typeof candidate.remainingMonthTotal === "number") {
+    parts.push(`月总剩余 ${percent(candidate.remainingMonthTotal)}`);
+  }
+  if (typeof candidate.remainingMonthCode === "number") {
+    parts.push(`月Code剩余 ${percent(candidate.remainingMonthCode)}`);
+  }
+  if (candidate.walletStatus === "enabled") {
+    parts.push("按量钱包已开启");
+  }
+  return parts.join(" · ");
 }
 
 // plugins/accounts-src/src/services/accounts.js
+function isConfirmationStaleError(cause) {
+  return Boolean(cause && typeof cause === "object" && (cause.code === "CONFIRMATION_STALE" || cause.status === 409));
+}
+function buildSwitchBindingParams(preflight, state, { includeWhenMissing = false } = {}) {
+  const out = {};
+  const sourcePrincipal = preflight?.sourcePrincipal || state?.sourcePrincipal;
+  const bindingEpoch = preflight?.bindingEpoch || state?.bindingEpoch || sourcePrincipal?.bindingEpoch || 0;
+  const target = preflight?.target;
+  if (!includeWhenMissing && !sourcePrincipal && !bindingEpoch) return out;
+  out.expectedSourceUserId = sourcePrincipal?.userId || state?.currentProfile?.userId || "";
+  out.expectedSourceWorkspaceId = sourcePrincipal?.workspaceId || state?.currentProfile?.workspaceId || "";
+  if (target?.id) out.expectedTargetId = target.id;
+  out.expectedTargetUserId = target?.userId || "";
+  out.expectedTargetWorkspaceId = target?.workspaceId || "";
+  if (bindingEpoch > 0) out.expectedBindingEpoch = bindingEpoch;
+  return out;
+}
 function formatError(cause) {
   if (!cause) return "操作失败，请稍后重试。";
   if (typeof cause === "string") return cause.trim() || "操作失败，请稍后重试。";
@@ -301,9 +689,26 @@ function createQuotaNode(doc, account) {
     return sub;
   }
   const quota = account.quota;
-  const w5h = quota ? normalizeQuotaWindow(quota.limit5hUsed, quota.limit5hReset) : null;
-  const w7d = quota ? normalizeQuotaWindow(quota.limit7dUsed, quota.limit7dReset) : null;
-  if (!w5h && !w7d) {
+  const resolveMeter = (win, legacyUsed, legacyReset) => {
+    if (win && typeof win === "object") {
+      if (win.status !== "known") return null;
+      const remExact = windowRemainingPercent(win);
+      if (remExact === null) return null;
+      const used = Math.max(0, Math.min(100, Math.round(100 - remExact)));
+      const remaining = Math.max(0, 100 - used);
+      const tone = remaining <= 15 ? "danger" : remaining <= 40 ? "warn" : "ok";
+      const resetAt = typeof win.resetAt === "string" && win.resetAt.trim() ? win.resetAt.trim() : "";
+      return { used, remaining, tone, resetAt };
+    }
+    return normalizeQuotaWindow(legacyUsed, legacyReset);
+  };
+  const w5h = quota ? resolveMeter(quota.windows?.limit_5h, quota.limit5hUsed, quota.limit5hReset) : null;
+  const sevenDayNotApplicable = quota?.sevenDayApplicability === "not_applicable" || quota?.windows?.limit_7d?.status === "not_applicable";
+  const w7d = quota && !sevenDayNotApplicable ? resolveMeter(quota.windows?.limit_7d, quota.limit7dUsed, quota.limit7dReset) : null;
+  const wMonthTotal = quota ? resolveMeter(quota.limitMonthTotal || quota.windows?.limit_month_total) : null;
+  const wMonthCode = quota ? resolveMeter(quota.limitMonthCode || quota.windows?.limit_month_code) : null;
+  const walletLabel = formatWalletStatusLabel(quota?.wallet);
+  if (!w5h && !w7d && !wMonthTotal && !wMonthCode) {
     const sub = createNode(doc, "div", "ekdp-acc-sub");
     if (account.current) {
       sub.textContent = "当前活跃账号（官方「套餐用量」区显示实时额度）";
@@ -333,6 +738,15 @@ function createQuotaNode(doc, account) {
   };
   if (w5h) appendMeter("5小时", w5h);
   if (w7d) appendMeter("每周", w7d);
+  else if (sevenDayNotApplicable) {
+    wrap.append(createNode(doc, "span", "ekdp-acc-quota-item", "每周：不适用"));
+  }
+  if (wMonthTotal) appendMeter("月总", wMonthTotal);
+  if (wMonthCode) appendMeter("月Code", wMonthCode);
+  if (walletLabel) {
+    const wTone = quota?.wallet?.status === "enabled" || quota?.wallet?.status === "unknown" ? " ekdp-acc-sub--warn" : "";
+    wrap.append(createNode(doc, "span", `ekdp-acc-quota-item${wTone}`, walletLabel));
+  }
   if (account.current) {
     const hint = createNode(doc, "span", "ekdp-acc-sub", "· 实时用量见官方套餐区");
     wrap.append(hint);
@@ -402,6 +816,9 @@ function buildPreflightBody(doc, ctx, preflight, opts) {
   };
   const target = preflight.target;
   const busySessions = Array.isArray(preflight.busySessions) ? preflight.busySessions : [];
+  const impactItems = Array.isArray(preflight.impactItems) ? preflight.impactItems : [];
+  const busyKeys = new Set(busySessions.map((item) => `${item?.id || ""}:${item?.reason || ""}`));
+  const extraImpactItems = impactItems.filter((item) => item && !busyKeys.has(`${item.id || ""}:${item.reason || ""}`));
   const warnings = Array.isArray(preflight.warnings) ? preflight.warnings : [];
   const hasBusy = busySessions.length > 0;
   const canForce = preflight.canForceSwitch ?? (preflight.vaultUnlocked && !preflight.requiresLogin && !target.current);
@@ -446,9 +863,25 @@ function buildPreflightBody(doc, ctx, preflight, opts) {
       ul.append(li);
     }
     box.append(ul);
-    const tip = createNode(doc, "p", "ekdp-acc-note", "建议选择「排队等待空闲后切号」，待当前回合与待审批操作完成后自动切换；也可选择立即切换，运行中的会话后续请求将改用新账号（首次不会命中缓存）。");
+    const tip = createNode(doc, "p", "ekdp-acc-note", "建议选择「排队等待空闲后切号」，待当前回合与待审批操作完成后自动切换；也可选择立即切换，受影响运行中会话后续步骤将改用新账号（首次不命中缓存），进行中的流式请求不保证不受影响，待处理官方审批不会被预先批准。");
     box.append(tip);
     body.append(box);
+  }
+  if (extraImpactItems.length > 0) {
+    const impactBox = createNode(doc, "div", "ekdp-acc-busy-box ekdp-p-col");
+    impactBox.append(createNode(doc, "div", "ekdp-acc-busy-head", `以下 ${extraImpactItems.length} 个会话可能受切号影响：`));
+    const ul = createNode(doc, "ul", "ekdp-acc-busy-list ekdp-p-col");
+    for (const item of extraImpactItems) {
+      const li = createNode(doc, "li", "ekdp-acc-busy-item ekdp-p-between");
+      const titleSpan = createNode(doc, "span", "ekdp-acc-busy-title");
+      titleSpan.title = item.title || item.id || "";
+      titleSpan.textContent = item.title || item.id || "未命名会话";
+      const reasonSpan = createNode(doc, "span", "ekdp-acc-busy-reason", `${item.reason || "受影响"}${item.impactOnly ? "（仅影响提示）" : ""}`);
+      li.append(titleSpan, reasonSpan);
+      ul.append(li);
+    }
+    impactBox.append(ul);
+    body.append(impactBox);
   }
   if (warnings.length > 0 && !preflight.requiresLogin) {
     const list = createNode(doc, "ul", "ekdp-acc-warnings");
@@ -785,7 +1218,7 @@ function mountAccountManager(ctx, element, shared, surface) {
     try {
       await work();
     } catch (cause) {
-      if (!disposed) showError(cause);
+      if (!disposed) await showError(cause);
     } finally {
       busyAction = null;
       release();
@@ -835,6 +1268,10 @@ function mountAccountManager(ctx, element, shared, surface) {
       const payload = { id };
       if (force) payload.force = true;
       else if (waitUntilIdle) payload.waitUntilIdle = true;
+      if (force) payload.confirmForce = true;
+      if (!pending && preflight) {
+        Object.assign(payload, buildSwitchBindingParams(preflight, state, { includeWhenMissing: force }));
+      }
       const result = await ctx.core.request("accounts.switch", payload);
       if (disposed) return;
       if (result?.queued && result.pendingSwitch?.targetId === id) {
@@ -848,9 +1285,20 @@ function mountAccountManager(ctx, element, shared, surface) {
       }
       cancelPreflight();
       await sharedAccounts.load();
-    }, (cause) => {
-      if (pending) error = formatError(cause);
-      else switchError = formatError(cause);
+    }, async (cause) => {
+      if (pending) {
+        error = formatError(cause);
+        return;
+      }
+      switchError = formatError(cause);
+      if (isConfirmationStaleError(cause) && preflightId === id) {
+        try {
+          const fresh = await preflightAccount(ctx.core, id, { signal: lifecycle.signal });
+          if (!disposed && preflightId === id) preflight = fresh;
+        } catch {
+        }
+        if (!disposed) render();
+      }
     });
   };
   const handleCancelPending = () => runAction("cancel-pending", async () => {
@@ -981,6 +1429,11 @@ function mountAccountManager(ctx, element, shared, surface) {
     if (current && target) {
       const name = (account) => account.label || account.nickname || account.userId || account.id;
       beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `当前「${name(current)}」 → 可切换到「${name(target)}」`));
+    } else if (state?.waitTarget?.known && state.waitTarget.waitUntil) {
+      const wt = state.waitTarget;
+      const timeStr = formatShortResetTime(wt.waitUntil);
+      const winText = wt.blockingWindow ? `${wt.blockingWindow} ` : "";
+      beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `当前暂无立即可用账号，预计最早可切换「${wt.label || wt.accountId}」（${winText}约 ${timeStr} 重置，届时需先刷新额度确认）。`));
     }
     if (isFallback) {
       const fb = createNode(doc, "p", "ekdp-acc-alert ekdp-acc-alert--info");
@@ -1640,14 +2093,14 @@ function createQuickSwitchController(ctx, styles, transactions, refreshQuotas) {
           }
         }
       }
-      async function loadPreflight(id) {
+      async function loadPreflight(id, { preserveError = false } = {}) {
         if (disposed || busyKind || !id) return;
         const token = advance();
         selectedId = id;
         viewMode = "preflight";
         loading = true;
         preflight = null;
-        error = null;
+        if (!preserveError) error = null;
         renderBody();
         try {
           const result = await preflightAccount(ctx.core, id, { signal: readAbort.signal });
@@ -1678,12 +2131,18 @@ function createQuickSwitchController(ctx, styles, transactions, refreshQuotas) {
         try {
           next = await work(() => isCurrent(token));
         } catch (cause) {
-          if (isCurrent(token)) error = formatError(cause);
+          if (isCurrent(token)) {
+            error = formatError(cause);
+            if (isConfirmationStaleError(cause) && viewMode === "preflight" && selectedId) {
+              next = "refresh-preflight";
+            }
+          }
         } finally {
           release();
           if (isCurrent(token)) {
             busyKind = null;
             if (next === "picker") void loadPicker();
+            else if (next === "refresh-preflight") void loadPreflight(selectedId, { preserveError: true });
             else if (next === "close") finishClose();
             else renderBody();
           }
@@ -1695,6 +2154,10 @@ function createQuickSwitchController(ctx, styles, transactions, refreshQuotas) {
           const payload = { id };
           if (force) payload.force = true;
           else if (waitUntilIdle) payload.waitUntilIdle = true;
+          if (force) payload.confirmForce = true;
+          if (!pending && preflight) {
+            Object.assign(payload, buildSwitchBindingParams(preflight, state, { includeWhenMissing: force }));
+          }
           const result = await ctx.core.request("accounts.switch", payload);
           if (!current()) return;
           if (result?.switched && (!result.account || result.account.id === id)) {
@@ -2100,6 +2563,8 @@ function relayEntries(snapshot) {
   for (const entry of Array.isArray(snapshot?.entries) ? snapshot.entries : []) {
     const id = String(entry?.id || "");
     if (!entry || entry.kind === "planner" || id.startsWith("planner:")) continue;
+    const attr = entry.attribution;
+    if (attr && (attr.failureClass === "keepalive_probe" || attr.providerType && attr.providerType !== "subscription")) continue;
     const sessionId = String(entry.sessionId || (id.startsWith("session:") ? id.slice(8) : id)).trim();
     if (!sessionId) continue;
     const status = String(entry.status || "").toUpperCase();
@@ -2107,7 +2572,7 @@ function relayEntries(snapshot) {
     const limitNote = /^(已监听|尚未触发|未触发)/.test(note) ? "" : note;
     const reason = [entry.kind, entry.reason, limitNote, entry.code, entry.statusCode].join(" ");
     const isLimit = /\b429\b|rate[ _-]?limit|quota|限流|额度/i.test(reason);
-    const turnId = String(entry.turnId || "").trim();
+    const turnId = String(entry.turnId || attr?.failedTurnId || "").trim();
     const contextRevision = String(entry.contextRevision || "").trim();
     const detectedAt = String(entry.detectedAt || entry.entryKey || "").trim();
     const eventId = turnId || contextRevision || detectedAt;
@@ -2124,9 +2589,11 @@ function relayEntries(snapshot) {
     });
   }
   for (const hit of Array.isArray(snapshot?.rateLimitedSessions) ? snapshot.rateLimitedSessions : []) {
+    const attr = hit?.attribution;
+    if (attr && (attr.failureClass === "keepalive_probe" || attr.providerType && attr.providerType !== "subscription")) continue;
     const sessionId = String(hit?.sessionId || "").trim();
     if (!sessionId) continue;
-    const turnId = String(hit.turnId || "").trim();
+    const turnId = String(hit.turnId || attr?.failedTurnId || "").trim();
     const contextRevision = String(hit.contextRevision || "").trim();
     const detectedAt = String(hit.detectedAt || "").trim();
     const eventId = turnId || contextRevision || detectedAt;
@@ -2152,8 +2619,10 @@ function relayAccountName(account) {
 }
 function relayCurrentAccount(state) {
   const current = state?.accounts?.find((account) => account.current || account.id === state.currentAccountId);
-  const identity = state?.currentProfile?.userId || current?.userId || current?.id || state?.currentAccountId;
-  return identity ? { identity, name: relayAccountName(current || state.currentProfile) } : null;
+  const userId = state?.currentProfile?.userId || current?.userId || "";
+  const workspaceId = state?.currentProfile?.workspaceId || current?.workspaceId || "";
+  const identity = userId || current?.id || state?.currentAccountId;
+  return identity ? { identity, userId, workspaceId, name: relayAccountName(current || state.currentProfile) } : null;
 }
 
 // plugins/accounts-src/src/ui/relay-card.js
@@ -2250,23 +2719,57 @@ function mountRelayCard(ctx, styles, element, flow, actionsApi) {
       label.append(checkbox, text("span", "切号后自动无痕续跑原会话"));
       root.append(label);
       actions.append(button("忽略本次", "secondary", () => actionsApi.ignore()), confirmButton);
-    } else if (flow.phase === "confirm") {
+    } else if (flow.phase === "confirm" && flow.forceConfirmPending) {
       actions.append(
-        button("取消", "secondary", () => actionsApi.ignore()),
-        button("排入等待切号", "primary", () => void actionsApi.confirm(true))
+        button("返回", "secondary", () => actionsApi.cancelForceConfirm?.()),
+        button("确认仍然立即切换", "secondary", () => void actionsApi.confirmForce?.()),
+        button("排队等待空闲后切号", "primary", () => void actionsApi.confirm(true))
       );
+    } else if (flow.phase === "confirm") {
+      actions.append(button("取消", "secondary", () => actionsApi.ignore()));
+      if (flow.preflight?.canForceSwitch === true) {
+        actions.append(button("仍然立即切换", "secondary", () => actionsApi.requestForceConfirm?.()));
+      }
+      actions.append(button("排队等待空闲后切号", "primary", () => void actionsApi.confirm(true)));
     } else if (flow.phase === "result") {
       actions.append(button("关闭", "secondary", () => actionsApi.collapse()));
       if (flow.retry || flow.keep) actions.append(button("放弃本次", "secondary", () => actionsApi.dismiss()));
       if (flow.retry) actions.append(button("重试续跑", "primary", () => void actionsApi.retry()));
     }
     root.append(status);
-    if (flow.preflight?.busySessions?.length && flow.phase === "confirm") {
-      const list = createNode(doc, "ul", "ekdp-acc-warnings");
-      for (const session2 of flow.preflight.busySessions) {
-        list.append(text("li", `${session2.title || session2.id} · ${session2.reason || "运行中"}`));
+    if (flow.phase === "confirm") {
+      const busyItems = Array.isArray(flow.preflight?.busySessions) ? flow.preflight.busySessions : [];
+      const impactItems = Array.isArray(flow.preflight?.impactItems) ? flow.preflight.impactItems : [];
+      const seenIds = /* @__PURE__ */ new Set();
+      const combinedItems = [];
+      for (const item of [...busyItems, ...impactItems]) {
+        if (!item) continue;
+        const key = `${item.id || ""}:${item.reason || ""}`;
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+        combinedItems.push(item);
       }
-      root.append(list);
+      if (combinedItems.length > 0) {
+        const list = createNode(doc, "ul", "ekdp-acc-warnings");
+        for (const item of combinedItems) {
+          const suffix = item.impactOnly ? "（仅影响提示）" : "";
+          list.append(text("li", `${item.title || item.id} · ${item.reason || "运行中"}${suffix}`));
+        }
+        root.append(list);
+      }
+      if (flow.canQueue) {
+        if (flow.forceConfirmPending) {
+          const confirmBox = createNode(doc, "div", "ekdp-acc-busy-box ekdp-p-col");
+          confirmBox.dataset.ekdpAccForceConfirm = "true";
+          confirmBox.append(
+            text("div", "二次确认：仍然立即切换", "ekdp-acc-busy-head"),
+            text("p", `将从「${flow.source.name}」立即切换至「${relayAccountName(flow.candidate.account)}」，受影响的运行中会话后续步骤将改用新账号，进行中的流式请求不保证不受影响；待处理的官方交互或审批不会被预先批准或绕过。`, "ekdp-acc-note")
+          );
+          root.append(confirmBox);
+        } else {
+          root.append(text("p", "建议选择「排队等待空闲后切号」；若选择立即切换，受影响会话后续步骤将改用新账号（首次不命中缓存），进行中的流式请求不保证不受影响，官方审批不会被预先批准。", "ekdp-acc-note"));
+        }
+      }
     }
     if (flow.backupWarning) root.append(text("p", flow.backupWarning, "ekdp-acc-note"));
     if (actions.children.length) root.append(actions);
@@ -2441,6 +2944,21 @@ function createRelayController(ctx, styles, transactions, refreshQuotas) {
         confirm: (wait) => {
           if (isCurrent()) return confirmSwitch(flow, wait);
         },
+        requestForceConfirm: () => {
+          if (!isCurrent() || flow.phase !== "confirm" || !flow.canQueue || flow.preflight?.canForceSwitch !== true) return;
+          flow.forceConfirmPending = true;
+          setPhase(flow, "confirm", "请二次确认是否仍然立即切换：受影响会话后续步骤将改用新账号，进行中的流式请求不保证不受影响。", "warning");
+        },
+        cancelForceConfirm: () => {
+          if (!isCurrent() || flow.phase !== "confirm" || !flow.forceConfirmPending) return;
+          flow.forceConfirmPending = false;
+          setPhase(flow, "confirm", "有会话仍在运行，建议排队等待空闲后切号。", "warning");
+        },
+        confirmForce: () => {
+          if (isCurrent() && flow.phase === "confirm" && flow.canQueue && flow.forceConfirmPending && flow.preflight?.canForceSwitch === true) {
+            return confirmSwitch(flow, false, true);
+          }
+        },
         retry: () => {
           if (isCurrent() && flow.retry) return continueSession(flow);
         }
@@ -2496,8 +3014,20 @@ function createRelayController(ctx, styles, transactions, refreshQuotas) {
     const entry = available.find((item) => item.sessionId === focused) || available[0];
     if (!entry) return { message: "会话已离开本次撞限等待。" };
     if (!candidates.length) {
+      const waitTarget = computeRelayWaitTarget(state, Date.now());
       for (const item of available) checked.add(item.key);
-      return { message: "没有同时具备 5 小时及每周余量的可切换账号。请等待额度恢复或添加账号后重试。" };
+      if (waitTarget?.known && waitTarget.waitUntil) {
+        const timeStr = formatShortResetTime(waitTarget.waitUntil);
+        const winLabel = waitTarget.blockingWindow ? `${waitTarget.blockingWindow}预计 ${timeStr} 重置` : `预计 ${timeStr} 重置`;
+        return {
+          waitTarget,
+          message: `暂无立即可切换的账号。最早可等待「${waitTarget.label || waitTarget.accountId}」（${winLabel}，届时将先刷新额度确认）。`
+        };
+      }
+      return {
+        waitTarget,
+        message: "暂无符合安全接力条件的可用账号（需具备可用额度、非未知窗口且允许切换）。请等待额度恢复或添加账号后重试。"
+      };
     }
     card = {
       entry,
@@ -2604,6 +3134,7 @@ function createRelayController(ctx, styles, transactions, refreshQuotas) {
       };
       if (flow.entry.contextRevision) params.expectedContextRevision = flow.entry.contextRevision;
       if (flow.entry.turnId) params.expectedTurnId = flow.entry.turnId;
+      if (flow.bindingEpoch > 0) params.expectedBindingEpoch = flow.bindingEpoch;
       const result = await ctx.core.request("sessions.continue", params);
       if (!active(flow)) return;
       submitted = !result?.alreadyAdvanced;
@@ -2632,7 +3163,50 @@ function createRelayController(ctx, styles, transactions, refreshQuotas) {
   async function completeSwitch(flow, details, fromEvent = false, existingRelease) {
     if (!fromEvent) dispatchAccountSwitched();
     flow.backupWarning = details.backupCleanupWarning;
-    if (flow.autoContinue) return continueSession(flow, existingRelease);
+    flow.forceConfirmPending = false;
+    if (details.bindingEpoch) flow.bindingEpoch = details.bindingEpoch;
+    if (flow.autoContinue) {
+      if (details.continueError) {
+        try {
+          const endingState = await freshAccountState();
+          if (!active(flow)) return;
+          const endingName = relayCurrentAccount(endingState)?.name || "未登录";
+          finish(
+            flow,
+            `当前账号「${endingName}」，切号已生效，但续跑未确认：${details.continueError}。原会话仍可打开，请先查看进度，再决定是否重试。`,
+            "warning",
+            { retry: true }
+          );
+        } catch {
+          if (active(flow)) finish(flow, `切号已生效，但续跑未确认：${details.continueError}。原会话仍可打开，请先查看进度。`, "warning", { retry: true });
+        } finally {
+          existingRelease?.();
+        }
+        return;
+      }
+      if (details.continued === true || details.continueResult?.alreadyAdvanced) {
+        try {
+          const endingState = await freshAccountState();
+          if (!active(flow)) return;
+          const target = flow.candidate.account;
+          const accountChanged = flow.accountChanged || !currentMatches(endingState, target);
+          const endingName = relayCurrentAccount(endingState)?.name || "未登录";
+          const receipt = details.continued ? "续跑请求已送达原会话。" : "原会话已推进或离开本次撞限等待。";
+          finish(
+            flow,
+            `当前账号「${endingName}」。${receipt}${accountChanged ? "账号已再次变化，请查看原会话。" : ""}`,
+            accountChanged ? "warning" : "success",
+            { handledResult: true }
+          );
+        } catch (cause) {
+          if (active(flow)) finish(flow, "续跑已送达原会话。当前账号未核实，请查看原会话和账号列表。", "warning", { handledResult: true });
+        } finally {
+          existingRelease?.();
+        }
+        return;
+      }
+      return continueSession(flow, existingRelease);
+    }
     try {
       setPhase(flow, "continuing", "切号已提交，正在复核当前登录账号…");
       const state = await freshAccountState();
@@ -2662,8 +3236,8 @@ function createRelayController(ctx, styles, transactions, refreshQuotas) {
       setPhase(flow, "confirm", "排队切号已取消或被替换。可重新核对后继续。", "warning");
     }
   }
-  async function confirmSwitch(flow, waitUntilIdle = false) {
-    if (!active(flow) || flow.phase !== "confirm" || waitUntilIdle && !flow.canQueue) return;
+  async function confirmSwitch(flow, waitUntilIdle = false, forceConfirm = false) {
+    if (!active(flow) || flow.phase !== "confirm" || waitUntilIdle && !flow.canQueue || forceConfirm && (!flow.canQueue || !flow.forceConfirmPending)) return;
     const release = transactions.acquire("relay-switch");
     if (!release) {
       setPhase(flow, "confirm", "另一项账号操作正在进行，请稍后确认。", "warning");
@@ -2671,6 +3245,7 @@ function createRelayController(ctx, styles, transactions, refreshQuotas) {
     }
     let releaseHere = true;
     const target = flow.candidate.account;
+    const confirmedPreflight = forceConfirm ? flow.preflight : null;
     flow.accountChanged = false;
     setPhase(flow, "checking", `正在核对目标账号「${relayAccountName(target)}」和原会话…`);
     const retry = (message, tone = "warning") => setPhase(flow, "confirm", message, tone);
@@ -2684,34 +3259,72 @@ function createRelayController(ctx, styles, transactions, refreshQuotas) {
       if (!active(flow) || !settings.enabled) return;
       const latestTarget = state.accounts?.find((account) => account.id === target.id);
       if (!session || session.archived || !relayStillWaiting(snapshot, flow.entry.key)) {
+        flow.forceConfirmPending = false;
         finish(flow, "原会话已离开本次撞限等待，请查看会话进度。", "info");
         return;
       }
       if (flow.accountChanged || relayCurrentAccount(state)?.identity !== flow.source.identity || preflight.target.current) {
+        flow.forceConfirmPending = false;
         retry("当前账号已变化。请核对账号，原会话仍可打开。");
         return;
       }
       if (state.pendingSwitch || state.addFlow?.active) {
+        flow.forceConfirmPending = false;
         retry("请先完成当前的切号或登录流程，再确认接力。");
         return;
       }
+      if (forceConfirm && confirmedPreflight && (confirmedPreflight.bindingEpoch && preflight.bindingEpoch && confirmedPreflight.bindingEpoch !== preflight.bindingEpoch || confirmedPreflight.target?.id !== preflight.target?.id)) {
+        flow.preflight = preflight;
+        flow.forceConfirmPending = false;
+        retry("确认信息已过期（账号绑定周期已变化），已刷新预检，请重新确认后再切换。");
+        return;
+      }
       flow.preflight = preflight;
-      const busy = Boolean(preflight.busySessions?.length);
+      if (preflight.bindingEpoch) flow.bindingEpoch = preflight.bindingEpoch;
+      else if (state.bindingEpoch) flow.bindingEpoch = state.bindingEpoch;
+      const busy = Boolean(preflight.busySessions?.length) || preflight.canSwitch === false && Boolean(preflight.impactItems?.length);
       const locked = !state.vaultUnlocked || !preflight.vaultUnlocked;
       const expired = !latestTarget || latestTarget.status === "relogin_required" || latestTarget.quota?.status === "auth_rejected" || latestTarget.credentialSaved === false || preflight.requiresLogin || Boolean(target.userId && latestTarget.userId !== target.userId);
       flow.canQueue = busy && !locked && !expired && preflight.canForceSwitch === true;
-      if (locked || expired || !(preflight.canSwitch && !busy) && !(waitUntilIdle && flow.canQueue)) {
-        retry(locked ? "加密凭据库已锁定，请解锁后重试。" : expired ? "接力账号已失效，请在账号管理中重新登录。" : flow.canQueue ? "有会话仍在运行，可等空闲后再切号。" : "目标账号暂无法切换，请重新检查。");
+      if (locked || expired || !(preflight.canSwitch && !busy) && !((waitUntilIdle || forceConfirm) && flow.canQueue)) {
+        flow.forceConfirmPending = false;
+        retry(locked ? "加密凭据库已锁定，请解锁后重试。" : expired ? "接力账号已失效，请在账号管理中重新登录。" : flow.canQueue ? "有会话仍在运行，建议「排队等待空闲后切号」；若确需立即切换可点「仍然立即切换」。" : "目标账号暂无法切换，请重新检查。");
         return;
       }
       flow.events = [];
       setPhase(flow, waitUntilIdle ? "queueing" : "switching", waitUntilIdle ? "正在提交排队切号…" : `正在切换到「${relayAccountName(target)}」…`);
-      const result = await ctx.core.request("accounts.switch", waitUntilIdle ? { id: target.id, waitUntilIdle: true } : { id: target.id });
+      const bindingSource = confirmedPreflight || preflight;
+      const bindingParams = buildSwitchBindingParams(bindingSource, state, { includeWhenMissing: forceConfirm });
+      const switchPayload = {
+        id: target.id,
+        ...bindingParams,
+        ...session?.model ? { activeModel: session.model } : {}
+      };
+      if (forceConfirm) {
+        switchPayload.force = true;
+        switchPayload.confirmForce = true;
+        switchPayload.expectedSessionId = flow.entry.sessionId;
+        switchPayload.expectedContextRevision = flow.entry.contextRevision || "";
+        switchPayload.expectedTurnId = flow.entry.turnId || "";
+        if (flow.autoContinue && flow.entry.turnId) switchPayload.continueTurnId = flow.entry.turnId;
+      } else if (waitUntilIdle) {
+        switchPayload.waitUntilIdle = true;
+        if (flow.entry.sessionId) switchPayload.expectedSessionId = flow.entry.sessionId;
+        if (flow.entry.contextRevision) switchPayload.expectedContextRevision = flow.entry.contextRevision;
+        if (flow.entry.turnId) switchPayload.expectedTurnId = flow.entry.turnId;
+      } else if (Object.keys(bindingParams).length > 0 && flow.entry.sessionId) {
+        switchPayload.expectedSessionId = flow.entry.sessionId;
+        if (flow.entry.contextRevision) switchPayload.expectedContextRevision = flow.entry.contextRevision;
+        if (flow.entry.turnId) switchPayload.expectedTurnId = flow.entry.turnId;
+        if (flow.autoContinue && flow.entry.turnId) switchPayload.continueTurnId = flow.entry.turnId;
+      }
+      const result = await ctx.core.request("accounts.switch", switchPayload);
       if (!active(flow)) return;
       if (result?.switched && result.account?.id === target.id) {
         releaseHere = false;
         await completeSwitch(flow, result, false, release);
       } else if (waitUntilIdle && result?.queued && result.pendingSwitch?.targetId === target.id) {
+        flow.forceConfirmPending = false;
         flow.queuedAt = result.pendingSwitch.queuedAt;
         setPhase(flow, "queued", `已排队切换到「${relayAccountName(target)}」，会话空闲后执行切号。`);
         releaseHere = false;
@@ -2721,15 +3334,51 @@ function createRelayController(ctx, styles, transactions, refreshQuotas) {
           queuedEvent(flow, event);
         }
       } else {
+        flow.forceConfirmPending = false;
         retry("切号结果未确认。请先在账号管理中核对当前账号。");
       }
     } catch (cause) {
       if (!active(flow)) return;
-      if (cause?.code === "ACCOUNT_SWITCH_BUSY") {
+      if (isConfirmationStaleError(cause)) {
+        flow.forceConfirmPending = false;
         flow.preflight = null;
+        flow.canQueue = false;
+        try {
+          const sessions = await readSessions();
+          if (!active(flow)) return;
+          const session = sessions?.items?.find((item) => item.id === flow.entry.sessionId);
+          const [freshPreflight, snapshot, state] = await Promise.all([
+            preflightAccount(ctx.core, target.id, { model: session?.model, signal: abort.signal }),
+            readLatestSnapshot(freshParams()),
+            freshAccountState()
+          ]);
+          if (!active(flow)) return;
+          const refreshedEntries = relayEntries(snapshot);
+          const refreshedEntry = refreshedEntries.find((item) => item.sessionId === flow.entry.sessionId && item.waiting) || refreshedEntries.find((item) => item.key === flow.entry.key && item.waiting);
+          if (!session || session.archived || !refreshedEntry) {
+            finish(flow, "原会话已离开本次撞限等待，请查看会话进度。", "info", { handledResult: true });
+            return;
+          }
+          flow.entry = refreshedEntry;
+          flow.source = relayCurrentAccount(state) || flow.source;
+          flow.preflight = freshPreflight;
+          if (freshPreflight.bindingEpoch) flow.bindingEpoch = freshPreflight.bindingEpoch;
+          else if (state.bindingEpoch) flow.bindingEpoch = state.bindingEpoch;
+          const busyNow = Boolean(freshPreflight.busySessions?.length) || freshPreflight.canSwitch === false && Boolean(freshPreflight.impactItems?.length);
+          flow.canQueue = busyNow && Boolean(state.vaultUnlocked && freshPreflight.vaultUnlocked) && freshPreflight.canForceSwitch === true;
+          retry(`确认信息已过期，已刷新最新预检：${formatError(cause)}。请重新核对并确认。`, "warning");
+        } catch {
+          if (active(flow)) retry(`确认信息已过期：${formatError(cause)}。请重新核对后再切换。`, "warning");
+        }
+      } else if (cause?.code === "ACCOUNT_SWITCH_BUSY") {
+        flow.preflight = null;
+        flow.forceConfirmPending = false;
         flow.canQueue = true;
         retry(`核对后有新任务开始运行。${formatError(cause)}`);
-      } else retry(`切号失败：${formatError(cause)}。原会话仍可打开。`, "danger");
+      } else {
+        flow.forceConfirmPending = false;
+        retry(`切号失败：${formatError(cause)}。原会话仍可打开。`, "danger");
+      }
     } finally {
       if (releaseHere) release();
     }
@@ -2870,7 +3519,7 @@ function createAccountState(ctx, transactions, refreshQuotas) {
   function maybeRefreshQuotas() {
     if (autoQuotaFetched || !state?.vaultUnlocked) return;
     const needsRefresh = state.accounts?.some((account) => {
-      if (account.current || account.status === "relogin_required") return false;
+      if (account.status === "relogin_required") return false;
       const checked = Date.parse(account.quota?.checkedAt);
       return !Number.isFinite(checked) || Date.now() - checked > AUTO_QUOTA_STALE_MS;
     });

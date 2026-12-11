@@ -23,7 +23,7 @@
 - `watchOpMu` 串行化订阅状态转换和 RPC，`watchMu` 保护引用及 generation；RPC 期间释放引用表锁。取消/重放失败只能清理所对应的 generation。首订阅与末释放共享官方连接，核心内部监听独立保留；禁止插件关闭时取消别的持有者的官方订阅。`KAPClient` 连接 epoch、`NativeService` 引用映射及 `EventBus` 游标各自负责所对应的状态，前端消费其投影。
 - 子代理池和供应商模型写入共用 `acquireProviderModelsLock`，必要的 `config.toml` 事务在该路径内使用文件锁、原子替换及 KAP 回读。官方配置值由 KAP 回读，禁止增加 UI 或插件私有副本作为配置权威。
 - 官方会话由 KAP 数据和帧驱动，`NativeService` 的缓存是会话投影；自动化的待确认发送、收据和恢复由现有 `automation_intents` 及版本/账号守卫维护。进程重启后的未知送达不能等价为未发送。附着由现有运行时记录和进程身份驱动，Windows 自动启动以其 marker 为准。禁止按显示文字、临时 UI 标志或并行持久化表推导第二套状态机。
-- Host UI 由解析后的已验签 `active` 或内嵌载荷驱动。外部包只有在 `entry.Version` 严格高于 L0 `webassets.EmbeddedHostUIVersion`（当前 `0.2.24`，内嵌 M7 共享 DOM/sidebar 宿主服务与插件共享读缓存修复，与核心版本独立）且满足 `minCoreVersion` 时才激活；同版、预发布旧版或非法版本回退内嵌，合法陈旧 `active` 在目录锁内复核清单与内容摘要后安全清理，清理失败不得误删替换包。保留 `host_ui.go` 的目录锁、整包验证、重附着、失败隔离和回滚顺序；签名、SemVer、摘要与归档校验复用 `internal/webassets`，不得 import `internal/plugins`。渲染代码按 [web/AGENTS.md](../../web/AGENTS.md) 的入口维护。
+- Host UI 由解析后的已验签 `active` 或内嵌载荷驱动。外部包只有在 `entry.Version` 严格高于 L0 `webassets.EmbeddedHostUIVersion`（当前 `0.2.25`，内嵌 M7 共享 DOM/sidebar 宿主服务、插件页已安装/未安装分区、L5 保活探针折叠优化及切号共享读缓存失效，与核心版本独立）且满足 `minCoreVersion` 时才激活；同版、预发布旧版或非法版本回退内嵌，合法陈旧 `active` 在目录锁内复核清单与内容摘要后安全清理，清理失败不得误删替换包。保留 `host_ui.go` 的目录锁、整包验证、重附着、失败隔离和回滚顺序；签名、SemVer、摘要与归档校验复用 `internal/webassets`，不得 import `internal/plugins`。渲染代码按 [web/AGENTS.md](../../web/AGENTS.md) 的入口维护。
 
 ### 兼容拆包次序
 

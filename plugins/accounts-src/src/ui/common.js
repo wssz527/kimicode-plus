@@ -1,5 +1,11 @@
 import stylesheet from "../styles/accounts.css";
-import { normalizeQuotaWindow, formatQuotaSummary, formatResetTooltip } from "../model/quota.js";
+import {
+  normalizeQuotaWindow,
+  formatQuotaSummary,
+  formatResetTooltip,
+  formatWalletStatusLabel,
+  windowRemainingPercent,
+} from "../model/quota.js";
 import { isSafeAvatarUrl } from "../services/accounts.js";
 
 const PLUGIN_ID = "kimicode-plus.accounts";
@@ -119,10 +125,30 @@ export function createQuotaNode(doc, account) {
   }
 
   const quota = account.quota;
-  const w5h = quota ? normalizeQuotaWindow(quota.limit5hUsed, quota.limit5hReset) : null;
-  const w7d = quota ? normalizeQuotaWindow(quota.limit7dUsed, quota.limit7dReset) : null;
+  const resolveMeter = (win, legacyUsed, legacyReset) => {
+    if (win && typeof win === "object") {
+      if (win.status !== "known") return null;
+      const remExact = windowRemainingPercent(win);
+      if (remExact === null) return null;
+      const used = Math.max(0, Math.min(100, Math.round(100 - remExact)));
+      const remaining = Math.max(0, 100 - used);
+      const tone = remaining <= 15 ? "danger" : remaining <= 40 ? "warn" : "ok";
+      const resetAt = typeof win.resetAt === "string" && win.resetAt.trim() ? win.resetAt.trim() : "";
+      return { used, remaining, tone, resetAt };
+    }
+    return normalizeQuotaWindow(legacyUsed, legacyReset);
+  };
+  const w5h = quota ? resolveMeter(quota.windows?.limit_5h, quota.limit5hUsed, quota.limit5hReset) : null;
+  const sevenDayNotApplicable = quota?.sevenDayApplicability === "not_applicable"
+    || quota?.windows?.limit_7d?.status === "not_applicable";
+  const w7d = quota && !sevenDayNotApplicable
+    ? resolveMeter(quota.windows?.limit_7d, quota.limit7dUsed, quota.limit7dReset)
+    : null;
+  const wMonthTotal = quota ? resolveMeter(quota.limitMonthTotal || quota.windows?.limit_month_total) : null;
+  const wMonthCode = quota ? resolveMeter(quota.limitMonthCode || quota.windows?.limit_month_code) : null;
+  const walletLabel = formatWalletStatusLabel(quota?.wallet);
 
-  if (!w5h && !w7d) {
+  if (!w5h && !w7d && !wMonthTotal && !wMonthCode) {
     const sub = createNode(doc, "div", "ekdp-acc-sub");
     if (account.current) {
       sub.textContent = "当前活跃账号（官方「套餐用量」区显示实时额度）";
@@ -159,6 +185,17 @@ export function createQuotaNode(doc, account) {
 
   if (w5h) appendMeter("5小时", w5h);
   if (w7d) appendMeter("每周", w7d);
+  else if (sevenDayNotApplicable) {
+    wrap.append(createNode(doc, "span", "ekdp-acc-quota-item", "每周：不适用"));
+  }
+  if (wMonthTotal) appendMeter("月总", wMonthTotal);
+  if (wMonthCode) appendMeter("月Code", wMonthCode);
+  if (walletLabel) {
+    const wTone = quota?.wallet?.status === "enabled" || quota?.wallet?.status === "unknown"
+      ? " ekdp-acc-sub--warn"
+      : "";
+    wrap.append(createNode(doc, "span", `ekdp-acc-quota-item${wTone}`, walletLabel));
+  }
 
   if (account.current) {
     const hint = createNode(doc, "span", "ekdp-acc-sub", "· 实时用量见官方套餐区");
@@ -242,6 +279,9 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
 
   const target = preflight.target;
   const busySessions = Array.isArray(preflight.busySessions) ? preflight.busySessions : [];
+  const impactItems = Array.isArray(preflight.impactItems) ? preflight.impactItems : [];
+  const busyKeys = new Set(busySessions.map(item => `${item?.id || ""}:${item?.reason || ""}`));
+  const extraImpactItems = impactItems.filter(item => item && !busyKeys.has(`${item.id || ""}:${item.reason || ""}`));
   const warnings = Array.isArray(preflight.warnings) ? preflight.warnings : [];
   const hasBusy = busySessions.length > 0;
   const canForce = preflight.canForceSwitch ?? (preflight.vaultUnlocked && !preflight.requiresLogin && !target.current);
@@ -294,9 +334,26 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
     }
     box.append(ul);
 
-    const tip = createNode(doc, "p", "ekdp-acc-note", "建议选择「排队等待空闲后切号」，待当前回合与待审批操作完成后自动切换；也可选择立即切换，运行中的会话后续请求将改用新账号（首次不会命中缓存）。");
+    const tip = createNode(doc, "p", "ekdp-acc-note", "建议选择「排队等待空闲后切号」，待当前回合与待审批操作完成后自动切换；也可选择立即切换，受影响运行中会话后续步骤将改用新账号（首次不命中缓存），进行中的流式请求不保证不受影响，待处理官方审批不会被预先批准。");
     box.append(tip);
     body.append(box);
+  }
+
+  if (extraImpactItems.length > 0) {
+    const impactBox = createNode(doc, "div", "ekdp-acc-busy-box ekdp-p-col");
+    impactBox.append(createNode(doc, "div", "ekdp-acc-busy-head", `以下 ${extraImpactItems.length} 个会话可能受切号影响：`));
+    const ul = createNode(doc, "ul", "ekdp-acc-busy-list ekdp-p-col");
+    for (const item of extraImpactItems) {
+      const li = createNode(doc, "li", "ekdp-acc-busy-item ekdp-p-between");
+      const titleSpan = createNode(doc, "span", "ekdp-acc-busy-title");
+      titleSpan.title = item.title || item.id || "";
+      titleSpan.textContent = item.title || item.id || "未命名会话";
+      const reasonSpan = createNode(doc, "span", "ekdp-acc-busy-reason", `${item.reason || "受影响"}${item.impactOnly ? "（仅影响提示）" : ""}`);
+      li.append(titleSpan, reasonSpan);
+      ul.append(li);
+    }
+    impactBox.append(ul);
+    body.append(impactBox);
   }
 
   if (warnings.length > 0 && !preflight.requiresLogin) {

@@ -98,21 +98,58 @@ export function mountRelayCard(ctx, styles, element, flow, actionsApi) {
       label.append(checkbox, text("span", "切号后自动无痕续跑原会话"));
       root.append(label);
       actions.append(button("忽略本次", "secondary", () => actionsApi.ignore()), confirmButton);
+    } else if (flow.phase === "confirm" && flow.forceConfirmPending) {
+      actions.append(
+        button("返回", "secondary", () => actionsApi.cancelForceConfirm?.()),
+        button("确认仍然立即切换", "secondary", () => void actionsApi.confirmForce?.()),
+        button("排队等待空闲后切号", "primary", () => void actionsApi.confirm(true)),
+      );
     } else if (flow.phase === "confirm") {
-      actions.append(button("取消", "secondary", () => actionsApi.ignore()),
-        button("排入等待切号", "primary", () => void actionsApi.confirm(true)));
+      actions.append(button("取消", "secondary", () => actionsApi.ignore()));
+      if (flow.preflight?.canForceSwitch === true) {
+        actions.append(button("仍然立即切换", "secondary", () => actionsApi.requestForceConfirm?.()));
+      }
+      actions.append(button("排队等待空闲后切号", "primary", () => void actionsApi.confirm(true)));
     } else if (flow.phase === "result") {
       actions.append(button("关闭", "secondary", () => actionsApi.collapse()));
       if (flow.retry || flow.keep) actions.append(button("放弃本次", "secondary", () => actionsApi.dismiss()));
       if (flow.retry) actions.append(button("重试续跑", "primary", () => void actionsApi.retry()));
     }
     root.append(status);
-    if (flow.preflight?.busySessions?.length && flow.phase === "confirm") {
-      const list = createNode(doc, "ul", "ekdp-acc-warnings");
-      for (const session of flow.preflight.busySessions) {
-        list.append(text("li", `${session.title || session.id} · ${session.reason || "运行中"}`));
+
+    if (flow.phase === "confirm") {
+      const busyItems = Array.isArray(flow.preflight?.busySessions) ? flow.preflight.busySessions : [];
+      const impactItems = Array.isArray(flow.preflight?.impactItems) ? flow.preflight.impactItems : [];
+      const seenIds = new Set();
+      const combinedItems = [];
+      for (const item of [...busyItems, ...impactItems]) {
+        if (!item) continue;
+        const key = `${item.id || ""}:${item.reason || ""}`;
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+        combinedItems.push(item);
       }
-      root.append(list);
+      if (combinedItems.length > 0) {
+        const list = createNode(doc, "ul", "ekdp-acc-warnings");
+        for (const item of combinedItems) {
+          const suffix = item.impactOnly ? "（仅影响提示）" : "";
+          list.append(text("li", `${item.title || item.id} · ${item.reason || "运行中"}${suffix}`));
+        }
+        root.append(list);
+      }
+      if (flow.canQueue) {
+        if (flow.forceConfirmPending) {
+          const confirmBox = createNode(doc, "div", "ekdp-acc-busy-box ekdp-p-col");
+          confirmBox.dataset.ekdpAccForceConfirm = "true";
+          confirmBox.append(
+            text("div", "二次确认：仍然立即切换", "ekdp-acc-busy-head"),
+            text("p", `将从「${flow.source.name}」立即切换至「${relayAccountName(flow.candidate.account)}」，受影响的运行中会话后续步骤将改用新账号，进行中的流式请求不保证不受影响；待处理的官方交互或审批不会被预先批准或绕过。`, "ekdp-acc-note"),
+          );
+          root.append(confirmBox);
+        } else {
+          root.append(text("p", "建议选择「排队等待空闲后切号」；若选择立即切换，受影响会话后续步骤将改用新账号（首次不命中缓存），进行中的流式请求不保证不受影响，官方审批不会被预先批准。", "ekdp-acc-note"));
+        }
+      }
     }
     if (flow.backupWarning) root.append(text("p", flow.backupWarning, "ekdp-acc-note"));
     if (actions.children.length) root.append(actions);

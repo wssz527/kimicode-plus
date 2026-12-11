@@ -303,6 +303,9 @@ export function createDashboard(ctx, element) {
     if (event?.type === "keepalive.alert" && event.message) {
       state.keepAliveAlert = String(event.message);
       queueDraw("banners");
+    } else if (event?.type === "keepalive.reset") {
+      invalidate("summary", "sessions", "receipts");
+      requestRefresh();
     }
   }));
   lifecycle.add(subscribe(ctx, "recovery", event => {
@@ -313,6 +316,11 @@ export function createDashboard(ctx, element) {
     }
   }));
   lifecycle.add(listen(globalThis, "ekd:active-session", () => queueDraw("recovery")));
+  lifecycle.add(listen(globalThis, "ekd:account-switched", () => {
+    if (lifecycle.closed) return;
+    invalidate("summary", "sessions", "receipts", "recovery");
+    requestRefresh();
+  }));
 
   function checkVisibility() {
     if (!isVisible()) {

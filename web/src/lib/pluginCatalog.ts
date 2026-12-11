@@ -78,7 +78,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.cache-guard",
     category: "core",
     displayName: "缓存保活与续跑",
-    shortDescription: "定时保住对话缓存帮你省额度，遇到限流暂停时等额度恢复自动续跑。",
+    shortDescription: "按需开启有时限的对话缓存保活并控制消费边界，遇到限流暂停时等额度恢复自动续跑。",
     entryHint: "输入框工具栏 / 设置→缓存",
     icon: "database",
     order: 50,
@@ -392,6 +392,35 @@ export interface CatalogGroup {
   items: CatalogCardItem[];
 }
 
+export interface CatalogSection {
+  key: "installed" | "available";
+  label: string;
+  count: number;
+  items: CatalogCardItem[];
+  groups: CatalogGroup[];
+}
+
+function groupCatalogCards(cards: readonly CatalogCardItem[]): CatalogGroup[] {
+  const buckets = new Map<PluginCategoryKey | "other", CatalogCardItem[]>();
+  for (const card of cards) {
+    const list = buckets.get(card.meta.category) ?? [];
+    list.push(card);
+    buckets.set(card.meta.category, list);
+  }
+  const groups: CatalogGroup[] = [];
+  for (const cat of PLUGIN_CATEGORIES) {
+    const list = buckets.get(cat.key);
+    if (list && list.length > 0) {
+      groups.push({ key: cat.key, label: cat.label, items: list });
+    }
+  }
+  const otherList = buckets.get("other");
+  if (otherList && otherList.length > 0) {
+    groups.push({ key: "other", label: "本地扩展", items: otherList });
+  }
+  return groups;
+}
+
 export function buildCatalogGroups(input: {
   installedPlugins: readonly PluginRecord[];
   updateItems: Record<string, PluginUpdateItem>;
@@ -402,6 +431,7 @@ export function buildCatalogGroups(input: {
   installedCount: number;
   availableCount: number;
   groups: CatalogGroup[];
+  sections: CatalogSection[];
 } {
   const activeInstalled = input.installedPlugins.filter(item => item.state !== "UNINSTALLED");
   const availableOfficial = collectOfficialCatalogItems(input.updateItems, activeInstalled);
@@ -464,26 +494,30 @@ export function buildCatalogGroups(input: {
     ),
   );
 
-  const buckets = new Map<PluginCategoryKey | "other", CatalogCardItem[]>();
-  for (const card of filtered) {
-    const list = buckets.get(card.meta.category) ?? [];
-    list.push(card);
-    buckets.set(card.meta.category, list);
+  const groups = groupCatalogCards(filtered);
+  const installedItems = filtered.filter(isInstalledCard);
+  const availableItems = filtered.filter(card => !isInstalledCard(card));
+  const sections: CatalogSection[] = [];
+  if (installedItems.length > 0) {
+    sections.push({
+      key: "installed",
+      label: "已安装插件",
+      count: installedItems.length,
+      items: installedItems,
+      groups: groupCatalogCards(installedItems),
+    });
+  }
+  if (availableItems.length > 0) {
+    sections.push({
+      key: "available",
+      label: "未安装插件",
+      count: availableItems.length,
+      items: availableItems,
+      groups: groupCatalogCards(availableItems),
+    });
   }
 
-  const groups: CatalogGroup[] = [];
-  for (const cat of PLUGIN_CATEGORIES) {
-    const list = buckets.get(cat.key);
-    if (list && list.length > 0) {
-      groups.push({ key: cat.key, label: cat.label, items: list });
-    }
-  }
-  const otherList = buckets.get("other");
-  if (otherList && otherList.length > 0) {
-    groups.push({ key: "other", label: "本地扩展", items: otherList });
-  }
-
-  return { installedCount, availableCount, groups };
+  return { installedCount, availableCount, groups, sections };
 }
 
 export interface PluginSettingsSnapshotCache {

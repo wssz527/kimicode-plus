@@ -65,15 +65,21 @@ func (schedule *automationScanSchedule) consider(at time.Time) {
 }
 
 type automationSnapshot struct {
-	session         NativeSession
-	revision        uint64
-	lastActivity    time.Time
-	approvals       int
-	quota           bool
-	quotaTurnID     string
-	quotaDetectedAt string
-	goal            json.RawMessage
-	goalKnown       bool
+	session              NativeSession
+	revision             uint64
+	lastActivity         time.Time
+	approvals            int
+	quota                bool
+	probe429             bool
+	quotaTurnID          string
+	quotaUserMessageID   string
+	quotaUserText        string
+	quotaRetryAfter      string
+	quotaDetectedAt      string
+	sessionModel         string
+	goal                 json.RawMessage
+	goalKnown            bool
+	rateLimitAttribution *RateLimitAttribution
 }
 
 func snapshotFromCache(cache cachedSession) automationSnapshot {
@@ -82,7 +88,14 @@ func snapshotFromCache(cache cachedSession) automationSnapshot {
 	}
 	quota := false
 	quotaTurnID := ""
+	quotaUserMessageID := ""
+	quotaUserText := ""
+	quotaRetryAfter := ""
 	quotaDetectedAt := ""
+	sessionModel := strings.TrimSpace(cache.session.Model)
+	if cache.agent != nil && strings.TrimSpace(cache.agent.Model) != "" {
+		sessionModel = strings.TrimSpace(cache.agent.Model)
+	}
 	if len(cache.turns) > 0 {
 		last := cache.turns[len(cache.turns)-1]
 		quota = last.Error != nil && last.Error.StatusCode == http.StatusTooManyRequests
@@ -93,11 +106,29 @@ func snapshotFromCache(cache cachedSession) automationSnapshot {
 				strings.TrimSpace(cache.session.UpdatedAt),
 				cache.lastActivity.UTC().Format(time.RFC3339Nano),
 			)
+			for _, item := range last.Items {
+				if item.Type == "user" || item.Type == "user_message" {
+					quotaUserMessageID = strings.TrimSpace(item.ItemID)
+					quotaUserText = firstNonEmpty(strings.TrimSpace(item.Text), strings.TrimSpace(item.InputText))
+					break
+				}
+			}
+			if len(last.Retry) > 0 && string(last.Retry) != "null" {
+				var retryObj struct {
+					RetryAfter string `json:"retry_after"`
+					RetryAlt   string `json:"retryAfter"`
+				}
+				if json.Unmarshal(last.Retry, &retryObj) == nil {
+					quotaRetryAfter = firstNonEmpty(strings.TrimSpace(retryObj.RetryAfter), strings.TrimSpace(retryObj.RetryAlt))
+				}
+			}
 		}
 	}
 	return automationSnapshot{
 		session: cache.session, revision: cache.revision, lastActivity: latestSessionActivity(cache),
-		approvals: len(cache.approvals), quota: quota, quotaTurnID: quotaTurnID, quotaDetectedAt: quotaDetectedAt,
+		approvals: len(cache.approvals), quota: quota, quotaTurnID: quotaTurnID,
+		quotaUserMessageID: quotaUserMessageID, quotaUserText: quotaUserText, quotaRetryAfter: quotaRetryAfter,
+		quotaDetectedAt: quotaDetectedAt, sessionModel: sessionModel,
 		goal: append(json.RawMessage(nil), cache.goal...), goalKnown: cache.goalKnown,
 	}
 }
@@ -109,14 +140,34 @@ func latestSessionActivity(cached cachedSession) time.Time {
 	return cached.lastActivity
 }
 
+func (s *NativeService) snapshotWithAttribution(cache cachedSession) automationSnapshot {
+	snap := snapshotFromCache(cache)
+	if !snap.quota || s == nil {
+		return snap
+	}
+	if s.isKeepAliveProbeTurn(context.Background(), snap.session.ID, snap.quotaTurnID, snap.quotaUserMessageID, snap.quotaUserText) {
+		snap.quota = false
+		snap.probe429 = true
+		snap.rateLimitAttribution = &RateLimitAttribution{
+			FailureClass: "keepalive_probe",
+			FailedTurnID: snap.quotaTurnID,
+			RetryAfter:   snap.quotaRetryAfter,
+		}
+		return snap
+	}
+	attr := s.classifySessionRateLimit(context.Background(), snap, s.cachedOfficialConfigSnapshot())
+	snap.rateLimitAttribution = &attr
+	return snap
+}
+
 func (s *NativeService) automationSnapshot(id string) (automationSnapshot, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	cache, ok := s.cache[id]
+	s.mu.Unlock()
 	if !ok {
 		return automationSnapshot{}, false
 	}
-	return snapshotFromCache(cache), true
+	return s.snapshotWithAttribution(cache), true
 }
 
 func (s *NativeService) automationSessionIDs() []string {
@@ -206,20 +257,76 @@ func pendingNativeInteraction(snapshot automationSnapshot) bool {
 	return snapshot.approvals > 0 || pending != "" && pending != "none"
 }
 
-func (s *NativeService) beginAutomation(ctx context.Context, kind, sessionID, revision string, now time.Time) (automationIntent, bool, error) {
+func (s *NativeService) isKeepAliveProbeTurn(ctx context.Context, sessionID, turnID, userMessageID, userText string) bool {
+	if origin := s.turnOriginForSessionTurn(sessionID, turnID, userMessageID); origin != nil && origin.Kind == "keepalive_probe" {
+		return true
+	}
+	if intentID, ok := extractKeepAliveIntentToken(userText); ok && s.db != nil && sessionID != "" {
+		var count int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM automation_intents WHERE id=? AND kind='idle_keepalive' AND session_id=?`, intentID, sessionID).Scan(&count); err == nil && count == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *NativeService) classifySessionRateLimit(ctx context.Context, snap automationSnapshot, cfg map[string]any) RateLimitAttribution {
+	if snap.probe429 {
+		return RateLimitAttribution{
+			FailureClass: "keepalive_probe",
+			FailedTurnID: snap.quotaTurnID,
+			RetryAfter:   snap.quotaRetryAfter,
+		}
+	}
+	attr := RateLimitAttribution{
+		FailedTurnID: snap.quotaTurnID,
+		RetryAfter:   snap.quotaRetryAfter,
+	}
+	if !snap.quota {
+		return attr
+	}
+	if s.isKeepAliveProbeTurn(ctx, snap.session.ID, snap.quotaTurnID, snap.quotaUserMessageID, snap.quotaUserText) {
+		attr.FailureClass = "keepalive_probe"
+		return attr
+	}
+	policy := resolveCachePolicyFromConfig(snap.sessionModel, cfg)
+	attr.Provider = policy.Provider
+	attr.ProviderType = policy.ProviderType
+	if scopeState, ok, err := s.loadBindingScopeState(ctx, s.configScopeID()); err == nil && ok {
+		attr.BillingPrincipal = principalKey(scopeState.Principal.UserID, scopeState.Principal.WorkspaceID)
+	}
+	if policy.ProviderType == ProviderTypeSubscription {
+		attr.FailureClass = "subscription_rate_limit"
+	} else if policy.ProviderType == ProviderTypeOpenPlatform || policy.Provider != "" {
+		attr.FailureClass = "external_rate_limit"
+	} else {
+		attr.FailureClass = "unknown_provider_rate_limit"
+	}
+	return attr
+}
+
+func (s *NativeService) beginAutomationWithGuard(ctx context.Context, kind, sessionID, revision, guardJSON string, initialReceipt automationIntentReceipt, now time.Time) (automationIntent, bool, error) {
+	initialResult := ""
+	if initialReceipt != (automationIntentReceipt{}) {
+		initialResult = mergeAutomationReceipt("", initialReceipt)
+	}
 	intent := automationIntent{
 		ID: security.Random()[:24], Kind: kind, HostID: "native", SessionID: sessionID,
 		ContextRevision: revision, State: "pending", CreatedAt: now, UpdatedAt: now,
+		Result: initialResult, GuardJSON: guardJSON,
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO automation_intents(id,kind,host_id,session_id,model_id,context_revision,state,created_at,updated_at,result)
-		SELECT ?,?,?,?,?,?,?,?,?,'' WHERE ? <> 'compaction' OR NOT EXISTS (
+	result, err := s.db.ExecContext(ctx, `INSERT INTO automation_intents(id,kind,host_id,session_id,model_id,context_revision,state,created_at,updated_at,result,guard_json)
+		SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ? <> 'compaction' OR NOT EXISTS (
 			SELECT 1 FROM automation_intents WHERE kind='compaction' AND session_id=? AND state IN ('pending','acknowledged')
 		)`, intent.ID, intent.Kind, intent.HostID, intent.SessionID, intent.ModelID, intent.ContextRevision,
-		intent.State, storage.SortableTime(intent.CreatedAt), storage.SortableTime(intent.UpdatedAt), kind, sessionID)
+		intent.State, storage.SortableTime(intent.CreatedAt), storage.SortableTime(intent.UpdatedAt), intent.Result, intent.GuardJSON, kind, sessionID)
 	if err != nil {
 		return intent, false, err
 	}
 	count, err := result.RowsAffected()
+	if err == nil && count == 1 && kind == "idle_keepalive" {
+		s.turnOriginVersion.Add(1)
+	}
 	return intent, count == 1, err
 }
 
@@ -236,9 +343,26 @@ func (s *NativeService) compactionAllowedAt(ctx context.Context, sessionID, revi
 	return at.Add(automationCooldown), err == nil, err
 }
 
-func (s *NativeService) updateAutomation(ctx context.Context, id, state, result string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE automation_intents SET state=?,result=?,updated_at=? WHERE id=?`, state, result, storage.SortableTime(now), id)
-	return err
+func (s *NativeService) updateAutomationReceipt(ctx context.Context, id, state string, patch automationIntentReceipt, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	var existing string
+	if err := tx.QueryRowContext(ctx, `SELECT result FROM automation_intents WHERE id=?`, id).Scan(&existing); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	merged := mergeAutomationReceipt(existing, patch)
+	if _, err := tx.ExecContext(ctx, `UPDATE automation_intents SET state=?,result=?,updated_at=? WHERE id=?`, state, merged, storage.SortableTime(now), id); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.turnOriginVersion.Add(1)
+	return nil
 }
 
 func (s *NativeService) publishAutomationReceipt(kind, sessionID, state, note string) {
@@ -248,13 +372,40 @@ func (s *NativeService) publishAutomationReceipt(kind, sessionID, state, note st
 func (s *NativeService) advanceCompaction(ctx context.Context, id, sessionID, expected, state, note, receipt string, now time.Time) error {
 	s.compactionMu.Lock()
 	defer s.compactionMu.Unlock()
-	result, err := s.db.ExecContext(ctx, `UPDATE automation_intents SET state=?,result=?,updated_at=? WHERE id=? AND state=?`,
-		state, note, storage.SortableTime(now), id, expected)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if updated, err := result.RowsAffected(); err != nil || updated == 0 {
+	var existing string
+	if err := tx.QueryRowContext(ctx, `SELECT result FROM automation_intents WHERE id=? AND state=?`, id, expected).Scan(&existing); err != nil {
+		_ = tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		return err
+	}
+	merged := mergeAutomationReceipt(existing, automationIntentReceipt{
+		Origin:    "compaction",
+		State:     state,
+		Note:      note,
+		UpdatedAt: storage.SortableTime(now),
+	})
+	result, err := tx.ExecContext(ctx, `UPDATE automation_intents SET state=?,result=?,updated_at=? WHERE id=? AND state=?`,
+		state, merged, storage.SortableTime(now), id, expected)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if updated == 0 {
+		return nil
 	}
 	if receipt != "" {
 		s.publishAutomationReceipt("compaction", sessionID, state, receipt)
@@ -270,28 +421,46 @@ func (s *NativeService) finishCompaction(frame NativeFrame) {
 	if note == "" {
 		return
 	}
+	now := time.Now().UTC()
 	s.compactionMu.Lock()
 	defer s.compactionMu.Unlock()
-	var id string
-	err := s.db.QueryRowContext(ctx, `UPDATE automation_intents SET state=?,result=?,updated_at=? WHERE id=(
-		SELECT id FROM automation_intents WHERE kind='compaction' AND session_id=? AND state IN ('pending','acknowledged')
-		ORDER BY created_at DESC,rowid DESC LIMIT 1) RETURNING id`,
-		state, note, storage.SortableTime(time.Now().UTC()), frame.SessionID).Scan(&id)
-	if err == nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	var id, existing string
+	err = tx.QueryRowContext(ctx, `SELECT id,result FROM automation_intents WHERE kind='compaction' AND session_id=? AND state IN ('pending','acknowledged')
+		ORDER BY created_at DESC,rowid DESC LIMIT 1`, frame.SessionID).Scan(&id, &existing)
+	if err != nil {
+		_ = tx.Rollback()
+		return
+	}
+	merged := mergeAutomationReceipt(existing, automationIntentReceipt{
+		Origin:    "compaction",
+		State:     state,
+		Note:      note,
+		UpdatedAt: storage.SortableTime(now),
+	})
+	if _, err := tx.ExecContext(ctx, `UPDATE automation_intents SET state=?,result=?,updated_at=? WHERE id=?`,
+		state, merged, storage.SortableTime(now), id); err != nil {
+		_ = tx.Rollback()
+		return
+	}
+	if err := tx.Commit(); err == nil {
 		s.publishAutomationReceipt("compaction", frame.SessionID, state, note)
 	}
 }
 
 func (s *NativeService) expireCompactions(ctx context.Context, now time.Time) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,session_id FROM automation_intents WHERE kind='compaction' AND state='acknowledged' AND updated_at<?`, storage.SortableTime(now.Add(-2*time.Minute)))
+	rows, err := s.db.QueryContext(ctx, `SELECT id,session_id,state FROM automation_intents WHERE kind='compaction' AND state IN ('pending','acknowledged') AND updated_at<?`, storage.SortableTime(now.Add(-2*time.Minute)))
 	if err != nil {
 		return err
 	}
-	type expired struct{ id, sessionID string }
+	type expired struct{ id, sessionID, state string }
 	items := []expired{}
 	for rows.Next() {
 		var item expired
-		if err = rows.Scan(&item.id, &item.sessionID); err != nil {
+		if err = rows.Scan(&item.id, &item.sessionID, &item.state); err != nil {
 			rows.Close()
 			return err
 		}
@@ -302,7 +471,11 @@ func (s *NativeService) expireCompactions(ctx context.Context, now time.Time) er
 		return err
 	}
 	for _, item := range items {
-		if err = s.advanceCompaction(ctx, item.id, item.sessionID, "acknowledged", "unknown", "压缩 ACK 后两分钟内未收到完成事件，结果 UNKNOWN，未自动重发", "未收到官方完成事件，结果 UNKNOWN", now); err != nil {
+		note := "压缩 ACK 后两分钟内未收到完成事件，结果 UNKNOWN，未自动重发"
+		if item.state == "pending" {
+			note = "压缩请求提交结果未确认（两分钟内仍处于 pending），结果 UNKNOWN，未自动重发"
+		}
+		if err = s.advanceCompaction(ctx, item.id, item.sessionID, item.state, "unknown", note, "未收到官方完成事件，结果 UNKNOWN", now); err != nil {
 			return err
 		}
 	}
@@ -317,8 +490,8 @@ func (s *NativeService) refreshAutomationSnapshot(ctx context.Context, id string
 		return automationSnapshot{}, false, nil
 	}
 	mySeq := s.beginSessionReadLocked(id)
-	current := snapshotFromCache(curCache)
 	s.mu.Unlock()
+	current := s.snapshotWithAttribution(curCache)
 	defer s.endSessionRead(id)
 	loaded, err := s.readSession(ctx, id)
 	if err != nil {
@@ -344,12 +517,19 @@ func (s *NativeService) refreshAutomationSnapshot(ctx context.Context, id string
 	reduceSessionState(&loaded)
 	s.cache[id] = loaded
 	s.mu.Unlock()
-	return snapshotFromCache(loaded), true, nil
+	return s.snapshotWithAttribution(loaded), true, nil
 }
 
 func (s *NativeService) runCompaction(ctx context.Context, settings AutomationSettings, id string, now time.Time) (nextAt time.Time) {
+	return s.runCompactionWithPrefetch(ctx, settings, id, now, nil)
+}
+
+func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings AutomationSettings, id string, now time.Time, prefetch *automationTickPrefetch) (nextAt time.Time) {
+	if s.isSafe() || s.isAutomationPausedForSwitch() {
+		return
+	}
 	snapshot, ok := s.automationSnapshot(id)
-	if !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, s.automationLive(ctx, snapshot)) || s.isIdleKeepAliveProtecting(ctx, settings, id, now) {
+	if !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, prefetch.liveFor(ctx, s, snapshot)) || s.isIdleKeepAliveProtectingWithPrefetch(ctx, settings, id, now, prefetch) {
 		return
 	}
 	// Check the cheap local signals before refreshing: refreshAutomationSnapshot
@@ -383,27 +563,61 @@ func (s *NativeService) runCompaction(ctx context.Context, settings AutomationSe
 	if err != nil || !allowed || now.Before(allowedAt) {
 		return
 	}
-	intent, inserted, err := s.beginAutomation(ctx, "compaction", id, revision, now)
-	if err != nil || !inserted {
+	binding, _, _ := s.resolveLivePrincipalBinding(ctx)
+
+	leaveCommit, entered := s.tryEnterAutomationCommit()
+	if !entered {
+		return now.Add(automationScanInterval)
+	}
+	defer leaveCommit()
+
+	s.automationMu.Lock()
+	if s.isSafe() || s.isAutomationPausedForSwitch() {
+		s.automationMu.Unlock()
 		return
 	}
 	latest, ok := s.automationSnapshot(id)
-	if !ok || latest.revision != snapshot.revision || latest.session.Busy || latest.session.MainTurnActive || pendingNativeInteraction(latest) || contextRevision(latest) != revision {
-		_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "cancelled", "压缩前出现新活动或审批，候选已失效", "", now)
+	if !ok || latest.revision != snapshot.revision || latest.session.Busy || latest.session.MainTurnActive || pendingNativeInteraction(latest) || contextRevision(latest) != revision || sessionIsArchivedOrDone(latest.session) || goalBlocksIdle(latest) {
+		s.automationMu.Unlock()
 		return
 	}
+	guardBytes, _ := json.Marshal(automationIntentGuard{
+		Principal:        binding,
+		ExpectedRevision: revision,
+		OriginKind:       "compaction",
+	})
+	intent, inserted, err := s.beginAutomationWithGuard(ctx, "compaction", id, revision, string(guardBytes), automationIntentReceipt{
+		Origin:    "compaction",
+		State:     "pending",
+		Note:      "准备提交自动压缩",
+		UpdatedAt: storage.SortableTime(now),
+	}, now)
+	s.automationMu.Unlock()
+	if err != nil || !inserted {
+		return
+	}
+
 	if err = s.WatchSessionInternal(id); err != nil {
-		_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "failed", "无法订阅压缩完成事件："+err.Error(), "", now)
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "failed", "无法订阅压缩完成事件："+err.Error(), "", time.Now().UTC())
+		persistCancel()
 		return now.Add(automationCooldown)
 	}
 	_, err = s.kap.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":compact", map[string]any{})
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer persistCancel()
 	if err != nil {
-		note := "官方未接受压缩请求：" + err.Error()
 		nextAt = now.Add(automationCooldown)
-		_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "failed", note, note, now)
+		if isUncertainRecoveryError(err) || ctx.Err() != nil {
+			note := "官方压缩请求结果未确认，结果 UNKNOWN，未自动重发：" + err.Error()
+			_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "unknown", note, note, time.Now().UTC())
+			return
+		}
+		note := "官方未接受压缩请求：" + err.Error()
+		_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "failed", note, note, time.Now().UTC())
 		return
 	}
-	_ = s.advanceCompaction(ctx, intent.ID, id, "pending", "acknowledged", "官方已接受压缩请求，等待完成事件", "ACK 不是完成，正在等待官方事件", now)
+	_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "acknowledged", "官方已接受压缩请求，等待完成事件", "ACK 不是完成，正在等待官方事件", time.Now().UTC())
 	return time.Time{}
 }
 
@@ -447,21 +661,108 @@ func (s *NativeService) openBackground(ctx context.Context, id string) int {
 const automationIntentRetention = 30 * 24 * time.Hour
 
 func (s *NativeService) pruneAutomationIntents(ctx context.Context, now time.Time) error {
+	s.automationMu.Lock()
 	if !s.intentPrunedAt.IsZero() && now.Sub(s.intentPrunedAt) < time.Hour {
+		s.automationMu.Unlock()
 		return nil
 	}
-	// Recovery rows are persistent state. Old compaction revisions also prevent
-	// repeating an already completed compaction until the session changes.
-	_, err := s.db.ExecContext(ctx, `DELETE FROM automation_intents AS old
+	s.automationMu.Unlock()
+
+	// Snapshot active/tail turns from in-memory session cache and session_keepalive_state
+	// so intents whose turn_id is still visible are never pruned.
+	activeTurns := map[string]map[string]bool{}
+	s.mu.Lock()
+	for sid, cached := range s.cache {
+		if len(cached.turns) == 0 {
+			continue
+		}
+		set := make(map[string]bool, len(cached.turns))
+		for _, turn := range cached.turns {
+			if turn.TurnID != "" {
+				set[turn.TurnID] = true
+			}
+		}
+		if len(set) > 0 {
+			activeTurns[sid] = set
+		}
+	}
+	s.mu.Unlock()
+	if kaRows, err := s.db.QueryContext(ctx, `SELECT session_id,last_keepalive_turn_id FROM session_keepalive_state WHERE last_keepalive_turn_id <> ''`); err == nil {
+		for kaRows.Next() {
+			var sid, tid string
+			if kaRows.Scan(&sid, &tid) == nil && sid != "" && tid != "" {
+				if activeTurns[sid] == nil {
+					activeTurns[sid] = map[string]bool{}
+				}
+				activeTurns[sid][tid] = true
+			}
+		}
+		kaRows.Close()
+	}
+
+	cutoff := storage.SortableTime(now.Add(-automationIntentRetention))
+	rows, err := s.db.QueryContext(ctx, `SELECT old.rowid,old.id,old.kind,old.session_id,old.state,old.result
+		FROM automation_intents AS old
 		WHERE old.updated_at < ? AND old.kind IN ('keepalive','idle_keepalive','compaction')
+		AND old.state NOT IN ('pending','acknowledged','sent','unknown','unconfirmed')
 		AND (old.kind <> 'compaction' OR old.rowid <> (
 			SELECT newer.rowid FROM automation_intents newer WHERE newer.kind=old.kind AND newer.session_id=old.session_id
 			ORDER BY newer.created_at DESC,newer.rowid DESC LIMIT 1
-		))`, storage.SortableTime(now.Add(-automationIntentRetention)))
-	if err == nil {
+		))`, cutoff)
+	if err != nil {
+		return err
+	}
+	var deleteIDs []string
+	for rows.Next() {
+		var rowid int64
+		var id, kind, sid, state, resultRaw string
+		if scanErr := rows.Scan(&rowid, &id, &kind, &sid, &state, &resultRaw); scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		receipt, _ := parseAutomationIntentReceipt(resultRaw)
+		receiptState := strings.ToLower(strings.TrimSpace(receipt.State))
+		if receiptState == "pending" || receiptState == "acknowledged" || receiptState == "sent" || receiptState == "unknown" || receiptState == "unconfirmed" {
+			continue
+		}
+		if receipt.Anomaly || receipt.AttributionCertainty == "uncertain_cross_switch" {
+			continue
+		}
+		if receipt.TurnID != "" && activeTurns[sid][receipt.TurnID] {
+			continue
+		}
+		deleteIDs = append(deleteIDs, id)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	if len(deleteIDs) > 0 {
+		err = storage.Transaction(ctx, s.db, func(tx *sql.Tx) error {
+			stmt, prepErr := tx.PrepareContext(ctx, `DELETE FROM automation_intents WHERE id=?`)
+			if prepErr != nil {
+				return prepErr
+			}
+			defer stmt.Close()
+			for _, id := range deleteIDs {
+				if _, execErr := stmt.ExecContext(ctx, id); execErr != nil {
+					return execErr
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	s.automationMu.Lock()
+	if now.After(s.intentPrunedAt) {
 		s.intentPrunedAt = now
 	}
-	return err
+	s.automationMu.Unlock()
+	return nil
 }
 
 func (s *NativeService) syncAutomationSessions(ctx context.Context, now time.Time) error {
@@ -549,8 +850,8 @@ func (s *NativeService) automationTick(ctx context.Context, now time.Time) error
 
 func (s *NativeService) automationScheduledTick(ctx context.Context, now time.Time, schedule *automationScanSchedule) error {
 	s.automationMu.Lock()
-	defer s.automationMu.Unlock()
 	settings, err := s.automationSettings(ctx)
+	s.automationMu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -560,8 +861,9 @@ func (s *NativeService) automationScheduledTick(ctx context.Context, now time.Ti
 		}
 		return nil
 	}
+	hasManualLease := s.hasActiveManualKeepAliveLease(ctx)
 	var syncErr error
-	needsScan := settings.IdleKeepAlive.Enabled || settings.Compaction.Enabled || settings.Recovery.Enabled
+	needsScan := settings.IdleKeepAlive.Enabled || settings.Compaction.Enabled || settings.Recovery.Enabled || hasManualLease
 	scanned := needsScan && schedule.scanDue(now, settings.Recovery)
 	if scanned {
 		// A quiet-to-active transition may occur immediately after a quiet poll.
@@ -575,7 +877,7 @@ func (s *NativeService) automationScheduledTick(ctx context.Context, now time.Ti
 		if schedule != nil {
 			schedule.lastScan = now
 			schedule.nextPolicy = time.Time{}
-			schedule.active = schedule.dirty || syncErr != nil || result.Steps > 0 || s.automationHasActiveSessions()
+			schedule.active = schedule.dirty || syncErr != nil || result.Steps > 0 || s.automationHasActiveSessions() || hasManualLease
 			schedule.dirty = false
 		}
 	} else if !needsScan && schedule != nil {
@@ -591,13 +893,18 @@ func (s *NativeService) automationScheduledTick(ctx context.Context, now time.Ti
 	if err = s.expireCompactions(ctx, now); err != nil {
 		return err
 	}
-	if syncErr == nil && scanned && (settings.IdleKeepAlive.Enabled || settings.Compaction.Enabled) {
+	if syncErr == nil && scanned && (settings.IdleKeepAlive.Enabled || settings.Compaction.Enabled || hasManualLease) {
+		s.reconcilePendingProbeUsage(ctx, now)
+		prefetch := s.prefetchAutomationTick(ctx, now)
+		if settings.IdleKeepAlive.Enabled {
+			s.authorizeBoundedAutoKeepAliveLeasesWithPrefetch(ctx, settings, now, prefetch)
+		}
 		for _, id := range s.automationSessionIDs() {
-			if settings.IdleKeepAlive.Enabled {
-				schedule.consider(s.runIdleKeepAliveOnce(ctx, settings, id, now))
+			if settings.IdleKeepAlive.Enabled || hasManualLease {
+				schedule.consider(s.runIdleKeepAliveOnceWithPrefetch(ctx, settings, id, now, prefetch))
 			}
 			if settings.Compaction.Enabled {
-				schedule.consider(s.runCompaction(ctx, settings, id, now))
+				schedule.consider(s.runCompactionWithPrefetch(ctx, settings, id, now, prefetch))
 			}
 		}
 	}

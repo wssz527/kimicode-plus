@@ -1,18 +1,24 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -36,28 +42,67 @@ type SchedulerPauser interface {
 	Pause() func()
 }
 
+type QuotaWindowStatus string
+
+const (
+	QuotaWindowKnown         QuotaWindowStatus = "known"
+	QuotaWindowNotApplicable QuotaWindowStatus = "not_applicable"
+	QuotaWindowUnknown       QuotaWindowStatus = "unknown"
+)
+
+type AccountQuotaWindow struct {
+	Key              string            `json:"key"`
+	Label            string            `json:"label,omitempty"`
+	Status           QuotaWindowStatus `json:"status"`
+	UsedRatio        *float64          `json:"usedRatio,omitempty"`
+	UsedPercent      *float64          `json:"usedPercent,omitempty"`
+	RemainingPercent *float64          `json:"remainingPercent,omitempty"`
+	ResetAt          *string           `json:"resetAt,omitempty"`
+	ObservedAt       string            `json:"observedAt,omitempty"`
+}
+
+type AccountWalletSummary struct {
+	Present             bool     `json:"present"`
+	Status              string   `json:"status"` // "disabled" | "enabled" | "unknown" | "not_applicable"
+	BalanceCents        *float64 `json:"balanceCents,omitempty"`
+	TotalCents          *float64 `json:"totalCents,omitempty"`
+	Currency            *string  `json:"currency,omitempty"`
+	MonthlyLimitCents   *float64 `json:"monthlyChargeLimitCents,omitempty"`
+	MonthlyUsedCents    *float64 `json:"monthlyUsedCents,omitempty"`
+	MonthlyLimitEnabled *bool    `json:"monthlyChargeLimitEnabled,omitempty"`
+	ObservedAt          string   `json:"observedAt,omitempty"`
+}
+
 type AccountQuotaSummary struct {
-	Status       string   `json:"status"` // "ok" | "unknown" | "auth_rejected"
-	Limit5hUsed  *float64 `json:"limit5hUsed,omitempty"`
-	Limit7dUsed  *float64 `json:"limit7dUsed,omitempty"`
-	Limit5hReset *string  `json:"limit5hReset,omitempty"`
-	Limit7dReset *string  `json:"limit7dReset,omitempty"`
-	CheckedAt    string   `json:"checkedAt,omitempty"`
-	Error        string   `json:"error,omitempty"`
+	Status                string                        `json:"status"` // "ok" | "unknown" | "auth_rejected"
+	Principal             *PrincipalBinding             `json:"principal,omitempty"`
+	Limit5hUsed           *float64                      `json:"limit5hUsed,omitempty"`
+	Limit7dUsed           *float64                      `json:"limit7dUsed,omitempty"`
+	Limit5hReset          *string                       `json:"limit5hReset,omitempty"`
+	Limit7dReset          *string                       `json:"limit7dReset,omitempty"`
+	SevenDayApplicability QuotaWindowStatus             `json:"sevenDayApplicability,omitempty"`
+	LimitMonthTotal       *AccountQuotaWindow           `json:"limitMonthTotal,omitempty"`
+	LimitMonthCode        *AccountQuotaWindow           `json:"limitMonthCode,omitempty"`
+	Windows               map[string]AccountQuotaWindow `json:"windows,omitempty"`
+	Wallet                *AccountWalletSummary         `json:"wallet,omitempty"`
+	CheckedAt             string                        `json:"checkedAt,omitempty"`
+	Error                 string                        `json:"error,omitempty"`
 }
 
 type AccountProfile struct {
-	UserID   string `json:"userId"`
-	Nickname string `json:"nickname"`
-	Avatar   string `json:"avatar,omitempty"`
-	Plan     string `json:"plan,omitempty"`
-	Region   string `json:"region,omitempty"`
-	Email    string `json:"email,omitempty"`
+	UserID      string `json:"userId"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	Nickname    string `json:"nickname"`
+	Avatar      string `json:"avatar,omitempty"`
+	Plan        string `json:"plan,omitempty"`
+	Region      string `json:"region,omitempty"`
+	Email       string `json:"email,omitempty"`
 }
 
 type AccountSummary struct {
 	ID              string               `json:"id"`
 	UserID          string               `json:"userId"`
+	WorkspaceID     string               `json:"workspaceId,omitempty"`
 	Label           string               `json:"label"`
 	Nickname        string               `json:"nickname"`
 	Avatar          string               `json:"avatar,omitempty"`
@@ -68,13 +113,73 @@ type AccountSummary struct {
 	StatusReason    string               `json:"statusReason,omitempty"`
 	Quota           *AccountQuotaSummary `json:"quota,omitempty"`
 	CredentialSaved bool                 `json:"credentialSaved"`
+	Priority        int                  `json:"priority,omitempty"`
 	UpdatedAt       string               `json:"updatedAt"`
 }
 
 type AccountBusySession struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Reason string `json:"reason"`
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Reason     string `json:"reason"`
+	Affected   bool   `json:"affected"`
+	ImpactOnly bool   `json:"impactOnly,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+}
+
+type RelayCandidate struct {
+	AccountID              string  `json:"accountId"`
+	UserID                 string  `json:"userId"`
+	Label                  string  `json:"label"`
+	NewActivePenalty       int     `json:"newActivePenalty"`
+	UserPriority           int     `json:"userPriority"`
+	LongTermPressureBucket int     `json:"longTermPressureBucket"`
+	NetExecutableWork      float64 `json:"netExecutableWork"`
+	BottleneckRemaining    float64 `json:"bottleneckRemaining"`
+	BottleneckWindow       string  `json:"bottleneckWindow,omitempty"`
+}
+
+type RelayWaitTarget struct {
+	Available      bool   `json:"available"`
+	Known          bool   `json:"known"`
+	AccountID      string `json:"accountId,omitempty"`
+	UserID         string `json:"userId,omitempty"`
+	Label          string `json:"label,omitempty"`
+	WaitUntil      string `json:"waitUntil,omitempty"`
+	BlockingWindow string `json:"blockingWindow,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	NeedsRefresh   bool   `json:"needsRefresh,omitempty"`
+}
+
+type RelaySelectionResult struct {
+	KeepCurrent     bool             `json:"keepCurrent"`
+	Trigger         string           `json:"trigger,omitempty"`
+	Selected        *RelayCandidate  `json:"selected,omitempty"`
+	Candidates      []RelayCandidate `json:"candidates"`
+	WaitTarget      *RelayWaitTarget `json:"waitTarget,omitempty"`
+	LockedAccountID string           `json:"lockedAccountId,omitempty"`
+	ExcludedByEvent []string         `json:"excludedByEvent,omitempty"`
+}
+
+type accountRelayState struct {
+	Priorities       map[string]int      `json:"priorities,omitempty"`
+	BackoffUntil     map[string]string   `json:"backoffUntil,omitempty"`
+	LockedAccountID  string              `json:"lockedAccountId,omitempty"`
+	LockedReason     string              `json:"lockedReason,omitempty"`
+	LockedAt         string              `json:"lockedAt,omitempty"`
+	AttemptedByEvent map[string][]string `json:"attemptedByEvent,omitempty"`
+}
+
+type relaySelectionRequest struct {
+	RequiredModels        []string
+	RequiredContextTokens int64
+	AllowWallet           bool
+	ReservePercent        float64
+	NextSegmentPercent    float64
+	ColdStartPercent      float64
+	LongTermBudgetBand    float64
+	Trigger               string
+	EventKey              string
+	Now                   time.Time
 }
 
 type AccountPendingSwitch struct {
@@ -90,6 +195,9 @@ type AccountAddFlow struct {
 	PreviousUserID   string `json:"previousUserId,omitempty"`
 	ReloginAccountID string `json:"reloginAccountId,omitempty"`
 	StartedAt        string `json:"startedAt,omitempty"`
+
+	reloginUserID    string
+	reloginTokenHash string
 }
 
 type AccountsState struct {
@@ -105,19 +213,28 @@ type AccountsState struct {
 	PendingSwitch            *AccountPendingSwitch `json:"pendingSwitch,omitempty"`
 	AddFlow                  *AccountAddFlow       `json:"addFlow,omitempty"`
 	CLIRunning               bool                  `json:"cliRunning"`
+	BindingEpoch             uint64                `json:"bindingEpoch,omitempty"`
+	SourcePrincipal          *PrincipalBinding     `json:"sourcePrincipal,omitempty"`
+	Relay                    *RelaySelectionResult `json:"relay,omitempty"`
+	WaitTarget               *RelayWaitTarget      `json:"waitTarget,omitempty"`
 }
 
 type AccountSwitchPreflight struct {
-	Target         AccountSummary       `json:"target"`
-	VaultUnlocked  bool                 `json:"vaultUnlocked"`
-	CanSwitch      bool                 `json:"canSwitch"`
-	CanForceSwitch bool                 `json:"canForceSwitch"`
-	RequiresLogin  bool                 `json:"requiresLogin"`
-	BusySessions   []AccountBusySession `json:"busySessions"`
-	Warnings       []string             `json:"warnings"`
-	CLIRunning     bool                 `json:"cliRunning"`
-	ActiveModel    string               `json:"activeModel,omitempty"`
-	ModelMayDiffer bool                 `json:"modelMayDiffer"`
+	Target          AccountSummary       `json:"target"`
+	VaultUnlocked   bool                 `json:"vaultUnlocked"`
+	CanSwitch       bool                 `json:"canSwitch"`
+	CanForceSwitch  bool                 `json:"canForceSwitch"`
+	RequiresLogin   bool                 `json:"requiresLogin"`
+	BusySessions    []AccountBusySession `json:"busySessions"`
+	ImpactItems     []AccountBusySession `json:"impactItems"`
+	SourcePrincipal *PrincipalBinding    `json:"sourcePrincipal,omitempty"`
+	BindingEpoch    uint64               `json:"bindingEpoch,omitempty"`
+	TargetQuota     *AccountQuotaSummary `json:"targetQuota,omitempty"`
+	WaitTarget      *RelayWaitTarget     `json:"waitTarget,omitempty"`
+	Warnings        []string             `json:"warnings"`
+	CLIRunning      bool                 `json:"cliRunning"`
+	ActiveModel     string               `json:"activeModel,omitempty"`
+	ModelMayDiffer  bool                 `json:"modelMayDiffer"`
 }
 
 type AccountSwitchResult struct {
@@ -130,6 +247,10 @@ type AccountSwitchResult struct {
 	Warnings             []string              `json:"warnings,omitempty"`
 	BackupCleanupWarning string                `json:"backupCleanupWarning,omitempty"`
 	RefreshAuth          bool                  `json:"refreshAuth"`
+	BindingEpoch         uint64                `json:"bindingEpoch,omitempty"`
+	Continued            bool                  `json:"continued,omitempty"`
+	ContinueResult       any                   `json:"continueResult,omitempty"`
+	ContinueError        string                `json:"continueError,omitempty"`
 }
 
 type storedKimiAccountSecret struct {
@@ -149,23 +270,24 @@ type rawOAuthTokenFields struct {
 }
 
 type accountRow struct {
-	ID           string
-	UserID       string
-	Label        string
-	Nickname     string
-	Avatar       string
-	Plan         string
-	Region       string
-	OAuthKey     string
-	OAuthHost    string
-	BaseURL      string
-	Status       string
-	StatusReason string
-	QuotaJSON    string
-	ModelsJSON   string
-	LastSeenAt   string
-	CreatedAt    string
-	UpdatedAt    string
+	ID                string
+	UserID            string
+	Label             string
+	Nickname          string
+	Avatar            string
+	Plan              string
+	Region            string
+	OAuthKey          string
+	OAuthHost         string
+	BaseURL           string
+	Status            string
+	StatusReason      string
+	QuotaJSON         string
+	ModelsJSON        string
+	LastSeenAt        string
+	CreatedAt         string
+	UpdatedAt         string
+	CredentialVersion string
 }
 
 type pendingSwitchState struct {
@@ -204,8 +326,14 @@ func (s *NativeService) currentAccountVault() *credentials.KimiAccountVault {
 }
 
 func (s *NativeService) pauseForAccountSwitch() func() {
-	s.mu.Lock()
+	s.commitGateMu.Lock()
 	s.switchPauseCount++
+	s.automationPausedForSwitch = true
+	s.commitGateMu.Unlock()
+
+	s.automationCommitWG.Wait()
+
+	s.mu.Lock()
 	sched := s.scheduler
 	s.mu.Unlock()
 
@@ -219,32 +347,59 @@ func (s *NativeService) pauseForAccountSwitch() func() {
 			if resumeSched != nil {
 				resumeSched()
 			}
-			s.mu.Lock()
+			s.commitGateMu.Lock()
 			if s.switchPauseCount > 0 {
 				s.switchPauseCount--
 			}
-			s.mu.Unlock()
+			s.automationPausedForSwitch = s.switchPauseCount > 0
+			s.commitGateMu.Unlock()
 		})
 	}
 }
 
 func (s *NativeService) isAutomationPausedForSwitch() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.switchPauseCount > 0
+	s.commitGateMu.Lock()
+	paused := s.automationPausedForSwitch || s.switchPauseCount > 0
+	s.commitGateMu.Unlock()
+	return paused
+}
+
+var accountVaultRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$`)
+
+func accountVaultRefForVersion(id, credentialVersion string) string {
+	trimmedID := strings.TrimSpace(id)
+	ver := strings.TrimSpace(credentialVersion)
+	ref := credentials.KimiAccountRefPrefix + trimmedID
+	if ver != "" {
+		ref += "/" + ver
+	}
+	if len(ref) > 200 || !accountVaultRefPattern.MatchString(ref) {
+		return credentials.KimiAccountRefPrefix + trimmedID
+	}
+	return ref
 }
 
 func accountVaultRef(id string) string {
-	return credentials.KimiAccountRefPrefix + id
+	return accountVaultRefForVersion(id, "")
+}
+
+func nextCredentialVersion() string {
+	return "cv_" + security.Random()[:16]
+}
+
+func tokenFieldsDigest(fields rawOAuthTokenFields) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(fields.AccessToken) + "\x00" + strings.TrimSpace(fields.RefreshToken)))
+	return hex.EncodeToString(sum[:])
 }
 
 func sanitizeOAuthKey(key string) string {
 	trimmed := strings.TrimSpace(key)
 	trimmed = strings.TrimPrefix(trimmed, "oauth/")
+	trimmed = strings.TrimSuffix(trimmed, ".json")
 	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.ContainsAny(trimmed, `/\`) {
 		return defaultManagedOAuthKey
 	}
-	base := filepath.Base(trimmed)
+	base := strings.TrimSuffix(filepath.Base(trimmed), ".json")
 	if base == "" || base == "." || base == ".." || strings.HasPrefix(base, ".") {
 		return defaultManagedOAuthKey
 	}
@@ -407,6 +562,12 @@ func (s *NativeService) readOfficialUserInfo(ctx context.Context) (*AccountProfi
 		UserInfo *struct {
 			UserID        string `json:"userId"`
 			UserIDSnake   string `json:"user_id"`
+			WorkspaceID   string `json:"workspaceId"`
+			WorkspaceSnk  string `json:"workspace_id"`
+			TenantID      string `json:"tenantId"`
+			TenantSnk     string `json:"tenant_id"`
+			OrgID         string `json:"orgId"`
+			OrgSnk        string `json:"organizationId"`
 			Nickname      string `json:"nickname"`
 			Avatar        string `json:"avatar"`
 			Region        string `json:"region"`
@@ -416,6 +577,12 @@ func (s *NativeService) readOfficialUserInfo(ctx context.Context) (*AccountProfi
 		} `json:"userInfo"`
 		UserID        string `json:"userId"`
 		UserIDSnake   string `json:"user_id"`
+		WorkspaceID   string `json:"workspaceId"`
+		WorkspaceSnk  string `json:"workspace_id"`
+		TenantID      string `json:"tenantId"`
+		TenantSnk     string `json:"tenant_id"`
+		OrgID         string `json:"orgId"`
+		OrgSnk        string `json:"organizationId"`
 		Nickname      string `json:"nickname"`
 		Avatar        string `json:"avatar"`
 		Region        string `json:"region"`
@@ -434,26 +601,30 @@ func (s *NativeService) readOfficialUserInfo(ctx context.Context) (*AccountProfi
 		if uid == "" {
 			return nil, 0, "官方用户信息缺少账号标识"
 		}
+		wid := firstNonEmpty(reply.UserInfo.WorkspaceID, reply.UserInfo.WorkspaceSnk, reply.UserInfo.TenantID, reply.UserInfo.TenantSnk, reply.UserInfo.OrgID, reply.UserInfo.OrgSnk)
 		return &AccountProfile{
-			UserID:   uid,
-			Nickname: firstNonEmpty(reply.UserInfo.Nickname, uid),
-			Avatar:   strings.TrimSpace(reply.UserInfo.Avatar),
-			Plan:     firstNonEmpty(reply.UserInfo.UserLevelName, reply.UserInfo.UserLevelSnk),
-			Region:   strings.TrimSpace(reply.UserInfo.Region),
-			Email:    strings.TrimSpace(reply.UserInfo.Email),
+			UserID:      uid,
+			WorkspaceID: wid,
+			Nickname:    firstNonEmpty(reply.UserInfo.Nickname, uid),
+			Avatar:      strings.TrimSpace(reply.UserInfo.Avatar),
+			Plan:        firstNonEmpty(reply.UserInfo.UserLevelName, reply.UserInfo.UserLevelSnk),
+			Region:      strings.TrimSpace(reply.UserInfo.Region),
+			Email:       strings.TrimSpace(reply.UserInfo.Email),
 		}, http.StatusOK, ""
 	}
 	uid := firstNonEmpty(reply.UserID, reply.UserIDSnake)
 	if uid == "" {
 		return nil, 0, "当前未登录 Kimi Code 账号"
 	}
+	wid := firstNonEmpty(reply.WorkspaceID, reply.WorkspaceSnk, reply.TenantID, reply.TenantSnk, reply.OrgID, reply.OrgSnk)
 	return &AccountProfile{
-		UserID:   uid,
-		Nickname: firstNonEmpty(reply.Nickname, uid),
-		Avatar:   strings.TrimSpace(reply.Avatar),
-		Plan:     firstNonEmpty(reply.UserLevelName, reply.UserLevelSnk),
-		Region:   strings.TrimSpace(reply.Region),
-		Email:    strings.TrimSpace(reply.Email),
+		UserID:      uid,
+		WorkspaceID: wid,
+		Nickname:    firstNonEmpty(reply.Nickname, uid),
+		Avatar:      strings.TrimSpace(reply.Avatar),
+		Plan:        firstNonEmpty(reply.UserLevelName, reply.UserLevelSnk),
+		Region:      strings.TrimSpace(reply.Region),
+		Email:       strings.TrimSpace(reply.Email),
 	}, http.StatusOK, ""
 }
 
@@ -473,7 +644,7 @@ func tokenIsRevokedOrEmpty(fields rawOAuthTokenFields) bool {
 }
 
 func (s *NativeService) loadAccountRows(ctx context.Context) ([]accountRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,label,nickname,avatar,plan,region,oauth_key,oauth_host,base_url,status,status_reason,quota_json,models_json,last_seen_at,created_at,updated_at FROM kimi_accounts ORDER BY created_at ASC, id ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,label,nickname,avatar,plan,region,oauth_key,oauth_host,base_url,status,status_reason,quota_json,models_json,last_seen_at,created_at,updated_at,credential_version FROM kimi_accounts ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -481,7 +652,7 @@ func (s *NativeService) loadAccountRows(ctx context.Context) ([]accountRow, erro
 	out := []accountRow{}
 	for rows.Next() {
 		var row accountRow
-		if err = rows.Scan(&row.ID, &row.UserID, &row.Label, &row.Nickname, &row.Avatar, &row.Plan, &row.Region, &row.OAuthKey, &row.OAuthHost, &row.BaseURL, &row.Status, &row.StatusReason, &row.QuotaJSON, &row.ModelsJSON, &row.LastSeenAt, &row.CreatedAt, &row.UpdatedAt); err != nil {
+		if err = rows.Scan(&row.ID, &row.UserID, &row.Label, &row.Nickname, &row.Avatar, &row.Plan, &row.Region, &row.OAuthKey, &row.OAuthHost, &row.BaseURL, &row.Status, &row.StatusReason, &row.QuotaJSON, &row.ModelsJSON, &row.LastSeenAt, &row.CreatedAt, &row.UpdatedAt, &row.CredentialVersion); err != nil {
 			return nil, err
 		}
 		out = append(out, row)
@@ -491,15 +662,15 @@ func (s *NativeService) loadAccountRows(ctx context.Context) ([]accountRow, erro
 
 func (s *NativeService) loadAccountRow(ctx context.Context, id string) (accountRow, error) {
 	var row accountRow
-	err := s.db.QueryRowContext(ctx, `SELECT id,user_id,label,nickname,avatar,plan,region,oauth_key,oauth_host,base_url,status,status_reason,quota_json,models_json,last_seen_at,created_at,updated_at FROM kimi_accounts WHERE id=?`, id).
-		Scan(&row.ID, &row.UserID, &row.Label, &row.Nickname, &row.Avatar, &row.Plan, &row.Region, &row.OAuthKey, &row.OAuthHost, &row.BaseURL, &row.Status, &row.StatusReason, &row.QuotaJSON, &row.ModelsJSON, &row.LastSeenAt, &row.CreatedAt, &row.UpdatedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT id,user_id,label,nickname,avatar,plan,region,oauth_key,oauth_host,base_url,status,status_reason,quota_json,models_json,last_seen_at,created_at,updated_at,credential_version FROM kimi_accounts WHERE id=?`, id).
+		Scan(&row.ID, &row.UserID, &row.Label, &row.Nickname, &row.Avatar, &row.Plan, &row.Region, &row.OAuthKey, &row.OAuthHost, &row.BaseURL, &row.Status, &row.StatusReason, &row.QuotaJSON, &row.ModelsJSON, &row.LastSeenAt, &row.CreatedAt, &row.UpdatedAt, &row.CredentialVersion)
 	return row, err
 }
 
 func (s *NativeService) loadAccountRowByUserID(ctx context.Context, userID string) (accountRow, error) {
 	var row accountRow
-	err := s.db.QueryRowContext(ctx, `SELECT id,user_id,label,nickname,avatar,plan,region,oauth_key,oauth_host,base_url,status,status_reason,quota_json,models_json,last_seen_at,created_at,updated_at FROM kimi_accounts WHERE user_id=?`, userID).
-		Scan(&row.ID, &row.UserID, &row.Label, &row.Nickname, &row.Avatar, &row.Plan, &row.Region, &row.OAuthKey, &row.OAuthHost, &row.BaseURL, &row.Status, &row.StatusReason, &row.QuotaJSON, &row.ModelsJSON, &row.LastSeenAt, &row.CreatedAt, &row.UpdatedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT id,user_id,label,nickname,avatar,plan,region,oauth_key,oauth_host,base_url,status,status_reason,quota_json,models_json,last_seen_at,created_at,updated_at,credential_version FROM kimi_accounts WHERE user_id=?`, userID).
+		Scan(&row.ID, &row.UserID, &row.Label, &row.Nickname, &row.Avatar, &row.Plan, &row.Region, &row.OAuthKey, &row.OAuthHost, &row.BaseURL, &row.Status, &row.StatusReason, &row.QuotaJSON, &row.ModelsJSON, &row.LastSeenAt, &row.CreatedAt, &row.UpdatedAt, &row.CredentialVersion)
 	return row, err
 }
 
@@ -523,7 +694,11 @@ func (s *NativeService) snapshotAccountRecord(ctx context.Context, userID string
 		return nil, errors.New("加密凭据库不可用")
 	}
 	snapshot := &accountRecordSnapshot{row: row}
-	secret, err := vault.Get(ctx, accountVaultRef(row.ID))
+	ref := accountVaultRefForVersion(row.ID, row.CredentialVersion)
+	secret, err := vault.Get(ctx, ref)
+	if errors.Is(err, credentials.ErrNotFound) && row.CredentialVersion != "" {
+		secret, err = vault.Get(ctx, accountVaultRef(row.ID))
+	}
 	if errors.Is(err, credentials.ErrNotFound) {
 		return snapshot, nil
 	}
@@ -543,16 +718,24 @@ func (s *NativeService) restoreAccountRecord(ctx context.Context, snapshot *acco
 	if vault == nil {
 		return errors.New("加密凭据库不可用")
 	}
+	var currentVersion string
+	if liveRow, err := s.loadAccountRow(ctx, snapshot.row.ID); err == nil {
+		currentVersion = liveRow.CredentialVersion
+	}
 	var restoreErrs []error
+	targetRef := accountVaultRefForVersion(snapshot.row.ID, snapshot.row.CredentialVersion)
 	if snapshot.hadSecret {
-		restoreErrs = append(restoreErrs, vault.Put(ctx, accountVaultRef(snapshot.row.ID), snapshot.secret))
-	} else if err := vault.Delete(ctx, accountVaultRef(snapshot.row.ID)); err != nil && !errors.Is(err, credentials.ErrNotFound) {
+		restoreErrs = append(restoreErrs, vault.Put(ctx, targetRef, snapshot.secret))
+	} else if err := vault.Delete(ctx, targetRef); err != nil && !errors.Is(err, credentials.ErrNotFound) {
 		restoreErrs = append(restoreErrs, err)
 	}
 	row := snapshot.row
-	_, err := s.db.ExecContext(ctx, `UPDATE kimi_accounts SET user_id=?,label=?,nickname=?,avatar=?,plan=?,region=?,oauth_key=?,oauth_host=?,base_url=?,status=?,status_reason=?,quota_json=?,models_json=?,last_seen_at=?,created_at=?,updated_at=? WHERE id=?`,
-		row.UserID, row.Label, row.Nickname, row.Avatar, row.Plan, row.Region, row.OAuthKey, row.OAuthHost, row.BaseURL, row.Status, row.StatusReason, row.QuotaJSON, row.ModelsJSON, row.LastSeenAt, row.CreatedAt, row.UpdatedAt, row.ID)
+	_, err := s.db.ExecContext(ctx, `UPDATE kimi_accounts SET user_id=?,label=?,nickname=?,avatar=?,plan=?,region=?,oauth_key=?,oauth_host=?,base_url=?,status=?,status_reason=?,quota_json=?,models_json=?,last_seen_at=?,created_at=?,updated_at=?,credential_version=? WHERE id=?`,
+		row.UserID, row.Label, row.Nickname, row.Avatar, row.Plan, row.Region, row.OAuthKey, row.OAuthHost, row.BaseURL, row.Status, row.StatusReason, row.QuotaJSON, row.ModelsJSON, row.LastSeenAt, row.CreatedAt, row.UpdatedAt, row.CredentialVersion, row.ID)
 	restoreErrs = append(restoreErrs, err)
+	if err == nil && currentVersion != "" && currentVersion != row.CredentialVersion {
+		_ = vault.Delete(ctx, accountVaultRefForVersion(row.ID, currentVersion))
+	}
 	return errors.Join(restoreErrs...)
 }
 
@@ -565,8 +748,18 @@ func (s *NativeService) deleteAccountRecord(ctx context.Context, id string) erro
 	if vault == nil {
 		return errors.New("加密凭据库不可用")
 	}
-	if err := vault.Delete(ctx, accountVaultRef(id)); err != nil && !errors.Is(err, credentials.ErrNotFound) {
+	row, rowErr := s.loadAccountRow(ctx, id)
+	if rowErr != nil && !errors.Is(rowErr, sql.ErrNoRows) {
+		return rowErr
+	}
+	ref := accountVaultRefForVersion(id, row.CredentialVersion)
+	if err := vault.Delete(ctx, ref); err != nil && !errors.Is(err, credentials.ErrNotFound) {
 		return fmt.Errorf("删除账号凭据失败：%w", err)
+	}
+	if row.CredentialVersion != "" {
+		if err := vault.Delete(ctx, accountVaultRef(id)); err != nil && !errors.Is(err, credentials.ErrNotFound) {
+			return fmt.Errorf("删除旧版账号凭据失败：%w", err)
+		}
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM kimi_accounts WHERE id=?`, id)
 	return err
@@ -605,17 +798,26 @@ func (s *NativeService) accountRowToSummary(ctx context.Context, row accountRow,
 	}
 	saved := false
 	if vault := s.currentAccountVault(); vault != nil {
-		if ok, err := vault.Exists(ctx, accountVaultRef(row.ID)); err == nil {
-			saved = ok
+		if ok, err := vault.Exists(ctx, accountVaultRefForVersion(row.ID, row.CredentialVersion)); err == nil && ok {
+			saved = true
+		} else if row.CredentialVersion != "" {
+			if ok, err := vault.Exists(ctx, accountVaultRef(row.ID)); err == nil {
+				saved = ok
+			}
 		}
 	}
 	status := row.Status
 	if status == "" {
 		status = accountStatusReady
 	}
+	workspaceID := ""
+	if quotaSummary != nil && quotaSummary.Principal != nil {
+		workspaceID = strings.TrimSpace(quotaSummary.Principal.WorkspaceID)
+	}
 	return AccountSummary{
 		ID:              row.ID,
 		UserID:          row.UserID,
+		WorkspaceID:     workspaceID,
 		Label:           firstNonEmpty(row.Label, row.Nickname, row.UserID),
 		Nickname:        firstNonEmpty(row.Nickname, row.UserID),
 		Avatar:          row.Avatar,
@@ -630,42 +832,77 @@ func (s *NativeService) accountRowToSummary(ctx context.Context, row accountRow,
 	}
 }
 
+func (s *NativeService) sharedQuotaHTTPClient() *http.Client {
+	if s.quota != nil && s.quota.httpClient != nil {
+		return s.quota.httpClient
+	}
+	s.quotaHTTPOnce.Do(func() {
+		s.quotaHTTPClient = &http.Client{
+			Timeout: 12 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        16,
+				MaxIdleConnsPerHost: 8,
+				IdleConnTimeout:     60 * time.Second,
+			},
+		}
+	})
+	return s.quotaHTTPClient
+}
+
 func (s *NativeService) detectRunningKimiCLI(ctx context.Context) bool {
+	return s.detectRunningKimiCLIWithOptions(ctx, false)
+}
+
+func (s *NativeService) detectRunningKimiCLIWithOptions(ctx context.Context, forceFresh bool) bool {
 	if s.cliDetector != nil {
 		return s.cliDetector(ctx)
 	}
 	if runtime.GOOS == "windows" {
 		return false
 	}
+	if !forceFresh {
+		s.cliDetectMu.Lock()
+		if !s.cliDetectAt.IsZero() && time.Since(s.cliDetectAt) < 2*time.Second {
+			cached := s.cliDetectRunning
+			s.cliDetectMu.Unlock()
+			return cached
+		}
+		s.cliDetectMu.Unlock()
+	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	out, err := exec.CommandContext(cmdCtx, "ps", "-eo", "pid=,comm=,args=").Output()
-	if err != nil {
-		return false
-	}
-	selfPID := fmt.Sprintf("%d", os.Getpid())
-	for _, line := range strings.Split(string(out), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		fields := strings.Fields(trimmed)
-		if len(fields) < 2 {
-			continue
-		}
-		if fields[0] == selfPID {
-			continue
-		}
-		comm := filepath.Base(fields[1])
-		args := strings.Join(fields[2:], " ")
-		if comm == "kimi" || (len(fields) >= 3 && (strings.HasSuffix(fields[2], "/kimi") || fields[2] == "kimi")) {
-			if strings.Contains(args, "Kimi Code.app") || strings.Contains(args, "enhanced-kimi") {
+	running := false
+	if err == nil {
+		selfPID := fmt.Sprintf("%d", os.Getpid())
+		for _, line := range strings.Split(string(out), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
 				continue
 			}
-			return true
+			fields := strings.Fields(trimmed)
+			if len(fields) < 2 {
+				continue
+			}
+			if fields[0] == selfPID {
+				continue
+			}
+			comm := filepath.Base(fields[1])
+			args := strings.Join(fields[2:], " ")
+			if comm == "kimi" || (len(fields) >= 3 && (strings.HasSuffix(fields[2], "/kimi") || fields[2] == "kimi")) {
+				if strings.Contains(args, "Kimi Code.app") || strings.Contains(args, "enhanced-kimi") {
+					continue
+				}
+				running = true
+				break
+			}
 		}
 	}
-	return false
+	s.cliDetectMu.Lock()
+	s.cliDetectAt = time.Now()
+	s.cliDetectRunning = running
+	s.cliDetectMu.Unlock()
+	return running
 }
 
 func (s *NativeService) accountsList(ctx context.Context, input map[string]any) (AccountsState, error) {
@@ -679,21 +916,56 @@ func (s *NativeService) accountsList(ctx context.Context, input map[string]any) 
 	}
 
 	if refreshQuota, _ := input["refreshQuota"].(bool); refreshQuota && unlocked {
-		_, _ = s.accountsRefreshQuotas(ctx, currentUserID)
+		_, _ = s.accountsRefreshQuotasWithProfile(ctx, currentUserID, profile)
 	}
 
 	rows, err := s.loadAccountRows(ctx)
 	if err != nil {
 		return AccountsState{}, err
 	}
+	relayState := s.loadAccountRelayState(ctx)
 	accounts := make([]AccountSummary, 0, len(rows))
+	rowsByID := make(map[string]accountRow, len(rows))
 	currentAccountID := ""
 	for _, row := range rows {
 		summary := s.accountRowToSummary(ctx, row, currentUserID)
+		summary.Priority = relayState.Priorities[summary.ID]
 		if summary.Current {
 			currentAccountID = summary.ID
+			if profile != nil && summary.WorkspaceID == "" {
+				summary.WorkspaceID = strings.TrimSpace(profile.WorkspaceID)
+			}
 		}
 		accounts = append(accounts, summary)
+		rowsByID[row.ID] = row
+	}
+
+	var bindingPtr *PrincipalBinding
+	var bindingEpoch uint64
+	if s.db != nil {
+		if liveBinding, _, bErr := s.resolveLivePrincipalBinding(ctx); bErr == nil {
+			bindingEpoch = liveBinding.BindingEpoch
+			copied := liveBinding
+			bindingPtr = &copied
+		}
+	}
+
+	var relayPtr *RelaySelectionResult
+	var waitPtr *RelayWaitTarget
+	if len(accounts) > 0 {
+		selReq := relaySelectionRequest{
+			Now:            time.Now().UTC(),
+			Trigger:        stringInput(input, "trigger"),
+			EventKey:       stringInput(input, "eventKey"),
+			AllowWallet:    boolInput(input, "allowWallet"),
+			ReservePercent: floatInput(input, "reservePercent", 0),
+		}
+		if m := stringInput(input, "activeModel"); m != "" {
+			selReq.RequiredModels = []string{m}
+		}
+		sel := s.selectRelayAccount(ctx, accounts, rowsByID, selReq)
+		relayPtr = &sel
+		waitPtr = sel.WaitTarget
 	}
 
 	s.accountMu.Lock()
@@ -728,6 +1000,10 @@ func (s *NativeService) accountsList(ctx context.Context, input map[string]any) 
 		PendingSwitch:            pending,
 		AddFlow:                  addFlow,
 		CLIRunning:               s.detectRunningKimiCLI(ctx),
+		BindingEpoch:             bindingEpoch,
+		SourcePrincipal:          bindingPtr,
+		Relay:                    relayPtr,
+		WaitTarget:               waitPtr,
 	}, nil
 }
 
@@ -766,7 +1042,13 @@ func (s *NativeService) saveCurrentAccountLocked(ctx context.Context, labelOverr
 	if !vault.Unlocked() {
 		return AccountSummary{}, errors.New("请先解锁加密凭据库后再保存账号")
 	}
-	oauthKey, oauthHost, baseURL, _, _ := s.readManagedProviderConfig(ctx)
+	oauthKey, oauthHost, baseURL, exists, cfgErr := s.readManagedProviderConfig(ctx)
+	if cfgErr != nil {
+		return AccountSummary{}, fmt.Errorf("无法读取官方供应商配置：%w", cfgErr)
+	}
+	if !exists {
+		return AccountSummary{}, errors.New("无法读取官方供应商配置（缺少 managed:kimi-code）")
+	}
 	profile, status, msg := s.readOfficialUserInfo(ctx)
 	if profile == nil {
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
@@ -800,10 +1082,11 @@ func (s *NativeService) upsertAccountWithSecret(ctx context.Context, profile *Ac
 	}
 	now := storage.SortableTime(time.Now().UTC())
 	existing, lookupErr := s.loadAccountRowByUserID(ctx, profile.UserID)
+	isNew := errors.Is(lookupErr, sql.ErrNoRows)
 	id := existing.ID
 	label := existing.Label
 	createdAt := existing.CreatedAt
-	if errors.Is(lookupErr, sql.ErrNoRows) {
+	if isNew {
 		id = "acc_" + security.Random()[:16]
 		createdAt = now
 	} else if lookupErr != nil {
@@ -815,26 +1098,40 @@ func (s *NativeService) upsertAccountWithSecret(ctx context.Context, profile *Ac
 	if label == "" {
 		label = firstNonEmpty(profile.Nickname, profile.UserID)
 	}
+	nextVersion := nextCredentialVersion()
+	newRef := accountVaultRefForVersion(id, nextVersion)
+	oldRef := accountVaultRefForVersion(id, existing.CredentialVersion)
+	cleanOAuthKey := sanitizeOAuthKey(oauthKey)
+	if !isNew && strings.TrimSpace(existing.OAuthKey) != "" && sanitizeOAuthKey(existing.OAuthKey) != defaultManagedOAuthKey {
+		if cleanOAuthKey == defaultManagedOAuthKey || cleanOAuthKey == "" {
+			cleanOAuthKey = sanitizeOAuthKey(existing.OAuthKey)
+		}
+	}
+	if cleanOAuthKey == "" || cleanOAuthKey == defaultManagedOAuthKey {
+		cleanOAuthKey = "kimi-code-" + id
+	} else if s.db != nil {
+		var ownerUserID string
+		if qErr := s.db.QueryRowContext(ctx, `SELECT user_id FROM kimi_accounts WHERE oauth_key=? AND user_id <> ? LIMIT 1`, cleanOAuthKey, profile.UserID).Scan(&ownerUserID); qErr == nil && ownerUserID != "" {
+			cleanOAuthKey = "kimi-code-" + id
+		}
+	}
 	secretPayload, err := json.Marshal(storedKimiAccountSecret{
 		RawCredential: json.RawMessage(rawCred),
-		OAuthKey:      sanitizeOAuthKey(oauthKey),
+		OAuthKey:      cleanOAuthKey,
 		OAuthHost:     strings.TrimSpace(oauthHost),
 		BaseURL:       strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 	})
 	if err != nil {
 		return AccountSummary{}, err
 	}
-	if err := vault.Put(ctx, accountVaultRef(id), secretPayload); err != nil {
+	if err := vault.Put(ctx, newRef, secretPayload); err != nil {
 		return AccountSummary{}, errors.New("加密保存账号凭据失败")
 	}
-	// The ciphertext is already written, so any later failure must remove it
-	// again: an orphaned vault entry is unreachable once no metadata row names it.
-	cleanupVault := func() {
+	// On CAS failure or SQL error, delete ONLY the newly written ref; never delete the old committed ref.
+	cleanupNewRef := func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if delErr := vault.Delete(cleanupCtx, accountVaultRef(id)); delErr != nil && !errors.Is(delErr, credentials.ErrNotFound) {
-			return
-		}
+		_ = vault.Delete(cleanupCtx, newRef)
 	}
 	modelsJSON := existing.ModelsJSON
 	if managedModels := s.snapshotManagedModels(ctx); len(managedModels) > 0 {
@@ -842,30 +1139,57 @@ func (s *NativeService) upsertAccountWithSecret(ctx context.Context, profile *Ac
 			modelsJSON = string(encoded)
 		}
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO kimi_accounts(id,user_id,label,nickname,avatar,plan,region,oauth_key,oauth_host,base_url,status,status_reason,quota_json,models_json,last_seen_at,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(user_id) DO UPDATE SET
-			label=excluded.label,
-			nickname=excluded.nickname,
-			avatar=excluded.avatar,
-			plan=excluded.plan,
-			region=excluded.region,
-			oauth_key=excluded.oauth_key,
-			oauth_host=excluded.oauth_host,
-			base_url=excluded.base_url,
+	cleanOAuthHost := strings.TrimSpace(oauthHost)
+	cleanBaseURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if isNew {
+		_, err = s.db.ExecContext(ctx, `INSERT INTO kimi_accounts(id,user_id,label,nickname,avatar,plan,region,oauth_key,oauth_host,base_url,status,status_reason,quota_json,models_json,last_seen_at,created_at,updated_at,credential_version)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, profile.UserID, label, profile.Nickname, profile.Avatar, profile.Plan, profile.Region,
+			cleanOAuthKey, cleanOAuthHost, cleanBaseURL,
+			accountStatusReady, "", existing.QuotaJSON, modelsJSON, now, createdAt, now, nextVersion,
+		)
+	} else {
+		var res sql.Result
+		res, err = s.db.ExecContext(ctx, `UPDATE kimi_accounts SET
+			label=?,
+			nickname=?,
+			avatar=?,
+			plan=?,
+			region=?,
+			oauth_key=?,
+			oauth_host=?,
+			base_url=?,
 			status=?,
 			status_reason='',
-			models_json=CASE WHEN excluded.models_json != '' THEN excluded.models_json ELSE kimi_accounts.models_json END,
-			last_seen_at=excluded.last_seen_at,
-			updated_at=excluded.updated_at`,
-		id, profile.UserID, label, profile.Nickname, profile.Avatar, profile.Plan, profile.Region,
-		sanitizeOAuthKey(oauthKey), strings.TrimSpace(oauthHost), strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		accountStatusReady, "", existing.QuotaJSON, modelsJSON, now, createdAt, now,
-		accountStatusReady,
-	)
+			models_json=CASE WHEN ? != '' THEN ? ELSE models_json END,
+			last_seen_at=?,
+			updated_at=?,
+			credential_version=?
+			WHERE id=? AND credential_version=?`,
+			label, profile.Nickname, profile.Avatar, profile.Plan, profile.Region,
+			cleanOAuthKey, cleanOAuthHost, cleanBaseURL,
+			accountStatusReady,
+			modelsJSON, modelsJSON,
+			now, now, nextVersion,
+			id, existing.CredentialVersion,
+		)
+		if err == nil {
+			affected, affErr := res.RowsAffected()
+			if affErr != nil {
+				err = affErr
+			} else if affected != 1 {
+				err = errors.New("账号凭据发生并发更新，请重试")
+			}
+		}
+	}
 	if err != nil {
-		cleanupVault()
+		cleanupNewRef()
 		return AccountSummary{}, err
+	}
+	if !isNew && oldRef != newRef {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = vault.Delete(cleanupCtx, oldRef)
+		cancel()
 	}
 	row, err := s.loadAccountRow(ctx, id)
 	if err != nil {
@@ -874,10 +1198,11 @@ func (s *NativeService) upsertAccountWithSecret(ctx context.Context, profile *Ac
 		row = accountRow{
 			ID: id, UserID: profile.UserID, Label: label, Nickname: profile.Nickname,
 			Avatar: profile.Avatar, Plan: profile.Plan, Region: profile.Region,
-			OAuthKey: sanitizeOAuthKey(oauthKey), OAuthHost: strings.TrimSpace(oauthHost),
-			BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Status: accountStatusReady,
+			OAuthKey: cleanOAuthKey, OAuthHost: cleanOAuthHost,
+			BaseURL: cleanBaseURL, Status: accountStatusReady,
 			QuotaJSON: existing.QuotaJSON, ModelsJSON: modelsJSON,
 			LastSeenAt: now, CreatedAt: createdAt, UpdatedAt: now,
+			CredentialVersion: nextVersion,
 		}
 	}
 	summary := s.accountRowToSummary(ctx, row, profile.UserID)
@@ -900,8 +1225,25 @@ func (s *NativeService) accountsBeginAdd(ctx context.Context, input map[string]a
 	}
 	reloginID := stringInput(input, "reloginAccountId")
 	mode := "add"
+	var reloginUserID, reloginTokenHash string
 	if reloginID != "" {
 		mode = "relogin"
+		targetRow, err := s.loadAccountRow(ctx, reloginID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, errors.New("未找到待重新登录的目标账号")
+			}
+			return nil, err
+		}
+		reloginUserID = targetRow.UserID
+		if rawSec, getErr := s.getAccountSecretBytes(ctx, vault, targetRow); getErr == nil {
+			var sec storedKimiAccountSecret
+			if json.Unmarshal(rawSec, &sec) == nil {
+				if f, parseErr := parseRawTokenFields(sec.RawCredential); parseErr == nil && !tokenIsRevokedOrEmpty(f) {
+					reloginTokenHash = tokenFieldsDigest(f)
+				}
+			}
+		}
 	}
 	var savedCurrent *AccountSummary
 	previousUserID := ""
@@ -917,6 +1259,8 @@ func (s *NativeService) accountsBeginAdd(ctx context.Context, input map[string]a
 		PreviousUserID:   previousUserID,
 		ReloginAccountID: reloginID,
 		StartedAt:        storage.SortableTime(time.Now().UTC()),
+		reloginUserID:    reloginUserID,
+		reloginTokenHash: reloginTokenHash,
 	}
 	s.accountMu.Lock()
 	s.addFlow = flow
@@ -946,6 +1290,37 @@ func (s *NativeService) accountsCompleteAdd(ctx context.Context, input map[strin
 	s.accountMu.Unlock()
 	if flow != nil && flow.Active && flow.Mode == "add" && flow.PreviousUserID != "" && profile.UserID == flow.PreviousUserID {
 		return map[string]any{"completed": false, "reason": "当前仍是原账号，请先在下方退出并登录另一个账号"}, nil
+	}
+	if flow != nil && flow.Active && flow.Mode == "relogin" {
+		expectedUserID := flow.reloginUserID
+		if expectedUserID == "" && flow.ReloginAccountID != "" {
+			if row, err := s.loadAccountRow(ctx, flow.ReloginAccountID); err == nil {
+				expectedUserID = row.UserID
+			} else {
+				return nil, errors.New("未找到待重新登录的目标账号")
+			}
+		}
+		if expectedUserID != "" && profile.UserID != expectedUserID {
+			return map[string]any{"completed": false, "reason": "当前登录账号与待重新登录的目标账号不一致，请使用原账号登录"}, nil
+		}
+		if flow.reloginTokenHash != "" {
+			oauthKey, _, _, exists, cfgErr := s.readManagedProviderConfig(ctx)
+			if cfgErr != nil || !exists {
+				return map[string]any{"completed": false, "reason": "无法读取官方账号配置"}, nil
+			}
+			credPath, err := s.kimiCredentialPath(oauthKey)
+			if err != nil {
+				return nil, err
+			}
+			s.waitForOAuthRefreshLock(ctx, oauthKey)
+			if rawCred, readErr := os.ReadFile(credPath); readErr == nil {
+				if fields, parseErr := parseRawTokenFields(rawCred); parseErr == nil && !tokenIsRevokedOrEmpty(fields) {
+					if tokenFieldsDigest(fields) == flow.reloginTokenHash {
+						return map[string]any{"completed": false, "reason": "当前凭据令牌尚未更新，请先完成重新登录"}, nil
+					}
+				}
+			}
+		}
 	}
 	saved, err := s.saveCurrentAccountLocked(ctx, stringInput(input, "label"))
 	if err != nil {
@@ -988,6 +1363,14 @@ func (s *NativeService) accountsRename(ctx context.Context, input map[string]any
 	return summary, nil
 }
 
+func (s *NativeService) getAccountSecretBytes(ctx context.Context, vault *credentials.KimiAccountVault, row accountRow) ([]byte, error) {
+	rawSecret, err := vault.Get(ctx, accountVaultRefForVersion(row.ID, row.CredentialVersion))
+	if errors.Is(err, credentials.ErrNotFound) && row.CredentialVersion != "" {
+		rawSecret, err = vault.Get(ctx, accountVaultRef(row.ID))
+	}
+	return rawSecret, err
+}
+
 func (s *NativeService) accountsDelete(ctx context.Context, input map[string]any) (map[string]any, error) {
 	s.switchMu.Lock()
 	defer s.switchMu.Unlock()
@@ -999,14 +1382,20 @@ func (s *NativeService) accountsDelete(ctx context.Context, input map[string]any
 	if vault == nil || !vault.Unlocked() {
 		return nil, errors.New("请先解锁加密凭据库后再删除账号")
 	}
-	if _, err := s.loadAccountRow(ctx, id); err != nil {
+	row, err := s.loadAccountRow(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errors.New("未找到该账号")
 		}
 		return nil, err
 	}
-	if err := vault.Delete(ctx, accountVaultRef(id)); err != nil {
+	if err := vault.Delete(ctx, accountVaultRefForVersion(row.ID, row.CredentialVersion)); err != nil && !errors.Is(err, credentials.ErrNotFound) {
 		return nil, err
+	}
+	if row.CredentialVersion != "" {
+		if err := vault.Delete(ctx, accountVaultRef(row.ID)); err != nil && !errors.Is(err, credentials.ErrNotFound) {
+			return nil, err
+		}
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM kimi_accounts WHERE id=?`, id); err != nil {
 		return nil, err
@@ -1016,9 +1405,9 @@ func (s *NativeService) accountsDelete(ctx context.Context, input map[string]any
 	return map[string]any{"deleted": true, "id": id}, nil
 }
 
-func (s *NativeService) markAccountStatus(ctx context.Context, id, status, reason string) {
+func (s *NativeService) markAccountStatusIfVersion(ctx context.Context, id, expectedVersion, status, reason string) {
 	now := storage.SortableTime(time.Now().UTC())
-	_, _ = s.db.ExecContext(ctx, `UPDATE kimi_accounts SET status=?, status_reason=?, updated_at=? WHERE id=?`, status, reason, now, id)
+	_, _ = s.db.ExecContext(ctx, `UPDATE kimi_accounts SET status=?, status_reason=?, updated_at=? WHERE id=? AND credential_version=?`, status, reason, now, id, expectedVersion)
 }
 
 func (s *NativeService) saveAccountQuota(ctx context.Context, id string, summary AccountQuotaSummary) {
@@ -1030,141 +1419,1160 @@ func (s *NativeService) saveAccountQuota(ctx context.Context, id string, summary
 	_, _ = s.db.ExecContext(ctx, `UPDATE kimi_accounts SET quota_json=?, updated_at=? WHERE id=?`, string(encoded), now, id)
 }
 
+func (s *NativeService) saveAccountQuotaIfVersion(ctx context.Context, id, expectedVersion string, summary AccountQuotaSummary) {
+	encoded, err := json.Marshal(summary)
+	if err != nil {
+		return
+	}
+	now := storage.SortableTime(time.Now().UTC())
+	_, _ = s.db.ExecContext(ctx, `UPDATE kimi_accounts SET quota_json=?, updated_at=? WHERE id=? AND credential_version=?`, string(encoded), now, id, expectedVersion)
+}
+
+func accountWalletFromCodeWallet(w *quota.CodeUsageWallet, observedAt string) *AccountWalletSummary {
+	if w == nil {
+		return &AccountWalletSummary{
+			Present:    false,
+			Status:     "not_applicable",
+			ObservedAt: observedAt,
+		}
+	}
+	status := "disabled"
+	if w.MonthlyLimitEnabled != nil && *w.MonthlyLimitEnabled {
+		status = "enabled"
+	} else if w.BalanceCents != nil && *w.BalanceCents > 0 {
+		status = "enabled"
+	} else if w.TotalCents != nil && *w.TotalCents > 0 && w.BalanceCents == nil {
+		status = "unknown"
+	}
+	return &AccountWalletSummary{
+		Present:             true,
+		Status:              status,
+		BalanceCents:        w.BalanceCents,
+		TotalCents:          w.TotalCents,
+		Currency:            w.Currency,
+		MonthlyLimitCents:   w.MonthlyLimitCents,
+		MonthlyUsedCents:    w.MonthlyUsedCents,
+		MonthlyLimitEnabled: w.MonthlyLimitEnabled,
+		ObservedAt:          observedAt,
+	}
+}
+
+func buildAccountQuotaSummaryFromCodePayload(payload quota.CodeUsagePayload, principal *PrincipalBinding, nowStr string) AccountQuotaSummary {
+	summary := AccountQuotaSummary{
+		Status:    "ok",
+		Principal: principal,
+		Windows:   map[string]AccountQuotaWindow{},
+		Wallet:    accountWalletFromCodeWallet(payload.Wallet, nowStr),
+		CheckedAt: nowStr,
+	}
+	for _, w := range payload.Windows {
+		ratio := w.UsedRatio
+		usedPct := w.UsedPercent
+		remPct := w.RemainingPercent
+		win := AccountQuotaWindow{
+			Key:              w.Key,
+			Label:            w.Label,
+			Status:           QuotaWindowKnown,
+			UsedRatio:        &ratio,
+			UsedPercent:      &usedPct,
+			RemainingPercent: &remPct,
+			ResetAt:          w.ResetAt,
+			ObservedAt:       nowStr,
+		}
+		summary.Windows[w.Key] = win
+		switch w.Key {
+		case "limit_5h":
+			summary.Limit5hUsed = &usedPct
+			summary.Limit5hReset = w.ResetAt
+		case "limit_7d":
+			summary.Limit7dUsed = &usedPct
+			summary.Limit7dReset = w.ResetAt
+			summary.SevenDayApplicability = QuotaWindowKnown
+		case "limit_month_total":
+			copied := win
+			summary.LimitMonthTotal = &copied
+		case "limit_month_code":
+			copied := win
+			summary.LimitMonthCode = &copied
+		}
+	}
+	has7dNote := false
+	for _, note := range payload.Notes {
+		if strings.HasSuffix(note, ":limit_7d") {
+			has7dNote = true
+		}
+		if idx := strings.IndexByte(note, ':'); idx > 0 && idx+1 < len(note) {
+			wKey := strings.TrimSpace(note[idx+1:])
+			if wKey != "" {
+				if _, exists := summary.Windows[wKey]; !exists {
+					summary.Windows[wKey] = AccountQuotaWindow{
+						Key:        wKey,
+						Status:     QuotaWindowUnknown,
+						ObservedAt: nowStr,
+					}
+				}
+			}
+		}
+	}
+	if _, has7d := summary.Windows["limit_7d"]; !has7d {
+		if has7dNote || len(payload.Windows) == 0 {
+			summary.SevenDayApplicability = QuotaWindowUnknown
+			summary.Windows["limit_7d"] = AccountQuotaWindow{
+				Key:        "limit_7d",
+				Label:      "每周窗口",
+				Status:     QuotaWindowUnknown,
+				ObservedAt: nowStr,
+			}
+		} else {
+			summary.SevenDayApplicability = QuotaWindowNotApplicable
+			summary.Windows["limit_7d"] = AccountQuotaWindow{
+				Key:        "limit_7d",
+				Label:      "每周窗口",
+				Status:     QuotaWindowNotApplicable,
+				ObservedAt: nowStr,
+			}
+		}
+	}
+	if len(payload.Windows) == 0 {
+		summary.Status = "unknown"
+		summary.Error = "未返回可用的订阅额度窗口"
+	}
+	return summary
+}
+
+func (s *NativeService) resolveCodeUsageCredential(ctx context.Context) (quota.CodeCredentialResolution, bool) {
+	if s == nil || s.kap == nil {
+		return quota.CodeCredentialResolution{}, false
+	}
+	home := strings.TrimSpace(s.kap.Home())
+	if home == "" || home == "." {
+		return quota.CodeCredentialResolution{}, false
+	}
+	oauthKey := defaultManagedOAuthKey
+	var userID, workspaceID, credVersion string
+	if key, _, _, exists, err := s.readManagedProviderConfig(ctx); err == nil && exists {
+		oauthKey = key
+	}
+	credPath, err := s.kimiCredentialPath(oauthKey)
+	if err != nil {
+		return quota.CodeCredentialResolution{}, false
+	}
+	raw, err := os.ReadFile(credPath)
+	if err != nil {
+		return quota.CodeCredentialResolution{}, false
+	}
+	fields, err := parseRawTokenFields(raw)
+	if err != nil || strings.TrimSpace(fields.AccessToken) == "" {
+		return quota.CodeCredentialResolution{}, false
+	}
+	if profile, _, _ := s.readOfficialUserInfo(ctx); profile != nil {
+		userID = strings.TrimSpace(profile.UserID)
+		workspaceID = strings.TrimSpace(profile.WorkspaceID)
+		if s.db != nil && userID != "" {
+			if row, rowErr := s.loadAccountRowByUserID(ctx, userID); rowErr == nil {
+				credVersion = row.CredentialVersion
+			}
+		}
+	}
+	idKey := fmt.Sprintf("%s:%s:%s:%s", sanitizeOAuthKey(oauthKey), userID, workspaceID, credVersion)
+	return quota.CodeCredentialResolution{
+		Source:      quota.CodeSourceLocal,
+		Secret:      fields.AccessToken,
+		IdentityKey: idKey,
+	}, true
+}
+
 func (s *NativeService) accountsRefreshQuotas(ctx context.Context, currentUserID string) (map[string]AccountQuotaSummary, error) {
+	return s.accountsRefreshQuotasWithProfile(ctx, currentUserID, nil)
+}
+
+func (s *NativeService) accountsRefreshQuotasWithProfile(ctx context.Context, currentUserID string, preloadedProfile *AccountProfile) (map[string]AccountQuotaSummary, error) {
 	vault := s.currentAccountVault()
 	if vault == nil || !vault.Unlocked() {
 		return nil, errors.New("请先解锁加密凭据库")
 	}
-	if currentUserID == "" {
+	currentProfile := preloadedProfile
+	if currentProfile == nil {
 		if profile, _, _ := s.readOfficialUserInfo(ctx); profile != nil {
-			currentUserID = profile.UserID
+			currentProfile = profile
 		}
+	}
+	if currentProfile != nil && currentUserID == "" {
+		currentUserID = currentProfile.UserID
 	}
 	rows, err := s.loadAccountRows(ctx)
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 12 * time.Second}
-	if s.quota != nil && s.quota.httpClient != nil {
-		client = s.quota.httpClient
-	}
+	client := s.sharedQuotaHTTPClient()
 	now := time.Now().UTC()
 	nowStr := storage.SortableTime(now)
-	results := map[string]AccountQuotaSummary{}
-	for _, row := range rows {
-		if currentUserID != "" && row.UserID == currentUserID {
-			continue
-		}
-		rawSecret, getErr := vault.Get(ctx, accountVaultRef(row.ID))
-		if getErr != nil {
-			summary := AccountQuotaSummary{Status: "unknown", CheckedAt: nowStr, Error: "凭据缺失"}
-			s.saveAccountQuota(ctx, row.ID, summary)
-			results[row.ID] = summary
-			continue
-		}
-		var secret storedKimiAccountSecret
-		if json.Unmarshal(rawSecret, &secret) != nil {
-			summary := AccountQuotaSummary{Status: "unknown", CheckedAt: nowStr, Error: "凭据格式无法识别"}
-			s.saveAccountQuota(ctx, row.ID, summary)
-			results[row.ID] = summary
-			continue
-		}
-		fields, parseErr := parseRawTokenFields(secret.RawCredential)
-		if parseErr != nil || tokenIsRevokedOrEmpty(fields) {
-			s.markAccountStatus(ctx, row.ID, accountStatusReloginRequired, "令牌已失效，需要重新登录")
-			summary := AccountQuotaSummary{Status: "auth_rejected", CheckedAt: nowStr, Error: "需要重新登录"}
-			s.saveAccountQuota(ctx, row.ID, summary)
-			results[row.ID] = summary
-			continue
-		}
-		if fields.ExpiresAt > 0 && now.Unix() >= fields.ExpiresAt-60 {
-			// Access token aged out while sitting in the vault, while refresh_token is still present.
-			// Keep status ready so switching lets official Ee.ensureFresh() rotate it cleanly; report quota as unknown (never 0%).
-			summary := AccountQuotaSummary{Status: "unknown", CheckedAt: nowStr, Error: "令牌已过期，切过去后自动刷新"}
-			s.saveAccountQuota(ctx, row.ID, summary)
-			results[row.ID] = summary
-			continue
-		}
-		endpoint := strings.TrimSpace(s.codeUsageEndpointOverride)
-		if endpoint == "" {
-			base := firstNonEmpty(secret.BaseURL, row.BaseURL, defaultManagedBaseURL)
-			endpoint = strings.TrimRight(base, "/") + "/usages"
-		}
-		payload, code, _ := quota.FetchCodeUsageWithToken(ctx, client, endpoint, fields.AccessToken)
-		if code == "auth_rejected" {
-			s.markAccountStatus(ctx, row.ID, accountStatusReloginRequired, "上游拒绝了该账号令牌，需要重新登录")
-			summary := AccountQuotaSummary{Status: "auth_rejected", CheckedAt: nowStr, Error: "需要重新登录"}
-			s.saveAccountQuota(ctx, row.ID, summary)
-			results[row.ID] = summary
-			continue
-		}
-		if code != "" {
-			summary := AccountQuotaSummary{Status: "unknown", CheckedAt: nowStr, Error: "读取失败（" + code + "）"}
-			s.saveAccountQuota(ctx, row.ID, summary)
-			results[row.ID] = summary
-			continue
-		}
-		summary := AccountQuotaSummary{Status: "ok", CheckedAt: nowStr}
-		for _, w := range payload.Windows {
-			v := w.UsedPercent
-			switch w.Key {
-			case "limit_5h":
-				summary.Limit5hUsed = &v
-				summary.Limit5hReset = w.ResetAt
-			case "limit_7d":
-				summary.Limit7dUsed = &v
-				summary.Limit7dReset = w.ResetAt
+	scopeID := s.configScopeID()
+
+	// Pre-read live disk credential once for the currently active account if needed.
+	var liveActiveCred []byte
+	if currentUserID != "" {
+		if key, _, _, exists, cfgErr := s.readManagedProviderConfig(ctx); cfgErr == nil && exists {
+			if credPath, pathErr := s.kimiCredentialPath(key); pathErr == nil {
+				if diskBytes, readErr := os.ReadFile(credPath); readErr == nil {
+					if f, parseErr := parseRawTokenFields(diskBytes); parseErr == nil && !tokenIsRevokedOrEmpty(f) {
+						liveActiveCred = diskBytes
+					}
+				}
 			}
 		}
-		if summary.Limit5hUsed == nil && summary.Limit7dUsed == nil {
-			summary.Status = "unknown"
-			summary.Error = "未返回 5 小时或每周窗口"
-		} else if row.Status == accountStatusReloginRequired {
-			s.markAccountStatus(ctx, row.ID, accountStatusReady, "")
+	}
+
+	type quotaRefreshOutcome struct {
+		rowID           string
+		expectedVersion string
+		summary         AccountQuotaSummary
+		setStatus       string
+		statusReason    string
+	}
+	outcomes := make([]quotaRefreshOutcome, len(rows))
+	workerCap := 4
+	if len(rows) < workerCap {
+		workerCap = len(rows)
+	}
+	if workerCap < 1 {
+		workerCap = 1
+	}
+	sem := make(chan struct{}, workerCap)
+	var wg sync.WaitGroup
+	for idx, row := range rows {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, r accountRow) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			out := quotaRefreshOutcome{rowID: r.ID, expectedVersion: r.CredentialVersion}
+			var rawCredential []byte
+			var secret storedKimiAccountSecret
+			var haveSecret bool
+			if rawSecret, getErr := s.getAccountSecretBytes(ctx, vault, r); getErr == nil {
+				if json.Unmarshal(rawSecret, &secret) == nil {
+					rawCredential = secret.RawCredential
+					haveSecret = true
+				}
+			}
+			if currentUserID != "" && r.UserID == currentUserID && len(liveActiveCred) > 0 {
+				rawCredential = liveActiveCred
+				haveSecret = true
+			}
+			if !haveSecret {
+				out.summary = AccountQuotaSummary{Status: "unknown", SevenDayApplicability: QuotaWindowUnknown, CheckedAt: nowStr, Error: "凭据缺失或格式无法识别"}
+				outcomes[i] = out
+				return
+			}
+			fields, parseErr := parseRawTokenFields(rawCredential)
+			if parseErr != nil || tokenIsRevokedOrEmpty(fields) {
+				out.setStatus = accountStatusReloginRequired
+				out.statusReason = "令牌已失效，需要重新登录"
+				out.summary = AccountQuotaSummary{Status: "auth_rejected", SevenDayApplicability: QuotaWindowUnknown, CheckedAt: nowStr, Error: "需要重新登录"}
+				outcomes[i] = out
+				return
+			}
+			if fields.ExpiresAt > 0 && now.Unix() >= fields.ExpiresAt-60 {
+				out.summary = AccountQuotaSummary{Status: "unknown", SevenDayApplicability: QuotaWindowUnknown, CheckedAt: nowStr, Error: "令牌已过期，切过去后自动刷新"}
+				outcomes[i] = out
+				return
+			}
+			base := firstNonEmpty(secret.BaseURL, r.BaseURL, defaultManagedBaseURL)
+			endpoint := strings.TrimSpace(s.codeUsageEndpointOverride)
+			if endpoint == "" {
+				endpoint = strings.TrimRight(base, "/") + "/usages"
+			}
+			reqCtx, reqCancel := context.WithTimeout(ctx, 6*time.Second)
+			payload, code, _ := quota.FetchCodeUsageWithToken(reqCtx, client, endpoint, fields.AccessToken)
+			reqCancel()
+			if code == "auth_rejected" {
+				out.setStatus = accountStatusReloginRequired
+				out.statusReason = "上游拒绝了该账号令牌，需要重新登录"
+				out.summary = AccountQuotaSummary{Status: "auth_rejected", SevenDayApplicability: QuotaWindowUnknown, CheckedAt: nowStr, Error: "需要重新登录"}
+				outcomes[i] = out
+				return
+			}
+			if code != "" {
+				out.summary = AccountQuotaSummary{Status: "unknown", SevenDayApplicability: QuotaWindowUnknown, CheckedAt: nowStr, Error: "读取失败（" + code + "）"}
+				outcomes[i] = out
+				return
+			}
+			wsID := ""
+			if currentProfile != nil && currentProfile.UserID == r.UserID {
+				wsID = currentProfile.WorkspaceID
+			}
+			principal := &PrincipalBinding{
+				UserID:            r.UserID,
+				WorkspaceID:       wsID,
+				ProviderID:        defaultManagedProviderID,
+				BaseURL:           normalizeBindingBaseURL(base),
+				ConfigScopeID:     scopeID,
+				CredentialVersion: r.CredentialVersion,
+			}
+			summary := buildAccountQuotaSummaryFromCodePayload(payload, principal, nowStr)
+			if summary.Status == "ok" && r.Status == accountStatusReloginRequired {
+				out.setStatus = accountStatusReady
+				out.statusReason = ""
+			}
+			out.summary = summary
+			outcomes[i] = out
+		}(idx, row)
+	}
+	wg.Wait()
+
+	results := make(map[string]AccountQuotaSummary, len(outcomes))
+	for _, out := range outcomes {
+		if out.setStatus != "" {
+			s.markAccountStatusIfVersion(ctx, out.rowID, out.expectedVersion, out.setStatus, out.statusReason)
 		}
-		s.saveAccountQuota(ctx, row.ID, summary)
-		results[row.ID] = summary
+		s.saveAccountQuotaIfVersion(ctx, out.rowID, out.expectedVersion, out.summary)
+		results[out.rowID] = out.summary
 	}
 	return results, nil
 }
 
+func boolInput(input map[string]any, key string) bool {
+	if input == nil {
+		return false
+	}
+	v, _ := input[key].(bool)
+	return v
+}
+
+func floatInput(input map[string]any, key string, fallback float64) float64 {
+	if input == nil {
+		return fallback
+	}
+	if v, ok := input[key].(float64); ok && !math.IsNaN(v) && !math.IsInf(v, 0) {
+		return v
+	}
+	return fallback
+}
+
+const accountRelayStateKey = "account_relay_state"
+
+func (s *NativeService) loadAccountRelayState(ctx context.Context) accountRelayState {
+	state := accountRelayState{
+		Priorities:       map[string]int{},
+		BackoffUntil:     map[string]string{},
+		AttemptedByEvent: map[string][]string{},
+	}
+	if s == nil || s.db == nil {
+		return state
+	}
+	var raw string
+	if err := s.db.QueryRowContext(ctx, `SELECT data FROM native_state WHERE key=?`, accountRelayStateKey).Scan(&raw); err != nil {
+		return state
+	}
+	_ = json.Unmarshal([]byte(raw), &state)
+	if state.Priorities == nil {
+		state.Priorities = map[string]int{}
+	}
+	if state.BackoffUntil == nil {
+		state.BackoffUntil = map[string]string{}
+	}
+	if state.AttemptedByEvent == nil {
+		state.AttemptedByEvent = map[string][]string{}
+	}
+	return state
+}
+
+func (s *NativeService) saveAccountRelayState(ctx context.Context, state accountRelayState) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if len(state.AttemptedByEvent) > 64 {
+		keys := make([]string, 0, len(state.AttemptedByEvent))
+		for k := range state.AttemptedByEvent {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys[:len(keys)-64] {
+			delete(state.AttemptedByEvent, k)
+		}
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO native_state(key,data) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data`, accountRelayStateKey, string(encoded))
+	return err
+}
+
+func (s *NativeService) setAccountPriority(ctx context.Context, accountID string, priority int) error {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	state := s.loadAccountRelayState(ctx)
+	state.Priorities[accountID] = priority
+	return s.saveAccountRelayState(ctx, state)
+}
+
+func (s *NativeService) lockRelayAccount(ctx context.Context, accountID, reason string, now time.Time) error {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	state := s.loadAccountRelayState(ctx)
+	state.LockedAccountID = accountID
+	state.LockedReason = reason
+	state.LockedAt = storage.SortableTime(now.UTC())
+	return s.saveAccountRelayState(ctx, state)
+}
+
+func (s *NativeService) recordRecoveryEventAttempt(ctx context.Context, eventKey, accountID string) error {
+	if strings.TrimSpace(eventKey) == "" || strings.TrimSpace(accountID) == "" {
+		return nil
+	}
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	state := s.loadAccountRelayState(ctx)
+	if !slices.Contains(state.AttemptedByEvent[eventKey], accountID) {
+		state.AttemptedByEvent[eventKey] = append(state.AttemptedByEvent[eventKey], accountID)
+	}
+	return s.saveAccountRelayState(ctx, state)
+}
+
+func parseQuotaResetTime(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func windowRemainingPercent(win AccountQuotaWindow) (float64, bool) {
+	if win.Status != QuotaWindowKnown {
+		return 0, false
+	}
+	var rem float64
+	switch {
+	case win.RemainingPercent != nil:
+		rem = *win.RemainingPercent
+	case win.UsedPercent != nil:
+		rem = 100.0 - *win.UsedPercent
+	case win.UsedRatio != nil:
+		rem = (1.0 - *win.UsedRatio) * 100.0
+	default:
+		return 0, false
+	}
+	if rem < 0 {
+		rem = 0
+	}
+	if rem > 100 {
+		rem = 100
+	}
+	return rem, true
+}
+
+func longTermPressureBucket(summary *AccountQuotaSummary) int {
+	if summary == nil || len(summary.Windows) == 0 {
+		return 0
+	}
+	maxUsed := 0.0
+	for _, key := range []string{"limit_7d", "limit_month_total", "limit_month_code"} {
+		win, ok := summary.Windows[key]
+		if !ok || win.Status != QuotaWindowKnown {
+			continue
+		}
+		rem, hasRem := windowRemainingPercent(win)
+		if !hasRem {
+			continue
+		}
+		used := 100.0 - rem
+		if used > maxUsed {
+			maxUsed = used
+		}
+	}
+	switch {
+	case maxUsed >= 90:
+		return 3
+	case maxUsed >= 75:
+		return 2
+	case maxUsed >= 50:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func maxLongTermUsedPercent(summary *AccountQuotaSummary) (float64, bool) {
+	if summary == nil || len(summary.Windows) == 0 {
+		return 0, false
+	}
+	maxUsed := 0.0
+	found := false
+	for _, key := range []string{"limit_7d", "limit_month_total", "limit_month_code"} {
+		win, ok := summary.Windows[key]
+		if !ok || win.Status != QuotaWindowKnown {
+			continue
+		}
+		rem, hasRem := windowRemainingPercent(win)
+		if !hasRem {
+			continue
+		}
+		found = true
+		used := 100.0 - rem
+		if used > maxUsed {
+			maxUsed = used
+		}
+	}
+	return maxUsed, found
+}
+
+type accountFeasibility struct {
+	feasible            bool
+	bottleneckRemaining float64
+	bottleneckWindow    string
+	blockingWindows     []AccountQuotaWindow
+	walletBlocked       bool
+	modelIncompatible   bool
+	authRejected        bool
+}
+
+func (s *NativeService) evaluateAccountFeasibility(ctx context.Context, acc AccountSummary, row accountRow, relayState accountRelayState, req relaySelectionRequest) accountFeasibility {
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if acc.Status != accountStatusReady || !acc.CredentialSaved {
+		return accountFeasibility{authRejected: acc.Status == accountStatusReloginRequired}
+	}
+	if acc.Quota == nil || acc.Quota.Status == "auth_rejected" {
+		return accountFeasibility{authRejected: acc.Quota != nil && acc.Quota.Status == "auth_rejected"}
+	}
+	if acc.Quota.Status != "ok" {
+		return accountFeasibility{}
+	}
+	// Check credential revocation/absence if vault is unlocked.
+	if vault := s.currentAccountVault(); vault != nil && vault.Unlocked() {
+		rawSecret, err := s.getAccountSecretBytes(ctx, vault, row)
+		if err != nil {
+			return accountFeasibility{authRejected: true}
+		}
+		var secret storedKimiAccountSecret
+		if json.Unmarshal(rawSecret, &secret) != nil {
+			return accountFeasibility{authRejected: true}
+		}
+		if fields, parseErr := parseRawTokenFields(secret.RawCredential); parseErr != nil || tokenIsRevokedOrEmpty(fields) {
+			return accountFeasibility{authRejected: true}
+		}
+	}
+	// Model compatibility check against affected session model(s).
+	if knownModels := parseStoredModelList(row.ModelsJSON); len(knownModels) > 0 {
+		for _, m := range req.RequiredModels {
+			if m != "" && isManagedKimiModel(m) && !modelListContains(knownModels, m) {
+				return accountFeasibility{modelIncompatible: true}
+			}
+		}
+	}
+	// Freshness TTL & Principal ownership check.
+	if acc.Quota.Principal != nil && strings.TrimSpace(acc.Quota.Principal.UserID) != "" && strings.TrimSpace(acc.Quota.Principal.UserID) != acc.UserID {
+		return accountFeasibility{}
+	}
+	checkedAt, parsed := parseAccountQuotaTimestamp(acc.Quota.CheckedAt)
+	if !parsed || now.Sub(checkedAt) > quotaFreshnessTTL {
+		return accountFeasibility{}
+	}
+	if acc.Quota.SevenDayApplicability != QuotaWindowKnown && acc.Quota.SevenDayApplicability != QuotaWindowNotApplicable {
+		return accountFeasibility{}
+	}
+	if len(acc.Quota.Windows) == 0 {
+		return accountFeasibility{}
+	}
+	// Wallet boundary check.
+	if acc.Quota.Wallet == nil || acc.Quota.Wallet.Status == "" || acc.Quota.Wallet.Status == "unknown" {
+		return accountFeasibility{walletBlocked: true}
+	}
+	if acc.Quota.Wallet.ObservedAt != "" {
+		if obs, ok := parseAccountQuotaTimestamp(acc.Quota.Wallet.ObservedAt); !ok || now.Sub(obs) > quotaFreshnessTTL {
+			return accountFeasibility{walletBlocked: true}
+		}
+	}
+	if acc.Quota.Wallet.Status == "enabled" && !req.AllowWallet {
+		return accountFeasibility{walletBlocked: true}
+	}
+	if acc.Quota.Wallet.Status != "disabled" && acc.Quota.Wallet.Status != "not_applicable" && !(acc.Quota.Wallet.Status == "enabled" && req.AllowWallet) {
+		return accountFeasibility{walletBlocked: true}
+	}
+	// Backoff check.
+	if bStr := relayState.BackoffUntil[acc.ID]; bStr != "" {
+		if bAt, ok := parseAccountQuotaTimestamp(bStr); ok && now.Before(bAt) {
+			return accountFeasibility{}
+		}
+	}
+
+	u := req.NextSegmentPercent
+	coldStart := req.ColdStartPercent
+	if u <= 0 {
+		u = 1.0
+		if coldStart <= 0 && !acc.Current {
+			coldStart = 0.5
+		}
+	}
+	reqTotal := u
+	if !acc.Current {
+		reqTotal += coldStart
+	}
+
+	minNet := math.MaxFloat64
+	worstWin := ""
+	knownWindows := 0
+	var blocking []AccountQuotaWindow
+	hasUnknownOrExpired := false
+
+	// Deterministic window iteration order.
+	keys := make([]string, 0, len(acc.Quota.Windows))
+	for k := range acc.Quota.Windows {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		win := acc.Quota.Windows[k]
+		if win.Status == QuotaWindowNotApplicable {
+			continue
+		}
+		if win.Status != QuotaWindowKnown {
+			hasUnknownOrExpired = true
+			blocking = append(blocking, win)
+			continue
+		}
+		if win.ObservedAt != "" {
+			if obs, ok := parseAccountQuotaTimestamp(win.ObservedAt); !ok || now.Sub(obs) > quotaFreshnessTTL {
+				hasUnknownOrExpired = true
+				blocking = append(blocking, AccountQuotaWindow{Key: win.Key, Label: win.Label, Status: QuotaWindowUnknown})
+				continue
+			}
+		}
+		if win.ResetAt != nil && strings.TrimSpace(*win.ResetAt) != "" {
+			if reset, ok := parseQuotaResetTime(*win.ResetAt); !ok || !now.Before(reset) {
+				hasUnknownOrExpired = true
+				blocking = append(blocking, AccountQuotaWindow{Key: win.Key, Label: win.Label, Status: QuotaWindowUnknown})
+				continue
+			}
+		}
+		rem, hasRem := windowRemainingPercent(win)
+		if !hasRem {
+			hasUnknownOrExpired = true
+			blocking = append(blocking, AccountQuotaWindow{Key: win.Key, Label: win.Label, Status: QuotaWindowUnknown})
+			continue
+		}
+		knownWindows++
+		net := rem - req.ReservePercent
+		if net+1e-9 < reqTotal {
+			blocking = append(blocking, win)
+		}
+		if net < minNet {
+			minNet = net
+			worstWin = firstNonEmpty(win.Label, win.Key)
+		}
+	}
+	if knownWindows == 0 {
+		return accountFeasibility{}
+	}
+	if hasUnknownOrExpired || len(blocking) > 0 {
+		return accountFeasibility{
+			feasible:            false,
+			bottleneckRemaining: minNet,
+			bottleneckWindow:    worstWin,
+			blockingWindows:     blocking,
+		}
+	}
+	return accountFeasibility{
+		feasible:            true,
+		bottleneckRemaining: minNet,
+		bottleneckWindow:    worstWin,
+	}
+}
+
+func (s *NativeService) computeRelayWaitTarget(accounts []AccountSummary, rowsByID map[string]accountRow, relayState accountRelayState, req relaySelectionRequest) *RelayWaitTarget {
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var bestAcc *AccountSummary
+	var bestTime time.Time
+	var bestWindow string
+
+	for i := range accounts {
+		acc := &accounts[i]
+		if acc.Status == accountStatusReloginRequired || !acc.CredentialSaved || acc.Quota == nil || acc.Quota.Status == "auth_rejected" || acc.Quota.Status != "ok" {
+			continue
+		}
+		if acc.Quota.Wallet == nil || acc.Quota.Wallet.Status == "unknown" || (acc.Quota.Wallet.Status == "enabled" && !req.AllowWallet) {
+			continue
+		}
+		if knownModels := parseStoredModelList(rowsByID[acc.ID].ModelsJSON); len(knownModels) > 0 {
+			incompat := false
+			for _, m := range req.RequiredModels {
+				if m != "" && isManagedKimiModel(m) && !modelListContains(knownModels, m) {
+					incompat = true
+					break
+				}
+			}
+			if incompat {
+				continue
+			}
+		}
+
+		// Compute t_i = max_{w in blockingWindows(i)} t_{i,w}
+		var maxReset time.Time
+		var maxWindow string
+		definite := true
+		hasBlocking := false
+
+		if bStr := relayState.BackoffUntil[acc.ID]; bStr != "" {
+			if bAt, ok := parseAccountQuotaTimestamp(bStr); ok && now.Before(bAt) {
+				hasBlocking = true
+				if maxReset.IsZero() || bAt.After(maxReset) {
+					maxReset = bAt
+					maxWindow = "backoff"
+				}
+			}
+		}
+
+		u := req.NextSegmentPercent
+		coldStart := req.ColdStartPercent
+		if u <= 0 {
+			u = 1.0
+			if coldStart <= 0 && !acc.Current {
+				coldStart = 0.5
+			}
+		}
+		reqTotal := u
+		if !acc.Current {
+			reqTotal += coldStart
+		}
+
+		keys := make([]string, 0, len(acc.Quota.Windows))
+		for k := range acc.Quota.Windows {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			win := acc.Quota.Windows[k]
+			if win.Status == QuotaWindowNotApplicable {
+				continue
+			}
+			if win.Status != QuotaWindowKnown {
+				definite = false
+				break
+			}
+			rem, hasRem := windowRemainingPercent(win)
+			if !hasRem {
+				definite = false
+				break
+			}
+			var reset time.Time
+			var hasValidFutureReset bool
+			if win.ResetAt != nil && strings.TrimSpace(*win.ResetAt) != "" {
+				if r, ok := parseQuotaResetTime(*win.ResetAt); ok && now.Before(r) {
+					reset = r
+					hasValidFutureReset = true
+				} else {
+					// Expired or unparseable ResetAt: cannot promise recovery time without refresh.
+					definite = false
+					break
+				}
+			}
+			isBlocking := (rem - req.ReservePercent + 1e-9) < reqTotal
+			if isBlocking {
+				hasBlocking = true
+				if !hasValidFutureReset {
+					// Missing ResetAt on a blocking window -> cannot promise recovery time.
+					definite = false
+					break
+				}
+				if maxReset.IsZero() || reset.After(maxReset) {
+					maxReset = reset
+					maxWindow = firstNonEmpty(win.Label, win.Key)
+				}
+			}
+		}
+		if !definite || !hasBlocking || maxReset.IsZero() {
+			continue
+		}
+		if bestAcc == nil || maxReset.Before(bestTime) || (maxReset.Equal(bestTime) && acc.ID < bestAcc.ID) {
+			bestAcc = acc
+			bestTime = maxReset
+			bestWindow = maxWindow
+		}
+	}
+
+	if bestAcc == nil {
+		return &RelayWaitTarget{
+			Available: false,
+			Known:     false,
+			Reason:    "所有账号均不可用且缺少明确的重置时间（或需要重新登录）",
+		}
+	}
+	return &RelayWaitTarget{
+		Available:      true,
+		Known:          true,
+		AccountID:      bestAcc.ID,
+		UserID:         bestAcc.UserID,
+		Label:          bestAcc.Label,
+		WaitUntil:      storage.SortableTime(bestTime.UTC()),
+		BlockingWindow: bestWindow,
+		NeedsRefresh:   true,
+	}
+}
+
+func (s *NativeService) selectRelayAccount(ctx context.Context, accounts []AccountSummary, rowsByID map[string]accountRow, req relaySelectionRequest) RelaySelectionResult {
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+		req.Now = now
+	}
+	relayState := s.loadAccountRelayState(ctx)
+	excludedSet := map[string]bool{}
+	var excludedList []string
+	if req.EventKey != "" {
+		for _, id := range relayState.AttemptedByEvent[req.EventKey] {
+			excludedSet[id] = true
+			excludedList = append(excludedList, id)
+		}
+	}
+
+	var currentAcc *AccountSummary
+	for i := range accounts {
+		if accounts[i].Current {
+			currentAcc = &accounts[i]
+			break
+		}
+	}
+
+	trigger := strings.TrimSpace(req.Trigger)
+	if currentAcc != nil && trigger == "" && req.LongTermBudgetBand > 0 {
+		if maxLT, ok := maxLongTermUsedPercent(currentAcc.Quota); ok && maxLT >= req.LongTermBudgetBand {
+			trigger = "long_term_budget"
+		}
+	}
+
+	var candidates []RelayCandidate
+	var currentCandidate *RelayCandidate
+	for i := range accounts {
+		acc := accounts[i]
+		if excludedSet[acc.ID] {
+			continue
+		}
+		row := rowsByID[acc.ID]
+		feas := s.evaluateAccountFeasibility(ctx, acc, row, relayState, req)
+		if !feas.feasible {
+			continue
+		}
+		newPenalty := 1
+		if acc.Current {
+			newPenalty = 0
+		}
+		coldStart := req.ColdStartPercent
+		if req.NextSegmentPercent <= 0 && coldStart <= 0 && !acc.Current {
+			coldStart = 0.5
+		}
+		netWork := feas.bottleneckRemaining
+		if !acc.Current {
+			netWork -= coldStart
+		}
+		cand := RelayCandidate{
+			AccountID:              acc.ID,
+			UserID:                 acc.UserID,
+			Label:                  acc.Label,
+			NewActivePenalty:       newPenalty,
+			UserPriority:           relayState.Priorities[acc.ID],
+			LongTermPressureBucket: longTermPressureBucket(acc.Quota),
+			NetExecutableWork:      netWork,
+			BottleneckRemaining:    feas.bottleneckRemaining,
+			BottleneckWindow:       feas.bottleneckWindow,
+		}
+		if acc.Current {
+			copied := cand
+			currentCandidate = &copied
+		}
+		// On explicit trigger against current (auth_failure / quota_exhausted / cannot_fit / user_initiated),
+		// do not pick current again unless long_term_budget only suggests switching if an alternate is better.
+		if acc.Current && (trigger == "auth_failure" || trigger == "quota_exhausted" || trigger == "cannot_fit" || trigger == "user_initiated") {
+			continue
+		}
+		candidates = append(candidates, cand)
+	}
+
+	// Keep current account if no explicit switch trigger and current is feasible (or locked without trigger).
+	if currentCandidate != nil && trigger == "" {
+		return RelaySelectionResult{
+			KeepCurrent:     true,
+			Selected:        currentCandidate,
+			Candidates:      append([]RelayCandidate{*currentCandidate}, filterNonCurrentCandidates(candidates)...),
+			LockedAccountID: relayState.LockedAccountID,
+			ExcludedByEvent: excludedList,
+		}
+	}
+
+	// Stable lexicographic sort:
+	// (newActivePenalty_i, userPriority_i, longTermPressureBucket_i, -netExecutableWork_i, account.ID)
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.NewActivePenalty != b.NewActivePenalty {
+			return a.NewActivePenalty < b.NewActivePenalty
+		}
+		if a.UserPriority != b.UserPriority {
+			return a.UserPriority < b.UserPriority
+		}
+		if a.LongTermPressureBucket != b.LongTermPressureBucket {
+			return a.LongTermPressureBucket < b.LongTermPressureBucket
+		}
+		if math.Abs(a.NetExecutableWork-b.NetExecutableWork) > 1e-6 {
+			return a.NetExecutableWork > b.NetExecutableWork
+		}
+		return a.AccountID < b.AccountID
+	})
+
+	if len(candidates) > 0 {
+		best := candidates[0]
+		return RelaySelectionResult{
+			KeepCurrent:     best.NewActivePenalty == 0,
+			Trigger:         trigger,
+			Selected:        &best,
+			Candidates:      candidates,
+			LockedAccountID: relayState.LockedAccountID,
+			ExcludedByEvent: excludedList,
+		}
+	}
+
+	waitTarget := s.computeRelayWaitTarget(accounts, rowsByID, relayState, req)
+	return RelaySelectionResult{
+		KeepCurrent:     false,
+		Trigger:         trigger,
+		Candidates:      []RelayCandidate{},
+		WaitTarget:      waitTarget,
+		LockedAccountID: relayState.LockedAccountID,
+		ExcludedByEvent: excludedList,
+	}
+}
+
+func filterNonCurrentCandidates(items []RelayCandidate) []RelayCandidate {
+	out := make([]RelayCandidate, 0, len(items))
+	for _, item := range items {
+		if item.NewActivePenalty != 0 {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (s *NativeService) officialApprovalEntryReachable(ctx context.Context) bool {
+	if s.currentHostPID() > 0 {
+		return true
+	}
+	return s.detectRunningKimiCLI(ctx)
+}
+
+func (s *NativeService) providerDependsOnManagedSwitch(cfg map[string]any, providerID, currentOAuthKey, targetOAuthKey string) bool {
+	if cfg == nil || strings.TrimSpace(providerID) == "" {
+		return true
+	}
+	pid := strings.TrimSpace(providerID)
+	if pid == defaultManagedProviderID || pid == "kimi-code" {
+		return true
+	}
+	providers, ok := cfg["providers"].(map[string]any)
+	if !ok {
+		return true
+	}
+	providerCfg, ok := providers[pid].(map[string]any)
+	if !ok || providerCfg == nil {
+		return true
+	}
+	if classifyProvider(pid, providerCfg) == ProviderTypeSubscription {
+		return true
+	}
+	if oauth, _ := providerCfg["oauth"].(map[string]any); oauth != nil {
+		if k, _ := oauth["key"].(string); strings.TrimSpace(k) != "" {
+			san := sanitizeOAuthKey(k)
+			if san == defaultManagedOAuthKey ||
+				(currentOAuthKey != "" && san == sanitizeOAuthKey(currentOAuthKey)) ||
+				(targetOAuthKey != "" && san == sanitizeOAuthKey(targetOAuthKey)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *NativeService) sessionDependsOnManagedSwitch(ctx context.Context, session NativeSession, cfg map[string]any, currentOAuthKey, targetOAuthKey string) (bool, string) {
+	if cfg == nil {
+		return true, ""
+	}
+	var cachedAgentModel string
+	var tasks map[string]NativeTask
+	var subagentTurns map[string]string
+	var hasCache bool
+	s.mu.Lock()
+	if c, ok := s.cache[session.ID]; ok {
+		hasCache = true
+		if c.agent != nil {
+			cachedAgentModel = strings.TrimSpace(c.agent.Model)
+		}
+		if len(c.tasks) > 0 {
+			tasks = make(map[string]NativeTask, len(c.tasks))
+			for k, v := range c.tasks {
+				tasks[k] = v
+			}
+		}
+		if len(c.subagentTurns) > 0 {
+			subagentTurns = make(map[string]string, len(c.subagentTurns))
+			for k, v := range c.subagentTurns {
+				subagentTurns[k] = v
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	model := strings.TrimSpace(session.Model)
+	if session.AgentConfig != nil && strings.TrimSpace(session.AgentConfig.Model) != "" {
+		model = strings.TrimSpace(session.AgentConfig.Model)
+	}
+	if cachedAgentModel != "" {
+		model = cachedAgentModel
+	}
+	if model == "" {
+		return true, ""
+	}
+	policy := resolveCachePolicyFromConfig(model, cfg)
+	if s.providerDependsOnManagedSwitch(cfg, policy.Provider, currentOAuthKey, targetOAuthKey) {
+		return true, policy.Provider
+	}
+
+	status := strings.ToLower(strings.TrimSpace(session.Status))
+	openBG := 0
+	if status != "idle" && status != "background" {
+		openBG = s.openBackground(ctx, session.ID)
+	}
+	if (status == "background" || openBG > 0) && (!hasCache || len(tasks) == 0) {
+		return true, policy.Provider
+	}
+	for _, task := range tasks {
+		if !activeTask(task) {
+			continue
+		}
+		if task.Kind == "subagent" || task.ChildAgentID != "" || task.Kind == "" {
+			if strings.TrimSpace(task.Model) == "" {
+				return true, policy.Provider
+			}
+			subPolicy := resolveCachePolicyFromConfig(task.Model, cfg)
+			if s.providerDependsOnManagedSwitch(cfg, subPolicy.Provider, currentOAuthKey, targetOAuthKey) {
+				return true, subPolicy.Provider
+			}
+		} else if strings.TrimSpace(task.Model) != "" {
+			taskPolicy := resolveCachePolicyFromConfig(task.Model, cfg)
+			if s.providerDependsOnManagedSwitch(cfg, taskPolicy.Provider, currentOAuthKey, targetOAuthKey) {
+				return true, taskPolicy.Provider
+			}
+		}
+	}
+	for aid := range subagentTurns {
+		confirmedNonKimi := false
+		for _, task := range tasks {
+			if (task.ChildAgentID == aid || task.AgentID == aid) && strings.TrimSpace(task.Model) != "" {
+				subPolicy := resolveCachePolicyFromConfig(task.Model, cfg)
+				if !s.providerDependsOnManagedSwitch(cfg, subPolicy.Provider, currentOAuthKey, targetOAuthKey) {
+					confirmedNonKimi = true
+					break
+				}
+			}
+		}
+		if !confirmedNonKimi {
+			return true, policy.Provider
+		}
+	}
+	return false, policy.Provider
+}
+
 func (s *NativeService) findBusySessions(ctx context.Context) ([]AccountBusySession, []NativeSession, error) {
+	busy, _, sessions, err := s.findBusySessionsWithImpact(ctx, "")
+	return busy, sessions, err
+}
+
+func (s *NativeService) findBusySessionsWithImpact(ctx context.Context, targetOAuthKey string) ([]AccountBusySession, []AccountBusySession, []NativeSession, error) {
 	sessions, err := s.kap.Sessions(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	cfg := s.cachedOfficialConfig(ctx, time.Now().UTC())
+	currentOAuthKey, _, _, _, _ := s.readManagedProviderConfig(ctx)
+	officialChecked := false
+	officialReachable := false
+	isOfficialReachable := func() bool {
+		if !officialChecked {
+			officialChecked = true
+			officialReachable = s.officialApprovalEntryReachable(ctx)
+		}
+		return officialReachable
+	}
+
 	busy := []AccountBusySession{}
+	impact := []AccountBusySession{}
 	for _, session := range sessions {
-		reasons := []string{}
+		activeReasons := []string{}
+		approvalReasons := []string{}
 		status := strings.ToLower(strings.TrimSpace(session.Status))
 		if session.MainTurnActive {
-			reasons = append(reasons, "正在运行回合")
+			activeReasons = append(activeReasons, "正在运行回合")
 		} else if status == "background" {
-			reasons = append(reasons, "有后台子代理正在运行")
+			activeReasons = append(activeReasons, "有后台子代理正在运行")
 		} else if session.Busy {
-			reasons = append(reasons, "正在运行回合")
+			activeReasons = append(activeReasons, "正在运行回合")
 		}
 		if session.PendingInteraction != "" && session.PendingInteraction != "none" {
-			reasons = append(reasons, "有待批准或待回答操作")
+			approvalReasons = append(approvalReasons, "有待批准或待回答操作")
 		}
 		if snap, ok := s.automationSnapshot(session.ID); ok && snap.approvals > 0 {
-			reasons = append(reasons, "有待批准操作")
+			approvalReasons = append(approvalReasons, "有待批准操作")
 		}
 		// Trust an explicit live "idle" activity from the official server over the
 		// offline wire.jsonl counter: after a client exit or restart, a lost
 		// background task may not have a task.terminated record on disk yet.
 		if status != "idle" && status != "background" && s.openBackground(ctx, session.ID) > 0 {
-			reasons = append(reasons, "有后台子代理尚未返回")
+			activeReasons = append(activeReasons, "有后台子代理尚未返回")
 		}
-		if len(reasons) > 0 {
-			busy = append(busy, AccountBusySession{
-				ID:     session.ID,
-				Title:  firstNonEmpty(session.Title, session.ID),
-				Reason: strings.Join(uniqueStrings(reasons), "、"),
+		if len(activeReasons) == 0 && len(approvalReasons) == 0 {
+			continue
+		}
+		affected, providerID := s.sessionDependsOnManagedSwitch(ctx, session, cfg, currentOAuthKey, targetOAuthKey)
+		if !affected {
+			continue
+		}
+		allReasons := append(append([]string{}, activeReasons...), approvalReasons...)
+		reasonText := strings.Join(uniqueStrings(allReasons), "、")
+		title := firstNonEmpty(session.Title, session.ID)
+		if len(activeReasons) > 0 || isOfficialReachable() {
+			entry := AccountBusySession{
+				ID:         session.ID,
+				Title:      title,
+				Reason:     reasonText,
+				Affected:   true,
+				ImpactOnly: false,
+				ProviderID: providerID,
+			}
+			busy = append(busy, entry)
+			impact = append(impact, entry)
+		} else {
+			// Stationary pending approval exclusively controlled via covered KimiCode+ path:
+			// downgrade from hard busy blocker into ImpactItems only (switch never approves tool).
+			impact = append(impact, AccountBusySession{
+				ID:         session.ID,
+				Title:      title,
+				Reason:     reasonText,
+				Affected:   true,
+				ImpactOnly: true,
+				ProviderID: providerID,
 			})
 		}
 	}
-	return busy, sessions, nil
+	return busy, impact, sessions, nil
 }
 
 func uniqueStrings(items []string) []string {
@@ -1281,7 +2689,7 @@ func (s *NativeService) accountsSwitchPreflight(ctx context.Context, input map[s
 
 	requiresLogin := row.Status == accountStatusReloginRequired
 	if unlocked && !requiresLogin {
-		rawSecret, getErr := vault.Get(ctx, accountVaultRef(row.ID))
+		rawSecret, getErr := s.getAccountSecretBytes(ctx, vault, row)
 		if getErr != nil {
 			requiresLogin = true
 		} else {
@@ -1290,14 +2698,14 @@ func (s *NativeService) accountsSwitchPreflight(ctx context.Context, input map[s
 				requiresLogin = true
 			} else if fields, parseErr := parseRawTokenFields(secret.RawCredential); parseErr != nil || tokenIsRevokedOrEmpty(fields) {
 				requiresLogin = true
-				s.markAccountStatus(ctx, row.ID, accountStatusReloginRequired, "令牌已失效，需要重新登录")
+				s.markAccountStatusIfVersion(ctx, row.ID, row.CredentialVersion, accountStatusReloginRequired, "令牌已失效，需要重新登录")
 				row.Status = accountStatusReloginRequired
 				row.StatusReason = "令牌已失效，需要重新登录"
 			}
 		}
 	}
 
-	busySessions, _, err := s.findBusySessions(ctx)
+	busySessions, impactItems, _, err := s.findBusySessionsWithImpact(ctx, row.OAuthKey)
 	if err != nil {
 		return AccountSwitchPreflight{}, err
 	}
@@ -1312,11 +2720,13 @@ func (s *NativeService) accountsSwitchPreflight(ctx context.Context, input map[s
 
 	activeModel := s.readActiveManagedModel(ctx, stringInput(input, "activeModel"))
 	modelMayDiffer := false
+	modelExplicitlyIncompatible := false
 	if activeModel != "" && isManagedKimiModel(activeModel) {
 		knownModels := parseStoredModelList(row.ModelsJSON)
 		if len(knownModels) > 0 {
 			if !modelListContains(knownModels, activeModel) {
 				modelMayDiffer = true
+				modelExplicitlyIncompatible = true
 				warnings = append(warnings, fmt.Sprintf("当前会话使用的模型（%s）不在目标账号已记录的可用模型列表中，切换前请确认。", activeModel))
 			}
 		} else {
@@ -1335,20 +2745,52 @@ func (s *NativeService) accountsSwitchPreflight(ctx context.Context, input map[s
 		}
 	}
 
+	var sourcePrincipal *PrincipalBinding
+	var bindingEpoch uint64
+	if s.db != nil {
+		if liveBinding, _, bErr := s.resolveLivePrincipalBinding(ctx); bErr == nil {
+			copied := liveBinding
+			sourcePrincipal = &copied
+			bindingEpoch = liveBinding.BindingEpoch
+		}
+	}
+
 	summary := s.accountRowToSummary(ctx, row, currentUserID)
-	canForceSwitch := unlocked && !requiresLogin && !summary.Current
+	canForceSwitch := unlocked && !requiresLogin && !summary.Current && !modelExplicitlyIncompatible
 	canSwitch := canForceSwitch && len(busySessions) == 0
+
+	var waitTarget *RelayWaitTarget
+	if rows, rowsErr := s.loadAccountRows(ctx); rowsErr == nil && len(rows) > 0 {
+		allAccounts := make([]AccountSummary, 0, len(rows))
+		rowsByID := make(map[string]accountRow, len(rows))
+		for _, r := range rows {
+			allAccounts = append(allAccounts, s.accountRowToSummary(ctx, r, currentUserID))
+			rowsByID[r.ID] = r
+		}
+		sel := s.selectRelayAccount(ctx, allAccounts, rowsByID, relaySelectionRequest{
+			RequiredModels: []string{activeModel},
+			Trigger:        "user_initiated",
+			Now:            time.Now().UTC(),
+		})
+		waitTarget = sel.WaitTarget
+	}
+
 	return AccountSwitchPreflight{
-		Target:         summary,
-		VaultUnlocked:  unlocked,
-		CanSwitch:      canSwitch,
-		CanForceSwitch: canForceSwitch,
-		RequiresLogin:  requiresLogin,
-		BusySessions:   busySessions,
-		Warnings:       warnings,
-		CLIRunning:     cliRunning,
-		ActiveModel:    activeModel,
-		ModelMayDiffer: modelMayDiffer,
+		Target:          summary,
+		VaultUnlocked:   unlocked,
+		CanSwitch:       canSwitch,
+		CanForceSwitch:  canForceSwitch,
+		RequiresLogin:   requiresLogin,
+		BusySessions:    busySessions,
+		ImpactItems:     impactItems,
+		SourcePrincipal: sourcePrincipal,
+		BindingEpoch:    bindingEpoch,
+		TargetQuota:     summary.Quota,
+		WaitTarget:      waitTarget,
+		Warnings:        warnings,
+		CLIRunning:      cliRunning,
+		ActiveModel:     activeModel,
+		ModelMayDiffer:  modelMayDiffer,
 	}, nil
 }
 
@@ -1375,6 +2817,29 @@ func (s *NativeService) currentHostPID() int {
 	}
 }
 
+type accountSwitchOptions struct {
+	TargetID                  string
+	WaitUntilIdle             bool
+	Force                     bool
+	ConfirmForce              bool
+	ExpectedPID               int
+	QueuedSeq                 uint64
+	ExpectedSourceUserID      string
+	ExpectedSourceWorkspaceID string
+	ExpectedTargetID          string
+	ExpectedTargetUserID      string
+	ExpectedTargetWorkspaceID string
+	ExpectedSessionID         string
+	ExpectedContextRevision   string
+	ExpectedTurnID            string
+	ExpectedBindingEpoch      uint64
+	ContinueTurnID            string
+	ActiveModel               string
+	AllowWallet               bool
+	HasExpectedSourceWS       bool
+	HasExpectedTargetWS       bool
+}
+
 func (s *NativeService) accountsSwitch(ctx context.Context, input map[string]any) (AccountSwitchResult, error) {
 	targetID := stringInput(input, "id")
 	if targetID == "" {
@@ -1382,14 +2847,59 @@ func (s *NativeService) accountsSwitch(ctx context.Context, input map[string]any
 	}
 	waitUntilIdle, _ := input["waitUntilIdle"].(bool)
 	force, _ := input["force"].(bool)
+	confirmForce, _ := input["confirmForce"].(bool)
 	expectedPID := intInput(input, "expectedPid", 0)
 	if expectedPID <= 0 {
 		expectedPID = s.currentHostPID()
 	}
-	return s.executeAccountSwitch(ctx, targetID, waitUntilIdle, force, expectedPID, 0)
+	expectedEpoch := intInput(input, "expectedBindingEpoch", 0)
+	if expectedEpoch < 0 {
+		expectedEpoch = 0
+	}
+	_, hasSourceWS := input["expectedSourceWorkspaceId"]
+	_, hasTargetWS := input["expectedTargetWorkspaceId"]
+	return s.executeAccountSwitchWithOptions(ctx, accountSwitchOptions{
+		TargetID:                  targetID,
+		WaitUntilIdle:             waitUntilIdle,
+		Force:                     force,
+		ConfirmForce:              confirmForce,
+		ExpectedPID:               expectedPID,
+		ExpectedSourceUserID:      stringInput(input, "expectedSourceUserId"),
+		ExpectedSourceWorkspaceID: stringInput(input, "expectedSourceWorkspaceId"),
+		ExpectedTargetID:          stringInput(input, "expectedTargetId"),
+		ExpectedTargetUserID:      stringInput(input, "expectedTargetUserId"),
+		ExpectedTargetWorkspaceID: stringInput(input, "expectedTargetWorkspaceId"),
+		ExpectedSessionID:         stringInput(input, "expectedSessionId"),
+		ExpectedContextRevision:   stringInput(input, "expectedContextRevision"),
+		ExpectedTurnID:            stringInput(input, "expectedTurnId"),
+		ExpectedBindingEpoch:      uint64(expectedEpoch),
+		ContinueTurnID:            stringInput(input, "continueTurnId"),
+		ActiveModel:               stringInput(input, "activeModel"),
+		AllowWallet:               boolInput(input, "allowWallet"),
+		HasExpectedSourceWS:       hasSourceWS,
+		HasExpectedTargetWS:       hasTargetWS,
+	})
 }
 
 func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID string, waitUntilIdle, force bool, expectedPID int, queuedSeq uint64) (AccountSwitchResult, error) {
+	return s.executeAccountSwitchWithOptions(ctx, accountSwitchOptions{
+		TargetID:      targetID,
+		WaitUntilIdle: waitUntilIdle,
+		Force:         force,
+		ConfirmForce:  force, // internal queued / programmatic legacy helper
+		ExpectedPID:   expectedPID,
+		QueuedSeq:     queuedSeq,
+	})
+}
+
+func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opts accountSwitchOptions) (AccountSwitchResult, error) {
+	targetID := opts.TargetID
+	waitUntilIdle := opts.WaitUntilIdle
+	force := opts.Force
+	confirmForce := opts.ConfirmForce
+	expectedPID := opts.ExpectedPID
+	queuedSeq := opts.QueuedSeq
+
 	s.switchMu.Lock()
 	defer s.switchMu.Unlock()
 
@@ -1408,6 +2918,10 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 		return AccountSwitchResult{}, errors.New("请先解锁加密凭据库后再切换账号")
 	}
 
+	if opts.ExpectedTargetID != "" && opts.ExpectedTargetID != targetID {
+		return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "目标账号已变化，请重新确认后再切换"}
+	}
+
 	targetRow, err := s.loadAccountRow(ctx, targetID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1415,12 +2929,22 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 		}
 		return AccountSwitchResult{}, err
 	}
+	if opts.ExpectedTargetUserID != "" && opts.ExpectedTargetUserID != targetRow.UserID {
+		return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "目标账号身份已变化，请重新确认后再切换"}
+	}
+	if opts.HasExpectedTargetWS {
+		targetSum := s.accountRowToSummary(ctx, targetRow, "")
+		targetWS := strings.TrimSpace(targetSum.WorkspaceID)
+		if opts.ExpectedTargetWorkspaceID != targetWS {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "目标账号工作区已变化，请重新确认后再切换"}
+		}
+	}
 	if targetRow.Status == accountStatusReloginRequired {
 		return AccountSwitchResult{}, &NativeError{Code: "ACCOUNT_RELOGIN_REQUIRED", Message: "目标账号的令牌已失效，请先重新登录"}
 	}
-	rawTargetSecret, err := vault.Get(ctx, accountVaultRef(targetRow.ID))
+	rawTargetSecret, err := s.getAccountSecretBytes(ctx, vault, targetRow)
 	if err != nil {
-		s.markAccountStatus(ctx, targetRow.ID, accountStatusReloginRequired, "未找到该账号的加密凭据，需要重新登录")
+		s.markAccountStatusIfVersion(ctx, targetRow.ID, targetRow.CredentialVersion, accountStatusReloginRequired, "未找到该账号的加密凭据，需要重新登录")
 		return AccountSwitchResult{}, &NativeError{Code: "ACCOUNT_RELOGIN_REQUIRED", Message: "未找到目标账号凭据，请先重新登录"}
 	}
 	var targetSecret storedKimiAccountSecret
@@ -1429,18 +2953,175 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 	}
 	targetFields, err := parseRawTokenFields(targetSecret.RawCredential)
 	if err != nil || tokenIsRevokedOrEmpty(targetFields) {
-		s.markAccountStatus(ctx, targetRow.ID, accountStatusReloginRequired, "目标账号令牌已失效，需要重新登录")
+		s.markAccountStatusIfVersion(ctx, targetRow.ID, targetRow.CredentialVersion, accountStatusReloginRequired, "目标账号令牌已失效，需要重新登录")
 		return AccountSwitchResult{}, &NativeError{Code: "ACCOUNT_RELOGIN_REQUIRED", Message: "目标账号令牌已失效，请先重新登录"}
 	}
 
-	// Step 1: Busy check across all sessions (running turn, background subagents, pending approvals).
-	busySessions, sessionsBefore, err := s.findBusySessions(ctx)
+	// Confirm-bound source identity & bindingEpoch checks (force NEVER bypasses commit guards).
+	var preSwitchBinding PrincipalBinding
+	if s.db != nil {
+		if scopeState, scopeOK, _ := s.loadBindingScopeState(ctx, s.configScopeID()); scopeOK {
+			preSwitchBinding = scopeState.Principal
+		}
+	}
+	if s.db != nil && (opts.ExpectedBindingEpoch > 0 || opts.ExpectedSourceUserID != "" || opts.HasExpectedSourceWS) {
+		liveBinding, _, bErr := s.resolveLivePrincipalBinding(ctx)
+		if bErr != nil {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "无法核实当前账号绑定状态，请重新确认"}
+		}
+		preSwitchBinding = liveBinding
+		if opts.ExpectedBindingEpoch > 0 && liveBinding.BindingEpoch != opts.ExpectedBindingEpoch {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "账号绑定周期已变化，请刷新后再试"}
+		}
+		if opts.ExpectedSourceUserID != "" && strings.TrimSpace(liveBinding.UserID) != opts.ExpectedSourceUserID {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "当前登录账号已变化，请重新确认后再切换"}
+		}
+		if opts.HasExpectedSourceWS && strings.TrimSpace(liveBinding.WorkspaceID) != opts.ExpectedSourceWorkspaceID {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "当前工作区已变化，请重新确认后再切换"}
+		}
+	}
+
+	// Model compatibility + context limit + session version + Goal + intent dedup guards (never bypassed by force).
+	checkModel := s.readActiveManagedModel(ctx, opts.ActiveModel)
+	if checkModel != "" && isManagedKimiModel(checkModel) {
+		if knownModels := parseStoredModelList(targetRow.ModelsJSON); len(knownModels) > 0 && !modelListContains(knownModels, checkModel) {
+			return AccountSwitchResult{}, errors.New("目标账号不支持当前会话所用的模型（" + checkModel + "）")
+		}
+	}
+
+	hasSessionGuard := opts.ExpectedSessionID != "" || opts.ExpectedContextRevision != "" || opts.ExpectedTurnID != "" || opts.ContinueTurnID != ""
+	var continueSessionModel string
+	var continueRevision string
+	if hasSessionGuard {
+		if opts.ExpectedSessionID == "" {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "缺少会话版本绑定标识，请刷新后再试"}
+		}
+		now := time.Now().UTC()
+		snap, exists, snapErr := s.refreshAutomationSnapshot(ctx, opts.ExpectedSessionID, now)
+		if snapErr != nil {
+			return AccountSwitchResult{}, snapErr
+		}
+		if !exists {
+			if _, viewErr := s.sessionView(ctx, opts.ExpectedSessionID); viewErr == nil {
+				snap, exists = s.automationSnapshot(opts.ExpectedSessionID)
+			}
+		}
+		if !exists || snap.session.Archived {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "目标会话不存在或已归档，请刷新后再试"}
+		}
+		if !snap.goalKnown {
+			if _, viewErr := s.sessionView(ctx, opts.ExpectedSessionID); viewErr == nil {
+				if refreshed, ok := s.automationSnapshot(opts.ExpectedSessionID); ok {
+					snap = refreshed
+				}
+			}
+		}
+		if goalAutomationBlocked(snap) {
+			if !snap.goalKnown {
+				return AccountSwitchResult{}, errors.New("Goal 状态不可用，无法确认硬预算，已拒绝切换与续跑")
+			}
+			return AccountSwitchResult{}, errors.New("Goal 已停止或达到硬预算，已拒绝切换与续跑")
+		}
+		continueRevision = contextRevision(snap)
+		if opts.ExpectedContextRevision != "" && continueRevision != opts.ExpectedContextRevision {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "会话上下文版本已变化，请刷新后再确认"}
+		}
+		s.mu.Lock()
+		var tailTurns []NativeTurn
+		if c, ok := s.cache[opts.ExpectedSessionID]; ok {
+			tailTurns = slices.Clone(c.turns)
+		}
+		s.mu.Unlock()
+		tailTurnID := ""
+		var tailTurn NativeTurn
+		if len(tailTurns) > 0 {
+			tailTurn = tailTurns[len(tailTurns)-1]
+			tailTurnID = strings.TrimSpace(tailTurn.TurnID)
+		}
+		if opts.ExpectedTurnID != "" && tailTurnID != opts.ExpectedTurnID {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "会话当前回合已变化，请刷新后再确认"}
+		}
+		if opts.ContinueTurnID != "" && opts.ExpectedTurnID != "" && opts.ContinueTurnID != opts.ExpectedTurnID {
+			return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "续跑回合与确认回合不一致，请刷新后再确认"}
+		}
+		if opts.ContinueTurnID != "" {
+			if tailTurnID != opts.ContinueTurnID || tailTurn.Error == nil || tailTurn.Error.StatusCode != http.StatusTooManyRequests {
+				return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "目标回合不再是失败的 429 业务回合，无法自动续跑"}
+			}
+			var uMsgID, uText string
+			for _, item := range tailTurn.Items {
+				if item.Type == "user" || item.Type == "user_message" {
+					uMsgID = strings.TrimSpace(item.ItemID)
+					uText = firstNonEmpty(strings.TrimSpace(item.Text), strings.TrimSpace(item.InputText))
+					break
+				}
+			}
+			if s.isKeepAliveProbeTurn(ctx, opts.ExpectedSessionID, tailTurnID, uMsgID, uText) {
+				return AccountSwitchResult{}, errors.New("保活探针触发的 429 禁止接力续跑")
+			}
+			var intentRev, intentState string
+			_ = s.db.QueryRowContext(ctx, `SELECT context_revision,state FROM automation_intents WHERE id=?`, recoveryIntentID("session", opts.ExpectedSessionID)).Scan(&intentRev, &intentState)
+			if intentRev == continueRevision && (intentState == "completed" || intentState == "pending" || intentState == "unknown") {
+				return AccountSwitchResult{}, &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: "该回合续跑请求已提交或已完成，已阻止重复续跑"}
+			}
+			// Quota/wallet check for relay continuation target (fail-closed even when cached QuotaJSON is empty).
+			targetSummary := s.accountRowToSummary(ctx, targetRow, "")
+			relayState := s.loadAccountRelayState(ctx)
+			feas := s.evaluateAccountFeasibility(ctx, targetSummary, targetRow, relayState, relaySelectionRequest{
+				RequiredModels: []string{snap.sessionModel},
+				AllowWallet:    opts.AllowWallet,
+				Trigger:        "quota_exhausted",
+				Now:            now,
+			})
+			if !feas.feasible && !feas.modelIncompatible && !feas.authRejected &&
+				(targetSummary.Quota == nil || targetSummary.Quota.Status != "ok" || s.quotaNeedRefresh(targetSummary.Quota, now)) {
+				if refreshed, refOK := s.refreshAccountQuotaForSwitch(ctx, targetRow, targetSecret, targetFields, now); refOK {
+					targetSummary.Quota = &refreshed
+					feas = s.evaluateAccountFeasibility(ctx, targetSummary, targetRow, relayState, relaySelectionRequest{
+						RequiredModels: []string{snap.sessionModel},
+						AllowWallet:    opts.AllowWallet,
+						Trigger:        "quota_exhausted",
+						Now:            now,
+					})
+				}
+			}
+			if !feas.feasible {
+				if feas.authRejected {
+					return AccountSwitchResult{}, &NativeError{Code: "ACCOUNT_RELOGIN_REQUIRED", Message: "目标账号令牌已失效，请重新登录"}
+				}
+				if feas.walletBlocked {
+					return AccountSwitchResult{}, &NativeError{Code: "WALLET_UNAUTHORIZED", Status: http.StatusForbidden, Message: "目标账号钱包设置不允许自动继续，请先确认"}
+				}
+				if feas.modelIncompatible {
+					return AccountSwitchResult{}, errors.New("目标账号不支持该会话使用的模型（" + snap.sessionModel + "）")
+				}
+				return AccountSwitchResult{}, &NativeError{Code: "QUOTA_UNKNOWN", Status: http.StatusConflict, Message: "目标账号当前额度未知或不足，无法接力继续"}
+			}
+		}
+		continueSessionModel = snap.sessionModel
+		if continueSessionModel != "" && isManagedKimiModel(continueSessionModel) {
+			if knownModels := parseStoredModelList(targetRow.ModelsJSON); len(knownModels) > 0 && !modelListContains(knownModels, continueSessionModel) {
+				return AccountSwitchResult{}, errors.New("目标账号不支持该会话使用的模型（" + continueSessionModel + "）")
+			}
+		}
+	}
+
+	// Step 1: Busy check across affected sessions (running turn, background subagents, official-reachable approvals).
+	targetOAuthPreview := firstNonEmpty(targetSecret.OAuthKey, targetRow.OAuthKey, defaultManagedOAuthKey)
+	busySessions, _, sessionsBefore, err := s.findBusySessionsWithImpact(ctx, targetOAuthPreview)
 	if err != nil {
 		return AccountSwitchResult{}, fmt.Errorf("切换前检查会话状态失败：%w", err)
 	}
 	forcedWhileBusy := false
 	if len(busySessions) > 0 {
 		if force {
+			if !confirmForce {
+				return AccountSwitchResult{}, &NativeError{
+					Code:    "CONFIRMATION_STALE",
+					Status:  http.StatusConflict,
+					Message: "存在运行中或需确认的会话，强制切换必须经二次确认（confirmForce=true）",
+				}
+			}
 			forcedWhileBusy = true
 		} else {
 			names := make([]string, 0, len(busySessions))
@@ -1547,22 +3228,46 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 	targetCredentialWritten := false
 	configPatchAttempted := false
 	var previousProvider map[string]any
+	targetExpectedOAuthHost := firstNonEmpty(targetSecret.OAuthHost, targetRow.OAuthHost)
+	targetExpectedBaseURL := firstNonEmpty(targetSecret.BaseURL, targetRow.BaseURL, defaultManagedBaseURL)
+	skipInitialTargetWrite := false
 	rollback := func(cause error) (AccountSwitchResult, error) {
 		var credentialErr, recordErr, configErr error
-		if targetCredentialWritten {
-			if hadTargetCredential {
-				credentialErr = writeFileAtomic0600(targetCredPath, targetBackupBytes)
-			} else if err := os.Remove(targetCredPath); !errors.Is(err, os.ErrNotExist) {
-				credentialErr = err
-			}
-			if credentialErr != nil {
-				credentialErr = fmt.Errorf("恢复凭据文件失败：%w", credentialErr)
-			}
-		}
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer rbCancel()
+		bRefreshed := false
+		if targetCredentialWritten || (keysDiffer && skipInitialTargetWrite) {
+			if refreshedBytes, readErr := os.ReadFile(targetCredPath); readErr == nil &&
+				!bytes.Equal(bytes.TrimSpace(refreshedBytes), bytes.TrimSpace(targetSecret.RawCredential)) &&
+				(targetCredentialWritten || !bytes.Equal(bytes.TrimSpace(refreshedBytes), bytes.TrimSpace(targetBackupBytes))) {
+				if f, parseErr := parseRawTokenFields(refreshedBytes); parseErr == nil && !tokenIsRevokedOrEmpty(f) {
+					bRefreshed = true
+					bProfile := &AccountProfile{
+						UserID:   targetRow.UserID,
+						Nickname: targetRow.Nickname,
+						Avatar:   targetRow.Avatar,
+						Plan:     targetRow.Plan,
+						Region:   targetRow.Region,
+					}
+					if _, upsertErr := s.upsertAccountWithSecret(rbCtx, bProfile, refreshedBytes, targetOAuthKey, targetExpectedOAuthHost, targetExpectedBaseURL, targetRow.Label); upsertErr != nil {
+						recordErr = errors.Join(recordErr, fmt.Errorf("保留目标账号刷新令牌失败：%w", upsertErr))
+					}
+				}
+			}
+			// Never overwrite targetCredPath with stale targetBackupBytes when keys differ and B's token was refreshed.
+			if targetCredentialWritten && !(bRefreshed && keysDiffer) {
+				if hadTargetCredential {
+					credentialErr = writeFileAtomic0600(targetCredPath, targetBackupBytes)
+				} else if err := os.Remove(targetCredPath); !errors.Is(err, os.ErrNotExist) {
+					credentialErr = err
+				}
+				if credentialErr != nil {
+					credentialErr = fmt.Errorf("恢复凭据文件失败：%w", credentialErr)
+				}
+			}
+		}
 		if err := s.restoreAccountRecord(rbCtx, currentRecordSnapshot); err != nil {
-			recordErr = fmt.Errorf("恢复当前账号凭据库记录失败：%w", err)
+			recordErr = errors.Join(recordErr, fmt.Errorf("恢复当前账号凭据库记录失败：%w", err))
 		}
 		if autoSavedCurrentID != "" {
 			if err := s.deleteAccountRecord(rbCtx, autoSavedCurrentID); err != nil {
@@ -1570,13 +3275,52 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 			}
 		}
 		if configPatchAttempted {
+			s.configSaveMu.Lock()
 			var restoreProvider any
 			if previousProvider != nil {
-				restoreProvider = previousProvider
+				latestProvider, existsNow, readCfgErr := s.readManagedProviderObject(rbCtx)
+				if readCfgErr == nil && existsNow && latestProvider != nil {
+					patched := make(map[string]any, len(latestProvider))
+					for k, v := range latestProvider {
+						patched[k] = v
+					}
+					if prevBase, ok := previousProvider["baseUrl"]; ok {
+						patched["baseUrl"] = prevBase
+					} else if prevBase, ok := previousProvider["base_url"]; ok {
+						patched["baseUrl"] = prevBase
+					}
+					delete(patched, "base_url")
+					oauthMap := map[string]any{}
+					if curOAuth, ok := latestProvider["oauth"].(map[string]any); ok {
+						for k, v := range curOAuth {
+							oauthMap[k] = v
+						}
+					}
+					if prevOAuth, ok := previousProvider["oauth"].(map[string]any); ok {
+						if k, ok := prevOAuth["key"]; ok {
+							oauthMap["key"] = k
+						}
+						if h, ok := prevOAuth["oauthHost"]; ok {
+							oauthMap["oauthHost"] = h
+						} else if h, ok := prevOAuth["oauth_host"]; ok {
+							oauthMap["oauthHost"] = h
+						} else {
+							delete(oauthMap, "oauthHost")
+						}
+					}
+					delete(oauthMap, "host")
+					delete(oauthMap, "oauth_host")
+					patched["oauth"] = oauthMap
+					restoreProvider = patched
+				} else {
+					restoreProvider = previousProvider
+				}
 			}
 			_, configErr = s.kap.Request(rbCtx, http.MethodPost, "/config", map[string]any{
 				"providers": map[string]any{defaultManagedProviderID: restoreProvider},
 			})
+			s.invalidateOfficialConfigCache()
+			s.configSaveMu.Unlock()
 			if configErr != nil {
 				configErr = fmt.Errorf("恢复官方供应商配置失败：%w", configErr)
 			}
@@ -1623,9 +3367,21 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 		}
 	}
 
-	targetCredentialWritten = true
-	if err := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential); err != nil {
-		return rollback(fmt.Errorf("写入目标账号凭据失败：%w", err))
+	// For independent oauth_key (keysDiffer), if targetCredPath already holds
+	// non-revoked tokens on disk, move the /config pointer first WITHOUT overwriting
+	// targetCredPath; only overwrite from vault if /oauth/userinfo rejects or mismatches.
+	if keysDiffer && hadTargetCredential {
+		if diskFields, parseErr := parseRawTokenFields(targetBackupBytes); parseErr == nil && !tokenIsRevokedOrEmpty(diskFields) {
+			if diskFields.ExpiresAt == 0 || time.Now().Unix() < diskFields.ExpiresAt-60 {
+				skipInitialTargetWrite = true
+			}
+		}
+	}
+	if !skipInitialTargetWrite {
+		targetCredentialWritten = true
+		if err := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential); err != nil {
+			return rollback(fmt.Errorf("写入目标账号凭据失败：%w", err))
+		}
 	}
 
 	// If managed:kimi-code provider was absent (signed-out state), provision it so /auth and /oauth/userinfo recognize the credential.
@@ -1633,18 +3389,28 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 	// target file; otherwise the client would keep reading the outgoing account.
 	switch {
 	case !providerExists:
+		s.configSaveMu.Lock()
+		_, _, _, existsNow, recheckErr := s.readManagedProviderConfig(ctx)
+		if recheckErr != nil {
+			s.configSaveMu.Unlock()
+			return rollback(fmt.Errorf("写入前复核官方供应商配置失败：%w", recheckErr))
+		}
+		if existsNow {
+			s.configSaveMu.Unlock()
+			return rollback(&NativeError{Code: "CONFIG_CONFLICT", Status: http.StatusConflict, Message: "切换期间官方供应商配置已被其他操作创建，已中止切换"})
+		}
 		oauthObj := map[string]any{
 			"storage": "file",
 			"key":     "oauth/" + sanitizeOAuthKey(targetOAuthKey),
 		}
-		if h := firstNonEmpty(targetSecret.OAuthHost, targetRow.OAuthHost); h != "" {
-			oauthObj["oauthHost"] = h
+		if targetExpectedOAuthHost != "" {
+			oauthObj["oauthHost"] = targetExpectedOAuthHost
 		}
 		patch := map[string]any{
 			"providers": map[string]any{
 				defaultManagedProviderID: map[string]any{
 					"type":    "kimi",
-					"baseUrl": firstNonEmpty(targetSecret.BaseURL, targetRow.BaseURL, defaultManagedBaseURL),
+					"baseUrl": targetExpectedBaseURL,
 					"apiKey":  "",
 					"oauth":   oauthObj,
 				},
@@ -1652,15 +3418,35 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 		}
 		// An error response can arrive after the configuration change was applied.
 		configPatchAttempted = true
-		if _, err := s.kap.Request(ctx, http.MethodPost, "/config", patch); err != nil {
-			return rollback(fmt.Errorf("补回官方账号供应商配置失败：%w", err))
+		_, patchErr := s.kap.Request(ctx, http.MethodPost, "/config", patch)
+		s.invalidateOfficialConfigCache()
+		if patchErr != nil {
+			s.configSaveMu.Unlock()
+			return rollback(fmt.Errorf("补回官方账号供应商配置失败：%w", patchErr))
+		}
+		rbKey, rbHost, rbBase, rbExists, rbErr := s.readManagedProviderConfig(ctx)
+		s.configSaveMu.Unlock()
+		if rbErr != nil || !rbExists || rbKey != sanitizeOAuthKey(targetOAuthKey) || rbHost != targetExpectedOAuthHost || normalizeBindingBaseURL(rbBase) != normalizeBindingBaseURL(targetExpectedBaseURL) {
+			return rollback(errors.New("官方供应商配置回读校验未通过"))
 		}
 	case keysDiffer:
+		s.configSaveMu.Lock()
+		curKey, curHost, curBase, curExists, recheckErr := s.readManagedProviderConfig(ctx)
+		if recheckErr != nil {
+			s.configSaveMu.Unlock()
+			return rollback(fmt.Errorf("读取官方供应商配置失败：%w", recheckErr))
+		}
+		if !curExists || curKey != currentOAuthKey || curHost != currentOAuthHost || normalizeBindingBaseURL(curBase) != normalizeBindingBaseURL(currentBaseURL) {
+			s.configSaveMu.Unlock()
+			return rollback(&NativeError{Code: "CONFIG_CONFLICT", Status: http.StatusConflict, Message: "切换期间官方供应商配置被外部修改，已中止切换"})
+		}
 		currentProvider, ok, err := s.readManagedProviderObject(ctx)
 		if err != nil {
+			s.configSaveMu.Unlock()
 			return rollback(fmt.Errorf("读取官方供应商配置失败：%w", err))
 		}
 		if !ok {
+			s.configSaveMu.Unlock()
 			return rollback(errors.New("切换期间官方供应商配置发生变化"))
 		}
 		previousProvider = currentProvider
@@ -1674,7 +3460,7 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 				oauthObj[key] = value
 			}
 		}
-		updatedProvider["baseUrl"] = firstNonEmpty(targetSecret.BaseURL, targetRow.BaseURL, defaultManagedBaseURL)
+		updatedProvider["baseUrl"] = targetExpectedBaseURL
 		delete(updatedProvider, "base_url")
 		oauthObj["key"] = "oauth/" + sanitizeOAuthKey(targetOAuthKey)
 		if _, ok := oauthObj["storage"]; !ok {
@@ -1682,27 +3468,44 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 		}
 		delete(oauthObj, "host")
 		delete(oauthObj, "oauth_host")
-		if h := firstNonEmpty(targetSecret.OAuthHost, targetRow.OAuthHost); h != "" {
-			oauthObj["oauthHost"] = h
+		if targetExpectedOAuthHost != "" {
+			oauthObj["oauthHost"] = targetExpectedOAuthHost
 		} else {
 			delete(oauthObj, "oauthHost")
 		}
 		updatedProvider["oauth"] = oauthObj
 		// An error response can arrive after the configuration change was applied.
 		configPatchAttempted = true
-		if _, err := s.kap.Request(ctx, http.MethodPost, "/config", map[string]any{
+		_, patchErr := s.kap.Request(ctx, http.MethodPost, "/config", map[string]any{
 			"providers": map[string]any{defaultManagedProviderID: updatedProvider},
-		}); err != nil {
-			return rollback(fmt.Errorf("同步官方账号凭据路径失败：%w", err))
+		})
+		s.invalidateOfficialConfigCache()
+		if patchErr != nil {
+			s.configSaveMu.Unlock()
+			return rollback(fmt.Errorf("同步官方账号凭据路径失败：%w", patchErr))
+		}
+		rbKey, rbHost, rbBase, rbExists, rbErr := s.readManagedProviderConfig(ctx)
+		s.configSaveMu.Unlock()
+		if rbErr != nil || !rbExists || rbKey != sanitizeOAuthKey(targetOAuthKey) || rbHost != targetExpectedOAuthHost || normalizeBindingBaseURL(rbBase) != normalizeBindingBaseURL(targetExpectedBaseURL) {
+			return rollback(errors.New("官方供应商配置回读校验未通过"))
 		}
 	}
 
 	// Step 5: Verify /oauth/userinfo matches target, models readable, host PID unchanged, sessions intact.
 	verifiedProfile, verifyStatus, verifyMsg := s.readOfficialUserInfo(ctx)
+	if skipInitialTargetWrite && (verifiedProfile == nil || verifiedProfile.UserID != targetRow.UserID) {
+		// Existing disk file on targetOAuthKey did not hold valid credentials for targetRow.UserID
+		// (e.g., stale file belonging to another user or revoked token). Materialize vault secret now.
+		targetCredentialWritten = true
+		if err := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential); err != nil {
+			return rollback(fmt.Errorf("写入目标账号凭据失败：%w", err))
+		}
+		verifiedProfile, verifyStatus, verifyMsg = s.readOfficialUserInfo(ctx)
+	}
 	if verifiedProfile == nil {
 		if verifyStatus == http.StatusUnauthorized || verifyStatus == http.StatusForbidden {
 			result, err := rollback(&NativeError{Code: "ACCOUNT_RELOGIN_REQUIRED", Message: "目标账号令牌已失效，请重新登录目标账号"})
-			s.markAccountStatus(ctx, targetRow.ID, accountStatusReloginRequired, "目标账号令牌已被官方拒绝，需要重新登录")
+			s.markAccountStatusIfVersion(ctx, targetRow.ID, targetRow.CredentialVersion, accountStatusReloginRequired, "目标账号令牌已被官方拒绝，需要重新登录")
 			return result, err
 		}
 		return rollback(fmt.Errorf("切换后身份校验失败（%s）", firstNonEmpty(verifyMsg, "无法读取用户信息")))
@@ -1717,7 +3520,7 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 	if err != nil {
 		return rollback(fmt.Errorf("切换后读取会话列表失败：%w", err))
 	}
-	if !sessionsPreserved(sessionsBefore, sessionsAfter) {
+	if !sessionsPreservedWithRemoved(sessionsBefore, sessionsAfter, s.explicitlyRemovedSessionsSnapshot(time.Now().UTC())) {
 		return rollback(errors.New("切换后会话列表数量或条目发生异常变化"))
 	}
 	afterPID := expectedPID
@@ -1747,19 +3550,82 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 	if err != nil {
 		updatedRow = targetRow
 	}
+	if s.quota != nil {
+		s.quota.invalidateCodeUsage("account_switched")
+	}
+	s.invalidateOfficialConfigCache()
+
+	newBinding, _ := s.bumpBindingEpoch(ctx, PrincipalBinding{
+		UserID:            verifiedProfile.UserID,
+		WorkspaceID:       verifiedProfile.WorkspaceID,
+		ProviderID:        defaultManagedProviderID,
+		BaseURL:           normalizeBindingBaseURL(targetExpectedBaseURL),
+		ConfigScopeID:     s.configScopeID(),
+		CredentialVersion: updatedRow.CredentialVersion,
+	})
+	nowSwitch := time.Now().UTC()
+	if s.db != nil {
+		nowText := storage.SortableTime(nowSwitch)
+		// Clear warm anchors and active leases on account switch so B's cache is never
+		// falsely treated as warm from A's prior activity.
+		_, _ = s.db.ExecContext(ctx, `UPDATE session_keepalive_state SET lease_id='', anchor_at='', anchor_source='', last_request_at='', stopped_reason=CASE WHEN lease_id <> '' THEN 'account_switched' ELSE stopped_reason END, stopped_detail=CASE WHEN lease_id <> '' THEN '已切换账号，原保活租约已失效' ELSE stopped_detail END, updated_at=? WHERE lease_id <> '' OR anchor_at <> '' OR last_request_at <> ''`, nowText)
+		s.bus.Publish("keepalive", map[string]any{"type": "keepalive.reset", "reason": "account_switched"})
+		s.bus.Publish("automation", map[string]any{"type": "keepalive.reset", "reason": "account_switched"})
+		busySet := map[string]bool{}
+		for _, bs := range busySessions {
+			busySet[bs.ID] = true
+		}
+		s.markCrossBoundaryUncertainReceipts(ctx, preSwitchBinding, newBinding, busySet, nowSwitch)
+	}
+	_ = s.lockRelayAccount(ctx, updatedRow.ID, "switched", nowSwitch)
 	summary := s.accountRowToSummary(ctx, updatedRow, verifiedProfile.UserID)
 	var backupCleanupWarning string
 	if err := removeBackup(); err != nil {
 		backupCleanupWarning = err.Error()
 		warnings = append(warnings, backupCleanupWarning)
 	}
-	if s.detectRunningKimiCLI(ctx) {
+	if s.detectRunningKimiCLIWithOptions(ctx, true) {
 		warnings = append(warnings, "检测到本机有正在运行的 kimi 命令行进程，已同步切到新账号。")
 	}
+
+	// Resume automation pause now that config/credential commit and epoch bump are complete
+	// (we still hold switchMu so no concurrent switch can interleave with continueSessionLocked).
+	resumeAutomation()
+
+	var continued bool
+	var continueResult any
+	var continueErrText string
+	if opts.ContinueTurnID != "" && opts.ExpectedSessionID != "" {
+		contRes, contErr := s.continueSessionLocked(ctx, map[string]any{
+			"id":                      opts.ExpectedSessionID,
+			"expectedAccountId":       summary.ID,
+			"expectedAccountUserId":   summary.UserID,
+			"expectedContextRevision": continueRevision,
+			"expectedTurnId":          opts.ContinueTurnID,
+			"expectedBindingEpoch":    int(newBinding.BindingEpoch),
+		})
+		if contErr != nil {
+			continueErrText = contErr.Error()
+			warnings = append(warnings, "切号已生效，但自动续跑未完成："+continueErrText)
+		} else {
+			continueResult = contRes
+			if m, ok := contRes.(map[string]any); ok {
+				if adv, hasAdv := m["alreadyAdvanced"].(bool); hasAdv && adv {
+					continued = false
+				} else {
+					continued = true
+				}
+			} else {
+				continued = true
+			}
+		}
+	}
+
 	s.bus.Publish("accounts", map[string]any{
 		"type":                 "account.switched",
 		"accountId":            summary.ID,
 		"userId":               summary.UserID,
+		"bindingEpoch":         newBinding.BindingEpoch,
 		"refreshAuth":          true,
 		"backupCleanupWarning": backupCleanupWarning,
 	})
@@ -1771,19 +3637,73 @@ func (s *NativeService) executeAccountSwitch(ctx context.Context, targetID strin
 		Warnings:             warnings,
 		BackupCleanupWarning: backupCleanupWarning,
 		RefreshAuth:          true,
+		BindingEpoch:         newBinding.BindingEpoch,
+		Continued:            continued,
+		ContinueResult:       continueResult,
+		ContinueError:        continueErrText,
 	}, nil
 }
 
-func sessionsPreserved(before, after []NativeSession) bool {
-	if len(after) < len(before) {
-		return false
+func (s *NativeService) markCrossBoundaryUncertainReceipts(ctx context.Context, oldBinding, newBinding PrincipalBinding, busySessionIDs map[string]bool, now time.Time) {
+	if s == nil || s.db == nil {
+		return
 	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,session_id,state,result,guard_json FROM automation_intents WHERE state IN ('pending','acknowledged','sent','unknown','unconfirmed')`)
+	if err != nil {
+		return
+	}
+	type pendingRow struct {
+		id, sessionID, state, resultRaw, guardRaw string
+	}
+	var list []pendingRow
+	for rows.Next() {
+		var item pendingRow
+		if rows.Scan(&item.id, &item.sessionID, &item.state, &item.resultRaw, &item.guardRaw) == nil {
+			list = append(list, item)
+		}
+	}
+	rows.Close()
+	nowText := storage.SortableTime(now.UTC())
+	for _, item := range list {
+		var guard automationIntentGuard
+		hasGuard := strings.TrimSpace(item.guardRaw) != "" && json.Unmarshal([]byte(item.guardRaw), &guard) == nil
+		spansBoundary := busySessionIDs[item.sessionID] || !hasGuard || guard.Principal.BindingEpoch < newBinding.BindingEpoch || guard.Principal.UserID != newBinding.UserID
+		if !spansBoundary {
+			continue
+		}
+		merged := mergeAutomationReceipt(item.resultRaw, automationIntentReceipt{
+			AttributionCertainty: "uncertain_cross_switch",
+			Anomaly:              true,
+			AnomalyReason:        "uncertain_cross_switch",
+			UpdatedAt:            nowText,
+		})
+		_, _ = s.db.ExecContext(ctx, `UPDATE automation_intents SET result=?, updated_at=? WHERE id=?`, merged, nowText, item.id)
+	}
+	if oldBinding.UserID != "" || newBinding.UserID != "" {
+		payload, _ := json.Marshal(map[string]any{
+			"switchedAt":    nowText,
+			"fromUserId":    oldBinding.UserID,
+			"toUserId":      newBinding.UserID,
+			"bindingEpoch":  newBinding.BindingEpoch,
+		})
+		_, _ = s.db.ExecContext(ctx, `INSERT INTO native_state(key,data) VALUES('last_account_switch',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data`, string(payload))
+	}
+}
+
+func sessionsPreserved(before, after []NativeSession) bool {
+	return sessionsPreservedWithRemoved(before, after, nil)
+}
+
+func sessionsPreservedWithRemoved(before, after []NativeSession, explicitlyRemoved map[string]bool) bool {
 	present := make(map[string]bool, len(after))
 	for _, item := range after {
 		present[item.ID] = true
 	}
 	for _, item := range before {
 		if !present[item.ID] {
+			if explicitlyRemoved[item.ID] || item.Archived {
+				continue
+			}
 			return false
 		}
 	}
@@ -1950,6 +3870,68 @@ func (s *NativeService) cancelPendingSwitchIfTarget(targetID string) {
 		s.pendingSwitch.cancel()
 		s.pendingSwitch = nil
 	}
+}
+
+func (s *NativeService) quotaNeedRefresh(summary *AccountQuotaSummary, now time.Time) bool {
+	if summary == nil || summary.Status != "ok" {
+		return true
+	}
+	checked, ok := parseAccountQuotaTimestamp(summary.CheckedAt)
+	if !ok || now.Sub(checked) > quotaFreshnessTTL {
+		return true
+	}
+	for _, win := range summary.Windows {
+		if win.Status == QuotaWindowNotApplicable {
+			continue
+		}
+		if win.Status != QuotaWindowKnown {
+			return true
+		}
+		if win.ResetAt != nil && strings.TrimSpace(*win.ResetAt) != "" {
+			if reset, ok := parseQuotaResetTime(*win.ResetAt); !ok || !now.Before(reset) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *NativeService) refreshAccountQuotaForSwitch(ctx context.Context, row accountRow, secret storedKimiAccountSecret, fields rawOAuthTokenFields, now time.Time) (AccountQuotaSummary, bool) {
+	if tokenIsRevokedOrEmpty(fields) || (fields.ExpiresAt > 0 && now.Unix() >= fields.ExpiresAt-60) {
+		return AccountQuotaSummary{}, false
+	}
+	base := firstNonEmpty(secret.BaseURL, row.BaseURL, defaultManagedBaseURL)
+	endpoint := strings.TrimSpace(s.codeUsageEndpointOverride)
+	if endpoint == "" {
+		endpoint = strings.TrimRight(base, "/") + "/usages"
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	if s.quota != nil && s.quota.httpClient != nil {
+		client = s.quota.httpClient
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	payload, code, _ := quota.FetchCodeUsageWithToken(reqCtx, client, endpoint, fields.AccessToken)
+	nowStr := storage.SortableTime(now)
+	if code == "auth_rejected" {
+		s.markAccountStatusIfVersion(ctx, row.ID, row.CredentialVersion, accountStatusReloginRequired, "上游拒绝了该账号令牌，需要重新登录")
+		summary := AccountQuotaSummary{Status: "auth_rejected", SevenDayApplicability: QuotaWindowUnknown, CheckedAt: nowStr, Error: "需要重新登录"}
+		s.saveAccountQuotaIfVersion(ctx, row.ID, row.CredentialVersion, summary)
+		return summary, false
+	}
+	if code != "" {
+		return AccountQuotaSummary{}, false
+	}
+	principal := &PrincipalBinding{
+		UserID:            row.UserID,
+		ProviderID:        defaultManagedProviderID,
+		BaseURL:           normalizeBindingBaseURL(base),
+		ConfigScopeID:     s.configScopeID(),
+		CredentialVersion: row.CredentialVersion,
+	}
+	summary := buildAccountQuotaSummaryFromCodePayload(payload, principal, nowStr)
+	s.saveAccountQuotaIfVersion(ctx, row.ID, row.CredentialVersion, summary)
+	return summary, summary.Status == "ok"
 }
 
 func (s *NativeService) accountsCancelPending() map[string]any {

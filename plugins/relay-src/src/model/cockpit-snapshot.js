@@ -62,6 +62,8 @@ export function buildRelayStatusSnapshot(run, nowMs = Date.now()) {
     );
   } else if (status === "awaiting_interaction") {
     summary = truncateText(`第 ${idx + 1}/${stages.length} 棒「${stageName}」正在等待审批或回复`, 200);
+  } else if (stageStatus === "awaiting_recovery") {
+    summary = truncateText(`第 ${idx + 1}/${stages.length} 棒「${stageName}」遇到 429 限流，等待额度恢复或切号续跑`, 200);
   } else {
     summary = truncateText(`正在执行第 ${idx + 1}/${stages.length} 棒「${stageName}」`, 200);
   }

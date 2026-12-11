@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.cache-guard",
   "name": "缓存保活与续跑",
-  "version": "1.0.3",
-  "minCoreVersion": "0.2.15",
+  "version": "1.0.4",
+  "minCoreVersion": "0.2.25",
   "apiVersion": 2,
-  "description": "定时保住对话缓存帮你省额度，遇到限流暂停时等额度恢复自动续跑。",
+  "description": "按需开启有时限的对话缓存保活并控制消费边界，遇到限流暂停时等额度恢复自动续跑。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],

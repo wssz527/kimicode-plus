@@ -74,6 +74,14 @@ func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 		{"kimicode-plus.tweaks", "2.0.0", "480ba457d474dcbf429feddfc2f091420f69b21f778a29d805734a7763ccb3ac"},
 		{"kimicode-plus.tweaks", "2.0.2", "1fe33e5d5c5a34ce1ed72a1561ecdcad9cbc139bab667b3d9f2bf791234033c8"},
 		{"kimicode-plus.worktree", "1.0.1", "688cb95221d8f466aa61a0ac34a642b2e36ecec0e047c0e1bfcd524bdfd15d73"},
+		{"kimicode-plus.accounts", "1.1.2", "8a05626d621a01960011a99647ed6fedc6d56896d335eea16683c4e1fa91ece9"},
+		{"kimicode-plus.cache-guard", "1.0.3", "f61179f84e5ce0f4df692552b2ff6fae764ee9ed7ef130a43d76f1733187d64a"},
+		{"kimicode-plus.cockpit", "1.0.7", "cf86bc3047fec956cd0c8355acae4c732219944adcd1bedc0fe604928c3a9dee"},
+		{"kimicode-plus.monitor", "1.1.8", "2be6f07ea12556ac48856b1023aa2ddf3744d905727ae3224c3fc860faa06ebc"},
+		{"kimicode-plus.notifier", "1.1.3", "d20a6102b14b0228ce584dedcdb25a22bc6b446a697a5b4ba65052e5bc53cf50"},
+		{"kimicode-plus.pass", "1.0.3", "82538c8b3f7edc54b0c474e64a2de2bb2921dfb4217d704a31bb5ebcad3a8899"},
+		{"kimicode-plus.planner", "1.0.12", "137e5a893a2b5fadc747d26350bc97b0eae302d71e3ff754c85c99717d5005cf"},
+		{"kimicode-plus.relay", "1.0.4", "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1"},
 	} {
 		if got := sets[tt.id][tt.version]; !slices.Contains(got, tt.digest) {
 			t.Errorf("%s %s trusted digests = %v, missing %s", tt.id, tt.version, got, tt.digest)

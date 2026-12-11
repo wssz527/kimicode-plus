@@ -396,7 +396,7 @@ func TestWindowsBridgeRateLimitAndAllowlist(t *testing.T) {
 	if rec := rpc("schedule.runNow", nil); !strings.Contains(rec.Body.String(), "BRIDGE_ACTION_DENIED") {
 		t.Fatalf("unknown action = %d %s", rec.Code, rec.Body)
 	}
-	for _, action := range []string{"providers.updateModel", "providers.updateModels", "providers.modelSuggestion", "providers.saveOfficialForm"} {
+	for _, action := range []string{"sessions.compact", "providers.updateModel", "providers.updateModels", "providers.modelSuggestion", "providers.saveOfficialForm"} {
 		if !allowedWindowsBridgeAction(action) {
 			t.Fatalf("expected %s in Windows bridge allowlist", action)
 		}

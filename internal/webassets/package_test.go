@@ -79,6 +79,9 @@ func TestHostUIReleaseVersionGateMatrix(t *testing.T) {
 		{"0.2.24-rc.1", "0.2.23", true},
 		{"0.2.24", "0.2.23", true},
 		{"0.2.24", "0.2.19", true},
+		{"0.2.25", "0.2.25", false},
+		{"0.2.26-rc.1", "0.2.25", true},
+		{"0.2.26", "0.2.25", true},
 		{"invalid", "0.2.23", false},
 	} {
 		if got := hostUIReleaseVersionAllowed(tc.version, tc.embedded); got != tc.want {

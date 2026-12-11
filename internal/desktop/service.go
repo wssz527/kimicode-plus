@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -50,6 +51,9 @@ type cachedSession struct {
 	turns                   []NativeTurn
 	turnsKnown              bool
 	turnsRevision           uint64
+	turnOrigins             map[string]*NativeTurnOrigin
+	turnOriginsRevision     uint64
+	turnOriginsVersion      int64
 	interactions            map[string]NativeInteraction
 	tasks                   map[string]NativeTask
 	tasksKnown              map[string]bool
@@ -85,11 +89,17 @@ type NativeService struct {
 	nextSessionViewSeq    uint64
 	sessionViewSeq        map[string]uint64
 	sessionReads          map[string]int
+	archivedSessions       map[string]time.Time
 	releasedInteractions  map[string]map[string]NativeInteraction
 	removedTurns          map[string]map[string]bool
 	configSaveMu          sync.Mutex
 	automationMu          sync.Mutex
 	compactionMu          sync.Mutex
+	commitGateMu          sync.Mutex
+	automationPausedForSwitch bool
+	automationCommitWG    sync.WaitGroup
+	accountConsumeMu      sync.Mutex
+	inFlightAccountConsume map[string]bool
 	automationWake        chan struct{}
 	featureMu             sync.Mutex
 	cacheMu               sync.Mutex
@@ -159,14 +169,20 @@ type NativeService struct {
 	vault                *credentials.Vault
 	accountVault         *credentials.KimiAccountVault
 	accountMu            sync.Mutex
-	switchMu             sync.Mutex
+	switchMu             sync.RWMutex
 	switchSeq            uint64
 	switchPauseCount     int
 	pendingSwitch        *pendingSwitchState
 	addFlow              *AccountAddFlow
 	writeAccountFileHook func(target string, data []byte) error
 	cliDetector          func(ctx context.Context) bool
+	cliDetectMu          sync.Mutex
+	cliDetectAt          time.Time
+	cliDetectRunning     bool
 	hostPIDProvider      func() int
+	quotaHTTPOnce        sync.Once
+	quotaHTTPClient      *http.Client
+	turnOriginVersion    atomic.Int64
 	// recoveryDiscovery tracks the last bounded cross-session 429 sweep so a
 	// closed recovery page cannot trigger a session-list request storm.
 	recoveryDiscoveryAt            time.Time
@@ -175,14 +191,13 @@ type NativeService struct {
 
 	codeUsageEndpointOverride string
 
+	idleRunMu       sync.Mutex
 	idleStateMu     sync.Mutex
 	idleMu          sync.Mutex
 	idleInFlight    map[string]idleInFlightState
 	idleConfigCache map[string]any
 	idleConfigAt    time.Time
 	idleVerifyPoll  time.Duration
-	idleRetentionAt time.Time
-	idleRetention   cache.Retention
 	intentPrunedAt  time.Time
 }
 
@@ -248,6 +263,11 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 		`CREATE INDEX automation_intents_session_created ON automation_intents(kind,session_id,created_at)`,
 		`CREATE INDEX automation_intents_kind_state_updated ON automation_intents(kind,state,updated_at)`,
 		`CREATE INDEX automation_intents_updated ON automation_intents(updated_at)`,
+		`ALTER TABLE kimi_accounts ADD COLUMN credential_version TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE session_keepalive_state ADD COLUMN lease_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE session_keepalive_state ADD COLUMN binding_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE session_keepalive_state ADD COLUMN anchor_source TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE automation_intents ADD COLUMN guard_json TEXT NOT NULL DEFAULT ''`,
 	}); err != nil {
 		return nil, err
 	}
@@ -266,7 +286,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 		kap.SetOnReplayRejected(service.handleReplayRejectedGens)
 		kap.onDisconnect = service.invalidateConnection
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE automation_intents SET state='unknown',result='核心重启后无法确认原请求结果，不会自动重发',updated_at=? WHERE state IN ('pending','acknowledged') OR (kind='idle_keepalive' AND state='sent')`, storage.SortableTime(time.Now().UTC())); err != nil {
+	if err := recoverAutomationIntentsOnStartup(ctx, db, time.Now().UTC()); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -682,6 +702,8 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		return s.kap.WaitSession(ctx, stringInput(input, "id"), timeoutMS)
 	case "sessions.continue":
 		return s.continueSession(ctx, input)
+	case "sessions.compact":
+		return s.manualCompactSession(ctx, input)
 	case "tools.list":
 		sid := stringInput(input, "sessionId")
 		if sid == "" {
@@ -958,6 +980,8 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		return s.sessionKeepAliveView(ctx, stringInput(input, "id"), time.Now().UTC())
 	case "keepalive.session.set":
 		return s.setSessionKeepAlive(ctx, input)
+	case "keepalive.list":
+		return s.listSessionKeepAlives(ctx, time.Now().UTC())
 	case "recovery.get":
 		force, _ := input["force"].(bool)
 		return s.recoveryView(ctx, force)
@@ -1127,11 +1151,17 @@ func (s *NativeService) sessionHistory(ctx context.Context, input map[string]any
 	if err != nil {
 		return nil, err
 	}
+	origins := s.loadSessionTurnOrigins(id, page.Turns)
 	messages := []NativeMessage{}
 	for _, turn := range page.Turns {
-		messages = append(messages, turnMessages(turn)...)
+		origin := origins[turn.TurnID]
+		turnMsgs := turnMessages(turn)
+		for i := range turnMsgs {
+			turnMsgs[i].Origin = origin
+		}
+		messages = append(messages, turnMsgs...)
 		if turn.Error != nil {
-			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message, ErrorCode: turn.Error.Code})
+			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message, ErrorCode: turn.Error.Code, Origin: origin})
 		}
 	}
 	var nextBefore *int64
@@ -1166,27 +1196,65 @@ func intInput(input map[string]any, key string, fallback int) int {
 }
 
 func (s *NativeService) readSession(ctx context.Context, id string) (cachedSession, error) {
-	raw, err := s.kap.Request(ctx, http.MethodGet, "/sessions/"+id, nil)
-	if err != nil {
-		return cachedSession{}, err
-	}
-	session, err := decodeNativeSession(raw)
-	if err != nil {
-		return cachedSession{}, err
-	}
-	turns, err := s.nativeTurns(ctx, id, 50)
-	if err != nil {
-		return cachedSession{}, err
-	}
-	var goal json.RawMessage
-	goalKnown := false
-	if raw, goalErr := s.kap.Request(ctx, http.MethodGet, "/sessions/"+id+"/goal", nil); goalErr == nil {
-		goalKnown = true
-		if string(raw) != "null" {
-			goal = raw
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		session    NativeSession
+		sessionErr error
+		turns      []NativeTurn
+		turnsErr   error
+		goal       json.RawMessage
+		goalKnown  bool
+		wg         sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		raw, err := s.kap.Request(reqCtx, http.MethodGet, "/sessions/"+id, nil)
+		if err != nil {
+			sessionErr = err
+			cancel()
+			return
 		}
+		session, sessionErr = decodeNativeSession(raw)
+		if sessionErr != nil {
+			cancel()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		turns, turnsErr = s.nativeTurns(reqCtx, id, 50)
+		if turnsErr != nil {
+			cancel()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if raw, goalErr := s.kap.Request(reqCtx, http.MethodGet, "/sessions/"+id+"/goal", nil); goalErr == nil {
+			goalKnown = true
+			if string(raw) != "null" {
+				goal = raw
+			}
+		}
+	}()
+	wg.Wait()
+	if sessionErr != nil {
+		return cachedSession{}, sessionErr
 	}
-	loaded := cachedSession{session: session, turns: turns, turnsKnown: true, goal: goal, goalKnown: goalKnown}
+	if turnsErr != nil {
+		return cachedSession{}, turnsErr
+	}
+	origins := s.loadSessionTurnOrigins(id, turns)
+	loaded := cachedSession{
+		session:            session,
+		turns:              turns,
+		turnsKnown:         true,
+		turnOrigins:        origins,
+		turnOriginsVersion: s.turnOriginVersion.Load(),
+		goal:               goal,
+		goalKnown:          goalKnown,
+	}
 	reduceSessionState(&loaded)
 	return loaded, nil
 }
@@ -1371,7 +1439,7 @@ func (s *NativeService) sessionView(ctx context.Context, id string) (SessionView
 	if err != nil {
 		return SessionView{}, err
 	}
-	return sessionViewFromCache(s.mergeSessionView(id, mySeq, start, loaded)), nil
+	return s.sessionViewWithOrigins(s.mergeSessionView(id, mySeq, start, loaded)), nil
 }
 
 func (s *NativeService) mergeSessionView(id string, mySeq uint64, start, loaded cachedSession) cachedSession {
@@ -2027,7 +2095,7 @@ func (s *NativeService) invalidateConnection(epoch uint64) {
 		cache.session.UpdatedAt = ""
 		reduceSessionState(&cache)
 		s.cache[id] = cache
-		s.bus.Publish("session:"+id, sessionViewFromCache(cache))
+		s.bus.Publish("session:"+id, sessionViewFromCacheWithOrigins(cache, cache.turnOrigins))
 	}
 	s.mu.Unlock()
 	s.wakeAutomation()
@@ -2249,13 +2317,32 @@ func reduceSessionState(cache *cachedSession) {
 		(base.busy && !legacyBusy && base.activity != "background" && base.status != "background")
 	reason := base.lastTurnReason
 	turnEnded := false
+	lastWasProbe := false
 	if !cache.ignoreTurnActivity && len(cache.turns) > 0 {
 		last := cache.turns[len(cache.turns)-1]
 		turnEnded = terminalTurn(last)
+		if origin := cache.turnOrigins[last.TurnID]; origin != nil && origin.Kind == "keepalive_probe" {
+			lastWasProbe = true
+		}
 		switch {
 		case turnEnded:
 			running = false
-			reason = turnEndState(last)
+			if !lastWasProbe {
+				reason = turnEndState(last)
+			} else {
+				// Terminal keepalive probe must not overwrite LastTurnReason or force Phase="error".
+				reason = ""
+				for i := len(cache.turns) - 2; i >= 0; i-- {
+					t := cache.turns[i]
+					if o := cache.turnOrigins[t.TurnID]; o != nil && o.Kind == "keepalive_probe" {
+						continue
+					}
+					if terminalTurn(t) {
+						reason = turnEndState(t)
+						break
+					}
+				}
+			}
 		case activeState(last.Status):
 			running = true
 		}
@@ -2331,7 +2418,7 @@ func reduceSessionState(cache *cachedSession) {
 	case background:
 		session.Phase = "background"
 	case cache.turnsError != "" || reason == "failed" || reason == "error" ||
-		(session.Status == "failed" || session.Status == "error") && reason == "":
+		(!lastWasProbe && (session.Status == "failed" || session.Status == "error") && reason == ""):
 		session.Phase = "error"
 	default:
 		session.Phase = "idle"
@@ -2339,21 +2426,34 @@ func reduceSessionState(cache *cachedSession) {
 }
 
 func sessionViewFromCache(cache cachedSession) SessionView {
+	return sessionViewFromCacheWithOrigins(cache, nil)
+}
+
+func (s *NativeService) sessionViewWithOrigins(cache cachedSession) SessionView {
+	if s == nil || s.db == nil || cache.session.ID == "" || len(cache.turns) == 0 {
+		return sessionViewFromCache(cache)
+	}
+	return sessionViewFromCacheWithOrigins(cache, s.loadSessionTurnOrigins(cache.session.ID, cache.turns))
+}
+
+func sessionViewFromCacheWithOrigins(cache cachedSession, origins map[string]*NativeTurnOrigin) SessionView {
 	if cache.baseState == nil {
 		reduceSessionState(&cache)
 	}
 	messages := []NativeMessage{}
 	turns := make([]NativeTurnMeta, 0, len(cache.turns))
 	for index, turn := range cache.turns {
+		origin := origins[turn.TurnID]
 		current := turnMessages(turn)
-		if index != len(cache.turns)-1 || !cache.session.MainTurnActive {
-			for i := range current {
+		for i := range current {
+			current[i].Origin = origin
+			if index != len(cache.turns)-1 || !cache.session.MainTurnActive {
 				current[i].Streaming = false
 			}
 		}
 		messages = append(messages, current...)
 		if turn.Error != nil {
-			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message, ErrorCode: turn.Error.Code})
+			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message, ErrorCode: turn.Error.Code, Origin: origin})
 		}
 		turns = append(turns, NativeTurnMeta{
 			TurnID:       turn.TurnID,
@@ -2370,6 +2470,7 @@ func sessionViewFromCache(cache cachedSession) SessionView {
 			Usage:        turn.Usage,
 			Steps:        turn.Steps,
 			Retry:        turn.Retry,
+			Origin:       origin,
 		})
 	}
 	return SessionView{
@@ -2619,6 +2720,24 @@ func nativeApproval(id, title, detail string, raw json.RawMessage) approvalDispl
 }
 
 func (s *NativeService) applyFrame(frame NativeFrame) {
+	if frame.Type == "session.removed" || frame.Type == "session.deleted" || frame.Type == "session.archived" {
+		sid := strings.TrimSpace(frame.SessionID)
+		if sid == "" && len(frame.Raw) > 0 {
+			var extra struct {
+				ID        string `json:"id"`
+				SessionID string `json:"session_id"`
+				Session   struct {
+					ID string `json:"id"`
+				} `json:"session"`
+			}
+			if json.Unmarshal(frame.Raw, &extra) == nil {
+				sid = firstNonEmpty(extra.SessionID, extra.ID, extra.Session.ID)
+			}
+		}
+		if sid != "" {
+			s.markSessionExplicitlyRemoved(sid)
+		}
+	}
 	if frame.SessionID == "" {
 		return
 	}
@@ -2714,7 +2833,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				s.recordFrameActivity(&cache, frame)
 				reduceSessionState(&cache)
 				s.cache[frame.SessionID] = cache
-				s.bus.Publish("session:"+frame.SessionID, sessionViewFromCache(cache))
+				s.bus.Publish("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(cache, cache.turnOrigins))
 			}
 		}
 		s.publishActivity(frame)
@@ -2734,7 +2853,15 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		}
 	}
 	cache, ok := s.cache[frame.SessionID]
+	var (
+		publishView        bool
+		viewSnap           cachedSession
+		needsOriginRefresh bool
+		originVer          int64
+		frameTurnID        = firstNonEmpty(frame.TurnID, frame.Turn.TurnID)
+	)
 	if ok && wanted {
+		originVer = s.turnOriginVersion.Load()
 		s.recordFrameActivity(&cache, frame)
 		switch frame.Type {
 		case "turns":
@@ -2940,6 +3067,18 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			cache.turns = kept
 			cache.turnsKnown = true
 			cache.turnsRevision++
+			if len(cache.turnOrigins) > 0 {
+				cleaned := make(map[string]*NativeTurnOrigin, len(cache.turnOrigins))
+				for tid, orig := range cache.turnOrigins {
+					if !removed[tid] {
+						cleaned[tid] = orig
+					}
+				}
+				cache.turnOrigins = cleaned
+			}
+			if cache.turnOriginsVersion == originVer {
+				cache.turnOriginsRevision = cache.turnsRevision
+			}
 			if len(kept) == 0 {
 				cache.liveForeground = "idle"
 			}
@@ -2947,19 +3086,255 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			cache.goal = frame.Goal
 			cache.goalKnown = true
 		}
+		if frame.Type == "turn.started" && frame.Turn.TurnID != "" {
+			if probeOrigin := s.matchInFlightKeepAliveProbe(frame.SessionID, frame.Turn.TurnID); probeOrigin != nil {
+				if cache.turnOrigins == nil {
+					cache.turnOrigins = map[string]*NativeTurnOrigin{frame.Turn.TurnID: probeOrigin}
+				} else {
+					cache.turnOrigins = maps.Clone(cache.turnOrigins)
+					cache.turnOrigins[frame.Turn.TurnID] = probeOrigin
+				}
+			}
+		}
+		switch frame.Type {
+		case "turns", "turn.started", "turn.ended":
+			needsOriginRefresh = len(cache.turns) > 0
+		case "item.started", "item.ended":
+			needsOriginRefresh = frame.Item.Type == "user_message" && len(cache.turns) > 0
+		}
+		if !needsOriginRefresh && len(cache.turns) > 0 && (cache.turnOriginsVersion != originVer || cache.turnOriginsRevision != cache.turnsRevision) {
+			needsOriginRefresh = true
+		}
 		reduceSessionState(&cache)
 		s.cache[frame.SessionID] = cache
-		s.bus.Publish("session:"+frame.SessionID, sessionViewFromCache(cache))
+		viewSnap = cache
+		publishView = true
 	}
-	s.publishActivity(frame)
-	s.mu.Unlock()
+
+	if publishView && needsOriginRefresh && s.db != nil && len(viewSnap.turns) > 0 {
+		snapTurnsRev := viewSnap.turnsRevision
+		s.mu.Unlock()
+		loadedOrigins := s.loadSessionTurnOrigins(frame.SessionID, viewSnap.turns)
+		if len(viewSnap.turnOrigins) > 0 {
+			if loadedOrigins == nil {
+				loadedOrigins = map[string]*NativeTurnOrigin{}
+			}
+			for tid, orig := range viewSnap.turnOrigins {
+				if _, exists := loadedOrigins[tid]; !exists && orig != nil && orig.Kind == "keepalive_probe" {
+					loadedOrigins[tid] = orig
+				}
+			}
+		}
+		s.mu.Lock()
+		var frameOrigin *NativeTurnOrigin
+		if cur, exists := s.cache[frame.SessionID]; exists && cur.turnsRevision == snapTurnsRev {
+			cur.turnOrigins = loadedOrigins
+			cur.turnOriginsRevision = snapTurnsRev
+			cur.turnOriginsVersion = originVer
+			reduceSessionState(&cur)
+			s.cache[frame.SessionID] = cur
+			if frameTurnID != "" && loadedOrigins != nil {
+				frameOrigin = loadedOrigins[frameTurnID]
+			}
+			if frameOrigin == nil && frameTurnID != "" {
+				frameOrigin = s.inFlightKeepAliveProbeOrigin(frame.SessionID, frameTurnID)
+			}
+			s.bus.Publish("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(cur, loadedOrigins))
+		} else {
+			if frameTurnID != "" {
+				if loadedOrigins != nil {
+					frameOrigin = loadedOrigins[frameTurnID]
+				}
+				if frameOrigin == nil && exists && cur.turnOrigins != nil {
+					frameOrigin = cur.turnOrigins[frameTurnID]
+				}
+				if frameOrigin == nil {
+					frameOrigin = s.inFlightKeepAliveProbeOrigin(frame.SessionID, frameTurnID)
+				}
+			}
+		}
+		if frameTurnID == "" || !s.isTurnRemovedLocked(frame.SessionID, frameTurnID) {
+			s.publishActivityWithOrigin(frame, frameOrigin)
+		}
+		s.mu.Unlock()
+	} else {
+		var frameOrigin *NativeTurnOrigin
+		if frameTurnID != "" {
+			if publishView && viewSnap.turnOrigins != nil {
+				frameOrigin = viewSnap.turnOrigins[frameTurnID]
+			}
+			if frameOrigin == nil {
+				frameOrigin = s.inFlightKeepAliveProbeOrigin(frame.SessionID, frameTurnID)
+			}
+		}
+		if publishView {
+			s.bus.Publish("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(viewSnap, viewSnap.turnOrigins))
+		}
+		s.publishActivityWithOrigin(frame, frameOrigin)
+		s.mu.Unlock()
+	}
 	if frame.Type == "compaction.completed" || frame.Type == "compaction.cancelled" || frame.Type == "compaction.blocked" {
 		s.finishCompaction(frame)
 	}
 	s.noteUserMessageFromFrame(frame)
 	if ok && frame.Type == "turn.ended" && frame.Turn.Error != nil && frame.Turn.Error.StatusCode == http.StatusTooManyRequests {
-		s.publishRateLimitedEvent(frame.SessionID)
+		turnID := firstNonEmpty(frame.Turn.TurnID, frame.TurnID)
+		var userMsgID, userText string
+		s.mu.Lock()
+		if cur, exists := s.cache[frame.SessionID]; exists {
+			for i := len(cur.turns) - 1; i >= 0; i-- {
+				if cur.turns[i].TurnID == turnID {
+					for _, it := range cur.turns[i].Items {
+						if it.Type == "user_message" {
+							userMsgID = it.ItemID
+							userText = it.Text
+							break
+						}
+					}
+					break
+				}
+			}
+		}
+		s.mu.Unlock()
+		if s.isKeepAliveProbeTurn(context.Background(), frame.SessionID, turnID, userMsgID, userText) {
+			intentID := ""
+			leaseID := ""
+			if origin := s.turnOriginForSessionTurn(frame.SessionID, turnID, userMsgID); origin != nil {
+				intentID, leaseID = origin.IntentID, origin.LeaseID
+			} else if tok, hasTok := extractKeepAliveIntentToken(userText); hasTok {
+				intentID = tok
+			}
+			s.terminateLeaseOnProbe429(frame.SessionID, intentID, leaseID, turnID)
+		} else {
+			s.publishRateLimitedEvent(frame.SessionID)
+		}
 	}
+}
+
+func recoverAutomationIntentsOnStartup(ctx context.Context, db *sql.DB, now time.Time) error {
+	nowText := storage.SortableTime(now)
+	return storage.Transaction(ctx, db, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id,result FROM automation_intents WHERE state IN ('pending','acknowledged') OR (kind='idle_keepalive' AND state='sent')`)
+		if err != nil {
+			return err
+		}
+		type pendingRow struct {
+			id     string
+			result string
+		}
+		var list []pendingRow
+		for rows.Next() {
+			var item pendingRow
+			if err := rows.Scan(&item.id, &item.result); err != nil {
+				rows.Close()
+				return err
+			}
+			list = append(list, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		for _, item := range list {
+			merged := mergeAutomationReceipt(item.result, automationIntentReceipt{
+				State:         "unknown",
+				Note:          "核心重启后无法确认原请求结果，不会自动重发",
+				Anomaly:       true,
+				AnomalyReason: "restart_unconfirmed",
+				UpdatedAt:     nowText,
+			})
+			if _, err := tx.ExecContext(ctx, `UPDATE automation_intents SET state='unknown',result=?,updated_at=? WHERE id=?`, merged, nowText, item.id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *NativeService) tryEnterAutomationCommit() (func(), bool) {
+	s.commitGateMu.Lock()
+	if s.automationPausedForSwitch || s.switchPauseCount > 0 || s.isSafe() {
+		s.commitGateMu.Unlock()
+		return nil, false
+	}
+	s.automationCommitWG.Add(1)
+	s.commitGateMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.automationCommitWG.Done()
+		})
+	}, true
+}
+
+func (s *NativeService) acquireAccountConsumeLock(key string) (func(), bool) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		k = "local:default"
+	}
+	s.accountConsumeMu.Lock()
+	if s.inFlightAccountConsume == nil {
+		s.inFlightAccountConsume = map[string]bool{}
+	}
+	if s.inFlightAccountConsume[k] {
+		s.accountConsumeMu.Unlock()
+		return nil, false
+	}
+	s.inFlightAccountConsume[k] = true
+	s.accountConsumeMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.accountConsumeMu.Lock()
+			delete(s.inFlightAccountConsume, k)
+			s.accountConsumeMu.Unlock()
+		})
+	}, true
+}
+
+const archivedSessionRetention = 15 * time.Minute
+
+func (s *NativeService) markSessionExplicitlyRemoved(ids ...string) {
+	now := time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.archivedSessions == nil {
+		s.archivedSessions = map[string]time.Time{}
+	}
+	for id, at := range s.archivedSessions {
+		if now.Sub(at) > archivedSessionRetention {
+			delete(s.archivedSessions, id)
+		}
+	}
+	for _, raw := range ids {
+		if id := strings.TrimSpace(raw); id != "" {
+			s.archivedSessions[id] = now
+		}
+	}
+	if len(s.archivedSessions) > 512 {
+		cutoff := now.Add(-time.Minute)
+		for id, at := range s.archivedSessions {
+			if at.Before(cutoff) {
+				delete(s.archivedSessions, id)
+			}
+		}
+	}
+}
+
+func (s *NativeService) explicitlyRemovedSessionsSnapshot(now time.Time) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]bool, len(s.archivedSessions))
+	for id, at := range s.archivedSessions {
+		if now.Sub(at) <= archivedSessionRetention {
+			out[id] = true
+		} else {
+			delete(s.archivedSessions, id)
+		}
+	}
+	return out
 }
 
 func (s *NativeService) recordFrameActivity(cache *cachedSession, frame NativeFrame) {
@@ -3214,7 +3589,7 @@ func (s *NativeService) sendPrompt(ctx context.Context, input map[string]any) (a
 	sentAt := time.Now().UTC()
 	s.touchSession(id)
 	raw, err := s.kap.Request(ctx, http.MethodPost, "/sessions/"+id+"/prompts", body)
-	if err == nil && !isKeepAlivePrompt(text) {
+	if err == nil {
 		s.noteUserMessage(ctx, id, sentAt)
 	}
 	if err == nil {
@@ -3280,6 +3655,119 @@ func (s *NativeService) reply(ctx context.Context, input map[string]any) (any, e
 		callCtx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
+
+	expectedEpoch := intInput(input, "bindingEpoch", 0)
+	if expectedEpoch <= 0 {
+		expectedEpoch = intInput(input, "expectedBindingEpoch", 0)
+	}
+	expectedTurnID := firstNonEmpty(stringInput(input, "turnId"), stringInput(input, "expectedTurnId"))
+	expectedModel := firstNonEmpty(stringInput(input, "model"), stringInput(input, "expectedModel"))
+	expectedUserID := firstNonEmpty(stringInput(input, "expectedSourceUserId"), stringInput(input, "expectedUserId"))
+	_, hasSourceWS := input["expectedSourceWorkspaceId"]
+	_, hasPlainWS := input["expectedWorkspaceId"]
+	hasExpectedWorkspace := hasSourceWS || hasPlainWS
+	expectedWorkspaceID := stringInput(input, "expectedSourceWorkspaceId")
+	if !hasSourceWS && hasPlainWS {
+		expectedWorkspaceID = stringInput(input, "expectedWorkspaceId")
+	}
+	hasExplicitGuard := expectedEpoch > 0 || expectedTurnID != "" || expectedModel != "" || expectedUserID != "" || hasExpectedWorkspace
+
+	if s.db != nil {
+		scopeState, scopeOK, _ := s.loadBindingScopeState(callCtx, s.configScopeID())
+		if hasExplicitGuard || (scopeOK && strings.TrimSpace(scopeState.Principal.UserID) != "") {
+			s.switchMu.RLock()
+			defer s.switchMu.RUnlock()
+			if s.isAutomationPausedForSwitch() {
+				return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "账号切换仍在进行中，原审批授权已失效", Status: http.StatusConflict}
+			}
+			liveBinding, liveOK, liveErr := s.resolveLivePrincipalBinding(callCtx)
+			if liveErr != nil {
+				return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "无法核实当前账号绑定，原审批授权已失效", Status: http.StatusConflict}
+			}
+			if expectedEpoch > 0 && liveBinding.BindingEpoch != uint64(expectedEpoch) {
+				return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "账号绑定周期已变化，请刷新审批后再试", Status: http.StatusConflict}
+			}
+			if expectedUserID != "" && strings.TrimSpace(liveBinding.UserID) != expectedUserID {
+				return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "当前账号身份已变化，原审批授权已失效", Status: http.StatusConflict}
+			}
+			if hasExpectedWorkspace && strings.TrimSpace(liveBinding.WorkspaceID) != expectedWorkspaceID {
+				return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "当前工作区身份已变化，原审批授权已失效", Status: http.StatusConflict}
+			}
+			if scopeOK && strings.TrimSpace(scopeState.Principal.UserID) != "" && (!liveOK || !SameExecutionBinding(scopeState.Principal, liveBinding)) {
+				return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "当前账号执行绑定已变化，请刷新审批后再试", Status: http.StatusConflict}
+			}
+			if hasExplicitGuard {
+				view, viewErr := s.sessionView(callCtx, id)
+				if viewErr != nil {
+					return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "无法读取会话最新状态，原审批授权已失效", Status: http.StatusConflict}
+				}
+				if sessionIsArchivedOrDone(view.Session) {
+					return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "会话已归档或结束，原审批授权已失效", Status: http.StatusConflict}
+				}
+				snap, hasSnap := s.automationSnapshot(id)
+				if !hasSnap || !snap.goalKnown || goalBlocksAutomation(snap.goal) {
+					return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "Goal 状态不可用或已达到硬预算，已拒绝提交审批", Status: http.StatusConflict}
+				}
+				if expectedModel != "" {
+					sessionModel := strings.TrimSpace(view.Session.Model)
+					if view.Session.AgentConfig != nil && strings.TrimSpace(view.Session.AgentConfig.Model) != "" {
+						sessionModel = strings.TrimSpace(view.Session.AgentConfig.Model)
+					}
+					if view.Agent != nil && strings.TrimSpace(view.Agent.Model) != "" {
+						sessionModel = strings.TrimSpace(view.Agent.Model)
+					}
+					if sessionModel == "" {
+						sessionModel = s.readActiveManagedModel(callCtx, "")
+					}
+					if sessionModel != expectedModel {
+						return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "会话模型已变化，原审批授权已失效", Status: http.StatusConflict}
+					}
+				}
+				interactionPending := false
+				interactionTurnID := ""
+				for _, ap := range view.Approvals {
+					if ap.ID == interaction {
+						interactionPending = true
+						break
+					}
+				}
+				s.mu.Lock()
+				if cached, ok := s.cache[id]; ok {
+					if inter, found := cached.interactions[interaction]; found && inter.Status != "ended" {
+						interactionPending = true
+						interactionTurnID = strings.TrimSpace(inter.turnID)
+					}
+					for _, turn := range cached.turns {
+						if terminalTurn(turn) {
+							continue
+						}
+						for _, item := range turn.Items {
+							if item.InteractionID == interaction && item.Status != "ended" {
+								interactionPending = true
+								if interactionTurnID == "" {
+									interactionTurnID = strings.TrimSpace(turn.TurnID)
+								}
+							}
+						}
+					}
+				}
+				s.mu.Unlock()
+				if !interactionPending {
+					return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "该审批交互已失效或已处理，请刷新会话后再试", Status: http.StatusConflict}
+				}
+				if expectedTurnID != "" {
+					if interactionTurnID != "" {
+						if interactionTurnID != expectedTurnID {
+							return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "审批所属回合已变化，请刷新会话后再试", Status: http.StatusConflict}
+						}
+					} else if len(view.Turns) > 0 && view.Turns[len(view.Turns)-1].TurnID != expectedTurnID {
+						return nil, &NativeError{Code: "CONFIRMATION_STALE", Message: "会话当前回合已变化，请刷新会话后再试", Status: http.StatusConflict}
+					}
+				}
+			}
+		}
+	}
+
 	s.touchSession(id)
 	raw, err := s.kap.Request(callCtx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/interactions/"+url.PathEscape(interaction), body)
 	if err != nil && !approvalDeadline.IsZero() {
@@ -3730,5 +4218,139 @@ func (s *NativeService) sessionDiff(ctx context.Context, id string) (any, error)
 		"diff":      diff,
 		"truncated": statusCap || diffCap || statusCut || diffCut,
 		"reason":    reason,
+	}, nil
+}
+
+func (s *NativeService) manualCompactSession(ctx context.Context, input map[string]any) (any, error) {
+	id := strings.TrimSpace(stringInput(input, "id"))
+	if id == "" {
+		return nil, errors.New("缺少会话 ID")
+	}
+	expectedRevision := strings.TrimSpace(stringInput(input, "expectedContextRevision"))
+	expectedEpoch := intInput(input, "expectedBindingEpoch", 0)
+
+	// Strict lock order: switchMu -> accountMu -> automationMu -> compactionMu -> idleStateMu -> mu.
+	s.switchMu.RLock()
+	defer s.switchMu.RUnlock()
+
+	if s.isSafe() {
+		return nil, errors.New("安全模式下不执行手动压缩")
+	}
+	if s.isAutomationPausedForSwitch() {
+		return nil, errors.New("账号切换仍在进行中，请稍候再压缩")
+	}
+
+	now := time.Now().UTC()
+	snap, exists, err := s.refreshAutomationSnapshot(ctx, id, now)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		loaded, readErr := s.readSession(ctx, id)
+		if readErr != nil {
+			return nil, readErr
+		}
+		snap = snapshotFromCache(loaded)
+		exists = true
+	}
+	if !exists || sessionIsArchivedOrDone(snap.session) {
+		return nil, errors.New("会话不存在或已归档，无法手动压缩")
+	}
+	if compactionBlocked(snap, s.automationLive(ctx, snap)) {
+		return nil, errors.New("会话正在运行或等待交互，暂不能手动压缩")
+	}
+	revision := contextRevision(snap)
+	if expectedRevision != "" && revision != expectedRevision {
+		return nil, &NativeError{
+			Code:    "CONFIRMATION_STALE",
+			Message: "会话上下文已变化，请刷新后重试",
+			Status:  http.StatusConflict,
+		}
+	}
+	liveBinding, _, _ := s.resolveLivePrincipalBinding(ctx)
+	if expectedEpoch > 0 && uint64(expectedEpoch) != liveBinding.BindingEpoch {
+		return nil, &NativeError{
+			Code:    "CONFIRMATION_STALE",
+			Message: "账号绑定状态已变化，请刷新后重试",
+			Status:  http.StatusConflict,
+		}
+	}
+
+	s.automationMu.Lock()
+	if s.isSafe() || s.isAutomationPausedForSwitch() {
+		s.automationMu.Unlock()
+		return nil, errors.New("当前状态不允许执行手动压缩")
+	}
+	if latest, ok := s.automationSnapshot(id); ok {
+		if latest.session.Busy || latest.session.MainTurnActive || pendingNativeInteraction(latest) || contextRevision(latest) != revision || sessionIsArchivedOrDone(latest.session) {
+			s.automationMu.Unlock()
+			return nil, errors.New("会话状态已变化，请刷新后重试")
+		}
+	}
+	guardBytes, _ := json.Marshal(automationIntentGuard{
+		Principal:        liveBinding,
+		ExpectedRevision: revision,
+		OriginKind:       "compaction",
+	})
+	intent, inserted, err := s.beginAutomationWithGuard(ctx, "compaction", id, revision, string(guardBytes), automationIntentReceipt{
+		Origin:    "compaction",
+		State:     "pending",
+		Note:      "准备提交手动压缩",
+		UpdatedAt: storage.SortableTime(now),
+	}, now)
+	s.automationMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if !inserted {
+		return nil, errors.New("该会话已有正在进行中的压缩请求，请等待完成")
+	}
+
+	if err = s.WatchSessionInternal(id); err != nil {
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "failed", "无法订阅压缩完成事件："+err.Error(), "", time.Now().UTC())
+		persistCancel()
+		return nil, err
+	}
+	raw, err := s.kap.Request(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+":compact", map[string]any{})
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer persistCancel()
+	if err != nil {
+		if isUncertainRecoveryError(err) || ctx.Err() != nil {
+			note := "手动压缩请求结果未确认，结果 UNKNOWN，未自动重发：" + err.Error()
+			_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "unknown", note, note, time.Now().UTC())
+			return nil, err
+		}
+		note := "官方未接受手动压缩请求：" + err.Error()
+		_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "failed", note, note, time.Now().UTC())
+		return nil, err
+	}
+	_ = s.advanceCompaction(persistCtx, intent.ID, id, "pending", "acknowledged", "官方已接受手动压缩请求，等待完成事件", "已接受手动压缩请求，等待完成事件", time.Now().UTC())
+
+	nowPersist := time.Now().UTC()
+	s.idleStateMu.Lock()
+	if record, loadErr := s.loadSessionKeepAlive(persistCtx, id); loadErr == nil {
+		hadLease := record.Mode == IdleModeCount && strings.TrimSpace(record.LeaseID) != ""
+		record.LeaseID = ""
+		record.UntilAt = ""
+		record.LastRequestAt = ""
+		record.AnchorAt = ""
+		record.AnchorSource = ""
+		record.RetryAt = ""
+		if hadLease || record.Mode == IdleModeCount {
+			record.StoppedReason = "compacted"
+			record.StoppedDetail = "已手动触发上下文压缩，原保活租约与缓存预热锚点已失效"
+		}
+		_ = s.saveSessionKeepAlive(persistCtx, record, nowPersist)
+	}
+	s.idleStateMu.Unlock()
+	s.publishSessionKeepAliveUpdate(persistCtx, id, nowPersist)
+
+	return map[string]any{
+		"sessionId": id,
+		"intentId":  intent.ID,
+		"state":     "acknowledged",
+		"compacted": true,
+		"raw":       rawAsAny(raw),
 	}, nil
 }

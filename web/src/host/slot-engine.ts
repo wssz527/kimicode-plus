@@ -1,4 +1,5 @@
 import { markSelfManaged } from './dom-observer.js';
+import type { NativeTurnOrigin, SessionView } from '../native.js';
 import type {
   DOMContractEvaluation,
   DOMContractProbe,
@@ -151,6 +152,10 @@ export const NATIVE_RENDERER_STYLES = `
     .ekd-upd-primary:disabled{opacity:.6;cursor:default}
     .ekd-upd-link{padding:0;border:0;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:11.5px/1.4 var(--font-ui,system-ui);cursor:pointer}
     .ekd-upd-link:hover{color:var(--color-text,light-dark(#1a1c20,#eee));text-decoration:underline}
+    [data-ekdp-keepalive-collapsed="true"]{display:none!important}
+    .wb-keepalive-probe{margin:6px 0;padding:4px 10px;border:1px solid var(--color-line,light-dark(#0002,#fff2));border-radius:8px;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font-size:12px}
+    .wb-keepalive-probe>summary{cursor:pointer;display:flex;align-items:center;gap:6px;user-select:none;list-style:none}
+    .wb-keepalive-probe>summary::-webkit-details-marker{display:none}
     @media(prefers-reduced-motion:reduce){.ekd-session-picker{scroll-behavior:auto}}
   `;
 
@@ -421,13 +426,409 @@ export function shouldWatchActiveSession(
   >,
 ): boolean {
   if (state.removed) return false;
-  if (state.features?.multiSession === true || Boolean(state.sessionHandle)) return true;
   if (state.safeMode) return false;
+  if (state.features?.multiSession === true || Boolean(state.sessionHandle)) return true;
   return Boolean(
     state.plugins
     || (state.pluginReleases && state.pluginReleases.size > 0)
     || (state.pluginActivating && state.pluginActivating.size > 0),
   );
+}
+
+export interface TurnOriginLookup {
+  turnOrigins: Map<string, NativeTurnOrigin>;
+  messageToTurnId: Map<string, string>;
+  messageOrigins: Map<string, NativeTurnOrigin>;
+}
+
+const KEEPALIVE_TURN_ATTR = 'data-ekdp-keepalive-turn';
+const KEEPALIVE_COLLAPSED_ATTR = 'data-ekdp-keepalive-collapsed';
+const KEEPALIVE_TOGGLE_ATTR = 'data-ekdp-keepalive-toggle';
+const KEEPALIVE_LIST_CONTAINERS = '.chat-messages, .msg-list, .message-list';
+
+function normalizeId(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+export function shouldCollapseKeepAliveOrigin(origin?: NativeTurnOrigin | null): boolean {
+  return origin?.kind === 'keepalive_probe' && !origin.anomalous;
+}
+
+const turnOriginLookupCache = new WeakMap<object, TurnOriginLookup>();
+
+export function buildTurnOriginLookup(
+  view: Pick<SessionView, 'turns' | 'messages'> | null | undefined,
+): TurnOriginLookup {
+  if (view && typeof view === 'object') {
+    const cached = turnOriginLookupCache.get(view);
+    if (cached) return cached;
+  }
+  const turnOrigins = new Map<string, NativeTurnOrigin>();
+  const messageToTurnId = new Map<string, string>();
+  const messageOrigins = new Map<string, NativeTurnOrigin>();
+  for (const turn of view?.turns ?? []) {
+    const turnId = normalizeId(turn?.turn_id);
+    if (turnId && turn?.origin) {
+      turnOrigins.set(turnId, turn.origin);
+    }
+  }
+  for (const message of view?.messages ?? []) {
+    const msgId = normalizeId(message?.id);
+    const turnId = normalizeId(message?.turnId);
+    if (msgId && turnId) {
+      messageToTurnId.set(msgId, turnId);
+    }
+    if (turnId && message?.origin && !turnOrigins.has(turnId)) {
+      turnOrigins.set(turnId, message.origin);
+    }
+    if (msgId && message?.origin) {
+      messageOrigins.set(msgId, message.origin);
+    }
+  }
+  const result = { turnOrigins, messageToTurnId, messageOrigins };
+  if (view && typeof view === 'object') {
+    turnOriginLookupCache.set(view, result);
+  }
+  return result;
+}
+
+function hasAnyKeepAliveProbeOrigin(lookup: TurnOriginLookup): boolean {
+  for (const origin of lookup.turnOrigins.values()) {
+    if (origin?.kind === 'keepalive_probe') return true;
+  }
+  for (const origin of lookup.messageOrigins.values()) {
+    if (origin?.kind === 'keepalive_probe') return true;
+  }
+  return false;
+}
+
+function lookupTurnIdByMessageId(
+  msgId: string,
+  lookup: TurnOriginLookup,
+  sessionsStore?: any,
+): string | null {
+  if (!msgId) return null;
+  const fromView = lookup.messageToTurnId.get(msgId);
+  if (fromView) return fromView;
+  if (lookup.turnOrigins.has(msgId) || lookup.messageOrigins.has(msgId)) return msgId;
+  if (sessionsStore) {
+    if (typeof sessionsStore.getTurnIdByMessageId === 'function') {
+      const resolved = normalizeId(sessionsStore.getTurnIdByMessageId(msgId));
+      if (resolved) return resolved;
+    }
+    const mapOrRecord = sessionsStore.messageTurnIds;
+    if (mapOrRecord instanceof Map) {
+      const resolved = normalizeId(mapOrRecord.get(msgId));
+      if (resolved) return resolved;
+    } else if (mapOrRecord && typeof mapOrRecord === 'object') {
+      const resolved = normalizeId(mapOrRecord[msgId]);
+      if (resolved) return resolved;
+    }
+  }
+  return null;
+}
+
+function readVerifiedIdFromProps(
+  props: Record<string, any> | null | undefined,
+  lookup: TurnOriginLookup,
+  sessionsStore?: any,
+): string | null {
+  if (!props || typeof props !== 'object') return null;
+  const directTurn = normalizeId(props['data-turn-id'])
+    || normalizeId(props.turnId)
+    || normalizeId(props.turn_id)
+    || normalizeId(props.turn?.turn_id)
+    || normalizeId(props.turn?.turnId)
+    || normalizeId(props.turn?.id)
+    || normalizeId(props.message?.turnId)
+    || normalizeId(props.message?.turn_id)
+    || normalizeId(props.item?.turnId)
+    || normalizeId(props.item?.turn_id);
+  if (directTurn) return directTurn;
+  const msgId = normalizeId(props['data-message-id'])
+    || normalizeId(props['data-message-key'])
+    || normalizeId(props.messageId)
+    || normalizeId(props.message_id)
+    || normalizeId(props.messageKey)
+    || normalizeId(props.message?.id)
+    || normalizeId(props.item?.item_id)
+    || normalizeId(props.item?.id);
+  if (msgId) {
+    return lookupTurnIdByMessageId(msgId, lookup, sessionsStore) ?? msgId;
+  }
+  return null;
+}
+
+const piniaElementTurnCache = new WeakMap<object, { turnsRef: unknown; messagesRef: unknown; map: WeakMap<Element, string> }>();
+
+function readPiniaStoreElementTurnId(element: Element, sessionsStore: any): string | null {
+  if (!sessionsStore || typeof sessionsStore !== 'object') return null;
+  if (typeof sessionsStore.getTurnIdForElement === 'function') {
+    const id = normalizeId(sessionsStore.getTurnIdForElement(element));
+    if (id) return id;
+  }
+  if (typeof sessionsStore.resolveElementTurnId === 'function') {
+    const id = normalizeId(sessionsStore.resolveElementTurnId(element));
+    if (id) return id;
+  }
+  if (sessionsStore.elementTurnIds && typeof sessionsStore.elementTurnIds.get === 'function') {
+    const id = normalizeId(sessionsStore.elementTurnIds.get(element));
+    if (id) return id;
+  }
+  const activeTurns = Array.isArray(sessionsStore.turns)
+    ? sessionsStore.turns
+    : Array.isArray(sessionsStore.activeSession?.turns)
+      ? sessionsStore.activeSession.turns
+      : null;
+  const activeMessages = Array.isArray(sessionsStore.messages)
+    ? sessionsStore.messages
+    : Array.isArray(sessionsStore.activeSession?.messages)
+      ? sessionsStore.activeSession.messages
+      : null;
+  let cached = piniaElementTurnCache.get(sessionsStore);
+  if (!cached || cached.turnsRef !== activeTurns || cached.messagesRef !== activeMessages) {
+    const map = new WeakMap<Element, string>();
+    if (activeTurns) {
+      for (const turn of activeTurns) {
+        if (!turn || typeof turn !== 'object') continue;
+        const turnId = normalizeId(turn.turn_id ?? turn.turnId ?? turn.id);
+        if (turnId) {
+          if (turn.el && typeof turn.el === 'object') map.set(turn.el, turnId);
+          if (turn.element && typeof turn.element === 'object') map.set(turn.element, turnId);
+        }
+        if (Array.isArray(turn.items)) {
+          for (const item of turn.items) {
+            if (!item || typeof item !== 'object') continue;
+            const itemTurnId = normalizeId(item.turn_id ?? item.turnId ?? turnId);
+            if (!itemTurnId) continue;
+            if (item.el && typeof item.el === 'object') map.set(item.el, itemTurnId);
+            if (item.element && typeof item.element === 'object') map.set(item.element, itemTurnId);
+          }
+        }
+      }
+    }
+    if (activeMessages) {
+      for (const message of activeMessages) {
+        if (!message || typeof message !== 'object') continue;
+        const id = normalizeId(message.turnId ?? message.turn_id ?? message.id);
+        if (!id) continue;
+        if (message.el && typeof message.el === 'object') map.set(message.el, id);
+        if (message.element && typeof message.element === 'object') map.set(message.element, id);
+      }
+    }
+    cached = { turnsRef: activeTurns, messagesRef: activeMessages, map };
+    piniaElementTurnCache.set(sessionsStore, cached);
+  }
+  return cached.map.get(element) ?? null;
+}
+
+export function resolveHostMessageTurnId(
+  element: Element,
+  lookup: TurnOriginLookup,
+  sessionsStore?: any,
+): string | null {
+  const directTurnId = normalizeId(element.getAttribute?.('data-turn-id'));
+  if (directTurnId) return directTurnId;
+
+  const domMessageId = normalizeId(element.getAttribute?.('data-message-id'))
+    || normalizeId(element.getAttribute?.('data-message-key'));
+  if (domMessageId) {
+    return lookupTurnIdByMessageId(domMessageId, lookup, sessionsStore) ?? domMessageId;
+  }
+
+  const ancestorTurn = typeof element.closest === 'function' ? element.closest('[data-turn-id]') : null;
+  if (ancestorTurn && !ancestorTurn.matches?.(KEEPALIVE_LIST_CONTAINERS)) {
+    const ancestorTurnId = normalizeId(ancestorTurn.getAttribute?.('data-turn-id'));
+    if (ancestorTurnId) return ancestorTurnId;
+  }
+
+  const hostAny = element as any;
+  const vnode = hostAny.__vnode ?? hostAny._vnode ?? null;
+  const fromVnodeProps = readVerifiedIdFromProps(vnode?.props, lookup, sessionsStore);
+  if (fromVnodeProps) return fromVnodeProps;
+
+  const component = vnode?.component ?? hostAny.__vueParentComponent ?? null;
+  if (component && (!component.subTree?.el || component.subTree.el === element || component.vnode?.el === element)) {
+    const fromComponentProps = readVerifiedIdFromProps(component.props, lookup, sessionsStore);
+    if (fromComponentProps) return fromComponentProps;
+  }
+
+  const vnodeKey = normalizeId(vnode?.key);
+  if (vnodeKey && (lookup.turnOrigins.has(vnodeKey) || lookup.messageToTurnId.has(vnodeKey) || lookup.messageOrigins.has(vnodeKey))) {
+    return lookup.messageToTurnId.get(vnodeKey) ?? vnodeKey;
+  }
+
+  return readPiniaStoreElementTurnId(element, sessionsStore);
+}
+
+function resolveTurnOriginForId(
+  turnId: string,
+  element: Element,
+  lookup: TurnOriginLookup,
+): NativeTurnOrigin | null {
+  const direct = lookup.turnOrigins.get(turnId);
+  if (direct) return direct;
+  const domMessageId = normalizeId(element.getAttribute?.('data-message-id'))
+    || normalizeId(element.getAttribute?.('data-message-key'));
+  if (domMessageId) {
+    const mappedTurnId = lookup.messageToTurnId.get(domMessageId);
+    if (mappedTurnId && lookup.turnOrigins.has(mappedTurnId)) {
+      return lookup.turnOrigins.get(mappedTurnId)!;
+    }
+    if (lookup.messageOrigins.has(domMessageId)) {
+      return lookup.messageOrigins.get(domMessageId)!;
+    }
+  }
+  return lookup.messageOrigins.get(turnId) ?? null;
+}
+
+function restoreCollapsedElement(element: Element): void {
+  element.removeAttribute(KEEPALIVE_COLLAPSED_ATTR);
+  element.removeAttribute('aria-hidden');
+  (element as HTMLElement).hidden = false;
+}
+
+function applyCollapsedElement(element: Element, collapsed: boolean): void {
+  if (collapsed) {
+    element.setAttribute(KEEPALIVE_COLLAPSED_ATTR, 'true');
+    element.setAttribute('aria-hidden', 'true');
+    (element as HTMLElement).hidden = true;
+  } else {
+    restoreCollapsedElement(element);
+  }
+}
+
+function setDetailsOpenState(details: Element, open: boolean): void {
+  const currentOpen = details.hasAttribute('open') || Boolean((details as HTMLDetailsElement).open);
+  if (currentOpen === open) return;
+  if (open) {
+    details.setAttribute('open', '');
+    (details as HTMLDetailsElement).open = true;
+  } else {
+    details.removeAttribute('open');
+    (details as HTMLDetailsElement).open = false;
+  }
+}
+
+const keepAliveToggleNodes = new WeakMap<Element, Element[]>();
+
+export function reconcileKeepAliveProbeDom(params: {
+  doc: Pick<Document, 'createElement' | 'querySelectorAll'>;
+  view: Pick<SessionView, 'turns' | 'messages'> | null | undefined;
+  safeMode: boolean;
+  sessionsStore?: any;
+  userExpandedTurns?: Map<string, boolean>;
+}): void {
+  const { doc, view, safeMode, sessionsStore, userExpandedTurns } = params;
+  if (!doc || typeof doc.querySelectorAll !== 'function') return;
+
+  if (safeMode || !view) {
+    for (const toggle of Array.from(doc.querySelectorAll(`[${KEEPALIVE_TOGGLE_ATTR}]`))) {
+      toggle.remove();
+    }
+    for (const collapsed of Array.from(doc.querySelectorAll(`[${KEEPALIVE_COLLAPSED_ATTR}]`))) {
+      restoreCollapsedElement(collapsed);
+    }
+    return;
+  }
+
+  const lookup = buildTurnOriginLookup(view);
+  if (!hasAnyKeepAliveProbeOrigin(lookup)) {
+    for (const toggle of Array.from(doc.querySelectorAll(`[${KEEPALIVE_TOGGLE_ATTR}]`))) {
+      toggle.remove();
+    }
+    for (const collapsed of Array.from(doc.querySelectorAll(`[${KEEPALIVE_COLLAPSED_ATTR}]`))) {
+      restoreCollapsedElement(collapsed);
+    }
+    return;
+  }
+  const groups = new Map<string, { origin: NativeTurnOrigin; nodes: Element[] }>();
+  const activeCollapsedNodes = new Set<Element>();
+
+  for (const block of Array.from(doc.querySelectorAll('.u-turn, .a-msg'))) {
+    if (block.closest?.('.ekd-session-host')) continue;
+    const turnId = resolveHostMessageTurnId(block, lookup, sessionsStore);
+    if (!turnId) continue;
+    const origin = resolveTurnOriginForId(turnId, block, lookup);
+    if (!origin || !shouldCollapseKeepAliveOrigin(origin)) {
+      if (origin?.anomalous) userExpandedTurns?.delete(turnId);
+      continue;
+    }
+    let group = groups.get(turnId);
+    if (!group) {
+      group = { origin, nodes: [] };
+      groups.set(turnId, group);
+    }
+    group.nodes.push(block);
+  }
+
+  const existingToggles = new Map<string, Element>();
+  for (const toggle of Array.from(doc.querySelectorAll(`[${KEEPALIVE_TOGGLE_ATTR}]`))) {
+    const turnId = normalizeId(toggle.getAttribute(KEEPALIVE_TURN_ATTR));
+    if (!turnId || !groups.has(turnId) || existingToggles.has(turnId)) {
+      toggle.remove();
+    } else {
+      existingToggles.set(turnId, toggle);
+    }
+  }
+
+  for (const [turnId, group] of groups) {
+    const firstNode = group.nodes[0];
+    const parent = firstNode?.parentElement;
+    if (!firstNode || !parent || typeof doc.createElement !== 'function') continue;
+
+    let details = existingToggles.get(turnId);
+    if (!details) {
+      details = markSelfManaged(doc.createElement('details'));
+      details.className = 'wb-keepalive-probe';
+      details.setAttribute(KEEPALIVE_TOGGLE_ATTR, 'true');
+      details.setAttribute(KEEPALIVE_TURN_ATTR, turnId);
+      const summary = markSelfManaged(doc.createElement('summary'));
+      summary.setAttribute('aria-label', '保活探针（点击展开详情）');
+      const label = markSelfManaged(doc.createElement('span'));
+      label.textContent = '保活探针';
+      summary.append(label);
+      details.append(summary);
+
+      const syncNodes = (expanded: boolean) => {
+        for (const node of keepAliveToggleNodes.get(details!) ?? []) {
+          applyCollapsedElement(node, !expanded);
+        }
+      };
+
+      details.addEventListener('toggle', () => {
+        const nextOpen = details!.hasAttribute('open') || Boolean((details as HTMLDetailsElement).open);
+        userExpandedTurns?.set(turnId, nextOpen);
+        syncNodes(nextOpen);
+      });
+      summary.addEventListener('click', () => {
+        if (typeof HTMLDetailsElement === 'undefined' || !(details instanceof HTMLDetailsElement)) {
+          const nextOpen = !(details!.hasAttribute('open') || Boolean((details as HTMLDetailsElement).open));
+          setDetailsOpenState(details!, nextOpen);
+          userExpandedTurns?.set(turnId, nextOpen);
+          syncNodes(nextOpen);
+        }
+      });
+    }
+
+    keepAliveToggleNodes.set(details, group.nodes);
+    if (firstNode.previousElementSibling !== details) {
+      parent.insertBefore(details, firstNode);
+    }
+
+    const expanded = userExpandedTurns?.get(turnId) === true;
+    setDetailsOpenState(details, expanded);
+    for (const node of group.nodes) {
+      activeCollapsedNodes.add(node);
+      applyCollapsedElement(node, !expanded);
+    }
+  }
+
+  for (const node of Array.from(doc.querySelectorAll(`[${KEEPALIVE_COLLAPSED_ATTR}]`))) {
+    if (!activeCollapsedNodes.has(node)) {
+      restoreCollapsedElement(node);
+    }
+  }
 }
 
 export interface SlotEnginePluginHooks {
@@ -538,6 +939,14 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   let lastHadUserMenu = false;
   let ensureThrottleTimer: ReturnType<typeof setTimeout> | null = null;
   let thinkingCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  let observedSessionId = '';
+  let observedSessionView: SessionView | null = null;
+  let sessionViewUnsubscribe: (() => void) | null = null;
+  let probeObserverDispose: (() => void) | null = null;
+  let probeReconcileHandle: ReturnType<typeof setTimeout> | number | null = null;
+  let probeReconcileCancel: ((handle: any) => void) | null = null;
+  let hasMountedProbeDom = false;
+  const userExpandedTurns = new Map<string, boolean>();
 
   let nativeTabClick: ((event: Event) => void) | null = null;
   let sidebarResetClick: ((event: Event) => void) | null = null;
@@ -1903,7 +2312,96 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       }
     }
     pluginHooks.syncPluginSettingsSlots(evaluation);
+    reconcileProbesNow();
     scheduleContractReport([...evaluation.probes, composerStyleProbe(composer)], firstEvaluation || Boolean(module.findSettingsDialogParts(document)));
+  }
+
+  function reconcileProbesNow(): void {
+    if (options.surface !== 'host' || typeof document === 'undefined') return;
+    const activeView = state.removed || state.safeMode ? null : observedSessionView;
+    const hasProbes = Boolean(activeView && hasAnyKeepAliveProbeOrigin(buildTurnOriginLookup(activeView)));
+    if (!hasProbes && !hasMountedProbeDom) return;
+    reconcileKeepAliveProbeDom({
+      doc: document,
+      view: activeView,
+      safeMode: state.removed || state.safeMode,
+      sessionsStore: piniaStore('kimi.sessions'),
+      userExpandedTurns,
+    });
+    hasMountedProbeDom = hasProbes && Boolean(document.querySelector(`[${KEEPALIVE_TOGGLE_ATTR}], [${KEEPALIVE_COLLAPSED_ATTR}]`));
+  }
+
+  function scheduleProbeReconcile(): void {
+    if (state.removed || state.safeMode || isStale() || probeReconcileHandle !== null) return;
+    const run = () => {
+      probeReconcileHandle = null;
+      probeReconcileCancel = null;
+      if (state.removed || isStale()) return;
+      reconcileProbesNow();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      probeReconcileHandle = requestAnimationFrame(run);
+      probeReconcileCancel = cancelAnimationFrame;
+    } else {
+      probeReconcileHandle = setTimeout(run, 16);
+      probeReconcileCancel = clearTimeout;
+    }
+  }
+
+  function stopProbeObserver(): void {
+    if (probeReconcileHandle !== null) {
+      probeReconcileCancel?.(probeReconcileHandle);
+      probeReconcileHandle = null;
+      probeReconcileCancel = null;
+    }
+    probeObserverDispose?.();
+    probeObserverDispose = null;
+  }
+
+  function startProbeObserver(): void {
+    if (probeObserverDispose || state.removed || state.safeMode || options.surface !== 'host') return;
+    if (typeof document === 'undefined' || !document.body) return;
+    probeObserverDispose = domObserver.observe({
+      target: document.body,
+      childList: true,
+      subtree: true,
+    }, records => {
+      if (state.removed || state.safeMode || !observedSessionView) return;
+      const touchesThread = records.some(record => {
+        const targetEl = nodeToElement(record.target as Node | null | undefined);
+        if (targetEl?.closest?.(`${KEEPALIVE_LIST_CONTAINERS}, .u-turn, .a-msg`)) return true;
+        for (const node of Array.from(record.addedNodes ?? [])) {
+          const addedEl = nodeToElement(node);
+          if (addedEl && elementContainsMatch(addedEl, '.u-turn, .a-msg')) return true;
+        }
+        return false;
+      });
+      if (touchesThread) scheduleProbeReconcile();
+    });
+  }
+
+  function resetProbeObservation(clearExpanded = false): void {
+    sessionViewUnsubscribe?.();
+    sessionViewUnsubscribe = null;
+    stopProbeObserver();
+    observedSessionId = '';
+    observedSessionView = null;
+    if (clearExpanded) userExpandedTurns.clear();
+    reconcileProbesNow();
+  }
+
+  function applyObservedSessionView(sessionId: string, view: SessionView | null | undefined): void {
+    if (state.removed || state.safeMode || options.surface !== 'host') return;
+    if (!sessionId || sessionId !== observedSessionId || !view || typeof view !== 'object') return;
+    observedSessionView = view;
+    const hasProbes = hasAnyKeepAliveProbeOrigin(buildTurnOriginLookup(view));
+    if (hasProbes) {
+      startProbeObserver();
+      reconcileProbesNow();
+    } else {
+      stopProbeObserver();
+      if (hasMountedProbeDom) reconcileProbesNow();
+    }
   }
 
   const ENSURE_THROTTLE_MS = 120;
@@ -1982,23 +2480,45 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       try {
         const next = state.removed || !shouldWatchActiveSession(state) ? '' : (targetId || '');
         const prev = state.watchedSession || '';
-        if (next === prev) return;
-        if (prev) {
+        if (next === prev && (!next || sessionViewUnsubscribe !== null)) return;
+        if (prev || (!next && (observedSessionId || sessionViewUnsubscribe))) {
           state.watchedSession = '';
-          await transport.request('session.unwatch', { id: prev }).catch(() => {});
+          resetProbeObservation(true);
+          if (prev) await transport.request('session.unwatch', { id: prev }).catch(() => {});
         }
         if (next && !state.removed && shouldWatchActiveSession(state)) {
+          observedSessionId = next;
+          observedSessionView = null;
+          userExpandedTurns.clear();
+          if (options.surface === 'host' && !state.safeMode) {
+            sessionViewUnsubscribe = state.channel.subscribe?.(`session:${next}`, payload => {
+              if (state.removed || state.safeMode || observedSessionId !== next) return;
+              if (payload && typeof payload === 'object') {
+                applyObservedSessionView(next, payload as SessionView);
+              }
+            }) ?? null;
+          }
           const result = await transport.request('session.watch', { id: next });
           if (result?.watching === false) {
             state.watchedSession = '';
+            sessionViewUnsubscribe?.();
+            sessionViewUnsubscribe = null;
+            if (result?.view && !state.removed && !state.safeMode && observedSessionId === next) {
+              applyObservedSessionView(next, result.view as SessionView);
+            } else {
+              resetProbeObservation();
+            }
           } else if (state.removed || !shouldWatchActiveSession(state)) {
+            resetProbeObservation();
             await transport.request('session.unwatch', { id: next }).catch(() => {});
             state.watchedSession = '';
           } else {
             state.watchedSession = next;
+            if (result?.view) applyObservedSessionView(next, result.view as SessionView);
           }
         }
       } catch (error) {
+        resetProbeObservation();
         contractDegraded('官方会话实时订阅', error);
       }
     });
@@ -2058,6 +2578,13 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       state.observer?.();
       state.settingsObserver?.();
       state.settingsObserver = null;
+      sessionViewUnsubscribe?.();
+      sessionViewUnsubscribe = null;
+      stopProbeObserver();
+      observedSessionId = '';
+      observedSessionView = null;
+      userExpandedTurns.clear();
+      reconcileProbesNow();
       state.unsubscribeSession?.();
       state.unsubscribeConfig?.();
       state.unsubscribeAccounts?.();

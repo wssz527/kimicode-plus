@@ -279,11 +279,11 @@ function fixture(t: TestContext, options: { floating?: "sync" | "async" | "faile
   };
 }
 
-test("bundle keeps the public exports and the v1.1.2 manifest contract", () => {
+test("bundle keeps the public exports and the v1.1.3 manifest contract", () => {
   assert.deepEqual(Object.keys(accounts).sort(), ["COMMAND_OPEN_SWITCH", "PLUGIN_ID", "activate", "formatQuotaSummary", "normalizeQuotaWindow", "renderSettings"]);
   const manifest = JSON.parse(readFileSync("../plugins/accounts/plugin.json", "utf8"));
-  assert.equal(manifest.version, "1.1.2");
-  assert.equal(manifest.minCoreVersion, "0.2.15");
+  assert.equal(manifest.version, "1.1.3");
+  assert.equal(manifest.minCoreVersion, "0.2.25");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:settings", "ui:settings-slot", "ui:floating", "accounts:read", "accounts:manage", "metrics:read", "sessions:read", "sessions:send", "storage", "commands"]);
 });
@@ -756,4 +756,108 @@ test("4N review regressions: collapsed retry relay clears once session leaves wa
   await turn();
   await turn();
   assert.match(text(fx.quick()), /后台切号失败原因XYZ/);
+});
+
+test("Step 3 relay card: busy preflight offers primary queue + confirm-bound secondary force switch, handles CONFIRMATION_STALE, and continues single turn only", async t => {
+  const multiWaiting = {
+    entries: [
+      { id: "session:original", sessionId: "original", turnId: "turn-1", contextRevision: "revision-1", title: "原任务", status: "WAITING" },
+      { id: "session:other-old", sessionId: "other-old", turnId: "turn-old", contextRevision: "rev-old", title: "历史任务", status: "WAITING" },
+      { id: "session:probe-only", sessionId: "probe-only", turnId: "turn-probe", contextRevision: "rev-probe", title: "探针", status: "WAITING", attribution: { failureClass: "keepalive_probe", providerType: "subscription" } },
+    ],
+  };
+  const fx = fixture(t, { recovery: multiWaiting });
+  const richState = (current = "source") => {
+    const s = state(current);
+    return {
+      ...s,
+      bindingEpoch: 7,
+      currentProfile: s.currentProfile ? { ...s.currentProfile, workspaceId: current === "source" ? "ws-source" : "ws-target" } : undefined,
+      accounts: s.accounts.map(acc => ({
+        ...acc,
+        workspaceId: acc.id === "source" ? "ws-source" : "ws-target",
+        quota: {
+          ...acc.quota,
+          sevenDayApplicability: "not_applicable",
+          wallet: { present: true, status: "disabled" },
+        },
+      })),
+    } as unknown as ReturnType<typeof state>;
+  };
+  fx.setState(richState("source"));
+
+  let switchCalls = 0;
+  let preflightEpoch = 7;
+  fx.requestHandlers.set("accounts.switchPreflight", ({ id }) => ({
+    target: { id, userId: "u-target", workspaceId: "ws-target", label: "接力账号" },
+    sourcePrincipal: { userId: "u-source", workspaceId: "ws-source", bindingEpoch: preflightEpoch },
+    bindingEpoch: preflightEpoch,
+    vaultUnlocked: true,
+    canSwitch: false,
+    canForceSwitch: true,
+    busySessions: [{ id: "busy-1", title: "并行后台任务", reason: "有待审批操作" }],
+    impactItems: [{ id: "busy-1", title: "并行后台任务", reason: "有待审批操作" }],
+  }));
+  fx.requestHandlers.set("accounts.switch", params => {
+    switchCalls += 1;
+    if (switchCalls === 1) {
+      preflightEpoch = 8;
+      throw Object.assign(new Error("会话或绑定周期已变更"), { code: "CONFIRMATION_STALE", status: 409 });
+    }
+    fx.setState(richState("target"));
+    return {
+      switched: true,
+      bindingEpoch: 8,
+      continued: true,
+      account: { id: String(params.id), userId: "u-target", label: "接力账号", current: true },
+    };
+  });
+
+  await fx.activate();
+  await until(() => fx.relay() !== null, "relay card opens for focused session");
+  assert.match(text(fx.relay()), /每周不适用/);
+
+  // Click initial confirm -> hits busy preflight -> presents primary waitUntilIdle + secondary force switch.
+  click(fx.relay(), "确认切号并续跑");
+  await until(() => button(fx.relay(), "排队等待空闲后切号") && button(fx.relay(), "仍然立即切换"), "busy options rendered");
+
+  // Secondary button requires explicit second confirmation before invoking accounts.switch.
+  click(fx.relay(), "仍然立即切换");
+  await until(() => button(fx.relay(), "确认仍然立即切换"), "second confirmation prompt rendered");
+  assert.match(text(fx.relay()), /二次确认：仍然立即切换/);
+  assert.match(text(fx.relay()), /进行中的流式请求不保证不受影响/);
+  assert.equal(fx.trail("accounts.switch").length, 0);
+
+  // Confirming triggers CONFIRMATION_STALE (409); card refreshes preflight instead of silently retrying.
+  click(fx.relay(), "确认仍然立即切换");
+  await until(() => text(fx.relay()).includes("确认信息已过期"), "CONFIRMATION_STALE surfaces fresh confirmation");
+  assert.equal(fx.trail("accounts.switch").length, 1);
+  assert.equal(button(fx.relay(), "确认仍然立即切换"), undefined, "stale second confirmation must reset");
+  assert.ok(button(fx.relay(), "排队等待空闲后切号"));
+  assert.ok(button(fx.relay(), "仍然立即切换"));
+
+  // Fresh user confirmation succeeds with full bound payload at new epoch 8 and does NOT double-continue when L2 continued=true.
+  click(fx.relay(), "仍然立即切换");
+  await until(() => button(fx.relay(), "确认仍然立即切换"), "fresh second confirmation");
+  click(fx.relay(), "确认仍然立即切换");
+  await until(() => text(fx.relay()).includes("续跑请求已送达原会话"), "switch and guarded single-turn continue completed");
+  assert.equal(fx.trail("accounts.switch").length, 2);
+  assert.deepEqual(fx.trail("accounts.switch")[1]?.params, {
+    id: "target",
+    force: true,
+    confirmForce: true,
+    expectedSourceUserId: "u-source",
+    expectedSourceWorkspaceId: "ws-source",
+    expectedTargetId: "target",
+    expectedTargetUserId: "u-target",
+    expectedTargetWorkspaceId: "ws-target",
+    expectedSessionId: "original",
+    expectedContextRevision: "revision-1",
+    expectedTurnId: "turn-1",
+    expectedBindingEpoch: 8,
+    continueTurnId: "turn-1",
+    activeModel: "managed:kimi-code/k2.8",
+  });
+  // Core already returned continued: true, and other sessions (other-old, probe-only) are never continued.
+  assert.equal(fx.trail("sessions.continue").length, 0);
 });

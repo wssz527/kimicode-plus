@@ -446,6 +446,8 @@ var actionCapability = map[string]string{
 	"automation.set":            CapAutomationManage,
 	"keepalive.session.get":     CapMetricsRead,
 	"keepalive.session.set":     CapAutomationManage,
+	"keepalive.list":            CapMetricsRead,
+	"sessions.compact":          CapAutomationManage,
 	"providers.modelSuggestion": CapModelsReadV2,
 	"providers.updateModel":     CapModelsWrite,
 	"providers.updateModels":    CapModelsWrite,

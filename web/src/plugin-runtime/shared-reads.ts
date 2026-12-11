@@ -4,7 +4,7 @@ const sharedActions = new Set([
   "sessions.list", "sessions.view", "sessions.history", "sessions.prompts", "models.list", "recovery.get",
   "tools.list", "mcp.servers", "cache.summary", "cache.sessions", "cache.history", "cache.turns", "quota.balances",
   "cache.retention", "tasks.list", "agents.pool.get", "agents.rules.get", "accounts.list", "automation.get",
-  "keepalive.session.get", "config.get", "workspace.worktrees", "workspace.conflicts", "schedule.status",
+  "keepalive.session.get", "keepalive.list", "config.get", "workspace.worktrees", "workspace.conflicts", "schedule.status",
   "schedule.list",
 ]);
 
@@ -14,12 +14,12 @@ const scopes: Record<string, readonly string[]> = {
   recovery: ["recovery", "automation"],
   automation: ["automation", "keepalive", "recovery"],
   config: ["config", "agents", "models", "tools", "mcp"],
-  accounts: ["accounts"],
+  accounts: ["accounts", "cache", "quota", "keepalive", "recovery"],
   schedule: ["schedule"],
 };
 
 const writes: Record<string, readonly string[]> = {
-  sessions: ["sessions.send", "sessions.create", "sessions.continue", "sessions.abort", "sessions.approve", "attachments.send", "handoff.commit", "tasks.stop"],
+  sessions: ["sessions.send", "sessions.create", "sessions.continue", "sessions.abort", "sessions.approve", "sessions.compact", "attachments.send", "handoff.commit", "tasks.stop"],
   recovery: ["recovery.check", "recovery.watch", "recovery.unwatch"],
   automation: ["automation.set", "keepalive.session.set"],
   config: ["config.save", "agents.pool.set", "agents.rules.set", "providers.updateModel", "providers.updateModels"],
@@ -27,6 +27,10 @@ const writes: Record<string, readonly string[]> = {
   schedule: ["schedule.save", "schedule.delete", "schedule.toggle", "schedule.runNow", "schedule.markRead", "schedule.markAllRead", "schedule.archiveRun", "schedule.prefs"],
 };
 const writeScopes = new Map(Object.entries(writes).flatMap(([scope, actions]) => actions.map(action => [action, scope] as const)));
+const extraWriteInvalidations: Record<string, readonly string[]> = {
+  "sessions.compact": ["keepalive", "cache"],
+  "accounts.switch": ["cache", "keepalive", "recovery"],
+};
 const readTTL = 1500;
 const privilegedReads = new Set([
   "sessions.history", "models.list", "accounts.list", "workspace.worktrees", "workspace.conflicts",
@@ -80,9 +84,16 @@ export function createSharedReads() {
       ): Promise<unknown> => {
         const writeScope = writeScopes.get(action);
         if (writeScope) {
-          invalidate(writeScope);
+          const extraScopes = extraWriteInvalidations[action];
+          const clearScopes = () => {
+            invalidate(writeScope);
+            if (extraScopes) {
+              for (const extraScope of extraScopes) invalidate(extraScope);
+            }
+          };
+          clearScopes();
           try { return await send(params, signal); }
-          finally { invalidate(writeScope); }
+          finally { clearScopes(); }
         }
         if (!sharedActions.has(action)) return send(params, signal);
         if (!isLive()) throw new PluginError(409, "PLUGIN_DISABLED", "插件未启用");

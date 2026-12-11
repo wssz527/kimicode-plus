@@ -211,7 +211,7 @@ func TestNativeActionPermissions(t *testing.T) {
 	for _, tc := range []struct{ action, permission string }{
 		{"features.get", "core:read"}, {"features.set", "settings:write"},
 		{"attach.status", "core:read"}, {"attach.enable", "settings:write"},
-		{"keepalive.session.get", "tasks:read"}, {"keepalive.session.set", "tasks:write"},
+		{"keepalive.session.get", "tasks:read"}, {"keepalive.session.set", "tasks:write"}, {"keepalive.list", "tasks:read"},
 		{"sessions.history", "tasks:read"}, {"sessions.send", "tasks:write"},
 		{"models.list", "models:read"}, {"providers.modelSuggestion", "models:read"},
 		{"providers.updateModel", "models:write"}, {"providers.updateModels", "models:write"}, {"providers.saveOfficialForm", "models:write"},

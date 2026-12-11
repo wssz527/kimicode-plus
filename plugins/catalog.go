@@ -37,7 +37,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:               "kimicode-plus.monitor",
 		Name:             "Monitor",
-		Version:          "1.1.8",
+		Version:          "1.1.9",
 		APIVersion:       1,
 		Description:      "在左侧栏底部常驻显示 5 小时/每周额度、每日用量和外部余额。",
 		MinCoreVersion:   "0.2.23",
@@ -51,7 +51,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.planner",
 		Name:           "方案规划",
-		Version:        "1.0.12",
+		Version:        "1.0.13",
 		APIVersion:     2,
 		Description:    "从网页或本地项目整理需求方案，编辑确认后一键交给新对话执行。",
 		MinCoreVersion: "0.2.15",
@@ -91,10 +91,10 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.accounts",
 		Name:           "多账号切换",
-		Version:        "1.1.2",
+		Version:        "1.1.3",
 		APIVersion:     2,
 		Description:    "同时登录多个账号并看剩余额度，撞限时一键切号接着跑当前任务。",
-		MinCoreVersion: "0.2.15",
+		MinCoreVersion: "0.2.25",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:settings", "ui:settings-slot", "ui:floating", "accounts:read", "accounts:manage", "metrics:read", "sessions:read", "sessions:send", "storage", "commands"},
 		Category:       "core",
@@ -118,10 +118,10 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.cache-guard",
 		Name:           "缓存保活与续跑",
-		Version:        "1.0.3",
+		Version:        "1.0.4",
 		APIVersion:     2,
-		Description:    "定时保住对话缓存帮你省额度，遇到限流暂停时等额度恢复自动续跑。",
-		MinCoreVersion: "0.2.15",
+		Description:    "按需开启有时限的对话缓存保活并控制消费边界，遇到限流暂停时等额度恢复自动续跑。",
+		MinCoreVersion: "0.2.25",
 		HostVersions:   []string{"1.*"},
 		Capabilities:   []string{"ui:settings", "ui:settings-slot", "ui:composer-toolbar", "ui:floating", "metrics:read", "automation:manage", "recovery:manage", "commands"},
 		Category:       "core",
@@ -145,7 +145,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.cockpit",
 		Name:           "任务总览",
-		Version:        "1.0.7",
+		Version:        "1.0.8",
 		APIVersion:     2,
 		Description:    "一处查看正在跑、等你确认和需要排查的对话，也可以用悬浮小窗看进展。",
 		MinCoreVersion: "0.2.15",
@@ -171,12 +171,12 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.relay",
 		Name:           "任务接力",
-		Version:        "1.0.4",
+		Version:        "1.0.5",
 		APIVersion:     2,
 		Description:    "把任务拆成规划、开发、审查等几步，自动按顺序交给不同模型接着做。",
 		MinCoreVersion: "0.2.15",
 		HostVersions:   []string{"1.*"},
-		Capabilities:   []string{"ui:sidebar-nav", "ui:main-area", "ui:right-panel", "ui:entry", "sessions:read", "sessions:send", "handoff", "models:read", "storage", "commands"},
+		Capabilities:   []string{"ui:sidebar-nav", "ui:main-area", "ui:right-panel", "ui:entry", "sessions:read", "sessions:send", "handoff", "models:read", "metrics:read", "storage", "commands"},
 		Category:       "automation",
 		EntryHint:      "左侧栏「任务接力」",
 	},
@@ -196,7 +196,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.notifier",
 		Name:           "消息推送与提示音",
-		Version:        "1.1.3",
+		Version:        "1.1.4",
 		APIVersion:     2,
 		Description:    "任务跑完、报错或等你确认时，推到飞书、钉钉、手机或播放自定义铃声。",
 		MinCoreVersion: "0.2.15",
@@ -232,7 +232,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.pass",
 		Name:           "临时免确认",
-		Version:        "1.0.3",
+		Version:        "1.0.4",
 		APIVersion:     2,
 		Description:    "在当前会话和目录内限时放行已选的只读操作，随时撤销。测试与构建仍需确认。",
 		MinCoreVersion: "0.2.15",
@@ -464,24 +464,35 @@ var v0223UpdateHistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.tweaks": {"2.0.3", "647e99abe554bab220e3dfaf5fc46de1a7ac90edeb79a532fc3018002ace6409"},
 }
 
+var v0224UpdateHistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.accounts":    {"1.1.2", "8a05626d621a01960011a99647ed6fedc6d56896d335eea16683c4e1fa91ece9"},
+	"kimicode-plus.cache-guard": {"1.0.3", "f61179f84e5ce0f4df692552b2ff6fae764ee9ed7ef130a43d76f1733187d64a"},
+	"kimicode-plus.cockpit":     {"1.0.7", "cf86bc3047fec956cd0c8355acae4c732219944adcd1bedc0fe604928c3a9dee"},
+	"kimicode-plus.monitor":     {"1.1.8", "2be6f07ea12556ac48856b1023aa2ddf3744d905727ae3224c3fc860faa06ebc"},
+	"kimicode-plus.notifier":    {"1.1.3", "d20a6102b14b0228ce584dedcdb25a22bc6b446a697a5b4ba65052e5bc53cf50"},
+	"kimicode-plus.pass":        {"1.0.3", "82538c8b3f7edc54b0c474e64a2de2bb2921dfb4217d704a31bb5ebcad3a8899"},
+	"kimicode-plus.planner":     {"1.0.12", "137e5a893a2b5fadc747d26350bc97b0eae302d71e3ff754c85c99717d5005cf"},
+	"kimicode-plus.relay":       {"1.0.4", "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1"},
+}
+
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
-	"kimicode-plus.accounts":     "8a05626d621a01960011a99647ed6fedc6d56896d335eea16683c4e1fa91ece9",
+	"kimicode-plus.accounts":     "b60491a4ff115118aa8d61a0904f007d19b98137fad23442abbe4317497bcd0d",
 	"kimicode-plus.agent-config": "177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266",
-	"kimicode-plus.cache-guard":  "f61179f84e5ce0f4df692552b2ff6fae764ee9ed7ef130a43d76f1733187d64a",
-	"kimicode-plus.cockpit":      "cf86bc3047fec956cd0c8355acae4c732219944adcd1bedc0fe604928c3a9dee",
+	"kimicode-plus.cache-guard":  "790bda70de4a8332d05227b6636ead35ae8d0753a8dcc67989441bd50637bc36",
+	"kimicode-plus.cockpit":      "809cd5a8c2fa82bf5cf25536261531ea85dcfa60ead5ca94810f26880f85f224",
 	"kimicode-plus.diagnostics":  "875f27a0295f075439770fc3f935670228e129bf681795fbb70e766adcb2a7ae",
 	"kimicode-plus.guard":        "0ade379062ff96146cc3f9273251794ad384ba2e105a0e6110858d090a89abc4",
 	"kimicode-plus.kct":          "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611",
 	"kimicode-plus.ledger":       "b438abb2427c78933a8348706f8bbdc9521c32e3ca8fc1257d247ce801942b5d",
 	"kimicode-plus.model-config": "c74889ff7b247ba68616f59df72819568740b22857ec5cb607c79ead76c0a779",
-	"kimicode-plus.monitor":      "2be6f07ea12556ac48856b1023aa2ddf3744d905727ae3224c3fc860faa06ebc",
-	"kimicode-plus.notifier":     "d20a6102b14b0228ce584dedcdb25a22bc6b446a697a5b4ba65052e5bc53cf50",
-	"kimicode-plus.pass":         "82538c8b3f7edc54b0c474e64a2de2bb2921dfb4217d704a31bb5ebcad3a8899",
+	"kimicode-plus.monitor":      "944a5b965496db67d25f649f219d043c13bdea2fadeebf3258c6aa57074b87b6",
+	"kimicode-plus.notifier":     "a810afea1e413ec12ced5af6159de3d9fe7bb77e00a8b289df9be50cad6edc7a",
+	"kimicode-plus.pass":         "42b2c794c3e8771052b171d3e3afa624cab6a914c250dca43527a5d0ff77a28c",
 	"kimicode-plus.pet":          "755b061c43fb0914af610790e904f0d6fd9b68e881ad9e576087242c65e58c8d",
-	"kimicode-plus.planner":      "137e5a893a2b5fadc747d26350bc97b0eae302d71e3ff754c85c99717d5005cf",
+	"kimicode-plus.planner":      "46f8f3de86f59a84b31f283910395a336b5147c3ed88e9a953e24e1fc39f4798",
 	"kimicode-plus.profiles":     "06869b95b2e685752b33766b37c511051238d0ddd46fa1d632521bfc3aa74c2f",
-	"kimicode-plus.relay":        "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1",
+	"kimicode-plus.relay":        "f219b1f1943fe029b5e8bb83ff477ecb539a64b88738b875684585ba5e0dbfbc",
 	"kimicode-plus.scheduler":    "8864757ccf134e5994fa857b12086564faef8a047825ffbcb2c09a2481c19fcc",
 	"kimicode-plus.snippets":     "2fd283600912efbdd2c1707a0efdb12614638d6762e77822ea900f4c445a20a0",
 	// Tweaks 2.0.3 = M8 R5 终稿发行字节（37adc69，合入 main acc3084 时 rebase 为
@@ -523,6 +534,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0223UpdateHistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		if previous, ok := v0224UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0216UpdateHistoricDigests[id]; ok {

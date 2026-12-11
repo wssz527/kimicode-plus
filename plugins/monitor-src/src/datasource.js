@@ -187,12 +187,16 @@ function quotaFromBalances(state) {
   }
   const wallet = code?.wallet;
   let walletFetchedAt = "";
-  if (wallet && num(wallet.balanceCents) != null) {
-    quota.wallet = {
-      balanceCents: num(wallet.balanceCents),
+  if (wallet && (num(wallet.balanceCents) != null || typeof wallet.monthlyChargeLimitEnabled === "boolean" || num(wallet.monthlyChargeLimitCents) != null)) {
+    const entry = {
+      balanceCents: num(wallet.balanceCents) ?? 0,
       totalCents: num(wallet.totalCents),
-      currency: wallet.currency || "CNY"
+      currency: wallet.currency || "CNY",
     };
+    if (num(wallet.monthlyChargeLimitCents) != null) entry.monthlyChargeLimitCents = num(wallet.monthlyChargeLimitCents);
+    if (num(wallet.monthlyUsedCents) != null) entry.monthlyUsedCents = num(wallet.monthlyUsedCents);
+    if (typeof wallet.monthlyChargeLimitEnabled === "boolean") entry.monthlyChargeLimitEnabled = wallet.monthlyChargeLimitEnabled;
+    quota.wallet = entry;
     walletFetchedAt = code?.observedAt || "";
   }
   return { quota, walletFetchedAt };
@@ -449,6 +453,7 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
 
   function handleActivity(event) {
     if (disposed || !event || typeof event.type !== "string") return;
+    if (event.origin?.kind === "keepalive_probe" || event.payload?.origin?.kind === "keepalive_probe") return;
     const id = event.session_id || currentSession;
     const state = session(id);
     state.updatedAt = event.timestamp || state.updatedAt;

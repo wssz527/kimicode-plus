@@ -1,5 +1,13 @@
 import { bindTheme, buildPreflightBody, createAvatarEl, createNode, createQuotaNode, createVaultLockedNotice, flushDisposers } from "../ui/common.js";
-import { dispatchAccountSwitched, formatError, preflightAccount, readAccounts, mountFloating } from "../services/accounts.js";
+import {
+  buildSwitchBindingParams,
+  dispatchAccountSwitched,
+  formatError,
+  isConfirmationStaleError,
+  preflightAccount,
+  readAccounts,
+  mountFloating,
+} from "../services/accounts.js";
 
 export function createQuickSwitchController(ctx, styles, transactions, refreshQuotas) {
   let activeClose = null;
@@ -100,14 +108,14 @@ export function createQuickSwitchController(ctx, styles, transactions, refreshQu
         }
       }
 
-      async function loadPreflight(id) {
+      async function loadPreflight(id, { preserveError = false } = {}) {
         if (disposed || busyKind || !id) return;
         const token = advance();
         selectedId = id;
         viewMode = "preflight";
         loading = true;
         preflight = null;
-        error = null;
+        if (!preserveError) error = null;
         renderBody();
         try {
           const result = await preflightAccount(ctx.core, id, { signal: readAbort.signal });
@@ -139,12 +147,18 @@ export function createQuickSwitchController(ctx, styles, transactions, refreshQu
         try {
           next = await work(() => isCurrent(token));
         } catch (cause) {
-          if (isCurrent(token)) error = formatError(cause);
+          if (isCurrent(token)) {
+            error = formatError(cause);
+            if (isConfirmationStaleError(cause) && viewMode === "preflight" && selectedId) {
+              next = "refresh-preflight";
+            }
+          }
         } finally {
           release();
           if (isCurrent(token)) {
             busyKind = null;
             if (next === "picker") void loadPicker();
+            else if (next === "refresh-preflight") void loadPreflight(selectedId, { preserveError: true });
             else if (next === "close") finishClose();
             else renderBody();
           }
@@ -158,6 +172,10 @@ export function createQuickSwitchController(ctx, styles, transactions, refreshQu
           const payload = { id };
           if (force) payload.force = true;
           else if (waitUntilIdle) payload.waitUntilIdle = true;
+          if (force) payload.confirmForce = true;
+          if (!pending && preflight) {
+            Object.assign(payload, buildSwitchBindingParams(preflight, state, { includeWhenMissing: force }));
+          }
           const result = await ctx.core.request("accounts.switch", payload);
           if (!current()) return;
           if (result?.switched && (!result.account || result.account.id === id)) {

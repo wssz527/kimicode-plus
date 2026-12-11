@@ -82,6 +82,7 @@ export const STAGE_STATUS_META = {
   delivery_unverified: { label: "送达待核对", tone: "warn" },
   running: { label: "运行中", tone: "accent" },
   awaiting_interaction: { label: "等待审批/回答", tone: "warn" },
+  awaiting_recovery: { label: "429 等待恢复/切号", tone: "warn" },
   waiting_gate: { label: "等你确认", tone: "warn" },
   completed: { label: "已完成", tone: "ok" },
   failed: { label: "有错误", tone: "danger" },

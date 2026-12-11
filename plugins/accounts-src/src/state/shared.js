@@ -93,7 +93,7 @@ function createAccountState(ctx, transactions, refreshQuotas) {
   function maybeRefreshQuotas() {
     if (autoQuotaFetched || !state?.vaultUnlocked) return;
     const needsRefresh = state.accounts?.some(account => {
-      if (account.current || account.status === "relogin_required") return false;
+      if (account.status === "relogin_required") return false;
       const checked = Date.parse(account.quota?.checkedAt);
       return !Number.isFinite(checked) || Date.now() - checked > AUTO_QUOTA_STALE_MS;
     });

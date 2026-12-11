@@ -235,6 +235,8 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
           el(doc, "div", { class: "ekdp-ck-recent-main" }, [
             el(doc, "span", { class: "ekdp-ck-recent-title", text: item.sessionTitle }),
             el(doc, "div", { class: "ekdp-ck-recent-meta" }, [
+              item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+              item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
               item.cwdShort ? el(doc, "span", { class: "ekdp-ck-badge is-mono", text: item.cwdShort }) : null,
               item.model ? el(doc, "span", { text: item.model }) : null,
               item.updatedAtMs > 0

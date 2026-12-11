@@ -12,11 +12,12 @@ import (
 // only, and a plugin holding `sessions:read` must not receive conversation
 // bodies through the event stream it was granted for counters.
 type activityEvent struct {
-	Type      string         `json:"type"`
-	SessionID string         `json:"session_id"`
-	AgentID   string         `json:"agent_id,omitempty"`
-	TurnID    string         `json:"turn_id,omitempty"`
-	Payload   map[string]any `json:"payload,omitempty"`
+	Type      string            `json:"type"`
+	SessionID string            `json:"session_id"`
+	AgentID   string            `json:"agent_id,omitempty"`
+	TurnID    string            `json:"turn_id,omitempty"`
+	Origin    *NativeTurnOrigin `json:"origin,omitempty"`
+	Payload   map[string]any    `json:"payload,omitempty"`
 }
 
 // toolPhases are the item stages that mean "a tool is being called right now".
@@ -242,9 +243,20 @@ func sanitizeToolName(name string) string {
 // `sessions:read`. Every payload carries its own eventId and timestamp so a
 // plugin deduplicating on payload keys cannot collapse two independent events.
 func (s *NativeService) publishActivity(frame NativeFrame) {
+	s.publishActivityWithOrigin(frame, nil)
+}
+
+func (s *NativeService) publishActivityWithOrigin(frame NativeFrame, origin *NativeTurnOrigin) {
 	event := activityForFrame(frame)
 	if event == nil {
 		return
+	}
+	if origin != nil && origin.Kind == "keepalive_probe" {
+		switch event.Type {
+		case "turn.started", "turn.updated", "turn.ended", "turns.failed", "tool.call.started", "tool.result":
+			return
+		}
+		event.Origin = origin
 	}
 	eventID, at := newEventIdentity()
 	if event.Payload == nil {
@@ -252,6 +264,9 @@ func (s *NativeService) publishActivity(frame NativeFrame) {
 	}
 	event.Payload["eventId"] = eventID
 	event.Payload["at"] = at
+	if event.Origin != nil {
+		event.Payload["origin"] = event.Origin
+	}
 	s.bus.Publish("activity", event)
 }
 

@@ -1,5 +1,12 @@
 import { buildPreflightBody, createAvatarEl, createNode, createQuotaNode, createVaultLockedNotice, bindTheme, flushDisposers, keychainLabel } from "./common.js";
-import { dispatchAccountSwitched, formatError, preflightAccount } from "../services/accounts.js";
+import { formatShortResetTime } from "../model/quota.js";
+import {
+  buildSwitchBindingParams,
+  dispatchAccountSwitched,
+  formatError,
+  isConfirmationStaleError,
+  preflightAccount,
+} from "../services/accounts.js";
 import { createRelaySettings } from "./relay-settings.js";
 
 const MAX_LABEL_LENGTH = 80;
@@ -183,7 +190,7 @@ export function mountAccountManager(ctx, element, shared, surface) {
     try {
       await work();
     } catch (cause) {
-      if (!disposed) showError(cause);
+      if (!disposed) await showError(cause);
     } finally {
       busyAction = null;
       release();
@@ -240,6 +247,10 @@ export function mountAccountManager(ctx, element, shared, surface) {
       const payload = { id };
       if (force) payload.force = true;
       else if (waitUntilIdle) payload.waitUntilIdle = true;
+      if (force) payload.confirmForce = true;
+      if (!pending && preflight) {
+        Object.assign(payload, buildSwitchBindingParams(preflight, state, { includeWhenMissing: force }));
+      }
       const result = await ctx.core.request("accounts.switch", payload);
       if (disposed) return;
       if (result?.queued && result.pendingSwitch?.targetId === id) {
@@ -253,9 +264,21 @@ export function mountAccountManager(ctx, element, shared, surface) {
       }
       cancelPreflight();
       await sharedAccounts.load();
-    }, cause => {
-      if (pending) error = formatError(cause);
-      else switchError = formatError(cause);
+    }, async cause => {
+      if (pending) {
+        error = formatError(cause);
+        return;
+      }
+      switchError = formatError(cause);
+      if (isConfirmationStaleError(cause) && preflightId === id) {
+        try {
+          const fresh = await preflightAccount(ctx.core, id, { signal: lifecycle.signal });
+          if (!disposed && preflightId === id) preflight = fresh;
+        } catch {
+          // keep switchError visible
+        }
+        if (!disposed) render();
+      }
     });
   };
 
@@ -399,6 +422,11 @@ export function mountAccountManager(ctx, element, shared, surface) {
     if (current && target) {
       const name = account => account.label || account.nickname || account.userId || account.id;
       beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `当前「${name(current)}」 → 可切换到「${name(target)}」`));
+    } else if (state?.waitTarget?.known && state.waitTarget.waitUntil) {
+      const wt = state.waitTarget;
+      const timeStr = formatShortResetTime(wt.waitUntil);
+      const winText = wt.blockingWindow ? `${wt.blockingWindow} ` : "";
+      beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `当前暂无立即可用账号，预计最早可切换「${wt.label || wt.accountId}」（${winText}约 ${timeStr} 重置，届时需先刷新额度确认）。`));
     }
 
     if (isFallback) {

@@ -1,3 +1,22 @@
+export function isConfirmationStaleError(cause) {
+  return Boolean(cause && typeof cause === "object" && (cause.code === "CONFIRMATION_STALE" || cause.status === 409));
+}
+
+export function buildSwitchBindingParams(preflight, state, { includeWhenMissing = false } = {}) {
+  const out = {};
+  const sourcePrincipal = preflight?.sourcePrincipal || state?.sourcePrincipal;
+  const bindingEpoch = preflight?.bindingEpoch || state?.bindingEpoch || sourcePrincipal?.bindingEpoch || 0;
+  const target = preflight?.target;
+  if (!includeWhenMissing && !sourcePrincipal && !bindingEpoch) return out;
+  out.expectedSourceUserId = sourcePrincipal?.userId || state?.currentProfile?.userId || "";
+  out.expectedSourceWorkspaceId = sourcePrincipal?.workspaceId || state?.currentProfile?.workspaceId || "";
+  if (target?.id) out.expectedTargetId = target.id;
+  out.expectedTargetUserId = target?.userId || "";
+  out.expectedTargetWorkspaceId = target?.workspaceId || "";
+  if (bindingEpoch > 0) out.expectedBindingEpoch = bindingEpoch;
+  return out;
+}
+
 export function formatError(cause) {
   if (!cause) return "操作失败，请稍后重试。";
   if (typeof cause === "string") return cause.trim() || "操作失败，请稍后重试。";

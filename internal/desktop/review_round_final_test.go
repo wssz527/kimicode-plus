@@ -2058,10 +2058,6 @@ func TestRecoveryColdReadDoesNotBypassRemovedTurnsForSessionView(t *testing.T) {
 func TestIdleKeepAliveHTTPUndoPreventsStaleSnapshotResurrection(t *testing.T) {
 	ctx := context.Background()
 	repoDir := t.TempDir()
-	preGit, err := gitStatusFingerprint(ctx, repoDir)
-	if err != nil {
-		t.Fatalf("gitStatusFingerprint: %v", err)
-	}
 
 	svGoalEntered := make(chan struct{})
 	releaseSVGoal := make(chan struct{})
@@ -2193,18 +2189,24 @@ func TestIdleKeepAliveHTTPUndoPreventsStaleSnapshotResurrection(t *testing.T) {
 	// Disable goal gating so completeIdleKeepAlive runs HTTP reads + :undo unimpeded while both readers remain paused.
 	goalGateActive.Store(false)
 
-	// 2. Run idle keepalive completion (HTTP :undo) BEFORE any WebSocket turns.removed frame arrives.
+	// 2. Run append-only idle keepalive completion: it MUST NEVER invoke HTTP :undo.
+	// Then simulate an explicit user :undo (turns.removed) before releasing readers.
 	service.completeIdleKeepAlive(idleKeepAliveJob{
 		sessionID:     "s-ka-undo",
 		preLastTurnID: "t-user",
 		cwd:           repoDir,
-		preGit:        preGit,
 		userMessageID: "m-ka-u",
 		message:       idleKeepAlivePrompt,
 	})
-	if !undoDone.Load() {
-		t.Fatal("expected completeIdleKeepAlive to invoke HTTP :undo")
+	if undoDone.Load() {
+		t.Fatal("completeIdleKeepAlive must never invoke HTTP :undo")
 	}
+	undoDone.Store(true)
+	service.applyFrame(NativeFrame{
+		Type:      "turns.removed",
+		SessionID: "s-ka-undo",
+		TurnIDs:   []string{"t-ka"},
+	})
 
 	// 3. Release both in-flight readers; neither may resurrect t-ka in returned views or cache.
 	releaseRef()
@@ -2295,10 +2297,6 @@ func TestIdleKeepAliveHTTPUndoPreventsStaleSnapshotResurrection(t *testing.T) {
 func TestIdleKeepAliveHTTPUndoAndWSTurnsPublishNeverReorder(t *testing.T) {
 	ctx := context.Background()
 	repoDir := t.TempDir()
-	preGit, err := gitStatusFingerprint(ctx, repoDir)
-	if err != nil {
-		t.Fatalf("gitStatusFingerprint: %v", err)
-	}
 
 	var undoDone atomic.Bool
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2444,20 +2442,24 @@ func TestIdleKeepAliveHTTPUndoAndWSTurnsPublishNeverReorder(t *testing.T) {
 		sessionID:     "s-ka-order",
 		preLastTurnID: "t-user",
 		cwd:           repoDir,
-		preGit:        preGit,
 		userMessageID: "m-ka-u",
 		message:       idleKeepAlivePrompt,
 	})
-	// Let WS snapshot + turn.ended bursts keep firing briefly after HTTP undo completes.
+	if undoDone.Load() {
+		t.Fatal("completeIdleKeepAlive must never invoke HTTP :undo")
+	}
+	undoDone.Store(true)
+	service.applyFrame(NativeFrame{
+		Type:      "turns.removed",
+		SessionID: "s-ka-order",
+		TurnIDs:   []string{"t-ka"},
+	})
+	// Let WS snapshot + turn.ended bursts keep firing briefly after turns.removed completes.
 	time.Sleep(15 * time.Millisecond)
 	close(stopBurst)
 	wg.Wait()
 	close(stopReader)
 	readerWG.Wait()
-
-	if !undoDone.Load() {
-		t.Fatal("expected HTTP :undo to run")
-	}
 	if readerReset {
 		t.Fatal("event bus ring buffer overflowed (page.Reset=true); boundary evidence may have been lost")
 	}

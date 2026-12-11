@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -127,8 +128,8 @@ func TestManagedQuotaAvailabilityHonorsResetAndUnknown(t *testing.T) {
 		t.Fatalf("future reset was not honored: %v %v %v", available, next, known)
 	}
 	usage.Quota.Usages["limit5h"] = managedUsageWindow{UsedRatio: &ratio, ResetAt: now.Add(-time.Minute).Format(time.RFC3339)}
-	if available, _, known := managedQuotaAvailability(usage, now); !available || !known {
-		t.Fatal("elapsed reset should permit a controlled retry")
+	if available, _, known := managedQuotaAvailability(usage, now); available || known {
+		t.Fatal("elapsed reset must fail closed and require live refresh")
 	}
 }
 
@@ -467,11 +468,26 @@ func TestRecoveryUnwatchSuppressesSameRevisionUntilExplicitWatch(t *testing.T) {
 func TestNativeRecoveryUsesOfficialQuotaAndRemovesWaiter(t *testing.T) {
 	var continues atomic.Int32
 	var prompts atomic.Int32
+	home := t.TempDir()
+	credDir := filepath.Join(home, "credentials")
+	if err := os.MkdirAll(credDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	credBytes, _ := json.Marshal(map[string]any{
+		"access_token":  "tok-auto-1",
+		"refresh_token": "ref-auto-1",
+		"expires_at":    time.Now().Add(2 * time.Hour).Unix(),
+		"token_type":    "Bearer",
+	})
+	if err := os.WriteFile(filepath.Join(credDir, "kimi-code.json"), credBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	session := nativeTestSession("s1", 0, nil)
 	session["last_turn_reason"] = "failed"
+	session["agent_config"] = map[string]any{"model": "kimi-code/kimi-for-coding"}
 	turns := []NativeTurn{{TurnID: "t1", Error: &NativeTurnError{StatusCode: 429, Message: "quota"}}}
 	usage := map[string]any{"kind": "ok", "quota": map[string]any{"usages": map[string]any{"limit5h": map[string]any{"usedRatio": 0.2}}}}
-	handler := automationTestSessionHandler(t, session, turns, nil, usage, func(path string, value map[string]any) {
+	base := automationTestSessionHandler(t, session, turns, map[string]any{"status": "active"}, usage, func(path string, value map[string]any) {
 		switch path {
 		case "/api/v1/sessions/s1:continue":
 			continues.Add(1)
@@ -479,7 +495,27 @@ func TestNativeRecoveryUsesOfficialQuotaAndRemovesWaiter(t *testing.T) {
 			prompts.Add(1)
 		}
 	})
-	service, _ := newAutomationTestService(t, handler)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/config":
+			writeNativeTestEnvelope(w, map[string]any{
+				"default_model": "kimi-code/kimi-for-coding",
+				"providers":     map[string]any{"managed:kimi-code": map[string]any{"type": "kimi", "baseUrl": defaultManagedBaseURL, "oauth": map[string]any{"key": "oauth/kimi-code"}}},
+				"models":        map[string]any{"kimi-code/kimi-for-coding": map[string]any{"provider": "managed:kimi-code", "model": "kimi-for-coding"}},
+			})
+			return
+		case "/api/v1/oauth/userinfo":
+			writeNativeTestEnvelope(w, map[string]any{"user_id": "uid-auto-1", "nickname": "AutoUser"})
+			return
+		}
+		base.ServeHTTP(w, r)
+	})
+	service, _ := newAutomationTestServiceWithHome(t, handler, home)
+	service.quota.httpClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return jsonResponse(http.StatusOK, `{"usages":{"limit_5h":{"used_ratio":0.2}},"wallet":{"monthlyChargeLimitEnabled":false}}`), nil
+		}),
+	}
 	if _, err := service.watchRecovery(context.Background(), map[string]any{"id": "s1", "kind": "session"}); err != nil {
 		t.Fatal(err)
 	}
@@ -511,11 +547,38 @@ func TestNativeRecoveryFallsBackToPromptWhenContinueUnsupported(t *testing.T) {
 	var continues atomic.Int32
 	var prompts atomic.Int32
 	var body map[string]any
+	home := t.TempDir()
+	credDir := filepath.Join(home, "credentials")
+	if err := os.MkdirAll(credDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	credBytes, _ := json.Marshal(map[string]any{
+		"access_token":  "tok-auto-2",
+		"refresh_token": "ref-auto-2",
+		"expires_at":    time.Now().Add(2 * time.Hour).Unix(),
+		"token_type":    "Bearer",
+	})
+	if err := os.WriteFile(filepath.Join(credDir, "kimi-code.json"), credBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	session := nativeTestSession("s1", 0, nil)
 	session["last_turn_reason"] = "failed"
+	session["agent_config"] = map[string]any{"model": "kimi-code/kimi-for-coding"}
 	turns := []NativeTurn{{TurnID: "t1", Error: &NativeTurnError{StatusCode: 429, Message: "quota"}}}
 	usage := map[string]any{"kind": "ok", "quota": map[string]any{"usages": map[string]any{"limit5h": map[string]any{"usedRatio": 0.2}}}}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/config" {
+			writeNativeTestEnvelope(w, map[string]any{
+				"default_model": "kimi-code/kimi-for-coding",
+				"providers":     map[string]any{"managed:kimi-code": map[string]any{"type": "kimi", "baseUrl": defaultManagedBaseURL, "oauth": map[string]any{"key": "oauth/kimi-code"}}},
+				"models":        map[string]any{"kimi-code/kimi-for-coding": map[string]any{"provider": "managed:kimi-code", "model": "kimi-for-coding"}},
+			})
+			return
+		}
+		if r.URL.Path == "/api/v1/oauth/userinfo" {
+			writeNativeTestEnvelope(w, map[string]any{"user_id": "uid-auto-2", "nickname": "AutoUser2"})
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/s1:continue" {
 			continues.Add(1)
 			w.WriteHeader(http.StatusNotFound)
@@ -528,9 +591,14 @@ func TestNativeRecoveryFallsBackToPromptWhenContinueUnsupported(t *testing.T) {
 			writeNativeTestEnvelope(w, map[string]any{})
 			return
 		}
-		automationTestSessionHandler(t, session, turns, nil, usage, func(string, map[string]any) {}).ServeHTTP(w, r)
+		automationTestSessionHandler(t, session, turns, map[string]any{"status": "active"}, usage, func(string, map[string]any) {}).ServeHTTP(w, r)
 	})
-	service, _ := newAutomationTestService(t, handler)
+	service, _ := newAutomationTestServiceWithHome(t, handler, home)
+	service.quota.httpClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return jsonResponse(http.StatusOK, `{"usages":{"limit_5h":{"used_ratio":0.2}},"wallet":{"monthlyChargeLimitEnabled":false}}`), nil
+		}),
+	}
 	if _, err := service.watchRecovery(context.Background(), map[string]any{"id": "s1", "kind": "session"}); err != nil {
 		t.Fatal(err)
 	}

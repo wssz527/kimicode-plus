@@ -1,6 +1,6 @@
 import { createElement, Fragment, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { BRIDGE_RECONNECT_TEXT, isBridgeCredentialError } from "../../api";
-import type { NativeMessage, NativeToolCall } from "../../native";
+import type { NativeMessage, NativeToolCall, NativeTurnOrigin } from "../../native";
 import { Icon } from "../Icon";
 import { Badge, Spinner } from "../ui";
 
@@ -415,16 +415,58 @@ export function groupThread(messages: NativeMessage[]) {
   return turns;
 }
 
+function equalOrigin(a?: NativeTurnOrigin, b?: NativeTurnOrigin): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.kind === b.kind
+    && a.intentId === b.intentId
+    && a.leaseId === b.leaseId
+    && a.state === b.state
+    && Boolean(a.anomalous) === Boolean(b.anomalous)
+    && a.anomalyReason === b.anomalyReason;
+}
+
 function equalMessage(a: NativeMessage, b: NativeMessage) {
   return a === b || a.id === b.id && a.role === b.role && a.text === b.text && a.at === b.at
     && a.tool === b.tool && a.reasoning === b.reasoning && a.streaming === b.streaming
+    && equalOrigin(a.origin, b.origin)
     && JSON.stringify(a.attachments) === JSON.stringify(b.attachments)
     && JSON.stringify(a.toolCalls) === JSON.stringify(b.toolCalls);
 }
 
-export const ConversationTurn = memo(function ConversationTurn({ messages, onReply }: {
-  messages: NativeMessage[]; onReply: (text: string) => void;
+export const ConversationTurn = memo(function ConversationTurn({ messages, origin, onReply }: {
+  messages: NativeMessage[]; origin?: NativeTurnOrigin; onReply: (text: string) => void;
 }) {
+  const resolvedOrigin = origin ?? messages.find(message => message.origin)?.origin;
+  if (resolvedOrigin?.kind === "keepalive_probe" && !resolvedOrigin.anomalous) {
+    return (
+      <li className="wb-conversation-turn">
+        <details className="wb-keepalive-probe">
+          <summary aria-label="保活探针（点击展开详情）">
+            <Icon name="chevronDown" size={14} />
+            <span>保活探针</span>
+            {resolvedOrigin.state ? <span className="wb-hint">{resolvedOrigin.state}</span> : null}
+          </summary>
+          <div className="wb-keepalive-probe-body">
+            {messages.map(message => <ThreadMessage key={message.id} message={message} onReply={onReply} />)}
+          </div>
+        </details>
+      </li>
+    );
+  }
+  if (resolvedOrigin?.kind === "keepalive_probe" && resolvedOrigin.anomalous) {
+    return (
+      <li className="wb-conversation-turn is-keepalive-probe-anomalous" data-keepalive-anomalous="true">
+        <div className="wb-keepalive-probe-alert" role="note">
+          <span>保活探针异常</span>
+          {resolvedOrigin.anomalyReason ? <span> · {resolvedOrigin.anomalyReason}</span> : null}
+        </div>
+        {messages.map(message => <ThreadMessage key={message.id} message={message} onReply={onReply} />)}
+      </li>
+    );
+  }
   return <li className="wb-conversation-turn">{messages.map(message => <ThreadMessage key={message.id} message={message} onReply={onReply} />)}</li>;
-}, (previous, next) => previous.onReply === next.onReply && previous.messages.length === next.messages.length
+}, (previous, next) => previous.onReply === next.onReply
+  && equalOrigin(previous.origin, next.origin)
+  && previous.messages.length === next.messages.length
   && previous.messages.every((message, index) => equalMessage(message, next.messages[index]!)));

@@ -66,9 +66,9 @@ func TestKeepAliveRetentionPolicy(t *testing.T) {
 	}{
 		{"no data", nil, 25, "fallback"},
 		{"insufficient samples", []cache.RetentionBucket{bucket(10, 4, &high)}, 25, "fallback"},
-		{"hot lower bound", []cache.RetentionBucket{bucket(0, 10, &high), bucket(10, 5, &high), bucket(30, 5, &low)}, 8, "observed"},
-		{"cold boundary", []cache.RetentionBucket{bucket(0, 5, &high), bucket(5, 5, &low), bucket(10, 10, &high)}, 4, "observed"},
-		{"cold immediately", []cache.RetentionBucket{bucket(0, 5, &low)}, 0, "observed"},
+		{"hot lower bound", []cache.RetentionBucket{bucket(0, 10, &high), bucket(10, 5, &high), bucket(30, 5, &low)}, 25, "fallback"},
+		{"cold boundary", []cache.RetentionBucket{bucket(0, 5, &high), bucket(5, 5, &low), bucket(10, 10, &high)}, 25, "fallback"},
+		{"cold immediately", []cache.RetentionBucket{bucket(0, 5, &low)}, 25, "fallback"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := applyRetentionPolicy(policy, tc.buckets)

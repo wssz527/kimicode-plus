@@ -428,10 +428,10 @@ func (a *App) dispatchWindowsBridge(
 
 func allowedWindowsBridgeAction(action string) bool {
 	switch action {
-	case "bootstrap", "features.get", "features.set", "events.poll", "sessions.list", "sessions.watch", "sessions.unwatch", "sessions.prompts", "sessions.wait", "sessions.continue",
+	case "bootstrap", "features.get", "features.set", "events.poll", "sessions.list", "sessions.watch", "sessions.unwatch", "sessions.prompts", "sessions.wait", "sessions.continue", "sessions.compact",
 		"tools.list", "mcp.servers", "mcp.test", "tasks.list", "tasks.stop", "tasks.watch", "tasks.unwatch",
 		"session.view", "session.watch", "session.unwatch", "session.create", "session.send", "session.abort", "session.reply", "handoff",
-		"keepalive.session.get", "keepalive.session.set", "config.get", "config.save", "providers.updateModel", "providers.updateModels", "providers.modelSuggestion", "providers.saveOfficialForm", "attach.status", "attach.enable", "attach.disable", "attach.reopen",
+		"keepalive.session.get", "keepalive.session.set", "keepalive.list", "config.get", "config.save", "providers.updateModel", "providers.updateModels", "providers.modelSuggestion", "providers.saveOfficialForm", "attach.status", "attach.enable", "attach.disable", "attach.reopen",
 		"diagnostics.get", "contracts.status", "contracts.report", "update.status", "update.check", "update.apply", "update.autoCheck",
 		"hostui.status", "hostui.check", "hostui.apply", "hostui.reset",
 		"cache.summary", "cache.sessions", "cache.history", "cache.retention", "cache.receipts", "cache.turns", "automation.get", "automation.set", "recovery.get", "recovery.set", "recovery.watch", "recovery.unwatch", "recovery.check", "managed.usage", "quota.balances",

@@ -42,10 +42,36 @@ export interface NativeToolCall {
   output?: unknown;
   duration?: number;
 }
+export interface NativeTurnOrigin {
+  kind: string;
+  intentId?: string;
+  leaseId?: string;
+  state?: string;
+  anomalous?: boolean;
+  anomalyReason?: string;
+}
 export interface NativeMessage extends Omit<DemoMessage, "toolCalls"> {
   turnId?: string;
   streaming?: boolean;
   toolCalls?: NativeToolCall[];
+  origin?: NativeTurnOrigin;
+}
+export interface NativeTurnMeta {
+  turn_id: string;
+  ordinal?: number;
+  kind?: string;
+  status?: string;
+  outcome?: string;
+  end_reason?: string;
+  continuation?: string;
+  started_at?: string;
+  ended_at?: string;
+  duration_ms?: number;
+  error?: unknown;
+  usage?: unknown;
+  steps?: unknown[];
+  retry?: unknown;
+  origin?: NativeTurnOrigin;
 }
 export type NativeApprovalDecision = "approved" | "rejected" | "cancelled";
 export interface NativeQuestion {
@@ -70,6 +96,7 @@ export interface SessionView {
   messages: NativeMessage[];
   approvals: NativeApproval[];
   goal?: { status?: string; [key: string]: unknown };
+  turns?: NativeTurnMeta[];
 }
 export interface RecoveryState {
   enabled: boolean;

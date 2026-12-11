@@ -191,11 +191,23 @@ func (e *SchedulerExecutor) SendPrompt(ctx context.Context, sessionID, text, mod
 }
 
 func (e *SchedulerExecutor) ArchiveSession(ctx context.Context, sessionID string) error {
-	return e.service.kap.ArchiveSession(ctx, sessionID)
+	if err := e.service.kap.ArchiveSession(ctx, sessionID); err != nil {
+		return err
+	}
+	if e.service != nil {
+		e.service.markSessionExplicitlyRemoved(sessionID)
+	}
+	return nil
 }
 
 func (e *SchedulerExecutor) ArchiveSessions(ctx context.Context, sessionIDs []string) error {
-	return e.service.kap.ArchiveSessions(ctx, sessionIDs)
+	if err := e.service.kap.ArchiveSessions(ctx, sessionIDs); err != nil {
+		return err
+	}
+	if e.service != nil {
+		e.service.markSessionExplicitlyRemoved(sessionIDs...)
+	}
+	return nil
 }
 
 func (e *SchedulerExecutor) AbortSession(ctx context.Context, sessionID string) error {
@@ -254,35 +266,18 @@ func codeUsageRemainingPercent(state quota.CodeUsageState, now time.Time) (float
 
 func (e *SchedulerExecutor) QuotaRemainingPercent(ctx context.Context) (float64, bool, string, string) {
 	now := time.Now().UTC()
-	// First check R3's cached Kimi Code usage state if already warm and fresh.
-	if e.service.quota != nil {
-		if state, err := e.service.quota.balances(ctx, false); err == nil {
-			if code, ok := state.KimiCode.(quota.CodeUsageState); ok && !code.Stale {
-				if rem, known, label := codeUsageRemainingPercent(code, now); known {
-					return rem, true, "R3 codeusage", label
-				}
-			}
-		}
+	if e.service == nil {
+		return 0, false, "", ""
 	}
-	// Official local /oauth/usage (fast, loopback-only, respects isolated KIMI_CODE_HOME).
-	if raw, err := e.service.kap.Request(ctx, http.MethodGet, "/oauth/usage", nil); err == nil {
-		if usage, parseErr := parseManagedUsage(raw); parseErr == nil {
-			if rem, known := managedQuotaRemainingPercent(usage, now); known {
-				return rem, true, "官方 /oauth/usage", ""
-			}
-		}
+	summary, ok := e.service.readCombinedSubscriptionQuota(ctx, PrincipalBinding{}, now, false)
+	if !ok {
+		return 0, false, "", ""
 	}
-	// Fallback: trigger R3 Kimi Code usage refresh if local /oauth/usage was unavailable.
-	if e.service.quota != nil {
-		if state, err := e.service.quota.balances(ctx, true); err == nil {
-			if code, ok := state.KimiCode.(quota.CodeUsageState); ok {
-				if rem, known, label := codeUsageRemainingPercent(code, now); known {
-					return rem, true, "R3 codeusage", label
-				}
-			}
-		}
+	rem, available, label, _ := evaluateSubscriptionQuotaAdmission(summary, false, 0, now)
+	if !available {
+		return 0, false, "", ""
 	}
-	return 0, false, "", ""
+	return rem, true, "combined subscription quota", label
 }
 
 func (e *SchedulerExecutor) AutoAttachStatus(ctx context.Context) scheduler.AutoAttachInfo {
@@ -311,9 +306,15 @@ func (e *SchedulerExecutor) SessionCacheStats(ctx context.Context, sessionIDs []
 	keepAliveEnabled := false
 	keepAliveMinutes := 25
 	if err == nil {
-		keepAliveEnabled = settings.KeepAlive.Enabled
-		keepAliveMinutes = settings.KeepAlive.Minutes
+		keepAliveEnabled = settings.IdleKeepAlive.Enabled
+		if settings.KeepAlive.Minutes > 0 {
+			keepAliveMinutes = settings.KeepAlive.Minutes
+		}
 	}
+	e.service.idleStateMu.Lock()
+	records, _ := e.service.loadAllSessionKeepAlives(ctx)
+	e.service.idleStateMu.Unlock()
+	now := time.Now().UTC()
 	out := map[string]scheduler.SessionCacheStat{}
 	if len(sessionIDs) == 0 {
 		return out, keepAliveEnabled, keepAliveMinutes
@@ -322,14 +323,21 @@ func (e *SchedulerExecutor) SessionCacheStats(ctx context.Context, sessionIDs []
 	if err != nil {
 		return out, keepAliveEnabled, keepAliveMinutes
 	}
-	now := time.Now().UTC()
 	_, _ = store.Scan(ctx, now, false)
 	for _, id := range sessionIDs {
 		if id == "" {
 			continue
 		}
+		sessionKA := keepAliveEnabled
+		if rec, ok := records[id]; ok {
+			if enabled, _ := effectiveIdleConfig(settings, rec); enabled && rec.StoppedReason == "" {
+				sessionKA = true
+			} else if rec.Mode == IdleModeOff {
+				sessionKA = false
+			}
+		}
 		stat := scheduler.SessionCacheStat{
-			KeepAliveEnabled: keepAliveEnabled,
+			KeepAliveEnabled: sessionKA,
 			KeepAliveMinutes: keepAliveMinutes,
 		}
 		if live, lErr := store.Live(ctx, id); lErr == nil {

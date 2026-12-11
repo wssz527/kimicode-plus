@@ -18,6 +18,69 @@ const (
 	NoSamples   = "NO_SAMPLES"
 )
 
+// Default subscription keepalive bounds. Keepalive intervals are fixed at 25m
+// inside a 30m window and are never shrunk or disabled from mixed RetentionBucket
+// hit rates.
+const (
+	DefaultSubscriptionWindowMinutes   = 30
+	DefaultSubscriptionIntervalMinutes = 25
+	DefaultSubscriptionMarginMinutes   = 5
+)
+
+// StepCacheCoverage separates the binary cache-read signal (InputCacheRead > 0)
+// from explicit context cache coverage (InputCacheRead / totalInput) so callers
+// such as keepalive settlement never mistake a tiny partial hit for full-context
+// cache preservation.
+type StepCacheCoverage struct {
+	HasCacheRead bool     `json:"hasCacheRead"`
+	Coverage     *float64 `json:"coverage,omitempty"`
+	Reported     string   `json:"reported"`
+	TotalInput   int64    `json:"totalInput"`
+	Output       int64    `json:"output"`
+}
+
+// EvaluateStepCacheCoverage computes both the binary InputCacheRead > 0 flag and
+// the explicit context cache coverage ratio for one step.
+func EvaluateStepCacheCoverage(step Step, reportsCache bool) StepCacheCoverage {
+	totalInput := step.InputOther + step.InputCacheRead + step.InputCacheCreation
+	cov := StepCacheCoverage{
+		HasCacheRead: step.InputCacheRead > 0,
+		TotalInput:   totalInput,
+		Output:       step.Output,
+		Reported:     NoSamples,
+	}
+	if totalInput <= 0 {
+		return cov
+	}
+	if step.InputCacheRead > 0 || step.InputCacheCreation > 0 || reportsCache {
+		ratio := float64(step.InputCacheRead) / float64(totalInput)
+		cov.Coverage = &ratio
+		cov.Reported = Reported
+		return cov
+	}
+	cov.Reported = NotReported
+	return cov
+}
+
+// EvaluateTurnCacheCoverage evaluates the earliest main-agent step of a turn for
+// prompt cache coverage while summing output tokens across all steps in the turn.
+func EvaluateTurnCacheCoverage(steps []Step, reportsCache bool) StepCacheCoverage {
+	if len(steps) == 0 {
+		return StepCacheCoverage{Reported: NoSamples}
+	}
+	turnReports := reportsCache
+	var totalOutput int64
+	for _, s := range steps {
+		totalOutput += s.Output
+		if s.InputCacheRead > 0 || s.InputCacheCreation > 0 {
+			turnReports = true
+		}
+	}
+	cov := EvaluateStepCacheCoverage(steps[0], turnReports)
+	cov.Output = totalOutput
+	return cov
+}
+
 // Speed is the decoding speed sample aggregate. It is derived from
 // llmServerDecodeMs, see Step.DecodeMS for the field evidence.
 type Speed struct {

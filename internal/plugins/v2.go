@@ -1488,10 +1488,17 @@ var coreActionFor = map[string]string{
 func forwardParams(action string, payload map[string]any) map[string]any {
 	switch action {
 	case "sessions.approve":
+		id := stringValue(payload["id"])
+		if id == "" {
+			id = stringValue(payload["sessionId"])
+		}
 		out := map[string]any{
-			"id":            payload["id"],
+			"id":            id,
 			"interactionId": payload["interactionId"],
 			"value":         payload["value"],
+		}
+		if decision, ok, _ := parsePluginStringField(payload["decision"]); ok && decision != "" {
+			out["decision"] = decision
 		}
 		if exp, ok := payload["expiresAt"]; ok && exp != nil {
 			out["expiresAt"] = exp
@@ -1499,6 +1506,21 @@ func forwardParams(action string, payload map[string]any) map[string]any {
 			// The pre-rename field name keeps older renderer callers working;
 			// the native layer only knows expiresAt.
 			out["expiresAt"] = exp
+		}
+		for _, key := range []string{"bindingEpoch", "expectedBindingEpoch"} {
+			if n, present, valid := parsePluginIntField(payload[key]); present && valid && n > 0 {
+				out[key] = n
+			}
+		}
+		for _, key := range []string{"turnId", "expectedTurnId", "model", "expectedModel", "expectedSourceUserId", "expectedUserId"} {
+			if s, present, valid := parsePluginStringField(payload[key]); present && valid && s != "" {
+				out[key] = s
+			}
+		}
+		for _, key := range []string{"expectedSourceWorkspaceId", "expectedWorkspaceId"} {
+			if s, present, valid := parsePluginStringField(payload[key]); present && valid {
+				out[key] = s
+			}
 		}
 		return out
 	case "recovery.get":
@@ -1511,11 +1533,79 @@ func forwardParams(action string, payload map[string]any) map[string]any {
 		return out
 	case "sessions.abort", "sessions.diff", "sessions.prompts":
 		return map[string]any{"id": payload["id"]}
+	case "sessions.compact":
+		id := stringValue(payload["id"])
+		if id == "" {
+			id = stringValue(payload["sessionId"])
+		}
+		out := map[string]any{"id": id}
+		if rev, present, valid := parsePluginStringField(payload["expectedContextRevision"]); present && valid && rev != "" {
+			out["expectedContextRevision"] = rev
+		}
+		if epoch, present, valid := parsePluginIntField(payload["expectedBindingEpoch"]); present && valid && epoch > 0 {
+			out["expectedBindingEpoch"] = epoch
+		} else if epoch, present, valid := parsePluginIntField(payload["bindingEpoch"]); present && valid && epoch > 0 {
+			out["expectedBindingEpoch"] = epoch
+		}
+		return out
+	case "accounts.switch":
+		out := map[string]any{"id": stringValue(payload["id"])}
+		for _, key := range []string{"waitUntilIdle", "force", "confirmForce", "allowWallet"} {
+			if b, present, valid := parsePluginBoolField(payload[key]); present && valid {
+				out[key] = b
+			}
+		}
+		for _, key := range []string{"expectedPid", "expectedBindingEpoch"} {
+			if n, present, valid := parsePluginIntField(payload[key]); present && valid && n >= 0 {
+				out[key] = n
+			}
+		}
+		for _, key := range []string{"expectedSourceUserId", "expectedTargetId", "expectedTargetUserId", "expectedSessionId", "expectedContextRevision", "expectedTurnId", "continueTurnId", "activeModel"} {
+			if s, present, valid := parsePluginStringField(payload[key]); present && valid && s != "" {
+				out[key] = s
+			}
+		}
+		for _, key := range []string{"expectedSourceWorkspaceId", "expectedTargetWorkspaceId"} {
+			if s, present, valid := parsePluginStringField(payload[key]); present && valid {
+				out[key] = s
+			}
+		}
+		return out
+	case "keepalive.session.set":
+		id := stringValue(payload["id"])
+		if id == "" {
+			id = stringValue(payload["sessionId"])
+		}
+		out := map[string]any{
+			"id":   id,
+			"mode": stringValue(payload["mode"]),
+		}
+		if tc, present, valid := parsePluginIntField(payload["targetCount"]); present && valid && tc > 0 {
+			out["targetCount"] = tc
+		}
+		if mins, present, valid := parsePluginIntField(payload["durationMinutes"]); present && valid && mins > 0 {
+			out["durationMinutes"] = mins
+		}
+		if untilAt, present, valid := parsePluginStringField(payload["untilAt"]); present && valid && untilAt != "" {
+			out["untilAt"] = untilAt
+		}
+		if allowWallet, present, valid := parsePluginBoolField(payload["allowWallet"]); present && valid {
+			out["allowWallet"] = allowWallet
+		}
+		return out
 	case "sessions.continue":
 		out := map[string]any{"id": payload["id"]}
-		for _, key := range []string{"expectedAccountId", "expectedAccountUserId", "expectedContextRevision", "expectedTurnId"} {
-			if value := stringValue(payload[key]); value != "" {
-				out[key] = value
+		for _, key := range []string{"expectedAccountId", "expectedAccountUserId", "expectedUserId", "expectedContextRevision", "expectedTurnId"} {
+			if s, present, valid := parsePluginStringField(payload[key]); present && valid && s != "" {
+				out[key] = s
+			}
+		}
+		if ws, present, valid := parsePluginStringField(payload["expectedWorkspaceId"]); present && valid {
+			out["expectedWorkspaceId"] = ws
+		}
+		for _, key := range []string{"expectedBindingEpoch", "bindingEpoch"} {
+			if n, present, valid := parsePluginIntField(payload[key]); present && valid && n > 0 {
+				out[key] = n
 			}
 		}
 		return out
@@ -1642,17 +1732,90 @@ func normalizePluginWaitTimeout(payload map[string]any) int {
 // the native service. The native layer answers a missing id as a plain error,
 // which the plugin surface would report as an opaque PLUGIN_ACTION_FAILED; a
 // 400 names the field the plugin got wrong.
+func parsePluginIntField(value any) (int64, bool, bool) {
+	if value == nil {
+		return 0, false, true
+	}
+	switch n := value.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) {
+			return 0, true, false
+		}
+		return int64(n), true, true
+	case int:
+		return int64(n), true, true
+	case int64:
+		return n, true, true
+	case json.Number:
+		parsed, err := n.Int64()
+		if err != nil {
+			return 0, true, false
+		}
+		return parsed, true, true
+	default:
+		return 0, true, false
+	}
+}
+
+func parsePluginBoolField(value any) (bool, bool, bool) {
+	if value == nil {
+		return false, false, true
+	}
+	b, ok := value.(bool)
+	return b, true, ok
+}
+
+func parsePluginStringField(value any) (string, bool, bool) {
+	if value == nil {
+		return "", false, true
+	}
+	s, ok := value.(string)
+	if !ok {
+		return "", true, false
+	}
+	return strings.TrimSpace(s), true, true
+}
+
 func validateSessionAction(action string, payload map[string]any) error {
 	switch action {
-	case "tools.list", "mcp.servers", "recovery.get":
+	case "tools.list", "mcp.servers", "recovery.get", "keepalive.list":
 		return nil
 	case "mcp.test":
 		if stringValue(payload["name"]) == "" {
 			return apiError(http.StatusBadRequest, "PLUGIN_MCP_SERVER_REQUIRED", "缺少 MCP 服务名称")
 		}
 		return nil
+	case "accounts.switch":
+		if stringValue(payload["id"]) == "" {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "缺少目标账号 ID")
+		}
+		for _, key := range []string{"waitUntilIdle", "force", "confirmForce", "allowWallet"} {
+			if _, _, valid := parsePluginBoolField(payload[key]); !valid {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", key+" 必须是布尔值")
+			}
+		}
+		for _, key := range []string{"expectedPid", "expectedBindingEpoch"} {
+			if n, present, valid := parsePluginIntField(payload[key]); present && (!valid || n < 0) {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", key+" 必须是非负整数")
+			}
+		}
+		for _, key := range []string{
+			"expectedSourceUserId", "expectedSourceWorkspaceId",
+			"expectedTargetId", "expectedTargetUserId", "expectedTargetWorkspaceId",
+			"expectedSessionId", "expectedContextRevision", "expectedTurnId",
+			"continueTurnId", "activeModel",
+		} {
+			if _, _, valid := parsePluginStringField(payload[key]); !valid {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", key+" 必须是字符串")
+			}
+		}
+		return nil
 	}
-	if stringValue(payload["id"]) == "" {
+	sessionID := stringValue(payload["id"])
+	if sessionID == "" && (action == "sessions.compact" || action == "keepalive.session.set" || action == "sessions.approve") {
+		sessionID = stringValue(payload["sessionId"])
+	}
+	if sessionID == "" {
 		return apiError(http.StatusBadRequest, "PLUGIN_SESSION_REQUIRED", "缺少会话 ID")
 	}
 	switch action {
@@ -1662,9 +1825,65 @@ func validateSessionAction(action string, payload map[string]any) error {
 		if stringValue(payload["taskId"]) == "" && stringValue(payload["task_id"]) == "" {
 			return apiError(http.StatusBadRequest, "PLUGIN_TASK_REQUIRED", "缺少任务 ID")
 		}
+	case "sessions.compact":
+		if _, _, valid := parsePluginStringField(payload["expectedContextRevision"]); !valid {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "expectedContextRevision 必须是字符串")
+		}
+		for _, key := range []string{"expectedBindingEpoch", "bindingEpoch"} {
+			if n, present, valid := parsePluginIntField(payload[key]); present && (!valid || n < 0) {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", key+" 必须是非负整数")
+			}
+		}
+	case "keepalive.session.set":
+		mode, _, modeValid := parsePluginStringField(payload["mode"])
+		if !modeValid || (mode != "default" && mode != "off" && mode != "count") {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "保活模式无效")
+		}
+		if tc, present, valid := parsePluginIntField(payload["targetCount"]); present && (!valid || tc < 1 || tc > 20) {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "targetCount 必须是 1–20 的整数")
+		}
+		if mins, present, valid := parsePluginIntField(payload["durationMinutes"]); present && (!valid || mins <= 0) {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "durationMinutes 必须是正整数")
+		}
+		if untilAt, present, valid := parsePluginStringField(payload["untilAt"]); present {
+			if !valid {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "untilAt 必须是时间字符串")
+			}
+			if untilAt != "" {
+				if _, err := time.Parse(time.RFC3339Nano, untilAt); err != nil {
+					if _, err := time.Parse(time.RFC3339, untilAt); err != nil {
+						return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "untilAt 时间格式无效")
+					}
+				}
+			}
+		}
+		if _, _, valid := parsePluginBoolField(payload["allowWallet"]); !valid {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "allowWallet 必须是布尔值")
+		}
+	case "sessions.continue":
+		for _, key := range []string{"expectedAccountId", "expectedAccountUserId", "expectedUserId", "expectedWorkspaceId", "expectedContextRevision", "expectedTurnId"} {
+			if _, _, valid := parsePluginStringField(payload[key]); !valid {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", key+" 必须是字符串")
+			}
+		}
+		for _, key := range []string{"expectedBindingEpoch", "bindingEpoch"} {
+			if n, present, valid := parsePluginIntField(payload[key]); present && (!valid || n < 0) {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", key+" 必须是非负整数")
+			}
+		}
 	case "sessions.approve":
 		if stringValue(payload["interactionId"]) == "" {
 			return apiError(http.StatusBadRequest, "PLUGIN_APPROVAL_REQUIRED", "缺少审批 ID")
+		}
+		for _, key := range []string{"bindingEpoch", "expectedBindingEpoch"} {
+			if n, present, valid := parsePluginIntField(payload[key]); present && (!valid || n < 0) {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", key+" 必须是非负整数")
+			}
+		}
+		for _, key := range []string{"decision", "turnId", "expectedTurnId", "model", "expectedModel", "expectedSourceUserId", "expectedUserId", "expectedSourceWorkspaceId", "expectedWorkspaceId"} {
+			if _, _, valid := parsePluginStringField(payload[key]); !valid {
+				return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", key+" 必须是字符串")
+			}
 		}
 	case "sessions.history":
 		if size, ok := payload["pageSize"].(float64); ok && (size < 1 || size > 100 || size != math.Trunc(size)) {
@@ -2906,6 +3125,22 @@ func (m *Manager) enforceSessionApprovalPassGuard(ctx context.Context, item entr
 	}
 	if exp, ok := input["passExpiresAt"]; ok && exp != nil {
 		out["passExpiresAt"] = exp
+	}
+	for _, key := range []string{
+		"bindingEpoch",
+		"expectedBindingEpoch",
+		"turnId",
+		"expectedTurnId",
+		"model",
+		"expectedModel",
+		"expectedSourceUserId",
+		"expectedUserId",
+		"expectedSourceWorkspaceId",
+		"expectedWorkspaceId",
+	} {
+		if v, ok := input[key]; ok && v != nil {
+			out[key] = v
+		}
 	}
 	return out, nil
 }

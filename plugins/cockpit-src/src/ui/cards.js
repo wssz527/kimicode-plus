@@ -153,6 +153,8 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
         el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: item.toolName }),
         isRelayGate ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: "等待交棒确认" }) : null,
         !isRelayGate && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+        item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+        item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
         item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
         item.model ? el(doc, "span", { class: "ekdp-ck-badge", text: item.model }) : null,
       ]),
@@ -301,6 +303,8 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
         el(doc, "div", { class: "ekdp-ck-card-ident" }, [
           el(doc, "span", { class: `ekdp-ck-badge ${item.level === "suspected_stall" ? "is-warning" : "is-danger"}`, text: item.badgeLabel }),
           !isRelayFailed && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+          item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+          item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           el(doc, "button", {
             type: "button",
             class: "ekdp-ck-session-title",
@@ -343,6 +347,12 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
     const metaBadges = [];
     if (item.relayTag) {
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }));
+    }
+    if (item.keepaliveTag) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }));
+    }
+    if (item.recoveryTag) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }));
     }
     if (item.model) {
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-mono", text: item.model }));
@@ -546,6 +556,8 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: item.toolName }),
           !isRelayGate && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+        item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+        item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           el(doc, "span", {
@@ -586,6 +598,8 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: `ekdp-ck-badge ${item.level === "suspected_stall" ? "is-warning" : "is-danger"}`, text: item.badgeLabel }),
           !isRelayFailed && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+          item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+          item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           item.sinceMs
             ? el(doc, "span", {

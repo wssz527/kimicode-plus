@@ -47,7 +47,9 @@ export function createTimelineView({ state, openTargetSession }) {
       }, [makeSvg(doc, EXTERNAL_ICON, 12), "打开原对话"]) : null;
       if (index > 0) parts.push(el(doc, "li", { class: "rl-timeline-transfer", "aria-hidden": "true", text: "交接包 ↓" }));
       const reason = active && run.status === "waiting_gate" ? run.gateMessage
-        : stage.status === "awaiting_interaction" ? "请在原对话中处理审批或回答。" : stage.errorMessage;
+        : stage.status === "awaiting_interaction" ? "请在原对话中处理审批或回答。"
+        : stage.status === "awaiting_recovery" ? "遇到 429 限流，正在等待自动恢复或切号续跑。"
+        : stage.errorMessage;
       const details = [
         el(doc, "div", { class: "rl-step-head" }, [
           el(doc, "div", { class: "rl-step-left" }, [

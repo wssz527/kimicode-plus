@@ -2614,6 +2614,19 @@ async function activate(ctx) {
               code: "PASS_REVOKED",
               reason: `宿主拒绝自动放行（通行证已撤销、过期或未激活）：${errorText(cause)}`
             });
+          } else if (errCode === "CONFIRMATION_STALE") {
+            appendAudit({
+              sessionId,
+              sessionTitle: stillValidPass.sessionTitle,
+              interactionId: candidate.interactionId,
+              outcome: "blocked",
+              toolName: verdict.toolName,
+              command: verdict.command,
+              targetCwd: verdict.targetCwd,
+              rule: verdict.matchedRule,
+              code: errCode,
+              reason: `账号切换或上下文刷新期间暂缓自动放行（${errorText(cause)}），稍后将重新核对。`
+            });
           } else if (errCode === "APPROVAL_EXPIRED" || errStatus === 409) {
             uncertainApprovals.add(approvalKey);
             appendAudit({
@@ -3009,6 +3022,26 @@ async function activate(ctx) {
     } catch (cause) {
       ctx.log?.("warn", `注册命令 ${COMMAND_REVOKE} 失败：${errorText(cause)}`);
     }
+  }
+  if (typeof globalThis !== "undefined" && typeof globalThis.addEventListener === "function") {
+    const onAccountSwitched = () => {
+      if (disposed || passes.size === 0) return;
+      const revokedSessions = Array.from(passes.values());
+      passes.clear();
+      stopActiveTimers();
+      for (const pass of revokedSessions) {
+        appendAudit({
+          sessionId: pass.sessionId,
+          sessionTitle: pass.sessionTitle,
+          outcome: "revoked",
+          code: "ACCOUNT_SWITCHED",
+          reason: "检测到账号已切换，已自动撤销当前会话的临时免确认通行证。"
+        });
+      }
+      notifyAllUI();
+    };
+    globalThis.addEventListener("ekd:account-switched", onAccountSwitched);
+    trackCleanup(() => globalThis.removeEventListener("ekd:account-switched", onAccountSwitched));
   }
   syncActiveTimers();
   if (passes.size > 0) {

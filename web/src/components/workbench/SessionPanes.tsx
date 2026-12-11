@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { createSessionWatchBinding, type SessionWatchOutcome } from "../../api";
-import type { DemoHost, NativeSession, SessionView } from "../../native";
+import type { DemoHost, NativeSession, NativeTurnOrigin, SessionView } from "../../native";
 import { Icon } from "../Icon";
 import { Spinner } from "../ui";
 import { ConversationTurn, errorText, fmtClock, groupThread, statusTone } from "./pieces";
@@ -93,6 +93,13 @@ export function SessionPane({
   const stickToBottom = useRef(true);
   const [showJump, setShowJump] = useState(false);
   const turns = useMemo(() => groupThread(view?.messages ?? []), [view?.messages]);
+  const turnOrigins = useMemo(() => {
+    const map = new Map<string, NativeTurnOrigin>();
+    for (const turn of view?.turns ?? []) {
+      if (turn.turn_id && turn.origin) map.set(turn.turn_id, turn.origin);
+    }
+    return map;
+  }, [view?.turns]);
 
   // A session change is the only thing that empties the pane. A retry of the
   // live link keeps whatever history is already on screen.
@@ -162,7 +169,13 @@ export function SessionPane({
     observer.observe(scroll);
     if (threadRef.current) observer.observe(threadRef.current);
     return () => observer.disconnect();
-  }, [sid, turns]);
+  }, [sid]);
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    if (stickToBottom.current) scroll.scrollTop = scroll.scrollHeight;
+    setShowJump(!stickToBottom.current && !isNearThreadEnd(scroll));
+  }, [turns]);
   useEffect(() => {
     if (awaitingStart !== sid || !sid) return;
     let active = true;
@@ -363,7 +376,7 @@ export function SessionPane({
             <h2>{sid ? "开始对话" : "选择或新建会话"}</h2>
             {sid ? <p>在下方输入任务，即可开始这次会话。</p> : null}
           </div> : !view && !running && !error ? <div className="wb-session-welcome" role="status"><Spinner size={16} /><p>正在读取消息</p></div> : <ol className="wb-exec-thread" ref={threadRef}>
-            {turns.map(turn => <ConversationTurn key={turn.id} messages={turn.messages} onReply={quoteReply} />)}
+            {turns.map(turn => <ConversationTurn key={turn.id} messages={turn.messages} origin={turnOrigins.get(turn.id)} onReply={quoteReply} />)}
             {running && !view?.messages.some(message => message.streaming) ? <li className="wb-typing"><Spinner size={12} /> {waiting ? "等待你的确认" : "执行中"}</li> : null}
           </ol>}
         </div>

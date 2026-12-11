@@ -532,6 +532,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     if (!sessionId) return;
     const turnId = String(raw.turn_id || raw.turnId || raw.payload?.turnId || raw.payload?.turn_id || "").trim();
     const payload = raw.payload || {};
+    if (raw.origin?.kind === "keepalive_probe" || payload.origin?.kind === "keepalive_probe") return;
     const timestamp = stableEventTimestampMs(raw, payload);
     if (isHistorical(timestamp)) return;
     const nowMs = Date.now();
@@ -631,7 +632,14 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
         if (id && !isHistorical(approvalAt)) notifyApproval(sessionId, id, "", raw.approvals.length, "", approvalAt);
       }
     }
-    const turn = Array.isArray(raw.turns) ? raw.turns.at(-1) : null;
+    let turn = null;
+    if (Array.isArray(raw.turns)) {
+      for (let i = raw.turns.length - 1; i >= 0; i -= 1) {
+        if (raw.turns[i]?.origin?.kind === "keepalive_probe") continue;
+        turn = raw.turns[i];
+        break;
+      }
+    }
     const sessionError = raw.error || session?.error;
     const error = sessionError || turn?.error;
     if (!error || !(isQuotaErrorCode(error.statusCode ?? error.status_code) || isQuotaErrorCode(error.code ?? error))) return;

@@ -100,3 +100,174 @@ func TestAutomationQuietScanHonorsPolicyDeadlines(t *testing.T) {
 		t.Fatalf("deadline did not override quiet scan interval: scan=%v compactions=%d", schedule.lastScan, compactions.Load())
 	}
 }
+
+func TestAutomationScheduledTickDoesNotHoldAutomationMuAcrossNetworkPrepare(t *testing.T) {
+	inSessions := make(chan struct{})
+	releaseSessions := make(chan struct{})
+	var signalled atomic.Bool
+	home := t.TempDir()
+	service, _ := newAutomationTestServiceWithHome(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/sessions" {
+			if signalled.CompareAndSwap(false, true) {
+				close(inSessions)
+				<-releaseSessions
+			}
+			writeNativeTestEnvelope(w, map[string]any{"items": []any{}})
+			return
+		}
+		writeNativeTestEnvelope(w, map[string]any{})
+	}), home)
+	service.cancel()
+	service.wg.Wait()
+
+	ctx := context.Background()
+	settings := defaultAutomationSettings()
+	settings.Compaction.Enabled = true
+	if err := service.storeAutomationSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+
+	tickDone := make(chan error, 1)
+	go func() {
+		schedule := automationScanSchedule{}
+		tickDone <- service.automationScheduledTick(ctx, time.Now().UTC(), &schedule)
+	}()
+
+	select {
+	case <-inSessions:
+	case <-time.After(3 * time.Second):
+		close(releaseSessions)
+		t.Fatal("automationScheduledTick never reached /api/v1/sessions")
+	}
+
+	saveDone := make(chan error, 1)
+	go func() {
+		_, err := service.saveAutomationSettings(ctx, []byte(`{"compaction":{"enabled":true,"idleMinutes":15,"contextThreshold":70}}`))
+		saveDone <- err
+	}()
+
+	select {
+	case err := <-saveDone:
+		if err != nil {
+			close(releaseSessions)
+			t.Fatalf("saveAutomationSettings while network prepare in-flight failed: %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		close(releaseSessions)
+		t.Fatal("saveAutomationSettings deadlocked behind automationMu during Prepare network I/O")
+	}
+
+	close(releaseSessions)
+	if err := <-tickDone; err != nil {
+		t.Fatalf("automationScheduledTick error: %v", err)
+	}
+}
+
+func TestAutomationScheduledTickScansForManualKeepAliveLeaseWithGlobalOff(t *testing.T) {
+	var listings atomic.Int32
+	home := t.TempDir()
+	service, _ := newAutomationTestServiceWithHome(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/sessions" {
+			listings.Add(1)
+			writeNativeTestEnvelope(w, map[string]any{"items": []any{nativeTestSession("s1", 0, nil)}})
+			return
+		}
+		writeNativeTestEnvelope(w, map[string]any{})
+	}), home)
+	service.cancel()
+	service.wg.Wait()
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	until := now.Add(2 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := service.db.ExecContext(ctx, `INSERT INTO session_keepalive_state(session_id,mode,target_count,until_at,lease_id) VALUES('s1','count',2,?,'lease-manual-1')`, until); err != nil {
+		t.Fatal(err)
+	}
+
+	schedule := automationScanSchedule{}
+	if err := service.automationScheduledTick(ctx, now, &schedule); err != nil {
+		t.Fatalf("automationScheduledTick: %v", err)
+	}
+	if listings.Load() < 1 {
+		t.Fatalf("expected scan for active manual lease even with global keepalive disabled, listings=%d", listings.Load())
+	}
+}
+
+func TestSnapshotWithAttributionIsolatesProbe429AndClassifiesProviders(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeNativeTestEnvelope(w, map[string]any{})
+	}))
+	service.cancel()
+	service.wg.Wait()
+
+	cfg := map[string]any{
+		"default_model": "managed:kimi-code/k2.8",
+		"providers": map[string]any{
+			"managed:kimi-code": map[string]any{"type": "kimi", "oauth": map[string]any{"key": "oauth/kimi-code"}},
+			"moonshot":          map[string]any{"type": "openai_legacy", "base_url": "https://api.moonshot.cn/v1"},
+		},
+		"models": map[string]any{
+			"managed:kimi-code/k2.8": map[string]any{"provider": "managed:kimi-code", "model": "k2.8"},
+			"moonshot/kimi-k2":       map[string]any{"provider": "moonshot", "model": "kimi-k2"},
+		},
+	}
+	service.idleMu.Lock()
+	service.idleConfigCache = cfg
+	service.idleConfigAt = time.Now().UTC()
+	service.idleMu.Unlock()
+
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	receipt := mergeAutomationReceipt("", automationIntentReceipt{
+		Origin:        "keepalive_probe",
+		TurnID:        "turn-ka-429",
+		UserMessageID: "msg-ka-429",
+		State:         "failed",
+	})
+	if _, err := service.db.ExecContext(ctx, `INSERT INTO automation_intents(id,kind,host_id,session_id,model_id,context_revision,state,created_at,updated_at,result) VALUES('ka-probe-1','idle_keepalive','native','s-probe','','r1','failed',?,?,?)`, nowStr, nowStr, receipt); err != nil {
+		t.Fatal(err)
+	}
+
+	service.mu.Lock()
+	service.cache["s-probe"] = cachedSession{
+		session: NativeSession{ID: "s-probe", Model: "managed:kimi-code/k2.8"},
+		turns: []NativeTurn{{
+			TurnID: "turn-ka-429",
+			Items:  []NativeItem{{ItemID: "msg-ka-429", Type: "user_message", Text: "[保活]"}},
+			Error:  &NativeTurnError{StatusCode: http.StatusTooManyRequests, Message: "429"},
+		}},
+		goalKnown: true,
+	}
+	service.cache["s-sub"] = cachedSession{
+		session: NativeSession{ID: "s-sub", Model: "managed:kimi-code/k2.8"},
+		turns: []NativeTurn{{
+			TurnID: "turn-sub-429",
+			Items:  []NativeItem{{ItemID: "msg-sub-1", Type: "user_message", Text: "real work"}},
+			Error:  &NativeTurnError{StatusCode: http.StatusTooManyRequests, Message: "429"},
+		}},
+		goalKnown: true,
+	}
+	service.cache["s-ext"] = cachedSession{
+		session: NativeSession{ID: "s-ext", Model: "moonshot/kimi-k2"},
+		turns: []NativeTurn{{
+			TurnID: "turn-ext-429",
+			Items:  []NativeItem{{ItemID: "msg-ext-1", Type: "user_message", Text: "external work"}},
+			Error:  &NativeTurnError{StatusCode: http.StatusTooManyRequests, Message: "429"},
+		}},
+		goalKnown: true,
+	}
+	service.mu.Unlock()
+
+	probeSnap, ok := service.automationSnapshot("s-probe")
+	if !ok || probeSnap.quota || !probeSnap.probe429 || probeSnap.rateLimitAttribution == nil || probeSnap.rateLimitAttribution.FailureClass != "keepalive_probe" {
+		t.Fatalf("probe 429 must be isolated with quota=false probe429=true, got %+v", probeSnap)
+	}
+	subSnap, ok := service.automationSnapshot("s-sub")
+	if !ok || !subSnap.quota || subSnap.rateLimitAttribution == nil || subSnap.rateLimitAttribution.ProviderType != ProviderTypeSubscription || subSnap.rateLimitAttribution.FailureClass != "subscription_rate_limit" {
+		t.Fatalf("subscription 429 attribution mismatch: %+v", subSnap)
+	}
+	extSnap, ok := service.automationSnapshot("s-ext")
+	if !ok || !extSnap.quota || extSnap.rateLimitAttribution == nil || extSnap.rateLimitAttribution.ProviderType != ProviderTypeOpenPlatform || extSnap.rateLimitAttribution.FailureClass != "external_rate_limit" {
+		t.Fatalf("external 429 attribution mismatch: %+v", extSnap)
+	}
+}

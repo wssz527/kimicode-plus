@@ -1124,6 +1124,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: item.toolName }),
         isRelayGate ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: "等待交棒确认" }) : null,
         !isRelayGate && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+        item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+        item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
         item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
         item.model ? el(doc, "span", { class: "ekdp-ck-badge", text: item.model }) : null
       ]),
@@ -1257,6 +1259,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         el(doc, "div", { class: "ekdp-ck-card-ident" }, [
           el(doc, "span", { class: `ekdp-ck-badge ${item.level === "suspected_stall" ? "is-warning" : "is-danger"}`, text: item.badgeLabel }),
           !isRelayFailed && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+          item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+          item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           el(doc, "button", {
             type: "button",
             class: "ekdp-ck-session-title",
@@ -1293,6 +1297,12 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
     const metaBadges = [];
     if (item.relayTag) {
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }));
+    }
+    if (item.keepaliveTag) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }));
+    }
+    if (item.recoveryTag) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }));
     }
     if (item.model) {
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-mono", text: item.model }));
@@ -1483,6 +1493,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: "ekdp-ck-badge is-warning is-mono", text: item.toolName }),
           !isRelayGate && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+          item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+          item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           el(doc, "span", {
@@ -1522,6 +1534,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: `ekdp-ck-badge ${item.level === "suspected_stall" ? "is-warning" : "is-danger"}`, text: item.badgeLabel }),
           !isRelayFailed && item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+          item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+          item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           item.sinceMs ? el(doc, "span", {
             class: "ekdp-ck-timer",
@@ -1922,6 +1936,8 @@ function createCockpitPanel({
           el(doc, "div", { class: "ekdp-ck-recent-main" }, [
             el(doc, "span", { class: "ekdp-ck-recent-title", text: item.sessionTitle }),
             el(doc, "div", { class: "ekdp-ck-recent-meta" }, [
+              item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+              item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
               item.cwdShort ? el(doc, "span", { class: "ekdp-ck-badge is-mono", text: item.cwdShort }) : null,
               item.model ? el(doc, "span", { text: item.model }) : null,
               item.updatedAtMs > 0 ? el(doc, "span", { text: `最近活动：${item.idleMs < 6e4 ? "刚刚" : `${formatDuration(item.idleMs)}前`}` }) : null
@@ -3010,21 +3026,33 @@ function detectSessionError(session, view, activityHint, isRunningNow) {
   }
   const turns = Array.isArray(view?.turns) ? view.turns : [];
   if (turns.length > 0 && !isRunningNow) {
-    const latestTurn = turns[turns.length - 1];
-    const turnErr = latestTurn?.error;
-    const turnOutcome = firstNonEmptyString(latestTurn?.outcome, latestTurn?.status, latestTurn?.end_reason).toLowerCase();
-    if (turnErr && (turnErr.message || turnErr.code)) {
-      const parts = [turnErr.code, turnErr.message].filter(Boolean);
-      return { kind: "error", label: "报错中断", reason: parts.join("：") };
+    let latestTurn = null;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      if (turns[i]?.origin?.kind === "keepalive_probe") continue;
+      latestTurn = turns[i];
+      break;
     }
-    if (turnOutcome === "failed" || turnOutcome === "error" || turnOutcome === "timeout" || turnOutcome === "rate_limited") {
-      return { kind: "error", label: "报错中断", reason: `最近回合结束异常（${turnOutcome}）` };
+    if (latestTurn) {
+      const turnErr = latestTurn?.error;
+      const turnOutcome = firstNonEmptyString(latestTurn?.outcome, latestTurn?.status, latestTurn?.end_reason).toLowerCase();
+      if (turnErr && (turnErr.message || turnErr.code)) {
+        const parts = [turnErr.code, turnErr.message].filter(Boolean);
+        return { kind: "error", label: "报错中断", reason: parts.join("：") };
+      }
+      if (turnOutcome === "failed" || turnOutcome === "error" || turnOutcome === "timeout" || turnOutcome === "rate_limited") {
+        return { kind: "error", label: "报错中断", reason: `最近回合结束异常（${turnOutcome}）` };
+      }
     }
   }
   const messages = Array.isArray(view?.messages) ? view.messages : [];
   if (messages.length > 0 && !isRunningNow) {
-    const lastMsg = messages[messages.length - 1];
-    if (lastMsg?.role === "error" || lastMsg?.errorCode) {
+    let lastMsg = null;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.origin?.kind === "keepalive_probe") continue;
+      lastMsg = messages[i];
+      break;
+    }
+    if (lastMsg && (lastMsg?.role === "error" || lastMsg?.errorCode)) {
       const msg = firstNonEmptyString(lastMsg.text, lastMsg.errorCode) || "最近消息包含错误";
       return { kind: "error", label: "报错中断", reason: truncateText(msg, 180) };
     }
@@ -3315,6 +3343,7 @@ function createSessionRefresh({
   loadSettings,
   readHudSnapshot,
   setSessions,
+  refreshAuxiliaryStatus,
   viewCache,
   tasksCache,
   activityById,
@@ -3381,6 +3410,7 @@ function createSessionRefresh({
       return;
     }
     setSessions(rawSessions);
+    refreshAuxiliaryStatus?.();
     const nowMs = Date.now();
     const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
     const liveIds = new Set(normalized.map((s) => s.id));
@@ -4219,12 +4249,75 @@ async function activate(ctx) {
     for (const key2 of state.cardErrors.keys()) {
       if (!activeApprovalKeys.has(key2) && !liveIds.has(key2)) state.cardErrors.delete(key2);
     }
-    state.approvals = mergedRelay.approvals;
-    state.stalledOrError = mergedRelay.stalledOrError;
-    state.suspected = mergedRelay.suspected;
-    state.running = mergedRelay.running;
-    state.recentIdle = classified.recentIdle.filter((item) => !issueSessions.has(item.sessionId));
+    state.approvals = mergedRelay.approvals.map(decorateSessionBadges);
+    state.stalledOrError = mergedRelay.stalledOrError.map(decorateSessionBadges);
+    state.suspected = mergedRelay.suspected.map(decorateSessionBadges);
+    state.running = mergedRelay.running.map(decorateSessionBadges);
+    state.recentIdle = classified.recentIdle.filter((item) => !issueSessions.has(item.sessionId)).map(decorateSessionBadges);
     state.scannedCount = classified.scannedCount;
+  }
+  const keepaliveById = /* @__PURE__ */ new Map();
+  const recoveryById = /* @__PURE__ */ new Map();
+  function applyKeepAliveSnapshot(raw) {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.items)) return false;
+    keepaliveById.clear();
+    for (const item of raw.items) {
+      const sid = firstNonEmptyString(item?.sessionId, item?.session_id);
+      if (!sid || !item.active) continue;
+      const rem = Number(item.remainingCount);
+      const label = Number.isFinite(rem) && rem > 0 ? `保活中（剩 ${rem} 次）` : "缓存保活中";
+      keepaliveById.set(sid, label);
+    }
+    return true;
+  }
+  function applyRecoverySnapshot(raw) {
+    if (!raw || typeof raw !== "object") return false;
+    if (!Array.isArray(raw.entries) && !Array.isArray(raw.rateLimitedSessions)) return false;
+    recoveryById.clear();
+    const entries = Array.isArray(raw.entries) ? raw.entries : [];
+    for (const entry of entries) {
+      if (!entry || entry.kind === "planner") continue;
+      const rawId = firstNonEmptyString(entry.id);
+      const sid = rawId.startsWith("session:") ? rawId.slice("session:".length) : rawId;
+      if (!sid) continue;
+      const st = String(entry.status || "").toUpperCase();
+      if (st === "WAITING" || st === "RESUMING") {
+        recoveryById.set(sid, st === "RESUMING" ? "429 自动续跑中" : "429 等待恢复");
+      }
+    }
+    const rateLimited = Array.isArray(raw.rateLimitedSessions) ? raw.rateLimitedSessions : [];
+    for (const item of rateLimited) {
+      const sid = firstNonEmptyString(item?.sessionId, item?.session_id, item?.id);
+      if (!sid || recoveryById.has(sid)) continue;
+      recoveryById.set(sid, raw.enabled ? "429 等待恢复" : "429 待切号/恢复");
+    }
+    return true;
+  }
+  function decorateSessionBadges(item) {
+    if (!item || !item.sessionId) return item;
+    const keepaliveTag = keepaliveById.get(item.sessionId) || "";
+    const recoveryTag = recoveryById.get(item.sessionId) || "";
+    if (!keepaliveTag && !recoveryTag) return item;
+    return { ...item, keepaliveTag, recoveryTag };
+  }
+  function refreshKeepAliveListOnly() {
+    if (disposed || typeof ctx?.core?.request !== "function") return;
+    void Promise.resolve().then(() => ctx.core.request("keepalive.list", {})).then((raw) => {
+      if (disposed || !applyKeepAliveSnapshot(raw)) return;
+      updateSessionClassification();
+      notifyRender();
+    }).catch(() => {
+    });
+  }
+  function refreshAuxiliaryStatus() {
+    if (disposed || typeof ctx?.core?.request !== "function") return;
+    refreshKeepAliveListOnly();
+    void Promise.resolve().then(() => ctx.core.request("recovery.get", {})).then((raw) => {
+      if (disposed || !applyRecoverySnapshot(raw)) return;
+      updateSessionClassification();
+      notifyRender();
+    }).catch(() => {
+    });
   }
   function pruneCachedViewApprovals(sessionId, interactionId = null) {
     if (!sessionId) return;
@@ -4272,10 +4365,11 @@ async function activate(ctx) {
   }
   function handleActivityEvent(event) {
     if (disposed || !event || typeof event !== "object") return;
+    const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
+    if (event.origin?.kind === "keepalive_probe" || payload.origin?.kind === "keepalive_probe") return;
     const sessionId = firstNonEmptyString(event.session_id, event.sessionId);
     const type = firstNonEmptyString(event.type);
     if (!activityTypes.has(type)) return;
-    const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
     const now = Date.now();
     const publishedMs = activityTime(event);
     if (sessionId) {
@@ -4754,6 +4848,7 @@ async function activate(ctx) {
       latestSessions = sessions;
       hasSessionSnapshot = true;
     },
+    refreshAuxiliaryStatus,
     viewCache,
     tasksCache,
     activityById,
@@ -4870,6 +4965,22 @@ async function activate(ctx) {
     });
   }
   trackCleanup(safeSubscribe(ctx, "activity", handleActivityEvent));
+  trackCleanup(safeSubscribe(ctx, "recovery", (event) => {
+    if (disposed || !event || typeof event !== "object") return;
+    if ("entries" in event || "rateLimitedSessions" in event) {
+      applyRecoverySnapshot(event);
+      updateSessionClassification();
+      notifyRender();
+    } else if (event.type === "recovery.resumed" || event.type === "recovery.rate_limited") {
+      if (canRefreshSurfaces()) scheduleRefresh();
+    }
+  }));
+  trackCleanup(safeSubscribe(ctx, "automation", (event) => {
+    if (disposed || !event || typeof event !== "object") return;
+    if (event.type === "keepalive.changed" || event.type === "keepalive.reset") {
+      void refreshKeepAliveListOnly();
+    }
+  }));
   trackCleanup(watchPluginSettings(PLUGIN_ID, () => {
     if (!disposed) void loadSettings(true);
   }));

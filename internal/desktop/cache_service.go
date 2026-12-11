@@ -38,7 +38,11 @@ func (s *NativeService) cacheScan(ctx context.Context, now time.Time, force bool
 	if err != nil {
 		return cache.ScanResult{}, err
 	}
-	return store.Scan(ctx, now, force)
+	res, err := store.Scan(ctx, now, force)
+	if err == nil {
+		s.reconcilePendingProbeUsage(ctx, now)
+	}
+	return res, err
 }
 
 // cacheSnapshot builds the payload the "缓存与额度" page needs in one round trip:
@@ -145,9 +149,16 @@ func (s *NativeService) cacheReceipts(ctx context.Context, limit int) ([]automat
 	receipts := []automationReceipt{}
 	for rows.Next() {
 		item := automationReceipt{}
-		if err = rows.Scan(&item.Kind, &item.SessionID, &item.State, &item.Note, &item.At); err != nil {
+		var rawResult string
+		if err = rows.Scan(&item.Kind, &item.SessionID, &item.State, &rawResult, &item.At); err != nil {
 			return nil, err
 		}
+		parsed, _ := parseAutomationIntentReceipt(rawResult)
+		item.Note = parsed.Note
+		item.TurnID = parsed.TurnID
+		item.LeaseID = parsed.LeaseID
+		item.Origin = parsed.Origin
+		item.Anomaly = parsed.Anomaly
 		item.SessionTitle = s.cachedTitle(item.SessionID)
 		receipts = append(receipts, item)
 	}
@@ -163,6 +174,10 @@ type automationReceipt struct {
 	State        string `json:"state"`
 	Note         string `json:"note"`
 	At           string `json:"at"`
+	TurnID       string `json:"turnId,omitempty"`
+	LeaseID      string `json:"leaseId,omitempty"`
+	Origin       string `json:"origin,omitempty"`
+	Anomaly      bool   `json:"anomaly,omitempty"`
 }
 
 func (s *NativeService) cachedTitle(sessionID string) string {

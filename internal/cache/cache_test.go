@@ -1618,3 +1618,57 @@ func TestRecentTotalsAndUnknownModelExcluded(t *testing.T) {
 		t.Fatalf("recent hit rate = %v (recent totals %+v), want about 0.9", value, row.Recent)
 	}
 }
+
+func TestEvaluateStepCacheCoverageSeparatesBinaryHitFromRatio(t *testing.T) {
+	// A tiny system-prompt cache hit (50 / 200000 = 0.00025) sets HasCacheRead=true
+	// while keeping Coverage explicit and distinct from full-context hit rates.
+	tinyHit := Step{
+		InputOther:         199950,
+		InputCacheRead:     50,
+		InputCacheCreation: 0,
+		Output:             12,
+	}
+	cov := EvaluateStepCacheCoverage(tinyHit, true)
+	if !cov.HasCacheRead || cov.Reported != Reported || cov.Coverage == nil {
+		t.Fatalf("tinyHit = %+v", cov)
+	}
+	if *cov.Coverage < 0.00024 || *cov.Coverage > 0.00026 {
+		t.Fatalf("tinyHit coverage = %v, want 0.00025", *cov.Coverage)
+	}
+	if cov.TotalInput != 200000 || cov.Output != 12 {
+		t.Fatalf("tinyHit totals = %+v", cov)
+	}
+
+	// Full cold miss on a reporting provider: HasCacheRead=false, Coverage=0.0, Reported=REPORTED.
+	coldMiss := Step{InputOther: 10000, InputCacheRead: 0, InputCacheCreation: 500, Output: 5}
+	coldCov := EvaluateStepCacheCoverage(coldMiss, false)
+	if coldCov.HasCacheRead || coldCov.Reported != Reported || coldCov.Coverage == nil || *coldCov.Coverage != 0 {
+		t.Fatalf("coldMiss = %+v", coldCov)
+	}
+
+	// Unreported provider with zero cache fields: Reported=NOT_REPORTED, Coverage=nil.
+	unreported := Step{InputOther: 10000, InputCacheRead: 0, InputCacheCreation: 0, Output: 5}
+	unrepCov := EvaluateStepCacheCoverage(unreported, false)
+	if unrepCov.HasCacheRead || unrepCov.Reported != NotReported || unrepCov.Coverage != nil {
+		t.Fatalf("unreported = %+v", unrepCov)
+	}
+
+	// Multi-step turn uses first step for cache coverage and sums output across steps.
+	turnCov := EvaluateTurnCacheCoverage([]Step{
+		{InputOther: 20000, InputCacheRead: 80000, InputCacheCreation: 0, Output: 100},
+		{InputOther: 90000, InputCacheRead: 10000, InputCacheCreation: 0, Output: 450},
+	}, false)
+	if !turnCov.HasCacheRead || turnCov.Reported != Reported || turnCov.Coverage == nil || *turnCov.Coverage != 0.8 {
+		t.Fatalf("turnCov = %+v, want coverage 0.8", turnCov)
+	}
+	if turnCov.Output != 550 {
+		t.Fatalf("turnCov.Output = %d, want 550", turnCov.Output)
+	}
+}
+
+func TestDefaultSubscriptionKeepAliveBounds(t *testing.T) {
+	if DefaultSubscriptionWindowMinutes != 30 || DefaultSubscriptionIntervalMinutes != 25 || DefaultSubscriptionMarginMinutes != 5 {
+		t.Fatalf("unexpected defaults: window=%d interval=%d margin=%d",
+			DefaultSubscriptionWindowMinutes, DefaultSubscriptionIntervalMinutes, DefaultSubscriptionMarginMinutes)
+	}
+}

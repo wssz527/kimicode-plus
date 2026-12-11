@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.pass",
   "name": "临时免确认",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "在当前会话和目录内限时放行已选的只读操作，随时撤销。测试与构建仍需确认。",

@@ -1,5 +1,5 @@
 import { CACHE_NOT_REPORTED, HISTORY_RANGES, KIND_LABEL, RECEIPT_STATE, RECOVERY_STATUS,
-  errorText, formatShortTime, hitRateLabel, idleLabel, receiptUsage, speedLabel, tokenLabel, visiblePercent } from "../model/formatters.js";
+  errorText, formatShortTime, hitRateLabel, idleLabel, receiptUsage, speedLabel, stopReasonLabel, tokenLabel, visiblePercent } from "../model/formatters.js";
 import { parseIntInRange, parseRecoveryEntryTarget } from "../model/policy.js";
 import { acquireStyles, bindTheme, createNode, disposeKitList, listen } from "./dom.js";
 
@@ -539,8 +539,12 @@ export function createDashboardView(ctx, element, state, actions) {
   const formDisposers = [];
   const policyFields = {
     idleKeepAlive: [
-      { field: "defaultCount", label: "默认保活次数", description: "每次真实对话请求后重置计数（1–20 次）。", range: [1, 20], unit: "次" },
-      { field: "minQuotaPercent", label: "最低剩余额度门槛", description: "剩余订阅额度低于该比例时暂停。设为 0 可取消此门槛。", range: [0, 100], unit: "%" },
+      { field: "defaultCount", label: "默认保活次数", description: "单会话手动保活默认次数（1–20 次）；开启受限自动保活时受下方单轮次数上限（≤ 2 次）约束。", range: [1, 20], unit: "次" },
+      { field: "minQuotaPercent", label: "最低剩余额度门槛", description: "任一适用订阅窗口剩余额度低于该比例时拒绝自动保活（默认 10%，且不自动动用额外钱包额度）。", range: [0, 100], unit: "%" },
+      { field: "autoMinContextTokens", label: "自动保活上下文门槛", description: "仅当会话上下文达到该 Token 数时才允许自动创建受限保活租约（≥ 80000，默认 80000）。", range: [80_000, 2_000_000], unit: "Token" },
+      { field: "autoMaxCount", label: "自动保活单轮次数上限", description: "单轮自动保活租约最多发送的探针次数（严格限制 1–2 次，默认 2 次）。", range: [1, 2], unit: "次" },
+      { field: "autoMaxDurationMinutes", label: "自动保活最长时长", description: "单轮自动保活租约的最长有效期（严格限制 1–60 分钟，默认 60 分钟）。", range: [1, 60], unit: "分钟" },
+      { field: "autoMaxSessions", label: "同时自动保活会话数上限", description: "仅保护最活跃重上下文的 Top-1 或 Top-2 会话（严格限制 1–2 个，默认 1 个）。", range: [1, 2], unit: "个" },
     ],
     recovery: [
       { field: "intervalSeconds", label: "额度检测间隔", description: "等待恢复的会话按该间隔检测额度（15–3600 秒）。", range: [15, 3600], unit: "秒" },
@@ -580,12 +584,22 @@ export function createDashboardView(ctx, element, state, actions) {
     let form = policyForms.get("idleKeepAlive");
     if (!form) {
       form = policyForm("idleKeepAlive", {
-        title: "全局空闲缓存保活策略",
-        hint: "可在输入框工具栏为单个会话设定次数。会话在运行或等待后台子代理时暂停保活。",
+        title: "可选受限自动保活策略（默认关闭）",
+        hint: "单会话保活可在输入框工具栏独立开启手动租约，不依赖此开关。会话在运行或等待后台子代理时不会发送探针。",
         label: "启用全局空闲缓存保活",
-        description: "会按各模型的缓存有效期调整保活间隔，样本较少时使用默认间隔。",
+        description: "默认关闭。开启后仅为满足上下文门槛的重会话自动创建单次受限租约（≤2 次、≤60 分钟、Top-1/2、按固定 25 分钟间隔），探针或异常停止均不自动续租。",
       });
-      form.fields.append(createNode(doc, "p", "ekdp-cg-note", "保活请求会消耗额度。连续两次未命中会停止保活，短请求通过安全校验后才会撤回。"));
+      const walletLockBadge = makeBadge("已禁止自动动用", "neutral");
+      if (walletLockBadge.dispose) formDisposers.push(walletLockBadge);
+      form.fields.append(
+        policyRow(
+          "额外钱包额度边界",
+          "受限自动保活恒不自动动用额外钱包额度（autoAllowWallet 始终关闭）；仅手动单会话租约可按次显式授权。",
+          walletLockBadge,
+          true,
+        ),
+        createNode(doc, "p", "ekdp-cg-note", "保活探针为只追加短请求（不撤回、不回滚），不再以 400K 累计用量拦截长上下文。首次确认缓存覆盖率低于 50%、输出超 512 Token、触发工具调用或遇到 429 时立即永久停止本轮保活。"),
+      );
       policySlot.append(form.section);
     }
     updatePolicyForm("idleKeepAlive", form);
@@ -939,11 +953,23 @@ export function createDashboardView(ctx, element, state, actions) {
         sessionEl.title = label;
         sessionEl.textContent = label;
 
-        const noteEl = createNode(doc, "span", "ekdp-cg-receipt-note", [receipt.note, receiptUsage(receipt)].filter(Boolean).join(" · "));
+        const detailText = [
+          receipt.note,
+          receiptUsage(receipt),
+          receipt.anomaly && !receipt.anomalyReason ? "异常标记" : "",
+          receipt.turnId ? `Turn ${String(receipt.turnId).slice(0, 12)}` : "",
+        ].filter(Boolean).join(" · ");
+        const noteEl = createNode(doc, "span", `ekdp-cg-receipt-note${receipt.anomaly ? " is-anomaly" : ""}`, detailText);
 
         const timeEl = createNode(doc, "span", "ekdp-cg-receipt-time", formatShortTime(receipt.at));
 
         row.append(badge, kindEl, sessionEl, noteEl, timeEl);
+        if (receipt.anomaly) {
+          const anomalyLabel = stopReasonLabel(receipt.anomalyReason);
+          if (anomalyLabel && !detailText.includes(anomalyLabel)) {
+            noteEl.textContent = [detailText, `异常：${anomalyLabel}`].filter(Boolean).join(" · ");
+          }
+        }
         list.append(row);
       }
       card.append(list);

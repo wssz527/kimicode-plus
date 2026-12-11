@@ -409,7 +409,8 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 	}
 	var waitLimitMS int
 	if action == "sessions.history" || action == "sessions.approve" || action == "sessions.abort" || action == "sessions.diff" ||
-		action == "sessions.prompts" || action == "sessions.wait" || action == "sessions.continue" ||
+		action == "sessions.prompts" || action == "sessions.wait" || action == "sessions.continue" || action == "sessions.compact" ||
+		action == "accounts.switch" || action == "keepalive.session.set" ||
 		action == "tools.list" || action == "mcp.servers" || action == "mcp.test" ||
 		action == "tasks.list" || action == "tasks.stop" || action == "recovery.get" {
 		input, err := decodeObject(payload)
@@ -559,6 +560,23 @@ func parseStrictOptionalPositiveInt64(raw json.RawMessage) (int64, bool, error) 
 	return value, true, nil
 }
 
+func parseStrictInt64InRange(raw json.RawMessage, minVal, maxVal int64, msg string) (int64, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", msg)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return 0, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", msg)
+		}
+	}
+	var value int64
+	if err := json.Unmarshal([]byte(trimmed), &value); err != nil || value < minVal || value > maxVal {
+		return 0, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", msg)
+	}
+	return value, nil
+}
+
 func validatePluginAutomationSet(payload json.RawMessage) (json.RawMessage, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &raw); err != nil || raw == nil {
@@ -578,9 +596,45 @@ func validatePluginAutomationSet(payload json.RawMessage) (json.RawMessage, erro
 			if len(obj) == 0 {
 				return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "idleKeepAlive 缺少可编辑字段")
 			}
-			for ik := range obj {
+			for ik, iv := range obj {
 				switch ik {
-				case "enabled", "defaultCount", "minQuotaPercent":
+				case "enabled":
+					var b bool
+					if err := json.Unmarshal(iv, &b); err != nil {
+						return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "idleKeepAlive.enabled 必须是布尔值")
+					}
+				case "defaultCount":
+					if _, err := parseStrictInt64InRange(iv, 1, 20, "idleKeepAlive.defaultCount 须为 1–20 的整数"); err != nil {
+						return nil, err
+					}
+				case "minQuotaPercent":
+					if _, err := parseStrictInt64InRange(iv, 0, 100, "idleKeepAlive.minQuotaPercent 须为 0–100 的整数"); err != nil {
+						return nil, err
+					}
+				case "autoMinContextTokens":
+					if _, err := parseStrictInt64InRange(iv, 80_000, 2_000_000, "idleKeepAlive.autoMinContextTokens 须为 80000–2000000 的整数"); err != nil {
+						return nil, err
+					}
+				case "autoMaxCount":
+					if _, err := parseStrictInt64InRange(iv, 1, 2, "idleKeepAlive.autoMaxCount 须为 1–2 的整数"); err != nil {
+						return nil, err
+					}
+				case "autoMaxDurationMinutes":
+					if _, err := parseStrictInt64InRange(iv, 1, 60, "idleKeepAlive.autoMaxDurationMinutes 须为 1–60 的整数"); err != nil {
+						return nil, err
+					}
+				case "autoMaxSessions":
+					if _, err := parseStrictInt64InRange(iv, 1, 2, "idleKeepAlive.autoMaxSessions 须为 1–2 的整数"); err != nil {
+						return nil, err
+					}
+				case "autoAllowWallet":
+					var allow bool
+					if err := json.Unmarshal(iv, &allow); err != nil {
+						return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "idleKeepAlive.autoAllowWallet 必须是布尔值")
+					}
+					if allow {
+						return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "受限自动保活不允许自动授权额外钱包额度")
+					}
 				default:
 					return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "插件不允许修改 idleKeepAlive."+ik)
 				}

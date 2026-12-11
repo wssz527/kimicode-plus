@@ -25,6 +25,7 @@ function deferred<T = unknown>() {
 class Element extends FakeElement {
   declare ownerDocument: Document;
   value = "";
+  title = "";
   disabled = false;
   readOnly = false;
 
@@ -259,10 +260,10 @@ async function openA(h: ReturnType<typeof harness>) {
   return menu(h.doc);
 }
 
-test("release uses a self-contained entry and keeps the 0.2.15 manifest contract", () => {
+test("release uses a self-contained entry and keeps the 0.2.25 manifest contract", () => {
   const manifest = JSON.parse(readFileSync(new URL("plugin.json", release), "utf8"));
-  assert.equal(manifest.version, "1.0.3");
-  assert.equal(manifest.minCoreVersion, "0.2.15");
+  assert.equal(manifest.version, "1.0.4");
+  assert.equal(manifest.minCoreVersion, "0.2.25");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:settings", "ui:settings-slot", "ui:composer-toolbar", "ui:floating", "metrics:read", "automation:manage", "recovery:manage", "commands"]);
   assert.deepEqual(Object.keys(plugin).sort(), ["activate", "renderSettings"]);
@@ -362,7 +363,7 @@ test("a host policy update and a confirming live event preserve the open custom 
   assert.equal(menu(h.doc), dialog);
   assert.equal(form.hidden, false);
   assert.equal(input.value, "8");
-  assert.deepEqual(h.requests("keepalive.session.set")[0]?.params, { id: "A", mode: "count", targetCount: 8 });
+  assert.deepEqual(h.requests("keepalive.session.set")[0]?.params, { id: "A", mode: "count", targetCount: 8, durationMinutes: 120, allowWallet: false });
 });
 
 test("blur updates the numeric control locally and preserves the following click", async t => {
@@ -554,12 +555,28 @@ test("the session cache evicts old entries by capacity and TTL", async t => {
   await until(() => h.requests("keepalive.session.get").length === 3);
 });
 
-test("session UI explains pending checks, estimated cost, quota and inactive policy, and offers a read retry", async t => {
+test("session UI decouples manual lease from global toggle, shows lease details & stop reasons, and offers read retry", async t => {
   let failB = true;
   const h = harness(t, { handle(action, params) {
     if (action === "keepalive.session.get" && params?.id === "B") {
       if (failB) throw new Error("暂时离线");
-      return session("B", { mode: "count", targetCount: 7, globalEnabled: false, effectiveEnabled: false });
+      return session("B", {
+        mode: "count",
+        targetCount: 7,
+        effectiveLimit: 7,
+        remainingCount: 6,
+        usedCount: 1,
+        globalEnabled: false,
+        effectiveEnabled: true,
+        leaseId: "lease_b_manual_01",
+        untilAt: "2026-12-10T16:30:00Z",
+        anchorSource: "client_submit",
+        lastCoverage: 0.82,
+        lastOutputTokens: 128,
+        walletStatus: "disabled",
+        contextTokens: 180_000,
+        contextLimit: 1_000_000,
+      });
     }
     return defaultValue(action, params);
   } });
@@ -569,11 +586,155 @@ test("session UI explains pending checks, estimated cost, quota and inactive pol
   assert.match(text(dialog), /短请求会消耗额度.*最新回执.*命中/);
   h.emit("keepalive", { type: "keepalive.session", sessionId: "A", view: session("A", { state: "stopped", stoppedReason: "quota_low" }) });
   assert.match(text(dialog), /暂无可用于保活的额度/);
+  h.emit("keepalive", { type: "keepalive.session", sessionId: "A", view: session("A", { state: "stopped", stoppedReason: "coverage_low", anomaly: true }) });
+  assert.match(text(dialog), /缓存覆盖率低于 50%/);
   h.setActive("B");
   await until(() => text(dialog).includes("暂时离线"));
   failB = false;
   button(dialog, "重试读取").click();
-  await until(() => text(dialog).includes("策略尚未生效"));
+  await until(() => text(dialog).includes("lease_b_manual_01"));
+  assert.doesNotMatch(text(dialog), /策略尚未生效/);
+  assert.match(text(dialog), /客户端提交时刻/);
+  assert.match(text(dialog), /82\.0%/);
+  assert.match(text(dialog), /128 Token/);
+  assert.match(text(dialog), /未开启（仅用订阅额度）/);
+  assert.doesNotMatch(pill(h.mountedToolbars[0]!).textContent, /未开总开关/);
+});
+
+test("manual lease form works when globalEnabled=false, rejects stale live event dedup, and keeps admission failure open", async t => {
+  const rpc = deferred<unknown>();
+  let modeCalls = 0;
+  const h = harness(t, { handle(action, params) {
+    if (action === "keepalive.session.get" && params?.id === "A") {
+      return session("A", {
+        mode: "default",
+        globalEnabled: false,
+        effectiveEnabled: false,
+        state: "disabled",
+        statusLabel: "状态 A",
+        statusTone: "muted",
+        leaseId: "lease_old_001",
+        untilAt: "2026-12-10T14:00:00Z",
+        walletStatus: "enabled",
+      });
+    }
+    if (action === "keepalive.session.set") {
+      modeCalls += 1;
+      if (modeCalls === 1) return rpc.promise;
+      return session("A", {
+        mode: "count",
+        targetCount: Number(params?.targetCount || 3),
+        globalEnabled: false,
+        effectiveEnabled: false,
+        state: "stopped",
+        leaseId: "",
+        stoppedReason: "wallet_unauthorized",
+        stoppedDetail: "当前账号额外钱包已启用但本次租约未授权",
+      });
+    }
+    return defaultValue(action, params);
+  } });
+  const dialog = await openA(h);
+  one(dialog, ".ekdp-cg-pop-item[aria-expanded]").click();
+  const countInput = one(dialog, "input");
+  const durationSelect = one(dialog, 'select[aria-label="保活时长"]');
+  const walletSwitch = one(dialog, 'button[role="switch"][aria-label="允许动用额外钱包额度"]');
+  const form = one(dialog, "form");
+  countInput.value = "5";
+  countInput.dispatchEvent(event("input"));
+  durationSelect.value = "240";
+  durationSelect.dispatchEvent(event("change"));
+  walletSwitch.click();
+  assert.equal(walletSwitch.getAttribute("aria-checked"), "true");
+  form.dispatchEvent(event("submit"));
+  await until(() => h.requests("keepalive.session.set").length === 1);
+  assert.deepEqual(h.requests("keepalive.session.set")[0]?.params, {
+    id: "A",
+    mode: "count",
+    targetCount: 5,
+    durationMinutes: 240,
+    allowWallet: true,
+  });
+
+  // Stale live event with old leaseId and same mode/targetCount must NOT confirm or override new RPC lease.
+  h.emit("keepalive", {
+    type: "keepalive.session",
+    sessionId: "A",
+    view: session("A", {
+      mode: "count",
+      targetCount: 5,
+      leaseId: "lease_old_001",
+      untilAt: "2026-12-10T14:00:00Z",
+      allowWallet: true,
+      statusLabel: "旧租约状态",
+    }),
+  });
+  await sleep(20);
+  assert.doesNotMatch(text(dialog), /已保存/);
+
+  rpc.resolve(session("A", {
+    mode: "count",
+    targetCount: 5,
+    globalEnabled: false,
+    effectiveEnabled: true,
+    leaseId: "lease_new_999",
+    untilAt: "2026-12-10T18:00:00Z",
+    allowWallet: true,
+    statusLabel: "新租约已生效",
+  }));
+  await until(() => h.doc.querySelector(".ekdp-cg-popover") === null, "accepted lease closes popover");
+  assert.match(pill(h.mountedToolbars[0]!).title, /lease_new_999/);
+
+  // Reopen and trigger admission refusal: popover must stay open with refusal reason.
+  pill(h.mountedToolbars[0]!).click();
+  await until(() => h.doc.querySelector(".ekdp-cg-popover") !== null);
+  const reopened = menu(h.doc);
+  one(reopened, ".ekdp-cg-pop-item[aria-expanded]").click();
+  one(reopened, "form").dispatchEvent(event("submit"));
+  await until(() => text(reopened).includes("当前账号额外钱包已启用但本次租约未授权"));
+  assert.equal(menu(h.doc), reopened);
+});
+
+test("manual compaction prompt appears at >=300K tokens and invokes sessions.compact", async t => {
+  const compactRpc = deferred<unknown>();
+  let contextTokens = 299_999;
+  const h = harness(t, { handle(action, params) {
+    if (action === "keepalive.session.get") {
+      return session(String(params?.id || "A"), {
+        contextTokens,
+        contextLimit: 1_000_000,
+        compactionHintThreshold: 300_000,
+        suggestManualCompaction: contextTokens >= 300_000,
+      });
+    }
+    if (action === "sessions.compact") return compactRpc.promise;
+    return defaultValue(action, params);
+  } });
+  const dialog = await openA(h);
+  const compactionBox = one(dialog, ".ekdp-cg-pop-compaction");
+  assert.equal(compactionBox.hidden, true, "compaction prompt stays hidden below 300K");
+
+  contextTokens = 340_000;
+  h.emit("keepalive", {
+    type: "keepalive.session",
+    sessionId: "A",
+    view: session("A", {
+      contextTokens: 340_000,
+      contextLimit: 1_000_000,
+      compactionHintThreshold: 300_000,
+      suggestManualCompaction: true,
+    }),
+  });
+  await until(() => compactionBox.hidden === false);
+  assert.match(text(compactionBox), /重上下文长离或切号前，可先手动压缩以降低冷启动与后续读缓存消耗/);
+  assert.doesNotMatch(text(compactionBox), /%/);
+  const compactBtn = button(dialog, "手动压缩上下文");
+  compactBtn.click();
+  await until(() => h.requests("sessions.compact").length === 1);
+  assert.deepEqual(h.requests("sessions.compact")[0]?.params, { id: "A" });
+  assert.equal(compactBtn.disabled, true);
+  compactRpc.resolve({ ok: true });
+  await until(() => text(dialog).includes("已提交手动压缩请求") && !compactBtn.disabled);
 });
 
 test("4N review regression: live keepalive.session confirmation unlocks follow-up save before slow RPC resolves", async t => {
@@ -604,4 +765,30 @@ test("4N review regression: live keepalive.session confirmation unlocks follow-u
   const reopened = await openA(h);
   assert.equal(h.requests("keepalive.session.set")[1]?.params?.mode, "off");
   assert.equal(button(reopened, "关闭此会话").disabled, false);
+});
+
+test("Step 4 bounded auto-keepalive lease source renders distinctly in session popover", async t => {
+  const h = harness(t, {
+    handle(action, params) {
+      if (action === "keepalive.session.get") {
+        return session(String(params?.id || "A"), {
+          mode: "count",
+          targetCount: 2,
+          effectiveLimit: 2,
+          remainingCount: 1,
+          usedCount: 1,
+          leaseId: "lease_auto_1",
+          leaseSource: "auto_bounded",
+          untilAt: "2026-12-10T16:00:00Z",
+          walletStatus: "disabled",
+          allowWallet: false,
+        });
+      }
+      return defaultValue(action, params);
+    },
+  });
+  const dialog = await openA(h);
+  assert.match(text(dialog), /租约来源/);
+  assert.match(text(dialog), /受限自动保活/);
+  assert.match(text(dialog), /lease_auto_1/);
 });

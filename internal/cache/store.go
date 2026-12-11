@@ -546,6 +546,57 @@ func (s *Store) Live(ctx context.Context, sessionID string) (LiveSignals, error)
 	return signals, nil
 }
 
+// LiveAll reads all cached live signals in a single query for scheduler ticks.
+func (s *Store) LiveAll(ctx context.Context) (map[string]LiveSignals, error) {
+	out := map[string]LiveSignals{}
+	rows, err := s.db.QueryContext(ctx, `SELECT session_id,open_background,blocked,last_user_prompt FROM cache_live`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, prompt string
+		var open, blocked int
+		if err := rows.Scan(&id, &open, &blocked, &prompt); err != nil {
+			return out, err
+		}
+		sig := LiveSignals{OpenBackground: open, Blocked: blocked == 1}
+		if prompt != "" {
+			sig.LastUserPrompt, _ = time.Parse(time.RFC3339Nano, prompt)
+		}
+		out[id] = sig
+	}
+	return out, rows.Err()
+}
+
+// LastMainSteps returns the newest persisted main-agent step per session in one query.
+func (s *Store) LastMainSteps(ctx context.Context) (map[string]Step, error) {
+	out := map[string]Step{}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT session_id,agent,step_uuid,model,time,turn_id,input_other,input_cache_read,input_cache_creation,output,first_token_ms,decode_ms
+		FROM (
+			SELECT session_id,agent,step_uuid,model,time,turn_id,input_other,input_cache_read,input_cache_creation,output,first_token_ms,decode_ms,
+			       ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY time DESC, rowid DESC) AS rn
+			FROM cache_steps
+			WHERE agent='main'
+		)
+		WHERE rn = 1`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var step Step
+		var at string
+		if err := rows.Scan(&step.SessionID, &step.Agent, &step.StepUUID, &step.Model, &at, &step.TurnID, &step.InputOther, &step.InputCacheRead, &step.InputCacheCreation, &step.Output, &step.FirstTokenMS, &step.DecodeMS); err != nil {
+			return out, err
+		}
+		step.At, _ = time.Parse(time.RFC3339Nano, at)
+		out[step.SessionID] = step
+	}
+	return out, rows.Err()
+}
+
 // LastMainStep returns the newest persisted main-agent step for a session. It is
 // the anchor keepalive uses both for "time since the main agent last called a
 // model" and for verifying the next step's input_cache_read.

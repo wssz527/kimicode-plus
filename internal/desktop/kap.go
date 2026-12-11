@@ -64,6 +64,15 @@ type NativeAttachment struct {
 	Name string `json:"name,omitempty"`
 }
 
+type NativeTurnOrigin struct {
+	Kind          string `json:"kind"`
+	IntentID      string `json:"intentId,omitempty"`
+	LeaseID       string `json:"leaseId,omitempty"`
+	State         string `json:"state,omitempty"`
+	Anomalous     bool   `json:"anomalous,omitempty"`
+	AnomalyReason string `json:"anomalyReason,omitempty"`
+}
+
 type NativeMessage struct {
 	ID          string             `json:"id"`
 	TurnID      string             `json:"turnId,omitempty"`
@@ -76,6 +85,7 @@ type NativeMessage struct {
 	ToolCalls   []NativeToolCall   `json:"toolCalls,omitempty"`
 	At          string             `json:"at,omitempty"`
 	Attachments []NativeAttachment `json:"attachments,omitempty"`
+	Origin      *NativeTurnOrigin  `json:"origin,omitempty"`
 }
 
 type NativeToolCall struct {
@@ -136,6 +146,7 @@ type NativeTurnMeta struct {
 	Usage        *NativeTokenUsage `json:"usage,omitempty"`
 	Steps        []NativeTurnStep  `json:"steps,omitempty"`
 	Retry        json.RawMessage   `json:"retry,omitempty"`
+	Origin       *NativeTurnOrigin `json:"origin,omitempty"`
 }
 
 type SessionView struct {

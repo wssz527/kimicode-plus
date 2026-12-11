@@ -22,9 +22,10 @@ type quotaService struct {
 	service    *NativeService
 	httpClient *http.Client
 
-	mu      sync.Mutex
-	manager *quota.Manager
-	initErr error
+	mu        sync.Mutex
+	manager   *quota.Manager
+	codeUsage *quota.CodeUsage
+	initErr   error
 	// lastProviders is what the previous refresh saw. A provider removed from the
 	// client stops being listed on the next read even if the fetch fails.
 	lastProviders []quota.Provider
@@ -150,9 +151,11 @@ func (q *quotaService) engine() (*quota.Manager, error) {
 		codeClient = &http.Client{Timeout: 15 * time.Second}
 	}
 	code := quota.NewCodeUsage(quota.CodeUsageOptions{
-		KimiHome:   home,
-		HTTPClient: codeClient,
+		KimiHome:           home,
+		HTTPClient:         codeClient,
+		CredentialResolver: q.service.resolveCodeUsageCredential,
 	})
+	q.codeUsage = code
 	magpieClient := q.httpClient
 	if magpieClient == nil {
 		magpieClient = &http.Client{Timeout: 5 * time.Second}
@@ -212,4 +215,16 @@ func (q *quotaService) balances(ctx context.Context, refresh bool) (quota.State,
 		state.ReadError = "供应商列表暂不可用，显示上次读数"
 	}
 	return state, nil
+}
+
+func (q *quotaService) invalidateCodeUsage(reason string) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	code := q.codeUsage
+	q.mu.Unlock()
+	if code != nil {
+		code.Invalidate(reason)
+	}
 }

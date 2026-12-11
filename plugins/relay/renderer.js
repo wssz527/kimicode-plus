@@ -572,6 +572,7 @@ var STAGE_STATUS_META = {
   delivery_unverified: { label: "送达待核对", tone: "warn" },
   running: { label: "运行中", tone: "accent" },
   awaiting_interaction: { label: "等待审批/回答", tone: "warn" },
+  awaiting_recovery: { label: "429 等待恢复/切号", tone: "warn" },
   waiting_gate: { label: "等你确认", tone: "warn" },
   completed: { label: "已完成", tone: "ok" },
   failed: { label: "有错误", tone: "danger" },
@@ -891,6 +892,8 @@ function buildRelayStatusSnapshot(run, nowMs = Date.now()) {
     );
   } else if (status === "awaiting_interaction") {
     summary = truncateText(`第 ${idx + 1}/${stages.length} 棒「${stageName}」正在等待审批或回复`, 200);
+  } else if (stageStatus === "awaiting_recovery") {
+    summary = truncateText(`第 ${idx + 1}/${stages.length} 棒「${stageName}」遇到 429 限流，等待额度恢复或切号续跑`, 200);
   } else {
     summary = truncateText(`正在执行第 ${idx + 1}/${stages.length} 棒「${stageName}」`, 200);
   }
@@ -1618,6 +1621,52 @@ function createStageTracker({ ctx, isDisposed, fetchSessionView, fetchSessionPro
       if (shouldPublish || waiting !== wasWaiting || outcome.terminal) notify("runner");
       return outcome;
     }
+    function isRateLimitOutcome(outcome) {
+      if (!outcome?.hasError) return false;
+      const text = String(outcome.errorMessage || "");
+      return /\b429\b|rate[_\s-]*limit|too many requests|quota|额度|限流/i.test(text);
+    }
+    async function waitForRecoveryResume(failedTurnId) {
+      const recovery = await ctx.core.request("recovery.get", {}).catch(() => null);
+      if (stopped() || !recovery || typeof recovery !== "object") return null;
+      const entries = Array.isArray(recovery.entries) ? recovery.entries : [];
+      const rateLimited = Array.isArray(recovery.rateLimitedSessions) ? recovery.rateLimitedSessions : [];
+      const sessionWatched = entries.some((entry) => {
+        const eid = String(entry?.id || "");
+        return (eid === sessionId || eid === `session:${sessionId}`) && String(entry?.status || "").toUpperCase() !== "CANCELLED";
+      }) || rateLimited.some((item) => String(item?.sessionId || item?.session_id || item?.id || "") === sessionId);
+      if (!recovery.enabled && !sessionWatched) return null;
+      stage.status = "awaiting_recovery";
+      appendRunLog2(run, "warn", "遇到 429 限流，等待额度恢复或切号续跑…", index);
+      notify("runner");
+      const remainingBudget = Math.max(0, MAX_STAGE_DURATION_MS - (Date.now() - started));
+      if (remainingBudget <= 0) return null;
+      return await new Promise((resolve) => {
+        let settled = false;
+        let timer = null;
+        let recSub = null;
+        const race = controller.createWaitRace();
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (recSub) controller.releaseSubscription(recSub);
+          race.cleanup();
+          resolve(value);
+        };
+        recSub = safeSubscribe(ctx, "recovery", (event) => {
+          if (stopped() || !event || typeof event !== "object") return;
+          if (event.type !== "recovery.resumed") return;
+          const sid = String(event.sessionId || event.session_id || event.payload?.sessionId || event.payload?.session_id || "").trim();
+          if (sid !== sessionId) return;
+          const resumedTurnId = String(event.turnId || event.turn_id || event.payload?.turnId || event.payload?.turn_id || "").trim();
+          finish({ resumed: true, turnId: resumedTurnId, previousTurnId: failedTurnId });
+        });
+        controller.trackSubscription(recSub);
+        timer = setTimeout(() => finish(null), remainingBudget);
+        void race.promise.then(() => finish(null));
+      });
+    }
     const subscription = safeSubscribe(ctx, `session:${sessionId}`, (event) => {
       if (stopped() || !event || typeof event !== "object") return;
       const type = String(event.type || "");
@@ -1651,7 +1700,31 @@ function createStageTracker({ ctx, isDisposed, fetchSessionView, fetchSessionPro
         if (viewIsUsable(view)) {
           const outcome = publish(view);
           const waiting = hasPendingInteractions(null, view);
-          if (outcome.verifiedNewTurn && outcome.terminal && (!waiting || baseline.trackedTurnId === outcome.latestTurnId)) return outcome;
+          if (outcome.verifiedNewTurn && outcome.terminal && (!waiting || baseline.trackedTurnId === outcome.latestTurnId)) {
+            if (isRateLimitOutcome(outcome)) {
+              const resumed = await waitForRecoveryResume(outcome.latestTurnId);
+              if (stopped()) break;
+              if (resumed?.resumed) {
+                if (resumed.turnId) {
+                  baseline.trackedTurnId = resumed.turnId;
+                  stage.trackedTurnId = resumed.turnId;
+                  knownTurn = resumed.turnId;
+                } else {
+                  if (outcome.latestTurnId) baseline.seenTurnIds?.add?.(outcome.latestTurnId);
+                  baseline.trackedTurnId = "";
+                  knownTurn = "";
+                }
+                signal.error = "";
+                signal.errorTurnId = "";
+                idleSince = null;
+                stage.status = "running";
+                appendRunLog2(run, "info", "已收到 429 恢复续跑事件，继续跟踪当前阶段。", index);
+                notify("runner");
+                continue;
+              }
+            }
+            return outcome;
+          }
           if (!waiting && promptsReadUsable(prompts) && !isSessionBusy(view, prompts)) {
             idleSince ??= Date.now();
             if (Date.now() - idleSince >= 8e3) {
@@ -2446,7 +2519,7 @@ function evaluateGateDecision(gate, prevOutcome, pauseRequested = false, unverif
 }
 
 // plugins/relay-src/src/state/resume.js
-var ACTIVE_STAGE = /* @__PURE__ */ new Set(["dispatching", "running", "awaiting_interaction", "delivery_unverified"]);
+var ACTIVE_STAGE = /* @__PURE__ */ new Set(["dispatching", "running", "awaiting_interaction", "awaiting_recovery", "delivery_unverified"]);
 var TERMINAL_RUN = /* @__PURE__ */ new Set(["completed", "failed", "stopped", "skipped"]);
 function interruptUnfinishedRun(run) {
   if (!run || TERMINAL_RUN.has(run.status) || run.status === "interrupted") return null;
@@ -2716,7 +2789,7 @@ function createRunEngine({ state, notify, createRunController, persistRun, dispa
       if (state.disposed) return;
       if (controller.aborted) {
         for (const stage of run.stages) {
-          if (["pending", "running", "dispatching", "awaiting_interaction", "waiting_gate", "delivery_unverified", "interrupted"].includes(stage.status)) stage.status = "stopped";
+          if (["pending", "running", "dispatching", "awaiting_interaction", "awaiting_recovery", "waiting_gate", "delivery_unverified", "interrupted"].includes(stage.status)) stage.status = "stopped";
         }
       }
       run.status = controller.aborted ? "stopped" : run.stages.some((stage) => stage.status === "failed") ? "failed" : "completed";
@@ -4039,7 +4112,7 @@ function createTimelineView({ state, openTargetSession }) {
         onClick: () => void openTargetSession(stage.sessionId)
       }, [makeSvg(doc, EXTERNAL_ICON, 12), "打开原对话"]) : null;
       if (index > 0) parts.push(el(doc, "li", { class: "rl-timeline-transfer", "aria-hidden": "true", text: "交接包 ↓" }));
-      const reason = active && run.status === "waiting_gate" ? run.gateMessage : stage.status === "awaiting_interaction" ? "请在原对话中处理审批或回答。" : stage.errorMessage;
+      const reason = active && run.status === "waiting_gate" ? run.gateMessage : stage.status === "awaiting_interaction" ? "请在原对话中处理审批或回答。" : stage.status === "awaiting_recovery" ? "遇到 429 限流，正在等待自动恢复或切号续跑。" : stage.errorMessage;
       const details = [
         el(doc, "div", { class: "rl-step-head" }, [
           el(doc, "div", { class: "rl-step-left" }, [

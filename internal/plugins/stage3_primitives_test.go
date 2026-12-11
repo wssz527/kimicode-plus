@@ -133,7 +133,8 @@ func TestStage3AuthorizedActionsReachCore(t *testing.T) {
 		{"automation.get", `{}`},
 		{"automation.set", `{"idleKeepAlive":{"enabled":true}}`},
 		{"keepalive.session.get", `{"id":"s1"}`},
-		{"keepalive.session.set", `{"id":"s1"}`},
+		{"keepalive.session.set", `{"id":"s1","mode":"count","targetCount":2}`},
+		{"sessions.compact", `{"id":"s1"}`},
 		{"providers.modelSuggestion", `{"providerId":"p","model":"p/m"}`},
 		{"providers.updateModel", `{"providerId":"p"}`},
 		{"providers.updateModels", `{"providerId":"p","models":[{"model":"p/m"}]}`},
@@ -163,7 +164,8 @@ func TestStage3UnauthorizedActionsDenied(t *testing.T) {
 		{"accounts.rename", `{"id":"a"}`},
 		{"accounts.delete", `{"id":"a","confirm":true}`},
 		{"automation.set", `{}`},
-		{"keepalive.session.set", `{"id":"s1"}`},
+		{"keepalive.session.set", `{"id":"s1","mode":"count","targetCount":2}`},
+		{"sessions.compact", `{"id":"s1"}`},
 		{"providers.updateModel", `{"providerId":"p"}`},
 		{"providers.updateModels", `{"providerId":"p","models":[{"model":"p/m"}]}`},
 		{"accounts.resetVault", `{}`},
@@ -349,5 +351,27 @@ func TestPluginAutomationSetRejectsDisallowedSectionsAndRecoveryEntries(t *testi
 	}
 	if _, reached := fixture.core.recorded("automation.set"); !reached {
 		t.Fatal("valid automation.set payload must reach the core")
+	}
+}
+
+func TestStage3SessionsCompactRequiresAutomationManage(t *testing.T) {
+	denied := newStage3Fixture(t, stage3Manifest, []string{"metrics:read", "config:read", "models:read"})
+	if _, err := denied.run(t, "sessions.compact", `{"id":"s1"}`); err == nil {
+		t.Fatal("sessions.compact must be denied without automation:manage")
+	} else if api, ok := err.(*Error); !ok || api.Status != http.StatusForbidden || api.Code != "PLUGIN_CAPABILITY_DENIED" {
+		t.Fatalf("sessions.compact denial = %v, want 403 PLUGIN_CAPABILITY_DENIED", err)
+	}
+
+	allowed := newStage3Fixture(t, stage3Manifest, stage3AllCaps())
+	if _, err := allowed.run(t, "sessions.compact", `{"id":"s1","expectedContextRevision":"rev-1","expectedBindingEpoch":2}`); err != nil {
+		t.Fatalf("sessions.compact with automation:manage failed: %v", err)
+	}
+	body, ok := allowed.core.recorded("sessions.compact")
+	if !ok {
+		t.Fatal("sessions.compact did not reach the core")
+	}
+	var got map[string]any
+	if err := json.Unmarshal(body, &got); err != nil || got["id"] != "s1" || got["expectedContextRevision"] != "rev-1" || got["expectedBindingEpoch"] != float64(2) {
+		t.Fatalf("sessions.compact forwarded unexpected payload: %s (%v)", body, err)
 	}
 }

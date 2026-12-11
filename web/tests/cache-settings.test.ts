@@ -5,30 +5,55 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { FakeDocument, FakeElement, type FakeEvent } from "./helpers/fake-dom.js";
 const {
   CACHE_NOT_REPORTED,
+  RECEIPT_STATE,
+  anchorSourceLabel,
   hitRateLabel,
   idleLabel,
+  receiptUsage,
   speedLabel,
+  stopReasonLabel,
+  summarizePill,
   tokenLabel,
+  walletStatusLabel,
 } = await import(new URL("../../../../plugins/cache-guard-src/src/model/formatters.js", import.meta.url).href) as {
   CACHE_NOT_REPORTED: string;
+  RECEIPT_STATE: Record<string, { label: string }>;
+  anchorSourceLabel(source: string): string;
   hitRateLabel(value: { hitRate: number | null; reported?: string } | null | undefined): string;
   idleLabel(value: number | null | undefined): string;
+  receiptUsage(receipt: Record<string, unknown>): string;
   speedLabel(value: { tokensPerSecond?: number } | null | undefined): string;
+  stopReasonLabel(reason: string): string;
+  summarizePill(sessionId: string, view: Record<string, unknown> | undefined, loading: boolean): { text: string; tone: string; title: string };
   tokenLabel(value: number | null | undefined): string;
+  walletStatusLabel(status: string, allowWallet?: boolean): string;
 };
 const {
   DEFAULT_POLICY,
   parseIntInRange,
   normalizePolicy,
+  matchesKeepAliveLeaseView,
+  matchesPendingKeepAliveConfirm,
 } = await import(new URL("../../../../plugins/cache-guard-src/src/model/policy.js", import.meta.url).href) as {
   DEFAULT_POLICY: Policy;
   parseIntInRange(text: string, min: number, max: number): number | null;
   normalizePolicy(raw: unknown, base?: Policy): Policy;
+  matchesKeepAliveLeaseView(liveView: Record<string, unknown>, rpcView: Record<string, unknown>, payload?: Record<string, unknown>): boolean;
+  matchesPendingKeepAliveConfirm(request: Record<string, unknown>, view: Record<string, unknown>): boolean;
 };
 
 interface Policy {
   keepAlive: { enabled: boolean; minutes: number };
-  idleKeepAlive: { enabled: boolean; defaultCount: number; minQuotaPercent: number };
+  idleKeepAlive: {
+    enabled: boolean;
+    defaultCount: number;
+    minQuotaPercent: number;
+    autoMinContextTokens: number;
+    autoMaxCount: number;
+    autoMaxDurationMinutes: number;
+    autoMaxSessions: number;
+    autoAllowWallet: boolean;
+  };
   compaction: { enabled: boolean; idleMinutes: number; contextThreshold: number };
   recovery: { enabled: boolean; intervalSeconds: number; entries: Array<{ id: string }> };
 }
@@ -86,14 +111,39 @@ test("normalizing a partial policy keeps fields the server owns", () => {
   assert.equal(normalizePolicy({ compaction: { contextThreshold: 80 } }, base).compaction.idleMinutes, 25);
 });
 
-test("keepalive policy defaults stay off", () => {
+test("keepalive policy defaults stay off and enforce Step 4 bounded auto-keepalive defaults", () => {
   assert.equal(DEFAULT_POLICY.keepAlive.enabled, false);
   assert.equal(DEFAULT_POLICY.idleKeepAlive.enabled, false);
   assert.equal(DEFAULT_POLICY.idleKeepAlive.defaultCount, 2);
+  assert.equal(DEFAULT_POLICY.idleKeepAlive.autoMinContextTokens, 80_000);
+  assert.equal(DEFAULT_POLICY.idleKeepAlive.autoMaxCount, 2);
+  assert.equal(DEFAULT_POLICY.idleKeepAlive.autoMaxDurationMinutes, 60);
+  assert.equal(DEFAULT_POLICY.idleKeepAlive.autoMaxSessions, 1);
+  assert.equal(DEFAULT_POLICY.idleKeepAlive.autoAllowWallet, false);
   assert.equal(DEFAULT_POLICY.compaction.enabled, false);
   assert.equal(DEFAULT_POLICY.recovery.enabled, false);
-  const merged = normalizePolicy({ idleKeepAlive: { enabled: true, defaultCount: 3, providerTTL: { subscriptionMinutes: 40 } } });
-  assert.deepEqual(merged.idleKeepAlive, { enabled: true, defaultCount: 3, minQuotaPercent: 10 });
+  const merged = normalizePolicy({
+    idleKeepAlive: {
+      enabled: true,
+      defaultCount: 3,
+      autoMinContextTokens: 10_000,
+      autoMaxCount: 9,
+      autoMaxDurationMinutes: 240,
+      autoMaxSessions: 8,
+      autoAllowWallet: true,
+      providerTTL: { subscriptionMinutes: 40 },
+    },
+  });
+  assert.deepEqual(merged.idleKeepAlive, {
+    enabled: true,
+    defaultCount: 3,
+    minQuotaPercent: 10,
+    autoMinContextTokens: 80_000,
+    autoMaxCount: 2,
+    autoMaxDurationMinutes: 60,
+    autoMaxSessions: 2,
+    autoAllowWallet: false,
+  });
 });
 
 // ---------------------------------------------------- 仪表盘策略写入行为
@@ -279,7 +329,16 @@ test("a queued policy write is not dropped and lands on the policy the first wri
   await until(() => h.requests("automation.set").length === 2, "the queued switch to be sent");
   assert.deepEqual(h.requests("automation.set")[1]?.params, { idleKeepAlive: { enabled: true } });
   await until(() => input.value === "9" && !input.readOnly && !toggle.disabled && toggle.getAttribute("aria-checked") === "true", "both edits to settle");
-  assert.deepEqual(h.currentPolicy().idleKeepAlive as Data, { enabled: true, defaultCount: 9, minQuotaPercent: 10 }, "the core merged both edits");
+  assert.deepEqual(h.currentPolicy().idleKeepAlive as Data, {
+    enabled: true,
+    defaultCount: 9,
+    minQuotaPercent: 10,
+    autoMinContextTokens: 80_000,
+    autoMaxCount: 2,
+    autoMaxDurationMinutes: 60,
+    autoMaxSessions: 1,
+    autoAllowWallet: false,
+  }, "the core merged both edits");
 });
 
 test("a background policy event does not clobber an edit in flight", async t => {
@@ -302,20 +361,131 @@ test("a background policy event does not clobber an edit in flight", async t => 
   assert.equal(h.requests("automation.set").length, 0, "a cancelled edit never writes");
 });
 
-test("keepalive surfaces display interval, budget, and stop details without a fake countdown", async () => {
+test("keepalive surfaces display lease identity, anchor source, coverage, and exact stop details without 400K/cost-safe/prefill claims", async () => {
   assert.match(popoverSource, /view\.policy\?\.intervalMinutes/);
   assert.match(popoverSource, /view\.estimatedTokens/);
-  assert.match(popoverSource, /view\.spentTokens.*view\.budgetTokens/);
+  assert.match(popoverSource, /view\.leaseId/);
+  assert.match(popoverSource, /view\.untilAt/);
+  assert.match(popoverSource, /view\.anchorSource/);
+  assert.match(popoverSource, /view\.lastCoverage/);
+  assert.match(popoverSource, /view\.lastOutputTokens/);
+  assert.match(popoverSource, /view\.walletStatus/);
+  assert.match(popoverSource, /view\.stoppedReason/);
   assert.match(popoverSource, /view\.stoppedDetail/);
-  assert.doesNotMatch(popoverSource, /untilAt|截止时刻/);
+  assert.match(popoverSource, /sessions\.compact|actions\.compact/);
+  assert.doesNotMatch(popoverSource, /cost-safe|精确\s*Prefill|策略尚未生效/);
   assert.match(dashboardSource, /event\?\.type === "keepalive\.alert"/);
-  const { RECEIPT_STATE } = await import(new URL("../../../../plugins/cache-guard-src/src/model/formatters.js", import.meta.url).href) as {
-    RECEIPT_STATE: Record<string, { label: string }>;
-  };
   assert.equal(RECEIPT_STATE.sent?.label, "已发送");
   assert.equal(RECEIPT_STATE.hit?.label, "命中");
   assert.equal(RECEIPT_STATE.miss?.label, "未命中");
-  assert.doesNotMatch(dashboardViewSource, /providerTTL|80 分钟|已抑制官方通知/);
+  assert.equal(RECEIPT_STATE.unconfirmed?.label, "未确认");
+  assert.doesNotMatch(dashboardViewSource, /providerTTL|80 分钟|已抑制官方通知|连续两次未命中|才会撤回|按各模型的缓存有效期调整保活间隔/);
+  assert.match(dashboardViewSource, /可选受限自动保活|默认关闭/);
+  assert.match(dashboardViewSource, /不再以 400K 累计用量拦截/);
+
+  for (const reason of [
+    "coverage_low", "tool_call", "output_exceeded", "unconfirmed", "probe_429",
+    "quota_low", "wallet_unauthorized", "user_message", "account_switched", "expired",
+  ]) {
+    assert.ok(stopReasonLabel(reason).length > 0, `missing stop reason label for ${reason}`);
+  }
+  assert.equal(anchorSourceLabel("client_submit"), "客户端提交时刻");
+  assert.equal(anchorSourceLabel("derived_step_end"), "步骤完成反推（估算）");
+  assert.doesNotMatch(anchorSourceLabel("derived_step_end"), /精确|Prefill/);
+  assert.equal(walletStatusLabel("enabled", false), "已开启（默认不自动动用）");
+  assert.equal(walletStatusLabel("enabled", true), "已开启（本租约已授权）");
+
+  const pill = summarizePill("s1", {
+    mode: "count",
+    targetCount: 4,
+    globalEnabled: false,
+    effectiveEnabled: true,
+    effectiveLimit: 4,
+    usedCount: 1,
+    state: "keeping_alive",
+    statusLabel: "保活中",
+    statusTone: "ok",
+    leaseId: "lease_abc123",
+    untilAt: "2026-12-10T16:00:00Z",
+    anchorSource: "client_submit",
+    lastCoverage: 0.78,
+  }, false);
+  assert.equal(pill.text, "保活 1/4");
+  assert.doesNotMatch(pill.text, /未开总开关/);
+  assert.match(pill.title, /lease_abc123/);
+  assert.match(pill.title, /78\.0%/);
+});
+
+test("lease dedup helpers reject stale live events with same mode and count but different lease identity or params", () => {
+  const payload = { mode: "count", targetCount: 2, durationMinutes: 120, allowWallet: false };
+  const rpcView = { mode: "count", targetCount: 2, leaseId: "lease_new", untilAt: "2026-12-10T16:00:00Z", allowWallet: false };
+  assert.equal(
+    matchesKeepAliveLeaseView({ mode: "count", targetCount: 2, leaseId: "lease_old", untilAt: "2026-12-10T14:00:00Z", allowWallet: false }, rpcView, payload),
+    false,
+  );
+  assert.equal(
+    matchesKeepAliveLeaseView({ mode: "count", targetCount: 2, leaseId: "lease_new", untilAt: "2026-12-10T15:00:00Z", allowWallet: false }, rpcView, payload),
+    false,
+  );
+  assert.equal(
+    matchesKeepAliveLeaseView({ mode: "count", targetCount: 2, leaseId: "lease_new", untilAt: "2026-12-10T16:00:00Z", allowWallet: true }, rpcView, payload),
+    false,
+  );
+  assert.equal(
+    matchesKeepAliveLeaseView({ mode: "count", targetCount: 2, leaseId: "lease_new", untilAt: "2026-12-10T16:00:00Z", allowWallet: false, usedCount: 1 }, rpcView, payload),
+    true,
+  );
+
+  const req = { mode: "count", targetCount: 2, durationMinutes: 120, allowWallet: false, previousLeaseId: "lease_old", previousUntilAt: "2026-12-10T14:00:00Z" };
+  assert.equal(matchesPendingKeepAliveConfirm(req, { mode: "count", targetCount: 2, leaseId: "lease_old", untilAt: "2026-12-10T14:00:00Z" }), false);
+  assert.equal(matchesPendingKeepAliveConfirm(req, { mode: "count", targetCount: 2, leaseId: "lease_new", untilAt: "2026-12-10T16:00:00Z" }), true);
+});
+
+test("structured automation_intents receipts format coverage, output tokens, anchor source, and anomaly status", async t => {
+  const formatted = receiptUsage({
+    kind: "idle_keepalive",
+    state: "miss",
+    leaseId: "lease_1234567890",
+    origin: "keepalive_probe",
+    anchorSource: "derived_step_end",
+    anomaly: true,
+    anomalyReason: "coverage_low",
+    usage: { coverage: 0.325, output: 412, lateReconciled: true },
+  });
+  assert.match(formatted, /覆盖率 32\.5%/);
+  assert.match(formatted, /输出 412 Token/);
+  assert.match(formatted, /锚点 步骤完成反推（估算）/);
+  assert.match(formatted, /租约 lease_12345678/);
+  assert.match(formatted, /延迟对账/);
+  assert.match(formatted, /异常：缓存覆盖率低于 50%/);
+
+  const h = dashboardHarness(t, { handle(action) {
+    if (action === "cache.receipts") {
+      return [{
+        kind: "idle_keepalive",
+        state: "miss",
+        sessionId: "s-receipt",
+        sessionTitle: "长上下文会话",
+        note: "探针未达标",
+        turnId: "turn_9988",
+        leaseId: "lease_123456",
+        origin: "keepalive_probe",
+        anomaly: true,
+        anomalyReason: "output_exceeded",
+        usage: { coverage: 0.85, output: 640 },
+        at: "2026-12-10T14:00:00Z",
+      }];
+    }
+    return undefined;
+  } });
+  const dashboard = await h.dashboard();
+  await until(() => (dashboard.textContent + dashboard.querySelectorAll(".ekdp-cg-receipt-note").map(n => n.textContent).join(" ")).includes("探针未达标"));
+  const noteEl = one(dashboard, ".ekdp-cg-receipt-note");
+  assert.equal(noteEl.classList.contains("is-anomaly"), true);
+  assert.match(noteEl.textContent, /覆盖率 85\.0%/);
+  assert.match(noteEl.textContent, /输出 640 Token/);
+  assert.match(noteEl.textContent, /Turn turn_9988/);
+  assert.match(noteEl.textContent, /探针输出超出保活预算/);
 });
 
 test("the model retention dropdown resets to all models when the selected model disappears", () => {
@@ -331,4 +501,49 @@ test("the sparkline scales against one peak and marks empty buckets", () => {
   assert.match(dashboardViewSource, /const empty = total <= 0/);
   assert.match(dashboardViewSource, /ekdp-cg-spark-bar\$\{empty \? " is-empty" : ""\}/);
   assert.match(dashboardViewSource, /：无记录/);
+});
+
+test("Step 4 bounded auto-keepalive controls enforce bounds and exclude wallet authorization", async t => {
+  const h = dashboardHarness(t);
+  const dashboard = await h.dashboard();
+  const minCtxInput = one(dashboard, 'input[aria-label="自动保活上下文门槛"]');
+  const maxCountInput = one(dashboard, 'input[aria-label="自动保活单轮次数上限"]');
+  const maxDurInput = one(dashboard, 'input[aria-label="自动保活最长时长"]');
+  const maxSessInput = one(dashboard, 'input[aria-label="同时自动保活会话数上限"]');
+  await until(() => !minCtxInput.disabled && minCtxInput.value === "80000", "Step 4 controls loaded");
+
+  assert.equal(maxCountInput.value, "2");
+  assert.equal(maxDurInput.value, "60");
+  assert.equal(maxSessInput.value, "1");
+  assert.match(dashboardViewSource, /autoAllowWallet 始终关闭/);
+  assert.match(dashboardViewSource, /已禁止自动动用/);
+
+  // Out-of-bounds values must be rejected locally without sending automation.set.
+  minCtxInput.focus();
+  minCtxInput.value = "50000";
+  minCtxInput.blur();
+  maxCountInput.focus();
+  maxCountInput.value = "5";
+  maxCountInput.blur();
+  maxDurInput.focus();
+  maxDurInput.value = "120";
+  maxDurInput.blur();
+  maxSessInput.focus();
+  maxSessInput.value = "3";
+  maxSessInput.blur();
+  await sleep(30);
+  assert.equal(h.requests("automation.set").length, 0, "out-of-bounds Step 4 controls must not commit");
+
+  // Valid bounded edits commit cleanly.
+  minCtxInput.focus();
+  minCtxInput.value = "120000";
+  minCtxInput.blur();
+  await until(() => h.requests("automation.set").length === 1);
+  assert.deepEqual(h.requests("automation.set")[0]?.params, { idleKeepAlive: { autoMinContextTokens: 120_000 } });
+
+  maxSessInput.focus();
+  maxSessInput.value = "2";
+  maxSessInput.blur();
+  await until(() => h.requests("automation.set").length === 2);
+  assert.deepEqual(h.requests("automation.set")[1]?.params, { idleKeepAlive: { autoMaxSessions: 2 } });
 });

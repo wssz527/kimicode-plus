@@ -27,6 +27,8 @@ export function relayEntries(snapshot) {
   for (const entry of Array.isArray(snapshot?.entries) ? snapshot.entries : []) {
     const id = String(entry?.id || "");
     if (!entry || entry.kind === "planner" || id.startsWith("planner:")) continue;
+    const attr = entry.attribution;
+    if (attr && (attr.failureClass === "keepalive_probe" || (attr.providerType && attr.providerType !== "subscription"))) continue;
     const sessionId = String(entry.sessionId || (id.startsWith("session:") ? id.slice(8) : id)).trim();
     if (!sessionId) continue;
     const status = String(entry.status || "").toUpperCase();
@@ -34,7 +36,7 @@ export function relayEntries(snapshot) {
     const limitNote = /^(已监听|尚未触发|未触发)/.test(note) ? "" : note;
     const reason = [entry.kind, entry.reason, limitNote, entry.code, entry.statusCode].join(" ");
     const isLimit = /\b429\b|rate[ _-]?limit|quota|限流|额度/i.test(reason);
-    const turnId = String(entry.turnId || "").trim();
+    const turnId = String(entry.turnId || attr?.failedTurnId || "").trim();
     const contextRevision = String(entry.contextRevision || "").trim();
     const detectedAt = String(entry.detectedAt || entry.entryKey || "").trim();
     const eventId = turnId || contextRevision || detectedAt;
@@ -53,9 +55,11 @@ export function relayEntries(snapshot) {
   }
 
   for (const hit of Array.isArray(snapshot?.rateLimitedSessions) ? snapshot.rateLimitedSessions : []) {
+    const attr = hit?.attribution;
+    if (attr && (attr.failureClass === "keepalive_probe" || (attr.providerType && attr.providerType !== "subscription"))) continue;
     const sessionId = String(hit?.sessionId || "").trim();
     if (!sessionId) continue;
-    const turnId = String(hit.turnId || "").trim();
+    const turnId = String(hit.turnId || attr?.failedTurnId || "").trim();
     const contextRevision = String(hit.contextRevision || "").trim();
     const detectedAt = String(hit.detectedAt || "").trim();
     const eventId = turnId || contextRevision || detectedAt;
@@ -85,7 +89,9 @@ export function relayAccountName(account) {
 
 export function relayCurrentAccount(state) {
   const current = state?.accounts?.find((account) => account.current || account.id === state.currentAccountId);
-  const identity = state?.currentProfile?.userId || current?.userId || current?.id || state?.currentAccountId;
-  return identity ? { identity, name: relayAccountName(current || state.currentProfile) } : null;
+  const userId = state?.currentProfile?.userId || current?.userId || "";
+  const workspaceId = state?.currentProfile?.workspaceId || current?.workspaceId || "";
+  const identity = userId || current?.id || state?.currentAccountId;
+  return identity ? { identity, userId, workspaceId, name: relayAccountName(current || state.currentProfile) } : null;
 }
 

@@ -2485,3 +2485,78 @@ func TestStage4ReviewNotifierAtomicDedupeAcrossConcurrentAndReload(t *testing.T)
 		t.Fatalf("replay triggered extra outbound send: %d", hits.Load())
 	}
 }
+
+func TestPassGuardPreservesBindingAndTurnGuards(t *testing.T) {
+	manager, _ := testManager(t, func() bool { return false })
+	core := &fakeCoreAction{responses: map[string]any{
+		"session.reply": map[string]any{"ok": true},
+	}}
+	manager.UseCore(core)
+	token := enableWithCore(t, manager, "kimicode-plus.passguards", []string{CapSessionsApprove, CapStorage})
+
+	root := t.TempDir()
+	activeGuard, _ := json.Marshal(map[string]any{
+		"passId": "pass-guard-1", "status": "active", "revoked": false,
+		"expiresAt": "2099-01-01T00:00:00Z", "allowedRoot": root,
+	})
+	scope := pluginStorageScope(SourceLocal, "kimicode-plus.passguards")
+	if err := storageSet(context.Background(), manager.db, scope, "pass.guardState", activeGuard, manager.now()); err != nil {
+		t.Fatal(err)
+	}
+
+	code, resp := callPlugin(t, manager, token, "sessions.approve", map[string]any{
+		"id":                        "s1",
+		"interactionId":             "i1",
+		"decision":                  "approved",
+		"value":                     map[string]any{"decision": "approved"},
+		"passExpiresAt":             float64(1893456000000),
+		"bindingEpoch":              float64(9),
+		"expectedBindingEpoch":      float64(9),
+		"turnId":                    "turn-42",
+		"expectedTurnId":            "turn-42",
+		"model":                     "kimi-code/k2",
+		"expectedModel":             "kimi-code/k2",
+		"expectedSourceUserId":      "user-1",
+		"expectedUserId":            "user-1",
+		"expectedSourceWorkspaceId": "",
+		"expectedWorkspaceId":       "ws-1",
+		"smuggledField":             "drop-me",
+		"passGuard":                 map[string]any{"passId": "pass-guard-1", "storageKey": "pass.guardState"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("sessions.approve with passGuard + binding guards => %d %#v", code, resp)
+	}
+	if len(core.calls) != 1 || core.calls[0] != "session.reply" {
+		t.Fatalf("forwarded calls = %#v, want [session.reply]", core.calls)
+	}
+	var forwarded map[string]any
+	if err := json.Unmarshal(core.payloads[0], &forwarded); err != nil {
+		t.Fatalf("decode forwarded payload: %v (%s)", err, core.payloads[0])
+	}
+	if _, hasGuard := forwarded["passGuard"]; hasGuard {
+		t.Fatalf("passGuard leaked to core: %s", core.payloads[0])
+	}
+	if _, hasSmuggled := forwarded["smuggledField"]; hasSmuggled {
+		t.Fatalf("smuggledField leaked to core: %s", core.payloads[0])
+	}
+	for k, want := range map[string]any{
+		"bindingEpoch":         float64(9),
+		"expectedBindingEpoch": float64(9),
+		"turnId":               "turn-42",
+		"expectedTurnId":       "turn-42",
+		"model":                "kimi-code/k2",
+		"expectedModel":        "kimi-code/k2",
+		"expectedSourceUserId": "user-1",
+		"expectedUserId":       "user-1",
+		"expectedWorkspaceId":  "ws-1",
+		"decision":             "approved",
+		"expiresAt":            float64(1893456000000),
+	} {
+		if forwarded[k] != want {
+			t.Fatalf("forwarded[%q] = %#v, want %#v (raw=%s)", k, forwarded[k], want, core.payloads[0])
+		}
+	}
+	if ws, ok := forwarded["expectedSourceWorkspaceId"]; !ok || ws != "" {
+		t.Fatalf("expectedSourceWorkspaceId empty string lost in passGuard forward: present=%v val=%#v (raw=%s)", ok, ws, core.payloads[0])
+	}
+}

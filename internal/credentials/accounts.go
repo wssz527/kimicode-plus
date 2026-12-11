@@ -9,6 +9,7 @@ import (
 
 const KimiAccountValueLimit = 64 << 10
 const KimiAccountRefPrefix = "kimi-code-account/"
+const KimiAccountRefMaxLen = 200
 
 // KimiAccountVault stores encrypted Kimi Code subscription credential payloads
 // under the shared Vault key in a dedicated table so plugin credential queries
@@ -25,7 +26,49 @@ func (a *KimiAccountVault) Unlocked() bool {
 }
 
 func validKimiAccountRef(ref string) bool {
-	return strings.HasPrefix(ref, KimiAccountRefPrefix) && len(ref) > len(KimiAccountRefPrefix) && refPattern.MatchString(ref)
+	if len(ref) > KimiAccountRefMaxLen || !strings.HasPrefix(ref, KimiAccountRefPrefix) || len(ref) <= len(KimiAccountRefPrefix) {
+		return false
+	}
+	if strings.Contains(ref, "..") {
+		return false
+	}
+	return refPattern.MatchString(ref)
+}
+
+// ValidKimiAccountRef reports whether ref is a well-formed Kimi Code account
+// vault reference (legacy unversioned or versioned immutable ref).
+func ValidKimiAccountRef(ref string) bool {
+	return validKimiAccountRef(ref)
+}
+
+// KimiAccountRefForVersion builds a vault reference for an account ID and
+// optional credential version. Empty credentialVersion produces the legacy
+// unversioned ref; non-empty credentialVersion produces an immutable versioned
+// ref suitable for write-before-CAS updates.
+func KimiAccountRefForVersion(id, credentialVersion string) (string, error) {
+	trimmedID := strings.TrimSpace(id)
+	if trimmedID == "" || trimmedID != id || strings.ContainsAny(trimmedID, `/\`) || strings.Contains(trimmedID, "..") {
+		return "", errors.New("invalid kimi account id")
+	}
+	trimmedVer := strings.TrimSpace(credentialVersion)
+	if trimmedVer == "" {
+		if credentialVersion != "" {
+			return "", errors.New("invalid kimi account credential version")
+		}
+		ref := KimiAccountRefPrefix + trimmedID
+		if !validKimiAccountRef(ref) {
+			return "", errors.New("invalid kimi account credential ref")
+		}
+		return ref, nil
+	}
+	if trimmedVer != credentialVersion || strings.ContainsAny(trimmedVer, `/\`) || strings.Contains(trimmedVer, "..") {
+		return "", errors.New("invalid kimi account credential version")
+	}
+	ref := KimiAccountRefPrefix + trimmedID + "/" + trimmedVer
+	if !validKimiAccountRef(ref) {
+		return "", errors.New("invalid kimi account credential ref")
+	}
+	return ref, nil
 }
 
 func (a *KimiAccountVault) Exists(ctx context.Context, ref string) (bool, error) {

@@ -48,7 +48,7 @@ export async function runWithConcurrency(items, limit, worker) {
   return results;
 }
 
-export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, readHudSnapshot, setSessions, viewCache, tasksCache, activityById, runningSinceMap,
+export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, readHudSnapshot, setSessions, refreshAuxiliaryStatus, viewCache, tasksCache, activityById, runningSinceMap,
   updateSessionClassification, maybeAutoShowHud, notifyRender, setNotice }) {
   function shouldInspectSession(session, nowMs) {
     if (session.phase && session.phase !== "idle") return true;
@@ -111,6 +111,7 @@ export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, rea
     }
 
     setSessions(rawSessions);
+    refreshAuxiliaryStatus?.();
     const nowMs = Date.now();
     const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
     const liveIds = new Set(normalized.map(s => s.id));

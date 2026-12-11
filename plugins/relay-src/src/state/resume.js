@@ -2,7 +2,7 @@ import { hasDispatchTrace } from "../services/delivery.js";
 import { prepareStagePrompt } from "../model/handoff-package.js";
 import { deepClone } from "../model/text.js";
 
-const ACTIVE_STAGE = new Set(["dispatching", "running", "awaiting_interaction", "delivery_unverified"]);
+const ACTIVE_STAGE = new Set(["dispatching", "running", "awaiting_interaction", "awaiting_recovery", "delivery_unverified"]);
 const TERMINAL_RUN = new Set(["completed", "failed", "stopped", "skipped"]);
 
 export function interruptUnfinishedRun(run) {

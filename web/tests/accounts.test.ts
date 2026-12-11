@@ -15,13 +15,176 @@ const { formatQuotaSummary } = await import(new URL("../../../../plugins/account
   formatQuotaSummary(quota: Record<string, unknown> | null | undefined): string;
 };
 
-test("account quota summaries keep missing and failed values unknown", () => {
+test("account quota summaries keep missing and failed values unknown and surface new-plan / monthly / wallet fields", () => {
   assert.equal(formatQuotaSummary(null), "5小时：未知 · 每周：未知");
   assert.equal(formatQuotaSummary(undefined), "5小时：未知 · 每周：未知");
   assert.match(formatQuotaSummary({ status: "unknown", error: "network_error" }), /5小时：未知 · 每周：未知/);
   assert.equal(formatQuotaSummary({ status: "auth_rejected" }), "令牌已失效，需要重新登录");
   assert.match(formatQuotaSummary({ status: "ok", limit5hUsed: 24.6, limit7dUsed: 71.2 }), /5小时 剩余 75%[\s\S]*每周 剩余 29%/);
   assert.match(formatQuotaSummary({ status: "ok", limit5hUsed: 0, limit7dUsed: undefined }), /5小时 剩余 100%[\s\S]*每周：未知/);
+
+  const newPlanSummary = formatQuotaSummary({
+    status: "ok",
+    limit5hUsed: 20,
+    sevenDayApplicability: "not_applicable",
+    limitMonthTotal: { key: "limit_month_total", status: "known", usedPercent: 30 },
+    limitMonthCode: { key: "limit_month_code", status: "known", usedPercent: 10 },
+    wallet: { present: true, status: "enabled", balanceCents: 1250, currency: "¥" },
+  });
+  assert.match(newPlanSummary, /5小时 剩余 80%/);
+  assert.match(newPlanSummary, /每周：不适用/);
+  assert.match(newPlanSummary, /月总 剩余 70%/);
+  assert.match(newPlanSummary, /月Code 剩余 90%/);
+  assert.match(newPlanSummary, /按量钱包：已开启（余额 ¥12\.50）/);
+});
+
+test("multi-window quota model handles 7d not_applicable, monthly exhaustion fail-closed, expired reset, wallet guard, ranking, and waitTarget", async () => {
+  const {
+    relayQuotaFresh,
+    relayCandidates,
+    computeRelayWaitTarget,
+  } = await import(new URL("../../../../plugins/accounts-src/src/model/quota.js", import.meta.url).href) as {
+    relayQuotaFresh(q: Record<string, unknown>, now: number, opts?: Record<string, unknown>): boolean;
+    relayCandidates(state: Record<string, unknown>, now: number, opts?: Record<string, unknown>): Array<Record<string, unknown>>;
+    computeRelayWaitTarget(state: Record<string, unknown>, now: number, opts?: Record<string, unknown>): Record<string, unknown>;
+  };
+
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const freshAt = "2026-12-10T11:59:30Z";
+  const future5h = "2026-12-10T15:00:00Z";
+  const futureMonth = "2026-12-31T00:00:00Z";
+
+  // New-plan clean account without 7d is NOT rejected.
+  const newPlanQuota = {
+    status: "ok",
+    checkedAt: freshAt,
+    limit5hUsed: 25,
+    limit5hReset: future5h,
+    sevenDayApplicability: "not_applicable",
+    limitMonthTotal: { key: "limit_month_total", status: "known", usedPercent: 40, resetAt: futureMonth },
+    windows: {
+      limit_5h: { key: "limit_5h", status: "known", usedPercent: 25, resetAt: future5h },
+      limit_7d: { key: "limit_7d", status: "not_applicable" },
+      limit_month_total: { key: "limit_month_total", status: "known", usedPercent: 40, resetAt: futureMonth },
+    },
+    wallet: { present: true, status: "disabled" },
+  };
+  assert.equal(relayQuotaFresh(newPlanQuota, now), true);
+
+  // Unknown 7d, unrecognized window != known, expired resetAt, status != ok, and unauthorized/unknown wallet fail closed.
+  assert.equal(relayQuotaFresh({ ...newPlanQuota, status: "unknown" }, now), false);
+  assert.equal(relayQuotaFresh({ ...newPlanQuota, sevenDayApplicability: "unknown" }, now), false);
+  assert.equal(relayQuotaFresh({
+    ...newPlanQuota,
+    windows: { ...newPlanQuota.windows, vendor_burst: { key: "vendor_burst", status: "unknown" } },
+  }, now), false);
+  assert.equal(relayQuotaFresh({
+    ...newPlanQuota,
+    windows: { ...newPlanQuota.windows, limit_5h: { key: "limit_5h", status: "known", usedPercent: 25, resetAt: "2026-12-10T12:00:00Z" } },
+  }, now), false);
+  assert.equal(relayQuotaFresh({ ...newPlanQuota, wallet: { present: true, status: "unknown" } }, now), false);
+  assert.equal(relayQuotaFresh({ ...newPlanQuota, wallet: { present: true, status: "enabled" } }, now), false);
+  assert.equal(relayQuotaFresh({ ...newPlanQuota, wallet: { present: true, status: "enabled" } }, now, { allowWallet: true }), true);
+
+  // Monthly exhausted fails closed in relayCandidates; lexicographic ordering prefers lower priority & pressure bucket.
+  const stateObj = {
+    currentAccountId: "src",
+    accounts: [
+      { id: "src", userId: "u-src", current: true, status: "ready", credentialSaved: true, quota: newPlanQuota },
+      {
+        id: "month-exhausted",
+        userId: "u-m",
+        status: "ready",
+        credentialSaved: true,
+        quota: {
+          ...newPlanQuota,
+          limitMonthTotal: { key: "limit_month_total", status: "known", usedPercent: 100, resetAt: futureMonth },
+          windows: {
+            ...newPlanQuota.windows,
+            limit_month_total: { key: "limit_month_total", status: "known", usedPercent: 100, resetAt: futureMonth },
+          },
+        },
+      },
+      {
+        id: "b-low-pressure",
+        userId: "u-b",
+        priority: 1,
+        status: "ready",
+        credentialSaved: true,
+        quota: newPlanQuota,
+      },
+      {
+        id: "a-high-priority",
+        userId: "u-a",
+        priority: 0,
+        status: "ready",
+        credentialSaved: true,
+        quota: {
+          ...newPlanQuota,
+          limitMonthTotal: { key: "limit_month_total", status: "known", usedPercent: 60, resetAt: futureMonth },
+          windows: {
+            ...newPlanQuota.windows,
+            limit_month_total: { key: "limit_month_total", status: "known", usedPercent: 60, resetAt: futureMonth },
+          },
+        },
+      },
+    ],
+  };
+  const cands = relayCandidates(stateObj, now);
+  assert.deepEqual(cands.map(c => (c.account as { id: string }).id), ["a-high-priority", "b-low-pressure"]);
+
+  // Wait target computes min_i max_w t_{i,w} when all accounts are unavailable.
+  const exhaustedState = {
+    currentAccountId: "src",
+    accounts: [
+      {
+        id: "acc-slow",
+        userId: "u-slow",
+        label: "慢恢复号",
+        status: "ready",
+        credentialSaved: true,
+        quota: {
+          status: "ok",
+          checkedAt: freshAt,
+          sevenDayApplicability: "not_applicable",
+          windows: {
+            limit_5h: { key: "limit_5h", label: "5小时", status: "known", usedPercent: 100, resetAt: "2026-12-10T14:00:00Z" },
+            limit_month_total: { key: "limit_month_total", label: "月总", status: "known", usedPercent: 100, resetAt: "2026-12-20T00:00:00Z" },
+          },
+          wallet: { present: true, status: "disabled" },
+        },
+      },
+      {
+        id: "acc-fast",
+        userId: "u-fast",
+        label: "快恢复号",
+        status: "ready",
+        credentialSaved: true,
+        quota: {
+          status: "ok",
+          checkedAt: freshAt,
+          sevenDayApplicability: "not_applicable",
+          windows: {
+            limit_5h: { key: "limit_5h", label: "5小时", status: "known", usedPercent: 100, resetAt: "2026-12-10T16:00:00Z" },
+            limit_month_total: { key: "limit_month_total", label: "月总", status: "known", usedPercent: 10, resetAt: "2026-12-30T00:00:00Z" },
+          },
+          wallet: { present: true, status: "disabled" },
+        },
+      },
+      {
+        id: "acc-auth-rejected",
+        userId: "u-bad",
+        status: "relogin_required",
+        credentialSaved: true,
+        quota: { status: "auth_rejected" },
+      },
+    ],
+  };
+  const wt = computeRelayWaitTarget(exhaustedState, now);
+  assert.equal(wt.known, true);
+  assert.equal(wt.accountId, "acc-fast");
+  assert.equal(wt.waitUntil, "2026-12-10T16:00:00.000Z");
+  assert.equal(wt.blockingWindow, "5小时");
 });
 
 test("the active accounts plugin keeps busy-session force and queued switch choices", () => {

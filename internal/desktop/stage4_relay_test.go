@@ -32,6 +32,35 @@ func forwardParamsForTests(payload map[string]any) map[string]any {
 	return out
 }
 
+func subscriptionSessionHandler(t *testing.T, session map[string]any, turns []NativeTurn, goal any, usage any, onPost func(string, map[string]any)) http.Handler {
+	t.Helper()
+	if _, hasAgent := session["agent_config"]; !hasAgent {
+		session["agent_config"] = map[string]any{"model": "managed:kimi-code/kimi-for-coding"}
+	}
+	fallback := automationTestSessionHandler(t, session, turns, goal, usage, onPost)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/config" {
+			writeNativeTestEnvelope(w, map[string]any{
+				"default_model": "managed:kimi-code/kimi-for-coding",
+				"providers": map[string]any{
+					"managed:kimi-code": map[string]any{"type": "kimi", "oauth": map[string]any{"key": "oauth/kimi-code"}},
+					"moonshot":          map[string]any{"type": "openai_legacy", "base_url": "https://api.moonshot.cn/v1"},
+				},
+				"models": map[string]any{
+					"managed:kimi-code/kimi-for-coding": map[string]any{"provider": "managed:kimi-code", "model": "kimi-for-coding"},
+					"moonshot/kimi-k2":                  map[string]any{"provider": "moonshot", "model": "kimi-k2"},
+				},
+			})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/s1/goal" && goal == nil {
+			writeNativeTestEnvelope(w, map[string]any{"status": "active"})
+			return
+		}
+		fallback.ServeHTTP(w, r)
+	})
+}
+
 func TestStage4RecoveryReadOnlyDiscoveryAndGuardedContinue(t *testing.T) {
 	ctx := context.Background()
 	var continueCalls atomic.Int32
@@ -43,7 +72,7 @@ func TestStage4RecoveryReadOnlyDiscoveryAndGuardedContinue(t *testing.T) {
 			Error:   &NativeTurnError{StatusCode: http.StatusTooManyRequests, Code: "rate_limited", Message: "429"},
 		},
 	}
-	handler := automationTestSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
+	handler := subscriptionSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
 		if path == "/api/v1/sessions/s1:continue" {
 			continueCalls.Add(1)
 		}
@@ -186,7 +215,7 @@ func TestStage4ContinueStrictDualFieldMatching(t *testing.T) {
 	session := nativeTestSession("s1", 0, nil)
 	session["last_turn_reason"] = "failed"
 	turns := []NativeTurn{{TurnID: "turn-429-1", Error: &NativeTurnError{StatusCode: http.StatusTooManyRequests, Code: "rate_limited"}}}
-	handler := automationTestSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
+	handler := subscriptionSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
 		if path == "/api/v1/sessions/s1:continue" {
 			continueCalls.Add(1)
 		}
@@ -231,7 +260,7 @@ func TestStage4ColdStartDiscoveryFindsUncached429(t *testing.T) {
 	session := nativeTestSession("s1", 0, nil)
 	session["last_turn_reason"] = "failed"
 	turns := []NativeTurn{{TurnID: "turn-cold-1", Error: &NativeTurnError{StatusCode: http.StatusTooManyRequests, Code: "rate_limited"}}}
-	handler := automationTestSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
+	handler := subscriptionSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
 		if strings.Contains(path, ":continue") {
 			continueCalls.Add(1)
 		}
@@ -278,7 +307,7 @@ func TestStage4CachedSessionRefreshFindsNew429(t *testing.T) {
 	session := nativeTestSession("s1", 0, nil)
 	session["last_turn_reason"] = "failed"
 	turns := []NativeTurn{{TurnID: "turn-refresh-1", Error: &NativeTurnError{StatusCode: http.StatusTooManyRequests, Code: "rate_limited"}}}
-	handler := automationTestSessionHandler(t, session, turns, nil, nil, nil)
+	handler := subscriptionSessionHandler(t, session, turns, nil, nil, nil)
 	service, _ := newAutomationTestService(t, handler)
 
 	// Pre-seed the cache with a copy showing the OLD UpdatedAt and no quota, the
@@ -357,7 +386,7 @@ func TestStage4ContinueAbortsWhenAccountSwitchInterleaves(t *testing.T) {
 	session := nativeTestSession("s1", 0, nil)
 	session["last_turn_reason"] = "failed"
 	turns := []NativeTurn{{TurnID: "turn-429-1", Error: &NativeTurnError{StatusCode: http.StatusTooManyRequests, Code: "rate_limited"}}}
-	handler := automationTestSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
+	handler := subscriptionSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
 		if path == "/api/v1/sessions/s1:continue" {
 			continueCalls.Add(1)
 		}
@@ -625,7 +654,7 @@ func TestStage4RecoveryGetForceBypassesTTL(t *testing.T) {
 	session := nativeTestSession("s1", 0, nil)
 	session["last_turn_reason"] = "failed"
 	turns := []NativeTurn{{TurnID: "turn-force-1", Error: &NativeTurnError{StatusCode: http.StatusTooManyRequests, Code: "rate_limited"}}}
-	fallback := automationTestSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
+	fallback := subscriptionSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
 		if strings.Contains(path, ":continue") {
 			continueCalls.Add(1)
 		}
@@ -699,5 +728,145 @@ func TestStage4RecoveryGetForceDropsNonBool(t *testing.T) {
 	payload, _ := json.Marshal(map[string]any{"force": "yes"})
 	if _, err := service.Action(ctx, "recovery.get", payload); err != nil {
 		t.Fatalf("recovery.get with non-bool force: %v", err)
+	}
+}
+
+func TestStage4External429DoesNotEnterRelay(t *testing.T) {
+	ctx := context.Background()
+	var continueCalls atomic.Int32
+	session := nativeTestSession("s1", 12000, nil)
+	session["agent_config"] = map[string]any{"model": "moonshot/kimi-k2"}
+	turns := []NativeTurn{{
+		TurnID:  "turn-ext-429",
+		EndedAt: "2026-12-03T10:00:00Z",
+		Error:   &NativeTurnError{StatusCode: http.StatusTooManyRequests, Code: "rate_limited", Message: "429"},
+	}}
+	handler := subscriptionSessionHandler(t, session, turns, nil, nil, func(path string, _ map[string]any) {
+		if strings.Contains(path, ":continue") {
+			continueCalls.Add(1)
+		}
+	})
+	service, _ := newAutomationTestService(t, handler)
+
+	rawView, err := service.Action(ctx, "recovery.get", json.RawMessage(`{"force":true}`))
+	if err != nil {
+		t.Fatalf("recovery.get: %v", err)
+	}
+	view := rawView.(RecoverySettings)
+	if len(view.RateLimitedSessions) != 0 {
+		t.Fatalf("external non-subscription 429 must NOT enter relay rateLimitedSessions: %+v", view.RateLimitedSessions)
+	}
+	if _, err := service.Action(ctx, "sessions.continue", json.RawMessage(`{"id":"s1"}`)); err == nil {
+		t.Fatal("expected external 429 sessions.continue to be refused")
+	}
+	if continueCalls.Load() != 0 {
+		t.Fatalf("external 429 triggered :continue %d times", continueCalls.Load())
+	}
+}
+
+func TestReplyApprovalGuardEnforcesBindingEpochTurnInteractionModelAndGoal(t *testing.T) {
+	ctx := context.Background()
+	var replyPosts atomic.Int32
+	goalStatus := "active"
+	overBudget := false
+	modelID := "managed:kimi-code/kimi-for-coding"
+
+	session := nativeTestSession("s1", 1000, nil)
+	session["pending_interaction"] = "approval"
+	session["agent_config"] = map[string]any{"model": modelID}
+	turns := []NativeTurn{{
+		TurnID: "turn-ap-1",
+		Status: "running",
+		Items: []NativeItem{{
+			ItemID:        "call-1",
+			Type:          "tool_call",
+			Name:          "Shell",
+			Stage:         "awaiting_approval",
+			Status:        "running",
+			InteractionID: "inter-ap-1",
+		}},
+	}}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+			writeNativeTestEnvelope(w, map[string]any{
+				"default_model": modelID,
+				"providers": map[string]any{
+					"managed:kimi-code": map[string]any{"type": "kimi", "oauth": map[string]any{"key": "oauth/kimi-code"}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/oauth/userinfo":
+			writeNativeTestEnvelope(w, map[string]any{"kind": "ok", "userInfo": map[string]any{"userId": "uid-ap-1", "nickname": "U1"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/s1":
+			session["agent_config"] = map[string]any{"model": modelID}
+			writeNativeTestEnvelope(w, session)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/s1/agents/main/turns":
+			writeNativeTestEnvelope(w, map[string]any{"turns": turns})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/s1/goal":
+			writeNativeTestEnvelope(w, map[string]any{"status": goalStatus, "budget": map[string]any{"overBudget": overBudget}})
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/interactions/"):
+			replyPosts.Add(1)
+			writeNativeTestEnvelope(w, map[string]any{"ok": true})
+		default:
+			writeNativeTestEnvelope(w, map[string]any{})
+		}
+	})
+	service, _ := newAutomationTestService(t, handler)
+	binding, ok, err := service.resolveLivePrincipalBinding(ctx)
+	if err != nil || !ok {
+		t.Fatalf("resolveLivePrincipalBinding: ok=%v err=%v", ok, err)
+	}
+
+	assertStale := func(name string, body map[string]any) {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		_, rErr := service.Action(ctx, "session.reply", raw)
+		var ne *NativeError
+		if !errors.As(rErr, &ne) || ne.Code != "CONFIRMATION_STALE" || ne.Status != http.StatusConflict {
+			t.Fatalf("%s: expected 409 CONFIRMATION_STALE, got %v", name, rErr)
+		}
+	}
+
+	// 1. Stale bindingEpoch rejected.
+	assertStale("stale bindingEpoch", map[string]any{
+		"id": "s1", "interactionId": "inter-ap-1", "value": "approved",
+		"bindingEpoch": binding.BindingEpoch + 5, "turnId": "turn-ap-1", "model": modelID,
+	})
+	// 2. Stale turnId rejected.
+	assertStale("stale turnId", map[string]any{
+		"id": "s1", "interactionId": "inter-ap-1", "value": "approved",
+		"bindingEpoch": binding.BindingEpoch, "turnId": "turn-old", "model": modelID,
+	})
+	// 3. Stale interactionId rejected.
+	assertStale("stale interactionId", map[string]any{
+		"id": "s1", "interactionId": "inter-other", "value": "approved",
+		"bindingEpoch": binding.BindingEpoch, "turnId": "turn-ap-1", "model": modelID,
+	})
+	// 4. Mismatched model rejected.
+	assertStale("mismatched model", map[string]any{
+		"id": "s1", "interactionId": "inter-ap-1", "value": "approved",
+		"bindingEpoch": binding.BindingEpoch, "turnId": "turn-ap-1", "model": "managed:kimi-code/other",
+	})
+	// 5. Goal over budget rejected.
+	overBudget = true
+	assertStale("goal over budget", map[string]any{
+		"id": "s1", "interactionId": "inter-ap-1", "value": "approved",
+		"bindingEpoch": binding.BindingEpoch, "turnId": "turn-ap-1", "model": modelID,
+	})
+	if replyPosts.Load() != 0 {
+		t.Fatalf("stale/blocked approvals must not reach KAP, got %d posts", replyPosts.Load())
+	}
+
+	// 6. Valid guard dispatches approval cleanly.
+	overBudget = false
+	validRaw, _ := json.Marshal(map[string]any{
+		"id": "s1", "interactionId": "inter-ap-1", "value": "approved",
+		"bindingEpoch": binding.BindingEpoch, "turnId": "turn-ap-1", "model": modelID,
+	})
+	if _, err := service.Action(ctx, "session.reply", validRaw); err != nil {
+		t.Fatalf("valid guarded approval failed: %v", err)
+	}
+	if replyPosts.Load() != 1 {
+		t.Fatalf("expected 1 KAP approval post, got %d", replyPosts.Load())
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"enhancedkimi/internal/desktop"
@@ -25,19 +26,37 @@ type pluginCore struct {
 }
 
 func (c pluginCore) Action(ctx context.Context, action string, payload json.RawMessage) (any, error) {
+	if c.service == nil {
+		return nil, &plugins.Error{Status: http.StatusServiceUnavailable, Code: "PLUGIN_CORE_UNAVAILABLE", Message: "核心服务尚未就绪，无法执行该动作"}
+	}
 	value, err := c.service.Action(ctx, action, payload)
 	if err == nil {
 		return value, nil
 	}
+	return nil, translateNativeError(action, err)
+}
+
+func translateNativeError(action string, err error) error {
 	var native *desktop.NativeError
-	if errors.As(err, &native) {
+	if errors.As(err, &native) && native != nil {
 		status := native.Status
 		if status < 400 || status > 599 {
 			status = http.StatusConflict
 		}
-		return nil, &plugins.Error{Status: status, Code: native.Code, Message: native.Message}
+		code := strings.TrimSpace(native.Code)
+		if code == "" {
+			code = "NATIVE_ACTION"
+		}
+		message := strings.TrimSpace(native.Message)
+		if message == "" {
+			message = strings.TrimSpace(err.Error())
+		}
+		if message == "" {
+			message = action + " 执行失败"
+		}
+		return &plugins.Error{Status: status, Code: code, Message: message}
 	}
-	return nil, err
+	return err
 }
 
 func (c pluginCore) Events() plugins.EventSource { return pluginEvents{bus: c.service.Events()} }

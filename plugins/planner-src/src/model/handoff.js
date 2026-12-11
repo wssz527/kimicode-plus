@@ -83,7 +83,7 @@ export function sessionSummary(view, options = {}) {
   const maxChars = Math.min(12000, Math.max(500, Number(options.maxChars) || 4000));
   const session = view?.session || {};
   const title = String(session.title || "未命名会话");
-  const raw = Array.isArray(view?.messages) ? view.messages : [];
+  const raw = (Array.isArray(view?.messages) ? view.messages : []).filter(m => m?.origin?.kind !== "keepalive_probe");
   const lines = [`Code 会话《${title}》摘要（最近 ${Math.min(raw.length, maxMessages)} 条消息，原文摘录）`, ""];
   const chosen = raw.slice(-maxMessages);
   let total = lines.join("\n").length;
@@ -111,7 +111,7 @@ export function sessionSummary(view, options = {}) {
  * fabricates changes that were not present in the session record.
  */
 export function extractMessageDiffs(view, maxChars = 8000) {
-  const raw = Array.isArray(view?.messages) ? view.messages : [];
+  const raw = (Array.isArray(view?.messages) ? view.messages : []).filter(m => m?.origin?.kind !== "keepalive_probe");
   const blocks = [];
   const fencePattern = /```diff\r?\n([\s\S]*?)```/g;
   for (const message of raw) {

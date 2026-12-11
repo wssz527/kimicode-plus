@@ -1,7 +1,16 @@
-import { relayAlternateAccounts, relayCandidates, relayQuotaFresh } from "../model/quota.js";
+import { computeRelayWaitTarget, formatShortResetTime, relayAlternateAccounts, relayCandidates, relayQuotaFresh } from "../model/quota.js";
 import { createHandledEntries } from "../model/handled.js";
 import { relayAccountName, relayCurrentAccount, relayEntries, relayStillWaiting } from "../model/recovery.js";
-import { dispatchAccountSwitched, formatError, mountFloating, preflightAccount, readAccounts, readAction } from "../services/accounts.js";
+import {
+  buildSwitchBindingParams,
+  dispatchAccountSwitched,
+  formatError,
+  isConfirmationStaleError,
+  mountFloating,
+  preflightAccount,
+  readAccounts,
+  readAction,
+} from "../services/accounts.js";
 import { flushDisposers } from "../ui/common.js";
 import { mountRelayCard } from "../ui/relay-card.js";
 import { createRelayPreferences } from "./preferences.js";
@@ -110,6 +119,21 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
         dismiss: () => { if (isCurrent() && flow.phase === "result") dismiss(true); },
         ignore: () => { if (isCurrent() && flow.phase === "confirm") dismiss(true); },
         confirm: wait => { if (isCurrent()) return confirmSwitch(flow, wait); },
+        requestForceConfirm: () => {
+          if (!isCurrent() || flow.phase !== "confirm" || !flow.canQueue || flow.preflight?.canForceSwitch !== true) return;
+          flow.forceConfirmPending = true;
+          setPhase(flow, "confirm", "请二次确认是否仍然立即切换：受影响会话后续步骤将改用新账号，进行中的流式请求不保证不受影响。", "warning");
+        },
+        cancelForceConfirm: () => {
+          if (!isCurrent() || flow.phase !== "confirm" || !flow.forceConfirmPending) return;
+          flow.forceConfirmPending = false;
+          setPhase(flow, "confirm", "有会话仍在运行，建议排队等待空闲后切号。", "warning");
+        },
+        confirmForce: () => {
+          if (isCurrent() && flow.phase === "confirm" && flow.canQueue && flow.forceConfirmPending && flow.preflight?.canForceSwitch === true) {
+            return confirmSwitch(flow, false, true);
+          }
+        },
         retry: () => { if (isCurrent() && flow.retry) return continueSession(flow); },
       });
       if (!view) return;
@@ -165,8 +189,20 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
     const entry = available.find(item => item.sessionId === focused) || available[0];
     if (!entry) return { message: "会话已离开本次撞限等待。" };
     if (!candidates.length) {
+      const waitTarget = computeRelayWaitTarget(state, Date.now());
       for (const item of available) checked.add(item.key);
-      return { message: "没有同时具备 5 小时及每周余量的可切换账号。请等待额度恢复或添加账号后重试。" };
+      if (waitTarget?.known && waitTarget.waitUntil) {
+        const timeStr = formatShortResetTime(waitTarget.waitUntil);
+        const winLabel = waitTarget.blockingWindow ? `${waitTarget.blockingWindow}预计 ${timeStr} 重置` : `预计 ${timeStr} 重置`;
+        return {
+          waitTarget,
+          message: `暂无立即可切换的账号。最早可等待「${waitTarget.label || waitTarget.accountId}」（${winLabel}，届时将先刷新额度确认）。`,
+        };
+      }
+      return {
+        waitTarget,
+        message: "暂无符合安全接力条件的可用账号（需具备可用额度、非未知窗口且允许切换）。请等待额度恢复或添加账号后重试。",
+      };
     }
     card = {
       entry, source, candidates, candidate: candidates[0], autoContinue: settings.autoContinueAfterSwitch,
@@ -271,6 +307,7 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
       };
       if (flow.entry.contextRevision) params.expectedContextRevision = flow.entry.contextRevision;
       if (flow.entry.turnId) params.expectedTurnId = flow.entry.turnId;
+      if (flow.bindingEpoch > 0) params.expectedBindingEpoch = flow.bindingEpoch;
       const result = await ctx.core.request("sessions.continue", params);
       if (!active(flow)) return;
       submitted = !result?.alreadyAdvanced;
@@ -296,7 +333,42 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
   async function completeSwitch(flow, details, fromEvent = false, existingRelease) {
     if (!fromEvent) dispatchAccountSwitched();
     flow.backupWarning = details.backupCleanupWarning;
-    if (flow.autoContinue) return continueSession(flow, existingRelease);
+    flow.forceConfirmPending = false;
+    if (details.bindingEpoch) flow.bindingEpoch = details.bindingEpoch;
+    if (flow.autoContinue) {
+      if (details.continueError) {
+        try {
+          const endingState = await freshAccountState();
+          if (!active(flow)) return;
+          const endingName = relayCurrentAccount(endingState)?.name || "未登录";
+          finish(flow, `当前账号「${endingName}」，切号已生效，但续跑未确认：${details.continueError}。原会话仍可打开，请先查看进度，再决定是否重试。`,
+            "warning", { retry: true });
+        } catch {
+          if (active(flow)) finish(flow, `切号已生效，但续跑未确认：${details.continueError}。原会话仍可打开，请先查看进度。`, "warning", { retry: true });
+        } finally {
+          existingRelease?.();
+        }
+        return;
+      }
+      if (details.continued === true || details.continueResult?.alreadyAdvanced) {
+        try {
+          const endingState = await freshAccountState();
+          if (!active(flow)) return;
+          const target = flow.candidate.account;
+          const accountChanged = flow.accountChanged || !currentMatches(endingState, target);
+          const endingName = relayCurrentAccount(endingState)?.name || "未登录";
+          const receipt = details.continued ? "续跑请求已送达原会话。" : "原会话已推进或离开本次撞限等待。";
+          finish(flow, `当前账号「${endingName}」。${receipt}${accountChanged ? "账号已再次变化，请查看原会话。" : ""}`,
+            accountChanged ? "warning" : "success", { handledResult: true });
+        } catch (cause) {
+          if (active(flow)) finish(flow, "续跑已送达原会话。当前账号未核实，请查看原会话和账号列表。", "warning", { handledResult: true });
+        } finally {
+          existingRelease?.();
+        }
+        return;
+      }
+      return continueSession(flow, existingRelease);
+    }
     try {
       setPhase(flow, "continuing", "切号已提交，正在复核当前登录账号…");
       const state = await freshAccountState();
@@ -325,8 +397,10 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
     }
   }
 
-  async function confirmSwitch(flow, waitUntilIdle = false) {
-    if (!active(flow) || flow.phase !== "confirm" || (waitUntilIdle && !flow.canQueue)) return;
+  async function confirmSwitch(flow, waitUntilIdle = false, forceConfirm = false) {
+    if (!active(flow) || flow.phase !== "confirm"
+        || (waitUntilIdle && !flow.canQueue)
+        || (forceConfirm && (!flow.canQueue || !flow.forceConfirmPending))) return;
     const release = transactions.acquire("relay-switch");
     if (!release) {
       setPhase(flow, "confirm", "另一项账号操作正在进行，请稍后确认。", "warning");
@@ -334,6 +408,7 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
     }
     let releaseHere = true;
     const target = flow.candidate.account;
+    const confirmedPreflight = forceConfirm ? flow.preflight : null;
     flow.accountChanged = false;
     setPhase(flow, "checking", `正在核对目标账号「${relayAccountName(target)}」和原会话…`);
     const retry = (message, tone = "warning") => setPhase(flow, "confirm", message, tone);
@@ -347,37 +422,80 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
       if (!active(flow) || !settings.enabled) return;
       const latestTarget = state.accounts?.find(account => account.id === target.id);
       if (!session || session.archived || !relayStillWaiting(snapshot, flow.entry.key)) {
+        flow.forceConfirmPending = false;
         finish(flow, "原会话已离开本次撞限等待，请查看会话进度。", "info");
         return;
       }
       if (flow.accountChanged || relayCurrentAccount(state)?.identity !== flow.source.identity || preflight.target.current) {
+        flow.forceConfirmPending = false;
         retry("当前账号已变化。请核对账号，原会话仍可打开。");
         return;
       }
       if (state.pendingSwitch || state.addFlow?.active) {
+        flow.forceConfirmPending = false;
         retry("请先完成当前的切号或登录流程，再确认接力。");
         return;
       }
+      if (forceConfirm && confirmedPreflight && (
+        (confirmedPreflight.bindingEpoch && preflight.bindingEpoch && confirmedPreflight.bindingEpoch !== preflight.bindingEpoch)
+        || confirmedPreflight.target?.id !== preflight.target?.id
+      )) {
+        flow.preflight = preflight;
+        flow.forceConfirmPending = false;
+        retry("确认信息已过期（账号绑定周期已变化），已刷新预检，请重新确认后再切换。");
+        return;
+      }
       flow.preflight = preflight;
-      const busy = Boolean(preflight.busySessions?.length);
+      if (preflight.bindingEpoch) flow.bindingEpoch = preflight.bindingEpoch;
+      else if (state.bindingEpoch) flow.bindingEpoch = state.bindingEpoch;
+      const busy = Boolean(preflight.busySessions?.length)
+        || (preflight.canSwitch === false && Boolean(preflight.impactItems?.length));
       const locked = !state.vaultUnlocked || !preflight.vaultUnlocked;
       const expired = !latestTarget || latestTarget.status === "relogin_required" || latestTarget.quota?.status === "auth_rejected"
         || latestTarget.credentialSaved === false || preflight.requiresLogin || Boolean(target.userId && latestTarget.userId !== target.userId);
       flow.canQueue = busy && !locked && !expired && preflight.canForceSwitch === true;
-      if (locked || expired || (!(preflight.canSwitch && !busy) && !(waitUntilIdle && flow.canQueue))) {
+      if (locked || expired || (!(preflight.canSwitch && !busy) && !((waitUntilIdle || forceConfirm) && flow.canQueue))) {
+        flow.forceConfirmPending = false;
         retry(locked ? "加密凭据库已锁定，请解锁后重试。" : expired ? "接力账号已失效，请在账号管理中重新登录。"
-          : flow.canQueue ? "有会话仍在运行，可等空闲后再切号。" : "目标账号暂无法切换，请重新检查。");
+          : flow.canQueue ? "有会话仍在运行，建议「排队等待空闲后切号」；若确需立即切换可点「仍然立即切换」。"
+          : "目标账号暂无法切换，请重新检查。");
         return;
       }
       flow.events = [];
       setPhase(flow, waitUntilIdle ? "queueing" : "switching", waitUntilIdle
         ? "正在提交排队切号…" : `正在切换到「${relayAccountName(target)}」…`);
-      const result = await ctx.core.request("accounts.switch", waitUntilIdle ? { id: target.id, waitUntilIdle: true } : { id: target.id });
+      const bindingSource = confirmedPreflight || preflight;
+      const bindingParams = buildSwitchBindingParams(bindingSource, state, { includeWhenMissing: forceConfirm });
+      const switchPayload = {
+        id: target.id,
+        ...bindingParams,
+        ...(session?.model ? { activeModel: session.model } : {}),
+      };
+      if (forceConfirm) {
+        switchPayload.force = true;
+        switchPayload.confirmForce = true;
+        switchPayload.expectedSessionId = flow.entry.sessionId;
+        switchPayload.expectedContextRevision = flow.entry.contextRevision || "";
+        switchPayload.expectedTurnId = flow.entry.turnId || "";
+        if (flow.autoContinue && flow.entry.turnId) switchPayload.continueTurnId = flow.entry.turnId;
+      } else if (waitUntilIdle) {
+        switchPayload.waitUntilIdle = true;
+        if (flow.entry.sessionId) switchPayload.expectedSessionId = flow.entry.sessionId;
+        if (flow.entry.contextRevision) switchPayload.expectedContextRevision = flow.entry.contextRevision;
+        if (flow.entry.turnId) switchPayload.expectedTurnId = flow.entry.turnId;
+      } else if (Object.keys(bindingParams).length > 0 && flow.entry.sessionId) {
+        switchPayload.expectedSessionId = flow.entry.sessionId;
+        if (flow.entry.contextRevision) switchPayload.expectedContextRevision = flow.entry.contextRevision;
+        if (flow.entry.turnId) switchPayload.expectedTurnId = flow.entry.turnId;
+        if (flow.autoContinue && flow.entry.turnId) switchPayload.continueTurnId = flow.entry.turnId;
+      }
+      const result = await ctx.core.request("accounts.switch", switchPayload);
       if (!active(flow)) return;
       if (result?.switched && result.account?.id === target.id) {
         releaseHere = false;
         await completeSwitch(flow, result, false, release);
       } else if (waitUntilIdle && result?.queued && result.pendingSwitch?.targetId === target.id) {
+        flow.forceConfirmPending = false;
         flow.queuedAt = result.pendingSwitch.queuedAt;
         setPhase(flow, "queued", `已排队切换到「${relayAccountName(target)}」，会话空闲后执行切号。`);
         releaseHere = false;
@@ -387,15 +505,53 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
           queuedEvent(flow, event);
         }
       } else {
+        flow.forceConfirmPending = false;
         retry("切号结果未确认。请先在账号管理中核对当前账号。");
       }
     } catch (cause) {
       if (!active(flow)) return;
-      if (cause?.code === "ACCOUNT_SWITCH_BUSY") {
+      if (isConfirmationStaleError(cause)) {
+        flow.forceConfirmPending = false;
         flow.preflight = null;
+        flow.canQueue = false;
+        try {
+          const sessions = await readSessions();
+          if (!active(flow)) return;
+          const session = sessions?.items?.find(item => item.id === flow.entry.sessionId);
+          const [freshPreflight, snapshot, state] = await Promise.all([
+            preflightAccount(ctx.core, target.id, { model: session?.model, signal: abort.signal }),
+            readLatestSnapshot(freshParams()),
+            freshAccountState(),
+          ]);
+          if (!active(flow)) return;
+          const refreshedEntries = relayEntries(snapshot);
+          const refreshedEntry = refreshedEntries.find(item => item.sessionId === flow.entry.sessionId && item.waiting)
+            || refreshedEntries.find(item => item.key === flow.entry.key && item.waiting);
+          if (!session || session.archived || !refreshedEntry) {
+            finish(flow, "原会话已离开本次撞限等待，请查看会话进度。", "info", { handledResult: true });
+            return;
+          }
+          flow.entry = refreshedEntry;
+          flow.source = relayCurrentAccount(state) || flow.source;
+          flow.preflight = freshPreflight;
+          if (freshPreflight.bindingEpoch) flow.bindingEpoch = freshPreflight.bindingEpoch;
+          else if (state.bindingEpoch) flow.bindingEpoch = state.bindingEpoch;
+          const busyNow = Boolean(freshPreflight.busySessions?.length)
+            || (freshPreflight.canSwitch === false && Boolean(freshPreflight.impactItems?.length));
+          flow.canQueue = busyNow && Boolean(state.vaultUnlocked && freshPreflight.vaultUnlocked) && freshPreflight.canForceSwitch === true;
+          retry(`确认信息已过期，已刷新最新预检：${formatError(cause)}。请重新核对并确认。`, "warning");
+        } catch {
+          if (active(flow)) retry(`确认信息已过期：${formatError(cause)}。请重新核对后再切换。`, "warning");
+        }
+      } else if (cause?.code === "ACCOUNT_SWITCH_BUSY") {
+        flow.preflight = null;
+        flow.forceConfirmPending = false;
         flow.canQueue = true;
         retry(`核对后有新任务开始运行。${formatError(cause)}`);
-      } else retry(`切号失败：${formatError(cause)}。原会话仍可打开。`, "danger");
+      } else {
+        flow.forceConfirmPending = false;
+        retry(`切号失败：${formatError(cause)}。原会话仍可打开。`, "danger");
+      }
     } finally {
       if (releaseHere) release();
     }
