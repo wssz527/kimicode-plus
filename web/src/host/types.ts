@@ -372,6 +372,17 @@ export interface UpdateStatusPayload {
   releaseUrl?: string;
 }
 
+export interface PluginUpdateBannerItem {
+  id: string;
+  name: string;
+  currentVersion: string;
+  latestVersion: string;
+  canApply: boolean;
+  cannotApplyReason?: string;
+  requiresCoreUpdate?: boolean;
+  releaseNotes?: string;
+}
+
 export interface UpdatePaintedState {
   popover: HTMLDivElement;
   shape: string;
@@ -421,6 +432,10 @@ export interface RendererState {
   settingsObserver: (() => void) | null;
   settingsScrollTimer?: ReturnType<typeof setTimeout> | null;
   updateStatus: UpdateStatusPayload | null;
+  pluginUpdates: PluginUpdateBannerItem[];
+  pluginUpdateBusy: boolean;
+  pluginUpdateNote: string;
+  pluginUpdateError: string;
   updatePill: HTMLButtonElement | null;
   updatePopover: HTMLDivElement | null;
   updateOutside: ((event: Event) => void) | null;

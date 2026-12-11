@@ -309,6 +309,7 @@ type Manager struct {
 	stopPluginWork func(ctx context.Context, id string) error
 	onUninstall    func(ctx context.Context, id string, deleteData bool) error
 	onChange       func()
+	onUpdateCheck  func()
 
 	// devWatches tracks running local-plugin source watchers. The dedicated
 	// mutex serializes the registry itself; the watcher goroutines take m.mu
@@ -476,6 +477,13 @@ func (m *Manager) UseOnChange(fn func()) {
 	m.mu.Unlock()
 }
 
+// UseOnUpdateCheck registers a callback fired after an online plugin update check completes.
+func (m *Manager) UseOnUpdateCheck(fn func()) {
+	m.mu.Lock()
+	m.onUpdateCheck = fn
+	m.mu.Unlock()
+}
+
 // UseOnUninstall registers a hook invoked when a plugin is uninstalled.
 func (m *Manager) UseOnUninstall(fn func(ctx context.Context, id string, deleteData bool) error) {
 	m.mu.Lock()
@@ -498,6 +506,15 @@ func (m *Manager) RecordActivity(ctx context.Context, pluginID, kind, detail str
 func (m *Manager) notifyChange() {
 	m.mu.Lock()
 	fn := m.onChange
+	m.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (m *Manager) notifyUpdateCheck() {
+	m.mu.Lock()
+	fn := m.onUpdateCheck
 	m.mu.Unlock()
 	if fn != nil {
 		fn()

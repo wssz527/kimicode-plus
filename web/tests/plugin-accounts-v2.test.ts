@@ -279,13 +279,28 @@ function fixture(t: TestContext, options: { floating?: "sync" | "async" | "faile
   };
 }
 
-test("bundle keeps the public exports and the v1.1.3 manifest contract", () => {
+test("bundle keeps the public exports and the v1.1.4 manifest contract", () => {
   assert.deepEqual(Object.keys(accounts).sort(), ["COMMAND_OPEN_SWITCH", "PLUGIN_ID", "activate", "formatQuotaSummary", "normalizeQuotaWindow", "renderSettings"]);
   const manifest = JSON.parse(readFileSync("../plugins/accounts/plugin.json", "utf8"));
-  assert.equal(manifest.version, "1.1.3");
+  assert.equal(manifest.version, "1.1.4");
   assert.equal(manifest.minCoreVersion, "0.2.25");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:settings", "ui:settings-slot", "ui:floating", "accounts:read", "accounts:manage", "metrics:read", "sessions:read", "sessions:send", "storage", "commands"]);
+});
+
+test("onboarding flowchart guide auto-expands for single-account users and switches between switch and keepalive flows", async t => {
+  const fx = fixture(t);
+  fx.setState(state("source", false));
+  fx.settingsOpen();
+  await until(() => fx.settings.querySelector("[data-ekdp-acc-guide]") !== null && text(fx.settings).includes("主账号"), "manager rendered");
+  const guide = fx.settings.querySelector("[data-ekdp-acc-guide]")!;
+  assert.equal(guide.querySelector(".ekdp-acc-guide-body")!.hidden, false, "expanded by default when <= 1 account");
+  assert.equal(guide.querySelector('[data-ekdp-acc-flow="accounts"]')!.hidden, false);
+  click(guide, "缓存保活联动");
+  assert.equal(guide.querySelector('[data-ekdp-acc-flow="keepalive"]')!.hidden, false);
+  assert.equal(guide.querySelector('[data-ekdp-acc-flow="accounts"]')!.hidden, true);
+  click(guide, "收起引导");
+  assert.equal(guide.querySelector(".ekdp-acc-guide-body")!.hidden, true);
 });
 
 test("P0: preflight A returning after B cannot replace B or confirm the wrong account", async t => {

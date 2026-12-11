@@ -5,10 +5,12 @@ import { createDashboardView } from "../ui/dashboard.js";
 import { createCleanup, listen } from "../ui/dom.js";
 
 const allReadings = Object.keys(readings);
-const policySections = ["policy", "recovery", "sessions"];
+const policySections = ["policy", "compaction", "recovery", "advanced", "sessions"];
 
-export function createDashboard(ctx, element) {
+export function createDashboard(ctx, element, options = {}) {
   const doc = element.ownerDocument || document;
+  const surface = options.surface === "right-panel" ? "right-panel" : "settings";
+  const sessionController = options.sessionController || null;
   const lifecycle = createCleanup();
   const pendingReads = new Map();
   const scheduledReads = new Map();
@@ -34,6 +36,10 @@ export function createDashboard(ctx, element) {
     receipts: [], history: null, range: "24h", readings: {},
     policy: normalizePolicy(), policyReady: false, pendingFields: new Map(),
     editingCount: 0, checkingRecovery: false, recoveryBusyKey: "",
+    activeTab: "main",
+    advancedOpen: false,
+    settingsPinnedItems: [],
+    unpinningId: "",
   };
 
   function queueDraw(...sections) {
@@ -55,17 +61,86 @@ export function createDashboard(ctx, element) {
     scheduleRefresh();
   }
 
+  async function refreshSettingsPinnedList() {
+    if (lifecycle.closed || sessionController) return;
+    try {
+      const res = await coreRequest(ctx, "keepalive.list", {}, writes.signal);
+      if (lifecycle.closed) return;
+      const items = Array.isArray(res?.items) ? res.items.filter(item => item && item.pinned) : [];
+      if (JSON.stringify(state.settingsPinnedItems) !== JSON.stringify(items)) {
+        state.settingsPinnedItems = items;
+        queueDraw("policy");
+      }
+    } catch {
+      // ignore if host/mock does not expose keepalive.list
+    }
+  }
+
+  async function unpinSession(sessionId) {
+    const id = String(sessionId || "").trim();
+    if (!id || lifecycle.closed) return;
+    if (sessionController) {
+      await sessionController.unpinSession(id);
+      queueDraw("policy");
+      return;
+    }
+    if (state.unpinningId) return;
+    state.unpinningId = id;
+    queueDraw("policy");
+    try {
+      await coreRequest(ctx, "keepalive.session.set", { id, mode: "off", pinned: false }, writes.signal);
+      if (lifecycle.closed) return;
+      state.settingsPinnedItems = state.settingsPinnedItems.filter(item => item.sessionId !== id);
+      state.notice = "已取消常驻标记。";
+    } catch (cause) {
+      if (!lifecycle.closed) state.error = `取消常驻标记失败：${errorText(cause)}`;
+    } finally {
+      state.unpinningId = "";
+      queueDraw("policy", "banners", "notice");
+    }
+  }
+
   const view = createDashboardView(ctx, element, state, {
-    refresh: () => requestRefresh(true), beginEdit, endEdit, enqueuePolicyPatch, runRecoveryCheck,
+    refresh: () => {
+      if (sessionController) sessionController.syncActive(true);
+      else void refreshSettingsPinnedList();
+      requestRefresh(true);
+    },
+    beginEdit,
+    endEdit,
+    enqueuePolicyPatch,
+    runRecoveryCheck,
     toggleWatchSession,
+    unpinSession,
+    toggleAdvanced() {
+      state.advancedOpen = !state.advancedOpen;
+      view.render(["advanced"]);
+    },
+    openAccountSwitch() {
+      void Promise.resolve(ctx.commands?.execute?.("kimicode-plus.accounts.openSwitch")).catch(() => {
+        state.notice = "请先安装并启用「多账号切换」插件。";
+        queueDraw("notice");
+      });
+    },
     chooseRange(range) {
       if (range === state.range) return;
       state.range = range;
       retry("history");
     },
+    chooseTab(tab) {
+      const normalized = tab === "stats" ? "stats" : "main";
+      if (state.activeTab === normalized) return;
+      state.activeTab = normalized;
+      view.render(["header", "tabs"]);
+    },
     retry,
-  });
+  }, { surface, sessionController });
   lifecycle.add(view.dispose);
+  if (sessionController) {
+    lifecycle.add(sessionController.subscribe(() => {
+      if (!lifecycle.closed) view.render(["header", "policy", "advanced"]);
+    }));
+  }
   lifecycle.add(() => {
     clearTimeout(drawTimer);
     clearTimeout(refreshTimer);
@@ -81,7 +156,7 @@ export function createDashboard(ctx, element) {
     const next = normalizePolicy({ recovery: raw }, state.policy).recovery;
     if (JSON.stringify(state.policy.recovery) === JSON.stringify(next)) return;
     state.policy = { ...state.policy, recovery: next };
-    queueDraw("recovery", "sessions");
+    queueDraw("recovery", "advanced", "sessions");
   }
 
   function updatePolicy(raw, preserveRecovery = false) {
@@ -204,7 +279,7 @@ export function createDashboard(ctx, element) {
     queueDraw("header", "banners");
     await Promise.all(allReadings.map(load));
     if (lifecycle.closed || generation !== refreshVersion) return;
-    if (state.refreshing && allReadings.every(key => state.readings[key]?.status === "ready")) state.notice = "数据已刷新。";
+    if (state.refreshing && allReadings.every(key => state.readings[key]?.status === "ready")) state.notice = "状态已刷新。";
     state.refreshing = false;
     queueDraw("header", "banners", "notice");
   }
@@ -269,13 +344,13 @@ export function createDashboard(ctx, element) {
   function runRecoveryCheck() {
     if (lifecycle.closed || state.checkingRecovery || state.recoveryBusyKey) return;
     state.checkingRecovery = true;
-    void recoveryAction("recovery.check", undefined, "已执行额度恢复检查。");
+    void recoveryAction("recovery.check", undefined, "已核对额度恢复状态。");
   }
 
   function toggleWatchSession(id, kind, watch) {
     if (lifecycle.closed || !id || state.checkingRecovery || state.recoveryBusyKey) return;
     state.recoveryBusyKey = `${kind}:${id}`;
-    void recoveryAction(watch ? "recovery.watch" : "recovery.unwatch", { id, kind }, watch ? "已加入限流自动续跑监听。" : "已停止监听该会话。");
+    void recoveryAction(watch ? "recovery.watch" : "recovery.unwatch", { id, kind }, watch ? "已加入限流自动续跑。" : "已停止监听该任务。");
   }
 
   function receiptChanged() {
@@ -306,6 +381,9 @@ export function createDashboard(ctx, element) {
     } else if (event?.type === "keepalive.reset") {
       invalidate("summary", "sessions", "receipts");
       requestRefresh();
+      void refreshSettingsPinnedList();
+    } else if (event?.type === "keepalive.session" || event?.type === "keepalive.changed") {
+      void refreshSettingsPinnedList();
     }
   }));
   lifecycle.add(subscribe(ctx, "recovery", event => {
@@ -315,11 +393,12 @@ export function createDashboard(ctx, element) {
       updateRecovery(event);
     }
   }));
-  lifecycle.add(listen(globalThis, "ekd:active-session", () => queueDraw("recovery")));
+  lifecycle.add(listen(globalThis, "ekd:active-session", () => queueDraw("recovery", "policy")));
   lifecycle.add(listen(globalThis, "ekd:account-switched", () => {
     if (lifecycle.closed) return;
     invalidate("summary", "sessions", "receipts", "recovery");
     requestRefresh();
+    void refreshSettingsPinnedList();
   }));
 
   function checkVisibility() {
@@ -332,6 +411,7 @@ export function createDashboard(ctx, element) {
     if (!wasVisible) {
       wasVisible = true;
       requestRefresh();
+      void refreshSettingsPinnedList();
     }
     queueDraw();
   }
@@ -346,7 +426,24 @@ export function createDashboard(ctx, element) {
     observer.observe(view.root);
     lifecycle.add(() => observer.disconnect());
   }
-  view.render(["header", "banners", "summary", "history", "policy", "recovery", "retention", "sessions", "receipts", "notice"]);
+  const initialSections = ["header", "banners", "recovery", "policy", "compaction", "advanced", "summary", "history", "retention", "sessions", "receipts", "notice"];
+  if (surface === "right-panel") initialSections.splice(1, 0, "tabs");
+  view.render(initialSections);
   checkVisibility();
-  return lifecycle.dispose;
+  if (sessionController && isVisible()) sessionController.syncActive();
+  const handle = () => lifecycle.dispose();
+  handle.dispose = handle;
+  handle.selectTab = tab => {
+    if (lifecycle.closed || surface !== "right-panel") return;
+    state.activeTab = tab === "stats" ? "stats" : "main";
+    view.render(["header", "tabs"]);
+  };
+  handle.focusSession = () => {
+    if (lifecycle.closed || surface !== "right-panel") return;
+    state.activeTab = "main";
+    view.render(["header", "tabs"]);
+    sessionController?.syncActive(true);
+    view.focusSession?.();
+  };
+  return handle;
 }

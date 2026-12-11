@@ -8,6 +8,7 @@ import {
   preflightAccount,
 } from "../services/accounts.js";
 import { createRelaySettings } from "./relay-settings.js";
+import { createAccountsOnboardingGuide } from "./guide.js";
 
 const MAX_LABEL_LENGTH = 80;
 
@@ -158,9 +159,10 @@ export function mountAccountManager(ctx, element, shared, surface) {
   const rows = new Map();
   listWrap.append(listEl);
   const renderDisposers = [];
+  const guide = createAccountsOnboardingGuide(doc);
   const relaySettings = createRelaySettings(doc, kit, relay);
   const lifecycle = new AbortController();
-  root.append(beforeRows, relaySettings.element, statusRegion, listWrap, afterRows);
+  root.append(beforeRows, guide.element, relaySettings.element, statusRegion, listWrap, afterRows);
 
   let disposed = false;
   let state;
@@ -358,6 +360,7 @@ export function mountAccountManager(ctx, element, shared, surface) {
     const accounts = Array.isArray(state?.accounts) ? state.accounts : [];
     const vaultUnlocked = state?.vaultUnlocked === true;
     const currentAlreadySaved = Boolean(state?.currentAccountId);
+    if (!loading && state) guide.syncAccountCount(accounts.length);
 
     // Header
     const header = createNode(doc, "div", "ekdp-acc-header ekdp-p-row ekdp-p-wrap ekdp-p-between");
@@ -885,6 +888,7 @@ export function mountAccountManager(ctx, element, shared, surface) {
     lifecycle.abort();
     stopAccounts();
     stopTransactions();
+    guide.dispose();
     relaySettings.dispose();
     deleteModal?.dispose();
     for (const item of rows.values()) flushDisposers(item.disposers);

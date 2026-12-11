@@ -15,6 +15,7 @@ import (
 
 type IdleKeepAliveSettings struct {
 	Enabled                bool `json:"enabled"`
+	PinnedOnly             bool `json:"pinnedOnly,omitempty"`
 	DefaultCount           int  `json:"defaultCount"`
 	MinQuotaPercent        int  `json:"minQuotaPercent"`
 	AutoMinContextTokens   int  `json:"autoMinContextTokens"`
@@ -36,6 +37,8 @@ type CompactionSettings struct {
 	Enabled          bool `json:"enabled"`
 	IdleMinutes      int  `json:"idleMinutes"`
 	ContextThreshold int  `json:"contextThreshold"`
+	WarmOnly         bool `json:"warmOnly,omitempty"`
+	PinnedOnly       bool `json:"pinnedOnly,omitempty"`
 }
 
 type RecoveryEntry struct {

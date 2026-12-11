@@ -644,6 +644,7 @@ func (m *Manager) checkUpdatesInternal(ctx context.Context, silent bool) (Update
 	m.updater.signedRaw = raw
 	m.updater.mu.Unlock()
 	m.backfillOfficialManifests(ctx, &catalog, raw)
+	m.notifyUpdateCheck()
 	return m.UpdateStatus(), nil
 }
 

@@ -246,6 +246,8 @@ func TestStage2StructuredParamForwardingAndValidation(t *testing.T) {
 		`{"id":"s1"}`,
 		`{"id":"s1","mode":"invalid"}`,
 		`{"id":"s1","mode":"count","targetCount":25}`,
+		`{"id":"s1","mode":"count","durationMinutes":600}`,
+		`{"id":"s1","mode":"count","pinnedDurationMinutes":30}`,
 		`{"id":"s1","mode":"count","untilAt":"not-a-time"}`,
 	} {
 		if _, err := m.runAction(ctx, id, tok, "keepalive.session.set", json.RawMessage(bad), nil); err == nil {
@@ -254,13 +256,14 @@ func TestStage2StructuredParamForwardingAndValidation(t *testing.T) {
 			t.Fatalf("keepalive.session.set(%s) error = %v, want 400", bad, err)
 		}
 	}
-	if _, err := m.runAction(ctx, id, tok, "keepalive.session.set", json.RawMessage(`{"id":"s1","mode":"count","targetCount":3,"durationMinutes":90,"untilAt":"2099-01-01T00:00:00Z","allowWallet":true,"extra":"drop"}`), nil); err != nil {
+	if _, err := m.runAction(ctx, id, tok, "keepalive.session.set", json.RawMessage(`{"id":"s1","mode":"count","targetCount":3,"durationMinutes":90,"untilAt":"2099-01-01T00:00:00Z","allowWallet":true,"pinned":true,"pinnedDurationMinutes":240,"extra":"drop"}`), nil); err != nil {
 		t.Fatalf("keepalive.session.set failed: %v", err)
 	}
 	kaCall := core.calls[len(core.calls)-1]
 	if kaCall.payload["id"] != "s1" || kaCall.payload["mode"] != "count" ||
 		kaCall.payload["targetCount"] != float64(3) || kaCall.payload["durationMinutes"] != float64(90) ||
-		kaCall.payload["untilAt"] != "2099-01-01T00:00:00Z" || kaCall.payload["allowWallet"] != true {
+		kaCall.payload["untilAt"] != "2099-01-01T00:00:00Z" || kaCall.payload["allowWallet"] != true ||
+		kaCall.payload["pinned"] != true || kaCall.payload["pinnedDurationMinutes"] != float64(240) {
 		t.Fatalf("unexpected keepalive.session.set payload: %+v", kaCall.payload)
 	}
 	if _, leaked := kaCall.payload["extra"]; leaked {

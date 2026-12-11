@@ -1,11 +1,25 @@
-export const COMPACTION_HINT_THRESHOLD = 300_000;
-export const DEFAULT_LEASE_DURATION_MINUTES = 120;
-export const LEASE_DURATION_OPTIONS = Object.freeze([30, 60, 120, 240, 480]);
+export const HOUR_OPTIONS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
+export const PRESET_HOURS = Object.freeze([1, 2, 4, 8]);
+export const DEFAULT_LEASE_HOURS = 2;
+export const DEFAULT_LEASE_DURATION_MINUTES = DEFAULT_LEASE_HOURS * 60;
+export const MAX_LEASE_HOURS = 8;
+
+export function clampLeaseHours(hours) {
+  const n = Math.round(Number(hours));
+  if (!Number.isFinite(n)) return DEFAULT_LEASE_HOURS;
+  return Math.max(1, Math.min(MAX_LEASE_HOURS, n));
+}
+
+export function hoursToCount(hours) {
+  const mins = clampLeaseHours(hours) * 60;
+  return Math.min(20, Math.max(1, Math.ceil(mins / 25)));
+}
 
 export const DEFAULT_POLICY = Object.freeze({
   keepAlive: { enabled: false, minutes: 25 },
   idleKeepAlive: {
     enabled: false,
+    pinnedOnly: false,
     defaultCount: 2,
     minQuotaPercent: 10,
     autoMinContextTokens: 80_000,
@@ -14,8 +28,14 @@ export const DEFAULT_POLICY = Object.freeze({
     autoMaxSessions: 1,
     autoAllowWallet: false,
   },
-  compaction: { enabled: false, idleMinutes: 25, contextThreshold: 60 },
-  recovery: { enabled: false, intervalSeconds: 60, entries: [] },
+  compaction: {
+    enabled: false,
+    idleMinutes: 25,
+    contextThreshold: 60,
+    warmOnly: true,
+    pinnedOnly: true,
+  },
+  recovery: { enabled: false, intervalSeconds: 60, entries: [], rateLimitedSessions: [] },
 });
 
 export function parseIntInRange(text, min, max) {
@@ -41,6 +61,9 @@ export function normalizePolicy(raw, base = DEFAULT_POLICY) {
       ? Number(idleKeepAlive.minQuotaPercent)
       : base.idleKeepAlive.minQuotaPercent,
   };
+  if ("pinnedOnly" in idleKeepAlive || "pinnedOnly" in base.idleKeepAlive) {
+    nextIdleKeepAlive.pinnedOnly = Boolean(idleKeepAlive.pinnedOnly ?? base.idleKeepAlive.pinnedOnly);
+  }
   if ("autoMinContextTokens" in idleKeepAlive || "autoMinContextTokens" in base.idleKeepAlive) {
     nextIdleKeepAlive.autoMinContextTokens = Number.isFinite(Number(idleKeepAlive.autoMinContextTokens))
       ? Math.max(80_000, Math.min(2_000_000, Number(idleKeepAlive.autoMinContextTokens)))
@@ -64,28 +87,41 @@ export function normalizePolicy(raw, base = DEFAULT_POLICY) {
   if ("autoAllowWallet" in idleKeepAlive || "autoAllowWallet" in base.idleKeepAlive) {
     nextIdleKeepAlive.autoAllowWallet = false;
   }
+  const nextCompaction = {
+    enabled: compaction.enabled ?? base.compaction.enabled,
+    idleMinutes: Number.isFinite(Number(compaction.idleMinutes))
+      ? Number(compaction.idleMinutes)
+      : base.compaction.idleMinutes,
+    contextThreshold: Number.isFinite(Number(compaction.contextThreshold))
+      ? Number(compaction.contextThreshold)
+      : base.compaction.contextThreshold,
+  };
+  if ("warmOnly" in compaction || "warmOnly" in base.compaction) {
+    nextCompaction.warmOnly = Boolean(compaction.warmOnly ?? base.compaction.warmOnly);
+  }
+  if ("pinnedOnly" in compaction || "pinnedOnly" in base.compaction) {
+    nextCompaction.pinnedOnly = Boolean(compaction.pinnedOnly ?? base.compaction.pinnedOnly);
+  }
+  const nextRecovery = {
+    enabled: recovery.enabled ?? base.recovery.enabled,
+    intervalSeconds: Number.isFinite(Number(recovery.intervalSeconds))
+      ? Number(recovery.intervalSeconds)
+      : base.recovery.intervalSeconds,
+    entries: Array.isArray(recovery.entries) ? recovery.entries.slice() : base.recovery.entries.slice(),
+  };
+  if ("rateLimitedSessions" in recovery || "rateLimitedSessions" in base.recovery) {
+    nextRecovery.rateLimitedSessions = Array.isArray(recovery.rateLimitedSessions)
+      ? recovery.rateLimitedSessions.slice()
+      : (Array.isArray(base.recovery.rateLimitedSessions) ? base.recovery.rateLimitedSessions.slice() : []);
+  }
   return {
     keepAlive: {
       enabled: keepAlive.enabled ?? base.keepAlive.enabled,
       minutes: Number.isFinite(Number(keepAlive.minutes)) ? Number(keepAlive.minutes) : base.keepAlive.minutes,
     },
     idleKeepAlive: nextIdleKeepAlive,
-    compaction: {
-      enabled: compaction.enabled ?? base.compaction.enabled,
-      idleMinutes: Number.isFinite(Number(compaction.idleMinutes))
-        ? Number(compaction.idleMinutes)
-        : base.compaction.idleMinutes,
-      contextThreshold: Number.isFinite(Number(compaction.contextThreshold))
-        ? Number(compaction.contextThreshold)
-        : base.compaction.contextThreshold,
-    },
-    recovery: {
-      enabled: recovery.enabled ?? base.recovery.enabled,
-      intervalSeconds: Number.isFinite(Number(recovery.intervalSeconds))
-        ? Number(recovery.intervalSeconds)
-        : base.recovery.intervalSeconds,
-      entries: Array.isArray(recovery.entries) ? recovery.entries.slice() : base.recovery.entries.slice(),
-    },
+    compaction: nextCompaction,
+    recovery: nextRecovery,
   };
 }
 
@@ -98,12 +134,13 @@ export function parseRecoveryEntryTarget(entry) {
 }
 
 export function isPolicyEvent(event) {
-  return event && typeof event === "object" && ("idleKeepAlive" in event || "keepAlive" in event);
+  return event && typeof event === "object" && ("idleKeepAlive" in event || "keepAlive" in event || "compaction" in event);
 }
 
 export function matchesKeepAliveLeaseView(liveView, rpcView, payload = {}) {
   if (!liveView || !rpcView || typeof liveView !== "object" || typeof rpcView !== "object") return false;
   if (liveView.mode !== payload.mode || liveView.mode !== rpcView.mode) return false;
+  if (payload.pinned !== undefined && Boolean(liveView.pinned) !== Boolean(payload.pinned)) return false;
   if (payload.mode === "count") {
     if (liveView.targetCount !== rpcView.targetCount) return false;
     if ((liveView.leaseId ?? "") !== (rpcView.leaseId ?? "")) return false;
@@ -118,10 +155,11 @@ export function matchesKeepAliveLeaseView(liveView, rpcView, payload = {}) {
 export function matchesPendingKeepAliveConfirm(request, view) {
   if (!request || !view || typeof view !== "object") return false;
   if (view.mode !== request.mode) return false;
+  if (request.pinned !== undefined && Boolean(view.pinned) !== Boolean(request.pinned)) return false;
   if (request.mode !== "count") {
     return !view.leaseId;
   }
-  if (view.targetCount !== request.targetCount) return false;
+  if (request.targetCount !== undefined && view.targetCount !== request.targetCount) return false;
   if (request.untilAt && view.untilAt !== request.untilAt) return false;
   if (request.allowWallet !== undefined && view.allowWallet !== undefined
     && Boolean(view.allowWallet) !== Boolean(request.allowWallet)) {

@@ -524,13 +524,53 @@ func (s *NativeService) runCompaction(ctx context.Context, settings AutomationSe
 	return s.runCompactionWithPrefetch(ctx, settings, id, now, nil)
 }
 
+func (s *NativeService) isSessionRecoveryOwned(settings AutomationSettings, sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	for _, entry := range settings.Recovery.Entries {
+		targetID := strings.TrimPrefix(strings.TrimSpace(entry.ID), "session:")
+		if targetID != sessionID && strings.TrimSpace(entry.ID) != sessionID {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(entry.Status)) {
+		case "WATCHING", "WAITING", "PAUSED":
+			return true
+		}
+	}
+	if snapshot, ok := s.automationSnapshot(sessionID); ok && snapshot.quota {
+		return true
+	}
+	return false
+}
+
 func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings AutomationSettings, id string, now time.Time, prefetch *automationTickPrefetch) (nextAt time.Time) {
-	if s.isSafe() || s.isAutomationPausedForSwitch() {
+	if s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(settings, id) {
 		return
 	}
 	snapshot, ok := s.automationSnapshot(id)
 	if !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, prefetch.liveFor(ctx, s, snapshot)) || s.isIdleKeepAliveProtectingWithPrefetch(ctx, settings, id, now, prefetch) {
 		return
+	}
+	warmRef := snapshot.lastActivity
+	if settings.Compaction.PinnedOnly || settings.Compaction.WarmOnly {
+		rec, recErr := prefetch.recordFor(ctx, s, id)
+		if recErr != nil {
+			return
+		}
+		binding, _ := parseKeepAliveLeaseBinding(rec.BindingJSON)
+		if settings.Compaction.PinnedOnly && !binding.Pinned {
+			return
+		}
+		if lastProbe := parseSortableOrRFC3339(rec.LastKeepAliveAt); lastProbe.After(warmRef) {
+			warmRef = lastProbe
+		}
+		if settings.Compaction.WarmOnly {
+			window := 30 * time.Minute
+			if warmRef.IsZero() || now.Sub(warmRef) >= window {
+				return
+			}
+		}
 	}
 	// Check the cheap local signals before refreshing: refreshAutomationSnapshot
 	// makes official requests, and running it for every historical idle session
@@ -543,7 +583,7 @@ func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings 
 	if err != nil || !allowed {
 		return
 	}
-	idleAt := snapshot.lastActivity.Add(time.Duration(settings.Compaction.IdleMinutes) * time.Minute)
+	idleAt := warmRef.Add(time.Duration(settings.Compaction.IdleMinutes) * time.Minute)
 	if allowedAt.After(idleAt) {
 		idleAt = allowedAt
 	}
@@ -552,7 +592,30 @@ func (s *NativeService) runCompactionWithPrefetch(ctx context.Context, settings 
 	}
 	nextAt = now.Add(automationScanInterval)
 	snapshot, ok, err = s.refreshAutomationSnapshot(ctx, id, now)
-	if err != nil || !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, s.automationLive(ctx, snapshot)) || s.isIdleKeepAliveProtecting(ctx, settings, id, now) || now.Sub(snapshot.lastActivity) < time.Duration(settings.Compaction.IdleMinutes)*time.Minute {
+	if err != nil || !ok || sessionIsArchivedOrDone(snapshot.session) || goalBlocksIdle(snapshot) || compactionBlocked(snapshot, s.automationLive(ctx, snapshot)) || s.isIdleKeepAliveProtecting(ctx, settings, id, now) {
+		return
+	}
+	freshWarmRef := snapshot.lastActivity
+	if settings.Compaction.PinnedOnly || settings.Compaction.WarmOnly {
+		rec, recErr := s.loadSessionKeepAlive(ctx, id)
+		if recErr != nil {
+			return
+		}
+		binding, _ := parseKeepAliveLeaseBinding(rec.BindingJSON)
+		if settings.Compaction.PinnedOnly && !binding.Pinned {
+			return
+		}
+		if lastProbe := parseSortableOrRFC3339(rec.LastKeepAliveAt); lastProbe.After(freshWarmRef) {
+			freshWarmRef = lastProbe
+		}
+		if settings.Compaction.WarmOnly {
+			window := 30 * time.Minute
+			if freshWarmRef.IsZero() || now.Sub(freshWarmRef) >= window {
+				return
+			}
+		}
+	}
+	if now.Sub(freshWarmRef) < time.Duration(settings.Compaction.IdleMinutes)*time.Minute {
 		return
 	}
 	if !compactionContextOverThreshold(snapshot.session.Usage, settings.Compaction.ContextThreshold) {
@@ -893,6 +956,14 @@ func (s *NativeService) automationScheduledTick(ctx context.Context, now time.Ti
 	if err = s.expireCompactions(ctx, now); err != nil {
 		return err
 	}
+	// Run recovery BEFORE keepalive and compaction so quota refreshes always resume
+	// interrupted real tasks first rather than spending quota on keepalive probes.
+	recoveryErr := s.recoveryTick(ctx, settings, now)
+	if settings.Recovery.Enabled || len(settings.Recovery.Entries) > 0 {
+		if freshSettings, freshErr := s.automationSettings(ctx); freshErr == nil {
+			settings = freshSettings
+		}
+	}
 	if syncErr == nil && scanned && (settings.IdleKeepAlive.Enabled || settings.Compaction.Enabled || hasManualLease) {
 		s.reconcilePendingProbeUsage(ctx, now)
 		prefetch := s.prefetchAutomationTick(ctx, now)
@@ -908,7 +979,7 @@ func (s *NativeService) automationScheduledTick(ctx context.Context, now time.Ti
 			}
 		}
 	}
-	return errors.Join(syncErr, s.pruneAutomationIntents(ctx, now), s.recoveryTick(ctx, settings, now))
+	return errors.Join(syncErr, s.pruneAutomationIntents(ctx, now), recoveryErr)
 }
 
 func (s *NativeService) runAutomation() {

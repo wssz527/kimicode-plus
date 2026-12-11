@@ -198,7 +198,7 @@ export function createQuotaNode(doc, account) {
   }
 
   if (account.current) {
-    const hint = createNode(doc, "span", "ekdp-acc-sub", "· 实时用量见官方套餐区");
+    const hint = createNode(doc, "span", "ekdp-acc-sub", "实时用量见官方套餐区");
     wrap.append(hint);
   }
   return wrap;

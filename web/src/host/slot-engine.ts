@@ -13,6 +13,7 @@ import type {
   OfficialSectionEntry,
   PluginFaultIdentity,
   PluginPanelRecord,
+  PluginUpdateBannerItem,
   RendererInstallOptions,
   RendererState,
   SettingsSlotSection,
@@ -152,6 +153,15 @@ export const NATIVE_RENDERER_STYLES = `
     .ekd-upd-primary:disabled{opacity:.6;cursor:default}
     .ekd-upd-link{padding:0;border:0;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:11.5px/1.4 var(--font-ui,system-ui);cursor:pointer}
     .ekd-upd-link:hover{color:var(--color-text,light-dark(#1a1c20,#eee));text-decoration:underline}
+    .ekd-upd-plugin-box{display:flex;flex-direction:column;gap:6px;padding-top:10px;border-top:1px solid var(--color-line,rgba(128,128,128,.24))}
+    .ekd-upd-plugin-box:first-child{padding-top:0;border-top:0}
+    .ekd-upd-plugin-list{display:flex;flex-direction:column;gap:6px;max-height:200px;overflow-y:auto}
+    .ekd-upd-plugin-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--color-line,rgba(128,128,128,.2));border-radius:8px;background:var(--color-hover,rgba(128,128,128,.06))}
+    .ekd-upd-plugin-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
+    .ekd-upd-plugin-name{font-size:12px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ekd-upd-plugin-ver{font-size:11px;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93));font-variant-numeric:tabular-nums}
+    .ekd-upd-plugin-tag{flex:none;font-size:10.5px;font-weight:500;padding:2px 6px;border-radius:999px;background:color-mix(in srgb,var(--color-accent,#2563eb) 14%,transparent);color:var(--color-accent,#2563eb);white-space:nowrap}
+    .ekd-upd-plugin-tag.is-blocked{background:color-mix(in srgb,var(--color-warning,#b4761f) 15%,transparent);color:var(--color-warning,#b4761f)}
     [data-ekdp-keepalive-collapsed="true"]{display:none!important}
     .wb-keepalive-probe{margin:6px 0;padding:4px 10px;border:1px solid var(--color-line,light-dark(#0002,#fff2));border-radius:8px;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font-size:12px}
     .wb-keepalive-probe>summary{cursor:pointer;display:flex;align-items:center;gap:6px;user-select:none;list-style:none}
@@ -891,6 +901,7 @@ export interface SlotEngine {
   applyFeatures(next: { multiSession?: boolean } | null | undefined, initial: boolean): void;
   refreshFeatures(): Promise<void>;
   applyUpdateStatus(status: UpdateStatusPayload | null): void;
+  applyPluginUpdates(items: PluginUpdateBannerItem[]): void;
   disposeUpdateSurface(): void;
   syncNativeEntries(): void;
   removeEntry(action: string): void;
@@ -911,6 +922,7 @@ export interface SlotEngine {
     onConfigSaved?: (() => void) | null;
     onAccountSwitched?: (() => void) | null;
     pluginRefresh?: (() => void) | null;
+    refreshPluginUpdates?: (() => Promise<void> | void) | null;
   }): void;
   createRemove(): () => Promise<void>;
 }
@@ -955,6 +967,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   let onConfigSaved: (() => void) | null = null;
   let onAccountSwitched: (() => void) | null = null;
   let pluginRefresh: (() => void) | null = null;
+  let refreshPluginUpdates: (() => Promise<void> | void) | null = null;
   const syncSettingsFallback = () => {
     if (state.contracts && !state.removed) pluginHooks.syncPluginSettingsSlots(state.contracts);
   };
@@ -1525,6 +1538,8 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
 
   // --- Update pill & popover -----------------------------------------------
+  const PLUGIN_UPDATE_DISMISS_KEY = 'ekd.pluginUpdateDismissed';
+
   function dismissedVersions(): Set<string> {
     try {
       const raw = window.localStorage.getItem(UPDATE_DISMISS_KEY);
@@ -1557,6 +1572,47 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     if (readUpdateDismissed() === version) return true;
     return dismissedVersions().has(version);
   }
+  function pluginUpdatesSignature(items: PluginUpdateBannerItem[]): string {
+    return items
+      .map(item => `${item.id}@${item.latestVersion}`)
+      .sort()
+      .join(',');
+  }
+  function pluginUpdatesDismissed(items: PluginUpdateBannerItem[]): boolean {
+    const sig = pluginUpdatesSignature(items);
+    if (!sig) return false;
+    try {
+      if (window.sessionStorage.getItem(PLUGIN_UPDATE_DISMISS_KEY) === sig) return true;
+      return window.localStorage.getItem(PLUGIN_UPDATE_DISMISS_KEY) === sig;
+    } catch {
+      return false;
+    }
+  }
+  function writePluginUpdatesDismissed(sig: string): void {
+    try {
+      if (sig) {
+        window.localStorage.setItem(PLUGIN_UPDATE_DISMISS_KEY, sig);
+        window.sessionStorage.setItem(PLUGIN_UPDATE_DISMISS_KEY, sig);
+      } else {
+        window.localStorage.removeItem(PLUGIN_UPDATE_DISMISS_KEY);
+        window.sessionStorage.removeItem(PLUGIN_UPDATE_DISMISS_KEY);
+      }
+    } catch {}
+  }
+  function applicablePluginUpdates(): PluginUpdateBannerItem[] {
+    return state.pluginUpdates.filter(item => item.canApply);
+  }
+  function coreUpdateVisible(status: UpdateStatusPayload | null): boolean {
+    if (!status || !UPDATE_VISIBLE_STATES.has(status.state)) return false;
+    if (status.state !== 'available') return true;
+    return !updateDismissed(status);
+  }
+  function pluginUpdateVisible(): boolean {
+    if (state.pluginUpdateBusy) return true;
+    const applicable = applicablePluginUpdates();
+    if (applicable.length === 0) return false;
+    return !pluginUpdatesDismissed(applicable);
+  }
   function updatePercent(status: UpdateStatusPayload | null): number {
     const total = Number(status?.totalBytes) || 0;
     if (!total) return 0;
@@ -1564,19 +1620,23 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
   }
   function updatePillLabel(status: UpdateStatusPayload | null): string {
-    switch (status?.state) {
-      case 'available': return '有新版本';
-      case 'downloading': return `更新中 ${updatePercent(status)}%`;
-      case 'verifying': return '正在更新…';
-      case 'restarting': return '正在重启…';
-      case 'rolled_back': return '更新已回滚';
-      default: return '有新版本';
+    if (coreUpdateVisible(status)) {
+      switch (status?.state) {
+        case 'available': return '有新版本';
+        case 'downloading': return `更新中 ${updatePercent(status)}%`;
+        case 'verifying': return '正在更新…';
+        case 'restarting': return '正在重启…';
+        case 'rolled_back': return '更新已回滚';
+        default: return '有新版本';
+      }
     }
+    if (state.pluginUpdateBusy) return '正在更新插件…';
+    const applicable = applicablePluginUpdates();
+    if (applicable.length > 0) return `${applicable.length} 个插件可更新`;
+    return '有新版本';
   }
   function updatePillVisible(status: UpdateStatusPayload | null): boolean {
-    if (!status || !UPDATE_VISIBLE_STATES.has(status.state)) return false;
-    if (status.state !== 'available') return true;
-    return !updateDismissed(status);
+    return coreUpdateVisible(status) || pluginUpdateVisible();
   }
   function closeUpdatePopover(): void {
     if (state.updateOutside) {
@@ -1664,20 +1724,61 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
         if (typeof window.open === 'function') window.open(safe, '_blank', 'noopener,noreferrer');
       });
   }
+  async function runBatchPluginUpdates(): Promise<void> {
+    if (state.pluginUpdateBusy || state.removed) return;
+    const targets = applicablePluginUpdates();
+    if (targets.length === 0) return;
+    state.pluginUpdateBusy = true;
+    state.pluginUpdateError = '';
+    const failures: string[] = [];
+    let updatedCount = 0;
+    for (let i = 0; i < targets.length; i += 1) {
+      if (state.removed) return;
+      const item = targets[i]!;
+      state.pluginUpdateNote = `正在更新「${item.name}」（${i + 1}/${targets.length}）…`;
+      syncUpdatePill();
+      try {
+        await bridge.coreFetch('POST', `/plugins/${encodeURIComponent(item.id)}/update`, {});
+        updatedCount += 1;
+      } catch (cause: any) {
+        failures.push(`${item.name}：${cause?.message || '更新失败'}`);
+      }
+    }
+    state.pluginUpdateBusy = false;
+    if (failures.length > 0) {
+      state.pluginUpdateNote = updatedCount > 0 ? `已更新 ${updatedCount} 个插件，部分失败：` : '';
+      state.pluginUpdateError = failures.join('；');
+    } else {
+      state.pluginUpdateNote = `已完成 ${updatedCount} 个已安装插件更新。`;
+      state.pluginUpdateError = '';
+    }
+    try {
+      await refreshPluginUpdates?.();
+    } catch {}
+    syncUpdatePill();
+  }
   function paintUpdatePopover(): void {
     const popover = state.updatePopover;
     const status = state.updateStatus;
     if (!popover) return;
+    const hasCore = coreUpdateVisible(status);
+    const pluginsToShow = hasCore ? state.pluginUpdates : applicablePluginUpdates();
+    const hasPlugins = pluginsToShow.length > 0 || state.pluginUpdateBusy || Boolean(state.pluginUpdateError);
+    const pluginSig = pluginsToShow.map(item => `${item.id}:${item.currentVersion}->${item.latestVersion}:${item.canApply ? '1' : '0'}`).join(';');
     const previous = state.updatePainted;
-    const shape = status
-      ? [status.state, status.error || '', status.note || '', status.cannotApplyReason || '', status.releaseNotes || '', status.releaseUrl || '', status.latestVersion || '', status.canApply ? '1' : '0'].join('|')
-      : '';
+    const shape = [
+      hasCore && status ? [status.state, status.error || '', status.note || '', status.cannotApplyReason || '', status.releaseNotes || '', status.releaseUrl || '', status.latestVersion || '', status.canApply ? '1' : '0'].join('|') : 'no-core',
+      pluginSig,
+      state.pluginUpdateBusy ? 'busy' : 'idle',
+      state.pluginUpdateNote,
+      state.pluginUpdateError,
+    ].join('||');
     if (previous && previous.popover === popover && previous.shape === shape) {
       const percent = updatePercent(status);
       const fill = previous.fill;
       if (fill) fill.style.width = `${percent}%`;
       if (previous.progress) previous.progress.textContent = `正在下载更新… ${percent}%`;
-      if (previous.title) {
+      if (previous.title && hasCore) {
         previous.title.textContent = status?.state === 'available'
           ? `发现新版本 v${status.latestVersion || ''}`
           : `KimiCode+ ${updatePillLabel(status)}`;
@@ -1687,18 +1788,31 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     const painted: UpdatePaintedState = { popover, shape, fill: null, progress: null, title: null };
     state.updatePainted = painted;
     popover.replaceChildren();
-    if (!status) return;
+    if (!hasCore && !hasPlugins) return;
+
     const head = markSelfManaged(document.createElement('div'));
     head.className = 'ekd-upd-head';
     const title = markSelfManaged(document.createElement('strong'));
     title.className = 'ekd-upd-title';
-    title.textContent = status.state === 'available'
-      ? `发现新版本 v${status.latestVersion || ''}`
-      : `KimiCode+ ${updatePillLabel(status)}`;
+    if (hasCore && status) {
+      title.textContent = status.state === 'available'
+        ? `发现新版本 v${status.latestVersion || ''}`
+        : `KimiCode+ ${updatePillLabel(status)}`;
+    } else if (state.pluginUpdateBusy) {
+      title.textContent = '正在更新已安装插件';
+    } else {
+      title.textContent = `发现 ${pluginsToShow.length} 个已安装插件更新`;
+    }
     painted.title = title;
     const meta = markSelfManaged(document.createElement('span'));
     meta.className = 'ekd-upd-meta';
-    meta.textContent = status.currentVersion ? `KimiCode+ · 当前 v${status.currentVersion}` : 'KimiCode+';
+    if (hasCore && status?.currentVersion) {
+      meta.textContent = pluginsToShow.length > 0
+        ? `KimiCode+ · 当前 v${status.currentVersion} · 另有 ${pluginsToShow.length} 个插件新版`
+        : `KimiCode+ · 当前 v${status.currentVersion}`;
+    } else {
+      meta.textContent = 'KimiCode+ · 已安装官方插件热更新';
+    }
     const close = markSelfManaged(document.createElement('button'));
     close.type = 'button';
     close.className = 'ekd-upd-close';
@@ -1716,65 +1830,129 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
 
     const body = markSelfManaged(document.createElement('div'));
     body.className = 'ekd-upd-body';
-    const message = status.error || status.note || status.cannotApplyReason || '';
-    if (status.state === 'downloading') {
-      const percent = updatePercent(status);
-      const bar = markSelfManaged(document.createElement('div'));
-      bar.className = 'ekd-upd-bar';
-      const fill = markSelfManaged(document.createElement('span'));
-      fill.style.width = `${percent}%`;
-      bar.append(fill);
-      body.append(bar);
-      const progress = markSelfManaged(document.createElement('p'));
-      progress.className = 'ekd-upd-message';
-      progress.textContent = `正在下载更新… ${percent}%`;
-      body.append(progress);
-      painted.fill = fill;
-      painted.progress = progress;
-    } else if (message) {
-      const note = markSelfManaged(document.createElement('p'));
-      note.className = 'ekd-upd-message';
-      note.textContent = message;
-      body.append(note);
+    if (hasCore && status) {
+      const message = status.error || status.note || status.cannotApplyReason || '';
+      if (status.state === 'downloading') {
+        const percent = updatePercent(status);
+        const bar = markSelfManaged(document.createElement('div'));
+        bar.className = 'ekd-upd-bar';
+        const fill = markSelfManaged(document.createElement('span'));
+        fill.style.width = `${percent}%`;
+        bar.append(fill);
+        body.append(bar);
+        const progress = markSelfManaged(document.createElement('p'));
+        progress.className = 'ekd-upd-message';
+        progress.textContent = `正在下载更新… ${percent}%`;
+        body.append(progress);
+        painted.fill = fill;
+        painted.progress = progress;
+      } else if (message) {
+        const note = markSelfManaged(document.createElement('p'));
+        note.className = 'ekd-upd-message';
+        note.textContent = message;
+        body.append(note);
+      }
+      if (status.releaseNotes) {
+        const notes = markSelfManaged(document.createElement('div'));
+        notes.className = 'ekd-upd-notes';
+        const notesTitle = markSelfManaged(document.createElement('h4'));
+        notesTitle.className = 'ekd-upd-notes-title';
+        notesTitle.textContent = '更新内容';
+        const notesBody = markSelfManaged(document.createElement('div'));
+        notesBody.className = 'ekd-upd-notes-body';
+        appendReleaseNotes(notesBody, status.releaseNotes);
+        notes.append(notesTitle, notesBody);
+        body.append(notes);
+      }
     }
-    if (status.releaseNotes) {
-      const notes = markSelfManaged(document.createElement('div'));
-      notes.className = 'ekd-upd-notes';
-      const notesTitle = markSelfManaged(document.createElement('h4'));
-      notesTitle.className = 'ekd-upd-notes-title';
-      notesTitle.textContent = '更新内容';
-      const notesBody = markSelfManaged(document.createElement('div'));
-      notesBody.className = 'ekd-upd-notes-body';
-      appendReleaseNotes(notesBody, status.releaseNotes);
-      notes.append(notesTitle, notesBody);
-      body.append(notes);
+
+    if (hasPlugins) {
+      const box = markSelfManaged(document.createElement('div'));
+      box.className = 'ekd-upd-plugin-box';
+      if (hasCore) {
+        const subTitle = markSelfManaged(document.createElement('h4'));
+        subTitle.className = 'ekd-upd-notes-title';
+        subTitle.textContent = `已安装插件更新（${pluginsToShow.length}）`;
+        box.append(subTitle);
+      }
+      if (state.pluginUpdateNote) {
+        const note = markSelfManaged(document.createElement('p'));
+        note.className = 'ekd-upd-message';
+        note.textContent = state.pluginUpdateNote;
+        box.append(note);
+      }
+      if (state.pluginUpdateError) {
+        const err = markSelfManaged(document.createElement('p'));
+        err.className = 'ekd-upd-message is-error';
+        err.textContent = state.pluginUpdateError;
+        box.append(err);
+      }
+      if (pluginsToShow.length > 0) {
+        const list = markSelfManaged(document.createElement('div'));
+        list.className = 'ekd-upd-plugin-list';
+        for (const item of pluginsToShow) {
+          const row = markSelfManaged(document.createElement('div'));
+          row.className = 'ekd-upd-plugin-row';
+          const copy = markSelfManaged(document.createElement('div'));
+          copy.className = 'ekd-upd-plugin-copy';
+          const name = markSelfManaged(document.createElement('span'));
+          name.className = 'ekd-upd-plugin-name';
+          name.textContent = item.name || item.id;
+          const ver = markSelfManaged(document.createElement('span'));
+          ver.className = 'ekd-upd-plugin-ver';
+          ver.textContent = `v${item.currentVersion} → v${item.latestVersion}`;
+          copy.append(name, ver);
+          const tag = markSelfManaged(document.createElement('span'));
+          tag.className = `ekd-upd-plugin-tag${item.canApply ? '' : ' is-blocked'}`;
+          tag.textContent = item.canApply ? '可热更新' : (item.requiresCoreUpdate ? '需先升核心' : '暂不可更新');
+          if (!item.canApply && item.cannotApplyReason) tag.title = item.cannotApplyReason;
+          row.append(copy, tag);
+          list.append(row);
+        }
+        box.append(list);
+      }
+      body.append(box);
     }
 
     const foot = markSelfManaged(document.createElement('div'));
     foot.className = 'ekd-upd-foot';
     const links = markSelfManaged(document.createElement('div'));
     links.className = 'ekd-upd-links';
-    const releaseUrl = typeof status.releaseUrl === 'string' ? status.releaseUrl : '';
-    if (/^https:\/\//i.test(releaseUrl)) {
-      appendUpdateAction(links, '查看发布页', 'ekd-upd-link', () => {
-        openExternal(releaseUrl);
+    if (hasCore && status) {
+      const releaseUrl = typeof status.releaseUrl === 'string' ? status.releaseUrl : '';
+      if (/^https:\/\//i.test(releaseUrl)) {
+        appendUpdateAction(links, '查看发布页', 'ekd-upd-link', () => {
+          openExternal(releaseUrl);
+        });
+      }
+      appendUpdateAction(links, '更新设置', 'ekd-upd-link', () => {
+        closeUpdatePopover();
+        void openSettings('kimicode-plus').catch(() => {});
+      });
+    } else {
+      appendUpdateAction(links, '打开插件页', 'ekd-upd-link', () => {
+        closeUpdatePopover();
+        void openSettings('plugins-ekd').catch(() => {});
       });
     }
-    appendUpdateAction(links, '更新设置', 'ekd-upd-link', () => {
-      closeUpdatePopover();
-      void openSettings('kimicode-plus').catch(() => {});
-    });
     const actions = markSelfManaged(document.createElement('div'));
     actions.className = 'ekd-upd-actions';
-    if (status.state === 'available' && status.latestVersion) {
+    if (hasCore && status && status.state === 'available' && status.latestVersion) {
       const versionToDismiss = status.latestVersion;
       appendUpdateAction(actions, '忽略此版本', 'ekd-upd-secondary', () => {
         writeUpdateDismissed(versionToDismiss);
         closeUpdatePopover();
         syncUpdatePill();
       });
+    } else if (!hasCore && pluginsToShow.length > 0 && !state.pluginUpdateBusy) {
+      const sigToDismiss = pluginUpdatesSignature(applicablePluginUpdates());
+      appendUpdateAction(actions, '忽略本次更新', 'ekd-upd-secondary', () => {
+        writePluginUpdatesDismissed(sigToDismiss);
+        closeUpdatePopover();
+        syncUpdatePill();
+      });
     }
-    if (status.state === 'available' && status.canApply) {
+    if (hasCore && status && status.state === 'available' && status.canApply) {
       const applyButton = appendUpdateAction(actions, '下载并更新', 'ekd-upd-primary', () => {
         if (applyButton.disabled) return;
         applyButton.disabled = true;
@@ -1789,6 +1967,17 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
             body.append(text);
           });
       });
+    } else if (!hasCore && applicablePluginUpdates().length > 0) {
+      const batchButton = appendUpdateAction(
+        actions,
+        state.pluginUpdateBusy ? '更新中…' : '一键全部更新',
+        'ekd-upd-primary',
+        () => {
+          if (state.pluginUpdateBusy) return;
+          void runBatchPluginUpdates();
+        },
+      );
+      batchButton.disabled = state.pluginUpdateBusy;
     }
     if (links.childElementCount > 0) foot.append(links);
     if (actions.childElementCount > 0) foot.append(actions);
@@ -1820,7 +2009,8 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   }
   function syncUpdatePill(): void {
     const status = state.updateStatus;
-    if (state.removed || !status) {
+    const visible = !state.removed && updatePillVisible(status);
+    if (!visible) {
       if (!state.updatePill && !state.updatePopover) return;
       closeUpdatePopover();
       state.updatePill?.remove();
@@ -1828,7 +2018,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       state.updatePillDigest = '';
       return;
     }
-    const tail = updatePillVisible(status) ? module.findChatHeaderTail(document) : null;
+    const tail = module.findChatHeaderTail(document);
     if (!tail) {
       if (!state.updatePill && !state.updatePopover) return;
       closeUpdatePopover();
@@ -1837,12 +2027,20 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       state.updatePillDigest = '';
       return;
     }
+    const hasCore = coreUpdateVisible(status);
+    const pillState = hasCore && status ? status.state : (state.pluginUpdateBusy ? 'downloading' : 'available');
+    const applicableCount = applicablePluginUpdates().length;
     const digest = [
-      status.state,
+      pillState,
       updatePillLabel(status),
-      status.latestVersion || '',
-      status.canApply ? '1' : '0',
-      status.error || status.note || status.cannotApplyReason || '',
+      hasCore && status ? (status.latestVersion || '') : '',
+      hasCore && status ? (status.canApply ? '1' : '0') : '0',
+      hasCore && status ? (status.error || status.note || status.cannotApplyReason || '') : '',
+      pluginUpdatesSignature(state.pluginUpdates),
+      String(applicableCount),
+      state.pluginUpdateBusy ? '1' : '0',
+      state.pluginUpdateNote,
+      state.pluginUpdateError,
     ].join('|');
     if (state.updatePill?.parentElement === tail && digest === state.updatePillDigest) return;
     state.updatePillDigest = digest;
@@ -1862,11 +2060,17 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     const pill = state.updatePill;
     if (pill.parentElement !== tail) tail.append(pill);
     const label = updatePillLabel(status);
-    pill.dataset.state = status.state;
+    pill.dataset.state = pillState;
     pill.setAttribute('aria-label', `KimiCode+ ${label}`);
-    pill.title = status.state === 'available'
-      ? `KimiCode+ v${status.latestVersion || ''} 可用，点击查看更新`
-      : label;
+    if (hasCore && status?.state === 'available') {
+      pill.title = applicableCount > 0
+        ? `KimiCode+ v${status.latestVersion || ''} 及 ${applicableCount} 个已安装插件有新版本，点击查看`
+        : `KimiCode+ v${status.latestVersion || ''} 可用，点击查看更新`;
+    } else if (!hasCore && applicableCount > 0) {
+      pill.title = `${applicableCount} 个已安装插件有新版本，点击查看并一键更新`;
+    } else {
+      pill.title = label;
+    }
     pill.replaceChildren();
     const icon = markSelfManaged(document.createElement('span'));
     icon.className = 'upd-pill-icon-wrap';
@@ -1892,6 +2096,15 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.updateStatus = status;
     syncUpdatePill();
   }
+  function applyPluginUpdates(items: PluginUpdateBannerItem[]): void {
+    if (state.removed) return;
+    state.pluginUpdates = Array.isArray(items) ? items : [];
+    if (state.pluginUpdates.length === 0 && !state.pluginUpdateBusy) {
+      state.pluginUpdateNote = '';
+      state.pluginUpdateError = '';
+    }
+    syncUpdatePill();
+  }
   function disposeUpdateSurface(): void {
     state.unsubscribeUpdate?.();
     state.unsubscribeUpdate = null;
@@ -1900,6 +2113,10 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     state.updatePill = null;
     state.updatePillDigest = '';
     state.updateStatus = null;
+    state.pluginUpdates = [];
+    state.pluginUpdateBusy = false;
+    state.pluginUpdateNote = '';
+    state.pluginUpdateError = '';
   }
 
   // --- Session picker & official session switching -------------------------
@@ -2655,6 +2872,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     applyFeatures,
     refreshFeatures,
     applyUpdateStatus,
+    applyPluginUpdates,
     disposeUpdateSurface,
     syncNativeEntries,
     removeEntry,
@@ -2675,6 +2893,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       if (listeners.onConfigSaved !== undefined) onConfigSaved = listeners.onConfigSaved;
       if (listeners.onAccountSwitched !== undefined) onAccountSwitched = listeners.onAccountSwitched;
       if (listeners.pluginRefresh !== undefined) pluginRefresh = listeners.pluginRefresh;
+      if (listeners.refreshPluginUpdates !== undefined) refreshPluginUpdates = listeners.refreshPluginUpdates;
     },
     createRemove,
   };

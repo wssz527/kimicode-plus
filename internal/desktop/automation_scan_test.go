@@ -271,3 +271,124 @@ func TestSnapshotWithAttributionIsolatesProbe429AndClassifiesProviders(t *testin
 		t.Fatalf("external 429 attribution mismatch: %+v", extSnap)
 	}
 }
+
+func TestKeepAliveDurationDerivationPinnedListAndRecoveryPriority(t *testing.T) {
+	if got := keepAliveCountForDuration(60); got != 3 {
+		t.Fatalf("keepAliveCountForDuration(60) = %d, want 3", got)
+	}
+	if got := keepAliveCountForDuration(120); got != 5 {
+		t.Fatalf("keepAliveCountForDuration(120) = %d, want 5", got)
+	}
+	if got := keepAliveCountForDuration(480); got != 20 {
+		t.Fatalf("keepAliveCountForDuration(480) = %d, want 20", got)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	limit := int64(1000)
+	s1 := nativeTestSession("s1", 800, &limit)
+	s1["updated_at"] = now.Add(-26 * time.Minute).Format(time.RFC3339)
+	sCold := nativeTestSession("s-cold", 800, &limit)
+	sCold["updated_at"] = now.Add(-35 * time.Minute).Format(time.RFC3339)
+
+	var compactions []string
+	service, _ := newAutomationTestService(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/sessions":
+			writeNativeTestEnvelope(w, map[string]any{"items": []any{s1, sCold}})
+		case "/api/v1/sessions/s1":
+			writeNativeTestEnvelope(w, s1)
+		case "/api/v1/sessions/s-cold":
+			writeNativeTestEnvelope(w, sCold)
+		case "/api/v1/sessions/s1:compact":
+			compactions = append(compactions, "s1")
+			writeNativeTestEnvelope(w, map[string]any{"ok": true})
+		case "/api/v1/sessions/s-cold:compact":
+			compactions = append(compactions, "s-cold")
+			writeNativeTestEnvelope(w, map[string]any{"ok": true})
+		default:
+			writeNativeTestEnvelope(w, map[string]any{"items": []any{}})
+		}
+	}))
+	service.cancel()
+	service.wg.Wait()
+	ctx := context.Background()
+
+	// Duration-derived count + pinning works without explicit targetCount.
+	view, err := service.setSessionKeepAlive(ctx, map[string]any{
+		"id":                    "s1",
+		"mode":                  "count",
+		"durationMinutes":       240,
+		"pinned":                true,
+		"pinnedDurationMinutes": 240,
+	})
+	if err != nil {
+		t.Fatalf("setSessionKeepAlive(durationMinutes=240) failed: %v", err)
+	}
+	if view.TargetCount != 10 || !view.Pinned || view.PinnedDurationMinutes != 240 {
+		t.Fatalf("unexpected pinned view: %+v", view)
+	}
+	// Pin s-cold (mode=default) and verify keepalive.list returns both pinned sessions.
+	if _, err := service.setSessionKeepAlive(ctx, map[string]any{
+		"id":                    "s-cold",
+		"mode":                  "default",
+		"pinned":                true,
+		"pinnedDurationMinutes": 120,
+	}); err != nil {
+		t.Fatalf("pin s-cold failed: %v", err)
+	}
+	listed, err := service.listSessionKeepAlives(ctx, now)
+	if err != nil {
+		t.Fatalf("listSessionKeepAlives failed: %v", err)
+	}
+	items, _ := listed["items"].([]KeepAliveListItem)
+	if len(items) != 2 {
+		t.Fatalf("keepalive.list items = %d, want 2 (%+v)", len(items), items)
+	}
+
+	// Stop active lease on s1 while preserving pin so warm-only compaction can run on s1 (26m)
+	// while skipping s-cold (35m, already cold).
+	if _, err := service.setSessionKeepAlive(ctx, map[string]any{
+		"id":   "s1",
+		"mode": "default",
+	}); err != nil {
+		t.Fatalf("clear lease while preserving pin failed: %v", err)
+	}
+	vAfter, _ := service.sessionKeepAliveView(ctx, "s1", now)
+	if !vAfter.Pinned || vAfter.PinnedDurationMinutes != 240 {
+		t.Fatalf("pin must survive mode=default without explicit pinned=false: %+v", vAfter)
+	}
+
+	settings := defaultAutomationSettings()
+	settings.Compaction = CompactionSettings{
+		Enabled:          true,
+		IdleMinutes:      25,
+		ContextThreshold: 60,
+		WarmOnly:         true,
+		PinnedOnly:       true,
+	}
+	// When s1 is recovery-owned, warm-only compaction must skip it too.
+	settings.Recovery.Entries = []RecoveryEntry{{ID: "session:s1", Status: "WAITING"}}
+	if err := service.storeAutomationSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	schedule := automationScanSchedule{}
+	if err := service.automationScheduledTick(ctx, now, &schedule); err != nil {
+		t.Fatal(err)
+	}
+	if len(compactions) != 0 {
+		t.Fatalf("recovery-owned s1 and cold s-cold must not compact, got %v", compactions)
+	}
+
+	// Clearing recovery ownership lets warm pinned s1 (26m < 30m) compact while cold s-cold (35m >= 30m) stays skipped.
+	settings.Recovery.Entries = nil
+	if err := service.storeAutomationSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	schedule = automationScanSchedule{}
+	if err := service.automationScheduledTick(ctx, now, &schedule); err != nil {
+		t.Fatal(err)
+	}
+	if len(compactions) != 1 || compactions[0] != "s1" {
+		t.Fatalf("expected only warm pinned s1 to compact, got %v", compactions)
+	}
+}

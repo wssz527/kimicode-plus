@@ -28,6 +28,7 @@ class Element extends FakeElement {
   title = "";
   disabled = false;
   readOnly = false;
+  scrollTop = 0;
 
   override append(...nodes: Array<FakeElement | string>) {
     super.append(...nodes.map(node => {
@@ -84,7 +85,7 @@ function one(root: FakeElement, selector: string) {
 }
 
 function button(root: FakeElement, label: string) {
-  const found = root.querySelectorAll("button").find(node => text(node) === label || node.getAttribute("aria-label") === label) as Element | undefined;
+  const found = root.querySelectorAll("button").find(node => text(node).trim() === label || node.getAttribute("aria-label") === label) as Element | undefined;
   assert.ok(found, `missing button ${label}`);
   return found;
 }
@@ -99,21 +100,33 @@ async function until(ready: () => unknown, description = "expected state", ms = 
 }
 
 const basePolicy = {
-  idleKeepAlive: { enabled: true, defaultCount: 2, minQuotaPercent: 10 },
-  recovery: { enabled: true, intervalSeconds: 60, entries: [] },
+  idleKeepAlive: { enabled: true, pinnedOnly: true, defaultCount: 2, minQuotaPercent: 10 },
+  compaction: { enabled: false, warmOnly: true, pinnedOnly: true, idleMinutes: 25, contextThreshold: 60 },
+  recovery: { enabled: true, intervalSeconds: 60, entries: [], rateLimitedSessions: [] },
 };
 
 function session(id: string, overrides: Data = {}) {
   return {
-    sessionId: id, mode: "default", globalEnabled: true, globalCount: 2, effectiveEnabled: true,
-    state: "keeping_alive", effectiveLimit: 2, remainingCount: 2, usedCount: 0,
-    statusLabel: `状态 ${id}`, lastResult: "hit", lastResultLabel: "命中", estimatedTokens: 800,
-    spentTokens: 2100, budgetTokens: 400000, policy: { intervalMinutes: 25 }, ...overrides,
+    sessionId: id,
+    mode: "default",
+    globalEnabled: true,
+    globalCount: 2,
+    effectiveEnabled: false,
+    state: "disabled",
+    effectiveLimit: 0,
+    remainingCount: 0,
+    usedCount: 0,
+    statusLabel: `状态 ${id}`,
+    statusTone: "muted",
+    pinned: false,
+    pinnedDurationMinutes: 0,
+    policy: { intervalMinutes: 25 },
+    ...overrides,
   };
 }
 
 function receipt(name: string) {
-  return { kind: "idle_keepalive", state: "hit", sessionTitle: name, sessionId: name, note: "命中车间缓存", spentTokens: 249, savedTokens: 11800 };
+  return { kind: "idle_keepalive", state: "hit", sessionTitle: name, sessionId: name, note: "静默续住缓存", spentTokens: 249, savedTokens: 11800 };
 }
 
 function defaultValue(action: string, params?: Data) {
@@ -121,6 +134,7 @@ function defaultValue(action: string, params?: Data) {
     case "automation.get": return basePolicy;
     case "recovery.get": case "recovery.check": return basePolicy.recovery;
     case "keepalive.session.get": return session(String(params?.id));
+    case "keepalive.list": return { items: [] };
     case "cache.summary": return { today: { hitRate: 0.6 }, quota: { state: "AVAILABLE" } };
     case "cache.sessions": case "cache.receipts": return [];
     case "cache.retention": return { idleBuckets: [] };
@@ -131,7 +145,6 @@ function defaultValue(action: string, params?: Data) {
 
 interface HarnessOptions {
   handle?: RequestHandler;
-  floating?: "sync" | "deferred" | "sync-cleanup";
   register?: Promise<unknown>;
   hidden?: boolean;
 }
@@ -143,9 +156,10 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
   const subscriptions = new Map<string, Set<(data: Data) => void>>();
   const disposal = new Set<Dispose>();
   const commands = new Map<string, Command>();
-  const mountedToolbars: Element[] = [];
-  const hosts: Array<{ container: Element; fire(): void; dispose(): void; cleanup?: Dispose }> = [];
-  const counts = { floatDisposed: 0, unregistered: 0, toolbarDisposed: 0, registered: 0 };
+  const executedCommands: string[] = [];
+  const entries: Array<{ id: string; title: string; open?: () => void; disposed: boolean }> = [];
+  const rightPanels: Array<{ title: string; render: Mount; container: Element | null; cleanup?: Dispose; open: boolean; disposed: boolean; openPanel(): void; closePanel(): void }> = [];
+  const counts = { entryDisposed: 0, panelDisposed: 0, unregistered: 0, registered: 0, forbiddenMounts: 0 };
   let active = "A";
 
   const root = () => {
@@ -183,36 +197,68 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
       calls.push({ action, params, signal });
       return options.handle ? options.handle(action, params, signal) : defaultValue(action, params);
     } },
-    ui: { mount(slot: string, render: Mount) {
-      if (slot === "composer-toolbar") {
-        const cleanups = [root(), root()].map(el => {
-          mountedToolbars.push(el);
-          return render(el);
-        });
-        return { dispose() {
-          counts.toolbarDisposed += 1;
-          cleanups.forEach(cleanup => cleanup?.());
-        } };
-      }
-      assert.equal(slot, "floating");
-      const container = root();
-      let closed = false;
-      const host: (typeof hosts)[number] = {
-        container,
-        fire() { host.cleanup = render(container) || undefined; },
-        dispose() {
-          if (closed) return;
-          closed = true;
-          counts.floatDisposed += 1;
-          host.cleanup?.();
-          container.remove();
-        },
-      };
-      hosts.push(host);
-      if (options.floating !== "deferred") host.fire();
-      if (options.floating === "sync-cleanup") host.dispose();
-      return { dispose: host.dispose };
-    } },
+    entry: {
+      add(spec: { id: string; title: string; open?: () => void }) {
+        const rec = { ...spec, disposed: false };
+        entries.push(rec);
+        return {
+          dispose() {
+            if (rec.disposed) return;
+            rec.disposed = true;
+            counts.entryDisposed += 1;
+          },
+        };
+      },
+    },
+    rightPanel: {
+      mount(spec: { title: string; render: Mount }) {
+        const rec = {
+          title: spec.title,
+          render: spec.render,
+          container: null as Element | null,
+          cleanup: undefined as Dispose | undefined,
+          open: false,
+          disposed: false,
+          openPanel() {
+            if (rec.disposed) return;
+            if (!rec.open) {
+              rec.container = root();
+              rec.open = true;
+              rec.cleanup = rec.render(rec.container) || undefined;
+            }
+          },
+          closePanel() {
+            if (!rec.open) return;
+            rec.open = false;
+            rec.cleanup?.();
+            rec.cleanup = undefined;
+            rec.container?.remove();
+            rec.container = null;
+          },
+        };
+        rightPanels.push(rec);
+        return {
+          open: () => rec.openPanel(),
+          close: () => rec.closePanel(),
+          dispose() {
+            if (rec.disposed) return;
+            rec.disposed = true;
+            rec.closePanel();
+            counts.panelDisposed += 1;
+          },
+        };
+      },
+    },
+    ui: {
+      mount() {
+        counts.forbiddenMounts += 1;
+        throw new Error("cache-guard must not mount composer-toolbar or floating slots");
+      },
+      mountSettingsSlot() {
+        counts.forbiddenMounts += 1;
+        throw new Error("cache-guard must not mount settings-slot");
+      },
+    },
     events: { on(scope: string, listener: (data: Data) => void) {
       if (!subscriptions.has(scope)) subscriptions.set(scope, new Set());
       subscriptions.get(scope)!.add(listener);
@@ -228,11 +274,15 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
         counts.unregistered += 1;
         commands.delete(name);
       },
+      async execute(name: string) {
+        executedCommands.push(name);
+        return { ok: true };
+      },
     },
     onDispose(cleanup: Dispose) { disposal.add(cleanup); },
   };
   return {
-    doc, calls, context, root, commands, counts, hosts, dispose, subscriptions, mountedToolbars, emit, listeners,
+    doc, calls, context, root, commands, executedCommands, counts, entries, rightPanels, dispose, subscriptions, emit, listeners,
     setActive(id: string) {
       active = id;
       for (const listener of listeners.get("ekd:active-session") ?? []) listener(new Event("ekd:active-session"));
@@ -250,166 +300,256 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
   };
 }
 
-const menu = (doc: Document) => one(doc.body, ".ekdp-cg-popover");
-const pill = (toolbar: Element) => one(toolbar, ".ekdp-cg-pill");
+const panel = (doc: Document) => one(doc.body, ".ekdp-cg-root--panel");
 
 async function openA(h: ReturnType<typeof harness>) {
   await plugin.activate(h.context);
-  pill(h.mountedToolbars[0]!).click();
-  await until(() => text(h.doc.body).includes("状态 A"), "open session A");
-  return menu(h.doc);
+  assert.equal(h.entries.length, 1, "registers a single right-sidebar entry");
+  h.entries[0]!.open?.();
+  await until(() => h.requests("keepalive.session.get").some(c => c.params?.id === "A"), "open session A");
+  await sleep(15);
+  return panel(h.doc);
 }
 
-test("release uses a self-contained entry and keeps the 0.2.25 manifest contract", () => {
+test("release uses a self-contained entry and keeps the 1.0.5 right-panel manifest contract for core 0.2.26", () => {
   const manifest = JSON.parse(readFileSync(new URL("plugin.json", release), "utf8"));
-  assert.equal(manifest.version, "1.0.4");
-  assert.equal(manifest.minCoreVersion, "0.2.25");
+  assert.equal(manifest.version, "1.0.5");
+  assert.equal(manifest.minCoreVersion, "0.2.26");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
-  assert.deepEqual(manifest.capabilities, ["ui:settings", "ui:settings-slot", "ui:composer-toolbar", "ui:floating", "metrics:read", "automation:manage", "recovery:manage", "commands"]);
+  assert.deepEqual(manifest.capabilities, ["ui:entry", "ui:right-panel", "ui:settings", "metrics:read", "automation:manage", "recovery:manage", "commands"]);
+  assert.deepEqual(manifest.contributes.entries, [{ id: "cache-guard-panel", title: "缓存保活", slot: "right-panel", icon: "database" }]);
   assert.deepEqual(Object.keys(plugin).sort(), ["activate", "renderSettings"]);
 });
 
-test("a late A save neither overwrites B's cached view nor closes B's open menu", async t => {
+test("a late A save neither overwrites B's cached view nor closes B's open panel", async t => {
   const write = deferred();
-  const h = harness(t, { handle: (action, params) => action === "keepalive.session.set" ? write.promise : defaultValue(action, params) });
+  const h = harness(t, {
+    handle(action, params) {
+      if (action === "keepalive.session.set") return write.promise;
+      if (action === "keepalive.session.get" && params?.id === "A") {
+        return session("A", { mode: "count", effectiveEnabled: true, state: "keeping_alive", leaseId: "lease_a", targetCount: 5 });
+      }
+      if (action === "keepalive.session.get" && params?.id === "B") {
+        return session("B", { mode: "default", pinned: true, globalEnabled: true });
+      }
+      return defaultValue(action, params);
+    },
+  });
   const dialog = await openA(h);
-  button(dialog, "关闭此会话").click();
+  assert.equal(h.counts.forbiddenMounts, 0);
+  one(dialog, '[data-ekdp-cg-stop="true"]').click();
   await until(() => h.requests("keepalive.session.set").length === 1);
-  assert.deepEqual(h.requests("keepalive.session.set")[0]?.params, { id: "A", mode: "off" });
+  assert.equal(h.requests("keepalive.session.set")[0]?.params?.id, "A");
+  assert.equal(h.requests("keepalive.session.set")[0]?.params?.mode, "off");
+
   h.setActive("B");
-  await until(() => text(dialog).includes("状态 B"));
-  write.resolve(session("A", { mode: "off", statusLabel: "A 已关闭" }));
+  await until(() => text(dialog).includes("离开后自动续保"));
+  write.resolve(session("A", { mode: "off", effectiveEnabled: false, state: "disabled" }));
   await sleep(20);
-  assert.equal(menu(h.doc), dialog);
-  assert.match(text(dialog), /状态 B/);
-  assert.doesNotMatch(text(dialog), /A 已关闭/);
+  assert.equal(panel(h.doc), dialog);
+  assert.match(text(dialog), /离开后自动续保/);
+
   h.setActive("A");
-  await until(() => text(dialog).includes("A 已关闭"));
+  await until(() => text(dialog).includes("未开启"));
   assert.equal(h.requests("keepalive.session.get").filter(call => call.params?.id === "A").length, 1);
 });
 
-test("synchronous host cleanup during mount clears menu state and restores the exact trigger", async t => {
-  const h = harness(t, { floating: "sync-cleanup" });
+test("right-panel exposes 2 clean tabs, single-column 1-8h wheel, recovery-first top card, collapsed guide, and zero manual compaction", async t => {
+  const h = harness(t, {
+    handle(action, params) {
+      if (action === "recovery.get") {
+        return {
+          enabled: true,
+          intervalSeconds: 60,
+          entries: [{ id: "session:S-429", kind: "session", title: "核心重构任务", status: "WAITING", note: "等待 5 小时额度刷新" }],
+          rateLimitedSessions: [],
+        };
+      }
+      return defaultValue(action, params);
+    },
+  });
   await plugin.activate(h.context);
-  const first = pill(h.mountedToolbars[0]!);
-  const second = pill(h.mountedToolbars[1]!);
-  first.click();
-  assert.equal(h.doc.querySelector(".ekdp-cg-popover"), null);
-  assert.equal(h.counts.floatDisposed, 1);
-  assert.equal(first.getAttribute("aria-expanded"), "false");
-  assert.equal(second.getAttribute("aria-expanded"), "false");
-  assert.equal(h.doc.activeElement, first);
-  assert.equal(h.doc.listenerCount("pointerdown"), 0);
-});
+  assert.equal(h.counts.forbiddenMounts, 0);
+  assert.equal(h.doc.querySelector(".ekdp-cg-root--panel"), null);
 
-test("deferred mount remains alive, closes cleanly and cannot resurrect after unload", async t => {
-  const h = harness(t, { floating: "deferred" });
-  await plugin.activate(h.context);
-  const first = pill(h.mountedToolbars[0]!);
-  const second = pill(h.mountedToolbars[1]!);
-  second.click();
-  assert.equal(h.counts.floatDisposed, 0);
-  assert.equal(second.getAttribute("aria-expanded"), "true");
-  h.hosts[0]!.fire();
-  const dialog = menu(h.doc);
-  button(dialog, "关闭弹窗").click();
-  assert.equal(h.doc.activeElement, second);
-  assert.equal(h.counts.floatDisposed, 1);
-  assert.equal(h.doc.listenerCount("pointerdown"), 0);
-  first.click();
+  const res = h.commands.get("kimicode-plus.cache-guard.sessionMenu")!();
+  assert.equal(res.opened, true);
+  assert.equal(res.sessionId, "A");
+  await until(() => h.doc.querySelector(".ekdp-cg-root--panel") !== null);
+  const view = panel(h.doc);
+
+  // Exactly 2 clean tabs: 保活与续跑 | 效果与记录
+  const tabMain = button(view, "保活与续跑");
+  const tabStats = button(view, "效果与记录");
+  const panes = view.querySelectorAll(".ekdp-cg-tab-pane");
+  assert.equal(panes.length, 2);
+  assert.equal(tabMain.getAttribute("aria-selected"), "true");
+  assert.equal(panes[0]!.hidden, false);
+  assert.equal(panes[1]!.hidden, true);
+
+  // Top recovery card shows 429 waiting task with direct account-switch relay button
+  await until(() => text(view).includes("核心重构任务"));
+  assert.match(text(view), /1 个任务等待恢复/);
+  button(view, "切备用号直接续跑").click();
+  assert.deepEqual(h.executedCommands, ["kimicode-plus.accounts.openSwitch"]);
+
+  // Single-column 1-8h wheel (8 items, no minute column, no manual compaction button)
+  const wheelItems = view.querySelectorAll(".ekdp-cg-wheel-item");
+  assert.equal(wheelItems.length, 8);
+  assert.equal(view.querySelectorAll(".ekdp-cg-wheel-col").length, 1);
+  assert.equal(view.querySelector(".ekdp-cg-compaction"), null);
+  assert.doesNotMatch(text(view), /手动压缩上下文/);
+
+  // Guide is collapsed by default, opens via header 原理图解 and switches flows
+  const guide = one(view, "[data-ekdp-cg-guide]");
+  assert.equal(one(guide, ".ekdp-cg-guide-body").hidden, true, "guide defaults to collapsed");
+  button(view, "原理图解").click();
+  assert.equal(one(guide, ".ekdp-cg-guide-body").hidden, false);
+  assert.equal(one(guide, '[data-ekdp-flow="keepalive"]').hidden, false);
+  button(guide, "多账号直切接力").click();
+  assert.equal(one(guide, '[data-ekdp-flow="accounts"]').hidden, false);
+  assert.equal(one(guide, '[data-ekdp-flow="keepalive"]').hidden, true);
+
+  // Switch to Tab 2 (效果与记录) and back
+  tabStats.click();
+  assert.equal(tabStats.getAttribute("aria-selected"), "true");
+  assert.equal(panes[1]!.hidden, false);
+  tabMain.click();
+  assert.equal(panes[0]!.hidden, false);
+
+  // Disposes without leaks
+  h.rightPanels[0]!.closePanel();
+  assert.equal(h.doc.querySelector(".ekdp-cg-root--panel"), null);
   h.dispose();
-  h.hosts[1]!.fire();
-  assert.equal(h.doc.querySelector(".ekdp-cg-popover"), null);
-  assert.equal(h.doc.querySelectorAll(".ekdp-cg-pill").length, 0);
+  assert.equal(h.counts.entryDisposed, 1);
+  assert.equal(h.counts.panelDisposed, 1);
   assert.equal(h.doc.listenerCount("visibilitychange"), 0);
   assert.equal(h.listeners.get("ekd:active-session")?.size, 0);
-  assert.equal(h.counts.floatDisposed, 2);
-  assert.equal(h.counts.toolbarDisposed, 1);
 });
 
-test("a host policy update and a confirming live event preserve the open custom form and its draft", async t => {
-  const read = deferred();
-  const write = deferred();
-  let gets = 0;
-  const h = harness(t, { handle(action, params) {
-    if (action === "keepalive.session.get" && ++gets > 1) return read.promise;
-    if (action === "keepalive.session.set") return write.promise;
-    return defaultValue(action, params);
-  } });
-  const dialog = await openA(h);
-  one(dialog, ".ekdp-cg-pop-item[aria-expanded]").click();
-  const input = one(dialog, "input");
-  const form = one(dialog, "form");
-  assert.equal(h.doc.activeElement, input);
-  input.value = "8";
-  input.dispatchEvent(event("input"));
-  h.emit("automation", { idleKeepAlive: { enabled: true } });
-  await until(() => gets === 2);
-  h.emit("keepalive", { type: "keepalive.session", sessionId: "A", view: session("A", { globalCount: 4, statusLabel: "新策略已更新" }) });
-  read.resolve(session("A", { globalCount: 2, statusLabel: "过时状态" }));
-  await until(() => text(dialog).includes("新策略已更新"));
-  assert.equal(form.hidden, false);
-  assert.equal(one(dialog, "input"), input);
-  assert.equal(h.doc.activeElement, input);
-  assert.equal(input.value, "8");
-  assert.doesNotMatch(text(dialog), /过时状态/);
+test("single-column hour wheel presets, start/extend/stop, pin/unpin, and pinned list work end-to-end", async t => {
+  let pinnedItems = [
+    { sessionId: "S-OTHER", title: "支付模块跨库重构", pinned: true, pinnedDurationMinutes: 120, active: false },
+  ];
+  const h = harness(t, {
+    handle(action, params) {
+      if (action === "keepalive.list") return { items: pinnedItems };
+      if (action === "keepalive.session.set") {
+        if (params?.id === "S-OTHER" && params?.pinned === false) {
+          pinnedItems = [];
+          return session("S-OTHER", { mode: "off", pinned: false });
+        }
+        return session(String(params?.id || "A"), {
+          mode: String(params?.mode || "default"),
+          effectiveEnabled: params?.mode === "count",
+          state: params?.mode === "count" ? "keeping_alive" : "disabled",
+          targetCount: Number(params?.targetCount || 0),
+          leaseId: params?.mode === "count" ? "lease_new_1" : "",
+          pinned: Boolean(params?.pinned),
+          pinnedDurationMinutes: Number(params?.pinnedDurationMinutes || 0),
+          untilAt: params?.mode === "count" ? new Date(Date.now() + Number(params?.durationMinutes || 120) * 60_000).toISOString() : "",
+        });
+      }
+      return defaultValue(action, params);
+    },
+  });
+  const view = await openA(h);
 
-  form.dispatchEvent(event("submit"));
+  // Pinned list renders existing pinned session from keepalive.list
+  await until(() => text(view).includes("支付模块跨库重构"));
+  assert.match(text(view), /1 个已标记/);
+
+  // Click 4 小时 preset -> button updates to 单次保活 4 小时 -> click start -> sends durationMinutes=240, targetCount=10
+  one(view, '[data-preset-hours="4"]').click();
+  const startBtn = one(view, '[data-ekdp-cg-start="true"]');
+  assert.equal(text(startBtn).trim(), "单次保活 4 小时");
+  startBtn.click();
   await until(() => h.requests("keepalive.session.set").length === 1);
-  h.emit("keepalive", { type: "keepalive.session", sessionId: "A", view: session("A", { mode: "count", targetCount: 8 }) });
-  assert.match(text(dialog), /已保存/);
-  write.resolve(session("A", { mode: "count", targetCount: 8 }));
-  await sleep(20);
-  assert.equal(menu(h.doc), dialog);
-  assert.equal(form.hidden, false);
-  assert.equal(input.value, "8");
-  assert.deepEqual(h.requests("keepalive.session.set")[0]?.params, { id: "A", mode: "count", targetCount: 8, durationMinutes: 120, allowWallet: false });
+  assert.deepEqual(h.requests("keepalive.session.set")[0]?.params, {
+    id: "A",
+    mode: "count",
+    targetCount: 10,
+    durationMinutes: 240,
+    allowWallet: false,
+    pinned: false,
+  });
+
+  // Running state exposes 延长 1 小时 & 停止保活
+  await until(() => one(view, '[data-ekdp-cg-extend="true"]').parentElement!.hidden === false);
+  one(view, '[data-ekdp-cg-extend="true"]').click();
+  await until(() => h.requests("keepalive.session.set").length === 2);
+  assert.equal(h.requests("keepalive.session.set")[1]?.params?.durationMinutes, 300);
+  assert.equal(h.requests("keepalive.session.set")[1]?.params?.targetCount, 12);
+
+  // Pin current session
+  one(view, '[data-ekdp-cg-pin="true"]').click();
+  await until(() => h.requests("keepalive.session.set").length === 3);
+  assert.equal(h.requests("keepalive.session.set")[2]?.params?.pinned, true);
+  assert.equal(h.requests("keepalive.session.set")[2]?.params?.pinnedDurationMinutes, 300);
+
+  // Unpin other session from pinned list
+  const unpinBtns = view.querySelectorAll(".ekdp-cg-pinned-item button");
+  const otherUnpin = unpinBtns.find(b => text(b.parentElement).includes("支付模块跨库重构")) as Element | undefined;
+  assert.ok(otherUnpin, "expected 取消标记 button for S-OTHER");
+  otherUnpin.click();
+  await until(() => h.requests("keepalive.session.set").some(r => r.params?.id === "S-OTHER" && r.params?.pinned === false));
 });
 
 test("blur updates the numeric control locally and preserves the following click", async t => {
   const saved = deferred();
-  const h = harness(t, { handle: (action, params) => action === "automation.set" ? saved.promise : defaultValue(action, params) });
+  const h = harness(t, {
+    handle(action, params) {
+      if (action === "automation.set") return saved.promise;
+      if (action === "recovery.get") {
+        return { enabled: true, intervalSeconds: 60, entries: [{ id: "session:s1", kind: "session", title: "受限任务", status: "WAITING" }] };
+      }
+      return defaultValue(action, params);
+    },
+  });
   const dashboard = await h.dashboard();
-  const input = one(dashboard, 'input[aria-label="默认保活次数"]');
-  await until(() => !input.disabled && input.value === "2");
+  const input = one(dashboard, 'input[aria-label="低额度自动暂停线"]');
+  await until(() => !input.disabled && input.value === "10" && text(dashboard).includes("受限任务"));
   const check = button(dashboard, "立即检查");
   input.focus();
-  input.value = "7";
+  input.value = "20";
   input.dispatchEvent(event("input"));
   input.blur();
   assert.equal(input.getAttribute("aria-busy"), "true");
-  assert.equal(input.value, "7");
+  assert.equal(input.value, "20");
   assert.equal(button(dashboard, "立即检查"), check);
   check.click();
   await until(() => h.requests("recovery.check").length === 1 && h.requests("automation.set").length === 1);
-  saved.resolve({ ...basePolicy, idleKeepAlive: { ...basePolicy.idleKeepAlive, defaultCount: 6 } });
-  await until(() => input.value === "6");
-  assert.equal(one(dashboard, 'input[aria-label="默认保活次数"]'), input);
+  saved.resolve({ ...basePolicy, idleKeepAlive: { ...basePolicy.idleKeepAlive, minQuotaPercent: 18 } });
+  await until(() => input.value === "18");
+  assert.equal(one(dashboard, 'input[aria-label="低额度自动暂停线"]'), input);
   assert.equal(input.getAttribute("aria-busy"), null);
 });
 
 test("manual and event reads wait for editing and collapse into one refresh", async t => {
   const h = harness(t);
   const dashboard = await h.dashboard();
-  const input = one(dashboard, 'input[aria-label="默认保活次数"]');
-  await until(() => !input.disabled && input.value === "2" && h.calls.length === 7);
+  const input = one(dashboard, 'input[aria-label="低额度自动暂停线"]');
+  await until(() => !input.disabled && input.value === "10" && h.requests("automation.get").length === 1);
+  const before = h.calls.length;
   input.focus();
-  input.value = "9";
+  input.value = "30";
   input.dispatchEvent(event("input"));
-  button(dashboard, "刷新数据").click();
+  button(dashboard, "刷新").click();
   h.emit("cache", { type: "cache.summary" });
   h.emit("cache", { type: "cache.history" });
-  h.emit("automation", { idleKeepAlive: { defaultCount: 5 } });
+  h.emit("automation", { idleKeepAlive: { minQuotaPercent: 15 } });
   await sleep(180);
-  assert.equal(h.calls.length, 7);
+  // keepalive.list is triggered by refresh click directly, while dashboard readings wait for editing
+  assert.equal(h.requests("cache.summary").length, 1);
   assert.equal(h.doc.activeElement, input);
-  assert.equal(input.value, "9");
-  assert.equal(one(dashboard, 'input[aria-label="默认保活次数"]'), input);
+  assert.equal(input.value, "30");
+  assert.equal(one(dashboard, 'input[aria-label="低额度自动暂停线"]'), input);
   input.dispatchEvent(event("keydown", { key: "Escape" }));
-  await until(() => h.calls.length === 14);
+  await until(() => h.requests("cache.summary").length === 2);
   await sleep(140);
-  assert.equal(h.calls.length, 14);
+  assert.equal(h.requests("cache.summary").length, 2);
   assert.equal(h.requests("automation.set").length, 0);
+  assert.ok(h.calls.length > before);
 });
 
 test("reading history and receipts has independent error and retry states, and late receipts are ignored", async t => {
@@ -443,14 +583,14 @@ test("reading history and receipts has independent error and retry states, and l
   first.resolve([receipt("过期会话回执")]);
   await until(() => text(dashboard).includes("新会话回执"));
   assert.doesNotMatch(text(dashboard), /过期会话回执/);
-  assert.match(text(dashboard), /消耗 249 Token · 节省 11.8K Token/);
+  assert.match(text(dashboard), /本次省了约 11\.8K Token/);
   assert.equal(receiptReads, 2);
 
   h.emit("automation", { kind: "idle_keepalive" });
   await until(() => text(dashboard).includes("回执连接失败"));
   assert.match(text(dashboard), /保留上次读取的记录/);
   assert.doesNotMatch(text(dashboard), /还没有保活或续跑记录/);
-  button(dashboard, "重试读取保活与续跑记录").click();
+  button(dashboard, "重试读取最近动态").click();
   await until(() => text(dashboard).includes("重试成功的会话"));
   assert.doesNotMatch(text(dashboard), /回执连接失败|新会话回执/);
 });
@@ -462,13 +602,13 @@ test("the first visible dashboard refreshes, and visible again coalesces pending
   await sleep(155);
   assert.equal(h.calls.length, 0);
   h.setVisible(true);
-  await until(() => h.calls.length === 7 && text(target).includes("今日缓存命中率"));
+  await until(() => h.requests("cache.summary").length === 1 && text(target).includes("今日命中率"));
   h.setVisible(false);
   h.emit("cache", { type: "cache.retention" });
   h.setVisible(true);
-  await until(() => h.calls.length === 14);
+  await until(() => h.requests("cache.summary").length === 2);
   await sleep(150);
-  assert.equal(h.calls.length, 14);
+  assert.equal(h.requests("cache.summary").length, 2);
 });
 
 test("cache events refresh only changed sections and keep unchanged chart nodes", async t => {
@@ -486,8 +626,8 @@ test("cache events refresh only changed sections and keep unchanged chart nodes"
   h.emit("cache", { changed: ["summary"] });
   h.emit("cache", { type: "cache.summary" });
   await until(() => text(dashboard).includes("model-1"));
-  assert.equal(h.calls.length, 8);
   assert.equal(h.requests("cache.summary").length, 2);
+  assert.equal(h.requests("cache.history").length, 1);
   assert.equal(one(dashboard, ".ekdp-cg-spark"), history);
 });
 
@@ -507,12 +647,12 @@ test("zero-width charts report zero, and switching time range keeps stable tabs 
   assert.deepEqual(dashboard.querySelectorAll(".ekdp-cg-meter-fill").map(node => node.style.width), ["0%", "2%", "0%", "2%"]);
   assert.deepEqual(dashboard.querySelectorAll(".ekdp-cg-spark-bar").map(node => node.style.height), ["0%", "100%"]);
   const tab = button(dashboard, "7d");
-  const input = one(dashboard, 'input[aria-label="默认保活次数"]');
+  const input = one(dashboard, 'input[aria-label="低额度自动暂停线"]');
   tab.click();
   await until(() => text(dashboard).includes("正在读取用量趋势"));
   assert.equal(tab.getAttribute("aria-pressed"), "true");
   assert.equal(button(dashboard, "7d"), tab);
-  assert.equal(one(dashboard, 'input[aria-label="默认保活次数"]'), input);
+  assert.equal(one(dashboard, 'input[aria-label="低额度自动暂停线"]'), input);
   pending.resolve({ points: [] });
   await until(() => text(dashboard).includes("这段时间还没有用量记录"));
   assert.doesNotMatch(text(dashboard), /正在读取用量趋势/);
@@ -523,9 +663,10 @@ test("late command registration is undone after unload and activation cannot res
   const h = harness(t, { register: registration.promise });
   const activation = plugin.activate(h.context);
   await until(() => h.counts.registered === 1);
-  assert.equal(h.doc.querySelectorAll(".ekdp-cg-pill").length, 2);
+  assert.equal(h.entries.length, 1);
   h.dispose();
-  assert.equal(h.doc.querySelectorAll(".ekdp-cg-pill").length, 0);
+  assert.equal(h.counts.entryDisposed, 1);
+  assert.equal(h.counts.panelDisposed, 1);
   assert.equal(h.doc.listenerCount("visibilitychange"), 0);
   assert.ok([...h.subscriptions.values()].every(listeners => listeners.size === 0));
   registration.resolve(undefined);
@@ -537,7 +678,7 @@ test("late command registration is undone after unload and activation cannot res
 
 test("the session cache evicts old entries by capacity and TTL", async t => {
   const h = harness(t);
-  await plugin.activate(h.context);
+  await openA(h);
   await until(() => h.requests("keepalive.session.get").length === 1);
   for (let index = 0; index < 65; index += 1) {
     const id = `S-${index}`;
@@ -555,240 +696,66 @@ test("the session cache evicts old entries by capacity and TTL", async t => {
   await until(() => h.requests("keepalive.session.get").length === 3);
 });
 
-test("session UI decouples manual lease from global toggle, shows lease details & stop reasons, and offers read retry", async t => {
+test("guardrail stop alerts display plainly and read failures offer retry", async t => {
   let failB = true;
   const h = harness(t, { handle(action, params) {
     if (action === "keepalive.session.get" && params?.id === "B") {
       if (failB) throw new Error("暂时离线");
-      return session("B", {
-        mode: "count",
-        targetCount: 7,
-        effectiveLimit: 7,
-        remainingCount: 6,
-        usedCount: 1,
-        globalEnabled: false,
-        effectiveEnabled: true,
-        leaseId: "lease_b_manual_01",
-        untilAt: "2026-12-10T16:30:00Z",
-        anchorSource: "client_submit",
-        lastCoverage: 0.82,
-        lastOutputTokens: 128,
-        walletStatus: "disabled",
-        contextTokens: 180_000,
-        contextLimit: 1_000_000,
-      });
+      return session("B", { mode: "count", effectiveEnabled: true, state: "keeping_alive", leaseId: "lease_b_01", targetCount: 5 });
     }
     return defaultValue(action, params);
   } });
   const dialog = await openA(h);
-  assert.match(text(dialog), /下次检查.*保活间隔 25 分钟/);
-  assert.match(text(dialog), /剩余次数.*2 \/ 2 次.*每次估算.*800 Token/);
-  assert.match(text(dialog), /短请求会消耗额度.*最新回执.*命中/);
+  const card = one(dialog, ".ekdp-cg-session-card");
   h.emit("keepalive", { type: "keepalive.session", sessionId: "A", view: session("A", { state: "stopped", stoppedReason: "quota_low" }) });
-  assert.match(text(dialog), /暂无可用于保活的额度/);
+  assert.match(text(card), /当前额度偏低，已自动暂停保活/);
   h.emit("keepalive", { type: "keepalive.session", sessionId: "A", view: session("A", { state: "stopped", stoppedReason: "coverage_low", anomaly: true }) });
-  assert.match(text(dialog), /缓存覆盖率低于 50%/);
+  assert.match(text(card), /缓存覆盖率低于 50%/);
   h.setActive("B");
-  await until(() => text(dialog).includes("暂时离线"));
+  await until(() => text(card).includes("暂时离线"));
   failB = false;
-  button(dialog, "重试读取").click();
-  await until(() => text(dialog).includes("lease_b_manual_01"));
-  assert.doesNotMatch(text(dialog), /策略尚未生效/);
-  assert.match(text(dialog), /客户端提交时刻/);
-  assert.match(text(dialog), /82\.0%/);
-  assert.match(text(dialog), /128 Token/);
-  assert.match(text(dialog), /未开启（仅用订阅额度）/);
-  assert.doesNotMatch(pill(h.mountedToolbars[0]!).textContent, /未开总开关/);
+  button(card, "重试读取").click();
+  await until(() => text(card).includes("单次保活中"));
 });
 
-test("manual lease form works when globalEnabled=false, rejects stale live event dedup, and keeps admission failure open", async t => {
-  const rpc = deferred<unknown>();
-  let modeCalls = 0;
-  const h = harness(t, { handle(action, params) {
-    if (action === "keepalive.session.get" && params?.id === "A") {
-      return session("A", {
-        mode: "default",
-        globalEnabled: false,
-        effectiveEnabled: false,
-        state: "disabled",
-        statusLabel: "状态 A",
-        statusTone: "muted",
-        leaseId: "lease_old_001",
-        untilAt: "2026-12-10T14:00:00Z",
-        walletStatus: "enabled",
-      });
-    }
-    if (action === "keepalive.session.set") {
-      modeCalls += 1;
-      if (modeCalls === 1) return rpc.promise;
-      return session("A", {
-        mode: "count",
-        targetCount: Number(params?.targetCount || 3),
-        globalEnabled: false,
-        effectiveEnabled: false,
-        state: "stopped",
-        leaseId: "",
-        stoppedReason: "wallet_unauthorized",
-        stoppedDetail: "当前账号额外钱包已启用但本次租约未授权",
-      });
-    }
-    return defaultValue(action, params);
-  } });
-  const dialog = await openA(h);
-  one(dialog, ".ekdp-cg-pop-item[aria-expanded]").click();
-  const countInput = one(dialog, "input");
-  const durationSelect = one(dialog, 'select[aria-label="保活时长"]');
-  const walletSwitch = one(dialog, 'button[role="switch"][aria-label="允许动用额外钱包额度"]');
-  const form = one(dialog, "form");
-  countInput.value = "5";
-  countInput.dispatchEvent(event("input"));
-  durationSelect.value = "240";
-  durationSelect.dispatchEvent(event("change"));
-  walletSwitch.click();
-  assert.equal(walletSwitch.getAttribute("aria-checked"), "true");
-  form.dispatchEvent(event("submit"));
-  await until(() => h.requests("keepalive.session.set").length === 1);
-  assert.deepEqual(h.requests("keepalive.session.set")[0]?.params, {
-    id: "A",
-    mode: "count",
-    targetCount: 5,
-    durationMinutes: 240,
-    allowWallet: true,
-  });
-
-  // Stale live event with old leaseId and same mode/targetCount must NOT confirm or override new RPC lease.
-  h.emit("keepalive", {
-    type: "keepalive.session",
-    sessionId: "A",
-    view: session("A", {
-      mode: "count",
-      targetCount: 5,
-      leaseId: "lease_old_001",
-      untilAt: "2026-12-10T14:00:00Z",
-      allowWallet: true,
-      statusLabel: "旧租约状态",
-    }),
-  });
-  await sleep(20);
-  assert.doesNotMatch(text(dialog), /已保存/);
-
-  rpc.resolve(session("A", {
-    mode: "count",
-    targetCount: 5,
-    globalEnabled: false,
-    effectiveEnabled: true,
-    leaseId: "lease_new_999",
-    untilAt: "2026-12-10T18:00:00Z",
-    allowWallet: true,
-    statusLabel: "新租约已生效",
-  }));
-  await until(() => h.doc.querySelector(".ekdp-cg-popover") === null, "accepted lease closes popover");
-  assert.match(pill(h.mountedToolbars[0]!).title, /lease_new_999/);
-
-  // Reopen and trigger admission refusal: popover must stay open with refusal reason.
-  pill(h.mountedToolbars[0]!).click();
-  await until(() => h.doc.querySelector(".ekdp-cg-popover") !== null);
-  const reopened = menu(h.doc);
-  one(reopened, ".ekdp-cg-pop-item[aria-expanded]").click();
-  one(reopened, "form").dispatchEvent(event("submit"));
-  await until(() => text(reopened).includes("当前账号额外钱包已启用但本次租约未授权"));
-  assert.equal(menu(h.doc), reopened);
-});
-
-test("manual compaction prompt appears at >=300K tokens and invokes sessions.compact", async t => {
-  const compactRpc = deferred<unknown>();
-  let contextTokens = 299_999;
-  const h = harness(t, { handle(action, params) {
-    if (action === "keepalive.session.get") {
-      return session(String(params?.id || "A"), {
-        contextTokens,
-        contextLimit: 1_000_000,
-        compactionHintThreshold: 300_000,
-        suggestManualCompaction: contextTokens >= 300_000,
-      });
-    }
-    if (action === "sessions.compact") return compactRpc.promise;
-    return defaultValue(action, params);
-  } });
-  const dialog = await openA(h);
-  const compactionBox = one(dialog, ".ekdp-cg-pop-compaction");
-  assert.equal(compactionBox.hidden, true, "compaction prompt stays hidden below 300K");
-
-  contextTokens = 340_000;
-  h.emit("keepalive", {
-    type: "keepalive.session",
-    sessionId: "A",
-    view: session("A", {
-      contextTokens: 340_000,
-      contextLimit: 1_000_000,
-      compactionHintThreshold: 300_000,
-      suggestManualCompaction: true,
-    }),
-  });
-  await until(() => compactionBox.hidden === false);
-  assert.match(text(compactionBox), /重上下文长离或切号前，可先手动压缩以降低冷启动与后续读缓存消耗/);
-  assert.doesNotMatch(text(compactionBox), /%/);
-  const compactBtn = button(dialog, "手动压缩上下文");
-  compactBtn.click();
-  await until(() => h.requests("sessions.compact").length === 1);
-  assert.deepEqual(h.requests("sessions.compact")[0]?.params, { id: "A" });
-  assert.equal(compactBtn.disabled, true);
-  compactRpc.resolve({ ok: true });
-  await until(() => text(dialog).includes("已提交手动压缩请求") && !compactBtn.disabled);
-});
-
-test("4N review regression: live keepalive.session confirmation unlocks follow-up save before slow RPC resolves", async t => {
+test("live keepalive.session confirmation unlocks follow-up save before slow RPC resolves and rejects stale lease events", async t => {
   const firstRpc = deferred<unknown>();
   let setCalls = 0;
   const h = harness(t, { handle(action, params) {
+    if (action === "keepalive.session.get") {
+      return session(String(params?.id || "A"), { leaseId: "lease_old", untilAt: "2026-12-10T14:00:00Z", walletStatus: "enabled" });
+    }
     if (action === "keepalive.session.set") {
       setCalls += 1;
       if (setCalls === 1) return firstRpc.promise;
-      return session(String(params?.id || "A"), { mode: String(params?.mode || "off"), targetCount: Number(params?.targetCount || 0) });
+      return session(String(params?.id || "A"), { mode: String(params?.mode || "off"), effectiveEnabled: false, state: "disabled" });
     }
     return defaultValue(action, params);
   } });
   const dialog = await openA(h);
-  one(dialog, ".ekdp-cg-pop-item[aria-expanded]").click();
-  const input = one(dialog, "input");
-  const form = one(dialog, "form");
-  input.value = "4";
-  input.dispatchEvent(event("input"));
-  form.dispatchEvent(event("submit"));
+  const card = one(dialog, ".ekdp-cg-session-card");
+  one(card, '[data-ekdp-cg-start="true"]').click();
   await until(() => h.requests("keepalive.session.set").length === 1);
-  h.emit("keepalive", { type: "keepalive.session", sessionId: "A", view: session("A", { mode: "count", targetCount: 4 }) });
-  await until(() => text(dialog).includes("已保存"));
-  button(dialog, "关闭此会话").click();
-  await until(() => h.requests("keepalive.session.set").length === 2, "follow-up submit must not be dropped by pendingSaves");
-  firstRpc.resolve(session("A", { mode: "count", targetCount: 4 }));
-  await sleep(10);
-  const reopened = await openA(h);
-  assert.equal(h.requests("keepalive.session.set")[1]?.params?.mode, "off");
-  assert.equal(button(reopened, "关闭此会话").disabled, false);
-});
 
-test("Step 4 bounded auto-keepalive lease source renders distinctly in session popover", async t => {
-  const h = harness(t, {
-    handle(action, params) {
-      if (action === "keepalive.session.get") {
-        return session(String(params?.id || "A"), {
-          mode: "count",
-          targetCount: 2,
-          effectiveLimit: 2,
-          remainingCount: 1,
-          usedCount: 1,
-          leaseId: "lease_auto_1",
-          leaseSource: "auto_bounded",
-          untilAt: "2026-12-10T16:00:00Z",
-          walletStatus: "disabled",
-          allowWallet: false,
-        });
-      }
-      return defaultValue(action, params);
-    },
+  // Stale live event with old leaseId must NOT confirm
+  h.emit("keepalive", {
+    type: "keepalive.session",
+    sessionId: "A",
+    view: session("A", { mode: "count", targetCount: 5, leaseId: "lease_old", untilAt: "2026-12-10T14:00:00Z" }),
   });
-  const dialog = await openA(h);
-  assert.match(text(dialog), /租约来源/);
-  assert.match(text(dialog), /受限自动保活/);
-  assert.match(text(dialog), /lease_auto_1/);
+  await sleep(15);
+  assert.doesNotMatch(text(card), /已保存/);
+
+  // Fresh live event confirms and unlocks follow-up stop before slow RPC resolves
+  h.emit("keepalive", {
+    type: "keepalive.session",
+    sessionId: "A",
+    view: session("A", { mode: "count", effectiveEnabled: true, state: "keeping_alive", targetCount: 5, leaseId: "lease_new", untilAt: "2026-12-10T16:00:00Z" }),
+  });
+  await until(() => text(card).includes("已保存"));
+  one(card, '[data-ekdp-cg-stop="true"]').click();
+  await until(() => h.requests("keepalive.session.set").length === 2, "follow-up stop must not be blocked by pendingSaves");
+  firstRpc.resolve(session("A", { mode: "count", targetCount: 5, leaseId: "lease_new" }));
+  await sleep(10);
+  assert.equal(h.requests("keepalive.session.set")[1]?.params?.mode, "off");
 });

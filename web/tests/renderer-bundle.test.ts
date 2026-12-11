@@ -657,12 +657,17 @@ function installRendererInHarness(opts: {
   }>;
   safeModeProvider?: () => boolean;
   pluginModules?: Record<string, { activate(ctx: PluginContext): unknown }>;
+  updateStatusProvider?: () => Record<string, unknown>;
+  pluginUpdatesProvider?: () => Record<string, Record<string, unknown>>;
+  onPluginUpdate?: (id: string) => void | Promise<void>;
 }) {
   const rendererSource = readFileSync(RENDERER_PATH, "utf8");
   const tmpDir = mkdtempSync(join(tmpdir(), "ekd-zero-plugin-"));
   const testKey = `__ekdZeroTest_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const recordedActions: string[] = [];
   const mountedSurfaces: string[] = [];
+  const eventSubscribers = new Map<string, Set<(event: unknown) => void>>();
+  const localStorageMap = new Map<string, string>();
   const providerEnhanceLog = {
     installCalls: [] as Array<Record<string, unknown> | undefined>,
     setEnabledCalls: [] as boolean[],
@@ -698,11 +703,20 @@ function installRendererInHarness(opts: {
       mountedSurfaces.push(surface);
       return { updateContext() {}, unmount() {} };
     },
+    subscribeChannel(stream: string, listener: (event: unknown) => void) {
+      let set = eventSubscribers.get(stream);
+      if (!set) {
+        set = new Set();
+        eventSubscribers.set(stream, set);
+      }
+      set.add(listener);
+      return () => { set?.delete(listener); };
+    },
   };
 
   const moduleSource = [
     `const h = globalThis.${testKey};`,
-    "export function createEventChannel() { return { subscribe() { return () => {}; }, close() {} }; }",
+    "export function createEventChannel() { return { subscribe: (s, l) => h.subscribeChannel(s, l), close() {} }; }",
     "export function createNativeHost(_t, _h, channel) { return { subscribe: (s, l) => channel.subscribe(s, l), close() {} }; }",
     "export function createEntryMountManager() { return { sync() {}, remove() {}, dispose() {} }; }",
     "export function mountMainAreaSurface() { return { setWidth() {}, width: 0, dispose() {} }; }",
@@ -783,23 +797,37 @@ function installRendererInHarness(opts: {
     requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
     cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
     location: { href: "app://renderer/index.html" },
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    innerWidth: 1280,
+    innerHeight: 800,
+    localStorage: {
+      getItem: (k: string) => localStorageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { localStorageMap.set(k, String(v)); },
+      removeItem: (k: string) => { localStorageMap.delete(k); },
+    },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     fetch: async (_url: string, init: { body: string }) => {
-      const req = JSON.parse(init.body) as { id: string; action: string; payload?: { path?: string } };
+      const req = JSON.parse(init.body) as { id: string; action: string; payload?: { method?: string; path?: string } };
       recordedActions.push(req.action);
       let result: unknown = {};
       if (req.action === "features.get") {
         result = { multiSession: false };
       } else if (req.action === "update.status") {
-        result = { state: "idle", currentVersion: "0.2.15", updateAvailable: false, canApply: false };
+        result = opts.updateStatusProvider?.() ?? { state: "idle", currentVersion: "0.2.26", updateAvailable: false, canApply: false };
       } else if (req.action === "session.watch" || req.action === "session.unwatch") {
         result = { watching: req.action === "session.watch" };
       } else if (req.action === "core.fetch") {
         const reqPath = req.payload?.path ?? "";
+        const reqMethod = (req.payload?.method ?? "GET").toUpperCase();
         let payload: unknown = {};
         if (reqPath.endsWith("/plugins")) {
           payload = { items: opts.pluginsProvider(), safeMode: Boolean(opts.safeModeProvider?.()) };
+        } else if (reqPath.endsWith("/plugins/updates")) {
+          payload = { items: opts.pluginUpdatesProvider?.() ?? {} };
+        } else if (reqMethod === "POST" && /\/plugins\/([^/]+)\/update$/.test(reqPath)) {
+          const idMatch = /\/plugins\/([^/]+)\/update$/.exec(reqPath);
+          const pluginId = idMatch?.[1] ? decodeURIComponent(idMatch[1]) : "";
+          await opts.onPluginUpdate?.(pluginId);
+          payload = { ok: true, id: pluginId };
         } else {
           const idMatch = /\/plugins\/([^/]+)\/asset/.exec(reqPath);
           const pluginId = idMatch?.[1] ? decodeURIComponent(idMatch[1]) : "";
@@ -858,6 +886,10 @@ function installRendererInHarness(opts: {
     mountedSurfaces,
     providerEnhanceLog,
     FakeCustomEvent,
+    localStorageMap,
+    emitEvent(stream: string, event: unknown) {
+      for (const fn of [...(eventSubscribers.get(stream) ?? [])]) fn(event);
+    },
     triggerMutation() {
       const record = { type: "childList", target: opts.dom.doc.body, addedNodes: [], removedNodes: [] };
       for (const observer of [...activeObservers]) {
@@ -1570,6 +1602,181 @@ test("Stage 3 re-review Medium #5 e2e: renderer.js wires account-menu dynamic sl
     assert.equal(menuCleanups, 2);
     assert.equal(dom.userMenu.querySelectorAll(".ekdp-slot-account-menu").length, 0);
     assert.equal(dom.userMenu.querySelectorAll("[data-ekdp-account-menu]").length, 0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("topbar update pill notifies only installed updatable plugins, supports batch update, dismiss-by-batch, and unified core+plugin popover", async () => {
+  const dom = buildOfficialHostDOM();
+  const origCreate = dom.doc.createElement.bind(dom.doc);
+  dom.doc.createElement = (tag: string) => {
+    const el = origCreate(tag) as FakeElement & { getBoundingClientRect?: () => Record<string, number> };
+    el.getBoundingClientRect = () => ({ left: 960, right: 1120, top: 8, bottom: 36, width: 160, height: 28 });
+    Object.defineProperty(el, "childElementCount", { get: () => el.children.length, configurable: true });
+    return el;
+  };
+  const chatHeader = dom.doc.createElement("header");
+  chatHeader.className = "chat-header";
+  const chTail = dom.doc.createElement("div");
+  chTail.className = "ch-tail";
+  chatHeader.append(chTail);
+  dom.doc.body.append(chatHeader);
+
+  let coreUpdateStatus: Record<string, unknown> = {
+    state: "idle",
+    currentVersion: "0.2.26",
+    updateAvailable: false,
+    canApply: false,
+  };
+  let installedPlugins = [
+    {
+      id: "kimicode-plus.cache-guard",
+      name: "缓存保活",
+      version: "1.0.4",
+      updatedAt: "2026-12-03T08:00:00Z",
+      enabled: true,
+      state: "ENABLED",
+      apiVersion: 2,
+      capabilities: ["ui:entry", "ui:right-panel"],
+      token: "tok-cg",
+      entry: { renderer: "renderer.js" },
+    },
+    {
+      id: "kimicode-plus.accounts",
+      name: "多账号切换",
+      version: "1.1.3",
+      updatedAt: "2026-12-03T08:00:00Z",
+      enabled: true,
+      state: "ENABLED",
+      apiVersion: 2,
+      capabilities: ["ui:settings-slot"],
+      token: "tok-acc",
+      entry: { renderer: "renderer.js" },
+    },
+  ];
+  let pluginUpdates: Record<string, Record<string, unknown>> = {
+    "kimicode-plus.cache-guard": {
+      id: "kimicode-plus.cache-guard",
+      name: "缓存保活",
+      currentVersion: "1.0.4",
+      latestVersion: "1.0.5",
+      available: true,
+      canApply: true,
+    },
+    // Uninstalled plugin in catalog updates MUST NOT trigger topbar alerts
+    "kimicode-plus.uninstalled-extra": {
+      id: "kimicode-plus.uninstalled-extra",
+      name: "未安装插件",
+      currentVersion: "",
+      latestVersion: "2.0.0",
+      available: true,
+      canApply: true,
+    },
+  };
+  const updatedPluginIds: string[] = [];
+
+  const harness = installRendererInHarness({
+    dom,
+    pluginsProvider: () => installedPlugins,
+    updateStatusProvider: () => coreUpdateStatus,
+    pluginUpdatesProvider: () => pluginUpdates,
+    onPluginUpdate(id) {
+      updatedPluginIds.push(id);
+      delete pluginUpdates[id];
+      installedPlugins = installedPlugins.map(item =>
+        item.id === id ? { ...item, version: "1.0.5" } : item,
+      );
+    },
+  });
+
+  const deepText = (node: FakeElement | null | undefined): string =>
+    node ? [node.textContent, ...node.children.map(child => deepText(child))].filter(Boolean).join(" ") : "";
+
+  try {
+    const installed = await harness.install();
+    assert.equal(installed.status, "installed");
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    // 1) Only 1 installed plugin has an update; uninstalled plugin is ignored.
+    const pill = chTail.querySelector('[data-ekd-update-pill="true"]') as FakeElement | null;
+    assert.ok(pill, "installed updatable plugin must show topbar update pill");
+    assert.ok(deepText(pill).includes("1 个插件可更新"), `unexpected pill label: ${deepText(pill)}`);
+
+    // Click pill to open popover and verify only installed plugin is listed.
+    pill.click();
+    const pop = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement | null;
+    assert.ok(pop, "clicking pill must open update popover");
+    assert.ok(deepText(pop).includes("缓存保活"));
+    assert.ok(deepText(pop).includes("v1.0.4 → v1.0.5"));
+    assert.equal(deepText(pop).includes("未安装插件"), false, "uninstalled plugin must not appear in update popover");
+
+    // 2) Dismiss current batch -> pill hides, then a newer version re-surfaces it.
+    const dismissBtn = Array.from(pop.querySelectorAll("button")).find(b => deepText(b).trim() === "忽略本次更新");
+    assert.ok(dismissBtn, "popover must render 忽略本次更新 button");
+    dismissBtn.click();
+    assert.equal(chTail.querySelector('[data-ekd-update-pill="true"]'), null, "dismissed batch must hide pill");
+
+    pluginUpdates["kimicode-plus.accounts"] = {
+      id: "kimicode-plus.accounts",
+      name: "多账号切换",
+      currentVersion: "1.1.3",
+      latestVersion: "1.1.4",
+      available: true,
+      canApply: true,
+    };
+    harness.emitEvent("plugins", { type: "plugins.updates_checked" });
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    const pill2 = chTail.querySelector('[data-ekd-update-pill="true"]') as FakeElement | null;
+    assert.ok(pill2, "new plugin update batch must re-surface pill after prior dismiss");
+    assert.ok(deepText(pill2).includes("2 个插件可更新"), `expected 2 plugins updatable, got ${deepText(pill2)}`);
+
+    // 3) Click 一键全部更新 -> updates both installed plugins sequentially and clears pill.
+    pill2.click();
+    const pop2 = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement | null;
+    assert.ok(pop2);
+    const batchBtn = Array.from(pop2.querySelectorAll("button")).find(b => deepText(b).trim() === "一键全部更新");
+    assert.ok(batchBtn, "popover must render 一键全部更新 button");
+    batchBtn.click();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.deepEqual(updatedPluginIds.sort(), ["kimicode-plus.accounts", "kimicode-plus.cache-guard"]);
+    assert.equal(chTail.querySelector('[data-ekd-update-pill="true"]'), null, "pill hides once all installed plugin updates complete");
+
+    // 4) Unified Core + Installed Plugin (blocked by minCoreVersion) popover.
+    coreUpdateStatus = {
+      state: "available",
+      currentVersion: "0.2.25",
+      latestVersion: "0.2.26",
+      updateAvailable: true,
+      canApply: true,
+      releaseNotes: "核心更新说明",
+    };
+    pluginUpdates = {
+      "kimicode-plus.cache-guard": {
+        id: "kimicode-plus.cache-guard",
+        name: "缓存保活",
+        currentVersion: "1.0.4",
+        latestVersion: "1.0.5",
+        available: true,
+        canApply: false,
+        minCoreVersion: "0.2.26",
+        cannotApplyReason: "需要先更新 KimiCode+ 核心到 0.2.26",
+      },
+    };
+    harness.emitEvent("update", coreUpdateStatus);
+    harness.emitEvent("plugins", { type: "plugins.updates_checked" });
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    const pill3 = chTail.querySelector('[data-ekd-update-pill="true"]') as FakeElement | null;
+    assert.ok(pill3, "combined core+plugin updates must render single unified pill");
+    assert.ok(deepText(pill3).includes("有新版本"), `expected core label, got ${deepText(pill3)}`);
+    pill3.click();
+    const pop3 = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement | null;
+    assert.ok(pop3);
+    assert.ok(deepText(pop3).includes("发现新版本 v0.2.26"));
+    assert.ok(deepText(pop3).includes("已安装插件更新（1）"));
+    assert.ok(deepText(pop3).includes("需先升核心"));
   } finally {
     await harness.cleanup();
   }

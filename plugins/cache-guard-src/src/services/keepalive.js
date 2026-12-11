@@ -9,6 +9,7 @@ export function createKeepAliveService(ctx) {
   const reads = new Map();
   const writes = new Set();
   const writeGenerations = new Map();
+  let listRead = null;
   let writeSeq = 0;
   let disposed = false;
 
@@ -66,6 +67,20 @@ export function createKeepAliveService(ctx) {
     return request.promise;
   }
 
+  function list() {
+    if (disposed) return Promise.resolve([]);
+    if (listRead) return listRead.promise;
+    const request = { controller: new AbortController() };
+    request.promise = timedRead(ctx, "keepalive.list", {}, request.controller).then(res => {
+      if (disposed) return [];
+      return Array.isArray(res?.items) ? res.items : [];
+    }).finally(() => {
+      if (listRead === request) listRead = null;
+    });
+    listRead = request;
+    return request.promise;
+  }
+
   async function setMode(id, mode, options) {
     const controller = new AbortController();
     const gen = ++writeSeq;
@@ -82,6 +97,8 @@ export function createKeepAliveService(ctx) {
       if (opts.durationMinutes !== undefined) payload.durationMinutes = opts.durationMinutes;
       if (opts.untilAt !== undefined && opts.untilAt !== "") payload.untilAt = opts.untilAt;
       if (opts.allowWallet !== undefined) payload.allowWallet = Boolean(opts.allowWallet);
+      if (opts.pinned !== undefined) payload.pinned = Boolean(opts.pinned);
+      if (opts.pinnedDurationMinutes !== undefined) payload.pinnedDurationMinutes = opts.pinnedDurationMinutes;
       const previous = views.get(id);
       const view = await coreRequest(ctx, "keepalive.session.set", payload, controller.signal);
       if (disposed || writeGenerations.get(id) !== gen) return peek(id);
@@ -95,31 +112,35 @@ export function createKeepAliveService(ctx) {
     }
   }
 
-  async function compact(id) {
-    if (disposed || !id) throw new Error("缺少会话 ID");
-    const controller = new AbortController();
-    writes.add(controller);
-    try {
-      return await coreRequest(ctx, "sessions.compact", { id }, controller.signal);
-    } finally {
-      writes.delete(controller);
-    }
-  }
-
   function invalidateAll() {
     for (const { controller } of reads.values()) controller.abort();
     reads.clear();
+    if (listRead) {
+      listRead.controller.abort();
+      listRead = null;
+    }
     views.clear();
   }
 
-  return { peek, read, acceptLive, invalidateAll, setMode, compact, isLoading: id => reads.has(id), dispose() {
-    if (disposed) return;
-    disposed = true;
-    for (const { controller } of reads.values()) controller.abort();
-    for (const controller of writes) controller.abort();
-    reads.clear();
-    writes.clear();
-    writeGenerations.clear();
-    views.clear();
-  } };
+  return {
+    peek,
+    read,
+    list,
+    acceptLive,
+    invalidateAll,
+    setMode,
+    isLoading: id => reads.has(id),
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const { controller } of reads.values()) controller.abort();
+      if (listRead) listRead.controller.abort();
+      for (const controller of writes) controller.abort();
+      reads.clear();
+      listRead = null;
+      writes.clear();
+      writeGenerations.clear();
+      views.clear();
+    },
+  };
 }

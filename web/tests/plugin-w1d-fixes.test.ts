@@ -223,7 +223,7 @@ test("snippets' composer pill matches the neighboring plugins and tracks theme c
   const pillSelector = ".ekdp-snip-toolbar-pill";
   const pill = rule(snippets, pillSelector);
   const hover = rule(snippets, `${pillSelector}:hover`);
-  for (const [plugin, selector] of [["cache-guard", ".ekdp-cg-pill"], ["pass", ".ekdp-ps-pill"]]) {
+  for (const [plugin, selector] of [["pass", ".ekdp-ps-pill"]]) {
     const css = source(plugin!);
     const reference = rule(css, selector!);
     const referenceHover = rule(css, `${selector}:hover`);

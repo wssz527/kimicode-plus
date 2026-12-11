@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.cache-guard",
   "name": "缓存保活与续跑",
-  "version": "1.0.4",
-  "minCoreVersion": "0.2.25",
+  "version": "1.0.5",
+  "minCoreVersion": "0.2.26",
   "apiVersion": 2,
-  "description": "按需开启有时限的对话缓存保活并控制消费边界，遇到限流暂停时等额度恢复自动续跑。",
+  "description": "在右侧面板用 1–8 小时滚轮开启单次或常驻缓存保活，支持临期趁热压缩，遇限流暂停时额度刷新优先续跑原任务。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],
@@ -13,20 +13,27 @@
     "settings": "renderer.js"
   },
   "capabilities": [
+    "ui:entry",
+    "ui:right-panel",
     "ui:settings",
-    "ui:settings-slot",
-    "ui:composer-toolbar",
-    "ui:floating",
     "metrics:read",
     "automation:manage",
     "recovery:manage",
     "commands"
   ],
   "contributes": {
+    "entries": [
+      {
+        "id": "cache-guard-panel",
+        "title": "缓存保活",
+        "slot": "right-panel",
+        "icon": "database"
+      }
+    ],
     "commands": [
       {
         "id": "kimicode-plus.cache-guard.sessionMenu",
-        "title": "当前会话缓存保活设置"
+        "title": "打开缓存保活面板"
       }
     ]
   }

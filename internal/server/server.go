@@ -37,7 +37,7 @@ import (
 	bundledPlugins "enhancedkimi/plugins"
 )
 
-var Version = "0.2.25"
+var Version = "0.2.26"
 
 type Module struct {
 	ID      string `json:"id"`
@@ -378,6 +378,9 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				nativeService.UseOnWatchDropped(app.pluginManager.DropWatch)
 				app.pluginManager.UseOnChange(func() {
 					nativeService.Events().Publish("plugins", map[string]any{"at": time.Now().UTC().Format(time.RFC3339Nano)})
+				})
+				app.pluginManager.UseOnUpdateCheck(func() {
+					nativeService.Events().Publish("plugins", map[string]any{"type": "plugins.updates_checked", "at": time.Now().UTC().Format(time.RFC3339Nano)})
 				})
 			}
 			if chatReady {

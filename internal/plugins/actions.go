@@ -603,6 +603,11 @@ func validatePluginAutomationSet(payload json.RawMessage) (json.RawMessage, erro
 					if err := json.Unmarshal(iv, &b); err != nil {
 						return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "idleKeepAlive.enabled 必须是布尔值")
 					}
+				case "pinnedOnly":
+					var b bool
+					if err := json.Unmarshal(iv, &b); err != nil {
+						return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "idleKeepAlive.pinnedOnly 必须是布尔值")
+					}
 				case "defaultCount":
 					if _, err := parseStrictInt64InRange(iv, 1, 20, "idleKeepAlive.defaultCount 须为 1–20 的整数"); err != nil {
 						return nil, err
@@ -640,6 +645,44 @@ func validatePluginAutomationSet(payload json.RawMessage) (json.RawMessage, erro
 				}
 			}
 			sanitized["idleKeepAlive"] = val
+		case "compaction":
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(val, &obj); err != nil || obj == nil {
+				return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "compaction 必须是对象")
+			}
+			if len(obj) == 0 {
+				return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "compaction 缺少可编辑字段")
+			}
+			for ck, cv := range obj {
+				switch ck {
+				case "enabled":
+					var b bool
+					if err := json.Unmarshal(cv, &b); err != nil {
+						return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "compaction.enabled 必须是布尔值")
+					}
+				case "warmOnly":
+					var b bool
+					if err := json.Unmarshal(cv, &b); err != nil {
+						return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "compaction.warmOnly 必须是布尔值")
+					}
+				case "pinnedOnly":
+					var b bool
+					if err := json.Unmarshal(cv, &b); err != nil {
+						return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "compaction.pinnedOnly 必须是布尔值")
+					}
+				case "idleMinutes":
+					if _, err := parseStrictInt64InRange(cv, 5, 1440, "compaction.idleMinutes 须为 5–1440 的整数"); err != nil {
+						return nil, err
+					}
+				case "contextThreshold":
+					if _, err := parseStrictInt64InRange(cv, 1, 100, "compaction.contextThreshold 须为 1–100 的整数"); err != nil {
+						return nil, err
+					}
+				default:
+					return nil, apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "插件不允许修改 compaction."+ck)
+				}
+			}
+			sanitized["compaction"] = val
 		case "recovery":
 			var rec map[string]json.RawMessage
 			if err := json.Unmarshal(val, &rec); err != nil || rec == nil {

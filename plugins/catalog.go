@@ -91,7 +91,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.accounts",
 		Name:           "多账号切换",
-		Version:        "1.1.3",
+		Version:        "1.1.4",
 		APIVersion:     2,
 		Description:    "同时登录多个账号并看剩余额度，撞限时一键切号接着跑当前任务。",
 		MinCoreVersion: "0.2.25",
@@ -118,14 +118,14 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.cache-guard",
 		Name:           "缓存保活与续跑",
-		Version:        "1.0.4",
+		Version:        "1.0.5",
 		APIVersion:     2,
-		Description:    "按需开启有时限的对话缓存保活并控制消费边界，遇到限流暂停时等额度恢复自动续跑。",
-		MinCoreVersion: "0.2.25",
+		Description:    "在右侧面板用 1–8 小时滚轮开启单次或常驻缓存保活，支持临期趁热压缩，遇限流暂停时额度刷新优先续跑原任务。",
+		MinCoreVersion: "0.2.26",
 		HostVersions:   []string{"1.*"},
-		Capabilities:   []string{"ui:settings", "ui:settings-slot", "ui:composer-toolbar", "ui:floating", "metrics:read", "automation:manage", "recovery:manage", "commands"},
+		Capabilities:   []string{"ui:entry", "ui:right-panel", "ui:settings", "metrics:read", "automation:manage", "recovery:manage", "commands"},
 		Category:       "core",
-		EntryHint:      "输入框工具栏 / 设置→缓存",
+		EntryHint:      "右侧面板「缓存保活」",
 		Recommended:    true,
 	},
 	{
@@ -475,11 +475,16 @@ var v0224UpdateHistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.relay":       {"1.0.4", "46dcc70e15854796fcbfcb314f7d659218e225c2ae949592603436e04df9bee1"},
 }
 
+var v0225UpdateHistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.accounts":    {"1.1.3", "b60491a4ff115118aa8d61a0904f007d19b98137fad23442abbe4317497bcd0d"},
+	"kimicode-plus.cache-guard": {"1.0.4", "790bda70de4a8332d05227b6636ead35ae8d0753a8dcc67989441bd50637bc36"},
+}
+
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
-	"kimicode-plus.accounts":     "b60491a4ff115118aa8d61a0904f007d19b98137fad23442abbe4317497bcd0d",
+	"kimicode-plus.accounts":     "b56877a9a1aa9ca634d84cbdc1b41df4b3d7e8ac7ad3cab9b4211b8b795e4736",
 	"kimicode-plus.agent-config": "177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266",
-	"kimicode-plus.cache-guard":  "790bda70de4a8332d05227b6636ead35ae8d0753a8dcc67989441bd50637bc36",
+	"kimicode-plus.cache-guard":  "dd4d0dca7aeee97bd45f78f2de640bf24185aaa9a40bc61a7251c57e44f07ee2",
 	"kimicode-plus.cockpit":      "809cd5a8c2fa82bf5cf25536261531ea85dcfa60ead5ca94810f26880f85f224",
 	"kimicode-plus.diagnostics":  "875f27a0295f075439770fc3f935670228e129bf681795fbb70e766adcb2a7ae",
 	"kimicode-plus.guard":        "0ade379062ff96146cc3f9273251794ad384ba2e105a0e6110858d090a89abc4",
@@ -537,6 +542,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0224UpdateHistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		if previous, ok := v0225UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0216UpdateHistoricDigests[id]; ok {

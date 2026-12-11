@@ -1592,6 +1592,12 @@ func forwardParams(action string, payload map[string]any) map[string]any {
 		if allowWallet, present, valid := parsePluginBoolField(payload["allowWallet"]); present && valid {
 			out["allowWallet"] = allowWallet
 		}
+		if pinned, present, valid := parsePluginBoolField(payload["pinned"]); present && valid {
+			out["pinned"] = pinned
+		}
+		if pinnedMins, present, valid := parsePluginIntField(payload["pinnedDurationMinutes"]); present && valid && pinnedMins > 0 {
+			out["pinnedDurationMinutes"] = pinnedMins
+		}
 		return out
 	case "sessions.continue":
 		out := map[string]any{"id": payload["id"]}
@@ -1842,8 +1848,8 @@ func validateSessionAction(action string, payload map[string]any) error {
 		if tc, present, valid := parsePluginIntField(payload["targetCount"]); present && (!valid || tc < 1 || tc > 20) {
 			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "targetCount 必须是 1–20 的整数")
 		}
-		if mins, present, valid := parsePluginIntField(payload["durationMinutes"]); present && (!valid || mins <= 0) {
-			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "durationMinutes 必须是正整数")
+		if mins, present, valid := parsePluginIntField(payload["durationMinutes"]); present && (!valid || mins <= 0 || mins > 480) {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "durationMinutes 必须是 1–480 的整数")
 		}
 		if untilAt, present, valid := parsePluginStringField(payload["untilAt"]); present {
 			if !valid {
@@ -1859,6 +1865,12 @@ func validateSessionAction(action string, payload map[string]any) error {
 		}
 		if _, _, valid := parsePluginBoolField(payload["allowWallet"]); !valid {
 			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "allowWallet 必须是布尔值")
+		}
+		if _, _, valid := parsePluginBoolField(payload["pinned"]); !valid {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "pinned 必须是布尔值")
+		}
+		if pinnedMins, present, valid := parsePluginIntField(payload["pinnedDurationMinutes"]); present && (!valid || pinnedMins < 60 || pinnedMins > 480) {
+			return apiError(http.StatusBadRequest, "PLUGIN_PARAMS_INVALID", "pinnedDurationMinutes 必须是 60–480 的整数")
 		}
 	case "sessions.continue":
 		for _, key := range []string{"expectedAccountId", "expectedAccountUserId", "expectedUserId", "expectedWorkspaceId", "expectedContextRevision", "expectedTurnId"} {

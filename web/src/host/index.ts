@@ -70,6 +70,10 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     settingsRelease: null,
     settingsObserver: null,
     updateStatus: null,
+    pluginUpdates: [],
+    pluginUpdateBusy: false,
+    pluginUpdateNote: '',
+    pluginUpdateError: '',
     updatePill: null,
     updatePopover: null,
     updateOutside: null,
@@ -177,6 +181,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     applyFeatures,
     refreshFeatures,
     applyUpdateStatus,
+    applyPluginUpdates,
     syncNativeEntries,
     removeEntry,
     ensure,
@@ -509,22 +514,69 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   });
 
   const focusSyncGate = createFocusSyncGate(15000);
+  const refreshPluginUpdates = async () => {
+    if (options.surface !== 'host' || state.removed || isStale()) return;
+    try {
+      const [installedRes, updatesRes] = await Promise.all([
+        bridge.coreFetch('GET', '/plugins'),
+        bridge.coreFetch('GET', '/plugins/updates'),
+      ]);
+      if (state.removed || isStale()) return;
+      const installedItems = Array.isArray(installedRes?.items) ? installedRes.items : [];
+      const updateMap = updatesRes?.items && typeof updatesRes.items === 'object' ? updatesRes.items : {};
+      const installedById = new Map<string, { name?: string; version?: string }>();
+      for (const item of installedItems) {
+        if (item && typeof item.id === 'string' && item.id) {
+          installedById.set(item.id, item);
+        }
+      }
+      const next: import('./types.js').PluginUpdateBannerItem[] = [];
+      for (const [id, installed] of installedById.entries()) {
+        const upd = updateMap[id];
+        if (!upd || !upd.available) continue;
+        next.push({
+          id,
+          name: String(upd.name || installed.name || id),
+          currentVersion: String(upd.currentVersion || installed.version || ''),
+          latestVersion: String(upd.latestVersion || ''),
+          canApply: Boolean(upd.canApply),
+          cannotApplyReason: typeof upd.cannotApplyReason === 'string' ? upd.cannotApplyReason : undefined,
+          requiresCoreUpdate: Boolean(upd.minCoreVersion && !upd.canApply && String(upd.cannotApplyReason || '').includes('核心')),
+          releaseNotes: typeof upd.releaseNotes === 'string' ? upd.releaseNotes : undefined,
+        });
+      }
+      applyPluginUpdates(next);
+    } catch {
+      // ignore transient plugin update read errors on startup/offline
+    }
+  };
   const runPluginSync = () => {
     focusSyncGate.markSynced();
     return syncPlugins();
   };
   const pluginEventHost = makeHost(() => {});
   const unsubFeatures = pluginEventHost.subscribe('features', () => { void runPluginSync(); });
-  const unsubPlugins = pluginEventHost.subscribe('plugins', () => { void runPluginSync(); });
+  const unsubPlugins = pluginEventHost.subscribe('plugins', (event: any) => {
+    if (event?.type === 'plugins.updates_checked') {
+      void refreshPluginUpdates();
+      return;
+    }
+    void runPluginSync();
+    void refreshPluginUpdates();
+  });
   state.unsubscribePlugins = () => { unsubFeatures(); unsubPlugins(); };
   void runPluginSync();
+  if (options.surface === 'host') {
+    void refreshPluginUpdates();
+  }
 
   function pluginRefresh() {
     if (document.visibilityState === 'hidden') return;
     if (!focusSyncGate.shouldSync()) return;
     void runPluginSync();
+    if (options.surface === 'host') void refreshPluginUpdates();
   }
-  slotEngine.setListeners({ pluginRefresh });
+  slotEngine.setListeners({ pluginRefresh, refreshPluginUpdates });
   document.addEventListener('visibilitychange', pluginRefresh);
   window.addEventListener('focus', pluginRefresh);
   return { status: 'installed', surface: 'host', domRevision: 1, themeEpoch };

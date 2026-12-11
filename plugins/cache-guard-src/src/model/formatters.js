@@ -53,8 +53,9 @@ export const ANCHOR_SOURCE_LABEL = {
 };
 
 export const LEASE_SOURCE_LABEL = {
-  manual: "手动单会话租约",
-  auto_bounded: "受限自动保活",
+  manual: "单次保活",
+  auto_bounded: "自动保活",
+  pinned_auto: "常驻自动续保",
 };
 
 export const WALLET_STATUS_LABEL = {
@@ -67,9 +68,51 @@ export const WALLET_STATUS_LABEL = {
 export const KIND_LABEL = {
   keepalive: "后台保活",
   idle_keepalive: "缓存保活",
-  compaction: "压缩",
-  recovery: "额度恢复",
+  compaction: "趁热压缩",
+  recovery: "限流续跑",
 };
+
+const GUARDRAIL_STOP_REASONS = new Set([
+  "quota_low",
+  "wallet_unauthorized",
+  "coverage_low",
+  "tool_call",
+  "output_exceeded",
+  "probe_429",
+  "unconfirmed",
+  "context_limit",
+  "consecutive_misses",
+]);
+
+export function friendlyStopAlert(reason, detail) {
+  if (!reason || !GUARDRAIL_STOP_REASONS.has(reason)) return "";
+  if (reason === "quota_low") {
+    return detail ? `当前额度偏低，已自动暂停保活让路：${detail}` : "当前额度偏低，已自动暂停保活，把额度留给主任务。";
+  }
+  if (reason === "wallet_unauthorized") {
+    return "按量钱包未授权，本次保活已自动停止，不会额外扣费。";
+  }
+  if (reason === "probe_429") {
+    return "保活时遇到 429 限流，已自动停止保活。";
+  }
+  const base = STOP_REASON_LABEL[reason] || "";
+  if (detail && base && !detail.includes(base)) return `${base}（${detail}）`;
+  return detail || base;
+}
+
+export function formatHoursLabel(minutes) {
+  const m = Number(minutes);
+  if (!Number.isFinite(m) || m <= 0) return "2 小时";
+  const hours = Math.max(1, Math.min(8, Math.round(m / 60)));
+  return `${hours} 小时`;
+}
+
+export function formatEndClock(minutes, nowMs = Date.now()) {
+  const m = Number(minutes);
+  if (!Number.isFinite(m) || m <= 0) return "--:--";
+  const end = new Date(nowMs + m * 60_000);
+  return `${String(end.getHours()).padStart(2, "0")}:${String(end.getMinutes()).padStart(2, "0")}`;
+}
 
 export function stopReasonLabel(reason) {
   if (!reason) return "";
@@ -156,60 +199,36 @@ export function mapKeepAliveToneToBadgeTone(statusTone) {
 
 export function summarizePill(sessionId, view, loading) {
   if (!sessionId) {
-    return { text: "缓存保活", tone: "muted", title: "缓存保活：当前未打开会话" };
+    return { text: "未打开会话", tone: "muted", title: "缓存保活：当前未打开会话" };
   }
   if (loading && !view) {
-    return { text: "保活…", tone: "muted", title: "正在读取当前会话缓存保活状态" };
+    return { text: "读取中…", tone: "muted", title: "正在读取当前会话缓存保活状态" };
   }
   if (!view) {
-    return { text: "缓存保活", tone: "muted", title: "点击管理当前会话缓存保活策略" };
+    return { text: "未开启", tone: "muted", title: "点击管理当前会话缓存保活" };
   }
-  const modeLabel = view.mode === "off"
-    ? "已关闭"
-    : view.mode === "count"
-      ? `手动指定 ${view.targetCount} 次`
-      : `跟随全局（${view.globalEnabled ? `${view.globalCount} 次` : "全局关闭"}）`;
-  let text = "保活";
-  if (view.mode === "off") {
-    text = "保活 · 关";
-  } else if (view.inFlight) {
-    text = "保活中…";
-  } else if (view.effectiveEnabled) {
-    const used = Number.isFinite(Number(view.usedCount)) ? Number(view.usedCount) : 0;
-    const limit = Number.isFinite(Number(view.effectiveLimit)) ? Number(view.effectiveLimit) : 0;
-    text = view.state === "stopped"
-      ? `保活 · 已停 (${used}/${limit})`
-      : `保活 ${used}/${limit}`;
-  } else {
-    text = `保活 · ${view.statusLabel || "未启用"}`;
+  const isRunning = Boolean(view.effectiveEnabled && view.state !== "stopped");
+  const isPinned = Boolean(view.pinned);
+  let text = "未开启";
+  let tone = view.statusTone || "muted";
+  if (view.inFlight) {
+    text = "正在保活…";
+    tone = "ok";
+  } else if (isRunning) {
+    text = isPinned ? "常驻保活中" : "单次保活中";
+    tone = "ok";
+  } else if (isPinned) {
+    text = view.globalEnabled ? "离开后自动续保" : "已标记（全局已停）";
+    tone = view.globalEnabled ? "ok" : "muted";
+  } else if (view.stoppedReason && GUARDRAIL_STOP_REASONS.has(view.stoppedReason)) {
+    text = "保活已暂停";
+    tone = "warn";
   }
-
-  const tipParts = [`当前会话缓存保活：${view.statusLabel || "未启用"}`, `模式：${modeLabel}`];
-  if (view.leaseSource) tipParts.push(`租约来源：${leaseSourceLabel(view.leaseSource)}`);
-  if (view.leaseId) tipParts.push(`租约 ${view.leaseId}`);
-  if (view.untilAt) tipParts.push(`截止 ${formatShortTime(view.untilAt) || view.untilAt}`);
-  if (view.effectiveEnabled) {
-    tipParts.push(`已用 ${view.usedCount}/${view.effectiveLimit} 次`);
-    if (view.policy?.intervalMinutes > 0) {
-      tipParts.push(`间隔 ${view.policy.intervalMinutes} 分钟`);
-    }
-    if (view.estimatedTokens > 0) {
-      tipParts.push(`估算 ${tokenLabel(view.estimatedTokens)} Token/次`);
-    }
-  }
-  if (view.anchorSource) tipParts.push(`锚点：${anchorSourceLabel(view.anchorSource)}`);
-  if (view.lastCoverage !== null && view.lastCoverage !== undefined && Number.isFinite(Number(view.lastCoverage))) {
-    tipParts.push(`最近覆盖率 ${(Number(view.lastCoverage) * 100).toFixed(1)}%`);
-  }
+  const tipParts = [`当前会话：${text}`];
+  if (view.untilAt && isRunning) tipParts.push(`最多保活至 ${formatShortTime(view.untilAt) || view.untilAt}`);
   if (view.stoppedReason) tipParts.push(stopReasonLabel(view.stoppedReason));
   if (view.stoppedDetail) tipParts.push(view.stoppedDetail);
-  else if (view.lastNote) tipParts.push(view.lastNote);
-
-  return {
-    text,
-    tone: view.statusTone || "muted",
-    title: tipParts.join(" · "),
-  };
+  return { text, tone, title: tipParts.join(" · ") };
 }
 
 export function visiblePercent(ratio, minimum = 2) {

@@ -327,11 +327,12 @@ func TestPluginAutomationSetRejectsDisallowedSectionsAndRecoveryEntries(t *testi
 		`{}`,
 		`{"idleKeepAlive":{}}`,
 		`{"recovery":{}}`,
+		`{"compaction":{}}`,
 		`{"idleKeepAlive":{"enabled":true,"unknownField":1}}`,
 		`{"idleKeepAlive":{"minutes":10}}`,
-		`{"compaction":{"enabled":false}}`,
+		`{"compaction":{"enabled":true,"unknownField":1}}`,
+		`{"compaction":{"idleMinutes":2}}`,
 		`{"keepAlive":{"enabled":true}}`,
-		`{"idleKeepAlive":{"enabled":true},"compaction":{"enabled":false}}`,
 		`{"recovery":{"enabled":true,"entries":[]}}`,
 		`{"recovery":{"enabled":true,"unknownField":1}}`,
 		`{"unknownSection":{}}`,
@@ -346,7 +347,7 @@ func TestPluginAutomationSetRejectsDisallowedSectionsAndRecoveryEntries(t *testi
 	if _, reached := fixture.core.recorded("automation.set"); reached {
 		t.Fatal("rejected automation.set payloads must never reach the core")
 	}
-	if _, err := fixture.run(t, "automation.set", `{"idleKeepAlive":{"enabled":true},"recovery":{"enabled":true,"intervalSeconds":60}}`); err != nil {
+	if _, err := fixture.run(t, "automation.set", `{"idleKeepAlive":{"enabled":true,"pinnedOnly":true},"compaction":{"enabled":true,"warmOnly":true,"pinnedOnly":true,"idleMinutes":25,"contextThreshold":60},"recovery":{"enabled":true,"intervalSeconds":60}}`); err != nil {
 		t.Fatalf("valid partial automation.set rejected: %v", err)
 	}
 	if _, reached := fixture.core.recorded("automation.set"); !reached {

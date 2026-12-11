@@ -45,43 +45,53 @@ var STOP_REASON_LABEL = {
   consecutive_misses: "连续未命中缓存，已停止保活",
   low_retention: "策略未返回有效保活间隔"
 };
-var ANCHOR_SOURCE_LABEL = {
-  client_submit: "客户端提交时刻",
-  official_request_start: "官方请求开始时刻",
-  derived_step_end: "步骤完成反推（估算）"
-};
-var LEASE_SOURCE_LABEL = {
-  manual: "手动单会话租约",
-  auto_bounded: "受限自动保活"
-};
-var WALLET_STATUS_LABEL = {
-  disabled: "未开启（仅用订阅额度）",
-  enabled: "已开启（默认不自动动用）",
-  not_applicable: "不适用",
-  unknown: "未知（按风控拦截）"
-};
 var KIND_LABEL = {
   keepalive: "后台保活",
   idle_keepalive: "缓存保活",
-  compaction: "压缩",
-  recovery: "额度恢复"
+  compaction: "趁热压缩",
+  recovery: "限流续跑"
 };
+var GUARDRAIL_STOP_REASONS = /* @__PURE__ */ new Set([
+  "quota_low",
+  "wallet_unauthorized",
+  "coverage_low",
+  "tool_call",
+  "output_exceeded",
+  "probe_429",
+  "unconfirmed",
+  "context_limit",
+  "consecutive_misses"
+]);
+function friendlyStopAlert(reason, detail) {
+  if (!reason || !GUARDRAIL_STOP_REASONS.has(reason)) return "";
+  if (reason === "quota_low") {
+    return detail ? `当前额度偏低，已自动暂停保活让路：${detail}` : "当前额度偏低，已自动暂停保活，把额度留给主任务。";
+  }
+  if (reason === "wallet_unauthorized") {
+    return "按量钱包未授权，本次保活已自动停止，不会额外扣费。";
+  }
+  if (reason === "probe_429") {
+    return "保活时遇到 429 限流，已自动停止保活。";
+  }
+  const base = STOP_REASON_LABEL[reason] || "";
+  if (detail && base && !detail.includes(base)) return `${base}（${detail}）`;
+  return detail || base;
+}
+function formatHoursLabel(minutes) {
+  const m = Number(minutes);
+  if (!Number.isFinite(m) || m <= 0) return "2 小时";
+  const hours = Math.max(1, Math.min(8, Math.round(m / 60)));
+  return `${hours} 小时`;
+}
+function formatEndClock(minutes, nowMs = Date.now()) {
+  const m = Number(minutes);
+  if (!Number.isFinite(m) || m <= 0) return "--:--";
+  const end = new Date(nowMs + m * 6e4);
+  return `${String(end.getHours()).padStart(2, "0")}:${String(end.getMinutes()).padStart(2, "0")}`;
+}
 function stopReasonLabel(reason) {
   if (!reason) return "";
   return STOP_REASON_LABEL[reason] || String(reason);
-}
-function anchorSourceLabel(source) {
-  if (!source) return "";
-  return ANCHOR_SOURCE_LABEL[source] || String(source);
-}
-function leaseSourceLabel(source) {
-  if (!source) return "";
-  return LEASE_SOURCE_LABEL[source] || String(source);
-}
-function walletStatusLabel(status, allowWallet = false) {
-  if (!status) return "";
-  if (status === "enabled" && allowWallet) return "已开启（本租约已授权）";
-  return WALLET_STATUS_LABEL[status] || String(status);
 }
 var HISTORY_RANGES = ["24h", "7d", "30d"];
 function errorText(cause) {
@@ -107,14 +117,6 @@ function tokenLabel(value) {
   if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
   return String(Math.round(n));
 }
-function idleLabel(minutes) {
-  if (minutes === null || minutes === void 0 || !Number.isFinite(Number(minutes))) return "尚无请求";
-  const m = Number(minutes);
-  if (m < 1) return "不到 1 分钟";
-  if (m < 60) return `${Math.round(m)} 分钟`;
-  const hours = m / 60;
-  return hours < 48 ? `${hours.toFixed(1)} 小时` : `${Math.round(hours / 24)} 天`;
-}
 function speedLabel(speed) {
   if (!speed || speed.tokensPerSecond === void 0 || speed.tokensPerSecond === null || !Number.isFinite(Number(speed.tokensPerSecond))) {
     return "--";
@@ -131,102 +133,64 @@ function formatShortTime(iso) {
     return "";
   }
 }
-function mapKeepAliveToneToBadgeTone(statusTone) {
-  if (statusTone === "ok" || statusTone === "active") return "success";
-  if (statusTone === "warn") return "warning";
-  if (statusTone === "error") return "danger";
-  return "neutral";
-}
 function summarizePill(sessionId, view, loading) {
   if (!sessionId) {
-    return { text: "缓存保活", tone: "muted", title: "缓存保活：当前未打开会话" };
+    return { text: "未打开会话", tone: "muted", title: "缓存保活：当前未打开会话" };
   }
   if (loading && !view) {
-    return { text: "保活…", tone: "muted", title: "正在读取当前会话缓存保活状态" };
+    return { text: "读取中…", tone: "muted", title: "正在读取当前会话缓存保活状态" };
   }
   if (!view) {
-    return { text: "缓存保活", tone: "muted", title: "点击管理当前会话缓存保活策略" };
+    return { text: "未开启", tone: "muted", title: "点击管理当前会话缓存保活" };
   }
-  const modeLabel = view.mode === "off" ? "已关闭" : view.mode === "count" ? `手动指定 ${view.targetCount} 次` : `跟随全局（${view.globalEnabled ? `${view.globalCount} 次` : "全局关闭"}）`;
-  let text = "保活";
-  if (view.mode === "off") {
-    text = "保活 · 关";
-  } else if (view.inFlight) {
-    text = "保活中…";
-  } else if (view.effectiveEnabled) {
-    const used = Number.isFinite(Number(view.usedCount)) ? Number(view.usedCount) : 0;
-    const limit = Number.isFinite(Number(view.effectiveLimit)) ? Number(view.effectiveLimit) : 0;
-    text = view.state === "stopped" ? `保活 · 已停 (${used}/${limit})` : `保活 ${used}/${limit}`;
-  } else {
-    text = `保活 · ${view.statusLabel || "未启用"}`;
+  const isRunning = Boolean(view.effectiveEnabled && view.state !== "stopped");
+  const isPinned = Boolean(view.pinned);
+  let text = "未开启";
+  let tone = view.statusTone || "muted";
+  if (view.inFlight) {
+    text = "正在保活…";
+    tone = "ok";
+  } else if (isRunning) {
+    text = isPinned ? "常驻保活中" : "单次保活中";
+    tone = "ok";
+  } else if (isPinned) {
+    text = view.globalEnabled ? "离开后自动续保" : "已标记（全局已停）";
+    tone = view.globalEnabled ? "ok" : "muted";
+  } else if (view.stoppedReason && GUARDRAIL_STOP_REASONS.has(view.stoppedReason)) {
+    text = "保活已暂停";
+    tone = "warn";
   }
-  const tipParts = [`当前会话缓存保活：${view.statusLabel || "未启用"}`, `模式：${modeLabel}`];
-  if (view.leaseSource) tipParts.push(`租约来源：${leaseSourceLabel(view.leaseSource)}`);
-  if (view.leaseId) tipParts.push(`租约 ${view.leaseId}`);
-  if (view.untilAt) tipParts.push(`截止 ${formatShortTime(view.untilAt) || view.untilAt}`);
-  if (view.effectiveEnabled) {
-    tipParts.push(`已用 ${view.usedCount}/${view.effectiveLimit} 次`);
-    if (view.policy?.intervalMinutes > 0) {
-      tipParts.push(`间隔 ${view.policy.intervalMinutes} 分钟`);
-    }
-    if (view.estimatedTokens > 0) {
-      tipParts.push(`估算 ${tokenLabel(view.estimatedTokens)} Token/次`);
-    }
-  }
-  if (view.anchorSource) tipParts.push(`锚点：${anchorSourceLabel(view.anchorSource)}`);
-  if (view.lastCoverage !== null && view.lastCoverage !== void 0 && Number.isFinite(Number(view.lastCoverage))) {
-    tipParts.push(`最近覆盖率 ${(Number(view.lastCoverage) * 100).toFixed(1)}%`);
-  }
+  const tipParts = [`当前会话：${text}`];
+  if (view.untilAt && isRunning) tipParts.push(`最多保活至 ${formatShortTime(view.untilAt) || view.untilAt}`);
   if (view.stoppedReason) tipParts.push(stopReasonLabel(view.stoppedReason));
   if (view.stoppedDetail) tipParts.push(view.stoppedDetail);
-  else if (view.lastNote) tipParts.push(view.lastNote);
-  return {
-    text,
-    tone: view.statusTone || "muted",
-    title: tipParts.join(" · ")
-  };
+  return { text, tone, title: tipParts.join(" · ") };
 }
 function visiblePercent(ratio, minimum = 2) {
   const value = Number(ratio);
   return Number.isFinite(value) && value > 0 ? Math.min(100, Math.max(minimum, value * 100)) : 0;
 }
-function receiptUsage(receipt) {
-  const usage = [];
-  if (Number.isFinite(receipt.spentTokens)) usage.push(`消耗 ${tokenLabel(receipt.spentTokens)} Token`);
-  if (Number.isFinite(receipt.savedTokens)) usage.push(`节省 ${tokenLabel(receipt.savedTokens)} Token`);
-  const coverage = receipt.usage?.coverage ?? receipt.coverage;
-  if (coverage !== null && coverage !== void 0 && Number.isFinite(Number(coverage))) {
-    usage.push(`覆盖率 ${(Number(coverage) * 100).toFixed(1)}%`);
-  }
-  const outputTokens = receipt.usage?.output ?? receipt.outputTokens ?? receipt.output;
-  if (outputTokens !== null && outputTokens !== void 0 && Number.isFinite(Number(outputTokens))) {
-    usage.push(`输出 ${tokenLabel(outputTokens)} Token`);
-  }
-  const anchorSource = receipt.anchorSource || receipt.usage?.anchorSource;
-  if (anchorSource) usage.push(`锚点 ${anchorSourceLabel(anchorSource)}`);
-  if (receipt.leaseId) usage.push(`租约 ${String(receipt.leaseId).slice(0, 14)}`);
-  if (receipt.origin === "keepalive_probe") usage.push("来源 保活探针");
-  else if (receipt.origin === "compaction") usage.push("来源 压缩");
-  if (receipt.usage?.lateReconciled) usage.push("延迟对账");
-  if (receipt.anomaly || receipt.anomalyReason) {
-    const reason = stopReasonLabel(receipt.anomalyReason);
-    usage.push(reason ? `异常：${reason}` : "异常已拦截");
-  }
-  if (usage.length === 0 && receipt.kind === "idle_keepalive") {
-    if (receipt.state === "hit" || receipt.state === "verified") usage.push("已复用缓存，节省量未上报");
-    else if (receipt.state === "miss" || receipt.state === "invalid") usage.push("未复用缓存，用量未单独上报");
-  }
-  return usage.join(" · ");
-}
 
 // plugins/cache-guard-src/src/model/policy.js
-var COMPACTION_HINT_THRESHOLD = 3e5;
-var DEFAULT_LEASE_DURATION_MINUTES = 120;
-var LEASE_DURATION_OPTIONS = Object.freeze([30, 60, 120, 240, 480]);
+var HOUR_OPTIONS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
+var PRESET_HOURS = Object.freeze([1, 2, 4, 8]);
+var DEFAULT_LEASE_HOURS = 2;
+var DEFAULT_LEASE_DURATION_MINUTES = DEFAULT_LEASE_HOURS * 60;
+var MAX_LEASE_HOURS = 8;
+function clampLeaseHours(hours) {
+  const n = Math.round(Number(hours));
+  if (!Number.isFinite(n)) return DEFAULT_LEASE_HOURS;
+  return Math.max(1, Math.min(MAX_LEASE_HOURS, n));
+}
+function hoursToCount(hours) {
+  const mins = clampLeaseHours(hours) * 60;
+  return Math.min(20, Math.max(1, Math.ceil(mins / 25)));
+}
 var DEFAULT_POLICY = Object.freeze({
   keepAlive: { enabled: false, minutes: 25 },
   idleKeepAlive: {
     enabled: false,
+    pinnedOnly: false,
     defaultCount: 2,
     minQuotaPercent: 10,
     autoMinContextTokens: 8e4,
@@ -235,8 +199,14 @@ var DEFAULT_POLICY = Object.freeze({
     autoMaxSessions: 1,
     autoAllowWallet: false
   },
-  compaction: { enabled: false, idleMinutes: 25, contextThreshold: 60 },
-  recovery: { enabled: false, intervalSeconds: 60, entries: [] }
+  compaction: {
+    enabled: false,
+    idleMinutes: 25,
+    contextThreshold: 60,
+    warmOnly: true,
+    pinnedOnly: true
+  },
+  recovery: { enabled: false, intervalSeconds: 60, entries: [], rateLimitedSessions: [] }
 });
 function parseIntInRange(text, min, max) {
   const trimmed = String(text ?? "").trim();
@@ -256,6 +226,9 @@ function normalizePolicy(raw, base = DEFAULT_POLICY) {
     defaultCount: Number.isFinite(Number(idleKeepAlive.defaultCount)) ? Number(idleKeepAlive.defaultCount) : base.idleKeepAlive.defaultCount,
     minQuotaPercent: Number.isFinite(Number(idleKeepAlive.minQuotaPercent)) ? Number(idleKeepAlive.minQuotaPercent) : base.idleKeepAlive.minQuotaPercent
   };
+  if ("pinnedOnly" in idleKeepAlive || "pinnedOnly" in base.idleKeepAlive) {
+    nextIdleKeepAlive.pinnedOnly = Boolean(idleKeepAlive.pinnedOnly ?? base.idleKeepAlive.pinnedOnly);
+  }
   if ("autoMinContextTokens" in idleKeepAlive || "autoMinContextTokens" in base.idleKeepAlive) {
     nextIdleKeepAlive.autoMinContextTokens = Number.isFinite(Number(idleKeepAlive.autoMinContextTokens)) ? Math.max(8e4, Math.min(2e6, Number(idleKeepAlive.autoMinContextTokens))) : base.idleKeepAlive.autoMinContextTokens;
   }
@@ -271,22 +244,33 @@ function normalizePolicy(raw, base = DEFAULT_POLICY) {
   if ("autoAllowWallet" in idleKeepAlive || "autoAllowWallet" in base.idleKeepAlive) {
     nextIdleKeepAlive.autoAllowWallet = false;
   }
+  const nextCompaction = {
+    enabled: compaction.enabled ?? base.compaction.enabled,
+    idleMinutes: Number.isFinite(Number(compaction.idleMinutes)) ? Number(compaction.idleMinutes) : base.compaction.idleMinutes,
+    contextThreshold: Number.isFinite(Number(compaction.contextThreshold)) ? Number(compaction.contextThreshold) : base.compaction.contextThreshold
+  };
+  if ("warmOnly" in compaction || "warmOnly" in base.compaction) {
+    nextCompaction.warmOnly = Boolean(compaction.warmOnly ?? base.compaction.warmOnly);
+  }
+  if ("pinnedOnly" in compaction || "pinnedOnly" in base.compaction) {
+    nextCompaction.pinnedOnly = Boolean(compaction.pinnedOnly ?? base.compaction.pinnedOnly);
+  }
+  const nextRecovery = {
+    enabled: recovery.enabled ?? base.recovery.enabled,
+    intervalSeconds: Number.isFinite(Number(recovery.intervalSeconds)) ? Number(recovery.intervalSeconds) : base.recovery.intervalSeconds,
+    entries: Array.isArray(recovery.entries) ? recovery.entries.slice() : base.recovery.entries.slice()
+  };
+  if ("rateLimitedSessions" in recovery || "rateLimitedSessions" in base.recovery) {
+    nextRecovery.rateLimitedSessions = Array.isArray(recovery.rateLimitedSessions) ? recovery.rateLimitedSessions.slice() : Array.isArray(base.recovery.rateLimitedSessions) ? base.recovery.rateLimitedSessions.slice() : [];
+  }
   return {
     keepAlive: {
       enabled: keepAlive.enabled ?? base.keepAlive.enabled,
       minutes: Number.isFinite(Number(keepAlive.minutes)) ? Number(keepAlive.minutes) : base.keepAlive.minutes
     },
     idleKeepAlive: nextIdleKeepAlive,
-    compaction: {
-      enabled: compaction.enabled ?? base.compaction.enabled,
-      idleMinutes: Number.isFinite(Number(compaction.idleMinutes)) ? Number(compaction.idleMinutes) : base.compaction.idleMinutes,
-      contextThreshold: Number.isFinite(Number(compaction.contextThreshold)) ? Number(compaction.contextThreshold) : base.compaction.contextThreshold
-    },
-    recovery: {
-      enabled: recovery.enabled ?? base.recovery.enabled,
-      intervalSeconds: Number.isFinite(Number(recovery.intervalSeconds)) ? Number(recovery.intervalSeconds) : base.recovery.intervalSeconds,
-      entries: Array.isArray(recovery.entries) ? recovery.entries.slice() : base.recovery.entries.slice()
-    }
+    compaction: nextCompaction,
+    recovery: nextRecovery
   };
 }
 function parseRecoveryEntryTarget(entry) {
@@ -297,11 +281,12 @@ function parseRecoveryEntryTarget(entry) {
   return { id, kind };
 }
 function isPolicyEvent(event) {
-  return event && typeof event === "object" && ("idleKeepAlive" in event || "keepAlive" in event);
+  return event && typeof event === "object" && ("idleKeepAlive" in event || "keepAlive" in event || "compaction" in event);
 }
 function matchesKeepAliveLeaseView(liveView, rpcView, payload = {}) {
   if (!liveView || !rpcView || typeof liveView !== "object" || typeof rpcView !== "object") return false;
   if (liveView.mode !== payload.mode || liveView.mode !== rpcView.mode) return false;
+  if (payload.pinned !== void 0 && Boolean(liveView.pinned) !== Boolean(payload.pinned)) return false;
   if (payload.mode === "count") {
     if (liveView.targetCount !== rpcView.targetCount) return false;
     if ((liveView.leaseId ?? "") !== (rpcView.leaseId ?? "")) return false;
@@ -314,10 +299,11 @@ function matchesKeepAliveLeaseView(liveView, rpcView, payload = {}) {
 function matchesPendingKeepAliveConfirm(request, view) {
   if (!request || !view || typeof view !== "object") return false;
   if (view.mode !== request.mode) return false;
+  if (request.pinned !== void 0 && Boolean(view.pinned) !== Boolean(request.pinned)) return false;
   if (request.mode !== "count") {
     return !view.leaseId;
   }
-  if (view.targetCount !== request.targetCount) return false;
+  if (request.targetCount !== void 0 && view.targetCount !== request.targetCount) return false;
   if (request.untilAt && view.untilAt !== request.untilAt) return false;
   if (request.allowWallet !== void 0 && view.allowWallet !== void 0 && Boolean(view.allowWallet) !== Boolean(request.allowWallet)) {
     return false;
@@ -407,7 +393,7 @@ function subscribe(ctx, scope, listener) {
 }
 
 // plugins/cache-guard-src/src/styles/cache-guard.css
-var cache_guard_default = '.ekdp-cg-root {\n  container-type: inline-size; display: flex; flex-direction: column; gap: 16px; min-width: 0;\n  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.5;\n  box-sizing: border-box;\n}\n.ekdp-cg-root *, .ekdp-cg-root *::before, .ekdp-cg-root *::after, .ekdp-cg-popover *, .ekdp-cg-popover *::before, .ekdp-cg-popover *::after {\n  box-sizing: border-box;\n}\n.ekdp-cg-header { display: flex; align-items: flex-start; gap: 12px; }\n.ekdp-cg-header-copy { gap: 2px; min-width: 0; }\n.ekdp-cg-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--ekdp-text); letter-spacing: -0.01em; }\n.ekdp-cg-subtitle { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); }\n.ekdp-cg-header-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }\n.ekdp-cg-banner {\n  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 12px;\n  border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary);\n  font-size: 12px; line-height: 1.5;\n}\n.ekdp-cg-banner--error {\n  border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent);\n  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-cg-banner--warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent);\n  background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-text);\n}\n.ekdp-cg-banner--info {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 32%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 8%, transparent); color: var(--ekdp-text);\n}\n.ekdp-cg-banner-stack { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-cg-banner-copy { gap: 2px; min-width: 0; }\n.ekdp-cg-banner-copy strong { font-weight: 600; }\n.ekdp-cg-section { gap: 8px; min-width: 0; }\n.ekdp-cg-section-head { gap: 10px; padding: 0 2px; }\n.ekdp-cg-section-meta { gap: 2px; min-width: 0; }\n.ekdp-cg-section-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text-secondary); }\n.ekdp-cg-section-hint { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekdp-cg-card.ekdp-p-card { overflow: hidden; padding: 0; }\n.ekdp-cg-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-cg-kpis:last-child { border-bottom: 0; }\n.ekdp-cg-kpi { gap: 4px; min-width: 0; padding: 13px 14px; border-left: 1px solid var(--ekdp-line); }\n.ekdp-cg-kpi:first-child { border-left: 0; }\n.ekdp-cg-kpi-label { font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekdp-cg-kpi-value {\n  font-size: 20px; font-weight: 600; line-height: 1.2; letter-spacing: -0.02em;\n  font-variant-numeric: tabular-nums; color: var(--ekdp-text); gap: 6px;\n}\n.ekdp-cg-kpi-note {\n  font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;\n}\n.ekdp-cg-row { gap: 12px; min-height: 50px; padding: 11px 14px; border-top: 1px solid var(--ekdp-line); }\n.ekdp-cg-row:first-child { border-top: 0; }\n.ekdp-cg-row.is-stacked { flex-direction: column; align-items: stretch; gap: 10px; }\n.ekdp-cg-row.is-sub { background: color-mix(in srgb, var(--ekdp-bg-secondary) 52%, transparent); }\n.ekdp-cg-row-label { gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-cg-row-label strong { font-size: 13px; font-weight: 500; color: var(--ekdp-text); }\n.ekdp-cg-row-label small { font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.45; overflow-wrap: anywhere; }\n.ekdp-cg-row-control { display: inline-flex; align-items: center; gap: 8px; flex: none; }\n.ekdp-cg-num-wrap { align-items: flex-end; gap: 4px; flex: none; }\n.ekdp-cg-num-group { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-cg-num-group .ekdp-kit-input { width: 78px; height: 30px; text-align: right; font-variant-numeric: tabular-nums; }\n.ekdp-cg-num-group .ekdp-kit-input.is-invalid { border-color: var(--ekdp-danger); }\n.ekdp-cg-unit { font-size: 12px; color: var(--ekdp-text-muted); }\n.ekdp-cg-field-issue { font-size: 11px; color: var(--ekdp-danger); max-width: 240px; text-align: right; }\n.ekdp-cg-note {\n  margin: 0; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); font-size: 11.5px;\n  color: var(--ekdp-text-muted); line-height: 1.5;\n}\n.ekdp-cg-note:first-child { border-top: 0; }\n.ekdp-cg-models { padding: 6px 14px 10px; border-top: 1px solid var(--ekdp-line); gap: 6px; }\n.ekdp-cg-model-row {\n  display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(60px, 0.8fr) auto auto; align-items: center;\n  gap: 10px; font-size: 12px; font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-model-name {\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ekdp-text-secondary);\n  font-family: var(--ekdp-font-mono); font-size: 11.5px;\n}\n.ekdp-cg-meter { height: 6px; border-radius: 999px; background: var(--ekdp-hover); overflow: hidden; }\n.ekdp-cg-meter-fill { display: block; height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n.ekdp-cg-model-rate { color: var(--ekdp-text); font-weight: 500; min-width: 52px; text-align: right; }\n.ekdp-cg-model-speed { color: var(--ekdp-text-muted); min-width: 72px; text-align: right; }\n.ekdp-cg-segmented {\n  display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--ekdp-line); border-radius: 8px;\n  background: var(--ekdp-bg-secondary); gap: 2px;\n}\n.ekdp-cg-seg-btn { min-width: 44px; min-height: 24px; padding: 0 9px; border-radius: 6px; font-size: 11.5px; }\n.ekdp-cg-spark-wrap { padding: 4px 14px 12px; gap: 10px; }\n.ekdp-cg-spark {\n  display: flex; align-items: flex-end; gap: 3px; height: 80px; padding: 6px 0 4px;\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-spark-col { flex: 1 1 0; min-width: 3px; max-width: 22px; height: 100%; display: flex; align-items: flex-end; }\n.ekdp-cg-spark-bar {\n  width: 100%; border-radius: 3px 3px 0 0;\n  background: color-mix(in srgb, var(--ekdp-accent) 26%, var(--ekdp-line)); display: flex; flex-direction: column;\n  justify-content: flex-end; overflow: hidden; transition: opacity 120ms ease;\n}\n.ekdp-cg-spark-hit { width: 100%; background: var(--ekdp-accent); border-radius: 2px 2px 0 0; }\n.ekdp-cg-spark-bar:hover { opacity: 0.92; }\n.ekdp-cg-spark-legend { gap: 8px 16px; font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekdp-cg-legend-items { display: inline-flex; align-items: center; gap: 12px; }\n.ekdp-cg-legend-dot {\n  display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle;\n}\n.ekdp-cg-legend-dot.is-hit { background: var(--ekdp-accent); }\n.ekdp-cg-legend-dot.is-other { background: color-mix(in srgb, var(--ekdp-accent) 26%, var(--ekdp-line)); }\n.ekdp-cg-totals {\n  display: flex; gap: 6px 16px; font-size: 12px; color: var(--ekdp-text-muted);\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-totals strong { color: var(--ekdp-text); font-weight: 600; }\n.ekdp-cg-retention-head { gap: 10px; }\n.ekdp-cg-retention-select { min-width: 170px; max-width: 260px; }\n.ekdp-cg-retention-select .ekdp-kit-select { height: 28px; font-size: 12px; }\n.ekdp-cg-retention-list { gap: 7px; }\n.ekdp-cg-retention-row {\n  display: grid; grid-template-columns: 88px minmax(0, 1fr) 116px; align-items: center; gap: 10px;\n  font-size: 12px; font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-retention-label { color: var(--ekdp-text-secondary); }\n.ekdp-cg-retention-val { color: var(--ekdp-text-muted); font-size: 11.5px; text-align: right; }\n.ekdp-cg-table-head, .ekdp-cg-table-row {\n  display: grid; grid-template-columns: minmax(0, 1.8fr) 74px 86px auto auto; align-items: center; gap: 10px;\n  padding: 9px 14px;\n}\n.ekdp-cg-table-head {\n  font-size: 11.5px; color: var(--ekdp-text-muted);\n  background: color-mix(in srgb, var(--ekdp-bg-secondary) 65%, transparent);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-table-row { border-top: 1px solid var(--ekdp-line); font-size: 12px; }\n.ekdp-cg-table-head + .ekdp-cg-table-row { border-top: 0; }\n.ekdp-cg-cell-main { gap: 2px; min-width: 0; }\n.ekdp-cg-cell-main strong {\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-cell-main small {\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ekdp-text-muted);\n  font-family: var(--ekdp-font-mono);\n}\n.ekdp-cg-cell-num { font-variant-numeric: tabular-nums; color: var(--ekdp-text); }\n.ekdp-cg-cell-idle { font-variant-numeric: tabular-nums; color: var(--ekdp-text-muted); }\n.ekdp-cg-recovery-entry { gap: 12px; padding: 10px 14px; border-top: 1px solid var(--ekdp-line); }\n.ekdp-cg-recovery-entry:first-child { border-top: 0; }\n.ekdp-cg-recovery-main { gap: 3px; min-width: 0; flex: 1 1 auto; }\n.ekdp-cg-recovery-title-line { gap: 6px; }\n.ekdp-cg-recovery-title-line strong { font-size: 12.5px; font-weight: 500; color: var(--ekdp-text); }\n.ekdp-cg-recovery-meta { font-size: 11.5px; color: var(--ekdp-text-muted); overflow-wrap: anywhere; }\n.ekdp-cg-recovery-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }\n.ekdp-cg-receipt {\n  display: grid; grid-template-columns: auto 62px minmax(88px, 148px) minmax(0, 1fr) auto; align-items: center;\n  gap: 10px; padding: 9px 14px; border-top: 1px solid var(--ekdp-line); font-size: 12px;\n}\n.ekdp-cg-receipt:first-child { border-top: 0; }\n.ekdp-cg-receipt-kind { color: var(--ekdp-text-muted); font-size: 11.5px; }\n.ekdp-cg-receipt-session { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ekdp-text-secondary); }\n.ekdp-cg-receipt-note { color: var(--ekdp-text-muted); line-height: 1.45; overflow-wrap: anywhere; }\n.ekdp-cg-receipt-time { color: var(--ekdp-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }\n.ekdp-cg-status-toast {\n  margin: 0; padding: 8px 12px; border-radius: var(--ekdp-radius-md); background: var(--ekdp-hover);\n  color: var(--ekdp-text-secondary); font-size: 12px;\n}\n.ekdp-cg-empty-box { padding: 10px 14px; }\n/* Composer toolbar pill */\n.ekdp-cg-pill {\n  display: inline-flex; align-items: center; gap: 5px; height: 26px; max-width: 196px; padding: 0 9px;\n  border: 1px solid var(--ekdp-line); border-radius: 999px; background: var(--ekdp-surface);\n  color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500;\n  line-height: 1; cursor: pointer; white-space: nowrap;\n  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;\n}\n.ekdp-cg-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-cg-pill:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n.ekdp-cg-pill.is-ok, .ekdp-cg-pill.is-active {\n  border-color: color-mix(in srgb, var(--ekdp-success) 40%, var(--ekdp-line)); color: var(--ekdp-text);\n}\n.ekdp-cg-pill.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 45%, var(--ekdp-line)); color: var(--ekdp-text); }\n.ekdp-cg-pill.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, var(--ekdp-line)); color: var(--ekdp-danger); }\n.ekdp-cg-pill-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; opacity: 0.45; flex: none; }\n.ekdp-cg-pill.is-ok .ekdp-cg-pill-dot, .ekdp-cg-pill.is-active .ekdp-cg-pill-dot { background: var(--ekdp-success); opacity: 1; }\n.ekdp-cg-pill.is-warn .ekdp-cg-pill-dot { background: var(--ekdp-warning); opacity: 1; }\n.ekdp-cg-pill.is-error .ekdp-cg-pill-dot { background: var(--ekdp-danger); opacity: 1; }\n.ekdp-cg-pill-text { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }\n/* Floating session keepalive popover */\n.ekdp-cg-popover {\n  position: fixed; z-index: 9310; width: 296px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto;\n  padding: 8px; border-radius: 12px; border: 1px solid var(--ekdp-line);\n  background: var(--color-menu-bg, var(--ekdp-surface-elevated)); -webkit-backdrop-filter: blur(14px);\n  backdrop-filter: blur(14px); box-shadow: var(--ekdp-shadow-md); color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui); font-size: 12.5px; line-height: 1.45; gap: 6px; outline: none;\n  -webkit-app-region: no-drag;\n}\n.ekdp-cg-pop-head { gap: 8px; padding: 2px 6px 8px; border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-cg-pop-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }\n.ekdp-cg-pop-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-cg-pop-close {\n  width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;\n  color: var(--ekdp-text-muted); cursor: pointer; display: inline-flex; align-items: center;\n  justify-content: center; font-size: 15px; line-height: 1;\n}\n.ekdp-cg-pop-close:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-cg-pop-options { gap: 2px; }\n.ekdp-cg-pop-item {\n  gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 7px; background: transparent;\n  color: var(--ekdp-text); font: inherit; text-align: left; cursor: pointer; transition: background 120ms ease;\n}\n.ekdp-cg-pop-item:hover:not(:disabled) { background: var(--ekdp-hover); }\n.ekdp-cg-pop-item[aria-pressed="true"] { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); font-weight: 500; }\n.ekdp-cg-pop-item:disabled { opacity: 0.55; cursor: not-allowed; }\n.ekdp-cg-pop-item small { color: var(--ekdp-text-muted); font-size: 11.5px; font-weight: 400; }\n.ekdp-cg-pop-item:focus-visible, .ekdp-cg-pop-close:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -1px; }\n.ekdp-cg-pop-form { gap: 6px; padding: 6px 8px 4px; }\n.ekdp-cg-pop-form-row { display: flex; align-items: center; gap: 6px; width: 100%; }\n.ekdp-cg-pop-form label { font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; flex: 1 1 auto; }\n.ekdp-cg-pop-form .ekdp-kit-input, .ekdp-cg-pop-form .ekdp-kit-select { height: 28px; flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; }\n.ekdp-cg-pop-wallet-label { font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekdp-cg-pop-compaction {\n  gap: 6px; margin: 2px 4px; padding: 8px; border-radius: 8px; border: 1px solid var(--ekdp-line);\n  background: color-mix(in srgb, var(--ekdp-bg-secondary) 60%, transparent);\n}\n.ekdp-cg-pop-note.is-anomaly, .ekdp-cg-receipt-note.is-anomaly { color: var(--ekdp-danger); }\n.ekdp-cg-pop-footer {\n  gap: 5px; padding: 8px 6px 2px; border-top: 1px solid var(--ekdp-line); font-size: 11.5px;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-cg-pop-metrics { display: grid; gap: 4px; margin: 0; }\n.ekdp-cg-pop-meta-row { display: flex; align-items: baseline; gap: 8px; }\n.ekdp-cg-pop-meta-row dt { margin: 0; color: var(--ekdp-text-muted); }\n.ekdp-cg-pop-meta-row dd {\n  margin: 0; color: var(--ekdp-text); font-weight: 500; font-variant-numeric: tabular-nums; text-align: right;\n}\n.ekdp-cg-pop-note { margin: 0; font-size: 11px; color: var(--ekdp-text-muted); line-height: 1.45; }\n.ekdp-cg-pop-note strong { color: var(--ekdp-text); font-weight: 500; }\n.ekdp-cg-pop-error { margin: 2px 6px 0; color: var(--ekdp-danger); font-size: 11.5px; }\n@container (max-width: 560px) {\n  .ekdp-cg-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .ekdp-cg-kpi:nth-child(3) { border-left: 0; }\n  .ekdp-cg-kpi:nth-child(n + 3) { border-top: 1px solid var(--ekdp-line); }\n  .ekdp-cg-table-head { display: none; }\n  .ekdp-cg-table-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }\n  .ekdp-cg-receipt { grid-template-columns: auto minmax(0, 1fr); }\n  .ekdp-cg-receipt-note, .ekdp-cg-receipt-time { grid-column: 1 / -1; }\n  .ekdp-cg-model-row { grid-template-columns: minmax(0, 1fr) auto; }\n  .ekdp-cg-model-row .ekdp-cg-meter { display: none; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-cg-pill, .ekdp-cg-pop-item, .ekdp-cg-spark-bar { transition: none; }\n}\n\n.ekdp-cg-root [hidden], .ekdp-cg-popover [hidden] { display: none; }\n.ekdp-cg-reading-status { gap: 8px; padding: 9px 14px; font-size: 12px; color: var(--ekdp-text-muted); }\n.ekdp-cg-reading-status [role="alert"], .ekdp-cg-pop-error [role="alert"] { color: var(--ekdp-danger); }\n.ekdp-cg-num-group .ekdp-kit-input[aria-busy="true"] { background: var(--ekdp-bg-secondary); }\n.ekdp-cg-pop-intro { margin-inline: 6px; }\n.ekdp-cg-pop-form label { display: flex; align-items: center; gap: 6px; min-width: 0; }\n.ekdp-cg-pop-form label input, .ekdp-cg-pop-form label select { flex: 1 1 auto; min-width: 78px; }\n';
+var cache_guard_default = ".ekdp-cg-root {\n  container-type: inline-size;\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui);\n  font-size: 13px;\n  line-height: 1.5;\n  box-sizing: border-box;\n  -webkit-app-region: no-drag;\n}\n.ekdp-cg-root *,\n.ekdp-cg-root *::before,\n.ekdp-cg-root *::after {\n  box-sizing: border-box;\n}\n.ekdp-cg-root [hidden] {\n  display: none !important;\n}\n\n.ekdp-cg-root--panel {\n  flex: 1 1 auto;\n  height: 100%;\n  min-height: 0;\n  background: var(--ekdp-bg);\n}\n.ekdp-cg-root--settings {\n  gap: 14px;\n  padding: 4px 0 12px;\n}\n\n/* Buttons, badges & switches (kit-compatible fallbacks) */\n.ekdp-cg-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  height: 28px;\n  padding: 0 10px;\n  border: 1px solid var(--ekdp-border);\n  border-radius: var(--ekdp-radius-sm, 6px);\n  background: var(--ekdp-surface);\n  color: var(--ekdp-text);\n  font: 500 12px/1 var(--ekdp-font-ui);\n  white-space: nowrap;\n  cursor: pointer;\n  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;\n}\n.ekdp-cg-btn:hover:not(:disabled) {\n  background: var(--ekdp-hover);\n}\n.ekdp-cg-btn:disabled {\n  opacity: 0.52;\n  cursor: not-allowed;\n}\n.ekdp-cg-btn:focus-visible {\n  outline: 2px solid var(--ekdp-accent);\n  outline-offset: 1px;\n}\n.ekdp-cg-btn--lg {\n  height: 34px;\n  padding: 0 14px;\n  font-size: 12.5px;\n  font-weight: 600;\n  border-radius: var(--ekdp-radius-md, 8px);\n}\n.ekdp-cg-btn--grow {\n  flex: 1 1 auto;\n}\n.ekdp-cg-btn--primary {\n  border-color: transparent;\n  background: var(--ekdp-accent);\n  color: #ffffff;\n}\n.ekdp-cg-btn--primary:hover:not(:disabled) {\n  background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000);\n}\n.ekdp-cg-btn--secondary {\n  border-color: var(--ekdp-border);\n  background: var(--ekdp-surface);\n  color: var(--ekdp-text);\n}\n.ekdp-cg-btn--ghost {\n  border-color: transparent;\n  background: transparent;\n  color: var(--ekdp-text-secondary);\n}\n.ekdp-cg-btn--ghost:hover:not(:disabled) {\n  background: var(--ekdp-hover);\n  color: var(--ekdp-text);\n}\n.ekdp-cg-btn--danger-ghost {\n  border-color: color-mix(in srgb, var(--ekdp-danger) 36%, transparent);\n  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent);\n  color: var(--ekdp-danger);\n}\n.ekdp-cg-btn--danger-ghost:hover:not(:disabled) {\n  background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent);\n}\n\n.ekdp-cg-badge-slot {\n  display: inline-flex;\n  align-items: center;\n}\n.ekdp-cg-badge {\n  display: inline-flex;\n  align-items: center;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n  border: 1px solid transparent;\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-badge--success {\n  color: var(--ekdp-success);\n  background: color-mix(in srgb, var(--ekdp-success) 14%, transparent);\n  border-color: color-mix(in srgb, var(--ekdp-success) 32%, transparent);\n}\n.ekdp-cg-badge--warning {\n  color: var(--ekdp-warning);\n  background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent);\n  border-color: color-mix(in srgb, var(--ekdp-warning) 35%, transparent);\n}\n.ekdp-cg-badge--danger {\n  color: var(--ekdp-danger);\n  background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent);\n  border-color: color-mix(in srgb, var(--ekdp-danger) 32%, transparent);\n}\n.ekdp-cg-badge--info {\n  color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n  border-color: color-mix(in srgb, var(--ekdp-accent) 30%, transparent);\n}\n.ekdp-cg-badge--neutral {\n  color: var(--ekdp-text-secondary);\n  background: var(--ekdp-hover);\n  border-color: var(--ekdp-line);\n}\n\n.ekdp-cg-switch {\n  position: relative;\n  flex: none;\n  width: 36px;\n  height: 20px;\n  padding: 0;\n  border: 1px solid var(--ekdp-border);\n  border-radius: 999px;\n  background: var(--ekdp-bg-secondary);\n  cursor: pointer;\n  transition: background-color 140ms ease, border-color 140ms ease;\n}\n.ekdp-cg-switch:disabled {\n  opacity: 0.5;\n  cursor: not-allowed;\n}\n.ekdp-cg-switch:focus-visible {\n  outline: 2px solid var(--ekdp-accent);\n  outline-offset: 2px;\n}\n.ekdp-cg-switch-thumb {\n  position: absolute;\n  top: 2px;\n  left: 2px;\n  width: 14px;\n  height: 14px;\n  border-radius: 50%;\n  background: var(--ekdp-text-secondary);\n  transition: transform 140ms ease, background-color 140ms ease;\n}\n.ekdp-cg-switch.is-checked {\n  border-color: transparent;\n  background: var(--ekdp-accent);\n}\n.ekdp-cg-switch.is-checked .ekdp-cg-switch-thumb {\n  transform: translateX(16px);\n  background: #ffffff;\n}\n\n/* Sticky panel header & 2 clean tabs */\n.ekdp-cg-panel-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 12px 16px 10px;\n  border-bottom: 1px solid var(--ekdp-line);\n  background: var(--ekdp-bg);\n  flex: none;\n}\n.ekdp-cg-panel-title-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n.ekdp-cg-panel-dot {\n  width: 7px;\n  height: 7px;\n  border-radius: 999px;\n  flex: none;\n  background: var(--ekdp-text-muted);\n  opacity: 0.55;\n}\n.ekdp-cg-panel-dot.is-ok,\n.ekdp-cg-panel-dot.is-active {\n  background: var(--ekdp-success);\n  opacity: 1;\n}\n.ekdp-cg-panel-dot.is-warn {\n  background: var(--ekdp-warning);\n  opacity: 1;\n}\n.ekdp-cg-panel-dot.is-error {\n  background: var(--ekdp-danger);\n  opacity: 1;\n}\n.ekdp-cg-panel-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 600;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-header-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex: none;\n}\n\n.ekdp-cg-panel-tabs {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 4px;\n  padding: 8px 16px;\n  border-bottom: 1px solid var(--ekdp-line);\n  background: var(--ekdp-bg);\n  flex: none;\n}\n.ekdp-cg-panel-tab {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  height: 30px;\n  padding: 0 8px;\n  border: 1px solid transparent;\n  border-radius: var(--ekdp-radius-sm, 6px);\n  background: transparent;\n  color: var(--ekdp-text-secondary);\n  font: 500 12.5px/1 var(--ekdp-font-ui);\n  white-space: nowrap;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n.ekdp-cg-panel-tab:hover {\n  background: var(--ekdp-hover);\n  color: var(--ekdp-text);\n}\n.ekdp-cg-panel-tab.is-active {\n  background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent);\n  border-color: color-mix(in srgb, var(--ekdp-accent) 30%, transparent);\n  color: var(--ekdp-accent);\n  font-weight: 600;\n}\n.ekdp-cg-panel-tab:focus-visible {\n  outline: 2px solid var(--ekdp-accent);\n  outline-offset: 1px;\n}\n\n.ekdp-cg-panel-body {\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  flex: 1 1 auto;\n  min-height: 0;\n  overflow-y: auto;\n  padding: 14px 16px 20px;\n  overscroll-behavior: contain;\n}\n.ekdp-cg-tab-pane {\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  min-width: 0;\n}\n\n/* Settings modal header */\n.ekdp-cg-header {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 10px 12px;\n}\n.ekdp-cg-header-copy {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n  flex: 1 1 240px;\n}\n.ekdp-cg-title {\n  margin: 0;\n  font-size: 15px;\n  font-weight: 600;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-subtitle {\n  margin: 0;\n  font-size: 12px;\n  color: var(--ekdp-text-muted);\n  line-height: 1.5;\n}\n\n/* Banners */\n.ekdp-cg-banner-stack {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n.ekdp-cg-banner {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 12px;\n  border-radius: var(--ekdp-radius-md, 8px);\n  border: 1px solid var(--ekdp-line);\n  background: var(--ekdp-surface);\n  font-size: 12px;\n}\n.ekdp-cg-banner--error {\n  border-color: color-mix(in srgb, var(--ekdp-danger) 38%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-danger) 9%, var(--ekdp-surface));\n}\n.ekdp-cg-banner--warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 40%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 9%, var(--ekdp-surface));\n}\n.ekdp-cg-banner-copy {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n.ekdp-cg-banner-copy strong {\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-banner-copy span {\n  color: var(--ekdp-text-secondary);\n  line-height: 1.45;\n}\n\n/* Core cards */\n.ekdp-cg-card {\n  border: 1px solid var(--ekdp-line);\n  border-radius: var(--ekdp-radius-lg, 12px);\n  background: var(--ekdp-surface);\n  overflow: hidden;\n  min-width: 0;\n}\n.ekdp-cg-card--alert {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 42%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 6%, var(--ekdp-surface));\n}\n.ekdp-cg-card-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 12px 14px;\n}\n.ekdp-cg-card-copy {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n  flex: 1 1 auto;\n}\n.ekdp-cg-card-title-line {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n.ekdp-cg-card-title {\n  margin: 0;\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-card-desc {\n  margin: 0;\n  font-size: 12px;\n  color: var(--ekdp-text-muted);\n  line-height: 1.45;\n  overflow-wrap: anywhere;\n}\n\n/* 429 waiting tasks queue inside top recovery card */\n.ekdp-cg-recovery-queue {\n  display: flex;\n  flex-direction: column;\n  border-top: 1px solid color-mix(in srgb, var(--ekdp-warning) 26%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 9%, var(--ekdp-surface));\n}\n.ekdp-cg-recovery-task {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 10px 14px 12px;\n  border-top: 1px solid color-mix(in srgb, var(--ekdp-warning) 20%, var(--ekdp-line));\n}\n.ekdp-cg-recovery-task:first-child {\n  border-top: 0;\n}\n.ekdp-cg-recovery-task-title {\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--ekdp-text);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ekdp-cg-recovery-task-meta {\n  font-size: 12px;\n  color: var(--ekdp-text-secondary);\n  line-height: 1.45;\n}\n.ekdp-cg-recovery-task-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  margin-top: 2px;\n}\n\n/* Pin / Star button */\n.ekdp-cg-pin-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 28px;\n  padding: 0 10px;\n  border: 1px solid var(--ekdp-border);\n  border-radius: 999px;\n  background: var(--ekdp-bg-secondary);\n  color: var(--ekdp-text-secondary);\n  font: 500 12px/1 var(--ekdp-font-ui);\n  cursor: pointer;\n  white-space: nowrap;\n  flex: none;\n  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;\n}\n.ekdp-cg-pin-btn:hover:not(:disabled) {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent);\n  color: var(--ekdp-text);\n}\n.ekdp-cg-pin-btn.is-pinned {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n  color: var(--ekdp-accent);\n  font-weight: 600;\n}\n.ekdp-cg-pin-btn:disabled {\n  opacity: 0.52;\n  cursor: not-allowed;\n}\n.ekdp-cg-pin-btn:focus-visible {\n  outline: 2px solid var(--ekdp-accent);\n  outline-offset: 1px;\n}\n\n/* Single-column phone-style scroll-snap hour wheel (1-8h) */\n.ekdp-cg-wheel-section {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 12px 14px 14px;\n  border-top: 1px solid var(--ekdp-line);\n  background: color-mix(in srgb, var(--ekdp-bg-secondary) 55%, var(--ekdp-surface));\n}\n.ekdp-cg-wheel-header {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 8px;\n}\n.ekdp-cg-wheel-label {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--ekdp-text-secondary);\n}\n.ekdp-cg-wheel-readout {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--ekdp-accent);\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-wheel-frame {\n  position: relative;\n  display: block;\n  height: 108px;\n  border: 1px solid var(--ekdp-line);\n  border-radius: 10px;\n  background: var(--ekdp-bg);\n  overflow: hidden;\n  user-select: none;\n}\n.ekdp-cg-wheel-highlight {\n  position: absolute;\n  left: 8px;\n  right: 8px;\n  top: 36px;\n  height: 36px;\n  border-radius: 7px;\n  background: color-mix(in srgb, var(--ekdp-accent) 11%, var(--ekdp-hover));\n  border: 1px solid color-mix(in srgb, var(--ekdp-accent) 26%, transparent);\n  pointer-events: none;\n}\n.ekdp-cg-wheel-col {\n  position: relative;\n  z-index: 1;\n  width: 100%;\n  height: 108px;\n  overflow-y: auto;\n  scroll-snap-type: y mandatory;\n  scrollbar-width: none;\n  padding: 36px 0;\n  outline: none;\n  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 70%, transparent 100%);\n  mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 70%, transparent 100%);\n}\n.ekdp-cg-wheel-col::-webkit-scrollbar {\n  display: none;\n}\n.ekdp-cg-wheel-col:focus-visible {\n  box-shadow: inset 0 0 0 2px var(--ekdp-accent);\n}\n.ekdp-cg-wheel-item {\n  width: 100%;\n  height: 36px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  scroll-snap-align: center;\n  font: 500 14px/1 var(--ekdp-font-ui);\n  color: var(--ekdp-text-muted);\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: color 120ms ease;\n}\n.ekdp-cg-wheel-item:hover:not(:disabled) {\n  color: var(--ekdp-text);\n}\n.ekdp-cg-wheel-item.is-selected {\n  color: var(--ekdp-text);\n  font-weight: 600;\n  font-size: 15px;\n}\n\n.ekdp-cg-preset-row {\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  gap: 6px;\n}\n.ekdp-cg-preset-btn {\n  height: 28px;\n  padding: 0 4px;\n  border: 1px solid var(--ekdp-line);\n  border-radius: var(--ekdp-radius-sm, 6px);\n  background: var(--ekdp-surface);\n  color: var(--ekdp-text-secondary);\n  font: 500 12px/1 var(--ekdp-font-ui);\n  white-space: nowrap;\n  cursor: pointer;\n  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;\n}\n.ekdp-cg-preset-btn:hover:not(:disabled) {\n  background: var(--ekdp-hover);\n  color: var(--ekdp-text);\n}\n.ekdp-cg-preset-btn.is-active {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent);\n  color: var(--ekdp-accent);\n  font-weight: 600;\n}\n.ekdp-cg-preset-btn:disabled {\n  opacity: 0.5;\n  cursor: not-allowed;\n}\n\n.ekdp-cg-wheel-hint {\n  margin: 0;\n  font-size: 12px;\n  color: var(--ekdp-text-muted);\n  text-align: center;\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-action-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.ekdp-cg-session-status {\n  margin: 0;\n  font-size: 12px;\n  color: var(--ekdp-text-secondary);\n  text-align: center;\n}\n.ekdp-cg-session-alert {\n  padding: 8px 10px;\n  border-radius: var(--ekdp-radius-md, 8px);\n  border: 1px solid color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface));\n  color: var(--ekdp-text);\n  font-size: 12px;\n  line-height: 1.45;\n}\n.ekdp-cg-session-error {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: var(--ekdp-radius-md, 8px);\n  border: 1px solid color-mix(in srgb, var(--ekdp-danger) 38%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface));\n}\n.ekdp-cg-session-error-text {\n  margin: 0;\n  font-size: 12px;\n  color: var(--ekdp-danger);\n  line-height: 1.45;\n}\n\n/* Pinned sessions list */\n.ekdp-cg-pinned-list {\n  display: flex;\n  flex-direction: column;\n  border-top: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-pinned-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-pinned-item:first-child {\n  border-top: 0;\n}\n.ekdp-cg-pinned-meta {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n  flex: 1 1 auto;\n}\n.ekdp-cg-pinned-name {\n  font-size: 12.5px;\n  font-weight: 500;\n  color: var(--ekdp-text);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ekdp-cg-pinned-sub {\n  font-size: 11.5px;\n  color: var(--ekdp-text-muted);\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-pinned-empty {\n  padding: 11px 14px;\n  font-size: 12px;\n  color: var(--ekdp-text-muted);\n  line-height: 1.45;\n}\n\n/* Collapsible fold cards (Advanced & Guide) */\n.ekdp-cg-fold-card {\n  border: 1px solid var(--ekdp-line);\n  border-radius: var(--ekdp-radius-lg, 12px);\n  background: var(--ekdp-surface);\n  overflow: hidden;\n}\n.ekdp-cg-fold-head {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 11px 14px;\n  border: 0;\n  background: color-mix(in srgb, var(--ekdp-bg-secondary) 65%, var(--ekdp-surface));\n  color: var(--ekdp-text);\n  font: 500 12.5px/1.4 var(--ekdp-font-ui);\n  text-align: left;\n  cursor: pointer;\n}\n.ekdp-cg-fold-head:hover {\n  background: var(--ekdp-hover);\n}\n.ekdp-cg-fold-head:focus-visible {\n  outline: 2px solid var(--ekdp-accent);\n  outline-offset: -2px;\n}\n.ekdp-cg-fold-head-copy {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n  min-width: 0;\n}\n.ekdp-cg-fold-title {\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-fold-sub {\n  font-size: 11.5px;\n  font-weight: 400;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-cg-fold-chevron {\n  flex: none;\n  font-size: 11.5px;\n  color: var(--ekdp-text-secondary);\n  white-space: nowrap;\n}\n.ekdp-cg-fold-body {\n  border-top: 1px solid var(--ekdp-line);\n}\n\n/* Advanced settings rows */\n.ekdp-cg-adv-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-adv-row:first-child {\n  border-top: 0;\n}\n.ekdp-cg-adv-label {\n  font-size: 12.5px;\n  font-weight: 500;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-num-wrap {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 3px;\n  flex: none;\n}\n.ekdp-cg-adv-unit-wrap {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n.ekdp-cg-input-sm,\n.ekdp-cg-adv-unit-wrap .ekdp-kit-input {\n  width: 72px;\n  height: 28px;\n  padding: 0 8px;\n  border: 1px solid var(--ekdp-border);\n  border-radius: var(--ekdp-radius-sm, 6px);\n  background: var(--ekdp-bg);\n  color: var(--ekdp-text);\n  font: 500 12px/1 var(--ekdp-font-ui);\n  text-align: right;\n  font-variant-numeric: tabular-nums;\n  outline: none;\n}\n.ekdp-cg-input-sm:focus,\n.ekdp-cg-adv-unit-wrap .ekdp-kit-input:focus {\n  border-color: var(--ekdp-accent);\n}\n.ekdp-cg-input-sm.is-invalid,\n.ekdp-cg-adv-unit-wrap .ekdp-kit-input.is-invalid {\n  border-color: var(--ekdp-danger);\n}\n.ekdp-cg-adv-unit {\n  font-size: 12px;\n  color: var(--ekdp-text-muted);\n  min-width: 22px;\n}\n.ekdp-cg-field-issue {\n  font-size: 11px;\n  color: var(--ekdp-danger);\n  text-align: right;\n}\n\n/* Flowchart guide inside fold card */\n.ekdp-cg-guide-inner {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 12px 14px 14px;\n}\n.ekdp-cg-guide-tabs {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 4px;\n  padding: 3px;\n  border: 1px solid var(--ekdp-line);\n  border-radius: var(--ekdp-radius-md, 8px);\n  background: var(--ekdp-bg-secondary);\n}\n.ekdp-cg-guide-tab {\n  height: 28px;\n  padding: 0 6px;\n  border: 1px solid transparent;\n  border-radius: var(--ekdp-radius-sm, 6px);\n  background: transparent;\n  color: var(--ekdp-text-secondary);\n  font: 500 12px/1 var(--ekdp-font-ui);\n  white-space: nowrap;\n  cursor: pointer;\n}\n.ekdp-cg-guide-tab.is-active {\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, var(--ekdp-surface));\n  border-color: color-mix(in srgb, var(--ekdp-accent) 32%, transparent);\n  color: var(--ekdp-accent);\n  font-weight: 600;\n}\n.ekdp-cg-flow {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n.ekdp-cg-flow-node {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding: 9px 11px;\n  border: 1px solid var(--ekdp-line);\n  border-radius: var(--ekdp-radius-md, 8px);\n  background: var(--ekdp-bg-secondary);\n}\n.ekdp-cg-flow-node.is-info {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 30%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface));\n}\n.ekdp-cg-flow-node.is-success {\n  border-color: color-mix(in srgb, var(--ekdp-success) 34%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-success) 8%, var(--ekdp-surface));\n}\n.ekdp-cg-flow-node.is-warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 8%, var(--ekdp-surface));\n}\n.ekdp-cg-flow-node-head {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n.ekdp-cg-flow-tag {\n  display: inline-flex;\n  align-items: center;\n  height: 18px;\n  padding: 0 6px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--ekdp-text-secondary);\n  background: var(--ekdp-hover);\n}\n.ekdp-cg-flow-tag.is-info {\n  color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n}\n.ekdp-cg-flow-tag.is-success {\n  color: var(--ekdp-success);\n  background: color-mix(in srgb, var(--ekdp-success) 14%, transparent);\n}\n.ekdp-cg-flow-tag.is-warning {\n  color: var(--ekdp-warning);\n  background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent);\n}\n.ekdp-cg-flow-node-title {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-flow-node-desc {\n  margin: 0;\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--ekdp-text-secondary);\n}\n.ekdp-cg-flow-connector {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  color: var(--ekdp-text-muted);\n  font-size: 11.5px;\n  padding: 1px 0;\n}\n.ekdp-cg-flow-arrow-svg {\n  flex: none;\n}\n.ekdp-cg-flow-branches {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  padding-left: 10px;\n  border-left: 2px dashed var(--ekdp-border);\n}\n\n/* Tab 2: Analytics & receipts */\n.ekdp-cg-stats-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n.ekdp-cg-stats-top {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.ekdp-cg-stats-label {\n  margin: 0;\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-kpis {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n}\n.ekdp-cg-kpi {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  padding: 12px 14px;\n  border-left: 1px solid var(--ekdp-line);\n  min-width: 0;\n}\n.ekdp-cg-kpi:nth-child(odd) {\n  border-left: 0;\n}\n.ekdp-cg-kpi:nth-child(n + 3) {\n  border-top: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-kpi-label {\n  font-size: 11.5px;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-cg-kpi-value {\n  display: flex;\n  align-items: center;\n  min-height: 26px;\n  font-size: 18px;\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-kpi-note {\n  font-size: 11.5px;\n  color: var(--ekdp-text-muted);\n  font-variant-numeric: tabular-nums;\n  line-height: 1.4;\n}\n.ekdp-cg-note {\n  margin: 0;\n  padding: 10px 14px;\n  border-top: 1px solid var(--ekdp-line);\n  font-size: 12px;\n  color: var(--ekdp-text-muted);\n}\n\n.ekdp-cg-models {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  padding: 10px 14px 12px;\n  border-top: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-model-row {\n  display: grid;\n  grid-template-columns: minmax(70px, 1.2fr) minmax(44px, 1fr) 48px 66px;\n  align-items: center;\n  gap: 8px;\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-model-name {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--ekdp-text);\n}\n.ekdp-cg-model-rate,\n.ekdp-cg-model-speed {\n  text-align: right;\n  font-size: 11.5px;\n  color: var(--ekdp-text-muted);\n  white-space: nowrap;\n}\n\n.ekdp-cg-segmented {\n  display: inline-flex;\n  padding: 2px;\n  border: 1px solid var(--ekdp-line);\n  border-radius: 7px;\n  background: var(--ekdp-bg-secondary);\n  gap: 2px;\n}\n.ekdp-cg-seg-btn {\n  height: 22px;\n  padding: 0 8px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--ekdp-text-secondary);\n  font: 500 11.5px/1 var(--ekdp-font-ui);\n  cursor: pointer;\n}\n.ekdp-cg-seg-btn.is-active {\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, var(--ekdp-surface));\n  color: var(--ekdp-accent);\n  font-weight: 600;\n}\n\n.ekdp-cg-spark-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 12px 14px;\n}\n.ekdp-cg-spark {\n  display: flex;\n  align-items: flex-end;\n  gap: 6px;\n  height: 74px;\n  padding-bottom: 4px;\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-spark-col {\n  flex: 1 1 0;\n  max-width: 44px;\n  height: 100%;\n  display: flex;\n  align-items: flex-end;\n}\n.ekdp-cg-spark-bar {\n  width: 100%;\n  border-radius: 3px 3px 0 0;\n  background: color-mix(in srgb, var(--ekdp-text) 24%, var(--ekdp-bg-secondary));\n  display: flex;\n  flex-direction: column;\n  justify-content: flex-end;\n  overflow: hidden;\n}\n.ekdp-cg-spark-bar.is-empty {\n  height: 2px !important;\n  opacity: 0.35;\n}\n.ekdp-cg-spark-hit {\n  width: 100%;\n  background: var(--ekdp-accent);\n  border-radius: 2px 2px 0 0;\n}\n.ekdp-cg-spark-legend {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 6px 10px;\n  font-size: 11.5px;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-cg-legend-items {\n  display: inline-flex;\n  align-items: center;\n  gap: 10px;\n}\n.ekdp-cg-legend-dot {\n  display: inline-block;\n  width: 8px;\n  height: 8px;\n  border-radius: 2px;\n  margin-right: 4px;\n  vertical-align: middle;\n}\n.ekdp-cg-legend-dot.is-hit {\n  background: var(--ekdp-accent);\n}\n.ekdp-cg-legend-dot.is-other {\n  background: color-mix(in srgb, var(--ekdp-text) 24%, var(--ekdp-bg-secondary));\n}\n.ekdp-cg-legend-total {\n  font-variant-numeric: tabular-nums;\n}\n\n.ekdp-cg-ret-body {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 12px 14px;\n}\n.ekdp-cg-retention-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.ekdp-cg-retention-head .ekdp-cg-kpi-label {\n  white-space: nowrap;\n  flex-shrink: 0;\n}\n.ekdp-cg-retention-head .ekdp-kit-select {\n  width: auto;\n  flex: 1 1 auto;\n  min-width: 0;\n  max-width: 220px;\n}\n.ekdp-cg-ret-list {\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.ekdp-cg-ret-row {\n  display: grid;\n  grid-template-columns: 60px minmax(0, 1fr) 84px;\n  align-items: center;\n  gap: 8px;\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-ret-label {\n  color: var(--ekdp-text-secondary);\n  white-space: nowrap;\n}\n.ekdp-cg-ret-val {\n  text-align: right;\n  font-size: 11.5px;\n  color: var(--ekdp-text-muted);\n  white-space: nowrap;\n}\n.ekdp-cg-meter {\n  display: block;\n  height: 6px;\n  border-radius: 999px;\n  background: var(--ekdp-hover);\n  overflow: hidden;\n}\n.ekdp-cg-meter-fill {\n  display: block;\n  height: 100%;\n  border-radius: 999px;\n  background: var(--ekdp-accent);\n}\n\n.ekdp-cg-receipts {\n  display: flex;\n  flex-direction: column;\n}\n.ekdp-cg-receipt {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 8px;\n  padding: 10px 14px;\n  border-top: 1px solid var(--ekdp-line);\n  font-size: 12px;\n}\n.ekdp-cg-receipt:first-child {\n  border-top: 0;\n}\n.ekdp-cg-receipt > .ekdp-kit-badge,\n.ekdp-cg-receipt > .ekdp-cg-badge {\n  flex-shrink: 0;\n}\n.ekdp-cg-receipt-session {\n  flex: 1 1 0;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--ekdp-text);\n  font-weight: 500;\n}\n.ekdp-cg-receipt-time {\n  margin-left: auto;\n  flex-shrink: 0;\n  white-space: nowrap;\n  font-size: 11px;\n  color: var(--ekdp-text-muted);\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-cg-receipt-note {\n  flex: 1 0 100%;\n  font-size: 11.5px;\n  color: var(--ekdp-text-muted);\n  line-height: 1.45;\n}\n.ekdp-cg-receipt-note.is-anomaly {\n  color: var(--ekdp-warning);\n}\n\n.ekdp-cg-reading-status {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 10px 14px;\n  font-size: 12px;\n  color: var(--ekdp-text-muted);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-cg-empty-box {\n  padding: 14px;\n  font-size: 12px;\n  color: var(--ekdp-text-muted);\n  line-height: 1.5;\n}\n.ekdp-cg-status-toast {\n  margin: 0;\n  padding: 8px 12px;\n  border-radius: var(--ekdp-radius-md, 8px);\n  background: var(--ekdp-hover);\n  color: var(--ekdp-text-secondary);\n  font-size: 12px;\n  text-align: center;\n}\n\n@container (min-width: 560px) {\n  .ekdp-cg-kpis {\n    grid-template-columns: repeat(4, minmax(0, 1fr));\n  }\n  .ekdp-cg-kpi:nth-child(n + 3) {\n    border-top: 0;\n  }\n  .ekdp-cg-kpi:nth-child(odd) {\n    border-left: 1px solid var(--ekdp-line);\n  }\n  .ekdp-cg-kpi:first-child {\n    border-left: 0;\n  }\n}\n";
 
 // plugins/cache-guard-src/src/ui/dom.js
 var PLUGIN_ID = "kimicode-plus.cache-guard";
@@ -498,92 +484,684 @@ function listen(target, type, listener, options) {
   return () => target?.removeEventListener?.(type, listener, options);
 }
 
+// plugins/cache-guard-src/src/ui/guide.js
+var SVG_NS = "http://www.w3.org/2000/svg";
+function createArrowSvg(doc) {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  for (const [k, v] of Object.entries({
+    class: "ekdp-cg-flow-arrow-svg",
+    width: 14,
+    height: 16,
+    viewBox: "0 0 14 16",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": 1.6,
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true"
+  })) {
+    svg.setAttribute(k, String(v));
+  }
+  const stem = doc.createElementNS(SVG_NS, "path");
+  stem.setAttribute("d", "M7 1v12M3.5 9.5 7 13l3.5-3.5");
+  svg.append(stem);
+  return svg;
+}
+function createFlowConnector(doc, label) {
+  const row = createNode(doc, "div", "ekdp-cg-flow-connector");
+  row.append(createArrowSvg(doc));
+  if (label) row.append(createNode(doc, "span", "ekdp-cg-flow-edge", label));
+  return row;
+}
+function createFlowNode(doc, { tag, title, desc, tone = "neutral" }) {
+  const box = createNode(doc, "div", `ekdp-cg-flow-node is-${tone}`);
+  const head = createNode(doc, "div", "ekdp-cg-flow-node-head");
+  if (tag) head.append(createNode(doc, "span", `ekdp-cg-flow-tag is-${tone}`, tag));
+  head.append(createNode(doc, "strong", "ekdp-cg-flow-node-title", title));
+  box.append(head);
+  if (desc) box.append(createNode(doc, "p", "ekdp-cg-flow-node-desc", desc));
+  return box;
+}
+function buildKeepAliveFlow(doc) {
+  const wrap = createNode(doc, "div", "ekdp-cg-flow");
+  wrap.dataset.ekdpFlow = "keepalive";
+  wrap.append(
+    createFlowNode(doc, {
+      tag: "步骤 1",
+      title: "单次选 1–8 小时，或标记为常驻会话",
+      desc: "滑动滚轮选定保多久，不用填次数；标记常驻后聊完离开自动续保，未标记的临时任务绝不误保。",
+      tone: "info"
+    }),
+    createFlowConnector(doc, "空闲约 25 分钟（临近 30 分钟缓存过期）"),
+    createFlowNode(doc, {
+      tag: "步骤 2",
+      title: "静默发短消息续命，聊天里自动折叠",
+      desc: "先核对剩余额度与钱包锁再续命，不改写对话历史，正常保活气泡自动折叠保持界面干净。",
+      tone: "success"
+    }),
+    createFlowConnector(doc, "遇到收尾或低额度情况时")
+  );
+  const branches = createNode(doc, "div", "ekdp-cg-flow-branches");
+  branches.append(
+    createFlowNode(doc, {
+      tag: "保活临期结束",
+      title: "可选：趁缓存还热自动压缩一次",
+      desc: "仅对已标记且很重的会话生效，在最后几分钟缓存未凉时自动瘦身；缓存已凉绝不冷压。",
+      tone: "neutral"
+    }),
+    createFlowNode(doc, {
+      tag: "额度快见底",
+      title: "立刻停保活，把额度留给主任务",
+      desc: "低于低额度保护线或触发异常时立即停止保活，绝不把最后额度耗在保活上。",
+      tone: "warning"
+    })
+  );
+  wrap.append(
+    branches,
+    createFlowConnector(doc, "若主任务仍遇 429 限流暂停"),
+    createFlowNode(doc, {
+      tag: "步骤 3",
+      title: "额度一刷新优先续跑原任务（或一键切备用号）",
+      desc: "续跑优先级永远高于保活，绝不让保活抢跑；配置了多账号时也可直接切备用号接着跑当前回合。",
+      tone: "info"
+    })
+  );
+  return wrap;
+}
+function buildAccountsFlow(doc) {
+  const wrap = createNode(doc, "div", "ekdp-cg-flow");
+  wrap.dataset.ekdpFlow = "accounts";
+  wrap.append(
+    createFlowNode(doc, {
+      tag: "步骤 1",
+      title: "系统钥匙串托管多账号 + 多窗口对比",
+      desc: "在「设置 → 账户」加密保存多个订阅账号，统一对比 5 小时、每周、月度与钱包余量，自动推荐最健康候补。",
+      tone: "info"
+    }),
+    createFlowConnector(doc, "手动直切或主任务撞 429 限流")
+  );
+  const branches = createNode(doc, "div", "ekdp-cg-flow-branches");
+  branches.append(
+    createFlowNode(doc, {
+      tag: "全部空闲",
+      title: "零中断原子直切",
+      desc: "先备份原凭据再写入新号，不退出客户端，现有全部对话完整保留。",
+      tone: "success"
+    }),
+    createFlowNode(doc, {
+      tag: "有会话运行中",
+      title: "默认排队 / 二次确认直切",
+      desc: "主操作为等空闲自动切；急需切号也可经二次确认立即直切。",
+      tone: "info"
+    })
+  );
+  wrap.append(
+    branches,
+    createFlowConnector(doc, "切号提交完成"),
+    createFlowNode(doc, {
+      tag: "步骤 2",
+      title: "自动清理旧号保活状态 + 无痕续跑",
+      desc: "切号瞬间自动清空旧账号的保活任务防止串号，保留常驻标记偏好，并按授权继续当前失败回合。",
+      tone: "success"
+    })
+  );
+  return wrap;
+}
+function readStoredOpen(storageKey, fallback) {
+  if (!storageKey) return fallback;
+  try {
+    const val = globalThis.localStorage?.getItem?.(storageKey);
+    if (val === "open") return true;
+    if (val === "closed" || val === "1") return false;
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+function writeStoredOpen(storageKey, open) {
+  if (!storageKey) return;
+  try {
+    globalThis.localStorage?.setItem?.(storageKey, open ? "open" : "closed");
+  } catch {
+  }
+}
+function createOnboardingGuide(doc, { defaultFlow = "keepalive", initialOpen = false, storageKey = "ekdp:cg:guide-open" } = {}) {
+  const disposers = [];
+  let open = readStoredOpen(storageKey, Boolean(initialOpen));
+  let activeFlow = defaultFlow === "accounts" ? "accounts" : "keepalive";
+  const root = createNode(doc, "section", "ekdp-cg-fold-card ekdp-cg-guide-card");
+  root.dataset.ekdpCgGuide = "true";
+  const headBtn = createNode(doc, "button", "ekdp-cg-fold-head");
+  headBtn.type = "button";
+  const headCopy = createNode(doc, "span", "ekdp-cg-fold-head-copy");
+  headCopy.append(
+    createNode(doc, "span", "ekdp-cg-fold-title", "新手引导 · 工作原理图解"),
+    createNode(doc, "small", "ekdp-cg-fold-sub", "一图看懂缓存保活、临期趁热压缩与多账号直切接力")
+  );
+  const chevron = createNode(doc, "span", "ekdp-cg-fold-chevron", "展开图解 ▾");
+  headBtn.append(headCopy, chevron);
+  const body = createNode(doc, "div", "ekdp-cg-fold-body ekdp-cg-guide-body");
+  const inner = createNode(doc, "div", "ekdp-cg-guide-inner");
+  const switcher = createNode(doc, "div", "ekdp-cg-guide-tabs");
+  switcher.setAttribute("role", "tablist");
+  switcher.setAttribute("aria-label", "原理流程图切换");
+  const keepAliveTab = createNode(doc, "button", "ekdp-cg-guide-tab", "保活 · 压缩 · 续跑");
+  keepAliveTab.type = "button";
+  keepAliveTab.setAttribute("role", "tab");
+  const accountsTab = createNode(doc, "button", "ekdp-cg-guide-tab", "多账号直切接力");
+  accountsTab.type = "button";
+  accountsTab.setAttribute("role", "tab");
+  switcher.append(keepAliveTab, accountsTab);
+  const keepAlivePane = buildKeepAliveFlow(doc);
+  const accountsPane = buildAccountsFlow(doc);
+  inner.append(switcher, keepAlivePane, accountsPane);
+  body.append(inner);
+  root.append(headBtn, body);
+  function render() {
+    root.classList.toggle("is-open", open);
+    body.hidden = !open;
+    chevron.textContent = open ? "收起 ▴" : "展开图解 ▾";
+    headBtn.setAttribute("aria-expanded", String(open));
+    const isKeepAlive = activeFlow === "keepalive";
+    keepAliveTab.classList.toggle("is-active", isKeepAlive);
+    keepAliveTab.setAttribute("aria-selected", String(isKeepAlive));
+    accountsTab.classList.toggle("is-active", !isKeepAlive);
+    accountsTab.setAttribute("aria-selected", String(!isKeepAlive));
+    keepAlivePane.hidden = !isKeepAlive;
+    accountsPane.hidden = isKeepAlive;
+  }
+  function setOpen(next, persist = true) {
+    open = Boolean(next);
+    if (persist) writeStoredOpen(storageKey, open);
+    render();
+  }
+  disposers.push(
+    listen(headBtn, "click", () => setOpen(!open, true)),
+    listen(keepAliveTab, "click", () => {
+      activeFlow = "keepalive";
+      if (!open) setOpen(true, true);
+      else render();
+    }),
+    listen(accountsTab, "click", () => {
+      activeFlow = "accounts";
+      if (!open) setOpen(true, true);
+      else render();
+    })
+  );
+  render();
+  return {
+    node: root,
+    isOpen: () => open,
+    setOpen,
+    toggle() {
+      setOpen(!open, true);
+    },
+    setFlow(flow) {
+      activeFlow = flow === "accounts" ? "accounts" : "keepalive";
+      setOpen(true, false);
+    },
+    dispose() {
+      disposeKitList(disposers);
+      root.remove();
+    }
+  };
+}
+
+// plugins/cache-guard-src/src/ui/session-card.js
+var WHEEL_ITEM_HEIGHT = 36;
+function createSessionLeaseCard(ctx, doc, controller, options = {}) {
+  const { state } = controller;
+  const kit = ctx.ui?.kit;
+  const disposers = [];
+  const badgeDisposers = [];
+  const card = createNode(doc, "section", "ekdp-cg-card ekdp-cg-session-card");
+  card.dataset.ekdpCgSessionCard = "true";
+  const headRow = createNode(doc, "div", "ekdp-cg-card-row");
+  const headCopy = createNode(doc, "div", "ekdp-cg-card-copy");
+  const titleLine = createNode(doc, "div", "ekdp-cg-card-title-line");
+  const titleEl = createNode(doc, "h3", "ekdp-cg-card-title", "当前会话");
+  const badgeSlot = createNode(doc, "span", "ekdp-cg-badge-slot");
+  titleLine.append(titleEl, badgeSlot);
+  const subtitleEl = createNode(doc, "p", "ekdp-cg-card-desc", "");
+  headCopy.append(titleLine, subtitleEl);
+  const pinBtn = createNode(doc, "button", "ekdp-cg-pin-btn", "☆ 标记常驻");
+  pinBtn.type = "button";
+  pinBtn.dataset.ekdpCgPin = "true";
+  pinBtn.setAttribute("aria-pressed", "false");
+  disposers.push(listen(pinBtn, "click", () => {
+    if (state.saving || !state.id) return;
+    void controller.togglePin();
+  }));
+  headRow.append(headCopy, pinBtn);
+  const wheelSection = createNode(doc, "div", "ekdp-cg-wheel-section");
+  const wheelHeader = createNode(doc, "div", "ekdp-cg-wheel-header");
+  wheelHeader.append(createNode(doc, "span", "ekdp-cg-wheel-label", "保活时长（最长 8 小时）"));
+  const wheelReadout = createNode(doc, "span", "ekdp-cg-wheel-readout", "2 小时");
+  wheelHeader.append(wheelReadout);
+  const wheelFrame = createNode(doc, "div", "ekdp-cg-wheel-frame");
+  wheelFrame.setAttribute("aria-label", "保活时长轮盘选择器");
+  const wheelHighlight = createNode(doc, "div", "ekdp-cg-wheel-highlight");
+  wheelHighlight.setAttribute("aria-hidden", "true");
+  const wheelCol = createNode(doc, "div", "ekdp-cg-wheel-col");
+  wheelCol.setAttribute("role", "listbox");
+  wheelCol.setAttribute("aria-label", "保活小时数");
+  wheelCol.tabIndex = 0;
+  let snapTimer;
+  let ignoreScrollUntil = 0;
+  function scrollWheelToIndex(index, smooth = true) {
+    const top = Math.max(0, Math.min(HOUR_OPTIONS.length - 1, index)) * WHEEL_ITEM_HEIGHT;
+    ignoreScrollUntil = Date.now() + (smooth ? 260 : 80);
+    if (typeof wheelCol.scrollTo === "function") {
+      try {
+        wheelCol.scrollTo({ top, behavior: smooth ? "smooth" : "auto" });
+        return;
+      } catch {
+      }
+    }
+    wheelCol.scrollTop = top;
+  }
+  const wheelItems = /* @__PURE__ */ new Map();
+  HOUR_OPTIONS.forEach((hours, idx) => {
+    const item = createNode(doc, "button", "ekdp-cg-wheel-item", `${hours} 小时`);
+    item.type = "button";
+    item.setAttribute("role", "option");
+    item.dataset.hours = String(hours);
+    disposers.push(listen(item, "click", () => {
+      if (state.saving) return;
+      controller.setHours(hours);
+      scrollWheelToIndex(idx, true);
+    }));
+    wheelItems.set(hours, item);
+    wheelCol.append(item);
+  });
+  disposers.push(
+    listen(wheelCol, "scroll", () => {
+      if (Date.now() < ignoreScrollUntil) return;
+      clearTimeout(snapTimer);
+      snapTimer = setTimeout(() => {
+        const idx = Math.max(0, Math.min(HOUR_OPTIONS.length - 1, Math.round((wheelCol.scrollTop || 0) / WHEEL_ITEM_HEIGHT)));
+        const h = HOUR_OPTIONS[idx];
+        if (h !== state.hoursDraft) controller.setHours(h);
+      }, 65);
+    }),
+    listen(wheelCol, "keydown", (event) => {
+      if (state.saving) return;
+      if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        const next = clampLeaseHours(state.hoursDraft - 1);
+        controller.setHours(next);
+        scrollWheelToIndex(HOUR_OPTIONS.indexOf(next), true);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+        event.preventDefault();
+        const next = clampLeaseHours(state.hoursDraft + 1);
+        controller.setHours(next);
+        scrollWheelToIndex(HOUR_OPTIONS.indexOf(next), true);
+      }
+    }),
+    () => clearTimeout(snapTimer)
+  );
+  wheelFrame.append(wheelHighlight, wheelCol);
+  const presetRow = createNode(doc, "div", "ekdp-cg-preset-row");
+  presetRow.setAttribute("role", "group");
+  presetRow.setAttribute("aria-label", "快捷时长");
+  const presetBtns = /* @__PURE__ */ new Map();
+  for (const hours of PRESET_HOURS) {
+    const btn = createNode(doc, "button", "ekdp-cg-preset-btn", `${hours} 小时`);
+    btn.type = "button";
+    btn.dataset.presetHours = String(hours);
+    disposers.push(listen(btn, "click", () => {
+      if (state.saving) return;
+      controller.setHours(hours);
+      scrollWheelToIndex(HOUR_OPTIONS.indexOf(hours), true);
+    }));
+    presetBtns.set(hours, btn);
+    presetRow.append(btn);
+  }
+  const wheelHint = createNode(doc, "p", "ekdp-cg-wheel-hint", "");
+  const actionStopped = createNode(doc, "div", "ekdp-cg-action-row");
+  const startBtn = createNode(doc, "button", "ekdp-cg-btn ekdp-cg-btn--lg ekdp-cg-btn--primary ekdp-cg-btn--grow", "单次保活 2 小时");
+  startBtn.type = "button";
+  startBtn.dataset.ekdpCgStart = "true";
+  disposers.push(listen(startBtn, "click", () => {
+    if (state.saving || !state.id) return;
+    void controller.start();
+  }));
+  actionStopped.append(startBtn);
+  const actionRunning = createNode(doc, "div", "ekdp-cg-action-row");
+  actionRunning.hidden = true;
+  const extendBtn = createNode(doc, "button", "ekdp-cg-btn ekdp-cg-btn--lg ekdp-cg-btn--grow", "延长 1 小时");
+  extendBtn.type = "button";
+  extendBtn.dataset.ekdpCgExtend = "true";
+  disposers.push(listen(extendBtn, "click", () => {
+    if (state.saving || !state.id) return;
+    void controller.extendOneHour();
+  }));
+  const stopBtn = createNode(doc, "button", "ekdp-cg-btn ekdp-cg-btn--lg ekdp-cg-btn--danger-ghost", "停止保活");
+  stopBtn.type = "button";
+  stopBtn.dataset.ekdpCgStop = "true";
+  disposers.push(listen(stopBtn, "click", () => {
+    if (state.saving || !state.id) return;
+    void controller.stop();
+  }));
+  actionRunning.append(extendBtn, stopBtn);
+  const statusLine = createNode(doc, "p", "ekdp-cg-session-status");
+  statusLine.setAttribute("role", "status");
+  statusLine.hidden = true;
+  const alertBox = createNode(doc, "div", "ekdp-cg-session-alert");
+  alertBox.setAttribute("role", "status");
+  alertBox.hidden = true;
+  const errorBox = createNode(doc, "div", "ekdp-cg-session-error");
+  const errorTextEl = createNode(doc, "p", "ekdp-cg-session-error-text");
+  errorTextEl.setAttribute("role", "alert");
+  const retryBtn = createNode(doc, "button", "ekdp-cg-btn ekdp-cg-btn--ghost", "重试读取");
+  retryBtn.type = "button";
+  disposers.push(listen(retryBtn, "click", () => void controller.load(true)));
+  errorBox.append(errorTextEl, retryBtn);
+  errorBox.hidden = true;
+  wheelSection.append(wheelHeader, wheelFrame, presetRow, wheelHint, actionStopped, actionRunning, statusLine, alertBox, errorBox);
+  card.append(headRow, wheelSection);
+  function renderBadge(label, tone) {
+    disposeKitList(badgeDisposers);
+    badgeSlot.replaceChildren();
+    if (kit?.createBadge) {
+      const badge = kit.createBadge({ label, tone });
+      badgeDisposers.push(badge);
+      badgeSlot.append(badge);
+      return;
+    }
+    badgeSlot.append(createNode(doc, "span", `ekdp-cg-badge ekdp-cg-badge--${tone}`, label));
+  }
+  let lastWheelHours = null;
+  let wheelSynced = false;
+  function render() {
+    const view = state.view;
+    const hours = clampLeaseHours(state.hoursDraft);
+    const hasSession = Boolean(state.id);
+    const isRunning = Boolean(view?.effectiveEnabled && view?.state !== "stopped");
+    const isPinned = Boolean(view?.pinned);
+    const stopAlert = friendlyStopAlert(view?.stoppedReason, view?.stoppedDetail);
+    const sessionTitle = options.getSessionTitle?.(state.id) || state.pinnedItems?.find?.((item) => item.sessionId === state.id)?.title || "";
+    subtitleEl.textContent = !hasSession ? "请先打开一个对话，再在这里开启保活或标记常驻。" : sessionTitle || "单次保活到期自动结束；标记常驻后聊完离开自动续保。";
+    if (!hasSession) {
+      renderBadge("未打开会话", "neutral");
+    } else if (state.loading && !view) {
+      renderBadge("读取中…", "neutral");
+    } else if (isRunning) {
+      renderBadge(`${isPinned ? "常驻保活中" : "单次保活中"} · ${hours} 小时`, "success");
+    } else if (isPinned) {
+      renderBadge(view?.globalEnabled ? "离开后自动续保" : "已标记（全局已停）", view?.globalEnabled ? "info" : "neutral");
+    } else if (stopAlert) {
+      renderBadge("保活已暂停", "warning");
+    } else {
+      renderBadge("未开启", "neutral");
+    }
+    pinBtn.hidden = !hasSession;
+    pinBtn.classList.toggle("is-pinned", isPinned);
+    pinBtn.setAttribute("aria-pressed", String(isPinned));
+    pinBtn.textContent = isPinned ? "★ 已标记常驻" : "☆ 标记常驻";
+    pinBtn.disabled = state.saving || !hasSession;
+    wheelSection.hidden = !hasSession;
+    wheelReadout.textContent = `${hours} 小时`;
+    for (const [h, item] of wheelItems) {
+      const selected = h === hours;
+      item.classList.toggle("is-selected", selected);
+      item.setAttribute("aria-selected", String(selected));
+      item.disabled = state.saving;
+    }
+    if (lastWheelHours !== hours || !wheelSynced) {
+      lastWheelHours = hours;
+      if (wheelCol.isConnected) {
+        wheelSynced = true;
+        scrollWheelToIndex(HOUR_OPTIONS.indexOf(hours), false);
+      } else {
+        const raf = doc.defaultView?.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+        if (typeof raf === "function") {
+          raf(() => {
+            if (wheelCol.isConnected) {
+              wheelSynced = true;
+              scrollWheelToIndex(HOUR_OPTIONS.indexOf(clampLeaseHours(state.hoursDraft)), false);
+            }
+          });
+        }
+      }
+    }
+    for (const [h, btn] of presetBtns) {
+      const active = h === hours;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      btn.disabled = state.saving;
+    }
+    const untilShort = isRunning && view?.untilAt ? formatShortTime(view.untilAt) : "";
+    wheelHint.textContent = untilShort ? `约每 25 分钟静默续一次 · 本轮最多保活至 ${untilShort}` : `约每 25 分钟静默续一次 · 最多保活至 ${formatEndClock(hours * 60)}`;
+    actionStopped.hidden = isRunning;
+    actionRunning.hidden = !isRunning;
+    startBtn.disabled = state.saving || !hasSession;
+    startBtn.textContent = state.saving ? "保存中…" : isPinned ? `开始常驻保活（每次 ${hours} 小时）` : `单次保活 ${hours} 小时`;
+    extendBtn.disabled = state.saving || !hasSession || hours >= MAX_LEASE_HOURS;
+    extendBtn.textContent = hours >= MAX_LEASE_HOURS ? "已达最长 8 小时" : "延长 1 小时";
+    stopBtn.disabled = state.saving || !hasSession;
+    statusLine.textContent = state.loading && !view ? "正在读取当前会话保活状态…" : state.message;
+    statusLine.hidden = !statusLine.textContent;
+    alertBox.textContent = stopAlert;
+    alertBox.hidden = !stopAlert;
+    errorTextEl.textContent = state.error;
+    retryBtn.hidden = !state.readFailed;
+    errorBox.hidden = !state.error;
+  }
+  const unsubscribe = controller.subscribe(render);
+  disposers.push(unsubscribe);
+  render();
+  return {
+    node: card,
+    render,
+    focusPrimary() {
+      if (!actionStopped.hidden) startBtn.focus?.();
+      else if (!actionRunning.hidden) extendBtn.focus?.();
+      else pinBtn.focus?.();
+    },
+    dispose() {
+      disposeKitList(badgeDisposers);
+      disposeKitList(disposers);
+      card.remove();
+    }
+  };
+}
+
 // plugins/cache-guard-src/src/ui/dashboard.js
-function createDashboardView(ctx, element, state, actions) {
+var PANEL_TABS = [
+  { id: "main", label: "保活与续跑" },
+  { id: "stats", label: "效果与记录" }
+];
+function plainReceiptNote(receipt) {
+  if (!receipt || typeof receipt !== "object") return "";
+  if (receipt.anomaly || receipt.anomalyReason) {
+    const reason = stopReasonLabel(receipt.anomalyReason);
+    return [receipt.note, reason || "已触发保护自动停止"].filter(Boolean).join(" · ");
+  }
+  const parts = [];
+  if (receipt.note) parts.push(receipt.note);
+  if (Number.isFinite(Number(receipt.savedTokens)) && Number(receipt.savedTokens) > 0) {
+    parts.push(`本次省了约 ${tokenLabel(receipt.savedTokens)} Token`);
+  } else if (Number.isFinite(Number(receipt.spentTokens)) && Number(receipt.spentTokens) > 0 && parts.length === 0) {
+    parts.push(`消耗约 ${tokenLabel(receipt.spentTokens)} Token`);
+  }
+  if (parts.length === 0) {
+    if (receipt.kind === "idle_keepalive") {
+      if (receipt.state === "hit" || receipt.state === "verified") return "静默续住前缀缓存";
+      if (receipt.state === "miss" || receipt.state === "invalid") return "未命中前缀缓存";
+    }
+    if (receipt.kind === "compaction") return "临期趁热完成上下文压缩";
+    if (receipt.kind === "recovery") return "额度刷新后已继续原任务";
+  }
+  return parts.join(" · ");
+}
+function createDashboardView(ctx, element, state, actions, options = {}) {
   const doc = element.ownerDocument || document;
   const kit = ctx.ui?.kit;
-  const root = createNode(doc, "div", "ekdp-cg-root ekdp-p-root");
+  const surface = options.surface === "right-panel" ? "right-panel" : "settings";
+  const isPanel = surface === "right-panel";
+  const sessionController = options.sessionController || null;
+  const root = createNode(doc, "div", `ekdp-cg-root ${isPanel ? "ekdp-cg-root--panel" : "ekdp-cg-root--settings"} ekdp-p-root`);
   const stopTheme = bindTheme(ctx, root);
   element.replaceChildren(root);
   const sectionDisposers = {
     header: [],
     banners: [],
+    recovery: [],
+    pinned: [],
     overview: [],
     history: [],
     historyStatus: [],
     retention: [],
-    sessions: [],
-    recovery: [],
     receipts: [],
     receiptsStatus: []
   };
   const permanentDisposers = [acquireStyles(element), stopTheme];
+  const formDisposers = [];
+  const guide = createOnboardingGuide(doc, {
+    defaultFlow: "keepalive",
+    initialOpen: false,
+    storageKey: "ekdp:cg:guide-open"
+  });
+  permanentDisposers.push(guide);
+  const sessionCard = isPanel && sessionController ? createSessionLeaseCard(ctx, doc, sessionController, {
+    getSessionTitle(id) {
+      if (!id) return "";
+      return state.sessions.find((item) => item.sessionId === id)?.title || "";
+    }
+  }) : null;
+  if (sessionCard) permanentDisposers.push(sessionCard);
   const headerSlot = doc.createElement("div");
+  const tabsSlot = isPanel ? createNode(doc, "nav", "ekdp-cg-panel-tabs") : null;
+  const tabButtons = /* @__PURE__ */ new Map();
+  if (tabsSlot) {
+    tabsSlot.setAttribute("role", "tablist");
+    tabsSlot.setAttribute("aria-label", "缓存保活功能分区");
+    for (const tab of PANEL_TABS) {
+      const btn = createNode(doc, "button", "ekdp-cg-panel-tab", tab.label);
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.dataset.tab = tab.id;
+      permanentDisposers.push(listen(btn, "click", () => actions.chooseTab?.(tab.id)));
+      tabButtons.set(tab.id, btn);
+      tabsSlot.append(btn);
+    }
+  }
   const bannersSlot = doc.createElement("div");
+  const recoverySlot = doc.createElement("div");
+  const policySlot = doc.createElement("div");
+  const compactionSlot = doc.createElement("div");
+  const advancedSlot = doc.createElement("div");
   const overviewSlot = doc.createElement("div");
   const historySlot = doc.createElement("div");
   const retentionSlot = doc.createElement("div");
-  const sessionsSlot = doc.createElement("div");
-  const policySlot = doc.createElement("div");
-  const recoverySlot = doc.createElement("div");
   const receiptsSlot = doc.createElement("div");
   const toastEl = createNode(doc, "p", "ekdp-cg-status-toast");
   toastEl.setAttribute("role", "status");
   toastEl.hidden = true;
-  root.append(
-    headerSlot,
-    bannersSlot,
-    overviewSlot,
-    historySlot,
-    policySlot,
-    recoverySlot,
-    retentionSlot,
-    sessionsSlot,
-    receiptsSlot,
-    toastEl
-  );
+  let mainPane = null;
+  let statsPane = null;
+  if (isPanel) {
+    const body = createNode(doc, "div", "ekdp-cg-panel-body");
+    mainPane = createNode(doc, "div", "ekdp-cg-tab-pane");
+    mainPane.dataset.pane = "main";
+    mainPane.append(recoverySlot);
+    if (sessionCard) mainPane.append(sessionCard.node);
+    mainPane.append(policySlot, compactionSlot, advancedSlot, guide.node);
+    statsPane = createNode(doc, "div", "ekdp-cg-tab-pane");
+    statsPane.dataset.pane = "stats";
+    statsPane.append(overviewSlot, historySlot, retentionSlot, receiptsSlot);
+    body.append(bannersSlot, mainPane, statsPane, toastEl);
+    root.append(headerSlot, tabsSlot, body);
+  } else {
+    root.append(
+      headerSlot,
+      bannersSlot,
+      recoverySlot,
+      policySlot,
+      compactionSlot,
+      advancedSlot,
+      guide.node,
+      overviewSlot,
+      historySlot,
+      retentionSlot,
+      receiptsSlot,
+      toastEl
+    );
+  }
   function renderNotice() {
     toastEl.textContent = state.notice;
     toastEl.hidden = !state.notice;
   }
   function makeBadge(label, tone = "neutral") {
-    if (kit?.createBadge) {
-      return kit.createBadge({ label, tone });
-    }
-    const span = doc.createElement("span");
-    span.className = `ekdp-kit-badge ekdp-kit-badge--${tone}`;
-    span.textContent = label;
-    return span;
+    if (kit?.createBadge) return kit.createBadge({ label, tone });
+    return createNode(doc, "span", `ekdp-cg-badge ekdp-cg-badge--${tone}`, label);
   }
-  function makeButton(options) {
-    if (kit?.createButton) {
-      return kit.createButton(options);
+  function makeButton(opts) {
+    if (kit?.createButton) return kit.createButton(opts);
+    const variant = opts.variant || "secondary";
+    const size = opts.size || "sm";
+    const btn = createNode(
+      doc,
+      "button",
+      `ekdp-cg-btn ekdp-cg-btn--${variant}${size === "lg" ? " ekdp-cg-btn--lg" : ""}`,
+      opts.label
+    );
+    btn.type = opts.type || "button";
+    btn.disabled = Boolean(opts.disabled || opts.loading);
+    if (opts.ariaLabel) btn.setAttribute("aria-label", opts.ariaLabel);
+    if (opts.onClick) {
+      btn.dispose = listen(btn, "click", (event) => {
+        if (!btn.disabled) opts.onClick(event);
+      });
     }
-    const btn = doc.createElement("button");
-    btn.type = options.type || "button";
-    btn.className = `ekdp-kit-btn ekdp-kit-btn--${options.variant || "secondary"} ekdp-kit-btn--${options.size || "md"}`;
-    btn.textContent = options.label;
-    btn.disabled = Boolean(options.disabled || options.loading);
-    if (options.ariaLabel) btn.setAttribute("aria-label", options.ariaLabel);
-    if (options.onClick) btn.dispose = listen(btn, "click", (event) => {
-      if (!btn.disabled) options.onClick(event);
-    });
     return btn;
   }
   function makeEmpty(title, description) {
-    if (kit?.createEmptyState) {
-      return kit.createEmptyState({ title, description });
+    if (kit?.createEmptyState) return kit.createEmptyState({ title, description });
+    return createNode(doc, "div", "ekdp-cg-empty-box", description ? `${title}：${description}` : title);
+  }
+  function makeSwitch({ ariaLabel, onChange, disposers }) {
+    const kitSwitch = kit?.createSwitch?.({ ariaLabel, onChange });
+    if (kitSwitch?.setChecked && kitSwitch.button) {
+      disposers.push(kitSwitch);
+      return {
+        node: kitSwitch,
+        update(checked, disabled) {
+          kitSwitch.setChecked(Boolean(checked));
+          kitSwitch.button.disabled = Boolean(disabled);
+        }
+      };
     }
-    const box = createNode(doc, "div", "ekdp-cg-empty-box", description ? `${title}：${description}` : title);
-    return box;
+    if (kitSwitch?.dispose) disposers.push(kitSwitch);
+    const btn = createNode(doc, "button", "ekdp-cg-switch");
+    btn.type = "button";
+    btn.setAttribute("role", "switch");
+    btn.setAttribute("aria-label", ariaLabel);
+    btn.setAttribute("aria-checked", "false");
+    const thumb = createNode(doc, "span", "ekdp-cg-switch-thumb");
+    btn.append(thumb);
+    disposers.push(listen(btn, "click", () => {
+      if (btn.disabled) return;
+      onChange(btn.getAttribute("aria-checked") !== "true");
+    }));
+    return {
+      node: btn,
+      update(checked, disabled) {
+        const on = Boolean(checked);
+        btn.setAttribute("aria-checked", String(on));
+        btn.classList.toggle("is-checked", on);
+        btn.disabled = Boolean(disabled);
+      }
+    };
   }
   function createNumberControl({ label, range: [min, max], unit, disposers, onCommit }) {
-    const wrap = createNode(doc, "div", "ekdp-cg-num-wrap ekdp-p-col");
-    const group = createNode(doc, "div", "ekdp-cg-num-group");
+    const wrap = createNode(doc, "div", "ekdp-cg-num-wrap");
+    const group = createNode(doc, "div", "ekdp-cg-adv-unit-wrap");
     const issue = createNode(doc, "span", "ekdp-cg-field-issue");
     issue.setAttribute("role", "status");
     issue.hidden = true;
-    const input = kit?.createInput?.({ type: "number", min, max, step: 1, ariaLabel: label }) ?? createNode(doc, "input", "ekdp-kit-input");
+    const input = kit?.createInput?.({ type: "number", min, max, step: 1, ariaLabel: label }) ?? createNode(doc, "input", "ekdp-cg-input-sm");
     input.type = "number";
     input.min = String(min);
     input.max = String(max);
@@ -618,44 +1196,101 @@ function createDashboardView(ctx, element, state, actions) {
         issue.hidden = !pending;
       }
     }
-    disposers.push(input, listen(input, "input", validate), listen(input, "focus", () => {
-      if (focused) return;
-      focused = true;
-      actions.beginEdit();
-    }), listen(input, "blur", () => {
-      if (!focused) return;
-      focused = false;
-      if (!pending) {
-        const parsed = validate();
-        if (parsed !== null && parsed !== value) {
-          update(value, parsed, true);
-          void onCommit(parsed);
-        } else {
-          update(value, void 0, true);
+    disposers.push(
+      input,
+      listen(input, "input", validate),
+      listen(input, "focus", () => {
+        if (focused) return;
+        focused = true;
+        actions.beginEdit();
+      }),
+      listen(input, "blur", () => {
+        if (!focused) return;
+        focused = false;
+        if (!pending) {
+          const parsed = validate();
+          if (parsed !== null && parsed !== value) {
+            update(value, parsed, true);
+            void onCommit(parsed);
+          } else {
+            update(value, void 0, true);
+          }
         }
-      }
-      actions.endEdit();
-    }), listen(input, "keydown", (event) => {
-      if (event.isComposing || event.key !== "Enter" && event.key !== "Escape") return;
-      event.preventDefault();
-      if (event.key === "Escape" && !pending) input.value = String(value);
-      input.blur();
-    }));
-    group.append(input, createNode(doc, "span", "ekdp-cg-unit", unit));
+        actions.endEdit();
+      }),
+      listen(input, "keydown", (event) => {
+        if (event.isComposing || event.key !== "Enter" && event.key !== "Escape") return;
+        event.preventDefault();
+        if (event.key === "Escape" && !pending) input.value = String(value);
+        input.blur();
+      })
+    );
+    group.append(input, createNode(doc, "span", "ekdp-cg-adv-unit", unit));
     wrap.append(group, issue);
     return { node: wrap, update };
+  }
+  function renderTabs() {
+    if (!isPanel) return;
+    const active = state.activeTab === "stats" ? "stats" : "main";
+    for (const [id, btn] of tabButtons) {
+      const selected = id === active;
+      btn.classList.toggle("is-active", selected);
+      btn.setAttribute("aria-selected", String(selected));
+    }
+    if (mainPane) mainPane.hidden = active !== "main";
+    if (statsPane) statsPane.hidden = active !== "stats";
   }
   function renderHeader() {
     disposeKitList(sectionDisposers.header);
     headerSlot.replaceChildren();
-    const head = createNode(doc, "div", "ekdp-cg-header ekdp-p-wrap ekdp-p-between");
-    const copy = createNode(doc, "div", "ekdp-cg-header-copy ekdp-p-col");
-    const title = createNode(doc, "h2", "ekdp-cg-title", "缓存保活与续跑");
-    const sub = createNode(doc, "p", "ekdp-cg-subtitle", "空闲时保留可复用的对话内容，下次接着问。打开输入框旁的「缓存保活」，可以查看或设置当前会话的保活次数和预计用量。");
-    copy.append(title, sub);
+    if (isPanel) {
+      const head2 = createNode(doc, "header", "ekdp-cg-panel-head");
+      const left = createNode(doc, "div", "ekdp-cg-panel-title-row");
+      const summary = sessionController?.getSummary?.() ?? { text: "缓存保活", tone: "muted", title: "" };
+      const dot = createNode(doc, "span", `ekdp-cg-panel-dot is-${summary.tone || "muted"}`);
+      dot.setAttribute("aria-hidden", "true");
+      const title = createNode(doc, "h2", "ekdp-cg-panel-title", "缓存保活");
+      if (summary.title) title.title = summary.title;
+      left.append(dot, title);
+      const headerActions2 = createNode(doc, "div", "ekdp-cg-header-actions");
+      const guideBtn = makeButton({
+        label: "原理图解",
+        variant: "ghost",
+        size: "sm",
+        onClick: () => {
+          if (state.activeTab !== "main") {
+            actions.chooseTab?.("main");
+            guide.setOpen(true, true);
+          } else {
+            guide.toggle();
+          }
+          if (guide.isOpen()) guide.node.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+        }
+      });
+      if (guideBtn.dispose) sectionDisposers.header.push(guideBtn);
+      const refreshBtn2 = makeButton({
+        label: state.refreshing ? "刷新中…" : "刷新",
+        variant: "ghost",
+        size: "sm",
+        loading: state.refreshing,
+        disabled: state.refreshing,
+        onClick: () => actions.refresh()
+      });
+      if (refreshBtn2.dispose) sectionDisposers.header.push(refreshBtn2);
+      headerActions2.append(guideBtn, refreshBtn2);
+      head2.append(left, headerActions2);
+      headerSlot.append(head2);
+      return;
+    }
+    const head = createNode(doc, "div", "ekdp-cg-header");
+    const copy = createNode(doc, "div", "ekdp-cg-header-copy");
+    copy.append(
+      createNode(doc, "h2", "ekdp-cg-title", "缓存保活与续跑"),
+      createNode(doc, "p", "ekdp-cg-subtitle", "可在右侧面板「缓存保活」用 1–8 小时滚轮开启单次或常驻保活；这里提供全局开关与缓存统计。")
+    );
     const headerActions = createNode(doc, "div", "ekdp-cg-header-actions");
     const refreshBtn = makeButton({
-      label: state.refreshing ? "刷新中…" : "刷新数据",
+      label: state.refreshing ? "刷新中…" : "刷新",
       variant: "secondary",
       size: "sm",
       loading: state.refreshing,
@@ -670,17 +1305,16 @@ function createDashboardView(ctx, element, state, actions) {
   function renderBanners() {
     disposeKitList(sectionDisposers.banners);
     bannersSlot.replaceChildren();
-    const stack = createNode(doc, "div", "ekdp-cg-banner-stack ekdp-p-col");
+    const stack = createNode(doc, "div", "ekdp-cg-banner-stack");
     const issues = Object.entries(state.readings).filter(([key, reading]) => reading.status === "error" && key !== "history" && key !== "receipts").map(([, reading]) => reading.error);
     if (state.error || issues.length) {
       const box = createNode(doc, "div", "ekdp-cg-banner ekdp-cg-banner--error");
       box.setAttribute("role", "alert");
-      const copy = createNode(doc, "div", "ekdp-cg-banner-copy ekdp-p-col");
-      const strong = doc.createElement("strong");
-      strong.textContent = "部分数据或策略操作暂不可用";
-      const text = doc.createElement("span");
-      text.textContent = [state.error, ...issues].filter(Boolean).join(" · ");
-      copy.append(strong, text);
+      const copy = createNode(doc, "div", "ekdp-cg-banner-copy");
+      copy.append(
+        createNode(doc, "strong", "", "部分数据或策略操作暂不可用"),
+        createNode(doc, "span", "", [state.error, ...issues].filter(Boolean).join(" · "))
+      );
       const retryBtn = makeButton({
         label: "重试",
         variant: "ghost",
@@ -694,12 +1328,11 @@ function createDashboardView(ctx, element, state, actions) {
     if (state.keepAliveAlert) {
       const alertBox = createNode(doc, "div", "ekdp-cg-banner ekdp-cg-banner--warning");
       alertBox.setAttribute("role", "status");
-      const copy = createNode(doc, "div", "ekdp-cg-banner-copy ekdp-p-col");
-      const strong = doc.createElement("strong");
-      strong.textContent = "缓存保活状态提醒";
-      const text = doc.createElement("span");
-      text.textContent = state.keepAliveAlert;
-      copy.append(strong, text);
+      const copy = createNode(doc, "div", "ekdp-cg-banner-copy");
+      copy.append(
+        createNode(doc, "strong", "", "缓存保活提醒"),
+        createNode(doc, "span", "", state.keepAliveAlert)
+      );
       const dismissBtn = makeButton({
         label: "知道了",
         variant: "ghost",
@@ -713,67 +1346,410 @@ function createDashboardView(ctx, element, state, actions) {
       alertBox.append(copy, dismissBtn);
       stack.append(alertBox);
     }
-    if (stack.childNodes.length > 0) {
-      bannersSlot.append(stack);
+    if (stack.childNodes.length > 0) bannersSlot.append(stack);
+  }
+  let recoveryCardRefs = null;
+  function ensureRecoveryCard() {
+    if (recoveryCardRefs) return recoveryCardRefs;
+    const card = createNode(doc, "section", "ekdp-cg-card");
+    card.dataset.ekdpCgRecovery = "true";
+    const row = createNode(doc, "div", "ekdp-cg-card-row");
+    const copy = createNode(doc, "div", "ekdp-cg-card-copy");
+    const titleLine = createNode(doc, "div", "ekdp-cg-card-title-line");
+    const title = createNode(doc, "h3", "ekdp-cg-card-title", "撞限自动续跑");
+    const badgeSlot = createNode(doc, "span", "ekdp-cg-badge-slot");
+    titleLine.append(title, badgeSlot);
+    const desc = createNode(doc, "p", "ekdp-cg-card-desc", "遇 429 限流暂停时，额度一刷新优先接着跑原任务，绝不让保活抢跑。");
+    copy.append(titleLine, desc);
+    const sw = makeSwitch({
+      ariaLabel: "启用撞限自动续跑",
+      onChange: (enabled) => void actions.enqueuePolicyPatch(
+        { recovery: { enabled } },
+        enabled ? "已开启撞限自动续跑。" : "已关闭撞限自动续跑。",
+        "recovery",
+        enabled
+      ),
+      disposers: formDisposers
+    });
+    row.append(copy, sw.node);
+    const queue = createNode(doc, "div", "ekdp-cg-recovery-queue");
+    queue.hidden = true;
+    card.append(row, queue);
+    recoverySlot.append(card);
+    recoveryCardRefs = { card, badgeSlot, sw, queue, signature: "" };
+    return recoveryCardRefs;
+  }
+  function renderRecoverySection() {
+    const refs = ensureRecoveryCard();
+    const rec = state.policy.recovery;
+    const pending = state.pendingFields.get("recovery");
+    const enabled = Boolean(pending ?? rec.enabled);
+    refs.sw.update(enabled, !state.policyReady || pending !== void 0);
+    const entries = Array.isArray(rec.entries) ? rec.entries : [];
+    const rateLimited = Array.isArray(rec.rateLimitedSessions) ? rec.rateLimitedSessions : [];
+    const entrySessionIds = new Set(
+      entries.map(parseRecoveryEntryTarget).filter((t) => t.kind === "session").map((t) => t.id)
+    );
+    const extraLimited = rateLimited.filter((item) => item?.sessionId && !entrySessionIds.has(item.sessionId));
+    const totalTasks = entries.length + extraLimited.length;
+    const hasAlert = enabled && totalTasks > 0;
+    refs.card.classList.toggle("ekdp-cg-card--alert", hasAlert);
+    const sig = JSON.stringify([enabled, entries, extraLimited, state.checkingRecovery, state.recoveryBusyKey]);
+    if (refs.signature === sig) return;
+    refs.signature = sig;
+    disposeKitList(sectionDisposers.recovery);
+    refs.badgeSlot.replaceChildren();
+    let badge;
+    if (!enabled) {
+      badge = makeBadge("已关闭", "neutral");
+    } else if (totalTasks > 0) {
+      badge = makeBadge(`${totalTasks} 个任务等待恢复`, "warning");
+    } else {
+      badge = makeBadge("待命中", "success");
+    }
+    if (badge.dispose) sectionDisposers.recovery.push(badge);
+    refs.badgeSlot.append(badge);
+    refs.queue.replaceChildren();
+    refs.queue.hidden = totalTasks === 0;
+    if (totalTasks === 0) return;
+    for (const entry of entries) {
+      const target = parseRecoveryEntryTarget(entry);
+      const statusMeta = RECOVERY_STATUS[entry.status] || { label: "等待额度恢复", tone: "warning" };
+      const itemBox = createNode(doc, "div", "ekdp-cg-recovery-task");
+      itemBox.append(createNode(doc, "div", "ekdp-cg-recovery-task-title", entry.title || target.id.slice(0, 14) || "未命名会话"));
+      const metaParts = [entry.note || statusMeta.label];
+      if (entry.nextAt) {
+        const t = formatShortTime(entry.nextAt);
+        if (t) metaParts.push(`下次检查 ${t}`);
+      }
+      metaParts.push("期间已自动暂停保活让路");
+      itemBox.append(createNode(doc, "div", "ekdp-cg-recovery-task-meta", metaParts.join(" · ")));
+      const actRow = createNode(doc, "div", "ekdp-cg-recovery-task-actions");
+      const relayBtn = makeButton({
+        label: "切备用号直接续跑",
+        variant: "primary",
+        size: "sm",
+        onClick: () => actions.openAccountSwitch()
+      });
+      const checkBtn = makeButton({
+        label: state.checkingRecovery ? "检查中…" : "立即检查",
+        variant: "secondary",
+        size: "sm",
+        disabled: state.checkingRecovery || Boolean(state.recoveryBusyKey),
+        onClick: () => actions.runRecoveryCheck()
+      });
+      const entryKey = `${target.kind}:${target.id}`;
+      const unwatchBtn = makeButton({
+        label: "停止监听",
+        variant: "ghost",
+        size: "sm",
+        disabled: state.recoveryBusyKey === entryKey || state.checkingRecovery,
+        onClick: () => actions.toggleWatchSession(target.id, target.kind, false)
+      });
+      for (const b of [relayBtn, checkBtn, unwatchBtn]) {
+        if (b.dispose) sectionDisposers.recovery.push(b);
+      }
+      actRow.append(relayBtn, checkBtn, unwatchBtn);
+      itemBox.append(actRow);
+      refs.queue.append(itemBox);
+    }
+    for (const rl of extraLimited) {
+      const itemBox = createNode(doc, "div", "ekdp-cg-recovery-task");
+      itemBox.append(createNode(doc, "div", "ekdp-cg-recovery-task-title", rl.title || rl.sessionId.slice(0, 14) || "未命名会话"));
+      itemBox.append(createNode(doc, "div", "ekdp-cg-recovery-task-meta", rl.note || "遇到 429 限流暂停，等待额度刷新后优先续跑原任务"));
+      const actRow = createNode(doc, "div", "ekdp-cg-recovery-task-actions");
+      const relayBtn = makeButton({
+        label: "切备用号直接续跑",
+        variant: "primary",
+        size: "sm",
+        onClick: () => actions.openAccountSwitch()
+      });
+      const checkBtn = makeButton({
+        label: state.checkingRecovery ? "检查中…" : "立即检查",
+        variant: "secondary",
+        size: "sm",
+        disabled: state.checkingRecovery || Boolean(state.recoveryBusyKey),
+        onClick: () => actions.runRecoveryCheck()
+      });
+      for (const b of [relayBtn, checkBtn]) {
+        if (b.dispose) sectionDisposers.recovery.push(b);
+      }
+      actRow.append(relayBtn, checkBtn);
+      itemBox.append(actRow);
+      refs.queue.append(itemBox);
     }
   }
-  function dashboardSection(title, description) {
-    const section = createNode(doc, "section", "ekdp-cg-section ekdp-p-col");
-    const head = createNode(doc, "div", "ekdp-cg-section-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
-    const meta = createNode(doc, "div", "ekdp-cg-section-meta ekdp-p-col");
-    const titleNode = createNode(doc, "h3", "ekdp-cg-section-title", title);
-    const hint = createNode(doc, "p", "ekdp-cg-section-hint", description);
-    meta.append(titleNode, hint);
-    const card = createNode(doc, "div", "ekdp-cg-card ekdp-p-col ekdp-p-card");
-    head.append(meta);
-    section.append(head, card);
-    return { section, head, card };
+  let policyCardRefs = null;
+  function ensurePolicyCard() {
+    if (policyCardRefs) return policyCardRefs;
+    const card = createNode(doc, "section", "ekdp-cg-card");
+    card.dataset.ekdpCgGlobal = "true";
+    const row = createNode(doc, "div", "ekdp-cg-card-row");
+    const copy = createNode(doc, "div", "ekdp-cg-card-copy");
+    const titleLine = createNode(doc, "div", "ekdp-cg-card-title-line");
+    const title = createNode(doc, "h3", "ekdp-cg-card-title", "全局自动保活");
+    const badgeSlot = createNode(doc, "span", "ekdp-cg-badge-slot");
+    titleLine.append(title, badgeSlot);
+    const desc = createNode(doc, "p", "ekdp-cg-card-desc", "只守护已标记的常驻会话：聊完离开自动续保，未标记的临时任务绝不误保。");
+    copy.append(titleLine, desc);
+    const sw = makeSwitch({
+      ariaLabel: "启用全局自动保活",
+      onChange: (enabled) => void actions.enqueuePolicyPatch(
+        { idleKeepAlive: { enabled, pinnedOnly: true } },
+        enabled ? "已开启全局自动保活（仅守护已标记会话）。" : "已暂停全部常驻会话自动保活。",
+        "idleKeepAlive",
+        enabled
+      ),
+      disposers: formDisposers
+    });
+    row.append(copy, sw.node);
+    const pinnedList = createNode(doc, "div", "ekdp-cg-pinned-list");
+    card.append(row, pinnedList);
+    policySlot.append(card);
+    policyCardRefs = { card, badgeSlot, sw, pinnedList };
+    return policyCardRefs;
   }
-  function policyRow(label, description, control, secondary = false) {
-    const row = doc.createElement("div");
-    row.className = `ekdp-cg-row ekdp-p-row ekdp-p-between${secondary ? " is-sub" : ""}`;
-    const copy = createNode(doc, "div", "ekdp-cg-row-label ekdp-p-col");
-    const title = doc.createElement("strong");
-    title.textContent = label;
-    const hint = doc.createElement("small");
-    hint.textContent = description;
-    copy.append(title, hint);
-    row.append(copy, control);
-    return row;
-  }
-  function policyToggle({ key, label, message, disposers }) {
-    const onChange = (enabled) => void actions.enqueuePolicyPatch({ [key]: { enabled } }, `${message}已${enabled ? "开启" : "关闭"}。`, key, enabled);
-    const kitSwitch = kit?.createSwitch?.({ ariaLabel: label, onChange });
-    if (kitSwitch?.setChecked && kitSwitch.button) {
-      disposers.push(kitSwitch);
-      return { node: kitSwitch, update(checked, disabled) {
-        kitSwitch.setChecked(checked);
-        kitSwitch.button.disabled = disabled;
-      } };
+  function collectPinnedItems() {
+    const raw = sessionController ? sessionController.state.pinnedItems || [] : state.settingsPinnedItems || [];
+    const byId = /* @__PURE__ */ new Map();
+    for (const item of raw) {
+      if (item && item.sessionId && item.pinned) byId.set(item.sessionId, item);
     }
-    if (kitSwitch?.dispose) disposers.push(kitSwitch);
-    const node = makeButton({ label: "", ariaLabel: label, onClick: () => onChange(node.getAttribute("aria-checked") !== "true") });
-    const text = node.querySelector(".ekdp-kit-btn-label") ?? node;
-    node.setAttribute("role", "switch");
-    disposers.push(node);
-    return { node, update(checked, disabled) {
-      node.setAttribute("aria-checked", String(checked));
-      text.textContent = checked ? "已开启" : "已关闭";
-      node.disabled = disabled;
-    } };
+    const curId = sessionController?.state?.id || "";
+    const curView = sessionController?.state?.view;
+    if (curId && curView?.pinned) {
+      const existing = byId.get(curId) || {};
+      const titleFromSessions = state.sessions.find((s) => s.sessionId === curId)?.title || existing.title || "";
+      byId.set(curId, {
+        ...existing,
+        sessionId: curId,
+        title: titleFromSessions,
+        pinned: true,
+        active: Boolean(curView.effectiveEnabled && curView.state !== "stopped"),
+        pinnedDurationMinutes: curView.pinnedDurationMinutes || sessionController.state.hoursDraft * 60,
+        untilAt: curView.untilAt || existing.untilAt
+      });
+    } else if (curId && curView && !curView.pinned) {
+      byId.delete(curId);
+    }
+    return [...byId.values()];
+  }
+  function renderPolicySection() {
+    const refs = ensurePolicyCard();
+    const model = state.policy.idleKeepAlive;
+    const pending = state.pendingFields.get("idleKeepAlive");
+    const globalEnabled = Boolean(pending ?? model.enabled);
+    refs.sw.update(globalEnabled, !state.policyReady || pending !== void 0);
+    const items = collectPinnedItems();
+    disposeKitList(sectionDisposers.pinned);
+    refs.badgeSlot.replaceChildren();
+    const countBadge = makeBadge(`${items.length} 个已标记`, items.length > 0 ? "info" : "neutral");
+    if (countBadge.dispose) sectionDisposers.pinned.push(countBadge);
+    refs.badgeSlot.append(countBadge);
+    refs.pinnedList.replaceChildren();
+    if (items.length === 0) {
+      refs.pinnedList.append(
+        createNode(doc, "div", "ekdp-cg-pinned-empty", "暂无已标记常驻会话。需要长期守护的对话可点击上方「标记常驻」。")
+      );
+      return;
+    }
+    const activeId = sessionController?.state?.id || (ctx.activeSessionId?.() || "").trim();
+    const unpinningId = sessionController?.state?.unpinningId || state.unpinningId || "";
+    for (const item of items) {
+      const row = createNode(doc, "div", "ekdp-cg-pinned-item");
+      const meta = createNode(doc, "div", "ekdp-cg-pinned-meta");
+      const baseTitle = item.title || state.sessions.find((s) => s.sessionId === item.sessionId)?.title || `会话 ${item.sessionId.slice(0, 10)}`;
+      const nameText = item.sessionId === activeId ? `${baseTitle}（当前）` : baseTitle;
+      const nameEl = createNode(doc, "span", "ekdp-cg-pinned-name", nameText);
+      nameEl.title = nameText;
+      const durLabel = formatHoursLabel(item.pinnedDurationMinutes || 120);
+      let subText;
+      if (item.active && item.untilAt) {
+        subText = `保活中 · 最多至 ${formatShortTime(item.untilAt) || durLabel}`;
+      } else if (item.active) {
+        subText = `保活中 · ${durLabel}`;
+      } else if (globalEnabled) {
+        subText = `聊完离开自动续保 · 默认 ${durLabel}`;
+      } else {
+        subText = "已暂停（全局开关已关闭）";
+      }
+      meta.append(nameEl, createNode(doc, "span", "ekdp-cg-pinned-sub", subText));
+      const rmBtn = makeButton({
+        label: unpinningId === item.sessionId ? "处理中…" : "取消标记",
+        variant: "ghost",
+        size: "sm",
+        disabled: Boolean(unpinningId),
+        onClick: () => void actions.unpinSession(item.sessionId)
+      });
+      if (rmBtn.dispose) sectionDisposers.pinned.push(rmBtn);
+      row.append(meta, rmBtn);
+      refs.pinnedList.append(row);
+    }
+  }
+  let compactionRefs = null;
+  function ensureCompactionCard() {
+    if (compactionRefs) return compactionRefs;
+    const card = createNode(doc, "section", "ekdp-cg-card");
+    card.dataset.ekdpCgCompaction = "true";
+    const row = createNode(doc, "div", "ekdp-cg-card-row");
+    const copy = createNode(doc, "div", "ekdp-cg-card-copy");
+    const titleLine = createNode(doc, "div", "ekdp-cg-card-title-line");
+    const title = createNode(doc, "h3", "ekdp-cg-card-title", "临期趁热自动压缩");
+    const badgeSlot = createNode(doc, "span", "ekdp-cg-badge-slot");
+    titleLine.append(title, badgeSlot);
+    const desc = createNode(
+      doc,
+      "p",
+      "ekdp-cg-card-desc",
+      "仅对已标记会话生效：保活到最后一次、缓存还热的最后几分钟，若对话已很重则趁热压缩一次；缓存已凉绝不冷压。"
+    );
+    copy.append(titleLine, desc);
+    const sw = makeSwitch({
+      ariaLabel: "启用临期趁热自动压缩",
+      onChange: (enabled) => void actions.enqueuePolicyPatch(
+        { compaction: { enabled, warmOnly: true, pinnedOnly: true, idleMinutes: 25, contextThreshold: 60 } },
+        enabled ? "已开启临期趁热自动压缩。" : "已关闭临期趁热自动压缩。",
+        "compaction",
+        enabled
+      ),
+      disposers: formDisposers
+    });
+    row.append(copy, sw.node);
+    card.append(row);
+    compactionSlot.append(card);
+    compactionRefs = { badgeSlot, sw, lastBadge: null };
+    return compactionRefs;
+  }
+  function renderCompactionSection() {
+    const refs = ensureCompactionCard();
+    const model = state.policy.compaction;
+    const pending = state.pendingFields.get("compaction");
+    const enabled = Boolean(pending ?? model.enabled);
+    refs.sw.update(enabled, !state.policyReady || pending !== void 0);
+    const key = enabled ? "on" : "off";
+    if (refs.lastBadge !== key) {
+      refs.lastBadge = key;
+      refs.badgeSlot.replaceChildren();
+      const b = makeBadge(enabled ? "已开启" : "默认关", enabled ? "success" : "neutral");
+      if (b.dispose) formDisposers.push(b);
+      refs.badgeSlot.append(b);
+    }
+  }
+  let advancedRefs = null;
+  function ensureAdvancedCard() {
+    if (advancedRefs) return advancedRefs;
+    const card = createNode(doc, "section", "ekdp-cg-fold-card");
+    card.dataset.ekdpCgAdvanced = "true";
+    const headBtn = createNode(doc, "button", "ekdp-cg-fold-head");
+    headBtn.type = "button";
+    const headCopy = createNode(doc, "span", "ekdp-cg-fold-head-copy");
+    headCopy.append(
+      createNode(doc, "span", "ekdp-cg-fold-title", "更多保护设置"),
+      createNode(doc, "small", "ekdp-cg-fold-sub", "默认已开启低额度保护与钱包锁，一般无需调整")
+    );
+    const chevron = createNode(doc, "span", "ekdp-cg-fold-chevron", "展开 ▾");
+    headBtn.append(headCopy, chevron);
+    formDisposers.push(listen(headBtn, "click", () => actions.toggleAdvanced()));
+    const body = createNode(doc, "div", "ekdp-cg-fold-body");
+    const minQuotaCtrl = createNumberControl({
+      label: "低额度自动暂停线",
+      range: [0, 100],
+      unit: "%",
+      disposers: formDisposers,
+      onCommit: (next) => actions.enqueuePolicyPatch(
+        { idleKeepAlive: { minQuotaPercent: next } },
+        "低额度自动暂停线已保存。",
+        "idleKeepAlive.minQuotaPercent",
+        next
+      )
+    });
+    const minQuotaRow = createNode(doc, "div", "ekdp-cg-adv-row");
+    const minQuotaCopy = createNode(doc, "div", "ekdp-cg-card-copy");
+    minQuotaCopy.append(
+      createNode(doc, "span", "ekdp-cg-adv-label", "低额度自动暂停线"),
+      createNode(doc, "span", "ekdp-cg-card-desc", "5 小时剩余额度低于此值时暂停保活，把额度留给主任务")
+    );
+    minQuotaRow.append(minQuotaCopy, minQuotaCtrl.node);
+    let walletRow = null;
+    let walletSw = null;
+    if (sessionController) {
+      walletSw = makeSwitch({
+        ariaLabel: "允许本次保活使用按量钱包",
+        onChange: (next) => sessionController.setAllowWallet(next),
+        disposers: formDisposers
+      });
+      walletRow = createNode(doc, "div", "ekdp-cg-adv-row");
+      const walletCopy = createNode(doc, "div", "ekdp-cg-card-copy");
+      walletCopy.append(
+        createNode(doc, "span", "ekdp-cg-adv-label", "允许本次保活使用按量钱包"),
+        createNode(doc, "span", "ekdp-cg-card-desc", "默认关闭，只用订阅额度，绝不偷偷扣额外钱包")
+      );
+      walletRow.append(walletCopy, walletSw.node);
+    }
+    const intervalCtrl = createNumberControl({
+      label: "撞限恢复检查频率",
+      range: [15, 3600],
+      unit: "秒",
+      disposers: formDisposers,
+      onCommit: (next) => actions.enqueuePolicyPatch(
+        { recovery: { intervalSeconds: next } },
+        "撞限恢复检查频率已保存。",
+        "recovery.intervalSeconds",
+        next
+      )
+    });
+    const intervalRow = createNode(doc, "div", "ekdp-cg-adv-row");
+    const intervalCopy = createNode(doc, "div", "ekdp-cg-card-copy");
+    intervalCopy.append(
+      createNode(doc, "span", "ekdp-cg-adv-label", "撞限恢复检查频率"),
+      createNode(doc, "span", "ekdp-cg-card-desc", "等待额度刷新时的轮询间隔（15–3600 秒）")
+    );
+    intervalRow.append(intervalCopy, intervalCtrl.node);
+    body.append(minQuotaRow);
+    if (walletRow) body.append(walletRow);
+    body.append(intervalRow);
+    card.append(headBtn, body);
+    advancedSlot.append(card);
+    advancedRefs = { card, headBtn, chevron, body, minQuotaCtrl, walletRow, walletSw, intervalCtrl };
+    return advancedRefs;
+  }
+  function renderAdvancedSection() {
+    const refs = ensureAdvancedCard();
+    const open = Boolean(state.advancedOpen);
+    refs.card.classList.toggle("is-open", open);
+    refs.body.hidden = !open;
+    refs.headBtn.setAttribute("aria-expanded", String(open));
+    refs.chevron.textContent = open ? "收起 ▴" : "展开 ▾";
+    refs.minQuotaCtrl.update(
+      state.policy.idleKeepAlive.minQuotaPercent,
+      state.pendingFields.get("idleKeepAlive.minQuotaPercent"),
+      state.policyReady
+    );
+    refs.intervalCtrl.update(
+      state.policy.recovery.intervalSeconds,
+      state.pendingFields.get("recovery.intervalSeconds"),
+      state.policyReady
+    );
+    if (refs.walletRow && refs.walletSw && sessionController) {
+      const view = sessionController.state.view;
+      refs.walletRow.hidden = view?.walletStatus === "not_applicable";
+      refs.walletSw.update(Boolean(sessionController.state.allowWalletDraft), Boolean(sessionController.state.saving));
+    }
+  }
+  function statsSection(title) {
+    const section = createNode(doc, "section", "ekdp-cg-stats-sec");
+    const top = createNode(doc, "div", "ekdp-cg-stats-top");
+    top.append(createNode(doc, "h3", "ekdp-cg-stats-label", title));
+    const card = createNode(doc, "div", "ekdp-cg-card");
+    section.append(top, card);
+    return { section, top, card };
   }
   function renderOverviewSection() {
     disposeKitList(sectionDisposers.overview);
     overviewSlot.replaceChildren();
-    const { section, card } = dashboardSection(
-      "缓存效率总览",
-      "数据来自本机会话记录，只读展示，不改动官方会话文件。"
-    );
+    const { section, card } = statsSection("缓存效率");
     if ((!state.readings.summary || state.readings.summary.status === "loading") && !state.summary) {
-      const loadingNode = kit?.createLoadingState ? kit.createLoadingState({ label: "正在读取缓存效率与策略数据…" }) : (() => {
-        const p = createNode(doc, "p", "ekdp-cg-note", "正在读取缓存效率与策略数据…");
-        return p;
-      })();
+      const loadingNode = kit?.createLoadingState ? kit.createLoadingState({ label: "正在读取缓存效率数据…" }) : createNode(doc, "p", "ekdp-cg-note", "正在读取缓存效率数据…");
       if (loadingNode.dispose) sectionDisposers.overview.push(loadingNode);
       card.append(loadingNode);
       overviewSlot.append(section);
@@ -784,52 +1760,48 @@ function createDashboardView(ctx, element, state, actions) {
     const todayTotals = summary?.today;
     const hourTotals = summary?.hour;
     function addKpi(label, valueNodeOrText, noteText) {
-      const kpi = createNode(doc, "div", "ekdp-cg-kpi ekdp-p-col");
-      const lbl = createNode(doc, "span", "ekdp-cg-kpi-label", label);
-      const val = createNode(doc, "strong", "ekdp-cg-kpi-value ekdp-p-row");
-      if (typeof valueNodeOrText === "string") {
-        val.textContent = valueNodeOrText;
-      } else {
-        val.append(valueNodeOrText);
-      }
-      const note = createNode(doc, "small", "ekdp-cg-kpi-note", noteText);
-      kpi.append(lbl, val, note);
+      const kpi = createNode(doc, "div", "ekdp-cg-kpi");
+      kpi.append(createNode(doc, "span", "ekdp-cg-kpi-label", label));
+      const val = createNode(doc, "strong", "ekdp-cg-kpi-value");
+      if (typeof valueNodeOrText === "string") val.textContent = valueNodeOrText;
+      else val.append(valueNodeOrText);
+      kpi.append(val, createNode(doc, "small", "ekdp-cg-kpi-note", noteText));
       kpis.append(kpi);
     }
-    const todayNote = todayTotals?.reported === CACHE_NOT_REPORTED ? "供应商未上报缓存字段" : `复用缓存 ${tokenLabel(todayTotals?.inputCacheRead ?? 0)} · 新存 ${tokenLabel(todayTotals?.inputCacheCreation ?? 0)} · 重算 ${tokenLabel(todayTotals?.inputOther ?? 0)}`;
-    addKpi("今日缓存命中率", hitRateLabel(todayTotals), todayNote);
+    const todayNote = todayTotals?.reported === CACHE_NOT_REPORTED ? "供应商未上报缓存字段" : `复用 ${tokenLabel(todayTotals?.inputCacheRead ?? 0)} · 重算 ${tokenLabel(todayTotals?.inputOther ?? 0)}`;
+    addKpi("今日命中率", hitRateLabel(todayTotals), todayNote);
     const hourNote = hourTotals?.reported === CACHE_NOT_REPORTED ? "供应商未上报缓存字段" : `复用 ${tokenLabel(hourTotals?.inputCacheRead ?? 0)} · ${hourTotals?.steps ?? 0} 步`;
     addKpi("近 1 小时命中率", hitRateLabel(hourTotals), hourNote);
     addKpi("平均生成速度", speedLabel(summary?.speed), "按服务端解码时长计算");
     const quotaState = summary?.quota?.state;
     const quotaTone = quotaState === "AVAILABLE" ? "success" : quotaState === "EXHAUSTED" ? "danger" : "neutral";
-    const quotaLabel = quotaState === "AVAILABLE" ? "可用" : quotaState === "EXHAUSTED" ? "已用尽" : "未知";
+    const quotaLabel = quotaState === "AVAILABLE" ? "充足" : quotaState === "EXHAUSTED" ? "已用尽" : "未知";
     const quotaBadge = makeBadge(quotaLabel, quotaTone);
     if (quotaBadge.dispose) sectionDisposers.overview.push(quotaBadge);
     addKpi("当前额度", quotaBadge, summary?.quota?.note || summary?.quota?.source || "官方未返回额度");
     card.append(kpis);
     if (summary?.reportingNote) {
-      const note = createNode(doc, "p", "ekdp-cg-note", summary.reportingNote);
-      card.append(note);
+      card.append(createNode(doc, "p", "ekdp-cg-note", summary.reportingNote));
     }
     const allModels = Array.isArray(summary?.models) ? summary.models : [];
     const models = state.showAllModels ? allModels : allModels.slice(0, 6);
     if (models.length > 0) {
-      const list = createNode(doc, "div", "ekdp-cg-models ekdp-p-col");
+      const list = createNode(doc, "div", "ekdp-cg-models");
       for (const model of models) {
         const row = createNode(doc, "div", "ekdp-cg-model-row");
-        const name = createNode(doc, "span", "ekdp-cg-model-name");
+        const name = createNode(doc, "span", "ekdp-cg-model-name", !model.model || model.model === "UNKNOWN" ? "未关联模型" : model.model);
         name.title = model.model || "";
-        name.textContent = !model.model || model.model === "UNKNOWN" ? "未关联模型" : model.model;
         const meter = createNode(doc, "span", "ekdp-cg-meter");
         meter.setAttribute("aria-hidden", "true");
         const fill = createNode(doc, "span", "ekdp-cg-meter-fill");
-        const pct = model.reported === CACHE_NOT_REPORTED ? 0 : visiblePercent(model.hitRate);
-        fill.style.width = `${pct}%`;
+        fill.style.width = `${model.reported === CACHE_NOT_REPORTED ? 0 : visiblePercent(model.hitRate)}%`;
         meter.append(fill);
-        const rate = createNode(doc, "span", "ekdp-cg-model-rate", hitRateLabel(model));
-        const spd = createNode(doc, "span", "ekdp-cg-model-speed", speedLabel(model.speed));
-        row.append(name, meter, rate, spd);
+        row.append(
+          name,
+          meter,
+          createNode(doc, "span", "ekdp-cg-model-rate", hitRateLabel(model)),
+          createNode(doc, "span", "ekdp-cg-model-speed", speedLabel(model.speed))
+        );
         list.append(row);
       }
       if (allModels.length > 6) {
@@ -853,24 +1825,21 @@ function createDashboardView(ctx, element, state, actions) {
   let drawnHistory;
   function renderHistorySection() {
     if (!historyFrame) {
-      const { section, head, card: card2 } = dashboardSection(
-        "缓存节省与用量趋势",
-        "深色表示已复用的 Token。浅色表示新建缓存或重新计算的 Token。"
-      );
-      const segmented = createNode(doc, "div", "ekdp-cg-segmented ekdp-p-tabs");
+      const { section, top, card: card2 } = statsSection("缓存节省趋势");
+      const segmented = createNode(doc, "div", "ekdp-cg-segmented");
       segmented.setAttribute("role", "group");
       segmented.setAttribute("aria-label", "统计时间区间");
       const tabs2 = /* @__PURE__ */ new Map();
       for (const range of HISTORY_RANGES) {
-        const tab = createNode(doc, "button", "ekdp-cg-seg-btn ekdp-p-tab", range);
+        const tab = createNode(doc, "button", "ekdp-cg-seg-btn", range);
         tab.type = "button";
         permanentDisposers.push(listen(tab, "click", () => actions.chooseRange(range)));
         tabs2.set(range, tab);
         segmented.append(tab);
       }
+      top.append(segmented);
       const status2 = doc.createElement("div");
       const content = doc.createElement("div");
-      head.append(segmented);
       card2.append(status2, content);
       historySlot.append(section);
       historyFrame = { tabs: tabs2, status: status2, content, card: card2 };
@@ -894,247 +1863,64 @@ function createDashboardView(ctx, element, state, actions) {
       const empty = makeEmpty("这段时间还没有用量记录", "正常开始对话后，缓存帮你省下的用量趋势会显示在这里。");
       if (empty.dispose) sectionDisposers.history.push(empty);
       card.append(empty);
-    } else {
-      const peak = points.reduce((max, pt) => {
-        const t = pt?.totals || {};
-        const total = Number(t.inputOther || 0) + Number(t.inputCacheRead || 0) + Number(t.inputCacheCreation || 0);
-        return Math.max(max, total);
-      }, 0);
-      const wrap = createNode(doc, "div", "ekdp-cg-spark-wrap ekdp-p-col");
-      const spark = createNode(doc, "div", "ekdp-cg-spark");
-      spark.setAttribute("aria-label", `${state.history?.range || state.range} 缓存读取与输入分布`);
-      for (const pt of points) {
-        const t = pt?.totals || {};
-        const read = Number(t.inputCacheRead || 0);
-        const creation = Number(t.inputCacheCreation || 0);
-        const other = Number(t.inputOther || 0);
-        const total = read + creation + other;
-        const empty = total <= 0;
-        const col = createNode(doc, "div", "ekdp-cg-spark-col");
-        const bar = doc.createElement("div");
-        bar.className = `ekdp-cg-spark-bar${empty ? " is-empty" : ""}`;
-        bar.style.height = `${visiblePercent(total / peak, 4)}%`;
-        bar.title = empty ? `${pt.bucket}：无记录` : `${pt.bucket}：命中率 ${hitRateLabel(t)} · 复用缓存 ${tokenLabel(read)} · 新存 ${tokenLabel(creation)} · 重算 ${tokenLabel(other)}`;
-        if (!empty && read > 0) {
-          const hit = createNode(doc, "span", "ekdp-cg-spark-hit");
-          hit.style.height = `${visiblePercent(read / total, 6)}%`;
-          bar.append(hit);
-        }
-        col.append(bar);
-        spark.append(col);
+      return;
+    }
+    const peak = points.reduce((max, pt) => {
+      const t = pt?.totals || {};
+      const total = Number(t.inputOther || 0) + Number(t.inputCacheRead || 0) + Number(t.inputCacheCreation || 0);
+      return Math.max(max, total);
+    }, 0);
+    const wrap = createNode(doc, "div", "ekdp-cg-spark-wrap");
+    const spark = createNode(doc, "div", "ekdp-cg-spark");
+    spark.setAttribute("aria-label", `${state.history?.range || state.range} 缓存读取与输入分布`);
+    for (const pt of points) {
+      const t = pt?.totals || {};
+      const read = Number(t.inputCacheRead || 0);
+      const creation = Number(t.inputCacheCreation || 0);
+      const other = Number(t.inputOther || 0);
+      const total = read + creation + other;
+      const empty = total <= 0;
+      const col = createNode(doc, "div", "ekdp-cg-spark-col");
+      const bar = doc.createElement("div");
+      bar.className = `ekdp-cg-spark-bar${empty ? " is-empty" : ""}`;
+      bar.style.height = `${visiblePercent(total / peak, 4)}%`;
+      bar.title = empty ? `${pt.bucket}：无记录` : `${pt.bucket}：命中率 ${hitRateLabel(t)} · 复用 ${tokenLabel(read)} · 新算 ${tokenLabel(creation + other)}`;
+      if (!empty && read > 0) {
+        const hit = createNode(doc, "span", "ekdp-cg-spark-hit");
+        hit.style.height = `${visiblePercent(read / total, 6)}%`;
+        bar.append(hit);
       }
-      const legendRow = createNode(doc, "div", "ekdp-cg-spark-legend ekdp-p-row ekdp-p-wrap ekdp-p-between");
-      const legendItems = createNode(doc, "span", "ekdp-cg-legend-items");
-      const hitLegend = doc.createElement("span");
-      const hitDot = createNode(doc, "span", "ekdp-cg-legend-dot is-hit");
-      hitLegend.append(hitDot, "缓存命中读取");
-      const otherLegend = doc.createElement("span");
-      const otherDot = createNode(doc, "span", "ekdp-cg-legend-dot is-other");
-      otherLegend.append(otherDot, "新建 / 未命中");
-      legendItems.append(hitLegend, otherLegend);
-      legendRow.append(legendItems);
-      wrap.append(spark, legendRow);
-      if (state.history?.totals) {
-        const totals = state.history.totals;
-        const totalsBar = createNode(doc, "div", "ekdp-cg-totals ekdp-p-wrap");
-        const pairs = [
-          ["区间命中率", hitRateLabel(totals)],
-          ["缓存读取", tokenLabel(totals.inputCacheRead)],
-          ["缓存新建", tokenLabel(totals.inputCacheCreation)],
-          ["未命中", tokenLabel(totals.inputOther)],
-          ["输出", tokenLabel(totals.output)]
-        ];
-        for (const [k, v] of pairs) {
-          const item = doc.createElement("span");
-          item.append(`${k} `);
-          const strong = doc.createElement("strong");
-          strong.textContent = v;
-          item.append(strong);
-          totalsBar.append(item);
-        }
-        wrap.append(totalsBar);
-      }
-      card.append(wrap);
+      col.append(bar);
+      spark.append(col);
     }
-  }
-  const policyForms = /* @__PURE__ */ new Map();
-  const formDisposers = [];
-  const policyFields = {
-    idleKeepAlive: [
-      { field: "defaultCount", label: "默认保活次数", description: "单会话手动保活默认次数（1–20 次）；开启受限自动保活时受下方单轮次数上限（≤ 2 次）约束。", range: [1, 20], unit: "次" },
-      { field: "minQuotaPercent", label: "最低剩余额度门槛", description: "任一适用订阅窗口剩余额度低于该比例时拒绝自动保活（默认 10%，且不自动动用额外钱包额度）。", range: [0, 100], unit: "%" },
-      { field: "autoMinContextTokens", label: "自动保活上下文门槛", description: "仅当会话上下文达到该 Token 数时才允许自动创建受限保活租约（≥ 80000，默认 80000）。", range: [8e4, 2e6], unit: "Token" },
-      { field: "autoMaxCount", label: "自动保活单轮次数上限", description: "单轮自动保活租约最多发送的探针次数（严格限制 1–2 次，默认 2 次）。", range: [1, 2], unit: "次" },
-      { field: "autoMaxDurationMinutes", label: "自动保活最长时长", description: "单轮自动保活租约的最长有效期（严格限制 1–60 分钟，默认 60 分钟）。", range: [1, 60], unit: "分钟" },
-      { field: "autoMaxSessions", label: "同时自动保活会话数上限", description: "仅保护最活跃重上下文的 Top-1 或 Top-2 会话（严格限制 1–2 个，默认 1 个）。", range: [1, 2], unit: "个" }
-    ],
-    recovery: [
-      { field: "intervalSeconds", label: "额度检测间隔", description: "等待恢复的会话按该间隔检测额度（15–3600 秒）。", range: [15, 3600], unit: "秒" }
-    ]
-  };
-  function policyForm(key, { title, hint, label, description }) {
-    const { section, head, card } = dashboardSection(title, hint);
-    const toggle = policyToggle({ key, label, message: title, disposers: formDisposers });
-    const fields = createNode(doc, "div", "ekdp-cg-policy-fields");
-    card.append(policyRow(label, description, toggle.node), fields);
-    const controls = /* @__PURE__ */ new Map();
-    for (const config of policyFields[key]) {
-      const fieldKey = `${key}.${config.field}`;
-      const control = createNumberControl({ ...config, disposers: formDisposers, onCommit: (next) => actions.enqueuePolicyPatch(
-        { [key]: { [config.field]: next } },
-        `${config.label}已保存。`,
-        fieldKey,
-        next
-      ) });
-      controls.set(config.field, control);
-      fields.append(policyRow(config.label, config.description, control.node, true));
+    const legendRow = createNode(doc, "div", "ekdp-cg-spark-legend");
+    const legendItems = createNode(doc, "span", "ekdp-cg-legend-items");
+    const hitLegend = doc.createElement("span");
+    hitLegend.append(createNode(doc, "span", "ekdp-cg-legend-dot is-hit"), "命中复用");
+    const otherLegend = doc.createElement("span");
+    otherLegend.append(createNode(doc, "span", "ekdp-cg-legend-dot is-other"), "新算");
+    legendItems.append(hitLegend, otherLegend);
+    legendRow.append(legendItems);
+    if (state.history?.totals) {
+      legendRow.append(createNode(doc, "span", "ekdp-cg-legend-total", `总复用 ${tokenLabel(state.history.totals.inputCacheRead)}`));
     }
-    const form = { section, head, card, toggle, fields, controls };
-    policyForms.set(key, form);
-    return form;
-  }
-  function updatePolicyForm(key, form) {
-    const model = state.policy[key];
-    const pending = state.pendingFields.get(key);
-    form.toggle.update(Boolean(pending ?? model.enabled), !state.policyReady || pending !== void 0);
-    form.fields.hidden = !model.enabled;
-    for (const [field, control] of form.controls) {
-      control.update(model[field], state.pendingFields.get(`${key}.${field}`), state.policyReady);
-    }
-  }
-  function renderPolicySection() {
-    let form = policyForms.get("idleKeepAlive");
-    if (!form) {
-      form = policyForm("idleKeepAlive", {
-        title: "可选受限自动保活策略（默认关闭）",
-        hint: "单会话保活可在输入框工具栏独立开启手动租约，不依赖此开关。会话在运行或等待后台子代理时不会发送探针。",
-        label: "启用全局空闲缓存保活",
-        description: "默认关闭。开启后仅为满足上下文门槛的重会话自动创建单次受限租约（≤2 次、≤60 分钟、Top-1/2、按固定 25 分钟间隔），探针或异常停止均不自动续租。"
-      });
-      const walletLockBadge = makeBadge("已禁止自动动用", "neutral");
-      if (walletLockBadge.dispose) formDisposers.push(walletLockBadge);
-      form.fields.append(
-        policyRow(
-          "额外钱包额度边界",
-          "受限自动保活恒不自动动用额外钱包额度（autoAllowWallet 始终关闭）；仅手动单会话租约可按次显式授权。",
-          walletLockBadge,
-          true
-        ),
-        createNode(doc, "p", "ekdp-cg-note", "保活探针为只追加短请求（不撤回、不回滚），不再以 400K 累计用量拦截长上下文。首次确认缓存覆盖率低于 50%、输出超 512 Token、触发工具调用或遇到 429 时立即永久停止本轮保活。")
-      );
-      policySlot.append(form.section);
-    }
-    updatePolicyForm("idleKeepAlive", form);
-  }
-  function renderRecoverySection() {
-    let form = policyForms.get("recovery");
-    if (!form) {
-      form = policyForm("recovery", {
-        title: "限流后自动续跑",
-        hint: "对话遇到限流或额度不足停住时，等额度恢复后自动接着跑。",
-        label: "启用限流后自动续跑",
-        description: "官方对话在额度恢复后自动继续，自定义服务会按设定间隔重试。"
-      });
-      form.check = makeButton({ label: "立即检查", variant: "secondary", size: "sm", onClick: actions.runRecoveryCheck });
-      form.checkLabel = form.check.querySelector(".ekdp-kit-btn-label") ?? form.check;
-      formDisposers.push(form.check);
-      form.head.append(form.check);
-      form.details = doc.createElement("div");
-      form.card.append(form.details);
-      recoverySlot.append(form.section);
-    }
-    updatePolicyForm("recovery", form);
-    form.checkLabel.textContent = state.checkingRecovery ? "检查中…" : "立即检查";
-    form.check.disabled = state.checkingRecovery || Boolean(state.recoveryBusyKey);
-    const signature = JSON.stringify([ctx.activeSessionId?.(), state.policy.recovery.entries, state.checkingRecovery, state.recoveryBusyKey]);
-    if (form.signature === signature) return;
-    form.signature = signature;
-    disposeKitList(sectionDisposers.recovery);
-    const card = form.details;
-    card.replaceChildren();
-    const recovery = state.policy.recovery;
-    const activeId = (ctx.activeSessionId?.() || "").trim();
-    const entries = Array.isArray(recovery.entries) ? recovery.entries : [];
-    const activeWatched = activeId ? entries.find((entry) => {
-      const target = parseRecoveryEntryTarget(entry);
-      return target.kind === "session" && target.id === activeId;
-    }) : null;
-    if (activeId) {
-      const description = activeWatched ? `已在续跑监听队列中（${RECOVERY_STATUS[activeWatched.status]?.label || activeWatched.status}）` : `会话 ${activeId.slice(0, 16)} 尚未加入 429 自动续跑监听。`;
-      const busyKey = `session:${activeId}`;
-      const isBusy = state.recoveryBusyKey === busyKey;
-      const actionBtn = makeButton({
-        label: activeWatched ? "停止监听" : "监听当前会话",
-        variant: activeWatched ? "ghost" : "secondary",
-        size: "sm",
-        loading: isBusy,
-        disabled: isBusy || state.checkingRecovery,
-        onClick: () => actions.toggleWatchSession(activeId, "session", !activeWatched)
-      });
-      if (actionBtn.dispose) sectionDisposers.recovery.push(actionBtn);
-      card.append(policyRow("当前活跃会话", description, actionBtn, true));
-    }
-    if (entries.length === 0) {
-      const empty = makeEmpty("还没有开启自动续跑的对话", "可以点上方添加当前对话，或在下方列表给指定对话开启限流续跑，遇到限流暂停后就会自动接着跑。");
-      if (empty.dispose) sectionDisposers.recovery.push(empty);
-      card.append(empty);
-    } else {
-      for (const entry of entries) {
-        const target = parseRecoveryEntryTarget(entry);
-        const statusMeta = RECOVERY_STATUS[entry.status] || { label: entry.status || "未知状态", tone: "neutral" };
-        const row = createNode(doc, "div", "ekdp-cg-recovery-entry ekdp-p-row ekdp-p-between");
-        const main = createNode(doc, "div", "ekdp-cg-recovery-main ekdp-p-col");
-        const titleLine = createNode(doc, "div", "ekdp-cg-recovery-title-line ekdp-p-row ekdp-p-wrap");
-        const strong = doc.createElement("strong");
-        strong.textContent = entry.title || target.id.slice(0, 14) || "未命名会话";
-        const kindBadge = makeBadge(target.kind === "planner" ? "规划线程" : "原生会话", "neutral");
-        const statusBadge = makeBadge(statusMeta.label, statusMeta.tone);
-        if (kindBadge.dispose) sectionDisposers.recovery.push(kindBadge);
-        if (statusBadge.dispose) sectionDisposers.recovery.push(statusBadge);
-        titleLine.append(strong, kindBadge, statusBadge);
-        const detailParts = [];
-        if (entry.note) detailParts.push(entry.note);
-        if (entry.nextAt) {
-          const nextTime = formatShortTime(entry.nextAt);
-          if (nextTime) detailParts.push(`下次检测 ${nextTime}`);
-        }
-        const metaEl = createNode(doc, "span", "ekdp-cg-recovery-meta", detailParts.join(" · ") || "等待下一次额度状态检测");
-        main.append(titleLine, metaEl);
-        const entryActions = createNode(doc, "div", "ekdp-cg-recovery-actions");
-        const entryKey = `${target.kind}:${target.id}`;
-        const unwatchBtn = makeButton({
-          label: "停止监听",
-          variant: "ghost",
-          size: "sm",
-          loading: state.recoveryBusyKey === entryKey,
-          disabled: state.recoveryBusyKey === entryKey || state.checkingRecovery,
-          onClick: () => actions.toggleWatchSession(target.id, target.kind, false)
-        });
-        if (unwatchBtn.dispose) sectionDisposers.recovery.push(unwatchBtn);
-        entryActions.append(unwatchBtn);
-        row.append(main, entryActions);
-        card.append(row);
-      }
-    }
+    wrap.append(spark, legendRow);
+    card.append(wrap);
   }
   function renderRetentionSection() {
     disposeKitList(sectionDisposers.retention);
     retentionSlot.replaceChildren();
-    const { section, card } = dashboardSection(
-      "缓存有效期参考",
-      state.retention?.note || "记录隔多久再发消息时缓存还在，用来参考设置自动保活间隔。"
-    );
+    const { section, card } = statsSection("缓存一般能留多久");
     const byModel = Array.isArray(state.retention?.byModel) ? state.retention.byModel : [];
     if (state.retentionModel && !byModel.some((item) => item.model === state.retentionModel)) {
       state.retentionModel = "";
     }
     const activeModel = byModel.find((item) => item.model === state.retentionModel);
     const buckets = activeModel?.idleBuckets || state.retention?.idleBuckets || [];
-    const row = createNode(doc, "div", "ekdp-cg-row ekdp-p-col is-stacked");
+    const body = createNode(doc, "div", "ekdp-cg-ret-body");
     if (byModel.length > 0) {
-      const topBar = createNode(doc, "div", "ekdp-cg-retention-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
-      const lbl = createNode(doc, "span", "ekdp-cg-kpi-label", "按模型筛选记录");
-      const selectWrap = createNode(doc, "div", "ekdp-cg-retention-select");
+      const topBar = createNode(doc, "div", "ekdp-cg-retention-head");
+      topBar.append(createNode(doc, "span", "ekdp-cg-kpi-label", "按模型筛选"));
       const selectOptions = [
         { value: "", label: "全部模型" },
         ...byModel.map((item) => ({
@@ -1166,113 +1952,47 @@ function createDashboardView(ctx, element, state, actions) {
         return el;
       })();
       if (selectEl.dispose) sectionDisposers.retention.push(selectEl);
-      selectWrap.append(selectEl);
-      topBar.append(lbl, selectWrap);
-      row.append(topBar);
+      topBar.append(selectEl);
+      body.append(topBar);
     }
     if (buckets.length === 0) {
-      const empty = makeEmpty("还没有足够的数据", "正常多聊几轮、中间隔几分钟再发消息，这里会自动统计缓存大约能保留多久。");
+      const empty = makeEmpty("还没有足够的数据", "正常多聊几轮、中间隔几分钟再发消息，这里会自动统计缓存大约能留多久。");
       if (empty.dispose) sectionDisposers.retention.push(empty);
-      row.append(empty);
+      body.append(empty);
     } else {
-      const list = createNode(doc, "div", "ekdp-cg-retention-list ekdp-p-col");
+      const list = createNode(doc, "div", "ekdp-cg-ret-list");
       for (const bucket of buckets) {
-        const bRow = createNode(doc, "div", "ekdp-cg-retention-row");
-        const bLabel = createNode(doc, "span", "ekdp-cg-retention-label", bucket.label || "--");
+        const bRow = createNode(doc, "div", "ekdp-cg-ret-row");
         const meter = createNode(doc, "span", "ekdp-cg-meter");
         meter.setAttribute("aria-hidden", "true");
         const fill = createNode(doc, "span", "ekdp-cg-meter-fill");
-        const widthPct = bucket.reported === CACHE_NOT_REPORTED ? 0 : visiblePercent(bucket.hitRate);
-        fill.style.width = `${widthPct}%`;
+        fill.style.width = `${bucket.reported === CACHE_NOT_REPORTED ? 0 : visiblePercent(bucket.hitRate)}%`;
         meter.append(fill);
-        const bVal = createNode(doc, "span", "ekdp-cg-retention-val", bucket.reported === CACHE_NOT_REPORTED ? "未上报" : bucket.hitRate === null || bucket.hitRate === void 0 ? "无样本" : `${(Number(bucket.hitRate) * 100).toFixed(0)}%（${bucket.samples || 0} 次）`);
-        bRow.append(bLabel, meter, bVal);
+        const valText = bucket.reported === CACHE_NOT_REPORTED ? "未上报" : bucket.hitRate === null || bucket.hitRate === void 0 ? "无样本" : `${(Number(bucket.hitRate) * 100).toFixed(0)}% · ${bucket.samples || 0} 次`;
+        bRow.append(
+          createNode(doc, "span", "ekdp-cg-ret-label", bucket.label || "--"),
+          meter,
+          createNode(doc, "span", "ekdp-cg-ret-val", valText)
+        );
         list.append(bRow);
       }
-      row.append(list);
+      body.append(list);
     }
-    card.append(row);
+    card.append(body);
     retentionSlot.append(section);
-  }
-  function renderSessionsSection() {
-    disposeKitList(sectionDisposers.sessions);
-    sessionsSlot.replaceChildren();
-    const { section, card } = dashboardSection(
-      "活跃会话缓存状态",
-      "“距上次请求”仅统计主代理模型请求，子代理活动不会重置空闲时长。"
-    );
-    if (state.sessions.length === 0) {
-      const empty = makeEmpty("还没有对话缓存记录", "正常开始一段对话后，每个对话的缓存命中和空闲时长就会显示在这里。");
-      if (empty.dispose) sectionDisposers.sessions.push(empty);
-      card.append(empty);
-      sessionsSlot.append(section);
-      return;
-    }
-    const watchedIds = new Set(
-      (state.policy.recovery.entries || []).map(parseRecoveryEntryTarget).filter((item) => item.kind === "session").map((item) => item.id)
-    );
-    const table = createNode(doc, "div", "ekdp-cg-table ekdp-p-col");
-    table.setAttribute("role", "table");
-    table.setAttribute("aria-label", "活跃会话缓存状态");
-    const headRow = createNode(doc, "div", "ekdp-cg-table-head");
-    headRow.setAttribute("role", "row");
-    for (const colTitle of ["会话", "命中率", "距上次请求", "状态", "429 监听"]) {
-      const cell = doc.createElement("span");
-      cell.setAttribute("role", "columnheader");
-      cell.textContent = colTitle;
-      headRow.append(cell);
-    }
-    table.append(headRow);
-    for (const row of state.sessions) {
-      const tr = createNode(doc, "div", "ekdp-cg-table-row");
-      tr.setAttribute("role", "row");
-      const main = createNode(doc, "span", "ekdp-cg-cell-main ekdp-p-col");
-      main.setAttribute("role", "cell");
-      const name = doc.createElement("strong");
-      name.textContent = row.title || "未命名会话";
-      const model = doc.createElement("small");
-      model.title = row.model || "";
-      model.textContent = !row.model || row.model === "UNKNOWN" ? "模型未关联" : row.model;
-      main.append(name, model);
-      const rate = createNode(doc, "span", "ekdp-cg-cell-num");
-      rate.setAttribute("role", "cell");
-      rate.textContent = hitRateLabel(row.recent);
-      const idle = createNode(doc, "span", "ekdp-cg-cell-idle");
-      idle.setAttribute("role", "cell");
-      idle.textContent = idleLabel(row.idleMinutes);
-      const stateCell = doc.createElement("span");
-      stateCell.setAttribute("role", "cell");
-      const badge = row.blocked ? makeBadge("阻塞等待中", "warning") : row.openBackground > 0 ? makeBadge(`${row.openBackground} 个后台子代理`, "info") : makeBadge("空闲", "neutral");
-      if (badge.dispose) sectionDisposers.sessions.push(badge);
-      stateCell.append(badge);
-      const actionCell = doc.createElement("span");
-      actionCell.setAttribute("role", "cell");
-      const isWatched = watchedIds.has(row.sessionId);
-      const key = `session:${row.sessionId}`;
-      const busy = state.recoveryBusyKey === key;
-      const watchBtn = makeButton({
-        label: isWatched ? "取消监听" : "监听 429",
-        variant: isWatched ? "ghost" : "secondary",
-        size: "sm",
-        loading: busy,
-        disabled: busy || state.checkingRecovery,
-        onClick: () => actions.toggleWatchSession(row.sessionId, "session", !isWatched)
-      });
-      if (watchBtn.dispose) sectionDisposers.sessions.push(watchBtn);
-      actionCell.append(watchBtn);
-      tr.append(main, rate, idle, stateCell, actionCell);
-      table.append(tr);
-    }
-    card.append(table);
-    sessionsSlot.append(section);
   }
   function renderReadingStatus(slot, card, key, label, retainedNote) {
     const stateOfReading = state.readings[key] ?? { status: "loading" };
     slot.replaceChildren();
     card.setAttribute("aria-busy", String(stateOfReading.status === "loading"));
     if (stateOfReading.status === "ready") return;
-    const status = createNode(doc, "div", "ekdp-cg-reading-status ekdp-p-row ekdp-p-wrap ekdp-p-between");
-    const copy = createNode(doc, "span", "", stateOfReading.status === "loading" ? `正在读取${label}…` : [`${label}读取失败`, stateOfReading.error, retainedNote].filter(Boolean).join(" · "));
+    const status = createNode(doc, "div", "ekdp-cg-reading-status");
+    const copy = createNode(
+      doc,
+      "span",
+      "",
+      stateOfReading.status === "loading" ? `正在读取${label}…` : [`${label}读取失败`, stateOfReading.error, retainedNote].filter(Boolean).join(" · ")
+    );
     copy.setAttribute("role", stateOfReading.status === "error" ? "alert" : "status");
     status.append(copy);
     if (stateOfReading.status === "error") {
@@ -1286,67 +2006,60 @@ function createDashboardView(ctx, element, state, actions) {
     disposeKitList(sectionDisposers.receipts);
     disposeKitList(sectionDisposers.receiptsStatus);
     receiptsSlot.replaceChildren();
-    const { section, card } = dashboardSection(
-      "保活与续跑记录",
-      "记录每次自动保活是否保住缓存，以及限流恢复后自动续跑的执行结果。"
-    );
+    const { section, card } = statsSection("最近动态");
     const status = doc.createElement("div");
     card.append(status);
     const readingStatus = state.readings.receipts?.status;
-    renderReadingStatus(status, card, "receipts", "保活与续跑记录", state.receipts.length ? "保留上次读取的记录。" : "");
+    renderReadingStatus(status, card, "receipts", "最近动态", state.receipts.length ? "保留上次读取的记录。" : "");
     if (state.receipts.length === 0 && readingStatus === "ready") {
-      const empty = makeEmpty("还没有保活或续跑记录", "开启上面的缓存保活或限流后自动续跑，每次自动执行的结果会实时显示在这里。");
+      const empty = makeEmpty("还没有保活或续跑记录", "开启缓存保活或撞限自动续跑后，每次执行动态会实时显示在这里。");
       if (empty.dispose) sectionDisposers.receipts.push(empty);
       card.append(empty);
     } else if (state.receipts.length > 0) {
-      const list = createNode(doc, "div", "ekdp-cg-receipts ekdp-p-col");
+      const list = createNode(doc, "div", "ekdp-cg-receipts");
       for (const receipt of state.receipts) {
         const row = createNode(doc, "div", "ekdp-cg-receipt");
         const metaState = RECEIPT_STATE[receipt.state] || { label: receipt.state || "未知", tone: "neutral" };
-        const badge = makeBadge(metaState.label, metaState.tone);
+        const kindLabel = KIND_LABEL[receipt.kind] || "";
+        const badgeLabel = receipt.kind === "idle_keepalive" && (receipt.state === "hit" || receipt.state === "verified") ? "保活命中" : kindLabel ? `${kindLabel}·${metaState.label}` : metaState.label;
+        const badge = makeBadge(badgeLabel, metaState.tone);
         if (badge.dispose) sectionDisposers.receipts.push(badge);
-        const kindEl = createNode(doc, "span", "ekdp-cg-receipt-kind", KIND_LABEL[receipt.kind] || receipt.kind || "未知");
-        const sessionEl = createNode(doc, "span", "ekdp-cg-receipt-session");
-        const label = receipt.sessionTitle || String(receipt.sessionId || "").slice(0, 12) || "--";
-        sessionEl.title = label;
-        sessionEl.textContent = label;
-        const detailText = [
-          receipt.note,
-          receiptUsage(receipt),
-          receipt.anomaly && !receipt.anomalyReason ? "异常标记" : "",
-          receipt.turnId ? `Turn ${String(receipt.turnId).slice(0, 12)}` : ""
-        ].filter(Boolean).join(" · ");
-        const noteEl = createNode(doc, "span", `ekdp-cg-receipt-note${receipt.anomaly ? " is-anomaly" : ""}`, detailText);
+        const sessionLabel = receipt.sessionTitle || String(receipt.sessionId || "").slice(0, 12) || "--";
+        const sessionEl = createNode(doc, "span", "ekdp-cg-receipt-session", sessionLabel);
+        sessionEl.title = sessionLabel;
         const timeEl = createNode(doc, "span", "ekdp-cg-receipt-time", formatShortTime(receipt.at));
-        row.append(badge, kindEl, sessionEl, noteEl, timeEl);
-        if (receipt.anomaly) {
-          const anomalyLabel = stopReasonLabel(receipt.anomalyReason);
-          if (anomalyLabel && !detailText.includes(anomalyLabel)) {
-            noteEl.textContent = [detailText, `异常：${anomalyLabel}`].filter(Boolean).join(" · ");
-          }
-        }
+        const noteEl = createNode(doc, "span", `ekdp-cg-receipt-note${receipt.anomaly ? " is-anomaly" : ""}`, plainReceiptNote(receipt));
+        row.append(badge, sessionEl, timeEl, noteEl);
         list.append(row);
       }
       card.append(list);
     }
     receiptsSlot.append(section);
   }
+  function renderSessionsSync() {
+    sessionCard?.render?.();
+    renderPolicySection();
+  }
   const sections = {
     header: renderHeader,
+    tabs: renderTabs,
     banners: renderBanners,
+    recovery: renderRecoverySection,
+    policy: renderPolicySection,
+    compaction: renderCompactionSection,
+    advanced: renderAdvancedSection,
     summary: renderOverviewSection,
     history: renderHistorySection,
-    policy: renderPolicySection,
-    recovery: renderRecoverySection,
     retention: renderRetentionSection,
-    sessions: renderSessionsSection,
+    sessions: renderSessionsSync,
     receipts: renderReceiptsSection,
     notice: renderNotice
   };
   return {
     root,
+    focusSession: () => sessionCard?.focusPrimary?.(),
     render(keys) {
-      for (const key of keys) sections[key]();
+      for (const key of keys) sections[key]?.();
     },
     dispose() {
       for (const disposers of Object.values(sectionDisposers)) disposeKitList(disposers);
@@ -1359,9 +2072,11 @@ function createDashboardView(ctx, element, state, actions) {
 
 // plugins/cache-guard-src/src/state/dashboard.js
 var allReadings = Object.keys(readings);
-var policySections = ["policy", "recovery", "sessions"];
-function createDashboard(ctx, element) {
+var policySections = ["policy", "compaction", "recovery", "advanced", "sessions"];
+function createDashboard(ctx, element, options = {}) {
   const doc = element.ownerDocument || document;
+  const surface = options.surface === "right-panel" ? "right-panel" : "settings";
+  const sessionController = options.sessionController || null;
   const lifecycle = createCleanup();
   const pendingReads = /* @__PURE__ */ new Map();
   const scheduledReads = /* @__PURE__ */ new Map();
@@ -1399,7 +2114,11 @@ function createDashboard(ctx, element) {
     pendingFields: /* @__PURE__ */ new Map(),
     editingCount: 0,
     checkingRecovery: false,
-    recoveryBusyKey: ""
+    recoveryBusyKey: "",
+    activeTab: "main",
+    advancedOpen: false,
+    settingsPinnedItems: [],
+    unpinningId: ""
   };
   function queueDraw(...sections) {
     for (const section of sections) pendingDraws.add(section);
@@ -1420,21 +2139,83 @@ function createDashboard(ctx, element) {
     queueDraw();
     scheduleRefresh();
   }
+  async function refreshSettingsPinnedList() {
+    if (lifecycle.closed || sessionController) return;
+    try {
+      const res = await coreRequest(ctx, "keepalive.list", {}, writes.signal);
+      if (lifecycle.closed) return;
+      const items = Array.isArray(res?.items) ? res.items.filter((item) => item && item.pinned) : [];
+      if (JSON.stringify(state.settingsPinnedItems) !== JSON.stringify(items)) {
+        state.settingsPinnedItems = items;
+        queueDraw("policy");
+      }
+    } catch {
+    }
+  }
+  async function unpinSession(sessionId) {
+    const id = String(sessionId || "").trim();
+    if (!id || lifecycle.closed) return;
+    if (sessionController) {
+      await sessionController.unpinSession(id);
+      queueDraw("policy");
+      return;
+    }
+    if (state.unpinningId) return;
+    state.unpinningId = id;
+    queueDraw("policy");
+    try {
+      await coreRequest(ctx, "keepalive.session.set", { id, mode: "off", pinned: false }, writes.signal);
+      if (lifecycle.closed) return;
+      state.settingsPinnedItems = state.settingsPinnedItems.filter((item) => item.sessionId !== id);
+      state.notice = "已取消常驻标记。";
+    } catch (cause) {
+      if (!lifecycle.closed) state.error = `取消常驻标记失败：${errorText(cause)}`;
+    } finally {
+      state.unpinningId = "";
+      queueDraw("policy", "banners", "notice");
+    }
+  }
   const view = createDashboardView(ctx, element, state, {
-    refresh: () => requestRefresh(true),
+    refresh: () => {
+      if (sessionController) sessionController.syncActive(true);
+      else void refreshSettingsPinnedList();
+      requestRefresh(true);
+    },
     beginEdit,
     endEdit,
     enqueuePolicyPatch,
     runRecoveryCheck,
     toggleWatchSession,
+    unpinSession,
+    toggleAdvanced() {
+      state.advancedOpen = !state.advancedOpen;
+      view.render(["advanced"]);
+    },
+    openAccountSwitch() {
+      void Promise.resolve(ctx.commands?.execute?.("kimicode-plus.accounts.openSwitch")).catch(() => {
+        state.notice = "请先安装并启用「多账号切换」插件。";
+        queueDraw("notice");
+      });
+    },
     chooseRange(range) {
       if (range === state.range) return;
       state.range = range;
       retry("history");
     },
+    chooseTab(tab) {
+      const normalized = tab === "stats" ? "stats" : "main";
+      if (state.activeTab === normalized) return;
+      state.activeTab = normalized;
+      view.render(["header", "tabs"]);
+    },
     retry
-  });
+  }, { surface, sessionController });
   lifecycle.add(view.dispose);
+  if (sessionController) {
+    lifecycle.add(sessionController.subscribe(() => {
+      if (!lifecycle.closed) view.render(["header", "policy", "advanced"]);
+    }));
+  }
   lifecycle.add(() => {
     clearTimeout(drawTimer);
     clearTimeout(refreshTimer);
@@ -1449,7 +2230,7 @@ function createDashboard(ctx, element) {
     const next = normalizePolicy({ recovery: raw }, state.policy).recovery;
     if (JSON.stringify(state.policy.recovery) === JSON.stringify(next)) return;
     state.policy = { ...state.policy, recovery: next };
-    queueDraw("recovery", "sessions");
+    queueDraw("recovery", "advanced", "sessions");
   }
   function updatePolicy(raw, preserveRecovery = false) {
     if (!raw || typeof raw !== "object") return;
@@ -1562,7 +2343,7 @@ function createDashboard(ctx, element) {
     queueDraw("header", "banners");
     await Promise.all(allReadings.map(load));
     if (lifecycle.closed || generation !== refreshVersion) return;
-    if (state.refreshing && allReadings.every((key) => state.readings[key]?.status === "ready")) state.notice = "数据已刷新。";
+    if (state.refreshing && allReadings.every((key) => state.readings[key]?.status === "ready")) state.notice = "状态已刷新。";
     state.refreshing = false;
     queueDraw("header", "banners", "notice");
   }
@@ -1622,12 +2403,12 @@ function createDashboard(ctx, element) {
   function runRecoveryCheck() {
     if (lifecycle.closed || state.checkingRecovery || state.recoveryBusyKey) return;
     state.checkingRecovery = true;
-    void recoveryAction("recovery.check", void 0, "已执行额度恢复检查。");
+    void recoveryAction("recovery.check", void 0, "已核对额度恢复状态。");
   }
   function toggleWatchSession(id, kind, watch) {
     if (lifecycle.closed || !id || state.checkingRecovery || state.recoveryBusyKey) return;
     state.recoveryBusyKey = `${kind}:${id}`;
-    void recoveryAction(watch ? "recovery.watch" : "recovery.unwatch", { id, kind }, watch ? "已加入限流自动续跑监听。" : "已停止监听该会话。");
+    void recoveryAction(watch ? "recovery.watch" : "recovery.unwatch", { id, kind }, watch ? "已加入限流自动续跑。" : "已停止监听该任务。");
   }
   function receiptChanged() {
     invalidate("receipts");
@@ -1656,6 +2437,9 @@ function createDashboard(ctx, element) {
     } else if (event?.type === "keepalive.reset") {
       invalidate("summary", "sessions", "receipts");
       requestRefresh();
+      void refreshSettingsPinnedList();
+    } else if (event?.type === "keepalive.session" || event?.type === "keepalive.changed") {
+      void refreshSettingsPinnedList();
     }
   }));
   lifecycle.add(subscribe(ctx, "recovery", (event) => {
@@ -1665,11 +2449,12 @@ function createDashboard(ctx, element) {
       updateRecovery(event);
     }
   }));
-  lifecycle.add(listen(globalThis, "ekd:active-session", () => queueDraw("recovery")));
+  lifecycle.add(listen(globalThis, "ekd:active-session", () => queueDraw("recovery", "policy")));
   lifecycle.add(listen(globalThis, "ekd:account-switched", () => {
     if (lifecycle.closed) return;
     invalidate("summary", "sessions", "receipts", "recovery");
     requestRefresh();
+    void refreshSettingsPinnedList();
   }));
   function checkVisibility() {
     if (!isVisible()) {
@@ -1681,6 +2466,7 @@ function createDashboard(ctx, element) {
     if (!wasVisible) {
       wasVisible = true;
       requestRefresh();
+      void refreshSettingsPinnedList();
     }
     queueDraw();
   }
@@ -1694,9 +2480,26 @@ function createDashboard(ctx, element) {
     observer.observe(view.root);
     lifecycle.add(() => observer.disconnect());
   }
-  view.render(["header", "banners", "summary", "history", "policy", "recovery", "retention", "sessions", "receipts", "notice"]);
+  const initialSections = ["header", "banners", "recovery", "policy", "compaction", "advanced", "summary", "history", "retention", "sessions", "receipts", "notice"];
+  if (surface === "right-panel") initialSections.splice(1, 0, "tabs");
+  view.render(initialSections);
   checkVisibility();
-  return lifecycle.dispose;
+  if (sessionController && isVisible()) sessionController.syncActive();
+  const handle = () => lifecycle.dispose();
+  handle.dispose = handle;
+  handle.selectTab = (tab) => {
+    if (lifecycle.closed || surface !== "right-panel") return;
+    state.activeTab = tab === "stats" ? "stats" : "main";
+    view.render(["header", "tabs"]);
+  };
+  handle.focusSession = () => {
+    if (lifecycle.closed || surface !== "right-panel") return;
+    state.activeTab = "main";
+    view.render(["header", "tabs"]);
+    sessionController?.syncActive(true);
+    view.focusSession?.();
+  };
+  return handle;
 }
 
 // plugins/cache-guard-src/src/services/keepalive.js
@@ -1707,6 +2510,7 @@ function createKeepAliveService(ctx) {
   const reads = /* @__PURE__ */ new Map();
   const writes = /* @__PURE__ */ new Set();
   const writeGenerations = /* @__PURE__ */ new Map();
+  let listRead = null;
   let writeSeq = 0;
   let disposed = false;
   function prune(now) {
@@ -1758,6 +2562,19 @@ function createKeepAliveService(ctx) {
     reads.set(id, request);
     return request.promise;
   }
+  function list() {
+    if (disposed) return Promise.resolve([]);
+    if (listRead) return listRead.promise;
+    const request = { controller: new AbortController() };
+    request.promise = timedRead(ctx, "keepalive.list", {}, request.controller).then((res) => {
+      if (disposed) return [];
+      return Array.isArray(res?.items) ? res.items : [];
+    }).finally(() => {
+      if (listRead === request) listRead = null;
+    });
+    listRead = request;
+    return request.promise;
+  }
   async function setMode(id, mode, options) {
     const controller = new AbortController();
     const gen = ++writeSeq;
@@ -1772,6 +2589,8 @@ function createKeepAliveService(ctx) {
       if (opts.durationMinutes !== void 0) payload.durationMinutes = opts.durationMinutes;
       if (opts.untilAt !== void 0 && opts.untilAt !== "") payload.untilAt = opts.untilAt;
       if (opts.allowWallet !== void 0) payload.allowWallet = Boolean(opts.allowWallet);
+      if (opts.pinned !== void 0) payload.pinned = Boolean(opts.pinned);
+      if (opts.pinnedDurationMinutes !== void 0) payload.pinnedDurationMinutes = opts.pinnedDurationMinutes;
       const previous = views.get(id);
       const view = await coreRequest(ctx, "keepalive.session.set", payload, controller.signal);
       if (disposed || writeGenerations.get(id) !== gen) return peek(id);
@@ -1784,417 +2603,140 @@ function createKeepAliveService(ctx) {
       writes.delete(controller);
     }
   }
-  async function compact(id) {
-    if (disposed || !id) throw new Error("缺少会话 ID");
-    const controller = new AbortController();
-    writes.add(controller);
-    try {
-      return await coreRequest(ctx, "sessions.compact", { id }, controller.signal);
-    } finally {
-      writes.delete(controller);
-    }
-  }
   function invalidateAll() {
     for (const { controller } of reads.values()) controller.abort();
     reads.clear();
+    if (listRead) {
+      listRead.controller.abort();
+      listRead = null;
+    }
     views.clear();
   }
-  return { peek, read, acceptLive, invalidateAll, setMode, compact, isLoading: (id) => reads.has(id), dispose() {
-    if (disposed) return;
-    disposed = true;
-    for (const { controller } of reads.values()) controller.abort();
-    for (const controller of writes) controller.abort();
-    reads.clear();
-    writes.clear();
-    writeGenerations.clear();
-    views.clear();
-  } };
+  return {
+    peek,
+    read,
+    list,
+    acceptLive,
+    invalidateAll,
+    setMode,
+    isLoading: (id) => reads.has(id),
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const { controller } of reads.values()) controller.abort();
+      if (listRead) listRead.controller.abort();
+      for (const controller of writes) controller.abort();
+      reads.clear();
+      listRead = null;
+      writes.clear();
+      writeGenerations.clear();
+      views.clear();
+    }
+  };
 }
 
-// plugins/cache-guard-src/src/ui/session-popover.js
-function positionPopover(menuEl, anchorEl, win) {
-  const winW = win.innerWidth || 1024;
-  const winH = win.innerHeight || 768;
-  const menuW = Math.min(296, Math.max(220, winW - 24));
-  const measuredH = menuEl.getBoundingClientRect().height || menuEl.offsetHeight || 0;
-  const menuH = measuredH > 0 ? measuredH : 310;
-  if (anchorEl && anchorEl.isConnected) {
-    const rect = anchorEl.getBoundingClientRect();
-    if (rect.width > 0 || rect.height > 0) {
-      let left2 = rect.right - menuW;
-      if (left2 < 12) left2 = Math.min(rect.left, Math.max(12, winW - menuW - 12));
-      if (left2 + menuW > winW - 12) left2 = Math.max(12, winW - menuW - 12);
-      let top2 = rect.top - menuH - 8;
-      if (top2 < 12 && rect.bottom + 8 + menuH <= winH - 12) {
-        top2 = rect.bottom + 8;
-      }
-      if (top2 < 12) top2 = 12;
-      if (top2 + menuH > winH - 12) top2 = Math.max(12, winH - menuH - 12);
-      menuEl.style.left = `${Math.round(left2)}px`;
-      menuEl.style.top = `${Math.round(top2)}px`;
-      return;
+// plugins/cache-guard-src/src/state/session-lease.js
+function deriveHoursFromView(view) {
+  if (!view || typeof view !== "object") return DEFAULT_LEASE_HOURS;
+  if (view.pinned && Number(view.pinnedDurationMinutes) > 0) {
+    return clampLeaseHours(Math.round(Number(view.pinnedDurationMinutes) / 60));
+  }
+  if (view.untilAt) {
+    const ms = new Date(view.untilAt).getTime() - Date.now();
+    if (Number.isFinite(ms) && ms > 0) {
+      return clampLeaseHours(Math.round(ms / 36e5));
     }
   }
-  const left = Math.max(12, Math.round((winW - menuW) / 2));
-  const top = Math.max(12, Math.round((winH - menuH) / 2));
-  menuEl.style.left = `${left}px`;
-  menuEl.style.top = `${top}px`;
+  return DEFAULT_LEASE_HOURS;
 }
-function mountSessionPopover(ctx, container, state, actions) {
-  const doc = container.ownerDocument || document;
-  const win = doc.defaultView ?? globalThis;
-  const kit = ctx.ui?.kit;
-  const disposers = [];
-  const detailDisposers = [];
-  const menu = createNode(doc, "div", "ekdp-cg-popover ekdp-p-col");
-  menu.setAttribute("role", "dialog");
-  menu.setAttribute("aria-label", "当前会话缓存保活设置");
-  menu.tabIndex = -1;
-  disposers.push(acquireStyles(container), bindTheme(ctx, menu));
-  function button(label2, className, onClick) {
-    const node = createNode(doc, "button", className, label2);
-    node.type = "button";
-    if (onClick) disposers.push(listen(node, "click", onClick));
-    return node;
-  }
-  const header = createNode(doc, "div", "ekdp-cg-pop-head ekdp-p-row ekdp-p-between");
-  const title = createNode(doc, "div", "ekdp-cg-pop-head-left");
-  const badgeSlot = doc.createElement("span");
-  title.append(createNode(doc, "strong", "ekdp-cg-pop-title", "缓存保活"), badgeSlot);
-  const close = button("×", "ekdp-cg-pop-close", () => actions.close(true));
-  close.setAttribute("aria-label", "关闭弹窗");
-  header.append(title, close);
-  const intro = createNode(doc, "p", "ekdp-cg-pop-note ekdp-cg-pop-intro");
-  const status = createNode(doc, "p", "ekdp-cg-pop-note ekdp-cg-pop-intro");
-  status.setAttribute("role", "status");
-  const options = createNode(doc, "div", "ekdp-cg-pop-options ekdp-p-col");
-  options.setAttribute("role", "group");
-  options.setAttribute("aria-label", "会话保活策略");
-  const choices = {};
-  for (const [mode, label2] of [["default", "跟随全局"], ["off", "关闭此会话"], ["count", "指定次数"]]) {
-    const node = button(void 0, "ekdp-cg-pop-item ekdp-p-row ekdp-p-between", () => {
-      if (state.saving) return;
-      if (mode !== "count") {
-        actions.applyMode(mode);
-        return;
-      }
-      if (!state.customizing) {
-        state.countDraft = String(state.view.mode === "count" ? state.view.targetCount : state.view.globalCount || 2);
-        state.durationDraft = String(DEFAULT_LEASE_DURATION_MINUTES);
-        state.allowWalletDraft = false;
-      }
-      state.customizing = !state.customizing;
-      state.error = "";
-      state.message = "";
-      render();
-      if (state.customizing) count.focus?.();
-    });
-    const detail = doc.createElement("small");
-    node.append(createNode(doc, "span", "", label2), detail);
-    options.append(node);
-    choices[mode] = { node, detail };
-  }
-  const form = createNode(doc, "form", "ekdp-cg-pop-form ekdp-p-col");
-  form.noValidate = true;
-  const countRow = createNode(doc, "div", "ekdp-cg-pop-form-row ekdp-p-row");
-  const label = createNode(doc, "label", "", "保活次数");
-  const count = kit?.createInput?.({ type: "number", min: 1, max: 20, step: 1, ariaLabel: "保活次数" }) ?? createNode(doc, "input", "ekdp-kit-input");
-  count.type = "number";
-  count.min = "1";
-  count.max = "20";
-  count.step = "1";
-  count.setAttribute("inputmode", "numeric");
-  count.setAttribute("aria-label", "保活次数");
-  const save = button("保存", "ekdp-kit-btn ekdp-kit-btn--primary ekdp-kit-btn--sm");
-  save.type = "submit";
-  label.append(count);
-  countRow.append(label, save);
-  const durationRow = createNode(doc, "div", "ekdp-cg-pop-form-row ekdp-p-row");
-  const durationLabel = createNode(doc, "label", "", "租约时长");
-  const durationOptions = LEASE_DURATION_OPTIONS.map((mins) => ({
-    value: String(mins),
-    label: mins >= 60 && mins % 60 === 0 ? `${mins / 60} 小时（${mins} 分钟）` : `${mins} 分钟`
-  }));
-  const duration = createNode(doc, "select", "ekdp-kit-select");
-  duration.setAttribute("aria-label", "保活时长");
-  for (const opt of durationOptions) {
-    const o = doc.createElement("option");
-    o.value = opt.value;
-    o.textContent = opt.label;
-    duration.append(o);
-  }
-  durationLabel.append(duration);
-  durationRow.append(durationLabel);
-  const walletRow = createNode(doc, "div", "ekdp-cg-pop-form-row ekdp-p-row ekdp-p-between");
-  const walletLabel = createNode(doc, "span", "ekdp-cg-pop-wallet-label", "允许动用额外钱包额度");
-  const walletSwitch = button("未授权", "ekdp-kit-btn ekdp-kit-btn--ghost ekdp-kit-btn--sm", () => {
-    if (state.saving) return;
-    state.allowWalletDraft = !state.allowWalletDraft;
-    render();
-  });
-  walletSwitch.setAttribute("role", "switch");
-  walletSwitch.setAttribute("aria-label", "允许动用额外钱包额度");
-  walletSwitch.setAttribute("aria-checked", "false");
-  walletRow.append(walletLabel, walletSwitch);
-  form.append(countRow, durationRow, walletRow);
-  options.append(form);
-  disposers.push(
-    count,
-    duration,
-    listen(count, "input", () => {
-      state.countDraft = count.value;
-    }),
-    listen(duration, "change", () => {
-      state.durationDraft = duration.value;
-    }),
-    listen(form, "submit", (event) => {
-      event.preventDefault();
-      if (state.saving || !state.customizing) return;
-      const parsed = parseIntInRange(state.countDraft, 1, 20);
-      if (parsed === null) {
-        state.error = "保活次数须为 1–20 次";
-        render();
-        count.focus?.();
-        return;
-      }
-      const parsedDuration = parseIntInRange(state.durationDraft, 1, 1440) ?? DEFAULT_LEASE_DURATION_MINUTES;
-      actions.applyMode("count", {
-        targetCount: parsed,
-        durationMinutes: parsedDuration,
-        allowWallet: Boolean(state.allowWalletDraft)
-      });
-    })
-  );
-  const compactionBox = createNode(doc, "div", "ekdp-cg-pop-compaction ekdp-p-col");
-  const compactionHint = createNode(
-    doc,
-    "p",
-    "ekdp-cg-pop-note",
-    "重上下文长离或切号前，可先手动压缩以降低冷启动与后续读缓存消耗"
-  );
-  const compactionMeta = createNode(doc, "p", "ekdp-cg-pop-note");
-  const compactBtn = button("手动压缩上下文", "ekdp-kit-btn ekdp-kit-btn--secondary ekdp-kit-btn--sm", () => {
-    if (state.compacting || state.saving || state.view?.inFlight) return;
-    actions.compact?.();
-  });
-  compactionBox.append(compactionHint, compactionMeta, compactBtn);
-  compactionBox.hidden = true;
-  const footer = createNode(doc, "div", "ekdp-cg-pop-footer ekdp-p-col");
-  const alert = createNode(doc, "div", "ekdp-cg-pop-error");
-  const error = createNode(doc, "p", "ekdp-cg-pop-note");
-  error.setAttribute("role", "alert");
-  const retry = button("重试读取", "ekdp-kit-btn ekdp-kit-btn--ghost ekdp-kit-btn--sm", actions.retry);
-  alert.append(error, retry);
-  menu.append(header, intro, status, options, compactionBox, footer, alert);
-  container.append(menu);
-  function reposition() {
-    if (menu.isConnected) positionPopover(menu, state.anchor, win);
-  }
-  function renderDetails(view) {
-    disposeKitList(detailDisposers);
-    badgeSlot.replaceChildren();
-    footer.replaceChildren();
-    footer.hidden = !view;
-    if (!view) return;
-    const badge = kit?.createBadge?.({ label: view.statusLabel || "未启用", tone: mapKeepAliveToneToBadgeTone(view.statusTone) }) ?? createNode(doc, "span", "ekdp-kit-badge", view.statusLabel || "未启用");
-    detailDisposers.push(badge);
-    badgeSlot.append(badge);
-    const stopText = stopReasonLabel(view.stoppedReason);
-    if (view.stoppedReason === "quota_low") {
-      footer.append(createNode(doc, "p", "ekdp-cg-pop-note", `暂无可用于保活的额度。${view.stoppedDetail || stopText || "额度恢复后会重新检查。"}`));
-    } else if (view.stoppedReason || view.stoppedDetail) {
-      const text = view.stoppedDetail && stopText && !view.stoppedDetail.includes(stopText) ? `${stopText} · ${view.stoppedDetail}` : view.stoppedDetail || stopText;
-      footer.append(createNode(doc, "p", `ekdp-cg-pop-note${view.anomaly ? " is-anomaly" : ""}`, text));
-    }
-    if (!view.globalEnabled && view.mode === "default" && !view.stoppedReason) {
-      footer.append(createNode(doc, "p", "ekdp-cg-pop-note", "当前跟随全局（全局自动保活已关闭）；可直接选择「指定次数」独立开启本会话保活租约，不依赖全局开关。"));
-    }
-    const hasMetrics = Boolean(
-      view.effectiveEnabled || view.leaseId || view.untilAt || view.anchorSource || view.walletStatus || view.stoppedReason || view.lastCoverage !== null && view.lastCoverage !== void 0 || view.lastOutputTokens !== null && view.lastOutputTokens !== void 0
-    );
-    if (hasMetrics) {
-      const metrics = createNode(doc, "dl", "ekdp-cg-pop-metrics");
-      const addMetric = (labelText, value) => {
-        const row = createNode(doc, "div", "ekdp-cg-pop-meta-row ekdp-p-between");
-        row.append(createNode(doc, "dt", "", labelText), createNode(doc, "dd", "", value));
-        metrics.append(row);
-      };
-      if (view.leaseId) addMetric("租约 ID", view.leaseId);
-      if (view.leaseSource) addMetric("租约来源", leaseSourceLabel(view.leaseSource));
-      if (view.untilAt) addMetric("租约截止", formatShortTime(view.untilAt) || view.untilAt);
-      if (view.effectiveEnabled) {
-        const remaining = view.remainingCount ?? Math.max(0, (view.effectiveLimit ?? 0) - (view.usedCount ?? 0));
-        addMetric("剩余次数", `${remaining} / ${view.effectiveLimit ?? 0} 次`);
-        const interval = view.policy?.intervalMinutes;
-        const nextCheck = formatShortTime(view.nextAt);
-        if (view.inFlight) addMetric("下次检查", "正在核对本次请求");
-        else if (nextCheck) addMetric("下次检查", nextCheck);
-        else if (view.state !== "stopped" && interval > 0) addMetric("下次检查", `空闲后检查 · 保活间隔 ${interval} 分钟`);
-        else if (view.stoppedReason === "quota_low") addMetric("下次检查", "等待额度恢复");
-      }
-      if (view.anchorSource) addMetric("时间锚点", anchorSourceLabel(view.anchorSource));
-      if (view.walletStatus) addMetric("钱包状态", walletStatusLabel(view.walletStatus, view.allowWallet));
-      if (view.lastCoverage !== null && view.lastCoverage !== void 0 && Number.isFinite(Number(view.lastCoverage))) {
-        addMetric("最近探针覆盖率", `${(Number(view.lastCoverage) * 100).toFixed(1)}%`);
-      }
-      if (view.lastOutputTokens !== null && view.lastOutputTokens !== void 0 && Number.isFinite(Number(view.lastOutputTokens))) {
-        addMetric("最近探针输出", `${tokenLabel(view.lastOutputTokens)} Token`);
-      }
-      addMetric("每次估算", view.estimatedTokens > 0 ? `${tokenLabel(view.estimatedTokens)} Token` : "暂无用量记录");
-      if (Number(view.contextTokens) > 0 || Number(view.contextLimit) > 0) {
-        addMetric("上下文 / 模型上限", `${tokenLabel(view.contextTokens)} / ${tokenLabel(view.contextLimit ?? view.budgetTokens)} Token`);
-      } else {
-        addMetric("本轮观测 / 上限", `${tokenLabel(view.spentTokens)} / ${tokenLabel(view.budgetTokens)} Token`);
-      }
-      footer.append(metrics);
-    }
-    const latest = view.lastResultLabel || view.lastResult;
-    const details = [latest, formatShortTime(view.lastKeepAliveAt), view.lastNote].filter(Boolean);
-    if (details.length) footer.append(createNode(doc, "p", "ekdp-cg-pop-note", `最新回执 · ${details.join(" · ")}`));
-    footer.hidden = footer.childNodes.length === 0;
-  }
-  let renderedView;
-  function render() {
-    const view = state.view;
-    intro.textContent = state.id ? "可为当前会话单独开启有时限、有限次的只追加保活租约，无需先开启全局自动保活。短请求会消耗额度。" : "请先打开会话，再为它设置缓存保活。";
-    status.textContent = state.loading ? "正在读取会话保活状态…" : state.message;
-    status.hidden = !status.textContent;
-    options.hidden = !view;
-    for (const [mode, { node, detail }] of Object.entries(choices)) {
-      node.setAttribute("aria-pressed", String(view?.mode === mode));
-      node.disabled = state.saving;
-      if (mode === "default") detail.textContent = view?.globalEnabled ? `${view.globalCount} 次` : "全局已关闭";
-      if (mode === "count") detail.textContent = view?.mode === "count" ? `${view.targetCount} 次 · 独立` : "独立租约";
-    }
-    choices.count.node.setAttribute("aria-expanded", String(state.customizing));
-    form.hidden = !state.customizing;
-    if (count.value !== state.countDraft) count.value = state.countDraft;
-    count.readOnly = state.saving;
-    if (duration.value !== state.durationDraft) duration.value = state.durationDraft;
-    duration.disabled = state.saving;
-    walletRow.hidden = view?.walletStatus === "not_applicable";
-    walletSwitch.setAttribute("aria-checked", String(Boolean(state.allowWalletDraft)));
-    walletSwitch.textContent = state.allowWalletDraft ? "已授权本租约" : "未授权";
-    walletSwitch.disabled = state.saving;
-    save.disabled = state.saving;
-    save.textContent = state.saving ? "保存中…" : "保存";
-    const threshold = Number(view?.compactionHintThreshold) > 0 ? Number(view.compactionHintThreshold) : COMPACTION_HINT_THRESHOLD;
-    const showCompaction = Boolean(view && (view.suggestManualCompaction || Number.isFinite(Number(view.contextTokens)) && Number(view.contextTokens) >= threshold));
-    compactionBox.hidden = !showCompaction;
-    if (showCompaction) {
-      const ctxText = Number(view.contextTokens) > 0 ? `当前上下文约 ${tokenLabel(view.contextTokens)} Token` : "当前上下文已达重上下文提示线";
-      compactionMeta.textContent = view.contextLimit ? `${ctxText}（模型上限 ${tokenLabel(view.contextLimit)}）` : ctxText;
-      compactBtn.disabled = Boolean(state.compacting || state.saving || view?.inFlight);
-      compactBtn.textContent = state.compacting ? "压缩中…" : "手动压缩上下文";
-    }
-    error.textContent = state.error;
-    retry.hidden = !state.readFailed;
-    alert.hidden = !state.error;
-    if (renderedView !== view) {
-      renderedView = view;
-      renderDetails(view);
-    }
-    reposition();
-  }
-  disposers.push(listen(win, "keydown", (event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    actions.close(true);
-  }), listen(win, "resize", reposition), listen(doc, "pointerdown", (event) => {
-    const path = event.composedPath?.() ?? [];
-    if ([menu, state.anchor].some((node) => node && (path.includes(node) || node.contains(event.target)))) return;
-    actions.close(false);
-  }, true));
-  const Observer = win.ResizeObserver ?? globalThis.ResizeObserver;
-  if (Observer) {
-    const observer = new Observer(reposition);
-    observer.observe(menu);
-    disposers.push(() => observer.disconnect());
-  }
-  footer.hidden = true;
-  return { render, focus: () => menu.focus?.(), dispose() {
-    disposeKitList(detailDisposers);
-    disposeKitList(disposers);
-    menu.remove();
-  } };
-}
-
-// plugins/cache-guard-src/src/state/session-menu.js
-function createSessionMenu(ctx, lifecycle) {
+function createSessionLeaseController(ctx, lifecycle) {
   const service = createKeepAliveService(ctx);
-  const pills = /* @__PURE__ */ new Set();
   const pendingSaves = /* @__PURE__ */ new Map();
+  const listeners = /* @__PURE__ */ new Set();
   const getActiveId = () => (ctx.activeSessionId?.() || "").trim();
-  let activeId = getActiveId();
-  let current = null;
-  function updatePills() {
-    const summary = summarizePill(activeId, service.peek(activeId), service.isLoading(activeId));
-    for (const button of pills) {
-      button.className = `ekdp-cg-pill is-${summary.tone}`;
-      button.title = summary.title;
-      button.setAttribute("aria-expanded", String(current?.anchor === button));
-      button.querySelector(".ekdp-cg-pill-text").textContent = summary.text;
+  const state = {
+    id: getActiveId(),
+    target: /* @__PURE__ */ Symbol("session"),
+    view: null,
+    loading: false,
+    saving: false,
+    error: "",
+    readFailed: false,
+    message: "",
+    hoursDraft: DEFAULT_LEASE_HOURS,
+    hoursDirty: false,
+    allowWalletDraft: false,
+    pinnedItems: [],
+    unpinningId: "",
+    readGeneration: 0
+  };
+  function emit() {
+    if (lifecycle.closed) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+      }
     }
   }
-  function closeMenu(menu, restoreFocus, byHost = false) {
-    if (menu.closed) return;
-    menu.closed = true;
-    menu.closedByHost = byHost;
-    if (current?.token === menu.token) current = null;
-    menu.resources.dispose();
-    const floating = menu.handle;
-    menu.handle = null;
-    if (!byHost) floating?.dispose?.();
-    updatePills();
-    if (restoreFocus && menu.focusTarget?.isConnected) menu.focusTarget.focus?.();
+  function getSummary() {
+    return summarizePill(state.id, service.peek(state.id) ?? state.view ?? void 0, state.loading || service.isLoading(state.id));
   }
-  function setTarget(menu, id) {
-    Object.assign(menu, {
-      id,
-      target: Symbol(id),
-      view: service.peek(id),
-      loading: false,
-      saving: pendingSaves.has(id),
-      compacting: false,
-      error: "",
-      readFailed: false,
-      message: "",
-      customizing: false,
-      countDraft: "2",
-      durationDraft: String(DEFAULT_LEASE_DURATION_MINUTES),
-      allowWalletDraft: false
-    });
+  function setTarget(id) {
+    state.id = id;
+    state.target = Symbol(id || "empty");
+    state.view = id ? service.peek(id) ?? null : null;
+    state.loading = false;
+    state.saving = Boolean(id && pendingSaves.has(id));
+    state.error = "";
+    state.readFailed = false;
+    state.message = "";
+    state.hoursDirty = false;
+    state.hoursDraft = deriveHoursFromView(state.view);
+    state.allowWalletDraft = Boolean(state.view?.allowWallet);
   }
-  async function loadMenu(menu, force = false) {
-    if (menu.closed || !menu.id) return;
-    const { id, target } = menu;
-    const generation = ++menu.readGeneration;
-    const isCurrent = () => !menu.closed && menu.target === target && menu.readGeneration === generation;
+  async function loadPinnedList() {
+    if (lifecycle.closed) return;
+    try {
+      const items = await service.list();
+      if (lifecycle.closed) return;
+      const pinned = items.filter((item) => item && item.pinned);
+      if (JSON.stringify(state.pinnedItems) !== JSON.stringify(pinned)) {
+        state.pinnedItems = pinned;
+        emit();
+      }
+    } catch {
+    }
+  }
+  async function load(force = false) {
+    if (lifecycle.closed || !state.id) return;
+    const { id, target } = state;
+    const generation = ++state.readGeneration;
+    const isCurrent = () => !lifecycle.closed && state.target === target && state.readGeneration === generation;
     const request = service.read(id, force);
-    menu.loading = !menu.view;
-    menu.readFailed = false;
-    menu.render?.();
-    updatePills();
+    state.loading = !state.view;
+    state.readFailed = false;
+    emit();
     try {
       const view = await request;
       if (!isCurrent()) return;
-      menu.view = view;
-      menu.loading = false;
-      menu.render?.();
+      state.view = view;
+      if (!state.hoursDirty) state.hoursDraft = deriveHoursFromView(view);
+      if (!state.saving) state.allowWalletDraft = Boolean(view?.allowWallet);
+      state.loading = false;
+      emit();
     } catch (cause) {
       if (!isCurrent()) return;
-      menu.loading = false;
-      menu.readFailed = true;
-      menu.error = `读取会话保活状态失败：${errorText(cause)}`;
-      menu.render?.();
-    } finally {
-      if (!lifecycle.closed) updatePills();
+      state.loading = false;
+      state.readFailed = true;
+      state.error = `读取会话保活状态失败：${errorText(cause)}`;
+      emit();
     }
   }
-  async function applyMode(menu, mode, options) {
-    const targetSessionId = menu.id;
-    const target = menu.target;
-    if (menu.closed || !targetSessionId || pendingSaves.has(targetSessionId)) return;
+  async function applyMode(mode, options, successMessage = "已保存") {
+    const targetSessionId = state.id;
+    const target = state.target;
+    if (lifecycle.closed || !targetSessionId || pendingSaves.has(targetSessionId)) return;
     const opts = typeof options === "number" ? { targetCount: options } : options && typeof options === "object" ? options : {};
     const request = {
       mode,
@@ -2202,154 +2744,179 @@ function createSessionMenu(ctx, lifecycle) {
       durationMinutes: opts.durationMinutes,
       untilAt: opts.untilAt,
       allowWallet: opts.allowWallet,
-      previousLeaseId: menu.view?.leaseId || "",
-      previousUntilAt: menu.view?.untilAt || "",
+      pinned: opts.pinned,
+      previousLeaseId: state.view?.leaseId || "",
+      previousUntilAt: state.view?.untilAt || "",
       confirmed: false
     };
-    const stillOpen = () => current?.token === menu.token && menu.target === target && menu.id === targetSessionId;
+    const isSameTarget = () => !lifecycle.closed && state.target === target && state.id === targetSessionId;
     pendingSaves.set(targetSessionId, request);
-    menu.saving = true;
-    menu.message = "";
-    menu.error = "";
-    menu.readFailed = false;
-    menu.render?.();
+    state.saving = true;
+    state.message = "";
+    state.error = "";
+    state.readFailed = false;
+    emit();
     try {
       const view = await service.setMode(targetSessionId, mode, opts);
       if (lifecycle.closed) return;
-      if (view) updatePills();
-      if (request.confirmed) return;
-      if (!view) throw new Error("核心没有返回已保存的会话状态。");
-      if (mode === "count" && !view.leaseId && view.stoppedReason) {
-        if (stillOpen()) {
-          menu.view = view;
-          menu.saving = false;
-          menu.error = view.stoppedDetail || stopReasonLabel(view.stoppedReason) || "保活租约开启失败";
-          menu.render?.();
-        }
+      if (request.confirmed) {
+        void loadPinnedList();
+        emit();
         return;
       }
-      if (stillOpen()) closeMenu(menu, true);
+      if (!view) throw new Error("核心没有返回已保存的会话状态。");
+      if (isSameTarget()) {
+        state.view = view;
+        state.hoursDirty = false;
+        if (mode === "count" && !view.leaseId && view.stoppedReason) {
+          state.error = friendlyStopAlert(view.stoppedReason, view.stoppedDetail) || view.stoppedDetail || stopReasonLabel(view.stoppedReason) || "保活开启失败";
+        } else {
+          state.error = "";
+          state.message = successMessage;
+        }
+      }
+      void loadPinnedList();
     } catch (cause) {
-      if (!stillOpen() || request.confirmed) return;
-      menu.error = `策略保存结果待确认：${errorText(cause)}`;
-      void loadMenu(menu, true);
+      if (!isSameTarget() || request.confirmed) return;
+      state.error = `保存失败：${errorText(cause)}`;
+      void load(true);
     } finally {
       if (pendingSaves.get(targetSessionId) === request) pendingSaves.delete(targetSessionId);
-      const opened = current;
-      if (opened?.id === targetSessionId && opened.saving && !pendingSaves.has(targetSessionId)) {
-        opened.saving = false;
-        opened.view = service.peek(targetSessionId) ?? opened.view;
-        opened.render?.();
+      if (state.id === targetSessionId && state.saving && !pendingSaves.has(targetSessionId)) {
+        state.saving = false;
+        state.view = service.peek(targetSessionId) ?? state.view;
       }
+      emit();
     }
   }
-  async function compactSession(menu) {
-    const targetSessionId = menu.id;
-    const target = menu.target;
-    if (menu.closed || !targetSessionId || menu.compacting) return;
-    const stillOpen = () => current?.token === menu.token && menu.target === target && menu.id === targetSessionId;
-    menu.compacting = true;
-    menu.error = "";
-    menu.message = "";
-    menu.render?.();
-    try {
-      await service.compact(targetSessionId);
-      if (lifecycle.closed) return;
-      if (stillOpen()) {
-        menu.compacting = false;
-        menu.message = "已提交手动压缩请求，正在后台更新会话状态";
-        menu.render?.();
-        void loadMenu(menu, true);
-      } else {
-        void service.read(targetSessionId, true).then(updatePills, updatePills);
-      }
-    } catch (cause) {
-      if (!stillOpen()) return;
-      menu.compacting = false;
-      menu.error = `手动压缩失败：${errorText(cause)}`;
-      menu.render?.();
-    }
+  function setHours(hours) {
+    const next = clampLeaseHours(hours);
+    if (state.hoursDraft === next && state.hoursDirty) return;
+    state.hoursDraft = next;
+    state.hoursDirty = true;
+    state.error = "";
+    emit();
   }
-  function open(id, anchor, followActive, focusTarget = anchor) {
-    if (lifecycle.closed || !ctx.ui?.mount) return { opened: false, sessionId: "" };
-    if (current?.id === id && current.anchor === anchor) {
-      closeMenu(current, true);
-      return { opened: false, sessionId: "" };
+  function setAllowWallet(allow) {
+    const next = Boolean(allow);
+    if (state.allowWalletDraft === next) return;
+    state.allowWalletDraft = next;
+    emit();
+  }
+  function start() {
+    const hours = clampLeaseHours(state.hoursDraft);
+    const mins = hours * 60;
+    const pinned = Boolean(state.view?.pinned);
+    return applyMode("count", {
+      targetCount: hoursToCount(hours),
+      durationMinutes: mins,
+      allowWallet: Boolean(state.allowWalletDraft),
+      pinned,
+      pinnedDurationMinutes: pinned ? mins : void 0
+    }, pinned ? `已开启常驻保活（本轮 ${hours} 小时）` : `已开启单次保活 ${hours} 小时`);
+  }
+  function extendOneHour() {
+    const base = Math.max(clampLeaseHours(state.hoursDraft), deriveHoursFromView(state.view));
+    const nextHours = Math.min(MAX_LEASE_HOURS, base + 1);
+    state.hoursDraft = nextHours;
+    state.hoursDirty = true;
+    const mins = nextHours * 60;
+    const pinned = Boolean(state.view?.pinned);
+    return applyMode("count", {
+      targetCount: hoursToCount(nextHours),
+      durationMinutes: mins,
+      allowWallet: Boolean(state.allowWalletDraft),
+      pinned,
+      pinnedDurationMinutes: pinned ? mins : void 0
+    }, nextHours >= MAX_LEASE_HOURS ? "已延长至最长上限 8 小时" : `已延长至 ${nextHours} 小时`);
+  }
+  function stop() {
+    const pinned = Boolean(state.view?.pinned);
+    const mins = clampLeaseHours(state.hoursDraft) * 60;
+    return applyMode("off", {
+      pinned,
+      pinnedDurationMinutes: pinned ? mins : void 0
+    }, "已停止当前保活");
+  }
+  function togglePin() {
+    const nextPinned = !Boolean(state.view?.pinned);
+    const hours = clampLeaseHours(state.hoursDraft);
+    const mins = hours * 60;
+    const isRunning = Boolean(state.view?.mode === "count" && state.view?.effectiveEnabled && state.view?.state !== "stopped");
+    if (isRunning) {
+      return applyMode("count", {
+        targetCount: hoursToCount(hours),
+        durationMinutes: mins,
+        allowWallet: Boolean(state.allowWalletDraft),
+        pinned: nextPinned,
+        pinnedDurationMinutes: nextPinned ? mins : void 0
+      }, nextPinned ? "已标记为常驻会话" : "已取消常驻标记");
     }
-    if (current) closeMenu(current, false);
-    const menu = {
-      token: /* @__PURE__ */ Symbol("floating"),
-      anchor,
-      focusTarget,
-      followActive,
-      handle: null,
-      closed: false,
-      resources: createCleanup(),
-      readGeneration: 0,
-      render: null
-    };
-    setTarget(menu, id);
-    current = menu;
-    updatePills();
+    return applyMode("default", {
+      pinned: nextPinned,
+      pinnedDurationMinutes: nextPinned ? mins : void 0
+    }, nextPinned ? "已标记为常驻会话，离开后将自动续保" : "已取消常驻标记");
+  }
+  async function unpinSession(sessionId) {
+    const id = String(sessionId || "").trim();
+    if (lifecycle.closed || !id || state.unpinningId) return;
+    if (id === state.id) {
+      if (state.view?.pinned) await togglePin();
+      return;
+    }
+    state.unpinningId = id;
+    emit();
     try {
-      const handle = ctx.ui.mount("floating", (container) => {
-        if (menu.closed || current?.token !== menu.token) return;
-        const view = mountSessionPopover(ctx, container, menu, {
-          close: (restoreFocus) => closeMenu(menu, restoreFocus),
-          applyMode: (mode, options) => void applyMode(menu, mode, options),
-          compact: () => void compactSession(menu),
-          retry: () => void loadMenu(menu, true)
-        });
-        menu.resources.add(view.dispose);
-        if (!menu.closed) {
-          menu.render = view.render;
-          menu.render();
-          void loadMenu(menu);
-          if (!menu.closed) view.focus();
-        }
-        return () => closeMenu(menu, true, true);
-      });
-      if (!menu.closed) menu.handle = handle;
-      else if (!menu.closedByHost) handle?.dispose?.();
+      await service.setMode(id, "off", { pinned: false });
+      state.pinnedItems = state.pinnedItems.filter((item) => item.sessionId !== id);
+      void loadPinnedList();
     } catch (cause) {
-      closeMenu(menu, true);
-      ctx.log?.("warn", `打开保活设置失败：${errorText(cause)}`);
+      state.error = `取消常驻标记失败：${errorText(cause)}`;
+    } finally {
+      state.unpinningId = "";
+      emit();
     }
-    return { opened: !menu.closed, sessionId: menu.closed ? "" : menu.id };
   }
   function syncActive(force = false) {
     if (lifecycle.closed) return;
     const id = getActiveId();
-    const changed = activeId !== id;
-    activeId = id;
-    if (changed && current?.followActive) {
-      setTarget(current, id);
-      current.render?.();
-      if (current.render) void loadMenu(current);
+    const changed = state.id !== id;
+    if (changed) {
+      setTarget(id);
+      emit();
     }
-    if (id && [...pills].some((button) => button.ownerDocument?.visibilityState !== "hidden")) {
-      const request = service.read(id, force);
-      void request.then(updatePills, updatePills);
+    if (id && (changed || force || !state.view && listeners.size > 0)) {
+      void load(force);
     }
-    updatePills();
+    if (force || changed || listeners.size > 0) {
+      void loadPinnedList();
+    }
   }
-  lifecycle.add(() => {
-    if (current) closeMenu(current, false);
-    service.dispose();
-    pendingSaves.clear();
-  });
-  function handleKeepAliveReset() {
+  function handleReset() {
     if (lifecycle.closed) return;
     service.invalidateAll?.();
     pendingSaves.clear();
-    if (current?.render) void loadMenu(current, true);
+    state.view = null;
+    state.saving = false;
+    state.error = "";
+    state.message = "";
+    state.hoursDirty = false;
+    emit();
     syncActive(true);
-    updatePills();
   }
+  lifecycle.add(() => {
+    listeners.clear();
+    service.dispose();
+    pendingSaves.clear();
+  });
   lifecycle.add(subscribe(ctx, "keepalive", (event) => {
     if (lifecycle.closed) return;
     if (event?.type === "keepalive.reset") {
-      handleKeepAliveReset();
+      handleReset();
+      return;
+    }
+    if (event?.type === "keepalive.changed") {
+      void loadPinnedList();
       return;
     }
     if (event?.type !== "keepalive.session") return;
@@ -2361,127 +2928,119 @@ function createSessionMenu(ctx, lifecycle) {
       request.confirmed = true;
       pendingSaves.delete(id);
     }
-    if (current?.id === id) {
-      current.readGeneration += 1;
-      current.view = view;
-      current.loading = false;
-      if (current.readFailed) current.error = "";
-      current.readFailed = false;
+    if (state.id === id) {
+      state.readGeneration += 1;
+      state.view = view;
+      state.loading = false;
+      if (!state.hoursDirty) state.hoursDraft = deriveHoursFromView(view);
+      if (state.readFailed) state.error = "";
+      state.readFailed = false;
       if (request?.confirmed) {
-        current.saving = false;
-        current.message = "已保存";
+        state.saving = false;
+        state.message = "已保存";
       }
-      current.render?.();
     }
-    updatePills();
+    void loadPinnedList();
+    emit();
   }));
   lifecycle.add(subscribe(ctx, "automation", (event) => {
     if (lifecycle.closed) return;
     if (event?.type === "keepalive.reset") {
-      handleKeepAliveReset();
+      handleReset();
       return;
     }
     if (!isPolicyEvent(event)) return;
-    if (current?.render) void loadMenu(current, true);
-    syncActive(true);
+    if (state.id) void load(true);
+    void loadPinnedList();
   }));
   lifecycle.add(listen(globalThis, "ekd:active-session", () => syncActive()));
-  lifecycle.add(listen(globalThis, "ekd:account-switched", () => handleKeepAliveReset()));
-  function mountToolbar(element) {
-    if (lifecycle.closed) return;
-    const resources = createCleanup();
-    const doc = element.ownerDocument || document;
-    const button = createNode(doc, "button", "ekdp-cg-pill is-muted");
-    button.type = "button";
-    button.setAttribute("aria-haspopup", "dialog");
-    const svgNamespace = "http://www.w3.org/2000/svg";
-    const icon = doc.createElementNS(svgNamespace, "svg");
-    for (const [name, value] of Object.entries({
-      width: 13,
-      height: 13,
-      viewBox: "0 0 24 24",
-      fill: "none",
-      stroke: "currentColor",
-      "stroke-width": 1.8,
-      "stroke-linecap": "round",
-      "stroke-linejoin": "round",
-      "aria-hidden": "true"
-    })) icon.setAttribute(name, String(value));
-    const clock = doc.createElementNS(svgNamespace, "path");
-    clock.setAttribute("d", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-5v5l3 2");
-    icon.append(clock);
-    const dot = createNode(doc, "span", "ekdp-cg-pill-dot");
-    dot.setAttribute("aria-hidden", "true");
-    button.append(icon, dot, createNode(doc, "span", "ekdp-cg-pill-text", "缓存保活"));
-    element.append(button);
-    pills.add(button);
-    const dispose = () => resources.dispose();
-    resources.add(() => {
-      pills.delete(button);
-      if (current?.anchor === button) closeMenu(current, false);
-      button.remove();
-    });
-    resources.add(acquireStyles(element));
-    resources.add(bindTheme(ctx, button));
-    resources.add(listen(button, "click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      open(getActiveId(), button, true);
-    }));
-    resources.add(listen(doc, "visibilitychange", () => {
-      if (doc.visibilityState !== "hidden") syncActive(true);
-    }));
-    syncActive();
-    return dispose;
-  }
+  lifecycle.add(listen(globalThis, "ekd:account-switched", () => handleReset()));
   return {
-    mountToolbar,
-    runCommand(args) {
-      const explicit = typeof args === "string" ? args.trim() : typeof args?.sessionId === "string" ? args.sessionId.trim() : "";
-      const trigger = [...pills].find((button) => {
-        const root = button.getRootNode?.();
-        return button.isConnected && (root?.activeElement === button || button.ownerDocument?.activeElement === button);
-      });
-      const anchor = trigger ?? [...pills].find((button) => button.isConnected);
-      const doc = anchor?.ownerDocument ?? globalThis.document;
-      const focusTarget = trigger ?? doc?.activeElement;
-      return open(explicit || getActiveId(), anchor, !explicit, focusTarget === doc?.body ? anchor : focusTarget);
+    state,
+    getSummary,
+    syncActive,
+    load,
+    loadPinnedList,
+    applyMode,
+    setHours,
+    setAllowWallet,
+    start,
+    extendOneHour,
+    stop,
+    togglePin,
+    unpinSession,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     }
   };
 }
 
 // plugins/cache-guard-src/src/entry/renderer.js
 var COMMAND_SESSION_MENU = "kimicode-plus.cache-guard.sessionMenu";
+var ENTRY_ID = "cache-guard-panel";
+var CLOCK_ICON_PATH = "M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2Zm0 5v5l3 2";
 async function activate(ctx) {
   const lifecycle = createCleanup();
   ctx.onDispose?.(lifecycle.dispose);
   if (lifecycle.closed) return;
-  const session = createSessionMenu(ctx, lifecycle);
-  function mount(render) {
-    return (element) => {
-      if (lifecycle.closed) return;
-      return lifecycle.add(render(element));
-    };
+  const sessionLease = createSessionLeaseController(ctx, lifecycle);
+  const mountedPanels = /* @__PURE__ */ new Set();
+  let panelHandle = null;
+  function openPanel(focusSession = true) {
+    if (lifecycle.closed) return { opened: false, sessionId: "" };
+    panelHandle?.open?.();
+    if (focusSession) {
+      for (const panel of mountedPanels) panel.focusSession?.();
+      sessionLease.syncActive(true);
+    }
+    return { opened: Boolean(panelHandle), sessionId: (ctx.activeSessionId?.() || "").trim() };
   }
   try {
-    lifecycle.add(ctx.ui?.mountSettingsSlot?.("cache", mount((element) => createDashboard(ctx, element))));
-    if (lifecycle.closed) return;
-    lifecycle.add(ctx.ui?.mount?.("composer-toolbar", mount(session.mountToolbar)));
+    if (ctx.rightPanel?.mount) {
+      panelHandle = ctx.rightPanel.mount({
+        title: "缓存保活",
+        render(element) {
+          if (lifecycle.closed) return;
+          const panel = createDashboard(ctx, element, {
+            surface: "right-panel",
+            sessionController: sessionLease
+          });
+          mountedPanels.add(panel);
+          const release = lifecycle.add(() => {
+            mountedPanels.delete(panel);
+            panel.dispose();
+          });
+          return () => release?.();
+        }
+      });
+      lifecycle.add(panelHandle);
+      if (ctx.plugin?.surface === "popout") {
+        panelHandle?.open?.();
+      } else if (ctx.entry?.add) {
+        lifecycle.add(ctx.entry.add({
+          id: ENTRY_ID,
+          title: "缓存保活",
+          icon: CLOCK_ICON_PATH,
+          open: () => openPanel(true)
+        }));
+      }
+    }
     if (lifecycle.closed) return;
     if (ctx.commands?.register) {
       const unregister = () => {
         void Promise.resolve().then(() => ctx.commands.unregister?.(COMMAND_SESSION_MENU)).catch((cause) => {
-          ctx.log?.("warn", `注销会话保活命令失败：${errorText(cause)}`);
+          ctx.log?.("warn", `注销缓存保活面板命令失败：${errorText(cause)}`);
         });
       };
       try {
         await ctx.commands.register(COMMAND_SESSION_MENU, {
-          title: "当前会话缓存保活设置",
-          run: session.runCommand
+          title: "打开缓存保活面板",
+          run: () => openPanel(true)
         });
         lifecycle.add(unregister);
       } catch (cause) {
-        ctx.log?.("warn", `注册会话保活命令失败：${errorText(cause)}`);
+        ctx.log?.("warn", `注册缓存保活面板命令失败：${errorText(cause)}`);
       }
     }
   } catch (cause) {
@@ -2493,7 +3052,9 @@ async function activate(ctx) {
 function renderSettings(ctx, element) {
   const lifecycle = createCleanup();
   ctx.onDispose?.(lifecycle.dispose);
-  if (!lifecycle.closed) lifecycle.add(createDashboard(ctx, element));
+  if (!lifecycle.closed) {
+    lifecycle.add(createDashboard(ctx, element, { surface: "settings" }));
+  }
   return lifecycle.dispose;
 }
 export {
