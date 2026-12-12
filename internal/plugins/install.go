@@ -228,6 +228,9 @@ func (m *Manager) commitLocalInstall(ctx context.Context, pkg stagedPackage, gra
 }
 
 func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackage, grants Grants) (entry, string, error) {
+	if m.safe() {
+		return entry{}, "", apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止安装插件")
+	}
 	manifest := pkg.manifest
 	target := filepath.Join(m.pluginsDir(), manifest.DataDirName())
 	if err := os.MkdirAll(m.pluginsDir(), 0o700); err != nil {
@@ -831,8 +834,13 @@ func (m *Manager) adoptWithDigest(ctx context.Context, id, dir, source, trustedD
 	// A plugin the user enabled goes back to running after a rescan, because that
 	// is what the persisted record says and nothing about the rescan changed it.
 	if desired && item.state != StateFaulted && item.state != StateCorrupt {
-		item.state = StateEnabled
-		item.errText = ""
+		if m.safe() {
+			item.state, item.errText = StateBlocked, "安全模式已阻止插件启动。"
+			item.enabled, item.forced = false, false
+		} else {
+			item.state = StateEnabled
+			item.errText = ""
+		}
 	}
 
 	stored := record{

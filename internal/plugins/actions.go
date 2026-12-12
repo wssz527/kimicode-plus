@@ -99,6 +99,9 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 	if item.state != StateEnabled {
 		return nil, apiError(http.StatusConflict, "PLUGIN_DISABLED", "插件未启用")
 	}
+	if m.safe != nil && m.safe() {
+		return nil, apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止插件运行")
+	}
 	if r != nil && len(params) > 0 {
 		r = r.WithContext(context.WithValue(r.Context(), paramsKey{}, params))
 	}

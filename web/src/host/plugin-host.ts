@@ -105,6 +105,7 @@ export function createFallbackFaultBreaker(): PluginFaultBreaker {
     'SAFE_MODE',
     'PLUGIN_NOT_FOUND',
     'PLUGIN_REVISION_MISMATCH',
+    'PLUGIN_STARTUP_UNAVAILABLE',
   ]);
   const isPassive = (error: any) => passiveRefusals.has(error?.code) || error?.status === 401;
   const meta = (error: any, fallbackCode: string) => ({
@@ -280,6 +281,37 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   let settingsSlotSeq = 0;
   let reconcileChain: Promise<void> = Promise.resolve();
   let settingsMountSeq = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryDelay = 500;
+
+  function retrySync(): void {
+    if (retryTimer !== undefined || state.removed || isStale()) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      void syncPlugins({ waitForActivationMs: 0 }).catch(() => {});
+    }, retryDelay);
+    (retryTimer as { unref?: () => void }).unref?.();
+    retryDelay = Math.min(retryDelay * 2, 15000);
+  }
+
+  async function startupRead<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), activationTimeoutMs);
+    try {
+      return await read(controller.signal);
+    } catch (cause: any) {
+      if (controller.signal.aborted || cause?.retryable || cause?.code === 'NATIVE_RPC'
+        || [0, 408, 429, 502, 503, 504].includes(cause?.status)) {
+        const error: BridgeError = new Error('插件加载时本地连接暂时不可用，正在重试');
+        error.code = 'PLUGIN_STARTUP_UNAVAILABLE';
+        error.cause = cause;
+        throw error;
+      }
+      throw cause;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
 
   const faultBreaker = typeof module.createFaultBreaker === 'function'
     ? module.createFaultBreaker()
@@ -355,6 +387,8 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     const target = resolveFaultTarget(id, explicitIdentity);
     if (!target) return '';
     const message = error?.message || String(error);
+    // A detached window shares the main renderer's token and revision.
+    if (options.surface === 'plugin') fatal = false;
     const params: Record<string, unknown> = { message, code: error?.code || 'RENDERER_ERROR', fatal: Boolean(fatal) };
     if (target.revision !== undefined && target.revision !== '') params.revision = target.revision;
     void corePost('/plugin-runtime/report.error', {
@@ -570,10 +604,14 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       if (typeof definition.title !== 'string' || !definition.title.trim()) throw new Error('插件入口必须有 title');
       const key = pluginId + ':' + definition.id;
       const faultIdentity = capturePluginFaultIdentity(pluginId);
-      state.pluginEntries.set(key, { pluginId, definition, faultIdentity });
+      const entry = { pluginId, definition, faultIdentity };
+      state.pluginEntries.set(key, entry);
       syncNativeEntries();
-      if (options.surface === 'plugin' && pluginId === options.pluginId) queueMicrotask(() => runPluginEntry(pluginId, definition, faultIdentity));
+      if (options.surface === 'plugin' && pluginId === options.pluginId) queueMicrotask(() => {
+        if (state.pluginEntries.get(key) === entry) runPluginEntry(pluginId, definition, faultIdentity);
+      });
       return { dispose: () => {
+        if (state.pluginEntries.get(key) !== entry) return;
         state.pluginEntries.delete(key);
         removeEntry('plugin:' + key);
         syncNativeEntries();
@@ -588,9 +626,11 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       if (typeof definition.title !== 'string' || !definition.title.trim()) throw new Error('侧栏入口必须有 title');
       const key = pluginId + ':' + definition.id;
       const faultIdentity = capturePluginFaultIdentity(pluginId);
-      state.pluginSidebarNav.set(key, { pluginId, definition, faultIdentity });
+      const entry = { pluginId, definition, faultIdentity };
+      state.pluginSidebarNav.set(key, entry);
       syncNativeEntries();
       return { dispose: () => {
+        if (state.pluginSidebarNav.get(key) !== entry) return;
         state.pluginSidebarNav.delete(key);
         removeEntry('sidebar:' + key);
         syncNativeEntries();
@@ -675,7 +715,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     const entry = state.pluginPanels.get(pluginId);
     const body = panelBody();
     const contract = panelContract();
-    if (!entry || !body) return;
+    if (!entry) return;
     emitDismissPopovers({ source: 'right-panel', pluginId });
     if (state.activePluginPanel && state.activePluginPanel !== pluginId) {
       deactivatePluginPanel(state.activePluginPanel, false);
@@ -684,9 +724,11 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     if (contract?.activeTabId?.value) entry.returnTabId = contract.activeTabId.value;
     if (contract?.activeTabId) contract.activeTabId.value = null;
     contract?.showPanel?.();
-    syncPluginPanelTab(entry);
-    if (entry.host.parentElement !== body) body.append(entry.host);
-    body.dataset.ekdpPanel = pluginId;
+    if (body) {
+      syncPluginPanelTab(entry);
+      if (entry.host.parentElement !== body) body.append(entry.host);
+      body.dataset.ekdpPanel = pluginId;
+    }
     state.activePluginPanel = pluginId;
     for (const [id, other] of state.pluginPanels) {
       const active = id === pluginId;
@@ -815,10 +857,11 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         host.remove();
       };
       entry.dispose = dispose;
+      const isCurrent = () => !released && state.pluginPanels.get(pluginId) === entry;
       return {
-        open: () => activatePluginPanel(pluginId),
-        close: () => deactivatePluginPanel(pluginId),
-        get open_() { return state.activePluginPanel === pluginId; },
+        open: () => { if (isCurrent()) activatePluginPanel(pluginId); },
+        close: () => { if (isCurrent()) deactivatePluginPanel(pluginId); },
+        get open_() { return isCurrent() && state.activePluginPanel === pluginId; },
         dispose,
       };
     },
@@ -976,7 +1019,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           + '&capabilities=' + encodeURIComponent(parsed.capabilities);
       }
     }
-    const asset = await coreGet(assetPath);
+    const asset = await startupRead(signal => coreGet(assetPath, { signal }));
     if (state.removed || isStale()) {
       const disabledError: BridgeError = new Error('插件已停用');
       disabledError.code = 'PLUGIN_DISABLED';
@@ -1019,7 +1062,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           + '&capabilities=' + encodeURIComponent(parsed.capabilities);
       }
     }
-    const asset = await coreGet(assetPath);
+    const asset = await startupRead(signal => coreGet(assetPath, { signal }));
     if (state.removed || isStale()) {
       const disabledError: BridgeError = new Error('插件已停用');
       disabledError.code = 'PLUGIN_DISABLED';
@@ -1088,9 +1131,14 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       coreFeatures?: string[];
     } | null = null;
     try {
-      list = await coreGet('/plugins');
+      list = await startupRead(signal => coreGet('/plugins', { signal }));
+      if (!Array.isArray(list?.items)) {
+        retrySync();
+        return;
+      }
     } catch (error: any) {
       console.warn('plugin list unavailable', error?.message || error);
+      if (error?.code === 'PLUGIN_STARTUP_UNAVAILABLE') retrySync();
       return;
     }
     if (state.removed || isStale()) return;
@@ -1397,7 +1445,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           if (cached) return cached;
           const tokenResponse = plugin.token
             ? { token: plugin.token }
-            : await corePost('/plugins/' + encodeURIComponent(plugin.id) + '/token');
+            : await startupRead(signal => corePost('/plugins/' + encodeURIComponent(plugin.id) + '/token', {}, { signal }));
           if (!isLazyRevCurrent()) {
             const err: BridgeError = new Error('插件版本已变更，请重新同步');
             err.code = 'PLUGIN_REVISION_MISMATCH';
@@ -1480,7 +1528,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         try {
           const tokenPromise = plugin.token
             ? Promise.resolve({ token: plugin.token })
-            : Promise.resolve(corePost('/plugins/' + encodeURIComponent(plugin.id) + '/token'));
+            : startupRead(signal => corePost('/plugins/' + encodeURIComponent(plugin.id) + '/token', {}, { signal }));
           tokenPromise.catch(() => {});
           const token = (await Promise.race([tokenPromise, cancelPromise]))?.token;
           if (activatingEntry.cancelled || pluginActivating.get(plugin.id) !== activatingEntry) {
@@ -1578,11 +1626,15 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           const cancelled = activatingEntry.cancelled || error?.code === 'PLUGIN_DISABLED' || revisionMismatch;
           if (!cancelled) {
             (state.pluginActivationErrors ||= new Map()).set(plugin.id, { revision, error });
-            noteActivationFault(plugin.id, error, {
-              token: activatingEntry.token || '',
-              revision: coreRev,
-              localRevision: revision,
-            });
+            if (error?.code === 'PLUGIN_STARTUP_UNAVAILABLE') {
+              retrySync();
+            } else {
+              noteActivationFault(plugin.id, error, {
+                token: activatingEntry.token || '',
+                revision: coreRev,
+                localRevision: revision,
+              });
+            }
             if (error?.code === 'PLUGIN_ACTIVATION_TIMEOUT') {
               activatingEntry.cancel();
             }
@@ -1623,7 +1675,9 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     if ((removedOrChanged || (typeof listChanged === 'boolean' && listChanged)) && typeof notifyPluginBridgeListeners === 'function') {
       notifyPluginBridgeListeners();
     }
-    const pendingActivations = Promise.all(activationTasks);
+    const pendingActivations = Promise.all(activationTasks).then(() => {
+      if (enabled.every(plugin => state.pluginReleases.has(plugin.id))) retryDelay = 500;
+    });
     if (state.deferPluginActivations) return { pendingActivations };
     await pendingActivations;
     return undefined;
@@ -1957,6 +2011,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   state.mountPluginSettings = mountPluginSettings;
 
   function dispose(): void {
+    clearTimeout(retryTimer);
     for (const activating of [...state.pluginActivating.values()]) activating.cancel();
     state.pluginActivating.clear();
     for (const release of [...state.pluginReleases.values()]) release();

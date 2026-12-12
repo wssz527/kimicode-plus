@@ -129,6 +129,10 @@ func (e *SchedulerExecutor) GetSessionTurns(ctx context.Context, id string, page
 }
 
 func (e *SchedulerExecutor) CreateSession(ctx context.Context, cwd, title, model, effort, permissionMode string) (scheduler.SessionInfo, error) {
+	if !e.service.switchMu.TryRLock() {
+		return scheduler.SessionInfo{}, &NativeError{Code: "ACCOUNT_SWITCH_BUSY", Status: http.StatusConflict, Message: "账号操作进行中，已取消定时任务创建会话"}
+	}
+	defer e.service.switchMu.RUnlock()
 	body := map[string]any{"metadata": map[string]any{"cwd": cwd}}
 	if title != "" {
 		body["title"] = title
@@ -163,6 +167,10 @@ func (e *SchedulerExecutor) CreateSession(ctx context.Context, cwd, title, model
 }
 
 func (e *SchedulerExecutor) SendPrompt(ctx context.Context, sessionID, text, model, effort, permissionMode string) (scheduler.SendPromptReceipt, error) {
+	if !e.service.switchMu.TryRLock() {
+		return scheduler.SendPromptReceipt{}, &NativeError{Code: "ACCOUNT_SWITCH_BUSY", Status: http.StatusConflict, Message: "账号操作进行中，已取消定时任务发送"}
+	}
+	defer e.service.switchMu.RUnlock()
 	input := map[string]any{
 		"id":   sessionID,
 		"text": text,

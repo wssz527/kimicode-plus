@@ -842,3 +842,71 @@ func TestLogActionUsesLogKindForInfoAndWarnAndErrorKindForError(t *testing.T) {
 		t.Fatalf("error log kind = %q, want %q (all=%#v)", got["error: 请求上游失败"], ActivityError, got)
 	}
 }
+
+type safeModeDuringEnable struct{ enter func() }
+
+func (g safeModeDuringEnable) CheckEnable(context.Context, string) (string, string) {
+	g.enter()
+	return "", ""
+}
+
+func TestSafeModeBetweenEnableChecksAndPublication(t *testing.T) {
+	safe := false
+	m, root := testManager(t, func() bool { return safe })
+	ctx := context.Background()
+	source := writePluginDir(t, filepath.Join(root, "source"), testManifest, nil)
+	if _, err := m.Install(ctx, InstallRequest{Root: source, PackageDigest: previewDigest(t, m, source), Capabilities: confirmAll(t, source)}); err != nil {
+		t.Fatal(err)
+	}
+	m.UseEnableGate(safeModeDuringEnable{func() { safe = true; m.EnforceSafeMode() }})
+	if _, err := m.Enable(ctx, "test.sample"); err == nil {
+		t.Error("activation crossed safe-mode boundary")
+	}
+	if p := m.Get2("test.sample"); p.Enabled || p.Desired || p.State != StateBlocked {
+		t.Errorf("state=%s enabled=%v desired=%v", p.State, p.Enabled, p.Desired)
+	}
+	if _, err := m.Token("test.sample"); err == nil {
+		t.Fatal("safe mode issued a token")
+	}
+}
+
+func TestSafeModeAtStartupBlocksRestoredRuntime(t *testing.T) {
+	m, root := testManager(t, func() bool { return false })
+	ctx := context.Background()
+	source := writePluginDir(t, filepath.Join(root, "source"), testManifest, nil)
+	if _, err := m.Install(ctx, InstallRequest{Root: source, PackageDigest: previewDigest(t, m, source), Capabilities: confirmAll(t, source)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Enable(ctx, "test.sample"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := New(m.db, func() bool { return true }, WithDataDir(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if _, err := restored.Token("test.sample"); err == nil {
+		t.Error("safe startup issued a live token")
+	}
+	if _, ok := restored.GrantsFor("test.sample"); ok {
+		t.Error("safe startup exposed grants")
+	}
+}
+
+func TestSafeModeRefusesStagedInstallCommits(t *testing.T) {
+	m, _ := testManager(t, func() bool { return true })
+	ctx := context.Background()
+	pkg := stagedPackage{manifest: Manifest{ID: "test.sample"}}
+	_, _, local := m.commitLocalInstall(ctx, pkg, Grants{})
+	_, install := m.commitOfficialInstall(ctx, pkg, Grants{}, nil)
+	_, update := m.commitOfficialUpdate(ctx, pkg, nil, false)
+	for _, err := range []error{local, install, update} {
+		var pe *Error
+		if !asError(err, &pe) || pe.Code != "SAFE_MODE" {
+			t.Errorf("commit admitted: %v", err)
+		}
+	}
+}

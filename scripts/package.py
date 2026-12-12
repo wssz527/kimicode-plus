@@ -10,11 +10,14 @@ from pathlib import Path
 import re
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ('darwin-arm64', 'darwin-amd64', 'windows-amd64')
+MAX_ARCHIVE_BYTES = 128 << 20
+MAX_MANIFEST_BYTES = 2 << 20
 VERSION_PATTERN = re.compile(
     r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
     r'(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?'
@@ -82,11 +85,16 @@ def load_build_manifest(dist, version):
         name, digest = entry.get('name'), entry.get('sha256')
         if not isinstance(name, str) or not isinstance(digest, str):
             raise SystemExit(f'{manifest_path.name} has a binary entry without name/sha256')
-        digests[name] = digest
+        if name in digests:
+            raise SystemExit(f'{manifest_path.name} records {name} more than once')
+        target = entry.get('target')
+        if target not in TARGETS or binary_name(target) != name:
+            raise SystemExit(f'{name} has an invalid target in {manifest_path.name}')
+        digests[name] = (digest, entry.get('bytes'))
+    verified = {}
     for target in TARGETS:
         name = binary_name(target)
-        expected = digests.get(name)
-        if expected is None:
+        if name not in digests:
             raise SystemExit(
                 f'{manifest_path.name} does not record {name}. '
                 f'Rebuild: VERSION={version} sh scripts/crossbuild.sh'
@@ -94,13 +102,17 @@ def load_build_manifest(dist, version):
         path = dist / name
         if not path.is_file():
             raise SystemExit(f'Missing cross build: {name}')
-        actual = hashlib.sha256(path.read_bytes()).hexdigest()
-        if actual != expected:
+        if path.stat().st_size > MAX_ARCHIVE_BYTES:
+            raise SystemExit(f'{name} exceeds the installer size limit')
+        data = path.read_bytes()
+        expected, size = digests[name]
+        if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
             raise SystemExit(
                 f'{name} does not match {manifest_path.name} (built binary changed after the manifest was written). '
                 f'Rebuild: VERSION={version} sh scripts/crossbuild.sh'
             )
-    return manifest
+        verified[name] = data
+    return verified
 
 
 def run_instructions(version, target, name):
@@ -163,36 +175,46 @@ def main():
     # Every binary must be the one this version's cross build produced. Doing
     # this before the first archive is written means a mismatch leaves no
     # half-published release directory behind.
-    load_build_manifest(dist, version)
-    binaries = [dist / binary_name(target) for target in TARGETS]
-    for binary in binaries:
-        if not binary.is_file():
-            raise SystemExit(f'Missing cross build: {binary.name}')
+    verified = load_build_manifest(dist, version)
 
     signing_key = os.environ.get('RELEASE_SIGNING_PRIVATE_KEY', '').strip()
     if os.environ.get('RELEASE_REQUIRE_SIGNING') == '1' and not signing_key:
         raise SystemExit('RELEASE_SIGNING_PRIVATE_KEY is required to sign the core release manifest')
 
-    release = dist / 'release'
-    release.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dist, prefix='.package-') as folder:
+        staged = Path(folder)
+        manifest_json = build_release(staged, version, verified, notice_data, license_data, signing_key)
+        release = dist / 'release'
+        release.mkdir(exist_ok=True)
+        for path in sorted(staged.iterdir(), key=lambda path: (path.name == 'manifest.json', path.name == 'SHA256SUMS')):
+            path.replace(release / path.name)
+        print(manifest_json)
+
+
+def build_release(release, version, verified, notice_data, license_data, signing_key):
     published_at = os.environ.get('RELEASE_PUBLISHED_AT', '').strip()
     release_notes = os.environ.get('RELEASE_NOTES', '').strip()
     manifest = []
-    for target, binary in zip(TARGETS, binaries):
+    for target in TARGETS:
+        name = binary_name(target)
         extension = 'zip' if target.startswith('windows') else 'tar.gz'
         archive = release / f'enhanced-kimi-{version}-{target}.{extension}'
-        binary_data = binary.read_bytes()
+        binary_data = verified.pop(name)
         entries = [
-            (binary.name, binary_data, 0o755),
+            (name, binary_data, 0o755),
             ('LICENSE', license_data, 0o644),
             ('THIRD_PARTY_NOTICES.txt', notice_data, 0o644),
-            ('RUN.txt', run_instructions(version, target, binary.name), 0o644),
+            ('RUN.txt', run_instructions(version, target, name), 0o644),
         ]
+        if any(len(data) > MAX_ARCHIVE_BYTES for _, data, _ in entries):
+            raise SystemExit(f'{archive.name} contains an entry above the installer size limit')
         write_archive(archive, entries)
+        if archive.stat().st_size >= MAX_ARCHIVE_BYTES:
+            raise SystemExit(f'{archive.name} exceeds the installer size limit')
         entry = {
             'version': version,
             'target': target,
-            'binaryName': binary.name,
+            'binaryName': name,
             'archive': archive.name,
             'binaryBytes': len(binary_data),
             'packageBytes': archive.stat().st_size,
@@ -215,9 +237,12 @@ def main():
         except (OSError, subprocess.CalledProcessError) as error:
             raise SystemExit(f'Could not sign the release manifest: {error}') from error
         manifest_json = signed.stdout.decode('utf-8')
-    (release / 'manifest.json').write_text(manifest_json + '\n', encoding='utf-8')
+    manifest_bytes = (manifest_json + '\n').encode('utf-8')
+    if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+        raise SystemExit('manifest.json exceeds the updater size limit')
+    (release / 'manifest.json').write_bytes(manifest_bytes)
     (release / 'SHA256SUMS').write_text(''.join(f'{entry["sha256"]}  {entry["archive"]}\n' for entry in manifest), encoding='utf-8')
-    print(manifest_json)
+    return manifest_json
 
 
 if __name__ == '__main__':

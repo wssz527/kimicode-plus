@@ -139,7 +139,7 @@ export interface NativeHooks {
   localFilePath?: (file: File) => string;
 }
 export interface NativeTransport {
-  request: <T = unknown>(action: string, payload?: Record<string, unknown>) => Promise<T>;
+  request: <T = unknown>(action: string, payload?: Record<string, unknown>, options?: { signal?: AbortSignal }) => Promise<T>;
 }
 export interface NativeHost {
   onActiveSession?: NativeHooks["onActiveSession"];
@@ -218,6 +218,15 @@ export function createEventChannel(transport: NativeTransport, retryMs = 1500): 
   let scheduled = false;
   let activeGen = 0;
   let inFlightScopes: ReadonlySet<string> | null = null;
+  let pollController: AbortController | undefined;
+  function cancelPoll() {
+    activeGen += 1;
+    polling = false;
+    inFlightScopes = null;
+    pollController?.abort();
+    pollController = undefined;
+    wake?.();
+  }
   let disposed = false;
   let wake: (() => void) | null = null;
   let wakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -251,11 +260,12 @@ export function createEventChannel(transport: NativeTransport, retryMs = 1500): 
         const initial = !primed && cursor < 0;
         const started = Date.now();
         try {
+          pollController = new AbortController();
           const page = await transport.request<EventPage>("events.poll", {
             after: cursor,
             scopes,
             waitMs: initial ? 0 : 8000,
-          });
+          }, { signal: pollController.signal });
           if (disposed || gen !== activeGen) return;
           failures = 0;
           primed = true;
@@ -314,8 +324,7 @@ export function createEventChannel(transport: NativeTransport, retryMs = 1500): 
         return;
       }
       if (inFlightScopes && scopes.some(scope => !inFlightScopes!.has(scope))) {
-        wake?.();
-        wake = null;
+        cancelPoll();
         void poll(++activeGen);
       }
     });
@@ -334,20 +343,14 @@ export function createEventChannel(transport: NativeTransport, retryMs = 1500): 
         const current = listeners.get(scope);
         current?.delete(listener);
         if (current?.size === 0) listeners.delete(scope);
+        if (polling && !nextScopes().length) cancelPoll();
       };
     },
     close() {
       if (disposed) return;
       disposed = true;
-      activeGen += 1;
-      inFlightScopes = null;
+      cancelPoll();
       listeners.clear();
-      if (wakeTimer !== null) {
-        clearTimeout(wakeTimer);
-        wakeTimer = null;
-      }
-      wake?.();
-      wake = null;
     },
   };
 }

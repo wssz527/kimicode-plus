@@ -2532,7 +2532,8 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     syncProviderEnhanceBridge(state, options.surface || 'host', options.pluginId);
     syncUpdatePill();
     if (!gates.rightPanel) {
-      if (state.activePluginPanel) pluginHooks.deactivatePluginPanel(state.activePluginPanel, false);
+      // The native shell can disappear for a frame during a route change.
+      // Keep the selection until a user action or a native tab supersedes it.
       for (const entry of state.pluginPanels.values()) {
         if (entry.wrapper.isConnected) entry.wrapper.remove();
       }

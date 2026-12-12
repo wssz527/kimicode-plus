@@ -215,3 +215,24 @@ func TestSchedulerSendPromptReceiptAndTurnUserMessageIDs(t *testing.T) {
 		t.Fatalf("expected t2 to carry um_2, got %v", turns[1].UserMessageIDs)
 	}
 }
+
+func TestSchedulerCannotCreateOrSubmitDuringAccountSwitch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected call during account switch: %s", r.URL.Path)
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer server.Close()
+	kap := NewKAPClient(t.TempDir())
+	kap.base = server.URL
+	kap.token = "test-token"
+	service := &NativeService{kap: kap}
+	executor := &SchedulerExecutor{service: service}
+	service.switchMu.Lock()
+	defer service.switchMu.Unlock()
+	if _, err := executor.CreateSession(context.Background(), t.TempDir(), "scheduled", "", "", "manual"); err == nil {
+		t.Error("created during switch")
+	}
+	if _, err := executor.SendPrompt(context.Background(), "s1", "test", "", "", "manual"); err == nil {
+		t.Error("submitted during switch")
+	}
+}

@@ -600,7 +600,7 @@ interface ActivationInstance {
   pendingInitialMounts: Set<symbol>;
   readyPending: boolean;
   readyReported: boolean;
-  readyInFlight: boolean;
+  readyController?: AbortController;
   readyAttempts: number;
   readyRetryTimer: ReturnType<typeof setTimeout> | null;
   disposed: boolean;
@@ -697,7 +697,16 @@ export function createPluginRuntime(options: RuntimeOptions) {
   const resolveDoc = (): Document | null => options.document ?? (typeof document !== "undefined" ? document : null);
   const reads = createSharedReads();
   const pump = createEventPump<FaultOrigin>(
-    (id, error, code, message, origin) => reportFailure(id, error, code, message, { origin }),
+    (id, error, code, message, origin) => {
+      if (code === "PLUGIN_EVENT_POLL_FAILED") {
+        if (!isOriginCurrent(id, origin)) return;
+        const diagnostic = tagErrorWithCode(error, code, message);
+        if (options.onError) options.onError(id, diagnostic);
+        else console.warn(`[plugin:${id}] ${code}`, message, diagnostic);
+        return;
+      }
+      reportFailure(id, error, code, message, { origin });
+    },
     reads.invalidate,
     reads.clear,
   );
@@ -1000,7 +1009,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
     if (
       !instance.readyPending
       || instance.readyReported
-      || instance.readyInFlight
+      || instance.readyController
       || instance.pendingInitialMounts.size > 0
       || !isInstanceLive(instance)
     ) {
@@ -1028,26 +1037,28 @@ export function createPluginRuntime(options: RuntimeOptions) {
       return Promise.resolve();
     }
     clearReadyRetryTimer(instance);
-    instance.readyInFlight = true;
+    const controller = new AbortController();
+    instance.readyController = controller;
     const expectedRevision = readyRevision;
     const expectedGeneration = instance.generation;
     const isStillCurrent = () =>
       isInstanceLive(instance)
       && instance.generation === expectedGeneration
       && instance.revision === expectedRevision;
-    let requestPromise: Promise<unknown>;
-    try {
-      requestPromise = Promise.resolve(
-        options.request("/plugin-runtime/report.ready", {
-          token: instance.token,
-          params: { revision: expectedRevision, surface: readySurface },
-        }),
-      );
-    } catch (error) {
-      requestPromise = Promise.reject(error);
-    }
+    const { signal } = controller;
+    const timeout = setTimeout(() => controller.abort(), activationTimeoutMs);
+    (timeout as unknown as { unref?: () => void }).unref?.();
+    const requestPromise = new Promise<unknown>((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      options.request("/plugin-runtime/report.ready", {
+        token: instance.token,
+        params: { revision: expectedRevision, surface: readySurface },
+      }, { signal }).then(resolve, reject);
+    }).finally(() => {
+      clearTimeout(timeout);
+      instance.readyController = undefined;
+    });
     const retryOrRollback = (error: unknown) => {
-      instance.readyInFlight = false;
       if (!isStillCurrent() || instance.readyReported || !instance.readyPending) return;
       const retryIndex = instance.readyAttempts;
       if (retryIndex >= readyRetryDelaysMs.length) {
@@ -1094,7 +1105,6 @@ export function createPluginRuntime(options: RuntimeOptions) {
         retryOrRollback(new Error(payload?.stale === true ? "插件激活 revision 已失效" : "核心未返回插件激活确认"));
         return;
       }
-      instance.readyInFlight = false;
       if (!isStillCurrent()) return;
       instance.readyPending = false;
       instance.readyReported = true;
@@ -1147,13 +1157,14 @@ export function createPluginRuntime(options: RuntimeOptions) {
       ? faultBreaker.recordActivationFailure(id, tagged)
       : faultBreaker.record(id, tagged);
     if (!decision.ignored) {
+      const fatal = decision.fatal && options.surface !== "popout";
       if (options.onFault) {
-        options.onFault(id, tagged, decision, { token, revision });
+        options.onFault(id, tagged, { ...decision, fatal }, { token, revision });
       } else if (token && revision !== undefined) {
         const params: Record<string, unknown> = {
           code: decision.code,
           message: decision.message,
-          fatal: decision.fatal,
+          fatal,
           revision,
         };
         void Promise.resolve(
@@ -1644,8 +1655,14 @@ export function createPluginRuntime(options: RuntimeOptions) {
     function createCommandsApi(pluginId: string, call: typeof bridge) {
       return {
         async register(name: string, input?: { title?: string; run?: (args: unknown) => unknown }): Promise<CommandInfo> {
+          const assertLive = () => {
+            if (!isInstanceLive(instance)) throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
+          };
+          assertLive();
           const registered = await call.call<CommandInfo>("commands.register", { name, title: input?.title });
+          assertLive();
           await options.commandHost?.register(pluginId, registered.name, token);
+          assertLive();
           const key = `${pluginId}:${registered.name}`;
           const localEntry = { ownerId: pluginId, command: registered.name, title: registered.title ?? input?.title };
           localCommands.set(key, localEntry);
@@ -1665,9 +1682,14 @@ export function createPluginRuntime(options: RuntimeOptions) {
           return registered;
         },
         async unregister(name: string): Promise<boolean> {
-          const result = await call.call<{ removed: boolean }>("commands.unregister", { name });
           const canonicalName = name.trim();
           const key = `${pluginId}:${canonicalName}`;
+          const registration = localCommands.get(key);
+          const replaced = () => currentGeneration.has(pluginId) && currentGeneration.get(pluginId) !== instance.generation;
+          if (replaced()) return false;
+          const result = await call.call<{ removed: boolean }>("commands.unregister", { name });
+          const current = localCommands.get(key);
+          if (replaced() || (current && current !== registration)) return Boolean(result?.removed);
           handlers.delete(key);
           localCommands.delete(key);
           await options.commandHost?.unregister(pluginId, canonicalName, token);
@@ -1929,6 +1951,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       section: SettingsSlotSection,
       render: (element: HTMLElement) => Cleanup | void,
     ): Disposable {
+      if (!isInstanceLive(instance)) return { dispose() {} };
       if (!slots.includes("settings-slot")) {
         throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件没有挂载 settings-slot 的能力");
       }
@@ -2123,6 +2146,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       activeSessionId: () => options.activeSession?.() || "",
       events: {
         on(name, listener) {
+          if (!isInstanceLive(instance)) return { dispose() {} };
           // The same scope-to-capability table the core applies decides this
           // locally, so a planner-only plugin can subscribe to its own thread
           // stream without holding sessions:read, and a plugin with neither still
@@ -2135,6 +2159,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       },
       ui: {
         mount(slot: SlotName, render: (element: HTMLElement) => Cleanup | void, mountOptions?: SettingsSlotMountOptions) {
+          if (!isInstanceLive(instance)) return { dispose() {} };
           if (slot === "settings-slot") {
             return mountSettingsSlotInternal(mountOptions?.section ?? "general", render);
           }
@@ -2406,6 +2431,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       entry: granted.includes("ui:entry") && options.entryHost
         ? {
           add(definition) {
+            if (!isInstanceLive(instance)) return { dispose() {} };
             const key = `${id}:${definition.id}`;
             registeredEntries.set(key, definition);
             const handle = options.entryHost!.register(id, definition);
@@ -2421,6 +2447,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       sidebarNav: granted.includes("ui:sidebar-nav") && options.sidebarNavHost
         ? {
           add(definition) {
+            if (!isInstanceLive(instance)) return { dispose() {} };
             const key = `${id}:${definition.id}`;
             registeredSidebarNavs.set(key, definition);
             const handle = options.sidebarNavHost!.register(id, definition);
@@ -2436,6 +2463,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       mainArea: granted.includes("ui:main-area") && options.mainAreaHost
         ? {
           mount(definition) {
+            if (!isInstanceLive(instance)) return { dispose() {}, setWidth() {}, width: () => 0 };
             let handleRef: Disposable | null = null;
             let activeMountRelease: (() => void) | null = null;
             const wrapped = {
@@ -2481,6 +2509,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       rightPanel: granted.includes("ui:right-panel") && options.rightPanelHost
         ? {
           mount(definition) {
+            if (!isInstanceLive(instance)) return { dispose() {}, open() {}, close() {}, open_: false };
             let handleRef: Disposable | null = null;
             let activeMountRelease: (() => void) | null = null;
             const wrapped = {
@@ -2719,7 +2748,6 @@ export function createPluginRuntime(options: RuntimeOptions) {
       pendingInitialMounts: new Set(),
       readyPending: false,
       readyReported: false,
-      readyInFlight: false,
       readyAttempts: 0,
       readyRetryTimer: null,
       disposed: false,
@@ -2727,7 +2755,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
     scope.add(() => {
       instance.disposed = true;
       instance.readyPending = false;
-      instance.readyInFlight = false;
+      instance.readyController?.abort();
       clearReadyRetryTimer(instance);
       instance.pendingInitialMounts.clear();
     });

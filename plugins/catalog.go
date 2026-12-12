@@ -145,7 +145,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.cockpit",
 		Name:           "任务总览",
-		Version:        "1.0.8",
+		Version:        "1.0.9",
 		APIVersion:     2,
 		Description:    "一处查看正在跑、等你确认和需要排查的对话，也可以用悬浮小窗看进展。",
 		MinCoreVersion: "0.2.15",
@@ -256,7 +256,7 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:             "kimicode-plus.tweaks",
 		Name:           "外观与皮肤",
-		Version:        "2.0.4",
+		Version:        "2.0.5",
 		APIVersion:     2,
 		Description:    "一键切换内置轻量配色模板与高度自定义主题款式，支持一图自动取色生皮、壁纸毛玻璃、字体与宽屏微调、受检自定义 CSS 及皮肤包导入导出，停用立即还原官方原样。",
 		MinCoreVersion: "0.2.23",
@@ -484,12 +484,17 @@ var v0226UpdateHistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.cache-guard": {"1.0.5", "dd4d0dca7aeee97bd45f78f2de640bf24185aaa9a40bc61a7251c57e44f07ee2"},
 }
 
+var v0227UpdateHistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.cockpit": {"1.0.8", "809cd5a8c2fa82bf5cf25536261531ea85dcfa60ead5ca94810f26880f85f224"},
+	"kimicode-plus.tweaks":  {"2.0.4", "e5a9c2d39566c6852ff2f934671b2d3159aa9128fd0734b52c7adab4d3b3c74c"},
+}
+
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.accounts":     "b56877a9a1aa9ca634d84cbdc1b41df4b3d7e8ac7ad3cab9b4211b8b795e4736",
 	"kimicode-plus.agent-config": "177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266",
 	"kimicode-plus.cache-guard":  "0679ea6ce2f1b1fc65c8d6229ffdbdd20b13ebcede6ad08700388c855ba54a54",
-	"kimicode-plus.cockpit":      "809cd5a8c2fa82bf5cf25536261531ea85dcfa60ead5ca94810f26880f85f224",
+	"kimicode-plus.cockpit":      "1af6b1081b37af1acb76c965b74b8cfb56f37beccd1504a0553371b69ed9ee3b",
 	"kimicode-plus.diagnostics":  "875f27a0295f075439770fc3f935670228e129bf681795fbb70e766adcb2a7ae",
 	"kimicode-plus.guard":        "0ade379062ff96146cc3f9273251794ad384ba2e105a0e6110858d090a89abc4",
 	"kimicode-plus.kct":          "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611",
@@ -504,11 +509,8 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.relay":        "f219b1f1943fe029b5e8bb83ff477ecb539a64b88738b875684585ba5e0dbfbc",
 	"kimicode-plus.scheduler":    "8864757ccf134e5994fa857b12086564faef8a047825ffbcb2c09a2481c19fcc",
 	"kimicode-plus.snippets":     "2fd283600912efbdd2c1707a0efdb12614638d6762e77822ea900f4c445a20a0",
-	// Tweaks 2.0.3 = M8 R5 终稿发行字节（37adc69，合入 main acc3084 时 rebase 为
-	// f3e41d1，minCoreVersion 0.2.23）；31e0653 的 ac21ac18…、17e022f 的
-	// e19b90e3… 与 43ff3c5 的 140c4db0… 均为返工前过渡字节，不随发布。
-	"kimicode-plus.tweaks":   "e5a9c2d39566c6852ff2f934671b2d3159aa9128fd0734b52c7adab4d3b3c74c",
-	"kimicode-plus.worktree": "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
+	"kimicode-plus.tweaks":       "ad84e18d3c16ab0c7965c39e75fef44b23414ed1358a2eb323ff7f44feb0886b",
+	"kimicode-plus.worktree":     "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af",
 }
 
 // OfficialDigestSets returns the build-time allowlist of official plugin
@@ -552,6 +554,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0226UpdateHistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		if previous, ok := v0227UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0216UpdateHistoricDigests[id]; ok {

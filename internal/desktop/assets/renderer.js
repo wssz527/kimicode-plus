@@ -2825,7 +2825,8 @@ function createSlotEngine(deps) {
     syncProviderEnhanceBridge(state, options.surface || 'host', options.pluginId);
     syncUpdatePill();
     if (!gates.rightPanel) {
-      if (state.activePluginPanel) pluginHooks.deactivatePluginPanel(state.activePluginPanel, false);
+      // The native shell can disappear for a frame during a route change.
+      // Keep the selection until a user action or a native tab supersedes it.
       for (const entry of state.pluginPanels.values()) {
         if (entry.wrapper.isConnected) entry.wrapper.remove();
       }
@@ -3306,6 +3307,7 @@ function createFallbackFaultBreaker() {
     'SAFE_MODE',
     'PLUGIN_NOT_FOUND',
     'PLUGIN_REVISION_MISMATCH',
+    'PLUGIN_STARTUP_UNAVAILABLE',
   ]);
   const isPassive = (error) => passiveRefusals.has(error?.code) || error?.status === 401;
   const meta = (error, fallbackCode) => ({
@@ -3450,6 +3452,37 @@ function createPluginHost(deps) {
   let settingsSlotSeq = 0;
   let reconcileChain = Promise.resolve();
   let settingsMountSeq = 0;
+  let retryTimer;
+  let retryDelay = 500;
+
+  function retrySync() {
+    if (retryTimer !== undefined || state.removed || isStale()) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      void syncPlugins({ waitForActivationMs: 0 }).catch(() => {});
+    }, retryDelay);
+    (retryTimer).unref?.();
+    retryDelay = Math.min(retryDelay * 2, 15000);
+  }
+
+  async function startupRead(read) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), activationTimeoutMs);
+    try {
+      return await read(controller.signal);
+    } catch (cause) {
+      if (controller.signal.aborted || cause?.retryable || cause?.code === 'NATIVE_RPC'
+        || [0, 408, 429, 502, 503, 504].includes(cause?.status)) {
+        const error = new Error('插件加载时本地连接暂时不可用，正在重试');
+        error.code = 'PLUGIN_STARTUP_UNAVAILABLE';
+        error.cause = cause;
+        throw error;
+      }
+      throw cause;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
 
   const faultBreaker = typeof module.createFaultBreaker === 'function'
     ? module.createFaultBreaker()
@@ -3515,6 +3548,8 @@ function createPluginHost(deps) {
     const target = resolveFaultTarget(id, explicitIdentity);
     if (!target) return '';
     const message = error?.message || String(error);
+    // A detached window shares the main renderer's token and revision.
+    if (options.surface === 'plugin') fatal = false;
     const params = { message, code: error?.code || 'RENDERER_ERROR', fatal: Boolean(fatal) };
     if (target.revision !== undefined && target.revision !== '') params.revision = target.revision;
     void corePost('/plugin-runtime/report.error', {
@@ -3835,7 +3870,7 @@ function createPluginHost(deps) {
     const entry = state.pluginPanels.get(pluginId);
     const body = panelBody();
     const contract = panelContract();
-    if (!entry || !body) return;
+    if (!entry) return;
     emitDismissPopovers({ source: 'right-panel', pluginId });
     if (state.activePluginPanel && state.activePluginPanel !== pluginId) {
       deactivatePluginPanel(state.activePluginPanel, false);
@@ -3844,9 +3879,11 @@ function createPluginHost(deps) {
     if (contract?.activeTabId?.value) entry.returnTabId = contract.activeTabId.value;
     if (contract?.activeTabId) contract.activeTabId.value = null;
     contract?.showPanel?.();
-    syncPluginPanelTab(entry);
-    if (entry.host.parentElement !== body) body.append(entry.host);
-    body.dataset.ekdpPanel = pluginId;
+    if (body) {
+      syncPluginPanelTab(entry);
+      if (entry.host.parentElement !== body) body.append(entry.host);
+      body.dataset.ekdpPanel = pluginId;
+    }
     state.activePluginPanel = pluginId;
     for (const [id, other] of state.pluginPanels) {
       const active = id === pluginId;
@@ -4136,7 +4173,7 @@ function createPluginHost(deps) {
           + '&capabilities=' + encodeURIComponent(parsed.capabilities);
       }
     }
-    const asset = await coreGet(assetPath);
+    const asset = await startupRead(signal => coreGet(assetPath, { signal }));
     if (state.removed || isStale()) {
       const disabledError = new Error('插件已停用');
       disabledError.code = 'PLUGIN_DISABLED';
@@ -4179,7 +4216,7 @@ function createPluginHost(deps) {
           + '&capabilities=' + encodeURIComponent(parsed.capabilities);
       }
     }
-    const asset = await coreGet(assetPath);
+    const asset = await startupRead(signal => coreGet(assetPath, { signal }));
     if (state.removed || isStale()) {
       const disabledError = new Error('插件已停用');
       disabledError.code = 'PLUGIN_DISABLED';
@@ -4242,9 +4279,14 @@ function createPluginHost(deps) {
     if (state.removed || isStale()) return;
     let list = null;
     try {
-      list = await coreGet('/plugins');
+      list = await startupRead(signal => coreGet('/plugins', { signal }));
+      if (!Array.isArray(list?.items)) {
+        retrySync();
+        return;
+      }
     } catch (error) {
       console.warn('plugin list unavailable', error?.message || error);
+      if (error?.code === 'PLUGIN_STARTUP_UNAVAILABLE') retrySync();
       return;
     }
     if (state.removed || isStale()) return;
@@ -4543,7 +4585,7 @@ function createPluginHost(deps) {
           if (cached) return cached;
           const tokenResponse = plugin.token
             ? { token: plugin.token }
-            : await corePost('/plugins/' + encodeURIComponent(plugin.id) + '/token');
+            : await startupRead(signal => corePost('/plugins/' + encodeURIComponent(plugin.id) + '/token', {}, { signal }));
           if (!isLazyRevCurrent()) {
             const err = new Error('插件版本已变更，请重新同步');
             err.code = 'PLUGIN_REVISION_MISMATCH';
@@ -4626,7 +4668,7 @@ function createPluginHost(deps) {
         try {
           const tokenPromise = plugin.token
             ? Promise.resolve({ token: plugin.token })
-            : Promise.resolve(corePost('/plugins/' + encodeURIComponent(plugin.id) + '/token'));
+            : startupRead(signal => corePost('/plugins/' + encodeURIComponent(plugin.id) + '/token', {}, { signal }));
           tokenPromise.catch(() => {});
           const token = (await Promise.race([tokenPromise, cancelPromise]))?.token;
           if (activatingEntry.cancelled || pluginActivating.get(plugin.id) !== activatingEntry) {
@@ -4724,11 +4766,15 @@ function createPluginHost(deps) {
           const cancelled = activatingEntry.cancelled || error?.code === 'PLUGIN_DISABLED' || revisionMismatch;
           if (!cancelled) {
             (state.pluginActivationErrors ||= new Map()).set(plugin.id, { revision, error });
-            noteActivationFault(plugin.id, error, {
-              token: activatingEntry.token || '',
-              revision: coreRev,
-              localRevision: revision,
-            });
+            if (error?.code === 'PLUGIN_STARTUP_UNAVAILABLE') {
+              retrySync();
+            } else {
+              noteActivationFault(plugin.id, error, {
+                token: activatingEntry.token || '',
+                revision: coreRev,
+                localRevision: revision,
+              });
+            }
             if (error?.code === 'PLUGIN_ACTIVATION_TIMEOUT') {
               activatingEntry.cancel();
             }
@@ -4769,7 +4815,9 @@ function createPluginHost(deps) {
     if ((removedOrChanged || (typeof listChanged === 'boolean' && listChanged)) && typeof notifyPluginBridgeListeners === 'function') {
       notifyPluginBridgeListeners();
     }
-    const pendingActivations = Promise.all(activationTasks);
+    const pendingActivations = Promise.all(activationTasks).then(() => {
+      if (enabled.every(plugin => state.pluginReleases.has(plugin.id))) retryDelay = 500;
+    });
     if (state.deferPluginActivations) return { pendingActivations };
     await pendingActivations;
     return undefined;
@@ -5103,6 +5151,7 @@ function createPluginHost(deps) {
   state.mountPluginSettings = mountPluginSettings;
 
   function dispose() {
+    clearTimeout(retryTimer);
     for (const activating of [...state.pluginActivating.values()]) activating.cancel();
     state.pluginActivating.clear();
     for (const release of [...state.pluginReleases.values()]) release();

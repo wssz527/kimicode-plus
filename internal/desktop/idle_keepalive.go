@@ -2391,10 +2391,17 @@ func (s *NativeService) sendIdleKeepAlive(job idleKeepAliveJob, leaveCommit, rel
 	}
 	settings, err = s.automationSettings(ctx)
 	record, recordErr = s.loadSessionKeepAlive(ctx, job.sessionID)
-	enabled, _ = effectiveIdleConfig(settings, record)
-	if err != nil || recordErr != nil || !enabled || record.LeaseID != job.leaseID || s.isSessionRecoveryOwned(settings, job.sessionID) {
+	enabled, limit = effectiveIdleConfig(settings, record)
+	if err != nil || recordErr != nil || !enabled || record.LeaseID != job.leaseID || record.LastPrompt != job.message ||
+		record.UsedCount > limit || record.AnchorAt != job.before.AnchorAt || isKeepAliveTerminalStop(record.StoppedReason) ||
+		s.isSafe() || s.isAutomationPausedForSwitch() || s.isSessionRecoveryOwned(settings, job.sessionID) {
 		cancel()
 		s.finishIdleKeepAlive(job, "", "cancelled", "发送前会话或设置发生变化", "", false, true)
+		return
+	}
+	if record.Mode == IdleModeCount && record.UntilAt != "" && !time.Now().Before(parseSortableOrRFC3339(record.UntilAt)) {
+		cancel()
+		s.finishIdleKeepAlive(job, "", "cancelled", "已达到本次保活截止时间", "until_expired", false, true)
 		return
 	}
 	body := map[string]any{"content": []any{map[string]string{"type": "text", "text": job.message}}}

@@ -8,6 +8,7 @@ export const PASSIVE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   "SAFE_MODE",
   "PLUGIN_NOT_FOUND",
   "PLUGIN_REVISION_MISMATCH",
+  "PLUGIN_STARTUP_UNAVAILABLE",
 ]);
 
 export interface FaultDecision {

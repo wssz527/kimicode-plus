@@ -1015,6 +1015,9 @@ func (m *Manager) installOfficialFromCatalog(ctx context.Context, id string, rem
 func (m *Manager) commitOfficialInstall(ctx context.Context, pkg stagedPackage, grants Grants, signedManifest []byte) (Plugin, error) {
 	m.installMu.Lock()
 	defer m.installMu.Unlock()
+	if m.safe() {
+		return Plugin{}, apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止安装或更新插件")
+	}
 
 	manifest := pkg.manifest
 	id := manifest.ID
@@ -1189,6 +1192,9 @@ func (m *Manager) downloadPluginArchiveFrom(ctx context.Context, base string, re
 func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, signedManifest []byte, grantAdded bool) (Plugin, error) {
 	m.installMu.Lock()
 	defer m.installMu.Unlock()
+	if m.safe() {
+		return Plugin{}, apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止安装或更新插件")
+	}
 
 	manifest := pkg.manifest
 	id := manifest.ID

@@ -5669,3 +5669,74 @@ test("both shared surface styles keep button labels and tab rows on one line", (
     assert.doesNotMatch(source, /\.ekdp-p-tabs\s*\{[^}]*flex-wrap\s*:\s*wrap\b/, path);
   }
 });
+
+
+test("renderer retries unavailable startup reads and reattaches the selected panel without a second activation", async t => {
+  const capabilities = ["ui:right-panel"];
+  let assets = 0;
+  let activations = 0;
+  let faults = 0;
+  let panel: ReturnType<NonNullable<PluginContext["rightPanel"]>["mount"]> | undefined;
+  const harness = await createRendererHarness({
+    rendererSource: await buildRendererSource(),
+    withContracts: true,
+    setupDocument(doc) {
+      const shell = doc.createElement("div");
+      shell.className = "pt-shell";
+      const body = doc.createElement("div");
+      body.className = "pt-body";
+      shell.append(body);
+      doc.body.append(shell);
+    },
+    onBridgeRequest(action, payload) {
+      if (action !== "core.fetch") return {};
+      const path = String(payload.path);
+      if (path.endsWith("/plugins")) return w2PluginList(capabilities);
+      if (path.includes("/assets/")) {
+        if (++assets === 1) return { status: 503 };
+        return w2CoreReply({ source: "fixture", version: "1.0.0", updatedAt: "", capabilities });
+      }
+      if (path.endsWith("report.error")) faults++;
+      return w2CoreReply({ value: { committed: true } });
+    },
+    async loadPluginModule() {
+      return { activate(ctx: PluginContext) {
+        activations++;
+        const stale = ctx.rightPanel!.mount({ title: "Previous", render() {} });
+        panel = ctx.rightPanel!.mount({ title: "Fixture", render(el) { el.textContent = "persisted"; } });
+        stale.open();
+        assert.equal(panel.open_, false);
+        panel.open();
+        stale.close();
+        assert.equal(panel.open_, true);
+      } };
+    },
+  });
+  t.after(harness.cleanup);
+  const { doc } = harness;
+  const shell = doc.querySelector(".pt-shell")!;
+  const observer = harness.observers.find(item => item.observed.some(entry => entry.target === doc.body))!;
+  const deadline = Date.now() + 2500;
+  while (!panel && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(panel);
+  assert.equal(assets, 2);
+  assert.equal(faults, 0);
+  panel.open();
+  const first = doc.querySelector(".pt-body")!;
+  const node = first.querySelector(".ekdp-panel-host")!;
+  assert.equal(node.textContent, "persisted");
+  first.remove();
+  observer.emit([{ type: "childList", target: shell, removedNodes: [first] }]);
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.equal(panel.open_, true);
+  const second = doc.createElement("div");
+  second.className = "pt-body";
+  shell.append(second);
+  observer.emit([{ type: "childList", target: shell, addedNodes: [second] }]);
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.equal(second.querySelector(".ekdp-panel-host"), node);
+  assert.equal(second.dataset.ekdpPanel, W2_PLUGIN_ID);
+  panel.close();
+  assert.equal(panel.open_, false);
+  assert.equal(activations, 1);
+});

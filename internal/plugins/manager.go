@@ -429,6 +429,7 @@ func New(db *sql.DB, safe func() bool, options ...Option) (*Manager, error) {
 	if err := manager.load(); err != nil {
 		return nil, err
 	}
+	manager.EnforceSafeMode()
 	manager.recoverStagedBlobDirs()
 	return manager, nil
 }
@@ -935,6 +936,9 @@ func (m *Manager) Token(id string) (string, error) {
 	if !ok {
 		return "", apiError(http.StatusNotFound, "PLUGIN_NOT_FOUND", "插件未安装")
 	}
+	if m.safe() {
+		return "", apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止插件运行")
+	}
 	if item.state != StateEnabled {
 		return "", apiError(http.StatusConflict, "PLUGIN_DISABLED", "插件未启用")
 	}
@@ -1029,7 +1033,7 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 		m.mu.Unlock()
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UNINSTALL_FAILED", "插件文件已移除但卸载记录未落盘，请重试卸载")
 	}
-	if item.state == StateEnabled {
+	if item.state == StateEnabled && !m.safe() {
 		snapshot, host := *item, m.host
 		m.mu.Unlock()
 		return m.present(snapshot, host), nil
@@ -1067,6 +1071,11 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 	if m.entries[id] != item || item.uninstalling || item.uninstallFailed {
 		m.mu.Unlock()
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_INSTALL_CHANGED", "插件安装已变更，请重试")
+	}
+	if m.safe() {
+		m.mu.Unlock()
+		m.fail(ctx, id, StateBlocked, "安全模式已阻止插件启动。", ActivitySafeMode, m.now())
+		return m.Get2(id), apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止插件启动")
 	}
 	item.state = StateEnabled
 	item.errText = ""

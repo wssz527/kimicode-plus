@@ -1,6 +1,6 @@
 # 外观与皮肤构建源树
 
-`kimicode-plus.tweaks` 2.0.3 使用 `apiVersion: 2` 和默认 `inline` 模式，是按需签名安装的官方扩展，支持独立签名热更新。发布包见 [外观与皮肤](../tweaks/AGENTS.md)。本目录与发布包由 Tweaks 所有者维护，目录元数据与内容摘要交由 M10 同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
+`kimicode-plus.tweaks` 2.0.5 使用 `apiVersion: 2` 和默认 `inline` 模式，是按需签名安装的官方扩展，支持独立签名热更新。发布包见 [外观与皮肤](../tweaks/AGENTS.md)。本目录与发布包由 Tweaks 所有者维护，目录元数据与内容摘要交由 M10 同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
 
 ## 模块布局
 

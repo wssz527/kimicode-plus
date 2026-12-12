@@ -128,10 +128,11 @@ type Engine struct {
 
 	slotMu       sync.Mutex
 	runningSlots int
-	slotWaiters  []chan struct{}
+	slotChanged  chan struct{}
 
 	mu          sync.Mutex
 	activeTasks map[string]activeRun
+	started     bool
 	closed      bool
 	pauseCount  int
 
@@ -236,27 +237,30 @@ func (e *Engine) effectiveMaxConcurrent(ctx context.Context, pluginID string) in
 	return DefaultMaxConcurrent
 }
 
-func (e *Engine) acquireSlot(ctx context.Context, limit int) bool {
-	if limit < 1 {
-		limit = 1
-	}
-	for {
+func (e *Engine) acquireSlot(ctx context.Context, pluginID string) bool {
+	for ctx.Err() == nil {
 		e.slotMu.Lock()
-		if e.runningSlots < limit {
+		if e.slotChanged == nil {
+			e.slotChanged = make(chan struct{})
+		}
+		changed := e.slotChanged
+		e.slotMu.Unlock()
+
+		limit := e.effectiveMaxConcurrent(ctx, pluginID)
+		e.slotMu.Lock()
+		if changed == e.slotChanged && ctx.Err() == nil && e.runningSlots < limit {
 			e.runningSlots++
 			e.slotMu.Unlock()
 			return true
 		}
-		ch := make(chan struct{})
-		e.slotWaiters = append(e.slotWaiters, ch)
 		e.slotMu.Unlock()
-
 		select {
-		case <-ch:
+		case <-changed:
 		case <-ctx.Done():
 			return false
 		}
 	}
+	return false
 }
 
 func (e *Engine) releaseSlot() {
@@ -264,26 +268,32 @@ func (e *Engine) releaseSlot() {
 	if e.runningSlots > 0 {
 		e.runningSlots--
 	}
-	waiters := e.slotWaiters
-	e.slotWaiters = nil
+	e.notifySlotsLocked()
 	e.slotMu.Unlock()
-	for _, ch := range waiters {
-		close(ch)
-	}
 }
 
 func (e *Engine) wakeSlotWaiters() {
 	e.slotMu.Lock()
-	waiters := e.slotWaiters
-	e.slotWaiters = nil
+	e.notifySlotsLocked()
 	e.slotMu.Unlock()
-	for _, ch := range waiters {
-		close(ch)
+}
+
+func (e *Engine) notifySlotsLocked() {
+	if e.slotChanged != nil {
+		close(e.slotChanged)
+		e.slotChanged = nil
 	}
 }
 
 func (e *Engine) Start() {
+	e.mu.Lock()
+	if e.closed || e.started {
+		e.mu.Unlock()
+		return
+	}
+	e.started = true
 	e.wg.Add(1)
+	e.mu.Unlock()
 	go func() {
 		defer e.wg.Done()
 		ticker := time.NewTicker(e.tickInterval)
@@ -394,7 +404,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 		nextEnabled := task.Enabled && (task.Schedule.Kind != "once" || hasNext)
 
 		if e.isTaskActive(task.ID) {
-			if err := e.store.UpdateTaskSchedule(ctx, task.ID, nextEnabled, nextStr, now); err == nil {
+			if err := e.store.UpdateTaskSchedule(ctx, task, nextEnabled, nextStr, now); err == nil {
 				e.recordSkipped(ctx, task, TriggerScheduled, task.NextRunAt, FailureOverlap, "上一次运行尚未结束，已跳过本次重叠调度", now)
 			}
 			continue
@@ -402,7 +412,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 
 		missed := !scheduledAt.IsZero() && now.Sub(scheduledAt) > e.catchupGrace
 		if missed && task.MissedPolicy == MissedSkip {
-			if err := e.store.UpdateTaskSchedule(ctx, task.ID, nextEnabled, nextStr, now); err == nil {
+			if err := e.store.UpdateTaskSchedule(ctx, task, nextEnabled, nextStr, now); err == nil {
 				label := scheduledAt.In(e.loc).Format("2006-01-02 15:04")
 				e.recordSkipped(ctx, task, TriggerScheduled, task.NextRunAt, FailureMissed, fmt.Sprintf("错过预定时间（%s），按任务设置已跳过", label), now)
 			}
@@ -411,14 +421,14 @@ func (e *Engine) Tick(ctx context.Context) error {
 
 		limit := e.effectiveMaxConcurrent(ctx, task.PluginID)
 		if e.activeTaskCount() >= limit {
-			if err := e.store.UpdateTaskSchedule(ctx, task.ID, nextEnabled, nextStr, now); err == nil {
+			if err := e.store.UpdateTaskSchedule(ctx, task, nextEnabled, nextStr, now); err == nil {
 				e.recordSkipped(ctx, task, TriggerScheduled, task.NextRunAt, FailureConcurrencyLimit,
 					fmt.Sprintf("当前并发运行任务已达全局上限（%d），已跳过本次调度", limit), now)
 			}
 			continue
 		}
 
-		if err := e.store.UpdateTaskSchedule(ctx, task.ID, nextEnabled, nextStr, now); err != nil {
+		if err := e.store.UpdateTaskSchedule(ctx, task, nextEnabled, nextStr, now); err != nil {
 			continue
 		}
 		triggerKind := TriggerScheduled
@@ -513,8 +523,11 @@ func (e *Engine) SaveTask(ctx context.Context, pluginID string, input SaveTaskIn
 			if err != nil {
 				return TaskView{}, fmt.Errorf("无法读取绑定会话：%w", err)
 			}
-			if cwd == "" {
-				cwd = strings.TrimSpace(sess.CWD)
+			if liveDir := strings.TrimSpace(sess.CWD); liveDir != "" {
+				if cwd != "" && filepath.Clean(cwd) != filepath.Clean(liveDir) {
+					input.ConfirmDirtyYolo = false
+				}
+				cwd = liveDir
 			}
 		}
 		if cwd == "" {
@@ -714,7 +727,7 @@ func (e *Engine) ToggleTask(ctx context.Context, pluginID, id string, enabled bo
 		}
 		nextRunAt = storage.SortableTime(nextTime)
 	}
-	if err := e.store.UpdateTaskSchedule(ctx, task.ID, enabled, nextRunAt, now); err != nil {
+	if err := e.store.UpdateTaskSchedule(ctx, task, enabled, nextRunAt, now); err != nil {
 		return TaskView{}, err
 	}
 	task.Enabled = enabled
@@ -858,17 +871,18 @@ func (e *Engine) dispatch(ctx context.Context, task Task, triggerKind, scheduled
 	}
 	runCtx, runCancel := context.WithCancel(e.ctx)
 	e.activeTasks[task.ID] = activeRun{pluginID: task.PluginID, runID: run.ID, cancel: runCancel}
+	e.wg.Add(1)
 	e.mu.Unlock()
 
 	if err := e.store.InsertRun(ctx, run); err != nil {
 		e.clearActive(task.ID, run.ID)
 		runCancel()
+		e.wg.Done()
 		return RunRecord{}, err
 	}
 	_ = e.store.UpdateTaskLastResult(ctx, task.ID, stamp, RunQueued, run.Message, "", now)
 	e.publishScheduleUpdate(task.PluginID, "run.queued", run.ID)
 
-	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
 		defer runCancel()
@@ -906,13 +920,17 @@ func (e *Engine) preflightCheck(ctx context.Context, task Task) (bool, string) {
 	}
 
 	dirToCheck := strings.TrimSpace(task.CWD)
+	allowDirty := task.AllowDirtyYolo
 	if task.Mode == ModeBoundSession {
 		sess, err := e.exec.GetSession(ctx, task.SessionID)
 		if err != nil {
 			return false, fmt.Sprintf("运行前校验失败：绑定的会话（%s）不存在或无法读取（%s）。下一步：请编辑任务重新绑定会话，或改为「新开会话」模式。", task.SessionID, err.Error())
 		}
-		if dirToCheck == "" {
-			dirToCheck = strings.TrimSpace(sess.CWD)
+		if liveDir := strings.TrimSpace(sess.CWD); liveDir != "" {
+			allowDirty = allowDirty && filepath.Clean(liveDir) == filepath.Clean(dirToCheck)
+			dirToCheck = liveDir
+		} else if task.PermissionMode == "yolo" {
+			return false, "运行前校验失败：无法确认绑定会话的项目目录，请重新绑定或切换为手动审批。"
 		}
 	}
 	if task.Mode == ModeNewSession || dirToCheck != "" {
@@ -942,7 +960,7 @@ func (e *Engine) preflightCheck(ctx context.Context, task Task) (bool, string) {
 		}
 	}
 
-	if task.PermissionMode == "yolo" && !task.AllowDirtyYolo && dirToCheck != "" {
+	if task.PermissionMode == "yolo" && !allowDirty && dirToCheck != "" {
 		gitStatus := e.gitChecker(ctx, dirToCheck)
 		if gitStatus.IsGitRepo && !gitStatus.Clean {
 			return false, fmt.Sprintf("运行前校验失败：任务使用「始终允许（免审批）」，但 Git 工作区存在 %d 处未提交改动。下一步：请先提交或暂存工作区改动，或在编辑任务中勾选风险确认后保存。", max(1, gitStatus.DirtyCount))
@@ -953,8 +971,7 @@ func (e *Engine) preflightCheck(ctx context.Context, task Task) (bool, string) {
 }
 
 func (e *Engine) executeRun(ctx context.Context, task Task, run RunRecord) {
-	limit := e.effectiveMaxConcurrent(context.Background(), task.PluginID)
-	if !e.acquireSlot(ctx, limit) {
+	if !e.acquireSlot(ctx, task.PluginID) {
 		e.finishRun(task, run, RunSkipped, FailureCancelled, "任务已取消或插件已停用", "")
 		return
 	}
@@ -1042,6 +1059,10 @@ func (e *Engine) executeRun(ctx context.Context, task Task, run RunRecord) {
 	outcome := e.sessionBaseline(execCtx, targetSessionID)
 
 	expandedPrompt := ExpandPrompt(task.Prompt, e.now(), e.loc, task.LastRunAt, task.LastSummary)
+	if ctx.Err() != nil || !e.isPluginEnabled(task.PluginID) {
+		e.finishRun(task, run, RunSkipped, FailureCancelled, "任务已取消或插件已停用", targetSessionID)
+		return
+	}
 	if e.Paused() {
 		e.finishRun(task, run, RunSkipped, FailureCancelled, "账号切换中，定时任务已暂停", targetSessionID)
 		return
@@ -1405,8 +1426,13 @@ func (e *Engine) publishScheduleUpdate(pluginID, kind, targetID string) {
 	})
 }
 
+func canArchiveOnRead(run RunRecord) bool {
+	return run.Mode == ModeNewSession && strings.TrimSpace(run.SessionID) != "" && !run.Archived &&
+		(run.Status == RunCompleted || run.Status == RunFailed || run.Status == RunSkipped)
+}
+
 func (e *Engine) shouldArchiveRun(ctx context.Context, pluginID string, run RunRecord) bool {
-	if run.Mode != ModeNewSession || strings.TrimSpace(run.SessionID) == "" || run.Archived {
+	if !canArchiveOnRead(run) {
 		return false
 	}
 	task, err := e.store.GetTask(ctx, pluginID, run.TaskID)
@@ -1609,7 +1635,7 @@ func (e *Engine) Action(ctx context.Context, pluginID, action string, payload js
 		sessionIDs := []string{}
 		seenSession := map[string]bool{}
 		for _, run := range unreadRuns {
-			if run.Mode != ModeNewSession || strings.TrimSpace(run.SessionID) == "" || run.Archived {
+			if !canArchiveOnRead(run) {
 				continue
 			}
 			if !archiveEnabledByTask[run.TaskID] {

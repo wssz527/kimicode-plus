@@ -242,9 +242,10 @@ func (s *Store) DueTasks(ctx context.Context, now time.Time) ([]Task, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) UpdateTaskSchedule(ctx context.Context, id string, enabled bool, nextRunAt string, updatedAt time.Time) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE scheduler_tasks SET enabled=?, next_run_at=?, updated_at=? WHERE id=?`,
-		boolToInt(enabled), nextRunAt, storage.SortableTime(updatedAt), id)
+func (s *Store) UpdateTaskSchedule(ctx context.Context, task Task, enabled bool, nextRunAt string, updatedAt time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE scheduler_tasks SET enabled=?, next_run_at=?, updated_at=?
+		WHERE id=? AND plugin_id=? AND enabled=? AND next_run_at=? AND updated_at=?`,
+		boolToInt(enabled), nextRunAt, storage.SortableTime(updatedAt), task.ID, task.PluginID, boolToInt(task.Enabled), task.NextRunAt, task.UpdatedAt)
 	if err != nil {
 		return err
 	}

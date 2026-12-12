@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import warnings
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -221,6 +222,17 @@ class SyncCNBReleaseTest(unittest.TestCase):
         )
         self.assertEqual(release_id, 'rel-42')
         self.assertEqual(server.updated_bodies, [])
+
+    def test_confirmation_is_bound_to_the_configured_api_origin(self):
+        for verify in ('https://other.invalid/check', '//other.invalid/check', 'http://api.invalid/check',
+                       'https://api.invalid:9999/check', 'https://user@api.invalid/check'):
+            with self.subTest(verify=verify), mock.patch.object(sync, 'cnb_json_request') as request, \
+                    mock.patch.object(sync, 'upload_file_put') as upload:
+                request.return_value = (201, {'upload_url': 'https://storage.invalid/object', 'verify_url': verify})
+                with self.assertRaisesRegex(RuntimeError, 'origin'):
+                    sync.upload_release_asset('https://api.invalid', 'owner/repo', 'fixture', 'id', self.files[0], attempts=1)
+                self.assertEqual(request.call_count, 1)
+                upload.assert_not_called()
 
     def test_prerelease_detection(self):
         self.assertFalse(sync.is_prerelease('v0.2.4'))

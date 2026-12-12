@@ -6656,9 +6656,9 @@ async function activateTweaks(ctx) {
   function classifySessionSoundState(session) {
     if (!session || typeof session !== "object") return "idle";
     const status = String(session.status || session.state || "").toLowerCase();
-    if (status.includes("approv") || status.includes("wait") || session.pendingApproval || session.needsApproval) return "approval";
+    if (session.pending_interaction === "approval" || status.includes("approv") || status.includes("wait") || session.pendingApproval || session.needsApproval) return "approval";
     if (status.includes("error") || status.includes("fail")) return "error";
-    if (status.includes("run") || status.includes("stream") || status.includes("busy") || status.includes("active")) return "running";
+    if (session.main_turn_active || session.busy || status === "turn" || status.includes("run") || status.includes("stream") || status.includes("busy") || status === "active") return "running";
     return "idle";
   }
   function handleSessionSnapshot(list) {
@@ -6687,21 +6687,30 @@ async function activateTweaks(ctx) {
   function syncSessionSoundWatcher() {
     const skin = getEffectiveSkin();
     const shouldWatch = Boolean(
-      !disposed && skin && skin.id !== OFFICIAL_SKIN_ID && skin.sound?.enabled && !preferences.soundMuted && ctx?.sessions?.watch
+      !disposed && skin && skin.id !== OFFICIAL_SKIN_ID && skin.sound?.enabled && !preferences.soundMuted && ctx?.events?.on
     );
     if (!shouldWatch) {
       stopSessionSoundWatcher();
       return;
     }
     if (sessionWatchStop) return;
-    try {
-      sessionWatchStop = ctx.sessions.watch((event) => {
-        if (event?.sessions || Array.isArray(event)) handleSessionSnapshot(event);
-        else if (event?.session) handleSessionSnapshot([event.session]);
+    let subscription;
+    const follow = () => {
+      subscription?.dispose();
+      subscription = void 0;
+      lastSessionStates.clear();
+      const id = ctx.activeSessionId?.() || ctx.sessions?.activeId?.();
+      if (!id) return;
+      subscription = ctx.events.on(`session:${id}`, (event) => {
+        if (event?.session?.id === id) handleSessionSnapshot([event.session]);
       });
-    } catch {
-      sessionWatchStop = null;
-    }
+    };
+    globalThis.addEventListener?.("ekd:active-session", follow);
+    sessionWatchStop = () => {
+      globalThis.removeEventListener?.("ekd:active-session", follow);
+      subscription?.dispose();
+    };
+    follow();
   }
   function applyCompositeVisuals({ notify = true } = {}) {
     if (disposed) return;
@@ -7175,23 +7184,25 @@ async function activateTweaks(ctx) {
       } catch {
       }
     };
-    await registerCmd(COMMAND_OPEN, "打开外观与皮肤工坊", () => {
-      runtime.openStudio("gallery");
-      return { opened: true };
-    });
-    await registerCmd(COMMAND_RESET, "恢复官方默认皮肤（安全重置）", async () => {
-      await runtime.resetToOfficial();
-      return { skinId: OFFICIAL_SKIN_ID };
-    });
-    await registerCmd(COMMAND_CYCLE, "切换到下一套皮肤", async () => {
-      const next = await runtime.cycleSkin();
-      return { skinId: next.id, name: next.name };
-    });
-    await registerCmd(COMMAND_TOGGLE_SWITCHER, "显示或隐藏快捷换肤钮", async () => {
-      const nextMode = preferences.quickSwitcherMode === "hidden" ? "always" : "hidden";
-      await runtime.updatePreferences({ quickSwitcherMode: nextMode });
-      return { quickSwitcherMode: nextMode };
-    });
+    await Promise.all([
+      registerCmd(COMMAND_OPEN, "打开外观与皮肤工坊", () => {
+        runtime.openStudio("gallery");
+        return { opened: true };
+      }),
+      registerCmd(COMMAND_RESET, "恢复官方默认皮肤（安全重置）", async () => {
+        await runtime.resetToOfficial();
+        return { skinId: OFFICIAL_SKIN_ID };
+      }),
+      registerCmd(COMMAND_CYCLE, "切换到下一套皮肤", async () => {
+        const next = await runtime.cycleSkin();
+        return { skinId: next.id, name: next.name };
+      }),
+      registerCmd(COMMAND_TOGGLE_SWITCHER, "显示或隐藏快捷换肤钮", async () => {
+        const nextMode = preferences.quickSwitcherMode === "hidden" ? "always" : "hidden";
+        await runtime.updatePreferences({ quickSwitcherMode: nextMode });
+        return { quickSwitcherMode: nextMode };
+      })
+    ]);
   }
   return { status: "active", dispose, runtime };
 }

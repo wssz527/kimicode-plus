@@ -2,7 +2,7 @@
 
 ## 身份卡
 
-- `kimicode-plus.tweaks`，外观与皮肤，`2.0.3`。按需签名安装的官方扩展，支持独立热更（零核心改动，`minCoreVersion: 0.2.23`，需与提供共享总线的核心/Host UI 同轮发布）。
+- `kimicode-plus.tweaks`，外观与皮肤，`2.0.5`。按需签名安装的官方扩展，支持独立热更（零核心改动，`minCoreVersion: 0.2.23`，需与提供共享总线的核心/Host UI 同轮发布）。
 - `apiVersion: 2`，`executionMode: inline`（清单缺省），`minCoreVersion: 0.2.23`，`hostVersions: ["1.*"]`。
 - 运行时文件为 `plugin.json`、`renderer.js`、`LICENSE`。`renderer` 和 `settings` 共用 `renderer.js`，清单声明 `entries`、`commands` 与兼容旧版 10 项布局微调的 `settingsSchema`。
 - 源码位于独立构建源树 [tweaks-src](../tweaks-src/AGENTS.md)，发行 `renderer.js` 由 `node plugins/tweaks-src/build/bundle.mjs` 生成。

@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.cockpit",
   "name": "任务总览",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "一处查看正在跑、等你确认和需要排查的对话，也可以用悬浮小窗看进展。",

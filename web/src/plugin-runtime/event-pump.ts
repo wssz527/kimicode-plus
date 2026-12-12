@@ -5,6 +5,7 @@ import type { Scope } from "./scope.js";
 interface Subscriber {
   scope: string;
   listener(payload: unknown): void;
+  dispose(): void;
 }
 
 interface Group<Origin> {
@@ -16,6 +17,7 @@ interface Group<Origin> {
   subscriptions: Set<Subscriber>;
   cursor: Map<string, number>;
   bootId?: string;
+  scopeOffset?: number;
   failures: number;
   retryAt: number;
   job?: PollJob<Origin>;
@@ -96,14 +98,20 @@ export function createEventPump<Origin>(
   function deliver(group: Group<Origin>, scope: string, value: unknown, sequence?: number, bootId?: string) {
     for (const sub of [...group.subscriptions]) {
       if (sub.scope !== scope || !live(group) || !group.subscriptions.has(sub)) continue;
-      try {
-        sub.listener(attachEventEnvelope(structuredClone(value), sequence, bootId));
-      } catch (error) {
+      const failed = (error: unknown) => {
+        if (!live(group) || !group.subscriptions.has(sub)) return;
+        sub.dispose();
         reportFailure(group.id, error, "PLUGIN_EVENT_FAILED", `处理 ${scope} 事件失败`, group.origin);
-        group.subscriptions.delete(sub);
+      };
+      try {
+        const result: unknown = sub.listener(attachEventEnvelope(structuredClone(value), sequence, bootId));
+        if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+          void Promise.resolve(result).catch(failed);
+        }
+      } catch (error) {
+        failed(error);
       }
     }
-    if (!group.subscriptions.size && groups.get(group.id) === group) groups.delete(group.id);
   }
 
   function restore(group: Group<Origin>, scopes: string[], bootId?: string) {
@@ -121,15 +129,24 @@ export function createEventPump<Origin>(
     const { leader, members, controller } = job;
     const peers = members.slice(1);
     const interests = members.map(group => scopesFor(group));
+    const rotate = wanted.length > 32;
+    if (rotate) {
+      // Oversized subscribers poll alone. Advance only the cursors in this page.
+      const start = (leader.scopeOffset ?? 0) % wanted.length;
+      leader.scopeOffset = start + 32 >= wanted.length ? 0 : start + 32;
+      wanted = wanted.slice(start, start + 32);
+      interests[0] = wanted;
+    }
     const after = Math.min(...members.flatMap((group, index) => interests[index]!.map(scope => group.cursor.get(scope) ?? 0)));
     const started = Date.now();
-    const waitMs = 10000;
-    const deadline = peers.length ? setTimeout(() => {
+    const waitMs = rotate ? 1000 : 10000;
+    const deadline = setTimeout(() => {
       if (!jobs.has(job)) return;
       fail(leader, new PluginError(503, "PLUGIN_EVENTS_UNAVAILABLE", "事件通道暂不可用"));
       interrupt(job);
       schedule();
-    }, waitMs + 1000) : undefined;
+    }, waitMs + 1000);
+    controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
     (deadline as unknown as { unref?: () => void } | undefined)?.unref?.();
     try {
       const page = await leader.bridge.call<PollPage>("events.poll", {
@@ -202,7 +219,7 @@ export function createEventPump<Origin>(
       if (group.job) continue;
       const scopes = new Set(wanted);
       const members = [group];
-      if (!batchUnsupported && canShare(group, wanted)) {
+      if (!batchUnsupported && wanted.length <= 32 && canShare(group, wanted)) {
         for (const peer of ready) {
           if (peer.group.job || peer.group === group || !canShare(group, peer.wanted)) continue;
           if (scopes.size + peer.wanted.filter(scope => !scopes.has(scope)).length > 32) continue;
@@ -240,7 +257,17 @@ export function createEventPump<Origin>(
         groups.set(id, group);
       }
       const current = group;
-      const subscription = { scope, listener };
+      const dispose = () => {
+        owner.remove(dispose);
+        if (!current.subscriptions.delete(subscription) || groups.get(id) !== current) return;
+        if (current.subscriptions.size === 0) release(id);
+        else if (!scopesFor(current).includes(scope)) {
+          current.cursor.delete(scope);
+          if (current.job?.leader === current) interrupt(current.job);
+          schedule();
+        }
+      };
+      const subscription = { scope, listener, dispose };
       const newScope = !scopesFor(current).includes(scope);
       current.subscriptions.add(subscription);
       if (newScope && current.job) interrupt(current.job);
@@ -258,15 +285,6 @@ export function createEventPump<Origin>(
         }
       }
       schedule();
-      const dispose = () => {
-        if (!current.subscriptions.delete(subscription) || groups.get(id) !== current) return;
-        if (current.subscriptions.size === 0) release(id);
-        else if (!scopesFor(current).includes(scope)) {
-          current.cursor.delete(scope);
-          if (current.job?.leader === current) interrupt(current.job);
-          schedule();
-        }
-      };
       owner.add(dispose);
       return { dispose };
     },

@@ -4914,6 +4914,8 @@ async function activate(ctx) {
     jumpToSession,
     ...cards
   });
+  ctx?.onDispose?.(dispose);
+  if (disposed) return { status: "disposed", dispose };
   trackCleanup(ctx.ui?.onThemeChange?.(applyThemeAll));
   const onThemeChangeEvent = (event) => {
     if (disposed) return;
@@ -5030,57 +5032,29 @@ async function activate(ctx) {
     trackCleanup(ctx.ui.mount("floating", (element) => renderCockpitSurface(element, { compact: true, isMainArea: false })));
   }
   if (ctx?.commands?.register && !isCurrentWindowHud()) {
-    try {
-      await ctx.commands.register(COMMAND_OPEN, {
-        title: "打开任务总览",
-        run: () => {
-          openMainArea();
-          return { opened: true };
-        }
-      });
-      trackCleanup(() => {
-        void ctx.commands?.unregister?.(COMMAND_OPEN)?.catch?.(() => {
-        });
-      });
-    } catch (cause) {
-      ctx.log?.("warn", `注册命令 ${COMMAND_OPEN} 失败：${errorText(cause)}`);
-    }
-    try {
-      await ctx.commands.register(COMMAND_TOGGLE_HUD, {
-        title: "切换悬浮小窗",
-        run: () => toggleHud()
-      });
-      trackCleanup(() => {
-        void ctx.commands?.unregister?.(COMMAND_TOGGLE_HUD)?.catch?.(() => {
-        });
-      });
-    } catch (cause) {
-      ctx.log?.("warn", `注册命令 ${COMMAND_TOGGLE_HUD} 失败：${errorText(cause)}`);
-    }
-    try {
-      await ctx.commands.register(COMMAND_RECEIVE_GUARD_ALERTS, {
-        title: "接收防卡死提醒摘要",
-        run: receiveGuardAlerts
-      });
-      trackCleanup(() => {
-        void ctx.commands?.unregister?.(COMMAND_RECEIVE_GUARD_ALERTS)?.catch?.(() => {
-        });
-      });
-    } catch (cause) {
-      ctx.log?.("warn", `注册命令 ${COMMAND_RECEIVE_GUARD_ALERTS} 失败：${errorText(cause)}`);
-    }
-    try {
-      await ctx.commands.register(COMMAND_RECEIVE_RELAY_SNAPSHOT, {
-        title: "接收任务接力状态摘要",
-        run: receiveRelaySnapshot
-      });
-      trackCleanup(() => {
-        void ctx.commands?.unregister?.(COMMAND_RECEIVE_RELAY_SNAPSHOT)?.catch?.(() => {
-        });
-      });
-    } catch (cause) {
-      ctx.log?.("warn", `注册命令 ${COMMAND_RECEIVE_RELAY_SNAPSHOT} 失败：${errorText(cause)}`);
-    }
+    const register = async (name, title, run) => {
+      try {
+        await ctx.commands.register(name, { title, run });
+        const unregister = () => {
+          void ctx.commands?.unregister?.(name)?.catch?.(() => {
+          });
+        };
+        if (disposed) unregister();
+        else trackCleanup(unregister);
+      } catch (cause) {
+        if (!disposed) ctx.log?.("warn", `注册命令 ${name} 失败：${errorText(cause)}`);
+      }
+    };
+    await Promise.all([
+      register(COMMAND_OPEN, "打开任务总览", () => {
+        openMainArea();
+        return { opened: true };
+      }),
+      register(COMMAND_TOGGLE_HUD, "切换悬浮小窗", toggleHud),
+      register(COMMAND_RECEIVE_GUARD_ALERTS, "接收防卡死提醒摘要", receiveGuardAlerts),
+      register(COMMAND_RECEIVE_RELAY_SNAPSHOT, "接收任务接力状态摘要", receiveRelaySnapshot)
+    ]);
+    if (disposed) return { status: "disposed", dispose };
   }
   if (typeof globalThis.addEventListener === "function" && !isCurrentWindowHud()) {
     let pageUnloading = false;
@@ -5160,11 +5134,6 @@ async function activate(ctx) {
       }
     }
     styleRegistry.disposeAll();
-    if (typeof document !== "undefined" && document.head) {
-      for (const node of Array.from(document.head.querySelectorAll(`style[${STYLE_ATTR}="${STYLE_VALUE}"]`))) {
-        node.remove();
-      }
-    }
     frameResize.dispose();
     surfaceRegistry.dispose();
     visibleRoots.clear();
@@ -5182,7 +5151,6 @@ async function activate(ctx) {
     state.cardErrors.clear();
     state.expandedSummaries.clear();
   }
-  ctx?.onDispose?.(dispose);
   return {
     status: "active",
     dispose

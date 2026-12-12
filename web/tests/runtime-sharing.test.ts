@@ -3,6 +3,8 @@ import test from "node:test";
 import { createPluginRuntime, DARK_THEME_TOKENS, LIGHT_THEME_TOKENS } from "../src/plugin-runtime/runtime.js";
 import { buildSandboxSrcdoc } from "../src/plugin-runtime/sandbox.js";
 import type { PluginContext, PluginTheme } from "../src/plugin-sdk/index.js";
+import { createEventPump } from "../src/plugin-runtime/event-pump.js";
+import { Scope } from "../src/plugin-runtime/scope.js";
 
 async function connect(runtime: ReturnType<typeof createPluginRuntime>, id: string, granted: string[], start?: (context: PluginContext) => void) {
   let context!: PluginContext;
@@ -228,4 +230,147 @@ test("theme listeners share one host observer, isolate callbacks, and disconnect
   const srcdoc = buildSandboxSrcdoc("export function mount() {}", { theme: current });
   assert.match(srcdoc, /<html data-color-scheme="dark" data-ekdp-scheme="dark">/);
   assert.match(srcdoc, /\.ekdp-p-banner/);
+});
+
+
+test("poll outages recover without charging the plugin breaker and listener rejections stay isolated", async t => {
+  const errors: string[] = [];
+  let polls = 0;
+  let deliveries = 0;
+  const runtime = createPluginRuntime({ slots: {}, onError: (_, error) => errors.push((error as Error).message), request: async path => {
+    assert.ok(path.endsWith("events.poll"));
+    if (++polls === 1) throw new Error("channel unavailable");
+    return { value: { next: polls, events: [{ sequence: polls, scope: "activity", value: {} }] } };
+  } });
+  t.after(() => runtime.dispose());
+  const id = "test.poll";
+  const ctx = await connect(runtime, id, ["metrics:read"], ctx => {
+    ctx.events.on("activity", () => { deliveries++; });
+    ctx.events.on("activity", async () => { throw new Error("callback failed"); });
+  });
+  await until(() => errors.length === 1);
+  assert.equal(runtime.faultBreaker.count(id), 0);
+  assert.ok(runtime.get(id));
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + 1500);
+  ctx.events.on("activity", () => {});
+  await until(() => deliveries >= 2);
+  assert.deepEqual(errors, ["channel unavailable", "callback failed"]);
+  assert.equal(runtime.faultBreaker.count(id), 1);
+});
+
+test("late command and event operations from an old activation cannot replace new handlers", async t => {
+  const pending: Array<() => void> = [];
+  let delay = false;
+  const runtime = createPluginRuntime({ slots: {}, request: async path => {
+    if (delay) await new Promise<void>(resolve => pending.push(resolve));
+    return { value: path.endsWith("commands.register") ? { name: "open" } : { removed: true } };
+  } });
+  t.after(() => runtime.dispose());
+  const id = "test.command";
+  const old = await connect(runtime, id, ["commands", "metrics:read"]);
+  await old.commands!.register("open", { run: () => 1 });
+  delay = true;
+  const registering = old.commands!.register("open", { run: () => 2 });
+  const unregistering = old.commands!.unregister("open");
+  runtime.deactivate(id);
+  delay = false;
+  const next = await connect(runtime, id, ["commands"]);
+  await next.commands!.register("open", { run: () => 3 });
+  old.events.on("activity", () => {}).dispose();
+  assert.equal(runtime.eventLoops(), 0);
+  pending.forEach(resolve => resolve());
+  await assert.rejects(registering, { code: "PLUGIN_DISABLED" });
+  await unregistering;
+  assert.equal(await runtime.invokeLocal({ ownerId: id, command: "open" }), 3);
+});
+
+test("a popout activation failure cannot stop the main renderer sharing its token", async t => {
+  const reports: unknown[] = [];
+  const runtime = createPluginRuntime({ surface: "popout", slots: {}, request: async (_, body) => {
+    reports.push((body as { params: { fatal: boolean } }).params.fatal);
+    return {};
+  } });
+  t.after(() => runtime.dispose());
+  await assert.rejects(runtime.activate({ activate() { throw new Error("window failed"); } }, {
+    id: "test.popout", version: "1", revision: 1, granted: [], token: "test",
+  }));
+  assert.deepEqual(reports, [false]);
+  assert.equal(runtime.get("test.popout"), null);
+});
+
+
+test("64 session subscriptions respect the core limit and preserve each batch cursor", async t => {
+  const requests: { scopes: string[]; after: number }[] = [];
+  const seen = new Set<string>();
+  const runtime = createPluginRuntime({ slots: {}, request: async (_, body) => {
+    const { params } = body as { params: { scopes: string[]; after: number } };
+    requests.push(params);
+    if (requests.length > 2) return new Promise(() => {});
+    return { value: { next: requests.length * 100, events: params.scopes.map((scope, i) => ({ scope, value: {}, sequence: i + 1 })) } };
+  } });
+  t.after(() => runtime.dispose());
+  await connect(runtime, "test.large", ["sessions:read"], ctx => {
+    for (let i = 0; i < 64; i++) {
+      const scope = `session:${i}`;
+      ctx.events.on(scope, () => { seen.add(scope); });
+    }
+  });
+  await until(() => requests.length >= 3);
+  assert.deepEqual(requests.map(p => [p.scopes.length, p.after]), [[32, 0], [32, 0], [32, 100]]);
+  assert.equal(seen.size, 64);
+});
+
+test("an unanswered ready request releases activation, retries and aborts when disposed", async t => {
+  const signals: Array<AbortSignal | undefined> = [];
+  const runtime = createPluginRuntime({ slots: {}, activationTimeoutMs: 50, readyRetryDelaysMs: [1, 1],
+    request: async (path, _, options) => {
+      assert.ok(path.endsWith("report.ready"));
+      signals.push(options?.signal);
+      return new Promise(() => {});
+    },
+  });
+  t.after(() => runtime.dispose());
+  const id = "test.ready";
+  const active = runtime.activate({ activate() {} }, { id, version: "1", revision: 1, granted: [], token: id });
+  await until(() => signals.length >= 2);
+  assert.equal((await active).id, id);
+  assert.equal(signals[0]?.aborted, true);
+  runtime.deactivate(id);
+  assert.equal(signals[1]?.aborted, true);
+});
+
+test("a disposed context cannot replace the next activation's entries and panels", async t => {
+  let registrations = 0;
+  const register = () => { registrations++; return { dispose() {} }; };
+  const runtime = createPluginRuntime({ slots: {}, request: async () => ({}),
+    entryHost: { register }, sidebarNavHost: { register },
+    mainAreaHost: { mount: () => ({ ...register(), setWidth() {}, width: () => 0 }) },
+    rightPanelHost: { mount: () => ({ ...register(), open() {}, close() {}, open_: false }) },
+  });
+  t.after(() => runtime.dispose());
+  const id = "test.remount";
+  const granted = ["ui:entry", "ui:sidebar-nav", "ui:main-area", "ui:right-panel"];
+  const stale = await connect(runtime, id, granted);
+  runtime.deactivate(id);
+  const next = await connect(runtime, id, granted);
+  for (const ctx of [next, stale]) {
+    const item = { id: "panel", title: "Panel", open() {}, render() {} };
+    ctx.entry!.add(item);
+    ctx.sidebarNav!.add(item);
+    ctx.mainArea!.mount(item);
+    ctx.rightPanel!.mount(item);
+  }
+  assert.equal(registrations, 4);
+});
+
+test("unsubscribing from old sessions also frees their scope cleanups", () => {
+  const scope = new Scope();
+  const pump = createEventPump(() => {}, () => {}, () => {});
+  const bridge = { call: async () => { throw Error(); }, fetch: async () => { throw Error(); }, download: async () => { throw Error(); } };
+  for (let i = 0; i < 100; i++) {
+    pump.subscribe("test", "token", bridge, `session:${i}`, () => {}, scope, null, () => true).dispose();
+  }
+  pump.stop();
+  assert.equal(scope.size, 0);
 });

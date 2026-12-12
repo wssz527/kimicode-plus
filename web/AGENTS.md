@@ -10,6 +10,10 @@
 
 `src/host/` 维护 DOM 挂载、宿主桥与插件宿主接线。`src/host-entry.tsx`、`src/components/SettingsSurface.tsx`、`src/components/OfficialSettingsSections.tsx`、`src/components/PluginSettings.tsx`、`src/components/SessionGrid.tsx` 是现役宿主 UI 的查找入口。`src/plugin-runtime/` 管理插件载入、能力桥、沙箱、挂载、事件与 UIKit。`src/plugin-sdk/` 定义公开插件契约。`src/api.ts`、`src/native.ts` 和 `src/lib/` 只保留生产入口或现役插件契约实际使用的符号。
 
+### 插件启动与释放
+
+`src/host/plugin-host.ts` 对清单、令牌和入口资源的短暂不可用退避重试。`src/plugin-runtime/` 区分事件通道故障与插件回调错误，按核心每批最多 32 个作用域轮询。只有主窗确认更新或上报致命故障。切换实例时按注册句柄释放，右栏容器短暂消失时保留选择。相关回归见 `tests/plugin-stage2.test.ts`、`tests/runtime-sharing.test.ts` 和 `tests/native-host.test.ts`。
+
 ### 退役边界与回归位置
 
 独立工作台的 `App`、`AppShell`、`PairingScreen`、`main`、`pages/`、旧路由与宿主单例均已删除。`PageError` 位于现役 `components/Surfaces.tsx`，由 `PluginSettings` 使用。旧管理窗口、模型/凭据页、任务桥页面及 workspace/browser/chat/usage 导入分支不再进入生产图。

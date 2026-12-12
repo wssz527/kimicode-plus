@@ -19,6 +19,11 @@ export class Scope implements Disposable {
     this.items.push(run);
   }
 
+  remove(cleanup: () => void): void {
+    const index = this.items.lastIndexOf(cleanup);
+    if (index !== -1) this.items.splice(index, 1);
+  }
+
   get size(): number {
     return this.items.length;
   }

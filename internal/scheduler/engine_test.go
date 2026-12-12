@@ -1385,3 +1385,196 @@ func TestStartRunAfterDeletePluginDataLeavesNoOrphanRuns(t *testing.T) {
 		t.Fatalf("orphan runs inserted after DeletePluginData: %+v", runs)
 	}
 }
+
+func TestTickDoesNotReenableTaskPausedAfterDueQuery(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	engine, err := NewEngine(store, newFakeExecutor(), WithNow(func() time.Time { return now }), WithLocation(time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	const owner = "kimicode-plus.scheduler"
+	view, err := engine.SaveTask(ctx, owner, SaveTaskInput{Name: "pause", Prompt: "test", CWD: t.TempDir(), Schedule: ScheduleRule{Kind: "daily", Time: "09:05"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(6 * time.Minute)
+	var once sync.Once
+	engine.SetPluginEnabledChecker(func(string) bool {
+		once.Do(func() {
+			if _, err := engine.ToggleTask(ctx, owner, view.ID, false); err != nil {
+				t.Error(err)
+			}
+		})
+		return true
+	})
+	if err := engine.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.GetTask(ctx, owner, view.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := store.ListRuns(ctx, owner, view.ID, 10)
+	if err != nil || after.Enabled || after.NextRunAt != "" || len(runs) != 0 {
+		t.Fatalf("stale tick: enabled=%v next=%s runs=%d err=%v", after.Enabled, after.NextRunAt, len(runs), err)
+	}
+}
+
+func TestBoundTaskUsesLiveSessionDirectoryForGitChecks(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := newFakeExecutor()
+	actual, stale := t.TempDir(), t.TempDir()
+	exec.sessions["bound"] = SessionInfo{ID: "bound", CWD: actual}
+	engine, err := NewEngine(store, exec, WithGitChecker(func(_ context.Context, path string) GitWorktreeStatus {
+		return GitWorktreeStatus{IsGitRepo: true, Clean: path != actual}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	input := SaveTaskInput{Name: "bound", Prompt: "run", Mode: ModeBoundSession, SessionID: "bound", CWD: stale, PermissionMode: "yolo", Schedule: ScheduleRule{Kind: "daily", Time: "10:00"}}
+	if _, err := engine.SaveTask(ctx, "owner", input); err == nil {
+		t.Error("saved without checking bound session directory")
+	}
+	for _, confirmed := range []bool{false, true} {
+		ok, _ := engine.preflightCheck(ctx, Task{Mode: ModeBoundSession, SessionID: "bound", CWD: stale, PermissionMode: "yolo", AllowDirtyYolo: confirmed})
+		if ok {
+			t.Errorf("accepted dirty live directory with confirmation for stale path: %v", confirmed)
+		}
+	}
+}
+
+type blockingPublishExecutor struct {
+	*fakeExecutor
+	queued chan struct{}
+	resume chan struct{}
+}
+
+func (f *blockingPublishExecutor) PublishEvent(scope string, value any) {
+	if data, ok := value.(map[string]any); ok && data["kind"] == "run.queued" {
+		close(f.queued)
+		<-f.resume
+	}
+	f.fakeExecutor.PublishEvent(scope, value)
+}
+
+func TestCloseDrainsDispatchBeforeWorkerLaunch(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &blockingPublishExecutor{newFakeExecutor(), make(chan struct{}), make(chan struct{})}
+	engine, err := NewEngine(store, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := engine.SaveTask(ctx, "owner", SaveTaskInput{Name: "drain", Prompt: "run", CWD: t.TempDir(), Schedule: ScheduleRule{Kind: "daily", Time: "09:05"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := engine.RunNow(ctx, "owner", view.ID); done <- err }()
+	select {
+	case <-exec.queued:
+	case err := <-done:
+		t.Fatalf("dispatch: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("no queued event")
+	}
+	closed := make(chan struct{})
+	go func() { engine.Close(); close(closed) }()
+	<-engine.ctx.Done()
+	select {
+	case <-closed:
+		t.Error("Close returned with a dispatch in flight")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(exec.resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	<-closed
+	engine.Close()
+	if engine.activeTaskCount() != 0 || len(exec.sentPrompts) != 0 {
+		t.Fatal("canceled task ran after shutdown")
+	}
+}
+
+func TestMarkReadKeepsActiveAndAwaitingSessionsVisible(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := newFakeExecutor()
+	engine, err := NewEngine(store, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	task, err := engine.SaveTask(ctx, "owner", SaveTaskInput{Name: "archive", Prompt: "test", CWD: t.TempDir(), Schedule: ScheduleRule{Kind: "daily", Time: "10:00"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, status := range []string{RunRunning, RunAwaitingApproval} {
+		run := RunRecord{ID: status, TaskID: task.ID, PluginID: "owner", Mode: ModeNewSession, SessionID: status, Unread: true, Status: status}
+		if err := store.InsertRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			payload, _ := json.Marshal(map[string]any{"id": run.ID})
+			if _, err := engine.Action(ctx, "owner", "schedule.markRead", payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := engine.Action(ctx, "owner", "schedule.markAllRead", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(exec.archivedIDs)+len(exec.batchArchIDs) > 0 {
+		t.Fatalf("archived unfinished sessions: %v %v", exec.archivedIDs, exec.batchArchIDs)
+	}
+}
+
+func TestQueuedSlotRechecksUpdatedConcurrency(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	store, err := NewStore(openTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewEngine(store, newFakeExecutor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if err := store.SetPrefs(ctx, "owner", Prefs{MaxConcurrent: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !engine.acquireSlot(ctx, "owner") {
+		t.Fatal("initial slot")
+	}
+	defer engine.releaseSlot()
+	engine.wakeSlotWaiters()
+	granted := make(chan bool, 1)
+	go func() { granted <- engine.acquireSlot(ctx, "owner") }()
+	waitUntil(t, func() bool { engine.slotMu.Lock(); defer engine.slotMu.Unlock(); return engine.slotChanged != nil })
+	if _, err := engine.Action(ctx, "owner", "schedule.prefs", json.RawMessage(`{"maxConcurrent":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !<-granted {
+		t.Fatal("queued task did not use newly available slot")
+	}
+	engine.releaseSlot()
+}

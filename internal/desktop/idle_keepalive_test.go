@@ -1263,7 +1263,9 @@ func TestKeepAliveSettlementExcludesPriorStep(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("prior main step missing: found=%v err=%v", ok, err)
 	}
-	stepAt := func(offset time.Duration) string { return now.Add(offset).UTC().Format("2006-01-02T15:04:05.000000000Z") }
+	stepAt := func(offset time.Duration) string {
+		return now.Add(offset).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	}
 	// A persisted row that carries the prior step's UUID under the keepalive
 	// turn's id must neither judge the verdict nor be billed twice; replacing
 	// the prior row models the official client re-attributing that step.
@@ -2816,5 +2818,30 @@ func TestIdleKeepAliveAbsoluteDeadlineLimit(t *testing.T) {
 		if (err == nil) != tc.ok || (tc.ok && !parseSortableOrRFC3339(view.UntilAt).Equal(tc.deadline)) {
 			t.Fatalf("deadline=%s minutes=%d: view=%+v err=%v", until, tc.minutes, view, err)
 		}
+	}
+}
+
+func TestReservedKeepAliveExpiresBeforeSubmission(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	keepAliveFixture{home: home, mainAge: 26 * time.Minute}.write(t, "custom/model")
+	h := newIdleTestHarness("custom/model")
+	service := startIdleKeepAliveService(t, h, home, now.Add(-26*time.Minute))
+	before := sessionKeepAliveRecord{SessionID: "s1", Mode: IdleModeCount, TargetCount: 2, LeaseID: "manual", UntilAt: storage.SortableTime(now.Add(-time.Second))}
+	reserved := before
+	reserved.LastPrompt = idleKeepAlivePrompt + " #reserved"
+	reserved.UsedCount = 1
+	reserved.SpentTokens = 500
+	ctx := context.Background()
+	if err := service.saveSessionKeepAlive(ctx, reserved, now); err != nil {
+		t.Fatal(err)
+	}
+	service.sendIdleKeepAlive(idleKeepAliveJob{intentID: "reserved", leaseID: before.LeaseID, sessionID: "s1", preLastTurnID: "turn-user-1", message: reserved.LastPrompt, cwd: home, before: before, sentAt: now.Add(-2 * time.Second)}, nil, nil)
+	h.mu.Lock()
+	prompts := len(h.prompts)
+	h.mu.Unlock()
+	after, err := service.loadSessionKeepAlive(ctx, "s1")
+	if err != nil || prompts != 0 || after.UsedCount != 0 || after.SpentTokens != 0 || after.StoppedReason != "until_expired" || after.LeaseID != "" {
+		t.Fatalf("expired reservation: prompts=%d count=%d spent=%d stop=%q lease=%q err=%v", prompts, after.UsedCount, after.SpentTokens, after.StoppedReason, after.LeaseID, err)
 	}
 }

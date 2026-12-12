@@ -649,3 +649,34 @@ test("HUD syncs light/dark scheme via onThemeChange and ekd:theme-change, and ma
   const recentRow = mainRoot.querySelector(".ekdp-ck-recent-row");
   assert.ok(recentRow, "recentIdle section must remain intact");
 });
+
+
+test("cockpit releases listeners when stopped during command registration", async () => {
+  let stop: (() => void) | undefined;
+  let resume!: () => void;
+  const registering = new Promise<void>(resolve => { resume = resolve; });
+  const held = new Set<string>();
+  const commands = new Set<string>();
+  let reads = 0;
+  const starting = cockpit.activate({
+    onDispose(fn: () => void) { stop = fn; },
+    events: { on(name: string) { held.add(name); return { dispose() { held.delete(name); } }; } },
+    commands: {
+      async register(name: string) { commands.add(name); await registering; },
+      async unregister(name: string) { commands.delete(name); },
+    },
+    storage: { async get() { reads++; } },
+  });
+  try {
+    assert.equal(commands.size, 4);
+    assert.ok(held.size > 0);
+    assert.ok(stop);
+    stop();
+    assert.equal(held.size, 0);
+  } finally {
+    resume();
+    (await starting).dispose();
+  }
+  assert.equal(commands.size, 0);
+  assert.equal(reads, 0);
+});

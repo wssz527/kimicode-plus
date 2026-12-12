@@ -43,9 +43,18 @@ def is_prerelease(tag):
     return '-' in version.split('+', 1)[0]
 
 
+def confirmation_url(api_base, value):
+    base = urllib.parse.urlsplit(api_base)
+    url = urllib.parse.urljoin(api_base.rstrip('/') + '/', value)
+    target = urllib.parse.urlsplit(url)
+    if (target.scheme not in ('https', 'http') or target.scheme != base.scheme
+            or target.netloc.lower() != base.netloc.lower() or target.username is not None):
+        raise ValueError('CNB confirmation URL must have the configured API origin')
+    return url
+
+
 def cnb_json_request(url, token, method='GET', payload=None, timeout=30):
     headers = {
-        'Authorization': f'Bearer {token}',
         'Accept': CNB_ACCEPT,
         'User-Agent': 'KimiCodePlus-ReleaseSync/1.0',
     }
@@ -54,6 +63,7 @@ def cnb_json_request(url, token, method='GET', payload=None, timeout=30):
         data = json.dumps(payload).encode('utf-8')
         headers['Content-Type'] = 'application/json'
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    req.add_unredirected_header('Authorization', f'Bearer {token}')
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
@@ -137,8 +147,7 @@ def upload_release_asset(api_base, repo, token, release_id, file_path, attempts=
             verify_url = data.get('verify_url') or ''
             if not upload_url or not verify_url:
                 raise RuntimeError(f'Missing upload_url/verify_url for {file_path.name}')
-            if not verify_url.startswith(('http://', 'https://')):
-                verify_url = f'{api_base}{verify_url}'
+            verify_url = confirmation_url(api_base, verify_url)
 
             upload_file_put(upload_url, file_path)
 

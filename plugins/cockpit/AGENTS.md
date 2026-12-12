@@ -1,6 +1,6 @@
 # 任务总览交接
 
-`kimicode-plus.cockpit` · `1.0.5` · API v2 inline · 最低核心 `0.2.15`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
+`kimicode-plus.cockpit` · `1.0.9` · API v2 inline · 最低核心 `0.2.15`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
 
 ## 维护入口
 

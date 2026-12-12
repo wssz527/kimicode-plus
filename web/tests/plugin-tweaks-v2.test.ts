@@ -2314,3 +2314,39 @@ test("quick switcher menu preserves button nodes across pointerdown/focusin so c
   assert.equal(runtime.getSnapshot().effectiveSkin.id, "claude-warm", "clicking quick switcher item switches active skin");
   assert.equal(menuEl.hidden, true, "menu closes after selecting a skin");
 });
+
+
+test("sound skins follow active session events and release subscriptions on mute and disposal", async t => {
+  installTestEnv(t, { withObserver: true });
+  const scopes = new Set<string>();
+  let current = "a";
+  let watches = 0;
+  let registrations = 0;
+  let resume!: () => void;
+  const registering = new Promise<void>(resolve => { resume = resolve; });
+  const starting = tweaks.activate({
+    storage: { async get(key: string) { return key === "skin.state" ? { activeSkinId: "retro-qq-2009" } : undefined; } },
+    activeSessionId: () => current,
+    sessions: { watch() { watches++; } },
+    events: { on(name: string) { scopes.add(name); return { dispose() { scopes.delete(name); } }; } },
+    commands: { async register() { registrations++; await registering; } },
+  });
+  await setImmediate();
+  const parallel = registrations;
+  resume();
+  const instance = await starting;
+  t.after(() => instance.dispose());
+  assert.equal(parallel, 4);
+  assert.equal(watches, 0);
+  assert.deepEqual([...scopes], ["session:a"]);
+  current = "b";
+  globalThis.dispatchEvent(new Event("ekd:active-session"));
+  assert.deepEqual([...scopes], ["session:b"]);
+  await instance.runtime!.updatePreferences({ soundMuted: true });
+  assert.equal(scopes.size, 0);
+  await instance.runtime!.updatePreferences({ soundMuted: false });
+  assert.equal(scopes.size, 1);
+  instance.dispose();
+  globalThis.dispatchEvent(new Event("ekd:active-session"));
+  assert.equal(scopes.size, 0);
+});

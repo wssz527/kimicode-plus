@@ -66,3 +66,27 @@ test("core transport constructs valid Response for HTTP 204 empty bodies", async
   assert.equal(response.status, 204);
   assert.equal(await response.text(), "");
 });
+
+
+test("changing scopes, unsubscribing and closing abort obsolete native long polls", async () => {
+  const signals: AbortSignal[] = [];
+  const host = createNativeHost({
+    request: <T>(_action: string, _params?: unknown, options?: { signal?: AbortSignal }) => new Promise<T>((_, reject) => {
+      const signal = options!.signal!;
+      signals.push(signal);
+      signal.addEventListener("abort", () => reject(signal.reason));
+    }),
+  }, { activeSession: () => "", close() {} });
+  const first = host.subscribe("session:a", () => {});
+  await Promise.resolve();
+  const second = host.subscribe("session:b", () => {});
+  await Promise.resolve();
+  assert.deepEqual(signals.map(s => s.aborted), [true, false]);
+  first();
+  second();
+  assert.equal(signals[1]!.aborted, true);
+  host.subscribe("plugins", () => {});
+  await Promise.resolve();
+  host.close();
+  assert.equal(signals[2]!.aborted, true);
+});

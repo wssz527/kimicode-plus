@@ -144,6 +144,50 @@ class PackageManifestGateTest(unittest.TestCase):
         self.assertIn(f'VERSION={self.harness.version} sh scripts/crossbuild.sh', result.stderr)
         self.assertFalse((self.harness.root / 'dist' / 'release' / 'manifest.json').exists())
 
+    def test_duplicate_or_ambiguous_build_record_is_refused(self):
+        for change in ('duplicate', 'target', 'bytes'):
+            with self.subTest(change=change):
+                self.harness.write_manifest()
+                path = self.harness.root / 'dist' / 'build-manifest.json'
+                record = json.loads(path.read_text())
+                first = record['binaries'][0]
+                if change == 'duplicate':
+                    record['binaries'].append(first)
+                else:
+                    first[change] = 1 if change == 'bytes' else 'windows-amd64'
+                path.write_text(json.dumps(record))
+                result = self.harness.run()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('build-manifest.json', result.stderr)
+
+    def test_package_rejects_archives_above_client_limit(self):
+        self.harness.write_manifest()
+        spec = importlib.util.spec_from_file_location('release_package', ROOT / 'scripts' / 'package.py')
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        with mock.patch.object(package, 'ROOT', self.harness.root), mock.patch.object(package, 'MAX_ARCHIVE_BYTES', 100, create=True), \
+                mock.patch.object(sys, 'argv', ['package.py']), mock.patch.dict(os.environ, {'RELEASE_SIGNING_PRIVATE_KEY': '', 'RELEASE_REQUIRE_SIGNING': '0'}), \
+                redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, 'size limit'):
+            package.main()
+        self.assertFalse((self.harness.root / 'dist' / 'release' / 'manifest.json').exists())
+
+    def test_late_failure_preserves_the_previous_release(self):
+        self.harness.write_manifest()
+        first = self.harness.run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        release = self.harness.root / 'dist' / 'release'
+        before = {path.name: path.read_bytes() for path in release.iterdir()}
+        self.harness.binaries[binary_name('darwin-arm64')].write_bytes(b'new binary')
+        self.harness.write_manifest()
+        spec = importlib.util.spec_from_file_location('release_package', ROOT / 'scripts' / 'package.py')
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        with (mock.patch.object(package, 'ROOT', self.harness.root), mock.patch.object(package, 'MAX_MANIFEST_BYTES', 100),
+              mock.patch.object(sys, 'argv', ['package.py']), mock.patch.dict(os.environ, {'RELEASE_SIGNING_PRIVATE_KEY': '', 'RELEASE_REQUIRE_SIGNING': '0'}),
+              self.assertRaisesRegex(SystemExit, 'manifest.json exceeds')):
+            package.main()
+        self.assertEqual(before, {path.name: path.read_bytes() for path in release.iterdir()})
+
     def test_invalid_json_is_refused(self):
         (self.harness.root / 'dist' / 'build-manifest.json').write_text('{not json', encoding='utf-8')
         result = self.harness.run('--version', self.harness.version)
