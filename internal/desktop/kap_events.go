@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 )
@@ -109,6 +110,7 @@ type NativeItem struct {
 	Input         any                `json:"input"`
 	InputText     string             `json:"input_text"`
 	Display       json.RawMessage    `json:"display"`
+	toolPreview   *cachedToolPreview
 }
 
 func (item NativeItem) reasoningText() string {
@@ -121,21 +123,162 @@ func (item NativeItem) reasoningText() string {
 	return item.Thinking
 }
 
+const (
+	cachedItemDisplayLimit = 20000
+	// Keep 8 bytes past the 20,000-byte display truncation limit so backing off
+	// to a valid UTF-8 rune boundary still leaves len > 20000 and preserves the
+	// exact boundedText truncation suffix without pinning multi-MB strings.
+	cachedItemRawMaxBytes = cachedItemDisplayLimit + 8
+)
+
+func clipRawUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.Clone(s[:cut])
+}
+
+func appendBoundedDelta(current, delta string, maxBytes int) string {
+	if delta == "" || len(current) >= maxBytes {
+		return current
+	}
+	rem := maxBytes - len(current)
+	if len(delta) <= rem {
+		return current + delta
+	}
+	cut := rem
+	for cut > 0 && !utf8.RuneStart(delta[cut]) {
+		cut--
+	}
+	if cut == 0 {
+		return current
+	}
+	if current == "" {
+		return strings.Clone(delta[:cut])
+	}
+	return current + delta[:cut]
+}
+
+func (item *NativeItem) isUserPrompt() bool {
+	return item.Type == "user_message" || item.Type == "user"
+}
+
+func compactCachedItem(item *NativeItem, turnTerminal bool) {
+	item.Reasoning = clipRawUTF8(item.Reasoning, cachedItemRawMaxBytes)
+	item.Thinking = clipRawUTF8(item.Thinking, cachedItemRawMaxBytes)
+	if !item.isUserPrompt() {
+		item.InputText = clipRawUTF8(item.InputText, cachedItemRawMaxBytes)
+		item.Text = clipRawUTF8(item.Text, cachedItemRawMaxBytes)
+	}
+	ended := turnTerminal || item.Status == "ended"
+	item.Output = compactToolValue(item.Output, ended)
+	item.Error = compactToolValue(item.Error, ended)
+	if ended {
+		item.Display = nil
+		item.Input = compactToolValue(item.Input, true)
+	}
+	item.toolPreview = nil
+	if !turnTerminal && item.Type == "tool_call" && item.ItemID != "" {
+		preview := renderToolPreview(item.ItemID, *item)
+		item.toolPreview = &preview
+	}
+}
+
+func compactToolValue(value any, ended bool) any {
+	if s, ok := value.(string); ok {
+		return clipRawUTF8(s, cachedItemRawMaxBytes)
+	}
+	if ended && value != nil {
+		if data, err := json.Marshal(value); err == nil && len(data) > cachedItemDisplayLimit {
+			return toolJSONPrefix(data)
+		}
+	}
+	return value
+}
+
+func toolJSONPrefix(data []byte) string {
+	cut := min(len(data), cachedItemRawMaxBytes)
+	for cut > 0 && cut < len(data) && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	return string(data[:cut])
+}
+
+func compactCachedTurn(turn *NativeTurn) {
+	term := terminalTurn(*turn)
+	for i := range turn.Items {
+		compactCachedItem(&turn.Items[i], term)
+	}
+}
+
+func compactCachedTurns(turns []NativeTurn) {
+	for i := range turns {
+		compactCachedTurn(&turns[i])
+	}
+}
+
+func (item *NativeItem) applyPatch(raw json.RawMessage, terminal bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || len(fields) == 0 {
+		return
+	}
+	next := *item
+	// Unmarshal reuses slices and pointers. Detach patched fields from earlier snapshots.
+	for field := range fields {
+		switch strings.ToLower(field) {
+		case "display":
+			next.Display = nil
+		case "agent_refs":
+			next.AgentRefs = nil
+		case "duration_ms":
+			next.Duration = nil
+		case "attachments":
+			next.Attachments = nil
+		case "tool_calls":
+			next.ToolCalls = nil
+		case "input":
+			next.Input = nil
+		case "output":
+			next.Output = nil
+		case "error":
+			next.Error = nil
+		}
+	}
+	if json.Unmarshal(raw, &next) == nil {
+		compactCachedItem(&next, terminal)
+		*item = next
+	}
+}
+
 func (item *NativeItem) appendDelta(field, delta string) {
 	switch field {
 	case "text", "thinking", "reasoning":
 		if item.Type == "reasoning" || item.Type == "thinking" {
-			item.Text = item.reasoningText() + delta
+			item.Text = appendBoundedDelta(item.reasoningText(), delta, cachedItemRawMaxBytes)
 		} else if field == "text" {
-			item.Text += delta
+			if item.isUserPrompt() {
+				item.Text += delta
+			} else {
+				item.Text = appendBoundedDelta(item.Text, delta, cachedItemRawMaxBytes)
+			}
 		} else {
-			item.Reasoning = item.reasoningText() + delta
+			item.Reasoning = appendBoundedDelta(item.reasoningText(), delta, cachedItemRawMaxBytes)
 		}
 	case "input_text":
-		item.InputText += delta
+		item.toolPreview = nil
+		if item.isUserPrompt() {
+			item.InputText += delta
+		} else {
+			item.InputText = appendBoundedDelta(item.InputText, delta, cachedItemRawMaxBytes)
+		}
 	case "output":
 		if output, ok := item.Output.(string); ok || item.Output == nil {
-			item.Output = output + delta
+			item.toolPreview = nil
+			item.Output = appendBoundedDelta(output, delta, cachedItemRawMaxBytes)
 		}
 	}
 }

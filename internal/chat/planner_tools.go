@@ -85,8 +85,8 @@ func (p *PlannerService) executeTool(ctx context.Context, root string, state *pl
 		state.mu.Unlock()
 		return "", err
 	}
+	p.publishLocked(state)
 	state.mu.Unlock()
-	p.bus.Publish("planner:"+state.thread.ID, p.snapshot(state))
 	allowed := false
 	select {
 	case allowed = <-decision:
@@ -126,10 +126,9 @@ func (p *PlannerService) approveTool(state *plannerState, approvalID string, all
 		state.mu.Unlock()
 		return PlannerThread{}, err
 	}
-	thread := plannerSnapshot(state)
+	thread := p.publishLocked(state)
 	state.mu.Unlock()
 	decision <- allow
-	p.bus.Publish("planner:"+thread.ID, thread)
 	return thread, nil
 }
 

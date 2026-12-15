@@ -163,6 +163,70 @@ type SessionView struct {
 	TurnsError string            `json:"turnsError,omitempty"`
 }
 
+func (v SessionView) EventByteSize() int {
+	s := &v.Session
+	total := 512 + len(v.Phase) + len(v.TurnsError) + cap(v.Goal) + estimateValueBytes(s.Metadata, 1)
+	total += len(s.ID) + len(s.Title) + len(s.CWD) + len(s.Model) + len(s.Status) + len(s.Activity) + len(s.Phase)
+	total += len(s.ArchivedAt) + len(s.UpdatedAt) + len(s.LastTurnReason) + len(s.PendingInteraction) + len(s.ParentSessionID)
+	if config := s.AgentConfig; config != nil {
+		total += 128 + len(config.Model) + len(config.Thinking) + len(config.PermissionMode) + len(config.Profile)
+	}
+	if a := v.Agent; a != nil {
+		total += 128 + len(a.AgentID) + len(a.Status) + len(a.Model) + len(a.Thinking) + len(a.PermissionMode)
+	}
+	total += (cap(v.Messages) - len(v.Messages)) * 256
+	for i := range v.Messages {
+		m := &v.Messages[i]
+		total += 256 + len(m.ID) + len(m.TurnID) + len(m.Role) + len(m.Text) + len(m.ErrorCode) + len(m.Tool) + len(m.Reasoning) + len(m.At) + len(m.Attachments)*64
+		for _, a := range m.Attachments {
+			total += len(a.Kind) + len(a.Name)
+		}
+		for j := range m.ToolCalls {
+			tc := &m.ToolCalls[j]
+			total += 192 + len(tc.ID) + len(tc.Name) + len(tc.Status) + len(tc.TaskID) + len(tc.StartedAt) + len(tc.EndedAt) + estimateValueBytes(tc.Input, 1)
+			if text, ok := tc.Output.(string); !ok || m.Role != "tool" || text != m.Text {
+				total += estimateValueBytes(tc.Output, 1)
+			}
+		}
+	}
+	for i := range v.Approvals {
+		a := &v.Approvals[i]
+		total += 256 + len(a.ID) + len(a.Title) + len(a.Detail) + len(a.ToolCallID) + len(a.ToolName) + estimateValueBytes(a.ToolInput, 1)
+		for _, opt := range a.Options {
+			total += 64 + len(opt.Label) + len(opt.Value) + len(opt.Decision)
+		}
+		for _, q := range a.Questions {
+			total += 160 + len(q.ID) + len(q.Header) + len(q.Body) + len(q.Question) + len(q.OtherLabel)
+			for _, opt := range q.Options {
+				total += 32 + len(opt.ID) + len(opt.Label)
+			}
+		}
+	}
+	for i := range v.Turns {
+		t := &v.Turns[i]
+		total += 256 + len(t.TurnID) + len(t.Kind) + len(t.Status) + len(t.Outcome) + len(t.EndReason) + len(t.Continuation) + len(t.StartedAt) + len(t.EndedAt) + cap(t.Retry)
+		for _, step := range t.Steps {
+			total += 112 + len(step.Outcome) + len(step.StartedAt) + len(step.EndedAt) + len(step.FinishReason)
+		}
+		if o := t.Origin; o != nil {
+			total += 128 + len(o.Kind) + len(o.IntentID) + len(o.LeaseID) + len(o.State) + len(o.AnomalyReason)
+		}
+	}
+	for i := range v.Tasks {
+		t := &v.Tasks[i]
+		total += 384 + len(t.TaskID) + len(t.ID) + len(t.SessionID) + len(t.AgentID) + len(t.Kind) + len(t.Status) + len(t.Outcome) + len(t.Phase)
+		total += len(t.Description) + len(t.ChildAgentID) + len(t.ParentToolCallID) + len(t.Command) + len(t.StartedAt) + len(t.EndedAt)
+		total += len(t.ResultSummary) + len(t.Error) + len(t.StateReason) + len(t.Model) + len(t.Thinking)
+	}
+	for _, todo := range v.Todos {
+		total += 96 + len(todo.Title) + len(todo.Status)
+	}
+	for _, notice := range v.Notices {
+		total += 192 + len(notice.Level) + len(notice.Title) + len(notice.Detail) + len(notice.Code) + len(notice.At)
+	}
+	return total
+}
+
 type nativeEnvelope struct {
 	Code    int             `json:"code"`
 	Message string          `json:"msg"`

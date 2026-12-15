@@ -46,11 +46,17 @@ type AddonFeatureState struct {
 	MultiSession bool `json:"multiSession"`
 }
 
+type cachedTurnMessages struct {
+	messages []NativeMessage
+	errorMsg *NativeMessage
+}
+
 type cachedSession struct {
 	session                 NativeSession
 	turns                   []NativeTurn
 	turnsKnown              bool
 	turnsRevision           uint64
+	renderedTurns           map[string]cachedTurnMessages
 	turnOrigins             map[string]*NativeTurnOrigin
 	turnOriginsRevision     uint64
 	turnOriginsVersion      int64
@@ -1104,6 +1110,8 @@ func (s *NativeService) bootstrap(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"cwd": s.cwd, "models": models, "nativeModels": models, "threads": threads, "sessions": sessions, "recovery": recovery.Recovery, "features": features}, nil
 }
 
+const sessionViewTurnLimit = 50
+
 func (s *NativeService) nativeTurns(ctx context.Context, id string, count int) ([]NativeTurn, error) {
 	raw, err := s.kap.Request(ctx, http.MethodGet, fmt.Sprintf("/sessions/%s/agents/main/turns?page_size=%d", url.PathEscape(id), count), nil)
 	if err != nil {
@@ -1224,7 +1232,7 @@ func (s *NativeService) readSession(ctx context.Context, id string) (cachedSessi
 	}()
 	go func() {
 		defer wg.Done()
-		turns, turnsErr = s.nativeTurns(reqCtx, id, 50)
+		turns, turnsErr = s.nativeTurns(reqCtx, id, sessionViewTurnLimit)
 		if turnsErr != nil {
 			cancel()
 		}
@@ -1245,6 +1253,7 @@ func (s *NativeService) readSession(ctx context.Context, id string) (cachedSessi
 	if turnsErr != nil {
 		return cachedSession{}, turnsErr
 	}
+	compactCachedTurns(turns)
 	origins := s.loadSessionTurnOrigins(id, turns)
 	loaded := cachedSession{
 		session:            session,
@@ -1275,8 +1284,11 @@ func (s *NativeService) mergeColdSession(loaded *cachedSession, prev cachedSessi
 		last := prev.turns[len(prev.turns)-1]
 		if len(loaded.turns) == 0 && prev.liveForeground == "idle" && terminalTurn(last) && loaded.session.UpdatedAt == prev.session.UpdatedAt {
 			loaded.turns = prev.turns
+			loaded.renderedTurns = prev.renderedTurns
 		} else if i := len(loaded.turns) - 1; i >= 0 && loaded.turns[i].TurnID == last.TurnID && terminalTurn(last) && !terminalTurn(loaded.turns[i]) {
+			loaded.turns = slices.Clone(loaded.turns)
 			loaded.turns[i] = last
+			invalidateRenderedTurn(loaded, last.TurnID)
 		}
 	}
 	loaded.interactions = retainEndedInteractions(prev.interactions)
@@ -1439,6 +1451,7 @@ func (s *NativeService) sessionView(ctx context.Context, id string) (SessionView
 	if err != nil {
 		return SessionView{}, err
 	}
+	populateRenderedTurns(&loaded)
 	return s.sessionViewWithOrigins(s.mergeSessionView(id, mySeq, start, loaded)), nil
 }
 
@@ -1453,10 +1466,12 @@ func (s *NativeService) mergeSessionView(id string, mySeq uint64, start, loaded 
 		previous.lastAccess = now
 		backfillSession(&previous.session, loaded.session)
 		reduceSessionState(&previous)
+		populateRenderedTurns(&previous)
 		s.cache[id] = previous
 		return previous
 	}
 	loaded.turns = s.filterRemovedTurnsLocked(id, loaded.turns)
+	pruneRenderedTurns(&loaded, s.removedTurns[id])
 	if s.sessionViewSeq[id] > mySeq {
 		loaded.interactions = s.releasedInteractions[id]
 		reduceSessionState(&loaded)
@@ -1477,10 +1492,12 @@ func (s *NativeService) mergeSessionView(id string, mySeq uint64, start, loaded 
 			previous.turnsError = ""
 			if !previous.turnsKnown && len(previous.turns) == 0 {
 				previous.turns, previous.turnsKnown = loaded.turns, true
+				previous.renderedTurns = loaded.renderedTurns
 			}
 		}
 		previous.lastAccess = now
 		reduceSessionState(&previous)
+		populateRenderedTurns(&previous)
 		s.cache[id] = previous
 		return previous
 	}
@@ -1503,6 +1520,7 @@ func (s *NativeService) mergeSessionView(id string, mySeq uint64, start, loaded 
 	}
 	loaded.lastAccess = now
 	reduceSessionState(&loaded)
+	populateRenderedTurns(&loaded)
 	s.cache[id] = loaded
 	s.pruneSessionCacheLocked(now, nil)
 	if !hasPrevious || previous.session.UpdatedAt != loaded.session.UpdatedAt || previous.session.Phase != loaded.session.Phase {
@@ -1970,7 +1988,9 @@ func (s *NativeService) deleteSessionCacheLocked(id string) {
 				s.releasedInteractions = map[string]map[string]NativeInteraction{}
 			}
 			if saved := s.releasedInteractions[id]; saved != nil {
+				saved = maps.Clone(saved)
 				maps.Copy(saved, ended)
+				s.releasedInteractions[id] = saved
 			} else {
 				s.releasedInteractions[id] = ended
 			}
@@ -2094,8 +2114,9 @@ func (s *NativeService) invalidateConnection(epoch uint64) {
 		cache.revision++
 		cache.session.UpdatedAt = ""
 		reduceSessionState(&cache)
+		populateRenderedTurns(&cache)
 		s.cache[id] = cache
-		s.bus.Publish("session:"+id, sessionViewFromCacheWithOrigins(cache, cache.turnOrigins))
+		s.bus.PublishSnapshot("session:"+id, sessionViewFromCacheWithOrigins(cache, cache.turnOrigins))
 	}
 	s.mu.Unlock()
 	s.wakeAutomation()
@@ -2436,24 +2457,138 @@ func (s *NativeService) sessionViewWithOrigins(cache cachedSession) SessionView 
 	return sessionViewFromCacheWithOrigins(cache, s.loadSessionTurnOrigins(cache.session.ID, cache.turns))
 }
 
+// Keep the live window aligned with session.view. Older turns remain available via session.history.
+func trimLiveTurns(cache *cachedSession) {
+	start := len(cache.turns) - sessionViewTurnLimit
+	if start <= 0 {
+		return
+	}
+	kept := make([]NativeTurn, 0, sessionViewTurnLimit)
+	cache.renderedTurns = maps.Clone(cache.renderedTurns)
+	cache.turnOrigins = maps.Clone(cache.turnOrigins)
+	for _, turn := range cache.turns[:start] {
+		if !terminalTurn(turn) {
+			kept = append(kept, turn)
+			continue
+		}
+		delete(cache.renderedTurns, turn.TurnID)
+		delete(cache.turnOrigins, turn.TurnID)
+	}
+	cache.turns = append(kept, cache.turns[start:]...)
+}
+
+func turnCacheEligible(turns []NativeTurn, index int, mainTurnActive bool) bool {
+	return turns[index].TurnID != "" && (index < len(turns)-1 || !mainTurnActive)
+}
+
+func renderCachedTurn(turn NativeTurn) cachedTurnMessages {
+	msgs := turnMessages(turn)
+	for i := range msgs {
+		msgs[i].Streaming = false
+	}
+	var errMsg *NativeMessage
+	if turn.Error != nil {
+		errMsg = &NativeMessage{
+			ID:        turn.TurnID + "-error",
+			TurnID:    turn.TurnID,
+			Role:      "error",
+			Text:      turn.Error.Message,
+			ErrorCode: turn.Error.Code,
+		}
+	}
+	return cachedTurnMessages{messages: msgs, errorMsg: errMsg}
+}
+
+func populateRenderedTurns(cache *cachedSession) {
+	cloned := false
+	for index, turn := range cache.turns {
+		if !turnCacheEligible(cache.turns, index, cache.session.MainTurnActive) {
+			continue
+		}
+		if _, ok := cache.renderedTurns[turn.TurnID]; ok {
+			continue
+		}
+		if !cloned {
+			if cache.renderedTurns == nil {
+				cache.renderedTurns = make(map[string]cachedTurnMessages, len(cache.turns))
+			} else {
+				cache.renderedTurns = maps.Clone(cache.renderedTurns)
+			}
+			cloned = true
+		}
+		cache.renderedTurns[turn.TurnID] = renderCachedTurn(turn)
+	}
+}
+
+func invalidateRenderedTurn(cache *cachedSession, turnID string) {
+	if turnID == "" || len(cache.renderedTurns) == 0 {
+		return
+	}
+	if _, ok := cache.renderedTurns[turnID]; !ok {
+		return
+	}
+	cache.renderedTurns = maps.Clone(cache.renderedTurns)
+	delete(cache.renderedTurns, turnID)
+}
+
+func pruneRenderedTurns(cache *cachedSession, removed map[string]bool) {
+	if len(removed) == 0 || len(cache.renderedTurns) == 0 {
+		return
+	}
+	for tid := range cache.renderedTurns {
+		if removed[tid] {
+			cache.renderedTurns = maps.Clone(cache.renderedTurns)
+			maps.DeleteFunc(cache.renderedTurns, func(id string, _ cachedTurnMessages) bool { return removed[id] })
+			return
+		}
+	}
+}
+
 func sessionViewFromCacheWithOrigins(cache cachedSession, origins map[string]*NativeTurnOrigin) SessionView {
 	if cache.baseState == nil {
 		reduceSessionState(&cache)
 	}
-	messages := []NativeMessage{}
+	capHint := 0
+	for index, turn := range cache.turns {
+		if turnCacheEligible(cache.turns, index, cache.session.MainTurnActive) {
+			if cached, ok := cache.renderedTurns[turn.TurnID]; ok {
+				capHint += len(cached.messages)
+				if cached.errorMsg != nil {
+					capHint++
+				}
+				continue
+			}
+		}
+		capHint += len(turn.Items)
+		if turn.Error != nil {
+			capHint++
+		}
+	}
+	messages := make([]NativeMessage, 0, capHint)
 	turns := make([]NativeTurnMeta, 0, len(cache.turns))
 	for index, turn := range cache.turns {
 		origin := origins[turn.TurnID]
-		current := turnMessages(turn)
-		for i := range current {
-			current[i].Origin = origin
+		base := len(messages)
+		if cached, ok := cache.renderedTurns[turn.TurnID]; ok && turnCacheEligible(cache.turns, index, cache.session.MainTurnActive) {
+			messages = append(messages, cached.messages...)
+			if cached.errorMsg != nil {
+				messages = append(messages, *cached.errorMsg)
+			}
+		} else {
+			messages = append(messages, turnMessages(turn)...)
 			if index != len(cache.turns)-1 || !cache.session.MainTurnActive {
-				current[i].Streaming = false
+				for i := base; i < len(messages); i++ {
+					messages[i].Streaming = false
+				}
+			}
+			if turn.Error != nil {
+				messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message, ErrorCode: turn.Error.Code})
 			}
 		}
-		messages = append(messages, current...)
-		if turn.Error != nil {
-			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message, ErrorCode: turn.Error.Code, Origin: origin})
+		if origin != nil {
+			for i := base; i < len(messages); i++ {
+				messages[i].Origin = origin
+			}
 		}
 		turns = append(turns, NativeTurnMeta{
 			TurnID:       turn.TurnID,
@@ -2496,6 +2631,12 @@ func boundedText(value any, limit int) string {
 	case nil:
 	default:
 		data, _ := json.Marshal(value)
+		if len(data) > limit {
+			for limit > 0 && !utf8.RuneStart(data[limit]) {
+				limit--
+			}
+			return string(data[:limit]) + "\n…（内容已截断）"
+		}
 		text = string(data)
 	}
 	if len(text) > limit {
@@ -2508,7 +2649,7 @@ func boundedText(value any, limit int) string {
 }
 
 func turnMessages(turn NativeTurn) []NativeMessage {
-	messages := []NativeMessage{}
+	messages := make([]NativeMessage, 0, len(turn.Items))
 	for index, item := range turn.Items {
 		id := item.ItemID
 		if id == "" {
@@ -2529,14 +2670,12 @@ func turnMessages(turn NativeTurn) []NativeMessage {
 			message.Role = "assistant"
 		case "tool_call":
 			message.Role, message.Tool = "tool", item.Name
-			message.Text = boundedText(item.Output, 20000)
-			if item.Error != nil {
-				message.Text = "错误：" + boundedText(item.Error, 4000)
+			preview := item.toolPreview
+			if preview == nil {
+				rendered := renderToolPreview(id, item)
+				preview = &rendered
 			}
-			if message.Text == "" {
-				message.Text = "（" + item.Stage + "）"
-			}
-			message.ToolCalls = []NativeToolCall{toolCallFromItem(id, item)}
+			message.Text, message.ToolCalls = preview.text, preview.calls
 		case "notification":
 			message.Role, message.Text = "system", boundedText(item.Text, 4000)
 		default:
@@ -2549,7 +2688,26 @@ func turnMessages(turn NativeTurn) []NativeMessage {
 	return messages
 }
 
-func toolCallFromItem(id string, item NativeItem) NativeToolCall {
+type cachedToolPreview struct {
+	text  string
+	calls []NativeToolCall
+}
+
+func renderToolPreview(id string, item NativeItem) cachedToolPreview {
+	output := item.Output
+	if item.Error != nil {
+		output = item.Error
+	}
+	text, bounded := boundedToolOutput(output)
+	if item.Error != nil {
+		text = "错误：" + boundedText(text, 4000)
+	} else if text == "" {
+		text = "（" + item.Stage + "）"
+	}
+	return cachedToolPreview{text: text, calls: []NativeToolCall{toolCallFromItemWithOutput(id, item, bounded)}}
+}
+
+func toolCallFromItemWithOutput(id string, item NativeItem, boundedOutput any) NativeToolCall {
 	status := item.Status
 	switch {
 	case item.Stage == "awaiting_approval" && item.Status != "ended":
@@ -2563,19 +2721,16 @@ func toolCallFromItem(id string, item NativeItem) NativeToolCall {
 	case status == "":
 		status = "running"
 	}
-	input, output := item.Input, item.Output
+	input := item.Input
 	if input == nil && item.InputText != "" {
 		input = item.InputText
-	}
-	if item.Error != nil {
-		output = item.Error
 	}
 	return NativeToolCall{
 		ID:        id,
 		Name:      item.Name,
 		Status:    status,
 		Input:     boundedToolValue(input),
-		Output:    boundedToolValue(output),
+		Output:    boundedOutput,
 		Duration:  item.Duration,
 		StartedAt: item.StartedAt,
 		EndedAt:   item.EndedAt,
@@ -2583,13 +2738,32 @@ func toolCallFromItem(id string, item NativeItem) NativeToolCall {
 	}
 }
 
-func boundedToolValue(value any) any {
-	const limit = 20000
-	if text, ok := value.(string); ok {
-		return boundedText(text, limit)
+func boundedToolOutput(value any) (string, any) {
+	switch typed := value.(type) {
+	case nil:
+		return "", nil
+	case string:
+		bounded := boundedText(typed, cachedItemDisplayLimit)
+		return bounded, bounded
+	default:
+		data, err := json.Marshal(value)
+		if err != nil {
+			return "", value
+		}
+		if len(data) > cachedItemDisplayLimit {
+			bounded := boundedText(toolJSONPrefix(data), cachedItemDisplayLimit)
+			return bounded, bounded
+		}
+		return string(data), value
 	}
-	if data, err := json.Marshal(value); err == nil && len(data) > limit {
-		return boundedText(string(data), limit)
+}
+
+func boundedToolValue(value any) any {
+	if _, ok := value.(string); !ok {
+		value = compactToolValue(value, true)
+	}
+	if text, ok := value.(string); ok {
+		return boundedText(text, cachedItemDisplayLimit)
 	}
 	return value
 }
@@ -2779,7 +2953,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					cut = size
 				}
 			}
-			chunk := text[:cut]
+			chunk := strings.Clone(text[:cut])
 			s.bus.Publish("session:"+frame.SessionID, map[string]any{
 				"type":      "task.output",
 				"sessionId": frame.SessionID,
@@ -2832,8 +3006,9 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				}
 				s.recordFrameActivity(&cache, frame)
 				reduceSessionState(&cache)
+				populateRenderedTurns(&cache)
 				s.cache[frame.SessionID] = cache
-				s.bus.Publish("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(cache, cache.turnOrigins))
+				s.bus.PublishSnapshot("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(cache, cache.turnOrigins))
 			}
 		}
 		s.publishActivity(frame)
@@ -2866,6 +3041,8 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		switch frame.Type {
 		case "turns":
 			cache.turns = s.filterRemovedTurnsLocked(frame.SessionID, frame.Turns)
+			compactCachedTurns(cache.turns)
+			cache.renderedTurns = nil
 			cache.turnsKnown = true
 			cache.turnsRevision++
 			cache.turnsError = ""
@@ -2892,7 +3069,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				if cache.turns[index].TurnID == frame.Turn.TurnID {
 					updated := frame.Turn
 					if len(updated.Items) == 0 {
-						updated.Items = cache.turns[index].Items
+						updated.Items = slices.Clone(cache.turns[index].Items)
 					}
 					if len(updated.Steps) == 0 {
 						updated.Steps = cache.turns[index].Steps
@@ -2903,14 +3080,17 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					if updated.Error == nil {
 						updated.Error = cache.turns[index].Error
 					}
+					compactCachedTurn(&updated)
 					cache.turns[index] = updated
 					found = true
 					break
 				}
 			}
 			if !found {
+				compactCachedTurn(&frame.Turn)
 				cache.turns = append(cache.turns, frame.Turn)
 			}
+			invalidateRenderedTurn(&cache, frame.Turn.TurnID)
 			if cache.turns[len(cache.turns)-1].TurnID == frame.Turn.TurnID {
 				cache.liveForeground = "running"
 				if frame.Type == "turn.ended" {
@@ -2958,6 +3138,9 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					cache.interactions = maps.Clone(cache.interactions)
 				}
 				interaction := frame.NativeInteraction
+				if interaction.Status == "ended" {
+					interaction = NativeInteraction{ID: id, Status: interaction.Status, Kind: interaction.Kind}
+				}
 				interaction.turnID = firstNonEmpty(frame.TurnID, frame.Turn.TurnID)
 				cache.interactions[interaction.ID] = interaction
 				cache.interactionRevision++
@@ -2994,7 +3177,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			notice := frame.AsNotice()
 			notices := append(slices.Clone(cache.notices), notice)
 			if len(notices) > 20 {
-				notices = notices[len(notices)-20:]
+				notices = slices.Delete(notices, 0, len(notices)-20)
 			}
 			cache.notices = notices
 		case "item.started", "item.ended", "item.updated", "item.delta", "item.removed", "reasoning.delta", "thinking.delta":
@@ -3018,27 +3201,20 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				}
 				switch frame.Type {
 				case "item.started", "item.ended":
+					item := frame.Item
+					compactCachedItem(&item, terminalTurn(cache.turns[turnIndex]))
 					if index < 0 {
-						cache.turns[turnIndex].Items = append(items, frame.Item)
+						cache.turns[turnIndex].Items = append(items, item)
 					} else {
-						cache.turns[turnIndex].Items[index] = frame.Item
+						cache.turns[turnIndex].Items[index] = item
 					}
 				case "item.removed":
 					if index >= 0 {
-						cache.turns[turnIndex].Items = append(items[:index], items[index+1:]...)
+						cache.turns[turnIndex].Items = slices.Delete(items, index, index+1)
 					}
 				case "item.updated":
 					if index >= 0 {
-						raw, _ := json.Marshal(items[index])
-						var merged map[string]any
-						_ = json.Unmarshal(raw, &merged)
-						var changes map[string]any
-						_ = json.Unmarshal(frame.Set, &changes)
-						for key, value := range changes {
-							merged[key] = value
-						}
-						raw, _ = json.Marshal(merged)
-						_ = json.Unmarshal(raw, &cache.turns[turnIndex].Items[index])
+						items[index].applyPatch(frame.Set, terminalTurn(cache.turns[turnIndex]))
 					}
 				case "item.delta", "reasoning.delta", "thinking.delta":
 					if index >= 0 {
@@ -3049,6 +3225,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 						items[index].appendDelta(field, frame.Delta)
 					}
 				}
+				invalidateRenderedTurn(&cache, frame.TurnID)
 			}
 		case "turns.removed":
 			removed := map[string]bool{}
@@ -3067,6 +3244,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			cache.turns = kept
 			cache.turnsKnown = true
 			cache.turnsRevision++
+			pruneRenderedTurns(&cache, removed)
 			if len(cache.turnOrigins) > 0 {
 				cleaned := make(map[string]*NativeTurnOrigin, len(cache.turnOrigins))
 				for tid, orig := range cache.turnOrigins {
@@ -3098,6 +3276,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		}
 		switch frame.Type {
 		case "turns", "turn.started", "turn.ended":
+			trimLiveTurns(&cache)
 			needsOriginRefresh = len(cache.turns) > 0
 		case "item.started", "item.ended":
 			needsOriginRefresh = frame.Item.Type == "user_message" && len(cache.turns) > 0
@@ -3106,6 +3285,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			needsOriginRefresh = true
 		}
 		reduceSessionState(&cache)
+		populateRenderedTurns(&cache)
 		s.cache[frame.SessionID] = cache
 		viewSnap = cache
 		publishView = true
@@ -3132,6 +3312,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			cur.turnOriginsRevision = snapTurnsRev
 			cur.turnOriginsVersion = originVer
 			reduceSessionState(&cur)
+			populateRenderedTurns(&cur)
 			s.cache[frame.SessionID] = cur
 			if frameTurnID != "" && loadedOrigins != nil {
 				frameOrigin = loadedOrigins[frameTurnID]
@@ -3139,7 +3320,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			if frameOrigin == nil && frameTurnID != "" {
 				frameOrigin = s.inFlightKeepAliveProbeOrigin(frame.SessionID, frameTurnID)
 			}
-			s.bus.Publish("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(cur, loadedOrigins))
+			s.bus.PublishSnapshot("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(cur, loadedOrigins))
 		} else {
 			if frameTurnID != "" {
 				if loadedOrigins != nil {
@@ -3168,7 +3349,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			}
 		}
 		if publishView {
-			s.bus.Publish("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(viewSnap, viewSnap.turnOrigins))
+			s.bus.PublishSnapshot("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(viewSnap, viewSnap.turnOrigins))
 		}
 		s.publishActivityWithOrigin(frame, frameOrigin)
 		s.mu.Unlock()
@@ -3185,9 +3366,9 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			for i := len(cur.turns) - 1; i >= 0; i-- {
 				if cur.turns[i].TurnID == turnID {
 					for _, it := range cur.turns[i].Items {
-						if it.Type == "user_message" {
+						if it.isUserPrompt() {
 							userMsgID = it.ItemID
-							userText = it.Text
+							userText = firstNonEmpty(strings.TrimSpace(it.Text), strings.TrimSpace(it.InputText))
 							break
 						}
 					}

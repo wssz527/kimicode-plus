@@ -51,6 +51,22 @@ type PlannerThread struct {
 	PluginOwner string `json:"pluginOwner,omitempty"`
 }
 
+func (t PlannerThread) EventByteSize() int {
+	total := 512 + len(t.ID) + len(t.Title) + len(t.Model) + len(t.Status) + len(t.Error) + len(t.Workspace) + len(t.PluginOwner) + len(t.Preset)
+	for i := range t.Messages {
+		m := &t.Messages[i]
+		total += 256 + len(m.ID) + len(m.Role) + len(m.Text) + len(m.Tool) + len(m.Reasoning) + len(m.ToolCallID) + len(m.At)
+		for j := range m.ToolCalls {
+			tc := &m.ToolCalls[j]
+			total += 128 + len(tc.ID) + len(tc.Type) + len(tc.Function.Name) + len(tc.Function.Arguments)
+		}
+	}
+	if t.Approval != nil {
+		total += 128 + len(t.Approval.ID) + len(t.Approval.Title) + len(t.Approval.Detail)
+	}
+	return total
+}
+
 type PlannerGenerator interface {
 	Stream(context.Context, string, []provider.Message, []map[string]any, string, func(provider.StreamEvent) error) error
 }
@@ -347,6 +363,13 @@ func plannerSnapshot(state *plannerState) PlannerThread {
 	return thread
 }
 
+// Publish in revision order while holding state.mu so a late snapshot cannot replace a newer one.
+func (p *PlannerService) publishLocked(state *plannerState) PlannerThread {
+	thread := plannerSnapshot(state)
+	p.bus.PublishSnapshot("planner:"+thread.ID, thread)
+	return thread
+}
+
 func plannerPublicMessages(messages []Message) []Message {
 	public := make([]Message, len(messages))
 	copy(public, messages)
@@ -382,7 +405,7 @@ func (p *PlannerService) update(state *plannerState, mutate func(*PlannerThread)
 	if err := p.save(ctx, &state.thread); err != nil {
 		return err
 	}
-	p.bus.Publish("planner:"+state.thread.ID, plannerSnapshot(state))
+	p.publishLocked(state)
 	return nil
 }
 
@@ -415,9 +438,7 @@ func (p *PlannerService) configure(state *plannerState, model, preset string, op
 		return PlannerThread{}, err
 	}
 	state.thread = next
-	thread := plannerSnapshot(state)
-	p.bus.Publish("planner:"+thread.ID, thread)
-	return thread, nil
+	return p.publishLocked(state), nil
 }
 
 func (p *PlannerService) send(ctx context.Context, state *plannerState, text, sourceSessionID string) (PlannerThread, error) {
@@ -511,8 +532,7 @@ func (p *PlannerService) start(state *plannerState, next PlannerThread) (Planner
 	done := make(chan struct{})
 	state.done = done
 	state.stopped = false
-	thread := plannerSnapshot(state)
-	p.bus.Publish("planner:"+thread.ID, thread)
+	thread := p.publishLocked(state)
 	p.wg.Add(1)
 	go p.run(ctx, state, done)
 	return thread, nil
@@ -528,9 +548,8 @@ func (p *PlannerService) stop(ctx context.Context, state *plannerState) (Planner
 			state.mu.Unlock()
 			return PlannerThread{}, err
 		}
-		thread := plannerSnapshot(state)
+		thread := p.publishLocked(state)
 		state.mu.Unlock()
-		p.bus.Publish("planner:"+thread.ID, thread)
 		return thread, nil
 	}
 	cancel, done := state.cancel, state.done
@@ -698,7 +717,7 @@ func (p *PlannerService) run(ctx context.Context, state *plannerState, done chan
 		state.thread.Status = "error"
 		state.thread.Error = "规划结果无法写入本地，请检查数据目录"
 	}
-	p.bus.Publish("planner:"+state.thread.ID, plannerSnapshot(state))
+	p.publishLocked(state)
 }
 
 func (p *PlannerService) runPlannerStep(ctx context.Context, state *plannerState, allowTools bool) (more, truncated bool, err error) {
@@ -723,6 +742,7 @@ func (p *PlannerService) runPlannerStep(ctx context.Context, state *plannerState
 	calls := map[int]*provider.ToolCall{}
 	var nativeContext *provider.PlannerContext
 	lastFlush := time.Now()
+	var answer, reasoning strings.Builder
 	err = p.generator.Stream(ctx, thread.Model, request, plannerToolDefinitions(thread.Options), thread.ID, func(event provider.StreamEvent) error {
 		collectToolCalls(calls, event.ToolCalls)
 		if event.PlannerContext != nil {
@@ -735,8 +755,10 @@ func (p *PlannerService) runPlannerStep(ctx context.Context, state *plannerState
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		message := &state.thread.Messages[index]
-		message.Text += event.Text
-		message.Reasoning += event.Reasoning
+		answer.WriteString(event.Text)
+		reasoning.WriteString(event.Reasoning)
+		message.Text = answer.String()
+		message.Reasoning = reasoning.String()
 		if time.Since(lastFlush) < 120*time.Millisecond {
 			return nil
 		}
@@ -744,7 +766,7 @@ func (p *PlannerService) runPlannerStep(ctx context.Context, state *plannerState
 			return err
 		}
 		lastFlush = time.Now()
-		p.bus.Publish("planner:"+thread.ID, plannerSnapshot(state))
+		p.publishLocked(state)
 		return nil
 	})
 	if err != nil {
