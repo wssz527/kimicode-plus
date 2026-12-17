@@ -511,14 +511,20 @@ const NATIVE_RENDERER_STYLES = `
     .ekd-picker-list strong,.ekd-picker-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .ekd-picker-list small{margin-top:2px;color:var(--color-text-secondary,#aaa);font-size:11px}
     .ekd-picker-foot,.ekd-picker-empty{margin:10px 18px 16px;color:var(--color-text-secondary,#aaa);font-size:11px}
-    .ch-tail .upd-pill{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border:0;border-radius:9999px;font:500 11.5px/1 var(--font-ui,system-ui);white-space:nowrap;cursor:pointer;background:var(--color-warning,#d9822b);color:var(--color-text-on-accent,#fff);transition:filter 120ms ease;-webkit-app-region:no-drag}
-    .ch-tail .upd-pill:hover{filter:brightness(1.08)}
-    .ch-tail .upd-pill:focus-visible{outline:none;box-shadow:var(--p-focus-ring,0 0 0 2px color-mix(in srgb,var(--color-accent,#5b8def) 55%,transparent))}
-    .ch-tail .upd-pill[data-state="downloading"],.ch-tail .upd-pill[data-state="verifying"],.ch-tail .upd-pill[data-state="restarting"]{background:var(--color-accent,#5b8def);color:var(--color-text-on-accent,#fff)}
-    .ch-tail .upd-pill[data-state="rolled_back"]{background:var(--color-danger,#c64b52);color:var(--color-text-on-accent,#fff)}
-    .ch-tail .upd-pill .upd-pill-icon-wrap{display:inline-flex;flex:none;align-items:center;justify-content:center}
-    .ch-tail .upd-pill .upd-pill-icon{flex:none;color:currentColor}
-    .ch-tail .upd-pill .upd-pill-text{font-variant-numeric:tabular-nums}
+    [data-ekd-update-pill].upd-pill{display:inline-flex;align-items:center;gap:4px;flex:none;height:24px;padding:0 9px;border:0;border-radius:9999px;font:500 11.5px/1 var(--font-ui,system-ui);white-space:nowrap;cursor:pointer;background:var(--color-warning,#d9822b);color:var(--color-text-on-accent,#fff);transition:filter 120ms ease;-webkit-app-region:no-drag}
+    [data-ekd-update-pill].upd-pill:hover{filter:brightness(1.08)}
+    [data-ekd-update-pill].upd-pill:focus-visible{outline:none;box-shadow:var(--p-focus-ring,0 0 0 2px color-mix(in srgb,var(--color-accent,#5b8def) 55%,transparent))}
+    [data-ekd-update-pill].upd-pill[data-state="downloading"],[data-ekd-update-pill].upd-pill[data-state="verifying"],[data-ekd-update-pill].upd-pill[data-state="restarting"]{background:var(--color-accent,#5b8def);color:var(--color-text-on-accent,#fff)}
+    [data-ekd-update-pill].upd-pill[data-state="rolled_back"]{background:var(--color-danger,#c64b52);color:var(--color-text-on-accent,#fff)}
+    [data-ekd-update-pill].upd-pill .upd-pill-icon-wrap{display:inline-flex;flex:none;align-items:center;justify-content:center}
+    [data-ekd-update-pill].upd-pill .upd-pill-icon{flex:none;color:currentColor}
+    [data-ekd-update-pill].upd-pill .upd-pill-text{font-variant-numeric:tabular-nums}
+    .custom-titlebar-safe>[data-ekd-update-pill].upd-pill{margin-left:auto;margin-right:8px}
+    .side.macos-desktop.history-nav .ch-tail:has(>[data-ekd-update-pill]){max-width:100%}
+    .side.macos-desktop .ch-tail [data-ekd-update-pill].upd-pill{width:24px;height:24px;padding:0;justify-content:center;gap:0}
+    .side.macos-desktop .ch-tail [data-ekd-update-pill].upd-pill .upd-pill-text{display:none}
+    @container sidebar-header (max-width: 210px){.ch-tail [data-ekd-update-pill].upd-pill{width:24px;height:24px;padding:0;justify-content:center;gap:0}.ch-tail [data-ekd-update-pill].upd-pill .upd-pill-text{display:none}}
+    @container (max-width: 520px){header.chat-header>[data-ekd-update-pill].upd-pill{width:24px;height:24px;padding:0;justify-content:center;gap:0}header.chat-header>[data-ekd-update-pill].upd-pill .upd-pill-text{display:none}}
     .ekd-upd-pop{position:fixed;z-index:var(--ekdp-z-widget,9300);box-sizing:border-box;max-height:calc(100vh - 24px);overflow-y:auto;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
     .ekd-upd-head{display:flex;align-items:flex-start;gap:10px}
     .ekd-upd-heading{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
@@ -573,7 +579,7 @@ const NATIVE_RENDERER_STYLES = `
 
 const STREAMING_CHAT_SELECTOR = '.chat-messages, .msg-list, .message-list, .a-msg, .u-turn';
 const THINKING_NODE_SELECTOR = '.think, [data-ekdp-thinking]';
-const HOST_STRUCTURE_SELECTOR = '.composer, .composer-card, .settings-dialog, .settings-region, [role="dialog"], .user-menu, .side, .side-footer, .pt-shell, .chat-header, .ch-tail, [data-ekd-official-section], .ekd-settings-mount';
+const HOST_STRUCTURE_SELECTOR = '.composer, .composer-card, .settings-dialog, .settings-region, [role="dialog"], .user-menu, .side, .side-footer, .pt-shell, .chat-header, .ch-tail, .custom-titlebar-safe, [data-ekd-official-section], .ekd-settings-mount';
 
 function nodeToElement(node) {
   if (!node) return null;
@@ -2381,7 +2387,16 @@ function createSlotEngine(deps) {
       state.pluginUpdateNote,
       state.pluginUpdateError,
     ].join('|');
-    if (state.updatePill?.parentElement === tail && digest === state.updatePillDigest) return;
+    const isChatHeader = tail.classList?.contains('chat-header') ?? false;
+    const spacer = isChatHeader ? tail.querySelector('.ch-spacer') : null;
+    const beforeEl = !spacer && isChatHeader
+      ? (tail.querySelector('.ch-session-info') ?? tail.querySelector('.ch-toggles'))
+      : null;
+    const positioned = state.updatePill?.parentElement === tail
+      && (spacer
+        ? spacer.nextElementSibling === state.updatePill
+        : (!beforeEl || state.updatePill.nextElementSibling === beforeEl));
+    if (positioned && digest === state.updatePillDigest) return;
     state.updatePillDigest = digest;
     if (!state.updatePill) {
       const pill = markSelfManaged(document.createElement('button'));
@@ -2397,7 +2412,13 @@ function createSlotEngine(deps) {
       state.updatePill = pill;
     }
     const pill = state.updatePill;
-    if (pill.parentElement !== tail) tail.append(pill);
+    if (spacer) {
+      if (spacer.nextElementSibling !== pill) spacer.after(pill);
+    } else if (beforeEl) {
+      if (pill.nextElementSibling !== beforeEl) tail.insertBefore(pill, beforeEl);
+    } else if (pill.parentElement !== tail) {
+      tail.append(pill);
+    }
     const label = updatePillLabel(status);
     pill.dataset.state = pillState;
     pill.setAttribute('aria-label', `KimiCode+ ${label}`);
@@ -3765,10 +3786,14 @@ function createPluginHost(deps) {
       if (typeof definition.title !== 'string' || !definition.title.trim()) throw new Error('插件入口必须有 title');
       const key = pluginId + ':' + definition.id;
       const faultIdentity = capturePluginFaultIdentity(pluginId);
-      state.pluginEntries.set(key, { pluginId, definition, faultIdentity });
+      const entry = { pluginId, definition, faultIdentity };
+      state.pluginEntries.set(key, entry);
       syncNativeEntries();
-      if (options.surface === 'plugin' && pluginId === options.pluginId) queueMicrotask(() => runPluginEntry(pluginId, definition, faultIdentity));
+      if (options.surface === 'plugin' && pluginId === options.pluginId) queueMicrotask(() => {
+        if (state.pluginEntries.get(key) === entry) runPluginEntry(pluginId, definition, faultIdentity);
+      });
       return { dispose: () => {
+        if (state.pluginEntries.get(key) !== entry) return;
         state.pluginEntries.delete(key);
         removeEntry('plugin:' + key);
         syncNativeEntries();
@@ -3783,9 +3808,11 @@ function createPluginHost(deps) {
       if (typeof definition.title !== 'string' || !definition.title.trim()) throw new Error('侧栏入口必须有 title');
       const key = pluginId + ':' + definition.id;
       const faultIdentity = capturePluginFaultIdentity(pluginId);
-      state.pluginSidebarNav.set(key, { pluginId, definition, faultIdentity });
+      const entry = { pluginId, definition, faultIdentity };
+      state.pluginSidebarNav.set(key, entry);
       syncNativeEntries();
       return { dispose: () => {
+        if (state.pluginSidebarNav.get(key) !== entry) return;
         state.pluginSidebarNav.delete(key);
         removeEntry('sidebar:' + key);
         syncNativeEntries();
@@ -4012,10 +4039,11 @@ function createPluginHost(deps) {
         host.remove();
       };
       entry.dispose = dispose;
+      const isCurrent = () => !released && state.pluginPanels.get(pluginId) === entry;
       return {
-        open: () => activatePluginPanel(pluginId),
-        close: () => deactivatePluginPanel(pluginId),
-        get open_() { return state.activePluginPanel === pluginId; },
+        open: () => { if (isCurrent()) activatePluginPanel(pluginId); },
+        close: () => { if (isCurrent()) deactivatePluginPanel(pluginId); },
+        get open_() { return isCurrent() && state.activePluginPanel === pluginId; },
         dispose,
       };
     },
@@ -4239,6 +4267,50 @@ function createPluginHost(deps) {
     return source;
   }
 
+  async function loadPluginStaticAsset(
+    id,
+    assetPath,
+    callOptions,
+  ) {
+    const cleaned = typeof assetPath === 'string' ? assetPath.trim() : '';
+    if (!cleaned || !cleaned.startsWith('assets/') || cleaned.includes('\\') || cleaned.includes('..') || cleaned.includes('?') || cleaned.includes('#')) {
+      throw new Error('插件静态资源路径无效');
+    }
+    const revision = state.pluginRevisions.get(id) || state.pluginActivating?.get(id)?.revision || '';
+    const key = id + '/' + cleaned + '/static' + (revision ? '/' + revision : '');
+    if (state.pluginAssets.has(key)) return state.pluginAssets.get(key);
+    let urlPath = '/plugins/' + encodeURIComponent(id) + '/assets/' + cleaned.split('/').map(encodeURIComponent).join('/');
+    if (revision) {
+      const parsed = parsePluginRevision(revision);
+      if (parsed) {
+        urlPath += '?version=' + encodeURIComponent(parsed.version)
+          + '&updatedAt=' + encodeURIComponent(parsed.updatedAt)
+          + '&capabilities=' + encodeURIComponent(parsed.capabilities);
+      }
+    }
+    const asset = await coreGet(urlPath, { signal: callOptions?.signal });
+    if (state.removed || isStale()) {
+      const disabledError = new Error('插件已停用');
+      disabledError.code = 'PLUGIN_DISABLED';
+      throw disabledError;
+    }
+    if (revision) {
+      const validMeta = typeof asset?.version === 'string'
+        && typeof asset?.updatedAt === 'string'
+        && Array.isArray(asset?.capabilities)
+        && pluginRevisionOf(asset) === revision;
+      if (!validMeta || !isLocalRevisionCurrent(id, revision)) {
+        throw makeRevisionMismatchError();
+      }
+    }
+    const result = {
+      source: typeof asset?.source === 'string' ? asset.source : '',
+      encoding: asset?.encoding === 'base64' ? 'base64' : 'utf8',
+    };
+    state.pluginAssets.set(key, result);
+    return result;
+  }
+
   async function syncPlugins(syncOpts) {
     if (state.removed || isStale()) return;
     let pendingActivations = null;
@@ -4456,6 +4528,7 @@ function createPluginHost(deps) {
           };
         })(),
         activeSession,
+        readAsset: loadPluginStaticAsset,
       });
     }
     const currentSession = activeSession();

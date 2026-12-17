@@ -485,6 +485,12 @@ export interface RuntimeOptions {
     unregister(pluginId: string, name: string, token?: string): Promise<unknown>;
     invoke(pluginId: string, name: string, args: unknown, token?: string): Promise<unknown>;
   };
+  /** Optional reader for a plugin's own static files under `assets/`. */
+  readAsset?: (
+    pluginId: string,
+    assetPath: string,
+    callOptions?: BridgeCallOptions,
+  ) => Promise<{ source: string; encoding?: "utf8" | "base64" }>;
   /** Retry backoff delays (ms) when `report.ready` fails transiently. */
   readyRetryDelaysMs?: readonly number[];
   /** Deadline (ms) for plugin module load, activate() and initial async mounts. Defaults to 15000. */
@@ -1208,6 +1214,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
     if (scope === "schedule") return granted.includes("schedule:manage");
     if (scope === "recovery") return granted.includes("recovery:manage") || granted.includes("metrics:read");
     if (scope === "accounts") return granted.includes("accounts:read");
+    if (scope === "extbridge") return granted.includes("extbridge:manage");
     if (scope.startsWith("session:")) return granted.includes("sessions:read");
     if (scope.startsWith("planner:")) return granted.includes("planner:run");
     return false;
@@ -2125,6 +2132,70 @@ export function createPluginRuntime(options: RuntimeOptions) {
       }
       : undefined;
 
+    const normalizePluginAssetPath = (rawPath: string): string => {
+      const cleaned = typeof rawPath === "string" ? rawPath.trim() : "";
+      if (
+        !cleaned
+        || !cleaned.startsWith("assets/")
+        || cleaned.includes("\\")
+        || cleaned.includes("..")
+        || cleaned.includes("?")
+        || cleaned.includes("#")
+        || cleaned.includes("://")
+        || /[\u0000-\u001f]/.test(cleaned)
+      ) {
+        throw new PluginError(400, "PLUGIN_ASSET_INVALID_PATH", "插件静态资源路径必须位于 assets/ 目录内");
+      }
+      const segments = cleaned.split("/");
+      if (segments.some(seg => !seg || seg === "." || seg === "..")) {
+        throw new PluginError(400, "PLUGIN_ASSET_INVALID_PATH", "插件静态资源路径无效");
+      }
+      return cleaned;
+    };
+    const encodeUtf8Base64 = (text: string): string => {
+      const bytes = new TextEncoder().encode(text);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]!);
+      }
+      return btoa(binary);
+    };
+    const assetsApi = options.readAsset
+      ? {
+        async readText(assetPath: string, callOptions?: BridgeCallOptions): Promise<string> {
+          if (!isInstanceLive(instance)) {
+            throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
+          }
+          const normalized = normalizePluginAssetPath(assetPath);
+          const loaded = await options.readAsset!(id, normalized, callOptions);
+          if (!isInstanceLive(instance)) {
+            throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
+          }
+          if (loaded?.encoding === "base64") {
+            throw new PluginError(415, "PLUGIN_ASSET_BINARY", "该资源为二进制文件，请使用 readDataURL 读取");
+          }
+          return typeof loaded?.source === "string" ? loaded.source : "";
+        },
+        async readDataURL(assetPath: string, mimeType: string, callOptions?: BridgeCallOptions): Promise<string> {
+          if (!isInstanceLive(instance)) {
+            throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
+          }
+          const normalized = normalizePluginAssetPath(assetPath);
+          const mime = typeof mimeType === "string" ? mimeType.trim() : "";
+          if (!mime || /[\s;,]/.test(mime)) {
+            throw new PluginError(400, "PLUGIN_ASSET_INVALID_MIME", "MIME 类型无效");
+          }
+          const loaded = await options.readAsset!(id, normalized, callOptions);
+          if (!isInstanceLive(instance)) {
+            throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
+          }
+          const source = typeof loaded?.source === "string" ? loaded.source : "";
+          const base64 = loaded?.encoding === "base64" ? source : encodeUtf8Base64(source);
+          return `data:${mime};base64,${base64}`;
+        },
+      }
+      : undefined;
+
     const builtContext: PluginContext = {
       plugin: identity,
       host,
@@ -2663,6 +2734,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
         else console.info(`[plugin:${id}]`, message);
         void bridge.call("log", { level, message }).catch(() => {});
       },
+      ...(assetsApi ? { assets: assetsApi } : {}),
       onDispose(cleanup) {
         scope.add(cleanup);
       },

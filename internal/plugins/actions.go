@@ -410,6 +410,13 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		}
 		nativePayload = sanitized
 	}
+	if action == "extbridge.save" || action == "extbridge.takeover" {
+		sanitized, err := validatePluginExtBridgePayload(payload)
+		if err != nil {
+			return nil, err
+		}
+		nativePayload = sanitized
+	}
 	var waitLimitMS int
 	if action == "sessions.history" || action == "sessions.approve" || action == "sessions.abort" || action == "sessions.diff" ||
 		action == "sessions.prompts" || action == "sessions.wait" || action == "sessions.continue" || action == "sessions.compact" ||
@@ -479,8 +486,46 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		_ = recordActivity(ctx, m.db, id, ActivitySession, "插件经核心发送会话动作："+action, m.now())
 	case "config.save":
 		_ = recordActivity(ctx, m.db, id, ActivityConfig, "插件修改了 Kimi Code 配置", m.now())
+	case "extbridge.takeover", "extbridge.cert.install", "extbridge.cert.uninstall", "extbridge.sysproxy.apply", "extbridge.sysproxy.restore":
+		_ = recordActivity(ctx, m.db, id, ActivityConfig, "插件执行了浏览器扩展桥接操作："+action, m.now())
 	}
 	return value, nil
+}
+
+func validatePluginExtBridgePayload(payload json.RawMessage) (json.RawMessage, error) {
+	input, err := decodeObject(payload)
+	if err != nil {
+		return nil, err
+	}
+	clean := make(map[string]any, len(input))
+	for _, key := range []string{"enabled", "autoSystemProxy", "overrideQuickActions", "overrideOfficial", "injectModels"} {
+		if raw, exists := input[key]; exists {
+			b, ok := raw.(bool)
+			if !ok {
+				return nil, apiError(http.StatusBadRequest, "PLUGIN_INVALID_PARAMS", "参数 "+key+" 必须是布尔值")
+			}
+			clean[key] = b
+		}
+	}
+	if rawPort, exists := input["port"]; exists && rawPort != nil {
+		f, ok := rawPort.(float64)
+		if !ok || math.Trunc(f) != f {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_INVALID_PARAMS", "参数 port 必须是整数")
+		}
+		port := int(f)
+		if port != 0 && (port < 1024 || port > 65535) {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_INVALID_PARAMS", "参数 port 必须在 1024–65535 之间")
+		}
+		clean["port"] = port
+	}
+	if rawTarget, exists := input["targetModelId"]; exists {
+		s, ok := rawTarget.(string)
+		if !ok || len(s) > 256 || strings.ContainsAny(s, "\x00\r\n") {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_INVALID_PARAMS", "参数 targetModelId 无效")
+		}
+		clean["targetModelId"] = strings.TrimSpace(s)
+	}
+	return json.Marshal(clean)
 }
 
 func (m *Manager) runtimeInfo(ctx context.Context, item entry) map[string]any {

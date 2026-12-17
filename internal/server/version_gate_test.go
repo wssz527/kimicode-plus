@@ -218,16 +218,20 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 	}
 	accountsEntry, accountsArchive := makeEntry("kimicode-plus.accounts", "0.2.8")
 	monitorEntry, monitorArchive := makeEntry("kimicode-plus.monitor", "0.2.8")
+	browserExtEntry, browserExtArchive := makeEntry("kimicode-plus.browser-ext", "0.2.8")
 	if accountsEntry.MinCoreVersion != "0.2.25" {
 		t.Fatalf("real accounts minCoreVersion = %q, want 0.2.25", accountsEntry.MinCoreVersion)
 	}
-	if monitorEntry.MinCoreVersion != "0.2.23" {
-		t.Fatalf("real monitor minCoreVersion = %q, want 0.2.23", monitorEntry.MinCoreVersion)
+	if monitorEntry.MinCoreVersion != "0.2.30" {
+		t.Fatalf("real monitor minCoreVersion = %q, want 0.2.30", monitorEntry.MinCoreVersion)
+	}
+	if browserExtEntry.MinCoreVersion != "0.2.30" {
+		t.Fatalf("real browser-ext minCoreVersion = %q, want 0.2.30", browserExtEntry.MinCoreVersion)
 	}
 	signed, err := plugins.SignPluginCatalog(plugins.OfficialPluginCatalog{
 		GeneratedAt:     "2026-12-03T00:00:00Z",
 		Plugins:         []plugins.OfficialPluginEntry{monitorEntry},
-		ExtendedPlugins: []plugins.OfficialPluginEntry{accountsEntry},
+		ExtendedPlugins: []plugins.OfficialPluginEntry{accountsEntry, browserExtEntry},
 	}, plugins.DefaultOfficialKeyID, priv)
 	if err != nil {
 		t.Fatal(err)
@@ -240,6 +244,8 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 			_, _ = w.Write(accountsArchive)
 		case "/owner/repo/releases/download/plugins-latest/" + monitorEntry.Archive:
 			_, _ = w.Write(monitorArchive)
+		case "/owner/repo/releases/download/plugins-latest/" + browserExtEntry.Archive:
+			_, _ = w.Write(browserExtArchive)
 		default:
 			http.NotFound(w, r)
 		}
@@ -284,40 +290,46 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 	if !stCur.Items["kimicode-plus.monitor"].CanApply {
 		t.Fatalf("core %s must allow installing real monitor plugin: %+v", Version, stCur.Items["kimicode-plus.monitor"])
 	}
+	if !stCur.Items["kimicode-plus.browser-ext"].CanApply {
+		t.Fatalf("core %s must allow installing real browser-ext plugin: %+v", Version, stCur.Items["kimicode-plus.browser-ext"])
+	}
 	if _, err := curMgr.ApplyUpdate(ctx, "kimicode-plus.accounts", plugins.UpdateRequest{ExpectedVersion: accountsEntry.Version, ConfirmCapabilities: true, ConfirmPrivileged: true}); err != nil {
 		t.Fatalf("install real accounts plugin on core %s: %v", Version, err)
 	}
 
-	midMgr := newMgr("0.2.24")
-	stMid, err := midMgr.CheckUpdates(ctx)
+	// Core 0.2.29 allows accounts (0.2.25) but must block monitor (0.2.30) and browser-ext (0.2.30).
+	prevMgr := newMgr("0.2.29")
+	stPrev, err := prevMgr.CheckUpdates(ctx)
+	if err != nil {
+		t.Fatalf("check updates at 0.2.29: %v", err)
+	}
+	if !stPrev.Items["kimicode-plus.accounts"].CanApply {
+		t.Fatalf("core 0.2.29 must allow installing real accounts plugin: %+v", stPrev.Items["kimicode-plus.accounts"])
+	}
+	for _, id := range []string{"kimicode-plus.monitor", "kimicode-plus.browser-ext"} {
+		if stPrev.Items[id].CanApply {
+			t.Fatalf("core 0.2.29 must block %s requiring 0.2.30: %+v", id, stPrev.Items[id])
+		}
+		if !strings.Contains(stPrev.Items[id].CannotApplyReason, "0.2.30") {
+			t.Fatalf("%s block reason on 0.2.29 must cite 0.2.30: %q", id, stPrev.Items[id].CannotApplyReason)
+		}
+	}
+
+	oldMgr := newMgr("0.2.24")
+	stOld, err := oldMgr.CheckUpdates(ctx)
 	if err != nil {
 		t.Fatalf("check updates at 0.2.24: %v", err)
 	}
-	if !stMid.Items["kimicode-plus.monitor"].CanApply {
-		t.Fatalf("core 0.2.24 must allow installing real monitor plugin: %+v", stMid.Items["kimicode-plus.monitor"])
-	}
-	if stMid.Items["kimicode-plus.accounts"].CanApply {
-		t.Fatalf("core 0.2.24 must block real accounts plugin requiring 0.2.25: %+v", stMid.Items["kimicode-plus.accounts"])
-	}
-	if !strings.Contains(stMid.Items["kimicode-plus.accounts"].CannotApplyReason, "0.2.25") {
-		t.Fatalf("accounts block reason on 0.2.24 must cite 0.2.25: %q", stMid.Items["kimicode-plus.accounts"].CannotApplyReason)
-	}
-
-	oldMgr := newMgr("0.2.14")
-	stOld, err := oldMgr.CheckUpdates(ctx)
-	if err != nil {
-		t.Fatalf("check updates at 0.2.14: %v", err)
-	}
 	if stOld.Items["kimicode-plus.accounts"].CanApply {
-		t.Fatalf("core 0.2.14 must block real accounts plugin: %+v", stOld.Items["kimicode-plus.accounts"])
+		t.Fatalf("core 0.2.24 must block real accounts plugin requiring 0.2.25: %+v", stOld.Items["kimicode-plus.accounts"])
 	}
 	if !strings.Contains(stOld.Items["kimicode-plus.accounts"].CannotApplyReason, "0.2.25") {
-		t.Fatalf("accounts block reason must cite 0.2.25: %q", stOld.Items["kimicode-plus.accounts"].CannotApplyReason)
+		t.Fatalf("accounts block reason on 0.2.24 must cite 0.2.25: %q", stOld.Items["kimicode-plus.accounts"].CannotApplyReason)
 	}
 	if stOld.Items["kimicode-plus.monitor"].CanApply {
-		t.Fatalf("core 0.2.14 must block real monitor plugin requiring 0.2.23: %+v", stOld.Items["kimicode-plus.monitor"])
+		t.Fatalf("core 0.2.24 must block real monitor plugin requiring 0.2.30: %+v", stOld.Items["kimicode-plus.monitor"])
 	}
-	if !strings.Contains(stOld.Items["kimicode-plus.monitor"].CannotApplyReason, "0.2.23") {
-		t.Fatalf("monitor block reason on 0.2.14 must cite 0.2.23: %q", stOld.Items["kimicode-plus.monitor"].CannotApplyReason)
+	if !strings.Contains(stOld.Items["kimicode-plus.monitor"].CannotApplyReason, "0.2.30") {
+		t.Fatalf("monitor block reason on 0.2.24 must cite 0.2.30: %q", stOld.Items["kimicode-plus.monitor"].CannotApplyReason)
 	}
 }

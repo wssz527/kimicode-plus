@@ -3,7 +3,9 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -560,7 +562,11 @@ func TestAccountSwitchRollbackBackup(t *testing.T) {
 			targetRow := accountRowForTest(t, context.Background(), service, target.UserID)
 			credPath := fake.credPathFor(targetRow.OAuthKey)
 			backupPath := credPath + ".ekd-bak"
-			if !tc.missingCredential {
+			if tc.missingCredential {
+				if err := os.Remove(credPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+			} else {
 				fake.mu.Lock()
 				fake.tokens["tok-stale-prev"] = AccountProfile{UserID: "uid-stale-prev", Nickname: "Prev"}
 				fake.mu.Unlock()
@@ -2267,84 +2273,310 @@ func TestStep3ConfirmBoundForceSwitchAndSingleTurnContinue(t *testing.T) {
 
 func TestStep3IndependentOAuthKeyPointerMoveAndCrossBoundaryAttribution(t *testing.T) {
 	ctx := context.Background()
-	service, fake, _ := newAccountTestService(t)
+
+	t.Run("canonical kimi-code cross-boundary attribution and config drift conflict", func(t *testing.T) {
+		service, fake, _ := newAccountTestService(t)
+		accA, accB := saveTwoTestAccounts(t, service, fake)
+		rowA := accountRowForTest(t, ctx, service, accA.UserID)
+		rowB := accountRowForTest(t, ctx, service, accB.UserID)
+
+		if rowA.OAuthKey != defaultManagedOAuthKey {
+			t.Fatalf("account A expected canonical %q, got %q", defaultManagedOAuthKey, rowA.OAuthKey)
+		}
+		if rowB.OAuthKey != defaultManagedOAuthKey {
+			t.Fatalf("account B expected canonical %q, got %q", defaultManagedOAuthKey, rowB.OAuthKey)
+		}
+
+		// Seed an unresolved in-flight intent & warm keepalive anchor under A before switch.
+		nowStr := storage.SortableTime(time.Now().UTC())
+		if _, err := service.db.ExecContext(ctx, `INSERT INTO session_keepalive_state(session_id,mode,target_count,until_at,lease_id,anchor_at,anchor_source,last_request_at) VALUES('sess-1','count',2,'2026-12-10T20:00:00Z','lease-a',?,'client_submit',?)`, nowStr, nowStr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.db.ExecContext(ctx, `INSERT INTO automation_intents(id,kind,host_id,session_id,model_id,context_revision,state,created_at,updated_at,result,guard_json) VALUES('ka-inflight-1','idle_keepalive','native','sess-1','','r1','sent',?,?,?,?)`,
+			nowStr, nowStr, `{"leaseId":"lease-a","origin":"keepalive_probe","state":"sent"}`, `{"principal":{"userId":"uid-a","bindingEpoch":1}}`); err != nil {
+			t.Fatal(err)
+		}
+
+		swRaw, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
+		if err != nil {
+			t.Fatalf("switch to B: %v", err)
+		}
+		if sw := swRaw.(AccountSwitchResult); !sw.Switched {
+			t.Fatalf("expected Switched=true, got %+v", sw)
+		}
+
+		// Cross-boundary in-flight receipt must record uncertain_cross_switch and clear B's warm anchor.
+		var resRaw string
+		if err := service.db.QueryRowContext(ctx, `SELECT result FROM automation_intents WHERE id='ka-inflight-1'`).Scan(&resRaw); err != nil {
+			t.Fatal(err)
+		}
+		rec, _ := parseAutomationIntentReceipt(resRaw)
+		if rec.AttributionCertainty != "uncertain_cross_switch" || !rec.Anomaly {
+			t.Fatalf("expected uncertain_cross_switch + anomaly on cross-boundary intent, got %+v", rec)
+		}
+		var leaseID, anchorAt, lastReq string
+		if err := service.db.QueryRowContext(ctx, `SELECT lease_id,anchor_at,last_request_at FROM session_keepalive_state WHERE session_id='sess-1'`).Scan(&leaseID, &anchorAt, &lastReq); err != nil {
+			t.Fatal(err)
+		}
+		if leaseID != "" || anchorAt != "" || lastReq != "" {
+			t.Fatalf("cross-switch did not clear B's warm anchor/lease: lease=%q anchor=%q lastReq=%q", leaseID, anchorAt, lastReq)
+		}
+
+		// External /config modification mid-switch must be rejected with CONFIG_CONFLICT.
+		// Inject the drift right when writeCredentialFile runs (between Step 3 snapshot and configSaveMu recheck).
+		service.writeAccountFileHook = func(target string, data []byte) error {
+			fake.mu.Lock()
+			fake.oauthHost = "https://external-drift.example"
+			fake.mu.Unlock()
+			return writeFileAtomic0600(target, data)
+		}
+		_, conflictErr := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accA.ID)))
+		var ne *NativeError
+		if !errors.As(conflictErr, &ne) || ne.Code != "CONFIG_CONFLICT" {
+			t.Fatalf("expected CONFIG_CONFLICT on external /config drift, got %v", conflictErr)
+		}
+	})
+
+	t.Run("distinct non-synthetic env keys move pointer without overwriting fresh disk token", func(t *testing.T) {
+		service, fake, _ := newAccountTestService(t)
+		keyA := "kimi-code-env-1111111111111111"
+		keyB := "kimi-code-env-2222222222222222"
+		_ = saveAccountUnderOAuthKey(t, service, fake, keyA, "tok-env-a", "ref-env-a", "区A")
+		accB := saveAccountUnderOAuthKey(t, service, fake, keyB, "tok-env-b", "ref-env-b", "区B")
+		// Restore A as active on /config.
+		fake.mu.Lock()
+		fake.oauthKey = keyA
+		fake.tokens["tok-b-already-fresh"] = AccountProfile{UserID: accB.UserID, Nickname: "区B", Plan: "Free", Region: "global"}
+		fake.mu.Unlock()
+		if err := fake.writeDiskTokenFor(keyB, "tok-b-already-fresh", "ref-b-fresh", time.Now().Add(2*time.Hour).Unix()); err != nil {
+			t.Fatal(err)
+		}
+		writeCalls := 0
+		service.writeAccountFileHook = func(target string, data []byte) error {
+			writeCalls++
+			return writeFileAtomic0600(target, data)
+		}
+
+		swRaw, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
+		if err != nil {
+			t.Fatalf("switch to B: %v", err)
+		}
+		if sw := swRaw.(AccountSwitchResult); !sw.Switched {
+			t.Fatalf("expected Switched=true, got %+v", sw)
+		}
+		if writeCalls != 0 {
+			t.Fatalf("expected 0 disk overwrites when B's file already held valid credentials for B, got %d", writeCalls)
+		}
+		if disk := fake.readDiskTokenFor(t, keyB); disk.AccessToken != "tok-b-already-fresh" {
+			t.Fatalf("B's fresh disk token was overwritten: %+v", disk)
+		}
+	})
+}
+
+func TestCanonicalManagedOAuthKey(t *testing.T) {
+	if got := canonicalManagedOAuthKey("", ""); got != defaultManagedOAuthKey {
+		t.Fatalf("empty host/base = %q, want %q", got, defaultManagedOAuthKey)
+	}
+	if got := canonicalManagedOAuthKey("https://auth.kimi.com/", "https://api.kimi.com/coding/v1/"); got != defaultManagedOAuthKey {
+		t.Fatalf("default CN host/base = %q, want %q", got, defaultManagedOAuthKey)
+	}
+	wantGlobalPayload := `{"oauthHost":"https://auth.kimi.ai","baseUrl":"https://api.kimi.ai/coding/v1"}`
+	wantGlobalSum := sha256.Sum256([]byte(wantGlobalPayload))
+	wantGlobalKey := "kimi-code-env-" + hex.EncodeToString(wantGlobalSum[:])[:16]
+	if got := canonicalManagedOAuthKey("https://auth.kimi.ai/", "https://api.kimi.ai/coding/v1/"); got != wantGlobalKey {
+		t.Fatalf("global host/base = %q, want %q", got, wantGlobalKey)
+	}
+	if got := resolveManagedRuntimeOAuthKey("oauth/kimi-code-acc_aeec124c21c5617f", "", defaultManagedBaseURL); got != defaultManagedOAuthKey {
+		t.Fatalf("legacy synthetic CN key = %q, want %q", got, defaultManagedOAuthKey)
+	}
+	if got := resolveManagedRuntimeOAuthKey("kimi-code-acc_deadbeef", "https://auth.kimi.ai", "https://api.kimi.ai/coding/v1"); got != wantGlobalKey {
+		t.Fatalf("legacy synthetic global key = %q, want %q", got, wantGlobalKey)
+	}
+	for _, keep := range []string{"kimi-code", "kimi-code-env-0123456789abcdef", "account-a"} {
+		if got := resolveManagedRuntimeOAuthKey(keep, "", defaultManagedBaseURL); got != keep {
+			t.Fatalf("non-synthetic key %q was rewritten to %q", keep, got)
+		}
+	}
+}
+
+func TestAccountSwitchKimiCode170CanonicalKeyAndLegacyMigration(t *testing.T) {
+	ctx := context.Background()
+	service, fake, vault := newAccountTestService(t)
 	accA, accB := saveTwoTestAccounts(t, service, fake)
 	rowA := accountRowForTest(t, ctx, service, accA.UserID)
 	rowB := accountRowForTest(t, ctx, service, accB.UserID)
 
-	if strings.HasSuffix(rowA.OAuthKey, ".json") || !strings.HasPrefix(rowA.OAuthKey, "kimi-code-") {
-		t.Fatalf("account A expected independent kimi-code-<id> without .json, got %q", rowA.OAuthKey)
+	// Simulate legacy v0.2.25-v0.2.29 state: both DB rows, vault secrets, and /config
+	// carry synthetic kimi-code-acc_<id> keys, while Kimi Code 1.7.0 ALWAYS reads
+	// credentials/kimi-code.json for the default CN endpoint regardless of config.toml.
+	legacyKeyA := "kimi-code-" + rowA.ID
+	legacyKeyB := "kimi-code-" + rowB.ID
+	rewriteLegacy := func(row accountRow, legacyKey string) {
+		rawSec, err := service.getAccountSecretBytes(ctx, vault.KimiAccountStore(), row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sec storedKimiAccountSecret
+		if err := json.Unmarshal(rawSec, &sec); err != nil {
+			t.Fatal(err)
+		}
+		sec.OAuthKey = legacyKey
+		encoded, err := json.Marshal(sec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := vault.KimiAccountStore().Put(ctx, accountVaultRefForVersion(row.ID, row.CredentialVersion), encoded); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.db.ExecContext(ctx, `UPDATE kimi_accounts SET oauth_key=? WHERE id=?`, legacyKey, row.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if strings.HasSuffix(rowB.OAuthKey, ".json") || !strings.HasPrefix(rowB.OAuthKey, "kimi-code-") || rowB.OAuthKey == rowA.OAuthKey {
-		t.Fatalf("account B expected distinct kimi-code-<id> without .json, got %q", rowB.OAuthKey)
-	}
-
-	// Pre-populate B's disk file with a newer valid token already belonging to B;
-	// switching to B must move /config pointer WITHOUT overwriting B's disk file.
+	rewriteLegacy(rowA, legacyKeyA)
+	rewriteLegacy(rowB, legacyKeyB)
 	fake.mu.Lock()
-	fake.tokens["tok-b-already-fresh"] = AccountProfile{UserID: accB.UserID, Nickname: "备号B", Plan: "Free", Region: "cn"}
+	fake.oauthKey = legacyKeyA
 	fake.mu.Unlock()
-	if err := fake.writeDiskTokenFor(rowB.OAuthKey, "tok-b-already-fresh", "ref-b-fresh", time.Now().Add(2*time.Hour).Unix()); err != nil {
-		t.Fatal(err)
+
+	// Wrap fake KAP so /oauth/userinfo strictly mirrors Kimi Code 1.7.0 kt():
+	// for default CN endpoint it ALWAYS reads credentials/kimi-code.json, ignoring oauth/kimi-code-acc_*.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, NativeAPI)
+		if p == "/oauth/userinfo" && r.Method == http.MethodGet {
+			data, err := os.ReadFile(fake.credPathFor(defaultManagedOAuthKey))
+			if err != nil {
+				writeNativeTestEnvelope(w, map[string]any{"kind": "error", "status": 401, "message": "not logged in"})
+				return
+			}
+			var fields rawOAuthTokenFields
+			_ = json.Unmarshal(data, &fields)
+			fake.mu.Lock()
+			profile, ok := fake.tokens[fields.AccessToken]
+			fake.mu.Unlock()
+			if !ok {
+				writeNativeTestEnvelope(w, map[string]any{"kind": "error", "status": 401, "message": "invalid token"})
+				return
+			}
+			writeNativeTestEnvelope(w, map[string]any{
+				"kind": "ok",
+				"userInfo": map[string]any{
+					"userId":        profile.UserID,
+					"nickname":      profile.Nickname,
+					"userLevelName": profile.Plan,
+					"region":        profile.Region,
+				},
+			})
+			return
+		}
+		fake.handle(w, r)
+	}))
+	defer srv.Close()
+	service.kap.mu.Lock()
+	service.kap.base = srv.URL
+	service.kap.mu.Unlock()
+
+	// 1. resolveCodeUsageCredential & accounts.saveCurrent succeed despite stale oauth/kimi-code-acc_* in /config.
+	if cred, ok := service.resolveCodeUsageCredential(ctx); !ok || cred.Secret != "tok-acc-a-secret-1" {
+		t.Fatalf("resolveCodeUsageCredential failed under stale synthetic config key: ok=%t secret=%q", ok, cred.Secret)
 	}
-	writeCalls := 0
-	service.writeAccountFileHook = func(target string, data []byte) error {
-		writeCalls++
-		return writeFileAtomic0600(target, data)
+	if _, err := service.Action(ctx, "accounts.saveCurrent", json.RawMessage(`{"label":"主号A"}`)); err != nil {
+		t.Fatalf("saveCurrent failed under stale synthetic config key: %v", err)
 	}
 
-	// Seed an unresolved in-flight intent & warm keepalive anchor under A before switch.
-	nowStr := storage.SortableTime(time.Now().UTC())
-	if _, err := service.db.ExecContext(ctx, `INSERT INTO session_keepalive_state(session_id,mode,target_count,until_at,lease_id,anchor_at,anchor_source,last_request_at) VALUES('sess-1','count',2,'2026-12-10T20:00:00Z','lease-a',?,'client_submit',?)`, nowStr, nowStr); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.db.ExecContext(ctx, `INSERT INTO automation_intents(id,kind,host_id,session_id,model_id,context_revision,state,created_at,updated_at,result,guard_json) VALUES('ka-inflight-1','idle_keepalive','native','sess-1','','r1','sent',?,?,?,?)`,
-		nowStr, nowStr, `{"leaseId":"lease-a","origin":"keepalive_probe","state":"sent"}`, `{"principal":{"userId":"uid-a","bindingEpoch":1}}`); err != nil {
-		t.Fatal(err)
-	}
-
+	// 2. Switch A -> B succeeds, heals /config back to oauth/kimi-code, and migrates rows to kimi-code.
 	swRaw, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
 	if err != nil {
-		t.Fatalf("switch to B: %v", err)
+		t.Fatalf("switch A -> B under Kimi Code 1.7.0 semantics failed: %v", err)
 	}
 	if sw := swRaw.(AccountSwitchResult); !sw.Switched {
 		t.Fatalf("expected Switched=true, got %+v", sw)
 	}
-	if writeCalls != 0 {
-		t.Fatalf("expected 0 disk overwrites when B's file already held valid credentials for B, got %d", writeCalls)
+	if got := fake.readDiskTokenFor(t, defaultManagedOAuthKey).AccessToken; got != "tok-acc-b-secret-1" {
+		t.Fatalf("kimi-code.json token after A->B = %q, want tok-acc-b-secret-1", got)
 	}
-	if disk := fake.readDiskTokenFor(t, rowB.OAuthKey); disk.AccessToken != "tok-b-already-fresh" {
-		t.Fatalf("B's fresh disk token was overwritten: %+v", disk)
+	if cfgKey, _, _, exists, cfgErr := service.readManagedProviderConfig(ctx); cfgErr != nil || !exists || cfgKey != defaultManagedOAuthKey {
+		t.Fatalf("expected /config oauth.key healed to %q, got %q (exists=%t, err=%v)", defaultManagedOAuthKey, cfgKey, exists, cfgErr)
 	}
-
-	// Cross-boundary in-flight receipt must record uncertain_cross_switch and clear B's warm anchor.
-	var resRaw string
-	if err := service.db.QueryRowContext(ctx, `SELECT result FROM automation_intents WHERE id='ka-inflight-1'`).Scan(&resRaw); err != nil {
-		t.Fatal(err)
+	if gotA := accountRowForTest(t, ctx, service, accA.UserID); gotA.OAuthKey != defaultManagedOAuthKey {
+		t.Fatalf("account A oauth_key not migrated: %q", gotA.OAuthKey)
 	}
-	rec, _ := parseAutomationIntentReceipt(resRaw)
-	if rec.AttributionCertainty != "uncertain_cross_switch" || !rec.Anomaly {
-		t.Fatalf("expected uncertain_cross_switch + anomaly on cross-boundary intent, got %+v", rec)
-	}
-	var leaseID, anchorAt, lastReq string
-	if err := service.db.QueryRowContext(ctx, `SELECT lease_id,anchor_at,last_request_at FROM session_keepalive_state WHERE session_id='sess-1'`).Scan(&leaseID, &anchorAt, &lastReq); err != nil {
-		t.Fatal(err)
-	}
-	if leaseID != "" || anchorAt != "" || lastReq != "" {
-		t.Fatalf("cross-switch did not clear B's warm anchor/lease: lease=%q anchor=%q lastReq=%q", leaseID, anchorAt, lastReq)
+	if gotB := accountRowForTest(t, ctx, service, accB.UserID); gotB.OAuthKey != defaultManagedOAuthKey {
+		t.Fatalf("account B oauth_key not migrated: %q", gotB.OAuthKey)
 	}
 
-	// External /config modification mid-switch must be rejected with CONFIG_CONFLICT.
-	// Inject the drift right when writeCredentialFile runs (between Step 3 snapshot and configSaveMu recheck).
+	// 3. Switch B -> A also succeeds cleanly.
+	if _, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accA.ID))); err != nil {
+		t.Fatalf("switch B -> A failed: %v", err)
+	}
+	if got := fake.readDiskTokenFor(t, defaultManagedOAuthKey).AccessToken; got != "tok-acc-a-secret-1" {
+		t.Fatalf("kimi-code.json token after B->A = %q, want tok-acc-a-secret-1", got)
+	}
+
+	// 4. Write failure on A -> B must roll back cleanly and NEVER contaminate B's vault with A's token.
+	secretBBefore := savedAccountSecret(t, ctx, service, vault, accB.ID)
 	service.writeAccountFileHook = func(target string, data []byte) error {
-		fake.mu.Lock()
-		fake.oauthHost = "https://external-drift.example"
-		fake.mu.Unlock()
-		return writeFileAtomic0600(target, data)
+		return errors.New("injected write failure before disk overwrite")
 	}
-	_, conflictErr := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accA.ID)))
-	var ne *NativeError
-	if !errors.As(conflictErr, &ne) || ne.Code != "CONFIG_CONFLICT" {
-		t.Fatalf("expected CONFIG_CONFLICT on external /config drift, got %v", conflictErr)
+	if _, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID))); err == nil {
+		t.Fatal("expected write failure to abort switch")
+	}
+	if after := savedAccountSecret(t, ctx, service, vault, accB.ID); !bytes.Equal(after, secretBBefore) {
+		t.Fatalf("write failure rollback contaminated B's vault secret:\nbefore=%s\nafter=%s", secretBBefore, after)
+	}
+	if got := fake.readDiskTokenFor(t, defaultManagedOAuthKey).AccessToken; got != "tok-acc-a-secret-1" {
+		t.Fatalf("kimi-code.json altered after write failure rollback: %q", got)
+	}
+}
+
+func TestAcquireOAuthRefreshLockFailsClosedAndReclaimsStale(t *testing.T) {
+	ctx := context.Background()
+	service, fake, _ := newAccountTestService(t)
+	service.oauthLockTimeout = 120 * time.Millisecond
+
+	lockDir := service.kimiOAuthLockDir(defaultManagedOAuthKey)
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatalf("mkdir fresh lock: %v", err)
+	}
+
+	// 1. Fresh lock held by official client must fail closed with OAUTH_LOCK_BUSY.
+	release, err := service.acquireOAuthRefreshLock(ctx, defaultManagedOAuthKey)
+	if err == nil {
+		release()
+		t.Fatal("expected acquireOAuthRefreshLock to fail closed when fresh lock is held")
+	}
+	var nativeErr *NativeError
+	if !errors.As(err, &nativeErr) || nativeErr.Code != "OAUTH_LOCK_BUSY" {
+		t.Fatalf("expected OAUTH_LOCK_BUSY error, got %v", err)
+	}
+
+	// 2. saveCurrentAccount must fail closed rather than reading unlocked while lock is held.
+	fake.tokens["tok-busy"] = AccountProfile{UserID: "u-busy", Nickname: "Busy"}
+	fake.writeDiskToken(t, "tok-busy", "rt-busy", time.Now().Add(time.Hour).Unix())
+	if _, err := service.Action(ctx, "accounts.saveCurrent", json.RawMessage(`{"label":"Busy"}`)); err == nil {
+		t.Fatal("expected accounts.saveCurrent to fail closed while OAuth refresh lock is held")
+	}
+
+	// 3. Cancelled context returns immediately.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if rel, err := service.acquireOAuthRefreshLock(cctx, defaultManagedOAuthKey); !errors.Is(err, context.Canceled) {
+		if rel != nil {
+			rel()
+		}
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// 4. Stale lock (>5s old) is reclaimed cleanly and removed on release.
+	staleAt := time.Now().Add(-10 * time.Second)
+	if err := os.Chtimes(lockDir, staleAt, staleAt); err != nil {
+		t.Fatalf("chtimes stale lock: %v", err)
+	}
+	release, err = service.acquireOAuthRefreshLock(ctx, defaultManagedOAuthKey)
+	if err != nil {
+		t.Fatalf("expected stale lock reclaim to succeed, got %v", err)
+	}
+	release()
+	if _, statErr := os.Stat(lockDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected lock dir removed on release, stat err=%v", statErr)
 	}
 }

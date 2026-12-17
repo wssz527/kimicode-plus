@@ -24,6 +24,7 @@ import (
 
 	"enhancedkimi/internal/cache"
 	"enhancedkimi/internal/credentials"
+	"enhancedkimi/internal/extbridge"
 	"enhancedkimi/internal/httpx"
 	"enhancedkimi/internal/redact"
 	"enhancedkimi/internal/storage"
@@ -181,6 +182,7 @@ type NativeService struct {
 	pendingSwitch        *pendingSwitchState
 	addFlow              *AccountAddFlow
 	writeAccountFileHook func(target string, data []byte) error
+	oauthLockTimeout     time.Duration
 	cliDetector          func(ctx context.Context) bool
 	cliDetectMu          sync.Mutex
 	cliDetectAt          time.Time
@@ -203,6 +205,13 @@ type NativeService struct {
 	idleInFlight    map[string]idleInFlightState
 	idleConfigCache map[string]any
 	idleConfigAt    time.Time
+
+	extBridgeMu               sync.Mutex
+	extBridge                 *extbridge.Manager
+	extBridgeCachedCatalog    configSnapshot
+	extBridgeClient           *http.Client
+	extBridgeDefaultClient    *http.Client
+	extBridgeDefaultTransport *http.Transport
 	idleVerifyPoll  time.Duration
 	intentPrunedAt  time.Time
 }
@@ -274,6 +283,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 		`ALTER TABLE session_keepalive_state ADD COLUMN binding_json TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE session_keepalive_state ADD COLUMN anchor_source TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE automation_intents ADD COLUMN guard_json TEXT NOT NULL DEFAULT ''`,
+		`CREATE TABLE extbridge_settings(id INTEGER PRIMARY KEY CHECK(id=1),config_json TEXT NOT NULL,updated_at TEXT NOT NULL)`,
 	}); err != nil {
 		return nil, err
 	}
@@ -317,6 +327,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 }
 
 func (s *NativeService) Close() {
+	s.closeExtBridge()
 	s.cancel()
 	// Release in-flight event long-polls first: they wait up to the client
 	// timeout, and shutdown must not sit on that deadline.
@@ -559,6 +570,9 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		if err := json.Unmarshal(payload, &input); err != nil {
 			return nil, errors.New("动作参数必须是对象")
 		}
+	}
+	if strings.HasPrefix(action, "extbridge.") {
+		return s.handleExtBridgeAction(ctx, action, input)
 	}
 	if strings.HasPrefix(action, "schedule.") {
 		s.mu.Lock()

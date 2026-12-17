@@ -1,0 +1,29 @@
+{
+  "id": "kimicode-plus.browser-ext",
+  "name": "浏览器扩展桥接",
+  "version": "1.0.0",
+  "minCoreVersion": "0.2.30",
+  "apiVersion": 2,
+  "description": "把 Kimi Code 已配置的全部模型接入 Chrome / Edge 的 Kimi 官方浏览器扩展，支持网页划词替换，并与 KimiWork + 零冲突共存。",
+  "author": "KimiCode+",
+  "license": "MIT",
+  "hostVersions": ["1.*"],
+  "entry": {
+    "renderer": "renderer.js",
+    "settings": "renderer.js"
+  },
+  "capabilities": [
+    "ui:settings",
+    "ui:settings-slot",
+    "extbridge:manage",
+    "commands"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "kimicode-plus.browser-ext.refresh",
+        "title": "刷新浏览器扩展桥接状态"
+      }
+    ]
+  }
+}

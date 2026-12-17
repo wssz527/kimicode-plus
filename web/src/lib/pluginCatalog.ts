@@ -140,6 +140,15 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     icon: "check",
     order: 150,
   },
+  {
+    id: "kimicode-plus.browser-ext",
+    category: "workflow",
+    displayName: "浏览器扩展桥接",
+    shortDescription: "把 Kimi Code 已配置的全部模型接入 Chrome / Edge 的 Kimi 官方浏览器扩展，支持网页划词替换，并与 KimiWork + 零冲突共存。",
+    entryHint: "设置 → 通用 / 扩展插件",
+    icon: "external",
+    order: 160,
+  },
 
   // 3. 自动执行与盯盘
   {

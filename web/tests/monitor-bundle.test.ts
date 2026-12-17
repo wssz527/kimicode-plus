@@ -16,6 +16,9 @@ import { test } from "node:test";
 // 路径解析从 web/ 出发：npm test 从该包运行，与其他读文件的测试同一约定
 const source = readFileSync("../plugins/monitor/renderer.js", "utf8");
 const settingsSource = readFileSync("../plugins/monitor/settings.js", "utf8");
+const riveJsSource = readFileSync("../plugins/monitor/assets/rive/rive.js", "utf8");
+const riveWasmBytes = readFileSync("../plugins/monitor/assets/rive/rive.wasm");
+const riveRivBytes = readFileSync("../plugins/monitor/assets/rive/kimi_avatar_web-PnsTWI-X.riv");
 const url = `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 
 const runtime = globalThis as unknown as Record<string, any>;
@@ -103,21 +106,28 @@ test("the bundled renderer imports the way the host loader imports it", async ()
   assert.equal(typeof settingsModule.renderSettings, "function");
 });
 
-test("importing the renderer has no side effect and activate installs the host shims", async () => {
+test("importing the renderer has no side effect and activate lazy-loads Rive only when pet mounts", async () => {
   installDOM();
   delete runtime.chrome;
+  delete runtime.rive;
   await import(url);
-  // 模块求值只注册入口：宿主替身与 localStorage 覆盖都发生在 activate() 里，
-  // 这样停用插件能把页面完全还原，重复激活也不会叠加副作用。
+  // 模块求值只注册入口：不安装 chrome 替身、也不提前加载或污染 globalThis.rive。
   assert.equal(runtime.chrome as unknown, undefined, "importing the renderer installed the chrome shim");
-  // Rive UMD 在 ESM 严格模式下要靠 globalThis 当 root，否则 root["rive"] 赋值抛 TypeError
-  assert.equal(typeof runtime.rive?.Rive, "function");
-  assert.equal(typeof runtime.rive?.RuntimeLoader, "function");
-  // activate 之后替身必须在位，且资产是内联 data URL 而非扩展目录路径。
+  assert.equal(runtime.rive as unknown, undefined, "importing the renderer eagerly loaded globalThis.rive");
+
+  // 独立的 assets/rive/rive.js 必须是自包含 ESM 且导出 rive.Rive / RuntimeLoader
+  assert.doesNotMatch(riveJsSource, /^\s*import\s[^;]*from\s*["']\./m);
+  const riveModUrl = `data:text/javascript;base64,${Buffer.from(riveJsSource).toString("base64")}`;
+  const riveMod = await import(riveModUrl);
+  assert.equal(typeof riveMod.rive?.Rive, "function");
+  assert.equal(typeof riveMod.rive?.RuntimeLoader, "function");
+
+  // 未挂载宠物画布激活时，不应拉取任何 Rive 静态资产。
   const module = await import(url);
   const releases: Array<() => void> = [];
+  const fetchedAssets: string[] = [];
   const ctx = {
-    plugin: { id: "kimicode-plus.monitor", version: "1.1.1", surface: "host" },
+    plugin: { id: "kimicode-plus.monitor", version: "1.1.10", surface: "host" },
     storage: {
       list: async () => [],
       get: async () => undefined,
@@ -126,21 +136,29 @@ test("importing the renderer has no side effect and activate installs the host s
     },
     core: { request: async () => null },
     events: { on: () => ({ dispose() {} }) },
-    // The panel's real DOM assembly needs a browser (innerHTML parsing); this
-    // smoke test only proves the entry activates and installs its shims.
     ui: { mount: () => ({ dispose() {} }) },
+    assets: {
+      readText: async (path: string) => {
+        fetchedAssets.push(path);
+        if (path === "assets/rive/rive.js") return riveJsSource;
+        throw new Error(`unexpected text asset: ${path}`);
+      },
+      readDataURL: async (path: string, mime: string) => {
+        fetchedAssets.push(path);
+        if (path === "assets/rive/rive.wasm") return `data:${mime};base64,${riveWasmBytes.toString("base64")}`;
+        if (path === "assets/rive/kimi_avatar_web-PnsTWI-X.riv") return `data:${mime};base64,${riveRivBytes.toString("base64")}`;
+        throw new Error(`unexpected binary asset: ${path}`);
+      },
+    },
     log: () => {},
     onDispose: (fn: () => void) => { releases.push(fn); },
     activeSessionId: () => "",
   };
   const active = await module.activate(ctx);
   assert.equal(active?.status, "active");
+  assert.deepEqual(fetchedAssets, [], "Rive assets must not load before pet canvas mounts");
   const shim = runtime.chrome as { runtime?: { getURL?: (path: string) => string } } | undefined;
   assert.equal(typeof shim?.runtime?.getURL, "function");
-  assert.match(String(shim?.runtime?.getURL?.("rive/kimi_avatar_web-PnsTWI-X.riv")), /^data:application\/octet-stream;base64,/);
-  assert.match(String(shim?.runtime?.getURL?.("rive/rive.wasm")), /^data:application\/wasm;base64,/);
-  // activate starts real timers and observers; tear them down so node --test exits,
-  // and prove dispose restores the page (the shim must be gone again).
   for (const release of releases.reverse()) {
     try {
       release();
@@ -151,12 +169,14 @@ test("importing the renderer has no side effect and activate installs the host s
   assert.equal(runtime.chrome as unknown, undefined, "dispose left the chrome shim installed");
 });
 
-test("inlined assets stay inside the host asset limit", () => {
+test("renderer stays lean and Rive assets live in separate files within host limit", () => {
   const limit = 8 << 20;
-  assert.ok(Buffer.byteLength(source, "utf8") <= limit, `renderer.js exceeds ${limit} bytes`);
+  assert.ok(Buffer.byteLength(source, "utf8") <= 300 * 1024, `renderer.js should stay lean (<300 KiB), got ${Buffer.byteLength(source, "utf8")} bytes`);
   assert.ok(Buffer.byteLength(settingsSource, "utf8") <= limit, `settings.js exceeds ${limit} bytes`);
-  // 体积主要来自内联的 wasm 与 riv；两个都必须真的在里面，而不是被悄悄省略
-  for (const marker of ["data:application/wasm;base64,", "data:application/octet-stream;base64,"]) {
-    assert.ok(source.includes(marker), `renderer.js is missing ${marker}`);
-  }
+  assert.ok(Buffer.byteLength(riveJsSource, "utf8") <= limit, `assets/rive/rive.js exceeds ${limit} bytes`);
+  assert.ok(riveWasmBytes.length > 0 && riveWasmBytes.length <= limit, "rive.wasm must be present");
+  assert.ok(riveRivBytes.length > 0 && riveRivBytes.length <= limit, "kimi_avatar_web-PnsTWI-X.riv must be present");
+  // WASM 不再以 base64 内联在 renderer.js 中
+  assert.ok(!source.includes("data:application/wasm;base64,"), "renderer.js must not inline rive.wasm as base64");
+  assert.ok(!source.includes("data:application/octet-stream;base64,"), "renderer.js must not inline .riv as base64");
 });

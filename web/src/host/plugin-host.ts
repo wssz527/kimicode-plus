@@ -1085,6 +1085,50 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     return source;
   }
 
+  async function loadPluginStaticAsset(
+    id: string,
+    assetPath: string,
+    callOptions?: { signal?: AbortSignal },
+  ): Promise<{ source: string; encoding?: 'utf8' | 'base64' }> {
+    const cleaned = typeof assetPath === 'string' ? assetPath.trim() : '';
+    if (!cleaned || !cleaned.startsWith('assets/') || cleaned.includes('\\') || cleaned.includes('..') || cleaned.includes('?') || cleaned.includes('#')) {
+      throw new Error('插件静态资源路径无效');
+    }
+    const revision = state.pluginRevisions.get(id) || state.pluginActivating?.get(id)?.revision || '';
+    const key = id + '/' + cleaned + '/static' + (revision ? '/' + revision : '');
+    if (state.pluginAssets.has(key)) return state.pluginAssets.get(key);
+    let urlPath = '/plugins/' + encodeURIComponent(id) + '/assets/' + cleaned.split('/').map(encodeURIComponent).join('/');
+    if (revision) {
+      const parsed = parsePluginRevision(revision);
+      if (parsed) {
+        urlPath += '?version=' + encodeURIComponent(parsed.version)
+          + '&updatedAt=' + encodeURIComponent(parsed.updatedAt)
+          + '&capabilities=' + encodeURIComponent(parsed.capabilities);
+      }
+    }
+    const asset = await coreGet(urlPath, { signal: callOptions?.signal });
+    if (state.removed || isStale()) {
+      const disabledError: BridgeError = new Error('插件已停用');
+      disabledError.code = 'PLUGIN_DISABLED';
+      throw disabledError;
+    }
+    if (revision) {
+      const validMeta = typeof asset?.version === 'string'
+        && typeof asset?.updatedAt === 'string'
+        && Array.isArray(asset?.capabilities)
+        && pluginRevisionOf(asset) === revision;
+      if (!validMeta || !isLocalRevisionCurrent(id, revision)) {
+        throw makeRevisionMismatchError();
+      }
+    }
+    const result: { source: string; encoding?: 'utf8' | 'base64' } = {
+      source: typeof asset?.source === 'string' ? asset.source : '',
+      encoding: asset?.encoding === 'base64' ? 'base64' : 'utf8',
+    };
+    state.pluginAssets.set(key, result);
+    return result;
+  }
+
   async function syncPlugins(syncOpts?: { waitForActivationMs?: number }): Promise<void> {
     if (state.removed || isStale()) return;
     let pendingActivations: Promise<unknown> | null = null;
@@ -1316,6 +1360,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           };
         })(),
         activeSession,
+        readAsset: loadPluginStaticAsset,
       });
     }
     const currentSession = activeSession();

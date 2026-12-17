@@ -77,6 +77,7 @@ export type PluginCapabilityName =
   | "mcp:probe"
   | "automation:manage"
   | "workspace:read"
+  | "extbridge:manage"
   | "storage"
   | "storage:blob"
   | "net:https"
@@ -728,6 +729,11 @@ export interface PluginContext {
     };
   };
   log(level: "info" | "warn" | "error", message: string): void;
+  /** Read static files bundled under the plugin's own `assets/` directory on demand. */
+  assets?: {
+    readText(path: string, callOptions?: BridgeCallOptions): Promise<string>;
+    readDataURL(path: string, mimeType: string, callOptions?: BridgeCallOptions): Promise<string>;
+  };
   /** Register a teardown that runs when the plugin is disabled or the host closes. */
   onDispose(cleanup: () => void): void;
 

@@ -29,7 +29,7 @@
     "vendor/transcript.js": "e6d632d6f8fd8463ae03652ee327ab4b250bc74f40fe5fe0d76252998876dc88"
   },
   "patches": [
-    { "file": "0001-pet-lifecycle.patch", "sha256": "72ed3ae264324ad06a1922ad1fa23e5b2a5713917ca2e72d07fab17f5ebdedf0" },
+    { "file": "0001-pet-lifecycle.patch", "sha256": "c561625ce1285bc108211402fcd24b030e7ef97ca1ba2e7577e9ee1b498c9b44" },
     { "file": "0002-render-updates.patch", "sha256": "fea717dcb4070829ea0d7166fca01f8ed0d340f3f0a9c8ab35ea3957e6633053" },
     { "file": "0003-widget-config-and-menu.patch", "sha256": "146d773faf83e15af4850c130d6103a9af341ea8a119874db9001282cba88941" },
     { "file": "0004-bridge-session-and-refresh.patch", "sha256": "06c72b1b415f770f122baf72edcc19d4ca6ea6f195a2eb99edd0cb29afacca53" },

@@ -20,6 +20,15 @@ const (
 	// scanSessionBudget bounds how many sessions one pass touches so a large
 	// history does not turn a background tick into a full disk walk.
 	scanSessionBudget = 200
+	// mainStepRetention bounds raw main-agent step storage (preserves 14d recent
+	// retention ranking plus margin for older models).
+	mainStepRetention = 21 * 24 * time.Hour
+	// subagentStepRetention bounds raw subagent step storage (covers today's
+	// summary and 24h hourly history in every timezone with margin; older
+	// subagent steps are kept at UTC-hour granularity in cache_hourly_rollup).
+	subagentStepRetention = 48 * time.Hour
+	// rollupRetention matches cache.history's longest 30d range plus 1d margin.
+	rollupRetention = 31 * 24 * time.Hour
 )
 
 // reclaimCooldown is the minimum gap between space reclaims. The prune deletes
@@ -113,6 +122,24 @@ func NewStore(db *sql.DB, home string) (*Store, error) {
 			last_user_prompt TEXT NOT NULL DEFAULT '',
 			updated_at TEXT NOT NULL DEFAULT '')`,
 		`CREATE INDEX cache_steps_session_turn ON cache_steps(session_id,agent,turn_id,time)`,
+		`DROP INDEX IF EXISTS cache_steps_session_turn`,
+		`DROP INDEX IF EXISTS cache_steps_session_time`,
+		`CREATE INDEX IF NOT EXISTS cache_steps_main_session_time ON cache_steps(session_id,time) WHERE agent='main'`,
+		`CREATE TABLE IF NOT EXISTS cache_hourly_rollup(
+			session_id TEXT NOT NULL,
+			agent TEXT NOT NULL,
+			hour_utc TEXT NOT NULL,
+			model TEXT NOT NULL,
+			steps INTEGER NOT NULL DEFAULT 0,
+			input_other INTEGER NOT NULL DEFAULT 0,
+			input_cache_read INTEGER NOT NULL DEFAULT 0,
+			input_cache_creation INTEGER NOT NULL DEFAULT 0,
+			output INTEGER NOT NULL DEFAULT 0,
+			speed_output INTEGER NOT NULL DEFAULT 0,
+			speed_decode_ms INTEGER NOT NULL DEFAULT 0,
+			speed_samples INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY(session_id,agent,hour_utc,model))`,
+		`CREATE INDEX IF NOT EXISTS cache_hourly_rollup_hour ON cache_hourly_rollup(hour_utc)`,
 	}); err != nil {
 		return nil, err
 	}
@@ -128,6 +155,12 @@ func NewStore(db *sql.DB, home string) (*Store, error) {
 	}); err != nil {
 		return nil, err
 	}
+	// Dropping legacy indexes during migration can place tens of MiB onto the
+	// freelist; hand incremental pages back immediately without touching legacy
+	// auto_vacuum=NONE files (which stay bounded on the scan path).
+	reclaimCtx, reclaimCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_, _ = storage.ReclaimSpace(reclaimCtx, db, storage.ReclaimOptions{MinFreePages: storage.DefaultMinFreePages})
+	reclaimCancel()
 	return &Store{db: db, home: home, files: map[string]*fileState{}}, nil
 }
 
@@ -203,13 +236,13 @@ func (s *Store) Scan(ctx context.Context, now time.Time, force bool) (ScanResult
 		sessions = sessions[:scanSessionBudget]
 		result.BudgetLimited = true
 	}
+	if err = s.prune(ctx, now); err != nil {
+		return result, err
+	}
 	for _, session := range sessions {
 		if err = s.scanSession(ctx, session, now, &result); err != nil {
 			return result, err
 		}
-	}
-	if err = s.prune(ctx); err != nil {
-		return result, err
 	}
 	// A budget-limited or partial pass (such as a broken symlink to an unmounted
 	// volume) only saw part of the sessions tree, so it cannot prove unseen sessions
@@ -232,8 +265,40 @@ type ScanResult struct {
 	BudgetLimited bool
 }
 
+type hourlyRollupKey struct {
+	hourUTC string
+	model   string
+}
+
+type hourlyRollupRow struct {
+	agent   string
+	hourUTC string
+	model   string
+	steps   int64
+	other   int64
+	read    int64
+	create  int64
+	output  int64
+	spdOut  int64
+	spdDec  int64
+	spdCnt  int64
+	replace bool
+}
+
+func retentionCutoffs(now time.Time) (mainCutoff, subCutoff, rollupCutoff time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	hourFloor := now.UTC().Truncate(time.Hour)
+	return hourFloor.Add(-mainStepRetention),
+		hourFloor.Add(-subagentStepRetention),
+		hourFloor.Add(-rollupRetention)
+}
+
 func (s *Store) scanSession(ctx context.Context, session sessionDir, now time.Time, result *ScanResult) error {
+	mainCutoff, subCutoff, rollupCutoff := retentionCutoffs(now)
 	steps := []Step{}
+	rollups := []hourlyRollupRow{}
 	openBackground := 0
 	blocked := false
 	lastUserPrompt := int64(0)
@@ -241,6 +306,7 @@ func (s *Store) scanSession(ctx context.Context, session sessionDir, now time.Ti
 	for _, agent := range session.Agents {
 		path := filepath.Join(session.Dir, "agents", agent, "wire.jsonl")
 		state := s.fileStateFor(path, agent)
+		startedAtZero := state.ref.Offset == 0
 		read, restarted, err := readIncremental(path, state)
 		if err != nil {
 			continue
@@ -249,7 +315,47 @@ func (s *Store) scanSession(ctx context.Context, session sessionDir, now time.Ti
 		if restarted {
 			result.Restarts++
 		}
-		steps = append(steps, read...)
+		fullRead := startedAtZero || restarted
+		cutoff := subCutoff
+		if agent == "main" {
+			cutoff = mainCutoff
+		}
+		archived := map[hourlyRollupKey]*hourlyRollupRow{}
+		for _, step := range read {
+			if step.At.IsZero() || step.At.Before(rollupCutoff) {
+				continue
+			}
+			result.Steps++
+			if !step.At.Before(cutoff) {
+				steps = append(steps, step)
+				continue
+			}
+			hourUTC := storage.SortableTime(step.At.UTC().Truncate(time.Hour))
+			key := hourlyRollupKey{hourUTC: hourUTC, model: step.Model}
+			row := archived[key]
+			if row == nil {
+				row = &hourlyRollupRow{
+					agent:   step.Agent,
+					hourUTC: hourUTC,
+					model:   step.Model,
+					replace: fullRead,
+				}
+				archived[key] = row
+			}
+			row.steps++
+			row.other += step.InputOther
+			row.read += step.InputCacheRead
+			row.create += step.InputCacheCreation
+			row.output += step.Output
+			if step.Output > minSpeedOutput && step.DecodeMS > minSpeedDecodeMS {
+				row.spdOut += step.Output
+				row.spdDec += step.DecodeMS
+				row.spdCnt++
+			}
+		}
+		for _, row := range archived {
+			rollups = append(rollups, *row)
+		}
 		agentCount++
 		if agent == "main" {
 			// A background subagent is open if either signal says so. subagent.spawned
@@ -264,17 +370,14 @@ func (s *Store) scanSession(ctx context.Context, session sessionDir, now time.Ti
 			lastUserPrompt = state.parser.lastUserPrompt
 		}
 	}
-	if len(steps) > 0 {
-		result.Steps += len(steps)
-	}
-	return s.persistSession(ctx, session, agentCount, steps, openBackground, blocked, lastUserPrompt, now)
+	return s.persistSession(ctx, session, agentCount, steps, rollups, openBackground, blocked, lastUserPrompt, now)
 }
 
-// persistSession writes one session's new steps, metadata and live signals in a
-// single transaction. A session with no new steps and unchanged metadata/live
+// persistSession writes one session's new steps, rollups, metadata and live signals in a
+// single transaction. A session with no new steps/rollups and unchanged metadata/live
 // state is skipped entirely: the scan runs every few seconds and rewriting the
 // same row each pass only churns the database.
-func (s *Store) persistSession(ctx context.Context, session sessionDir, agents int, steps []Step, openBackground int, blocked bool, lastUserPrompt int64, now time.Time) error {
+func (s *Store) persistSession(ctx context.Context, session sessionDir, agents int, steps []Step, rollups []hourlyRollupRow, openBackground int, blocked bool, lastUserPrompt int64, now time.Time) error {
 	created, updated := "", ""
 	if session.Meta.CreatedAt > 0 {
 		created = storage.SortableTime(millis(session.Meta.CreatedAt))
@@ -290,15 +393,32 @@ func (s *Store) persistSession(ctx context.Context, session sessionDir, agents i
 	if err != nil {
 		return err
 	}
-	if len(steps) == 0 && !changed {
+	if len(steps) == 0 && len(rollups) == 0 && !changed {
 		return nil
 	}
-	if len(steps) > 0 && !changed {
-		return s.insertSteps(ctx, session.ID, steps)
+	if !changed {
+		return storage.Transaction(ctx, s.db, func(tx *sql.Tx) error {
+			if len(steps) > 0 {
+				if err := insertStepsTx(ctx, tx, session.ID, steps); err != nil {
+					return err
+				}
+			}
+			if len(rollups) > 0 {
+				if err := upsertRollupsTx(ctx, tx, session.ID, rollups); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	}
 	return storage.Transaction(ctx, s.db, func(tx *sql.Tx) error {
 		if len(steps) > 0 {
 			if err := insertStepsTx(ctx, tx, session.ID, steps); err != nil {
+				return err
+			}
+		}
+		if len(rollups) > 0 {
+			if err := upsertRollupsTx(ctx, tx, session.ID, rollups); err != nil {
 				return err
 			}
 		}
@@ -351,6 +471,65 @@ func insertStepsTx(ctx context.Context, tx *sql.Tx, sessionID string, steps []St
 	return nil
 }
 
+func upsertRollupsTx(ctx context.Context, tx *sql.Tx, sessionID string, rollups []hourlyRollupRow) error {
+	var replaceStmt, addStmt *sql.Stmt
+	defer func() {
+		if replaceStmt != nil {
+			_ = replaceStmt.Close()
+		}
+		if addStmt != nil {
+			_ = addStmt.Close()
+		}
+	}()
+	for _, r := range rollups {
+		var stmt *sql.Stmt
+		var err error
+		if r.replace {
+			if replaceStmt == nil {
+				replaceStmt, err = tx.PrepareContext(ctx, `
+					INSERT INTO cache_hourly_rollup(session_id,agent,hour_utc,model,steps,input_other,input_cache_read,input_cache_creation,output,speed_output,speed_decode_ms,speed_samples)
+					VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+					ON CONFLICT(session_id,agent,hour_utc,model) DO UPDATE SET
+						steps=excluded.steps,
+						input_other=excluded.input_other,
+						input_cache_read=excluded.input_cache_read,
+						input_cache_creation=excluded.input_cache_creation,
+						output=excluded.output,
+						speed_output=excluded.speed_output,
+						speed_decode_ms=excluded.speed_decode_ms,
+						speed_samples=excluded.speed_samples`)
+				if err != nil {
+					return err
+				}
+			}
+			stmt = replaceStmt
+		} else {
+			if addStmt == nil {
+				addStmt, err = tx.PrepareContext(ctx, `
+					INSERT INTO cache_hourly_rollup(session_id,agent,hour_utc,model,steps,input_other,input_cache_read,input_cache_creation,output,speed_output,speed_decode_ms,speed_samples)
+					VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+					ON CONFLICT(session_id,agent,hour_utc,model) DO UPDATE SET
+						steps=steps+excluded.steps,
+						input_other=input_other+excluded.input_other,
+						input_cache_read=input_cache_read+excluded.input_cache_read,
+						input_cache_creation=input_cache_creation+excluded.input_cache_creation,
+						output=output+excluded.output,
+						speed_output=speed_output+excluded.speed_output,
+						speed_decode_ms=speed_decode_ms+excluded.speed_decode_ms,
+						speed_samples=speed_samples+excluded.speed_samples`)
+				if err != nil {
+					return err
+				}
+			}
+			stmt = addStmt
+		}
+		if _, err := stmt.ExecContext(ctx, sessionID, r.agent, r.hourUTC, r.model, r.steps, r.other, r.read, r.create, r.output, r.spdOut, r.spdDec, r.spdCnt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func upsertSessionTx(ctx context.Context, tx *sql.Tx, session sessionDir, agents int, created, updated string, now time.Time) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO cache_sessions(session_id,cwd,title,created_at,updated_at,agent_count,scanned_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET cwd=excluded.cwd,title=excluded.title,created_at=excluded.created_at,updated_at=excluded.updated_at,agent_count=excluded.agent_count,scanned_at=excluded.scanned_at`,
 		session.ID, session.Meta.CWD, session.Meta.Title, created, updated, agents, storage.SortableTime(now))
@@ -370,11 +549,68 @@ func boolInt(value bool) int {
 	return 0
 }
 
-// prune drops step rows older than the longest history range so the database
-// cannot grow without bound. 30 days matches cache.history's longest range.
-func (s *Store) prune(ctx context.Context) error {
-	cutoff := storage.SortableTime(time.Now().UTC().Add(-31 * 24 * time.Hour))
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM cache_steps WHERE time < ?`, cutoff); err != nil {
+// Prune rolls aged cache_steps into cache_hourly_rollup, deletes expired raw
+// and rollup rows, and triggers bounded space reclamation.
+func (s *Store) Prune(ctx context.Context, now time.Time) error {
+	return s.prune(ctx, now)
+}
+
+// prune rolls up raw step rows past their retention cutoff (21d for main agent,
+// 48h for subagents) into UTC-hour buckets, deletes expired raw and >31d rollup
+// rows in one transaction, and hands freed pages back to the filesystem.
+func (s *Store) prune(ctx context.Context, now time.Time) error {
+	mainCutoff, subCutoff, rollupCutoff := retentionCutoffs(now)
+	mainStr := storage.SortableTime(mainCutoff)
+	subStr := storage.SortableTime(subCutoff)
+	rollupStr := storage.SortableTime(rollupCutoff)
+	if err := storage.Transaction(ctx, s.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO cache_hourly_rollup(
+				session_id, agent, hour_utc, model,
+				steps, input_other, input_cache_read, input_cache_creation, output,
+				speed_output, speed_decode_ms, speed_samples
+			)
+			SELECT
+				session_id,
+				agent,
+				substr(time, 1, 13) || ':00:00.000000000Z' AS hour_utc,
+				model,
+				COUNT(*),
+				COALESCE(SUM(input_other), 0),
+				COALESCE(SUM(input_cache_read), 0),
+				COALESCE(SUM(input_cache_creation), 0),
+				COALESCE(SUM(output), 0),
+				COALESCE(SUM(CASE WHEN output > ? AND decode_ms > ? THEN output ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN output > ? AND decode_ms > ? THEN decode_ms ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN output > ? AND decode_ms > ? THEN 1 ELSE 0 END), 0)
+			FROM cache_steps
+			WHERE time >= ?
+			  AND ((agent = 'main' AND time < ?) OR (agent != 'main' AND time < ?))
+			GROUP BY session_id, agent, hour_utc, model
+			ON CONFLICT(session_id, agent, hour_utc, model) DO UPDATE SET
+				steps = steps + excluded.steps,
+				input_other = input_other + excluded.input_other,
+				input_cache_read = input_cache_read + excluded.input_cache_read,
+				input_cache_creation = input_cache_creation + excluded.input_cache_creation,
+				output = output + excluded.output,
+				speed_output = speed_output + excluded.speed_output,
+				speed_decode_ms = speed_decode_ms + excluded.speed_decode_ms,
+				speed_samples = speed_samples + excluded.speed_samples`,
+			minSpeedOutput, minSpeedDecodeMS,
+			minSpeedOutput, minSpeedDecodeMS,
+			minSpeedOutput, minSpeedDecodeMS,
+			rollupStr, mainStr, subStr,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM cache_steps WHERE (agent = 'main' AND time < ?) OR (agent != 'main' AND time < ?)`, mainStr, subStr); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM cache_hourly_rollup WHERE hour_utc < ?`, rollupStr); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	// Deleted rows are the usual trigger, but an old database converted at open
@@ -447,7 +683,7 @@ func (s *Store) pruneMissing(ctx context.Context, home string, sessions []sessio
 	for _, session := range sessions {
 		live[session.ID] = true
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT session_id FROM cache_sessions UNION SELECT session_id FROM cache_steps UNION SELECT session_id FROM cache_live`)
+	rows, err := s.db.QueryContext(ctx, `SELECT session_id FROM cache_sessions UNION SELECT session_id FROM cache_steps UNION SELECT session_id FROM cache_hourly_rollup UNION SELECT session_id FROM cache_live`)
 	if err != nil {
 		return err
 	}
@@ -471,7 +707,7 @@ func (s *Store) pruneMissing(ctx context.Context, home string, sessions []sessio
 	rows.Close()
 	if len(stale) > 0 {
 		if err = storage.Transaction(ctx, s.db, func(tx *sql.Tx) error {
-			for _, table := range []string{"cache_steps", "cache_sessions", "cache_live"} {
+			for _, table := range []string{"cache_steps", "cache_hourly_rollup", "cache_sessions", "cache_live"} {
 				if err := deleteSessionRows(ctx, tx, table, stale); err != nil {
 					return err
 				}

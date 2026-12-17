@@ -37,10 +37,10 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:               "kimicode-plus.monitor",
 		Name:             "Monitor",
-		Version:          "1.1.9",
+		Version:          "1.1.10",
 		APIVersion:       1,
 		Description:      "在左侧栏底部常驻显示 5 小时/每周额度、每日用量和外部余额。",
-		MinCoreVersion:   "0.2.23",
+		MinCoreVersion:   "0.2.30",
 		HostVersions:     []string{"1.*"},
 		Capabilities:     []string{"metrics:read", "ui:sidebar", "ui:settings", "storage"},
 		Category:         "core",
@@ -290,6 +290,18 @@ var officialCatalog = []OfficialCatalogEntry{
 		EntryHint:      "输入框工具栏「提示词」",
 		Recommended:    true,
 	},
+	{
+		ID:             "kimicode-plus.browser-ext",
+		Name:           "浏览器扩展桥接",
+		Version:        "1.0.0",
+		APIVersion:     2,
+		Description:    "把 Kimi Code 已配置的全部模型接入 Chrome / Edge 的 Kimi 官方浏览器扩展，支持网页划词替换，并与 KimiWork + 零冲突共存。",
+		MinCoreVersion: "0.2.30",
+		HostVersions:   []string{"1.*"},
+		Capabilities:   []string{"ui:settings", "ui:settings-slot", "extbridge:manage", "commands"},
+		Category:       "workflow",
+		EntryHint:      "设置 → 通用 / 扩展插件",
+	},
 }
 
 // OfficialCatalog returns the lightweight built-in guidance for every official
@@ -489,10 +501,15 @@ var v0227UpdateHistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.tweaks":  {"2.0.4", "e5a9c2d39566c6852ff2f934671b2d3159aa9128fd0734b52c7adab4d3b3c74c"},
 }
 
+var v0229UpdateHistoricDigests = map[string]struct{ version, digest string }{
+	"kimicode-plus.monitor": {"1.1.9", "944a5b965496db67d25f649f219d043c13bdea2fadeebf3258c6aa57074b87b6"},
+}
+
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.accounts":     "b56877a9a1aa9ca634d84cbdc1b41df4b3d7e8ac7ad3cab9b4211b8b795e4736",
 	"kimicode-plus.agent-config": "177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266",
+	"kimicode-plus.browser-ext":  "eb2926729e45d2fc1d3d4c5f194b250c749e5fcec78f2968a81c262dfa9d0ecf",
 	"kimicode-plus.cache-guard":  "0679ea6ce2f1b1fc65c8d6229ffdbdd20b13ebcede6ad08700388c855ba54a54",
 	"kimicode-plus.cockpit":      "1af6b1081b37af1acb76c965b74b8cfb56f37beccd1504a0553371b69ed9ee3b",
 	"kimicode-plus.diagnostics":  "875f27a0295f075439770fc3f935670228e129bf681795fbb70e766adcb2a7ae",
@@ -500,7 +517,7 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.kct":          "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611",
 	"kimicode-plus.ledger":       "b438abb2427c78933a8348706f8bbdc9521c32e3ca8fc1257d247ce801942b5d",
 	"kimicode-plus.model-config": "c74889ff7b247ba68616f59df72819568740b22857ec5cb607c79ead76c0a779",
-	"kimicode-plus.monitor":      "944a5b965496db67d25f649f219d043c13bdea2fadeebf3258c6aa57074b87b6",
+	"kimicode-plus.monitor":      "5670d4ca79a26c2d4f754c844146b006f8b1cdaf427daac03a4e66b3b3f0e09d",
 	"kimicode-plus.notifier":     "a810afea1e413ec12ced5af6159de3d9fe7bb77e00a8b289df9be50cad6edc7a",
 	"kimicode-plus.pass":         "42b2c794c3e8771052b171d3e3afa624cab6a914c250dca43527a5d0ff77a28c",
 	"kimicode-plus.pet":          "755b061c43fb0914af610790e904f0d6fd9b68e881ad9e576087242c65e58c8d",
@@ -557,6 +574,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0227UpdateHistoricDigests[id]; ok {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		if previous, ok := v0229UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
 		if previous, ok := v0216UpdateHistoricDigests[id]; ok {

@@ -35,6 +35,7 @@ const (
 	accountStatusReloginRequired = "relogin_required"
 	defaultManagedProviderID     = "managed:kimi-code"
 	defaultManagedOAuthKey       = "kimi-code"
+	defaultManagedOAuthHost      = "https://auth.kimi.com"
 	defaultManagedBaseURL        = "https://api.kimi.com/coding/v1"
 )
 
@@ -406,6 +407,48 @@ func sanitizeOAuthKey(key string) string {
 	return base
 }
 
+func isSyntheticAccountOAuthKey(key string) bool {
+	return strings.HasPrefix(sanitizeOAuthKey(key), "kimi-code-acc_")
+}
+
+// canonicalManagedOAuthKey matches Kimi Code 1.7.0 / CLI 2.10.0 runtime key resolution:
+// default CN endpoint maps to "kimi-code"; any custom oauthHost/baseURL maps to
+// "kimi-code-env-" + sha256({"oauthHost":host,"baseUrl":base})[:16].
+func canonicalManagedOAuthKey(oauthHost, baseURL string) string {
+	host := strings.TrimRight(strings.TrimSpace(oauthHost), "/")
+	if host == "" {
+		host = defaultManagedOAuthHost
+	}
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = defaultManagedBaseURL
+	}
+	if host == defaultManagedOAuthHost && base == defaultManagedBaseURL {
+		return defaultManagedOAuthKey
+	}
+	payload, _ := json.Marshal(struct {
+		OAuthHost string `json:"oauthHost"`
+		BaseURL   string `json:"baseUrl"`
+	}{
+		OAuthHost: host,
+		BaseURL:   base,
+	})
+	sum := sha256.Sum256(payload)
+	return "kimi-code-env-" + hex.EncodeToString(sum[:])[:16]
+}
+
+// resolveManagedRuntimeOAuthKey maps legacy synthetic kimi-code-acc_<id> keys
+// (created by v0.2.25-v0.2.29 and ignored by Kimi Code 1.7.0) back to the
+// canonical key Kimi Code actually reads on disk, while preserving explicit
+// non-synthetic keys ("kimi-code", "kimi-code-env-*", or custom keys).
+func resolveManagedRuntimeOAuthKey(configuredKey, oauthHost, baseURL string) string {
+	san := sanitizeOAuthKey(configuredKey)
+	if isSyntheticAccountOAuthKey(san) {
+		return canonicalManagedOAuthKey(oauthHost, baseURL)
+	}
+	return san
+}
+
 func (s *NativeService) kimiCredentialPath(oauthKey string) (string, error) {
 	if s.kap == nil || strings.TrimSpace(s.kap.Home()) == "" {
 		return "", errors.New("未配置 Kimi Code 数据目录")
@@ -422,24 +465,82 @@ func (s *NativeService) kimiOAuthLockDir(oauthKey string) string {
 	return filepath.Join(s.kap.Home(), "oauth", key+".lock")
 }
 
-func (s *NativeService) waitForOAuthRefreshLock(ctx context.Context, oauthKey string) {
+// acquireOAuthRefreshLock takes a short-lived directory lock compatible with
+// Kimi Code's proper-lockfile (~/.kimi-code/oauth/<key>.lock, stale=5s).
+// It fails closed on timeout, cancellation, or filesystem errors so callers
+// never race an active official refresh-token rotation.
+// Callers MUST release it before making any KAP HTTP call (e.g. /oauth/userinfo)
+// so official token refresh cannot deadlock against our lock.
+func (s *NativeService) acquireOAuthRefreshLock(ctx context.Context, oauthKey string) (func(), error) {
 	lockDir := s.kimiOAuthLockDir(oauthKey)
 	if lockDir == "" {
-		return
+		return nil, errors.New("未配置 Kimi Code 数据目录，无法获取 OAuth 刷新锁")
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		info, err := os.Stat(lockDir)
-		if err != nil {
-			return
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+		return nil, fmt.Errorf("创建 OAuth 锁目录失败：%w", err)
+	}
+	timeout := s.oauthLockTimeout
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	busyErr := &NativeError{
+		Code:    "OAUTH_LOCK_BUSY",
+		Status:  http.StatusConflict,
+		Message: "官方客户端正在刷新登录令牌，请稍后重试",
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		err := os.Mkdir(lockDir, 0o700)
+		if err == nil {
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					_ = os.Remove(lockDir)
+				})
+			}, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("获取 OAuth 刷新锁失败：%w", err)
+		}
+		info, statErr := os.Stat(lockDir)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				if time.Now().Before(deadline) {
+					continue
+				}
+				return nil, busyErr
+			}
+			return nil, fmt.Errorf("检查 OAuth 刷新锁失败：%w", statErr)
 		}
 		if time.Since(info.ModTime()) > 5*time.Second {
-			return
+			_ = os.Remove(lockDir)
+			if err := os.Mkdir(lockDir, 0o700); err == nil {
+				var once sync.Once
+				return func() {
+					once.Do(func() {
+						_ = os.Remove(lockDir)
+					})
+				}, nil
+			}
+			if time.Now().Before(deadline) {
+				continue
+			}
+			return nil, busyErr
+		}
+		if !time.Now().Before(deadline) {
+			return nil, busyErr
+		}
+		wait := 100 * time.Millisecond
+		if remaining := time.Until(deadline); remaining < wait {
+			wait = remaining
 		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(100 * time.Millisecond):
+			return nil, ctx.Err()
+		case <-time.After(wait):
 		}
 	}
 }
@@ -1042,13 +1143,14 @@ func (s *NativeService) saveCurrentAccountLocked(ctx context.Context, labelOverr
 	if !vault.Unlocked() {
 		return AccountSummary{}, errors.New("请先解锁加密凭据库后再保存账号")
 	}
-	oauthKey, oauthHost, baseURL, exists, cfgErr := s.readManagedProviderConfig(ctx)
+	rawOAuthKey, oauthHost, baseURL, exists, cfgErr := s.readManagedProviderConfig(ctx)
 	if cfgErr != nil {
 		return AccountSummary{}, fmt.Errorf("无法读取官方供应商配置：%w", cfgErr)
 	}
 	if !exists {
 		return AccountSummary{}, errors.New("无法读取官方供应商配置（缺少 managed:kimi-code）")
 	}
+	oauthKey := resolveManagedRuntimeOAuthKey(rawOAuthKey, oauthHost, baseURL)
 	profile, status, msg := s.readOfficialUserInfo(ctx)
 	if profile == nil {
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
@@ -1060,8 +1162,12 @@ func (s *NativeService) saveCurrentAccountLocked(ctx context.Context, labelOverr
 	if err != nil {
 		return AccountSummary{}, err
 	}
-	s.waitForOAuthRefreshLock(ctx, oauthKey)
+	releaseLock, lockErr := s.acquireOAuthRefreshLock(ctx, oauthKey)
+	if lockErr != nil {
+		return AccountSummary{}, lockErr
+	}
 	rawCred, err := os.ReadFile(credPath)
+	releaseLock()
 	if err != nil {
 		return AccountSummary{}, errors.New("未读取到当前 Kimi Code 登录凭据文件，请确认已登录")
 	}
@@ -1101,20 +1207,7 @@ func (s *NativeService) upsertAccountWithSecret(ctx context.Context, profile *Ac
 	nextVersion := nextCredentialVersion()
 	newRef := accountVaultRefForVersion(id, nextVersion)
 	oldRef := accountVaultRefForVersion(id, existing.CredentialVersion)
-	cleanOAuthKey := sanitizeOAuthKey(oauthKey)
-	if !isNew && strings.TrimSpace(existing.OAuthKey) != "" && sanitizeOAuthKey(existing.OAuthKey) != defaultManagedOAuthKey {
-		if cleanOAuthKey == defaultManagedOAuthKey || cleanOAuthKey == "" {
-			cleanOAuthKey = sanitizeOAuthKey(existing.OAuthKey)
-		}
-	}
-	if cleanOAuthKey == "" || cleanOAuthKey == defaultManagedOAuthKey {
-		cleanOAuthKey = "kimi-code-" + id
-	} else if s.db != nil {
-		var ownerUserID string
-		if qErr := s.db.QueryRowContext(ctx, `SELECT user_id FROM kimi_accounts WHERE oauth_key=? AND user_id <> ? LIMIT 1`, cleanOAuthKey, profile.UserID).Scan(&ownerUserID); qErr == nil && ownerUserID != "" {
-			cleanOAuthKey = "kimi-code-" + id
-		}
-	}
+	cleanOAuthKey := resolveManagedRuntimeOAuthKey(oauthKey, oauthHost, baseURL)
 	secretPayload, err := json.Marshal(storedKimiAccountSecret{
 		RawCredential: json.RawMessage(rawCred),
 		OAuthKey:      cleanOAuthKey,
@@ -1304,16 +1397,22 @@ func (s *NativeService) accountsCompleteAdd(ctx context.Context, input map[strin
 			return map[string]any{"completed": false, "reason": "当前登录账号与待重新登录的目标账号不一致，请使用原账号登录"}, nil
 		}
 		if flow.reloginTokenHash != "" {
-			oauthKey, _, _, exists, cfgErr := s.readManagedProviderConfig(ctx)
+			rawOAuthKey, oauthHost, baseURL, exists, cfgErr := s.readManagedProviderConfig(ctx)
 			if cfgErr != nil || !exists {
 				return map[string]any{"completed": false, "reason": "无法读取官方账号配置"}, nil
 			}
+			oauthKey := resolveManagedRuntimeOAuthKey(rawOAuthKey, oauthHost, baseURL)
 			credPath, err := s.kimiCredentialPath(oauthKey)
 			if err != nil {
 				return nil, err
 			}
-			s.waitForOAuthRefreshLock(ctx, oauthKey)
-			if rawCred, readErr := os.ReadFile(credPath); readErr == nil {
+			releaseLock, lockErr := s.acquireOAuthRefreshLock(ctx, oauthKey)
+			if lockErr != nil {
+				return nil, lockErr
+			}
+			rawCred, readErr := os.ReadFile(credPath)
+			releaseLock()
+			if readErr == nil {
 				if fields, parseErr := parseRawTokenFields(rawCred); parseErr == nil && !tokenIsRevokedOrEmpty(fields) {
 					if tokenFieldsDigest(fields) == flow.reloginTokenHash {
 						return map[string]any{"completed": false, "reason": "当前凭据令牌尚未更新，请先完成重新登录"}, nil
@@ -1550,8 +1649,8 @@ func (s *NativeService) resolveCodeUsageCredential(ctx context.Context) (quota.C
 	}
 	oauthKey := defaultManagedOAuthKey
 	var userID, workspaceID, credVersion string
-	if key, _, _, exists, err := s.readManagedProviderConfig(ctx); err == nil && exists {
-		oauthKey = key
+	if key, host, baseURL, exists, err := s.readManagedProviderConfig(ctx); err == nil && exists {
+		oauthKey = resolveManagedRuntimeOAuthKey(key, host, baseURL)
 	}
 	credPath, err := s.kimiCredentialPath(oauthKey)
 	if err != nil {
@@ -1612,8 +1711,9 @@ func (s *NativeService) accountsRefreshQuotasWithProfile(ctx context.Context, cu
 	// Pre-read live disk credential once for the currently active account if needed.
 	var liveActiveCred []byte
 	if currentUserID != "" {
-		if key, _, _, exists, cfgErr := s.readManagedProviderConfig(ctx); cfgErr == nil && exists {
-			if credPath, pathErr := s.kimiCredentialPath(key); pathErr == nil {
+		if key, host, baseURL, exists, cfgErr := s.readManagedProviderConfig(ctx); cfgErr == nil && exists {
+			runtimeKey := resolveManagedRuntimeOAuthKey(key, host, baseURL)
+			if credPath, pathErr := s.kimiCredentialPath(runtimeKey); pathErr == nil {
 				if diskBytes, readErr := os.ReadFile(credPath); readErr == nil {
 					if f, parseErr := parseRawTokenFields(diskBytes); parseErr == nil && !tokenIsRevokedOrEmpty(f) {
 						liveActiveCred = diskBytes
@@ -2502,7 +2602,8 @@ func (s *NativeService) findBusySessionsWithImpact(ctx context.Context, targetOA
 		return nil, nil, nil, err
 	}
 	cfg := s.cachedOfficialConfig(ctx, time.Now().UTC())
-	currentOAuthKey, _, _, _, _ := s.readManagedProviderConfig(ctx)
+	rawCurrentOAuthKey, currentOAuthHost, currentBaseURL, _, _ := s.readManagedProviderConfig(ctx)
+	currentOAuthKey := resolveManagedRuntimeOAuthKey(rawCurrentOAuthKey, currentOAuthHost, currentBaseURL)
 	officialChecked := false
 	officialReachable := false
 	isOfficialReachable := func() bool {
@@ -2705,7 +2806,8 @@ func (s *NativeService) accountsSwitchPreflight(ctx context.Context, input map[s
 		}
 	}
 
-	busySessions, impactItems, _, err := s.findBusySessionsWithImpact(ctx, row.OAuthKey)
+	targetOAuthKey := resolveManagedRuntimeOAuthKey(row.OAuthKey, row.OAuthHost, firstNonEmpty(row.BaseURL, defaultManagedBaseURL))
+	busySessions, impactItems, _, err := s.findBusySessionsWithImpact(ctx, targetOAuthKey)
 	if err != nil {
 		return AccountSwitchPreflight{}, err
 	}
@@ -3107,7 +3209,9 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	}
 
 	// Step 1: Busy check across affected sessions (running turn, background subagents, official-reachable approvals).
-	targetOAuthPreview := firstNonEmpty(targetSecret.OAuthKey, targetRow.OAuthKey, defaultManagedOAuthKey)
+	targetExpectedOAuthHost := firstNonEmpty(targetSecret.OAuthHost, targetRow.OAuthHost)
+	targetExpectedBaseURL := firstNonEmpty(targetSecret.BaseURL, targetRow.BaseURL, defaultManagedBaseURL)
+	targetOAuthPreview := resolveManagedRuntimeOAuthKey(firstNonEmpty(targetSecret.OAuthKey, targetRow.OAuthKey, defaultManagedOAuthKey), targetExpectedOAuthHost, targetExpectedBaseURL)
 	busySessions, _, sessionsBefore, err := s.findBusySessionsWithImpact(ctx, targetOAuthPreview)
 	if err != nil {
 		return AccountSwitchResult{}, fmt.Errorf("切换前检查会话状态失败：%w", err)
@@ -3165,8 +3269,9 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	defer resumeAutomation()
 
 	// Step 3: Re-snapshot outgoing current account's latest kimi-code.json (tokens may have rotated).
-	currentOAuthKey, currentOAuthHost, currentBaseURL, providerExists, configErr := s.readManagedProviderConfig(ctx)
-	targetOAuthKey := firstNonEmpty(targetSecret.OAuthKey, targetRow.OAuthKey, currentOAuthKey, defaultManagedOAuthKey)
+	rawCurrentOAuthKey, currentOAuthHost, currentBaseURL, providerExists, configErr := s.readManagedProviderConfig(ctx)
+	currentOAuthKey := resolveManagedRuntimeOAuthKey(rawCurrentOAuthKey, currentOAuthHost, currentBaseURL)
+	targetOAuthKey := resolveManagedRuntimeOAuthKey(firstNonEmpty(targetSecret.OAuthKey, targetRow.OAuthKey, currentOAuthKey, defaultManagedOAuthKey), targetExpectedOAuthHost, targetExpectedBaseURL)
 	targetCredPath, err := s.kimiCredentialPath(targetOAuthKey)
 	if err != nil {
 		return AccountSwitchResult{}, err
@@ -3182,12 +3287,14 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		return AccountSwitchResult{}, fmt.Errorf("切换前无法读取官方供应商配置：%w", configErr)
 	}
 	currentProfile, _, _ := s.readOfficialUserInfo(ctx)
-	s.waitForOAuthRefreshLock(ctx, targetOAuthKey)
 
 	// Each OAuth key owns a separate credential file. The outgoing account must be
 	// re-snapshotted from its own file; the target path can already hold a stale
 	// token for a different account and must never be written into currentProfile.
 	keysDiffer := sanitizeOAuthKey(currentOAuthKey) != sanitizeOAuthKey(targetOAuthKey)
+	configNeedsPatch := sanitizeOAuthKey(rawCurrentOAuthKey) != sanitizeOAuthKey(targetOAuthKey) ||
+		currentOAuthHost != targetExpectedOAuthHost ||
+		normalizeBindingBaseURL(currentBaseURL) != normalizeBindingBaseURL(targetExpectedBaseURL)
 	resnapshotCurrent := providerExists && strings.TrimSpace(currentOAuthKey) != ""
 	var currentCredPath string
 	if resnapshotCurrent {
@@ -3195,12 +3302,14 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		if err != nil {
 			return AccountSwitchResult{}, err
 		}
-		if keysDiffer {
-			s.waitForOAuthRefreshLock(ctx, currentOAuthKey)
-		}
 	}
 
+	releaseTargetReadLock, lockErr := s.acquireOAuthRefreshLock(ctx, targetOAuthKey)
+	if lockErr != nil {
+		return AccountSwitchResult{}, lockErr
+	}
 	targetBackupBytes, readErr := os.ReadFile(targetCredPath)
+	releaseTargetReadLock()
 	hadTargetCredential := readErr == nil
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return AccountSwitchResult{}, fmt.Errorf("无法读取目标凭据文件：%w", readErr)
@@ -3226,43 +3335,54 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	var currentRecordSnapshot *accountRecordSnapshot
 	autoSavedCurrentID := ""
 	targetCredentialWritten := false
+	targetWriteSucceeded := false
 	configPatchAttempted := false
 	var previousProvider map[string]any
-	targetExpectedOAuthHost := firstNonEmpty(targetSecret.OAuthHost, targetRow.OAuthHost)
-	targetExpectedBaseURL := firstNonEmpty(targetSecret.BaseURL, targetRow.BaseURL, defaultManagedBaseURL)
 	skipInitialTargetWrite := false
 	rollback := func(cause error) (AccountSwitchResult, error) {
 		var credentialErr, recordErr, configErr error
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer rbCancel()
 		bRefreshed := false
+		var refreshedToSave []byte
 		if targetCredentialWritten || (keysDiffer && skipInitialTargetWrite) {
-			if refreshedBytes, readErr := os.ReadFile(targetCredPath); readErr == nil &&
-				!bytes.Equal(bytes.TrimSpace(refreshedBytes), bytes.TrimSpace(targetSecret.RawCredential)) &&
-				(targetCredentialWritten || !bytes.Equal(bytes.TrimSpace(refreshedBytes), bytes.TrimSpace(targetBackupBytes))) {
-				if f, parseErr := parseRawTokenFields(refreshedBytes); parseErr == nil && !tokenIsRevokedOrEmpty(f) {
-					bRefreshed = true
-					bProfile := &AccountProfile{
-						UserID:   targetRow.UserID,
-						Nickname: targetRow.Nickname,
-						Avatar:   targetRow.Avatar,
-						Plan:     targetRow.Plan,
-						Region:   targetRow.Region,
-					}
-					if _, upsertErr := s.upsertAccountWithSecret(rbCtx, bProfile, refreshedBytes, targetOAuthKey, targetExpectedOAuthHost, targetExpectedBaseURL, targetRow.Label); upsertErr != nil {
-						recordErr = errors.Join(recordErr, fmt.Errorf("保留目标账号刷新令牌失败：%w", upsertErr))
+			releaseRbLock, rbLockErr := s.acquireOAuthRefreshLock(rbCtx, targetOAuthKey)
+			if rbLockErr != nil {
+				credentialErr = fmt.Errorf("恢复凭据文件时等待令牌锁失败：%w", rbLockErr)
+			} else {
+				if targetWriteSucceeded || (keysDiffer && skipInitialTargetWrite) {
+					if refreshedBytes, readErr := os.ReadFile(targetCredPath); readErr == nil &&
+						!bytes.Equal(bytes.TrimSpace(refreshedBytes), bytes.TrimSpace(targetSecret.RawCredential)) &&
+						!bytes.Equal(bytes.TrimSpace(refreshedBytes), bytes.TrimSpace(targetBackupBytes)) {
+						if f, parseErr := parseRawTokenFields(refreshedBytes); parseErr == nil && !tokenIsRevokedOrEmpty(f) {
+							bRefreshed = true
+							refreshedToSave = refreshedBytes
+						}
 					}
 				}
+				// Never overwrite targetCredPath with stale targetBackupBytes when keys differ and B's token was refreshed.
+				if targetCredentialWritten && !(bRefreshed && keysDiffer) {
+					if hadTargetCredential {
+						credentialErr = writeFileAtomic0600(targetCredPath, targetBackupBytes)
+					} else if err := os.Remove(targetCredPath); !errors.Is(err, os.ErrNotExist) {
+						credentialErr = err
+					}
+					if credentialErr != nil {
+						credentialErr = fmt.Errorf("恢复凭据文件失败：%w", credentialErr)
+					}
+				}
+				releaseRbLock()
 			}
-			// Never overwrite targetCredPath with stale targetBackupBytes when keys differ and B's token was refreshed.
-			if targetCredentialWritten && !(bRefreshed && keysDiffer) {
-				if hadTargetCredential {
-					credentialErr = writeFileAtomic0600(targetCredPath, targetBackupBytes)
-				} else if err := os.Remove(targetCredPath); !errors.Is(err, os.ErrNotExist) {
-					credentialErr = err
+			if bRefreshed && len(refreshedToSave) > 0 {
+				bProfile := &AccountProfile{
+					UserID:   targetRow.UserID,
+					Nickname: targetRow.Nickname,
+					Avatar:   targetRow.Avatar,
+					Plan:     targetRow.Plan,
+					Region:   targetRow.Region,
 				}
-				if credentialErr != nil {
-					credentialErr = fmt.Errorf("恢复凭据文件失败：%w", credentialErr)
+				if _, upsertErr := s.upsertAccountWithSecret(rbCtx, bProfile, refreshedToSave, targetOAuthKey, targetExpectedOAuthHost, targetExpectedBaseURL, targetRow.Label); upsertErr != nil {
+					recordErr = errors.Join(recordErr, fmt.Errorf("保留目标账号刷新令牌失败：%w", upsertErr))
 				}
 			}
 		}
@@ -3332,7 +3452,12 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	}
 
 	if resnapshotCurrent && currentProfile != nil {
+		releaseCurrentLock, lockErr := s.acquireOAuthRefreshLock(ctx, currentOAuthKey)
+		if lockErr != nil {
+			return AccountSwitchResult{}, errors.Join(fmt.Errorf("切换前读取当前账号凭据等待令牌锁失败：%w", lockErr), removeBackup())
+		}
 		currentBytes, currentReadErr := os.ReadFile(currentCredPath)
+		releaseCurrentLock()
 		if currentReadErr != nil && !errors.Is(currentReadErr, os.ErrNotExist) {
 			return AccountSwitchResult{}, errors.Join(fmt.Errorf("无法读取当前账号凭据文件：%w", currentReadErr), removeBackup())
 		}
@@ -3378,10 +3503,17 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		}
 	}
 	if !skipInitialTargetWrite {
-		targetCredentialWritten = true
-		if err := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential); err != nil {
-			return rollback(fmt.Errorf("写入目标账号凭据失败：%w", err))
+		releaseWriteLock, lockErr := s.acquireOAuthRefreshLock(ctx, targetOAuthKey)
+		if lockErr != nil {
+			return rollback(fmt.Errorf("写入目标账号凭据前等待令牌锁失败：%w", lockErr))
 		}
+		targetCredentialWritten = true
+		writeErr := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential)
+		releaseWriteLock()
+		if writeErr != nil {
+			return rollback(fmt.Errorf("写入目标账号凭据失败：%w", writeErr))
+		}
+		targetWriteSucceeded = true
 	}
 
 	// If managed:kimi-code provider was absent (signed-out state), provision it so /auth and /oauth/userinfo recognize the credential.
@@ -3429,14 +3561,14 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		if rbErr != nil || !rbExists || rbKey != sanitizeOAuthKey(targetOAuthKey) || rbHost != targetExpectedOAuthHost || normalizeBindingBaseURL(rbBase) != normalizeBindingBaseURL(targetExpectedBaseURL) {
 			return rollback(errors.New("官方供应商配置回读校验未通过"))
 		}
-	case keysDiffer:
+	case configNeedsPatch:
 		s.configSaveMu.Lock()
 		curKey, curHost, curBase, curExists, recheckErr := s.readManagedProviderConfig(ctx)
 		if recheckErr != nil {
 			s.configSaveMu.Unlock()
 			return rollback(fmt.Errorf("读取官方供应商配置失败：%w", recheckErr))
 		}
-		if !curExists || curKey != currentOAuthKey || curHost != currentOAuthHost || normalizeBindingBaseURL(curBase) != normalizeBindingBaseURL(currentBaseURL) {
+		if !curExists || curKey != rawCurrentOAuthKey || curHost != currentOAuthHost || normalizeBindingBaseURL(curBase) != normalizeBindingBaseURL(currentBaseURL) {
 			s.configSaveMu.Unlock()
 			return rollback(&NativeError{Code: "CONFIG_CONFLICT", Status: http.StatusConflict, Message: "切换期间官方供应商配置被外部修改，已中止切换"})
 		}
@@ -3489,6 +3621,16 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		if rbErr != nil || !rbExists || rbKey != sanitizeOAuthKey(targetOAuthKey) || rbHost != targetExpectedOAuthHost || normalizeBindingBaseURL(rbBase) != normalizeBindingBaseURL(targetExpectedBaseURL) {
 			return rollback(errors.New("官方供应商配置回读校验未通过"))
 		}
+	default:
+		s.configSaveMu.Lock()
+		curKey, curHost, curBase, curExists, recheckErr := s.readManagedProviderConfig(ctx)
+		s.configSaveMu.Unlock()
+		if recheckErr != nil {
+			return rollback(fmt.Errorf("读取官方供应商配置失败：%w", recheckErr))
+		}
+		if !curExists || curKey != rawCurrentOAuthKey || curHost != currentOAuthHost || normalizeBindingBaseURL(curBase) != normalizeBindingBaseURL(currentBaseURL) {
+			return rollback(&NativeError{Code: "CONFIG_CONFLICT", Status: http.StatusConflict, Message: "切换期间官方供应商配置被外部修改，已中止切换"})
+		}
 	}
 
 	// Step 5: Verify /oauth/userinfo matches target, models readable, host PID unchanged, sessions intact.
@@ -3496,10 +3638,17 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	if skipInitialTargetWrite && (verifiedProfile == nil || verifiedProfile.UserID != targetRow.UserID) {
 		// Existing disk file on targetOAuthKey did not hold valid credentials for targetRow.UserID
 		// (e.g., stale file belonging to another user or revoked token). Materialize vault secret now.
-		targetCredentialWritten = true
-		if err := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential); err != nil {
-			return rollback(fmt.Errorf("写入目标账号凭据失败：%w", err))
+		releaseFallbackLock, lockErr := s.acquireOAuthRefreshLock(ctx, targetOAuthKey)
+		if lockErr != nil {
+			return rollback(fmt.Errorf("写入目标账号凭据前等待令牌锁失败：%w", lockErr))
 		}
+		targetCredentialWritten = true
+		writeErr := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential)
+		releaseFallbackLock()
+		if writeErr != nil {
+			return rollback(fmt.Errorf("写入目标账号凭据失败：%w", writeErr))
+		}
+		targetWriteSucceeded = true
 		verifiedProfile, verifyStatus, verifyMsg = s.readOfficialUserInfo(ctx)
 	}
 	if verifiedProfile == nil {
@@ -3538,10 +3687,17 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		warnings = append(warnings, fmt.Sprintf("本次在 %d 个会话运行期间强制切换了账号，这些会话的后续请求将改用新账号。", len(busySessions)))
 	}
 	// Capture refreshed disk token if official Ee.ensureFresh() rotated it during /oauth/userinfo.
-	if refreshedBytes, readErr := os.ReadFile(targetCredPath); readErr == nil {
-		if fields, parseErr := parseRawTokenFields(refreshedBytes); parseErr == nil && !tokenIsRevokedOrEmpty(fields) {
-			if _, upsertErr := s.upsertAccountWithSecret(ctx, verifiedProfile, refreshedBytes, targetOAuthKey, firstNonEmpty(targetSecret.OAuthHost, targetRow.OAuthHost), firstNonEmpty(targetSecret.BaseURL, targetRow.BaseURL, defaultManagedBaseURL), targetRow.Label); upsertErr != nil {
-				warnings = append(warnings, fmt.Sprintf("切换已生效，但同步目标账号最新令牌到凭据库失败：%v", upsertErr))
+	releaseFinalReadLock, finalLockErr := s.acquireOAuthRefreshLock(ctx, targetOAuthKey)
+	if finalLockErr != nil {
+		warnings = append(warnings, fmt.Sprintf("切换已生效，但同步目标账号最新令牌到凭据库失败：%v", finalLockErr))
+	} else {
+		refreshedBytes, readErr := os.ReadFile(targetCredPath)
+		releaseFinalReadLock()
+		if readErr == nil {
+			if fields, parseErr := parseRawTokenFields(refreshedBytes); parseErr == nil && !tokenIsRevokedOrEmpty(fields) {
+				if _, upsertErr := s.upsertAccountWithSecret(ctx, verifiedProfile, refreshedBytes, targetOAuthKey, firstNonEmpty(targetSecret.OAuthHost, targetRow.OAuthHost), firstNonEmpty(targetSecret.BaseURL, targetRow.BaseURL, defaultManagedBaseURL), targetRow.Label); upsertErr != nil {
+					warnings = append(warnings, fmt.Sprintf("切换已生效，但同步目标账号最新令牌到凭据库失败：%v", upsertErr))
+				}
 			}
 		}
 	}

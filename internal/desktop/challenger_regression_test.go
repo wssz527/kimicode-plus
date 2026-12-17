@@ -67,10 +67,12 @@ func TestReconcilePendingProbeUsageDetectsColdZeroCoverage(t *testing.T) {
 func TestSwitchRollbackPreservesRefreshedTokenWhenSkipInitialTargetWrite(t *testing.T) {
 	ctx := context.Background()
 	service, fake, vault := newAccountTestService(t)
-	_, accB := saveTwoTestAccounts(t, service, fake)
+	_ = saveAccountUnderOAuthKey(t, service, fake, "account-a", "tok-a-v1", "ref-a-v1", "主号A")
+	accB := saveAccountUnderOAuthKey(t, service, fake, "account-b", "tok-b-v1", "ref-b-v1", "备号B")
 	rowB := accountRowForTest(t, ctx, service, accB.UserID)
 
 	fake.mu.Lock()
+	fake.oauthKey = "account-a"
 	fake.tokens["tok-b-disk-v1"] = AccountProfile{UserID: accB.UserID, Nickname: "备号B", Plan: "Free", Region: "cn"}
 	fake.tokens["tok-b-refreshed-by-daemon"] = AccountProfile{UserID: accB.UserID, Nickname: "备号B", Plan: "Free", Region: "cn"}
 	fake.rotateNext["tok-b-disk-v1"] = "tok-b-refreshed-by-daemon"
@@ -117,6 +119,61 @@ func TestSwitchRollbackPreservesRefreshedTokenWhenSkipInitialTargetWrite(t *test
 	}
 	if fields.AccessToken != "tok-b-refreshed-by-daemon" {
 		t.Fatalf("rollback lost B's refreshed token in vault: got %q, want tok-b-refreshed-by-daemon", fields.AccessToken)
+	}
+}
+
+func TestSwitchRollbackPreservesRefreshedTokenOnSharedCanonicalKey(t *testing.T) {
+	ctx := context.Background()
+	service, fake, vault := newAccountTestService(t)
+	_, accB := saveTwoTestAccounts(t, service, fake)
+
+	fake.mu.Lock()
+	fake.tokens["tok-b-refreshed-shared"] = AccountProfile{UserID: accB.UserID, Nickname: "账号B", Plan: "Free", Region: "cn"}
+	fake.rotateNext["tok-acc-b-secret-1"] = "tok-b-refreshed-shared"
+	fake.mu.Unlock()
+
+	var sessionsCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, NativeAPI)
+		if r.Method == http.MethodGet && p == "/sessions" {
+			// Step 1 pre-check calls /sessions once; fail Step 5 verification after /oauth/userinfo rotated B.
+			if sessionsCalls.Add(1) >= 2 {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"sessions failed after shared-key rotation"}`))
+				return
+			}
+		}
+		fake.handle(w, r)
+	}))
+	defer srv.Close()
+	service.kap.mu.Lock()
+	service.kap.base = srv.URL
+	service.kap.mu.Unlock()
+
+	if _, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID))); err == nil {
+		t.Fatal("expected switch to fail on /sessions and roll back")
+	}
+
+	// B's rotated token must be persisted in B's vault.
+	updatedB := accountRowForTest(t, ctx, service, accB.UserID)
+	rawSec, getErr := service.getAccountSecretBytes(ctx, vault.KimiAccountStore(), updatedB)
+	if getErr != nil {
+		t.Fatal(getErr)
+	}
+	var sec storedKimiAccountSecret
+	if err := json.Unmarshal(rawSec, &sec); err != nil {
+		t.Fatal(err)
+	}
+	fields, err := parseRawTokenFields(sec.RawCredential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fields.AccessToken != "tok-b-refreshed-shared" {
+		t.Fatalf("shared-key rollback lost B's refreshed token in vault: got %q, want tok-b-refreshed-shared", fields.AccessToken)
+	}
+	// Shared kimi-code.json on disk must be restored to A's token.
+	if got := fake.readDiskTokenFor(t, defaultManagedOAuthKey).AccessToken; got != "tok-acc-a-secret-1" {
+		t.Fatalf("shared-key rollback did not restore A's disk token: got %q, want tok-acc-a-secret-1", got)
 	}
 }
 

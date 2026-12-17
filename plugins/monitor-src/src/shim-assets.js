@@ -1,2 +1,2 @@
-// Inline data URL table supplied by the bundler.
-export const ASSETS = MONITOR_ASSETS;
+// Populated lazily by rive-loader.js when the pet mascot actually mounts.
+export const ASSETS = {};

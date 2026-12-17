@@ -23,6 +23,7 @@ const settings = { entry: "src/entry/settings.js", outfile: "settings.js" };
 export const plugins = {
   accounts: { outputs: [renderer] },
   "agent-config": { outputs: [renderer] },
+  "browser-ext": { outputs: [renderer] },
   "cache-guard": { outputs: [renderer] },
   cockpit: { outputs: [renderer] },
   diagnostics: {

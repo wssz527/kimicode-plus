@@ -1,8 +1,8 @@
 diff --git a/vendor/content/pet-panel.js b/vendor/content/pet-panel.js
-index fdcfc1f..ec2c29a 100644
+index fdcfc1f..f827de7 100644
 --- a/vendor/content/pet-panel.js
 +++ b/vendor/content/pet-panel.js
-@@ -9,9 +9,8 @@
+@@ -9,16 +9,14 @@
   */
  
  import { panel } from './panel-state.js';
@@ -10,10 +10,18 @@ index fdcfc1f..ec2c29a 100644
  import { PET_ANSWER_STATUSES, openDataLink, isUserGesture } from './utils.js';
 -import { statusText } from '../i18n.js';
 +import { monitorStatusAppearance, monitorStatusText } from '../../src/model/status.js';
++import { getMonitorRive, ensureMonitorRive } from '../../src/rive-loader.js';
  import { getDisplayedAgentStatus } from './render.js';
  import { create as createRoamPet } from '../pet/sprites.js';
  
-@@ -52,6 +51,17 @@ let petTurnSince = 0;
+ // 资产取自 kimi.com 前端公开 CDN（对话头像），运行时 @rive-app/canvas-lite 本地打包。
+ // 沿用 2.0.0 的命名动画方式：动作直接播放，颜色独立由 CSS 表达。
+-const PET_RIV_URL = chrome.runtime.getURL('rive/kimi_avatar_web-PnsTWI-X.riv');
+-const PET_WASM_URL = chrome.runtime.getURL('rive/rive.wasm');
+ const PET_IDLE_ANIM = 'paopao';
+ const PET_LOADING_ANIM = 'loading';
+ const PET_DONE_ANIM = 'stars';
+@@ -52,6 +50,17 @@ let petTurnSince = 0;
  // 状态时钟：进入当前状态的时间点与 1s 计时器
  let petStatusSince = Date.now();
  let petClockTimer = null;
@@ -31,7 +39,7 @@ index fdcfc1f..ec2c29a 100644
  
  const PET_CLOCK_STATUSES = ['thinking', 'executing', 'replying', 'subagent', 'ratelimit'];
  
-@@ -81,39 +91,72 @@ let deps = {
+@@ -81,39 +90,72 @@ let deps = {
  
  export function initPet(nextDeps) {
    deps = { ...deps, ...nextDeps };
@@ -118,7 +126,7 @@ index fdcfc1f..ec2c29a 100644
  }
  
  // 计时起点的读/写：同页切会话时由会话缓存域保存与恢复（计时连续）
-@@ -123,22 +166,24 @@ export function getPetStatusSince() {
+@@ -123,22 +165,24 @@ export function getPetStatusSince() {
  
  export function setPetStatusSince(timestamp) {
    petStatusSince = timestamp;
@@ -147,7 +155,7 @@ index fdcfc1f..ec2c29a 100644
  }
  
  function petClearIdleAmbient() {
-@@ -148,12 +193,11 @@ function petClearIdleAmbient() {
+@@ -148,12 +192,11 @@ function petClearIdleAmbient() {
  
  function petScheduleIdleAmbient() {
    petClearIdleAmbient();
@@ -162,46 +170,26 @@ index fdcfc1f..ec2c29a 100644
        petScheduleIdleAmbient();
        return;
      }
-@@ -164,104 +208,159 @@ function petScheduleIdleAmbient() {
+@@ -164,104 +207,158 @@ function petScheduleIdleAmbient() {
    }, delay);
  }
  
 -function petPlayMotion(name, { returnToBase = false } = {}) {
 -  if (!petRive) return;
 -  petClearIdleAmbient();
--  try {
--    petSwitchingMotion = true;
--    petReturnToBase = returnToBase;
--    petRive.stop();
--    petRive.play(name);
--    petMotion = name;
--    if (name === PET_IDLE_ANIM) petScheduleIdleAmbient();
--  } catch (error) {
--    console.warn('[Kimi Status] 吉祥物动画切换失败', error);
--  } finally {
--    petSwitchingMotion = false;
--  }
 +function petCanvasHasSize() {
 +  const canvas = panel.els?.petCanvas;
 +  if (!canvas || canvas.isConnected === false) return false;
 +  const rect = canvas.getBoundingClientRect?.();
 +  if (rect) return rect.width > 0 && rect.height > 0;
 +  return canvas.clientWidth > 0 || canvas.offsetWidth > 0;
- }
- 
--function petBaseMotion() {
--  return PET_ANSWER_STATUSES.includes(petStatus) ? PET_LOADING_ANIM : PET_IDLE_ANIM;
++}
++
 +function petCollapsed() {
 +  const petInMini = panel.widgetConfig.orderMini.includes('pet');
 +  return Boolean(panel.els?.widget?.classList.contains('ksb-mini')) && !petInMini;
- }
- 
--function petPlayBase() {
--  // 星星粒子还挂着：先播 nostars 让它们退场，再回到基底。
--  // 覆盖 stars 自然结束与 stars 被打断两条路径（被打断时粒子停留中途帧）
--  if (petStarsVisible && petMotion !== PET_DONE_OUTRO_ANIM) {
--    petPlayMotion(PET_DONE_OUTRO_ANIM, { returnToBase: true });
--    return;
++}
++
 +function petRivePlaying() {
 +  return Boolean(petRive?.loaded && petRive?.isPlaying && !petRive?.animator?.isPaused);
 +}
@@ -216,27 +204,42 @@ index fdcfc1f..ec2c29a 100644
 +    cancelAnimationFrame(petVisibilityFrame);
 +  }
 +  petVisibilityFrame = 0;
-+  try {
+   try {
+-    petSwitchingMotion = true;
+-    petReturnToBase = returnToBase;
+-    petRive.stop();
+-    petRive.play(name);
+-    petMotion = name;
+-    if (name === PET_IDLE_ANIM) petScheduleIdleAmbient();
 +    petRive?.stopRendering?.();
-+  } catch (error) {
+   } catch (error) {
+-    console.warn('[Kimi Status] 吉祥物动画切换失败', error);
+-  } finally {
+-    petSwitchingMotion = false;
 +    // 忽略
    }
--  const desired = petBaseMotion();
--  if (petMotion === desired && petRive?.playingAnimationNames?.includes(desired)) return;
--  petPlayMotion(desired);
  }
  
--function petSyncState() {
--  petApplyAppearance();
--  petPlayBase();
+-function petBaseMotion() {
+-  return PET_ANSWER_STATUSES.includes(petStatus) ? PET_LOADING_ANIM : PET_IDLE_ANIM;
+-}
+-
+-function petPlayBase() {
+-  // 星星粒子还挂着：先播 nostars 让它们退场，再回到基底。
+-  // 覆盖 stars 自然结束与 stars 被打断两条路径（被打断时粒子停留中途帧）
+-  if (petStarsVisible && petMotion !== PET_DONE_OUTRO_ANIM) {
+-    petPlayMotion(PET_DONE_OUTRO_ANIM, { returnToBase: true });
 +function petScheduleLifecycle() {
 +  if (petDisposed) return;
 +  if (!petClockAllowed()) {
 +    petClockStop();
 +    petClearIdleAmbient();
 +    petApplyRendering();
-+    return;
-+  }
+     return;
+   }
+-  const desired = petBaseMotion();
+-  if (petMotion === desired && petRive?.playingAnimationNames?.includes(desired)) return;
+-  petPlayMotion(desired);
 +  if (petVisibilityDirty || petVisibilityFrame) return;
 +  petVisibilityDirty = true;
 +  if (typeof requestAnimationFrame === 'function') {
@@ -251,10 +254,9 @@ index fdcfc1f..ec2c29a 100644
 +  }
  }
  
--export function petBeginTurn() {
--  petTurnSessionId = deps.getSessionId();
--  panel.petTurnActive = Boolean(deps.getSessionId());
--  petTurnSince = Date.now();
+-function petSyncState() {
+-  petApplyAppearance();
+-  petPlayBase();
 +function petObserveCanvas() {
 +  if (typeof ResizeObserver !== 'function') return;
 +  const canvas = panel.els?.petCanvas;
@@ -270,10 +272,10 @@ index fdcfc1f..ec2c29a 100644
 +  petResizeObserver.observe(canvas);
  }
  
--export function petCancelTurn() {
--  petTurnSessionId = '';
--  panel.petTurnActive = false;
--  petTurnSince = 0;
+-export function petBeginTurn() {
+-  petTurnSessionId = deps.getSessionId();
+-  panel.petTurnActive = Boolean(deps.getSessionId());
+-  petTurnSince = Date.now();
 +function petApplyRendering() {
 +  if (!petRive || !petLoaded || petLifecycleBlocked()) {
 +    petStopRendering();
@@ -295,15 +297,10 @@ index fdcfc1f..ec2c29a 100644
 +  }
  }
  
--export function petCompleteTurn() {
--  // 重放的历史事件里 turn.started 与 turn.ended 间隔只有几毫秒；
--  // 真实一轮回答至少持续一秒以上，据此抑制重放触发的 Stars
--  const shouldCelebrate =
--    panel.petTurnActive &&
--    petTurnSessionId === deps.getSessionId() &&
--    Date.now() - petTurnSince > 1_000;
--  petCancelTurn();
--  if (shouldCelebrate) petPlayDoneEffect();
+-export function petCancelTurn() {
+-  petTurnSessionId = '';
+-  panel.petTurnActive = false;
+-  petTurnSince = 0;
 +export function petSyncRendering() {
 +  petHasSize = petCanvasHasSize();
 +  petObserveCanvas();
@@ -327,9 +324,15 @@ index fdcfc1f..ec2c29a 100644
 +  petApplyRendering();
  }
  
--function petHandleClick() {
--  const name = PET_CLICK_ANIMS[Math.floor(Math.random() * PET_CLICK_ANIMS.length)];
--  petPlayMotion(name, { returnToBase: true });
+-export function petCompleteTurn() {
+-  // 重放的历史事件里 turn.started 与 turn.ended 间隔只有几毫秒；
+-  // 真实一轮回答至少持续一秒以上，据此抑制重放触发的 Stars
+-  const shouldCelebrate =
+-    panel.petTurnActive &&
+-    petTurnSessionId === deps.getSessionId() &&
+-    Date.now() - petTurnSince > 1_000;
+-  petCancelTurn();
+-  if (shouldCelebrate) petPlayDoneEffect();
 +export function petSetIntersecting(intersecting) {
 +  const next = Boolean(intersecting);
 +  if (next === petIntersecting) return;
@@ -337,8 +340,8 @@ index fdcfc1f..ec2c29a 100644
 +  petScheduleLifecycle();
  }
  
--export function petHandleToggle() {
--  const name = PET_TOGGLE_ANIMS[Math.floor(Math.random() * PET_TOGGLE_ANIMS.length)];
+-function petHandleClick() {
+-  const name = PET_CLICK_ANIMS[Math.floor(Math.random() * PET_CLICK_ANIMS.length)];
 -  petPlayMotion(name, { returnToBase: true });
 +export function petSetPageVisible(visible) {
 +  const next = visible !== false;
@@ -347,11 +350,9 @@ index fdcfc1f..ec2c29a 100644
 +  petScheduleLifecycle();
  }
  
--// Stars 只由真实 turn 生命周期触发，播放完回到当前基底动画。
--function petPlayDoneEffect() {
--  if (!petRive || petMotion === PET_DONE_ANIM) return;
--  petStarsVisible = true;
--  petPlayMotion(PET_DONE_ANIM, { returnToBase: true });
+-export function petHandleToggle() {
+-  const name = PET_TOGGLE_ANIMS[Math.floor(Math.random() * PET_TOGGLE_ANIMS.length)];
+-  petPlayMotion(name, { returnToBase: true });
 +export function petSetWindowFocused(focused) {
 +  const next = Boolean(focused);
 +  if (next === petWindowFocused) return;
@@ -359,6 +360,13 @@ index fdcfc1f..ec2c29a 100644
 +  petScheduleLifecycle();
  }
  
+-// Stars 只由真实 turn 生命周期触发，播放完回到当前基底动画。
+-function petPlayDoneEffect() {
+-  if (!petRive || petMotion === PET_DONE_ANIM) return;
+-  petStarsVisible = true;
+-  petPlayMotion(PET_DONE_ANIM, { returnToBase: true });
+-}
+-
 -// Mini 折叠时宠物画布高度归 0，Rive 对 0 尺寸画布持续渲染可能卡死页面：
 -// 宠物不在迷你区且处于 Mini 时暂停渲染，展开恢复
 -export function petSyncRendering() {
@@ -381,9 +389,9 @@ index fdcfc1f..ec2c29a 100644
  // 结构重建后调用：canvas 未变且实例存活时复用（避免配置回声造成 Rive 双重实例化）
  export function petStart() {
 -  const api = globalThis.rive;
-+  const api = getMonitorRive();
-   if (!api?.Rive || !api?.RuntimeLoader) return;
+-  if (!api?.Rive || !api?.RuntimeLoader) return;
 -  if (petRive && panel.els?.petCanvas && panel.els.petCanvas === petCanvasEl) return;
++  const api = getMonitorRive();
 +  if (petRive && panel.els?.petCanvas && panel.els.petCanvas === petCanvasEl) {
 +    petSyncRendering();
 +    return;
@@ -393,7 +401,7 @@ index fdcfc1f..ec2c29a 100644
      try {
        petRive.cleanup();
      } catch (error) {
-@@ -273,9 +372,17 @@ export function petStart() {
+@@ -273,27 +370,52 @@ export function petStart() {
      petStarsVisible = false;
      petSwitchingMotion = false;
      petReturnToBase = false;
@@ -407,12 +415,32 @@ index fdcfc1f..ec2c29a 100644
 +    petClockStop();
      petClearIdleAmbient();
 +    return;
++  }
++  if (!api?.Rive || !api?.RuntimeLoader) {
++    petApplyAppearance();
++    petClockStart();
++    if (!petDisposed) {
++      const targetCanvas = panel.els.petCanvas;
++      void ensureMonitorRive().then((loaded) => {
++        if (!loaded || petDisposed || panel.els?.petCanvas !== targetCanvas) return;
++        petStart();
++      });
++    }
++    return;
    }
 -  if (!panel.els?.petCanvas) return;
    // wasm 强制走本地，禁用 CDN 回退（扩展不允许远程代码）
-   api.RuntimeLoader.setWasmUrl(PET_WASM_URL);
+-  api.RuntimeLoader.setWasmUrl(PET_WASM_URL);
++  const wasmUrl = chrome.runtime.getURL('rive/rive.wasm');
++  const rivUrl = chrome.runtime.getURL('rive/kimi_avatar_web-PnsTWI-X.riv');
++  api.RuntimeLoader.setWasmUrl(wasmUrl);
    api.RuntimeLoader.setWasmFallbackUrl(null);
-@@ -287,13 +394,16 @@ export function petStart() {
+   const instance = new api.Rive({
+-    src: PET_RIV_URL,
++    src: rivUrl,
+     canvas: panel.els.petCanvas,
+     autoplay: false,
+     fit: api.Fit?.Contain,
      alignment: api.Alignment?.Center,
      onLoad: () => {
        if (petRive !== instance) return;
@@ -429,7 +457,7 @@ index fdcfc1f..ec2c29a 100644
        queueMicrotask(() => {
          if (petRive !== instance || petSwitchingMotion) return;
          if (petMotion === PET_LOADING_ANIM && PET_ANSWER_STATUSES.includes(petStatus)) {
-@@ -306,12 +416,14 @@ export function petStart() {
+@@ -306,12 +428,14 @@ export function petStart() {
            petReturnToBase = false;
            petPlayBase();
          }
@@ -444,7 +472,7 @@ index fdcfc1f..ec2c29a 100644
    petApplyAppearance();
    petSyncRendering();
    petClockStart();
-@@ -329,15 +441,112 @@ export function petStart() {
+@@ -329,15 +453,112 @@ export function petStart() {
    }
  }
  
@@ -562,7 +590,7 @@ index fdcfc1f..ec2c29a 100644
      // 重复状态只刷新颜色，不能打断正在播放的 Stars / 点击动作；
      // loading 自然结束后的续播由唯一的 onStop 分支负责。
      petApplyAppearance();
-@@ -345,6 +554,7 @@ export function petUpdateStatus(display) {
+@@ -345,6 +566,7 @@ export function petUpdateStatus(display) {
    }
    const previous = petStatus;
    petStatus = display;
@@ -570,7 +598,7 @@ index fdcfc1f..ec2c29a 100644
    // 计时不被工具调用打断：仅在「非回答状态 → 回答状态」或进入非回答状态时重置起点；
    // 思考↔回复↔调用↔子代理↔限流之间切换属于同一轮回答，连续计时
    if (PET_ANSWER_STATUSES.includes(display) && !PET_ANSWER_STATUSES.includes(previous)) {
-@@ -354,13 +564,19 @@ export function petUpdateStatus(display) {
+@@ -354,13 +576,19 @@ export function petUpdateStatus(display) {
    }
    petClockTick();
    petSyncState();
@@ -592,7 +620,7 @@ index fdcfc1f..ec2c29a 100644
    if (petRive) {
      try {
        petRive.cleanup();
-@@ -373,6 +589,7 @@ export function disposePet() {
+@@ -373,6 +601,7 @@ export function disposePet() {
      petStarsVisible = false;
      petSwitchingMotion = false;
      petReturnToBase = false;
@@ -600,7 +628,7 @@ index fdcfc1f..ec2c29a 100644
    }
    petCancelTurn();
    roamPetStop();
-@@ -414,7 +631,7 @@ export async function roamPetStart() {
+@@ -414,7 +643,7 @@ export async function roamPetStart() {
      roamPet = instance;
      roamPetSetStatus(getDisplayedAgentStatus() || 'idle');
    } catch (error) {
@@ -609,7 +637,7 @@ index fdcfc1f..ec2c29a 100644
    } finally {
      roamPetStarting = false;
    }
-@@ -456,7 +673,7 @@ export async function roamPetLoadConfig() {
+@@ -456,7 +685,7 @@ export async function roamPetLoadConfig() {
      roamPetScale = roamPetClampScale(stored[PET_SCALE_STORAGE_KEY]);
      roamPetAssetUrl = await roamPetFetchAsset();
    } catch (error) {
@@ -618,7 +646,7 @@ index fdcfc1f..ec2c29a 100644
      roamPetEnabledFlag = false;
    }
    if (deps.isDisposed()) return;
-@@ -482,7 +699,7 @@ export function roamPetApplyDesktopConfig(config) {
+@@ -482,7 +711,7 @@ export function roamPetApplyDesktopConfig(config) {
    else if (!enabled) roamPetStop();
  }
  
@@ -627,7 +655,7 @@ index fdcfc1f..ec2c29a 100644
  async function roamPetFetchAsset() {
    if (deps.isDisposed()) return '';
    try {
-@@ -499,7 +716,7 @@ export function handlePetStorageChanged(changes) {
+@@ -499,7 +728,7 @@ export function handlePetStorageChanged(changes) {
    if (changes[ROAM_PET_STORAGE_KEY]) {
      roamPetApplyEnabled(changes[ROAM_PET_STORAGE_KEY].newValue === true);
    }
@@ -636,7 +664,7 @@ index fdcfc1f..ec2c29a 100644
    if (changes[PET_ACTIVE_ID_STORAGE_KEY]) {
      roamPetFetchAsset().then((assetUrl) => {
        if (deps.isDisposed()) return;
-@@ -508,7 +725,7 @@ export function handlePetStorageChanged(changes) {
+@@ -508,7 +737,7 @@ export function handlePetStorageChanged(changes) {
        roamPetStart();
      });
    }

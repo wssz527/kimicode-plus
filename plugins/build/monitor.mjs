@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -130,14 +130,10 @@ export async function runMonitor({ sourceDir, check }) {
   const { workDir, patches } = buildCandidateTree(sourceDir);
   try {
     const readText = (relative) => readFileSync(join(workDir, relative), "utf8");
-    const dataURL = (relative, mime) =>
-      `data:${mime};base64,${readFileSync(join(workDir, relative)).toString("base64")}`;
 
     const riveSource = readText("vendor/rive/rive.js").replace(/\n\/\/# sourceMappingURL=.*\s*$/, "\n");
-    const assets = {
-      "rive/rive.wasm": dataURL("vendor/rive/rive.wasm", "application/wasm"),
-      "rive/kimi_avatar_web-PnsTWI-X.riv": dataURL("vendor/rive/kimi_avatar_web-PnsTWI-X.riv", "application/octet-stream")
-    };
+    const riveWrapped = riveSource.replace(/\}\)\(this, \(\) => \{/, "})(__riveRoot, () => {");
+    if (riveWrapped === riveSource) throw new Error("rive.js UMD root differs from vendor.lock baseline");
 
     const contentCSSRaw = readText("vendor/content.css");
     const sections = contentCSSRaw.split(/(?=^\/\* ===== )/m);
@@ -161,27 +157,11 @@ export async function runMonitor({ sourceDir, check }) {
 
     const define = {
       MONITOR_CSS: JSON.stringify(contentCSS + sidebarCss),
-      MONITOR_SETTINGS_CSS: JSON.stringify(readText("src/styles/settings.css")),
-      MONITOR_ASSETS: JSON.stringify(assets)
+      MONITOR_SETTINGS_CSS: JSON.stringify(readText("src/styles/settings.css"))
     };
 
-    const riveRuntime = riveSource.replace(/\}\)\(this, \(\) => \{/, "})(monitorRiveRoot, () => {");
-    if (riveRuntime === riveSource) throw new Error("rive.js UMD root differs from vendor.lock baseline");
-    const riveBanner = `/* Rive runtime (MIT) — see ../LICENSE */
-const monitorRiveRoot = {};
-${riveRuntime}
-const monitorLegacyRive = !("chrome" in globalThis);
-const monitorOwnsRive = monitorLegacyRive && !("rive" in globalThis);
-if (monitorOwnsRive) Object.defineProperty(globalThis, "rive", { value: monitorRiveRoot.rive, configurable: true, writable: true });
-function getMonitorRive() { return (monitorLegacyRive && globalThis.rive) || monitorRiveRoot.rive; }
-function releaseMonitorRive() {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "rive");
-  if (monitorOwnsRive && descriptor?.value === monitorRiveRoot.rive && descriptor.configurable) delete globalThis.rive;
-}
-`;
-
     const targets = [
-      { entry: "src/main.js", outfile: "renderer.js", banner: riveBanner },
+      { entry: "src/main.js", outfile: "renderer.js", banner: "" },
       { entry: "src/settings.js", outfile: "settings.js", banner: "" }
     ];
     const outputs = new Map();
@@ -235,6 +215,40 @@ function releaseMonitorRive() {
       outputs.set(target.outfile, contents);
       console.log(`${target.outfile.padEnd(14)} ${(contents.length / 1024).toFixed(1)} KiB`);
     }
+
+    // Emit minified lazy-loadable Rive runtime + raw binary WASM/RIV under assets/rive/
+    // instead of inlining ~1.6 MiB into renderer.js.
+    const riveEntryPath = join(workDir, "rive-esm-entry.js");
+    writeFileSync(
+      riveEntryPath,
+      `const __riveRoot = {};\n((module, exports, define) => {\n${riveWrapped}\n})(undefined, undefined, undefined);\nexport const rive = __riveRoot.rive;\n`,
+      "utf8"
+    );
+    const riveResult = await build({
+      entryPoints: [riveEntryPath],
+      outfile: join(pluginDir, "assets/rive/rive.js"),
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "browser",
+      target: ["chrome110", "safari16"],
+      minify: true,
+      legalComments: "inline",
+      charset: "utf8",
+      banner: {
+        js: "/* Rive runtime (MIT) — see ../../LICENSE */\n"
+      },
+      logLevel: "warning"
+    });
+    assertSelfContained(riveResult, "assets/rive/rive.js");
+    const riveContents = Buffer.from(riveResult.outputFiles[0].contents);
+    if (riveContents.length > assetLimit) {
+      throw new Error(`assets/rive/rive.js 有 ${riveContents.length} 字节，超过宿主上限 ${assetLimit}`);
+    }
+    outputs.set("assets/rive/rive.js", riveContents);
+    outputs.set("assets/rive/rive.wasm", readFileSync(join(workDir, "vendor/rive/rive.wasm")));
+    outputs.set("assets/rive/kimi_avatar_web-PnsTWI-X.riv", readFileSync(join(workDir, "vendor/rive/kimi_avatar_web-PnsTWI-X.riv")));
+    console.log(`${"assets/rive/rive.js".padEnd(22)} ${(riveContents.length / 1024).toFixed(1)} KiB`);
 
     const tagLabel = lock.upstream.tag || lock.upstream.commit.slice(0, 12);
     const notice = `KimiCode+ Monitor

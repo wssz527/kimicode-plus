@@ -1,4 +1,5 @@
 import { bindStorage, disposeHost, monitorLocalStorage, openExternalUrl, storeLayout, syncStorageKey } from "./host.js";
+import { bindRiveAssets, releaseMonitorRive } from "./rive-loader.js";
 import { panel } from "../vendor/content/panel-state.js";
 import {
   applyModeClasses,
@@ -76,6 +77,7 @@ export async function activate(ctx) {
     }
   });
   own(disposeHost);
+  bindRiveAssets(ctx);
   own(releaseMonitorRive);
   await bindStorage(ctx, isDisposed);
   if (disposed) return { status: "disposed" };

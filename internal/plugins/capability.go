@@ -68,6 +68,7 @@ const (
 	CapStorageBlob       = "storage:blob"
 	CapUIHUD             = "ui:hud"
 	CapWorkspaceRead     = "workspace:read"
+	CapExtBridgeManage   = "extbridge:manage"
 )
 
 // privilegedCapabilities is the closed set of v2 high-privilege capabilities.
@@ -80,7 +81,7 @@ var privilegedCapabilities = []string{
 	CapScheduleManage,
 	CapUIFloating, CapUISettingsSlot, CapUIComposerToolbar, CapUIProviderForm, CapRecoveryManage,
 	CapAccountsRead, CapAccountsManage, CapMCPProbe, CapAutomationManage,
-	CapConfigAgentWrite, CapModelsWrite, CapStorageBlob, CapUIHUD, CapWorkspaceRead,
+	CapConfigAgentWrite, CapModelsWrite, CapStorageBlob, CapUIHUD, CapWorkspaceRead, CapExtBridgeManage,
 }
 
 // legacyV0214CapabilitySet is the frozen capability vocabulary the v0.2.14
@@ -459,6 +460,14 @@ var actionCapability = map[string]string{
 	"ui.hud":                    CapUIHUD,
 	"workspace.worktrees":       CapWorkspaceRead,
 	"workspace.conflicts":       CapWorkspaceRead,
+	"extbridge.status":          CapExtBridgeManage,
+	"extbridge.save":            CapExtBridgeManage,
+	"extbridge.takeover":        CapExtBridgeManage,
+	"extbridge.cert.install":    CapExtBridgeManage,
+	"extbridge.cert.uninstall":  CapExtBridgeManage,
+	"extbridge.sysproxy.apply":  CapExtBridgeManage,
+	"extbridge.sysproxy.restore": CapExtBridgeManage,
+	"extbridge.test":            CapExtBridgeManage,
 }
 
 // notifyChannelActionSuffix reports whether action is one of the vault-backed
@@ -484,6 +493,7 @@ var eventScopeCapability = map[string]string{
 	"recovery":  CapRecoveryManage,
 	"accounts":  CapAccountsRead,
 	"keepalive": CapAutomationManage,
+	"extbridge": CapExtBridgeManage,
 }
 
 // EventScopeAllowed reports whether a plugin may subscribe to one event scope.

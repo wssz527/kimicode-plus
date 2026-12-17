@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
@@ -30,6 +31,7 @@ import (
 	"enhancedkimi/internal/registry"
 	"enhancedkimi/internal/scheduler"
 	"enhancedkimi/internal/security"
+	"enhancedkimi/internal/storage"
 	"enhancedkimi/internal/updater"
 	"enhancedkimi/internal/usage"
 	"enhancedkimi/internal/webassets"
@@ -37,7 +39,7 @@ import (
 	bundledPlugins "enhancedkimi/plugins"
 )
 
-var Version = "0.2.29"
+var Version = "0.2.30"
 
 type Module struct {
 	ID      string `json:"id"`
@@ -174,10 +176,14 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 		}
 		return e
 	})
-	// The old task bridge (/tasks, /web-targets, /attachments) is retired; the
-	// module id stays as an empty READY so an updater that verified this module
-	// before the retirement still passes its post-update health check. The
-	// config keeps accepting modules.bridge for the same reason.
+	// The old task bridge (/tasks, /web-targets, /attachments) is retired; drop
+	// any empty legacy tables once and keep the module id as an empty READY so
+	// an updater that verified this module before retirement still passes its
+	// post-update health check. The config keeps accepting modules.bridge for
+	// the same reason.
+	if cleanupErr := storage.CleanupRetiredBridgeTables(db); cleanupErr != nil {
+		log.Printf("retired bridge table cleanup skipped: %v", cleanupErr)
+	}
 	add("bridge", func() error { return nil })
 	add("plugins", func() error {
 		// The data directory is known before construction; the vault and the native
@@ -371,6 +377,9 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				nativeService.UsePublicModelCatalog(catalog)
 			}
 			nativeService.Register(mux)
+			if native.DataDir != "" {
+				nativeService.AttachExtBridge(filepath.Join(native.DataDir, "extbridge"))
+			}
 			app.native = nativeService
 			nativeRef.Store(nativeService)
 			if app.pluginManager != nil {
@@ -438,9 +447,19 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 							errs = append(errs, stopErr)
 						}
 					}
+					if id == "kimicode-plus.browser-ext" && app.native != nil {
+						if cfg.Safe() {
+							app.native.ExtBridgePauseForSafeMode(ctx)
+						} else {
+							app.native.ExtBridgeStopForPlugin(ctx, false)
+						}
+					}
 					return errors.Join(errs...)
 				})
 				app.pluginManager.UseOnUninstall(func(ctx context.Context, id string, deleteData bool) error {
+					if id == "kimicode-plus.browser-ext" && app.native != nil {
+						app.native.ExtBridgeStopForPlugin(ctx, deleteData)
+					}
 					if app.scheduler == nil {
 						return nil
 					}
@@ -449,6 +468,11 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 					}
 					return app.scheduler.StopPlugin(ctx, id)
 				})
+				if !cfg.Safe() {
+					if p, ok := app.pluginManager.Get("kimicode-plus.browser-ext"); ok && p.Enabled {
+						nativeService.ExtBridgeSyncOnStartup(context.Background(), true)
+					}
+				}
 			}
 			app.modules = append(app.modules, Module{"native-host", "READY", "官方会话适配与版本化 RPC 动作层"})
 		}
@@ -509,6 +533,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				return
 			}
 		}
+		wasSafe := cfg.Safe()
 		if e := cfg.Put(v); e != nil {
 			if errors.Is(e, config.ErrConflict) {
 				httpx.Fail(w, 409, "CONFIG_CONFLICT", "设置已变化，请刷新后再保存")
@@ -528,6 +553,17 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 		}
 		if cfg.Safe() && app.pluginSafe != nil {
 			app.pluginSafe()
+		}
+		if cfg.Safe() && app.native != nil {
+			app.native.ExtBridgePauseForSafeMode(r.Context())
+		} else if wasSafe && !cfg.Safe() && app.native != nil {
+			pluginAllowed := false
+			if app.pluginManager != nil {
+				if p, ok := app.pluginManager.Get("kimicode-plus.browser-ext"); ok && (p.Enabled || p.State == plugins.StateBlocked) {
+					pluginAllowed = true
+				}
+			}
+			app.native.ExtBridgeResumeFromSafeMode(r.Context(), pluginAllowed)
 		}
 		v, e := cfg.Get()
 		if e != nil {

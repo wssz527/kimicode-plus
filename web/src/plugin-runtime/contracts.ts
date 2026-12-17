@@ -281,7 +281,13 @@ export function findSettingsDialogParts(document: Document): SettingsDialogParts
 }
 
 export function findChatHeaderTail(document: Document): Element | null {
-  const nested = document.querySelector("header.chat-header .ch-tail") ?? document.querySelector(".ch .ch-tail");
+  const headerTail = document.querySelector("header.chat-header .ch-tail");
+  if (headerTail && !isElementHidden(headerTail)) return headerTail;
+  const chatHeader = document.querySelector("header.chat-header");
+  if (chatHeader && !isElementHidden(chatHeader)) return chatHeader;
+  const titlebarSafe = document.querySelector(".custom-titlebar .custom-titlebar-safe");
+  if (titlebarSafe && !isElementHidden(titlebarSafe)) return titlebarSafe;
+  const nested = document.querySelector(".ch .ch-tail");
   if (nested) return nested;
   return document.querySelector(".ch-tail");
 }

@@ -1828,3 +1828,79 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
     await harness.cleanup();
   }
 });
+
+test("update pill mounts after .ch-spacer inside Kimi Code 1.7.0 chat-header and falls back cleanly when chat-header unmounts", async () => {
+  const dom = buildOfficialHostDOM();
+  const origCreate = dom.doc.createElement.bind(dom.doc);
+  dom.doc.createElement = (tag: string) => {
+    const el = origCreate(tag) as FakeElement & { getBoundingClientRect?: () => Record<string, number> };
+    el.getBoundingClientRect = () => ({ left: 820, right: 920, top: 12, bottom: 36, width: 100, height: 24 });
+    Object.defineProperty(el, "childElementCount", { get: () => el.children.length, configurable: true });
+    return el;
+  };
+
+  // Sidebar header with .ch > .ch-tail (Kimi Code 1.7.0 macOS)
+  const side = dom.doc.createElement("aside");
+  side.className = "side macos-desktop history-nav";
+  const sideCh = dom.doc.createElement("div");
+  sideCh.className = "ch";
+  const sideTail = dom.doc.createElement("div");
+  sideTail.className = "ch-tail";
+  sideCh.append(sideTail);
+  side.append(sideCh);
+
+  // Main chat header without .ch-tail (Kimi Code 1.7.0)
+  const chatHeader = dom.doc.createElement("header");
+  chatHeader.className = "chat-header macos-desktop";
+  const chId = dom.doc.createElement("div");
+  chId.className = "ch-id";
+  const chMore = dom.doc.createElement("button");
+  chMore.className = "ch-act-more";
+  const chSpacer = dom.doc.createElement("div");
+  chSpacer.className = "ch-spacer";
+  const chSessionInfo = dom.doc.createElement("button");
+  chSessionInfo.className = "ch-session-info";
+  const chToggles = dom.doc.createElement("div");
+  chToggles.className = "ch-toggles";
+  chatHeader.append(chId, chMore, chSpacer, chSessionInfo, chToggles);
+  dom.doc.body.append(side, chatHeader);
+
+  const harness = installRendererInHarness({
+    dom,
+    pluginsProvider: () => [],
+    updateStatusProvider: () => ({
+      state: "available",
+      currentVersion: "0.2.28",
+      latestVersion: "0.2.29",
+      updateAvailable: true,
+      canApply: true,
+    }),
+  });
+
+  try {
+    await harness.install();
+    await new Promise(resolve => setTimeout(resolve, 40));
+
+    const pillInHeader = chatHeader.querySelector('[data-ekd-update-pill="true"]');
+    assert.ok(pillInHeader, "update pill must mount inside header.chat-header");
+    assert.equal(sideTail.querySelector('[data-ekd-update-pill="true"]'), null, "sidebar .ch-tail must not capture the pill when chat-header is visible");
+    assert.equal(chSpacer.nextElementSibling, pillInHeader, "pill must be inserted right after .ch-spacer");
+    assert.equal(pillInHeader.nextElementSibling, chSessionInfo, "pill must appear before .ch-session-info");
+
+    // When chat-header unmounts (e.g. switching to empty welcome page), pill falls back to sidebar .ch-tail.
+    chatHeader.remove();
+    harness.emitEvent("update", {
+      state: "available",
+      currentVersion: "0.2.28",
+      latestVersion: "0.2.29",
+      updateAvailable: true,
+      canApply: true,
+    });
+    await new Promise(resolve => setTimeout(resolve, 40));
+
+    const pillInSide = sideTail.querySelector('[data-ekd-update-pill="true"]');
+    assert.ok(pillInSide, "update pill must fall back to sidebar .ch-tail when chat-header unmounts");
+  } finally {
+    await harness.cleanup();
+  }
+});

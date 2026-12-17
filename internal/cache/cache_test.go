@@ -1672,3 +1672,129 @@ func TestDefaultSubscriptionKeepAliveBounds(t *testing.T) {
 			DefaultSubscriptionWindowMinutes, DefaultSubscriptionIntervalMinutes, DefaultSubscriptionMarginMinutes)
 	}
 }
+
+func TestCacheStepsPartialIndexAndHourlyRollupRetention(t *testing.T) {
+	home := t.TempDir()
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 17, 15, 30, 0, 0, time.UTC)
+	uMain := sampleUsage(100, 40, 300, 0)
+	uSub := sampleUsage(200, 50, 800, 0)
+
+	// 1. Main step 25 days ago (past 21d raw cutoff, within 31d rollup)
+	//    Choose 17:30 UTC so in Asia/Shanghai (+8) it lands on the NEXT local day!
+	oldMainAt := now.Add(-25 * 24 * time.Hour).Truncate(24 * time.Hour).Add(17*time.Hour + 30*time.Minute)
+	// 2. Subagent step 5 days ago (past 48h raw cutoff, within 7d & 30d history)
+	oldSubAt := now.Add(-5 * 24 * time.Hour).Truncate(time.Hour).Add(15 * time.Minute)
+	// 3. Recent main & subagent steps (within raw retention)
+	recentMainAt := now.Add(-2 * time.Hour)
+	recentSubAt := now.Add(-1 * time.Hour)
+
+	writeWire(t, home, "session_rollup", "main",
+		plainLine(usageRecord("synthetic/m1", uMain, "turn", oldMainAt)),
+		plainLine(stepEnd("uuid-old-main", "0", 1, uMain, 200, 1000, "end_turn", oldMainAt)),
+		plainLine(usageRecord("synthetic/m1", uMain, "turn", recentMainAt)),
+		plainLine(stepEnd("uuid-recent-main", "1", 1, uMain, 200, 1000, "end_turn", recentMainAt)),
+	)
+	writeWire(t, home, "session_rollup", "sub-a1",
+		plainLine(usageRecord("synthetic/m1", uSub, "turn", oldSubAt)),
+		plainLine(stepEnd("uuid-old-sub", "0", 1, uSub, 200, 1000, "end_turn", oldSubAt)),
+		plainLine(usageRecord("synthetic/m1", uSub, "turn", recentSubAt)),
+		plainLine(stepEnd("uuid-recent-sub", "1", 1, uSub, 200, 1000, "end_turn", recentSubAt)),
+	)
+
+	store := newTestStore(t, home)
+	ctx := context.Background()
+	if _, err := store.Scan(ctx, now, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify raw table kept only recent main + recent subagent (2 rows), while archived 2 rows live in cache_hourly_rollup.
+	var rawCount, rollupCount int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM cache_steps`).Scan(&rawCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM cache_hourly_rollup`).Scan(&rollupCount); err != nil {
+		t.Fatal(err)
+	}
+	if rawCount != 2 || rollupCount != 2 {
+		t.Fatalf("after first scan: raw=%d rollup=%d, want 2 and 2", rawCount, rollupCount)
+	}
+
+	// Verify restarted scan (new Store instance reading from offset 0) is 100% idempotent (zero double counting).
+	reopened, err := NewStore(store.db, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.Scan(ctx, now.Add(10*time.Second), true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also verify advancing across an hour boundary so a previously raw subagent step ages into rollup on restart without double-counting.
+	later := now.Add(48 * time.Hour)
+	reopened2, err := NewStore(store.db, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened2.Scan(ctx, later, true); err != nil {
+		t.Fatal(err)
+	}
+	hist30Later, err := reopened2.History(ctx, later.In(shanghai), "30d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hist30Later.Totals.Steps != 4 {
+		t.Fatalf("30d total steps after hour-boundary restart = %d, want 4", hist30Later.Totals.Steps)
+	}
+
+	hist30, err := reopened.History(ctx, now.In(shanghai), "30d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hist30.Totals.Steps != 4 {
+		t.Fatalf("30d total steps = %d, want 4 (no loss, no double count)", hist30.Totals.Steps)
+	}
+	wantOldMainDay := oldMainAt.In(shanghai).Format("2006-01-02")
+	foundOldMainDay := false
+	for _, pt := range hist30.Points {
+		if pt.Bucket == wantOldMainDay && pt.Totals.Steps == 1 {
+			foundOldMainDay = true
+		}
+	}
+	if !foundOldMainDay {
+		t.Fatalf("expected archived 17:30 UTC main step in Asia/Shanghai bucket %s, got points=%+v", wantOldMainDay, hist30.Points)
+	}
+
+	hist7, err := reopened.History(ctx, now.In(shanghai), "7d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hist7.Totals.Steps != 3 {
+		t.Fatalf("7d total steps = %d, want 3 (1 recent main + 1 recent sub + 1 rolled-up 5d sub)", hist7.Totals.Steps)
+	}
+
+	// Verify dropped legacy indexes & partial index plan (no TEMP B-TREE for Retention).
+	var legacyIdx int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('cache_steps_session_turn','cache_steps_session_time')`).Scan(&legacyIdx); err != nil || legacyIdx != 0 {
+		t.Fatalf("legacy indexes still present: count=%d err=%v", legacyIdx, err)
+	}
+	rows, err := store.db.Query(`EXPLAIN QUERY PLAN SELECT session_id,time,model,input_cache_read,input_cache_creation,input_other FROM cache_steps WHERE agent='main' ORDER BY session_id,time ASC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	plan := ""
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	if !strings.Contains(plan, "cache_steps_main_session_time") || strings.Contains(plan, "TEMP B-TREE") {
+		t.Fatalf("unexpected Retention query plan:\n%s", plan)
+	}
+}

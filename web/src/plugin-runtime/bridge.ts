@@ -179,6 +179,14 @@ const ACTION_CAPABILITY: Record<string, string> = {
   "ui.hud": "ui:hud",
   "workspace.worktrees": "workspace:read",
   "workspace.conflicts": "workspace:read",
+  "extbridge.status": "extbridge:manage",
+  "extbridge.save": "extbridge:manage",
+  "extbridge.takeover": "extbridge:manage",
+  "extbridge.cert.install": "extbridge:manage",
+  "extbridge.cert.uninstall": "extbridge:manage",
+  "extbridge.sysproxy.apply": "extbridge:manage",
+  "extbridge.sysproxy.restore": "extbridge:manage",
+  "extbridge.test": "extbridge:manage",
 };
 
 export function createBridge(options: BridgeOptions): Bridge {

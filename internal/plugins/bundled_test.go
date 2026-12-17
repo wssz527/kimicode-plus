@@ -28,12 +28,12 @@ func TestBundledPluginsPassManifestValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("official plugins: %v", err)
 	}
-	if len(set) != 20 {
-		t.Fatalf("official set has %d plugins, want 20", len(set))
+	if len(set) != 21 {
+		t.Fatalf("official set has %d plugins, want 21", len(set))
 	}
 	for _, want := range []string{
 		"kimicode-plus.kct", "kimicode-plus.monitor", "kimicode-plus.planner", "kimicode-plus.scheduler",
-		"kimicode-plus.agent-config", "kimicode-plus.accounts", "kimicode-plus.cache-guard", "kimicode-plus.model-config",
+		"kimicode-plus.agent-config", "kimicode-plus.accounts", "kimicode-plus.browser-ext", "kimicode-plus.cache-guard", "kimicode-plus.model-config",
 		"kimicode-plus.cockpit", "kimicode-plus.guard", "kimicode-plus.relay", "kimicode-plus.ledger",
 		"kimicode-plus.notifier", "kimicode-plus.diagnostics", "kimicode-plus.pet", "kimicode-plus.pass",
 		"kimicode-plus.profiles", "kimicode-plus.tweaks", "kimicode-plus.worktree", "kimicode-plus.snippets",

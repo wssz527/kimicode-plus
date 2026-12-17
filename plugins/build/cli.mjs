@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { commonBanner, commonBuild, plugins } from "./config.mjs";
@@ -53,6 +53,7 @@ export function schedulerOutput(text) {
 }
 
 export function publishAtomically(outfile, contents, stagingDir) {
+  mkdirSync(dirname(outfile), { recursive: true });
   const temporary = join(stagingDir, `.${basename(outfile)}-${randomUUID()}.tmp`);
   try {
     writeFileSync(temporary, contents, { flag: "wx" });

@@ -77,6 +77,7 @@ const CAPABILITY_LABELS: Record<string, { title: string; detail: string }> = {
   "storage:blob": { title: "使用增强插件二进制文件存储", detail: "在配额隔离目录内读写图片、音频等插件私有二进制资源。" },
   "ui:hud": { title: "打开置顶迷你监视条", detail: "打开悬浮置顶的迷你监视窗口展示会话态势与快捷审批。" },
   "workspace:read": { title: "只读检查 Git 工作树与文件冲突", detail: "只读查询当前仓库的 Git worktree 列表与跨会话改动文件重叠情况，不修改仓库。" },
+  "extbridge:manage": { title: "管理浏览器扩展桥接", detail: "启停本机扩展代理端口、安装或卸载仅限 agent-gw.kimi.com 的本机证书，以及配置系统自动分流（PAC）。" },
   storage: { title: "读写插件本地数据", detail: "仅该插件可读写的隔离本地键值数据。" },
 };
 

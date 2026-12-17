@@ -1,3 +1,7 @@
+## 1.1.10
+
+- 吉祥物 Rive 运行时与 WASM/模型资产拆分为独立静态资源（`assets/rive/*`）并改为按需懒加载：入口体积从 ~1.76 MB 压缩至 ~130 KB，冷启动与隐藏宠物场景不再解析和下载 1.6 MB 的 Rive 包；依赖核心 `ctx.assets` 接口，最低核心版本提升至 `0.2.30`。
+
 ## 1.1.9
 
 - 透传月度按量费用上限、已用费用与启用开关字段（`monthlyChargeLimitCents`、`monthlyUsedCents`、`monthlyChargeLimitEnabled`），适配新套餐与按量钱包额度展示。
