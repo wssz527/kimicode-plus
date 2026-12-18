@@ -1,8 +1,8 @@
 {
   "id": "kimicode-plus.model-config",
   "name": "模型能力配置",
-  "version": "1.0.5",
-  "minCoreVersion": "0.2.15",
+  "version": "1.0.6",
+  "minCoreVersion": "0.2.30",
   "apiVersion": 2,
   "description": "自动拉取厂商上游模型表、多源实时匹配模型能力与思考深度，手输模型名即时推荐确认。",
   "author": "KimiCode+",

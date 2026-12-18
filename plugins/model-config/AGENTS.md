@@ -1,6 +1,6 @@
 # 模型能力配置交接
 
-`kimicode-plus.model-config` · `1.0.3` · API 2 inline · 最低核心 `0.2.15`。这是四个默认内嵌的官方插件之一，可独立签名热更新。`plugin.json`、`LICENSE`、`renderer.js` 为运行时文件，renderer 与 settings 共用同一自包含入口。
+`kimicode-plus.model-config` · `1.0.6` · API 2 inline · 最低核心 `0.2.30`。这是四个默认内嵌的官方插件之一，可独立签名热更新。`plugin.json`、`LICENSE`、`renderer.js` 为运行时文件，renderer 与 settings 共用同一自包含入口。
 
 ## 编辑边界
 
@@ -17,7 +17,7 @@
 
 ## 接口和兼容
 
-- 能力 `ui:settings`、`ui:provider-form`、`models:read`、`models:write`、`commands`。核心动作 `models.list`、`providers.modelSuggestion`、`providers.updateModel`、`providers.updateModels`，命令 `kimicode-plus.model-config.open`。
+- 能力 `ui:settings`、`ui:provider-form`、`models:read`、`models:write`、`commands`。核心动作 `models.list`、`providers.modelSuggestion`、`providers.catalogStatus`、`providers.catalogRefresh`、`providers.resolveModelPreview`、`providers.discoverModels`、`providers.updateModel`、`providers.updateModels`，命令 `kimicode-plus.model-config.open`。
 - 不写插件存储。总览和供应商槽位按运行时 `core` 共享快照，监听 `ekdp-mc:models-updated`、`ekd:config-saved`、`ekd:official-config-changed`。输出上限只在核心省略字段时用共享缓存，缓存最多 256 个模型。
 - 核对官方表时同时检查列语义、行结构、供应商 ID 和核心中的模型键。无法确认时提供安全总览。回写原生上下文前再次核对当前表和行，保留用户正在改的原生输入。按 `models.slashKey` 保留旧核心斜杠模型写入与提示。
 
