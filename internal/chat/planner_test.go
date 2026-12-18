@@ -371,12 +371,11 @@ func TestPlannerPathRejectsEscape(t *testing.T) {
 // only its own in-flight work: built-in threads and other plugins keep streaming.
 func TestStopPluginThreadsOnlyTouchesItsOwnWork(t *testing.T) {
 	release := make(chan struct{})
-	var started atomic.Int32
+	defer close(release)
 	generator := plannerGeneratorFunc(func(ctx context.Context, model string, messages []provider.Message, tools []map[string]any, session string, emit func(provider.StreamEvent) error) error {
 		if err := emit(provider.StreamEvent{Text: "开始"}); err != nil {
 			return err
 		}
-		started.Add(1)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -404,8 +403,13 @@ func TestStopPluginThreadsOnlyTouchesItsOwnWork(t *testing.T) {
 	for _, id := range []string{pluginThread, otherThread, builtinThread} {
 		sendPlanner(t, planner, id)
 	}
-	waitPlanner(t, planner, pluginThread, func(thread PlannerThread) bool { return thread.Status == "running" })
-	waitPlanner(t, planner, otherThread, func(thread PlannerThread) bool { return thread.Status == "running" })
+	// "running" is set before the worker starts. Stop only once each
+	// stream has actually produced the partial reply we expect to retain.
+	for _, id := range []string{pluginThread, otherThread, builtinThread} {
+		waitPlanner(t, planner, id, func(thread PlannerThread) bool {
+			return thread.Status == "running" && len(thread.Messages) == 2 && thread.Messages[1].Text == "开始"
+		})
+	}
 
 	stopped, err := planner.StopPluginThreads(context.Background(), "kimicode-plus.probe")
 	if err != nil {
@@ -422,7 +426,7 @@ func TestStopPluginThreadsOnlyTouchesItsOwnWork(t *testing.T) {
 		t.Fatal("a stopped thread kept no reason")
 	}
 	// History is kept: the partial reply is still there.
-	if len(thread.Messages) < 2 {
+	if len(thread.Messages) != 2 || thread.Messages[1].Role != "assistant" || thread.Messages[1].Text != "开始" {
 		t.Fatalf("stopping dropped the conversation: %+v", thread.Messages)
 	}
 	for _, id := range []string{otherThread, builtinThread} {
@@ -430,7 +434,6 @@ func TestStopPluginThreadsOnlyTouchesItsOwnWork(t *testing.T) {
 			t.Fatalf("stopping one plugin stopped a thread it did not own (%s): %+v", id, live)
 		}
 	}
-	close(release)
 }
 
 // The owner field is what Disable acts on, so a plugin cannot claim another
