@@ -1083,250 +1083,118 @@ func TestSessionViewUnwatchIntermediateNoneStillSuppressesEndedApproval(t *testi
 	}
 }
 
-// TestSessionViewConcurrentStaleHTTPSnapshotDoesNotOverwriteNewerNone verifies
-// that an earlier unwatched HTTP sessionView stalled on /goal cannot overwrite
-// a newer HTTP sessionView that already committed pending_interaction="none",
-// nor return the stale approval to its caller.
 func TestSessionViewConcurrentStaleHTTPSnapshotDoesNotOverwriteNewerNone(t *testing.T) {
-	var mu sync.Mutex
-	sessionCalls := 0
-	goalCalls := 0
-	aEnteredGoal := make(chan struct{})
-	releaseAGoal := make(chan struct{})
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/sessions/s-race-http":
-			mu.Lock()
-			sessionCalls++
-			call := sessionCalls
-			mu.Unlock()
-			pending := "none"
-			if call == 1 {
-				pending = "approval"
-			}
-			writeNativeTestEnvelope(w, map[string]any{
-				"id":                  "s-race-http",
-				"title":               "Race HTTP",
-				"status":              "idle",
-				"pending_interaction": pending,
-			})
-		case "/api/v1/sessions/s-race-http/agents/main/turns":
-			mu.Lock()
-			call := sessionCalls
-			mu.Unlock()
-			if call == 1 {
-				writeNativeTestEnvelope(w, map[string]any{"turns": []map[string]any{
-					{
-						"turn_id": "t1", "ordinal": 1, "status": "running",
-						"items": []map[string]any{
-							{
-								"type": "tool_call", "item_id": "tc-stale", "name": "shell",
-								"interaction_id": "ix-stale", "stage": "awaiting_approval", "status": "pending",
-								"input": map[string]any{"command": "echo stale"},
-							},
-						},
-					},
-				}})
-				return
-			}
-			writeNativeTestEnvelope(w, map[string]any{"turns": []map[string]any{
-				{
-					"turn_id": "t1", "ordinal": 1, "status": "completed",
-					"items": []map[string]any{},
-				},
-			}})
-		case "/api/v1/sessions/s-race-http/goal":
-			mu.Lock()
-			goalCalls++
-			gCall := goalCalls
-			mu.Unlock()
-			if gCall == 1 {
-				close(aEnteredGoal)
-				<-releaseAGoal
-			}
-			writeNativeTestEnvelope(w, nil)
-		default:
-			writeNativeTestEnvelope(w, map[string]any{})
-		}
-	})
-	service, _ := newAutomationTestService(t, handler)
-	ctx := context.Background()
-
-	type res struct {
-		view SessionView
-		err  error
-	}
-	chA := make(chan res, 1)
-	go func() {
-		v, err := service.sessionView(ctx, "s-race-http")
-		chA <- res{view: v, err: err}
-	}()
-
-	select {
-	case <-aEnteredGoal:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for request A to reach /goal")
-	}
-
-	viewB, err := service.sessionView(ctx, "s-race-http")
-	if err != nil {
-		t.Fatalf("request B sessionView failed: %v", err)
-	}
-	if len(viewB.Approvals) != 0 {
-		t.Fatalf("request B expected 0 approvals, got %#v", viewB.Approvals)
-	}
-
-	close(releaseAGoal)
-	resA := <-chA
-	if resA.err != nil {
-		t.Fatalf("request A sessionView failed: %v", resA.err)
-	}
-	if len(resA.view.Approvals) != 0 {
-		t.Fatalf("stale request A resurrected old approval: %#v", resA.view.Approvals)
-	}
-
-	service.mu.Lock()
-	cached := service.cache["s-race-http"]
-	service.mu.Unlock()
-	if cached.session.PendingInteraction != "none" {
-		t.Fatalf("cache pending_interaction overwritten by stale request A: %q", cached.session.PendingInteraction)
-	}
-	if len(sessionViewFromCache(cached).Approvals) != 0 {
-		t.Fatalf("cached view resurrected stale approval: %#v", sessionViewFromCache(cached).Approvals)
-	}
+	testStaleSessionSnapshot(t, false)
 }
 
-// TestSessionViewStaleSnapshotBlockedAfterInterleavedRecoveryScan verifies that
-// even when a recovery cold scan refreshes the cache after request B commits
-// pending_interaction="none", the sessionViewSeq ordering survives so stalled
-// request A still cannot overwrite the cache or resurrect the old approval.
 func TestSessionViewStaleSnapshotBlockedAfterInterleavedRecoveryScan(t *testing.T) {
-	var mu sync.Mutex
-	sessionCalls := 0
-	goalCalls := 0
-	aEnteredGoal := make(chan struct{})
-	releaseAGoal := make(chan struct{})
+	testStaleSessionSnapshot(t, true)
+}
 
+// readSession fetches session, turns and goal concurrently. Pin all three
+// responses for A before starting B, then delay only A's goal until B commits.
+func testStaleSessionSnapshot(t *testing.T, recovery bool) {
+	t.Helper()
+	const id = "s-race-http"
+	const sessionPath = "/api/v1/sessions/" + id
+	var sessions atomic.Int32
+	var turnsStarted, goalStarted atomic.Bool
+	ready := make(chan struct{}, 3)
+	releaseGoal := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseGoal) })
+	snapshot := func(n int32) map[string]any {
+		m := map[string]any{"id": id, "title": "Race HTTP", "status": "idle", "pending_interaction": "none"}
+		if n == 1 {
+			m["pending_interaction"] = "approval"
+		}
+		if recovery {
+			m["updated_at"] = []string{"2026-12-04T10:00:00Z", "2026-12-04T10:01:00Z", "2026-12-04T10:02:00Z"}[min(n, 3)-1]
+		}
+		return m
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/sessions":
-			writeNativeTestEnvelope(w, map[string]any{"items": []map[string]any{
-				{
-					"id":                  "s-race-rec",
-					"title":               "Race Recovery",
-					"status":              "idle",
-					"pending_interaction": "none",
-					"updated_at":          "2026-12-04T10:02:00Z",
-				},
-			}})
-		case "/api/v1/sessions/s-race-rec":
-			mu.Lock()
-			sessionCalls++
-			call := sessionCalls
-			mu.Unlock()
-			if call == 1 {
-				writeNativeTestEnvelope(w, map[string]any{
-					"id":                  "s-race-rec",
-					"title":               "Race Recovery",
-					"status":              "idle",
-					"pending_interaction": "approval",
-					"updated_at":          "2026-12-04T10:00:00Z",
-				})
+			if recovery {
+				writeNativeTestEnvelope(w, map[string]any{"items": []map[string]any{snapshot(3)}})
 				return
 			}
-			updatedAt := "2026-12-04T10:01:00Z"
-			if call >= 3 {
-				updatedAt = "2026-12-04T10:02:00Z"
+		case sessionPath:
+			n := sessions.Add(1)
+			writeNativeTestEnvelope(w, snapshot(n))
+			if n == 1 {
+				ready <- struct{}{}
 			}
-			writeNativeTestEnvelope(w, map[string]any{
-				"id":                  "s-race-rec",
-				"title":               "Race Recovery",
-				"status":              "idle",
-				"pending_interaction": "none",
-				"updated_at":          updatedAt,
-			})
-		case "/api/v1/sessions/s-race-rec/agents/main/turns":
-			mu.Lock()
-			call := sessionCalls
-			mu.Unlock()
-			if call == 1 {
-				writeNativeTestEnvelope(w, map[string]any{"turns": []map[string]any{
-					{
-						"turn_id": "t1", "ordinal": 1, "status": "running",
-						"items": []map[string]any{
-							{
-								"type": "tool_call", "item_id": "tc-stale", "name": "shell",
-								"interaction_id": "ix-stale", "stage": "awaiting_approval", "status": "pending",
-								"input": map[string]any{"command": "echo stale"},
-							},
-						},
-					},
-				}})
+			return
+		case sessionPath + "/agents/main/turns":
+			if turnsStarted.CompareAndSwap(false, true) {
+				writeNativeTestEnvelope(w, map[string]any{"turns": []map[string]any{{
+					"turn_id": "t1", "ordinal": 1, "status": "running",
+					"items": []map[string]any{{
+						"type": "tool_call", "item_id": "tc-stale", "name": "shell",
+						"interaction_id": "ix-stale", "stage": "awaiting_approval", "status": "pending",
+						"input": map[string]any{"command": "echo stale"},
+					}},
+				}}})
+				ready <- struct{}{}
 				return
 			}
 			writeNativeTestEnvelope(w, map[string]any{"turns": []map[string]any{
 				{"turn_id": "t1", "ordinal": 1, "status": "completed", "items": []map[string]any{}},
 			}})
-		case "/api/v1/sessions/s-race-rec/goal":
-			mu.Lock()
-			goalCalls++
-			gCall := goalCalls
-			mu.Unlock()
-			if gCall == 1 {
-				close(aEnteredGoal)
-				<-releaseAGoal
+			return
+		case sessionPath + "/goal":
+			if goalStarted.CompareAndSwap(false, true) {
+				ready <- struct{}{}
+				select {
+				case <-releaseGoal:
+				case <-r.Context().Done():
+					return
+				}
 			}
 			writeNativeTestEnvelope(w, nil)
-		default:
-			writeNativeTestEnvelope(w, map[string]any{})
+			return
 		}
+		writeNativeTestEnvelope(w, map[string]any{})
 	})
 	service, _ := newAutomationTestService(t, handler)
-	ctx := context.Background()
-
-	type res struct {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	defer release() // Also unblock httptest.Server.Close on a failed assertion.
+	type result struct {
 		view SessionView
 		err  error
 	}
-	chA := make(chan res, 1)
-	go func() {
-		v, err := service.sessionView(ctx, "s-race-rec")
-		chA <- res{view: v, err: err}
-	}()
-
+	chA := make(chan result, 1)
+	go func() { v, err := service.sessionView(ctx, id); chA <- result{v, err} }()
+	for range 3 {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal("request A did not reach all three endpoints")
+		}
+	}
+	viewB, err := service.sessionView(ctx, id)
+	if err != nil || len(viewB.Approvals) != 0 {
+		t.Fatalf("request B expected no approvals, got %#v, err=%v", viewB.Approvals, err)
+	}
+	if recovery {
+		service.discoverRateLimitedSessions(ctx, true)
+	}
+	release()
 	select {
-	case <-aEnteredGoal:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for request A to reach /goal")
-	}
-
-	// Request B commits pending_interaction="none" with UpdatedAt=10:01:00Z.
-	viewB, err := service.sessionView(ctx, "s-race-rec")
-	if err != nil {
-		t.Fatalf("request B sessionView failed: %v", err)
-	}
-	if len(viewB.Approvals) != 0 {
-		t.Fatalf("request B expected 0 approvals, got %#v", viewB.Approvals)
-	}
-
-	// Recovery cold scan sees UpdatedAt=10:02:00Z and refreshes s.cache["s-race-rec"].
-	service.discoverRateLimitedSessions(ctx, true)
-
-	// Now release request A — its stale approval MUST NOT overwrite cache or return to caller.
-	close(releaseAGoal)
-	resA := <-chA
-	if resA.err != nil {
-		t.Fatalf("request A sessionView failed: %v", resA.err)
-	}
-	if len(resA.view.Approvals) != 0 {
-		t.Fatalf("stale request A resurrected old approval after recovery scan: %#v", resA.view.Approvals)
+	case a := <-chA:
+		if a.err != nil || len(a.view.Approvals) != 0 {
+			t.Fatalf("stale request A returned approvals=%#v, err=%v", a.view.Approvals, a.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("request A did not finish after release")
 	}
 	service.mu.Lock()
-	cached := service.cache["s-race-rec"]
+	cached := service.cache[id]
 	service.mu.Unlock()
 	if cached.session.PendingInteraction != "none" || len(sessionViewFromCache(cached).Approvals) != 0 {
-		t.Fatalf("cache regressed after recovery scan + stale A: pending=%q approvals=%#v", cached.session.PendingInteraction, sessionViewFromCache(cached).Approvals)
+		t.Fatalf("cache regressed after stale A: pending=%q approvals=%#v", cached.session.PendingInteraction, sessionViewFromCache(cached).Approvals)
 	}
 }
 
