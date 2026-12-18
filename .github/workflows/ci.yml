@@ -37,7 +37,8 @@ jobs:
       - shell: bash
         run: sh scripts/embed_webassets.sh
       - run: go vet ./cmd/... ./internal/... ./plugins/...
-      - run: go test -race ./cmd/... ./internal/... ./plugins/...
+      # Instrumented SQLite and vault tests exceed the default package budget on Intel runners.
+      - run: go test -race -timeout=${{ matrix.os == 'macos-15-intel' && '35m' || '10m' }} ./cmd/... ./internal/... ./plugins/...
       - shell: bash
         run: CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -o enhanced-kimi${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/enhanced-kimi
       - shell: bash

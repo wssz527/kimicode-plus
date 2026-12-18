@@ -344,6 +344,14 @@ func newAccountTestService(t *testing.T) (*NativeService, *fakeAccountKAP, *cred
 	return service, fake, vault
 }
 
+// Reconnects may discard disk-discovered endpoints. Keep HTTP-only test
+// servers injected even when their background WebSocket handshake fails.
+func useAccountTestEndpoint(kap *KAPClient, server *httptest.Server) {
+	kap.mu.Lock()
+	defer kap.mu.Unlock()
+	kap.base, kap.token, kap.resolved = server.URL, "test-server-token", false
+}
+
 func saveTwoTestAccounts(t *testing.T, service *NativeService, fake *fakeAccountKAP) (AccountSummary, AccountSummary) {
 	t.Helper()
 	ctx := context.Background()
@@ -2052,7 +2060,6 @@ func TestStep3BusySessionProviderFilteringAndApprovalGating(t *testing.T) {
 	}
 	fake.mu.Unlock()
 	// Override /config to include moonshot provider.
-	origServer := fake.server
 	customSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimPrefix(r.URL.Path, NativeAPI) == "/config" && r.Method == http.MethodGet {
 			fake.mu.Lock()
@@ -2073,10 +2080,7 @@ func TestStep3BusySessionProviderFilteringAndApprovalGating(t *testing.T) {
 		fake.handle(w, r)
 	}))
 	t.Cleanup(customSrv.Close)
-	service.kap.mu.Lock()
-	service.kap.base = customSrv.URL
-	service.kap.mu.Unlock()
-	_ = origServer
+	useAccountTestEndpoint(service.kap, customSrv)
 
 	// Seed non-kimi subagent task on sess-nonkimi -> confirmed unrelated, so CanSwitch == true!
 	service.mu.Lock()
@@ -2177,9 +2181,7 @@ func TestStep3ConfirmBoundForceSwitchAndSingleTurnContinue(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	service.kap.mu.Lock()
-	service.kap.base = srv.URL
-	service.kap.mu.Unlock()
+	useAccountTestEndpoint(service.kap, srv)
 
 	fake.mu.Lock()
 	fake.sessions[0]["busy"] = true
@@ -2471,9 +2473,7 @@ func TestAccountSwitchKimiCode170CanonicalKeyAndLegacyMigration(t *testing.T) {
 		fake.handle(w, r)
 	}))
 	defer srv.Close()
-	service.kap.mu.Lock()
-	service.kap.base = srv.URL
-	service.kap.mu.Unlock()
+	useAccountTestEndpoint(service.kap, srv)
 
 	// 1. resolveCodeUsageCredential & accounts.saveCurrent succeed despite stale oauth/kimi-code-acc_* in /config.
 	if cred, ok := service.resolveCodeUsageCredential(ctx); !ok || cred.Secret != "tok-acc-a-secret-1" {

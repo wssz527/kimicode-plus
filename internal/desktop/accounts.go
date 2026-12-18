@@ -3,7 +3,6 @@ package desktop
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -550,35 +549,7 @@ func writeFileAtomic0600(target string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return err
-	}
-	tmp := fmt.Sprintf("%s.tmp.%d.%s", target, os.Getpid(), hex.EncodeToString(suffix[:]))
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	writeErr := func() error {
-		if _, err := f.Write(data); err != nil {
-			return err
-		}
-		if err := f.Sync(); err != nil {
-			return err
-		}
-		return f.Close()
-	}()
-	if writeErr != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return writeErr
-	}
-	_ = os.Chmod(tmp, 0o600)
-	if err := platform.RetryFileOperation(func() error { return os.Rename(tmp, target) }); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return platform.AtomicPrivateFile(target, data)
 }
 
 func writeAccountSwitchBackup(path string, data []byte) error {
@@ -3346,12 +3317,10 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	}
 	rollback := func(cause error) (AccountSwitchResult, error) {
 		var credentialErr, recordErr, configErr error
-		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer rbCancel()
 		bRefreshed := false
 		var refreshedToSave []byte
 		if targetCredentialWritten || (keysDiffer && skipInitialTargetWrite) {
-			releaseRbLock, rbLockErr := s.acquireOAuthRefreshLock(rbCtx, targetOAuthKey)
+			releaseRbLock, rbLockErr := s.acquireOAuthRefreshLock(context.Background(), targetOAuthKey)
 			if rbLockErr != nil {
 				credentialErr = fmt.Errorf("恢复凭据文件时等待令牌锁失败：%w", rbLockErr)
 			} else {
@@ -3378,17 +3347,21 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 				}
 				releaseRbLock()
 			}
-			if bRefreshed && len(refreshedToSave) > 0 {
-				bProfile := &AccountProfile{
-					UserID:   targetRow.UserID,
-					Nickname: targetRow.Nickname,
-					Avatar:   targetRow.Avatar,
-					Plan:     targetRow.Plan,
-					Region:   targetRow.Region,
-				}
-				if _, upsertErr := s.upsertAccountWithSecret(rbCtx, bProfile, refreshedToSave, targetOAuthKey, targetExpectedOAuthHost, targetExpectedBaseURL, targetRow.Label); upsertErr != nil {
-					recordErr = errors.Join(recordErr, fmt.Errorf("保留目标账号刷新令牌失败：%w", upsertErr))
-				}
+		}
+		// The Windows credential rename may retry for five seconds. Give database
+		// and provider restoration their own budgets even if the rename fails.
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer rbCancel()
+		if bRefreshed && len(refreshedToSave) > 0 {
+			bProfile := &AccountProfile{
+				UserID:   targetRow.UserID,
+				Nickname: targetRow.Nickname,
+				Avatar:   targetRow.Avatar,
+				Plan:     targetRow.Plan,
+				Region:   targetRow.Region,
+			}
+			if _, upsertErr := s.upsertAccountWithSecret(rbCtx, bProfile, refreshedToSave, targetOAuthKey, targetExpectedOAuthHost, targetExpectedBaseURL, targetRow.Label); upsertErr != nil {
+				recordErr = errors.Join(recordErr, fmt.Errorf("保留目标账号刷新令牌失败：%w", upsertErr))
 			}
 		}
 		if err := s.restoreAccountRecord(rbCtx, currentRecordSnapshot); err != nil {
@@ -3401,9 +3374,11 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		}
 		if configPatchAttempted {
 			s.configSaveMu.Lock()
+			configCtx, configCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer configCancel()
 			var restoreProvider any
 			if previousProvider != nil {
-				latestProvider, existsNow, readCfgErr := s.readManagedProviderObject(rbCtx)
+				latestProvider, existsNow, readCfgErr := s.readManagedProviderObject(configCtx)
 				if readCfgErr == nil && existsNow && latestProvider != nil {
 					patched := make(map[string]any, len(latestProvider))
 					for k, v := range latestProvider {
@@ -3441,7 +3416,7 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 					restoreProvider = previousProvider
 				}
 			}
-			_, configErr = s.kap.Request(rbCtx, http.MethodPost, "/config", map[string]any{
+			_, configErr = s.kap.Request(configCtx, http.MethodPost, "/config", map[string]any{
 				"providers": map[string]any{defaultManagedProviderID: restoreProvider},
 			})
 			s.invalidateOfficialConfigCache()

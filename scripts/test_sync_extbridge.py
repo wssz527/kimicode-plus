@@ -30,7 +30,7 @@ class SyncExtBridgeTest(unittest.TestCase):
 
     def snapshot(self, directory: Path) -> dict[str, bytes]:
         return {
-            str(path.relative_to(directory)): path.read_bytes()
+            path.relative_to(directory).as_posix(): path.read_bytes()
             for path in sorted(directory.rglob("*"))
             if path.is_file()
         }
