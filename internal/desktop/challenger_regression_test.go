@@ -7,11 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"enhancedkimi/internal/credentials"
 	"enhancedkimi/internal/storage"
 )
 
@@ -81,49 +81,10 @@ func TestSwitchRollbackPreservesRefreshedTokenWhenSkipInitialTargetWrite(t *test
 		t.Fatal(err)
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := strings.TrimPrefix(r.URL.Path, NativeAPI)
-		if r.Method == http.MethodGet && p == "/sessions" {
-			fake.mu.Lock()
-			cfgKey := fake.oauthKey
-			fake.mu.Unlock()
-			if sanitizeOAuthKey(cfgKey) == sanitizeOAuthKey(rowB.OAuthKey) {
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"error":"sessions failed after userinfo"}`))
-				return
-			}
-		}
-		fake.handle(w, r)
-	}))
-	defer srv.Close()
-	service.kap.mu.Lock()
-	service.kap.base = srv.URL
-	service.kap.mu.Unlock()
-
-	if _, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID))); err == nil {
-		t.Fatal("expected switch to fail on /sessions and roll back")
-	}
-
-	updatedB := accountRowForTest(t, ctx, service, accB.UserID)
-	rawSec, getErr := service.getAccountSecretBytes(ctx, vault.KimiAccountStore(), updatedB)
-	if getErr != nil {
-		t.Fatal(getErr)
-	}
-	var sec storedKimiAccountSecret
-	if err := json.Unmarshal(rawSec, &sec); err != nil {
-		t.Fatal(err)
-	}
-	fields, err := parseRawTokenFields(sec.RawCredential)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fields.AccessToken != "tok-b-refreshed-by-daemon" {
-		t.Fatalf("rollback lost B's refreshed token in vault: got %q, want tok-b-refreshed-by-daemon", fields.AccessToken)
-	}
+	assertRollbackAfterRotation(t, service, fake, vault, accB, "tok-b-refreshed-by-daemon")
 }
 
 func TestSwitchRollbackPreservesRefreshedTokenOnSharedCanonicalKey(t *testing.T) {
-	ctx := context.Background()
 	service, fake, vault := newAccountTestService(t)
 	_, accB := saveTwoTestAccounts(t, service, fake)
 
@@ -132,29 +93,40 @@ func TestSwitchRollbackPreservesRefreshedTokenOnSharedCanonicalKey(t *testing.T)
 	fake.rotateNext["tok-acc-b-secret-1"] = "tok-b-refreshed-shared"
 	fake.mu.Unlock()
 
-	var sessionsCalls atomic.Int32
+	assertRollbackAfterRotation(t, service, fake, vault, accB, "tok-b-refreshed-shared")
+	// Shared kimi-code.json on disk must be restored to A's token.
+	if got := fake.readDiskTokenFor(t, defaultManagedOAuthKey).AccessToken; got != "tok-acc-a-secret-1" {
+		t.Fatalf("shared-key rollback did not restore A's disk token: got %q, want tok-acc-a-secret-1", got)
+	}
+}
+
+// Both cases should reach post-switch verification, even when the background
+// event connection reconnects. Count actual failures, not unrelated session reads.
+func assertRollbackAfterRotation(t *testing.T, service *NativeService, fake *fakeAccountKAP, vault *credentials.Vault, accB AccountSummary, want string) {
+	t.Helper()
+	ctx := context.Background()
+	var failed atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := strings.TrimPrefix(r.URL.Path, NativeAPI)
-		if r.Method == http.MethodGet && p == "/sessions" {
-			// Step 1 pre-check calls /sessions once; fail Step 5 verification after /oauth/userinfo rotated B.
-			if sessionsCalls.Add(1) >= 2 {
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"error":"sessions failed after shared-key rotation"}`))
+		if r.Method == http.MethodGet && r.URL.Path == NativeAPI+"/sessions" {
+			fake.mu.Lock()
+			rotated := len(fake.rotateNext) == 0
+			fake.mu.Unlock()
+			if rotated {
+				failed.Store(true)
+				http.Error(w, "sessions failed after rotation", http.StatusInternalServerError)
 				return
 			}
 		}
 		fake.handle(w, r)
 	}))
 	defer srv.Close()
-	service.kap.mu.Lock()
-	service.kap.base = srv.URL
-	service.kap.mu.Unlock()
-
-	if _, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID))); err == nil {
-		t.Fatal("expected switch to fail on /sessions and roll back")
+	useAccountTestEndpoint(service.kap, srv)
+	service.kap.invalidate() // Reproduce the reconnect that used to bypass this server.
+	_, err := service.Action(ctx, "accounts.switch", json.RawMessage(fmt.Sprintf(`{"id":%q}`, accB.ID)))
+	if err == nil || !failed.Load() {
+		t.Fatalf("expected /sessions failure after rotation, injected=%t, error=%v", failed.Load(), err)
 	}
 
-	// B's rotated token must be persisted in B's vault.
 	updatedB := accountRowForTest(t, ctx, service, accB.UserID)
 	rawSec, getErr := service.getAccountSecretBytes(ctx, vault.KimiAccountStore(), updatedB)
 	if getErr != nil {
@@ -168,12 +140,8 @@ func TestSwitchRollbackPreservesRefreshedTokenOnSharedCanonicalKey(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fields.AccessToken != "tok-b-refreshed-shared" {
-		t.Fatalf("shared-key rollback lost B's refreshed token in vault: got %q, want tok-b-refreshed-shared", fields.AccessToken)
-	}
-	// Shared kimi-code.json on disk must be restored to A's token.
-	if got := fake.readDiskTokenFor(t, defaultManagedOAuthKey).AccessToken; got != "tok-acc-a-secret-1" {
-		t.Fatalf("shared-key rollback did not restore A's disk token: got %q, want tok-acc-a-secret-1", got)
+	if fields.AccessToken != want {
+		t.Fatal("rollback lost B's refreshed token in vault")
 	}
 }
 

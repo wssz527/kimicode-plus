@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,19 +17,16 @@ import (
 // can observe a thread that would keep running until something stops it.
 type streamGate struct {
 	release chan struct{}
-	once    sync.Once
-	started chan struct{}
 }
 
 func newStreamGate() *streamGate {
-	return &streamGate{release: make(chan struct{}), started: make(chan struct{})}
+	return &streamGate{release: make(chan struct{})}
 }
 
 func (g *streamGate) Stream(ctx context.Context, model string, messages []provider.Message, tools []map[string]any, session string, emit func(provider.StreamEvent) error) error {
 	if err := emit(provider.StreamEvent{Text: "开始"}); err != nil {
 		return err
 	}
-	g.once.Do(func() { close(g.started) })
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -99,18 +95,17 @@ func (h *plannerHarness) thread(t *testing.T, id string) chat.PlannerThread {
 	return h.call(t, "planner.get", map[string]any{"id": id}).(chat.PlannerThread)
 }
 
-func (h *plannerHarness) waitRunning(t *testing.T, id string) chat.PlannerThread {
+func (h *plannerHarness) waitForPartialReply(t *testing.T, id string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		thread := h.thread(t, id)
-		if thread.Status == "running" {
-			return thread
+		if thread.Status == "running" && len(thread.Messages) == 2 && thread.Messages[1].Text == "开始" {
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("thread %s never started running", id)
-	return chat.PlannerThread{}
+	t.Fatalf("thread %s never produced its first reply", id)
 }
 
 // A faulted plugin must not keep planning. The fatal path is the only stop a
@@ -118,6 +113,7 @@ func (h *plannerHarness) waitRunning(t *testing.T, id string) chat.PlannerThread
 // to be marked stopped and its history kept, exactly like a disable.
 func TestFatalReportStopsThePluginsPlannerThread(t *testing.T) {
 	harness := newPlannerHarness(t)
+	defer close(harness.gate.release)
 	bundles := map[string]map[string][]byte{
 		"test.official":  officialBundle("test.official", []string{CapPlannerRun}),
 		"test.bystander": officialBundle("test.bystander", []string{CapPlannerRun}),
@@ -131,8 +127,9 @@ func TestFatalReportStopsThePluginsPlannerThread(t *testing.T) {
 	for _, id := range []string{pluginThread, bystanderThread, builtinThread} {
 		harness.call(t, "planner.send", map[string]any{"id": id, "text": "规划这个文件"})
 	}
-	harness.waitRunning(t, pluginThread)
-	harness.waitRunning(t, bystanderThread)
+	harness.waitForPartialReply(t, pluginThread)
+	harness.waitForPartialReply(t, bystanderThread)
+	harness.waitForPartialReply(t, builtinThread)
 
 	if _, err := harness.manager.Call(context.Background(), "test.official", "report.error", token, reportRequest(t, map[string]any{
 		"message": "activate blew up", "code": "PLUGIN_ACTIVATION_FAILED", "fatal": true,
@@ -148,7 +145,7 @@ func TestFatalReportStopsThePluginsPlannerThread(t *testing.T) {
 		t.Fatalf("the stopped thread kept no reason: %q", stopped.Error)
 	}
 	// History is kept: a stopped thread is not a deleted one.
-	if len(stopped.Messages) < 2 {
+	if len(stopped.Messages) != 2 || stopped.Messages[1].Role != "assistant" || stopped.Messages[1].Text != "开始" {
 		t.Fatalf("stopping dropped the conversation: %+v", stopped.Messages)
 	}
 	// The other plugin's thread and the built-in thread are not this stop's to end.
@@ -157,7 +154,6 @@ func TestFatalReportStopsThePluginsPlannerThread(t *testing.T) {
 			t.Fatalf("the fault stopped a thread it did not own (%s): %+v", id, live)
 		}
 	}
-	close(harness.gate.release)
 }
 
 // Safe mode stops every running plugin, so the planner work those plugins
@@ -187,6 +183,7 @@ func TestSafeModeStopsThePlannerWorkOfThePluginsItStops(t *testing.T) {
 		return stopErr
 	})
 	harness := &plannerHarness{manager: manager, planner: planner, gate: gate}
+	defer close(gate.release)
 
 	publishOfficial(t, manager, map[string]map[string][]byte{
 		"test.running": officialBundle("test.running", []string{CapPlannerRun}),
@@ -197,7 +194,7 @@ func TestSafeModeStopsThePlannerWorkOfThePluginsItStops(t *testing.T) {
 
 	stoppedThread := harness.createThread(t, "test.other")
 	harness.call(t, "planner.send", map[string]any{"id": stoppedThread, "text": "旧线程"})
-	harness.waitRunning(t, stoppedThread)
+	harness.waitForPartialReply(t, stoppedThread)
 	// A plugin that stops itself ends the thread it owns; safe mode then finds
 	// nothing live there.
 	if err := manager.Disable(context.Background(), "test.other"); err != nil {
@@ -210,7 +207,8 @@ func TestSafeModeStopsThePlannerWorkOfThePluginsItStops(t *testing.T) {
 	builtinThread := harness.createThread(t, "")
 	harness.call(t, "planner.send", map[string]any{"id": runningThread, "text": "仍在运行"})
 	harness.call(t, "planner.send", map[string]any{"id": builtinThread, "text": "内置"})
-	harness.waitRunning(t, runningThread)
+	harness.waitForPartialReply(t, runningThread)
+	harness.waitForPartialReply(t, builtinThread)
 
 	safe = true
 	manager.EnforceSafeMode()
@@ -225,5 +223,4 @@ func TestSafeModeStopsThePlannerWorkOfThePluginsItStops(t *testing.T) {
 	if after.Status != before.Status || after.Error != before.Error || len(after.Messages) != len(before.Messages) {
 		t.Fatalf("safe mode touched a thread whose plugin was already stopped: before=%+v after=%+v", before, after)
 	}
-	close(gate.release)
 }
