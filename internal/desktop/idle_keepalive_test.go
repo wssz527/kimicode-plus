@@ -1579,7 +1579,25 @@ func TestStep2ManualLeaseLifecycleAndAdmission(t *testing.T) {
 
 func TestStep2CircuitBreakersCapacityAndProbe429Isolation(t *testing.T) {
 	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Millisecond)
+	runProbe := func(t *testing.T, service *NativeService, count float64) SessionKeepAliveView {
+		t.Helper()
+		if _, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": IdleModeCount, "targetCount": count}); err != nil {
+			t.Fatal(err)
+		}
+		settings, err := service.automationSettings(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A suite-wide timestamp can predate this lease by more than the
+		// clock rollback tolerance on slow CI hosts.
+		service.runIdleKeepAliveOnce(ctx, settings, "s1", time.Now().UTC())
+		waitUntilIdleDone(t, service, "s1")
+		view, err := service.sessionKeepAliveView(ctx, "s1", time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
 
 	t.Run("151K to 1M contexts within capacity margin succeed; near-limit and unknown limit stop", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -1603,23 +1621,14 @@ func TestStep2CircuitBreakersCapacityAndProbe429Isolation(t *testing.T) {
 					usageObj["context_limit"] = *tc.ctxLimit
 				}
 				h.session["usage"] = usageObj
-				service := startIdleKeepAliveService(t, h, home, now.Add(-26*time.Minute))
-				if _, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": IdleModeCount, "targetCount": float64(2)}); err != nil {
-					t.Fatal(err)
-				}
-				settings, _ := service.automationSettings(ctx)
-				service.runIdleKeepAliveOnce(ctx, settings, "s1", now)
-				waitUntilIdleDone(t, service, "s1")
+				service := startIdleKeepAliveService(t, h, home, time.Now().Add(-26*time.Minute))
+				view := runProbe(t, service, 2)
 
 				h.mu.Lock()
 				gotSent := len(h.prompts)
 				h.mu.Unlock()
 				if gotSent != tc.wantSent {
 					t.Fatalf("%s: prompts = %d, want %d", tc.name, gotSent, tc.wantSent)
-				}
-				view, err := service.sessionKeepAliveView(ctx, "s1", now)
-				if err != nil {
-					t.Fatal(err)
 				}
 				if view.StoppedReason != tc.wantStop {
 					t.Fatalf("%s: StoppedReason = %q, want %q", tc.name, view.StoppedReason, tc.wantStop)
@@ -1636,15 +1645,9 @@ func TestStep2CircuitBreakersCapacityAndProbe429Isolation(t *testing.T) {
 		keepAliveFixture{home: home, mainAge: 26 * time.Minute, lastCacheRead: 1900}.write(t, "kimi-code/kimi-for-coding")
 		h := newIdleTestHarness("kimi-code/kimi-for-coding")
 		h.probeSteps = []idleProbeStep{{uuid: "ka-low-cov", inputOther: 600, output: 1, read: 400}} // 40% < 50%
-		service := startIdleKeepAliveService(t, h, home, now.Add(-26*time.Minute))
-		if _, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": IdleModeCount, "targetCount": float64(3)}); err != nil {
-			t.Fatal(err)
-		}
-		settings, _ := service.automationSettings(ctx)
-		service.runIdleKeepAliveOnce(ctx, settings, "s1", now)
-		waitUntilIdleDone(t, service, "s1")
+		service := startIdleKeepAliveService(t, h, home, time.Now().Add(-26*time.Minute))
+		view := runProbe(t, service, 3)
 
-		view, _ := service.sessionKeepAliveView(ctx, "s1", now)
 		if view.LeaseID != "" || view.StoppedReason != "coverage_low" || !view.Anomaly || view.LastCoverage == nil || *view.LastCoverage >= 0.50 {
 			t.Fatalf("expected immediate permanent stop on <50%% coverage, got %+v", view)
 		}
@@ -1659,15 +1662,9 @@ func TestStep2CircuitBreakersCapacityAndProbe429Isolation(t *testing.T) {
 		keepAliveFixture{home: home, mainAge: 26 * time.Minute, lastCacheRead: 1900}.write(t, "kimi-code/kimi-for-coding")
 		h := newIdleTestHarness("kimi-code/kimi-for-coding")
 		h.probeSteps = []idleProbeStep{{uuid: "ka-over-out", inputOther: 100, output: 513, read: 1900}}
-		service := startIdleKeepAliveService(t, h, home, now.Add(-26*time.Minute))
-		if _, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": IdleModeCount, "targetCount": float64(3)}); err != nil {
-			t.Fatal(err)
-		}
-		settings, _ := service.automationSettings(ctx)
-		service.runIdleKeepAliveOnce(ctx, settings, "s1", now)
-		waitUntilIdleDone(t, service, "s1")
+		service := startIdleKeepAliveService(t, h, home, time.Now().Add(-26*time.Minute))
+		view := runProbe(t, service, 3)
 
-		view, _ := service.sessionKeepAliveView(ctx, "s1", now)
 		if view.LeaseID != "" || view.StoppedReason != "output_exceeded" || !view.Anomaly || !strings.Contains(view.StoppedDetail, "本次探针输出超出保活预算") {
 			t.Fatalf("expected output_exceeded stop, got %+v", view)
 		}
@@ -1716,17 +1713,11 @@ func TestStep2CircuitBreakersCapacityAndProbe429Isolation(t *testing.T) {
 		rawSess, _ := json.Marshal(h.session)
 		mappedSess, _ := mapNativeSession(rawSess)
 		service.mu.Lock()
-		service.cache["s1"] = cachedSession{session: mappedSess, turns: append([]NativeTurn(nil), h.turns...), goalKnown: true, revision: 1, lastActivity: now.Add(-26 * time.Minute)}
+		service.cache["s1"] = cachedSession{session: mappedSess, turns: append([]NativeTurn(nil), h.turns...), goalKnown: true, revision: 1, lastActivity: time.Now().Add(-26 * time.Minute)}
 		service.mu.Unlock()
 
-		if _, err := service.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": IdleModeCount, "targetCount": float64(2)}); err != nil {
-			t.Fatal(err)
-		}
-		settings, _ := service.automationSettings(ctx)
-		service.runIdleKeepAliveOnce(ctx, settings, "s1", now)
-		waitUntilIdleDone(t, service, "s1")
+		view := runProbe(t, service, 2)
 
-		view, _ := service.sessionKeepAliveView(ctx, "s1", now)
 		if view.LeaseID != "" || view.StoppedReason != "probe_429" || view.UsedCount != 1 {
 			t.Fatalf("expected probe_429 lease termination without releasing usedCount, got %+v", view)
 		}
@@ -1761,9 +1752,9 @@ func TestStep2CircuitBreakersCapacityAndProbe429Isolation(t *testing.T) {
 
 func TestStep2FaultInjectionReconciliationSleepAndManualCompact(t *testing.T) {
 	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Millisecond)
 
 	t.Run("late usage reconciles read-only to old intent without mutating newer lease_id", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Millisecond)
 		home := t.TempDir()
 		keepAliveFixture{home: home, mainAge: 26 * time.Minute, lastCacheRead: 1900}.write(t, "kimi-code/kimi-for-coding")
 		h := newIdleTestHarness("kimi-code/kimi-for-coding")
@@ -1825,6 +1816,7 @@ func TestStep2FaultInjectionReconciliationSleepAndManualCompact(t *testing.T) {
 	})
 
 	t.Run("crash restart preserves unknown without re-send or releasing used_count; uncertain send preserves used_count", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Millisecond)
 		home := t.TempDir()
 		keepAliveFixture{home: home, mainAge: 26 * time.Minute, lastCacheRead: 1900}.write(t, "kimi-code/kimi-for-coding")
 		h := newIdleTestHarness("kimi-code/kimi-for-coding")
@@ -1905,6 +1897,7 @@ func TestStep2FaultInjectionReconciliationSleepAndManualCompact(t *testing.T) {
 	})
 
 	t.Run("sleep/clock-jump expires lease quietly without cold probe; manual sessions.compact invalidates lease and anchor", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Millisecond)
 		home := t.TempDir()
 		keepAliveFixture{home: home, mainAge: 10 * time.Minute, lastCacheRead: 1900}.write(t, "kimi-code/kimi-for-coding")
 		h := newIdleTestHarness("kimi-code/kimi-for-coding")
@@ -1957,6 +1950,7 @@ func TestStep2FaultInjectionReconciliationSleepAndManualCompact(t *testing.T) {
 	})
 
 	t.Run("anchor priority and pruneAutomationIntents protection", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Millisecond)
 		home := t.TempDir()
 		keepAliveFixture{home: home, mainAge: 10 * time.Minute, lastCacheRead: 1900}.write(t, "kimi-code/kimi-for-coding")
 		h := newIdleTestHarness("kimi-code/kimi-for-coding")
