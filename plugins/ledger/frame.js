@@ -3,10 +3,35 @@
 // plugins/ledger-src/src/styles/ledger.css
 var ledger_default = ".ekl-root { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--ekdp-bg); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; overflow: hidden; -webkit-font-smoothing: antialiased; }\n.ekl-num { font-variant-numeric: tabular-nums; }\n.ekl-mono { font-family: var(--ekdp-font-mono); }\n.ekl-header { flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }\n.ekl-header-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekl-title-group { display: flex; align-items: center; gap: 7px; min-width: 0; }\n.ekl-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex: 0 0 auto; }\n.ekl-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekl-live-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px; font-size: 11px; color: var(--ekdp-text-muted); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); white-space: nowrap; }\n.ekl-live-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--ekdp-success); }\n.ekl-live-dot.is-loading { background: var(--ekdp-accent); animation: ekl-pulse 1.1s ease-in-out infinite; }\n@keyframes ekl-pulse {\n  0%, 100% { opacity: 0.35; }\n  50% { opacity: 1; }\n}\n.ekl-header-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }\n.ekl-btn:focus-visible, .ekl-select:focus-visible, .ekl-tab:focus-visible, .ekl-chip:focus-visible, .ekl-checkbox:focus-visible, .ekl-textarea:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n.ekl-btn--icon { width: 28px; padding: 0; }\n.ekl-btn--primary { border-color: transparent; }\n.ekl-btn--ghost { border-color: transparent; }\n.ekl-btn--danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); }\n.ekl-session-row { display: flex; align-items: center; gap: 6px; }\n.ekl-select { flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 8px; }\n.ekl-meta-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekl-cwd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }\n.ekl-header-guide { color: var(--ekdp-text-secondary); font-size: 11.5px; line-height: 1.55; }\n.ekl-header-guide summary { width: fit-content; color: var(--ekdp-accent); cursor: pointer; }\n.ekl-header-guide p { max-width: 72ch; margin: 6px 0 0; }\n.ekl-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 12px; }\n.ekl-toast { padding: 7px 10px; border-radius: var(--ekdp-radius-sm); font-size: 12px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekl-toast--success { border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success); }\n.ekl-toast--warning { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-warning); }\n.ekl-toast--danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n.ekl-summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }\n@media (min-width: 680px) {\n  .ekl-summary-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }\n}\n.ekl-stat-card { display: flex; flex-direction: column; gap: 3px; padding: 9px 10px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekl-stat-card.is-pass { border-color: color-mix(in srgb, var(--ekdp-success) 32%, var(--ekdp-line)); }\n.ekl-stat-card.is-fail { border-color: color-mix(in srgb, var(--ekdp-danger) 48%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 8%, var(--ekdp-bg-secondary)); }\n.ekl-stat-card.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 8%, var(--ekdp-bg-secondary)); }\n.ekl-stat-label { font-size: 11px; color: var(--ekdp-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekl-stat-value { font-size: 20px; font-weight: 600; line-height: 1.15; color: var(--ekdp-text); font-variant-numeric: tabular-nums; }\n.ekl-stat-value.is-pass { color: var(--ekdp-success); }\n.ekl-stat-value.is-fail { color: var(--ekdp-danger); }\n.ekl-stat-value.is-warn { color: var(--ekdp-warning); }\n.ekl-stat-sub { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekl-unknown-strip { display: flex; align-items: flex-start; flex: 0 0 auto; gap: 6px; min-height: 34px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, transparent); color: var(--ekdp-warning); font-size: 12px; line-height: 1.5; }\n.ekl-unknown-strip > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }\n.ekl-unknown-strip > svg { flex: 0 0 auto; margin-top: 2px; }\nnav.ekl-tabs { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; min-height: 36px; padding: 3px; border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); overflow-x: auto; }\n.ekl-tab { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }\n.ekl-tab:hover { color: var(--ekdp-text); background: var(--ekdp-hover); }\n.ekl-tab.is-active { background: var(--ekdp-surface-elevated); border-color: var(--ekdp-line); color: var(--ekdp-text); }\n.ekl-tab-count { font-size: 11px; padding: 0 5px; height: 16px; line-height: 16px; border-radius: 999px; background: var(--ekdp-hover); color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekl-tab-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--ekdp-danger); }\n.ekl-tab-dot.is-warn { background: var(--ekdp-warning); }\n.ekl-toolbar { display: flex; flex-direction: column; gap: 7px; }\n.ekl-workflow-guide { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px; border-bottom: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); font-size: 12px; line-height: 1.6; }\n.ekl-workflow-guide strong { color: var(--ekdp-text); font-size: 12.5px; font-weight: 600; }\n.ekl-workflow-guide p { margin: 0; }\n.ekl-workflow-guide button { align-self: flex-start; padding: 0; border: 0; background: transparent; color: var(--ekdp-accent); font: inherit; cursor: pointer; }\n.ekl-workflow-guide button:hover { text-decoration: underline; text-underline-offset: 3px; }\n.ekl-batch-actions { display: flex; align-items: center; gap: 6px; padding-top: 2px; flex-wrap: wrap; }\n.ekl-batch-actions .ekl-btn { min-height: 30px; }\n.ekl-batch-actions .ekl-btn:disabled { opacity: 0.5; cursor: not-allowed; }\n.ekl-chip-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }\n.ekl-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; white-space: nowrap; }\n.ekl-chip:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekl-chip.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); font-weight: 500; }\n.ekl-selection-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekl-selection-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }\n.ekl-list { display: flex; flex-direction: column; gap: 8px; }\n.ekl-card { display: flex; flex-direction: column; gap: 7px; padding: 10px 11px; }\n.ekl-card.is-contradicted { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); border-color: color-mix(in srgb, var(--ekdp-danger) 36%, var(--ekdp-line)); }\n.ekl-card.is-claim-only { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, var(--ekdp-line)); border-color: color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line)); }\n.ekl-card.is-confirmed { border-color: color-mix(in srgb, var(--ekdp-success) 42%, var(--ekdp-line)); }\n.ekl-card.is-failed { border-color: color-mix(in srgb, var(--ekdp-danger) 38%, var(--ekdp-line)); }\n.ekl-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekl-card-head-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n.ekl-checkbox { width: 14px; height: 14px; margin: 0; accent-color: var(--ekdp-accent); cursor: pointer; flex: 0 0 auto; }\n.ekl-badge { gap: 4px; font-variant-numeric: tabular-nums; }\n.ekl-badge--pass { background: color-mix(in srgb, var(--ekdp-success) 14%, transparent); color: var(--ekdp-success); }\n.ekl-badge--fail { background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger); }\n.ekl-badge--warn { background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent); color: var(--ekdp-warning); }\n.ekl-badge--neutral { background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); border: 1px solid var(--ekdp-line); }\n.ekl-badge--accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }\n.ekl-time { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }\n.ekl-cmd-box { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); }\n.ekl-cmd-code { flex: 1 1 auto; min-width: 0; font-family: var(--ekdp-font-mono); font-size: 12px; line-height: 1.45; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }\n.ekl-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekl-output-pre { margin: 0; padding: 8px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; }\n.ekl-notice-banner { display: flex; align-items: flex-start; gap: 7px; padding: 8px 10px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; }\n.ekl-claim-quote { padding: 7px 9px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-size: 12.5px; line-height: 1.5; word-break: break-word; }\n.ekl-claim-reason { font-size: 12px; color: var(--ekdp-text-secondary); line-height: 1.45; }\n.ekl-claim-reason.is-contradicted { color: var(--ekdp-danger); }\n.ekl-claim-reason.is-claim-only { color: var(--ekdp-warning); }\n.ekl-export-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }\n.ekl-toggle-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--ekdp-text-secondary); }\n.ekl-toggle-label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }\n.ekl-export-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n.ekl-textarea { width: 100%; min-height: 280px; resize: vertical; padding: 10px 11px; }\n.ekl-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 6px; padding: 28px 16px; color: var(--ekdp-text-muted); }\n.ekl-empty-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text-secondary); }\n.ekl-empty-desc { font-size: 12px; max-width: 320px; }\n.ekl-load-more-row { display: flex; align-items: center; justify-content: center; padding: 4px 0 6px; }\n.ekl-snap-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }\n.ekl-snap-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n.ekl-snap-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; }\n.ekl-snap-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n@media (prefers-reduced-motion: reduce) {\n  .ekl-live-dot.is-loading { animation: none; }\n}\n\n.ekl-slot { display: contents; }\n.ekl-intro { margin: 0; color: var(--ekdp-text-secondary); line-height: 1.5; overflow-wrap: anywhere; }\n.ekl-header-guide .ekl-guide-example { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px; }\n.ekl-command-note { color: var(--ekdp-text-secondary); font-size: 12px; overflow-wrap: anywhere; }\n.ekl-export-pane { display: flex; flex-direction: column; gap: 12px; min-width: 0; flex: 0 0 auto; }\n.ekl-export-notice { margin: 0; color: var(--ekdp-text-secondary); font-size: 12px; }\n.ekl-textarea { box-sizing: border-box; }\n.ekl-list[hidden], .ekl-export-pane [hidden] { display: none; }\n";
 
-// plugins/ledger-src/src/model/format.js
+// plugins/build/shared/metrics.js
+function parseTimestampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value < 1e12 ? value * 1e3 : value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return 0;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1e3 : n;
+    }
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  return 0;
+}
 function normalizedStatus(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
+function formatDateTime(ts) {
+  const ms = parseTimestampMs(ts);
+  if (!ms) return "--";
+  const d = new Date(ms);
+  const pad = (v) => String(v).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+// plugins/ledger-src/src/model/format.js
 function finiteInt(...candidates) {
   for (const raw of candidates) {
     if (typeof raw === "number" && Number.isFinite(raw) && Math.trunc(raw) === raw) {
@@ -31,29 +56,6 @@ function finiteNumber(...candidates) {
     }
   }
   return null;
-}
-function parseTimestampMs(value) {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return value < 1e12 ? value * 1e3 : value;
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) return 0;
-    if (/^\d+(\.\d+)?$/.test(trimmed)) {
-      const n = Number(trimmed);
-      if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1e3 : n;
-    }
-    const ms = Date.parse(trimmed);
-    return Number.isFinite(ms) && ms > 0 ? ms : 0;
-  }
-  return 0;
-}
-function formatDateTime(ts) {
-  const ms = parseTimestampMs(ts);
-  if (!ms) return "--";
-  const d = new Date(ms);
-  const pad = (v) => String(v).padStart(2, "0");
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 function formatFullDateTime(ts) {
   const ms = parseTimestampMs(ts);
@@ -2126,6 +2128,39 @@ function createSnapshotService(storage) {
   };
 }
 
+// plugins/build/shared/dom.js
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+function drawIcon(doc, paths, size, stroke = "1.9") {
+  const create = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", tag) : doc.createElement(tag);
+  const svg = create("svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", stroke);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = create("path");
+    path.setAttribute("d", d);
+    if (typeof svg.append === "function") svg.append(path);
+    else svg.appendChild(path);
+  }
+  return svg;
+}
+
 // plugins/ledger-src/src/ui/dom.js
 var ICONS = Object.freeze({
   ledger: [
@@ -2186,23 +2221,7 @@ var ICONS = Object.freeze({
   ]
 });
 function createIcon(name, size = 14) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const paths = ICONS[name] || [];
-  for (const d of paths) {
-    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
+  return drawIcon(document, ICONS[name] || [], size);
 }
 var SHARED_CLASSES = {
   "ekl-mono": "ekdp-p-mono",
@@ -2216,20 +2235,10 @@ var SHARED_CLASSES = {
   "ekl-badge": "ekdp-kit-badge",
   "ekl-empty": "ekdp-p-empty"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(tag, className, text) {
   const node = document.createElement(tag);
-  if (className) node.className = surfaceClasses(className);
+  if (className) node.className = surfaceClasses2(className);
   if (text !== void 0 && text !== null) node.textContent = String(text);
   return node;
 }

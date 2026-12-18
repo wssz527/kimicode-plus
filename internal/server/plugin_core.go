@@ -37,6 +37,34 @@ func (c pluginCore) Action(ctx context.Context, action string, payload json.RawM
 }
 
 func translateNativeError(action string, err error) error {
+	// Only return known bridge codes. OS errors can contain private URLs or paths.
+	if strings.HasPrefix(action, "extbridge.") {
+		switch code := err.Error(); code {
+		case "sysproxy_owner_changed":
+			return &plugins.Error{Status: http.StatusConflict, Code: code, Message: "系统分流已由另一款应用接管。请刷新后再切回，旧版浏览器扩展桥接插件请先更新至 1.0.2 或以上。"}
+		case "sysproxy_read_failed",
+			"sysproxy_busy",
+			"ext_bridge_rollback_failed",
+			"cert_install_cancelled",
+			"cert_install_failed",
+			"cert_uninstall_cancelled",
+			"cert_uninstall_failed",
+			"cert_trust_unsupported_platform",
+			"cert_not_trusted",
+			"sysproxy_apply_cancelled",
+			"sysproxy_apply_failed",
+			"sysproxy_restore_cancelled",
+			"sysproxy_restore_failed",
+			"sysproxy_conflict_pac",
+			"sysproxy_no_network_service",
+			"sysproxy_unsupported_platform",
+			"ext_bridge_port_in_use",
+			"invalid_ext_bridge_port",
+			"ext_bridge_not_running",
+			"ext_bridge_unavailable":
+			return &plugins.Error{Status: http.StatusConflict, Code: code, Message: code}
+		}
+	}
 	var native *desktop.NativeError
 	if errors.As(err, &native) && native != nil {
 		status := native.Status

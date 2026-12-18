@@ -157,10 +157,6 @@ func conflict(code, format string, args ...any) error {
 	return errf(http.StatusConflict, code, format, args...)
 }
 
-func notFound(code, format string, args ...any) error {
-	return errf(http.StatusNotFound, code, format, args...)
-}
-
 func errorResponse(err error) (int, string, string) {
 	var ae *apiError
 	if errors.As(err, &ae) {

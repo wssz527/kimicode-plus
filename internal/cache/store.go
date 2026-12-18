@@ -143,6 +143,12 @@ func NewStore(db *sql.DB, home string) (*Store, error) {
 	}); err != nil {
 		return nil, err
 	}
+	// Optional indexes leave the schema version readable by the previous build.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS cache_steps_reported ON cache_steps(model) WHERE ` + cacheSignal + `;
+ CREATE INDEX IF NOT EXISTS cache_rollup_reported ON cache_hourly_rollup(model) WHERE ` + cacheSignal + `;
+ CREATE INDEX IF NOT EXISTS cache_steps_sub_time ON cache_steps(time) WHERE agent!='main'`); err != nil {
+		return nil, err
+	}
 	// cache_steps.time is compared and ordered as text, so any row written with a
 	// variable-width timestamp keeps sorting wrongly until it is rewritten.
 	if err := storage.BackfillSortableTimes(context.Background(), db, []storage.TimeColumn{
@@ -180,6 +186,7 @@ func (s *Store) SetHome(home string) {
 		return
 	}
 	s.home = home
+	s.lastScan = time.Time{}
 	s.files = map[string]*fileState{}
 }
 
@@ -211,19 +218,26 @@ func (s *Store) beginScan(now time.Time, force bool) (string, bool) {
 // Scan reads new record lines and persists them. A scan that runs sooner than
 // scanInterval after the previous one is skipped, which is what enforces the
 // "not shorter than 5 seconds" rule no matter how often a caller ticks.
-func (s *Store) Scan(ctx context.Context, now time.Time, force bool) (ScanResult, error) {
-	home, ok := s.beginScan(now, force)
-	if !ok {
-		// Another caller may still be scanning records and committing steps to SQLite;
-		// wait for scanMu so parallel cache.* readers see the committed rows.
-		s.scanMu.Lock()
-		s.scanMu.Unlock()
-		return ScanResult{Skipped: true}, nil
-	}
-	// Two concurrent scans would both read the same offsets and both insert the same
-	// steps; serialize them instead of racing on the shared parsers.
+func (s *Store) Scan(ctx context.Context, now time.Time, force bool) (res ScanResult, scanErr error) {
+	// Claim the interval only after acquiring the scan lock. A second reader
+	// cannot observe the new timestamp before the first scan has even started.
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ScanResult{}, err
+	}
+	home, ok := s.beginScan(now, force)
+	if !ok {
+		return ScanResult{Skipped: true}, nil
+	}
+	defer func() {
+		if scanErr != nil {
+			// A cancelled or failed write must not consume the scan interval.
+			s.mu.Lock()
+			s.lastScan = time.Time{}
+			s.mu.Unlock()
+		}
+	}()
 	if home == "" {
 		return ScanResult{}, nil
 	}
@@ -370,7 +384,17 @@ func (s *Store) scanSession(ctx context.Context, session sessionDir, now time.Ti
 			lastUserPrompt = state.parser.lastUserPrompt
 		}
 	}
-	return s.persistSession(ctx, session, agentCount, steps, rollups, openBackground, blocked, lastUserPrompt, now)
+	err := s.persistSession(ctx, session, agentCount, steps, rollups, openBackground, blocked, lastUserPrompt, now)
+	if err != nil {
+		// Parsing advanced the readers before the transaction committed. Replay
+		// this session only: raw step keys deduplicate and full rollups replace.
+		s.mu.Lock()
+		for _, agent := range session.Agents {
+			delete(s.files, filepath.Join(session.Dir, "agents", agent, "wire.jsonl"))
+		}
+		s.mu.Unlock()
+	}
+	return err
 }
 
 // persistSession writes one session's new steps, rollups, metadata and live signals in a
@@ -396,21 +420,7 @@ func (s *Store) persistSession(ctx context.Context, session sessionDir, agents i
 	if len(steps) == 0 && len(rollups) == 0 && !changed {
 		return nil
 	}
-	if !changed {
-		return storage.Transaction(ctx, s.db, func(tx *sql.Tx) error {
-			if len(steps) > 0 {
-				if err := insertStepsTx(ctx, tx, session.ID, steps); err != nil {
-					return err
-				}
-			}
-			if len(rollups) > 0 {
-				if err := upsertRollupsTx(ctx, tx, session.ID, rollups); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-	}
+
 	return storage.Transaction(ctx, s.db, func(tx *sql.Tx) error {
 		if len(steps) > 0 {
 			if err := insertStepsTx(ctx, tx, session.ID, steps); err != nil {
@@ -421,6 +431,9 @@ func (s *Store) persistSession(ctx context.Context, session sessionDir, agents i
 			if err := upsertRollupsTx(ctx, tx, session.ID, rollups); err != nil {
 				return err
 			}
+		}
+		if !changed {
+			return nil
 		}
 		if err := upsertSessionTx(ctx, tx, session, agents, created, updated, now); err != nil {
 			return err
@@ -563,9 +576,21 @@ func (s *Store) prune(ctx context.Context, now time.Time) error {
 	mainStr := storage.SortableTime(mainCutoff)
 	subStr := storage.SortableTime(subCutoff)
 	rollupStr := storage.SortableTime(rollupCutoff)
+	// Most scans have no expiring records. Two indexed probes avoid regrouping
+	// every retained step and acquiring the write lock on each idle tick.
+	var due bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cache_steps WHERE time<?)
+ OR EXISTS(SELECT 1 FROM cache_steps WHERE agent!='main' AND time<?)
+ OR EXISTS(SELECT 1 FROM cache_hourly_rollup WHERE hour_utc<?)`, mainStr, subStr, rollupStr).Scan(&due); err != nil {
+		return err
+	}
+	if !due {
+		s.reclaimSpace(ctx)
+		return nil
+	}
 	if err := storage.Transaction(ctx, s.db, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO cache_hourly_rollup(
+ INSERT INTO cache_hourly_rollup(
 				session_id, agent, hour_utc, model,
 				steps, input_other, input_cache_read, input_cache_creation, output,
 				speed_output, speed_decode_ms, speed_samples
@@ -809,14 +834,11 @@ func (s *Store) LiveAll(ctx context.Context) (map[string]LiveSignals, error) {
 func (s *Store) LastMainSteps(ctx context.Context) (map[string]Step, error) {
 	out := map[string]Step{}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT session_id,agent,step_uuid,model,time,turn_id,input_other,input_cache_read,input_cache_creation,output,first_token_ms,decode_ms
-		FROM (
-			SELECT session_id,agent,step_uuid,model,time,turn_id,input_other,input_cache_read,input_cache_creation,output,first_token_ms,decode_ms,
-			       ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY time DESC, rowid DESC) AS rn
-			FROM cache_steps
-			WHERE agent='main'
-		)
-		WHERE rn = 1`)
+		SELECT c.session_id,c.agent,c.step_uuid,c.model,c.time,c.turn_id,c.input_other,c.input_cache_read,c.input_cache_creation,c.output,c.first_token_ms,c.decode_ms
+ FROM (SELECT DISTINCT session_id FROM cache_steps WHERE agent='main') s
+ JOIN cache_steps c ON c.rowid = (
+  SELECT rowid FROM cache_steps WHERE agent='main' AND session_id=s.session_id ORDER BY time DESC,rowid DESC LIMIT 1)
+ `)
 	if err != nil {
 		return out, err
 	}
@@ -889,14 +911,6 @@ func (s *Store) StepAfter(ctx context.Context, sessionID string, after time.Time
 	}
 	step.At, _ = time.Parse(time.RFC3339Nano, at)
 	return step, true, nil
-}
-
-func (s *Store) sessionTitle(ctx context.Context, sessionID string) string {
-	var title string
-	if err := s.db.QueryRowContext(ctx, `SELECT title FROM cache_sessions WHERE session_id=?`, sessionID).Scan(&title); err != nil {
-		return ""
-	}
-	return title
 }
 
 var errNoDatabase = errors.New("缓存数据层未初始化")

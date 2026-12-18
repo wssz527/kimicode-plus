@@ -4,9 +4,10 @@
 package cache
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -59,50 +60,13 @@ const (
 	minSpeedDecodeMS = 300
 )
 
-var errShortRead = errors.New("incomplete line")
-
+// Null, omitted and zero counts all represent zero usage. A comparable
+// value lets the parser match step.end without formatting a key per record.
 type usageCounts struct {
-	InputOther         *int64 `json:"inputOther"`
-	Output             *int64 `json:"output"`
-	InputCacheRead     *int64 `json:"inputCacheRead"`
-	InputCacheCreation *int64 `json:"inputCacheCreation"`
-}
-
-// empty reports whether a usage object carries no metrics. Real error and
-// interrupted steps write `"usage": {}`; some writers spell the same thing as four
-// explicit zeros. Both mean "nothing was consumed", so neither is stored and
-// neither becomes an UNKNOWN model row.
-func (u usageCounts) empty() bool {
-	value := func(p *int64) int64 {
-		if p == nil {
-			return 0
-		}
-		return *p
-	}
-	return value(u.InputOther) == 0 && value(u.Output) == 0 &&
-		value(u.InputCacheRead) == 0 && value(u.InputCacheCreation) == 0
-}
-
-func (u usageCounts) key() string {
-	value := func(p *int64) int64 {
-		if p == nil {
-			return 0
-		}
-		return *p
-	}
-	return fmt.Sprintf("%d/%d/%d/%d", value(u.InputOther), value(u.Output), value(u.InputCacheRead), value(u.InputCacheCreation))
-}
-
-func (u usageCounts) step(step *Step) {
-	set := func(dst *int64, src *int64) {
-		if src != nil {
-			*dst = *src
-		}
-	}
-	set(&step.InputOther, u.InputOther)
-	set(&step.Output, u.Output)
-	set(&step.InputCacheRead, u.InputCacheRead)
-	set(&step.InputCacheCreation, u.InputCacheCreation)
+	InputOther         int64 `json:"inputOther"`
+	Output             int64 `json:"output"`
+	InputCacheRead     int64 `json:"inputCacheRead"`
+	InputCacheCreation int64 `json:"inputCacheCreation"`
 }
 
 // wireLine is the union of the line shapes this package cares about. Every field
@@ -214,20 +178,20 @@ func newParser(agent string) *parser {
 	}
 }
 
-func (p *parser) consume(line []byte) error {
+func (p *parser) consume(line []byte) {
 	var wire wireLine
 	if err := json.Unmarshal(line, &wire); err != nil {
 		// A malformed line is not fatal: the official writer may be mid-flush or
 		// the file may contain a line from a newer protocol.
-		return nil
+		return
 	}
 	switch wire.Type {
 	case "usage.record":
 		if wire.UsageScope != "" && wire.UsageScope != "turn" {
-			return nil
+			return
 		}
-		if wire.Usage.empty() {
-			return nil
+		if wire.Usage == (usageCounts{}) {
+			return
 		}
 		model := wire.Model
 		if model == "" {
@@ -236,7 +200,7 @@ func (p *parser) consume(line []byte) error {
 		p.pending = append(p.pending, pendingUsage{model: model, usage: wire.Usage})
 	case "context.append_loop_event":
 		if wire.Event == nil {
-			return nil
+			return
 		}
 		switch wire.Event.Type {
 		case "tool.call":
@@ -244,7 +208,7 @@ func (p *parser) consume(line []byte) error {
 				p.pendingBlockingCalls[wire.Event.ToolCallID] = struct{}{}
 				p.blocked = true
 			}
-			return nil
+			return
 		case "tool.result":
 			if wire.Event.ToolCallID != "" {
 				if _, ok := p.pendingBlockingCalls[wire.Event.ToolCallID]; ok {
@@ -252,15 +216,15 @@ func (p *parser) consume(line []byte) error {
 				}
 				p.blocked = len(p.pendingBlockingCalls) > 0
 			}
-			return nil
+			return
 		}
 		if wire.Event.Type != "step.end" {
-			return nil
+			return
 		}
-		if wire.Event.Usage.empty() {
+		if wire.Event.Usage == (usageCounts{}) {
 			// error/interrupted steps carry no usage; there is nothing to store and
 			// they must not be recorded as UNKNOWN.
-			return nil
+			return
 		}
 		step := Step{
 			Agent:        p.agent,
@@ -279,13 +243,20 @@ func (p *parser) consume(line []byte) error {
 		if wire.Event.ServerDec != nil {
 			step.DecodeMS = *wire.Event.ServerDec
 		}
-		wire.Event.Usage.step(&step)
+		u := wire.Event.Usage
+		step.InputOther, step.Output = u.InputOther, u.Output
+		step.InputCacheRead, step.InputCacheCreation = u.InputCacheRead, u.InputCacheCreation
 		for index := len(p.pending) - 1; index >= 0; index-- {
-			if p.pending[index].usage.key() != wire.Event.Usage.key() {
+			if p.pending[index].usage != wire.Event.Usage {
 				continue
 			}
 			step.Model = p.pending[index].model
-			p.pending = p.pending[index+1:]
+			clear(p.pending[:index+1])
+			if index+1 == len(p.pending) {
+				p.pending = p.pending[:0]
+			} else {
+				p.pending = p.pending[index+1:]
+			}
 			break
 		}
 		if step.StepUUID != "" {
@@ -293,7 +264,7 @@ func (p *parser) consume(line []byte) error {
 		}
 	case "subagent.spawned":
 		if wire.SubagentID == "" || !wire.RunInBackground {
-			return nil
+			return
 		}
 		p.backgroundSubagents[wire.SubagentID] = true
 		if wire.TaskID != "" {
@@ -305,12 +276,12 @@ func (p *parser) consume(line []byte) error {
 		}
 	case "subagent.completed":
 		if wire.SubagentID == "" {
-			return nil
+			return
 		}
 		delete(p.backgroundSubagents, wire.SubagentID)
 	case "task.started":
 		if wire.Info == nil || wire.Info.TaskID == "" {
-			return nil
+			return
 		}
 		agentID := wire.Info.AgentID
 		if agentID == "" {
@@ -330,7 +301,7 @@ func (p *parser) consume(line []byte) error {
 		}
 	case "task.terminated":
 		if wire.Info == nil {
-			return nil
+			return
 		}
 		p.closeTask(wire.Info.TaskID, wire.Info.AgentID)
 		p.blocked = false
@@ -342,7 +313,7 @@ func (p *parser) consume(line []byte) error {
 		// delivered, so treating it as "blocking started" inverts the meaning.
 	case "turn.prompt":
 		if wire.Origin == nil {
-			return nil
+			return
 		}
 		switch wire.Origin.Kind {
 		case "user":
@@ -357,7 +328,6 @@ func (p *parser) consume(line []byte) error {
 			}
 		}
 	}
-	return nil
 }
 
 func (p *parser) closeTask(taskID, agentID string) {
@@ -419,10 +389,8 @@ func millis(value int64) time.Time {
 // fileState carries the incremental read position and the parser state across
 // scans, so an appended file is read once and a replaced file restarts cleanly.
 type fileState struct {
-	ref     FileRef
-	parser  *parser
-	modTime time.Time
-	size    int64
+	ref    FileRef
+	parser *parser
 }
 
 // readIncremental reads new complete lines from path, starting at state's offset.
@@ -452,18 +420,13 @@ func readIncremental(path string, state *fileState) ([]Step, bool, error) {
 	}
 	replaced := state.ref.Inode != 0 && (state.ref.Inode != inode || state.ref.Device != device)
 	truncated := state.ref.Inode != 0 && !replaced && info.Size() < state.ref.Offset
-	if replaced || truncated {
+	if replaced || truncated || state.ref.Inode == 0 {
 		state.parser = newParser(state.parser.agent)
 		state.ref.Offset = 0
-	}
-	if state.ref.Inode == 0 {
-		state.parser = newParser(state.parser.agent)
 	}
 	state.ref.Path = path
 	state.ref.Inode = inode
 	state.ref.Device = device
-	state.modTime = info.ModTime()
-	state.size = info.Size()
 	if info.Size() <= state.ref.Offset {
 		return nil, replaced || truncated, nil
 	}
@@ -471,73 +434,36 @@ func readIncremental(path string, state *fileState) ([]Step, bool, error) {
 	if _, err = handle.Seek(state.ref.Offset, 0); err != nil {
 		return nil, replaced || truncated, err
 	}
-	buffer := make([]byte, 1<<20)
+	// Parse short records directly in the reader buffer. Only a record
+	// spanning buffers needs a separate allocation. Leave an incomplete tail
+	// at its original offset so an append can finish it on the next scan.
+	r := bufio.NewReaderSize(handle, 64<<10)
 	var pending []byte
-	totalRead := int64(0)
-	var steps []Step
 	for {
-		count, readErr := handle.Read(buffer)
-		if count > 0 {
-			totalRead += int64(count)
-			chunk := buffer[:count]
-			offset := 0
-			if len(pending) > 0 {
-				// A line that spanned the previous read is completed first.
-				joined := make([]byte, 0, len(pending)+count)
-				joined = append(joined, pending...)
-				joined = append(joined, chunk...)
-				chunk = joined
-				pending = nil
-			}
-			for {
-				relative := indexByte(chunk[offset:], '\n')
-				if relative < 0 {
-					break
-				}
-				end := offset + relative
-				line := chunk[offset:end]
-				offset = end + 1
-				if len(line) > 0 {
-					before := len(state.parser.steps)
-					_ = state.parser.consume(line)
-					steps = append(steps, state.parser.steps[before:]...)
-				}
-			}
-			if offset < len(chunk) {
-				// Keep the incomplete tail inside this call and keep reading. Official
-				// records contain individual lines of several hundred kilobytes, so
-				// stopping at the first buffer boundary would leave a large file only
-				// partly ingested per scan.
-				pending = append([]byte(nil), chunk[offset:]...)
-			}
+		part, readErr := r.ReadSlice('\n')
+		if readErr == io.EOF {
+			break
+		}
+		if readErr == bufio.ErrBufferFull {
+			pending = append(pending, part...)
+			continue
 		}
 		if readErr != nil {
-			break
+			*state = fileState{parser: newParser(state.parser.agent)}
+			return nil, false, readErr
 		}
-		if count == 0 {
-			break
+		if len(pending) > 0 {
+			part = append(pending, part...)
+			pending = nil
 		}
+		state.ref.Offset += int64(len(part))
+		state.parser.consume(part)
 	}
-	// The offset only advances past bytes that formed complete lines. A trailing
-	// partial line is left unread so the next scan sees it together with whatever
-	// the writer appended; nothing is buffered between scans, which is what keeps a
-	// rewind from duplicating bytes.
-	consumed := totalRead - int64(len(pending))
-	if consumed < 0 {
-		consumed = 0
-	}
-	state.ref.Offset += consumed
-	state.parser.steps = state.parser.steps[:0]
+	// Transfer ownership. Keeping steps[:0] here retained the entire history
+	// of every file in the parser long after its SQLite transaction completed.
+	steps := state.parser.steps
+	state.parser.steps = nil
 	return steps, replaced || truncated, nil
-}
-
-func indexByte(data []byte, target byte) int {
-	for index := 0; index < len(data); index++ {
-		if data[index] == target {
-			return index
-		}
-	}
-	return -1
 }
 
 // SessionMeta is the subset of state.json this package uses.
@@ -555,7 +481,12 @@ type SessionMeta struct {
 
 func readSessionMeta(path string) (SessionMeta, error) {
 	meta := SessionMeta{}
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return meta, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
 	if err != nil {
 		return meta, err
 	}
@@ -661,6 +592,7 @@ func discover(home string) ([]sessionDir, bool, error) {
 			dir := canonicalDir(sessionPath)
 			meta, metaErr := readSessionMeta(filepath.Join(dir, "state.json"))
 			if metaErr != nil && !os.IsNotExist(metaErr) {
+				incomplete = true
 				continue
 			}
 			if meta.ID == "" {
@@ -678,7 +610,10 @@ func discover(home string) ([]sessionDir, bool, error) {
 			if entries, agentErr := os.ReadDir(agentsDir); agentErr == nil {
 				for _, entry := range entries {
 					agentPath := filepath.Join(agentsDir, entry.Name())
-					agentIsDir, _ := isDirectory(agentPath, entry)
+					agentIsDir, broken := isDirectory(agentPath, entry)
+					if broken {
+						incomplete = true
+					}
 					if !agentIsDir {
 						continue
 					}
@@ -687,6 +622,8 @@ func discover(home string) ([]sessionDir, bool, error) {
 						modTime = newerTime(modTime, info.ModTime())
 					}
 				}
+			} else if !os.IsNotExist(agentErr) {
+				incomplete = true
 			}
 			sort.Strings(agents)
 			candidate := sessionDir{ID: meta.ID, Dir: dir, Meta: meta, Agents: agents, ModTime: modTime}

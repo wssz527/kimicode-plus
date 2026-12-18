@@ -81,14 +81,18 @@ export function createChannelActions({ state, isDisposed, bump, refreshVaultStat
       if (isDisposed()) return;
       const summary = saveRes?.channel;
       if (summary) applyChannelSummary(nextCh, summary);
-      state.config.channels = replace(state.config.channels, nextCh);
       if (state.channelDraft === draft) {
         wipeChannelDraft(draft);
         applyChannelSummary(draft, summary || nextCh);
         draft.originalType = nextCh.type;
         bump("vault");
       }
-      await persistConfig();
+      await persistConfig(config => {
+        if (!config.channels.some(item => item.id === nextCh.id) && config.channels.length >= MAX_CHANNELS) {
+          throw new Error(`最多支持配置 ${MAX_CHANNELS} 个推送渠道，请先删除不需要的渠道再新增。`);
+        }
+        return { ...config, channels: replace(config.channels, nextCh) };
+      });
       if (isDisposed()) return;
       if (state.channelDraft === draft) cancelEditChannel();
       void refreshVaultStatus();
@@ -122,12 +126,13 @@ export function createChannelActions({ state, isDisposed, bump, refreshVaultStat
 
   async function toggleChannelEnabled(channelId, enabled) {
     if (isDisposed()) return;
-    state.config.channels = state.config.channels.map(ch => (
-      ch.id === channelId ? { ...ch, enabled: Boolean(enabled) } : ch
-    ));
-    bump("header", "tabs", "channels");
     try {
-      await persistConfig();
+      const write = persistConfig(config => ({
+        ...config,
+        channels: config.channels.map(ch => (ch.id === channelId ? { ...ch, enabled: Boolean(enabled) } : ch)),
+      }));
+      bump("header", "tabs", "channels");
+      await write;
     } catch (err) {
       setNotice("error", `保存渠道状态失败：${errorText(err)}`);
     }
@@ -138,7 +143,10 @@ export function createChannelActions({ state, isDisposed, bump, refreshVaultStat
     const target = state.config.channels.find(ch => ch.id === channelId);
     if (!target) return;
     deleting.add(channelId);
-    let removed;
+    let removed = null;
+    let removedIndex = -1;
+    let configRemoved = false;
+    let credentialsCleared = false;
     try {
       await refreshVaultStatus();
       if (isDisposed()) return;
@@ -149,22 +157,48 @@ export function createChannelActions({ state, isDisposed, bump, refreshVaultStat
         setNotice("warn", "此渠道保存有加密凭据。请先解锁凭据库，再确认删除。");
         return;
       }
+      removed = { ...current, events: [...(current.events || [])] };
+      removedIndex = state.config.channels.findIndex(ch => ch.id === channelId);
+      await persistConfig(config => ({
+        ...config,
+        channels: config.channels.filter(ch => ch.id !== channelId),
+      }));
+      configRemoved = true;
       if (state.vaultUnlocked) {
         await coreRequest("notify.channel.delete", { channelId });
-        if (isDisposed()) return;
-        applyChannelSummary(current, null);
       }
-      removed = current;
-      state.config.channels = state.config.channels.filter(ch => ch.id !== channelId);
-      await persistConfig();
+      credentialsCleared = true;
       if (isDisposed()) return;
       state.testResults.delete(channelId);
       if (state.editingChannelId === channelId) cancelEditChannel();
       setNotice("ok", `已删除推送渠道「${target.name}」。`);
     } catch (err) {
       if (isDisposed()) return;
-      if (removed) state.config.channels.push(removed);
-      setNotice("error", `删除渠道失败，渠道仍可重试：${errorText(err)}`);
+      let restored = false;
+      if (configRemoved && !credentialsCleared && removed) {
+        try {
+          await persistConfig(config => {
+            if (config.channels.some(ch => ch.id === channelId)) return config;
+            const channels = [...config.channels];
+            channels.splice(Math.min(removedIndex, channels.length), 0, removed);
+            return { ...config, channels };
+          });
+          restored = true;
+        } catch {
+          if (!state.config.channels.some(ch => ch.id === channelId)) {
+            const channels = [...state.config.channels];
+            channels.splice(Math.min(removedIndex, channels.length), 0, removed);
+            state.config = { ...state.config, channels };
+          }
+        }
+      }
+      if (configRemoved && !credentialsCleared) {
+        setNotice("error", restored
+          ? `清理渠道凭据失败，渠道配置已恢复，可重试：${errorText(err)}`
+          : `清理渠道凭据失败，渠道恢复写入失败，请重试：${errorText(err)}`);
+      } else {
+        setNotice("error", `删除渠道失败，渠道仍可重试：${errorText(err)}`);
+      }
     } finally {
       deleting.delete(channelId);
       if (!isDisposed()) bump("header", "tabs", "channels", "vault");

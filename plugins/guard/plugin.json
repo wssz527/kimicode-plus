@@ -1,7 +1,7 @@
 {
   "id": "kimicode-plus.guard",
   "name": "防卡死提醒",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
   "description": "后台体检工具连续失败、任务无进展和缓存命中下滑，给出原因和会话入口。",

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"enhancedkimi/internal/chat"
-	"enhancedkimi/internal/desktop"
+	"enhancedkimi/internal/desktop/eventbus"
 	"enhancedkimi/internal/provider"
 	"enhancedkimi/internal/storage"
 )
@@ -63,7 +63,7 @@ func newPlannerHarness(t *testing.T) *plannerHarness {
 	t.Cleanup(func() { _ = manager.Close() })
 	manager.UseCore(&pluginCoreDouble{})
 	gate := newStreamGate()
-	planner, err := chat.NewPlanner(db, gate, root, desktop.NewEventBus())
+	planner, err := chat.NewPlanner(db, gate, root, eventbus.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestSafeModeStopsThePlannerWorkOfThePluginsItStops(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	manager.UseCore(&pluginCoreDouble{})
 	gate := newStreamGate()
-	planner, err := chat.NewPlanner(db, gate, root, desktop.NewEventBus())
+	planner, err := chat.NewPlanner(db, gate, root, eventbus.New())
 	if err != nil {
 		t.Fatal(err)
 	}

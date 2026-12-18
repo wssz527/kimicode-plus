@@ -10,12 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +42,21 @@ const (
 	StateIncompat  = "INCOMPATIBLE"
 	StateCorrupt   = "CORRUPT"
 	StateUninstall = "UNINSTALLED"
+)
+
+const safeModeBlockedMessage = "安全模式已阻止插件运行。"
+
+// StopReason describes why a plugin left the enabled state. Lifecycle hooks
+// use it to distinguish a durable disable from a temporary pause.
+type StopReason string
+
+const (
+	StopReasonDisable   StopReason = "disable"
+	StopReasonFailure   StopReason = "failure"
+	StopReasonUpdate    StopReason = "update"
+	StopReasonSafeMode  StopReason = "safe_mode"
+	StopReasonShutdown  StopReason = "shutdown"
+	StopReasonUninstall StopReason = "uninstall"
 )
 
 const (
@@ -250,6 +268,7 @@ type entry struct {
 	pendingUpdate    *updateTransaction
 	uninstalling     bool
 	uninstallFailed  bool
+	safeModeBlocked  bool
 }
 
 type Manager struct {
@@ -308,6 +327,8 @@ type Manager struct {
 	// the plugin host does not have to import the engine it is stopping.
 	stopPluginWork func(ctx context.Context, id string) error
 	onUninstall    func(ctx context.Context, id string, deleteData bool) error
+	onPluginStop   func(ctx context.Context, id string, reason StopReason) error
+	onPluginStart  func(ctx context.Context, id string)
 	onChange       func()
 	onUpdateCheck  func()
 
@@ -458,6 +479,30 @@ func (m *Manager) UseStopPluginWork(stop func(ctx context.Context, id string) er
 	m.mu.Unlock()
 }
 
+// UseOnPluginStop registers a lifecycle hook that also receives the reason the
+// plugin stopped. It runs after the plugin token and owned state have been
+// revoked, and remains separate from UseStopPluginWork for background work.
+func (m *Manager) UseOnPluginStop(fn func(ctx context.Context, id string, reason StopReason) error) {
+	if fn == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onPluginStop = fn
+	m.mu.Unlock()
+}
+
+// UseOnPluginStart registers a callback that runs after a plugin enable state
+// has been persisted. It is invoked for ordinary enables, successful updates
+// and rollback re-enables.
+func (m *Manager) UseOnPluginStart(fn func(ctx context.Context, id string)) {
+	if fn == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onPluginStart = fn
+	m.mu.Unlock()
+}
+
 // UseEnableGate registers a gate after construction for the same reason as
 // UseCore: the migration services need the data directory and the store, which
 // the server knows only once the manager exists. Gates accumulate; an enable is
@@ -519,6 +564,15 @@ func (m *Manager) notifyUpdateCheck() {
 	m.mu.Unlock()
 	if fn != nil {
 		fn()
+	}
+}
+
+func (m *Manager) notifyPluginStart(ctx context.Context, id string) {
+	m.mu.Lock()
+	fn := m.onPluginStart
+	m.mu.Unlock()
+	if fn != nil {
+		fn(ctx, id)
 	}
 }
 
@@ -622,37 +676,22 @@ func (m *Manager) load() error {
 				item.err = uninstallPendingMessage
 			}
 		}
+		revision := m.nextRevisionLocked()
+		var tx *updateTransaction
 		if m.pluginsDir() != "" {
-			revision := m.nextRevisionLocked()
-			tx, txManifest, txGrants, txRecoveredState, txErr := m.recoverUpdateTransactionOnLoad(ctx, &item, dir, manifest, grants, state, revision)
+			var txErr string
+			tx, manifest, grants, state, txErr = m.recoverUpdateTransactionOnLoad(ctx, &item, dir, manifest, grants, state, revision)
 			if txErr != "" {
 				item.err = txErr
 			}
-			manifest = txManifest
-			grants = txGrants
-			state = txRecoveredState
-			m.entries[item.id] = &entry{
-				manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
-				source: item.source, dir: dir, installDigest: item.installDigest,
-				officialManifest: item.officialManifest,
-				revision:         revision,
-				pendingUpdate:    tx,
-				state:            state, errText: item.err, enabled: item.desired,
-				uninstallFailed: uninstallFailed,
-				forced:          item.desired && !m.compatible(manifest),
-				installed:       item.installedAt, updated: item.updatedAt,
-			}
-		} else {
-			m.entries[item.id] = &entry{
-				manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
-				source: item.source, dir: dir, installDigest: item.installDigest,
-				officialManifest: item.officialManifest,
-				revision:         m.nextRevisionLocked(),
-				state:            state, errText: item.err, enabled: item.desired,
-				uninstallFailed: uninstallFailed,
-				forced:          item.desired && !m.compatible(manifest),
-				installed:       item.installedAt, updated: item.updatedAt,
-			}
+		}
+		m.entries[item.id] = &entry{
+			manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
+			source: item.source, dir: dir, installDigest: item.installDigest, officialManifest: item.officialManifest,
+			revision: revision, pendingUpdate: tx, state: state, errText: item.err, enabled: item.desired,
+			uninstallFailed: uninstallFailed,
+			safeModeBlocked: state == StateBlocked && item.err == safeModeBlockedMessage,
+			forced:          item.desired && !m.compatible(manifest), installed: item.installedAt, updated: item.updatedAt,
 		}
 		m.order = append(m.order, item.id)
 	}
@@ -773,6 +812,16 @@ func (m *Manager) effectiveGrants(item entry) Grants {
 		return item.grants
 	}
 	return item.grants.WithoutPrivileged()
+}
+
+func (m *Manager) resolvedGrants(item entry) Grants {
+	if item.source == SourceBundled {
+		if !m.officialForEntry(item, nil) {
+			return item.grants.WithoutPrivileged()
+		}
+		return item.grants
+	}
+	return m.effectiveGrants(item)
 }
 
 func (m *Manager) present(item entry, host string) Plugin {
@@ -907,6 +956,82 @@ func (m *Manager) GrantsFor(id string) (Grants, bool) {
 	snapshot := *item
 	m.mu.Unlock()
 	return m.effectiveGrants(snapshot), true
+}
+
+// PluginHasCapability reports whether the installed plugin id currently holds
+// the given capability under its effective/verified grants, regardless of
+// whether the plugin is enabled, disabled, or safe-mode blocked.
+func (m *Manager) PluginHasCapability(id, capability string) bool {
+	if m == nil || strings.TrimSpace(id) == "" || strings.TrimSpace(capability) == "" {
+		return false
+	}
+	m.mu.Lock()
+	item, ok := m.entries[id]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	snapshot := *item
+	m.mu.Unlock()
+	return m.resolvedGrants(snapshot).Has(capability)
+}
+
+// PluginGrantedCapability reports whether an installed plugin carries the
+// stored grant, including while it is stopped, faulted or has lost integrity.
+// It is intended for teardown decisions, never for authorizing plugin actions.
+func (m *Manager) PluginGrantedCapability(id, capability string) bool {
+	if m == nil || strings.TrimSpace(id) == "" || strings.TrimSpace(capability) == "" {
+		return false
+	}
+	m.mu.Lock()
+	item, ok := m.entries[id]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	granted := item.grants.Has(capability)
+	m.mu.Unlock()
+	return granted
+}
+
+// HasCapabilityInStates reports whether any installed plugin in one of the
+// given lifecycle states holds capability under its effective/verified grants.
+func (m *Manager) HasCapabilityInStates(capability string, states ...string) bool {
+	return m.anyCapability(capability, func(item *entry) bool { return contains(states, item.state) })
+}
+
+func (m *Manager) HasEnabledCapability(capability string) bool {
+	return m.HasCapabilityInStates(capability, StateEnabled)
+}
+
+// Gate failures remain blocked. Only a previous safe-mode pause can resume.
+func (m *Manager) HasCapabilityAfterSafeMode(capability string) bool {
+	if m == nil || (m.safe != nil && m.safe()) {
+		return false
+	}
+	return m.anyCapability(capability, func(item *entry) bool {
+		return item.state == StateEnabled || (item.state == StateBlocked && item.safeModeBlocked)
+	})
+}
+
+func (m *Manager) anyCapability(capability string, eligible func(*entry) bool) bool {
+	if m == nil || strings.TrimSpace(capability) == "" {
+		return false
+	}
+	m.mu.Lock()
+	var candidates []entry
+	for _, item := range m.entries {
+		if item.grants.Has(capability) && eligible(item) {
+			candidates = append(candidates, *item)
+		}
+	}
+	m.mu.Unlock()
+	for _, item := range candidates {
+		if m.resolvedGrants(item).Has(capability) {
+			return true
+		}
+	}
+	return false
 }
 
 // TokenOwner resolves the plugin a token belongs to. The dedicated action route
@@ -1083,6 +1208,7 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 	item.forced = force && !m.compatible(manifest)
 	item.updated = now
 	item.revision = m.nextRevisionLocked()
+	item.safeModeBlocked = false
 	token, tokenErr := m.issueTokenLocked(id)
 	if tokenErr == nil {
 		m.registerDeclarativeCommandsLocked(item)
@@ -1104,6 +1230,7 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 		return m.Get2(id), apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件状态")
 	}
 	_ = recordActivity(ctx, m.db, id, ActivityEnable, "插件已启用", now)
+	m.notifyPluginStart(ctx, id)
 	plugin := m.present(snapshot, host)
 	plugin.Token = token
 	m.notifyChange()
@@ -1154,6 +1281,9 @@ func (m *Manager) fail(ctx context.Context, id, state, message, kind string, now
 		item.enabled = false
 		item.errText = message
 		item.updated = now
+		if state != StateBlocked || kind != ActivitySafeMode {
+			item.safeModeBlocked = false
+		}
 	}
 	delete(m.tokens, id)
 	m.mu.Unlock()
@@ -1170,7 +1300,11 @@ func (m *Manager) fail(ctx context.Context, id, state, message, kind string, now
 	if err := m.releaseLeases(ctx, id); err != nil {
 		_ = recordActivity(ctx, m.db, id, kind, "插件已停止，但存储租约未能全部释放："+err.Error(), now)
 	}
-	if err := m.stopWork(ctx, id); err != nil {
+	reason := StopReasonFailure
+	if kind == ActivitySafeMode {
+		reason = StopReasonSafeMode
+	}
+	if err := m.stopWorkWithReason(ctx, id, reason); err != nil {
 		_ = recordActivity(ctx, m.db, id, kind, "插件已停止，但后台任务未能全部结束："+err.Error(), now)
 	}
 	m.purgeStagedAndRecord(ctx, id, kind, "插件已停止，但暂存附件未能清理：", now)
@@ -1182,19 +1316,23 @@ func (m *Manager) fail(ctx context.Context, id, state, message, kind string, now
 	m.notifyChange()
 }
 
-// Disable stops a plugin and revokes its renderer token in the same step, so a
-// renderer that keeps polling cannot act after the user turned it off.
-// stopWork ends the background work a plugin started elsewhere. A manager
-// built without the hook simply has nothing to stop, which keeps headless tests
-// and the CLI usable.
-func (m *Manager) stopWork(ctx context.Context, id string) error {
+func (m *Manager) stopWorkWithReason(ctx context.Context, id string, reason StopReason) error {
+	m.mu.Lock()
 	stop := m.stopPluginWork
-	if stop == nil {
-		return nil
+	lifecycle := m.onPluginStop
+	m.mu.Unlock()
+	var err error
+	if stop != nil {
+		err = stop(ctx, id)
 	}
-	return stop(ctx, id)
+	if lifecycle != nil {
+		err = errors.Join(err, lifecycle(ctx, id, reason))
+	}
+	return err
 }
 
+// Disable stops a plugin and revokes its renderer token in the same step, so a
+// renderer that keeps polling cannot act after the user turned it off.
 func (m *Manager) Disable(ctx context.Context, id string) error {
 	m.installMu.Lock()
 	defer m.installMu.Unlock()
@@ -1219,6 +1357,7 @@ func (m *Manager) disableInternal(ctx context.Context, id string, clearPending b
 	item.state = StateDisabled
 	item.enabled = false
 	item.forced = false
+	item.safeModeBlocked = false
 	if !item.uninstallFailed {
 		item.errText = ""
 	}
@@ -1243,7 +1382,11 @@ func (m *Manager) disableInternal(ctx context.Context, id string, clearPending b
 	// Work the plugin started elsewhere (a planner thread still streaming or
 	// waiting for approval) ends with it. The hook runs after the token is gone,
 	// so a concurrent call cannot restart what is being stopped.
-	if err := m.stopWork(ctx, id); err != nil {
+	reason := StopReasonDisable
+	if !clearPending {
+		reason = StopReasonUpdate
+	}
+	if err := m.stopWorkWithReason(ctx, id, reason); err != nil {
 		_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停止，但后台任务未能全部结束："+err.Error(), m.now())
 	}
 	m.purgeStagedAndRecord(ctx, id, ActivityDisable, "插件已停用，但暂存附件未能清理：", m.now())
@@ -1307,6 +1450,7 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	item.state = StateDisabled
 	item.enabled = false
 	item.forced = false
+	item.safeModeBlocked = false
 	if !item.uninstallFailed {
 		item.errText = ""
 	}
@@ -1329,7 +1473,7 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	if err := m.releaseLeases(ctx, id); err != nil {
 		_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停止插件，但存储租约未能全部释放："+err.Error(), now)
 	}
-	if err := m.stopWork(ctx, id); err != nil {
+	if err := m.stopWorkWithReason(ctx, id, StopReasonUninstall); err != nil {
 		_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停止插件，但后台任务未能全部结束："+err.Error(), now)
 	}
 	// Staged bytes are part of the running instance: nothing can release a batch
@@ -1541,6 +1685,20 @@ func removeString(list []string, value string) []string {
 	return out
 }
 
+// Include pending watch generations as well as established subscriptions.
+func (m *Manager) watcherOwnersLocked() map[string]bool {
+	owners := map[string]bool{}
+	for _, ids := range []iter.Seq[string]{
+		maps.Keys(m.sessionWatches), maps.Keys(m.sessionAgentWatches), maps.Keys(m.taskWatches),
+		maps.Keys(m.sessionWatchGens), maps.Keys(m.sessionAgentWatchGens), maps.Keys(m.taskWatchGens),
+	} {
+		for id := range ids {
+			owners[id] = true
+		}
+	}
+	return owners
+}
+
 // EnforceSafeMode stops every plugin when safe mode is on. It is reversible: the
 // installs stay, only the running state and tokens are dropped.
 func (m *Manager) EnforceSafeMode() {
@@ -1553,45 +1711,22 @@ func (m *Manager) EnforceSafeMode() {
 	for id, item := range m.entries {
 		if item.state == StateEnabled {
 			item.state = StateBlocked
-			item.errText = "安全模式已阻止插件运行。"
+			item.errText = safeModeBlockedMessage
 			item.enabled = false
 			item.updated = m.now()
+			item.safeModeBlocked = true
 			changed = append(changed, id)
 		}
 		delete(m.tokens, id)
 	}
-	owners := map[string]bool{}
+	owners := m.watcherOwnersLocked()
 	for id := range m.views {
 		owners[id] = true
 	}
 	for _, entry := range m.commands {
 		owners[entry.OwnerID] = true
 	}
-	for id := range m.sessionWatches {
-		owners[id] = true
-	}
-	for id := range m.sessionAgentWatches {
-		owners[id] = true
-	}
-	for id := range m.taskWatches {
-		owners[id] = true
-	}
-	for id := range m.sessionWatchGens {
-		owners[id] = true
-	}
-	for id := range m.sessionAgentWatchGens {
-		owners[id] = true
-	}
-	for id := range m.taskWatchGens {
-		owners[id] = true
-	}
-	// Staged bytes are not tracked per instance: a plugin that only ever staged
-	// files holds no view, command or subscription to be found above, and every
-	// installed plugin has to lose them when safe mode stops it.
-	staged := make([]string, 0, len(m.entries))
-	for id := range m.entries {
-		staged = append(staged, id)
-	}
+	staged := slices.Collect(maps.Keys(m.entries))
 	m.mu.Unlock()
 	for id := range owners {
 		m.releaseViews(id)
@@ -1610,7 +1745,7 @@ func (m *Manager) EnforceSafeMode() {
 	// that was already disabled has nothing running. The planner marks its
 	// threads stopped and keeps their history, so this is a stop, not a delete.
 	for _, id := range changed {
-		if err := m.stopWork(ctx, id); err != nil {
+		if err := m.stopWorkWithReason(ctx, id, StopReasonSafeMode); err != nil {
 			_ = recordActivity(ctx, m.db, id, ActivitySafeMode, "安全模式已停止插件，但后台任务未能全部结束："+err.Error(), m.now())
 		}
 	}
@@ -1618,7 +1753,7 @@ func (m *Manager) EnforceSafeMode() {
 		m.purgeStagedAndRecord(ctx, id, ActivitySafeMode, "安全模式已停止插件，但暂存附件未能清理：", m.now())
 	}
 	for _, id := range changed {
-		_ = setState(ctx, m.db, id, StateBlocked, false, "安全模式已阻止插件运行。", m.now())
+		_ = setState(ctx, m.db, id, StateBlocked, false, safeModeBlockedMessage, m.now())
 		_ = recordActivity(ctx, m.db, id, ActivitySafeMode, "安全模式已阻止插件运行。", m.now())
 	}
 	if len(changed) > 0 {
@@ -1651,6 +1786,7 @@ func (m *Manager) Close() error {
 	for id, item := range m.entries {
 		if item.state == StateEnabled {
 			item.state = StateDisabled
+			item.safeModeBlocked = false
 			wasEnabled = append(wasEnabled, id)
 		}
 		stopped = append(stopped, record{
@@ -1670,36 +1806,14 @@ func (m *Manager) Close() error {
 	// Session subscriptions are collected before the map is cleared: shutdown
 	// must not leave an official event stream open to a plugin that no longer
 	// exists in this process.
-	watcherSet := make(map[string]bool, len(m.sessionWatches)+len(m.sessionAgentWatches)+len(m.taskWatches)+len(m.sessionWatchGens)+len(m.sessionAgentWatchGens)+len(m.taskWatchGens))
-	for id := range m.sessionWatches {
-		watcherSet[id] = true
-	}
-	for id := range m.sessionAgentWatches {
-		watcherSet[id] = true
-	}
-	for id := range m.taskWatches {
-		watcherSet[id] = true
-	}
-	for id := range m.sessionWatchGens {
-		watcherSet[id] = true
-	}
-	for id := range m.sessionAgentWatchGens {
-		watcherSet[id] = true
-	}
-	for id := range m.taskWatchGens {
-		watcherSet[id] = true
-	}
-	watchers := make([]string, 0, len(watcherSet))
-	for id := range watcherSet {
-		watchers = append(watchers, id)
-	}
+	watchers := m.watcherOwnersLocked()
 	m.mu.Unlock()
 	// Stop dev watches after releasing m.mu so StartDevWatch (which holds
 	// devWatchMu without acquiring m.mu) can never deadlock against Close.
 	m.stopAllDevWatches()
 	ctx := context.Background()
 	var failures []string
-	for _, id := range watchers {
+	for id := range watchers {
 		if err := m.releaseSessionWatches(ctx, id); err != nil {
 			failures = append(failures, id+": "+err.Error())
 		}
@@ -1711,7 +1825,7 @@ func (m *Manager) Close() error {
 	// generator alive after the core has shut down; the threads are marked
 	// stopped and their history stays.
 	for _, id := range wasEnabled {
-		if err := m.stopWork(ctx, id); err != nil {
+		if err := m.stopWorkWithReason(ctx, id, StopReasonShutdown); err != nil {
 			failures = append(failures, id+": "+err.Error())
 		}
 	}

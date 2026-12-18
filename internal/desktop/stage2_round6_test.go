@@ -35,8 +35,8 @@ func TestHostUIApplyReportsRollbackFailureWhenPreviousBackupMissing(t *testing.T
 	}
 	a1, s1, d1 := buildTestHostUIArchive(t, v1Files)
 	a2, s2, d2 := buildTestHostUIArchive(t, v2Files)
-	e1 := HostUIEntry{Version: "0.2.29", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
-	e2 := HostUIEntry{Version: "0.2.30", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.22.zip", ArchiveBytes: int64(len(a2)), ArchiveSHA256: s2, ContentDigest: d2}
+	e1 := HostUIEntry{Version: "0.9.1", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
+	e2 := HostUIEntry{Version: "0.9.2", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.22.zip", ArchiveBytes: int64(len(a2)), ArchiveSHA256: s2, ContentDigest: d2}
 	m1 := signTestHostUIManifest(t, priv, "test-key", e1)
 	m2 := signTestHostUIManifest(t, priv, "test-key", e2)
 	serveV2 := false
@@ -208,7 +208,7 @@ func TestHostUIRollbackAndVerifyDetectsCorruptedPrevious(t *testing.T) {
 		"host/enhancement.css": []byte(".v1{}"),
 	}
 	a1, s1, d1 := buildTestHostUIArchive(t, v1Files)
-	e1 := HostUIEntry{Version: "0.2.29", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
+	e1 := HostUIEntry{Version: "0.9.1", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
 	m1 := signTestHostUIManifest(t, priv, "test-key", e1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -241,8 +241,8 @@ func TestHostUIRollbackAndVerifyDetectsCorruptedPrevious(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "host-ui", "active"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rbErr := mgr.withHostUIDirLock(func() error {
-		return mgr.rollbackAndVerifyLocked(true, prevResolved)
+	rbErr := mgr.WithDirLock(func() error {
+		return mgr.RollbackAndVerifyLocked(true, prevResolved)
 	})
 	if rbErr == nil {
 		t.Fatal("expected rollbackAndVerifyLocked to fail when previous backup is tampered")
@@ -373,14 +373,14 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 		}
 
 		var reattachCalls atomic.Int32
-		mgr.onApplyReattach = func(ctx context.Context) error {
+		mgr.SetOnApplyReattach(func(ctx context.Context) error {
 			n := reattachCalls.Add(1)
 			if n == 1 {
 				// Simulate QuarantineFailedHostUIBundle removing active during apply reattach.
 				_ = os.RemoveAll(filepath.Join(dir, "host-ui", "active"))
 			}
 			return nil
-		}
+		})
 		currentManifest, currentArchive = m2, a2
 		if _, err := mgr.Check(context.Background()); err != nil {
 			t.Fatal(err)
@@ -425,7 +425,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 			t.Fatalf("install v1 failed: %v", err)
 		}
 
-		mgr.onApplyReattach = func(ctx context.Context) error {
+		mgr.SetOnApplyReattach(func(ctx context.Context) error {
 			// Simulate concurrent valid bundle v3 replacing active during reattach.
 			activeDir := filepath.Join(dir, "host-ui", "active")
 			if err := os.RemoveAll(activeDir); err != nil {
@@ -443,7 +443,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 				}
 			}
 			return nil
-		}
+		})
 		currentManifest, currentArchive = m2, a2
 		if _, err := mgr.Check(context.Background()); err != nil {
 			t.Fatal(err)
@@ -486,7 +486,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 		}
 
 		reattachCalls := 0
-		mgr.onApplyReattach = func(ctx context.Context) error {
+		mgr.SetOnApplyReattach(func(ctx context.Context) error {
 			reattachCalls++
 			activeDir := filepath.Join(dir, "host-ui", "active")
 			if err := os.RemoveAll(activeDir); err != nil {
@@ -504,7 +504,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 				}
 			}
 			return errors.New("reattach failed after external swap to v3")
-		}
+		})
 		currentManifest, currentArchive = m2, a2
 		if _, err := mgr.Check(context.Background()); err != nil {
 			t.Fatal(err)
@@ -548,13 +548,13 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 		if _, err := mgr.Apply(context.Background()); err != nil {
 			t.Fatalf("install v1 failed: %v", err)
 		}
-		mgr.onApplyReattach = func(ctx context.Context) error {
+		mgr.SetOnApplyReattach(func(ctx context.Context) error {
 			// Tamper with previous backup before reattach fails.
 			if err := os.WriteFile(filepath.Join(dir, "host-ui", "previous", "files", "renderer.js"), []byte("tampered"), 0o600); err != nil {
 				return err
 			}
 			return errors.New("v2 attach failed")
-		}
+		})
 		currentManifest, currentArchive = m2, a2
 		if _, err := mgr.Check(context.Background()); err != nil {
 			t.Fatal(err)
@@ -612,7 +612,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 		}
 
 		reattachCalls := 0
-		mgr.onApplyReattach = func(ctx context.Context) error {
+		mgr.SetOnApplyReattach(func(ctx context.Context) error {
 			reattachCalls++
 			activeDir := filepath.Join(dir, "host-ui", "active")
 			if err := os.WriteFile(filepath.Join(activeDir, hostUIManifestAssetName), sameM3, 0o600); err != nil {
@@ -622,7 +622,7 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 				return errors.New("reattach failed after same-digest v3 swap")
 			}
 			return nil
-		}
+		})
 		currentManifest, currentArchive = sameM2, sameArch
 		if _, err := mgr.Check(context.Background()); err != nil {
 			t.Fatal(err)

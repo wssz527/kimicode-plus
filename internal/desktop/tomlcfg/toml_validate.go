@@ -1,4 +1,4 @@
-package desktop
+package tomlcfg
 
 import (
 	"errors"
@@ -59,7 +59,7 @@ type tomlParser struct {
 }
 
 // parseTOMLDocument validates and parses a TOML 1.0 document into plain Go values.
-func parseTOMLDocument(src string) (map[string]any, error) {
+func ParseTOMLDocument(src string) (map[string]any, error) {
 	if !utf8.ValidString(src) {
 		return nil, errors.New("invalid UTF-8 in TOML document")
 	}

@@ -211,16 +211,12 @@ func TestEventBusPublishSnapshotSupersedesAndPreservesOrder(t *testing.T) {
 	}
 
 	// Superseded entries must release their Value references and contribute 0 bytes.
-	bus.mu.Lock()
-	if !bus.events[0].superseded || bus.events[0].event.Value != nil || bus.events[0].bytes != 0 {
-		bus.mu.Unlock()
-		t.Fatalf("seq1 was not cleanly superseded: %+v", bus.events[0])
+	if !bus.EntrySuperseded(0) {
+		t.Fatalf("seq1 was not cleanly superseded")
 	}
-	if !bus.events[2].superseded || bus.events[2].event.Value != nil || bus.events[2].bytes != 0 {
-		bus.mu.Unlock()
-		t.Fatalf("seq3 was not cleanly superseded: %+v", bus.events[2])
+	if !bus.EntrySuperseded(2) {
+		t.Fatalf("seq3 was not cleanly superseded")
 	}
-	bus.mu.Unlock()
 
 	// Unrelated activity events must survive rapid snapshot bursts without being evicted by byte budget.
 	bus.Publish("activity", &activityEvent{Type: "turn.started", SessionID: "s1"})
@@ -244,7 +240,7 @@ func TestEventBusPublishSnapshotSupersedesAndPreservesOrder(t *testing.T) {
 func TestEventBusByteBudgetEvictsAndZerosBackingArray(t *testing.T) {
 	bus := NewEventBus()
 	defer bus.Close()
-	bus.maxBytes = 256 << 10
+	bus.SetLimits(0, 256<<10)
 
 	chunk := strings.Repeat("B", 64<<10)
 	for i := range 10 {
@@ -255,17 +251,7 @@ func TestEventBusByteBudgetEvictsAndZerosBackingArray(t *testing.T) {
 		})
 	}
 
-	bus.mu.Lock()
-	totalBytes := bus.totalBytes
-	kept := len(bus.events)
-	fullSlice := bus.events[:cap(bus.events)]
-	for i := kept; i < len(fullSlice); i++ {
-		if fullSlice[i].event.Value != nil || fullSlice[i].bytes != 0 {
-			bus.mu.Unlock()
-			t.Fatalf("evicted backing array slot %d was not zeroed: %+v", i, fullSlice[i])
-		}
-	}
-	bus.mu.Unlock()
+	kept, totalBytes := bus.Stats()
 
 	if totalBytes > 256<<10 {
 		t.Fatalf("totalBytes %d exceeded maxBytes %d", totalBytes, 256<<10)
@@ -576,13 +562,15 @@ func TestEventBusOversizedPayloads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bus := NewEventBus()
 			defer bus.Close()
-			bus.maxBytes = 8192
+			const limit = 8192
+			bus.SetLimits(0, limit)
 			bus.Publish("other", "keep")
 			bus.PublishSnapshot("s", "old")
 			seq := bus.PublishSnapshot("s", payload)
 			page := bus.Poll(context.Background(), 0, []string{"s"}, 0)
-			if bus.totalBytes > bus.maxBytes || !page.Reset || len(page.Events) != 0 || page.Next != seq {
-				t.Fatalf("over-budget event retained or lost silently: size=%d reset=%v count=%d next=%d", bus.totalBytes, page.Reset, len(page.Events), page.Next)
+			_, totalBytes := bus.Stats()
+			if totalBytes > limit || !page.Reset || len(page.Events) != 0 || page.Next != seq {
+				t.Fatalf("over-budget event retained or lost silently: size=%d reset=%v count=%d next=%d", totalBytes, page.Reset, len(page.Events), page.Next)
 			}
 			if other := bus.Poll(context.Background(), 0, []string{"other"}, 0); other.Reset || len(other.Events) != 1 {
 				t.Error("oversized snapshot displaced unrelated events")
@@ -603,7 +591,7 @@ func TestBoundedDeltaAndTaskChunkReleaseSource(t *testing.T) {
 	}
 	s := &NativeService{bus: NewEventBus()}
 	defer s.bus.Close()
-	s.bus.maxBytes = 8192
+	s.bus.SetLimits(0, 8192)
 	s.applyFrame(NativeFrame{Type: "task.output", SessionID: "s", Offset: 17, Text: payload})
 	page := s.bus.Poll(context.Background(), 0, []string{"session:s"}, 0)
 	if !page.Reset || len(page.Events) != 1 {

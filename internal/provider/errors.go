@@ -11,18 +11,8 @@ import (
 	"enhancedkimi/internal/httpx"
 )
 
-// apiError carries the HTTP status and stable code the account API returns. It
-// mirrors the registry error contract so clients see one error shape.
-type apiError struct {
-	status  int
-	code    string
-	message string
-}
-
-func (e *apiError) Error() string { return e.code + ": " + e.message }
-
 func errf(status int, code, format string, args ...any) error {
-	return &apiError{status: status, code: code, message: fmt.Sprintf(format, args...)}
+	return &APIError{status: status, Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
 func badRequest(code, format string, args ...any) error {
@@ -49,9 +39,9 @@ func (e *APIError) Error() string { return e.Code + ": " + e.Message }
 func (e *APIError) Status() int   { return e.status }
 
 func fail(w http.ResponseWriter, err error) {
-	var ae *apiError
+	var ae *APIError
 	if errors.As(err, &ae) {
-		httpx.Fail(w, ae.status, ae.code, ae.message)
+		httpx.Fail(w, ae.status, ae.Code, ae.Message)
 		return
 	}
 	httpx.Fail(w, http.StatusInternalServerError, "INTERNAL", "内部错误")

@@ -1,4 +1,6 @@
-import { bindViewEvent } from "../../../cockpit-src/src/state/store.js";
+import { surfaceClasses as mapClasses, observeTheme as observeHostTheme, drawIcon } from "../../../build/shared/dom.js";
+export { observeHostTheme };
+import { bindViewEvent } from "../../../build/shared/view.js";
 export const ICONS = Object.freeze({
   shield: ["M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3Z"],
   refresh: [
@@ -29,17 +31,7 @@ export const SHARED_CLASSES = {
   "guard-b-btn": "ekdp-p-btn ekdp-p-btn-sm",
 };
 
-export function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
-    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+export const surfaceClasses = value => mapClasses(SHARED_CLASSES, value);
 
 export function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
@@ -76,32 +68,5 @@ export function el(doc, tag, attrs = {}, children = []) {
 }
 
 export function createSvg(doc, paths, size = 15) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = doc.createElementNS(ns, "path");
-    p.setAttribute("d", d);
-    svg.append(p);
-  }
-  return svg;
-}
-
-export function observeHostTheme(ctx, root) {
-  const applyTheme = theme => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
+  return drawIcon(doc, paths, size);
 }

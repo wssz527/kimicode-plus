@@ -1,34 +1,10 @@
 package extbridge
 
 const (
-	// AppID and AppName identify KimiCode+ in the shared Kimi Plus family
-	// browser-extension coexistence lease.
-	AppID   = "kimicode-plus"
-	AppName = "KimiCode+"
-
-	// DefaultPort is KimiCode+'s reserved loopback proxy port so it never
-	// collides with KimiWork + (28766).
-	DefaultPort = 28767
-
-	// CanonicalPACPath is KimiCode+'s app-scoped PAC endpoint path so sibling
-	// apps (such as KimiWork +) can identify ownership without ambiguity.
-	CanonicalPACPath = "/kcp-extbridge.pac"
-
-	// ModelPrefix namespaces KimiCode+ models inside the official Kimi browser
-	// extension dropdown so they never collide with official or KimiWork + IDs.
-	ModelPrefix = "kcp/"
-
 	// TargetHost is the sole domain this local CA and MITM relay inspect.
+	// X.509 NameConstraints enforce this at the browser and OS verifier level
+	// so the CA can never sign valid certificates for any other site.
 	TargetHost = "agent-gw.kimi.com"
-
-	// SelfTestHeader authenticates internal loopback self-test requests.
-	SelfTestHeader = "X-KCP-Self-Test"
-
-	// Known sibling app identifiers in the Kimi Plus family.
-	SiblingKimiWorkAppID         = "kimiwork-plus"
-	SiblingKimiWorkAppName       = "KimiWork +"
-	SiblingKimiWorkPACPath       = "/kwp-extbridge.pac"
-	SiblingKimiWorkLegacyPACPath = "/extbridge.pac"
 
 	// MaxChatBodyBytes caps /coding/v1/chat/completions payloads (supports screenshots/images).
 	MaxChatBodyBytes = 20 << 20
@@ -45,24 +21,13 @@ type Config struct {
 	AutoSystemProxy      bool   `json:"autoSystemProxy"`
 }
 
-// DefaultConfig returns the safe initial browser extension bridge settings.
+// DefaultConfig returns the safe initial settings for the default KimiCode+ profile.
 func DefaultConfig() Config {
-	return Config{
-		Enabled:              false,
-		Port:                 DefaultPort,
-		TargetModelID:        "",
-		OverrideQuickActions: false,
-		OverrideOfficial:     false,
-		InjectModels:         true,
-		AutoSystemProxy:      true,
-	}
+	return KimiCodeProfile().DefaultConfig()
 }
 
-// NormalizeConfig clamps invalid port numbers to DefaultPort while keeping all
-// explicit user toggles intact.
+// NormalizeConfig clamps invalid port numbers to the default profile's port
+// while keeping all explicit user toggles intact.
 func NormalizeConfig(cfg Config) Config {
-	if cfg.Port < 1024 || cfg.Port > 65535 {
-		cfg.Port = DefaultPort
-	}
-	return cfg
+	return KimiCodeProfile().NormalizeConfig(cfg)
 }

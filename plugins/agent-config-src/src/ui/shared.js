@@ -1,3 +1,5 @@
+import { createNode, observeTheme } from "../../../build/shared/dom.js";
+export { createNode, observeTheme };
 import AC_STYLES from "../styles/settings.css";
 import { PLUGIN_ID } from "../model/ids.js";
 
@@ -37,13 +39,6 @@ export const styleRefsByRoot = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??=
 let rowSeq = 0;
 let panelSeq = 0;
 
-export function createNode(doc, tag, className, text) {
-  const node = doc.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
 export function nextRowId(prefix) {
   rowSeq += 1;
   return `${prefix}-${rowSeq}`;
@@ -79,17 +74,6 @@ export function acquireStyles(target) {
       styleRefsByRoot.delete(root);
     }
   };
-}
-
-export function observeTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
 }
 
 export function setButtonDisabled(button, disabled) {
@@ -206,4 +190,3 @@ export function renderSectionHeader(doc, kit, options, state, refreshAll, dispos
   header.append(copy, button);
   return header;
 }
-

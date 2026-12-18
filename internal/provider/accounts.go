@@ -120,23 +120,6 @@ func (s *Service) accountRows(ctx context.Context, providerID string) ([]Account
 	return out, rows.Err()
 }
 
-func (s *Service) loadAccount(ctx context.Context, providerID, id string) (Account, bool, error) {
-	var a Account
-	var enabled, imported int
-	err := s.db.QueryRowContext(ctx, `SELECT id,provider_id,label,secret_ref,enabled,priority,weight,imported,revision,created_at,updated_at FROM provider_accounts WHERE provider_id=? AND id=?`, providerID, id).
-		Scan(&a.ID, &a.ProviderID, &a.Label, &a.SecretRef, &enabled, &a.Priority, &a.Weight, &imported, &a.Revision, &a.CreatedAt, &a.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Account{}, false, nil
-	}
-	if err != nil {
-		return Account{}, false, err
-	}
-	a.Enabled = enabled == 1
-	a.Imported = imported == 1
-	a.RedactedRef = a.SecretRef
-	return a, true, nil
-}
-
 // EffectiveAccount is the account a call should use. A provider without any
 // account row still works through its legacy provider.secret_ref, so existing
 // configuration keeps behaving exactly as before.
@@ -441,16 +424,6 @@ type ImportPreview struct {
 	HasAPIKey    bool     `json:"hasApiKey"`
 	HasTokenPair bool     `json:"hasTokenPair"`
 	ExpiresAt    *string  `json:"expiresAt"`
-}
-
-func (p ImportPreview) validate() error {
-	if p.Path == "" || !strings.HasPrefix(p.Path, "/") {
-		return badRequest("INVALID_PATH", "必须提供绝对文件路径")
-	}
-	if len(p.Path) > 1024 || strings.ContainsAny(p.Path, "\r\n\x00") {
-		return badRequest("INVALID_PATH", "路径过长或包含控制字符")
-	}
-	return nil
 }
 
 func (s *Service) importAccounts(w http.ResponseWriter, r *http.Request) {

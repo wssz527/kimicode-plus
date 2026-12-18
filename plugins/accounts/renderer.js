@@ -1,5 +1,25 @@
 /* 由 plugins/accounts-src/build/bundle.mjs 生成 */
 
+// plugins/build/shared/dom.js
+function createNode(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  node.className = className;
+  if (text !== void 0) node.textContent = text;
+  return node;
+}
+function observeTheme(ctx, root, applyScheme = () => {
+}) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+    applyScheme(scheme);
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
+}
+
 // plugins/accounts-src/src/styles/accounts.css
 var accounts_default = '.ekdp-acc-floating-host { position: fixed; inset: 0; z-index: 9200; pointer-events: auto; }\n.ekdp-acc-root {\n  position: relative; display: flex; flex-direction: column; gap: var(--ekdp-space-3); color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.5; box-sizing: border-box;\n  container-type: inline-size;\n}\n.ekdp-acc-root[data-ekdp-accounts-view="settings-slot"] {\n  padding: 6px 2px 4px;\n}\n.ekdp-acc-root *, .ekdp-acc-root *::before, .ekdp-acc-root *::after { box-sizing: border-box; }\n.ekdp-acc-root [hidden] { display: none !important; }\n.ekdp-acc-header {\n  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ekdp-space-2);\n}\n.ekdp-acc-header-title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-acc-heading { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-acc-intro { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); line-height: 1.5; }\n.ekdp-acc-header-actions, .ekdp-acc-toolbar, .ekdp-acc-row-actions, .ekdp-acc-banner-actions, .ekdp-acc-inline-form, .ekdp-acc-footer-actions {\n  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;\n}\n.ekdp-acc-footer-actions { justify-content: flex-end; padding-top: var(--ekdp-space-2); border-top: 1px solid var(--ekdp-line); }\n.ekdp-acc-alert {\n  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ekdp-space-2); margin: 0;\n  padding: 9px 12px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line);\n  background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: var(--ekdp-text-xs);\n  line-height: 1.5;\n}\n.ekdp-acc-alert--info {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 32%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); color: var(--ekdp-text);\n}\n.ekdp-acc-alert--success {\n  border-color: color-mix(in srgb, var(--ekdp-success) 36%, transparent);\n  background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success);\n}\n.ekdp-acc-alert--warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent);\n  background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning);\n}\n.ekdp-acc-alert--danger {\n  border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent);\n  background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger);\n}\n.ekdp-acc-banner {\n  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;\n  gap: 10px; padding: 10px 14px; border-radius: var(--ekdp-radius-md);\n  border: 1px solid color-mix(in srgb, var(--ekdp-accent) 34%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface));\n}\n.ekdp-acc-banner--pending {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 40%, transparent);\n  background: color-mix(in srgb, var(--ekdp-warning) 9%, var(--ekdp-surface));\n}\n.ekdp-acc-banner-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; }\n.ekdp-acc-banner-title {\n  display: inline-flex; align-items: center; gap: 6px; font-size: var(--ekdp-text-sm); font-weight: 600;\n  color: var(--ekdp-text);\n}\n.ekdp-acc-banner-desc { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); line-height: 1.5; }\n.ekdp-acc-row {\n  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px;\n  min-width: 0;\n}\n.ekdp-acc-row.is-current { position: relative; }\n.ekdp-acc-main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 220px; }\n.ekdp-acc-avatar {\n  flex: none; width: 30px; height: 30px; border-radius: 50%; object-fit: cover;\n  border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary);\n}\n.ekdp-acc-avatar--fallback {\n  display: inline-flex; align-items: center; justify-content: center;\n  background: color-mix(in srgb, var(--ekdp-accent) 16%, var(--ekdp-bg)); color: var(--ekdp-text);\n  font-size: 12px; font-weight: 600; user-select: none;\n}\n.ekdp-acc-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }\n.ekdp-acc-title-line { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }\n.ekdp-acc-name {\n  font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text); overflow: hidden;\n  text-overflow: ellipsis; white-space: nowrap; max-width: 220px;\n}\n.ekdp-acc-sub { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); line-height: 1.45; }\n.ekdp-acc-sub--warn { color: var(--ekdp-warning); }\n.ekdp-acc-quota-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 2px; }\n.ekdp-acc-quota-item {\n  display: inline-flex; align-items: center; gap: 6px; font-size: var(--ekdp-text-xs);\n  color: var(--ekdp-text-secondary);\n}\n.ekdp-acc-quota-pct { font-weight: 600; color: var(--ekdp-text); font-variant-numeric: tabular-nums; }\n.ekdp-acc-quota-used { color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-acc-quota-track {\n  display: inline-block; width: 44px; height: 4px; border-radius: 999px; background: var(--ekdp-line);\n  overflow: hidden; vertical-align: middle;\n}\n.ekdp-acc-quota-fill {\n  display: block; height: 100%; border-radius: 999px; background: var(--ekdp-success);\n}\n.ekdp-acc-quota-fill--warn { background: var(--ekdp-warning); }\n.ekdp-acc-quota-fill--danger { background: var(--ekdp-danger); }\n.ekdp-acc-inline-form { width: 100%; }\n.ekdp-acc-inline-form .ekdp-kit-input { flex: 1 1 160px; min-width: 120px; height: 28px; }\n.ekdp-acc-preflight-body { display: flex; flex-direction: column; gap: 10px; }\n.ekdp-acc-preflight-head { display: flex; align-items: center; gap: 10px; }\n.ekdp-acc-preflight-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.ekdp-acc-preflight-meta strong { font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-acc-preflight-meta small { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-acc-busy-box {\n  display: flex; flex-direction: column;\n  gap: 6px; padding: 10px 12px; border-radius: var(--ekdp-radius-md);\n  border: 1px solid color-mix(in srgb, var(--ekdp-warning) 40%, transparent);\n  background: color-mix(in srgb, var(--ekdp-warning) 9%, transparent);\n}\n.ekdp-acc-busy-head { font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-acc-busy-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; max-height: 150px; overflow-y: auto; gap: 5px; }\n.ekdp-acc-busy-item { display: flex; align-items: baseline; gap: 10px; min-width: 0; font-size: var(--ekdp-text-xs); }\n.ekdp-acc-busy-title {\n  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n  color: var(--ekdp-text); font-weight: 500;\n}\n.ekdp-acc-busy-reason { flex: none; white-space: nowrap; color: var(--ekdp-text-secondary); }\n.ekdp-acc-warnings {\n  margin: 0; padding: 8px 12px 8px 24px; border-radius: var(--ekdp-radius-md);\n  background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: var(--ekdp-text-xs);\n  line-height: 1.55;\n}\n.ekdp-acc-note { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); line-height: 1.5; }\n.ekdp-acc-relay-settings { padding-block: 10px; border-block: 1px solid var(--ekdp-line); }\n.ekdp-acc-relay-settings .ekdp-kit-switch-row { flex: none; width: auto; white-space: nowrap; }\n.ekdp-acc-relay-card {\n  position: fixed; inset: auto 16px 16px auto; z-index: 9320; width: min(380px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px); overflow: auto; overflow-wrap: anywhere; border-radius: var(--ekdp-radius-md);\n  border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); padding: 14px;\n  pointer-events: auto; -webkit-app-region: no-drag;\n}\n.ekdp-acc-relay-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }\n.ekdp-acc-relay-close {\n  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;\n  margin: -3px -4px 0 0; padding: 0; border: 0; border-radius: 6px; background: transparent;\n  color: var(--ekdp-text-secondary); font-size: 16px; line-height: 1; cursor: pointer;\n}\n.ekdp-acc-relay-close:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-acc-relay-close:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-acc-relay-card select { width: 100%; min-width: 0; }\n.ekdp-acc-relay-check { display: flex; align-items: center; gap: 6px; }\n.ekdp-acc-relay-check input { accent-color: var(--ekdp-accent); }\n.ekdp-acc-modal-content { display: flex; flex-direction: column; gap: 12px; }\n.ekdp-acc-delete-target {\n  display: flex; align-items: center;\n  gap: 10px; padding: 9px 12px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line);\n  background: var(--ekdp-bg-secondary);\n}\n.ekdp-acc-modal-list-wrap { max-height: 320px; overflow-y: auto; }\n.ekdp-acc-menu-group { display: block; width: 100%; box-sizing: border-box; }\n.ekdp-acc-menu-sep { height: 1px; margin: 4px 6px; background: var(--ekdp-line); }\n.ekdp-acc-menu-title {\n  padding: 4px 10px 3px; color: var(--ekdp-text-secondary); font-size: 11px; font-weight: 500;\n  letter-spacing: 0.02em; user-select: none;\n}\n.ekdp-acc-menu-item {\n  display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; margin: 0; padding: 0 10px; border: 0;\n  border-radius: 6px; background: transparent; color: var(--ekdp-text); font: 13px/1.4 var(--ekdp-font-ui);\n  text-align: left; cursor: pointer; appearance: none; -webkit-appearance: none; box-sizing: border-box;\n}\n.ekdp-acc-menu-item:hover, .ekdp-acc-menu-item:focus-visible { background: var(--ekdp-hover); outline: none; }\n.ekdp-acc-menu-avatar {\n  flex: none; width: 18px; height: 18px; border-radius: 50%; object-fit: cover;\n  border: 1px solid var(--ekdp-line);\n}\n.ekdp-acc-menu-avatar.is-fallback {\n  display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600;\n  background: color-mix(in srgb, var(--ekdp-accent) 18%, transparent); color: var(--ekdp-text);\n}\n.ekdp-acc-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }\n.ekdp-acc-menu-meta { flex: none; font-size: 11px; color: var(--ekdp-text-secondary); }\n.ekdp-acc-menu-check { flex: none; color: var(--ekdp-success); font-size: 12px; font-weight: 600; }\n\n.ekdp-acc-root > .ekdp-acc-region { display: contents; }\n.ekdp-acc-root > .ekdp-kit-list-wrap[hidden] { display: none; }\n.ekdp-acc-relay-card .ekdp-acc-session-link {\n  display: inline-block; padding: 2px 0; border: 0; background: transparent;\n  color: var(--ekdp-accent); font: inherit; text-align: start; cursor: pointer;\n  text-decoration: underline; text-underline-offset: 0.16em; overflow-wrap: anywhere;\n}\n.ekdp-acc-relay-card .ekdp-acc-session-link:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; }\n\n/* Visual onboarding flowchart guide */\n.ekdp-acc-guide-card {\n  display: flex; flex-direction: column;\n  border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-lg);\n  background: var(--ekdp-surface); overflow: hidden;\n}\n.ekdp-acc-guide-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 10px;\n  padding: 10px 14px;\n  background: color-mix(in srgb, var(--ekdp-bg-secondary) 72%, var(--ekdp-surface));\n}\n.ekdp-acc-guide-card.is-open .ekdp-acc-guide-head { border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-acc-guide-title-wrap { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.ekdp-acc-guide-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-acc-guide-lead { font-size: 11.5px; color: var(--ekdp-text-secondary); line-height: 1.4; }\n.ekdp-acc-guide-toggle { flex: none; }\n.ekdp-acc-guide-body { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px 14px; }\n.ekdp-acc-guide-tabs {\n  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 3px;\n  border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary);\n}\n.ekdp-acc-guide-tab {\n  display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 8px;\n  border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent;\n  color: var(--ekdp-text-secondary); font: 500 12px/1 var(--ekdp-font-ui); cursor: pointer; white-space: nowrap;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n.ekdp-acc-guide-tab:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-acc-guide-tab.is-active {\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, var(--ekdp-surface));\n  border-color: color-mix(in srgb, var(--ekdp-accent) 32%, transparent);\n  color: var(--ekdp-accent); font-weight: 600;\n}\n.ekdp-acc-guide-tab:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n.ekdp-acc-flow { display: flex; flex-direction: column; gap: 6px; }\n.ekdp-acc-flow-node {\n  display: flex; flex-direction: column; gap: 4px; padding: 9px 11px;\n  border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary);\n}\n.ekdp-acc-flow-node.is-info {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 30%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface));\n}\n.ekdp-acc-flow-node.is-success {\n  border-color: color-mix(in srgb, var(--ekdp-success) 34%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-success) 8%, var(--ekdp-surface));\n}\n.ekdp-acc-flow-node.is-warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 8%, var(--ekdp-surface));\n}\n.ekdp-acc-flow-node-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n.ekdp-acc-flow-tag {\n  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px;\n  font-size: 10.5px; font-weight: 600; color: var(--ekdp-text-secondary); background: var(--ekdp-hover);\n  white-space: nowrap;\n}\n.ekdp-acc-flow-tag.is-info { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); }\n.ekdp-acc-flow-tag.is-success { color: var(--ekdp-success); background: color-mix(in srgb, var(--ekdp-success) 14%, transparent); }\n.ekdp-acc-flow-tag.is-warning { color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); }\n.ekdp-acc-flow-node-title { font-size: 12px; font-weight: 600; color: var(--ekdp-text); line-height: 1.35; }\n.ekdp-acc-flow-node-desc { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--ekdp-text-secondary); }\n.ekdp-acc-flow-connector {\n  display: flex; align-items: center; justify-content: center; gap: 6px; padding: 1px 0;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-acc-flow-arrow-svg { flex: none; color: var(--ekdp-text-muted); }\n.ekdp-acc-flow-edge { font-size: 11px; color: var(--ekdp-text-muted); line-height: 1.35; }\n.ekdp-acc-flow-branches { display: grid; gap: 8px; margin-top: 2px; }\n.ekdp-acc-flow-branches.is-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n.ekdp-acc-flow-branches.is-three .ekdp-acc-flow-node-head { flex-direction: column; align-items: flex-start; gap: 4px; }\n\n@container (max-width: 520px) {\n  .ekdp-acc-flow-branches.is-three {\n    grid-template-columns: 1fr;\n    padding-left: 10px;\n    border-left: 2px dashed var(--ekdp-border);\n  }\n  .ekdp-acc-flow-branches.is-three .ekdp-acc-flow-node-head { flex-direction: row; align-items: center; gap: 6px; }\n}\n';
 
@@ -447,6 +467,31 @@ function relayQuotaLabel(candidate) {
   return parts.join(" · ");
 }
 
+// plugins/build/shared/request.js
+function requestWithTimeout(core, action, params = {}, { timeoutMs = 15e3, signal } = {}) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal?.aborted ? signal.reason : timeout.reason);
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  timeout.addEventListener("abort", abort, { once: true });
+  let onAbort;
+  const cancelled = new Promise((_, reject) => {
+    onAbort = () => reject(controller.signal.reason);
+    if (controller.signal.aborted) onAbort();
+    else controller.signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const request = Promise.resolve().then(() => {
+    controller.signal.throwIfAborted();
+    return core.request(action, params, { signal: controller.signal });
+  });
+  return Promise.race([request, cancelled]).finally(() => {
+    controller.signal.removeEventListener("abort", onAbort);
+    signal?.removeEventListener("abort", abort);
+    timeout.removeEventListener("abort", abort);
+  });
+}
+
 // plugins/accounts-src/src/services/accounts.js
 function isConfirmationStaleError(cause) {
   return Boolean(cause && typeof cause === "object" && (cause.code === "CONFIRMATION_STALE" || cause.status === 409));
@@ -508,27 +553,7 @@ function closeAccountMenu(ctx, doc) {
   }
 }
 function readAction(core, action, params = {}, signal) {
-  const timeout = AbortSignal.timeout(15e3);
-  const controller = new AbortController();
-  const abort = () => controller.abort(signal?.aborted ? signal.reason : timeout.reason);
-  if (signal?.aborted) abort();
-  signal?.addEventListener("abort", abort, { once: true });
-  timeout.addEventListener("abort", abort, { once: true });
-  let onAbort;
-  const cancelled = new Promise((_, reject) => {
-    onAbort = () => reject(controller.signal.reason);
-    if (controller.signal.aborted) onAbort();
-    else controller.signal.addEventListener("abort", onAbort, { once: true });
-  });
-  const request = Promise.resolve().then(() => {
-    controller.signal.throwIfAborted();
-    return core.request(action, params, { signal: controller.signal });
-  });
-  return Promise.race([request, cancelled]).finally(() => {
-    controller.signal.removeEventListener("abort", onAbort);
-    signal?.removeEventListener("abort", abort);
-    timeout.removeEventListener("abort", abort);
-  });
+  return requestWithTimeout(core, action, params, { signal });
 }
 async function readAccounts(core, signal, params) {
   const state = await readAction(core, "accounts.list", params, signal);
@@ -587,26 +612,10 @@ function mountFloating(ctx, isCurrent, mount, fallback) {
 // plugins/accounts-src/src/ui/common.js
 var PLUGIN_ID = "kimicode-plus.accounts";
 var STYLE_ATTR = "data-ekdp-acc-style";
-function createNode(doc, tag, className, text) {
-  const node = doc.createElement(tag);
-  node.className = className;
-  if (text !== void 0) node.textContent = text;
-  return node;
-}
 function keychainLabel(backend) {
   if (backend === "MACOS_KEYCHAIN") return "macOS 钥匙串托管";
   if (backend === "WINDOWS_DPAPI") return "Windows DPAPI 托管";
   return "系统凭据库托管";
-}
-function bindTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
 }
 var accountStyles = globalThis[/* @__PURE__ */ Symbol.for(`${PLUGIN_ID}.styles`)] ??= /* @__PURE__ */ new WeakMap();
 function createStyleRegistry() {
@@ -1290,7 +1299,7 @@ function openDeleteConfirmModal(ctx, styles, fallbackContainer, account, { onCon
   let submitting = false;
   let closed = false;
   const content = createNode(doc, "div", "ekdp-acc-root ekdp-acc-modal-content");
-  const stopTheme = bindTheme(ctx, content);
+  const stopTheme = observeTheme(ctx, content);
   const targetBox = createNode(doc, "div", "ekdp-acc-delete-target ekdp-p-row");
   targetBox.append(createAvatarEl(doc, account.label || account.nickname, account.avatar));
   const targetMeta = createNode(doc, "div", "ekdp-acc-preflight-meta ekdp-p-col");
@@ -1401,7 +1410,7 @@ function mountAccountManager(ctx, element, shared, surface) {
   const releaseStyle = styles.acquire(element);
   const root = createNode(doc, surface === "settings" ? "section" : "div", "ekdp-acc-root ekdp-p-root");
   root.dataset.ekdpAccountsView = surface;
-  const stopTheme = bindTheme(ctx, root);
+  const stopTheme = observeTheme(ctx, root);
   element.replaceChildren(root);
   const beforeRows = createNode(doc, "div", "ekdp-acc-region");
   const statusRegion = createNode(doc, "div", "ekdp-acc-region");
@@ -2135,7 +2144,7 @@ function mountAccountMenu(ctx, container, styles, quickSwitch, cache) {
     renderedDigest = digest;
     const group = createNode(doc, "div", "ekdp-acc-menu-group");
     group.dataset.ekdpAccountMenu = "true";
-    stopTheme = bindTheme(ctx, group);
+    stopTheme = observeTheme(ctx, group);
     const sep = createNode(doc, "div", "ui-menu-sep ekdp-acc-menu-sep");
     sep.setAttribute("role", "separator");
     group.append(sep);
@@ -2294,7 +2303,7 @@ function createQuickSwitchController(ctx, styles, transactions, refreshQuotas) {
       }
       const contentRoot = createNode(doc, "div", "ekdp-acc-root ekdp-acc-modal-content");
       contentRoot.dataset.ekdpAccQuickSwitch = "true";
-      stopTheme = bindTheme(ctx, contentRoot);
+      stopTheme = observeTheme(ctx, contentRoot);
       const track = (el) => {
         if (el && typeof el.dispose === "function") bodyDisposers.push(() => el.dispose());
         return el;
@@ -2864,7 +2873,7 @@ function mountRelayCard(ctx, styles, element, flow, actionsApi) {
   root.dataset.ekdpAccRelay = "true";
   root.setAttribute("aria-label", "多账号撞限接力确认卡");
   element.append(root);
-  const stopTheme = bindTheme(ctx, root);
+  const stopTheme = observeTheme(ctx, root);
   const track = (control) => {
     controls.push(control);
     return control;

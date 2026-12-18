@@ -1,7 +1,36 @@
 /* 由 plugins/browser-ext-src/build/bundle.mjs 生成 */
 
+// plugins/build/shared/request.js
+function requestWithTimeout(core, action, params = {}, { timeoutMs = 15e3, signal } = {}) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal?.aborted ? signal.reason : timeout.reason);
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  timeout.addEventListener("abort", abort, { once: true });
+  let onAbort;
+  const cancelled = new Promise((_, reject) => {
+    onAbort = () => reject(controller.signal.reason);
+    if (controller.signal.aborted) onAbort();
+    else controller.signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const request = Promise.resolve().then(() => {
+    controller.signal.throwIfAborted();
+    return core.request(action, params, { signal: controller.signal });
+  });
+  return Promise.race([request, cancelled]).finally(() => {
+    controller.signal.removeEventListener("abort", onAbort);
+    signal?.removeEventListener("abort", abort);
+    timeout.removeEventListener("abort", abort);
+  });
+}
+
 // plugins/browser-ext-src/src/services/extbridge.js
 var ERROR_MESSAGES = {
+  sysproxy_read_failed: "读取系统分流设置失败，请检查网络服务后重试。",
+  sysproxy_busy: "另一项系统分流操作正在进行，请在它完成后重试。",
+  sysproxy_owner_changed: "系统分流已由另一款应用接管。已保留当前设置，请刷新后再点击切回。",
+  ext_bridge_rollback_failed: "设置保存失败且未能完整恢复，请核对监听端口和系统分流。",
   cert_install_cancelled: "你已取消系统证书安装授权。",
   cert_install_failed: "安装本机专用证书失败，请重试或检查系统权限。",
   cert_uninstall_cancelled: "你已取消卸载系统证书。",
@@ -30,29 +59,6 @@ function formatExtBridgeError(cause) {
   }
   return raw || "操作失败，请稍后重试。";
 }
-function callExtBridge(core, action, params = {}, { timeoutMs = 15e3, signal } = {}) {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const controller = new AbortController();
-  const abort = () => controller.abort(signal?.aborted ? signal.reason : timeout.reason);
-  if (signal?.aborted) abort();
-  signal?.addEventListener("abort", abort, { once: true });
-  timeout.addEventListener("abort", abort, { once: true });
-  let onAbort;
-  const cancelled = new Promise((_, reject) => {
-    onAbort = () => reject(controller.signal.reason);
-    if (controller.signal.aborted) onAbort();
-    else controller.signal.addEventListener("abort", onAbort, { once: true });
-  });
-  const request = Promise.resolve().then(() => {
-    controller.signal.throwIfAborted();
-    return core.request(action, params, { signal: controller.signal });
-  });
-  return Promise.race([request, cancelled]).finally(() => {
-    controller.signal.removeEventListener("abort", onAbort);
-    signal?.removeEventListener("abort", abort);
-    timeout.removeEventListener("abort", abort);
-  });
-}
 function cleanModelDisplayName(model) {
   if (!model) return "";
   let name = String(model.displayName || model.id || "").trim();
@@ -73,6 +79,7 @@ function acquireExtBridge(ctx) {
     sharedByCore.set(key, entry);
   }
   entry.refs += 1;
+  let released = false;
   return {
     get snapshot() {
       return entry.snapshot;
@@ -88,7 +95,9 @@ function acquireExtBridge(ctx) {
     runSelfTest: () => entry.runSelfTest(),
     clearBanner: () => entry.clearBanner(),
     release() {
-      entry.refs = Math.max(0, entry.refs - 1);
+      if (released) return;
+      released = true;
+      entry.refs -= 1;
       if (entry.refs === 0) {
         entry.dispose();
         sharedByCore.delete(key);
@@ -129,22 +138,25 @@ function createStore(ctx) {
       }
     }
   };
+  let revision = 0;
   async function refresh() {
-    if (disposed) return;
+    if (disposed || state.busy) return;
+    const read = ++revision;
     try {
-      const res = await callExtBridge(ctx.core, "extbridge.status", {});
-      if (disposed) return;
+      const res = await requestWithTimeout(ctx.core, "extbridge.status", {});
+      if (disposed || read !== revision) return;
       applyResponseState(res);
       state.loading = false;
       emit();
     } catch (cause) {
-      if (disposed) return;
+      if (disposed || read !== revision) return;
       state.loading = false;
       setBanner("error", formatExtBridgeError(cause));
     }
   }
   async function runBusy(kind, fn, timeoutMs = 45e3) {
     if (disposed || state.busy) return null;
+    ++revision;
     state.busy = kind;
     state.banner = null;
     emit();
@@ -157,6 +169,7 @@ function createStore(ctx) {
     } catch (cause) {
       if (disposed) return null;
       setBanner("error", formatExtBridgeError(cause));
+      queueMicrotask(refresh);
       return null;
     } finally {
       if (!disposed) {
@@ -166,11 +179,13 @@ function createStore(ctx) {
     }
   }
   async function takeover(patch) {
-    const res = await runBusy("takeover", (timeoutMs) => callExtBridge(ctx.core, "extbridge.takeover", patch || {}, { timeoutMs }), 9e4);
+    const res = await runBusy("takeover", (timeoutMs) => requestWithTimeout(ctx.core, "extbridge.takeover", patch || {}, { timeoutMs }), 9e4);
     if (!res || disposed) return res;
     const warning = res.takeover?.warning;
-    if (warning === "sysproxy_conflict_pac") {
-      setBanner("warn", formatExtBridgeError("sysproxy_conflict_pac"));
+    const hasWarning = typeof warning === "string" ? warning.length > 0 : Boolean(warning);
+    if (hasWarning) {
+      const detail = formatExtBridgeError(warning);
+      setBanner("warn", patch?.enabled === false ? `浏览器扩展桥接已关闭，但系统分流还原未完成：${detail} 可点击「还原系统分流」重试。` : detail);
     } else if (patch?.enabled === false) {
       setBanner("info", "已关闭浏览器扩展桥接并按共存规则释放系统分流。");
     } else if (res.state?.runtime?.systemProxy?.active) {
@@ -179,7 +194,7 @@ function createStore(ctx) {
     return res;
   }
   async function save(patch) {
-    const res = await runBusy("save", (timeoutMs) => callExtBridge(ctx.core, "extbridge.save", patch || {}, { timeoutMs }), 2e4);
+    const res = await runBusy("save", (timeoutMs) => requestWithTimeout(ctx.core, "extbridge.save", patch || {}, { timeoutMs }), 2e4);
     if (res && !disposed) {
       setBanner("ok", "已保存扩展桥接设置。");
     }
@@ -187,7 +202,7 @@ function createStore(ctx) {
   }
   async function certAction(install) {
     const action = install ? "extbridge.cert.install" : "extbridge.cert.uninstall";
-    const res = await runBusy("cert", (timeoutMs) => callExtBridge(ctx.core, action, {}, { timeoutMs }), 9e4);
+    const res = await runBusy("cert", (timeoutMs) => requestWithTimeout(ctx.core, action, {}, { timeoutMs }), 9e4);
     if (res && !disposed) {
       setBanner("ok", install ? "本机专用证书已安装并受系统信任。" : "本机专用证书已卸载。");
     }
@@ -195,15 +210,20 @@ function createStore(ctx) {
   }
   async function sysProxyAction(apply) {
     const action = apply ? "extbridge.sysproxy.apply" : "extbridge.sysproxy.restore";
-    const res = await runBusy("sysproxy", (timeoutMs) => callExtBridge(ctx.core, action, {}, { timeoutMs }), 9e4);
+    const res = await runBusy("sysproxy", (timeoutMs) => requestWithTimeout(ctx.core, action, {}, { timeoutMs }), 9e4);
     if (res && !disposed) {
-      setBanner("ok", apply ? "系统自动分流（PAC）已恢复。" : "系统自动分流已还原。");
+      const sp = res.systemProxy || res.state?.runtime?.systemProxy;
+      if (sp?.siblingOwner || apply && !sp?.active) {
+        setBanner("warn", "系统分流归属已改变，已保留当前配置。");
+      } else {
+        setBanner("ok", apply ? "系统自动分流（PAC）已恢复。" : "系统自动分流已还原。");
+      }
     }
     return res;
   }
   async function runSelfTest() {
     state.testResult = null;
-    const res = await runBusy("test", (timeoutMs) => callExtBridge(ctx.core, "extbridge.test", {}, { timeoutMs }), 2e4);
+    const res = await runBusy("test", (timeoutMs) => requestWithTimeout(ctx.core, "extbridge.test", {}, { timeoutMs }), 2e4);
     if (res && !disposed) {
       state.testResult = res.result || null;
       emit();
@@ -258,6 +278,12 @@ var browser_ext_default = '.kcp-eb-root {\n  display: flex;\n  flex-direction: c
 
 // plugins/browser-ext-src/src/ui/panel.js
 var STYLE_ID = "kcp-browser-ext-styles";
+function hasOwnSystemProxyResidue(sp) {
+  if (sp?.ownService) return true;
+  if (!sp || sp.siblingOwner || sp.conflictPac) return false;
+  const configuredUrl = String(sp.configuredUrl || "");
+  return Boolean(sp.active || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/kcp-extbridge\.pac$/i.test(configuredUrl));
+}
 function ensureStyles(el2) {
   const root = el2?.getRootNode?.();
   const target = root && typeof root.querySelector === "function" && root !== document ? root : document.head;
@@ -266,6 +292,15 @@ function ensureStyles(el2) {
   style.id = STYLE_ID;
   style.textContent = browser_ext_default;
   target.appendChild(style);
+}
+function handlePrimary(store, summary, data) {
+  const handover = Boolean(data?.runtime?.systemProxy?.siblingOwner);
+  return store.takeover(summary.primaryAction === "takeover-off" ? { enabled: false } : {
+    enabled: true,
+    allowHandover: handover,
+    autoSystemProxy: handover || data?.autoSystemProxy !== false,
+    injectModels: data?.injectModels !== false
+  });
 }
 function deriveStatusSummary(data) {
   if (!data) {
@@ -288,15 +323,25 @@ function deriveStatusSummary(data) {
   const port = Number(rt.port || data.port || 28767);
   if (sib) {
     return {
-      badge: `当前由 ${sibName} 代理`,
+      badge: sp.ownService ? "多个网络接口分别接入" : `当前由 ${sibName} 代理`,
       tone: "warn",
       primaryLabel: "切回 KimiCode+ 代理",
       primaryStyle: "primary",
       primaryAction: "takeover-on",
-      detail: `当前浏览器扩展分流正由 ${sibName} 负责，两款软件零冲突共存；点击「切回 KimiCode+ 代理」即可和平切换并保留你原有的系统代理设置。`
+      detail: sp.ownService ? "还原仅清理 KimiCode+ 负责的接口。切回会接替另一款应用的分流。" : `当前浏览器扩展分流正由 ${sibName} 负责，点击「切回 KimiCode+ 代理」会启用自动分流并接替它，原有代理设置将保留。`
     };
   }
   if (!enabled) {
+    if (hasOwnSystemProxyResidue(sp)) {
+      return {
+        badge: "未开启 · 系统分流待还原",
+        tone: "warn",
+        primaryLabel: "一键开启接入",
+        primaryStyle: "primary",
+        primaryAction: "takeover-on",
+        detail: "浏览器扩展桥接已关闭，但 KimiCode+ 的系统分流配置仍在系统中。点击「还原系统分流」即可恢复原有代理设置。"
+      };
+    }
     const chainHint = sp.chainedProxy ? `（已检测到现有代理 ${sp.chainedProxy}，开启后会自动串联，不冲突）` : "（兼容无代理与 TUN 模式，关闭即自动还原）";
     return {
       badge: "未开启",
@@ -407,17 +452,6 @@ function mountExtBridgePanel(ctx, container, store) {
     } catch {
     }
   };
-  const handlePrimary = (summary, data) => {
-    if (summary.primaryAction === "takeover-off") {
-      void store.takeover({ enabled: false });
-      return;
-    }
-    void store.takeover({
-      enabled: true,
-      autoSystemProxy: data?.autoSystemProxy !== false,
-      injectModels: data?.injectModels !== false
-    });
-  };
   const render = (snap) => {
     const data = snap.data;
     const busy = Boolean(snap.busy);
@@ -439,17 +473,25 @@ function mountExtBridgePanel(ctx, container, store) {
       className: `kcp-eb-btn ${summary.primaryStyle === "primary" ? "kcp-eb-btn--primary" : ""}`,
       disabled: busy || snap.loading,
       text: snap.busy === "takeover" ? "正在处理…" : summary.primaryLabel,
-      onClick: () => handlePrimary(summary, data)
+      onClick: () => handlePrimary(store, summary, data)
     });
     const showRecoverSysProxy = Boolean(
       data?.enabled && rt.running && cert.trusted && !sp.active && !sp.conflictPac && !sib && sp.supported !== false
     );
+    const showRestoreSysProxy = Boolean((!data?.enabled || sib || sp.conflictPac) && hasOwnSystemProxyResidue(sp));
     const recoverBtn = showRecoverSysProxy ? el("button", {
       type: "button",
       className: "kcp-eb-btn",
       disabled: busy,
       text: snap.busy === "sysproxy" ? "正在恢复…" : "恢复系统分流",
       onClick: () => void store.applySysProxy()
+    }) : null;
+    const restoreSysProxyBtn = showRestoreSysProxy ? el("button", {
+      type: "button",
+      className: "kcp-eb-btn",
+      disabled: busy,
+      text: snap.busy === "sysproxy" ? "正在还原…" : "还原系统分流",
+      onClick: () => void store.restoreSysProxy()
     }) : null;
     const refreshBtn = el("button", {
       type: "button",
@@ -470,7 +512,7 @@ function mountExtBridgePanel(ctx, container, store) {
           el("h4", { className: "kcp-eb-title", text: "浏览器扩展桥接（Chrome / Edge）" }),
           el("span", { className: "kcp-eb-badge", dataset: { tone: summary.tone }, text: summary.badge })
         ),
-        el("div", { className: "kcp-eb-actions" }, primaryBtn, recoverBtn, refreshBtn)
+        el("div", { className: "kcp-eb-actions" }, primaryBtn, recoverBtn, restoreSysProxyBtn, refreshBtn)
       ),
       el("p", { className: "kcp-eb-muted", text: summary.detail }),
       snap.banner ? el("div", { className: "kcp-eb-banner", dataset: { tone: snap.banner.tone }, text: snap.banner.text }) : null
@@ -632,9 +674,7 @@ function mountExtBridgePanel(ctx, container, store) {
         disabled: busy,
         onChange: (e) => void store.save({ autoSystemProxy: Boolean(e.target.checked) })
       });
-      const confUrl = String(sp.configuredUrl || "");
-      const isOwnUrl = confUrl.includes("/kcp-extbridge.pac");
-      const canRestore = Boolean(!sib && (sp.active || isOwnUrl));
+      const canRestore = hasOwnSystemProxyResidue(sp);
       const restoreBtn = canRestore ? el("button", {
         type: "button",
         className: "kcp-eb-btn",
@@ -811,17 +851,7 @@ function mountGeneralSlotCard(ctx, container, store) {
     primaryBtn.className = `kcp-eb-btn ${summary.primaryStyle === "primary" ? "kcp-eb-btn--primary" : ""}`;
     primaryBtn.disabled = busy || snap.loading;
     primaryBtn.textContent = snap.busy === "takeover" ? "正在处理…" : summary.primaryLabel;
-    primaryBtn.addEventListener("click", () => {
-      if (summary.primaryAction === "takeover-off") {
-        void store.takeover({ enabled: false });
-      } else {
-        void store.takeover({
-          enabled: true,
-          autoSystemProxy: data?.autoSystemProxy !== false,
-          injectModels: data?.injectModels !== false
-        });
-      }
-    });
+    primaryBtn.addEventListener("click", () => void handlePrimary(store, summary, data));
     const configBtn = document.createElement("button");
     configBtn.type = "button";
     configBtn.className = "kcp-eb-btn";
@@ -830,7 +860,19 @@ function mountGeneralSlotCard(ctx, container, store) {
       expanded = true;
       render(store.snapshot);
     });
-    actions.append(primaryBtn, configBtn);
+    const sp = data?.runtime?.systemProxy || {};
+    let restoreBtn = null;
+    if (data && (!data.enabled || sp.siblingOwner || sp.conflictPac) && hasOwnSystemProxyResidue(sp)) {
+      restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "kcp-eb-btn";
+      restoreBtn.disabled = busy;
+      restoreBtn.textContent = snap.busy === "sysproxy" ? "正在还原…" : "还原系统分流";
+      restoreBtn.addEventListener("click", () => void store.restoreSysProxy());
+    }
+    actions.append(primaryBtn);
+    if (restoreBtn) actions.append(restoreBtn);
+    actions.append(configBtn);
     head.append(titleWrap, actions);
     const desc = document.createElement("p");
     desc.className = "kcp-eb-muted";
@@ -886,8 +928,10 @@ async function activate(ctx) {
           title: "刷新浏览器扩展桥接状态",
           run: () => store.refresh()
         });
-        disposables.push(() => void Promise.resolve(ctx.commands?.unregister?.(COMMAND_REFRESH)).catch(() => {
-        }));
+        const unregister = () => void Promise.resolve(ctx.commands?.unregister?.(COMMAND_REFRESH)).catch(() => {
+        });
+        if (disposed) unregister();
+        else disposables.push(unregister);
       } catch {
       }
     }
@@ -907,8 +951,14 @@ function renderSettings(ctx, element) {
     throw cause;
   }
   const cleanup = () => {
-    unmount?.();
-    store.release();
+    if (!unmount) return;
+    const dispose = unmount;
+    unmount = null;
+    try {
+      dispose();
+    } finally {
+      store.release();
+    }
   };
   ctx.onDispose?.(cleanup);
   return cleanup;

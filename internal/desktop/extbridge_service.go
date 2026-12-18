@@ -13,12 +13,11 @@ import (
 	"enhancedkimi/internal/extbridge"
 )
 
-const extBridgePluginID = "kimicode-plus.browser-ext"
-
 // AttachExtBridge creates and attaches an extbridge.Manager backed by this
 // NativeService's KAP/offline model catalog and multi-protocol chat forwarder.
 func (s *NativeService) AttachExtBridge(stateDir string) *extbridge.Manager {
 	mgr := extbridge.NewManager(extbridge.Options{
+		Profile:  extbridge.KimiCodeProfile(),
 		StateDir: stateDir,
 		ListModels: func(ctx context.Context) []extbridge.GatewayModel {
 			return s.extBridgeModels(ctx)
@@ -85,6 +84,8 @@ func (s *NativeService) writeExtBridgeConfig(ctx context.Context, cfg extbridge.
 // PAC sync (never stealing from KimiWork +) only when the persisted config is
 // enabled, the browser-ext plugin is enabled, and core is not in Safe Mode.
 func (s *NativeService) ExtBridgeSyncOnStartup(ctx context.Context, pluginEnabled bool) {
+	s.extBridgeEditMu.Lock()
+	defer s.extBridgeEditMu.Unlock()
 	mgr := s.extBridgeManager()
 	if mgr == nil || !pluginEnabled || s.isSafe() {
 		return
@@ -105,29 +106,40 @@ func (s *NativeService) ExtBridgeSyncOnStartup(ctx context.Context, pluginEnable
 // ExtBridgeStopForPlugin stops the relay when kimicode-plus.browser-ext is
 // disabled or uninstalled. It restores OS PAC if live OS PAC belongs to
 // KimiCode+ (never touching sibling KimiWork +) and resets persisted enabled=false.
-func (s *NativeService) ExtBridgeStopForPlugin(ctx context.Context, deleteData bool) {
+func (s *NativeService) ExtBridgeStopForPlugin(ctx context.Context, deleteData bool) error {
+	return s.stopExtBridge(ctx, deleteData, false)
+}
+
+// A fault revokes consent without opening a background authorization dialog.
+func (s *NativeService) ExtBridgeFault(ctx context.Context) error {
+	return s.stopExtBridge(ctx, false, true)
+}
+
+func (s *NativeService) stopExtBridge(ctx context.Context, deleteData, silentOnly bool) error {
+	s.extBridgeEditMu.Lock()
+	defer s.extBridgeEditMu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	mgr := s.extBridgeManager()
-	if mgr != nil {
-		mgr.StopAndRestoreIfSelf(ctx, true)
+	var cleanupErr, writeErr error
+	if mgr := s.extBridgeManager(); mgr != nil {
+		cleanupErr = mgr.StopAndRestoreIfSelf(ctx, silentOnly)
 	}
-	if deleteData && s.db != nil {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM extbridge_settings WHERE id = 1`)
-	} else {
-		cfg := s.readExtBridgeConfig(ctx)
-		if cfg.Enabled {
-			cfg.Enabled = false
-			_ = s.writeExtBridgeConfig(ctx, cfg)
-		}
+	if deleteData && s.db != nil && cleanupErr == nil {
+		_, writeErr = s.db.ExecContext(ctx, "DELETE FROM extbridge_settings WHERE id = 1")
+	} else if cfg := s.readExtBridgeConfig(ctx); cfg.Enabled {
+		cfg.Enabled = false
+		writeErr = s.writeExtBridgeConfig(ctx, cfg)
 	}
 	s.publishExtBridgeEvent(ctx)
+	return errors.Join(cleanupErr, writeErr)
 }
 
 // ExtBridgePauseForSafeMode stops the live relay when Safe Mode turns on while
 // preserving persisted preferences for when Safe Mode is turned off.
 func (s *NativeService) ExtBridgePauseForSafeMode(ctx context.Context) {
+	s.extBridgeEditMu.Lock()
+	defer s.extBridgeEditMu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -157,6 +169,8 @@ func (s *NativeService) extBridgeListenPort() int {
 }
 
 func (s *NativeService) closeExtBridge() {
+	s.extBridgeEditMu.Lock()
+	defer s.extBridgeEditMu.Unlock()
 	s.extBridgeMu.Lock()
 	mgr := s.extBridge
 	tr := s.extBridgeDefaultTransport
@@ -223,11 +237,15 @@ func (s *NativeService) ExtBridgeState(ctx context.Context) map[string]any {
 		}
 	}
 
+	profile := extbridge.KimiCodeProfile()
+	if mgr := s.extBridgeManager(); mgr != nil {
+		profile = mgr.Profile()
+	}
 	return map[string]any{
-		"appId":                extbridge.AppID,
-		"appName":              extbridge.AppName,
-		"modelPrefix":          extbridge.ModelPrefix,
-		"pacPath":              extbridge.CanonicalPACPath,
+		"appId":                profile.AppID,
+		"appName":              profile.AppName,
+		"modelPrefix":          profile.ModelPrefix,
+		"pacPath":              profile.CanonicalPACPath,
 		"enabled":              cfg.Enabled,
 		"port":                 cfg.Port,
 		"targetModelId":        cfg.TargetModelID,
@@ -243,6 +261,10 @@ func (s *NativeService) ExtBridgeState(ctx context.Context) map[string]any {
 }
 
 func (s *NativeService) handleExtBridgeAction(ctx context.Context, action string, input map[string]any) (any, error) {
+	if action != "extbridge.status" && action != "extbridge.test" {
+		s.extBridgeEditMu.Lock()
+		defer s.extBridgeEditMu.Unlock()
+	}
 	if s.isSafe() && action != "extbridge.status" {
 		return nil, config.ErrSafeMode
 	}
@@ -255,12 +277,8 @@ func (s *NativeService) handleExtBridgeAction(ctx context.Context, action string
 	case "extbridge.status":
 		return s.ExtBridgeState(ctx), nil
 
-	case "extbridge.save":
-		return s.extBridgeSaveAction(ctx, mgr, input)
-
-	case "extbridge.takeover":
-		return s.extBridgeTakeoverAction(ctx, mgr, input)
-
+	case "extbridge.save", "extbridge.takeover":
+		return s.editExtBridge(ctx, mgr, input, action == "extbridge.takeover")
 	case "extbridge.cert.install":
 		cert, err := mgr.InstallCA(ctx)
 		s.publishExtBridgeEvent(ctx)
@@ -302,48 +320,34 @@ func (s *NativeService) handleExtBridgeAction(ctx context.Context, action string
 	}
 }
 
-func (s *NativeService) extBridgeSaveAction(ctx context.Context, mgr *extbridge.Manager, input map[string]any) (any, error) {
+func (s *NativeService) editExtBridge(ctx context.Context, mgr *extbridge.Manager, input map[string]any, takeover bool) (any, error) {
 	prev := s.readExtBridgeConfig(ctx)
-	next, err := mergeExtBridgeInput(prev, input, false, func() []extbridge.GatewayModel {
-		return s.extBridgeModels(ctx)
-	})
+	next, err := mergeExtBridgeInput(prev, input, takeover, func() []extbridge.GatewayModel { return s.extBridgeModels(ctx) })
 	if err != nil {
 		return nil, err
 	}
-	if err := mgr.Configure(next); err != nil {
+	mode := extbridge.SaveSettings
+	if takeover {
+		mode = extbridge.EnableOrDisable
+		if input["allowHandover"] == true {
+			mode = extbridge.SwitchOwner
+		}
+	}
+	res, err := mgr.CommitSettings(ctx, next, mode, func() (func() error, error) {
+		if err := s.writeExtBridgeConfig(ctx, next); err != nil {
+			return nil, err
+		}
+		return func() error { return s.writeExtBridgeConfig(context.WithoutCancel(ctx), prev) }, nil
+	})
+	s.publishExtBridgeEvent(ctx)
+	if err != nil {
 		return nil, errors.New(shortExtBridgeErr(err))
 	}
-	if err := s.writeExtBridgeConfig(ctx, next); err != nil {
-		_ = mgr.Configure(prev)
-		return nil, err
+	out := map[string]any{"ok": true, "state": s.ExtBridgeState(ctx)}
+	if takeover {
+		out["takeover"] = res
 	}
-	mgr.SyncSilentSystemProxy(ctx)
-	s.publishExtBridgeEvent(ctx)
-	return map[string]any{"ok": true, "state": s.ExtBridgeState(ctx)}, nil
-}
-
-func (s *NativeService) extBridgeTakeoverAction(ctx context.Context, mgr *extbridge.Manager, input map[string]any) (any, error) {
-	prev := s.readExtBridgeConfig(ctx)
-	next, err := mergeExtBridgeInput(prev, input, true, func() []extbridge.GatewayModel {
-		return s.extBridgeModels(ctx)
-	})
-	if err != nil {
-		return nil, err
-	}
-	res, takeoverErr := mgr.OneClickTakeover(ctx, next)
-	if takeoverErr != nil {
-		if !prev.Enabled {
-			_ = mgr.Configure(prev)
-		}
-		s.publishExtBridgeEvent(ctx)
-		return nil, errors.New(shortExtBridgeErr(takeoverErr))
-	}
-	if err := s.writeExtBridgeConfig(ctx, next); err != nil {
-		_ = mgr.Configure(prev)
-		return nil, err
-	}
-	s.publishExtBridgeEvent(ctx)
-	return map[string]any{"ok": true, "takeover": res, "state": s.ExtBridgeState(ctx)}, nil
+	return out, nil
 }
 
 func mergeExtBridgeInput(prev extbridge.Config, input map[string]any, defaultEnable bool, listModels func() []extbridge.GatewayModel) (extbridge.Config, error) {
@@ -406,7 +410,7 @@ func parseExtBridgePort(raw any) (int, bool) {
 		return 0, false
 	}
 	if port == 0 {
-		return extbridge.DefaultPort, true
+		return extbridge.KimiCodeProfile().DefaultPort, true
 	}
 	if port < 1024 || port > 65535 {
 		return 0, false

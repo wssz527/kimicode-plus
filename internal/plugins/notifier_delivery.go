@@ -475,17 +475,6 @@ func (m *Manager) notifierFinishAttempt(scope, channelID, dedupeKey, slot string
 	}
 }
 
-// notifierInFlightAnswer is the deduped-caller's answer once the first send
-// finished. ok=true only ever accompanies a confirmed first delivery.
-func (m *Manager) notifierInFlightAnswer(wait *notifierSendWait) (any, bool) {
-	switch wait.result {
-	case notifierDedupeAlreadySent:
-		return map[string]any{"ok": true, "deduped": true, "attempts": 0, "status": http.StatusOK, "summary": "该通知事件已投递，跳过重复发送"}, true
-	default:
-		return nil, false
-	}
-}
-
 const notifierDedupeWaitLimit = 30 * time.Second
 
 var notifierRetryBackoffs = []time.Duration{400 * time.Millisecond, 1200 * time.Millisecond}
@@ -1025,11 +1014,6 @@ var (
 func redactNotifierSecrets(text string) string {
 	text = notifierBotPathTokenRe.ReplaceAllString(text, "/bot"+mcpRedactedPlaceholder)
 	return notifierURLCredentialRe.ReplaceAllString(text, "https://"+mcpRedactedPlaceholder+"@")
-}
-
-func jsonString(value any) string {
-	text, _ := value.(string)
-	return strings.TrimSpace(text)
 }
 
 func jsonNumber(value any) (float64, bool) {

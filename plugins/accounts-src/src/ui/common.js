@@ -1,3 +1,5 @@
+import { createNode, observeTheme as bindTheme } from "../../../build/shared/dom.js";
+export { createNode, bindTheme };
 import stylesheet from "../styles/accounts.css";
 import {
   normalizeQuotaWindow,
@@ -11,28 +13,10 @@ import { isSafeAvatarUrl } from "../services/accounts.js";
 const PLUGIN_ID = "kimicode-plus.accounts";
 const STYLE_ATTR = "data-ekdp-acc-style";
 
-export function createNode(doc, tag, className, text) {
-  const node = doc.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
 export function keychainLabel(backend) {
   if (backend === "MACOS_KEYCHAIN") return "macOS 钥匙串托管";
   if (backend === "WINDOWS_DPAPI") return "Windows DPAPI 托管";
   return "系统凭据库托管";
-}
-
-export function bindTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
 }
 
 const accountStyles = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
@@ -443,4 +427,3 @@ export function buildPreflightBody(doc, ctx, preflight, opts) {
   body.append(actions);
   return body;
 }
-

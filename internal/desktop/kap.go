@@ -438,21 +438,23 @@ func (k *KAPClient) resolve() error {
 	return nil
 }
 
-func readKAPEndpoint(home string, expectedPID int) (string, string, error) {
+type kapInstance struct {
+	Port        int    `json:"port"`
+	Host        string `json:"host"`
+	PID         int    `json:"pid"`
+	HeartbeatAt int64  `json:"heartbeat_at"`
+	origin      string
+}
+
+func readKAPInstances(home string) ([]kapInstance, error) {
 	if home == "" || !filepath.IsAbs(home) {
-		return "", "", errors.New("必须指定独立的 KIMI_CODE_HOME 绝对路径")
+		return nil, errors.New("必须指定独立的 KIMI_CODE_HOME 绝对路径")
 	}
 	entries, err := os.ReadDir(filepath.Join(home, "server", "instances"))
 	if err != nil {
-		return "", "", errors.New("未找到官方服务实例，请确认隔离客户端已启动")
+		return nil, errors.New("未找到官方服务实例，请确认隔离客户端已启动")
 	}
-	type instance struct {
-		Port        int    `json:"port"`
-		Host        string `json:"host"`
-		PID         int    `json:"pid"`
-		HeartbeatAt int64  `json:"heartbeat_at"`
-	}
-	instances := []instance{}
+	instances := []kapInstance{}
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
@@ -461,8 +463,34 @@ func readKAPEndpoint(home string, expectedPID int) (string, string, error) {
 		if err != nil || len(data) > 65536 {
 			continue
 		}
-		var item instance
-		if json.Unmarshal(data, &item) == nil && item.Port > 0 && item.Port <= 65535 && (expectedPID == 0 || item.PID == expectedPID) {
+		var item kapInstance
+		if json.Unmarshal(data, &item) == nil && item.Port > 0 && item.Port <= 65535 {
+			instances = append(instances, item)
+		}
+	}
+	return instances, nil
+}
+
+func readKAPToken(home string) (string, error) {
+	secret, err := os.ReadFile(filepath.Join(home, "server.token"))
+	if err != nil {
+		return "", errors.New("官方服务访问凭据不可用，请重新打开隔离客户端")
+	}
+	token := strings.TrimSpace(string(secret))
+	if token == "" || len(token) > 4096 {
+		return "", errors.New("官方服务访问凭据格式无效")
+	}
+	return token, nil
+}
+
+func readKAPEndpoint(home string, expectedPID int) (string, string, error) {
+	all, err := readKAPInstances(home)
+	if err != nil {
+		return "", "", err
+	}
+	instances := make([]kapInstance, 0, len(all))
+	for _, item := range all {
+		if expectedPID == 0 || item.PID == expectedPID {
 			instances = append(instances, item)
 		}
 	}
@@ -478,13 +506,9 @@ func readKAPEndpoint(home string, expectedPID int) (string, string, error) {
 	if ip == nil || !ip.IsLoopback() {
 		return "", "", errors.New("官方服务地址不是本机回环")
 	}
-	secret, err := os.ReadFile(filepath.Join(home, "server.token"))
+	token, err := readKAPToken(home)
 	if err != nil {
-		return "", "", errors.New("官方服务访问凭据不可用，请重新打开隔离客户端")
-	}
-	token := strings.TrimSpace(string(secret))
-	if token == "" || len(token) > 4096 {
-		return "", "", errors.New("官方服务访问凭据格式无效")
+		return "", "", err
 	}
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(instances[0].Port)), token, nil
 }
@@ -551,30 +575,12 @@ func readKAPEndpointForOrigin(home, expectedOrigin string) (string, string, erro
 	if err != nil {
 		return "", "", err
 	}
-	entries, err := os.ReadDir(filepath.Join(home, "server", "instances"))
+	all, err := readKAPInstances(home)
 	if err != nil {
-		return "", "", errors.New("未找到官方服务实例，请确认隔离客户端已启动")
+		return "", "", err
 	}
-	type instance struct {
-		Port        int    `json:"port"`
-		Host        string `json:"host"`
-		PID         int    `json:"pid"`
-		HeartbeatAt int64  `json:"heartbeat_at"`
-		origin      string
-	}
-	matched := []instance{}
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(home, "server", "instances", entry.Name()))
-		if err != nil || len(data) > 65536 {
-			continue
-		}
-		var item instance
-		if json.Unmarshal(data, &item) != nil || item.Port <= 0 || item.Port > 65535 {
-			continue
-		}
+	matched := []kapInstance{}
+	for _, item := range all {
 		host := strings.TrimSpace(item.Host)
 		if host == "" {
 			host = "127.0.0.1"
@@ -590,13 +596,9 @@ func readKAPEndpointForOrigin(home, expectedOrigin string) (string, string, erro
 		return "", "", kapOriginMismatchError()
 	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].HeartbeatAt > matched[j].HeartbeatAt })
-	secret, err := os.ReadFile(filepath.Join(home, "server.token"))
+	token, err := readKAPToken(home)
 	if err != nil {
-		return "", "", errors.New("官方服务访问凭据不可用，请重新打开隔离客户端")
-	}
-	token := strings.TrimSpace(string(secret))
-	if token == "" || len(token) > 4096 {
-		return "", "", errors.New("官方服务访问凭据格式无效")
+		return "", "", err
 	}
 	return matched[0].origin, token, nil
 }

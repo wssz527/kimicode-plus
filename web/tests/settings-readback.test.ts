@@ -31,7 +31,7 @@ const { normalizePoolResponse } = loadFunctions("../plugins/agent-config-src/src
     readbackMatched: boolean;
   };
 };
-const { resolveEffectiveDefaultModel } = loadFunctions("../plugins/agent-config-src/src/model/models.js", ["resolveEffectiveDefaultModel"], {}) as {
+const { resolveEffectiveDefaultModel } = await import(new URL("../../../../plugins/agent-config-src/src/model/models.js", import.meta.url).href) as {
   resolveEffectiveDefaultModel(entries: Array<{ key: string }>, preferred?: string): string;
 };
 

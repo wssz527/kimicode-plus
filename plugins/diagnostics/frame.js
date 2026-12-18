@@ -3,6 +3,145 @@
 // plugins/diagnostics-src/src/styles/diagnostics.css
 var diagnostics_default = ".diag-app { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--ekdp-bg); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.45; overflow: hidden; position: relative; }\n.diag-num { font-variant-numeric: tabular-nums; }\n.diag-mono { font-family: var(--ekdp-font-mono); }\n.diag-header { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 0; background: var(--ekdp-bg); border-bottom: 1px solid var(--ekdp-line); }\n.diag-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }\n.diag-title-group { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.diag-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n.diag-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.diag-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }\n.diag-session-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }\n.diag-select { flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 8px; }\n.diag-select:focus-visible, .diag-input:focus-visible, .diag-btn:focus-visible, .diag-tab:focus-visible, .diag-chip:focus-visible, .diag-toggle-row:focus-visible, .diag-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.diag-cwd-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted); min-width: 0; }\n.diag-cwd-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ekdp-font-mono); }\nnav.diag-tabs { display: flex; flex-wrap: nowrap; align-items: stretch; gap: 2px; margin-top: 2px; overflow-x: auto; scrollbar-width: none; }\n.diag-tabs::-webkit-scrollbar { display: none; }\n.diag-tab { flex: 0 0 auto; position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: color 0.12s ease, border-color 0.12s ease; }\n.diag-tab:hover { color: var(--ekdp-text); }\n.diag-tab.is-active { color: var(--ekdp-text); border-bottom-color: var(--ekdp-accent); font-weight: 600; }\n.diag-tab-count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 17px; padding: 0 5px; border-radius: 999px; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; background: var(--ekdp-hover); color: var(--ekdp-text-secondary); }\n.diag-tab-count.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); }\n.diag-tab-count.is-success { background: color-mix(in srgb, var(--ekdp-success) 16%, transparent); color: var(--ekdp-success); }\n.diag-tab-count.is-warning { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }\n.diag-btn--icon { width: 28px; padding: 0; }\n.diag-btn--primary { border-color: transparent; }\n.diag-btn--ghost { border-color: transparent; }\n.diag-link-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 0; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500; cursor: pointer; }\n.diag-link-btn:hover { background: color-mix(in srgb, var(--ekdp-accent) 10%, transparent); }\n.diag-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 12px 56px; display: flex; flex-direction: column; gap: 12px; }\n.diag-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 6px; }\n.diag-stat { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); }\n.diag-stat-label { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted); }\n.diag-stat-value { font-size: 16px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--ekdp-text); }\n.diag-stat-value.is-success { color: var(--ekdp-success); }\n.diag-stat-value.is-warning { color: var(--ekdp-warning); }\n.diag-stat-value.is-danger { color: var(--ekdp-danger); }\n.diag-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.diag-section-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); display: flex; align-items: center; gap: 6px; }\n.diag-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }\n.diag-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid var(--ekdp-line); border-radius: 999px; background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }\n.diag-chip:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.diag-chip.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); font-weight: 500; }\n.diag-card-list { display: flex; flex-direction: column; gap: 8px; }\n.diag-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }\n.diag-card.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, var(--ekdp-line)); }\n.diag-card.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 40%, var(--ekdp-line)); }\n.diag-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }\n.diag-card-title-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }\n.diag-card-title-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n.diag-server-name { font-family: var(--ekdp-font-mono); font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-all; }\n.diag-badge { gap: 4px; font-variant-numeric: tabular-nums; }\n.diag-badge--neutral { background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }\n.diag-badge--accent { background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent); }\n.diag-badge--success { background: color-mix(in srgb, var(--ekdp-success) 15%, transparent); color: var(--ekdp-success); }\n.diag-badge--warning { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }\n.diag-badge--danger { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }\n.diag-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; flex-shrink: 0; }\n.diag-meta-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; }\n.diag-endpoint { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }\n.diag-probe-box { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); font-size: 12px; }\n.diag-probe-box.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 32%, var(--ekdp-line)); }\n.diag-probe-box.is-fail { border-color: color-mix(in srgb, var(--ekdp-danger) 35%, var(--ekdp-line)); }\n.diag-probe-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.diag-code-block { margin: 0; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); font-family: var(--ekdp-font-mono); font-size: 11.5px; line-height: 1.45; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow-y: auto; }\n.diag-code-block.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 32%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 7%, var(--ekdp-bg-secondary)); }\n.diag-advice { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-bg-secondary)); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 20%, var(--ekdp-line)); font-size: 12px; color: var(--ekdp-text-secondary); }\n.diag-advice-text { min-width: 0; flex: 1 1 auto; }\n.diag-advice-label { font-weight: 600; color: var(--ekdp-text); margin-right: 4px; }\n.diag-collapsible { border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); background: var(--ekdp-surface); overflow: hidden; }\n.diag-toggle-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border: 0; background: transparent; color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: left; }\n.diag-toggle-row:hover { background: var(--ekdp-hover); }\n.diag-collapsible-body { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--ekdp-line); }\n.diag-search-wrap { position: relative; display: flex; align-items: center; margin-top: 10px; }\n.diag-search-icon { position: absolute; left: 9px; color: var(--ekdp-text-muted); pointer-events: none; display: inline-flex; }\n.diag-input { width: 100%; height: 30px; padding: 0 10px 0 30px; }\n.diag-input::placeholder { color: var(--ekdp-text-muted); }\n.diag-tool-group { display: flex; flex-direction: column; gap: 5px; }\n.diag-tool-group-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 600; color: var(--ekdp-text-secondary); padding: 2px 0; }\n.diag-tool-list { display: flex; flex-direction: column; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-sm); overflow: hidden; }\n.diag-tool-row { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; background: var(--ekdp-bg); border-top: 1px solid var(--ekdp-line); }\n.diag-tool-row:first-child { border-top: 0; }\n.diag-tool-name-line { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.diag-tool-name { font-family: var(--ekdp-font-mono); font-size: 12px; font-weight: 500; color: var(--ekdp-text); word-break: break-all; }\n.diag-tool-desc { font-size: 11.5px; color: var(--ekdp-text-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }\n.diag-retry-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 6px 9px; border: 1px dashed var(--ekdp-border); border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; cursor: pointer; }\n.diag-retry-toggle:hover { background: var(--ekdp-hover); }\n.diag-retry-list { display: flex; flex-direction: column; gap: 8px; padding-left: 10px; border-left: 2px solid var(--ekdp-line); margin-left: 4px; }\n.diag-retry-item { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); }\n.diag-diff-list { display: flex; flex-direction: column; gap: 3px; font-family: var(--ekdp-font-mono); font-size: 11px; }\n.diag-diff-line { padding: 2px 6px; border-radius: var(--ekdp-radius-sm); word-break: break-word; }\n.diag-diff-line.is-add { background: color-mix(in srgb, var(--ekdp-success) 13%, transparent); color: var(--ekdp-success); }\n.diag-diff-line.is-del { background: color-mix(in srgb, var(--ekdp-danger) 13%, transparent); color: var(--ekdp-danger); }\n.diag-diff-line.is-mod { background: color-mix(in srgb, var(--ekdp-warning) 14%, transparent); color: var(--ekdp-warning); }\n.diag-state-box { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; padding: 26px 16px; border: 1px dashed var(--ekdp-line); border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); }\n.diag-state-icon { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 999px; background: var(--ekdp-surface); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }\n.diag-state-icon.is-success { color: var(--ekdp-success); border-color: color-mix(in srgb, var(--ekdp-success) 35%, var(--ekdp-line)); }\n.diag-state-icon.is-warning { color: var(--ekdp-warning); border-color: color-mix(in srgb, var(--ekdp-warning) 35%, var(--ekdp-line)); }\n.diag-state-icon.is-danger { color: var(--ekdp-danger); border-color: color-mix(in srgb, var(--ekdp-danger) 35%, var(--ekdp-line)); }\n.diag-state-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }\n.diag-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-secondary); max-width: 360px; }\n.diag-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 12px; }\n.diag-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 9%, var(--ekdp-bg-secondary)); color: var(--ekdp-danger); }\n.diag-banner.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 40%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 9%, var(--ekdp-bg-secondary)); color: var(--ekdp-warning); }\n.diag-fallback-box { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--ekdp-border); border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); }\n.diag-fallback-textarea { width: 100%; min-height: 110px; padding: 8px; resize: vertical; }\n.diag-spinner { width: 14px; height: 14px; border-radius: 999px; border: 2px solid var(--ekdp-line); border-top-color: var(--ekdp-accent); animation: diag-spin 0.75s linear infinite; flex-shrink: 0; }\n@keyframes diag-spin {\n  to { transform: rotate(360deg); }\n}\n.diag-toast { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); color: var(--ekdp-text); font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; z-index: 20; pointer-events: none; box-shadow: var(--ekdp-shadow-md); }\n.diag-toast button { pointer-events: auto; }\n.diag-toast.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 45%, var(--ekdp-border)); color: var(--ekdp-danger); }\n.diag-toast.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 45%, var(--ekdp-border)); }\n@media (prefers-reduced-motion: reduce) {\n  .diag-spinner { animation: none; border-top-color: var(--ekdp-accent); border-right-color: var(--ekdp-accent); }\n  .diag-btn, .diag-tab, .diag-chip { transition: none; }\n}\n\n.diag-view { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.diag-probe-box progress { width: 100%; height: 8px; accent-color: var(--ekdp-accent); }\n";
 
+// plugins/build/shared/dom.js
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+function drawIcon(doc, paths, size, stroke = "1.9") {
+  const create = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", tag) : doc.createElement(tag);
+  const svg = create("svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", stroke);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = create("path");
+    path.setAttribute("d", d);
+    if (typeof svg.append === "function") svg.append(path);
+    else svg.appendChild(path);
+  }
+  return svg;
+}
+
+// plugins/build/shared/frame-dom.js
+function createFrameDom(surfaceClasses3) {
+  const propsByNode = /* @__PURE__ */ new WeakMap();
+  const listenersByNode = /* @__PURE__ */ new WeakMap();
+  const iconKeys2 = /* @__PURE__ */ new WeakMap();
+  const properties = /* @__PURE__ */ new Set(["disabled", "value", "readOnly", "checked", "selected"]);
+  function applyProps(node, props, previous = {}) {
+    for (const key of /* @__PURE__ */ new Set([...Object.keys(previous), ...Object.keys(props)])) {
+      const value = props[key];
+      if (key.startsWith("on")) {
+        let listeners = listenersByNode.get(node);
+        if (!listeners) listenersByNode.set(node, listeners = /* @__PURE__ */ new Map());
+        const existing = listeners.get(key);
+        if (existing) existing.handler = value;
+        else if (typeof value === "function") {
+          const listener = { handler: value };
+          listeners.set(key, listener);
+          node.addEventListener(key.slice(2).toLowerCase(), (event) => listener.handler?.(event));
+        }
+        continue;
+      }
+      if (key === "text") continue;
+      if (key === "className") {
+        if (value !== previous[key]) node.className = surfaceClasses3(value || "");
+      } else if (properties.has(key)) {
+        const next = key === "value" ? String(value ?? "") : Boolean(value);
+        if (node[key] !== next || key === "value" && String(node.tagName || "").toUpperCase() === "SELECT") node[key] = next;
+      } else if (value !== previous[key]) {
+        if (value == null || value === false) node.removeAttribute(key);
+        else node.setAttribute(key, value === true ? "" : String(value));
+      }
+    }
+    propsByNode.set(node, props);
+  }
+  function el2(doc, tag, props = {}, children = []) {
+    const node = doc.createElement(tag);
+    for (const child of Array.isArray(children) ? children : [children]) {
+      if (child == null || child === false) continue;
+      if (typeof child === "string" || typeof child === "number") {
+        const text = String(child);
+        node.append(typeof doc.createTextNode === "function" ? doc.createTextNode(text) : el2(doc, "span", { text }));
+      } else {
+        node.append(child);
+      }
+    }
+    applyProps(node, props ?? {});
+    if (props?.text != null) node.textContent = String(props.text);
+    return node;
+  }
+  function nodeKey(node) {
+    return node?.getAttribute?.("data-render-key");
+  }
+  function sameKind(current, next) {
+    if (current?.nodeType !== next.nodeType || current?.tagName !== next.tagName) return false;
+    const icon = iconKeys2.get(next);
+    if (icon) return icon === iconKeys2.get(current);
+    const key = nodeKey(next);
+    if (key != null || nodeKey(current) != null) return key === nodeKey(current);
+    const firstClass = (node) => propsByNode.get(node)?.className?.split(" ", 1)[0];
+    return firstClass(current) === firstClass(next);
+  }
+  function patchNode2(current, next) {
+    if (current === next) return;
+    if (current.nodeType === 3) {
+      if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
+      return;
+    }
+    const props = propsByNode.get(next);
+    if (!props) return;
+    const previous = propsByNode.get(current);
+    if (props.text != null) {
+      if (String(props.text) !== current.textContent) current.textContent = String(props.text);
+    } else {
+      if (previous?.text != null) current.textContent = "";
+      patchChildren2(current, Array.from(next.childNodes));
+    }
+    applyProps(current, props, previous);
+  }
+  function patchChildren2(host, desired) {
+    const current = Array.from(host.childNodes);
+    const keyed = new Map(current.filter((node) => nodeKey(node) != null).map((node) => [nodeKey(node), node]));
+    const retained = /* @__PURE__ */ new Set();
+    const nodes = [];
+    for (const next of desired) {
+      if (!next) continue;
+      const key = nodeKey(next);
+      const match = key != null ? keyed.get(key) : current.find((node) => !retained.has(node) && sameKind(node, next));
+      if (match && sameKind(match, next)) {
+        retained.add(match);
+        patchNode2(match, next);
+        nodes.push(match);
+      } else {
+        nodes.push(next);
+      }
+    }
+    for (const old of current) if (!retained.has(old)) old.remove();
+    for (const [index, node] of nodes.entries()) {
+      const reference = host.childNodes[index];
+      if (node === reference) continue;
+      if (reference) host.insertBefore(node, reference);
+      else host.append(node);
+    }
+  }
+  return { el: el2, patchNode: patchNode2, patchChildren: patchChildren2, iconKeys: iconKeys2 };
+}
+
 // plugins/diagnostics-src/src/ui/dom.js
 var ICONS = Object.freeze({
   stethoscope: [
@@ -101,140 +240,42 @@ var SHARED_CLASSES = {
   "diag-badge": "ekdp-kit-badge",
   "diag-fallback-textarea": "ekdp-p-textarea"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
-var propsByNode = /* @__PURE__ */ new WeakMap();
-var listenersByNode = /* @__PURE__ */ new WeakMap();
-var iconKeys = /* @__PURE__ */ new WeakMap();
-var properties = /* @__PURE__ */ new Set(["disabled", "value", "readOnly", "checked", "selected"]);
-function applyProps(node, props, previous = {}) {
-  for (const key of /* @__PURE__ */ new Set([...Object.keys(previous), ...Object.keys(props)])) {
-    const value = props[key];
-    if (key.startsWith("on")) {
-      let listeners = listenersByNode.get(node);
-      if (!listeners) listenersByNode.set(node, listeners = /* @__PURE__ */ new Map());
-      const existing = listeners.get(key);
-      if (existing) existing.handler = value;
-      else if (typeof value === "function") {
-        const listener = { handler: value };
-        listeners.set(key, listener);
-        node.addEventListener(key.slice(2).toLowerCase(), (event) => listener.handler?.(event));
-      }
-      continue;
-    }
-    if (key === "text") continue;
-    if (key === "className") {
-      if (value !== previous[key]) node.className = surfaceClasses(value || "");
-    } else if (properties.has(key)) {
-      const next = key === "value" ? String(value ?? "") : Boolean(value);
-      if (node[key] !== next || key === "value" && String(node.tagName || "").toUpperCase() === "SELECT") node[key] = next;
-    } else if (value !== previous[key]) {
-      if (value == null || value === false) node.removeAttribute(key);
-      else node.setAttribute(key, value === true ? "" : String(value));
-    }
-  }
-  propsByNode.set(node, props);
-}
-function el(doc, tag, props = {}, children = []) {
-  const node = doc.createElement(tag);
-  for (const child of Array.isArray(children) ? children : [children]) {
-    if (child == null || child === false) continue;
-    if (typeof child === "string" || typeof child === "number") {
-      const text = String(child);
-      node.append(typeof doc.createTextNode === "function" ? doc.createTextNode(text) : el(doc, "span", { text }));
-    } else {
-      node.append(child);
-    }
-  }
-  applyProps(node, props ?? {});
-  if (props?.text != null) node.textContent = String(props.text);
-  return node;
-}
-function nodeKey(node) {
-  return node?.getAttribute?.("data-render-key");
-}
-function sameKind(current, next) {
-  if (current?.nodeType !== next.nodeType || current?.tagName !== next.tagName) return false;
-  const icon = iconKeys.get(next);
-  if (icon) return icon === iconKeys.get(current);
-  const key = nodeKey(next);
-  if (key != null || nodeKey(current) != null) return key === nodeKey(current);
-  const firstClass = (node) => propsByNode.get(node)?.className?.split(" ", 1)[0];
-  return firstClass(current) === firstClass(next);
-}
-function patchNode(current, next) {
-  if (current === next) return;
-  if (current.nodeType === 3) {
-    if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
-    return;
-  }
-  const props = propsByNode.get(next);
-  if (!props) return;
-  const previous = propsByNode.get(current);
-  if (props.text != null) {
-    if (String(props.text) !== current.textContent) current.textContent = String(props.text);
-  } else {
-    if (previous?.text != null) current.textContent = "";
-    patchChildren(current, Array.from(next.childNodes));
-  }
-  applyProps(current, props, previous);
-}
-function patchChildren(host, desired) {
-  const current = Array.from(host.childNodes);
-  const keyed = new Map(current.filter((node) => nodeKey(node) != null).map((node) => [nodeKey(node), node]));
-  const retained = /* @__PURE__ */ new Set();
-  const nodes = [];
-  for (const next of desired) {
-    if (!next) continue;
-    const key = nodeKey(next);
-    const match = key != null ? keyed.get(key) : current.find((node) => !retained.has(node) && sameKind(node, next));
-    if (match && sameKind(match, next)) {
-      retained.add(match);
-      patchNode(match, next);
-      nodes.push(match);
-    } else {
-      nodes.push(next);
-    }
-  }
-  for (const old of current) if (!retained.has(old)) old.remove();
-  for (const [index, node] of nodes.entries()) {
-    const reference = host.childNodes[index];
-    if (node === reference) continue;
-    if (reference) host.insertBefore(node, reference);
-    else host.append(node);
-  }
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
+var { el, patchNode, patchChildren, iconKeys } = createFrameDom(surfaceClasses2);
 function createIcon(doc, name, size = 14) {
-  const ns = "http://www.w3.org/2000/svg";
-  const makeSvg = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS(ns, tag) : doc.createElement(tag);
-  const svg = makeSvg("svg");
+  const svg = drawIcon(doc, ICONS[name] || [], size);
   iconKeys.set(svg, `${name}:${size}`);
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const paths = ICONS[name] || [];
-  for (const d of paths) {
-    const path = makeSvg("path");
-    path.setAttribute("d", d);
-    appendNode(svg, path);
-  }
   return svg;
 }
+
+// plugins/build/shared/metrics.js
+function parseTimestampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value < 1e12 ? value * 1e3 : value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return 0;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1e3 : n;
+    }
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  return 0;
+}
+var FAILED_TOOL_STATUSES = /* @__PURE__ */ new Set([
+  "failed",
+  "error",
+  "errored",
+  "timeout",
+  "timed_out",
+  "denied",
+  "rejected",
+  "crashed",
+  "exception"
+]);
 
 // plugins/diagnostics-src/src/model/normalize.js
 function isMcpServerDisabled(raw) {
@@ -321,22 +362,6 @@ function prettyValue(value, maxLen = 4e3) {
 …（已截断，共 ${text.length} 字符）`;
   }
   return text;
-}
-function parseTimestampMs(value) {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return value < 1e12 ? value * 1e3 : value;
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) return 0;
-    if (/^\d+(\.\d+)?$/.test(trimmed)) {
-      const n = Number(trimmed);
-      if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1e3 : n;
-    }
-    const ms = Date.parse(trimmed);
-    return Number.isFinite(ms) && ms > 0 ? ms : 0;
-  }
-  return 0;
 }
 function formatClock(ts) {
   const ms = parseTimestampMs(ts);
@@ -917,17 +942,6 @@ function createMcpView({ appEl, doc, state, render, refreshDiagnostics, probeSin
 }
 
 // plugins/diagnostics-src/src/model/errors.js
-var FAILED_TOOL_STATUSES = /* @__PURE__ */ new Set([
-  "failed",
-  "error",
-  "errored",
-  "timeout",
-  "timed_out",
-  "denied",
-  "rejected",
-  "crashed",
-  "exception"
-]);
 var CANCELLED_STATUSES = /* @__PURE__ */ new Set([
   "cancelled",
   "canceled",

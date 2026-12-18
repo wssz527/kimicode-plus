@@ -554,7 +554,7 @@ test("pet v2 P2-05 trimFrames clips trailing frames and release package has no r
   assert.equal(readdirSync(srcArtworkDir).filter(f => f.endsWith(".svg")).length, 7, "all 7 SVGs should be archived under plugins/pet-src/artwork");
 
   const manifest = JSON.parse(readFileSync(new URL("plugin.json", petDir), "utf8"));
-  assert.equal(manifest.version, "1.0.6");
+  assert.equal(manifest.version, "1.0.7");
   assert.equal(manifest.minCoreVersion, "0.2.15");
   assert.deepEqual(manifest.capabilities, [
     "ui:floating",

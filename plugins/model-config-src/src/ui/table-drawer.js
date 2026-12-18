@@ -1,17 +1,30 @@
 import { normalizeModelItem, summarizeModelCapabilities, hasCustomModelConfig } from "../model/models.js";
 import { describeChanges, describeReadback } from "../model/draft.js";
 import { parseTokenSize } from "../model/token-size.js";
-import { findHostTable, inspectHostRow, inspectHostTable, providerIdentity, resolveRowModelRecord, resolveTableProviderId,
-  rowAlias, setNativeInputValue, TABLE_MOUNT_ATTR, TABLE_MOUNT_SELECTOR } from "../services/host-table.js";
-import { buildCatalogBackfillEdit, loadCatalogSuggestions } from "../services/suggestions.js";
+import {
+  findAddModelButton, findHostTable, inspectHostRow, inspectHostTable, providerIdentity,
+  readFormConnectionInfo, resolveRowModelRecord, resolveTableProviderId,
+  rowAlias, setNativeInputValue, TABLE_MOUNT_ATTR, TABLE_MOUNT_SELECTOR,
+} from "../services/host-table.js";
+import {
+  deletePendingModel, getPendingModel, pendingScopeFor, renamePendingModel, setPendingModel,
+} from "../services/pending-drafts.js";
+import {
+  buildCatalogBackfillEdit, discoverUpstreamModels, formatCatalogFreshness,
+  formatSuggestionSummary, loadCatalogSuggestions, loadModelPreviewCandidates,
+  refreshPublicCatalog, suggestionToPendingEdit,
+} from "../services/suggestions.js";
 import { connectSync } from "../state/sync.js";
 import { acquireStyles, observeTheme } from "../styles/styles.js";
-import { CHEVRON_DOWN_PATHS, SLIDERS_ICON_PATHS, createNode, createSvgIcon, errorMessage,
-  insertAfterNode, insertBeforeNode, prependChild, setTextIfChanged } from "./dom.js";
+import {
+  CHEVRON_DOWN_PATHS, SLIDERS_ICON_PATHS, createNode, createSvgIcon, errorMessage,
+  insertAfterNode, insertBeforeNode, prependChild, setTextIfChanged,
+} from "./dom.js";
 import { button, createEditorForm } from "./editor-form.js";
 import { mountOverview } from "./overview.js";
 
 const FALLBACK_DELAY_MS = 1500;
+const INLINE_SUGGEST_DEBOUNCE_MS = 350;
 const UNKNOWN_TABLE = "无法确认官方模型表的列或模型 ID，已停用行内编辑。请打开模型能力总览。";
 const activeDrawerIds = new WeakMap();
 let nextDrawer = 0;
@@ -79,6 +92,12 @@ function indexRow(index, id, row, remove = false) {
   }
 }
 
+function createSourceBadge(doc, matchLevel, sourceLabel) {
+  const badge = createNode(doc, "span", "ekdp-mc-source-badge", sourceLabel || "目录匹配");
+  if (matchLevel) badge.dataset.level = matchLevel;
+  return badge;
+}
+
 export function mountProviderFormEntry(ctx, container, store, onOpen) {
   const doc = container.ownerDocument ?? document;
   const win = doc.defaultView ?? globalThis.window;
@@ -101,7 +120,10 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   const theme = ctx.ui?.onThemeChange?.(value => {
     scheme = value?.scheme === "dark" ? "dark" : "light";
     if (table) {
-      for (const node of [table.toolbar, table.preview, table.headCol, ...[...table.rows.values()].map(row => row.tail)]) paint(node);
+      for (const node of [
+        table.toolbar, table.preview, table.discoverDrawer, table.headCol,
+        ...[...table.rows.values()].flatMap(row => [row.tail, row.suggestBar]),
+      ]) paint(node);
     }
     paint(opened?.node);
   });
@@ -153,14 +175,24 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     return !disposed && table === ts && ts.table.isConnected && ts.form.isConnected && ts.form.contains(ts.table);
   }
 
+  function isNewForm(ts) {
+    return ts.statusCode === "new-form";
+  }
+
+  function canUseSmartTools(ts) {
+    return !ts.managed && (!ts.readonly || isNewForm(ts));
+  }
+
   function resolution(ts, ids = ts.byId.keys(), identity = providerIdentity(ts.form)) {
     return resolveTableProviderId(ts.form, [], ids, { index: store.snapshot, hostSupportsSlashKey: slashKeys, identity });
   }
 
   function recordFor(ts, row) {
-    return resolveRowModelRecord({ providerId: ts.providerId, rowModelId: row.id, rowContextText: row.fields.context.value,
+    return resolveRowModelRecord({
+      providerId: ts.providerId, rowModelId: row.id, rowContextText: row.fields.context.value,
       hostSupportsSlashKey: slashKeys, sessionSavedModels: store.receipts, knownOutputs: store.knownOutputs,
-      rowIds: ts.byId, aliases: ts.aliases, index: store.snapshot });
+      rowIds: ts.byId, aliases: ts.aliases, index: store.snapshot,
+    });
   }
 
   function liveTargets(ts, providerId, ids, writable = true) {
@@ -222,7 +254,13 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     const providerId = ts.providerId;
     const latest = liveTargets(ts, providerId, ids, !ts.managed);
     if (!latest) {
-      if (row) openInfo(ts, row, row.record?.reason || "请先保存模型并确认模型 ID。也可在模型能力总览中编辑已保存的模型。");
+      if (row) {
+        const pending = getPendingModel(pendingScopeFor(ts.providerId), row.id);
+        const hint = pending
+          ? "已为该未保存模型准备好推荐能力，点击官方表单「保存」即可写入生效。"
+          : (row.record?.reason || "请先保存模型并确认模型 ID。也可在模型能力总览中编辑已保存的模型。");
+        openInfo(ts, row, hint);
+      }
       return;
     }
     const first = latest.get(ids[0]);
@@ -247,7 +285,8 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     drawer.providerId = providerId;
     drawer.ids = ids;
     drawer.keys = ids.map(id => `${providerId}/${id}`);
-    drawer.editor = createEditorForm({ doc, core: ctx.core, store, model, keys: drawer.keys, batch,
+    drawer.editor = createEditorForm({
+      doc, core: ctx.core, store, model, keys: drawer.keys, batch,
       valid: () => opened === drawer && stillMounted(ts) && (!row || (row.node.isConnected && ts.rows.get(row.node) === row
         && String(row.fields.id.value ?? "").trim() === ids[0])) && Boolean(liveTargets(ts, providerId, ids, !ts.managed)),
       onClose: close,
@@ -275,26 +314,41 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     ts.status.dataset.tone = tone;
   }
 
+  function updateCatalogAge(ts, status) {
+    if (!ts?.catalogAge || !status) return;
+    setTextIfChanged(ts.catalogAge, formatCatalogFreshness(status));
+    ts.catalogAge.hidden = false;
+  }
+
   function paintSelection(ts) {
     for (const row of ts.rows.values()) paintCheckbox(ts, row);
     paintToolbar(ts);
   }
 
+  function nonEmptyRows(ts) {
+    return [...ts.rows.values()].filter(row => Boolean(row.id));
+  }
+
   function paintToolbar(ts) {
-    if (ts.selecting) ts.table.setAttribute("data-ekdp-mc-selecting", "1");
+    const newFormMode = isNewForm(ts);
+    if (ts.selecting && !newFormMode) ts.table.setAttribute("data-ekdp-mc-selecting", "1");
     else ts.table.removeAttribute("data-ekdp-mc-selecting");
-    ts.headSel.hidden = !ts.selecting;
-    ts.selectAll.hidden = ts.batchEdit.hidden = !ts.selecting;
+    ts.headSel.hidden = !ts.selecting || newFormMode;
+    ts.batchToggle.hidden = newFormMode;
+    ts.selectAll.hidden = ts.batchEdit.hidden = !ts.selecting || newFormMode;
     const selected = ts.selected.size;
-    const affected = ts.selecting ? ts.selected : ts.eligible;
+    const affected = newFormMode ? nonEmptyRows(ts) : (ts.selecting ? [...ts.selected] : [...ts.eligible]);
     const busy = ts.selecting ? ts.busySelected : ts.busyEligible;
-    ts.backfill.disabled = ts.previewCatalog.disabled = Boolean(ts.catalog) || !affected.size || Boolean(busy.size);
-    ts.applyCatalog.disabled = Boolean(ts.catalog) || Boolean(busy.size);
-    ts.batchEdit.disabled = !selected || Boolean(ts.catalog) || Boolean(ts.busySelected.size);
-    ts.selectAll.disabled = !ts.eligible.size || Boolean(ts.catalog);
-    ts.batchToggle.disabled = Boolean(ts.catalog);
+    const catalogBusy = Boolean(ts.catalog || ts.discovering || ts.refreshingCatalog);
+    ts.discoverBtn.disabled = catalogBusy || !canUseSmartTools(ts);
+    ts.refreshCatalogBtn.disabled = catalogBusy || !canUseSmartTools(ts);
+    ts.backfill.disabled = ts.previewCatalog.disabled = catalogBusy || !affected.length || Boolean(busy.size);
+    ts.applyCatalog.disabled = catalogBusy || Boolean(busy.size);
+    ts.batchEdit.disabled = !selected || catalogBusy || Boolean(ts.busySelected.size);
+    ts.selectAll.disabled = !ts.eligible.size || catalogBusy;
+    ts.batchToggle.disabled = catalogBusy;
     setTextIfChanged(ts.batchToggle, ts.selecting ? "退出批量配置" : "批量配置");
-    setTextIfChanged(ts.selectionCount, ts.selecting ? `已选 ${selected} 个模型` : "");
+    setTextIfChanged(ts.selectionCount, ts.selecting && !newFormMode ? `已选 ${selected} 个模型` : "");
   }
 
   function paintCheckbox(ts, row) {
@@ -303,7 +357,7 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     else ts.busyEligible.delete(row);
     if (busy && ts.selected.has(row)) ts.busySelected.add(row);
     else ts.busySelected.delete(row);
-    row.selection.hidden = !ts.selecting;
+    row.selection.hidden = !ts.selecting || isNewForm(ts);
     row.select.disabled = !ts.eligible.has(row) || Boolean(ts.catalog);
     row.select.checked = ts.selected.has(row);
     if (ts.eligible.has(row)) row.selection.removeAttribute("data-empty");
@@ -316,20 +370,610 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     ts.previewList.replaceChildren(...(plan?.changes ?? []).map(change => createNode(doc, "li", "", change)));
   }
 
+  // --- Part 2: Inline Manual Model Input Recommendation Bar ---
+
+  function removeRowSuggestBar(row) {
+    if (row.suggestBar) {
+      row.suggestBar.remove();
+      row.suggestBar = null;
+    }
+    row.candidates = [];
+    row.activeCandidateIdx = 0;
+  }
+
+  function cancelRowSuggest(row) {
+    if (row.suggestTimer) {
+      clearTimeout(row.suggestTimer);
+      row.suggestTimer = null;
+    }
+    if (row.suggestAbort) {
+      row.suggestAbort.abort();
+      row.suggestAbort = null;
+    }
+  }
+
+  function scheduleRowSuggest(ts, row, delay = INLINE_SUGGEST_DEBOUNCE_MS) {
+    cancelRowSuggest(row);
+    row.suggestTimer = setTimeout(() => {
+      row.suggestTimer = null;
+      void runRowSuggest(ts, row);
+    }, delay);
+  }
+
+  async function applyInlineCandidate(ts, row, candidate, { updateDisplayName = false, replaceModelId = false } = {}) {
+    if (!stillMounted(ts) || !row.node.isConnected || !candidate?.suggestion) return;
+    const typedId = String(row.fields.id.value ?? "").trim();
+    if (!typedId) return;
+
+    let effectiveId = typedId;
+    const scopeKey = pendingScopeFor(ts.providerId);
+    if (replaceModelId && candidate.canonicalId && candidate.canonicalId !== typedId) {
+      setNativeInputValue(row.fields.id, candidate.canonicalId);
+      renamePendingModel(scopeKey, typedId, candidate.canonicalId);
+      effectiveId = candidate.canonicalId;
+      handleRowInput(ts, row, true);
+    }
+
+    if (updateDisplayName && row.fields.name && candidate.displayName) {
+      setNativeInputValue(row.fields.name, candidate.displayName);
+    }
+
+    const latestRecord = recordFor(ts, row);
+    const canDirectSave = Boolean(latestRecord.saved && !ts.readonly && effectiveId === typedId);
+    if (canDirectSave) {
+      const edit = buildCatalogBackfillEdit(latestRecord.model, candidate.suggestion, { overwriteManual: true });
+      if (Object.keys(edit).length > 0) {
+        const release = store.lock([latestRecord.writeKey]);
+        if (release) {
+          try {
+            await write(ts, ts.providerId, [effectiveId], new Map([[effectiveId, edit]]), false);
+            feedback(ts, `已为 ${effectiveId} 应用推荐能力（${candidate.sourceLabel || "模型库"}）。`, "ok");
+          } catch (err) {
+            feedback(ts, `应用推荐能力失败：${errorMessage(err)}`, "error");
+            return;
+          } finally {
+            release();
+          }
+        }
+      }
+    } else {
+      const pendingEdit = suggestionToPendingEdit(candidate.suggestion);
+      if (Number.isSafeInteger(pendingEdit.max_context_size) && pendingEdit.max_context_size > 0) {
+        setNativeInputValue(row.fields.context, pendingEdit.max_context_size);
+      }
+      setPendingModel(scopeKey, effectiveId, pendingEdit);
+      projectRow(ts, row);
+      feedback(ts, `已为 ${effectiveId} 填入推荐能力，点击官方表单「保存」即可生效。`, "ok");
+    }
+
+    row.dismissedId = effectiveId;
+    removeRowSuggestBar(row);
+  }
+
+  function renderRowSuggestBar(ts, row, typedId) {
+    if (!stillMounted(ts) || !row.node.isConnected || !row.candidates?.length) {
+      removeRowSuggestBar(row);
+      return;
+    }
+    const active = row.candidates[row.activeCandidateIdx] ?? row.candidates[0];
+    if (!active) {
+      removeRowSuggestBar(row);
+      return;
+    }
+
+    if (!row.suggestBar) {
+      const bar = createNode(doc, "div", "ekdp-mc-inline-suggest");
+      bar.setAttribute(TABLE_MOUNT_ATTR, "1");
+      bar.setAttribute("data-ekdp-mc-inline-suggest", "1");
+      bar.setAttribute("role", "region");
+      bar.setAttribute("aria-label", "模型能力自动推荐");
+      for (const ev of ["input", "change"]) bar.addEventListener(ev, e => e.stopPropagation?.());
+      paint(bar);
+      row.suggestBar = bar;
+      row.node.append(bar);
+    }
+
+    const bar = row.suggestBar;
+    bar.replaceChildren();
+
+    if (row.candidates.length > 1) {
+      const chips = createNode(doc, "div", "ekdp-mc-inline-candidates");
+      row.candidates.forEach((cand, idx) => {
+        const chip = button(
+          doc,
+          `ekdp-mc-inline-chip${idx === row.activeCandidateIdx ? " is-active" : ""}`,
+          cand.displayName || cand.canonicalId,
+          "",
+          (ev) => {
+            ev.stopPropagation?.();
+            row.activeCandidateIdx = idx;
+            renderRowSuggestBar(ts, row, typedId);
+          },
+        );
+        chip.setAttribute("data-ekdp-mc-candidate-idx", String(idx));
+        chip.setAttribute("aria-pressed", String(idx === row.activeCandidateIdx));
+        chips.append(chip);
+      });
+      bar.append(chips);
+    }
+
+    const head = createNode(doc, "div", "ekdp-mc-inline-head");
+    const titleWrap = createNode(doc, "div", "ekdp-mc-inline-title-wrap");
+    titleWrap.append(
+      createNode(doc, "span", "ekdp-mc-inline-title", `匹配推荐：${active.displayName || active.canonicalId}`),
+      createSourceBadge(doc, active.matchLevel, active.sourceLabel),
+    );
+    head.append(titleWrap);
+    bar.append(head);
+
+    const summary = createNode(doc, "p", "ekdp-mc-inline-summary", formatSuggestionSummary(active.suggestion));
+    bar.append(summary);
+
+    const actions = createNode(doc, "div", "ekdp-mc-inline-actions");
+    let replaceCheck = null;
+    if (active.canonicalId && active.canonicalId !== typedId) {
+      const checkLabel = createNode(doc, "label", "ekdp-mc-inline-check");
+      replaceCheck = createNode(doc, "input");
+      replaceCheck.type = "checkbox";
+      replaceCheck.checked = false;
+      replaceCheck.setAttribute("data-ekdp-mc-replace-id", "1");
+      checkLabel.append(replaceCheck, createNode(doc, "span", "", `同时替换为标准 ID (${active.canonicalId})`));
+      actions.append(checkLabel);
+    }
+
+    const btnCaps = button(doc, "ekdp-mc-d-primary", "仅填能力", "inline-apply-caps", (ev) => {
+      ev.stopPropagation?.();
+      void applyInlineCandidate(ts, row, active, { updateDisplayName: false, replaceModelId: false });
+    });
+    const btnWithName = button(doc, "ekdp-mc-tb-btn", "填能力并更新显示名", "inline-apply-name", (ev) => {
+      ev.stopPropagation?.();
+      void applyInlineCandidate(ts, row, active, {
+        updateDisplayName: true,
+        replaceModelId: Boolean(replaceCheck?.checked),
+      });
+    });
+    const btnDismiss = button(doc, "ekdp-mc-d-quiet", "忽略", "inline-dismiss", (ev) => {
+      ev.stopPropagation?.();
+      row.dismissedId = typedId;
+      removeRowSuggestBar(row);
+    });
+    actions.append(btnCaps, btnWithName, btnDismiss);
+    bar.append(actions);
+  }
+
+  async function runRowSuggest(ts, row) {
+    if (!stillMounted(ts) || !row.node.isConnected || !canUseSmartTools(ts)) {
+      removeRowSuggestBar(row);
+      return;
+    }
+    const typedId = String(row.fields.id.value ?? "").trim();
+    if (typedId.length < 2 || typedId === row.dismissedId) {
+      removeRowSuggestBar(row);
+      return;
+    }
+    cancelRowSuggest(row);
+    const seq = ++row.suggestSeq;
+    row.lastQueriedId = typedId;
+    const controller = new AbortController();
+    row.suggestAbort = controller;
+    try {
+      const conn = readFormConnectionInfo(ts.form);
+      const res = await loadModelPreviewCandidates(ctx.core, {
+        providerId: ts.providerId,
+        baseUrl: conn.baseUrl,
+        protocol: conn.type,
+        modelId: typedId,
+      }, controller.signal);
+      if (controller.signal.aborted || !stillMounted(ts) || !row.node.isConnected || row.suggestSeq !== seq) return;
+      if (String(row.fields.id.value ?? "").trim() !== typedId) return;
+      if (res.catalogStatus) updateCatalogAge(ts, res.catalogStatus);
+      const candidates = res.candidates.filter(c => c?.suggestion && Object.keys(c.suggestion).length > 0);
+      if (!candidates.length) {
+        removeRowSuggestBar(row);
+        return;
+      }
+      row.candidates = candidates;
+      row.activeCandidateIdx = 0;
+      renderRowSuggestBar(ts, row, typedId);
+    } catch {
+      // Non-blocking preview; fail silently without disturbing typing.
+    } finally {
+      if (row.suggestAbort === controller) row.suggestAbort = null;
+    }
+  }
+
+  // --- Part 1: Upstream /models Discovery & Selection Drawer ---
+
+  function closeDiscoverDrawer(ts) {
+    if (!ts?.discoverDrawer) return;
+    ts.discoverData = null;
+    ts.discoverSelected = new Set();
+    ts.discoverDrawer.hidden = true;
+    ts.discoverDrawer.replaceChildren();
+  }
+
+  async function waitForAddedRow(ts, previousNodes, timeoutMs = 400) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const shape = inspectHostTable(ts.table);
+      if (shape) {
+        for (const [node, fields] of shape.fields) {
+          if (!previousNodes.has(node)) return { node, fields };
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    return null;
+  }
+
+  async function importSelectedDiscoveredModels(ts, selectedItems) {
+    if (!stillMounted(ts) || !selectedItems.length) return;
+    const scopeKey = pendingScopeFor(ts.providerId);
+    const addBtn = findAddModelButton(ts.table);
+    let imported = 0;
+    const fallbackIds = [];
+
+    for (const item of selectedItems) {
+      if (!stillMounted(ts)) break;
+      const shape = inspectHostTable(ts.table);
+      if (!shape) break;
+
+      // Reuse an existing blank row if available; otherwise click official Add Model button.
+      let targetFields = null;
+      for (const [, fields] of shape.fields) {
+        if (!String(fields.id.value ?? "").trim()) {
+          targetFields = fields;
+          break;
+        }
+      }
+      if (!targetFields) {
+        if (!addBtn) {
+          fallbackIds.push(item.id);
+          continue;
+        }
+        const before = new Set(shape.fields.keys());
+        addBtn.click();
+        const added = await waitForAddedRow(ts, before);
+        if (!added) {
+          fallbackIds.push(item.id);
+          continue;
+        }
+        targetFields = added.fields;
+      }
+
+      setNativeInputValue(targetFields.id, item.id);
+      const pendingEdit = suggestionToPendingEdit(item.suggestion);
+      if (Number.isSafeInteger(pendingEdit.max_context_size) && pendingEdit.max_context_size > 0) {
+        setNativeInputValue(targetFields.context, pendingEdit.max_context_size);
+      }
+      if (targetFields.name && item.displayName) {
+        setNativeInputValue(targetFields.name, item.displayName);
+      }
+      setPendingModel(scopeKey, item.id, pendingEdit);
+      imported++;
+    }
+
+    const latestShape = inspectHostTable(ts.table);
+    if (latestShape) {
+      reindex(ts, latestShape);
+      projectTable(ts);
+    }
+
+    if (fallbackIds.length > 0 && imported === 0) {
+      feedback(ts, `未找到官方「添加模型」按钮，请手动添加以下模型 ID：${fallbackIds.slice(0, 5).join("、")}`, "error");
+      return;
+    }
+    closeDiscoverDrawer(ts);
+    feedback(
+      ts,
+      fallbackIds.length > 0
+        ? `已导入 ${imported} 个模型并填入能力（另有 ${fallbackIds.length} 个需手动添加）。请点击官方表单「保存」生效。`
+        : `已导入 ${imported} 个模型并填入推荐能力，请点击官方表单「保存」一次性生效。`,
+      "ok",
+    );
+  }
+
+  function renderDiscoverDrawer(ts) {
+    const data = ts.discoverData;
+    const drawer = ts.discoverDrawer;
+    if (!data || !drawer) return;
+    drawer.replaceChildren();
+    drawer.hidden = false;
+
+    const head = createNode(doc, "div", "ekdp-mc-d-head");
+    const titleWrap = createNode(doc, "div", "ekdp-mc-d-title");
+    titleWrap.append(
+      createNode(doc, "span", "ekdp-mc-d-name", `拉取到 ${data.total} 个上游模型`),
+      createNode(doc, "span", "ekdp-mc-d-id", data.baseUrl || ""),
+    );
+    const closeBtn = button(doc, "ekdp-mc-d-quiet", "收起", "discover-close", () => closeDiscoverDrawer(ts));
+    head.append(titleWrap, closeBtn);
+    drawer.append(head);
+
+    const existingModels = [];
+    const newModels = [];
+    for (const item of data.models) {
+      if (ts.byId.has(item.id)) existingModels.push(item);
+      else newModels.push(item);
+    }
+
+    // Section 1: Existing models in current form
+    if (existingModels.length > 0) {
+      const sec1 = createNode(doc, "div", "ekdp-mc-discover-sec");
+      const secHead = createNode(doc, "div", "ekdp-mc-discover-sec-head");
+      secHead.append(createNode(doc, "span", "ekdp-mc-d-label", `当前列表可补全模型（${existingModels.length}）`));
+
+      const overwriteLabel = createNode(doc, "label", "ekdp-mc-inline-check");
+      const overwriteCheck = createNode(doc, "input");
+      overwriteCheck.type = "checkbox";
+      overwriteCheck.checked = Boolean(ts.discoverOverwrite);
+      overwriteCheck.setAttribute("data-ekdp-mc-discover-overwrite", "1");
+      overwriteCheck.addEventListener("change", () => {
+        ts.discoverOverwrite = overwriteCheck.checked;
+        renderDiscoverDrawer(ts);
+      });
+      overwriteLabel.append(overwriteCheck, createNode(doc, "span", "", "覆盖已有手动配置"));
+      secHead.append(overwriteLabel);
+      sec1.append(secHead);
+
+      const diffList = createNode(doc, "ul", "ekdp-mc-catalog-changes");
+      const actionable = [];
+      for (const item of existingModels) {
+        const rows = [...(ts.byId.get(item.id) ?? [])];
+        const row = rows[0];
+        if (!row) continue;
+        const rec = recordFor(ts, row);
+        const edit = rec.saved && !ts.readonly
+          ? buildCatalogBackfillEdit(rec.model, item.suggestion, { overwriteManual: Boolean(ts.discoverOverwrite) })
+          : suggestionToPendingEdit(item.suggestion);
+        if (!Object.keys(edit).length) continue;
+        actionable.push({ item, row, rec, edit });
+        const li = createNode(doc, "li", "ekdp-mc-discover-diff-item");
+        const desc = rec.saved && !ts.readonly
+          ? describeChanges(rec.model, edit).join("、")
+          : formatSuggestionSummary(item.suggestion);
+        li.append(
+          createNode(doc, "strong", "", item.id),
+          createSourceBadge(doc, item.matchLevel, item.sourceLabel),
+          createNode(doc, "span", "", ` ${desc}`),
+        );
+        diffList.append(li);
+      }
+
+      if (actionable.length > 0) {
+        sec1.append(diffList);
+        const applyBtn = button(doc, "ekdp-mc-d-primary", `应用到当前模型（${actionable.length}）`, "discover-apply-existing", async () => {
+          const savedEdits = new Map();
+          const scopeKey = pendingScopeFor(ts.providerId);
+          let stagedCount = 0;
+          for (const { item, row, rec, edit } of actionable) {
+            if (rec.saved && !ts.readonly) {
+              savedEdits.set(item.id, edit);
+            } else {
+              if (Number.isSafeInteger(edit.max_context_size) && edit.max_context_size > 0) {
+                setNativeInputValue(row.fields.context, edit.max_context_size);
+              }
+              setPendingModel(scopeKey, item.id, edit);
+              projectRow(ts, row);
+              stagedCount++;
+            }
+          }
+          if (savedEdits.size > 0) {
+            const ids = [...savedEdits.keys()];
+            const release = store.lock(ids.map(id => `${ts.providerId}/${id}`));
+            if (release) {
+              try {
+                await write(ts, ts.providerId, ids, savedEdits, true);
+              } catch (err) {
+                feedback(ts, `补全已有模型失败：${errorMessage(err)}`, "error");
+                return;
+              } finally {
+                release();
+              }
+            }
+          }
+          feedback(
+            ts,
+            savedEdits.size && stagedCount
+              ? `已更新 ${savedEdits.size} 个已保存模型，并为 ${stagedCount} 个未保存模型备好能力（点保存生效）。`
+              : savedEdits.size
+                ? `已按上游拉取与模型库更新 ${savedEdits.size} 个模型的配置。`
+                : `已为 ${stagedCount} 个模型填入推荐能力，点击官方表单「保存」生效。`,
+            "ok",
+          );
+          renderDiscoverDrawer(ts);
+        });
+        const actRow = createNode(doc, "div", "ekdp-mc-d-actions");
+        actRow.append(applyBtn);
+        sec1.append(actRow);
+      } else {
+        sec1.append(createNode(doc, "p", "ekdp-mc-d-meta", "当前列表中的模型能力已与匹配结果一致（勾选「覆盖已有手动配置」可强制重填）。"));
+      }
+      drawer.append(sec1);
+    }
+
+    // Section 2: New upstream models checklist
+    const sec2 = createNode(doc, "div", "ekdp-mc-discover-sec");
+    const sec2Head = createNode(doc, "div", "ekdp-mc-discover-sec-head");
+    sec2Head.append(createNode(doc, "span", "ekdp-mc-d-label", `上游新增可用模型（${newModels.length}）`));
+    sec2.append(sec2Head);
+
+    if (newModels.length === 0) {
+      sec2.append(createNode(doc, "p", "ekdp-mc-d-meta", "上游返回的模型都已在当前表单中。"));
+    } else {
+      const filterBar = createNode(doc, "div", "ekdp-mc-discover-filter");
+      const searchInput = createNode(doc, "input", "ekdp-mc-d-input ekdp-mc-discover-search");
+      searchInput.type = "search";
+      searchInput.placeholder = "搜索上游模型 ID 或名称…";
+      searchInput.value = ts.discoverQuery || "";
+      searchInput.setAttribute("data-ekdp-mc-discover-search", "1");
+
+      const listEl = createNode(doc, "div", "ekdp-mc-discover-list");
+      const importBtn = button(doc, "ekdp-mc-d-primary", "导入所选模型并填入能力", "discover-import-selected", () => {
+        const picked = newModels.filter(m => ts.discoverSelected.has(m.id));
+        void importSelectedDiscoveredModels(ts, picked);
+      });
+
+      const getFiltered = () => {
+        const q = String(ts.discoverQuery || "").trim().toLowerCase();
+        if (!q) return newModels;
+        return newModels.filter(m =>
+          m.id.toLowerCase().includes(q) || String(m.displayName || "").toLowerCase().includes(q),
+        );
+      };
+
+      const renderList = () => {
+        const filtered = getFiltered();
+        listEl.replaceChildren();
+        const capped = filtered.slice(0, 120);
+        for (const item of capped) {
+          const rowLabel = createNode(doc, "label", "ekdp-mc-discover-item");
+          const cb = createNode(doc, "input");
+          cb.type = "checkbox";
+          cb.checked = ts.discoverSelected.has(item.id);
+          cb.setAttribute("data-ekdp-mc-discover-id", item.id);
+          cb.addEventListener("change", () => {
+            if (cb.checked) ts.discoverSelected.add(item.id);
+            else ts.discoverSelected.delete(item.id);
+            updateImportBtn();
+          });
+          const body = createNode(doc, "div", "ekdp-mc-discover-item-body");
+          const line1 = createNode(doc, "div", "ekdp-mc-discover-item-head");
+          line1.append(
+            createNode(doc, "span", "ekdp-mc-discover-item-id", item.id),
+            item.displayName && item.displayName !== item.id
+              ? createNode(doc, "span", "ekdp-mc-discover-item-name", item.displayName)
+              : createNode(doc, "span", ""),
+            createSourceBadge(doc, item.matchLevel, item.sourceLabel),
+          );
+          const line2 = createNode(doc, "span", "ekdp-mc-d-meta", formatSuggestionSummary(item.suggestion));
+          body.append(line1, line2);
+          rowLabel.append(cb, body);
+          listEl.append(rowLabel);
+        }
+        if (filtered.length > capped.length) {
+          listEl.append(createNode(doc, "p", "ekdp-mc-d-meta", `仅展示前 ${capped.length} 项（共 ${filtered.length} 项），请输入关键词进一步筛选。`));
+        }
+        if (!filtered.length) {
+          listEl.append(createNode(doc, "p", "ekdp-mc-d-meta", "没有匹配搜索条件的模型。"));
+        }
+        updateImportBtn();
+      };
+
+      const updateImportBtn = () => {
+        const count = ts.discoverSelected.size;
+        setTextIfChanged(importBtn, count ? `导入所选模型（${count}）并填入能力` : "勾选要导入的模型");
+        importBtn.disabled = count === 0;
+      };
+
+      searchInput.addEventListener("input", () => {
+        ts.discoverQuery = searchInput.value;
+        renderList();
+      });
+
+      const selFilteredBtn = button(doc, "ekdp-mc-tb-btn", "全选筛选结果", "discover-select-filtered", () => {
+        for (const item of getFiltered().slice(0, 50)) ts.discoverSelected.add(item.id);
+        renderList();
+      });
+      const clearSelBtn = button(doc, "ekdp-mc-d-quiet", "清空选择", "discover-clear-selection", () => {
+        ts.discoverSelected.clear();
+        renderList();
+      });
+
+      filterBar.append(searchInput, selFilteredBtn, clearSelBtn);
+      sec2.append(filterBar, listEl);
+      const foot = createNode(doc, "div", "ekdp-mc-d-actions");
+      foot.append(importBtn);
+      sec2.append(foot);
+      renderList();
+    }
+    drawer.append(sec2);
+  }
+
+  async function runDiscoverModels(ts) {
+    if (!stillMounted(ts) || ts.discovering || !canUseSmartTools(ts)) return;
+    if (!close()) return;
+    setCatalogPreview(ts, null);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 18_000);
+    ts.discovering = controller;
+    paintToolbar(ts);
+    ts.discoverBtn.setAttribute("aria-busy", "true");
+    feedback(ts, "正在从上游接口拉取模型列表并自动匹配能力…");
+    try {
+      const conn = readFormConnectionInfo(ts.form);
+      const result = await discoverUpstreamModels(ctx.core, {
+        providerId: ts.providerId,
+        type: conn.type,
+        baseUrl: conn.baseUrl,
+        apiKey: conn.apiKey,
+      }, controller.signal);
+      if (!stillMounted(ts) || controller.signal.aborted) return;
+      if (result?.catalogStatus) updateCatalogAge(ts, result.catalogStatus);
+      const models = Array.isArray(result?.models) ? result.models : [];
+      if (!models.length) {
+        closeDiscoverDrawer(ts);
+        feedback(ts, "上游接口未返回可用模型，可在下方手动输入模型 ID 获取自动匹配推荐。", "ok");
+        return;
+      }
+      ts.discoverData = { ...result, models };
+      ts.discoverSelected = new Set();
+      ts.discoverQuery = "";
+      ts.discoverOverwrite = false;
+      renderDiscoverDrawer(ts);
+      feedback(ts, `已拉取 ${models.length} 个模型，请按需应用补全或勾选导入。`, "ok");
+    } catch (error) {
+      if (stillMounted(ts)) {
+        feedback(ts, `拉取上游模型失败：${errorMessage(error)}`, "error");
+      }
+    } finally {
+      clearTimeout(timeout);
+      ts.discovering = null;
+      if (stillMounted(ts)) {
+        ts.discoverBtn.removeAttribute("aria-busy");
+        paintToolbar(ts);
+      }
+    }
+  }
+
+  async function runRefreshCatalog(ts) {
+    if (!stillMounted(ts) || ts.refreshingCatalog) return;
+    const controller = new AbortController();
+    ts.refreshingCatalog = controller;
+    paintToolbar(ts);
+    feedback(ts, "正在更新公共模型库（models.dev + OpenRouter）…");
+    try {
+      const status = await refreshPublicCatalog(ctx.core, controller.signal);
+      if (!stillMounted(ts)) return;
+      updateCatalogAge(ts, status);
+      feedback(ts, `公共模型库已更新（共收录 ${status?.modelCount ?? 0} 个规范模型）。`, "ok");
+    } catch (error) {
+      if (stillMounted(ts)) {
+        feedback(ts, `更新模型库失败（已保留旧缓存）：${errorMessage(error)}`, "error");
+      }
+    } finally {
+      ts.refreshingCatalog = null;
+      if (stillMounted(ts)) paintToolbar(ts);
+    }
+  }
+
   async function catalogBackfill(ts, previewOnly = false, plan = null) {
     if (!stillMounted(ts) || ts.catalog || !close()) return;
-    const rows = ts.selecting ? ts.selected : ts.eligible;
-    const ids = [...rows].map(row => row.id);
+    const newFormMode = isNewForm(ts);
+    const rows = newFormMode ? nonEmptyRows(ts) : [...(ts.selecting ? ts.selected : ts.eligible)];
+    const ids = rows.map(row => row.id);
     const requested = new Set(ids);
     const providerId = ts.providerId;
-    if (plan && (plan.generation !== store.snapshot.generation || plan.providerId !== providerId
+    if (!newFormMode && plan && (plan.generation !== store.snapshot.generation || plan.providerId !== providerId
       || plan.ids.length !== ids.length || plan.ids.some(id => !requested.has(id)))) {
       setCatalogPreview(ts, null);
       feedback(ts, "模型或所选范围已变化。请重新预览目录建议。", "error");
       return;
     }
-    if (!liveTargets(ts, providerId, ids) || !ids.length) return;
-    const release = store.lock(ids.map(id => `${providerId}/${id}`));
+    if (!ids.length) return;
+    if (!newFormMode && !liveTargets(ts, providerId, ids)) return;
+
+    const release = newFormMode ? () => {} : store.lock(ids.map(id => `${providerId}/${id}`));
     if (!release) return;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12_000);
@@ -337,20 +981,42 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     if (!plan) setCatalogPreview(ts, null);
     paintSelection(ts);
     ts.backfill.setAttribute("aria-busy", "true");
-    if (!plan) feedback(ts, "正在读取 models.dev 公共模型目录…");
+    if (!plan) feedback(ts, "正在匹配公共模型库建议…");
     try {
       let edits = plan?.edits;
       if (!edits) {
-        const suggestions = await loadCatalogSuggestions(ctx.core, providerId, ids.map(id => `${providerId}/${id}`), controller.signal);
-        const current = liveTargets(ts, providerId, ids);
-        if (!current || controller.signal.aborted) return;
+        const conn = readFormConnectionInfo(ts.form);
+        const suggestions = await loadCatalogSuggestions(
+          ctx.core,
+          providerId,
+          ids.map(id => (providerId ? `${providerId}/${id}` : id)),
+          controller.signal,
+          conn,
+        );
+        if (!stillMounted(ts) || controller.signal.aborted) return;
         edits = new Map();
-        for (const [id, { record }] of current) {
-          const suggestion = Object.hasOwn(suggestions, id) ? suggestions[id] : suggestions[record.writeKey];
-          const edit = buildCatalogBackfillEdit(record.model, suggestion);
-          if (Object.keys(edit).length) edits.set(id, edit);
+        const changes = [];
+        if (newFormMode) {
+          for (const row of rows) {
+            const suggestion = suggestions[row.id];
+            const edit = suggestionToPendingEdit(suggestion);
+            if (Object.keys(edit).length) {
+              edits.set(row.id, edit);
+              changes.push(`${row.id}：${formatSuggestionSummary(suggestion)}`);
+            }
+          }
+        } else {
+          const current = liveTargets(ts, providerId, ids);
+          if (!current) return;
+          for (const [id, { record }] of current) {
+            const suggestion = Object.hasOwn(suggestions, id) ? suggestions[id] : suggestions[record.writeKey];
+            const edit = buildCatalogBackfillEdit(record.model, suggestion);
+            if (Object.keys(edit).length) {
+              edits.set(id, edit);
+              changes.push(`${id}：${describeChanges(record.model, edit).join("、")}`);
+            }
+          }
         }
-        const changes = [...edits].map(([id, edit]) => `${id}：${describeChanges(current.get(id).record.model, edit).join("、")}`);
         if (previewOnly && edits.size) {
           setCatalogPreview(ts, { ids, providerId, edits, changes, generation: store.snapshot.generation });
           feedback(ts, `可预览 ${edits.size} 个模型的目录建议。`);
@@ -358,7 +1024,22 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
         }
       }
       if (!edits.size) {
-        feedback(ts, "models.dev 公共模型目录没有可套用的新建议。", "ok");
+        feedback(ts, "公共模型库没有可套用的新建议。", "ok");
+        return;
+      }
+      if (newFormMode) {
+        const scopeKey = pendingScopeFor("");
+        for (const row of rows) {
+          const edit = edits.get(row.id);
+          if (!edit) continue;
+          if (Number.isSafeInteger(edit.max_context_size) && edit.max_context_size > 0) {
+            setNativeInputValue(row.fields.context, edit.max_context_size);
+          }
+          setPendingModel(scopeKey, row.id, edit);
+          projectRow(ts, row);
+        }
+        setCatalogPreview(ts, null);
+        feedback(ts, `已为 ${edits.size} 个未保存模型填入推荐能力，点击官方表单「保存」生效。`, "ok");
         return;
       }
       feedback(ts, `来源：models.dev 公共模型目录。正在套用 ${edits.size} 个模型的建议。`);
@@ -371,7 +1052,7 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       ts.selecting = false;
       ts.selected.clear();
       setCatalogPreview(ts, null);
-      feedback(ts, `已按 models.dev 目录补全 ${edits.size} 个模型。${summaries.join(" ") || "当前无法读回核对，可刷新后查看。"}`, "ok");
+      feedback(ts, `已按公共模型目录补全 ${edits.size} 个模型。${summaries.join(" ") || "当前无法读回核对，可刷新后查看。"}`, "ok");
     } catch (error) {
       if (stillMounted(ts)) feedback(ts, `按目录补全失败。保留现有选择，可重试。${errorMessage(error)}`, "error");
     } finally {
@@ -389,11 +1070,16 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     ts.status = createNode(doc, "span", "ekdp-mc-tb-status");
     ts.status.setAttribute("role", "status");
     ts.selectionCount = createNode(doc, "span", "ekdp-mc-d-meta");
+    ts.catalogAge = createNode(doc, "span", "ekdp-mc-catalog-age");
+    ts.catalogAge.hidden = true;
+    ts.discoverBtn = button(doc, "ekdp-mc-tb-btn ekdp-mc-tb-btn--primary", "拉取并匹配模型", "discover", () => void runDiscoverModels(ts));
     ts.previewCatalog = button(doc, "ekdp-mc-tb-btn", "预览目录建议", "preview-backfill", () => void catalogBackfill(ts, true));
     ts.backfill = button(doc, "ekdp-mc-tb-btn", "直接按目录补全", "backfill", () => void catalogBackfill(ts));
+    ts.refreshCatalogBtn = button(doc, "ekdp-mc-tb-btn", "更新模型库", "refresh-catalog", () => void runRefreshCatalog(ts));
     ts.batchToggle = button(doc, "ekdp-mc-tb-btn", "批量配置", "batch-toggle", () => {
       if (opened?.batch && !close()) return;
       setCatalogPreview(ts, null);
+      closeDiscoverDrawer(ts);
       ts.selecting = !ts.selecting;
       if (!ts.selecting) ts.selected.clear();
       paintSelection(ts);
@@ -414,9 +1100,21 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     toolbar.setAttribute("role", "group");
     toolbar.setAttribute("aria-label", "模型能力与批量配置");
     paint(toolbar);
-    toolbar.append(ts.status, ts.selectionCount, ts.previewCatalog, ts.backfill, ts.batchToggle, ts.selectAll, ts.batchEdit);
+    toolbar.append(
+      ts.status,
+      ts.selectionCount,
+      ts.discoverBtn,
+      ts.previewCatalog,
+      ts.backfill,
+      ts.batchToggle,
+      ts.selectAll,
+      ts.batchEdit,
+      ts.refreshCatalogBtn,
+      ts.catalogAge,
+    );
     insertBeforeNode(ts.table, toolbar);
     ts.toolbar = toolbar;
+
     ts.preview = createNode(doc, "section", "ekdp-mc-drawer ekdp-mc-catalog-preview");
     ts.preview.setAttribute(TABLE_MOUNT_ATTR, "1");
     ts.preview.hidden = true;
@@ -427,8 +1125,16 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       if (ts.plan) void catalogBackfill(ts, false, ts.plan);
     });
     buttons.append(ts.applyCatalog, button(doc, "ekdp-mc-d-quiet", "关闭预览", "", () => setCatalogPreview(ts, null)));
-    ts.preview.append(createNode(doc, "p", "ekdp-mc-d-meta", "来源：models.dev 公共模型目录"), ts.previewList, buttons);
+    ts.preview.append(createNode(doc, "p", "ekdp-mc-d-meta", "来源：models.dev 公共模型目录 / OpenRouter"), ts.previewList, buttons);
     ts.toolbar.append(ts.preview);
+
+    ts.discoverDrawer = createNode(doc, "section", "ekdp-mc-drawer ekdp-mc-discover-drawer");
+    ts.discoverDrawer.setAttribute(TABLE_MOUNT_ATTR, "1");
+    ts.discoverDrawer.setAttribute("data-ekdp-mc-discover-drawer", "1");
+    ts.discoverDrawer.hidden = true;
+    for (const ev of ["input", "change"]) ts.discoverDrawer.addEventListener(ev, e => e.stopPropagation?.());
+    paint(ts.discoverDrawer);
+    ts.toolbar.append(ts.discoverDrawer);
   }
 
   function createTail(ts, row, passive) {
@@ -470,17 +1176,27 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       ts.eligible.delete(row);
       ts.selected.delete(row);
     }
+    const pending = row.id ? getPendingModel(pendingScopeFor(ts.providerId), row.id) : null;
     if (passive) {
-      setTextIfChanged(row.label, ts.statusCode === "ambiguous" ? "只读（未唯一匹配）" : "保存后配置");
+      if (ts.statusCode === "new-form" && pending) {
+        setTextIfChanged(row.label, "已配能力 · 待保存");
+        row.tail.setAttribute("data-ekdp-mc-pending", "1");
+        row.tail.title = `待随表单保存写入：${formatSuggestionSummary(pending)}`;
+      } else {
+        setTextIfChanged(row.label, ts.statusCode === "ambiguous" ? "只读（未唯一匹配）" : "保存后配置");
+        row.tail.removeAttribute("data-ekdp-mc-pending");
+        row.tail.title = ts.reason;
+      }
       row.tail.setAttribute("data-ekdp-mc-readonly-status", ts.statusCode);
-      row.tail.title = ts.reason;
     } else {
-      const summary = row.record.reason || (row.record.slashReadbackLimited ? "含 / 模型（可写入）" : summarizeModelCapabilities(row.record.model, ts.managed));
-      setTextIfChanged(row.label, ts.managed ? "只读" : "能力与限制");
+      const summary = !row.record.saved && pending
+        ? `待随保存写入：${formatSuggestionSummary(pending)}`
+        : (row.record.reason || (row.record.slashReadbackLimited ? "含 / 模型（可写入）" : summarizeModelCapabilities(row.record.model, ts.managed)));
+      setTextIfChanged(row.label, ts.managed ? "只读" : (!row.record.saved && pending ? "已配 · 待保存" : "能力与限制"));
       row.tail.setAttribute("data-ekdp-mc-summary", summary);
       row.tail.setAttribute("aria-label", `${row.id || "新模型"}的能力与限制，${summary}`);
       row.tail.title = summary;
-      row.dot.hidden = ts.managed || !hasCustomModelConfig(row.record.model);
+      row.dot.hidden = ts.managed || (!pending && !hasCustomModelConfig(row.record.model));
     }
     row.select.setAttribute("aria-label", `选择模型 ${row.id}`);
     paintCheckbox(ts, row);
@@ -497,6 +1213,7 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     const priorAlias = rowAlias(row.id);
     const nextAlias = rowAlias(id);
     if (opened?.row === row || opened?.ids?.includes(row.id)) close(true);
+    if (row.dismissedId && row.dismissedId !== id) row.dismissedId = "";
     indexRow(ts.byId, row.id, row, true);
     indexRow(ts.aliases, priorAlias, row, true);
     row.id = id;
@@ -517,8 +1234,38 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     prependChild(node, selection);
     node.setAttribute("data-ekdp-mc-row", "1");
     const id = String(fields.id.value ?? "").trim();
-    const row = { node, id, fields, selection, select };
-    const idInput = (event) => { if (!event.isComposing) handleRowInput(ts, row, true); };
+    const row = {
+      node, id, fields, selection, select,
+      composingId: false, suggestTimer: null, suggestAbort: null, suggestSeq: 0,
+      lastQueriedId: id, dismissedId: "", suggestBar: null, candidates: [], activeCandidateIdx: 0,
+    };
+    const startIdComposition = () => { row.composingId = true; };
+    const endIdComposition = (event) => {
+      row.composingId = false;
+      handleRowInput(ts, row, true);
+      if (canUseSmartTools(ts)) scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
+      void event;
+    };
+    const idInput = (event) => {
+      if (event.isComposing || row.composingId) return;
+      handleRowInput(ts, row, true);
+      if (canUseSmartTools(ts)) {
+        const nextId = String(row.fields.id.value ?? "").trim();
+        if (nextId.length < 2) {
+          cancelRowSuggest(row);
+          removeRowSuggestBar(row);
+        } else if (nextId !== row.dismissedId) {
+          scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
+        }
+      }
+    };
+    const idBlur = () => {
+      if (row.composingId || !canUseSmartTools(ts)) return;
+      const nextId = String(row.fields.id.value ?? "").trim();
+      if (nextId.length >= 2 && nextId !== row.lastQueriedId && nextId !== row.dismissedId) {
+        void runRowSuggest(ts, row);
+      }
+    };
     const contextInput = (event) => { if (!event.isComposing) handleRowInput(ts, row, false); };
     select.addEventListener("input", event => event.stopPropagation?.());
     select.addEventListener("change", event => {
@@ -530,7 +1277,9 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       paintToolbar(ts);
     });
     fields.id.addEventListener("input", idInput);
-    fields.id.addEventListener("compositionend", idInput);
+    fields.id.addEventListener("compositionstart", startIdComposition);
+    fields.id.addEventListener("compositionend", endIdComposition);
+    fields.id.addEventListener("blur", idBlur);
     fields.id.addEventListener("change", projectAfterIdentityChange);
     const startComposition = () => officialCompositions.add(fields.context);
     const endComposition = event => {
@@ -545,8 +1294,12 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       if (stillMounted(ts)) projectTable(ts);
     }
     row.dispose = () => {
+      cancelRowSuggest(row);
+      removeRowSuggestBar(row);
       fields.id.removeEventListener("input", idInput);
-      fields.id.removeEventListener("compositionend", idInput);
+      fields.id.removeEventListener("compositionstart", startIdComposition);
+      fields.id.removeEventListener("compositionend", endIdComposition);
+      fields.id.removeEventListener("blur", idBlur);
       fields.id.removeEventListener("change", projectAfterIdentityChange);
       fields.context.removeEventListener("input", contextInput);
       fields.context.removeEventListener("compositionstart", startComposition);
@@ -589,12 +1342,15 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     }
     if (ts.providerId !== next.providerId) {
       close(true);
+      closeDiscoverDrawer(ts);
       ts.selecting = false;
       ts.selected.clear();
     }
-    Object.assign(ts, { providerId: next.providerId, managed: next.managed, readonly: next.readonly,
-      statusCode: next.status, reason: next.reason });
-    ts.toolbar.hidden = next.readonly;
+    Object.assign(ts, {
+      providerId: next.providerId, managed: next.managed, readonly: next.readonly,
+      statusCode: next.status, reason: next.reason,
+    });
+    ts.toolbar.hidden = next.readonly && next.status !== "new-form";
     for (const row of ts.rows.values()) projectRow(ts, row);
     paintToolbar(ts);
     if (opened?.editor && opened.ts === ts && !opened.batch && opened.row?.record?.saved) {
@@ -631,10 +1387,13 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     table = null;
     close(true);
     ts.catalog?.abort();
+    ts.discovering?.abort();
+    ts.refreshingCatalog?.abort();
     ts.nameInput?.removeEventListener("change", ts.nameChange);
     for (const name of ["data-ekdp-mc-table", "data-ekdp-mc-selecting", "data-ekdp-mc-cols"]) ts.table.removeAttribute(name);
     ts.toolbar.remove();
     ts.preview.remove();
+    ts.discoverDrawer?.remove();
     ts.headSel.remove();
     ts.headCol.remove();
     for (const row of ts.rows.values()) row.dispose();
@@ -662,8 +1421,13 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     }
     if (table?.table !== target.table || table.head !== shape.head || table.hasName !== shape.hasName || table.nativeReadonly !== shape.nativeReadonly) {
       detach();
-      table = { ...target, head: shape.head, hasName: shape.hasName, nativeReadonly: shape.nativeReadonly, rows: new Map(), byId: new Map(), aliases: new Map(),
-        eligible: new Set(), selected: new Set(), busyEligible: new Set(), busySelected: new Set(), providerId: "", selecting: false, releaseStyles: acquireStyles(target.table, "table") };
+      table = {
+        ...target, head: shape.head, hasName: shape.hasName, nativeReadonly: shape.nativeReadonly,
+        rows: new Map(), byId: new Map(), aliases: new Map(),
+        eligible: new Set(), selected: new Set(), busyEligible: new Set(), busySelected: new Set(),
+        providerId: "", selecting: false, discoverSelected: new Set(), discoverQuery: "", discoverOverwrite: false,
+        releaseStyles: acquireStyles(target.table, "table"),
+      };
       table.table.setAttribute("data-ekdp-mc-table", "1");
       if (!table.hasName) table.table.setAttribute("data-ekdp-mc-cols", "3");
       table.headSel = createNode(doc, "span", "ekdp-mc-head-sel");

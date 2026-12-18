@@ -1,6 +1,6 @@
 # 临时免确认维护交接
 
-`kimicode-plus.pass` 1.0.3 是按需安装的官方 inline 插件，通过签名通道独立热更。`apiVersion` 为 2，`minCoreVersion` 为 `0.2.15`，适用宿主 `1.*`。
+`kimicode-plus.pass` 1.0.4 是按需安装的官方 inline 插件，通过签名通道独立热更。`apiVersion` 为 2，`minCoreVersion` 为 `0.2.15`，适用宿主 `1.*`。
 
 ## 源码与发行
 

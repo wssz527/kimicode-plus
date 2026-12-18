@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"enhancedkimi/internal/desktop/hostui"
 	"github.com/coder/websocket"
 )
 
@@ -39,7 +40,7 @@ func TestHostUIHotUpdateChildTimeoutFiresBeforeParent(t *testing.T) {
 	}
 	archive, sha, digest := buildTestHostUIArchive(t, hotFiles)
 	entry := HostUIEntry{
-		Version:        "0.2.29",
+		Version:        "0.9.1",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.20.zip",
 		ArchiveBytes:   int64(len(archive)),
@@ -59,9 +60,9 @@ func TestHostUIHotUpdateChildTimeoutFiresBeforeParent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	previousTimeout := hostUIHotUpdateEvalTimeout
-	hostUIHotUpdateEvalTimeout = 120 * time.Millisecond
-	t.Cleanup(func() { hostUIHotUpdateEvalTimeout = previousTimeout })
+	previousTimeout := hostui.HotUpdateEvalTimeout
+	hostui.HotUpdateEvalTimeout = 120 * time.Millisecond
+	t.Cleanup(func() { hostui.HotUpdateEvalTimeout = previousTimeout })
 
 	SetDefaultHostUIKeys(keys)
 	t.Cleanup(func() { SetDefaultHostUIKeys(nil) })
@@ -604,7 +605,7 @@ func TestHostUIApplyAndResetDoNotDeadlockWhenReattachQuarantines(t *testing.T) {
 	}
 	archive, sha, digest := buildTestHostUIArchive(t, hotFiles)
 	entry := HostUIEntry{
-		Version:        "0.2.29",
+		Version:        "0.9.1",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.21.zip",
 		ArchiveBytes:   int64(len(archive)),

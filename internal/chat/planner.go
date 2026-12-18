@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"enhancedkimi/internal/desktop"
+	"enhancedkimi/internal/desktop/eventbus"
 	"enhancedkimi/internal/provider"
 	"enhancedkimi/internal/security"
 	"enhancedkimi/internal/storage"
@@ -86,7 +86,7 @@ type PlannerService struct {
 	generator PlannerGenerator
 	cwd       string
 	workspace func(context.Context, string) (string, error)
-	bus       *desktop.EventBus
+	bus       *eventbus.Bus
 	ctx       context.Context
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
@@ -94,7 +94,7 @@ type PlannerService struct {
 	states    map[string]*plannerState
 }
 
-func NewPlanner(db *sql.DB, generator PlannerGenerator, cwd string, bus *desktop.EventBus) (*PlannerService, error) {
+func NewPlanner(db *sql.DB, generator PlannerGenerator, cwd string, bus *eventbus.Bus) (*PlannerService, error) {
 	if generator == nil {
 		return nil, errors.New("规划模型尚未配置")
 	}

@@ -2858,6 +2858,19 @@ function createRunEngine({ state, notify, createRunController, persistRun, dispa
   return { startNewRelay, resumeInterruptedRun, stopActiveRun: () => state.activeController?.abort("stop") };
 }
 
+// plugins/build/shared/dom.js
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+
 // plugins/relay-src/src/ui/dom.js
 var PLUGIN_ID = "kimicode-plus.relay";
 var RELAY_ICON = "M6 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM6 15.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM18 4.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM6 8.5v7M18 9.5c0 4.5-12 2.5-12 6";
@@ -2882,17 +2895,7 @@ var SHARED_CLASSES = {
   "rl-textarea": "ekdp-p-textarea",
   "rl-empty": "ekdp-p-empty"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, attrs, children) {
   const node = doc.createElement(tag);
   let deferredSelectValue;
@@ -2902,7 +2905,7 @@ function el(doc, tag, attrs, children) {
       if (key === "text") {
         node.textContent = String(value);
       } else if (key === "class") {
-        node.className = surfaceClasses(value);
+        node.className = surfaceClasses2(value);
       } else if (key === "style" && typeof value === "string") {
         node.style.cssText = value;
       } else if (key === "disabled") {

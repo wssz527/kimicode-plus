@@ -1,9 +1,9 @@
+import { observeTheme as bindTheme } from "../../../build/shared/dom.js";
 import SHARED_CSS from '../styles/scheduler.css';
 
 const FOLDER_ICON = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z";
 const REFRESH_ICON = "M4 4v5h5M20 20v-5h-5M4 9a9 9 0 0 1 14.85-3.36L20 7M20 15a9 9 0 0 1-14.85 3.36L4 17";
 const BACK_ICON = "M19 12H5m6-6-6 6 6 6";
-
 
 function formatDateTime(iso) {
   if (!iso) return "—";
@@ -55,18 +55,6 @@ function makeSvg(doc, pathD, size = 14) {
   path.setAttribute("d", pathD);
   svg.append(path);
   return svg;
-}
-
-
-function bindTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
 }
 
 function mountShell(ctx, element, compact = false) {

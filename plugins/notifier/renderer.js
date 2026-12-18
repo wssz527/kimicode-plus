@@ -5,6 +5,51 @@ var PLUGIN_ID = "kimicode-plus.notifier";
 var COMMAND_OPEN = "kimicode-plus.notifier.open";
 var COMMAND_TEST = "kimicode-plus.notifier.test";
 
+// plugins/build/shared/dom.js
+function observeTheme(ctx, root, applyScheme = () => {
+}) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+    applyScheme(scheme);
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
+}
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+function drawIcon(doc, paths, size, stroke = "1.9") {
+  const create = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", tag) : doc.createElement(tag);
+  const svg = create("svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", stroke);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = create("path");
+    path.setAttribute("d", d);
+    if (typeof svg.append === "function") svg.append(path);
+    else svg.appendChild(path);
+  }
+  return svg;
+}
+
 // plugins/notifier-src/src/ui/dom.js
 var BELL_ICON_PATH = "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0";
 var ICONS = Object.freeze({
@@ -67,17 +112,7 @@ var SHARED_CLASSES = {
   "nt-select": "ekdp-p-select",
   "nt-empty": "ekdp-p-empty"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, attrs = null, children = []) {
   const node = doc.createElement(tag);
   let deferredSelectValue;
@@ -85,7 +120,7 @@ function el(doc, tag, attrs = null, children = []) {
     for (const [key, val] of Object.entries(attrs)) {
       if (val === void 0 || val === null || val === false) continue;
       if (key === "class") {
-        node.className = surfaceClasses(val);
+        node.className = surfaceClasses2(val);
       } else if (key === "text") {
         node.textContent = String(val);
       } else if (key === "value" && tag === "select") {
@@ -122,33 +157,7 @@ function el(doc, tag, attrs = null, children = []) {
   return node;
 }
 function createSvg(doc, paths, size = 14) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = doc.createElementNS(ns, "path");
-    p.setAttribute("d", d);
-    svg.append(p);
-  }
-  return svg;
-}
-function observeHostTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
+  return drawIcon(doc, paths, size);
 }
 function inlineConfirmation(doc, { button, prompt, confirm, run, icons = [] }) {
   const region = el(doc, "div", { class: "nt-confirm" });
@@ -1519,6 +1528,44 @@ function createSoundsPane({ doc, state, soundsPane, setMasterVolume, previewSoun
   return { buildSoundOptions, renderSoundsPane };
 }
 
+// plugins/build/shared/storage.js
+function same(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && same(a[key], b[key]));
+}
+function isUnsupportedCas(error) {
+  const code = error?.code;
+  const status = Number(error?.status || error?.statusCode);
+  return code === "PLUGIN_STORAGE_UNAVAILABLE" || code === "PLUGIN_ACTION_UNKNOWN" || status === 404 || status === 501;
+}
+async function updateStoredValue(storage, key, update, { fallback, attempts = 8 } = {}) {
+  if (!storage?.set) throw new Error("存储不可用");
+  if (typeof storage.compareAndSet !== "function") {
+    const current = fallback === void 0 ? await storage.get(key) : fallback;
+    const next = await update(current, 0);
+    await storage.set(key, next);
+    return next;
+  }
+  let expected = await storage.get(key);
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const next = await update(expected, attempt);
+    try {
+      const result = await storage.compareAndSet(key, expected, next);
+      if (result?.swapped) return next;
+      if (result?.found === false) expected = void 0;
+      else if (Object.hasOwn(result ?? {}, "current")) expected = result.current;
+      else expected = await storage.get(key);
+    } catch (error) {
+      if (!isUnsupportedCas(error)) throw error;
+      await storage.set(key, next);
+      return next;
+    }
+  }
+  throw new Error("多个窗口正在同时更新，请稍后重试");
+}
+
 // plugins/notifier-src/src/state/audit.js
 var STORAGE_AUDIT_KEY = "notifier.auditLog";
 var AUDIT_LIMIT = 30;
@@ -1531,6 +1578,7 @@ function fitAuditLog(entries) {
 }
 function createAuditStore({ ctx, state, isDisposed, bump, errorText, setNotice }) {
   let pendingWrite = Promise.resolve();
+  let savedLog = [];
   const sanitize = (entry) => ({
     id: errorText(entry.id || generateId("log")),
     at: Number(entry.at) || Date.now(),
@@ -1541,12 +1589,27 @@ function createAuditStore({ ctx, state, isDisposed, bump, errorText, setNotice }
     status: errorText(entry.status || "ok"),
     detail: entry.detail ? errorText(entry.detail) : ""
   });
+  const normalizeLog = (raw) => Array.isArray(raw) ? fitAuditLog(raw.slice(0, AUDIT_LIMIT).filter(Boolean).map(sanitize)) : [];
+  function mergeLogs(base, local, remote) {
+    const baseLog = normalizeLog(base);
+    const localLog = normalizeLog(local);
+    const remoteLog = normalizeLog(remote);
+    if (same(localLog, baseLog)) return remoteLog;
+    if (same(remoteLog, baseLog)) return localLog;
+    const baseIds = new Set(baseLog.map((entry) => entry.id));
+    const localIds = new Set(localLog.map((entry) => entry.id));
+    const retained = remoteLog.filter((entry) => !baseIds.has(entry.id) || localIds.has(entry.id));
+    const retainedIds = new Set(retained.map((entry) => entry.id));
+    const added = localLog.filter((entry) => !baseIds.has(entry.id) && !retainedIds.has(entry.id));
+    return fitAuditLog([...added, ...retained]);
+  }
   async function loadAuditLog() {
     if (!ctx?.storage?.get) return;
     try {
       const saved = await ctx.storage.get(STORAGE_AUDIT_KEY);
       if (isDisposed()) return;
-      state.auditLog = Array.isArray(saved) ? fitAuditLog(saved.slice(0, AUDIT_LIMIT).filter(Boolean).map(sanitize)) : [];
+      savedLog = normalizeLog(saved);
+      state.auditLog = savedLog;
     } catch (error) {
       if (isDisposed()) return;
       ctx.log?.("warn", `读取提醒记录失败：${errorText(error)}`);
@@ -1554,23 +1617,30 @@ function createAuditStore({ ctx, state, isDisposed, bump, errorText, setNotice }
     }
     bump("tabs", "logs");
   }
-  function persist(snapshot) {
-    if (!ctx?.storage?.set) return Promise.resolve(false);
+  function persistSnapshot(snapshot) {
+    if (!ctx?.storage?.set) return Promise.resolve(snapshot);
     const write = pendingWrite.then(async () => {
       try {
-        await ctx.storage.set(STORAGE_AUDIT_KEY, snapshot);
+        const saved = await updateStoredValue(
+          ctx.storage,
+          STORAGE_AUDIT_KEY,
+          (current) => mergeLogs(savedLog, snapshot, current),
+          { fallback: savedLog }
+        );
+        savedLog = normalizeLog(saved);
+        if (state.auditLog === snapshot) state.auditLog = savedLog;
         if (!isDisposed() && state.auditError) {
           state.auditError = "";
           bump("logs");
         }
-        return true;
+        return savedLog;
       } catch (error) {
         ctx.log?.("warn", `保存提醒记录失败：${errorText(error)}`);
         if (!isDisposed()) {
           state.auditError = "提醒记录保留在当前窗口，暂未写入本地。";
           bump("logs");
         }
-        return false;
+        return null;
       }
     });
     pendingWrite = write;
@@ -1581,7 +1651,7 @@ function createAuditStore({ ctx, state, isDisposed, bump, errorText, setNotice }
     const item = sanitize(entry);
     state.auditLog = fitAuditLog([item, ...state.auditLog]);
     bump("tabs", "logs");
-    await persist(state.auditLog);
+    await persistSnapshot(state.auditLog);
   }
   async function clearAuditLog() {
     if (isDisposed()) return;
@@ -1589,11 +1659,15 @@ function createAuditStore({ ctx, state, isDisposed, bump, errorText, setNotice }
     const empty = [];
     state.auditLog = empty;
     bump("tabs", "logs");
-    const saved = await persist(empty);
+    const saved = await persistSnapshot(empty);
     if (isDisposed()) return;
-    if (saved) setNotice("ok", "已清空推送与播音记录。");
-    else {
-      state.auditLog = fitAuditLog([...state.auditLog, ...previous]);
+    if (saved) {
+      if (state.auditLog === empty) state.auditLog = saved;
+      if (!same(saved, empty)) bump("tabs", "logs");
+      setNotice("ok", "已清空推送与播音记录。");
+    } else {
+      const currentIds = new Set(state.auditLog.map((entry) => entry.id));
+      state.auditLog = fitAuditLog([...state.auditLog, ...previous.filter((entry) => !currentIds.has(entry.id))]);
       bump("tabs", "logs");
       setNotice("error", "清空提醒记录失败，已有记录仍可查看。");
     }
@@ -1683,7 +1757,7 @@ function createPanel(ctx, {
     bodyEl.append(channelsPane, rulesPane, soundsPane, logsPane);
     shell.append(headSlot, tabsSlot, noticeWrap, bodyEl);
     host.append(styleEl, shell);
-    const stopTheme = observeHostTheme(ctx, host);
+    const stopTheme = observeTheme(ctx, host);
     const renderedVersions = {
       header: -1,
       notice: -1,
@@ -2076,14 +2150,18 @@ function createChannelActions({ state, isDisposed, bump, refreshVaultStatus, cor
       if (isDisposed()) return;
       const summary = saveRes?.channel;
       if (summary) applyChannelSummary(nextCh, summary);
-      state.config.channels = replace(state.config.channels, nextCh);
       if (state.channelDraft === draft) {
         wipeChannelDraft(draft);
         applyChannelSummary(draft, summary || nextCh);
         draft.originalType = nextCh.type;
         bump("vault");
       }
-      await persistConfig();
+      await persistConfig((config) => {
+        if (!config.channels.some((item) => item.id === nextCh.id) && config.channels.length >= MAX_CHANNELS) {
+          throw new Error(`最多支持配置 ${MAX_CHANNELS} 个推送渠道，请先删除不需要的渠道再新增。`);
+        }
+        return { ...config, channels: replace(config.channels, nextCh) };
+      });
       if (isDisposed()) return;
       if (state.channelDraft === draft) cancelEditChannel();
       void refreshVaultStatus();
@@ -2115,10 +2193,13 @@ function createChannelActions({ state, isDisposed, bump, refreshVaultStatus, cor
   }
   async function toggleChannelEnabled(channelId, enabled) {
     if (isDisposed()) return;
-    state.config.channels = state.config.channels.map((ch) => ch.id === channelId ? { ...ch, enabled: Boolean(enabled) } : ch);
-    bump("header", "tabs", "channels");
     try {
-      await persistConfig();
+      const write = persistConfig((config) => ({
+        ...config,
+        channels: config.channels.map((ch) => ch.id === channelId ? { ...ch, enabled: Boolean(enabled) } : ch)
+      }));
+      bump("header", "tabs", "channels");
+      await write;
     } catch (err) {
       setNotice("error", `保存渠道状态失败：${errorText(err)}`);
     }
@@ -2128,7 +2209,10 @@ function createChannelActions({ state, isDisposed, bump, refreshVaultStatus, cor
     const target = state.config.channels.find((ch) => ch.id === channelId);
     if (!target) return;
     deleting.add(channelId);
-    let removed;
+    let removed = null;
+    let removedIndex = -1;
+    let configRemoved = false;
+    let credentialsCleared = false;
     try {
       await refreshVaultStatus();
       if (isDisposed()) return;
@@ -2139,22 +2223,46 @@ function createChannelActions({ state, isDisposed, bump, refreshVaultStatus, cor
         setNotice("warn", "此渠道保存有加密凭据。请先解锁凭据库，再确认删除。");
         return;
       }
+      removed = { ...current, events: [...current.events || []] };
+      removedIndex = state.config.channels.findIndex((ch) => ch.id === channelId);
+      await persistConfig((config) => ({
+        ...config,
+        channels: config.channels.filter((ch) => ch.id !== channelId)
+      }));
+      configRemoved = true;
       if (state.vaultUnlocked) {
         await coreRequest("notify.channel.delete", { channelId });
-        if (isDisposed()) return;
-        applyChannelSummary(current, null);
       }
-      removed = current;
-      state.config.channels = state.config.channels.filter((ch) => ch.id !== channelId);
-      await persistConfig();
+      credentialsCleared = true;
       if (isDisposed()) return;
       state.testResults.delete(channelId);
       if (state.editingChannelId === channelId) cancelEditChannel();
       setNotice("ok", `已删除推送渠道「${target.name}」。`);
     } catch (err) {
       if (isDisposed()) return;
-      if (removed) state.config.channels.push(removed);
-      setNotice("error", `删除渠道失败，渠道仍可重试：${errorText(err)}`);
+      let restored = false;
+      if (configRemoved && !credentialsCleared && removed) {
+        try {
+          await persistConfig((config) => {
+            if (config.channels.some((ch) => ch.id === channelId)) return config;
+            const channels = [...config.channels];
+            channels.splice(Math.min(removedIndex, channels.length), 0, removed);
+            return { ...config, channels };
+          });
+          restored = true;
+        } catch {
+          if (!state.config.channels.some((ch) => ch.id === channelId)) {
+            const channels = [...state.config.channels];
+            channels.splice(Math.min(removedIndex, channels.length), 0, removed);
+            state.config = { ...state.config, channels };
+          }
+        }
+      }
+      if (configRemoved && !credentialsCleared) {
+        setNotice("error", restored ? `清理渠道凭据失败，渠道配置已恢复，可重试：${errorText(err)}` : `清理渠道凭据失败，渠道恢复写入失败，请重试：${errorText(err)}`);
+      } else {
+        setNotice("error", `删除渠道失败，渠道仍可重试：${errorText(err)}`);
+      }
     } finally {
       deleting.delete(channelId);
       if (!isDisposed()) bump("header", "tabs", "channels", "vault");
@@ -2258,6 +2366,8 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   const recentFallbackRecoveries = new LruMap(SEEN_EVENT_LIMIT);
   let vaultRefresh;
   let configWrites = Promise.resolve();
+  let committedConfig = createDefaultConfig();
+  const pendingConfigChanges = [];
   const activatedAtMs = Date.now();
   const redact = (str) => ctx?.redact?.text ? ctx.redact.text(str) : str;
   const errorText = (err) => sanitizeErrorText(err, redact);
@@ -2378,16 +2488,42 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     }
     if (disposed) return;
     state.config = normalizeConfig(rawConfig);
+    committedConfig = state.config;
     state.filterDraft = { ...state.config.filters };
     bump("header", "tabs", "channels", "rules", "sounds");
   }
-  async function persistConfig() {
-    if (disposed || !ctx?.storage?.set) return;
-    const snapshot = configSnapshot(state.config);
-    const write = configWrites.then(() => ctx.storage.set(STORAGE_CONFIG_KEY, snapshot));
+  async function commitNextConfig() {
+    const change = pendingConfigChanges[0];
+    try {
+      const saved = await updateStoredValue(
+        ctx.storage,
+        STORAGE_CONFIG_KEY,
+        (current) => configSnapshot(normalizeConfig(change(normalizeConfig(current)))),
+        { fallback: committedConfig }
+      );
+      committedConfig = normalizeConfig(saved);
+    } finally {
+      pendingConfigChanges.shift();
+      let view = committedConfig;
+      for (const pending of pendingConfigChanges) {
+        try {
+          view = normalizeConfig(pending(view));
+        } catch {
+        }
+      }
+      state.config = view;
+    }
+  }
+  function persistConfig(change = (current) => current) {
+    const optimistic = normalizeConfig(change(state.config));
+    configSnapshot(optimistic);
+    state.config = optimistic;
+    if (disposed || !ctx?.storage?.set) return Promise.resolve(state.config);
+    pendingConfigChanges.push(change);
+    const write = configWrites.then(commitNextConfig);
     configWrites = write.catch(() => {
     });
-    await write;
+    return write.then(() => state.config);
   }
   async function refreshBlobs() {
     if (!ctx?.storage?.blobs?.list) {
@@ -2464,16 +2600,19 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       audioPlayer.stop();
       await ctx.storage.blobs.delete(blobId);
       if (disposed) return;
-      let configChanged = false;
       const targetSoundId = `blob:${blobId}`;
-      for (const ev of EVENT_TYPES) {
-        if (state.config.events[ev.id]?.soundId === targetSoundId) {
-          state.config.events[ev.id].soundId = ev.defaultSound;
-          configChanged = true;
-        }
-      }
-      if (configChanged) {
-        await persistConfig();
+      if (EVENT_TYPES.some((ev) => state.config.events[ev.id]?.soundId === targetSoundId)) {
+        await persistConfig((config) => {
+          let changed = false;
+          const events = { ...config.events };
+          for (const ev of EVENT_TYPES) {
+            if (events[ev.id]?.soundId === targetSoundId) {
+              events[ev.id] = { ...events[ev.id], soundId: ev.defaultSound };
+              changed = true;
+            }
+          }
+          return changed ? { ...config, events } : config;
+        });
       }
       await refreshBlobs();
       setNotice("ok", `已删除自定义音频「${displayName || blobId}」。`);
@@ -2869,13 +3008,13 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   }
   async function updateEventRule(eventId, patch) {
     if (disposed || !state.config.events[eventId]) return;
-    state.config.events[eventId] = {
-      ...state.config.events[eventId],
-      ...patch
-    };
-    bump("rules");
     try {
-      await persistConfig();
+      const write = persistConfig((config) => {
+        const current = config.events[eventId];
+        return current ? { ...config, events: { ...config.events, [eventId]: { ...current, ...patch } } } : config;
+      });
+      bump("rules");
+      await write;
     } catch (err) {
       setNotice("error", `保存事件规则失败：${errorText(err)}`);
     }
@@ -2895,7 +3034,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       return;
     }
     state.filterFormError = "";
-    state.config.filters = {
+    const nextFilters = {
       minTurnDurationSec: Math.round(minDur),
       cooldownSec: Math.round(cd),
       dndEnabled: Boolean(state.filterDraft.dndEnabled),
@@ -2903,9 +3042,10 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       dndEnd: normalizeHHMM(state.filterDraft.dndEnd, "08:00"),
       dndAllowUrgent: Boolean(state.filterDraft.dndAllowUrgent)
     };
-    state.filterDraft = { ...state.config.filters };
     try {
-      await persistConfig();
+      const write = persistConfig((config) => ({ ...config, filters: { ...nextFilters } }));
+      state.filterDraft = { ...nextFilters };
+      await write;
       setNotice("ok", "过滤与静默时段规则已保存并生效。");
     } catch (err) {
       setNotice("error", `保存规则失败：${errorText(err)}`);
@@ -2914,10 +3054,17 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   }
   async function setMasterVolume(nextVol) {
     if (disposed) return;
-    state.config.audio.masterVolume = clampInt(nextVol, 0, 100, 70);
+    const masterVolume = clampInt(nextVol, 0, 100, 70);
+    let write;
+    try {
+      write = persistConfig((config) => ({ ...config, audio: { ...config.audio, masterVolume } }));
+    } catch {
+      setNotice("error", "音量已在当前窗口生效，写入设置失败，请重试。");
+      return;
+    }
     bump("sounds");
     try {
-      await persistConfig();
+      await write;
     } catch {
       setNotice("error", "音量已在当前窗口生效，写入设置失败，请重试。");
     }

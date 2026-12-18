@@ -87,13 +87,6 @@ func blobScopeDirName(source, pluginID string) string {
 	return "official--" + pluginID
 }
 
-func (m *Manager) pluginDataRootPath() string {
-	if strings.TrimSpace(m.dataDir) == "" {
-		return ""
-	}
-	return filepath.Join(m.dataDir, "plugin-data")
-}
-
 // openRootChild locks one named child directory of parent into a new os.Root.
 // The Lstat-before-OpenRoot dance matters because os.Root paths may contain
 // relative symlinks that resolve inside the root: a hostile symlink at the
@@ -133,14 +126,6 @@ func (m *Manager) openPluginDataRoot(create bool) (*os.Root, error) {
 	return openRootChild(m.dataRoot, "plugin-data", create)
 }
 
-func (m *Manager) pluginBlobScopeDir(source, pluginID string) string {
-	root := m.pluginDataRootPath()
-	if root == "" {
-		return ""
-	}
-	return filepath.Join(root, blobScopeDirName(source, pluginID))
-}
-
 func (m *Manager) openPluginBlobsRoot(source, pluginID string, create bool) (*os.Root, error) {
 	if m.dataRoot == nil {
 		return nil, apiError(http.StatusServiceUnavailable, "PLUGIN_STORAGE_FAILED", "插件文件存储目录不可用")
@@ -171,43 +156,6 @@ func (m *Manager) openPluginBlobsRoot(source, pluginID string, create bool) (*os
 	}
 	return blobsRoot, nil
 }
-
-func verifySafeExistingDirChain(parts ...string) (string, bool, error) {
-	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
-		return "", false, errors.New("数据目录不可用")
-	}
-	cur := filepath.Clean(parts[0])
-	info, err := os.Lstat(cur)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "", false, errors.New("基础数据目录不能是符号链接")
-	}
-	for _, seg := range parts[1:] {
-		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, `/\`) {
-			return "", false, fmt.Errorf("非法的目录段 %q", seg)
-		}
-		next := filepath.Join(cur, seg)
-		info, err := os.Lstat(next)
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", false, nil
-		}
-		if err != nil {
-			return "", false, err
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return "", false, fmt.Errorf("拒绝跟随符号链接目录 %s", seg)
-		}
-		cur = next
-	}
-	return cur, true, nil
-}
-
-var _ = verifySafeExistingDirChain
 
 // stagePluginBlobDirRemoval renames the scope directory to its .removing- twin
 // inside the held plugin-data root, so the rename is judged against the same

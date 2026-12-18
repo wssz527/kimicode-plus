@@ -1,7 +1,7 @@
 import { nextId } from "../model/identity.js";
 import { normalizeProfile } from "../model/profile-diff.js";
 import { parseTimeout, readTimeoutMs as resolvePoolTimeoutMs, timeoutSecondsText as formatTimeoutSecondsText } from "../model/timeout.js";
-import { resolveEffectiveDefaultModel } from "../../../agent-config-src/src/model/models.js";
+import { resolveEffectiveDefaultModel } from "../../../build/shared/models.js";
 
 export function cloneProfileToDraft(profile) {
   const norm = normalizeProfile(profile);

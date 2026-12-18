@@ -3,7 +3,6 @@ package quota
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -501,7 +500,7 @@ func parseCodeMoney(value any) *codeMoney {
 }
 
 func (c *CodeUsage) request(ctx context.Context, key string) (any, string, *int) {
-	return requestCodeUsage(ctx, c.client, c.timeoutMS, CodeUsageEndpoint, key)
+	return getAuthorizedJSON(ctx, c.client, c.timeoutMS, CodeUsageEndpoint, key)
 }
 
 // FetchCodeUsageWithToken fetches and parses Kimi Code subscription usage for
@@ -515,7 +514,7 @@ func FetchCodeUsageWithToken(ctx context.Context, client *http.Client, endpoint 
 	if target == "" {
 		target = CodeUsageEndpoint
 	}
-	document, code, status := requestCodeUsage(ctx, client, defaultTimeoutMS, target, secret)
+	document, code, status := getAuthorizedJSON(ctx, client, defaultTimeoutMS, target, secret)
 	if code != "" {
 		return CodeUsagePayload{}, code, status
 	}
@@ -524,59 +523,6 @@ func FetchCodeUsageWithToken(ctx context.Context, client *http.Client, endpoint 
 		return CodeUsagePayload{}, parseCode, status
 	}
 	return parsed, "", status
-}
-
-func requestCodeUsage(ctx context.Context, client *http.Client, timeoutMS int64, endpoint string, key string) (any, string, *int) {
-	if client == nil {
-		return nil, "network_error", nil
-	}
-	activeClient := client
-	if activeClient.Timeout == 0 {
-		copied := *activeClient
-		if timeoutMS <= 0 {
-			timeoutMS = defaultTimeoutMS
-		}
-		copied.Timeout = time.Duration(timeoutMS) * time.Millisecond
-		activeClient = &copied
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, "network_error", nil
-	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Authorization", "Bearer "+key)
-	reply, err := activeClient.Do(request)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, "timeout", nil
-		}
-		return nil, "network_error", nil
-	}
-	defer func() { _ = reply.Body.Close() }()
-	if reply.StatusCode < 200 || reply.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(reply.Body, maxErrorBodyBytes))
-		status := reply.StatusCode
-		switch {
-		case status == 401 || status == 403:
-			return nil, "auth_rejected", &status
-		case status == 429:
-			return nil, "rate_limited", &status
-		default:
-			return nil, "upstream_error", &status
-		}
-	}
-	raw, err := io.ReadAll(io.LimitReader(reply.Body, maxResponseBytes+1))
-	if err != nil {
-		return nil, "network_error", nil
-	}
-	if len(raw) > maxResponseBytes {
-		return nil, "response_too_large", nil
-	}
-	var document any
-	if json.Unmarshal(raw, &document) != nil {
-		return nil, "invalid_response", nil
-	}
-	return document, "", nil
 }
 
 // Invalidate clears any cached reading and taints the active identity until a

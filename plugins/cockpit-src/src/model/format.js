@@ -1,13 +1,5 @@
-export function errorText(cause) {
-  if (!cause) return "未知错误";
-  if (typeof cause === "string") return cause;
-  if (cause instanceof Error && cause.message) return cause.message;
-  if (typeof cause === "object" && typeof cause.message === "string" && cause.message) {
-    return cause.message;
-  }
-  return String(cause);
-}
-
+import { errorText, shortWorkdir } from "../../../build/shared/session.js";
+export { errorText, shortWorkdir };
 export function isCoreDisconnectedError(cause) {
   const code = typeof cause?.code === "string" ? cause.code.toUpperCase() : "";
   const status = typeof cause?.status === "number" ? cause.status : 0;
@@ -48,16 +40,6 @@ export function parseTimestampMs(raw) {
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
   return 0;
-}
-
-export function shortWorkdir(cwd) {
-  const raw = typeof cwd === "string" ? cwd.trim() : "";
-  if (!raw) return "";
-  const normalized = raw.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (!normalized) return raw;
-  const parts = normalized.split("/").filter(Boolean);
-  if (parts.length <= 2) return normalized;
-  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
 export function formatDuration(ms) {

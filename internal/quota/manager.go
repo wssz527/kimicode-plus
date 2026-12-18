@@ -231,39 +231,27 @@ func identityKey(providerID, accountTag string) string {
 	return providerID + "|" + accountTag
 }
 
-type httpTarget struct {
-	url     string
-	headers map[string]string
-}
-
-func targetOf(adapter Adapter, secret string) *httpTarget {
-	headers := map[string]string{
-		"Accept":        "application/json",
-		"Authorization": "Bearer " + secret,
-	}
-	return &httpTarget{url: adapter.Endpoint, headers: headers}
-}
-
-// fetch reads one endpoint. The reply body is bounded, and an error body is
-// drained without being kept: a refusal can echo the request, and nothing from it
-// may reach a log or the panel.
-func (m *Manager) fetch(ctx context.Context, target *httpTarget) (any, string, *int) {
-	if m.client == nil {
+// getAuthorizedJSON reads one endpoint. The reply body is bounded, and an error
+// body is drained without being kept: a refusal can echo the request, and
+// nothing from it may reach a log or the panel.
+func getAuthorizedJSON(ctx context.Context, client *http.Client, timeoutMS int64, endpoint, secret string) (any, string, *int) {
+	if client == nil {
 		return nil, "network_error", nil
 	}
-	client := m.client
+	if timeoutMS <= 0 {
+		timeoutMS = defaultTimeoutMS
+	}
 	if client.Timeout == 0 {
 		copied := *client
-		copied.Timeout = time.Duration(m.timeoutMS) * time.Millisecond
+		copied.Timeout = time.Duration(timeoutMS) * time.Millisecond
 		client = &copied
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.url, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, "network_error", nil
 	}
-	for name, value := range target.headers {
-		request.Header.Set(name, value)
-	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Authorization", "Bearer "+secret)
 	reply, err := client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -377,8 +365,7 @@ func (m *Manager) refreshOne(ctx context.Context, provider Provider) RefreshResu
 		return RefreshResult{SourceID: sourceID, Status: "throttled", Skipped: optString("throttled")}
 	}
 	m.putCredentialState(provider.ID, "present")
-	target := targetOf(adapter, secret)
-	document, code, status := m.fetch(ctx, target)
+	document, code, status := getAuthorizedJSON(ctx, m.client, m.timeoutMS, adapter.Endpoint, secret)
 	if code != "" {
 		return m.failSource(provider, tag, attemptedAt, previous, code, status)
 	}

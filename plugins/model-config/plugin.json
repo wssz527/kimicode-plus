@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.model-config",
   "name": "模型能力配置",
-  "version": "1.0.3",
+  "version": "1.0.5",
   "minCoreVersion": "0.2.15",
   "apiVersion": 2,
-  "description": "给各家模型设置识图、思考深度和字数上限，支持一键套用推荐值。",
+  "description": "自动拉取厂商上游模型表、多源实时匹配模型能力与思考深度，手输模型名即时推荐确认。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],

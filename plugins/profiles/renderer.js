@@ -1,6 +1,6 @@
 /* 由 plugins/profiles-src/build/bundle.mjs 生成 */
 
-// plugins/agent-config-src/src/model/models.js
+// plugins/build/shared/models.js
 var CAPABILITY_LABELS = {
   image_in: "图片",
   video_in: "视频",
@@ -157,7 +157,7 @@ function matchProfileForDirectory(profiles, cwd) {
   };
 }
 
-// plugins/agent-config-src/src/model/timeout.js
+// plugins/build/shared/timeout.js
 var MIN_TIMEOUT_MS = 1e3;
 var MAX_TIMEOUT_MS = 72e5;
 var timeoutRange = "1–7200 秒（1000–7200000 毫秒，精确到 1 毫秒）";
@@ -194,7 +194,7 @@ function formatTimeout(ms, empty = "未设置") {
   return ms > 0 ? `${timeoutSecondsText(ms)} 秒` : empty;
 }
 
-// plugins/agent-config-src/src/model/rules.js
+// plugins/build/shared/rules.js
 var TOOL = /[\p{L}\p{N}_.:-]/u;
 function parseRulePattern(pattern) {
   const text = String(pattern ?? "");
@@ -1077,6 +1077,51 @@ function draftToProfile(draft) {
   };
 }
 
+// plugins/build/shared/dom.js
+function observeTheme(ctx, root, applyScheme = () => {
+}) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+    applyScheme(scheme);
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
+}
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+function drawIcon(doc, paths, size, stroke = "1.9") {
+  const create = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", tag) : doc.createElement(tag);
+  const svg = create("svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", stroke);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = create("path");
+    path.setAttribute("d", d);
+    if (typeof svg.append === "function") svg.append(path);
+    else svg.appendChild(path);
+  }
+  return svg;
+}
+
 // plugins/profiles-src/src/ui/common.js
 var LAYERS_ICON_PATH = "M12 3 2 8l10 5 10-5-10-5ZM2 13l10 5 10-5M2 18l10 5 10-5";
 var ICONS = Object.freeze({
@@ -1173,23 +1218,13 @@ var SHARED_CLASSES = {
   "pf-textarea": "ekdp-p-textarea",
   "pf-f-btn": "ekdp-p-btn ekdp-p-btn-sm"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value === void 0 || value === null || value === false) continue;
     if (key === "class") {
-      node.className = surfaceClasses(value);
+      node.className = surfaceClasses2(value);
     } else if (key === "text") {
       node.textContent = String(value);
     } else if (key === "disabled") {
@@ -1218,34 +1253,9 @@ function el(doc, tag, attrs = {}, children = []) {
   return node;
 }
 function createSvg(doc, paths, size = 15) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.75");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
+  const svg = drawIcon(doc, paths, size, "1.75");
   svg.setAttribute("focusable", "false");
-  for (const d of paths) {
-    const path = doc.createElementNS(ns, "path");
-    path.setAttribute("d", d);
-    svg.append(path);
-  }
   return svg;
-}
-function observeHostTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
 }
 function createSwitchButton(doc, kit, options) {
   if (kit?.createSwitch) {
@@ -1293,7 +1303,7 @@ function mountProfileBanner(ctx, container, { alive, showProfile, ignorePrompt, 
   card.setAttribute("aria-live", "polite");
   host.append(style, card);
   container.append(host);
-  const stopTheme = observeHostTheme(ctx, host);
+  const stopTheme = observeTheme(ctx, host);
   const render = (data) => {
     if (!alive() || !data) return;
     const { profile, matchType, diff: currentDiff, cwd, sessionId } = data;
@@ -2577,7 +2587,7 @@ function createPanel({
     shell.append(head, noticeHost, scroll, footer);
     host.append(style, shell);
     container.append(host);
-    const stopTheme = observeHostTheme(ctx, host);
+    const stopTheme = observeTheme(ctx, host);
     const modelObservers = /* @__PURE__ */ new Set();
     const refreshChoices = () => {
       for (const update of modelObservers) update();

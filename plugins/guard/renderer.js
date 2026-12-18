@@ -1,6 +1,6 @@
 /* 由 plugins/guard-src/build/bundle.mjs 生成 */
 
-// plugins/cockpit-src/src/services/settings-events.js
+// plugins/build/shared/settings-events.js
 function watchPluginSettings(pluginId, onSaved) {
   const observers = /* @__PURE__ */ new Set();
   const active = /* @__PURE__ */ new WeakSet();
@@ -46,7 +46,7 @@ function watchPluginSettings(pluginId, onSaved) {
   };
 }
 
-// plugins/guard-src/src/model/format.js
+// plugins/build/shared/metrics.js
 function parseTimestampMs(value) {
   if (typeof value === "number" && Number.isFinite(value) && value > 0) {
     return value < 1e12 ? value * 1e3 : value;
@@ -63,6 +63,29 @@ function parseTimestampMs(value) {
   }
   return 0;
 }
+function normalizedStatus(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+function formatDateTime(ts) {
+  const ms = parseTimestampMs(ts);
+  if (!ms) return "--";
+  const d = new Date(ms);
+  const pad = (v) => String(v).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+var FAILED_TOOL_STATUSES = /* @__PURE__ */ new Set([
+  "failed",
+  "error",
+  "errored",
+  "timeout",
+  "timed_out",
+  "denied",
+  "rejected",
+  "crashed",
+  "exception"
+]);
+
+// plugins/guard-src/src/model/format.js
 function formatDuration(ms) {
   const safe = Math.max(0, Number(ms) || 0);
   const totalSec = Math.floor(safe / 1e3);
@@ -86,13 +109,6 @@ function formatClock(ts) {
   const d = new Date(ms);
   const pad = (v) => String(v).padStart(2, "0");
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-function formatDateTime(ts) {
-  const ms = parseTimestampMs(ts);
-  if (!ms) return "--";
-  const d = new Date(ms);
-  const pad = (v) => String(v).padStart(2, "0");
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 function truncateText(value, maxLen = 160) {
   const text2 = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -129,9 +145,6 @@ function stringFromField(value) {
     }
   }
   return "";
-}
-function normalizedStatus(value) {
-  return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 function formatHitRateLabel(totals) {
   if (!totals || typeof totals !== "object") return "--";
@@ -304,7 +317,7 @@ function createGuardActions({ ctx, state, isDisposed, notifyUI, appendAudit, set
   return { openSession, abortSessionTurn, stopTaskAction, dismissAlert, snoozeTaskAlert, restoreMutedAlerts, toggleBanner, toggleCockpitLink };
 }
 
-// plugins/cockpit-src/src/model/stall-policy.js
+// plugins/build/shared/stall-policy.js
 var DEFAULT_SHELL_STALL_MINUTES = 15;
 var DEFAULT_SUBAGENT_STALL_MINUTES = 25;
 var MINUTE_MS = 6e4;
@@ -639,17 +652,6 @@ function normalizeSettings(raw) {
 }
 
 // plugins/guard-src/src/model/tool-loop.js
-var FAILED_TOOL_STATUSES = /* @__PURE__ */ new Set([
-  "failed",
-  "error",
-  "errored",
-  "timeout",
-  "timed_out",
-  "denied",
-  "rejected",
-  "crashed",
-  "exception"
-]);
 var INFLIGHT_TOOL_STATUSES = /* @__PURE__ */ new Set([
   "running",
   "pending",
@@ -1665,7 +1667,52 @@ function createGuardScanner({
 // plugins/guard-src/src/styles/guard.css
 var guard_default = '.ekdp-guard-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color-scheme: light; color: var(--ekdp-text); font: 13px/1.5 var(--ekdp-font-ui); }\n.ekdp-guard-panel:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }\n:where(.ekdp-guard-panel) * { box-sizing: border-box; }\n:where(.ekdp-guard-panel) .guard-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--ekdp-bg); -webkit-app-region: no-drag; }\n:where(.ekdp-guard-panel) button, :where(.ekdp-guard-panel) input, :where(.ekdp-guard-panel) summary { -webkit-app-region: no-drag; font-family: inherit; }\n:where(.ekdp-guard-panel) button:focus-visible, :where(.ekdp-guard-panel) input:focus-visible, :where(.ekdp-guard-panel) summary:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-guard-panel) .guard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }\n:where(.ekdp-guard-panel) .guard-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n:where(.ekdp-guard-panel) .guard-head-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--ekdp-accent); flex-shrink: 0; }\n:where(.ekdp-guard-panel) .guard-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n:where(.ekdp-guard-panel) .guard-title-row { display: flex; align-items: center; gap: 6px; }\n:where(.ekdp-guard-panel) .guard-title { line-height: 1.3; white-space: nowrap; }\n:where(.ekdp-guard-panel) .guard-meta { font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-guard-panel) .guard-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: var(--ekdp-success); }\n:where(.ekdp-guard-panel) .guard-dot.is-warn { background: var(--ekdp-warning); }\n:where(.ekdp-guard-panel) .guard-dot.is-danger { background: var(--ekdp-danger); }\n:where(.ekdp-guard-panel) .guard-status-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; background: color-mix(in srgb, var(--ekdp-success) 14%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-guard-panel) .guard-status-pill.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-guard-panel) .guard-status-pill.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-guard-panel) .guard-btn.is-primary { border-color: var(--ekdp-accent); }\n:where(.ekdp-guard-panel) .guard-btn.is-primary:hover:not(:disabled) { filter: brightness(0.95); }\n:where(.ekdp-guard-panel) .guard-btn.is-danger { border-color: var(--ekdp-danger); }\n:where(.ekdp-guard-panel) .guard-btn.is-danger:hover:not(:disabled) { filter: brightness(0.94); }\n:where(.ekdp-guard-panel) .guard-btn.is-ghost { border-color: transparent; }\n:where(.ekdp-guard-panel) .guard-spin svg { animation: guardSpin 0.9s linear infinite; }\n@keyframes guardSpin {\n  to { transform: rotate(360deg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-guard-panel) .guard-spin svg { animation: none; }\n}\n:where(.ekdp-guard-panel) .guard-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }\n:where(.ekdp-guard-panel) .guard-stat { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); min-width: 0; text-align: left; cursor: pointer; appearance: none; transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease; }\n:where(.ekdp-guard-panel) .guard-stat:hover { border-color: color-mix(in srgb, var(--ekdp-accent) 50%, var(--ekdp-line)); background: var(--ekdp-hover); }\n:where(.ekdp-guard-panel) .guard-stat.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, transparent); }\n:where(.ekdp-guard-panel) .guard-stat.is-warn { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 9%, transparent); }\n:where(.ekdp-guard-panel) .guard-stat.is-selected { border-color: var(--ekdp-accent); box-shadow: inset 0 0 0 1px var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary)); }\n:where(.ekdp-guard-panel) .guard-stat.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: inset 0 0 0 1px var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); }\n:where(.ekdp-guard-panel) .guard-stat.is-warn.is-selected { border-color: var(--ekdp-warning); box-shadow: inset 0 0 0 1px var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 14%, transparent); }\n:where(.ekdp-guard-panel) .guard-stat-label { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-guard-panel) .guard-stat-value { font-size: 16px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }\n:where(.ekdp-guard-panel) .guard-stat.is-danger .guard-stat-value { color: var(--ekdp-danger); }\n:where(.ekdp-guard-panel) .guard-stat.is-warn .guard-stat-value { color: var(--ekdp-warning); }\n:where(.ekdp-guard-panel) .guard-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 14px; }\n:where(.ekdp-guard-panel) .guard-notice { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 12px; color: var(--ekdp-text); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-guard-panel) .guard-notice.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-guard-panel) .guard-notice.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-guard-panel) .guard-section { display: flex; flex-direction: column; gap: 8px; }\n:where(.ekdp-guard-panel) .guard-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-guard-panel) .guard-sec-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-guard-panel) .guard-sec-sub { font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-guard-panel) .guard-empty { padding: 14px 12px; display: flex; flex-direction: column; gap: 4px; }\n:where(.ekdp-guard-panel) .guard-empty-head { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; color: var(--ekdp-success); }\n:where(.ekdp-guard-panel) .guard-empty-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); }\n:where(.ekdp-guard-panel) .guard-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }\n:where(.ekdp-guard-panel) .guard-card.is-high { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); }\n:where(.ekdp-guard-panel) .guard-card.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, var(--ekdp-line)); }\n:where(.ekdp-guard-panel) .guard-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }\n:where(.ekdp-guard-panel) .guard-card-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n:where(.ekdp-guard-panel) .guard-badge.is-high { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-guard-panel) .guard-badge.is-warning { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-guard-panel) .guard-badge.is-neutral { background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); }\n:where(.ekdp-guard-panel) .guard-badge.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent); }\n:where(.ekdp-guard-panel) .guard-card-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n:where(.ekdp-guard-panel) .guard-card-time { font-size: 11px; color: var(--ekdp-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }\n:where(.ekdp-guard-panel) .guard-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; margin: 0; font-size: 12px; }\n:where(.ekdp-guard-panel) .guard-kv dt { color: var(--ekdp-text-muted); white-space: nowrap; }\n:where(.ekdp-guard-panel) .guard-kv dd { margin: 0; color: var(--ekdp-text); word-break: break-word; font-variant-numeric: tabular-nums; }\n:where(.ekdp-guard-panel) .guard-code { font-family: var(--ekdp-font-mono); font-size: 11.5px; padding: 1px 5px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); word-break: break-all; }\n:where(.ekdp-guard-panel) .guard-summary-box { padding: 6px 8px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text); word-break: break-word; line-height: 1.45; }\n:where(.ekdp-guard-panel) .guard-tip { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); line-height: 1.45; }\n:where(.ekdp-guard-panel) .guard-turn-table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; }\n:where(.ekdp-guard-panel) .guard-turn-wrap { overflow-x: auto; border: 1px solid var(--ekdp-line); border-radius: 6px; }\n:where(.ekdp-guard-panel) .guard-turn-table th, :where(.ekdp-guard-panel) .guard-turn-table td { padding: 5px 7px; text-align: left; border-bottom: 1px solid var(--ekdp-line); white-space: nowrap; }\n:where(.ekdp-guard-panel) .guard-turn-table tr:last-child td { border-bottom: 0; }\n:where(.ekdp-guard-panel) .guard-turn-table th { color: var(--ekdp-text-muted); font-weight: 500; background: var(--ekdp-bg-secondary); }\n:where(.ekdp-guard-panel) .guard-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; }\n:where(.ekdp-guard-panel) .guard-details { border: 1px solid var(--ekdp-line); border-radius: 8px; background: var(--ekdp-surface); overflow: hidden; }\n:where(.ekdp-guard-panel) .guard-details > summary { list-style: none; cursor: pointer; padding: 9px 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; background: var(--ekdp-bg-secondary); user-select: none; }\n:where(.ekdp-guard-panel) .guard-details > summary::-webkit-details-marker { display: none; }\n:where(.ekdp-guard-panel) .guard-details-body { padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-guard-panel) .guard-list { display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-guard-panel) .guard-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); min-width: 0; }\n:where(.ekdp-guard-panel) .guard-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-guard-panel) .guard-row-title { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-guard-panel) .guard-row-sub { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-guard-panel) .guard-cache-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }\n:where(.ekdp-guard-panel) .guard-cache-cell { padding: 6px 8px; border-radius: 6px; background: var(--ekdp-bg-secondary); display: flex; flex-direction: column; gap: 1px; }\n:where(.ekdp-guard-panel) .guard-cache-cell span { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-guard-panel) .guard-cache-cell strong { font-size: 13px; font-variant-numeric: tabular-nums; }\n:where(.ekdp-guard-panel) .guard-check-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; font-size: 12px; }\n:where(.ekdp-guard-panel) .guard-audit-row { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-size: 11.5px; }\n:where(.ekdp-guard-panel) .guard-audit-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n:where(.ekdp-guard-panel) .guard-audit-msg { color: var(--ekdp-text); word-break: break-word; }\n:where(.ekdp-guard-panel) .guard-muted-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); font-size: 11.5px; color: var(--ekdp-text-muted); }\n.ekdp-guard-banner { all: initial; position: fixed; top: 52px; right: 16px; z-index: 9100; max-width: min(440px, calc(100vw - 32px)); pointer-events: auto; color-scheme: light; font: 12.5px/1.45 var(--ekdp-font-ui); color: var(--ekdp-text); }\n.ekdp-guard-banner:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) { color-scheme: dark; }\n:where(.ekdp-guard-banner) * { box-sizing: border-box; }\n:where(.ekdp-guard-banner) .guard-banner { display: flex; flex-direction: column; gap: 7px; padding: 9px 11px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-danger) 48%, var(--ekdp-border)); border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); background: var(--ekdp-bg); color: var(--ekdp-text); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); -webkit-app-region: no-drag; }\n:where(.ekdp-guard-banner) .guard-banner-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-guard-banner) .guard-banner-head { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; font-size: 12.5px; }\n:where(.ekdp-guard-banner) .guard-banner-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ekdp-danger); flex-shrink: 0; }\n:where(.ekdp-guard-banner) .guard-banner-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-guard-banner) .guard-banner-pager { display: inline-flex; align-items: center; gap: 2px; padding: 0 3px; border-radius: 999px; background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); flex-shrink: 0; }\n:where(.ekdp-guard-banner) .guard-banner-page-btn { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 999px; background: transparent; color: inherit; font-size: 12px; line-height: 1; padding: 0; }\n:where(.ekdp-guard-banner) .guard-banner-page-btn:hover { background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }\n:where(.ekdp-guard-banner) .guard-banner-count { padding: 0 3px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; flex-shrink: 0; }\n:where(.ekdp-guard-banner) .guard-banner-sub { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n:where(.ekdp-guard-banner) .guard-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-guard-banner) button { -webkit-app-region: no-drag; font-family: inherit; cursor: pointer; }\n:where(.ekdp-guard-banner) button:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-guard-banner) .guard-b-btn { display: inline-flex; align-items: center; justify-content: center; height: 24px; padding: 0 9px; white-space: nowrap; }\n:where(.ekdp-guard-banner) .guard-b-btn.is-danger { border-color: var(--ekdp-danger); }\n:where(.ekdp-guard-banner) .guard-b-btn.is-danger:hover:not(:disabled) { filter: brightness(0.94); }\n:where(.ekdp-guard-banner) .guard-b-close { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-muted); flex-shrink: 0; }\n:where(.ekdp-guard-banner) .guard-b-close:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n\n:where(.ekdp-guard-panel) .guard-head-left { flex: 1 1 auto; }\n:where(.ekdp-guard-panel) .guard-intro { margin: 0; padding: 8px 14px; color: var(--ekdp-text-secondary); font-size: 12px; }\n:where(.ekdp-guard-panel) .guard-card[hidden] { display: none; }\n:where(.ekdp-guard-panel) .guard-status-pill { flex-shrink: 0; }\n:where(.ekdp-guard-panel) .guard-head { flex-wrap: wrap; }\n:where(.ekdp-guard-panel) .guard-body > * { flex: 0 0 auto; }\n';
 
-// plugins/cockpit-src/src/state/store.js
+// plugins/build/shared/dom.js
+function observeTheme(ctx, root, applyScheme = () => {
+}) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+    applyScheme(scheme);
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
+}
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+function drawIcon(doc, paths, size, stroke = "1.9") {
+  const create = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", tag) : doc.createElement(tag);
+  const svg = create("svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", stroke);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = create("path");
+    path.setAttribute("d", d);
+    if (typeof svg.append === "function") svg.append(path);
+    else svg.appendChild(path);
+  }
+  return svg;
+}
+
+// plugins/build/shared/view.js
 var handlers = /* @__PURE__ */ new WeakMap();
 function bindViewEvent(node, type, listener) {
   let byType = handlers.get(node);
@@ -1786,23 +1833,13 @@ var SHARED_CLASSES = {
   "guard-badge": "ekdp-kit-badge",
   "guard-b-btn": "ekdp-p-btn ekdp-p-btn-sm"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
   for (const [key2, val] of Object.entries(attrs || {})) {
     if (val === void 0 || val === null || val === false) continue;
     if (key2 === "class") {
-      node.className = surfaceClasses(val);
+      node.className = surfaceClasses2(val);
     } else if (key2 === "text") {
       node.textContent = String(val);
     } else if (key2 === "value" && "value" in node) {
@@ -1831,33 +1868,7 @@ function el(doc, tag, attrs = {}, children = []) {
   return node;
 }
 function createSvg(doc, paths, size = 15) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = doc.createElementNS(ns, "path");
-    p.setAttribute("d", d);
-    svg.append(p);
-  }
-  return svg;
-}
-function observeHostTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
+  return drawIcon(doc, paths, size);
 }
 
 // plugins/guard-src/src/ui/onboarding.js
@@ -2104,7 +2115,7 @@ function createGuardPanel({
     shell.append(headEl, intro, stripEl, bodyEl);
     host.append(style, shell);
     element.append(host);
-    const stopTheme = observeHostTheme(ctx, host);
+    const stopTheme = observeTheme(ctx, host);
     thresholdSummary.textContent = "提醒设置";
     function renderThresholdsSection() {
       thresholdBody.replaceChildren(
@@ -2469,7 +2480,7 @@ function createGuardFloating({ ctx, state, isDisposed, getPanel, getUnackedHighA
       box.setAttribute("aria-live", "assertive");
       host.append(style, box);
       container.append(host);
-      const stopTheme = observeHostTheme(ctx, host);
+      const stopTheme = observeTheme(ctx, host);
       const render = (alerts) => {
         if (isDisposed() || !alerts.length) return;
         let activeIdx = alerts.findIndex((item) => item.id === state.bannerSelectedId);

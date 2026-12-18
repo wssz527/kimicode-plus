@@ -956,15 +956,13 @@ function PluginModal({
 }
 
 export interface PluginSettingsProps {
-  /** Rendered inside the settings dialog, where the page header is the dialog's. */
-  embedded?: boolean;
   /** Native host bridge for local package picking and scheduler auto-attach. */
   host?: NativeHost | null;
   /** Notifies the host settings surface when entering or leaving a single-plugin detail subpage. */
   onDetailChange?: (active: boolean) => void;
 }
 
-export function PluginSettings({ embedded = false, host = null, onDetailChange }: PluginSettingsProps) {
+export function PluginSettings({ host = null, onDetailChange }: PluginSettingsProps) {
   const plugins = useResource("plugins/list", () => api.plugins.list());
   const updates = useResource("plugins/updates", () => api.plugins.updates());
   const [selected, setSelected] = useState<string | null>(null);
@@ -1809,7 +1807,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   if (current && current.state === "UNINSTALLED") {
     const meta = resolveExtensionMeta(current.id, current);
     return (
-      <div className={embedded ? "ekds-plugins ekds-subpage" : "page"} data-ekd-plugin-detail={current.id}>
+      <div className="ekds-plugins ekds-subpage" data-ekd-plugin-detail={current.id}>
         <button type="button" className="ekds-back" ref={backRef} onClick={closeDetail}>
           <Icon name="arrowRight" size={14} />返回增强插件
         </button>
@@ -1853,7 +1851,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       entryHint: current.entryHint ?? currentUpdate?.entryHint,
     });
     return (
-      <div className={embedded ? "ekds-plugins ekds-subpage" : "page"} data-ekd-plugin-detail={current.id}>
+      <div className="ekds-plugins ekds-subpage" data-ekd-plugin-detail={current.id}>
         <button type="button" className="ekds-back" ref={backRef} onClick={closeDetail}>
           <Icon name="arrowRight" size={14} />返回增强插件
         </button>
@@ -2404,7 +2402,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   }
 
   return (
-    <div className={embedded ? "ekds-plugins" : "page"}>
+    <div className="ekds-plugins">
       <div className="plugins-toolbar" data-ekd-plugins-toolbar="true">
         <div className="plugins-toolbar-left">
           <span className="plugins-summary" data-ekd-plugins-summary="true">

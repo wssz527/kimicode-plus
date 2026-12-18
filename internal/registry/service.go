@@ -3,7 +3,6 @@ package registry
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -779,12 +778,4 @@ func (s *Service) ImportModelsDev(ctx context.Context, catalog ModelsDevCatalog,
 		return ModelsDevResult{}, err
 	}
 	return ModelsDevResult{Preview: false, Revision: imported.Revision, Summary: changeSummary{Created: imported.Created, Updated: imported.Updated, Unchanged: imported.Unchanged}, Import: &imported}, nil
-}
-
-func (s *Service) decodeCatalog(raw json.RawMessage) (ModelsDevCatalog, error) {
-	var catalog ModelsDevCatalog
-	if err := json.Unmarshal(raw, &catalog); err != nil {
-		return ModelsDevCatalog{}, badRequest("INVALID_CATALOG", "catalog 必须是 models.dev providers 映射对象")
-	}
-	return catalog, nil
 }

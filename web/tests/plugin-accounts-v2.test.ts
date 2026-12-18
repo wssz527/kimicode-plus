@@ -279,10 +279,10 @@ function fixture(t: TestContext, options: { floating?: "sync" | "async" | "faile
   };
 }
 
-test("bundle keeps the public exports and the v1.1.4 manifest contract", () => {
+test("bundle keeps the public exports and the v1.1.5 manifest contract", () => {
   assert.deepEqual(Object.keys(accounts).sort(), ["COMMAND_OPEN_SWITCH", "PLUGIN_ID", "activate", "formatQuotaSummary", "normalizeQuotaWindow", "renderSettings"]);
   const manifest = JSON.parse(readFileSync("../plugins/accounts/plugin.json", "utf8"));
-  assert.equal(manifest.version, "1.1.4");
+  assert.equal(manifest.version, "1.1.5");
   assert.equal(manifest.minCoreVersion, "0.2.25");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:settings", "ui:settings-slot", "ui:floating", "accounts:read", "accounts:manage", "metrics:read", "sessions:read", "sessions:send", "storage", "commands"]);

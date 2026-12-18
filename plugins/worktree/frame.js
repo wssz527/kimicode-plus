@@ -3,6 +3,145 @@
 // plugins/worktree-src/src/styles/worktree.css
 var worktree_default = ".wt-app { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--ekdp-bg); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.45; overflow: hidden; position: relative; }\n.wt-num { font-variant-numeric: tabular-nums; }\n.wt-header { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--ekdp-bg); border-bottom: 1px solid var(--ekdp-line); }\n.wt-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }\n.wt-title-group { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.wt-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n.wt-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.wt-readonly-tag { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 500; color: var(--ekdp-text-secondary); background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); flex-shrink: 0; }\n.wt-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }\n.wt-toolbar-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }\n.wt-btn--icon { width: 26px; height: 26px; padding: 0; }\n.wt-btn:focus-visible, .wt-input:focus-visible, .wt-switch:focus-visible, .wt-session-pill:focus-visible, .wt-filter-pill:focus-visible, .wt-expand-btn:focus-visible, .wt-repo-toggle:focus-visible, .wt-copy-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.wt-switch { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; white-space: nowrap; user-select: none; }\n.wt-switch-track { position: relative; display: inline-block; width: 26px; height: 14px; border-radius: 999px; background: var(--ekdp-border); transition: background-color 0.14s ease; flex-shrink: 0; }\n.wt-switch-thumb { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 999px; background: #ffffff; transition: transform 0.14s ease; }\n.wt-switch.is-on .wt-switch-track { background: var(--ekdp-accent); }\n.wt-switch.is-on .wt-switch-thumb { transform: translateX(12px); }\n.wt-switch.is-on { color: var(--ekdp-text); }\n.wt-meta-strip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted); }\n.wt-watch-drawer { padding: 8px 10px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); display: flex; flex-direction: column; gap: 8px; }\n.wt-watch-form { display: flex; align-items: center; gap: 6px; min-width: 0; }\n.wt-input { flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 8px; }\n.wt-input.wt-mono { font-family: var(--ekdp-font-mono); font-size: 11.5px; }\n.wt-input::placeholder { color: var(--ekdp-text-muted); }\n.wt-watch-hint { font-size: 11px; color: var(--ekdp-text-muted); margin: 0; }\n.wt-watch-list { display: flex; flex-direction: column; gap: 5px; }\n.wt-watch-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); min-width: 0; }\n.wt-watch-item-path { font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.wt-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 12px; display: flex; flex-direction: column; gap: 12px; }\n.wt-content-wrap { width: 100%; max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }\n.wt-radar-section { display: flex; flex-direction: column; gap: 10px; }\n.wt-radar-safe { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--ekdp-radius-md); border: 1px solid color-mix(in srgb, var(--ekdp-success) 34%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-success) 8%, var(--ekdp-surface)); }\n.wt-radar-safe-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.wt-status-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }\n.wt-status-pill--success { background: color-mix(in srgb, var(--ekdp-success) 16%, transparent); color: var(--ekdp-success); }\n.wt-status-pill--danger { background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); }\n.wt-status-pill--warning { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }\n.wt-radar-safe-text { font-size: 12.5px; font-weight: 500; color: var(--ekdp-text); }\n.wt-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; }\n.wt-kpi-card { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }\n.wt-kpi-val { font-size: 16px; font-weight: 600; color: var(--ekdp-text); font-variant-numeric: tabular-nums; line-height: 1.25; }\n.wt-radar-box { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }\n.wt-radar-box--danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 7%, var(--ekdp-surface)); }\n.wt-radar-box--warning { border-color: color-mix(in srgb, var(--ekdp-warning) 42%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 7%, var(--ekdp-surface)); }\n.wt-radar-box-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.wt-radar-box-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ekdp-text); }\n.wt-watch-hint.is-error, .wt-watch-item-sub.is-danger, .wt-radar-box--danger .wt-radar-box-title { color: var(--ekdp-danger); }\n.wt-radar-box-desc { margin: 0; font-size: 11.5px; color: var(--ekdp-text-secondary); }\n.wt-radar-list { display: flex; flex-direction: column; gap: 8px; }\n.wt-conflict-card { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }\n.wt-conflict-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.wt-conflict-file { display: inline-flex; align-items: center; gap: 5px; font-family: var(--ekdp-font-mono); font-size: 12.5px; font-weight: 600; color: var(--ekdp-danger); word-break: break-all; }\n.wt-shared-title { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n.wt-conflict-wt-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--ekdp-text-secondary); }\n.wt-session-pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; }\n.wt-session-pill:hover:not(:disabled) { background: color-mix(in srgb, var(--ekdp-accent) 18%, var(--ekdp-surface)); border-color: var(--ekdp-accent); }\n.wt-session-pill:disabled { opacity: 0.6; cursor: wait; }\n.wt-session-pill.is-current { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 16%, var(--ekdp-surface)); }\n.wt-session-pill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }\n.wt-session-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--ekdp-accent); flex-shrink: 0; }\n.wt-session-dot.is-busy { background: var(--ekdp-success); }\n.wt-session-dot.is-pending { background: var(--ekdp-warning); }\n.wt-filter-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }\n.wt-filter-pill { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500; cursor: pointer; }\n.wt-filter-pill.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 50%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); font-weight: 600; }\n.wt-search-wrap { position: relative; display: flex; align-items: center; flex: 1 1 180px; max-width: 300px; min-width: 140px; }\n.wt-search-icon { position: absolute; left: 8px; color: var(--ekdp-text-muted); pointer-events: none; display: inline-flex; }\n.wt-search-input { width: 100%; padding-left: 26px; padding-right: 24px; }\n.wt-search-clear { position: absolute; right: 4px; width: 20px; height: 20px; border: 0; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }\n.wt-repos-list { display: flex; flex-direction: column; gap: 12px; }\n.wt-repo-group { border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); overflow: hidden; }\n.wt-repo-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; background: var(--ekdp-surface); border-bottom: 1px solid var(--ekdp-line); flex-wrap: wrap; }\n.wt-repo-toggle { display: inline-flex; align-items: center; gap: 7px; border: 0; background: transparent; color: var(--ekdp-text); padding: 0; font-family: var(--ekdp-font-ui); cursor: pointer; min-width: 0; text-align: left; }\n.wt-repo-name { font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n.wt-repo-subpath { width: 100%; padding: 0 11px 8px; background: var(--ekdp-surface); border-bottom: 1px solid var(--ekdp-line); display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--ekdp-text-muted); }\n.wt-wt-grid { padding: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }\n@media (min-width: 760px) {\n  .wt-wt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n}\n.wt-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; min-width: 0; }\n.wt-card.is-conflict { border-color: color-mix(in srgb, var(--ekdp-danger) 48%, var(--ekdp-line)); }\n.wt-card.is-shared:not(.is-conflict) { border-color: color-mix(in srgb, var(--ekdp-warning) 48%, var(--ekdp-line)); }\n.wt-card.is-missing { border-style: dashed; opacity: 0.88; }\n.wt-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }\n.wt-branch-wrap { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }\n.wt-branch-name { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n.wt-head-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-mono); font-size: 11px; flex-shrink: 0; }\n.wt-badge { gap: 3px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); border: 1px solid var(--ekdp-line); }\n.wt-badge--accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 30%, transparent); color: var(--ekdp-accent); }\n.wt-badge--warning { background: color-mix(in srgb, var(--ekdp-warning) 15%, transparent); border-color: color-mix(in srgb, var(--ekdp-warning) 34%, transparent); color: var(--ekdp-warning); }\n.wt-badge--danger { background: color-mix(in srgb, var(--ekdp-danger) 15%, transparent); border-color: color-mix(in srgb, var(--ekdp-danger) 36%, transparent); color: var(--ekdp-danger); }\n.wt-path-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 7px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); min-width: 0; }\n.wt-path-text { font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }\n.wt-copy-btn { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 22px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; cursor: pointer; flex-shrink: 0; }\n.wt-sessions-row, .wt-filter-pills, .wt-repo-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }\n.wt-stats-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }\n.wt-stat-pill { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.wt-stat-pill strong { font-weight: 600; color: var(--ekdp-text); }\n.wt-stat-pill.is-dirty { color: var(--ekdp-text-secondary); }\n.wt-stat-pill.is-staged { color: var(--ekdp-text-secondary); }\n.wt-copy-btn.is-copied, .wt-stat-pill.is-staged strong { color: var(--ekdp-success); }\n.wt-stat-pill.is-unstaged { color: var(--ekdp-text-secondary); }\n.wt-watch-item-sub.is-warning, .wt-kpi-val.is-warning, .wt-radar-box--warning .wt-radar-box-title, .wt-stat-pill.is-dirty strong, .wt-stat-pill.is-unstaged strong { color: var(--ekdp-warning); }\n.wt-stat-pill.is-untracked { color: var(--ekdp-text-secondary); }\n.wt-stat-pill.is-untracked strong { color: var(--ekdp-accent); }\n.wt-conflict-wts, .wt-card-sessions { display: flex; flex-direction: column; gap: 4px; }\n.wt-watch-item-sub, .wt-kpi-label, .wt-sub-label { font-size: 11px; color: var(--ekdp-text-muted); }\n.wt-files-box { border-top: 1px solid var(--ekdp-line); padding-top: 7px; display: flex; flex-direction: column; gap: 6px; }\n.wt-expand-btn { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 4px 6px; border: 0; border-radius: var(--ekdp-radius-sm); background: transparent; color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11.5px; font-weight: 500; cursor: pointer; }\n.wt-switch:hover, .wt-filter-pill:hover, .wt-search-clear:hover, .wt-copy-btn:hover, .wt-expand-btn:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.wt-expand-left { display: inline-flex; align-items: center; gap: 5px; }\n.wt-file-list { display: flex; flex-direction: column; gap: 3px; max-height: 240px; overflow-y: auto; padding: 2px 0; }\n.wt-file-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; padding: 4px 7px; border-radius: var(--ekdp-radius-sm); background: var(--ekdp-bg-secondary); font-family: var(--ekdp-font-mono); font-size: 11.5px; color: var(--ekdp-text); word-break: break-all; }\n.wt-file-row.is-conflict { background: color-mix(in srgb, var(--ekdp-danger) 12%, var(--ekdp-surface)); border: 1px solid color-mix(in srgb, var(--ekdp-danger) 38%, transparent); color: var(--ekdp-danger); }\n.wt-watch-item-info, .wt-file-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.wt-file-peer { font-family: var(--ekdp-font-ui); font-size: 10.5px; color: var(--ekdp-text-secondary); }\n.wt-truncated-note { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning); font-size: 11.5px; }\n.wt-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 12px; }\n.wt-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 9%, var(--ekdp-bg-secondary)); color: var(--ekdp-danger); }\n.wt-banner.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 40%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 9%, var(--ekdp-bg-secondary)); color: var(--ekdp-warning); }\n.wt-banner-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }\n.wt-fallback-box { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--ekdp-border); border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); }\n.wt-fallback-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 500; }\n.wt-fallback-textarea { width: 100%; min-height: 92px; max-height: 180px; padding: 8px; resize: vertical; }\n.wt-state-box { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; padding: 28px 16px; border: 1px dashed var(--ekdp-line); border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary); }\n.wt-state-icon { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 999px; background: var(--ekdp-surface); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }\n.wt-state-icon.is-danger { color: var(--ekdp-danger); border-color: color-mix(in srgb, var(--ekdp-danger) 36%, var(--ekdp-line)); }\n.wt-state-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }\n.wt-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-secondary); max-width: 380px; }\n.wt-empty-form { width: 100%; max-width: 420px; margin-top: 4px; }\n.wt-toast { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); color: var(--ekdp-text); font-size: 12px; }\n.wt-toast.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 44%, var(--ekdp-line)); color: var(--ekdp-success); }\n.wt-toast.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, var(--ekdp-line)); color: var(--ekdp-danger); }\n.wt-spin { animation: wt-rotate 0.9s linear infinite; }\n@keyframes wt-rotate {\n  from { transform: rotate(0deg); }\n  to { transform: rotate(360deg); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .wt-spin { animation: none; }\n  .wt-btn, .wt-switch-track, .wt-switch-thumb, .wt-session-pill { transition: none; }\n}\n";
 
+// plugins/build/shared/dom.js
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+function drawIcon(doc, paths, size, stroke = "1.9") {
+  const create = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", tag) : doc.createElement(tag);
+  const svg = create("svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", stroke);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = create("path");
+    path.setAttribute("d", d);
+    if (typeof svg.append === "function") svg.append(path);
+    else svg.appendChild(path);
+  }
+  return svg;
+}
+
+// plugins/build/shared/frame-dom.js
+function createFrameDom(surfaceClasses3) {
+  const propsByNode = /* @__PURE__ */ new WeakMap();
+  const listenersByNode = /* @__PURE__ */ new WeakMap();
+  const iconKeys2 = /* @__PURE__ */ new WeakMap();
+  const properties = /* @__PURE__ */ new Set(["disabled", "value", "readOnly", "checked", "selected"]);
+  function applyProps(node, props, previous = {}) {
+    for (const key of /* @__PURE__ */ new Set([...Object.keys(previous), ...Object.keys(props)])) {
+      const value = props[key];
+      if (key.startsWith("on")) {
+        let listeners = listenersByNode.get(node);
+        if (!listeners) listenersByNode.set(node, listeners = /* @__PURE__ */ new Map());
+        const existing = listeners.get(key);
+        if (existing) existing.handler = value;
+        else if (typeof value === "function") {
+          const listener = { handler: value };
+          listeners.set(key, listener);
+          node.addEventListener(key.slice(2).toLowerCase(), (event) => listener.handler?.(event));
+        }
+        continue;
+      }
+      if (key === "text") continue;
+      if (key === "className") {
+        if (value !== previous[key]) node.className = surfaceClasses3(value || "");
+      } else if (properties.has(key)) {
+        const next = key === "value" ? String(value ?? "") : Boolean(value);
+        if (node[key] !== next || key === "value" && String(node.tagName || "").toUpperCase() === "SELECT") node[key] = next;
+      } else if (value !== previous[key]) {
+        if (value == null || value === false) node.removeAttribute(key);
+        else node.setAttribute(key, value === true ? "" : String(value));
+      }
+    }
+    propsByNode.set(node, props);
+  }
+  function el2(doc, tag, props = {}, children = []) {
+    const node = doc.createElement(tag);
+    for (const child of Array.isArray(children) ? children : [children]) {
+      if (child == null || child === false) continue;
+      if (typeof child === "string" || typeof child === "number") {
+        const text = String(child);
+        node.append(typeof doc.createTextNode === "function" ? doc.createTextNode(text) : el2(doc, "span", { text }));
+      } else {
+        node.append(child);
+      }
+    }
+    applyProps(node, props ?? {});
+    if (props?.text != null) node.textContent = String(props.text);
+    return node;
+  }
+  function nodeKey(node) {
+    return node?.getAttribute?.("data-render-key");
+  }
+  function sameKind(current, next) {
+    if (current?.nodeType !== next.nodeType || current?.tagName !== next.tagName) return false;
+    const icon = iconKeys2.get(next);
+    if (icon) return icon === iconKeys2.get(current);
+    const key = nodeKey(next);
+    if (key != null || nodeKey(current) != null) return key === nodeKey(current);
+    const firstClass = (node) => propsByNode.get(node)?.className?.split(" ", 1)[0];
+    return firstClass(current) === firstClass(next);
+  }
+  function patchNode2(current, next) {
+    if (current === next) return;
+    if (current.nodeType === 3) {
+      if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
+      return;
+    }
+    const props = propsByNode.get(next);
+    if (!props) return;
+    const previous = propsByNode.get(current);
+    if (props.text != null) {
+      if (String(props.text) !== current.textContent) current.textContent = String(props.text);
+    } else {
+      if (previous?.text != null) current.textContent = "";
+      patchChildren2(current, Array.from(next.childNodes));
+    }
+    applyProps(current, props, previous);
+  }
+  function patchChildren2(host, desired) {
+    const current = Array.from(host.childNodes);
+    const keyed = new Map(current.filter((node) => nodeKey(node) != null).map((node) => [nodeKey(node), node]));
+    const retained = /* @__PURE__ */ new Set();
+    const nodes = [];
+    for (const next of desired) {
+      if (!next) continue;
+      const key = nodeKey(next);
+      const match = key != null ? keyed.get(key) : current.find((node) => !retained.has(node) && sameKind(node, next));
+      if (match && sameKind(match, next)) {
+        retained.add(match);
+        patchNode2(match, next);
+        nodes.push(match);
+      } else {
+        nodes.push(next);
+      }
+    }
+    for (const old of current) if (!retained.has(old)) old.remove();
+    for (const [index, node] of nodes.entries()) {
+      const reference = host.childNodes[index];
+      if (node === reference) continue;
+      if (reference) host.insertBefore(node, reference);
+      else host.append(node);
+    }
+  }
+  return { el: el2, patchNode: patchNode2, patchChildren: patchChildren2, iconKeys: iconKeys2 };
+}
+
 // plugins/worktree-src/src/ui/dom.js
 var ICONS = Object.freeze({
   gitFork: [
@@ -101,139 +240,12 @@ var SHARED_CLASSES = {
   "wt-badge": "ekdp-kit-badge",
   "wt-fallback-textarea": "ekdp-p-textarea"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
-var propsByNode = /* @__PURE__ */ new WeakMap();
-var listenersByNode = /* @__PURE__ */ new WeakMap();
-var iconKeys = /* @__PURE__ */ new WeakMap();
-var properties = /* @__PURE__ */ new Set(["disabled", "value", "readOnly", "checked", "selected"]);
-function applyProps(node, props, previous = {}) {
-  for (const key of /* @__PURE__ */ new Set([...Object.keys(previous), ...Object.keys(props)])) {
-    const value = props[key];
-    if (key.startsWith("on")) {
-      let listeners = listenersByNode.get(node);
-      if (!listeners) listenersByNode.set(node, listeners = /* @__PURE__ */ new Map());
-      const existing = listeners.get(key);
-      if (existing) existing.handler = value;
-      else if (typeof value === "function") {
-        const listener = { handler: value };
-        listeners.set(key, listener);
-        node.addEventListener(key.slice(2).toLowerCase(), (event) => listener.handler?.(event));
-      }
-      continue;
-    }
-    if (key === "text") continue;
-    if (key === "className") {
-      if (value !== previous[key]) node.className = surfaceClasses(value || "");
-    } else if (properties.has(key)) {
-      const next = key === "value" ? String(value ?? "") : Boolean(value);
-      if (node[key] !== next) node[key] = next;
-    } else if (value !== previous[key]) {
-      if (value == null || value === false) node.removeAttribute(key);
-      else node.setAttribute(key, value === true ? "" : String(value));
-    }
-  }
-  propsByNode.set(node, props);
-}
-function el(doc, tag, props = {}, children = []) {
-  const node = doc.createElement(tag);
-  for (const child of Array.isArray(children) ? children : [children]) {
-    if (child == null || child === false) continue;
-    if (typeof child === "string" || typeof child === "number") {
-      const text = String(child);
-      node.append(typeof doc.createTextNode === "function" ? doc.createTextNode(text) : el(doc, "span", { text }));
-    } else {
-      node.append(child);
-    }
-  }
-  applyProps(node, props ?? {});
-  if (props?.text != null) node.textContent = String(props.text);
-  return node;
-}
-function nodeKey(node) {
-  return node?.getAttribute?.("data-render-key");
-}
-function sameKind(current, next) {
-  if (current?.nodeType !== next.nodeType || current?.tagName !== next.tagName) return false;
-  const icon = iconKeys.get(next);
-  if (icon) return icon === iconKeys.get(current);
-  const key = nodeKey(next);
-  if (key != null || nodeKey(current) != null) return key === nodeKey(current);
-  const firstClass = (node) => propsByNode.get(node)?.className?.split(" ", 1)[0];
-  return firstClass(current) === firstClass(next);
-}
-function patchNode(current, next) {
-  if (current.nodeType === 3) {
-    if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
-    return;
-  }
-  const props = propsByNode.get(next);
-  if (!props) return;
-  const previous = propsByNode.get(current);
-  if (props.text != null) {
-    if (String(props.text) !== current.textContent) current.textContent = String(props.text);
-  } else {
-    if (previous?.text != null) current.textContent = "";
-    patchChildren(current, Array.from(next.childNodes));
-  }
-  applyProps(current, props, previous);
-}
-function patchChildren(host, desired) {
-  const current = Array.from(host.childNodes);
-  const keyed = new Map(current.filter((node) => nodeKey(node) != null).map((node) => [nodeKey(node), node]));
-  const retained = /* @__PURE__ */ new Set();
-  const nodes = [];
-  for (const next of desired) {
-    if (!next) continue;
-    const key = nodeKey(next);
-    const match = key != null ? keyed.get(key) : current.find((node) => !retained.has(node) && sameKind(node, next));
-    if (match && sameKind(match, next)) {
-      retained.add(match);
-      patchNode(match, next);
-      nodes.push(match);
-    } else {
-      nodes.push(next);
-    }
-  }
-  for (const old of current) if (!retained.has(old)) old.remove();
-  for (const [index, node] of nodes.entries()) {
-    const reference = host.childNodes[index];
-    if (node === reference) continue;
-    if (reference) host.insertBefore(node, reference);
-    else host.append(node);
-  }
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
+var { el, patchNode, patchChildren, iconKeys } = createFrameDom(surfaceClasses2);
 function createIcon(doc, name, size = 14, extraClass = "") {
-  const svgNS = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS ? doc.createElementNS(svgNS, "svg") : doc.createElement("svg");
+  const svg = drawIcon(doc, ICONS[name] || [], size, "1.8");
   iconKeys.set(svg, `${name}:${size}:${extraClass}`);
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  if (extraClass) {
-    svg.setAttribute("class", extraClass);
-  }
-  const paths = ICONS[name] || [];
-  for (const d of paths) {
-    const pathEl = doc.createElementNS ? doc.createElementNS(svgNS, "path") : doc.createElement("path");
-    pathEl.setAttribute("d", d);
-    svg.append(pathEl);
-  }
+  if (extraClass) svg.setAttribute("class", extraClass);
   return svg;
 }
 

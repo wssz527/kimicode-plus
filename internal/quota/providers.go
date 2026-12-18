@@ -33,8 +33,6 @@ type Adapter struct {
 
 func unitOf(value string) *string { return &value }
 
-func str(value string) *string { return &value }
-
 // Adapters is the closed set this package may request. Adding a vendor means
 // adding a documented endpoint here, which is what keeps a hand-edited config
 // file from turning a provider entry into an arbitrary request.

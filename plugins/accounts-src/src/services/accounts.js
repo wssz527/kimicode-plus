@@ -1,3 +1,4 @@
+import { requestWithTimeout } from "../../../build/shared/request.js";
 export function isConfirmationStaleError(cause) {
   return Boolean(cause && typeof cause === "object" && (cause.code === "CONFIRMATION_STALE" || cause.status === 409));
 }
@@ -70,27 +71,7 @@ export function closeAccountMenu(ctx, doc) {
 }
 
 export function readAction(core, action, params = {}, signal) {
-  const timeout = AbortSignal.timeout(15_000);
-  const controller = new AbortController();
-  const abort = () => controller.abort(signal?.aborted ? signal.reason : timeout.reason);
-  if (signal?.aborted) abort();
-  signal?.addEventListener("abort", abort, { once: true });
-  timeout.addEventListener("abort", abort, { once: true });
-  let onAbort;
-  const cancelled = new Promise((_, reject) => {
-    onAbort = () => reject(controller.signal.reason);
-    if (controller.signal.aborted) onAbort();
-    else controller.signal.addEventListener("abort", onAbort, { once: true });
-  });
-  const request = Promise.resolve().then(() => {
-    controller.signal.throwIfAborted();
-    return core.request(action, params, { signal: controller.signal });
-  });
-  return Promise.race([request, cancelled]).finally(() => {
-    controller.signal.removeEventListener("abort", onAbort);
-    signal?.removeEventListener("abort", abort);
-    timeout.removeEventListener("abort", abort);
-  });
+  return requestWithTimeout(core, action, params, { signal });
 }
 
 export async function readAccounts(core, signal, params) {

@@ -2,7 +2,7 @@ import { nextId } from "../model/identity.js";
 import { STEPS_MIN, STEPS_MAX } from "../model/limits.js";
 import { parseTimeout, readTimeoutMs as resolvePoolTimeoutMs, formatTimeout, timeoutRange } from "../model/timeout.js";
 import { simulateRules, validateRulePattern } from "../model/rules.js";
-import { resolveEffectiveDefaultModel } from "../../../agent-config-src/src/model/models.js";
+import { resolveEffectiveDefaultModel } from "../../../build/shared/models.js";
 import { createSvg, createSwitchButton, DECISIONS, displayBasename, el, formatDateTime, ICONS,
   observeHostTheme, SCOPES, truncateText } from "./common.js";
 import { errorText } from "../services/config.js";

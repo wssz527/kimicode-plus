@@ -1,16 +1,7 @@
+import { shortWorkdir } from "../../../build/shared/session.js";
 import { el, svgIcon, applyThemeToElement } from './dom.js';
 import { KEY_ICON_PATH } from './icons.js';
 import { EXPIRING_SOON_MS, formatRemaining } from '../state/expiry.js';
-
-function shortWorkdir(cwd) {
-  const raw = typeof cwd === "string" ? cwd.trim() : "";
-  if (!raw) return "";
-  const normalized = raw.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (!normalized) return raw;
-  const parts = normalized.split("/").filter(Boolean);
-  if (parts.length <= 2) return normalized;
-  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
-}
 
 export { shortWorkdir };
 

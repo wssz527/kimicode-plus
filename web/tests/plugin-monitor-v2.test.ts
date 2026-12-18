@@ -1073,3 +1073,12 @@ test("P2: pet wall clock repaints after structure rebuilds and foreign writes wi
     f.close();
   }
 });
+
+test("an unmarked legacy UTC hour and the corresponding desktop local hour agree", () => {
+  const when = new Date(2026, 11, 9, 0, 0);
+  const points = (bucket: string) => [{bucket, totals: {inputOther: 12}}];
+  const legacy = bucketsFromHistory({ unit: "hour", points: points(when.toISOString().slice(0, 16)) }, true);
+  const local = bucketsFromHistory({ unit: "hour", timeBasis: "local", points: points("2026-12-09T00:00") });
+  assert.deepEqual(legacy, local);
+  assert.equal(local.daily["2026-12-09"].input, 12);
+});

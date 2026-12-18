@@ -3,7 +3,7 @@ import { STEPS_MIN, STEPS_MAX } from "./limits.js";
 import { isWindowsPath, normalizeDirectoryPath } from "./path-match.js";
 import { readTimeoutMs as resolvePoolTimeoutMs, timeoutRange, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS } from "./timeout.js";
 import { canonicalJSON, normalizeRuleItem, serializeRuleForApi, validateRulePattern } from "./rules.js";
-import { resolveEffectiveDefaultModel } from "../../../agent-config-src/src/model/models.js";
+import { resolveEffectiveDefaultModel } from "../../../build/shared/models.js";
 
 export function parseOptionalPositiveInt(raw) {
   if (raw === null || raw === undefined || raw === "") return null;

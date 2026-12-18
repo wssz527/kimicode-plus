@@ -171,7 +171,7 @@ func nativeActionPermission(action string) string {
 		return "credentials:write"
 	case "contracts.report":
 		return "adapter:write"
-	case "models.list", "providers.modelSuggestion":
+	case "models.list", "providers.modelSuggestion", "providers.catalogStatus", "providers.catalogRefresh", "providers.resolveModelPreview", "providers.discoverModels":
 		return "models:read"
 	case "providers.updateModel", "providers.updateModels", "providers.saveOfficialForm":
 		return "models:write"

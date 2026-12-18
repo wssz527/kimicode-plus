@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"strings"
-	"time"
 )
 
 // activityEvent is one sanitized session event for the Monitor panel. It carries
@@ -18,6 +17,13 @@ type activityEvent struct {
 	TurnID    string            `json:"turn_id,omitempty"`
 	Origin    *NativeTurnOrigin `json:"origin,omitempty"`
 	Payload   map[string]any    `json:"payload,omitempty"`
+}
+
+func (e *activityEvent) EventByteSize() int {
+	if e == nil {
+		return 64
+	}
+	return 256 + len(e.Type) + len(e.SessionID) + len(e.AgentID) + len(e.TurnID) + estimateValueBytes(e.Payload, 1)
 }
 
 // toolPhases are the item stages that mean "a tool is being called right now".
@@ -268,20 +274,4 @@ func (s *NativeService) publishActivityWithOrigin(frame NativeFrame, origin *Nat
 		event.Payload["origin"] = event.Origin
 	}
 	s.bus.Publish("activity", event)
-}
-
-// activityScan reports the newest visible turn for a session so the panel can
-// tell a live turn from a replay without reading the transcript.
-func (s *NativeService) activityScan(sessionID string) (map[string]any, bool) {
-	s.mu.Lock()
-	cache, ok := s.cache[sessionID]
-	s.mu.Unlock()
-	if !ok {
-		return nil, false
-	}
-	return map[string]any{
-		"busy":        cache.session.Busy,
-		"revision":    cache.revision,
-		"lastTouched": cache.lastActivity.UTC().Format(time.RFC3339Nano),
-	}, true
 }

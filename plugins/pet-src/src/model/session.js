@@ -1,3 +1,5 @@
+import { isReasonAnError, normalizeListResponse } from "../../../build/shared/session.js";
+export { isReasonAnError, normalizeListResponse };
 import {
   ACTIVE_SESSION_STATES,
   ERROR_SESSION_STATES,
@@ -23,16 +25,6 @@ export function parseTimestampMs(raw) {
     if (Number.isFinite(parsed)) return parsed;
   }
   return 0;
-}
-
-export function normalizeListResponse(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === "object") {
-    if (Array.isArray(raw.items)) return raw.items;
-    if (Array.isArray(raw.sessions)) return raw.sessions;
-    if (Array.isArray(raw.data)) return raw.data;
-  }
-  return [];
 }
 
 export function normalizeSessionItem(raw) {
@@ -63,20 +55,6 @@ export function normalizeSessionItem(raw) {
     ),
     raw,
   };
-}
-
-export function isReasonAnError(reason) {
-  const lower = String(reason || "").toLowerCase();
-  if (!lower) return false;
-  return (
-    lower.includes("error")
-    || lower.includes("fail")
-    || lower.includes("timeout")
-    || lower.includes("429")
-    || lower.includes("rate_limit")
-    || lower.includes("crash")
-    || lower.includes("exception")
-  );
 }
 
 export function classifyPetSession(session, view, hint) {

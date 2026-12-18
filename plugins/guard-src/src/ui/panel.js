@@ -3,7 +3,7 @@ import { formatDuration, formatTokens, formatClock, formatDateTime, truncateText
 import { el, createSvg, observeHostTheme, ICONS } from "./dom.js";
 import { GUARD_INTRO, guardEmptyTitle } from "./onboarding.js";
 import { taskActionLabel } from "../services/actions.js";
-import { reconcileViewChildren } from "../../../cockpit-src/src/state/store.js";
+import { reconcileViewChildren } from "../../../build/shared/view.js";
 
 export function createGuardPanel({ ctx, state, panelRenderers, setPanelRoot, getVisibleAlerts, getMutedCount, runScan, auditLimit,
   abortSessionTurn, stopTaskAction, openSession, dismissAlert, snoozeTaskAlert, toggleBanner, toggleCockpitLink, restoreMutedAlerts, persistAuditLog, notifyUI }) {

@@ -94,14 +94,16 @@ export function createStore(ctx) {
         collections.prompts.read(), collections.bookmarks.read(), prefs.read(),
       ]);
       if (disposed) return;
-      const prompts = normalizeSnippetStore(oldPrompts.exists ? { items: oldPrompts.items } : null).items;
-      const bookmarks = normalizeBookmarks(oldBookmarks.items, ctx.redact);
+      let prompts = normalizeSnippetStore(oldPrompts.exists ? { items: oldPrompts.items } : null).items;
+      let bookmarks = normalizeBookmarks(oldBookmarks.items, ctx.redact);
       Object.assign(state, loadedPrefs, { prompts, bookmarks });
       if (ctx.storage?.set) {
         if (!oldPrompts.exists || oldPrompts.needsMigration || JSON.stringify(oldPrompts.items) !== JSON.stringify(prompts)) {
-          await collections.prompts.persist(prompts, { verify: true });
+          prompts = await collections.prompts.persist(prompts, { verify: true }) ?? prompts;
         }
-        if (oldBookmarks.exists) await collections.bookmarks.persist(bookmarks, { verify: true });
+        if (oldBookmarks.exists) bookmarks = await collections.bookmarks.persist(bookmarks, { verify: true }) ?? bookmarks;
+        state.prompts = prompts;
+        state.bookmarks = bookmarks;
       }
 
     } catch {
@@ -134,7 +136,11 @@ export function createStore(ctx) {
       const next = mutator(previous);
       if (!Array.isArray(next)) return previous;
       try {
-        await collections[key].persist(next);
+        const saved = await collections[key].persist(next);
+        const committed = Array.isArray(saved) ? saved : next;
+        state[key] = committed;
+        notifyAll();
+        return committed;
       } catch (error) {
         if (error?.storageNeedsReload) {
           storageLoadFailed = true;
@@ -143,9 +149,6 @@ export function createStore(ctx) {
         }
         throw error;
       }
-      state[key] = next;
-      notifyAll();
-      return next;
     });
   }
 
@@ -156,7 +159,12 @@ export function createStore(ctx) {
     notifyAll();
     return enqueue(async () => {
       try {
-        return await prefs.persist(patch);
+        const saved = await prefs.persist(patch);
+        if (revision === prefsRevision && saved) {
+          Object.assign(state, saved);
+          notifyAll();
+        }
+        return saved;
       } catch {
         if (revision === prefsRevision) {
           Object.assign(state, prefs.current());

@@ -173,7 +173,7 @@ export function errorRecovery(error: unknown): string | null {
   switch (error.code) {
     case "AUTH_REQUIRED":
     case "PERMISSION_DENIED":
-      return "会话没有此操作权限，或已经过期。请断开后重新配对。";
+      return "会话没有此操作权限，或已经过期。请到「状态与诊断」确认增强核心连接。";
     case "CONFIG_CONFLICT":
     case "REVISION_CONFLICT":
       return "数据已被其他操作更新。请重新读取最新版本后再提交。";

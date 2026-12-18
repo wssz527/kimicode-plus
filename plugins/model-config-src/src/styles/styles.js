@@ -1,3 +1,5 @@
+import { observeTheme } from "../../../build/shared/dom.js";
+export { observeTheme };
 import styles from "./models.css";
 
 const STYLE_ATTR = "data-ekdp-mc-styles";
@@ -52,15 +54,4 @@ export function acquireStyles(targetEl, scope = "panel") {
       if (scopedMap.size === 0) stylesByContainer.delete(container);
     }
   };
-}
-
-export function observeTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
 }

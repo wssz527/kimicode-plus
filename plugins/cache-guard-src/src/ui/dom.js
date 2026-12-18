@@ -1,26 +1,10 @@
+import { createNode, observeTheme as bindTheme } from "../../../build/shared/dom.js";
+export { createNode, bindTheme };
 import STYLES from "../styles/cache-guard.css";
 
 const PLUGIN_ID = "kimicode-plus.cache-guard";
 const STYLE_ATTR = "data-ekdp-cg-style";
 const STYLE_VALUE = "renderer";
-
-export function createNode(doc, tag, className, text) {
-  const node = doc.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-export function bindTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
-}
 
 const styleRefs = globalThis[Symbol.for(`${PLUGIN_ID}.styles`)] ??= new WeakMap();
 

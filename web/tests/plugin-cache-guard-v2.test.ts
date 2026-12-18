@@ -147,6 +147,7 @@ interface HarnessOptions {
   handle?: RequestHandler;
   register?: Promise<unknown>;
   hidden?: boolean;
+  onInvoke?: (name: string) => unknown;
 }
 
 function harness(t: TestContext, options: HarnessOptions = {}) {
@@ -274,9 +275,12 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
         counts.unregistered += 1;
         commands.delete(name);
       },
-      async execute(name: string) {
+      async list() {
+        return [...commands.keys()].map(name => ({ name, title: name }));
+      },
+      async invoke(name: string) {
         executedCommands.push(name);
-        return { ok: true };
+        return await options.onInvoke?.(name);
       },
     },
     onDispose(cleanup: Dispose) { disposal.add(cleanup); },
@@ -311,9 +315,9 @@ async function openA(h: ReturnType<typeof harness>) {
   return panel(h.doc);
 }
 
-test("release uses a self-contained entry and keeps the 1.0.6 right-panel manifest contract for core 0.2.27", () => {
+test("release uses a self-contained entry and keeps the 1.0.8 right-panel manifest contract for core 0.2.27", () => {
   const manifest = JSON.parse(readFileSync(new URL("plugin.json", release), "utf8"));
-  assert.equal(manifest.version, "1.0.6");
+  assert.equal(manifest.version, "1.0.8");
   assert.equal(manifest.minCoreVersion, "0.2.27");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:entry", "ui:right-panel", "ui:settings", "metrics:read", "automation:manage", "recovery:manage", "commands"]);
@@ -425,6 +429,36 @@ test("right-panel exposes 2 clean tabs, single-column 1-8h wheel, recovery-first
   assert.equal(h.counts.panelDisposed, 1);
   assert.equal(h.doc.listenerCount("visibilitychange"), 0);
   assert.equal(h.listeners.get("ekd:active-session")?.size, 0);
+});
+
+test("account switch invokes the real commands API and explains a missing Accounts plugin", async t => {
+  const h = harness(t, {
+    handle(action, params) {
+      if (action === "recovery.get") {
+        return {
+          enabled: true,
+          intervalSeconds: 60,
+          entries: [{ id: "session:S-429", kind: "session", title: "核心重构任务", status: "WAITING", note: "等待 5 小时额度刷新" }],
+          rateLimitedSessions: [],
+        };
+      }
+      return defaultValue(action, params);
+    },
+    onInvoke(name) {
+      assert.equal(name, "kimicode-plus.accounts.openSwitch");
+      throw Object.assign(new Error("目标命令不可用"), { code: "PLUGIN_COMMAND_UNKNOWN" });
+    },
+  });
+  await plugin.activate(h.context);
+  h.entries[0]!.open?.();
+  await until(() => h.doc.querySelector(".ekdp-cg-root--panel") !== null);
+  const view = panel(h.doc);
+  await until(() => text(view).includes("核心重构任务"));
+
+  button(view, "切备用号直接续跑").click();
+  await until(() => text(view).includes("请先安装并启用「多账号切换」插件。"));
+  assert.deepEqual(h.executedCommands, ["kimicode-plus.accounts.openSwitch"]);
+  h.dispose();
 });
 
 test("single-column hour wheel presets, start/extend/stop, pin/unpin, and pinned list work end-to-end", async t => {

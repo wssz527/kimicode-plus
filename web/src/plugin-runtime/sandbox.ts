@@ -617,6 +617,7 @@ function buildSandboxBootstrapScript(nonce = ""): string {
   }
 
   function reportFault(err, fallbackCode) {
+    if (disposed) return;
     var payload = {
       type: "ekdp:fault",
       nonce: HANDSHAKE_NONCE,
@@ -839,6 +840,19 @@ function buildSandboxBootstrapScript(nonce = ""): string {
       ctx.commands = {
         list: function() { return callRpc("commands.list", {}); },
         invoke: function(name, args) { return callRpc("commands.invoke", { name: name, args: args }); }
+      };
+    }
+    if (init.assets) {
+      ctx.assets = {
+        readText: function(assetPath) {
+          return callRpc("assets.readText", { path: String(assetPath == null ? "" : assetPath) });
+        },
+        readDataURL: function(assetPath, mimeType) {
+          return callRpc("assets.readDataURL", {
+            path: String(assetPath == null ? "" : assetPath),
+            mimeType: String(mimeType == null ? "" : mimeType)
+          });
+        }
       };
     }
 
@@ -1173,9 +1187,13 @@ export function mountSandboxFrame(options: SandboxFrameOptions): SandboxFrameHan
         importZip(input: { dataBase64: string; prefix?: string }, callOptions?: SandboxCallOptions): Promise<unknown>;
       };
     };
+    assets?: {
+      readText(path: string, callOptions?: SandboxCallOptions): Promise<string>;
+      readDataURL(path: string, mimeType: string, callOptions?: SandboxCallOptions): Promise<string>;
+    };
   }
 
-  type SandboxHostContext = Omit<PluginContext, "storage" | "sessions" | "net" | "core"> & SandboxHostExtras & {
+  type SandboxHostContext = Omit<PluginContext, "storage" | "sessions" | "net" | "core" | "assets"> & SandboxHostExtras & {
     core: NonNullable<SandboxHostExtras["core"]>;
     net: NonNullable<SandboxHostExtras["net"]>;
     storage: NonNullable<SandboxHostExtras["storage"]>;
@@ -1212,7 +1230,7 @@ export function mountSandboxFrame(options: SandboxFrameOptions): SandboxFrameHan
       rawParams && typeof rawParams === "object" ? (rawParams as Record<string, unknown>) : {};
     const ctx = options.context as unknown as SandboxHostContext;
     const signal = abortController?.signal;
-    if (signal?.aborted) {
+    if (disposed || signal?.aborted) {
       throw new PluginError(409, "PLUGIN_SANDBOX_DISPOSED", "沙箱已销毁");
     }
 
@@ -1512,6 +1530,18 @@ export function mountSandboxFrame(options: SandboxFrameOptions): SandboxFrameHan
         ctx.log(level, String(params.message ?? ""));
         return { logged: true };
       }
+      case "assets.readText": {
+        if (!ctx.assets) {
+          throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件未配置静态资源读取");
+        }
+        return ctx.assets.readText(String(params.path ?? ""), { signal });
+      }
+      case "assets.readDataURL": {
+        if (!ctx.assets) {
+          throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", "插件未配置静态资源读取");
+        }
+        return ctx.assets.readDataURL(String(params.path ?? ""), String(params.mimeType ?? ""), { signal });
+      }
       case "activeSessionId":
         return options.activeSessionId ? options.activeSessionId() : ctx.activeSessionId();
       default:
@@ -1647,6 +1677,7 @@ export function mountSandboxFrame(options: SandboxFrameOptions): SandboxFrameHan
       theme: latestTheme,
       host: options.context.host,
       granted: [...options.granted],
+      assets: Boolean(options.context.assets),
       activeSessionId: options.activeSessionId
         ? options.activeSessionId()
         : options.context.activeSessionId(),

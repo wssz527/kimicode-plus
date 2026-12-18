@@ -3,6 +3,64 @@
 // plugins/pet-src/src/styles/pet.css
 var pet_default = '.ekdp-pet-floating { pointer-events: none; font-family: var(--ekdp-font-ui); }\n:where(.ekdp-pet-floating) * { box-sizing: border-box; }\n:where(.ekdp-pet-floating) .pet-stage { position: fixed; left: 0; top: 0; pointer-events: auto; user-select: none; touch-action: none; display: inline-flex; flex-direction: column; align-items: center; z-index: 9300; will-change: transform; -webkit-app-region: no-drag; }\n:where(.ekdp-pet-floating) .pet-stage.is-hidden { display: none; }\n:where(.ekdp-pet-floating) .pet-stage.is-snapping { transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }\n:where(.ekdp-pet-floating) .pet-body-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 0; margin: 0; border: none; background: transparent; border-radius: var(--ekdp-radius-lg); cursor: grab; outline: none; transition: transform 140ms ease; }\n:where(.ekdp-pet-floating) .pet-body-btn:hover { transform: translateY(-1px); }\n:where(.ekdp-pet-floating) .pet-body-btn.is-dragging { cursor: grabbing; transform: scale(1.04); }\n:where(.ekdp-pet-floating) .pet-body-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-pet-floating) .pet-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; pointer-events: none; }\n:where(.ekdp-pet-floating) .pet-status-dot { position: absolute; right: 2px; bottom: 2px; width: 9px; height: 9px; border-radius: 999px; border: 1.5px solid var(--ekdp-surface); background: transparent; opacity: 0; transition: opacity 150ms ease, background-color 150ms ease; pointer-events: none; }\n:where(.ekdp-pet-floating) .pet-status-dot.is-work { opacity: 1; background: var(--ekdp-accent); }\n:where(.ekdp-pet-floating) .pet-status-dot.is-approve { opacity: 1; background: var(--ekdp-warning); }\n:where(.ekdp-pet-floating) .pet-status-dot.is-error { opacity: 1; background: var(--ekdp-danger); }\n:where(.ekdp-pet-floating) .pet-bubble { position: absolute; bottom: calc(100% + 8px); display: none; align-items: center; gap: 6px; max-width: 248px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text); box-shadow: var(--ekdp-shadow-md); font-size: 12px; line-height: 1.35; white-space: nowrap; pointer-events: auto; z-index: 2; }\n:where(.ekdp-pet-floating) .pet-bubble.is-visible { display: inline-flex; }\n:where(.ekdp-pet-floating) .pet-bubble.align-left { left: 0; }\n:where(.ekdp-pet-floating) .pet-bubble.align-right { right: 0; }\n:where(.ekdp-pet-floating) .pet-bubble.pos-below { bottom: auto; top: calc(100% + 8px); }\n:where(.ekdp-pet-floating) .pet-bubble.is-approve { border-color: color-mix(in srgb, var(--ekdp-warning) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); font-weight: 600; }\n:where(.ekdp-pet-floating) .pet-bubble.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 46%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); font-weight: 500; }\n:where(.ekdp-pet-floating) .pet-bubble-main { display: inline-flex; align-items: center; gap: 6px; border: none; padding: 0; margin: 0; background: transparent; color: inherit; font: inherit; cursor: default; min-width: 0; text-align: left; }\n:where(.ekdp-pet-floating) .pet-bubble-main.is-clickable { cursor: pointer; }\n:where(.ekdp-pet-floating) .pet-bubble-main.is-clickable:hover { text-decoration: underline; }\n:where(.ekdp-pet-floating) .pet-bubble-main:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; border-radius: var(--ekdp-radius-sm); }\n:where(.ekdp-pet-floating) .pet-bubble-text { overflow: hidden; text-overflow: ellipsis; max-width: 205px; }\n:where(.ekdp-pet-floating) .pet-bubble-pulse { width: 7px; height: 7px; border-radius: 999px; background: currentColor; flex-shrink: 0; }\n:where(.ekdp-pet-floating) .pet-bubble-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--ekdp-radius-sm); background: transparent; color: inherit; opacity: 0.72; cursor: pointer; flex-shrink: 0; }\n:where(.ekdp-pet-floating) .pet-bubble-close:hover { opacity: 1; background: rgba(127, 127, 127, 0.14); }\n:where(.ekdp-pet-floating) .pet-mini-bar { position: absolute; top: calc(100% + 4px); display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); box-shadow: var(--ekdp-shadow-md); opacity: 0; pointer-events: none; transform: translateY(-2px); transition: opacity 140ms ease, transform 140ms ease; z-index: 3; }\n:where(.ekdp-pet-floating) .pet-mini-bar::before { content: ""; position: absolute; left: -6px; right: -6px; top: -10px; height: 12px; background: transparent; }\n:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar { opacity: 1; pointer-events: auto; transform: translateY(0); }\n:where(.ekdp-pet-floating) .pet-stage.is-dragging .pet-mini-bar { opacity: 0; pointer-events: none; }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-above { top: auto; bottom: calc(100% + 4px); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-above::before { top: auto; bottom: -10px; height: 12px; }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-left { top: 50%; bottom: auto; left: auto; right: calc(100% + 4px); transform: translateY(-50%) translateX(2px); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-left::before { top: -6px; bottom: -6px; left: auto; right: -10px; width: 12px; height: auto; }\n:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar.pos-side-left, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar.pos-side-left { transform: translateY(-50%) translateX(0); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-right { top: 50%; bottom: auto; left: calc(100% + 4px); right: auto; transform: translateY(-50%) translateX(-2px); }\n:where(.ekdp-pet-floating) .pet-mini-bar.pos-side-right::before { top: -6px; bottom: -6px; left: -10px; right: auto; width: 12px; height: auto; }\n:where(.ekdp-pet-floating) .pet-stage:hover .pet-mini-bar.pos-side-right, :where(.ekdp-pet-floating) .pet-stage:focus-within .pet-mini-bar.pos-side-right { transform: translateY(-50%) translateX(0); }\n:where(.ekdp-pet-floating) .pet-mini-btn { border: none; background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; padding: 3px 6px; border-radius: var(--ekdp-radius-sm); cursor: pointer; white-space: nowrap; }\n:where(.ekdp-pet-floating) .pet-mini-btn:hover { background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }\n:where(.ekdp-pet-floating) .pet-mini-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-pet-floating) .pet-stage.is-snapping, :where(.ekdp-pet-floating) .pet-body-btn, :where(.ekdp-pet-floating) .pet-mini-bar, :where(.ekdp-pet-floating) .pet-status-dot { transition: none; }\n}\n/* === PET_PANEL_CSS === */\n.ekdp-pet-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; }\n:where(.ekdp-pet-panel) * { box-sizing: border-box; }\n:where(.ekdp-pet-panel) .pet-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--ekdp-bg); color: var(--ekdp-text); overflow: hidden; }\n:where(.ekdp-pet-panel) .pet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 12px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }\n:where(.ekdp-pet-panel) .pet-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n:where(.ekdp-pet-panel) .pet-head-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-title { color: var(--ekdp-text); white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-head-actions { display: flex; align-items: center; gap: 6px; }\n:where(.ekdp-pet-panel) .pet-body { display: flex; flex-direction: column; gap: 12px; padding: 12px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }\n:where(.ekdp-pet-panel) .pet-card { display: flex; flex-direction: column; gap: 10px; padding: 11px 12px; }\n:where(.ekdp-pet-panel) .pet-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n:where(.ekdp-pet-panel) .pet-card-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-sub { font-size: 11.5px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-badge { gap: 4px; background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-badge.is-accent { background: color-mix(in srgb, var(--ekdp-accent) 13%, transparent); color: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-badge.is-warn { background: color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color: var(--ekdp-warning); }\n:where(.ekdp-pet-panel) .pet-badge.is-danger { background: color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-badge.is-success { background: color-mix(in srgb, var(--ekdp-success) 15%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-pet-panel) .pet-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-btn.is-primary { border-color: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-btn.is-primary:hover:not(:disabled) { filter: brightness(1.06); }\n:where(.ekdp-pet-panel) .pet-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 40%, transparent); }\n:where(.ekdp-pet-panel) .pet-btn.is-ghost { border-color: transparent; }\n:where(.ekdp-pet-panel) .pet-guide { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); }\n:where(.ekdp-pet-panel) .pet-guide-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }\n:where(.ekdp-pet-panel) .pet-guide-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-guide-desc { font-size: 11.5px; color: var(--ekdp-text-secondary); }\n:where(.ekdp-pet-panel) .pet-guide-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-pet-panel) .pet-hidden-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11.5px; color: var(--ekdp-text-secondary); }\n:where(.ekdp-pet-panel) .pet-sync-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-warning) 36%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); font-size: 11.5px; color: var(--ekdp-warning); }\n:where(.ekdp-pet-panel) .pet-idle-hint { font-size: 11.5px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-preview-row { display: flex; align-items: center; gap: 12px; }\n:where(.ekdp-pet-panel) .pet-preview-box { width: 78px; height: 78px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-preview-canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }\n:where(.ekdp-pet-panel) .pet-preview-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-pet-panel) .pet-preview-name { font-size: 13px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-chip-row { display: flex; flex-wrap: wrap; gap: 5px; }\n:where(.ekdp-pet-panel) .pet-chip { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }\n:where(.ekdp-pet-panel) .pet-chip:hover { color: var(--ekdp-text); background: var(--ekdp-hover); }\n:where(.ekdp-pet-panel) .pet-chip.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); font-weight: 600; }\n:where(.ekdp-pet-panel) .pet-chip:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-motion-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 500; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }\n:where(.ekdp-pet-panel) .pet-motion-toggle:hover { border-color: var(--ekdp-accent); color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-motion-toggle.is-smooth { border-color: color-mix(in srgb, var(--ekdp-success) 42%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n:where(.ekdp-pet-panel) .pet-motion-toggle:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-motion-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-preview-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-quick-prefs { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-pet-panel) .pet-pref-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ekdp-text-secondary); }\n:where(.ekdp-pet-panel) .pet-seg { display: inline-flex; align-items: center; gap: 3px; padding: 2px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); }\n:where(.ekdp-pet-panel) .pet-seg-btn { border: none; background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11px; padding: 3px 8px; border-radius: var(--ekdp-radius-sm); cursor: pointer; }\n:where(.ekdp-pet-panel) .pet-seg-btn:hover { color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-seg-btn.is-active { background: var(--ekdp-surface); color: var(--ekdp-accent); font-weight: 600; box-shadow: var(--ekdp-shadow-sm); }\n:where(.ekdp-pet-panel) .pet-seg-btn:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-switch { position: relative; display: inline-flex; align-items: center; width: 32px; height: 18px; padding: 2px; border-radius: 999px; border: 1px solid var(--ekdp-border); background: var(--ekdp-bg-secondary); cursor: pointer; flex-shrink: 0; transition: background-color 140ms ease, border-color 140ms ease; }\n:where(.ekdp-pet-panel) .pet-switch.is-on { border-color: transparent; background: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-switch-thumb { width: 12px; height: 12px; border-radius: 999px; background: var(--ekdp-text-muted); transition: transform 140ms ease, background-color 140ms ease; }\n:where(.ekdp-pet-panel) .pet-switch.is-on .pet-switch-thumb { transform: translateX(14px); background: #ffffff; }\n:where(.ekdp-pet-panel) .pet-switch:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-pet-panel) .pet-session-bar { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--ekdp-bg-secondary); }\n:where(.ekdp-pet-panel) .pet-session-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }\n:where(.ekdp-pet-panel) .pet-session-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n:where(.ekdp-pet-panel) .pet-session-list { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--ekdp-line); }\n:where(.ekdp-pet-panel) .pet-session-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text); font-size: 11.5px; cursor: pointer; text-align: left; }\n:where(.ekdp-pet-panel) .pet-session-row:hover { border-color: var(--ekdp-accent); background: var(--ekdp-hover); }\n:where(.ekdp-pet-panel) .pet-session-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }\n:where(.ekdp-pet-panel) .pet-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 6px; font-size: 12px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-notice.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-notice.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 40%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n:where(.ekdp-pet-panel) .pet-import-report { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11.5px; }\n:where(.ekdp-pet-panel) .pet-import-report-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-import-list { display: flex; flex-direction: column; gap: 4px; }\n:where(.ekdp-pet-panel) .pet-import-row { display: flex; flex-direction: column; gap: 2px; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); }\n:where(.ekdp-pet-panel) .pet-import-row.is-error { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, var(--ekdp-line)); }\n:where(.ekdp-pet-panel) .pet-import-row.is-ok { border-color: color-mix(in srgb, var(--ekdp-success) 42%, var(--ekdp-line)); }\n:where(.ekdp-pet-panel) .pet-import-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n:where(.ekdp-pet-panel) .pet-import-row-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-pet-panel) .pet-import-row-reason { font-size: 11px; color: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-import-row-detail { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-quota { display: flex; flex-direction: column; gap: 5px; }\n:where(.ekdp-pet-panel) .pet-quota-top { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n:where(.ekdp-pet-panel) .pet-quota-track { height: 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); overflow: hidden; }\n:where(.ekdp-pet-panel) .pet-quota-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n:where(.ekdp-pet-panel) .pet-quota-fill.is-warn { background: var(--ekdp-warning); }\n:where(.ekdp-pet-panel) .pet-quota-fill.is-danger { background: var(--ekdp-danger); }\n:where(.ekdp-pet-panel) .pet-dropzone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px 10px; border-radius: 8px; border: 1.5px dashed var(--ekdp-line); background: var(--ekdp-bg-secondary); text-align: center; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }\n:where(.ekdp-pet-panel) .pet-dropzone:hover, :where(.ekdp-pet-panel) .pet-dropzone.is-dragover { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-bg-secondary)); }\n:where(.ekdp-pet-panel) .pet-dropzone-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); }\n:where(.ekdp-pet-panel) .pet-dropzone-sub { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-grid-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 9px; border-radius: 6px; background: var(--ekdp-bg-secondary); }\n:where(.ekdp-pet-panel) .pet-field { display: flex; flex-direction: column; gap: 3px; }\n:where(.ekdp-pet-panel) .pet-field label { font-size: 11px; color: var(--ekdp-text-muted); }\n:where(.ekdp-pet-panel) .pet-input, :where(.ekdp-pet-panel) .pet-select { width: 100%; padding: 4px 7px; }\n:where(.ekdp-pet-panel) .pet-input:focus-visible, :where(.ekdp-pet-panel) .pet-select:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: 1px; }\n:where(.ekdp-pet-panel) .pet-lib-list { display: flex; flex-direction: column; gap: 6px; }\n:where(.ekdp-pet-panel) .pet-lib-item { display: flex; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg); }\n:where(.ekdp-pet-panel) .pet-lib-item.is-active { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 6%, var(--ekdp-surface)); }\n:where(.ekdp-pet-panel) .pet-thumb { width: 40px; height: 40px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; }\n:where(.ekdp-pet-panel) .pet-thumb canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }\n:where(.ekdp-pet-panel) .pet-lib-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n:where(.ekdp-pet-panel) .pet-lib-name { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-lib-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n:where(.ekdp-pet-panel) .pet-lib-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }\n:where(.ekdp-pet-panel) .pet-hidden-input { display: none; }\n@media (prefers-reduced-motion: reduce) {\n  :where(.ekdp-pet-panel) .pet-quota-fill, :where(.ekdp-pet-panel) .pet-dropzone { transition: none; }\n}\n';
 
+// plugins/build/shared/session.js
+function errorText(cause) {
+  if (!cause) return "未知错误";
+  if (typeof cause === "string") return cause;
+  if (cause instanceof Error && cause.message) return cause.message;
+  if (typeof cause === "object" && typeof cause.message === "string" && cause.message) {
+    return cause.message;
+  }
+  return String(cause);
+}
+function isReasonAnError(reason) {
+  const lower = String(reason || "").toLowerCase();
+  if (!lower) return false;
+  return lower.includes("error") || lower.includes("fail") || lower.includes("timeout") || lower.includes("429") || lower.includes("rate_limit") || lower.includes("crash") || lower.includes("exception");
+}
+function normalizeListResponse(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === "object") {
+    if (Array.isArray(raw.items)) return raw.items;
+    if (Array.isArray(raw.sessions)) return raw.sessions;
+    if (Array.isArray(raw.data)) return raw.data;
+  }
+  return [];
+}
+var ACTIVE_SESSION_STATES = /* @__PURE__ */ new Set([
+  "running",
+  "streaming",
+  "thinking",
+  "working",
+  "busy",
+  "tool_busy",
+  "tool_running",
+  "executing",
+  "compacting",
+  "in_progress"
+]);
+var SESSION_PHASES = /* @__PURE__ */ new Set(["running", "awaiting_approval", "background", "error", "idle"]);
+var ERROR_SESSION_STATES = /* @__PURE__ */ new Set([
+  "error",
+  "failed",
+  "failure",
+  "recovering",
+  "crashed",
+  "disconnected",
+  "rate_limited",
+  "timeout",
+  "timed_out",
+  "stalled"
+]);
+var WAITING_APPROVAL_STATES = /* @__PURE__ */ new Set([
+  "waiting_approval",
+  "awaiting_approval",
+  "approval_pending",
+  "pending_approval",
+  "waiting_interaction",
+  "needs_approval"
+]);
+
 // plugins/pet-src/src/model/constants.js
 var PLUGIN_ID = "kimicode-plus.pet";
 var COMMAND_OPEN = "kimicode-plus.pet.open";
@@ -165,39 +223,6 @@ var MAX_VIEW_CANDIDATES = 6;
 var EDGE_MARGIN = 12;
 var POLL_BASE_MS = 12e3;
 var POLL_MAX_MS = 6e4;
-var ACTIVE_SESSION_STATES = /* @__PURE__ */ new Set([
-  "running",
-  "streaming",
-  "thinking",
-  "working",
-  "busy",
-  "tool_busy",
-  "tool_running",
-  "executing",
-  "compacting",
-  "in_progress"
-]);
-var SESSION_PHASES = /* @__PURE__ */ new Set(["running", "awaiting_approval", "background", "error", "idle"]);
-var ERROR_SESSION_STATES = /* @__PURE__ */ new Set([
-  "error",
-  "failed",
-  "failure",
-  "recovering",
-  "crashed",
-  "disconnected",
-  "rate_limited",
-  "timeout",
-  "timed_out",
-  "stalled"
-]);
-var WAITING_APPROVAL_STATES = /* @__PURE__ */ new Set([
-  "waiting_approval",
-  "awaiting_approval",
-  "approval_pending",
-  "pending_approval",
-  "waiting_interaction",
-  "needs_approval"
-]);
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
@@ -211,15 +236,6 @@ function firstNonEmptyString(...values) {
     if (typeof v === "string" && v.trim()) return v.trim();
   }
   return "";
-}
-function errorText(cause) {
-  if (!cause) return "未知错误";
-  if (typeof cause === "string") return cause;
-  if (cause instanceof Error && cause.message) return cause.message;
-  if (typeof cause === "object" && typeof cause.message === "string" && cause.message) {
-    return cause.message;
-  }
-  return String(cause);
 }
 function formatBytes(bytes) {
   const n = Math.max(0, Number(bytes) || 0);
@@ -1256,15 +1272,6 @@ function parseTimestampMs(raw) {
   }
   return 0;
 }
-function normalizeListResponse(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === "object") {
-    if (Array.isArray(raw.items)) return raw.items;
-    if (Array.isArray(raw.sessions)) return raw.sessions;
-    if (Array.isArray(raw.data)) return raw.data;
-  }
-  return [];
-}
 function normalizeSessionItem(raw) {
   if (!raw || typeof raw !== "object") return null;
   const id = firstNonEmptyString(raw.id, raw.session_id, raw.sessionId);
@@ -1293,11 +1300,6 @@ function normalizeSessionItem(raw) {
     ),
     raw
   };
-}
-function isReasonAnError(reason) {
-  const lower = String(reason || "").toLowerCase();
-  if (!lower) return false;
-  return lower.includes("error") || lower.includes("fail") || lower.includes("timeout") || lower.includes("429") || lower.includes("rate_limit") || lower.includes("crash") || lower.includes("exception");
 }
 function classifyPetSession(session, view, hint) {
   const viewSession = view?.session ? normalizeSessionItem({ ...view.session, id: session.id }) : null;
@@ -4255,6 +4257,51 @@ function createPetRuntime(ctx) {
   };
 }
 
+// plugins/build/shared/dom.js
+function observeTheme(ctx, root, applyScheme = () => {
+}) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+    applyScheme(scheme);
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
+}
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+function drawIcon(doc, paths, size, stroke = "1.9") {
+  const create = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", tag) : doc.createElement(tag);
+  const svg = create("svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", stroke);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = create("path");
+    path.setAttribute("d", d);
+    if (typeof svg.append === "function") svg.append(path);
+    else svg.appendChild(path);
+  }
+  return svg;
+}
+
 // plugins/pet-src/src/ui/dom.js
 var SHARED_CLASSES = {
   "pet-title": "ekdp-p-title",
@@ -4264,17 +4311,7 @@ var SHARED_CLASSES = {
   "pet-input": "ekdp-p-input",
   "pet-select": "ekdp-p-select"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? `${classes} ${shared.join(" ")}` : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
@@ -4282,7 +4319,7 @@ function el(doc, tag, attrs = {}, children = []) {
     if (key === "text") {
       node.textContent = String(value);
     } else if (key === "class") {
-      node.className = surfaceClasses(value);
+      node.className = surfaceClasses2(value);
     } else if (key === "style" && typeof value === "string") {
       node.setAttribute("style", value);
     } else if (key === "checked" || key === "disabled" || key === "selected" || key === "open" || key === "multiple") {
@@ -4307,33 +4344,7 @@ function el(doc, tag, attrs = {}, children = []) {
   return node;
 }
 function svgIcon(doc, pathD, size = 15) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = doc.createElementNS(ns, "path");
-  path.setAttribute("d", pathD);
-  svg.append(path);
-  return svg;
-}
-function observeHostTheme(ctx, root, applyScheme = () => {
-}) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-    applyScheme(scheme);
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
+  return drawIcon(doc, [pathD], size);
 }
 function splitPetStyles(cssText) {
   const marker = "/* === PET_PANEL_CSS === */";
@@ -4474,7 +4485,7 @@ function createFloatingPetRenderer(runtime, floatingCss2) {
     stage.append(bubble.element, bodyBtn, miniBar);
     host.append(style, stage);
     element.replaceChildren(host);
-    const stopTheme = observeHostTheme(ctx, host, (scheme) => {
+    const stopTheme = observeTheme(ctx, host, (scheme) => {
       runtime.setFloatingScheme(scheme);
       host.setAttribute("data-scheme", scheme);
       runtime.renderAllCanvases();
@@ -5395,7 +5406,7 @@ function createRightPanelRenderer(runtime, panelCss2) {
     }) : null;
     visibility?.observe(host);
     runtime.panelRenderers.add(draw);
-    const stopTheme = observeHostTheme(ctx, host, (scheme) => {
+    const stopTheme = observeTheme(ctx, host, (scheme) => {
       panelScheme = scheme;
       host.setAttribute("data-scheme", scheme);
       draw();

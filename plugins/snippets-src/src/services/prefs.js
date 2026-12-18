@@ -1,3 +1,5 @@
+import { updateStoredValue } from "../../../build/shared/storage.js";
+
 const KEY = "snippets_prefs_v1";
 
 function mergePrefs(base, next) {
@@ -15,9 +17,13 @@ export function createPrefs(storage) {
       return committed;
     },
     async persist(patch) {
-      const next = mergePrefs(committed, patch);
-      await storage?.set?.(KEY, next);
-      committed = next;
+      const saved = await updateStoredValue(
+        storage,
+        KEY,
+        current => mergePrefs(mergePrefs(committed, current), patch),
+        { fallback: committed },
+      );
+      committed = mergePrefs(committed, saved);
       return committed;
     },
     current: () => committed,

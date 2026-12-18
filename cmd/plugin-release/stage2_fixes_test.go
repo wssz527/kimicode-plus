@@ -193,7 +193,7 @@ func TestHostUIEmptyFileRejectedByPackageAndVerify(t *testing.T) {
 	if err == nil {
 		t.Fatal("verifyReleaseDir accepted a host-ui archive with an empty required file")
 	}
-	if !strings.Contains(err.Error(), "empty") {
+	if !strings.Contains(err.Error(), "文件内容无效") || !strings.Contains(err.Error(), "host/enhancement.css") {
 		t.Fatalf("expected strict empty-file unpack error, got: %v", err)
 	}
 }

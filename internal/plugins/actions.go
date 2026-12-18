@@ -498,7 +498,7 @@ func validatePluginExtBridgePayload(payload json.RawMessage) (json.RawMessage, e
 		return nil, err
 	}
 	clean := make(map[string]any, len(input))
-	for _, key := range []string{"enabled", "autoSystemProxy", "overrideQuickActions", "overrideOfficial", "injectModels"} {
+	for _, key := range []string{"enabled", "autoSystemProxy", "overrideQuickActions", "overrideOfficial", "injectModels", "allowHandover"} {
 		if raw, exists := input[key]; exists {
 			b, ok := raw.(bool)
 			if !ok {

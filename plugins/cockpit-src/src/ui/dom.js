@@ -1,3 +1,4 @@
+import { surfaceClasses as mapClasses, styleRegistry, drawIcon } from "../../../build/shared/dom.js";
 import { bindViewEvent } from "../state/store.js";
 import STYLES from "../styles/cockpit.css";
 import { isNativeHudSurface } from "../services/hud-bridge.js";
@@ -22,17 +23,7 @@ export const SHARED_CLASSES = {
   "ekdp-ck-badge": "ekdp-kit-badge",
 };
 
-export function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
-    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+export const surfaceClasses = value => mapClasses(SHARED_CLASSES, value);
 
 export function el(doc, tag, attrs, children) {
   const node = doc.createElement(tag);
@@ -72,21 +63,7 @@ export function el(doc, tag, attrs, children) {
 }
 
 export function svgIcon(doc, pathD, size = 14) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = doc.createElementNS(ns, "path");
-  path.setAttribute("d", pathD);
-  svg.append(path);
-  return svg;
+  return drawIcon(doc, [pathD], size, "1.8");
 }
 
 export function resolveThemeScheme(theme, doc) {
@@ -121,48 +98,5 @@ export function applyThemeToElement(element, theme, ctx = null) {
 }
 
 export function createStyleRegistry() {
-  const entries = new Map();
-  return {
-    acquire(doc, targetEl = null) {
-      const targetDoc = doc || targetEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
-      const rootNode = typeof targetEl?.getRootNode === "function" ? targetEl.getRootNode() : null;
-      const isShadow = typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot;
-      const container = isShadow ? rootNode : targetDoc?.head;
-      if (!targetDoc || !container) return () => {};
-      let entry = entries.get(container);
-      if (!entry || !entry.style.isConnected) {
-        const existing = container.querySelector?.(`style[${STYLE_ATTR}="${STYLE_VALUE}"]`);
-        if (existing) existing.remove();
-        const style = targetDoc.createElement("style");
-        style.setAttribute(STYLE_ATTR, STYLE_VALUE);
-        style.textContent = STYLES;
-        container.append(style);
-        entry = { style, refs: 0 };
-        entries.set(container, entry);
-      }
-      entry.refs += 1;
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        const cur = entries.get(container);
-        if (!cur || cur !== entry) return;
-        cur.refs = Math.max(0, cur.refs - 1);
-        if (cur.refs === 0) {
-          cur.style.remove();
-          entries.delete(container);
-        }
-      };
-    },
-    disposeAll() {
-      for (const entry of entries.values()) {
-        try {
-          entry.style.remove();
-        } catch {
-          // ignore
-        }
-      }
-      entries.clear();
-    },
-  };
+  return styleRegistry(STYLE_ATTR, STYLE_VALUE, STYLES);
 }

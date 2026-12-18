@@ -49,7 +49,8 @@ class PluginBuildTest(unittest.TestCase):
 
     def test_every_compatibility_entry_checks(self):
         scripts = sorted(PLUGINS.glob("*-src/build/bundle.mjs"))
-        self.assertEqual(len(scripts), 21)
+        packages = {path.parent.name for path in PLUGINS.glob("*/plugin.json") if path.parent.name != "example-hello"}
+        self.assertEqual({script.parents[1].name[:-4] for script in scripts}, packages)
         for script in scripts:
             with self.subTest(script=script.relative_to(ROOT)):
                 self.run_checked(script, "--check")
@@ -65,7 +66,7 @@ class PluginBuildTest(unittest.TestCase):
             PLUGINS / "monitor" / "assets" / "rive" / "rive.wasm",
             PLUGINS / "monitor" / "assets" / "rive" / "kimi_avatar_web-PnsTWI-X.riv",
         ])
-        self.assertEqual(len(paths), 27)
+        self.assertEqual(len(paths), len(set(paths)), "duplicate build outputs")
         before = {path: path.read_bytes() for path in paths}
         try:
             for name in self.names:
@@ -116,7 +117,7 @@ class PluginBuildTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = json.loads(result.stdout)
-        self.assertEqual(len(expected), 20)
+        self.assertEqual(set(expected), set(self.names) - {"monitor"})
         for name, outputs in expected.items():
             with self.subTest(plugin=name):
                 manifest = json.loads((PLUGINS / name / "plugin.json").read_text(encoding="utf-8"))

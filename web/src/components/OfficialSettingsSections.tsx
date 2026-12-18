@@ -33,7 +33,7 @@ export function PluginsSettingsSection({
           <FallbackNotice label="插件" reason={fallbackReason} />
         </>
       ) : null}
-      <PluginSettings embedded host={host} />
+      <PluginSettings host={host} />
     </div>
   );
 }

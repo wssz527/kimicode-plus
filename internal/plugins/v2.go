@@ -971,16 +971,6 @@ func (m *Manager) DropWatch(kind, sessionID string, agentIDs []string, taskID st
 	}
 }
 
-// clearSessionWatchKeyLocked removes every plugin count and lease under one
-// session key. The caller must hold sessionWatchMu; m.mu may be released around
-// the call, so the map cleanup re-locks by itself.
-func (m *Manager) clearSessionWatchKeyLocked(sid string, targets []string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.dropSessionWatchLocked(sid, targets)
-	m.dropSessionWatchGenLocked("", sid, targets)
-}
-
 func (m *Manager) dropTaskWatchGenLocked(key pluginTaskWatchKey) {
 	for pluginID, held := range m.taskWatchGens {
 		delete(held, key)
@@ -1687,25 +1677,6 @@ const (
 	pluginWaitLimit = 10_000
 )
 
-// clampPluginWait caps plugin-supplied timeout fields (either spelling) at
-// pluginWaitLimit and drops negative values, leaving the key absent when unset.
-func clampPluginWait(payload map[string]any, keys ...string) {
-	for _, key := range keys {
-		value, ok := payload[key]
-		if !ok || value == nil {
-			continue
-		}
-		wait, ok := value.(float64)
-		if !ok || wait != math.Trunc(wait) || wait < 0 {
-			delete(payload, key)
-			continue
-		}
-		if wait > pluginWaitLimit {
-			payload[key] = float64(pluginWaitLimit)
-		}
-	}
-}
-
 // normalizePluginWaitTimeout guarantees sessions.wait always sends a bounded
 // timeoutMs in [pluginWaitMin, pluginWaitLimit] so omitting or clearing the
 // field can never fall back to the core's longer 15s default.
@@ -2260,23 +2231,6 @@ var mcpInsensitiveFieldNames = map[string]bool{
 	"type": true, "transport": true, "tools": true, "ok": true,
 	"latencyms": true, "latency_ms": true, "state": true, "mode": true,
 	"count": true, "kind": true, "version": true, "title": true,
-}
-
-// mcpRedactLeafValue masks one scalar leaf: strings go through URL and
-// KEY=VALUE scrubbing plus redact.Text, non-empty non-bool scalars under a
-// sensitive name become the placeholder.
-func mcpRedactLeafValue(value any, key string) any {
-	switch typed := value.(type) {
-	case nil, bool:
-		return value
-	case string:
-		return redactEmbeddedCredentials(typed)
-	case float64, int, int64:
-		return value
-	default:
-		_ = typed
-		return mcpRedactedPlaceholder
-	}
 }
 
 // mcpMaskSensitiveField masks every leaf of one sensitive-named field. A map
@@ -2929,19 +2883,6 @@ func sanitizeMCPTestWhitelisted(value any) any {
 		}
 	}
 	return out
-}
-
-// hasAnyKey reports whether any spelling of the given keys is present.
-func hasAnyKey(obj map[string]any, keys ...string) bool {
-	for name := range obj {
-		lower := strings.ToLower(name)
-		for _, key := range keys {
-			if lower == key {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // mcpTestStatusWord maps the whitelisted status spelling onto a fixed word.

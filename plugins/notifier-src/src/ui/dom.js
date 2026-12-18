@@ -1,5 +1,4 @@
-
-
+import { surfaceClasses as mapClasses, observeTheme as observeHostTheme, drawIcon } from "../../../build/shared/dom.js";
 export const BELL_ICON_PATH =
   "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0";
 const ICONS = Object.freeze({
@@ -64,17 +63,7 @@ const SHARED_CLASSES = {
   "nt-empty": "ekdp-p-empty",
 };
 
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
-    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+const surfaceClasses = value => mapClasses(SHARED_CLASSES, value);
 
 function el(doc, tag, attrs = null, children = []) {
   const node = doc.createElement(tag);
@@ -121,34 +110,7 @@ function el(doc, tag, attrs = null, children = []) {
 }
 
 function createSvg(doc, paths, size = 14) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = doc.createElementNS(ns, "path");
-    p.setAttribute("d", d);
-    svg.append(p);
-  }
-  return svg;
-}
-
-function observeHostTheme(ctx, root) {
-  const applyTheme = theme => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
+  return drawIcon(doc, paths, size);
 }
 
 export { ICONS, el, createSvg, observeHostTheme };

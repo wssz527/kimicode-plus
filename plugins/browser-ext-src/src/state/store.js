@@ -10,6 +10,7 @@ export function acquireExtBridge(ctx) {
     sharedByCore.set(key, entry);
   }
   entry.refs += 1;
+  let released = false;
   return {
     get snapshot() { return entry.snapshot; },
     subscribe: fn => entry.subscribe(fn),
@@ -23,7 +24,9 @@ export function acquireExtBridge(ctx) {
     runSelfTest: () => entry.runSelfTest(),
     clearBanner: () => entry.clearBanner(),
     release() {
-      entry.refs = Math.max(0, entry.refs - 1);
+      if (released) return;
+      released = true;
+      entry.refs -= 1;
       if (entry.refs === 0) {
         entry.dispose();
         sharedByCore.delete(key);
@@ -71,16 +74,18 @@ function createStore(ctx) {
     }
   };
 
+  let revision = 0;
   async function refresh() {
-    if (disposed) return;
+    if (disposed || state.busy) return;
+    const read = ++revision;
     try {
       const res = await callExtBridge(ctx.core, "extbridge.status", {});
-      if (disposed) return;
+      if (disposed || read !== revision) return;
       applyResponseState(res);
       state.loading = false;
       emit();
     } catch (cause) {
-      if (disposed) return;
+      if (disposed || read !== revision) return;
       state.loading = false;
       setBanner("error", formatExtBridgeError(cause));
     }
@@ -88,6 +93,7 @@ function createStore(ctx) {
 
   async function runBusy(kind, fn, timeoutMs = 45_000) {
     if (disposed || state.busy) return null;
+    ++revision;
     state.busy = kind;
     state.banner = null;
     emit();
@@ -100,6 +106,7 @@ function createStore(ctx) {
     } catch (cause) {
       if (disposed) return null;
       setBanner("error", formatExtBridgeError(cause));
+      queueMicrotask(refresh);
       return null;
     } finally {
       if (!disposed) {
@@ -114,8 +121,12 @@ function createStore(ctx) {
       callExtBridge(ctx.core, "extbridge.takeover", patch || {}, { timeoutMs }), 90_000);
     if (!res || disposed) return res;
     const warning = res.takeover?.warning;
-    if (warning === "sysproxy_conflict_pac") {
-      setBanner("warn", formatExtBridgeError("sysproxy_conflict_pac"));
+    const hasWarning = typeof warning === "string" ? warning.length > 0 : Boolean(warning);
+    if (hasWarning) {
+      const detail = formatExtBridgeError(warning);
+      setBanner("warn", patch?.enabled === false
+        ? `浏览器扩展桥接已关闭，但系统分流还原未完成：${detail} 可点击「还原系统分流」重试。`
+        : detail);
     } else if (patch?.enabled === false) {
       setBanner("info", "已关闭浏览器扩展桥接并按共存规则释放系统分流。");
     } else if (res.state?.runtime?.systemProxy?.active) {
@@ -148,7 +159,12 @@ function createStore(ctx) {
     const res = await runBusy("sysproxy", timeoutMs =>
       callExtBridge(ctx.core, action, {}, { timeoutMs }), 90_000);
     if (res && !disposed) {
-      setBanner("ok", apply ? "系统自动分流（PAC）已恢复。" : "系统自动分流已还原。");
+      const sp = res.systemProxy || res.state?.runtime?.systemProxy;
+      if (sp?.siblingOwner || (apply && !sp?.active)) {
+        setBanner("warn", "系统分流归属已改变，已保留当前配置。");
+      } else {
+        setBanner("ok", apply ? "系统自动分流（PAC）已恢复。" : "系统自动分流已还原。");
+      }
     }
     return res;
   }

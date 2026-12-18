@@ -1,6 +1,6 @@
 # Monitor 构建源树
 
-`kimicode-plus.monitor` 1.1.8 使用 `apiVersion: 1` 和默认 `inline` 模式，是四个默认内嵌官方插件之一，支持独立签名热更新。发布包见 [Monitor](../monitor/AGENTS.md)。本目录与发布包由 Monitor 所有者维护，目录元数据和内容摘要由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
+`kimicode-plus.monitor` 1.1.11 使用 `apiVersion: 1` 和默认 `inline` 模式，是四个默认内嵌官方插件之一，支持独立签名热更新。发布包见 [Monitor](../monitor/AGENTS.md)。本目录与发布包由 Monitor 所有者维护，目录元数据和内容摘要由核心所有者同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
 
 ## 代码入口
 
@@ -16,8 +16,8 @@
 
 ## 运行契约
 
-- `minCoreVersion: 0.2.23`：侧栏整理依赖宿主共享总线（M7），是硬依赖而非可选增强；更低核心由更新门禁拦截，不提供降级路径。`src/ui/tidy.js` 缺失总线时的一次性告警仅用于异常环境诊断。
-- 声明能力为 `metrics:read`、`ui:sidebar`、`ui:settings`、`storage`。核心动作是 `cache.summary`、`cache.history`、`cache.turns`、`quota.balances`。历史的无时区小时桶是本地日历字段，显式偏移的兼容输入按实际时间转换。
+- `minCoreVersion: 0.2.30`：Rive 懒加载依赖宿主 `ctx.assets`，侧栏整理依赖宿主共享总线（M7），两者均为正式发行路径的硬依赖，更低核心由更新门禁拦截。`src/rive-loader.js` 在缺少 `ctx.assets` 时保留预置 `globalThis.rive` 的旧嵌入面兼容，否则告警并保持面板可用；`src/ui/tidy.js` 缺失总线时同样只作一次性诊断。
+- 声明能力为 `metrics:read`、`ui:sidebar`、`ui:settings`、`storage`。核心动作是 `cache.summary`、`cache.history`、`cache.turns`、`quota.balances`。历史响应携带 `timeBasis=local` 时，小时桶使用本地日历字段。旧核心的无标记小时桶按 UTC 转换，显式偏移输入按实际时间转换。
 - `activity` 只累积到所属会话。侧栏焦点跟随 `ekd:active-session`，账号切换由 `ekd:account-switched` 驱动，并作废在途快照和桥内会话缓存。侧栏用 `visibilitychange` 暂停周期与补查，用挂载点可见性和模块需求控制余额。`ekd:official-config-changed` 请求重新读取可见的供应商余额。
 - 设置与侧栏通过 `ekdp-monitor-storage-changed` 同步 `kimi-statusbar.config` 和 `kimi-statusbar.mini`，优先用 SDK CAS 合并所属字段。浏览器适配只持久化 `kimi-statusbar.` 和 `kcm.` 前缀，在具备原生 Chrome 对象的宿主中以私有依赖接入。旧嵌入面按原始属性描述符管理兼容桥；清除操作只清本插件键。保留语言、宠物位置与旧日用量键以兼容迁移。
 - 官方旧版迁移继续通过 `internal/monitormigration` 的固定插件 ID 避免重复挂载。
@@ -48,4 +48,4 @@ node plugins/monitor-src/build/bundle.mjs --check
 
 验收边界（如实）：新入库的 unified diff 补丁文件（0006/0007/0008 等）的空上下文行会带尾随空格，`git diff --check` 会如实报告这些条目——这是 diff 格式固有形态（0001 当年入库时同样如此），不是功能问题。M9 分支 tip 上单独运行 `node plugins/monitor-src/build/bundle.mjs --check` 会因旧 tidy 存活断言报 `0 -> 0`，必须叠加 M10 的 `plugins/build/monitor.mjs` 双态断言才通过——单分支不宣称构建通过，M9 合并后须紧接 M10。
 
-用 `work/` 下单独的 tsconfig 继承 `web/tsconfig.test.json` 并指向独立 `outDir`。包含 `web/tests/plugin-monitor-v2.test.ts`、`web/tests/monitor-bundle.test.ts` 和 `web/tests/monitor-plugin.test.ts`。从 `web/` 运行编译后的三个 `node --test` 入口，新增套件至少跑一次 `TZ=Asia/Shanghai`。既有历史夹具用 UTC 字段生成无时区输入并与本地日期比较，对应套件用 `TZ=UTC` 执行。运行后清理该任务的临时 tsconfig 与输出目录。
+用临时目录中的 tsconfig 继承 `web/tsconfig.test.json` 并指向独立 `outDir`。包含 `web/tests/monitor-lazy-audit.test.ts`、`web/tests/plugin-monitor-v2.test.ts`、`web/tests/monitor-bundle.test.ts` 和 `web/tests/monitor-plugin.test.ts`。从 `web/` 运行编译后的 `node --test` 入口，新增套件至少跑一次 `TZ=Asia/Shanghai`。时区兼容回归同时在 `TZ=Asia/Shanghai` 与 `TZ=UTC` 执行。运行后清理该任务的临时 tsconfig 与输出目录。

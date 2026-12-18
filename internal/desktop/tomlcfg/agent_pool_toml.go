@@ -1,4 +1,4 @@
-package desktop
+package tomlcfg
 
 import (
 	"bytes"
@@ -13,26 +13,23 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/gofrs/flock"
 )
 
 var (
-	agentPoolReloadTimeout           = 2500 * time.Millisecond
-	agentPoolReloadInterval          = 40 * time.Millisecond
-	errConfigTOMLChangedConcurrently = errors.New("官方配置文件在写入前已被并发修改")
-	errAtomicSwapUnsupported         = errors.New("filesystem does not support atomic directory entry swap")
-	// atomicSwapFn defaults to the OS atomic directory-entry swap primitive and
+	ErrConfigTOMLChangedConcurrently = errors.New("官方配置文件在写入前已被并发修改")
+	ErrAtomicSwapUnsupported         = errors.New("filesystem does not support atomic directory entry swap")
+	// AtomicSwapFn defaults to the OS atomic directory-entry swap primitive and
 	// can be overridden in tests to exercise the non-swap fallback path.
-	atomicSwapFn = atomicSwapInDir
-	// testBeforeAtomicSwapHook is nil in production; tests use it to inject a
+	AtomicSwapFn = AtomicSwapInDir
+	// TestBeforeAtomicSwapHook is nil in production; tests use it to inject a
 	// concurrent third-party write between the pre-check and the atomic swap/rename.
-	testBeforeAtomicSwapHook func()
-	// testBeforeSwapBackHook is nil in production; tests use it to inject a fourth-
+	TestBeforeAtomicSwapHook func()
+	// TestBeforeSwapBackHook is nil in production; tests use it to inject a fourth-
 	// party write between the initial swap and the conflict swap-back.
-	testBeforeSwapBackHook func()
+	TestBeforeSwapBackHook func()
 )
 
 func lockConfigTOMLDir(dirPath string) (*flock.Flock, error) {
@@ -45,14 +42,20 @@ func lockConfigTOMLDir(dirPath string) (*flock.Flock, error) {
 	return fl, nil
 }
 
-type tomlSectionBlock struct {
-	headerPath []string
-	isArray    bool
-	rawHeader  string
-	bodyLines  []string
+// AgentPoolEntry identifies one model in Kimi Code's [secondary_model.models] pool.
+type AgentPoolEntry struct {
+	Key  string `json:"key"`
+	Desc string `json:"desc"`
 }
 
-func openSafeKimiHomeRoot(kimiHome string) (*os.Root, error) {
+type SectionBlock struct {
+	HeaderPath []string
+	IsArray    bool
+	RawHeader  string
+	BodyLines  []string
+}
+
+func OpenSafeKimiHomeRoot(kimiHome string) (*os.Root, error) {
 	cleaned := filepath.Clean(strings.TrimSpace(kimiHome))
 	if cleaned == "" || cleaned == "." {
 		return nil, errors.New("无法定位 KIMI_CODE_HOME 配置目录")
@@ -71,7 +74,7 @@ func openSafeKimiHomeRoot(kimiHome string) (*os.Root, error) {
 	return root, nil
 }
 
-func readSafeConfigTOML(root *os.Root) ([]byte, error) {
+func ReadSafeConfigTOML(root *os.Root) ([]byte, error) {
 	info, err := root.Lstat("config.toml")
 	if err != nil {
 		return nil, err
@@ -82,28 +85,28 @@ func readSafeConfigTOML(root *os.Root) ([]byte, error) {
 	return root.ReadFile("config.toml")
 }
 
-func writeSafeConfigTOMLAtomic(root *os.Root, data []byte) error {
+func WriteSafeConfigTOMLAtomic(root *os.Root, data []byte) error {
 	return writeSafeConfigTOMLAtomicChecked(root, nil, false, data)
 }
 
-func writeSafeConfigTOMLAtomicIfUnchanged(root *os.Root, expectedOriginal, data []byte) error {
+func WriteSafeConfigTOMLAtomicIfUnchanged(root *os.Root, expectedOriginal, data []byte) error {
 	return writeSafeConfigTOMLAtomicChecked(root, expectedOriginal, true, data)
 }
 
-func writeSafeConfigTOMLAtomicLocked(root *os.Root, data []byte) error {
+func createSafeConfigTOMLTemp(root *os.Root, data []byte) (string, error) {
 	if info, err := root.Lstat("config.toml"); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return errors.New("config.toml 必须是普通文件，拒绝写入符号链接")
+			return "", errors.New("config.toml 必须是普通文件，拒绝写入符号链接")
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return "", err
 	}
 	var rnd [8]byte
 	_, _ = rand.Read(rnd[:])
 	tmpName := ".config.toml.ekd-" + hex.EncodeToString(rnd[:]) + ".tmp"
 	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return "", err
 	}
 	cleanup := true
 	defer func() {
@@ -113,19 +116,28 @@ func writeSafeConfigTOMLAtomicLocked(root *os.Root, data []byte) error {
 	}()
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return err
+		return "", err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return err
+		return "", err
 	}
 	if err := f.Close(); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return tmpName, nil
+}
+
+func writeSafeConfigTOMLAtomicLocked(root *os.Root, data []byte) error {
+	tmpName, err := createSafeConfigTOMLTemp(root, data)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Remove(tmpName) }()
 	if err := root.Rename(tmpName, "config.toml"); err != nil {
 		return err
 	}
-	cleanup = false
 	return nil
 }
 
@@ -136,17 +148,7 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 	if !checkUnchanged {
 		return writeSafeConfigTOMLAtomicLocked(root, data)
 	}
-	if info, err := root.Lstat("config.toml"); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return errors.New("config.toml 必须是普通文件，拒绝写入符号链接")
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	var rnd [8]byte
-	_, _ = rand.Read(rnd[:])
-	tmpName := ".config.toml.ekd-" + hex.EncodeToString(rnd[:]) + ".tmp"
-	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmpName, err := createSafeConfigTOMLTemp(root, data)
 	if err != nil {
 		return err
 	}
@@ -156,17 +158,6 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 			_ = root.Remove(tmpName)
 		}
 	}()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
 	tmpInfo, tmpStatErr := root.Lstat(tmpName)
 	if tmpStatErr != nil {
 		return tmpStatErr
@@ -174,14 +165,14 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 
 	origInfo, lstatErr := root.Lstat("config.toml")
 	if lstatErr != nil {
-		return errConfigTOMLChangedConcurrently
+		return ErrConfigTOMLChangedConcurrently
 	}
 	if origInfo.Mode()&os.ModeSymlink != 0 || !origInfo.Mode().IsRegular() {
 		return errors.New("config.toml 必须是普通文件，拒绝写入符号链接")
 	}
 	origFile, openErr := root.Open("config.toml")
 	if openErr != nil {
-		return errConfigTOMLChangedConcurrently
+		return ErrConfigTOMLChangedConcurrently
 	}
 	// Stat the open handle immediately so Windows populates FileIndex/Volume
 	// eagerly via GetFileInformationByHandle; root.Lstat populates FileID lazily
@@ -189,15 +180,15 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 	origFileInfo, origStatErr := origFile.Stat()
 	if origStatErr != nil || !origFileInfo.Mode().IsRegular() {
 		_ = origFile.Close()
-		return errConfigTOMLChangedConcurrently
+		return ErrConfigTOMLChangedConcurrently
 	}
 	current, readErr := io.ReadAll(origFile)
 	if readErr != nil || !bytes.Equal(current, expectedOriginal) {
 		_ = origFile.Close()
-		return errConfigTOMLChangedConcurrently
+		return ErrConfigTOMLChangedConcurrently
 	}
 
-	if hook := testBeforeAtomicSwapHook; hook != nil {
+	if hook := TestBeforeAtomicSwapHook; hook != nil {
 		hook()
 	}
 
@@ -205,37 +196,37 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 	// config.toml at the instant of the kernel rename lands intact in tmpName.
 	// If a third party modified or replaced config.toml between the pre-check
 	// and the swap, swapping tmpName right back restores their exact write.
-	swapErr := atomicSwapFn(root.Name(), tmpName, "config.toml")
+	swapErr := AtomicSwapFn(root.Name(), tmpName, "config.toml")
 	if swapErr == nil {
 		_ = origFile.Close()
 		swInfo, stErr := root.Lstat(tmpName)
 		if stErr != nil || swInfo.Mode()&os.ModeSymlink != 0 || !swInfo.Mode().IsRegular() {
-			_ = atomicSwapFn(root.Name(), tmpName, "config.toml")
+			_ = AtomicSwapFn(root.Name(), tmpName, "config.toml")
 			return errors.New("config.toml 在写入窗口内变为非普通文件，已拒绝覆盖")
 		}
 		swappedOut, swReadErr := root.ReadFile(tmpName)
 		if swReadErr == nil && bytes.Equal(swappedOut, expectedOriginal) {
 			return nil
 		}
-		if hook := testBeforeSwapBackHook; hook != nil {
+		if hook := TestBeforeSwapBackHook; hook != nil {
 			hook()
 		}
 		// Concurrent modification detected: swap the third-party version back immediately.
-		if backErr := atomicSwapFn(root.Name(), tmpName, "config.toml"); backErr == nil {
+		if backErr := AtomicSwapFn(root.Name(), tmpName, "config.toml"); backErr == nil {
 			reclaimedInfo, infoErr := root.Lstat(tmpName)
 			reclaimed, rErr := root.ReadFile(tmpName)
 			sameTemp := infoErr == nil && os.SameFile(tmpInfo, reclaimedInfo) && rErr == nil && bytes.Equal(reclaimed, data)
 			if !sameTemp {
 				// A fourth writer superseded our temporary write (either modifying it in place
 				// or atomically replacing it with a new inode); put that newer file back.
-				_ = atomicSwapFn(root.Name(), tmpName, "config.toml")
+				_ = AtomicSwapFn(root.Name(), tmpName, "config.toml")
 			}
 		} else {
 			cleanup = false
 		}
-		return errConfigTOMLChangedConcurrently
+		return ErrConfigTOMLChangedConcurrently
 	}
-	if !errors.Is(swapErr, errAtomicSwapUnsupported) {
+	if !errors.Is(swapErr, ErrAtomicSwapUnsupported) {
 		_ = origFile.Close()
 		return swapErr
 	}
@@ -246,7 +237,7 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 	// without re-acquiring flock.
 	if afterInfo, stErr := root.Lstat("config.toml"); stErr != nil || afterInfo.Mode()&os.ModeSymlink != 0 || !afterInfo.Mode().IsRegular() || !os.SameFile(origFileInfo, afterInfo) {
 		_ = origFile.Close()
-		return errConfigTOMLChangedConcurrently
+		return ErrConfigTOMLChangedConcurrently
 	}
 	if err := root.Rename(tmpName, "config.toml"); err != nil {
 		_ = origFile.Close()
@@ -261,38 +252,38 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 	}
 	_ = origFile.Close()
 	if seekErr == nil && rereadErr == nil && !bytes.Equal(replacedBytes, expectedOriginal) {
-		if live, lErr := readSafeConfigTOML(root); lErr == nil && bytes.Equal(live, data) {
+		if live, lErr := ReadSafeConfigTOML(root); lErr == nil && bytes.Equal(live, data) {
 			_ = writeSafeConfigTOMLAtomicLocked(root, replacedBytes)
 		}
-		return errConfigTOMLChangedConcurrently
+		return ErrConfigTOMLChangedConcurrently
 	}
 	return nil
 }
 
-type tomlIntFieldOp uint8
+type IntFieldOp uint8
 
 const (
-	tomlIntFieldKeep tomlIntFieldOp = iota
-	tomlIntFieldSet
-	tomlIntFieldRestore
+	IntFieldKeep IntFieldOp = iota
+	IntFieldSet
+	IntFieldRestore
 )
 
-type tomlIntEntry struct {
+type IntEntry struct {
 	Key   string
 	Value int64
 }
 
-type tomlIntFieldPatch struct {
+type IntFieldPatch struct {
 	Section          string
 	Canonical        string
 	Aliases          []string
-	Op               tomlIntFieldOp
+	Op               IntFieldOp
 	Value            int64
 	KeepEmptySection bool
-	RestoreEntries   []tomlIntEntry
+	RestoreEntries   []IntEntry
 }
 
-func (p tomlIntFieldPatch) matchesKey(key string) bool {
+func (p IntFieldPatch) matchesKey(key string) bool {
 	if key == p.Canonical {
 		return true
 	}
@@ -304,45 +295,45 @@ func (p tomlIntFieldPatch) matchesKey(key string) bool {
 	return false
 }
 
-// rewriteAgentPoolConfigTOML performs a lossless replacement of managed pool fields
+// RewriteAgentPoolConfigTOML performs a lossless replacement of managed pool fields
 // (default_model/defaultModel/model/models and [secondary_model.models]) inside Kimi
 // Code's config.toml, keeping all comments, unrelated sections, root-level dotted or
 // inline non-pool secondary_model fields, and non-pool subsections intact.
-func rewriteAgentPoolConfigTOML(original []byte, clearPool bool, entries []agentPoolEntry, defaultModel string) ([]byte, error) {
-	return rewriteAgentPoolConfigTOMLWithRuntime(original, clearPool, entries, defaultModel, nil)
+func RewriteAgentPoolConfigTOML(original []byte, clearPool bool, entries []AgentPoolEntry, defaultModel string) ([]byte, error) {
+	return RewriteAgentPoolConfigTOMLWithRuntime(original, clearPool, entries, defaultModel, nil)
 }
 
-// rewriteAgentPoolConfigTOMLWithRuntime atomically updates [secondary_model] together
+// RewriteAgentPoolConfigTOMLWithRuntime atomically updates [secondary_model] together
 // with any requested integer runtime fields (such as subagent.timeout_ms and
 // loop_control.max_steps_per_turn) in a single TOML rewrite validated by a full
 // TOML 1.0 parser before returning.
-func rewriteAgentPoolConfigTOMLWithRuntime(
+func RewriteAgentPoolConfigTOMLWithRuntime(
 	original []byte,
 	clearPool bool,
-	entries []agentPoolEntry,
+	entries []AgentPoolEntry,
 	defaultModel string,
-	runtimePatches []tomlIntFieldPatch,
+	runtimePatches []IntFieldPatch,
 ) ([]byte, error) {
 	lineEnding := "\n"
 	if bytes.Contains(original, []byte("\r\n")) {
 		lineEnding = "\r\n"
 	}
 	normalized := strings.ReplaceAll(string(original), "\r\n", "\n")
-	rawLines := splitLinesPreserveEmpty(normalized)
+	rawLines := SplitLinesPreserveEmpty(normalized)
 
-	sections, err := parseTOMLSectionBlocks(rawLines)
+	sections, err := ParseTOMLSectionBlocks(rawLines)
 	if err != nil {
 		return nil, err
 	}
 
-	var kept []tomlSectionBlock
+	var kept []SectionBlock
 	var preservedSecondaryStmts []string
-	var preservedSubSections []tomlSectionBlock
+	var preservedSubSections []SectionBlock
 	insertAt := -1
 
 	for _, sec := range sections {
-		if len(sec.headerPath) == 0 {
-			cleanedBody, rootPreserved, hadRootSecondary, stripErr := stripRootSecondaryModel(sec.bodyLines)
+		if len(sec.HeaderPath) == 0 {
+			cleanedBody, rootPreserved, hadRootSecondary, stripErr := stripRootSecondaryModel(sec.BodyLines)
 			if stripErr != nil {
 				return nil, stripErr
 			}
@@ -350,64 +341,32 @@ func rewriteAgentPoolConfigTOMLWithRuntime(
 				insertAt = len(kept) + 1
 			}
 			preservedSecondaryStmts = append(preservedSecondaryStmts, rootPreserved...)
-			sec.bodyLines = cleanedBody
+			sec.BodyLines = cleanedBody
 			kept = append(kept, sec)
 			continue
 		}
-		if sec.headerPath[0] != "secondary_model" {
+		if sec.HeaderPath[0] != "secondary_model" {
 			kept = append(kept, sec)
 			continue
 		}
 		if insertAt < 0 {
 			insertAt = len(kept)
 		}
-		if len(sec.headerPath) == 1 && !sec.isArray {
-			preservedSecondaryStmts = append(preservedSecondaryStmts, extractPreservedSecondaryStatements(sec.bodyLines)...)
+		if len(sec.HeaderPath) == 1 && !sec.IsArray {
+			preservedSecondaryStmts = append(preservedSecondaryStmts, extractPreservedSecondaryStatements(sec.BodyLines)...)
 			continue
 		}
-		if len(sec.headerPath) >= 2 && sec.headerPath[1] == "models" {
+		if len(sec.HeaderPath) >= 2 && sec.HeaderPath[1] == "models" {
 			continue
 		}
 		preservedSubSections = append(preservedSubSections, sec)
 	}
 
-	var outLines []string
-	appendBlock := func(block tomlSectionBlock) {
-		if block.rawHeader != "" {
-			outLines = append(outLines, block.rawHeader)
-		}
-		outLines = append(outLines, block.bodyLines...)
-	}
-
 	newBlocks := buildSecondaryModelTOMLBlocks(clearPool, preservedSecondaryStmts, entries, defaultModel, preservedSubSections)
-	if insertAt < 0 || insertAt > len(kept) {
-		insertAt = len(kept)
-	}
-
-	for i, block := range kept {
-		if i == insertAt && len(newBlocks) > 0 {
-			ensureBlankSeparator(&outLines)
-			for _, nb := range newBlocks {
-				appendBlock(nb)
-			}
-		}
-		appendBlock(block)
-	}
-	if insertAt == len(kept) && len(newBlocks) > 0 {
-		ensureBlankSeparator(&outLines)
-		for _, nb := range newBlocks {
-			appendBlock(nb)
-		}
-	}
-
-	result := strings.Join(outLines, "\n")
-	result = strings.TrimRight(result, "\n")
-	if result != "" {
-		result += "\n"
-	}
+	result := joinSectionBlocks(kept, insertAt, newBlocks)
 
 	for _, patch := range runtimePatches {
-		if patch.Op == tomlIntFieldKeep {
+		if patch.Op == IntFieldKeep {
 			continue
 		}
 		next, patchErr := applyTOMLIntFieldPatch(result, patch)
@@ -417,7 +376,7 @@ func rewriteAgentPoolConfigTOMLWithRuntime(
 		result = next
 	}
 
-	if err := validateRewrittenAgentPoolTOMLWithRuntime(result, clearPool, entries, defaultModel, runtimePatches); err != nil {
+	if err := ValidateRewrittenAgentPoolTOMLWithRuntime(result, clearPool, entries, defaultModel, runtimePatches); err != nil {
 		return nil, err
 	}
 	if lineEnding == "\r\n" {
@@ -426,20 +385,56 @@ func rewriteAgentPoolConfigTOMLWithRuntime(
 	return []byte(result), nil
 }
 
-func applyTOMLIntFieldPatch(normalized string, patch tomlIntFieldPatch) (string, error) {
-	sections, err := parseTOMLSectionBlocks(splitLinesPreserveEmpty(normalized))
+func joinSectionBlocks(kept []SectionBlock, insertAt int, newBlocks []SectionBlock) string {
+	if insertAt < 0 || insertAt > len(kept) {
+		insertAt = len(kept)
+	}
+	var outLines []string
+	appendBlock := func(block SectionBlock) {
+		if block.RawHeader != "" {
+			outLines = append(outLines, block.RawHeader)
+		}
+		outLines = append(outLines, block.BodyLines...)
+	}
+	appendNew := func() {
+		if len(newBlocks) == 0 {
+			return
+		}
+		ensureBlankSeparator(&outLines)
+		for _, block := range newBlocks {
+			appendBlock(block)
+		}
+	}
+	for i, block := range kept {
+		if i == insertAt {
+			appendNew()
+		}
+		appendBlock(block)
+	}
+	if insertAt == len(kept) {
+		appendNew()
+	}
+	result := strings.TrimRight(strings.Join(outLines, "\n"), "\n")
+	if result != "" {
+		result += "\n"
+	}
+	return result
+}
+
+func applyTOMLIntFieldPatch(normalized string, patch IntFieldPatch) (string, error) {
+	sections, err := ParseTOMLSectionBlocks(SplitLinesPreserveEmpty(normalized))
 	if err != nil {
 		return "", err
 	}
 
-	var kept []tomlSectionBlock
+	var kept []SectionBlock
 	var preservedStmts []string
 	insertAt := -1
 	hadSection := false
 
 	for _, sec := range sections {
-		if len(sec.headerPath) == 0 {
-			cleanedBody, rootPreserved, hadRoot, stripErr := stripRootSectionFields(sec.bodyLines, patch.Section, patch.matchesKey)
+		if len(sec.HeaderPath) == 0 {
+			cleanedBody, rootPreserved, hadRoot, stripErr := stripRootSectionFields(sec.BodyLines, patch.Section, patch.matchesKey)
 			if stripErr != nil {
 				return "", stripErr
 			}
@@ -450,93 +445,68 @@ func applyTOMLIntFieldPatch(normalized string, patch tomlIntFieldPatch) (string,
 				}
 			}
 			preservedStmts = append(preservedStmts, rootPreserved...)
-			sec.bodyLines = cleanedBody
+			sec.BodyLines = cleanedBody
 			kept = append(kept, sec)
 			continue
 		}
-		if len(sec.headerPath) == 1 && !sec.isArray && sec.headerPath[0] == patch.Section {
+		if len(sec.HeaderPath) == 1 && !sec.IsArray && sec.HeaderPath[0] == patch.Section {
 			hadSection = true
 			if insertAt < 0 {
 				insertAt = len(kept)
 			}
-			preservedStmts = append(preservedStmts, extractPreservedSectionStatements(sec.bodyLines, patch.matchesKey)...)
+			preservedStmts = append(preservedStmts, extractPreservedSectionStatements(sec.BodyLines, patch.matchesKey)...)
 			continue
 		}
 		kept = append(kept, sec)
 	}
 
-	if !hadSection && patch.Op == tomlIntFieldRestore && len(patch.RestoreEntries) == 0 && !patch.KeepEmptySection {
+	if !hadSection && patch.Op == IntFieldRestore && len(patch.RestoreEntries) == 0 && !patch.KeepEmptySection {
 		return normalized, nil
 	}
 
-	var newBlocks []tomlSectionBlock
+	var newBlocks []SectionBlock
 	switch patch.Op {
-	case tomlIntFieldSet:
-		body := make([]string, 0, len(preservedStmts)+2)
-		for _, stmt := range preservedStmts {
-			body = append(body, strings.Split(stmt, "\n")...)
-		}
-		body = append(body, fmt.Sprintf("%s = %d", patch.Canonical, patch.Value))
-		body = append(body, "")
-		newBlocks = append(newBlocks, tomlSectionBlock{
-			headerPath: []string{patch.Section},
-			rawHeader:  "[" + patch.Section + "]",
-			bodyLines:  body,
+	case IntFieldSet:
+		body := preservedTOMLBody(preservedStmts, fmt.Sprintf("%s = %d", patch.Canonical, patch.Value))
+		newBlocks = append(newBlocks, SectionBlock{
+			HeaderPath: []string{patch.Section},
+			RawHeader:  "[" + patch.Section + "]",
+			BodyLines:  body,
 		})
-	case tomlIntFieldRestore:
+	case IntFieldRestore:
 		if hasPreservedTOMLAssignment(preservedStmts) || len(patch.RestoreEntries) > 0 || patch.KeepEmptySection {
-			body := make([]string, 0, len(preservedStmts)+len(patch.RestoreEntries)+1)
-			for _, stmt := range preservedStmts {
-				body = append(body, strings.Split(stmt, "\n")...)
-			}
+			body := preservedTOMLStatements(preservedStmts)
 			for _, entry := range patch.RestoreEntries {
 				body = append(body, fmt.Sprintf("%s = %d", entry.Key, entry.Value))
 			}
 			body = append(body, "")
-			newBlocks = append(newBlocks, tomlSectionBlock{
-				headerPath: []string{patch.Section},
-				rawHeader:  "[" + patch.Section + "]",
-				bodyLines:  body,
+			newBlocks = append(newBlocks, SectionBlock{
+				HeaderPath: []string{patch.Section},
+				RawHeader:  "[" + patch.Section + "]",
+				BodyLines:  body,
 			})
 		} else if comments := preservedTOMLCommentLines(preservedStmts); len(comments) > 0 {
-			newBlocks = append(newBlocks, tomlSectionBlock{
-				bodyLines: append(comments, ""),
+			newBlocks = append(newBlocks, SectionBlock{
+				BodyLines: append(comments, ""),
 			})
 		}
 	}
 
-	var outLines []string
-	appendBlock := func(block tomlSectionBlock) {
-		if block.rawHeader != "" {
-			outLines = append(outLines, block.rawHeader)
-		}
-		outLines = append(outLines, block.bodyLines...)
-	}
-	if insertAt < 0 || insertAt > len(kept) {
-		insertAt = len(kept)
-	}
-	for i, block := range kept {
-		if i == insertAt && len(newBlocks) > 0 {
-			ensureBlankSeparator(&outLines)
-			for _, nb := range newBlocks {
-				appendBlock(nb)
-			}
-		}
-		appendBlock(block)
-	}
-	if insertAt == len(kept) && len(newBlocks) > 0 {
-		ensureBlankSeparator(&outLines)
-		for _, nb := range newBlocks {
-			appendBlock(nb)
-		}
-	}
+	return joinSectionBlocks(kept, insertAt, newBlocks), nil
+}
 
-	result := strings.Join(outLines, "\n")
-	result = strings.TrimRight(result, "\n")
-	if result != "" {
-		result += "\n"
+func preservedTOMLBody(statements []string, extra ...string) []string {
+	body := preservedTOMLStatements(statements)
+	body = append(body, extra...)
+	return append(body, "")
+}
+
+func preservedTOMLStatements(statements []string) []string {
+	body := make([]string, 0, len(statements))
+	for _, statement := range statements {
+		body = append(body, strings.Split(statement, "\n")...)
 	}
-	return result, nil
+	return body
 }
 
 func ensureBlankSeparator(lines *[]string) {
@@ -574,28 +544,28 @@ func preservedTOMLCommentLines(stmts []string) []string {
 func buildSecondaryModelTOMLBlocks(
 	clearPool bool,
 	preservedStmts []string,
-	entries []agentPoolEntry,
+	entries []AgentPoolEntry,
 	defaultModel string,
-	preservedSubSections []tomlSectionBlock,
-) []tomlSectionBlock {
+	preservedSubSections []SectionBlock,
+) []SectionBlock {
 	if clearPool {
 		hasAssign := hasPreservedTOMLAssignment(preservedStmts)
-		var blocks []tomlSectionBlock
+		var blocks []SectionBlock
 		if hasAssign {
 			body := make([]string, 0, len(preservedStmts)+1)
 			for _, stmt := range preservedStmts {
 				body = append(body, strings.Split(stmt, "\n")...)
 			}
 			body = append(body, "")
-			blocks = append(blocks, tomlSectionBlock{
-				headerPath: []string{"secondary_model"},
-				rawHeader:  "[secondary_model]",
-				bodyLines:  body,
+			blocks = append(blocks, SectionBlock{
+				HeaderPath: []string{"secondary_model"},
+				RawHeader:  "[secondary_model]",
+				BodyLines:  body,
 			})
 		} else if comments := preservedTOMLCommentLines(preservedStmts); len(comments) > 0 {
 			body := append(comments, "")
-			blocks = append(blocks, tomlSectionBlock{
-				bodyLines: body,
+			blocks = append(blocks, SectionBlock{
+				BodyLines: body,
 			})
 		}
 		blocks = append(blocks, preservedSubSections...)
@@ -604,19 +574,19 @@ func buildSecondaryModelTOMLBlocks(
 		}
 		return blocks
 	}
-	var blocks []tomlSectionBlock
+	var blocks []SectionBlock
 	body := make([]string, 0, len(preservedStmts)+2)
 	for _, stmt := range preservedStmts {
 		body = append(body, strings.Split(stmt, "\n")...)
 	}
 	if defaultModel != "" {
-		body = append(body, fmt.Sprintf("default_model = %s", formatTOMLString(defaultModel)))
+		body = append(body, fmt.Sprintf("default_model = %s", FormatTOMLString(defaultModel)))
 	}
 	body = append(body, "")
-	blocks = append(blocks, tomlSectionBlock{
-		headerPath: []string{"secondary_model"},
-		rawHeader:  "[secondary_model]",
-		bodyLines:  body,
+	blocks = append(blocks, SectionBlock{
+		HeaderPath: []string{"secondary_model"},
+		RawHeader:  "[secondary_model]",
+		BodyLines:  body,
 	})
 	if len(entries) > 0 {
 		modelBody := make([]string, 0, len(entries)+1)
@@ -625,20 +595,20 @@ func buildSecondaryModelTOMLBlocks(
 			if desc == "" {
 				desc = entry.Key
 			}
-			modelBody = append(modelBody, fmt.Sprintf("%s = %s", formatTOMLKey(entry.Key), formatTOMLString(desc)))
+			modelBody = append(modelBody, fmt.Sprintf("%s = %s", FormatTOMLKey(entry.Key), FormatTOMLString(desc)))
 		}
 		modelBody = append(modelBody, "")
-		blocks = append(blocks, tomlSectionBlock{
-			headerPath: []string{"secondary_model", "models"},
-			rawHeader:  "[secondary_model.models]",
-			bodyLines:  modelBody,
+		blocks = append(blocks, SectionBlock{
+			HeaderPath: []string{"secondary_model", "models"},
+			RawHeader:  "[secondary_model.models]",
+			BodyLines:  modelBody,
 		})
 	}
 	blocks = append(blocks, preservedSubSections...)
 	return blocks
 }
 
-func splitLinesPreserveEmpty(s string) []string {
+func SplitLinesPreserveEmpty(s string) []string {
 	if s == "" {
 		return nil
 	}
@@ -792,21 +762,21 @@ func (st *tomlScanState) advanceLine(line string) {
 	}
 }
 
-func parseTOMLSectionBlocks(lines []string) ([]tomlSectionBlock, error) {
-	blocks := []tomlSectionBlock{{}}
+func ParseTOMLSectionBlocks(lines []string) ([]SectionBlock, error) {
+	blocks := []SectionBlock{{}}
 	var st tomlScanState
 	for _, line := range lines {
 		if st.atStatementBoundary() {
-			if path, isArray, ok := parseTOMLTableHeader(line); ok {
-				blocks = append(blocks, tomlSectionBlock{
-					headerPath: path,
-					isArray:    isArray,
-					rawHeader:  line,
+			if path, IsArray, ok := parseTOMLTableHeader(line); ok {
+				blocks = append(blocks, SectionBlock{
+					HeaderPath: path,
+					IsArray:    IsArray,
+					RawHeader:  line,
 				})
 				continue
 			}
 		}
-		blocks[len(blocks)-1].bodyLines = append(blocks[len(blocks)-1].bodyLines, line)
+		blocks[len(blocks)-1].BodyLines = append(blocks[len(blocks)-1].BodyLines, line)
 		st.advanceLine(line)
 		if st.syntaxErr != nil {
 			return nil, st.syntaxErr
@@ -823,9 +793,9 @@ func parseTOMLTableHeader(line string) ([]string, bool, bool) {
 	if !strings.HasPrefix(trimmed, "[") {
 		return nil, false, false
 	}
-	isArray := strings.HasPrefix(trimmed, "[[")
+	IsArray := strings.HasPrefix(trimmed, "[[")
 	pos := 1
-	if isArray {
+	if IsArray {
 		pos = 2
 	}
 	var segments []string
@@ -836,7 +806,7 @@ func parseTOMLTableHeader(line string) ([]string, bool, bool) {
 		if pos >= len(trimmed) {
 			return nil, false, false
 		}
-		seg, nextPos, ok := parseTOMLKeySegment(trimmed, pos)
+		seg, nextPos, ok := ParseTOMLKeySegment(trimmed, pos)
 		if !ok {
 			return nil, false, false
 		}
@@ -851,7 +821,7 @@ func parseTOMLTableHeader(line string) ([]string, bool, bool) {
 		}
 		break
 	}
-	if isArray {
+	if IsArray {
 		if !strings.HasPrefix(trimmed[pos:], "]]") {
 			return nil, false, false
 		}
@@ -866,10 +836,10 @@ func parseTOMLTableHeader(line string) ([]string, bool, bool) {
 	if rest != "" && !strings.HasPrefix(rest, "#") {
 		return nil, false, false
 	}
-	return segments, isArray, len(segments) > 0
+	return segments, IsArray, len(segments) > 0
 }
 
-func parseTOMLKeySegment(s string, pos int) (string, int, bool) {
+func ParseTOMLKeySegment(s string, pos int) (string, int, bool) {
 	if pos >= len(s) {
 		return "", pos, false
 	}
@@ -966,7 +936,7 @@ func isManagedSecondaryKey(key string) bool {
 	}
 }
 
-func parseTOMLAssignmentKeyPath(line string) ([]string, bool) {
+func ParseTOMLAssignmentKeyPath(line string) ([]string, bool) {
 	segments, _, _, ok := parseTOMLAssignmentKeyPathPos(line)
 	return segments, ok
 }
@@ -983,7 +953,7 @@ func parseTOMLAssignmentKeyPathPos(line string) (segments []string, afterFirstDo
 		for pos < len(line) && (line[pos] == ' ' || line[pos] == '\t') {
 			pos++
 		}
-		seg, nextPos, segOK := parseTOMLKeySegment(line, pos)
+		seg, nextPos, segOK := ParseTOMLKeySegment(line, pos)
 		if !segOK {
 			return nil, 0, 0, false
 		}
@@ -1307,7 +1277,7 @@ func extractPreservedSectionStatements(lines []string, dropKey func(string) bool
 				preserved = append(preserved, line)
 				continue
 			}
-			if path, ok := parseTOMLAssignmentKeyPath(line); ok && dropKey(path[0]) {
+			if path, ok := ParseTOMLAssignmentKeyPath(line); ok && dropKey(path[0]) {
 				currentDropped = true
 			} else {
 				currentDropped = false
@@ -1331,13 +1301,13 @@ func extractPreservedSectionStatements(lines []string, dropKey func(string) bool
 
 func extractSecondaryModelFingerprint(raw []byte) (string, error) {
 	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	sections, err := parseTOMLSectionBlocks(splitLinesPreserveEmpty(normalized))
+	sections, err := ParseTOMLSectionBlocks(SplitLinesPreserveEmpty(normalized))
 	if err != nil {
 		return "", err
 	}
 	var parts []string
 	for _, sec := range sections {
-		if len(sec.headerPath) == 0 {
+		if len(sec.HeaderPath) == 0 {
 			var st tomlScanState
 			var current []string
 			curSec := false
@@ -1348,9 +1318,9 @@ func extractSecondaryModelFingerprint(raw []byte) (string, error) {
 				current = nil
 				curSec = false
 			}
-			for _, line := range sec.bodyLines {
+			for _, line := range sec.BodyLines {
 				if len(current) == 0 {
-					if path, ok := parseTOMLAssignmentKeyPath(line); ok && path[0] == "secondary_model" {
+					if path, ok := ParseTOMLAssignmentKeyPath(line); ok && path[0] == "secondary_model" {
 						curSec = true
 					}
 				}
@@ -1363,11 +1333,11 @@ func extractSecondaryModelFingerprint(raw []byte) (string, error) {
 			flush()
 			continue
 		}
-		if sec.headerPath[0] != "secondary_model" {
+		if sec.HeaderPath[0] != "secondary_model" {
 			continue
 		}
-		parts = append(parts, "HDR:"+strings.TrimSpace(sec.rawHeader))
-		for _, line := range sec.bodyLines {
+		parts = append(parts, "HDR:"+strings.TrimSpace(sec.RawHeader))
+		for _, line := range sec.BodyLines {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == "" {
 				continue
@@ -1390,7 +1360,7 @@ func sameSecondaryModelSection(a, b []byte) bool {
 	return fpA == fpB
 }
 
-func readDiskTOMLIntEntriesOrdered(original []byte, doc map[string]any, section string, aliases []string) []tomlIntEntry {
+func ReadDiskTOMLIntEntriesOrdered(original []byte, doc map[string]any, section string, aliases []string) []IntEntry {
 	if doc == nil {
 		return nil
 	}
@@ -1412,7 +1382,7 @@ func readDiskTOMLIntEntriesOrdered(original []byte, doc map[string]any, section 
 	}
 
 	normalized := strings.ReplaceAll(string(original), "\r\n", "\n")
-	sections, err := parseTOMLSectionBlocks(splitLinesPreserveEmpty(normalized))
+	sections, err := ParseTOMLSectionBlocks(SplitLinesPreserveEmpty(normalized))
 	if err != nil {
 		return nil
 	}
@@ -1428,7 +1398,7 @@ func readDiskTOMLIntEntriesOrdered(original []byte, doc map[string]any, section 
 	}
 
 	for _, sec := range sections {
-		if len(sec.headerPath) == 0 {
+		if len(sec.HeaderPath) == 0 {
 			var st tomlScanState
 			var current []string
 			var curPath []string
@@ -1453,7 +1423,7 @@ func readDiskTOMLIntEntriesOrdered(original []byte, doc map[string]any, section 
 				curPath = nil
 				curEqPos = 0
 			}
-			for _, line := range sec.bodyLines {
+			for _, line := range sec.BodyLines {
 				if len(current) == 0 {
 					if path, _, eqPos, pathOK := parseTOMLAssignmentKeyPathPos(line); pathOK && path[0] == section {
 						curPath = path
@@ -1469,11 +1439,11 @@ func readDiskTOMLIntEntriesOrdered(original []byte, doc map[string]any, section 
 			flush()
 			continue
 		}
-		if len(sec.headerPath) == 1 && !sec.isArray && sec.headerPath[0] == section {
+		if len(sec.HeaderPath) == 1 && !sec.IsArray && sec.HeaderPath[0] == section {
 			var st tomlScanState
-			for _, line := range sec.bodyLines {
+			for _, line := range sec.BodyLines {
 				if st.atStatementBoundary() {
-					if path, pathOK := parseTOMLAssignmentKeyPath(line); pathOK && len(path) == 1 {
+					if path, pathOK := ParseTOMLAssignmentKeyPath(line); pathOK && len(path) == 1 {
 						addKey(path[0])
 					}
 				}
@@ -1482,7 +1452,7 @@ func readDiskTOMLIntEntriesOrdered(original []byte, doc map[string]any, section 
 		}
 	}
 
-	var entries []tomlIntEntry
+	var entries []IntEntry
 	for _, key := range orderedKeys {
 		raw, exists := secMap[key]
 		if !exists {
@@ -1490,15 +1460,15 @@ func readDiskTOMLIntEntriesOrdered(original []byte, doc map[string]any, section 
 		}
 		switch tv := raw.(type) {
 		case int64:
-			entries = append(entries, tomlIntEntry{Key: key, Value: tv})
+			entries = append(entries, IntEntry{Key: key, Value: tv})
 		case float64:
-			entries = append(entries, tomlIntEntry{Key: key, Value: int64(tv)})
+			entries = append(entries, IntEntry{Key: key, Value: int64(tv)})
 		}
 	}
 	return entries
 }
 
-func sameTOMLIntEntries(a, b []tomlIntEntry) bool {
+func sameTOMLIntEntries(a, b []IntEntry) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -1510,25 +1480,25 @@ func sameTOMLIntEntries(a, b []tomlIntEntry) bool {
 	return true
 }
 
-func sameManagedTOMLState(a, b []byte, runtimePatches []tomlIntFieldPatch) bool {
+func SameManagedTOMLState(a, b []byte, runtimePatches []IntFieldPatch) bool {
 	if !sameSecondaryModelSection(a, b) {
 		return false
 	}
-	docA, errA := parseTOMLDocument(string(a))
+	docA, errA := ParseTOMLDocument(string(a))
 	if errA != nil {
 		return false
 	}
-	docB, errB := parseTOMLDocument(string(b))
+	docB, errB := ParseTOMLDocument(string(b))
 	if errB != nil {
 		return false
 	}
 	for _, patch := range runtimePatches {
-		if patch.Op == tomlIntFieldKeep {
+		if patch.Op == IntFieldKeep {
 			continue
 		}
 		keys := append([]string{patch.Canonical}, patch.Aliases...)
-		entriesA := readDiskTOMLIntEntriesOrdered(a, docA, patch.Section, keys)
-		entriesB := readDiskTOMLIntEntriesOrdered(b, docB, patch.Section, keys)
+		entriesA := ReadDiskTOMLIntEntriesOrdered(a, docA, patch.Section, keys)
+		entriesB := ReadDiskTOMLIntEntriesOrdered(b, docB, patch.Section, keys)
 		if !sameTOMLIntEntries(entriesA, entriesB) {
 			return false
 		}
@@ -1536,18 +1506,18 @@ func sameManagedTOMLState(a, b []byte, runtimePatches []tomlIntFieldPatch) bool 
 	return true
 }
 
-func validateRewrittenAgentPoolTOML(normalized string, clearPool bool, entries []agentPoolEntry, defaultModel string) error {
-	return validateRewrittenAgentPoolTOMLWithRuntime(normalized, clearPool, entries, defaultModel, nil)
+func ValidateRewrittenAgentPoolTOML(normalized string, clearPool bool, entries []AgentPoolEntry, defaultModel string) error {
+	return ValidateRewrittenAgentPoolTOMLWithRuntime(normalized, clearPool, entries, defaultModel, nil)
 }
 
-func validateRewrittenAgentPoolTOMLWithRuntime(
+func ValidateRewrittenAgentPoolTOMLWithRuntime(
 	normalized string,
 	clearPool bool,
-	entries []agentPoolEntry,
+	entries []AgentPoolEntry,
 	defaultModel string,
-	runtimePatches []tomlIntFieldPatch,
+	runtimePatches []IntFieldPatch,
 ) error {
-	doc, err := parseTOMLDocument(normalized)
+	doc, err := ParseTOMLDocument(normalized)
 	if err != nil {
 		return fmt.Errorf("重写后的 config.toml 未通过 TOML 1.0 语法校验，已拒绝写入：%w", err)
 	}
@@ -1601,18 +1571,18 @@ func validateRewrittenAgentPoolTOMLWithRuntime(
 	}
 
 	// Verify key order inside [secondary_model.models] and ensure no root-level secondary_model residue.
-	lines := splitLinesPreserveEmpty(normalized)
-	sections, err := parseTOMLSectionBlocks(lines)
+	lines := SplitLinesPreserveEmpty(normalized)
+	sections, err := ParseTOMLSectionBlocks(lines)
 	if err != nil {
 		return fmt.Errorf("重写后的 config.toml 结构校验失败：%w", err)
 	}
 	var parsedModels []string
 	for _, sec := range sections {
-		if len(sec.headerPath) == 0 {
+		if len(sec.HeaderPath) == 0 {
 			var scan tomlScanState
-			for _, line := range sec.bodyLines {
+			for _, line := range sec.BodyLines {
 				if scan.atStatementBoundary() {
-					if path, ok := parseTOMLAssignmentKeyPath(line); ok && path[0] == "secondary_model" {
+					if path, ok := ParseTOMLAssignmentKeyPath(line); ok && path[0] == "secondary_model" {
 						return errors.New("重写后的 config.toml 仍残留根级 secondary_model 键，已拒绝写入")
 					}
 				}
@@ -1620,11 +1590,11 @@ func validateRewrittenAgentPoolTOMLWithRuntime(
 			}
 			continue
 		}
-		if len(sec.headerPath) >= 2 && sec.headerPath[0] == "secondary_model" && sec.headerPath[1] == "models" {
+		if len(sec.HeaderPath) >= 2 && sec.HeaderPath[0] == "secondary_model" && sec.HeaderPath[1] == "models" {
 			var scan tomlScanState
-			for _, line := range sec.bodyLines {
+			for _, line := range sec.BodyLines {
 				if scan.atStatementBoundary() {
-					if path, ok := parseTOMLAssignmentKeyPath(line); ok && len(path) == 1 {
+					if path, ok := ParseTOMLAssignmentKeyPath(line); ok && len(path) == 1 {
 						parsedModels = append(parsedModels, path[0])
 					}
 				}
@@ -1644,11 +1614,11 @@ func validateRewrittenAgentPoolTOMLWithRuntime(
 	}
 
 	for _, patch := range runtimePatches {
-		if patch.Op == tomlIntFieldKeep {
+		if patch.Op == IntFieldKeep {
 			continue
 		}
 		switch patch.Op {
-		case tomlIntFieldSet:
+		case IntFieldSet:
 			secVal, ok := doc[patch.Section]
 			if !ok {
 				return fmt.Errorf("重写后的 config.toml 缺少 [%s] 节，已拒绝写入", patch.Section)
@@ -1668,7 +1638,7 @@ func validateRewrittenAgentPoolTOMLWithRuntime(
 					}
 				}
 			}
-		case tomlIntFieldRestore:
+		case IntFieldRestore:
 			secVal, exists := doc[patch.Section]
 			if len(patch.RestoreEntries) > 0 {
 				if !exists {
@@ -1693,7 +1663,7 @@ func validateRewrittenAgentPoolTOMLWithRuntime(
 						}
 					}
 				}
-				gotOrdered := readDiskTOMLIntEntriesOrdered([]byte(normalized), doc, patch.Section, append([]string{patch.Canonical}, patch.Aliases...))
+				gotOrdered := ReadDiskTOMLIntEntriesOrdered([]byte(normalized), doc, patch.Section, append([]string{patch.Canonical}, patch.Aliases...))
 				if !sameTOMLIntEntries(gotOrdered, patch.RestoreEntries) {
 					return fmt.Errorf("回滚恢复后的 [%s] 键顺序校验不一致，已拒绝写入", patch.Section)
 				}
@@ -1725,7 +1695,7 @@ func validateRewrittenAgentPoolTOMLWithRuntime(
 	return nil
 }
 
-func formatTOMLString(value string) string {
+func FormatTOMLString(value string) string {
 	var buf strings.Builder
 	buf.Grow(len(value) + 2)
 	buf.WriteByte('"')
@@ -1757,6 +1727,6 @@ func formatTOMLString(value string) string {
 	return buf.String()
 }
 
-func formatTOMLKey(key string) string {
-	return formatTOMLString(key)
+func FormatTOMLKey(key string) string {
+	return FormatTOMLString(key)
 }

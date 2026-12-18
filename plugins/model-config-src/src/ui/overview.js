@@ -1,5 +1,6 @@
 import { describeChanges } from "../model/draft.js";
 import { summarizeModelCapabilities } from "../model/models.js";
+import { formatCatalogFreshness, refreshPublicCatalog } from "../services/suggestions.js";
 import { acquireStyles, observeTheme } from "../styles/styles.js";
 import { connectSync, FOCUS_EVENT } from "../state/sync.js";
 import { createNode, errorMessage, setTextIfChanged } from "./dom.js";
@@ -36,9 +37,27 @@ export function mountOverview(ctx, container, store) {
     }
   });
   providers.setAttribute("data-ekdp-mc-open-providers", "1");
+  let catalogRefreshing = false;
+  const catalogRefreshBtn = button(doc, "ekdp-p-btn", "更新模型库", "refresh-catalog", async () => {
+    if (disposed || catalogRefreshing) return;
+    catalogRefreshing = true;
+    catalogRefreshBtn.disabled = true;
+    setTextIfChanged(feedback, "正在更新公共模型库（models.dev + OpenRouter）…");
+    try {
+      const status = await refreshPublicCatalog(ctx.core);
+      if (!disposed) {
+        setTextIfChanged(feedback, `公共模型库已更新：${formatCatalogFreshness(status)}。`);
+      }
+    } catch (error) {
+      if (!disposed) setTextIfChanged(feedback, `更新模型库失败（已保留旧缓存）：${errorMessage(error)}`);
+    } finally {
+      catalogRefreshing = false;
+      if (!disposed) catalogRefreshBtn.disabled = false;
+    }
+  });
   const refresh = button(doc, "ekdp-p-btn", "刷新", "refresh", () => void reload(true));
   const headerActions = createNode(doc, "div", "ekdp-mc-header-actions");
-  headerActions.append(providers, refresh);
+  headerActions.append(providers, catalogRefreshBtn, refresh);
   header.append(heading, headerActions);
 
   const toolbar = createNode(doc, "div", "ekdp-mc-toolbar");

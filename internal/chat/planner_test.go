@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"enhancedkimi/internal/desktop"
+	"enhancedkimi/internal/desktop/eventbus"
 	"enhancedkimi/internal/provider"
 	"enhancedkimi/internal/storage"
 )
@@ -34,7 +34,7 @@ func newTestPlanner(t *testing.T, generator PlannerGenerator) (*PlannerService, 
 	}
 	t.Cleanup(func() { db.Close() })
 	root := t.TempDir()
-	planner, err := NewPlanner(db, generator, root, desktop.NewEventBus())
+	planner, err := NewPlanner(db, generator, root, eventbus.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestPlannerStopAndRestartDoNotReplay(t *testing.T) {
 	id := createPlannerThread(t, planner, PlannerOptions{})
 	sendPlanner(t, planner, id)
 	<-started
-	restarted, err := NewPlanner(db, generator, root, desktop.NewEventBus())
+	restarted, err := NewPlanner(db, generator, root, eventbus.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestPlannerRetryPreservesFailureWithoutDuplicateUserMessage(t *testing.T) {
 	if _, err := planner.PlannerAction(context.Background(), "planner.retry", []byte(`{"id":"`+id+`","revision":1}`)); err == nil {
 		t.Fatal("stale recovery revision was accepted")
 	}
-	restarted, err := NewPlanner(db, generator, root, desktop.NewEventBus())
+	restarted, err := NewPlanner(db, generator, root, eventbus.New())
 	if err != nil {
 		t.Fatal(err)
 	}

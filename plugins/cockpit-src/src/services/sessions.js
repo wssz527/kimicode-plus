@@ -1,3 +1,5 @@
+import { normalizeListResponse } from "../../../build/shared/session.js";
+export { normalizeListResponse };
 import { errorText, isCoreDisconnectedError, parseTimestampMs } from "../model/format.js";
 import { ACTIVE_TASK_STATES } from "../model/task-progress.js";
 import { ACTIVE_SESSION_STATES, ERROR_SESSION_STATES, WAITING_APPROVAL_STATES, normalizeSessionItem, isReasonAnError,
@@ -6,16 +8,6 @@ import { ACTIVE_SESSION_STATES, ERROR_SESSION_STATES, WAITING_APPROVAL_STATES, n
 const MAX_CONCURRENT_VIEWS = 4;
 const MAX_INSPECTED_SESSIONS = 18;
 const IDLE_VIEW_CACHE_TTL_MS = 20_000;
-
-export function normalizeListResponse(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === "object") {
-    if (Array.isArray(raw.items)) return raw.items;
-    if (Array.isArray(raw.sessions)) return raw.sessions;
-    if (Array.isArray(raw.data)) return raw.data;
-  }
-  return [];
-}
 
 export function normalizeTaskListResponse(raw) {
   if (Array.isArray(raw)) return raw;

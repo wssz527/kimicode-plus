@@ -117,7 +117,53 @@ export function inspectHostRow(row, hasName) {
     || !textInput(id, "id", ["text"])
     || !textInput(context, "context", ["text", "number"])
     || (hasName && !textInput(name, "name", ["text"]))) return null;
-  return { id, context, action, readonly };
+  return { id, context, name: hasName ? name : null, action, readonly };
+}
+
+export function readFormConnectionInfo(form) {
+  if (!form) return { type: "", baseUrl: "", apiKey: "" };
+  const fieldInputs = [...form.querySelectorAll(".pf-field input")];
+  const allInputs = fieldInputs.length ? fieldInputs : [...form.querySelectorAll("input")];
+  let baseUrl = "";
+  let apiKey = "";
+  for (const input of allInputs) {
+    if (input.closest?.(`${MODEL_TABLE}, ${TABLE_MOUNT_SELECTOR}`)) continue;
+    const rawVal = String(input.value ?? "").trim();
+    const inputType = String(input.getAttribute?.("type") || input.type || "text").toLowerCase();
+    if (inputType === "password" || input.closest?.(".pf-key-wrap")) {
+      if (!apiKey && rawVal) apiKey = rawVal;
+      continue;
+    }
+    if (inputType === "checkbox" || inputType === "hidden" || inputType === "radio") continue;
+    if (!baseUrl && /^https?:\/\//i.test(rawVal)) {
+      baseUrl = rawVal;
+    }
+  }
+  let type = "";
+  const select = [...form.querySelectorAll("select")].find(el => !el.closest?.(`${MODEL_TABLE}, ${TABLE_MOUNT_SELECTOR}`));
+  if (select?.value) {
+    type = String(select.value).trim();
+  }
+  if (!type) {
+    const activeProtocol = form.querySelector?.('[data-provider-type], [aria-selected="true"], .pf-type-active');
+    const hintText = String(activeProtocol?.getAttribute?.("data-provider-type") || activeProtocol?.textContent || "").toLowerCase();
+    if (hintText.includes("anthropic")) type = "anthropic";
+    else if (hintText.includes("gemini") || hintText.includes("google")) type = "gemini";
+    else if (hintText.includes("responses")) type = "openai_responses";
+    else if (hintText.includes("kimi")) type = "kimi";
+    else if (hintText.includes("openai")) type = "openai";
+  }
+  return { type, baseUrl, apiKey };
+}
+
+export function findAddModelButton(table) {
+  if (!table) return null;
+  const buttons = [...table.querySelectorAll("button")].filter(btn =>
+    !btn.closest?.(TABLE_MOUNT_SELECTOR) && !btn.closest?.(MODEL_ROW) && !btn.disabled,
+  );
+  return buttons.find(btn => /添加模型|新增模型|add\s*model|\+/i.test(String(btn.textContent || btn.getAttribute?.("aria-label") || "")))
+    ?? buttons[buttons.length - 1]
+    ?? null;
 }
 
 export function providerIdentity(form) {

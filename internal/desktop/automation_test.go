@@ -143,6 +143,8 @@ func TestCompactionUsesOfficialContextAndWaitsForCompletion(t *testing.T) {
 		}
 	})
 	service, _ := newAutomationTestService(t, handler)
+	service.cancel()
+	service.wg.Wait()
 	now := time.Date(2026, 11, 16, 1, 0, 0, 0, time.UTC)
 	mapped, err := mapNativeSession(json.RawMessage(`{"id":"s1","title":"合成会话","updated_at":"2026-11-16T00:00:00Z","usage":{"context_tokens":800,"context_limit":1000}}`))
 	if err != nil {

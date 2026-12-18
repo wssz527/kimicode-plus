@@ -3,7 +3,6 @@ import { useMemo, type ReactNode } from "react";
 import { connectHostTransport, type CoreTransport } from "./api";
 import { normalizeColorScheme, rewriteAssetURLs } from "./lib/embed";
 import { createCoreTransport, createEventChannel, createNativeHost, HostScopeContext, type NativeHost, type HostScopeValue } from "./native";
-import { AuthProvider } from "./auth";
 import { SettingsWindow } from "./components/SettingsSurface";
 import { PluginsSettingsSection } from "./components/OfficialSettingsSections";
 import { SessionGrid } from "./components/SessionGrid";
@@ -140,9 +139,9 @@ const mounts = new WeakMap<HTMLElement, EnhancementHandle>();
  */
 let transportMounts = 0;
 
-function acquireTransport(transport: CoreTransport, permissions: string[]): () => void {
+function acquireTransport(transport: CoreTransport): () => void {
   transportMounts += 1;
-  connectHostTransport(transport, permissions);
+  connectHostTransport(transport);
   let released = false;
   return () => {
     if (released) return;
@@ -196,8 +195,6 @@ export interface SurfaceMountOptions {
   onNativeRestore?: () => void;
 }
 
-const SETTINGS_PERMISSIONS = ["core:read", "settings:write", "models:read", "usage:read", "usage:write", "plugins:read", "plugins:write", "credentials:read", "credentials:write", "update:read", "update:write"];
-
 export function mountSurface(element: HTMLElement, surface: SurfaceName, options: SurfaceMountOptions): EnhancementHandle {
   mounts.get(element)?.unmount();
   const shadow = element.shadowRoot ?? element.attachShadow({ mode: "open" });
@@ -213,7 +210,7 @@ export function mountSurface(element: HTMLElement, surface: SurfaceName, options
   if (surface === "sessions") element.setAttribute("data-ekdp-thinking-root", "");
   const needsSettingsTransport = surface === "settings" || surface.startsWith("settings-");
   const releaseTransport = needsSettingsTransport
-    ? acquireTransport(createCoreTransport(options.host), SETTINGS_PERMISSIONS)
+    ? acquireTransport(createCoreTransport(options.host))
     : null;
   const root = createRoot(container);
   const wrap = (children: React.ReactNode) => <HostScopeProvider host={options.host}>{children}</HostScopeProvider>;
@@ -222,7 +219,7 @@ export function mountSurface(element: HTMLElement, surface: SurfaceName, options
   } else if (surface === "settings-plugins") {
     root.render(wrap(<PluginsSettingsSection host={options.host} />));
   } else {
-    root.render(wrap(<AuthProvider><SettingsWindow host={options.host} /></AuthProvider>));
+    root.render(wrap(<SettingsWindow host={options.host} />));
   }
   let mounted = true;
   const handle: EnhancementHandle = {

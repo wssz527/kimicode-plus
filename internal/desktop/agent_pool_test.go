@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"enhancedkimi/internal/desktop/tomlcfg"
 	"enhancedkimi/internal/storage"
 )
 
@@ -286,12 +287,12 @@ func applyTOMLSecondaryReloadWithOptions(currentState json.RawMessage, tomlBytes
 	secondaryFields := []preservedField{}
 	modelsEntries := []agentPoolEntry{}
 	for _, blk := range blocks {
-		if len(blk.headerPath) == 0 || blk.headerPath[0] != "secondary_model" {
+		if len(blk.HeaderPath) == 0 || blk.HeaderPath[0] != "secondary_model" {
 			continue
 		}
 		hasSecondary = true
-		if len(blk.headerPath) == 1 {
-			for _, line := range blk.bodyLines {
+		if len(blk.HeaderPath) == 1 {
+			for _, line := range blk.BodyLines {
 				path, ok := parseTOMLAssignmentKeyPath(line)
 				if !ok || len(path) != 1 {
 					continue
@@ -307,8 +308,8 @@ func applyTOMLSecondaryReloadWithOptions(currentState json.RawMessage, tomlBytes
 					secondaryFields = append(secondaryFields, preservedField{Key: path[0], Value: json.RawMessage(valPart)})
 				}
 			}
-		} else if len(blk.headerPath) == 2 && blk.headerPath[1] == "models" {
-			for _, line := range blk.bodyLines {
+		} else if len(blk.HeaderPath) == 2 && blk.HeaderPath[1] == "models" {
+			for _, line := range blk.BodyLines {
 				path, ok := parseTOMLAssignmentKeyPath(line)
 				if !ok || len(path) != 1 {
 					continue
@@ -1673,7 +1674,7 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 	t.Cleanup(func() {
 		agentPoolReloadTimeout = origTimeout
 		agentPoolReloadInterval = origInterval
-		testBeforeAtomicSwapHook = nil
+		tomlcfg.TestBeforeAtomicSwapHook = nil
 	})
 
 	concurrentAppend := "\n[providers.other]\ntype = \"anthropic\"\nbase_url = \"https://api.example.com\"\n"
@@ -1692,7 +1693,7 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 		svc := newAgentPoolTestService(t, store)
 		snap := mustAction(t, svc, "agents.pool.get", `{}`)
 		fired := false
-		testBeforeAtomicSwapHook = func() {
+		tomlcfg.TestBeforeAtomicSwapHook = func() {
 			if !fired {
 				fired = true
 				cur, rErr := os.ReadFile(store.configPath)
@@ -1701,7 +1702,7 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 				}
 			}
 		}
-		defer func() { testBeforeAtomicSwapHook = nil }()
+		defer func() { tomlcfg.TestBeforeAtomicSwapHook = nil }()
 
 		_, err := svc.Action(context.Background(), "agents.pool.set", json.RawMessage(`{
 			"revision": "`+snap["revision"].(string)+`",
@@ -1710,7 +1711,7 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 		}`))
 		wantNativeFailure(t, err, "AGENT_CONFIG_CONFLICT", http.StatusConflict)
 		if !fired {
-			t.Fatal("expected testBeforeAtomicSwapHook to fire")
+			t.Fatal("expected tomlcfg.TestBeforeAtomicSwapHook to fire")
 		}
 		got, err := os.ReadFile(store.configPath)
 		if err != nil {
@@ -1738,7 +1739,7 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 		snap := mustAction(t, svc, "agents.pool.get", `{}`)
 		fired := false
 		var renameErr error
-		testBeforeAtomicSwapHook = func() {
+		tomlcfg.TestBeforeAtomicSwapHook = func() {
 			if !fired {
 				fired = true
 				cur, rErr := os.ReadFile(store.configPath)
@@ -1758,7 +1759,7 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 				}
 			}
 		}
-		defer func() { testBeforeAtomicSwapHook = nil }()
+		defer func() { tomlcfg.TestBeforeAtomicSwapHook = nil }()
 
 		_, err := svc.Action(context.Background(), "agents.pool.set", json.RawMessage(`{
 			"revision": "`+snap["revision"].(string)+`",
@@ -1794,7 +1795,7 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 		snap := mustAction(t, svc, "agents.pool.get", `{}`)
 		ctx, cancel := context.WithCancel(context.Background())
 		swapCount := 0
-		testBeforeAtomicSwapHook = func() {
+		tomlcfg.TestBeforeAtomicSwapHook = func() {
 			swapCount++
 			if swapCount == 2 {
 				// Second swap is the first rollback attempt: inject concurrent third-party write.
@@ -1804,7 +1805,7 @@ func TestAgentsPoolAtomicSwapProtectsConcurrentWriteBeforeRename(t *testing.T) {
 				}
 			}
 		}
-		defer func() { testBeforeAtomicSwapHook = nil }()
+		defer func() { tomlcfg.TestBeforeAtomicSwapHook = nil }()
 
 		cancelled := false
 		store.onGetFn = func(gc int) {
@@ -1996,9 +1997,9 @@ func TestAgentsPoolRollbackPreservesEmptySectionAndCoexistingAliases(t *testing.
 
 func TestAgentsPoolFallbackNonSwapFourthWriterLeapSecondAndKeyOrderValidation(t *testing.T) {
 	t.Cleanup(func() {
-		atomicSwapFn = atomicSwapInDir
-		testBeforeAtomicSwapHook = nil
-		testBeforeSwapBackHook = nil
+		tomlcfg.AtomicSwapFn = tomlcfg.AtomicSwapInDir
+		tomlcfg.TestBeforeAtomicSwapHook = nil
+		tomlcfg.TestBeforeSwapBackHook = nil
 	})
 
 	// 1. RFC 3339 leap second (TOML 1.0 ABNF & RFC 3339 §5.8) must be accepted.
@@ -2049,17 +2050,17 @@ func TestAgentsPoolFallbackNonSwapFourthWriterLeapSecondAndKeyOrderValidation(t 
 		}
 		defer root.Close()
 
-		atomicSwapFn = func(string, string, string) error { return errAtomicSwapUnsupported }
+		tomlcfg.AtomicSwapFn = func(string, string, string) error { return errAtomicSwapUnsupported }
 		appended := "\n[providers.other]\ntype = \"anthropic\"\n"
-		testBeforeAtomicSwapHook = func() {
+		tomlcfg.TestBeforeAtomicSwapHook = func() {
 			cur, rErr := os.ReadFile(cfgPath)
 			if rErr == nil {
 				_ = os.WriteFile(cfgPath, append(cur, []byte(appended)...), 0o600)
 			}
 		}
 		defer func() {
-			atomicSwapFn = atomicSwapInDir
-			testBeforeAtomicSwapHook = nil
+			tomlcfg.AtomicSwapFn = tomlcfg.AtomicSwapInDir
+			tomlcfg.TestBeforeAtomicSwapHook = nil
 		}()
 
 		err = writeSafeConfigTOMLAtomicIfUnchanged(root, orig, []byte("default_model = \"changed\"\n"))
@@ -2090,10 +2091,10 @@ func TestAgentsPoolFallbackNonSwapFourthWriterLeapSecondAndKeyOrderValidation(t 
 		}
 		defer root.Close()
 
-		atomicSwapFn = func(string, string, string) error { return errAtomicSwapUnsupported }
+		tomlcfg.AtomicSwapFn = func(string, string, string) error { return errAtomicSwapUnsupported }
 		replacement := append(append([]byte(nil), orig...), []byte("\n[providers.atomic]\ntype = \"openai\"\n")...)
 		var renameErr error
-		testBeforeAtomicSwapHook = func() {
+		tomlcfg.TestBeforeAtomicSwapHook = func() {
 			other := filepath.Join(dir, "thirdparty.tmp")
 			if wErr := os.WriteFile(other, replacement, 0o600); wErr == nil {
 				if otherRoot, oErr := os.OpenRoot(dir); oErr == nil {
@@ -2108,8 +2109,8 @@ func TestAgentsPoolFallbackNonSwapFourthWriterLeapSecondAndKeyOrderValidation(t 
 			}
 		}
 		defer func() {
-			atomicSwapFn = atomicSwapInDir
-			testBeforeAtomicSwapHook = nil
+			tomlcfg.AtomicSwapFn = tomlcfg.AtomicSwapInDir
+			tomlcfg.TestBeforeAtomicSwapHook = nil
 		}()
 
 		err = writeSafeConfigTOMLAtomicIfUnchanged(root, orig, []byte("default_model = \"changed\"\n"))
@@ -2150,10 +2151,10 @@ func TestAgentsPoolFallbackNonSwapFourthWriterLeapSecondAndKeyOrderValidation(t 
 		data := []byte("default_model = \"changed\"\n")
 		thirdParty := append(append([]byte(nil), orig...), []byte("\n[providers.third]\ntype = \"openai\"\n")...)
 		var fourthInfo os.FileInfo
-		testBeforeAtomicSwapHook = func() {
+		tomlcfg.TestBeforeAtomicSwapHook = func() {
 			_ = os.WriteFile(cfgPath, thirdParty, 0o600)
 		}
-		testBeforeSwapBackHook = func() {
+		tomlcfg.TestBeforeSwapBackHook = func() {
 			// Fourth party atomically replaces config.toml with the exact same bytes as
 			// `data` (new inode); SameFile must detect the new inode and keep it.
 			other := filepath.Join(dir, "fourth.tmp")
@@ -2163,8 +2164,8 @@ func TestAgentsPoolFallbackNonSwapFourthWriterLeapSecondAndKeyOrderValidation(t 
 			}
 		}
 		defer func() {
-			testBeforeAtomicSwapHook = nil
-			testBeforeSwapBackHook = nil
+			tomlcfg.TestBeforeAtomicSwapHook = nil
+			tomlcfg.TestBeforeSwapBackHook = nil
 		}()
 
 		err = writeSafeConfigTOMLAtomicIfUnchanged(root, orig, data)

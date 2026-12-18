@@ -6,9 +6,9 @@
 
 | 层 | 代码入口 | 所有权与交接面 |
 | --- | --- | --- |
-| L0 基础设施 | `internal/{httpx,platform,pluginpackage,redact,security,storage,webassets}/` | HTTP 基元、平台文件与进程锁、安全基础、持久化、归档文件规则和静态资源嵌入 |
+| L0 基础设施 | `internal/{extbridge,httpx,platform,pluginpackage,redact,security,storage,webassets}/` | HTTP 基元、平台文件与进程锁、安全基础、持久化、归档文件规则和静态资源嵌入 |
 | L1 领域服务 | `internal/{cache,config,credentials,provider,quota,registry,scheduler,usage}/` | 领域状态、持久化规则与服务接口 |
-| L2 原生宿主接入与跨平台桥 | `internal/{desktop,bridge,chat,updater}/` | 官方 Kimi Code 附着与会话桥、规划与历史桥接、更新执行 |
+| L2 原生宿主接入与跨平台桥 | `internal/{desktop,chat,updater}/` | 官方 Kimi Code 附着与会话桥、规划与历史桥接、更新执行 |
 | L3 插件微内核与安全边界 | `internal/plugins/` | 清单、能力和签名校验、生命周期、动作路由、更新与隔离 |
 | L4 控制面与 CLI 入口 | `internal/{server,gateway}/`、`cmd/`、`plugins/` 根级 Go 元数据 | 服务装配、HTTP、CLI 与发布入口。迁移及历史兼容包由控制面装配或保留，详见内部包地图 |
 | L5 前端宿主注入层；L6 独立插件包 | L5 `web/src/host/`、`web/src/host-entry.tsx` 与其导入图；L6 `plugins/<name>/` | L5 提供宿主 UI、运行时与 SDK。L6 通过公开插件 API、清单与贡献点接入 |
@@ -88,10 +88,10 @@ RELEASE_REQUIRE_SIGNING=1 RELEASE_PUBLISHED_AT="<ISO8601时间>" RELEASE_NOTES="
 
 ## 官方插件独立在线更新与发布契约
 
-从 `v0.2.8` 起，官方插件支持独立于主程序发版并热更新，无需重装核心或重启 Kimi Code。从 `v0.2.16` 起，核心仅轻量内嵌 4 个默认安装的基础官方插件（`kimicode-plus.monitor`、`kimicode-plus.kct`、`kimicode-plus.model-config`、`kimicode-plus.agent-config`，首次释放默认启用，卸载后经 tombstone 永不自动重装；老用户既有已装插件升级后保持原样），其余 16 个官方插件通过签名通道按需安装，全部 20 个官方插件均支持独立热更新（`plugins/catalog.go` 登记目录元数据、分类、入口提示与各版本历史摘要）：
+从 `v0.2.8` 起，官方插件支持独立于主程序发版并热更新，无需重装核心或重启 Kimi Code。从 `v0.2.16` 起，核心仅轻量内嵌 4 个默认安装的基础官方插件（`kimicode-plus.monitor`、`kimicode-plus.kct`、`kimicode-plus.model-config`、`kimicode-plus.agent-config`，首次释放默认启用，卸载后经 tombstone 永不自动重装；老用户既有已装插件升级后保持原样），其余 17 个官方插件通过签名通道按需安装，全部 21 个官方插件均支持独立热更新（`plugins/catalog.go` 登记目录元数据、分类、入口提示与各版本历史摘要）：
 
 - 核心兼容四插件（兼容旧版核心清单的 `plugins` 段）：`kimicode-plus.kct`、`kimicode-plus.monitor`、`kimicode-plus.planner`、`kimicode-plus.scheduler`
-- 扩展官方插件（`extendedPlugins` 段，共 16 个）：`kimicode-plus.accounts`、`kimicode-plus.agent-config`、`kimicode-plus.cache-guard`、`kimicode-plus.model-config`、`kimicode-plus.cockpit`、`kimicode-plus.guard`、`kimicode-plus.relay`、`kimicode-plus.ledger`、`kimicode-plus.notifier`、`kimicode-plus.diagnostics`、`kimicode-plus.pet`、`kimicode-plus.pass`、`kimicode-plus.profiles`、`kimicode-plus.tweaks`、`kimicode-plus.snippets`、`kimicode-plus.worktree`
+- 扩展官方插件（`extendedPlugins` 段，共 17 个）：`kimicode-plus.accounts`、`kimicode-plus.agent-config`、`kimicode-plus.browser-ext`、`kimicode-plus.cache-guard`、`kimicode-plus.model-config`、`kimicode-plus.cockpit`、`kimicode-plus.guard`、`kimicode-plus.relay`、`kimicode-plus.ledger`、`kimicode-plus.notifier`、`kimicode-plus.diagnostics`、`kimicode-plus.pet`、`kimicode-plus.pass`、`kimicode-plus.profiles`、`kimicode-plus.tweaks`、`kimicode-plus.snippets`、`kimicode-plus.worktree`
 
 客户端采用与核心一致的“CNB 镜像优先、GitHub 兜底”双源策略，从独立的非 latest 固定通道标签 `plugins-latest` 拉取内嵌 Ed25519 签名的 `plugins-manifest.json`（同时承载官方插件与可选 `hostUi` UI 热更包，不影响主程序 `releases/latest`）：
 

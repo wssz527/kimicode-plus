@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-type agentPoolEntry struct {
-	Key  string `json:"key"`
-	Desc string `json:"desc"`
-}
+var (
+	agentPoolReloadTimeout  = 2500 * time.Millisecond
+	agentPoolReloadInterval = 40 * time.Millisecond
+)
 
 type agentPoolSnapshot struct {
 	Revision        string           `json:"revision"`
@@ -135,6 +135,43 @@ func skipJSONValue(decoder *json.Decoder) error {
 type agentSecondaryModel struct {
 	Models       json.RawMessage
 	DefaultModel string
+}
+
+type agentConfigState struct {
+	root         map[string]json.RawMessage
+	secondary    json.RawMessage
+	parsed       agentSecondaryModel
+	entries      []agentPoolEntry
+	timeoutMs    int
+	maxSteps     int
+	timeoutField agentRawIntField
+	stepsField   agentRawIntField
+}
+
+func (s *NativeService) readAgentConfigState(ctx context.Context) (agentConfigState, error) {
+	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
+	if err != nil {
+		return agentConfigState{}, err
+	}
+	root, err := agentConfigRoot(raw)
+	if err != nil {
+		return agentConfigState{}, err
+	}
+	secondary, err := readSecondaryModel(raw)
+	if err != nil {
+		return agentConfigState{}, err
+	}
+	parsed := decodeAgentSecondaryModel(secondary)
+	return agentConfigState{
+		root:         root,
+		secondary:    secondary,
+		parsed:       parsed,
+		entries:      orderedModelEntries(parsed.Models),
+		timeoutMs:    readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs"),
+		maxSteps:     readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run"),
+		timeoutField: readAgentRawIntField(root, "subagent", "timeout_ms", "timeoutMs"),
+		stepsField:   readAgentRawIntField(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run"),
+	}, nil
 }
 
 func decodeAgentSecondaryModel(raw json.RawMessage) agentSecondaryModel {
@@ -275,31 +312,17 @@ func agentConfigRoot(raw json.RawMessage) (map[string]json.RawMessage, error) {
 }
 
 func (s *NativeService) agentsPoolGet(ctx context.Context) (any, error) {
-	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
+	state, err := s.readAgentConfigState(ctx)
 	if err != nil {
 		return nil, err
 	}
-	root, err := agentConfigRoot(raw)
-	if err != nil {
-		return nil, err
-	}
-	secondary, err := readSecondaryModel(raw)
-	if err != nil {
-		return nil, err
-	}
-	parsed := decodeAgentSecondaryModel(secondary)
-	entries := orderedModelEntries(parsed.Models)
-	defaultModel := parsed.DefaultModel
-	timeoutMs := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs")
-	timeoutMinutes := timeoutMs / 60000
-	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
 	return agentPoolSnapshot{
-		Revision:        agentPoolRevision(entries, defaultModel, timeoutMs, maxStepsPerTurn),
-		Entries:         entries,
-		DefaultModel:    defaultModel,
-		TimeoutMinutes:  timeoutMinutes,
-		TimeoutMs:       timeoutMs,
-		MaxStepsPerTurn: maxStepsPerTurn,
+		Revision:        agentPoolRevision(state.entries, state.parsed.DefaultModel, state.timeoutMs, state.maxSteps),
+		Entries:         state.entries,
+		DefaultModel:    state.parsed.DefaultModel,
+		TimeoutMinutes:  state.timeoutMs / 60000,
+		TimeoutMs:       state.timeoutMs,
+		MaxStepsPerTurn: state.maxSteps,
 	}, nil
 }
 
@@ -619,26 +642,27 @@ func buildOrderedSecondary(current json.RawMessage, preserved []preservedField, 
 	var out bytes.Buffer
 	out.WriteByte('{')
 	comma := false
-	write := func(key string, value json.RawMessage) {
-		if comma {
-			out.WriteByte(',')
-		}
-		comma = true
-		encoded, _ := json.Marshal(key)
-		out.Write(encoded)
-		out.WriteByte(':')
-		out.Write(value)
-	}
 	for _, field := range preserved {
 		if field.Key == "models" || field.Key == "default_model" || field.Key == "defaultModel" || field.Key == "model" {
 			continue
 		}
-		write(field.Key, field.Value)
+		writeRawJSONField(&out, &comma, field.Key, field.Value)
 	}
-	write("models", models)
-	write("default_model", defaultModel)
+	writeRawJSONField(&out, &comma, "models", models)
+	writeRawJSONField(&out, &comma, "default_model", defaultModel)
 	out.WriteByte('}')
 	return json.RawMessage(out.Bytes())
+}
+
+func writeRawJSONField(out *bytes.Buffer, comma *bool, key string, value json.RawMessage) {
+	if *comma {
+		out.WriteByte(',')
+	}
+	*comma = true
+	encoded, _ := json.Marshal(key)
+	out.Write(encoded)
+	out.WriteByte(':')
+	out.Write(value)
 }
 
 func marshalJSONValue(value any) json.RawMessage {
@@ -683,25 +707,17 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 	defer unlock()
 
 	s.invalidateOfficialConfigCache()
-	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
+	state, err := s.readAgentConfigState(ctx)
 	if err != nil {
 		return nil, err
 	}
-	root, err := agentConfigRoot(raw)
-	if err != nil {
-		return nil, err
-	}
-	secondary, err := readSecondaryModel(raw)
-	if err != nil {
-		return nil, err
-	}
-	parsed := decodeAgentSecondaryModel(secondary)
-	entries := orderedModelEntries(parsed.Models)
-	origTimeoutField := readAgentRawIntField(root, "subagent", "timeout_ms", "timeoutMs")
-	origStepsField := readAgentRawIntField(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
-	timeoutMs := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs")
-	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
-	live := agentPoolRevision(entries, parsed.DefaultModel, timeoutMs, maxStepsPerTurn)
+	secondary := state.secondary
+	entries := state.entries
+	origTimeoutField := state.timeoutField
+	origStepsField := state.stepsField
+	timeoutMs := state.timeoutMs
+	maxStepsPerTurn := state.maxSteps
+	live := agentPoolRevision(entries, state.parsed.DefaultModel, timeoutMs, maxStepsPerTurn)
 	if request.Revision == "" || request.Revision != live {
 		return nil, agentConfigConflict()
 	}
@@ -730,7 +746,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 	}
 
-	patch, expectedEntries, expectedDefault, needsReset, err := buildAgentPoolPatch(request, secondary, entries, parsed.DefaultModel)
+	patch, expectedEntries, expectedDefault, needsReset, err := buildAgentPoolPatch(request, secondary, entries, state.parsed.DefaultModel)
 	if err != nil {
 		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
 	}
@@ -756,25 +772,11 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 
 	readBackStateCtx := func(rctx context.Context) ([]agentPoolEntry, string, int, int, agentRawIntField, agentRawIntField, error) {
 		s.invalidateOfficialConfigCache()
-		after, getErr := s.kap.Request(rctx, http.MethodGet, "/config", nil)
-		if getErr != nil {
-			return nil, "", 0, 0, agentRawIntField{}, agentRawIntField{}, getErr
+		after, stateErr := s.readAgentConfigState(rctx)
+		if stateErr != nil {
+			return nil, "", 0, 0, agentRawIntField{}, agentRawIntField{}, stateErr
 		}
-		afterRoot, rootErr := agentConfigRoot(after)
-		if rootErr != nil {
-			return nil, "", 0, 0, agentRawIntField{}, agentRawIntField{}, rootErr
-		}
-		afterSecondary, secErr := readSecondaryModel(after)
-		if secErr != nil {
-			return nil, "", 0, 0, agentRawIntField{}, agentRawIntField{}, secErr
-		}
-		afterParsed := decodeAgentSecondaryModel(afterSecondary)
-		afterEntries := orderedModelEntries(afterParsed.Models)
-		afterTimeoutMs := readAgentIntConfig(afterRoot, "subagent", "timeout_ms", "timeoutMs")
-		afterSteps := readAgentIntConfig(afterRoot, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
-		afterRawTimeout := readAgentRawIntField(afterRoot, "subagent", "timeout_ms", "timeoutMs")
-		afterRawSteps := readAgentRawIntField(afterRoot, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
-		return afterEntries, afterParsed.DefaultModel, afterTimeoutMs, afterSteps, afterRawTimeout, afterRawSteps, nil
+		return after.entries, after.parsed.DefaultModel, after.timeoutMs, after.maxSteps, after.timeoutField, after.stepsField, nil
 	}
 	readBack := func() ([]agentPoolEntry, string, int, int, error) {
 		ae, ad, at, as, _, _, err := readBackStateCtx(ctx)
@@ -902,7 +904,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 				if bytes.Equal(currentDisk, rewrittenTOML) {
 					targetTOML = originalTOML
 				} else if sameManagedTOMLState(currentDisk, rewrittenTOML, runtimePatches) {
-					merged, mergeErr := rewriteAgentPoolConfigTOMLWithRuntime(currentDisk, !hasExistingSecondary, entries, parsed.DefaultModel, rollbackRuntimePatches)
+					merged, mergeErr := rewriteAgentPoolConfigTOMLWithRuntime(currentDisk, !hasExistingSecondary, entries, state.parsed.DefaultModel, rollbackRuntimePatches)
 					if mergeErr != nil {
 						return fmt.Errorf("合并恢复原配置失败：%w", mergeErr)
 					}
@@ -931,7 +933,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 				if verifyErr != nil {
 					lastVerifyErr = verifyErr
 				} else {
-					poolOK := sameAgentEntries(entries, ae) && parsed.DefaultModel == ad
+					poolOK := sameAgentEntries(entries, ae) && state.parsed.DefaultModel == ad
 					timeoutOK := !(request.HasTimeout || request.ClearTimeout) || (curTimeout.present == origTimeoutField.present && (!origTimeoutField.present || curTimeout.value == origTimeoutField.value))
 					stepsOK := !(request.HasMaxStepsPerTurn || request.ClearMaxSteps) || (curSteps.present == origStepsField.present && (!origStepsField.present || curSteps.value == origStepsField.value))
 					if poolOK && timeoutOK && stepsOK {
@@ -1262,28 +1264,17 @@ func orderedJSONObjectRaw(order []preservedField, updates map[string]json.RawMes
 	var out bytes.Buffer
 	out.WriteByte('{')
 	comma := false
-	write := func(key string, value json.RawMessage) {
-		if value == nil {
-			return
-		}
-		if comma {
-			out.WriteByte(',')
-		}
-		comma = true
-		encoded, _ := json.Marshal(key)
-		out.Write(encoded)
-		out.WriteByte(':')
-		out.Write(value)
-	}
 	for _, field := range order {
 		if _, updated := updates[field.Key]; updated {
 			continue
 		}
-		write(field.Key, field.Value)
+		if field.Value != nil {
+			writeRawJSONField(&out, &comma, field.Key, field.Value)
+		}
 	}
 	for _, key := range []string{"rules", "dangerous_command_guard"} {
 		if value, ok := updates[key]; ok && value != nil {
-			write(key, value)
+			writeRawJSONField(&out, &comma, key, value)
 		}
 	}
 	out.WriteByte('}')

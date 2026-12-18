@@ -646,7 +646,9 @@ test("keeps new provider forms (.ap), ambiguous provider matches, and managed:* 
   const disposeAp = await modelConfig.activate(mockAp.ctx);
   await flushMicrotasks();
 
-  assert.equal((apForm.form.querySelector(".ekdp-mc-table-toolbar") as TableTestElement).hidden, true);
+  const apToolbar = apForm.form.querySelector(".ekdp-mc-table-toolbar") as TableTestElement;
+  assert.equal(apToolbar.hidden, false, ".ap new form must expose upstream discovery & smart match toolbar");
+  assert.equal((apToolbar.querySelector('[data-ekdp-mc-action="batch-toggle"]') as TableTestElement).hidden, true, ".ap new form must hide saved-only batch toggle");
   assert.equal(apForm.rowHandles[0]!.row.querySelector('[data-ekdp-mc-trigger="1"]'), null, "must not mount writable trigger in .ap new form");
   assert.equal(
     apForm.rowHandles[0]!.row.querySelector('[data-ekdp-mc-readonly="1"]')?.getAttribute("data-ekdp-mc-readonly-status"),
@@ -892,4 +894,191 @@ test("injects renderSettings styles into ShadowRoot via getRootNode() and wires 
 
   dispose();
   assert.equal(shadowRoot.querySelectorAll('[data-ekdp-mc-styles="panel"]').length, 0, "ShadowRoot style must be removed on dispose");
+});
+
+test("upstream discovery drawer filters new models, preserves manual config by default, and imports selected rows with pending capabilities", async () => {
+  const pendingKey = Symbol.for("ekd.providerPendingModels");
+  delete (globalThis as Record<PropertyKey, unknown>)[pendingKey];
+  const harness = createHarness();
+  const { form, table, rowHandles, slotContainer, addRow } = buildOfficialProviderForm(harness.doc, {
+    providerName: "relay",
+    rows: [{ id: "alpha", context: "131072", name: "Alpha" }],
+  });
+  const addBtn = harness.doc.createElement("button");
+  addBtn.textContent = "添加模型";
+  addBtn.addEventListener("click", () => {
+    addRow({ id: "", context: "", name: "" });
+  });
+  table.append(addBtn);
+
+  const mock = createMockCtx({
+    slotContainer,
+    requests: async (action) => {
+      if (action === "models.list") {
+        return { items: [{ id: "relay/alpha", provider: "relay", model: "alpha", max_context_size: 131072, capabilities: ["image_in"] }] };
+      }
+      if (action === "providers.discoverModels") {
+        return {
+          providerId: "relay",
+          baseUrl: "https://relay.example.com/v1",
+          total: 2,
+          models: [
+            {
+              id: "alpha",
+              displayName: "Alpha",
+              existing: true,
+              matchLevel: "L2_official_exact",
+              sourceLabel: "官方精确",
+              suggestion: { image_in: false, tool_use: true, max_context_size: 200000 },
+            },
+            {
+              id: "claude-sonnet-4-5",
+              displayName: "Claude Sonnet 4.5",
+              existing: false,
+              matchLevel: "L3_name_match",
+              sourceLabel: "按名称匹配",
+              suggestion: { image_in: true, tool_use: true, thinking: "toggle", support_efforts: ["low", "medium", "high"], max_context_size: 200000, max_output_size: 64000 },
+            },
+          ],
+          catalogStatus: { modelCount: 320, checkedAt: new Date().toISOString() },
+        };
+      }
+      return {};
+    },
+  });
+
+  const dispose = await modelConfig.activate(mock.ctx);
+  await flushMicrotasks();
+
+  const discoverBtn = form.querySelector('[data-ekdp-mc-action="discover"]') as TableTestElement;
+  assert.ok(discoverBtn, "toolbar must include discover button");
+  discoverBtn.click();
+  await flushMicrotasks();
+
+  const drawer = form.querySelector('[data-ekdp-mc-discover-drawer="1"]') as TableTestElement;
+  assert.equal(drawer.hidden, false, "discovery drawer must open");
+  const overwriteCheck = drawer.querySelector('[data-ekdp-mc-discover-overwrite="1"]') as TableTestElement;
+  assert.equal(overwriteCheck.checked, false, "overwrite manual config checkbox must default to unchecked");
+
+  const newModelCb = drawer.querySelector('[data-ekdp-mc-discover-id="claude-sonnet-4-5"]') as TableTestElement;
+  assert.ok(newModelCb, "new upstream model must appear in checklist");
+  newModelCb.checked = true;
+  newModelCb.dispatchEvent({ type: "change" });
+
+  const importBtn = drawer.querySelector('[data-ekdp-mc-action="discover-import-selected"]') as TableTestElement;
+  assert.equal(importBtn.disabled, false);
+  importBtn.click();
+  await new Promise(resolve => setTimeout(resolve, 40));
+  await flushMicrotasks();
+
+  const rowsAfter = table.querySelectorAll(".pmt-grid").filter(el => !el.classList.contains("pmt-head"));
+  assert.equal(rowsAfter.length, 2, "importing 1 model must add 1 official table row");
+  const addedInputs = rowsAfter[1]!.querySelectorAll("input").filter(el => (el as TableTestElement).type !== "checkbox");
+  assert.equal((addedInputs[0] as TableTestElement).value, "claude-sonnet-4-5");
+  assert.equal((addedInputs[1] as TableTestElement).value, "200000");
+  assert.equal((addedInputs[2] as TableTestElement).value, "Claude Sonnet 4.5");
+
+  const pendingStore = (globalThis as Record<PropertyKey, unknown>)[pendingKey] as Map<string, Map<string, Record<string, unknown>>>;
+  assert.ok(pendingStore?.get("relay")?.get("claude-sonnet-4-5"), "imported model capabilities must be staged for official Save");
+  assert.equal(rowHandles[0]!.idInput.value, "alpha");
+
+  dispose();
+  delete (globalThis as Record<PropertyKey, unknown>)[pendingKey];
+});
+
+test("manual model ID typing shows inline recommendation bar with 3 explicit confirmation actions without mutating Model ID by default", async () => {
+  const pendingKey = Symbol.for("ekd.providerPendingModels");
+  delete (globalThis as Record<PropertyKey, unknown>)[pendingKey];
+  const harness = createHarness();
+  const apForm = buildOfficialProviderForm(harness.doc, {
+    providerName: "new-relay",
+    rows: [{ id: "", context: "", name: "" }],
+    wrapInAddPage: true,
+  });
+
+  const mock = createMockCtx({
+    slotContainer: apForm.slotContainer,
+    requests: async (action, payload) => {
+      if (action === "models.list") return { items: [] };
+      if (action === "providers.resolveModelPreview") {
+        return {
+          modelId: payload?.modelId,
+          candidates: [
+            {
+              canonicalId: "claude-sonnet-4-5",
+              displayName: "Claude Sonnet 4.5",
+              matchLevel: "L3_name_match",
+              sourceLabel: "按名称匹配",
+              suggestion: {
+                image_in: true,
+                tool_use: true,
+                thinking: "toggle",
+                support_efforts: ["low", "medium", "high"],
+                max_context_size: 200000,
+                max_output_size: 64000,
+              },
+            },
+          ],
+        };
+      }
+      return {};
+    },
+  });
+
+  const dispose = await modelConfig.activate(mock.ctx);
+  await flushMicrotasks();
+
+  const row = apForm.rowHandles[0]!;
+  // 1. Typing triggers debounced preview; blur triggers immediately.
+  row.idInput.value = "my-relay/claude-sonnet-4-5-20250929";
+  row.idInput.dispatchEvent({ type: "input" });
+  row.idInput.dispatchEvent({ type: "blur" });
+  await flushMicrotasks();
+
+  const bar = row.row.querySelector('[data-ekdp-mc-inline-suggest="1"]') as TableTestElement | null;
+  assert.ok(bar, "inline recommendation bar must appear below typed row");
+  const replaceCheck = bar.querySelector('[data-ekdp-mc-replace-id="1"]') as TableTestElement | null;
+  assert.ok(replaceCheck, "optional replace canonical ID checkbox must appear when IDs differ");
+  assert.equal(replaceCheck.checked, false, "replace canonical ID checkbox must default to unchecked");
+
+  // 2. Clicking '填能力并更新显示名' WITHOUT checking replace-id updates displayName ONLY and preserves custom Model ID!
+  (bar.querySelector('[data-ekdp-mc-action="inline-apply-name"]') as TableTestElement).click();
+  await flushMicrotasks();
+  assert.equal(row.idInput.value, "my-relay/claude-sonnet-4-5-20250929", "must NOT overwrite API Model ID unless explicitly checked");
+  assert.equal(row.displayInput.value, "Claude Sonnet 4.5", "must update Display Name column");
+  assert.equal(row.ctxInput.value, "200000", "must fill context window");
+  assert.equal(row.row.querySelector('[data-ekdp-mc-inline-suggest="1"]'), null, "bar must hide after apply");
+  const pendingStore = (globalThis as Record<PropertyKey, unknown>)[pendingKey] as Map<string, Map<string, Record<string, unknown>>>;
+  assert.ok(pendingStore?.get("__new__")?.get("my-relay/claude-sonnet-4-5-20250929"), "must stage pending capabilities under __new__");
+
+  // 3. Edit ID again -> re-triggers -> test '仅填能力' keeps displayName untouched.
+  row.displayInput.value = "My Custom Label";
+  row.idInput.value = "custom-sonnet-v2";
+  row.idInput.dispatchEvent({ type: "input" });
+  row.idInput.dispatchEvent({ type: "blur" });
+  await flushMicrotasks();
+  const bar2 = row.row.querySelector('[data-ekdp-mc-inline-suggest="1"]') as TableTestElement | null;
+  assert.ok(bar2);
+  (bar2.querySelector('[data-ekdp-mc-action="inline-apply-caps"]') as TableTestElement).click();
+  await flushMicrotasks();
+  assert.equal(row.idInput.value, "custom-sonnet-v2");
+  assert.equal(row.displayInput.value, "My Custom Label", "'仅填能力' must preserve existing Display Name");
+
+  // 4. Edit ID again -> test '忽略' dismisses and stays dismissed on blur.
+  row.idInput.value = "ignored-sonnet";
+  row.idInput.dispatchEvent({ type: "input" });
+  row.idInput.dispatchEvent({ type: "blur" });
+  await flushMicrotasks();
+  const bar3 = row.row.querySelector('[data-ekdp-mc-inline-suggest="1"]') as TableTestElement | null;
+  assert.ok(bar3);
+  (bar3.querySelector('[data-ekdp-mc-action="inline-dismiss"]') as TableTestElement).click();
+  await flushMicrotasks();
+  assert.equal(row.row.querySelector('[data-ekdp-mc-inline-suggest="1"]'), null);
+  row.idInput.dispatchEvent({ type: "blur" });
+  await flushMicrotasks();
+  assert.equal(row.row.querySelector('[data-ekdp-mc-inline-suggest="1"]'), null, "dismissed ID must stay dismissed until edited");
+
+  dispose();
+  assert.equal(harness.doc.body.querySelectorAll("[data-ekdp-mc-mount]").length, 0, "dispose must leave zero DOM residue");
+  delete (globalThis as Record<PropertyKey, unknown>)[pendingKey];
 });

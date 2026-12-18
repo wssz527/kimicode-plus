@@ -610,6 +610,8 @@ func TestCompactionTerminalEventCanPrecedeHTTPAck(t *testing.T) {
 				}
 				writeNativeTestEnvelope(w, nil)
 			}))
+			service.cancel()
+			service.wg.Wait()
 			ctx := context.Background()
 			if _, err := service.sessionView(ctx, "s1"); err != nil {
 				t.Fatal(err)

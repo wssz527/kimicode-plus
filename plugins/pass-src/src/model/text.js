@@ -1,13 +1,4 @@
-function errorText(cause) {
-  if (!cause) return "未知错误";
-  if (typeof cause === "string") return cause;
-  if (cause instanceof Error && cause.message) return cause.message;
-  if (typeof cause === "object" && typeof cause.message === "string" && cause.message) {
-    return cause.message;
-  }
-  return String(cause);
-}
-
+import { errorText } from "../../../build/shared/session.js";
 function firstNonEmptyString(...values) {
   for (const val of values) {
     if (typeof val === "string" && val.trim()) return val.trim();

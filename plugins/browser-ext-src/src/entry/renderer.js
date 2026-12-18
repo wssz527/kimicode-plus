@@ -38,7 +38,9 @@ export async function activate(ctx) {
           title: "刷新浏览器扩展桥接状态",
           run: () => store.refresh(),
         });
-        disposables.push(() => void Promise.resolve(ctx.commands?.unregister?.(COMMAND_REFRESH)).catch(() => {}));
+        const unregister = () => void Promise.resolve(ctx.commands?.unregister?.(COMMAND_REFRESH)).catch(() => {});
+        if (disposed) unregister();
+        else disposables.push(unregister);
       } catch {
         // non-fatal
       }
@@ -61,8 +63,10 @@ export function renderSettings(ctx, element) {
     throw cause;
   }
   const cleanup = () => {
-    unmount?.();
-    store.release();
+    if (!unmount) return;
+    const dispose = unmount;
+    unmount = null;
+    try { dispose(); } finally { store.release(); }
   };
   ctx.onDispose?.(cleanup);
   return cleanup;

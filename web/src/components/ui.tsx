@@ -1,29 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 
-export function PageHeader({
-  title,
-  description,
-  actions,
-  meta,
-}: {
-  title: string;
-  description: ReactNode;
-  actions?: ReactNode;
-  meta?: ReactNode;
-}) {
-  return (
-    <header className="page-head">
-      <div className="page-head-copy">
-        <h1>{title}</h1>
-        <p>{description}</p>
-        {meta ? <div className="page-meta">{meta}</div> : null}
-      </div>
-      {actions ? <div className="page-actions">{actions}</div> : null}
-    </header>
-  );
-}
-
 export function Panel({
   title,
   aside,
@@ -83,41 +60,6 @@ export function StateBadge({
       <span className={`state-mark state-mark-${dot}`} aria-hidden="true" />
       {label}
     </span>
-  );
-}
-
-export function Unknown({ label = "UNKNOWN", hint }: { label?: string; hint?: string }) {
-  return (
-    <span className="unknown" title={hint ?? "核心未提供该值或明确标记为未知"}>
-      {label}
-    </span>
-  );
-}
-
-export function CopyButton({
-  value,
-  label = "复制",
-  disabled,
-  small,
-}: {
-  value: string;
-  label?: string;
-  disabled?: boolean;
-  small?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      className={`btn btn-quiet ${small ? "btn-sm" : ""}`}
-      disabled={disabled || !value}
-      onClick={() => {
-        void navigator.clipboard?.writeText(value);
-      }}
-      title="复制到剪贴板"
-    >
-      <Icon name="copy" size={15} />
-      {label}
-    </button>
   );
 }
 
@@ -299,32 +241,5 @@ export function Toggle({
         </span>
       )}
     </label>
-  );
-}
-
-export function DataTable({
-  caption,
-  columns,
-  children,
-  empty,
-  className,
-}: {
-  caption: ReactNode;
-  columns: ReactNode;
-  children: ReactNode;
-  empty?: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div className={`table-scroll ${className ?? ""}`.trim()}>
-      <table className="data-table">
-        <caption>{caption}</caption>
-        <thead>
-          <tr>{columns}</tr>
-        </thead>
-        <tbody>{children}</tbody>
-      </table>
-      {empty}
-    </div>
   );
 }

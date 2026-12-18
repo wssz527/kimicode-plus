@@ -1,6 +1,6 @@
 # 多账号切换交接
 
-`kimicode-plus.accounts` 1.1.2 是官方按需安装的签名插件。使用第二版插件接口和默认内联执行模式，最低核心版本为 0.2.15。主入口和独立设置共用 `renderer.js`，运行时包还包含 `plugin.json` 与 `LICENSE`。
+`kimicode-plus.accounts` 1.1.4 是官方按需安装的签名插件。使用第二版插件接口和默认内联执行模式，最低核心版本为 0.2.15。主入口和独立设置共用 `renderer.js`，运行时包还包含 `plugin.json` 与 `LICENSE`。
 
 ## 修改和验证
 

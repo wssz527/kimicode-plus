@@ -1,3 +1,5 @@
+import { parseTimestampMs } from "../../../build/shared/metrics.js";
+export { parseTimestampMs };
 function isMcpServerDisabled(raw) {
   const obj = raw && typeof raw === "object" ? raw : {};
   const cfg = obj.config && typeof obj.config === "object" ? obj.config : {};
@@ -86,23 +88,6 @@ export function prettyValue(value, maxLen = 4000) {
     return `${text.slice(0, maxLen)}\n…（已截断，共 ${text.length} 字符）`;
   }
   return text;
-}
-
-export function parseTimestampMs(value) {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return value < 1e12 ? value * 1000 : value;
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) return 0;
-    if (/^\d+(\.\d+)?$/.test(trimmed)) {
-      const n = Number(trimmed);
-      if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1000 : n;
-    }
-    const ms = Date.parse(trimmed);
-    return Number.isFinite(ms) && ms > 0 ? ms : 0;
-  }
-  return 0;
 }
 
 export function formatClock(ts) {

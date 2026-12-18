@@ -65,7 +65,7 @@ func TestHostUIRejectsSymlinkParentAndZipTraversal(t *testing.T) {
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
 	entry := HostUIEntry{
-		Version:        "0.2.29",
+		Version:        "0.9.1",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.15.zip",
 		ArchiveBytes:   int64(len(archive)),
@@ -467,8 +467,8 @@ func TestHostUIApplyRollsBackAndReattachesOnReattachFailure(t *testing.T) {
 	}
 	arch1, sha1, dig1 := buildTestHostUIArchive(t, v1Files)
 	arch2, sha2, dig2 := buildTestHostUIArchive(t, v2Files)
-	e1 := HostUIEntry{Version: "0.2.29", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.15.zip", ArchiveBytes: int64(len(arch1)), ArchiveSHA256: sha1, ContentDigest: dig1}
-	e2 := HostUIEntry{Version: "0.2.30", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.16.zip", ArchiveBytes: int64(len(arch2)), ArchiveSHA256: sha2, ContentDigest: dig2}
+	e1 := HostUIEntry{Version: "0.9.1", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.15.zip", ArchiveBytes: int64(len(arch1)), ArchiveSHA256: sha1, ContentDigest: dig1}
+	e2 := HostUIEntry{Version: "0.9.2", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.16.zip", ArchiveBytes: int64(len(arch2)), ArchiveSHA256: sha2, ContentDigest: dig2}
 	m1 := signTestHostUIManifest(t, priv, "test-key", e1)
 	m2 := signTestHostUIManifest(t, priv, "test-key", e2)
 
@@ -535,8 +535,8 @@ func TestHostUIApplyRollsBackAndReattachesOnReattachFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected v2 Apply to fail when host reattach fails")
 	}
-	if status.Source != "hot-update" || status.ActiveVersion != "0.2.29" {
-		t.Fatalf("expected rollback to v1 0.2.29, got %+v", status)
+	if status.Source != "hot-update" || status.ActiveVersion != "0.9.1" {
+		t.Fatalf("expected rollback to v1 0.9.1, got %+v", status)
 	}
 	if status.ReattachError == "" {
 		t.Fatalf("expected ReattachError recorded on rollback, got %+v", status)
@@ -545,11 +545,11 @@ func TestHostUIApplyRollsBackAndReattachesOnReattachFailure(t *testing.T) {
 	versionsCopy := append([]string(nil), seenVersions...)
 	reattachMu.Unlock()
 	// Sequence: v1 install -> v2 failed attach -> v1 rollback reattach.
-	if len(versionsCopy) != 3 || versionsCopy[0] != "0.2.29" || versionsCopy[1] != "0.2.30" || versionsCopy[2] != "0.2.29" {
+	if len(versionsCopy) != 3 || versionsCopy[0] != "0.9.1" || versionsCopy[1] != "0.9.2" || versionsCopy[2] != "0.9.1" {
 		t.Fatalf("unexpected reattach version sequence: %v", versionsCopy)
 	}
 
-	mgr.onApplyReattach = func(context.Context) error { return nil }
+	mgr.SetOnApplyReattach(func(context.Context) error { return nil })
 	for i := 0; i < 2; i++ {
 		if _, err := mgr.Apply(context.Background()); err != nil {
 			t.Fatalf("offline apply %d: %v", i, err)
@@ -559,9 +559,9 @@ func TestHostUIApplyRollsBackAndReattachesOnReattachFailure(t *testing.T) {
 			t.Fatalf("offline apply %d lost the previous bundle: %v", i, err)
 		}
 	}
-	mgr.onApplyReattach = func(context.Context) error {
+	mgr.SetOnApplyReattach(func(context.Context) error {
 		return recordAttachUnlocked(dataDir, &AttachResult{Status: "installed", HostPID: 23})
-	}
+	})
 	if _, err := mgr.Apply(context.Background()); err != nil {
 		t.Fatalf("apply with confirmed host binding: %v", err)
 	}
@@ -593,7 +593,7 @@ func TestHostUIApplyAndResetRefuseSymlinkHostUIDir(t *testing.T) {
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "untouched" {
 		t.Fatalf("Reset traversed symlink and modified outside directory: %v %q", err, data)
 	}
-	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, &HostUIAssets{Source: "embedded"}); err == nil {
+	if _, err := mgr.CommitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, &HostUIAssets{Source: "embedded"}); err == nil {
 		t.Fatal("commitActiveBundle must refuse symlinked host-ui parent directory")
 	}
 }
@@ -696,7 +696,7 @@ func TestHostUISyncReattachSurvivesCallerCancelAndRunsRollbackAfterErrorState(t 
 		"host/enhancement.css": []byte(".ekd-v1{}\n"),
 	}
 	zipV1, shaV1, digV1 := buildTestHostUIArchive(t, filesV1)
-	entryV1 := HostUIEntry{Version: "0.2.29", MinCoreVersion: "0.2.23", Archive: "host-ui-0.2.15.zip", ArchiveBytes: int64(len(zipV1)), ArchiveSHA256: shaV1, ContentDigest: digV1}
+	entryV1 := HostUIEntry{Version: "0.9.1", MinCoreVersion: "0.2.23", Archive: "host-ui-0.2.15.zip", ArchiveBytes: int64(len(zipV1)), ArchiveSHA256: shaV1, ContentDigest: digV1}
 	manifestV1 := signTestHostUIManifest(t, priv, "k1", entryV1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -804,7 +804,7 @@ func TestHostUIRefusesRuntimeAncestorSymlinkSwap(t *testing.T) {
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "precious" {
 		t.Fatalf("ancestor symlink swap allowed Reset to touch victim directory: %v %q", err, data)
 	}
-	if _, err := mgr.commitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, &HostUIAssets{Source: "embedded"}); err == nil {
+	if _, err := mgr.CommitActiveBundle([]byte("{}"), map[string][]byte{"renderer.js": []byte("x")}, &HostUIAssets{Source: "embedded"}); err == nil {
 		t.Fatal("commitActiveBundle must refuse operation after ancestor directory symlink swap")
 	}
 }
@@ -987,7 +987,7 @@ func TestRound3HostUIResetRestoreQuarantineSymlinkAndWindowsBundleHash(t *testin
 	}
 	archive, archiveSHA, contentDigest := buildTestHostUIArchive(t, files)
 	entry := HostUIEntry{
-		Version:        "0.2.29",
+		Version:        "0.9.1",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.15.zip",
 		ArchiveBytes:   int64(len(archive)),
@@ -1310,7 +1310,7 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 	}
 	arch1, sha1, dig1 := buildTestHostUIArchive(t, v1Files)
 	e1 := HostUIEntry{
-		Version:        "0.2.29",
+		Version:        "0.9.1",
 		MinCoreVersion: "0.2.14",
 		Archive:        "host-ui-0.2.15.zip",
 		ArchiveBytes:   int64(len(arch1)),
@@ -1384,14 +1384,14 @@ func TestRound4ResetReattachRollbackAndHotUITimeoutQuarantine(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected Reset to fail when embedded reattach fails")
 	}
-	if st.Source != "hot-update" || st.ActiveVersion != "0.2.29" {
-		t.Fatalf("expected active 0.2.29 restored after failed Reset, got %+v", st)
+	if st.Source != "hot-update" || st.ActiveVersion != "0.9.1" {
+		t.Fatalf("expected active 0.9.1 restored after failed Reset, got %+v", st)
 	}
 	rcMu.Lock()
 	gotCalls := append([]reattachCall(nil), calls...)
 	rcMu.Unlock()
-	if len(gotCalls) != 3 || gotCalls[1].version != webassets.EmbeddedHostUIVersion || gotCalls[1].rollback || gotCalls[2].version != "0.2.29" || !gotCalls[2].rollback {
-		t.Fatalf("expected Reset failure to trigger rollback reattach of 0.2.29, got calls=%+v", gotCalls)
+	if len(gotCalls) != 3 || gotCalls[1].version != webassets.EmbeddedHostUIVersion || gotCalls[1].rollback || gotCalls[2].version != "0.9.1" || !gotCalls[2].rollback {
+		t.Fatalf("expected Reset failure to trigger rollback reattach of 0.9.1, got calls=%+v", gotCalls)
 	}
 	rcMu.Lock()
 	failNextNonRB = true

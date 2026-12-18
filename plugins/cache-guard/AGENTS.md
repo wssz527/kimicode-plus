@@ -2,7 +2,7 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 插件 ID、版本 | `kimicode-plus.cache-guard` · `1.0.6` |
+| 插件 ID、版本 | `kimicode-plus.cache-guard` · `1.0.7` |
 | 发行 | 官方按需签名安装，支持独立热更新 |
 | API、执行模式、最低核心 | `apiVersion: 2`，默认 `inline`，`minCoreVersion: 0.2.27` |
 | 发行入口 | `renderer.js`，由 renderer（右侧面板）与 settings 共用 |

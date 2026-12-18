@@ -117,7 +117,7 @@ export function createDashboard(ctx, element, options = {}) {
       view.render(["advanced"]);
     },
     openAccountSwitch() {
-      void Promise.resolve(ctx.commands?.execute?.("kimicode-plus.accounts.openSwitch")).catch(() => {
+      void Promise.resolve(ctx.commands?.invoke?.("kimicode-plus.accounts.openSwitch")).catch(() => {
         state.notice = "请先安装并启用「多账号切换」插件。";
         queueDraw("notice");
       });

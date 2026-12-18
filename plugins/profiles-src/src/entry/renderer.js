@@ -1,4 +1,4 @@
-import { normalizeModelOptions, resolveEffectiveDefaultModel } from "../../../agent-config-src/src/model/models.js";
+import { normalizeModelOptions, resolveEffectiveDefaultModel } from "../../../build/shared/models.js";
 import { PLUGIN_ID, ENTRY_ID, COMMAND_OPEN, COMMAND_CAPTURE, SYNC_EVENT, OFFICIAL_CONFIG_EVENT,
   ACTIVE_SESSION_EVENT, nextId } from "../model/identity.js";
 import { HISTORY_LIMIT, EVAL_DEBOUNCE_MS } from "../model/limits.js";

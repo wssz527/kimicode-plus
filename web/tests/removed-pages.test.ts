@@ -11,6 +11,7 @@ test("the retired standalone workbench and management pages are gone", () => {
     "src/main.tsx",
     "src/App.tsx",
     "src/AppShell.tsx",
+    "src/auth.tsx",
     "src/PairingScreen.tsx",
     "src/routes.ts",
     "src/host.ts",

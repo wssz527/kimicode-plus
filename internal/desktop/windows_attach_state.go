@@ -201,10 +201,6 @@ func windowsCDPAttachKeyWithHash(proc WindowsProcessInfo, debugPort int, options
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
 
-func windowsLiveAttachKey(proc WindowsProcessInfo, options AttachOptions) string {
-	return windowsLiveAttachKeyWithHash(proc, options, injectBundleHashFor(options.DataDir, options.CoreVersion))
-}
-
 func windowsLiveAttachKeyWithHash(proc WindowsProcessInfo, options AttachOptions, bundleHash string) string {
 	appOverride := ""
 	if options.Profile != "" {
@@ -253,10 +249,6 @@ type windowsCompatCDPDeps struct {
 	verifyReady func(ctx context.Context) error
 	attachCDP   func(ctx context.Context, opts WindowsCDPAttachOptions) (*AttachResult, error)
 	auditClient func(ctx context.Context, port, hostPID int) ([]WindowsDebugClientAlert, error)
-}
-
-func commitWindowsAttachOutcomeUnlocked(dataDir string, proc WindowsProcessInfo, result *AttachResult, retErr error) (*AttachResult, error) {
-	return commitWindowsAttachOutcomeWithPreviousUnlocked(dataDir, proc, nil, result, retErr)
 }
 
 func commitWindowsAttachOutcomeWithPreviousUnlocked(dataDir string, proc WindowsProcessInfo, prevInstalled map[string]any, result *AttachResult, retErr error) (*AttachResult, error) {

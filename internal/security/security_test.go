@@ -214,6 +214,8 @@ func TestNativeActionPermissions(t *testing.T) {
 		{"keepalive.session.get", "tasks:read"}, {"keepalive.session.set", "tasks:write"}, {"keepalive.list", "tasks:read"},
 		{"sessions.history", "tasks:read"}, {"sessions.send", "tasks:write"},
 		{"models.list", "models:read"}, {"providers.modelSuggestion", "models:read"},
+		{"providers.catalogStatus", "models:read"}, {"providers.catalogRefresh", "models:read"},
+		{"providers.resolveModelPreview", "models:read"}, {"providers.discoverModels", "models:read"},
 		{"providers.updateModel", "models:write"}, {"providers.updateModels", "models:write"}, {"providers.saveOfficialForm", "models:write"},
 		{"planner.threads", "chat:read"}, {"planner.send", "chat:write"},
 		{"update.status", "update:read"}, {"update.apply", "update:write"},

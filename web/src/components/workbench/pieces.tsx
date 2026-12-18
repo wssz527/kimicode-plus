@@ -2,7 +2,6 @@ import { createElement, Fragment, memo, useEffect, useRef, useState, type ReactN
 import { BRIDGE_RECONNECT_TEXT, isBridgeCredentialError } from "../../api";
 import type { NativeMessage, NativeToolCall, NativeTurnOrigin } from "../../native";
 import { Icon } from "../Icon";
-import { Badge, Spinner } from "../ui";
 
 export { BRIDGE_RECONNECT_TEXT, isBridgeCredentialError } from "../../api";
 
@@ -38,34 +37,6 @@ export function statusTone(status: string): "neutral" | "success" | "warn" | "da
     default:
       return "neutral";
   }
-}
-
-const STATUS_LABEL: Record<string, string> = {
-  idle: "空闲",
-  running: "生成中",
-  quota: "额度用尽",
-  error: "出错",
-  ready: "就绪",
-  waiting: "等待恢复",
-  suspended: "已挂起",
-  busy: "执行中",
-};
-
-export function statusLabel(status: string): string {
-  return STATUS_LABEL[status] ?? status;
-}
-
-export function RunBadge({ status }: { status: string }) {
-  return (
-    <Badge tone={statusTone(status)}>
-      {status === "running" ? <Spinner size={9} /> : null}
-      {statusLabel(status)}
-    </Badge>
-  );
-}
-
-export function ClockBadge({ children }: { children: ReactNode }) {
-  return <span className="wb-clock">{children}</span>;
 }
 
 const SAFE_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);

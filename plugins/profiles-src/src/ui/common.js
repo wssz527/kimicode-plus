@@ -1,3 +1,5 @@
+import { surfaceClasses as mapClasses, observeTheme as observeHostTheme, drawIcon } from "../../../build/shared/dom.js";
+export { observeHostTheme };
 export const LAYERS_ICON_PATH = "M12 3 2 8l10 5 10-5-10-5ZM2 13l10 5 10-5M2 18l10 5 10-5";
 
 export const ICONS = Object.freeze({
@@ -103,17 +105,7 @@ const SHARED_CLASSES = {
   "pf-f-btn": "ekdp-p-btn ekdp-p-btn-sm",
 };
 
-export function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
-    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+export const surfaceClasses = value => mapClasses(SHARED_CLASSES, value);
 
 export function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
@@ -150,35 +142,9 @@ export function el(doc, tag, attrs = {}, children = []) {
 }
 
 export function createSvg(doc, paths, size = 15) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.75");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
+  const svg = drawIcon(doc, paths, size, "1.75");
   svg.setAttribute("focusable", "false");
-  for (const d of paths) {
-    const path = doc.createElementNS(ns, "path");
-    path.setAttribute("d", d);
-    svg.append(path);
-  }
   return svg;
-}
-
-export function observeHostTheme(ctx, root) {
-  const applyTheme = theme => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
 }
 
 export function createSwitchButton(doc, kit, options) {

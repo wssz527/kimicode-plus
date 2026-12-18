@@ -218,6 +218,34 @@ var knownModelKeys = map[string]bool{
 	"env":               true,
 }
 
+func decodeConfigExtras(rawFields map[string]json.RawMessage, known map[string]bool) map[string]any {
+	var extras map[string]any
+	for key, val := range rawFields {
+		if known[key] || redactedProviderKeys[key] {
+			continue
+		}
+		decoded, err := decodeJSONValue(val)
+		if err != nil {
+			continue
+		}
+		if extras == nil {
+			extras = map[string]any{}
+		}
+		extras[key] = decoded
+	}
+	return extras
+}
+
+func configObjectWithExtras(extras map[string]any, known map[string]bool) map[string]any {
+	out := map[string]any{}
+	for key, val := range extras {
+		if !known[key] && !redactedProviderKeys[key] {
+			out[key] = val
+		}
+	}
+	return out
+}
+
 func (m *modelConfig) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Provider              string            `json:"provider"`
@@ -296,30 +324,12 @@ func (m *modelConfig) UnmarshalJSON(data []byte) error {
 	if len(raw.Env) > 0 {
 		m.Env = cloneStringMap(raw.Env)
 	}
-	for key, val := range rawFields {
-		if knownModelKeys[key] || redactedProviderKeys[key] {
-			continue
-		}
-		decoded, err := decodeJSONValue(val)
-		if err != nil {
-			continue
-		}
-		if m.Extra == nil {
-			m.Extra = map[string]any{}
-		}
-		m.Extra[key] = decoded
-	}
+	m.Extra = decodeConfigExtras(rawFields, knownModelKeys)
 	return nil
 }
 
 func (m modelConfig) MarshalJSON() ([]byte, error) {
-	out := map[string]any{}
-	for key, val := range m.Extra {
-		if knownModelKeys[key] || redactedProviderKeys[key] {
-			continue
-		}
-		out[key] = val
-	}
+	out := configObjectWithExtras(m.Extra, knownModelKeys)
 	out["provider"] = m.Provider
 	out["model"] = m.Model
 	out["maxContextSize"] = m.MaxContextSize
@@ -410,30 +420,12 @@ func (p *providerConfig) UnmarshalJSON(data []byte) error {
 	if len(raw.Env) > 0 {
 		p.Env = cloneStringMap(raw.Env)
 	}
-	for key, val := range rawFields {
-		if knownProviderKeys[key] || redactedProviderKeys[key] {
-			continue
-		}
-		decoded, err := decodeJSONValue(val)
-		if err != nil {
-			continue
-		}
-		if p.Extra == nil {
-			p.Extra = map[string]any{}
-		}
-		p.Extra[key] = decoded
-	}
+	p.Extra = decodeConfigExtras(rawFields, knownProviderKeys)
 	return nil
 }
 
 func (p providerConfig) MarshalJSON() ([]byte, error) {
-	out := map[string]any{}
-	for key, val := range p.Extra {
-		if knownProviderKeys[key] || redactedProviderKeys[key] {
-			continue
-		}
-		out[key] = val
-	}
+	out := configObjectWithExtras(p.Extra, knownProviderKeys)
 	out["type"] = p.Type
 	if p.BaseURL != "" {
 		out["base_url"] = p.BaseURL
@@ -758,6 +750,24 @@ func suggestionFromCapabilities(capabilities map[string]registry.Capability) map
 	return suggestion
 }
 
+func (s *NativeService) savedProviderModels(ctx context.Context, providerID string, modelIDs []string) (string, []string, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	provider, ok := config.Providers[providerID]
+	if !ok {
+		return "", nil, errors.New("找不到已保存的供应商")
+	}
+	savedIDs := make([]string, 0, len(modelIDs))
+	for _, modelID := range modelIDs {
+		if _, _, exists := lookupProviderModel(config.Models, providerID, modelID); exists {
+			savedIDs = append(savedIDs, modelID)
+		}
+	}
+	return provider.BaseURL, savedIDs, nil
+}
+
 func (s *NativeService) providerModelSuggestion(ctx context.Context, input map[string]any) (any, error) {
 	providerID := stringInput(input, "providerId")
 	if rawModels, hasBatch := input["models"]; hasBatch {
@@ -783,33 +793,23 @@ func (s *NativeService) providerModelSuggestion(ctx context.Context, input map[s
 		if s.publicModelCatalog == nil {
 			return map[string]any{"suggestions": map[string]any{}}, nil
 		}
-		config, err := s.readConfig(ctx)
+		baseURL, savedIDs, err := s.savedProviderModels(ctx, providerID, modelIDs)
 		if err != nil {
 			return nil, err
-		}
-		provider, ok := config.Providers[providerID]
-		if !ok {
-			return nil, errors.New("找不到已保存的供应商")
-		}
-		savedIDs := make([]string, 0, len(modelIDs))
-		for _, modelID := range modelIDs {
-			if _, _, exists := lookupProviderModel(config.Models, providerID, modelID); exists {
-				savedIDs = append(savedIDs, modelID)
-			}
 		}
 		if len(savedIDs) == 0 {
 			return map[string]any{"suggestions": map[string]any{}}, nil
 		}
 		var capabilitiesByModel map[string]map[string]registry.Capability
 		if batchCatalog, ok := s.publicModelCatalog.(publicModelBatchCatalog); ok {
-			capabilitiesByModel, err = batchCatalog.FindPublicModels(ctx, providerID, provider.BaseURL, savedIDs)
+			capabilitiesByModel, err = batchCatalog.FindPublicModels(ctx, providerID, baseURL, savedIDs)
 			if err != nil {
 				return nil, err
 			}
 		} else {
 			capabilitiesByModel = make(map[string]map[string]registry.Capability, len(savedIDs))
 			for _, modelID := range savedIDs {
-				caps, lookupErr := s.publicModelCatalog.FindPublicModel(ctx, providerID, provider.BaseURL, modelID)
+				caps, lookupErr := s.publicModelCatalog.FindPublicModel(ctx, providerID, baseURL, modelID)
 				if lookupErr != nil {
 					return nil, lookupErr
 				}
@@ -834,18 +834,14 @@ func (s *NativeService) providerModelSuggestion(ctx context.Context, input map[s
 	if s.publicModelCatalog == nil {
 		return map[string]any{}, nil
 	}
-	config, err := s.readConfig(ctx)
+	baseURL, savedIDs, err := s.savedProviderModels(ctx, providerID, []string{modelID})
 	if err != nil {
 		return nil, err
 	}
-	provider, ok := config.Providers[providerID]
-	if !ok {
-		return nil, errors.New("找不到已保存的供应商")
-	}
-	if _, _, ok := lookupProviderModel(config.Models, providerID, modelID); !ok {
+	if len(savedIDs) == 0 {
 		return nil, errors.New("找不到已保存的模型")
 	}
-	capabilities, err := s.publicModelCatalog.FindPublicModel(ctx, providerID, provider.BaseURL, modelID)
+	capabilities, err := s.publicModelCatalog.FindPublicModel(ctx, providerID, baseURL, modelID)
 	if err != nil {
 		return nil, err
 	}
@@ -1131,17 +1127,14 @@ func sanitizeProviderPutResponse(raw json.RawMessage) any {
 		return nil
 	}
 	if obj, ok := value.(map[string]any); ok {
-		delete(obj, "api_key")
-		delete(obj, "apiKey")
+		deleteProviderSecrets(obj)
 		if providerObj, ok := obj["provider"].(map[string]any); ok {
-			delete(providerObj, "api_key")
-			delete(providerObj, "apiKey")
+			deleteProviderSecrets(providerObj)
 		}
 		if providersMap, ok := obj["providers"].(map[string]any); ok {
 			for _, entry := range providersMap {
 				if providerObj, ok := entry.(map[string]any); ok {
-					delete(providerObj, "api_key")
-					delete(providerObj, "apiKey")
+					deleteProviderSecrets(providerObj)
 				}
 			}
 		}
@@ -1149,16 +1142,28 @@ func sanitizeProviderPutResponse(raw json.RawMessage) any {
 	return value
 }
 
+func deleteProviderSecrets(obj map[string]any) {
+	delete(obj, "api_key")
+	delete(obj, "apiKey")
+}
+
+func validateProviderMutation(providerID string) error {
+	if providerID == "" {
+		return errors.New("缺少供应商")
+	}
+	if isManagedProvider(providerID) {
+		return errors.New("Kimi 订阅的内置供应商是只读的，不能修改模型能力")
+	}
+	return nil
+}
+
 func (s *NativeService) saveOfficialProviderForm(ctx context.Context, input map[string]any) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	providerID := strings.TrimSpace(stringInput(input, "providerId"))
-	if providerID == "" {
-		return nil, errors.New("缺少供应商")
-	}
-	if isManagedProvider(providerID) {
-		return nil, errors.New("Kimi 订阅的内置供应商是只读的，不能修改模型能力")
+	if err := validateProviderMutation(providerID); err != nil {
+		return nil, err
 	}
 	expectedOrigin, err := canonicalLoopbackOrigin(stringInput(input, "expectedOrigin"))
 	if err != nil {
@@ -1304,11 +1309,8 @@ func (s *NativeService) saveProviderModels(ctx context.Context, providerID, orig
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if providerID == "" {
-		return nil, errors.New("缺少供应商")
-	}
-	if isManagedProvider(providerID) {
-		return nil, errors.New("Kimi 订阅的内置供应商是只读的，不能修改模型能力")
+	if err := validateProviderMutation(providerID); err != nil {
+		return nil, err
 	}
 	unlock, err := s.acquireProviderModelsLock(ctx)
 	if err != nil {

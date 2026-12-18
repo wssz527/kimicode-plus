@@ -581,6 +581,20 @@ function workspaceRiskKey(status) {
   return JSON.stringify([status?.kind, status?.error, status?.dirtyCount, status?.sample]);
 }
 
+// plugins/build/shared/dom.js
+function observeTheme(ctx, root, applyScheme = () => {
+}) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+    applyScheme(scheme);
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
+}
+
 // plugins/scheduler-src/src/styles/scheduler.css
 var scheduler_default = ':host{\n  display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; height:100%;\n  color:var(--ekdp-text); font:13.5px/1.5 var(--ekdp-font-ui);\n}\n*{box-sizing:border-box;}\n.sched-shell{\n  display:flex; flex-direction:column; flex:1 1 auto; min-height:0; background:var(--ekdp-bg);\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\nbutton,input,select,textarea,.sched-tab{-webkit-app-region:no-drag; position:relative; z-index:1;}\n.sched-head{\n  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px 16px;\n  padding:14px 20px 12px; border-bottom:1px solid var(--ekdp-line); background:var(--ekdp-bg);\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\n.sched-head-main{display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 220px;}\n.sched-head-title-row{display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0;}\n.sched-title{margin:0; font-size:16px; font-weight:600; letter-spacing:-0.01em;}\n.sched-subtitle{margin:0; font-size:12px; color:var(--ekdp-text-muted); line-height:1.45;}\n.sched-head-actions{\n  margin-left:auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex-shrink:0;\n  -webkit-app-region:no-drag; position:relative; z-index:1;\n}\n.sched-shell.compact .sched-head{padding:12px 14px 10px; gap:8px 10px;}\n.sched-shell.compact .sched-title{font-size:14.5px;}\n.sched-shell.compact .sched-tabs{padding:8px 14px 0;}\n.sched-shell.compact .sched-banner{margin:10px 14px 0;}\n.sched-shell.compact .sched-body{padding:12px 14px 18px;}\n.sched-tabs{display:flex; align-items:center; gap:6px; padding:8px 20px 0; border-bottom:1px solid var(--ekdp-line);}\n.sched-tab{\n  position:relative; z-index:1; -webkit-app-region:no-drag; display:inline-flex; align-items:center; gap:6px;\n  padding:7px 12px 9px; border:0; border-bottom:2px solid transparent; background:transparent;\n  color:var(--ekdp-text-muted); font:inherit; font-size:13px; cursor:pointer;\n}\n.sched-tab:hover{color:var(--ekdp-text);}\n.sched-tab[aria-selected="true"]{color:var(--ekdp-text); font-weight:600; border-bottom-color:var(--ekdp-accent);}\n.sched-badge{\n  display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px;\n  border-radius:999px; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted); font-size:11px;\n  font-variant-numeric:tabular-nums;\n}\n.sched-badge.unread{background:var(--ekdp-accent); color:var(--color-text-on-accent, #fff);}\n.sched-banner{\n  margin:10px 20px 0; padding:9px 12px; border-radius:8px; border:1px solid var(--ekdp-line);\n  background:var(--ekdp-bg-secondary); font-size:12.5px; line-height:1.5; color:var(--ekdp-text-muted);\n}\n.sched-banner.warn{\n  border-color:color-mix(in srgb, var(--ekdp-warning) 42%, transparent);\n  background:color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color:var(--ekdp-text);\n}\n.sched-banner.error{\n  border-color:color-mix(in srgb, var(--ekdp-danger) 42%, transparent);\n  background:color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color:var(--ekdp-danger);\n}\n.sched-body{\n  flex:1 1 auto; min-height:0; overflow-y:auto; padding:14px 20px 20px; display:flex; flex-direction:column;\n  gap:10px;\n}\n.sched-toolbar{display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-bottom:6px;}\n.sched-card{\n  display:flex; flex-direction:column; gap:8px; padding:12px 14px; border:1px solid var(--ekdp-line);\n  border-radius:10px; background:var(--ekdp-bg-secondary);\n}\n.sched-card.unread{border-color:var(--ekdp-accent);}\n.sched-card-top{display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;}\n.sched-card-title{\n  font-weight:600; font-size:13.5px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;\n}\n.sched-pill{\n  display:inline-flex; align-items:center; gap:4px; height:20px; padding:0 7px; border-radius:999px;\n  font-size:11px; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted); flex:none;\n}\n.sched-pill.ok{background:color-mix(in srgb, var(--ekdp-success) 15%, transparent); color:var(--ekdp-success);}\n.sched-pill.warn{background:color-mix(in srgb, var(--ekdp-warning) 16%, transparent); color:var(--ekdp-warning);}\n.sched-pill.danger{background:color-mix(in srgb, var(--ekdp-danger) 16%, transparent); color:var(--ekdp-danger);}\n.sched-pill.accent{background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color:var(--ekdp-accent);}\n.sched-meta{display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--ekdp-text-muted);}\n.sched-meta strong{color:var(--ekdp-text); font-weight:500;}\n.sched-actions{display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding-top:2px;}\n.sched-btn{\n  display:inline-flex; align-items:center; justify-content:center; gap:5px; height:30px; padding:0 11px;\n  border:1px solid var(--ekdp-line); border-radius:7px; background:transparent; color:var(--ekdp-text);\n  font:inherit; font-size:12.5px; font-weight:500; white-space:nowrap; flex-shrink:0; cursor:pointer;\n}\n.sched-shell.compact .sched-btn{height:27px; padding:0 9px; font-size:12px;}\n.sched-btn:hover:not([disabled]){background:var(--ekdp-hover);}\n.sched-btn[disabled]{opacity:.48; cursor:not-allowed;}\n.sched-btn.primary{\n  border-color:transparent; background:var(--ekdp-accent); color:var(--color-text-on-accent, #fff);\n  font-weight:600;\n}\n.sched-btn.primary:hover:not([disabled]){filter:brightness(1.06);}\n.sched-btn.danger{color:var(--ekdp-danger);}\n.sched-btn.quiet{border-color:transparent; background:var(--ekdp-bg-secondary); color:var(--ekdp-text-muted);}\n.sched-btn.quiet:hover:not([disabled]){background:var(--ekdp-hover); color:var(--ekdp-text);}\n.sched-select,.sched-input{\n  height:30px; padding:0 9px; border:1px solid var(--ekdp-line); border-radius:7px; background:var(--ekdp-bg);\n  color:var(--ekdp-text); font:inherit; font-size:12.5px;\n}\n.sched-empty{\n  padding:24px 16px; border:1px dashed var(--ekdp-line); border-radius:10px; text-align:center; display:flex;\n  flex-direction:column; align-items:center; gap:10px; color:var(--ekdp-text-muted);\n}\n.sched-empty p{margin:0; font-size:12.5px; max-width:360px; line-height:1.55;}\n.sched-tpl-row{display:flex; flex-wrap:wrap; gap:6px; justify-content:center;}\n.sched-unread-dot{width:7px; height:7px; border-radius:50%; background:var(--ekdp-accent); flex:none;}\n.sched-check{display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ekdp-text-muted); cursor:pointer;}\n.sched-switch{\n  margin-left:auto; display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px;\n  border:1px solid var(--ekdp-line); background:transparent; color:inherit; font:inherit; font-size:11.5px;\n  cursor:pointer;\n}\n.sched-switch[aria-pressed="true"]{\n  border-color:var(--ekdp-accent); background:color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n}\n.sched-banner-row{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;}\n.sched-info-strip{\n  margin:10px 20px 0; padding:8px 12px; border-radius:8px; border:1px solid var(--ekdp-line);\n  background:var(--ekdp-bg-secondary); display:flex; align-items:center; justify-content:space-between;\n  gap:10px; flex-wrap:wrap; font-size:12px; line-height:1.5; color:var(--ekdp-text-muted);\n}\n.sched-shell.compact .sched-info-strip{margin:10px 14px 0;}\n.sched-link-btn{\n  border:0; padding:0; background:transparent; color:var(--ekdp-accent); font:inherit; font-size:12px;\n  font-weight:500; cursor:pointer; white-space:nowrap;\n}\n.sched-link-btn:hover{text-decoration:underline;}\n.sched-guardrails-bar{\n  display:flex; align-items:center; justify-content:space-between; gap:10px 14px; flex-wrap:wrap;\n  padding:9px 12px; border:1px solid var(--ekdp-line); border-radius:10px; background:var(--ekdp-bg-secondary);\n  font-size:12px; color:var(--ekdp-text-muted);\n}\n.sched-guardrails-group{display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap;}\n.sched-guardrail-item{display:inline-flex; align-items:center; gap:6px;}\n.sched-guardrail-item input{width:64px; height:27px; padding:0 7px; font-variant-numeric:tabular-nums;}\n.sched-card.highlighted{\n  border-color:var(--ekdp-accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 14%, transparent);\n}\n.sched-meta-warn{color:var(--ekdp-warning); font-weight:500;}\n\n.sched-guardrails-title{color:var(--ekdp-text);font-weight:600;}\n.sched-prefs-notice{color:var(--ekdp-success);}\n';
 
@@ -637,16 +651,6 @@ function makeSvg(doc, pathD, size = 14) {
   svg.append(path);
   return svg;
 }
-function bindTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
-}
 function mountShell(ctx, element, compact = false) {
   const doc = element.ownerDocument;
   const host = doc.createElement("div");
@@ -655,7 +659,7 @@ function mountShell(ctx, element, compact = false) {
   style.textContent = scheduler_default;
   const shell = doc.createElement("div");
   shell.className = compact ? "sched-shell compact" : "sched-shell";
-  const stopTheme = bindTheme(ctx, host);
+  const stopTheme = observeTheme(ctx, host);
   shadow.append(style, shell);
   element.append(host);
   return { shell, dispose() {
@@ -1869,7 +1873,7 @@ function createTaskDialog({ ctx, state, isDisposed, refreshSessions, refreshMode
       dialog.replaceChildren(head, body, foot);
       restoreFocus(body, focusState);
     }
-    const stopTheme = bindTheme(ctx, dialog);
+    const stopTheme = observeTheme(ctx, dialog);
     dialogCleanup = () => {
       stopTheme();
       workspace.dispose();

@@ -1,31 +1,4 @@
 import { createContext, useContext } from "react";
-export interface PlannerOptions {
-  context: boolean;
-  skills: boolean;
-  tools: boolean;
-  readOnly: boolean;
-}
-export interface DemoMessage {
-  id: string;
-  role: string;
-  text: string;
-  at?: string;
-  attachments?: { kind: string; name?: string }[];
-  tool?: string;
-  reasoning?: string;
-  toolCalls?: { id: string; function: { name: string; arguments: string } }[];
-}
-export interface PlannerThread {
-  id: string;
-  title: string;
-  model: string;
-  options: PlannerOptions;
-  messages: DemoMessage[];
-  status: "idle" | "running" | "quota" | "error";
-  revision?: number;
-  error?: string;
-  approval?: { id: string; title: string; detail: string };
-}
 export interface NativeSession {
   id: string;
   title: string;
@@ -50,7 +23,14 @@ export interface NativeTurnOrigin {
   anomalous?: boolean;
   anomalyReason?: string;
 }
-export interface NativeMessage extends Omit<DemoMessage, "toolCalls"> {
+export interface NativeMessage {
+  id: string;
+  role: string;
+  text: string;
+  at?: string;
+  attachments?: { kind: string; name?: string }[];
+  tool?: string;
+  reasoning?: string;
   turnId?: string;
   streaming?: boolean;
   toolCalls?: NativeToolCall[];
@@ -121,14 +101,10 @@ export async function writeAddonFeatures(host: Pick<NativeHost, "request">, next
   const target = normalizeAddonFeatures(next);
   return normalizeAddonFeatures(await host.request<AddonFeatures>("features.set", { planner: target.planner, multiSession: target.multiSession }));
 }
-export interface DemoBootstrap {
-  cwd: string;
-  models: { id: string; name: string }[];
+export interface NativeBootstrap {
   nativeModels: { id: string; name: string }[];
-  threads: PlannerThread[];
   sessions: NativeSession[];
   recovery: RecoveryState;
-  features?: AddonFeatures;
 }
 export interface NativeHooks {
   onActiveSession?: (listener: (id: string) => void) => () => void;
@@ -163,8 +139,6 @@ export function followNativeSession(ids: string[], id: string): string[] {
   return [id, ...ids.slice(1).map(item => item === id ? previous : item).filter((item): item is string => Boolean(item))];
 }
 
-export type DemoHost = NativeHost;
-
 /**
  * Per-mount host scope. A module-level singleton was installed and then cleared
  * by whichever panel unmounted first, so opening and closing the settings tab
@@ -181,11 +155,6 @@ export const HostScopeContext = createContext<HostScopeValue>(detachedHostScope)
 /** The host of the surface currently rendering; null outside a native mount. */
 export function useHost(): NativeHost | null {
   return useContext(HostScopeContext).host;
-}
-
-export function requireHost(host: NativeHost | null): NativeHost {
-  if (!host) throw new Error("请从 Kimi Code 的增强入口打开此功能。");
-  return host;
 }
 
 interface EventPage {

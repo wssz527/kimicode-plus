@@ -1,4 +1,4 @@
-export { validateRulePattern, simulateRules } from "../../../agent-config-src/src/model/rules.js";
+export { validateRulePattern, simulateRules } from "../../../build/shared/rules.js";
 
 export function normalizeRuleItem(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;

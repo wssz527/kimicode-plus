@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { createSessionWatchBinding, type SessionWatchOutcome } from "../../api";
-import type { DemoHost, NativeSession, NativeTurnOrigin, SessionView } from "../../native";
+import type { NativeHost, NativeSession, NativeTurnOrigin, SessionView } from "../../native";
 import { Icon } from "../Icon";
 import { Spinner } from "../ui";
 import { ConversationTurn, errorText, fmtClock, groupThread, statusTone } from "./pieces";
@@ -39,7 +39,7 @@ export function SessionPane({
   onRestore,
   onClose,
 }: {
-  host: DemoHost;
+  host: NativeHost;
   index: number;
   sessions: NativeSession[];
   models: { id: string; name: string }[];

@@ -165,10 +165,11 @@ type HistoryPoint struct {
 
 // History answers cache.history.
 type History struct {
-	Range  string         `json:"range"`
-	Unit   string         `json:"unit"`
-	Points []HistoryPoint `json:"points"`
-	Totals Totals         `json:"totals"`
+	TimeBasis string         `json:"timeBasis,omitempty"`
+	Range     string         `json:"range"`
+	Unit      string         `json:"unit"`
+	Points    []HistoryPoint `json:"points"`
+	Totals    Totals         `json:"totals"`
 }
 
 // RetentionBucket answers one cache.retention row: how the *first* request after
@@ -298,295 +299,194 @@ func (a *speedAggregate) add(step Step) {
 	a.samples++
 }
 
-func (s *Store) sinceTotals(ctx context.Context, from time.Time) (rowTotals, speedAggregate, error) {
-	return s.totalsWhere(ctx, `time >= ?`, storage.SortableTime(from))
+func (r *rowTotals) add(v rowTotals) {
+	r.steps += v.steps
+	r.read += v.read
+	r.creation += v.creation
+	r.other += v.other
+	r.output += v.output
 }
 
-func (s *Store) totalsWhere(ctx context.Context, clause string, args ...any) (rowTotals, speedAggregate, error) {
-	totals := rowTotals{}
-	speed := speedAggregate{}
-	// input_other is only counted for models that reported at least one cache
-	// field. Counting it for a model that never reports cache usage would make
-	// its hit rate look like 0% instead of "not reported", and would disagree
-	// with the per-model rows and the retention buckets.
-	query := `SELECT COUNT(*),COALESCE(SUM(input_cache_read),0),COALESCE(SUM(input_cache_creation),0),` +
-		`COALESCE(SUM(CASE WHEN model IN (` + s.reportedModelsClause(ctx) + `) THEN input_other ELSE 0 END),0),` +
-		`COALESCE(SUM(output),0) FROM cache_steps`
-	if clause != "" {
-		query += ` WHERE ` + clause
-	}
-	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&totals.steps, &totals.read, &totals.creation, &totals.other, &totals.output); err != nil {
-		return totals, speed, err
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT output,decode_ms FROM cache_steps WHERE `+speedClause(clause), args...)
-	if err != nil {
-		return totals, speed, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var output, decode int64
-		if err = rows.Scan(&output, &decode); err != nil {
-			return totals, speed, err
-		}
-		speed.add(Step{Output: output, DecodeMS: decode})
-	}
-	return totals, speed, rows.Err()
+func (a *speedAggregate) merge(v speedAggregate) {
+	a.samples += v.samples
+	a.output += v.output
+	a.decodeMS += v.decodeMS
 }
 
-// reportedModelFilter keeps the synthetic UNKNOWN identity out of the reporting
-// set on both the SQL and Go sides.
-const reportedModelFilter = `model != '' AND model != '` + ModelUnknown + `'`
+// Only rows with cache activity can establish that a model reports cache use.
+// Keep this condition identical to the partial indexes in NewStore.
+const cacheSignal = "(input_cache_read > 0 OR input_cache_creation > 0)"
 
-// reportedModelsClause names the models that have produced at least one non-zero
-// input_cache_read/creation value. Their input_other belongs in the denominator.
-func (s *Store) reportedModelsClause(ctx context.Context) string {
-	base := `SELECT model FROM cache_steps WHERE ` + reportedModelFilter + ` GROUP BY model HAVING SUM(input_cache_read) > 0 OR SUM(input_cache_creation) > 0`
-	if s.hasHourlyRollup(ctx) {
-		return base + ` UNION SELECT model FROM cache_hourly_rollup WHERE ` + reportedModelFilter + ` GROUP BY model HAVING SUM(input_cache_read) > 0 OR SUM(input_cache_creation) > 0`
-	}
-	return base
-}
-
-func (s *Store) hasHourlyRollup(ctx context.Context) bool {
-	if s == nil || s.db == nil {
-		return false
-	}
-	var exists int
-	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name='cache_hourly_rollup' LIMIT 1`).Scan(&exists); err != nil {
-		return false
-	}
-	return exists == 1
-}
-
-// speedClause narrows a clause to the rows that can produce a usable sample,
-// keeping the aggregate in SQL instead of pulling every step into Go.
-func speedClause(clause string) string {
-	filter := "output > " + itoa(minSpeedOutput) + " AND decode_ms > " + itoa(minSpeedDecodeMS)
-	if clause == "" {
-		return filter
-	}
-	return clause + " AND " + filter
-}
-
-func itoa(value int) string {
-	if value == 0 {
-		return "0"
-	}
-	digits := []byte{}
-	for value > 0 {
-		digits = append([]byte{byte('0' + value%10)}, digits...)
-		value /= 10
-	}
-	return string(digits)
-}
-
-// Summary aggregates the last hour, today, and per-model rows.
+// Summary reads one time range, including the previous day if the last hour
+// crosses midnight. Keep unreported input visible on its own model row but
+// exclude it from the combined hit-rate denominator.
 func (s *Store) Summary(ctx context.Context, now time.Time) (Summary, error) {
 	if err := s.ready(); err != nil {
 		return Summary{}, err
 	}
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	hour, hourSpeed, err := s.sinceTotals(ctx, now.Add(-time.Hour))
+	reported, err := s.reportedModels(ctx)
 	if err != nil {
 		return Summary{}, err
 	}
-	today, todaySpeed, err := s.sinceTotals(ctx, dayStart)
+	day := storage.SortableTime(time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()))
+	hour := storage.SortableTime(now.Add(-time.Hour))
+	rows, err := s.db.QueryContext(ctx, `SELECT model,time>=?1,time>=?2,COUNT(*),
+ SUM(input_cache_read),SUM(input_cache_creation),SUM(input_other),SUM(output),
+ COALESCE(SUM(output) FILTER (WHERE output>?3 AND decode_ms>?4),0),
+ COALESCE(SUM(decode_ms) FILTER (WHERE output>?3 AND decode_ms>?4),0),
+ COUNT(*) FILTER (WHERE output>?3 AND decode_ms>?4)
+ FROM cache_steps WHERE time>=?5 AND time<=?6 GROUP BY 1,2,3`, day, hour, minSpeedOutput, minSpeedDecodeMS, min(day, hour), storage.SortableTime(now))
 	if err != nil {
 		return Summary{}, err
 	}
-	models, err := s.modelBreakdown(ctx, dayStart)
-	if err != nil {
+	defer rows.Close()
+	type stats struct {
+		totals rowTotals
+		speed  speedAggregate
+	}
+	models := map[string]*stats{}
+	var today, recent stats
+	for rows.Next() {
+		var model string
+		var isDay, isHour bool
+		var t rowTotals
+		var speed speedAggregate
+		if err := rows.Scan(&model, &isDay, &isHour, &t.steps, &t.read, &t.creation, &t.other, &t.output, &speed.output, &speed.decodeMS, &speed.samples); err != nil {
+			return Summary{}, err
+		}
+		if isDay {
+			if models[model] == nil {
+				models[model] = &stats{}
+			}
+			models[model].totals.add(t)
+			models[model].speed.merge(speed)
+		}
+		if !reported[model] {
+			t.other = 0
+		}
+		if isDay {
+			today.totals.add(t)
+			today.speed.merge(speed)
+		}
+		if isHour {
+			recent.totals.add(t)
+			recent.speed.merge(speed)
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return Summary{}, err
 	}
-	summary := Summary{
-		GeneratedAt: now.UTC(),
-		Hour:        hour.totals(),
-		Today:       today.totals(),
-		Models:      models,
-		Speed:       todaySpeed.speed(),
-	}
-	if hourSpeed.samples > 0 && hour.steps > 0 {
-		summary.Speed = hourSpeed.speed()
+	summary := Summary{GeneratedAt: now.UTC(), Hour: recent.totals.totals(), Today: today.totals.totals(), Speed: today.speed.speed(), Models: make([]ModelBreakdown, 0, len(models))}
+	if recent.speed.samples > 0 {
+		summary.Speed = recent.speed.speed()
 	}
 	if summary.Today.Reported == NotReported && summary.Hour.Reported == NotReported {
 		summary.ReportingNote = "今日所有模型都未上报缓存命中数据，因此不显示命中率，也不按 0% 处理。"
 	}
-	return summary, nil
-}
-
-func (s *Store) modelBreakdown(ctx context.Context, from time.Time) ([]ModelBreakdown, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT model,COUNT(*),COALESCE(SUM(input_cache_read),0),COALESCE(SUM(input_cache_creation),0),COALESCE(SUM(input_other),0),COALESCE(SUM(output),0) FROM cache_steps WHERE time>=? GROUP BY model ORDER BY COUNT(*) DESC`, storage.SortableTime(from))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	models := []ModelBreakdown{}
-	for rows.Next() {
-		row := ModelBreakdown{}
-		var totals rowTotals
-		if err = rows.Scan(&row.Model, &totals.steps, &totals.read, &totals.creation, &totals.other, &totals.output); err != nil {
-			return nil, err
+	for model, v := range models {
+		row := ModelBreakdown{Model: model, Totals: v.totals.totals(), Speed: Speed{State: NoSamples}}
+		if v.speed.samples > 0 {
+			row.Speed = v.speed.speed()
 		}
-		row.Totals = totals.totals()
-		if row.Totals.Reported == NotReported {
+		if row.Reported == NotReported {
 			row.Note = "供应商未上报缓存数据"
 		}
-		models = append(models, row)
+		summary.Models = append(summary.Models, row)
 	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	speeds, err := s.modelSpeeds(ctx, from)
-	if err != nil {
-		return nil, err
-	}
-	for index := range models {
-		if speed, ok := speeds[models[index].Model]; ok {
-			models[index].Speed = speed
-		} else {
-			models[index].Speed = Speed{State: NoSamples}
+	sort.Slice(summary.Models, func(i, j int) bool {
+		a, b := summary.Models[i], summary.Models[j]
+		if a.Steps == b.Steps {
+			return a.Model > b.Model
 		}
-	}
-	return models, nil
-}
-
-// modelSpeeds aggregates every model's decoding speed in one grouped query.
-// Reading it per model cost one query per row of the summary.
-func (s *Store) modelSpeeds(ctx context.Context, from time.Time) (map[string]Speed, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT model,SUM(output),SUM(decode_ms),COUNT(*) FROM cache_steps WHERE time>=? AND output>? AND decode_ms>? GROUP BY model`, storage.SortableTime(from), minSpeedOutput, minSpeedDecodeMS)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	speeds := map[string]Speed{}
-	for rows.Next() {
-		var model string
-		var aggregate speedAggregate
-		if err = rows.Scan(&model, &aggregate.output, &aggregate.decodeMS, &aggregate.samples); err != nil {
-			return nil, err
-		}
-		speeds[model] = aggregate.speed()
-	}
-	return speeds, rows.Err()
-}
-
-func (s *Store) modelSpeed(ctx context.Context, model string, from time.Time) (Speed, error) {
-	var aggregate speedAggregate
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(output),0),COALESCE(SUM(decode_ms),0),COUNT(*) FROM cache_steps WHERE model=? AND time>=? AND output>? AND decode_ms>?`, model, storage.SortableTime(from), minSpeedOutput, minSpeedDecodeMS).
-		Scan(&aggregate.output, &aggregate.decodeMS, &aggregate.samples)
-	if err != nil {
-		return Speed{State: NoSamples}, err
-	}
-	return aggregate.speed(), nil
+		return a.Steps > b.Steps
+	})
+	return summary, nil
 }
 
 // Sessions lists recently active sessions newest first.
 func (s *Store) Sessions(ctx context.Context, now time.Time, limit int) ([]SessionRow, error) {
-	if err := s.ready(); err != nil {
-		return nil, err
-	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	// Order by the newest recorded main-agent step, not by state.json's updated_at:
-	// a session with no steps has nothing to show and must not outrank an active one
-	// just because its metadata was touched more recently.
-	rows, err := s.db.QueryContext(ctx, `SELECT s.session_id,s.title,s.cwd FROM cache_sessions s LEFT JOIN (SELECT session_id, MAX(time) AS last_step FROM cache_steps WHERE agent='main' GROUP BY session_id) c ON c.session_id=s.session_id ORDER BY (c.last_step IS NULL), c.last_step DESC, s.updated_at DESC,s.scanned_at DESC LIMIT ?`, limit)
+	return s.sessions(ctx, now, limit)
+}
+
+// AllSessions returns the same projection without pagination for verification.
+func (s *Store) AllSessions(ctx context.Context, now time.Time) ([]SessionRow, error) {
+	return s.sessions(ctx, now, -1)
+}
+
+func (s *Store) sessions(ctx context.Context, now time.Time, limit int) ([]SessionRow, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	// One reverse index seek per session. SQLite sorts NULL last in DESC order.
+	rows, err := s.db.QueryContext(ctx, `SELECT s.session_id,s.title,s.cwd,
+ COALESCE(l.open_background,0),COALESCE(l.blocked,0)
+ FROM cache_sessions s LEFT JOIN cache_live l ON l.session_id=s.session_id
+ ORDER BY (SELECT time FROM cache_steps WHERE session_id=s.session_id AND agent='main'
+ ORDER BY time DESC,rowid DESC LIMIT 1) DESC,s.updated_at DESC,s.scanned_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []SessionRow{}
 	for rows.Next() {
-		row := SessionRow{Reported: NoSamples}
-		if err = rows.Scan(&row.SessionID, &row.Title, &row.CWD); err != nil {
+		var row SessionRow
+		if err := rows.Scan(&row.SessionID, &row.Title, &row.CWD, &row.OpenBackground, &row.Blocked); err != nil {
 			return nil, err
 		}
 		result = append(result, row)
 	}
-	if err = rows.Err(); err != nil {
-		return nil, err
+	if rows.Err() != nil || len(result) == 0 {
+		return result, rows.Err()
 	}
 	reported, err := s.reportedModels(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for index := range result {
-		if err = s.fillSession(ctx, &result[index], now, reported); err != nil {
+	for i := range result {
+		if err := s.fillSession(ctx, &result[i], now, reported); err != nil {
 			return nil, err
 		}
 	}
 	return result, nil
 }
 
+// The first of the latest five steps supplies the last request and context
+// length. The other four only contribute to the combined hit rate.
 func (s *Store) fillSession(ctx context.Context, row *SessionRow, now time.Time, reported map[string]bool) error {
-	latest, ok, err := s.LastMainStep(ctx, row.SessionID)
+	rows, err := s.db.QueryContext(ctx, `SELECT time,model,input_cache_read,input_cache_creation,input_other,output
+ FROM cache_steps WHERE session_id=? AND agent='main' ORDER BY time DESC,rowid DESC LIMIT 5`, row.SessionID)
 	if err != nil {
 		return err
 	}
-	if ok {
-		at := latest.At
-		row.LastRequestAt = &at
-		idle := now.Sub(at).Minutes()
-		row.IdleMinutes = &idle
-		row.Model = latest.Model
-		row.ContextTokens = latest.InputOther + latest.InputCacheRead + latest.InputCacheCreation
-	}
-	recent, speed, err := s.recentTotals(ctx, row.SessionID, 5, reported)
-	if err != nil {
-		return err
+	defer rows.Close()
+	var recent rowTotals
+	for rows.Next() {
+		var at, model string
+		t := rowTotals{steps: 1}
+		if err := rows.Scan(&at, &model, &t.read, &t.creation, &t.other, &t.output); err != nil {
+			return err
+		}
+		if recent.steps == 0 {
+			last := parseTime(at)
+			idle := now.Sub(last).Minutes()
+			row.LastRequestAt, row.IdleMinutes = &last, &idle
+			row.Model = model
+			row.ContextTokens = t.other + t.read + t.creation
+		}
+		if !reported[model] {
+			t.other = 0
+		}
+		recent.add(t)
 	}
 	row.Recent = recent.totals()
 	row.Reported = row.Recent.Reported
 	if row.Reported == NotReported {
 		row.Note = "供应商未上报缓存数据"
 	}
-	_ = speed
-	live, err := s.Live(ctx, row.SessionID)
-	if err != nil {
-		return err
-	}
-	row.OpenBackground = live.OpenBackground
-	row.Blocked = live.Blocked
-	return nil
-}
-
-// recentTotals aggregates the newest N main-agent steps only, so "最近 5 步命中率"
-// means the recent shape of the conversation rather than its whole history.
-// A model that never reports cache fields contributes no uncached input, matching
-// the same rule applied to the day/hour aggregates.
-func (s *Store) recentTotals(ctx context.Context, sessionID string, count int, reported map[string]bool) (rowTotals, speedAggregate, error) {
-	if reported == nil {
-		var err error
-		reported, err = s.reportedModels(ctx)
-		if err != nil {
-			return rowTotals{}, speedAggregate{}, err
-		}
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT model,input_cache_read,input_cache_creation,input_other,output,decode_ms FROM cache_steps WHERE session_id=? AND agent='main' ORDER BY time DESC,rowid DESC LIMIT ?`, sessionID, count)
-	if err != nil {
-		return rowTotals{}, speedAggregate{}, err
-	}
-	defer rows.Close()
-	totals := rowTotals{}
-	speed := speedAggregate{}
-	for rows.Next() {
-		var model string
-		var read, creation, other, output, decode int64
-		if err = rows.Scan(&model, &read, &creation, &other, &output, &decode); err != nil {
-			return totals, speed, err
-		}
-		if !reported[model] {
-			other = 0
-		}
-		totals.steps++
-		totals.read += read
-		totals.creation += creation
-		totals.other += other
-		totals.output += output
-		speed.add(Step{Output: output, DecodeMS: decode})
-	}
-	return totals, speed, rows.Err()
+	return rows.Err()
 }
 
 // reportedModels returns the set of models that ever reported a cache field.
@@ -595,7 +495,25 @@ func (s *Store) recentTotals(ctx context.Context, sessionID string, count int, r
 // model is never treated as reporting: one unattributed row with a non-zero read
 // must not turn every later unattributed row into a real cache miss.
 func (s *Store) reportedModels(ctx context.Context) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, s.reportedModelsClause(ctx))
+	// Seek to the next distinct key instead of scanning every step for each
+	// dashboard request. Old read-only databases may lack the index or rollup.
+	var indexed, rollup bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='cache_steps_reported'),
+ EXISTS(SELECT 1 FROM sqlite_master WHERE name='cache_hourly_rollup')`).Scan(&indexed, &rollup); err != nil {
+		return nil, err
+	}
+	query := `SELECT DISTINCT model FROM cache_steps WHERE ` + cacheSignal
+	if indexed {
+		query = `WITH RECURSIVE keys(model) AS (
+ SELECT min(model) FROM cache_steps WHERE ` + cacheSignal + `
+ UNION ALL SELECT (SELECT min(model) FROM cache_steps WHERE ` + cacheSignal + ` AND model>keys.model)
+ FROM keys WHERE model IS NOT NULL)
+ SELECT model FROM keys WHERE model IS NOT NULL`
+	}
+	if rollup {
+		query += ` UNION SELECT model FROM cache_hourly_rollup WHERE ` + cacheSignal
+	}
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -606,7 +524,9 @@ func (s *Store) reportedModels(ctx context.Context) (map[string]bool, error) {
 		if err = rows.Scan(&model); err != nil {
 			return nil, err
 		}
-		reported[model] = true
+		if model != "" && model != ModelUnknown {
+			reported[model] = true
+		}
 	}
 	return reported, rows.Err()
 }
@@ -629,163 +549,97 @@ func (s *Store) History(ctx context.Context, now time.Time, span string) (Histor
 		return History{}, errInvalidRange
 	}
 	from := now.Add(-window)
-	step := time.Hour
-	format := "2006-01-02T15:00"
-	if unit == "day" {
-		step = 24 * time.Hour
-		format = "2006-01-02"
-	}
-	buckets := map[string]*HistoryPoint{}
-	order := []string{}
+	format := "2006-01-02"
 	cursor := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, from.Location())
 	if unit == "hour" {
-		cursor = time.Date(from.Year(), from.Month(), from.Day(), from.Hour(), 0, 0, 0, from.Location())
+		format = "2006-01-02T15:00"
+		cursor = from.Add(-time.Duration(from.Minute())*time.Minute - time.Duration(from.Second())*time.Second - time.Duration(from.Nanosecond()))
 	}
-	for cursor.Before(now) || cursor.Equal(now) {
+	type bucket struct {
+		total, sub rowTotals
+		speed      speedAggregate
+	}
+	byLabel := map[string]*bucket{}
+	order := []string{}
+	for !cursor.After(now) {
 		label := cursor.Format(format)
-		if _, exists := buckets[label]; !exists {
-			buckets[label] = &HistoryPoint{Bucket: label}
+		if byLabel[label] == nil {
 			order = append(order, label)
+			byLabel[label] = &bucket{}
 		}
-		cursor = cursor.Add(step)
+		if unit == "hour" {
+			cursor = cursor.Add(time.Hour)
+		} else {
+			cursor = cursor.AddDate(0, 0, 1)
+		}
 	}
 	reported, err := s.reportedModels(ctx)
 	if err != nil {
 		return History{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT time,agent,model,input_cache_read,input_cache_creation,input_other,output,decode_ms FROM cache_steps WHERE time>=? ORDER BY time ASC`, storage.SortableTime(from))
+
+	// Both sides of an hourly archival move must come from the same SQLite
+	// snapshot. Otherwise concurrent pruning can count one step twice.
+	query := `SELECT time,agent,model,1,input_cache_read,input_cache_creation,input_other,output,decode_ms,0,0
+ FROM cache_steps WHERE time>=?1 AND time<=?2`
+	args := []any{storage.SortableTime(from), storage.SortableTime(now)}
+	var hourly bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cache_hourly_rollup')").Scan(&hourly); err != nil {
+		return History{}, err
+	}
+	if hourly {
+		query += ` UNION ALL SELECT hour_utc,agent,model,steps,input_cache_read,input_cache_creation,input_other,output,
+ speed_decode_ms,speed_output,speed_samples FROM cache_hourly_rollup WHERE hour_utc>=?3 AND hour_utc<=?2`
+		args = append(args, storage.SortableTime(from.UTC().Truncate(time.Hour)))
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return History{}, err
 	}
 	defer rows.Close()
-	type acc struct {
-		totals rowTotals
-		sub    rowTotals
-		speed  speedAggregate
-	}
-	byBucket := map[string]*acc{}
+	var total rowTotals
 	for rows.Next() {
 		var at, agent, model string
-		var read, creation, other, output, decode int64
-		if err = rows.Scan(&at, &agent, &model, &read, &creation, &other, &output, &decode); err != nil {
+		var t rowTotals
+		var speed speedAggregate
+		if err = rows.Scan(&at, &agent, &model, &t.steps, &t.read, &t.creation, &t.other, &t.output, &speed.decodeMS, &speed.output, &speed.samples); err != nil {
 			return History{}, err
 		}
-		parsed := parseTime(at)
-		if parsed.IsZero() {
+		b := byLabel[parseTime(at).In(now.Location()).Format(format)]
+		if b == nil {
 			continue
 		}
-		label := parsed.In(now.Location()).Format(format)
-		if _, exists := buckets[label]; !exists {
-			continue
-		}
-		entry, exists := byBucket[label]
-		if !exists {
-			entry = &acc{}
-			byBucket[label] = entry
-		}
-		// A model that never reports cache fields contributes no cache signal,
-		// so its uncached input must not be counted as a cache miss.
-		countedOther := other
 		if !reported[model] {
-			countedOther = 0
+			t.other = 0
 		}
-		entry.totals.steps++
-		entry.totals.read += read
-		entry.totals.creation += creation
-		entry.totals.other += countedOther
-		entry.totals.output += output
+		b.total.add(t)
+		total.add(t)
 		if agent != "" && agent != "main" {
-			entry.sub.steps++
-			entry.sub.read += read
-			entry.sub.creation += creation
-			entry.sub.other += countedOther
-			entry.sub.output += output
+			b.sub.add(t)
 		}
-		entry.speed.add(Step{Output: output, DecodeMS: decode})
+		if speed.samples > 0 {
+			b.speed.merge(speed)
+		} else if t.steps == 1 {
+			b.speed.add(Step{Output: t.output, DecodeMS: speed.decodeMS})
+		}
 	}
-	if err = rows.Err(); err != nil {
+	if err := rows.Err(); err != nil {
 		return History{}, err
 	}
-	if s.hasHourlyRollup(ctx) {
-		fromHour := storage.SortableTime(from.UTC().Truncate(time.Hour))
-		rRows, rErr := s.db.QueryContext(ctx, `SELECT hour_utc,agent,model,steps,input_cache_read,input_cache_creation,input_other,output,speed_output,speed_decode_ms,speed_samples FROM cache_hourly_rollup WHERE hour_utc>=? ORDER BY hour_utc ASC`, fromHour)
-		if rErr != nil {
-			return History{}, rErr
-		}
-		defer rRows.Close()
-		for rRows.Next() {
-			var hourUTC, agent, model string
-			var steps, read, creation, other, output, spdOut, spdDec int64
-			var spdSamples int
-			if err = rRows.Scan(&hourUTC, &agent, &model, &steps, &read, &creation, &other, &output, &spdOut, &spdDec, &spdSamples); err != nil {
-				return History{}, err
-			}
-			parsed := parseTime(hourUTC)
-			if parsed.IsZero() {
-				continue
-			}
-			label := parsed.In(now.Location()).Format(format)
-			if _, exists := buckets[label]; !exists {
-				continue
-			}
-			entry, exists := byBucket[label]
-			if !exists {
-				entry = &acc{}
-				byBucket[label] = entry
-			}
-			countedOther := other
-			if !reported[model] {
-				countedOther = 0
-			}
-			entry.totals.steps += steps
-			entry.totals.read += read
-			entry.totals.creation += creation
-			entry.totals.other += countedOther
-			entry.totals.output += output
-			if agent != "" && agent != "main" {
-				entry.sub.steps += steps
-				entry.sub.read += read
-				entry.sub.creation += creation
-				entry.sub.other += countedOther
-				entry.sub.output += output
-			}
-			if spdSamples > 0 && spdDec > 0 {
-				entry.speed.output += spdOut
-				entry.speed.decodeMS += spdDec
-				entry.speed.samples += spdSamples
-			}
-		}
-		if err = rRows.Err(); err != nil {
-			return History{}, err
-		}
-	}
 	points := make([]HistoryPoint, 0, len(order))
-	overall := rowTotals{}
-	overallSpeed := speedAggregate{}
 	for _, label := range order {
-		point := *buckets[label]
-		if entry, exists := byBucket[label]; exists {
-			point.Totals = entry.totals.totals()
-			if entry.sub.steps > 0 {
-				sub := entry.sub.totals()
-				point.Sub = &sub
-			}
-			point.Speed = entry.speed.speed()
-			overall.steps += entry.totals.steps
-			overall.read += entry.totals.read
-			overall.creation += entry.totals.creation
-			overall.other += entry.totals.other
-			overall.output += entry.totals.output
-			overallSpeed.output += entry.speed.output
-			overallSpeed.decodeMS += entry.speed.decodeMS
-			overallSpeed.samples += entry.speed.samples
-		} else {
-			point.Totals = Totals{Reported: NoSamples}
-			point.Speed = Speed{State: NoSamples}
+		b := byLabel[label]
+		point := HistoryPoint{Bucket: label, Totals: b.total.totals(), Speed: Speed{State: NoSamples}}
+		if b.total.steps > 0 {
+			point.Speed = b.speed.speed()
+		}
+		if b.sub.steps > 0 {
+			sub := b.sub.totals()
+			point.Sub = &sub
 		}
 		points = append(points, point)
 	}
-	return History{Range: span, Unit: unit, Points: points, Totals: overall.totals()}, nil
+	return History{Range: span, Unit: unit, Points: points, Totals: total.totals()}, nil
 }
 
 // Retention measures the hit rate of the first request after an idle gap. This is
@@ -893,7 +747,7 @@ func (s *Store) Retention(ctx context.Context, now time.Time) (Retention, error)
 	return Retention{
 		IdleBuckets: retentionBuckets(aggregates, false),
 		ByModel:     models,
-		Note:        fmt.Sprintf("按主代理两次请求的间隔统计缓存读取比例；总体包含全部主代理样本。分模型只计入同一会话连续使用同一已知模型的请求，且只列出至少 %d 个样本、上报过缓存数据的模型，最近 %d 天活跃的模型排在前面。", minModelRetentionSamples, int(modelRecentWindow/(24*time.Hour))),
+		Note:        fmt.Sprintf("按主代理两次请求的间隔统计缓存读取比例；总体仅统计保留期内上报过缓存数据的模型（主代理最近 %d 天）。分模型只计入同一会话连续使用同一已知模型的请求，且只列出至少 %d 个样本、上报过缓存数据的模型，最近 %d 天活跃的模型排在前面。", int(mainStepRetention/(24*time.Hour)), minModelRetentionSamples, int(modelRecentWindow/(24*time.Hour))),
 	}, nil
 }
 
@@ -926,37 +780,3 @@ var errInvalidRange = &rangeError{}
 type rangeError struct{}
 
 func (e *rangeError) Error() string { return "历史区间只能是 24h、7d 或 30d" }
-
-// AllSessions lists every persisted session, newest first. The UI uses Sessions with
-// a page limit; verification needs the full set so an older session can be checked.
-func (s *Store) AllSessions(ctx context.Context, now time.Time) ([]SessionRow, error) {
-	if err := s.ready(); err != nil {
-		return nil, err
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT s.session_id,s.title,s.cwd FROM cache_sessions s LEFT JOIN (SELECT session_id, MAX(time) AS last_step FROM cache_steps WHERE agent='main' GROUP BY session_id) c ON c.session_id=s.session_id ORDER BY (c.last_step IS NULL), c.last_step DESC, s.updated_at DESC,s.scanned_at DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []SessionRow{}
-	for rows.Next() {
-		row := SessionRow{Reported: NoSamples}
-		if err = rows.Scan(&row.SessionID, &row.Title, &row.CWD); err != nil {
-			return nil, err
-		}
-		result = append(result, row)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	reported, err := s.reportedModels(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for index := range result {
-		if err = s.fillSession(ctx, &result[index], now, reported); err != nil {
-			return nil, err
-		}
-	}
-	return result, nil
-}

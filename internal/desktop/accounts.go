@@ -1970,24 +1970,7 @@ func windowRemainingPercent(win AccountQuotaWindow) (float64, bool) {
 }
 
 func longTermPressureBucket(summary *AccountQuotaSummary) int {
-	if summary == nil || len(summary.Windows) == 0 {
-		return 0
-	}
-	maxUsed := 0.0
-	for _, key := range []string{"limit_7d", "limit_month_total", "limit_month_code"} {
-		win, ok := summary.Windows[key]
-		if !ok || win.Status != QuotaWindowKnown {
-			continue
-		}
-		rem, hasRem := windowRemainingPercent(win)
-		if !hasRem {
-			continue
-		}
-		used := 100.0 - rem
-		if used > maxUsed {
-			maxUsed = used
-		}
-	}
+	maxUsed, _ := maxLongTermUsedPercent(summary)
 	switch {
 	case maxUsed >= 90:
 		return 3
@@ -2022,6 +2005,51 @@ func maxLongTermUsedPercent(summary *AccountQuotaSummary) (float64, bool) {
 		}
 	}
 	return maxUsed, found
+}
+
+func sortedQuotaWindowKeys(windows map[string]AccountQuotaWindow) []string {
+	keys := make([]string, 0, len(windows))
+	for key := range windows {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func relayRequestWork(req relaySelectionRequest, current bool) float64 {
+	next := req.NextSegmentPercent
+	if next <= 0 {
+		next = 1.0
+	}
+	coldStart := req.ColdStartPercent
+	if req.NextSegmentPercent <= 0 && coldStart <= 0 && !current {
+		coldStart = 0.5
+	}
+	if !current {
+		next += coldStart
+	}
+	return next
+}
+
+func accountSupportsRequiredModels(modelsJSON string, required []string) bool {
+	knownModels := parseStoredModelList(modelsJSON)
+	if len(knownModels) == 0 {
+		return true
+	}
+	for _, model := range required {
+		if model != "" && isManagedKimiModel(model) && !modelListContains(knownModels, model) {
+			return false
+		}
+	}
+	return true
+}
+
+func accountSupportsModel(modelsJSON, model string) bool {
+	if model == "" || !isManagedKimiModel(model) {
+		return true
+	}
+	knownModels := parseStoredModelList(modelsJSON)
+	return len(knownModels) == 0 || modelListContains(knownModels, model)
 }
 
 type accountFeasibility struct {
@@ -2063,12 +2091,8 @@ func (s *NativeService) evaluateAccountFeasibility(ctx context.Context, acc Acco
 		}
 	}
 	// Model compatibility check against affected session model(s).
-	if knownModels := parseStoredModelList(row.ModelsJSON); len(knownModels) > 0 {
-		for _, m := range req.RequiredModels {
-			if m != "" && isManagedKimiModel(m) && !modelListContains(knownModels, m) {
-				return accountFeasibility{modelIncompatible: true}
-			}
-		}
+	if !accountSupportsRequiredModels(row.ModelsJSON, req.RequiredModels) {
+		return accountFeasibility{modelIncompatible: true}
 	}
 	// Freshness TTL & Principal ownership check.
 	if acc.Quota.Principal != nil && strings.TrimSpace(acc.Quota.Principal.UserID) != "" && strings.TrimSpace(acc.Quota.Principal.UserID) != acc.UserID {
@@ -2106,18 +2130,7 @@ func (s *NativeService) evaluateAccountFeasibility(ctx context.Context, acc Acco
 		}
 	}
 
-	u := req.NextSegmentPercent
-	coldStart := req.ColdStartPercent
-	if u <= 0 {
-		u = 1.0
-		if coldStart <= 0 && !acc.Current {
-			coldStart = 0.5
-		}
-	}
-	reqTotal := u
-	if !acc.Current {
-		reqTotal += coldStart
-	}
+	reqTotal := relayRequestWork(req, acc.Current)
 
 	minNet := math.MaxFloat64
 	worstWin := ""
@@ -2126,12 +2139,7 @@ func (s *NativeService) evaluateAccountFeasibility(ctx context.Context, acc Acco
 	hasUnknownOrExpired := false
 
 	// Deterministic window iteration order.
-	keys := make([]string, 0, len(acc.Quota.Windows))
-	for k := range acc.Quota.Windows {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	for _, k := range sortedQuotaWindowKeys(acc.Quota.Windows) {
 		win := acc.Quota.Windows[k]
 		if win.Status == QuotaWindowNotApplicable {
 			continue
@@ -2206,17 +2214,8 @@ func (s *NativeService) computeRelayWaitTarget(accounts []AccountSummary, rowsBy
 		if acc.Quota.Wallet == nil || acc.Quota.Wallet.Status == "unknown" || (acc.Quota.Wallet.Status == "enabled" && !req.AllowWallet) {
 			continue
 		}
-		if knownModels := parseStoredModelList(rowsByID[acc.ID].ModelsJSON); len(knownModels) > 0 {
-			incompat := false
-			for _, m := range req.RequiredModels {
-				if m != "" && isManagedKimiModel(m) && !modelListContains(knownModels, m) {
-					incompat = true
-					break
-				}
-			}
-			if incompat {
-				continue
-			}
+		if !accountSupportsRequiredModels(rowsByID[acc.ID].ModelsJSON, req.RequiredModels) {
+			continue
 		}
 
 		// Compute t_i = max_{w in blockingWindows(i)} t_{i,w}
@@ -2235,25 +2234,8 @@ func (s *NativeService) computeRelayWaitTarget(accounts []AccountSummary, rowsBy
 			}
 		}
 
-		u := req.NextSegmentPercent
-		coldStart := req.ColdStartPercent
-		if u <= 0 {
-			u = 1.0
-			if coldStart <= 0 && !acc.Current {
-				coldStart = 0.5
-			}
-		}
-		reqTotal := u
-		if !acc.Current {
-			reqTotal += coldStart
-		}
-
-		keys := make([]string, 0, len(acc.Quota.Windows))
-		for k := range acc.Quota.Windows {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		reqTotal := relayRequestWork(req, acc.Current)
+		for _, k := range sortedQuotaWindowKeys(acc.Quota.Windows) {
 			win := acc.Quota.Windows[k]
 			if win.Status == QuotaWindowNotApplicable {
 				continue
@@ -2369,10 +2351,7 @@ func (s *NativeService) selectRelayAccount(ctx context.Context, accounts []Accou
 		if acc.Current {
 			newPenalty = 0
 		}
-		coldStart := req.ColdStartPercent
-		if req.NextSegmentPercent <= 0 && coldStart <= 0 && !acc.Current {
-			coldStart = 0.5
-		}
+		coldStart := relayRequestWork(req, acc.Current) - relayRequestWork(req, true)
 		netWork := feas.bottleneckRemaining
 		if !acc.Current {
 			netWork -= coldStart
@@ -3085,10 +3064,8 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 
 	// Model compatibility + context limit + session version + Goal + intent dedup guards (never bypassed by force).
 	checkModel := s.readActiveManagedModel(ctx, opts.ActiveModel)
-	if checkModel != "" && isManagedKimiModel(checkModel) {
-		if knownModels := parseStoredModelList(targetRow.ModelsJSON); len(knownModels) > 0 && !modelListContains(knownModels, checkModel) {
-			return AccountSwitchResult{}, errors.New("目标账号不支持当前会话所用的模型（" + checkModel + "）")
-		}
+	if !accountSupportsModel(targetRow.ModelsJSON, checkModel) {
+		return AccountSwitchResult{}, errors.New("目标账号不支持当前会话所用的模型（" + checkModel + "）")
 	}
 
 	hasSessionGuard := opts.ExpectedSessionID != "" || opts.ExpectedContextRevision != "" || opts.ExpectedTurnID != "" || opts.ContinueTurnID != ""
@@ -3201,10 +3178,8 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 			}
 		}
 		continueSessionModel = snap.sessionModel
-		if continueSessionModel != "" && isManagedKimiModel(continueSessionModel) {
-			if knownModels := parseStoredModelList(targetRow.ModelsJSON); len(knownModels) > 0 && !modelListContains(knownModels, continueSessionModel) {
-				return AccountSwitchResult{}, errors.New("目标账号不支持该会话使用的模型（" + continueSessionModel + "）")
-			}
+		if !accountSupportsModel(targetRow.ModelsJSON, continueSessionModel) {
+			return AccountSwitchResult{}, errors.New("目标账号不支持该会话使用的模型（" + continueSessionModel + "）")
 		}
 	}
 
@@ -3339,6 +3314,36 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	configPatchAttempted := false
 	var previousProvider map[string]any
 	skipInitialTargetWrite := false
+	writeTargetCredential := func() error {
+		releaseLock, lockErr := s.acquireOAuthRefreshLock(ctx, targetOAuthKey)
+		if lockErr != nil {
+			return fmt.Errorf("写入目标账号凭据前等待令牌锁失败：%w", lockErr)
+		}
+		targetCredentialWritten = true
+		writeErr := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential)
+		releaseLock()
+		if writeErr != nil {
+			return fmt.Errorf("写入目标账号凭据失败：%w", writeErr)
+		}
+		targetWriteSucceeded = true
+		return nil
+	}
+	applyManagedProviderPatch := func(patch map[string]any) error {
+		configPatchAttempted = true
+		_, patchErr := s.kap.Request(ctx, http.MethodPost, "/config", patch)
+		s.invalidateOfficialConfigCache()
+		return patchErr
+	}
+	managedProviderMatches := func(key, host, base string, exists bool) bool {
+		return exists && key == sanitizeOAuthKey(targetOAuthKey) && host == targetExpectedOAuthHost && normalizeBindingBaseURL(base) == normalizeBindingBaseURL(targetExpectedBaseURL)
+	}
+	readBackManagedProvider := func() error {
+		rbKey, rbHost, rbBase, rbExists, rbErr := s.readManagedProviderConfig(ctx)
+		if rbErr != nil || !managedProviderMatches(rbKey, rbHost, rbBase, rbExists) {
+			return errors.New("官方供应商配置回读校验未通过")
+		}
+		return nil
+	}
 	rollback := func(cause error) (AccountSwitchResult, error) {
 		var credentialErr, recordErr, configErr error
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -3503,17 +3508,9 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		}
 	}
 	if !skipInitialTargetWrite {
-		releaseWriteLock, lockErr := s.acquireOAuthRefreshLock(ctx, targetOAuthKey)
-		if lockErr != nil {
-			return rollback(fmt.Errorf("写入目标账号凭据前等待令牌锁失败：%w", lockErr))
+		if err := writeTargetCredential(); err != nil {
+			return rollback(err)
 		}
-		targetCredentialWritten = true
-		writeErr := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential)
-		releaseWriteLock()
-		if writeErr != nil {
-			return rollback(fmt.Errorf("写入目标账号凭据失败：%w", writeErr))
-		}
-		targetWriteSucceeded = true
 	}
 
 	// If managed:kimi-code provider was absent (signed-out state), provision it so /auth and /oauth/userinfo recognize the credential.
@@ -3549,17 +3546,14 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 			},
 		}
 		// An error response can arrive after the configuration change was applied.
-		configPatchAttempted = true
-		_, patchErr := s.kap.Request(ctx, http.MethodPost, "/config", patch)
-		s.invalidateOfficialConfigCache()
-		if patchErr != nil {
+		if patchErr := applyManagedProviderPatch(patch); patchErr != nil {
 			s.configSaveMu.Unlock()
 			return rollback(fmt.Errorf("补回官方账号供应商配置失败：%w", patchErr))
 		}
-		rbKey, rbHost, rbBase, rbExists, rbErr := s.readManagedProviderConfig(ctx)
+		readBackErr := readBackManagedProvider()
 		s.configSaveMu.Unlock()
-		if rbErr != nil || !rbExists || rbKey != sanitizeOAuthKey(targetOAuthKey) || rbHost != targetExpectedOAuthHost || normalizeBindingBaseURL(rbBase) != normalizeBindingBaseURL(targetExpectedBaseURL) {
-			return rollback(errors.New("官方供应商配置回读校验未通过"))
+		if readBackErr != nil {
+			return rollback(readBackErr)
 		}
 	case configNeedsPatch:
 		s.configSaveMu.Lock()
@@ -3607,19 +3601,16 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		}
 		updatedProvider["oauth"] = oauthObj
 		// An error response can arrive after the configuration change was applied.
-		configPatchAttempted = true
-		_, patchErr := s.kap.Request(ctx, http.MethodPost, "/config", map[string]any{
+		if patchErr := applyManagedProviderPatch(map[string]any{
 			"providers": map[string]any{defaultManagedProviderID: updatedProvider},
-		})
-		s.invalidateOfficialConfigCache()
-		if patchErr != nil {
+		}); patchErr != nil {
 			s.configSaveMu.Unlock()
 			return rollback(fmt.Errorf("同步官方账号凭据路径失败：%w", patchErr))
 		}
-		rbKey, rbHost, rbBase, rbExists, rbErr := s.readManagedProviderConfig(ctx)
+		readBackErr := readBackManagedProvider()
 		s.configSaveMu.Unlock()
-		if rbErr != nil || !rbExists || rbKey != sanitizeOAuthKey(targetOAuthKey) || rbHost != targetExpectedOAuthHost || normalizeBindingBaseURL(rbBase) != normalizeBindingBaseURL(targetExpectedBaseURL) {
-			return rollback(errors.New("官方供应商配置回读校验未通过"))
+		if readBackErr != nil {
+			return rollback(readBackErr)
 		}
 	default:
 		s.configSaveMu.Lock()
@@ -3638,17 +3629,9 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	if skipInitialTargetWrite && (verifiedProfile == nil || verifiedProfile.UserID != targetRow.UserID) {
 		// Existing disk file on targetOAuthKey did not hold valid credentials for targetRow.UserID
 		// (e.g., stale file belonging to another user or revoked token). Materialize vault secret now.
-		releaseFallbackLock, lockErr := s.acquireOAuthRefreshLock(ctx, targetOAuthKey)
-		if lockErr != nil {
-			return rollback(fmt.Errorf("写入目标账号凭据前等待令牌锁失败：%w", lockErr))
+		if err := writeTargetCredential(); err != nil {
+			return rollback(err)
 		}
-		targetCredentialWritten = true
-		writeErr := s.writeCredentialFile(targetCredPath, targetSecret.RawCredential)
-		releaseFallbackLock()
-		if writeErr != nil {
-			return rollback(fmt.Errorf("写入目标账号凭据失败：%w", writeErr))
-		}
-		targetWriteSucceeded = true
 		verifiedProfile, verifyStatus, verifyMsg = s.readOfficialUserInfo(ctx)
 	}
 	if verifiedProfile == nil {
@@ -3839,10 +3822,10 @@ func (s *NativeService) markCrossBoundaryUncertainReceipts(ctx context.Context, 
 	}
 	if oldBinding.UserID != "" || newBinding.UserID != "" {
 		payload, _ := json.Marshal(map[string]any{
-			"switchedAt":    nowText,
-			"fromUserId":    oldBinding.UserID,
-			"toUserId":      newBinding.UserID,
-			"bindingEpoch":  newBinding.BindingEpoch,
+			"switchedAt":   nowText,
+			"fromUserId":   oldBinding.UserID,
+			"toUserId":     newBinding.UserID,
+			"bindingEpoch": newBinding.BindingEpoch,
 		})
 		_, _ = s.db.ExecContext(ctx, `INSERT INTO native_state(key,data) VALUES('last_account_switch',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data`, string(payload))
 	}

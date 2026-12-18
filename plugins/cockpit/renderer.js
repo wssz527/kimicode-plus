@@ -1,6 +1,6 @@
 /* 由 plugins/cockpit-src/build/bundle.mjs 生成 */
 
-// plugins/cockpit-src/src/services/settings-events.js
+// plugins/build/shared/settings-events.js
 function watchPluginSettings(pluginId, onSaved) {
   const observers = /* @__PURE__ */ new Set();
   const active = /* @__PURE__ */ new WeakSet();
@@ -46,7 +46,7 @@ function watchPluginSettings(pluginId, onSaved) {
   };
 }
 
-// plugins/cockpit-src/src/model/stall-policy.js
+// plugins/build/shared/stall-policy.js
 var DEFAULT_SHELL_STALL_MINUTES = 15;
 var DEFAULT_SUBAGENT_STALL_MINUTES = 25;
 var MINUTE_MS = 6e4;
@@ -378,7 +378,7 @@ function createRefreshQueue(refresh, isDisposed) {
   return request;
 }
 
-// plugins/cockpit-src/src/state/store.js
+// plugins/build/shared/view.js
 var handlers = /* @__PURE__ */ new WeakMap();
 function bindViewEvent(node, type, listener) {
   let byType = handlers.get(node);
@@ -485,7 +485,7 @@ function createSurfaceRegistry() {
   };
 }
 
-// plugins/cockpit-src/src/model/format.js
+// plugins/build/shared/session.js
 function errorText(cause) {
   if (!cause) return "未知错误";
   if (typeof cause === "string") return cause;
@@ -495,6 +495,64 @@ function errorText(cause) {
   }
   return String(cause);
 }
+function shortWorkdir(cwd) {
+  const raw = typeof cwd === "string" ? cwd.trim() : "";
+  if (!raw) return "";
+  const normalized = raw.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normalized) return raw;
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length <= 2) return normalized;
+  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+}
+function isReasonAnError(reason) {
+  const lower = String(reason || "").toLowerCase();
+  if (!lower) return false;
+  return lower.includes("error") || lower.includes("fail") || lower.includes("timeout") || lower.includes("429") || lower.includes("rate_limit") || lower.includes("crash") || lower.includes("exception");
+}
+function normalizeListResponse(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === "object") {
+    if (Array.isArray(raw.items)) return raw.items;
+    if (Array.isArray(raw.sessions)) return raw.sessions;
+    if (Array.isArray(raw.data)) return raw.data;
+  }
+  return [];
+}
+var ACTIVE_SESSION_STATES = /* @__PURE__ */ new Set([
+  "running",
+  "streaming",
+  "thinking",
+  "working",
+  "busy",
+  "tool_busy",
+  "tool_running",
+  "executing",
+  "compacting",
+  "in_progress"
+]);
+var SESSION_PHASES = /* @__PURE__ */ new Set(["running", "awaiting_approval", "background", "error", "idle"]);
+var ERROR_SESSION_STATES = /* @__PURE__ */ new Set([
+  "error",
+  "failed",
+  "failure",
+  "recovering",
+  "crashed",
+  "disconnected",
+  "rate_limited",
+  "timeout",
+  "timed_out",
+  "stalled"
+]);
+var WAITING_APPROVAL_STATES = /* @__PURE__ */ new Set([
+  "waiting_approval",
+  "awaiting_approval",
+  "approval_pending",
+  "pending_approval",
+  "waiting_interaction",
+  "needs_approval"
+]);
+
+// plugins/cockpit-src/src/model/format.js
 function isCoreDisconnectedError(cause) {
   const code = typeof cause?.code === "string" ? cause.code.toUpperCase() : "";
   const status = typeof cause?.status === "number" ? cause.status : 0;
@@ -519,15 +577,6 @@ function parseTimestampMs(raw) {
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
   return 0;
-}
-function shortWorkdir(cwd) {
-  const raw = typeof cwd === "string" ? cwd.trim() : "";
-  if (!raw) return "";
-  const normalized = raw.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (!normalized) return raw;
-  const parts = normalized.split("/").filter(Boolean);
-  if (parts.length <= 2) return normalized;
-  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 function formatDuration(ms) {
   const safe = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1e3)) : 0;
@@ -564,6 +613,85 @@ function firstNonEmptyString(...values) {
     if (typeof val === "string" && val.trim()) return val.trim();
   }
   return "";
+}
+
+// plugins/build/shared/dom.js
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+function drawIcon(doc, paths, size, stroke = "1.9") {
+  const create = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", tag) : doc.createElement(tag);
+  const svg = create("svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", stroke);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = create("path");
+    path.setAttribute("d", d);
+    if (typeof svg.append === "function") svg.append(path);
+    else svg.appendChild(path);
+  }
+  return svg;
+}
+function styleRegistry(attribute, value, css) {
+  const entries = /* @__PURE__ */ new Map();
+  return {
+    acquire(doc, targetEl = null) {
+      const targetDoc = doc || targetEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
+      const rootNode = typeof targetEl?.getRootNode === "function" ? targetEl.getRootNode() : null;
+      const isShadow = typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot;
+      const container = isShadow ? rootNode : targetDoc?.head;
+      if (!targetDoc || !container) return () => {
+      };
+      let entry = entries.get(container);
+      if (!entry || !entry.style.isConnected) {
+        const existing = container.querySelector?.(`style[${attribute}="${value}"]`);
+        if (existing) existing.remove();
+        const style = targetDoc.createElement("style");
+        style.setAttribute(attribute, value);
+        style.textContent = css;
+        container.append(style);
+        entry = { style, refs: 0 };
+        entries.set(container, entry);
+      }
+      entry.refs += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const cur = entries.get(container);
+        if (!cur || cur !== entry) return;
+        cur.refs = Math.max(0, cur.refs - 1);
+        if (cur.refs === 0) {
+          cur.style.remove();
+          entries.delete(container);
+        }
+      };
+    },
+    disposeAll() {
+      for (const entry of entries.values()) {
+        try {
+          entry.style.remove();
+        } catch {
+        }
+      }
+      entries.clear();
+    }
+  };
 }
 
 // plugins/cockpit-src/src/styles/cockpit.css
@@ -729,17 +857,7 @@ var SHARED_CLASSES = {
   "ekdp-ck-card": "ekdp-p-card",
   "ekdp-ck-badge": "ekdp-kit-badge"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, attrs, children) {
   const node = doc.createElement(tag);
   if (attrs && typeof attrs === "object") {
@@ -748,7 +866,7 @@ function el(doc, tag, attrs, children) {
       if (key2 === "text") {
         node.textContent = String(value);
       } else if (key2 === "class") {
-        node.className = surfaceClasses(value);
+        node.className = surfaceClasses2(value);
       } else if (key2 === "style" && typeof value === "string") {
         node.style.cssText = value;
       } else if (key2 === "disabled") {
@@ -777,21 +895,7 @@ function el(doc, tag, attrs, children) {
   return node;
 }
 function svgIcon(doc, pathD, size = 14) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = doc.createElementNS(ns, "path");
-  path.setAttribute("d", pathD);
-  svg.append(path);
-  return svg;
+  return drawIcon(doc, [pathD], size, "1.8");
 }
 function resolveThemeScheme(theme, doc) {
   const raw = typeof theme === "string" ? theme : theme?.scheme ?? theme?.theme ?? theme?.colorScheme ?? "";
@@ -818,50 +922,7 @@ function applyThemeToElement(element, theme, ctx = null) {
   }
 }
 function createStyleRegistry() {
-  const entries = /* @__PURE__ */ new Map();
-  return {
-    acquire(doc, targetEl = null) {
-      const targetDoc = doc || targetEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
-      const rootNode = typeof targetEl?.getRootNode === "function" ? targetEl.getRootNode() : null;
-      const isShadow = typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot;
-      const container = isShadow ? rootNode : targetDoc?.head;
-      if (!targetDoc || !container) return () => {
-      };
-      let entry = entries.get(container);
-      if (!entry || !entry.style.isConnected) {
-        const existing = container.querySelector?.(`style[${STYLE_ATTR}="${STYLE_VALUE}"]`);
-        if (existing) existing.remove();
-        const style = targetDoc.createElement("style");
-        style.setAttribute(STYLE_ATTR, STYLE_VALUE);
-        style.textContent = cockpit_default;
-        container.append(style);
-        entry = { style, refs: 0 };
-        entries.set(container, entry);
-      }
-      entry.refs += 1;
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        const cur = entries.get(container);
-        if (!cur || cur !== entry) return;
-        cur.refs = Math.max(0, cur.refs - 1);
-        if (cur.refs === 0) {
-          cur.style.remove();
-          entries.delete(container);
-        }
-      };
-    },
-    disposeAll() {
-      for (const entry of entries.values()) {
-        try {
-          entry.style.remove();
-        } catch {
-        }
-      }
-      entries.clear();
-    }
-  };
+  return styleRegistry(STYLE_ATTR, STYLE_VALUE, cockpit_default);
 }
 
 // plugins/cockpit-src/src/model/guard-alerts.js
@@ -1711,7 +1772,7 @@ function createCockpitPanel({
   state,
   isDisposed,
   getTheme,
-  styleRegistry,
+  styleRegistry: styleRegistry2,
   surfaceListeners,
   renderedRoots,
   watchSurface,
@@ -1731,7 +1792,7 @@ function createCockpitPanel({
 }) {
   function renderCockpitSurface(element, { compact, isMainArea }) {
     const doc = element.ownerDocument || document;
-    const removeStyle = styleRegistry.acquire(doc, element);
+    const removeStyle = styleRegistry2.acquire(doc, element);
     const root = doc.createElement("div");
     root.className = `ekdp-ck-root ekdp-p-root${compact ? " is-compact" : ""}`;
     if (element.dataset?.ekdpHud === "true") {
@@ -2136,7 +2197,7 @@ function createCockpitHud({
   state,
   isDisposed,
   getTheme,
-  styleRegistry,
+  styleRegistry: styleRegistry2,
   renderedRoots,
   visibleRoots,
   surfaceListeners,
@@ -2417,7 +2478,7 @@ function createCockpitHud({
   }
   function renderFloatingHud(element) {
     const doc = element.ownerDocument || document;
-    const removeStyle = styleRegistry.acquire(doc, element);
+    const removeStyle = styleRegistry2.acquire(doc, element);
     const root = doc.createElement("aside");
     root.className = "ekdp-ck-float";
     root.setAttribute("role", "region");
@@ -2777,39 +2838,6 @@ function mergeSessionTasks(sessionId, view, snapshot, hint, options) {
 }
 
 // plugins/cockpit-src/src/model/session-classifier.js
-var ACTIVE_SESSION_STATES = /* @__PURE__ */ new Set([
-  "running",
-  "streaming",
-  "thinking",
-  "working",
-  "busy",
-  "tool_busy",
-  "tool_running",
-  "executing",
-  "compacting",
-  "in_progress"
-]);
-var SESSION_PHASES = /* @__PURE__ */ new Set(["running", "awaiting_approval", "background", "error", "idle"]);
-var ERROR_SESSION_STATES = /* @__PURE__ */ new Set([
-  "error",
-  "failed",
-  "failure",
-  "recovering",
-  "crashed",
-  "disconnected",
-  "rate_limited",
-  "timeout",
-  "timed_out",
-  "stalled"
-]);
-var WAITING_APPROVAL_STATES = /* @__PURE__ */ new Set([
-  "waiting_approval",
-  "awaiting_approval",
-  "approval_pending",
-  "pending_approval",
-  "waiting_interaction",
-  "needs_approval"
-]);
 function parsePendingInteraction(...values) {
   for (const raw of values) {
     const text2 = firstNonEmptyString(raw);
@@ -3005,11 +3033,6 @@ function extractPendingApprovals(session, view, activityHint, firstSeenMap, nowM
     }
   }
   return results;
-}
-function isReasonAnError(reason) {
-  const lower = String(reason || "").toLowerCase();
-  if (!lower) return false;
-  return lower.includes("error") || lower.includes("fail") || lower.includes("timeout") || lower.includes("429") || lower.includes("rate_limit") || lower.includes("crash") || lower.includes("exception");
 }
 function detectSessionError(session, view, activityHint, isRunningNow) {
   const viewStatus = firstNonEmptyString(view?.session?.status).toLowerCase();
@@ -3300,15 +3323,6 @@ function classifyCockpitSessions({
 var MAX_CONCURRENT_VIEWS = 4;
 var MAX_INSPECTED_SESSIONS = 18;
 var IDLE_VIEW_CACHE_TTL_MS = 2e4;
-function normalizeListResponse(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === "object") {
-    if (Array.isArray(raw.items)) return raw.items;
-    if (Array.isArray(raw.sessions)) return raw.sessions;
-    if (Array.isArray(raw.data)) return raw.data;
-  }
-  return [];
-}
 function normalizeTaskListResponse(raw) {
   if (Array.isArray(raw)) return raw;
   if (raw && typeof raw === "object") {
@@ -3567,7 +3581,7 @@ async function activate(ctx) {
   const activeTimeouts = /* @__PURE__ */ new Set();
   const renderedRoots = /* @__PURE__ */ new Set();
   const surfaceListeners = /* @__PURE__ */ new Set();
-  const styleRegistry = createStyleRegistry();
+  const styleRegistry2 = createStyleRegistry();
   let pollTimer = null;
   let tickTimer = null;
   let activityDebounceTimer = null;
@@ -4865,7 +4879,7 @@ async function activate(ctx) {
     state,
     isDisposed: () => disposed,
     getTheme: () => currentTheme,
-    styleRegistry,
+    styleRegistry: styleRegistry2,
     renderedRoots,
     visibleRoots,
     surfaceListeners,
@@ -4898,7 +4912,7 @@ async function activate(ctx) {
     state,
     isDisposed: () => disposed,
     getTheme: () => currentTheme,
-    styleRegistry,
+    styleRegistry: styleRegistry2,
     renderedRoots,
     surfaceListeners,
     surfaceRegistry,
@@ -5133,7 +5147,7 @@ async function activate(ctx) {
       } catch {
       }
     }
-    styleRegistry.disposeAll();
+    styleRegistry2.disposeAll();
     frameResize.dispose();
     surfaceRegistry.dispose();
     visibleRoots.clear();

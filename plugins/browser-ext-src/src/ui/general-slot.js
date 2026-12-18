@@ -1,4 +1,4 @@
-import { deriveStatusSummary, ensureStyles, mountExtBridgePanel } from "./panel.js";
+import { handlePrimary, deriveStatusSummary, ensureStyles, hasOwnSystemProxyResidue, mountExtBridgePanel } from "./panel.js";
 
 export function mountGeneralSlotCard(ctx, container, store) {
   ensureStyles(container);
@@ -65,17 +65,7 @@ export function mountGeneralSlotCard(ctx, container, store) {
     primaryBtn.className = `kcp-eb-btn ${summary.primaryStyle === "primary" ? "kcp-eb-btn--primary" : ""}`;
     primaryBtn.disabled = busy || snap.loading;
     primaryBtn.textContent = snap.busy === "takeover" ? "正在处理…" : summary.primaryLabel;
-    primaryBtn.addEventListener("click", () => {
-      if (summary.primaryAction === "takeover-off") {
-        void store.takeover({ enabled: false });
-      } else {
-        void store.takeover({
-          enabled: true,
-          autoSystemProxy: data?.autoSystemProxy !== false,
-          injectModels: data?.injectModels !== false,
-        });
-      }
-    });
+    primaryBtn.addEventListener("click", () => void handlePrimary(store, summary, data));
 
     const configBtn = document.createElement("button");
     configBtn.type = "button";
@@ -86,7 +76,20 @@ export function mountGeneralSlotCard(ctx, container, store) {
       render(store.snapshot);
     });
 
-    actions.append(primaryBtn, configBtn);
+    const sp = data?.runtime?.systemProxy || {};
+    let restoreBtn = null;
+    if (data && (!data.enabled || sp.siblingOwner || sp.conflictPac) && hasOwnSystemProxyResidue(sp)) {
+      restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "kcp-eb-btn";
+      restoreBtn.disabled = busy;
+      restoreBtn.textContent = snap.busy === "sysproxy" ? "正在还原…" : "还原系统分流";
+      restoreBtn.addEventListener("click", () => void store.restoreSysProxy());
+    }
+
+    actions.append(primaryBtn);
+    if (restoreBtn) actions.append(restoreBtn);
+    actions.append(configBtn);
     head.append(titleWrap, actions);
 
     const desc = document.createElement("p");

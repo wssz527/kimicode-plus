@@ -1,3 +1,4 @@
+import { surfaceClasses as mapClasses, drawIcon } from "../../../build/shared/dom.js";
 const ICONS = Object.freeze({
   ledger: [
     "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2",
@@ -58,23 +59,7 @@ const ICONS = Object.freeze({
 });
 
 export function createIcon(name, size = 14) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const paths = ICONS[name] || [];
-  for (const d of paths) {
-    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
+  return drawIcon(document, ICONS[name] || [], size);
 }
 
 const SHARED_CLASSES = {
@@ -90,17 +75,7 @@ const SHARED_CLASSES = {
   "ekl-empty": "ekdp-p-empty",
 };
 
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
-    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+const surfaceClasses = value => mapClasses(SHARED_CLASSES, value);
 
 export function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -108,4 +83,3 @@ export function el(tag, className, text) {
   if (text !== undefined && text !== null) node.textContent = String(text);
   return node;
 }
-

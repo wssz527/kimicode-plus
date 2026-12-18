@@ -270,41 +270,54 @@ func classifyProvider(providerKey string, providerCfg map[string]any) string {
 	return ProviderTypeOther
 }
 
+func configuredDefaultModel(cfg map[string]any) string {
+	if cfg == nil {
+		return ""
+	}
+	for _, key := range []string{"default_model", "defaultModel"} {
+		if value, ok := cfg[key].(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func configuredModelEntry(cfg map[string]any, modelID string) (map[string]any, string) {
+	if cfg == nil || modelID == "" {
+		return nil, ""
+	}
+	models, ok := cfg["models"].(map[string]any)
+	if !ok {
+		return nil, ""
+	}
+	if entry, ok := models[modelID].(map[string]any); ok {
+		return entry, modelID
+	}
+	for key, raw := range models {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		entryModel, _ := entry["model"].(string)
+		if key == modelID || strings.EqualFold(entryModel, modelID) || strings.HasSuffix(key, "/"+modelID) {
+			return entry, key
+		}
+	}
+	return nil, ""
+}
+
 func resolveCachePolicyFromConfig(modelID string, cfg map[string]any) ResolvedCachePolicy {
 	modelID = strings.TrimSpace(modelID)
-	if modelID == "" && cfg != nil {
-		for _, key := range []string{"default_model", "defaultModel"} {
-			if value, ok := cfg[key].(string); ok && strings.TrimSpace(value) != "" {
-				modelID = strings.TrimSpace(value)
-				break
-			}
-		}
+	if modelID == "" {
+		modelID = configuredDefaultModel(cfg)
 	}
 
 	providerKey, _ := splitModelKey(modelID)
-	if cfg != nil {
-		if models, ok := cfg["models"].(map[string]any); ok && modelID != "" {
-			if entry, ok := models[modelID].(map[string]any); ok {
-				if p, _ := entry["provider"].(string); strings.TrimSpace(p) != "" {
-					providerKey = strings.TrimSpace(p)
-				}
-			} else {
-				for key, raw := range models {
-					entry, ok := raw.(map[string]any)
-					if !ok {
-						continue
-					}
-					entryModel, _ := entry["model"].(string)
-					if key == modelID || strings.EqualFold(entryModel, modelID) || strings.HasSuffix(key, "/"+modelID) {
-						if p, _ := entry["provider"].(string); strings.TrimSpace(p) != "" {
-							providerKey = strings.TrimSpace(p)
-						} else if p, _ := splitModelKey(key); p != "" {
-							providerKey = p
-						}
-						break
-					}
-				}
-			}
+	if entry, key := configuredModelEntry(cfg, modelID); entry != nil {
+		if p, _ := entry["provider"].(string); strings.TrimSpace(p) != "" {
+			providerKey = strings.TrimSpace(p)
+		} else if p, _ := splitModelKey(key); p != "" {
+			providerKey = p
 		}
 	}
 
@@ -723,22 +736,9 @@ func evaluateSubscriptionQuotaAdmission(summary AccountQuotaSummary, allowWallet
 				return 0, false, "", fmt.Sprintf("额度窗口 %s 重置时间已到期，需实时刷新确认", win.Key)
 			}
 		}
-		var rem float64
-		switch {
-		case win.RemainingPercent != nil:
-			rem = *win.RemainingPercent
-		case win.UsedPercent != nil:
-			rem = 100.0 - *win.UsedPercent
-		case win.UsedRatio != nil:
-			rem = (1.0 - *win.UsedRatio) * 100.0
-		default:
+		rem, valid := windowRemainingPercent(win)
+		if !valid {
 			return 0, false, "", fmt.Sprintf("额度窗口 %s 缺少可用余量", win.Key)
-		}
-		if rem < 0 {
-			rem = 0
-		}
-		if rem > 100 {
-			rem = 100
 		}
 		knownCount++
 		if rem < minRemaining || worstLabel == "" {
@@ -795,6 +795,10 @@ func (s *NativeService) loadSessionKeepAlive(ctx context.Context, id string) (se
 	if errors.Is(err, sql.ErrNoRows) {
 		return record, nil
 	}
+	return normalizeKeepAliveRecord(record), err
+}
+
+func normalizeKeepAliveRecord(record sessionKeepAliveRecord) sessionKeepAliveRecord {
 	if record.TargetCount < idleKeepAliveMinCount || record.TargetCount > idleKeepAliveMaxCount {
 		record.TargetCount = 2
 	}
@@ -808,7 +812,7 @@ func (s *NativeService) loadSessionKeepAlive(ctx context.Context, id string) (se
 	default:
 		record.Mode = IdleModeDefault
 	}
-	return record, err
+	return record
 }
 
 func (s *NativeService) saveSessionKeepAlive(ctx context.Context, record sessionKeepAliveRecord, now time.Time) error {
@@ -1041,20 +1045,7 @@ func (s *NativeService) loadAllSessionKeepAlives(ctx context.Context) (map[strin
 		if err := rows.Scan(&record.SessionID, &record.Mode, &record.TargetCount, &record.UntilAt, &record.UsedCount, &record.AnchorAt, &record.AnchorSource, &record.LastRequestAt, &record.LastKeepAliveAt, &record.LastKeepAliveTurnID, &record.LastPrompt, &record.LastResult, &record.LastNote, &record.StoppedReason, &record.StoppedDetail, &record.RetryAt, &record.SpentTokens, &record.Misses, &record.LeaseID, &record.BindingJSON); err != nil {
 			continue
 		}
-		if record.TargetCount < idleKeepAliveMinCount || record.TargetCount > idleKeepAliveMaxCount {
-			record.TargetCount = 2
-		}
-		switch record.Mode {
-		case "until":
-			record.Mode = IdleModeOff
-			record.LeaseID = ""
-			record.StoppedReason = "legacy_until_removed"
-			record.StoppedDetail = "旧版截止时刻保活已停用，请重新选择保活次数"
-		case IdleModeDefault, IdleModeOff, IdleModeCount:
-		default:
-			record.Mode = IdleModeDefault
-		}
-		out[record.SessionID] = record
+		out[record.SessionID] = normalizeKeepAliveRecord(record)
 	}
 	return out, rows.Err()
 }
@@ -1419,34 +1410,12 @@ func resolveEffectiveModelContextLimit(session NativeSession, cfg map[string]any
 	if candidateModel == "" {
 		candidateModel = strings.TrimSpace(session.Model)
 	}
-	if candidateModel == "" && cfg != nil {
-		for _, key := range []string{"default_model", "defaultModel"} {
-			if value, ok := cfg[key].(string); ok && strings.TrimSpace(value) != "" {
-				candidateModel = strings.TrimSpace(value)
-				break
-			}
-		}
+	if candidateModel == "" {
+		candidateModel = configuredDefaultModel(cfg)
 	}
-	if cfg != nil && candidateModel != "" {
-		if models, ok := cfg["models"].(map[string]any); ok {
-			if entry, ok := models[candidateModel].(map[string]any); ok {
-				if limit := intField(entry, "max_context_size", "maxContextSize"); limit > 0 {
-					return limit
-				}
-			} else {
-				for key, raw := range models {
-					entry, ok := raw.(map[string]any)
-					if !ok {
-						continue
-					}
-					entryModel, _ := entry["model"].(string)
-					if key == candidateModel || strings.EqualFold(entryModel, candidateModel) || strings.HasSuffix(key, "/"+candidateModel) {
-						if limit := intField(entry, "max_context_size", "maxContextSize"); limit > 0 {
-							return limit
-						}
-					}
-				}
-			}
+	if entry, _ := configuredModelEntry(cfg, candidateModel); entry != nil {
+		if limit := intField(entry, "max_context_size", "maxContextSize"); limit > 0 {
+			return limit
 		}
 	}
 	if leaseBinding.MaxContextTokens > 0 {
@@ -1982,10 +1951,6 @@ func (s *NativeService) authorizeSingleAutoKeepAliveLease(
 	return leased, true
 }
 
-func (s *NativeService) authorizeBoundedAutoKeepAliveLeases(ctx context.Context, settings AutomationSettings, now time.Time) {
-	s.authorizeBoundedAutoKeepAliveLeasesWithPrefetch(ctx, settings, now, nil)
-}
-
 func (s *NativeService) authorizeBoundedAutoKeepAliveLeasesWithPrefetch(ctx context.Context, settings AutomationSettings, now time.Time, prefetch *automationTickPrefetch) {
 	if prefetch != nil {
 		prefetch.autoAuthorized = true
@@ -2310,7 +2275,7 @@ func (s *NativeService) runIdleKeepAliveOnceWithPrefetch(ctx context.Context, se
 	job := idleKeepAliveJob{
 		intentID: intent.ID, leaseID: record.LeaseID, sessionID: id,
 		preLastTurnID: lastTurn.TurnID,
-		message: message, cwd: fresh.session.CWD, priorStep: step,
+		message:       message, cwd: fresh.session.CWD, priorStep: step,
 		before: before, estimate: estimate, sentAt: now, binding: liveBinding,
 	}
 	s.wg.Add(1)

@@ -1752,3 +1752,82 @@ test("fetch(Request) snapshots opening limits, surfaces conflicting saves, and r
     fixture.enhance.remove();
   }
 });
+
+test("merges pending model capabilities into POST /api/v1/providers and PUT /api/v1/providers/{id} without adding window listeners or DOM writes", async () => {
+  const pendingKey = Symbol.for("ekd.providerPendingModels");
+  const fixture = loadFixture();
+  const { context, doc, fetchCalls, saveCalls, countWindowListeners, enhance } = fixture;
+  try {
+    assert.equal(countWindowListeners(), 2, "pending model channel must not add extra window listeners");
+
+    // 1. POST without pending drafts passes straight through untouched.
+    const plainPostBody = JSON.stringify({
+      id: "fresh-p",
+      type: "openai",
+      models: [{ model: "plain-m", max_context_size: 32768 }],
+    });
+    await context.fetch("http://127.0.0.1:54321/api/v1/providers", { method: "POST", body: plainPostBody });
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0]!.init?.body, plainPostBody);
+
+    // 2. POST with pending drafts under __new__ merges capabilities/efforts/max_output_size and clears on 200 OK.
+    const store = new Map<string, Map<string, Record<string, unknown>>>();
+    store.set("__new__", new Map([
+      ["claude-sonnet-4-5", {
+        capabilities: ["image_in", "tool_use"],
+        thinking: "toggle",
+        adaptive_thinking: true,
+        support_efforts: ["low", "medium", "high"],
+        max_output_size: 64000,
+      }],
+    ]));
+    (context as Record<PropertyKey, unknown>)[pendingKey] = store;
+
+    const postRes = await context.fetch("http://127.0.0.1:54321/api/v1/providers", {
+      method: "POST",
+      body: JSON.stringify({
+        id: "new-prov",
+        type: "openai",
+        models: [{ model: "claude-sonnet-4-5", max_context_size: 200000, display_name: "Claude Sonnet 4.5" }],
+      }),
+    });
+    assert.equal(postRes.ok, true);
+    assert.equal(fetchCalls.length, 2);
+    const sentPost = JSON.parse(String(fetchCalls[1]!.init?.body));
+    assert.deepEqual(sentPost.models[0].capabilities, ["image_in", "tool_use", "thinking"]);
+    assert.deepEqual(sentPost.models[0].support_efforts, ["low", "medium", "high"]);
+    assert.equal(sentPost.models[0].adaptive_thinking, true);
+    assert.equal(sentPost.models[0].max_output_size, 64000);
+    assert.equal(store.size, 0, "consumed pending entries must be cleared on POST 200 OK");
+
+    // 3. PUT with pending draft on a newly added row merges into payload and omits stale opening.
+    store.set("team", new Map([
+      ["brand-new", {
+        capabilities: ["tool_use"],
+        thinking: "always",
+        max_output_size: 32768,
+      }],
+    ]));
+    const putRes = await context.fetch("http://127.0.0.1:54321/api/v1/providers/team", {
+      method: "PUT",
+      body: JSON.stringify({
+        type: "openai",
+        models: [
+          { model: "beta", max_context_size: 65536 },
+          { model: "brand-new", max_context_size: 131072 },
+        ],
+      }),
+    });
+    assert.equal(putRes.ok, true);
+    assert.equal(saveCalls.length, 1);
+    const mergedNew = saveCalls[0]!.mergedPayload!.models.find(m => m.model === "brand-new")!;
+    assert.deepEqual(mergedNew.capabilities, ["tool_use", "thinking", "always_thinking"]);
+    assert.equal(mergedNew.max_output_size, 32768);
+    assert.equal(store.size, 0, "consumed pending entries must be cleared on PUT 200 OK");
+    assert.equal(doc.getCreateCalls(), 0);
+    assert.equal(doc.getAttributeWrites(), 0);
+  } finally {
+    delete (context as Record<PropertyKey, unknown>)[pendingKey];
+    enhance.remove();
+  }
+});

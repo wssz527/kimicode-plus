@@ -535,6 +535,27 @@ func hostVersionListSupports(patterns []string, host string) bool {
 	return Manifest{HostVersions: patterns}.HostVersionSupported(host)
 }
 
+func (m *Manager) verifyUnpackedManifestCompatibility(manifest Manifest, host string) error {
+	if !hostCompatible(manifest, host) {
+		return apiError(http.StatusBadGateway, "PLUGIN_PACKAGE_MISMATCH",
+			fmt.Sprintf("插件包未声明支持当前 KimiCode+ 宿主版本（%s），已拒绝安装", strings.TrimSpace(host)))
+	}
+	minCore := strings.TrimSpace(manifest.MinCoreVersion)
+	if minCore == "" || m.updater == nil {
+		return nil
+	}
+	core := strings.TrimSpace(m.updater.coreVersion)
+	if core == "" {
+		return nil
+	}
+	cmp, ok := compareCoreSemver(core, minCore)
+	if !ok || cmp < 0 {
+		return apiError(http.StatusBadGateway, "PLUGIN_PACKAGE_MISMATCH",
+			fmt.Sprintf("插件包要求 KimiCode+ v%s 或更高版本，已拒绝安装", strings.TrimPrefix(minCore, "v")))
+	}
+	return nil
+}
+
 func diffCapabilities(currentGranted, nextDeclared []string) (added []string, addedPrivileged []string) {
 	have := make(map[string]bool, len(currentGranted))
 	for _, capName := range currentGranted {
@@ -841,17 +862,22 @@ func (m *Manager) ApplyUpdate(ctx context.Context, id string, req UpdateRequest)
 	if req.ExpectedVersion != "" && strings.TrimSpace(req.ExpectedVersion) != remote.Version {
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UPDATE_VERSION_CHANGED", "可用插件版本已变化，请重新检查更新")
 	}
-	if !ok {
-		// First online install of a catalog plugin that is not installed (this
-		// includes uninstalled tombstones, which stay refused below).
-		return m.installOfficialFromCatalog(ctx, id, remote, host, signedRaw, req)
-	}
-	eval := m.evaluateUpdate(snapshot, remote, host, m.safe())
-	if !eval.UpdateAvailable {
-		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UP_TO_DATE", "插件已是最新版本")
-	}
-	if !eval.CanApply {
-		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UPDATE_BLOCKED", eval.CannotApplyReason)
+	var eval UpdateItem
+	var previous []string
+	if ok {
+		eval = m.evaluateUpdate(snapshot, remote, host, m.safe())
+		if !eval.UpdateAvailable {
+			return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UP_TO_DATE", "插件已是最新版本")
+		}
+		if !eval.CanApply {
+			return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UPDATE_BLOCKED", eval.CannotApplyReason)
+		}
+		previous = snapshot.grants.Names()
+	} else {
+		eval = m.evaluateFirstInstall(remote, host, m.safe())
+		if !eval.InstallAvailable {
+			return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UPDATE_BLOCKED", eval.CannotApplyReason)
+		}
 	}
 	if err := checkUpdateConsent(eval.AddedCapabilities, eval.AddedPrivileged, req); err != nil {
 		return Plugin{}, err
@@ -896,9 +922,12 @@ func (m *Manager) ApplyUpdate(ctx context.Context, id string, req UpdateRequest)
 	if err != nil || digest != remote.ContentDigest {
 		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_DIGEST_MISMATCH", "插件更新包内容摘要与官方签名不一致，已拒绝安装")
 	}
+	if err := m.verifyUnpackedManifestCompatibility(manifest, host); err != nil {
+		return Plugin{}, err
+	}
 
 	// Re-verify capability diff against the actual unpacked manifest.
-	actualAdded, actualAddedPriv := diffCapabilities(snapshot.grants.Names(), manifest.Capabilities)
+	actualAdded, actualAddedPriv := diffCapabilities(previous, manifest.Capabilities)
 	if err := checkUpdateConsent(actualAdded, actualAddedPriv, req); err != nil {
 		return Plugin{}, err
 	}
@@ -909,11 +938,14 @@ func (m *Manager) ApplyUpdate(ctx context.Context, id string, req UpdateRequest)
 		data:     manifestBytes,
 		digest:   digest,
 	}
-	updated, err := m.commitOfficialUpdate(ctx, pkg, signedRaw, req.ConfirmCapabilities)
-	if err != nil {
-		return Plugin{}, err
+	if ok {
+		return m.commitOfficialUpdate(ctx, pkg, signedRaw, req.ConfirmCapabilities)
 	}
-	return updated, nil
+	grants, err := ParseCapabilities(manifest.Capabilities)
+	if err != nil {
+		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_MANIFEST_INVALID", "插件安装包能力声明无效："+redact.Text(err.Error()))
+	}
+	return m.commitOfficialInstall(ctx, pkg, grants, signedRaw)
 }
 
 func checkUpdateConsent(added, addedPriv []string, req UpdateRequest) error {
@@ -924,89 +956,6 @@ func checkUpdateConsent(added, addedPriv []string, req UpdateRequest) error {
 		return apiError(http.StatusConflict, "PLUGIN_PRIVILEGED_CONFIRM_REQUIRED", "新版本申请了高权限能力，需要明确确认风险后再更新")
 	}
 	return nil
-}
-
-// installOfficialFromCatalog performs the first online install of an official
-// plugin from the verified signed catalog. It reuses the same download,
-// verification and consent path as an update, then commits the result as a
-// bundled-source install without a previous version to back up.
-func (m *Manager) installOfficialFromCatalog(ctx context.Context, id string, remote OfficialPluginEntry, host string, signedRaw []byte, req UpdateRequest) (Plugin, error) {
-	m.mu.Lock()
-	existing, installed := m.entries[id]
-	var snapshot entry
-	if installed {
-		snapshot = *existing
-	}
-	m.mu.Unlock()
-	if installed && snapshot.uninstallFailed {
-		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UNINSTALL_FAILED", "插件正在等待重试卸载，无法在线安装")
-	}
-	eval := m.evaluateFirstInstall(remote, host, m.safe())
-	if !eval.InstallAvailable {
-		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UPDATE_BLOCKED", eval.CannotApplyReason)
-	}
-	if err := checkUpdateConsent(eval.AddedCapabilities, eval.AddedPrivileged, req); err != nil {
-		return Plugin{}, err
-	}
-
-	if err := os.MkdirAll(m.pluginsDir(), 0o700); err != nil {
-		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_UNAVAILABLE", "无法创建插件目录")
-	}
-	stageDir, err := os.MkdirTemp(m.pluginsDir(), ".install-stage-*")
-	if err != nil {
-		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法创建插件安装临时目录")
-	}
-	defer os.RemoveAll(stageDir)
-
-	zipPath := filepath.Join(stageDir, "package.zip")
-	if err := m.downloadPluginArchiveWithFallback(ctx, remote, zipPath); err != nil {
-		return Plugin{}, err
-	}
-	pluginStage := filepath.Join(stageDir, "plugin")
-	if err := os.MkdirAll(pluginStage, 0o700); err != nil {
-		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法准备插件解压目录")
-	}
-	if err := extractZip(zipPath, pluginStage); err != nil {
-		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_PACKAGE_INVALID", "插件安装包解压校验失败："+redact.Text(err.Error()))
-	}
-	manifestBytes, err := os.ReadFile(filepath.Join(pluginStage, "plugin.json"))
-	if err != nil {
-		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_MANIFEST_INVALID", "插件安装包缺少 plugin.json")
-	}
-	manifest, err := ParseManifest(manifestBytes)
-	if err != nil {
-		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_MANIFEST_INVALID", "插件安装包清单无效："+redact.Text(err.Error()))
-	}
-	if manifest.ID != id || manifest.Version != remote.Version || manifest.APIVersion != remote.APIVersion {
-		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_PACKAGE_MISMATCH", "插件安装包元数据与签名清单不一致")
-	}
-	if err := manifest.ValidateFiles(pluginStage); err != nil {
-		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_FILES_INVALID", "插件安装包文件校验失败："+redact.Text(err.Error()))
-	}
-	digest, err := DirDigest(pluginStage)
-	if err != nil || digest != remote.ContentDigest {
-		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_DIGEST_MISMATCH", "插件安装包内容摘要与官方签名不一致，已拒绝安装")
-	}
-	// The unpacked manifest is the authority on what would actually be granted.
-	if _, err := ParseCapabilities(manifest.Capabilities); err != nil {
-		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_MANIFEST_INVALID", "插件安装包能力声明无效："+redact.Text(err.Error()))
-	}
-	added, addedPriv := diffCapabilities(nil, manifest.Capabilities)
-	if err := checkUpdateConsent(added, addedPriv, req); err != nil {
-		return Plugin{}, err
-	}
-	grants, err := ParseCapabilities(manifest.Capabilities)
-	if err != nil {
-		return Plugin{}, apiError(http.StatusBadGateway, "PLUGIN_MANIFEST_INVALID", redact.Text(err.Error()))
-	}
-
-	pkg := stagedPackage{
-		dir:      stageDir,
-		manifest: manifest,
-		data:     manifestBytes,
-		digest:   digest,
-	}
-	return m.commitOfficialInstall(ctx, pkg, grants, signedRaw)
 }
 
 // commitOfficialInstall moves a verified staged package into place as a fresh
@@ -1033,10 +982,9 @@ func (m *Manager) commitOfficialInstall(ctx context.Context, pkg stagedPackage, 
 			m.mu.Unlock()
 			return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UNINSTALL_FAILED", "插件正在等待重试卸载，无法在线安装")
 		}
-		if item.state == StateEnabled {
-			m.mu.Unlock()
-			return Plugin{}, apiError(http.StatusConflict, "PLUGIN_INSTALL_FAILED", "插件正在运行，无法替换文件")
-		}
+		// An install that raced our download owns this ID, even if disabled.
+		m.mu.Unlock()
+		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_INSTALL_FAILED", "插件安装状态已变化，请刷新后重试")
 	}
 	m.mu.Unlock()
 
@@ -1052,6 +1000,10 @@ func (m *Manager) commitOfficialInstall(ctx context.Context, pkg stagedPackage, 
 		}
 	} else if !os.IsNotExist(err) {
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法检查现有插件目录")
+	}
+	if err := os.RemoveAll(uninstallPendingDir(target)); err != nil {
+		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED",
+			"无法清理残留的插件卸载目录，请重试在线安装："+redact.Text(err.Error()))
 	}
 
 	installTx := updateTransaction{
@@ -1124,7 +1076,6 @@ func (m *Manager) commitOfficialInstall(ctx context.Context, pkg stagedPackage, 
 	snapshot := *nextItem
 	host := m.host
 	m.mu.Unlock()
-	_ = os.RemoveAll(uninstallPendingDir(target))
 	_ = recordActivity(ctx, m.db, id, ActivityInstall, "已从官方目录安装 "+manifest.Name+" "+manifest.Version, now)
 	m.notifyChange()
 	return m.present(snapshot, host), nil
@@ -1490,7 +1441,7 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 				m.releaseViews(id)
 				m.releaseCommands(id)
 				_ = m.releaseSessionWatches(rbCtx, id)
-				_ = m.stopWork(rbCtx, id)
+				_ = m.stopWorkWithReason(rbCtx, id, StopReasonUpdate)
 				m.purgeStagedAndRecord(rbCtx, id, ActivityError, "插件已停止，但暂存附件未能清理：", now2)
 				rbCancel()
 				m.notifyChange()
@@ -1674,7 +1625,7 @@ func (m *Manager) tryRollbackPendingOfficialUpdateLocked(ctx context.Context, id
 		m.releaseViews(id)
 		m.releaseCommands(id)
 		_ = m.releaseSessionWatches(rbCtx, id)
-		_ = m.stopWork(rbCtx, id)
+		_ = m.stopWorkWithReason(rbCtx, id, StopReasonUpdate)
 		m.purgeStagedAndRecord(rbCtx, id, ActivityError, "插件已停止，但暂存附件未能清理：", now)
 		// Crucially preserve desired=keepDesired (not false) while recording StateFaulted,
 		// so startup recovery never deletes `.previous` and instead rolls back to it.
@@ -2124,7 +2075,37 @@ func (m *Manager) rollbackOfficialUpdate(ctx context.Context, id, target, backup
 		NewDigest:        newDigest,
 		UpdatedAt:        storage.SortableTime(m.now()),
 	}
-	_ = writeUpdateTx(target, rbTx)
+	if writeErr := writeUpdateTx(target, rbTx); writeErr != nil {
+		now := m.now()
+		msg := "无法持久化插件回滚意图，已停止故障版本并保留旧版本备份以便重启恢复：" + redact.Text(writeErr.Error())
+		m.mu.Lock()
+		snapshot := prevEntry
+		if cur := m.entries[id]; cur != nil {
+			pending := rbTx
+			cur.pendingUpdate = &pending
+			cur.state = StateFaulted
+			cur.enabled = prevEntry.enabled
+			cur.errText = msg
+			cur.updated = now
+			snapshot = *cur
+		}
+		delete(m.tokens, id)
+		host := m.host
+		m.mu.Unlock()
+
+		stCtx, stCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		_ = setState(stCtx, m.db, id, StateFaulted, prevEntry.enabled, msg, now)
+		_ = recordActivity(stCtx, m.db, id, ActivityError, msg, now)
+		stCancel()
+		m.releaseViews(id)
+		m.releaseCommands(id)
+		_ = m.releaseSessionWatches(rbCtx, id)
+		_ = m.releaseLeases(rbCtx, id)
+		_ = m.stopWorkWithReason(rbCtx, id, StopReasonUpdate)
+		m.purgeStagedAndRecord(rbCtx, id, ActivityError, "插件已停止，但暂存附件未能清理：", now)
+		m.notifyChange()
+		return m.present(snapshot, host), false, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_ROLLBACK_FAILED", msg)
+	}
 
 	backupValid := false
 	backupErrReason := ""

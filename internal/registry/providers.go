@@ -17,9 +17,16 @@ import (
 )
 
 type Service struct {
-	catalogMu sync.Mutex
-	db        *sql.DB
-	now       func() time.Time
+	catalogMu          sync.Mutex
+	db                 *sql.DB
+	now                func() time.Time
+	smartMu            sync.RWMutex
+	smartIdx           *smartCatalogIndex
+	refreshMu          sync.Mutex
+	refreshing         bool
+	lastRefreshAttempt time.Time
+	lastRefreshError   string
+	refreshAllHook     func(context.Context) (SmartCatalogStatus, error)
 }
 
 func New(db *sql.DB) (*Service, error) {
@@ -417,33 +424,7 @@ func (s *Service) ChangeProviders(ctx context.Context, changeID int64) ([]Provid
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []ProviderSnapshot{}
-	for rows.Next() {
-		var id string
-		var beforeJSON, afterJSON sql.NullString
-		if err := rows.Scan(&id, &beforeJSON, &afterJSON); err != nil {
-			return nil, err
-		}
-		snapshot := ProviderSnapshot{ProviderID: id}
-		if beforeJSON.Valid {
-			if err := json.Unmarshal([]byte(beforeJSON.String), &snapshot.Before); err != nil {
-				return nil, err
-			}
-		}
-		if afterJSON.Valid {
-			if err := json.Unmarshal([]byte(afterJSON.String), &snapshot.After); err != nil {
-				return nil, err
-			}
-		}
-		before := Provider{}
-		if snapshot.Before != nil {
-			before = *snapshot.Before
-		}
-		snapshot.Fields = providerFieldDiffs(before, snapshot.After)
-		out = append(out, snapshot)
-	}
-	return out, rows.Err()
+	return scanProviderSnapshots(rows, true)
 }
 
 func (s *Service) providerRollbackConflict(q queryer, snapshot ProviderSnapshot) (bool, error) {
@@ -469,6 +450,10 @@ func (s *Service) loadProviderSnapshots(tx *sql.Tx, changeID int64) ([]ProviderS
 	if err != nil {
 		return nil, err
 	}
+	return scanProviderSnapshots(rows, false)
+}
+
+func scanProviderSnapshots(rows *sql.Rows, withFields bool) ([]ProviderSnapshot, error) {
 	defer rows.Close()
 	out := []ProviderSnapshot{}
 	for rows.Next() {
@@ -487,6 +472,13 @@ func (s *Service) loadProviderSnapshots(tx *sql.Tx, changeID int64) ([]ProviderS
 			if err := json.Unmarshal([]byte(afterJSON.String), &snapshot.After); err != nil {
 				return nil, err
 			}
+		}
+		if withFields {
+			before := Provider{}
+			if snapshot.Before != nil {
+				before = *snapshot.Before
+			}
+			snapshot.Fields = providerFieldDiffs(before, snapshot.After)
 		}
 		out = append(out, snapshot)
 	}

@@ -3,6 +3,13 @@ import { cleanModelDisplayName } from "../services/extbridge.js";
 
 const STYLE_ID = "kcp-browser-ext-styles";
 
+export function hasOwnSystemProxyResidue(sp) {
+  if (sp?.ownService) return true;
+  if (!sp || sp.siblingOwner || sp.conflictPac) return false;
+  const configuredUrl = String(sp.configuredUrl || "");
+  return Boolean(sp.active || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/kcp-extbridge\.pac$/i.test(configuredUrl));
+}
+
 export function ensureStyles(el) {
   const root = el?.getRootNode?.();
   const target = root && typeof root.querySelector === "function" && root !== document
@@ -13,6 +20,16 @@ export function ensureStyles(el) {
   style.id = STYLE_ID;
   style.textContent = cssText;
   target.appendChild(style);
+}
+
+export function handlePrimary(store, summary, data) {
+  const handover = Boolean(data?.runtime?.systemProxy?.siblingOwner);
+  return store.takeover(summary.primaryAction === "takeover-off" ? { enabled: false } : {
+    enabled: true,
+    allowHandover: handover,
+    autoSystemProxy: handover || data?.autoSystemProxy !== false,
+    injectModels: data?.injectModels !== false,
+  });
 }
 
 export function deriveStatusSummary(data) {
@@ -37,15 +54,25 @@ export function deriveStatusSummary(data) {
 
   if (sib) {
     return {
-      badge: `当前由 ${sibName} 代理`,
+      badge: sp.ownService ? "多个网络接口分别接入" : `当前由 ${sibName} 代理`,
       tone: "warn",
       primaryLabel: "切回 KimiCode+ 代理",
       primaryStyle: "primary",
       primaryAction: "takeover-on",
-      detail: `当前浏览器扩展分流正由 ${sibName} 负责，两款软件零冲突共存；点击「切回 KimiCode+ 代理」即可和平切换并保留你原有的系统代理设置。`,
+      detail: sp.ownService ? "还原仅清理 KimiCode+ 负责的接口。切回会接替另一款应用的分流。" : `当前浏览器扩展分流正由 ${sibName} 负责，点击「切回 KimiCode+ 代理」会启用自动分流并接替它，原有代理设置将保留。`,
     };
   }
   if (!enabled) {
+    if (hasOwnSystemProxyResidue(sp)) {
+      return {
+        badge: "未开启 · 系统分流待还原",
+        tone: "warn",
+        primaryLabel: "一键开启接入",
+        primaryStyle: "primary",
+        primaryAction: "takeover-on",
+        detail: "浏览器扩展桥接已关闭，但 KimiCode+ 的系统分流配置仍在系统中。点击「还原系统分流」即可恢复原有代理设置。",
+      };
+    }
     const chainHint = sp.chainedProxy
       ? `（已检测到现有代理 ${sp.chainedProxy}，开启后会自动串联，不冲突）`
       : "（兼容无代理与 TUN 模式，关闭即自动还原）";
@@ -166,18 +193,6 @@ export function mountExtBridgePanel(ctx, container, store) {
     }
   };
 
-  const handlePrimary = (summary, data) => {
-    if (summary.primaryAction === "takeover-off") {
-      void store.takeover({ enabled: false });
-      return;
-    }
-    void store.takeover({
-      enabled: true,
-      autoSystemProxy: data?.autoSystemProxy !== false,
-      injectModels: data?.injectModels !== false,
-    });
-  };
-
   const render = snap => {
     const data = snap.data;
     const busy = Boolean(snap.busy);
@@ -202,12 +217,13 @@ export function mountExtBridgePanel(ctx, container, store) {
       className: `kcp-eb-btn ${summary.primaryStyle === "primary" ? "kcp-eb-btn--primary" : ""}`,
       disabled: busy || snap.loading,
       text: snap.busy === "takeover" ? "正在处理…" : summary.primaryLabel,
-      onClick: () => handlePrimary(summary, data),
+      onClick: () => handlePrimary(store, summary, data),
     });
 
     const showRecoverSysProxy = Boolean(
       data?.enabled && rt.running && cert.trusted && !sp.active && !sp.conflictPac && !sib && sp.supported !== false,
     );
+    const showRestoreSysProxy = Boolean((!data?.enabled || sib || sp.conflictPac) && hasOwnSystemProxyResidue(sp));
     const recoverBtn = showRecoverSysProxy
       ? el("button", {
           type: "button",
@@ -215,6 +231,15 @@ export function mountExtBridgePanel(ctx, container, store) {
           disabled: busy,
           text: snap.busy === "sysproxy" ? "正在恢复…" : "恢复系统分流",
           onClick: () => void store.applySysProxy(),
+        })
+      : null;
+    const restoreSysProxyBtn = showRestoreSysProxy
+      ? el("button", {
+          type: "button",
+          className: "kcp-eb-btn",
+          disabled: busy,
+          text: snap.busy === "sysproxy" ? "正在还原…" : "还原系统分流",
+          onClick: () => void store.restoreSysProxy(),
         })
       : null;
 
@@ -238,7 +263,7 @@ export function mountExtBridgePanel(ctx, container, store) {
           el("h4", { className: "kcp-eb-title", text: "浏览器扩展桥接（Chrome / Edge）" }),
           el("span", { className: "kcp-eb-badge", dataset: { tone: summary.tone }, text: summary.badge }),
         ),
-        el("div", { className: "kcp-eb-actions" }, primaryBtn, recoverBtn, refreshBtn),
+        el("div", { className: "kcp-eb-actions" }, primaryBtn, recoverBtn, restoreSysProxyBtn, refreshBtn),
       ),
       el("p", { className: "kcp-eb-muted", text: summary.detail }),
       snap.banner
@@ -421,9 +446,7 @@ export function mountExtBridgePanel(ctx, container, store) {
         onChange: e => void store.save({ autoSystemProxy: Boolean(e.target.checked) }),
       });
 
-      const confUrl = String(sp.configuredUrl || "");
-      const isOwnUrl = confUrl.includes("/kcp-extbridge.pac");
-      const canRestore = Boolean(!sib && (sp.active || isOwnUrl));
+      const canRestore = hasOwnSystemProxyResidue(sp);
       const restoreBtn = canRestore
         ? el("button", {
             type: "button",

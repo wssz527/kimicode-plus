@@ -447,18 +447,41 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 							errs = append(errs, stopErr)
 						}
 					}
-					if id == "kimicode-plus.browser-ext" && app.native != nil {
-						if cfg.Safe() {
-							app.native.ExtBridgePauseForSafeMode(ctx)
-						} else {
-							app.native.ExtBridgeStopForPlugin(ctx, false)
-						}
-					}
 					return errors.Join(errs...)
 				})
+				app.pluginManager.UseOnPluginStop(func(ctx context.Context, id string, reason plugins.StopReason) error {
+					if app.native == nil ||
+						!app.pluginManager.PluginGrantedCapability(id, plugins.CapExtBridgeManage) ||
+						app.pluginManager.HasEnabledCapability(plugins.CapExtBridgeManage) {
+						return nil
+					}
+					switch reason {
+					case plugins.StopReasonUninstall:
+						// The uninstall callback owns cleanup and can return a retryable error.
+						return nil
+					case plugins.StopReasonFailure:
+						return app.native.ExtBridgeFault(ctx)
+					case plugins.StopReasonDisable:
+						return app.native.ExtBridgeStopForPlugin(ctx, false)
+					default:
+						app.native.ExtBridgePauseForSafeMode(ctx)
+					}
+					return nil
+				})
+				app.pluginManager.UseOnPluginStart(func(ctx context.Context, id string) {
+					if app.native == nil || cfg.Safe() ||
+						!app.pluginManager.PluginHasCapability(id, plugins.CapExtBridgeManage) {
+						return
+					}
+					app.native.ExtBridgeSyncOnStartup(ctx, true)
+				})
 				app.pluginManager.UseOnUninstall(func(ctx context.Context, id string, deleteData bool) error {
-					if id == "kimicode-plus.browser-ext" && app.native != nil {
-						app.native.ExtBridgeStopForPlugin(ctx, deleteData)
+					if app.native != nil &&
+						app.pluginManager.PluginGrantedCapability(id, plugins.CapExtBridgeManage) &&
+						!app.pluginManager.HasEnabledCapability(plugins.CapExtBridgeManage) {
+						if err := app.native.ExtBridgeStopForPlugin(ctx, deleteData); err != nil {
+							return err
+						}
 					}
 					if app.scheduler == nil {
 						return nil
@@ -469,7 +492,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 					return app.scheduler.StopPlugin(ctx, id)
 				})
 				if !cfg.Safe() {
-					if p, ok := app.pluginManager.Get("kimicode-plus.browser-ext"); ok && p.Enabled {
+					if app.pluginManager.HasEnabledCapability(plugins.CapExtBridgeManage) {
 						nativeService.ExtBridgeSyncOnStartup(context.Background(), true)
 					}
 				}
@@ -557,12 +580,8 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 		if cfg.Safe() && app.native != nil {
 			app.native.ExtBridgePauseForSafeMode(r.Context())
 		} else if wasSafe && !cfg.Safe() && app.native != nil {
-			pluginAllowed := false
-			if app.pluginManager != nil {
-				if p, ok := app.pluginManager.Get("kimicode-plus.browser-ext"); ok && (p.Enabled || p.State == plugins.StateBlocked) {
-					pluginAllowed = true
-				}
-			}
+			pluginAllowed := app.pluginManager != nil &&
+				app.pluginManager.HasCapabilityAfterSafeMode(plugins.CapExtBridgeManage)
 			app.native.ExtBridgeResumeFromSafeMode(r.Context(), pluginAllowed)
 		}
 		v, e := cfg.Get()

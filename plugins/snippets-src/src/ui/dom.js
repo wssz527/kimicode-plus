@@ -1,3 +1,4 @@
+import { surfaceClasses as mapClasses } from "../../../build/shared/dom.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 export const BOOKMARK_ICON_PATH =
@@ -100,17 +101,7 @@ const SHARED_CLASSES = {
   "ekdp-snip-empty": "ekdp-p-empty",
 };
 
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
-    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+const surfaceClasses = value => mapClasses(SHARED_CLASSES, value);
 
 export function el(doc, tag, className = "", text = "") {
   const node = doc.createElement(tag);

@@ -80,10 +80,6 @@ import {
  * covers; an ungranted slot is refused by the runtime as well as by the core, so
  * a manifest/consent mismatch cannot end in a silent permission escalation.
  */
-export interface SlotHost {
-  mount(slot: SlotName, element: HTMLElement): Disposable;
-}
-
 export interface PluginInstallOptions {
   id: string;
   version: string;
@@ -574,6 +570,15 @@ const OPEN_SETTINGS_CAPABILITIES = [
   "ui:main-area", "ui:sidebar-nav", "ui:right-panel", "ui:sidebar", "ui:settings", "ui:entry", "ui:floating", "ui:settings-slot", "ui:composer-toolbar", "ui:provider-form", "schedule:manage",
 ];
 
+const PLUGIN_ASSET_MIME_TYPE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const INSTANCE_CLEANUP_ACTIONS = new Set([
+  "attachments.release",
+  "commands.unregister",
+  "recovery.unwatch",
+  "sessions.unwatch",
+  "tasks.unwatch",
+]);
+
 const FAULT_REPORTED_SYMBOL = Symbol.for("ekdp.faultReported");
 const FAULT_FATAL_REPORTED_SYMBOL = Symbol.for("ekdp.faultFatalReported");
 const DEFAULT_READY_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 15000];
@@ -584,8 +589,19 @@ interface LazyEntryState {
   placeholderScope: Scope;
   activatingPromise: Promise<ActivePlugin> | null;
   cancelled: boolean;
-  handoff: boolean;
-  commandRegistrationPromise: Promise<void> | null;
+  placeholderClosed: boolean;
+  commands: LazyCommandRegistration[];
+}
+
+interface LazyCommandRegistration {
+  name: string;
+  localKey: string;
+  localEntry: { ownerId: string; command: string; title?: string };
+  token: string;
+  registration: Promise<void> | null;
+  registered: boolean;
+  releaseRequested: boolean;
+  committed: boolean;
 }
 
 interface DeferredActivationError {
@@ -601,6 +617,7 @@ interface ActivationInstance {
   readonly token: string;
   readonly revision: number | string | undefined;
   readonly scope: Scope;
+  readonly lifecycleController: AbortController;
   activePlugin: ActivePlugin | null;
   activatingEntry: ActivatingEntry | null;
   pendingInitialMounts: Set<symbol>;
@@ -609,6 +626,7 @@ interface ActivationInstance {
   readyController?: AbortController;
   readyAttempts: number;
   readyRetryTimer: ReturnType<typeof setTimeout> | null;
+  disposing: boolean;
   disposed: boolean;
 }
 
@@ -661,6 +679,32 @@ function disposeCleanupResult(cleanup: unknown): void {
   } catch {
     void 0;
   }
+}
+
+function pluginDisabledError(): PluginError {
+  return new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
+}
+
+function scopedRelease(scope: Scope, release: () => void): () => void {
+  let released = false;
+  const wrapped = () => {
+    if (released) return;
+    released = true;
+    scope.remove(wrapped);
+    release();
+  };
+  return wrapped;
+}
+
+function browserViewClosedError(): PluginError {
+  return new PluginError(409, "PLUGIN_BROWSER_VIEW_CLOSED", "网页视图已关闭");
+}
+
+function combineAbortSignals(
+  callerSignal: AbortSignal | undefined,
+  lifecycleSignal: AbortSignal,
+): AbortSignal {
+  return callerSignal ? AbortSignal.any([callerSignal, lifecycleSignal]) : lifecycleSignal;
 }
 
 function unwrapActionPayload(result: unknown): Record<string, unknown> | null {
@@ -736,11 +780,12 @@ export function createPluginRuntime(options: RuntimeOptions) {
     }
     const subscription = (current: PluginTheme) => listener(current);
     themeSubscribers.add(subscription);
-    const handle = { dispose() {
+    const dispose = scopedRelease(owner, () => {
       if (!themeSubscribers.delete(subscription) || themeSubscribers.size) return;
       themeWatch?.dispose();
       themeWatch = undefined;
-    } };
+    });
+    const handle = { dispose };
     owner.add(handle);
     return handle;
   }
@@ -757,7 +802,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
       ? el.children.length
       : (el.children?.length ?? el.childNodes?.length ?? 0);
     if (childCount === 0) {
-      el.remove?.();
+      const managed = el.getAttribute?.("data-ekdp-managed") === "true"
+        && el.getAttribute?.("data-ekdp-floating-layer") === "true";
+      if (managed) el.remove?.();
       activeFloatingLayers.delete(el);
       if (floatingOverlayCount <= 0) {
         floatingOverlayCount = 0;
@@ -878,7 +925,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
   }
 
   function isInstanceLive(instance: ActivationInstance): boolean {
-    if (instance.disposed) return false;
+    if (instance.disposing || instance.disposed) return false;
     if (currentGeneration.get(instance.id) !== instance.generation) return false;
     const matchesActive = instance.activePlugin !== null && active.get(instance.id) === instance.activePlugin;
     const matchesActivating =
@@ -887,6 +934,47 @@ export function createPluginRuntime(options: RuntimeOptions) {
       && !instance.activatingEntry.cancelled
       && !instance.activatingEntry.failed;
     return matchesActive || matchesActivating;
+  }
+
+  function assertInstanceLive(instance: ActivationInstance): void {
+    if (!isInstanceLive(instance)) throw pluginDisabledError();
+  }
+
+  function stopInstance(instance: ActivationInstance): void {
+    if (instance.disposing || instance.disposed) return;
+    instance.disposing = true;
+    try {
+      instance.scope.dispose();
+    } finally {
+      instance.disposing = false;
+      instance.disposed = true;
+      instance.readyPending = false;
+      instance.readyController?.abort();
+      clearReadyRetryTimer(instance);
+      instance.pendingInitialMounts.clear();
+      if (!instance.lifecycleController.signal.aborted) {
+        instance.lifecycleController.abort(pluginDisabledError());
+      }
+    }
+  }
+
+  async function withInstanceSignal<T>(
+    instance: ActivationInstance,
+    callerSignal: AbortSignal | undefined,
+    work: (signal?: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    assertInstanceLive(instance);
+    const signal = combineAbortSignals(callerSignal, instance.lifecycleController.signal);
+    try {
+      const value = await work(signal);
+      assertInstanceLive(instance);
+      return value;
+    } catch (error) {
+      if (!isInstanceLive(instance) || instance.lifecycleController.signal.aborted) {
+        throw pluginDisabledError();
+      }
+      throw error;
+    }
   }
 
   function isOriginCurrent(id: string, origin: FaultOrigin): boolean {
@@ -1231,9 +1319,20 @@ export function createPluginRuntime(options: RuntimeOptions) {
     instance: ActivationInstance,
   ): PluginContext {
     const activationOrigin: FaultOrigin = { kind: "activation", instance };
+    const authorizeBridge = reads.forPlugin(() => isInstanceLive(instance));
     const bridge = createBridge({
       token, granted, request: options.request,
-      afterAuthorization: reads.forPlugin(() => isInstanceLive(instance)),
+      afterAuthorization: async (action, params, callerSignal, send) => {
+        if (INSTANCE_CLEANUP_ACTIONS.has(action)) {
+          if (!instance.disposing && !isInstanceLive(instance)) throw pluginDisabledError();
+          return authorizeBridge(action, params, callerSignal, send);
+        }
+        return withInstanceSignal(
+          instance,
+          callerSignal,
+          signal => authorizeBridge(action, params, signal, send),
+        );
+      },
     });
     // The plugin sees the API version its own manifest declares, not the newest
     // one this host supports: a v1 plugin must not be told it is v2.
@@ -1504,6 +1603,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
     function createBrowserApi(pluginId: string, grants: string[], owner: Scope) {
       return {
         async open(viewId: string, url: string): Promise<BrowserView> {
+          assertInstanceLive(instance);
           requireGrant(grants, "browser:view", "browser.open");
           const host = options.browserHost;
           if (!host) throw new PluginError(409, "PLUGIN_BROWSER_UNAVAILABLE", "当前宿主没有网页视图");
@@ -1516,13 +1616,20 @@ export function createPluginRuntime(options: RuntimeOptions) {
             closeView = await host.open(pluginId, created.viewId, created.url);
           } catch (error) {
             await bridge.call("browser.close", { viewId: created.viewId, instanceId }).catch(() => {});
+            await host.close(pluginId, created.viewId).catch(() => {});
             throw error;
+          }
+          const closeHostView = () => (closeView ? closeView() : host.close(pluginId, created.viewId)).catch(() => {});
+          if (!isInstanceLive(instance)) {
+            await closeHostView();
+            throw pluginDisabledError();
           }
           let closed = false;
           let currentUrl = created.url;
           const navListeners = new Set<(url: string) => void>();
+          const navDisposers = new Set<() => void>();
           const unlistenNav = host.onNavigate?.(pluginId, created.viewId, nextUrl => {
-            if (closed || typeof nextUrl !== "string" || !nextUrl) return;
+            if (closed || !isInstanceLive(instance) || typeof nextUrl !== "string" || !nextUrl) return;
             currentUrl = nextUrl;
             for (const listener of [...navListeners]) {
               try {
@@ -1537,51 +1644,75 @@ export function createPluginRuntime(options: RuntimeOptions) {
           const release = () => {
             if (closed) return;
             closed = true;
+            owner.remove(release);
+            for (const dispose of [...navDisposers]) dispose();
             navListeners.clear();
-            unlistenNav?.();
-            void (closeView ? closeView() : host.close(pluginId, created.viewId)).catch(() => {});
+            try { unlistenNav?.(); } catch {}
+            void closeHostView();
           };
           owner.add(release);
+          const requireView = () => {
+            assertInstanceLive(instance);
+            if (closed) throw browserViewClosedError();
+          };
           return {
             id: created.viewId,
             get url() { return currentUrl; },
             async navigate(next: string) {
+              requireView();
               const result = await bridge.call<{ url: string }>("browser.navigate", { viewId: created.viewId, url: next, instanceId });
+              requireView();
               await host.navigate(pluginId, created.viewId, result.url);
               currentUrl = result.url;
             },
             async back() {
+              requireView();
               await bridge.call("browser.back", { viewId: created.viewId, instanceId });
+              requireView();
               return host.history(pluginId, created.viewId, "back");
             },
             async forward() {
+              requireView();
               await bridge.call("browser.forward", { viewId: created.viewId, instanceId });
+              requireView();
               return host.history(pluginId, created.viewId, "forward");
             },
             async reload() {
+              requireView();
               await bridge.call("browser.reload", { viewId: created.viewId, instanceId });
+              requireView();
               await host.history(pluginId, created.viewId, "reload");
             },
             async openExternal() {
+              requireView();
               await bridge.call("browser.openExternal", { viewId: created.viewId, instanceId });
+              requireView();
               await host.external(pluginId, created.viewId);
             },
             async setBounds(bounds) {
+              requireView();
               const visible = bounds.visible && bounds.width > 0 && bounds.height > 0;
               await bridge.call("browser.bounds", { viewId: created.viewId, ...bounds, instanceId, visible });
+              requireView();
               await host.bounds(pluginId, created.viewId, { ...bounds, visible });
             },
             async show(bounds) {
+              requireView();
               const visible = bounds.width > 0 && bounds.height > 0;
               await bridge.call("browser.visible", { viewId: created.viewId, ...bounds, instanceId, visible });
+              requireView();
               await host.bounds(pluginId, created.viewId, { ...bounds, visible });
             },
             async hide() {
+              requireView();
               await bridge.call("browser.visible", { viewId: created.viewId, visible: false, instanceId });
+              requireView();
               await host.bounds(pluginId, created.viewId, { x: 0, y: 0, width: 0, height: 0, visible: false });
             },
             async extract() {
+              requireView();
               await bridge.call("browser.extract", { viewId: created.viewId, instanceId });
+              requireView();
               return host.extract(pluginId, created.viewId);
             },
             /**
@@ -1590,6 +1721,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
              * the host executes it in the page, returning a bounded JSON value.
              */
             async adapter<T = unknown>(source: string, args?: unknown): Promise<T> {
+              requireView();
               requireGrant(grants, "browser:view", "browser.adapter");
               if (typeof source !== "string" || !source.trim()) {
                 throw new PluginError(400, "PLUGIN_ADAPTER_REQUIRED", "站点适配器缺少函数体");
@@ -1599,16 +1731,24 @@ export function createPluginRuntime(options: RuntimeOptions) {
                 instanceId,
                 adapter: { source, args: args ?? null },
               });
+              requireView();
               return host.adapter(pluginId, created.viewId, answer.adapter) as Promise<T>;
             },
             onNavigate(listener: (url: string) => void) {
-              if (closed) return { dispose() {} };
+              if (closed || !isInstanceLive(instance)) return { dispose() {} };
               navListeners.add(listener);
-              const dispose = () => { navListeners.delete(listener); };
+              const dispose = () => {
+                if (!navListeners.delete(listener)) return;
+                navDisposers.delete(dispose);
+                owner.remove(dispose);
+              };
+              navDisposers.add(dispose);
               owner.add(dispose);
               return { dispose };
             },
             async close() {
+              if (closed) return;
+              requireView();
               await bridge.call("browser.close", { viewId: created.viewId, instanceId });
               release();
             },
@@ -2033,17 +2173,16 @@ export function createPluginRuntime(options: RuntimeOptions) {
           );
           return release;
         });
-        const wrappedHandle: Disposable = {
-          dispose() {
-            awaitingFirstMount = false;
-            activeMountRelease?.();
-            activeMountRelease = null;
-            handle.dispose();
-            settleSlotToken();
-          },
-        };
+        const releaseWrapped = scopedRelease(scope, () => {
+          awaitingFirstMount = false;
+          activeMountRelease?.();
+          activeMountRelease = null;
+          handle.dispose();
+          settleSlotToken();
+        });
+        const wrappedHandle: Disposable = { dispose: releaseWrapped };
         handleRef = wrappedHandle;
-        scope.add(wrappedHandle);
+        scope.add(releaseWrapped);
         return wrappedHandle;
       }
 
@@ -2095,11 +2234,11 @@ export function createPluginRuntime(options: RuntimeOptions) {
 
       ownedContainers.add(container);
       const childScope = new Scope();
-      const release = () => {
+      const release = scopedRelease(scope, () => {
         ownedContainers.delete(container);
         childScope.dispose();
         container.remove();
-      };
+      });
       scope.add(release);
       runMountRender(
         `settings-slot:${section}`,
@@ -2163,32 +2302,30 @@ export function createPluginRuntime(options: RuntimeOptions) {
     const assetsApi = options.readAsset
       ? {
         async readText(assetPath: string, callOptions?: BridgeCallOptions): Promise<string> {
-          if (!isInstanceLive(instance)) {
-            throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
-          }
+          assertInstanceLive(instance);
           const normalized = normalizePluginAssetPath(assetPath);
-          const loaded = await options.readAsset!(id, normalized, callOptions);
-          if (!isInstanceLive(instance)) {
-            throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
-          }
+          const loaded = await withInstanceSignal(
+            instance,
+            callOptions?.signal,
+            signal => options.readAsset!(id, normalized, { ...callOptions, signal }),
+          );
           if (loaded?.encoding === "base64") {
             throw new PluginError(415, "PLUGIN_ASSET_BINARY", "该资源为二进制文件，请使用 readDataURL 读取");
           }
           return typeof loaded?.source === "string" ? loaded.source : "";
         },
         async readDataURL(assetPath: string, mimeType: string, callOptions?: BridgeCallOptions): Promise<string> {
-          if (!isInstanceLive(instance)) {
-            throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
-          }
+          assertInstanceLive(instance);
           const normalized = normalizePluginAssetPath(assetPath);
           const mime = typeof mimeType === "string" ? mimeType.trim() : "";
-          if (!mime || /[\s;,]/.test(mime)) {
+          if (!PLUGIN_ASSET_MIME_TYPE.test(mime)) {
             throw new PluginError(400, "PLUGIN_ASSET_INVALID_MIME", "MIME 类型无效");
           }
-          const loaded = await options.readAsset!(id, normalized, callOptions);
-          if (!isInstanceLive(instance)) {
-            throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
-          }
+          const loaded = await withInstanceSignal(
+            instance,
+            callOptions?.signal,
+            signal => options.readAsset!(id, normalized, { ...callOptions, signal }),
+          );
           const source = typeof loaded?.source === "string" ? loaded.source : "";
           const base64 = loaded?.encoding === "base64" ? source : encodeUtf8Base64(source);
           return `data:${mime};base64,${base64}`;
@@ -2196,6 +2333,46 @@ export function createPluginRuntime(options: RuntimeOptions) {
       }
       : undefined;
 
+    const hudActions = granted.includes("ui:hud") && options.windowHost
+      ? {
+        ...(options.windowHost.openHud
+          ? {
+            async openHud() {
+              await bridge.call("ui.hud");
+              await options.windowHost!.openHud!(id);
+            },
+            async closeHud() {
+              await bridge.call("ui.hud");
+              await options.windowHost!.closeHud?.(id);
+            },
+          }
+          : {}),
+        ...(options.windowHost.setAlwaysOnTop
+          ? {
+            async setAlwaysOnTop(pinned: boolean) {
+              await bridge.call("ui.hud");
+              return await options.windowHost!.setAlwaysOnTop!(Boolean(pinned));
+            },
+          }
+          : {}),
+        ...(options.windowHost.getAlwaysOnTop
+          ? {
+            async getAlwaysOnTop() {
+              await bridge.call("ui.hud");
+              return await options.windowHost!.getAlwaysOnTop!();
+            },
+          }
+          : {}),
+        ...(options.windowHost.resizeHud
+          ? {
+            async resizeHud(height: number, resizeOptions?: ResizeHudOptions) {
+              await bridge.call("ui.hud");
+              return options.windowHost!.resizeHud!(height, resizeOptions);
+            },
+          }
+          : {}),
+      }
+      : {};
     const builtContext: PluginContext = {
       plugin: identity,
       host,
@@ -2291,6 +2468,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
             const release = () => {
               if (disposed) return;
               disposed = true;
+              scope.remove(release);
               awaitingFirstMount = false;
               dynamicSlotMounts.delete(record);
               unmountCurrent();
@@ -2378,14 +2556,14 @@ export function createPluginRuntime(options: RuntimeOptions) {
           // The returned handle releases this one mount, not the whole plugin: a
           // plugin that mounts twice must be able to drop one surface and keep
           // the other, and the container has to leave the DOM either way.
-          const release = () => {
+          const release = scopedRelease(scope, () => {
             ownedContainers.delete(container);
             childScope.dispose();
             container.remove();
             if (slot === "floating") {
               cleanupFloatingLayerIfEmpty(element);
             }
-          };
+          });
           scope.add(release);
           runMountRender(slot, container, render, cleanup => childScope.add(cleanup), release);
           return { dispose: release };
@@ -2439,46 +2617,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
           }
           await options.openSettings(typeof tab === "string" ? tab : "");
         },
-        ...(granted.includes("ui:hud") && options.windowHost
-          ? {
-            ...(options.windowHost.openHud
-              ? {
-                async openHud() {
-                  await bridge.call("ui.hud");
-                  await options.windowHost!.openHud!(id);
-                },
-                async closeHud() {
-                  await bridge.call("ui.hud");
-                  await options.windowHost!.closeHud?.(id);
-                },
-              }
-              : {}),
-            ...(options.windowHost.setAlwaysOnTop
-              ? {
-                async setAlwaysOnTop(pinned: boolean) {
-                  await bridge.call("ui.hud");
-                  return await options.windowHost!.setAlwaysOnTop!(Boolean(pinned));
-                },
-              }
-              : {}),
-            ...(options.windowHost.getAlwaysOnTop
-              ? {
-                async getAlwaysOnTop() {
-                  await bridge.call("ui.hud");
-                  return await options.windowHost!.getAlwaysOnTop!();
-                },
-              }
-              : {}),
-            ...(options.windowHost.resizeHud
-              ? {
-                async resizeHud(height: number, resizeOptions?: ResizeHudOptions) {
-                  await bridge.call("ui.hud");
-                  return options.windowHost!.resizeHud!(height, resizeOptions);
-                },
-              }
-              : {}),
-          }
-          : {}),
+        ...hudActions,
       },
       net: {
         fetch: (url, init, callOptions) => bridge.fetch(url, init, callOptions),
@@ -2506,10 +2645,10 @@ export function createPluginRuntime(options: RuntimeOptions) {
             const key = `${id}:${definition.id}`;
             registeredEntries.set(key, definition);
             const handle = options.entryHost!.register(id, definition);
-            const release = () => {
+            const release = scopedRelease(scope, () => {
               if (registeredEntries.get(key) === definition) registeredEntries.delete(key);
               handle.dispose();
-            };
+            });
             scope.add(release);
             return { dispose: release };
           },
@@ -2522,10 +2661,10 @@ export function createPluginRuntime(options: RuntimeOptions) {
             const key = `${id}:${definition.id}`;
             registeredSidebarNavs.set(key, definition);
             const handle = options.sidebarNavHost!.register(id, definition);
-            const release = () => {
+            const release = scopedRelease(scope, () => {
               if (registeredSidebarNavs.get(key) === definition) registeredSidebarNavs.delete(key);
               handle.dispose();
-            };
+            });
             scope.add(release);
             return { dispose: release };
           },
@@ -2535,8 +2674,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
         ? {
           mount(definition) {
             if (!isInstanceLive(instance)) return { dispose() {}, setWidth() {}, width: () => 0 };
-            let handleRef: Disposable | null = null;
             let activeMountRelease: (() => void) | null = null;
+            let rawHandle: MainAreaHandle | null = null;
+            let released = false;
             const wrapped = {
               ...definition,
               render(el: HTMLElement) {
@@ -2558,22 +2698,33 @@ export function createPluginRuntime(options: RuntimeOptions) {
                   el,
                   definition.render,
                   cleanup => childScope.add(cleanup),
-                  () => {
-                    release();
-                    handleRef?.dispose();
-                  },
+                  release,
                 );
                 return release;
               },
             };
-            const handle = options.mainAreaHost!.mount(id, wrapped);
-            handleRef = handle;
-            scope.add(() => {
+            const release = () => {
+              if (released) return;
+              released = true;
+              scope.remove(release);
               activeMountRelease?.();
               activeMountRelease = null;
-              handle.dispose();
-            });
-            return handle;
+              rawHandle?.dispose();
+            };
+            const handle = options.mainAreaHost!.mount(id, wrapped);
+            rawHandle = handle;
+            if (released) handle.dispose();
+            const wrappedHandle: MainAreaHandle = {
+              dispose: release,
+              setWidth(px: number) {
+                if (!released) handle.setWidth(px);
+              },
+              width() {
+                return released ? 0 : handle.width();
+              },
+            };
+            scope.add(release);
+            return wrappedHandle;
           },
         }
         : undefined,
@@ -2581,8 +2732,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
         ? {
           mount(definition) {
             if (!isInstanceLive(instance)) return { dispose() {}, open() {}, close() {}, open_: false };
-            let handleRef: Disposable | null = null;
             let activeMountRelease: (() => void) | null = null;
+            let rawHandle: RightPanelHandle | null = null;
+            let released = false;
             const wrapped = {
               ...definition,
               render(el: HTMLElement) {
@@ -2604,22 +2756,36 @@ export function createPluginRuntime(options: RuntimeOptions) {
                   el,
                   definition.render,
                   cleanup => childScope.add(cleanup),
-                  () => {
-                    release();
-                    handleRef?.dispose();
-                  },
+                  release,
                 );
                 return release;
               },
             };
-            const handle = options.rightPanelHost!.mount(id, wrapped);
-            handleRef = handle;
-            scope.add(() => {
+            const release = () => {
+              if (released) return;
+              released = true;
+              scope.remove(release);
               activeMountRelease?.();
               activeMountRelease = null;
-              handle.dispose();
-            });
-            return handle;
+              rawHandle?.dispose();
+            };
+            const handle = options.rightPanelHost!.mount(id, wrapped);
+            rawHandle = handle;
+            if (released) handle.dispose();
+            const wrappedHandle: RightPanelHandle = {
+              dispose: release,
+              open() {
+                if (!released) handle.open();
+              },
+              close() {
+                if (!released) handle.close();
+              },
+              get open_() {
+                return !released && handle.open_;
+              },
+            };
+            scope.add(release);
+            return wrappedHandle;
           },
         }
         : undefined,
@@ -2630,46 +2796,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
             await options.windowHost!.popout(id);
           },
           close: () => options.windowHost!.close(),
-          ...(granted.includes("ui:hud")
-            ? {
-              ...(options.windowHost.openHud
-                ? {
-                  async openHud() {
-                    await bridge.call("ui.hud");
-                    await options.windowHost!.openHud!(id);
-                  },
-                  async closeHud() {
-                    await bridge.call("ui.hud");
-                    await options.windowHost!.closeHud?.(id);
-                  },
-                }
-                : {}),
-              ...(options.windowHost.setAlwaysOnTop
-                ? {
-                  async setAlwaysOnTop(pinned: boolean) {
-                    await bridge.call("ui.hud");
-                    return await options.windowHost!.setAlwaysOnTop!(Boolean(pinned));
-                  },
-                }
-                : {}),
-              ...(options.windowHost.getAlwaysOnTop
-                ? {
-                  async getAlwaysOnTop() {
-                    await bridge.call("ui.hud");
-                    return await options.windowHost!.getAlwaysOnTop!();
-                  },
-                }
-                : {}),
-              ...(options.windowHost.resizeHud
-                ? {
-                  async resizeHud(height: number, resizeOptions?: ResizeHudOptions) {
-                    await bridge.call("ui.hud");
-                    return options.windowHost!.resizeHud!(height, resizeOptions);
-                  },
-                }
-                : {}),
-            }
-            : {}),
+          ...hudActions,
         }
         : undefined,
       layout: granted.includes("ui:layout") && options.layoutHost
@@ -2815,6 +2942,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       token: install.token,
       revision: install.revision,
       scope,
+      lifecycleController: new AbortController(),
       activePlugin: null,
       activatingEntry: null,
       pendingInitialMounts: new Set(),
@@ -2822,15 +2950,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
       readyReported: false,
       readyAttempts: 0,
       readyRetryTimer: null,
+      disposing: false,
       disposed: false,
     };
-    scope.add(() => {
-      instance.disposed = true;
-      instance.readyPending = false;
-      instance.readyController?.abort();
-      clearReadyRetryTimer(instance);
-      instance.pendingInitialMounts.clear();
-    });
     const activationOrigin: FaultOrigin = { kind: "activation", instance };
     let resolveEntry!: (plugin: ActivePlugin) => void;
     let rejectEntry!: (reason?: unknown) => void;
@@ -2957,7 +3079,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
       const registerActivateCleanup = (activated: Awaited<ReturnType<PluginModule["activate"]>>) => {
         if (activateResultHandled) return;
         activateResultHandled = true;
-        if (entry.cancelled || entry.failed || instance.disposed) {
+        if (entry.cancelled || entry.failed || instance.disposing || instance.disposed) {
           disposeCleanupResult(activated);
           return;
         }
@@ -3027,10 +3149,10 @@ export function createPluginRuntime(options: RuntimeOptions) {
         // A plugin that mounts a surface and then throws must not leave that
         // surface behind: nothing recorded this scope as active, so without this
         // the nodes, listeners and timers it created would outlive every retry.
-        scope.dispose();
+        stopInstance(instance);
         if (entry.cancelled || !wasCurrentActivating) {
           if (!active.has(install.id) && !activating.has(install.id)) pump.release(install.id);
-          settleReject(new PluginError(409, "PLUGIN_DISABLED", "插件已停用"));
+          settleReject(pluginDisabledError());
           return;
         }
         const matchedDeferred = entry.deferredErrors.find(item => item.rawError === error || item.error === error);
@@ -3059,11 +3181,11 @@ export function createPluginRuntime(options: RuntimeOptions) {
       }
       cancelActivationTimeout = null;
       registerActivateCleanup(result);
-      if (activating.get(install.id) === entry) activating.delete(install.id);
-      if (entry.cancelled) {
-        scope.dispose();
+      if (entry.cancelled || instance.disposed) {
+        stopInstance(instance);
+        if (activating.get(install.id) === entry) activating.delete(install.id);
         if (!active.has(install.id) && !activating.has(install.id)) pump.release(install.id);
-        settleReject(new PluginError(409, "PLUGIN_DISABLED", "插件已停用"));
+        settleReject(pluginDisabledError());
         return;
       }
       const granted = [...install.granted];
@@ -3073,6 +3195,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
         id: install.id,
         theme,
         async mountSettings(settingsModule, element, mountOptions) {
+          assertInstanceLive(instance);
           const resolvedSettingsModule = settingsModule ?? defaultSandboxSettingsModule;
           const hasCustom = Boolean(resolvedSettingsModule);
           if (hasCustom && !granted.includes("ui:settings")) {
@@ -3107,6 +3230,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
           const release = () => {
             if (released) return;
             released = true;
+            scope.remove(release);
             childScope.dispose();
             clearRoot();
           };
@@ -3206,7 +3330,13 @@ export function createPluginRuntime(options: RuntimeOptions) {
           }
           return { dispose: release };
         },
-        dispose: () => scope.dispose(),
+        dispose() {
+          if (active.get(install.id) === plugin) {
+            deactivate(install.id);
+          } else {
+            stopInstance(instance);
+          }
+        },
       };
       instance.activePlugin = plugin;
       active.set(install.id, plugin);
@@ -3219,27 +3349,77 @@ export function createPluginRuntime(options: RuntimeOptions) {
         });
       }
       if (entry.cancelled || active.get(install.id) !== plugin) {
-        scope.dispose();
+        stopInstance(instance);
         if (active.get(install.id) === plugin) active.delete(install.id);
+        if (activating.get(install.id) === entry) activating.delete(install.id);
         if (!active.has(install.id) && !activating.has(install.id)) pump.release(install.id);
-        settleReject(new PluginError(409, "PLUGIN_DISABLED", "插件已停用"));
+        settleReject(pluginDisabledError());
         return;
       }
       instance.readyPending = true;
       await flushPendingReady(instance);
       if (entry.cancelled || active.get(install.id) !== plugin) {
-        scope.dispose();
+        stopInstance(instance);
         if (active.get(install.id) === plugin) active.delete(install.id);
+        if (activating.get(install.id) === entry) activating.delete(install.id);
         if (!active.has(install.id) && !activating.has(install.id)) pump.release(install.id);
-        settleReject(new PluginError(409, "PLUGIN_DISABLED", "插件已停用"));
+        settleReject(pluginDisabledError());
         return;
       }
       await Promise.resolve(
         options.onActivated?.(install.id, { token: install.token, revision: install.revision }),
       ).catch(() => {});
+      if (entry.cancelled || instance.disposed || active.get(install.id) !== plugin) {
+        stopInstance(instance);
+        if (active.get(install.id) === plugin) active.delete(install.id);
+        if (activating.get(install.id) === entry) activating.delete(install.id);
+        if (!active.has(install.id) && !activating.has(install.id)) pump.release(install.id);
+        settleReject(pluginDisabledError());
+        return;
+      }
+      if (activating.get(install.id) === entry) activating.delete(install.id);
       settleResolve(plugin);
     })().catch(settleReject);
     return promise;
+  }
+
+  function closeLazyPlaceholder(state: LazyEntryState): void {
+    if (state.placeholderClosed) return;
+    state.placeholderClosed = true;
+    state.placeholderScope.dispose();
+  }
+
+  function releaseLazyCommand(pluginId: string, record: LazyCommandRegistration): void {
+    if (record.committed || record.releaseRequested) return;
+    record.releaseRequested = true;
+    void (async () => {
+      if (record.registration) {
+        try {
+          await record.registration;
+        } catch { void 0; }
+      }
+      if (record.committed) return;
+      const current = localCommands.get(record.localKey);
+      if (current && current !== record.localEntry) return;
+      if (current === record.localEntry) localCommands.delete(record.localKey);
+      if (!record.registered || !record.token) return;
+      record.registered = false;
+      try {
+        await options.commandHost?.unregister(pluginId, record.name, record.token);
+      } catch { void 0; }
+    })();
+  }
+
+  function rollbackLazyCommands(pluginId: string, state: LazyEntryState): void {
+    for (const record of state.commands) {
+      releaseLazyCommand(pluginId, record);
+    }
+  }
+
+  function commitLazyCommands(state: LazyEntryState): void {
+    for (const record of state.commands) {
+      record.committed = true;
+    }
   }
 
   function ensureActivated(id: string): Promise<ActivePlugin> {
@@ -3253,8 +3433,8 @@ export function createPluginRuntime(options: RuntimeOptions) {
     }
     if (lazy.activatingPromise) return lazy.activatingPromise;
 
+    let handedOff = false;
     const run = (async () => {
-      lazy.handoff = true;
       let loaded: { module?: PluginModule; token?: string; frameSource?: string };
       try {
         loaded = await withActivationTimeout(
@@ -3262,7 +3442,6 @@ export function createPluginRuntime(options: RuntimeOptions) {
           `插件 ${id} 模块加载超过 ${activationTimeoutMs}ms 未完成`,
         );
       } catch (error) {
-        lazy.handoff = false;
         if (!lazy.cancelled && lazyEntries.get(id) === lazy) {
           const alreadyReportedFatal = Boolean(error && typeof error === "object" && reportedFatalErrors.has(error));
           if (!alreadyReportedFatal) {
@@ -3280,10 +3459,10 @@ export function createPluginRuntime(options: RuntimeOptions) {
         throw error;
       }
       if (lazy.cancelled || lazyEntries.get(id) !== lazy) {
-        lazy.handoff = false;
         throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
       }
-      lazy.placeholderScope.dispose();
+      closeLazyPlaceholder(lazy);
+      handedOff = true;
       const token = loaded.token ?? lazy.registration.token ?? "";
       if (token) {
         lazy.registration.token = token;
@@ -3313,12 +3492,15 @@ export function createPluginRuntime(options: RuntimeOptions) {
           executionMode: "sandbox",
           frameSource: loaded.frameSource ?? lazy.registration.frameSource ?? "",
         });
-      if (lazyEntries.get(id) === lazy) {
-        lazyEntries.delete(id);
+      if (lazy.cancelled || lazyEntries.get(id) !== lazy) {
+        rollbackLazyCommands(id, lazy);
+        throw pluginDisabledError();
       }
+      commitLazyCommands(lazy);
+      lazyEntries.delete(id);
       return instance;
     })().catch(error => {
-      lazy.handoff = false;
+      if (handedOff) rollbackLazyCommands(id, lazy);
       if (lazyEntries.get(id) === lazy) {
         lazy.activatingPromise = null;
         if (!lazy.cancelled) {
@@ -3350,9 +3532,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
     }
     const existingLazy = lazyEntries.get(id);
     if (existingLazy) {
-      existingLazy.handoff = false;
       existingLazy.cancelled = true;
-      existingLazy.placeholderScope.dispose();
+      closeLazyPlaceholder(existingLazy);
+      rollbackLazyCommands(id, existingLazy);
       lazyEntries.delete(id);
     }
 
@@ -3367,8 +3549,8 @@ export function createPluginRuntime(options: RuntimeOptions) {
       placeholderScope,
       activatingPromise: null,
       cancelled: false,
-      handoff: false,
-      commandRegistrationPromise: null,
+      placeholderClosed: false,
+      commands: [],
     };
     lazyEntries.set(id, state);
 
@@ -3413,53 +3595,62 @@ export function createPluginRuntime(options: RuntimeOptions) {
     }
 
     if (contributes?.commands?.length && registration.granted.includes("commands")) {
-      const commandNames: string[] = [];
       for (const cmd of contributes.commands) {
         if (!cmd?.id) continue;
-        commandNames.push(cmd.id);
         const localKey = `${id}:${cmd.id}`;
         const localEntry = { ownerId: id, command: cmd.id, title: cmd.title };
+        const record: LazyCommandRegistration = {
+          name: cmd.id,
+          localKey,
+          localEntry,
+          token: "",
+          registration: null,
+          registered: false,
+          releaseRequested: false,
+          committed: false,
+        };
+        state.commands.push(record);
         localCommands.set(localKey, localEntry);
         placeholderScope.add(() => {
-          if (!state.handoff && !active.has(id) && !activating.has(id) && localCommands.get(localKey) === localEntry) {
-            localCommands.delete(localKey);
-          }
+          releaseLazyCommand(id, record);
         });
       }
-      if (options.commandHost && commandNames.length > 0) {
+      if (options.commandHost && state.commands.length > 0) {
         const registerWithToken = (resolvedToken: string) => {
-          const tasks: Promise<unknown>[] = [];
-          for (const name of commandNames) {
-            if (state.cancelled || lazyEntries.get(id) !== state) break;
-            placeholderScope.add(() => {
-              if (!state.handoff && !active.has(id) && !activating.has(id)) {
-                void options.commandHost?.unregister(id, name, resolvedToken).catch(() => {});
-              }
+          const tasks: Promise<void>[] = [];
+          for (const record of state.commands) {
+            if (state.cancelled || state.placeholderClosed || lazyEntries.get(id) !== state) break;
+            record.token = resolvedToken;
+            const registration = Promise.resolve(
+              options.commandHost!.register(id, record.name, resolvedToken),
+            ).then(() => {
+              record.registered = true;
             });
-            tasks.push(Promise.resolve(options.commandHost!.register(id, name, resolvedToken)));
+            record.registration = registration;
+            tasks.push(registration);
           }
           return Promise.all(tasks).then(() => undefined);
         };
         if (registration.token) {
           const capturedToken = registration.token;
-          state.commandRegistrationPromise = registerWithToken(capturedToken).catch(error => {
-            if (!state.cancelled && lazyEntries.get(id) === state) {
+          void registerWithToken(capturedToken).catch(error => {
+            if (!state.cancelled && !state.placeholderClosed && lazyEntries.get(id) === state) {
               reportFailure(id, error, "PLUGIN_COMMAND_REGISTER_FAILED", "注册懒加载命令失败", {
                 origin: { kind: "lazy", state, token: capturedToken, revision: registration.revision },
               });
             }
           });
         } else if (typeof registration.resolveToken === "function") {
-          state.commandRegistrationPromise = (async () => {
+          void (async () => {
             const resolvedToken = await registration.resolveToken!();
-            if (state.cancelled || lazyEntries.get(id) !== state) return;
+            if (state.cancelled || state.placeholderClosed || lazyEntries.get(id) !== state) return;
             if (!resolvedToken) {
               throw new PluginError(401, "PLUGIN_TOKEN_UNAVAILABLE", `懒加载插件 ${id} 缺少令牌，无法注册命令`);
             }
             registration.token = resolvedToken;
             await registerWithToken(resolvedToken);
           })().catch(error => {
-            if (!state.cancelled && lazyEntries.get(id) === state) {
+            if (!state.cancelled && !state.placeholderClosed && lazyEntries.get(id) === state) {
               reportFailure(id, error, "PLUGIN_COMMAND_REGISTER_FAILED", "注册懒加载命令失败", {
                 origin: {
                   kind: "lazy",
@@ -3487,9 +3678,9 @@ export function createPluginRuntime(options: RuntimeOptions) {
     return {
       dispose() {
         if (lazyEntries.get(id) === state) {
-          state.handoff = false;
           state.cancelled = true;
-          state.placeholderScope.dispose();
+          closeLazyPlaceholder(state);
+          rollbackLazyCommands(id, state);
           lazyEntries.delete(id);
           if (currentGeneration.get(id) === state.generation) {
             currentGeneration.delete(id);
@@ -3539,19 +3730,23 @@ export function createPluginRuntime(options: RuntimeOptions) {
   function deactivate(id: string): void {
     const lazy = lazyEntries.get(id);
     if (lazy) {
-      lazy.handoff = false;
       lazy.cancelled = true;
+      closeLazyPlaceholder(lazy);
+      rollbackLazyCommands(id, lazy);
       lazyEntries.delete(id);
-      lazy.placeholderScope.dispose();
     }
     const inflight = activating.get(id);
     if (inflight) {
       inflight.cancelled = true;
       activating.delete(id);
-      inflight.scope.dispose();
+      stopInstance(inflight.instance);
+      inflight.cancel();
     }
-    active.get(id)?.dispose();
-    active.delete(id);
+    const plugin = active.get(id);
+    if (plugin) {
+      active.delete(id);
+      plugin.dispose();
+    }
     currentGeneration.delete(id);
     for (const key of [...registeredEntries.keys()]) {
       if (key.startsWith(`${id}:`)) registeredEntries.delete(key);
@@ -3565,7 +3760,6 @@ export function createPluginRuntime(options: RuntimeOptions) {
     // Dropping this plugin's subscriptions leaves the shared loop running for
     // every other plugin.
     if (!active.has(id) && !activating.has(id)) pump.release(id);
-    inflight?.cancel();
   }
 
   return {

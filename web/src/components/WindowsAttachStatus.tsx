@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { coreRequest } from "../api";
-import { errorMessage, useAction, useResource } from "../lib/useResource";
+import { errorMessage, useAction } from "../lib/useResource";
 import type { NativeHost } from "../native";
-import { ActionButton, Panel } from "./ui";
+import { ActionButton } from "./ui";
 
 export type WindowsAttachReport = {
   platform?: string;
@@ -58,18 +58,4 @@ export function WindowsAttachStatusPanel({ status, host, refresh }: {
     {action.error ? <p role="alert">{errorMessage(action.error)}</p> : null}
     {state === "failed" && status.last?.error ? <details><summary>诊断详情</summary><p>{status.last.error}</p></details> : null}
   </div>;
-}
-
-export function StandaloneWindowsAttachStatus() {
-  const status = useResource("settings/windows-attach", async () => {
-    const response = await coreRequest<{ value: WindowsAttachReport }>("/desktop/actions/attach.status", { method: "POST", body: {} });
-    return response.value;
-  });
-  // The panel owns the reopen polling; a second timer here would double every
-  // request while the state is `reopening`.
-  if (status.data?.platform !== "windows") return null;
-  return <Panel title="Kimi Code 接入">
-    <WindowsAttachStatusPanel status={status.data} refresh={status.reload} />
-    {status.error ? <p role="alert">{errorMessage(status.error)}</p> : null}
-  </Panel>;
 }

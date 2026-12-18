@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useAuth } from "../auth";
 import { Icon } from "./Icon";
 import { WindowsAttachStatusPanel, type WindowsAttachReport } from "./WindowsAttachStatus";
 import { errorText } from "./workbench/pieces";
@@ -9,7 +8,7 @@ import {
   PluginsSettingsSection,
 } from "./OfficialSettingsSections";
 import { resolveSettingsFallbacks } from "../plugin-runtime/contracts";
-import { api, describeHostUIStatus, type HostUIStatus, type Settings } from "../api";
+import { api, describeHostUIStatus, type Health, type HostUIStatus, type Settings } from "../api";
 import { features } from "../features";
 import { syncPluginHost } from "../plugin-runtime/host";
 import { resetAccountVault, type AccountsState, type NativeHost } from "../native";
@@ -1090,7 +1089,8 @@ function DiagnosticsSection({
   onContractsChange: (next: ContractReport | null) => void;
   reloadContracts: () => Promise<ContractReport | null>;
 }) {
-  const { health, refreshHealth } = useAuth();
+  const [health, setHealth] = useState<Health | null>(null);
+  const [healthTick, setHealthTick] = useState(0);
   const [coreVersion, setCoreVersion] = useState("");
   const [status, setStatus] = useState<AttachStatus | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
@@ -1099,6 +1099,17 @@ function DiagnosticsSection({
   const [consent, setConsent] = useState(false);
   const [openLog, setOpenLog] = useState(false);
   const [openNotices, setOpenNotices] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.health().then(
+      value => { if (!cancelled) setHealth(value); },
+      () => { if (!cancelled) setHealth(null); },
+    );
+    return () => { cancelled = true; };
+  }, [healthTick]);
+
+  const refreshHealth = useCallback(() => setHealthTick(tick => tick + 1), []);
 
   const reload = useCallback(async () => {
     try {

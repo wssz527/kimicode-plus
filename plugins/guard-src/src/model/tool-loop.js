@@ -1,17 +1,6 @@
+import { FAILED_TOOL_STATUSES } from "../../../build/shared/metrics.js";
 import { DEFAULT_SETTINGS } from "../services/settings.js";
 import { normalizedStatus, finiteNumber, stringFromField, truncateText, parseTimestampMs } from "./format.js";
-
-const FAILED_TOOL_STATUSES = new Set([
-  "failed",
-  "error",
-  "errored",
-  "timeout",
-  "timed_out",
-  "denied",
-  "rejected",
-  "crashed",
-  "exception",
-]);
 
 const INFLIGHT_TOOL_STATUSES = new Set([
   "running",

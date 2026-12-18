@@ -518,10 +518,6 @@ func runDarwinCDPAttach(attachCtx context.Context, cdp darwinCDPSession, info Pr
 	return runDarwinCDPAttachWithAssets(attachCtx, cdp, info, options, key, nil, nil)
 }
 
-func runDarwinCDPAttachWithPrevious(attachCtx context.Context, cdp darwinCDPSession, info ProcessInfo, options AttachOptions, key string, prevInstalled map[string]any) (result *AttachResult, retErr error) {
-	return runDarwinCDPAttachWithAssets(attachCtx, cdp, info, options, key, prevInstalled, nil)
-}
-
 func runDarwinCDPAttachWithAssets(attachCtx context.Context, cdp darwinCDPSession, info ProcessInfo, options AttachOptions, key string, prevInstalled map[string]any, preResolved *HostUIAssets) (result *AttachResult, retErr error) {
 	pid := info.PID
 	succeeded := false
@@ -679,10 +675,6 @@ func runDarwinCDPAttachWithAssets(attachCtx context.Context, cdp darwinCDPSessio
 	attached.hostStarted = info.Started
 	succeeded = true
 	return &attached, nil
-}
-
-func injectBundleHash() string {
-	return injectBundleHashFor("", "")
 }
 
 func darwinAttachKey(info ProcessInfo, options AttachOptions) string {

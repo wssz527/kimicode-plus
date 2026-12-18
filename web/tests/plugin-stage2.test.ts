@@ -926,7 +926,7 @@ test("api.ts exposes official install, host-ui hot-update, and devWatch endpoint
       return new Response(JSON.stringify({ pluginId: "dev.demo", sourceDir: "/tmp/demo", startedAt: "2026-12-03T00:00:00Z" }), { status: 200 });
     }
     return new Response(JSON.stringify({ id: "kimicode-plus.cockpit", name: "驾驶舱", state: "DISABLED" }), { status: 200 });
-  }, ["plugins:read", "plugins:write", "update:read", "update:write"]);
+  });
 
   try {
     const installed = await installOfficialPlugin("kimicode-plus.cockpit", {
@@ -1446,7 +1446,7 @@ test("Medium 3: SettingsSurface & api.ts recognize host-ui source 'hot-update' a
       }), { status: 200 });
     }
     return new Response("{}", { status: 200 });
-  }, ["update:read"]);
+  });
   try {
     const status = await hostUIStatus();
     assert.equal(status.source, "hot-update");

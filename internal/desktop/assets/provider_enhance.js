@@ -13,6 +13,10 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     504: 'Gateway Timeout',
   };
   const CATALOG_IMPORT_TTL_MS = 60000;
+  const PENDING_MODELS_KEY = Symbol.for('ekd.providerPendingModels');
+  const NEW_PROVIDER_SCOPE = '__new__';
+  const KNOWN_CAP_TOKENS = new Set(['image_in', 'video_in', 'tool_use']);
+  const THINKING_CAP_TOKENS = new Set(['thinking', 'always_thinking']);
   const FORM_SELECTOR = '.settings-dialog, .ui-dialog, [role="dialog"], .pf, .pmt';
   const DIALOG_SELECTOR = '.settings-dialog, .ui-dialog, [role="dialog"]';
   const openingModels = new Map();
@@ -415,6 +419,129 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     return true;
   }
 
+  function matchProviderPost(input, init) {
+    const parsed = parseOfficialApiRequest(input, init);
+    if (!parsed || parsed.method !== 'POST' || parsed.pathname !== '/api/v1/providers') return null;
+    return { origin: parsed.origin };
+  }
+
+  function isMapLike(value) {
+    return Boolean(value && typeof value.get === 'function' && typeof value.delete === 'function' && typeof value.entries === 'function');
+  }
+
+  function readPendingStore() {
+    const store = globalThis[PENDING_MODELS_KEY] ?? (typeof window !== 'undefined' ? window[PENDING_MODELS_KEY] : null);
+    return isMapLike(store) ? store : null;
+  }
+
+  function collectPendingForProvider(providerId) {
+    const store = readPendingStore();
+    if (!store || !store.size) return null;
+    const matched = new Map();
+    const sources = [];
+    const scopes = providerId ? [providerId, NEW_PROVIDER_SCOPE] : [NEW_PROVIDER_SCOPE];
+    for (const scope of scopes) {
+      const bucket = store.get(scope);
+      if (!isMapLike(bucket) || !bucket.size) continue;
+      for (const [modelId, edit] of bucket.entries()) {
+        if (!modelId || !edit || typeof edit !== 'object' || matched.has(modelId)) continue;
+        matched.set(modelId, edit);
+        sources.push({ scope, modelId });
+      }
+    }
+    return matched.size > 0 ? { matched, sources } : null;
+  }
+
+  function consumePendingEntries(consumed) {
+    if (!consumed || consumed.length === 0) return;
+    const store = readPendingStore();
+    if (!store) return;
+    for (const { scope, modelId } of consumed) {
+      const bucket = store.get(scope);
+      if (isMapLike(bucket)) {
+        bucket.delete(modelId);
+        if (!bucket.size) store.delete(scope);
+      }
+    }
+  }
+
+  function applyPendingEditToWireModel(item, pending) {
+    const next = { ...item };
+    const existingCaps = cleanStringList(ownField(item, 'capabilities'));
+    const hasPendingCaps = Array.isArray(pending.capabilities);
+    const hasPendingThinking = typeof pending.thinking === 'string' && (pending.thinking === 'none' || pending.thinking === 'toggle' || pending.thinking === 'always');
+    if (hasPendingCaps || hasPendingThinking) {
+      const customCaps = existingCaps.filter(c => !KNOWN_CAP_TOKENS.has(c) && !THINKING_CAP_TOKENS.has(c));
+      const baseKnown = hasPendingCaps
+        ? cleanStringList(pending.capabilities).filter(c => KNOWN_CAP_TOKENS.has(c))
+        : existingCaps.filter(c => KNOWN_CAP_TOKENS.has(c));
+      const thinkingTokens = hasPendingThinking
+        ? (pending.thinking === 'always' ? ['thinking', 'always_thinking'] : pending.thinking === 'toggle' ? ['thinking'] : [])
+        : existingCaps.filter(c => THINKING_CAP_TOKENS.has(c));
+      const mergedCaps = [...new Set([...baseKnown, ...thinkingTokens, ...customCaps])];
+      if (mergedCaps.length > 0) next.capabilities = mergedCaps;
+      else delete next.capabilities;
+    }
+    if (Array.isArray(pending.support_efforts)) {
+      delete next.supportEfforts;
+      const efforts = cleanStringList(pending.support_efforts);
+      if (efforts.length > 0) next.support_efforts = efforts;
+      else delete next.support_efforts;
+    }
+    if (typeof pending.adaptive_thinking === 'boolean') {
+      delete next.adaptiveThinking;
+      next.adaptive_thinking = pending.adaptive_thinking;
+    }
+    if (typeof pending.default_effort === 'string') {
+      delete next.defaultEffort;
+      const trimmed = pending.default_effort.trim();
+      if (trimmed) next.default_effort = trimmed;
+      else delete next.default_effort;
+    }
+    if (typeof pending.off_effort === 'string') {
+      delete next.offEffort;
+      const trimmed = pending.off_effort.trim();
+      if (trimmed) next.off_effort = trimmed;
+      else delete next.off_effort;
+    }
+    if (Number.isSafeInteger(pending.max_context_size) && pending.max_context_size > 0) {
+      const curCtx = ownField(next, 'max_context_size', 'maxContextSize');
+      if (!Number.isSafeInteger(curCtx) || curCtx <= 0) {
+        delete next.maxContextSize;
+        next.max_context_size = pending.max_context_size;
+      }
+    }
+    if (Object.hasOwn(pending, 'max_output_size')) {
+      delete next.maxOutputSize;
+      if (Number.isSafeInteger(pending.max_output_size) && pending.max_output_size > 0) {
+        next.max_output_size = pending.max_output_size;
+      } else if (pending.max_output_size === null) {
+        delete next.max_output_size;
+      }
+    }
+    return next;
+  }
+
+  function mergePendingIntoModels(models, providerId) {
+    const pending = collectPendingForProvider(providerId);
+    if (!pending) return { models, consumed: [], mergedIds: new Set() };
+    const sourceByModel = new Map(pending.sources.map(entry => [entry.modelId, entry]));
+    const consumed = [];
+    const mergedIds = new Set();
+    let changed = false;
+    const nextModels = models.map(item => {
+      if (!item || typeof item !== 'object') return item;
+      const modelId = String(item.model || '').trim();
+      if (!modelId || !pending.matched.has(modelId)) return item;
+      changed = true;
+      mergedIds.add(modelId);
+      const src = sourceByModel.get(modelId);
+      if (src) consumed.push(src);
+      return applyPendingEditToWireModel(item, pending.matched.get(modelId));
+    });
+    return { models: changed ? nextModels : models, consumed, mergedIds };
+  }
+
   function matchProviderPut(input, init) {
     const openingOrigin = pendingFormOpen?.form?.isConnected ? pendingFormOpen.openingOrigin : '';
     const parsed = parseOfficialApiRequest(input, init, openingOrigin);
@@ -512,11 +639,18 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
       });
     }
     if (preserveCatalogImport) openingModels.delete(providerId);
+    const { models: mergedPayloadModels, consumed: consumedPending, mergedIds: pendingMergedIds } = mergePendingIntoModels(payload.models, providerId);
+    const effectivePayload = consumedPending.length > 0 ? { ...payload, models: mergedPayloadModels } : payload;
+    const openingObj = preserveCatalogImport ? {} : serializeOpeningModels(providerId);
+    for (const modelId of pendingMergedIds) {
+      delete openingObj[modelId];
+      delete openingObj[`${providerId}/${modelId}`];
+    }
     const requestPayload = {
       providerId,
       expectedOrigin,
-      payload,
-      opening: preserveCatalogImport ? {} : serializeOpeningModels(providerId),
+      payload: effectivePayload,
+      opening: openingObj,
     };
     if (preserveCatalogImport) requestPayload.preserveCatalogImport = true;
     let result;
@@ -530,11 +664,12 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     }
     if (signal?.aborted) throw abortReason(signal);
     if (!result || typeof result !== 'object' || Array.isArray(result)) return createSaveErrorResponse(null);
+    consumePendingEntries(consumedPending);
     if (preserveCatalogImport) recentCatalogImports.delete(`${expectedOrigin}\n${providerId}`);
     if (!removed && enabled) {
-      const nextProviderId = typeof payload.new_id === 'string' && payload.new_id.trim() ? payload.new_id.trim() : providerId;
+      const nextProviderId = typeof effectivePayload.new_id === 'string' && effectivePayload.new_id.trim() ? effectivePayload.new_id.trim() : providerId;
       if (nextProviderId !== providerId) openingModels.delete(providerId);
-      openingModels.set(nextProviderId, buildNextOpening(payload, result.mergedModels));
+      openingModels.set(nextProviderId, buildNextOpening(effectivePayload, result.mergedModels));
       if (pendingFormOpen?.openingCaptured) {
         pendingFormOpen.openingCaptured.delete(providerId);
         pendingFormOpen.openingCaptured.add(nextProviderId);
@@ -580,6 +715,47 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
             openingModels.delete(importedId);
             scan();
           }
+        }
+        return res;
+      });
+    }
+    const providerPost = matchProviderPost(input, init);
+    if (providerPost) {
+      const pendingStore = readPendingStore();
+      if (!pendingStore || pendingStore.size === 0) {
+        return baseFetch.call(thisArg, input, init);
+      }
+      const payload = await readFetchJSON(input, init, signal);
+      if (!payload || typeof payload !== 'object' || !Array.isArray(payload.models)) {
+        return baseFetch.call(thisArg, input, init);
+      }
+      const providerId = typeof payload.id === 'string' ? payload.id.trim() : '';
+      const { models: mergedModels, consumed } = mergePendingIntoModels(payload.models, providerId);
+      if (consumed.length === 0) {
+        return baseFetch.call(thisArg, input, init);
+      }
+      const nextBody = JSON.stringify({ ...payload, models: mergedModels });
+      let nextInput = input;
+      let nextInit;
+      if (init && typeof init === 'object') {
+        nextInit = { ...init, body: nextBody };
+      } else if (typeof Request === 'function' && input instanceof Request) {
+        nextInput = input.url;
+        nextInit = {
+          method: input.method,
+          headers: input.headers,
+          credentials: input.credentials,
+          signal: input.signal,
+          body: nextBody,
+        };
+      } else {
+        nextInit = { method: 'POST', body: nextBody };
+      }
+      return Promise.resolve(baseFetch.call(thisArg, nextInput, nextInit)).then(res => {
+        if (res?.ok && !removed && enabled) {
+          consumePendingEntries(consumed);
+          dispatchOfficialConfigChanged();
+          scan();
         }
         return res;
       });

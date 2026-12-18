@@ -50,7 +50,7 @@ function bucketFromTotals(totals) {
 
 /** cache.history 的分桶 -> usageDaily 的 daily/hourly。
  *  键要与 metrics.usageHourKey / usageDayKey 同形（本地时间），图表才认得。 */
-export function bucketsFromHistory(history) {
+export function bucketsFromHistory(history, legacyUTC = false) {
   const daily = {};
   const hourly = {};
   const unit = history?.unit === "hour" ? "hour" : "day";
@@ -77,7 +77,7 @@ export function bucketsFromHistory(history) {
     // 桶口径与 metrics.addUsageToBucket 一致：input 记全部输入
     const bucket = bucketFromTotals(totals);
     if (point.sub) bucket.sub = bucketFromTotals(point.sub);
-    const keys = historyBucketKeys(point.bucket, unit);
+    const keys = historyBucketKeys(point.bucket, unit, legacyUTC);
     if (!keys) continue;
     const { day, hour } = keys;
     accumulate(daily, day, bucket);
@@ -89,13 +89,14 @@ export function bucketsFromHistory(history) {
 const pad = (value) => String(value).padStart(2, "0");
 const dayKey = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
-function historyBucketKeys(bucket, unit) {
+function historyBucketKeys(bucket, unit, legacyUTC) {
   if (typeof bucket !== "string") return null;
   const local = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?$/.exec(bucket);
   if (local && (unit === "hour") === Boolean(local[2])) {
     const calendar = new Date(`${local[1]}T00:00:00Z`);
     if (Number.isNaN(+calendar) || calendar.toISOString().slice(0, 10) !== local[1] || Number(local[2]) > 23) return null;
-    return { day: local[1], hour: `${local[1]}T${local[2]}` };
+    if (unit !== "hour" || !legacyUTC) return { day: local[1], hour: `${local[1]}T${local[2]}` };
+    bucket += "Z";
   }
   if (unit !== "hour" || !/(?:Z|[+-]\d{2}:?\d{2})$/.test(bucket)) return null;
   const date = new Date(bucket);
@@ -328,7 +329,8 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
   }
 
   function publishHistory(hours, days) {
-    const h24 = hours ? bucketsFromHistory(hours) : null;
+    // Older cache.history responses used UTC hours without a suffix.
+    const h24 = hours ? bucketsFromHistory(hours, hours.range === "24h" && !hours.timeBasis) : null;
     const msg = {};
     if (days) dailyHistory = bucketsFromHistory(days).daily;
     if (days || h24) {

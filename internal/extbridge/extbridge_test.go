@@ -28,6 +28,15 @@ func pickFreePort(t *testing.T) int {
 }
 
 func TestEndToEndMITMModelsChatAndSelfTest(t *testing.T) {
+	for _, profile := range []Profile{KimiCodeProfile(), KimiWorkProfile()} {
+		t.Run(profile.AppID, func(t *testing.T) {
+			testEndToEndMITMForProfile(t, profile)
+		})
+	}
+}
+
+func testEndToEndMITMForProfile(t *testing.T, profile Profile) {
+	t.Helper()
 	upstreamModelsCalled := 0
 	upstreamChatCalled := 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,6 +59,7 @@ func TestEndToEndMITMModelsChatAndSelfTest(t *testing.T) {
 	dir := t.TempDir()
 	port := pickFreePort(t)
 	mgr := NewManager(Options{
+		Profile:         profile,
 		StateDir:        dir,
 		TargetOrigin:    upstream.URL,
 		SharedLeasePath: filepath.Join(dir, "lease.json"),
@@ -70,12 +80,12 @@ func TestEndToEndMITMModelsChatAndSelfTest(t *testing.T) {
 		ChatHandler: func(w http.ResponseWriter, r *http.Request, modelID string) {
 			localModelSeen = modelID
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"id":"kcp-1","model":%q,"choices":[{"message":{"role":"assistant","content":"local-ok"}}]}`, modelID)
+			_, _ = fmt.Fprintf(w, `{"id":"local-1","model":%q,"choices":[{"message":{"role":"assistant","content":"local-ok"}}]}`, modelID)
 		},
 	})
 	defer mgr.Close()
 
-	cfg := DefaultConfig()
+	cfg := profile.DefaultConfig()
 	cfg.Enabled = true
 	cfg.Port = port
 	cfg.TargetModelID = "anthropic/claude-sonnet"
@@ -83,8 +93,11 @@ func TestEndToEndMITMModelsChatAndSelfTest(t *testing.T) {
 	if err := mgr.Configure(cfg); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
+	if mgr.ListenPort() != port {
+		t.Fatalf("ListenPort = %d, want %d", mgr.ListenPort(), port)
+	}
 
-	// 1. Verify /health and /kcp-extbridge.pac.
+	// 1. Verify /health and every PAC path (canonical + legacy).
 	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
 	if err != nil {
 		t.Fatalf("GET /health: %v", err)
@@ -92,18 +105,20 @@ func TestEndToEndMITMModelsChatAndSelfTest(t *testing.T) {
 	var health map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	_ = resp.Body.Close()
-	if health["appId"] != AppID || health["pacPath"] != CanonicalPACPath || health["modelPrefix"] != ModelPrefix {
+	if health["appId"] != profile.AppID || health["pacPath"] != profile.CanonicalPACPath || health["modelPrefix"] != profile.ModelPrefix {
 		t.Fatalf("unexpected /health payload: %+v", health)
 	}
 
-	pacResp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d%s", port, CanonicalPACPath))
-	if err != nil {
-		t.Fatalf("GET PAC: %v", err)
-	}
-	pacBytes, _ := io.ReadAll(pacResp.Body)
-	_ = pacResp.Body.Close()
-	if !strings.Contains(string(pacBytes), fmt.Sprintf("127.0.0.1:%d", port)) {
-		t.Fatalf("unexpected PAC body: %s", string(pacBytes))
+	for _, pacPath := range profile.AllPACPaths() {
+		pacResp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d%s", port, pacPath))
+		if err != nil {
+			t.Fatalf("GET %s: %v", pacPath, err)
+		}
+		pacBytes, _ := io.ReadAll(pacResp.Body)
+		_ = pacResp.Body.Close()
+		if pacResp.StatusCode != http.StatusOK || !strings.Contains(string(pacBytes), fmt.Sprintf("127.0.0.1:%d", port)) {
+			t.Fatalf("unexpected PAC body for %s (%d): %s", pacPath, pacResp.StatusCode, string(pacBytes))
+		}
 	}
 
 	// 2. Verify SelfTest passes end-to-end.
@@ -152,25 +167,26 @@ func TestEndToEndMITMModelsChatAndSelfTest(t *testing.T) {
 		return innerResp, body
 	}
 
-	// 3. Extension GET /coding/v1/models injects kcp/ model alongside official model.
+	// 3. Extension GET /coding/v1/models injects prefixed model alongside official model.
+	prefixedID := profile.ModelPrefix + "anthropic/claude-sonnet"
 	mReq, _ := http.NewRequest(http.MethodGet, "https://agent-gw.kimi.com/coding/v1/models", nil)
 	mReq.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
 	mResp, mBody := doViaProxy(mReq)
-	if mResp.StatusCode != 200 || !strings.Contains(string(mBody), `"kcp/anthropic/claude-sonnet"`) || !strings.Contains(string(mBody), `"k2d8"`) {
+	if mResp.StatusCode != 200 || !strings.Contains(string(mBody), `"`+prefixedID+`"`) || !strings.Contains(string(mBody), `"k2d8"`) {
 		t.Fatalf("models merge failed: status=%d body=%s", mResp.StatusCode, string(mBody))
 	}
 	if upstreamModelsCalled != 1 {
 		t.Fatalf("expected 1 upstream /models call, got %d", upstreamModelsCalled)
 	}
 
-	// 4. Extension POST /coding/v1/chat/completions with kcp/ prefix routes to local ChatHandler.
+	// 4. Extension POST /coding/v1/chat/completions with profile prefix routes to local ChatHandler.
 	cReq, _ := http.NewRequest(http.MethodPost, "https://agent-gw.kimi.com/coding/v1/chat/completions",
-		bytes.NewBufferString(`{"model":"kcp/anthropic/claude-sonnet","messages":[{"role":"user","content":"hi"}]}`))
+		bytes.NewBufferString(fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}]}`, prefixedID)))
 	cReq.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
 	cReq.Header.Set("Content-Type", "application/json")
 	cResp, cBody := doViaProxy(cReq)
 	if cResp.StatusCode != 200 || localModelSeen != "anthropic/claude-sonnet" || !strings.Contains(string(cBody), "local-ok") {
-		t.Fatalf("kcp/ chat routing failed: status=%d model=%q body=%s", cResp.StatusCode, localModelSeen, string(cBody))
+		t.Fatalf("prefixed chat routing failed: status=%d model=%q body=%s", cResp.StatusCode, localModelSeen, string(cBody))
 	}
 
 	// 5. Quick-action selection request intercepts to TargetModelID.
@@ -186,7 +202,7 @@ func TestEndToEndMITMModelsChatAndSelfTest(t *testing.T) {
 
 	// 6. Non-extension request passes straight through to upstream.
 	pReq, _ := http.NewRequest(http.MethodPost, "https://agent-gw.kimi.com/coding/v1/chat/completions",
-		bytes.NewBufferString(`{"model":"kcp/anthropic/claude-sonnet","messages":[{"role":"user","content":"hi"}]}`))
+		bytes.NewBufferString(fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}]}`, prefixedID)))
 	pReq.Header.Set("Content-Type", "application/json")
 	pResp, pBody := doViaProxy(pReq)
 	if pResp.StatusCode != 200 || upstreamChatCalled != 1 || !strings.Contains(string(pBody), "official-ok") {

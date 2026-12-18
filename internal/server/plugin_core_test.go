@@ -439,3 +439,17 @@ func TestPluginCorePropagatesNativeErrors(t *testing.T) {
 		t.Fatalf("sessions.compact stale revision => %d %s, want 409 CONFIRMATION_STALE", code, body)
 	}
 }
+
+func TestExtBridgeErrorTranslation(t *testing.T) {
+	for _, code := range []string{"sysproxy_owner_changed", "sysproxy_restore_cancelled", "sysproxy_busy"} {
+		err := translateNativeError("extbridge.takeover", errors.New(code))
+		var exposed *plugins.Error
+		if !errors.As(err, &exposed) || exposed.Code != code {
+			t.Fatalf("missing bridge error: %v", err)
+		}
+	}
+	raw := errors.New("sysproxy_read_failed: private details")
+	if translateNativeError("extbridge.takeover", raw) != raw {
+		t.Fatal("raw OS error promoted to public message")
+	}
+}

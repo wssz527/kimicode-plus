@@ -92,28 +92,28 @@ type NativeService struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu                    sync.Mutex
-	nextSessionViewSeq    uint64
-	sessionViewSeq        map[string]uint64
-	sessionReads          map[string]int
-	archivedSessions       map[string]time.Time
-	releasedInteractions  map[string]map[string]NativeInteraction
-	removedTurns          map[string]map[string]bool
-	configSaveMu          sync.Mutex
-	automationMu          sync.Mutex
-	compactionMu          sync.Mutex
-	commitGateMu          sync.Mutex
+	mu                        sync.Mutex
+	nextSessionViewSeq        uint64
+	sessionViewSeq            map[string]uint64
+	sessionReads              map[string]int
+	archivedSessions          map[string]time.Time
+	releasedInteractions      map[string]map[string]NativeInteraction
+	removedTurns              map[string]map[string]bool
+	configSaveMu              sync.Mutex
+	automationMu              sync.Mutex
+	compactionMu              sync.Mutex
+	commitGateMu              sync.Mutex
 	automationPausedForSwitch bool
-	automationCommitWG    sync.WaitGroup
-	accountConsumeMu      sync.Mutex
-	inFlightAccountConsume map[string]bool
-	automationWake        chan struct{}
-	featureMu             sync.Mutex
-	cacheMu               sync.Mutex
-	providerModelsSemOnce sync.Once
-	providerModelsSem     chan struct{}
-	publicModelCatalog    publicModelCatalog
-	watchMu               sync.Mutex
+	automationCommitWG        sync.WaitGroup
+	accountConsumeMu          sync.Mutex
+	inFlightAccountConsume    map[string]bool
+	automationWake            chan struct{}
+	featureMu                 sync.Mutex
+	cacheMu                   sync.Mutex
+	providerModelsSemOnce     sync.Once
+	providerModelsSem         chan struct{}
+	publicModelCatalog        publicModelCatalog
+	watchMu                   sync.Mutex
 	// watchOpMu serializes subscribe and unsubscribe transitions. It is separate
 	// from watchMu because one transition includes a network call: holding the
 	// reference map only while it is read would let a second caller see a
@@ -206,14 +206,15 @@ type NativeService struct {
 	idleConfigCache map[string]any
 	idleConfigAt    time.Time
 
+	extBridgeEditMu           sync.Mutex
 	extBridgeMu               sync.Mutex
 	extBridge                 *extbridge.Manager
 	extBridgeCachedCatalog    configSnapshot
 	extBridgeClient           *http.Client
 	extBridgeDefaultClient    *http.Client
 	extBridgeDefaultTransport *http.Transport
-	idleVerifyPoll  time.Duration
-	intentPrunedAt  time.Time
+	idleVerifyPoll            time.Duration
+	intentPrunedAt            time.Time
 }
 
 const addonFeaturesKey = "features"
@@ -910,6 +911,14 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		return s.saveOfficialProviderForm(ctx, input)
 	case "providers.modelSuggestion":
 		return s.providerModelSuggestion(ctx, input)
+	case "providers.catalogStatus":
+		return s.providerCatalogStatus(ctx, input)
+	case "providers.catalogRefresh":
+		return s.providerCatalogRefresh(ctx, input)
+	case "providers.resolveModelPreview":
+		return s.providerResolveModelPreview(ctx, input)
+	case "providers.discoverModels":
+		return s.providerDiscoverModels(ctx, input)
 	case "agents.pool.get":
 		return s.agentsPoolGet(ctx)
 	case "agents.pool.set":

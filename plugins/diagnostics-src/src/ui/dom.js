@@ -1,3 +1,5 @@
+import { surfaceClasses as mapClasses, drawIcon } from "../../../build/shared/dom.js";
+import { createFrameDom } from "../../../build/shared/frame-dom.js";
 const ICONS = Object.freeze({
   stethoscope: [
     "M4 4v5a4 4 0 0 0 8 0V4",
@@ -98,145 +100,13 @@ const SHARED_CLASSES = {
   "diag-fallback-textarea": "ekdp-p-textarea",
 };
 
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map(name => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some(name => name.startsWith("ekdp-p-btn "))) {
-    if (names.some(name => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some(name => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some(name => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+const surfaceClasses = value => mapClasses(SHARED_CLASSES, value);
 
-const propsByNode = new WeakMap();
-const listenersByNode = new WeakMap();
-const iconKeys = new WeakMap();
-const properties = new Set(["disabled", "value", "readOnly", "checked", "selected"]);
-
-function applyProps(node, props, previous = {}) {
-  for (const key of new Set([...Object.keys(previous), ...Object.keys(props)])) {
-    const value = props[key];
-    if (key.startsWith("on")) {
-      let listeners = listenersByNode.get(node);
-      if (!listeners) listenersByNode.set(node, listeners = new Map());
-      const existing = listeners.get(key);
-      if (existing) existing.handler = value;
-      else if (typeof value === "function") {
-        const listener = { handler: value };
-        listeners.set(key, listener);
-        node.addEventListener(key.slice(2).toLowerCase(), event => listener.handler?.(event));
-      }
-      continue;
-    }
-    if (key === "text") continue;
-    if (key === "className") {
-      if (value !== previous[key]) node.className = surfaceClasses(value || "");
-    } else if (properties.has(key)) {
-      const next = key === "value" ? String(value ?? "") : Boolean(value);
-      if (node[key] !== next || (key === "value" && String(node.tagName || "").toUpperCase() === "SELECT")) node[key] = next;
-    } else if (value !== previous[key]) {
-      if (value == null || value === false) node.removeAttribute(key);
-      else node.setAttribute(key, value === true ? "" : String(value));
-    }
-  }
-  propsByNode.set(node, props);
-}
-
-export function el(doc, tag, props = {}, children = []) {
-  const node = doc.createElement(tag);
-  for (const child of Array.isArray(children) ? children : [children]) {
-    if (child == null || child === false) continue;
-    if (typeof child === "string" || typeof child === "number") {
-      const text = String(child);
-      node.append(typeof doc.createTextNode === "function" ? doc.createTextNode(text) : el(doc, "span", { text }));
-    } else {
-      node.append(child);
-    }
-  }
-  applyProps(node, props ?? {});
-  if (props?.text != null) node.textContent = String(props.text);
-  return node;
-}
-
-function nodeKey(node) {
-  return node?.getAttribute?.("data-render-key");
-}
-
-function sameKind(current, next) {
-  if (current?.nodeType !== next.nodeType || current?.tagName !== next.tagName) return false;
-  const icon = iconKeys.get(next);
-  if (icon) return icon === iconKeys.get(current);
-  const key = nodeKey(next);
-  if (key != null || nodeKey(current) != null) return key === nodeKey(current);
-  const firstClass = node => propsByNode.get(node)?.className?.split(" ", 1)[0];
-  return firstClass(current) === firstClass(next);
-}
-
-export function patchNode(current, next) {
-  if (current === next) return;
-  if (current.nodeType === 3) {
-    if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
-    return;
-  }
-  const props = propsByNode.get(next);
-  if (!props) return;
-  const previous = propsByNode.get(current);
-  if (props.text != null) {
-    if (String(props.text) !== current.textContent) current.textContent = String(props.text);
-  } else {
-    if (previous?.text != null) current.textContent = "";
-    patchChildren(current, Array.from(next.childNodes));
-  }
-  applyProps(current, props, previous);
-}
-
-export function patchChildren(host, desired) {
-  const current = Array.from(host.childNodes);
-  const keyed = new Map(current.filter(node => nodeKey(node) != null).map(node => [nodeKey(node), node]));
-  const retained = new Set();
-  const nodes = [];
-  for (const next of desired) {
-    if (!next) continue;
-    const key = nodeKey(next);
-    const match = key != null ? keyed.get(key) : current.find(node => !retained.has(node) && sameKind(node, next));
-    if (match && sameKind(match, next)) {
-      retained.add(match);
-      patchNode(match, next);
-      nodes.push(match);
-    } else {
-      nodes.push(next);
-    }
-  }
-  for (const old of current) if (!retained.has(old)) old.remove();
-  for (const [index, node] of nodes.entries()) {
-    const reference = host.childNodes[index];
-    if (node === reference) continue;
-    if (reference) host.insertBefore(node, reference);
-    else host.append(node);
-  }
-}
+const { el, patchNode, patchChildren, iconKeys } = createFrameDom(surfaceClasses);
+export { el, patchNode, patchChildren };
 
 export function createIcon(doc, name, size = 14) {
-  const ns = "http://www.w3.org/2000/svg";
-  const makeSvg = tag => (typeof doc.createElementNS === "function" ? doc.createElementNS(ns, tag) : doc.createElement(tag));
-  const svg = makeSvg("svg");
+  const svg = drawIcon(doc, ICONS[name] || [], size);
   iconKeys.set(svg, `${name}:${size}`);
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const paths = ICONS[name] || [];
-  for (const d of paths) {
-    const path = makeSvg("path");
-    path.setAttribute("d", d);
-    appendNode(svg, path);
-  }
   return svg;
 }

@@ -32,8 +32,14 @@ const (
 // EmbeddedHostUIVersion is the version of the four Host UI files compiled into
 // the core. It is independent of the core release version: a core release may
 // ship unchanged UI assets. Update it whenever those embedded files change.
-// 0.2.28 isolates event transport failures and preserves panels across remounts.
-const EmbeddedHostUIVersion = "0.2.28"
+// 0.2.30 shares HUD actions across plugin APIs and trims unused host styles.
+const EmbeddedHostUIVersion = "0.2.30"
+
+// HostUIFiles is shared by the packager and desktop validator. Return a new
+// slice so a caller cannot change the accepted files for other clients.
+func HostUIFiles() []string {
+	return []string{"renderer.js", "provider_enhance.js", "host/enhancement.js", "host/enhancement.css"}
+}
 
 // MinHostUICoreVersion is the minimum core version the current external Host UI
 // line requires: hot-update bundles built from 0.2.23 assets depend on the
@@ -285,6 +291,9 @@ func ValidateHostUIEntry(entry OfficialHostUIEntry) error {
 }
 
 func ExtractHostUIArchive(archive []byte, required []string, expectedDigest string) (map[string][]byte, error) {
+	if len(archive) > MaxHostUIArchiveBytes {
+		return nil, errors.New("host-ui 压缩包超出大小限制")
+	}
 	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {
 		return nil, errors.New("host-ui 压缩包格式无效")

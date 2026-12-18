@@ -3,6 +3,7 @@ package extbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -169,9 +170,16 @@ func parseLoopbackPACURL(raw string) (path string, port int, ok bool) {
 	return u.Path, portNum, true
 }
 
-// ClassifyPACURL determines whether raw belongs to KimiCode+, a known sibling
-// Kimi Plus app (such as KimiWork +), or an unrelated third-party PAC script.
+// ClassifyPACURL determines whether raw belongs to the default KimiCode+
+// profile, a known sibling Kimi Plus app, or an unrelated third-party PAC script.
 func ClassifyPACURL(raw string, ownPort int, lease *SharedLease) PACClassification {
+	return ClassifyPACURLWithProfile(KimiCodeProfile(), raw, ownPort, lease)
+}
+
+// ClassifyPACURLWithProfile determines whether raw belongs to profile, a known
+// sibling Kimi Plus app, or an unrelated third-party PAC script.
+func ClassifyPACURLWithProfile(profile Profile, raw string, ownPort int, lease *SharedLease) PACClassification {
+	profile = profile.Normalize()
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return PACClassification{Kind: PACOwnerNone}
@@ -180,18 +188,28 @@ func ClassifyPACURL(raw string, ownPort int, lease *SharedLease) PACClassificati
 	if !ok {
 		return PACClassification{Kind: PACOwnerThirdParty}
 	}
-	if strings.EqualFold(path, CanonicalPACPath) {
+	if profile.MatchesPACPath(path) {
 		return PACClassification{
 			Kind:           PACOwnerSelf,
 			Port:           port,
 			MatchesOwnPort: ownPort <= 0 || port == ownPort,
 		}
 	}
-	if strings.EqualFold(path, SiblingKimiWorkPACPath) || strings.EqualFold(path, SiblingKimiWorkLegacyPACPath) {
-		name := SiblingKimiWorkAppName
-		appID := SiblingKimiWorkAppID
-		if lease != nil && lease.Owner != nil && lease.Owner.AppID != "" && lease.Owner.AppID != AppID {
-			if strings.EqualFold(strings.TrimSpace(lease.Owner.PACURL), trimmed) || lease.Owner.AppID == SiblingKimiWorkAppID {
+	for _, sib := range profile.Siblings {
+		matched := false
+		for _, candidate := range sib.AllPACPaths() {
+			if strings.EqualFold(path, candidate) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		name := sib.AppName
+		appID := sib.AppID
+		if lease != nil && lease.Owner != nil && lease.Owner.AppID != "" && lease.Owner.AppID != profile.AppID {
+			if strings.EqualFold(strings.TrimSpace(lease.Owner.PACURL), trimmed) || lease.Owner.AppID == sib.AppID {
 				appID = lease.Owner.AppID
 				if strings.TrimSpace(lease.Owner.AppName) != "" {
 					name = lease.Owner.AppName
@@ -209,7 +227,7 @@ func ClassifyPACURL(raw string, ownPort int, lease *SharedLease) PACClassificati
 			},
 		}
 	}
-	if lease != nil && lease.Owner != nil && lease.Owner.AppID != "" && lease.Owner.AppID != AppID {
+	if lease != nil && lease.Owner != nil && lease.Owner.AppID != "" && lease.Owner.AppID != profile.AppID {
 		ownerURL := strings.TrimSpace(lease.Owner.PACURL)
 		if ownerURL != "" && strings.EqualFold(ownerURL, trimmed) {
 			name := strings.TrimSpace(lease.Owner.AppName)
@@ -265,34 +283,36 @@ func ProbeSiblingAlive(ctx context.Context, pacURL string, port int) bool {
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
-func claimSharedLeaseOwnership(leasePath string, port int, pacURL string) {
+func claimSharedLeaseOwnership(leasePath string, profile Profile, port int, pacURL string) {
 	if strings.TrimSpace(leasePath) == "" {
 		return
 	}
+	profile = profile.Normalize()
 	lease, _ := ReadSharedLease(leasePath)
 	lease.SchemaVersion = LeaseSchemaVersion
 	lease.Owner = &LeaseOwner{
-		AppID:       AppID,
-		AppName:     AppName,
+		AppID:       profile.AppID,
+		AppName:     profile.AppName,
 		Port:        port,
 		PACURL:      pacURL,
-		ModelPrefix: ModelPrefix,
+		ModelPrefix: profile.ModelPrefix,
 		PID:         os.Getpid(),
 		UpdatedAt:   time.Now().UnixMilli(),
 	}
 	_ = WriteSharedLease(leasePath, lease)
 }
 
-func releaseSharedLeaseOwnership(leasePath string, clearOriginal bool) {
+func releaseSharedLeaseOwnership(leasePath string, profile Profile, clearOriginal bool) {
 	if strings.TrimSpace(leasePath) == "" {
 		return
 	}
+	profile = profile.Normalize()
 	lease, ok := ReadSharedLease(leasePath)
 	if !ok {
 		return
 	}
 	// Never clear a lease currently owned by a sibling app.
-	if lease.Owner != nil && lease.Owner.AppID != "" && lease.Owner.AppID != AppID {
+	if lease.Owner != nil && lease.Owner.AppID != "" && lease.Owner.AppID != profile.AppID {
 		return
 	}
 	lease.Owner = nil
@@ -308,44 +328,22 @@ func releaseSharedLeaseOwnership(leasePath string, clearOriginal bool) {
 	_ = WriteSharedLease(leasePath, lease)
 }
 
-func ensureSharedOriginalWinBackup(leasePath string, hadURL bool, prevURL string) {
-	if strings.TrimSpace(leasePath) == "" {
-		return
+func saveOriginalProxy(path string, profile Profile, original SharedOriginalProxy) error {
+	if path == "" {
+		return errors.New("sysproxy_backup_failed")
 	}
-	lease, _ := ReadSharedLease(leasePath)
-	if lease.OriginalProxy != nil {
-		return
-	}
-	lease.SchemaVersion = LeaseSchemaVersion
-	lease.OriginalProxy = &SharedOriginalProxy{
-		CapturedBy:     AppID,
-		CapturedAt:     time.Now().UnixMilli(),
-		WinHadURL:      hadURL,
-		WinPreviousURL: prevURL,
-	}
-	_ = WriteSharedLease(leasePath, lease)
-}
-
-func ensureSharedOriginalDarwinBackup(leasePath string, services []darwinServicePACBackup) {
-	if strings.TrimSpace(leasePath) == "" || len(services) == 0 {
-		return
-	}
-	lease, _ := ReadSharedLease(leasePath)
-	if lease.OriginalProxy != nil && len(lease.OriginalProxy.DarwinServices) > 0 {
-		return
-	}
-	lease.SchemaVersion = LeaseSchemaVersion
-	if lease.OriginalProxy == nil {
-		lease.OriginalProxy = &SharedOriginalProxy{
-			CapturedBy: AppID,
-			CapturedAt: time.Now().UnixMilli(),
-		}
-	}
-	lease.OriginalProxy.DarwinServices = append([]darwinServicePACBackup(nil), services...)
-	_ = WriteSharedLease(leasePath, lease)
+	lease, _ := ReadSharedLease(path)
+	original.CapturedBy = profile.Normalize().AppID
+	original.CapturedAt = time.Now().UnixMilli()
+	lease.OriginalProxy = &original
+	return WriteSharedLease(path, lease)
 }
 
 func (m *Manager) enrichSystemProxyWithLease(ctx context.Context, st SystemProxyStatus, port int) SystemProxyStatus {
+	// Native multi-service inspection is richer than one configured URL.
+	if st.OwnService || st.SiblingOwner != nil || st.ConflictPAC || st.CheckError != "" {
+		return st
+	}
 	lease, hasLease := ReadSharedLease(m.sharedLeasePath())
 	probe := m.opts.ProbeSiblingAlive
 	if probe == nil {
@@ -353,34 +351,23 @@ func (m *Manager) enrichSystemProxyWithLease(ctx context.Context, st SystemProxy
 	}
 
 	if strings.TrimSpace(st.ConfiguredURL) != "" {
-		cls := ClassifyPACURL(st.ConfiguredURL, port, &lease)
+		cls := ClassifyPACURLWithProfile(m.profile, st.ConfiguredURL, port, &lease)
 		switch cls.Kind {
 		case PACOwnerSelf:
 			st.Active = cls.MatchesOwnPort
-			st.ConflictPAC = false
-			st.ConflictPACURL = ""
-			st.SiblingOwner = nil
 		case PACOwnerSibling:
 			st.Active = false
-			st.ConflictPAC = false
-			st.ConflictPACURL = ""
-			sib := *cls.Sibling
-			if st.SiblingOwner != nil && st.SiblingOwner.AppID == sib.AppID {
-				sib.Alive = st.SiblingOwner.Alive
-			} else {
-				sib.Alive = probe(ctx, sib.PACURL, sib.Port)
-			}
-			st.SiblingOwner = &sib
+			st.SiblingOwner = cls.Sibling
+			st.SiblingOwner.Alive = probe(ctx, cls.Sibling.PACURL, cls.Port)
 		case PACOwnerThirdParty:
 			st.Active = false
 			st.ConflictPAC = true
 			st.ConflictPACURL = st.ConfiguredURL
-			st.SiblingOwner = nil
 		}
 		return st
 	}
 
-	if st.SiblingOwner == nil && !st.Active && !st.ConflictPAC && hasLease && lease.Owner != nil && lease.Owner.AppID != "" && lease.Owner.AppID != AppID {
+	if !st.Active && hasLease && lease.Owner != nil && lease.Owner.AppID != "" && lease.Owner.AppID != m.profile.AppID {
 		if probe(ctx, lease.Owner.PACURL, lease.Owner.Port) {
 			name := strings.TrimSpace(lease.Owner.AppName)
 			if name == "" {
@@ -396,4 +383,30 @@ func (m *Manager) enrichSystemProxyWithLease(ctx context.Context, st SystemProxy
 		}
 	}
 	return st
+}
+
+// Lock a stable sibling file, not the atomically replaced lease. Both apps
+// hold it from the live ownership check until the OS and lease agree. Never
+// queue a silent sync behind a user's authorization dialog.
+func (m *Manager) lockPAC() (func(), error) {
+	if m.opts.InspectSysProxy != nil && m.opts.SharedLeasePath == "" {
+		return func() {}, nil // isolated platform adapter
+	}
+	path := m.sharedLeasePath()
+	if path == "" {
+		return nil, errors.New("sysproxy_unavailable")
+	}
+	dir := filepath.Dir(path)
+	if ensureNotSymlink(dir) != nil || os.MkdirAll(dir, 0700) != nil || ensureNotSymlink(path+".lock") != nil {
+		return nil, errors.New("sysproxy_unavailable")
+	}
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, errors.New("sysproxy_unavailable")
+	}
+	if err := tryLockPAC(f.Fd()); err != nil {
+		f.Close()
+		return nil, errors.New("sysproxy_busy")
+	}
+	return func() { _ = f.Close() }, nil
 }

@@ -32,12 +32,6 @@ export class ApiError extends Error {
   }
 }
 
-export interface PairResult {
-  sessionToken: string;
-  permissions: string[];
-  expiresAt?: string;
-}
-
 const BRIDGE_CREDENTIAL_CODES = new Set([
   "TOKEN_EXPIRED",
   "BRIDGE_SESSION_EXPIRED",
@@ -174,13 +168,6 @@ export function createSessionWatchBinding<V>(options: {
       await release();
     },
   };
-}
-
-export interface AuthSnapshot {
-  status: "unpaired" | "pairing" | "paired" | "expired";
-  permissions: string[];
-  expiresAt: string | null;
-  message: string | null;
 }
 
 export interface ModuleState {
@@ -453,101 +440,11 @@ export interface MonitorMigrationResult {
 const API_BASE = "/enhance/v1";
 const REQUEST_TIMEOUT_MS = 20_000;
 
-let sessionToken: string | null = null;
-let sessionExpiresAt: string | null = null;
-let sessionPermissions: string[] = [];
-let authStatus: AuthSnapshot["status"] = "unpaired";
-let authMessage: string | null = null;
-const authListeners = new Set<() => void>();
-
-let authSnapshot: AuthSnapshot = { status: "unpaired", permissions: [], expiresAt: null, message: null };
-
-function publishAuth(): void {
-  authSnapshot = {
-    status: authStatus,
-    permissions: [...sessionPermissions],
-    expiresAt: sessionExpiresAt,
-    message: authMessage,
-  };
-  for (const listener of authListeners) listener();
-}
-
-export function subscribeAuth(listener: () => void): () => void {
-  authListeners.add(listener);
-  return () => authListeners.delete(listener);
-}
-
-export function authSnapshotValue(): AuthSnapshot {
-  return authSnapshot;
-}
-
-export function hasPermission(permission: string): boolean {
-  return sessionPermissions.includes(permission);
-}
-
-
-export function clearSession(message: string | null = null): void {
-  coreTransport = null;
-  sessionToken = null;
-  sessionPermissions = [];
-  sessionExpiresAt = null;
-  authStatus = "unpaired";
-  authMessage = message;
-  publishAuth();
-}
-
-export function consumePairingFragment(): string | null {
-  if (typeof window === "undefined") return null;
-  const hash = window.location.hash;
-  if (!hash.startsWith("#pair=")) return null;
-  const raw = hash.slice("#pair=".length);
-  const clean = window.location.pathname + window.location.search;
-  window.history.replaceState(null, "", clean);
-  try {
-    const value = decodeURIComponent(raw).trim();
-    return value.length > 0 ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function pair(pairingToken: string): Promise<PairResult> {
-  const token = pairingToken.trim();
-  if (!token) throw new ApiError(400, "PAIRING_EMPTY", "请输入配对凭据");
-  authStatus = "pairing";
-  authMessage = null;
-  publishAuth();
-  try {
-    const result = await request<PairResult>("/pair", {
-      method: "POST",
-      body: { pairingToken: token },
-      anonymous: true,
-    });
-    if (!result.sessionToken) throw new ApiError(500, "PAIRING_INVALID", "核心返回了空会话凭据");
-    sessionToken = result.sessionToken;
-    sessionPermissions = Array.isArray(result.permissions) ? result.permissions : [];
-    sessionExpiresAt = result.expiresAt ?? null;
-    authStatus = "paired";
-    authMessage = null;
-    publishAuth();
-    return result;
-  } catch (error) {
-    sessionToken = null;
-    sessionPermissions = [];
-    sessionExpiresAt = null;
-    authStatus = "unpaired";
-    authMessage = error instanceof Error ? error.message : "配对失败";
-    publishAuth();
-    throw error;
-  }
-}
-
 interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: unknown;
   query?: Record<string, string | number | undefined | null>;
   headers?: Record<string, string>;
-  anonymous?: boolean;
   signal?: AbortSignal;
 }
 
@@ -591,22 +488,16 @@ async function parseError(response: Response): Promise<ApiError> {
 
 export type CoreTransport = (path: string, init: RequestInit) => Promise<Response>;
 let coreTransport: CoreTransport | null = null;
-export function connectHostTransport(transport: CoreTransport | null, permissions: string[] = []) {
-  sessionToken = null;
+export function connectHostTransport(transport: CoreTransport | null) {
   coreTransport = transport;
-  sessionExpiresAt = null;
-  authMessage = null;
-  sessionPermissions = permissions;
-  authStatus = transport ? "paired" : "unpaired";
-  publishAuth();
 }
 export async function coreRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   return request<T>(path, options);
 }
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = "GET", body, query, headers: extraHeaders, anonymous = false, signal } = options;
-  if (!anonymous && !sessionToken && !coreTransport) {
-    throw new ApiError(401, "AUTH_REQUIRED", "尚未连接本地核心，请先完成配对");
+  const { method = "GET", body, query, headers: extraHeaders, signal } = options;
+  if (!coreTransport) {
+    throw new ApiError(401, "AUTH_REQUIRED", "尚未连接增强核心");
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -615,10 +506,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   try {
     const headers: Record<string, string> = { Accept: "application/json", ...extraHeaders };
     if (body !== undefined || method !== "GET") headers["Content-Type"] = "application/json";
-    if (!anonymous && sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
     let response: Response;
     try {
-      response = await (coreTransport ?? fetch)(`${API_BASE}${path}${buildQuery(query)}`, {
+      response = await coreTransport(`${API_BASE}${path}${buildQuery(query)}`, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -643,15 +533,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     }
     if (!response.ok) {
       const apiError = await parseError(response);
-      if (apiError.status === 401 && !anonymous) {
-        // In host bridge mode the transport belongs to the official host, not to
-        // this page's pairing session. Clearing it would drop every later request
-        // the whole surface still needs; only the standalone browser token is
-        // cleared here.
-        if (coreTransport === null) {
-          clearSession("会话已过期或未获授权，请重新配对。凭证只保存在当前页面内存中。");
-        }
-      }
       throw apiError;
     }
     if (response.status === 204) return undefined as T;
@@ -731,7 +612,6 @@ export const devWatch = {
 };
 
 export const api = {
-  pair,
   installPlugin,
   installOfficialPlugin,
   hostUIStatus,
@@ -746,12 +626,6 @@ export const api = {
   },
   devWatch,
   pluginLegal: (id: string) => request<PluginLegal>(`/plugins/${encodeURIComponent(id)}/legal`),
-  auth: {
-    snapshot: authSnapshotValue,
-    subscribe: subscribeAuth,
-    clear: clearSession,
-    hasPermission,
-  },
   health: () => request<Health>("/health"),
   settings: {
     get: () => request<Settings>("/settings"),

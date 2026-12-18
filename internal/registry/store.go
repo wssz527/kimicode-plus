@@ -77,6 +77,7 @@ var migrations = []string{
 	`ALTER TABLE registry_capabilities ADD COLUMN source_revision TEXT`,
 	`CREATE TABLE registry_catalog(id INTEGER PRIMARY KEY CHECK(id=1),raw BLOB NOT NULL,retrieved_at TEXT NOT NULL,checked_at TEXT NOT NULL,etag TEXT NOT NULL,last_modified TEXT NOT NULL,sha256 TEXT NOT NULL,last_error TEXT NOT NULL)`,
 	`INSERT INTO registry_catalog VALUES(1,x'','','','','','','')`,
+	`CREATE TABLE registry_catalog_sources(source_id TEXT PRIMARY KEY,source_url TEXT NOT NULL,raw BLOB NOT NULL,retrieved_at TEXT NOT NULL,checked_at TEXT NOT NULL DEFAULT '',etag TEXT NOT NULL DEFAULT '',last_modified TEXT NOT NULL DEFAULT '',sha256 TEXT NOT NULL DEFAULT '',model_count INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '')`,
 }
 
 func (s *Service) migrate() error {
@@ -126,62 +127,6 @@ func (s *Service) providerExists(q queryer, id string) (bool, error) {
 		return false, err
 	}
 	return true, nil
-}
-
-func (s *Service) loadAll(q queryer) (map[modelKey]*modelRecord, error) {
-	rows, err := q.Query(`SELECT m.provider_id, m.model_id, m.display_name, m.metadata_json,
-		c.field, c.value_kind, c.value_number, c.value_boolean, c.source, c.fetched_at, c.observed_ms, c.source_url, c.source_revision
-		FROM registry_models m
-		LEFT JOIN registry_capabilities c ON c.provider_id=m.provider_id AND c.model_id=m.model_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[modelKey]*modelRecord{}
-	for rows.Next() {
-		var key modelKey
-		var displayName, metadata string
-		var field, kind, source, fetchedAt sql.NullString
-		var number sql.NullFloat64
-		var boolean sql.NullInt64
-		var observed sql.NullInt64
-		var sourceURL, sourceRevision sql.NullString
-		if err := rows.Scan(&key.ProviderID, &key.ModelID, &displayName, &metadata,
-			&field, &kind, &number, &boolean, &source, &fetchedAt, &observed, &sourceURL, &sourceRevision); err != nil {
-			return nil, err
-		}
-		rec, ok := out[key]
-		if !ok {
-			rec = newModelRecord(key.ProviderID, key.ModelID)
-			rec.DisplayName = displayName
-			if err := json.Unmarshal([]byte(metadata), &struct {
-				AutoName         *string                `json:"autoName"`
-				ManualName       **string               `json:"manualName"`
-				AutoCapabilities *map[string]Capability `json:"autoCapabilities"`
-			}{&rec.AutoName, &rec.ManualName, &rec.AutoCapabilities}); err != nil {
-				return nil, err
-			}
-			out[key] = rec
-		}
-		if !field.Valid {
-			continue
-		}
-		capability, err := scanCapability(field.String, kind.String, number, boolean, source.String, fetchedAt.String, observed.Int64, sourceURL)
-		if err != nil {
-			return nil, err
-		}
-		if sourceRevision.Valid {
-			capability.SourceRevision = &sourceRevision.String
-		}
-		rec.Capabilities[field.String] = capability
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, rec := range out {
-		rec.restoreMetadata()
-	}
-	return out, nil
 }
 
 func (s *Service) loadModels(q queryer, keys []modelKey) (map[modelKey]*modelRecord, error) {

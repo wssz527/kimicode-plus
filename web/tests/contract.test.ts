@@ -6,23 +6,31 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-function useTransport(t: { after(callback: () => void): void }, transport: CoreTransport, permissions: string[] = []) {
-  connectHostTransport(transport, permissions);
+function useTransport(t: { after(callback: () => void): void }, transport: CoreTransport) {
+  connectHostTransport(transport);
   t.after(() => connectHostTransport(null));
 }
 
-test("pair posts the trimmed token through the active core transport and publishes the session", async t => {
-  const calls: Array<{ path: string; method: string; body: unknown }> = [];
+test("host transport is required for core reads and routes health without page credentials", async t => {
+  connectHostTransport(null);
+  await assert.rejects(
+    api.health(),
+    (error: unknown) => error instanceof ApiError && error.status === 401 && error.code === "AUTH_REQUIRED",
+  );
+
+  const calls: Array<{ path: string; method: string; authorization: string | null }> = [];
   useTransport(t, async (path, init) => {
-    calls.push({ path, method: init.method ?? "GET", body: JSON.parse(String(init.body)) });
-    return jsonResponse({ sessionToken: "session-1", permissions: ["core:read", "plugins:read"] });
+    calls.push({
+      path,
+      method: init.method ?? "GET",
+      authorization: new Headers(init.headers).get("Authorization"),
+    });
+    return jsonResponse({ status: "OK", version: "1.2.3", modules: [] });
   });
-  const result = await api.pair("  token-1  ");
-  assert.equal(result.sessionToken, "session-1");
-  assert.deepEqual(calls, [{ path: "/enhance/v1/pair", method: "POST", body: { pairingToken: "token-1" } }]);
-  assert.deepEqual(api.auth.snapshot(), { status: "paired", permissions: ["core:read", "plugins:read"], expiresAt: null, message: null });
-  await assert.rejects(api.pair("   "), (error: unknown) => error instanceof ApiError && error.code === "PAIRING_EMPTY");
-  assert.equal(calls.length, 1);
+  const health = await api.health();
+  assert.equal(health.status, "OK");
+  assert.equal(health.version, "1.2.3");
+  assert.deepEqual(calls, [{ path: "/enhance/v1/health", method: "GET", authorization: null }]);
 });
 
 test("plugin activity accepts both bare arrays and items/total envelopes", async t => {
@@ -58,11 +66,15 @@ test("core errors preserve the contract code, message, status and plugin record"
 
 test("empty 204 responses stay undefined and host-mode authorization failures do not detach the surface", async t => {
   let status = 204;
-  useTransport(t, async () => status === 204
+  let requests = 0;
+  useTransport(t, async () => {
+    requests += 1;
+    return status === 204
     ? new Response(null, { status })
-    : jsonResponse({ error: { code: "AUTH_REQUIRED", message: "会话已过期" } }, status), ["core:read"]);
+    : jsonResponse({ error: { code: "AUTH_REQUIRED", message: "会话已过期" } }, status);
+  });
   assert.equal(await coreRequest("/credentials/example"), undefined);
   status = 401;
   await assert.rejects(api.settings.get(), (error: unknown) => error instanceof ApiError && error.status === 401);
-  assert.equal(api.auth.snapshot().status, "paired");
+  assert.equal(requests, 2, "a 401 response must leave the host transport attached");
 });

@@ -267,8 +267,8 @@ func TestQuarantineDoesNotDeleteConcurrentApplyInstall(t *testing.T) {
 	}
 	archOld, shaOld, digOld := buildTestHostUIArchive(t, newFiles("old"))
 	archNew, shaNew, digNew := buildTestHostUIArchive(t, newFiles("new"))
-	eOld := HostUIEntry{Version: "0.2.30", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.30.zip", ArchiveBytes: int64(len(archOld)), ArchiveSHA256: shaOld, ContentDigest: digOld}
-	eNew := HostUIEntry{Version: "0.2.31", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.31.zip", ArchiveBytes: int64(len(archNew)), ArchiveSHA256: shaNew, ContentDigest: digNew}
+	eOld := HostUIEntry{Version: "0.9.2", MinCoreVersion: "0.2.14", Archive: "host-ui-0.9.2.zip", ArchiveBytes: int64(len(archOld)), ArchiveSHA256: shaOld, ContentDigest: digOld}
+	eNew := HostUIEntry{Version: "0.9.3", MinCoreVersion: "0.2.14", Archive: "host-ui-0.9.3.zip", ArchiveBytes: int64(len(archNew)), ArchiveSHA256: shaNew, ContentDigest: digNew}
 	mOld := signTestHostUIManifest(t, priv, "test-key", eOld)
 	mNew := signTestHostUIManifest(t, priv, "test-key", eNew)
 	var serveNew atomic.Bool
@@ -355,7 +355,7 @@ func TestResetRestoreWithMissingHostRoot(t *testing.T) {
 		"host/enhancement.css": []byte("body{}"),
 	}
 	archive, sha, digest := buildTestHostUIArchive(t, files)
-	entry := HostUIEntry{Version: "0.2.32", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.32.zip", ArchiveBytes: int64(len(archive)), ArchiveSHA256: sha, ContentDigest: digest}
+	entry := HostUIEntry{Version: "0.9.4", MinCoreVersion: "0.2.14", Archive: "host-ui-0.9.4.zip", ArchiveBytes: int64(len(archive)), ArchiveSHA256: sha, ContentDigest: digest}
 	manifest := signTestHostUIManifest(t, priv, "test-key", entry)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -383,7 +383,7 @@ func TestResetRestoreWithMissingHostRoot(t *testing.T) {
 
 	var reattachCalls atomic.Int32
 	var sawRollbackReattach atomic.Bool
-	mgr.onApplyReattach = func(ctx context.Context) error {
+	mgr.SetOnApplyReattach(func(ctx context.Context) error {
 		n := reattachCalls.Add(1)
 		if isHostUIRollbackReattach(ctx) {
 			sawRollbackReattach.Store(true)
@@ -398,7 +398,7 @@ func TestResetRestoreWithMissingHostRoot(t *testing.T) {
 			return errors.New("embedded reattach failed")
 		}
 		return nil
-	}
+	})
 
 	st, err := mgr.Reset(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "恢复原外部界面包") {

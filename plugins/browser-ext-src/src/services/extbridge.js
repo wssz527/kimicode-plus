@@ -1,4 +1,11 @@
+import { requestWithTimeout as callExtBridge } from "../../../build/shared/request.js";
+export { callExtBridge };
+
 const ERROR_MESSAGES = {
+  sysproxy_read_failed: "读取系统分流设置失败，请检查网络服务后重试。",
+  sysproxy_busy: "另一项系统分流操作正在进行，请在它完成后重试。",
+  sysproxy_owner_changed: "系统分流已由另一款应用接管。已保留当前设置，请刷新后再点击切回。",
+  ext_bridge_rollback_failed: "设置保存失败且未能完整恢复，请核对监听端口和系统分流。",
   cert_install_cancelled: "你已取消系统证书安装授权。",
   cert_install_failed: "安装本机专用证书失败，请重试或检查系统权限。",
   cert_uninstall_cancelled: "你已取消卸载系统证书。",
@@ -31,31 +38,6 @@ export function formatExtBridgeError(cause) {
     if (raw.includes(code)) return text;
   }
   return raw || "操作失败，请稍后重试。";
-}
-
-export function callExtBridge(core, action, params = {}, { timeoutMs = 15_000, signal } = {}) {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const controller = new AbortController();
-  const abort = () => controller.abort(signal?.aborted ? signal.reason : timeout.reason);
-  if (signal?.aborted) abort();
-  signal?.addEventListener("abort", abort, { once: true });
-  timeout.addEventListener("abort", abort, { once: true });
-
-  let onAbort;
-  const cancelled = new Promise((_, reject) => {
-    onAbort = () => reject(controller.signal.reason);
-    if (controller.signal.aborted) onAbort();
-    else controller.signal.addEventListener("abort", onAbort, { once: true });
-  });
-  const request = Promise.resolve().then(() => {
-    controller.signal.throwIfAborted();
-    return core.request(action, params, { signal: controller.signal });
-  });
-  return Promise.race([request, cancelled]).finally(() => {
-    controller.signal.removeEventListener("abort", onAbort);
-    signal?.removeEventListener("abort", abort);
-    timeout.removeEventListener("abort", abort);
-  });
 }
 
 export function cleanModelDisplayName(model) {

@@ -1,44 +1,9 @@
+import { isReasonAnError, ACTIVE_SESSION_STATES, SESSION_PHASES, ERROR_SESSION_STATES, WAITING_APPROVAL_STATES } from "../../../build/shared/session.js";
+export { isReasonAnError, ACTIVE_SESSION_STATES, SESSION_PHASES, ERROR_SESSION_STATES, WAITING_APPROVAL_STATES };
 import { isEndedTurn, turnIdOf } from "../services/activity.js";
 import { DEFAULT_SETTINGS } from "../services/storage.js";
 import { parseTimestampMs, shortWorkdir, firstNonEmptyString, truncateText } from "./format.js";
 import { mergeSessionTasks } from "./task-progress.js";
-
-export const ACTIVE_SESSION_STATES = new Set([
-  "running",
-  "streaming",
-  "thinking",
-  "working",
-  "busy",
-  "tool_busy",
-  "tool_running",
-  "executing",
-  "compacting",
-  "in_progress",
-]);
-
-export const SESSION_PHASES = new Set(["running", "awaiting_approval", "background", "error", "idle"]);
-
-export const ERROR_SESSION_STATES = new Set([
-  "error",
-  "failed",
-  "failure",
-  "recovering",
-  "crashed",
-  "disconnected",
-  "rate_limited",
-  "timeout",
-  "timed_out",
-  "stalled",
-]);
-
-export const WAITING_APPROVAL_STATES = new Set([
-  "waiting_approval",
-  "awaiting_approval",
-  "approval_pending",
-  "pending_approval",
-  "waiting_interaction",
-  "needs_approval",
-]);
 
 export function parsePendingInteraction(...values) {
   for (const raw of values) {
@@ -268,20 +233,6 @@ export function extractPendingApprovals(session, view, activityHint, firstSeenMa
   }
 
   return results;
-}
-
-export function isReasonAnError(reason) {
-  const lower = String(reason || "").toLowerCase();
-  if (!lower) return false;
-  return (
-    lower.includes("error")
-    || lower.includes("fail")
-    || lower.includes("timeout")
-    || lower.includes("429")
-    || lower.includes("rate_limit")
-    || lower.includes("crash")
-    || lower.includes("exception")
-  );
 }
 
 export function detectSessionError(session, view, activityHint, isRunningNow) {

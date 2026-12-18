@@ -23,16 +23,10 @@
 .ekd-surface ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink-muted) 32%, transparent); border: 2px solid transparent; border-radius: 8px; background-clip: padding-box; }
 .ekd-surface ::-webkit-scrollbar-track { background: transparent; }
 .surface { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--paper); }
-.surface-fill { display: flex; flex: 1; min-width: 0; min-height: 0; }
-.surface-fill[hidden] { display: none; }
+
 .surface-center { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 180px; padding: 24px; color: var(--ink-muted); }
 .surface-center .notice { max-width: 460px; text-align: left; }
-.surface-header { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--line); background: var(--paper); flex: none; }
-.surface-title { min-width: 0; }
-.surface-title h1 { margin: 0; color: var(--ink-strong); font-size: 14px; font-weight: 600; line-height: 1.4; letter-spacing: 0; }
-.surface-actions { display: flex; align-items: center; gap: 3px; margin-left: auto; flex: none; }
-.planner-surface .wb-plan { border: 0; }
-.planner-surface .wb-body, .planner-surface .wb-web { min-height: 0; }
+
 .session-grid { display: flex; flex: 1; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--paper); }
 .session-grid-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; background: var(--paper); }
 .session-grid-panes { display: grid; align-items: stretch; width: 100%; min-width: 100%; height: 100%; min-height: 0; }
@@ -63,43 +57,6 @@
 }
 
 /* 首次接入引导：三步说明只解释当前状态与下一步，不承担品牌装饰。 */
-.pairing-steps {
-  display: grid;
-  gap: 8px;
-  margin: 2px 0 4px;
-  padding: 0;
-  list-style: none;
-}
-
-.pairing-steps li {
-  display: grid;
-  gap: 2px;
-  padding: 8px 10px;
-  border-left: 2px solid var(--color-accent, var(--accent));
-  border-radius: 0 var(--radius-sm, 6px) var(--radius-sm, 6px) 0;
-  background: var(--surface-sunken, var(--color-surface-sunken, transparent));
-}
-
-.pairing-steps strong {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink-strong, inherit);
-}
-
-.pairing-steps span {
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--ink-muted, inherit);
-}
-
-.pairing-steps code {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11.5px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--surface-raised, var(--color-surface, transparent));
-  border: 1px solid var(--line, var(--color-line));
-}
 
 /* 被拦截的 Markdown 链接：保留原文可读，只弱化并可加下划线提示不可点击。 */
 .wb-link-blocked {

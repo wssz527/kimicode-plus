@@ -1,6 +1,6 @@
 # 消息推送与提示音维护交接
 
-- `kimicode-plus.notifier` · `1.1.3`。按需签名安装的官方插件，支持独立热更新。
+- `kimicode-plus.notifier` · `1.1.4`。按需签名安装的官方插件，支持独立热更新。
 - `apiVersion: 2`，默认 `inline`，`minCoreVersion: 0.2.15`，宿主 `1.*`。运行时文件为 `plugin.json`、`renderer.js` 和 `LICENSE`。
 - 修改 [独立源树](../notifier-src/AGENTS.md)后重新生成 `renderer.js`。其他插件、Host UI、`internal/`、`cmd/` 交给各自所有者。版本和摘要按[五项同步](../AGENTS.md#插件改版的五项同步)交接，维护与发布说明不进入运行时摘要或 ZIP。
 

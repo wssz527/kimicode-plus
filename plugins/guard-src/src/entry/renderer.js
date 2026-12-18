@@ -1,4 +1,4 @@
-import { watchPluginSettings } from "../../../cockpit-src/src/services/settings-events.js";
+import { watchPluginSettings } from "../../../build/shared/settings-events.js";
 import { createScanDeadline, createGuardScanner } from "../services/scanner.js";
 import { createTaskJournal } from "../state/observations.js";
 import { boundedAdd } from "../state/alerts.js";

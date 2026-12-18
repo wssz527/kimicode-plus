@@ -1,7 +1,7 @@
 import STYLES from "../styles/guard.css";
 import { el, createSvg, observeHostTheme, ICONS } from "./dom.js";
 import { taskActionLabel } from "../services/actions.js";
-import { reconcileViewChildren } from "../../../cockpit-src/src/state/store.js";
+import { reconcileViewChildren } from "../../../build/shared/view.js";
 
 export function createGuardFloating({ ctx, state, isDisposed, getPanel, getUnackedHighAlerts, guardAlertSnapshot, cockpitLink, linkedCockpitAlerts, openSession, runScan }) {
   let floatingHandle = null;

@@ -146,12 +146,6 @@ func (m *Manager) devWatchState(watch *devWatch) DevWatchState {
 	return state
 }
 
-func (m *Manager) closedManager() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.closed
-}
-
 // runDevWatch polls the source directory until the watch is cancelled or the
 // manager closes. A digest change triggers the same staged local reinstall the
 // manual install path uses; a failure is recorded on the watch and in the

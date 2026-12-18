@@ -16,18 +16,14 @@ import (
 	"strconv"
 	"strings"
 
+	"enhancedkimi/internal/pluginpackage"
 	"enhancedkimi/internal/redact"
 )
 
 const (
-	// unpackFileLimit and unpackTotalLimit bound a zip before it is extracted. A
-	// plugin is code plus assets, not a data set; anything larger is refused
-	// instead of filling the user's disk.
-	unpackFileLimit  = 4 << 20
-	unpackTotalLimit = 16 << 20
-	unpackEntryLimit = 64
-	// zipLimit bounds the upload itself.
-	zipLimit = 24 << 20
+	unpackFileLimit  = pluginpackage.MaxArchiveFileBytes
+	unpackTotalLimit = pluginpackage.MaxArchiveExtractedBytes
+	zipLimit         = pluginpackage.MaxArchiveBytes
 )
 
 // InstallRequest is what the plugin page sends. Root is a folder or a zip on
@@ -399,80 +395,52 @@ func copyFile(source, target string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	return writeStagedFile(target, io.LimitReader(in, unpackFileLimit+1))
+}
+
+func writeStagedFile(target string, in io.Reader) error {
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
-	if _, err = io.Copy(out, io.LimitReader(in, unpackFileLimit)); err != nil {
-		out.Close()
-		return err
+	n, err := io.Copy(out, in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
 	}
-	return out.Close()
+	if n > unpackFileLimit {
+		return fmt.Errorf("文件超过 %d 字节", unpackFileLimit)
+	}
+	return err
 }
 
-// extractZip unpacks a plugin zip with the usual archive defences: no absolute
-// paths, no parent traversal, no symlink entries, bounded sizes.
 func extractZip(source, target string) error {
-	reader, err := zip.OpenReader(source)
+	file, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() > zipLimit {
+		return fmt.Errorf("zip 超过 %d 字节", zipLimit)
+	}
+	reader, err := zip.NewReader(file, info.Size())
 	if err != nil {
 		return errors.New("无法读取 zip：文件损坏或不是 zip 格式")
 	}
-	defer reader.Close()
-	if len(reader.File) > unpackEntryLimit {
-		return fmt.Errorf("zip 含 %d 个条目，上限 %d", len(reader.File), unpackEntryLimit)
-	}
-	if err = os.MkdirAll(target, 0o700); err != nil {
-		return err
-	}
-	var total int64
-	for _, file := range reader.File {
-		name := strings.ReplaceAll(file.Name, "\\", "/")
-		cleaned := path.Clean(name)
-		if cleaned == "." || strings.HasPrefix(cleaned, "..") || path.IsAbs(cleaned) || strings.Contains(cleaned, "..") {
-			return fmt.Errorf("zip 条目路径越界：%s", file.Name)
-		}
-		if file.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("zip 不能包含符号链接：%s", file.Name)
-		}
-		destination := filepath.Join(target, filepath.FromSlash(cleaned))
-		if file.FileInfo().IsDir() {
-			if err = os.MkdirAll(destination, 0o700); err != nil {
-				return err
-			}
-			continue
-		}
-		if file.UncompressedSize64 > unpackFileLimit {
-			return fmt.Errorf("文件 %s 超过 %d 字节", cleaned, unpackFileLimit)
-		}
-		total += int64(file.UncompressedSize64)
-		if total > unpackTotalLimit {
-			return fmt.Errorf("zip 解压后超过 %d 字节", unpackTotalLimit)
-		}
-		if err = os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+	return pluginpackage.WalkZip(reader, func(name string, r io.Reader) error {
+		relative, err := filepath.Localize(name)
+		if err != nil {
 			return err
 		}
-		if err = writeZipEntry(file, destination); err != nil {
+		dst := filepath.Join(target, relative)
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func writeZipEntry(file *zip.File, target string) error {
-	source, err := file.Open()
-	if err != nil {
-		return err
-	}
-	defer source.Close()
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err = io.Copy(out, io.LimitReader(source, unpackFileLimit)); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
+		return writeStagedFile(dst, r)
+	})
 }
 
 // ReleaseBundled installs or upgrades the plugins embedded in the binary. Three
@@ -651,19 +619,27 @@ func (m *Manager) upgradeBundled(ctx context.Context, id, target string, manifes
 	wanted := live != nil && live.enabled
 	m.mu.Unlock()
 	if wasLive {
-		if err := m.disable(ctx, id); err != nil {
+		if err := m.disableInternal(ctx, id, false); err != nil {
 			_ = os.RemoveAll(staging)
 			return err
 		}
 	}
-	if err := os.Rename(target, previous); err != nil {
+	resumeOld := func(cause error) error {
 		_ = os.RemoveAll(staging)
-		return err
+		if wasLive {
+			_, err := m.enable(context.WithoutCancel(ctx), id, true)
+			return errors.Join(cause, err)
+		}
+		return cause
+	}
+	if err := os.Rename(target, previous); err != nil {
+		return resumeOld(err)
 	}
 	if err := os.Rename(staging, target); err != nil {
-		_ = os.Rename(previous, target)
-		_ = os.RemoveAll(staging)
-		return err
+		if restoreErr := os.Rename(previous, target); restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+		return resumeOld(err)
 	}
 	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), false); err != nil {
 		restoreLocalInstall(target, previous)

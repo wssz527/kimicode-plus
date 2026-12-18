@@ -1,1 +1,1 @@
-export * from "../../../cockpit-src/src/model/stall-policy.js";
+export * from "../../../build/shared/stall-policy.js";

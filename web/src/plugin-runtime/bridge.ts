@@ -172,6 +172,10 @@ const ACTION_CAPABILITY: Record<string, string> = {
   "keepalive.list": "metrics:read",
   "sessions.compact": "automation:manage",
   "providers.modelSuggestion": "models:read",
+  "providers.catalogStatus": "models:read",
+  "providers.catalogRefresh": "models:read",
+  "providers.resolveModelPreview": "models:read",
+  "providers.discoverModels": "models:read",
   "providers.updateModel": "models:write",
   "providers.updateModels": "models:write",
 

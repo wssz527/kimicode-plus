@@ -342,52 +342,183 @@ async function insertIntoComposer(doc, text, { composer, anchorEl, target, selec
   }
 }
 
-// plugins/snippets-src/src/services/chunk-store.js
-var STORAGE_BUDGET = 28 * 1024;
-var encoder = new TextEncoder();
+// plugins/build/shared/storage.js
 function same(a, b) {
   if (a === b) return true;
   if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && same(a[key], b[key]));
 }
+function isUnsupportedCas(error) {
+  const code = error?.code;
+  const status = Number(error?.status || error?.statusCode);
+  return code === "PLUGIN_STORAGE_UNAVAILABLE" || code === "PLUGIN_ACTION_UNKNOWN" || status === 404 || status === 501;
+}
+async function updateStoredValue(storage, key, update, { fallback, attempts = 8 } = {}) {
+  if (!storage?.set) throw new Error("存储不可用");
+  if (typeof storage.compareAndSet !== "function") {
+    const current = fallback === void 0 ? await storage.get(key) : fallback;
+    const next = await update(current, 0);
+    await storage.set(key, next);
+    return next;
+  }
+  let expected = await storage.get(key);
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const next = await update(expected, attempt);
+    try {
+      const result = await storage.compareAndSet(key, expected, next);
+      if (result?.swapped) return next;
+      if (result?.found === false) expected = void 0;
+      else if (Object.hasOwn(result ?? {}, "current")) expected = result.current;
+      else expected = await storage.get(key);
+    } catch (error) {
+      if (!isUnsupportedCas(error)) throw error;
+      await storage.set(key, next);
+      return next;
+    }
+  }
+  throw new Error("多个窗口正在同时更新，请稍后重试");
+}
+
+// plugins/snippets-src/src/services/chunk-store.js
+var STORAGE_BUDGET = 28 * 1024;
+var INDEX_ATTEMPTS = 12;
+var LOCK_TTL_MS = 5e3;
+var LOCK_WAIT_MS = 5500;
+var encoder = new TextEncoder();
+var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function assertFits(value, label) {
   if (encoder.encode(JSON.stringify(value)).byteLength >= STORAGE_BUDGET) {
     throw new Error(`${label}超出 28 KiB 存储预算，请缩短内容后重试`);
   }
 }
-function itemKey(base, id, slot) {
+function componentOf(id) {
   const component = id.replace(/[%:\u0000\r\n\uD800-\uDFFF]/gu, (char) => `%${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  const key = `${base}:item:${component}:${slot}`;
-  if (encoder.encode(key).length <= 200) return key;
+  if (encoder.encode(component).length <= 190) return component;
   let hash = 0xcbf29ce484222325n;
   for (const byte of encoder.encode(component)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-  return `${base}:item:%${hash.toString(16).padStart(16, "0")}:${slot}`;
+  return `%${hash.toString(16).padStart(16, "0")}`;
+}
+function itemKey(base, id, slot) {
+  return `${base}:item:${componentOf(id)}:${slot}`;
 }
 var legacyItemKey = (base, id) => `${base}:${String(id).replace(/[\s:]+/g, "-")}`;
+var lockKeyFor = (base) => `${base}:lock`;
+function conflict(label, id) {
+  return Object.assign(new Error(`${label}「${id}」已在其他窗口更新，请重新加载后重试`), { storageNeedsReload: true });
+}
+function mergeItem(baseItem, localItem, remoteItem, label, id) {
+  const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
+  if (!plain(baseItem) || !plain(localItem) || !plain(remoteItem)) throw conflict(label, id);
+  const merged = { ...remoteItem };
+  const keys = /* @__PURE__ */ new Set([...Object.keys(baseItem), ...Object.keys(localItem), ...Object.keys(remoteItem)]);
+  for (const key of keys) {
+    const inBase = Object.hasOwn(baseItem, key);
+    const inLocal = Object.hasOwn(localItem, key);
+    const inRemote = Object.hasOwn(remoteItem, key);
+    const localChanged = inBase !== inLocal || inBase && !same(localItem[key], baseItem[key]);
+    if (!localChanged) continue;
+    const remoteChanged = inBase !== inRemote || inBase && !same(remoteItem[key], baseItem[key]);
+    if (!remoteChanged) {
+      if (inLocal) merged[key] = localItem[key];
+      else delete merged[key];
+      continue;
+    }
+    if (!inLocal && !inRemote) continue;
+    if (inLocal && inRemote && same(localItem[key], remoteItem[key])) {
+      merged[key] = remoteItem[key];
+      continue;
+    }
+    throw conflict(label, id);
+  }
+  return merged;
+}
+function mergeCollections(baseItems, desired, remoteItems, label) {
+  const local = /* @__PURE__ */ new Map();
+  for (const item of desired) {
+    const id = item?.id;
+    if (!id || typeof id !== "string" || local.has(id)) throw new Error(`${label} ID 无效或重复`);
+    local.set(id, item);
+  }
+  const merged = /* @__PURE__ */ new Map();
+  for (const [id, baseItem] of baseItems) {
+    const inLocal = local.has(id);
+    const inRemote = remoteItems.has(id);
+    if (!inLocal) {
+      if (inRemote && !same(remoteItems.get(id), baseItem)) throw conflict(label, id);
+      continue;
+    }
+    const localItem = local.get(id);
+    const localChanged = !same(localItem, baseItem);
+    if (!inRemote) {
+      if (localChanged) throw conflict(label, id);
+      continue;
+    }
+    const remoteItem = remoteItems.get(id);
+    if (!localChanged) merged.set(id, remoteItem);
+    else if (same(remoteItem, baseItem)) merged.set(id, localItem);
+    else merged.set(id, mergeItem(baseItem, localItem, remoteItem, label, id));
+  }
+  for (const [id, localItem] of local) {
+    if (baseItems.has(id)) continue;
+    if (remoteItems.has(id)) {
+      const remoteItem = remoteItems.get(id);
+      if (!same(localItem, remoteItem)) throw conflict(label, id);
+      merged.set(id, remoteItem);
+    } else {
+      merged.set(id, localItem);
+    }
+  }
+  for (const [id, remoteItem] of remoteItems) {
+    if (!baseItems.has(id) && !local.has(id)) merged.set(id, remoteItem);
+  }
+  const desiredIds = [...local.keys()];
+  if (same([...remoteItems.values()], [...baseItems.values()])) {
+    return desiredIds.filter((id) => merged.has(id)).map((id) => merged.get(id));
+  }
+  const ordered = [...remoteItems.keys()].filter((id) => merged.has(id));
+  const included = new Set(ordered);
+  for (let index = 0; index < desiredIds.length; index += 1) {
+    const id = desiredIds[index];
+    if (baseItems.has(id) || included.has(id) || !merged.has(id)) continue;
+    let insertAt = ordered.length;
+    for (let nextIndex = index + 1; nextIndex < desiredIds.length; nextIndex += 1) {
+      const found = ordered.indexOf(desiredIds[nextIndex]);
+      if (found >= 0) {
+        insertAt = found;
+        break;
+      }
+    }
+    ordered.splice(insertAt, 0, id);
+    included.add(id);
+  }
+  for (const id of merged.keys()) if (!included.has(id)) ordered.push(id);
+  return ordered.map((id) => merged.get(id));
+}
 function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }) {
   let queue = Promise.resolve();
   let records = null;
-  let indexed = false;
+  let baseItems = /* @__PURE__ */ new Map();
   let oldKeys = /* @__PURE__ */ new Set();
-  let index = null;
+  const lockKey = lockKeyFor(indexKey);
   const serialize = (job) => {
     const result = queue.then(job);
     queue = result.catch(() => {
     });
     return result;
   };
-  async function removeKeys(keys) {
+  async function removeKeys(keys, renew) {
     if (typeof storage?.delete !== "function") return;
     for (const key of keys) {
       try {
+        await renew?.();
         await storage.delete(key);
       } catch {
+        return;
       }
     }
   }
-  async function read() {
-    const [saved, legacy] = await Promise.all([storage?.get?.(indexKey), storage?.get?.(legacyKey)]);
+  async function decode(saved, legacy, retries = 3) {
     const keys = Array.isArray(saved?.keys) ? saved.keys : Array.isArray(saved?.ids) ? saved.ids : [];
     const loaded = /* @__PURE__ */ new Map();
     const stale = /* @__PURE__ */ new Set();
@@ -402,7 +533,13 @@ function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }
         const slot = saved.slots[i];
         const key = itemKey(indexKey, id, slot);
         const item = await storage.get(key);
-        if (item?.id !== id) throw new Error(`${label}分片未能完整读取`);
+        if (item?.id !== id) {
+          if (retries > 0) {
+            const latest = await storage.get(indexKey);
+            if (!same(latest, saved)) return decode(latest, void 0, retries - 1);
+          }
+          throw new Error(`${label}分片未能完整读取`);
+        }
         loaded.set(id, { item, slot });
         items.push(item);
       }
@@ -415,7 +552,13 @@ function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }
         stale.add(key);
         const item = (genKey ? await storage?.get?.(genKey) : null) ?? await storage?.get?.(key);
         if (!item || typeof item !== "object") {
-          if (saved?.initialized) throw new Error(`${label}旧分片未能完整读取`);
+          if (saved?.initialized) {
+            if (retries > 0) {
+              const latest = await storage.get(indexKey);
+              if (!same(latest, saved)) return decode(latest, void 0, retries - 1);
+            }
+            throw new Error(`${label}旧分片未能完整读取`);
+          }
           continue;
         }
         const stableId = String(item.id ?? id);
@@ -433,56 +576,65 @@ function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }
         const legacyPrefix = `${indexKey}:`;
         const listed = await storage.list(legacyPrefix);
         for (const key of Array.isArray(listed) ? listed : listed?.keys ?? []) {
-          if (typeof key === "string" && key.startsWith(legacyPrefix) && !key.startsWith(`${indexKey}:item:`)) stale.add(key);
+          if (typeof key === "string" && key.startsWith(legacyPrefix) && !key.startsWith(`${indexKey}:item:`) && key !== lockKey) stale.add(key);
         }
       } catch {
       }
     }
-    records = loaded;
-    oldKeys = stale;
-    indexed = isCurrent;
-    index = isCurrent ? saved : null;
-    return { items, exists: saved != null || legacy != null, needsMigration: !isCurrent && (saved != null || legacy != null) };
+    return { items, records: loaded, stale, isCurrent, exists: saved != null || legacy != null, needsMigration: !isCurrent && (saved != null || legacy != null) };
   }
-  async function persist(items, { verify = false } = {}) {
-    if (!records) throw new Error(`${label}库尚未读取`);
-    if (!storage?.set) throw new Error(`${label}存储不可用`);
-    const next = /* @__PURE__ */ new Map();
-    const dirty = [];
-    const obsolete = new Set(oldKeys);
-    const owners = new Map([...records.keys()].map((id) => [itemKey(indexKey, id, "0"), id]));
-    for (const item of items) {
-      const id = item.id;
-      if (!id || typeof id !== "string" || next.has(id)) throw new Error(`${label} ID 无效或重复`);
-      const slotKey = itemKey(indexKey, id, "0");
-      if (owners.has(slotKey) && owners.get(slotKey) !== id) throw new Error(`${label}分片键冲突`);
-      owners.set(slotKey, id);
-      const previous = records.get(id);
-      if (previous && same(previous.item, item)) {
-        next.set(id, previous);
+  async function withStoreLock(run) {
+    if (typeof storage?.compareAndSet !== "function" || !storage?.get) return run(null);
+    const owner = `snippets-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const deadline = Date.now() + LOCK_WAIT_MS;
+    while (true) {
+      if (Date.now() >= deadline) throw new Error(`${label}存储正被其他窗口更新，请稍后重试`);
+      const current = await storage.get(lockKey);
+      if (current && current.owner !== owner && Number(current.expiresAt) > Date.now()) {
+        await delay(5);
         continue;
       }
-      assertFits(item, label);
-      const slot = previous?.slot === "0" ? "1" : "0";
-      dirty.push([itemKey(indexKey, id, slot), item]);
-      next.set(id, { item, slot });
-      if (previous) obsolete.add(itemKey(indexKey, id, previous.slot));
+      let token2 = { owner, expiresAt: Date.now() + LOCK_TTL_MS };
+      let result;
+      try {
+        result = await storage.compareAndSet(lockKey, current, token2);
+      } catch (error) {
+        if (!isUnsupportedCas(error)) throw error;
+        return run(null);
+      }
+      if (!result?.swapped) {
+        await delay(5);
+        continue;
+      }
+      try {
+        return await run(async () => {
+          if (token2.expiresAt - Date.now() > LOCK_TTL_MS / 2) return;
+          const next = { owner, expiresAt: Date.now() + LOCK_TTL_MS };
+          if (!(await storage.compareAndSet(lockKey, token2, next))?.swapped) {
+            throw Object.assign(new Error(`${label}写入锁已转移，请重新加载`), { storageNeedsReload: true });
+          }
+          token2 = next;
+        });
+      } finally {
+        try {
+          await storage.compareAndSet(lockKey, token2, null);
+        } catch {
+        }
+      }
     }
-    for (const [id, previous] of records) {
-      if (!next.has(id)) obsolete.add(itemKey(indexKey, id, previous.slot));
-    }
-    const nextIndex = { v: 3, initialized: true, keys: [...next.keys()], slots: [...next.values()].map((record) => record.slot).join("") };
-    assertFits(nextIndex, `${label}索引`);
-    if (dirty.length === 0 && indexed && same(index, nextIndex)) {
-      await removeKeys(obsolete);
-      oldKeys.clear();
-      return;
-    }
-    for (const [key, item] of dirty) {
-      await storage.set(key, item);
-      if (verify && !same(await storage.get(key), item)) throw new Error(`${label}迁移分片读回不一致`);
-    }
+  }
+  async function read() {
+    const [saved, legacy] = await Promise.all([storage?.get?.(indexKey), storage?.get?.(legacyKey)]);
+    const decoded = await decode(saved, legacy);
+    records = decoded.records;
+    baseItems = new Map(decoded.items.map((item) => [item.id, item]));
+    oldKeys = decoded.stale;
+    return { items: decoded.items, exists: decoded.exists, needsMigration: decoded.needsMigration };
+  }
+  async function commitIndex(saved, nextIndex, renew) {
+    await renew?.();
     try {
+      if (renew) return (await storage.compareAndSet(indexKey, saved, nextIndex))?.swapped;
       await storage.set(indexKey, nextIndex);
     } catch (writeError) {
       let confirmed;
@@ -494,11 +646,68 @@ function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }
       }
       if (!same(confirmed, nextIndex)) throw writeError;
     }
-    records = next;
-    indexed = true;
-    index = nextIndex;
-    oldKeys.clear();
-    await removeKeys(obsolete);
+    return true;
+  }
+  async function persist(items, { verify = false } = {}) {
+    if (!records) throw new Error(`${label}库尚未读取`);
+    if (!storage?.set) throw new Error(`${label}存储不可用`);
+    return withStoreLock(async (renew) => {
+      for (let attempt = 0; attempt < INDEX_ATTEMPTS; attempt += 1) {
+        const saved = await storage.get(indexKey);
+        const legacy = saved == null ? await storage.get(legacyKey) : void 0;
+        const remote = await decode(saved, legacy);
+        const remoteItems = new Map(remote.items.map((item) => [item.id, item]));
+        const merged = mergeCollections(baseItems, items, remoteItems, label);
+        const mergedMap = new Map(merged.map((item) => [item.id, item]));
+        const next = /* @__PURE__ */ new Map();
+        const dirty = [];
+        const obsolete = /* @__PURE__ */ new Set([...oldKeys, ...remote.stale]);
+        const owners = new Map([...remoteItems.keys()].map((id) => [itemKey(indexKey, id, "0"), id]));
+        for (const item of merged) {
+          const id = item.id;
+          const previous = remote.records.get(id);
+          if (previous && same(previous.item, item)) {
+            next.set(id, previous);
+            continue;
+          }
+          assertFits(item, label);
+          const ownerKey = itemKey(indexKey, id, "0");
+          if (owners.has(ownerKey) && owners.get(ownerKey) !== id) throw new Error(`${label}分片键冲突`);
+          owners.set(ownerKey, id);
+          const slot = previous?.slot === "0" ? "1" : "0";
+          dirty.push([itemKey(indexKey, id, slot), item]);
+          next.set(id, { item, slot });
+          if (previous) obsolete.add(itemKey(indexKey, id, previous.slot));
+        }
+        for (const [id, previous] of remote.records) {
+          if (!next.has(id)) obsolete.add(itemKey(indexKey, id, previous.slot));
+        }
+        const nextIndex = { v: 3, initialized: true, keys: [...next.keys()], slots: [...next.values()].map((record) => record.slot).join("") };
+        assertFits(nextIndex, `${label}索引`);
+        const activeKeys = new Set(nextIndex.keys.map((id, i) => itemKey(indexKey, id, nextIndex.slots[i])));
+        const cleanupKeys = [...obsolete].filter((key) => !activeKeys.has(key));
+        if (same(saved, nextIndex)) {
+          records = next;
+          baseItems = mergedMap;
+          oldKeys.clear();
+          await removeKeys(cleanupKeys, renew);
+          return merged;
+        }
+        for (const [key, item] of dirty) {
+          await renew?.();
+          oldKeys.add(key);
+          await storage.set(key, item);
+          if (verify && !same(await storage.get(key), item)) throw new Error(`${label}迁移分片读回不一致`);
+        }
+        if (!await commitIndex(saved, nextIndex, renew)) continue;
+        records = next;
+        baseItems = mergedMap;
+        oldKeys.clear();
+        await removeKeys(cleanupKeys, renew);
+        return merged;
+      }
+      throw new Error(`${label}索引正被其他窗口更新，请重试`);
+    });
   }
   return {
     read: () => serialize(read),
@@ -523,9 +732,13 @@ function createPrefs(storage) {
       return committed;
     },
     async persist(patch) {
-      const next = mergePrefs(committed, patch);
-      await storage?.set?.(KEY, next);
-      committed = next;
+      const saved = await updateStoredValue(
+        storage,
+        KEY,
+        (current) => mergePrefs(mergePrefs(committed, current), patch),
+        { fallback: committed }
+      );
+      committed = mergePrefs(committed, saved);
       return committed;
     },
     current: () => committed
@@ -1061,11 +1274,11 @@ function createStore(ctx) {
     if (disposed) return;
     for (const listener of listeners) listener();
   }
-  function setTrackedTimeout(fn, delay) {
+  function setTrackedTimeout(fn, delay2) {
     const id = setTimeout(() => {
       activeTimers.delete(id);
       if (!disposed) fn();
-    }, delay);
+    }, delay2);
     activeTimers.add(id);
     return id;
   }
@@ -1094,14 +1307,16 @@ function createStore(ctx) {
         prefs.read()
       ]);
       if (disposed) return;
-      const prompts = normalizeSnippetStore(oldPrompts.exists ? { items: oldPrompts.items } : null).items;
-      const bookmarks = normalizeBookmarks(oldBookmarks.items, ctx.redact);
+      let prompts = normalizeSnippetStore(oldPrompts.exists ? { items: oldPrompts.items } : null).items;
+      let bookmarks = normalizeBookmarks(oldBookmarks.items, ctx.redact);
       Object.assign(state, loadedPrefs, { prompts, bookmarks });
       if (ctx.storage?.set) {
         if (!oldPrompts.exists || oldPrompts.needsMigration || JSON.stringify(oldPrompts.items) !== JSON.stringify(prompts)) {
-          await collections.prompts.persist(prompts, { verify: true });
+          prompts = await collections.prompts.persist(prompts, { verify: true }) ?? prompts;
         }
-        if (oldBookmarks.exists) await collections.bookmarks.persist(bookmarks, { verify: true });
+        if (oldBookmarks.exists) bookmarks = await collections.bookmarks.persist(bookmarks, { verify: true }) ?? bookmarks;
+        state.prompts = prompts;
+        state.bookmarks = bookmarks;
       }
     } catch {
       storageLoadFailed = true;
@@ -1131,7 +1346,11 @@ function createStore(ctx) {
       const next = mutator(previous);
       if (!Array.isArray(next)) return previous;
       try {
-        await collections[key].persist(next);
+        const saved = await collections[key].persist(next);
+        const committed = Array.isArray(saved) ? saved : next;
+        state[key] = committed;
+        notifyAll();
+        return committed;
       } catch (error) {
         if (error?.storageNeedsReload) {
           storageLoadFailed = true;
@@ -1140,9 +1359,6 @@ function createStore(ctx) {
         }
         throw error;
       }
-      state[key] = next;
-      notifyAll();
-      return next;
     });
   }
   function mutatePrefs(patch) {
@@ -1152,7 +1368,12 @@ function createStore(ctx) {
     notifyAll();
     return enqueue(async () => {
       try {
-        return await prefs.persist(patch);
+        const saved = await prefs.persist(patch);
+        if (revision === prefsRevision && saved) {
+          Object.assign(state, saved);
+          notifyAll();
+        }
+        return saved;
       } catch {
         if (revision === prefsRevision) {
           Object.assign(state, prefs.current());
@@ -1318,6 +1539,19 @@ function createStore(ctx) {
   };
 }
 
+// plugins/build/shared/dom.js
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+
 // plugins/snippets-src/src/ui/dom.js
 var SVG_NS = "http://www.w3.org/2000/svg";
 var BOOKMARK_ICON_PATH = "M6 3.75A1.75 1.75 0 0 1 7.75 2h8.5A1.75 1.75 0 0 1 18 3.75v17.2a.55.55 0 0 1-.88.44L12 17.48l-5.12 3.91a.55.55 0 0 1-.88-.44V3.75Z";
@@ -1415,20 +1649,10 @@ var SHARED_CLASSES = {
   "ekdp-snip-badge": "ekdp-kit-badge",
   "ekdp-snip-empty": "ekdp-p-empty"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, className = "", text = "") {
   const node = doc.createElement(tag);
-  if (className) node.className = surfaceClasses(className);
+  if (className) node.className = surfaceClasses2(className);
   if (text !== "" && text !== void 0 && text !== null) {
     node.textContent = String(text);
   }

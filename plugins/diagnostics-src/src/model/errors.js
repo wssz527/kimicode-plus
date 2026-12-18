@@ -1,16 +1,5 @@
+import { FAILED_TOOL_STATUSES } from "../../../build/shared/metrics.js";
 import { finiteNumber, normalizeStatusToken, stripAnsi, stringFromField, serverMatcher } from "./normalize.js";
-
-const FAILED_TOOL_STATUSES = new Set([
-  "failed",
-  "error",
-  "errored",
-  "timeout",
-  "timed_out",
-  "denied",
-  "rejected",
-  "crashed",
-  "exception",
-]);
 
 export const CANCELLED_STATUSES = new Set([
   "cancelled",

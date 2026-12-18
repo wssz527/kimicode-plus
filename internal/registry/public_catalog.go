@@ -43,14 +43,14 @@ type cachedCatalog struct {
 	raw       []byte
 }
 
-func catalogHTTPClient() *http.Client {
-	transport := &http.Transport{TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 8 * time.Second, MaxIdleConns: 1, IdleConnTimeout: 15 * time.Second}
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+func catalogDialContext(allowedHost string) func(context.Context, string, string) (net.Conn, error) {
+	allowedHost = strings.ToLower(strings.TrimSpace(allowedHost))
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
 		}
-		if host != "models.dev" {
+		if strings.ToLower(host) != allowedHost {
 			return nil, fmt.Errorf("catalog host denied")
 		}
 		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
@@ -75,6 +75,11 @@ func catalogHTTPClient() *http.Client {
 		}
 		return nil, last
 	}
+}
+
+func catalogHTTPClient() *http.Client {
+	transport := &http.Transport{TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 8 * time.Second, MaxIdleConns: 1, IdleConnTimeout: 15 * time.Second}
+	transport.DialContext = catalogDialContext("models.dev")
 	return &http.Client{Timeout: 12 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return fmt.Errorf("catalog redirects denied") }}
 }
 

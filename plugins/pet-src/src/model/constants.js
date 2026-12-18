@@ -1,3 +1,5 @@
+import { errorText, ACTIVE_SESSION_STATES, SESSION_PHASES, ERROR_SESSION_STATES, WAITING_APPROVAL_STATES } from "../../../build/shared/session.js";
+export { errorText, ACTIVE_SESSION_STATES, SESSION_PHASES, ERROR_SESSION_STATES, WAITING_APPROVAL_STATES };
 export const PLUGIN_ID = "kimicode-plus.pet";
 export const COMMAND_OPEN = "kimicode-plus.pet.open";
 export const COMMAND_TOGGLE = "kimicode-plus.pet.toggle";
@@ -180,43 +182,6 @@ export const EDGE_MARGIN = 12;
 export const POLL_BASE_MS = 12000;
 export const POLL_MAX_MS = 60000;
 
-export const ACTIVE_SESSION_STATES = new Set([
-  "running",
-  "streaming",
-  "thinking",
-  "working",
-  "busy",
-  "tool_busy",
-  "tool_running",
-  "executing",
-  "compacting",
-  "in_progress",
-]);
-
-export const SESSION_PHASES = new Set(["running", "awaiting_approval", "background", "error", "idle"]);
-
-export const ERROR_SESSION_STATES = new Set([
-  "error",
-  "failed",
-  "failure",
-  "recovering",
-  "crashed",
-  "disconnected",
-  "rate_limited",
-  "timeout",
-  "timed_out",
-  "stalled",
-]);
-
-export const WAITING_APPROVAL_STATES = new Set([
-  "waiting_approval",
-  "awaiting_approval",
-  "approval_pending",
-  "pending_approval",
-  "waiting_interaction",
-  "needs_approval",
-]);
-
 export function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
@@ -232,16 +197,6 @@ export function firstNonEmptyString(...values) {
     if (typeof v === "string" && v.trim()) return v.trim();
   }
   return "";
-}
-
-export function errorText(cause) {
-  if (!cause) return "未知错误";
-  if (typeof cause === "string") return cause;
-  if (cause instanceof Error && cause.message) return cause.message;
-  if (typeof cause === "object" && typeof cause.message === "string" && cause.message) {
-    return cause.message;
-  }
-  return String(cause);
 }
 
 export function formatBytes(bytes) {
