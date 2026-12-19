@@ -1750,18 +1750,17 @@ func TestRound3StartupCleansStageDirsEntrySlotsDevWatchAndDropWatch(t *testing.T
 	if _, err := m.Enable(ctx, "acme.dw3"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.StartDevWatch(ctx, "acme.dw3", dirA); err != nil {
-		t.Fatal(err)
-	}
-	m.devWatchMu.Lock()
-	w := m.devWatches["acme.dw3"]
-	m.devWatchMu.Unlock()
-	if w == nil {
-		t.Fatal("expected active dev watch")
-	}
-	_ = os.WriteFile(filepath.Join(dirA, "plugin.json"), []byte(manifestV2), 0o600)
+	// Drive exactly one reload. Starting the periodic watcher as well would
+	// let a second reload disable the new version while we inspect it.
 	watchCtx, watchCancel := context.WithCancel(ctx)
 	defer watchCancel()
+	w := &devWatch{PluginID: "acme.dw3", SourceDir: dirA, StartedAt: m.now(), cancel: watchCancel}
+	m.devWatchMu.Lock()
+	m.devWatches[w.PluginID] = w
+	m.devWatchMu.Unlock()
+	if err := os.WriteFile(filepath.Join(dirA, "plugin.json"), []byte(manifestV2), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	m.UseStopPluginWork(func(_ context.Context, id string) error {
 		if id == "acme.dw3" {
 			watchCancel() // simulate directory switch cancelling old watcher mid-reload
@@ -1770,6 +1769,9 @@ func TestRound3StartupCleansStageDirsEntrySlotsDevWatchAndDropWatch(t *testing.T
 	})
 	if err := m.reloadDevWatchedPlugin(watchCtx, w, previewDigest(t, m, dirA)); err != nil {
 		t.Fatalf("reloadDevWatchedPlugin must finish atomic commit+enable despite watcher cancel, got %v", err)
+	}
+	if !errors.Is(watchCtx.Err(), context.Canceled) {
+		t.Fatal("reload did not exercise cancellation during plugin shutdown")
 	}
 	if p := m.Get2("acme.dw3"); p.State != StateEnabled || p.Version != "1.0.1" {
 		t.Fatalf("expected enabled v1.0.1 after reload with concurrent cancel, got %+v", p)
