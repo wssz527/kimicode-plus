@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
-	"syscall"
 	"time"
+
+	"enhancedkimi/internal/platform"
 )
 
 func attachRunningWindowsMain(ctx context.Context, options AttachOptions, proc WindowsProcessInfo) (result *AttachResult, attachErr error) {
@@ -81,9 +81,9 @@ func attachRunningWindowsMainUnlocked(ctx context.Context, options AttachOptions
 	// Electron's enabled RunAsNode mode uses the same Node build and architecture as its host.
 	triggerCtx, stopTrigger := context.WithTimeout(ctx, 4*time.Second)
 	defer stopTrigger()
-	cmd := exec.CommandContext(triggerCtx, proc.Executable, "-e", "process._debugProcess(Number(process.argv[1]))", strconv.Itoa(proc.PID))
+	cmd := platform.BackgroundCommand(triggerCtx, proc.Executable, "-e", "process._debugProcess(Number(process.argv[1]))", strconv.Itoa(proc.PID))
 	cmd.Env = append(os.Environ(), "ELECTRON_RUN_AS_NODE=1", "NODE_OPTIONS=")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr.HideWindow = true
 	if _, err := cmd.Output(); err != nil {
 		return nil, fmt.Errorf("无法开启 Windows 客户端的临时调试端口：%w", err)
 	}

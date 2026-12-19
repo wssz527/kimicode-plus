@@ -272,6 +272,67 @@ test("Windows lexer preserves backslashes, blocks escaped/UNC/drive-relative pat
   assert.ok(guard.paths.includes("src\\app.ts"), `expected raw backslash path in ${JSON.stringify(guard.paths)}`);
 });
 
+test("Windows custom prefixes keep backslashes through sanitizing, rule compilation, saving and reloading", async t => {
+  const winCwd = "C:\\workspace\\project";
+  const customText = "cat src\\app.ts\ncat C:\\workspace\\project\\src\\app.ts";
+  const expectedRules = ["cat src\\app.ts", "cat C:\\workspace\\project\\src\\app.ts"];
+
+  const sanitized = pass.sanitizeCustomPrefixes(customText, { windows: true });
+  assert.deepEqual(sanitized.valid, expectedRules);
+  assert.equal(sanitized.rejected.length, 0);
+  assert.deepEqual(pass.sanitizeCustomPrefixes(customText).valid, expectedRules);
+  const customPass = { cwd: winCwd, presets: [], customPrefixes: sanitized.valid };
+  const verdict = (command: string) => pass.evaluateCommand(command, { pass: customPass, targetCwd: winCwd });
+  assert.equal(verdict("cat src\\app.ts").allowed, true);
+  assert.equal(verdict("cat C:\\workspace\\project\\src\\app.ts").allowed, true);
+  for (const command of [
+    "cat ..\\secret.txt",
+    "cat C:\\Windows\\win.ini",
+    "rg foo \\\\evil-server\\share\\file",
+    "cat D:secret.txt",
+  ]) {
+    assert.equal(verdict(command).allowed, false, command);
+    assert.equal(verdict(command).code, "PATH_ESCAPE_BLOCKED", command);
+  }
+
+  const bad = pass.sanitizeCustomPrefixes([
+    'cat "src\\\\app.ts"',
+    "cat src\\app.ts & whoami",
+    "rg --file=src\\app.ts",
+  ], { windows: true });
+  assert.equal(bad.valid.length, 0);
+  assert.equal(bad.rejected.length, 3);
+  assert.match(bad.rejected[0].reason, /Windows Shell/);
+  assert.match(bad.rejected[1].reason, /Shell/);
+  assert.match(bad.rejected[2].reason, /外部程序|读取外部路径|手动确认/);
+
+  const shared = startStorage();
+  const approvals = [
+    { id: "win-custom-rel", toolName: "Shell", command: "cat src\\app.ts", cwd: winCwd },
+    { id: "win-custom-abs", toolName: "Shell", command: "cat C:\\workspace\\project\\src\\app.ts", cwd: winCwd },
+    { id: "win-custom-escape", toolName: "Shell", command: "cat C:\\Windows\\win.ini", cwd: winCwd },
+    { id: "win-custom-dotdot", toolName: "Shell", command: "cat ..\\secret.txt", cwd: winCwd },
+    { id: "win-custom-unc", toolName: "Shell", command: "rg foo \\\\evil-server\\share\\file", cwd: winCwd },
+  ];
+  const ui = await mount(t, shared.storage, approvals, undefined, pass, winCwd);
+  const input = ui.panel.querySelector("textarea") as FakeElement & { value: string };
+  assert.ok(input);
+  input.value = customText;
+  input.dispatchEvent({ type: "input", target: input, preventDefault() {}, stopPropagation() {} });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await setImmediate();
+  await ui.issue();
+
+  const saved = shared.records.get(key) as Value;
+  assert.deepEqual(saved.customPatterns, expectedRules);
+  assert.deepEqual(ui.submitted.map(item => item.interactionId), ["win-custom-rel", "win-custom-abs"]);
+  ui.instance.dispose();
+
+  const restarted = await mount(t, shared.storage, approvals, undefined, pass, winCwd);
+  await setImmediate();
+  assert.deepEqual(restarted.submitted.map(item => item.interactionId), ["win-custom-rel", "win-custom-abs"]);
+});
+
 test("blocks compound short-option path escapes, symlink-following flags, and file-list options while extracting bare relative targets", () => {
   for (const command of [
     "grep -if/etc/passwd .",

@@ -11,8 +11,10 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
+	"enhancedkimi/internal/platform"
 	"enhancedkimi/internal/webassets"
 )
 
@@ -34,6 +36,7 @@ var (
 	commandIDPattern    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]{0,63}$`)
 	contributionIDExpr  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 	settingsKeyExpr     = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]{0,63}$`)
+	utf8BOM             = []byte{0xef, 0xbb, 0xbf}
 )
 
 var knownUISlots = map[string]bool{
@@ -312,7 +315,16 @@ func ParseManifest(data []byte) (Manifest, error) {
 	if len(data) > ManifestLimit {
 		return manifest, fmt.Errorf("plugin.json 超过 %d 字节", ManifestLimit)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decodingData := data
+	if bytes.HasPrefix(decodingData, utf8BOM) {
+		decodingData = decodingData[len(utf8BOM):]
+		if len(decodingData) == 0 {
+			return Manifest{}, errors.New("plugin.json 为空")
+		}
+	}
+	// Strip the BOM only from the local decoding view. Package digests and
+	// signed payload verification continue to cover the original bytes.
+	decoder := json.NewDecoder(bytes.NewReader(decodingData))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&manifest); err != nil {
 		return Manifest{}, fmt.Errorf("plugin.json 无法解析：%w", err)
@@ -331,6 +343,9 @@ func ParseManifest(data []byte) (Manifest, error) {
 func (m Manifest) Validate() error {
 	if !idPattern.MatchString(m.ID) {
 		return errors.New("id 必须是“发布者.名称”的小写形式，例如 kimicode-plus.monitor")
+	}
+	if runtime.GOOS == "windows" && platform.WindowsDeviceName(m.ID) {
+		return errors.New("id 不能使用 Windows 保留设备名")
 	}
 	if strings.TrimSpace(m.Name) == "" || len(m.Name) > 80 {
 		return errors.New("name 必须为 1–80 个字符")

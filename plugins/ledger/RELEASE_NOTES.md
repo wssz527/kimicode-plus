@@ -1,3 +1,8 @@
+## 1.0.6
+
+- 修复 Windows 命令识别：`C:\Python311\python.exe -m pytest`、`.\gradlew.bat test`、`npm.cmd test` 以及 `cd /d` 工作目录切换等命令可正确归类，保留原命令文本和 POSIX 解析行为。
+- 已选记录含原生 Windows 命令、`.exe/.cmd/.bat/.com/.ps1` 或 Windows 工作路径时，复制与下载改为纯文本复核（`.txt`），明确提示不生成可执行 `.sh`、不自动运行；纯 POSIX 命令仍导出原有 `.sh` 汇总。
+
 ## 1.0.5
 
 - 复用界面组件的构建源码，安装包仍可单独加载和更新。

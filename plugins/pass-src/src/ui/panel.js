@@ -2,7 +2,7 @@ import { el, svgIcon, applyThemeToElement } from './dom.js';
 import { KEY_ICON_PATH, SHIELD_ICON_PATH, CLOSE_ICON_PATH, REFRESH_ICON_PATH } from './icons.js';
 import { EXPIRING_SOON_MS, formatRemaining, formatClock } from '../state/expiry.js';
 import { PRESETS, PRESET_ORDER, DURATION_OPTIONS, sanitizeCustomPrefixes } from '../model/policy.js';
-import { isAbsolutePath, isRootPath, normalizePath } from '../model/path.js';
+import { isAbsolutePath, isRootPath, normalizePath, isWindowsPath } from '../model/path.js';
 import { renderAuditSection } from './audit.js';
 import { shortWorkdir } from './toolbar.js';
 
@@ -142,7 +142,8 @@ export function createPanel({ ctx, state, styleRegistry, themedRoots, countdownV
         clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
           editing = false;
-          state.form.customCheck = sanitizeCustomPrefixes(state.form.customText);
+          const cwd = sessionMetaCache.get(sessionId)?.cwd || "";
+          state.form.customCheck = sanitizeCustomPrefixes(state.form.customText, cwd ? { windows: isWindowsPath(cwd) } : {});
           void persistFormPrefs();
           notifyPanels();
         }, 240);

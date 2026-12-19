@@ -129,12 +129,20 @@ function commandPolicy(tokens) {
   return null;
 }
 
-function serializeToken(value) {
+function serializeToken(value, { windows = false } = {}) {
+  // Windows 词法不接受引号，且 token 内不会出现空白或 Shell 元字符；按空白拼回即可无损往返。
+  if (windows) return value;
   return /^[A-Za-z0-9_:.,=@/+\-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-export function sanitizeCustomPrefixes(rawInput) {
+export function sanitizeCustomPrefixes(rawInput, options = {}) {
   const lines = Array.isArray(rawInput) ? rawInput : String(rawInput ?? "").split(/\r?\n/);
+  const windows = typeof options?.windows === "boolean"
+    ? options.windows
+    : lines.some(rawLine => {
+        const line = String(rawLine ?? "");
+        return line.includes("\\") || /(?:^|[\s=])[A-Za-z]:[\\/]/.test(line);
+      });
   const valid = [];
   const rejected = [];
   const seen = new Set();
@@ -153,14 +161,23 @@ export function sanitizeCustomPrefixes(rawInput) {
       break;
     }
     const reject = reason => rejected.push({ line: line.trim().slice(0, 80), reason });
-    const parsed = tokenizeCommand(line);
+    const parsed = tokenizeCommand(line, { windows });
     if (!parsed.ok) {
       reject(parsed.error);
       continue;
     }
-    const normalized = parsed.tokens.map(token => serializeToken(token.value)).join(" ");
+    if (!parsed.tokens.length) continue;
+    const normalized = parsed.tokens.map(token => serializeToken(token.value, { windows })).join(" ");
     if (utf8ByteLength(line) > MAX_CUSTOM_RULE_BYTES || utf8ByteLength(normalized) > MAX_CUSTOM_RULE_BYTES) {
       reject(`每条规则最多 ${MAX_CUSTOM_RULE_BYTES} 个 UTF-8 字节`);
+      continue;
+    }
+    const roundTrip = tokenizeCommand(normalized, { windows });
+    if (!roundTrip.ok || roundTrip.tokens.length !== parsed.tokens.length
+        || roundTrip.tokens.some((token, index) => token.value !== parsed.tokens[index].value)) {
+      reject(windows
+        ? "该规则包含无法在 Windows 下精确保留的字符或转义，请删除引号、反斜杠转义或复合写法后重试"
+        : "该规则包含无法精确保留的引用或转义写法，请改写为简单前缀后重试");
       continue;
     }
     const denial = commandPolicy(parsed.tokens);
@@ -173,8 +190,14 @@ export function sanitizeCustomPrefixes(rawInput) {
   return { valid, rejected };
 }
 
-function makeRules(prefixes, source, sourceLabel) {
-  return prefixes.map(prefix => ({ source, sourceLabel, prefix, values: tokenizeCommand(prefix).tokens.map(token => token.value) }));
+function makeRules(prefixes, source, sourceLabel, { windows = false } = {}) {
+  const rules = [];
+  for (const prefix of prefixes) {
+    const parsed = tokenizeCommand(prefix, { windows });
+    if (!parsed.ok || parsed.tokens.length === 0) continue;
+    rules.push({ source, sourceLabel, prefix, values: parsed.tokens.map(token => token.value) });
+  }
+  return rules;
 }
 
 const readonlyRules = makeRules(PRESETS.readonly.prefixes, "readonly", PRESETS.readonly.label);
@@ -183,8 +206,9 @@ const compiled = new WeakMap();
 export function compilePassRules(pass) {
   if (!pass || typeof pass !== "object") return [];
   if (!compiled.has(pass)) {
+    const windows = isWindowsPath(pass.cwd);
     const rules = Array.isArray(pass.presets) && pass.presets.includes("readonly") ? [...readonlyRules] : [];
-    rules.push(...makeRules(sanitizeCustomPrefixes(pass.customPrefixes).valid, "custom", "自定义前缀"));
+    rules.push(...makeRules(sanitizeCustomPrefixes(pass.customPrefixes, { windows }).valid, "custom", "自定义前缀", { windows }));
     compiled.set(pass, rules.sort((a, b) => b.values.length - a.values.length));
   }
   return compiled.get(pass);

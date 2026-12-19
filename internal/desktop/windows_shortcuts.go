@@ -77,10 +77,10 @@ type WindowsShortcutBackend interface {
 }
 
 type WindowsShortcutStateBackend interface {
-	// ShortcutStillManaged reports whether the shortcut still points at this
-	// product's launcher shim. The launcher script name is fixed, so the check
-	// is data-dir agnostic and needs no script path.
-	ShortcutStillManaged(lnkPath string) (bool, error)
+	// ShortcutStillManaged reports whether the shortcut still points at the
+	// launcher shim under this data directory. Comparing the full script path
+	// prevents one data directory from restoring or retaking another's shortcut.
+	ShortcutStillManaged(lnkPath, scriptPath string) (bool, error)
 }
 
 func windowsShortcutBackupDir(dataDir string) string {
@@ -359,6 +359,7 @@ func InstallWindowsLauncherAndShortcuts(
 	}
 
 	existingManifest, _ := ReadWindowsShortcutManifest(cfg.DataDir)
+	preexistingActive := existingManifest != nil && existingManifest.Enabled
 	existingByPath := map[string]WindowsShortcutBackup{}
 	if existingManifest != nil {
 		for _, entry := range existingManifest.Entries {
@@ -369,41 +370,45 @@ func InstallWindowsLauncherAndShortcuts(
 	wscriptArgs := fmt.Sprintf(`//B //Nologo "%s"`, scriptPath)
 	entries := make([]WindowsShortcutBackup, 0, len(shortcuts))
 	for _, sc := range shortcuts {
+		raw, err := os.ReadFile(sc.Path)
+		if err != nil {
+			return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("备份快捷方式 %s 失败：%w", sc.Path, err)
+		}
+		managed := windowsShortcutManagedBytes(raw, scriptPath)
 		if stateBackend, ok := backend.(WindowsShortcutStateBackend); ok {
-			managed, stateErr := stateBackend.ShortcutStillManaged(sc.Path)
+			stateManaged, stateErr := stateBackend.ShortcutStillManaged(sc.Path, scriptPath)
 			if stateErr != nil {
 				return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("无法确认快捷方式 %s 是否仍由本启动器接管：%w", sc.Path, stateErr)
 			}
-			if managed {
-				prev := existingByPath[strings.ToLower(cleanWindowsPath(sc.Path))]
-				if raw, readErr := os.ReadFile(prev.BackupPath); readErr == nil && sha256Hex(raw) == prev.SHA256 {
-					// A user may have re-enabled "Run as administrator" on a
-					// shortcut after takeover; the live lnk bytes decide.
-					current, curErr := os.ReadFile(sc.Path)
-					if curErr == nil && (windowsShortcutElevatedBytes(current) || sc.Elevated) {
-						return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 被设置为以管理员身份运行；请先取消提权后再接管，避免增强核心权限被静默提升", sc.Path)
-					}
-					entries = append(entries, prev)
-					continue
-				}
-				return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 已被某个增强数据目录的启动器接管，而本目录没有它的原始备份；请先在原数据目录执行 attach --uninstall，或手动恢复该快捷方式后再接管，拒绝覆盖", sc.Path)
-			}
+			managed = managed || stateManaged
 		}
-		key := strings.ToLower(cleanWindowsPath(sc.Path))
-		if prev, ok := existingByPath[key]; ok {
-			// Preserve the original unmodified backup on re-install.
-			if raw, readErr := os.ReadFile(prev.BackupPath); readErr == nil && sha256Hex(raw) == prev.SHA256 {
-				current, curErr := os.ReadFile(sc.Path)
-				if curErr == nil && (windowsShortcutElevatedBytes(current) || sc.Elevated) {
+		if managed {
+			preexistingActive = true
+			prev := existingByPath[strings.ToLower(cleanWindowsPath(sc.Path))]
+			if prevRaw, readErr := os.ReadFile(prev.BackupPath); readErr == nil && sha256Hex(prevRaw) == prev.SHA256 {
+				// A user may have re-enabled "Run as administrator" on a
+				// shortcut after takeover; the live lnk bytes decide.
+				if windowsShortcutElevatedBytes(raw) || sc.Elevated {
 					return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 被设置为以管理员身份运行；请先取消提权后再接管，避免增强核心权限被静默提升", sc.Path)
 				}
 				entries = append(entries, prev)
 				continue
 			}
+			return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 已被某个增强数据目录的启动器接管，而本目录没有它的原始备份；请先在原数据目录执行 attach --uninstall，或手动恢复该快捷方式后再接管，拒绝覆盖", sc.Path)
 		}
-		raw, err := os.ReadFile(sc.Path)
-		if err != nil {
-			return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("备份快捷方式 %s 失败：%w", sc.Path, err)
+		if windowsShortcutHasLauncherShim(raw) {
+			return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 已被其他增强数据目录的启动器接管，拒绝跨目录覆盖；请先在原数据目录执行 attach --uninstall，或手动恢复该快捷方式后再接管", sc.Path)
+		}
+		key := strings.ToLower(cleanWindowsPath(sc.Path))
+		if prev, ok := existingByPath[key]; ok {
+			// Preserve the original unmodified backup on re-install.
+			if prevRaw, readErr := os.ReadFile(prev.BackupPath); readErr == nil && sha256Hex(prevRaw) == prev.SHA256 {
+				if windowsShortcutElevatedBytes(raw) || sc.Elevated {
+					return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 被设置为以管理员身份运行；请先取消提权后再接管，避免增强核心权限被静默提升", sc.Path)
+				}
+				entries = append(entries, prev)
+				continue
+			}
 		}
 		if windowsShortcutElevatedBytes(raw) || sc.Elevated {
 			return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("快捷方式 %s 被设置为以管理员身份运行；请先取消提权后再接管，避免增强核心权限被静默提升", sc.Path)
@@ -437,11 +442,7 @@ func InstallWindowsLauncherAndShortcuts(
 		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
 		Entries:        entries,
 	}
-	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return LaunchAgentState{Path: scriptPath}, nil, err
-	}
-	if err := platform.AtomicPrivateFile(windowsShortcutManifestPath(cfg.DataDir), append(manifestBytes, '\n')); err != nil {
+	if err := windowsShortcutWriteManifest(cfg.DataDir, manifest); err != nil {
 		return LaunchAgentState{Path: scriptPath}, nil, fmt.Errorf("写入快捷方式备份清单失败：%w", err)
 	}
 
@@ -451,10 +452,25 @@ func InstallWindowsLauncherAndShortcuts(
 	// dependency the retarget step needs.
 	wscriptTarget, err := windowsScriptHostPath()
 	if err != nil {
-		return LaunchAgentState{Path: scriptPath}, nil, err
+		return failWindowsShortcutInstall(cfg.DataDir, scriptPath, manifest, err, nil, preexistingActive)
 	}
-	modified := make([]WindowsShortcutBackup, 0, len(entries))
+	attempted := make([]windowsShortcutRollbackTarget, 0, len(entries))
 	for _, entry := range entries {
+		priorRaw, readErr := os.ReadFile(entry.OriginalPath)
+		if readErr != nil {
+			return failWindowsShortcutInstall(
+				cfg.DataDir,
+				scriptPath,
+				manifest,
+				fmt.Errorf("读取快捷方式 %s 安装前内容失败：%w", entry.OriginalPath, readErr),
+				attempted,
+				preexistingActive,
+			)
+		}
+		if windowsShortcutManagedBytes(priorRaw, scriptPath) {
+			preexistingActive = true
+		}
+		attempted = append(attempted, windowsShortcutRollbackTarget{backup: entry, priorRaw: priorRaw})
 		icon := entry.OriginalIcon
 		if strings.TrimSpace(icon) == "" && strings.TrimSpace(entry.OriginalTarget) != "" {
 			icon = entry.OriginalTarget + ",0"
@@ -464,18 +480,15 @@ func InstallWindowsLauncherAndShortcuts(
 			workDir = filepath.Dir(entry.OriginalTarget)
 		}
 		if err := backend.RetargetShortcut(entry.OriginalPath, wscriptTarget, wscriptArgs, workDir, icon); err != nil {
-			for _, prev := range modified {
-				if raw, rErr := os.ReadFile(prev.BackupPath); rErr == nil {
-					_ = writeFileDirect(prev.OriginalPath, raw)
-				}
-			}
-			manifest.Enabled = false
-			if rollbackBytes, mErr := json.MarshalIndent(manifest, "", "  "); mErr == nil {
-				_ = platform.AtomicPrivateFile(windowsShortcutManifestPath(cfg.DataDir), append(rollbackBytes, '\n'))
-			}
-			return LaunchAgentState{Path: scriptPath, Error: err.Error()}, nil, fmt.Errorf("更新快捷方式 %s 失败（已回滚全部改动）：%w", entry.OriginalPath, err)
+			return failWindowsShortcutInstall(
+				cfg.DataDir,
+				scriptPath,
+				manifest,
+				fmt.Errorf("更新快捷方式 %s 失败：%w", entry.OriginalPath, err),
+				attempted,
+				preexistingActive,
+			)
 		}
-		modified = append(modified, entry)
 	}
 
 	return LaunchAgentState{
@@ -493,20 +506,128 @@ func writeFileDirect(path string, data []byte) error {
 	return platform.AtomicPrivateFile(path, data)
 }
 
-// windowsShortcutManagedBytes recognizes the takeover our installer writes
-// into the .lnk directly from raw bytes: the target must be wscript.exe AND
-// the arguments must reference the fixed launcher script name, so an external
-// shortcut whose arguments merely contain the script name is never treated as
-// ours. Used by the backend-less restore facade to refuse overwriting a
-// shortcut that is no longer ours.
-func windowsShortcutManagedBytes(raw []byte) bool {
-	const scriptName = "enhanced-kimi-launcher.vbs"
+// Test seams for shortcut persistence and rollback failure paths.
+var (
+	windowsShortcutWriteFile     = writeFileDirect
+	windowsShortcutWriteManifest = writeWindowsShortcutManifest
+	windowsShortcutRemoveScript  = removeWindowsShortcutScript
+)
+
+func writeWindowsShortcutManifest(dataDir string, manifest *WindowsShortcutManifest) error {
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	return platform.AtomicPrivateFile(windowsShortcutManifestPath(dataDir), append(encoded, '\n'))
+}
+
+func removeWindowsShortcutScript(path string) error {
+	return platform.RetryFileOperation(func() error {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+}
+
+type windowsShortcutRollbackTarget struct {
+	backup   WindowsShortcutBackup
+	priorRaw []byte
+}
+
+func failWindowsShortcutInstall(
+	dataDir, scriptPath string,
+	manifest *WindowsShortcutManifest,
+	primaryErr error,
+	targets []windowsShortcutRollbackTarget,
+	preexistingActive bool,
+) (LaunchAgentState, *WindowsShortcutManifest, error) {
+	rollbackErrs := rollbackWindowsShortcutTargets(targets, scriptPath)
+	if len(rollbackErrs) > 0 {
+		combined := fmt.Errorf(
+			"%w（快捷方式回滚未完成，已保留接管清单供恢复重试：%v）",
+			primaryErr,
+			errors.Join(rollbackErrs...),
+		)
+		return LaunchAgentState{Enabled: true, Path: scriptPath, Error: combined.Error()}, nil, combined
+	}
+	if preexistingActive {
+		manifest.Enabled = true
+		combined := fmt.Errorf("%w（已恢复安装前状态，原有快捷方式接管保持启用）", primaryErr)
+		return LaunchAgentState{Enabled: true, Path: scriptPath, Error: combined.Error()}, nil, combined
+	}
+	manifest.Enabled = false
+	manifest.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := windowsShortcutWriteManifest(dataDir, manifest); err != nil {
+		combined := fmt.Errorf("%w（快捷方式已恢复，但更新备份清单失败，已保留恢复记录：%v）", primaryErr, err)
+		return LaunchAgentState{Enabled: true, Path: scriptPath, Error: combined.Error()}, nil, combined
+	}
+	combined := fmt.Errorf("%w（已回滚全部改动）", primaryErr)
+	return LaunchAgentState{Path: scriptPath, Error: combined.Error()}, nil, combined
+}
+
+func rollbackWindowsShortcutTargets(targets []windowsShortcutRollbackTarget, scriptPath string) []error {
+	rollbackErrs := make([]error, 0)
+	for _, target := range targets {
+		backupRaw, err := os.ReadFile(target.backup.BackupPath)
+		if err != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("读取快捷方式备份 %s 失败：%w", target.backup.BackupPath, err))
+			continue
+		}
+		if strings.TrimSpace(target.backup.SHA256) == "" || sha256Hex(backupRaw) != target.backup.SHA256 {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("快捷方式备份 %s 校验和缺失或不匹配，拒绝回滚", target.backup.BackupPath))
+			continue
+		}
+		current, err := os.ReadFile(target.backup.OriginalPath)
+		if err != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("读取当前快捷方式 %s 失败：%w", target.backup.OriginalPath, err))
+			continue
+		}
+		if bytes.Equal(current, target.priorRaw) {
+			continue
+		}
+		if !windowsShortcutManagedBytes(current, scriptPath) {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("快捷方式 %s 已被外部改写，拒绝回滚覆盖", target.backup.OriginalPath))
+			continue
+		}
+		if err := windowsShortcutWriteFile(target.backup.OriginalPath, target.priorRaw); err != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("写回快捷方式 %s 失败：%w", target.backup.OriginalPath, err))
+			continue
+		}
+		confirmed, err := os.ReadFile(target.backup.OriginalPath)
+		if err != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("校验回滚后的快捷方式 %s 失败：%w", target.backup.OriginalPath, err))
+			continue
+		}
+		if !bytes.Equal(confirmed, target.priorRaw) {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("回滚后的快捷方式 %s 内容不匹配", target.backup.OriginalPath))
+		}
+	}
+	return rollbackErrs
+}
+
+// windowsShortcutHasLauncherShim recognizes any takeover written by this
+// product from raw bytes: the target must be wscript.exe AND the arguments must
+// reference the fixed launcher script name. It is used to refuse cross-data-dir
+// takeover even when the shortcut is managed by another data directory.
+func windowsShortcutHasLauncherShim(raw []byte) bool {
 	const hostName = "wscript.exe"
 	if len(raw) == 0 {
 		return false
 	}
-	return (bytesContainsFoldUTF16LE(raw, scriptName) || bytesContainsFoldASCII(raw, scriptName)) &&
+	return (bytesContainsFoldUTF16LE(raw, windowsLauncherScriptName) || bytesContainsFoldASCII(raw, windowsLauncherScriptName)) &&
 		(bytesContainsFoldUTF16LE(raw, hostName) || bytesContainsFoldASCII(raw, hostName))
+}
+
+// windowsShortcutManagedBytes recognizes a takeover owned by scriptPath only.
+// A shortcut pointing at another data directory's launcher shim is deliberately
+// rejected so restore cannot overwrite the active owner.
+func windowsShortcutManagedBytes(raw []byte, scriptPath string) bool {
+	scriptPath = strings.TrimSpace(scriptPath)
+	if scriptPath == "" || !windowsShortcutHasLauncherShim(raw) {
+		return false
+	}
+	return bytesContainsFoldUTF16LE(raw, scriptPath) || bytesContainsFoldASCII(raw, scriptPath)
 }
 
 func foldASCIIByte(b byte) byte {
@@ -537,14 +658,20 @@ func bytesContainsFoldASCII(haystack []byte, needle string) bool {
 }
 
 func bytesContainsFoldUTF16LE(haystack []byte, needle string) bool {
-	n := len(needle)
-	if n == 0 || len(haystack) < n*2 {
+	units := utf16.Encode([]rune(needle))
+	if len(units) == 0 || len(haystack) < len(units)*2 {
 		return false
 	}
-	for i := 0; i <= len(haystack)-n*2; i++ {
+	fold := func(unit uint16) uint16 {
+		if unit >= 'A' && unit <= 'Z' {
+			return unit + ('a' - 'A')
+		}
+		return unit
+	}
+	for i := 0; i <= len(haystack)-len(units)*2; i++ {
 		matched := true
-		for j := 0; j < n; j++ {
-			if foldASCIIByte(haystack[i+j*2]) != foldASCIIByte(needle[j]) || haystack[i+j*2+1] != 0 {
+		for j, want := range units {
+			if fold(binary.LittleEndian.Uint16(haystack[i+j*2:])) != fold(want) {
 				matched = false
 				break
 			}
@@ -639,7 +766,9 @@ func restoreWindowsShortcuts(dataDir string, backend WindowsShortcutBackend) (La
 		return LaunchAgentState{Path: scriptPath}, 0, fmt.Errorf("无法读取快捷方式备份清单：%w", err)
 	}
 	if manifest == nil {
-		_ = os.Remove(scriptPath)
+		if err := windowsShortcutRemoveScript(scriptPath); err != nil {
+			return LaunchAgentState{Path: scriptPath, Error: err.Error()}, 0, fmt.Errorf("清除 Windows 启动器脚本失败：%w", err)
+		}
 		return LaunchAgentState{Enabled: false, Path: scriptPath}, 0, nil
 	}
 	restored := 0
@@ -651,45 +780,55 @@ func restoreWindowsShortcuts(dataDir string, backend WindowsShortcutBackend) (La
 		if strings.TrimSpace(entry.SHA256) == "" || sha256Hex(raw) != entry.SHA256 {
 			return LaunchAgentState{Path: scriptPath}, restored, fmt.Errorf("快捷方式备份校验和缺失或不匹配，拒绝覆盖 %s", entry.OriginalPath)
 		}
-		if stateBackend, ok := backend.(WindowsShortcutStateBackend); ok {
-			managed, stateErr := stateBackend.ShortcutStillManaged(entry.OriginalPath)
-			if stateErr != nil {
-				return LaunchAgentState{Path: scriptPath, Error: stateErr.Error()}, restored, fmt.Errorf("无法确认快捷方式 %s 是否仍由启动器接管：%w", entry.OriginalPath, stateErr)
-			}
-			if !managed {
-				continue
-			}
-		} else {
-			// 无可用后端时的安全缺省：从当前 lnk 字节识别接管标记。识别不到
-			// 就视为已指向别处并跳过，绝不无条件覆盖；文件已消失时按恢复
-			// 原始快捷方式处理（重写的是备份里校验过的原始内容）。
-			current, curErr := os.ReadFile(entry.OriginalPath)
-			if curErr != nil && !errors.Is(curErr, os.ErrNotExist) {
-				return LaunchAgentState{Path: scriptPath, Error: curErr.Error()}, restored, fmt.Errorf("无法读取当前快捷方式 %s：%w", entry.OriginalPath, curErr)
-			}
-			if curErr == nil && !windowsShortcutManagedBytes(current) {
+		current, curErr := os.ReadFile(entry.OriginalPath)
+		if curErr != nil && !errors.Is(curErr, os.ErrNotExist) {
+			return LaunchAgentState{Path: scriptPath, Error: curErr.Error()}, restored, fmt.Errorf("无法读取当前快捷方式 %s：%w", entry.OriginalPath, curErr)
+		}
+		if curErr == nil {
+			if stateBackend, ok := backend.(WindowsShortcutStateBackend); ok {
+				managed, stateErr := stateBackend.ShortcutStillManaged(entry.OriginalPath, scriptPath)
+				if stateErr != nil {
+					return LaunchAgentState{Path: scriptPath, Error: stateErr.Error()}, restored, fmt.Errorf("无法确认快捷方式 %s 是否仍由本数据目录启动器接管：%w", entry.OriginalPath, stateErr)
+				}
+				if !managed {
+					continue
+				}
+			} else if !windowsShortcutManagedBytes(current, scriptPath) {
+				// 无可用后端时的安全缺省：只认指向本数据目录启动脚本的入口。
+				// 其他目录接管或外部改写的快捷方式跳过；缺失文件仍按恢复
+				// 已校验原始备份处理。
 				continue
 			}
 		}
 		// 优先写回已通过 SHA-256 校验的原始备份字节：字段重写会丢失
 		// RunAsUser 位与未知扩展数据块，不是逐字恢复。
-		if err := writeFileDirect(entry.OriginalPath, raw); err != nil {
+		if err := windowsShortcutWriteFile(entry.OriginalPath, raw); err != nil {
 			return LaunchAgentState{Path: scriptPath}, restored, fmt.Errorf("恢复快捷方式 %s 失败：%w", entry.OriginalPath, err)
 		}
 		restored++
 	}
 	manifest.Enabled = false
 	manifest.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	if encoded, err := json.MarshalIndent(manifest, "", "  "); err == nil {
-		_ = platform.AtomicPrivateFile(windowsShortcutManifestPath(dataDir), append(encoded, '\n'))
+	if err := windowsShortcutWriteManifest(dataDir, manifest); err != nil {
+		return LaunchAgentState{
+			Enabled:       true,
+			Path:          scriptPath,
+			Error:         err.Error(),
+			ShortcutCount: restored,
+			BackupDir:     windowsShortcutBackupDir(dataDir),
+		}, restored, fmt.Errorf("快捷方式已恢复，但更新快捷方式备份清单失败：%w", err)
 	}
-	_ = os.Remove(scriptPath)
-	return LaunchAgentState{
+	state := LaunchAgentState{
 		Enabled:       false,
 		Path:          scriptPath,
 		ShortcutCount: restored,
 		BackupDir:     windowsShortcutBackupDir(dataDir),
-	}, restored, nil
+	}
+	if err := windowsShortcutRemoveScript(scriptPath); err != nil {
+		state.Error = err.Error()
+		return state, restored, fmt.Errorf("更新快捷方式清单后清除启动脚本失败：%w", err)
+	}
+	return state, restored, nil
 }
 
 // WindowsLauncherStatus reports whether the Windows fixed-path launcher and

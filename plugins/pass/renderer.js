@@ -503,11 +503,16 @@ function commandPolicy(tokens) {
   }
   return null;
 }
-function serializeToken(value) {
+function serializeToken(value, { windows = false } = {}) {
+  if (windows) return value;
   return /^[A-Za-z0-9_:.,=@/+\-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
-function sanitizeCustomPrefixes(rawInput) {
+function sanitizeCustomPrefixes(rawInput, options = {}) {
   const lines = Array.isArray(rawInput) ? rawInput : String(rawInput ?? "").split(/\r?\n/);
+  const windows = typeof options?.windows === "boolean" ? options.windows : lines.some((rawLine) => {
+    const line = String(rawLine ?? "");
+    return line.includes("\\") || /(?:^|[\s=])[A-Za-z]:[\\/]/.test(line);
+  });
   const valid = [];
   const rejected = [];
   const seen = /* @__PURE__ */ new Set();
@@ -526,14 +531,20 @@ function sanitizeCustomPrefixes(rawInput) {
       break;
     }
     const reject = (reason) => rejected.push({ line: line.trim().slice(0, 80), reason });
-    const parsed = tokenizeCommand(line);
+    const parsed = tokenizeCommand(line, { windows });
     if (!parsed.ok) {
       reject(parsed.error);
       continue;
     }
-    const normalized = parsed.tokens.map((token) => serializeToken(token.value)).join(" ");
+    if (!parsed.tokens.length) continue;
+    const normalized = parsed.tokens.map((token) => serializeToken(token.value, { windows })).join(" ");
     if (utf8ByteLength(line) > MAX_CUSTOM_RULE_BYTES || utf8ByteLength(normalized) > MAX_CUSTOM_RULE_BYTES) {
       reject(`每条规则最多 ${MAX_CUSTOM_RULE_BYTES} 个 UTF-8 字节`);
+      continue;
+    }
+    const roundTrip = tokenizeCommand(normalized, { windows });
+    if (!roundTrip.ok || roundTrip.tokens.length !== parsed.tokens.length || roundTrip.tokens.some((token, index) => token.value !== parsed.tokens[index].value)) {
+      reject(windows ? "该规则包含无法在 Windows 下精确保留的字符或转义，请删除引号、反斜杠转义或复合写法后重试" : "该规则包含无法精确保留的引用或转义写法，请改写为简单前缀后重试");
       continue;
     }
     const denial = commandPolicy(parsed.tokens);
@@ -545,16 +556,23 @@ function sanitizeCustomPrefixes(rawInput) {
   }
   return { valid, rejected };
 }
-function makeRules(prefixes, source, sourceLabel) {
-  return prefixes.map((prefix) => ({ source, sourceLabel, prefix, values: tokenizeCommand(prefix).tokens.map((token) => token.value) }));
+function makeRules(prefixes, source, sourceLabel, { windows = false } = {}) {
+  const rules = [];
+  for (const prefix of prefixes) {
+    const parsed = tokenizeCommand(prefix, { windows });
+    if (!parsed.ok || parsed.tokens.length === 0) continue;
+    rules.push({ source, sourceLabel, prefix, values: parsed.tokens.map((token) => token.value) });
+  }
+  return rules;
 }
 var readonlyRules = makeRules(PRESETS.readonly.prefixes, "readonly", PRESETS.readonly.label);
 var compiled = /* @__PURE__ */ new WeakMap();
 function compilePassRules(pass) {
   if (!pass || typeof pass !== "object") return [];
   if (!compiled.has(pass)) {
+    const windows = isWindowsPath(pass.cwd);
     const rules = Array.isArray(pass.presets) && pass.presets.includes("readonly") ? [...readonlyRules] : [];
-    rules.push(...makeRules(sanitizeCustomPrefixes(pass.customPrefixes).valid, "custom", "自定义前缀"));
+    rules.push(...makeRules(sanitizeCustomPrefixes(pass.customPrefixes, { windows }).valid, "custom", "自定义前缀", { windows }));
     compiled.set(pass, rules.sort((a, b) => b.values.length - a.values.length));
   }
   return compiled.get(pass);
@@ -609,7 +627,7 @@ function normalizeStoredPass(raw, key) {
   const issuedAt = Number(raw.issuedAt);
   if (!sessionId || !passId || passGuardStorageKey(sessionId) !== key || !Number.isFinite(issuedAt) || !isAbsolutePath(cwd) || isRootPath(normalizePath(cwd))) return null;
   const presets = Array.isArray(raw.presets) ? raw.presets.filter((id) => Boolean(PRESETS[id])) : [];
-  const customPrefixes = sanitizeCustomPrefixes(raw.customPatterns || []).valid;
+  const customPrefixes = sanitizeCustomPrefixes(raw.customPatterns || [], { windows: isWindowsPath(cwd) }).valid;
   if (!presets.length && !customPrefixes.length) return null;
   return {
     passId,
@@ -1852,7 +1870,8 @@ function createPanel({
         clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
           editing = false;
-          state.form.customCheck = sanitizeCustomPrefixes(state.form.customText);
+          const cwd = sessionMetaCache.get(sessionId)?.cwd || "";
+          state.form.customCheck = sanitizeCustomPrefixes(state.form.customText, cwd ? { windows: isWindowsPath(cwd) } : {});
           void persistFormPrefs();
           notifyPanels();
         }, 240);
@@ -2179,6 +2198,9 @@ async function activate(ctx) {
       customText: ""
     }
   };
+  function refreshCustomCheck(cwd = sessionMetaCache.get(state.currentSessionId)?.cwd || "") {
+    state.form.customCheck = sanitizeCustomPrefixes(state.form.customText, cwd ? { windows: isWindowsPath(cwd) } : {});
+  }
   function trackCleanup(handle) {
     if (handle) cleanupHandles.push(handle);
   }
@@ -2486,6 +2508,7 @@ async function activate(ctx) {
         updatedAt: Date.now()
       };
       sessionMetaCache.set(sessionId, meta);
+      if (sessionId === state.currentSessionId) refreshCustomCheck(meta.cwd);
       if (seq === sessionMetaSeq && sessionId === state.currentSessionId) {
         state.loadingSession = false;
         state.sessionError = "";
@@ -2526,6 +2549,7 @@ async function activate(ctx) {
         updatedAt: Date.now()
       };
       sessionMetaCache.set(sessionId, meta);
+      if (sessionId === state.currentSessionId) refreshCustomCheck(meta.cwd);
       if (meta.title && freshPass.sessionTitle !== meta.title) {
         freshPass.sessionTitle = meta.title;
       }
@@ -2722,7 +2746,7 @@ async function activate(ctx) {
     }
     if (sessionId !== state.currentSessionId) return;
     const selectedPresets = PRESET_ORDER.filter((id) => state.form.presets.has(id));
-    const customCheck = sanitizeCustomPrefixes(state.form.customText);
+    const customCheck = sanitizeCustomPrefixes(state.form.customText, { windows: isWindowsPath(cwd) });
     if (!selectedPresets.includes("readonly") && customCheck.valid.length === 0) {
       setNotice("请至少勾选一个安全预设规则，或填写至少一条合法的自定义安全前缀。", "warning");
       return;
@@ -2849,6 +2873,7 @@ async function activate(ctx) {
     const sid = getActiveSessionId();
     if (sid && sid !== state.currentSessionId) {
       state.currentSessionId = sid;
+      refreshCustomCheck();
     }
     panelHandle?.open?.();
     notifyAllUI();
@@ -2861,6 +2886,7 @@ async function activate(ctx) {
     const nextId = getActiveSessionId(event?.detail);
     if (nextId === state.currentSessionId) return;
     state.currentSessionId = nextId;
+    refreshCustomCheck();
     state.sessionError = "";
     state.notice = "";
     notifyAllUI();
@@ -2921,7 +2947,7 @@ async function activate(ctx) {
       state.form.durationMinutes = Number(savedPrefs.durationMinutes);
     }
     if (typeof savedPrefs?.customText === "string") state.form.customText = savedPrefs.customText;
-    state.form.customCheck = sanitizeCustomPrefixes(state.form.customText);
+    refreshCustomCheck();
     try {
       await restoreGuardPrefix(PASS_STORAGE_PREFIX);
     } catch (cause) {

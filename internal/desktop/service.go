@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"enhancedkimi/internal/credentials"
 	"enhancedkimi/internal/extbridge"
 	"enhancedkimi/internal/httpx"
+	"enhancedkimi/internal/platform"
 	"enhancedkimi/internal/redact"
 	"enhancedkimi/internal/storage"
 	"enhancedkimi/internal/updater"
@@ -4332,13 +4332,11 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-func runGitCapped(ctx context.Context, cwd string, limit int, args ...string) (string, bool, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", cwd}, args...)...)
+func runGitCapped(ctx context.Context, binary, cwd string, config []string, limit int, args ...string) (string, bool, error) {
+	cmd := platform.GitReadCommand(ctx, binary, append(append([]string{"-C", cwd}, config...), args...)...)
 	out := &limitedBuffer{limit: limit}
-	var errBuf bytes.Buffer
 	cmd.Stdout = out
-	cmd.Stderr = &errBuf
-	err := cmd.Run()
+	err := platform.RunGit(cmd)
 	return out.buf.String(), out.truncated, err
 }
 
@@ -4388,25 +4386,35 @@ func (s *NativeService) sessionDiff(ctx context.Context, id string) (any, error)
 	}
 	gitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	inside, _, insideErr := runGitCapped(gitCtx, cwd, 256, "rev-parse", "--is-inside-work-tree")
+	binary := platform.GitExecutable()
+	inside, _, insideErr := runGitCapped(gitCtx, binary, cwd, nil, 256, "rev-parse", "--is-inside-work-tree")
 	if insideErr != nil || strings.TrimSpace(inside) != "true" {
 		return unavailable("该会话工作目录不是 Git 仓库，无法读取工作区 Diff。"), nil
 	}
-	statusRaw, statusCap, statusErr := runGitCapped(gitCtx, cwd, 16<<10, "status", "--short", "--untracked-files=normal")
+	config, configErr := platform.GitWorktreeReadArgs(gitCtx, binary, cwd)
+	if configErr != nil {
+		return unavailable(configErr.Error()), nil
+	}
+	// Keep gitlink changes visible without entering child repositories whose
+	// local filters were not part of the parent configuration check.
+	statusRaw, statusCap, statusErr := runGitCapped(gitCtx, binary, cwd, config, 16<<10, "status", "--short", "--ignore-submodules=dirty", "--untracked-files=normal")
 	if statusErr != nil {
 		return unavailable("无法读取 Git 工作区状态，请确认 Git 仓库可访问。"), nil
 	}
 	var diffRaw string
 	var diffCap bool
-	if _, _, headErr := runGitCapped(gitCtx, cwd, 256, "rev-parse", "--verify", "HEAD"); headErr == nil {
+	if _, _, headErr := runGitCapped(gitCtx, binary, cwd, config, 256, "rev-parse", "--verify", "HEAD"); headErr == nil {
 		var diffErr error
-		diffRaw, diffCap, diffErr = runGitCapped(gitCtx, cwd, 64<<10, "diff", "--no-color", "--no-ext-diff", "HEAD")
+		diffRaw, diffCap, diffErr = runGitCapped(gitCtx, binary, cwd, config, 64<<10, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "HEAD")
 		if diffErr != nil {
 			return unavailable("读取 Git Diff 失败，请确认工作区可访问。"), nil
 		}
 	} else {
-		staged, stagedCap, _ := runGitCapped(gitCtx, cwd, 32<<10, "diff", "--no-color", "--no-ext-diff", "--cached")
-		unstaged, unstagedCap, _ := runGitCapped(gitCtx, cwd, 32<<10, "diff", "--no-color", "--no-ext-diff")
+		staged, stagedCap, stagedErr := runGitCapped(gitCtx, binary, cwd, config, 32<<10, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--cached")
+		unstaged, unstagedCap, unstagedErr := runGitCapped(gitCtx, binary, cwd, config, 32<<10, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty")
+		if stagedErr != nil || unstagedErr != nil {
+			return unavailable("无法读取未提交仓库的 Git Diff，请确认工作区可访问。"), nil
+		}
 		diffCap = stagedCap || unstagedCap
 		parts := []string{}
 		if strings.TrimSpace(staged) != "" {

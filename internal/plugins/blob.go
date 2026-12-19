@@ -22,6 +22,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"enhancedkimi/internal/platform"
 )
 
 const (
@@ -200,13 +202,13 @@ func (m *Manager) stagePluginBlobDirRemoval(source, pluginID string) (string, er
 		if pInfo.Mode()&os.ModeSymlink != 0 {
 			return "", errors.New("插件数据暂存目录是符号链接")
 		}
-		if err := dataRoot.RemoveAll(pending); err != nil {
+		if err := platform.RetryFileOperation(func() error { return dataRoot.RemoveAll(pending) }); err != nil {
 			return "", err
 		}
 	} else if !errors.Is(pErr, fs.ErrNotExist) {
 		return "", pErr
 	}
-	if err := dataRoot.Rename(target, pending); err != nil {
+	if err := platform.RetryFileOperation(func() error { return dataRoot.Rename(target, pending) }); err != nil {
 		return "", err
 	}
 	return pending, nil
@@ -246,7 +248,7 @@ func (m *Manager) restorePluginBlobDirRemoval(source, pluginID, pending string) 
 	}
 	target := scopeName
 	if _, err := dataRoot.Lstat(target); errors.Is(err, fs.ErrNotExist) {
-		return dataRoot.Rename(expectedPending, target)
+		return platform.RetryFileOperation(func() error { return dataRoot.Rename(expectedPending, target) })
 	}
 	return nil
 }
@@ -295,12 +297,12 @@ func (m *Manager) recoverStagedBlobDirs() {
 		info, lstatErr := dataRoot.Lstat(name)
 		if lstatErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			// A symlinked or unreadable leftover is removed, never followed.
-			_ = dataRoot.RemoveAll(name)
+			_ = platform.RetryFileOperation(func() error { return dataRoot.RemoveAll(name) })
 			continue
 		}
 		item, hasEntry := installed[scopeName]
 		if !hasEntry {
-			_ = dataRoot.RemoveAll(name)
+			_ = platform.RetryFileOperation(func() error { return dataRoot.RemoveAll(name) })
 			continue
 		}
 		if _, statErr := dataRoot.Lstat(scopeName); errors.Is(statErr, fs.ErrNotExist) {
@@ -308,7 +310,7 @@ func (m *Manager) recoverStagedBlobDirs() {
 			continue
 		}
 		// Live directory already exists: the recovery ran late. Keep live, drop staged.
-		_ = dataRoot.RemoveAll(name)
+		_ = platform.RetryFileOperation(func() error { return dataRoot.RemoveAll(name) })
 	}
 }
 
@@ -335,7 +337,7 @@ func (m *Manager) finishPluginBlobDirRemoval(pendingName string) error {
 		return nil
 	}
 	defer dataRoot.Close()
-	return dataRoot.RemoveAll(pendingName)
+	return platform.RetryFileOperation(func() error { return dataRoot.RemoveAll(pendingName) })
 }
 
 func normalizeBlobMIME(raw string) (string, error) {
@@ -969,7 +971,9 @@ func writeBlobIndexAtomicLocked(root *os.Root, idx pluginBlobIndex) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := root.Rename(tmpName, "index.json"); err != nil {
+	if err := platform.RetryFileOperation(func() error {
+		return root.Rename(tmpName, "index.json")
+	}); err != nil {
 		return err
 	}
 	cleanup = false
@@ -1002,7 +1006,9 @@ func writeBlobFileAtomicLocked(root *os.Root, id string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := root.Rename(tmpName, fileName); err != nil {
+	if err := platform.RetryFileOperation(func() error {
+		return root.Rename(tmpName, fileName)
+	}); err != nil {
 		return err
 	}
 	cleanup = false

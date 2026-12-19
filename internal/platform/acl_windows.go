@@ -3,11 +3,11 @@
 package platform
 
 import (
+	"context"
 	"fmt"
-	"os/exec"
+	"os"
 	"os/user"
 	"path/filepath"
-	"os"
 )
 
 func ensurePrivateDirACL(dir string) error {
@@ -24,7 +24,7 @@ func ensurePrivateDirACL(dir string) error {
 		systemRoot = `C:\Windows`
 	}
 	icacls := filepath.Join(systemRoot, "System32", "icacls.exe")
-	if output, err := exec.Command(icacls, args...).CombinedOutput(); err != nil {
+	if output, err := BackgroundCommand(context.Background(), icacls, args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("apply private ACL to %s: %w (%s)", dir, err, string(output))
 	}
 	return nil

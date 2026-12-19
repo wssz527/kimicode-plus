@@ -1,4 +1,4 @@
-import { parseShell, analyzeShellExitAttribution, commandName, normalizeCwd, resolveCwd } from "./shell-parser.js";
+import { analyzeShellExitAttribution, commandName, normalizeCwd, resolveCwd } from "./shell-parser.js";
 
 export const COMMAND_CATEGORIES = Object.freeze([
   { id: "build", label: "构建" },
@@ -45,8 +45,9 @@ const CATEGORY_RULES = [
       /^python\d*(?:\.\d+)?\s+-m\s+(?:pytest|unittest)\b/i,
       /^\bnode\s+--test\b/i,
       /^\b(?:cargo|dotnet|flutter|swift|mix|zig)\s+test\b/i,
-      /^\b(?:mvn|gradle|gradlew)\s+(?:[\w:-]+\s+)*test\b/i,
-      /^(?:.*\/)?test_[\w.-]+\.(?:py|m?js|ts|sh)\b/i,
+      /^\b(?:mvn|mvnw|gradle|gradlew)\s+(?:[\w:-]+\s+)*test\b/i,
+      /^(?:.*\/)?test_[\w.-]+\.(?:py|m?js|ts|sh|cmd|bat|ps1)\b/i,
+      /^(?:.*\/)?(?:test|tests|pytest|run[-_]?tests?)(?:[-_.][\w.-]+)?\.(?:cmd|bat|ps1)\b/i,
     ],
   },
   {
@@ -61,6 +62,7 @@ const CATEGORY_RULES = [
       /^\bnode\s+--check\b/i,
       /^python\d*(?:\.\d+)?\s+-m\s+(?:json\.tool|py_compile|compileall)\b/i,
       /^\b(?:gofmt|rustfmt)\s+[^\n;|&]*(?:-l|--check)\b/i,
+      /^(?:.*\/)?(?:lint|check|typecheck|type-check)(?:[-_][\w.-]+)?\.(?:cmd|bat|ps1)\b/i,
     ],
   },
   {
@@ -70,9 +72,10 @@ const CATEGORY_RULES = [
       /^\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|build:[\w:-]+|compile|bundle)\b/i,
       /^\b(?:vite|webpack|esbuild|rollup|parcel|tsup|next|nuxt|astro)\s+build\b/i,
       /^\b(?:cargo|dotnet|swift|flutter|zig|bazel)\s+build\b/i,
-      /^\b(?:mvn|gradle|gradlew)\s+(?:[\w:-]+\s+)*(?:compile|build|assemble)\b/i,
+      /^\b(?:mvn|mvnw|gradle|gradlew)\s+(?:[\w:-]+\s+)*(?:compile|build|assemble)\b/i,
       /^\b(?:cmake\s+--build|xcodebuild|msbuild|ninja)\b/i,
       /^(?:.*\/)?scripts\/(?:build|crossbuild|embed_webassets)[\w.-]*\b/i,
+      /^(?:.*\/)?(?:build|compile|bundle)(?:[-_][\w.-]+)?\.(?:cmd|bat|ps1)\b/i,
     ],
   },
 ];
@@ -179,6 +182,10 @@ function stripPackageManagerOptions(args) {
   return args.slice(i);
 }
 
+function normalizeMatchPath(value) {
+  return String(value ?? "").replace(/\\/g, "/");
+}
+
 function detectScope(name, args, categories, make, effectiveCwd, repoRoot) {
   const targets = [];
   const excluded = new Set();
@@ -202,7 +209,7 @@ function detectScope(name, args, categories, make, effectiveCwd, repoRoot) {
       const subIdx = pmRest.findIndex(arg => arg === "test" || arg === "vitest" || arg === "jest" || /^test:/.test(arg));
       operands = subIdx >= 0 ? pmRest.slice(subIdx + 1) : [];
     }
-    else if (["mvn", "gradle", "gradlew", "mix", "zig"].includes(name)) operands = argsAfter(["test"]);
+    else if (["mvn", "mvnw", "gradle", "gradlew", "mix", "zig"].includes(name)) operands = argsAfter(["test"]);
 
     let broadGo = false;
     for (let i = 0; i < operands.length; i += 1) {
@@ -267,20 +274,21 @@ function classifySegment(segment, repoRoot) {
       ? MAKE_TARGETS.filter(([, pattern]) => make.targets.some(target => pattern.test(target))).map(([id]) => id)
       : ["build"];
   } else if (name) {
-    const invocation = [name, ...(PACKAGE_MANAGERS.has(name) ? stripPackageManagerOptions(args) : args)].join(" ");
+    const invocation = [name, ...(PACKAGE_MANAGERS.has(name) ? stripPackageManagerOptions(args) : args)].map(normalizeMatchPath).join(" ");
     // Match the tool itself or a script passed to a known interpreter, never text printed by another command.
-    const leading = PACKAGE_MANAGERS.has(name) || SCRIPT_LAUNCHERS.has(name) || /^python\d*(?:\.\d+)?$/.test(name) || ["go", "cargo", "mvn", "gradle", "gradlew", "docker", "gh", "helm", "cmake", "bazel", "dotnet", "flutter", "swift", "mix", "zig", "twine", "plugin-release", "playwright", "cypress"].includes(name);
-    const direct = argv[0].replace(/^\.\//, "");
+    const leading = PACKAGE_MANAGERS.has(name) || SCRIPT_LAUNCHERS.has(name) || /^python\d*(?:\.\d+)?$/.test(name) || ["go", "cargo", "mvn", "mvnw", "gradle", "gradlew", "docker", "gh", "helm", "cmake", "bazel", "dotnet", "flutter", "swift", "mix", "zig", "twine", "plugin-release", "playwright", "cypress"].includes(name);
+    const direct = normalizeMatchPath(argv[0]).replace(/^\.\//, "");
     categories = CATEGORY_RULES.filter(rule => rule.patterns.some(pattern => pattern.test(leading ? invocation : direct))).map(rule => rule.id);
     if (/^(?:python\d*(?:\.\d+)?|sh|bash|zsh|node)$/.test(name) && args[0] && !args[0].startsWith("-")) {
+      const scriptPath = normalizeMatchPath(args[0]);
       for (const rule of CATEGORY_RULES) {
-        if (!categories.includes(rule.id) && rule.patterns.some(pattern => pattern.test(args[0]))) categories.push(rule.id);
+        if (!categories.includes(rule.id) && rule.patterns.some(pattern => pattern.test(scriptPath))) categories.push(rule.id);
       }
-      if (["sh", "bash", "zsh"].includes(name) && /(?:^|\/)build[\w.-]*\.sh$/i.test(args[0]) && !categories.includes("build")) categories.push("build");
+      if (["sh", "bash", "zsh"].includes(name) && /(?:^|\/)build[\w.-]*\.sh$/i.test(scriptPath) && !categories.includes("build")) categories.push("build");
     }
   }
-  const normalized = [name, ...args].join(" ");
-  const toolIds = TOOL_PATTERNS.filter(([, re]) => re.test(normalized) || re.test(argv.join(" "))).map(([id]) => id);
+  const normalized = [name, ...args].map(normalizeMatchPath).join(" ");
+  const toolIds = TOOL_PATTERNS.filter(([, re]) => re.test(normalized) || re.test(argv.map(normalizeMatchPath).join(" "))).map(([id]) => id);
   const scope = detectScope(name, args, categories, make, segment.cwd, repoRoot);
   const makeCwd = make?.directories.reduce(resolveCwd, segment.cwd) ?? segment.cwd;
   const outsideRepo = Boolean(repoRoot && (!makeCwd || makeCwd !== repoRoot && !makeCwd.startsWith(repoRoot.endsWith("/") ? repoRoot : `${repoRoot}/`)));
@@ -301,8 +309,7 @@ function classifySegment(segment, repoRoot) {
 
 export function classifyCommand(command, { cwd = "", repoRoot = "" } = {}) {
   repoRoot = normalizeCwd(repoRoot);
-  const parsed = parseShell(command);
-  const attribution = analyzeShellExitAttribution(command, { cwd: cwd || repoRoot, parsed });
+  const attribution = analyzeShellExitAttribution(command, { cwd: cwd || repoRoot });
   const segments = attribution.segments.map(segment => classifySegment(segment, repoRoot));
   const verification = segments.filter(segment => segment.categories.length);
   const categories = ["verify", "test", "build", "lint"].filter(category => verification.some(segment => segment.categories.includes(category)));

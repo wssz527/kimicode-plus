@@ -125,11 +125,39 @@ function parseJsonObjectSafe(value) {
 var CONTROL_WORDS = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "time", "coproc", "trap", "source", ".", "alias", "enable"]);
 var CONTROL_PREFIXES = /* @__PURE__ */ new Set(["if", "elif", "then", "else", "while", "until", "do", "time", "coproc"]);
 var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "dash", "zsh", "ksh", "fish", "powershell", "pwsh", "cmd"]);
+var WINDOWS_HOST_TOOLS = /* @__PURE__ */ new Set(["cmd", "powershell", "pwsh"]);
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 function commandName(word) {
-  return String(word ?? "").split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, "");
+  return String(word ?? "").split(/[\\/]/).at(-1).toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1)$/, "");
 }
-function lexShell(source) {
+function isWindowsAbsolutePath(value) {
+  const text = String(value ?? "").trim();
+  return /^[A-Za-z]:[\\/]/.test(text) || /^\\\\[^\\/\s]+[\\/]/.test(text);
+}
+function isWindowsPathSyntax(value) {
+  const text = String(value ?? "").trim();
+  return isWindowsAbsolutePath(text) || /^\.{1,2}\\/.test(text);
+}
+function looksLikeWindowsShell(source) {
+  const text = String(source ?? "");
+  return /(?:^|[;&|]\s*)(?:cmd|powershell|pwsh)(?:\.exe)?(?=$|[\s;&|()])/i.test(text) || /(?:^|[;&|]\s*)(?:cd|pushd)(?:\.exe|\.cmd|\.bat)?\s+\/d(?:\s|$)/i.test(text);
+}
+function tokenTailAfterSlash(source, slashIndex) {
+  return source.slice(slashIndex + 1).split(/[\s;&|()<>"'`]+/, 1)[0] || "";
+}
+function startsWindowsBackslashToken(source, slashIndex, word, quote) {
+  if (quote === "'") return false;
+  if (/^[A-Za-z]:\\/.test(word) || /^\\\\/.test(word)) return true;
+  if (/^[A-Za-z]:$/.test(word)) return true;
+  const tail = tokenTailAfterSlash(source, slashIndex);
+  if (!tail) return false;
+  const remaining = source.slice(slashIndex + 1);
+  if ((!word || /=$/.test(word)) && /^\\[^\\/\s"'`;&|()<>]+\\/.test(remaining)) return true;
+  if ((word === "." || word === "..") && tail) return true;
+  if ((word || tail.includes("\\")) && /\.(?:exe|cmd|bat|com|ps1)$/i.test(tail)) return true;
+  return false;
+}
+function lexShell(source, { windows = false } = {}) {
   const tokens = [];
   let word = "";
   let start = -1;
@@ -137,6 +165,7 @@ function lexShell(source) {
   let quoted = false;
   let dynamic = false;
   let unsupported = false;
+  let windowsPath = false;
   const flush = () => {
     if (start < 0) return;
     tokens.push({ kind: "word", value: word, quoted, dynamic });
@@ -144,11 +173,18 @@ function lexShell(source) {
     start = -1;
     quoted = false;
     dynamic = false;
+    windowsPath = false;
   };
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i];
     const next = source[i + 1];
     if (ch === "\\" && quote !== "'") {
+      if (!windows && !windowsPath && startsWindowsBackslashToken(source, i, word, quote)) windowsPath = true;
+      if (windows || windowsPath) {
+        if (start < 0) start = i;
+        word += ch;
+        continue;
+      }
       if (next === "\n" || next === "\r" && source[i + 2] === "\n") {
         i += next === "\r" ? 2 : 1;
         continue;
@@ -211,8 +247,8 @@ function lexShell(source) {
   flush();
   return { tokens, unsupported: unsupported || Boolean(quote) };
 }
-function parseShell(source) {
-  const { tokens, unsupported } = lexShell(String(source ?? ""));
+function parseShell(source, { windows = false } = {}) {
+  const { tokens, unsupported } = lexShell(String(source ?? ""), { windows });
   let invalid = unsupported;
   let cursor = 0;
   const peek = () => tokens[cursor]?.kind === "operator" ? tokens[cursor].value : "";
@@ -356,12 +392,15 @@ function resolveCwd(base, target) {
 function downgrade(leaves, attribution, reason) {
   return leaves.map((leaf) => leaf.exitAttribution === "direct" ? { ...leaf, exitAttribution: attribution, exitReason: reason, failureAttributable: false } : leaf);
 }
-function analyzeShellExitAttribution(command, { cwd = "", parsed = parseShell(command) } = {}) {
-  function inspectList(tree, base, initialPipefail, depth) {
+function analyzeShellExitAttribution(command, { cwd = "", parsed = null } = {}) {
+  const source = String(command ?? "");
+  const windowsContext = isWindowsPathSyntax(cwd) || looksLikeWindowsShell(source);
+  const tree = parsed || parseShell(source, { windows: windowsContext });
+  function inspectList(tree2, base, initialPipefail, depth) {
     let current = base;
     let pipefail = initialPipefail;
     const leaves = [];
-    for (const [clauseIndex, clause] of tree.clauses.entries()) {
+    for (const [clauseIndex, clause] of tree2.clauses.entries()) {
       const hasFallback = clause.pipelines.some((pipeline) => pipeline.logic === "||");
       const joins = clause.pipelines.length > 1;
       let clauseLeaves = [];
@@ -387,16 +426,16 @@ function analyzeShellExitAttribution(command, { cwd = "", parsed = parseShell(co
       }
       if (clause.background) clauseLeaves = downgrade(clauseLeaves, "uncertain", "命令通过 & 在后台运行，外层退出码只表示已启动");
       else if (hasFallback) clauseLeaves = downgrade(clauseLeaves, "masked", "|| 后的备用命令可能盖掉实际结果");
-      else if (clauseIndex < tree.clauses.length - 1) clauseLeaves = downgrade(clauseLeaves, "masked", "退出码由后续命令决定");
+      else if (clauseIndex < tree2.clauses.length - 1) clauseLeaves = downgrade(clauseLeaves, "masked", "退出码由后续命令决定");
       if (!clause.background) {
-        const ambiguous = hasFallback || joins && clauseIndex < tree.clauses.length - 1;
-        current = (ambiguous || clauseIndex < tree.clauses.length - 1) && current !== nextDir ? "" : nextDir;
+        const ambiguous = hasFallback || joins && clauseIndex < tree2.clauses.length - 1;
+        current = (ambiguous || clauseIndex < tree2.clauses.length - 1) && current !== nextDir ? "" : nextDir;
         pipefail = ambiguous ? pipefail && nextPipefail : nextPipefail;
       }
       leaves.push(...clauseLeaves);
     }
     return {
-      leaves: tree.unsupported ? downgrade(leaves, "uncertain", "命令包含无法静态核对的 shell 语法") : leaves,
+      leaves: tree2.unsupported ? downgrade(leaves, "uncertain", "命令包含无法静态核对的 shell 语法") : leaves,
       cwd: current,
       pipefail
     };
@@ -426,14 +465,16 @@ function analyzeShellExitAttribution(command, { cwd = "", parsed = parseShell(co
       if (touched) return { leaves: [], cwd: base, pipefail: nextPipefail };
     }
     if (name === "cd" || name === "pushd" || name === "popd") {
-      const target = argv.slice(1).find((arg) => arg === "-" || !arg.startsWith("-"));
+      let start = 1;
+      if (start < argv.length && /^\/d$/i.test(argv[start]) && start + 1 < argv.length) start += 1;
+      const target = argv.slice(start).find((arg) => arg === "-" || !arg.startsWith("-"));
       return { leaves: [], cwd: name === "popd" ? "" : resolveCwd(base, target), pipefail };
     }
     let leaves = [{ argv, cwd: base, exitAttribution: "direct", exitReason: "", failureAttributable: true }];
     if (SHELLS.has(name) || name === "eval") {
       let cIndex = -1;
+      const isCmd = name === "cmd";
       if (name !== "eval") {
-        const isCmd = name === "cmd" || name === "cmd.exe";
         for (let i = 1; i < argv.length; i += 1) {
           const arg = argv[i];
           if (arg === "--" || arg === "-") break;
@@ -448,9 +489,10 @@ function analyzeShellExitAttribution(command, { cwd = "", parsed = parseShell(co
           if (isCmd ? !arg.startsWith("/") : !arg.startsWith("-") && !arg.startsWith("+")) break;
         }
       }
-      const body = name === "eval" ? argv.slice(1).join(" ") : cIndex > 0 ? argv[cIndex + 1] : "";
+      const body = name === "eval" ? argv.slice(1).join(" ") : cIndex > 0 ? WINDOWS_HOST_TOOLS.has(name) ? argv.slice(cIndex + 1).join(" ") : argv[cIndex + 1] || "" : "";
       if (body && depth < 8) {
-        const nested = inspectList(parseShell(body), base, false, depth + 1);
+        const nestedWindows = WINDOWS_HOST_TOOLS.has(name) || looksLikeWindowsShell(body);
+        const nested = inspectList(parseShell(body, { windows: nestedWindows }), base, false, depth + 1);
         leaves = nested.leaves.length ? nested.leaves : leaves;
       }
       const reason = name === "eval" || cIndex > 0 ? "嵌套 shell 或 eval 的外层退出码无法直接核对" : "执行外部脚本文件，内部具体命令的退出码无法静态核对";
@@ -460,13 +502,85 @@ function analyzeShellExitAttribution(command, { cwd = "", parsed = parseShell(co
     }
     return { leaves, cwd: base, pipefail };
   }
-  const segments = inspectList(parsed, normalizeCwd(cwd), false, 0).leaves;
+  const segments = inspectList(tree, normalizeCwd(cwd), false, 0).leaves;
   const uncertain = segments.find((segment) => segment.exitAttribution !== "direct");
   return {
     exitAttribution: uncertain?.exitAttribution || (segments.length ? "direct" : "uncertain"),
     reason: uncertain?.exitReason || (segments.length ? "" : "未找到可归属退出码的命令"),
     segments
   };
+}
+var WINDOWS_EXECUTABLE_EXT = /\.(?:exe|cmd|bat|com|ps1)$/i;
+function shellInlineBody(name, argv) {
+  if (name === "eval") return argv.slice(1).join(" ");
+  if (!SHELLS.has(name)) return "";
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--" || arg === "-") break;
+    if (/^-[a-z]*c[a-z]*$/i.test(arg) || arg === "-Command") {
+      return WINDOWS_HOST_TOOLS.has(name) ? argv.slice(i + 1).join(" ") : argv[i + 1] || "";
+    }
+    if (/^[-+][a-zA-Z]*o$/.test(arg)) {
+      i += 1;
+      continue;
+    }
+    if (!arg.startsWith("-") && !arg.startsWith("+")) break;
+  }
+  return "";
+}
+function treeUsesWindowsNative(tree, depth) {
+  for (const clause of tree.clauses || []) {
+    for (const pipeline of clause.pipelines || []) {
+      for (const node of pipeline.commands || []) {
+        if (node.kind !== "simple") {
+          if (Array.isArray(node.body) && treeUsesWindowsNative({ clauses: node.body }, depth + 1)) return true;
+          continue;
+        }
+        const { argv } = resolveInvocation(node.words || []);
+        if (!argv.length) continue;
+        const name = commandName(argv[0]);
+        if (WINDOWS_HOST_TOOLS.has(name)) return true;
+        if (name === "cd" && argv.length >= 3 && /^\/d$/i.test(argv[1])) return true;
+        for (const token of argv) {
+          const value = String(token ?? "");
+          if (isWindowsPathSyntax(value)) return true;
+          const base = value.split(/[\\/]/).at(-1) || "";
+          if (WINDOWS_EXECUTABLE_EXT.test(base)) return true;
+        }
+        if (depth < 8) {
+          const body = shellInlineBody(name, argv);
+          if (body && treeUsesWindowsNative(
+            parseShell(body, { windows: WINDOWS_HOST_TOOLS.has(name) || looksLikeWindowsShell(body) }),
+            depth + 1
+          )) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+function commandUsesWindowsNative(command, { cwd = "" } = {}) {
+  if (isWindowsPathSyntax(cwd)) return true;
+  const source = String(command ?? "");
+  if (!source.trim()) return false;
+  const parsed = parseShell(source, { windows: isWindowsPathSyntax(cwd) || looksLikeWindowsShell(source) });
+  if (treeUsesWindowsNative(parsed, 0)) return true;
+  const attribution = analyzeShellExitAttribution(source, { cwd, parsed });
+  for (const segment of attribution.segments) {
+    if (isWindowsPathSyntax(segment.cwd)) return true;
+    for (const [index, token] of segment.argv.entries()) {
+      const value = String(token ?? "");
+      if (index === 0 && WINDOWS_HOST_TOOLS.has(commandName(value))) return true;
+      if (isWindowsPathSyntax(value)) return true;
+      const base = value.split(/[\\/]/).at(-1) || "";
+      if (WINDOWS_EXECUTABLE_EXT.test(base)) return true;
+    }
+  }
+  if (/(?:^|[\s"'(&|])(?:[A-Za-z]:[\\/]|\\\\[^\\\s]+\\)/.test(source)) return true;
+  if (/(?:^|[\s"'(&|=])\.{1,2}\\[^\s"';&|()<>]+/.test(source)) return true;
+  if (/(?:^|[;&|(]\s*)cd(?:\.exe|\.cmd|\.bat)?\s+\/d(?:\s|$)/i.test(source)) return true;
+  if (/(?:^|[;&|]\s*)(?:cmd|powershell|pwsh)(?:\.exe)?(?=$|[\s;&|()])/i.test(source)) return true;
+  return /(?:^|[\s"'(&|])[^\s"';&|()<>]*\.(?:exe|cmd|bat|com|ps1)(?=$|[\s"';&|()<>])/i.test(source);
 }
 
 // plugins/ledger-src/src/model/command-classify.js
@@ -512,8 +626,9 @@ var CATEGORY_RULES = [
       /^python\d*(?:\.\d+)?\s+-m\s+(?:pytest|unittest)\b/i,
       /^\bnode\s+--test\b/i,
       /^\b(?:cargo|dotnet|flutter|swift|mix|zig)\s+test\b/i,
-      /^\b(?:mvn|gradle|gradlew)\s+(?:[\w:-]+\s+)*test\b/i,
-      /^(?:.*\/)?test_[\w.-]+\.(?:py|m?js|ts|sh)\b/i
+      /^\b(?:mvn|mvnw|gradle|gradlew)\s+(?:[\w:-]+\s+)*test\b/i,
+      /^(?:.*\/)?test_[\w.-]+\.(?:py|m?js|ts|sh|cmd|bat|ps1)\b/i,
+      /^(?:.*\/)?(?:test|tests|pytest|run[-_]?tests?)(?:[-_.][\w.-]+)?\.(?:cmd|bat|ps1)\b/i
     ]
   },
   {
@@ -527,7 +642,8 @@ var CATEGORY_RULES = [
       /^\bcargo\s+(?:clippy|check)\b/i,
       /^\bnode\s+--check\b/i,
       /^python\d*(?:\.\d+)?\s+-m\s+(?:json\.tool|py_compile|compileall)\b/i,
-      /^\b(?:gofmt|rustfmt)\s+[^\n;|&]*(?:-l|--check)\b/i
+      /^\b(?:gofmt|rustfmt)\s+[^\n;|&]*(?:-l|--check)\b/i,
+      /^(?:.*\/)?(?:lint|check|typecheck|type-check)(?:[-_][\w.-]+)?\.(?:cmd|bat|ps1)\b/i
     ]
   },
   {
@@ -537,9 +653,10 @@ var CATEGORY_RULES = [
       /^\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|build:[\w:-]+|compile|bundle)\b/i,
       /^\b(?:vite|webpack|esbuild|rollup|parcel|tsup|next|nuxt|astro)\s+build\b/i,
       /^\b(?:cargo|dotnet|swift|flutter|zig|bazel)\s+build\b/i,
-      /^\b(?:mvn|gradle|gradlew)\s+(?:[\w:-]+\s+)*(?:compile|build|assemble)\b/i,
+      /^\b(?:mvn|mvnw|gradle|gradlew)\s+(?:[\w:-]+\s+)*(?:compile|build|assemble)\b/i,
       /^\b(?:cmake\s+--build|xcodebuild|msbuild|ninja)\b/i,
-      /^(?:.*\/)?scripts\/(?:build|crossbuild|embed_webassets)[\w.-]*\b/i
+      /^(?:.*\/)?scripts\/(?:build|crossbuild|embed_webassets)[\w.-]*\b/i,
+      /^(?:.*\/)?(?:build|compile|bundle)(?:[-_][\w.-]+)?\.(?:cmd|bat|ps1)\b/i
     ]
   }
 ];
@@ -639,6 +756,9 @@ function stripPackageManagerOptions(args) {
   }
   return args.slice(i);
 }
+function normalizeMatchPath(value) {
+  return String(value ?? "").replace(/\\/g, "/");
+}
 function detectScope(name, args, categories, make, effectiveCwd, repoRoot) {
   const targets = [];
   const excluded = /* @__PURE__ */ new Set();
@@ -659,7 +779,7 @@ function detectScope(name, args, categories, make, effectiveCwd, repoRoot) {
       const pmRest = stripPackageManagerOptions(args);
       const subIdx = pmRest.findIndex((arg) => arg === "test" || arg === "vitest" || arg === "jest" || /^test:/.test(arg));
       operands = subIdx >= 0 ? pmRest.slice(subIdx + 1) : [];
-    } else if (["mvn", "gradle", "gradlew", "mix", "zig"].includes(name)) operands = argsAfter(["test"]);
+    } else if (["mvn", "mvnw", "gradle", "gradlew", "mix", "zig"].includes(name)) operands = argsAfter(["test"]);
     let broadGo = false;
     for (let i = 0; i < operands.length; i += 1) {
       const arg = operands[i];
@@ -720,19 +840,20 @@ function classifySegment(segment, repoRoot) {
   if (make) {
     categories = make.targets.length ? MAKE_TARGETS.filter(([, pattern]) => make.targets.some((target) => pattern.test(target))).map(([id]) => id) : ["build"];
   } else if (name) {
-    const invocation = [name, ...PACKAGE_MANAGERS.has(name) ? stripPackageManagerOptions(args) : args].join(" ");
-    const leading = PACKAGE_MANAGERS.has(name) || SCRIPT_LAUNCHERS.has(name) || /^python\d*(?:\.\d+)?$/.test(name) || ["go", "cargo", "mvn", "gradle", "gradlew", "docker", "gh", "helm", "cmake", "bazel", "dotnet", "flutter", "swift", "mix", "zig", "twine", "plugin-release", "playwright", "cypress"].includes(name);
-    const direct = argv[0].replace(/^\.\//, "");
+    const invocation = [name, ...PACKAGE_MANAGERS.has(name) ? stripPackageManagerOptions(args) : args].map(normalizeMatchPath).join(" ");
+    const leading = PACKAGE_MANAGERS.has(name) || SCRIPT_LAUNCHERS.has(name) || /^python\d*(?:\.\d+)?$/.test(name) || ["go", "cargo", "mvn", "mvnw", "gradle", "gradlew", "docker", "gh", "helm", "cmake", "bazel", "dotnet", "flutter", "swift", "mix", "zig", "twine", "plugin-release", "playwright", "cypress"].includes(name);
+    const direct = normalizeMatchPath(argv[0]).replace(/^\.\//, "");
     categories = CATEGORY_RULES.filter((rule) => rule.patterns.some((pattern) => pattern.test(leading ? invocation : direct))).map((rule) => rule.id);
     if (/^(?:python\d*(?:\.\d+)?|sh|bash|zsh|node)$/.test(name) && args[0] && !args[0].startsWith("-")) {
+      const scriptPath = normalizeMatchPath(args[0]);
       for (const rule of CATEGORY_RULES) {
-        if (!categories.includes(rule.id) && rule.patterns.some((pattern) => pattern.test(args[0]))) categories.push(rule.id);
+        if (!categories.includes(rule.id) && rule.patterns.some((pattern) => pattern.test(scriptPath))) categories.push(rule.id);
       }
-      if (["sh", "bash", "zsh"].includes(name) && /(?:^|\/)build[\w.-]*\.sh$/i.test(args[0]) && !categories.includes("build")) categories.push("build");
+      if (["sh", "bash", "zsh"].includes(name) && /(?:^|\/)build[\w.-]*\.sh$/i.test(scriptPath) && !categories.includes("build")) categories.push("build");
     }
   }
-  const normalized = [name, ...args].join(" ");
-  const toolIds = TOOL_PATTERNS.filter(([, re]) => re.test(normalized) || re.test(argv.join(" "))).map(([id]) => id);
+  const normalized = [name, ...args].map(normalizeMatchPath).join(" ");
+  const toolIds = TOOL_PATTERNS.filter(([, re]) => re.test(normalized) || re.test(argv.map(normalizeMatchPath).join(" "))).map(([id]) => id);
   const scope = detectScope(name, args, categories, make, segment.cwd, repoRoot);
   const makeCwd = make?.directories.reduce(resolveCwd, segment.cwd) ?? segment.cwd;
   const outsideRepo = Boolean(repoRoot && (!makeCwd || makeCwd !== repoRoot && !makeCwd.startsWith(repoRoot.endsWith("/") ? repoRoot : `${repoRoot}/`)));
@@ -754,8 +875,7 @@ function classifySegment(segment, repoRoot) {
 }
 function classifyCommand(command, { cwd = "", repoRoot = "" } = {}) {
   repoRoot = normalizeCwd(repoRoot);
-  const parsed = parseShell(command);
-  const attribution = analyzeShellExitAttribution(command, { cwd: cwd || repoRoot, parsed });
+  const attribution = analyzeShellExitAttribution(command, { cwd: cwd || repoRoot });
   const segments = attribution.segments.map((segment) => classifySegment(segment, repoRoot));
   const verification = segments.filter((segment) => segment.categories.length);
   const categories = ["verify", "test", "build", "lint"].filter((category) => verification.some((segment) => segment.categories.includes(category)));
@@ -1293,26 +1413,68 @@ function buildExportReport({
 function buildVerificationMarkdown(options) {
   return buildExportReport(options).markdown;
 }
-function buildSelectedCommandsScript(commands, selectedCommandIds) {
-  const selected = commands.filter((command) => selectedCommandIds.has(command.id) && String(command.command || "").trim());
-  if (selected.length === 0) return "";
+function buildWindowsCommandReview(selected, totalCommands, sessionCwd) {
+  const stats = computeLedgerStats(selected, []);
+  const lines = [
+    "实测核对 · 已选命令纯文本复核",
+    `导出范围：已选 ${stats.totalCommands} / 共 ${totalCommands} 条命令`,
+    `命令结果：通过 ${stats.passed} / 失败 ${stats.failed} / 结果未明 ${stats.unknown} / 运行中 ${stats.running}`,
+    "重要提示：所选记录含原生 Windows 命令或 Windows 工作路径，此文件仅用于人工复核。",
+    "不会生成可执行 .sh 脚本，也不会自动运行任何命令。"
+  ];
+  if (sessionCwd) lines.push(`会话工作目录：${String(sessionCwd).split(/[\r\n]/, 1)[0]}`);
+  lines.push("请在对应 Windows 环境中核对工作目录与命令后手工处理。", "");
+  selected.forEach((command, index) => {
+    lines.push(`[${index + 1}] ${CATEGORY_LABEL_MAP[command.category] || "命令"} · ${formatExitLabel(command)}`);
+    if (command.cwd) lines.push(`原工作目录：${String(command.cwd).split(/[\r\n]/, 1)[0]}`);
+    lines.push("原命令：", String(command.command || "").trim(), "");
+  });
+  return lines.join("\n").trimEnd() + "\n";
+}
+function buildPosixCommandsScript(selected, totalCommands) {
   const stats = computeLedgerStats(selected, []);
   const lines = [
     "# 实测核对 · 已选命令汇总",
-    `# 导出范围：已选 ${stats.totalCommands} / 共 ${commands.length} 条命令`,
+    `# 导出范围：已选 ${stats.totalCommands} / 共 ${totalCommands} 条命令`,
     `# 命令结果：通过 ${stats.passed} / 失败 ${stats.failed} / 结果未明 ${stats.unknown} / 运行中 ${stats.running}`,
     "# 仅汇总历史命令，不代表可在其他目录或环境中成功执行。",
     "# 请核对工作目录、失败项和运行中项后，再逐条选择执行。",
     ""
   ];
   selected.forEach((command, index) => {
-    const commandText = String(command.command || "").trim();
-    if (!commandText) return;
     lines.push(`# ${index + 1} · ${CATEGORY_LABEL_MAP[command.category] || "命令"} · ${formatExitLabel(command)}`);
     if (command.cwd) lines.push(`# 原工作目录：${String(command.cwd).split(/[\r\n]/, 1)[0]}`);
-    lines.push(commandText, "");
+    lines.push(String(command.command || "").trim(), "");
   });
   return lines.join("\n").trimEnd() + "\n";
+}
+function buildSelectedCommandsExport(commands, selectedCommandIds, { sessionCwd = "" } = {}) {
+  const allCommands = Array.isArray(commands) ? commands : [];
+  const ids = selectedCommandIds instanceof Set ? selectedCommandIds : new Set(selectedCommandIds || []);
+  const selected = allCommands.filter((command) => ids.has(command.id) && String(command.command || "").trim());
+  if (selected.length === 0) {
+    return { content: "", extension: "sh", kind: "posix-shell", windowsNative: false, commands: [] };
+  }
+  const windowsNative = isWindowsAbsolutePath(sessionCwd) || selected.some((command) => commandUsesWindowsNative(command.command, { cwd: command.cwd || sessionCwd }));
+  if (windowsNative) {
+    return {
+      content: buildWindowsCommandReview(selected, allCommands.length, sessionCwd),
+      extension: "txt",
+      kind: "windows-text-review",
+      windowsNative: true,
+      commands: selected
+    };
+  }
+  return {
+    content: buildPosixCommandsScript(selected, allCommands.length),
+    extension: "sh",
+    kind: "posix-shell",
+    windowsNative: false,
+    commands: selected
+  };
+}
+function buildSelectedCommandsScript(commands, selectedCommandIds, options) {
+  return buildSelectedCommandsExport(commands, selectedCommandIds, options).content;
 }
 
 // plugins/ledger-src/src/state/store.js
@@ -2434,8 +2596,8 @@ function makeExportFilename(sessionTitle, extension = "md") {
   const slug = String(sessionTitle || "session").replace(/[\\/:*?"<>|\s]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "session";
   return `verification-ledger-${slug}-${stamp}.${extension}`;
 }
-function makeCommandScriptFilename(sessionTitle) {
-  return makeExportFilename(sessionTitle, "sh").replace("verification-ledger-", "selected-commands-");
+function makeCommandScriptFilename(sessionTitle, extension = "sh") {
+  return makeExportFilename(sessionTitle, extension).replace("verification-ledger-", "selected-commands-");
 }
 
 // plugins/ledger-src/src/ui/evidence-view.js
@@ -2515,7 +2677,7 @@ function renderCommandsTab(ledger, state, { ctx, showToast, render, loadOlderHis
   const toolbar = el("div", "ekl-toolbar");
   const guide = el("section", "ekl-workflow-guide");
   guide.appendChild(el("strong", "", "先筛选查看，再勾选要复用的命令"));
-  guide.appendChild(el("p", "", "筛选只改变显示。复制或下载会按原执行顺序汇总全部勾选的命令。"));
+  guide.appendChild(el("p", "", "筛选只改变显示。复制或下载会按原执行顺序汇总全部勾选的命令；含 Windows 命令或工作路径时仅导出纯文本复核。"));
   const reportLink = el("button", "", "需要结果、输出和自述对照？去「导出预览」生成核对报告 →");
   reportLink.type = "button";
   reportLink.addEventListener("click", () => {
@@ -2606,33 +2768,43 @@ function renderCommandsTab(ledger, state, { ctx, showToast, render, loadOlderHis
   const copyLabel = el("span");
   copySelectedBtn.appendChild(copyLabel);
   copySelectedBtn.addEventListener("click", async () => {
-    const selectedScript = buildSelectedCommandsScript(ledger.commands, state.selectedCommandIds);
-    if (!selectedScript) return;
-    const selectedCount = state.selectedCommandIds.size;
-    const res = await copyTextWithFallback(selectedScript, ctx);
-    showToast(res.ok ? `已按原顺序复制 ${selectedCount} 条命令` : "无法直接写入剪贴板，请下载 .sh 或逐条复制", res.ok ? "success" : "warning");
+    const plan = buildSelectedCommandsExport(ledger.commands, state.selectedCommandIds, { sessionCwd: ledger.session.cwd });
+    if (!plan.content) return;
+    const selectedCount = plan.commands.length;
+    const res = await copyTextWithFallback(plan.content, ctx);
+    const copiedText = plan.windowsNative ? `已按原顺序复制 ${selectedCount} 条命令纯文本，仅供人工复核` : `已按原顺序复制 ${selectedCount} 条命令`;
+    const failedText = plan.windowsNative ? "无法直接写入剪贴板，请下载命令文本或逐条复制" : "无法直接写入剪贴板，请下载 .sh 或逐条复制";
+    showToast(res.ok ? copiedText : failedText, res.ok ? "success" : "warning");
   });
   batchActions.appendChild(copySelectedBtn);
   const downloadScriptBtn = el("button", "ekl-btn");
   downloadScriptBtn.type = "button";
   downloadScriptBtn.title = "仅汇总命令，不会自动执行；运行前请核对工作目录与命令状态";
   downloadScriptBtn.appendChild(createIcon("download", 13));
-  downloadScriptBtn.appendChild(el("span", "", "下载已选命令 (.sh)"));
+  const downloadLabel = el("span", "", "下载已选命令");
+  downloadScriptBtn.appendChild(downloadLabel);
   downloadScriptBtn.addEventListener("click", async () => {
-    const selectedScript = buildSelectedCommandsScript(ledger.commands, state.selectedCommandIds);
-    if (!selectedScript) return;
-    const filename = makeCommandScriptFilename(ledger.session.title);
-    const res = await downloadMarkdownFile(filename, selectedScript, ctx);
-    showToast(res.ok ? `已请求下载「${filename}」，脚本不会自动执行` : `导出不可用：${res.error}；可先点击「复制已选命令」`, res.ok ? "success" : "warning");
+    const plan = buildSelectedCommandsExport(ledger.commands, state.selectedCommandIds, { sessionCwd: ledger.session.cwd });
+    if (!plan.content) return;
+    const filename = makeCommandScriptFilename(ledger.session.title, plan.extension);
+    const res = await downloadMarkdownFile(filename, plan.content, ctx);
+    const successText = plan.windowsNative ? `已请求下载纯文本复核「${filename}」，不会生成可执行 .sh，也不会自动运行` : `已请求下载「${filename}」，脚本不会自动执行`;
+    showToast(res.ok ? successText : `导出不可用：${res.error}；可先点击「复制已选命令」`, res.ok ? "success" : "warning");
   });
   batchActions.appendChild(downloadScriptBtn);
-  batchActions.appendChild(el("span", "ekl-time", "含注释与状态 · 不自动执行"));
+  const exportHint = el("span", "ekl-time", "含注释与状态 · 不自动执行");
+  batchActions.appendChild(exportHint);
   toolbar.appendChild(batchActions);
   content.toolbar.replaceChildren(toolbar);
   function updateSelection(alignCheckboxes = false) {
     const selected = state.selectedCommandIds.size;
+    const plan = selected > 0 ? buildSelectedCommandsExport(ledger.commands, state.selectedCommandIds, { sessionCwd: ledger.session.cwd }) : null;
+    const windowsText = plan?.windowsNative === true;
     count.textContent = `已勾选 ${selected} / ${ledger.commands.length} 条用于导出`;
-    copyLabel.textContent = `复制已选 ${selected} 条命令`;
+    copyLabel.textContent = windowsText ? `复制已选 ${selected} 条命令文本` : `复制已选 ${selected} 条命令`;
+    downloadLabel.textContent = selected === 0 ? "下载已选命令" : windowsText ? "下载命令文本复核 (.txt)" : "下载已选命令 (.sh)";
+    downloadScriptBtn.title = windowsText ? "所选记录含 Windows 命令或工作路径，仅导出纯文本供人工复核，不生成 .sh，也不会自动运行" : "仅汇总命令，不会自动执行；运行前请核对工作目录与命令状态";
+    exportHint.textContent = windowsText ? "含 Windows 命令/路径 · 仅纯文本复核 · 不自动运行" : "含注释与状态 · 不自动执行";
     copySelectedBtn.disabled = downloadScriptBtn.disabled = selected === 0;
     updateExportCount();
     if (alignCheckboxes) {
@@ -3661,9 +3833,11 @@ export {
   COMMAND_CATEGORIES,
   analyzeShellExitAttribution,
   buildExportReport,
+  buildSelectedCommandsExport,
   buildSelectedCommandsScript,
   buildVerificationMarkdown,
   classifyCommand,
+  commandUsesWindowsNative,
   computeLedgerStats,
   createSnapshotService,
   evaluateCommandVerdict,

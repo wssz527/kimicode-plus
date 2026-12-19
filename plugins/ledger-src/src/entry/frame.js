@@ -12,12 +12,12 @@ import { renderSummaryCards, renderTabs, renderCommandsTab, renderClaimsTab } fr
 import { createExportView, renderSnapshotsTab } from "../ui/export-view.js";
 
 export { parseTimestampMs } from "../model/format.js";
-export { analyzeShellExitAttribution } from "../model/shell-parser.js";
+export { analyzeShellExitAttribution, commandUsesWindowsNative } from "../model/shell-parser.js";
 export { COMMAND_CATEGORIES, classifyCommand, parseMakeArguments } from "../model/command-classify.js";
 export { extractExitCodeFromText, evaluateCommandVerdict } from "../model/verdict.js";
 export { extractAndVerifyClaims, matchClaimAgainstCommands } from "../model/claims.js";
 export { extractLedgerData, mergeLedger } from "../state/merge.js";
-export { computeLedgerStats, buildExportReport, buildVerificationMarkdown, buildSelectedCommandsScript } from "../model/export-format.js";
+export { computeLedgerStats, buildExportReport, buildVerificationMarkdown, buildSelectedCommandsScript, buildSelectedCommandsExport } from "../model/export-format.js";
 export { fitSnapshotToBudget, snapshotCountLabel, createSnapshotService } from "../services/snapshots.js";
 
 const PLUGIN_ID = "kimicode-plus.ledger";

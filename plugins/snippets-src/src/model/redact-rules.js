@@ -2,7 +2,7 @@ const SECRET_MASK = "[REDACTED]";
 const PATH_MASK = "[PATH]";
 const roots = "Users|Volumes|private|home|var|opt|etc|srv|mnt|media|tmp|workspace|root|data|app|Library|Applications|proc|run";
 const protocols = "https?|postgres(?:ql)?|mysql|rediss?|mongodb(?:\\+srv)?|amqps?|mssql|ftps?|sftp";
-const starts = new RegExp(String.raw`(?<![\p{L}\p{N}_./\\~@-])(?:[a-z][a-z\d+.-]*://|/(?:${roots})(?=/|\s|$|[\x22'\x60),;:])|[a-z]:[\\/]|\\\\(?=[^\\\s])|//(?=[^/\s]+/)|~[\w.-]*/|\.\.?[\\/]|(?:[\w-]+\.)+(?:localhost|local|lan|internal|corp)\b(?![\w-]|\.[\w-])|localhost\b|(?:\d{1,3}\.){3}\d{1,3}\b|\[(?:[a-f\d]*:){2,}[a-f\d:.]+\]|(?:[a-f\d]{0,4}:){2,}[a-f\d:.]+)`, "giu");
+const starts = new RegExp(String.raw`(?<![\p{L}\p{N}_./\\~@-])(?:[a-z][a-z\d+.-]*://|\\\\\?\\(?=[^\\/\s])|//\?/(?=[^/\s])|/(?:${roots})(?=/|\s|$|[\x22'\x60),;:])|[a-z]:[\\/]|\\\\(?=[^\\\s])|//(?=[^/\s]+/)|~[\w.-]*/|\.\.?[\\/]|(?:[\w-]+\.)+(?:localhost|local|lan|internal|corp)\b(?![\w-]|\.[\w-])|localhost\b|(?:\d{1,3}\.){3}\d{1,3}\b|\[(?:[a-f\d]*:){2,}[a-f\d:.]+\]|(?:[a-f\d]{0,4}:){2,}[a-f\d:.]+)`, "giu");
 const isUrlStart = /^[a-z][a-z\d+.-]*:\/\//i;
 const isIp4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const isFileEnd = /(?:^|[/\\])(?:[^/\\]+\.[\w-]{1,20}|\.[\w-]+)$/u;
@@ -45,6 +45,26 @@ function isInternalHost(input) {
 
 const NATURAL_STOPWORDS = /^(?:and|or|to|for|in|on|with|from|then|is|are|was|were|be|been|as|at|by|of|the|a|an|that|this|these|those|not|but|if|when|while|after|before|into|onto|about|run|check|see|inspect|open|edit|read|write|now|here|there|please|should|must|can|will)$/i;
 const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const CJK_STOPWORDS = /^(?:这|那|并|后|和|与|及|或|再|中|里|内|到|在|把|将|给|向|从|对|为|是|有|无|都|也|还|就|才|只|已|未|不|没|的|时)$/u;
+const CJK_ACTIONS = "检查|查看|修改|打开|读取|写入|输出|执行|运行|处理|保存|删除|继续|说明";
+const CJK_PROSE_PREFIX = new RegExp(
+  `^(?:这个|这些|这里|这种|这条|这份|这次|这边|那个|那些|那里|那样|并且|并检查|`
+  + `并(?:${CJK_ACTIONS}|将|把|在|对|向|从|做|完成|验证|确认|保留|清理|忽略|跳过|禁止|加入|添加|返回|标记|替换|合并|拆分)|`
+  + `(?:和|与|及|或)(?:${CJK_ACTIONS}|文档|文件|目录|其他|相关|原有|已有|对应|配置|参数|代码|内容|日志|路径|这个|那个|的)|`
+  + `或者|以及|然后|接着|同时|另外|此外|最后|首先|目前|之后|后面|以后|后来|因为|为了|由于|如果|那么|不过|但是|然而|虽然|即使|只要|只有|除非|后(?:续|继续|面|来|处理|检查|查看|修改|打开|读取|输出|执行|会|将|再|的)|`
+  + `查看|检查|修改|打开|读取|写入|输出|执行|运行|处理|保存|删除|继续|确认|验证|启动|停止|复制|移动|安装|卸载|压缩|解压|重命名|创建|完成|生成|显示|发现|看到|获取|得到|导致|造成|引起|出现|使用|采用|调用|允许|禁用|保留|清理|忽略|跳过|禁止|返回|`
+  + `中的|里有|里的|里面|目录|用于|用来|是否|可以|不能|不会|没有|已经|正在|将会|需要|应该|包含|包括|`
+  + `有(?:错误|问题|异常|变化|修改|更新|说明|如下|以下|一个|一些|几个|待|可能|需要|必要|帮助|关)|`
+  + `无(?:法|需|内容|错误|问题|异常|变化|说明|论)|`
+  + `是(?:否|的|一个|一种|因为|为了|指|对|由|用于|需要|正常|错误|什么)|`
+  + `不(?:能|会|要|是|再|支持|允许|需要|包含|存在|影响|改变|建议|正确|一致|完整|可用)|`
+  + `再(?:${CJK_ACTIONS}|看|试|做)|的)`,
+  "u",
+);
+
+function isProseWord(word) {
+  return NATURAL_STOPWORDS.test(word) || CJK_STOPWORDS.test(word) || CJK_PROSE_PREFIX.test(word);
+}
 
 function shouldContinuePathAcrossSpace(source, start, end, limit) {
   if (end > start && source[end - 1] === "\\") return true;
@@ -52,20 +72,25 @@ function shouldContinuePathAcrossSpace(source, start, end, limit) {
   if (!rest || /^[ \t]*$/.test(rest)) return false;
   if (/^\s*(?:--[\w-]|&&|\|\||[\x22'\x60]|\[|\{|[\w.-]+\s*[:=])/.test(rest)) return false;
   const lineRest = rest.split(/[\r\n\t"'`<>|,;!?，。；！？、）】》]/u, 1)[0];
-  if (!lineRest || CJK_CHAR.test(lineRest[0])) return false;
+  if (!lineRest) return false;
   const beforeSpace = source.slice(start, end);
-  if (isFileEnd.test(beforeSpace)) {
-    return /^[^\s/\\]+(?:[ \t]+[^\s/\\]+){0,2}[/\\]/u.test(lineRest) && !NATURAL_STOPWORDS.test(lineRest.match(/^([^\s/\\]+)/u)?.[1] || "");
-  }
   const nextWord = lineRest.match(/^([^\s/\\]+)/u)?.[1] || "";
-  if (!nextWord || NATURAL_STOPWORDS.test(nextWord) || CJK_CHAR.test(nextWord)) return false;
-  if (/^[^\s/\\]+[/\\]/u.test(lineRest)) return true;
-  if (/^[^\s/\\]+\.[\w-]{1,12}(?=$|[\s.,:;)])/u.test(lineRest)) return true;
-  if (/^[^\s/\\]+[ \t]+[^\s/\\]+[/\\]/u.test(lineRest)) {
-    const secondWord = lineRest.slice(nextWord.length).trimStart().match(/^([^\s/\\]+)/u)?.[1] || "";
-    if (secondWord && !NATURAL_STOPWORDS.test(secondWord) && !CJK_CHAR.test(secondWord)) return true;
+  if (!nextWord) return false;
+  const afterWord = lineRest.slice(nextWord.length);
+  if (afterWord[0] === "\\") return true;
+  if (isProseWord(nextWord)) return false;
+  if (isFileEnd.test(beforeSpace)) {
+    const nextSegment = lineRest.split(/[/\\]/, 1)[0];
+    return !CJK_CHAR.test(nextSegment) && /^[^\s/\\]+(?:[ \t]+[^\s/\\]+){0,2}[/\\]/u.test(lineRest);
   }
-  return false;
+  if (afterWord[0] === "/") {
+    if (!CJK_CHAR.test(nextWord)) return true;
+    const token = lineRest.match(/^[^\s]+/u)?.[0] || "";
+    return token.includes("\\") || isFileEnd.test(token);
+  }
+  if (/^[^\s/\\]+\.[\w-]{1,12}(?=$|[\s.,:;)])/u.test(lineRest)) return true;
+  const lastSegment = beforeSpace.split(/[/\\]/).pop() || "";
+  return (lastSegment.match(/[ \t]/g) || []).length < 2;
 }
 
 function urlEnd(source, offset) {
@@ -90,7 +115,9 @@ function localPathEnd(source, offset, start, nextCandidate) {
       i += 1;
     }
   }
-  let end = offset;
+  let scanStart = offset;
+  if (source.startsWith("\\\\?\\", scanStart) || source.startsWith("//?/", scanStart)) scanStart += 4;
+  let end = scanStart;
   let depth = 0;
   const limit = nextCandidate > start && /\s/.test(source[nextCandidate - 1]) ? nextCandidate : source.length;
   for (; end < limit; end++) {

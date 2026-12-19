@@ -1,6 +1,7 @@
 import { verifyClaimSubset } from "./claims.js";
 import { CATEGORY_LABEL_MAP } from "./command-classify.js";
 import { formatDateTime, formatFullDateTime, formatDuration, truncateLine, truncateOutput } from "./format.js";
+import { commandUsesWindowsNative, isWindowsAbsolutePath } from "./shell-parser.js";
 
 export function computeLedgerStats(commands, claims) {
   let passed = 0;
@@ -210,25 +211,71 @@ export function buildVerificationMarkdown(options) {
   return buildExportReport(options).markdown;
 }
 
-export function buildSelectedCommandsScript(commands, selectedCommandIds) {
-  const selected = commands.filter(command => selectedCommandIds.has(command.id) && String(command.command || "").trim());
-  if (selected.length === 0) return "";
+function buildWindowsCommandReview(selected, totalCommands, sessionCwd) {
+  const stats = computeLedgerStats(selected, []);
+  const lines = [
+    "实测核对 · 已选命令纯文本复核",
+    `导出范围：已选 ${stats.totalCommands} / 共 ${totalCommands} 条命令`,
+    `命令结果：通过 ${stats.passed} / 失败 ${stats.failed} / 结果未明 ${stats.unknown} / 运行中 ${stats.running}`,
+    "重要提示：所选记录含原生 Windows 命令或 Windows 工作路径，此文件仅用于人工复核。",
+    "不会生成可执行 .sh 脚本，也不会自动运行任何命令。",
+  ];
+  if (sessionCwd) lines.push(`会话工作目录：${String(sessionCwd).split(/[\r\n]/, 1)[0]}`);
+  lines.push("请在对应 Windows 环境中核对工作目录与命令后手工处理。", "");
+  selected.forEach((command, index) => {
+    lines.push(`[${index + 1}] ${CATEGORY_LABEL_MAP[command.category] || "命令"} · ${formatExitLabel(command)}`);
+    if (command.cwd) lines.push(`原工作目录：${String(command.cwd).split(/[\r\n]/, 1)[0]}`);
+    lines.push("原命令：", String(command.command || "").trim(), "");
+  });
+  return lines.join("\n").trimEnd() + "\n";
+}
+
+function buildPosixCommandsScript(selected, totalCommands) {
   const stats = computeLedgerStats(selected, []);
   const lines = [
     "# 实测核对 · 已选命令汇总",
-    `# 导出范围：已选 ${stats.totalCommands} / 共 ${commands.length} 条命令`,
+    `# 导出范围：已选 ${stats.totalCommands} / 共 ${totalCommands} 条命令`,
     `# 命令结果：通过 ${stats.passed} / 失败 ${stats.failed} / 结果未明 ${stats.unknown} / 运行中 ${stats.running}`,
     "# 仅汇总历史命令，不代表可在其他目录或环境中成功执行。",
     "# 请核对工作目录、失败项和运行中项后，再逐条选择执行。",
     "",
   ];
   selected.forEach((command, index) => {
-    const commandText = String(command.command || "").trim();
-    if (!commandText) return;
     lines.push(`# ${index + 1} · ${CATEGORY_LABEL_MAP[command.category] || "命令"} · ${formatExitLabel(command)}`);
     if (command.cwd) lines.push(`# 原工作目录：${String(command.cwd).split(/[\r\n]/, 1)[0]}`);
-    lines.push(commandText, "");
+    lines.push(String(command.command || "").trim(), "");
   });
   return lines.join("\n").trimEnd() + "\n";
+}
+
+export function buildSelectedCommandsExport(commands, selectedCommandIds, { sessionCwd = "" } = {}) {
+  const allCommands = Array.isArray(commands) ? commands : [];
+  const ids = selectedCommandIds instanceof Set ? selectedCommandIds : new Set(selectedCommandIds || []);
+  const selected = allCommands.filter(command => ids.has(command.id) && String(command.command || "").trim());
+  if (selected.length === 0) {
+    return { content: "", extension: "sh", kind: "posix-shell", windowsNative: false, commands: [] };
+  }
+  const windowsNative = isWindowsAbsolutePath(sessionCwd)
+    || selected.some(command => commandUsesWindowsNative(command.command, { cwd: command.cwd || sessionCwd }));
+  if (windowsNative) {
+    return {
+      content: buildWindowsCommandReview(selected, allCommands.length, sessionCwd),
+      extension: "txt",
+      kind: "windows-text-review",
+      windowsNative: true,
+      commands: selected,
+    };
+  }
+  return {
+    content: buildPosixCommandsScript(selected, allCommands.length),
+    extension: "sh",
+    kind: "posix-shell",
+    windowsNative: false,
+    commands: selected,
+  };
+}
+
+export function buildSelectedCommandsScript(commands, selectedCommandIds, options) {
+  return buildSelectedCommandsExport(commands, selectedCommandIds, options).content;
 }
 

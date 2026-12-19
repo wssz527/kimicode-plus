@@ -1023,6 +1023,14 @@ function planHandoffSummary(text) {
 }
 
 // plugins/planner-src/src/model/handoff.js
+function sessionDirectoryLabel(cwd) {
+  const raw = String(cwd ?? "");
+  if (!raw) return "";
+  const trimmed = raw.replace(/[\\/]+$/, "");
+  if (!trimmed) return raw.includes("\\") && !raw.includes("/") ? "\\" : "/";
+  const parts = trimmed.split(/[\\/]+/);
+  return parts[parts.length - 1] || "";
+}
 function buildHandoffText(messages, selectedIds, meta = {}) {
   const wanted = selectedIds instanceof Set ? selectedIds : new Set(Array.isArray(selectedIds) ? selectedIds : []);
   const chosen = (Array.isArray(messages) ? messages : []).filter((message) => wanted.has(message.id));
@@ -1649,7 +1657,7 @@ function createWebPane(app) {
       const item = button("", "ekd-item");
       item.dataset.sessionId = String(session.id);
       const grow = node("span", "ekd-grow", String(session.title || session.id));
-      item.append(grow, node("small", "", String(session.cwd || "").split("/").pop() || ""));
+      item.append(grow, node("small", "", sessionDirectoryLabel(session.cwd)));
       item.addEventListener("click", () => void prepareFill(session, state.fillMode));
       el.sessionPickerList.append(item);
     }
@@ -4573,6 +4581,7 @@ export {
   selectPlanningIds,
   sendPlanMessage,
   sessionDiff,
+  sessionDirectoryLabel,
   sessionSummary,
   shouldCloseMenuOnInteraction,
   splitCodeBlocks,

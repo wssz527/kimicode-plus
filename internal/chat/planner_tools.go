@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -16,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"enhancedkimi/internal/platform"
 	"enhancedkimi/internal/provider"
 	"enhancedkimi/internal/security"
 )
@@ -297,14 +297,14 @@ func plannerReadOnlyTool(ctx context.Context, root, name, path, pattern string) 
 }
 
 type plannerGitOutput struct {
-	bytes.Buffer
+	buf       bytes.Buffer
 	limit     int
 	truncated bool
 }
 
 func (output *plannerGitOutput) Write(data []byte) (int, error) {
-	n := min(len(data), output.limit-output.Len())
-	_, _ = output.Buffer.Write(data[:n])
+	n := min(len(data), output.limit-output.buf.Len())
+	_, _ = output.buf.Write(data[:n])
 	output.truncated = output.truncated || n < len(data)
 	return len(data), nil
 }
@@ -312,33 +312,18 @@ func (output *plannerGitOutput) Write(data []byte) (int, error) {
 func plannerGitStatus(ctx context.Context, root string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0"}
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(entry), "GIT_") {
-			env = append(env, entry)
-		}
+	binary := platform.GitExecutable()
+	args, err := platform.GitWorktreeReadArgs(ctx, binary, root)
+	if err != nil {
+		return "", err
 	}
-	run := func(limit int, args ...string) (string, bool, error) {
-		args = append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull}, args...)
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = root
-		cmd.Env = env
-		out := plannerGitOutput{limit: limit}
-		cmd.Stdout = &out
-		err := cmd.Run()
-		return out.String(), out.truncated, err
-	}
-	keys, truncated, err := run(64<<10, "config", "--null", "--name-only", "--list")
-	if err != nil || truncated {
-		return "", errors.New("无法确认工作区的 Git 配置")
-	}
-	for key := range strings.SplitSeq(keys, "\x00") {
-		key = strings.ToLower(key)
-		if key == "core.worktree" || strings.HasPrefix(key, "filter.") && (strings.HasSuffix(key, ".clean") || strings.HasSuffix(key, ".process")) {
-			return "", errors.New("工作区设置了自定义工作树或可执行 Git 过滤器，请手动核对 Git 状态")
-		}
-	}
-	status, truncated, err := run(12<<10, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=all", "--", ".")
+	args = append(args, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=all", "--", ".")
+	cmd := platform.GitReadCommand(ctx, binary, args...)
+	cmd.Dir = root
+	out := plannerGitOutput{limit: 12 << 10}
+	cmd.Stdout = &out
+	err = platform.RunGit(cmd)
+	status, truncated := out.buf.String(), out.truncated
 	if err != nil {
 		return "", errors.New("当前目录不是 Git 工作区，或无法读取 Git 状态")
 	}

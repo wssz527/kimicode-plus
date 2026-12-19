@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -370,6 +371,7 @@ func TestWindowsDebugPortOwnerAndForeignClientDetection(t *testing.T) {
 type fakeShortcutBackend struct {
 	shortcuts  []WindowsShortcutInfo
 	failOnPath string
+	nonce      string
 	retargeted map[string]struct{ target, args, workDir, icon string }
 }
 
@@ -385,7 +387,84 @@ func (f *fakeShortcutBackend) RetargetShortcut(lnkPath, targetPath, arguments, w
 		f.retargeted = map[string]struct{ target, args, workDir, icon string }{}
 	}
 	f.retargeted[lnkPath] = struct{ target, args, workDir, icon string }{targetPath, arguments, workingDir, iconLocation}
-	return os.WriteFile(lnkPath, []byte("MODIFIED-LNK:"+targetPath+"|"+arguments), 0o600)
+	payload := "MODIFIED-LNK:" + targetPath + "|" + arguments
+	if f.nonce != "" {
+		payload += "|" + f.nonce
+	}
+	return os.WriteFile(lnkPath, []byte(payload), 0o600)
+}
+
+type mutatingFailureShortcutBackend struct {
+	*fakeShortcutBackend
+	failOnPath  string
+	mutatePath  string
+	mutateBytes []byte
+}
+
+func (b *mutatingFailureShortcutBackend) RetargetShortcut(lnkPath, targetPath, arguments, workingDir, iconLocation string) error {
+	if lnkPath == b.failOnPath {
+		if err := os.WriteFile(b.mutatePath, b.mutateBytes, 0o600); err != nil {
+			return err
+		}
+		return errors.New("simulated shortcut failure after external change")
+	}
+	return b.fakeShortcutBackend.RetargetShortcut(lnkPath, targetPath, arguments, workingDir, iconLocation)
+}
+
+type windowsShortcutTestSetup struct {
+	dataDir   string
+	lnks      []string
+	originals [][]byte
+	cfg       WindowsLauncherConfig
+	shortcuts []WindowsShortcutInfo
+}
+
+func prepareWindowsShortcutTest(t *testing.T, count int) windowsShortcutTestSetup {
+	t.Helper()
+	origWriteFile := windowsShortcutWriteFile
+	origWriteManifest := windowsShortcutWriteManifest
+	origRemoveScript := windowsShortcutRemoveScript
+	t.Cleanup(func() {
+		windowsShortcutWriteFile = origWriteFile
+		windowsShortcutWriteManifest = origWriteManifest
+		windowsShortcutRemoveScript = origRemoveScript
+	})
+
+	root := t.TempDir()
+	t.Setenv("SystemRoot", root)
+	wscript := filepath.Join(root, "System32", "wscript.exe")
+	if err := os.MkdirAll(filepath.Dir(wscript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wscript, []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	setup := windowsShortcutTestSetup{dataDir: filepath.Join(dir, "data 中文")}
+	kimiExe := `C:\Users\张三\AppData\Local\Programs\Kimi Code\Kimi Code.exe`
+	for i := 0; i < count; i++ {
+		lnk := filepath.Join(dir, "Kimi Code "+strconv.Itoa(i+1)+".lnk")
+		original := []byte("ORIGINAL-LNK-" + strconv.Itoa(i+1))
+		if err := os.WriteFile(lnk, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setup.lnks = append(setup.lnks, lnk)
+		setup.originals = append(setup.originals, original)
+		setup.shortcuts = append(setup.shortcuts, WindowsShortcutInfo{
+			Path:             lnk,
+			TargetPath:       kimiExe,
+			WorkingDirectory: `C:\Users\张三\AppData\Local\Programs\Kimi Code`,
+			Location:         "desktop",
+		})
+	}
+	setup.cfg = WindowsLauncherConfig{
+		DataDir:            setup.dataDir,
+		Executable:         `C:\Tools\enhanced-kimi.exe`,
+		KimiExecutable:     kimiExe,
+		AllowDailyInstance: true,
+	}
+	return setup
 }
 
 func TestWindowsShortcutBackupRetargetRollbackAndRestore(t *testing.T) {
@@ -495,6 +574,269 @@ func TestWindowsShortcutBackupRetargetRollbackAndRestore(t *testing.T) {
 	}
 }
 
+func TestWindowsShortcutRollbackFailureRecovery(t *testing.T) {
+	t.Run("rollback-write-failure-keeps-manifest-for-restore-retry", func(t *testing.T) {
+		setup := prepareWindowsShortcutTest(t, 2)
+		windowsShortcutWriteFile = func(path string, data []byte) error {
+			if cleanWindowsPath(path) == cleanWindowsPath(setup.lnks[0]) {
+				return errors.New("simulated rollback sharing violation")
+			}
+			return writeFileDirect(path, data)
+		}
+
+		state, _, err := InstallWindowsLauncherAndShortcuts(
+			setup.cfg,
+			&fakeShortcutBackend{shortcuts: setup.shortcuts, failOnPath: setup.lnks[1]},
+		)
+		if err == nil || !strings.Contains(err.Error(), "回滚未完成") || !strings.Contains(err.Error(), "simulated rollback sharing violation") {
+			t.Fatalf("expected rollback failure, got %v", err)
+		}
+		if !state.Enabled || state.Error == "" {
+			t.Fatalf("residual takeover state was not reported: %+v", state)
+		}
+		firstAfterFailure, readErr := os.ReadFile(setup.lnks[0])
+		if readErr != nil || bytes.Equal(firstAfterFailure, setup.originals[0]) {
+			t.Fatalf("failed rollback unexpectedly restored first shortcut: bytes=%q err=%v", firstAfterFailure, readErr)
+		}
+		secondAfterFailure, readErr := os.ReadFile(setup.lnks[1])
+		if readErr != nil || !bytes.Equal(secondAfterFailure, setup.originals[1]) {
+			t.Fatalf("untouched failing shortcut changed: bytes=%q err=%v", secondAfterFailure, readErr)
+		}
+		manifest, readErr := ReadWindowsShortcutManifest(setup.dataDir)
+		if readErr != nil || manifest == nil || !manifest.Enabled {
+			t.Fatalf("manifest must stay enabled for recovery: manifest=%+v err=%v", manifest, readErr)
+		}
+		if !WindowsLauncherStatus(setup.dataDir).Enabled {
+			t.Fatal("residual takeover should remain visible until recovery succeeds")
+		}
+
+		windowsShortcutWriteFile = writeFileDirect
+		restoredState, count, err := RestoreWindowsShortcuts(setup.dataDir)
+		if err != nil || restoredState.Enabled || count != 1 {
+			t.Fatalf("restore retry failed: state=%+v count=%d err=%v", restoredState, count, err)
+		}
+		for i, path := range setup.lnks {
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || !bytes.Equal(got, setup.originals[i]) {
+				t.Fatalf("shortcut %d not restored by retry: bytes=%q err=%v", i, got, readErr)
+			}
+		}
+
+		if _, _, err := InstallWindowsLauncherAndShortcuts(setup.cfg, &fakeShortcutBackend{shortcuts: setup.shortcuts}); err != nil {
+			t.Fatalf("repeat install after recovery failed: %v", err)
+		}
+		restoredState, count, err = RestoreWindowsShortcuts(setup.dataDir)
+		if err != nil || restoredState.Enabled || count != 2 {
+			t.Fatalf("restore after repeat install failed: state=%+v count=%d err=%v", restoredState, count, err)
+		}
+		for i, path := range setup.lnks {
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || !bytes.Equal(got, setup.originals[i]) {
+				t.Fatalf("repeat install did not preserve original backup for shortcut %d: bytes=%q err=%v", i, got, readErr)
+			}
+		}
+	})
+
+	t.Run("manifest-disable-failure-keeps-restore-retryable", func(t *testing.T) {
+		setup := prepareWindowsShortcutTest(t, 2)
+		windowsShortcutWriteManifest = func(dataDir string, manifest *WindowsShortcutManifest) error {
+			if !manifest.Enabled {
+				return errors.New("simulated manifest sharing violation")
+			}
+			return writeWindowsShortcutManifest(dataDir, manifest)
+		}
+
+		state, _, err := InstallWindowsLauncherAndShortcuts(
+			setup.cfg,
+			&fakeShortcutBackend{shortcuts: setup.shortcuts, failOnPath: setup.lnks[1]},
+		)
+		if err == nil || !strings.Contains(err.Error(), "更新备份清单失败") || strings.Contains(err.Error(), "已回滚全部改动") {
+			t.Fatalf("expected recoverable manifest commit failure, got %v", err)
+		}
+		if !state.Enabled || state.Error == "" {
+			t.Fatalf("manifest commit failure state = %+v", state)
+		}
+		for i, path := range setup.lnks {
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || !bytes.Equal(got, setup.originals[i]) {
+				t.Fatalf("shortcut %d was not rolled back before manifest failure: bytes=%q err=%v", i, got, readErr)
+			}
+		}
+		manifest, readErr := ReadWindowsShortcutManifest(setup.dataDir)
+		if readErr != nil || manifest == nil || !manifest.Enabled {
+			t.Fatalf("on-disk manifest should remain enabled after failed commit: manifest=%+v err=%v", manifest, readErr)
+		}
+
+		windowsShortcutWriteManifest = writeWindowsShortcutManifest
+		restoredState, count, err := RestoreWindowsShortcuts(setup.dataDir)
+		if err != nil || restoredState.Enabled || count != 0 {
+			t.Fatalf("restore retry after manifest failure failed: state=%+v count=%d err=%v", restoredState, count, err)
+		}
+		manifest, readErr = ReadWindowsShortcutManifest(setup.dataDir)
+		if readErr != nil || manifest == nil || manifest.Enabled {
+			t.Fatalf("manifest was not disabled by retry: manifest=%+v err=%v", manifest, readErr)
+		}
+		if _, statErr := os.Stat(restoredState.Path); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("launcher script still present after retry: %v", statErr)
+		}
+	})
+
+	t.Run("repeat-install-rollback-restores-prior-takeover", func(t *testing.T) {
+		setup := prepareWindowsShortcutTest(t, 2)
+		if _, _, err := InstallWindowsLauncherAndShortcuts(setup.cfg, &fakeShortcutBackend{shortcuts: setup.shortcuts}); err != nil {
+			t.Fatalf("initial install failed: %v", err)
+		}
+		priorManaged := make([][]byte, len(setup.lnks))
+		for i, path := range setup.lnks {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			priorManaged[i] = raw
+		}
+
+		state, _, err := InstallWindowsLauncherAndShortcuts(
+			setup.cfg,
+			&fakeShortcutBackend{shortcuts: setup.shortcuts, nonce: "reinstall-attempt", failOnPath: setup.lnks[1]},
+		)
+		if err == nil || !strings.Contains(err.Error(), "原有快捷方式接管保持启用") {
+			t.Fatalf("expected repeat-install rollback, got %v", err)
+		}
+		if !state.Enabled {
+			t.Fatalf("repeat-install failure should keep takeover enabled: %+v", state)
+		}
+		for i, path := range setup.lnks {
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || !bytes.Equal(got, priorManaged[i]) {
+				t.Fatalf("shortcut %d did not return to its prior managed bytes: got=%q want=%q err=%v", i, got, priorManaged[i], readErr)
+			}
+		}
+		manifest, readErr := ReadWindowsShortcutManifest(setup.dataDir)
+		if readErr != nil || manifest == nil || !manifest.Enabled {
+			t.Fatalf("manifest changed during failed repeat install: manifest=%+v err=%v", manifest, readErr)
+		}
+		if !WindowsLauncherStatus(setup.dataDir).Enabled {
+			t.Fatal("launcher status should remain enabled after failed repeat install")
+		}
+
+		restoredState, count, err := RestoreWindowsShortcuts(setup.dataDir)
+		if err != nil || restoredState.Enabled || count != 2 {
+			t.Fatalf("restore after repeat-install failure failed: state=%+v count=%d err=%v", restoredState, count, err)
+		}
+		for i, path := range setup.lnks {
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || !bytes.Equal(got, setup.originals[i]) {
+				t.Fatalf("shortcut %d was not restored from its original backup: got=%q want=%q err=%v", i, got, setup.originals[i], readErr)
+			}
+		}
+	})
+
+	t.Run("rollback-and-retry-preserve-unrelated-shortcut", func(t *testing.T) {
+		setup := prepareWindowsShortcutTest(t, 3)
+		if _, _, err := InstallWindowsLauncherAndShortcuts(setup.cfg, &fakeShortcutBackend{shortcuts: setup.shortcuts}); err != nil {
+			t.Fatalf("initial install failed: %v", err)
+		}
+		priorManaged := make([][]byte, len(setup.lnks))
+		for i, path := range setup.lnks {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			priorManaged[i] = raw
+		}
+		foreign := []byte("UNRELATED-EXTERNAL-SHORTCUT")
+		backend := &mutatingFailureShortcutBackend{
+			fakeShortcutBackend: &fakeShortcutBackend{shortcuts: setup.shortcuts, nonce: "repeat-attempt"},
+			failOnPath:          setup.lnks[1],
+			mutatePath:          setup.lnks[2],
+			mutateBytes:         foreign,
+		}
+
+		state, _, err := InstallWindowsLauncherAndShortcuts(setup.cfg, backend)
+		if err == nil || !state.Enabled {
+			t.Fatalf("expected enabled rollback failure state, got state=%+v err=%v", state, err)
+		}
+		first, err := os.ReadFile(setup.lnks[0])
+		if err != nil || !bytes.Equal(first, priorManaged[0]) {
+			t.Fatalf("modified shortcut was not rolled back: got=%q want=%q err=%v", first, priorManaged[0], err)
+		}
+		second, err := os.ReadFile(setup.lnks[1])
+		if err != nil || !bytes.Equal(second, priorManaged[1]) {
+			t.Fatalf("failing shortcut changed: got=%q want=%q err=%v", second, priorManaged[1], err)
+		}
+		third, err := os.ReadFile(setup.lnks[2])
+		if err != nil || !bytes.Equal(third, foreign) {
+			t.Fatalf("unrelated shortcut was overwritten during rollback: got=%q err=%v", third, err)
+		}
+
+		restoredState, count, err := RestoreWindowsShortcuts(setup.dataDir)
+		if err != nil || restoredState.Enabled || count != 2 {
+			t.Fatalf("restore after external change failed: state=%+v count=%d err=%v", restoredState, count, err)
+		}
+		for i := 0; i < 2; i++ {
+			got, readErr := os.ReadFile(setup.lnks[i])
+			if readErr != nil || !bytes.Equal(got, setup.originals[i]) {
+				t.Fatalf("managed shortcut %d was not restored: got=%q want=%q err=%v", i, got, setup.originals[i], readErr)
+			}
+		}
+		third, err = os.ReadFile(setup.lnks[2])
+		if err != nil || !bytes.Equal(third, foreign) {
+			t.Fatalf("unrelated shortcut was overwritten during restore: got=%q err=%v", third, err)
+		}
+	})
+
+	t.Run("restore-cleanup-failures-are-retryable", func(t *testing.T) {
+		setup := prepareWindowsShortcutTest(t, 2)
+		if _, _, err := InstallWindowsLauncherAndShortcuts(setup.cfg, &fakeShortcutBackend{shortcuts: setup.shortcuts}); err != nil {
+			t.Fatalf("initial install failed: %v", err)
+		}
+		windowsShortcutWriteManifest = func(dataDir string, manifest *WindowsShortcutManifest) error {
+			if !manifest.Enabled {
+				return errors.New("simulated restore manifest lock")
+			}
+			return writeWindowsShortcutManifest(dataDir, manifest)
+		}
+
+		state, count, err := RestoreWindowsShortcuts(setup.dataDir)
+		if err == nil || !strings.Contains(err.Error(), "更新快捷方式备份清单失败") || !state.Enabled {
+			t.Fatalf("expected retryable restore manifest failure, got state=%+v count=%d err=%v", state, count, err)
+		}
+		manifest, readErr := ReadWindowsShortcutManifest(setup.dataDir)
+		if readErr != nil || manifest == nil || !manifest.Enabled {
+			t.Fatalf("manifest should stay enabled after restore commit failure: manifest=%+v err=%v", manifest, readErr)
+		}
+		if _, statErr := os.Stat(state.Path); statErr != nil {
+			t.Fatalf("launcher script was removed despite manifest commit failure: %v", statErr)
+		}
+		for i, path := range setup.lnks {
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || !bytes.Equal(got, setup.originals[i]) {
+				t.Fatalf("shortcut %d was not restored before manifest failure: got=%q err=%v", i, got, readErr)
+			}
+		}
+
+		windowsShortcutWriteManifest = writeWindowsShortcutManifest
+		windowsShortcutRemoveScript = func(string) error { return errors.New("simulated launcher script lock") }
+		state, count, err = RestoreWindowsShortcuts(setup.dataDir)
+		if err == nil || !strings.Contains(err.Error(), "清除启动脚本失败") || state.Enabled {
+			t.Fatalf("expected retryable script cleanup failure, got state=%+v count=%d err=%v", state, count, err)
+		}
+		manifest, readErr = ReadWindowsShortcutManifest(setup.dataDir)
+		if readErr != nil || manifest == nil || manifest.Enabled {
+			t.Fatalf("manifest should be disabled before script cleanup retry: manifest=%+v err=%v", manifest, readErr)
+		}
+
+		windowsShortcutRemoveScript = removeWindowsShortcutScript
+		state, count, err = RestoreWindowsShortcuts(setup.dataDir)
+		if err != nil || state.Enabled || count != 0 {
+			t.Fatalf("restore cleanup retry failed: state=%+v count=%d err=%v", state, count, err)
+		}
+		if _, statErr := os.Stat(state.Path); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("launcher script still present after cleanup retry: %v", statErr)
+		}
+	})
+}
+
 // windowsShortcutLnkFixture builds a minimal shell-link header with the given
 // LinkFlags byte at 0x15 (bit 0x20 = RunAsUser, Explorer 的“以管理员身份运行”）。
 func windowsShortcutLnkFixture(flagsByte byte) []byte {
@@ -560,13 +902,232 @@ func TestInstallWindowsShortcutsRejectsElevatedLnk(t *testing.T) {
 	}
 }
 
+func coreHealthTestRecord(serverURL string, pid int) CoreRuntimeRecord {
+	return CoreRuntimeRecord{
+		URL:          serverURL,
+		PairingToken: strings.Repeat("h", 48),
+		PID:          pid,
+		Version:      "0.2.32",
+	}
+}
+
+func coreHealthTestListeners(pid int) func(context.Context, int) ([]WindowsPortListener, error) {
+	return func(_ context.Context, port int) ([]WindowsPortListener, error) {
+		return []WindowsPortListener{{PID: pid, LocalAddress: "127.0.0.1", LocalPort: port}}, nil
+	}
+}
+
+func coreHealthTestPort(t *testing.T, rawURL string) int {
+	t.Helper()
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func TestDefaultCheckCoreHealthUsesEnhanceEndpointAndProtocol(t *testing.T) {
+	t.Run("accepts real enhance health response", func(t *testing.T) {
+		var hits atomic.Int64
+		var gotAuth atomic.Value
+		rec := coreHealthTestRecord("", os.Getpid())
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			gotAuth.Store(r.Header.Get("Authorization"))
+			if r.URL.Path != "/enhance/v1/health" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"OK","version":"0.2.32"}`))
+		}))
+		t.Cleanup(server.Close)
+		rec.URL = server.URL
+
+		seenPort := 0
+		healthy := defaultCheckCoreHealth(context.Background(), rec, func(_ context.Context, port int) ([]WindowsPortListener, error) {
+			seenPort = port
+			return coreHealthTestListeners(rec.PID)(context.Background(), port)
+		})
+		if !healthy {
+			t.Fatal("valid /enhance/v1/health response was rejected")
+		}
+		if hits.Load() != 1 || gotAuth.Load() != "Bearer "+rec.PairingToken {
+			t.Fatalf("health request hits=%d auth=%v", hits.Load(), gotAuth.Load())
+		}
+		if seenPort != coreHealthTestPort(t, server.URL) {
+			t.Fatalf("listener check port=%d, want %d", seenPort, coreHealthTestPort(t, server.URL))
+		}
+	})
+
+	t.Run("rejects legacy health page and non-JSON responses", func(t *testing.T) {
+		var legacyHits atomic.Int64
+		var healthHits atomic.Int64
+		legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/health":
+				legacyHits.Add(1)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"OK"}`))
+			case "/enhance/v1/health":
+				healthHits.Add(1)
+				http.NotFound(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(legacy.Close)
+		rec := coreHealthTestRecord(legacy.URL, os.Getpid())
+		if defaultCheckCoreHealth(context.Background(), rec, coreHealthTestListeners(rec.PID)) {
+			t.Fatal("legacy /health response satisfied /enhance/v1/health")
+		}
+		if legacyHits.Load() != 0 || healthHits.Load() != 1 {
+			t.Fatalf("health probe used wrong endpoint: /health hits=%d /enhance/v1/health hits=%d", legacyHits.Load(), healthHits.Load())
+		}
+
+		for name, body := range map[string]string{
+			"html":          `<html><body>OK</body></html>`,
+			"empty":         ``,
+			"missing":       `{"version":"0.2.32"}`,
+			"error status":  `{"status":"ERROR"}`,
+			"trailing text": `{"status":"OK"} trailing`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(body))
+				}))
+				t.Cleanup(server.Close)
+				rec := coreHealthTestRecord(server.URL, os.Getpid())
+				if defaultCheckCoreHealth(context.Background(), rec, coreHealthTestListeners(rec.PID)) {
+					t.Fatalf("invalid health protocol %q was accepted", body)
+				}
+			})
+		}
+	})
+
+	t.Run("does not follow redirects with credentials", func(t *testing.T) {
+		var redirectedHits atomic.Int64
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			redirectedHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+		}))
+		t.Cleanup(target.Close)
+		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/enhance/v1/health", http.StatusTemporaryRedirect)
+		}))
+		t.Cleanup(redirector.Close)
+		rec := coreHealthTestRecord(redirector.URL, os.Getpid())
+		if defaultCheckCoreHealth(context.Background(), rec, coreHealthTestListeners(rec.PID)) {
+			t.Fatal("redirected health response was accepted")
+		}
+		if redirectedHits.Load() != 0 {
+			t.Fatalf("redirect target received %d request(s)", redirectedHits.Load())
+		}
+	})
+}
+
+func TestDefaultCheckCoreHealthValidatesPIDAndPortBeforeCredentials(t *testing.T) {
+	newHealthServer := func(t *testing.T) (*httptest.Server, *atomic.Int64, *atomic.Value) {
+		t.Helper()
+		var hits atomic.Int64
+		var gotAuth atomic.Value
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			gotAuth.Store(r.Header.Get("Authorization"))
+			if r.URL.Path != "/enhance/v1/health" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+		}))
+		t.Cleanup(server.Close)
+		return server, &hits, &gotAuth
+	}
+
+	t.Run("missing zero or negative pid is rejected before credentials", func(t *testing.T) {
+		server, hits, gotAuth := newHealthServer(t)
+		previous := coreProcessAlive
+		aliveCalls := 0
+		coreProcessAlive = func(context.Context, int) bool {
+			aliveCalls++
+			return true
+		}
+		t.Cleanup(func() { coreProcessAlive = previous })
+		missingPID := CoreRuntimeRecord{URL: server.URL, PairingToken: strings.Repeat("h", 48)}
+		for name, rec := range map[string]CoreRuntimeRecord{
+			"missing":  missingPID,
+			"zero":     coreHealthTestRecord(server.URL, 0),
+			"negative": coreHealthTestRecord(server.URL, -1),
+		} {
+			listCalls := 0
+			healthy := defaultCheckCoreHealth(context.Background(), rec, func(context.Context, int) ([]WindowsPortListener, error) {
+				listCalls++
+				return nil, nil
+			})
+			if healthy || aliveCalls != 0 || listCalls != 0 || hits.Load() != 0 {
+				t.Fatalf("%s PID healthy=%v aliveCalls=%d listCalls=%d hits=%d", name, healthy, aliveCalls, listCalls, hits.Load())
+			}
+		}
+		if gotAuth.Load() != nil {
+			t.Fatalf("missing PID sent Authorization header %v", gotAuth.Load())
+		}
+	})
+
+	t.Run("dead pid is rejected before credentials", func(t *testing.T) {
+		server, hits, _ := newHealthServer(t)
+		rec := coreHealthTestRecord(server.URL, os.Getpid())
+		previous := coreProcessAlive
+		coreProcessAlive = func(context.Context, int) bool { return false }
+		t.Cleanup(func() { coreProcessAlive = previous })
+		listCalls := 0
+		healthy := defaultCheckCoreHealth(context.Background(), rec, func(context.Context, int) ([]WindowsPortListener, error) {
+			listCalls++
+			return nil, nil
+		})
+		if healthy || listCalls != 0 || hits.Load() != 0 {
+			t.Fatalf("dead PID healthy=%v listCalls=%d hits=%d", healthy, listCalls, hits.Load())
+		}
+	})
+
+	t.Run("wrong port owner is rejected before credentials", func(t *testing.T) {
+		server, hits, _ := newHealthServer(t)
+		rec := coreHealthTestRecord(server.URL, os.Getpid())
+		healthy := defaultCheckCoreHealth(context.Background(), rec, coreHealthTestListeners(rec.PID+1))
+		if healthy || hits.Load() != 0 {
+			t.Fatalf("foreign port owner healthy=%v hits=%d", healthy, hits.Load())
+		}
+	})
+
+	t.Run("listener lookup failure is rejected before credentials", func(t *testing.T) {
+		server, hits, _ := newHealthServer(t)
+		rec := coreHealthTestRecord(server.URL, os.Getpid())
+		healthy := defaultCheckCoreHealth(context.Background(), rec, func(context.Context, int) ([]WindowsPortListener, error) {
+			return nil, errors.New("listener lookup failed")
+		})
+		if healthy || hits.Load() != 0 {
+			t.Fatalf("listener lookup failure healthy=%v hits=%d", healthy, hits.Load())
+		}
+	})
+}
+
 func TestAttachWindowsCDPAndRunWindowsLauncherEndToEnd(t *testing.T) {
-	// 1. Mock Core server handling /health, /enhance/v1/pair, /enhance/v1/desktop/bridge-session.
+	// 1. Mock Core server handling /enhance/v1/health, /enhance/v1/pair, /enhance/v1/desktop/bridge-session.
 	pairToken := strings.Repeat("p", 48)
 	coreMux := http.NewServeMux()
-	coreMux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"OK"}`))
+	coreMux.HandleFunc("GET /enhance/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+pairToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"OK","version":"0.2.0"}`))
 	})
 	coreMux.HandleFunc("POST /enhance/v1/pair", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"sessionToken": "sess-token-123"})
@@ -580,6 +1141,8 @@ func TestAttachWindowsCDPAndRunWindowsLauncherEndToEnd(t *testing.T) {
 	})
 	coreSrv := httptest.NewServer(coreMux)
 	defer coreSrv.Close()
+	parsedCore, _ := url.Parse(coreSrv.URL)
+	corePort, _ := strconv.Atoi(parsedCore.Port())
 
 	// 2. Mock Chromium CDP server serving /json/version, /json/list, and page WS.
 	var cdpPort int
@@ -653,7 +1216,7 @@ func TestAttachWindowsCDPAndRunWindowsLauncherEndToEnd(t *testing.T) {
 	runtimeJSON, _ := json.Marshal(CoreRuntimeRecord{
 		URL:          coreSrv.URL,
 		PairingToken: pairToken,
-		PID:          9001,
+		PID:          os.Getpid(),
 		Version:      "0.2.0",
 	})
 	if err := os.WriteFile(filepath.Join(dataDir, "runtime.json"), runtimeJSON, 0o600); err != nil {
@@ -695,7 +1258,10 @@ func TestAttachWindowsCDPAndRunWindowsLauncherEndToEnd(t *testing.T) {
 				Started:     started,
 			}}, nil
 		},
-		ListListeners: func(context.Context, int) ([]WindowsPortListener, error) {
+		ListListeners: func(_ context.Context, port int) ([]WindowsPortListener, error) {
+			if port == corePort {
+				return []WindowsPortListener{{PID: os.Getpid(), LocalAddress: "127.0.0.1", LocalPort: port}}, nil
+			}
 			return []WindowsPortListener{{PID: 4444, LocalAddress: "127.0.0.1", LocalPort: cdpPort}}, nil
 		},
 		ListConnections: func(context.Context, int) ([]WindowsTCPConnection, error) {

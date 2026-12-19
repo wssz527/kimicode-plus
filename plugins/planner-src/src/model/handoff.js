@@ -1,6 +1,16 @@
 import { roleLabel } from '../services/site-adapters.js';
 import { planHandoffSummary } from './markdown.js';
 
+/** Returns the final directory component for POSIX and Windows session cwds. */
+export function sessionDirectoryLabel(cwd) {
+  const raw = String(cwd ?? "");
+  if (!raw) return "";
+  const trimmed = raw.replace(/[\\/]+$/, "");
+  if (!trimmed) return raw.includes("\\") && !raw.includes("/") ? "\\" : "/";
+  const parts = trimmed.split(/[\\/]+/);
+  return parts[parts.length - 1] || "";
+}
+
 export function buildHandoffText(messages, selectedIds, meta = {}) {
   const wanted = selectedIds instanceof Set ? selectedIds : new Set(Array.isArray(selectedIds) ? selectedIds : []);
   const chosen = (Array.isArray(messages) ? messages : []).filter(message => wanted.has(message.id));

@@ -101,7 +101,7 @@ export function makeExportFilename(sessionTitle, extension = "md") {
   return `verification-ledger-${slug}-${stamp}.${extension}`;
 }
 
-export function makeCommandScriptFilename(sessionTitle) {
-  return makeExportFilename(sessionTitle, "sh").replace("verification-ledger-", "selected-commands-");
+export function makeCommandScriptFilename(sessionTitle, extension = "sh") {
+  return makeExportFilename(sessionTitle, extension).replace("verification-ledger-", "selected-commands-");
 }
 

@@ -64,6 +64,67 @@ test("path tokenizer covers spaced local paths, home paths, relative paths, adde
   assert.deepEqual(snippets.redactLocalPaths(publicText), { text: publicText, pathHits: 0 });
 });
 
+test("Windows Chinese paths with spaces are fully redacted without swallowing surrounding Chinese prose", () => {
+  const source = String.raw`输出在 C:\项目\工作 副本\说明.txt 和 C:\work space\说明.txt`;
+  assert.deepEqual(snippets.redactLocalPaths(source), {
+    text: "输出在 [PATH] 和 [PATH]",
+    pathHits: 2,
+  });
+  for (const path of [
+    String.raw`C:\项目\资料\年度 报告.docx`,
+    String.raw`.\项目 工作\说明.txt`,
+    String.raw`..\资料 备份\说明.txt`,
+    String.raw`\\server\共享 文件夹\说明.txt`,
+  ]) {
+    assert.deepEqual(snippets.redactLocalPaths(`打开 ${path} 后继续检查`), {
+      text: "打开 [PATH] 后继续检查",
+      pathHits: 1,
+    }, path);
+  }
+  for (const [source, expected] of [
+    [String.raw`打开 C:\项目 检查/修复 日志`, "打开 [PATH] 检查/修复 日志"],
+    [String.raw`打开 C:\项目\源码 读/写 说明`, "打开 [PATH] 读/写 说明"],
+    [String.raw`修改 C:\项目 文档/说明 内容`, "修改 [PATH] 文档/说明 内容"],
+    [String.raw`检查 C:\项目 中文/英文 混排`, "检查 [PATH] 中文/英文 混排"],
+    [String.raw`打开 C:\项目 与说明`, "打开 [PATH] 与说明"],
+    [String.raw`打开 C:\项目 并说明`, "打开 [PATH] 并说明"],
+    [String.raw`C:\Users\Alice\dir name`, "[PATH]"],
+    [String.raw`\\server\共享 文件夹`, "[PATH]"],
+    ["/Users/me/My Documents", "[PATH]"],
+    [String.raw`C:\Users\Alice\dir name 后继续检查`, "[PATH] 后继续检查"],
+    [String.raw`\\server\共享 文件夹 并检查 src/app.js`, "[PATH] 并检查 src/app.js"],
+    [String.raw`打开 C:\项目\工作 这个目录里的问题`, "打开 [PATH] 这个目录里的问题"],
+    [String.raw`修改 C:\项目\工作 并检查 src/app.js`, "修改 [PATH] 并检查 src/app.js"],
+    [String.raw`打开 C:\项目\工作 查看 文档/说明.txt`, "打开 [PATH] 查看 文档/说明.txt"],
+    [String.raw`输出 C:\项目\说明.txt 并检查 文档/说明.txt`, "输出 [PATH] 并检查 文档/说明.txt"],
+    [String.raw`输出 C:\项目\说明.txt 并检查 src/app.js`, "输出 [PATH] 并检查 src/app.js"],
+    [String.raw`修改 /Users/alice/project 并检查 src/app.js`, "修改 [PATH] 并检查 src/app.js"],
+  ]) {
+    assert.deepEqual(snippets.redactLocalPaths(source), { text: expected, pathHits: 1 }, source);
+  }
+  assert.equal(snippets.redactLocalPaths("看下 /Users/alice/project 这个目录里的问题").text, "看下 [PATH] 这个目录里的问题");
+});
+
+test("extended-length Windows path prefixes redact the complete local path", () => {
+  for (const path of [
+    String.raw`\\?\C:\Users\Alice\secret.txt`,
+    String.raw`\\?\UNC\server\share\secret.txt`,
+    String.raw`\\?\C:\Users\Alice\dir name`,
+    String.raw`\\?\UNC\server\共享 文件夹\说明.txt`,
+    String.raw`//?/C:/Users/Alice/secret.txt`,
+    String.raw`//?/UNC/server/share/secret.txt`,
+  ]) {
+    assert.deepEqual(snippets.redactLocalPaths(`打开 ${path} 后继续检查`), {
+      text: "打开 [PATH] 后继续检查",
+      pathHits: 1,
+    }, path);
+  }
+  assert.deepEqual(snippets.redactLocalPaths(String.raw`file://\\?\C:\Users\Alice\secret.txt`), {
+    text: "[PATH]",
+    pathHits: 1,
+  });
+});
+
 test("local credential coverage redacts qualified URIs, known tokens, headers and keys", () => {
   const schemes = ["postgres", "postgresql", "mysql", "redis", "rediss", "mongodb", "mongodb+srv", "amqp", "amqps", "mssql", "ftp"];
   const tokens = ["glpat-", "GOCSPX-", "pypi-", "dckr_pat_", "xoxs-", "ghp_", "sk-", "npm_"]

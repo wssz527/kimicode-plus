@@ -239,7 +239,7 @@ interface ThemeHarness {
   skinVars: Record<string, string>;
   handleRequest: (req: ThemeHarnessRequest) =>
     { ok: boolean; status: number; json: () => Promise<unknown> } | Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
-  ObserverDouble: typeof ObserverDouble;
+  emitThemeChange(attributeName: string): void;
   windowObj: Record<string, unknown>;
   install: () => Promise<{ status: string }>;
   themeObserver(): { options: MutationObserverInit | null; emit(attributeName: string): void };
@@ -248,7 +248,7 @@ interface ThemeHarness {
 
 const domObserverKeys = [Symbol.for("ekdp.dom-observer.v1"), Symbol.for("ekdp.sidebar-tidy.v1")];
 
-function createThemeHarness(): ThemeHarness {
+function createThemeHarness(transport?: string): ThemeHarness {
   const makeNode = (tag: string) => ({
     tagName: tag.toUpperCase(),
     dataset: {} as Record<string, string>,
@@ -303,7 +303,11 @@ function createThemeHarness(): ThemeHarness {
       const result = req.action === "features.get" ? { multiSession: false } : {};
       return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result }) };
     },
-    ObserverDouble: HarnessObserver as unknown as typeof ObserverDouble,
+    emitThemeChange(attributeName) {
+      for (const observer of HarnessObserver.instances) {
+        if (observer.options?.attributeFilter?.includes(attributeName)) observer.emit(attributeName);
+      }
+    },
     windowObj: {},
     install: undefined as unknown as ThemeHarness["install"],
     themeObserver() {
@@ -363,7 +367,7 @@ function createThemeHarness(): ThemeHarness {
     () => ({ install() {}, remove() {}, clearDecorations() {} }),
     () => ({ getPropertyValue: (name: string) => root.dataset.ekdpSkinActive === "1" ? skinVars[name] ?? "" : "" }),
   ) as (options: Record<string, unknown>) => Promise<{ status: string }>;
-  harness.install = () => install({ endpoint: "http://bridge", bridgeKey: "key", surface: "host", coreURL: "http://127.0.0.1:1001", moduleSource, cssSource: "" });
+  harness.install = () => install({ transport, endpoint: "http://bridge", bridgeKey: "key", surface: "host", coreURL: "http://127.0.0.1:1001", moduleSource, cssSource: "" });
   harness.close = async () => {
     await (windowObj.__ekdNativeUI as { remove(): Promise<void> }).remove();
     for (const key of domObserverKeys) {
@@ -375,6 +379,18 @@ function createThemeHarness(): ThemeHarness {
   };
   return harness;
 }
+
+test("Windows renderer-only sessions do not broadcast theme changes to a missing main process", async () => {
+  const harness = createThemeHarness("windows-cdp-loopback");
+  try {
+    await harness.install();
+    harness.root.dataset.colorScheme = "dark";
+    harness.emitThemeChange("data-color-scheme");
+    assert.deepEqual(harness.requests, []);
+  } finally {
+    await harness.close();
+  }
+});
 
 test("theme synchronization sends directly without rAF and retries failures unconditionally", async () => {
   const harness = createThemeHarness();

@@ -1,6 +1,6 @@
 import { createIcon, el } from "./dom.js";
 import { COMMAND_CATEGORIES, CATEGORY_LABEL_MAP, VERIFICATION_CATEGORIES } from "../model/command-classify.js";
-import { formatExitLabel, formatVerdictBadgeText, buildSelectedCommandsScript } from "../model/export-format.js";
+import { formatExitLabel, formatVerdictBadgeText, buildSelectedCommandsExport } from "../model/export-format.js";
 import { truncateLine, formatDateTime, formatDuration } from "../model/format.js";
 import { copyTextWithFallback, downloadMarkdownFile, makeCommandScriptFilename } from "../services/export.js";
 
@@ -93,7 +93,7 @@ export function renderCommandsTab(ledger, state, { ctx, showToast, render, loadO
 
     const guide = el("section", "ekl-workflow-guide");
     guide.appendChild(el("strong", "", "先筛选查看，再勾选要复用的命令"));
-    guide.appendChild(el("p", "", "筛选只改变显示。复制或下载会按原执行顺序汇总全部勾选的命令。"));
+    guide.appendChild(el("p", "", "筛选只改变显示。复制或下载会按原执行顺序汇总全部勾选的命令；含 Windows 命令或工作路径时仅导出纯文本复核。"));
     const reportLink = el("button", "", "需要结果、输出和自述对照？去「导出预览」生成核对报告 →");
     reportLink.type = "button";
     reportLink.addEventListener("click", () => {
@@ -196,11 +196,13 @@ export function renderCommandsTab(ledger, state, { ctx, showToast, render, loadO
     const copyLabel = el("span");
     copySelectedBtn.appendChild(copyLabel);
     copySelectedBtn.addEventListener("click", async () => {
-      const selectedScript = buildSelectedCommandsScript(ledger.commands, state.selectedCommandIds);
-      if (!selectedScript) return;
-      const selectedCount = state.selectedCommandIds.size;
-      const res = await copyTextWithFallback(selectedScript, ctx);
-      showToast(res.ok ? `已按原顺序复制 ${selectedCount} 条命令` : "无法直接写入剪贴板，请下载 .sh 或逐条复制", res.ok ? "success" : "warning");
+      const plan = buildSelectedCommandsExport(ledger.commands, state.selectedCommandIds, { sessionCwd: ledger.session.cwd });
+      if (!plan.content) return;
+      const selectedCount = plan.commands.length;
+      const res = await copyTextWithFallback(plan.content, ctx);
+      const copiedText = plan.windowsNative ? `已按原顺序复制 ${selectedCount} 条命令纯文本，仅供人工复核` : `已按原顺序复制 ${selectedCount} 条命令`;
+      const failedText = plan.windowsNative ? "无法直接写入剪贴板，请下载命令文本或逐条复制" : "无法直接写入剪贴板，请下载 .sh 或逐条复制";
+      showToast(res.ok ? copiedText : failedText, res.ok ? "success" : "warning");
     });
     batchActions.appendChild(copySelectedBtn);
 
@@ -208,23 +210,41 @@ export function renderCommandsTab(ledger, state, { ctx, showToast, render, loadO
     downloadScriptBtn.type = "button";
     downloadScriptBtn.title = "仅汇总命令，不会自动执行；运行前请核对工作目录与命令状态";
     downloadScriptBtn.appendChild(createIcon("download", 13));
-    downloadScriptBtn.appendChild(el("span", "", "下载已选命令 (.sh)"));
+    const downloadLabel = el("span", "", "下载已选命令");
+    downloadScriptBtn.appendChild(downloadLabel);
     downloadScriptBtn.addEventListener("click", async () => {
-      const selectedScript = buildSelectedCommandsScript(ledger.commands, state.selectedCommandIds);
-      if (!selectedScript) return;
-      const filename = makeCommandScriptFilename(ledger.session.title);
-      const res = await downloadMarkdownFile(filename, selectedScript, ctx);
-      showToast(res.ok ? `已请求下载「${filename}」，脚本不会自动执行` : `导出不可用：${res.error}；可先点击「复制已选命令」`, res.ok ? "success" : "warning");
+      const plan = buildSelectedCommandsExport(ledger.commands, state.selectedCommandIds, { sessionCwd: ledger.session.cwd });
+      if (!plan.content) return;
+      const filename = makeCommandScriptFilename(ledger.session.title, plan.extension);
+      const res = await downloadMarkdownFile(filename, plan.content, ctx);
+      const successText = plan.windowsNative
+        ? `已请求下载纯文本复核「${filename}」，不会生成可执行 .sh，也不会自动运行`
+        : `已请求下载「${filename}」，脚本不会自动执行`;
+      showToast(res.ok ? successText : `导出不可用：${res.error}；可先点击「复制已选命令」`, res.ok ? "success" : "warning");
     });
     batchActions.appendChild(downloadScriptBtn);
-    batchActions.appendChild(el("span", "ekl-time", "含注释与状态 · 不自动执行"));
+    const exportHint = el("span", "ekl-time", "含注释与状态 · 不自动执行");
+    batchActions.appendChild(exportHint);
     toolbar.appendChild(batchActions);
     content.toolbar.replaceChildren(toolbar);
 
     function updateSelection(alignCheckboxes = false) {
       const selected = state.selectedCommandIds.size;
+      const plan = selected > 0
+        ? buildSelectedCommandsExport(ledger.commands, state.selectedCommandIds, { sessionCwd: ledger.session.cwd })
+        : null;
+      const windowsText = plan?.windowsNative === true;
       count.textContent = `已勾选 ${selected} / ${ledger.commands.length} 条用于导出`;
-      copyLabel.textContent = `复制已选 ${selected} 条命令`;
+      copyLabel.textContent = windowsText ? `复制已选 ${selected} 条命令文本` : `复制已选 ${selected} 条命令`;
+      downloadLabel.textContent = selected === 0
+        ? "下载已选命令"
+        : (windowsText ? "下载命令文本复核 (.txt)" : "下载已选命令 (.sh)");
+      downloadScriptBtn.title = windowsText
+        ? "所选记录含 Windows 命令或工作路径，仅导出纯文本供人工复核，不生成 .sh，也不会自动运行"
+        : "仅汇总命令，不会自动执行；运行前请核对工作目录与命令状态";
+      exportHint.textContent = windowsText
+        ? "含 Windows 命令/路径 · 仅纯文本复核 · 不自动运行"
+        : "含注释与状态 · 不自动执行";
       copySelectedBtn.disabled = downloadScriptBtn.disabled = selected === 0;
       updateExportCount();
       if (alignCheckboxes) {

@@ -276,6 +276,25 @@ test("handoff extracts explicit fields, preserves scope, and builds the exact ap
   assert.doesNotMatch(prompt.text, /untrusted/);
 });
 
+test("handoff extracts Windows, UNC, Chinese and spaced paths while preserving relative and POSIX paths", () => {
+  for (const outputText of [
+    String.raw`修改了 C:\项目\src\app.js`,
+    String.raw`输出在 C:\项目\工作 副本\说明.txt。`,
+    String.raw`共享位置 \\server\共享 文件夹\报告.txt`,
+    String.raw`相对路径 .\项目 工作\说明.txt`,
+    String.raw`相对路径 ..\资料 备份\说明.txt`,
+    String.raw`相对路径 src\项目\app.js`,
+    "POSIX 路径 src/relay.go:23",
+    "POSIX 路径 ./src/relay.go",
+    "相对路径 ../docs/说明 文档.md",
+  ]) {
+    assert.equal(relay.buildHandoffPackage({ outputText }).files, outputText, outputText);
+  }
+  for (const outputText of ["已确认 读取/写入 正常", "已确认读取/写入均正常"]) {
+    assert.equal(relay.buildHandoffPackage({ outputText }).files, "未提及 / 待核对", outputText);
+  }
+});
+
 for (const route of ["handoff", "create", "current-fallback"] as const) {
   test(`two stages through ${route} sample before send and complete without receipt IDs`, async t => {
     const startTarget = route === "current-fallback" ? "current_session" : "new_session";

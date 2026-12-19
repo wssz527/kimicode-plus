@@ -631,7 +631,10 @@ func (m *Manager) load() error {
 	for _, item := range records {
 		if item.tombstone {
 			if m.pluginsDir() != "" {
-				_ = os.RemoveAll(uninstallPendingDir(filepath.Join(m.pluginsDir(), item.id)))
+				dir := filepath.Join(m.pluginsDir(), item.id)
+				if err := removePluginDir(uninstallPendingDir(dir)); err == nil {
+					_ = m.clearPendingUpdateFiles(item.id, dir)
+				}
 			}
 			continue
 		}
@@ -678,7 +681,7 @@ func (m *Manager) load() error {
 		}
 		revision := m.nextRevisionLocked()
 		var tx *updateTransaction
-		if m.pluginsDir() != "" {
+		if !uninstallFailed && m.pluginsDir() != "" {
 			var txErr string
 			tx, manifest, grants, state, txErr = m.recoverUpdateTransactionOnLoad(ctx, &item, dir, manifest, grants, state, revision)
 			if txErr != "" {
@@ -714,7 +717,7 @@ func (m *Manager) load() error {
 			for _, ent := range entries {
 				name := ent.Name()
 				if strings.HasPrefix(name, ".install-stage-") || strings.HasPrefix(name, ".update-stage-") {
-					_ = os.RemoveAll(filepath.Join(pdir, name))
+					_ = removePluginDir(filepath.Join(pdir, name))
 					continue
 				}
 				if !strings.HasSuffix(name, txSuffix) {
@@ -730,8 +733,9 @@ func (m *Manager) load() error {
 					continue
 				}
 				if _, exists := m.entries[tx.PluginID]; !exists {
-					_ = os.RemoveAll(target)
-					removeUpdateTx(target)
+					if err := removePluginDir(target); err == nil {
+						_ = removeUpdateTx(target)
+					}
 				}
 			}
 		}
@@ -1063,6 +1067,12 @@ func (m *Manager) Token(id string) (string, error) {
 	}
 	if m.safe() {
 		return "", apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止插件运行")
+	}
+	if item.uninstalling {
+		return "", apiError(http.StatusConflict, "PLUGIN_UNINSTALL_IN_PROGRESS", "插件正在卸载，无法获取令牌")
+	}
+	if item.uninstallFailed {
+		return "", apiError(http.StatusConflict, "PLUGIN_UNINSTALL_FAILED", "插件文件已移除但卸载记录未落盘，请重试卸载")
 	}
 	if item.state != StateEnabled {
 		return "", apiError(http.StatusConflict, "PLUGIN_DISABLED", "插件未启用")
@@ -1397,12 +1407,21 @@ func (m *Manager) disableInternal(ctx context.Context, id string, clearPending b
 	// recorded desired=false; otherwise a failed write or crash would restart
 	// with desired=true and no rollback backup left on disk.
 	if clearPending {
-		m.mu.Lock()
-		if cur := m.entries[id]; cur == item {
-			cur.pendingUpdate = nil
+		intentErr := m.markPendingUpdateExplicitlyDisabled(id, dir)
+		if cleanupErr := m.clearPendingUpdateFiles(id, dir); cleanupErr != nil {
+			_ = recordActivity(ctx, m.db, id, ActivityError, "插件已停用，但更新事务或旧版本备份未能清理："+redact.Text(cleanupErr.Error()), m.now())
+		} else {
+			intentErr = nil
+			m.mu.Lock()
+			if cur := m.entries[id]; cur == item {
+				cur.pendingUpdate = nil
+			}
+			m.mu.Unlock()
 		}
-		m.mu.Unlock()
-		m.clearPendingUpdateFiles(id, dir)
+		if intentErr != nil {
+			_ = recordActivity(ctx, m.db, id, ActivityError, "插件已停用，但停用意图未能写入更新事务："+redact.Text(intentErr.Error()), m.now())
+			return apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "插件已停用，但停用意图未能保存，请重试停用")
+		}
 	}
 	_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停用", m.now())
 	m.notifyChange()
@@ -1483,12 +1502,10 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	if err := setState(ctx, m.db, id, StateDisabled, false, "", now); err != nil {
 		return apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件状态，插件仍保持停用")
 	}
-	m.mu.Lock()
-	if cur := m.entries[id]; cur == item {
-		cur.pendingUpdate = nil
+	if err := m.markPendingUpdateExplicitlyDisabled(id, dir); err != nil {
+		_ = recordActivity(ctx, m.db, id, ActivityUninstall, "卸载前未能保存插件停用意图："+redact.Text(err.Error()), now)
+		return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法保存插件停用意图，请重试卸载")
 	}
-	m.mu.Unlock()
-	m.clearPendingUpdateFiles(id, dir)
 	_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停用插件并撤销令牌", now)
 
 	// Serialize all durable cleanup (external hook, vault, storage clear and
@@ -1558,10 +1575,10 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	pendingDir := uninstallPendingDir(dir)
 	if dir != "" {
 		if _, statErr := os.Stat(dir); statErr == nil {
-			if err := os.RemoveAll(pendingDir); err != nil {
+			if err := removePluginDir(pendingDir); err != nil {
 				return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理插件卸载暂存目录，插件仍保持停用")
 			}
-			if err := os.Rename(dir, pendingDir); err != nil {
+			if err := renamePluginDir(dir, pendingDir); err != nil {
 				return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法删除插件文件，插件仍保持停用")
 			}
 		} else if !os.IsNotExist(statErr) {
@@ -1622,9 +1639,16 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 	delete(m.tokens, id)
 	m.order = removeString(m.order, id)
 	m.mu.Unlock()
+	cleanupComplete := true
 	if pendingDir != "" {
-		if err := os.RemoveAll(pendingDir); err != nil {
+		if err := removePluginDir(pendingDir); err != nil {
 			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载，但卸载暂存目录未能清理："+err.Error(), now)
+			cleanupComplete = false
+		}
+	}
+	if cleanupComplete {
+		if err := m.clearPendingUpdateFiles(id, dir); err != nil {
+			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载，但更新事务或旧版本备份未能清理："+err.Error(), now)
 		}
 	}
 	if blobPendingDir != "" {

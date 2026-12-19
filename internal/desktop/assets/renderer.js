@@ -5931,7 +5931,8 @@ async function installNativeRenderer(options) {
       window.addEventListener('ekd:theme-change', onThemeChange);
       return () => window.removeEventListener('ekd:theme-change', onThemeChange);
     }
-    if (surface !== 'host') return () => {};
+    // Renderer-only Windows sessions have no main-process HUD or theme receiver.
+    if (surface !== 'host' || options.transport === 'windows-cdp-loopback') return () => {};
 
     const root = document.documentElement;
     const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -6133,8 +6134,10 @@ async function installNativeRenderer(options) {
       storage: window.localStorage,
       seenTags: state.seenSchedulerNotifyTags,
       showWindow: () => {
-        window.kimiDesktop?.showWindow?.();
-        void transport.request('host.focusMainWindow').catch(() => {});
+        try { window.kimiDesktop?.showWindow?.(); } catch { /* still try to focus the page */ }
+        if (options.transport !== 'windows-cdp-loopback') {
+          void transport.request('host.focusMainWindow').catch(() => {});
+        }
       },
       focusWindow: () => { window.focus(); },
       openSession: id => { openOfficial(id); },

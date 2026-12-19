@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -45,6 +47,12 @@ type WindowsLaunchResult struct {
 	PathWarning string        `json:"pathWarning,omitempty"`
 }
 
+const (
+	coreHealthProcessTimeout  = 2 * time.Second
+	coreHealthListenerTimeout = 8 * time.Second
+	coreHealthHTTPTimeout     = 2 * time.Second
+)
+
 // WindowsLauncherDeps holds the OS operations required by RunWindowsLauncher so
 // the full launcher workflow is unit-testable on non-Windows hosts as well.
 type WindowsLauncherDeps struct {
@@ -59,7 +67,7 @@ type WindowsLauncherDeps struct {
 	AttachCDP           func(ctx context.Context, opts WindowsCDPAttachOptions) (*AttachResult, error)
 	AttachRunning       func(context.Context, AttachOptions, WindowsProcessInfo) (*AttachResult, error)
 	SpawnInspectable    func(executable string, args []string) (*os.Process, error)
-	CheckCoreHealth     func(ctx context.Context, coreURL string) bool
+	CheckCoreHealth     func(ctx context.Context, runtime CoreRuntimeRecord) bool
 	SelfPID             func() int
 	CoreReadyTimeout    time.Duration
 	ProcessReadyTimeout time.Duration
@@ -85,22 +93,87 @@ func readLoopbackCoreRuntime(dataDir string) (*CoreRuntimeRecord, error) {
 	return &rec, nil
 }
 
-func defaultCheckCoreHealth(ctx context.Context, coreURL string) bool {
-	u, err := url.Parse(coreURL)
-	if err != nil || u.Scheme != "http" || !isLoopbackIPString(u.Hostname()) {
+var runtimePortListeners func(context.Context, int) ([]WindowsPortListener, error)
+
+// CheckCoreRuntimeHealth checks the authenticated health protocol for CLI
+// attach. On Windows, require a live process and verify ownership before
+// exposing credentials, using the same OS query as the launcher.
+func CheckCoreRuntimeHealth(ctx context.Context, rec CoreRuntimeRecord) bool {
+	if hostPlatformName == "windows" {
+		return defaultCheckCoreHealth(ctx, rec, runtimePortListeners)
+	}
+	return checkCoreHealth(ctx, rec, nil)
+}
+
+func defaultCheckCoreHealth(ctx context.Context, runtime CoreRuntimeRecord, listListeners func(context.Context, int) ([]WindowsPortListener, error)) bool {
+	return listListeners != nil && checkCoreHealth(ctx, runtime, listListeners)
+}
+
+func checkCoreHealth(ctx context.Context, runtime CoreRuntimeRecord, listListeners func(context.Context, int) ([]WindowsPortListener, error)) bool {
+	if runtime.PID <= 0 {
 		return false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(coreURL, "/")+"/health", nil)
+	cleanURL := strings.TrimRight(strings.TrimSpace(runtime.URL), "/")
+	cleanToken := strings.TrimSpace(runtime.PairingToken)
+	if !isStrictLoopbackHTTPURL(cleanURL) || len(cleanToken) < AttachTokenMinLength {
+		return false
+	}
+	u, err := url.Parse(cleanURL)
 	if err != nil {
 		return false
 	}
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	if listListeners != nil {
+		aliveCtx, cancelAlive := context.WithTimeout(ctx, coreHealthProcessTimeout)
+		alive := coreProcessAlive(aliveCtx, runtime.PID)
+		cancelAlive()
+		if !alive {
+			return false
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil {
+			return false
+		}
+		// Get-NetTCPConnection runs through PowerShell and can exceed the HTTP
+		// probe budget when PowerShell and the NetTCPIP module start cold.
+		listenerCtx, cancelListeners := context.WithTimeout(ctx, coreHealthListenerTimeout)
+		listeners, err := listListeners(listenerCtx, port)
+		cancelListeners()
+		if err != nil || VerifyWindowsDebugPortOwner(listeners, port, runtime.PID) != nil {
+			return false
+		}
+	}
+	probeCtx, cancelProbe := context.WithTimeout(ctx, coreHealthHTTPTimeout)
+	defer cancelProbe()
+	u.Path = "/enhance/v1/health"
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+cleanToken)
+	client := &http.Client{
+		Timeout:   coreHealthHTTPTimeout,
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	const maxHealthBody = 64 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHealthBody+1))
+	if err != nil || len(body) > maxHealthBody {
+		return false
+	}
+	var health struct {
+		Status string `json:"status"`
+	}
+	return json.Unmarshal(body, &health) == nil && health.Status == "OK"
 }
 
 func windowsLauncherScriptBytes(opts WindowsLaunchOptions) ([]byte, error) {
@@ -142,7 +215,9 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 		deps.AttachCDP = AttachWindowsCDP
 	}
 	if deps.CheckCoreHealth == nil {
-		deps.CheckCoreHealth = defaultCheckCoreHealth
+		deps.CheckCoreHealth = func(ctx context.Context, runtime CoreRuntimeRecord) bool {
+			return defaultCheckCoreHealth(ctx, runtime, deps.ListListeners)
+		}
 	}
 	if deps.SelfPID == nil {
 		deps.SelfPID = os.Getpid
@@ -166,7 +241,7 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 	// Step 2: Ensure Enhanced Kimi Core is running; reuse existing healthy core.
 	coreReused := false
 	coreRec, err := readLoopbackCoreRuntime(opts.DataDir)
-	if err == nil && deps.CheckCoreHealth(ctx, coreRec.URL) {
+	if err == nil && deps.CheckCoreHealth(ctx, *coreRec) {
 		coreReused = true
 	} else {
 		if strings.TrimSpace(opts.Executable) == "" {
@@ -185,18 +260,22 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 		if _, err := deps.SpawnDetached(opts.Executable, coreArgs); err != nil {
 			return nil, fmt.Errorf("无法拉起增强核心：%w", err)
 		}
-		deadline := time.Now().Add(deps.CoreReadyTimeout)
+		readyCtx, cancelReady := context.WithTimeout(ctx, deps.CoreReadyTimeout)
+		defer cancelReady()
 		for {
-			if rec, rErr := readLoopbackCoreRuntime(opts.DataDir); rErr == nil && deps.CheckCoreHealth(ctx, rec.URL) {
+			if rec, rErr := readLoopbackCoreRuntime(opts.DataDir); rErr == nil && deps.CheckCoreHealth(readyCtx, *rec) {
 				coreRec = rec
 				break
 			}
-			if time.Now().After(deadline) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			if readyCtx.Err() != nil {
 				return nil, errors.New("等待增强核心启动超时")
 			}
 			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			case <-readyCtx.Done():
+				continue
 			case <-time.After(deps.PollInterval):
 			}
 		}

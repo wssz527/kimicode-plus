@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"enhancedkimi/internal/httpx"
+	"enhancedkimi/internal/platform"
 	"enhancedkimi/internal/redact"
 	"enhancedkimi/internal/storage"
 )
@@ -890,7 +890,7 @@ func (m *Manager) ApplyUpdate(ctx context.Context, id string, req UpdateRequest)
 	if err != nil {
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法创建插件更新临时目录")
 	}
-	defer os.RemoveAll(stageDir)
+	defer func() { _ = removePluginDir(stageDir) }()
 
 	zipPath := filepath.Join(stageDir, "package.zip")
 	if err := m.downloadPluginArchiveWithFallback(ctx, remote, zipPath); err != nil {
@@ -993,19 +993,26 @@ func (m *Manager) commitOfficialInstall(ctx context.Context, pkg stagedPackage, 
 	}
 	if _, err := os.Lstat(target); err == nil {
 		if prevTx, txErr := readUpdateTx(target); txErr == nil && prevTx != nil && prevTx.Phase == "installing" && prevTx.PluginID == id {
-			_ = os.RemoveAll(target)
-			removeUpdateTx(target)
+			if err := removePluginDir(target); err != nil {
+				return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法清理中断的插件安装目录，请重试："+redact.Text(err.Error()))
+			}
+			if err := removeUpdateTx(target); err != nil {
+				return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法清理中断的插件安装事务，请重试："+redact.Text(err.Error()))
+			}
 		} else {
 			return Plugin{}, apiError(http.StatusConflict, "PLUGIN_ALREADY_INSTALLED", "插件目录已存在，请改用恢复预装插件或更新流程")
 		}
 	} else if !os.IsNotExist(err) {
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法检查现有插件目录")
 	}
-	if err := os.RemoveAll(uninstallPendingDir(target)); err != nil {
-		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED",
-			"无法清理残留的插件卸载目录，请重试在线安装："+redact.Text(err.Error()))
+	if err := m.prepareFreshInstall(ctx, id, SourceBundled, target); err != nil {
+		return Plugin{}, err
 	}
-
+	if _, err := os.Lstat(target + ".previous"); err == nil {
+		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_INSTALL_RECOVERY_PENDING", "检测到上次安装保留的旧版本备份，请重启完成恢复后再安装")
+	} else if !os.IsNotExist(err) {
+		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法检查现有插件备份目录")
+	}
 	installTx := updateTransaction{
 		PluginID:   id,
 		Phase:      "installing",
@@ -1018,13 +1025,14 @@ func (m *Manager) commitOfficialInstall(ctx context.Context, pkg stagedPackage, 
 	}
 
 	if err := renamePluginDir(pkg.pluginDir(), target); err != nil {
-		removeUpdateTx(target)
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法写入新版本插件文件")
 	}
 	digest, err := DirDigest(target)
 	if err != nil || digest != pkg.digest {
-		_ = os.RemoveAll(target)
-		removeUpdateTx(target)
+		if removeErr := removePluginDir(target); removeErr != nil {
+			return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "安装后的插件摘要校验失败，且无法清理新版本文件，已保留安装事务以便重启重试："+redact.Text(removeErr.Error()))
+		}
+		_ = removeUpdateTx(target)
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "安装后的插件摘要校验失败，已清理")
 	}
 
@@ -1057,11 +1065,15 @@ func (m *Manager) commitOfficialInstall(ctx context.Context, pkg stagedPackage, 
 		updatedAt:        now,
 	}
 	if err := saveRecord(ctx, m.db, stored); err != nil {
-		_ = os.RemoveAll(target)
-		removeUpdateTx(target)
+		if removeErr := removePluginDir(target); removeErr != nil {
+			return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件安装状态，且无法清理新版本文件，已保留安装事务以便重启重试："+redact.Text(removeErr.Error()))
+		}
+		_ = removeUpdateTx(target)
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件安装状态")
 	}
-	removeUpdateTx(target)
+	if err := removeUpdateTx(target); err != nil {
+		_ = recordActivity(ctx, m.db, id, ActivityError, "插件已安装，但安装事务记录未能清理："+redact.Text(err.Error()), now)
+	}
 
 	m.mu.Lock()
 	// An uninstalled tombstone never carries an in-memory entry here, so adding
@@ -1093,7 +1105,7 @@ func (m *Manager) downloadPluginArchiveWithFallback(ctx context.Context, remote 
 		if err == nil {
 			return nil
 		}
-		_ = os.Remove(destPath)
+		_ = removePluginFile(destPath)
 		lastErr = err
 		if ctx.Err() != nil {
 			break
@@ -1226,7 +1238,7 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 
 	if wasLive {
 		if err := m.disableInternal(ctx, id, false); err != nil {
-			removeUpdateTx(target)
+			_ = removeUpdateTx(target)
 			return Plugin{}, err
 		}
 	}
@@ -1238,7 +1250,7 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 	}
 	if cur := m.entries[id]; cur != nil && cur.state == StateEnabled {
 		m.mu.Unlock()
-		removeUpdateTx(target)
+		_ = removeUpdateTx(target)
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UPDATE_FAILED", "插件正在运行，无法替换文件")
 	}
 
@@ -1246,33 +1258,32 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 	if err := writeUpdateTx(target, tx); err != nil {
 		m.mu.Unlock()
 		reEnablePrevious()
-		removeUpdateTx(target)
+		_ = removeUpdateTx(target)
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法写入插件更新事务记录")
 	}
 
 	backup := ""
 	if _, err := os.Lstat(target); err == nil {
 		backup = target + ".previous"
-		if err := os.RemoveAll(backup); err != nil {
+		if err := removePluginDir(backup); err != nil {
 			m.mu.Unlock()
 			reEnablePrevious()
-			removeUpdateTx(target)
 			return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法清理旧插件备份")
 		}
 		if err := renamePluginDir(target, backup); err != nil {
 			m.mu.Unlock()
 			reEnablePrevious()
-			removeUpdateTx(target)
+			_ = removeUpdateTx(target)
 			return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法备份现有插件目录")
 		}
 	} else if !os.IsNotExist(err) {
 		m.mu.Unlock()
 		reEnablePrevious()
-		removeUpdateTx(target)
+		_ = removeUpdateTx(target)
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", "无法检查现有插件目录")
 	}
 
-	restoreVerifiedPreCommit := func(reason string) (bool, error) {
+	restoreVerifiedPreCommit := func(reason string) (rollbackFailed bool, err error) {
 		persistCorrupt := func(msg string) error {
 			// The corrupted state must reach SQLite before anything else: only when
 			// the record is durably faulted may the transaction marker and the
@@ -1284,7 +1295,7 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 				return stateErr
 			}
 			_ = recordActivity(rbCtx, m.db, id, ActivityError, msg, m.now())
-			removeUpdateTx(target)
+			_ = removeUpdateTx(target)
 			return nil
 		}
 		if prevDigest == "" || backup == "" {
@@ -1317,25 +1328,36 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 			m.notifyChange()
 			return true, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", msg)
 		}
-		_ = os.RemoveAll(target)
-		if renameErr := renamePluginDir(backup, target); renameErr != nil {
-			msg := reason + "，且无法恢复已校验的旧版本备份：" + redact.Text(renameErr.Error())
+		if restoreErr := replacePluginDirWithBackup(target, backup); restoreErr != nil {
+			msg := reason + "，且无法恢复已校验的旧版本备份，已保留旧版本备份与更新事务以便重启重试：" + redact.Text(restoreErr.Error())
+			rbTx := tx
+			rbTx.Phase = "rolling_back"
+			rbTx.UpdatedAt = storage.SortableTime(m.now())
+			_ = writeUpdateTx(target, rbTx)
+			now := m.now()
 			if cur := m.entries[id]; cur != nil {
-				cur.state = StateCorrupt
-				cur.enabled = false
-				cur.pendingUpdate = nil
+				pending := rbTx
+				cur.state = StateFaulted
+				cur.enabled = wanted
+				cur.pendingUpdate = &pending
 				cur.errText = msg
-				cur.updated = m.now()
+				cur.updated = now
 			}
 			delete(m.tokens, id)
 			m.mu.Unlock()
-			_ = persistCorrupt(msg)
+			stCtx, stCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			if stateErr := setState(stCtx, m.db, id, StateFaulted, wanted, msg, now); stateErr != nil {
+				_ = recordActivity(stCtx, m.db, id, ActivityError, "插件更新回滚失败且故障状态未能落库，已保留更新事务与旧版本备份："+redact.Text(stateErr.Error()), now)
+			} else {
+				_ = recordActivity(stCtx, m.db, id, ActivityError, msg, now)
+			}
+			stCancel()
 			m.notifyChange()
-			return true, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", msg)
+			return true, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_ROLLBACK_FAILED", msg)
 		}
 		m.mu.Unlock()
 		reEnablePrevious()
-		removeUpdateTx(target)
+		_ = removeUpdateTx(target)
 		return false, apiError(http.StatusInternalServerError, "PLUGIN_UPDATE_FAILED", reason)
 	}
 
@@ -1346,7 +1368,7 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 
 	digest, err := DirDigest(target)
 	if err != nil || digest != pkg.digest {
-		_, rbErr := restoreVerifiedPreCommit("安装后的插件摘要校验失败，已回滚原版本")
+		_, rbErr := restoreVerifiedPreCommit("安装后的插件摘要校验失败")
 		return Plugin{}, rbErr
 	}
 
@@ -1384,8 +1406,8 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 		updatedAt:        now,
 	}
 	if err := saveRecord(ctx, m.db, stored); err != nil {
-		corrupted, rbErr := restoreVerifiedPreCommit("无法保存插件更新状态")
-		if corrupted {
+		rollbackFailed, rbErr := restoreVerifiedPreCommit("无法保存插件更新状态")
+		if rollbackFailed {
 			return Plugin{}, rbErr
 		}
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件更新状态，已回滚原版本")
@@ -1453,18 +1475,16 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 			}
 			m.mu.Unlock()
 		} else {
-			if backup != "" {
-				_ = os.RemoveAll(backup)
+			if cleanupErr := m.clearPendingUpdateFiles(id, target); cleanupErr != nil {
+				_ = recordActivity(ctx, m.db, id, ActivityError, "插件已更新，但旧备份或事务记录未能清理："+redact.Text(cleanupErr.Error()), m.now())
 			}
-			removeUpdateTx(target)
 		}
 		_ = recordActivity(ctx, m.db, id, ActivityUpgrade, fmt.Sprintf("已在线更新到 %s（原版本 %s）", manifest.Version, prevEntry.manifest.Version), m.now())
 		return reEnabled, nil
 	}
-	if backup != "" {
-		_ = os.RemoveAll(backup)
+	if cleanupErr := m.clearPendingUpdateFiles(id, target); cleanupErr != nil {
+		_ = recordActivity(ctx, m.db, id, ActivityError, "插件已更新，但旧备份或事务记录未能清理："+redact.Text(cleanupErr.Error()), m.now())
 	}
-	removeUpdateTx(target)
 	_ = recordActivity(ctx, m.db, id, ActivityUpgrade, fmt.Sprintf("已在线更新到 %s（原版本 %s）", manifest.Version, prevEntry.manifest.Version), m.now())
 	m.notifyChange()
 	return m.present(snapshot, host), nil
@@ -1487,10 +1507,62 @@ type updateTransaction struct {
 	NewDigest        string   `json:"newDigest"`
 	NewRevision      int64    `json:"newRevision"`
 	UpdatedAt        string   `json:"updatedAt,omitempty"`
+	// UserDisabled records an explicit stop decision made after the update
+	// transaction was written. Startup recovery may restore OldDesired after an
+	// internal pause during an update, but it must never undo this decision.
+	UserDisabled bool `json:"userDisabled,omitempty"`
+}
+
+func (tx updateTransaction) recoveredDesired() bool {
+	return tx.OldDesired && !tx.UserDisabled
 }
 
 func updateTxPath(target string) string {
 	return target + ".update-tx.json"
+}
+
+var (
+	pluginRenamePath = func(src, dst string) error {
+		return platform.RetryFileOperation(func() error { return os.Rename(src, dst) })
+	}
+	pluginRemoveAllPath = func(path string) error {
+		if path == "" {
+			return nil
+		}
+		err := platform.RetryFileOperation(func() error { return os.RemoveAll(path) })
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	pluginRemoveFilePath = func(path string) error {
+		if path == "" {
+			return nil
+		}
+		err := platform.RetryFileOperation(func() error { return os.Remove(path) })
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+)
+
+func removePluginDir(path string) error {
+	return pluginRemoveAllPath(path)
+}
+
+func removePluginFile(path string) error {
+	return pluginRemoveFilePath(path)
+}
+
+func replacePluginDirWithBackup(target, backup string) error {
+	if err := removePluginDir(target); err != nil {
+		return fmt.Errorf("remove replacement directory: %w", err)
+	}
+	if err := renamePluginDir(backup, target); err != nil {
+		return fmt.Errorf("restore previous directory: %w", err)
+	}
+	return nil
 }
 
 func writeUpdateTx(target string, tx updateTransaction) error {
@@ -1503,14 +1575,16 @@ func writeUpdateTx(target string, tx updateTransaction) error {
 	}
 	dst := updateTxPath(target)
 	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return platform.RetryFileOperation(func() error {
+		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		return nil
+	})
 }
 
 func readUpdateTx(target string) (*updateTransaction, error) {
@@ -1525,20 +1599,73 @@ func readUpdateTx(target string) (*updateTransaction, error) {
 	return &tx, nil
 }
 
-func removeUpdateTx(target string) {
+func removeUpdateTx(target string) error {
 	if target == "" {
-		return
+		return nil
 	}
-	_ = os.Remove(updateTxPath(target))
-	_ = os.Remove(updateTxPath(target) + ".tmp")
+	if err := removePluginFile(updateTxPath(target) + ".tmp"); err != nil {
+		return err
+	}
+	return removePluginFile(updateTxPath(target))
 }
 
-func (m *Manager) clearPendingUpdateFiles(id, dir string) {
+// markPendingUpdateExplicitlyDisabled persists an explicit user stop intent in
+// any residual update transaction. Without this, recovery would mistake the
+// DB's desired=false written by Disable or Uninstall for the transient pause
+// performed inside an update and restore OldDesired=true on the next launch.
+func (m *Manager) markPendingUpdateExplicitlyDisabled(id, dir string) error {
 	if dir == "" {
-		return
+		return nil
 	}
-	removeUpdateTx(dir)
-	_ = os.RemoveAll(dir + ".previous")
+	tx, readErr := readUpdateTx(dir)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		m.mu.Lock()
+		if cur := m.entries[id]; cur != nil && cur.pendingUpdate != nil {
+			copy := *cur.pendingUpdate
+			tx = &copy
+		}
+		m.mu.Unlock()
+		if tx == nil {
+			return readErr
+		}
+	}
+	if tx == nil {
+		m.mu.Lock()
+		if cur := m.entries[id]; cur != nil && cur.pendingUpdate != nil {
+			copy := *cur.pendingUpdate
+			tx = &copy
+		}
+		m.mu.Unlock()
+	}
+	if tx == nil {
+		return nil
+	}
+	tx.UserDisabled = true
+	tx.UpdatedAt = storage.SortableTime(m.now())
+	if err := writeUpdateTx(dir, *tx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if cur := m.entries[id]; cur != nil && cur.pendingUpdate != nil {
+		copy := *cur.pendingUpdate
+		copy.UserDisabled = true
+		cur.pendingUpdate = &copy
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) clearPendingUpdateFiles(id, dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if err := removePluginDir(dir + ".previous"); err != nil {
+		return fmt.Errorf("remove previous plugin backup: %w", err)
+	}
+	if err := removeUpdateTx(dir); err != nil {
+		return fmt.Errorf("remove plugin update transaction: %w", err)
+	}
+	return nil
 }
 
 func (m *Manager) commitPendingOfficialUpdate(id, token string, rev int64, hasRev bool) (committed bool, stale bool, err error) {
@@ -1568,7 +1695,9 @@ func (m *Manager) commitPendingOfficialUpdate(id, token string, rev int64, hasRe
 	}
 	item.pendingUpdate = nil
 	m.mu.Unlock()
-	m.clearPendingUpdateFiles(id, dir)
+	if err := m.clearPendingUpdateFiles(id, dir); err != nil {
+		_ = recordActivity(context.Background(), m.db, id, ActivityError, "插件已确认激活，但旧备份或事务记录未能清理："+redact.Text(err.Error()), m.now())
+	}
 	return true, false, nil
 }
 
@@ -1728,9 +1857,9 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 				rec.installDigest = fallbackDigest
 			}
 			rec.officialManifest = append([]byte(nil), tx.OldOfficial...)
-			rec.desired = tx.OldDesired
+			rec.desired = tx.recoveredDesired()
 			rec.state = StateDisabled
-			if tx.OldDesired {
+			if rec.desired {
 				rec.state = StateEnabled
 			}
 			rec.installedAt = oldInstalled
@@ -1754,7 +1883,19 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 			dbCommittedNew = tx.Phase == "db_updated" || tx.Phase == "pending_activation"
 		}
 		dbMatchesOld := (tx.OldVersion == "" || rec.version == tx.OldVersion) &&
-			(tx.OldInstallDigest == "" || rec.installDigest == tx.OldInstallDigest)
+			(tx.OldInstallDigest == "" || rec.installDigest == "" || rec.installDigest == tx.OldInstallDigest)
+		if !dbCommittedNew && !dbMatchesOld {
+			// The transaction describes neither the current DB record nor its
+			// predecessor (for example an old transaction left beside a restored
+			// or newly installed version). Preserve the live files and durable
+			// user intent instead of rolling a newer installation back.
+			if removeErr := removeUpdateTx(dir); removeErr != nil {
+				msg := "启动忽略不属于当前安装的残留更新事务，但事务记录未能清理：" + redact.Text(removeErr.Error())
+				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+				return nil, manifest, grants, state, msg
+			}
+			return nil, manifest, grants, state, ""
+		}
 
 		oldExpected := tx.OldInstallDigest
 		if oldExpected == "" && dbMatchesOld {
@@ -1790,39 +1931,50 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 
 		if tx.Phase == "rolling_back" {
 			if mainMatchesOld {
-				if backupOK {
-					_ = os.RemoveAll(backup)
-				}
 				oldManifest, oldGrants, oldState, saveErr := restoreOldRecord(mainDigest)
 				if saveErr != nil {
 					msg := "启动恢复回滚状态失败：" + redact.Text(saveErr.Error())
 					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-					return nil, manifest, grants, StateFaulted, msg
+					return tx, manifest, grants, StateFaulted, msg
 				}
-				removeUpdateTx(dir)
+				if backupOK {
+					if err := removePluginDir(backup); err != nil {
+						msg := "启动已完成中断的插件回滚，但旧备份未能清理：" + redact.Text(err.Error())
+						_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+						return tx, oldManifest, oldGrants, oldState, msg
+					}
+				}
+				if err := removeUpdateTx(dir); err != nil {
+					msg := "启动已完成中断的插件回滚，但事务记录未能清理：" + redact.Text(err.Error())
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+					return tx, oldManifest, oldGrants, oldState, msg
+				}
 				msg := "启动已完成中断的插件回滚，恢复旧版本 " + oldManifest.Version
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
 				return nil, oldManifest, oldGrants, oldState, msg
 			}
 			if backupMatchesOld {
-				_ = os.RemoveAll(dir)
-				if err := renamePluginDir(backup, dir); err != nil {
+				if err := replacePluginDirWithBackup(dir, backup); err != nil {
 					msg := "启动恢复中断的插件回滚失败：" + redact.Text(err.Error())
 					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-					return nil, manifest, grants, StateCorrupt, msg
+					return tx, manifest, grants, StateFaulted, msg
 				}
 				oldManifest, oldGrants, oldState, saveErr := restoreOldRecord(backupDigest)
 				if saveErr != nil {
 					msg := "启动恢复回滚记录失败：" + redact.Text(saveErr.Error())
 					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-					return nil, manifest, grants, StateFaulted, msg
+					return tx, manifest, grants, StateFaulted, msg
 				}
-				removeUpdateTx(dir)
+				if err := removeUpdateTx(dir); err != nil {
+					msg := "启动已恢复旧版本，但事务记录未能清理：" + redact.Text(err.Error())
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+					return tx, oldManifest, oldGrants, oldState, msg
+				}
 				msg := "启动已完成中断的插件回滚，恢复旧版本 " + oldManifest.Version
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
 				return nil, oldManifest, oldGrants, oldState, msg
 			}
-			removeUpdateTx(dir)
+			_ = removeUpdateTx(dir)
 			return nil, manifest, grants, StateCorrupt, "启动检测到中断的插件回滚且旧版本备份摘要校验失败"
 		}
 
@@ -1834,10 +1986,11 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 				if !dbMatchesOld {
 					return restoreOldRecord(actualDigest)
 				}
-				if rec.desired != tx.OldDesired {
-					rec.desired = tx.OldDesired
+				desired := tx.recoveredDesired()
+				if rec.desired != desired {
+					rec.desired = desired
 					if state == StateDisabled || state == StateEnabled {
-						if tx.OldDesired {
+						if desired {
 							state = StateEnabled
 						} else {
 							state = StateDisabled
@@ -1852,36 +2005,47 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 				return manifest, grants, state, nil
 			}
 			if mainMatchesOld {
-				if backupOK {
-					_ = os.RemoveAll(backup)
-				}
 				nextManifest, nextGrants, nextState, saveErr := syncOldState(mainDigest)
 				if saveErr != nil {
 					msg := "启动恢复插件启用意图失败：" + redact.Text(saveErr.Error())
 					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-					return nil, manifest, grants, StateFaulted, msg
+					return tx, manifest, grants, StateFaulted, msg
 				}
-				removeUpdateTx(dir)
+				if backupOK {
+					if err := removePluginDir(backup); err != nil {
+						msg := "启动恢复原插件版本后旧备份未能清理：" + redact.Text(err.Error())
+						_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+						return tx, nextManifest, nextGrants, nextState, msg
+					}
+				}
+				if err := removeUpdateTx(dir); err != nil {
+					msg := "启动恢复原插件版本后事务记录未能清理：" + redact.Text(err.Error())
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+					return tx, nextManifest, nextGrants, nextState, msg
+				}
 				return nil, nextManifest, nextGrants, nextState, ""
 			}
 			if backupMatchesOld {
-				_ = os.RemoveAll(dir)
-				if err := renamePluginDir(backup, dir); err != nil {
+				if err := replacePluginDirWithBackup(dir, backup); err != nil {
 					msg := "启动恢复中断的插件更新失败：" + redact.Text(err.Error())
 					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-					return nil, manifest, grants, StateFaulted, msg
+					return tx, manifest, grants, StateFaulted, msg
 				}
 				nextManifest, nextGrants, nextState, saveErr := syncOldState(backupDigest)
 				if saveErr != nil {
 					msg := "启动恢复插件状态记录失败：" + redact.Text(saveErr.Error())
 					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-					return nil, manifest, grants, StateFaulted, msg
+					return tx, manifest, grants, StateFaulted, msg
 				}
-				removeUpdateTx(dir)
+				if err := removeUpdateTx(dir); err != nil {
+					msg := "启动已恢复原插件版本，但事务记录未能清理：" + redact.Text(err.Error())
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+					return tx, nextManifest, nextGrants, nextState, msg
+				}
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, "已从中断的更新事务恢复原插件版本 "+rec.version, m.now())
 				return nil, nextManifest, nextGrants, nextState, ""
 			}
-			removeUpdateTx(dir)
+			_ = removeUpdateTx(dir)
 			return nil, manifest, grants, StateCorrupt, "启动检测到中断的插件更新且无法验证旧版本备份"
 		}
 
@@ -1899,19 +2063,22 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 			// confirmed.
 			if backupMatchesOld && rec.state == StateFaulted &&
 				(tx.Phase == "pending_activation" || tx.Phase == "db_updated" || tx.Phase == "swapped" || tx.Phase == "rolling_back") {
-				_ = os.RemoveAll(dir)
-				if err := renamePluginDir(backup, dir); err != nil {
+				if err := replacePluginDirWithBackup(dir, backup); err != nil {
 					msg := "启动恢复故障插件更新失败：" + redact.Text(err.Error())
 					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-					return nil, manifest, grants, StateCorrupt, msg
+					return tx, manifest, grants, StateFaulted, msg
 				}
 				oldManifest, oldGrants, oldState, saveErr := restoreOldRecord(backupDigest)
 				if saveErr != nil {
 					msg := "启动回滚后保存旧记录失败：" + redact.Text(saveErr.Error())
 					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-					return nil, manifest, grants, StateFaulted, msg
+					return tx, manifest, grants, StateFaulted, msg
 				}
-				removeUpdateTx(dir)
+				if err := removeUpdateTx(dir); err != nil {
+					msg := "启动已恢复旧版本，但事务记录未能清理：" + redact.Text(err.Error())
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+					return tx, oldManifest, oldGrants, oldState, msg
+				}
 				msg := "启动检测到未完成回滚的故障更新，已自动恢复旧版本 " + oldManifest.Version
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
 				return nil, oldManifest, oldGrants, oldState, msg
@@ -1929,25 +2096,41 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 				return tx, manifest, grants, state, ""
 			}
 			if backupOK {
-				_ = os.RemoveAll(backup)
+				if err := removePluginDir(backup); err != nil {
+					msg := "启动完成插件更新后旧备份未能清理：" + redact.Text(err.Error())
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+					return tx, manifest, grants, state, msg
+				}
 			}
-			removeUpdateTx(dir)
+			if err := removeUpdateTx(dir); err != nil {
+				msg := "启动完成插件更新后事务记录未能清理：" + redact.Text(err.Error())
+				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+				return tx, manifest, grants, state, msg
+			}
 			return nil, manifest, grants, state, ""
 		}
 
 		// Live directory already holds the verified old copy while DB still holds
 		// NewVersion (crash between restoring files and persisting the old record).
 		if mainMatchesOld {
-			if backupOK {
-				_ = os.RemoveAll(backup)
-			}
 			oldManifest, oldGrants, oldState, saveErr := restoreOldRecord(mainDigest)
 			if saveErr != nil {
 				msg := "启动回滚后保存旧记录失败：" + redact.Text(saveErr.Error())
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-				return nil, manifest, grants, StateFaulted, msg
+				return tx, manifest, grants, StateFaulted, msg
 			}
-			removeUpdateTx(dir)
+			if backupOK {
+				if err := removePluginDir(backup); err != nil {
+					msg := "启动恢复旧版本后旧备份未能清理：" + redact.Text(err.Error())
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+					return tx, oldManifest, oldGrants, oldState, msg
+				}
+			}
+			if err := removeUpdateTx(dir); err != nil {
+				msg := "启动恢复旧版本后事务记录未能清理：" + redact.Text(err.Error())
+				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+				return tx, oldManifest, oldGrants, oldState, msg
+			}
 			msg := "启动检测到未落库的插件回滚，已自动恢复旧版本 " + oldManifest.Version
 			_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
 			return nil, oldManifest, oldGrants, oldState, msg
@@ -1956,52 +2139,78 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 		// Live directory is missing or corrupt while DB holds NewVersion: roll
 		// back both files and DB record to OldVersion from `.previous`.
 		if backupMatchesOld {
-			_ = os.RemoveAll(dir)
-			if err := renamePluginDir(backup, dir); err != nil {
+			if err := replacePluginDirWithBackup(dir, backup); err != nil {
 				msg := "启动回滚损坏的插件更新失败：" + redact.Text(err.Error())
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-				return nil, manifest, grants, StateCorrupt, msg
+				return tx, manifest, grants, StateFaulted, msg
 			}
 			oldManifest, oldGrants, oldState, saveErr := restoreOldRecord(backupDigest)
 			if saveErr != nil {
 				msg := "启动回滚后保存旧记录失败：" + redact.Text(saveErr.Error())
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-				return nil, manifest, grants, StateFaulted, msg
+				return tx, manifest, grants, StateFaulted, msg
 			}
-			removeUpdateTx(dir)
+			if err := removeUpdateTx(dir); err != nil {
+				msg := "启动已恢复旧版本，但事务记录未能清理：" + redact.Text(err.Error())
+				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+				return tx, oldManifest, oldGrants, oldState, msg
+			}
 			msg := "启动检测到损坏的新版本更新，已自动恢复旧版本 " + oldManifest.Version
 			_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
 			return nil, oldManifest, oldGrants, oldState, msg
 		}
-		removeUpdateTx(dir)
+		_ = removeUpdateTx(dir)
 		return nil, manifest, grants, StateCorrupt, "启动检测到中断的插件更新且无法恢复旧版本"
 	}
 
 	if backupOK {
+		expectedOld := rec.installDigest
+		if expectedOld == "" {
+			expectedOld = m.trustedPluginDigest(entry{
+				manifest:         manifest,
+				source:           rec.source,
+				officialManifest: rec.officialManifest,
+			})
+		}
+		backupDigest, dErr := DirDigest(backup)
+		backupMatchesOld := expectedOld != "" && dErr == nil && backupDigest == expectedOld
 		if mainOK {
-			_ = os.RemoveAll(backup)
-		} else if state != StateCorrupt {
-			expectedOld := rec.installDigest
-			if expectedOld == "" {
-				expectedOld = m.trustedPluginDigest(entry{
-					manifest:         manifest,
-					source:           rec.source,
-					officialManifest: rec.officialManifest,
-				})
+			mainDigest, mainDigestErr := DirDigest(dir)
+			mainMatchesOld := expectedOld != "" && mainDigestErr == nil && mainDigest == expectedOld
+			if backupMatchesOld && !mainMatchesOld {
+				if err := replacePluginDirWithBackup(dir, backup); err != nil {
+					msg := "启动恢复旧插件目录失败：" + redact.Text(err.Error())
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+					return nil, manifest, grants, StateFaulted, msg
+				}
+				state = StateDisabled
+			} else if mainMatchesOld {
+				if err := removePluginDir(backup); err != nil {
+					msg := "启动清理旧插件备份失败：" + redact.Text(err.Error())
+					_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+					return nil, manifest, grants, state, msg
+				}
+			} else if expectedOld == "" {
+				msg := "启动检测到旧插件备份但缺少可信摘要，已保留备份"
+				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+				return nil, manifest, grants, state, msg
+			} else {
+				msg := "启动检测到现有插件与旧插件备份均无法通过摘要校验，已保留备份"
+				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
+				return nil, manifest, grants, StateCorrupt, msg
 			}
-			backupDigest, dErr := DirDigest(backup)
-			if expectedOld == "" || dErr != nil || backupDigest != expectedOld {
+		} else {
+			if !backupMatchesOld {
 				msg := "启动检测到旧插件备份摘要校验失败，已拒绝自动恢复"
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
 				return nil, manifest, grants, StateCorrupt, msg
 			}
-			if renameErr := renamePluginDir(backup, dir); renameErr == nil {
-				state = StateDisabled
-			} else {
-				msg := "启动恢复旧插件目录失败：" + redact.Text(renameErr.Error())
+			if err := replacePluginDirWithBackup(dir, backup); err != nil {
+				msg := "启动恢复旧插件目录失败：" + redact.Text(err.Error())
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
-				return nil, manifest, grants, StateCorrupt, msg
+				return nil, manifest, grants, StateFaulted, msg
 			}
+			state = StateDisabled
 		}
 	}
 	return nil, manifest, grants, state, ""
@@ -2124,14 +2333,13 @@ func (m *Manager) rollbackOfficialUpdate(ctx context.Context, id, target, backup
 	}
 
 	restored := false
+	recoverableFailure := false
 	if backupValid {
-		if _, statErr := os.Lstat(target); statErr == nil {
-			_ = os.RemoveAll(target)
-		}
-		if err := renamePluginDir(backup, target); err == nil {
-			restored = true
+		if err := replacePluginDirWithBackup(target, backup); err != nil {
+			recoverableFailure = true
+			backupErrReason = "无法将已校验的旧版本备份恢复到安装目录，已保留旧版本备份与更新事务以便重启重试：" + redact.Text(err.Error())
 		} else {
-			backupErrReason = "无法将已校验的旧版本备份恢复到安装目录"
+			restored = true
 		}
 	}
 
@@ -2145,6 +2353,14 @@ func (m *Manager) rollbackOfficialUpdate(ctx context.Context, id, target, backup
 		prev.revision = m.nextRevisionLocked()
 		prev.updated = m.now()
 		m.entries[id] = &prev
+	} else if recoverableFailure && m.entries[id] != nil {
+		cur := m.entries[id]
+		pending := rbTx
+		cur.state = StateFaulted
+		cur.enabled = prevEntry.enabled
+		cur.pendingUpdate = &pending
+		cur.errText = backupErrReason
+		cur.updated = m.now()
 	} else if cur := m.entries[id]; cur != nil {
 		cur.state = StateCorrupt
 		cur.enabled = false
@@ -2184,6 +2400,7 @@ func (m *Manager) rollbackOfficialUpdate(ctx context.Context, id, target, backup
 	host := m.host
 	m.mu.Unlock()
 
+	cleanupTransaction := true
 	if restored {
 		if len(manifestRaw) == 0 {
 			manifestRaw, _ = os.ReadFile(filepath.Join(target, "plugin.json"))
@@ -2209,19 +2426,33 @@ func (m *Manager) rollbackOfficialUpdate(ctx context.Context, id, target, backup
 			// Keep the rolling_back transaction marker on disk so the next startup
 			// finishes persisting the old record instead of leaving DB on NewVersion.
 			_ = recordActivity(rbCtx, m.db, id, ActivityError, "回滚后旧版本状态未能完整落盘："+redact.Text(saveErr.Error()), m.now())
-		} else {
-			removeUpdateTx(target)
+			cleanupTransaction = false
 		}
 		if prevEntry.enabled {
 			if _, enableOldErr := m.enable(rbCtx, id, prevEntry.forced); enableOldErr != nil {
 				_ = recordActivity(rbCtx, m.db, id, ActivityError, "旧版本已恢复但重新启用失败："+redact.Text(enableOldErr.Error()), m.now())
 			}
 		}
+	} else if recoverableFailure {
+		now := m.now()
+		stCtx, stCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		if stateErr := setState(stCtx, m.db, id, StateFaulted, prevEntry.enabled, backupErrReason, now); stateErr != nil {
+			_ = recordActivity(stCtx, m.db, id, ActivityError, "回滚未能恢复文件，且故障状态未能落库，已保留更新事务与旧版本备份："+redact.Text(stateErr.Error()), now)
+		} else {
+			_ = recordActivity(stCtx, m.db, id, ActivityError, backupErrReason, now)
+		}
+		stCancel()
+		cleanupTransaction = false
 	} else {
 		if corruptRecord != nil {
-			_ = saveRecord(rbCtx, m.db, *corruptRecord)
+			if saveErr := saveRecord(rbCtx, m.db, *corruptRecord); saveErr != nil {
+				cleanupTransaction = false
+				_ = recordActivity(rbCtx, m.db, id, ActivityError, "无法保存插件损坏状态，已保留更新事务与备份："+redact.Text(saveErr.Error()), m.now())
+			}
 		}
-		removeUpdateTx(target)
+	}
+	if cleanupTransaction {
+		_ = removeUpdateTx(target)
 	}
 	message := fmt.Sprintf("已自动回滚到旧版本 %s：%s", prevEntry.manifest.Version, redact.Text(enableErr.Error()))
 	code := "PLUGIN_UPDATE_ROLLED_BACK"
@@ -2265,21 +2496,7 @@ func computeUpdatedGrants(existing Grants, manifest Manifest, grantAdded bool) (
 }
 
 func renamePluginDir(src, dst string) error {
-	var err error
-	attempts := 1
-	if runtime.GOOS == "windows" {
-		attempts = 4
-	}
-	for i := 0; i < attempts; i++ {
-		err = os.Rename(src, dst)
-		if err == nil {
-			return nil
-		}
-		if i+1 < attempts {
-			time.Sleep(time.Duration(i+1) * 50 * time.Millisecond)
-		}
-	}
-	return err
+	return pluginRenamePath(src, dst)
 }
 
 func readBoundedBytes(r io.Reader, limit int64) ([]byte, error) {

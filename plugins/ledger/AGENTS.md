@@ -1,6 +1,6 @@
 # 实测核对交接
 
-`kimicode-plus.ledger` · `1.0.4` · `apiVersion: 2` · `sandbox` · `minCoreVersion: 0.2.15`
+`kimicode-plus.ledger` · `1.0.6` · `apiVersion: 2` · `sandbox` · `minCoreVersion: 0.2.15`
 
 这是官方按需签名安装的插件。运行时包包含 `plugin.json`、`LICENSE` 和 `frame.js`。源码在 [ledger-src](../ledger-src/)，包内 `frame.js` 由 esbuild 生成。宿主按清单加载单文件 ESM，SHA-256 内容摘要包含运行时文件。`AGENTS.md` 和 `RELEASE_NOTES.md` 排除在归档及内容摘要之外。
 
@@ -21,7 +21,7 @@ node plugins/ledger-src/build/bundle.mjs --check
 
 | 目录 | 职责 |
 | --- | --- |
-| [`model/`](../ledger-src/src/model/) | `shell-parser.js` 分词、语法片段和退出码归属。`command-classify.js` 提取命令类型、Make 目标与执行范围。`verdict.js` 解析回执。`claims.js` 索引和核对声明。`export-format.js` 计算选中统计并生成 Markdown 或 Shell 文本。 |
+| [`model/`](../ledger-src/src/model/) | `shell-parser.js` 分词、语法片段和退出码归属。`command-classify.js` 提取命令类型、Make 目标与执行范围。`verdict.js` 解析回执。`claims.js` 索引和核对声明。`export-format.js` 计算选中统计并生成 Markdown、POSIX Shell 或 Windows 纯文本复核。 |
 | [`services/`](../ledger-src/src/services/) | `history.js` 读取会话视图和历史，归并为命令记录。`snapshots.js` 管理预算裁剪和索引。`export.js` 适配宿主的复制和导出。 |
 | [`state/`](../ledger-src/src/state/) | `store.js` 保存每个挂载实例的状态。`merge.js` 复用解析及声明结果。`selection.js` 保留分页和刷新的勾选。 |
 | [`ui/`](../ledger-src/src/ui/) | `onboarding.js` 管理会话头部和徽章示例。`evidence-view.js` 管理命令、声明与列表。`export-view.js` 管理可编辑预览和快照。`dom.js` 提供 UIKit 类名和图标。 |

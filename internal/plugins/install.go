@@ -2,8 +2,10 @@ package plugins
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"enhancedkimi/internal/pluginpackage"
 	"enhancedkimi/internal/redact"
@@ -70,7 +73,7 @@ func (m *Manager) Preview(ctx context.Context, root string) (PackagePreview, err
 	if err != nil {
 		return PackagePreview{}, err
 	}
-	defer os.RemoveAll(staging.dir)
+	defer func() { _ = removePluginDir(staging.dir) }()
 	if err := staging.validate(); err != nil {
 		return PackagePreview{}, err
 	}
@@ -124,7 +127,7 @@ func (m *Manager) preparePackage(root string) (_ stagedPackage, resultErr error)
 	}
 	defer func() {
 		if resultErr != nil {
-			_ = os.RemoveAll(staging)
+			_ = removePluginDir(staging)
 		}
 	}()
 	pkg := stagedPackage{dir: staging}
@@ -189,7 +192,7 @@ func (m *Manager) Install(ctx context.Context, request InstallRequest) (Plugin, 
 		}
 		return Plugin{}, err
 	}
-	defer os.RemoveAll(pkg.dir)
+	defer func() { _ = removePluginDir(pkg.dir) }()
 	pkg.digest, err = localDirectoryDigest(pkg.pluginDir())
 	if err != nil || pkg.digest != strings.ToLower(request.PackageDigest) {
 		return Plugin{}, packageChanged()
@@ -223,7 +226,36 @@ func (m *Manager) commitLocalInstall(ctx context.Context, pkg stagedPackage, gra
 	return m.commitLocalInstallLocked(ctx, pkg, grants)
 }
 
-func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackage, grants Grants) (entry, string, error) {
+// prepareFreshInstall runs under installMu before replacing a tombstone.
+// Recovery treats a staged blob directory next to a live install as an
+// interrupted uninstall. Never let an older deletion reappear under a new
+// install with the same ID. A retained (non-staged) data directory is untouched.
+func (m *Manager) prepareFreshInstall(ctx context.Context, id, source, target string) error {
+	var tombstone bool
+	err := m.db.QueryRowContext(ctx, "SELECT tombstone FROM plugin_installs WHERE id=?", id).Scan(&tombstone)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法读取插件卸载状态")
+	}
+	if err == nil && !tombstone {
+		return apiError(http.StatusConflict, "PLUGIN_UNINSTALL_PENDING", "插件仍有安装记录，请重启完成恢复后再安装")
+	}
+	if err := removePluginDir(uninstallPendingDir(target)); err != nil {
+		return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理上次卸载的插件文件，请解除文件占用后重试")
+	}
+	if tombstone {
+		if err := m.clearPendingUpdateFiles(id, target); err != nil {
+			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理上次卸载遗留的插件更新记录，请稍后重试")
+		}
+	}
+	if m.dataRoot != nil {
+		if err := m.finishPluginBlobDirRemoval(".removing-" + blobScopeDirName(source, id)); err != nil {
+			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理上次卸载的插件文件存储，请解除文件占用后重试")
+		}
+	}
+	return nil
+}
+
+func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackage, grants Grants) (installed entry, host string, installErr error) {
 	if m.safe() {
 		return entry{}, "", apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止安装插件")
 	}
@@ -232,12 +264,58 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 	if err := os.MkdirAll(m.pluginsDir(), 0o700); err != nil {
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_UNAVAILABLE", "无法创建插件目录")
 	}
-	if m.enabled(manifest.ID) {
-		if err := m.disable(ctx, manifest.ID); err != nil {
+	m.mu.Lock()
+	live := m.entries[manifest.ID]
+	pendingUpdate := live != nil && live.pendingUpdate != nil
+	m.mu.Unlock()
+	if live == nil {
+		if err := m.prepareFreshInstall(ctx, manifest.ID, SourceLocal, target); err != nil {
 			return entry{}, "", err
 		}
 	}
-	m.clearPendingUpdateFiles(manifest.ID, target)
+	if pendingUpdate {
+		return entry{}, "", apiError(http.StatusConflict, "PLUGIN_UPDATE_PENDING_ACTIVATION", "插件仍有未完成的更新事务，请先完成确认或重启恢复后再安装")
+	}
+	if _, err := os.Lstat(updateTxPath(target)); err == nil {
+		return entry{}, "", apiError(http.StatusConflict, "PLUGIN_UPDATE_PENDING_ACTIVATION", "插件仍有待处理的更新事务，请重启完成恢复后再安装")
+	} else if !os.IsNotExist(err) {
+		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法检查插件更新事务")
+	}
+	if _, err := os.Lstat(target + ".previous"); err == nil {
+		return entry{}, "", apiError(http.StatusConflict, "PLUGIN_INSTALL_RECOVERY_PENDING", "检测到上次安装保留的旧版本备份，请重启完成恢复后再安装")
+	} else if !os.IsNotExist(err) {
+		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法检查插件备份目录")
+	}
+	if live != nil && m.enabled(manifest.ID) {
+		m.mu.Lock()
+		previous := *live
+		m.mu.Unlock()
+		if err := m.disable(ctx, manifest.ID); err != nil {
+			return entry{}, "", err
+		}
+		// A transient Windows lock can prevent the very first rename after
+		// disabling. Only resume the original, verified local package after
+		// the commit lock below is released. installMu still serializes intent.
+		defer func() {
+			if installErr == nil || previous.source != SourceLocal || previous.installDigest == "" || m.safe() {
+				return
+			}
+			m.mu.Lock()
+			unchanged := m.entries[manifest.ID] == live && !m.closed && live.state == StateDisabled
+			m.mu.Unlock()
+			if !unchanged {
+				return
+			}
+			if digest, err := localDirectoryDigest(previous.dir); err != nil || digest != previous.installDigest {
+				return
+			}
+			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if _, err := m.enable(restoreCtx, manifest.ID, previous.forced); err != nil {
+				installErr = errors.Join(installErr, fmt.Errorf("重新启用原插件失败：%w", err))
+			}
+		}()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -254,29 +332,35 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 	backup := ""
 	if _, err := os.Lstat(target); err == nil {
 		backup = target + ".previous"
-		if err := os.RemoveAll(backup); err != nil {
+		if err := removePluginDir(backup); err != nil {
 			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法清理上次安装的备份")
 		}
-		if err := os.Rename(target, backup); err != nil {
+		if err := renamePluginDir(target, backup); err != nil {
 			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法替换现有插件文件")
 		}
 	} else if !os.IsNotExist(err) {
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法检查现有插件文件")
 	}
-	if err := os.Rename(pkg.pluginDir(), target); err != nil {
+	if err := renamePluginDir(pkg.pluginDir(), target); err != nil {
 		if backup != "" {
-			_ = os.Rename(backup, target)
+			if restoreErr := restoreLocalInstall(target, backup); restoreErr != nil {
+				return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法写入插件文件，且未能恢复旧版本："+redact.Text(restoreErr.Error()))
+			}
 		}
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法写入插件文件")
 	}
 	digest, err := localDirectoryDigest(target)
 	if err != nil {
-		restoreLocalInstall(target, backup)
+		if restoreErr := restoreLocalInstall(target, backup); restoreErr != nil {
+			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法校验安装后的插件文件，且未能恢复旧版本："+redact.Text(restoreErr.Error()))
+		}
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法校验安装后的插件文件")
 	}
 
 	if digest != pkg.digest {
-		restoreLocalInstall(target, backup)
+		if restoreErr := restoreLocalInstall(target, backup); restoreErr != nil {
+			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "插件包在预览后发生了变化，且未能恢复旧版本："+redact.Text(restoreErr.Error()))
+		}
 		return entry{}, "", packageChanged()
 	}
 
@@ -291,12 +375,13 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 		state: StateDisabled, installedAt: now, updatedAt: now,
 	}
 	if err := saveRecord(ctx, m.db, stored); err != nil {
-		restoreLocalInstall(target, backup)
+		if restoreErr := restoreLocalInstall(target, backup); restoreErr != nil {
+			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法保存插件安装状态，且未能恢复旧版本："+redact.Text(restoreErr.Error()))
+		}
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件安装状态")
 	}
-	_ = os.RemoveAll(uninstallPendingDir(target))
 	if backup != "" {
-		if err := os.RemoveAll(backup); err != nil {
+		if err := removePluginDir(backup); err != nil {
 			_ = recordActivity(ctx, m.db, manifest.ID, ActivityError, "旧插件备份未能清理："+redact.Text(err.Error()), now)
 		}
 	}
@@ -309,11 +394,16 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 	return item, m.host, nil
 }
 
-func restoreLocalInstall(target, backup string) {
-	_ = os.RemoveAll(target)
-	if backup != "" {
-		_ = os.Rename(backup, target)
+func restoreLocalInstall(target, backup string) error {
+	if err := removePluginDir(target); err != nil {
+		return fmt.Errorf("remove replacement plugin files: %w", err)
 	}
+	if backup != "" {
+		if err := renamePluginDir(backup, target); err != nil {
+			return fmt.Errorf("restore previous plugin files: %w", err)
+		}
+	}
+	return nil
 }
 
 func sortStrings(list []string) {
@@ -468,7 +558,7 @@ func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[str
 	for id, files := range bundled {
 		target := filepath.Join(m.pluginsDir(), id)
 		if tombstones[id] {
-			_ = os.RemoveAll(uninstallPendingDir(target))
+			_ = removePluginDir(uninstallPendingDir(target))
 			continue
 		}
 		m.mu.Lock()
@@ -535,11 +625,11 @@ func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[str
 			continue
 		}
 		if err = writeBundle(target, files); err != nil {
-			_ = os.RemoveAll(target)
+			_ = removePluginDir(target)
 			return fmt.Errorf("release bundled plugin %s: %w", id, err)
 		}
 		if err = m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), true); err != nil {
-			_ = os.RemoveAll(target)
+			_ = removePluginDir(target)
 			return err
 		}
 	}
@@ -564,6 +654,9 @@ func readInstalledVersion(dir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
 	if err != nil {
 		return "", err
+	}
+	if bytes.HasPrefix(data, utf8BOM) {
+		data = data[len(utf8BOM):]
 	}
 	var header struct {
 		Version string `json:"version"`
@@ -600,14 +693,18 @@ func newerVersion(candidate, current string) bool {
 func (m *Manager) upgradeBundled(ctx context.Context, id, target string, manifest Manifest, files map[string][]byte) error {
 	staging := target + ".upgrade"
 	previous := target + ".previous"
-	_ = os.RemoveAll(staging)
-	_ = os.RemoveAll(previous)
+	if err := removePluginDir(staging); err != nil {
+		return err
+	}
+	if err := removePluginDir(previous); err != nil {
+		return err
+	}
 	if err := writeBundle(staging, files); err != nil {
-		_ = os.RemoveAll(staging)
+		_ = removePluginDir(staging)
 		return err
 	}
 	if err := manifest.ValidateFiles(staging); err != nil {
-		_ = os.RemoveAll(staging)
+		_ = removePluginDir(staging)
 		return err
 	}
 	m.mu.Lock()
@@ -620,35 +717,39 @@ func (m *Manager) upgradeBundled(ctx context.Context, id, target string, manifes
 	m.mu.Unlock()
 	if wasLive {
 		if err := m.disableInternal(ctx, id, false); err != nil {
-			_ = os.RemoveAll(staging)
+			_ = removePluginDir(staging)
 			return err
 		}
 	}
 	resumeOld := func(cause error) error {
-		_ = os.RemoveAll(staging)
+		_ = removePluginDir(staging)
 		if wasLive {
 			_, err := m.enable(context.WithoutCancel(ctx), id, true)
 			return errors.Join(cause, err)
 		}
 		return cause
 	}
-	if err := os.Rename(target, previous); err != nil {
+	if err := renamePluginDir(target, previous); err != nil {
 		return resumeOld(err)
 	}
-	if err := os.Rename(staging, target); err != nil {
-		if restoreErr := os.Rename(previous, target); restoreErr != nil {
+	if err := renamePluginDir(staging, target); err != nil {
+		if restoreErr := replacePluginDirWithBackup(target, previous); restoreErr != nil {
 			return errors.Join(err, restoreErr)
 		}
 		return resumeOld(err)
 	}
 	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), false); err != nil {
-		restoreLocalInstall(target, previous)
+		if restoreErr := restoreLocalInstall(target, previous); restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
 		if wanted {
 			_, _ = m.enable(ctx, id, true)
 		}
 		return err
 	}
-	_ = os.RemoveAll(previous)
+	if err := removePluginDir(previous); err != nil {
+		_ = recordActivity(ctx, m.db, id, ActivityError, "预装插件已升级，但旧版本备份未能清理："+redact.Text(err.Error()), m.now())
+	}
 	_ = recordActivity(ctx, m.db, id, ActivityUpgrade, "预装插件已升级到 "+manifest.Version, m.now())
 	if wanted {
 		// The upgrade replaced the files, not the user's decision. Grants were
@@ -680,29 +781,36 @@ func (m *Manager) RestoreBundled(ctx context.Context, id string, files map[strin
 	m.installMu.Lock()
 	defer m.installMu.Unlock()
 	manifest, err := bundledManifest(id, files)
-	if err != nil {
+	if err != nil || manifest.ID != id {
 		return Plugin{}, apiError(http.StatusNotFound, "PLUGIN_NOT_BUNDLED", "没有这个预装插件")
 	}
 	if _, live := m.Get(manifest.ID); live {
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_ALREADY_INSTALLED", "插件已经安装")
 	}
 	target := filepath.Join(m.pluginsDir(), id)
-	if err := os.RemoveAll(target); err != nil {
+	if err := m.prepareFreshInstall(ctx, id, SourceBundled, target); err != nil {
+		return Plugin{}, err
+	}
+	for _, path := range []string{updateTxPath(target), target + ".previous"} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return Plugin{}, apiError(http.StatusConflict, "PLUGIN_INSTALL_RECOVERY_PENDING", "插件存在待恢复的更新记录，请重启后再恢复预装插件")
+		}
+	}
+	if err := removePluginDir(target); err != nil {
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_RESTORE_FAILED", "无法清理旧文件")
 	}
 	if err := writeBundle(target, files); err != nil {
-		_ = os.RemoveAll(target)
+		_ = removePluginDir(target)
 		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_RESTORE_FAILED", "无法写入预装插件文件")
 	}
 	if err := manifest.ValidateFiles(target); err != nil {
-		_ = os.RemoveAll(target)
+		_ = removePluginDir(target)
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_FILES_INVALID", redact.Text(err.Error()))
 	}
 	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), false); err != nil {
-		_ = os.RemoveAll(target)
+		_ = removePluginDir(target)
 		return Plugin{}, err
 	}
-	_ = os.RemoveAll(uninstallPendingDir(target))
 	_ = recordActivity(ctx, m.db, id, ActivityRestore, "已恢复预装插件", m.now())
 	return m.Get2(id), nil
 }

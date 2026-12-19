@@ -4,7 +4,7 @@
 
 | 层 | 包 | 职责 |
 | --- | --- | --- |
-| L0 基础设施 | `extbridge`、`httpx`、`platform`、`pluginpackage`、`redact`、`security`、`storage`、`webassets` | 品牌参数化浏览器扩展 MITM 桥接核心（与 KimiWork+ 字节级共享）、HTTP 编解码、平台文件与进程锁、插件文件过滤、脱敏、回环与权限防护、SQLite、静态资源嵌入、共享签名/SemVer/摘要/Host UI 归档校验 |
+| L0 基础设施 | `extbridge`、`httpx`、`platform`、`pluginpackage`、`redact`、`security`、`storage`、`webassets` | 品牌参数化浏览器扩展 MITM 桥接核心（与 KimiWork+ 字节级共享）、HTTP 编解码、平台文件与进程锁、后台命令及 Git 进程树管理、插件文件过滤、脱敏、回环与权限防护、SQLite、静态资源嵌入、共享签名/SemVer/摘要/Host UI 归档校验 |
 | L1 领域服务 | `cache`、`config`、`credentials`、`provider`、`quota`、`registry`、`scheduler`、`usage` | 缓存和会话记录、核心自身配置、凭据保险库、供应商访问、额度、模型注册、调度、用量账本 |
 | L2 宿主接入与执行桥 | `desktop`（含子包 `desktop/eventbus`、`desktop/tomlcfg`、`desktop/extproto`、`desktop/hostui`）、`chat`、`updater` | 官方进程附着、KAP/事件总线、安全 TOML 原子改写、扩展多协议转发与 Host UI 签名热更；独立聊天兼容 API 与现役规划服务；核心更新校验、事务、回滚与监督 |
 | L3 插件微内核 | `plugins` | 清单、能力授权、身份和生命周期、动作、安全原语、签名更新 |
@@ -18,7 +18,8 @@
 | 包 | 直接的仓库内依赖 |
 | --- | --- |
 | `extbridge`、`httpx`、`platform`、`pluginpackage`、`quota`、`redact`、`storage`、`webassets` | 无 |
-| `desktop/eventbus`、`desktop/tomlcfg` | 无 |
+| `desktop/eventbus` | 无 |
+| `desktop/tomlcfg` | `platform` |
 | `desktop/extproto` | `extbridge` |
 | `desktop/hostui` | `webassets`、`plugins (根)` |
 | `security` | `httpx` |
@@ -26,16 +27,16 @@
 | `credentials` | `httpx`、`storage`；Windows 额外依赖 `platform` |
 | `provider` | `credentials`、`httpx`、`security`、`storage` |
 | `registry`、`usage` | `httpx`、`storage` |
-| `scheduler` | `security`、`storage` |
+| `scheduler` | `platform`、`security`、`storage` |
 | `updater` | `platform`、`security`、`plugins (根)` |
 | `desktop` | `cache`、`config`、`credentials`、`desktop/eventbus`、`desktop/extproto`、`desktop/hostui`、`desktop/tomlcfg`、`extbridge`、`httpx`、`platform`、`provider`、`quota`、`redact`、`registry`、`scheduler`、`security`、`storage`、`updater`、`webassets`、`plugins (根)` |
-| `chat` | `config`、`credentials`、`desktop/eventbus`、`httpx`、`provider`、`security`、`storage`、`usage` |
-| `plugins` | `credentials`、`httpx`、`pluginpackage`、`redact`、`security`、`storage`、`webassets` |
+| `chat` | `platform`、`config`、`credentials`、`desktop/eventbus`、`httpx`、`provider`、`security`、`storage`、`usage` |
+| `plugins` | `platform`、`credentials`、`httpx`、`pluginpackage`、`redact`、`security`、`storage`、`webassets` |
 | `gateway` | `config`、`provider`、`security`、`usage` |
 | `browserstore` | `config`、`credentials`、`httpx`、`security`、`storage` |
-| `workspace` | `config`、`httpx`、`storage` |
+| `workspace` | `platform`、`config`、`httpx`、`storage` |
 | `kctmigration`、`monitormigration` | `httpx`、`plugins` |
-| `server` | `browserstore`、`chat`、`config`、`credentials`、`desktop`、`gateway`、`httpx`、`kctmigration`、`monitormigration`、`plugins`、`provider`、`registry`、`scheduler`、`security`、`updater`、`usage`、`webassets`、`workspace`、`plugins (根)` |
+| `server` | `platform`、`browserstore`、`chat`、`config`、`credentials`、`desktop`、`gateway`、`httpx`、`kctmigration`、`monitormigration`、`plugins`、`provider`、`registry`、`scheduler`、`security`、`updater`、`usage`、`webassets`、`workspace`、`plugins (根)` |
 | `plugins (根)` | `pluginpackage` |
 | `updater/cmd/sign-manifest` | `plugins`、`updater`、`plugins (根)` |
 

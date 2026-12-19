@@ -9,7 +9,7 @@
 | `official.go`、`update_sign.go`、`update.go`、`catalog.go` | Ed25519 签名清单、当前及历史摘要白名单、已验证官方来源、归档大小及 SHA-256、安装文件 `ContentDigest`、双源下载与版本兼容。更新后的官方身份须能重启再验，官方、内嵌及本地来源的存储/凭据按现有作用域隔离 |
 | `blob.go` | 按来源、插件 ID 与授予能力管理二进制数据，保留 `os.Root` 路径约束、格式与容量验证、索引原子落盘及暂存清理 |
 | `netproxy.go`、`netguard.go`、`credentials.go` | 按 action、host grant、已验证来源和具名凭据约束出站请求。维持 DNS 校验与 IP 绑定、重定向和地址限制、响应体上限；在核心侧绑定所需凭据 |
-| `workspace_read.go`、`workspace_read_unix.go`、`workspace_read_windows.go` | 受限只读 Git 工作区操作，继续使用受控路径、净化环境、命令超时和输出限制以及平台进程树清理 |
+| `workspace_read.go`、`../platform/git_*.go` | 受限只读 Git 工作区操作，继续使用受控路径、净化环境、命令超时和输出限制以及平台进程树清理 |
 | `notifier_delivery.go` | Vault 中按安装作用域存通道密钥，传输复用地址与 grant 约束；保留去重、并发合并、失败重试和脱敏接口 |
 | `legal.go`、`devwatch.go` | 许可与第三方来源元数据，开发目录监听和本地调试安装。开发安装保留本地信任等级 |
 

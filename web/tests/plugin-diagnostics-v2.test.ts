@@ -307,3 +307,77 @@ test("session selector keeps select.value and option.selected synced across patc
     dispose();
   }
 });
+
+test("cd and pushd parse quoted Windows paths with spaces without misreading quoted prose", () => {
+  const target = (command: string) => frame.eventTargetSignature({
+    kind: "tool_error",
+    toolName: "Bash",
+    input: { command },
+    cwd: "",
+  });
+  const windows = String.raw`C:\Users\张三\我的 项目`;
+  const cd = target(`cd "${windows}" && npm test`);
+  assert.equal(cd, String.raw`shell:@cwd:C:\Users\张三\我的 项目 && npm test`);
+  assert.equal(target(`pushd "${windows}" && npm test`), cd);
+  assert.equal(target(`CD /D "${windows}" && npm test`), cd);
+  assert.equal(target(`cd '${windows}' && npm test`), cd);
+  assert.equal(target(String.raw`cd C:\Users\张三\我的\ 项目 && npm test`), cd);
+  assert.notEqual(target(String.raw`cd "C:\Users\张三\另一个 项目" && npm test`), cd);
+  assert.equal(
+    target(String.raw`cd "C:\A;B && C" && git status`),
+    String.raw`shell:@cwd:C:\A;B && C && git status`,
+  );
+  const prose = target(`echo "cd ${windows}"`);
+  assert.doesNotMatch(prose, /@cwd:/);
+  assert.notEqual(prose, cd);
+});
+
+test("failure clustering merges equivalent cd/pushd Windows targets and keeps distinct commands apart", () => {
+  const bashFailure = (id: string, command: string, fields = {}) => ({
+    id,
+    name: "Bash",
+    status: "failed",
+    input: { command },
+    error: "module missing",
+    ...fields,
+  });
+  const history = page([
+    bashFailure("c1", String.raw`cd "C:\Users\张三\我的 项目" && npm test`, { attempt: 1 }),
+    bashFailure("c2", String.raw`pushd "C:\Users\张三\我的 项目" && npm test`, { attempt: 2 }),
+    bashFailure("other", String.raw`cd "C:\Users\张三\另一个 项目" && npm test`, { attempt: 1 }),
+    bashFailure("echo", String.raw`echo "cd C:\Users\张三\我的 项目"`, { attempt: 1 }),
+  ]);
+  const clusters = frame.clusterFailures(frame.extractFailureTimeline({}, [history], [], redactor));
+  assert.equal(clusters.length, 3);
+  const rootIds = clusters.map((cluster: { rootCause: { id: string } }) => cluster.rootCause.id).sort();
+  assert.deepEqual(rootIds, ["c1", "echo", "other"]);
+  const merged = clusters.find((cluster: { rootCause: { id: string } }) => cluster.rootCause.id === "c1");
+  assert.deepEqual(
+    merged.retries.map((retry: { event: { id: string } }) => retry.event.id),
+    ["c2"],
+  );
+});
+
+test("Windows apostrophe paths and PowerShell escapes keep exact cwd signatures without changing POSIX parsing", () => {
+  const target = (command: string, cwd = "") => frame.eventTargetSignature({
+    kind: "tool_error",
+    toolName: "Bash",
+    input: { command },
+    cwd,
+  });
+  const apostrophe = target(String.raw`cd C:\Users\O'Brien\repo && npm test`);
+  assert.equal(apostrophe, String.raw`shell:@cwd:C:\Users\O'Brien\repo && npm test`);
+  assert.notEqual(apostrophe, target(String.raw`cd C:\Users\OBrien\repo && npm test`));
+  assert.equal(target(String.raw`pushd C:\Users\O'Brien\repo && npm test`), apostrophe);
+  assert.equal(target(String.raw`cd 'C:\Users\O''Brien\repo' && npm test`), apostrophe);
+  const escaped = target("cd C:\\Program` Files\\repo && npm test");
+  assert.equal(escaped, String.raw`shell:@cwd:C:\Program Files\repo && npm test`);
+  assert.equal(target(String.raw`cd "C:\Program Files\repo" && npm test`), escaped);
+  assert.equal(target(String.raw`cd 'C:\Users\张三\我的 项目' && npm test`), String.raw`shell:@cwd:C:\Users\张三\我的 项目 && npm test`);
+  assert.equal(
+    target('cd "relative path" && npm test', "C:\\Users\\O'Brien"),
+    String.raw`shell:@cwd:relative path && npm test@cwd:C:\Users\O'Brien`,
+  );
+  assert.equal(target(String.raw`cd '/tmp/my project' && npm test`), "shell:@cwd:/tmp/my project && npm test");
+  assert.equal(target(String.raw`cd /tmp/my\ project && npm test`), "shell:@cwd:/tmp/my project && npm test");
+});

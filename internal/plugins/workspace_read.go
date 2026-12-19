@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"enhancedkimi/internal/platform"
 )
 
 const (
@@ -31,11 +33,6 @@ const (
 	// build while still copying legitimate rules.
 	workspaceMaxExcludeBytes = 64 << 10
 )
-
-// workspaceNullPath is the per-invocation global-config and attributes sink.
-// A path git treats as "no such file" keeps the sanitized env from adding any
-// global attributes file beyond what GIT_ATTR_NOSYSTEM already blocks.
-const workspaceNullPath = "/dev/null"
 
 type WorkspaceWorktree struct {
 	Path           string   `json:"path"`
@@ -115,8 +112,6 @@ func sanitizedGitEnv() []string {
 		"TMPDIR":     true,
 		"TEMP":       true,
 		"TMP":        true,
-		"LANG":       true,
-		"LC_ALL":     true,
 		"LC_CTYPE":   true,
 	}
 	env := make([]string, 0, len(allow)+6)
@@ -129,14 +124,12 @@ func sanitizedGitEnv() []string {
 			env = append(env, entry)
 		}
 	}
-	nullConfig := workspaceNullPath
-	if runtime.GOOS == "windows" {
-		nullConfig = workspaceWindowsNullPath
-	}
 	env = append(env,
+		// isNotAGitRepoError matches the untranslated diagnostic.
+		"LC_ALL=C", "LANG=C",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+nullConfig,
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_ALLOW_PROTOCOL=",
 		// attributes come from repo .gitattributes and can name external filter
@@ -156,7 +149,7 @@ func sanitizedGitEnv() []string {
 // different way: the shadow-dir status run below never reads the real config
 // at all.
 func gitBaseSafetyArgs(nullPath string) []string {
-	return []string{
+	args := []string{
 		"-c", "core.fsmonitor=false",
 		"-c", "core.untrackedCache=false",
 		"-c", "core.hooksPath=",
@@ -171,34 +164,11 @@ func gitBaseSafetyArgs(nullPath string) []string {
 		"-c", "credential.helper=",
 		"-c", "core.attributesFile=" + nullPath,
 	}
-}
-
-func workspaceNullDevice() string {
 	if runtime.GOOS == "windows" {
-		return workspaceWindowsNullPath
+		// The sanitized environment omits the Git for Windows system setting.
+		args = append(args, "-c", "core.longpaths=true")
 	}
-	return workspaceNullPath
-}
-
-// startProcessGroup marks the command to run in its own process group so a
-// timeout can kill git and every helper it spawned. Platform files supply the
-// actual kill.
-func startProcessGroup(cmd *exec.Cmd) {
-	setGitProcessGroup(cmd)
-}
-
-// killProcessGroup terminates the whole group. The windows file attaches the
-// child to a kill-on-close Job Object so grandchildren die with it; the unix
-// file signals the negative process group.
-func killProcessGroup(cmd *exec.Cmd) {
-	killGitProcessTree(cmd)
-}
-
-// attachGitProcessTree binds a started process to its platform process tree
-// reclamation mechanism. The returned cleanup releases the platform handle; on
-// unix it is a no-op. It must be called right after cmd.Start().
-func attachGitProcessTree(cmd *exec.Cmd) func() {
-	return attachGitProcessTreePlatform(cmd)
+	return args
 }
 
 type gitCommandError struct {
@@ -239,17 +209,12 @@ func runGitCommandBounded(callCtx context.Context, cancel context.CancelFunc, cm
 	if err != nil {
 		return "", false, err
 	}
-	if err := cmd.Start(); err != nil {
+	closeTree, err := platform.StartGit(cmd)
+	if err != nil {
+		_ = stdoutPipe.Close()
 		return "", false, err
 	}
-	jobCleanup := attachGitProcessTree(cmd)
-	finished := false
-	defer func() {
-		if !finished {
-			killProcessGroup(cmd)
-		}
-		jobCleanup()
-	}()
+	defer closeTree()
 	if maxStdout <= 0 {
 		maxStdout = workspaceMaxGitStdoutBytes
 	}
@@ -293,17 +258,11 @@ func runGitCommandBounded(callCtx context.Context, cancel context.CancelFunc, cm
 	select {
 	case res = <-readCh:
 	case <-callCtx.Done():
-		killProcessGroup(cmd)
-		jobCleanup()
+		_ = cmd.Cancel()
 		_ = stdoutPipe.Close()
-		select {
-		case res = <-readCh:
-		case <-time.After(cmd.WaitDelay + 200*time.Millisecond):
-			return "", false, callCtx.Err()
-		}
+		res = <-readCh
 	}
 	waitErr := cmd.Wait()
-	finished = true
 	if res.truncated {
 		return res.out, true, nil
 	}
@@ -319,21 +278,16 @@ func runGitCommandBounded(callCtx context.Context, cancel context.CancelFunc, cm
 func runGitReadOnlyBounded(ctx context.Context, dir string, maxStdout int, args ...string) (string, bool, error) {
 	callCtx, cancel := context.WithTimeout(ctx, workspaceGitTimeout)
 	defer cancel()
-	fullArgs := gitBaseSafetyArgs(workspaceNullDevice())
+	fullArgs := gitBaseSafetyArgs(os.DevNull)
 	fullArgs = append(fullArgs,
 		"--no-optional-locks",
 		"--literal-pathspecs",
 		"-C", dir,
 	)
 	fullArgs = append(fullArgs, args...)
-	cmd := exec.CommandContext(callCtx, "git", fullArgs...)
+	cmd := platform.BackgroundCommand(callCtx, platform.GitExecutable(), fullArgs...)
 	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Env = sanitizedGitEnv()
-	startProcessGroup(cmd)
-	cmd.Cancel = func() error {
-		killProcessGroup(cmd)
-		return nil
-	}
 	return runGitCommandBounded(callCtx, cancel, cmd, maxStdout)
 }
 
@@ -569,7 +523,7 @@ type shadowConfigKey struct {
 	allowed func(value string) bool
 }
 
-// shadowConfigKeys is the entire whitelist. Only these seven keys are ever
+// shadowConfigKeys is the entire whitelist. Only these repository keys are ever
 // read from the real config, each through a dedicated read-only `git config
 // --get` call with the sanitized env, and each value is re-checked against a
 // strict enumeration before it is written into the shadow config.
@@ -628,13 +582,14 @@ func shadowGitStatus(ctx context.Context, wtPath string) (string, bool, error) {
 
 	callCtx, cancel := context.WithTimeout(ctx, workspaceGitTimeout)
 	defer cancel()
-	args := gitBaseSafetyArgs(workspaceNullDevice())
+	args := gitBaseSafetyArgs(os.DevNull)
+	args = append(args, platform.GitLineEndingArgs(callCtx, platform.GitExecutable(), meta.wtPath)...)
 	args = append(args,
 		"--no-optional-locks",
 		"--literal-pathspecs",
 		"status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=all",
 	)
-	cmd := exec.CommandContext(callCtx, "git", args...)
+	cmd := platform.BackgroundCommand(callCtx, platform.GitExecutable(), args...)
 	cmd.Dir = meta.wtPath
 	cmd.WaitDelay = 500 * time.Millisecond
 	env := sanitizedGitEnv()
@@ -645,11 +600,6 @@ func shadowGitStatus(ctx context.Context, wtPath string) (string, bool, error) {
 		"GIT_OBJECT_DIRECTORY="+filepath.Join(meta.commonDir, "objects"),
 	)
 	cmd.Env = env
-	startProcessGroup(cmd)
-	cmd.Cancel = func() error {
-		killProcessGroup(cmd)
-		return nil
-	}
 	return runGitCommandBounded(callCtx, cancel, cmd, workspaceMaxGitStdoutBytes)
 }
 

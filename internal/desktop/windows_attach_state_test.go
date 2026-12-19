@@ -1235,7 +1235,7 @@ func TestAttachWindowsCompatCDPAndFallbackPersistFailure(t *testing.T) {
 				return WindowsBinaryInfo{ElectronPresent: true, InspectorFuseOn: true}, nil
 			},
 			SpawnDetached:   func(string, []string) (int, error) { t.Fatal("unexpected SpawnDetached"); return 0, nil },
-			CheckCoreHealth: func(context.Context, string) bool { return true },
+			CheckCoreHealth: func(context.Context, CoreRuntimeRecord) bool { return true },
 			SelfPID:         os.Getpid,
 			AttachCDP: func(_ context.Context, cdpOpts WindowsCDPAttachOptions) (*AttachResult, error) {
 				if mkErr := os.MkdirAll(filepath.Join(dir, "attach-state.json", "blocker"), 0o700); mkErr != nil {
@@ -1585,7 +1585,7 @@ func TestAttachWindowsCompatCDPReadOnlyDirInvalidatesBeforeCDP(t *testing.T) {
 				return WindowsBinaryInfo{ElectronPresent: true, InspectorFuseOn: true}, nil
 			},
 			SpawnDetached:   func(string, []string) (int, error) { t.Fatal("unexpected SpawnDetached"); return 0, nil },
-			CheckCoreHealth: func(context.Context, string) bool { return true },
+			CheckCoreHealth: func(context.Context, CoreRuntimeRecord) bool { return true },
 			SelfPID:         os.Getpid,
 			AttachCDP: func(context.Context, WindowsCDPAttachOptions) (*AttachResult, error) {
 				attachCalls++

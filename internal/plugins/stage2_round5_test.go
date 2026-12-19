@@ -691,7 +691,8 @@ func TestDevWatchReloadPrunesRemovedCapabilities(t *testing.T) {
 	// Rewrite the source so the new manifest drops ui:sidebar entirely.
 	v2Manifest := strings.Replace(devWatchManifest("1.0.1"), `"capabilities": ["ui:sidebar"]`, `"capabilities": []`, 1)
 	writePluginDir(t, source, v2Manifest, nil)
-	deadline := time.Now().Add(5 * time.Second)
+	// The commit may retry a Windows sharing violation for up to five seconds.
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		p, ok := m.Get("test.devwatch")
 		if ok && p.Version == "1.0.1" && p.State == StateEnabled {
@@ -704,7 +705,7 @@ func TestDevWatchReloadPrunesRemovedCapabilities(t *testing.T) {
 			if ok && p.Version == "1.0.1" && p.State != StateEnabled {
 				t.Fatalf("hot reload dropped the enabled state: %+v", p)
 			}
-			t.Fatalf("reload never happened; got %+v", p)
+			t.Fatalf("reload never happened; got %+v watches=%+v", p, m.DevWatches())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

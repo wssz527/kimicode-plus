@@ -1,6 +1,6 @@
 import { adapterFor, GENERIC_PAGE_ADAPTER_SOURCE, chooseExtraction, selectPlanningIds, composerFor, COMPOSER_SOURCE, normalizeUrl, removeSite, isPlanningMessage, addSite } from '../services/site-adapters.js';
 import { errorText } from '../services/planner-api.js';
-import { buildHandoffText, sessionDiff, sessionSummary, fillPlan, verifyDraftFill } from '../model/handoff.js';
+import { buildHandoffText, sessionDirectoryLabel, sessionDiff, sessionSummary, fillPlan, verifyDraftFill } from '../model/handoff.js';
 import { localRunLocked } from '../state/thread.js';
 
 export function createWebPane(app) {
@@ -170,7 +170,7 @@ export function createWebPane(app) {
       const item = button("", "ekd-item");
       item.dataset.sessionId = String(session.id);
       const grow = node("span", "ekd-grow", String(session.title || session.id));
-      item.append(grow, node("small", "", String(session.cwd || "").split("/").pop() || ""));
+      item.append(grow, node("small", "", sessionDirectoryLabel(session.cwd)));
       item.addEventListener("click", () => void prepareFill(session, state.fillMode));
       el.sessionPickerList.append(item);
     }

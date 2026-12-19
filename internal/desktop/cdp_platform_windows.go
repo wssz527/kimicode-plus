@@ -37,6 +37,7 @@ const (
 
 func init() {
 	coreProcessAlive = windowsCoreProcessAlive
+	runtimePortListeners = windowsListListeners
 	windowsFinalPathNative = windowsCanonicalPath
 	windowsAttachHealthyInstanceAliveDefault = windowsHealthyInstanceAlive
 	windowsFastDiscovery = windowsNativeDiscovery
@@ -142,9 +143,9 @@ func windowsPowerShellPath() string {
 
 func runWindowsPowerShell(ctx context.Context, script string, extraEnv ...string) ([]byte, error) {
 	encoded := EncodeWindowsPowerShellCommand(script)
-	cmd := exec.CommandContext(ctx, windowsPowerShellPath(),
+	cmd := platform.BackgroundCommand(ctx, windowsPowerShellPath(),
 		"-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr.HideWindow = true
 	env := os.Environ()
 	env = append(env, extraEnv...)
 	cmd.Env = env
@@ -385,19 +386,20 @@ $sc.Save()
 	return err
 }
 
-func (windowsShortcutPSBackend) ShortcutStillManaged(lnkPath string) (bool, error) {
+func (windowsShortcutPSBackend) ShortcutStillManaged(lnkPath, scriptPath string) (bool, error) {
 	const script = `
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $sc = $shell.CreateShortcut($env:EKD_SC_PATH)
 if ([IO.Path]::GetFileName($sc.TargetPath) -ine 'wscript.exe') { Write-Output 'false'; return }
-# 换 data-dir 重装后 scriptPath 不同：识别任一 launcher vbs，避免把他人
-# 接管的快捷方式当原始备份。
-$managed = $sc.Arguments -match 'enhanced-kimi-launcher\.vbs'
+# 只认指向本数据目录启动脚本的入口；其他目录的 launcher 不属于本目录接管。
+if ([string]::IsNullOrWhiteSpace($env:EKD_SC_SCRIPT)) { Write-Output 'false'; return }
+$expected = [IO.Path]::GetFullPath($env:EKD_SC_SCRIPT)
+$managed = ([string]$sc.Arguments).Trim().EndsWith('"' + $expected + '"', [System.StringComparison]::OrdinalIgnoreCase)
 Write-Output ($(if ($managed) { 'true' } else { 'false' }))
 `
 	raw, err := runWindowsPowerShell(context.Background(), script,
-		"EKD_SC_PATH="+lnkPath)
+		"EKD_SC_PATH="+lnkPath, "EKD_SC_SCRIPT="+scriptPath)
 	if err != nil {
 		return false, err
 	}
@@ -808,11 +810,13 @@ func RunWindowsLauncherPlatform(ctx context.Context, opts WindowsLaunchOptions) 
 		SpawnInspectable: func(executable string, args []string) (*os.Process, error) {
 			return windowsSpawnInspectable(executable, args, opts.KimiHome)
 		},
-		PickPort:        PickFreeLoopbackPort,
-		AttachCDP:       AttachWindowsCDP,
-		AttachRunning:   attachRunningWindowsMain,
-		CheckCoreHealth: defaultCheckCoreHealth,
-		SelfPID:         os.Getpid,
+		PickPort:      PickFreeLoopbackPort,
+		AttachCDP:     AttachWindowsCDP,
+		AttachRunning: attachRunningWindowsMain,
+		CheckCoreHealth: func(ctx context.Context, runtime CoreRuntimeRecord) bool {
+			return defaultCheckCoreHealth(ctx, runtime, windowsListListeners)
+		},
+		SelfPID: os.Getpid,
 	})
 	if shouldRefreshWindowsLauncher(opts, result, err) {
 		if refreshErr := refreshWindowsLauncherScript(opts); refreshErr != nil {

@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -181,42 +180,20 @@ func resolveAttachRuntime(ctx context.Context, dataDir, fallbackURL, fallbackTok
 	if err != nil {
 		return fallbackURL, fallbackToken, ""
 	}
-	var runtimeInfo struct {
-		URL          string `json:"url"`
-		PairingToken string `json:"pairingToken"`
-		Version      string `json:"version"`
-	}
+	var runtimeInfo desktop.CoreRuntimeRecord
 	if json.Unmarshal(data, &runtimeInfo) != nil {
 		return fallbackURL, fallbackToken, ""
 	}
-	liveURL := strings.TrimRight(strings.TrimSpace(runtimeInfo.URL), "/")
-	liveToken := strings.TrimSpace(runtimeInfo.PairingToken)
-	liveVersion := strings.TrimSpace(runtimeInfo.Version)
-	if !isLoopbackHTTPURL(liveURL) || len(liveToken) < desktop.AttachTokenMinLength {
+	runtimeInfo.URL = strings.TrimRight(strings.TrimSpace(runtimeInfo.URL), "/")
+	runtimeInfo.PairingToken = strings.TrimSpace(runtimeInfo.PairingToken)
+	runtimeInfo.Version = strings.TrimSpace(runtimeInfo.Version)
+	if !isLoopbackHTTPURL(runtimeInfo.URL) || len(runtimeInfo.PairingToken) < desktop.AttachTokenMinLength {
 		return fallbackURL, fallbackToken, ""
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, liveURL+"/enhance/v1/health", nil)
-	if err != nil {
+	if !desktop.CheckCoreRuntimeHealth(ctx, runtimeInfo) {
 		return fallbackURL, fallbackToken, ""
 	}
-	req.Header.Set("Authorization", "Bearer "+liveToken)
-	client := &http.Client{
-		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fallbackURL, fallbackToken, ""
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fallbackURL, fallbackToken, ""
-	}
-	return liveURL, liveToken, liveVersion
+	return runtimeInfo.URL, runtimeInfo.PairingToken, runtimeInfo.Version
 }
 
 func isLoopbackHTTPURL(raw string) bool {

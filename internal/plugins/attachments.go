@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"enhancedkimi/internal/platform"
 )
 
 type stagedBatch struct {
@@ -359,9 +362,9 @@ func safeAttachmentName(raw string) string {
 	name := filepath.Base(strings.TrimSpace(raw))
 	name = strings.Map(func(character rune) rune {
 		switch {
-		case character == '/' || character == '\\' || character == 0:
-			return -1
 		case character < 0x20 || character == 0x7f:
+			return -1
+		case strings.ContainsRune(`<>:"/\|?*`, character):
 			return -1
 		}
 		return character
@@ -370,15 +373,32 @@ func safeAttachmentName(raw string) string {
 	if name == "" || name == "." || name == ".." {
 		return ""
 	}
+	if platform.WindowsDeviceName(name) {
+		name = "_" + name
+	}
 	if len(name) > 120 {
 		extension := filepath.Ext(name)
 		if len(extension) > 16 {
 			extension = ""
 		}
-		stem := name[:120-len(extension)]
+		stem := truncateUTF8Bytes(name[:len(name)-len(extension)], 120-len(extension))
 		name = stem + extension
+		name = strings.TrimRight(name, ". ")
 	}
 	return name
+}
+
+func truncateUTF8Bytes(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(value) <= limit {
+		return value
+	}
+	for limit > 0 && !utf8.RuneStart(value[limit]) {
+		limit--
+	}
+	return value[:limit]
 }
 
 func newStageBatch() string {

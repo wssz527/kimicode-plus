@@ -1,5 +1,5 @@
 import { DEFAULT_DURATION_MINUTES, PRESETS, sanitizeCustomPrefixes } from '../model/policy.js';
-import { normalizePath, isAbsolutePath, isRootPath } from '../model/path.js';
+import { normalizePath, isAbsolutePath, isRootPath, isWindowsPath } from '../model/path.js';
 import { firstNonEmptyString, firstNonEmptyRawString } from '../model/text.js';
 const PASS_STORAGE_PREFIX = "pass.guardState:";
 
@@ -24,7 +24,7 @@ function normalizeStoredPass(raw, key) {
   if (!sessionId || !passId || passGuardStorageKey(sessionId) !== key || !Number.isFinite(issuedAt)
       || !isAbsolutePath(cwd) || isRootPath(normalizePath(cwd))) return null;
   const presets = Array.isArray(raw.presets) ? raw.presets.filter(id => Boolean(PRESETS[id])) : [];
-  const customPrefixes = sanitizeCustomPrefixes(raw.customPatterns || []).valid;
+  const customPrefixes = sanitizeCustomPrefixes(raw.customPatterns || [], { windows: isWindowsPath(cwd) }).valid;
   if (!presets.length && !customPrefixes.length) return null;
   return {
     passId, sessionId, cwd, issuedAt, presets, customPrefixes,

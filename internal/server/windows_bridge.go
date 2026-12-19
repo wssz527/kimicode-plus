@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -23,6 +22,7 @@ import (
 	"unicode/utf16"
 
 	"enhancedkimi/internal/httpx"
+	"enhancedkimi/internal/platform"
 	"enhancedkimi/internal/plugins"
 	"enhancedkimi/internal/security"
 )
@@ -629,7 +629,7 @@ func showWindowsPicker(ctx context.Context, options windowsPickerOptions) ([]str
 	for i, unit := range script {
 		binary.LittleEndian.PutUint16(encoded[2*i:], unit)
 	}
-	cmd := exec.CommandContext(ctx, powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+	cmd := platform.BackgroundCommand(ctx, powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
 	input, _ := json.Marshal(options)
 	cmd.Stdin = bytes.NewReader(input)
 	output, err := cmd.Output()

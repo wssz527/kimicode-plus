@@ -20,6 +20,15 @@ import (
 	"enhancedkimi/internal/storage"
 )
 
+const (
+	// Keep enough headroom for instrumented Windows CI while still exercising
+	// the shortened test verification window instead of production's 5 minutes.
+	idleKeepAliveTestVerifyWindow = 5 * time.Second
+	// Test-only upper bound; sendIdleKeepAlive itself allows up to 10s for
+	// preflight and delivery before completion publishes the final state.
+	idleKeepAliveTestWaitTimeout = 30 * time.Second
+)
+
 func TestProviderClassificationAndFallback(t *testing.T) {
 	config := newIdleTestHarness("kimi-code/kimi-for-coding").config
 	for _, tc := range []struct {
@@ -320,7 +329,7 @@ func startIdleKeepAliveService(t *testing.T, h *idleTestHarness, home string, la
 	}
 	service.verifyPoll = 15 * time.Millisecond
 	service.idleVerifyPoll = 15 * time.Millisecond
-	service.verifyWindow = 800 * time.Millisecond
+	service.verifyWindow = idleKeepAliveTestVerifyWindow
 	raw, err := json.Marshal(h.session)
 	if err != nil {
 		t.Fatal(err)
@@ -365,7 +374,7 @@ func appendIdleTestStepUsage(t *testing.T, path, model, turn, uuid string, index
 
 func waitUntilIdleDone(t *testing.T, service *NativeService, id string) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(idleKeepAliveTestWaitTimeout)
 	for time.Now().Before(deadline) {
 		if !service.isIdleKeepAliveInFlight(id) {
 			return

@@ -1,13 +1,47 @@
 const CONTROL_WORDS = new Set(["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "time", "coproc", "trap", "source", ".", "alias", "enable"]);
 const CONTROL_PREFIXES = new Set(["if", "elif", "then", "else", "while", "until", "do", "time", "coproc"]);
 const SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh", "fish", "powershell", "pwsh", "cmd"]);
+const WINDOWS_HOST_TOOLS = new Set(["cmd", "powershell", "pwsh"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 export function commandName(word) {
-  return String(word ?? "").split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, "");
+  return String(word ?? "").split(/[\\/]/).at(-1).toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1)$/, "");
 }
 
-function lexShell(source) {
+export function isWindowsAbsolutePath(value) {
+  const text = String(value ?? "").trim();
+  return /^[A-Za-z]:[\\/]/.test(text) || /^\\\\[^\\/\s]+[\\/]/.test(text);
+}
+
+function isWindowsPathSyntax(value) {
+  const text = String(value ?? "").trim();
+  return isWindowsAbsolutePath(text) || /^\.{1,2}\\/.test(text);
+}
+
+function looksLikeWindowsShell(source) {
+  const text = String(source ?? "");
+  return /(?:^|[;&|]\s*)(?:cmd|powershell|pwsh)(?:\.exe)?(?=$|[\s;&|()])/i.test(text)
+    || /(?:^|[;&|]\s*)(?:cd|pushd)(?:\.exe|\.cmd|\.bat)?\s+\/d(?:\s|$)/i.test(text);
+}
+
+function tokenTailAfterSlash(source, slashIndex) {
+  return source.slice(slashIndex + 1).split(/[\s;&|()<>"'`]+/, 1)[0] || "";
+}
+
+function startsWindowsBackslashToken(source, slashIndex, word, quote) {
+  if (quote === "'") return false;
+  if (/^[A-Za-z]:\\/.test(word) || /^\\\\/.test(word)) return true;
+  if (/^[A-Za-z]:$/.test(word)) return true;
+  const tail = tokenTailAfterSlash(source, slashIndex);
+  if (!tail) return false;
+  const remaining = source.slice(slashIndex + 1);
+  if ((!word || /=$/.test(word)) && /^\\[^\\/\s"'`;&|()<>]+\\/.test(remaining)) return true;
+  if ((word === "." || word === "..") && tail) return true;
+  if ((word || tail.includes("\\")) && /\.(?:exe|cmd|bat|com|ps1)$/i.test(tail)) return true;
+  return false;
+}
+
+function lexShell(source, { windows = false } = {}) {
   const tokens = [];
   let word = "";
   let start = -1;
@@ -15,6 +49,7 @@ function lexShell(source) {
   let quoted = false;
   let dynamic = false;
   let unsupported = false;
+  let windowsPath = false;
   const flush = () => {
     if (start < 0) return;
     tokens.push({ kind: "word", value: word, quoted, dynamic });
@@ -22,12 +57,19 @@ function lexShell(source) {
     start = -1;
     quoted = false;
     dynamic = false;
+    windowsPath = false;
   };
 
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i];
     const next = source[i + 1];
     if (ch === "\\" && quote !== "'") {
+      if (!windows && !windowsPath && startsWindowsBackslashToken(source, i, word, quote)) windowsPath = true;
+      if (windows || windowsPath) {
+        if (start < 0) start = i;
+        word += ch;
+        continue;
+      }
       if (next === "\n" || (next === "\r" && source[i + 2] === "\n")) {
         i += next === "\r" ? 2 : 1;
         continue;
@@ -97,8 +139,8 @@ function lexShell(source) {
   return { tokens, unsupported: unsupported || Boolean(quote) };
 }
 
-export function parseShell(source) {
-  const { tokens, unsupported } = lexShell(String(source ?? ""));
+export function parseShell(source, { windows = false } = {}) {
+  const { tokens, unsupported } = lexShell(String(source ?? ""), { windows });
   let invalid = unsupported;
   let cursor = 0;
   const peek = () => tokens[cursor]?.kind === "operator" ? tokens[cursor].value : "";
@@ -249,7 +291,11 @@ function downgrade(leaves, attribution, reason) {
     : leaf);
 }
 
-export function analyzeShellExitAttribution(command, { cwd = "", parsed = parseShell(command) } = {}) {
+export function analyzeShellExitAttribution(command, { cwd = "", parsed = null } = {}) {
+  const source = String(command ?? "");
+  const windowsContext = isWindowsPathSyntax(cwd) || looksLikeWindowsShell(source);
+  const tree = parsed || parseShell(source, { windows: windowsContext });
+
   function inspectList(tree, base, initialPipefail, depth) {
     let current = base;
     let pipefail = initialPipefail;
@@ -320,14 +366,16 @@ export function analyzeShellExitAttribution(command, { cwd = "", parsed = parseS
       if (touched) return { leaves: [], cwd: base, pipefail: nextPipefail };
     }
     if (name === "cd" || name === "pushd" || name === "popd") {
-      const target = argv.slice(1).find(arg => arg === "-" || !arg.startsWith("-"));
+      let start = 1;
+      if (start < argv.length && /^\/d$/i.test(argv[start]) && start + 1 < argv.length) start += 1;
+      const target = argv.slice(start).find(arg => arg === "-" || !arg.startsWith("-"));
       return { leaves: [], cwd: name === "popd" ? "" : resolveCwd(base, target), pipefail };
     }
     let leaves = [{ argv, cwd: base, exitAttribution: "direct", exitReason: "", failureAttributable: true }];
     if (SHELLS.has(name) || name === "eval") {
       let cIndex = -1;
+      const isCmd = name === "cmd";
       if (name !== "eval") {
-        const isCmd = name === "cmd" || name === "cmd.exe";
         for (let i = 1; i < argv.length; i += 1) {
           const arg = argv[i];
           if (arg === "--" || arg === "-") break;
@@ -342,9 +390,14 @@ export function analyzeShellExitAttribution(command, { cwd = "", parsed = parseS
           if (isCmd ? !arg.startsWith("/") : (!arg.startsWith("-") && !arg.startsWith("+"))) break;
         }
       }
-      const body = name === "eval" ? argv.slice(1).join(" ") : (cIndex > 0 ? argv[cIndex + 1] : "");
+      const body = name === "eval"
+        ? argv.slice(1).join(" ")
+        : (cIndex > 0
+          ? (WINDOWS_HOST_TOOLS.has(name) ? argv.slice(cIndex + 1).join(" ") : argv[cIndex + 1] || "")
+          : "");
       if (body && depth < 8) {
-        const nested = inspectList(parseShell(body), base, false, depth + 1);
+        const nestedWindows = WINDOWS_HOST_TOOLS.has(name) || looksLikeWindowsShell(body);
+        const nested = inspectList(parseShell(body, { windows: nestedWindows }), base, false, depth + 1);
         leaves = nested.leaves.length ? nested.leaves : leaves;
       }
       const reason = (name === "eval" || cIndex > 0)
@@ -357,11 +410,87 @@ export function analyzeShellExitAttribution(command, { cwd = "", parsed = parseS
     return { leaves, cwd: base, pipefail };
   }
 
-  const segments = inspectList(parsed, normalizeCwd(cwd), false, 0).leaves;
+  const segments = inspectList(tree, normalizeCwd(cwd), false, 0).leaves;
   const uncertain = segments.find(segment => segment.exitAttribution !== "direct");
   return {
     exitAttribution: uncertain?.exitAttribution || (segments.length ? "direct" : "uncertain"),
     reason: uncertain?.exitReason || (segments.length ? "" : "未找到可归属退出码的命令"),
     segments,
   };
+}
+
+const WINDOWS_EXECUTABLE_EXT = /\.(?:exe|cmd|bat|com|ps1)$/i;
+
+function shellInlineBody(name, argv) {
+  if (name === "eval") return argv.slice(1).join(" ");
+  if (!SHELLS.has(name)) return "";
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--" || arg === "-") break;
+    if (/^-[a-z]*c[a-z]*$/i.test(arg) || arg === "-Command") {
+      return WINDOWS_HOST_TOOLS.has(name) ? argv.slice(i + 1).join(" ") : (argv[i + 1] || "");
+    }
+    if (/^[-+][a-zA-Z]*o$/.test(arg)) {
+      i += 1;
+      continue;
+    }
+    if (!arg.startsWith("-") && !arg.startsWith("+")) break;
+  }
+  return "";
+}
+
+function treeUsesWindowsNative(tree, depth) {
+  for (const clause of tree.clauses || []) {
+    for (const pipeline of clause.pipelines || []) {
+      for (const node of pipeline.commands || []) {
+        if (node.kind !== "simple") {
+          if (Array.isArray(node.body) && treeUsesWindowsNative({ clauses: node.body }, depth + 1)) return true;
+          continue;
+        }
+        const { argv } = resolveInvocation(node.words || []);
+        if (!argv.length) continue;
+        const name = commandName(argv[0]);
+        if (WINDOWS_HOST_TOOLS.has(name)) return true;
+        if (name === "cd" && argv.length >= 3 && /^\/d$/i.test(argv[1])) return true;
+        for (const token of argv) {
+          const value = String(token ?? "");
+          if (isWindowsPathSyntax(value)) return true;
+          const base = value.split(/[\\/]/).at(-1) || "";
+          if (WINDOWS_EXECUTABLE_EXT.test(base)) return true;
+        }
+        if (depth < 8) {
+          const body = shellInlineBody(name, argv);
+          if (body && treeUsesWindowsNative(
+            parseShell(body, { windows: WINDOWS_HOST_TOOLS.has(name) || looksLikeWindowsShell(body) }),
+            depth + 1,
+          )) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export function commandUsesWindowsNative(command, { cwd = "" } = {}) {
+  if (isWindowsPathSyntax(cwd)) return true;
+  const source = String(command ?? "");
+  if (!source.trim()) return false;
+  const parsed = parseShell(source, { windows: isWindowsPathSyntax(cwd) || looksLikeWindowsShell(source) });
+  if (treeUsesWindowsNative(parsed, 0)) return true;
+  const attribution = analyzeShellExitAttribution(source, { cwd, parsed });
+  for (const segment of attribution.segments) {
+    if (isWindowsPathSyntax(segment.cwd)) return true;
+    for (const [index, token] of segment.argv.entries()) {
+      const value = String(token ?? "");
+      if (index === 0 && WINDOWS_HOST_TOOLS.has(commandName(value))) return true;
+      if (isWindowsPathSyntax(value)) return true;
+      const base = value.split(/[\\/]/).at(-1) || "";
+      if (WINDOWS_EXECUTABLE_EXT.test(base)) return true;
+    }
+  }
+  if (/(?:^|[\s"'(&|])(?:[A-Za-z]:[\\/]|\\\\[^\\\s]+\\)/.test(source)) return true;
+  if (/(?:^|[\s"'(&|=])\.{1,2}\\[^\s"';&|()<>]+/.test(source)) return true;
+  if (/(?:^|[;&|(]\s*)cd(?:\.exe|\.cmd|\.bat)?\s+\/d(?:\s|$)/i.test(source)) return true;
+  if (/(?:^|[;&|]\s*)(?:cmd|powershell|pwsh)(?:\.exe)?(?=$|[\s;&|()])/i.test(source)) return true;
+  return /(?:^|[\s"'(&|])[^\s"';&|()<>]*\.(?:exe|cmd|bat|com|ps1)(?=$|[\s"';&|()<>])/i.test(source);
 }

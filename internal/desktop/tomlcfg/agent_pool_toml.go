@@ -15,6 +15,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"enhancedkimi/internal/platform"
+
 	"github.com/gofrs/flock"
 )
 
@@ -30,6 +32,26 @@ var (
 	// TestBeforeSwapBackHook is nil in production; tests use it to inject a fourth-
 	// party write between the initial swap and the conflict swap-back.
 	TestBeforeSwapBackHook func()
+	// TestBeforeConfigTOMLVerifyHook is nil in production; tests use it to
+	// coordinate concurrent writes or Windows sharing locks before each retry check.
+	TestBeforeConfigTOMLVerifyHook func()
+	// TestBeforeConfigTOMLRenameHook is nil in production; tests use it to inject
+	// a write between the retry verification and the fallback Rename.
+	TestBeforeConfigTOMLRenameHook func()
+)
+
+const (
+	configTOMLRecoveryPrefix       = ".config.toml.ekd-recovery-"
+	configTOMLRecoveryBackupPrefix = ".config.toml.recovery-backup-"
+)
+
+var (
+	// Test seams for the post-rename fallback verification and recovery path.
+	configTOMLReplacedReader = readReplacedConfigTOML
+	configTOMLRecoveryReader = readSafeConfigTOMLWithRetry
+	configTOMLRecoveryWriter = func(root *os.Root, expected, data []byte) error {
+		return writeSafeConfigTOMLAtomicLocked(root, data, expected)
+	}
 )
 
 func lockConfigTOMLDir(dirPath string) (*flock.Flock, error) {
@@ -93,20 +115,20 @@ func WriteSafeConfigTOMLAtomicIfUnchanged(root *os.Root, expectedOriginal, data 
 	return writeSafeConfigTOMLAtomicChecked(root, expectedOriginal, true, data)
 }
 
-func createSafeConfigTOMLTemp(root *os.Root, data []byte) (string, error) {
+func createSafeConfigTOMLTemp(root *os.Root, data []byte) (string, os.FileInfo, error) {
 	if info, err := root.Lstat("config.toml"); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return "", errors.New("config.toml 必须是普通文件，拒绝写入符号链接")
+			return "", nil, errors.New("config.toml 必须是普通文件，拒绝写入符号链接")
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+		return "", nil, err
 	}
 	var rnd [8]byte
 	_, _ = rand.Read(rnd[:])
 	tmpName := ".config.toml.ekd-" + hex.EncodeToString(rnd[:]) + ".tmp"
 	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	cleanup := true
 	defer func() {
@@ -116,27 +138,392 @@ func createSafeConfigTOMLTemp(root *os.Root, data []byte) (string, error) {
 	}()
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return "", err
+		return "", nil, err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return "", err
+		return "", nil, err
+	}
+	// Capture the identity from the writing handle. A path-based Stat on
+	// Windows may fetch the ID lazily, after another writer replaces the file.
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return "", nil, err
 	}
 	if err := f.Close(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	cleanup = false
-	return tmpName, nil
+	return tmpName, info, nil
 }
 
-func writeSafeConfigTOMLAtomicLocked(root *os.Root, data []byte) error {
-	tmpName, err := createSafeConfigTOMLTemp(root, data)
+type configTOMLSnapshot struct {
+	absent bool
+	file   *os.File
+	info   os.FileInfo
+	data   []byte
+}
+
+func (s *configTOMLSnapshot) close() {
+	if s != nil && s.file != nil {
+		_ = s.file.Close()
+	}
+}
+
+func snapshotConfigTOML(root *os.Root) (*configTOMLSnapshot, error) {
+	info, err := root.Lstat("config.toml")
+	if errors.Is(err, fs.ErrNotExist) {
+		return &configTOMLSnapshot{absent: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, errors.New("config.toml 必须是普通文件，拒绝写入符号链接")
+	}
+	file, err := root.Open("config.toml")
+	if err != nil {
+		return nil, ErrConfigTOMLChangedConcurrently
+	}
+	fileInfo, statErr := file.Stat()
+	if statErr != nil || !fileInfo.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, ErrConfigTOMLChangedConcurrently
+	}
+	data, readErr := io.ReadAll(file)
+	if readErr != nil {
+		_ = file.Close()
+		return nil, readErr
+	}
+	return &configTOMLSnapshot{file: file, info: fileInfo, data: data}, nil
+}
+
+func verifyConfigTOMLUnchanged(root *os.Root, file *os.File, fileInfo os.FileInfo, expected []byte) error {
+	afterInfo, err := root.Lstat("config.toml")
+	if err != nil || afterInfo.Mode()&os.ModeSymlink != 0 || !afterInfo.Mode().IsRegular() || !os.SameFile(fileInfo, afterInfo) {
+		return ErrConfigTOMLChangedConcurrently
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return ErrConfigTOMLChangedConcurrently
+	}
+	current, err := io.ReadAll(file)
+	if err != nil || !bytes.Equal(current, expected) {
+		return ErrConfigTOMLChangedConcurrently
+	}
+	return nil
+}
+
+func (s *configTOMLSnapshot) verify(root *os.Root) error {
+	if s == nil {
+		return nil
+	}
+	if s.absent {
+		_, err := root.Lstat("config.toml")
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return ErrConfigTOMLChangedConcurrently
+	}
+	return verifyConfigTOMLUnchanged(root, s.file, s.info, s.data)
+}
+
+func verifyConfigTOMLTemp(root *os.Root, tmpName string, tmpInfo os.FileInfo, data []byte) error {
+	info, err := root.Lstat(tmpName)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || !os.SameFile(tmpInfo, info) {
+		return errors.New("config.toml 临时文件在写入前被替换或移除，已拒绝覆盖")
+	}
+	current, err := root.ReadFile(tmpName)
+	if err != nil || !bytes.Equal(current, data) {
+		return errors.New("config.toml 临时文件在写入前被修改，已拒绝覆盖")
+	}
+	return nil
+}
+
+// A nil identity denotes an absent entry. A nil payload with a known identity
+// delegates the in-place edit check to the caller holding the original handle.
+type configVersion struct {
+	info os.FileInfo
+	data []byte
+}
+
+func renameConfigTOMLWithRetry(root *os.Root, tmpName string, prior, next configVersion, verify func() error) error {
+	// Never retry the initial rename once the replacement consumed the
+	// staged file. Rollback retries validate the live version separately.
+	var finalErr error
+	err := platform.RetryFileOperation(func() error {
+		if hook := TestBeforeConfigTOMLVerifyHook; hook != nil {
+			hook()
+		}
+		if verify != nil {
+			if err := verify(); err != nil {
+				return err
+			}
+		}
+		if hook := TestBeforeConfigTOMLRenameHook; hook != nil {
+			hook()
+		}
+		err := replaceConfigEntry(root, tmpName, prior, next)
+		if errors.Is(err, ErrConfigTOMLChangedConcurrently) {
+			finalErr = err
+			return nil
+		}
+		return err
+	})
+	if finalErr != nil {
+		return finalErr
+	}
+	return err
+}
+
+func writeSafeConfigTOMLAtomicLocked(root *os.Root, data []byte, expected ...[]byte) error {
+	if len(expected) > 1 {
+		return errors.New("config.toml 原子写入只接受一个预期内容")
+	}
+	snapshot, err := snapshotConfigTOML(root)
+	if err != nil {
+		return err
+	}
+	defer snapshot.close()
+	if len(expected) == 1 && (snapshot.absent || !bytes.Equal(snapshot.data, expected[0])) {
+		return ErrConfigTOMLChangedConcurrently
+	}
+	tmpName, tmpInfo, err := createSafeConfigTOMLTemp(root, data)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Remove(tmpName) }()
-	if err := root.Rename(tmpName, "config.toml"); err != nil {
+	if err := renameConfigTOMLWithRetry(root, tmpName, configVersion{snapshot.info, snapshot.data}, configVersion{tmpInfo, data}, func() error {
+		if err := snapshot.verify(root); err != nil {
+			return err
+		}
+		return verifyConfigTOMLTemp(root, tmpName, tmpInfo, data)
+	}); err != nil {
 		return err
+	}
+	return nil
+}
+
+func configTOMLDigestToken(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func configTOMLRecoveryFileName(overwritten, replaced []byte) string {
+	return configTOMLRecoveryPrefix + configTOMLDigestToken(overwritten) + "-" + configTOMLDigestToken(replaced)
+}
+
+func parseConfigTOMLRecoveryFileName(name string) (string, string, bool) {
+	suffix, ok := strings.CutPrefix(name, configTOMLRecoveryPrefix)
+	if !ok {
+		return "", "", false
+	}
+	overwritten, replaced, ok := strings.Cut(suffix, "-")
+	if !ok || len(overwritten) != sha256.Size*2 || len(replaced) != sha256.Size*2 {
+		return "", "", false
+	}
+	if _, err := hex.DecodeString(overwritten + replaced); err != nil {
+		return "", "", false
+	}
+	return overwritten, replaced, true
+}
+
+func persistConfigTOMLRecovery(root *os.Root, overwritten, replaced []byte) (string, error) {
+	name := configTOMLRecoveryFileName(overwritten, replaced)
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		info, statErr := root.Lstat(name)
+		if statErr != nil {
+			return "", statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return "", fmt.Errorf("config.toml 恢复副本 %q 不是普通文件", name)
+		}
+		existing, readErr := root.ReadFile(name)
+		if readErr != nil {
+			return "", readErr
+		}
+		if !bytes.Equal(existing, replaced) {
+			return "", fmt.Errorf("config.toml 恢复副本 %q 内容不一致", name)
+		}
+		return name, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = root.Remove(name)
+		}
+	}()
+	if _, err := file.Write(replaced); err != nil {
+		_ = file.Close()
+		return "", err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return "", err
+	}
+	if err := file.Close(); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return name, nil
+}
+
+func removeConfigTOMLRecovery(root *os.Root, name string) error {
+	err := platform.RetryFileOperation(func() error { return root.Remove(name) })
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// archiveConfigTOMLRecovery moves a stale recovery copy out of the blocking
+// recovery namespace without overwriting any existing backup.
+func archiveConfigTOMLRecovery(root *os.Root, name string, data []byte) (string, error) {
+	base := configTOMLRecoveryBackupPrefix + strings.TrimPrefix(name, configTOMLRecoveryPrefix)
+	for attempt := 0; attempt < 1000; attempt += 1 {
+		backupName := base
+		if attempt > 0 {
+			backupName += "-" + strconv.Itoa(attempt)
+		}
+		file, err := root.OpenFile(backupName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := file.Write(data); err != nil {
+			_ = file.Close()
+			_ = root.Remove(backupName)
+			return "", err
+		}
+		if err := file.Sync(); err != nil {
+			_ = file.Close()
+			_ = root.Remove(backupName)
+			return "", err
+		}
+		if err := file.Close(); err != nil {
+			_ = root.Remove(backupName)
+			return "", err
+		}
+		if err := removeConfigTOMLRecovery(root, name); err != nil {
+			return "", fmt.Errorf("已归档恢复副本为 %q，但清理原恢复副本 %q 失败：%w", backupName, name, err)
+		}
+		return backupName, nil
+	}
+	return "", fmt.Errorf("无法为恢复副本 %q 分配不冲突的备份文件名", name)
+}
+
+func readReplacedConfigTOML(file *os.File) ([]byte, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(file)
+}
+
+func readSafeConfigTOMLWithRetry(root *os.Root) ([]byte, error) {
+	var data []byte
+	err := platform.RetryFileOperation(func() error {
+		var readErr error
+		data, readErr = ReadSafeConfigTOML(root)
+		return readErr
+	})
+	return data, err
+}
+
+func pendingConfigTOMLRecoveries(root *os.Root) ([]string, error) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	entries, readErr := dir.ReadDir(-1)
+	closeErr := dir.Close()
+	if err := errors.Join(readErr, closeErr); err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), configTOMLRecoveryPrefix) {
+			names = append(names, entry.Name())
+		}
+	}
+	return names, nil
+}
+
+// recoverPendingConfigTOMLWrites applies a third-party write saved during a
+// fallback rollback failure. It only overwrites config.toml while it still
+// matches the content that replaced the third-party write. If a newer config
+// exists, the stale recovery copy is archived out of the blocking namespace.
+func recoverPendingConfigTOMLWrites(root *os.Root) error {
+	names, err := pendingConfigTOMLRecoveries(root)
+	if err != nil {
+		return fmt.Errorf("扫描 config.toml 待恢复副本失败：%w", err)
+	}
+	for _, name := range names {
+		overwrittenToken, replacedToken, ok := parseConfigTOMLRecoveryFileName(name)
+		if !ok {
+			return fmt.Errorf("发现无法识别的 config.toml 恢复副本 %q", name)
+		}
+		info, err := root.Lstat(name)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("config.toml 恢复副本 %q 不是普通文件", name)
+		}
+		replaced, err := root.ReadFile(name)
+		if err != nil {
+			return fmt.Errorf("读取 config.toml 恢复副本 %q 失败：%w", name, err)
+		}
+		if configTOMLDigestToken(replaced) != replacedToken {
+			return fmt.Errorf("config.toml 恢复副本 %q 摘要不匹配，已保留", name)
+		}
+		live, err := configTOMLRecoveryReader(root)
+		if err != nil {
+			return errors.Join(ErrConfigTOMLChangedConcurrently,
+				fmt.Errorf("读取 config.toml 以恢复第三方写入失败：%w", err))
+		}
+		if bytes.Equal(live, replaced) {
+			if err := removeConfigTOMLRecovery(root, name); err != nil {
+				return errors.Join(ErrConfigTOMLChangedConcurrently,
+					fmt.Errorf("第三方写入已恢复，但清理恢复副本 %q 失败：%w", name, err))
+			}
+			return ErrConfigTOMLChangedConcurrently
+		}
+		if configTOMLDigestToken(live) != overwrittenToken {
+			if _, err := archiveConfigTOMLRecovery(root, name, replaced); err != nil {
+				return errors.Join(ErrConfigTOMLChangedConcurrently,
+					fmt.Errorf("config.toml 已被后续写入更新，归档过期恢复副本 %q 失败：%w", name, err))
+			}
+			continue
+		}
+		if err := configTOMLRecoveryWriter(root, live, replaced); err != nil {
+			return errors.Join(ErrConfigTOMLChangedConcurrently,
+				fmt.Errorf("恢复 config.toml 第三方写入失败：%w", err))
+		}
+		confirmed, err := configTOMLRecoveryReader(root)
+		if err != nil {
+			return errors.Join(ErrConfigTOMLChangedConcurrently,
+				fmt.Errorf("恢复 config.toml 第三方写入后无法复核：%w", err))
+		}
+		if !bytes.Equal(confirmed, replaced) {
+			return errors.Join(ErrConfigTOMLChangedConcurrently,
+				fmt.Errorf("恢复 config.toml 第三方写入后内容不一致，已保留恢复副本 %q", name))
+		}
+		if err := removeConfigTOMLRecovery(root, name); err != nil {
+			return errors.Join(ErrConfigTOMLChangedConcurrently,
+				fmt.Errorf("恢复 config.toml 第三方写入后清理副本 %q 失败：%w", name, err))
+		}
+		// The caller's expected snapshot predates this recovery. Require it to
+		// re-read the restored config before starting another write.
+		return ErrConfigTOMLChangedConcurrently
 	}
 	return nil
 }
@@ -145,10 +532,13 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 	if fl, lockErr := lockConfigTOMLDir(root.Name()); lockErr == nil {
 		defer func() { _ = fl.Unlock() }()
 	}
+	if err := recoverPendingConfigTOMLWrites(root); err != nil {
+		return err
+	}
 	if !checkUnchanged {
 		return writeSafeConfigTOMLAtomicLocked(root, data)
 	}
-	tmpName, err := createSafeConfigTOMLTemp(root, data)
+	tmpName, tmpInfo, err := createSafeConfigTOMLTemp(root, data)
 	if err != nil {
 		return err
 	}
@@ -158,10 +548,6 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 			_ = root.Remove(tmpName)
 		}
 	}()
-	tmpInfo, tmpStatErr := root.Lstat(tmpName)
-	if tmpStatErr != nil {
-		return tmpStatErr
-	}
 
 	origInfo, lstatErr := root.Lstat("config.toml")
 	if lstatErr != nil {
@@ -231,33 +617,73 @@ func writeSafeConfigTOMLAtomicChecked(root *os.Root, expectedOriginal []byte, ch
 		return swapErr
 	}
 
-	// Fallback for platforms/filesystems without atomic directory-entry swap:
-	// re-verify the directory entry still points to the same inode right before
-	// Rename, then re-read the opened inode to catch and restore in-place appends
-	// without re-acquiring flock.
-	if afterInfo, stErr := root.Lstat("config.toml"); stErr != nil || afterInfo.Mode()&os.ModeSymlink != 0 || !afterInfo.Mode().IsRegular() || !os.SameFile(origFileInfo, afterInfo) {
-		_ = origFile.Close()
-		return ErrConfigTOMLChangedConcurrently
+	// Fallback for platforms/filesystems without atomic directory-entry swap.
+	// Before every attempt (including every Windows sharing-violation retry),
+	// re-verify the directory entry and bytes still belong to the original file
+	// and the temp file is intact. Then re-read the opened inode after Rename to
+	// catch and restore in-place appends without re-acquiring flock.
+	verifyFallback := func() error {
+		if err := verifyConfigTOMLUnchanged(root, origFile, origFileInfo, expectedOriginal); err != nil {
+			return err
+		}
+		return verifyConfigTOMLTemp(root, tmpName, tmpInfo, data)
 	}
-	if err := root.Rename(tmpName, "config.toml"); err != nil {
+	if err := renameConfigTOMLWithRetry(root, tmpName, configVersion{origFileInfo, nil}, configVersion{tmpInfo, data}, verifyFallback); err != nil {
 		_ = origFile.Close()
 		return err
 	}
 	cleanup = false
-	_, seekErr := origFile.Seek(0, io.SeekStart)
-	var replacedBytes []byte
-	var rereadErr error
-	if seekErr == nil {
-		replacedBytes, rereadErr = io.ReadAll(origFile)
+	replacedBytes, rereadErr := configTOMLReplacedReader(origFile)
+	if rereadErr != nil {
+		_ = origFile.Close()
+		return fmt.Errorf("config.toml 已替换，但无法重读被替换文件确认并发修改：%w", rereadErr)
 	}
-	_ = origFile.Close()
-	if seekErr == nil && rereadErr == nil && !bytes.Equal(replacedBytes, expectedOriginal) {
-		if live, lErr := ReadSafeConfigTOML(root); lErr == nil && bytes.Equal(live, data) {
-			_ = writeSafeConfigTOMLAtomicLocked(root, replacedBytes)
-		}
+	if bytes.Equal(replacedBytes, expectedOriginal) {
+		_ = origFile.Close()
+		return nil
+	}
+	if bytes.Equal(replacedBytes, data) {
+		_ = origFile.Close()
 		return ErrConfigTOMLChangedConcurrently
 	}
-	return nil
+
+	// Keep the third-party bytes durable before attempting the bounded rollback.
+	// The open original-file handle stays open until this copy is safe.
+	recoveryName, persistErr := persistConfigTOMLRecovery(root, data, replacedBytes)
+	live, liveErr := configTOMLRecoveryReader(root)
+	var recoveryErr error
+	switch {
+	case liveErr != nil:
+		recoveryErr = fmt.Errorf("读取当前 config.toml 以确认第三方写入恢复失败：%w", liveErr)
+	case bytes.Equal(live, replacedBytes):
+		// Another writer already restored this content.
+	case bytes.Equal(live, data):
+		if err := configTOMLRecoveryWriter(root, data, replacedBytes); err != nil {
+			recoveryErr = fmt.Errorf("恢复第三方写入失败：%w", err)
+			break
+		}
+		confirmed, verifyErr := configTOMLRecoveryReader(root)
+		if verifyErr != nil {
+			recoveryErr = fmt.Errorf("恢复第三方写入后无法复核 config.toml：%w", verifyErr)
+		} else if !bytes.Equal(confirmed, replacedBytes) {
+			recoveryErr = errors.New("恢复第三方写入后 config.toml 内容不一致")
+		}
+	default:
+		recoveryErr = errors.New("config.toml 已被后续写入更新，无法确认第三方写入已恢复")
+	}
+	if recoveryErr == nil && recoveryName != "" {
+		if err := removeConfigTOMLRecovery(root, recoveryName); err != nil {
+			recoveryErr = fmt.Errorf("第三方写入已恢复，但清理恢复副本失败：%w", err)
+		}
+	}
+	_ = origFile.Close()
+	if recoveryErr != nil {
+		if persistErr != nil {
+			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("保留第三方写入恢复副本失败：%w", persistErr))
+		}
+		return errors.Join(ErrConfigTOMLChangedConcurrently, recoveryErr)
+	}
+	return ErrConfigTOMLChangedConcurrently
 }
 
 type IntFieldOp uint8
