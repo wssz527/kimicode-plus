@@ -2,7 +2,7 @@
 
 ## 发行和维护
 
-- `kimicode-plus.snippets` 版本 `1.0.3`，按需签名安装、独立热更。`apiVersion: 2`，`executionMode: inline`（清单缺省），`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
+- `kimicode-plus.snippets` 版本 `1.0.5`，按需签名安装、独立热更。`apiVersion: 2`，`executionMode: inline`（清单缺省），`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
 - 运行时包包含 `plugin.json`、`renderer.js`、`LICENSE`。在 [独立源树](../snippets-src/) 修改源码后，使用 `node plugins/snippets-src/build/bundle.mjs` 生成单文件 ESM，`--check` 逐字节核对。构建复用 `web/` 已安装的 esbuild。
 - 目录元数据和运行时摘要由核心所有者按[五项同步](../AGENTS.md#插件改版的五项同步)登记。`AGENTS.md` 和 `RELEASE_NOTES.md` 由 [`IsRuntimeFile`](../../internal/pluginpackage/files.go#L8) 排除在摘要和 ZIP 之外。
 

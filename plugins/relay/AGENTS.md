@@ -1,6 +1,6 @@
 # 任务接力维护交接
 
-- `kimicode-plus.relay` 1.0.5 是支持独立签名热更的按需安装插件。`apiVersion: 2`，清单缺省 `executionMode` 表示 `inline`，`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
+- `kimicode-plus.relay` 1.0.7 是支持独立签名热更的按需安装插件。`apiVersion: 2`，清单缺省 `executionMode` 表示 `inline`，`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
 - 运行时文件为 `plugin.json`、`renderer.js`、`LICENSE`。`relay-nav` 打开主区，`relay-panel` 打开右侧面板，`kimicode-plus.relay.open` 打开主区。维护源码在 [`../relay-src/`](../relay-src/)。Host UI、核心及其他插件由各自所有者维护。
 - 目录元数据与 `CurrentOfficialDigests` 按[五项同步](../AGENTS.md#插件改版的五项同步)交给核心所有者。`AGENTS.md` 与 `RELEASE_NOTES.md` 由归档规则排除，发布工具另外读取发布说明。
 

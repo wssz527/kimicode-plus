@@ -4,7 +4,7 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 插件 ID、版本 | `kimicode-plus.diagnostics` · `1.0.3` |
+| 插件 ID、版本 | `kimicode-plus.diagnostics` · `1.0.5` |
 | 发行 | 官方按需签名安装，支持独立热更新（源树见 [diagnostics-src](../diagnostics-src/AGENTS.md)） |
 | API、执行模式、最低核心 | `apiVersion: 2`，`sandbox`，`minCoreVersion: 0.2.15` |
 | 运行时文件 | `plugin.json`、`LICENSE`、`frame.js` |
