@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, ApiError, type KctMigrationReport, type KctMigrationResult, type MonitorMigrationResult, type PluginActivity, type PluginList, type PluginPlatformLimitation, type PluginPreview, type PluginRecord, type PluginUpdateItem, type PluginUpdateStatus, type PluginUpstream } from "../api";
+import { api, ApiError, type ExtBridgeActionResponse, type ExtBridgeModel, type ExtBridgeState, type KctMigrationReport, type KctMigrationResult, type MonitorMigrationResult, type PluginActivity, type PluginList, type PluginPlatformLimitation, type PluginPreview, type PluginRecord, type PluginUpdateItem, type PluginUpdateStatus, type PluginUpstream } from "../api";
 import { pluginHostBridge, syncPluginHost } from "../plugin-runtime/host";
 import { readAddonFeatures, writeAddonFeatures, type AddonFeatures, type NativeHost } from "../native";
 import { Icon, type IconName } from "./Icon";
@@ -13,6 +13,8 @@ import {
   buildCatalogGroups,
   collectOfficialCatalogItems,
   describeOfficialCatalogItem,
+  isBrowserExtSpotlightDismissed,
+  markBrowserExtSpotlightDismissed,
   MULTI_SESSION_FEATURE_ID,
   OFFICIAL_EXTENSION_META,
   PLUGIN_CATEGORIES,
@@ -856,6 +858,58 @@ function MonitorMigrationPanel({ show, onMigrated }: { show: boolean; onMigrated
 }
 
 const SCHEDULER_PLUGIN_ID = "kimicode-plus.scheduler";
+const BROWSER_EXT_PLUGIN_ID = "kimicode-plus.browser-ext";
+const PENDING_PLUGIN_FOCUS_KEY = "ekd.pendingPluginFocus";
+
+const EXT_BRIDGE_ERROR_MESSAGES: Record<string, string> = {
+  sysproxy_read_failed: "读取系统分流设置失败，请检查网络服务后重试。",
+  sysproxy_busy: "另一项系统分流操作正在进行，请在它完成后重试。",
+  sysproxy_owner_changed: "系统分流已由另一款应用接管，请确认切回或稍后重试。",
+  ext_bridge_rollback_failed: "设置保存失败且未能完整恢复，请核对监听端口和系统分流。",
+  cert_install_cancelled: "你已取消系统证书安装授权。",
+  cert_install_failed: "安装本机专用证书失败，请重试或检查系统权限。",
+  cert_trust_unsupported_platform: "当前系统不支持自动安装根证书，请手动信任本机证书。",
+  cert_not_trusted: "本机专用证书尚未受系统信任，请先完成证书安装。",
+  sysproxy_apply_cancelled: "你已取消系统分流（PAC）配置授权。",
+  sysproxy_apply_failed: "配置系统自动分流失败，请检查网络设置或在详情页改用手动分流规则。",
+  sysproxy_conflict_pac: "检测到系统正在使用其他自动代理脚本（PAC），未覆盖原规则；请进入详情页查看手动分流规则。",
+  sysproxy_no_network_service: "未找到活跃的系统网络接口，请确认已联网后重试。",
+  sysproxy_unsupported_platform: "当前系统不支持自动写入系统 PAC，请进入详情页查看手动分流规则。",
+  ext_bridge_port_in_use: "监听端口已被占用，请在详情页更换其他端口（如 28768）。",
+  ext_bridge_unavailable: "浏览器扩展桥接引擎尚未就绪，请重启 KimiCode+ 核心后重试。",
+  SAFE_MODE: "当前处于安全模式，已暂停浏览器扩展桥接操作。",
+};
+
+function formatExtBridgeSetupError(cause: unknown): string {
+  const raw = errorMessage(cause) || (typeof cause === "string" ? cause : "");
+  const trimmed = raw.trim();
+  if (!trimmed) return "开启浏览器扩展桥接失败，请稍后重试。";
+  if (EXT_BRIDGE_ERROR_MESSAGES[trimmed]) return EXT_BRIDGE_ERROR_MESSAGES[trimmed];
+  for (const [code, text] of Object.entries(EXT_BRIDGE_ERROR_MESSAGES)) {
+    if (trimmed.includes(code)) return text;
+  }
+  return trimmed;
+}
+
+function cleanExtModelDisplayName(model: ExtBridgeModel): string {
+  let name = String(model.displayName || model.id || "").trim();
+  const slash = name.indexOf("/");
+  if (slash > 0 && slash < name.length - 1 && !/\s/.test(name.slice(0, slash))) {
+    name = name.slice(slash + 1).trim();
+  }
+  return name || String(model.id || "");
+}
+
+function isExtBridgePlugin(plugin: Pick<PluginRecord, "id" | "capabilities">): boolean {
+  return plugin.id === BROWSER_EXT_PLUGIN_ID || (plugin.capabilities ?? []).includes("extbridge:manage");
+}
+
+function isExtBridgeReady(state: ExtBridgeState | null): boolean {
+  if (!state?.enabled || !state.runtime?.running || !state.runtime?.cert?.trusted) return false;
+  if (state.runtime?.systemProxy?.siblingOwner) return false;
+  if (state.autoSystemProxy === false) return true;
+  return Boolean(state.runtime?.systemProxy?.active || state.runtime?.systemProxy?.conflictPac);
+}
 
 interface SchedulerAttachPromptState {
   pluginName: string;
@@ -877,6 +931,7 @@ function PluginModal({
   subtitle,
   icon = "plugins",
   tone = "default",
+  wide = false,
   busy = false,
   onClose,
   onConfirm,
@@ -888,6 +943,7 @@ function PluginModal({
   subtitle?: string;
   icon?: IconName;
   tone?: "default" | "danger";
+  wide?: boolean;
   busy?: boolean;
   onClose: () => void;
   onConfirm?: () => void;
@@ -933,7 +989,7 @@ function PluginModal({
     >
       <div
         ref={cardRef}
-        className="plugin-modal-card"
+        className={`plugin-modal-card${wide ? " is-wide" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -1010,6 +1066,27 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
   const [officialConfirmId, setOfficialConfirmId] = useState<string | null>(null);
   const [updateConfirmId, setUpdateConfirmId] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [extBridgeState, setExtBridgeState] = useState<ExtBridgeState | null>(pluginSettingsCache.extBridge);
+  const [extBridgeSettled, setExtBridgeSettled] = useState<boolean>(() => pluginSettingsCache.extBridge !== null);
+  const [spotlightDismissed, setSpotlightDismissed] = useState<boolean>(() => isBrowserExtSpotlightDismissed());
+  const [extBridgeSetupPluginId, setExtBridgeSetupPluginId] = useState<string | null>(null);
+  const [extBridgeSetupOrigin, setExtBridgeSetupOrigin] = useState<"install" | "toggle" | "detail">("toggle");
+  const [extBridgeSetupLoading, setExtBridgeSetupLoading] = useState(false);
+  const [extBridgeSetupBusy, setExtBridgeSetupBusy] = useState(false);
+  const [extBridgeSetupError, setExtBridgeSetupError] = useState<string | null>(null);
+  const [extBridgeSyncMode, setExtBridgeSyncMode] = useState<"all" | "selected">("all");
+  const [extBridgeSelectedIds, setExtBridgeSelectedIds] = useState<string[]>([]);
+  const [extBridgeHideOfficial, setExtBridgeHideOfficial] = useState(false);
+  const [extBridgeQuickModelId, setExtBridgeQuickModelId] = useState("");
+  const extBridgeSetupDirtyRef = useRef(false);
+  const extBridgeSetupOpenIdRef = useRef<string | null>(null);
+  const [pendingFocusId, setPendingFocusId] = useState<string | null>(() => {
+    try {
+      return window.sessionStorage.getItem(PENDING_PLUGIN_FOCUS_KEY);
+    } catch {
+      return null;
+    }
+  });
 
   const showToast = (message: string, actionOptions?: { label: string; onClick: () => void }) => {
     setFlash(
@@ -1056,7 +1133,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     };
   }, [host]);
 
-  const localOpBusy = action.busy || syncing || featureBusy || Boolean(updatingPluginId) || batchUpdateRunning || Boolean(installingOfficialId) || quickBusyIds.length > 0;
+  const localOpBusy = action.busy || syncing || featureBusy || Boolean(updatingPluginId) || batchUpdateRunning || Boolean(installingOfficialId) || quickBusyIds.length > 0 || extBridgeSetupBusy;
   const localOpBusyRef = useRef(false);
   localOpBusyRef.current = localOpBusy;
   const reloadPluginsRef = useRef(plugins.reload);
@@ -1112,6 +1189,237 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     () => effectivePluginsData?.items ?? [],
     [effectivePluginsData?.items],
   );
+  const browserExtRecord = useMemo(
+    () => items.find(item => item.state !== "UNINSTALLED" && isExtBridgePlugin(item)) ?? null,
+    [items],
+  );
+  const hasBrowserExtInstalled = Boolean(browserExtRecord);
+  const coldLoading = (!effectivePluginsData && !plugins.error) || (!effectiveUpdates && !updates.error);
+
+  function applyExtBridgeState(next: ExtBridgeState | null) {
+    pluginSettingsCache.extBridge = next;
+    setExtBridgeState(next);
+  }
+
+  function dismissBrowserExtSpotlight() {
+    markBrowserExtSpotlightDismissed();
+    setSpotlightDismissed(true);
+  }
+
+  async function fetchExtBridgeStatus(): Promise<ExtBridgeState | null> {
+    try {
+      const next = host
+        ? await host.request<ExtBridgeState>("extbridge.status")
+        : await api.extbridge.status();
+      if (next && typeof next === "object") {
+        applyExtBridgeState(next);
+        setExtBridgeSettled(true);
+        return next;
+      }
+      setExtBridgeSettled(true);
+      return null;
+    } catch {
+      setExtBridgeSettled(true);
+      return null;
+    }
+  }
+
+  useEffect(() => {
+    if (!effectivePluginsData) return;
+    if (!hasBrowserExtInstalled) {
+      applyExtBridgeState(null);
+      setExtBridgeSettled(true);
+      return;
+    }
+    let alive = true;
+    if (pluginSettingsCache.extBridge === null) {
+      setExtBridgeSettled(false);
+    }
+    const load = () => {
+      const req = host
+        ? host.request<ExtBridgeState>("extbridge.status")
+        : api.extbridge.status();
+      void req
+        .then(next => {
+          if (!alive) return;
+          if (next && typeof next === "object") applyExtBridgeState(next);
+          setExtBridgeSettled(true);
+        })
+        .catch(() => {
+          if (alive) setExtBridgeSettled(true);
+        });
+    };
+    load();
+    const unsub = host?.subscribe("extbridge", () => {
+      if (alive) load();
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [Boolean(effectivePluginsData), hasBrowserExtInstalled, host]);
+
+  useEffect(() => {
+    const onFocusPlugin = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (typeof id === "string" && id.trim()) {
+        setPendingFocusId(id.trim());
+      }
+    };
+    const onTabReselect = () => {
+      setSelected(prev => {
+        if (prev) returnToRef.current = prev;
+        return null;
+      });
+      setConfirmForce(false);
+      setConfirmUninstall(false);
+      setUpdateConfirmId(null);
+      setModalError(null);
+    };
+    const onFeatureNoticeSeen = () => {
+      setSpotlightDismissed(true);
+    };
+    window.addEventListener("ekd:focus-plugin", onFocusPlugin);
+    window.addEventListener("ekd:plugins-tab-reselect", onTabReselect);
+    window.addEventListener("ekd:feature-notice-seen", onFeatureNoticeSeen);
+    return () => {
+      window.removeEventListener("ekd:focus-plugin", onFocusPlugin);
+      window.removeEventListener("ekd:plugins-tab-reselect", onTabReselect);
+      window.removeEventListener("ekd:feature-notice-seen", onFeatureNoticeSeen);
+    };
+  }, []);
+
+  async function openExtBridgeSetupModal(pluginId: string, origin: "install" | "toggle" | "detail") {
+    extBridgeSetupDirtyRef.current = false;
+    extBridgeSetupOpenIdRef.current = pluginId;
+    setExtBridgeSetupPluginId(pluginId);
+    setExtBridgeSetupOrigin(origin);
+    setExtBridgeSetupError(null);
+    setExtBridgeSetupLoading(true);
+    const seedFromState = (st: ExtBridgeState) => {
+      const models = Array.isArray(st.models) ? st.models : [];
+      const availableSet = new Set(models.map(m => m.id));
+      const mode = st.modelSyncMode === "selected" ? "selected" : "all";
+      const hasSavedSelection = Array.isArray(st.selectedModelIds);
+      const savedSelected = hasSavedSelection
+        ? st.selectedModelIds!.filter(id => availableSet.has(id))
+        : [];
+      setExtBridgeSyncMode(mode);
+      setExtBridgeSelectedIds(
+        mode === "selected" && hasSavedSelection
+          ? savedSelected
+          : (savedSelected.length > 0 ? savedSelected : models.map(m => m.id)),
+      );
+      setExtBridgeHideOfficial(Boolean(st.hideOfficialModels));
+      setExtBridgeQuickModelId(
+        st.overrideQuickActions || st.overrideOfficial ? (st.targetModelId || "") : "",
+      );
+    };
+    if (extBridgeState) seedFromState(extBridgeState);
+    try {
+      const fresh = await fetchExtBridgeStatus();
+      if (fresh && extBridgeSetupOpenIdRef.current === pluginId && !extBridgeSetupDirtyRef.current) {
+        seedFromState(fresh);
+      }
+    } finally {
+      if (extBridgeSetupOpenIdRef.current === pluginId) {
+        setExtBridgeSetupLoading(false);
+      }
+    }
+  }
+
+  function closeExtBridgeSetupModal() {
+    if (extBridgeSetupBusy) return;
+    const origin = extBridgeSetupOrigin;
+    extBridgeSetupOpenIdRef.current = null;
+    extBridgeSetupDirtyRef.current = false;
+    setExtBridgeSetupPluginId(null);
+    setExtBridgeSetupError(null);
+    dismissBrowserExtSpotlight();
+    if (origin === "install") {
+      showToast("已安装「浏览器扩展桥接」，拨动开关即可配置并开启接入。");
+    }
+  }
+
+  async function confirmExtBridgeSetup() {
+    if (!extBridgeSetupPluginId || extBridgeSetupBusy) return;
+    const pluginId = extBridgeSetupPluginId;
+    const models = Array.isArray(extBridgeState?.models) ? extBridgeState.models : [];
+    const availableSet = new Set(models.map(m => m.id));
+    const cleanSelected = extBridgeSelectedIds.filter(id => availableSet.has(id));
+    if (extBridgeSyncMode === "selected" && models.length > 0 && cleanSelected.length === 0) {
+      setExtBridgeSetupError("请至少勾选 1 个要导入的模型，或选择「同步全部 Kimi Code 模型」。");
+      return;
+    }
+    setExtBridgeSetupBusy(true);
+    setExtBridgeSetupError(null);
+    setQuickError(null);
+    const targetPlugin = items.find(item => item.id === pluginId);
+    const needsEnable = !targetPlugin?.enabled;
+    let enabledDuringSetup = false;
+    try {
+      if (needsEnable) {
+        const enabledRecord = await api.plugins.enable(pluginId);
+        if (enabledRecord.state === "BLOCKED") {
+          setExtBridgeSetupPluginId(null);
+          showToast("「浏览器扩展桥接」被门禁拦截，已打开详情页查看原因。");
+          openDetail(pluginId);
+          return;
+        }
+        enabledDuringSetup = true;
+        await syncPluginHost();
+      }
+      const handover = Boolean(extBridgeState?.runtime?.systemProxy?.siblingOwner);
+      const payload: Record<string, unknown> = {
+        enabled: true,
+        injectModels: true,
+        hideOfficialModels: extBridgeHideOfficial,
+        modelSyncMode: extBridgeSyncMode,
+        selectedModelIds: extBridgeSyncMode === "selected" ? cleanSelected : [],
+        targetModelId: extBridgeQuickModelId,
+        overrideQuickActions: Boolean(extBridgeQuickModelId),
+        overrideOfficial: Boolean(extBridgeQuickModelId && extBridgeState?.overrideOfficial),
+        autoSystemProxy: true,
+        allowHandover: handover,
+      };
+      const res = host
+        ? await host.request<ExtBridgeActionResponse>("extbridge.takeover", payload)
+        : await api.extbridge.takeover(payload);
+      if (res?.state) {
+        applyExtBridgeState(res.state);
+        setExtBridgeSettled(true);
+      }
+      dismissBrowserExtSpotlight();
+      extBridgeSetupOpenIdRef.current = null;
+      extBridgeSetupDirtyRef.current = false;
+      setExtBridgeSetupPluginId(null);
+      plugins.reload();
+      const warning = typeof res?.takeover?.warning === "string" ? res.takeover.warning : "";
+      if (warning) {
+        showToast(formatExtBridgeSetupError(warning), { label: "查看详情", onClick: () => openDetail(pluginId) });
+      } else if (!res?.state?.runtime?.modelsSyncedAt) {
+        showToast(
+          "浏览器扩展桥接已开启。若开启前刚打开过扩展，旧缓存到期后会自动同步，之后每次改动 5 秒内生效。",
+          { label: "查看详情", onClick: () => openDetail(pluginId) },
+        );
+      } else {
+        showToast(
+          "浏览器扩展桥接已开启生效，可在 Chrome / Edge 的 Kimi 扩展侧边栏选用 kcp/ 模型。",
+          { label: "查看详情", onClick: () => openDetail(pluginId) },
+        );
+      }
+    } catch (cause) {
+      if (enabledDuringSetup) {
+        await api.plugins.disable(pluginId).catch(() => {});
+        await syncPluginHost().catch(() => {});
+        plugins.reload();
+      }
+      void fetchExtBridgeStatus();
+      setExtBridgeSetupError(formatExtBridgeSetupError(cause));
+    } finally {
+      setExtBridgeSetupBusy(false);
+    }
+  }
   const current = useMemo(() => items.find(item => item.id === selected) ?? null, [items, selected]);
   const detailActive = Boolean(current);
   const previewPrivileged = preview?.privilegedCapabilities ?? [];
@@ -1260,6 +1568,21 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         confirmCapabilities: true,
         confirmPrivileged: true,
       });
+      if (installed.id === BROWSER_EXT_PLUGIN_ID) {
+        dismissBrowserExtSpotlight();
+        setOfficialConfirmId(null);
+        setModalError(null);
+        plugins.reload();
+        const refreshed = await api.plugins.updates().catch(() => null);
+        if (refreshed) {
+          pluginSettingsCache.updates = refreshed;
+          setUpdateSnapshot(refreshed);
+        } else {
+          updates.reload();
+        }
+        void openExtBridgeSetupModal(installed.id, "install");
+        return;
+      }
       let migrationNeeded = false;
       if (!installed.enabled && installed.state === "DISABLED" && installed.compatible !== false) {
         try {
@@ -1403,6 +1726,40 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     { enabled: Boolean(selected) },
   );
 
+  // Must stay above all conditional early returns (detail subpage views) so
+  // React hook order never changes when opening or closing a plugin detail page.
+  useEffect(() => {
+    if (!pendingFocusId || coldLoading) return;
+    const targetId = pendingFocusId;
+    const installed = items.find(item => item.id === targetId && item.state !== "UNINSTALLED");
+    if (installed && isExtBridgePlugin(installed) && installed.enabled && !extBridgeSettled) {
+      return;
+    }
+    setPendingFocusId(null);
+    try {
+      if (window.sessionStorage.getItem(PENDING_PLUGIN_FOCUS_KEY) === targetId) {
+        window.sessionStorage.removeItem(PENDING_PLUGIN_FOCUS_KEY);
+      }
+    } catch {
+      // ignore
+    }
+    setStatusFilter("all");
+    setCategoryFilter("all");
+    if (installed) {
+      if (isExtBridgePlugin(installed) && (!installed.enabled || !isExtBridgeReady(extBridgeState))) {
+        void openExtBridgeSetupModal(installed.id, "toggle");
+      } else {
+        openDetail(installed.id);
+      }
+      return;
+    }
+    if (updateItems[targetId]) {
+      setSelected(null);
+      setModalError(null);
+      setOfficialConfirmId(targetId);
+    }
+  }, [pendingFocusId, coldLoading, items, updateItems, extBridgeState, extBridgeSettled]);
+
   async function syncHost() {
     syncCountRef.current += 1;
     setSyncing(true);
@@ -1478,6 +1835,9 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     if (kind === "uninstall") {
       const done = await action.run(() => api.plugins.uninstall(id, options));
       if (done) {
+        if (id === BROWSER_EXT_PLUGIN_ID) {
+          dismissBrowserExtSpotlight();
+        }
         await syncHost();
         setConfirmUninstall(false);
         setSelected(null);
@@ -1497,6 +1857,13 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       }
       return;
     }
+    if (kind === "enable") {
+      const target = items.find(item => item.id === id);
+      if (target && isExtBridgePlugin(target)) {
+        void openExtBridgeSetupModal(id, "detail");
+        return;
+      }
+    }
     const result = await action.run(() => (kind === "enable" ? api.plugins.enable(id) : api.plugins.disable(id)));
     if (result && "state" in result) {
       markQuickBusy(id);
@@ -1507,8 +1874,14 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       }
       if (kind === "enable") {
         await maybePromptSchedulerAutoAttach(result);
-      } else if (id === SCHEDULER_PLUGIN_ID) {
-        setAutoAttachPrompt(null);
+      } else {
+        if (id === SCHEDULER_PLUGIN_ID) {
+          setAutoAttachPrompt(null);
+        }
+        if (isExtBridgePlugin(result)) {
+          dismissBrowserExtSpotlight();
+          void fetchExtBridgeStatus();
+        }
       }
     }
   }
@@ -1517,6 +1890,11 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
      on the detail page that owns the confirmation. */
   async function quickToggle(plugin: PluginRecord, next: boolean) {
     if (batchUpdateRunningRef.current || !canStartQuickToggle({ pluginId: plugin.id, quickBusyIds: quickBusyRef.current, updatingPluginId })) return;
+    if (next && isExtBridgePlugin(plugin)) {
+      setQuickError(null);
+      void openExtBridgeSetupModal(plugin.id, "toggle");
+      return;
+    }
     setQuickError(null);
     markQuickBusy(plugin.id);
     try {
@@ -1530,8 +1908,14 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       }
       if (next) {
         await maybePromptSchedulerAutoAttach(record);
-      } else if (plugin.id === SCHEDULER_PLUGIN_ID) {
-        setAutoAttachPrompt(null);
+      } else {
+        if (plugin.id === SCHEDULER_PLUGIN_ID) {
+          setAutoAttachPrompt(null);
+        }
+        if (isExtBridgePlugin(plugin)) {
+          dismissBrowserExtSpotlight();
+          void fetchExtBridgeStatus();
+        }
       }
     } catch (error) {
       if (isMigrationGate(error)) {
@@ -1804,6 +2188,235 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     );
   })() : null;
 
+  const extBridgeSetupModal = extBridgeSetupPluginId ? (() => {
+    const models = Array.isArray(extBridgeState?.models) ? extBridgeState.models : [];
+    const availableSet = new Set(models.map(m => m.id));
+    const selectedSet = new Set(extBridgeSelectedIds.filter(id => availableSet.has(id)));
+    const sp = extBridgeState?.runtime?.systemProxy;
+    const siblingName = sp?.siblingOwner?.appName || "KimiWork +";
+    const hasSibling = Boolean(sp?.siblingOwner);
+    const chainedProxy = sp?.chainedProxy || "";
+    const confirmLabel = extBridgeSetupBusy
+      ? "正在开启接入…"
+      : (hasSibling ? "切回 KimiCode+ 并开启" : "确认并开启接入");
+
+    return (
+      <PluginModal
+        title="配置并开启「浏览器扩展桥接」"
+        subtitle="Chrome / Edge 官方 Kimi 扩展 · 零重复录 Key"
+        icon="external"
+        wide
+        busy={extBridgeSetupBusy}
+        onClose={closeExtBridgeSetupModal}
+        onConfirm={() => void confirmExtBridgeSetup()}
+        confirmDisabled={extBridgeSetupBusy || extBridgeSetupLoading || safeMode}
+        dataAttr={{ "data-ekd-extbridge-setup-modal": extBridgeSetupPluginId }}
+      >
+        {extBridgeSetupLoading && !extBridgeState ? (
+          <p className="plugin-modal-desc">正在读取当前 Kimi Code 模型列表与代理状态…</p>
+        ) : (
+          <>
+            <div className="plugin-eb-section">
+              <span className="plugin-eb-section-label">1. 模型导入方式</span>
+              <div className="plugin-eb-radio-list" role="radiogroup" aria-label="模型导入方式">
+                <label className={`plugin-eb-radio-card${extBridgeSyncMode === "all" ? " is-selected" : ""}`}>
+                  <input
+                    type="radio"
+                    name="ekd-eb-sync-mode"
+                    value="all"
+                    checked={extBridgeSyncMode === "all"}
+                    disabled={extBridgeSetupBusy}
+                    onChange={() => {
+                      extBridgeSetupDirtyRef.current = true;
+                      setExtBridgeSyncMode("all");
+                      setExtBridgeSetupError(null);
+                    }}
+                  />
+                  <span className="plugin-eb-radio-copy">
+                    <strong>同步全部 Kimi Code 模型（推荐）</strong>
+                    <span>
+                      直接复用 Kimi Code 当前已配置的全部模型（已发现 {models.length} 个），后续增删模型自动保持一致。
+                    </span>
+                  </span>
+                </label>
+                <label className={`plugin-eb-radio-card${extBridgeSyncMode === "selected" ? " is-selected" : ""}`}>
+                  <input
+                    type="radio"
+                    name="ekd-eb-sync-mode"
+                    value="selected"
+                    checked={extBridgeSyncMode === "selected"}
+                    disabled={extBridgeSetupBusy}
+                    onChange={() => {
+                      extBridgeSetupDirtyRef.current = true;
+                      setExtBridgeSyncMode("selected");
+                      setExtBridgeSetupError(null);
+                      if (extBridgeSelectedIds.length === 0 && models.length > 0) {
+                        setExtBridgeSelectedIds(models.map(m => m.id));
+                      }
+                    }}
+                  />
+                  <span className="plugin-eb-radio-copy">
+                    <strong>仅导入选定模型</strong>
+                    <span>只把下面勾选的模型加入浏览器扩展侧边栏下拉框，减少下拉列表长度。</span>
+                  </span>
+                </label>
+              </div>
+              {extBridgeSyncMode === "selected" ? (
+                <div className="plugin-eb-picker" data-ekd-extbridge-model-picker="true">
+                  <div className="plugin-eb-picker-bar">
+                    <span>
+                      {models.length > 0
+                        ? `已勾选 ${selectedSet.size} / ${models.length} 个模型`
+                        : "暂未读取到 Kimi Code 模型配置"}
+                    </span>
+                    {models.length > 0 ? (
+                      <span className="plugin-eb-picker-tools">
+                        <button
+                          type="button"
+                          className="plugin-card-link"
+                          disabled={extBridgeSetupBusy || selectedSet.size === models.length}
+                          onClick={() => {
+                            extBridgeSetupDirtyRef.current = true;
+                            setExtBridgeSelectedIds(models.map(m => m.id));
+                            setExtBridgeSetupError(null);
+                          }}
+                        >
+                          全选
+                        </button>
+                        <button
+                          type="button"
+                          className="plugin-card-link"
+                          disabled={extBridgeSetupBusy || selectedSet.size === 0}
+                          onClick={() => {
+                            extBridgeSetupDirtyRef.current = true;
+                            setExtBridgeSelectedIds([]);
+                          }}
+                        >
+                          清空
+                        </button>
+                      </span>
+                    ) : null}
+                  </div>
+                  {models.length > 0 ? (
+                    <div className="plugin-eb-picker-grid">
+                      {models.map(model => {
+                        const clean = cleanExtModelDisplayName(model);
+                        const checked = selectedSet.has(model.id);
+                        return (
+                          <label
+                            key={model.id}
+                            className="plugin-eb-picker-item"
+                            title={model.providerLabel ? `${clean} · ${model.providerLabel}` : clean}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={extBridgeSetupBusy}
+                              onChange={event => {
+                                extBridgeSetupDirtyRef.current = true;
+                                const next = new Set(selectedSet);
+                                if (event.target.checked) next.add(model.id);
+                                else next.delete(model.id);
+                                setExtBridgeSelectedIds([...next]);
+                                setExtBridgeSetupError(null);
+                              }}
+                            />
+                            <span className="plugin-eb-picker-name">{clean}</span>
+                            {model.providerLabel ? (
+                              <span className="plugin-eb-picker-prov">{model.providerLabel}</span>
+                            ) : null}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              <label className={`plugin-eb-check-card${extBridgeHideOfficial ? " is-selected" : ""}`}>
+                <input
+                  type="checkbox"
+                  checked={extBridgeHideOfficial}
+                  disabled={extBridgeSetupBusy}
+                  onChange={event => {
+                    extBridgeSetupDirtyRef.current = true;
+                    setExtBridgeHideOfficial(event.target.checked);
+                  }}
+                />
+                <span className="plugin-eb-radio-copy">
+                  <strong>隐藏官方模型</strong>
+                  <span>仅显示 Kimi Code 导入的模型；不勾选时官方模型排在前面，导入模型排在后面。</span>
+                </span>
+              </label>
+            </div>
+
+            <div className="plugin-eb-section">
+              <label className="plugin-eb-section-label" htmlFor="ekd-eb-quick-model">
+                2. 网页划词解释 / 翻译模型
+              </label>
+              <select
+                id="ekd-eb-quick-model"
+                className="plugin-eb-select"
+                value={extBridgeQuickModelId}
+                disabled={extBridgeSetupBusy}
+                onChange={event => {
+                  extBridgeSetupDirtyRef.current = true;
+                  setExtBridgeQuickModelId(event.target.value);
+                }}
+              >
+                <option value="">官方默认（不替换网页划词，侧边栏仍可自由选择 kcp/ 模型）</option>
+                {models.map(model => {
+                  const clean = cleanExtModelDisplayName(model);
+                  const prov = model.providerLabel ? ` · ${model.providerLabel}` : "";
+                  const proto = model.protocol && model.protocol !== "openai" ? ` [${model.protocol}]` : "";
+                  const rec = model.id === extBridgeState?.recommendedModelId ? " · 推荐" : "";
+                  return (
+                    <option key={model.id} value={model.id}>
+                      {`${clean}${prov}${proto}${rec}`}
+                    </option>
+                  );
+                })}
+              </select>
+              <p className="plugin-eb-hint">
+                网页划词悬浮条没有单独的模型下拉框：选「官方默认」保持官方划词，或在这里固定指定一个 Kimi Code 模型。
+              </p>
+            </div>
+
+            {hasSibling ? (
+              <InfoNote tone="warn">
+                <p>
+                  当前浏览器扩展分流正由 {siblingName} 负责；确认后会平滑切回 KimiCode+，原有系统代理设置会自动保留。
+                </p>
+              </InfoNote>
+            ) : (
+              <p className="plugin-modal-trust">
+                确认后会自动信任仅限 agent-gw.kimi.com 的本机专用证书并配置系统分流
+                {chainedProxy ? `（自动串联现有代理 ${chainedProxy}，不冲突）` : "（兼容无代理与 TUN 模式）"}
+                ，关闭开关即自动还原。
+              </p>
+            )}
+          </>
+        )}
+        {extBridgeSetupError ? (
+          <ErrorNotice message={extBridgeSetupError} onDismiss={() => setExtBridgeSetupError(null)} />
+        ) : null}
+        <div className="plugin-modal-actions">
+          <ActionButton variant="quiet" onClick={closeExtBridgeSetupModal} disabled={extBridgeSetupBusy}>
+            {extBridgeSetupOrigin === "install" ? "稍后开启" : "取消"}
+          </ActionButton>
+          <ActionButton
+            variant="primary"
+            icon="check"
+            onClick={() => void confirmExtBridgeSetup()}
+            busy={extBridgeSetupBusy}
+            disabled={extBridgeSetupBusy || extBridgeSetupLoading || safeMode}
+          >
+            {confirmLabel}
+          </ActionButton>
+        </div>
+      </PluginModal>
+    );
+  })() : null;
+
   if (current && current.state === "UNINSTALLED") {
     const meta = resolveExtensionMeta(current.id, current);
     return (
@@ -1831,6 +2444,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
             恢复官方扩展
           </ActionButton>
         </Panel>
+        {extBridgeSetupModal}
       </div>
     );
   }
@@ -1915,6 +2529,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
         {toastBanner}
         {autoAttachDialog}
         {updateConfirmModal}
+        {extBridgeSetupModal}
         {syncNotice}
         {updateCheckError ? (
           <ErrorNotice message={updateCheckError} onDismiss={() => setUpdateCheckError(null)} />
@@ -2191,7 +2806,6 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
     );
   }
 
-  const coldLoading = (!effectivePluginsData && !plugins.error) || (!effectiveUpdates && !updates.error);
   const availableUpdatesCount = Object.values(updateItems).filter(item => item.updateAvailable).length;
   const batchUpdateTargets = collectPluginUpdateTargets(items, updateItems);
   const blockedUpdatesCount = Object.values(updateItems).filter(item => item.updateAvailable && !item.canApply).length;
@@ -2205,17 +2819,42 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
 
   const officialConfirmItem = officialConfirmId ? updateItems[officialConfirmId] ?? null : null;
 
+  const extBridgeStatusKnown = !browserExtRecord || !browserExtRecord.enabled || extBridgeState !== null;
+  const showBrowserExtSpotlight =
+    !coldLoading
+    && !safeMode
+    && !spotlightDismissed
+    && extBridgeStatusKnown
+    && !isExtBridgeReady(extBridgeState)
+    && Boolean(browserExtRecord || updateItems[BROWSER_EXT_PLUGIN_ID]);
+
   function renderCatalogCard(card: CatalogCardItem) {
     if (card.kind === "installed-plugin") {
       const { plugin, meta, update } = card;
       const hasUpdate = Boolean(update?.updateAvailable);
       const isFaulted = plugin.state === "FAULTED" || plugin.state === "CORRUPT" || plugin.state === "BLOCKED";
       const isUpdating = updatingPluginId === plugin.id;
+      const isBrowserExt = isExtBridgePlugin(plugin);
+      const bridgeReady = isBrowserExt ? isExtBridgeReady(extBridgeState) : false;
+      const bridgeToggleChecked = isBrowserExt
+        ? Boolean(plugin.enabled && (extBridgeState ? extBridgeState.enabled : true))
+        : Boolean(plugin.enabled);
+      const bridgeSibling = isBrowserExt ? extBridgeState?.runtime?.systemProxy?.siblingOwner : null;
       const badge = isFaulted
         ? { label: "异常", tone: "error" as const }
         : hasUpdate
           ? { label: "可更新", tone: "update" as const }
-          : null;
+          : isBrowserExt && plugin.enabled && extBridgeState
+            ? bridgeSibling
+              ? { label: `由 ${bridgeSibling.appName || "KimiWork +"} 代理`, tone: "warn" as const }
+              : !extBridgeState.enabled
+                ? { label: "未接入", tone: "warn" as const }
+                : !extBridgeState.runtime?.cert?.trusted
+                  ? { label: "待信任证书", tone: "warn" as const }
+                  : bridgeReady
+                    ? { label: "已接入", tone: "ok" as const }
+                    : null
+            : null;
       return (
         <li
           key={card.id}
@@ -2223,7 +2862,7 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
             if (node) rowRefs.current.set(plugin.id, node);
             else rowRefs.current.delete(plugin.id);
           }}
-          className={`plugin-card is-clickable ${plugin.enabled ? "is-enabled" : ""} ${isFaulted ? "is-faulted" : ""}`}
+          className={`plugin-card is-clickable ${bridgeToggleChecked ? "is-enabled" : ""} ${isFaulted ? "is-faulted" : ""}`}
           data-ekd-plugin-card={plugin.id}
           data-ekd-card-state="installed"
           tabIndex={0}
@@ -2254,15 +2893,15 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
               {canQuickToggle(plugin) ? (
                 <Toggle
                   hideLabel
-                  label={plugin.enabled ? `停用「${meta.displayName}」` : `启用「${meta.displayName}」`}
-                  checked={Boolean(plugin.enabled)}
+                  label={bridgeToggleChecked ? `停用「${meta.displayName}」` : `启用「${meta.displayName}」`}
+                  checked={bridgeToggleChecked}
                   disabled={isPluginToggleDisabled({
                     pluginId: plugin.id,
-                    enabled: Boolean(plugin.enabled),
+                    enabled: bridgeToggleChecked,
                     safeMode,
                     quickBusyIds,
                     updatingPluginId: updatingPluginId ?? installingOfficialId ?? (batchUpdateRunning ? "batch" : null),
-                    detailBusyForPlugin: detailActive && selected === plugin.id && action.busy,
+                    detailBusyForPlugin: (detailActive && selected === plugin.id && action.busy) || extBridgeSetupBusy,
                   })}
                   onChange={next => void quickToggle(plugin, next)}
                 />
@@ -2292,6 +2931,18 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
                 }}
               >
                 {isUpdating ? "更新中…" : `更新 v${update.latestVersion}`}
+              </button>
+            ) : isBrowserExt && extBridgeStatusKnown && !bridgeReady ? (
+              <button
+                type="button"
+                className="plugin-card-link is-update"
+                disabled={safeMode || extBridgeSetupBusy}
+                onClick={event => {
+                  event.stopPropagation();
+                  void openExtBridgeSetupModal(plugin.id, "toggle");
+                }}
+              >
+                配置接入 ›
               </button>
             ) : plugin.hasSettings ? (
               <button
@@ -2505,11 +3156,56 @@ export function PluginSettings({ host = null, onDetailChange }: PluginSettingsPr
       {updateCheckError ? <ErrorNotice message={updateCheckError} onDismiss={() => setUpdateCheckError(null)} /> : null}
       {autoAttachDialog}
       {updateConfirmModal}
+      {extBridgeSetupModal}
       {syncNotice}
       {safeMode ? (
         <InfoNote tone="warn">
           <p>安全模式已开启。所有增强插件都已停用，安装与启用都会被拒绝。关闭安全模式后可以重新启用。</p>
         </InfoNote>
+      ) : null}
+
+      {showBrowserExtSpotlight ? (
+        <div className="plugin-spotlight" data-ekd-browser-ext-spotlight="true">
+          <div className="plugin-spotlight-copy">
+            <div className="plugin-spotlight-title">
+              <Icon name="external" size={14} />
+              <strong>新能力 · 浏览器扩展桥接</strong>
+              <span className="plugin-card-badge is-update">Chrome / Edge</span>
+            </div>
+            <p>
+              把 Kimi Code 已配置的全部或自选模型直接接入官方 Kimi 浏览器扩展侧边栏，支持网页划词替换，并与 KimiWork+ 零冲突共存。
+            </p>
+          </div>
+          <div className="plugin-spotlight-actions">
+            <ActionButton
+              variant="quiet"
+              onClick={dismissBrowserExtSpotlight}
+              disabled={extBridgeSetupBusy || installingOfficialId === BROWSER_EXT_PLUGIN_ID}
+            >
+              不再提示
+            </ActionButton>
+            {browserExtRecord ? (
+              <ActionButton
+                variant="primary"
+                onClick={() => void openExtBridgeSetupModal(browserExtRecord.id, "toggle")}
+                disabled={extBridgeSetupBusy}
+              >
+                配置并开启
+              </ActionButton>
+            ) : (
+              <ActionButton
+                variant="primary"
+                onClick={() => {
+                  setModalError(null);
+                  setOfficialConfirmId(BROWSER_EXT_PLUGIN_ID);
+                }}
+                disabled={installingOfficialId !== null || updateOperationsBusy}
+              >
+                {installingOfficialId === BROWSER_EXT_PLUGIN_ID ? "安装中…" : "安装并开启"}
+              </ActionButton>
+            )}
+          </div>
+        </div>
       ) : null}
 
       {installOpen ? (

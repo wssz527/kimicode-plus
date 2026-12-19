@@ -196,6 +196,68 @@
   cursor: pointer;
 }
 
+.kcp-eb-mode-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09)));
+  background: light-dark(rgba(15, 23, 42, 0.025), rgba(255, 255, 255, 0.025));
+}
+
+.kcp-eb-mode-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.kcp-eb-model-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.kcp-eb-model-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px 10px;
+  max-height: 176px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1)));
+  background: var(--color-bg, light-dark(#ffffff, rgba(0, 0, 0, 0.16)));
+}
+
+.kcp-eb-model-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.kcp-eb-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kcp-eb-model-prov {
+  flex: none;
+  font-size: 11px;
+  color: var(--color-text-muted, light-dark(#57606a, #9ba3b4));
+}
+
+.kcp-eb-btn--xs {
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+
 .kcp-eb-details {
   border-radius: 10px;
   border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.1)));

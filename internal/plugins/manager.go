@@ -1969,6 +1969,9 @@ func (m *Manager) handleRuntime(w http.ResponseWriter, r *http.Request) {
 	if len(params) == 0 {
 		params = json.RawMessage("{}")
 	}
+	if isInteractiveExtBridgePluginAction(action) {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
+	}
 	value, err := m.runAction(r.Context(), id, body.Token, action, params, nil)
 	if err != nil {
 		fail(w, err)

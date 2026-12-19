@@ -179,7 +179,7 @@ function createStore(ctx) {
     }
   }
   async function takeover(patch) {
-    const res = await runBusy("takeover", (timeoutMs) => requestWithTimeout(ctx.core, "extbridge.takeover", patch || {}, { timeoutMs }), 9e4);
+    const res = await runBusy("takeover", (timeoutMs) => requestWithTimeout(ctx.core, "extbridge.takeover", patch || {}, { timeoutMs }), 12e4);
     if (!res || disposed) return res;
     const warning = res.takeover?.warning;
     const hasWarning = typeof warning === "string" ? warning.length > 0 : Boolean(warning);
@@ -196,7 +196,17 @@ function createStore(ctx) {
   async function save(patch) {
     const res = await runBusy("save", (timeoutMs) => requestWithTimeout(ctx.core, "extbridge.save", patch || {}, { timeoutMs }), 2e4);
     if (res && !disposed) {
-      setBanner("ok", "已保存扩展桥接设置。");
+      const rt = res.state?.runtime || {};
+      const touchesCatalog = patch && ("hideOfficialModels" in patch || "modelSyncMode" in patch || "selectedModelIds" in patch || "injectModels" in patch || "overrideOfficial" in patch || "targetModelId" in patch);
+      if (touchesCatalog && res.state?.enabled && rt.running) {
+        if (Number(rt.modelsSyncedAt || 0) > 0) {
+          setBanner("ok", "已保存设置，浏览器扩展将在约 5 秒内自动同步。");
+        } else {
+          setBanner("info", "已保存设置，正等待浏览器扩展拉取新列表（旧缓存到期后会自动同步，之后每次改动 5 秒内生效）。");
+        }
+      } else {
+        setBanner("ok", "已保存扩展桥接设置。");
+      }
     }
     return res;
   }
@@ -274,7 +284,7 @@ function createStore(ctx) {
 }
 
 // plugins/browser-ext-src/src/styles/browser-ext.css
-var browser_ext_default = '.kcp-eb-root {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  font-size: 13px;\n  line-height: 1.5;\n  color: var(--color-text, light-dark(#1f2328, #e6edf3));\n}\n\n.kcp-eb-card {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 14px 16px;\n  border-radius: 12px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.1)));\n  background: var(--color-surface, light-dark(#ffffff, rgba(255, 255, 255, 0.03)));\n}\n\n.kcp-eb-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n\n.kcp-eb-title-wrap {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  min-width: 0;\n}\n\n.kcp-eb-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 600;\n}\n\n.kcp-eb-badge {\n  display: inline-flex;\n  align-items: center;\n  padding: 2px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.kcp-eb-badge[data-tone="ok"] {\n  background: light-dark(rgba(22, 163, 74, 0.12), rgba(74, 222, 128, 0.16));\n  color: light-dark(#15803d, #86efac);\n}\n\n.kcp-eb-badge[data-tone="warn"] {\n  background: light-dark(rgba(217, 119, 6, 0.14), rgba(251, 191, 36, 0.18));\n  color: light-dark(#b45309, #fcd34d);\n}\n\n.kcp-eb-badge[data-tone="bad"] {\n  background: light-dark(rgba(220, 38, 38, 0.12), rgba(248, 113, 113, 0.18));\n  color: light-dark(#b91c1c, #fca5a5);\n}\n\n.kcp-eb-badge[data-tone="neutral"] {\n  background: light-dark(rgba(100, 116, 139, 0.12), rgba(148, 163, 184, 0.16));\n  color: var(--color-text-muted, light-dark(#57606a, #9ba3b4));\n}\n\n.kcp-eb-actions {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.kcp-eb-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 6px 12px;\n  border-radius: 8px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.16)));\n  background: transparent;\n  color: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: opacity 0.15s ease, background 0.15s ease;\n}\n\n.kcp-eb-btn:hover:not(:disabled) {\n  background: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.08));\n}\n\n.kcp-eb-btn:disabled {\n  opacity: 0.52;\n  cursor: not-allowed;\n}\n\n.kcp-eb-btn--primary {\n  background: var(--color-accent, #2563eb);\n  border-color: var(--color-accent, #2563eb);\n  color: #ffffff;\n}\n\n.kcp-eb-btn--primary:hover:not(:disabled) {\n  background: var(--color-accent, #2563eb);\n  opacity: 0.9;\n}\n\n.kcp-eb-btn--danger {\n  color: light-dark(#b91c1c, #fca5a5);\n  border-color: light-dark(rgba(220, 38, 38, 0.28), rgba(248, 113, 113, 0.3));\n}\n\n.kcp-eb-muted {\n  margin: 0;\n  font-size: 12px;\n  color: var(--color-text-muted, light-dark(#57606a, #9ba3b4));\n}\n\n.kcp-eb-banner {\n  padding: 9px 12px;\n  border-radius: 8px;\n  font-size: 12px;\n  border: 1px solid transparent;\n}\n\n.kcp-eb-banner[data-tone="ok"] {\n  background: light-dark(rgba(22, 163, 74, 0.09), rgba(74, 222, 128, 0.12));\n  border-color: light-dark(rgba(22, 163, 74, 0.22), rgba(74, 222, 128, 0.25));\n  color: light-dark(#166534, #bbf7d0);\n}\n\n.kcp-eb-banner[data-tone="warn"] {\n  background: light-dark(rgba(217, 119, 6, 0.1), rgba(251, 191, 36, 0.12));\n  border-color: light-dark(rgba(217, 119, 6, 0.25), rgba(251, 191, 36, 0.28));\n  color: light-dark(#92400e, #fde68a);\n}\n\n.kcp-eb-banner[data-tone="error"] {\n  background: light-dark(rgba(220, 38, 38, 0.09), rgba(248, 113, 113, 0.12));\n  border-color: light-dark(rgba(220, 38, 38, 0.24), rgba(248, 113, 113, 0.28));\n  color: light-dark(#991b1b, #fecaca);\n}\n\n.kcp-eb-banner[data-tone="info"] {\n  background: light-dark(rgba(37, 99, 235, 0.08), rgba(96, 165, 250, 0.12));\n  border-color: light-dark(rgba(37, 99, 235, 0.2), rgba(96, 165, 250, 0.24));\n}\n\n.kcp-eb-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.kcp-eb-field {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n.kcp-eb-label {\n  font-size: 12px;\n  font-weight: 500;\n}\n\n.kcp-eb-select,\n.kcp-eb-input {\n  width: 100%;\n  max-width: 420px;\n  padding: 6px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.15), rgba(255, 255, 255, 0.16)));\n  background: var(--color-bg, light-dark(#ffffff, #161b22));\n  color: inherit;\n  font-size: 12px;\n}\n\n.kcp-eb-input--port {\n  width: 110px;\n}\n\n.kcp-eb-check {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  font-size: 12px;\n  cursor: pointer;\n}\n\n.kcp-eb-details {\n  border-radius: 10px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.1)));\n  padding: 10px 14px;\n}\n\n.kcp-eb-details > summary {\n  cursor: pointer;\n  font-size: 12px;\n  font-weight: 600;\n  user-select: none;\n}\n\n.kcp-eb-details-body {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.kcp-eb-code {\n  display: block;\n  padding: 8px 10px;\n  border-radius: 8px;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11px;\n  word-break: break-all;\n  background: light-dark(rgba(15, 23, 42, 0.05), rgba(255, 255, 255, 0.06));\n}\n\n.kcp-eb-divider {\n  height: 1px;\n  background: var(--color-line, light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08)));\n}\n';
+var browser_ext_default = '.kcp-eb-root {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  font-size: 13px;\n  line-height: 1.5;\n  color: var(--color-text, light-dark(#1f2328, #e6edf3));\n}\n\n.kcp-eb-card {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 14px 16px;\n  border-radius: 12px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.1)));\n  background: var(--color-surface, light-dark(#ffffff, rgba(255, 255, 255, 0.03)));\n}\n\n.kcp-eb-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n\n.kcp-eb-title-wrap {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  min-width: 0;\n}\n\n.kcp-eb-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 600;\n}\n\n.kcp-eb-badge {\n  display: inline-flex;\n  align-items: center;\n  padding: 2px 8px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 600;\n  white-space: nowrap;\n}\n\n.kcp-eb-badge[data-tone="ok"] {\n  background: light-dark(rgba(22, 163, 74, 0.12), rgba(74, 222, 128, 0.16));\n  color: light-dark(#15803d, #86efac);\n}\n\n.kcp-eb-badge[data-tone="warn"] {\n  background: light-dark(rgba(217, 119, 6, 0.14), rgba(251, 191, 36, 0.18));\n  color: light-dark(#b45309, #fcd34d);\n}\n\n.kcp-eb-badge[data-tone="bad"] {\n  background: light-dark(rgba(220, 38, 38, 0.12), rgba(248, 113, 113, 0.18));\n  color: light-dark(#b91c1c, #fca5a5);\n}\n\n.kcp-eb-badge[data-tone="neutral"] {\n  background: light-dark(rgba(100, 116, 139, 0.12), rgba(148, 163, 184, 0.16));\n  color: var(--color-text-muted, light-dark(#57606a, #9ba3b4));\n}\n\n.kcp-eb-actions {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.kcp-eb-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 6px 12px;\n  border-radius: 8px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.16)));\n  background: transparent;\n  color: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: opacity 0.15s ease, background 0.15s ease;\n}\n\n.kcp-eb-btn:hover:not(:disabled) {\n  background: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.08));\n}\n\n.kcp-eb-btn:disabled {\n  opacity: 0.52;\n  cursor: not-allowed;\n}\n\n.kcp-eb-btn--primary {\n  background: var(--color-accent, #2563eb);\n  border-color: var(--color-accent, #2563eb);\n  color: #ffffff;\n}\n\n.kcp-eb-btn--primary:hover:not(:disabled) {\n  background: var(--color-accent, #2563eb);\n  opacity: 0.9;\n}\n\n.kcp-eb-btn--danger {\n  color: light-dark(#b91c1c, #fca5a5);\n  border-color: light-dark(rgba(220, 38, 38, 0.28), rgba(248, 113, 113, 0.3));\n}\n\n.kcp-eb-muted {\n  margin: 0;\n  font-size: 12px;\n  color: var(--color-text-muted, light-dark(#57606a, #9ba3b4));\n}\n\n.kcp-eb-banner {\n  padding: 9px 12px;\n  border-radius: 8px;\n  font-size: 12px;\n  border: 1px solid transparent;\n}\n\n.kcp-eb-banner[data-tone="ok"] {\n  background: light-dark(rgba(22, 163, 74, 0.09), rgba(74, 222, 128, 0.12));\n  border-color: light-dark(rgba(22, 163, 74, 0.22), rgba(74, 222, 128, 0.25));\n  color: light-dark(#166534, #bbf7d0);\n}\n\n.kcp-eb-banner[data-tone="warn"] {\n  background: light-dark(rgba(217, 119, 6, 0.1), rgba(251, 191, 36, 0.12));\n  border-color: light-dark(rgba(217, 119, 6, 0.25), rgba(251, 191, 36, 0.28));\n  color: light-dark(#92400e, #fde68a);\n}\n\n.kcp-eb-banner[data-tone="error"] {\n  background: light-dark(rgba(220, 38, 38, 0.09), rgba(248, 113, 113, 0.12));\n  border-color: light-dark(rgba(220, 38, 38, 0.24), rgba(248, 113, 113, 0.28));\n  color: light-dark(#991b1b, #fecaca);\n}\n\n.kcp-eb-banner[data-tone="info"] {\n  background: light-dark(rgba(37, 99, 235, 0.08), rgba(96, 165, 250, 0.12));\n  border-color: light-dark(rgba(37, 99, 235, 0.2), rgba(96, 165, 250, 0.24));\n}\n\n.kcp-eb-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.kcp-eb-field {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n.kcp-eb-label {\n  font-size: 12px;\n  font-weight: 500;\n}\n\n.kcp-eb-select,\n.kcp-eb-input {\n  width: 100%;\n  max-width: 420px;\n  padding: 6px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.15), rgba(255, 255, 255, 0.16)));\n  background: var(--color-bg, light-dark(#ffffff, #161b22));\n  color: inherit;\n  font-size: 12px;\n}\n\n.kcp-eb-input--port {\n  width: 110px;\n}\n\n.kcp-eb-check {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  font-size: 12px;\n  cursor: pointer;\n}\n\n.kcp-eb-mode-group {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09)));\n  background: light-dark(rgba(15, 23, 42, 0.025), rgba(255, 255, 255, 0.025));\n}\n\n.kcp-eb-mode-options {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px 16px;\n}\n\n.kcp-eb-model-picker {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin-top: 4px;\n}\n\n.kcp-eb-model-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));\n  gap: 6px 10px;\n  max-height: 176px;\n  overflow-y: auto;\n  padding: 8px 10px;\n  border-radius: 8px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1)));\n  background: var(--color-bg, light-dark(#ffffff, rgba(0, 0, 0, 0.16)));\n}\n\n.kcp-eb-model-item {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  font-size: 12px;\n  cursor: pointer;\n  min-width: 0;\n}\n\n.kcp-eb-model-name {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.kcp-eb-model-prov {\n  flex: none;\n  font-size: 11px;\n  color: var(--color-text-muted, light-dark(#57606a, #9ba3b4));\n}\n\n.kcp-eb-btn--xs {\n  padding: 3px 8px;\n  font-size: 11px;\n  border-radius: 6px;\n}\n\n.kcp-eb-details {\n  border-radius: 10px;\n  border: 1px solid var(--color-line, light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.1)));\n  padding: 10px 14px;\n}\n\n.kcp-eb-details > summary {\n  cursor: pointer;\n  font-size: 12px;\n  font-weight: 600;\n  user-select: none;\n}\n\n.kcp-eb-details-body {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  margin-top: 12px;\n}\n\n.kcp-eb-code {\n  display: block;\n  padding: 8px 10px;\n  border-radius: 8px;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11px;\n  word-break: break-all;\n  background: light-dark(rgba(15, 23, 42, 0.05), rgba(255, 255, 255, 0.06));\n}\n\n.kcp-eb-divider {\n  height: 1px;\n  background: var(--color-line, light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08)));\n}\n';
 
 // plugins/browser-ext-src/src/ui/panel.js
 var STYLE_ID = "kcp-browser-ext-styles";
@@ -301,6 +311,33 @@ function handlePrimary(store, summary, data) {
     autoSystemProxy: handover || data?.autoSystemProxy !== false,
     injectModels: data?.injectModels !== false
   });
+}
+function deriveModelSyncNotice(data) {
+  if (!data || !data.enabled) return null;
+  const rt = data.runtime || {};
+  const cert = rt.cert || {};
+  const sp = rt.systemProxy || {};
+  if (!rt.running || !cert.trusted || sp.siblingOwner) return null;
+  if (data.autoSystemProxy !== false && !sp.active && !sp.conflictPac) return null;
+  const cfgRev = Number(rt.modelsConfigRev || 0);
+  const syncRev = Number(rt.modelsSyncedRev || 0);
+  const syncAt = Number(rt.modelsSyncedAt || 0);
+  if (syncAt > 0 && (cfgRev === 0 || syncRev >= cfgRev)) {
+    return {
+      tone: "ok",
+      text: "浏览器扩展已同步最新模型列表（后续修改将在约 5 秒内自动刷新，无需刷新网页或重载扩展）。"
+    };
+  }
+  if (syncAt > 0 && syncRev < cfgRev) {
+    return {
+      tone: "info",
+      text: "配置已保存，正等待浏览器扩展自动刷新（约 5 秒内生效，无需刷新网页或重载扩展）。"
+    };
+  }
+  return {
+    tone: "info",
+    text: "已开启接入，正等待浏览器扩展同步模型列表（若开启前刚打开过扩展，官方本地缓存到期后会自动刷新，之后每次改动约 5 秒内生效；无需手动重载扩展）。"
+  };
 }
 function deriveStatusSummary(data) {
   if (!data) {
@@ -519,12 +556,121 @@ function mountExtBridgePanel(ctx, container, store) {
     );
     children.push(statusCard);
     if (data) {
+      const injectEnabled = data.injectModels !== false;
+      const syncMode = data.modelSyncMode === "selected" ? "selected" : "all";
+      const savedSelectedIds = Array.isArray(data.selectedModelIds) ? data.selectedModelIds.filter((id) => typeof id === "string" && id.trim()) : [];
+      const availableIds = new Set(models.map((m) => m.id));
+      const selectedSet = new Set(savedSelectedIds.filter((id) => availableIds.has(id)));
+      const activeInjectedCount = !injectEnabled ? 0 : syncMode === "selected" ? selectedSet.size : models.length;
       const injectCheck = el("input", {
         type: "checkbox",
-        checked: data.injectModels !== false,
+        checked: injectEnabled,
         disabled: busy,
         onChange: (e) => void store.save({ injectModels: Boolean(e.target.checked) })
       });
+      const hideOfficialCheck = injectEnabled ? el(
+        "label",
+        { className: "kcp-eb-check" },
+        el("input", {
+          type: "checkbox",
+          checked: Boolean(data.hideOfficialModels),
+          disabled: busy,
+          onChange: (e) => void store.save({ hideOfficialModels: Boolean(e.target.checked) })
+        }),
+        "隐藏官方模型（仅显示 Kimi Code 导入的模型；不隐藏时官方模型在前，导入模型在后）"
+      ) : null;
+      const modeAllRadio = el("input", {
+        type: "radio",
+        name: "kcp-eb-sync-mode",
+        value: "all",
+        checked: syncMode === "all",
+        disabled: busy,
+        onChange: () => {
+          if (syncMode !== "all") void store.save({ modelSyncMode: "all" });
+        }
+      });
+      const modeSelectedRadio = el("input", {
+        type: "radio",
+        name: "kcp-eb-sync-mode",
+        value: "selected",
+        checked: syncMode === "selected",
+        disabled: busy,
+        onChange: () => {
+          if (syncMode !== "selected") {
+            const initial = selectedSet.size > 0 ? [...selectedSet] : models.map((m) => m.id);
+            void store.save({ modelSyncMode: "selected", selectedModelIds: initial });
+          }
+        }
+      });
+      let modelPickerNode = null;
+      if (injectEnabled && syncMode === "selected") {
+        const selectAllBtn = el("button", {
+          type: "button",
+          className: "kcp-eb-btn kcp-eb-btn--xs",
+          disabled: busy || models.length === 0 || selectedSet.size === models.length,
+          text: "全选",
+          onClick: () => void store.save({ modelSyncMode: "selected", selectedModelIds: models.map((m) => m.id) })
+        });
+        const clearAllBtn = el("button", {
+          type: "button",
+          className: "kcp-eb-btn kcp-eb-btn--xs",
+          disabled: busy || selectedSet.size === 0,
+          text: "清空",
+          onClick: () => void store.save({ modelSyncMode: "selected", selectedModelIds: [] })
+        });
+        const grid = el(
+          "div",
+          { className: "kcp-eb-model-grid" },
+          ...models.map((m) => {
+            const clean = cleanModelDisplayName(m);
+            const checked = selectedSet.has(m.id);
+            return el(
+              "label",
+              { className: "kcp-eb-model-item", title: m.providerLabel ? `${clean} · ${m.providerLabel}` : clean },
+              el("input", {
+                type: "checkbox",
+                checked,
+                disabled: busy,
+                onChange: (e) => {
+                  const next = new Set(selectedSet);
+                  if (e.target.checked) next.add(m.id);
+                  else next.delete(m.id);
+                  void store.save({ modelSyncMode: "selected", selectedModelIds: [...next] });
+                }
+              }),
+              el("span", { className: "kcp-eb-model-name", text: clean }),
+              m.providerLabel ? el("span", { className: "kcp-eb-model-prov", text: m.providerLabel }) : null
+            );
+          })
+        );
+        modelPickerNode = el(
+          "div",
+          { className: "kcp-eb-model-picker" },
+          el(
+            "div",
+            { className: "kcp-eb-row" },
+            el("span", {
+              className: "kcp-eb-muted",
+              text: models.length > 0 ? `已勾选 ${selectedSet.size} / ${models.length} 个模型导入浏览器扩展侧边栏` : "暂未发现可用的 Kimi Code 模型"
+            }),
+            el("div", { className: "kcp-eb-actions" }, selectAllBtn, clearAllBtn)
+          ),
+          models.length > 0 ? grid : null,
+          models.length > 0 && selectedSet.size === 0 ? el("p", { className: "kcp-eb-muted", text: "未勾选任何模型时，侧边栏下拉框将仅保留官方模型。" }) : null
+        );
+      }
+      const modeSection = injectEnabled ? el(
+        "div",
+        { className: "kcp-eb-mode-group" },
+        el("span", { className: "kcp-eb-label", text: "模型导入方式" }),
+        el(
+          "div",
+          { className: "kcp-eb-mode-options" },
+          el("label", { className: "kcp-eb-check" }, modeAllRadio, `同步全部 Kimi Code 模型（与当前配置保持一致，共 ${models.length} 个）`),
+          el("label", { className: "kcp-eb-check" }, modeSelectedRadio, "仅导入选定模型")
+        ),
+        modelPickerNode
+      ) : null;
       const currentTarget = data.overrideQuickActions || data.overrideOfficial ? data.targetModelId || "" : "";
       const selectEl = el("select", {
         className: "kcp-eb-select",
@@ -578,21 +724,33 @@ function mountExtBridgePanel(ctx, container, store) {
         }),
         "同时设为浏览器扩展默认模型（覆盖官方默认模型）"
       ) : null;
+      const modelSyncNotice = deriveModelSyncNotice(data);
+      const modelSyncBanner = modelSyncNotice ? el("div", {
+        className: "kcp-eb-banner",
+        dataset: { tone: modelSyncNotice.tone, ebSyncNotice: "true" },
+        text: modelSyncNotice.text
+      }) : null;
       const modelsCard = el(
         "div",
         { className: "kcp-eb-card" },
         el(
           "div",
           { className: "kcp-eb-head" },
-          el("h4", { className: "kcp-eb-title", text: `Kimi Code 模型映射（已发现 ${models.length} 个模型）` }),
+          el("h4", {
+            className: "kcp-eb-title",
+            text: syncMode === "selected" && injectEnabled ? `Kimi Code 模型映射（已选 ${activeInjectedCount} / ${models.length} 个模型）` : `Kimi Code 模型映射（已发现 ${models.length} 个模型）`
+          }),
           el("span", { className: "kcp-eb-muted", text: "零重复录 Key · 关窗常驻在线" })
         ),
         el(
           "label",
           { className: "kcp-eb-check" },
           injectCheck,
-          "向浏览器扩展侧边栏下拉框注入 Kimi Code 全部模型（kcp/ 前缀）"
+          "向浏览器扩展侧边栏下拉框注入 Kimi Code 模型（kcp/ 前缀）"
         ),
+        hideOfficialCheck,
+        modeSection,
+        modelSyncBanner,
         el(
           "div",
           { className: "kcp-eb-field" },

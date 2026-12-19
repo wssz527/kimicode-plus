@@ -220,6 +220,8 @@ func TestNativeActionPermissions(t *testing.T) {
 		{"planner.threads", "chat:read"}, {"planner.send", "chat:write"},
 		{"update.status", "update:read"}, {"update.apply", "update:write"},
 		{"accounts.list", "credentials:read"}, {"accounts.rename", "credentials:write"},
+		{"extbridge.status", "core:read"}, {"extbridge.test", "core:read"},
+		{"extbridge.save", "settings:write"}, {"extbridge.takeover", "settings:write"},
 		{"cache.receipts", "usage:read"}, {"contracts.report", "adapter:write"},
 	} {
 		if actual := nativeActionPermission(tc.action); actual != tc.permission {

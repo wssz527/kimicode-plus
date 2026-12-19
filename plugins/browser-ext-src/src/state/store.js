@@ -118,7 +118,7 @@ function createStore(ctx) {
 
   async function takeover(patch) {
     const res = await runBusy("takeover", timeoutMs =>
-      callExtBridge(ctx.core, "extbridge.takeover", patch || {}, { timeoutMs }), 90_000);
+      callExtBridge(ctx.core, "extbridge.takeover", patch || {}, { timeoutMs }), 120_000);
     if (!res || disposed) return res;
     const warning = res.takeover?.warning;
     const hasWarning = typeof warning === "string" ? warning.length > 0 : Boolean(warning);
@@ -139,7 +139,24 @@ function createStore(ctx) {
     const res = await runBusy("save", timeoutMs =>
       callExtBridge(ctx.core, "extbridge.save", patch || {}, { timeoutMs }), 20_000);
     if (res && !disposed) {
-      setBanner("ok", "已保存扩展桥接设置。");
+      const rt = res.state?.runtime || {};
+      const touchesCatalog = patch && (
+        "hideOfficialModels" in patch
+        || "modelSyncMode" in patch
+        || "selectedModelIds" in patch
+        || "injectModels" in patch
+        || "overrideOfficial" in patch
+        || "targetModelId" in patch
+      );
+      if (touchesCatalog && res.state?.enabled && rt.running) {
+        if (Number(rt.modelsSyncedAt || 0) > 0) {
+          setBanner("ok", "已保存设置，浏览器扩展将在约 5 秒内自动同步。");
+        } else {
+          setBanner("info", "已保存设置，正等待浏览器扩展拉取新列表（旧缓存到期后会自动同步，之后每次改动 5 秒内生效）。");
+        }
+      } else {
+        setBanner("ok", "已保存扩展桥接设置。");
+      }
     }
     return res;
   }

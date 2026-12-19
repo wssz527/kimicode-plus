@@ -594,8 +594,64 @@ export function applyHostUI(): Promise<HostUIStatus> {
   return desktopAction<HostUIStatus>("hostui.apply");
 }
 
+export interface ExtBridgeModel {
+  id: string;
+  displayName?: string;
+  providerLabel?: string;
+  protocol?: string;
+  isKimiCode?: boolean;
+}
+
+export interface ExtBridgeState {
+  enabled: boolean;
+  port: number;
+  targetModelId: string;
+  overrideQuickActions: boolean;
+  overrideOfficial: boolean;
+  injectModels: boolean;
+  hideOfficialModels?: boolean;
+  modelSyncMode?: "all" | "selected";
+  selectedModelIds?: string[];
+  autoSystemProxy: boolean;
+  recommendedModelId?: string;
+  models: ExtBridgeModel[];
+  runtime?: {
+    running?: boolean;
+    port?: number;
+    modelsConfigRev?: number;
+    modelsSyncedRev?: number;
+    modelsSyncedAt?: number;
+    cert?: { exists?: boolean; trusted?: boolean };
+    systemProxy?: {
+      active?: boolean;
+      conflictPac?: boolean;
+      conflictPacUrl?: string;
+      chainedProxy?: string;
+      siblingOwner?: { appId?: string; appName?: string; alive?: boolean } | null;
+    };
+  };
+}
+
+export interface ExtBridgeActionResponse {
+  ok: boolean;
+  state: ExtBridgeState;
+  takeover?: { ok?: boolean; warning?: string };
+}
+
 export function resetHostUI(): Promise<HostUIStatus> {
   return desktopAction<HostUIStatus>("hostui.reset");
+}
+
+export function extBridgeStatus(): Promise<ExtBridgeState> {
+  return desktopAction<ExtBridgeState>("extbridge.status");
+}
+
+export function extBridgeSave(patch: Record<string, unknown>): Promise<ExtBridgeActionResponse> {
+  return desktopAction<ExtBridgeActionResponse>("extbridge.save", patch);
+}
+
+export function extBridgeTakeover(patch: Record<string, unknown>): Promise<ExtBridgeActionResponse> {
+  return desktopAction<ExtBridgeActionResponse>("extbridge.takeover", patch);
 }
 
 export const devWatch = {
@@ -623,6 +679,11 @@ export const api = {
     check: checkHostUI,
     apply: applyHostUI,
     reset: resetHostUI,
+  },
+  extbridge: {
+    status: extBridgeStatus,
+    save: extBridgeSave,
+    takeover: extBridgeTakeover,
   },
   devWatch,
   pluginLegal: (id: string) => request<PluginLegal>(`/plugins/${encodeURIComponent(id)}/legal`),

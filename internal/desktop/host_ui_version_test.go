@@ -49,8 +49,8 @@ func TestHostUIVersionComparisonTracksEmbeddedVersion(t *testing.T) {
 }
 
 func TestHostUIEmbeddedVersionSelection(t *testing.T) {
-	if webassets.EmbeddedHostUIVersion != "0.2.30" {
-		t.Fatalf("embedded Host UI version = %q, want 0.2.30", webassets.EmbeddedHostUIVersion)
+	if webassets.EmbeddedHostUIVersion != "0.2.31" {
+		t.Fatalf("embedded Host UI version = %q, want 0.2.31", webassets.EmbeddedHostUIVersion)
 	}
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -70,11 +70,11 @@ func TestHostUIEmbeddedVersionSelection(t *testing.T) {
 		source  string
 		removed bool
 	}{
-		{"locked 0.2.19 on 0.2.30", "0.2.19", "embedded", true},
-		{"older 0.2.26 on 0.2.30", "0.2.26", "embedded", true},
-		{"previous runtime", "0.2.29", "embedded", true},
+		{"locked 0.2.19 on 0.2.31", "0.2.19", "embedded", true},
+		{"older 0.2.26 on 0.2.31", "0.2.26", "embedded", true},
+		{"previous runtime", "0.2.30", "embedded", true},
 		{"same version", webassets.EmbeddedHostUIVersion, "embedded", true},
-		{"same release prerelease", "0.2.30-rc.1", "embedded", true},
+		{"same release prerelease", "0.2.31-rc.1", "embedded", true},
 		{"newer prerelease", "0.9.1-rc.1", "hot-update", false},
 		{"newer release", "0.9.1", "hot-update", false},
 	} {
@@ -278,7 +278,7 @@ func TestHostUIStatusUpdateAvailableRespectsEmbeddedVersion(t *testing.T) {
 		"host/enhancement.css": []byte("css"),
 	}
 	archive, archiveSHA, digest := buildTestHostUIArchive(t, files)
-	for _, version := range []string{"0.2.19", "0.2.30", "0.9.1"} {
+	for _, version := range []string{"0.2.19", "0.2.31", "0.9.1"} {
 		entry := HostUIEntry{
 			Version: version, MinCoreVersion: "0.2.22", Archive: "host-ui-" + version + ".zip",
 			ArchiveBytes: int64(len(archive)), ArchiveSHA256: archiveSHA, ContentDigest: digest,
@@ -315,7 +315,7 @@ func TestHostUIManagerApplyRejectsStaleAndInvalidVersions(t *testing.T) {
 		"host/enhancement.css": []byte("css"),
 	}
 	archive, archiveSHA, digest := buildTestHostUIArchive(t, files)
-	for _, version := range []string{"0.2.19", "0.2.30", "0.9.1-rc.1", "invalid"} {
+	for _, version := range []string{"0.2.19", "0.2.31", "0.9.1-rc.1", "invalid"} {
 		entry := HostUIEntry{
 			Version: version, MinCoreVersion: "0.2.22", Archive: "host-ui-" + version + ".zip",
 			ArchiveBytes: int64(len(archive)), ArchiveSHA256: archiveSHA, ContentDigest: digest,

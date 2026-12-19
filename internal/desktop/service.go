@@ -544,7 +544,11 @@ func (s *NativeService) Register(mux *http.ServeMux) {
 		if !httpx.Decode(w, r, &payload) {
 			return
 		}
-		value, err := s.Action(r.Context(), r.PathValue("action"), payload)
+		action := r.PathValue("action")
+		if isInteractiveExtBridgeAction(action) {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
+		}
+		value, err := s.Action(r.Context(), action, payload)
 		if err != nil {
 			status := 422
 			code := "NATIVE_ACTION"
@@ -563,6 +567,14 @@ func (s *NativeService) Register(mux *http.ServeMux) {
 		}
 		httpx.JSON(w, 200, map[string]any{"value": value})
 	})
+}
+
+func isInteractiveExtBridgeAction(action string) bool {
+	switch action {
+	case "extbridge.takeover", "extbridge.cert.install", "extbridge.cert.uninstall", "extbridge.sysproxy.apply", "extbridge.sysproxy.restore":
+		return true
+	}
+	return false
 }
 
 func (s *NativeService) Action(ctx context.Context, action string, payload json.RawMessage) (any, error) {

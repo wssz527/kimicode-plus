@@ -392,6 +392,9 @@ func (a *App) dispatchWindowsBridge(
 		if !allowedWindowsBridgeAction(action) {
 			return nil, "BRIDGE_ACTION_DENIED", errors.New("增强桥动作未获授权")
 		}
+		if action == "extbridge.takeover" || strings.HasPrefix(action, "extbridge.cert.") || strings.HasPrefix(action, "extbridge.sysproxy.") {
+			_ = ExtendWriteDeadline(w, 3*time.Minute)
+		}
 		innerReq := httptest.NewRequest(http.MethodPost, "http://"+guard.Host()+"/enhance/v1/desktop/actions/"+action, bytes.NewReader(payload)).WithContext(orig.Context())
 		innerReq.Host = guard.Host()
 		innerReq.Header.Set("Accept", "application/json")
@@ -436,6 +439,7 @@ func allowedWindowsBridgeAction(action string) bool {
 		"hostui.status", "hostui.check", "hostui.apply", "hostui.reset",
 		"cache.summary", "cache.sessions", "cache.history", "cache.retention", "cache.receipts", "cache.turns", "automation.get", "automation.set", "recovery.get", "recovery.set", "recovery.watch", "recovery.unwatch", "recovery.check", "managed.usage", "quota.balances",
 		"accounts.list", "accounts.saveCurrent", "accounts.beginAdd", "accounts.completeAdd", "accounts.rename", "accounts.delete", "accounts.refreshQuotas", "accounts.switchPreflight", "accounts.switch", "accounts.cancelPending", "accounts.resetVault",
+		"extbridge.status", "extbridge.save", "extbridge.takeover", "extbridge.cert.install", "extbridge.cert.uninstall", "extbridge.sysproxy.apply", "extbridge.sysproxy.restore", "extbridge.test",
 		"plugin.command.register", "plugin.command.unregister", "plugin.command.invoke":
 		return true
 	}

@@ -32,6 +32,36 @@ export function handlePrimary(store, summary, data) {
   });
 }
 
+export function deriveModelSyncNotice(data) {
+  if (!data || !data.enabled) return null;
+  const rt = data.runtime || {};
+  const cert = rt.cert || {};
+  const sp = rt.systemProxy || {};
+  if (!rt.running || !cert.trusted || sp.siblingOwner) return null;
+  if (data.autoSystemProxy !== false && !sp.active && !sp.conflictPac) return null;
+
+  const cfgRev = Number(rt.modelsConfigRev || 0);
+  const syncRev = Number(rt.modelsSyncedRev || 0);
+  const syncAt = Number(rt.modelsSyncedAt || 0);
+
+  if (syncAt > 0 && (cfgRev === 0 || syncRev >= cfgRev)) {
+    return {
+      tone: "ok",
+      text: "浏览器扩展已同步最新模型列表（后续修改将在约 5 秒内自动刷新，无需刷新网页或重载扩展）。",
+    };
+  }
+  if (syncAt > 0 && syncRev < cfgRev) {
+    return {
+      tone: "info",
+      text: "配置已保存，正等待浏览器扩展自动刷新（约 5 秒内生效，无需刷新网页或重载扩展）。",
+    };
+  }
+  return {
+    tone: "info",
+    text: "已开启接入，正等待浏览器扩展同步模型列表（若开启前刚打开过扩展，官方本地缓存到期后会自动刷新，之后每次改动约 5 秒内生效；无需手动重载扩展）。",
+  };
+}
+
 export function deriveStatusSummary(data) {
   if (!data) {
     return {
@@ -274,12 +304,138 @@ export function mountExtBridgePanel(ctx, container, store) {
 
     if (data) {
       // 2. Model Injection & Quick-Action Replacement Card
+      const injectEnabled = data.injectModels !== false;
+      const syncMode = data.modelSyncMode === "selected" ? "selected" : "all";
+      const savedSelectedIds = Array.isArray(data.selectedModelIds)
+        ? data.selectedModelIds.filter(id => typeof id === "string" && id.trim())
+        : [];
+      const availableIds = new Set(models.map(m => m.id));
+      const selectedSet = new Set(savedSelectedIds.filter(id => availableIds.has(id)));
+      const activeInjectedCount = !injectEnabled
+        ? 0
+        : (syncMode === "selected" ? selectedSet.size : models.length);
+
       const injectCheck = el("input", {
         type: "checkbox",
-        checked: data.injectModels !== false,
+        checked: injectEnabled,
         disabled: busy,
         onChange: e => void store.save({ injectModels: Boolean(e.target.checked) }),
       });
+
+      const hideOfficialCheck = injectEnabled
+        ? el(
+            "label",
+            { className: "kcp-eb-check" },
+            el("input", {
+              type: "checkbox",
+              checked: Boolean(data.hideOfficialModels),
+              disabled: busy,
+              onChange: e => void store.save({ hideOfficialModels: Boolean(e.target.checked) }),
+            }),
+            "隐藏官方模型（仅显示 Kimi Code 导入的模型；不隐藏时官方模型在前，导入模型在后）",
+          )
+        : null;
+
+      const modeAllRadio = el("input", {
+        type: "radio",
+        name: "kcp-eb-sync-mode",
+        value: "all",
+        checked: syncMode === "all",
+        disabled: busy,
+        onChange: () => {
+          if (syncMode !== "all") void store.save({ modelSyncMode: "all" });
+        },
+      });
+      const modeSelectedRadio = el("input", {
+        type: "radio",
+        name: "kcp-eb-sync-mode",
+        value: "selected",
+        checked: syncMode === "selected",
+        disabled: busy,
+        onChange: () => {
+          if (syncMode !== "selected") {
+            const initial = selectedSet.size > 0 ? [...selectedSet] : models.map(m => m.id);
+            void store.save({ modelSyncMode: "selected", selectedModelIds: initial });
+          }
+        },
+      });
+
+      let modelPickerNode = null;
+      if (injectEnabled && syncMode === "selected") {
+        const selectAllBtn = el("button", {
+          type: "button",
+          className: "kcp-eb-btn kcp-eb-btn--xs",
+          disabled: busy || models.length === 0 || selectedSet.size === models.length,
+          text: "全选",
+          onClick: () => void store.save({ modelSyncMode: "selected", selectedModelIds: models.map(m => m.id) }),
+        });
+        const clearAllBtn = el("button", {
+          type: "button",
+          className: "kcp-eb-btn kcp-eb-btn--xs",
+          disabled: busy || selectedSet.size === 0,
+          text: "清空",
+          onClick: () => void store.save({ modelSyncMode: "selected", selectedModelIds: [] }),
+        });
+        const grid = el(
+          "div",
+          { className: "kcp-eb-model-grid" },
+          ...models.map(m => {
+            const clean = cleanModelDisplayName(m);
+            const checked = selectedSet.has(m.id);
+            return el(
+              "label",
+              { className: "kcp-eb-model-item", title: m.providerLabel ? `${clean} · ${m.providerLabel}` : clean },
+              el("input", {
+                type: "checkbox",
+                checked,
+                disabled: busy,
+                onChange: e => {
+                  const next = new Set(selectedSet);
+                  if (e.target.checked) next.add(m.id);
+                  else next.delete(m.id);
+                  void store.save({ modelSyncMode: "selected", selectedModelIds: [...next] });
+                },
+              }),
+              el("span", { className: "kcp-eb-model-name", text: clean }),
+              m.providerLabel ? el("span", { className: "kcp-eb-model-prov", text: m.providerLabel }) : null,
+            );
+          }),
+        );
+        modelPickerNode = el(
+          "div",
+          { className: "kcp-eb-model-picker" },
+          el(
+            "div",
+            { className: "kcp-eb-row" },
+            el("span", {
+              className: "kcp-eb-muted",
+              text: models.length > 0
+                ? `已勾选 ${selectedSet.size} / ${models.length} 个模型导入浏览器扩展侧边栏`
+                : "暂未发现可用的 Kimi Code 模型",
+            }),
+            el("div", { className: "kcp-eb-actions" }, selectAllBtn, clearAllBtn),
+          ),
+          models.length > 0 ? grid : null,
+          models.length > 0 && selectedSet.size === 0
+            ? el("p", { className: "kcp-eb-muted", text: "未勾选任何模型时，侧边栏下拉框将仅保留官方模型。" })
+            : null,
+        );
+      }
+
+      const modeSection = injectEnabled
+        ? el(
+            "div",
+            { className: "kcp-eb-mode-group" },
+            el("span", { className: "kcp-eb-label", text: "模型导入方式" }),
+            el(
+              "div",
+              { className: "kcp-eb-mode-options" },
+              el("label", { className: "kcp-eb-check" }, modeAllRadio, `同步全部 Kimi Code 模型（与当前配置保持一致，共 ${models.length} 个）`),
+              el("label", { className: "kcp-eb-check" }, modeSelectedRadio, "仅导入选定模型"),
+            ),
+            modelPickerNode,
+          )
+        : null;
 
       const currentTarget = data.overrideQuickActions || data.overrideOfficial ? (data.targetModelId || "") : "";
       const selectEl = el("select", {
@@ -341,21 +497,38 @@ export function mountExtBridgePanel(ctx, container, store) {
           )
         : null;
 
+      const modelSyncNotice = deriveModelSyncNotice(data);
+      const modelSyncBanner = modelSyncNotice
+        ? el("div", {
+            className: "kcp-eb-banner",
+            dataset: { tone: modelSyncNotice.tone, ebSyncNotice: "true" },
+            text: modelSyncNotice.text,
+          })
+        : null;
+
       const modelsCard = el(
         "div",
         { className: "kcp-eb-card" },
         el(
           "div",
           { className: "kcp-eb-head" },
-          el("h4", { className: "kcp-eb-title", text: `Kimi Code 模型映射（已发现 ${models.length} 个模型）` }),
+          el("h4", {
+            className: "kcp-eb-title",
+            text: syncMode === "selected" && injectEnabled
+              ? `Kimi Code 模型映射（已选 ${activeInjectedCount} / ${models.length} 个模型）`
+              : `Kimi Code 模型映射（已发现 ${models.length} 个模型）`,
+          }),
           el("span", { className: "kcp-eb-muted", text: "零重复录 Key · 关窗常驻在线" }),
         ),
         el(
           "label",
           { className: "kcp-eb-check" },
           injectCheck,
-          "向浏览器扩展侧边栏下拉框注入 Kimi Code 全部模型（kcp/ 前缀）",
+          "向浏览器扩展侧边栏下拉框注入 Kimi Code 模型（kcp/ 前缀）",
         ),
+        hideOfficialCheck,
+        modeSection,
+        modelSyncBanner,
         el(
           "div",
           { className: "kcp-eb-field" },

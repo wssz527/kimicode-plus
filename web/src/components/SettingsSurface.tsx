@@ -33,8 +33,21 @@ export interface ContractReport {
   probes: ContractProbe[];
 }
 
-const FEATURE_ENTRIES = [
+const FEATURE_ENTRIES: ReadonlyArray<{
+  label: string;
+  where: string;
+  tab: string;
+  note: string;
+  focusPluginId?: string;
+}> = [
   { label: "增强插件", where: "插件 → KimiCode+", tab: "plugins-ekd", note: "按需安装与管理全部 21 项官方扩展、会话并排与本地插件。" },
+  {
+    label: "浏览器扩展桥接",
+    where: "插件 → KimiCode+",
+    tab: "plugins-ekd",
+    focusPluginId: "kimicode-plus.browser-ext",
+    note: "把 Kimi Code 已配置的全部或自选模型接入 Chrome / Edge 官方 Kimi 浏览器扩展，支持网页划词替换，与 KimiWork+ 零冲突共存。",
+  },
 ];
 
 /**
@@ -88,7 +101,23 @@ export function SettingsWindow({
     if (node) window.dispatchEvent(new CustomEvent("ekd:settings-slot-fallback-ready"));
   }, []);
 
-  const openPluginsCatalog = useCallback(() => {
+  const openFeatureEntry = useCallback((entry: { focusPluginId?: string }) => {
+    if (entry.focusPluginId) {
+      try {
+        window.sessionStorage.setItem("ekd.pendingPluginFocus", entry.focusPluginId);
+      } catch {
+        // Ignore storage errors in restricted environments.
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("ekd:focus-plugin", { detail: { id: entry.focusPluginId } }));
+      }
+    } else {
+      try {
+        window.sessionStorage.removeItem("ekd.pendingPluginFocus");
+      } catch {
+        // Ignore storage errors in restricted environments.
+      }
+    }
     void host.openSettings("plugins-ekd").catch(() => {});
   }, [host]);
 
@@ -105,7 +134,7 @@ export function SettingsWindow({
               className="ekds-row ekds-row-button"
               key={entry.label}
               title={`打开${entry.where}`}
-              onClick={openPluginsCatalog}
+              onClick={() => openFeatureEntry(entry)}
             >
               <span className="ekds-row-label">
                 <strong>{entry.label}</strong>

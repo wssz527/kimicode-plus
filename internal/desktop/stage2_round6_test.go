@@ -340,9 +340,9 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 		m := signTestHostUIManifest(t, priv, "test-key", e)
 		return arch, e, m, files
 	}
-	a1, e1, m1, _ := makeBundle("31")
-	a2, e2, m2, _ := makeBundle("32")
-	_, e3, m3, f3 := makeBundle("33")
+	a1, e1, m1, _ := makeBundle("91")
+	a2, e2, m2, _ := makeBundle("92")
+	_, e3, m3, f3 := makeBundle("93")
 
 	// Subcase A: v2 quarantined during reattach -> previous v1 must be restored, verified, and reattached.
 	{

@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -24,6 +26,9 @@ func (s *NativeService) AttachExtBridge(stateDir string) *extbridge.Manager {
 		},
 		ChatHandler: func(w http.ResponseWriter, r *http.Request, modelID string) {
 			s.serveExtBridgeChat(w, r, modelID)
+		},
+		OnModelsSynced: func() {
+			s.publishExtBridgeEvent(context.Background())
 		},
 	})
 	s.UseExtBridge(mgr)
@@ -241,6 +246,10 @@ func (s *NativeService) ExtBridgeState(ctx context.Context) map[string]any {
 	if mgr := s.extBridgeManager(); mgr != nil {
 		profile = mgr.Profile()
 	}
+	selectedIDs := cfg.SelectedModelIDs
+	if selectedIDs == nil {
+		selectedIDs = []string{}
+	}
 	return map[string]any{
 		"appId":                profile.AppID,
 		"appName":              profile.AppName,
@@ -252,6 +261,9 @@ func (s *NativeService) ExtBridgeState(ctx context.Context) map[string]any {
 		"overrideQuickActions": cfg.OverrideQuickActions,
 		"overrideOfficial":     cfg.OverrideOfficial,
 		"injectModels":         cfg.InjectModels,
+		"hideOfficialModels":   cfg.HideOfficialModels,
+		"modelSyncMode":        cfg.ModelSyncMode,
+		"selectedModelIds":     selectedIDs,
 		"autoSystemProxy":      cfg.AutoSystemProxy,
 		"recommendedModelId":   recommended,
 		"activeTargetModel":    activeTarget,
@@ -283,6 +295,7 @@ func (s *NativeService) handleExtBridgeAction(ctx context.Context, action string
 		cert, err := mgr.InstallCA(ctx)
 		s.publishExtBridgeEvent(ctx)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "[extbridge] %s failed: %v\n", action, err)
 			return nil, errors.New(shortExtBridgeErr(err))
 		}
 		return map[string]any{"ok": true, "cert": cert, "state": s.ExtBridgeState(ctx)}, nil
@@ -291,6 +304,7 @@ func (s *NativeService) handleExtBridgeAction(ctx context.Context, action string
 		cert, err := mgr.UninstallCA(ctx)
 		s.publishExtBridgeEvent(ctx)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "[extbridge] %s failed: %v\n", action, err)
 			return nil, errors.New(shortExtBridgeErr(err))
 		}
 		return map[string]any{"ok": true, "cert": cert, "state": s.ExtBridgeState(ctx)}, nil
@@ -299,6 +313,7 @@ func (s *NativeService) handleExtBridgeAction(ctx context.Context, action string
 		st, err := mgr.ApplySystemProxy(ctx)
 		s.publishExtBridgeEvent(ctx)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "[extbridge] %s failed: %v\n", action, err)
 			return nil, errors.New(shortExtBridgeErr(err))
 		}
 		return map[string]any{"ok": true, "systemProxy": st, "state": s.ExtBridgeState(ctx)}, nil
@@ -307,6 +322,7 @@ func (s *NativeService) handleExtBridgeAction(ctx context.Context, action string
 		st, err := mgr.RestoreSystemProxy(ctx)
 		s.publishExtBridgeEvent(ctx)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "[extbridge] %s failed: %v\n", action, err)
 			return nil, errors.New(shortExtBridgeErr(err))
 		}
 		return map[string]any{"ok": true, "systemProxy": st, "state": s.ExtBridgeState(ctx)}, nil
@@ -341,6 +357,7 @@ func (s *NativeService) editExtBridge(ctx context.Context, mgr *extbridge.Manage
 	})
 	s.publishExtBridgeEvent(ctx)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "[extbridge] edit(takeover=%v) failed: %v\n", takeover, err)
 		return nil, errors.New(shortExtBridgeErr(err))
 	}
 	out := map[string]any{"ok": true, "state": s.ExtBridgeState(ctx)}
@@ -376,6 +393,42 @@ func mergeExtBridgeInput(prev extbridge.Config, input map[string]any, defaultEna
 	}
 	if v, ok := input["injectModels"].(bool); ok {
 		next.InjectModels = v
+	}
+	if v, ok := input["hideOfficialModels"].(bool); ok {
+		next.HideOfficialModels = v
+	}
+	if rawMode, exists := input["modelSyncMode"]; exists {
+		mStr, ok := rawMode.(string)
+		if !ok {
+			return prev, errors.New("invalid_ext_bridge_settings")
+		}
+		trimmed := strings.ToLower(strings.TrimSpace(mStr))
+		if trimmed != "" && trimmed != extbridge.ModelSyncAll && trimmed != extbridge.ModelSyncSelected {
+			return prev, errors.New("invalid_ext_bridge_settings")
+		}
+		next.ModelSyncMode = trimmed
+	}
+	if rawSelected, exists := input["selectedModelIds"]; exists {
+		switch items := rawSelected.(type) {
+		case nil:
+			next.SelectedModelIDs = nil
+		case []string:
+			next.SelectedModelIDs = append([]string(nil), items...)
+		case []any:
+			out := make([]string, 0, len(items))
+			for _, item := range items {
+				s, ok := item.(string)
+				if !ok {
+					return prev, errors.New("invalid_ext_bridge_settings")
+				}
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+			next.SelectedModelIDs = out
+		default:
+			return prev, errors.New("invalid_ext_bridge_settings")
+		}
 	}
 	if rawTarget, exists := input["targetModelId"]; exists {
 		tStr, ok := rawTarget.(string)

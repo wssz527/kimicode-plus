@@ -33,12 +33,23 @@ type actionEnvelope struct {
 // another plugin.
 const IdentityHeader = "X-Plugin-Token"
 
+func isInteractiveExtBridgePluginAction(action string) bool {
+	switch action {
+	case "extbridge.takeover", "extbridge.cert.install", "extbridge.cert.uninstall", "extbridge.sysproxy.apply", "extbridge.sysproxy.restore":
+		return true
+	}
+	return false
+}
+
 func (m *Manager) handleAction(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	action := strings.TrimSpace(r.PathValue("action"))
 	if action == "" {
 		httpx.Fail(w, http.StatusBadRequest, "PLUGIN_ACTION_REQUIRED", "缺少插件动作名")
 		return
+	}
+	if isInteractiveExtBridgePluginAction(action) {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
 	}
 	value, err := m.Call(r.Context(), id, action, r.Header.Get(IdentityHeader), r)
 	if err != nil {
@@ -498,7 +509,7 @@ func validatePluginExtBridgePayload(payload json.RawMessage) (json.RawMessage, e
 		return nil, err
 	}
 	clean := make(map[string]any, len(input))
-	for _, key := range []string{"enabled", "autoSystemProxy", "overrideQuickActions", "overrideOfficial", "injectModels", "allowHandover"} {
+	for _, key := range []string{"enabled", "autoSystemProxy", "overrideQuickActions", "overrideOfficial", "injectModels", "hideOfficialModels", "allowHandover"} {
 		if raw, exists := input[key]; exists {
 			b, ok := raw.(bool)
 			if !ok {
@@ -524,6 +535,35 @@ func validatePluginExtBridgePayload(payload json.RawMessage) (json.RawMessage, e
 			return nil, apiError(http.StatusBadRequest, "PLUGIN_INVALID_PARAMS", "参数 targetModelId 无效")
 		}
 		clean["targetModelId"] = strings.TrimSpace(s)
+	}
+	if rawMode, exists := input["modelSyncMode"]; exists {
+		s, ok := rawMode.(string)
+		trimmed := strings.ToLower(strings.TrimSpace(s))
+		if !ok || (trimmed != "all" && trimmed != "selected") {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_INVALID_PARAMS", "参数 modelSyncMode 必须为 all 或 selected")
+		}
+		clean["modelSyncMode"] = trimmed
+	}
+	if rawSelected, exists := input["selectedModelIds"]; exists && rawSelected != nil {
+		items, ok := rawSelected.([]any)
+		if !ok || len(items) > 256 {
+			return nil, apiError(http.StatusBadRequest, "PLUGIN_INVALID_PARAMS", "参数 selectedModelIds 必须是模型 ID 数组")
+		}
+		out := make([]string, 0, len(items))
+		seen := make(map[string]struct{}, len(items))
+		for _, rawItem := range items {
+			s, ok := rawItem.(string)
+			trimmed := strings.TrimSpace(s)
+			if !ok || trimmed == "" || len(trimmed) > 256 || strings.ContainsAny(trimmed, "\x00\r\n") {
+				return nil, apiError(http.StatusBadRequest, "PLUGIN_INVALID_PARAMS", "参数 selectedModelIds 包含无效项")
+			}
+			if _, dup := seen[trimmed]; dup {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+		clean["selectedModelIds"] = out
 	}
 	return json.Marshal(clean)
 }

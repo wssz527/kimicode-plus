@@ -372,57 +372,71 @@ func restoreSystemProxy(ctx context.Context, profile Profile, stateDir string, _
 	return restoreSystemProxyAt(ctx, profile, stateDir, DefaultSharedLeasePath(), defaultDarwinProxyRuntime())
 }
 
-// installCATrustAndApplySystemProxy installs the local CA and configures
-// macOS automatic proxy PAC in ONE single administrator authorization dialog.
-func installCATrustAndApplySystemProxy(ctx context.Context, profile Profile, caCertPath, stateDir, pacURL string) (pacConflict bool, err error) {
+// installCATrustAndApplySystemProxy validates the macOS PAC plan first so
+// read/ownership errors fail before prompting for CA trust, installs the local
+// CA in the active user GUI session (avoiding macOS trustd -60007 under
+// osascript's non-GUI authtrampoline session), then applies macOS automatic
+// proxy PAC. If applying PAC fails or is cancelled, the newly installed CA is
+// rolled back so no orphaned trusted root remains.
+func installCATrustAndApplySystemProxyAt(
+	ctx context.Context,
+	profile Profile,
+	caCertPath, stateDir, pacURL, leasePath string,
+	runtime darwinProxyRuntime,
+	installCA func(context.Context, string) error,
+	uninstallCA func(context.Context, string, string) error,
+) (pacConflict bool, err error) {
 	if err := ensureRegularFile(caCertPath); err != nil {
 		return false, err
 	}
-	commands := []string{
-		"test ! -L " + shellQuote(caCertPath),
-		"/usr/bin/security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain " + shellQuote(caCertPath),
-	}
-	plan, planErr := buildDarwinProxyPlan(ctx, profile, stateDir, pacURL, DefaultSharedLeasePath(), defaultDarwinProxyRuntime())
-	if planErr != nil {
-		if planErr.Error() != "sysproxy_conflict_pac" {
-			return false, planErr
+	plan, err := buildDarwinProxyPlan(ctx, profile, stateDir, pacURL, leasePath, runtime)
+	if err != nil {
+		if err.Error() == "sysproxy_conflict_pac" {
+			pacConflict = true
+		} else {
+			return false, err
 		}
-		pacConflict = true
-	} else {
-		commands = append(commands, darwinApplyCommands(plan.changes)...)
 	}
-	if err := runDarwinAdminTransaction(ctx, commands, darwinRollbackCommands(plan.changes), "cert_install_cancelled", "cert_install_failed"); err != nil {
-		return pacConflict, err
+	if err := installCA(ctx, caCertPath); err != nil {
+		return false, err
 	}
-	if !pacConflict {
-		_, port, _ := parseLoopbackPACURL(pacURL)
-		claimSharedLeaseOwnership(DefaultSharedLeasePath(), profile, port, pacURL)
+	if pacConflict {
+		return true, nil
 	}
-	return pacConflict, nil
+	if err := executeDarwinChanges(ctx, runtime, plan.changes, "sysproxy_apply_cancelled", "sysproxy_apply_failed"); err != nil {
+		if uninstallCA != nil {
+			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			_ = uninstallCA(rollbackCtx, caCertPath, darwinCertSHA1Hex(caCertPath))
+		}
+		return false, err
+	}
+	_, port, _ := parseLoopbackPACURL(pacURL)
+	claimSharedLeaseOwnership(leasePath, profile, port, pacURL)
+	return false, nil
+}
+
+func installCATrustAndApplySystemProxy(ctx context.Context, profile Profile, caCertPath, stateDir, pacURL string) (pacConflict bool, err error) {
+	return installCATrustAndApplySystemProxyAt(
+		ctx,
+		profile,
+		caCertPath,
+		stateDir,
+		pacURL,
+		DefaultSharedLeasePath(),
+		defaultDarwinProxyRuntime(),
+		installCATrust,
+		uninstallCATrust,
+	)
 }
 
 // restoreSystemProxyAndUninstallCATrust clears any active PAC owned by this app
-// (never touching a sibling app's PAC) and deletes our local CA in ONE dialog.
-func restoreSystemProxyAndUninstallCATrust(ctx context.Context, profile Profile, caCertPath, sha1Hex, stateDir string, _ int) error {
-	plan, err := buildDarwinProxyPlan(ctx, profile, stateDir, "", DefaultSharedLeasePath(), defaultDarwinProxyRuntime())
-	if err != nil {
+// (never touching a sibling app's PAC) and removes our local CA trust entry.
+func restoreSystemProxyAndUninstallCATrust(ctx context.Context, profile Profile, caCertPath, sha1Hex, stateDir string, port int) error {
+	if err := restoreSystemProxy(ctx, profile, stateDir, port); err != nil {
 		return err
 	}
-	commands := darwinApplyCommands(plan.changes)
-	if caCertPath != "" {
-		if err := ensureRegularFile(caCertPath); err == nil {
-			commands = append(commands, "/usr/bin/security remove-trusted-cert -d "+shellQuote(caCertPath)+" || true")
-		}
-	}
-	if hex40.MatchString(sha1Hex) {
-		commands = append(commands, "/usr/bin/security delete-certificate -Z "+strings.ToUpper(sha1Hex)+" /Library/Keychains/System.keychain || true")
-	}
-	if err := runDarwinAdminTransaction(ctx, commands, darwinRollbackCommands(plan.changes), "cert_uninstall_cancelled", "cert_uninstall_failed"); err != nil {
-		return err
-	}
-	removeSysProxyBackup(stateDir)
-	releaseSharedLeaseOwnership(DefaultSharedLeasePath(), profile, !plan.siblingActive)
-	return nil
+	return uninstallCATrust(ctx, caCertPath, sha1Hex)
 }
 
 func systemProxySilentLifecycle() bool {

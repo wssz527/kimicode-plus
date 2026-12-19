@@ -53,7 +53,13 @@ func TestExtBridgeCapabilityPrivilegeAndValidation(t *testing.T) {
 	if _, err := validatePluginExtBridgePayload(json.RawMessage(`{"enabled":"yes"}`)); err == nil {
 		t.Fatalf("expected non-bool enabled to be rejected")
 	}
-	sanitized, err := validatePluginExtBridgePayload(json.RawMessage(`{"enabled":true,"port":28767,"targetModelId":" m/a ","smuggled":"x"}`))
+	if _, err := validatePluginExtBridgePayload(json.RawMessage(`{"modelSyncMode":"invalid"}`)); err == nil {
+		t.Fatalf("expected invalid modelSyncMode to be rejected")
+	}
+	if _, err := validatePluginExtBridgePayload(json.RawMessage(`{"selectedModelIds":[123]}`)); err == nil {
+		t.Fatalf("expected non-string selectedModelIds item to be rejected")
+	}
+	sanitized, err := validatePluginExtBridgePayload(json.RawMessage(`{"enabled":true,"hideOfficialModels":true,"port":28767,"targetModelId":" m/a ","modelSyncMode":"selected","selectedModelIds":[" m/a ","m/b","m/a"],"smuggled":"x"}`))
 	if err != nil {
 		t.Fatalf("validatePluginExtBridgePayload: %v", err)
 	}
@@ -64,8 +70,12 @@ func TestExtBridgeCapabilityPrivilegeAndValidation(t *testing.T) {
 	if _, leaked := out["smuggled"]; leaked {
 		t.Fatalf("smuggled key leaked through validator: %+v", out)
 	}
-	if out["targetModelId"] != "m/a" || out["enabled"] != true {
+	if out["targetModelId"] != "m/a" || out["enabled"] != true || out["hideOfficialModels"] != true || out["modelSyncMode"] != "selected" {
 		t.Fatalf("unexpected sanitized output: %+v", out)
+	}
+	sel, ok := out["selectedModelIds"].([]any)
+	if !ok || len(sel) != 2 || sel[0] != "m/a" || sel[1] != "m/b" {
+		t.Fatalf("unexpected sanitized selectedModelIds: %+v", out["selectedModelIds"])
 	}
 }
 
