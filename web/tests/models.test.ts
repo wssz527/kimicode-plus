@@ -57,5 +57,5 @@ test("the model catalog read uses the public models bridge and missing pool entr
   assert.match(source, /ctx\.core\.request\("models\.list", undefined, options\)/);
   assert.equal(normalizeModelOptions([{ provider: "p", model: "p/m" }])[0]?.key, "p/m");
   const pool = readFileSync("../plugins/agent-config-src/src/ui/pool-section.js", "utf8");
-  assert.match(pool, /\$\{trimmedKey\}（模型缺失）/);
+  assert.doesNotMatch(pool, /trimmedKey.*模型缺失/);
 });

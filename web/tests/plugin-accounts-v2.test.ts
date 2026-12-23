@@ -279,10 +279,10 @@ function fixture(t: TestContext, options: { floating?: "sync" | "async" | "faile
   };
 }
 
-test("bundle keeps the public exports and the v1.1.5 manifest contract", () => {
+test("bundle keeps the public exports and the v1.1.6 manifest contract", () => {
   assert.deepEqual(Object.keys(accounts).sort(), ["COMMAND_OPEN_SWITCH", "PLUGIN_ID", "activate", "formatQuotaSummary", "normalizeQuotaWindow", "renderSettings"]);
   const manifest = JSON.parse(readFileSync("../plugins/accounts/plugin.json", "utf8"));
-  assert.equal(manifest.version, "1.1.5");
+  assert.equal(manifest.version, "1.1.6");
   assert.equal(manifest.minCoreVersion, "0.2.25");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:settings", "ui:settings-slot", "ui:floating", "accounts:read", "accounts:manage", "metrics:read", "sessions:read", "sessions:send", "storage", "commands"]);
@@ -294,6 +294,8 @@ test("onboarding flowchart guide auto-expands for single-account users and switc
   fx.settingsOpen();
   await until(() => fx.settings.querySelector("[data-ekdp-acc-guide]") !== null && text(fx.settings).includes("主账号"), "manager rendered");
   const guide = fx.settings.querySelector("[data-ekdp-acc-guide]")!;
+  assert.doesNotMatch(text(guide), /每周/);
+  assert.match(text(guide), /5 小时.*月额度.*按量钱包/);
   assert.equal(guide.querySelector(".ekdp-acc-guide-body")!.hidden, false, "expanded by default when <= 1 account");
   assert.equal(guide.querySelector('[data-ekdp-acc-flow="accounts"]')!.hidden, false);
   click(guide, "缓存保活联动");
@@ -301,6 +303,116 @@ test("onboarding flowchart guide auto-expands for single-account users and switc
   assert.equal(guide.querySelector('[data-ekdp-acc-flow="accounts"]')!.hidden, true);
   click(guide, "收起引导");
   assert.equal(guide.querySelector(".ekdp-acc-guide-body")!.hidden, true);
+});
+
+test("manager and quick switch show only actual quota meters, including legacy OAuth windows", async t => {
+  const fx = fixture(t, { slot: true });
+  const s = state();
+  const short = { status: "known", usedPercent: 20 };
+  const month = { status: "known", usedRatio: 0.3 };
+  const quotas = [
+    { sevenDayApplicability: "not_applicable", wallet: { present: true, status: "disabled" }, windows: {
+      limit_5h: short, limit_7d: { status: "not_applicable" }, limit_month_total: month,
+    } },
+    { windows: { limit5h: short, monthTotal: month, monthCode: { status: "known", remainingPercent: 40 } },
+      wallet: { status: "enabled", balanceCents: 1250 } },
+    { sevenDayApplicability: "known", windows: { limit_5h: short, limit_7d: { status: "known", usedPercent: 65 } } },
+  ];
+  fx.requestHandlers.set("accounts.list", () => ({
+    ...s,
+    accounts: s.accounts.map((account, i) => ({
+      ...account, quota: { status: "ok", checkedAt: new Date().toISOString(), ...quotas[i] },
+    })),
+  }));
+  await fx.activate();
+  fx.openSwitch();
+  await until(() => fx.slot.querySelector("[data-ekdp-acc-id]") && button(fx.quick(), "切换"), "both account lists rendered");
+  for (const root of [fx.slot, fx.quick()!]) {
+    const rows = root.querySelectorAll(".ekdp-acc-quota-group");
+    assert.equal(rows.length, 3);
+    assert.match(text(rows[0]!), /5小时 剩余 80%.*月额度 剩余 70%/);
+    assert.doesNotMatch(text(rows[0]!), /每周|不适用|实时用量|当前活跃账号|钱包/);
+    assert.match(text(rows[1]!), /5小时 剩余 80%.*月总 剩余 70%.*月Code 剩余 40%.*按量钱包：已开启（余额 ¥12\.50）/);
+    assert.doesNotMatch(text(rows[1]!), /每周/);
+    assert.match(text(rows[2]!), /每周 剩余 35%/);
+  }
+});
+
+test("the manager translates a core wait target with an OAuth month key", async t => {
+  const fx = fixture(t);
+  const s = state("source", false);
+  const waitUntil = new Date(Date.now() + 3_600_000).toISOString();
+  fx.requestHandlers.set("accounts.list", () => ({
+    ...s,
+    accounts: [{ ...s.accounts[0], quota: { status: "ok", checkedAt: new Date().toISOString(), windows: {
+      limit5h: { status: "known", usedPercent: 20 },
+      monthTotal: { status: "known", usedPercent: 100, resetAt: waitUntil },
+    } } }],
+    waitTarget: { known: true, waitUntil, accountId: "source", blockingWindow: "monthTotal" },
+  }));
+  fx.settingsOpen();
+  await until(() => text(fx.settings).includes("预计最早可切换"), "wait notice displayed");
+  assert.match(text(fx.settings), /月额度 约/);
+  assert.doesNotMatch(text(fx.settings), /monthTotal|每周/);
+});
+
+test("manager and relay defer to a core wait target when every alternate is below the Code quota requirement", async t => {
+  const fx = fixture(t);
+  const s = state();
+  const waitUntil = new Date(Date.now() + 3_600_000).toISOString();
+  fx.requestHandlers.set("accounts.list", () => ({
+    ...s,
+    accounts: s.accounts.map(account => ({ ...account, quota: {
+      status: "ok", checkedAt: new Date().toISOString(), sevenDayApplicability: "not_applicable",
+      windows: {
+        limit5h: { status: "known", usedPercent: 20 },
+        monthTotal: { status: "known", usedPercent: 30 },
+        monthCode: { status: "known", usedPercent: account.current ? 100 : 99.5, resetAt: waitUntil },
+      },
+    } })),
+    relay: { candidates: [] },
+    waitTarget: { known: true, waitUntil, label: "接力账号", accountId: "target", blockingWindow: "monthCode" },
+  }));
+  await fx.activate();
+  fx.settingsOpen();
+  await until(() => fx.settings.querySelector("[data-ekdp-acc-id]"), "manager rendered");
+  assert.match(text(fx.settings), /预计最早可切换「接力账号」.*月Code 约/);
+  assert.doesNotMatch(text(fx.settings), /→ 可切换到/);
+  fx.setRecovery(waiting);
+  assert.match((await fx.manual()).message || "", /月Code预计/);
+  assert.equal(fx.relay(), null);
+});
+
+test("relay rechecks core eligibility before switching", async t => {
+  const fx = fixture(t, { recovery: waiting });
+  let eligible = true;
+  fx.requestHandlers.set("accounts.list", () => ({
+    ...state(), relay: { candidates: eligible ? [{ accountId: "target" }] : [] },
+  }));
+  await fx.activate();
+  await until(() => fx.relay(), "relay opened");
+  eligible = false;
+  click(fx.relay(), "确认切号并续跑");
+  await until(() => text(fx.relay()).includes("额度") || fx.trail("accounts.switch").length, "eligibility rechecked");
+  assert.equal(fx.trail("accounts.switch").length, 0);
+});
+
+test("relay rechecks core eligibility before submitting a separate continue", async t => {
+  const fx = fixture(t, { recovery: waiting });
+  let switched = false;
+  fx.requestHandlers.set("accounts.list", () => ({
+    ...state(switched ? "target" : "source"),
+    relay: { candidates: switched ? [] : [{ accountId: "target" }] },
+  }));
+  fx.requestHandlers.set("accounts.switch", () => {
+    switched = true;
+    return { switched: true, account: { id: "target" } };
+  });
+  await fx.activate();
+  await until(() => fx.relay(), "relay opened");
+  click(fx.relay(), "确认切号并续跑");
+  await until(() => switched && (text(fx.relay()).includes("额度") || fx.trail("sessions.continue").length), "post-switch eligibility rechecked");
+  assert.equal(fx.trail("sessions.continue").length, 0);
 });
 
 test("P0: preflight A returning after B cannot replace B or confirm the wrong account", async t => {
@@ -794,6 +906,7 @@ test("Step 3 relay card: busy preflight offers primary queue + confirm-bound sec
         quota: {
           ...acc.quota,
           sevenDayApplicability: "not_applicable",
+          limitMonthTotal: { status: "known", usedPercent: 35 },
           wallet: { present: true, status: "disabled" },
         },
       })),
@@ -830,7 +943,8 @@ test("Step 3 relay card: busy preflight offers primary queue + confirm-bound sec
 
   await fx.activate();
   await until(() => fx.relay() !== null, "relay card opens for focused session");
-  assert.match(text(fx.relay()), /每周不适用/);
+  assert.doesNotMatch(text(fx.relay()), /每周/);
+  assert.match(text(fx.relay()), /5 小时剩余 80% · 月额度剩余 65%/);
 
   // Click initial confirm -> hits busy preflight -> presents primary waitUntilIdle + secondary force switch.
   click(fx.relay(), "确认切号并续跑");

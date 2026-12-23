@@ -143,12 +143,14 @@ var historicalDigests = map[string][]struct{ version, digest string }{
 		{"1.1.2", "8a05626d621a01960011a99647ed6fedc6d56896d335eea16683c4e1fa91ece9"},
 		{"1.1.3", "b60491a4ff115118aa8d61a0904f007d19b98137fad23442abbe4317497bcd0d"},
 		{"1.1.4", "b56877a9a1aa9ca634d84cbdc1b41df4b3d7e8ac7ad3cab9b4211b8b795e4736"},
+		{"1.1.5", "fffa18baa81dc36a5936dbcc4a5eae419a711aabfca8fc16972b021694ca98ff"},
 	},
 	"kimicode-plus.agent-config": {
 		{"1.0.0", "04ac40982c88c1d634e6cd6ad740700fb12e74a9dffebcd091912641355d0ec9"},
 		{"1.0.1", "601e1a679482f507db80175c81486399d898b920c922c651edf4367f20dd8346"},
 		{"1.0.2", "e0635655ad4b3d11eb83197a8af6b84e5bf3efa1d819be926cd68a289db75e4f"},
 		{"1.0.3", "177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266"},
+		{"1.0.4", "0b1c3d00d63699693b0aafd1822c37db6021cb5b6a8005fea1af29a5223dfa43"},
 	},
 	"kimicode-plus.browser-ext": {
 		{"1.0.0", "eb2926729e45d2fc1d3d4c5f194b250c749e5fcec78f2968a81c262dfa9d0ecf"},
@@ -176,6 +178,7 @@ var historicalDigests = map[string][]struct{ version, digest string }{
 		{"1.0.7", "cf86bc3047fec956cd0c8355acae4c732219944adcd1bedc0fe604928c3a9dee"},
 		{"1.0.8", "809cd5a8c2fa82bf5cf25536261531ea85dcfa60ead5ca94810f26880f85f224"},
 		{"1.0.9", "1af6b1081b37af1acb76c965b74b8cfb56f37beccd1504a0553371b69ed9ee3b"},
+		{"1.0.10", "4a038b5e711917d80736542755160a8b11e980871ce4a63f82d122d38099605f"},
 	},
 	"kimicode-plus.diagnostics": {
 		{"1.0.0", "c3d110b3e0c693db21bd129c7beb5b3759c088717bb186a1626e73d5c0c00cdf"},
@@ -212,6 +215,7 @@ var historicalDigests = map[string][]struct{ version, digest string }{
 		{"1.0.3", "c74889ff7b247ba68616f59df72819568740b22857ec5cb607c79ead76c0a779"},
 		{"1.0.4", "b700deae810abe81c0a8472edafa68956a31609185a52d7bc337d41e8b6447a8"},
 		{"1.0.5", "8ffe2a224effaee411347da5c5e50d461cd8351ad2c2b209adbbdef130d761c1"},
+		{"1.0.6", "636bd48d59d865539d591566875dcb734e2b04329e8e92ddf5f9d4d9926cb188"},
 	},
 	"kimicode-plus.monitor": {
 		{"1.1.3", "70e185c64e601eae27fd8c1b884e56a31ba9a0f0badb1579639f40f182b5e75b"},
@@ -303,16 +307,16 @@ var historicalDigests = map[string][]struct{ version, digest string }{
 
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
-	"kimicode-plus.accounts":     "fffa18baa81dc36a5936dbcc4a5eae419a711aabfca8fc16972b021694ca98ff",
-	"kimicode-plus.agent-config": "0b1c3d00d63699693b0aafd1822c37db6021cb5b6a8005fea1af29a5223dfa43",
+	"kimicode-plus.accounts":     "91b72c18641bd64e0c8fc16db5a1dd05d0d0b44105ff064689665080aec2fbac",
+	"kimicode-plus.agent-config": "5682adfe7197a6b50b6477662fad210af1f30ff48c6938a4db8b8ca8470352b1",
 	"kimicode-plus.browser-ext":  "04b146a1259c6155ec6dddd09168835a1a2a317a37e76b0543ace189a7bdc9dd",
 	"kimicode-plus.cache-guard":  "98b7bdcfe5135c39878fc1373b6fa877b30fe35753765654c6ce10e300596cb0",
-	"kimicode-plus.cockpit":      "4a038b5e711917d80736542755160a8b11e980871ce4a63f82d122d38099605f",
+	"kimicode-plus.cockpit":      "0601d7ae0228eaa700bfae6b86193a322b385fa644c9aa34244ddc9642a2f224",
 	"kimicode-plus.diagnostics":  "8ab38443885bf0a0895914a7dddc6040c13ea7fc1d2f5ba80fab26736d31a5cb",
 	"kimicode-plus.guard":        "4f15328c8443c781bd26987400718f253482d7dc2085c1a7c6977680224b199a",
 	"kimicode-plus.kct":          "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611",
 	"kimicode-plus.ledger":       "e4fee8513881173c30cb443e8c807ef2ee120414bbf31aae29963d1dee682ec0",
-	"kimicode-plus.model-config": "636bd48d59d865539d591566875dcb734e2b04329e8e92ddf5f9d4d9926cb188",
+	"kimicode-plus.model-config": "a002728d2c4c498752534a87023af8382bca58e2ca7fc43f753d6b819e8f69fd",
 	"kimicode-plus.monitor":      "a020e7bb732303dfb2ab97910dfa3c8fe1992440fe86d7e1f5d63517038b07af",
 	"kimicode-plus.notifier":     "4c72a1394aa8bd23d7fede02c372dc0cf209279f8ddc55859cf94b7ed83983f1",
 	"kimicode-plus.pass":         "5db03d46494072eea089c66c6b336563c6d03cf7ba397749644c675e5b6b92c3",

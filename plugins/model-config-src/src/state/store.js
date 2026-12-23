@@ -56,6 +56,11 @@ export function createStore(core) {
         const output = readOptionalPositiveInt(item, "max_output_size", "maxOutputSize");
         if (output !== undefined) remember(knownOutputs, model.qualifiedKey, output);
       });
+      // A completed list read supersedes receipts for exact keys. Older
+      // slash-key hosts still need the fallback for keys they cannot list.
+      for (const key of receipts.keys()) {
+        if (index.byKey.has(key)) receipts.delete(key);
+      }
       snapshot = { ...index, generation: sequence, loaded: true, error: null };
       publish({ type: "snapshot" });
       return true;

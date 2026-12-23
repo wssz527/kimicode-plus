@@ -3596,6 +3596,14 @@ function makeActivationFailedError(cause) {
 
 
 
+function createPluginSettingsSavedNotifier(deps) {
+  return (token) => {
+    if (!deps.windowsLoopback && deps.nativeFeatures?.includes('plugin.settingsChanged') && token) {
+      void deps.request('host.pluginSettingsChanged', { token }).catch(() => {});
+    }
+  };
+}
+
 function createPluginHost(deps) {
   const {
     options,
@@ -4610,6 +4618,11 @@ function createPluginHost(deps) {
         browserHost,
         windowHost: pluginWindowHost,
         commandHost: windowsLoopback ? undefined : pluginCommandHost,
+        onPluginSettingsSaved: createPluginSettingsSavedNotifier({
+          windowsLoopback,
+          nativeFeatures: options.nativeFeatures,
+          request: (action, payload) => transport.request(action, payload),
+        }),
         platformLimitations: list?.platformLimitations || [],
         pickFiles: async () => (await transport.request('host.pickFiles', {})) || [],
         pickDirectory: async (opts) => ((await transport.request('host.pickDirectory', opts || {}))?.path) || null,

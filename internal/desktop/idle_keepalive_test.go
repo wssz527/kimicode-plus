@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"enhancedkimi/internal/cache"
+	"enhancedkimi/internal/quota"
 	"enhancedkimi/internal/storage"
 )
 
@@ -2581,6 +2583,234 @@ func TestIdleKeepAliveHTTP408UncertainDelivery(t *testing.T) {
 	var intentState string
 	if err := service.db.QueryRowContext(ctx, `SELECT state FROM automation_intents WHERE kind='idle_keepalive' AND session_id='s1' ORDER BY created_at DESC LIMIT 1`).Scan(&intentState); err != nil || intentState != keepAliveUnknown {
 		t.Fatalf("HTTP 408 intent state = %q (err=%v), want %q", intentState, err, keepAliveUnknown)
+	}
+}
+
+// Exercise both wire formats and the real quota cache entirely in memory.
+func monthlyQuotaService(usages, codeReply string) *NativeService {
+	return monthlyQuotaServiceWithWallet(usages, codeReply, `{"monthlyChargeLimitEnabled":false}`)
+}
+
+func monthlyQuotaServiceWithWallet(usages, codeReply, oauthWallet string) *NativeService {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case NativeAPI + "/oauth/usage":
+			return jsonResponse(200, `{"kind":"ok","quota":{"usages":{`+usages+`},"wallet":`+oauthWallet+`}}`), nil
+		case NativeAPI + "/providers":
+			return jsonResponse(200, `{"items":[]}`), nil
+		case "/coding/v1/usages":
+			return jsonResponse(200, codeReply), nil
+		default:
+			return nil, fmt.Errorf("unexpected path %q", req.URL.Path)
+		}
+	})}
+	s := &NativeService{kap: &KAPClient{base: "http://127.0.0.1", token: "test", client: client}}
+	if codeReply != "" {
+		reader := quota.NewCodeUsage(quota.CodeUsageOptions{
+			HTTPClient: client,
+			CredentialResolver: func(context.Context) (quota.CodeCredentialResolution, bool) {
+				return quota.CodeCredentialResolution{Secret: "test"}, true
+			},
+		})
+		s.quota = &quotaService{service: s, manager: quota.New(quota.Options{KimiCode: reader})}
+	}
+	return s
+}
+
+func TestReadCombinedSubscriptionQuotaMonthlyWindows(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	reset := now.Add(24 * time.Hour).Format(time.RFC3339)
+	camel := `"limit5h":{"usedRatio":0.25},"monthTotal":{"usedRatio":0.75,"resetAt":"` + reset + `"},"monthCode":{"usedRatio":0.5}`
+	snake := `"limit_5h":{"used_ratio":0.25},"limit_month_total":{"used_ratio":0.75,"reset_time":"` + reset + `"},"limit_month_code":{"used_ratio":0.5}`
+	const codeReply = `{"usages":{"limit_5h":{"used_ratio":0.1},"limit_month_total":{"used_ratio":0.25},"limit_month_code":{"used_ratio":0.1}}}`
+	for _, tc := range []struct {
+		name, usages, code string
+		cached             bool
+	}{
+		{"camelCase", camel, "", false},
+		{"camelCase resetTime", strings.Replace(camel, "resetAt", "resetTime", 1), "", false},
+		{"snake_case", snake, "", false},
+		{"equivalent aliases", camel + "," + snake, "", false},
+		{"live Code and OAuth", camel, codeReply, false},
+		{"cached Code and OAuth", snake, codeReply, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := monthlyQuotaService(tc.usages, tc.code)
+			if tc.cached {
+				if _, err := s.quota.balances(ctx, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			q, ok := s.readCombinedSubscriptionQuota(ctx, PrincipalBinding{}, now, !tc.cached)
+			if !ok || q.SevenDayApplicability != QuotaWindowNotApplicable || len(q.Windows) != 3 ||
+				q.Limit5hUsed == nil || *q.Limit5hUsed != 25 || q.Windows["limit_5h"].Status != QuotaWindowKnown {
+				t.Fatalf("expected just the three reported windows, got %+v", q)
+			}
+			for key, field := range map[string]*AccountQuotaWindow{"limit_month_total": q.LimitMonthTotal, "limit_month_code": q.LimitMonthCode} {
+				win := q.Windows[key]
+				if field == nil || !reflect.DeepEqual(*field, win) || win.Key != key || win.Status != QuotaWindowKnown || win.UsedPercent == nil {
+					t.Fatalf("inconsistent %s: field=%+v window=%+v", key, field, win)
+				}
+			}
+			if *q.LimitMonthTotal.UsedPercent != 75 || *q.LimitMonthCode.UsedPercent != 50 ||
+				q.LimitMonthTotal.ResetAt == nil || *q.LimitMonthTotal.ResetAt != reset {
+				t.Fatalf("live monthly readings lost: %+v", q.Windows)
+			}
+			if rem, admitted, _, reason := evaluateSubscriptionQuotaAdmission(q, false, 10, now); !admitted || rem != 25 {
+				t.Fatalf("expected a 25%% bottleneck, got %v, admitted=%v, reason=%s", rem, admitted, reason)
+			}
+		})
+	}
+}
+
+func TestReadCombinedSubscriptionQuotaWindowEvidence(t *testing.T) {
+	const base = `"limit5h":{"usedRatio":0.25},"monthTotal":{"usedRatio":0.5}`
+	const code = `{"usages":{"limit_5h":{"used_ratio":0.25},"limit_month_total":{"used_ratio":0.5}}}`
+	for _, tc := range []struct {
+		name, usages, code string
+		weekly             QuotaWindowStatus
+		admitted           bool
+	}{
+		{"only 5h", `"limit5h":{"usedRatio":0.25}`, "", QuotaWindowNotApplicable, true},
+		{"known legacy week", base + `,"weekly":{"usedRatio":0.25}`, "", QuotaWindowKnown, true},
+		{"exhausted week", base + `,"limit7d":{"usedRatio":1}`, code, QuotaWindowKnown, false},
+		{"missing week ratio", base + `,"limit7d":{}`, "", QuotaWindowUnknown, false},
+		{"missing week ratio with Code", base + `,"limit_7d":{}`, code, QuotaWindowUnknown, false},
+		{"unreadable Code week", base, `{"usages":{"limit_5h":{"used_ratio":0.5},"limit_7d":{}}}`, QuotaWindowUnknown, false},
+		{"Code only reports an unreadable week and wallet", base, `{"usages":{"limit_7d":{}},"wallet":{"monthlyChargeLimitEnabled":false}}`, QuotaWindowUnknown, false},
+		{"unknown monthly subset", base + `,"monthCode":{}`, code, QuotaWindowNotApplicable, false},
+		{"invalid monthly subset", base + `,"monthCode":{"usedRatio":-0.1}`, "", QuotaWindowNotApplicable, false},
+		{"exhausted monthly alias", base + `,"limit_month_total":{"usedRatio":1}`, "", QuotaWindowNotApplicable, false},
+		{"exhausted Code month", base, `{"usages":{"limit_5h":{"used_ratio":0.25},"limit_month_total":{"used_ratio":1}}}`, QuotaWindowNotApplicable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			s := monthlyQuotaService(tc.usages, tc.code)
+			q, ok := s.readCombinedSubscriptionQuota(context.Background(), PrincipalBinding{}, now, true)
+			_, admitted, _, reason := evaluateSubscriptionQuotaAdmission(q, false, 1, now)
+			if !ok || q.SevenDayApplicability != tc.weekly || admitted != tc.admitted {
+				t.Fatalf("admitted=%v reason=%s summary=%+v", admitted, reason, q)
+			}
+			if tc.weekly == QuotaWindowKnown && q.Limit7dUsed == nil {
+				t.Fatal("lost the known weekly window")
+			}
+		})
+	}
+}
+
+func TestIdleQuotaMonthlyAdmission(t *testing.T) {
+	const base = `"limit5h":{"usedRatio":0.25},"monthTotal":{"usedRatio":0.3},`
+	const healthy = `{"usages":{"limit_5h":{"used_ratio":0.2},"limit_month_code":{"used_ratio":0.25}}}`
+	for _, tc := range []struct {
+		name, extra, code string
+		threshold         int
+		block             bool
+	}{
+		{"at threshold", `"monthCode":{"usedRatio":0.9}`, "", 10, false},
+		{"below threshold", `"monthCode":{"usedRatio":0.901}`, "", 10, true},
+		{"zero reserve still needs quota", `"monthCode":{"usedRatio":1}`, "", 0, true},
+		{"healthy without week", `"monthCode":{"usedRatio":0.5}`, "", 10, false},
+		{"same reset different offsets", `"monthCode":{"usedRatio":0.1,"resetAt":"2027-01-01T00:00:00Z"},"limit_month_code":{"used_ratio":0.2,"reset_time":"2027-01-01T08:00:00+08:00"}`, "", 10, false},
+		{"live Code cannot mask conflicting OAuth", `"monthCode":{"usedRatio":1,"resetAt":"2027-01-01T00:00:00Z"},"limit_month_code":{"used_ratio":0.2,"reset_time":"2027-01-02T00:00:00Z"}`, healthy, 10, true},
+		{"live Code cannot mask unreadable OAuth", `"monthCode":{}`, healthy, 10, true},
+		{"live Code cannot mask expired OAuth", `"monthCode":{"usedRatio":0.1,"resetAt":"2026-11-30T00:00:00Z"}`, healthy, 10, true},
+		{"unknown Code label", `"monthCode":{}`, "", 10, true},
+		{"live OAuth cannot mask expired Code", `"monthCode":{"usedRatio":0.3}`, `{"usages":{"limit_month_code":{"used_ratio":0.1,"reset_time":"2026-11-30T00:00:00Z"}}}`, 10, true},
+		{"live OAuth cannot mask unreadable Code", `"monthCode":{"usedRatio":0.1}`, `{"usages":{"limit_5h":{"used_ratio":0.2},"limit_month_code":{}}}`, 10, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := monthlyQuotaService(base+tc.extra, tc.code)
+			settings := defaultAutomationSettings()
+			settings.IdleKeepAlive.MinQuotaPercent = tc.threshold
+			now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			blocked, rem, detail := s.checkIdleQuotaGuardWithOptions(context.Background(), settings, ResolvedCachePolicy{ProviderType: ProviderTypeSubscription}, PrincipalBinding{}, false, true, now)
+			if blocked != tc.block || strings.Contains(detail, "limit_month_code") {
+				t.Fatalf("blocked=%t remaining=%v detail=%q", blocked, rem, detail)
+			}
+		})
+	}
+}
+
+func TestReadCombinedSubscriptionQuotaLiveWallet(t *testing.T) {
+	const oauth = `"limit5h":{"usedRatio":0.25},"monthTotal":{"usedRatio":0.4}`
+	const enabled = `{"monthlyChargeLimitEnabled":true}`
+	const disabled = `{"monthlyChargeLimitEnabled":false}`
+	const unknown = `{"balance":{"type":"BOOSTER","amount":500000000}}`
+	for _, tc := range []struct{ name, oauthWallet, codeWallet, want string }{
+		{"OAuth enabled", enabled, disabled, "enabled"},
+		{"OAuth only", enabled, "null", "enabled"},
+		{"Code enabled", disabled, enabled, "enabled"},
+		{"OAuth unknown", unknown, disabled, "unknown"},
+		{"Code unknown", disabled, unknown, "unknown"},
+		{"both disabled", disabled, disabled, "disabled"},
+	} {
+		for _, windows := range []string{`{"limit_5h":{"used_ratio":0.25}}`, `{}`} {
+			t.Run(tc.name+"/"+windows, func(t *testing.T) {
+				now := time.Now().UTC()
+				s := monthlyQuotaServiceWithWallet(oauth, `{"usages":`+windows+`,"wallet":`+tc.codeWallet+`}`, tc.oauthWallet)
+				q, ok := s.readCombinedSubscriptionQuota(context.Background(), PrincipalBinding{}, now, true)
+				_, admitted, _, reason := evaluateSubscriptionQuotaAdmission(q, false, 1, now)
+				_, authorized, _, _ := evaluateSubscriptionQuotaAdmission(q, true, 1, now)
+				if !ok || q.Wallet == nil || q.Wallet.Status != tc.want || admitted != (tc.want == "disabled") || authorized != (tc.want != "unknown") {
+					t.Fatalf("wallet=%+v admitted=%t authorized=%t reason=%s", q.Wallet, admitted, authorized, reason)
+				}
+			})
+		}
+	}
+}
+
+func TestReadCombinedSubscriptionQuotaOAuthWalletOnly(t *testing.T) {
+	now := time.Now().UTC()
+	s := monthlyQuotaServiceWithWallet("", `{"usages":{"limit_5h":{"used_ratio":0.2}}}`, `{"monthlyChargeLimitEnabled":true}`)
+	q, ok := s.readCombinedSubscriptionQuota(context.Background(), PrincipalBinding{}, now, true)
+	_, admitted, _, reason := evaluateSubscriptionQuotaAdmission(q, false, 1, now)
+	if !ok || admitted || reason != "wallet_unauthorized" {
+		t.Fatalf("wallet-only OAuth response lost: wallet=%+v admitted=%t reason=%s", q.Wallet, admitted, reason)
+	}
+}
+
+func TestReadCombinedSubscriptionQuotaFailedRefresh(t *testing.T) {
+	ctx := context.Background()
+	s := monthlyQuotaService(`"limit5h":{"usedRatio":0.1}`, `{"usages":{"limit_5h":{"used_ratio":0.2}}}`)
+	if _, err := s.quota.balances(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	s.kap.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return jsonResponse(503, `{"error":"unavailable"}`), nil
+	})
+	if q, ok := s.readCombinedSubscriptionQuota(ctx, PrincipalBinding{}, time.Now().UTC(), true); ok {
+		t.Fatalf("failed /oauth/usage and /providers presented cached data as live: %+v", q)
+	}
+}
+
+func TestReadCombinedSubscriptionQuotaCachedMonthlyUnknown(t *testing.T) {
+	ctx := context.Background()
+	s := monthlyQuotaService(`"limit5h":{"usedRatio":0.2},"monthTotal":{}`, `{"usages":{"limit_5h":{"used_ratio":0.2},"limit_month_total":{"used_ratio":0.5}}}`)
+	if _, err := s.quota.balances(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	q, ok := s.readCombinedSubscriptionQuota(ctx, PrincipalBinding{}, time.Now().UTC(), false)
+	if !ok || q.Windows["limit_month_total"].Status != QuotaWindowUnknown || q.LimitMonthTotal != nil {
+		t.Fatalf("a live unknown month must invalidate the cached reading: %+v", q)
+	}
+}
+
+func TestManagedQuotaMonthlyReset(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	reset := now.Add(24 * time.Hour)
+	usage, err := parseManagedUsage(json.RawMessage(`{"kind":"ok","quota":{"usages":{"limit_5h":{"used_ratio":0.25},"limit_month_total":{"used_ratio":1,"reset_time":"` + reset.Format(time.RFC3339) + `"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if available, next, known := managedQuotaAvailability(usage, now); !known || available || !next.Equal(reset) {
+		t.Fatalf("expected monthly reset, got available=%v known=%v next=%v", available, known, next)
+	}
+	if rem, known := managedQuotaRemainingPercent(usage, now); !known || rem != 0 {
+		t.Fatalf("expected exhausted month, got rem=%v known=%v", rem, known)
+	}
+	if _, _, known := managedQuotaAvailability(usage, reset); known {
+		t.Fatal("a passed reset must require refresh")
 	}
 }
 

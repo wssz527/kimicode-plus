@@ -18,6 +18,13 @@ import { createRelayPreferences } from "./preferences.js";
 let freshReadSequence = 0;
 const freshParams = () => ({ accountsRead: ++freshReadSequence });
 
+// accounts.list includes the current account when it is still eligible.
+// Recheck before both a switch and a separate continuation after queuing.
+function coreAllowsRelay(state, accountId) {
+  const candidates = state?.relay?.candidates;
+  return !Array.isArray(candidates) || candidates.some(candidate => candidate?.accountId === accountId);
+}
+
 function currentMatches(state, target) {
   const savedId = state?.currentAccountId || state?.accounts?.find(account => account.current)?.id;
   const userId = state?.currentProfile?.userId || state?.accounts?.find(account => account.id === savedId)?.userId;
@@ -296,6 +303,10 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
         finish(flow, `当前账号「${relayCurrentAccount(accountState)?.name || "未登录"}」与接力目标不同。请核对账号后回到原会话或重试续跑。`, "warning", { retry: true });
         return;
       }
+      if (!coreAllowsRelay(accountState, target.id)) {
+        finish(flow, `${currentName}。当前额度或接力条件已变化，请刷新额度后重试。`, "warning", { retry: true });
+        return;
+      }
       flow.accountChanged = false;
       if (session.busy || session.main_turn_active || (session.pending_interaction && session.pending_interaction !== "none")) {
         throw new Error("原会话正在运行或等待处理");
@@ -453,6 +464,12 @@ export function createRelayController(ctx, styles, transactions, refreshQuotas) 
       const locked = !state.vaultUnlocked || !preflight.vaultUnlocked;
       const expired = !latestTarget || latestTarget.status === "relogin_required" || latestTarget.quota?.status === "auth_rejected"
         || latestTarget.credentialSaved === false || preflight.requiresLogin || Boolean(target.userId && latestTarget.userId !== target.userId);
+      if (!locked && !expired && !coreAllowsRelay(state, target.id)) {
+        flow.canQueue = false;
+        flow.forceConfirmPending = false;
+        retry("目标账号的额度或接力条件已变化，请刷新额度后重新确认。");
+        return;
+      }
       flow.canQueue = busy && !locked && !expired && preflight.canForceSwitch === true;
       if (locked || expired || (!(preflight.canSwitch && !busy) && !((waitUntilIdle || forceConfirm) && flow.canQueue))) {
         flow.forceConfirmPending = false;

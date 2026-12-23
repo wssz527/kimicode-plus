@@ -229,6 +229,67 @@ func TestRecoveryTickBlocksExternal429AndExpiredReset(t *testing.T) {
 	})
 }
 
+func TestRecoveryTickMonthlyBottleneck(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	short, month := now.Add(time.Hour).Format(time.RFC3339), now.Add(24*time.Hour).Format(time.RFC3339)
+	usage := map[string]any{"kind": "ok", "quota": map[string]any{"usages": map[string]any{
+		"limit5h":          map[string]any{"usedRatio": 1, "resetAt": short},
+		"monthTotal":       map[string]any{"usedRatio": 0.2, "resetAt": month},
+		"limit_month_code": map[string]any{"used_ratio": 1, "reset_time": month},
+	}}}
+	turn := NativeTurn{TurnID: "business", Error: &NativeTurnError{StatusCode: 429, Message: "quota"}}
+	service, continues, calls := setupRecoverySubSession(t, "kimi-code/kimi-for-coding", map[string]any{"status": "active"}, usage, turn)
+	settings := defaultAutomationSettings()
+	settings.Recovery.Enabled = true
+	settings.Recovery.Entries = []RecoveryEntry{{ID: "session:s1", Kind: "session", Status: "WAITING"}}
+	if err := service.storeAutomationSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	revision := contextRevision(snapshotFromCache(service.cache["s1"]))
+	if err := saveRecoveryIntent(ctx, service, "session", "s1", "", revision, "waiting", "waiting", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.recoveryTick(ctx, settings, now); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := service.automationSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := recoveryEntry(updated.Recovery.Entries, "session", "s1")
+	if entry == nil || entry.Status != "WAITING" || entry.NextAt != month || calls.Load() == 0 || continues.Load() != 0 {
+		t.Fatalf("want last blocking reset %s and no continue, got %+v, calls=%d continues=%d", month, entry, calls.Load(), continues.Load())
+	}
+}
+
+func TestManagedQuotaAliasEvidence(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, windows    string
+		available, known bool
+	}{
+		{"conflicting resets", `"monthCode":{"usedRatio":0.3,"resetAt":"2027-01-01T00:00:00Z"},"limit_month_code":{"used_ratio":0.4,"reset_time":"2027-01-02T00:00:00Z"}`, false, false},
+		{"same instant", `"monthCode":{"usedRatio":0.3,"resetAt":"2027-01-01T00:00:00Z"},"limit_month_code":{"used_ratio":0.4,"reset_time":"2027-01-01T08:00:00+08:00"}`, true, true},
+		{"conflicting ratio fields", `"monthCode":{"usedRatio":0.1,"used_ratio":1}`, false, true},
+		{"conflicting reset fields", `"monthCode":{"usedRatio":0.1,"resetAt":"2027-01-01T00:00:00Z","reset_time":"2027-01-02T00:00:00Z"}`, false, false},
+		{"total exhausted", `"monthTotal":{"usedRatio":1},"monthCode":{"usedRatio":0.4}`, false, true},
+		{"subset exhausted", `"monthTotal":{"usedRatio":0.4},"monthCode":{"usedRatio":1}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage, err := parseManagedUsage(json.RawMessage(`{"kind":"ok","quota":{"usages":{"limit5h":{"usedRatio":0.1},` + tc.windows + `}}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			available, _, known := managedQuotaAvailability(usage, now)
+			rem, remKnown := managedQuotaRemainingPercent(usage, now)
+			if available != tc.available || known != tc.known || remKnown != known || (rem > 0) != available {
+				t.Fatalf("recovery=(%t, known=%t), remaining=(%v, known=%t)", available, known, rem, remKnown)
+			}
+		})
+	}
+}
+
 func TestCompactionPersistenceAndUncertainErrorClassification(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)

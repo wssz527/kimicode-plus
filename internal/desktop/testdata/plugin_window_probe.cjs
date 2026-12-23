@@ -9,6 +9,8 @@ const source = fs.readFileSync(path.resolve(process.argv[2]), 'utf8');
 process.versions.electron = '99.0.0';
 let nextId = 100;
 const windows = [];
+const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ekd-plugin-window-'));
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 function fakeContents(url) {
   const classes = new Set();
@@ -68,11 +70,21 @@ function fakeContents(url) {
         }
         return Promise.resolve();
       }
-      if (expression.startsWith('window.__ekdPlugins ?')) {
-        const match = expression.match(/invokeCommand\((.*)\) : Promise/);
-        const command = JSON.parse(match[1]);
-        page.commands.push(command);
-        return Promise.resolve({ executedBy: page.renderer.surface, command: command.command, args: command.args });
+      if (expression.includes('window.__ekdPlugins')) {
+        const window = page.bridgeMissing ? {} : { __ekdPlugins: {
+          invokeCommand(command) {
+            page.commands.push(command);
+            if (page.commandError) throw page.commandError;
+            return { executedBy: page.renderer.surface, command: command.command, args: command.args };
+          },
+        } };
+        return Promise.resolve(new Function('window', 'return ' + expression)(window));
+      }
+      if (expression.includes('ekd:plugin-settings-changed')) {
+        const window = { dispatchEvent: event => (page.settingsEvents ??= []).push({ ...event }) };
+        function CustomEvent(type, { detail } = {}) { Object.assign(this, { type, detail }); }
+        new Function('window', 'CustomEvent', expression)(window, CustomEvent);
+        return Promise.resolve();
       }
       return Promise.resolve(null);
     },
@@ -104,7 +116,11 @@ class FakeWindow {
   setVisibleOnAllWorkspaces(flag) { this.visibleAllWorkspaces = flag; }
   isDestroyed() { return this.destroyed; }
   getBounds() { return { ...this.bounds }; }
-  setBounds(bounds) { this.bounds = { ...bounds }; }
+  setMaximumSize(width, height) { this.maximumSize = [width, height]; }
+  setBounds(bounds) {
+    this.maximumAtResize = this.maximumSize;
+    this.bounds = { ...bounds };
+  }
   getSize() { return [this.bounds.width, this.bounds.height]; }
   setSize(width, height) { Object.assign(this.bounds, { width, height }); }
   setBackgroundColor(color) { this.backgroundColor = color; }
@@ -169,6 +185,10 @@ const owners = {
   'planner-token-123456': 'kimicode-plus.planner',
   'multi-token-12345678': 'kimicode-plus.multi-session',
 };
+const plannerToken = Object.keys(owners).find(key => owners[key] === 'kimicode-plus.planner');
+const otherToken = Object.keys(owners).find(key => owners[key] === 'kimicode-plus.multi-session');
+const shared = { token: plannerToken, name: 'planner.shared' };
+let sharedRegistered = false;
 const closedViews = [];
 let delayHudAuth = null;
 const core = http.createServer((request, response) => {
@@ -189,7 +209,21 @@ const core = http.createServer((request, response) => {
     if (action === 'runtime.info') value = { id: pluginId };
     if (action === 'ui.popout') value = { pluginId };
     if (action === 'ui.hud') value = { pluginId };
+    if (action === 'commands.register' && params.name === shared.name) {
+      sharedRegistered = true;
+      value = { name: params.name, pluginId, pluginName: 'Planner', title: params.title };
+    }
+    if (action === 'commands.unregister' && params.name === shared.name) {
+      value = { removed: sharedRegistered };
+      sharedRegistered = false;
+    }
+    if (action === 'commands.invoke' && params.command === shared.name && !sharedRegistered) {
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: { code: 'PLUGIN_COMMAND_UNKNOWN' } }));
+      return;
+    }
     if (action === 'commands.list') value = { items: [
+      ...(sharedRegistered ? [{ name: shared.name, pluginId: 'kimicode-plus.planner' }] : []),
       { name: 'multiSession.open', pluginId: 'kimicode-plus.multi-session' },
       { name: 'planner.refresh', pluginId: 'kimicode-plus.planner' },
     ] };
@@ -223,19 +257,21 @@ globalThis.require = require;
 async function main() {
   await new Promise(resolve => core.listen(0, '127.0.0.1', resolve));
   const install = new Function('return (' + source + ')')();
-  const installed = await install({
+  const installOptions = {
+    runtimePath: path.join(tmp, 'runtime.json'),
     expectedApp: '9.9.9', expectedElectron: process.versions.electron,
     coreURL: `http://127.0.0.1:${core.address().port}`, pairingToken: 'pair-token',
     rendererSource: 'async function PLUGIN_RENDERER(options) {}', cssSource: '', moduleSource: '',
     windowsMainBridge: process.argv.includes('--windows-main-bridge'),
-  });
+  };
+  const installed = await install(installOptions);
   const assertNativeFeatures = contents => {
-    assert.deepEqual(contents.renderer.nativeFeatures, ['hud.compact', 'hud.geometry']);
+    assert.deepEqual(contents.renderer.nativeFeatures, ['hud.compact', 'hud.geometry', 'plugin.settingsChanged']);
     const expectedCoreURL = process.argv.includes('--windows-main-bridge') ? `http://127.0.0.1:${core.address().port}` : '';
     assert.equal(contents.renderer.coreURL, expectedCoreURL);
   };
   assertNativeFeatures(hostContents);
-  const state = globalThis.__ekdNative;
+  let state = globalThis.__ekdNative;
   async function bridge(contents, action, payload) {
     const channel = state.channels.get(contents.id);
     const response = await fetch(state.endpoint + '/ekd/native/v1', {
@@ -306,6 +342,101 @@ async function main() {
     assert.deepEqual(hostWindow.focusCalls, expectedFocus, action);
     if (action === 'host.focusMainWindow') assert.deepEqual(answer.value, { focused: true });
   }
+  // Exercise the actual runtime order: the global core action runs before
+  // plugin.command.{register,unregister} updates the renderer route.
+  async function coreCommand(contents, action, { token, name }) {
+    const bodyBase64 = Buffer.from(JSON.stringify({ token, params: { name } })).toString('base64');
+    const result = await bridge(contents, 'core.fetch', {
+      method: 'POST', path: '/enhance/v1/plugin-runtime/commands.' + action, bodyBase64,
+    });
+    if (!result.ok) return result;
+    return JSON.parse(Buffer.from(result.value.bodyBase64, 'base64').toString());
+  }
+  async function registerShared(contents) {
+    assert.equal((await coreCommand(contents, 'register', shared)).value.pluginId, owners[plannerToken]);
+    assert.equal((await bridge(contents, 'plugin.command.register', shared)).value?.ownerId, owners[plannerToken]);
+  }
+  async function unregisterShared(contents) {
+    assert.equal((await coreCommand(contents, 'unregister', shared)).value.removed, true);
+    assert.equal((await bridge(contents, 'plugin.command.unregister', shared)).ok, true);
+  }
+  const foreign = { name: 'multiSession.open', token: otherToken };
+  for (const action of ['register', 'unregister', 'invoke']) {
+    assert.equal((await bridge(popup, 'plugin.command.' + action, foreign)).refused, 'NATIVE_RPC', action);
+  }
+  const foreignWindows = ['plugin.window.open', 'plugin.hud.open', 'plugin.hud.close', 'browser.view.open'];
+  for (const action of foreignWindows) {
+    const result = await bridge(popup, action, { token: otherToken, url: 'https://example.com/', viewId: 'foreign' });
+    assert.equal(result.refused, 'NATIVE_RPC', action);
+  }
+  const invokeShared = () => bridge(popup, 'plugin.command.invoke', shared);
+  await registerShared(hostContents);
+  // While the popup is between its two register calls, releasing the last
+  // ready owner must keep the global entry but must not run the popup yet.
+  assert.equal((await coreCommand(popup, 'register', shared)).value.pluginId, owners[plannerToken]);
+  await unregisterShared(hostContents);
+  assert.equal((await invokeShared()).refused, 'PLUGIN_COMMAND_UNAVAILABLE');
+  assert.equal((await bridge(popup, 'plugin.command.register', shared)).value.ownerId, owners[plannerToken]);
+  assert.equal((await invokeShared()).value.executedBy, 'plugin');
+  await registerShared(hostContents);
+  await registerShared(popup);
+  findings.sharedCommand = await invokeShared();
+  assert.equal(findings.sharedCommand.value?.executedBy, 'host');
+  hostContents.bridgeMissing = true;
+  assert.equal((await invokeShared()).value.executedBy, 'plugin', 'unbound main bridge can fall back');
+  hostContents.bridgeMissing = false;
+  const previousCalls = popup.commands.length;
+  hostContents.commandError = Object.assign(new Error('handler failed'), { code: 'PLUGIN_COMMAND_UNAVAILABLE' });
+  assert.equal((await invokeShared()).refused, 'PLUGIN_COMMAND_UNAVAILABLE');
+  assert.equal(popup.commands.length, previousCalls, 'a handler that throws must never be retried elsewhere');
+  hostContents.commandError = null;
+  await unregisterShared(hostContents);
+  assert.equal((await invokeShared()).value.executedBy, 'plugin');
+  await registerShared(hostContents);
+  await unregisterShared(popup);
+  assert.equal((await invokeShared()).value.executedBy, 'host');
+  await registerShared(popup);
+  assert.equal((await bridge(popup, 'plugin.command.unregister', shared)).value.removed, true);
+  assert.equal((await invokeShared()).value.executedBy, 'host');
+  await registerShared(popup);
+
+  const settingsAction = 'host.pluginSettingsChanged';
+  const detail = { pluginId: owners[plannerToken] };
+  const settingsEvent = { type: 'ekd:plugin-settings-changed', detail };
+  const otherKind = 'plugin:' + owners[otherToken];
+  assert.equal((await bridge(hostContents, 'plugin.window.open', { token: otherToken })).ok, true);
+  const other = state.windows.get(otherKind);
+  assert.equal((await bridge(hostContents, settingsAction, { token: plannerToken })).ok, true);
+  assert.deepEqual(popup.settingsEvents, [settingsEvent]);
+  assert.equal(hostContents.settingsEvents, undefined, 'the sender already observed its local save');
+  for (const pluginId of ['bad/id', 'bad"code', 'A', 'x'.repeat(65), '', ['a'], owners[otherToken]]) {
+    for (const sender of [hostContents, popup]) {
+      assert.equal((await bridge(sender, settingsAction, { token: plannerToken, pluginId })).refused, 'NATIVE_RPC');
+    }
+  }
+  assert.equal((await bridge(popup, settingsAction, { token: otherToken })).refused, 'NATIVE_RPC');
+  assert.equal((await bridge(hostContents, settingsAction, {})).refused, 'NATIVE_RPC');
+  const badToken = 'invalid-owner'.repeat(2);
+  for (const id of ['bad/id', 'Uppercase', 'x'.repeat(65)]) {
+    owners[badToken] = id;
+    assert.equal((await bridge(hostContents, settingsAction, { token: badToken })).refused, 'NATIVE_RPC');
+  }
+  delete owners[badToken];
+  const denied = await fetch(state.endpoint + '/ekd/native/v1', {
+    method: 'POST', headers: { Origin: 'app://renderer' },
+    body: JSON.stringify({ protocol: 1, id: 'denied', action: settingsAction, payload: { token: plannerToken } }),
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(popup.settingsEvents.length, 1);
+  assert.equal((await bridge(popup, settingsAction, { token: plannerToken })).ok, true);
+  assert.deepEqual(hostContents.settingsEvents, [settingsEvent]);
+  assert.equal(other.webContents.settingsEvents, undefined, 'an unrelated plugin cannot observe the event');
+  assert.equal((await coreCommand(other.webContents, 'unregister', shared)).refused, 'NATIVE_RPC');
+  assert.equal((await invokeShared()).value.executedBy, 'host');
+  other.close();
+  await state.windowClosed.get(other);
+  const pluginBounds = { x: -1200, y: -90, width: 730, height: 730 };
+  win.setBounds(pluginBounds);
   findings.view = await bridge(popup, 'browser.view.open', {
     token: 'planner-token-123456', viewId: 'web', url: 'https://example.com/',
   });
@@ -332,6 +463,14 @@ async function main() {
     popupCommand: state.pluginCommands.has('kimicode-plus.planner:planner.refresh'),
     closedCoreViews: [...closedViews],
   };
+  findings.sharedAfterClose = await bridge(hostContents, 'plugin.command.invoke', shared);
+  assert.equal(findings.sharedAfterClose.value?.executedBy, 'host');
+  await unregisterShared(hostContents);
+  assert.equal(sharedRegistered, false, 'only the last explicit unregister releases the core command');
+  const pluginKind = 'plugin:kimicode-plus.planner';
+  assert.deepEqual(state.bounds.get(pluginKind), pluginBounds);
+  const saved = () => JSON.parse(fs.readFileSync(path.join(tmp, 'hud-bounds.json'), 'utf8'));
+  assert.deepEqual(saved()[pluginKind], pluginBounds);
   findings.closedCommand = await bridge(hostContents, 'plugin.command.invoke', {
     token: 'multi-token-12345678', name: 'planner.refresh', args: null,
   });
@@ -361,6 +500,9 @@ async function main() {
     minWidth: 160, minHeight: 40, maxWidth: 376, maxHeight: 380, resizable: false,
   });
   const hud = hudWin.webContents;
+  assert.equal((await bridge(hostContents, settingsAction, { token: plannerToken })).ok, true);
+  assert.deepEqual(hud.settingsEvents, [settingsEvent]);
+  assert.equal(popup.settingsEvents.length, 1, 'closed popup must not receive later settings');
   const hudKind = 'hud:kimicode-plus.planner';
   const hudToken = state.windowTokens.get(hudKind);
   assertNativeFeatures(hud);
@@ -398,8 +540,8 @@ async function main() {
   assert.deepEqual(hudWin.alwaysOnTopArgs, { flag: true, level: 'floating' });
   assert.equal((await bridge(hostContents, 'window.resizeHud', { height: 120 })).refused, 'NATIVE_RPC');
   assert.equal((await bridge(hud, 'window.resizeHud', { height: 'invalid' })).refused, 'NATIVE_RPC');
-  const assertResize = async (payload, x, y, height) => {
-    const bounds = { x, y, width: 376, height };
+  const assertResize = async (payload, x, y, height, width = 376) => {
+    const bounds = { x, y, width, height };
     assert.deepEqual(await bridge(hud, 'window.resizeHud', payload), { ok: true, value: { height, width: bounds.width, bounds } });
     assert.deepEqual(hudWin.getBounds(), bounds);
   };
@@ -407,6 +549,49 @@ async function main() {
   await assertResize({ height: 1 }, 1040, 840, 40);
   assert.equal((await bridge(hud, 'window.ensureWidth', { width: 900 })).ok, true);
   assert.equal(hudWin.getBounds().width, 376);
+
+  const dragCapsule = (x, y) => {
+    hudWin.setBounds({ x, y, width: 248, height: 40 });
+    hudWin.listeners.get('moved')();
+  };
+  const expand = { height: 240, width: 376, collapsed: false };
+  const collapse = { height: 40, width: 248, collapsed: true };
+  dragCapsule(550, 400);
+  await assertResize(expand, 550, 400, 240);
+  await assertResize(collapse, 550, 400, 40, 248);
+  await assertResize(expand, 550, 400, 240);
+  hudWin.setBounds({ ...hudWin.getBounds(), x: 551, y: 399 });
+  hudWin.listeners.get('moved')();
+  assert.deepEqual(state.bounds.get(hudKind), { x: 550, y: 400, collapsed: false });
+  await assertResize(collapse, 550, 400, 40, 248);
+  hudWin.setBounds({ ...hudWin.getBounds(), x: 551, y: 401 });
+  await assertResize(expand, 550, 400, 240);
+  assert.deepEqual(state.bounds.get(hudKind), { x: 550, y: 400, collapsed: false });
+  hudWin.listeners.get('moved')();
+  await assertResize(collapse, 550, 400, 40, 248);
+  dragCapsule(620, 450);
+  hudWin.maximumSize = [248, 40];
+  await assertResize(expand, 492, 250, 240);
+  assert.deepEqual(hudWin.maximumAtResize, [376, 380], 'restore the full HUD maximum before setBounds');
+  await assertResize(collapse, 620, 450, 40, 248);
+  await assertResize(expand, 492, 250, 240);
+  await assertResize(collapse, 620, 450, 40, 248);
+
+  // Moving by one physical pixel just after setBounds must not reset the
+  // anchor, but a subsequent real drag must. OS size changes keep the new edge.
+  hudWin.setBounds({ x: 621, y: 451, width: 248, height: 40 });
+  hudWin.listeners.get('moved')();
+  dragCapsule(910, 640);
+  await assertResize(expand, 782, 440, 240);
+  hudWin.setBounds({ ...hudWin.getBounds(), height: 200, width: 356 });
+  await assertResize(collapse, 890, 600, 40, 248);
+  const setBounds = hudWin.setBounds;
+  hudWin.setBounds = bounds => setBounds.call(hudWin, { ...bounds, height: 180, width: 340 });
+  await assertResize(expand, 762, 400, 180, 340);
+  hudWin.setBounds = setBounds;
+  displays = [{ workArea: { x: 0, y: 0, width: 2400, height: 1600 } }];
+  await assertResize(collapse, 762, 400, 40, 248);
+  displays = [primaryDisplay, secondaryDisplay];
 
   const draggedAcrossEdge = { x: -250, y: 704, width: 420, height: 40 };
   hudWin.setBounds(draggedAcrossEdge);
@@ -504,6 +689,19 @@ async function main() {
   const systemLightPopup = state.windows.get('plugin:kimicode-plus.planner');
   assert.equal(systemLightPopup.webContents.renderer.theme, 'light');
   assert.equal(systemLightPopup.backgroundColor, '#ffffff');
+  assert.equal((await bridge(systemLightPopup.webContents, settingsAction, { token: plannerToken })).ok, true);
+  assert.deepEqual(systemLightHud.webContents.settingsEvents, [settingsEvent]);
+  assert.equal(systemLightPopup.webContents.settingsEvents, undefined);
+  await registerShared(systemLightPopup.webContents);
+  await registerShared(systemLightHud.webContents);
+  const newestOwner = await bridge(hostContents, 'plugin.command.invoke', shared);
+  assert.equal(newestOwner.ok, true);
+  assert.equal(systemLightHud.webContents.commands.length, 1, 'most recent ready popout wins without a main handler');
+  assert.equal(systemLightPopup.webContents.commands.length, 0);
+  await unregisterShared(systemLightHud.webContents);
+  assert.equal((await bridge(hostContents, 'plugin.command.invoke', shared)).ok, true);
+  assert.equal(systemLightPopup.webContents.commands.length, 1);
+  await unregisterShared(systemLightPopup.webContents);
   assert.equal((await bridge(systemLightPopup.webContents, 'window.close', {})).ok, true);
   await state.windowClosed.get(systemLightPopup);
   await closeHud();
@@ -561,6 +759,7 @@ async function main() {
   });
   FakeWindow.prototype.loadURL = origLoadURL;
   findings.hudDanglingAfterFailure = state.windows.has('hud:kimicode-plus.planner');
+  assert.equal(hostContents.hudEvents.at(-1)?.reason, 'failed', 'init failure must not persist a user dismissal');
 
   // Concurrent HUD open + close serialization: duplicate open calls must reuse a single BrowserWindow.
   const beforeConcurrentCount = windows.length;
@@ -647,6 +846,231 @@ async function main() {
     createdWindows: windows.length - winCountBeforeDelayed,
     danglingRegistry: state.windows.has('hud:kimicode-plus.planner'),
   };
+
+  // The HUD has its own renderer token. Once it expires, only that exact
+  // window may still close itself. The host must not be able to name a target.
+  const self = await openHud();
+  const expired = { token: 'expired-hud-instance' };
+  assert.equal((await bridge(hostContents, 'plugin.hud.close', { ...expired, pluginId: owners[plannerToken] })).refused, 'NATIVE_RPC');
+  assert.equal(self.destroyed, false);
+  const authorized = new Promise(resolve => {
+    delayHudAuth = { entered: resolve, promise: new Promise(release => { releaseDelayedAuth = release; }) };
+  });
+  const lateOpen = bridge(hostContents, 'plugin.hud.open', { token: hudToken });
+  await authorized;
+  const ownClose = await bridge(self.webContents, 'plugin.hud.close', expired);
+  assert.equal(ownClose.ok, true, 'self-close should work after the HUD token expires');
+  await state.windowClosed.get(self);
+  releaseDelayedAuth();
+  const late = await lateOpen;
+  assert.equal(late.value?.cancelled, true, 'an older authorization must not revive the closed HUD');
+  assert.equal(state.windows.has(hudKind), false);
+
+  const stuck = await openHud();
+  const lifecycle = {};
+  // A real schema save always supplies a live token, including on a child.
+  const unverified = await bridge(stuck.webContents, settingsAction, {});
+  lifecycle.missingTokenRejected = unverified.refused === 'NATIVE_RPC';
+  await registerShared(stuck.webContents);
+  const oldId = stuck.webContents.id;
+  const viewRequest = { token: plannerToken, viewId: 'hudPage', url: 'https://example.com/' };
+  const openedPage = await bridge(stuck.webContents, 'browser.view.open', viewRequest);
+  const viewKey = openedPage.value.instanceId + '/' + owners[plannerToken] + '/hudPage';
+  const oldPage = state.pluginViews.get(viewKey);
+  await bridge(stuck.webContents, 'host.openBrowser', { url: viewRequest.url });
+  const oldBrowser = state.views.get(oldId);
+  let finishNavigation;
+  let markNavigation;
+  const navigating = new Promise(resolve => { markNavigation = resolve; });
+  oldPage.webContents.loadURL = () => new Promise(resolve => {
+    finishNavigation = resolve;
+    markNavigation();
+  });
+  const lateNavigation = bridge(stuck.webContents, 'browser.view.navigate', { ...viewRequest, url: viewRequest.url + 'next' });
+  await navigating;
+  const execute = stuck.webContents.executeJavaScript;
+  let finishRemoval;
+  const removing = new Promise(resolve => { finishRemoval = resolve; });
+  stuck.webContents.executeJavaScript = expression => expression === 'window.__ekdNativeUI?.remove()'
+    ? removing : execute(expression);
+  assert.equal((await bridge(stuck.webContents, 'window.close', {})).ok, true);
+  const reopenDuringRemoval = openHud();
+  await bridge(hostContents, settingsAction, { token: plannerToken });
+  lifecycle.noBroadcastDuringRemoval = !stuck.webContents.settingsEvents?.length;
+  lifecycle.noCommandDuringRemoval = (await bridge(hostContents, 'plugin.command.invoke', shared)).refused === 'PLUGIN_COMMAND_UNAVAILABLE';
+  await registerShared(hostContents);
+  await Promise.race([state.windowClosed.get(stuck), new Promise(resolve => setTimeout(resolve, 1000))]);
+  assert.equal(stuck.destroyed, true, 'a hung renderer must not keep a HUD alive');
+  const reopened = await reopenDuringRemoval;
+  lifecycle.reopened = Boolean(reopened && reopened !== stuck && state.windows.get(hudKind) === reopened && !reopened.destroyed);
+  lifecycle.retainedToken = state.windowTokens.get(hudKind) === hudToken;
+  lifecycle.releasedBrowser = !state.views.has(oldId) && oldBrowser.webContents.isDestroyed();
+  lifecycle.releasedQueue = !state.pluginViewQueues.has(openedPage.value.instanceId + '/hudPage');
+  lifecycle.releasedRoute = !state.pluginCommands.get(owners[plannerToken] + ':' + shared.name)?.has(oldId);
+  lifecycle.mainStillRouted = (await bridge(hostContents, 'plugin.command.invoke', shared)).value?.executedBy === 'host';
+  const replacement = lifecycle.reopened ? reopened : await openHud();
+  const replacementChannel = state.channels.get(replacement.webContents.id);
+  await registerShared(replacement.webContents);
+  const replacementPage = await bridge(replacement.webContents, 'browser.view.open', viewRequest);
+  const newKey = replacementPage.value.instanceId + '/' + owners[plannerToken] + '/hudPage';
+  finishRemoval();
+  finishNavigation();
+  await lateNavigation;
+  await new Promise(resolve => setImmediate(resolve));
+  lifecycle.releasedViews = !state.pluginViews.has(viewKey) && !state.pluginViewTokens.has(viewKey)
+    && !state.pluginViewOwners.has(viewKey) && oldPage.webContents.isDestroyed()
+    && closedViews.filter(item => item.instanceId === openedPage.value.instanceId).length === 1;
+  lifecycle.replacementUntouched = state.windows.get(hudKind) === replacement
+    && state.channels.get(replacement.webContents.id) === replacementChannel
+    && state.pluginCommands.get(owners[plannerToken] + ':' + shared.name)?.has(replacement.webContents.id)
+    && state.pluginViews.has(newKey);
+  await closeHud();
+  await unregisterShared(hostContents);
+  findings.hudSelfClose = {
+    expired: ownClose.ok && self.destroyed,
+    cancelled: late.value.cancelled,
+    released: !state.windows.has(hudKind) && !state.channels.has(stuck.webContents.id),
+  };
+  // A close authorized late must never tear down a newer HUD.
+  const previousHud = await openHud();
+  const closingAuth = new Promise(resolve => {
+    delayHudAuth = { entered: resolve, promise: new Promise(release => { releaseDelayedAuth = release; }) };
+  });
+  const delayedClose = bridge(hostContents, 'plugin.hud.close', { token: hudToken });
+  await closingAuth;
+  await bridge(previousHud.webContents, 'plugin.hud.close', expired);
+  await state.windowClosed.get(previousHud);
+  const newHud = await openHud();
+  releaseDelayedAuth();
+  await delayedClose;
+  lifecycle.newHudSurvivedOldClose = state.windows.get(hudKind) === newHud && !newHud.destroyed;
+  await closeHud();
+  // A host teardown must preempt both phases of an unfinished open.
+  for (const stage of ['Load', 'Bind']) {
+    let release;
+    let entered;
+    const started = new Promise(resolve => { entered = resolve; });
+    const block = () => new Promise(resolve => { release = resolve; entered(); });
+    FakeWindow.prototype.loadURL = function(url) {
+      if (stage === 'Load') return block();
+      this.webContents.onBind = block;
+      return origLoadURL.call(this, url);
+    };
+    const beforeTeardown = hostContents.hudEvents.length;
+    const pendingHud = bridge(hostContents, 'plugin.hud.open', { token: hudToken });
+    await started;
+    FakeWindow.prototype.loadURL = origLoadURL;
+    const bindingId = state.windows.get(hudKind).webContents.id;
+    const reclaim = bridge(hostContents, 'host.closePluginWindows', { id: owners[plannerToken] });
+    const pendingTeardown = Promise.all([pendingHud, reclaim]);
+    await Promise.race([pendingTeardown, new Promise(resolve => setTimeout(resolve, 900))]);
+    lifecycle['cancelled' + stage] = !state.bindChains.has(bindingId) && !state.channels.has(bindingId) && !state.windowOps.has(hudKind);
+    release();
+    await pendingTeardown;
+    const events = hostContents.hudEvents.slice(beforeTeardown);
+    assert.deepEqual(events, [{ pluginId: owners[plannerToken], open: false, reason: 'teardown' }]);
+  }
+  // A focus request may still be painting the theme when the HUD closes.
+  // Waiting for that renderer forever would strand the replacement in windowOps.
+  const painting = await openHud();
+  const runScript = painting.webContents.executeJavaScript;
+  let unblockTheme;
+  let enterTheme;
+  const themeStarted = new Promise(resolve => { enterTheme = resolve; });
+  painting.webContents.executeJavaScript = expression => expression.includes('ekd:theme-change')
+    ? new Promise(resolve => { unblockTheme = resolve; enterTheme(); }) : runScript(expression);
+  const focusing = bridge(hostContents, 'plugin.hud.open', { token: hudToken });
+  await themeStarted;
+  await bridge(painting.webContents, 'window.close', {});
+  await state.windowClosed.get(painting);
+  const queuedOpen = openHud();
+  lifecycle.focusReleased = Boolean(await Promise.race([queuedOpen, new Promise(resolve => setTimeout(resolve, 900))]));
+  unblockTheme();
+  await Promise.all([focusing, queuedOpen]);
+  await closeHud();
+
+  // A hung ordinary popup must still save its latest geometry and close.
+  await bridge(hostContents, 'plugin.window.open', { token: plannerToken });
+  const hungPopup = state.windows.get(pluginKind);
+  const popupScript = hungPopup.webContents.executeJavaScript;
+  let unblockPopup;
+  hungPopup.webContents.executeJavaScript = expression => expression === 'window.__ekdNativeUI?.remove()'
+    ? new Promise(resolve => { unblockPopup = resolve; }) : popupScript(expression);
+  hungPopup.setBounds(pluginBounds);
+  hungPopup.close();
+  await Promise.race([state.windowClosed.get(hungPopup), new Promise(resolve => setTimeout(resolve, 900))]);
+  lifecycle.popupReleased = hungPopup.destroyed && !state.channels.has(hungPopup.webContents.id) && !state.windows.has(pluginKind);
+  assert.deepEqual(saved()[pluginKind], pluginBounds);
+  unblockPopup();
+  await state.windowClosed.get(hungPopup);
+  const hostScript = hostContents.executeJavaScript;
+  let resumeRead;
+  let enterRead;
+  const reading = new Promise(resolve => { enterRead = resolve; });
+  hostContents.executeJavaScript = expression => expression.includes('prefers-color-scheme')
+    ? new Promise(resolve => { resumeRead = resolve; enterRead(); }) : hostScript(expression);
+  const blockedOpen = bridge(hostContents, 'plugin.hud.open', { token: hudToken });
+  await reading;
+  const cancelBlocked = bridge(hostContents, 'host.closePluginWindows', { id: owners[plannerToken] });
+  const cancelledPair = Promise.all([blockedOpen, cancelBlocked]);
+  const timely = await Promise.race([cancelledPair, new Promise(resolve => setTimeout(resolve, 900))]);
+  lifecycle.cancelledBeforeRead = timely?.[0]?.value?.open === false && !state.windowOps.has(hudKind)
+    && !state.windows.has(hudKind) && !state.windowTokens.has(hudKind);
+  hostContents.executeJavaScript = hostScript;
+  resumeRead('dark');
+  await cancelledPair;
+  assert.deepEqual(lifecycle, {
+    missingTokenRejected: true, noBroadcastDuringRemoval: true, noCommandDuringRemoval: true,
+    reopened: true, retainedToken: true, releasedBrowser: true, releasedRoute: true, mainStillRouted: true,
+    releasedViews: true, releasedQueue: true, replacementUntouched: true, newHudSurvivedOldClose: true,
+    cancelledLoad: true, cancelledBind: true, focusReleased: true, popupReleased: true, cancelledBeforeRead: true,
+  });
+  findings.hudLifecycle = lifecycle;
+  const reopenPlugin = async () => {
+    assert.equal((await bridge(hostContents, 'plugin.window.open', { token: plannerToken })).ok, true);
+    return state.windows.get(pluginKind);
+  };
+  // A window straddling the seam must use the larger overlap, then clamp
+  // both coordinates into the chosen work area.
+  state.bounds.set(pluginKind, { x: -420, y: 208, width: 730, height: 730 });
+  const onSeam = await reopenPlugin();
+  assert.deepEqual(onSeam.getBounds(), { x: -730, y: 50, width: 730, height: 730 });
+  onSeam.close();
+  await state.windowClosed.get(onSeam);
+  state.bounds.set(pluginKind, pluginBounds);
+  const restored = await reopenPlugin();
+  assert.deepEqual(restored.getBounds(), pluginBounds);
+  await registerShared(hostContents);
+  await registerShared(restored.webContents);
+  const oldChannel = state.channels.get(hostContents.id);
+  hostContents.listeners.get('did-finish-load')();
+  await state.bindChains.get(hostContents.id);
+  assert.notEqual(state.channels.get(hostContents.id), oldChannel);
+  assert.equal((await bridge(hostContents, 'plugin.command.invoke', shared)).value.executedBy, 'plugin');
+  await registerShared(hostContents);
+  fakeElectron.webContents.known.delete(hostContents.id);
+  assert.equal((await bridge(restored.webContents, 'plugin.command.invoke', shared)).value.executedBy, 'plugin');
+  fakeElectron.webContents.known.set(hostContents.id, hostContents);
+  assert.equal((await bridge(hostContents, 'plugin.command.invoke', shared)).value.executedBy, 'plugin');
+  const onQuit = { x: -1200, y: -90, width: 960, height: 710 };
+  restored.setBounds(onQuit);
+  const hudBeforeQuit = saved()[hudKind];
+  await state.cleanup();
+  assert.deepEqual(saved()[pluginKind], onQuit);
+  assert.deepEqual(saved()[hudKind], hudBeforeQuit);
+  displays = [primaryDisplay];
+  await install(installOptions);
+  state = globalThis.__ekdNative;
+  assert.deepEqual(state.bounds.get(pluginKind), onQuit);
+  const onPrimary = await reopenPlugin();
+  assert.deepEqual(onPrimary.getBounds(), { x: 0, y: 24, width: 960, height: 710 });
+  onPrimary.close();
+  await state.windowClosed.get(onPrimary);
+  displays = [{ workArea: { x: 0, y: 24, width: 380, height: 480 } }];
+  const small = await reopenPlugin();
+  assert.deepEqual(small.getBounds(), { x: 0, y: 24, width: 380, height: 480 });
+  assert.equal(small.options.minWidth, 380);
+  assert.equal(small.options.minHeight, 480);
   await state.cleanup();
   return findings;
 }

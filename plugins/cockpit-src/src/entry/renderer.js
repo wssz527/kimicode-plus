@@ -25,6 +25,9 @@ export { classifyCockpitSessions, extractPendingApprovals } from "../model/sessi
 export { hasHostFeature, resolveCollapsedLayoutMode, measureHudTargetHeight, isNativeHudSurface } from "../services/hud-bridge.js";
 const CONFIRM_TIMEOUT_MS = 5000;
 const SETTINGS_RELOAD_TTL_MS = 30000;
+const HUD_SETTINGS_RELOAD_TTL_MS = 4000;
+const HUD_SNAPSHOT_INTERVAL_MS = 3000;
+const PROVIDER_CHECK_MS = 15000;
 
 export async function activate(ctx) {
   let disposed = false;
@@ -45,6 +48,19 @@ export async function activate(ctx) {
   let guardStorageWrites = Promise.resolve();
   let relaySnapshotGreatestTime = 0;
   let relayStorageWrites = Promise.resolve();
+  let openingNativeHudPromise = null;
+  let closingNativeHudPromise = null;
+  let userClosedHud = false;
+  let lastRequestedHudOpen = false;
+  let observedHudOpen = false;
+  let finishHudRetry = null;
+  let hudSnapshotsReady = false;
+  let lastHudSnapshotReadMs = 0;
+  let readingHudSnapshot = null;
+  let lastGuardContent = "";
+  let lastGuardDropped = 0;
+  let lastGuardSyncError = "";
+  let lastRelayContent = "";
   const activityTypes = new Set([
     "turn.started", "turn.ended", "turns.failed", "tool.call.started", "tool.result",
     "interaction.pending", "interaction.ended", "task.list", "task.updated", "task.ended", "task.output",
@@ -57,10 +73,15 @@ export async function activate(ctx) {
   let floatingHandle = null;
   let latestSessions = [];
   let lastSettingsLoadMs = 0;
-  let lastHudHeight = 0;
-  let lastHudWidth = 0;
-  let pendingHudHeight = 0;
-  let pendingHudWidth = 0;
+  let settingsLoadSeq = 0;
+  let legacyGuardExpiry = null;
+  let providerCheck = null;
+  let guardProvider = { missing: false };
+  let relayProvider = { missing: false };
+  let resizeSeq = 0;
+  let confirmedHudSize = null;
+  let resizingHud = null;
+  let pendingHudSize = null;
   let hudResizeTimer = null;
   let hudHintTimer = null;
   let hudPrefsRestored = !ctx?.storage?.get;
@@ -81,12 +102,6 @@ export async function activate(ctx) {
   const taskObservations = new Map();
   const seenAutoHudApprovals = new Set();
 
-  const initialWindowHeight = (
-    typeof window !== "undefined"
-    && Number.isFinite(window.innerHeight)
-    && window.innerHeight > 0
-  ) ? Math.round(window.innerHeight) : 0;
-
   const state = {
     loading: true,
     refreshing: false,
@@ -99,7 +114,7 @@ export async function activate(ctx) {
     filter: "all",
     hudFilter: "all",
     hudCollapsed: false,
-    hudActualHeight: initialWindowHeight,
+    hudActualHeight: 0,
     hudPinned: true,
     hudPinBusy: false,
     hudHint: "",
@@ -117,11 +132,11 @@ export async function activate(ctx) {
     confirmKey: "",
     confirmTimer: null,
     nativeHudOpen: false,
+    get nativeHudOpening() { return Boolean(openingNativeHudPromise) && !userClosedHud; },
     floatingHudOpen: false,
     floatingHudCollapsed: false,
     suspected: [],
     guardSyncError: "",
-    guardSnapshotUpdatedAt: 0,
     relayRun: null,
     relaySnapshotUpdatedAt: 0,
     readback: new Set(),
@@ -170,6 +185,7 @@ export async function activate(ctx) {
   }
 
   function setNotice(text, tone = "neutral") {
+    if (isCurrentWindowHud()) return showHudHint(text);
     state.notice = text;
     state.noticeTone = tone;
     notifyRender();
@@ -193,18 +209,34 @@ export async function activate(ctx) {
     notifyRender();
   }
 
+  // Keep the last sync result separate from the visible notice. Dismissal
+  // lasts through repeated identical reads/writes, until the result changes.
+  function updateGuardSyncError(message) {
+    if (message === lastGuardSyncError) return false;
+    lastGuardSyncError = message;
+    state.guardSyncError = message;
+    return true;
+  }
+
+  function dismissHudHints() {
+    state.guardSyncError = "";
+    showHudHint("");
+  }
+
   function supportsCompactHud() {
     return hasHostFeature(ctx, "hud.compact");
   }
 
-  function resolveActualHudHeight(returned) {
-    if (returned && typeof returned === "object" && Number.isFinite(returned.height) && returned.height > 0) {
-      return Math.round(returned.height);
-    }
-    if (typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0) {
-      return Math.round(window.innerHeight);
-    }
-    return 0;
+  function hudDimension(...values) {
+    const value = values.find(value => Number.isFinite(value) && value > 0);
+    return value ? Math.round(value) : 0;
+  }
+
+  function confirmHudSize(size, root) {
+    confirmedHudSize = size;
+    if (state.hudActualHeight === size.height) return;
+    state.hudActualHeight = size.height;
+    if (size.collapsed && root.isConnected) applyCollapsedLayoutClass(root);
   }
 
   function applyCollapsedLayoutClass(root) {
@@ -220,7 +252,7 @@ export async function activate(ctx) {
     }
     const mode = resolveCollapsedLayoutMode({
       supportsCompact: supportsCompactHud(),
-      actualHeight: state.hudActualHeight || resolveActualHudHeight(null),
+      actualHeight: state.hudActualHeight,
     });
     root.classList.remove("is-expanded");
     root.classList.add("is-collapsed");
@@ -240,6 +272,7 @@ export async function activate(ctx) {
     hudCollapsedTouched = true;
     const changed = state.hudCollapsed !== target;
     state.hudCollapsed = target;
+    if (changed) state.hudActualHeight = 0;
     if (persist) persistHudCollapsed();
     if (immediateResize) pendingImmediateHudResize = true;
     if (changed || immediateResize) {
@@ -250,41 +283,57 @@ export async function activate(ctx) {
   function computeTargetHudWidth() {
     if (!state.hudCollapsed) return HUD_EXPANDED_WIDTH;
     if (state.disconnected) return HUD_COLLAPSED_DISCONNECTED_WIDTH;
-    if (state.suspected.length > 0) return HUD_COLLAPSED_SUSPECTED_WIDTH;
-    return HUD_COLLAPSED_WIDTH;
+    const base = state.suspected.length ? HUD_COLLAPSED_SUSPECTED_WIDTH : HUD_COLLAPSED_WIDTH;
+    const extraDigits = [state.approvals, state.stalledOrError, state.suspected, state.running]
+      .reduce((sum, items) => sum + Math.max(0, String(items.length).length - 1), 0);
+    return Math.min(HUD_EXPANDED_WIDTH, base + extraDigits * 7);
   }
 
-  function applyHudResize(targetHeight, root, { force = false, targetWidth = computeTargetHudWidth() } = {}) {
-    if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
-    if (!Number.isFinite(targetHeight) || targetHeight <= 0) return;
-    const baseline = force && state.hudActualHeight > 0 ? state.hudActualHeight : lastHudHeight;
-    const widthChanged = Number.isFinite(targetWidth) && targetWidth > 0 && lastHudWidth !== targetWidth;
-    if (!widthChanged && baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX) return;
-    lastHudHeight = targetHeight;
-    lastHudWidth = targetWidth;
-    const handleResult = returned => {
-      if (disposed) return;
-      const actual = resolveActualHudHeight(returned);
-      if (actual > 0 && actual !== state.hudActualHeight) {
-        state.hudActualHeight = actual;
-        if (root && root.isConnected) {
-          applyCollapsedLayoutClass(root);
-        }
-      }
-    };
+  function sameHudSize(size, target) {
+    return size && size.width === target.width && size.collapsed === target.collapsed
+      && Math.abs(size.height - target.height) < HUD_RESIZE_EPSILON_PX;
+  }
+
+  async function applyHudResize(target, root, retry = false) {
+    if (disposed || sameHudSize(resizingHud || confirmedHudSize, target)) return;
+    const seq = ++resizeSeq;
+    const { height, width, collapsed } = target;
+    const widthChanged = confirmedHudSize?.width !== width || (resizingHud !== null && resizingHud.width !== width);
+    resizingHud = { ...target };
+    let result;
     try {
-      const resizeOpts = { width: targetWidth, collapsed: state.hudCollapsed };
-      const result = ctx.ui.resizeHud(targetHeight, resizeOpts);
-      if (result && typeof result.then === "function") {
-        result.then(handleResult, () => {
-          handleResult(null);
-        });
-      } else {
-        handleResult(result);
-      }
+      result = await ctx.ui.resizeHud(height, { width, collapsed });
     } catch {
-      handleResult(null);
+      if (disposed || seq !== resizeSeq) return;
+      resizingHud = null;
+      confirmedHudSize = null;
+      if (!retry && !pendingHudSize && root.isConnected) queueHudResize(target, root, true);
+      return;
     }
+    if (disposed || seq !== resizeSeq) return;
+    // Older cores echo the requested bounds even when the OS constrained the viewport.
+    const observed = resizingHud.viewport;
+    resizingHud = null;
+    const actual = {
+      collapsed,
+      width: hudDimension(observed?.width, result?.bounds?.width, result?.width, width),
+      height: hudDimension(observed?.height, result?.bounds?.height, result?.height, globalThis.window?.innerHeight, height),
+    };
+    confirmHudSize(actual, root);
+    if (!root.isConnected || pendingHudSize) return;
+    if (!sameHudSize(actual, target)) {
+      // Give transient OS limits one retry. A hard limit must not start a resize loop.
+      if (!retry) queueHudResize(target, root, true);
+    } else if (!collapsed && widthChanged) frameResize.schedule(root);
+  }
+
+  function queueHudResize(target, root, retry = false) {
+    pendingHudSize = target;
+    hudResizeTimer = scheduleTimeout(() => {
+      hudResizeTimer = null;
+      pendingHudSize = null;
+      if (root.isConnected) void applyHudResize(target, root, retry);
+    }, HUD_RESIZE_DEBOUNCE_MS);
   }
 
   const frameResize = createFrameScheduler(root => measureAndResize(root));
@@ -298,44 +347,29 @@ export async function activate(ctx) {
   function measureAndResize(root, immediate = false) {
     if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
     if (!hudPrefsRestored && !hudCollapsedTouched) return;
-    const targetHeight = measureHudTargetHeight(root, {
-      collapsed: state.hudCollapsed,
-      supportsCompact: supportsCompactHud(),
-      observedHeights,
-    });
-    if (!Number.isFinite(targetHeight) || targetHeight <= 0) return;
-    const targetWidth = computeTargetHudWidth();
-
-    const baseline = immediate && state.hudActualHeight > 0 ? state.hudActualHeight : lastHudHeight;
-    const widthChanged = lastHudWidth !== targetWidth;
-    if (!widthChanged && baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX && hudResizeTimer === null) {
+    const width = computeTargetHudWidth();
+    const collapsed = state.hudCollapsed;
+    const measureWide = !collapsed && typeof window !== "undefined" && window.innerWidth < width;
+    const previousWidth = root.style.width;
+    let height;
+    try {
+      if (measureWide) root.style.width = `${width}px`;
+      height = measureHudTargetHeight(root, { collapsed, supportsCompact: supportsCompactHud(), observedHeights });
+    } finally {
+      if (measureWide) root.style.width = previousWidth;
+    }
+    if (!Number.isFinite(height) || height <= 0) return;
+    const target = { height, width, collapsed };
+    if (!immediate && sameHudSize(pendingHudSize, target)) return;
+    clearTrackedTimeout(hudResizeTimer);
+    hudResizeTimer = null;
+    pendingHudSize = null;
+    if (sameHudSize(resizingHud || confirmedHudSize, target)) return;
+    if (immediate || !confirmedHudSize) {
+      void applyHudResize(target, root);
       return;
     }
-    if (!immediate && hudResizeTimer !== null && pendingHudWidth === targetWidth && Math.abs(targetHeight - pendingHudHeight) < HUD_RESIZE_EPSILON_PX) {
-      return;
-    }
-
-    pendingHudHeight = targetHeight;
-    pendingHudWidth = targetWidth;
-    if (hudResizeTimer !== null) {
-      clearTrackedTimeout(hudResizeTimer);
-      hudResizeTimer = null;
-    }
-
-    if (immediate || lastHudHeight === 0) {
-      applyHudResize(targetHeight, root, { force: immediate, targetWidth });
-      return;
-    }
-
-    hudResizeTimer = scheduleTimeout(() => {
-      hudResizeTimer = null;
-      const latestHeight = pendingHudHeight;
-      const latestWidth = pendingHudWidth;
-      if (lastHudHeight > 0 && lastHudWidth === latestWidth && Math.abs(latestHeight - lastHudHeight) < HUD_RESIZE_EPSILON_PX) {
-        return;
-      }
-      applyHudResize(latestHeight, root, { targetWidth: latestWidth });
-    }, HUD_RESIZE_DEBOUNCE_MS);
+    queueHudResize(target, root);
   }
 
   async function toggleHudPin() {
@@ -429,26 +463,23 @@ export async function activate(ctx) {
 
   async function loadSettings(force = false) {
     const now = Date.now();
-    if (!force && lastSettingsLoadMs > 0 && now - lastSettingsLoadMs < SETTINGS_RELOAD_TTL_MS) {
+    const ttl = isCurrentWindowHud() ? HUD_SETTINGS_RELOAD_TTL_MS : SETTINGS_RELOAD_TTL_MS;
+    if (!force && lastSettingsLoadMs > 0 && now - lastSettingsLoadMs < ttl) {
       return;
     }
     lastSettingsLoadMs = now;
     if (!ctx?.storage?.get) return;
+    const seq = ++settingsLoadSeq;
     const previous = state.settings;
     try {
       const [stallMinutes, subagentStallMinutes, pollSeconds, hudAutoShow] = await Promise.all([
-        ctx.storage.get("stallMinutes").catch(() => undefined),
-        ctx.storage.get("subagentStallMinutes").catch(() => undefined),
-        ctx.storage.get("pollSeconds").catch(() => undefined),
-        ctx.storage.get("hudAutoShow").catch(() => undefined),
+        ctx.storage.get("stallMinutes").catch(() => previous.stallMinutes),
+        ctx.storage.get("subagentStallMinutes").catch(() => previous.subagentStallMinutes),
+        ctx.storage.get("pollSeconds").catch(() => previous.pollSeconds),
+        ctx.storage.get("hudAutoShow").catch(() => previous.hudAutoShow),
       ]);
-      if (disposed) return;
-      state.settings = normalizeSettings({
-        stallMinutes: stallMinutes !== undefined ? stallMinutes : DEFAULT_SETTINGS.stallMinutes,
-        subagentStallMinutes,
-        pollSeconds: pollSeconds !== undefined ? pollSeconds : DEFAULT_SETTINGS.pollSeconds,
-        hudAutoShow: hudAutoShow !== undefined ? hudAutoShow : DEFAULT_SETTINGS.hudAutoShow,
-      });
+      if (disposed || seq !== settingsLoadSeq) return;
+      state.settings = normalizeSettings({ stallMinutes, subagentStallMinutes, pollSeconds, hudAutoShow });
       if (state.settings.pollSeconds !== previous.pollSeconds) resetPollTimer();
       if (Object.keys(previous).some(key => previous[key] !== state.settings[key])) {
         updateSessionClassification();
@@ -459,9 +490,54 @@ export async function activate(ctx) {
     }
   }
 
+  function needsProviderCheck() {
+    return !disposed && !isCurrentWindowHud() && typeof ctx.commands?.list === "function"
+      && (canRefreshSurfaces() || state.nativeHudOpen) && (state.guardAlerts.length || state.relayRun);
+  }
+
+  // Commands are declared on enable, even while their handlers are starting.
+  // Only two successful, consecutive absences can invalidate a restored snapshot.
+  function scheduleProviderCheck() {
+    if (providerCheck !== null || !needsProviderCheck()) return;
+    providerCheck = scheduleTimeout(async () => {
+      const guard = guardProvider, relay = relayProvider;
+      try {
+        if (!needsProviderCheck()) return;
+        const commands = await ctx.commands.list();
+        if (!needsProviderCheck() || !Array.isArray(commands)) return;
+        const present = new Set(commands.map(command => command?.pluginId));
+        if (guard === guardProvider && state.guardAlerts.length) {
+          const missing = !present.has("kimicode-plus.guard");
+          if (guard.missing && missing) {
+            guardAlertsSeq++;
+            applyGuardAlerts([], Math.max(Date.now(), guardSnapshotGreatestTime));
+            saveHudGuardAlerts([]);
+          }
+          guard.missing = missing;
+        }
+        if (relay === relayProvider && state.relayRun) {
+          const missing = !present.has("kimicode-plus.relay");
+          if (relay.missing && missing) {
+            relaySnapshotSeq++;
+            applyRelayRun(null, Math.max(Date.now(), relaySnapshotGreatestTime));
+            saveHudRelaySnapshot(null, relaySnapshotGreatestTime);
+          }
+          relay.missing = missing;
+        }
+      } catch {
+        guard.missing = relay.missing = false;
+      } finally {
+        providerCheck = null;
+        scheduleProviderCheck();
+      }
+    }, PROVIDER_CHECK_MS);
+  }
+
   function applyGuardAlerts(alerts, updatedAt) {
-    if (updatedAt && updatedAt < guardSnapshotGreatestTime) return false;
-    guardSnapshotGreatestTime = Math.max(guardSnapshotGreatestTime, updatedAt || 0);
+    if (!Number.isSafeInteger(updatedAt) || (updatedAt && updatedAt < guardSnapshotGreatestTime)) return false;
+    guardSnapshotGreatestTime = Math.max(guardSnapshotGreatestTime, updatedAt || Date.now());
+    clearTrackedTimeout(legacyGuardExpiry);
+    guardProvider = { missing: false };
     state.guardAlerts = alerts;
     updateSessionClassification();
     notifyRender();
@@ -469,16 +545,15 @@ export async function activate(ctx) {
   }
 
   function saveHudGuardAlerts(alerts) {
-    if (!state.nativeHudOpen || !ctx.storage?.set) return;
-    const snapshot = budgetHudGuardSnapshot(alerts, Date.now());
+    if (!hudSnapshotsReady || !ctx.storage?.set || !guardSnapshotGreatestTime) return;
+    const snapshot = budgetHudGuardSnapshot(alerts, guardSnapshotGreatestTime);
     guardStorageWrites = guardStorageWrites.then(async () => {
       if (disposed) return;
       try {
         await ctx.storage.set(STORAGE_HUD_GUARD_ALERTS, snapshot);
-        state.guardSyncError = snapshot.dropped ? `悬浮小窗省略了 ${snapshot.dropped} 条较早提醒` : "";
-        state.guardSnapshotUpdatedAt = snapshot.updatedAt;
+        updateGuardSyncError(snapshot.dropped ? `悬浮小窗省略了 ${snapshot.dropped} 条较早提醒` : "");
       } catch (cause) {
-        state.guardSyncError = `悬浮小窗提醒同步失败：${errorText(cause)}`;
+        updateGuardSyncError(`悬浮小窗提醒同步失败：${errorText(cause)}`);
       }
       notifyRender();
     });
@@ -491,12 +566,7 @@ export async function activate(ctx) {
       if (disposed || seq !== guardAlertsSeq || snapshot?.source !== "kimicode-plus.guard" || snapshot.version !== 1 || !Array.isArray(snapshot.alerts)) return;
       const alerts = normalizeGuardAlerts(snapshot.alerts);
       if (applyGuardAlerts(alerts, Number(snapshot.updatedAt) || 0)) saveHudGuardAlerts(alerts);
-    }).catch(error => {
-      if (!disposed && seq === guardAlertsSeq && ["PLUGIN_COMMAND_UNKNOWN", "PLUGIN_COMMAND_UNAVAILABLE"].includes(error?.code)) {
-        applyGuardAlerts([], 0);
-        saveHudGuardAlerts([]);
-      }
-    });
+    }).catch(() => {});
   }
 
   function receiveGuardAlerts(input) {
@@ -514,6 +584,7 @@ export async function activate(ctx) {
   function applyRelayRun(run, updatedAt) {
     if (updatedAt && updatedAt < relaySnapshotGreatestTime) return false;
     relaySnapshotGreatestTime = Math.max(relaySnapshotGreatestTime, updatedAt || 0);
+    relayProvider = { missing: false };
     state.relayRun = run || null;
     state.relaySnapshotUpdatedAt = updatedAt || state.relaySnapshotUpdatedAt;
     updateSessionClassification();
@@ -522,12 +593,12 @@ export async function activate(ctx) {
     return true;
   }
 
-  function saveHudRelaySnapshot(run, updatedAt = Date.now()) {
-    if (!state.nativeHudOpen || !ctx.storage?.set) return;
+  function saveHudRelaySnapshot(run, updatedAt) {
+    if (!hudSnapshotsReady || !ctx.storage?.set || !updatedAt) return;
     const payload = {
       source: "kimicode-plus.relay",
       version: 1,
-      updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.round(updatedAt) : Date.now(),
+      updatedAt,
       run: run || null,
     };
     relayStorageWrites = relayStorageWrites.then(async () => {
@@ -550,14 +621,7 @@ export async function activate(ctx) {
       if (applyRelayRun(normalized.run, normalized.updatedAt)) {
         saveHudRelaySnapshot(normalized.run, normalized.updatedAt);
       }
-    }).catch(error => {
-      if (!disposed && seq === relaySnapshotSeq && ["PLUGIN_COMMAND_UNKNOWN", "PLUGIN_COMMAND_UNAVAILABLE"].includes(error?.code)) {
-        if (state.relayRun) {
-          applyRelayRun(null, Date.now());
-          saveHudRelaySnapshot(null, Date.now());
-        }
-      }
-    });
+    }).catch(() => {});
   }
 
   function receiveRelaySnapshot(input) {
@@ -610,7 +674,7 @@ export async function activate(ctx) {
         state.floatingHudCollapsed = floatingCollapsedSaved !== undefined
           ? Boolean(floatingCollapsedSaved)
           : Boolean(hudCollapsedSaved);
-        if (openSaved === true) {
+        if (openSaved === true && !userClosedHud) {
           if (hasNativeHudApi()) {
             void openNativeHud({ silentFallback: true, persist: false });
           } else {
@@ -633,6 +697,9 @@ export async function activate(ctx) {
     } finally {
       hudPrefsRestored = true;
       hudPrefsResolved = true;
+      // A first scan can finish while storage is still answering. Reconsider
+      // only approvals that are still pending, after any saved open has begun.
+      maybeAutoShowHud();
       if (!disposed && isCurrentWindowHud()) {
         pendingImmediateHudResize = true;
         notifyRender();
@@ -640,16 +707,29 @@ export async function activate(ctx) {
     }
   }
 
+  async function saveHudPreference(key, value) {
+    try {
+      await ctx.storage.set(key, value);
+      // Send close immediately even if an older open write is still pending.
+      // If writes finish out of order, restore the latest intent.
+      if (!disposed && key === STORAGE_FLOATING_OPEN && value !== lastRequestedHudOpen) {
+        void saveHudPreference(key, lastRequestedHudOpen);
+      }
+    } catch {
+      // A storage outage must never prevent the local close.
+    }
+  }
+
   function persistFloatingPrefs() {
     if (!ctx?.storage?.set) return;
-    void ctx.storage.set(STORAGE_FLOATING_OPEN, state.nativeHudOpen || state.floatingHudOpen).catch(() => {});
-    if (hasNativeHudApi() && !state.floatingHudOpen) return;
-    void ctx.storage.set(STORAGE_FLOATING_COLLAPSED, state.floatingHudCollapsed).catch(() => {});
-    void ctx.storage.set(STORAGE_HUD_COLLAPSED, state.floatingHudCollapsed).catch(() => {});
+    lastRequestedHudOpen = !userClosedHud && (state.nativeHudOpen || state.floatingHudOpen);
+    void saveHudPreference(STORAGE_FLOATING_OPEN, lastRequestedHudOpen);
+    if (isCurrentWindowHud() || (hasNativeHudApi() && !state.floatingHudOpen)) return;
+    void saveHudPreference(STORAGE_FLOATING_COLLAPSED, state.floatingHudCollapsed);
   }
 
   function maybeAutoShowHud() {
-    if (disposed || !state.settings.hudAutoShow) return;
+    if (disposed || userClosedHud || !hudPrefsResolved || !state.settings.hudAutoShow) return;
     const newIds = [];
     for (const item of state.approvals) {
       if (!seenAutoHudApprovals.has(item.key)) {
@@ -667,7 +747,7 @@ export async function activate(ctx) {
     }
 
     if (hasNativeHudApi()) {
-      if (!state.nativeHudOpen && hudPrefsResolved) {
+      if (!state.nativeHudOpen) {
         void openNativeHud({ silentFallback: true });
       }
     } else if (!state.floatingHudOpen || state.floatingHudCollapsed) {
@@ -676,35 +756,106 @@ export async function activate(ctx) {
     }
   }
 
-  async function readHudSnapshot() {
-    if (isCurrentWindowHud() && ctx.storage?.get) {
-      try {
-        const snapshot = await ctx.storage.get(STORAGE_HUD_GUARD_ALERTS);
-        if (disposed) return;
-        if (Array.isArray(snapshot?.alerts)) {
-          const updatedAt = Number(snapshot.updatedAt) || 0;
-          if ((!updatedAt && !guardSnapshotGreatestTime && snapshot.expiresAt > Date.now()) || updatedAt >= guardSnapshotGreatestTime && updatedAt > 0) {
-            state.guardAlerts = normalizeGuardAlerts(snapshot.alerts);
-            guardSnapshotGreatestTime = updatedAt;
-            state.guardSnapshotUpdatedAt = updatedAt;
-          }
+  async function mergeHudSnapshots(opening) {
+    const keys = [STORAGE_HUD_GUARD_ALERTS, STORAGE_HUD_RELAY_SNAPSHOT];
+    if (!opening) keys.push(STORAGE_FLOATING_OPEN);
+    const [guard, relay, openPref] = await Promise.allSettled(keys.map(async key => ctx.storage?.get?.(key)));
+    if (disposed || (opening && (userClosedHud || (!state.nativeHudOpen && !openingNativeHudPromise)))) return false;
+    // Both main-window close APIs can share the same unavailable bridge.
+    // Only a true -> false transition seen by this HUD is a close request.
+    if (openPref?.value === true) observedHudOpen = true;
+    if (openPref?.value === false && observedHudOpen && !userClosedHud) {
+      observedHudOpen = false;
+      void closeNativeHud();
+      return false;
+    }
+    const snapshot = guard.value;
+    const guardTime = Number(snapshot?.updatedAt) || 0;
+    const legacy = !guardTime && !guardSnapshotGreatestTime && Number.isFinite(snapshot?.expiresAt) && snapshot.expiresAt > Date.now();
+    const validGuard = Array.isArray(snapshot?.alerts)
+      && (snapshot.source === undefined || snapshot.source === "kimicode-plus.guard")
+      && (snapshot.version === undefined || snapshot.version === 1 || snapshot.version === 2)
+      && ((Number.isSafeInteger(guardTime) && guardTime > 0) || legacy);
+    const normalized = normalizeRelaySnapshot(relay.value, 0);
+    let changed = false;
+
+    if (validGuard && guardTime >= guardSnapshotGreatestTime) {
+      lastGuardDropped = Number.isSafeInteger(snapshot.dropped) && snapshot.dropped > 0 ? snapshot.dropped : 0;
+      const content = JSON.stringify([snapshot.alerts, legacy ? snapshot.expiresAt : null]);
+      if (guardTime > guardSnapshotGreatestTime || ((!opening || legacy) && content !== lastGuardContent)) {
+        guardSnapshotGreatestTime = guardTime;
+        guardProvider = { missing: false };
+        state.guardAlerts = normalizeGuardAlerts(snapshot.alerts);
+        clearTrackedTimeout(legacyGuardExpiry);
+        if (legacy) {
+          legacyGuardExpiry = scheduleTimeout(() => {
+            state.guardAlerts = [];
+            lastGuardContent = "";
+            lastGuardDropped = 0;
+            if (!opening) updateGuardSyncError("");
+            updateSessionClassification();
+            notifyRender();
+          }, snapshot.expiresAt - Date.now());
         }
-        state.guardSyncError = snapshot?.dropped ? `省略了 ${snapshot.dropped} 条较早提醒` : "";
-      } catch (cause) {
-        state.guardSyncError = `提醒同步暂不可用：${errorText(cause)}`;
+        lastGuardContent = content;
+        changed = true;
       }
-      try {
-        const relayRaw = await ctx.storage.get(STORAGE_HUD_RELAY_SNAPSHOT);
-        if (disposed) return;
-        const normalized = normalizeRelaySnapshot(relayRaw);
-        if (normalized && normalized.updatedAt >= relaySnapshotGreatestTime) {
-          state.relayRun = normalized.run;
-          relaySnapshotGreatestTime = normalized.updatedAt;
-          state.relaySnapshotUpdatedAt = normalized.updatedAt;
-        }
-      } catch {
-        // ignore relay snapshot read error in HUD
+    }
+    if (!opening) {
+      const error = guard.status === "rejected" ? `提醒同步暂不可用：${errorText(guard.reason)}`
+        : lastGuardDropped ? `省略了 ${lastGuardDropped} 条较早提醒` : "";
+      if (updateGuardSyncError(error)) changed = true;
+    }
+    if (normalized && normalized.updatedAt >= relaySnapshotGreatestTime) {
+      const content = JSON.stringify(normalized.run);
+      if (normalized.updatedAt > relaySnapshotGreatestTime || (!opening && content !== lastRelayContent)) {
+        relaySnapshotGreatestTime = normalized.updatedAt;
+        state.relaySnapshotUpdatedAt = normalized.updatedAt;
+        relayProvider = { missing: false };
+        state.relayRun = normalized.run;
+        lastRelayContent = content;
+        changed = true;
       }
+    }
+    if (opening) {
+      hudSnapshotsReady = true;
+      if (guard.status === "fulfilled" && guardSnapshotGreatestTime > (validGuard ? guardTime : 0)) {
+        saveHudGuardAlerts(state.guardAlerts);
+      }
+      if (relay.status === "fulfilled" && relaySnapshotGreatestTime > (normalized?.updatedAt || 0)) {
+        saveHudRelaySnapshot(state.relayRun, relaySnapshotGreatestTime);
+      }
+      await Promise.all([guardStorageWrites, relayStorageWrites]);
+    }
+    return changed;
+  }
+
+  async function prepareHudSnapshots() {
+    if (await mergeHudSnapshots(true) && !disposed) {
+      updateSessionClassification();
+      notifyRender();
+    }
+  }
+
+  function readHudSnapshot() {
+    if (disposed || !isCurrentWindowHud() || !ctx.storage?.get) return;
+    if (!readingHudSnapshot) {
+      lastHudSnapshotReadMs = Date.now();
+      readingHudSnapshot = mergeHudSnapshots(false).finally(() => { readingHudSnapshot = null; });
+    }
+    return readingHudSnapshot;
+  }
+
+  async function tickVisibleHud() {
+    if (!canRefreshSurfaces()) return;
+    updateLiveClocks();
+    if (!isCurrentWindowHud()) return;
+    void loadSettings();
+    if (readingHudSnapshot || Date.now() - lastHudSnapshotReadMs < HUD_SNAPSHOT_INTERVAL_MS) return;
+    if (await readHudSnapshot() && !disposed) {
+      updateSessionClassification();
+      maybeAutoShowHud();
+      notifyRender();
     }
   }
 
@@ -738,6 +889,7 @@ export async function activate(ctx) {
     });
 
     if (hasSessionSnapshot) state.guardAlerts = state.guardAlerts.filter(alert => liveIds.has(alert.sessionId));
+    scheduleProviderCheck();
     const mergedGuard = mergeGuardAlerts(classified, state.guardAlerts, hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map(alert => alert.sessionId)));
     const issueSessions = new Set(
       [...mergedGuard.stalledOrError, ...mergedGuard.suspected]
@@ -768,6 +920,10 @@ export async function activate(ctx) {
     state.approvals = mergedRelay.approvals.map(decorateSessionBadges);
     state.stalledOrError = mergedRelay.stalledOrError.map(decorateSessionBadges);
     state.suspected = mergedRelay.suspected.map(decorateSessionBadges);
+    if (!state.suspected.length) {
+      if (state.hudFilter === "suspected") state.hudFilter = "all";
+      if (state.filter === "suspected") state.filter = "all";
+    }
     state.running = mergedRelay.running.map(decorateSessionBadges);
     state.recentIdle = classified.recentIdle.filter(item => !issueSessions.has(item.sessionId)).map(decorateSessionBadges);
     state.scannedCount = classified.scannedCount;
@@ -860,7 +1016,7 @@ export async function activate(ctx) {
     if (beforeLen > 0) {
       state.approvals = state.approvals.filter(item => {
         if (item.sessionId !== sessionId) return true;
-        if (!targetId) return false;
+        if (!targetId) return item.source === "relay";
         return item.interactionId !== targetId;
       });
       if (state.approvals.length !== beforeLen) {
@@ -1001,20 +1157,23 @@ export async function activate(ctx) {
         if (state.relayRun && !isCurrentWindowHud()) restoreRelaySnapshot();
       }
     }, state.settings.pollSeconds * 1000);
-    tickTimer ??= setInterval(updateLiveClocks, 1000);
+    tickTimer ??= setInterval(tickVisibleHud, 1000);
   }
 
   function watchSurface(root) {
     const doc = root.ownerDocument;
     const onVisibility = () => {
       resetPollTimer();
+      scheduleProviderCheck();
       if (canRefreshSurfaces()) {
         scheduleRefresh(true);
         restoreGuardAlerts();
         restoreRelaySnapshot();
       }
     };
-    const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(([entry]) => {
+    const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
+      const entry = entries?.[entries.length - 1];
+      if (!entry || disposed) return;
       if (entry.isIntersecting) visibleRoots.add(root);
       else visibleRoots.delete(root);
       onVisibility();
@@ -1198,6 +1357,13 @@ export async function activate(ctx) {
     }
   }
 
+  function rememberHudDismissal() {
+    userClosedHud = true;
+    hudSnapshotsReady = false;
+    finishHudRetry?.();
+    persistFloatingPrefs();
+  }
+
   function closeFloatingHud(persist = true) {
     if (floatingHandle) {
       try {
@@ -1208,12 +1374,12 @@ export async function activate(ctx) {
       floatingHandle = null;
     }
     state.floatingHudOpen = false;
-    if (persist) persistFloatingPrefs();
+    if (persist) rememberHudDismissal();
     notifyRender();
   }
 
   function openFloatingHud(persist = true) {
-    if (disposed || isCurrentWindowHud()) return;
+    if (disposed || userClosedHud || isCurrentWindowHud()) return;
     if (!ctx?.ui?.mount) {
       setNotice("当前宿主不支持应用内悬浮层，无法展示悬浮小窗。", "warning");
       return;
@@ -1234,53 +1400,47 @@ export async function activate(ctx) {
     }
   }
 
-  async function openNativeHud({ silentFallback = false, persist = true } = {}) {
-    if (disposed) return false;
+  function openNativeHud(options) {
+    if (openingNativeHudPromise) return openingNativeHudPromise;
+    if (state.nativeHudOpen) return Promise.resolve(true);
+    openingNativeHudPromise = performNativeHudOpen(options).finally(() => {
+      openingNativeHudPromise = null;
+      if (!state.nativeHudOpen) hudSnapshotsReady = false;
+      notifyRender();
+    });
+    notifyRender();
+    return openingNativeHudPromise;
+  }
+
+  async function performNativeHudOpen({ silentFallback = false, persist = true } = {}) {
+    if (disposed || userClosedHud) return false;
     if (!hasNativeHudApi()) {
       openFloatingHud(persist);
       if (!silentFallback) {
         setNotice("当前版本暂不支持独立悬浮窗口，已切换为应用内右下角悬浮小窗。", "neutral");
       }
-      return true;
+      return false;
     }
+    await prepareHudSnapshots();
+    if (disposed || userClosedHud) return false;
     try {
-      await ctx.ui.openHud();
-      if (disposed) return false;
-      state.nativeHudOpen = true;
-      saveHudGuardAlerts(state.guardAlerts);
-      restoreGuardAlerts();
-      saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
-      restoreRelaySnapshot();
-      if (persist) persistFloatingPrefs();
-      closeFloatingHud(false);
-      if (!silentFallback) {
-        setNotice("已开启悬浮小窗。", "success");
-      }
-      notifyRender();
-      return true;
-    } catch (cause) {
-      if (disposed) return false;
-      if (silentFallback && !persist) {
+      try {
+        await ctx.ui.openHud();
+      } catch (cause) {
+        if (disposed || userClosedHud || !silentFallback || persist) throw cause;
         await new Promise(resolve => {
           const timer = scheduleTimeout(resolve, 400);
-          if (timer === null) resolve();
+          finishHudRetry = () => {
+            clearTrackedTimeout(timer);
+            resolve();
+          };
         });
-        if (disposed) return false;
-        try {
-          await ctx.ui.openHud();
-          if (disposed) return false;
-          state.nativeHudOpen = true;
-          saveHudGuardAlerts(state.guardAlerts);
-          restoreGuardAlerts();
-          saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
-          restoreRelaySnapshot();
-          closeFloatingHud(false);
-          notifyRender();
-          return true;
-        } catch {
-          if (disposed) return false;
-        }
+        finishHudRetry = null;
+        if (disposed || userClosedHud) return false;
+        await ctx.ui.openHud();
       }
+    } catch (cause) {
+      if (disposed || userClosedHud) return false;
       state.nativeHudOpen = false;
       openFloatingHud(persist);
       if (!silentFallback) {
@@ -1288,54 +1448,80 @@ export async function activate(ctx) {
       }
       return false;
     }
+    if (disposed || userClosedHud) {
+      // Older bridges can fulfill openHud even after an earlier close found
+      // no window. Finish that close before reclaiming the late window.
+      if (closingNativeHudPromise) await closingNativeHudPromise;
+      await closeNativeHud({ ignoreDisposed: true, persist: false });
+      return false;
+    }
+    state.nativeHudOpen = true;
+    scheduleProviderCheck();
+    restoreGuardAlerts();
+    restoreRelaySnapshot();
+    if (persist) persistFloatingPrefs();
+    closeFloatingHud(false);
+    if (!silentFallback) setNotice("已开启悬浮小窗。", "success");
+    return true;
   }
 
-  async function closeNativeHud(opts = {}) {
-    const ignoreDisposed = Boolean(opts && opts.ignoreDisposed);
-    if (disposed && !ignoreDisposed) return;
-    if (typeof ctx?.ui?.closeHud === "function") {
+  function closeNativeHud({ ignoreDisposed = false, persist = true } = {}) {
+    if (disposed && !ignoreDisposed) return Promise.resolve(false);
+    if (closingNativeHudPromise) return closingNativeHudPromise;
+    if (persist) rememberHudDismissal();
+    closingNativeHudPromise = performNativeHudClose().finally(() => {
+      closingNativeHudPromise = null;
+    });
+    return closingNativeHudPromise;
+  }
+
+  async function performNativeHudClose() {
+    const self = isCurrentWindowHud();
+    // window.close is scoped to the calling child and needs no core round
+    // trip. The main window may only use HUD-specific operations.
+    const attempts = [
+      self && ctx.window?.close && (() => ctx.window.close()),
+      ctx.ui?.closeHud && (() => ctx.ui.closeHud()),
+      !self && ctx.window?.closeHud && (() => ctx.window.closeHud()),
+      self && panelHandle?.close && (() => panelHandle.close()),
+      self && globalThis.window?.close && (() => window.close()),
+    ];
+    let failure;
+    for (const attempt of attempts) {
+      if (!attempt) continue;
       try {
-        await ctx.ui.closeHud();
+        await attempt();
+        state.nativeHudOpen = false;
+        hudSnapshotsReady = false;
+        notifyRender();
+        return true;
       } catch (cause) {
-        if (isCurrentWindowHud()) {
-          ctx.window?.close?.().catch?.(() => {});
-        } else if (!disposed) {
-          setNotice(`关闭悬浮小窗失败：${errorText(cause)}`, "danger");
-        }
-      }
-    } else if (isCurrentWindowHud()) {
-      if (typeof ctx?.window?.close === "function") {
-        await ctx.window.close().catch(() => {});
-      } else if (typeof panelHandle?.close === "function") {
-        panelHandle.close();
-      } else if (typeof window !== "undefined" && typeof window.close === "function") {
-        window.close();
+        failure = cause;
       }
     }
-    state.nativeHudOpen = false;
-    if (!opts || opts.persist !== false) persistFloatingPrefs();
-    if (!disposed) notifyRender();
+    if (!disposed) setNotice("关闭悬浮小窗失败：" + (failure ? errorText(failure) : "当前核心不支持关闭悬浮小窗"), "danger");
+    return false;
   }
 
   async function toggleHud() {
     if (disposed) return { open: false, mode: "none" };
-    if (isCurrentWindowHud()) {
-      await closeNativeHud();
-      return { open: false, mode: "native" };
-    }
-    if (hasNativeHudApi()) {
-      if (state.nativeHudOpen) {
-        await closeNativeHud();
-        setNotice("已关闭悬浮小窗。", "neutral");
-        return { open: false, mode: "native" };
-      }
-      const ok = await openNativeHud();
-      return { open: state.nativeHudOpen || state.floatingHudOpen, mode: ok ? "native" : "floating" };
+    if (isCurrentWindowHud() || state.nativeHudOpen || state.nativeHudOpening) {
+      const closed = await closeNativeHud();
+      if (closed && !isCurrentWindowHud()) setNotice("已关闭悬浮小窗。", "neutral");
+      return { open: !closed && state.nativeHudOpen, mode: "native" };
     }
     if (state.floatingHudOpen) {
       closeFloatingHud(true);
       setNotice("已关闭悬浮小窗。", "neutral");
       return { open: false, mode: "floating" };
+    }
+    // A new explicit open must not let an older, cancelled open win.
+    if (openingNativeHudPromise) await openingNativeHudPromise;
+    if (closingNativeHudPromise) await closingNativeHudPromise;
+    userClosedHud = false;
+    if (hasNativeHudApi()) {
+      const ok = await openNativeHud();
+      return { open: state.nativeHudOpen || state.floatingHudOpen, mode: ok ? "native" : "floating" };
     }
     openFloatingHud(true);
     return { open: state.floatingHudOpen, mode: "floating" };
@@ -1400,12 +1586,12 @@ export async function activate(ctx) {
     ctx, state, isDisposed: () => disposed, getTheme: () => currentTheme, styleRegistry, renderedRoots, visibleRoots, surfaceListeners,
     surfaceRegistry, watchSurface, hudControllers, observedHeights, scheduleHudResizeFromDom, applyCollapsedLayoutClass,
     consumeImmediateResize() { const pending = pendingImmediateHudResize; pendingImmediateHudResize = false; return pending; },
-    persistFloatingPrefs, showHudHint, notifyRender, refreshAll, setHudCollapsed, toggleHudPin, openCockpitFromHud,
+    persistFloatingPrefs, dismissHudHints, notifyRender, refreshAll, setHudCollapsed, toggleHudPin, openCockpitFromHud,
     closeNativeHud, openMainArea, closeFloatingHud, hasNativeHudApi, ...cards,
   });
   const renderCockpitSurface = createCockpitPanel({
     ctx, state, isDisposed: () => disposed, getTheme: () => currentTheme, styleRegistry, renderedRoots, surfaceListeners,
-    surfaceRegistry, watchSurface, hudControllers, renderNativeHudBody, hasNativeHudApi, toggleHud, openMainArea, refreshAll,
+    surfaceRegistry, watchSurface, hudControllers, renderNativeHudBody, hasNativeHudApi, toggleHud, dismissHudHints, openMainArea, refreshAll,
     closeMainArea, notifyRender, jumpToSession, ...cards,
   });
   ctx?.onDispose?.(dispose);
@@ -1435,16 +1621,18 @@ export async function activate(ctx) {
     const onResize = () => {
       if (disposed) return;
       if (isCurrentWindowHud()) {
-        const nextH = Number.isFinite(window.innerHeight) && window.innerHeight > 0
-          ? Math.round(window.innerHeight)
-          : 0;
-        if (nextH > 0 && nextH !== state.hudActualHeight) {
-          state.hudActualHeight = nextH;
-          for (const root of renderedRoots) {
-            if (root.dataset?.ekdpHud === "true") {
-              applyCollapsedLayoutClass(root);
-            }
-          }
+        const viewport = { width: hudDimension(window.innerWidth), height: hudDimension(window.innerHeight) };
+        if (resizingHud) {
+          resizingHud.viewport = viewport;
+          return;
+        }
+        if (!confirmedHudSize || !viewport.width || !viewport.height) return;
+        const actual = { ...viewport, collapsed: state.hudCollapsed };
+        if (sameHudSize(confirmedHudSize, actual)) return;
+        for (const root of renderedRoots) {
+          if (root.dataset?.ekdpHud !== "true") continue;
+          confirmHudSize(actual, root);
+          scheduleHudResizeFromDom(root);
         }
       } else if (ctx?.plugin?.surface === "popout") {
         notifyRender();
@@ -1566,13 +1754,24 @@ export async function activate(ctx) {
       if (detail.pluginId && detail.pluginId !== PLUGIN_ID) return;
       const nextOpen = Boolean(detail.open);
       const isTeardown = detail.reason === "teardown" || detail.reason === "system";
+      if (!nextOpen && detail.reason === "failed") return;
+      if (nextOpen && userClosedHud) {
+        if (!openingNativeHudPromise) void closeNativeHud({ persist: false });
+        return;
+      }
+      if (!nextOpen && !isTeardown && !pageUnloading && !userClosedHud) rememberHudDismissal();
       if (state.nativeHudOpen !== nextOpen) {
         state.nativeHudOpen = nextOpen;
-        if (nextOpen) {
-          saveHudGuardAlerts(state.guardAlerts);
-          saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
+        scheduleProviderCheck();
+        if (!nextOpen) hudSnapshotsReady = false;
+        else if (!openingNativeHudPromise) {
+          void prepareHudSnapshots().then(() => {
+            if (disposed || !state.nativeHudOpen) return;
+            restoreGuardAlerts();
+            restoreRelaySnapshot();
+          });
         }
-        if (hudPrefsResolved && !pageUnloading && !(isTeardown && !nextOpen)) persistFloatingPrefs();
+        if (nextOpen && hudPrefsResolved && !pageUnloading) persistFloatingPrefs();
         notifyRender();
       }
     };
@@ -1597,8 +1796,10 @@ export async function activate(ctx) {
 
   function dispose() {
     if (disposed) return;
-    const shouldCloseNativeHud = Boolean(state.nativeHudOpen || isCurrentWindowHud());
+    const shouldCloseNativeHud = Boolean(state.nativeHudOpen || (!userClosedHud && isCurrentWindowHud()));
     disposed = true;
+    hudSnapshotsReady = false;
+    finishHudRetry?.();
     clearConfirm();
     if (pollTimer !== null) {
       clearInterval(pollTimer);
@@ -1615,8 +1816,9 @@ export async function activate(ctx) {
     activityDebounceTimer = null;
     hudResizeTimer = null;
     hudHintTimer = null;
-    lastHudHeight = 0;
-    pendingHudHeight = 0;
+    confirmedHudSize = null;
+    resizingHud = null;
+    pendingHudSize = null;
 
     for (const root of renderedRoots) {
       hudControllers.get(root)?.dispose?.();

@@ -1,6 +1,6 @@
 # 多账号切换交接
 
-`kimicode-plus.accounts` 1.1.4 是官方按需安装的签名插件。使用第二版插件接口和默认内联执行模式，最低核心版本为 0.2.15。主入口和独立设置共用 `renderer.js`，运行时包还包含 `plugin.json` 与 `LICENSE`。
+`kimicode-plus.accounts` 1.1.6 是官方按需安装的签名插件。使用第二版插件接口和默认内联执行模式。接力候选与切号确认沿用 1.1.3 引入的核心契约，最低核心版本为 0.2.25。主入口和独立设置共用 `renderer.js`，运行时包还包含 `plugin.json` 与 `LICENSE`。
 
 ## 修改和验证
 
@@ -36,6 +36,9 @@ node plugins/accounts-src/build/bundle.mjs --check
 ## 宿主与核心契约
 
 - 账号管理调用 `accounts.list`、`accounts.refreshQuotas`、`accounts.saveCurrent`、`accounts.beginAdd`、`accounts.completeAdd`、`accounts.cancelPending`、`accounts.rename`、`accounts.delete`、`accounts.switchPreflight` 与 `accounts.switch`。核心负责凭据、实际切号和忙碌检查。普通预检由核心查询活跃模型，接力用原会话公开模型字段作为提示。
+- 额度行、摘要、接力候选与等待提示共用 `model/quota.js`。同时识别 `windows` 的标准键、旧 OAuth 裸键和旧版顶层字段。单独的月总量显示为「月额度」，有 Code 子额度时分别显示「月总」「月Code」，两者不相加。同一窗口有多份读数时保留更低余量，并检查各份读数的有效性。
+- 旧数据缺少周窗或带有 `not_applicable` 占位时，省略周项，不影响接力与重置时间。只有已知余量的周窗才展示。核心明确标记 `unknown`、声明有周窗却缺读数、或窗口与适用性冲突时，暂停本地推荐和等待时间推算。钱包已开启或读数未知时保留提示和原授权检查。
+- 核心返回的 `relay.candidates` 包含空列表时也以其裁决为准。切换前、排队切换后单独续跑前须复核最新名单。旧核心未提供名单时才按 `relayRequestWork` 默认值估算，当前账号需 1%，切入其他账号另需 0.5%。核心明确返回 `waitTarget.known=false` 时保留未知状态。
 - 接力监听 `accounts`、`recovery` 和宿主 `ekd:active-session` 事件，调用 `recovery.get`、`sessions.list` 和 `sessions.continue`。提交续跑必须带预期账号及已知会话回合信息。偏好沿用 `relayPrefs`，两个开关在第一次读取后合并写入。
 - 注册 `kimicode-plus.accounts.openSwitch` 和 `kimicode-plus.accounts.checkRelay`。官方账户使用 `account` 设置槽，原生菜单使用 `account-menu` 槽。菜单沿用宿主类名，旧宿主关闭菜单走兼容的 `Escape` 事件。
 - 头像支持 Kimi 与月之暗面受信域名的 HTTPS 地址及受大小限制的内嵌光栅图。其他头像显示账号首字。

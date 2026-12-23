@@ -108,6 +108,12 @@ func modelFromBody(item map[string]any) modelConfig {
 	if flag, ok := item["adaptive_thinking"].(bool); ok {
 		model.AdaptiveThinking = boolPtr(flag)
 	}
+	if value, ok := item["default_effort"].(string); ok && value != "" {
+		model.DefaultEffort = value
+	}
+	if value, ok := item["off_effort"].(string); ok && value != "" {
+		model.OffEffort = value
+	}
 	return model
 }
 
@@ -2074,6 +2080,33 @@ func TestRoutedProviderModelKeyMatchesExplicitProviderWithoutCrossContamination(
 	}
 }
 
+func TestUpdateProviderModelWritesDefaultAndOffEffort(t *testing.T) {
+	provider := "r2-inspect"
+	store := newOfficialModelStore(map[string]modelConfig{
+		provider + "/alpha": {
+			Provider: provider, Model: "alpha", MaxContextSize: 131072,
+			Capabilities: []string{"thinking", "tool_use"}, SupportEfforts: []string{"low", "high"},
+			DefaultEffort: "low", OffEffort: "none",
+		},
+	})
+	service, _ := newAutomationTestService(t, store.handler())
+	_, err := updateModelAction(t, service, `{"providerId":"r2-inspect","model":"alpha","edit":{"default_effort":"high","off_effort":""}}`)
+	if err != nil {
+		t.Fatalf("update default/off effort failed: %v", err)
+	}
+	got := store.models[provider+"/alpha"]
+	if got.DefaultEffort != "high" || got.OffEffort != "" {
+		t.Fatalf("persisted efforts = %q / %q, want high / empty", got.DefaultEffort, got.OffEffort)
+	}
+	_, err = updateModelAction(t, service, `{"providerId":"r2-inspect","model":"alpha","edit":{"support_efforts":["low","high"],"default_effort":""}}`)
+	if err != nil {
+		t.Fatalf("clear default_effort failed: %v", err)
+	}
+	if got := store.models[provider+"/alpha"]; got.DefaultEffort != "" {
+		t.Fatalf("cleared DefaultEffort = %q, want empty", got.DefaultEffort)
+	}
+}
+
 func TestModelsListAndProviderWriteShareSlashModelIdentity(t *testing.T) {
 	const provider = "r2-inspect"
 	const model = "openai/gpt"
@@ -2167,5 +2200,205 @@ func TestProviderModelUpdatePinsReadWriteAndVerificationAfterTokenRefresh(t *tes
 	value, err := updateModelAction(t, service, `{"providerId":"r2-inspect","model":"alpha","edit":{"max_context_size":196608}}`)
 	if err != nil || savedModel(t, value).MaxContextSize != 196608 || getA.Load() != 2 || putA.Load() != 2 || callsB.Load() != 0 {
 		t.Fatalf("update = %v; GET A=%d, PUT A=%d, daemon B=%d", err, getA.Load(), putA.Load(), callsB.Load())
+	}
+}
+
+func TestUpdateProviderModelDynamicToolsAndExtraCapabilities(t *testing.T) {
+	provider := "r2-inspect"
+	store := newOfficialModelStore(map[string]modelConfig{
+		provider + "/alpha": {
+			Provider: provider, Model: "alpha", MaxContextSize: 131072,
+			Capabilities:   []string{"image_in", "tool_use", "thinking", "dynamically_loaded_tools", "audio_in"},
+			SupportEfforts: []string{"low", "high"},
+		},
+	})
+	service, _ := newAutomationTestService(t, store.handler())
+
+	_, err := updateModelAction(t, service, `{
+		"providerId":"r2-inspect",
+		"model":"r2-inspect/alpha",
+		"edit":{
+			"thinking":"toggle",
+			"capabilities":["image_in","tool_use","thinking"],
+			"dynamic_tools":false,
+			"max_context_size":131072,
+			"support_efforts":["low","high"]
+		}
+	}`)
+	if err != nil {
+		t.Fatalf("disable dynamic_tools: %v", err)
+	}
+	got := store.models[provider+"/alpha"]
+	if sameStrings(got.Capabilities, nil) {
+		t.Fatal("capabilities became nil")
+	}
+	for _, cap := range got.Capabilities {
+		if cap == "dynamically_loaded_tools" {
+			t.Fatalf("dynamically_loaded_tools survived dynamic_tools=false: %v", got.Capabilities)
+		}
+	}
+	wantSet := map[string]bool{"image_in": true, "tool_use": true, "thinking": true, "audio_in": true}
+	if len(got.Capabilities) != len(wantSet) {
+		t.Fatalf("capabilities = %v, want %v", got.Capabilities, wantSet)
+	}
+	for _, cap := range got.Capabilities {
+		if !wantSet[cap] {
+			t.Fatalf("unexpected capability %q in %v", cap, got.Capabilities)
+		}
+	}
+
+	_, err = updateModelAction(t, service, `{
+		"providerId":"r2-inspect",
+		"model":"r2-inspect/alpha",
+		"edit":{
+			"thinking":"toggle",
+			"capabilities":["tool_use","thinking"],
+			"dynamic_tools":true,
+			"max_context_size":131072
+		}
+	}`)
+	if err != nil {
+		t.Fatalf("enable dynamic_tools: %v", err)
+	}
+	got = store.models[provider+"/alpha"]
+	foundDyn := false
+	foundAudio := false
+	for _, cap := range got.Capabilities {
+		if cap == "dynamically_loaded_tools" {
+			foundDyn = true
+		}
+		if cap == "audio_in" {
+			foundAudio = true
+		}
+	}
+	if !foundDyn || !foundAudio {
+		t.Fatalf("expected dynamically_loaded_tools and preserved audio_in, got %v", got.Capabilities)
+	}
+}
+
+func TestDialogDynamicToolsOnly(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		start := []string{"tool_use", "audio_in", "always_thinking"}
+		want := append([]string{}, start...)
+		if on {
+			want = append(want, "dynamically_loaded_tools")
+		} else {
+			start = append(start, "dynamically_loaded_tools")
+		}
+		edit, err := decodeModelEdit(map[string]any{"dynamicTools": on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := mergeModel(modelConfig{Capabilities: start}, edit)
+		if !sameCapabilitySet(got.Capabilities, want) {
+			t.Errorf("dynamicTools=%t: got %v want %v", on, got.Capabilities, want)
+		}
+	}
+}
+
+func TestSaveOfficialProviderFormAfterDialogReplay(t *testing.T) {
+	store := newOfficialModelStore(inspectModels())
+	s, _ := newAutomationTestService(t, store.handler())
+	_, err := updateModelAction(t, s, `{"providerId":"r2-inspect","model":"r2-inspect/alpha","edit":{
+		"thinking":"always","capabilities":["video_in","tool_use"],"dynamic_tools":true,
+		"support_efforts":["low","high","max"],"default_effort":"max","off_effort":"none","max_context_size":262144}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The native dialog commits its three switches but retains the old thinking
+	// token. The provider form does not serialize default/off effort.
+	body := fmt.Sprintf(`{"providerId":"r2-inspect","expectedOrigin":%q,
+		"opening":{"alpha":{"raw":{"capabilities":["image_in","thinking"],"max_context_size":131072}}},
+		"payload":{"models":[{"model":"alpha","display_name":"Renamed","max_context_size":262144,
+		"capabilities":["thinking","video_in","dynamically_loaded_tools"],"support_efforts":["low","high","max"]}]}}`, s.kap.base)
+	if _, err = s.Action(context.Background(), "providers.saveOfficialForm", json.RawMessage(body)); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	got := store.models["r2-inspect/alpha"]
+	if !sameCapabilitySet(got.Capabilities, []string{"video_in", "tool_use", "always_thinking", "dynamically_loaded_tools"}) ||
+		!sameStrings(got.SupportEfforts, []string{"low", "high", "max"}) || got.DefaultEffort != "max" ||
+		got.OffEffort != "none" || got.DisplayName != "Renamed" || got.MaxContextSize != 262144 {
+		t.Fatalf("outer save reverted the dialog edit: %+v", got)
+	}
+}
+
+func TestSaveOfficialProviderFormPendingContext(t *testing.T) {
+	for _, current := range []int64{131072, 32768} {
+		t.Run(fmt.Sprint(current), func(t *testing.T) {
+			store := newOfficialModelStore(map[string]modelConfig{"r2-inspect/alpha": {
+				Provider: "r2-inspect", Model: "alpha", MaxContextSize: current,
+			}})
+			s, _ := newAutomationTestService(t, store.handler())
+			body := fmt.Sprintf(`{"providerId":"r2-inspect","expectedOrigin":%q,
+				"opening":{"alpha":{"raw":{"max_context_size":131072}}},
+				"payload":{"models":[{"model":"alpha","max_context_size":262144}]}}`, s.kap.base)
+			_, err := s.Action(context.Background(), "providers.saveOfficialForm", json.RawMessage(body))
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			if current == 131072 {
+				if err != nil || len(store.bodies) != 1 || store.models["r2-inspect/alpha"].MaxContextSize != 262144 {
+					t.Fatalf("pending context was lost: %v, %v", err, store.bodies)
+				}
+			} else {
+				var ne *NativeError
+				if !errors.As(err, &ne) || ne.Status != http.StatusConflict || len(store.bodies) != 0 {
+					t.Fatalf("expected conflict before PUT: %v, %v", err, store.bodies)
+				}
+			}
+		})
+	}
+}
+
+func TestDialogDirectSaveRejectsConcurrentLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, expected, edit string
+	}{
+		{"context", `{"max_context_size":65536}`, `{"max_context_size":262144}`},
+		{"output", `{"max_output_size":4096}`, `{"max_output_size":8192}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newOfficialModelStore(inspectModels())
+			s, _ := newAutomationTestService(t, store.handler())
+			_, err := updateModelAction(t, s, fmt.Sprintf(`{"providerId":"r2-inspect","model":"r2-inspect/alpha","expectedLimits":%s,"edit":%s}`, tc.expected, tc.edit))
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			var ne *NativeError
+			if !errors.As(err, &ne) || ne.Status != http.StatusConflict || len(store.bodies) != 0 {
+				t.Fatalf("concurrent %s update was overwritten: %v (%d PUT)", tc.name, err, len(store.bodies))
+			}
+		})
+	}
+}
+
+func TestSaveOfficialProviderFormPendingClear(t *testing.T) {
+	size := int64(1024)
+	store := newOfficialModelStore(map[string]modelConfig{"r2-inspect/beta": {
+		Provider: "r2-inspect", Model: "beta", MaxContextSize: 65536, MaxOutputSize: &size,
+		Capabilities: []string{"thinking", "dynamically_loaded_tools"}, AdaptiveThinking: boolPtr(true),
+		SupportEfforts: []string{"high"}, DefaultEffort: "high", OffEffort: "none",
+	}})
+	s, _ := newAutomationTestService(t, store.handler())
+	body := fmt.Sprintf(`{"providerId":"r2-inspect","expectedOrigin":%q,
+		"opening":{"beta":{"raw":{"max_context_size":65536,"max_output_size":1024,
+			"capabilities":["thinking","dynamically_loaded_tools"],"support_efforts":["high"],
+			"adaptive_thinking":true,"default_effort":"high","off_effort":"none"}}},
+		"payload":{"models":[{"model":"beta","max_context_size":65536,"max_output_size":null,
+			"capabilities":[],"support_efforts":[],"adaptive_thinking":false,"default_effort":"","off_effort":""}]}}`, s.kap.base)
+	if _, err := s.Action(context.Background(), "providers.saveOfficialForm", json.RawMessage(body)); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	// The official replacement body uses omission for cleared optional fields.
+	got := store.models["r2-inspect/beta"]
+	if len(store.bodies) != 1 || got.MaxContextSize != 65536 || got.AdaptiveThinking == nil || *got.AdaptiveThinking {
+		t.Fatalf("unexpected model after clear: %+v", got)
+	}
+	for _, key := range []string{"capabilities", "support_efforts", "default_effort", "off_effort", "max_output_size"} {
+		if strings.Contains(store.bodies[0], `"`+key+`"`) {
+			t.Errorf("cleared %s still present in PUT: %s", key, store.bodies[0])
+		}
 	}
 }

@@ -7,6 +7,14 @@ import (
 	"testing"
 )
 
+type sharedCommandResult struct {
+	OK    bool `json:"ok"`
+	Value struct {
+		ExecutedBy string `json:"executedBy"`
+		Command    string `json:"command"`
+	} `json:"value"`
+}
+
 func TestPluginWindowRoutesCommandsAndReleasesItsScope(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -20,7 +28,13 @@ func TestPluginWindowRoutesCommandsAndReleasesItsScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command(node, probe, source).CombinedOutput()
+	t.Run("native", func(t *testing.T) { runPluginWindowProbe(t, node, probe, source) })
+	t.Run("windows-main-bridge", func(t *testing.T) { runPluginWindowProbe(t, node, probe, source, "--windows-main-bridge") })
+}
+
+func runPluginWindowProbe(t *testing.T, node string, args ...string) {
+	t.Helper()
+	output, err := exec.Command(node, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("plugin-window probe failed: %v\n%s", err, output)
 	}
@@ -44,7 +58,9 @@ func TestPluginWindowRoutesCommandsAndReleasesItsScope(t *testing.T) {
 				} `json:"args"`
 			} `json:"value"`
 		} `json:"crossWindow"`
-		ReverseWindow struct {
+		SharedCommand    sharedCommandResult `json:"sharedCommand"`
+		SharedAfterClose sharedCommandResult `json:"sharedAfterClose"`
+		ReverseWindow    struct {
 			OK    bool `json:"ok"`
 			Value struct {
 				ExecutedBy string `json:"executedBy"`
@@ -100,7 +116,12 @@ func TestPluginWindowRoutesCommandsAndReleasesItsScope(t *testing.T) {
 		} `json:"hudWindow"`
 		HudClosed    probeResult `json:"hudClosed"`
 		HudDestroyed bool        `json:"hudDestroyed"`
-		HudEvents    []struct {
+		HudSelfClose struct {
+			Expired   bool `json:"expired"`
+			Cancelled bool `json:"cancelled"`
+			Released  bool `json:"released"`
+		} `json:"hudSelfClose"`
+		HudEvents []struct {
 			PluginID string `json:"pluginId"`
 			Open     bool   `json:"open"`
 		} `json:"hudEvents"`
@@ -156,6 +177,11 @@ func TestPluginWindowRoutesCommandsAndReleasesItsScope(t *testing.T) {
 	if !run.CrossWindow.OK || run.CrossWindow.Value.ExecutedBy != "host" || run.CrossWindow.Value.Args.SessionID != "session-1" {
 		t.Fatalf("command did not run in the owning main window: %#v", run.CrossWindow)
 	}
+	for _, result := range []sharedCommandResult{run.SharedCommand, run.SharedAfterClose} {
+		if !result.OK || result.Value.ExecutedBy != "host" || result.Value.Command != "planner.shared" {
+			t.Fatalf("shared command lost the main owner: %#v", result)
+		}
+	}
 	if !run.ReverseWindow.OK || run.ReverseWindow.Value.ExecutedBy != "plugin" {
 		t.Fatalf("command did not run in the owning popup: %#v", run.ReverseWindow)
 	}
@@ -176,6 +202,9 @@ func TestPluginWindowRoutesCommandsAndReleasesItsScope(t *testing.T) {
 	}
 	if run.HudWindow.X != 1040 || run.HudWindow.Y != 780 {
 		t.Fatalf("expected HUD first-open corner coordinates (1040, 780), got (%d, %d)", run.HudWindow.X, run.HudWindow.Y)
+	}
+	if !run.HudSelfClose.Expired || !run.HudSelfClose.Cancelled || !run.HudSelfClose.Released {
+		t.Fatalf("HUD self-close did not release the window: %#v", run.HudSelfClose)
 	}
 	if len(run.HudEvents) < 2 || !run.HudEvents[0].Open || run.HudEvents[len(run.HudEvents)-1].Open {
 		t.Fatalf("expected ekd:hud-state open=true then open=false broadcasts, got %#v", run.HudEvents)

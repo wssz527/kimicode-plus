@@ -434,38 +434,22 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     return isMapLike(store) ? store : null;
   }
 
-  function collectPendingForProvider(providerId) {
-    const store = readPendingStore();
-    if (!store || !store.size) return null;
-    const matched = new Map();
-    const sources = [];
-    const scopes = providerId ? [providerId, NEW_PROVIDER_SCOPE] : [NEW_PROVIDER_SCOPE];
-    for (const scope of scopes) {
-      const bucket = store.get(scope);
-      if (!isMapLike(bucket) || !bucket.size) continue;
-      for (const [modelId, edit] of bucket.entries()) {
-        if (!modelId || !edit || typeof edit !== 'object' || matched.has(modelId)) continue;
-        matched.set(modelId, edit);
-        sources.push({ scope, modelId });
-      }
-    }
-    return matched.size > 0 ? { matched, sources } : null;
-  }
-
   function consumePendingEntries(consumed) {
     if (!consumed || consumed.length === 0) return;
     const store = readPendingStore();
     if (!store) return;
-    for (const { scope, modelId } of consumed) {
+    for (const { scope, modelId, edit } of consumed) {
       const bucket = store.get(scope);
-      if (isMapLike(bucket)) {
+      if (isMapLike(bucket) && bucket.get(modelId) === edit) {
         bucket.delete(modelId);
         if (!bucket.size) store.delete(scope);
       }
     }
   }
 
-  function applyPendingEditToWireModel(item, pending) {
+  function applyPendingEditToWireModel(item, pending, keepClears) {
+    // For a stored row the core fills omitted fields from the current config.
+    // Preserve explicit clears until after its comparison with the opening row.
     const next = { ...item };
     const existingCaps = cleanStringList(ownField(item, 'capabilities'));
     const hasPendingCaps = Array.isArray(pending.capabilities);
@@ -478,68 +462,70 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
       const thinkingTokens = hasPendingThinking
         ? (pending.thinking === 'always' ? ['thinking', 'always_thinking'] : pending.thinking === 'toggle' ? ['thinking'] : [])
         : existingCaps.filter(c => THINKING_CAP_TOKENS.has(c));
-      const mergedCaps = [...new Set([...baseKnown, ...thinkingTokens, ...customCaps])];
-      if (mergedCaps.length > 0) next.capabilities = mergedCaps;
+      const nextCustom = hasPendingCaps
+        ? customCaps.filter(c => c !== 'dynamically_loaded_tools' || pending.capabilities.includes(c))
+        : customCaps;
+      const extraCustom = hasPendingCaps
+        ? cleanStringList(pending.capabilities).filter(c => !KNOWN_CAP_TOKENS.has(c) && !THINKING_CAP_TOKENS.has(c))
+        : [];
+      const mergedCaps = [...new Set([...baseKnown, ...thinkingTokens, ...nextCustom, ...extraCustom])];
+      if (mergedCaps.length > 0 || keepClears) next.capabilities = mergedCaps;
       else delete next.capabilities;
     }
     if (Array.isArray(pending.support_efforts)) {
       delete next.supportEfforts;
       const efforts = cleanStringList(pending.support_efforts);
-      if (efforts.length > 0) next.support_efforts = efforts;
+      if (efforts.length > 0 || keepClears) next.support_efforts = efforts;
       else delete next.support_efforts;
     }
-    if (typeof pending.adaptive_thinking === 'boolean') {
+    if (keepClears && hasPendingThinking && pending.thinking !== 'toggle') {
+      delete next.adaptiveThinking;
+      next.adaptive_thinking = false;
+    } else if (typeof pending.adaptive_thinking === 'boolean') {
       delete next.adaptiveThinking;
       next.adaptive_thinking = pending.adaptive_thinking;
     }
     if (typeof pending.default_effort === 'string') {
       delete next.defaultEffort;
       const trimmed = pending.default_effort.trim();
-      if (trimmed) next.default_effort = trimmed;
+      if (trimmed || keepClears) next.default_effort = trimmed;
       else delete next.default_effort;
     }
     if (typeof pending.off_effort === 'string') {
       delete next.offEffort;
       const trimmed = pending.off_effort.trim();
-      if (trimmed) next.off_effort = trimmed;
+      if (trimmed || keepClears) next.off_effort = trimmed;
       else delete next.off_effort;
     }
     if (Number.isSafeInteger(pending.max_context_size) && pending.max_context_size > 0) {
-      const curCtx = ownField(next, 'max_context_size', 'maxContextSize');
-      if (!Number.isSafeInteger(curCtx) || curCtx <= 0) {
-        delete next.maxContextSize;
-        next.max_context_size = pending.max_context_size;
-      }
+      delete next.maxContextSize;
+      next.max_context_size = pending.max_context_size;
     }
     if (Object.hasOwn(pending, 'max_output_size')) {
       delete next.maxOutputSize;
       if (Number.isSafeInteger(pending.max_output_size) && pending.max_output_size > 0) {
         next.max_output_size = pending.max_output_size;
       } else if (pending.max_output_size === null) {
-        delete next.max_output_size;
+        if (keepClears) next.max_output_size = null;
+        else delete next.max_output_size;
       }
     }
     return next;
   }
 
-  function mergePendingIntoModels(models, providerId) {
-    const pending = collectPendingForProvider(providerId);
-    if (!pending) return { models, consumed: [], mergedIds: new Set() };
-    const sourceByModel = new Map(pending.sources.map(entry => [entry.modelId, entry]));
+  function mergePendingIntoModels(models, scope, opening) {
+    const bucket = readPendingStore()?.get(scope);
+    if (!isMapLike(bucket) || !bucket.size) return { models, consumed: [] };
     const consumed = [];
-    const mergedIds = new Set();
-    let changed = false;
     const nextModels = models.map(item => {
       if (!item || typeof item !== 'object') return item;
       const modelId = String(item.model || '').trim();
-      if (!modelId || !pending.matched.has(modelId)) return item;
-      changed = true;
-      mergedIds.add(modelId);
-      const src = sourceByModel.get(modelId);
-      if (src) consumed.push(src);
-      return applyPendingEditToWireModel(item, pending.matched.get(modelId));
+      const edit = bucket.get(modelId);
+      if (!modelId || !edit || typeof edit !== 'object') return item;
+      consumed.push({ scope, modelId, edit });
+      return applyPendingEditToWireModel(item, edit, opening && Object.hasOwn(opening, modelId));
     });
-    return { models: changed ? nextModels : models, consumed, mergedIds };
+    return { models: nextModels, consumed };
   }
 
   function matchProviderPut(input, init) {
@@ -639,13 +625,9 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
       });
     }
     if (preserveCatalogImport) openingModels.delete(providerId);
-    const { models: mergedPayloadModels, consumed: consumedPending, mergedIds: pendingMergedIds } = mergePendingIntoModels(payload.models, providerId);
-    const effectivePayload = consumedPending.length > 0 ? { ...payload, models: mergedPayloadModels } : payload;
     const openingObj = preserveCatalogImport ? {} : serializeOpeningModels(providerId);
-    for (const modelId of pendingMergedIds) {
-      delete openingObj[modelId];
-      delete openingObj[`${providerId}/${modelId}`];
-    }
+    const { models: mergedPayloadModels, consumed: consumedPending } = mergePendingIntoModels(payload.models, providerId, openingObj);
+    const effectivePayload = consumedPending.length > 0 ? { ...payload, models: mergedPayloadModels } : payload;
     const requestPayload = {
       providerId,
       expectedOrigin,
@@ -669,7 +651,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     if (!removed && enabled) {
       const nextProviderId = typeof effectivePayload.new_id === 'string' && effectivePayload.new_id.trim() ? effectivePayload.new_id.trim() : providerId;
       if (nextProviderId !== providerId) openingModels.delete(providerId);
-      openingModels.set(nextProviderId, buildNextOpening(effectivePayload, result.mergedModels));
+      openingModels.set(nextProviderId, buildNextOpening(payload, result.mergedModels));
       if (pendingFormOpen?.openingCaptured) {
         pendingFormOpen.openingCaptured.delete(providerId);
         pendingFormOpen.openingCaptured.add(nextProviderId);
@@ -729,8 +711,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
       if (!payload || typeof payload !== 'object' || !Array.isArray(payload.models)) {
         return baseFetch.call(thisArg, input, init);
       }
-      const providerId = typeof payload.id === 'string' ? payload.id.trim() : '';
-      const { models: mergedModels, consumed } = mergePendingIntoModels(payload.models, providerId);
+      const { models: mergedModels, consumed } = mergePendingIntoModels(payload.models, NEW_PROVIDER_SCOPE);
       if (consumed.length === 0) {
         return baseFetch.call(thisArg, input, init);
       }

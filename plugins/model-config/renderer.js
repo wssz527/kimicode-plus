@@ -118,6 +118,10 @@ function normalizeModelItem(raw, knownOutputs = null) {
   const supportEfforts = cleanEfforts(raw?.support_efforts ?? raw?.supportEfforts);
   const adaptiveThinking = Boolean(raw?.adaptive_thinking ?? raw?.adaptiveThinking);
   const thinking = capSet.has("always_thinking") ? "always" : capSet.has("thinking") || adaptiveThinking || supportEfforts.length > 0 ? "toggle" : "none";
+  const rawDefaultEffort = raw?.default_effort ?? raw?.defaultEffort;
+  const defaultEffort = thinking !== "none" && typeof rawDefaultEffort === "string" ? rawDefaultEffort.trim() : "";
+  const rawOffEffort = raw?.off_effort ?? raw?.offEffort;
+  const offEffort = typeof rawOffEffort === "string" ? rawOffEffort.trim() : "";
   const maxContextRaw = Number(raw?.max_context_size ?? raw?.maxContextSize ?? 0);
   const maxContextSize = Number.isSafeInteger(maxContextRaw) && maxContextRaw > 0 ? maxContextRaw : 0;
   let maxOutputSize = readOptionalPositiveInt(raw, "max_output_size", "maxOutputSize");
@@ -138,6 +142,8 @@ function normalizeModelItem(raw, knownOutputs = null) {
     thinking,
     adaptiveThinking: thinking === "toggle" ? adaptiveThinking : false,
     supportEfforts: thinking === "none" ? [] : supportEfforts,
+    defaultEffort,
+    offEffort,
     maxContextSize,
     maxOutputSize,
     managed,
@@ -268,6 +274,9 @@ function createStore(core) {
         const output = readOptionalPositiveInt(item, "max_output_size", "maxOutputSize");
         if (output !== void 0) remember(knownOutputs, model.qualifiedKey, output);
       });
+      for (const key of receipts.keys()) {
+        if (index.byKey.has(key)) receipts.delete(key);
+      }
       snapshot = { ...index, generation: sequence, loaded: true, error: null };
       publish({ type: "snapshot" });
       return true;
@@ -917,7 +926,7 @@ function observeTheme(ctx, root, applyScheme = () => {
 }
 
 // plugins/model-config-src/src/styles/models.css
-var models_default = '.ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-radius-sm: var(--radius-sm, 6px);\n  --ekdp-radius-md: var(--radius-md, 8px);\n  --ekdp-radius-lg: var(--radius-lg, 12px);\n  --ekdp-font-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);\n  --ekdp-font-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);\n  --ekdp-text-xs: var(--text-xs, 11.5px);\n  --ekdp-text-sm: var(--text-sm, 12.5px);\n  --ekdp-text-md: var(--text-md, 14px);\n  --ekdp-space-1: var(--space-1, 4px);\n  --ekdp-space-2: var(--space-2, 8px);\n  --ekdp-space-3: var(--space-3, 12px);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.5;\n  display: flex; flex-direction: column; gap: var(--ekdp-space-3); box-sizing: border-box; width: 100%;\n  outline: none;\n}\n.ekdp-mc-root:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]),\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) .ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-accent: var(--color-accent, var(--blue, #4da3ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-root *, .ekdp-mc-root *::before, .ekdp-mc-root *::after { box-sizing: border-box; }\n.ekdp-mc-root .ekdp-p-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 5px;\n  min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px);\n  border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-xs); font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;\n}\n.ekdp-mc-root .ekdp-p-btn:hover:not(:disabled) {\n  background: var(--ekdp-hover);\n  border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent);\n}\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-mc-root.is-focused { box-shadow: 0 0 0 2px var(--ekdp-accent); border-radius: var(--ekdp-radius-lg); }\n.ekdp-mc-header { display: flex; align-items: flex-start; gap: var(--ekdp-space-3); }\n.ekdp-mc-header-actions { display: flex; align-items: center; gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-heading { gap: 3px; min-width: 0; flex: 1 1 220px; }\n.ekdp-mc-title-row { gap: var(--ekdp-space-2); }\n.ekdp-mc-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-mc-subtitle { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-mc-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-mc-search-wrap { flex: 1 1 200px; min-width: 160px; }\n.ekdp-mc-filter-wrap { flex: 0 1 180px; min-width: 136px; }\n.ekdp-mc-toolbar-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-banner { gap: var(--ekdp-space-2); border: 1px solid var(--ekdp-border); font-size: var(--ekdp-text-xs); }\n.ekdp-mc-banner--dirty { border-color: var(--ekdp-warning); }\n.ekdp-mc-banner--error { border-color: var(--ekdp-danger); }\n.ekdp-mc-banner--success { border-color: var(--ekdp-success); }\n.ekdp-mc-banner-copy { gap: var(--ekdp-space-2); min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-banner-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-groups { gap: var(--ekdp-space-3); }\n.ekdp-mc-group.ekdp-p-card { overflow: hidden; padding: 0; }\n.ekdp-mc-group-head {\n  gap: var(--ekdp-space-2); padding: 9px 12px; background: var(--ekdp-bg-secondary);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-mc-group-title { gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-mc-provider-name {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text);\n  word-break: break-all;\n}\n.ekdp-mc-group-meta { gap: 6px; }\n.ekdp-mc-item { border-top: 1px solid var(--ekdp-line); }\n.ekdp-mc-item:first-child { border-top: 0; }\n.ekdp-mc-item.is-expanded > .ekdp-mc-item-row { background: var(--ekdp-bg-secondary); }\n.ekdp-mc-item-row {\n  width: 100%; gap: var(--ekdp-space-2); padding: 10px 12px; border: 0; background: transparent; color: inherit;\n  font: inherit; text-align: left; cursor: pointer; transition: background-color 0.12s ease;\n}\n.ekdp-mc-item-row:hover { background: var(--ekdp-hover); }\n.ekdp-mc-item-row:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -2px; }\n.ekdp-mc-item-main { gap: 2px; min-width: 0; flex: 1 1 180px; }\n.ekdp-mc-item-name-line { gap: 6px; min-width: 0; }\n.ekdp-mc-item-name { font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n.ekdp-mc-item-id {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted);\n  word-break: break-all;\n}\n.ekdp-mc-dirty-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ekdp-warning); flex-shrink: 0; }\n.ekdp-mc-item-summary { gap: 6px; justify-content: flex-end; flex-shrink: 0; max-width: 55%; }\n.ekdp-mc-tag { line-height: 1.35; border: 1px solid var(--ekdp-line); font-variant-numeric: tabular-nums; white-space: nowrap; }\n.ekdp-mc-tag--accent { border-color: color-mix(in srgb, var(--ekdp-accent) 35%, transparent); }\n.ekdp-mc-chevron {\n  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;\n  color: var(--ekdp-text-muted); transition: transform 0.14s ease; flex-shrink: 0;\n}\n.ekdp-mc-item.is-expanded .ekdp-mc-chevron { transform: rotate(180deg); }\n.ekdp-mc-editor { padding: 12px 14px 14px; border-top: 1px dashed var(--ekdp-line); background: var(--ekdp-bg); gap: 12px; }\n.ekdp-mc-quick-card { gap: var(--ekdp-space-3); }\n.ekdp-mc-quick-copy { gap: 2px; min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-quick-title { font-weight: 600; font-size: var(--ekdp-text-sm); color: var(--ekdp-text); }\n.ekdp-mc-quick-meta { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n\n/* Provider table and shared editor */\n.pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n  row-gap: 8px;\n  align-items: center;\n}\n.pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n@media (max-width: 720px) {\n  .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n  .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: 22px minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n}\n@media (max-width: 600px) {\n  .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1fr) auto;\n  }\n  .ekdp-mc-head-col, .ekdp-mc-head-sel { display: none !important; }\n}\n[data-ekdp-mc-mount][hidden], [data-ekdp-mc-mount] [hidden] { display: none !important; }\n.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(0, 0, 0, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #666666));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #f8f9fa));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #ffffff));\n  --mc-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(0, 0, 0, 0.1));\n  --mc-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --mc-accent: var(--color-accent, var(--ekdp-accent, #1783ff));\n  --mc-accent-text: var(--color-accent, #1783ff);\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 13%, transparent);\n  --mc-success: var(--color-success, #0e7a38);\n  --mc-warning: var(--color-warning, #b4761f);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 11%, transparent);\n  --mc-danger: var(--color-danger, #c64b52);\n  --mc-font: var(--font-ui, var(--ekdp-font-ui, system-ui, -apple-system, sans-serif));\n  --mc-mono: var(--font-mono, var(--ekdp-font-mono, ui-monospace, Menlo, monospace));\n  box-sizing: border-box;\n  font-family: var(--mc-font);\n}\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) :is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel),\n:is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel):is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(255, 255, 255, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #9a9a9a));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #1d1f23));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #131518));\n  --mc-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(255, 255, 255, 0.1));\n  --mc-hover: var(--color-hover, rgba(255, 255, 255, 0.07));\n  --mc-accent: var(--color-accent, #2e8eff);\n  --mc-accent-text: #6eb2ff;\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 18%, transparent);\n  --mc-success: var(--color-success, #67ca8c);\n  --mc-warning: var(--color-warning, #e3b654);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 14%, transparent);\n  --mc-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-drawer *, .ekdp-mc-drawer *::before, .ekdp-mc-drawer *::after { box-sizing: border-box; }\n.ekdp-mc-head-sel { display: inline-block; width: 22px; height: 1px; pointer-events: none; }\n.ekdp-mc-head-col {\n  display: inline-flex; align-items: center; justify-content: flex-start; min-width: 0;\n  font-size: 11.5px; font-weight: 500; color: var(--mc-muted); white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; padding-left: 2px;\n}\n.ekdp-mc-table-toolbar {\n  display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap;\n  margin: 0 0 8px; color: var(--mc-text); -webkit-app-region: no-drag;\n}\n.ekdp-mc-tb-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); min-width: 0; overflow-wrap: anywhere; }\n.ekdp-mc-tb-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-tb-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-sel { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 28px; cursor: pointer; flex: none; }\n.ekdp-mc-sel[data-empty="1"] { visibility: hidden; pointer-events: none; }\n.ekdp-mc-sel-input {\n  appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin: 0; padding: 0;\n  border: 1px solid var(--mc-border); border-radius: 5px; background: var(--mc-bg);\n  cursor: pointer; position: relative; flex: none; transition: border-color .12s ease, background .12s ease;\n}\n.ekdp-mc-sel-input:hover:not(:disabled) { border-color: var(--mc-accent); }\n.ekdp-mc-sel-input:checked { border-color: var(--mc-accent); background: var(--mc-accent); }\n.ekdp-mc-sel-input:checked::after {\n  content: ""; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px;\n  border: solid #fff; border-width: 0 1.8px 1.8px 0; transform: rotate(42deg);\n}\n.ekdp-mc-sel-input:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn, .ekdp-mc-row-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none;\n  height: 28px; padding: 0 9px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: var(--mc-surface); color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;\n  -webkit-app-region: no-drag; transition: border-color .14s ease, background .14s ease, color .14s ease;\n}\n.ekdp-mc-tb-btn:hover:not(:disabled), .ekdp-mc-row-btn:hover:not(:disabled) {\n  border-color: color-mix(in srgb, var(--mc-accent) 65%, transparent);\n  background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn[aria-expanded="true"], .ekdp-mc-row-btn[aria-expanded="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn:disabled, .ekdp-mc-row-btn:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-tb-btn:focus-visible, .ekdp-mc-row-btn:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn--compact { height: 25px; padding: 0 8px; font-size: 11.5px; }\n.ekdp-mc-row-btn { height: 32px; width: 100%; min-width: 0; padding: 0 8px; overflow: hidden; }\n.ekdp-mc-row-btn-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-mc-row-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--mc-accent); flex: none; }\n.ekdp-mc-row-caret { display: inline-flex; flex: none; transition: transform .16s ease; }\n.ekdp-mc-row-btn[aria-expanded="true"] .ekdp-mc-row-caret { transform: rotate(180deg); }\n.ekdp-mc-row-readonly {\n  display: inline-flex; align-items: center; justify-content: center; height: 32px; width: 100%;\n  min-width: 0; padding: 0 8px; border: 1px dashed var(--mc-border-soft); border-radius: 7px;\n  background: transparent; color: var(--mc-muted); font-size: 11.5px; white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; user-select: none;\n}\n.ekdp-mc-drawer {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px;\n  margin: 2px 0 6px; padding: 13px 14px; border: 1px solid var(--mc-border); border-radius: 10px;\n  background: var(--mc-surface); color: var(--mc-text); font-size: 12.5px; line-height: 1.5;\n  cursor: default; -webkit-app-region: no-drag; min-width: 0;\n}\n.ekdp-mc-drawer[data-ekdp-mc-batch="1"] { margin: 0 0 10px; }\n.ekdp-mc-d-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n  padding-bottom: 9px; border-bottom: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-d-name { font-size: 12.5px; font-weight: 600; color: var(--mc-text); }\n.ekdp-mc-d-id { font-family: var(--mc-mono); font-size: 11.5px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-suggest { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-d-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.ekdp-mc-d-top { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 12px 18px; align-items: start; }\n@media (max-width: 620px) { .ekdp-mc-d-top { grid-template-columns: 1fr; } }\n.ekdp-mc-d-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.ekdp-mc-d-label { font-size: 11.5px; font-weight: 600; color: var(--mc-muted); }\n.ekdp-mc-d-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }\n.ekdp-mc-d-pill {\n  display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 10px;\n  border: 1px solid var(--mc-border); border-radius: 7px; background: var(--mc-bg);\n  color: var(--mc-text); font: inherit; font-size: 12px; font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-pill:hover:not(:disabled) { border-color: color-mix(in srgb, var(--mc-accent) 55%, transparent); background: var(--mc-hover); }\n.ekdp-mc-d-pill[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-pill[data-kind="mode"][data-mode="none"][aria-pressed="true"] {\n  border-color: var(--mc-border); background: var(--mc-hover); color: var(--mc-text);\n}\n.ekdp-mc-d-pill:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-pill:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-d-dot { width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, currentColor 32%, transparent); }\n.ekdp-mc-d-pill[aria-pressed="true"] .ekdp-mc-d-dot { background: currentColor; }\n.ekdp-mc-d-div { width: 1px; height: 16px; margin: 0 2px; background: var(--mc-border-soft); }\n.ekdp-mc-d-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }\n@media (max-width: 560px) { .ekdp-mc-d-limits { grid-template-columns: 1fr; } }\n.ekdp-mc-d-input {\n  width: 100%; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--mc-border);\n  border-radius: 7px; background: var(--mc-bg); color: var(--mc-text); font: inherit;\n  font-size: 12.5px; font-variant-numeric: tabular-nums; outline: none;\n  transition: border-color .12s ease, box-shadow .12s ease;\n}\n.ekdp-mc-d-input:focus { border-color: var(--mc-accent); box-shadow: 0 0 0 2px var(--mc-accent-soft); }\n.ekdp-mc-d-input[aria-invalid="true"] { border-color: var(--mc-danger); }\n.ekdp-mc-d-input:disabled { opacity: .5; cursor: not-allowed; }\n.ekdp-mc-d-presets { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }\n.ekdp-mc-d-preset {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: transparent; color: var(--mc-muted); font: inherit; font-size: 11px; font-weight: 500;\n  font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-preset:hover:not(:disabled) { border-color: var(--mc-accent); color: var(--mc-text); }\n.ekdp-mc-d-preset[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-preset:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-meta { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-muted); }\n.ekdp-mc-d-issue { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-danger); }\n.ekdp-mc-d-notice {\n  padding: 8px 10px; border-radius: 7px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-muted); font-size: 12px; margin: 0;\n}\n.ekdp-mc-d-notice--warn {\n  border-color: color-mix(in srgb, var(--mc-warning) 50%, transparent);\n  background: var(--mc-warning-bg); color: var(--mc-text);\n}\n.ekdp-mc-d-foot {\n  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;\n  padding-top: 9px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-d-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-d-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }\n.ekdp-mc-d-primary {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 13px; border: 0; border-radius: 7px; background: var(--mc-accent);\n  color: #fff; font-family: var(--mc-font); font-size: 12.5px; font-weight: 500;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-primary:hover:not(:disabled) { filter: brightness(0.95); }\n.ekdp-mc-d-primary:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-d-quiet {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 11px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: transparent; color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12.5px; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-quiet:hover:not(:disabled) { background: var(--mc-hover); }\n.ekdp-mc-d-quiet:disabled { opacity: .48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-mc-tb-btn, .ekdp-mc-row-btn, .ekdp-mc-row-caret, .ekdp-mc-d-pill, .ekdp-mc-d-input, .ekdp-mc-d-preset, .ekdp-mc-sel-input { transition: none; }\n}\n\n.ekdp-mc-root [hidden] { display: none !important; }\n.ekdp-mc-header { flex-wrap: wrap; justify-content: space-between; }\n.ekdp-mc-header-actions, .ekdp-mc-toolbar, .ekdp-mc-quick-card { display: flex; flex-wrap: wrap; align-items: center; }\n.ekdp-mc-header-actions { flex-shrink: 1; }\n.ekdp-mc-toolbar input, .ekdp-mc-toolbar select {\n  min-width: 0; min-height: 29px; padding: 3px 8px; border: 1px solid var(--ekdp-border);\n  border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); color: var(--ekdp-text); font: inherit;\n}\n.ekdp-mc-toolbar input { flex: 1 1 170px; }\n.ekdp-mc-toolbar select { flex: 0 1 165px; max-width: 100%; }\n.ekdp-mc-root :is(.ekdp-p-btn, .ekdp-mc-toolbar input, .ekdp-mc-toolbar select):focus-visible {\n  outline: 2px solid var(--ekdp-accent); outline-offset: 2px;\n}\n.ekdp-mc-groups { display: grid; }\n.ekdp-mc-group { border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); }\n.ekdp-mc-group-head { margin: 0; }\n.ekdp-mc-item-row { display: flex; align-items: center; justify-content: space-between; }\n.ekdp-mc-item-main { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }\n.ekdp-mc-item-summary { color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; text-align: right; }\n.ekdp-mc-quick-meta { margin: 0; }\n.ekdp-mc-subtitle[data-tone="error"] { color: var(--ekdp-danger); }\n.ekdp-mc-editor-form { display: grid; gap: 12px; min-width: 0; }\n.ekdp-mc-change-preview { padding: 7px 0; border-block: 1px solid var(--mc-border-soft); }\n.ekdp-mc-catalog-preview { flex: 1 1 100%; }\n.ekdp-mc-catalog-changes { margin: 0; padding-inline-start: 20px; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-d-status { margin: 0 auto 0 0; }\n.ekdp-mc-d-input, .ekdp-mc-change-preview { font-variant-numeric: tabular-nums; }\n.ekdp-mc-tb-btn--primary {\n  border-color: color-mix(in srgb, var(--mc-accent) 48%, var(--mc-border));\n  background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-tb-btn--primary:hover:not(:disabled) {\n  border-color: var(--mc-accent);\n  background: color-mix(in srgb, var(--mc-accent) 18%, var(--mc-bg));\n}\n.ekdp-mc-catalog-age {\n  font-size: 11px; color: var(--mc-muted); white-space: nowrap; font-variant-numeric: tabular-nums;\n}\n.ekdp-mc-row-readonly[data-ekdp-mc-pending="1"] {\n  color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-source-badge {\n  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px;\n  font-size: 10.5px; font-weight: 600; line-height: 1; white-space: nowrap; flex-shrink: 0;\n  border: 1px solid var(--mc-border); background: var(--mc-bg); color: var(--mc-muted);\n}\n.ekdp-mc-source-badge[data-level="L1_upstream"],\n.ekdp-mc-source-badge[data-level="L2_official_exact"] {\n  border-color: color-mix(in srgb, var(--mc-success) 42%, transparent);\n  background: color-mix(in srgb, var(--mc-success) 12%, transparent);\n  color: var(--mc-success);\n}\n.ekdp-mc-source-badge[data-level="L3_name_match"] {\n  border-color: color-mix(in srgb, var(--mc-accent) 42%, transparent);\n  background: var(--mc-accent-soft);\n  color: var(--mc-accent-text);\n}\n.ekdp-mc-source-badge[data-level="L4_family_heuristic"] {\n  border-color: color-mix(in srgb, var(--mc-warning) 48%, transparent);\n  background: var(--mc-warning-bg);\n  color: var(--mc-text);\n}\n.ekdp-mc-discover-drawer { flex: 1 1 100%; }\n.ekdp-mc-discover-sec { display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n.ekdp-mc-discover-sec + .ekdp-mc-discover-sec {\n  padding-top: 10px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-discover-sec-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n}\n.ekdp-mc-discover-filter { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-discover-search { flex: 1 1 180px; }\n.ekdp-mc-discover-list {\n  display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto;\n  padding: 6px; border: 1px solid var(--mc-border-soft); border-radius: 8px; background: var(--mc-bg);\n}\n.ekdp-mc-discover-item {\n  display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 6px;\n  cursor: pointer; transition: background .12s ease;\n}\n.ekdp-mc-discover-item:hover { background: var(--mc-hover); }\n.ekdp-mc-discover-item input[type="checkbox"] { margin-top: 3px; flex-shrink: 0; accent-color: var(--mc-accent); }\n.ekdp-mc-discover-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }\n.ekdp-mc-discover-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-discover-item-id { font-family: var(--mc-mono); font-size: 12px; font-weight: 600; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-discover-item-name { font-size: 11.5px; color: var(--mc-muted); }\n.ekdp-mc-discover-diff-item { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 3px 0; }\n.ekdp-mc-inline-suggest {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 7px;\n  margin: 2px 0 6px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--mc-accent) 34%, var(--mc-border));\n  border-radius: 9px; background: var(--mc-surface); color: var(--mc-text); font-size: 12px;\n  min-width: 0; cursor: default; -webkit-app-region: no-drag;\n}\n.ekdp-mc-inline-candidates { display: flex; flex-wrap: wrap; gap: 5px; }\n.ekdp-mc-inline-chip {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: var(--mc-bg); color: var(--mc-muted); font: inherit; font-size: 11px; cursor: pointer;\n}\n.ekdp-mc-inline-chip.is-active {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-inline-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-inline-title-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-inline-title { font-weight: 600; color: var(--mc-text); font-size: 12px; }\n.ekdp-mc-inline-summary { margin: 0; font-size: 11.5px; color: var(--mc-muted); font-variant-numeric: tabular-nums; }\n.ekdp-mc-inline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n.ekdp-mc-inline-check {\n  display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--mc-muted);\n  cursor: pointer; user-select: none; margin-right: auto;\n}\n.ekdp-mc-inline-check input[type="checkbox"] { accent-color: var(--mc-accent); }\n@media (max-width: 500px) {\n  .ekdp-mc-item-row { align-items: flex-start; flex-direction: column; }\n  .ekdp-mc-item-main, .ekdp-mc-item-summary { flex: initial; max-width: 100%; text-align: left; }\n}\n';
+var models_default = '.ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-radius-sm: var(--radius-sm, 6px);\n  --ekdp-radius-md: var(--radius-md, 8px);\n  --ekdp-radius-lg: var(--radius-lg, 12px);\n  --ekdp-font-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);\n  --ekdp-font-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);\n  --ekdp-text-xs: var(--text-xs, 11.5px);\n  --ekdp-text-sm: var(--text-sm, 12.5px);\n  --ekdp-text-md: var(--text-md, 14px);\n  --ekdp-space-1: var(--space-1, 4px);\n  --ekdp-space-2: var(--space-2, 8px);\n  --ekdp-space-3: var(--space-3, 12px);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.5;\n  display: flex; flex-direction: column; gap: var(--ekdp-space-3); box-sizing: border-box; width: 100%;\n  outline: none;\n}\n.ekdp-mc-root:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]),\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) .ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-accent: var(--color-accent, var(--blue, #4da3ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-root *, .ekdp-mc-root *::before, .ekdp-mc-root *::after { box-sizing: border-box; }\n.ekdp-mc-root .ekdp-p-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 5px;\n  min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px);\n  border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-xs); font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;\n}\n.ekdp-mc-root .ekdp-p-btn:hover:not(:disabled) {\n  background: var(--ekdp-hover);\n  border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent);\n}\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-mc-root.is-focused { box-shadow: 0 0 0 2px var(--ekdp-accent); border-radius: var(--ekdp-radius-lg); }\n.ekdp-mc-header { display: flex; align-items: flex-start; gap: var(--ekdp-space-3); }\n.ekdp-mc-header-actions { display: flex; align-items: center; gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-heading { gap: 3px; min-width: 0; flex: 1 1 220px; }\n.ekdp-mc-title-row { gap: var(--ekdp-space-2); }\n.ekdp-mc-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-mc-subtitle { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-mc-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-mc-search-wrap { flex: 1 1 200px; min-width: 160px; }\n.ekdp-mc-filter-wrap { flex: 0 1 180px; min-width: 136px; }\n.ekdp-mc-toolbar-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-banner { gap: var(--ekdp-space-2); border: 1px solid var(--ekdp-border); font-size: var(--ekdp-text-xs); }\n.ekdp-mc-banner--dirty { border-color: var(--ekdp-warning); }\n.ekdp-mc-banner--error { border-color: var(--ekdp-danger); }\n.ekdp-mc-banner--success { border-color: var(--ekdp-success); }\n.ekdp-mc-banner-copy { gap: var(--ekdp-space-2); min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-banner-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-groups { gap: var(--ekdp-space-3); }\n.ekdp-mc-group.ekdp-p-card { overflow: hidden; padding: 0; }\n.ekdp-mc-group-head {\n  gap: var(--ekdp-space-2); padding: 9px 12px; background: var(--ekdp-bg-secondary);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-mc-group-title { gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-mc-provider-name {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text);\n  word-break: break-all;\n}\n.ekdp-mc-group-meta { gap: 6px; }\n.ekdp-mc-item { border-top: 1px solid var(--ekdp-line); }\n.ekdp-mc-item:first-child { border-top: 0; }\n.ekdp-mc-item.is-expanded > .ekdp-mc-item-row { background: var(--ekdp-bg-secondary); }\n.ekdp-mc-item-row {\n  width: 100%; gap: var(--ekdp-space-2); padding: 10px 12px; border: 0; background: transparent; color: inherit;\n  font: inherit; text-align: left; cursor: pointer; transition: background-color 0.12s ease;\n}\n.ekdp-mc-item-row:hover { background: var(--ekdp-hover); }\n.ekdp-mc-item-row:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -2px; }\n.ekdp-mc-item-main { gap: 2px; min-width: 0; flex: 1 1 180px; }\n.ekdp-mc-item-name-line { gap: 6px; min-width: 0; }\n.ekdp-mc-item-name { font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n.ekdp-mc-item-id {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted);\n  word-break: break-all;\n}\n.ekdp-mc-dirty-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ekdp-warning); flex-shrink: 0; }\n.ekdp-mc-item-summary { gap: 6px; justify-content: flex-end; flex-shrink: 0; max-width: 55%; }\n.ekdp-mc-tag { line-height: 1.35; border: 1px solid var(--ekdp-line); font-variant-numeric: tabular-nums; white-space: nowrap; }\n.ekdp-mc-tag--accent { border-color: color-mix(in srgb, var(--ekdp-accent) 35%, transparent); }\n.ekdp-mc-chevron {\n  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;\n  color: var(--ekdp-text-muted); transition: transform 0.14s ease; flex-shrink: 0;\n}\n.ekdp-mc-item.is-expanded .ekdp-mc-chevron { transform: rotate(180deg); }\n.ekdp-mc-editor { padding: 12px 14px 14px; border-top: 1px dashed var(--ekdp-line); background: var(--ekdp-bg); gap: 12px; }\n.ekdp-mc-quick-card { gap: var(--ekdp-space-3); }\n.ekdp-mc-quick-copy { gap: 2px; min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-quick-title { font-weight: 600; font-size: var(--ekdp-text-sm); color: var(--ekdp-text); }\n.ekdp-mc-quick-meta { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n\n/* Provider table and shared editor */\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n  row-gap: 8px;\n  align-items: center;\n}\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n@media (max-width: 720px) {\n  .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n  .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"])[data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: 22px minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n}\n@media (max-width: 600px) {\n  .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"]:not([data-ekdp-mc-native-grid="1"]) :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1fr) auto;\n  }\n  .ekdp-mc-head-col, .ekdp-mc-head-sel { display: none !important; }\n}\n[data-ekdp-mc-mount][hidden], [data-ekdp-mc-mount] [hidden] { display: none !important; }\n.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel, .ekdp-mc-dialog-enhance {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(0, 0, 0, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #666666));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #f8f9fa));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #ffffff));\n  --mc-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(0, 0, 0, 0.1));\n  --mc-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --mc-accent: var(--color-accent, var(--ekdp-accent, #1783ff));\n  --mc-accent-text: var(--color-accent, #1783ff);\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 13%, transparent);\n  --mc-success: var(--color-success, #0e7a38);\n  --mc-warning: var(--color-warning, #b4761f);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 11%, transparent);\n  --mc-danger: var(--color-danger, #c64b52);\n  --mc-font: var(--font-ui, var(--ekdp-font-ui, system-ui, -apple-system, sans-serif));\n  --mc-mono: var(--font-mono, var(--ekdp-font-mono, ui-monospace, Menlo, monospace));\n  box-sizing: border-box;\n  font-family: var(--mc-font);\n}\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) :is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel, .ekdp-mc-dialog-enhance),\n:is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel, .ekdp-mc-dialog-enhance):is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(255, 255, 255, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #9a9a9a));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #1d1f23));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #131518));\n  --mc-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(255, 255, 255, 0.1));\n  --mc-hover: var(--color-hover, rgba(255, 255, 255, 0.07));\n  --mc-accent: var(--color-accent, #2e8eff);\n  --mc-accent-text: #6eb2ff;\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 18%, transparent);\n  --mc-success: var(--color-success, #67ca8c);\n  --mc-warning: var(--color-warning, #e3b654);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 14%, transparent);\n  --mc-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-drawer *, .ekdp-mc-drawer *::before, .ekdp-mc-drawer *::after { box-sizing: border-box; }\n.ekdp-mc-head-sel { display: inline-block; width: 22px; height: 1px; pointer-events: none; }\n.ekdp-mc-head-col {\n  display: inline-flex; align-items: center; justify-content: flex-start; min-width: 0;\n  font-size: 11.5px; font-weight: 500; color: var(--mc-muted); white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; padding-left: 2px;\n}\n.ekdp-mc-table-toolbar {\n  display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap;\n  margin: 0 0 8px; color: var(--mc-text); -webkit-app-region: no-drag;\n}\n.ekdp-mc-tb-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); min-width: 0; overflow-wrap: anywhere; }\n.ekdp-mc-tb-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-tb-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-sel { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 28px; cursor: pointer; flex: none; }\n.ekdp-mc-sel[data-empty="1"] { visibility: hidden; pointer-events: none; }\n.ekdp-mc-sel-input {\n  appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin: 0; padding: 0;\n  border: 1px solid var(--mc-border); border-radius: 5px; background: var(--mc-bg);\n  cursor: pointer; position: relative; flex: none; transition: border-color .12s ease, background .12s ease;\n}\n.ekdp-mc-sel-input:hover:not(:disabled) { border-color: var(--mc-accent); }\n.ekdp-mc-sel-input:checked { border-color: var(--mc-accent); background: var(--mc-accent); }\n.ekdp-mc-sel-input:checked::after {\n  content: ""; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px;\n  border: solid #fff; border-width: 0 1.8px 1.8px 0; transform: rotate(42deg);\n}\n.ekdp-mc-sel-input:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn, .ekdp-mc-row-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none;\n  height: 28px; padding: 0 9px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: var(--mc-surface); color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;\n  -webkit-app-region: no-drag; transition: border-color .14s ease, background .14s ease, color .14s ease;\n}\n.ekdp-mc-tb-btn:hover:not(:disabled), .ekdp-mc-row-btn:hover:not(:disabled) {\n  border-color: color-mix(in srgb, var(--mc-accent) 65%, transparent);\n  background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn[aria-expanded="true"], .ekdp-mc-row-btn[aria-expanded="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn:disabled, .ekdp-mc-row-btn:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-tb-btn:focus-visible, .ekdp-mc-row-btn:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn--compact { height: 25px; padding: 0 8px; font-size: 11.5px; }\n.ekdp-mc-row-btn { height: 32px; width: 100%; min-width: 0; padding: 0 8px; overflow: hidden; }\n.ekdp-mc-row-btn-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-mc-row-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--mc-accent); flex: none; }\n.ekdp-mc-row-caret { display: inline-flex; flex: none; transition: transform .16s ease; }\n.ekdp-mc-row-btn[aria-expanded="true"] .ekdp-mc-row-caret { transform: rotate(180deg); }\n.ekdp-mc-row-readonly {\n  display: inline-flex; align-items: center; justify-content: center; height: 32px; width: 100%;\n  min-width: 0; padding: 0 8px; border: 1px dashed var(--mc-border-soft); border-radius: 7px;\n  background: transparent; color: var(--mc-muted); font-size: 11.5px; white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; user-select: none;\n}\n.ekdp-mc-drawer {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px;\n  margin: 2px 0 6px; padding: 13px 14px; border: 1px solid var(--mc-border); border-radius: 10px;\n  background: var(--mc-surface); color: var(--mc-text); font-size: 12.5px; line-height: 1.5;\n  cursor: default; -webkit-app-region: no-drag; min-width: 0;\n}\n.ekdp-mc-drawer[data-ekdp-mc-batch="1"] { margin: 0 0 10px; }\n.ekdp-mc-d-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n  padding-bottom: 9px; border-bottom: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-d-name { font-size: 12.5px; font-weight: 600; color: var(--mc-text); }\n.ekdp-mc-d-id { font-family: var(--mc-mono); font-size: 11.5px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-suggest { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-d-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.ekdp-mc-d-top { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 12px 18px; align-items: start; }\n@media (max-width: 620px) { .ekdp-mc-d-top { grid-template-columns: 1fr; } }\n.ekdp-mc-d-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.ekdp-mc-d-label { font-size: 11.5px; font-weight: 600; color: var(--mc-muted); }\n.ekdp-mc-d-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }\n.ekdp-mc-d-pill {\n  display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 10px;\n  border: 1px solid var(--mc-border); border-radius: 7px; background: var(--mc-bg);\n  color: var(--mc-text); font: inherit; font-size: 12px; font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-pill:hover:not(:disabled) { border-color: color-mix(in srgb, var(--mc-accent) 55%, transparent); background: var(--mc-hover); }\n.ekdp-mc-d-pill[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-pill[data-kind="mode"][data-mode="none"][aria-pressed="true"] {\n  border-color: var(--mc-border); background: var(--mc-hover); color: var(--mc-text);\n}\n.ekdp-mc-d-pill:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-pill:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-d-dot { width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, currentColor 32%, transparent); }\n.ekdp-mc-d-pill[aria-pressed="true"] .ekdp-mc-d-dot { background: currentColor; }\n.ekdp-mc-d-div { width: 1px; height: 16px; margin: 0 2px; background: var(--mc-border-soft); }\n.ekdp-mc-d-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }\n@media (max-width: 560px) { .ekdp-mc-d-limits { grid-template-columns: 1fr; } }\n.ekdp-mc-d-input {\n  width: 100%; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--mc-border);\n  border-radius: 7px; background: var(--mc-bg); color: var(--mc-text); font: inherit;\n  font-size: 12.5px; font-variant-numeric: tabular-nums; outline: none;\n  transition: border-color .12s ease, box-shadow .12s ease;\n}\n.ekdp-mc-d-input:focus { border-color: var(--mc-accent); box-shadow: 0 0 0 2px var(--mc-accent-soft); }\n.ekdp-mc-d-input[aria-invalid="true"] { border-color: var(--mc-danger); }\n.ekdp-mc-d-input:disabled { opacity: .5; cursor: not-allowed; }\n.ekdp-mc-d-presets { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }\n.ekdp-mc-d-preset {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: transparent; color: var(--mc-muted); font: inherit; font-size: 11px; font-weight: 500;\n  font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-preset:hover:not(:disabled) { border-color: var(--mc-accent); color: var(--mc-text); }\n.ekdp-mc-d-preset[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-preset:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-meta { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-muted); }\n.ekdp-mc-d-issue { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-danger); }\n.ekdp-mc-d-notice {\n  padding: 8px 10px; border-radius: 7px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-muted); font-size: 12px; margin: 0;\n}\n.ekdp-mc-d-notice--warn {\n  border-color: color-mix(in srgb, var(--mc-warning) 50%, transparent);\n  background: var(--mc-warning-bg); color: var(--mc-text);\n}\n.ekdp-mc-d-foot {\n  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;\n  padding-top: 9px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-d-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-d-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }\n.ekdp-mc-d-primary {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 13px; border: 0; border-radius: 7px; background: var(--mc-accent);\n  color: #fff; font-family: var(--mc-font); font-size: 12.5px; font-weight: 500;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-primary:hover:not(:disabled) { filter: brightness(0.95); }\n.ekdp-mc-d-primary:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-d-quiet {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 11px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: transparent; color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12.5px; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-quiet:hover:not(:disabled) { background: var(--mc-hover); }\n.ekdp-mc-d-quiet:disabled { opacity: .48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-mc-tb-btn, .ekdp-mc-row-btn, .ekdp-mc-row-caret, .ekdp-mc-d-pill, .ekdp-mc-d-input, .ekdp-mc-d-preset, .ekdp-mc-sel-input { transition: none; }\n}\n\n.ekdp-mc-root [hidden] { display: none !important; }\n.ekdp-mc-header { flex-wrap: wrap; justify-content: space-between; }\n.ekdp-mc-header-actions, .ekdp-mc-toolbar, .ekdp-mc-quick-card { display: flex; flex-wrap: wrap; align-items: center; }\n.ekdp-mc-header-actions { flex-shrink: 1; }\n.ekdp-mc-toolbar input, .ekdp-mc-toolbar select {\n  min-width: 0; min-height: 29px; padding: 3px 8px; border: 1px solid var(--ekdp-border);\n  border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); color: var(--ekdp-text); font: inherit;\n}\n.ekdp-mc-toolbar input { flex: 1 1 170px; }\n.ekdp-mc-toolbar select { flex: 0 1 165px; max-width: 100%; }\n.ekdp-mc-root :is(.ekdp-p-btn, .ekdp-mc-toolbar input, .ekdp-mc-toolbar select):focus-visible {\n  outline: 2px solid var(--ekdp-accent); outline-offset: 2px;\n}\n.ekdp-mc-groups { display: grid; }\n.ekdp-mc-group { border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); }\n.ekdp-mc-group-head { margin: 0; }\n.ekdp-mc-item-row { display: flex; align-items: center; justify-content: space-between; }\n.ekdp-mc-item-main { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }\n.ekdp-mc-item-summary { color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; text-align: right; }\n.ekdp-mc-quick-meta { margin: 0; }\n.ekdp-mc-subtitle[data-tone="error"] { color: var(--ekdp-danger); }\n.ekdp-mc-editor-form { display: grid; gap: 12px; min-width: 0; }\n.ekdp-mc-change-preview { padding: 7px 0; border-block: 1px solid var(--mc-border-soft); }\n.ekdp-mc-catalog-preview { flex: 1 1 100%; }\n.ekdp-mc-catalog-changes { margin: 0; padding-inline-start: 20px; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-d-status { margin: 0 auto 0 0; }\n.ekdp-mc-d-input, .ekdp-mc-change-preview { font-variant-numeric: tabular-nums; }\n.ekdp-mc-tb-btn--primary {\n  border-color: color-mix(in srgb, var(--mc-accent) 48%, var(--mc-border));\n  background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-tb-btn--primary:hover:not(:disabled) {\n  border-color: var(--mc-accent);\n  background: color-mix(in srgb, var(--mc-accent) 18%, var(--mc-bg));\n}\n.ekdp-mc-catalog-age {\n  font-size: 11px; color: var(--mc-muted); white-space: nowrap; font-variant-numeric: tabular-nums;\n}\n.ekdp-mc-row-readonly[data-ekdp-mc-pending="1"] {\n  color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-source-badge {\n  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px;\n  font-size: 10.5px; font-weight: 600; line-height: 1; white-space: nowrap; flex-shrink: 0;\n  border: 1px solid var(--mc-border); background: var(--mc-bg); color: var(--mc-muted);\n}\n.ekdp-mc-source-badge[data-level="L1_upstream"],\n.ekdp-mc-source-badge[data-level="L2_official_exact"] {\n  border-color: color-mix(in srgb, var(--mc-success) 42%, transparent);\n  background: color-mix(in srgb, var(--mc-success) 12%, transparent);\n  color: var(--mc-success);\n}\n.ekdp-mc-source-badge[data-level="L3_name_match"] {\n  border-color: color-mix(in srgb, var(--mc-accent) 42%, transparent);\n  background: var(--mc-accent-soft);\n  color: var(--mc-accent-text);\n}\n.ekdp-mc-source-badge[data-level="L4_family_heuristic"] {\n  border-color: color-mix(in srgb, var(--mc-warning) 48%, transparent);\n  background: var(--mc-warning-bg);\n  color: var(--mc-text);\n}\n.ekdp-mc-discover-drawer { flex: 1 1 100%; }\n.ekdp-mc-discover-sec { display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n.ekdp-mc-discover-sec + .ekdp-mc-discover-sec {\n  padding-top: 10px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-discover-sec-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n}\n.ekdp-mc-discover-filter { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-discover-search { flex: 1 1 180px; }\n.ekdp-mc-discover-list {\n  display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto;\n  padding: 6px; border: 1px solid var(--mc-border-soft); border-radius: 8px; background: var(--mc-bg);\n}\n.ekdp-mc-discover-item {\n  display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 6px;\n  cursor: pointer; transition: background .12s ease;\n}\n.ekdp-mc-discover-item:hover { background: var(--mc-hover); }\n.ekdp-mc-discover-item input[type="checkbox"] { margin-top: 3px; flex-shrink: 0; accent-color: var(--mc-accent); }\n.ekdp-mc-discover-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }\n.ekdp-mc-discover-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-discover-item-id { font-family: var(--mc-mono); font-size: 12px; font-weight: 600; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-discover-item-name { font-size: 11.5px; color: var(--mc-muted); }\n.ekdp-mc-discover-diff-item { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 3px 0; }\n.ekdp-mc-inline-suggest {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 7px;\n  margin: 2px 0 6px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--mc-accent) 34%, var(--mc-border));\n  border-radius: 9px; background: var(--mc-surface); color: var(--mc-text); font-size: 12px;\n  min-width: 0; cursor: default; -webkit-app-region: no-drag;\n}\n.ekdp-mc-inline-candidates { display: flex; flex-wrap: wrap; gap: 5px; }\n.ekdp-mc-inline-chip {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: var(--mc-bg); color: var(--mc-muted); font: inherit; font-size: 11px; cursor: pointer;\n}\n.ekdp-mc-inline-chip.is-active {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-inline-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-inline-title-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-inline-title { font-weight: 600; color: var(--mc-text); font-size: 12px; }\n.ekdp-mc-inline-summary { margin: 0; font-size: 11.5px; color: var(--mc-muted); font-variant-numeric: tabular-nums; }\n.ekdp-mc-inline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n.ekdp-mc-inline-check {\n  display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--mc-muted);\n  cursor: pointer; user-select: none; margin-right: auto;\n}\n.ekdp-mc-inline-check input[type="checkbox"] { accent-color: var(--mc-accent); }\n@media (max-width: 500px) {\n  .ekdp-mc-item-row { align-items: flex-start; flex-direction: column; }\n  .ekdp-mc-item-main, .ekdp-mc-item-summary { flex: initial; max-width: 100%; text-align: left; }\n}\n\n.ekdp-mc-dialog-enhance {\n  display: flex; flex-direction: column; gap: 10px;\n  margin-top: 12px; padding: 12px;\n  border: 1px solid var(--mc-border-soft); border-radius: 10px;\n  background: var(--mc-surface); color: var(--mc-text);\n  font-family: var(--mc-font); font-size: 12.5px;\n  box-sizing: border-box; width: 100%;\n}\n.ekdp-mc-dialog-enhance *, .ekdp-mc-dialog-enhance *::before, .ekdp-mc-dialog-enhance *::after { box-sizing: border-box; }\n.ekdp-mc-de-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-de-title { font-weight: 600; font-size: 12.5px; color: var(--mc-text); }\n.ekdp-mc-de-row { display: flex; flex-direction: column; gap: 5px; }\n.ekdp-mc-de-label { font-size: 12px; color: var(--mc-muted); font-weight: 500; }\n.ekdp-mc-de-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }\n.ekdp-mc-de-pill, .ekdp-mc-de-chip {\n  height: 26px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-text); font-family: var(--mc-font); font-size: 12px;\n  cursor: pointer; transition: border-color .12s ease, background-color .12s ease;\n}\n.ekdp-mc-de-pill.is-selected, .ekdp-mc-de-pill[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-de-chip:hover:not(:disabled), .ekdp-mc-de-pill:hover:not(:disabled) { background: var(--mc-hover); }\n.ekdp-mc-de-chip:disabled { opacity: .5; cursor: not-allowed; }\n.ekdp-mc-de-chip--token { font-family: var(--mc-mono); font-size: 11.5px; min-width: 38px; }\n.ekdp-mc-de-switch {\n  align-self: flex-start; min-width: 52px; height: 24px; padding: 0 10px; border-radius: 999px;\n  border: 1px solid var(--mc-border); background: var(--mc-bg); color: var(--mc-muted);\n  font-family: var(--mc-font); font-size: 11.5px; cursor: pointer;\n}\n.ekdp-mc-de-switch[aria-checked="true"] { border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); }\n.ekdp-mc-de-switch:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-de-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }\n.ekdp-mc-de-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n.ekdp-mc-de-input {\n  height: 28px; width: 100%; padding: 0 8px; border-radius: 6px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-text); font-family: var(--mc-font); font-size: 12px;\n}\n.ekdp-mc-de-status { margin: 0; font-size: 12px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-de-status:empty { display: none; }\n.ekdp-mc-de-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-de-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-de-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }\n.ekdp-mc-de-hint { font-size: 11.5px; color: var(--mc-muted); }\n';
 
 // plugins/model-config-src/src/styles/styles.js
 var STYLE_ATTR = "data-ekdp-mc-styles";
@@ -1782,9 +1791,22 @@ function inspectHostRow(row, hasName) {
   const [id, context, name] = children;
   const action = children.at(-1);
   const textInput = (node, role, types) => node?.tagName === "INPUT" && types.includes(node.getAttribute("type") || node.type || "text") && (fieldRole(node) === null || fieldRole(node) === role);
-  const readonly = action?.tagName === "SPAN" && !action.textContent.trim() && [id, context, ...hasName ? [name] : []].every((node) => node?.disabled || node?.hasAttribute("disabled"));
-  if (children.length !== (hasName ? 4 : 3) || action?.tagName !== "BUTTON" && !readonly || !textInput(id, "id", ["text"]) || !textInput(context, "context", ["text", "number"]) || hasName && !textInput(name, "name", ["text"])) return null;
-  return { id, context, name: hasName ? name : null, action, readonly };
+  const readonly = !children.some((child) => child?.classList?.contains?.("pmt-actions")) && action?.tagName === "SPAN" && !action.textContent.trim() && [id, context, ...hasName ? [name] : []].every((node) => node?.disabled || node?.hasAttribute("disabled"));
+  const actionButtons = action && action.tagName !== "BUTTON" ? [...action.querySelectorAll?.("button") ?? []].filter((btn) => !btn.closest?.(TABLE_MOUNT_SELECTOR)) : [];
+  const removeBtn = action?.tagName === "BUTTON" ? action : actionButtons.at(-1) ?? null;
+  const advancedBtn = actionButtons.length > 1 ? findOfficialAdvancedButton(action) : null;
+  if (children.length !== (hasName ? 4 : 3) || !(action?.tagName === "BUTTON" || action?.tagName === "SPAN" || readonly) || actionButtons.length > 0 && !removeBtn || !textInput(id, "id", ["text"]) || !textInput(context, "context", ["text", "number"]) || hasName && !textInput(name, "name", ["text"])) return null;
+  return { id, context, name: hasName ? name : null, action, removeAction: removeBtn, advancedAction: advancedBtn, readonly };
+}
+function findOfficialAdvancedButton(container) {
+  if (!container) return null;
+  const buttons = [...container.querySelectorAll?.("button") ?? []].filter((btn) => !btn.closest?.(TABLE_MOUNT_SELECTOR));
+  for (const btn of buttons) {
+    const label = `${btn.getAttribute?.("aria-label") || ""} ${btn.getAttribute?.("title") || ""}`.trim().toLowerCase();
+    if (/高级|advanced|model settings/.test(label)) return btn;
+  }
+  if (buttons.length >= 2) return buttons[0];
+  return null;
 }
 function readFormConnectionInfo(form) {
   if (!form) return { type: "", baseUrl: "", apiKey: "" };
@@ -1985,6 +2007,11 @@ function renamePendingModel(scope, oldId, newId) {
   if (!existing) return;
   deletePendingModel(cleanScope, from);
   setPendingModel(cleanScope, to, existing);
+}
+function clearPendingScope(scope) {
+  const cleanScope = pendingScopeFor(scope);
+  const store = getPendingStore(false);
+  store?.delete(cleanScope);
 }
 
 // plugins/model-config-src/src/ui/table-drawer.js
@@ -2292,7 +2319,8 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     const newFormMode = isNewForm(ts);
     if (ts.selecting && !newFormMode) ts.table.setAttribute("data-ekdp-mc-selecting", "1");
     else ts.table.removeAttribute("data-ekdp-mc-selecting");
-    ts.headSel.hidden = !ts.selecting || newFormMode;
+    if (ts.nativeGrid) ts.table.setAttribute("data-ekdp-mc-native-grid", "1");
+    if (ts.headSel) ts.headSel.hidden = Boolean(ts.nativeGrid) || !ts.selecting || newFormMode;
     ts.batchToggle.hidden = newFormMode;
     ts.selectAll.hidden = ts.batchEdit.hidden = !ts.selecting || newFormMode;
     const selected = ts.selected.size;
@@ -2315,6 +2343,13 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     else ts.busyEligible.delete(row);
     if (busy && ts.selected.has(row)) ts.busySelected.add(row);
     else ts.busySelected.delete(row);
+    if (!row.selection || !row.select) {
+      const on = Boolean(ts.selecting && ts.selected.has(row));
+      row.node.classList.toggle("is-ekdp-mc-selected", on);
+      if (on) row.node.setAttribute("data-ekdp-mc-selected", "1");
+      else row.node.removeAttribute("data-ekdp-mc-selected");
+      return;
+    }
     row.selection.hidden = !ts.selecting || isNewForm(ts);
     row.select.disabled = !ts.eligible.has(row) || Boolean(ts.catalog);
     row.select.checked = ts.selected.has(row);
@@ -3051,6 +3086,16 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     Object.assign(row, { tail, label, dot, passive });
   }
   function projectRow(ts, row) {
+    if (ts.nativeGrid) {
+      row.record = recordFor(ts, row);
+      if (row.record.saved && !ts.readonly && !ts.managed) ts.eligible.add(row);
+      else {
+        ts.eligible.delete(row);
+        ts.selected.delete(row);
+      }
+      paintCheckbox(ts, row);
+      return;
+    }
     const passive = ts.readonly && !ts.managed;
     if (!row.tail || row.passive !== passive) {
       if (opened?.row === row) close(true);
@@ -3109,6 +3154,85 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     paintToolbar(ts);
   }
   function addRow(ts, node, fields) {
+    if (ts.nativeGrid) {
+      node.setAttribute("data-ekdp-mc-row", "1");
+      const rowClick = (event) => {
+        if (!ts.selecting || isNewForm(ts) || ts.catalog) return;
+        if (event.target?.closest?.("input, button, [data-ekdp-mc-mount]")) return;
+        const targetRow = ts.rows.get(node);
+        if (!targetRow || !ts.eligible.has(targetRow)) return;
+        event.preventDefault?.();
+        setCatalogPreview(ts, null);
+        if (ts.selected.has(targetRow)) ts.selected.delete(targetRow);
+        else ts.selected.add(targetRow);
+        paintSelection(ts);
+      };
+      node.addEventListener("click", rowClick);
+      const id2 = String(fields.id.value ?? "").trim();
+      const row2 = {
+        node,
+        id: id2,
+        fields,
+        rowClick,
+        nativeOnly: true,
+        composingId: false,
+        suggestTimer: null,
+        suggestAbort: null,
+        suggestSeq: 0,
+        lastQueriedId: id2,
+        dismissedId: "",
+        suggestBar: null,
+        candidates: [],
+        activeCandidateIdx: 0
+      };
+      const idInput2 = (event) => {
+        if (event.isComposing || row2.composingId) return;
+        handleRowInput(ts, row2, true);
+        if (canUseSmartTools(ts)) {
+          const nextId = String(row2.fields.id.value ?? "").trim();
+          if (nextId.length < 2) {
+            cancelRowSuggest(row2);
+            removeRowSuggestBar(row2);
+          } else if (nextId !== row2.dismissedId) {
+            scheduleRowSuggest(ts, row2, INLINE_SUGGEST_DEBOUNCE_MS);
+          }
+        }
+      };
+      const idBlur2 = () => {
+        if (row2.composingId || !canUseSmartTools(ts)) return;
+        const nextId = String(row2.fields.id.value ?? "").trim();
+        if (nextId.length >= 2 && nextId !== row2.lastQueriedId && nextId !== row2.dismissedId) void runRowSuggest(ts, row2);
+      };
+      const contextInput2 = (event) => {
+        if (!event.isComposing) handleRowInput(ts, row2, false);
+      };
+      const startComposition2 = () => officialCompositions.add(fields.context);
+      const endComposition2 = (event) => {
+        officialCompositions.delete(fields.context);
+        contextInput2(event);
+      };
+      fields.id.addEventListener("input", idInput2);
+      fields.id.addEventListener("blur", idBlur2);
+      fields.context.addEventListener("input", contextInput2);
+      fields.context.addEventListener("compositionstart", startComposition2);
+      fields.context.addEventListener("compositionend", endComposition2);
+      row2.dispose = () => {
+        cancelRowSuggest(row2);
+        removeRowSuggestBar(row2);
+        node.removeEventListener("click", rowClick);
+        fields.id.removeEventListener("input", idInput2);
+        fields.id.removeEventListener("blur", idBlur2);
+        fields.context.removeEventListener("input", contextInput2);
+        fields.context.removeEventListener("compositionstart", startComposition2);
+        fields.context.removeEventListener("compositionend", endComposition2);
+        node.removeAttribute("data-ekdp-mc-row");
+        node.removeAttribute("data-ekdp-mc-selected");
+      };
+      ts.rows.set(node, row2);
+      indexRow(ts.byId, id2, row2);
+      indexRow(ts.aliases, rowAlias(id2), row2);
+      return;
+    }
     const selection = createNode(doc, "label", "ekdp-mc-sel");
     const select = createNode(doc, "input", "ekdp-mc-sel-input");
     select.type = "checkbox";
@@ -3280,18 +3404,21 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
   function detach() {
     if (!table) return;
     const ts = table;
+    if ((disposed || !ts.form.isConnected) && (ts.providerId || isNewForm(ts))) {
+      clearPendingScope(pendingScopeFor(ts.providerId));
+    }
     table = null;
     close(true);
     ts.catalog?.abort();
     ts.discovering?.abort();
     ts.refreshingCatalog?.abort();
     ts.nameInput?.removeEventListener("change", ts.nameChange);
-    for (const name of ["data-ekdp-mc-table", "data-ekdp-mc-selecting", "data-ekdp-mc-cols"]) ts.table.removeAttribute(name);
+    for (const name of ["data-ekdp-mc-table", "data-ekdp-mc-native-grid", "data-ekdp-mc-selecting", "data-ekdp-mc-cols"]) ts.table.removeAttribute(name);
     ts.toolbar.remove();
     ts.preview.remove();
     ts.discoverDrawer?.remove();
-    ts.headSel.remove();
-    ts.headCol.remove();
+    ts.headSel?.remove();
+    ts.headCol?.remove();
     for (const row of ts.rows.values()) row.dispose();
     ts.releaseStyles();
     if (!disposed) observeTable();
@@ -3314,7 +3441,8 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       showFallback(UNKNOWN_TABLE);
       return;
     }
-    if (table?.table !== target.table || table.head !== shape.head || table.hasName !== shape.hasName || table.nativeReadonly !== shape.nativeReadonly) {
+    const nativeGrid = [...shape.fields.values()].some((f) => f.advancedAction || f.action?.classList?.contains?.("pmt-actions") || shape.nativeReadonly && shape.hasName && f.id.classList.contains("ui-input") && target.form.querySelector(".pf-head-sticky"));
+    if (table?.table !== target.table || table.head !== shape.head || table.hasName !== shape.hasName || table.nativeReadonly !== shape.nativeReadonly || Boolean(table.nativeGrid) !== nativeGrid) {
       detach();
       table = {
         ...target,
@@ -3335,17 +3463,21 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
         discoverOverwrite: false,
         releaseStyles: acquireStyles(target.table, "table")
       };
+      table.nativeGrid = nativeGrid;
       table.table.setAttribute("data-ekdp-mc-table", "1");
-      if (!table.hasName) table.table.setAttribute("data-ekdp-mc-cols", "3");
-      table.headSel = createNode(doc, "span", "ekdp-mc-head-sel");
-      table.headSel.setAttribute("aria-hidden", "true");
-      table.headSel.setAttribute(TABLE_MOUNT_ATTR, "1");
-      prependChild(table.head, table.headSel);
-      table.headCol = createNode(doc, "span", "ekdp-mc-head-col", "能力与限制");
-      table.headCol.setAttribute(TABLE_MOUNT_ATTR, "1");
-      table.headCol.setAttribute("data-ekdp-mc-head", "1");
-      paint(table.headCol);
-      table.head.append(table.headCol);
+      if (nativeGrid) table.table.setAttribute("data-ekdp-mc-native-grid", "1");
+      else {
+        if (!table.hasName) table.table.setAttribute("data-ekdp-mc-cols", "3");
+        table.headSel = createNode(doc, "span", "ekdp-mc-head-sel");
+        table.headSel.setAttribute("aria-hidden", "true");
+        table.headSel.setAttribute(TABLE_MOUNT_ATTR, "1");
+        prependChild(table.head, table.headSel);
+        table.headCol = createNode(doc, "span", "ekdp-mc-head-col", "能力与限制");
+        table.headCol.setAttribute(TABLE_MOUNT_ATTR, "1");
+        table.headCol.setAttribute("data-ekdp-mc-head", "1");
+        paint(table.headCol);
+        table.head.append(table.headCol);
+      }
       createToolbar(table);
       table.nameChange = () => {
         if (table) projectTable(table);
@@ -3424,6 +3556,717 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
   };
 }
 
+// plugins/model-config-src/src/ui/dialog-enhance.js
+var PANEL_ATTR = "data-ekdp-mc-dialog-panel";
+var EFFORT_PRESETS = [
+  { label: "标准", values: ["low", "medium", "high"] },
+  { label: "含 Max", values: ["low", "medium", "high", "max"] },
+  { label: "精简", values: ["low", "high"] }
+];
+function isVisible(node) {
+  if (!node || node.isConnected === false) return false;
+  const win = node.ownerDocument?.defaultView;
+  for (let el = node; el; el = el.parentElement) {
+    if (el.hidden || el.getAttribute?.("aria-hidden") === "true" || el.style?.display === "none" || win?.getComputedStyle?.(el)?.display === "none") return false;
+  }
+  return true;
+}
+function isSwitchOn(node) {
+  if (!node) return false;
+  if (node.getAttribute?.("role") === "switch") return node.getAttribute("aria-checked") === "true";
+  if (node.getAttribute?.("aria-checked")) return node.getAttribute("aria-checked") === "true";
+  return Boolean(node.checked) || node.classList?.contains?.("is-on") === true;
+}
+function setSwitchOn(node, target) {
+  if (!node) return;
+  if (isSwitchOn(node) !== Boolean(target) && typeof node.click === "function") node.click();
+}
+function inOwnPanel(node) {
+  return Boolean(node?.closest?.(`[${PANEL_ATTR}]`));
+}
+function officialInputList(pmadRoot) {
+  const all = [...pmadRoot?.querySelectorAll?.("input.ui-input") ?? []];
+  return all.filter((input) => !inOwnPanel(input) && !input.closest?.(".pmad-efforts"));
+}
+function officialEffortInputs(dialog) {
+  return [...dialog?.querySelectorAll?.(".pmad-efforts input.ui-input") ?? []].filter((input) => !inOwnPanel(input));
+}
+function officialCapItems(dialog) {
+  return [...dialog?.querySelectorAll?.(".pmad-cap") ?? []].filter((node) => !inOwnPanel(node));
+}
+function officialCapSwitches(dialog) {
+  return [...dialog?.querySelectorAll?.(".pmad [role=switch]") ?? []].filter((node) => !inOwnPanel(node));
+}
+function readOfficialDialogValues(panel) {
+  const dialog = panel?.closest?.(".ui-dialog") || panel;
+  const pmadRoot = panel?.querySelector?.(".pmad") || dialog?.querySelector?.(".pmad") || (panel?.classList?.contains?.("pmad") ? panel : null);
+  const inputs = officialInputList(pmadRoot || dialog);
+  const effortInputs = officialEffortInputs(dialog);
+  const efforts = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const input of effortInputs) {
+    for (const part of String(input?.value ?? "").split(/[,，]/)) {
+      const value = part.trim().toLowerCase();
+      if (value && value !== "no" && !seen.has(value)) {
+        seen.add(value);
+        efforts.push(value);
+      }
+    }
+  }
+  return {
+    model: String(inputs[0]?.value ?? "").trim(),
+    contextText: String(inputs[1]?.value ?? "").trim(),
+    outputText: String(inputs[2]?.value ?? "").trim(),
+    efforts,
+    capStates: readOfficialCapabilities(dialog),
+    inputs,
+    effortInputs,
+    dialog,
+    pmadRoot: pmadRoot || dialog
+  };
+}
+function capKeyForLabel(text, index) {
+  const lower = String(text || "").toLowerCase();
+  if (/读图|图片|图像|image/.test(lower)) return "image_in";
+  if (/视频|video/.test(lower)) return "video_in";
+  if (/动态|dynamic/.test(lower)) return "dynamically_loaded_tools";
+  return ["image_in", "video_in", "dynamically_loaded_tools"][index] || "";
+}
+function readOfficialCapabilities(dialog) {
+  const items = officialCapItems(dialog);
+  const states = {};
+  items.forEach((item, index) => {
+    const sw = item.querySelector?.("[role=switch]") || item.querySelector?.("button");
+    const key = capKeyForLabel(item.textContent, index);
+    if (key && sw) states[key] = isSwitchOn(sw);
+  });
+  if (Object.keys(states).length === 0) {
+    const switches = officialCapSwitches(dialog);
+    ["image_in", "video_in", "dynamically_loaded_tools"].forEach((key, index) => {
+      if (switches[index]) states[key] = isSwitchOn(switches[index]);
+    });
+  }
+  return states;
+}
+async function writeOfficialEfforts(dialog, list, isLive) {
+  const root = dialog.querySelector(".pmad-efforts");
+  const fail = () => {
+    throw new Error("官方思考等级未同步，请核对后重试。");
+  };
+  const inputs = () => officialEffortInputs(dialog);
+  const matches = () => {
+    const rows = inputs();
+    return rows.length === list.length && rows.every((row, i) => row.value === list[i]);
+  };
+  if (matches()) return;
+  if (!root) fail();
+  const deadline = Date.now() + 220;
+  const waitFor = async (predicate) => {
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isLive()) fail();
+      if (predicate()) return;
+    } while (Date.now() < deadline);
+    fail();
+  };
+  while (inputs().length > list.length) {
+    const count = inputs().length;
+    const remove = [...root.querySelectorAll(".pmad-effort-remove")].at(-1);
+    if (!remove) fail();
+    remove.click();
+    await waitFor(() => inputs().length < count);
+  }
+  for (let i = 0; i < list.length; i += 1) {
+    if (inputs().length <= i) {
+      const add = [...root.querySelectorAll("button")].find((btn) => !btn.classList.contains("pmad-effort-remove") && !inOwnPanel(btn));
+      if (!add) fail();
+      add.click();
+      await waitFor(() => inputs().length > i);
+    }
+    setNativeInputValue(inputs()[i], list[i]);
+  }
+  await waitFor(matches);
+}
+function writeOfficialCapabilities(dialog, targets) {
+  const items = officialCapItems(dialog);
+  let matched = 0;
+  items.forEach((item, index) => {
+    const sw = item.querySelector?.("[role=switch]") || item.querySelector?.("button");
+    const key = capKeyForLabel(item.textContent, index);
+    if (key && Object.hasOwn(targets, key)) {
+      setSwitchOn(sw, targets[key]);
+      matched += 1;
+    }
+  });
+  if (matched === 0) {
+    const keys = ["image_in", "video_in", "dynamically_loaded_tools"];
+    const switches = officialCapSwitches(dialog);
+    keys.forEach((key, index) => {
+      if (switches[index] && Object.hasOwn(targets, key)) setSwitchOn(switches[index], targets[key]);
+    });
+  }
+}
+function mountOfficialDialogPanel(ctx, dialogEl, options = {}) {
+  const doc = dialogEl?.ownerDocument || globalThis.document;
+  const store = options.store;
+  if (!dialogEl || !doc || !store || dialogEl.querySelector?.(`[${PANEL_ATTR}]`)) return null;
+  const initial = readOfficialDialogValues(dialogEl);
+  if (!initial.pmadRoot || initial.inputs.length < 3) return null;
+  const managed = Boolean(options.managed) || options.readonlyReason === "managed";
+  if (!managed && options.providerId && String(options.providerId).startsWith("managed:")) return null;
+  const providerId = managed ? "" : String(options.providerId || "").trim();
+  const scopeKey = managed ? "" : options.newForm ? pendingScopeFor("") : pendingScopeFor(providerId);
+  const disposers = [];
+  const releaseStyles = acquireStyles(dialogEl, "dialog");
+  disposers.push(releaseStyles);
+  let disposed = false;
+  let saving = false;
+  let replayingOfficialConfirm = false;
+  let effortWrite = Promise.resolve();
+  let effortError = null;
+  const sync = connectSync(doc.defaultView, store);
+  disposers.push(sync.release);
+  const root = createNode(doc, "section", "ekdp-mc-dialog-enhance");
+  const live = () => !disposed && root.isConnected && isVisible(dialogEl);
+  root.setAttribute(PANEL_ATTR, "1");
+  root.setAttribute("aria-label", "扩展模型能力");
+  const theme = ctx.ui?.theme?.()?.scheme === "dark" ? "dark" : "light";
+  root.dataset.ekdpScheme = theme;
+  disposers.push(observeTheme(ctx, root));
+  const titleRow = createNode(doc, "div", "ekdp-mc-de-head");
+  const heading = createNode(doc, "span", "ekdp-mc-de-title", "扩展能力与推荐（KimiCode+）");
+  const presetBtn = button(doc, "ekdp-mc-de-chip", "按目录推荐填充", "fill-suggestion", () => void fillSuggestion());
+  titleRow.append(heading, presetBtn);
+  const thinkingRow = createNode(doc, "div", "ekdp-mc-de-row");
+  thinkingRow.append(createNode(doc, "span", "ekdp-mc-de-label", "思考模式"));
+  const thinkingPills = createNode(doc, "div", "ekdp-mc-de-pills");
+  thinkingPills.setAttribute("role", "group");
+  thinkingPills.setAttribute("aria-label", "思考模式");
+  const thinkingButtons = {};
+  for (const [mode, label] of [["none", "关闭思考"], ["toggle", "可切换"], ["always", "始终思考"]]) {
+    const btn = button(doc, "ekdp-mc-de-pill", label, `thinking-${mode}`, () => {
+      if (managed) return;
+      state.thinking = mode;
+      state.dirty = true;
+      if (mode !== "none" && state.currentEfforts().length === 0) {
+        void applyEfforts(["low", "medium", "high"]);
+      }
+      renderState();
+    });
+    btn.setAttribute("data-ekdp-mc-thinking", mode);
+    thinkingButtons[mode] = btn;
+    thinkingPills.append(btn);
+  }
+  thinkingRow.append(thinkingPills);
+  const adaptiveRow = createNode(doc, "div", "ekdp-mc-de-row");
+  adaptiveRow.append(createNode(doc, "span", "ekdp-mc-de-label", "自适应思考"));
+  const adaptiveBtn = button(doc, "ekdp-mc-de-switch", "", "adaptive-toggle", () => {
+    if (managed) return;
+    state.adaptiveThinking = !state.adaptiveThinking;
+    state.dirty = true;
+    renderState();
+  });
+  adaptiveBtn.setAttribute("role", "switch");
+  adaptiveBtn.setAttribute("data-ekdp-mc-adaptive", "1");
+  adaptiveRow.append(adaptiveBtn);
+  const effortRow = createNode(doc, "div", "ekdp-mc-de-row");
+  effortRow.append(createNode(doc, "span", "ekdp-mc-de-label", "思考等级快捷预设"));
+  const presetRow = createNode(doc, "div", "ekdp-mc-de-pills");
+  for (const preset of EFFORT_PRESETS) {
+    presetRow.append(button(doc, "ekdp-mc-de-chip", preset.label, `effort-preset-${preset.label}`, () => {
+      if (!managed) void applyEfforts(preset.values);
+    }));
+  }
+  for (const token of STANDARD_EFFORTS) {
+    const chip = button(doc, "ekdp-mc-de-chip ekdp-mc-de-chip--token", token, `effort-token-${token}`, () => {
+      if (managed) return;
+      const cur = state.currentEfforts();
+      const next = cur.includes(token) ? cur.filter((v) => v !== token) : [...cur, token];
+      void applyEfforts(next);
+    });
+    chip.setAttribute("data-ekdp-mc-effort-token", token);
+    presetRow.append(chip);
+  }
+  effortRow.append(presetRow);
+  const effortInputsGrid = createNode(doc, "div", "ekdp-mc-de-grid2");
+  const defaultWrap = createNode(doc, "div", "ekdp-mc-de-field");
+  const defaultLabel = createNode(doc, "label", "ekdp-mc-de-label", "默认思考强度");
+  const defaultInput = createNode(doc, "input", "ui-input ekdp-mc-de-input");
+  defaultInput.type = "text";
+  defaultInput.placeholder = "可选，例如 high";
+  defaultInput.setAttribute("data-ekdp-mc-default-effort", "1");
+  defaultInput.addEventListener("input", () => {
+    state.defaultEffort = defaultInput.value;
+    state.dirty = true;
+  });
+  defaultWrap.append(defaultLabel, defaultInput);
+  const offWrap = createNode(doc, "div", "ekdp-mc-de-field");
+  const offLabel = createNode(doc, "label", "ekdp-mc-de-label", "关闭思考强度值");
+  const offInput = createNode(doc, "input", "ui-input ekdp-mc-de-input");
+  offInput.type = "text";
+  offInput.placeholder = "可选，例如 none / minimal";
+  offInput.setAttribute("data-ekdp-mc-off-effort", "1");
+  offInput.addEventListener("input", () => {
+    state.offEffort = offInput.value;
+    state.dirty = true;
+  });
+  offWrap.append(offLabel, offInput);
+  effortInputsGrid.append(defaultWrap, offWrap);
+  const toolRow = createNode(doc, "div", "ekdp-mc-de-row");
+  toolRow.append(createNode(doc, "span", "ekdp-mc-de-label", "工具调用 tool_use"));
+  const toolBtn = button(doc, "ekdp-mc-de-switch", "", "tool-use-toggle", () => {
+    if (managed) return;
+    state.toolUse = !state.toolUse;
+    state.dirty = true;
+    renderState();
+  });
+  toolBtn.setAttribute("role", "switch");
+  toolBtn.setAttribute("data-ekdp-mc-tool-use", "1");
+  toolRow.append(toolBtn);
+  const statusEl = createNode(doc, "p", "ekdp-mc-de-status");
+  statusEl.setAttribute("role", "status");
+  statusEl.setAttribute("data-ekdp-mc-dialog-status", "1");
+  const actions = createNode(doc, "div", "ekdp-mc-de-actions");
+  const saveBtn = button(doc, "ekdp-mc-d-primary", "保存能力并关闭弹窗", "save-dialog", () => void save({ closeAfter: true }));
+  const hintEl = createNode(doc, "span", "ekdp-mc-de-hint", "点下方「保存」或官方「确定」会一并写入扩展字段");
+  actions.append(saveBtn, hintEl);
+  root.append(titleRow, thinkingRow, adaptiveRow, effortRow, effortInputsGrid, toolRow, statusEl, actions);
+  const body = dialogEl.querySelector?.(".ui-dialog__body") || initial.pmadRoot;
+  body.append(root);
+  const state = {
+    thinking: "toggle",
+    adaptiveThinking: false,
+    defaultEffort: "",
+    offEffort: "",
+    toolUse: true,
+    dirty: false,
+    effortsOverride: null,
+    currentEfforts: null
+  };
+  state.currentEfforts = () => {
+    if (state.effortsOverride) return state.effortsOverride;
+    return readOfficialDialogValues(dialogEl).efforts;
+  };
+  function currentModelId() {
+    const vals = readOfficialDialogValues(dialogEl);
+    return vals.model || initial.model;
+  }
+  function findModel(modelId = currentModelId()) {
+    if (managed || !providerId || options.newForm) return null;
+    const key = `${providerId}/${modelId}`;
+    return store.receipts?.get?.(key) || store.snapshot?.byKey?.get?.(key) || null;
+  }
+  let openingModel;
+  function seedFromRecord(model) {
+    openingModel = model;
+    const pending = scopeKey ? getPendingModel(scopeKey, currentModelId()) : null;
+    const base = model || {};
+    state.thinking = base.thinking || "toggle";
+    state.adaptiveThinking = Boolean(base.adaptiveThinking);
+    state.defaultEffort = typeof base.defaultEffort === "string" ? base.defaultEffort : "";
+    state.offEffort = typeof base.offEffort === "string" ? base.offEffort : "";
+    state.toolUse = base.knownCaps ? base.knownCaps.includes("tool_use") : true;
+    if (pending) {
+      if (pending.thinking) state.thinking = pending.thinking;
+      if (typeof pending.adaptive_thinking === "boolean") state.adaptiveThinking = pending.adaptive_thinking;
+      if (typeof pending.default_effort === "string") state.defaultEffort = pending.default_effort;
+      if (typeof pending.off_effort === "string") state.offEffort = pending.off_effort;
+      if (Array.isArray(pending.capabilities)) state.toolUse = pending.capabilities.includes("tool_use");
+    }
+    defaultInput.value = state.defaultEffort;
+    offInput.value = state.offEffort;
+  }
+  seedFromRecord(findModel());
+  function applyEfforts(values) {
+    if (disposed || saving || managed) return;
+    const clean = [...new Set(values.map((v) => String(v).trim().toLowerCase()).filter((v) => v && v !== "no"))];
+    if (clean.length && state.thinking === "none") state.thinking = "toggle";
+    state.effortsOverride = clean;
+    state.dirty = true;
+    renderState();
+    effortWrite = effortWrite.then(async () => {
+      if (!live() || state.effortsOverride !== clean) return;
+      effortError = null;
+      try {
+        await writeOfficialEfforts(dialogEl, clean, live);
+      } catch (error) {
+        effortError = error;
+        if (live()) {
+          setTextIfChanged(statusEl, errorMessage(error));
+          statusEl.dataset.tone = "error";
+        }
+      } finally {
+        if (state.effortsOverride === clean) state.effortsOverride = null;
+        if (live()) renderState();
+      }
+    });
+    return effortWrite;
+  }
+  const onEffortInput = (event) => {
+    if (!state.effortsOverride && !saving && event.target?.closest?.(".pmad-efforts")) effortError = null;
+  };
+  initial.pmadRoot.addEventListener("input", onEffortInput);
+  disposers.push(() => initial.pmadRoot.removeEventListener("input", onEffortInput));
+  function renderState() {
+    for (const [mode, btn] of Object.entries(thinkingButtons)) {
+      const selected = state.thinking === mode;
+      btn.classList.toggle("is-selected", selected);
+      btn.setAttribute("aria-pressed", String(selected));
+      btn.disabled = managed || saving;
+    }
+    adaptiveBtn.setAttribute("aria-checked", String(Boolean(state.adaptiveThinking)));
+    adaptiveBtn.classList.toggle("is-on", Boolean(state.adaptiveThinking));
+    adaptiveBtn.textContent = state.adaptiveThinking ? "开启" : "关闭";
+    const adaptiveEnabled = !managed && state.thinking === "toggle";
+    adaptiveBtn.disabled = !adaptiveEnabled || saving;
+    adaptiveBtn.classList.toggle("is-disabled", !adaptiveEnabled);
+    defaultInput.disabled = managed || saving;
+    offInput.disabled = managed || saving;
+    toolBtn.setAttribute("aria-checked", String(Boolean(state.toolUse)));
+    toolBtn.classList.toggle("is-on", Boolean(state.toolUse));
+    toolBtn.textContent = state.toolUse ? "开启" : "关闭";
+    toolBtn.disabled = managed || saving;
+    presetBtn.disabled = managed || saving;
+    for (const chip of presetRow.querySelectorAll("button")) chip.disabled = managed || saving;
+    saveBtn.disabled = saving;
+    saveBtn.textContent = saving ? "保存中…" : managed ? "官方托管模型仅作预览" : findModel() ? "保存能力并关闭弹窗" : "暂存能力并关闭弹窗（随表单保存）";
+    saveBtn.hidden = managed;
+    if (managed) {
+      hintEl.textContent = "内置订阅供应商由官方托管，能力只读";
+      setTextIfChanged(statusEl, hintEl.textContent);
+    }
+  }
+  function buildEditFromDialog() {
+    const vals = readOfficialDialogValues(dialogEl);
+    const modelId = vals.model;
+    if (!modelId) return { error: "模型 ID 不能为空。" };
+    if (options.validateRow && !options.validateRow(modelId) || modelId !== initial.model && findModel(modelId)) {
+      return { error: "模型 ID 重复或原表格行已变化，请重新核对。" };
+    }
+    const ctxParsed = parseTokenSize(vals.contextText);
+    if (ctxParsed.error || ctxParsed.value === null || !Number.isSafeInteger(ctxParsed.value) || ctxParsed.value <= 0) {
+      return { error: ctxParsed.error || "上下文长度需要为正整数。" };
+    }
+    const context = ctxParsed.value;
+    let output = null;
+    if (vals.outputText) {
+      const outParsed = parseTokenSize(vals.outputText);
+      if (outParsed.error || outParsed.value === null || !Number.isSafeInteger(outParsed.value) || outParsed.value <= 0) {
+        return { error: outParsed.error || "最大输出长度需要为正整数，或留空。" };
+      }
+      output = outParsed.value;
+    }
+    if (output !== null && output > context) {
+      return { error: "最大输出长度不能超过上下文长度。" };
+    }
+    const efforts = state.thinking === "none" ? [] : [...new Set(state.currentEfforts().map((v) => v.trim().toLowerCase()).filter((v) => v && v !== "no"))];
+    const model = openingModel;
+    const customCaps = (model?.customCaps || []).filter((cap) => !["image_in", "video_in", "dynamically_loaded_tools", "tool_use"].includes(cap));
+    const caps = [];
+    const dynTarget = vals.capStates.dynamically_loaded_tools !== void 0 ? vals.capStates.dynamically_loaded_tools : model?.customCaps?.includes("dynamically_loaded_tools");
+    if (vals.capStates.image_in !== void 0 ? vals.capStates.image_in : model?.knownCaps?.includes("image_in")) caps.push("image_in");
+    if (vals.capStates.video_in !== void 0 ? vals.capStates.video_in : model?.knownCaps?.includes("video_in")) caps.push("video_in");
+    if (dynTarget) customCaps.push("dynamically_loaded_tools");
+    if (state.toolUse) caps.push("tool_use");
+    if (state.thinking === "toggle") caps.push("thinking");
+    if (state.thinking === "always") caps.push("always_thinking");
+    const defaultEffort = state.thinking === "none" ? "" : state.defaultEffort.trim().toLowerCase();
+    if (defaultEffort && !efforts.includes(defaultEffort)) {
+      efforts.push(defaultEffort);
+    }
+    const edit = {
+      capabilities: [.../* @__PURE__ */ new Set([...caps, ...customCaps])],
+      thinking: state.thinking,
+      support_efforts: efforts,
+      max_context_size: context,
+      max_output_size: output,
+      default_effort: defaultEffort,
+      off_effort: state.offEffort.trim()
+    };
+    if (state.thinking === "toggle") edit.adaptive_thinking = Boolean(state.adaptiveThinking);
+    return { modelId, edit };
+  }
+  function findOfficialConfirm() {
+    const foot = dialogEl.querySelector?.(".ui-dialog__foot");
+    if (!foot) return null;
+    const buttons = [...foot.querySelectorAll?.("button") ?? []];
+    return buttons.find((btn) => btn.classList?.contains?.("ui-button--primary")) || buttons.find((btn) => /^(确定|确认|保存|Confirm|OK)$/i.test(String(btn.textContent || "").trim())) || buttons[buttons.length - 1] || null;
+  }
+  function closeDialog({ syncOfficial = true } = {}) {
+    if (typeof options.closeDialog === "function") {
+      options.closeDialog({ syncOfficial });
+      return;
+    }
+    const officialConfirm2 = syncOfficial ? findOfficialConfirm() : null;
+    if (officialConfirm2) {
+      replayingOfficialConfirm = true;
+      try {
+        officialConfirm2.click?.();
+      } finally {
+        replayingOfficialConfirm = false;
+      }
+      return;
+    }
+    dialogEl.querySelector?.(".ui-dialog__close")?.click?.();
+  }
+  function syncRowFields(edit) {
+    if (options.rowContextInput && String(options.rowContextInput.value ?? "") !== String(edit.max_context_size)) {
+      setNativeInputValue(options.rowContextInput, edit.max_context_size);
+    }
+  }
+  async function save({ closeAfter = false } = {}) {
+    if (saving || !live() || managed) return false;
+    saving = true;
+    renderState();
+    setTextIfChanged(statusEl, "");
+    statusEl.dataset.tone = "neutral";
+    let release;
+    try {
+      await effortWrite;
+      if (!live()) return false;
+      if (effortError && state.thinking !== "none") throw effortError;
+      const built = buildEditFromDialog();
+      if (built.error) throw new Error(built.error);
+      const { modelId, edit } = built;
+      const known = modelId === initial.model && openingModel;
+      const direct = !options.pendingOnly && !options.newForm && known && !known.readonly;
+      const key = `${providerId}/${modelId}`;
+      if (direct && store.lock) {
+        release = store.lock([key]);
+        if (!release) throw new Error("该模型正在保存，请稍后重试。");
+      }
+      const vals = readOfficialDialogValues(dialogEl);
+      setNativeInputValue(vals.inputs[1], edit.max_context_size);
+      setNativeInputValue(vals.inputs[2], edit.max_output_size ?? "");
+      await writeOfficialEfforts(dialogEl, edit.support_efforts, live);
+      if (!live()) return false;
+      const unchanged = () => {
+        const current = buildEditFromDialog();
+        return current.modelId === modelId && JSON.stringify(current.edit) === JSON.stringify(edit);
+      };
+      if (!unchanged()) throw new Error("模型信息已变化，请重新确认。");
+      if (direct) {
+        const directEdit = { ...edit, dynamic_tools: edit.capabilities.includes("dynamically_loaded_tools") };
+        const expectedLimits = {
+          max_context_size: openingModel?.maxContextSize || void 0,
+          max_output_size: openingModel?.maxOutputSize ?? null
+        };
+        const saved = await store.save(providerId, [{ model: key, edit: directEdit, expectedLimits }], false);
+        openingModel = saved?.get(key) ?? openingModel;
+        deletePendingModel(scopeKey, modelId);
+        if (store.refresh) void sync.saved();
+        if (!live()) return false;
+        if (!unchanged()) throw new Error("保存时表单已变化，请重新确认。");
+        setTextIfChanged(statusEl, "已保存并读回核对，下次使用此模型对话时生效。");
+      } else {
+        if (modelId !== initial.model) deletePendingModel(scopeKey, initial.model);
+        setPendingModel(scopeKey, modelId, edit);
+        options.onPendingApplied?.(edit, modelId);
+        setTextIfChanged(statusEl, "已备好该模型能力，将随供应商表单「保存」一并生效。");
+      }
+      syncRowFields(edit);
+      statusEl.dataset.tone = "ok";
+      state.dirty = false;
+      if (closeAfter) closeDialog({ syncOfficial: true });
+      return true;
+    } catch (cause) {
+      if (!disposed) {
+        setTextIfChanged(statusEl, `保存失败：${errorMessage(cause)}`);
+        statusEl.dataset.tone = "error";
+      }
+      return false;
+    } finally {
+      release?.();
+      saving = false;
+      if (!disposed) renderState();
+    }
+  }
+  async function fillSuggestion() {
+    if (saving || disposed || managed) return;
+    const modelId = currentModelId();
+    if (!modelId) return;
+    presetBtn.disabled = true;
+    setTextIfChanged(statusEl, "正在查询模型库推荐…");
+    statusEl.dataset.tone = "neutral";
+    try {
+      const suggestion = await loadModelSuggestion(ctx.core, {
+        provider: providerId,
+        modelId,
+        qualifiedKey: providerId ? `${providerId}/${modelId}` : modelId
+      });
+      if (!live() || saving || modelId !== currentModelId()) return;
+      if (!suggestion || Object.keys(suggestion).length === 0) {
+        setTextIfChanged(statusEl, "模型库暂未收录该模型，可手动选择下方思考等级或能力。");
+        return;
+      }
+      const patch = suggestionToPendingEdit(suggestion);
+      if (patch.max_context_size && initial.inputs[1]) setNativeInputValue(initial.inputs[1], patch.max_context_size);
+      if (patch.max_output_size !== void 0 && initial.inputs[2]) setNativeInputValue(initial.inputs[2], patch.max_output_size || "");
+      if (patch.thinking) state.thinking = patch.thinking;
+      if (patch.adaptive_thinking !== void 0) state.adaptiveThinking = Boolean(patch.adaptive_thinking);
+      if (typeof patch.default_effort === "string") {
+        state.defaultEffort = patch.default_effort;
+        defaultInput.value = patch.default_effort;
+      }
+      if (typeof suggestion.image_in === "boolean" || typeof suggestion.video_in === "boolean" || typeof suggestion.dynamically_loaded_tools === "boolean") {
+        const currentCaps = readOfficialCapabilities(dialogEl);
+        writeOfficialCapabilities(dialogEl, {
+          image_in: typeof suggestion.image_in === "boolean" ? suggestion.image_in : currentCaps.image_in,
+          video_in: typeof suggestion.video_in === "boolean" ? suggestion.video_in : currentCaps.video_in,
+          dynamically_loaded_tools: typeof suggestion.dynamically_loaded_tools === "boolean" ? suggestion.dynamically_loaded_tools : currentCaps.dynamically_loaded_tools
+        });
+      }
+      if (typeof suggestion.tool_use === "boolean") {
+        state.toolUse = suggestion.tool_use;
+      }
+      if (Array.isArray(patch.support_efforts) && state.thinking !== "none") {
+        await applyEfforts(patch.support_efforts);
+      } else if (state.thinking === "none") {
+        await applyEfforts([]);
+      }
+      if (!live() || effortError || saving) return;
+      state.dirty = true;
+      renderState();
+      setTextIfChanged(statusEl, `已按推荐填入（${suggestion._sourceLabel || "模型库"}），点「保存」或官方「确定」即可生效。`);
+      statusEl.dataset.tone = "ok";
+    } catch (cause) {
+      if (!disposed) {
+        setTextIfChanged(statusEl, `查询推荐失败：${errorMessage(cause)}`);
+        statusEl.dataset.tone = "error";
+      }
+    } finally {
+      if (!disposed) presetBtn.disabled = false;
+    }
+  }
+  const officialConfirm = findOfficialConfirm();
+  const onOfficialConfirm = (event) => {
+    if (replayingOfficialConfirm || !live() || managed) return;
+    if (!saving && !state.dirty && state.effortsOverride === null) return;
+    event.preventDefault?.();
+    event.stopImmediatePropagation?.();
+    void save({ closeAfter: true });
+  };
+  if (officialConfirm) {
+    officialConfirm.addEventListener("click", onOfficialConfirm, true);
+    disposers.push(() => officialConfirm.removeEventListener("click", onOfficialConfirm, true));
+  }
+  renderState();
+  if (!managed && !store.snapshot?.loaded && typeof store.refresh === "function") {
+    void store.refresh().then(() => {
+      if (!disposed && !state.dirty) {
+        seedFromRecord(findModel());
+        renderState();
+      }
+    }).catch(() => {
+    });
+  }
+  return {
+    node: root,
+    get dirty() {
+      return state.dirty;
+    },
+    get isSaving() {
+      return saving;
+    },
+    buildEdit: buildEditFromDialog,
+    save,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const dispose of disposers.splice(0)) {
+        try {
+          dispose?.();
+        } catch {
+        }
+      }
+      root.remove();
+    }
+  };
+}
+function isOfficialModelDialog(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (node.getAttribute?.("data-ekdp-mc-ignore") === "1") return false;
+  return Boolean(node.querySelector?.(".pmad"));
+}
+function mountModelDialogWatcher(ctx, store, resolveProviderIdForDialog) {
+  const doc = globalThis.document;
+  if (!doc || typeof doc.querySelectorAll !== "function") return () => {
+  };
+  const active = /* @__PURE__ */ new Map();
+  let timer = null;
+  let disposed = false;
+  function scan() {
+    if (disposed) return;
+    const panels = /* @__PURE__ */ new Set();
+    const dialogNodes = doc.querySelectorAll(".ui-dialog");
+    for (const dialogEl of dialogNodes) {
+      if (!isOfficialModelDialog(dialogEl) || !isVisible(dialogEl)) continue;
+      const title = dialogEl.querySelector?.(".ui-dialog__title")?.textContent || "";
+      if (!/模型配置|模型设置|Model settings|Model configuration/i.test(title) && !dialogEl.classList?.contains?.("pmad-panel")) continue;
+      panels.add(dialogEl);
+    }
+    for (const [el, handle] of [...active.entries()]) {
+      if (!panels.has(el) || !handle.node.isConnected) {
+        handle.dispose();
+        active.delete(el);
+      }
+    }
+    for (const el of panels) {
+      if (active.has(el)) continue;
+      const info = resolveProviderIdForDialog?.(el);
+      if (!info || info.skip) continue;
+      const handle = mountOfficialDialogPanel(ctx, el, { store, ...info });
+      if (handle) active.set(el, handle);
+    }
+  }
+  function scheduleScan() {
+    if (disposed || timer !== null) return;
+    timer = setTimeout(() => {
+      timer = null;
+      scan();
+    }, 0);
+  }
+  const win = globalThis.window;
+  const Observer = win?.MutationObserver || globalThis.MutationObserver;
+  let observer = null;
+  if (typeof Observer === "function" && (doc.body || doc)) {
+    const selector = ".ui-dialog, .pmad, .pf, .pmt";
+    const relevant = (node) => node?.nodeType === 1 && (node.matches?.(selector) || node.querySelector?.(selector));
+    observer = new Observer((records) => {
+      if (records.some((record) => {
+        if (record.type === "attributes") return relevant(record.target);
+        if (inOwnPanel(record.target)) return false;
+        if (record.target?.closest?.(".ui-dialog, .pf")) return true;
+        return [...record.addedNodes, ...record.removedNodes].some(relevant);
+      })) scheduleScan();
+    });
+    observer.observe(doc.body || doc, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "aria-hidden", "style"]
+    });
+  }
+  const onClick = (event) => {
+    if (!event.target || event.target.closest?.(".pmt-actions, .ui-dialog__foot, .ui-dialog__close")) scheduleScan();
+  };
+  const unsubscribe = store?.subscribe?.((change) => {
+    if (change?.type === "snapshot") scheduleScan();
+  });
+  doc.addEventListener?.("click", onClick, true);
+  scheduleScan();
+  return () => {
+    disposed = true;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    unsubscribe?.();
+    observer?.disconnect?.();
+    doc.removeEventListener?.("click", onClick, true);
+    for (const handle of active.values()) handle.dispose();
+    active.clear();
+  };
+}
+
 // plugins/model-config-src/src/entry/renderer.js
 var PLUGIN_ID = "kimicode-plus.model-config";
 var OPEN_COMMAND_ID = `${PLUGIN_ID}.open`;
@@ -3448,7 +4291,7 @@ async function activate(ctx) {
     }
   };
   ctx.onDispose?.(cleanup);
-  if (disposed) return cleanup;
+  if (disposed || ctx.plugin?.surface === "popout") return cleanup;
   const store = getModelStore(ctx.core);
   const focus = () => {
     if (!disposed && typeof globalThis.CustomEvent === "function") {
@@ -3474,6 +4317,62 @@ async function activate(ctx) {
     clearTimeout(pendingFocusTimer);
     pendingFocusTimer = setTimeout(focus, 120);
   };
+  const slashKeys = ctx.host?.features?.includes("models.slashKey") ?? false;
+  const resolveDialogInfo = (dialogEl) => {
+    const doc = dialogEl?.ownerDocument || globalThis.document;
+    if (!doc) return { skip: true };
+    const valsInputs = [...dialogEl.querySelectorAll?.("input.ui-input") ?? []].filter((input) => !input.closest?.(".pmad-efforts") && !input.closest?.("[data-ekdp-mc-dialog-panel]"));
+    const modelId = String(valsInputs[0]?.value ?? "").trim();
+    const matches = [];
+    for (const form of doc.querySelectorAll(".pf")) {
+      if (!isVisible(form)) continue;
+      const table = form.querySelector?.(".pmt");
+      if (!table || !isVisible(table)) continue;
+      const shape = inspectHostTable(table);
+      if (!shape) continue;
+      for (const fields of shape.fields.values()) {
+        if (String(fields.id.value ?? "").trim() === modelId) matches.push({ form, table, shape, fields });
+      }
+    }
+    if (matches.length !== 1) return { skip: true };
+    const [matched] = matches;
+    const originalProvider = providerIdentity(matched.form).name;
+    const row = {
+      rowContextInput: matched.fields.context,
+      validateRow(nextId) {
+        if (!matched.table.isConnected || !isVisible(matched.form) || providerIdentity(matched.form).name !== originalProvider) return false;
+        const current = inspectHostTable(matched.table);
+        if (!current) return false;
+        let found = false;
+        for (const fields of current.fields.values()) {
+          const id = String(fields.id.value ?? "").trim();
+          if (fields.id === matched.fields.id) {
+            found = id === modelId && fields.context === matched.fields.context && !fields.readonly;
+          } else if (id === nextId || id === modelId) return false;
+        }
+        return found;
+      }
+    };
+    const rowIds = [...matched.shape.fields.values()].map((f) => String(f.id.value ?? "").trim()).filter(Boolean);
+    const resolved = resolveTableProviderId(matched.form, store.snapshot.models, rowIds, {
+      index: store.snapshot,
+      hostSupportsSlashKey: slashKeys
+    });
+    if (matched.fields.readonly || resolved.managed || resolved.providerId?.startsWith?.("managed:")) {
+      return { managed: true, readonly: true, providerId: "" };
+    }
+    if (resolved.status === "ambiguous") return { skip: true };
+    if (resolved.status === "new-form") {
+      return { ...row, providerId: "", pendingOnly: true, newForm: true };
+    }
+    if (resolved.providerId && resolved.status === "ready") {
+      return { ...row, providerId: resolved.providerId };
+    }
+    const draftIdentity = providerIdentity(matched.form);
+    const draftProviderId = String(draftIdentity.name || "").trim();
+    if (!draftProviderId || draftProviderId.startsWith("managed:")) return { skip: true };
+    return { ...row, providerId: draftProviderId, pendingOnly: true };
+  };
   try {
     const handle = ctx.ui?.mount?.("provider-form", (el) => {
       if (!disposed) return mountProviderFormEntry(ctx, el, store, openModelConfig);
@@ -3481,6 +4380,11 @@ async function activate(ctx) {
     if (handle) retain(() => handle.dispose?.());
   } catch (error) {
     ctx.log?.("warn", `挂载供应商表单失败：${errorMessage(error)}`);
+  }
+  try {
+    retain(mountModelDialogWatcher(ctx, store, resolveDialogInfo));
+  } catch (error) {
+    ctx.log?.("warn", `挂载模型弹窗扩展失败：${errorMessage(error)}`);
   }
   if (!disposed && ctx.commands?.register) {
     try {
@@ -3512,6 +4416,9 @@ export {
   computeDraftPatch,
   createDraftFromModel,
   formatTokenSize,
+  inspectHostRow,
+  inspectHostTable,
+  mountOfficialDialogPanel,
   normalizeModelItem,
   parseTokenSize,
   renderSettings,

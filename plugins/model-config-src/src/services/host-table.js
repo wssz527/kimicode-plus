@@ -111,13 +111,36 @@ export function inspectHostRow(row, hasName) {
   const textInput = (node, role, types) => node?.tagName === "INPUT"
     && types.includes(node.getAttribute("type") || node.type || "text")
     && (fieldRole(node) === null || fieldRole(node) === role);
-  const readonly = action?.tagName === "SPAN" && !action.textContent.trim()
+  const readonly = !children.some(child => child?.classList?.contains?.("pmt-actions"))
+    && action?.tagName === "SPAN" && !action.textContent.trim()
     && [id, context, ...(hasName ? [name] : [])].every(node => node?.disabled || node?.hasAttribute("disabled"));
-  if (children.length !== (hasName ? 4 : 3) || (action?.tagName !== "BUTTON" && !readonly)
+  const actionButtons = action && action.tagName !== "BUTTON"
+    ? [...(action.querySelectorAll?.("button") ?? [])].filter(btn => !btn.closest?.(TABLE_MOUNT_SELECTOR))
+    : [];
+  const removeBtn = action?.tagName === "BUTTON"
+    ? action
+    : actionButtons.at(-1) ?? null;
+  const advancedBtn = actionButtons.length > 1
+    ? findOfficialAdvancedButton(action)
+    : null;
+  if (children.length !== (hasName ? 4 : 3)
+    || !(action?.tagName === "BUTTON" || action?.tagName === "SPAN" || readonly)
+    || (actionButtons.length > 0 && !removeBtn)
     || !textInput(id, "id", ["text"])
     || !textInput(context, "context", ["text", "number"])
     || (hasName && !textInput(name, "name", ["text"]))) return null;
-  return { id, context, name: hasName ? name : null, action, readonly };
+  return { id, context, name: hasName ? name : null, action, removeAction: removeBtn, advancedAction: advancedBtn, readonly };
+}
+
+export function findOfficialAdvancedButton(container) {
+  if (!container) return null;
+  const buttons = [...(container.querySelectorAll?.("button") ?? [])].filter(btn => !btn.closest?.(TABLE_MOUNT_SELECTOR));
+  for (const btn of buttons) {
+    const label = `${btn.getAttribute?.("aria-label") || ""} ${btn.getAttribute?.("title") || ""}`.trim().toLowerCase();
+    if (/高级|advanced|model settings/.test(label)) return btn;
+  }
+  if (buttons.length >= 2) return buttons[0];
+  return null;
 }
 
 export function readFormConnectionInfo(form) {

@@ -45,6 +45,9 @@ func parseManagedUsage(raw json.RawMessage) (managedUsage, error) {
 	if err := json.Unmarshal(raw, &usage); err != nil {
 		return usage, errors.New("官方额度响应格式无效")
 	}
+	if usage.Quota != nil {
+		usage.Quota.Usages = normalizedOAuthWindows(usage.Quota.Usages)
+	}
 	return usage, nil
 }
 
@@ -74,7 +77,8 @@ func managedQuotaAvailability(usage managedUsage, now time.Time) (bool, time.Tim
 			continue
 		}
 		available = false
-		if !reset.IsZero() && (next.IsZero() || reset.Before(next)) {
+		// A single account must clear every exhausted window before retrying.
+		if reset.After(next) {
 			next = reset
 		}
 	}

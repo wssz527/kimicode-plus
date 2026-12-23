@@ -1298,6 +1298,8 @@ type NativeModel struct {
 	Capabilities     []string `json:"capabilities,omitempty"`
 	SupportEfforts   []string `json:"support_efforts,omitempty"`
 	AdaptiveThinking bool     `json:"adaptive_thinking,omitempty"`
+	DefaultEffort    string   `json:"default_effort,omitempty"`
+	OffEffort        string   `json:"off_effort,omitempty"`
 }
 
 // Models reads the official catalog. The config map is keyed by the
@@ -1335,6 +1337,14 @@ func (k *KAPClient) Models(ctx context.Context) ([]NativeModel, error) {
 		item.Capabilities = stringList(value["capabilities"])
 		item.SupportEfforts = stringList(value["support_efforts"], value["supportEfforts"])
 		item.AdaptiveThinking = value["adaptive_thinking"] == true || value["adaptiveThinking"] == true
+		item.DefaultEffort, _ = value["default_effort"].(string)
+		if item.DefaultEffort == "" {
+			item.DefaultEffort, _ = value["defaultEffort"].(string)
+		}
+		item.OffEffort, _ = value["off_effort"].(string)
+		if item.OffEffort == "" {
+			item.OffEffort, _ = value["offEffort"].(string)
+		}
 		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool {

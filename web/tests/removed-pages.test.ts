@@ -87,11 +87,12 @@ test("retired management, task-bridge and chat API methods stay absent", () => {
   assert.ok(source("src/components/SettingsSurface.tsx").includes('module.id !== "bridge"'));
 });
 
-test("the subagent pool uses the official catalog through the active agent-config plugin", () => {
+test("agent-config leaves subagent model selection to the native settings and keeps runtime limits", () => {
   const pool = source("../plugins/agent-config-src/src/ui/pool-section.js");
+  const entry = source("../plugins/agent-config-src/src/entry/renderer.js");
   assert.equal(pool.includes("模型别名"), false, "the free-text model fallback is back");
-  assert.ok(pool.includes("normalizeModelOptions"));
-  assert.ok(pool.includes("请先在官方「模型供应商」中配置可用模型"));
-  assert.ok(pool.includes("打开模型供应商设置"));
-  assert.match(pool, /\$\{trimmedKey\}（模型缺失）/);
+  assert.equal(pool.includes("子代理模型池"), false, "legacy subagent model pool UI must stay removed");
+  assert.equal(entry.includes('mountSettingsSlot("agent-subagent"'), false, "agent-subagent slot must not be mounted");
+  assert.ok(entry.includes('mountSettingsSlot("agent-permissions"'), "permissions slot must remain mounted");
+  assert.ok(pool.includes("timeoutText") && pool.includes("stepsText"), "timeout and max steps limits must remain");
 });

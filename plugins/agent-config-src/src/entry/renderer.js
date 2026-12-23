@@ -39,21 +39,6 @@ export async function activate(ctx) {
 
   if (typeof ctx.ui?.mountSettingsSlot === "function") {
     try {
-      const subagentHandle = ctx.ui.mountSettingsSlot("agent-subagent", (el) => {
-        if (disposed) return;
-        return trackSlotCleanup(mountSubagentSection(ctx, el, {
-          sectionHeading: "子智能体模型池与运行上限",
-          description: "为分派出去的小任务选模型。",
-        }).dispose);
-      });
-      if (disposed) subagentHandle?.dispose?.();
-      else if (subagentHandle) disposers.push(() => subagentHandle.dispose?.());
-    } catch (err) {
-      ctx.log?.("warn", `挂载 agent-subagent 设置槽位失败：${errorMessage(err)}`);
-    }
-
-    if (disposed) return cleanup;
-    try {
       const permissionsHandle = ctx.ui.mountSettingsSlot("agent-permissions", (el) => {
         if (disposed) return;
         return trackSlotCleanup(mountPermissionsSection(ctx, el, {
@@ -107,8 +92,8 @@ export async function renderSettings(ctx, element) {
 
   const header = createNode(doc, "header", "ekdp-ac-page-header ekdp-p-wrap ekdp-p-between");
   const heading = createNode(doc, "div", "ekdp-ac-page-heading ekdp-p-col");
-  const title = createNode(doc, "h2", "ekdp-ac-page-title", "智能体与权限配置");
-  const subtitle = createNode(doc, "p", "ekdp-ac-page-subtitle", "为分派出去的小任务选模型，决定什么时候需要你点允许。");
+  const title = createNode(doc, "h2", "ekdp-ac-page-title", "权限规则与运行上限");
+  const subtitle = createNode(doc, "p", "ekdp-ac-page-subtitle", "管理危险命令防护规则、子代理超时与单轮步数上限。");
   heading.append(title, subtitle);
 
   const actions = createNode(doc, "div", "ekdp-ac-page-actions ekdp-p-wrap");
@@ -160,9 +145,6 @@ export async function renderSettings(ctx, element) {
 
   subagentHandle = mountSubagentSection(ctx, subagentSlot, {
     settings: true,
-    sectionHeading: "子代理配置",
-    description: "配置子代理可用模型池、默认模型、优先级顺位、运行时限与单轮步数上限。",
-    refreshLabel: "刷新子代理配置",
     onBusyChange: syncBusy("pool"),
   });
   permissionsHandle = mountPermissionsSection(ctx, permissionsSlot, {

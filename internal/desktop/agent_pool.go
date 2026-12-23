@@ -198,18 +198,28 @@ func decodeAgentSecondaryModel(raw json.RawMessage) agentSecondaryModel {
 	return result
 }
 
-// orderedModelEntries returns the pool entries in config key order.
+func agentModelDescription(model map[string]any) (string, string) {
+	for _, key := range []string{"desc", "description", "label", "name"} {
+		if text, ok := model[key].(string); ok && text != "" {
+			return key, text
+		}
+	}
+	return "description", ""
+}
+
+// orderedModelEntries returns the pool entries in config key order. Profiles
+// verifies an empty pool as an array, including after an explicit clear.
 func orderedModelEntries(raw json.RawMessage) []agentPoolEntry {
+	entries := []agentPoolEntry{}
 	if len(raw) == 0 || string(raw) == "null" {
-		return nil
+		return entries
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
-		return nil
+		return entries
 	}
-	entries := []agentPoolEntry{}
 	for decoder.More() {
 		field, err := decoder.Token()
 		if err != nil {
@@ -225,12 +235,7 @@ func orderedModelEntries(raw json.RawMessage) []agentPoolEntry {
 		case string:
 			desc = item
 		case map[string]any:
-			for _, descKey := range []string{"desc", "description", "label", "name"} {
-				if text, ok := item[descKey].(string); ok && text != "" {
-					desc = text
-					break
-				}
-			}
+			_, desc = agentModelDescription(item)
 		}
 		entries = append(entries, agentPoolEntry{Key: key, Desc: desc})
 	}
@@ -572,26 +577,20 @@ func buildAgentPoolPatch(request agentPoolSetRequest, currentSecondary json.RawM
 		if len(targetEntries) == 0 {
 			return nil, nil, "", false, errors.New("当前模型池为空，修改 defaultModel 需同时提供 entries")
 		}
-		var secondary map[string]json.RawMessage
-		if len(currentSecondary) > 0 && string(currentSecondary) != "null" {
-			if json.Unmarshal(currentSecondary, &secondary) != nil {
-				secondary = map[string]json.RawMessage{}
-			}
-		} else {
-			secondary = map[string]json.RawMessage{}
-		}
-		preservedSet := map[string]bool{}
-		for key := range secondary {
-			switch key {
-			case "models", "default_model", "defaultModel", "model":
-			default:
-				preservedSet[key] = true
-			}
-		}
 		expectedDefault = resolveSecondaryDefaultModel(request, targetEntries, currentDefault)
-		models := orderedJSONObject(targetEntries)
-		secondaryPatch := buildOrderedSecondary(currentSecondary, preservedKeyOrder(currentSecondary, preservedSet), models, marshalJSONValue(expectedDefault))
-		patch["secondary_model"] = secondaryPatch
+		// Profiles echoes the full list even for a runtime-only difference.
+		// KAP deep-merges the patch. Never replay unrelated fields such as
+		// providers, followMain or rule from a possibly stale snapshot.
+		updates := map[string]json.RawMessage{}
+		if !sameAgentEntries(currentEntries, targetEntries) {
+			updates["models"] = orderedJSONObject(targetEntries, decodeAgentSecondaryModel(currentSecondary).Models)
+		}
+		if expectedDefault != currentDefault {
+			updates["default_model"] = marshalJSONValue(expectedDefault)
+		}
+		if len(updates) > 0 {
+			patch["secondary_model"] = marshalJSONValue(updates)
+		}
 		expectedEntries = targetEntries
 		needsReset = needsSecondaryModelReset(currentEntries, targetEntries)
 	}
@@ -638,22 +637,6 @@ type preservedField struct {
 	Value json.RawMessage
 }
 
-func buildOrderedSecondary(current json.RawMessage, preserved []preservedField, models json.RawMessage, defaultModel json.RawMessage) json.RawMessage {
-	var out bytes.Buffer
-	out.WriteByte('{')
-	comma := false
-	for _, field := range preserved {
-		if field.Key == "models" || field.Key == "default_model" || field.Key == "defaultModel" || field.Key == "model" {
-			continue
-		}
-		writeRawJSONField(&out, &comma, field.Key, field.Value)
-	}
-	writeRawJSONField(&out, &comma, "models", models)
-	writeRawJSONField(&out, &comma, "default_model", defaultModel)
-	out.WriteByte('}')
-	return json.RawMessage(out.Bytes())
-}
-
 func writeRawJSONField(out *bytes.Buffer, comma *bool, key string, value json.RawMessage) {
 	if *comma {
 		out.WriteByte(',')
@@ -673,7 +656,13 @@ func marshalJSONValue(value any) json.RawMessage {
 	return json.RawMessage(encoded)
 }
 
-func orderedJSONObject(entries []agentPoolEntry) json.RawMessage {
+func orderedJSONObject(entries []agentPoolEntry, current json.RawMessage) json.RawMessage {
+	var models map[string]any
+	if len(current) > 0 {
+		decoder := json.NewDecoder(bytes.NewReader(current))
+		decoder.UseNumber()
+		_ = decoder.Decode(&models)
+	}
 	var out bytes.Buffer
 	out.WriteByte('{')
 	for index, entry := range entries {
@@ -689,10 +678,106 @@ func orderedJSONObject(entries []agentPoolEntry) json.RawMessage {
 			// the value when the client sent no description so the write stays lossless.
 			desc = entry.Key
 		}
-		out.Write(marshalJSONValue(desc))
+		if existing, ok := models[entry.Key].(map[string]any); ok {
+			// POST /config deep-merges objects. A string here would silently
+			// replace the entire model, including effort and future fields.
+			key, _ := agentModelDescription(existing)
+			out.Write(marshalJSONValue(map[string]string{key: desc}))
+		} else {
+			out.Write(marshalJSONValue(desc))
+		}
 	}
 	out.WriteByte('}')
 	return json.RawMessage(out.Bytes())
+}
+
+// The pool writer serializes entries as strings. Feed it only the requested
+// runtime sections so a clear or merged rollback cannot rebuild secondary_model
+// from the lossy key/description view exposed by agents.pool.get.
+func rewriteAgentRuntimeTOML(original []byte, patches []tomlIntFieldPatch) ([]byte, error) {
+	lineEnding := "\n"
+	if bytes.Contains(original, []byte("\r\n")) {
+		lineEnding = "\r\n"
+	}
+	blocks, err := parseTOMLSectionBlocks(splitLinesPreserveEmpty(strings.ReplaceAll(string(original), "\r\n", "\n")))
+	if err != nil {
+		return nil, err
+	}
+	target := make(map[string]bool, len(patches))
+	for _, patch := range patches {
+		target[patch.Section] = true
+	}
+	// Split only at boundaries recognized by tomlcfg. A multiline string
+	// can contain lines that look just like dotted assignments or headers.
+	var root, runtime, other []string
+	lines := blocks[0].BodyLines
+	start, inRuntime := 0, false
+	for i, line := range lines {
+		path, ok := parseTOMLAssignmentKeyPath(line)
+		if !ok || target[path[0]] == inRuntime {
+			continue
+		}
+		if _, err := parseTOMLSectionBlocks(lines[start:i]); err != nil {
+			continue
+		}
+		if inRuntime {
+			runtime = append(runtime, lines[start:i]...)
+		} else {
+			root = append(root, lines[start:i]...)
+		}
+		start, inRuntime = i, target[path[0]]
+	}
+	if inRuntime {
+		runtime = append(runtime, lines[start:]...)
+	} else {
+		root = append(root, lines[start:]...)
+	}
+	for _, block := range blocks[1:] {
+		dst := &other
+		if len(block.HeaderPath) == 1 && target[block.HeaderPath[0]] {
+			dst = &runtime
+		}
+		*dst = append(*dst, block.RawHeader)
+		*dst = append(*dst, block.BodyLines...)
+	}
+	runtimeText := strings.Join(runtime, "\n") + "\n"
+	updated, err := rewriteAgentPoolConfigTOMLWithRuntime([]byte(runtimeText), true, nil, "", patches)
+	if err != nil {
+		return nil, err
+	}
+	// tomlcfg drops trailing comments on removed assignments and expanded
+	// inline tables. A '#' starts such a comment only after a complete value.
+	// Identical notes can occur on both a removed and a retained field.
+	recovered := make(map[string]int)
+	for i, line := range runtime {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") || !strings.Contains(line, "#") {
+			continue
+		}
+		for at, ch := range line {
+			if ch != '#' {
+				continue
+			}
+			suffix := line[at:] + "\n"
+			if strings.Count(runtimeText, suffix) <= bytes.Count(updated, []byte(suffix))+recovered[suffix] {
+				break
+			}
+			if _, err := parseTOMLDocument(strings.Join(runtime[:i], "\n") + "\n" + line[:at]); err == nil {
+				root = append(root, line[at:])
+				recovered[suffix]++
+				break
+			}
+		}
+	}
+	// Keep the entire root before any table header, including when tomlcfg
+	// expands dotted or inline runtime settings into an explicit table.
+	resultLines := append(root, splitLinesPreserveEmpty(string(updated))...)
+	result := []byte(strings.Join(append(resultLines, other...), lineEnding) + lineEnding)
+	// Revalidate the combined document and the original pool, including its
+	// order and non-API fields, before allowing the atomic replacement.
+	if !sameManagedTOMLState(original, result, nil) {
+		return nil, errors.New("无法在保留原有子代理模型配置的同时修改运行上限，已拒绝写入")
+	}
+	return result, nil
 }
 
 func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any) (any, error) {
@@ -750,10 +835,6 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 	if err != nil {
 		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
 	}
-	if len(patch) == 0 && !request.ClearTimeout && !request.ClearMaxSteps {
-		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: "没有需要保存的改动", Status: http.StatusBadRequest}
-	}
-
 	hasExistingSecondary := len(secondary) > 0 && string(secondary) != "null"
 	needsTOMLReplace := needsReset || (request.ClearPool && hasExistingSecondary) || (request.ClearTimeout && origTimeoutField.present) || (request.ClearMaxSteps && origStepsField.present)
 
@@ -885,7 +966,30 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 			})
 		}
 
-		rewrittenTOML, rewriteErr := rewriteAgentPoolConfigTOMLWithRuntime(originalTOML, request.ClearPool, expectedEntries, expectedDefault, runtimePatches)
+		_, writesPool := patch["secondary_model"]
+		if writesPool {
+			// The legacy TOML pool writer can only emit strings. Do not turn
+			// retained structured entries into descriptions during a reorder.
+			pool, _ := origDoc["secondary_model"].(map[string]any)
+			models, _ := pool["models"].(map[string]any)
+			var liveModels map[string]json.RawMessage
+			if len(state.parsed.Models) > 0 {
+				_ = json.Unmarshal(state.parsed.Models, &liveModels)
+			}
+			for _, entry := range expectedEntries {
+				if _, structured := models[entry.Key].(map[string]any); structured || isJSONObject(liveModels[entry.Key]) {
+					return nil, &NativeError{Code: "AGENT_CONFIG_CONFLICT", Status: http.StatusConflict,
+						Message: "此次替换会丢失子代理模型的思考等级或扩展字段，已取消写入。请在官方智能体设置中修改模型池。"}
+				}
+			}
+		}
+		rewrite := func(src []byte, clear bool, pool []agentPoolEntry, def string, fields []tomlIntFieldPatch) ([]byte, error) {
+			if !writesPool {
+				return rewriteAgentRuntimeTOML(src, fields)
+			}
+			return rewriteAgentPoolConfigTOMLWithRuntime(src, clear, pool, def, fields)
+		}
+		rewrittenTOML, rewriteErr := rewrite(originalTOML, request.ClearPool, expectedEntries, expectedDefault, runtimePatches)
 		if rewriteErr != nil {
 			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: rewriteErr.Error(), Status: http.StatusBadRequest}
 		}
@@ -904,7 +1008,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 				if bytes.Equal(currentDisk, rewrittenTOML) {
 					targetTOML = originalTOML
 				} else if sameManagedTOMLState(currentDisk, rewrittenTOML, runtimePatches) {
-					merged, mergeErr := rewriteAgentPoolConfigTOMLWithRuntime(currentDisk, !hasExistingSecondary, entries, state.parsed.DefaultModel, rollbackRuntimePatches)
+					merged, mergeErr := rewrite(currentDisk, !hasExistingSecondary, entries, state.parsed.DefaultModel, rollbackRuntimePatches)
 					if mergeErr != nil {
 						return fmt.Errorf("合并恢复原配置失败：%w", mergeErr)
 					}

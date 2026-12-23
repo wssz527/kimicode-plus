@@ -92,7 +92,8 @@ async function installNativeBootstrap(options) {
   const state = { channels: new Map(), windows: new Map(), windowOps: new Map(), windowTokens: new Map(), windowOpEpoch: 0, closeAllEpoch: 0, pluginCloseEpoch: new Map(), windowClosed: new WeakMap(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null, themeStamp: null, themeEpoch: 0 };
   globalThis.__ekdNative = state;
   let appQuitting = false;
-  const teardownClosingKinds = new Set();
+  const windowLifecycle = new WeakMap();
+  const isClosing = win => windowLifecycle.get(win)?.closing === true;
   const hudExpandedHeights = new Map();
   const programmaticBounds = new WeakMap();
   const hudBoundsPath = (() => {
@@ -105,6 +106,15 @@ async function installNativeBootstrap(options) {
     }
   })();
   let hudBoundsSaveTimer = null;
+  function pluginBounds(entry) {
+    if (!entry || ![entry.x, entry.y, entry.width, entry.height].every(Number.isFinite)
+        || entry.width <= 0 || entry.height <= 0) return;
+    return {
+      x: Math.round(entry.x), y: Math.round(entry.y),
+      width: Math.max(400, Math.min(3840, Math.round(entry.width))),
+      height: Math.max(500, Math.min(2160, Math.round(entry.height))),
+    };
+  }
   function loadPersistedHudBounds() {
     if (!hudBoundsPath) return;
     try {
@@ -112,6 +122,11 @@ async function installNativeBootstrap(options) {
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return;
       for (const [kind, entry] of Object.entries(parsed)) {
+        if (kind.startsWith('plugin:')) {
+          const bounds = pluginBounds(entry);
+          if (bounds) state.bounds.set(kind, bounds);
+          continue;
+        }
         if (!kind.startsWith('hud:') || !entry || typeof entry !== 'object') continue;
         if (Number.isFinite(entry.x) && Number.isFinite(entry.y)) {
           const item = { x: Math.round(entry.x), y: Math.round(entry.y), collapsed: entry.collapsed === true };
@@ -133,6 +148,11 @@ async function installNativeBootstrap(options) {
     try {
       const payload = {};
       for (const [kind, entry] of state.bounds) {
+        if (kind.startsWith('plugin:')) {
+          const bounds = pluginBounds(entry);
+          if (bounds) payload[kind] = bounds;
+          continue;
+        }
         if (!kind.startsWith('hud:') || !entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.y)) continue;
         const out = { x: Math.round(entry.x), y: Math.round(entry.y), collapsed: entry.collapsed === true };
         if (Number.isFinite(entry.width) && entry.width >= 140 && entry.width < 376) out.width = Math.round(entry.width);
@@ -484,6 +504,11 @@ async function installNativeBootstrap(options) {
     if (!view || view.webContents.isDestroyed()) throw new Error('插件网页视图不存在');
     return { key, view };
   }
+  function rememberViewToken(key, view, token) {
+    // An asynchronous operation can finish after window teardown or view replacement.
+    if (state.pluginViews.get(key) !== view || view.webContents.isDestroyed()) throw new Error('插件网页视图已关闭');
+    state.pluginViewTokens.set(key, token);
+  }
   function ownedBrowser(target, mode) { return mode === 'exec' ? state.browserWindow?.webContents : state.views.get(target.id)?.webContents; }
   // A site adapter is a function body the plugin wrote, run once against its own
   // page. It is evaluated as an expression so a body that is not a function
@@ -533,19 +558,40 @@ async function installNativeBootstrap(options) {
       }
     };
   }
-  function closePluginWindowKind(kind, emitWhenMissing = false, reason = 'user') {
+  function waitForWindowWork(work, timeoutMs) {
+    let timer;
+    const deadline = new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); });
+    return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+  }
+  function closePluginWindowKind(kind, emitWhenMissing = false, reason = 'user', closeEpoch = ++state.windowOpEpoch) {
     const hud = kind.startsWith('hud:');
+    const requested = state.windows.get(kind);
+    const lifecycle = windowLifecycle.get(requested);
+    if (hud) {
+      // Authorization may finish after a self-close and a fresh open. Order
+      // operations by intent, and record the reason before a pending bind exits.
+      if (isPluginWindowOpenCancelled(kind.slice(4), closeEpoch, kind) || lifecycle?.openEpoch > closeEpoch) {
+        return Promise.resolve({ closed: false, open: Boolean(requested && !requested.isDestroyed()), cancelled: true });
+      }
+      state.pluginCloseEpoch.set(kind, closeEpoch);
+    }
+    if (lifecycle && !lifecycle.closing) {
+      lifecycle.reason = reason;
+      // The queued close itself cannot run until the current open returns.
+      lifecycle.cancelOpen?.();
+    }
     return serializeWindowOp(kind, async () => {
       const existing = state.windows.get(kind);
       if (existing && !existing.isDestroyed()) {
-        if (hud && reason === 'teardown') teardownClosingKinds.add(kind);
+        const active = windowLifecycle.get(existing);
+        if (hud && active?.openEpoch > closeEpoch) return { closed: false, open: true, cancelled: true };
         const closedWait = state.windowClosed.get(existing);
-        existing.close();
-        if (closedWait) {
-          await Promise.race([closedWait, new Promise(resolve => setTimeout(resolve, 400))]);
+        if (!active?.closing) {
+          if (active) active.reason = reason;
+          existing.close();
         }
-        teardownClosingKinds.delete(kind);
-      } else if (hud && emitWhenMissing) {
+        if (closedWait) await waitForWindowWork(closedWait, 400);
+      } else if (hud && emitWhenMissing && !requested) {
         notifyHudState(kind, false, reason);
       }
       return { closed: true, open: false };
@@ -561,10 +607,12 @@ async function installNativeBootstrap(options) {
     });
     return run;
   }
-  function isPluginWindowOpenCancelled(pluginId, openEpoch) {
+  function isPluginWindowOpenCancelled(pluginId, openEpoch, kind) {
     if (state.cleaned) return true;
     if (typeof openEpoch !== 'number' || openEpoch <= 0) return false;
-    const closedAt = Math.max(state.closeAllEpoch, pluginId ? (state.pluginCloseEpoch.get(pluginId) || 0) : 0);
+    // Unprefixed IDs cancel both windows. A HUD-only close must leave a
+    // simultaneous full-size plugin popout alone.
+    const closedAt = Math.max(state.closeAllEpoch, state.pluginCloseEpoch.get(pluginId) || 0, state.pluginCloseEpoch.get(kind) || 0);
     return closedAt > openEpoch;
   }
   const HUD_WIDTH = 376;
@@ -573,8 +621,22 @@ async function installNativeBootstrap(options) {
   const HUD_MAX_HEIGHT = 380;
   const HUD_BOTTOM_SNAP = 40;
   const HUD_RIGHT_SNAP = 48;
-  const bottomDockedHudPositions = new WeakMap();
-  const rightDockedHudPositions = new WeakMap();
+  function matchesHudPosition(cur, prog) {
+    return prog && Math.abs(cur.x - prog.x) <= 2 && Math.abs(cur.y - prog.y) <= 2;
+  }
+  const hudAnchors = new WeakMap();
+  function hudAnchor(win, bounds, area) {
+    const previous = hudAnchors.get(win);
+    if (previous && matchesHudPosition(bounds, previous)
+        && ['x', 'y', 'width', 'height'].every(key => area?.[key] === previous.area?.[key])) {
+      // Keep the chosen edges, but account for OS size changes at the same origin.
+      return { ...previous, width: bounds.width, height: bounds.height };
+    }
+    const { x, y, width, height } = bounds;
+    const right = area && (area.x + area.width - (x + width) <= HUD_RIGHT_SNAP || x + width / 2 > area.x + area.width / 2);
+    const bottom = area && (area.y + area.height - (y + height) <= HUD_BOTTOM_SNAP || y + height / 2 > area.y + area.height / 2);
+    return { x, y, width, height, horizontal: right ? 'right' : 'left', vertical: bottom ? 'bottom' : 'top' };
+  }
   let latestThemeChange = null;
 
   function isPluginWindowKind(kind) {
@@ -603,12 +665,45 @@ async function installNativeBootstrap(options) {
     } catch {}
     return primaryWorkArea();
   }
-  function clampHudBounds({ x, y, width, height }, area) {
+  function clampWindowPosition({ x, y, width, height }, area) {
     if (area) {
       x = Math.max(area.x, Math.min(x, area.x + area.width - width));
       y = Math.max(area.y, Math.min(y, area.y + area.height - height));
     }
     return { x, y, width, height };
+  }
+  function workAreas(primary) {
+    try {
+      const areas = screen.getAllDisplays().map(displayWorkArea).filter(Boolean);
+      if (areas.length) return areas;
+    } catch {}
+    return primary ? [primary] : [];
+  }
+  function overlappingWorkArea({ x, y, width, height }, areas, minWidth = 1, minHeight = 1) {
+    let bestArea;
+    let bestOverlap = 0;
+    for (const area of areas) {
+      const overlapWidth = Math.min(x + width, area.x + area.width) - Math.max(x, area.x);
+      const overlapHeight = Math.min(y + height, area.y + area.height) - Math.max(y, area.y);
+      if (overlapWidth < minWidth || overlapHeight < minHeight) continue;
+      const overlap = overlapWidth * overlapHeight;
+      if (overlap <= bestOverlap) continue;
+      bestArea = area;
+      bestOverlap = overlap;
+    }
+    return bestArea;
+  }
+  function restorePluginBounds(previous) {
+    const saved = pluginBounds(previous);
+    const primary = primaryWorkArea();
+    const areas = workAreas(primary);
+    const area = (saved && overlappingWorkArea(saved, areas)) || primary || areas[0];
+    const width = Math.min(saved?.width ?? 640, area?.width ?? Infinity);
+    const height = Math.min(saved?.height ?? 840, area?.height ?? Infinity);
+    return {
+      ...(saved ? clampWindowPosition({ ...saved, width, height }, area) : { width, height }),
+      minWidth: Math.min(400, width), minHeight: Math.min(500, height),
+    };
   }
   function restoreHudBounds(previous, kind) {
     const width = previous?.collapsed === true && Number.isFinite(previous?.width)
@@ -619,27 +714,15 @@ async function installNativeBootstrap(options) {
       ? HUD_MIN_HEIGHT
       : (Number.isFinite(savedExpandedH) ? Math.max(HUD_MIN_HEIGHT, Math.min(HUD_MAX_HEIGHT, Math.round(savedExpandedH))) : 100);
     const primary = primaryWorkArea();
-    let areas = [];
-    try { areas = (screen?.getAllDisplays?.() || []).map(displayWorkArea).filter(Boolean); } catch {}
-    if (!areas.length && primary) areas = [primary];
+    const areas = workAreas(primary);
     const { x, y } = previous || {};
     if (Number.isFinite(x) && Number.isFinite(y)) {
-      let bestArea;
-      let bestOverlap = 0;
-      for (const area of areas) {
-        const overlapWidth = Math.min(x + width, area.x + area.width) - Math.max(x, area.x);
-        const overlapHeight = Math.min(y + height, area.y + area.height) - Math.max(y, area.y);
-        if (overlapWidth < HUD_MIN_HEIGHT || overlapHeight < HUD_MIN_HEIGHT / 2) continue;
-        const overlap = overlapWidth * overlapHeight;
-        if (overlap <= bestOverlap) continue;
-        bestArea = area;
-        bestOverlap = overlap;
-      }
-      if (bestArea) return clampHudBounds({ x, y, width, height }, bestArea);
+      const bestArea = overlappingWorkArea({ x, y, width, height }, areas, HUD_MIN_HEIGHT, HUD_MIN_HEIGHT / 2);
+      if (bestArea) return clampWindowPosition({ x, y, width, height }, bestArea);
     }
     const fallbackHeight = previous?.collapsed === true ? HUD_MIN_HEIGHT : 100;
     const area = primary || areas[0];
-    return clampHudBounds({ x: area && area.x + area.width - width - 24, y: area && area.y + area.height - fallbackHeight - 20, width, height: fallbackHeight }, area);
+    return clampWindowPosition({ x: area && area.x + area.width - width - 24, y: area && area.y + area.height - fallbackHeight - 20, width, height: fallbackHeight }, area);
   }
   function rememberHudBounds(kind, { x, y, width, height }, collapsed = state.bounds.get(kind)?.collapsed === true, immediate = false) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -749,7 +832,7 @@ async function installNativeBootstrap(options) {
     } catch (error) {
       console.warn('KimiCode+ 窗口背景色应用失败，继续同步主题与皮肤镜像', error?.message || String(error));
     }
-    await win.webContents.executeJavaScript(`(() => {
+    await waitForWindowWork(win.webContents.executeJavaScript(`(() => {
       const theme = ${JSON.stringify(effectiveTheme)};
       const skinCss = ${JSON.stringify(cleanSkin?.css || '')};
       const root = document.documentElement;
@@ -771,56 +854,59 @@ async function installNativeBootstrap(options) {
         }
       }
       window.dispatchEvent(new CustomEvent('ekd:theme-change', { detail: { theme } }));
-    })()`);
+    })()`), 150);
   }
-  function activeSkinTheme(theme, skin) {
-    return skin?.theme || (theme === 'light' ? 'light' : 'dark');
+  async function readWindowTheme(contents) {
+    const values = await waitForWindowWork(Promise.all([
+      contents.executeJavaScript(READ_MAIN_THEME_SCRIPT),
+      contents.executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null),
+    ]), 150).catch(() => null);
+    if (!values) return null;
+    const skin = sanitizeMirroredSkin(values[1]);
+    return { theme: skin?.theme || (values[0] === 'light' ? 'light' : 'dark'), skin };
   }
   function openWindow(kind, source = {}) {
     return serializeWindowOp(kind, async () => {
-      if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch)) return { opened: false, open: false };
       const hud = kind.startsWith('hud:');
+      // Self-close and native title-bar close run outside the request queue.
+      // Do not focus a dying window or attach its replacement's token to it.
+      const previousWindow = state.windows.get(kind);
+      if (isClosing(previousWindow)) await state.windowClosed.get(previousWindow);
+      if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch, kind)) return { opened: false, open: false };
       const existing = state.windows.get(kind);
       if (existing && !existing.isDestroyed()) {
         existing.show(); existing.focus();
         if (hud) {
+          const active = windowLifecycle.get(existing);
+          if (active && source.openEpoch >= active.openEpoch) {
+            active.openEpoch = source.openEpoch;
+            state.windowTokens.set(kind, source.token);
+          }
           // Focus must never depend on theme alignment: the main window may be
           // gone, destroyed mid-read or wedged, so every step below is
           // best-effort and the queue only ever waits for the short timeout.
           try {
             const themeChangeAtRead = latestThemeChange;
-            const readMain = Promise.all([
-              requireMainWindow().executeJavaScript(READ_MAIN_THEME_SCRIPT),
-              requireMainWindow().executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null),
-            ]).then(([mainTheme, rawMainSkin]) => ({ ok: true, mainTheme, rawMainSkin }));
-            const read = await Promise.race([
-              readMain,
-              new Promise(resolve => setTimeout(() => resolve({ ok: false }), 150)),
-            ]).catch(() => ({ ok: false }));
-            if (read.ok && !existing.isDestroyed()) {
-              const mainSkin = sanitizeMirroredSkin(read.rawMainSkin);
-              const snapshot = latestThemeChange !== themeChangeAtRead
-                ? latestThemeChange
-                : { theme: activeSkinTheme(read.mainTheme, mainSkin), skin: mainSkin };
+            const read = await readWindowTheme(requireMainWindow());
+            if (read && !existing.isDestroyed() && !isClosing(existing)) {
+              const snapshot = latestThemeChange !== themeChangeAtRead ? latestThemeChange : read;
               latestThemeChange = snapshot;
-              if (!existing.isDestroyed()) {
-                await applyPluginWindowTheme(existing, snapshot.theme, snapshot.skin).catch(() => {});
-              }
+              await applyPluginWindowTheme(existing, snapshot.theme, snapshot.skin).catch(() => {});
             }
           } catch (error) {
             console.warn('KimiCode+ 复用窗口主题对齐失败，保留当前主题', error?.message || String(error));
           }
-          if (!existing.isDestroyed()) notifyHudState(kind, true);
+          if (existing.isDestroyed() || isClosing(existing) || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch, kind)) {
+            return { opened: false, open: false };
+          }
+          notifyHudState(kind, true);
         }
         return { focused: true, open: true };
       }
       const themeChangeAtOpen = latestThemeChange;
       const mainWC = requireMainWindow();
-      const mainTheme = await mainWC.executeJavaScript(READ_MAIN_THEME_SCRIPT);
-      const rawMainSkin = await mainWC.executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null);
-      const mainSkin = sanitizeMirroredSkin(rawMainSkin);
-      if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch)) return { opened: false, open: false };
-      const mainSnapshot = { theme: activeSkinTheme(mainTheme, mainSkin), skin: mainSkin };
+      const mainSnapshot = await readWindowTheme(mainWC) || latestThemeChange || { theme: 'dark', skin: null };
+      if (mainWC !== mainWindow() || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch, kind)) return { opened: false, open: false };
       let activeSkin = latestThemeChange !== themeChangeAtOpen ? (latestThemeChange.skin || null) : mainSnapshot.skin;
       let theme = latestThemeChange !== themeChangeAtOpen
         ? latestThemeChange.theme
@@ -835,10 +921,7 @@ async function installNativeBootstrap(options) {
         webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
       } : {
         title: 'KimiCode+ 插件',
-        width: previous?.width || 640,
-        height: previous?.height || 840,
-        x: previous?.x, y: previous?.y,
-        minWidth: 400, minHeight: 500,
+        ...restorePluginBounds(previous),
         show: false, autoHideMenuBar: true, backgroundColor: activeSkin?.bg || windowBackground(theme),
         webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
       });
@@ -850,10 +933,9 @@ async function installNativeBootstrap(options) {
             if (win.isDestroyed()) return;
             const cur = win.getBounds();
             const prog = programmaticBounds.get(win);
-            if (prog && cur.x === prog.x && cur.y === prog.y && Date.now() - prog.at < 500) return;
+            if (matchesHudPosition(cur, prog) && Date.now() - prog.at < 500) return;
             programmaticBounds.delete(win);
-            bottomDockedHudPositions.delete(win);
-            rightDockedHudPositions.delete(win);
+            hudAnchors.delete(win);
             rememberHudBounds(kind, cur);
           });
         }
@@ -861,33 +943,54 @@ async function installNativeBootstrap(options) {
       let resolveClosed;
       state.windowClosed.set(win, new Promise(resolve => { resolveClosed = resolve; }));
       state.windows.set(kind, win);
+      if (hud) state.windowTokens.set(kind, source.token);
+      const lifecycle = { openEpoch: source.openEpoch, closing: false, cancelled: false };
+      windowLifecycle.set(win, lifecycle);
+      const cancelled = new Promise(resolve => {
+        lifecycle.cancelOpen = () => {
+          lifecycle.cancelled = true;
+          resolve({ status: 'removed' });
+        };
+      });
+      const discardOpen = () => {
+        if (!lifecycle.closing && !win.isDestroyed()) win.destroy();
+        return { opened: false, open: false, cancelled: true };
+      };
       const contentsId = win.webContents.id;
-      let closing = false;
+      let deadline;
       win.on('close', event => {
+        event.preventDefault();
+        if (lifecycle.closing) return;
+        lifecycle.closing = true;
+        lifecycle.cancelOpen?.();
+        if (hud && !lifecycle.reason) state.pluginCloseEpoch.set(kind, ++state.windowOpEpoch);
         if (!win.isDestroyed()) {
           if (hud) rememberHudBounds(kind, win.getBounds(), undefined, true);
-          else state.bounds.set(kind, win.getBounds());
+          else {
+            state.bounds.set(kind, win.getBounds());
+            flushPersistedHudBounds();
+          }
         }
-        if (!isPluginWindowKind(kind) || closing) return;
-        closing = true;
-        event.preventDefault();
-        void win.webContents.executeJavaScript('window.__ekdNativeUI?.remove()')
+        // A failed renderer may never settle remove(). Bound teardown within
+        // closePluginWindowKind's wait, even for a native self-close.
+        const destroy = () => { if (!win.isDestroyed()) win.destroy(); };
+        deadline = setTimeout(destroy, 350);
+        void Promise.resolve().then(() => win.webContents.executeJavaScript('window.__ekdNativeUI?.remove()'))
           .catch(() => {})
-          .then(() => Promise.race([releaseOwnedPluginViews(contentsId), new Promise(resolve => setTimeout(resolve, 250))]))
-          .finally(() => { if (!win.isDestroyed()) win.destroy(); });
+          .then(() => !win.isDestroyed() && waitForWindowWork(releaseOwnedPluginViews(contentsId), 250))
+          .finally(() => { clearTimeout(deadline); destroy(); });
       });
       win.on('closed', () => {
-        state.channels.delete(contentsId);
-        for (const [key, owner] of [...state.pluginCommands]) if (owner === contentsId) state.pluginCommands.delete(key);
+        clearTimeout(deadline);
+        lifecycle.cancelOpen?.();
+        dropWindowState(contentsId);
         const wasCurrent = state.windows.get(kind) === win;
         if (wasCurrent) {
           state.windows.delete(kind);
           state.windowTokens.delete(kind);
         }
-        releaseOwnedPluginViews(contentsId);
-        const isTeardown = state.cleaned || appQuitting || teardownClosingKinds.delete(kind);
         if (hud && wasCurrent && !state.cleaned && !appQuitting) {
-          notifyHudState(kind, false, isTeardown ? 'teardown' : 'user');
+          notifyHudState(kind, false, lifecycle.reason || 'user');
         }
         resolveClosed();
       });
@@ -900,7 +1003,8 @@ async function installNativeBootstrap(options) {
       });
       win.webContents.on('will-frame-navigate', createWillFrameNavigateGuard(true));
       try {
-        await win.loadURL('about:blank');
+        await Promise.race([win.loadURL('about:blank'), cancelled]);
+        if (lifecycle.cancelled) return discardOpen();
         const themeChangeAtBind = latestThemeChange;
         if (themeChangeAtBind !== themeChangeAtOpen) {
           activeSkin = themeChangeAtBind.skin || null;
@@ -911,8 +1015,8 @@ async function installNativeBootstrap(options) {
             console.warn('KimiCode+ 窗口背景色应用失败，继续同步主题与皮肤镜像', error?.message || String(error));
           }
         }
-        await bindRenderer(win.webContents, 'plugin', { popout: true, hud, theme, pluginId: source.pluginId, sourceSessionId: source.sourceSessionId || '' });
-        if (!win.isDestroyed()) {
+        await bindRenderer(win.webContents, 'plugin', { popout: true, hud, theme, pluginId: source.pluginId, sourceSessionId: source.sourceSessionId || '' }, cancelled);
+        if (!lifecycle.cancelled && !win.isDestroyed()) {
           if (latestThemeChange !== themeChangeAtBind) {
             await applyPluginWindowTheme(win, latestThemeChange.theme, latestThemeChange.skin || null).catch(() => {});
           } else if (activeSkin || themeChangeAtBind !== themeChangeAtOpen) {
@@ -920,20 +1024,21 @@ async function installNativeBootstrap(options) {
           }
         }
       } catch (err) {
-        state.channels.delete(contentsId);
+        if (lifecycle.cancelled) return discardOpen();
         const wasCurrent = state.windows.get(kind) === win;
         if (wasCurrent) {
           state.windows.delete(kind);
           state.windowTokens.delete(kind);
         }
         if (!win.isDestroyed()) win.destroy();
-        if (hud && wasCurrent) notifyHudState(kind, false);
+        if (hud && wasCurrent) notifyHudState(kind, false, 'failed');
         resolveClosed();
         throw err;
+      } finally {
+        lifecycle.cancelOpen = null;
       }
-      if (state.cleaned || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch) || state.windows.get(kind) !== win || win.isDestroyed()) {
-        if (!win.isDestroyed()) win.destroy();
-        return { opened: false, open: false };
+      if (lifecycle.cancelled || isPluginWindowOpenCancelled(source.pluginId, source.openEpoch, kind) || state.windows.get(kind) !== win || win.isDestroyed()) {
+        return discardOpen();
       }
       if (hud && typeof win.showInactive === 'function') win.showInactive();
       else { win.show(); win.focus(); }
@@ -944,33 +1049,24 @@ async function installNativeBootstrap(options) {
   async function alignPluginWindowsToMain(contents) {
     if (state.cleaned || !contents || contents.isDestroyed()) return;
     const themeChangeAtRead = latestThemeChange;
-    const read = await Promise.race([
-      Promise.all([
-        contents.executeJavaScript(READ_MAIN_THEME_SCRIPT),
-        contents.executeJavaScript(READ_MAIN_SKIN_SCRIPT).catch(() => null),
-      ]).then(([mainTheme, rawMainSkin]) => ({ ok: true, mainTheme, rawMainSkin })),
-      new Promise(resolve => setTimeout(() => resolve({ ok: false }), 150)),
-    ]).catch(() => ({ ok: false }));
-    if (!read.ok || state.cleaned || contents.isDestroyed()) return;
-    const skin = sanitizeMirroredSkin(read.rawMainSkin);
-    const snapshot = latestThemeChange !== themeChangeAtRead
-      ? latestThemeChange
-      : { theme: activeSkinTheme(read.mainTheme, skin), skin };
+    const read = await readWindowTheme(contents);
+    if (!read || state.cleaned || contents.isDestroyed()) return;
+    const snapshot = latestThemeChange !== themeChangeAtRead ? latestThemeChange : read;
     latestThemeChange = snapshot;
     await Promise.allSettled([...state.windows]
       .filter(([kind, win]) => isPluginWindowKind(kind) && !win.isDestroyed())
       .map(([, win]) => applyPluginWindowTheme(win, snapshot.theme, snapshot.skin)));
   }
-  function bindRenderer(target, surface, extra = {}) {
+  function bindRenderer(target, surface, extra = {}, cancelled) {
     const contentsId = target.id;
     const prev = state.bindChains.get(contentsId) || Promise.resolve();
     const run = prev.catch(() => {}).then(async () => {
       if (state.cleaned || !target || target.isDestroyed()) return { status: 'removed' };
-      for (const [key, owner] of [...state.pluginCommands]) if (owner === contentsId) state.pluginCommands.delete(key);
+      dropCommandRoutes(contentsId);
       releaseOwnedPluginViews(contentsId);
       const key = crypto.randomBytes(32).toString('base64url');
       const instanceId = crypto.randomBytes(16).toString('base64url');
-      state.channels.set(contentsId, { key, instanceId, expectedOrigin: target === currentWC ? 'app://renderer' : 'null' });
+      state.channels.set(contentsId, { key, instanceId, pluginId: extra.pluginId, expectedOrigin: target === currentWC ? 'app://renderer' : 'null' });
       // Theme epochs are assigned by the bootstrap, not the page: a reload
       // gives the new page a strictly larger epoch than any event the old
       // page can still have in flight, so a late stale payload can neither
@@ -979,7 +1075,7 @@ async function installNativeBootstrap(options) {
       const config = {
         endpoint: state.endpoint, bridgeKey: key, instanceId, moduleSource: options.moduleSource, cssSource: options.cssSource,
         coreURL: options.windowsMainBridge ? options.coreURL : '',
-        nativeFeatures: ['hud.compact', 'hud.geometry'],
+        nativeFeatures: ['hud.compact', 'hud.geometry', 'plugin.settingsChanged'],
         bundleHash: options.bundleHash || '',
         appVersion: options.reportedApp || app.getVersion(), electron: process.versions.electron,
         surface, themeEpoch, ...extra,
@@ -1001,8 +1097,13 @@ async function installNativeBootstrap(options) {
           }
         }, 50);
       });
-      const attempt = target.executeJavaScript('(' + options.rendererSource + ')(' + JSON.stringify(config) + ')');
-      const mounted = await Promise.race([attempt, bindGuard]).finally(() => { if (bindTimer) clearInterval(bindTimer); });
+      let mounted;
+      try {
+        const attempt = target.executeJavaScript('(' + options.rendererSource + ')(' + JSON.stringify(config) + ')');
+        mounted = await Promise.race(cancelled ? [attempt, bindGuard, cancelled] : [attempt, bindGuard]);
+      } finally {
+        clearInterval(bindTimer);
+      }
       if (surface === 'host' && mounted?.status === 'installed' && target === mainWindow()) {
         state.themeStamp = { epoch: themeEpoch, seq: 0 };
         await alignPluginWindowsToMain(target).catch(error => console.warn('KimiCode+ host theme alignment failed', error?.message || String(error)));
@@ -1020,8 +1121,131 @@ async function installNativeBootstrap(options) {
     const target = mainWindow();
     if (state.cleaned || !target) return;
     destroyPluginViews();
-    for (const win of state.windows.values()) if (!win.isDestroyed()) win.close();
+    for (const kind of state.windows.keys()) void closePluginWindowKind(kind, false, 'teardown').catch(() => {});
     void bindRenderer(target, 'host').catch(error => console.warn('KimiCode+ host reconnection failed', error.message));
+  }
+  function dropCommandRoutes(contentsId) {
+    for (const [key, owners] of state.pluginCommands) {
+      owners.delete(contentsId);
+      if (!owners.size) state.pluginCommands.delete(key);
+    }
+  }
+  function checkPluginWindow(target, channel, pluginId) {
+    if (!channel || state.cleaned || target.isDestroyed() || state.channels.get(target.id) !== channel
+        || typeof pluginId !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(pluginId)
+        || (target !== currentWC && channel.pluginId !== pluginId)) throw new Error('插件与窗口归属不符');
+  }
+  async function verifiedPluginId(target, channel, token) {
+    const identity = await corePluginAction('runtime.info', token, {});
+    checkPluginWindow(target, channel, identity?.id);
+    return identity.id;
+  }
+  function removeCommandRoute(key, contentsId) {
+    const owners = state.pluginCommands.get(key);
+    if (!owners?.delete(contentsId)) return false;
+    if (!owners.size) state.pluginCommands.delete(key);
+    return true;
+  }
+  function changeCommandRoute(target, payload, register) {
+    const channel = state.channels.get(target.id);
+    return serializeWindowOp('command:' + payload.name, async () => {
+      const pluginId = await verifiedPluginId(target, channel, payload.token);
+      const answer = await corePluginAction('commands.list', payload.token, {});
+      checkPluginWindow(target, channel, pluginId);
+      const key = pluginId + ':' + payload.name;
+      channel.pendingCommands?.delete(key);
+      if (!register) return { removed: removeCommandRoute(key, target.id) };
+      const command = answer?.items?.find(item => item?.name === payload.name && item?.pluginId === pluginId);
+      if (!command) throw new Error('核心没有确认这个命令属于当前插件');
+      const owners = state.pluginCommands.get(key) || new Set();
+      owners.delete(target.id);
+      owners.add(target.id);
+      state.pluginCommands.set(key, owners);
+      return { registered: true, ownerId: pluginId, command: command.name };
+    });
+  }
+  // Each registration has two steps. Protect the core command in between,
+  // without exposing the new window as an executable route until it is ready.
+  function updateCoreCommand(target, action, body, forward) {
+    const channel = state.channels.get(target.id);
+    const { token, params } = JSON.parse(body.toString('utf8'));
+    const name = typeof params?.name === 'string' ? params.name.trim() : '';
+    const requestBody = JSON.stringify({ token, params: { name, title: params?.title } });
+    return serializeWindowOp('command:' + name, async () => {
+      const pluginId = await verifiedPluginId(target, channel, token);
+      const key = pluginId + ':' + name;
+      if (action === 'register') {
+        const result = await forward(requestBody);
+        if (result.status >= 200 && result.status < 300 && state.channels.get(target.id) === channel) {
+          (channel.pendingCommands ??= new Set()).add(key);
+        }
+        return result;
+      }
+      // The renderer releases the process-wide command BEFORE its local route.
+      const others = [...state.channels].some(([id, peer]) => {
+        if (id === target.id || (!peer.pendingCommands?.has(key) && !state.pluginCommands.get(key)?.has(id))) return false;
+        const owner = webContents.fromId(id);
+        return owner && !owner.isDestroyed();
+      });
+      const pending = channel.pendingCommands?.delete(key);
+      if (!others) return forward(requestBody);
+      const answer = await corePluginAction('commands.list', token, {});
+      checkPluginWindow(target, channel, pluginId);
+      if (!answer?.items?.some(item => item?.pluginId === pluginId && item?.name === name)) return forward(requestBody);
+      const removed = removeCommandRoute(key, target.id) || Boolean(pending);
+      return {
+        status: 200, headers: [['Content-Type', 'application/json']],
+        bodyBase64: Buffer.from(JSON.stringify({ value: { removed } })).toString('base64'),
+      };
+    });
+  }
+  async function invokeWindowCommand(target, answer) {
+    const key = answer.ownerId + ':' + answer.command;
+    const owners = state.pluginCommands.get(key);
+    if (owners) {
+      const mainId = mainWindow()?.id;
+      const candidates = [...owners].reverse().filter(id => id !== mainId);
+      if (owners.has(mainId)) candidates.unshift(mainId);
+      const command = JSON.stringify({ command: answer.command, ownerId: answer.ownerId, args: answer.args ?? null });
+      for (const id of candidates) {
+        if (!owners.has(id)) continue;
+        const owner = webContents.fromId(id);
+        const channel = state.channels.get(id);
+        if (!owner || owner.isDestroyed() || !channel || (owner !== currentWC && channel.pluginId !== answer.ownerId)) {
+          dropCommandRoutes(id);
+          continue;
+        }
+        if (isClosing(BrowserWindow.fromWebContents(owner))) continue;
+        if (owner === currentWC && target !== currentWC) focusMainWindow();
+        // Only a missing bridge is safe to retry. Once invoked, even a rejected
+        // promise can mean the handler has already performed its side effect.
+        const result = await owner.executeJavaScript('(async () => { const bridge = window.__ekdPlugins; '
+          + 'if (typeof bridge?.invokeCommand !== "function") return { delivered: false }; '
+          + 'return { delivered: true, value: await bridge.invokeCommand(' + command + ') }; })()');
+        if (result?.delivered === false) continue;
+        return result?.value ?? null;
+      }
+    }
+    const error = new Error('命令所属插件没有可执行的宿主窗口');
+    error.code = 'PLUGIN_COMMAND_UNAVAILABLE';
+    throw error;
+  }
+  async function notifyPluginSettings(target, payload) {
+    const channel = state.channels.get(target.id);
+    if (Object.keys(payload).some(key => key !== 'token')) throw new Error('不允许指定目标插件');
+    const pluginId = await verifiedPluginId(target, channel, payload.token);
+    if (isClosing(BrowserWindow.fromWebContents(target))) return {};
+    const expression = 'window.dispatchEvent(new CustomEvent("ekd:plugin-settings-changed", {detail:' + JSON.stringify({ pluginId }) + '}))';
+    const notify = contents => {
+      if (!contents || contents === target || contents.isDestroyed() || !state.channels.has(contents.id)) return;
+      void contents.executeJavaScript(expression).catch(() => {});
+    };
+    notify(mainWindow());
+    for (const kind of ['plugin:' + pluginId, 'hud:' + pluginId]) {
+      const win = state.windows.get(kind);
+      if (win && !win.isDestroyed() && !isClosing(win)) notify(win.webContents);
+    }
+    return {};
   }
   async function dispatch(target, message, signal) {
     const payload = message.payload || {};
@@ -1037,28 +1261,44 @@ async function installNativeBootstrap(options) {
         }
         const body = payload.bodyBase64 ? Buffer.from(payload.bodyBase64, 'base64') : undefined;
         if (body && body.length > 24 * 1024 * 1024) throw new Error('核心请求体过大');
-        const response = await coreFetch(targetUrl.pathname, { method, headers, body, ...(signal ? { signal } : {}) }, targetUrl.search);
-        const result = Buffer.from(await response.arrayBuffer()).toString('base64');
-        return { status: response.status, headers: [['Content-Type', response.headers.get('content-type') || 'application/json']], bodyBase64: result };
+        const forward = async (requestBody = body) => {
+          const response = await coreFetch(targetUrl.pathname, { method, headers, body: requestBody, ...(signal ? { signal } : {}) }, targetUrl.search);
+          const result = Buffer.from(await response.arrayBuffer()).toString('base64');
+          return { status: response.status, headers: [['Content-Type', response.headers.get('content-type') || 'application/json']], bodyBase64: result };
+        };
+        const command = /^\/enhance\/v1\/plugin-runtime\/commands\.(register|unregister)$/.exec(decodeURIComponent(targetUrl.pathname));
+        if (method === 'POST' && command) return updateCoreCommand(target, command[1], body, forward);
+        return forward();
       }
       case 'window.openSettings': return focusMainWindow().executeJavaScript('window.__ekdNativeUI.openSettings(' + JSON.stringify(typeof payload.tab === 'string' ? payload.tab : '') + ')');
       case 'plugin.window.open': {
+        const channel = state.channels.get(target.id);
         const openEpoch = ++state.windowOpEpoch;
         const answer = await corePluginAction('ui.popout', payload.token, {});
-        if (typeof answer?.pluginId !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(answer.pluginId)) throw new Error('核心返回的插件窗口归属无效');
+        checkPluginWindow(target, channel, answer?.pluginId);
         if (isPluginWindowOpenCancelled(answer.pluginId, openEpoch)) return { opened: false, open: false, cancelled: true };
         return openWindow('plugin:' + answer.pluginId, { pluginId: answer.pluginId, sourceSessionId: typeof payload.sourceSessionId === 'string' ? payload.sourceSessionId : '', openEpoch });
       }
       case 'plugin.hud.open': {
+        const channel = state.channels.get(target.id);
         const openEpoch = ++state.windowOpEpoch;
         const answer = await corePluginAction('ui.hud', payload.token, {});
-        if (typeof answer?.pluginId !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(answer.pluginId)) throw new Error('核心返回的监视条归属无效');
-        if (isPluginWindowOpenCancelled(answer.pluginId, openEpoch)) return { opened: false, open: false, cancelled: true };
+        checkPluginWindow(target, channel, answer?.pluginId);
         const kind = 'hud:' + answer.pluginId;
-        if (typeof payload.token === 'string' && payload.token) state.windowTokens.set(kind, payload.token);
-        return openWindow(kind, { pluginId: answer.pluginId, sourceSessionId: typeof payload.sourceSessionId === 'string' ? payload.sourceSessionId : '', openEpoch });
+        if (isPluginWindowOpenCancelled(answer.pluginId, openEpoch, kind)) return { opened: false, open: false, cancelled: true };
+        return openWindow(kind, { pluginId: answer.pluginId, token: payload.token, sourceSessionId: typeof payload.sourceSessionId === 'string' ? payload.sourceSessionId : '', openEpoch });
       }
       case 'plugin.hud.close': {
+        const channel = state.channels.get(target.id);
+        // A HUD's own runtime token can expire independently of the opener's.
+        // Close this exact WebContents only, never a caller-supplied target.
+        const ownHud = target !== currentWC && channel?.pluginId && state.windows.get('hud:' + channel.pluginId);
+        if (ownHud && !ownHud.isDestroyed() && ownHud.webContents === target) {
+          checkPluginWindow(target, channel, channel.pluginId);
+          ownHud.close();
+          return { closed: true, open: false };
+        }
+        const closeEpoch = ++state.windowOpEpoch;
         let kind = '';
         try {
           const answer = await corePluginAction('ui.hud', payload.token, {});
@@ -1071,7 +1311,8 @@ async function installNativeBootstrap(options) {
           if (!recorded) throw err;
           kind = recorded[0];
         }
-        return closePluginWindowKind(kind, true);
+        checkPluginWindow(target, channel, kind.slice(4));
+        return closePluginWindowKind(kind, true, 'user', closeEpoch);
       }
       case 'host.closePluginWindows': {
         if (target !== currentWC) return { closed: 0 };
@@ -1094,7 +1335,11 @@ async function installNativeBootstrap(options) {
         await Promise.all(kinds.map(kind => closePluginWindowKind(kind, kind.startsWith('hud:'), 'teardown')));
         return { closed: kinds.length };
       }
-      case 'window.close': requirePluginWindow(target).close(); return {};
+      case 'window.close': {
+        const win = requirePluginWindow(target);
+        win.close();
+        return {};
+      }
       case 'window.setAlwaysOnTop': {
         const win = requirePluginWindow(target);
         const pinned = Boolean(payload?.pinned);
@@ -1119,30 +1364,21 @@ async function installNativeBootstrap(options) {
           : HUD_WIDTH;
         const bounds = win.getBounds();
         const workArea = matchingWorkArea(bounds);
-        const bottomEdge = bounds.y + bounds.height;
-        const dockedPosition = bottomDockedHudPositions.get(win);
-        const bottomDocked = (dockedPosition?.x === bounds.x && dockedPosition.y === bounds.y) || (workArea && (
-          workArea.y + workArea.height - bottomEdge <= HUD_BOTTOM_SNAP || bounds.y + bounds.height / 2 > workArea.y + workArea.height / 2
-        ));
-        const y = bottomDocked ? bottomEdge - nextHeight : bounds.y;
-        const rightEdge = bounds.x + bounds.width;
-        const rightDockedPos = rightDockedHudPositions.get(win);
-        const rightDocked = (rightDockedPos?.x === bounds.x && rightDockedPos.y === bounds.y) || (workArea && (
-          workArea.x + workArea.width - rightEdge <= HUD_RIGHT_SNAP || bounds.x + bounds.width / 2 > workArea.x + workArea.width / 2
-        ));
-        const x = nextWidth !== bounds.width && rightDocked ? rightEdge - nextWidth : bounds.x;
-        const finalBounds = clampHudBounds({ x, y, width: nextWidth, height: nextHeight }, workArea);
+        const anchor = hudAnchor(win, bounds, workArea);
+        const x = anchor.horizontal === 'right' ? anchor.x + anchor.width - nextWidth : anchor.x;
+        const y = anchor.vertical === 'bottom' ? anchor.y + anchor.height - nextHeight : anchor.y;
+        const finalBounds = clampWindowPosition({ x, y, width: nextWidth, height: nextHeight }, workArea);
         // Windows can reset the size constraints for a non-resizable window in setBounds.
         if (typeof win.setMinimumSize === 'function') win.setMinimumSize(HUD_MIN_WIDTH, HUD_MIN_HEIGHT);
+        if (typeof win.setMaximumSize === 'function') win.setMaximumSize(HUD_WIDTH, HUD_MAX_HEIGHT);
         programmaticBounds.set(win, { x: finalBounds.x, y: finalBounds.y, at: Date.now() });
         win.setBounds(finalBounds);
-        if (bottomDocked) bottomDockedHudPositions.set(win, finalBounds);
-        else bottomDockedHudPositions.delete(win);
-        if (rightDocked) rightDockedHudPositions.set(win, finalBounds);
-        else rightDockedHudPositions.delete(win);
+        const actual = win.getBounds();
+        programmaticBounds.set(win, { x: actual.x, y: actual.y, at: Date.now() });
+        hudAnchors.set(win, { ...actual, area: workArea, horizontal: anchor.horizontal, vertical: anchor.vertical });
         const collapsed = typeof payload?.collapsed === 'boolean' ? payload.collapsed : nextHeight <= HUD_MIN_HEIGHT;
-        rememberHudBounds(kind, finalBounds, collapsed);
-        return { height: nextHeight, width: nextWidth, bounds: finalBounds };
+        rememberHudBounds(kind, actual, collapsed);
+        return { height: actual.height, width: actual.width, bounds: actual };
       }
       case 'window.ensureWidth': {
         const win = BrowserWindow.fromWebContents(target);
@@ -1244,7 +1480,9 @@ async function installNativeBootstrap(options) {
       // is authorized for browser:view, the core answers with the owner and the
       // canonical URL, and only then does this process touch Electron.
       case 'browser.view.open': {
+        const channel = state.channels.get(target.id);
         return withPluginViewLock(String(payload.instanceId || '') + '/' + String(payload.viewId || ''), async () => {
+          if (target !== currentWC) await verifiedPluginId(target, channel, payload.token);
           const answer = await coreBrowserAction('browser.open', payload.token, { viewId: payload.viewId, instanceId: payload.instanceId, url: payload.url });
           const key = pluginViewKey(answer.pluginId, answer.viewId, answer.instanceId);
           const url = browserURL(answer.url);
@@ -1266,7 +1504,7 @@ async function installNativeBootstrap(options) {
               if (!isBrowserURL(next)) event.preventDefault();
             });
             const pushNavigate = nextUrl => {
-              if (!isBrowserURL(nextUrl)) return;
+              if (!isBrowserURL(nextUrl) || state.pluginViews.get(key) !== view) return;
               const ownerContents = webContents.fromId(state.pluginViewOwners.get(key));
               if (!ownerContents || ownerContents.isDestroyed()) return;
               const event = { pluginId: answer.pluginId, instanceId: answer.instanceId, viewId: answer.viewId, url: String(nextUrl) };
@@ -1281,15 +1519,17 @@ async function installNativeBootstrap(options) {
           }
           try {
             if (view.webContents.getURL() !== url) await view.webContents.loadURL(url);
-            if (target.isDestroyed() || state.channels.get(target.id)?.instanceId !== answer.instanceId) {
+            if (target.isDestroyed() || state.channels.get(target.id)?.instanceId !== answer.instanceId || state.pluginViews.get(key) !== view) {
               throw new Error('插件网页视图宿主窗口已关闭');
             }
           } catch (error) {
             // A page that never loaded leaves nothing usable behind: the Electron
             // view goes away and the core record is released, so a retry starts
             // from a clean state instead of reusing a broken view.
-            dropPluginView(key);
-            await coreBrowserAction('browser.close', payload.token, { viewId: answer.viewId, instanceId: answer.instanceId }).catch(() => {});
+            if (state.pluginViews.get(key) === view) {
+              dropPluginView(key);
+              await coreBrowserAction('browser.close', payload.token, { viewId: answer.viewId, instanceId: answer.instanceId }).catch(() => {});
+            }
             throw error;
           }
           if (!created && state.pluginViewTokens.get(key) !== payload.token) state.pluginViewTokens.set(key, payload.token);
@@ -1302,7 +1542,7 @@ async function installNativeBootstrap(options) {
           const { key, view } = livePluginView(answer, target);
           const url = browserURL(answer.url);
           if (view.webContents.getURL() !== url) await view.webContents.loadURL(url);
-          state.pluginViewTokens.set(key, payload.token);
+          rememberViewToken(key, view, payload.token);
           return { pluginId: answer.pluginId, viewId: answer.viewId, url: answer.url };
         });
       }
@@ -1327,7 +1567,7 @@ async function installNativeBootstrap(options) {
         const { key, view } = livePluginView(answer, target);
         const url = currentPluginPage(view);
         await shell.openExternal(url);
-        state.pluginViewTokens.set(key, payload.token);
+          rememberViewToken(key, view, payload.token);
         return { pluginId: answer.pluginId, viewId: answer.viewId, url };
       }
       case 'browser.view.bounds': {
@@ -1345,7 +1585,7 @@ async function installNativeBootstrap(options) {
         const { key, view } = livePluginView(answer, target);
         currentPluginPage(view);
         const text = await view.webContents.executeJavaScript('window.getSelection()?.toString() || document.querySelector("main")?.innerText || document.body.innerText');
-        state.pluginViewTokens.set(key, payload.token);
+          rememberViewToken(key, view, payload.token);
         return String(text || '').slice(0, 200000);
       }
       case 'browser.view.adapter': {
@@ -1353,7 +1593,7 @@ async function installNativeBootstrap(options) {
         const { key, view } = livePluginView(answer, target);
         currentPluginPage(view);
         const result = await runSiteAdapter(view.webContents, answer.adapter);
-        state.pluginViewTokens.set(key, payload.token);
+          rememberViewToken(key, view, payload.token);
         return result;
       }
       case 'browser.view.close': {
@@ -1374,40 +1614,16 @@ async function installNativeBootstrap(options) {
           return { closed: dropPluginView(key) || interrupted };
         });
       }
-      case 'plugin.command.register': {
-        const identity = await corePluginAction('runtime.info', payload.token, {});
-        const answer = await corePluginAction('commands.list', payload.token, {});
-        const command = answer?.items?.find(item => item?.name === payload.name && item?.pluginId === identity?.id);
-        if (!command || typeof command.pluginId !== 'string') throw new Error('核心没有确认这个命令属于当前插件');
-        state.pluginCommands.set(command.pluginId + ':' + command.name, target.id);
-        return { registered: true, ownerId: command.pluginId, command: command.name };
-      }
-      case 'plugin.command.unregister': {
-        await corePluginAction('commands.list', payload.token, {});
-        let removed = false;
-        for (const [key, owner] of [...state.pluginCommands]) {
-          if (owner === target.id && key.endsWith(':' + payload.name)) {
-            state.pluginCommands.delete(key);
-            removed = true;
-          }
-        }
-        return { removed };
-      }
+      case 'plugin.command.register': return changeCommandRoute(target, payload, true);
+      case 'plugin.command.unregister': return changeCommandRoute(target, payload, false);
       case 'plugin.command.invoke': {
+        const channel = state.channels.get(target.id);
+        if (target !== currentWC) await verifiedPluginId(target, channel, payload.token);
         const answer = await corePluginAction('commands.invoke', payload.token, { command: payload.name, args: payload.args ?? null });
-        const key = answer?.ownerId + ':' + answer?.command;
-        const ownerId = state.pluginCommands.get(key);
-        const owner = webContents.fromId(ownerId);
-        if (!owner || owner.isDestroyed()) {
-          const error = new Error('命令所属插件没有可执行的宿主窗口');
-          error.code = 'PLUGIN_COMMAND_UNAVAILABLE';
-          throw error;
-        }
-        if (owner === currentWC && target !== currentWC) focusMainWindow();
-        const targetCommand = { command: answer.command, ownerId: answer.ownerId, args: answer.args ?? null };
-        const value = await owner.executeJavaScript('window.__ekdPlugins ? window.__ekdPlugins.invokeCommand(' + JSON.stringify(targetCommand) + ') : Promise.reject(new Error("命令所属插件的宿主尚未就绪"))');
-        return value === undefined ? null : value;
+        if (state.cleaned || target.isDestroyed() || state.channels.get(target.id) !== channel) throw new Error('命令调用窗口已失效');
+        return invokeWindowCommand(target, answer);
       }
+      case 'host.pluginSettingsChanged': return notifyPluginSettings(target, payload);
       case 'host.extractBrowser': {
         const browser = ownedBrowser(target, payload.mode);
         if (!browser || browser.isDestroyed()) throw new Error('请先打开增强程序创建的网页聊天');
@@ -1443,6 +1659,10 @@ async function installNativeBootstrap(options) {
       // (`browser.view.open`), so the action grammar allows dotted prefixes
       // rather than a single one.
       if (body.protocol !== 1 || !id || id.length > 100 || typeof body.action !== 'string' || body.action.length > 80 || !/^(?:[a-z]+\.){0,4}[a-zA-Z][a-zA-Z0-9]*$/.test(body.action)) throw new Error('增强桥请求格式无效');
+      if (request.owner.isDestroyed() || state.channels.get(request.owner.id) !== channel) {
+        json(response, 403, { error: { code: 'RPC_OWNER', message: '增强桥窗口已失效' } }, origin);
+        return;
+      }
       const result = await dispatch(request.owner, { id, action: body.action, payload: body.payload }, rpcController.signal);
       if (!response.writableEnded && !response.destroyed) {
         json(response, 200, { protocol: 1, id, result }, origin);
@@ -1573,11 +1793,15 @@ async function installNativeBootstrap(options) {
   // loopback server, the core session and the app listeners outlive it. Only the
   // state that belonged to that window goes away, so a reopened window starts
   // from a clean slate without a second integration or a leaked channel.
-  function dropMainWindowState(contentsId) {
+  function dropWindowState(contentsId) {
+    const instanceId = state.channels.get(contentsId)?.instanceId;
+    if (instanceId) {
+      for (const lock of state.pluginViewQueues.keys()) {
+        if (lock.startsWith(instanceId + '/')) state.pluginViewQueues.delete(lock);
+      }
+    }
     state.channels.delete(contentsId);
-    for (const [key, owner] of [...state.pluginCommands]) if (owner === contentsId) state.pluginCommands.delete(key);
-    state.overlayEntries = [];
-    state.activeOverlayMenu = null;
+    dropCommandRoutes(contentsId);
     void releaseOwnedPluginViews(contentsId);
     const view = state.views.get(contentsId);
     if (view) {
@@ -1596,7 +1820,11 @@ async function installNativeBootstrap(options) {
     if (!contents) return;
     unattachMainWebContents(contents);
     currentWC = null;
-    if (!state.cleaned) dropMainWindowState(contents.id);
+    if (!state.cleaned) {
+      state.overlayEntries = [];
+      state.activeOverlayMenu = null;
+      dropWindowState(contents.id);
+    }
   };
   function attachMainWebContents(next) {
     if (!next || next.isDestroyed()) throw new Error('增强主窗口尚未打开，请从托盘菜单或 Dock 重新打开 Kimi Code 窗口');
@@ -1628,8 +1856,11 @@ async function installNativeBootstrap(options) {
   state.cleanup = () => (state.cleanupPromise ??= (async () => {
     state.cleaned = true;
     for (const [kind, win] of state.windows) {
-      if (kind.startsWith('hud:') && win && !win.isDestroyed()) {
-        try { rememberHudBounds(kind, win.getBounds(), undefined, false); } catch {}
+      if (isPluginWindowKind(kind) && win && !win.isDestroyed()) {
+        try {
+          if (kind.startsWith('hud:')) rememberHudBounds(kind, win.getBounds(), undefined, false);
+          else state.bounds.set(kind, win.getBounds());
+        } catch {}
       }
     }
     flushPersistedHudBounds();

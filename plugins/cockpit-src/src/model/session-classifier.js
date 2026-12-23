@@ -142,11 +142,15 @@ export function parseApprovalObject(item, session, activityHint, firstSeenMap, n
   };
 }
 
+function allEndedSinceView(activityHint, viewFetchedAt) {
+  const received = Number(activityHint?.allEndedReceivedMs) || 0;
+  return received > 0 && (!viewFetchedAt || received >= viewFetchedAt);
+}
+
 export function extractPendingApprovals(session, view, activityHint, firstSeenMap, nowMs = Date.now(), viewFetchedAt = 0) {
   const results = [];
   const seenIds = new Set();
-  const allEndedReceivedMs = Number(activityHint?.allEndedReceivedMs) || 0;
-  const endedByAllSinceView = allEndedReceivedMs > 0 && (!viewFetchedAt || allEndedReceivedMs >= viewFetchedAt);
+  const endedByAllSinceView = allEndedSinceView(activityHint, viewFetchedAt);
   const isEndedInHint = interactionId => {
     if (activityHint?.optimisticApprovals?.has(interactionId)) return true;
     if (!interactionId || !activityHint?.endedIds) return false;
@@ -235,6 +239,14 @@ export function extractPendingApprovals(session, view, activityHint, firstSeenMa
   return results;
 }
 
+function lastNonProbe(entries) {
+  if (!Array.isArray(entries)) return null;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    if (entries[i] && entries[i].origin?.kind !== "keepalive_probe") return entries[i];
+  }
+  return null;
+}
+
 export function detectSessionError(session, view, activityHint, isRunningNow) {
   const viewStatus = firstNonEmptyString(view?.session?.status).toLowerCase();
   const viewActivity = firstNonEmptyString(view?.session?.activity).toLowerCase();
@@ -249,14 +261,8 @@ export function detectSessionError(session, view, activityHint, isRunningNow) {
     return { kind: "error", label: "报错中断", reason: view.turnsError.trim() };
   }
 
-  const turns = Array.isArray(view?.turns) ? view.turns : [];
-  if (turns.length > 0 && !isRunningNow) {
-    let latestTurn = null;
-    for (let i = turns.length - 1; i >= 0; i -= 1) {
-      if (turns[i]?.origin?.kind === "keepalive_probe") continue;
-      latestTurn = turns[i];
-      break;
-    }
+  if (!isRunningNow) {
+    const latestTurn = lastNonProbe(view?.turns);
     if (latestTurn) {
       const turnErr = latestTurn?.error;
       const turnOutcome = firstNonEmptyString(latestTurn?.outcome, latestTurn?.status, latestTurn?.end_reason).toLowerCase();
@@ -268,16 +274,7 @@ export function detectSessionError(session, view, activityHint, isRunningNow) {
         return { kind: "error", label: "报错中断", reason: `最近回合结束异常（${turnOutcome}）` };
       }
     }
-  }
-
-  const messages = Array.isArray(view?.messages) ? view.messages : [];
-  if (messages.length > 0 && !isRunningNow) {
-    let lastMsg = null;
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i]?.origin?.kind === "keepalive_probe") continue;
-      lastMsg = messages[i];
-      break;
-    }
+    const lastMsg = lastNonProbe(view?.messages);
     if (lastMsg && (lastMsg?.role === "error" || lastMsg?.errorCode)) {
       const msg = firstNonEmptyString(lastMsg.text, lastMsg.errorCode) || "最近消息包含错误";
       return { kind: "error", label: "报错中断", reason: truncateText(msg, 180) };
@@ -301,20 +298,11 @@ export function resolveLastProgressMs(session, view, activityHint, runningSinceM
     parseTimestampMs(view?.session?.updated_at ?? view?.session?.updatedAt),
     activityHint?.lastActivityMs || 0,
   ];
-  const turns = Array.isArray(view?.turns) ? view.turns : [];
-  if (turns.length > 0) {
-    const lastTurn = turns[turns.length - 1];
-    candidates.push(parseTimestampMs(lastTurn?.ended_at ?? lastTurn?.started_at));
-    const steps = Array.isArray(lastTurn?.steps) ? lastTurn.steps : [];
-    if (steps.length > 0) {
-      const lastStep = steps[steps.length - 1];
-      candidates.push(parseTimestampMs(lastStep?.ended_at ?? lastStep?.started_at));
-    }
-  }
-  const messages = Array.isArray(view?.messages) ? view.messages : [];
-  if (messages.length > 0) {
-    candidates.push(parseTimestampMs(messages[messages.length - 1]?.at));
-  }
+  const lastTurn = lastNonProbe(view?.turns);
+  const lastStep = lastNonProbe(lastTurn?.steps);
+  candidates.push(parseTimestampMs(lastTurn?.ended_at ?? lastTurn?.started_at));
+  candidates.push(parseTimestampMs(lastStep?.ended_at ?? lastStep?.started_at));
+  candidates.push(parseTimestampMs(lastNonProbe(view?.messages)?.at));
   const latest = Math.max(0, ...candidates.filter(v => Number.isFinite(v) && v > 0));
   if (latest > 0) return latest;
   if (runningSinceMap) {
@@ -326,9 +314,8 @@ export function resolveLastProgressMs(session, view, activityHint, runningSinceM
 
 export function resolveRunStartMs(session, view, activityHint, runningSinceMap, nowMs) {
   if (activityHint?.turnStartedMs > 0) return activityHint.turnStartedMs;
-  const turns = Array.isArray(view?.turns) ? view.turns : [];
-  if (turns.length > 0) {
-    const lastTurn = turns[turns.length - 1];
+  const lastTurn = lastNonProbe(view?.turns);
+  if (lastTurn) {
     const started = parseTimestampMs(lastTurn?.started_at ?? lastTurn?.startedAt);
     if (started > 0 && !lastTurn?.ended_at && !lastTurn?.endedAt) {
       return started;
@@ -372,34 +359,33 @@ export function classifyCockpitSessions({
     const viewFetchedAt = Number(viewFetchedAtById?.get?.(session.id)) || 0;
     const extraTasks = tasksById.get(session.id);
     const activityHint = activityById.get(session.id) || null;
-    const viewPhase = firstNonEmptyString(view?.session?.phase, view?.phase).toLowerCase();
+    const turnId = turnIdOf(raw);
+    const turnEnded = isEndedTurn(activityHint, { turnId, updatedAtMs: session.updatedAtMs }, nowMs);
+    const listIdle = session.phase ? session.phase === "idle"
+      : !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
+    const currentView = turnEnded || listIdle ? null : view;
+    const viewSession = currentView?.session;
+    const viewPhase = firstNonEmptyString(viewSession?.phase, currentView?.phase).toLowerCase();
     const reportedPhase = session.phase || (SESSION_PHASES.has(viewPhase) ? viewPhase : "");
-    const turnEnded = isEndedTurn(activityHint, { turnId: turnIdOf(raw), updatedAtMs: session.updatedAtMs }, nowMs);
     const phase = turnEnded && (reportedPhase === "running" || reportedPhase === "awaiting_approval") ? "" : reportedPhase;
     let isBackground = phase === "background";
-    const listIdle = !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
-    const currentView = turnEnded || listIdle ? null : view;
 
-    const viewPendingSpecified = Boolean(
-      view?.session
-      && (view.session.pending_interaction !== undefined || view.session.pendingInteraction !== undefined),
-    );
-    const viewPendingInfo = viewPendingSpecified
-      ? parsePendingInteraction(view.session.pending_interaction, view.session.pendingInteraction)
+    const viewPendingInfo = viewSession?.pending_interaction !== undefined || viewSession?.pendingInteraction !== undefined
+      ? parsePendingInteraction(viewSession.pending_interaction, viewSession.pendingInteraction)
       : null;
 
-    const mergedSession = view?.session
+    const mergedSession = viewSession
       ? {
           ...session,
-          title: firstNonEmptyString(view.session.title, session.title),
-          cwd: firstNonEmptyString(view.session.cwd, session.cwd),
-          cwdShort: shortWorkdir(firstNonEmptyString(view.session.cwd, session.cwd)),
-          model: firstNonEmptyString(view.session.model, view.agent?.model, view.session.agent_config?.model, session.model),
-          busy: Boolean(view.session.busy ?? session.busy),
-          mainTurnActive: Boolean(view.session.main_turn_active ?? session.mainTurnActive),
-          status: firstNonEmptyString(view.session.status, session.status).toLowerCase(),
-          activity: firstNonEmptyString(view.session.activity, session.activity).toLowerCase(),
-          usage: session.usage || (view.session.usage ? normalizeSessionItem(view.session)?.usage : null),
+          title: firstNonEmptyString(viewSession.title, session.title),
+          cwd: firstNonEmptyString(viewSession.cwd, session.cwd),
+          cwdShort: shortWorkdir(firstNonEmptyString(viewSession.cwd, session.cwd)),
+          model: firstNonEmptyString(viewSession.model, currentView.agent?.model, viewSession.agent_config?.model, session.model),
+          busy: Boolean(viewSession.busy ?? session.busy),
+          mainTurnActive: Boolean(viewSession.main_turn_active ?? session.mainTurnActive),
+          status: firstNonEmptyString(viewSession.status, session.status).toLowerCase(),
+          activity: firstNonEmptyString(viewSession.activity, session.activity).toLowerCase(),
+          usage: session.usage || (viewSession.usage ? normalizeSessionItem(viewSession)?.usage : null),
           ...(viewPendingInfo
             ? {
                 pendingInteraction: viewPendingInfo.active ? (viewPendingInfo.id || viewPendingInfo.kind) : "",
@@ -419,8 +405,10 @@ export function classifyCockpitSessions({
     if (!phase && activeTasks.length && !session.busy && !session.mainTurnActive && !ACTIVE_SESSION_STATES.has(session.activity) && !ACTIVE_SESSION_STATES.has(session.status)) isBackground = true;
 
     const sessionApprovals = phase === "awaiting_approval" || (!phase && !turnEnded)
-      ? extractPendingApprovals(mergedSession, view, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
-    if (phase === "awaiting_approval" && sessionApprovals.length === 0 && !activityHint?.endedIds?.has(session.pendingInteractionId) && !(session.pendingInteractionId ? activityHint?.optimisticApprovals?.has(session.pendingInteractionId) : activityHint?.optimisticApprovals?.size)) {
+      ? extractPendingApprovals(mergedSession, currentView, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
+    if (phase === "awaiting_approval" && sessionApprovals.length === 0
+        && !allEndedSinceView(activityHint, viewFetchedAt) && !activityHint?.endedIds?.has(session.pendingInteractionId)
+        && !(session.pendingInteractionId ? activityHint?.optimisticApprovals?.has(session.pendingInteractionId) : activityHint?.optimisticApprovals?.size)) {
       const source = session.hasPendingInteraction ? session : mergedSession;
       sessionApprovals.push(parseApprovalObject({ id: source.pendingInteractionId, kind: source.pendingInteractionKind },
         mergedSession, activityHint, firstSeenApprovals, nowMs));
@@ -447,10 +435,17 @@ export function classifyCockpitSessions({
       runningSinceMap.delete(mergedSession.id);
     }
 
+    // A missed turn.started can leave lastError set on older, phase-less
+    // hosts. Only supersede it with evidence from a newer turn, never by age.
+    const end = activityHint?.turnEnd;
+    const newerTurn = end && !turnEnded && session.updatedAtMs > (end.publishedMs || end.receivedMs)
+      && ((end.turnId && turnId && end.turnId !== turnId)
+        || (listIdle && /^(completed|succeeded|success)$/i.test(session.lastTurnReason)));
+    const errorHint = newerTurn ? null : activityHint;
     const errorInfo = phase === "error" ? {
       kind: "error", label: "报错中断",
-      reason: firstNonEmptyString(activityHint?.lastError, view?.turnsError, session.lastTurnReason, "会话异常中断"),
-    } : !phase ? detectSessionError(session, currentView, activityHint, isRunning) : null;
+      reason: firstNonEmptyString(errorHint?.lastError, currentView?.turnsError, session.lastTurnReason, "会话异常中断"),
+    } : !phase ? detectSessionError(session, currentView, errorHint, isRunning) : null;
     const lastProgressMs = resolveLastProgressMs(mergedSession, currentView, activityHint, isRunning ? runningSinceMap : null, nowMs);
     const issueTasks = tasks.filter(task => task.level !== "long_running"
       && !(task.interactionId && sessionApprovals.some(approval => approval.interactionId === task.interactionId)));

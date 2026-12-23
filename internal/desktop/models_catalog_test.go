@@ -89,6 +89,8 @@ func TestModelsListPublishesTheWholeCatalogEntry(t *testing.T) {
 				"display_name":    "Alpha",
 				"capabilities":    []any{"image_in"},
 				"support_efforts": []any{"low"},
+				"default_effort":  "high",
+				"off_effort":      "none",
 			},
 		}})
 	}))
@@ -116,7 +118,7 @@ func TestModelsListPublishesTheWholeCatalogEntry(t *testing.T) {
 		t.Fatalf("models.list = %#v", items)
 	}
 	item := items[0]
-	if item.Provider != "team" || item.Capabilities[0] != "image_in" || item.SupportEfforts[0] != "low" {
+	if item.Provider != "team" || item.Capabilities[0] != "image_in" || item.SupportEfforts[0] != "low" || item.DefaultEffort != "high" || item.OffEffort != "none" {
 		t.Fatalf("models.list dropped catalog fields: %#v", item)
 	}
 }

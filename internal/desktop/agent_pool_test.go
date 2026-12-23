@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -348,7 +349,7 @@ func applyTOMLSecondaryReloadWithOptions(currentState json.RawMessage, tomlBytes
 			write(f.Key, f.Value)
 		}
 		if len(modelsEntries) > 0 {
-			write("models", orderedJSONObject(modelsEntries))
+			write("models", orderedJSONObject(modelsEntries, nil))
 		}
 		buf.WriteByte('}')
 		newSec = json.RawMessage(buf.Bytes())
@@ -641,10 +642,256 @@ func TestAgentsPoolGetPreservesKeyOrder(t *testing.T) {
 	}
 }
 
+func TestAgentsPoolStructuredModelReadAndRuntimePatches(t *testing.T) {
+	store := newAgentConfigStoreState(`{
+		"secondary_model": {
+			"followMain": false, "providers": ["p"], "rule": "route by task",
+			"models": {"z": {"description": "Review", "effort": "high", "future": {"x": 1}}, "a": "Quick"}
+		},
+		"subagent": {"timeout_ms": 60000, "extra": true},
+		"loop_control": {"max_steps_per_turn": 10, "future": "keep"},
+		"permission": {"rules": [], "dangerous_command_guard": false}
+	}`)
+	svc := newAgentPoolTestService(t, store)
+	before := store.snapshot()
+	snap := mustAction(t, svc, "agents.pool.get", `{}`)
+	wantEntries := []any{map[string]any{"key": "z", "desc": "Review"}, map[string]any{"key": "a", "desc": "Quick"}}
+	if !reflect.DeepEqual(snap["entries"], wantEntries) || snap["timeoutMs"] != float64(60000) || snap["maxStepsPerTurn"] != float64(10) {
+		t.Fatalf("unexpected structured pool snapshot: %#v", snap)
+	}
+	if rules := mustAction(t, svc, "agents.rules.get", `{}`); rules["dangerousCommandGuard"] != false {
+		t.Fatalf("rules unavailable: %#v", rules)
+	}
+	for _, patch := range []string{`"timeoutMs":1501`, `"maxStepsPerTurn":77`} {
+		snap = mustAction(t, svc, "agents.pool.set", fmt.Sprintf(`{"revision":%q,%s}`, snap["revision"], patch))
+		if snap["readbackMatched"] != true || !reflect.DeepEqual(snap["entries"], wantEntries) {
+			t.Fatalf("runtime patch %s changed pool: %#v", patch, snap)
+		}
+	}
+	if posts := store.recordedPosts(); !reflect.DeepEqual(posts, []string{`{"subagent":{"timeout_ms":1501}}`, `{"loop_control":{"max_steps_per_turn":77}}`}) {
+		t.Fatalf("unexpected /config patches: %v", posts)
+	}
+	before["subagent"].(map[string]any)["timeout_ms"] = float64(1501)
+	before["loop_control"].(map[string]any)["max_steps_per_turn"] = float64(77)
+	if after := store.snapshot(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("runtime patches changed unrelated fields: %#v", after)
+	}
+}
+
+func TestAgentsPoolProfileKeepsStructuredModel(t *testing.T) {
+	store := newAgentConfigStoreState(`{
+		"secondary_model": {
+			"followMain": false, "providers": ["p"], "rule": "route by task", "default_model": "p/z",
+			"models": {"p/z": {"description": "Review", "effort": "high", "future": {"x": 1}}}
+		},
+		"subagent": {"timeout_ms": 60000}
+	}`)
+	svc := newAgentPoolTestService(t, store)
+	before := store.snapshot()["secondary_model"]
+	snap := mustAction(t, svc, "agents.pool.get", `{}`)
+	// Profiles submits entries and defaultModel even for a timeout-only difference.
+	out := mustAction(t, svc, "agents.pool.set", fmt.Sprintf(`{"revision":%q,"clearPool":false,"entries":[{"key":"p/z","desc":"Review"}],"defaultModel":"p/z","timeoutMs":2500}`, snap["revision"]))
+	if after := store.snapshot()["secondary_model"]; !reflect.DeepEqual(before, after) || out["timeoutMs"] != float64(2500) {
+		t.Errorf("profile replaced structured model: %#v (readback %v)", after, out["readbackMatched"])
+	}
+	// The official settings can update fields omitted from the legacy pool
+	// snapshot between the revision check and the merge.
+	store.mu.Lock()
+	store.onPostFn = func(string) {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		store.applyPatch([]byte(`{"secondary_model":{"rule":"new rule","providers":["p","q"],"models":{"p/z":{"effort":"low"}}}}`))
+	}
+	store.mu.Unlock()
+	before.(map[string]any)["rule"] = "new rule"
+	before.(map[string]any)["providers"] = []any{"p", "q"}
+	before.(map[string]any)["models"].(map[string]any)["p/z"].(map[string]any)["effort"] = "low"
+	before.(map[string]any)["models"].(map[string]any)["p/z"].(map[string]any)["description"] = "Review updated"
+	mustAction(t, svc, "agents.pool.set", fmt.Sprintf(`{"revision":%q,"entries":[{"key":"p/z","desc":"Review updated"}],"defaultModel":"p/z"}`, out["revision"]))
+	if after := store.snapshot()["secondary_model"]; !reflect.DeepEqual(before, after) {
+		t.Fatalf("profile description edit lost structured fields: %#v", after)
+	}
+}
+
+func TestAgentsPoolRejectsLossyProfileReorder(t *testing.T) {
+	const objectJSON = `{"description":"Review","effort":"high"}`
+	const objectTOML = `{ description = "Review", effort = "high" }`
+	for _, tc := range []struct{ name, kap, disk string }{
+		{"both", objectJSON, objectTOML},
+		{"disk", `"Review"`, objectTOML},
+		{"kap", objectJSON, `"Review"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newAgentConfigStoreState(`{"secondary_model":{"models":{"p/z":` + tc.kap + `,"p/a":"Quick"}}}`)
+			svc := newAgentPoolTestService(t, store)
+			original := "[secondary_model.models]\n\"p/z\" = " + tc.disk + "\n\"p/a\" = \"Quick\"\n"
+			if err := os.WriteFile(store.configPath, []byte(original), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store.lastTOML = []byte(original)
+			snap := mustAction(t, svc, "agents.pool.get", `{}`)
+			_, err := svc.Action(context.Background(), "agents.pool.set", json.RawMessage(fmt.Sprintf(
+				`{"revision":%q,"entries":[{"key":"p/a","desc":"Quick"},{"key":"p/z","desc":"Review"}],"defaultModel":"p/a"}`, snap["revision"])))
+			wantNativeFailure(t, err, "AGENT_CONFIG_CONFLICT", http.StatusConflict)
+			if got, err := os.ReadFile(store.configPath); err != nil || string(got) != original || len(store.recordedPosts()) > 0 {
+				t.Fatalf("lossy reorder touched config: %v\n%s", err, got)
+			}
+		})
+	}
+}
+
+// The legacy mock only replays string descriptions. Reload the complete fixture
+// for each GET so object-valued models really round-trip.
+func agentPoolServiceFromTOML(t *testing.T, original string) (*NativeService, *agentConfigStore) {
+	t.Helper()
+	store := newAgentConfigStoreState(`{}`)
+	svc := newAgentPoolTestService(t, store)
+	if err := os.WriteFile(store.configPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store.ignoreReload = true
+	store.onGetFn = func(int) {
+		data, err := os.ReadFile(store.configPath)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		doc, err := parseTOMLDocument(string(data))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		store.mu.Lock()
+		store.state = marshalJSONValue(doc)
+		store.mu.Unlock()
+	}
+	return svc, store
+}
+
+func TestAgentsPoolRuntimeClearPreservesSecondaryModel(t *testing.T) {
+	for _, tc := range []struct{ name, config string }{
+		{"object", `[secondary_model]
+followMain = false
+providers = ["p"]
+rule = "route by task"
+[secondary_model.models]
+# Keep the official model metadata.
+z = { description = "Review", effort = "high", future = { x = 1 } }
+a = "Quick"
+`},
+		{"inline", `secondary_model = { followMain = true, models = { z = { description = "Review", effort = "high" } } }
+`},
+		{"absent", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := tc.config + "[subagent]\ntimeout_ms = 60000\nextra = true\n[loop_control]\nmax_steps_per_turn = 10\n"
+			svc, store := agentPoolServiceFromTOML(t, original)
+			snap := mustAction(t, svc, "agents.pool.get", `{}`)
+			out := mustAction(t, svc, "agents.pool.set", fmt.Sprintf(`{"revision":%q,"clearTimeout":true}`, snap["revision"]))
+			if out["timeoutMs"] != float64(0) || out["readbackMatched"] != true {
+				t.Fatalf("timeout clear failed: %#v", out)
+			}
+			got, err := os.ReadFile(store.configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !sameManagedTOMLState([]byte(original), got, nil) || !strings.Contains(string(got), "extra = true") {
+				t.Fatalf("clearTimeout rewrote unrelated config despite successful readback:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestAgentsPoolRuntimeClearMergedRollback(t *testing.T) {
+	const original = `subagent = { timeout_ms = 60000, extra = { text = "a # b" } } # limit note
+[secondary_model.models]
+z = { description = "Review", effort = "high", future = { x = 1 } }
+`
+	const concurrent = "\n[providers.other]\nname = \"Other\"\n"
+	svc, store := agentPoolServiceFromTOML(t, original)
+	snap := mustAction(t, svc, "agents.pool.get", `{}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store.failGetFn = func(gc int) bool {
+		if gc != 3 {
+			return false
+		}
+		data, err := os.ReadFile(store.configPath)
+		if err != nil || bytes.Contains(data, []byte("timeout_ms")) {
+			t.Errorf("clear did not reach disk: %v\n%s", err, data)
+		} else if err := os.WriteFile(store.configPath, append(data, concurrent...), 0o600); err != nil {
+			t.Error(err)
+		}
+		cancel()
+		return true
+	}
+	_, err := svc.Action(ctx, "agents.pool.set", json.RawMessage(fmt.Sprintf(`{"revision":%q,"clearTimeout":true}`, snap["revision"])))
+	if err != context.Canceled {
+		t.Fatalf("expected successful rollback on cancellation, got %v", err)
+	}
+	got, err := os.ReadFile(store.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := parseTOMLDocument(original + concurrent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := parseTOMLDocument(string(got))
+	if err != nil || !reflect.DeepEqual(after, want) || !strings.Contains(string(got), "# limit note") {
+		t.Fatalf("rollback lost model metadata, runtime settings or concurrent update: %v\n%s", err, got)
+	}
+}
+
+func TestAgentsPoolRuntimeRootFieldsKeepScopeAndComments(t *testing.T) {
+	for _, tc := range []struct{ name, runtime string }{
+		{"dotted", "subagent.timeout_ms = 60000 # keep limit note\nsubagent.extra = { text = \"a # b\" }\n"},
+		{"inline", "subagent = { timeout_ms = 60000, extra = { text = \"a # b\" } } # keep limit note\n"},
+		{"same comment", "subagent.timeout_ms = 60000 # keep limit note\nsubagent.extra = \"x\" # keep limit note\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := `# root comment
+example = """
+subagent.timeout_ms = 888
+[providers.not_a_table]
+"""
+secondary_model.models.z = { description = "Review", effort = "high" } # keep model note
+` + tc.runtime + `# keep unrelated fields
+root_note = "root"
+[providers.demo]
+name = "demo"
+[loop_control]
+max_steps_per_turn = 10
+`
+			before, err := parseTOMLDocument(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc, store := agentPoolServiceFromTOML(t, original)
+			snap := mustAction(t, svc, "agents.pool.get", `{}`)
+			mustAction(t, svc, "agents.pool.set", fmt.Sprintf(`{"revision":%q,"clearTimeout":true}`, snap["revision"]))
+			updated, err := os.ReadFile(store.configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(before["subagent"].(map[string]any), "timeout_ms")
+			after, err := parseTOMLDocument(string(updated))
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("runtime fields changed scope: %v\n%s", err, updated)
+			}
+			for _, comment := range []string{"# root comment", "# keep model note", "# keep limit note", "# keep unrelated fields"} {
+				if strings.Count(string(updated), comment) != strings.Count(original, comment) {
+					t.Fatalf("lost or duplicated %q:\n%s", comment, updated)
+				}
+			}
+		})
+	}
+}
+
 func TestAgentsPoolGetDefaultsWhenUnset(t *testing.T) {
 	service := newAgentPoolTestService(t, newAgentConfigStore(map[string]any{}))
 	result := mustAction(t, service, "agents.pool.get", `{}`)
-	if entries, ok := result["entries"].([]any); ok && len(entries) != 0 {
+	if entries, ok := result["entries"].([]any); !ok || len(entries) != 0 {
 		t.Fatalf("entries = %#v, want empty", result["entries"])
 	}
 	if result["timeoutMinutes"] != float64(0) || result["maxStepsPerTurn"] != float64(0) {
@@ -746,7 +993,7 @@ func TestAgentsPoolSetClearPool(t *testing.T) {
 		t.Fatalf("secondary_model should be removed after clearPool: %#v", state["secondary_model"])
 	}
 	second := mustAction(t, service, "agents.pool.get", `{}`)
-	if entries, ok := second["entries"].([]any); ok && len(entries) != 0 {
+	if entries, ok := second["entries"].([]any); !ok || len(entries) != 0 {
 		t.Fatalf("entries after clear = %#v, want empty", second["entries"])
 	}
 }
@@ -965,7 +1212,7 @@ func TestAgentsPoolClearAndStandaloneTimeoutAndMaxSteps(t *testing.T) {
 
 	// 2. Explicit clearPool with entries: [] must succeed.
 	res2 := mustAction(t, service, "agents.pool.set", `{"revision":"`+res1["revision"].(string)+`","clearPool":true,"entries":[]}`)
-	if entries, ok := res2["entries"].([]any); ok && len(entries) != 0 {
+	if entries, ok := res2["entries"].([]any); !ok || len(entries) != 0 {
 		t.Fatalf("clearPool entries = %#v, want empty", entries)
 	}
 

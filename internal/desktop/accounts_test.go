@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"enhancedkimi/internal/credentials"
+	"enhancedkimi/internal/quota"
 	"enhancedkimi/internal/storage"
 )
 
@@ -1883,6 +1884,145 @@ func makeStep3QuotaSummary(userID string, now time.Time, rem5h float64, reset5h 
 		Windows:               w,
 		Wallet:                &AccountWalletSummary{Present: walletStatus != "not_applicable", Status: walletStatus, ObservedAt: storage.SortableTime(now)},
 		CheckedAt:             storage.SortableTime(now),
+	}
+}
+
+func TestAccountRelayMonthlyWindows(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	shortReset, monthReset := now.Add(time.Hour), now.Add(24*time.Hour)
+	for _, tc := range []struct {
+		name                 string
+		short, total, coding float64
+		bottleneck           string
+		wait                 time.Time
+	}{
+		{"monthly subset is the bottleneck", 0.25, 0.5, 0.75, "limit_month_code", time.Time{}},
+		{"5h exhausted", 1, 0.5, 0.25, "limit_5h", shortReset},
+		{"month exhausted", 0.25, 1, 0.25, "limit_month_total", monthReset},
+		{"both exhausted", 1, 0.5, 1, "limit_month_code", monthReset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, code := quota.ParseCodeUsageReply(map[string]any{"usages": map[string]any{
+				"limit_5h":          map[string]any{"used_ratio": tc.short, "reset_time": shortReset.Format(time.RFC3339)},
+				"limit_month_total": map[string]any{"used_ratio": tc.total, "reset_time": monthReset.Format(time.RFC3339)},
+				"limit_month_code":  map[string]any{"used_ratio": tc.coding, "reset_time": monthReset.Format(time.RFC3339)},
+			}})
+			if code != "" {
+				t.Fatal(code)
+			}
+			q := buildAccountQuotaSummaryFromCodePayload(payload, nil, storage.SortableTime(now))
+			wantLabel := q.Windows[tc.bottleneck].Label
+			acc := AccountSummary{ID: "monthly", CredentialSaved: true, Status: accountStatusReady, Quota: &q}
+			selectAccount := func() RelaySelectionResult {
+				return (&NativeService{}).selectRelayAccount(context.Background(), []AccountSummary{acc}, nil, relaySelectionRequest{Now: now})
+			}
+			for _, legacy := range []bool{false, true} {
+				if legacy {
+					q.Windows["limit_7d"] = AccountQuotaWindow{Key: "limit_7d", Status: QuotaWindowNotApplicable}
+				} else {
+					delete(q.Windows, "limit_7d")
+				}
+				got := selectAccount()
+				if tc.wait.IsZero() {
+					if got.Selected == nil || got.Selected.BottleneckRemaining != 25 ||
+						got.Selected.BottleneckWindow != wantLabel || got.Selected.LongTermPressureBucket != 2 {
+						t.Fatalf("legacy=%v expected monthly bottleneck, got %+v", legacy, got.Selected)
+					}
+				} else if got.Selected != nil || got.WaitTarget == nil || !got.WaitTarget.Known ||
+					got.WaitTarget.WaitUntil != storage.SortableTime(tc.wait) || got.WaitTarget.BlockingWindow != wantLabel {
+					t.Fatalf("legacy=%v unexpected wait target %+v", legacy, got.WaitTarget)
+				}
+			}
+
+			// Unknown applicability is not authoritative evidence that the week is absent.
+			delete(q.Windows, "limit_7d")
+			q.SevenDayApplicability = QuotaWindowUnknown
+			if _, admitted, _, _ := evaluateSubscriptionQuotaAdmission(q, false, 1, now); admitted {
+				t.Fatal("unknown weekly status admitted an automated request")
+			}
+			if got := selectAccount(); got.Selected != nil || got.WaitTarget == nil || got.WaitTarget.Known {
+				t.Fatalf("unknown weekly status promised a relay or reset: %+v, %+v", got.Selected, got.WaitTarget)
+			}
+		})
+	}
+}
+
+func TestAccountRelayWaitRequiresValidEvidence(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	stale := storage.SortableTime(now.Add(-quotaFreshnessTTL - time.Minute))
+	reset := storage.SortableTime(now.Add(time.Hour))
+	for _, tc := range []struct {
+		name   string
+		change func(*AccountQuotaSummary)
+	}{
+		{"stale check", func(q *AccountQuotaSummary) { q.CheckedAt = stale }},
+		{"stale wallet", func(q *AccountQuotaSummary) { q.Wallet.ObservedAt = stale }},
+		{"invalid wallet", func(q *AccountQuotaSummary) { q.Wallet.Status = "" }},
+		{"other principal", func(q *AccountQuotaSummary) { q.Principal.UserID = "other" }},
+		{"stale window", func(q *AccountQuotaSummary) {
+			w := q.Windows["limit_5h"]
+			w.ObservedAt = stale
+			q.Windows[w.Key] = w
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := makeStep3QuotaSummary("user", now, 0, &reset, nil, nil, "disabled")
+			tc.change(&q)
+			acc := AccountSummary{ID: "monthly", UserID: "user", CredentialSaved: true, Status: accountStatusReady, Quota: &q}
+			got := (&NativeService{}).selectRelayAccount(context.Background(), []AccountSummary{acc}, nil, relaySelectionRequest{Now: now})
+			if got.Selected != nil || got.WaitTarget == nil || got.WaitTarget.Known {
+				t.Fatalf("invalid evidence returned a reset target: %+v", got.WaitTarget)
+			}
+		})
+	}
+}
+
+func TestAccountRelayUnreadableWeekAlias(t *testing.T) {
+	payload, code := quota.ParseCodeUsageReply(map[string]any{"usages": map[string]any{
+		"limit_5h": map[string]any{"used_ratio": 0.1},
+		"limit_7d": map[string]any{"used_ratio": 0.2},
+		"weekly":   map[string]any{},
+	}})
+	if code != "" {
+		t.Fatal(code)
+	}
+	q := buildAccountQuotaSummaryFromCodePayload(payload, nil, storage.SortableTime(time.Now().UTC()))
+	if q.SevenDayApplicability != QuotaWindowUnknown || q.Limit7dUsed != nil {
+		t.Fatalf("unreadable week alias was hidden: %+v", q)
+	}
+}
+
+func TestAccountRelayInvalidWindowReading(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	invalid := -0.1
+	for _, win := range []AccountQuotaWindow{
+		{UsedRatio: &invalid}, {UsedPercent: &invalid}, {RemainingPercent: &invalid},
+	} {
+		q := makeStep3QuotaSummary("user", now, 80, nil, nil, nil, "disabled")
+		reset := storage.SortableTime(now.Add(time.Hour))
+		win.Key, win.Status, win.ResetAt = "limit_month_code", QuotaWindowKnown, &reset
+		q.Windows[win.Key] = win
+		acc := AccountSummary{ID: "monthly", UserID: "user", CredentialSaved: true, Status: accountStatusReady, Quota: &q}
+		got := (&NativeService{}).selectRelayAccount(context.Background(), []AccountSummary{acc}, nil, relaySelectionRequest{Now: now})
+		if got.Selected != nil || got.WaitTarget == nil || got.WaitTarget.Known {
+			t.Errorf("invalid monthly reading yielded candidate=%+v wait=%+v", got.Selected, got.WaitTarget)
+		}
+	}
+}
+
+func TestAccountRelayConflictingWeekAliasResets(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	payload, code := quota.ParseCodeUsageReply(map[string]any{"usages": map[string]any{
+		"limit_5h": map[string]any{"used_ratio": 0.1},
+		"limit_7d": map[string]any{"used_ratio": 0.2, "reset_time": now.Add(time.Hour).Format(time.RFC3339)},
+		"weekly":   map[string]any{"usedRatio": 0.1, "resetAt": now.Add(-time.Hour).Format(time.RFC3339)},
+	}})
+	if code != "" {
+		t.Fatal(code)
+	}
+	q := buildAccountQuotaSummaryFromCodePayload(payload, nil, storage.SortableTime(now))
+	if _, admitted, _, _ := evaluateSubscriptionQuotaAdmission(q, false, 1, now); admitted {
+		t.Fatal("an expired week alias was masked by a higher reading")
 	}
 }
 

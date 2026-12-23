@@ -1527,6 +1527,73 @@ func accountWalletFromCodeWallet(w *quota.CodeUsageWallet, observedAt string) *A
 	}
 }
 
+func accountQuotaWindowKey(key string) string {
+	switch key {
+	case "limit5h":
+		return "limit_5h"
+	case "weekly", "limit7d":
+		return "limit_7d"
+	case "monthTotal", "limitMonthTotal":
+		return "limit_month_total"
+	case "monthCode", "limitMonthCode":
+		return "limit_month_code"
+	default:
+		return key
+	}
+}
+
+func accountQuotaWindowLabel(key string) string {
+	switch key {
+	case "limit_5h":
+		return "5 小时窗口"
+	case "limit_7d":
+		return "每周窗口"
+	case "limit_month_total":
+		return "月度总额"
+	case "limit_month_code":
+		return "月度（Kimi Code 部分）"
+	default:
+		return key
+	}
+}
+
+// Derive the compatibility fields from the final windows, including live
+// overrides that invalidate a cached reading. A missing week is different
+// from a reported week whose ratio could not be read.
+func (q *AccountQuotaSummary) syncWindowFields() {
+	short := q.Windows["limit_5h"]
+	week, hasWeek := q.Windows["limit_7d"]
+	q.Limit5hUsed, q.Limit5hReset = short.UsedPercent, short.ResetAt
+	q.Limit7dUsed, q.Limit7dReset = week.UsedPercent, week.ResetAt
+	switch {
+	case hasWeek:
+		q.SevenDayApplicability = week.Status
+	case short.Status == QuotaWindowKnown:
+		q.SevenDayApplicability = QuotaWindowNotApplicable
+	default:
+		q.SevenDayApplicability = QuotaWindowUnknown
+	}
+	q.LimitMonthTotal, q.LimitMonthCode = nil, nil
+	if total := q.Windows["limit_month_total"]; total.Status == QuotaWindowKnown {
+		q.LimitMonthTotal = &total
+	}
+	if code := q.Windows["limit_month_code"]; code.Status == QuotaWindowKnown {
+		q.LimitMonthCode = &code
+	}
+}
+
+func (q *AccountQuotaSummary) addUnreadableWindows(notes []string, observedAt string) {
+	for _, note := range notes {
+		_, raw, ok := strings.Cut(note, ":")
+		key := accountQuotaWindowKey(strings.TrimSpace(raw))
+		if !ok || key == "" {
+			continue
+		}
+		// A second spelling with a failed read must not be silently discarded.
+		q.Windows[key] = AccountQuotaWindow{Key: key, Label: accountQuotaWindowLabel(key), Status: QuotaWindowUnknown, ObservedAt: observedAt}
+	}
+}
+
 func buildAccountQuotaSummaryFromCodePayload(payload quota.CodeUsagePayload, principal *PrincipalBinding, nowStr string) AccountQuotaSummary {
 	summary := AccountQuotaSummary{
 		Status:    "ok",
@@ -1536,12 +1603,32 @@ func buildAccountQuotaSummaryFromCodePayload(payload quota.CodeUsagePayload, pri
 		CheckedAt: nowStr,
 	}
 	for _, w := range payload.Windows {
+		key := accountQuotaWindowKey(w.Key)
 		ratio := w.UsedRatio
+		if existing, exists := summary.Windows[key]; exists {
+			if existing.UsedRatio == nil {
+				continue
+			}
+			// The Code parser can also return an older weekly alias alongside
+			// limit_7d. Only compare ratios for the same reset period.
+			if (existing.ResetAt == nil) != (w.ResetAt == nil) ||
+				(w.ResetAt != nil && !sameQuotaReset(*existing.ResetAt, *w.ResetAt)) {
+				summary.Windows[key] = AccountQuotaWindow{Key: key, Label: existing.Label, Status: QuotaWindowUnknown, ObservedAt: nowStr}
+				continue
+			}
+			if *existing.UsedRatio >= ratio {
+				continue
+			}
+		}
 		usedPct := w.UsedPercent
 		remPct := w.RemainingPercent
-		win := AccountQuotaWindow{
-			Key:              w.Key,
-			Label:            w.Label,
+		label := w.Label
+		if label == "" || label == w.Key {
+			label = accountQuotaWindowLabel(key)
+		}
+		summary.Windows[key] = AccountQuotaWindow{
+			Key:              key,
+			Label:            label,
 			Status:           QuotaWindowKnown,
 			UsedRatio:        &ratio,
 			UsedPercent:      &usedPct,
@@ -1549,60 +1636,9 @@ func buildAccountQuotaSummaryFromCodePayload(payload quota.CodeUsagePayload, pri
 			ResetAt:          w.ResetAt,
 			ObservedAt:       nowStr,
 		}
-		summary.Windows[w.Key] = win
-		switch w.Key {
-		case "limit_5h":
-			summary.Limit5hUsed = &usedPct
-			summary.Limit5hReset = w.ResetAt
-		case "limit_7d":
-			summary.Limit7dUsed = &usedPct
-			summary.Limit7dReset = w.ResetAt
-			summary.SevenDayApplicability = QuotaWindowKnown
-		case "limit_month_total":
-			copied := win
-			summary.LimitMonthTotal = &copied
-		case "limit_month_code":
-			copied := win
-			summary.LimitMonthCode = &copied
-		}
 	}
-	has7dNote := false
-	for _, note := range payload.Notes {
-		if strings.HasSuffix(note, ":limit_7d") {
-			has7dNote = true
-		}
-		if idx := strings.IndexByte(note, ':'); idx > 0 && idx+1 < len(note) {
-			wKey := strings.TrimSpace(note[idx+1:])
-			if wKey != "" {
-				if _, exists := summary.Windows[wKey]; !exists {
-					summary.Windows[wKey] = AccountQuotaWindow{
-						Key:        wKey,
-						Status:     QuotaWindowUnknown,
-						ObservedAt: nowStr,
-					}
-				}
-			}
-		}
-	}
-	if _, has7d := summary.Windows["limit_7d"]; !has7d {
-		if has7dNote || len(payload.Windows) == 0 {
-			summary.SevenDayApplicability = QuotaWindowUnknown
-			summary.Windows["limit_7d"] = AccountQuotaWindow{
-				Key:        "limit_7d",
-				Label:      "每周窗口",
-				Status:     QuotaWindowUnknown,
-				ObservedAt: nowStr,
-			}
-		} else {
-			summary.SevenDayApplicability = QuotaWindowNotApplicable
-			summary.Windows["limit_7d"] = AccountQuotaWindow{
-				Key:        "limit_7d",
-				Label:      "每周窗口",
-				Status:     QuotaWindowNotApplicable,
-				ObservedAt: nowStr,
-			}
-		}
-	}
+	summary.addUnreadableWindows(payload.Notes, nowStr)
+	summary.syncWindowFields()
 	if len(payload.Windows) == 0 {
 		summary.Status = "unknown"
 		summary.Error = "未返回可用的订阅额度窗口"
@@ -1927,17 +1963,32 @@ func windowRemainingPercent(win AccountQuotaWindow) (float64, bool) {
 	case win.UsedPercent != nil:
 		rem = 100.0 - *win.UsedPercent
 	case win.UsedRatio != nil:
-		rem = (1.0 - *win.UsedRatio) * 100.0
+		rem = 100 - *win.UsedRatio*100
 	default:
 		return 0, false
 	}
-	if rem < 0 {
-		rem = 0
-	}
-	if rem > 100 {
-		rem = 100
+	if math.IsNaN(rem) || rem < 0 || rem > 100 {
+		return 0, false
 	}
 	return rem, true
+}
+
+// Old summaries may have an explicit not_applicable placeholder. Unknown
+// applicability or a missing declared window cannot prove a safe relay time.
+func (q *AccountQuotaSummary) weeklyWindowResolved() bool {
+	week, exists := q.Windows["limit_7d"]
+	switch q.SevenDayApplicability {
+	case QuotaWindowKnown:
+		return exists && week.Status == QuotaWindowKnown
+	case QuotaWindowNotApplicable:
+		return !exists || week.Status == QuotaWindowNotApplicable
+	default:
+		return false
+	}
+}
+
+func (q *AccountQuotaSummary) matchesAccount(userID string) bool {
+	return q.Principal == nil || strings.TrimSpace(q.Principal.UserID) == "" || strings.TrimSpace(q.Principal.UserID) == userID
 }
 
 func longTermPressureBucket(summary *AccountQuotaSummary) int {
@@ -2066,14 +2117,14 @@ func (s *NativeService) evaluateAccountFeasibility(ctx context.Context, acc Acco
 		return accountFeasibility{modelIncompatible: true}
 	}
 	// Freshness TTL & Principal ownership check.
-	if acc.Quota.Principal != nil && strings.TrimSpace(acc.Quota.Principal.UserID) != "" && strings.TrimSpace(acc.Quota.Principal.UserID) != acc.UserID {
+	if !acc.Quota.matchesAccount(acc.UserID) {
 		return accountFeasibility{}
 	}
 	checkedAt, parsed := parseAccountQuotaTimestamp(acc.Quota.CheckedAt)
 	if !parsed || now.Sub(checkedAt) > quotaFreshnessTTL {
 		return accountFeasibility{}
 	}
-	if acc.Quota.SevenDayApplicability != QuotaWindowKnown && acc.Quota.SevenDayApplicability != QuotaWindowNotApplicable {
+	if !acc.Quota.weeklyWindowResolved() {
 		return accountFeasibility{}
 	}
 	if len(acc.Quota.Windows) == 0 {
@@ -2179,10 +2230,12 @@ func (s *NativeService) computeRelayWaitTarget(accounts []AccountSummary, rowsBy
 
 	for i := range accounts {
 		acc := &accounts[i]
-		if acc.Status == accountStatusReloginRequired || !acc.CredentialSaved || acc.Quota == nil || acc.Quota.Status == "auth_rejected" || acc.Quota.Status != "ok" {
+		if acc.Status != accountStatusReady || !acc.CredentialSaved || acc.Quota == nil || !acc.Quota.matchesAccount(acc.UserID) {
 			continue
 		}
-		if acc.Quota.Wallet == nil || acc.Quota.Wallet.Status == "unknown" || (acc.Quota.Wallet.Status == "enabled" && !req.AllowWallet) {
+		// A zero reserve checks all timestamps and the wallet but allows
+		// exhausted windows so we can calculate their joint reset below.
+		if _, ok, _, _ := evaluateSubscriptionQuotaAdmission(*acc.Quota, req.AllowWallet, 0, now); !ok {
 			continue
 		}
 		if !accountSupportsRequiredModels(rowsByID[acc.ID].ModelsJSON, req.RequiredModels) {
@@ -2193,15 +2246,11 @@ func (s *NativeService) computeRelayWaitTarget(accounts []AccountSummary, rowsBy
 		var maxReset time.Time
 		var maxWindow string
 		definite := true
-		hasBlocking := false
 
 		if bStr := relayState.BackoffUntil[acc.ID]; bStr != "" {
 			if bAt, ok := parseAccountQuotaTimestamp(bStr); ok && now.Before(bAt) {
-				hasBlocking = true
-				if maxReset.IsZero() || bAt.After(maxReset) {
-					maxReset = bAt
-					maxWindow = "backoff"
-				}
+				maxReset = bAt
+				maxWindow = "backoff"
 			}
 		}
 
@@ -2211,42 +2260,26 @@ func (s *NativeService) computeRelayWaitTarget(accounts []AccountSummary, rowsBy
 			if win.Status == QuotaWindowNotApplicable {
 				continue
 			}
-			if win.Status != QuotaWindowKnown {
+			rem, _ := windowRemainingPercent(win) // validated by evaluateSubscriptionQuotaAdmission
+			if rem-req.ReservePercent+1e-9 >= reqTotal {
+				continue
+			}
+			// Even one blocking window without a reset rules out an estimate.
+			if win.ResetAt == nil {
 				definite = false
 				break
 			}
-			rem, hasRem := windowRemainingPercent(win)
-			if !hasRem {
+			reset, ok := parseQuotaResetTime(*win.ResetAt)
+			if !ok || !now.Before(reset) {
 				definite = false
 				break
 			}
-			var reset time.Time
-			var hasValidFutureReset bool
-			if win.ResetAt != nil && strings.TrimSpace(*win.ResetAt) != "" {
-				if r, ok := parseQuotaResetTime(*win.ResetAt); ok && now.Before(r) {
-					reset = r
-					hasValidFutureReset = true
-				} else {
-					// Expired or unparseable ResetAt: cannot promise recovery time without refresh.
-					definite = false
-					break
-				}
-			}
-			isBlocking := (rem - req.ReservePercent + 1e-9) < reqTotal
-			if isBlocking {
-				hasBlocking = true
-				if !hasValidFutureReset {
-					// Missing ResetAt on a blocking window -> cannot promise recovery time.
-					definite = false
-					break
-				}
-				if maxReset.IsZero() || reset.After(maxReset) {
-					maxReset = reset
-					maxWindow = firstNonEmpty(win.Label, win.Key)
-				}
+			if reset.After(maxReset) {
+				maxReset = reset
+				maxWindow = firstNonEmpty(win.Label, accountQuotaWindowLabel(k))
 			}
 		}
-		if !definite || !hasBlocking || maxReset.IsZero() {
+		if !definite || maxReset.IsZero() {
 			continue
 		}
 		if bestAcc == nil || maxReset.Before(bestTime) || (maxReset.Equal(bestTime) && acc.ID < bestAcc.ID) {
@@ -3989,7 +4022,7 @@ func (s *NativeService) cancelPendingSwitchIfTarget(targetID string) {
 }
 
 func (s *NativeService) quotaNeedRefresh(summary *AccountQuotaSummary, now time.Time) bool {
-	if summary == nil || summary.Status != "ok" {
+	if summary == nil || summary.Status != "ok" || !summary.weeklyWindowResolved() {
 		return true
 	}
 	checked, ok := parseAccountQuotaTimestamp(summary.CheckedAt)
@@ -4000,7 +4033,7 @@ func (s *NativeService) quotaNeedRefresh(summary *AccountQuotaSummary, now time.
 		if win.Status == QuotaWindowNotApplicable {
 			continue
 		}
-		if win.Status != QuotaWindowKnown {
+		if _, valid := windowRemainingPercent(win); !valid {
 			return true
 		}
 		if win.ResetAt != nil && strings.TrimSpace(*win.ResetAt) != "" {

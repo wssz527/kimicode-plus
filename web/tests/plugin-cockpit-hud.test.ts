@@ -417,8 +417,8 @@ test("HUD collapsed mode requests 40px on hud.compact core and uses compact sing
   assert.ok(root.classList.contains("is-collapsed-compact"));
   assert.deepEqual(
     root.querySelectorAll(".ekdp-ck-hud-controls button").map(btn => btn.getAttribute("data-ekdp-hud-action")),
-    ["toggle-collapse"],
-    "collapsed narrow pill must show only the expand control button",
+    ["toggle-collapse", "close"],
+    "the compact HUD must be closable without expanding first",
   );
   assert.equal(root.querySelector(".ekdp-ck-hud-body"), null, "collapsed HUD must not render card list body");
   assert.equal(root.querySelectorAll(".ekdp-ck-hud-item").length, 0, "collapsed HUD must never render half-cards");

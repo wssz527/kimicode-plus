@@ -18,6 +18,15 @@ export function issueEvidence(item) {
 import { el } from "./dom.js";
 import { COMMAND_GUARD_OPEN } from "../model/guard-alerts.js";
 
+function liveClock(sinceMs, prefix = "", fallback = "0s") {
+  if (!(sinceMs > 0)) return { text: fallback };
+  return {
+    "data-ekdp-live-since": String(sinceMs),
+    "data-ekdp-live-prefix": prefix || undefined,
+    text: `${prefix}${formatDuration(Math.max(0, Date.now() - sinceMs))}`,
+  };
+}
+
 export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner }) {
   function renderConfirmableButton(doc, { confirmKey, busyKey, label, confirmLabel, busyLabel, variantClass = "is-danger", extraClass = "", stopPropagation = false, onConfirm }) {
     const isBusy = state.busyActions.has(busyKey);
@@ -194,12 +203,7 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
             ? el(doc, "span", { class: "ekdp-ck-badge is-mono", title: item.cwd, text: item.cwdShort })
             : null,
         ]),
-        el(doc, "span", {
-          class: "ekdp-ck-timer",
-          "data-ekdp-live-since": String(item.waitingSinceMs),
-          "data-ekdp-live-prefix": "已等 ",
-          text: `已等 ${formatDuration(item.waitingMs)}`,
-        }),
+        el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.waitingSinceMs, "已等 ") }),
       ]),
       el(doc, "div", { class: "ekdp-ck-detail-box" }, detailNodes),
       cardError ? el(doc, "p", { class: "ekdp-ck-card-error", role: "alert", text: cardError }) : null,
@@ -221,9 +225,7 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
               el(doc, "span", { class: "ekdp-ck-subtask-title", title: task.description, text: `${taskKindLabel(task.kind)} · ${task.description}` }),
               el(doc, "span", {
                 class: "ekdp-ck-subtask-meta",
-                "data-ekdp-live-since": task.startedAtMs ? String(task.startedAtMs) : "",
-                "data-ekdp-live-prefix": "后台任务已运行 ",
-                text: task.startedAtMs ? `后台任务已运行 ${formatDuration(task.elapsedMs)}` : `状态：${task.status}`,
+                ...liveClock(task.startedAtMs, "后台任务已运行 ", `状态：${task.status}`),
               }),
             ]),
             renderConfirmableButton(doc, {
@@ -324,12 +326,7 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
               const isSilentLike = item.reasonCode === "silent" || item.reasonCode === "retrying"
                 || (!item.reasonCode && item.kind === "TASK_STALLED");
               const prefix = isSilentLike ? "静默 " : "已持续 ";
-              return el(doc, "span", {
-                class: "ekdp-ck-timer",
-                "data-ekdp-live-since": String(item.sinceMs),
-                "data-ekdp-live-prefix": prefix,
-                text: `${prefix}${formatDuration(item.durationMs)}`,
-              });
+              return el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.sinceMs, prefix) });
             })()
           : null,
       ]),
@@ -393,7 +390,7 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
         el(doc, "span", { class: "ekdp-ck-subtask-title", text: `${taskKindLabel(task.kind)} · ${task.description}`, title: task.description }),
         el(doc, "span", { class: "ekdp-ck-subtask-meta", text: task.lastProgressMs ? `${task.label} · 最近进展 ${formatClock(task.lastProgressMs)}` : task.label }),
       ]),
-      el(doc, "span", { class: "ekdp-ck-timer", "data-ekdp-live-since": task.startedAtMs, text: formatDuration(task.elapsedMs) }),
+      el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(task.startedAtMs) }),
     ]));
     return el(doc, "article", { class: "ekdp-ck-card is-running", "data-ekdp-session-id": item.sessionId }, [
       el(doc, "div", { class: "ekdp-ck-card-top" }, [
@@ -413,12 +410,7 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
             ? el(doc, "span", { class: "ekdp-ck-badge is-mono", title: item.cwd, text: item.cwdShort })
             : null,
         ]),
-        el(doc, "span", {
-          class: "ekdp-ck-timer",
-          "data-ekdp-live-since": String(item.startedAtMs),
-          "data-ekdp-live-prefix": "已运行 ",
-          text: `已运行 ${formatDuration(item.elapsedMs)}`,
-        }),
+        el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.startedAtMs, "已运行 ") }),
       ]),
       metaBadges.length > 0 ? el(doc, "div", { class: "ekdp-ck-meta-strip" }, metaBadges) : null,
       isRelayOnly && item.relaySummary ? el(doc, "p", { class: "ekdp-ck-reason", text: item.relaySummary }) : null,
@@ -560,11 +552,7 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
         item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
-          el(doc, "span", {
-            class: "ekdp-ck-timer",
-            "data-ekdp-live-since": String(item.waitingSinceMs),
-            text: formatDuration(item.waitingMs),
-          }),
+          el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.waitingSinceMs) }),
         ]),
         el(doc, "div", {
           class: `ekdp-ck-hud-snippet${cardError ? " is-error" : ""}`,
@@ -602,11 +590,7 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
           item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           item.sinceMs
-            ? el(doc, "span", {
-                class: "ekdp-ck-timer",
-                "data-ekdp-live-since": String(item.sinceMs),
-                text: formatDuration(item.durationMs),
-              })
+            ? el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.sinceMs) })
             : null,
         ]),
         el(doc, "div", {
@@ -704,13 +688,11 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: "ekdp-ck-dot is-accent is-live", "aria-hidden": "true" }),
           item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+          item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+          item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           hasBg ? el(doc, "span", { class: "ekdp-ck-badge is-accent is-tabular", text: bgLabel }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
-          el(doc, "span", {
-            class: "ekdp-ck-timer",
-            "data-ekdp-live-since": String(item.startedAtMs),
-            text: formatDuration(item.elapsedMs),
-          }),
+          el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.startedAtMs) }),
         ]),
         el(doc, "div", {
           class: `ekdp-ck-hud-snippet${cardError ? " is-error" : ""}`,

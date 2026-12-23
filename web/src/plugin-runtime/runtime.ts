@@ -444,6 +444,8 @@ export interface RuntimeOptions {
   onFaultTrip?: (id: string, error: unknown, decision: FaultDecision) => void;
   /** Called after a plugin finishes activate() and reports readiness to the core. */
   onActivated?: (id: string, info: { token: string; revision?: number | string }) => void | Promise<void>;
+  /** Called after a schema-driven plugin settings form saves every field successfully. */
+  onPluginSettingsSaved?: (token: string) => void;
   /** Called when the core indicates a plugin sync is required (for example after rollback). */
   onSyncRequired?: (reason?: string, detail?: unknown) => void | Promise<void>;
   /**
@@ -3299,17 +3301,18 @@ export function createPluginRuntime(options: RuntimeOptions) {
           }
           try {
             if (hasSchema && schema) {
+              const saveHooks = { onSaved: () => options.onPluginSettingsSaved?.(install.token) };
               if (hasCustom) {
                 const schemaHost = createSettingsMountRoot(mountRoot);
                 schemaHost.className = "ekdp-schema-header";
                 mountRoot.append(schemaHost);
-                childScope.add(await renderSchemaSettings(settingsContext, schemaHost, schema));
+                childScope.add(await renderSchemaSettings(settingsContext, schemaHost, schema, saveHooks));
                 const customHost = createSettingsMountRoot(mountRoot);
                 customHost.className = "ekdp-settings-custom";
                 mountRoot.append(customHost);
                 childScope.add(await resolvedSettingsModule!.renderSettings(settingsContext, customHost));
               } else {
-                childScope.add(await renderSchemaSettings(settingsContext, mountRoot, schema));
+                childScope.add(await renderSchemaSettings(settingsContext, mountRoot, schema, saveHooks));
               }
             } else if (resolvedSettingsModule) {
               childScope.add(await resolvedSettingsModule.renderSettings(settingsContext, mountRoot));

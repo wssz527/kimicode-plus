@@ -14,14 +14,21 @@ import { FakeDocument } from "./helpers/fake-dom.js";
 const { formatQuotaSummary } = await import(new URL("../../../../plugins/accounts/renderer.js", import.meta.url).href) as {
   formatQuotaSummary(quota: Record<string, unknown> | null | undefined): string;
 };
+const { relayQuotaFresh, relayCandidates, computeRelayWaitTarget, relayQuotaLabel } =
+  await import(new URL("../../../../plugins/accounts-src/src/model/quota.js", import.meta.url).href) as {
+    relayQuotaFresh(q: Record<string, unknown>, now: number, opts?: Record<string, unknown>): boolean;
+    relayCandidates(state: Record<string, unknown>, now: number, opts?: Record<string, unknown>): Array<Record<string, unknown>>;
+    computeRelayWaitTarget(state: Record<string, unknown>, now: number, opts?: Record<string, unknown>): Record<string, unknown>;
+    relayQuotaLabel(candidate: Record<string, unknown>): string;
+  };
 
 test("account quota summaries keep missing and failed values unknown and surface new-plan / monthly / wallet fields", () => {
-  assert.equal(formatQuotaSummary(null), "5小时：未知 · 每周：未知");
-  assert.equal(formatQuotaSummary(undefined), "5小时：未知 · 每周：未知");
-  assert.match(formatQuotaSummary({ status: "unknown", error: "network_error" }), /5小时：未知 · 每周：未知/);
+  assert.equal(formatQuotaSummary(null), "5小时：未知");
+  assert.equal(formatQuotaSummary(undefined), "5小时：未知");
+  assert.equal(formatQuotaSummary({ status: "unknown", error: "network_error" }), "5小时：未知（network_error）");
   assert.equal(formatQuotaSummary({ status: "auth_rejected" }), "令牌已失效，需要重新登录");
   assert.match(formatQuotaSummary({ status: "ok", limit5hUsed: 24.6, limit7dUsed: 71.2 }), /5小时 剩余 75%[\s\S]*每周 剩余 29%/);
-  assert.match(formatQuotaSummary({ status: "ok", limit5hUsed: 0, limit7dUsed: undefined }), /5小时 剩余 100%[\s\S]*每周：未知/);
+  assert.equal(formatQuotaSummary({ status: "ok", limit5hUsed: 0 }), "5小时 剩余 100%（已用 0%）");
 
   const newPlanSummary = formatQuotaSummary({
     status: "ok",
@@ -32,23 +39,185 @@ test("account quota summaries keep missing and failed values unknown and surface
     wallet: { present: true, status: "enabled", balanceCents: 1250, currency: "¥" },
   });
   assert.match(newPlanSummary, /5小时 剩余 80%/);
-  assert.match(newPlanSummary, /每周：不适用/);
+  assert.doesNotMatch(newPlanSummary, /每周/);
   assert.match(newPlanSummary, /月总 剩余 70%/);
   assert.match(newPlanSummary, /月Code 剩余 90%/);
   assert.match(newPlanSummary, /按量钱包：已开启（余额 ¥12\.50）/);
 });
 
-test("multi-window quota model handles 7d not_applicable, monthly exhaustion fail-closed, expired reset, wallet guard, ranking, and waitTarget", async () => {
-  const {
-    relayQuotaFresh,
-    relayCandidates,
-    computeRelayWaitTarget,
-  } = await import(new URL("../../../../plugins/accounts-src/src/model/quota.js", import.meta.url).href) as {
-    relayQuotaFresh(q: Record<string, unknown>, now: number, opts?: Record<string, unknown>): boolean;
-    relayCandidates(state: Record<string, unknown>, now: number, opts?: Record<string, unknown>): Array<Record<string, unknown>>;
-    computeRelayWaitTarget(state: Record<string, unknown>, now: number, opts?: Record<string, unknown>): Record<string, unknown>;
-  };
+const checkedAt = "2026-12-10T12:00:00.000Z";
+const quotaNow = Date.parse(checkedAt);
+const reset5h = "2026-12-10T15:00:00.000Z";
+const resetMonth = "2027-01-01T00:00:00.000Z";
+const fiveHours = { status: "known", usedPercent: 20, resetAt: reset5h };
+const monthTotal = { status: "known", usedRatio: 0.6, resetAt: resetMonth };
+const noWeek = { status: "not_applicable", label: "每周窗口" };
 
+function relayState(windows: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+  const quota = { status: "ok", checkedAt, windows, ...extra };
+  return { accounts: [{ id: "target", status: "ready", quota }] };
+}
+
+test("absent and inapplicable weekly limits neither block nor appear on 5h + monthly relay candidates", () => {
+  const windows = { limit_5h: fiveHours, limit_month_total: monthTotal };
+  for (const state of [
+    relayState(windows),
+    relayState({ ...windows, limit_7d: noWeek }),
+    relayState(windows, { sevenDayApplicability: "not_applicable", limit7dUsed: 100 }),
+  ]) {
+    const quota = state.accounts[0]!.quota;
+    assert.equal(relayQuotaFresh(quota, quotaNow), true);
+    assert.equal(formatQuotaSummary(quota), "5小时 剩余 80%（已用 20%） · 月额度 剩余 40%（已用 60%）");
+    for (const relay of [undefined, { candidates: [{ accountId: "target" }] }]) {
+      const [candidate] = relayCandidates({ ...state, relay }, quotaNow);
+      assert.ok(candidate);
+      assert.equal(candidate.remaining7d, null);
+      assert.equal(candidate.bottleneckWindow, "月额度");
+      assert.equal(relayQuotaLabel(candidate), "5 小时剩余 80% · 月额度剩余 40%");
+    }
+  }
+});
+
+test("old OAuth keys preserve monthly total, Code subset and pressure without adding them together", () => {
+  const state = relayState({ limit5h: fiveHours, monthTotal, monthCode: { status: "known", remainingPercent: 10 } });
+  assert.equal(formatQuotaSummary(state.accounts[0]!.quota),
+    "5小时 剩余 80%（已用 20%） · 月总 剩余 40%（已用 60%） · 月Code 剩余 10%（已用 90%）");
+  const [candidate] = relayCandidates(state, quotaNow);
+  assert.ok(candidate);
+  assert.equal(candidate.bottleneckRemaining, 10);
+  assert.equal(candidate.longTermPressureBucket, 3);
+  assert.equal(relayQuotaLabel(candidate), "5 小时剩余 80% · 月总剩余 40% · 月Code剩余 10%");
+  const only5h = relayState({ limit5h: fiveHours });
+  assert.equal(formatQuotaSummary(only5h.accounts[0]!.quota), "5小时 剩余 80%（已用 20%）");
+  assert.equal(relayCandidates(only5h, quotaNow).length, 1);
+});
+
+test("declared but unreadable weekly windows block relay without advertising a weekly meter", () => {
+  const windows = { limit_5h: fiveHours, limit_month_total: monthTotal };
+  for (const state of [
+    relayState({ ...windows, limit_7d: { status: "unknown" } }),
+    relayState({ ...windows }, { sevenDayApplicability: "known" }),
+    relayState({ ...windows }, { sevenDayApplicability: "unknown", limit7dUsed: 30 }),
+  ]) {
+    const quota = state.accounts[0]!.quota;
+    assert.doesNotMatch(formatQuotaSummary(quota), /每周/);
+    assert.equal(relayQuotaFresh(quota, quotaNow), false);
+    assert.deepEqual(relayCandidates(state, quotaNow), []);
+    quota.windows.limit_5h = { ...fiveHours, usedPercent: 100 };
+    assert.equal(computeRelayWaitTarget(state, quotaNow).known, false);
+  }
+});
+
+test("a mixed snapshot cannot hide an expired or exhausted OAuth month behind a Code reading", () => {
+  const canonical = { limit_5h: fiveHours, limit_month_total: monthTotal };
+  const expired = relayState({ ...canonical, monthTotal: { ...monthTotal, usedRatio: 0.1, resetAt: checkedAt } });
+  assert.equal(relayQuotaFresh(expired.accounts[0]!.quota, quotaNow), false);
+  expired.accounts[0]!.quota.windows.limit_5h = { ...fiveHours, usedPercent: 100 };
+  assert.equal(computeRelayWaitTarget(expired, quotaNow).known, false);
+  const exhausted = { ...monthTotal, usedRatio: 1 };
+  for (const windows of [{ ...canonical, monthTotal: exhausted }, { monthTotal: exhausted, ...canonical }]) {
+    const state = relayState(windows, { limitMonthTotal: monthTotal });
+    assert.equal(formatQuotaSummary(state.accounts[0]!.quota), "5小时 剩余 80%（已用 20%） · 月额度 剩余 0%（已用 100%）");
+    assert.deepEqual(relayCandidates(state, quotaNow), []);
+    assert.equal(computeRelayWaitTarget(state, quotaNow).waitUntil, resetMonth);
+  }
+});
+
+test("invalid stored percentages cannot turn into spendable quota or a predictable wait", () => {
+  for (const invalid of [{ usedRatio: -0.1 }, { usedPercent: -1 }, { remainingPercent: -1 }, { remainingPercent: 110 }]) {
+    const state = relayState({ limit5h: fiveHours, monthTotal, monthCode: { ...invalid, status: "known", resetAt: resetMonth } });
+    assert.equal(relayQuotaFresh(state.accounts[0]!.quota, quotaNow), false);
+    assert.deepEqual(relayCandidates(state, quotaNow), []);
+    assert.equal(computeRelayWaitTarget(state, quotaNow).known, false);
+    assert.match(formatQuotaSummary(state.accounts[0]!.quota), /月Code：未知/);
+  }
+});
+
+test("relay honors the core decision even when a Code subset has a little quota left", () => {
+  const state = relayState({ limit5h: fiveHours, monthTotal, monthCode: { ...monthTotal, usedRatio: 0.995 } });
+  const waitTarget = { accountId: "target", known: true, waitUntil: resetMonth, blockingWindow: "limit_month_code" };
+  for (const candidates of [[], [{ accountId: "other" }]]) {
+    const blocked = { ...state, relay: { candidates, waitTarget } };
+    assert.deepEqual(relayCandidates(blocked, quotaNow), []);
+    assert.equal(computeRelayWaitTarget(blocked, quotaNow).blockingWindow, "月Code");
+  }
+});
+
+test("relay honors core freshness but still requires a future reset", () => {
+  const admitted = { candidates: [{ accountId: "target" }] };
+  const old = relayState({ limit5h: fiveHours, monthTotal }, { checkedAt: new Date(quotaNow - 120_000).toISOString() });
+  assert.equal(relayCandidates({ ...old, relay: admitted }, quotaNow).length, 1, "core freshness wins over the plugin refresh interval");
+  const expired = relayState({ limit5h: fiveHours, monthTotal: { ...monthTotal, resetAt: checkedAt } });
+  assert.deepEqual(relayCandidates({ ...expired, relay: admitted }, quotaNow), [], "an elapsed reset still requires a new read");
+});
+
+test("legacy fallback applies the same default work and cold-start requirement as the core", () => {
+  const state = relayState({ limit5h: fiveHours, monthTotal, monthCode: { ...monthTotal, usedRatio: 0.99 } });
+  assert.deepEqual(relayCandidates(state, quotaNow), []);
+  assert.equal(computeRelayWaitTarget(state, quotaNow).blockingWindow, "月Code");
+  const edge = relayState({ limit5h: fiveHours, monthTotal, monthCode: { ...monthTotal, usedRatio: 0.985 } });
+  assert.equal(relayCandidates(edge, quotaNow).length, 1);
+  assert.equal(computeRelayWaitTarget(edge, quotaNow).known, false);
+  assert.equal(computeRelayWaitTarget({ ...state, currentAccountId: "target" }, quotaNow).known, false);
+});
+
+test("relay does not fabricate a wait target after an explicit core refusal or invalid local evidence", () => {
+  const exhausted = { limit5h: fiveHours, monthTotal: { ...monthTotal, usedRatio: 1 } };
+  const state = relayState(exhausted);
+  const declined = { known: false, reason: "needs refresh" };
+  assert.deepEqual(computeRelayWaitTarget({ ...state, relay: { candidates: [], waitTarget: declined } }, quotaNow), declined);
+});
+
+test("local relay waits require a fresh observation and a usable wallet status", () => {
+  const exhausted = { limit5h: fiveHours, monthTotal: { ...monthTotal, usedRatio: 1 } };
+  for (const extra of [
+    { checkedAt: new Date(quotaNow - 120_000).toISOString() },
+    { wallet: { status: "" } },
+    { wallet: { status: "disabled", observedAt: new Date(quotaNow - 120_000).toISOString() } },
+  ]) {
+    assert.equal(computeRelayWaitTarget(relayState(exhausted, extra), quotaNow).known, false);
+  }
+});
+
+test("real weekly windows stay visible and enforce remaining quota under canonical and legacy keys", () => {
+  for (const key of ["limit_7d", "limit7d", "weekly"]) {
+    const week = { status: "known", usedPercent: 35 };
+    const state = relayState({ limit_5h: fiveHours, [key]: week }, { sevenDayApplicability: "known" });
+    assert.match(formatQuotaSummary(state.accounts[0]!.quota), /每周 剩余 65%/);
+    const [candidate] = relayCandidates(state, quotaNow);
+    assert.ok(candidate);
+    assert.match(relayQuotaLabel(candidate), /每周剩余 65%/);
+    week.usedPercent = 100;
+    assert.deepEqual(relayCandidates(state, quotaNow), []);
+  }
+});
+
+test("wait targets follow the exhausted 5h, monthly or Code window and ignore absent or inapplicable weeks", () => {
+  const exhausted5h = { ...fiveHours, usedPercent: 100 };
+  const exhaustedMonth = { ...monthTotal, usedRatio: 1 };
+  for (const [windows, waitUntil, blockingWindow] of [
+    [{ limit_5h: exhausted5h, limit_month_total: monthTotal }, reset5h, "5小时"],
+    [{ limit_5h: fiveHours, limit_month_total: exhaustedMonth, limit_7d: noWeek }, resetMonth, "月额度"],
+    [{ limit5h: exhausted5h, monthTotal, monthCode: exhaustedMonth }, resetMonth, "月Code"],
+  ] as const) {
+    const state = relayState(windows);
+    assert.deepEqual(relayCandidates(state, quotaNow), []);
+    const wait = computeRelayWaitTarget(state, quotaNow);
+    assert.equal(wait.waitUntil, waitUntil);
+    assert.equal(wait.blockingWindow, blockingWindow);
+  }
+});
+
+test("server wait targets retain their timestamp and translate older OAuth keys for the relay card", () => {
+  const state = relayState({ limit5h: fiveHours, monthTotal: { ...monthTotal, usedRatio: 1 } });
+  const waitTarget = { accountId: "target", known: true, waitUntil: resetMonth, blockingWindow: "monthTotal" };
+  assert.deepEqual(computeRelayWaitTarget({ ...state, relay: { waitTarget } }, quotaNow),
+    { ...waitTarget, blockingWindow: "月额度" });
+  const oldWeek = { ...waitTarget, blockingWindow: "每周窗口" };
+  assert.equal(computeRelayWaitTarget({ ...state, waitTarget: oldWeek }, quotaNow).blockingWindow, "");
+});
+
+test("multi-window quota model handles 7d not_applicable, monthly exhaustion fail-closed, expired reset, wallet guard, ranking, and waitTarget", () => {
   const now = Date.parse("2026-12-10T12:00:00Z");
   const freshAt = "2026-12-10T11:59:30Z";
   const future5h = "2026-12-10T15:00:00Z";

@@ -408,24 +408,16 @@ for (const [name, plugin] of [["agent-config", agent], ["profiles", profiles]] a
 }
 
 
-test("Agent Config scopes dragging to the handle and updates rule order and simulated outcome", async t => {
-  const { doc, root } = await mountAgent(t, async action => {
+test("Agent Config updates rule order and simulated outcome without rendering a pool list", async t => {
+  const { root } = await mountAgent(t, async action => {
     if (action === "agents.pool.get") return { ...pool(), entries: [{ key: "absent/model", desc: "用途" }] };
     if (action === "agents.rules.get") return { ...permission(), rules: [
       { decision: "ask", scope: "user", pattern: "write(src/*)" },
       { decision: "allow", scope: "user", pattern: "write" },
     ] };
-    if (action === "models.list") return [{ provider: "openrouter", id: "anthropic/claude-sonnet" }];
     throw new Error(action);
   });
-  const card = root.querySelector(".ekdp-ac-pool-card") as Element;
-  const grip = card.querySelector(".ekdp-ac-grip") as Element;
-  const description = field(card, "absent/model 的用途说明");
-  description.focus();
-  assert.equal(card.draggable, false);
-  assert.equal(grip.draggable, true);
-  assert.equal(description.listenerCount("mouseleave"), 0);
-  assert.equal(doc.activeElement, description);
+  assert.equal(root.querySelector(".ekdp-ac-pool-card"), null);
   input(field(root, "模拟命令或工具调用"), "write(src/app.js)");
   assert.match(text(root), /命中第 1 条 · 确认/);
   const initialRows = root.querySelectorAll(".ekdp-ac-rule-row");
@@ -636,7 +628,7 @@ test("4N re-review regression: BroadcastChannel filters same-window echo but del
   assert.ok(host.calls.filter(([action]) => action === "sessions.list").length > afterApplyReads, "profiles cross-window broadcast with same PLUGIN_ID must refresh");
 });
 
-test("Final audit regression: discarding rules preserves top-level unknown fields without id/rest injection, and discarding pool preserves timeout and maxSteps", async t => {
+test("Final audit regression: discarding rules preserves top-level unknown fields without id/rest injection, and discarding one limit draft preserves the other", async t => {
   let remotePool = {
     revision: "pool-r1",
     entries: [{ key: "openrouter/anthropic/claude-sonnet", desc: "主力" }],
@@ -671,33 +663,36 @@ test("Final audit regression: discarding rules preserves top-level unknown field
     throw new Error(action);
   });
 
-  // P1-2: Edit pool description, click pool's "放弃修改", verify timeout ("120") & maxSteps ("50") remain intact
-  const poolSection = view.root.querySelector('[data-ekdp-ac-section="settings-subagent"]');
-  assert.ok(poolSection);
-  const timeoutInput = () => field(poolSection, "子代理超时");
-  const stepsInput = () => field(poolSection, "单轮最大步数");
+  // Editing or discarding one runtime limit draft must not wipe the other limit draft or touch pool fields.
+  const limitSection = view.root.querySelector('[data-ekdp-ac-section="settings-subagent"]')!;
+  assert.ok(limitSection);
+  assert.equal(limitSection.querySelector(".ekdp-ac-pool-list"), null);
+  assert.equal(limitSection.querySelector(".ekdp-ac-pool-card"), null);
+  const timeoutInput = () => field(limitSection, "子代理超时");
+  const stepsInput = () => field(limitSection, "单轮最大步数");
   assert.equal(timeoutInput().value, "120");
   assert.equal(stepsInput().value, "50");
 
-  const descInput = field(poolSection, "openrouter/anthropic/claude-sonnet 的用途说明");
-  input(descInput, "临时修改用途");
-  // Click the pool card's "放弃修改" button (the first enabled "放弃修改" in poolSection)
-  const poolDiscardBtn = poolSection.querySelectorAll("button").find(btn => text(btn).trim() === "放弃修改" && !(btn as Element).disabled);
-  assert.ok(poolDiscardBtn, "pool discard button should be enabled after editing pool");
-  poolDiscardBtn.click();
+  input(stepsInput(), "80");
+  assert.equal(field(limitSection, "单轮最大步数"), stepsInput());
+  const stepsDiscardBtn = limitSection.querySelectorAll("button").find(btn => text(btn).trim() === "放弃修改" && !(btn as Element).disabled);
+  assert.ok(stepsDiscardBtn, "steps discard button should be enabled after editing steps");
+  stepsDiscardBtn.click();
   await tick();
+  assert.equal(field(limitSection, "单轮最大步数").value, "50");
 
-  assert.equal(field(poolSection, "openrouter/anthropic/claude-sonnet 的用途说明").value, "主力");
-  assert.equal(timeoutInput().value, "120", "discarding pool draft must not wipe timeout input");
-  assert.equal(stepsInput().value, "50", "discarding pool draft must not wipe maxStepsPerTurn input");
-
-  // Also edit timeout & discard timeout to verify state.remote.timeoutText stayed intact
   input(timeoutInput(), "240");
-  const timeoutDiscardBtn = poolSection.querySelectorAll("button").find(btn => text(btn).trim() === "放弃修改" && !(btn as Element).disabled);
-  assert.ok(timeoutDiscardBtn, "timeout discard button should be enabled");
-  timeoutDiscardBtn.click();
+  input(stepsInput(), "80");
+  const discardButtons = limitSection.querySelectorAll("button").filter(btn => text(btn).trim() === "放弃修改" && !(btn as Element).disabled);
+  assert.equal(discardButtons.length, 2);
+  discardButtons[0]!.click();
   await tick();
-  assert.equal(timeoutInput().value, "120", "discarding timeout draft after pool discard must restore 120");
+  assert.equal(field(limitSection, "子代理超时").value, "120", "discarding timeout draft restores saved timeout");
+  assert.equal(field(limitSection, "单轮最大步数").value, "80", "discarding timeout draft must not wipe steps draft");
+  const remainingDiscard = limitSection.querySelectorAll("button").find(btn => text(btn).trim() === "放弃修改" && !(btn as Element).disabled) as Element;
+  remainingDiscard.click();
+  await tick();
+  assert.equal(field(limitSection, "单轮最大步数").value, "50");
 
   // P1-1: Edit rule pattern, click rules "放弃修改", then edit & save -> verify top-level customMeta/priority intact with no id/rest
   const rulesSection = view.root.querySelector('[data-ekdp-ac-section="settings-permissions"]');
@@ -723,4 +718,201 @@ test("Final audit regression: discarding rules preserves top-level unknown field
   assert.equal(saved.priority, 99);
   assert.equal("id" in saved, false, "internal row id must never leak into agents.rules.set payload");
   assert.equal("rest" in saved, false, "internal rest wrapper must never nest into agents.rules.set payload");
+});
+
+
+test("Agent Config activate mounts only agent-permissions and never agent-subagent", async t => {
+  const slots: string[] = [];
+  const commands = new Map<string, { title: string; run(): Promise<void> }>();
+  const mountedRoots: FakeElement[] = [];
+  const dispose = await agent.activate({
+    ui: {
+      kit: kit(new Document()),
+      mountSettingsSlot(name: string, render: (el: FakeElement) => (() => void) | void) {
+        slots.push(name);
+        const doc = new Document();
+        const el = doc.createElement("div");
+        doc.body.append(el);
+        const release = render(el);
+        mountedRoots.push(el);
+        return { dispose: () => release?.() };
+      },
+      async openSettings() {},
+    },
+    commands: {
+      async register(id: string, command: { title: string; run(): Promise<void> }) { commands.set(id, command); },
+      async unregister(id: string) { commands.delete(id); },
+    },
+  });
+  t.after(dispose);
+  assert.deepEqual(slots, ["agent-permissions"]);
+  assert.equal(slots.includes("agent-subagent"), false);
+  assert.ok(commands.has("kimicode-plus.agent-config.open"));
+});
+
+test("Agent Config renderSettings renders only runtime limits and permission rules without pool controls", async t => {
+  const actions: string[] = [];
+  const { root } = await mountAgent(t, async (action: string) => {
+    actions.push(action);
+    if (action === "agents.pool.get") {
+      return { ...pool("pool-live"), entries: [{ key: "provider/model-a", desc: "主力" }, { key: "provider/model-b", desc: "审查" }], defaultModel: "provider/model-a" };
+    }
+    if (action === "agents.rules.get") return permission("rules-live");
+    throw new Error(`unexpected request: ${action}`);
+  });
+
+  assert.equal(text(root).includes("子代理模型池"), false);
+  assert.doesNotMatch(text(root), /配置子代理可用模型池|优先级顺位/);
+  assert.equal(root.querySelector(".ekdp-ac-pool-list"), null);
+  assert.equal(root.querySelector(".ekdp-ac-pool-card"), null);
+  assert.equal(root.querySelectorAll("select").filter(node => text(node).includes("选择模型")).length, 0);
+  assert.throws(() => button(root, "保存模型池"), /missing 保存模型池/);
+  assert.throws(() => button(root, "添加模型"), /missing 添加模型/);
+
+  assert.equal(field(root, "子代理超时").value, String(pool().timeoutMs / 1000));
+  assert.equal(field(root, "单轮最大步数").value, "10");
+  assert.ok(root.querySelector('[data-ekdp-ac-section="settings-permissions"]'));
+  assert.match(text(root), /危险命令防护/);
+  assert.match(text(root), /权限规则与运行上限/);
+  assert.match(text(root), /模型选择请使用官方「子智能体」设置/);
+  assert.deepEqual([...new Set(actions)].sort(), ["agents.pool.get", "agents.rules.get"]);
+});
+
+test("Agent Config runtime limit saves never send entries, defaultModel or clearPool and keep sibling drafts", async t => {
+  let remote = { ...pool("pool-1"), timeoutMs: 60_000, maxStepsPerTurn: 40 };
+  const payloads: Array<Record<string, unknown>> = [];
+  const { root } = await mountAgent(t, async (action, body) => {
+    if (action === "agents.pool.get") return structuredClone(remote);
+    if (action === "agents.rules.get") return permission();
+    if (action === "agents.pool.set") {
+      const patch = body as Record<string, unknown>;
+      payloads.push(structuredClone(patch));
+      assert.equal("entries" in patch, false);
+      assert.equal("defaultModel" in patch, false);
+      assert.equal("clearPool" in patch, false);
+      assert.equal("models.list" in patch, false);
+      remote = {
+        ...remote,
+        revision: `pool-${payloads.length + 1}`,
+        timeoutMs: patch.clearTimeout ? 0 : typeof patch.timeoutMs === "number" ? patch.timeoutMs : remote.timeoutMs,
+        maxStepsPerTurn: typeof patch.maxStepsPerTurn === "number" ? patch.maxStepsPerTurn : remote.maxStepsPerTurn,
+      };
+      return structuredClone(remote);
+    }
+    throw new Error(action);
+  });
+
+  const limits = root.querySelector('[data-ekdp-ac-section="settings-subagent"]')!;
+  input(field(limits, "单轮最大步数"), "77");
+  input(field(limits, "子代理超时"), "2.5s");
+  const saveButtons = limits.querySelectorAll("button").filter(btn => text(btn) === "保存" && !(btn as Element).disabled);
+  assert.equal(saveButtons.length, 2);
+  saveButtons[0]!.click();
+  await tick();
+  assert.deepEqual(payloads, [{ revision: "pool-1", timeoutMs: 2500 }]);
+  assert.equal(field(limits, "子代理超时").value, "2.5");
+  assert.equal(field(limits, "单轮最大步数").value, "77", "saving timeout must preserve unsaved steps draft");
+
+  const stepsSave = limits.querySelectorAll("button").find(btn => text(btn) === "保存" && !(btn as Element).disabled) as Element;
+  stepsSave.click();
+  await tick();
+  assert.deepEqual(payloads[1], { revision: "pool-2", maxStepsPerTurn: 77 });
+  assert.match(text(limits), /已保存为 77 步并读回核对/);
+
+  input(field(limits, "子代理超时"), "");
+  const timeoutSectionButtons = limits.querySelectorAll("button").filter(btn => text(btn) === "保存" && !(btn as Element).disabled);
+  timeoutSectionButtons[0]!.click();
+  await tick();
+  assert.deepEqual(payloads[2], { revision: "pool-3", clearTimeout: true });
+  assert.equal(field(limits, "子代理超时").value, "");
+});
+
+test("Agent Config retries timeout save once after 409 by re-reading revision and preserving other drafts", async t => {
+  let remote: { revision: string; entries: Array<{ key: string; desc: string }>; defaultModel: string; timeoutMs: number; maxStepsPerTurn: number } = { ...pool("pool-1"), timeoutMs: 30_000, maxStepsPerTurn: 20 };
+  const setPayloads: Array<Record<string, unknown>> = [];
+  let poolReads = 0;
+  const { root } = await mountAgent(t, async (action, body) => {
+    if (action === "agents.pool.get") {
+      poolReads += 1;
+      return structuredClone(remote);
+    }
+    if (action === "agents.rules.get") return permission();
+    if (action === "agents.pool.set") {
+      const patch = body as Record<string, unknown>;
+      setPayloads.push(structuredClone(patch));
+      if (patch.revision !== remote.revision) {
+        throw Object.assign(new Error("revision conflict"), { status: 409, code: "AGENT_CONFIG_CONFLICT" });
+      }
+      remote = {
+        ...remote,
+        revision: "pool-after-retry",
+        timeoutMs: patch.clearTimeout ? 0 : typeof patch.timeoutMs === "number" ? patch.timeoutMs : remote.timeoutMs,
+      };
+      return structuredClone(remote);
+    }
+    throw new Error(action);
+  });
+
+  const limits = root.querySelector('[data-ekdp-ac-section="settings-subagent"]')!;
+  input(field(limits, "单轮最大步数"), "99");
+
+  remote = {
+    ...remote,
+    revision: "pool-official-changed",
+    entries: [{ key: "provider/official-model", desc: "官方设置改的新模型" }],
+    defaultModel: "provider/official-model",
+    timeoutMs: 45_000,
+  };
+
+  input(field(limits, "子代理超时"), "3.25s");
+  const timeoutSave = limits.querySelectorAll("button").find(btn => text(btn) === "保存" && !(btn as Element).disabled) as Element;
+  timeoutSave.click();
+  await tick();
+
+  assert.deepEqual(setPayloads, [
+    { revision: "pool-1", timeoutMs: 3250 },
+    { revision: "pool-official-changed", timeoutMs: 3250 },
+  ]);
+  assert.equal(poolReads, 2, "409 retry must re-read agents.pool.get exactly once before the single retry");
+  for (const patch of setPayloads) {
+    assert.equal("entries" in patch, false);
+    assert.equal("defaultModel" in patch, false);
+    assert.equal("clearPool" in patch, false);
+  }
+  assert.equal(remote.entries[0]?.key, "provider/official-model", "retry must not overwrite the official pool model");
+  assert.match(text(limits), /已保存为 3.25 秒并读回核对/);
+  assert.equal(field(limits, "单轮最大步数").value, "99", "unsaved steps draft survives timeout save and 409 retry");
+});
+
+test("Agent Config 409 retry never loops when concurrent writers keep advancing revision and clears timeout cleanly", async t => {
+  let remote = { ...pool("pool-1"), timeoutMs: 30_000, maxStepsPerTurn: 20 };
+  const setPayloads: Array<Record<string, unknown>> = [];
+  let poolReads = 0;
+  const { root } = await mountAgent(t, async (action, body) => {
+    if (action === "agents.pool.get") {
+      poolReads += 1;
+      if (poolReads > 1) remote = { ...remote, revision: `pool-read-${poolReads}` };
+      return structuredClone(remote);
+    }
+    if (action === "agents.rules.get") return permission();
+    if (action === "agents.pool.set") {
+      const patch = body as Record<string, unknown>;
+      setPayloads.push(structuredClone(patch));
+      throw Object.assign(new Error("409 conflict"), { status: 409 });
+    }
+    throw new Error(action);
+  });
+
+  const limits = root.querySelector('[data-ekdp-ac-section="settings-subagent"]')!;
+  input(field(limits, "子代理超时"), "");
+  const timeoutSave = limits.querySelectorAll("button").find(btn => text(btn) === "保存" && !(btn as Element).disabled) as Element;
+  timeoutSave.click();
+  await tick();
+
+  assert.equal(setPayloads.length, 2, "must attempt initial save plus at most one retry");
+  assert.deepEqual(setPayloads[0], { revision: "pool-1", clearTimeout: true });
+  assert.deepEqual(setPayloads[1], { revision: "pool-read-2", clearTimeout: true });
+  assert.equal(poolReads, 2);
+  assert.equal(field(limits, "子代理超时").value, "", "unsaved clear draft stays in input on repeated conflict");
+  assert.match(text(limits), /版本冲突/);
 });

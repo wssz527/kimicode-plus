@@ -1,7 +1,8 @@
 export const HUD_EXPANDED_WIDTH = 376;
-export const HUD_COLLAPSED_WIDTH = 228;
-export const HUD_COLLAPSED_SUSPECTED_WIDTH = 276;
-export const HUD_COLLAPSED_DISCONNECTED_WIDTH = 268;
+// Include both 24px controls, their gap and the 16px drag grip.
+export const HUD_COLLAPSED_WIDTH = 272;
+export const HUD_COLLAPSED_SUSPECTED_WIDTH = 324;
+export const HUD_COLLAPSED_DISCONNECTED_WIDTH = 208;
 export const HUD_COMPACT_HEIGHT = 40;
 export const HUD_LEGACY_MIN_HEIGHT = 84;
 export const HUD_COMPACT_EXPANDED_MIN_HEIGHT = 80;

@@ -32,8 +32,9 @@ const (
 // EmbeddedHostUIVersion is the version of the four Host UI files compiled into
 // the core. It is independent of the core release version: a core release may
 // ship unchanged UI assets. Update it whenever those embedded files change.
-// 0.2.32 skips unavailable main-process calls on the Windows renderer-only bridge.
-const EmbeddedHostUIVersion = "0.2.32"
+// 0.2.33 adds feature-gated plugin settings notifications and isolates new
+// provider drafts from edits while retaining the form's opening limits.
+const EmbeddedHostUIVersion = "0.2.33"
 
 // HostUIFiles is shared by the packager and desktop validator. Return a new
 // slice so a caller cannot change the accepted files for other clients.

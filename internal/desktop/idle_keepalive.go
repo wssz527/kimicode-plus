@@ -368,6 +368,42 @@ func (s *NativeService) invalidateOfficialConfigCache() {
 	s.idleMu.Unlock()
 }
 
+// KAP uses camelCase, but may also pass through the Code usage wire fields.
+// Normalize when decoding so the recovery and keepalive guards see the same
+// evidence, including unreadable ratios and expired resets.
+func (w *managedUsageWindow) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		UsedRatio *float64 `json:"usedRatio"`
+		CodeRatio *float64 `json:"used_ratio"`
+		ResetAt   string   `json:"resetAt"`
+		ResetTime string   `json:"resetTime"`
+		CodeReset string   `json:"reset_time"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	w.UsedRatio = nil
+	for _, ratio := range []*float64{raw.UsedRatio, raw.CodeRatio} {
+		if ratio == nil {
+			continue
+		}
+		if *ratio < 0 || *ratio > 1 {
+			w.UsedRatio = nil
+			break
+		}
+		if w.UsedRatio == nil || *ratio > *w.UsedRatio {
+			w.UsedRatio = ratio
+		}
+	}
+	w.ResetAt = firstNonEmpty(raw.ResetAt, raw.ResetTime, raw.CodeReset)
+	for _, other := range []string{raw.ResetTime, raw.CodeReset} {
+		if strings.TrimSpace(other) != "" && !sameQuotaReset(w.ResetAt, other) {
+			w.UsedRatio = nil
+		}
+	}
+	return nil
+}
+
 func managedQuotaRemainingPercent(usage managedUsage, now time.Time) (float64, bool) {
 	if usage.Kind != "ok" || usage.Quota == nil || len(usage.Quota.Usages) == 0 {
 		return 0, false
@@ -375,18 +411,11 @@ func managedQuotaRemainingPercent(usage managedUsage, now time.Time) (float64, b
 	known := false
 	minRemaining := 100.0
 	for _, window := range usage.Quota.Usages {
-		if window.UsedRatio == nil {
+		if window.UsedRatio == nil || quotaResetExpired(window.ResetAt, now) {
 			return 0, false
 		}
-		if window.ResetAt != "" {
-			reset, err := time.Parse(time.RFC3339, window.ResetAt)
-			if err != nil || !now.Before(reset) {
-				// Expired reset_at cannot locally synthesize 100%; requires live refresh.
-				return 0, false
-			}
-		}
 		known = true
-		rem := (1.0 - *window.UsedRatio) * 100.0
+		rem := 100 - *window.UsedRatio*100
 		if rem < 0 {
 			rem = 0
 		}
@@ -414,6 +443,32 @@ func parseAccountQuotaTimestamp(raw string) (time.Time, bool) {
 	return t, err == nil
 }
 
+func sameQuotaReset(a, b string) bool {
+	if a == b {
+		return true
+	}
+	first, ok := parseAccountQuotaTimestamp(a)
+	second, otherOK := parseAccountQuotaTimestamp(b)
+	return ok && otherOK && first.Equal(second)
+}
+
+func normalizedOAuthWindows(usages map[string]managedUsageWindow) map[string]managedUsageWindow {
+	windows := make(map[string]managedUsageWindow, len(usages))
+	for name, window := range usages {
+		key := accountQuotaWindowKey(name)
+		// Never let map iteration order hide an exhausted or unreadable alias.
+		if prev, exists := windows[key]; exists {
+			if prev.UsedRatio == nil || window.UsedRatio == nil || !sameQuotaReset(prev.ResetAt, window.ResetAt) {
+				window = managedUsageWindow{}
+			} else if *prev.UsedRatio > *window.UsedRatio {
+				continue
+			}
+		}
+		windows[key] = window
+	}
+	return windows
+}
+
 func (s *NativeService) readCombinedSubscriptionQuota(ctx context.Context, principal PrincipalBinding, now time.Time, forceRefresh bool) (AccountQuotaSummary, bool) {
 	nowStr := storage.SortableTime(now)
 	var oauthUsage managedUsage
@@ -437,10 +492,9 @@ func (s *NativeService) readCombinedSubscriptionQuota(ctx context.Context, princ
 			oauthAuthRejected = true
 		} else if parsed.Kind == "ok" && parsed.Quota != nil {
 			for _, w := range parsed.Quota.Usages {
-				if w.ResetAt != "" {
-					if reset, err := time.Parse(time.RFC3339, w.ResetAt); err != nil || !now.Before(reset) {
-						oauthExpired = true
-					}
+				if quotaResetExpired(w.ResetAt, now) {
+					oauthExpired = true
+					break
 				}
 			}
 		}
@@ -489,7 +543,10 @@ func (s *NativeService) readCombinedSubscriptionQuota(ctx context.Context, princ
 			}
 		}
 		if refreshCode {
-			if st, err := s.quota.balances(ctx, true); err == nil {
+			// balances can return the old state with a read error when
+			// /providers fails. Never stamp that cache as a live refresh.
+			haveCode = false
+			if st, err := s.quota.balances(ctx, true); err == nil && st.ReadError == "" {
 				if cs, ok := st.KimiCode.(quota.CodeUsageState); ok {
 					codeState = cs
 					haveCode = true
@@ -510,7 +567,8 @@ func (s *NativeService) readCombinedSubscriptionQuota(ctx context.Context, princ
 		CheckedAt:             nowStr,
 	}
 
-	if haveCode && codeState.Status == "ok" && !codeState.Stale && len(codeState.Windows) > 0 {
+	codeOK := haveCode && codeState.Status == "ok" && !codeState.Stale
+	if codeOK && len(codeState.Windows) > 0 {
 		payload := quota.CodeUsagePayload{
 			Windows: codeState.Windows,
 			Wallet:  codeState.Wallet,
@@ -521,74 +579,11 @@ func (s *NativeService) readCombinedSubscriptionQuota(ctx context.Context, princ
 			codeObserved = *codeState.ObservedAt
 		}
 		summary = buildAccountQuotaSummaryFromCodePayload(payload, &principal, codeObserved)
-		summary.CheckedAt = codeObserved
-	} else if oauthErr == nil && oauthUsage.Kind == "ok" && oauthUsage.Quota != nil && len(oauthUsage.Quota.Usages) > 0 {
+	} else if oauthOK {
 		summary.Status = "ok"
-		has5h := false
-		has7d := false
-		for key, w := range oauthUsage.Quota.Usages {
-			normKey := key
-			if key == "limit5h" {
-				normKey = "limit_5h"
-			} else if key == "weekly" || key == "limit7d" {
-				normKey = "limit_7d"
-			}
-			if w.UsedRatio == nil {
-				summary.Windows[normKey] = AccountQuotaWindow{Key: normKey, Status: QuotaWindowUnknown, ObservedAt: nowStr}
-				continue
-			}
-			ratio := *w.UsedRatio
-			usedPct := ratio * 100
-			remPct := (1 - ratio) * 100
-			if remPct < 0 {
-				remPct = 0
-			}
-			if remPct > 100 {
-				remPct = 100
-			}
-			var resetPtr *string
-			if strings.TrimSpace(w.ResetAt) != "" {
-				r := strings.TrimSpace(w.ResetAt)
-				resetPtr = &r
-			}
-			win := AccountQuotaWindow{
-				Key:              normKey,
-				Status:           QuotaWindowKnown,
-				UsedRatio:        &ratio,
-				UsedPercent:      &usedPct,
-				RemainingPercent: &remPct,
-				ResetAt:          resetPtr,
-				ObservedAt:       nowStr,
-			}
-			summary.Windows[normKey] = win
-			switch normKey {
-			case "limit_5h":
-				has5h = true
-				summary.Limit5hUsed = &usedPct
-				summary.Limit5hReset = resetPtr
-			case "limit_7d":
-				has7d = true
-				summary.Limit7dUsed = &usedPct
-				summary.Limit7dReset = resetPtr
-				summary.SevenDayApplicability = QuotaWindowKnown
-			}
-		}
-		if !has7d {
-			if has5h {
-				summary.SevenDayApplicability = QuotaWindowNotApplicable
-				summary.Windows["limit_7d"] = AccountQuotaWindow{
-					Key:        "limit_7d",
-					Label:      "每周窗口",
-					Status:     QuotaWindowNotApplicable,
-					ObservedAt: nowStr,
-				}
-			} else {
-				summary.SevenDayApplicability = QuotaWindowUnknown
-			}
-		}
-		if oauthWallet != nil {
-			summary.Wallet = oauthWallet
-		} else if haveCode && codeState.Status == "ok" && !codeState.Stale {
+		if codeOK {
+			// A wallet-only Code response may still declare unreadable windows.
+			summary.addUnreadableWindows(codeState.Notes, nowStr)
 			walletObs := nowStr
 			if codeState.Wallet != nil && codeState.Wallet.ObservedAt != nil {
 				walletObs = *codeState.Wallet.ObservedAt
@@ -613,54 +608,44 @@ func (s *NativeService) readCombinedSubscriptionQuota(ctx context.Context, princ
 		return summary, false
 	}
 
-	// Merge live /oauth/usage windows so cached CodeUsageState never masks fresher live usage or exhaustion.
+	// Apply OAuth once, whether it is the only source or supplements Code.
+	// It supersedes cached readings. For two live readings keep the stricter one.
 	if oauthOK {
 		for key, w := range oauthUsage.Quota.Usages {
-			normKey := key
-			if key == "limit5h" {
-				normKey = "limit_5h"
-			} else if key == "weekly" || key == "limit7d" {
-				normKey = "limit_7d"
-			}
-			existing, exists := summary.Windows[normKey]
-			if w.UsedRatio == nil {
-				if !exists || !didLiveRefresh {
-					summary.Windows[normKey] = AccountQuotaWindow{Key: normKey, Status: QuotaWindowUnknown, ObservedAt: nowStr}
-				}
-				continue
-			}
-			ratio := *w.UsedRatio
-			shouldOverride := !exists || existing.Status == QuotaWindowUnknown || !didLiveRefresh
-			if !shouldOverride {
-				if existing.UsedRatio == nil || ratio > *existing.UsedRatio {
-					shouldOverride = true
-				} else if obs, parsed := parseAccountQuotaTimestamp(existing.ObservedAt); !parsed || now.After(obs) {
-					shouldOverride = true
+			existing, exists := summary.Windows[key]
+			if didLiveRefresh && exists {
+				// Both live sources declared this window. A valid reading
+				// cannot repair a conflicting, expired or unreadable peer.
+				if existing.Status != QuotaWindowKnown || existing.UsedRatio == nil || w.UsedRatio == nil ||
+					(existing.ResetAt != nil && quotaResetExpired(*existing.ResetAt, now)) || quotaResetExpired(w.ResetAt, now) {
+					w.UsedRatio = nil
+				} else if *existing.UsedRatio > *w.UsedRatio ||
+					(*existing.UsedRatio == *w.UsedRatio && (existing.ResetAt != nil || w.ResetAt == "")) {
+					continue
 				}
 			}
-			if shouldOverride {
-				usedPct := ratio * 100
-				remPct := max(0.0, min(100.0, (1-ratio)*100))
-				var resetPtr *string
-				if strings.TrimSpace(w.ResetAt) != "" {
-					r := strings.TrimSpace(w.ResetAt)
-					resetPtr = &r
-				}
-				summary.Windows[normKey] = AccountQuotaWindow{
-					Key: normKey, Status: QuotaWindowKnown, UsedRatio: &ratio,
-					UsedPercent: &usedPct, RemainingPercent: &remPct, ResetAt: resetPtr, ObservedAt: nowStr,
-				}
-				if normKey == "limit_5h" {
-					summary.Limit5hUsed = &usedPct
-					summary.Limit5hReset = resetPtr
-				} else if normKey == "limit_7d" {
-					summary.Limit7dUsed = &usedPct
-					summary.Limit7dReset = resetPtr
-					summary.SevenDayApplicability = QuotaWindowKnown
+			win := AccountQuotaWindow{Key: key, Label: firstNonEmpty(existing.Label, accountQuotaWindowLabel(key)), Status: QuotaWindowUnknown, ObservedAt: nowStr}
+			if w.UsedRatio != nil {
+				usedPct := *w.UsedRatio * 100
+				remPct := 100 - usedPct
+				win.Status = QuotaWindowKnown
+				win.UsedRatio, win.UsedPercent, win.RemainingPercent = w.UsedRatio, &usedPct, &remPct
+				if w.ResetAt != "" {
+					win.ResetAt = &w.ResetAt
 				}
 			}
+			summary.Windows[key] = win
 		}
-		if oauthWallet != nil && (summary.Wallet == nil || summary.Wallet.Status == "unknown" || !didLiveRefresh) {
+		summary.syncWindowFields()
+	}
+	// Wallet evidence is independent of which endpoint supplied windows.
+	// A live unknown blocks even explicit authorization. Otherwise an
+	// enabled wallet from either live source requires authorization.
+	if oauthUsage.Kind == "ok" && oauthWallet != nil {
+		switch {
+		case !didLiveRefresh, summary.Wallet == nil, oauthWallet.Status == "unknown":
+			summary.Wallet = oauthWallet
+		case summary.Wallet.Status != "unknown" && (oauthWallet.Status == "enabled" || !summary.Wallet.Present):
 			summary.Wallet = oauthWallet
 		}
 	}
@@ -668,12 +653,18 @@ func (s *NativeService) readCombinedSubscriptionQuota(ctx context.Context, princ
 	return summary, summary.Status == "ok"
 }
 
+func quotaResetExpired(raw string, now time.Time) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	reset, ok := parseAccountQuotaTimestamp(raw)
+	return !ok || !now.Before(reset)
+}
+
 func codeUsageHasExpiredReset(state quota.CodeUsageState, now time.Time) bool {
 	for _, w := range state.Windows {
-		if w.ResetAt != nil && strings.TrimSpace(*w.ResetAt) != "" {
-			if reset, err := time.Parse(time.RFC3339, strings.TrimSpace(*w.ResetAt)); err != nil || !now.Before(reset) {
-				return true
-			}
+		if w.ResetAt != nil && quotaResetExpired(*w.ResetAt, now) {
+			return true
 		}
 	}
 	return false
@@ -710,7 +701,7 @@ func evaluateSubscriptionQuotaAdmission(summary AccountQuotaSummary, allowWallet
 	if checked, parsed := parseAccountQuotaTimestamp(summary.CheckedAt); !parsed || now.Sub(checked) > quotaFreshnessTTL {
 		return 0, false, "", "额度读数已过期，需重新刷新"
 	}
-	if summary.SevenDayApplicability != QuotaWindowKnown && summary.SevenDayApplicability != QuotaWindowNotApplicable {
+	if !summary.weeklyWindowResolved() {
 		return 0, false, "", "每周额度窗口状态未知，已拒绝自动请求"
 	}
 	if len(summary.Windows) == 0 {
@@ -718,32 +709,31 @@ func evaluateSubscriptionQuotaAdmission(summary AccountQuotaSummary, allowWallet
 	}
 	minRemaining = 100.0
 	knownCount := 0
-	for _, win := range summary.Windows {
+	for _, key := range sortedQuotaWindowKeys(summary.Windows) {
+		win := summary.Windows[key]
 		if win.Status == QuotaWindowNotApplicable {
 			continue
 		}
+		label := firstNonEmpty(win.Label, accountQuotaWindowLabel(key))
 		if win.Status != QuotaWindowKnown {
-			return 0, false, "", fmt.Sprintf("额度窗口 %s 状态未知，已拒绝自动请求", win.Key)
+			return 0, false, "", fmt.Sprintf("额度窗口 %s 状态未知，已拒绝自动请求", label)
 		}
 		if win.ObservedAt != "" {
 			if obs, parsed := parseAccountQuotaTimestamp(win.ObservedAt); !parsed || now.Sub(obs) > quotaFreshnessTTL {
-				return 0, false, "", fmt.Sprintf("额度窗口 %s 观测时间已过期", win.Key)
+				return 0, false, "", fmt.Sprintf("额度窗口 %s 观测时间已过期", label)
 			}
 		}
-		if win.ResetAt != nil && strings.TrimSpace(*win.ResetAt) != "" {
-			reset, err := time.Parse(time.RFC3339, strings.TrimSpace(*win.ResetAt))
-			if err != nil || !now.Before(reset) {
-				return 0, false, "", fmt.Sprintf("额度窗口 %s 重置时间已到期，需实时刷新确认", win.Key)
-			}
+		if win.ResetAt != nil && quotaResetExpired(*win.ResetAt, now) {
+			return 0, false, "", fmt.Sprintf("额度窗口 %s 重置时间已到期，需实时刷新确认", label)
 		}
 		rem, valid := windowRemainingPercent(win)
 		if !valid {
-			return 0, false, "", fmt.Sprintf("额度窗口 %s 缺少可用余量", win.Key)
+			return 0, false, "", fmt.Sprintf("额度窗口 %s 缺少可用余量", label)
 		}
 		knownCount++
 		if rem < minRemaining || worstLabel == "" {
 			minRemaining = rem
-			worstLabel = firstNonEmpty(win.Label, win.Key)
+			worstLabel = label
 		}
 	}
 	if knownCount == 0 {
@@ -763,8 +753,8 @@ func evaluateSubscriptionQuotaAdmission(summary AccountQuotaSummary, allowWallet
 	if summary.Wallet.Status != "disabled" && summary.Wallet.Status != "not_applicable" && !(summary.Wallet.Status == "enabled" && allowWallet) {
 		return 0, false, "", "钱包状态未知，已拒绝自动请求"
 	}
-	if minQuotaPercent > 0 && minRemaining < float64(minQuotaPercent) {
-		return minRemaining, false, worstLabel, fmt.Sprintf("剩余额度约 %.0f%%，低于阈值 %d%%", minRemaining, minQuotaPercent)
+	if minQuotaPercent > 0 && minRemaining+1e-9 < float64(minQuotaPercent) {
+		return minRemaining, false, worstLabel, fmt.Sprintf("%s剩余额度约 %.0f%%，低于阈值 %d%%", worstLabel, minRemaining, minQuotaPercent)
 	}
 	return minRemaining, true, worstLabel, ""
 }
@@ -778,12 +768,15 @@ func (s *NativeService) checkIdleQuotaGuardWithOptions(ctx context.Context, sett
 		// Fail closed on network/parse/unavailable quota for subscription probes.
 		return true, 0, firstNonEmpty(summary.Error, "订阅额度不可用，已暂停自动保活")
 	}
-	rem, admitted, _, reason := evaluateSubscriptionQuotaAdmission(summary, allowWallet, settings.IdleKeepAlive.MinQuotaPercent, now)
+	rem, admitted, label, reason := evaluateSubscriptionQuotaAdmission(summary, allowWallet, settings.IdleKeepAlive.MinQuotaPercent, now)
 	if !admitted {
 		if reason == "wallet_unauthorized" {
 			return true, rem, "已开启按量/加油包钱包且未授权保活使用，已暂停自动保活"
 		}
 		return true, rem, reason
+	}
+	if rem <= 0 {
+		return true, rem, label + "剩余额度已用尽，已暂停自动保活"
 	}
 	return false, rem, ""
 }

@@ -1,10 +1,10 @@
 {
   "id": "kimicode-plus.model-config",
   "name": "模型能力配置",
-  "version": "1.0.6",
-  "minCoreVersion": "0.2.30",
+  "version": "1.0.7",
+  "minCoreVersion": "0.2.33",
   "apiVersion": 2,
-  "description": "自动拉取厂商上游模型表、多源实时匹配模型能力与思考深度，手输模型名即时推荐确认。",
+  "description": "在官方「高级」模型弹窗中补齐思考模式、思考等级与目录推荐，支持批量配置与模型库同步。",
   "author": "KimiCode+",
   "license": "MIT",
   "hostVersions": ["1.*"],

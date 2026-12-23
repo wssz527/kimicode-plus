@@ -1,5 +1,11 @@
 export const AUTO_QUOTA_STALE_MS = 60_000;
 
+// Mirror relayRequestWork's defaults only for cores without relay decisions.
+const COLD_START_PERCENT = 0.5;
+function fitsDefaultRelay(remaining, current) {
+  return remaining + 1e-9 >= 1 + (current ? 0 : COLD_START_PERCENT);
+}
+
 const WINDOW_LABELS = {
   limit_5h: "5小时",
   limit_7d: "每周",
@@ -7,13 +13,32 @@ const WINDOW_LABELS = {
   limit_month_code: "月Code",
 };
 
+// Older cores can leave OAuth keys unconverted when merging Code and OAuth usage.
+const WINDOW_ALIASES = new Map([
+  ["limit5h", "limit_5h"],
+  ["limit7d", "limit_7d"],
+  ["weekly", "limit_7d"],
+  ["monthTotal", "limit_month_total"],
+  ["monthCode", "limit_month_code"],
+  ["limitMonthTotal", "limit_month_total"],
+  ["limitMonthCode", "limit_month_code"],
+]);
+
+function monthTotalLabel(hasCode) {
+  return hasCode ? WINDOW_LABELS.limit_month_total : "月额度";
+}
+
+function windowLabel(key, windows) {
+  if (key === "limit_month_total") {
+    const code = windows.get("limit_month_code");
+    return monthTotalLabel(code && code.status !== "not_applicable");
+  }
+  return Object.hasOwn(WINDOW_LABELS, key) ? WINDOW_LABELS[key] : windows.get(key)?.label || key;
+}
+
 function clampPercent(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   return Math.max(0, Math.min(100, Math.round(value)));
-}
-
-function relayQuotaPercent(used) {
-  return typeof used === "number" && Number.isFinite(used) && used >= 0 && used <= 100 ? 100 - used : null;
 }
 
 export function windowRemainingPercent(win) {
@@ -24,10 +49,9 @@ export function windowRemainingPercent(win) {
   } else if (typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
     rem = 100 - win.usedPercent;
   } else if (typeof win.usedRatio === "number" && Number.isFinite(win.usedRatio)) {
-    rem = (1 - win.usedRatio) * 100;
+    rem = 100 - win.usedRatio * 100;
   }
-  if (rem === null || !Number.isFinite(rem)) return null;
-  return Math.max(0, Math.min(100, rem));
+  return Number.isFinite(rem) && rem >= 0 && rem <= 100 ? rem : null;
 }
 
 export function normalizeQuotaWindow(usedValue, resetAt) {
@@ -43,44 +67,21 @@ export function normalizeQuotaWindow(usedValue, resetAt) {
   };
 }
 
-function normalizeWindowEntry(win, fallbackUsed, fallbackReset) {
-  if (win && typeof win === "object") {
-    if (win.status === "not_applicable") {
-      return { status: "not_applicable", resetAt: "" };
-    }
-    if (win.status !== "known") {
-      return { status: "unknown", resetAt: "" };
-    }
-    const exactRemaining = windowRemainingPercent(win);
-    if (exactRemaining === null) {
-      return { status: "unknown", resetAt: "" };
-    }
-    const used = Math.max(0, Math.min(100, Math.round(100 - exactRemaining)));
-    const remaining = Math.max(0, 100 - used);
-    const tone = remaining <= 15 ? "danger" : remaining <= 40 ? "warn" : "ok";
-    const resetAt = typeof win.resetAt === "string" && win.resetAt.trim() ? win.resetAt.trim() : "";
-    return {
-      status: "known",
-      used,
-      remaining,
-      exactRemaining,
-      tone,
-      resetAt,
-      label: typeof win.label === "string" ? win.label.trim() : "",
-    };
+export function quotaDisplayWindows(quota) {
+  if (!quota || quota.status === "unknown") return [];
+  const { windows } = collectAccountWindows(quota);
+  const rows = [];
+  for (const key of Object.keys(WINDOW_LABELS)) {
+    const win = windows.get(key);
+    if (key !== "limit_5h" && (!win || win.status === "not_applicable")) continue;
+    const remaining = windowRemainingPercent(win);
+    if (key === "limit_7d" && (remaining === null || !weeklyDeclarationValid(quota, windows))) continue;
+    rows.push({
+      label: windowLabel(key, windows),
+      meter: remaining === null ? null : normalizeQuotaWindow(100 - remaining, win.resetAt),
+    });
   }
-  if (fallbackUsed !== undefined && fallbackUsed !== null) {
-    const norm = normalizeQuotaWindow(fallbackUsed, fallbackReset);
-    if (norm) {
-      return {
-        status: "known",
-        ...norm,
-        exactRemaining: relayQuotaPercent(fallbackUsed),
-        label: "",
-      };
-    }
-  }
-  return null;
+  return rows;
 }
 
 export function formatWalletStatusLabel(wallet) {
@@ -93,45 +94,19 @@ export function formatWalletStatusLabel(wallet) {
     return "按量钱包：已开启";
   }
   if (wallet.status === "unknown") return "按量钱包：状态未知";
-  if (wallet.status === "disabled" && wallet.present) return "按量钱包：未开启";
   return "";
 }
 
 export function formatQuotaSummary(quota) {
   if (!quota || quota.status === "unknown") {
-    return quota && quota.error
-      ? `5小时：未知 · 每周：未知（${quota.error}）`
-      : "5小时：未知 · 每周：未知";
+    return quota?.error ? `5小时：未知（${quota.error}）` : "5小时：未知";
   }
   if (quota.status === "auth_rejected") {
     return "令牌已失效，需要重新登录";
   }
-  const w5h = normalizeWindowEntry(quota.windows?.limit_5h, quota.limit5hUsed, quota.limit5hReset);
-  const w7d = quota.sevenDayApplicability === "not_applicable" || quota.windows?.limit_7d?.status === "not_applicable"
-    ? { status: "not_applicable" }
-    : normalizeWindowEntry(quota.windows?.limit_7d, quota.limit7dUsed, quota.limit7dReset);
-  const wMonthTotal = normalizeWindowEntry(quota.limitMonthTotal || quota.windows?.limit_month_total);
-  const wMonthCode = normalizeWindowEntry(quota.limitMonthCode || quota.windows?.limit_month_code);
-
-  const parts = [];
-  parts.push(w5h?.status === "known" ? `5小时 剩余 ${w5h.remaining}%（已用 ${w5h.used}%）` : "5小时：未知");
-  if (w7d?.status === "not_applicable") {
-    parts.push("每周：不适用");
-  } else if (w7d?.status === "known") {
-    parts.push(`每周 剩余 ${w7d.remaining}%（已用 ${w7d.used}%）`);
-  } else {
-    parts.push("每周：未知");
-  }
-  if (wMonthTotal?.status === "known") {
-    parts.push(`月总 剩余 ${wMonthTotal.remaining}%（已用 ${wMonthTotal.used}%）`);
-  } else if (wMonthTotal?.status === "unknown") {
-    parts.push("月总：未知");
-  }
-  if (wMonthCode?.status === "known") {
-    parts.push(`月Code 剩余 ${wMonthCode.remaining}%（已用 ${wMonthCode.used}%）`);
-  } else if (wMonthCode?.status === "unknown") {
-    parts.push("月Code：未知");
-  }
+  const parts = quotaDisplayWindows(quota).map(({ label, meter }) => meter
+    ? `${label} 剩余 ${meter.remaining}%（已用 ${meter.used}%）`
+    : `${label}：未知`);
   const walletLabel = formatWalletStatusLabel(quota.wallet);
   if (walletLabel) parts.push(walletLabel);
   return parts.join(" · ");
@@ -187,99 +162,75 @@ function isResetValidForNow(resetAt, now) {
   return Number.isFinite(parsed) && now < parsed;
 }
 
-function walletAuthorized(wallet, now, allowWallet) {
+function walletAuthorized(wallet, now, allowWallet, checkAge) {
   if (wallet === undefined || wallet === null) return true;
   if (typeof wallet !== "object") return false;
   const status = wallet.status;
   if (!status || status === "unknown") return false;
-  if (wallet.observedAt && !isFreshTimestamp(wallet.observedAt, now)) return false;
+  if (checkAge && wallet.observedAt && !isFreshTimestamp(wallet.observedAt, now)) return false;
   if (status === "enabled") return Boolean(allowWallet);
   return status === "disabled" || status === "not_applicable";
 }
 
 function collectAccountWindows(quota) {
-  if (!quota || typeof quota !== "object") return [];
-  const entries = new Map();
-  if (quota.windows && typeof quota.windows === "object") {
-    for (const [key, win] of Object.entries(quota.windows)) {
-      entries.set(key, win);
+  const readings = Object.entries(quota?.windows || {}).map(([key, win]) => [WINDOW_ALIASES.get(key) || key, win]);
+  if (quota?.limitMonthTotal != null) readings.push(["limit_month_total", quota.limitMonthTotal]);
+  if (quota?.limitMonthCode != null) readings.push(["limit_month_code", quota.limitMonthCode]);
+  if (quota?.limit5hUsed != null && !readings.some(([key]) => key === "limit_5h")) {
+    readings.push(["limit_5h", { status: "known", usedPercent: quota.limit5hUsed, resetAt: quota.limit5hReset }]);
+  }
+  const canUseLegacyWeek = quota?.sevenDayApplicability === undefined || quota.sevenDayApplicability === "known";
+  if (canUseLegacyWeek && quota?.limit7dUsed != null && !readings.some(([key]) => key === "limit_7d")) {
+    readings.push(["limit_7d", { status: "known", usedPercent: quota.limit7dUsed, resetAt: quota.limit7dReset }]);
+  }
+  readings.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+  // An older core can return both spellings. Display the tighter reading,
+  // but check every original reading for expiry and blocking reset times.
+  const windows = new Map();
+  for (const [key, win] of readings) {
+    const previous = windows.get(key);
+    if (previous && previous.status !== "not_applicable") {
+      if (win?.status === "not_applicable") continue;
+      if ((windowRemainingPercent(previous) ?? -1) <= (windowRemainingPercent(win) ?? -1)) continue;
     }
+    windows.set(key, win ?? { status: "unknown" });
   }
-  if (!entries.has("limit_5h") && quota.limit5hUsed !== undefined) {
-    entries.set("limit_5h", {
-      key: "limit_5h",
-      label: "5小时",
-      status: "known",
-      usedPercent: quota.limit5hUsed,
-      resetAt: quota.limit5hReset,
-    });
-  }
-  if (!entries.has("limit_7d")) {
-    if (quota.sevenDayApplicability === "not_applicable") {
-      entries.set("limit_7d", { key: "limit_7d", label: "每周", status: "not_applicable" });
-    } else if (quota.sevenDayApplicability === "unknown") {
-      entries.set("limit_7d", { key: "limit_7d", label: "每周", status: "unknown" });
-    } else if (quota.limit7dUsed !== undefined) {
-      entries.set("limit_7d", {
-        key: "limit_7d",
-        label: "每周",
-        status: "known",
-        usedPercent: quota.limit7dUsed,
-        resetAt: quota.limit7dReset,
-      });
-    } else {
-      entries.set("limit_7d", { key: "limit_7d", label: "每周", status: "unknown" });
-    }
-  }
-  if (quota.limitMonthTotal && !entries.has("limit_month_total")) {
-    entries.set("limit_month_total", quota.limitMonthTotal);
-  }
-  if (quota.limitMonthCode && !entries.has("limit_month_code")) {
-    entries.set("limit_month_code", quota.limitMonthCode);
-  }
-  return Array.from(entries.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return { windows, readings };
 }
 
-export function relayQuotaFresh(quota, now = Date.now(), options = {}) {
+function weeklyDeclarationValid(quota, windows) {
+  // Missing metadata is common on old cores. An explicit declaration still
+  // needs matching data and must never turn a failed read into a usable window.
+  const status = quota.sevenDayApplicability;
+  if (status === undefined) return true;
+  if (status === "not_applicable") return !windows.has("limit_7d") || windows.get("limit_7d").status === status;
+  return status === "known" && windows.get("limit_7d")?.status === "known";
+}
+
+export function relayQuotaFresh(quota, now = Date.now(), options = {}, { windows, readings } = collectAccountWindows(quota)) {
   if (!quota || typeof quota !== "object" || quota.status !== "ok") return false;
-  if (!isFreshTimestamp(quota.checkedAt, now)) return false;
+  // The core's freshness interval is longer than our refresh interval.
+  // A reset can still pass between the core check and rendering the card.
+  const checkAge = !options.coreAdmitted;
+  if (checkAge && !isFreshTimestamp(quota.checkedAt, now)) return false;
   if (options.account?.userId && quota.principal?.userId && quota.principal.userId.trim() && quota.principal.userId.trim() !== options.account.userId) {
     return false;
   }
-  if (quota.sevenDayApplicability === "unknown") return false;
-  if (quota.sevenDayApplicability !== undefined && quota.sevenDayApplicability !== "known" && quota.sevenDayApplicability !== "not_applicable") {
-    return false;
-  }
-  if (!walletAuthorized(quota.wallet, now, options.allowWallet)) return false;
+  if (!walletAuthorized(quota.wallet, now, options.allowWallet, checkAge)) return false;
 
-  const checkExplicitWindow = (win) => {
-    if (win === undefined || win === null) return true;
-    if (typeof win !== "object") return false;
-    if (win.status === "not_applicable") return true;
-    if (win.status !== "known") return false;
-    if (win.observedAt && !isFreshTimestamp(win.observedAt, now)) return false;
-    if (!isResetValidForNow(win.resetAt, now)) return false;
-    return windowRemainingPercent(win) !== null;
-  };
-  if (!checkExplicitWindow(quota.limitMonthTotal) || !checkExplicitWindow(quota.limitMonthCode)) return false;
-
-  const windows = collectAccountWindows(quota);
-  if (windows.length === 0) return false;
-  let knownCount = 0;
-  let has5h = false;
-  for (const [key, win] of windows) {
+  if ((checkAge && windows.get("limit_5h")?.status !== "known") || !weeklyDeclarationValid(quota, windows)) return false;
+  let hasKnown = false;
+  for (const [, win] of readings) {
     if (!win || typeof win !== "object") return false;
     if (win.status === "not_applicable") continue;
     if (win.status !== "known") return false;
-    if (win.observedAt && !isFreshTimestamp(win.observedAt, now)) return false;
+    if (checkAge && win.observedAt && !isFreshTimestamp(win.observedAt, now)) return false;
     if (!isResetValidForNow(win.resetAt, now)) return false;
     if (windowRemainingPercent(win) === null) return false;
-    if (key === "limit_5h") has5h = true;
-    knownCount += 1;
+    hasKnown = true;
   }
-  if (knownCount === 0) return false;
-  if (!has5h && quota.windows?.limit_5h?.status !== "not_applicable") return false;
-  return true;
+  return hasKnown;
 }
 
 export function relayAlternateAccounts(state) {
@@ -287,19 +238,12 @@ export function relayAlternateAccounts(state) {
     && account.status === "ready" && account.credentialSaved !== false && account.quota?.status !== "auth_rejected");
 }
 
-function longTermPressureBucket(quota) {
-  if (!quota || typeof quota !== "object") return 0;
+function longTermPressureBucket(windows) {
   let maxUsed = 0;
-  const check = (win, fallbackUsed) => {
-    const entry = normalizeWindowEntry(win, fallbackUsed);
-    if (entry?.status === "known" && typeof entry.exactRemaining === "number") {
-      const used = 100 - entry.exactRemaining;
-      if (used > maxUsed) maxUsed = used;
-    }
-  };
-  check(quota.windows?.limit_7d, quota.sevenDayApplicability === "not_applicable" ? undefined : quota.limit7dUsed);
-  check(quota.limitMonthTotal || quota.windows?.limit_month_total);
-  check(quota.limitMonthCode || quota.windows?.limit_month_code);
+  for (const key of ["limit_7d", "limit_month_total", "limit_month_code"]) {
+    const rem = windowRemainingPercent(windows.get(key));
+    if (rem !== null) maxUsed = Math.max(maxUsed, 100 - rem);
+  }
   if (maxUsed >= 90) return 3;
   if (maxUsed >= 75) return 2;
   if (maxUsed >= 50) return 1;
@@ -308,20 +252,21 @@ function longTermPressureBucket(quota) {
 
 export function relayCandidates(state, now = Date.now(), options = {}) {
   const excluded = new Set(Array.isArray(state?.relay?.excludedByEvent) ? state.relay.excludedByEvent : []);
-  const coreCandidates = new Map(
-    (Array.isArray(state?.relay?.candidates) ? state.relay.candidates : [])
+  const coreCandidates = Array.isArray(state?.relay?.candidates) ? new Map(
+    state.relay.candidates
       .filter((item) => item && item.accountId)
       .map((item) => [item.accountId, item]),
-  );
+  ) : null;
 
   return relayAlternateAccounts(state).flatMap((account) => {
-    if (excluded.has(account.id)) return [];
-    const coreCand = coreCandidates.get(account.id);
-    // Trust server-admitted candidates in state.relay.candidates (evaluated with Go's freshness TTL)
-    // so client-side 60s poll staleness never falsely rejects a Go-fresh relay target.
-    if (!coreCand && !relayQuotaFresh(account.quota, now, { ...options, account })) return [];
-
-    const windows = collectAccountWindows(account.quota);
+    if (excluded.has(account.id) || !account.quota) return [];
+    const coreCand = coreCandidates?.get(account.id);
+    // Even an empty core list is authoritative. Only older cores without
+    // candidates need a local fallback.
+    if (coreCandidates && !coreCand) return [];
+    const quotaWindows = collectAccountWindows(account.quota);
+    const { windows } = quotaWindows;
+    if (!relayQuotaFresh(account.quota, now, { ...options, account, coreAdmitted: Boolean(coreCand) }, quotaWindows)) return [];
     let bottleneckRemaining = Infinity;
     let bottleneckWindow = "";
     let remaining5h = null;
@@ -331,9 +276,9 @@ export function relayCandidates(state, now = Date.now(), options = {}) {
     let exhausted = false;
 
     for (const [key, win] of windows) {
-      if (!win || win.status === "not_applicable") continue;
+      if (win?.status === "not_applicable") continue;
       const rem = windowRemainingPercent(win);
-      if (rem === null || rem <= 0) {
+      if (rem === null || rem <= 0 || (!coreCand && !fitsDefaultRelay(rem, false))) {
         exhausted = true;
         break;
       }
@@ -344,7 +289,7 @@ export function relayCandidates(state, now = Date.now(), options = {}) {
 
       if (rem < bottleneckRemaining) {
         bottleneckRemaining = rem;
-        bottleneckWindow = win.label || WINDOW_LABELS[key] || key;
+        bottleneckWindow = windowLabel(key, windows);
       }
     }
     if (exhausted || !Number.isFinite(bottleneckRemaining)) return [];
@@ -355,10 +300,10 @@ export function relayCandidates(state, now = Date.now(), options = {}) {
       : (typeof account.priority === "number" ? account.priority : 0);
     const pressureBucket = typeof coreCand?.longTermPressureBucket === "number"
       ? coreCand.longTermPressureBucket
-      : longTermPressureBucket(account.quota);
+      : longTermPressureBucket(windows);
     const netExecutableWork = typeof coreCand?.netExecutableWork === "number"
       ? coreCand.netExecutableWork
-      : bottleneckRemaining - (account.current ? 0 : 0.5);
+      : bottleneckRemaining - (account.current ? 0 : COLD_START_PERCENT);
 
     return [{
       account,
@@ -366,7 +311,7 @@ export function relayCandidates(state, now = Date.now(), options = {}) {
       remaining7d,
       remainingMonthTotal,
       remainingMonthCode,
-      sevenDayApplicability: account.quota.sevenDayApplicability || account.quota.windows?.limit_7d?.status || (remaining7d !== null ? "known" : "unknown"),
+      sevenDayApplicability: account.quota.sevenDayApplicability || windows.get("limit_7d")?.status || "unknown",
       walletStatus: account.quota.wallet?.status || "",
       bottleneckRemaining,
       bottleneckWindow: coreCand?.bottleneckWindow || bottleneckWindow,
@@ -384,60 +329,54 @@ export function relayCandidates(state, now = Date.now(), options = {}) {
   });
 }
 
+export function formatCoreWaitTarget(state, target) {
+  const name = target.blockingWindow;
+  if (!name) return target;
+  const account = state.accounts?.find(item => item.id === target.accountId);
+  const { windows } = collectAccountWindows(account?.quota);
+  // A cached core hint may still carry the label of a removed placeholder.
+  const key = name === "每周窗口" || name === "每周" ? "limit_7d"
+    : WINDOW_ALIASES.get(name) || [...windows].find(([, win]) => win.label === name)?.[0] || name;
+  if (!Object.hasOwn(WINDOW_LABELS, key)) return target;
+  const hideWeek = key === "limit_7d" && (windowRemainingPercent(windows.get(key)) === null || !weeklyDeclarationValid(account.quota, windows));
+  return { ...target, blockingWindow: hideWeek ? "" : windowLabel(key, windows) };
+}
+
 export function computeRelayWaitTarget(state, now = Date.now(), options = {}) {
   const coreWait = state?.waitTarget || state?.relay?.waitTarget;
-  if (coreWait && typeof coreWait === "object" && coreWait.known && coreWait.waitUntil) {
+  if (coreWait && typeof coreWait === "object") {
+    if (coreWait.known === false) return coreWait;
     const ms = Date.parse(coreWait.waitUntil);
-    if (Number.isFinite(ms) && ms > now) return coreWait;
+    if (coreWait.known && Number.isFinite(ms) && ms > now) return formatCoreWaitTarget(state, coreWait);
+    return { available: false, known: false, needsRefresh: true };
   }
 
   let best = null;
   for (const account of state?.accounts || []) {
-    if (!account || !account.id || account.status === "relogin_required" || account.credentialSaved === false) continue;
+    if (!account?.id || account.status !== "ready" || account.credentialSaved === false) continue;
     const quota = account.quota;
-    if (!quota || quota.status !== "ok") continue;
-    if (quota.wallet && (quota.wallet.status === "unknown" || (quota.wallet.status === "enabled" && !options.allowWallet))) {
-      continue;
-    }
-
-    const windows = collectAccountWindows(quota);
+    const quotaWindows = collectAccountWindows(quota);
+    if (!relayQuotaFresh(quota, now, { ...options, account }, quotaWindows)) continue;
+    const { windows, readings } = quotaWindows;
+    const current = account.current || account.id === state.currentAccountId;
     let maxResetMs = 0;
     let maxWindow = "";
     let definite = true;
     let hasBlocking = false;
 
-    for (const [key, win] of windows) {
-      if (!win || win.status === "not_applicable") continue;
-      if (win.status !== "known") {
-        definite = false;
-        break;
-      }
+    for (const [key, win] of readings) {
+      if (win?.status === "not_applicable") continue;
       const rem = windowRemainingPercent(win);
-      if (rem === null) {
-        definite = false;
-        break;
-      }
-      let resetMs = 0;
-      let hasFutureReset = false;
-      if (typeof win.resetAt === "string" && win.resetAt.trim()) {
-        const parsed = Date.parse(win.resetAt);
-        if (Number.isFinite(parsed) && parsed > now) {
-          resetMs = parsed;
-          hasFutureReset = true;
-        } else {
-          definite = false;
-          break;
-        }
-      }
-      if (rem <= 0) {
+      if (!fitsDefaultRelay(rem, current)) {
         hasBlocking = true;
-        if (!hasFutureReset) {
+        const resetMs = Date.parse(win.resetAt);
+        if (!Number.isFinite(resetMs) || resetMs <= now) {
           definite = false;
           break;
         }
         if (resetMs > maxResetMs) {
           maxResetMs = resetMs;
-          maxWindow = win.label || WINDOW_LABELS[key] || key;
+          maxWindow = windowLabel(key, windows);
         }
       }
     }
@@ -475,11 +414,10 @@ export function relayQuotaLabel(candidate) {
   }
   if (typeof candidate.remaining7d === "number") {
     parts.push(`每周剩余 ${percent(candidate.remaining7d)}`);
-  } else if (candidate.sevenDayApplicability === "not_applicable") {
-    parts.push("每周不适用");
   }
   if (typeof candidate.remainingMonthTotal === "number") {
-    parts.push(`月总剩余 ${percent(candidate.remainingMonthTotal)}`);
+    const label = monthTotalLabel(typeof candidate.remainingMonthCode === "number");
+    parts.push(`${label}剩余 ${percent(candidate.remainingMonthTotal)}`);
   }
   if (typeof candidate.remainingMonthCode === "number") {
     parts.push(`月Code剩余 ${percent(candidate.remainingMonthCode)}`);

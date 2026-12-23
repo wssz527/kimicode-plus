@@ -5,7 +5,7 @@ import { cockpitEmptyTitle, COCKPIT_INTRO } from "./onboarding.js";
 import { el, svgIcon, applyThemeToElement, ACTIVITY_ICON_PATH, REFRESH_ICON_PATH, HUD_ICON_PATH, CLOSE_ICON_PATH, EXPAND_ICON_PATH, BACK_ICON_PATH } from "./dom.js";
 
 export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegistry, surfaceListeners, renderedRoots, watchSurface, hudControllers, surfaceRegistry,
-  renderNativeHudBody, hasNativeHudApi, toggleHud, openMainArea, refreshAll, closeMainArea, notifyRender, jumpToSession,
+  renderNativeHudBody, hasNativeHudApi, toggleHud, dismissHudHints, openMainArea, refreshAll, closeMainArea, notifyRender, jumpToSession,
   renderApprovalCard, renderStalledCard, renderRunningCard }) {
   function renderCockpitSurface(element, { compact, isMainArea }) {
     const doc = element.ownerDocument || document;
@@ -30,7 +30,7 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
       root.className = `ekdp-ck-root ekdp-p-root${compact ? " is-compact" : ""}`;
       root.removeAttribute("data-ekdp-hud");
 
-      const hudActive = state.nativeHudOpen || state.floatingHudOpen;
+      const hudActive = state.nativeHudOpen || state.nativeHudOpening || state.floatingHudOpen;
       const hudLabel = hudActive ? "关闭悬浮小窗" : "悬浮小窗";
       const hudTitle = hasNativeHudApi()
         ? "开启或关闭置顶悬浮小窗"
@@ -155,10 +155,14 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
           }, [svgIcon(doc, CLOSE_ICON_PATH, 12)]),
         ]));
       }
-      if (state.guardSyncError || (state.nativeHudOpen && state.guardSnapshotUpdatedAt)) {
-        bannerNodes.push(el(doc, "div", { class: `ekdp-ck-banner${state.guardSyncError ? " is-warning" : ""}`, role: "status",
-          text: [state.guardSyncError, state.guardSnapshotUpdatedAt ? `上次同步 ${formatClock(state.guardSnapshotUpdatedAt)}` : "尚未同步"].filter(Boolean).join(" · "),
-        }));
+      if (state.guardSyncError) {
+        bannerNodes.push(el(doc, "div", { class: "ekdp-ck-banner is-warning", role: "status" }, [
+          el(doc, "span", { class: "ekdp-ck-banner-text", text: state.guardSyncError }),
+          el(doc, "button", {
+            type: "button", class: "ekdp-ck-icon-btn", "aria-label": "关闭同步提示",
+            onClick: dismissHudHints,
+          }, [svgIcon(doc, CLOSE_ICON_PATH, 12)]),
+        ]));
       }
       if (state.error && state.lastUpdatedMs) {
         bannerNodes.push(el(doc, "div", { class: "ekdp-ck-banner is-warning", role: "status", text: `刷新暂不可用 · 显示 ${formatClock(state.lastUpdatedMs)} 的快照` }));
@@ -312,7 +316,7 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
         }
 
         if (totalActionable === 0) {
-          const hudNotOpen = !state.nativeHudOpen && !state.floatingHudOpen;
+          const hudNotOpen = !hudActive;
           bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
             el(doc, "span", { class: "ekdp-ck-dot is-success", style: "width:10px;height:10px", "aria-hidden": "true" }),
             el(doc, "p", { class: "ekdp-ck-state-title", text: cockpitEmptyTitle(state) }),

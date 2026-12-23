@@ -1,4 +1,3 @@
-import { formatClock } from "../model/format.js";
 import { el, svgIcon, applyThemeToElement, CLOSE_ICON_PATH, PIN_ICON_PATH, CHEVRON_DOWN_PATH, CHEVRON_UP_PATH, EXPAND_ICON_PATH } from "./dom.js";
 import { HUD_MAX_VISIBLE_CARDS } from "../services/hud-bridge.js";
 import { reconcileViewChildren } from "../state/store.js";
@@ -32,18 +31,18 @@ export function createFrameScheduler(run) {
 
 export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegistry, renderedRoots, visibleRoots, surfaceListeners,
   surfaceRegistry, watchSurface, hudControllers, observedHeights, scheduleHudResizeFromDom, consumeImmediateResize, applyCollapsedLayoutClass,
-  persistFloatingPrefs, showHudHint, notifyRender, refreshAll, setHudCollapsed, toggleHudPin, openCockpitFromHud, closeNativeHud,
+  persistFloatingPrefs, dismissHudHints, notifyRender, refreshAll, setHudCollapsed, toggleHudPin, openCockpitFromHud, closeNativeHud,
   openMainArea, closeFloatingHud, hasNativeHudApi, renderHudApprovalRow, renderHudStalledRow, renderHudRunningRow }) {
-  function renderHudListContent(doc, { inNativeHud }) {
+  function renderHudListContent(doc) {
     const nodes = [];
-    const syncHint = state.guardSyncError || (state.guardSnapshotUpdatedAt && state.guardAlerts.length ? `防卡死提醒同步于 ${formatClock(state.guardSnapshotUpdatedAt)}` : "");
-    if ((inNativeHud && state.hudHint) || syncHint) {
+    const notice = [state.hudHint, state.guardSyncError].filter(Boolean).join(" · ");
+    if (notice) {
       nodes.push(el(doc, "div", { class: "ekdp-ck-hud-notice", role: "status" }, [
-        el(doc, "span", { text: state.hudHint || syncHint }),
-        state.hudHint ? el(doc, "button", {
-          type: "button", class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn", "aria-label": "关闭提示",
-          onClick: () => showHudHint(""),
-        }, [svgIcon(doc, CLOSE_ICON_PATH, 11)]) : null,
+        el(doc, "span", { text: notice }),
+        el(doc, "button", {
+          type: "button", class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag", "aria-label": "关闭提示",
+          onClick: dismissHudHints,
+        }, [svgIcon(doc, CLOSE_ICON_PATH, 11)]),
       ]));
     }
     if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length && !state.relayRun) {
@@ -110,6 +109,9 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
   }
 
   function renderStatusCapsules(doc, { collapsed = false, onSelect } = {}) {
+    if (collapsed && state.disconnected) {
+      return el(doc, "span", { class: "ekdp-ck-hud-calm-tag is-danger", text: "未连接" });
+    }
     const allZero = state.approvals.length === 0 && state.stalledOrError.length === 0 && state.suspected.length === 0 && state.running.length === 0;
     const makeCapsule = (key, label, count, toneClass) => {
       const selected = !collapsed && state.hudFilter === key;
@@ -126,13 +128,13 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
         "data-ekdp-hud-filter": key,
         "aria-selected": String(selected),
         title: collapsed
-          ? `展开并只看「${label}」对话`
+          ? (count ? `展开并只看「${label}」对话` : "展开查看全部对话")
           : (selected ? "点击恢复查看全部" : `只看「${label}」对话`),
         text: `${label} ${count}`,
         onClick: () => {
           if (collapsed) {
-            state.hudFilter = key;
-            if (typeof onSelect === "function") onSelect(key);
+            state.hudFilter = count ? key : "all";
+            if (typeof onSelect === "function") onSelect(state.hudFilter);
             else notifyRender();
             return;
           }
@@ -233,9 +235,6 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
         "aria-hidden": "true",
       }),
     ];
-    if (collapsed && state.disconnected) {
-      leftNodes.push(el(doc, "span", { class: "ekdp-ck-hud-calm-tag is-danger", text: "未连接" }));
-    }
 
     const expandCollapseBtn = el(doc, "button", {
       type: "button",
@@ -269,15 +268,15 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
           "aria-label": "打开完整任务总览",
           onClick: () => void openCockpitFromHud(),
         }, [svgIcon(doc, EXPAND_ICON_PATH, 13)]),
-        el(doc, "button", {
-          type: "button",
-          class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
-          "data-ekdp-hud-action": "close",
-          title: "关闭悬浮小窗",
-          "aria-label": "关闭悬浮小窗",
-          onClick: () => void closeNativeHud(),
-        }, [svgIcon(doc, CLOSE_ICON_PATH, 13)]),
       ];
+    controlButtons.push(el(doc, "button", {
+      type: "button",
+      class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+      "data-ekdp-hud-action": "close",
+      title: "关闭悬浮小窗",
+      "aria-label": "关闭悬浮小窗",
+      onClick: () => void closeNativeHud(),
+    }, [svgIcon(doc, CLOSE_ICON_PATH, 13)]));
 
     reconcileViewChildren(ctrl.barHost, [
       el(doc, "div", { class: "ekdp-ck-hud-left" }, leftNodes),
@@ -292,7 +291,7 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
         },
       }),
       el(doc, "div", { class: "ekdp-ck-hud-grip", "aria-hidden": "true" }),
-      el(doc, "div", { class: "ekdp-ck-hud-controls" }, controlButtons),
+      el(doc, "div", { class: "ekdp-ck-hud-controls ekdp-ck-hud-nodrag" }, controlButtons),
     ]);
 
     if (collapsed) {
@@ -304,7 +303,7 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
       root.setAttribute("data-ekdp-hud-scrollable", "false");
       applyCollapsedLayoutClass(root);
     } else {
-      const { nodes, visibleCount } = renderHudListContent(doc, { inNativeHud: true });
+      const { nodes, visibleCount } = renderHudListContent(doc);
       reconcileViewChildren(ctrl.contentEl, nodes);
       if (root.children.length !== 2 || root.children[0] !== ctrl.barHost || root.children[1] !== ctrl.bodyEl) {
         if (ctrl.barHost.parentNode !== root) root.append(ctrl.barHost);
@@ -340,7 +339,7 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
       const bar = el(doc, "div", { class: "ekdp-ck-float-bar" }, [
         el(doc, "div", { class: "ekdp-ck-float-left" }, [
           el(doc, "span", {
-            class: `ekdp-ck-dot ${state.approvals.length > 0 ? "is-warning is-live" : state.stalledOrError.length > 0 ? "is-danger" : state.suspected.length > 0 ? "is-warning" : state.running.length > 0 ? "is-accent is-live" : "is-success"}`,
+            class: `ekdp-ck-dot ${state.disconnected ? "is-danger" : state.approvals.length > 0 ? "is-warning is-live" : state.stalledOrError.length > 0 ? "is-danger" : state.suspected.length > 0 ? "is-warning" : state.running.length > 0 ? "is-accent is-live" : "is-success"}`,
             "aria-hidden": "true",
           }),
           renderStatusCapsules(doc, {
@@ -354,10 +353,10 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
             },
           }),
         ]),
-        el(doc, "div", { class: "ekdp-ck-hud-controls" }, [
+        el(doc, "div", { class: "ekdp-ck-hud-controls ekdp-ck-hud-nodrag" }, [
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-hud-icon-btn",
+            class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
             title: expanded ? "收起悬浮小窗" : "展开悬浮小窗",
             "aria-label": expanded ? "收起悬浮小窗" : "展开悬浮小窗",
             "aria-expanded": String(expanded),
@@ -369,14 +368,14 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
           }, [svgIcon(doc, expanded ? CHEVRON_UP_PATH : CHEVRON_DOWN_PATH, 13)]),
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-hud-icon-btn",
+            class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
             title: "打开完整任务总览",
             "aria-label": "打开完整任务总览",
             onClick: () => openMainArea(),
           }, [svgIcon(doc, EXPAND_ICON_PATH, 13)]),
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-hud-icon-btn",
+            class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
             title: "关闭悬浮小窗",
             "aria-label": "关闭悬浮小窗",
             onClick: () => closeFloatingHud(true),
@@ -389,9 +388,9 @@ export function createCockpitHud({ ctx, state, isDisposed, getTheme, styleRegist
         const modeText = hasNativeHudApi()
           ? "应用内悬浮模式（可随时切换为独立置顶小窗）"
           : "应用内悬浮模式";
-        const { nodes } = renderHudListContent(doc, { inNativeHud: false });
+        const { nodes } = renderHudListContent(doc);
         cardChildren.push(
-          el(doc, "div", { class: "ekdp-ck-float-body" }, [
+          el(doc, "div", { class: "ekdp-ck-float-body ekdp-ck-hud-nodrag" }, [
             el(doc, "div", { class: "ekdp-ck-float-mode-note" }, [
               el(doc, "span", { text: modeText }),
               el(doc, "button", {

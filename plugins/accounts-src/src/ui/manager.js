@@ -1,5 +1,5 @@
 import { buildPreflightBody, createAvatarEl, createNode, createQuotaNode, createVaultLockedNotice, bindTheme, flushDisposers, keychainLabel } from "./common.js";
-import { formatShortResetTime } from "../model/quota.js";
+import { computeRelayWaitTarget, formatShortResetTime, relayCandidates } from "../model/quota.js";
 import {
   buildSwitchBindingParams,
   dispatchAccountSwitched,
@@ -420,16 +420,15 @@ export function mountAccountManager(ctx, element, shared, surface) {
     header.append(titleGroup, headerActions);
     beforeRows.append(header, createNode(doc, "p", "ekdp-acc-intro", "一眼看剩余额度，换个账号继续当前任务。"));
     const current = accounts.find(account => account.current || account.id === state?.currentAccountId);
-    const target = accounts.find(account => account.id !== current?.id && !account.current && account.status !== "relogin_required"
-      && account.quota?.status !== "auth_rejected" && account.credentialSaved !== false);
-    if (current && target) {
-      const name = account => account.label || account.nickname || account.userId || account.id;
-      beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `当前「${name(current)}」 → 可切换到「${name(target)}」`));
-    } else if (state?.waitTarget?.known && state.waitTarget.waitUntil) {
-      const wt = state.waitTarget;
+    const wt = (state?.waitTarget || state?.relay?.waitTarget) && computeRelayWaitTarget(state);
+    const target = relayCandidates(state)[0]?.account;
+    if (wt?.known && wt.waitUntil) {
       const timeStr = formatShortResetTime(wt.waitUntil);
       const winText = wt.blockingWindow ? `${wt.blockingWindow} ` : "";
       beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `当前暂无立即可用账号，预计最早可切换「${wt.label || wt.accountId}」（${winText}约 ${timeStr} 重置，届时需先刷新额度确认）。`));
+    } else if (current && target) {
+      const name = account => account.label || account.nickname || account.userId || account.id;
+      beforeRows.append(createNode(doc, "p", "ekdp-acc-note", `当前「${name(current)}」 → 可切换到「${name(target)}」`));
     }
 
     if (isFallback) {

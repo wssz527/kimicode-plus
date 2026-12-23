@@ -695,13 +695,13 @@ function styleRegistry(attribute, value, css) {
 }
 
 // plugins/cockpit-src/src/styles/cockpit.css
-var cockpit_default = '.ekdp-ck-root, .ekdp-ck-float { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; color-scheme: light; }\n.ekdp-ck-root *, .ekdp-ck-float * { box-sizing: border-box; }\n.ekdp-ck-root[data-ekdp-scheme="light"], .ekdp-ck-root[data-color-scheme="light"],\n.ekdp-ck-float[data-ekdp-scheme="light"], .ekdp-ck-float[data-color-scheme="light"] {\n  color-scheme: light;\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-surface-elevated: var(--color-surface-elevated, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-active: var(--color-active, rgba(0, 0, 0, 0.09));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06));\n  --ekdp-shadow-md: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.12));\n}\n.ekdp-ck-root[data-ekdp-scheme="dark"], .ekdp-ck-root[data-color-scheme="dark"],\n.ekdp-ck-float[data-ekdp-scheme="dark"], .ekdp-ck-float[data-color-scheme="dark"] {\n  color-scheme: dark;\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-surface-elevated: var(--color-surface-elevated, #242424);\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.88));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-active: var(--color-active, rgba(255, 255, 255, 0.11));\n  --ekdp-accent: var(--color-accent, var(--blue, #1a88ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.28));\n  --ekdp-shadow-md: var(--shadow-md, 0 12px 32px rgba(0, 0, 0, 0.45));\n}\n.ekdp-ck-root { container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; width: 100%; background: var(--ekdp-bg); overflow: hidden; }\n.ekdp-ck-inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: 1040px; margin: 0 auto; }\n.ekdp-ck-root.is-compact .ekdp-ck-inner { max-width: none; }\n.ekdp-ck-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-head { padding: 10px 12px; }\n.ekdp-ck-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n.ekdp-ck-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n.ekdp-ck-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-subtitle { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; flex-shrink: 0; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease; }\n.ekdp-ck-btn:hover:not(:disabled) { background: var(--ekdp-hover); border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent); }\n.ekdp-ck-btn:active:not(:disabled) { background: var(--ekdp-active); }\n.ekdp-ck-btn:disabled { opacity: 0.52; cursor: not-allowed; }\n.ekdp-ck-btn.is-xs { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: var(--ekdp-radius-sm, 6px); }\n.ekdp-ck-btn:focus-visible, .ekdp-ck-pill-btn:focus-visible, .ekdp-ck-icon-btn:focus-visible, .ekdp-ck-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-btn.is-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-ck-btn.is-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-ck-btn.is-approve { border-color: transparent; background: var(--ekdp-success); color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve,\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve { background: #218358; color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled),\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled) { background: #269464; }\n.ekdp-ck-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-btn.is-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ekdp-danger) 56%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }\n.ekdp-ck-btn.is-danger-solid { border-color: transparent; background: var(--ekdp-danger); color: #ffffff; }\n.ekdp-ck-btn.is-danger-solid:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 88%, #000000); }\n.ekdp-ck-btn.is-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-ck-btn.is-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }\n.ekdp-ck-link-btn { border: 0; padding: 0; background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; text-decoration: none; white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-link-btn:hover { text-decoration: underline; }\n.ekdp-ck-triage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 8px; flex-shrink: 0; }\n.ekdp-ck-root.is-compact .ekdp-ck-triage { padding: 10px 12px 6px; gap: 6px; }\n.ekdp-ck-pill-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); cursor: pointer; text-align: left; transition: border-color 0.12s ease, background-color 0.12s ease; }\n.ekdp-ck-pill-btn:hover { background: var(--ekdp-hover); }\n.ekdp-ck-pill-btn[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-warning.has-items { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-danger.has-items { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-accent.has-items { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); }\n.ekdp-ck-pill-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ekdp-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-pill-count { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; color: var(--ekdp-text); }\n.ekdp-ck-pill-btn.tone-warning.has-items .ekdp-ck-pill-count { color: var(--ekdp-warning); }\n.ekdp-ck-pill-btn.tone-danger.has-items .ekdp-ck-pill-count { color: var(--ekdp-danger); }\n.ekdp-ck-pill-btn.tone-accent.has-items .ekdp-ck-pill-count { color: var(--ekdp-accent); }\n.ekdp-ck-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ekdp-text-muted); flex-shrink: 0; }\n.ekdp-ck-dot.is-warning { background: var(--ekdp-warning); }\n.ekdp-ck-dot.is-danger { background: var(--ekdp-danger); }\n.ekdp-ck-dot.is-accent { background: var(--ekdp-accent); }\n.ekdp-ck-dot.is-success { background: var(--ekdp-success); }\n.ekdp-ck-dot.is-live { animation: ekdp-ck-pulse 1.8s ease-in-out infinite; }\n@keyframes ekdp-ck-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n.ekdp-ck-banners { display: flex; flex-direction: column; gap: 6px; padding: 0 16px 8px; flex-shrink: 0; }\n.ekdp-ck-banners:empty { display: none; }\n.ekdp-ck-root.is-compact .ekdp-ck-banners { padding: 0 12px 6px; }\n.ekdp-ck-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; }\n.ekdp-ck-banner.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-banner.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n.ekdp-ck-banner-text { min-width: 0; word-break: break-word; }\n.ekdp-ck-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 16px; }\n.ekdp-ck-root.is-compact .ekdp-ck-body { padding: 4px 12px 12px; gap: 12px; }\n.ekdp-ck-section { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-section-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; color: var(--ekdp-text-secondary); letter-spacing: 0.01em; }\n.ekdp-ck-section-count { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }\n.ekdp-ck-list { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 0; }\n.ekdp-ck-card.is-approval { border-left-width: 3px; border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-stalled { border-left-width: 3px; border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-running { border-left-width: 3px; border-left-color: var(--ekdp-accent); }\n.ekdp-ck-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-card-ident { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-session-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-session-title:hover { color: var(--ekdp-accent); text-decoration: underline; }\n.ekdp-ck-badge { gap: 4px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-badge.is-mono { font-family: var(--ekdp-font-mono); }\n.ekdp-ck-badge.is-tabular { font-variant-numeric: tabular-nums; }\n.ekdp-ck-badge.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); }\n.ekdp-ck-badge.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-badge.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-badge.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 44%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n.ekdp-ck-timer { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ekdp-text-secondary); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-card.is-approval .ekdp-ck-timer { color: var(--ekdp-warning); }\n.ekdp-ck-card.is-stalled .ekdp-ck-timer { color: var(--ekdp-danger); }\n.ekdp-ck-detail-box { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-tool-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-summary { margin: 0; font-family: var(--ekdp-font-mono); font-size: 11.5px; line-height: 1.45; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-word; max-height: 76px; overflow: hidden; }\n.ekdp-ck-summary.is-expanded { max-height: 280px; overflow-y: auto; }\n.ekdp-ck-reason { margin: 0; font-size: 12px; color: var(--ekdp-text-secondary); word-break: break-word; }\n.ekdp-ck-meta-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-context-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ck-context-bar { width: 52px; height: 4px; border-radius: 999px; background: var(--ekdp-line); overflow: hidden; flex-shrink: 0; }\n.ekdp-ck-context-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n.ekdp-ck-context-fill.is-warn { background: var(--ekdp-warning); }\n.ekdp-ck-context-fill.is-high { background: var(--ekdp-danger); }\n.ekdp-ck-subtasks { display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }\n.ekdp-ck-subtask-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-subtask-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-subtask-title { font-size: 11.5px; font-weight: 500; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-subtask-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-card-error { margin: 0; font-size: 11.5px; color: var(--ekdp-danger); word-break: break-word; }\n.ekdp-ck-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px 18px; border-radius: var(--ekdp-radius-md); border: 1px dashed var(--ekdp-border); background: var(--ekdp-bg-secondary); text-align: center; }\n.ekdp-ck-state-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ck-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; max-width: 420px; }\n.ekdp-ck-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-foot { padding: 7px 12px; }\n.ekdp-ck-root.is-hud { container-type: inline-size; display: flex; flex-direction: column; background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--ekdp-border); }\n.ekdp-ck-root.is-hud.is-collapsed { justify-content: center; align-items: stretch; -webkit-app-region: drag; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact { padding: 0; background: var(--ekdp-bg-secondary); border-radius: 10px; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered { padding: 8px; background: var(--ekdp-bg-secondary); }\n.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; min-height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact .ekdp-ck-hud-bar { height: 100%; border-bottom: 0; background: transparent; gap: 5px; padding: 0 7px; }\n.ekdp-ck-root.is-hud.is-collapsed .ekdp-ck-hud-pills { gap: 3px; }\n.ekdp-ck-root.is-hud.is-collapsed .ekdp-ck-hud-pill { padding: 0 6px; font-size: 10.5px; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered .ekdp-ck-hud-bar { height: 40px; border: 1px solid var(--ekdp-border); border-radius: 10px; background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-sm); }\n.ekdp-ck-hud-left { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }\n.ekdp-ck-hud-calm-tag { font-size: 11px; font-weight: 500; color: var(--ekdp-text-muted); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-hud-calm-tag.is-danger { color: var(--ekdp-danger); }\n.ekdp-ck-hud-grip { flex: 1 1 6px; min-width: 4px; height: 100%; -webkit-app-region: drag; }\n.ekdp-ck-hud-nodrag { -webkit-app-region: no-drag; }\n.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow: hidden; }\n.ekdp-ck-hud-pill { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer; -webkit-app-region: no-drag; transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-pill.is-calm { background: transparent; color: var(--ekdp-text-muted); border-color: color-mix(in srgb, var(--ekdp-line) 80%, transparent); font-weight: 500; }\n.ekdp-ck-hud-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-pill.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 46%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-warning.is-selected { border-color: var(--ekdp-warning); box-shadow: 0 0 0 1px var(--ekdp-warning); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: 0 0 0 1px var(--ekdp-danger); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; flex: 0 0 auto; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ekdp-text-secondary); cursor: pointer; flex-shrink: 0; -webkit-app-region: no-drag; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-icon-btn:disabled { opacity: 0.45; cursor: default; }\n.ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }\n.ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-hud-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; }\n.ekdp-ck-hud-body::-webkit-scrollbar { width: 5px; height: 5px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-track { background: transparent; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ekdp-text-muted) 42%, transparent); border-radius: 999px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ekdp-text-muted) 68%, transparent); }\n.ekdp-ck-hud-content { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 6px 8px; flex-shrink: 0; min-width: 0; }\n.ekdp-ck-hud-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 48px; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-bg-secondary); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; flex-shrink: 0; }\n.ekdp-ck-hud-item:hover { background: var(--ekdp-hover); }\n.ekdp-ck-hud-item.is-approval { border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-approval:hover { background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled { border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled:hover { background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-running { border-left-color: var(--ekdp-accent); }\n.ekdp-ck-hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-hud-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-title-line > .ekdp-ck-badge { flex-shrink: 0; white-space: nowrap; }\n.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }\n.ekdp-ck-hud-snippet { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-hud-snippet.is-error { font-family: var(--ekdp-font-ui); color: var(--ekdp-danger); }\n.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; padding: 6px 4px; min-height: 28px; }\n.ekdp-ck-hud-empty-filter { display: flex; align-items: center; justify-content: center; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--ekdp-line); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-empty-filter:hover { background: var(--ekdp-hover); color: var(--ekdp-accent); }\n.ekdp-ck-hud-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); color: var(--ekdp-text-secondary); font-size: 11px; flex-shrink: 0; }\n.ekdp-ck-float { position: fixed; right: 16px; bottom: 16px; z-index: 9300; pointer-events: auto; max-width: min(440px, calc(100vw - 32px)); }\n.ekdp-ck-float-card { display: flex; flex-direction: column; border-radius: var(--ekdp-radius-lg); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-md); overflow: hidden; }\n.ekdp-ck-float-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 40px; padding: 6px 8px; background: var(--ekdp-bg-secondary); flex-wrap: nowrap; }\n.ekdp-ck-float-card.is-expanded .ekdp-ck-float-bar { border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-ck-float-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--ekdp-surface); max-height: 280px; overflow-y: auto; scroll-behavior: smooth; }\n.ekdp-ck-float-mode-note { font-size: 11px; color: var(--ekdp-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); font-size: 12px; color: var(--ekdp-text-secondary); }\n.ekdp-ck-recent-list { display: flex; flex-direction: column; gap: 6px; }\n.ekdp-ck-recent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); cursor: pointer; text-align: left; width: 100%; font-family: var(--ekdp-font-ui); transition: background-color 0.12s ease, border-color 0.12s ease; }\n.ekdp-ck-recent-row:hover { background: var(--ekdp-hover); border-color: var(--ekdp-border); }\n.ekdp-ck-recent-row:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-recent-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-recent-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-recent-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-state-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }\n@container (max-width: 360px) {\n  .ekdp-ck-hud-calm-tag { display: none; }\n  .ekdp-ck-hud-pill { padding: 0 6px; font-size: 10.5px; }\n}\n@container (max-width: 332px) {\n  .ekdp-ck-hud-bar { padding: 0 6px; gap: 4px; }\n  .ekdp-ck-hud-pills { gap: 3px; }\n  .ekdp-ck-hud-pill { padding: 0 5px; height: 22px; }\n  .ekdp-ck-hud-controls { gap: 1px; }\n  .ekdp-ck-hud-icon-btn { width: 22px; height: 22px; }\n  .ekdp-ck-hud-open-secondary { display: none; }\n}\n@container (max-width: 440px) {\n  .ekdp-ck-triage { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n  .ekdp-ck-pill-btn { padding: 7px 8px; flex-direction: column; align-items: flex-start; gap: 4px; }\n  .ekdp-ck-card-top { flex-direction: column; gap: 4px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ck-dot.is-live { animation: none; }\n  .ekdp-ck-hud-body, .ekdp-ck-float-body { scroll-behavior: auto; }\n  .ekdp-ck-btn, .ekdp-ck-pill-btn, .ekdp-ck-icon-btn, .ekdp-ck-hud-icon-btn, .ekdp-ck-hud-pill { transition: none; }\n}\n\n.ekdp-ck-subtitle { white-space: normal; max-width: 62ch; }\n.ekdp-ck-triage.has-concerns { grid-template-columns: repeat(4, minmax(0, 1fr)); }\n.ekdp-ck-card.is-suspected, .ekdp-ck-hud-item.is-suspected {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 52%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 7%, var(--ekdp-surface));\n}\n.ekdp-ck-hud-item.is-suspected .ekdp-ck-timer { color: var(--ekdp-warning); }\n@container (max-width: 440px) {\n  .ekdp-ck-triage.has-concerns { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n}\n@container (max-width: 360px) {\n  .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 4px; }\n}\n';
+var cockpit_default = '.ekdp-ck-root, .ekdp-ck-float { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; color-scheme: light; }\n.ekdp-ck-root *, .ekdp-ck-float * { box-sizing: border-box; }\n.ekdp-ck-root[data-ekdp-scheme="light"], .ekdp-ck-root[data-color-scheme="light"],\n.ekdp-ck-float[data-ekdp-scheme="light"], .ekdp-ck-float[data-color-scheme="light"] {\n  color-scheme: light;\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-surface-elevated: var(--color-surface-elevated, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-active: var(--color-active, rgba(0, 0, 0, 0.09));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06));\n  --ekdp-shadow-md: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.12));\n}\n.ekdp-ck-root[data-ekdp-scheme="dark"], .ekdp-ck-root[data-color-scheme="dark"],\n.ekdp-ck-float[data-ekdp-scheme="dark"], .ekdp-ck-float[data-color-scheme="dark"] {\n  color-scheme: dark;\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-surface-elevated: var(--color-surface-elevated, #242424);\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.88));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-active: var(--color-active, rgba(255, 255, 255, 0.11));\n  --ekdp-accent: var(--color-accent, var(--blue, #1a88ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.28));\n  --ekdp-shadow-md: var(--shadow-md, 0 12px 32px rgba(0, 0, 0, 0.45));\n}\n.ekdp-ck-root { container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; width: 100%; background: var(--ekdp-bg); overflow: hidden; }\n.ekdp-ck-inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: 1040px; margin: 0 auto; }\n.ekdp-ck-root.is-compact .ekdp-ck-inner { max-width: none; }\n.ekdp-ck-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-head { padding: 10px 12px; }\n.ekdp-ck-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n.ekdp-ck-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n.ekdp-ck-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-subtitle { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; flex-shrink: 0; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease; }\n.ekdp-ck-btn:hover:not(:disabled) { background: var(--ekdp-hover); border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent); }\n.ekdp-ck-btn:active:not(:disabled) { background: var(--ekdp-active); }\n.ekdp-ck-btn:disabled { opacity: 0.52; cursor: not-allowed; }\n.ekdp-ck-btn.is-xs { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: var(--ekdp-radius-sm, 6px); }\n.ekdp-ck-btn:focus-visible, .ekdp-ck-pill-btn:focus-visible, .ekdp-ck-icon-btn:focus-visible, .ekdp-ck-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-btn.is-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-ck-btn.is-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-ck-btn.is-approve { border-color: transparent; background: var(--ekdp-success); color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve,\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve { background: #218358; color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled),\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled) { background: #269464; }\n.ekdp-ck-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-btn.is-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ekdp-danger) 56%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }\n.ekdp-ck-btn.is-danger-solid { border-color: transparent; background: var(--ekdp-danger); color: #ffffff; }\n.ekdp-ck-btn.is-danger-solid:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 88%, #000000); }\n.ekdp-ck-btn.is-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-ck-btn.is-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }\n.ekdp-ck-link-btn { border: 0; padding: 0; background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; text-decoration: none; white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-link-btn:hover { text-decoration: underline; }\n.ekdp-ck-triage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 8px; flex-shrink: 0; }\n.ekdp-ck-root.is-compact .ekdp-ck-triage { padding: 10px 12px 6px; gap: 6px; }\n.ekdp-ck-pill-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); cursor: pointer; text-align: left; transition: border-color 0.12s ease, background-color 0.12s ease; }\n.ekdp-ck-pill-btn:hover { background: var(--ekdp-hover); }\n.ekdp-ck-pill-btn[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-warning.has-items { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-danger.has-items { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-accent.has-items { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); }\n.ekdp-ck-pill-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ekdp-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-pill-count { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; color: var(--ekdp-text); }\n.ekdp-ck-pill-btn.tone-warning.has-items .ekdp-ck-pill-count { color: var(--ekdp-warning); }\n.ekdp-ck-pill-btn.tone-danger.has-items .ekdp-ck-pill-count { color: var(--ekdp-danger); }\n.ekdp-ck-pill-btn.tone-accent.has-items .ekdp-ck-pill-count { color: var(--ekdp-accent); }\n.ekdp-ck-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ekdp-text-muted); flex-shrink: 0; }\n.ekdp-ck-dot.is-warning { background: var(--ekdp-warning); }\n.ekdp-ck-dot.is-danger { background: var(--ekdp-danger); }\n.ekdp-ck-dot.is-accent { background: var(--ekdp-accent); }\n.ekdp-ck-dot.is-success { background: var(--ekdp-success); }\n.ekdp-ck-dot.is-live { animation: ekdp-ck-pulse 1.8s ease-in-out infinite; }\n@keyframes ekdp-ck-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n.ekdp-ck-banners { display: flex; flex-direction: column; gap: 6px; padding: 0 16px 8px; flex-shrink: 0; }\n.ekdp-ck-banners:empty { display: none; }\n.ekdp-ck-root.is-compact .ekdp-ck-banners { padding: 0 12px 6px; }\n.ekdp-ck-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; }\n.ekdp-ck-banner.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-banner.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n.ekdp-ck-banner-text { min-width: 0; word-break: break-word; }\n.ekdp-ck-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 16px; }\n.ekdp-ck-root.is-compact .ekdp-ck-body { padding: 4px 12px 12px; gap: 12px; }\n.ekdp-ck-section { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-section-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; color: var(--ekdp-text-secondary); letter-spacing: 0.01em; }\n.ekdp-ck-section-count { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }\n.ekdp-ck-list { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 0; }\n.ekdp-ck-card.is-approval { border-left-width: 3px; border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-stalled { border-left-width: 3px; border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-running { border-left-width: 3px; border-left-color: var(--ekdp-accent); }\n.ekdp-ck-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-card-ident { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-session-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-session-title:hover { color: var(--ekdp-accent); text-decoration: underline; }\n.ekdp-ck-badge { gap: 4px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-badge.is-mono { font-family: var(--ekdp-font-mono); }\n.ekdp-ck-badge.is-tabular { font-variant-numeric: tabular-nums; }\n.ekdp-ck-badge.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); }\n.ekdp-ck-badge.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-badge.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-badge.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 44%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n.ekdp-ck-timer { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ekdp-text-secondary); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-card.is-approval .ekdp-ck-timer { color: var(--ekdp-warning); }\n.ekdp-ck-card.is-stalled .ekdp-ck-timer { color: var(--ekdp-danger); }\n.ekdp-ck-detail-box { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-tool-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-summary { margin: 0; font-family: var(--ekdp-font-mono); font-size: 11.5px; line-height: 1.45; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-word; max-height: 76px; overflow: hidden; }\n.ekdp-ck-summary.is-expanded { max-height: 280px; overflow-y: auto; }\n.ekdp-ck-reason { margin: 0; font-size: 12px; color: var(--ekdp-text-secondary); word-break: break-word; }\n.ekdp-ck-meta-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-context-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ck-context-bar { width: 52px; height: 4px; border-radius: 999px; background: var(--ekdp-line); overflow: hidden; flex-shrink: 0; }\n.ekdp-ck-context-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n.ekdp-ck-context-fill.is-warn { background: var(--ekdp-warning); }\n.ekdp-ck-context-fill.is-high { background: var(--ekdp-danger); }\n.ekdp-ck-subtasks { display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }\n.ekdp-ck-subtask-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-subtask-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-subtask-title { font-size: 11.5px; font-weight: 500; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-subtask-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-card-error { margin: 0; font-size: 11.5px; color: var(--ekdp-danger); word-break: break-word; }\n.ekdp-ck-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px 18px; border-radius: var(--ekdp-radius-md); border: 1px dashed var(--ekdp-border); background: var(--ekdp-bg-secondary); text-align: center; }\n.ekdp-ck-state-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ck-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; max-width: 420px; }\n.ekdp-ck-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-foot { padding: 7px 12px; }\n.ekdp-ck-root.is-hud { container-type: inline-size; display: flex; flex-direction: column; background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--ekdp-border); }\n.ekdp-ck-root.is-hud.is-collapsed { justify-content: center; align-items: stretch; -webkit-app-region: drag; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact { padding: 0; background: var(--ekdp-bg-secondary); border-radius: 10px; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered { padding: 8px; background: var(--ekdp-bg-secondary); }\n.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; min-height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact .ekdp-ck-hud-bar { height: 100%; border-bottom: 0; background: transparent; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered .ekdp-ck-hud-bar { height: 40px; border: 1px solid var(--ekdp-border); border-radius: 10px; background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-sm); }\n.ekdp-ck-hud-left { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }\n.ekdp-ck-hud-calm-tag { font-size: 11px; font-weight: 500; color: var(--ekdp-text-muted); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-hud-calm-tag.is-danger { color: var(--ekdp-danger); }\n.ekdp-ck-hud-grip { flex: 1 1 16px; min-width: 16px; height: 100%; -webkit-app-region: drag; }\n.ekdp-ck-hud-nodrag { -webkit-app-region: no-drag; }\n.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow: hidden; }\n.ekdp-ck-hud-pill { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer; -webkit-app-region: no-drag; transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-pill.is-calm { background: transparent; color: var(--ekdp-text-muted); border-color: color-mix(in srgb, var(--ekdp-line) 80%, transparent); font-weight: 500; }\n.ekdp-ck-hud-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-pill.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 46%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-warning.is-selected { border-color: var(--ekdp-warning); box-shadow: 0 0 0 1px var(--ekdp-warning); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: 0 0 0 1px var(--ekdp-danger); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; flex: 0 0 auto; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ekdp-text-secondary); cursor: pointer; flex-shrink: 0; -webkit-app-region: no-drag; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-icon-btn:disabled { opacity: 0.45; cursor: default; }\n.ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }\n.ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-hud-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; }\n.ekdp-ck-hud-body::-webkit-scrollbar { width: 5px; height: 5px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-track { background: transparent; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ekdp-text-muted) 42%, transparent); border-radius: 999px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ekdp-text-muted) 68%, transparent); }\n.ekdp-ck-hud-content { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 6px 8px; flex-shrink: 0; min-width: 0; }\n.ekdp-ck-hud-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 48px; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-bg-secondary); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; flex-shrink: 0; }\n.ekdp-ck-hud-item:hover { background: var(--ekdp-hover); }\n.ekdp-ck-hud-item.is-approval { border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-approval:hover { background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled { border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled:hover { background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-running { border-left-color: var(--ekdp-accent); }\n.ekdp-ck-hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-hud-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-hud-title-line:has(.ekdp-ck-badge + .ekdp-ck-badge) { flex-wrap: wrap; row-gap: 2px; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-badge + .ekdp-ck-badge + .ekdp-ck-hud-session { flex: 1 1 6em; }\n.ekdp-ck-hud-title-line > .ekdp-ck-badge { flex-shrink: 0; white-space: nowrap; }\n.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }\n.ekdp-ck-hud-snippet { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-hud-snippet.is-error { font-family: var(--ekdp-font-ui); color: var(--ekdp-danger); }\n.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; padding: 6px 4px; min-height: 28px; }\n.ekdp-ck-hud-empty-filter { display: flex; align-items: center; justify-content: center; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--ekdp-line); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-empty-filter:hover { background: var(--ekdp-hover); color: var(--ekdp-accent); }\n.ekdp-ck-hud-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); color: var(--ekdp-text-secondary); font-size: 11px; flex-shrink: 0; }\n.ekdp-ck-hud-notice > span { min-width: 0; overflow-wrap: anywhere; }\n.ekdp-ck-float { position: fixed; right: 16px; bottom: 16px; z-index: 9300; pointer-events: auto; max-width: min(440px, calc(100vw - 32px)); }\n.ekdp-ck-float-card { display: flex; flex-direction: column; border-radius: var(--ekdp-radius-lg); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-md); overflow: hidden; }\n.ekdp-ck-float-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 40px; padding: 6px 8px; background: var(--ekdp-bg-secondary); flex-wrap: nowrap; }\n.ekdp-ck-float-card.is-expanded .ekdp-ck-float-bar { border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-ck-float-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--ekdp-surface); max-height: 280px; overflow-y: auto; scroll-behavior: smooth; }\n.ekdp-ck-float-mode-note { font-size: 11px; color: var(--ekdp-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); font-size: 12px; color: var(--ekdp-text-secondary); }\n.ekdp-ck-recent-list { display: flex; flex-direction: column; gap: 6px; }\n.ekdp-ck-recent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); cursor: pointer; text-align: left; width: 100%; font-family: var(--ekdp-font-ui); transition: background-color 0.12s ease, border-color 0.12s ease; }\n.ekdp-ck-recent-row:hover { background: var(--ekdp-hover); border-color: var(--ekdp-border); }\n.ekdp-ck-recent-row:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-recent-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-recent-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-recent-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-state-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }\n/* Keep the close target fixed as counters grow. An expanded four-counter\n   row shares its width with two additional toolbar buttons. */\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-bar:has([data-ekdp-hud-filter="suspected"]) { gap: 4px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) { gap: 2px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 3px; font-size: 10.5px; }\n@container (max-width: 360px) {\n  .ekdp-ck-hud-pill { padding: 0 6px; font-size: 10.5px; }\n}\n@container (max-width: 332px) {\n  .ekdp-ck-hud-bar { padding: 0 8px; gap: 4px; }\n  .ekdp-ck-hud-pills { gap: 3px; }\n  .ekdp-ck-hud-pill { padding: 0 5px; height: 22px; }\n  .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 4px; }\n  .ekdp-ck-hud-controls { gap: 1px; }\n  .ekdp-ck-hud-open-secondary { display: none; }\n}\n@container (max-width: 440px) {\n  .ekdp-ck-triage { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n  .ekdp-ck-pill-btn { padding: 7px 8px; flex-direction: column; align-items: flex-start; gap: 4px; }\n  .ekdp-ck-card-top { flex-direction: column; gap: 4px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ck-dot.is-live { animation: none; }\n  .ekdp-ck-hud-body, .ekdp-ck-float-body { scroll-behavior: auto; }\n  .ekdp-ck-btn, .ekdp-ck-pill-btn, .ekdp-ck-icon-btn, .ekdp-ck-hud-icon-btn, .ekdp-ck-hud-pill { transition: none; }\n}\n\n.ekdp-ck-subtitle { white-space: normal; max-width: 62ch; }\n.ekdp-ck-triage.has-concerns { grid-template-columns: repeat(4, minmax(0, 1fr)); }\n.ekdp-ck-card.is-suspected, .ekdp-ck-hud-item.is-suspected {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 52%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 7%, var(--ekdp-surface));\n}\n.ekdp-ck-hud-item.is-suspected .ekdp-ck-timer { color: var(--ekdp-warning); }\n@container (max-width: 440px) {\n  .ekdp-ck-triage.has-concerns { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n}\n';
 
 // plugins/cockpit-src/src/services/hud-bridge.js
 var HUD_EXPANDED_WIDTH = 376;
-var HUD_COLLAPSED_WIDTH = 228;
-var HUD_COLLAPSED_SUSPECTED_WIDTH = 276;
-var HUD_COLLAPSED_DISCONNECTED_WIDTH = 268;
+var HUD_COLLAPSED_WIDTH = 272;
+var HUD_COLLAPSED_SUSPECTED_WIDTH = 324;
+var HUD_COLLAPSED_DISCONNECTED_WIDTH = 208;
 var HUD_COMPACT_HEIGHT = 40;
 var HUD_LEGACY_MIN_HEIGHT = 84;
 var HUD_COMPACT_EXPANDED_MIN_HEIGHT = 80;
@@ -1054,6 +1054,14 @@ function progressActionLabel(item) {
 function issueEvidence(item) {
   return [item.lastProgressMs ? `最后进展 ${formatClock(item.lastProgressMs)}` : "", item.evidenceSource ? `依据：${item.evidenceSource}` : ""].filter(Boolean).join(" · ");
 }
+function liveClock(sinceMs, prefix = "", fallback = "0s") {
+  if (!(sinceMs > 0)) return { text: fallback };
+  return {
+    "data-ekdp-live-since": String(sinceMs),
+    "data-ekdp-live-prefix": prefix || void 0,
+    text: `${prefix}${formatDuration(Math.max(0, Date.now() - sinceMs))}`
+  };
+}
 function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner }) {
   function renderConfirmableButton(doc, { confirmKey, busyKey, label, confirmLabel, busyLabel, variantClass = "is-danger", extraClass = "", stopPropagation = false, onConfirm }) {
     const isBusy = state.busyActions.has(busyKey);
@@ -1221,12 +1229,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           }),
           item.cwdShort ? el(doc, "span", { class: "ekdp-ck-badge is-mono", title: item.cwd, text: item.cwdShort }) : null
         ]),
-        el(doc, "span", {
-          class: "ekdp-ck-timer",
-          "data-ekdp-live-since": String(item.waitingSinceMs),
-          "data-ekdp-live-prefix": "已等 ",
-          text: `已等 ${formatDuration(item.waitingMs)}`
-        })
+        el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.waitingSinceMs, "已等 ") })
       ]),
       el(doc, "div", { class: "ekdp-ck-detail-box" }, detailNodes),
       cardError ? el(doc, "p", { class: "ekdp-ck-card-error", role: "alert", text: cardError }) : null,
@@ -1245,9 +1248,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           el(doc, "span", { class: "ekdp-ck-subtask-title", title: task.description, text: `${taskKindLabel(task.kind)} · ${task.description}` }),
           el(doc, "span", {
             class: "ekdp-ck-subtask-meta",
-            "data-ekdp-live-since": task.startedAtMs ? String(task.startedAtMs) : "",
-            "data-ekdp-live-prefix": "后台任务已运行 ",
-            text: task.startedAtMs ? `后台任务已运行 ${formatDuration(task.elapsedMs)}` : `状态：${task.status}`
+            ...liveClock(task.startedAtMs, "后台任务已运行 ", `状态：${task.status}`)
           })
         ]),
         renderConfirmableButton(doc, {
@@ -1337,12 +1338,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         item.sinceMs ? (() => {
           const isSilentLike = item.reasonCode === "silent" || item.reasonCode === "retrying" || !item.reasonCode && item.kind === "TASK_STALLED";
           const prefix = isSilentLike ? "静默 " : "已持续 ";
-          return el(doc, "span", {
-            class: "ekdp-ck-timer",
-            "data-ekdp-live-since": String(item.sinceMs),
-            "data-ekdp-live-prefix": prefix,
-            text: `${prefix}${formatDuration(item.durationMs)}`
-          });
+          return el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.sinceMs, prefix) });
         })() : null
       ]),
       el(doc, "p", { class: "ekdp-ck-reason", text: item.reason }),
@@ -1397,7 +1393,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         el(doc, "span", { class: "ekdp-ck-subtask-title", text: `${taskKindLabel(task.kind)} · ${task.description}`, title: task.description }),
         el(doc, "span", { class: "ekdp-ck-subtask-meta", text: task.lastProgressMs ? `${task.label} · 最近进展 ${formatClock(task.lastProgressMs)}` : task.label })
       ]),
-      el(doc, "span", { class: "ekdp-ck-timer", "data-ekdp-live-since": task.startedAtMs, text: formatDuration(task.elapsedMs) })
+      el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(task.startedAtMs) })
     ]));
     return el(doc, "article", { class: "ekdp-ck-card is-running", "data-ekdp-session-id": item.sessionId }, [
       el(doc, "div", { class: "ekdp-ck-card-top" }, [
@@ -1415,12 +1411,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           }),
           item.cwdShort ? el(doc, "span", { class: "ekdp-ck-badge is-mono", title: item.cwd, text: item.cwdShort }) : null
         ]),
-        el(doc, "span", {
-          class: "ekdp-ck-timer",
-          "data-ekdp-live-since": String(item.startedAtMs),
-          "data-ekdp-live-prefix": "已运行 ",
-          text: `已运行 ${formatDuration(item.elapsedMs)}`
-        })
+        el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.startedAtMs, "已运行 ") })
       ]),
       metaBadges.length > 0 ? el(doc, "div", { class: "ekdp-ck-meta-strip" }, metaBadges) : null,
       isRelayOnly && item.relaySummary ? el(doc, "p", { class: "ekdp-ck-reason", text: item.relaySummary }) : null,
@@ -1558,11 +1549,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           item.kind === "question" ? el(doc, "span", { class: "ekdp-ck-badge", text: "等待回复" }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
-          el(doc, "span", {
-            class: "ekdp-ck-timer",
-            "data-ekdp-live-since": String(item.waitingSinceMs),
-            text: formatDuration(item.waitingMs)
-          })
+          el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.waitingSinceMs) })
         ]),
         el(doc, "div", {
           class: `ekdp-ck-hud-snippet${cardError ? " is-error" : ""}`,
@@ -1598,11 +1585,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
           item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
-          item.sinceMs ? el(doc, "span", {
-            class: "ekdp-ck-timer",
-            "data-ekdp-live-since": String(item.sinceMs),
-            text: formatDuration(item.durationMs)
-          }) : null
+          item.sinceMs ? el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.sinceMs) }) : null
         ]),
         el(doc, "div", {
           class: `ekdp-ck-hud-snippet${cardError ? " is-error" : ""}`,
@@ -1703,13 +1686,11 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         el(doc, "div", { class: "ekdp-ck-hud-title-line" }, [
           el(doc, "span", { class: "ekdp-ck-dot is-accent is-live", "aria-hidden": "true" }),
           item.relayTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.relayTag }) : null,
+          item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
+          item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           hasBg ? el(doc, "span", { class: "ekdp-ck-badge is-accent is-tabular", text: bgLabel }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
-          el(doc, "span", {
-            class: "ekdp-ck-timer",
-            "data-ekdp-live-since": String(item.startedAtMs),
-            text: formatDuration(item.elapsedMs)
-          })
+          el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.startedAtMs) })
         ]),
         el(doc, "div", {
           class: `ekdp-ck-hud-snippet${cardError ? " is-error" : ""}`,
@@ -1781,6 +1762,7 @@ function createCockpitPanel({
   renderNativeHudBody,
   hasNativeHudApi,
   toggleHud,
+  dismissHudHints,
   openMainArea,
   refreshAll,
   closeMainArea,
@@ -1810,7 +1792,7 @@ function createCockpitPanel({
       }
       root.className = `ekdp-ck-root ekdp-p-root${compact ? " is-compact" : ""}`;
       root.removeAttribute("data-ekdp-hud");
-      const hudActive = state.nativeHudOpen || state.floatingHudOpen;
+      const hudActive = state.nativeHudOpen || state.nativeHudOpening || state.floatingHudOpen;
       const hudLabel = hudActive ? "关闭悬浮小窗" : "悬浮小窗";
       const hudTitle = hasNativeHudApi() ? "开启或关闭置顶悬浮小窗" : "开启或关闭应用内右下角悬浮小窗";
       const headActions = [
@@ -1918,12 +1900,16 @@ function createCockpitPanel({
           }, [svgIcon(doc, CLOSE_ICON_PATH, 12)])
         ]));
       }
-      if (state.guardSyncError || state.nativeHudOpen && state.guardSnapshotUpdatedAt) {
-        bannerNodes.push(el(doc, "div", {
-          class: `ekdp-ck-banner${state.guardSyncError ? " is-warning" : ""}`,
-          role: "status",
-          text: [state.guardSyncError, state.guardSnapshotUpdatedAt ? `上次同步 ${formatClock(state.guardSnapshotUpdatedAt)}` : "尚未同步"].filter(Boolean).join(" · ")
-        }));
+      if (state.guardSyncError) {
+        bannerNodes.push(el(doc, "div", { class: "ekdp-ck-banner is-warning", role: "status" }, [
+          el(doc, "span", { class: "ekdp-ck-banner-text", text: state.guardSyncError }),
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-icon-btn",
+            "aria-label": "关闭同步提示",
+            onClick: dismissHudHints
+          }, [svgIcon(doc, CLOSE_ICON_PATH, 12)])
+        ]));
       }
       if (state.error && state.lastUpdatedMs) {
         bannerNodes.push(el(doc, "div", { class: "ekdp-ck-banner is-warning", role: "status", text: `刷新暂不可用 · 显示 ${formatClock(state.lastUpdatedMs)} 的快照` }));
@@ -2067,7 +2053,7 @@ function createCockpitPanel({
           ]));
         }
         if (totalActionable === 0) {
-          const hudNotOpen = !state.nativeHudOpen && !state.floatingHudOpen;
+          const hudNotOpen = !hudActive;
           bodyChildren.push(el(doc, "div", { class: "ekdp-ck-state" }, [
             el(doc, "span", { class: "ekdp-ck-dot is-success", style: "width:10px;height:10px", "aria-hidden": "true" }),
             el(doc, "p", { class: "ekdp-ck-state-title", text: cockpitEmptyTitle(state) }),
@@ -2209,7 +2195,7 @@ function createCockpitHud({
   consumeImmediateResize,
   applyCollapsedLayoutClass,
   persistFloatingPrefs,
-  showHudHint,
+  dismissHudHints,
   notifyRender,
   refreshAll,
   setHudCollapsed,
@@ -2223,18 +2209,18 @@ function createCockpitHud({
   renderHudStalledRow,
   renderHudRunningRow
 }) {
-  function renderHudListContent(doc, { inNativeHud }) {
+  function renderHudListContent(doc) {
     const nodes = [];
-    const syncHint = state.guardSyncError || (state.guardSnapshotUpdatedAt && state.guardAlerts.length ? `防卡死提醒同步于 ${formatClock(state.guardSnapshotUpdatedAt)}` : "");
-    if (inNativeHud && state.hudHint || syncHint) {
+    const notice = [state.hudHint, state.guardSyncError].filter(Boolean).join(" · ");
+    if (notice) {
       nodes.push(el(doc, "div", { class: "ekdp-ck-hud-notice", role: "status" }, [
-        el(doc, "span", { text: state.hudHint || syncHint }),
-        state.hudHint ? el(doc, "button", {
+        el(doc, "span", { text: notice }),
+        el(doc, "button", {
           type: "button",
-          class: "ekdp-ck-icon-btn ekdp-ck-hud-icon-btn",
+          class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
           "aria-label": "关闭提示",
-          onClick: () => showHudHint("")
-        }, [svgIcon(doc, CLOSE_ICON_PATH, 11)]) : null
+          onClick: dismissHudHints
+        }, [svgIcon(doc, CLOSE_ICON_PATH, 11)])
       ]));
     }
     if (state.loading && !state.lastUpdatedMs && !state.guardAlerts.length && !state.relayRun) {
@@ -2296,6 +2282,9 @@ function createCockpitHud({
     return { nodes, visibleCount: 0 };
   }
   function renderStatusCapsules(doc, { collapsed = false, onSelect } = {}) {
+    if (collapsed && state.disconnected) {
+      return el(doc, "span", { class: "ekdp-ck-hud-calm-tag is-danger", text: "未连接" });
+    }
     const allZero = state.approvals.length === 0 && state.stalledOrError.length === 0 && state.suspected.length === 0 && state.running.length === 0;
     const makeCapsule = (key2, label, count, toneClass) => {
       const selected = !collapsed && state.hudFilter === key2;
@@ -2311,12 +2300,12 @@ function createCockpitHud({
         class: cls,
         "data-ekdp-hud-filter": key2,
         "aria-selected": String(selected),
-        title: collapsed ? `展开并只看「${label}」对话` : selected ? "点击恢复查看全部" : `只看「${label}」对话`,
+        title: collapsed ? count ? `展开并只看「${label}」对话` : "展开查看全部对话" : selected ? "点击恢复查看全部" : `只看「${label}」对话`,
         text: `${label} ${count}`,
         onClick: () => {
           if (collapsed) {
-            state.hudFilter = key2;
-            if (typeof onSelect === "function") onSelect(key2);
+            state.hudFilter = count ? key2 : "all";
+            if (typeof onSelect === "function") onSelect(state.hudFilter);
             else notifyRender();
             return;
           }
@@ -2397,9 +2386,6 @@ function createCockpitHud({
         "aria-hidden": "true"
       })
     ];
-    if (collapsed && state.disconnected) {
-      leftNodes.push(el(doc, "span", { class: "ekdp-ck-hud-calm-tag is-danger", text: "未连接" }));
-    }
     const expandCollapseBtn = el(doc, "button", {
       type: "button",
       class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
@@ -2428,16 +2414,16 @@ function createCockpitHud({
         title: "打开完整任务总览",
         "aria-label": "打开完整任务总览",
         onClick: () => void openCockpitFromHud()
-      }, [svgIcon(doc, EXPAND_ICON_PATH, 13)]),
-      el(doc, "button", {
-        type: "button",
-        class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
-        "data-ekdp-hud-action": "close",
-        title: "关闭悬浮小窗",
-        "aria-label": "关闭悬浮小窗",
-        onClick: () => void closeNativeHud()
-      }, [svgIcon(doc, CLOSE_ICON_PATH, 13)])
+      }, [svgIcon(doc, EXPAND_ICON_PATH, 13)])
     ];
+    controlButtons.push(el(doc, "button", {
+      type: "button",
+      class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
+      "data-ekdp-hud-action": "close",
+      title: "关闭悬浮小窗",
+      "aria-label": "关闭悬浮小窗",
+      onClick: () => void closeNativeHud()
+    }, [svgIcon(doc, CLOSE_ICON_PATH, 13)]));
     reconcileViewChildren(ctrl.barHost, [
       el(doc, "div", { class: "ekdp-ck-hud-left" }, leftNodes),
       renderStatusCapsules(doc, {
@@ -2451,7 +2437,7 @@ function createCockpitHud({
         }
       }),
       el(doc, "div", { class: "ekdp-ck-hud-grip", "aria-hidden": "true" }),
-      el(doc, "div", { class: "ekdp-ck-hud-controls" }, controlButtons)
+      el(doc, "div", { class: "ekdp-ck-hud-controls ekdp-ck-hud-nodrag" }, controlButtons)
     ]);
     if (collapsed) {
       reconcileViewChildren(ctrl.contentEl, []);
@@ -2462,7 +2448,7 @@ function createCockpitHud({
       root.setAttribute("data-ekdp-hud-scrollable", "false");
       applyCollapsedLayoutClass(root);
     } else {
-      const { nodes, visibleCount } = renderHudListContent(doc, { inNativeHud: true });
+      const { nodes, visibleCount } = renderHudListContent(doc);
       reconcileViewChildren(ctrl.contentEl, nodes);
       if (root.children.length !== 2 || root.children[0] !== ctrl.barHost || root.children[1] !== ctrl.bodyEl) {
         if (ctrl.barHost.parentNode !== root) root.append(ctrl.barHost);
@@ -2494,7 +2480,7 @@ function createCockpitHud({
       const bar = el(doc, "div", { class: "ekdp-ck-float-bar" }, [
         el(doc, "div", { class: "ekdp-ck-float-left" }, [
           el(doc, "span", {
-            class: `ekdp-ck-dot ${state.approvals.length > 0 ? "is-warning is-live" : state.stalledOrError.length > 0 ? "is-danger" : state.suspected.length > 0 ? "is-warning" : state.running.length > 0 ? "is-accent is-live" : "is-success"}`,
+            class: `ekdp-ck-dot ${state.disconnected ? "is-danger" : state.approvals.length > 0 ? "is-warning is-live" : state.stalledOrError.length > 0 ? "is-danger" : state.suspected.length > 0 ? "is-warning" : state.running.length > 0 ? "is-accent is-live" : "is-success"}`,
             "aria-hidden": "true"
           }),
           renderStatusCapsules(doc, {
@@ -2508,10 +2494,10 @@ function createCockpitHud({
             }
           })
         ]),
-        el(doc, "div", { class: "ekdp-ck-hud-controls" }, [
+        el(doc, "div", { class: "ekdp-ck-hud-controls ekdp-ck-hud-nodrag" }, [
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-hud-icon-btn",
+            class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
             title: expanded ? "收起悬浮小窗" : "展开悬浮小窗",
             "aria-label": expanded ? "收起悬浮小窗" : "展开悬浮小窗",
             "aria-expanded": String(expanded),
@@ -2523,14 +2509,14 @@ function createCockpitHud({
           }, [svgIcon(doc, expanded ? CHEVRON_UP_PATH : CHEVRON_DOWN_PATH, 13)]),
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-hud-icon-btn",
+            class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
             title: "打开完整任务总览",
             "aria-label": "打开完整任务总览",
             onClick: () => openMainArea()
           }, [svgIcon(doc, EXPAND_ICON_PATH, 13)]),
           el(doc, "button", {
             type: "button",
-            class: "ekdp-ck-hud-icon-btn",
+            class: "ekdp-ck-hud-icon-btn ekdp-ck-hud-nodrag",
             title: "关闭悬浮小窗",
             "aria-label": "关闭悬浮小窗",
             onClick: () => closeFloatingHud(true)
@@ -2540,9 +2526,9 @@ function createCockpitHud({
       const cardChildren = [bar];
       if (expanded) {
         const modeText = hasNativeHudApi() ? "应用内悬浮模式（可随时切换为独立置顶小窗）" : "应用内悬浮模式";
-        const { nodes } = renderHudListContent(doc, { inNativeHud: false });
+        const { nodes } = renderHudListContent(doc);
         cardChildren.push(
-          el(doc, "div", { class: "ekdp-ck-float-body" }, [
+          el(doc, "div", { class: "ekdp-ck-float-body ekdp-ck-hud-nodrag" }, [
             el(doc, "div", { class: "ekdp-ck-float-mode-note" }, [
               el(doc, "span", { text: modeText }),
               el(doc, "button", {
@@ -2762,6 +2748,7 @@ function applyTurnBoundary(hint, event, nowMs, snapshot = {}) {
   const currentTurn = hint.turnId || snapshot.turnId;
   if (turnId && currentTurn && turnId !== currentTurn || publishedMs && hint.turnPublishedMs && publishedMs < hint.turnPublishedMs || publishedMs && snapshot.updatedAtMs && publishedMs < snapshot.updatedAtMs && !turnId) return false;
   hint.turnEnd = { turnId: turnId || currentTurn, publishedMs, receivedMs: nowMs, listUpdatedMs: snapshot.updatedAtMs || 0 };
+  hint.turnPublishedMs = Math.max(Number(hint.turnPublishedMs) || 0, publishedMs);
   hint.turnStartedMs = 0;
   hint.activeTool = "";
   const payload = event.payload || {};
@@ -2958,11 +2945,14 @@ function parseApprovalObject(item, session, activityHint, firstSeenMap, nowMs) {
     canDirectApprove: Boolean(interactionId) && !isQuestion
   };
 }
+function allEndedSinceView(activityHint, viewFetchedAt) {
+  const received = Number(activityHint?.allEndedReceivedMs) || 0;
+  return received > 0 && (!viewFetchedAt || received >= viewFetchedAt);
+}
 function extractPendingApprovals(session, view, activityHint, firstSeenMap, nowMs = Date.now(), viewFetchedAt = 0) {
   const results = [];
   const seenIds = /* @__PURE__ */ new Set();
-  const allEndedReceivedMs = Number(activityHint?.allEndedReceivedMs) || 0;
-  const endedByAllSinceView = allEndedReceivedMs > 0 && (!viewFetchedAt || allEndedReceivedMs >= viewFetchedAt);
+  const endedByAllSinceView = allEndedSinceView(activityHint, viewFetchedAt);
   const isEndedInHint = (interactionId) => {
     if (activityHint?.optimisticApprovals?.has(interactionId)) return true;
     if (!interactionId || !activityHint?.endedIds) return false;
@@ -3034,6 +3024,13 @@ function extractPendingApprovals(session, view, activityHint, firstSeenMap, nowM
   }
   return results;
 }
+function lastNonProbe(entries) {
+  if (!Array.isArray(entries)) return null;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    if (entries[i] && entries[i].origin?.kind !== "keepalive_probe") return entries[i];
+  }
+  return null;
+}
 function detectSessionError(session, view, activityHint, isRunningNow) {
   const viewStatus = firstNonEmptyString(view?.session?.status).toLowerCase();
   const viewActivity = firstNonEmptyString(view?.session?.activity).toLowerCase();
@@ -3047,14 +3044,8 @@ function detectSessionError(session, view, activityHint, isRunningNow) {
   if (typeof view?.turnsError === "string" && view.turnsError.trim()) {
     return { kind: "error", label: "报错中断", reason: view.turnsError.trim() };
   }
-  const turns = Array.isArray(view?.turns) ? view.turns : [];
-  if (turns.length > 0 && !isRunningNow) {
-    let latestTurn = null;
-    for (let i = turns.length - 1; i >= 0; i -= 1) {
-      if (turns[i]?.origin?.kind === "keepalive_probe") continue;
-      latestTurn = turns[i];
-      break;
-    }
+  if (!isRunningNow) {
+    const latestTurn = lastNonProbe(view?.turns);
     if (latestTurn) {
       const turnErr = latestTurn?.error;
       const turnOutcome = firstNonEmptyString(latestTurn?.outcome, latestTurn?.status, latestTurn?.end_reason).toLowerCase();
@@ -3066,15 +3057,7 @@ function detectSessionError(session, view, activityHint, isRunningNow) {
         return { kind: "error", label: "报错中断", reason: `最近回合结束异常（${turnOutcome}）` };
       }
     }
-  }
-  const messages = Array.isArray(view?.messages) ? view.messages : [];
-  if (messages.length > 0 && !isRunningNow) {
-    let lastMsg = null;
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i]?.origin?.kind === "keepalive_probe") continue;
-      lastMsg = messages[i];
-      break;
-    }
+    const lastMsg = lastNonProbe(view?.messages);
     if (lastMsg && (lastMsg?.role === "error" || lastMsg?.errorCode)) {
       const msg = firstNonEmptyString(lastMsg.text, lastMsg.errorCode) || "最近消息包含错误";
       return { kind: "error", label: "报错中断", reason: truncateText(msg, 180) };
@@ -3094,20 +3077,11 @@ function resolveLastProgressMs(session, view, activityHint, runningSinceMap, now
     parseTimestampMs(view?.session?.updated_at ?? view?.session?.updatedAt),
     activityHint?.lastActivityMs || 0
   ];
-  const turns = Array.isArray(view?.turns) ? view.turns : [];
-  if (turns.length > 0) {
-    const lastTurn = turns[turns.length - 1];
-    candidates.push(parseTimestampMs(lastTurn?.ended_at ?? lastTurn?.started_at));
-    const steps = Array.isArray(lastTurn?.steps) ? lastTurn.steps : [];
-    if (steps.length > 0) {
-      const lastStep = steps[steps.length - 1];
-      candidates.push(parseTimestampMs(lastStep?.ended_at ?? lastStep?.started_at));
-    }
-  }
-  const messages = Array.isArray(view?.messages) ? view.messages : [];
-  if (messages.length > 0) {
-    candidates.push(parseTimestampMs(messages[messages.length - 1]?.at));
-  }
+  const lastTurn = lastNonProbe(view?.turns);
+  const lastStep = lastNonProbe(lastTurn?.steps);
+  candidates.push(parseTimestampMs(lastTurn?.ended_at ?? lastTurn?.started_at));
+  candidates.push(parseTimestampMs(lastStep?.ended_at ?? lastStep?.started_at));
+  candidates.push(parseTimestampMs(lastNonProbe(view?.messages)?.at));
   const latest = Math.max(0, ...candidates.filter((v) => Number.isFinite(v) && v > 0));
   if (latest > 0) return latest;
   if (runningSinceMap) {
@@ -3118,9 +3092,8 @@ function resolveLastProgressMs(session, view, activityHint, runningSinceMap, now
 }
 function resolveRunStartMs(session, view, activityHint, runningSinceMap, nowMs) {
   if (activityHint?.turnStartedMs > 0) return activityHint.turnStartedMs;
-  const turns = Array.isArray(view?.turns) ? view.turns : [];
-  if (turns.length > 0) {
-    const lastTurn = turns[turns.length - 1];
+  const lastTurn = lastNonProbe(view?.turns);
+  if (lastTurn) {
     const started = parseTimestampMs(lastTurn?.started_at ?? lastTurn?.startedAt);
     if (started > 0 && !lastTurn?.ended_at && !lastTurn?.endedAt) {
       return started;
@@ -3161,28 +3134,27 @@ function classifyCockpitSessions({
     const viewFetchedAt = Number(viewFetchedAtById?.get?.(session.id)) || 0;
     const extraTasks = tasksById.get(session.id);
     const activityHint = activityById.get(session.id) || null;
-    const viewPhase = firstNonEmptyString(view?.session?.phase, view?.phase).toLowerCase();
+    const turnId = turnIdOf(raw);
+    const turnEnded = isEndedTurn(activityHint, { turnId, updatedAtMs: session.updatedAtMs }, nowMs);
+    const listIdle = session.phase ? session.phase === "idle" : !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
+    const currentView = turnEnded || listIdle ? null : view;
+    const viewSession = currentView?.session;
+    const viewPhase = firstNonEmptyString(viewSession?.phase, currentView?.phase).toLowerCase();
     const reportedPhase = session.phase || (SESSION_PHASES.has(viewPhase) ? viewPhase : "");
-    const turnEnded = isEndedTurn(activityHint, { turnId: turnIdOf(raw), updatedAtMs: session.updatedAtMs }, nowMs);
     const phase = turnEnded && (reportedPhase === "running" || reportedPhase === "awaiting_approval") ? "" : reportedPhase;
     let isBackground = phase === "background";
-    const listIdle = !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
-    const currentView = turnEnded || listIdle ? null : view;
-    const viewPendingSpecified = Boolean(
-      view?.session && (view.session.pending_interaction !== void 0 || view.session.pendingInteraction !== void 0)
-    );
-    const viewPendingInfo = viewPendingSpecified ? parsePendingInteraction(view.session.pending_interaction, view.session.pendingInteraction) : null;
-    const mergedSession = view?.session ? {
+    const viewPendingInfo = viewSession?.pending_interaction !== void 0 || viewSession?.pendingInteraction !== void 0 ? parsePendingInteraction(viewSession.pending_interaction, viewSession.pendingInteraction) : null;
+    const mergedSession = viewSession ? {
       ...session,
-      title: firstNonEmptyString(view.session.title, session.title),
-      cwd: firstNonEmptyString(view.session.cwd, session.cwd),
-      cwdShort: shortWorkdir(firstNonEmptyString(view.session.cwd, session.cwd)),
-      model: firstNonEmptyString(view.session.model, view.agent?.model, view.session.agent_config?.model, session.model),
-      busy: Boolean(view.session.busy ?? session.busy),
-      mainTurnActive: Boolean(view.session.main_turn_active ?? session.mainTurnActive),
-      status: firstNonEmptyString(view.session.status, session.status).toLowerCase(),
-      activity: firstNonEmptyString(view.session.activity, session.activity).toLowerCase(),
-      usage: session.usage || (view.session.usage ? normalizeSessionItem(view.session)?.usage : null),
+      title: firstNonEmptyString(viewSession.title, session.title),
+      cwd: firstNonEmptyString(viewSession.cwd, session.cwd),
+      cwdShort: shortWorkdir(firstNonEmptyString(viewSession.cwd, session.cwd)),
+      model: firstNonEmptyString(viewSession.model, currentView.agent?.model, viewSession.agent_config?.model, session.model),
+      busy: Boolean(viewSession.busy ?? session.busy),
+      mainTurnActive: Boolean(viewSession.main_turn_active ?? session.mainTurnActive),
+      status: firstNonEmptyString(viewSession.status, session.status).toLowerCase(),
+      activity: firstNonEmptyString(viewSession.activity, session.activity).toLowerCase(),
+      usage: session.usage || (viewSession.usage ? normalizeSessionItem(viewSession)?.usage : null),
       ...viewPendingInfo ? {
         pendingInteraction: viewPendingInfo.active ? viewPendingInfo.id || viewPendingInfo.kind : "",
         pendingInteractionKind: viewPendingInfo.kind,
@@ -3198,8 +3170,8 @@ function classifyCockpitSessions({
     });
     const activeTasks = tasks.filter((task) => task.active);
     if (!phase && activeTasks.length && !session.busy && !session.mainTurnActive && !ACTIVE_SESSION_STATES.has(session.activity) && !ACTIVE_SESSION_STATES.has(session.status)) isBackground = true;
-    const sessionApprovals = phase === "awaiting_approval" || !phase && !turnEnded ? extractPendingApprovals(mergedSession, view, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
-    if (phase === "awaiting_approval" && sessionApprovals.length === 0 && !activityHint?.endedIds?.has(session.pendingInteractionId) && !(session.pendingInteractionId ? activityHint?.optimisticApprovals?.has(session.pendingInteractionId) : activityHint?.optimisticApprovals?.size)) {
+    const sessionApprovals = phase === "awaiting_approval" || !phase && !turnEnded ? extractPendingApprovals(mergedSession, currentView, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
+    if (phase === "awaiting_approval" && sessionApprovals.length === 0 && !allEndedSinceView(activityHint, viewFetchedAt) && !activityHint?.endedIds?.has(session.pendingInteractionId) && !(session.pendingInteractionId ? activityHint?.optimisticApprovals?.has(session.pendingInteractionId) : activityHint?.optimisticApprovals?.size)) {
       const source = session.hasPendingInteraction ? session : mergedSession;
       sessionApprovals.push(parseApprovalObject(
         { id: source.pendingInteractionId, kind: source.pendingInteractionKind },
@@ -3223,11 +3195,14 @@ function classifyCockpitSessions({
     if (!isRunning) {
       runningSinceMap.delete(mergedSession.id);
     }
+    const end = activityHint?.turnEnd;
+    const newerTurn = end && !turnEnded && session.updatedAtMs > (end.publishedMs || end.receivedMs) && (end.turnId && turnId && end.turnId !== turnId || listIdle && /^(completed|succeeded|success)$/i.test(session.lastTurnReason));
+    const errorHint = newerTurn ? null : activityHint;
     const errorInfo = phase === "error" ? {
       kind: "error",
       label: "报错中断",
-      reason: firstNonEmptyString(activityHint?.lastError, view?.turnsError, session.lastTurnReason, "会话异常中断")
-    } : !phase ? detectSessionError(session, currentView, activityHint, isRunning) : null;
+      reason: firstNonEmptyString(errorHint?.lastError, currentView?.turnsError, session.lastTurnReason, "会话异常中断")
+    } : !phase ? detectSessionError(session, currentView, errorHint, isRunning) : null;
     const lastProgressMs = resolveLastProgressMs(mergedSession, currentView, activityHint, isRunning ? runningSinceMap : null, nowMs);
     const issueTasks = tasks.filter((task) => task.level !== "long_running" && !(task.interactionId && sessionApprovals.some((approval) => approval.interactionId === task.interactionId)));
     const confirmed = issueTasks.filter((task) => task.level === "confirmed_anomaly").sort((a, b) => b.stalledMs - a.stalledMs);
@@ -3575,6 +3550,9 @@ function createSessionRefresh({
 // plugins/cockpit-src/src/entry/renderer.js
 var CONFIRM_TIMEOUT_MS = 5e3;
 var SETTINGS_RELOAD_TTL_MS = 3e4;
+var HUD_SETTINGS_RELOAD_TTL_MS = 4e3;
+var HUD_SNAPSHOT_INTERVAL_MS = 3e3;
+var PROVIDER_CHECK_MS = 15e3;
 async function activate(ctx) {
   let disposed = false;
   const cleanupHandles = [];
@@ -3593,6 +3571,19 @@ async function activate(ctx) {
   let guardStorageWrites = Promise.resolve();
   let relaySnapshotGreatestTime = 0;
   let relayStorageWrites = Promise.resolve();
+  let openingNativeHudPromise = null;
+  let closingNativeHudPromise = null;
+  let userClosedHud = false;
+  let lastRequestedHudOpen = false;
+  let observedHudOpen = false;
+  let finishHudRetry = null;
+  let hudSnapshotsReady = false;
+  let lastHudSnapshotReadMs = 0;
+  let readingHudSnapshot = null;
+  let lastGuardContent = "";
+  let lastGuardDropped = 0;
+  let lastGuardSyncError = "";
+  let lastRelayContent = "";
   const activityTypes = /* @__PURE__ */ new Set([
     "turn.started",
     "turn.ended",
@@ -3618,10 +3609,15 @@ async function activate(ctx) {
   let floatingHandle = null;
   let latestSessions = [];
   let lastSettingsLoadMs = 0;
-  let lastHudHeight = 0;
-  let lastHudWidth = 0;
-  let pendingHudHeight = 0;
-  let pendingHudWidth = 0;
+  let settingsLoadSeq = 0;
+  let legacyGuardExpiry = null;
+  let providerCheck = null;
+  let guardProvider = { missing: false };
+  let relayProvider = { missing: false };
+  let resizeSeq = 0;
+  let confirmedHudSize = null;
+  let resizingHud = null;
+  let pendingHudSize = null;
   let hudResizeTimer = null;
   let hudHintTimer = null;
   let hudPrefsRestored = !ctx?.storage?.get;
@@ -3640,7 +3636,6 @@ async function activate(ctx) {
   const runningSinceMap = /* @__PURE__ */ new Map();
   const taskObservations = /* @__PURE__ */ new Map();
   const seenAutoHudApprovals = /* @__PURE__ */ new Set();
-  const initialWindowHeight = typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? Math.round(window.innerHeight) : 0;
   const state = {
     loading: true,
     refreshing: false,
@@ -3653,7 +3648,7 @@ async function activate(ctx) {
     filter: "all",
     hudFilter: "all",
     hudCollapsed: false,
-    hudActualHeight: initialWindowHeight,
+    hudActualHeight: 0,
     hudPinned: true,
     hudPinBusy: false,
     hudHint: "",
@@ -3671,11 +3666,13 @@ async function activate(ctx) {
     confirmKey: "",
     confirmTimer: null,
     nativeHudOpen: false,
+    get nativeHudOpening() {
+      return Boolean(openingNativeHudPromise) && !userClosedHud;
+    },
     floatingHudOpen: false,
     floatingHudCollapsed: false,
     suspected: [],
     guardSyncError: "",
-    guardSnapshotUpdatedAt: 0,
     relayRun: null,
     relaySnapshotUpdatedAt: 0,
     readback: /* @__PURE__ */ new Set()
@@ -3718,6 +3715,7 @@ async function activate(ctx) {
     notifyRender();
   }
   function setNotice(text2, tone = "neutral") {
+    if (isCurrentWindowHud()) return showHudHint(text2);
     state.notice = text2;
     state.noticeTone = tone;
     notifyRender();
@@ -3739,17 +3737,28 @@ async function activate(ctx) {
     }
     notifyRender();
   }
+  function updateGuardSyncError(message) {
+    if (message === lastGuardSyncError) return false;
+    lastGuardSyncError = message;
+    state.guardSyncError = message;
+    return true;
+  }
+  function dismissHudHints() {
+    state.guardSyncError = "";
+    showHudHint("");
+  }
   function supportsCompactHud() {
     return hasHostFeature(ctx, "hud.compact");
   }
-  function resolveActualHudHeight(returned) {
-    if (returned && typeof returned === "object" && Number.isFinite(returned.height) && returned.height > 0) {
-      return Math.round(returned.height);
-    }
-    if (typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0) {
-      return Math.round(window.innerHeight);
-    }
-    return 0;
+  function hudDimension(...values) {
+    const value = values.find((value2) => Number.isFinite(value2) && value2 > 0);
+    return value ? Math.round(value) : 0;
+  }
+  function confirmHudSize(size, root) {
+    confirmedHudSize = size;
+    if (state.hudActualHeight === size.height) return;
+    state.hudActualHeight = size.height;
+    if (size.collapsed && root.isConnected) applyCollapsedLayoutClass(root);
   }
   function applyCollapsedLayoutClass(root) {
     if (!root) return;
@@ -3764,7 +3773,7 @@ async function activate(ctx) {
     }
     const mode = resolveCollapsedLayoutMode({
       supportsCompact: supportsCompactHud(),
-      actualHeight: state.hudActualHeight || resolveActualHudHeight(null)
+      actualHeight: state.hudActualHeight
     });
     root.classList.remove("is-expanded");
     root.classList.add("is-collapsed");
@@ -3783,6 +3792,7 @@ async function activate(ctx) {
     hudCollapsedTouched = true;
     const changed = state.hudCollapsed !== target;
     state.hudCollapsed = target;
+    if (changed) state.hudActualHeight = 0;
     if (persist) persistHudCollapsed();
     if (immediateResize) pendingImmediateHudResize = true;
     if (changed || immediateResize) {
@@ -3792,40 +3802,50 @@ async function activate(ctx) {
   function computeTargetHudWidth() {
     if (!state.hudCollapsed) return HUD_EXPANDED_WIDTH;
     if (state.disconnected) return HUD_COLLAPSED_DISCONNECTED_WIDTH;
-    if (state.suspected.length > 0) return HUD_COLLAPSED_SUSPECTED_WIDTH;
-    return HUD_COLLAPSED_WIDTH;
+    const base = state.suspected.length ? HUD_COLLAPSED_SUSPECTED_WIDTH : HUD_COLLAPSED_WIDTH;
+    const extraDigits = [state.approvals, state.stalledOrError, state.suspected, state.running].reduce((sum, items) => sum + Math.max(0, String(items.length).length - 1), 0);
+    return Math.min(HUD_EXPANDED_WIDTH, base + extraDigits * 7);
   }
-  function applyHudResize(targetHeight, root, { force = false, targetWidth = computeTargetHudWidth() } = {}) {
-    if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
-    if (!Number.isFinite(targetHeight) || targetHeight <= 0) return;
-    const baseline = force && state.hudActualHeight > 0 ? state.hudActualHeight : lastHudHeight;
-    const widthChanged = Number.isFinite(targetWidth) && targetWidth > 0 && lastHudWidth !== targetWidth;
-    if (!widthChanged && baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX) return;
-    lastHudHeight = targetHeight;
-    lastHudWidth = targetWidth;
-    const handleResult = (returned) => {
-      if (disposed) return;
-      const actual = resolveActualHudHeight(returned);
-      if (actual > 0 && actual !== state.hudActualHeight) {
-        state.hudActualHeight = actual;
-        if (root && root.isConnected) {
-          applyCollapsedLayoutClass(root);
-        }
-      }
-    };
+  function sameHudSize(size, target) {
+    return size && size.width === target.width && size.collapsed === target.collapsed && Math.abs(size.height - target.height) < HUD_RESIZE_EPSILON_PX;
+  }
+  async function applyHudResize(target, root, retry = false) {
+    if (disposed || sameHudSize(resizingHud || confirmedHudSize, target)) return;
+    const seq = ++resizeSeq;
+    const { height, width, collapsed } = target;
+    const widthChanged = confirmedHudSize?.width !== width || resizingHud !== null && resizingHud.width !== width;
+    resizingHud = { ...target };
+    let result;
     try {
-      const resizeOpts = { width: targetWidth, collapsed: state.hudCollapsed };
-      const result = ctx.ui.resizeHud(targetHeight, resizeOpts);
-      if (result && typeof result.then === "function") {
-        result.then(handleResult, () => {
-          handleResult(null);
-        });
-      } else {
-        handleResult(result);
-      }
+      result = await ctx.ui.resizeHud(height, { width, collapsed });
     } catch {
-      handleResult(null);
+      if (disposed || seq !== resizeSeq) return;
+      resizingHud = null;
+      confirmedHudSize = null;
+      if (!retry && !pendingHudSize && root.isConnected) queueHudResize(target, root, true);
+      return;
     }
+    if (disposed || seq !== resizeSeq) return;
+    const observed = resizingHud.viewport;
+    resizingHud = null;
+    const actual = {
+      collapsed,
+      width: hudDimension(observed?.width, result?.bounds?.width, result?.width, width),
+      height: hudDimension(observed?.height, result?.bounds?.height, result?.height, globalThis.window?.innerHeight, height)
+    };
+    confirmHudSize(actual, root);
+    if (!root.isConnected || pendingHudSize) return;
+    if (!sameHudSize(actual, target)) {
+      if (!retry) queueHudResize(target, root, true);
+    } else if (!collapsed && widthChanged) frameResize.schedule(root);
+  }
+  function queueHudResize(target, root, retry = false) {
+    pendingHudSize = target;
+    hudResizeTimer = scheduleTimeout(() => {
+      hudResizeTimer = null;
+      pendingHudSize = null;
+      if (root.isConnected) void applyHudResize(target, root, retry);
+    }, HUD_RESIZE_DEBOUNCE_MS);
   }
   const frameResize = createFrameScheduler((root) => measureAndResize(root));
   function scheduleHudResizeFromDom(root, { immediate = false } = {}) {
@@ -3837,40 +3857,29 @@ async function activate(ctx) {
   function measureAndResize(root, immediate = false) {
     if (disposed || typeof ctx?.ui?.resizeHud !== "function") return;
     if (!hudPrefsRestored && !hudCollapsedTouched) return;
-    const targetHeight = measureHudTargetHeight(root, {
-      collapsed: state.hudCollapsed,
-      supportsCompact: supportsCompactHud(),
-      observedHeights
-    });
-    if (!Number.isFinite(targetHeight) || targetHeight <= 0) return;
-    const targetWidth = computeTargetHudWidth();
-    const baseline = immediate && state.hudActualHeight > 0 ? state.hudActualHeight : lastHudHeight;
-    const widthChanged = lastHudWidth !== targetWidth;
-    if (!widthChanged && baseline > 0 && Math.abs(targetHeight - baseline) < HUD_RESIZE_EPSILON_PX && hudResizeTimer === null) {
+    const width = computeTargetHudWidth();
+    const collapsed = state.hudCollapsed;
+    const measureWide = !collapsed && typeof window !== "undefined" && window.innerWidth < width;
+    const previousWidth = root.style.width;
+    let height;
+    try {
+      if (measureWide) root.style.width = `${width}px`;
+      height = measureHudTargetHeight(root, { collapsed, supportsCompact: supportsCompactHud(), observedHeights });
+    } finally {
+      if (measureWide) root.style.width = previousWidth;
+    }
+    if (!Number.isFinite(height) || height <= 0) return;
+    const target = { height, width, collapsed };
+    if (!immediate && sameHudSize(pendingHudSize, target)) return;
+    clearTrackedTimeout(hudResizeTimer);
+    hudResizeTimer = null;
+    pendingHudSize = null;
+    if (sameHudSize(resizingHud || confirmedHudSize, target)) return;
+    if (immediate || !confirmedHudSize) {
+      void applyHudResize(target, root);
       return;
     }
-    if (!immediate && hudResizeTimer !== null && pendingHudWidth === targetWidth && Math.abs(targetHeight - pendingHudHeight) < HUD_RESIZE_EPSILON_PX) {
-      return;
-    }
-    pendingHudHeight = targetHeight;
-    pendingHudWidth = targetWidth;
-    if (hudResizeTimer !== null) {
-      clearTrackedTimeout(hudResizeTimer);
-      hudResizeTimer = null;
-    }
-    if (immediate || lastHudHeight === 0) {
-      applyHudResize(targetHeight, root, { force: immediate, targetWidth });
-      return;
-    }
-    hudResizeTimer = scheduleTimeout(() => {
-      hudResizeTimer = null;
-      const latestHeight = pendingHudHeight;
-      const latestWidth = pendingHudWidth;
-      if (lastHudHeight > 0 && lastHudWidth === latestWidth && Math.abs(latestHeight - lastHudHeight) < HUD_RESIZE_EPSILON_PX) {
-        return;
-      }
-      applyHudResize(latestHeight, root, { targetWidth: latestWidth });
-    }, HUD_RESIZE_DEBOUNCE_MS);
+    queueHudResize(target, root);
   }
   async function toggleHudPin() {
     if (disposed || state.hudPinBusy) return;
@@ -3954,26 +3963,23 @@ async function activate(ctx) {
   }
   async function loadSettings(force = false) {
     const now = Date.now();
-    if (!force && lastSettingsLoadMs > 0 && now - lastSettingsLoadMs < SETTINGS_RELOAD_TTL_MS) {
+    const ttl = isCurrentWindowHud() ? HUD_SETTINGS_RELOAD_TTL_MS : SETTINGS_RELOAD_TTL_MS;
+    if (!force && lastSettingsLoadMs > 0 && now - lastSettingsLoadMs < ttl) {
       return;
     }
     lastSettingsLoadMs = now;
     if (!ctx?.storage?.get) return;
+    const seq = ++settingsLoadSeq;
     const previous = state.settings;
     try {
       const [stallMinutes, subagentStallMinutes, pollSeconds, hudAutoShow] = await Promise.all([
-        ctx.storage.get("stallMinutes").catch(() => void 0),
-        ctx.storage.get("subagentStallMinutes").catch(() => void 0),
-        ctx.storage.get("pollSeconds").catch(() => void 0),
-        ctx.storage.get("hudAutoShow").catch(() => void 0)
+        ctx.storage.get("stallMinutes").catch(() => previous.stallMinutes),
+        ctx.storage.get("subagentStallMinutes").catch(() => previous.subagentStallMinutes),
+        ctx.storage.get("pollSeconds").catch(() => previous.pollSeconds),
+        ctx.storage.get("hudAutoShow").catch(() => previous.hudAutoShow)
       ]);
-      if (disposed) return;
-      state.settings = normalizeSettings({
-        stallMinutes: stallMinutes !== void 0 ? stallMinutes : DEFAULT_SETTINGS.stallMinutes,
-        subagentStallMinutes,
-        pollSeconds: pollSeconds !== void 0 ? pollSeconds : DEFAULT_SETTINGS.pollSeconds,
-        hudAutoShow: hudAutoShow !== void 0 ? hudAutoShow : DEFAULT_SETTINGS.hudAutoShow
-      });
+      if (disposed || seq !== settingsLoadSeq) return;
+      state.settings = normalizeSettings({ stallMinutes, subagentStallMinutes, pollSeconds, hudAutoShow });
       if (state.settings.pollSeconds !== previous.pollSeconds) resetPollTimer();
       if (Object.keys(previous).some((key2) => previous[key2] !== state.settings[key2])) {
         updateSessionClassification();
@@ -3982,25 +3988,64 @@ async function activate(ctx) {
     } catch {
     }
   }
+  function needsProviderCheck() {
+    return !disposed && !isCurrentWindowHud() && typeof ctx.commands?.list === "function" && (canRefreshSurfaces() || state.nativeHudOpen) && (state.guardAlerts.length || state.relayRun);
+  }
+  function scheduleProviderCheck() {
+    if (providerCheck !== null || !needsProviderCheck()) return;
+    providerCheck = scheduleTimeout(async () => {
+      const guard = guardProvider, relay = relayProvider;
+      try {
+        if (!needsProviderCheck()) return;
+        const commands = await ctx.commands.list();
+        if (!needsProviderCheck() || !Array.isArray(commands)) return;
+        const present = new Set(commands.map((command) => command?.pluginId));
+        if (guard === guardProvider && state.guardAlerts.length) {
+          const missing = !present.has("kimicode-plus.guard");
+          if (guard.missing && missing) {
+            guardAlertsSeq++;
+            applyGuardAlerts([], Math.max(Date.now(), guardSnapshotGreatestTime));
+            saveHudGuardAlerts([]);
+          }
+          guard.missing = missing;
+        }
+        if (relay === relayProvider && state.relayRun) {
+          const missing = !present.has("kimicode-plus.relay");
+          if (relay.missing && missing) {
+            relaySnapshotSeq++;
+            applyRelayRun(null, Math.max(Date.now(), relaySnapshotGreatestTime));
+            saveHudRelaySnapshot(null, relaySnapshotGreatestTime);
+          }
+          relay.missing = missing;
+        }
+      } catch {
+        guard.missing = relay.missing = false;
+      } finally {
+        providerCheck = null;
+        scheduleProviderCheck();
+      }
+    }, PROVIDER_CHECK_MS);
+  }
   function applyGuardAlerts(alerts, updatedAt) {
-    if (updatedAt && updatedAt < guardSnapshotGreatestTime) return false;
-    guardSnapshotGreatestTime = Math.max(guardSnapshotGreatestTime, updatedAt || 0);
+    if (!Number.isSafeInteger(updatedAt) || updatedAt && updatedAt < guardSnapshotGreatestTime) return false;
+    guardSnapshotGreatestTime = Math.max(guardSnapshotGreatestTime, updatedAt || Date.now());
+    clearTrackedTimeout(legacyGuardExpiry);
+    guardProvider = { missing: false };
     state.guardAlerts = alerts;
     updateSessionClassification();
     notifyRender();
     return true;
   }
   function saveHudGuardAlerts(alerts) {
-    if (!state.nativeHudOpen || !ctx.storage?.set) return;
-    const snapshot = budgetHudGuardSnapshot(alerts, Date.now());
+    if (!hudSnapshotsReady || !ctx.storage?.set || !guardSnapshotGreatestTime) return;
+    const snapshot = budgetHudGuardSnapshot(alerts, guardSnapshotGreatestTime);
     guardStorageWrites = guardStorageWrites.then(async () => {
       if (disposed) return;
       try {
         await ctx.storage.set(STORAGE_HUD_GUARD_ALERTS, snapshot);
-        state.guardSyncError = snapshot.dropped ? `悬浮小窗省略了 ${snapshot.dropped} 条较早提醒` : "";
-        state.guardSnapshotUpdatedAt = snapshot.updatedAt;
+        updateGuardSyncError(snapshot.dropped ? `悬浮小窗省略了 ${snapshot.dropped} 条较早提醒` : "");
       } catch (cause) {
-        state.guardSyncError = `悬浮小窗提醒同步失败：${errorText(cause)}`;
+        updateGuardSyncError(`悬浮小窗提醒同步失败：${errorText(cause)}`);
       }
       notifyRender();
     });
@@ -4012,11 +4057,7 @@ async function activate(ctx) {
       if (disposed || seq !== guardAlertsSeq || snapshot?.source !== "kimicode-plus.guard" || snapshot.version !== 1 || !Array.isArray(snapshot.alerts)) return;
       const alerts = normalizeGuardAlerts(snapshot.alerts);
       if (applyGuardAlerts(alerts, Number(snapshot.updatedAt) || 0)) saveHudGuardAlerts(alerts);
-    }).catch((error) => {
-      if (!disposed && seq === guardAlertsSeq && ["PLUGIN_COMMAND_UNKNOWN", "PLUGIN_COMMAND_UNAVAILABLE"].includes(error?.code)) {
-        applyGuardAlerts([], 0);
-        saveHudGuardAlerts([]);
-      }
+    }).catch(() => {
     });
   }
   function receiveGuardAlerts(input) {
@@ -4032,6 +4073,7 @@ async function activate(ctx) {
   function applyRelayRun(run, updatedAt) {
     if (updatedAt && updatedAt < relaySnapshotGreatestTime) return false;
     relaySnapshotGreatestTime = Math.max(relaySnapshotGreatestTime, updatedAt || 0);
+    relayProvider = { missing: false };
     state.relayRun = run || null;
     state.relaySnapshotUpdatedAt = updatedAt || state.relaySnapshotUpdatedAt;
     updateSessionClassification();
@@ -4039,12 +4081,12 @@ async function activate(ctx) {
     notifyRender();
     return true;
   }
-  function saveHudRelaySnapshot(run, updatedAt = Date.now()) {
-    if (!state.nativeHudOpen || !ctx.storage?.set) return;
+  function saveHudRelaySnapshot(run, updatedAt) {
+    if (!hudSnapshotsReady || !ctx.storage?.set || !updatedAt) return;
     const payload = {
       source: "kimicode-plus.relay",
       version: 1,
-      updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.round(updatedAt) : Date.now(),
+      updatedAt,
       run: run || null
     };
     relayStorageWrites = relayStorageWrites.then(async () => {
@@ -4065,13 +4107,7 @@ async function activate(ctx) {
       if (applyRelayRun(normalized.run, normalized.updatedAt)) {
         saveHudRelaySnapshot(normalized.run, normalized.updatedAt);
       }
-    }).catch((error) => {
-      if (!disposed && seq === relaySnapshotSeq && ["PLUGIN_COMMAND_UNKNOWN", "PLUGIN_COMMAND_UNAVAILABLE"].includes(error?.code)) {
-        if (state.relayRun) {
-          applyRelayRun(null, Date.now());
-          saveHudRelaySnapshot(null, Date.now());
-        }
-      }
+    }).catch(() => {
     });
   }
   function receiveRelaySnapshot(input) {
@@ -4120,7 +4156,7 @@ async function activate(ctx) {
         const openSaved = results[1];
         const floatingCollapsedSaved = results[2];
         state.floatingHudCollapsed = floatingCollapsedSaved !== void 0 ? Boolean(floatingCollapsedSaved) : Boolean(hudCollapsedSaved);
-        if (openSaved === true) {
+        if (openSaved === true && !userClosedHud) {
           if (hasNativeHudApi()) {
             void openNativeHud({ silentFallback: true, persist: false });
           } else {
@@ -4141,24 +4177,31 @@ async function activate(ctx) {
     } finally {
       hudPrefsRestored = true;
       hudPrefsResolved = true;
+      maybeAutoShowHud();
       if (!disposed && isCurrentWindowHud()) {
         pendingImmediateHudResize = true;
         notifyRender();
       }
     }
   }
+  async function saveHudPreference(key2, value) {
+    try {
+      await ctx.storage.set(key2, value);
+      if (!disposed && key2 === STORAGE_FLOATING_OPEN && value !== lastRequestedHudOpen) {
+        void saveHudPreference(key2, lastRequestedHudOpen);
+      }
+    } catch {
+    }
+  }
   function persistFloatingPrefs() {
     if (!ctx?.storage?.set) return;
-    void ctx.storage.set(STORAGE_FLOATING_OPEN, state.nativeHudOpen || state.floatingHudOpen).catch(() => {
-    });
-    if (hasNativeHudApi() && !state.floatingHudOpen) return;
-    void ctx.storage.set(STORAGE_FLOATING_COLLAPSED, state.floatingHudCollapsed).catch(() => {
-    });
-    void ctx.storage.set(STORAGE_HUD_COLLAPSED, state.floatingHudCollapsed).catch(() => {
-    });
+    lastRequestedHudOpen = !userClosedHud && (state.nativeHudOpen || state.floatingHudOpen);
+    void saveHudPreference(STORAGE_FLOATING_OPEN, lastRequestedHudOpen);
+    if (isCurrentWindowHud() || hasNativeHudApi() && !state.floatingHudOpen) return;
+    void saveHudPreference(STORAGE_FLOATING_COLLAPSED, state.floatingHudCollapsed);
   }
   function maybeAutoShowHud() {
-    if (disposed || !state.settings.hudAutoShow) return;
+    if (disposed || userClosedHud || !hudPrefsResolved || !state.settings.hudAutoShow) return;
     const newIds = [];
     for (const item of state.approvals) {
       if (!seenAutoHudApprovals.has(item.key)) {
@@ -4174,7 +4217,7 @@ async function activate(ctx) {
       return;
     }
     if (hasNativeHudApi()) {
-      if (!state.nativeHudOpen && hudPrefsResolved) {
+      if (!state.nativeHudOpen) {
         void openNativeHud({ silentFallback: true });
       }
     } else if (!state.floatingHudOpen || state.floatingHudCollapsed) {
@@ -4182,34 +4225,98 @@ async function activate(ctx) {
       openFloatingHud(true);
     }
   }
-  async function readHudSnapshot() {
-    if (isCurrentWindowHud() && ctx.storage?.get) {
-      try {
-        const snapshot = await ctx.storage.get(STORAGE_HUD_GUARD_ALERTS);
-        if (disposed) return;
-        if (Array.isArray(snapshot?.alerts)) {
-          const updatedAt = Number(snapshot.updatedAt) || 0;
-          if (!updatedAt && !guardSnapshotGreatestTime && snapshot.expiresAt > Date.now() || updatedAt >= guardSnapshotGreatestTime && updatedAt > 0) {
-            state.guardAlerts = normalizeGuardAlerts(snapshot.alerts);
-            guardSnapshotGreatestTime = updatedAt;
-            state.guardSnapshotUpdatedAt = updatedAt;
-          }
+  async function mergeHudSnapshots(opening) {
+    const keys = [STORAGE_HUD_GUARD_ALERTS, STORAGE_HUD_RELAY_SNAPSHOT];
+    if (!opening) keys.push(STORAGE_FLOATING_OPEN);
+    const [guard, relay, openPref] = await Promise.allSettled(keys.map(async (key2) => ctx.storage?.get?.(key2)));
+    if (disposed || opening && (userClosedHud || !state.nativeHudOpen && !openingNativeHudPromise)) return false;
+    if (openPref?.value === true) observedHudOpen = true;
+    if (openPref?.value === false && observedHudOpen && !userClosedHud) {
+      observedHudOpen = false;
+      void closeNativeHud();
+      return false;
+    }
+    const snapshot = guard.value;
+    const guardTime = Number(snapshot?.updatedAt) || 0;
+    const legacy = !guardTime && !guardSnapshotGreatestTime && Number.isFinite(snapshot?.expiresAt) && snapshot.expiresAt > Date.now();
+    const validGuard = Array.isArray(snapshot?.alerts) && (snapshot.source === void 0 || snapshot.source === "kimicode-plus.guard") && (snapshot.version === void 0 || snapshot.version === 1 || snapshot.version === 2) && (Number.isSafeInteger(guardTime) && guardTime > 0 || legacy);
+    const normalized = normalizeRelaySnapshot(relay.value, 0);
+    let changed = false;
+    if (validGuard && guardTime >= guardSnapshotGreatestTime) {
+      lastGuardDropped = Number.isSafeInteger(snapshot.dropped) && snapshot.dropped > 0 ? snapshot.dropped : 0;
+      const content = JSON.stringify([snapshot.alerts, legacy ? snapshot.expiresAt : null]);
+      if (guardTime > guardSnapshotGreatestTime || (!opening || legacy) && content !== lastGuardContent) {
+        guardSnapshotGreatestTime = guardTime;
+        guardProvider = { missing: false };
+        state.guardAlerts = normalizeGuardAlerts(snapshot.alerts);
+        clearTrackedTimeout(legacyGuardExpiry);
+        if (legacy) {
+          legacyGuardExpiry = scheduleTimeout(() => {
+            state.guardAlerts = [];
+            lastGuardContent = "";
+            lastGuardDropped = 0;
+            if (!opening) updateGuardSyncError("");
+            updateSessionClassification();
+            notifyRender();
+          }, snapshot.expiresAt - Date.now());
         }
-        state.guardSyncError = snapshot?.dropped ? `省略了 ${snapshot.dropped} 条较早提醒` : "";
-      } catch (cause) {
-        state.guardSyncError = `提醒同步暂不可用：${errorText(cause)}`;
+        lastGuardContent = content;
+        changed = true;
       }
-      try {
-        const relayRaw = await ctx.storage.get(STORAGE_HUD_RELAY_SNAPSHOT);
-        if (disposed) return;
-        const normalized = normalizeRelaySnapshot(relayRaw);
-        if (normalized && normalized.updatedAt >= relaySnapshotGreatestTime) {
-          state.relayRun = normalized.run;
-          relaySnapshotGreatestTime = normalized.updatedAt;
-          state.relaySnapshotUpdatedAt = normalized.updatedAt;
-        }
-      } catch {
+    }
+    if (!opening) {
+      const error = guard.status === "rejected" ? `提醒同步暂不可用：${errorText(guard.reason)}` : lastGuardDropped ? `省略了 ${lastGuardDropped} 条较早提醒` : "";
+      if (updateGuardSyncError(error)) changed = true;
+    }
+    if (normalized && normalized.updatedAt >= relaySnapshotGreatestTime) {
+      const content = JSON.stringify(normalized.run);
+      if (normalized.updatedAt > relaySnapshotGreatestTime || !opening && content !== lastRelayContent) {
+        relaySnapshotGreatestTime = normalized.updatedAt;
+        state.relaySnapshotUpdatedAt = normalized.updatedAt;
+        relayProvider = { missing: false };
+        state.relayRun = normalized.run;
+        lastRelayContent = content;
+        changed = true;
       }
+    }
+    if (opening) {
+      hudSnapshotsReady = true;
+      if (guard.status === "fulfilled" && guardSnapshotGreatestTime > (validGuard ? guardTime : 0)) {
+        saveHudGuardAlerts(state.guardAlerts);
+      }
+      if (relay.status === "fulfilled" && relaySnapshotGreatestTime > (normalized?.updatedAt || 0)) {
+        saveHudRelaySnapshot(state.relayRun, relaySnapshotGreatestTime);
+      }
+      await Promise.all([guardStorageWrites, relayStorageWrites]);
+    }
+    return changed;
+  }
+  async function prepareHudSnapshots() {
+    if (await mergeHudSnapshots(true) && !disposed) {
+      updateSessionClassification();
+      notifyRender();
+    }
+  }
+  function readHudSnapshot() {
+    if (disposed || !isCurrentWindowHud() || !ctx.storage?.get) return;
+    if (!readingHudSnapshot) {
+      lastHudSnapshotReadMs = Date.now();
+      readingHudSnapshot = mergeHudSnapshots(false).finally(() => {
+        readingHudSnapshot = null;
+      });
+    }
+    return readingHudSnapshot;
+  }
+  async function tickVisibleHud() {
+    if (!canRefreshSurfaces()) return;
+    updateLiveClocks();
+    if (!isCurrentWindowHud()) return;
+    void loadSettings();
+    if (readingHudSnapshot || Date.now() - lastHudSnapshotReadMs < HUD_SNAPSHOT_INTERVAL_MS) return;
+    if (await readHudSnapshot() && !disposed) {
+      updateSessionClassification();
+      maybeAutoShowHud();
+      notifyRender();
     }
   }
   function updateSessionClassification(liveIds = new Set(latestSessions.map((raw) => normalizeSessionItem(raw)?.id))) {
@@ -4240,6 +4347,7 @@ async function activate(ctx) {
       nowMs
     });
     if (hasSessionSnapshot) state.guardAlerts = state.guardAlerts.filter((alert) => liveIds.has(alert.sessionId));
+    scheduleProviderCheck();
     const mergedGuard = mergeGuardAlerts(classified, state.guardAlerts, hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map((alert) => alert.sessionId)));
     const issueSessions = new Set(
       [...mergedGuard.stalledOrError, ...mergedGuard.suspected].filter((item) => item.kind !== "CACHE_MISS_SPIKE").map((item) => item.sessionId)
@@ -4266,6 +4374,10 @@ async function activate(ctx) {
     state.approvals = mergedRelay.approvals.map(decorateSessionBadges);
     state.stalledOrError = mergedRelay.stalledOrError.map(decorateSessionBadges);
     state.suspected = mergedRelay.suspected.map(decorateSessionBadges);
+    if (!state.suspected.length) {
+      if (state.hudFilter === "suspected") state.hudFilter = "all";
+      if (state.filter === "suspected") state.filter = "all";
+    }
     state.running = mergedRelay.running.map(decorateSessionBadges);
     state.recentIdle = classified.recentIdle.filter((item) => !issueSessions.has(item.sessionId)).map(decorateSessionBadges);
     state.scannedCount = classified.scannedCount;
@@ -4347,7 +4459,7 @@ async function activate(ctx) {
     if (beforeLen > 0) {
       state.approvals = state.approvals.filter((item) => {
         if (item.sessionId !== sessionId) return true;
-        if (!targetId) return false;
+        if (!targetId) return item.source === "relay";
         return item.interactionId !== targetId;
       });
       if (state.approvals.length !== beforeLen) {
@@ -4484,19 +4596,22 @@ async function activate(ctx) {
         if (state.relayRun && !isCurrentWindowHud()) restoreRelaySnapshot();
       }
     }, state.settings.pollSeconds * 1e3);
-    tickTimer ??= setInterval(updateLiveClocks, 1e3);
+    tickTimer ??= setInterval(tickVisibleHud, 1e3);
   }
   function watchSurface(root) {
     const doc = root.ownerDocument;
     const onVisibility = () => {
       resetPollTimer();
+      scheduleProviderCheck();
       if (canRefreshSurfaces()) {
         scheduleRefresh(true);
         restoreGuardAlerts();
         restoreRelaySnapshot();
       }
     };
-    const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(([entry]) => {
+    const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
+      const entry = entries?.[entries.length - 1];
+      if (!entry || disposed) return;
       if (entry.isIntersecting) visibleRoots.add(root);
       else visibleRoots.delete(root);
       onVisibility();
@@ -4669,6 +4784,12 @@ async function activate(ctx) {
       notifyRender();
     }
   }
+  function rememberHudDismissal() {
+    userClosedHud = true;
+    hudSnapshotsReady = false;
+    finishHudRetry?.();
+    persistFloatingPrefs();
+  }
   function closeFloatingHud(persist = true) {
     if (floatingHandle) {
       try {
@@ -4678,11 +4799,11 @@ async function activate(ctx) {
       floatingHandle = null;
     }
     state.floatingHudOpen = false;
-    if (persist) persistFloatingPrefs();
+    if (persist) rememberHudDismissal();
     notifyRender();
   }
   function openFloatingHud(persist = true) {
-    if (disposed || isCurrentWindowHud()) return;
+    if (disposed || userClosedHud || isCurrentWindowHud()) return;
     if (!ctx?.ui?.mount) {
       setNotice("当前宿主不支持应用内悬浮层，无法展示悬浮小窗。", "warning");
       return;
@@ -4702,53 +4823,46 @@ async function activate(ctx) {
       setNotice(`打开悬浮小窗失败：${errorText(cause)}`, "danger");
     }
   }
-  async function openNativeHud({ silentFallback = false, persist = true } = {}) {
-    if (disposed) return false;
+  function openNativeHud(options) {
+    if (openingNativeHudPromise) return openingNativeHudPromise;
+    if (state.nativeHudOpen) return Promise.resolve(true);
+    openingNativeHudPromise = performNativeHudOpen(options).finally(() => {
+      openingNativeHudPromise = null;
+      if (!state.nativeHudOpen) hudSnapshotsReady = false;
+      notifyRender();
+    });
+    notifyRender();
+    return openingNativeHudPromise;
+  }
+  async function performNativeHudOpen({ silentFallback = false, persist = true } = {}) {
+    if (disposed || userClosedHud) return false;
     if (!hasNativeHudApi()) {
       openFloatingHud(persist);
       if (!silentFallback) {
         setNotice("当前版本暂不支持独立悬浮窗口，已切换为应用内右下角悬浮小窗。", "neutral");
       }
-      return true;
+      return false;
     }
+    await prepareHudSnapshots();
+    if (disposed || userClosedHud) return false;
     try {
-      await ctx.ui.openHud();
-      if (disposed) return false;
-      state.nativeHudOpen = true;
-      saveHudGuardAlerts(state.guardAlerts);
-      restoreGuardAlerts();
-      saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
-      restoreRelaySnapshot();
-      if (persist) persistFloatingPrefs();
-      closeFloatingHud(false);
-      if (!silentFallback) {
-        setNotice("已开启悬浮小窗。", "success");
-      }
-      notifyRender();
-      return true;
-    } catch (cause) {
-      if (disposed) return false;
-      if (silentFallback && !persist) {
+      try {
+        await ctx.ui.openHud();
+      } catch (cause) {
+        if (disposed || userClosedHud || !silentFallback || persist) throw cause;
         await new Promise((resolve) => {
           const timer = scheduleTimeout(resolve, 400);
-          if (timer === null) resolve();
+          finishHudRetry = () => {
+            clearTrackedTimeout(timer);
+            resolve();
+          };
         });
-        if (disposed) return false;
-        try {
-          await ctx.ui.openHud();
-          if (disposed) return false;
-          state.nativeHudOpen = true;
-          saveHudGuardAlerts(state.guardAlerts);
-          restoreGuardAlerts();
-          saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
-          restoreRelaySnapshot();
-          closeFloatingHud(false);
-          notifyRender();
-          return true;
-        } catch {
-          if (disposed) return false;
-        }
+        finishHudRetry = null;
+        if (disposed || userClosedHud) return false;
+        await ctx.ui.openHud();
       }
+    } catch (cause) {
+      if (disposed || userClosedHud) return false;
       state.nativeHudOpen = false;
       openFloatingHud(persist);
       if (!silentFallback) {
@@ -4756,54 +4870,72 @@ async function activate(ctx) {
       }
       return false;
     }
+    if (disposed || userClosedHud) {
+      if (closingNativeHudPromise) await closingNativeHudPromise;
+      await closeNativeHud({ ignoreDisposed: true, persist: false });
+      return false;
+    }
+    state.nativeHudOpen = true;
+    scheduleProviderCheck();
+    restoreGuardAlerts();
+    restoreRelaySnapshot();
+    if (persist) persistFloatingPrefs();
+    closeFloatingHud(false);
+    if (!silentFallback) setNotice("已开启悬浮小窗。", "success");
+    return true;
   }
-  async function closeNativeHud(opts = {}) {
-    const ignoreDisposed = Boolean(opts && opts.ignoreDisposed);
-    if (disposed && !ignoreDisposed) return;
-    if (typeof ctx?.ui?.closeHud === "function") {
+  function closeNativeHud({ ignoreDisposed = false, persist = true } = {}) {
+    if (disposed && !ignoreDisposed) return Promise.resolve(false);
+    if (closingNativeHudPromise) return closingNativeHudPromise;
+    if (persist) rememberHudDismissal();
+    closingNativeHudPromise = performNativeHudClose().finally(() => {
+      closingNativeHudPromise = null;
+    });
+    return closingNativeHudPromise;
+  }
+  async function performNativeHudClose() {
+    const self = isCurrentWindowHud();
+    const attempts = [
+      self && ctx.window?.close && (() => ctx.window.close()),
+      ctx.ui?.closeHud && (() => ctx.ui.closeHud()),
+      !self && ctx.window?.closeHud && (() => ctx.window.closeHud()),
+      self && panelHandle?.close && (() => panelHandle.close()),
+      self && globalThis.window?.close && (() => window.close())
+    ];
+    let failure;
+    for (const attempt of attempts) {
+      if (!attempt) continue;
       try {
-        await ctx.ui.closeHud();
+        await attempt();
+        state.nativeHudOpen = false;
+        hudSnapshotsReady = false;
+        notifyRender();
+        return true;
       } catch (cause) {
-        if (isCurrentWindowHud()) {
-          ctx.window?.close?.().catch?.(() => {
-          });
-        } else if (!disposed) {
-          setNotice(`关闭悬浮小窗失败：${errorText(cause)}`, "danger");
-        }
-      }
-    } else if (isCurrentWindowHud()) {
-      if (typeof ctx?.window?.close === "function") {
-        await ctx.window.close().catch(() => {
-        });
-      } else if (typeof panelHandle?.close === "function") {
-        panelHandle.close();
-      } else if (typeof window !== "undefined" && typeof window.close === "function") {
-        window.close();
+        failure = cause;
       }
     }
-    state.nativeHudOpen = false;
-    if (!opts || opts.persist !== false) persistFloatingPrefs();
-    if (!disposed) notifyRender();
+    if (!disposed) setNotice("关闭悬浮小窗失败：" + (failure ? errorText(failure) : "当前核心不支持关闭悬浮小窗"), "danger");
+    return false;
   }
   async function toggleHud() {
     if (disposed) return { open: false, mode: "none" };
-    if (isCurrentWindowHud()) {
-      await closeNativeHud();
-      return { open: false, mode: "native" };
-    }
-    if (hasNativeHudApi()) {
-      if (state.nativeHudOpen) {
-        await closeNativeHud();
-        setNotice("已关闭悬浮小窗。", "neutral");
-        return { open: false, mode: "native" };
-      }
-      const ok = await openNativeHud();
-      return { open: state.nativeHudOpen || state.floatingHudOpen, mode: ok ? "native" : "floating" };
+    if (isCurrentWindowHud() || state.nativeHudOpen || state.nativeHudOpening) {
+      const closed = await closeNativeHud();
+      if (closed && !isCurrentWindowHud()) setNotice("已关闭悬浮小窗。", "neutral");
+      return { open: !closed && state.nativeHudOpen, mode: "native" };
     }
     if (state.floatingHudOpen) {
       closeFloatingHud(true);
       setNotice("已关闭悬浮小窗。", "neutral");
       return { open: false, mode: "floating" };
+    }
+    if (openingNativeHudPromise) await openingNativeHudPromise;
+    if (closingNativeHudPromise) await closingNativeHudPromise;
+    userClosedHud = false;
+    if (hasNativeHudApi()) {
+      const ok = await openNativeHud();
+      return { open: state.nativeHudOpen || state.floatingHudOpen, mode: ok ? "native" : "floating" };
     }
     openFloatingHud(true);
     return { open: state.floatingHudOpen, mode: "floating" };
@@ -4895,7 +5027,7 @@ async function activate(ctx) {
       return pending;
     },
     persistFloatingPrefs,
-    showHudHint,
+    dismissHudHints,
     notifyRender,
     refreshAll,
     setHudCollapsed,
@@ -4921,6 +5053,7 @@ async function activate(ctx) {
     renderNativeHudBody,
     hasNativeHudApi,
     toggleHud,
+    dismissHudHints,
     openMainArea,
     refreshAll,
     closeMainArea,
@@ -4953,14 +5086,18 @@ async function activate(ctx) {
     const onResize = () => {
       if (disposed) return;
       if (isCurrentWindowHud()) {
-        const nextH = Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? Math.round(window.innerHeight) : 0;
-        if (nextH > 0 && nextH !== state.hudActualHeight) {
-          state.hudActualHeight = nextH;
-          for (const root of renderedRoots) {
-            if (root.dataset?.ekdpHud === "true") {
-              applyCollapsedLayoutClass(root);
-            }
-          }
+        const viewport = { width: hudDimension(window.innerWidth), height: hudDimension(window.innerHeight) };
+        if (resizingHud) {
+          resizingHud.viewport = viewport;
+          return;
+        }
+        if (!confirmedHudSize || !viewport.width || !viewport.height) return;
+        const actual = { ...viewport, collapsed: state.hudCollapsed };
+        if (sameHudSize(confirmedHudSize, actual)) return;
+        for (const root of renderedRoots) {
+          if (root.dataset?.ekdpHud !== "true") continue;
+          confirmHudSize(actual, root);
+          scheduleHudResizeFromDom(root);
         }
       } else if (ctx?.plugin?.surface === "popout") {
         notifyRender();
@@ -5082,13 +5219,24 @@ async function activate(ctx) {
       if (detail.pluginId && detail.pluginId !== PLUGIN_ID) return;
       const nextOpen = Boolean(detail.open);
       const isTeardown = detail.reason === "teardown" || detail.reason === "system";
+      if (!nextOpen && detail.reason === "failed") return;
+      if (nextOpen && userClosedHud) {
+        if (!openingNativeHudPromise) void closeNativeHud({ persist: false });
+        return;
+      }
+      if (!nextOpen && !isTeardown && !pageUnloading && !userClosedHud) rememberHudDismissal();
       if (state.nativeHudOpen !== nextOpen) {
         state.nativeHudOpen = nextOpen;
-        if (nextOpen) {
-          saveHudGuardAlerts(state.guardAlerts);
-          saveHudRelaySnapshot(state.relayRun, state.relaySnapshotUpdatedAt || Date.now());
+        scheduleProviderCheck();
+        if (!nextOpen) hudSnapshotsReady = false;
+        else if (!openingNativeHudPromise) {
+          void prepareHudSnapshots().then(() => {
+            if (disposed || !state.nativeHudOpen) return;
+            restoreGuardAlerts();
+            restoreRelaySnapshot();
+          });
         }
-        if (hudPrefsResolved && !pageUnloading && !(isTeardown && !nextOpen)) persistFloatingPrefs();
+        if (nextOpen && hudPrefsResolved && !pageUnloading) persistFloatingPrefs();
         notifyRender();
       }
     };
@@ -5111,8 +5259,10 @@ async function activate(ctx) {
   }
   function dispose() {
     if (disposed) return;
-    const shouldCloseNativeHud = Boolean(state.nativeHudOpen || isCurrentWindowHud());
+    const shouldCloseNativeHud = Boolean(state.nativeHudOpen || !userClosedHud && isCurrentWindowHud());
     disposed = true;
+    hudSnapshotsReady = false;
+    finishHudRetry?.();
     clearConfirm();
     if (pollTimer !== null) {
       clearInterval(pollTimer);
@@ -5129,8 +5279,9 @@ async function activate(ctx) {
     activityDebounceTimer = null;
     hudResizeTimer = null;
     hudHintTimer = null;
-    lastHudHeight = 0;
-    pendingHudHeight = 0;
+    confirmedHudSize = null;
+    resizingHud = null;
+    pendingHudSize = null;
     for (const root of renderedRoots) {
       hudControllers.get(root)?.dispose?.();
     }

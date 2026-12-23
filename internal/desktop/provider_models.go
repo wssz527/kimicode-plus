@@ -28,6 +28,9 @@ type ModelEdit struct {
 	MaxOutputSize    *int64
 	OutputChanged    bool
 	SupportEfforts   []string
+	DefaultEffort    *string
+	OffEffort        *string
+	DynamicTools     *bool
 }
 
 var redactedProviderKeys = map[string]bool{
@@ -466,7 +469,7 @@ func isManagedProvider(id string) bool { return strings.HasPrefix(id, "managed:"
 
 func mergeModel(base modelConfig, edit ModelEdit) modelConfig {
 	next := base
-	if edit.Capabilities != nil || edit.Thinking != "" {
+	if edit.Capabilities != nil || edit.Thinking != "" || edit.DynamicTools != nil {
 		known := make(map[string]bool, len(capabilityOrder))
 		for _, capability := range capabilityOrder {
 			known[capability] = true
@@ -505,6 +508,14 @@ func mergeModel(base modelConfig, edit ModelEdit) modelConfig {
 				next.Capabilities = append(next.Capabilities, capability)
 			}
 		}
+		if edit.DynamicTools != nil || slices.Contains(input, "dynamically_loaded_tools") {
+			next.Capabilities = slices.DeleteFunc(next.Capabilities, func(cap string) bool {
+				return cap == "dynamically_loaded_tools"
+			})
+			if edit.DynamicTools == nil || *edit.DynamicTools {
+				next.Capabilities = append(next.Capabilities, "dynamically_loaded_tools")
+			}
+		}
 	}
 
 	switch edit.Thinking {
@@ -524,11 +535,18 @@ func mergeModel(base modelConfig, edit ModelEdit) modelConfig {
 	if edit.Thinking == "none" {
 		next.SupportEfforts = nil
 		next.DefaultEffort = ""
-	} else if edit.SupportEfforts != nil {
-		next.SupportEfforts = edit.SupportEfforts
-		if !slices.Contains(edit.SupportEfforts, next.DefaultEffort) {
+	} else {
+		if edit.SupportEfforts != nil {
+			next.SupportEfforts = edit.SupportEfforts
+		}
+		if edit.DefaultEffort != nil {
+			next.DefaultEffort = strings.TrimSpace(*edit.DefaultEffort)
+		} else if next.DefaultEffort != "" && !slices.Contains(next.SupportEfforts, next.DefaultEffort) {
 			next.DefaultEffort = ""
 		}
+	}
+	if edit.OffEffort != nil {
+		next.OffEffort = strings.TrimSpace(*edit.OffEffort)
 	}
 	if edit.MaxContextSize > 0 {
 		next.MaxContextSize = edit.MaxContextSize
@@ -1039,6 +1057,31 @@ func isUnchangedFromOpening(modelOpening *officialFormModelOpening, field string
 	return false
 }
 
+// The native dialog rewrites the three visible switches while copying other
+// capabilities from its opening row. Apply only changed memberships to the
+// current model, so a later form PUT cannot undo a separate dialog save.
+func mergeOfficialFormCapabilities(opening *officialFormModelOpening, sent wireCapabilitySnapshot, stored []string) []string {
+	if isUnchangedFromOpening(opening, "capabilities", sent) {
+		return slices.Clone(stored)
+	}
+	raw := opening.Raw.Capabilities
+	if sameCapabilitySet(raw, stored) {
+		return sent.Capabilities
+	}
+	merged := make([]string, 0, len(stored))
+	for _, cap := range stored {
+		if !slices.Contains(raw, cap) || slices.Contains(sent.Capabilities, cap) {
+			merged = append(merged, cap)
+		}
+	}
+	for _, cap := range sent.Capabilities {
+		if !slices.Contains(raw, cap) && !slices.Contains(merged, cap) {
+			merged = append(merged, cap)
+		}
+	}
+	return merged
+}
+
 func hasAnyMapKey(m map[string]any, keys ...string) bool {
 	for _, key := range keys {
 		if _, ok := m[key]; ok {
@@ -1063,6 +1106,29 @@ func wireFormLimit(object map[string]any, snake, camel string) (*int64, bool) {
 	return &number, true
 }
 
+func modelLimitConflict(modelID, field string) error {
+	return &NativeError{
+		Code: "PROVIDER_MODEL_CONFLICT", Status: http.StatusConflict, NativeCode: 40900,
+		Message: fmt.Sprintf("模型 %s 的 %s 已在表单打开后被修改，请重新打开表单后保存", modelID, field),
+	}
+}
+
+// An advanced dialog may save before its enclosing provider form. Compare
+// the dialog's opening limits under the same lock as the authoritative read.
+func checkDialogLimits(modelID string, expected map[string]any, current modelConfig, edit ModelEdit) error {
+	if edit.MaxContextSize > 0 && edit.MaxContextSize != current.MaxContextSize {
+		if size, known := wireFormLimit(expected, "max_context_size", "maxContextSize"); known && !sameOptionalInt(size, &current.MaxContextSize) {
+			return modelLimitConflict(modelID, "max_context_size")
+		}
+	}
+	if edit.OutputChanged && !sameOptionalInt(edit.MaxOutputSize, current.MaxOutputSize) {
+		if size, known := wireFormLimit(expected, "max_output_size", "maxOutputSize"); known && !sameOptionalInt(size, current.MaxOutputSize) {
+			return modelLimitConflict(modelID, "max_output_size")
+		}
+	}
+	return nil
+}
+
 func mergeOfficialFormLimit(item map[string]any, modelID, snake, camel string, sent *int64, rawKnown, openingKnown bool, raw, baseline, current *int64) error {
 	present := hasAnyMapKey(item, snake, camel)
 	if present {
@@ -1079,10 +1145,7 @@ func mergeOfficialFormLimit(item map[string]any, modelID, snake, camel string, s
 		return nil
 	}
 	if openingKnown && !sameOptionalInt(current, baseline) && !sameOptionalInt(current, sent) {
-		return &NativeError{
-			Code: "PROVIDER_MODEL_CONFLICT", Status: http.StatusConflict, NativeCode: 40900,
-			Message: fmt.Sprintf("模型 %s 的 %s 已在表单打开后被修改，请重新打开表单后保存", modelID, snake),
-		}
+		return modelLimitConflict(modelID, snake)
 	}
 	return nil
 }
@@ -1245,12 +1308,19 @@ func (s *NativeService) saveOfficialProviderForm(ctx context.Context, input map[
 			if err := mergeOfficialFormLimits(itemMap, modelID, rawSnap, modelOpening, stored); err != nil {
 				return nil, err
 			}
-			if !hasAnyMapKey(itemMap, "capabilities") || isUnchangedFromOpening(modelOpening, "capabilities", rawSnap) {
-				if len(stored.Capabilities) > 0 {
-					itemMap["capabilities"] = slices.Clone(stored.Capabilities)
-				} else {
-					delete(itemMap, "capabilities")
-				}
+			// Explicit empty values distinguish a clear from an omitted field
+			// during the merge. Match modelBody's wire format for the PUT.
+			if itemMap["max_output_size"] == nil {
+				delete(itemMap, "max_output_size")
+			}
+			caps := stored.Capabilities
+			if hasAnyMapKey(itemMap, "capabilities") {
+				caps = mergeOfficialFormCapabilities(modelOpening, rawSnap, stored.Capabilities)
+			}
+			if len(caps) > 0 {
+				itemMap["capabilities"] = caps
+			} else {
+				delete(itemMap, "capabilities")
 			}
 			if !hasAnyMapKey(itemMap, "support_efforts", "supportEfforts") || isUnchangedFromOpening(modelOpening, "support_efforts", rawSnap) {
 				delete(itemMap, "supportEfforts")
@@ -1259,6 +1329,8 @@ func (s *NativeService) saveOfficialProviderForm(ctx context.Context, input map[
 				} else {
 					delete(itemMap, "support_efforts")
 				}
+			} else if efforts, ok := itemMap["support_efforts"].([]any); ok && len(efforts) == 0 {
+				delete(itemMap, "support_efforts")
 			}
 			if !hasAnyMapKey(itemMap, "adaptive_thinking", "adaptiveThinking") || isUnchangedFromOpening(modelOpening, "adaptive_thinking", rawSnap) {
 				delete(itemMap, "adaptiveThinking")
@@ -1275,6 +1347,8 @@ func (s *NativeService) saveOfficialProviderForm(ctx context.Context, input map[
 				} else {
 					delete(itemMap, "default_effort")
 				}
+			} else if itemMap["default_effort"] == "" {
+				delete(itemMap, "default_effort")
 			}
 			if !hasAnyMapKey(itemMap, "off_effort", "offEffort") || isUnchangedFromOpening(modelOpening, "off_effort", rawSnap) {
 				delete(itemMap, "offEffort")
@@ -1283,6 +1357,8 @@ func (s *NativeService) saveOfficialProviderForm(ctx context.Context, input map[
 				} else {
 					delete(itemMap, "off_effort")
 				}
+			} else if itemMap["off_effort"] == "" {
+				delete(itemMap, "off_effort")
 			}
 		}
 		mergedModels[modelID] = extractWireCapabilitySnapshot(itemMap)
@@ -1371,6 +1447,11 @@ func (s *NativeService) saveProviderModels(ctx context.Context, providerID, orig
 		edit, err := decodeModelEdit(item["edit"])
 		if err != nil {
 			return nil, fmt.Errorf("模型 %s：%w", modelID, err)
+		}
+		if expected, ok := item["expectedLimits"].(map[string]any); ok {
+			if err := checkDialogLimits(modelID, expected, before.Models[key], edit); err != nil {
+				return nil, err
+			}
 		}
 		next := mergeModel(before.Models[key], edit)
 		if (edit.OutputChanged || edit.MaxContextSize > 0) && next.MaxOutputSize != nil && *next.MaxOutputSize > next.MaxContextSize {
@@ -1553,8 +1634,49 @@ func decodeModelEdit(raw any) (ModelEdit, error) {
 			edit.MaxOutputSize = &value
 		}
 	}
+	rawDefault, hasDefault := object["default_effort"]
+	if !hasDefault {
+		rawDefault, hasDefault = object["defaultEffort"]
+	}
+	if hasDefault {
+		if rawDefault == nil {
+			edit.DefaultEffort = strPtr("")
+		} else if text, ok := rawDefault.(string); ok {
+			edit.DefaultEffort = strPtr(strings.TrimSpace(text))
+		} else {
+			return ModelEdit{}, errors.New("默认思考强度需要字符串")
+		}
+	}
+	rawDynamic, hasDynamic := object["dynamic_tools"]
+	if !hasDynamic {
+		rawDynamic, hasDynamic = object["dynamicTools"]
+	}
+	if hasDynamic {
+		if rawDynamic == nil {
+			edit.DynamicTools = nil
+		} else if flag, ok := rawDynamic.(bool); ok {
+			edit.DynamicTools = &flag
+		} else {
+			return ModelEdit{}, errors.New("动态加载工具需要布尔值")
+		}
+	}
+	rawOff, hasOff := object["off_effort"]
+	if !hasOff {
+		rawOff, hasOff = object["offEffort"]
+	}
+	if hasOff {
+		if rawOff == nil {
+			edit.OffEffort = strPtr("")
+		} else if text, ok := rawOff.(string); ok {
+			edit.OffEffort = strPtr(strings.TrimSpace(text))
+		} else {
+			return ModelEdit{}, errors.New("关闭思考强度需要字符串")
+		}
+	}
 	return edit, nil
 }
+
+func strPtr(value string) *string { return &value }
 
 func modelEditStrings(raw any) ([]string, error) {
 	if raw == nil {
@@ -1618,6 +1740,12 @@ func compareModel(expected, actual modelConfig) error {
 	}
 	if !sameStrings(expected.SupportEfforts, actual.SupportEfforts) {
 		mismatched = append(mismatched, "support_efforts")
+	}
+	if expected.DefaultEffort != actual.DefaultEffort {
+		mismatched = append(mismatched, "default_effort")
+	}
+	if expected.OffEffort != actual.OffEffort {
+		mismatched = append(mismatched, "off_effort")
 	}
 	if len(mismatched) > 0 {
 		return fmt.Errorf("官方读回的值和提交的不一致：%s", strings.Join(mismatched, "、"))

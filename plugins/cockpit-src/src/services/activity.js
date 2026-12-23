@@ -30,6 +30,7 @@ export function applyTurnBoundary(hint, event, nowMs, snapshot = {}) {
     || (publishedMs && hint.turnPublishedMs && publishedMs < hint.turnPublishedMs)
     || (publishedMs && snapshot.updatedAtMs && publishedMs < snapshot.updatedAtMs && !turnId)) return false;
   hint.turnEnd = { turnId: turnId || currentTurn, publishedMs, receivedMs: nowMs, listUpdatedMs: snapshot.updatedAtMs || 0 };
+  hint.turnPublishedMs = Math.max(Number(hint.turnPublishedMs) || 0, publishedMs);
   hint.turnStartedMs = 0;
   hint.activeTool = "";
   const payload = event.payload || {};

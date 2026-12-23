@@ -1831,3 +1831,70 @@ test("merges pending model capabilities into POST /api/v1/providers and PUT /api
     enhance.remove();
   }
 });
+
+test("pending PUT keeps its opening context for conflicts, and a late response cannot consume a newer draft", async () => {
+  const f = loadFixture();
+  const key = Symbol.for("ekd.providerPendingModels");
+  const drafts = new Map([["beta", {max_context_size: 131072, capabilities:["dynamically_loaded_tools"]}]]);
+  (f.context as Record<PropertyKey, unknown>)[key] = new Map([["team", drafts]]);
+  const put = () => f.context.fetch("http://127.0.0.1:54321/api/v1/providers/team", {
+    method:"PUT", body:JSON.stringify({models:[{model:"beta",max_context_size:65536}]}),
+  });
+  try {
+    f.setSaveOfficialFormOverride(payload => {
+      const opening = (payload.opening as SaveOfficialFormCall["opening"]).beta;
+      assert.equal(opening?.raw.max_context_size, 65536);
+      const sent = (payload.payload as SaveOfficialFormCall["payload"]).models[0]!;
+      assert.equal(sent.max_context_size, 131072);
+      assert.deepEqual(structuredClone(sent.capabilities), ["dynamically_loaded_tools"]);
+      throw Object.assign(new Error("max_context_size changed"), {status:409});
+    });
+    assert.equal((await put()).status, 409);
+    assert.ok(drafts.has("beta"));
+    f.setSaveOfficialFormOverride(async payload => {
+      const result = simulateBackendSaveOfficialForm(f.config, "team", payload.payload as SaveOfficialFormCall["payload"],
+        payload.opening as SaveOfficialFormCall["opening"]).result;
+      drafts.set("beta", {max_context_size:262144,capabilities:[]});
+      return result;
+    });
+    assert.equal((await put()).status, 200);
+    assert.equal(f.config.models["team/beta"]!.maxContextSize ?? f.config.models["team/beta"]!.max_context_size, 131072);
+    assert.equal(drafts.get("beta")?.max_context_size, 262144);
+  } finally { f.enhance.remove(); }
+});
+
+test("a new-provider draft cannot overwrite an unrelated existing provider PUT with a matching model ID", async () => {
+  const f = loadFixture();
+  const drafts = new Map([["beta", {max_context_size:8192, thinking:"always"}]]);
+  (f.context as Record<PropertyKey, unknown>)[Symbol.for("ekd.providerPendingModels")] = new Map([["__new__", drafts]]);
+  try {
+    await f.context.fetch("http://127.0.0.1:54321/api/v1/providers/team", {
+      method:"PUT", body:JSON.stringify({models:[{model:"beta",max_context_size:65536}]}),
+    });
+    assert.equal(f.saveCalls[0]!.payload.models[0]!.max_context_size, 65536);
+    assert.ok(drafts.has("beta"));
+  } finally { f.enhance.remove(); }
+});
+
+test("pending PUT clears the last capability, effort defaults and output instead of restoring stored values", async () => {
+  const beta = {
+    maxContextSize: 65536, maxOutputSize: 1024, capabilities: ["thinking", "dynamically_loaded_tools"],
+    supportEfforts: ["high"], adaptiveThinking: true, defaultEffort: "high", offEffort: "none",
+  };
+  const f = loadFixture(undefined, "team", { readOfficialConfig: () => ({
+    providers: { team: { type: "openai" } }, models: { "team/beta": beta },
+  }) });
+  f.config.models["team/beta"] = structuredClone(beta);
+  const edit = {
+    thinking: "none", capabilities: [], support_efforts: [], default_effort: "", off_effort: "", max_output_size: null,
+  };
+  (f.context as Record<PropertyKey, unknown>)[Symbol.for("ekd.providerPendingModels")] =
+    new Map([["team", new Map([["beta", edit]])]]);
+  try {
+    const response = await f.context.fetch("http://127.0.0.1:54321/api/v1/providers/team", {
+      method: "PUT", body: JSON.stringify({ models: [{ model: "beta", max_context_size: 65536 }] }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(f.config.models["team/beta"], { maxContextSize: 65536, adaptiveThinking: false });
+  } finally { f.enhance.remove(); }
+});

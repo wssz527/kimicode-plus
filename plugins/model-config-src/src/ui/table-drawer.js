@@ -7,7 +7,7 @@ import {
   rowAlias, setNativeInputValue, TABLE_MOUNT_ATTR, TABLE_MOUNT_SELECTOR,
 } from "../services/host-table.js";
 import {
-  deletePendingModel, getPendingModel, pendingScopeFor, renamePendingModel, setPendingModel,
+  clearPendingScope, getPendingModel, pendingScopeFor, renamePendingModel, setPendingModel,
 } from "../services/pending-drafts.js";
 import {
   buildCatalogBackfillEdit, discoverUpstreamModels, formatCatalogFreshness,
@@ -333,7 +333,8 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     const newFormMode = isNewForm(ts);
     if (ts.selecting && !newFormMode) ts.table.setAttribute("data-ekdp-mc-selecting", "1");
     else ts.table.removeAttribute("data-ekdp-mc-selecting");
-    ts.headSel.hidden = !ts.selecting || newFormMode;
+    if (ts.nativeGrid) ts.table.setAttribute("data-ekdp-mc-native-grid", "1");
+    if (ts.headSel) ts.headSel.hidden = Boolean(ts.nativeGrid) || !ts.selecting || newFormMode;
     ts.batchToggle.hidden = newFormMode;
     ts.selectAll.hidden = ts.batchEdit.hidden = !ts.selecting || newFormMode;
     const selected = ts.selected.size;
@@ -357,6 +358,13 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
     else ts.busyEligible.delete(row);
     if (busy && ts.selected.has(row)) ts.busySelected.add(row);
     else ts.busySelected.delete(row);
+    if (!row.selection || !row.select) {
+      const on = Boolean(ts.selecting && ts.selected.has(row));
+      row.node.classList.toggle("is-ekdp-mc-selected", on);
+      if (on) row.node.setAttribute("data-ekdp-mc-selected", "1");
+      else row.node.removeAttribute("data-ekdp-mc-selected");
+      return;
+    }
     row.selection.hidden = !ts.selecting || isNewForm(ts);
     row.select.disabled = !ts.eligible.has(row) || Boolean(ts.catalog);
     row.select.checked = ts.selected.has(row);
@@ -1164,6 +1172,16 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   }
 
   function projectRow(ts, row) {
+    if (ts.nativeGrid) {
+      row.record = recordFor(ts, row);
+      if (row.record.saved && !ts.readonly && !ts.managed) ts.eligible.add(row);
+      else {
+        ts.eligible.delete(row);
+        ts.selected.delete(row);
+      }
+      paintCheckbox(ts, row);
+      return;
+    }
     const passive = ts.readonly && !ts.managed;
     if (!row.tail || row.passive !== passive) {
       if (opened?.row === row) close(true);
@@ -1226,6 +1244,69 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   }
 
   function addRow(ts, node, fields) {
+    if (ts.nativeGrid) {
+      node.setAttribute("data-ekdp-mc-row", "1");
+      const rowClick = event => {
+        if (!ts.selecting || isNewForm(ts) || ts.catalog) return;
+        if (event.target?.closest?.("input, button, [data-ekdp-mc-mount]")) return;
+        const targetRow = ts.rows.get(node);
+        if (!targetRow || !ts.eligible.has(targetRow)) return;
+        event.preventDefault?.();
+        setCatalogPreview(ts, null);
+        if (ts.selected.has(targetRow)) ts.selected.delete(targetRow);
+        else ts.selected.add(targetRow);
+        paintSelection(ts);
+      };
+      node.addEventListener("click", rowClick);
+      const id = String(fields.id.value ?? "").trim();
+      const row = {
+        node, id, fields, rowClick, nativeOnly: true,
+        composingId: false, suggestTimer: null, suggestAbort: null, suggestSeq: 0,
+        lastQueriedId: id, dismissedId: "", suggestBar: null, candidates: [], activeCandidateIdx: 0,
+      };
+      const idInput = event => {
+        if (event.isComposing || row.composingId) return;
+        handleRowInput(ts, row, true);
+        if (canUseSmartTools(ts)) {
+          const nextId = String(row.fields.id.value ?? "").trim();
+          if (nextId.length < 2) {
+            cancelRowSuggest(row);
+            removeRowSuggestBar(row);
+          } else if (nextId !== row.dismissedId) {
+            scheduleRowSuggest(ts, row, INLINE_SUGGEST_DEBOUNCE_MS);
+          }
+        }
+      };
+      const idBlur = () => {
+        if (row.composingId || !canUseSmartTools(ts)) return;
+        const nextId = String(row.fields.id.value ?? "").trim();
+        if (nextId.length >= 2 && nextId !== row.lastQueriedId && nextId !== row.dismissedId) void runRowSuggest(ts, row);
+      };
+      const contextInput = event => { if (!event.isComposing) handleRowInput(ts, row, false); };
+      const startComposition = () => officialCompositions.add(fields.context);
+      const endComposition = event => { officialCompositions.delete(fields.context); contextInput(event); };
+      fields.id.addEventListener("input", idInput);
+      fields.id.addEventListener("blur", idBlur);
+      fields.context.addEventListener("input", contextInput);
+      fields.context.addEventListener("compositionstart", startComposition);
+      fields.context.addEventListener("compositionend", endComposition);
+      row.dispose = () => {
+        cancelRowSuggest(row);
+        removeRowSuggestBar(row);
+        node.removeEventListener("click", rowClick);
+        fields.id.removeEventListener("input", idInput);
+        fields.id.removeEventListener("blur", idBlur);
+        fields.context.removeEventListener("input", contextInput);
+        fields.context.removeEventListener("compositionstart", startComposition);
+        fields.context.removeEventListener("compositionend", endComposition);
+        node.removeAttribute("data-ekdp-mc-row");
+        node.removeAttribute("data-ekdp-mc-selected");
+      };
+      ts.rows.set(node, row);
+      indexRow(ts.byId, id, row);
+      indexRow(ts.aliases, rowAlias(id), row);
+      return;
+    }
     const selection = createNode(doc, "label", "ekdp-mc-sel");
     const select = createNode(doc, "input", "ekdp-mc-sel-input");
     select.type = "checkbox";
@@ -1384,18 +1465,21 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
   function detach() {
     if (!table) return;
     const ts = table;
+    if ((disposed || !ts.form.isConnected) && (ts.providerId || isNewForm(ts))) {
+      clearPendingScope(pendingScopeFor(ts.providerId));
+    }
     table = null;
     close(true);
     ts.catalog?.abort();
     ts.discovering?.abort();
     ts.refreshingCatalog?.abort();
     ts.nameInput?.removeEventListener("change", ts.nameChange);
-    for (const name of ["data-ekdp-mc-table", "data-ekdp-mc-selecting", "data-ekdp-mc-cols"]) ts.table.removeAttribute(name);
+    for (const name of ["data-ekdp-mc-table", "data-ekdp-mc-native-grid", "data-ekdp-mc-selecting", "data-ekdp-mc-cols"]) ts.table.removeAttribute(name);
     ts.toolbar.remove();
     ts.preview.remove();
     ts.discoverDrawer?.remove();
-    ts.headSel.remove();
-    ts.headCol.remove();
+    ts.headSel?.remove();
+    ts.headCol?.remove();
     for (const row of ts.rows.values()) row.dispose();
     ts.releaseStyles();
     if (!disposed) observeTable();
@@ -1419,7 +1503,12 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
       showFallback(UNKNOWN_TABLE);
       return;
     }
-    if (table?.table !== target.table || table.head !== shape.head || table.hasName !== shape.hasName || table.nativeReadonly !== shape.nativeReadonly) {
+    // Older managed tables also have an empty action span. Keep their
+    // inspect-only drawer unless the native form and input markers match.
+    const nativeGrid = [...shape.fields.values()].some(f =>
+      f.advancedAction || f.action?.classList?.contains?.("pmt-actions")
+      || (shape.nativeReadonly && shape.hasName && f.id.classList.contains("ui-input") && target.form.querySelector(".pf-head-sticky")));
+    if (table?.table !== target.table || table.head !== shape.head || table.hasName !== shape.hasName || table.nativeReadonly !== shape.nativeReadonly || Boolean(table.nativeGrid) !== nativeGrid) {
       detach();
       table = {
         ...target, head: shape.head, hasName: shape.hasName, nativeReadonly: shape.nativeReadonly,
@@ -1428,17 +1517,21 @@ export function mountProviderFormEntry(ctx, container, store, onOpen) {
         providerId: "", selecting: false, discoverSelected: new Set(), discoverQuery: "", discoverOverwrite: false,
         releaseStyles: acquireStyles(target.table, "table"),
       };
+      table.nativeGrid = nativeGrid;
       table.table.setAttribute("data-ekdp-mc-table", "1");
-      if (!table.hasName) table.table.setAttribute("data-ekdp-mc-cols", "3");
-      table.headSel = createNode(doc, "span", "ekdp-mc-head-sel");
-      table.headSel.setAttribute("aria-hidden", "true");
-      table.headSel.setAttribute(TABLE_MOUNT_ATTR, "1");
-      prependChild(table.head, table.headSel);
-      table.headCol = createNode(doc, "span", "ekdp-mc-head-col", "能力与限制");
-      table.headCol.setAttribute(TABLE_MOUNT_ATTR, "1");
-      table.headCol.setAttribute("data-ekdp-mc-head", "1");
-      paint(table.headCol);
-      table.head.append(table.headCol);
+      if (nativeGrid) table.table.setAttribute("data-ekdp-mc-native-grid", "1");
+      else {
+        if (!table.hasName) table.table.setAttribute("data-ekdp-mc-cols", "3");
+        table.headSel = createNode(doc, "span", "ekdp-mc-head-sel");
+        table.headSel.setAttribute("aria-hidden", "true");
+        table.headSel.setAttribute(TABLE_MOUNT_ATTR, "1");
+        prependChild(table.head, table.headSel);
+        table.headCol = createNode(doc, "span", "ekdp-mc-head-col", "能力与限制");
+        table.headCol.setAttribute(TABLE_MOUNT_ATTR, "1");
+        table.headCol.setAttribute("data-ekdp-mc-head", "1");
+        paint(table.headCol);
+        table.head.append(table.headCol);
+      }
       createToolbar(table);
       table.nameChange = () => { if (table) projectTable(table); };
       observeTable(table);

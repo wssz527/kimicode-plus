@@ -238,6 +238,18 @@ export interface PluginHostController {
   dispose(): void;
 }
 
+export function createPluginSettingsSavedNotifier(deps: {
+  windowsLoopback: boolean;
+  nativeFeatures?: readonly string[];
+  request: (action: string, payload?: Record<string, unknown>) => Promise<unknown>;
+}): (token: string) => void {
+  return (token: string) => {
+    if (!deps.windowsLoopback && deps.nativeFeatures?.includes('plugin.settingsChanged') && token) {
+      void deps.request('host.pluginSettingsChanged', { token }).catch(() => {});
+    }
+  };
+}
+
 export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   const {
     options,
@@ -1268,6 +1280,11 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         browserHost,
         windowHost: pluginWindowHost,
         commandHost: windowsLoopback ? undefined : pluginCommandHost,
+        onPluginSettingsSaved: createPluginSettingsSavedNotifier({
+          windowsLoopback,
+          nativeFeatures: options.nativeFeatures,
+          request: (action, payload) => transport.request(action, payload),
+        }),
         platformLimitations: list?.platformLimitations || [],
         pickFiles: async () => (await transport.request('host.pickFiles', {})) || [],
         pickDirectory: async (opts?: Record<string, unknown>) => ((await transport.request('host.pickDirectory', opts || {}))?.path) || null,

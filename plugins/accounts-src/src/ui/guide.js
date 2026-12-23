@@ -49,7 +49,7 @@ function buildSwitchFlow(doc) {
     createFlowNode(doc, {
       tag: "步骤 1",
       title: "系统钥匙串托管多个账号 + 多窗口额度核对",
-      desc: "通过 macOS Keychain / Windows DPAPI 加密保存多个订阅凭据；统一对比 5 小时、每周（新套餐自动标「不适用」）、月度与按量钱包状态。",
+      desc: "通过 macOS Keychain / Windows DPAPI 加密保存多个账号的凭据。可对比各账号的 5 小时额度、月额度与按量钱包状态。",
       tone: "info",
     }),
     createFlowConnector(doc, "手动点击直切，或业务回合遇 429 撞限"),

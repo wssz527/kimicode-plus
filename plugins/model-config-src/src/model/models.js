@@ -75,6 +75,11 @@ export function normalizeModelItem(raw, knownOutputs = null) {
     ? "always"
     : (capSet.has("thinking") || adaptiveThinking || supportEfforts.length > 0 ? "toggle" : "none");
 
+  const rawDefaultEffort = raw?.default_effort ?? raw?.defaultEffort;
+  const defaultEffort = thinking !== "none" && typeof rawDefaultEffort === "string" ? rawDefaultEffort.trim() : "";
+  const rawOffEffort = raw?.off_effort ?? raw?.offEffort;
+  const offEffort = typeof rawOffEffort === "string" ? rawOffEffort.trim() : "";
+
   const maxContextRaw = Number(raw?.max_context_size ?? raw?.maxContextSize ?? 0);
   const maxContextSize = Number.isSafeInteger(maxContextRaw) && maxContextRaw > 0 ? maxContextRaw : 0;
 
@@ -100,6 +105,8 @@ export function normalizeModelItem(raw, knownOutputs = null) {
     thinking,
     adaptiveThinking: thinking === "toggle" ? adaptiveThinking : false,
     supportEfforts: thinking === "none" ? [] : supportEfforts,
+    defaultEffort,
+    offEffort,
     maxContextSize,
     maxOutputSize,
     managed,

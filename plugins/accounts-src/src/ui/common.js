@@ -2,11 +2,10 @@ import { createNode, observeTheme as bindTheme } from "../../../build/shared/dom
 export { createNode, bindTheme };
 import stylesheet from "../styles/accounts.css";
 import {
-  normalizeQuotaWindow,
+  quotaDisplayWindows,
   formatQuotaSummary,
   formatResetTooltip,
   formatWalletStatusLabel,
-  windowRemainingPercent,
 } from "../model/quota.js";
 import { isSafeAvatarUrl } from "../services/accounts.js";
 
@@ -109,37 +108,11 @@ export function createQuotaNode(doc, account) {
   }
 
   const quota = account.quota;
-  const resolveMeter = (win, legacyUsed, legacyReset) => {
-    if (win && typeof win === "object") {
-      if (win.status !== "known") return null;
-      const remExact = windowRemainingPercent(win);
-      if (remExact === null) return null;
-      const used = Math.max(0, Math.min(100, Math.round(100 - remExact)));
-      const remaining = Math.max(0, 100 - used);
-      const tone = remaining <= 15 ? "danger" : remaining <= 40 ? "warn" : "ok";
-      const resetAt = typeof win.resetAt === "string" && win.resetAt.trim() ? win.resetAt.trim() : "";
-      return { used, remaining, tone, resetAt };
-    }
-    return normalizeQuotaWindow(legacyUsed, legacyReset);
-  };
-  const w5h = quota ? resolveMeter(quota.windows?.limit_5h, quota.limit5hUsed, quota.limit5hReset) : null;
-  const sevenDayNotApplicable = quota?.sevenDayApplicability === "not_applicable"
-    || quota?.windows?.limit_7d?.status === "not_applicable";
-  const w7d = quota && !sevenDayNotApplicable
-    ? resolveMeter(quota.windows?.limit_7d, quota.limit7dUsed, quota.limit7dReset)
-    : null;
-  const wMonthTotal = quota ? resolveMeter(quota.limitMonthTotal || quota.windows?.limit_month_total) : null;
-  const wMonthCode = quota ? resolveMeter(quota.limitMonthCode || quota.windows?.limit_month_code) : null;
+  const meters = quotaDisplayWindows(quota).filter(row => row.meter);
   const walletLabel = formatWalletStatusLabel(quota?.wallet);
 
-  if (!w5h && !w7d && !wMonthTotal && !wMonthCode) {
-    const sub = createNode(doc, "div", "ekdp-acc-sub");
-    if (account.current) {
-      sub.textContent = "当前活跃账号（官方「套餐用量」区显示实时额度）";
-    } else {
-      sub.textContent = formatQuotaSummary(quota);
-    }
-    return sub;
+  if (!meters.length) {
+    return createNode(doc, "div", "ekdp-acc-sub", formatQuotaSummary(quota));
   }
 
   const wrap = createNode(doc, "div", "ekdp-acc-quota-group ekdp-p-row ekdp-p-wrap");
@@ -167,24 +140,11 @@ export function createQuotaNode(doc, account) {
     wrap.append(item);
   };
 
-  if (w5h) appendMeter("5小时", w5h);
-  if (w7d) appendMeter("每周", w7d);
-  else if (sevenDayNotApplicable) {
-    wrap.append(createNode(doc, "span", "ekdp-acc-quota-item", "每周：不适用"));
-  }
-  if (wMonthTotal) appendMeter("月总", wMonthTotal);
-  if (wMonthCode) appendMeter("月Code", wMonthCode);
+  for (const { label, meter } of meters) appendMeter(label, meter);
   if (walletLabel) {
-    const wTone = quota?.wallet?.status === "enabled" || quota?.wallet?.status === "unknown"
-      ? " ekdp-acc-sub--warn"
-      : "";
-    wrap.append(createNode(doc, "span", `ekdp-acc-quota-item${wTone}`, walletLabel));
+    wrap.append(createNode(doc, "span", "ekdp-acc-quota-item ekdp-acc-sub--warn", walletLabel));
   }
 
-  if (account.current) {
-    const hint = createNode(doc, "span", "ekdp-acc-sub", "实时用量见官方套餐区");
-    wrap.append(hint);
-  }
   return wrap;
 }
 
