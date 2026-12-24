@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -305,6 +306,9 @@ func TestVerifySessionForOpenEndpointDeadline(t *testing.T) {
 }
 
 func TestVerifySessionForOpenSkipsInstanceFIFO(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX named pipes are not supported on Windows")
+	}
 	mkfifo, err := exec.LookPath("mkfifo")
 	if err != nil {
 		t.Skip("named pipes require mkfifo")
