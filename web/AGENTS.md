@@ -12,7 +12,7 @@
 
 ### 插件启动与释放
 
-`src/host/plugin-host.ts` 对清单、令牌和入口资源的短暂不可用退避重试。`src/plugin-runtime/` 区分事件通道故障与插件回调错误，按核心每批最多 32 个作用域轮询。只有主窗确认更新或上报致命故障。切换实例时按注册句柄释放，右栏容器短暂消失时保留选择。相关回归见 `tests/plugin-stage2.test.ts`、`tests/runtime-sharing.test.ts` 和 `tests/native-host.test.ts`。
+`src/host/plugin-host.ts` 对清单、令牌和入口资源的短暂不可用退避重试。原生 HUD 的加载/超时/重试状态机与 `releasingForRetry` 同窗自关抑制也归 `src/host/plugin-host.ts` 一处维护，经 `PluginHostController.hud` 暴露只读视图供 `index.ts` 订阅渲染提示条。`src/plugin-runtime/` 区分事件通道故障与插件回调错误，按核心每批最多 32 个作用域轮询。只有主窗确认更新或上报致命故障。切换实例时按注册句柄释放，右栏容器短暂消失时保留选择。相关回归见 `tests/plugin-stage2.test.ts`、`tests/runtime-sharing.test.ts` 和 `tests/native-host.test.ts`。
 
 ### 退役边界与回归位置
 

@@ -11,6 +11,7 @@ import {
   classifyBodyMutations,
   createFocusSyncGate,
   createSlotEngine,
+  isNativeHud,
   shouldWatchActiveSession,
   type SlotEnginePluginHooks,
 } from './slot-engine.js';
@@ -21,7 +22,15 @@ import type {
   RendererState,
 } from './types.js';
 
+function createPopoutRoot(hud: boolean): HTMLDivElement {
+  const root = markSelfManaged(document.createElement('div'));
+  root.style.cssText = 'height:100vh;min-height:0;overflow:hidden';
+  if (hud) root.dataset.ekdpHud = 'true';
+  return root;
+}
+
 export async function installNativeRenderer(options: RendererInstallOptions): Promise<RendererInstallResult> {
+  const nativeHud = isNativeHud(options);
   const domObserver = installSharedDOMObserver(MutationObserver);
   installSidebarTidyService();
   const session = createInstallSession();
@@ -195,11 +204,69 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     refreshOfficialAuth,
   } = slotEngine;
 
+  const pluginHostDeps = {
+    options,
+    bridge,
+    module,
+    state,
+    isStale,
+    activeSession,
+    panelBody,
+    panelContract,
+    acquireSidebarCollapse,
+    closeSessions,
+    openSettings,
+    syncNativeEntries,
+    removeEntry,
+    syncActiveSessionWatch,
+    pluginSlots,
+    resolveSettingsSlotTarget,
+  };
+  let hudNoticeClear = () => {};
+  let unsubscribeHudNotice: (() => void) | undefined;
+  function renderHudNotice() {
+    const view = pluginHostRef?.hud;
+    if (!view || !view.message || view.phase === 'removed') {
+      hudNoticeClear();
+      return;
+    }
+    hudNoticeClear();
+    const notice = markSelfManaged(document.createElement('div'));
+    notice.dataset.ekdpHudStatus = view.phase;
+    notice.setAttribute('role', 'status');
+    notice.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;gap:6px;padding:4px;background:var(--color-surface,light-dark(#fff,#181818));color:inherit;font:13px system-ui;-webkit-app-region:drag';
+    const label = markSelfManaged(document.createElement('span'));
+    label.textContent = view.message;
+    notice.append(label);
+    const handlers: Array<() => void> = [];
+    const action = (key: string, title: string, click: () => void) => {
+      const button = markSelfManaged(document.createElement('button'));
+      button.setAttribute(key, '');
+      button.type = 'button';
+      button.textContent = title;
+      button.style.cssText = 'cursor:pointer;flex:none;padding:3px 7px;font:inherit;-webkit-app-region:no-drag';
+      button.addEventListener('click', click);
+      handlers.push(() => button.removeEventListener('click', click));
+      notice.append(button);
+    };
+    if (view.retryable) action('data-ekdp-hud-retry', '重试', () => { view.retry(); });
+    action('data-ekdp-hud-close', '关闭', () => { void state.request('window.close').catch(() => window.close()); });
+    document.body.append(notice);
+    hudNoticeClear = () => {
+      for (const remove of handlers) remove();
+      notice.remove();
+      hudNoticeClear = () => {};
+    };
+  }
   const remove = slotEngine.createRemove();
   const stopThemeSync = syncWindowTheme(options.surface, transport.request);
   state.remove = async () => {
     stopThemeSync();
     await remove();
+    unsubscribeHudNotice?.();
+    unsubscribeHudNotice = undefined;
+    hudNoticeClear();
+    if (nativeHud) state.popoutRoot?.remove();
   };
   session.setActiveRemove(state.remove);
   if (isStale()) {
@@ -251,8 +318,10 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     settingsTabClick,
     settingsScroll,
   });
-  document.addEventListener('click', settingsTabClick, true);
-  document.addEventListener('scroll', settingsScroll, true);
+  if (!nativeHud) {
+    document.addEventListener('click', settingsTabClick, true);
+    document.addEventListener('scroll', settingsScroll, true);
+  }
 
   function syncWindowTheme(surface: RendererInstallOptions['surface'], request: RendererState['request']): () => void {
     if (surface === 'plugin') {
@@ -366,10 +435,13 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   if (options.surface === 'plugin') {
     document.title = options.hud ? 'KimiCode+ 迷你监视条' : 'KimiCode+ 增强插件';
     document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;background:var(--color-surface,var(--color-bg,light-dark(#fff,#121212)));color:var(--color-text,light-dark(#1a1c20,#eee))';
-    state.popoutRoot = markSelfManaged(document.createElement('div'));
-    state.popoutRoot.style.cssText = 'height:100vh;min-height:0;overflow:hidden';
-    if (options.hud) state.popoutRoot.dataset.ekdpHud = 'true';
+    state.popoutRoot = createPopoutRoot(Boolean(options.hud));
     document.body.replaceChildren(state.popoutRoot);
+    if (nativeHud) {
+      pluginHostRef = createPluginHost(pluginHostDeps);
+      unsubscribeHudNotice = pluginHostRef.hud?.subscribe(renderHudNotice);
+      renderHudNotice();
+    }
     window.__ekdNativeUI = publishNativeUI();
   } else if (options.surface === 'settings') {
     document.title = 'KimiCode+ 设置';
@@ -383,10 +455,13 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     return { status: 'installed', surface: options.surface };
   }
 
-  document.addEventListener('click', nativeTabClick, true);
-  document.addEventListener('click', sidebarResetClick, true);
+  if (!nativeHud) {
+    document.addEventListener('click', nativeTabClick, true);
+    document.addEventListener('click', sidebarResetClick, true);
+  }
   publishNativeUI();
-  await refreshFeatures();
+  if (pluginHostRef?.hud) void refreshFeatures(pluginHostRef.hud.signal);
+  else await refreshFeatures();
   if (state.removed) return { status: 'removed', surface: 'host', domRevision: 1 };
   if (isStale()) {
     await state.remove();
@@ -399,115 +474,101 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     void transport.request('update.status').then(applyUpdateStatus).catch(() => {});
   }
 
-  let previousSession = activeSession();
-  if (previousSession && shouldWatchActiveSession(state)) void syncActiveSessionWatch(previousSession);
-  const sessionStore = piniaStore('kimi.sessions');
-  state.unsubscribeSession = probe('官方会话状态订阅', () => sessionStore?.$subscribe?.(() => {
-    try {
-      const id = activeSession();
-      if (id === previousSession) return;
-      previousSession = id;
-      if (!id && state.sessionHandle) closeSessions();
-      for (const handle of [...state.pluginMainAreas.values()]) {
-        if (handle.mode === 'page') handle.dispose();
-      }
-      if (shouldWatchActiveSession(state)) {
-        void syncActiveSessionWatch(id);
-      } else {
-        void syncActiveSessionWatch('');
-      }
-      window.dispatchEvent(new CustomEvent('ekd:active-session', { detail: id }));
-    } catch (error) {
-      contractDegraded('官方会话状态订阅', error);
-    }
-  }, { detached: true, flush: 'sync' }), null);
-
-  const configStore = piniaStore('kimi.config');
-  let lastConfigSnapshot = nativeStringify(probe('官方配置', () => configStore?.config ?? null, null));
-  state.unsubscribeConfig = probe('官方配置订阅', () => configStore?.$subscribe?.(() => {
-    try {
-      const nextSnapshot = nativeStringify(probe('官方配置', () => configStore?.config ?? null, null));
-      if (nextSnapshot === lastConfigSnapshot) return;
-      lastConfigSnapshot = nextSnapshot;
-      window.dispatchEvent(new CustomEvent('ekd:official-config-changed'));
-    } catch (error) {
-      contractDegraded('官方配置订阅', error);
-    }
-  }, { detached: true }), null);
-
-  const onConfigSaved = () => {
-    const store = piniaStore('kimi.config');
-    if (typeof store?.loadConfig === 'function') {
-      void store.loadConfig().then(() => {
-        lastConfigSnapshot = nativeStringify(probe('官方配置', () => store?.config ?? null, null));
-      }).catch((error: unknown) => contractDegraded('官方配置刷新', error));
-    }
-  };
-  window.addEventListener('ekd:config-saved', onConfigSaved);
-
-  const onAccountSwitched = () => {
-    void refreshOfficialAuth();
-  };
-  window.addEventListener('ekd:account-switched', onAccountSwitched);
-  slotEngine.setListeners({ onConfigSaved, onAccountSwitched });
-
-  const accountEventHost = makeHost(() => {});
-  state.unsubscribeAccounts = accountEventHost.subscribe('accounts', event => {
-    if (event?.type === 'account.switched' && event?.refreshAuth) {
-      window.dispatchEvent(new CustomEvent('ekd:account-switched', { detail: event }));
-      void refreshOfficialAuth();
-    }
-  });
-  state.unsubscribeSchedule = accountEventHost.subscribe('schedule', event => {
-    if (!event || typeof event !== 'object' || event.kind !== 'run.notify' || !event.notification) return;
-    if (typeof module.dispatchSchedulerNotification !== 'function') return;
-    module.dispatchSchedulerNotification(event.notification, {
-      document,
-      storage: window.localStorage,
-      seenTags: state.seenSchedulerNotifyTags,
-      showWindow: () => {
-        try { window.kimiDesktop?.showWindow?.(); } catch { /* still try to focus the page */ }
-        if (options.transport !== 'windows-cdp-loopback') {
-          void transport.request('host.focusMainWindow').catch(() => {});
+  if (!nativeHud) installOfficialPage();
+  function installOfficialPage() {
+    let previousSession = activeSession();
+    if (previousSession && shouldWatchActiveSession(state)) void syncActiveSessionWatch(previousSession);
+    const sessionStore = piniaStore('kimi.sessions');
+    state.unsubscribeSession = probe('官方会话状态订阅', () => sessionStore?.$subscribe?.(() => {
+      try {
+        const id = activeSession();
+        if (id === previousSession) return;
+        previousSession = id;
+        if (!id && state.sessionHandle) closeSessions();
+        for (const handle of [...state.pluginMainAreas.values()]) {
+          if (handle.mode === 'page') handle.dispose();
         }
-      },
-      focusWindow: () => { window.focus(); },
-      openSession: id => { openOfficial(id); },
-      openRuns: detail => {
-        window.dispatchEvent(new CustomEvent('ekd:scheduler-open-runs', { detail }));
-      },
+        if (shouldWatchActiveSession(state)) {
+          void syncActiveSessionWatch(id);
+        } else {
+          void syncActiveSessionWatch('');
+        }
+        window.dispatchEvent(new CustomEvent('ekd:active-session', { detail: id }));
+      } catch (error) {
+        contractDegraded('官方会话状态订阅', error);
+      }
+    }, { detached: true, flush: 'sync' }), null);
+
+    const configStore = piniaStore('kimi.config');
+    let lastConfigSnapshot = nativeStringify(probe('官方配置', () => configStore?.config ?? null, null));
+    state.unsubscribeConfig = probe('官方配置订阅', () => configStore?.$subscribe?.(() => {
+      try {
+        const nextSnapshot = nativeStringify(probe('官方配置', () => configStore?.config ?? null, null));
+        if (nextSnapshot === lastConfigSnapshot) return;
+        lastConfigSnapshot = nextSnapshot;
+        window.dispatchEvent(new CustomEvent('ekd:official-config-changed'));
+      } catch (error) {
+        contractDegraded('官方配置订阅', error);
+      }
+    }, { detached: true }), null);
+
+    const onConfigSaved = () => {
+      const store = piniaStore('kimi.config');
+      if (typeof store?.loadConfig === 'function') {
+        void store.loadConfig().then(() => {
+          lastConfigSnapshot = nativeStringify(probe('官方配置', () => store?.config ?? null, null));
+        }).catch((error: unknown) => contractDegraded('官方配置刷新', error));
+      }
+    };
+    window.addEventListener('ekd:config-saved', onConfigSaved);
+
+    const onAccountSwitched = () => {
+      void refreshOfficialAuth();
+    };
+    window.addEventListener('ekd:account-switched', onAccountSwitched);
+    slotEngine.setListeners({ onConfigSaved, onAccountSwitched });
+
+    const accountEventHost = makeHost(() => {});
+    state.unsubscribeAccounts = accountEventHost.subscribe('accounts', event => {
+      if (event?.type === 'account.switched' && event?.refreshAuth) {
+        window.dispatchEvent(new CustomEvent('ekd:account-switched', { detail: event }));
+        void refreshOfficialAuth();
+      }
     });
-  });
+    state.unsubscribeSchedule = accountEventHost.subscribe('schedule', event => {
+      if (!event || typeof event !== 'object' || event.kind !== 'run.notify' || !event.notification) return;
+      if (typeof module.dispatchSchedulerNotification !== 'function') return;
+      module.dispatchSchedulerNotification(event.notification, {
+        document,
+        storage: window.localStorage,
+        seenTags: state.seenSchedulerNotifyTags,
+        showWindow: () => {
+          try { window.kimiDesktop?.showWindow?.(); } catch { /* still try to focus the page */ }
+          if (options.transport !== 'windows-cdp-loopback') {
+            void transport.request('host.focusMainWindow').catch(() => {});
+          }
+        },
+        focusWindow: () => { window.focus(); },
+        openSession: id => { openOfficial(id); },
+        openRuns: detail => {
+          window.dispatchEvent(new CustomEvent('ekd:scheduler-open-runs', { detail }));
+        },
+      });
+    });
 
-  ensure(true);
-  state.observer = domObserver.observe({ target: document.body, childList: true, subtree: true }, records => {
-    const kind = classifyBodyMutations(records);
-    if (kind === 'ignore') return;
-    if (kind === 'thinking') {
-      scheduleThinkingCheck();
-      return;
-    }
-    ensure();
-  });
+    ensure(true);
+    state.observer = domObserver.observe({ target: document.body, childList: true, subtree: true }, records => {
+      const kind = classifyBodyMutations(records);
+      if (kind === 'ignore') return;
+      if (kind === 'thinking') {
+        scheduleThinkingCheck();
+        return;
+      }
+      ensure();
+    });
+  }
 
-  pluginHostRef = createPluginHost({
-    options,
-    bridge,
-    module,
-    state,
-    isStale,
-    activeSession,
-    panelBody,
-    panelContract,
-    acquireSidebarCollapse,
-    closeSessions,
-    openSettings,
-    syncNativeEntries,
-    removeEntry,
-    syncActiveSessionWatch,
-    pluginSlots,
-    resolveSettingsSlotTarget,
-  });
+  pluginHostRef ??= createPluginHost(pluginHostDeps);
 
   const { syncPlugins } = pluginHostRef;
 
@@ -550,7 +611,8 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   };
   const runPluginSync = () => {
     focusSyncGate.markSynced();
-    return syncPlugins();
+    const hudView = pluginHostRef?.hud;
+    return hudView ? hudView.sync(syncPlugins) : syncPlugins();
   };
   const pluginEventHost = makeHost(() => {});
   const unsubFeatures = pluginEventHost.subscribe('features', () => { void runPluginSync(); });

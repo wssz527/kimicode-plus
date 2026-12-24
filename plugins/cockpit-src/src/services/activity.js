@@ -18,6 +18,8 @@ export function applyTurnBoundary(hint, event, nowMs, snapshot = {}) {
   const publishedMs = activityTime(event);
   if (type === "turn.started") {
     if (publishedMs && hint.turnPublishedMs && publishedMs < hint.turnPublishedMs) return false;
+    hint.viewRevision = (hint.viewRevision || 0) + 1;
+    hint.pending.clear();
     hint.turnId = turnId;
     hint.turnStartedMs = publishedMs || nowMs;
     hint.turnPublishedMs = publishedMs;

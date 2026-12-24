@@ -2,16 +2,18 @@ import { watchPluginSettings } from "../services/settings-events.js";
 import { createTaskEventQueue } from "../state/view-cache.js";
 import { createRefreshQueue } from "../state/polling.js";
 import { createSurfaceRegistry } from "../state/store.js";
+import { createIssueHiddenStore, canDismissIssue } from "../state/ignored-issues.js";
+import { taskSlot, taskInstanceKey, taskEndedAtOf, observeTaskRestart, idToken } from "../model/task-failure.js";
 import { taskActivityObservation, taskIdentity } from "../model/stall-policy.js";
-import { createCockpitCards } from "../ui/cards.js";
+import { createCockpitCards, stopTaskKey, stoppableTasks } from "../ui/cards.js";
 import { createCockpitPanel } from "../ui/panel.js";
 import { createCockpitHud, createFrameScheduler } from "../ui/hud.js";
-import { PLUGIN_ID, COMMAND_OPEN, COMMAND_TOGGLE_HUD, COMMAND_RECEIVE_GUARD_ALERTS, COMMAND_GUARD_SNAPSHOT, normalizeGuardAlerts, budgetHudGuardSnapshot, mergeGuardAlerts, guardAlertKey } from "../model/guard-alerts.js";
-import { COMMAND_RECEIVE_RELAY_SNAPSHOT, COMMAND_RELAY_SNAPSHOT, COMMAND_RELAY_OPEN, normalizeRelaySnapshot, mergeRelayStatus } from "../model/relay-status.js";
+import { PLUGIN_ID, COMMAND_OPEN, COMMAND_TOGGLE_HUD, COMMAND_RECEIVE_GUARD_ALERTS, COMMAND_GUARD_SNAPSHOT, normalizeGuardAlerts, budgetHudGuardSnapshot, guardReceipt, stampGuardAlerts } from "../model/guard-alerts.js";
+import { COMMAND_RECEIVE_RELAY_SNAPSHOT, COMMAND_RELAY_SNAPSHOT, COMMAND_RELAY_OPEN, normalizeRelaySnapshot } from "../model/relay-status.js";
 import { STORAGE_FLOATING_OPEN, STORAGE_FLOATING_COLLAPSED, STORAGE_HUD_GUARD_ALERTS, STORAGE_HUD_RELAY_SNAPSHOT, STORAGE_HUD_COLLAPSED, DEFAULT_SETTINGS, normalizeSettings } from "../services/storage.js";
 import { errorText, formatDuration, truncateText, firstNonEmptyString } from "../model/format.js";
-import { normalizeSessionItem, viewHasActiveApprovals, stripApprovalsFromView, classifyCockpitSessions } from "../model/session-classifier.js";
-import { HUD_EXPANDED_WIDTH, HUD_COLLAPSED_WIDTH, HUD_COLLAPSED_SUSPECTED_WIDTH, HUD_COLLAPSED_DISCONNECTED_WIDTH, HUD_RESIZE_EPSILON_PX, HUD_RESIZE_DEBOUNCE_MS, hasHostFeature, resolveCollapsedLayoutMode, measureHudTargetHeight, isNativeHudSurface } from "../services/hud-bridge.js";
+import { approvalListIdentity, approvalTurnMatches, normalizeSessionItem, viewHasActiveApprovals, stripApprovalsFromView, classifyCockpitSessions, assembleCockpitClassification } from "../model/session-classifier.js";
+import { HUD_COMPACT_EXPANDED_MIN_HEIGHT, HUD_EXPANDED_WIDTH, HUD_COLLAPSED_WIDTH, HUD_COLLAPSED_SUSPECTED_WIDTH, HUD_COLLAPSED_DISCONNECTED_WIDTH, HUD_RESIZE_EPSILON_PX, HUD_RESIZE_DEBOUNCE_MS, hasHostFeature, resolveCollapsedLayoutMode, measureHudTargetHeight, isNativeHudSurface } from "../services/hud-bridge.js";
 import { createSessionRefresh } from "../services/sessions.js";
 import { safeSubscribe, turnIdOf, activityTime, applyTurnBoundary, rememberEndedInteraction } from "../services/activity.js";
 import { applyThemeToElement, createStyleRegistry, ACTIVITY_ICON_PATH } from "../ui/dom.js";
@@ -80,6 +82,7 @@ export async function activate(ctx) {
   let relayProvider = { missing: false };
   let resizeSeq = 0;
   let confirmedHudSize = null;
+  let constrainedTarget = null;
   let resizingHud = null;
   let pendingHudSize = null;
   let hudResizeTimer = null;
@@ -87,13 +90,28 @@ export async function activate(ctx) {
   let hudPrefsRestored = !ctx?.storage?.get;
   let hudPrefsResolved = false;
   let hudCollapsedTouched = false;
+  let hudPinTouched = false;
   let pendingImmediateHudResize = false;
+  let initialRefreshState = "idle"; // "idle" | "in_flight" | "done"
+  let wasVisible = false;
+  let pageHidden = false;
+  let lastIgnoredReadMs = 0;
+  let readingIgnored = null;
+  let expiryTimer = null;
+  let nextScheduledExpiryMs = 0;
+  let activeJumpCtrl = null;
+  let activeJumpKey = "";
+  let activeJumpSeq = 0;
+  const jumpOwnerSeq = new Map();
   let currentTheme = ctx?.ui?.theme?.() || null;
   let guardAlertsSeq = 0;
   let relaySnapshotSeq = 0;
 
   const hudControllers = new WeakMap();
   const observedHeights = new WeakMap();
+  const confirmedHeightCache = new Map();
+  const guardBindings = new Map();
+  let guardGlobalGen = 0;
   const viewCache = new Map();
   const tasksCache = new Map();
   const activityById = new Map();
@@ -294,6 +312,27 @@ export async function activate(ctx) {
       && Math.abs(size.height - target.height) < HUD_RESIZE_EPSILON_PX;
   }
 
+  function buildExpandedHeightCacheKey(root, width, collapsed) {
+    if (collapsed) return `collapsed:${width}:${supportsCompactHud() ? 1 : 0}`;
+    // This is the exact render signature, including actual banner and snippet text.
+    const content = hudControllers.get(root)?.cachedSig || "";
+    const dpr = typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1;
+    const fontScale = (typeof document !== "undefined" && document?.documentElement?.style?.fontSize) || "";
+    const computedFont = typeof globalThis.getComputedStyle === "function" && typeof document !== "undefined" && document?.documentElement
+      ? (globalThis.getComputedStyle(document.documentElement)?.fontSize || "") : "";
+    const fontsStatus = typeof document !== "undefined" && document?.fonts?.status || "";
+    return JSON.stringify([width, content, dpr, fontScale, computedFont, fontsStatus]);
+  }
+
+  function rememberConfirmedHeight(key, height) {
+    if (!key || !(height > 0)) return;
+    confirmedHeightCache.delete(key);
+    confirmedHeightCache.set(key, height);
+    if (confirmedHeightCache.size > 32) {
+      confirmedHeightCache.delete(confirmedHeightCache.keys().next().value);
+    }
+  }
+
   async function applyHudResize(target, root, retry = false) {
     if (disposed || sameHudSize(resizingHud || confirmedHudSize, target)) return;
     const seq = ++resizeSeq;
@@ -312,19 +351,36 @@ export async function activate(ctx) {
     }
     if (disposed || seq !== resizeSeq) return;
     // Older cores echo the requested bounds even when the OS constrained the viewport.
+    // Ignore pre-expansion stale innerHeight when toggling collapsed or resizing width.
     const observed = resizingHud.viewport;
+    const prevCollapsed = confirmedHudSize?.collapsed;
     resizingHud = null;
+    const echoedHeight = hudDimension(result?.bounds?.height, result?.height);
+    const liveInnerHeight = hudDimension(globalThis.window?.innerHeight);
+    const viewportWidth = hudDimension(globalThis.window?.innerWidth);
+    const widthSettled = !viewportWidth || viewportWidth === width;
+    const canTrustLiveHeight = ((!widthChanged && prevCollapsed === collapsed)
+      || (!collapsed && liveInnerHeight >= HUD_COMPACT_EXPANDED_MIN_HEIGHT))
+      && liveInnerHeight > 0 && echoedHeight > 0 && liveInnerHeight < echoedHeight;
+    const resolvedHeight = observed?.height
+      || (canTrustLiveHeight ? liveInnerHeight : (echoedHeight || liveInnerHeight || height));
     const actual = {
       collapsed,
       width: hudDimension(observed?.width, result?.bounds?.width, result?.width, width),
-      height: hudDimension(observed?.height, result?.bounds?.height, result?.height, globalThis.window?.innerHeight, height),
+      height: resolvedHeight,
     };
     confirmHudSize(actual, root);
+    constrainedTarget = retry && !sameHudSize(actual, target) ? target : null;
+    const viewportClipped = !observed && liveInnerHeight && liveInnerHeight < height;
+    if (sameHudSize(actual, target) && !collapsed && !viewportClipped && (widthSettled || observed)) {
+      rememberConfirmedHeight(target.cacheKey, actual.height);
+    }
     if (!root.isConnected || pendingHudSize) return;
     if (!sameHudSize(actual, target)) {
       // Give transient OS limits one retry. A hard limit must not start a resize loop.
       if (!retry) queueHudResize(target, root, true);
-    } else if (!collapsed && widthChanged) frameResize.schedule(root);
+    }
+    if (!collapsed && widthChanged) frameResize.schedule(root);
   }
 
   function queueHudResize(target, root, retry = false) {
@@ -349,17 +405,28 @@ export async function activate(ctx) {
     if (!hudPrefsRestored && !hudCollapsedTouched) return;
     const width = computeTargetHudWidth();
     const collapsed = state.hudCollapsed;
-    const measureWide = !collapsed && typeof window !== "undefined" && window.innerWidth < width;
-    const previousWidth = root.style.width;
+    const cacheKey = buildExpandedHeightCacheKey(root, width, collapsed);
+    const cachedHeight = !collapsed ? confirmedHeightCache.get(cacheKey) : undefined;
+    const widthAlreadyMatches = typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth === width;
     let height;
-    try {
-      if (measureWide) root.style.width = `${width}px`;
-      height = measureHudTargetHeight(root, { collapsed, supportsCompact: supportsCompactHud(), observedHeights });
-    } finally {
-      if (measureWide) root.style.width = previousWidth;
+    // Use cached confirmed height immediately on unchanged re-expand when we
+    // don't yet have a newer DOM height forced after width settle.
+    if (cachedHeight && immediate && !widthAlreadyMatches) {
+      height = cachedHeight;
+    } else {
+      const measureWide = !collapsed && typeof window !== "undefined" && window.innerWidth < width;
+      const previousWidth = root.style.width;
+      try {
+        if (measureWide) root.style.width = `${width}px`;
+        height = measureHudTargetHeight(root, { collapsed, supportsCompact: supportsCompactHud(), observedHeights });
+      } finally {
+        if (measureWide) root.style.width = previousWidth;
+      }
     }
     if (!Number.isFinite(height) || height <= 0) return;
-    const target = { height, width, collapsed };
+    const target = { height, width, collapsed, cacheKey };
+    if (sameHudSize(constrainedTarget, target) && constrainedTarget.cacheKey === cacheKey) return;
+    constrainedTarget = null;
     if (!immediate && sameHudSize(pendingHudSize, target)) return;
     clearTrackedTimeout(hudResizeTimer);
     hudResizeTimer = null;
@@ -374,6 +441,7 @@ export async function activate(ctx) {
 
   async function toggleHudPin() {
     if (disposed || state.hudPinBusy) return;
+    hudPinTouched = true;
     const nextPinned = !state.hudPinned;
     if (typeof ctx?.ui?.setAlwaysOnTop !== "function") {
       showHudHint("当前核心暂不支持切换置顶，默认保持置顶");
@@ -483,6 +551,7 @@ export async function activate(ctx) {
       if (state.settings.pollSeconds !== previous.pollSeconds) resetPollTimer();
       if (Object.keys(previous).some(key => previous[key] !== state.settings[key])) {
         updateSessionClassification();
+        maybeAutoShowHud();
         notifyRender();
       }
     } catch {
@@ -491,7 +560,7 @@ export async function activate(ctx) {
   }
 
   function needsProviderCheck() {
-    return !disposed && !isCurrentWindowHud() && typeof ctx.commands?.list === "function"
+    return !disposed && !pageHidden && !isCurrentWindowHud() && typeof ctx.commands?.list === "function"
       && (canRefreshSurfaces() || state.nativeHudOpen) && (state.guardAlerts.length || state.relayRun);
   }
 
@@ -538,7 +607,8 @@ export async function activate(ctx) {
     guardSnapshotGreatestTime = Math.max(guardSnapshotGreatestTime, updatedAt || Date.now());
     clearTrackedTimeout(legacyGuardExpiry);
     guardProvider = { missing: false };
-    state.guardAlerts = alerts;
+    guardGlobalGen = Math.max(guardGlobalGen + 1, guardSnapshotGreatestTime);
+    state.guardAlerts = stampGuardAlerts(state.guardAlerts, alerts, guardGlobalGen);
     updateSessionClassification();
     notifyRender();
     return true;
@@ -565,7 +635,7 @@ export async function activate(ctx) {
     void Promise.resolve().then(() => ctx.commands.invoke(COMMAND_GUARD_SNAPSHOT)).then(snapshot => {
       if (disposed || seq !== guardAlertsSeq || snapshot?.source !== "kimicode-plus.guard" || snapshot.version !== 1 || !Array.isArray(snapshot.alerts)) return;
       const alerts = normalizeGuardAlerts(snapshot.alerts);
-      if (applyGuardAlerts(alerts, Number(snapshot.updatedAt) || 0)) saveHudGuardAlerts(alerts);
+      if (applyGuardAlerts(alerts, Number(snapshot.updatedAt) || 0)) saveHudGuardAlerts(state.guardAlerts);
     }).catch(() => {});
   }
 
@@ -574,11 +644,24 @@ export async function activate(ctx) {
     guardAlertsSeq += 1;
     const alerts = normalizeGuardAlerts(input.alerts);
     if (!applyGuardAlerts(alerts, Number(input.updatedAt) || 0)) return { received: [] };
-    saveHudGuardAlerts(alerts);
-    const visibleIds = new Set(latestSessions.map(item => normalizeSessionItem(item)?.id));
-    const accepted = new Set(alerts.filter(alert => visibleIds.has(alert.sessionId)).map(guardAlertKey));
-    return { received: canRefreshSurfaces() && !state.loading && !state.disconnected && !(state.error && !state.scannedCount)
-      ? input.alerts.filter(alert => typeof alert?.id === "string" && accepted.has(guardAlertKey(alert))).map(alert => alert.id) : [] };
+    saveHudGuardAlerts(state.guardAlerts);
+    if (!canRefreshSurfaces() || state.loading || state.disconnected || (state.error && !state.scannedCount)) {
+      return { received: [] };
+    }
+    // Never use a historical pairing as a receipt for a hidden alert.
+    const visible = new Set([...state.stalledOrError, ...state.suspected].map(item => item.guardReceipt).filter(Boolean));
+    const accepted = new Set();
+    const rejected = new Set();
+    for (const alert of state.guardAlerts) {
+      const receipt = guardReceipt(alert);
+      if (visible.has(receipt)) {
+        accepted.add(alert.id);
+      } else {
+        rejected.add(alert.id);
+      }
+    }
+    // The wire ACK only carries an id. An ambiguous id cannot safely suppress a banner.
+    return { received: [...accepted].filter(id => !rejected.has(id)) };
   }
 
   function applyRelayRun(run, updatedAt) {
@@ -651,6 +734,16 @@ export async function activate(ctx) {
   }
 
   async function restoreHudPrefs() {
+    // Query always-on-top in parallel so slow pin RPC never delays collapsed
+    // preference restoration, HUD sizing, or initial data fetching.
+    const pinPromise = isCurrentWindowHud() && typeof ctx?.ui?.getAlwaysOnTop === "function"
+      ? Promise.resolve().then(() => ctx.ui.getAlwaysOnTop()).then(pinInfo => {
+          if (disposed || hudPinTouched) return;
+          if (typeof pinInfo === "boolean") state.hudPinned = pinInfo;
+          else if (typeof pinInfo?.alwaysOnTop === "boolean") state.hudPinned = pinInfo.alwaysOnTop;
+          notifyRender();
+        }).catch(() => {})
+      : Promise.resolve();
     try {
       if (!ctx?.storage?.get) return;
       const reads = [
@@ -681,16 +774,6 @@ export async function activate(ctx) {
             openFloatingHud(false);
           }
         }
-      } else if (typeof ctx?.ui?.getAlwaysOnTop === "function") {
-        try {
-          const pinInfo = await ctx.ui.getAlwaysOnTop();
-          if (!disposed) {
-            if (typeof pinInfo === "boolean") state.hudPinned = pinInfo;
-            else if (typeof pinInfo?.alwaysOnTop === "boolean") state.hudPinned = pinInfo.alwaysOnTop;
-          }
-        } catch {
-          // keep default pinned state
-        }
       }
     } catch {
       // ignore storage read error
@@ -705,6 +788,7 @@ export async function activate(ctx) {
         notifyRender();
       }
     }
+    void pinPromise;
   }
 
   async function saveHudPreference(key, value) {
@@ -729,9 +813,10 @@ export async function activate(ctx) {
   }
 
   function maybeAutoShowHud() {
-    if (disposed || userClosedHud || !hudPrefsResolved || !state.settings.hudAutoShow) return;
+    if (disposed || pageHidden || userClosedHud || !hudPrefsResolved || !state.settings.hudAutoShow) return;
     const newIds = [];
     for (const item of state.approvals) {
+      if (item.source !== "relay" && !item.confirmed) continue;
       if (!seenAutoHudApprovals.has(item.key)) {
         seenAutoHudApprovals.add(item.key);
         newIds.push(item.key);
@@ -785,7 +870,8 @@ export async function activate(ctx) {
       if (guardTime > guardSnapshotGreatestTime || ((!opening || legacy) && content !== lastGuardContent)) {
         guardSnapshotGreatestTime = guardTime;
         guardProvider = { missing: false };
-        state.guardAlerts = normalizeGuardAlerts(snapshot.alerts);
+        guardGlobalGen = Math.max(guardGlobalGen + 1, guardTime || Date.now());
+        state.guardAlerts = stampGuardAlerts(state.guardAlerts, normalizeGuardAlerts(snapshot.alerts), guardGlobalGen);
         clearTrackedTimeout(legacyGuardExpiry);
         if (legacy) {
           legacyGuardExpiry = scheduleTimeout(() => {
@@ -849,12 +935,109 @@ export async function activate(ctx) {
   async function tickVisibleHud() {
     if (!canRefreshSurfaces()) return;
     updateLiveClocks();
+    if (!readingIgnored && Date.now() - lastIgnoredReadMs >= HUD_SNAPSHOT_INTERVAL_MS) {
+      lastIgnoredReadMs = Date.now();
+      readingIgnored = ignoredIssues.reload().then(changed => {
+        if (changed && canRefreshSurfaces()) {
+          updateSessionClassification();
+          notifyRender();
+        }
+      }).finally(() => { readingIgnored = null; });
+    }
     if (!isCurrentWindowHud()) return;
     void loadSettings();
     if (readingHudSnapshot || Date.now() - lastHudSnapshotReadMs < HUD_SNAPSHOT_INTERVAL_MS) return;
-    if (await readHudSnapshot() && !disposed) {
+    if (await readHudSnapshot() && canRefreshSurfaces()) {
       updateSessionClassification();
       maybeAutoShowHud();
+      notifyRender();
+    }
+  }
+
+  function scheduleExpiryTimer(targetMs) {
+    if (disposed || !canRefreshSurfaces()) {
+      clearTrackedTimeout(expiryTimer);
+      expiryTimer = null;
+      nextScheduledExpiryMs = 0;
+      return;
+    }
+    if (!targetMs) {
+      clearTrackedTimeout(expiryTimer);
+      expiryTimer = null;
+      nextScheduledExpiryMs = 0;
+      return;
+    }
+    if (expiryTimer !== null && nextScheduledExpiryMs === targetMs) return;
+    clearTrackedTimeout(expiryTimer);
+    nextScheduledExpiryMs = targetMs;
+    const delay = Math.max(50, Math.min(24 * 60 * 60_000, targetMs - Date.now()));
+    expiryTimer = scheduleTimeout(() => {
+      expiryTimer = null;
+      nextScheduledExpiryMs = 0;
+      if (disposed || !canRefreshSurfaces()) return;
+      updateSessionClassification();
+      notifyRender();
+    }, delay);
+  }
+
+  const ignoredIssues = createIssueHiddenStore({
+    isHud: isCurrentWindowHud,
+    ctx,
+    onNotice: (text, tone) => setNotice(text, tone),
+    onReconcile() {
+      if (disposed) return;
+      updateSessionClassification();
+      notifyRender();
+    },
+  });
+
+
+  function liveIssue(item, nowMs) {
+    const identity = taskInstanceKey(item, nowMs);
+    return [...state.stalledOrError, ...state.suspected].find(row =>
+      row.key === item.key && taskInstanceKey(row, nowMs) === identity);
+  }
+
+  async function dismissIssue(item) {
+    if (!item || disposed) return;
+    const nowMs = Date.now();
+    // P1-01: re-resolve against the live state item so a stale closure cannot dismiss the wrong instance.
+    const live = liveIssue(item, nowMs);
+    if (!canDismissIssue(live, nowMs)) return;
+    const result = await ignoredIssues.dismissItems([live], nowMs);
+    if (disposed) return;
+    if (result.count > 0) {
+      updateSessionClassification();
+      notifyRender();
+    }
+  }
+
+  async function dismissAllIssues(itemsSnapshot) {
+    if (!Array.isArray(itemsSnapshot) || !itemsSnapshot.length || disposed) return;
+    const nowMs = Date.now();
+    const liveByKey = new Map([...state.stalledOrError, ...state.suspected].map(x => [x.key, x]));
+    const valid = [];
+    for (const snap of itemsSnapshot) {
+      const live = liveByKey.get(snap?.key);
+      if (live && canDismissIssue(live, nowMs) && taskInstanceKey(live, nowMs) === taskInstanceKey(snap, nowMs)) valid.push(live);
+    }
+    if (!valid.length) return;
+    const result = await ignoredIssues.dismissItems(valid, nowMs);
+    if (disposed) return;
+    if (result.count > 0) {
+      updateSessionClassification();
+      notifyRender();
+    }
+  }
+
+  async function snoozeIssue(item) {
+    if (!item || disposed) return;
+    const live = liveIssue(item, Date.now());
+    if (!live) return;
+    const result = await ignoredIssues.snoozeItem(live, Date.now());
+    if (disposed) return;
+    if (result.snoozed) {
+      updateSessionClassification();
       notifyRender();
     }
   }
@@ -862,9 +1045,13 @@ export async function activate(ctx) {
   function updateSessionClassification(liveIds = new Set(latestSessions.map(raw => normalizeSessionItem(raw)?.id))) {
     const viewsById = new Map();
     const viewFetchedAtById = new Map();
+    const staleApprovalViews = new Set();
+    const staleDisplayViews = new Set();
     for (const [sid, entry] of viewCache.entries()) {
       if (entry?.view) {
         viewsById.set(sid, entry.view);
+        if (!entry.approvalCurrent) staleApprovalViews.add(sid);
+        if (!entry.displayCurrent) staleDisplayViews.add(sid);
         viewFetchedAtById.set(sid, entry.fetchStartedAt || entry.fetchedAt || 0);
       }
     }
@@ -878,6 +1065,8 @@ export async function activate(ctx) {
       rawSessions: latestSessions,
       viewsById,
       viewFetchedAtById,
+      staleApprovalViews,
+      staleDisplayViews,
       tasksById,
       activityById,
       firstSeenApprovals,
@@ -885,29 +1074,28 @@ export async function activate(ctx) {
       stallMinutes: state.settings.stallMinutes,
       subagentStallMinutes: state.settings.subagentStallMinutes,
       taskObservations,
+      hiddenStore: ignoredIssues,
+      observeTerminal: ignoredIssues.isIgnored,
       nowMs,
     });
 
     if (hasSessionSnapshot) state.guardAlerts = state.guardAlerts.filter(alert => liveIds.has(alert.sessionId));
     scheduleProviderCheck();
-    const mergedGuard = mergeGuardAlerts(classified, state.guardAlerts, hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map(alert => alert.sessionId)));
-    const issueSessions = new Set(
-      [...mergedGuard.stalledOrError, ...mergedGuard.suspected]
-        .filter(item => item.kind !== "CACHE_MISS_SPIKE")
-        .map(item => item.sessionId),
-    );
-    const mergedRelay = mergeRelayStatus({
-      approvals: classified.approvals,
-      stalledOrError: mergedGuard.stalledOrError,
-      suspected: mergedGuard.suspected,
-      running: classified.running.filter(item => !issueSessions.has(item.sessionId)),
-    }, state.relayRun, nowMs);
+    const assembled = assembleCockpitClassification({
+      classified,
+      guardAlerts: state.guardAlerts,
+      liveIds: hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map(alert => alert.sessionId)),
+      guardBindings,
+      hiddenStore: ignoredIssues,
+      relayRun: state.relayRun,
+      nowMs,
+    });
 
-    const activeApprovalKeys = new Set(mergedRelay.approvals.map(a => a.key));
+    const activeApprovalKeys = new Set(assembled.approvals.map(a => a.key));
     for (const key of firstSeenApprovals.keys()) {
       if (!activeApprovalKeys.has(key)) firstSeenApprovals.delete(key);
     }
-    for (const key of seenAutoHudApprovals) {
+    for (const key of seenAutoHudApprovals.keys()) {
       if (!activeApprovalKeys.has(key)) seenAutoHudApprovals.delete(key);
     }
     for (const key of state.expandedSummaries) {
@@ -917,16 +1105,19 @@ export async function activate(ctx) {
       if (!activeApprovalKeys.has(key) && !liveIds.has(key)) state.cardErrors.delete(key);
     }
 
-    state.approvals = mergedRelay.approvals.map(decorateSessionBadges);
-    state.stalledOrError = mergedRelay.stalledOrError.map(decorateSessionBadges);
-    state.suspected = mergedRelay.suspected.map(decorateSessionBadges);
+    state.approvals = assembled.approvals.map(decorateSessionBadges);
+    state.stalledOrError = assembled.stalledOrError.map(decorateSessionBadges);
+    state.suspected = assembled.suspected.map(decorateSessionBadges);
+    if (state.confirmKey.startsWith("stop-task:") && !findStoppableTask(state.confirmKey)) clearConfirm();
     if (!state.suspected.length) {
       if (state.hudFilter === "suspected") state.hudFilter = "all";
       if (state.filter === "suspected") state.filter = "all";
     }
-    state.running = mergedRelay.running.map(decorateSessionBadges);
-    state.recentIdle = classified.recentIdle.filter(item => !issueSessions.has(item.sessionId)).map(decorateSessionBadges);
+    state.running = assembled.running.map(decorateSessionBadges);
+    state.recentIdle = assembled.recentIdle.map(decorateSessionBadges);
+    state.hasBlockedSessions = assembled.hasBlockedSessions;
     state.scannedCount = classified.scannedCount;
+    scheduleExpiryTimer(assembled.nextExpiryMs);
   }
 
   const keepaliveById = new Map();
@@ -1011,7 +1202,7 @@ export async function activate(ctx) {
         view: stripApprovalsFromView(cached.view, interactionId),
       });
     }
-    const targetId = interactionId ? String(interactionId).trim() : "";
+    const targetId = idToken(interactionId);
     const beforeLen = state.approvals.length;
     if (beforeLen > 0) {
       state.approvals = state.approvals.filter(item => {
@@ -1037,7 +1228,11 @@ export async function activate(ctx) {
         endedIds: new Map(),
         allEndedAtMs: 0,
         allEndedReceivedMs: 0,
-        taskEvents: createTaskEventQueue(),
+        taskEvents: createTaskEventQueue(record => {
+          if (record.detached === false || taskEndedAtOf(record)) return;
+          observeTaskRestart({ ...record, sessionId, active: true, rawStatus: record.status },
+            ignoredIssues, Date.now());
+        }),
         optimisticApprovals: new Map(),
         get tasks() { return this.taskEvents.visible(); },
       };
@@ -1072,11 +1267,11 @@ export async function activate(ctx) {
           hint.allEndedAtMs = Math.max(hint.allEndedAtMs || 0, publishedMs);
           hint.allEndedReceivedMs = Math.max(hint.allEndedReceivedMs || 0, now);
           hint.viewRevision = (hint.viewRevision || 0) + 1;
-          viewCache.delete(sessionId);
-          runningSinceMap.delete(sessionId);
-          updateSessionClassification();
-          notifyRender();
         }
+        viewCache.delete(sessionId);
+        runningSinceMap.delete(sessionId);
+        updateSessionClassification();
+        notifyRender();
       } else if (type === "tool.call.started" && !childEvent) {
         if (payload.toolName) hint.activeTool = String(payload.toolName);
       } else if (type === "tool.result" && !childEvent && !taskIdentity(payload)) {
@@ -1111,22 +1306,37 @@ export async function activate(ctx) {
         hint.taskEvents.put(payload.tasks, { replace: true, agent: agentId });
         if (tasksCache.has(sessionId)) tasksCache.set(sessionId, hint.taskEvents.reconcileMembership(tasksCache.get(sessionId), 0));
       } else if ((type === "task.updated" || type === "task.ended") && taskIdentity(payload)) {
-        hint.taskEvents.put([type === "task.ended" && !payload.status ? { ...payload, status: "ended" } : payload], { agent: agentId });
+        const task = { ...payload };
+        if (type === "task.ended" && !task.status) task.status = "ended";
+        if (!turnIdOf(task) && turnIdOf(event)) task.turnId = turnIdOf(event);
+        hint.taskEvents.put([task], { agent: agentId });
       } else {
-        const tasks = new Map((tasksCache.get(sessionId) || []).map(task => [taskIdentity(task), task]));
+        const tasks = new Map((tasksCache.get(sessionId) || []).map(task => [taskSlot(task), task]));
         for (const [id, task] of hint.tasks) tasks.set(id, task);
-        const patch = taskActivityObservation(event, [...tasks.values()]);
-        if (patch) hint.taskEvents.put([patch]);
+        const explicit = taskIdentity(payload) || event.task_id || event.taskId;
+        const candidates = [...tasks.values()].filter(task => !explicit || !agentId || (task.agentId || task.agent_id || "main") === agentId);
+        const patch = taskActivityObservation(event, candidates);
+        if (patch) {
+          const owner = candidates.find(task => taskIdentity(task) === patch.taskId
+            && (explicit || (task.childAgentId || task.child_agent_id) === (payload.subagentId || payload.child_agent_id || payload.childAgentId || agentId)));
+          if (owner) hint.taskEvents.put([patch], { agent: owner.agentId || owner.agent_id || "main" });
+        }
+      }
+      if (type.startsWith("task.") && state.confirmKey.startsWith("stop-task:")) {
+        // Confirmation is a live capability. Do not leave the old button armed
+        // for the duration of the activity debounce or a slow list request.
+        updateSessionClassification();
+        notifyRender();
       }
     }
 
-    if (canRefreshSurfaces() || (type === "interaction.pending" && state.settings.hudAutoShow)) {
+    if (!pageHidden && (canRefreshSurfaces() || (type === "interaction.pending" && state.settings.hudAutoShow))) {
       scheduleRefresh(type === "interaction.pending" || type === "interaction.ended");
     }
   }
 
   function canRefreshSurfaces() {
-    return !disposed && [...visibleRoots].some(root =>
+    return !disposed && !pageHidden && [...visibleRoots].some(root =>
       root.isConnected && root.ownerDocument.visibilityState !== "hidden" && !root.closest?.("[hidden]"),
     );
   }
@@ -1139,7 +1349,7 @@ export async function activate(ctx) {
       const force = needsForcedViews;
       needsForcedViews = false;
       const pending = force && state.settings.hudAutoShow && [...activityById.values()].some(hint => hint.pending.size);
-      if (canRefreshSurfaces() || pending) void refreshAll({ forceViews: force });
+      if (canRefreshSurfaces() || pending) void refreshAll({ forceViews: force, afterCurrent: true });
     }, 300);
   }
 
@@ -1165,10 +1375,36 @@ export async function activate(ctx) {
     const onVisibility = () => {
       resetPollTimer();
       scheduleProviderCheck();
-      if (canRefreshSurfaces()) {
-        scheduleRefresh(true);
+      const nowVisible = canRefreshSurfaces();
+      const returnedFromHidden = nowVisible && !wasVisible;
+      wasVisible = nowVisible;
+      if (nowVisible) {
+        // P1-07: immediately re-evaluate terminal TTLs & snoozes AND render on becoming visible.
+        updateSessionClassification();
+        notifyRender();
+        void ignoredIssues.reload(Date.now()).then(changed => {
+          if (changed && !disposed) {
+            updateSessionClassification();
+            notifyRender();
+          }
+        });
+        if (initialRefreshState === "idle") {
+          initialRefreshState = "in_flight";
+          void refreshAll({ forceViews: true }).finally(() => {
+            if (initialRefreshState === "in_flight") initialRefreshState = "done";
+          });
+        } else if (returnedFromHidden) {
+          // Only refresh on genuine hidden->visible transition (not duplicate callbacks during initial in-flight).
+          scheduleRefresh(true);
+        }
         restoreGuardAlerts();
         restoreRelaySnapshot();
+      } else {
+        clearTrackedTimeout(activityDebounceTimer);
+        activityDebounceTimer = null;
+        clearTrackedTimeout(expiryTimer);
+        expiryTimer = null;
+        nextScheduledExpiryMs = 0;
       }
     };
     const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
@@ -1183,6 +1419,19 @@ export async function activate(ctx) {
       visibleRoots.add(root);
       onVisibility();
     }
+    const onPageHide = () => {
+      pageHidden = true;
+      refreshSnapshot.cancelPublication();
+      clearTrackedTimeout(providerCheck);
+      providerCheck = null;
+      onVisibility();
+    };
+    const onPageShow = () => {
+      pageHidden = false;
+      onVisibility();
+    };
+    globalThis.addEventListener?.("pagehide", onPageHide);
+    globalThis.addEventListener?.("pageshow", onPageShow);
     doc.addEventListener?.("visibilitychange", onVisibility);
     const onDocThemeChange = event => {
       if (disposed) return;
@@ -1193,6 +1442,8 @@ export async function activate(ctx) {
     if (attachDocTheme) doc.addEventListener("ekd:theme-change", onDocThemeChange);
     return () => {
       observer?.disconnect();
+      globalThis.removeEventListener?.("pagehide", onPageHide);
+      globalThis.removeEventListener?.("pageshow", onPageShow);
       doc.removeEventListener?.("visibilitychange", onVisibility);
       if (attachDocTheme) doc.removeEventListener?.("ekd:theme-change", onDocThemeChange);
       visibleRoots.delete(root);
@@ -1203,7 +1454,23 @@ export async function activate(ctx) {
   async function jumpToSession(sessionId, { closeMain = false } = {}) {
     if (!sessionId || disposed) return;
     const actionKey = `open:${sessionId}`;
-    if (state.busyActions.has(actionKey)) return;
+    // P2-05: deduplicate only repeated clicks on the SAME currently active target.
+    // Switching A -> B -> A cancels B and starts a fresh A immediately.
+    if (activeJumpKey === actionKey) return;
+    if (activeJumpKey) {
+      const prevKey = activeJumpKey;
+      try { activeJumpCtrl?.abort(); } catch { /* ignore */ }
+      activeJumpCtrl = null;
+      if (prevKey && prevKey !== actionKey) {
+        state.busyActions.delete(prevKey);
+        state.readback.delete(prevKey);
+      }
+    }
+    const jumpSeq = ++activeJumpSeq;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    activeJumpCtrl = controller;
+    activeJumpKey = actionKey;
+    jumpOwnerSeq.set(actionKey, jumpSeq);
     state.busyActions.add(actionKey);
     state.cardErrors.delete(sessionId);
     notifyRender();
@@ -1211,22 +1478,38 @@ export async function activate(ctx) {
       if (closeMain) closeMainArea();
       if (typeof ctx?.sessions?.open === "function") {
         try {
-          await ctx.sessions.open(sessionId);
+          if (controller) await ctx.sessions.open(sessionId, { signal: controller.signal });
+          else await ctx.sessions.open(sessionId);
         } catch (cause) {
-          if (cause?.code !== "PLUGIN_SESSION_UNAVAILABLE") throw cause;
-          setNotice("已定位目标会话，请在主窗口查看。", "neutral");
+          const code = String(cause?.code || "").toUpperCase();
+          if (code === "PLUGIN_ABORTED" || cause?.name === "AbortError" || controller?.signal?.aborted) {
+            return;
+          }
+          if (code !== "PLUGIN_SESSION_UNAVAILABLE") throw cause;
+          setNotice("当前环境无法自动跳转，请在主窗口手动选择该会话。", "neutral");
         }
       } else {
         await ctx.core.request("sessions.open", { id: sessionId });
       }
     } catch (cause) {
+      const code = String(cause?.code || "").toUpperCase();
+      if (code === "PLUGIN_ABORTED" || cause?.name === "AbortError" || controller?.signal?.aborted || jumpSeq !== activeJumpSeq) {
+        return;
+      }
       const msg = `打开对话失败：${errorText(cause)}`;
       state.cardErrors.set(sessionId, msg);
       setNotice(msg, "danger");
     } finally {
-      state.readback.delete(actionKey);
-      state.busyActions.delete(actionKey);
-      notifyRender();
+      if (activeJumpSeq === jumpSeq) {
+        activeJumpCtrl = null;
+        activeJumpKey = "";
+      }
+      if (jumpOwnerSeq.get(actionKey) === jumpSeq) {
+        jumpOwnerSeq.delete(actionKey);
+        state.readback.delete(actionKey);
+        state.busyActions.delete(actionKey);
+      }
+      if (!disposed) notifyRender();
     }
   }
 
@@ -1234,17 +1517,33 @@ export async function activate(ctx) {
     if (!approval?.sessionId || !approval?.interactionId || disposed) return;
     const hintBefore = activityById.get(approval.sessionId);
     const endedEntry = hintBefore?.endedIds?.get(approval.interactionId);
-    const stillRendered = state.approvals.some(
-      item => item.sessionId === approval.sessionId && item.interactionId === approval.interactionId,
+    // P1-01: verify live approval state (kind, direct-approve eligibility, interactionId)
+    // before sending sessions.approve so a stale button can never submit an old decision.
+    const liveApproval = state.approvals.find(
+      item => idToken(item.sessionId) === idToken(approval.sessionId)
+        && idToken(item.interactionId) === idToken(approval.interactionId)
+        && idToken(item.agentId || "main") === idToken(approval.agentId || "main"),
     );
+    const cached = viewCache.get(approval.sessionId);
+    const session = normalizeSessionItem(latestSessions.find(raw => normalizeSessionItem(raw)?.id === approval.sessionId));
+    const revision = hintBefore?.viewRevision || 0;
+    const stillRendered = Boolean(session && cached?.viewRevision === revision
+      && approval.viewRevision === revision && liveApproval?.viewRevision === revision
+      && approval.listIdentity === cached.listIdentity && cached.listIdentity === approvalListIdentity(session)
+      && approvalTurnMatches(session, cached.view, hintBefore)
+      && liveApproval?.canDirectApprove && liveApproval.kind === "approval"
+      && approval.kind === liveApproval.kind && cached?.approvalCurrent
+      && liveApproval.evidence === cached.view && approval.evidence === liveApproval.evidence
+      && hintBefore?.pending?.get(approval.interactionId)?.kind !== "question"
+      && !state.disconnected && !state.error);
     const cachedFetchStart = viewCache.get(approval.sessionId)?.fetchStartedAt || 0;
     const endedAllSinceApproval = Boolean(
       hintBefore?.allEndedReceivedMs > 0
       && (!cachedFetchStart || hintBefore.allEndedReceivedMs >= cachedFetchStart),
     );
     if (!stillRendered || endedEntry || endedAllSinceApproval) {
-      pruneCachedViewApprovals(approval.sessionId, approval.interactionId);
-      setNotice("该审批已结束，无需重复提交。", "neutral");
+      if (endedEntry || endedAllSinceApproval) pruneCachedViewApprovals(approval.sessionId, approval.interactionId);
+      setNotice(liveApproval && liveApproval.kind === "question" ? "该交互已改为提问，请打开对话回复。" : "该审批已结束，无需重复提交。", "neutral");
       notifyRender();
       return;
     }
@@ -1259,7 +1558,7 @@ export async function activate(ctx) {
         interactionId: approval.interactionId,
         value: { decision },
       });
-      if (disposed) return;
+      if (disposed || (activityById.get(approval.sessionId)?.viewRevision || 0) !== revision) return;
       const hint = ensureActivityHint(approval.sessionId);
       rememberEndedInteraction(hint, approval.interactionId, 0, Date.now());
       hint.optimisticApprovals.set(approval.interactionId, Date.now());
@@ -1269,7 +1568,7 @@ export async function activate(ctx) {
       setNotice(decision === "approved" ? `已批准「${approval.toolName}」` : `已拒绝「${approval.toolName}」`, "success");
       await refreshAll({ forceViews: true, afterCurrent: true });
     } catch (cause) {
-      if (disposed) return;
+      if (disposed || (activityById.get(approval.sessionId)?.viewRevision || 0) !== revision) return;
       const errCode = String(cause?.code || "").toUpperCase();
       const errStatus = Number(cause?.status || 0);
       const errDetail = errorText(cause);
@@ -1326,11 +1625,25 @@ export async function activate(ctx) {
     }
   }
 
-  async function stopBackgroundTask(sessionId, task) {
-    if (!sessionId || !task?.taskId || disposed) return;
-    const actionKey = `stop-task:${sessionId}:${task.taskId}`;
-    if (state.busyActions.has(actionKey)) return;
+  function findStoppableTask(actionKey) {
+    for (const item of state.stalledOrError) {
+      const live = stoppableTasks(item).find(task => stopTaskKey(item.sessionId, task) === actionKey);
+      if (live) return live;
+    }
+    return null;
+  }
+
+  async function stopBackgroundTask(sessionId, candidate) {
+    if (!sessionId || !candidate?.taskId || disposed) return;
+    const actionKey = stopTaskKey(sessionId, candidate);
+    if (state.confirmKey !== actionKey || state.busyActions.has(actionKey)) return;
+    updateSessionClassification();
+    const task = findStoppableTask(actionKey);
     clearConfirm();
+    if (!task) {
+      notifyRender();
+      return;
+    }
     state.busyActions.add(actionKey);
     state.cardErrors.delete(sessionId);
     notifyRender();
@@ -1574,24 +1887,26 @@ export async function activate(ctx) {
     }
   }
 
+  const refreshPaused = () => disposed || pageHidden
+    || (renderedRoots.size > 0 && [...renderedRoots].every(root => root.ownerDocument.visibilityState === "hidden"));
   const refreshSnapshot = createSessionRefresh({
-    ctx, state, isDisposed: () => disposed, loadSettings, readHudSnapshot,
+    ctx, state, isPaused: refreshPaused, loadSettings, readHudSnapshot,
     setSessions(sessions) { latestSessions = sessions; hasSessionSnapshot = true; },
     refreshAuxiliaryStatus,
     viewCache, tasksCache, activityById, runningSinceMap, updateSessionClassification, maybeAutoShowHud, notifyRender, setNotice,
   });
-  const refreshAll = createRefreshQueue(refreshSnapshot, () => disposed);
-  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner });
+  const refreshAll = createRefreshQueue(refreshSnapshot, refreshPaused);
+  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue });
   const { renderNativeHudBody, renderFloatingHud } = createCockpitHud({
     ctx, state, isDisposed: () => disposed, getTheme: () => currentTheme, styleRegistry, renderedRoots, visibleRoots, surfaceListeners,
     surfaceRegistry, watchSurface, hudControllers, observedHeights, scheduleHudResizeFromDom, applyCollapsedLayoutClass,
     consumeImmediateResize() { const pending = pendingImmediateHudResize; pendingImmediateHudResize = false; return pending; },
-    persistFloatingPrefs, dismissHudHints, notifyRender, refreshAll, setHudCollapsed, toggleHudPin, openCockpitFromHud,
-    closeNativeHud, openMainArea, closeFloatingHud, hasNativeHudApi, ...cards,
+    persistFloatingPrefs, dismissHudHints, dismissAllIssues, notifyRender, refreshAll, setHudCollapsed, toggleHudPin, openCockpitFromHud,
+    closeNativeHud, openMainArea, closeFloatingHud, hasNativeHudApi, updateLiveClocks, ...cards,
   });
   const renderCockpitSurface = createCockpitPanel({
     ctx, state, isDisposed: () => disposed, getTheme: () => currentTheme, styleRegistry, renderedRoots, surfaceListeners,
-    surfaceRegistry, watchSurface, hudControllers, renderNativeHudBody, hasNativeHudApi, toggleHud, dismissHudHints, openMainArea, refreshAll,
+    surfaceRegistry, watchSurface, hudControllers, renderNativeHudBody, hasNativeHudApi, toggleHud, dismissHudHints, dismissAllIssues, openMainArea, refreshAll,
     closeMainArea, notifyRender, jumpToSession, ...cards,
   });
   ctx?.onDispose?.(dispose);
@@ -1621,6 +1936,7 @@ export async function activate(ctx) {
     const onResize = () => {
       if (disposed) return;
       if (isCurrentWindowHud()) {
+        constrainedTarget = null;
         const viewport = { width: hudDimension(window.innerWidth), height: hudDimension(window.innerHeight) };
         if (resizingHud) {
           resizingHud.viewport = viewport;
@@ -1643,6 +1959,12 @@ export async function activate(ctx) {
       if (disposed || now - lastFocusRefresh < 1000) return;
       lastFocusRefresh = now;
       void loadSettings(true);
+      void ignoredIssues.reload(now).then(changed => {
+        if (changed && !disposed) {
+          updateSessionClassification();
+          notifyRender();
+        }
+      });
       if (canRefreshSurfaces()) scheduleRefresh();
     };
     window.addEventListener("resize", onResize);
@@ -1747,6 +2069,7 @@ export async function activate(ctx) {
     const onUnload = () => {
       pageUnloading = true;
     };
+    const onResume = () => { pageUnloading = false; };
     const onHudState = event => {
       if (disposed) return;
       const detail = event?.detail;
@@ -1775,32 +2098,51 @@ export async function activate(ctx) {
         notifyRender();
       }
     };
+    globalThis.addEventListener("pageshow", onResume);
     globalThis.addEventListener("beforeunload", onUnload);
     globalThis.addEventListener("pagehide", onUnload);
     globalThis.addEventListener("ekd:hud-state", onHudState);
     trackCleanup(() => {
+      globalThis.removeEventListener?.("pageshow", onResume);
       globalThis.removeEventListener?.("beforeunload", onUnload);
       globalThis.removeEventListener?.("pagehide", onUnload);
       globalThis.removeEventListener?.("ekd:hud-state", onHudState);
     });
   }
 
-  await loadSettings(true);
+  await Promise.all([
+    loadSettings(true),
+    ignoredIssues.reload(),
+    restoreHudPrefs(),
+  ]);
   if (!disposed) {
-    await restoreHudPrefs();
-  }
-  if (!disposed) {
+    updateSessionClassification();
+    maybeAutoShowHud();
+    notifyRender();
     resetPollTimer();
-    if (canRefreshSurfaces()) scheduleRefresh(true);
+    if (canRefreshSurfaces() && initialRefreshState === "idle") {
+      initialRefreshState = "in_flight";
+      void refreshAll({ forceViews: true }).finally(() => {
+        if (initialRefreshState === "in_flight") initialRefreshState = "done";
+      });
+    }
   }
 
   function dispose() {
     if (disposed) return;
     const shouldCloseNativeHud = Boolean(state.nativeHudOpen || (!userClosedHud && isCurrentWindowHud()));
     disposed = true;
+    refreshSnapshot.cancelPublication();
     hudSnapshotsReady = false;
     finishHudRetry?.();
     clearConfirm();
+    ignoredIssues.dispose();
+    if (activeJumpCtrl) {
+      try { activeJumpCtrl.abort(); } catch { /* ignore */ }
+      activeJumpCtrl = null;
+    }
+    expiryTimer = null;
+    nextScheduledExpiryMs = 0;
     if (pollTimer !== null) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -1847,6 +2189,7 @@ export async function activate(ctx) {
     visibleRoots.clear();
     surfaceListeners.clear();
     renderedRoots.clear();
+    confirmedHeightCache.clear();
     viewCache.clear();
     tasksCache.clear();
     activityById.clear();

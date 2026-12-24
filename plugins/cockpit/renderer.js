@@ -307,184 +307,6 @@ function taskActivityObservation(event, tasks) {
   return patch;
 }
 
-// plugins/cockpit-src/src/state/view-cache.js
-function createTaskEventQueue() {
-  let sequence = 0;
-  const lists = /* @__PURE__ */ new Map();
-  const entries = /* @__PURE__ */ new Map();
-  return {
-    map: entries,
-    snapshot: () => sequence,
-    put(raw, { replace = false, agent = "" } = {}) {
-      if (replace) {
-        for (const [id, { record }] of entries) {
-          if (!agent || (record.agentId || "main") === agent) entries.delete(id);
-        }
-        lists.set(agent, ++sequence);
-        if (lists.size > 100) lists.delete(lists.keys().next().value);
-      }
-      for (const item of raw) {
-        const id = taskIdentity(item);
-        if (!id) continue;
-        const record = mergeTaskRecords(entries.get(id)?.record, agent ? { agentId: agent, ...item } : item);
-        entries.delete(id);
-        entries.set(id, { sequence: ++sequence, record });
-        if (entries.size > 160) entries.delete(entries.keys().next().value);
-      }
-    },
-    visible: () => new Map([...entries].map(([id, { record }]) => [id, record])),
-    reconcileMembership(records, since) {
-      return records.filter((task) => !(lists.get("") > since) && !(lists.get(task.agent_id || task.agentId || "main") > since));
-    },
-    mergeSnapshot(records, captured, requestStartedAt) {
-      const byId = new Map(this.reconcileMembership(records, requestStartedAt).filter((task) => taskIdentity(task)).map((task) => [taskIdentity(task), task]));
-      for (const [id, event] of entries) {
-        if (event.sequence > captured) continue;
-        if (event.sequence > requestStartedAt) byId.set(id, mergeTaskRecords(byId.get(id), event.record));
-        else if (byId.has(id)) byId.set(id, mergeTaskRecords(event.record, byId.get(id)));
-        entries.delete(id);
-      }
-      for (const [agent, seq] of lists) if (seq <= captured) lists.delete(agent);
-      return [...byId.values()];
-    }
-  };
-}
-
-// plugins/cockpit-src/src/state/polling.js
-function createRefreshQueue(refresh, isDisposed) {
-  let inFlight;
-  let queued;
-  function request({ manual = false, forceViews = false, afterCurrent = false } = {}) {
-    if (isDisposed()) return Promise.resolve();
-    if (!inFlight) {
-      inFlight = Promise.resolve().then(() => refresh({ manual, forceViews })).finally(() => {
-        inFlight = null;
-        if (!queued) return;
-        const next = queued;
-        queued = null;
-        request(next).then(next.resolve, next.reject);
-      });
-      return inFlight;
-    }
-    if (!manual && !forceViews && !afterCurrent) return inFlight;
-    if (!queued) {
-      queued = {};
-      queued.promise = new Promise((resolve, reject) => Object.assign(queued, { resolve, reject }));
-    }
-    queued.manual ||= manual;
-    queued.forceViews ||= forceViews;
-    return queued.promise;
-  }
-  return request;
-}
-
-// plugins/build/shared/view.js
-var handlers = /* @__PURE__ */ new WeakMap();
-function bindViewEvent(node, type, listener) {
-  let byType = handlers.get(node);
-  if (!byType) handlers.set(node, byType = /* @__PURE__ */ new Map());
-  if (!byType.has(type)) node.addEventListener(type, (event) => byType.get(type)?.(event));
-  byType.set(type, listener);
-}
-function attributeNames(node) {
-  return node.getAttributeNames?.() ?? [...node.attributes?.keys?.() || []];
-}
-function key(node) {
-  if (!node?.getAttribute) return "";
-  for (const name of ["data-view-key", "data-ekdp-hud-action", "data-ekdp-hud-filter", "data-ekdp-approval-id", "data-ekdp-session-id", "aria-label"]) {
-    const value = node.getAttribute(name);
-    if (value) return `${name}:${value}`;
-  }
-  return "";
-}
-function compatible(current, next) {
-  return current && current.nodeType === next.nodeType && current.nodeName === next.nodeName && current.tagName === next.tagName && key(current) === key(next);
-}
-function patchNode(current, next) {
-  if (current === next) return;
-  if (current.nodeType === 3) {
-    if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
-    return;
-  }
-  if (current.className !== next.className && typeof next.className === "string") current.className = next.className;
-  const names = new Set(attributeNames(next));
-  for (const name of attributeNames(current)) if (!names.has(name)) current.removeAttribute(name);
-  for (const name of names) {
-    const value = next.getAttribute(name);
-    if (current.getAttribute(name) !== value) current.setAttribute(name, value);
-  }
-  if (next.style?.cssText !== void 0 && current.style.cssText !== next.style.cssText) current.style.cssText = next.style.cssText;
-  for (const property of ["disabled", "checked", "hidden"]) {
-    if (property in current && current[property] !== Boolean(next[property])) current[property] = Boolean(next[property]);
-  }
-  for (const [type, listener] of handlers.get(next) || []) bindViewEvent(current, type, listener);
-  const oldHandlers = handlers.get(current);
-  const newHandlers = handlers.get(next);
-  for (const type of oldHandlers?.keys() || []) {
-    if (!newHandlers?.has(type)) oldHandlers.set(type, null);
-  }
-  if (next.childNodes.length === 0 && current.childNodes.length === 0) {
-    if (current.textContent !== next.textContent) current.textContent = next.textContent;
-  } else {
-    if (!current.childNodes.length && current.textContent && !next.textContent) current.textContent = "";
-    const children = [...next.childNodes];
-    reconcileViewChildren(current, children);
-    if (!children.length && current.textContent !== next.textContent) current.textContent = next.textContent;
-  }
-}
-function reconcileViewChildren(parent, nextNodes) {
-  const currentNodes = [...parent.childNodes];
-  const document2 = parent.ownerDocument;
-  const focus = document2?.activeElement;
-  const selection = document2?.getSelection?.();
-  const anchorNode = selection?.anchorNode;
-  const focusNode = selection?.focusNode;
-  const anchorOffset = selection?.anchorOffset;
-  const focusOffset = selection?.focusOffset;
-  const keyed = new Map(currentNodes.flatMap((node) => key(node) ? [[key(node), node]] : []));
-  const kept = /* @__PURE__ */ new Set();
-  const desired = nextNodes.map((next, index) => {
-    const identity = key(next);
-    const candidate = identity ? keyed.get(identity) : currentNodes[index];
-    if (kept.has(candidate) || !compatible(candidate, next)) return next;
-    kept.add(candidate);
-    patchNode(candidate, next);
-    return candidate;
-  });
-  for (const node of currentNodes) if (!kept.has(node)) node.remove();
-  for (const [index, node] of desired.entries()) {
-    const anchor = parent.childNodes[index];
-    if (anchor === node) continue;
-    const wasFocused = focus && node.contains?.(focus);
-    const hadSelection = anchorNode && focusNode && (node.contains?.(anchorNode) || node.contains?.(focusNode));
-    if (node.parentNode === parent && typeof parent.moveBefore === "function") parent.moveBefore(node, anchor || null);
-    else if (anchor) parent.insertBefore(node, anchor);
-    else parent.append(node);
-    if (wasFocused && document2.activeElement !== focus) focus.focus?.({ preventScroll: true });
-    if (hadSelection && anchorNode.isConnected && focusNode.isConnected && (selection.anchorNode !== anchorNode || selection.focusNode !== focusNode)) {
-      selection.setBaseAndExtent?.(anchorNode, Math.min(anchorOffset, selectionLimit(anchorNode)), focusNode, Math.min(focusOffset, selectionLimit(focusNode)));
-    }
-  }
-}
-function selectionLimit(node) {
-  return node.nodeType === 3 ? node.length : node.childNodes.length;
-}
-function createSurfaceRegistry() {
-  const disposers = /* @__PURE__ */ new Set();
-  return {
-    track(dispose) {
-      const cleanup = () => {
-        if (disposers.delete(cleanup)) dispose();
-      };
-      disposers.add(cleanup);
-      return cleanup;
-    },
-    dispose() {
-      for (const cleanup of disposers) cleanup();
-    }
-  };
-}
-
 // plugins/build/shared/session.js
 function errorText(cause) {
   if (!cause) return "未知错误";
@@ -615,6 +437,971 @@ function firstNonEmptyString(...values) {
   return "";
 }
 
+// plugins/cockpit-src/src/model/task-failure.js
+var TERMINAL_ERROR_MAX_VISIBLE_MS = 20 * 6e4;
+var TASK_CLOCK_SKEW_MS = 6e4;
+var TRUSTED_TERMINAL_STATUSES = /* @__PURE__ */ new Set([
+  "ended",
+  "failed",
+  "failure",
+  "error",
+  "errored",
+  "crashed",
+  "timeout",
+  "timed_out"
+]);
+var TRUSTED_FAILURE_OUTCOMES = /* @__PURE__ */ new Set([
+  "failed",
+  "failure",
+  "error",
+  "errored",
+  "crashed",
+  "timeout",
+  "timed_out"
+]);
+var BLOCKED_OR_WAITING_TASK_STATUSES = /* @__PURE__ */ new Set([
+  "blocked",
+  "paused",
+  "waiting",
+  "waiting_interaction",
+  "waiting_approval",
+  "awaiting_approval",
+  "approval_pending",
+  "approval_required",
+  "pending_approval",
+  "needs_approval",
+  "waiting_for_approval"
+]);
+var ACTIVE_TASK_STATUSES = /* @__PURE__ */ new Set([
+  "running",
+  "pending",
+  "queued",
+  "started",
+  "active",
+  "in_progress",
+  "streaming",
+  "retrying",
+  "backoff",
+  "retry",
+  ...BLOCKED_OR_WAITING_TASK_STATUSES
+]);
+var SUCCEEDED_OUTCOMES = /* @__PURE__ */ new Set(["completed", "complete", "done", "success", "succeeded"]);
+var EMPTY_SENSITIVE_ALIASES = [
+  "started_at",
+  "startedAt",
+  "created_at",
+  "createdAt",
+  "ended_at",
+  "endedAt",
+  "updated_at",
+  "updatedAt",
+  "run_id",
+  "runId",
+  "execution_id",
+  "executionId",
+  "attempt_id",
+  "attemptId"
+];
+function idToken(...values) {
+  return firstNonEmptyString(...values.map((value) => typeof value === "string" ? value : ""));
+}
+function normToken(...values) {
+  const raw = firstNonEmptyString(...values);
+  return raw ? raw.toLowerCase().replace(/[\s-]+/g, "_") : "";
+}
+function stripEmptyAliases(raw) {
+  if (!raw || typeof raw !== "object") return raw;
+  const copy = { ...raw };
+  for (const key2 of EMPTY_SENSITIVE_ALIASES) {
+    if (key2 in copy && typeof copy[key2] === "string" && !copy[key2].trim()) {
+      delete copy[key2];
+    }
+  }
+  return copy;
+}
+function parseReliableTaskTime(raw, nowMs = Date.now(), { minMs = 0 } = {}) {
+  const ms = parseTimestampMs(raw);
+  if (!(ms > 0)) return 0;
+  if (ms > nowMs + TASK_CLOCK_SKEW_MS) return 0;
+  if (minMs > 0 && ms < minMs) return 0;
+  return Math.round(ms);
+}
+function taskRunIdOf(task) {
+  return firstNonEmptyString(
+    task?.run_id,
+    task?.runId,
+    task?.execution_id,
+    task?.executionId,
+    task?.attempt_id,
+    task?.attemptId
+  );
+}
+function firstReliableTime(values, nowMs, minMs = 0) {
+  for (const raw of values) {
+    if (raw === void 0 || raw === null || raw === "" || raw === 0) continue;
+    const ms = parseReliableTaskTime(raw, nowMs, { minMs });
+    if (ms > 0) return ms;
+  }
+  return 0;
+}
+function taskStartedAtOf(task, nowMs = Date.now()) {
+  return firstReliableTime(
+    [task?.startedAtMs, task?.started_at, task?.startedAt, task?.created_at, task?.createdAt],
+    nowMs
+  );
+}
+function taskEndedAtOf(task, nowMs = Date.now(), startedAtMs = 0) {
+  return firstReliableTime(
+    [task?.rawEndedAt, task?.endedAtMs, task?.ended_at, task?.endedAt],
+    nowMs,
+    startedAtMs
+  );
+}
+function taskUpdatedAtOf(task, nowMs = Date.now(), startedAtMs = 0) {
+  return firstReliableTime(
+    [task?.updatedAtMs, task?.updated_at, task?.updatedAt],
+    nowMs,
+    startedAtMs
+  );
+}
+function taskTurnOf(item) {
+  return firstNonEmptyString(item?.turn_id, item?.turnId);
+}
+function differentTaskTurn(a, b) {
+  return Boolean(taskTurnOf(a) && taskTurnOf(b) && taskTurnOf(a) !== taskTurnOf(b));
+}
+function normalizeTaskInstance(item, nowMs = Date.now()) {
+  const source = item && typeof item === "object" ? item : {};
+  const runId = taskRunIdOf(source);
+  const startedAtMs = taskStartedAtOf(source, nowMs);
+  const endedAtMs = taskEndedAtOf(source, nowMs, startedAtMs);
+  const taskId = idToken(source.taskId, source.task_id);
+  const turnId = taskTurnOf(source);
+  const turnMarker = taskId ? "" : turnId || (Number(source.turnStartedMs) > 0 ? `ts:${Number(source.turnStartedMs)}` : "") || (Number(source.sessionUpdatedAtMs) > 0 ? `su:${Number(source.sessionUpdatedAtMs)}` : "");
+  const extra = !runId && !startedAtMs && !endedAtMs ? [source.kind || "", source.description || "", source.command || "", normToken(source.rawStatus, source.status)].join("|") : "";
+  return {
+    sessionId: idToken(source.sessionId, source.session_id),
+    agentId: idToken(source.agentId, source.agent_id) || "main",
+    taskId,
+    reasonCode: idToken(source.reasonCode) || "error",
+    level: idToken(source.level) || "confirmed_anomaly",
+    runId,
+    startedAtMs,
+    endedAtMs,
+    turnId,
+    turnMarker,
+    extra,
+    guardGen: source.source === "guard" && !runId && !endedAtMs ? Number(source.guardGeneration) || 0 : 0
+  };
+}
+function taskInstanceKey(item, nowMs = Date.now()) {
+  const n = item && typeof item.guardGen === "number" && item.startedAtMs !== void 0 && item.extra !== void 0 ? item : normalizeTaskInstance(item, nowMs);
+  return JSON.stringify([
+    n.sessionId,
+    n.agentId,
+    n.taskId,
+    n.reasonCode,
+    n.level,
+    n.runId,
+    n.startedAtMs,
+    n.endedAtMs,
+    n.turnId,
+    n.turnMarker,
+    n.extra,
+    n.guardGen
+  ]);
+}
+function taskInstanceOfKey(key2) {
+  let parts = [];
+  try {
+    parts = typeof key2 === "string" ? JSON.parse(key2) : [];
+  } catch {
+    parts = [];
+  }
+  const [
+    sessionId = "",
+    agentId = "main",
+    taskId = "",
+    reasonCode = "error",
+    level = "confirmed_anomaly",
+    runId = "",
+    startedAtMs = 0,
+    endedAtMs = 0,
+    turnId = "",
+    turnMarker = "",
+    extra = "",
+    guardGen = 0
+  ] = Array.isArray(parts) ? parts : [];
+  return { sessionId, agentId, taskId, reasonCode, level, runId, startedAtMs, endedAtMs, turnId, turnMarker, extra, guardGen };
+}
+function taskSlot(task) {
+  const id = idToken(task?.task_id, task?.taskId, task?.id);
+  if (!id) return "";
+  return JSON.stringify([normalizeTaskInstance({ ...task, taskId: id }).agentId, id]);
+}
+function classifyTaskInstanceRelation(previous, next, nowMs = Date.now(), authoritative = false) {
+  if (!previous) return "replace";
+  const prevStart = taskStartedAtOf(previous, nowMs);
+  const nextStart = taskStartedAtOf(next, nowMs);
+  const prevEnd = taskEndedAtOf(previous, nowMs);
+  const nextEnd = taskEndedAtOf(next, nowMs);
+  const prevRun = taskRunIdOf(previous);
+  const nextRun = taskRunIdOf(next);
+  const differentRun = prevRun && nextRun && prevRun !== nextRun;
+  const prevStatus = normToken(previous.rawStatus, previous.status, previous.state);
+  const nextStatus = normToken(next?.rawStatus, next?.status, next?.state);
+  const startsRunning = ACTIVE_TASK_STATUSES.has(nextStatus) && !nextEnd;
+  const wasTerminal = prevEnd || TRUSTED_TERMINAL_STATUSES.has(prevStatus);
+  if (nextEnd && prevStart && nextEnd < prevStart && (!nextStart || nextStart <= prevStart)) return "stale";
+  if (nextStart && prevStart && nextStart > prevStart) return "new_instance";
+  if (!prevStart && prevEnd && nextStart > prevEnd) return "new_instance";
+  if (differentRun) {
+    const smallRollback = nextStart && prevStart && prevStart - nextStart <= TASK_CLOCK_SKEW_MS;
+    if (nextStart && prevStart && nextStart < prevStart && !(smallRollback && (authoritative || startsRunning))) return "stale";
+    if (!authoritative && !startsRunning && !wasTerminal) return "stale";
+    if (!authoritative && prevEnd && nextEnd && nextEnd <= prevEnd) return "stale";
+    return "new_instance";
+  }
+  if (prevStart && nextStart && nextStart < prevStart) return "stale";
+  if (prevEnd && nextEnd && nextEnd < prevEnd) return "stale";
+  if (differentTaskTurn(previous, next)) return "new_instance";
+  if (wasTerminal && startsRunning) {
+    const update = taskUpdatedAtOf(next, nowMs);
+    if (prevEnd && update && update < prevEnd) return "stale";
+    if (prevEnd && (nextStart >= prevEnd || update > prevEnd)) return "new_instance";
+    if (!prevStart && !nextStart && !prevEnd && !prevRun) return "new_instance";
+  }
+  return "merge";
+}
+function mergeTaskInstanceRecord(previous, next, mergeFn, nowMs = Date.now(), authoritative = false) {
+  const cleanNext = stripEmptyAliases(next);
+  const relation = classifyTaskInstanceRelation(previous, cleanNext, nowMs, authoritative);
+  if (relation === "stale") return previous;
+  return mergeFn(relation === "merge" ? previous : {}, cleanNext);
+}
+function taskHasBlockingState(task) {
+  return [task.rawStatus, task.status, task.rawPhase, task.phase, task.rawOutcome, task.outcome, task.stateReason, task.state_reason].some((value) => BLOCKED_OR_WAITING_TASK_STATUSES.has(normToken(value)));
+}
+function hasConflictingTerminalState(item) {
+  const signals = [
+    item.rawStatus ?? item.status,
+    item.state,
+    item.rawPhase ?? item.phase,
+    item.rawOutcome ?? item.outcome,
+    item.stateReason,
+    item.state_reason
+  ].map((value) => normToken(value));
+  return item.retrying === true || item.source === "guard" && (item.active === true || item.terminal === false) || signals.some((value) => ACTIVE_TASK_STATUSES.has(value) || SUCCEEDED_OUTCOMES.has(value) || /(?:^|_)(?:retry|retrying|backoff)(?:_|$)/.test(value));
+}
+function isDefinitelyTerminalError(item, nowMs = Date.now()) {
+  if (!item || typeof item !== "object") return false;
+  if (item.source === "relay") return false;
+  if (item.level !== "confirmed_anomaly") return false;
+  const reasonCode = normToken(item.reasonCode);
+  if (reasonCode !== "error") return false;
+  if (!item.taskId) return false;
+  if (item.detached === false) return false;
+  if (item.interactionId) return false;
+  const status = normToken(item.rawStatus !== void 0 ? item.rawStatus : item.status, item.state);
+  const outcome = normToken(item.rawOutcome ?? item.outcome);
+  if (hasConflictingTerminalState(item) || item.invalidDuration) return false;
+  const startedAtMs = taskStartedAtOf(item, nowMs);
+  const endedAtMs = taskEndedAtOf(item, nowMs, startedAtMs);
+  if (startedAtMs && !endedAtMs && taskEndedAtOf(item, nowMs)) return false;
+  return endedAtMs > 0 || TRUSTED_TERMINAL_STATUSES.has(status) || TRUSTED_FAILURE_OUTCOMES.has(outcome);
+}
+function observeTaskRestart(task, hiddenStore, nowMs = Date.now()) {
+  if (!task?.active || task.level === "confirmed_anomaly" || !ACTIVE_TASK_STATUSES.has(normToken(task.rawStatus, task.status))) return;
+  hiddenStore?.resetAnonymous?.(task, nowMs);
+}
+function evaluateTerminalErrorVisibility(item, { hiddenStore = null, nowMs = Date.now() } = {}) {
+  if (!isDefinitelyTerminalError(item, nowMs)) {
+    return {
+      eligible: false,
+      visible: true,
+      archived: false,
+      failureAtMs: 0,
+      expiresAtMs: 0,
+      nextCheckAtMs: 0,
+      timeSource: "",
+      instanceKey: ""
+    };
+  }
+  const startedAtMs = taskStartedAtOf(item, nowMs);
+  const endedAtMs = taskEndedAtOf(item, nowMs, startedAtMs);
+  const instanceKey = taskInstanceKey(item, nowMs);
+  const failureAtMs = endedAtMs > 0 ? endedAtMs : hiddenStore ? hiddenStore.firstSeenAt(item, nowMs) : nowMs;
+  const timeSource = endedAtMs > 0 ? "endedAt" : "firstSeen";
+  const expiresAtMs = failureAtMs + TERMINAL_ERROR_MAX_VISIBLE_MS;
+  const manuallyHidden = Boolean(hiddenStore?.isIgnored?.(item, nowMs));
+  const expired = nowMs >= expiresAtMs;
+  if (expired) hiddenStore?.markAutoHidden?.(item, nowMs);
+  const visible = !(manuallyHidden || expired);
+  return {
+    eligible: true,
+    visible,
+    archived: !visible,
+    failureAtMs,
+    expiresAtMs,
+    nextCheckAtMs: visible ? expiresAtMs : 0,
+    timeSource,
+    instanceKey
+  };
+}
+
+// plugins/cockpit-src/src/state/view-cache.js
+function createTaskEventQueue(onAccepted) {
+  let sequence = 0;
+  const lists = /* @__PURE__ */ new Map();
+  const entries = /* @__PURE__ */ new Map();
+  const retired = /* @__PURE__ */ new Map();
+  function isRetired(id, incoming, current) {
+    const run = taskRunIdOf(incoming);
+    if (!run) return false;
+    const retiredAt = retired.get(JSON.stringify([id, run]));
+    const currentStart = taskRunIdOf(current) === run ? 0 : taskStartedAtOf(current);
+    return retiredAt !== void 0 && taskStartedAtOf(incoming) <= Math.max(retiredAt, currentStart);
+  }
+  function merge(id, previous, incoming, authoritative = false) {
+    const run = taskRunIdOf(incoming);
+    const prior = taskRunIdOf(previous);
+    const key2 = JSON.stringify([id, run]);
+    if (isRetired(id, incoming, previous)) return previous;
+    const record = mergeTaskInstanceRecord(previous, incoming, mergeTaskRecords, Date.now(), authoritative);
+    if (prior && run && run !== prior && record !== previous) {
+      retired.set(JSON.stringify([id, prior]), taskStartedAtOf(previous));
+      if (retired.size > 320) retired.delete(retired.keys().next().value);
+    }
+    if (run && taskRunIdOf(record) === run) retired.delete(key2);
+    return record;
+  }
+  return {
+    map: entries,
+    snapshot: () => sequence,
+    put(raw, { replace = false, agent = "" } = {}) {
+      if (replace) {
+        for (const [id, { record }] of entries) {
+          if (!agent || (record.agentId || "main") === agent) entries.delete(id);
+        }
+        lists.set(agent, ++sequence);
+        if (lists.size > 100) lists.delete(lists.keys().next().value);
+      }
+      for (const item of raw) {
+        const incoming = agent ? { agentId: agent, ...item } : item;
+        const id = taskSlot(incoming);
+        if (!id) continue;
+        const previous = entries.get(id)?.record;
+        const record = merge(id, previous, incoming, replace);
+        if (!record || record === previous) continue;
+        entries.delete(id);
+        entries.set(id, { sequence: ++sequence, record });
+        onAccepted?.(record);
+        if (entries.size > 160) entries.delete(entries.keys().next().value);
+      }
+    },
+    visible: () => new Map([...entries].map(([id, { record }]) => [id, record])),
+    reconcileMembership(records, since) {
+      return records.filter((task) => !(lists.get("") > since) && !(lists.get(task.agent_id || task.agentId || "main") > since));
+    },
+    mergeSnapshot(records, captured, requestStartedAt, viewTasks = []) {
+      const byId = /* @__PURE__ */ new Map();
+      const view = new Map(viewTasks.map((task) => [taskSlot(task), task]));
+      for (const raw of this.reconcileMembership(records, requestStartedAt)) {
+        const id = taskSlot(raw);
+        if (!id) continue;
+        const supported = entries.get(id)?.record || view.get(id);
+        if (isRetired(id, raw, supported)) {
+          if (supported && !isRetired(id, supported)) byId.set(id, supported);
+        } else {
+          byId.set(id, raw);
+        }
+      }
+      for (const [id, event] of entries) {
+        if (event.sequence > captured) continue;
+        if (event.sequence > requestStartedAt) {
+          const record = merge(id, byId.get(id), event.record);
+          if (record) byId.set(id, record);
+        } else if (byId.has(id)) byId.set(id, merge(id, event.record, byId.get(id), true));
+        entries.delete(id);
+      }
+      for (const [agent, seq] of lists) if (seq <= captured) lists.delete(agent);
+      return [...byId.values()];
+    }
+  };
+}
+
+// plugins/cockpit-src/src/state/polling.js
+function createRefreshQueue(refresh, isPaused) {
+  let inFlight;
+  let queued;
+  function request({ manual = false, forceViews = false, afterCurrent = false } = {}) {
+    if (isPaused()) return Promise.resolve();
+    if (!inFlight) {
+      inFlight = Promise.resolve().then(() => !isPaused() && refresh({ manual, forceViews })).finally(() => {
+        inFlight = null;
+        if (!queued) return;
+        const next = queued;
+        queued = null;
+        request(next).then(next.resolve, next.reject);
+      });
+      return inFlight;
+    }
+    if (!manual && !forceViews && !afterCurrent) return inFlight;
+    if (!queued) {
+      queued = {};
+      queued.promise = new Promise((resolve, reject) => Object.assign(queued, { resolve, reject }));
+    }
+    queued.manual ||= manual;
+    queued.forceViews ||= forceViews;
+    return queued.promise;
+  }
+  return request;
+}
+
+// plugins/build/shared/view.js
+var handlers = /* @__PURE__ */ new WeakMap();
+function bindViewEvent(node, type, listener) {
+  let byType = handlers.get(node);
+  if (!byType) handlers.set(node, byType = /* @__PURE__ */ new Map());
+  if (!byType.has(type)) node.addEventListener(type, (event) => byType.get(type)?.(event));
+  byType.set(type, listener);
+}
+function attributeNames(node) {
+  return node.getAttributeNames?.() ?? [...node.attributes?.keys?.() || []];
+}
+function key(node) {
+  if (!node?.getAttribute) return "";
+  for (const name of ["data-view-key", "data-ekdp-hud-action", "data-ekdp-hud-filter", "data-ekdp-approval-id", "data-ekdp-session-id", "aria-label"]) {
+    const value = node.getAttribute(name);
+    if (value) return `${name}:${value}`;
+  }
+  return "";
+}
+function compatible(current, next) {
+  return current && current.nodeType === next.nodeType && current.nodeName === next.nodeName && current.tagName === next.tagName && key(current) === key(next);
+}
+function patchNode(current, next) {
+  if (current === next) return;
+  if (current.nodeType === 3) {
+    if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
+    return;
+  }
+  if (current.className !== next.className && typeof next.className === "string") current.className = next.className;
+  const names = new Set(attributeNames(next));
+  for (const name of attributeNames(current)) if (!names.has(name)) current.removeAttribute(name);
+  for (const name of names) {
+    const value = next.getAttribute(name);
+    if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+  }
+  if (next.style?.cssText !== void 0 && current.style.cssText !== next.style.cssText) current.style.cssText = next.style.cssText;
+  for (const property of ["disabled", "checked", "hidden"]) {
+    if (property in current && current[property] !== Boolean(next[property])) current[property] = Boolean(next[property]);
+  }
+  for (const [type, listener] of handlers.get(next) || []) bindViewEvent(current, type, listener);
+  const oldHandlers = handlers.get(current);
+  const newHandlers = handlers.get(next);
+  for (const type of oldHandlers?.keys() || []) {
+    if (!newHandlers?.has(type)) oldHandlers.set(type, null);
+  }
+  if (next.childNodes.length === 0 && current.childNodes.length === 0) {
+    if (current.textContent !== next.textContent) current.textContent = next.textContent;
+  } else {
+    if (!current.childNodes.length && current.textContent && !next.textContent) current.textContent = "";
+    const children = [...next.childNodes];
+    reconcileViewChildren(current, children);
+    if (!children.length && current.textContent !== next.textContent) current.textContent = next.textContent;
+  }
+}
+function reconcileViewChildren(parent, nextNodes) {
+  const currentNodes = [...parent.childNodes];
+  const document2 = parent.ownerDocument;
+  const focus = document2?.activeElement;
+  const selection = document2?.getSelection?.();
+  const anchorNode = selection?.anchorNode;
+  const focusNode = selection?.focusNode;
+  const anchorOffset = selection?.anchorOffset;
+  const focusOffset = selection?.focusOffset;
+  const keyed = new Map(currentNodes.flatMap((node) => key(node) ? [[key(node), node]] : []));
+  const kept = /* @__PURE__ */ new Set();
+  const desired = nextNodes.map((next, index) => {
+    const identity = key(next);
+    const candidate = identity ? keyed.get(identity) : currentNodes[index];
+    if (kept.has(candidate) || !compatible(candidate, next)) return next;
+    kept.add(candidate);
+    patchNode(candidate, next);
+    return candidate;
+  });
+  for (const node of currentNodes) if (!kept.has(node)) node.remove();
+  for (const [index, node] of desired.entries()) {
+    const anchor = parent.childNodes[index];
+    if (anchor === node) continue;
+    const wasFocused = focus && node.contains?.(focus);
+    const hadSelection = anchorNode && focusNode && (node.contains?.(anchorNode) || node.contains?.(focusNode));
+    if (node.parentNode === parent && typeof parent.moveBefore === "function") parent.moveBefore(node, anchor || null);
+    else if (anchor) parent.insertBefore(node, anchor);
+    else parent.append(node);
+    if (wasFocused && document2.activeElement !== focus) focus.focus?.({ preventScroll: true });
+    if (hadSelection && anchorNode.isConnected && focusNode.isConnected && (selection.anchorNode !== anchorNode || selection.focusNode !== focusNode)) {
+      selection.setBaseAndExtent?.(anchorNode, Math.min(anchorOffset, selectionLimit(anchorNode)), focusNode, Math.min(focusOffset, selectionLimit(focusNode)));
+    }
+  }
+}
+function selectionLimit(node) {
+  return node.nodeType === 3 ? node.length : node.childNodes.length;
+}
+function createSurfaceRegistry() {
+  const disposers = /* @__PURE__ */ new Set();
+  return {
+    track(dispose) {
+      const cleanup = () => {
+        if (disposers.delete(cleanup)) dispose();
+      };
+      disposers.add(cleanup);
+      return cleanup;
+    },
+    dispose() {
+      for (const cleanup of disposers) cleanup();
+    }
+  };
+}
+
+// plugins/cockpit-src/src/services/storage.js
+var STORAGE_FLOATING_OPEN = "cockpit.floatingHudOpen";
+var STORAGE_FLOATING_COLLAPSED = "cockpit.floatingHudCollapsed";
+var STORAGE_HUD_GUARD_ALERTS = "cockpit.hudGuardAlerts";
+var STORAGE_HUD_RELAY_SNAPSHOT = "cockpit.hudRelaySnapshot";
+var STORAGE_HUD_COLLAPSED = "cockpit:hudCollapsed:v1";
+var STORAGE_IGNORED_ISSUES = "cockpit:ignoredIssues:v1";
+var DEFAULT_SETTINGS = Object.freeze({
+  stallMinutes: DEFAULT_SHELL_STALL_MINUTES,
+  subagentStallMinutes: DEFAULT_SUBAGENT_STALL_MINUTES,
+  pollSeconds: 6,
+  hudAutoShow: false
+});
+function clampNumber(value, min, max, fallback) {
+  const n = value === null || value === "" ? NaN : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+function normalizeSettings(raw) {
+  const input = raw && typeof raw === "object" ? raw : {};
+  return {
+    stallMinutes: clampNumber(input.stallMinutes, 2, 120, DEFAULT_SETTINGS.stallMinutes),
+    subagentStallMinutes: clampNumber(input.subagentStallMinutes ?? DEFAULT_SUBAGENT_STALL_MINUTES, 5, 240, DEFAULT_SUBAGENT_STALL_MINUTES),
+    pollSeconds: clampNumber(input.pollSeconds, 3, 60, DEFAULT_SETTINGS.pollSeconds),
+    hudAutoShow: Boolean(input.hudAutoShow)
+  };
+}
+
+// plugins/cockpit-src/src/state/ignored-issues.js
+var IGNORED_RETENTION_MS = 24 * 60 * 6e4;
+var SNOOZE_DURATION_MS = 15 * 6e4;
+var IGNORED_MAX_ENTRIES = 128;
+var IGNORED_MAX_BYTES = 24 * 1024;
+var MAX_CAS_RETRIES = 3;
+var encoder = new TextEncoder();
+function utf8Bytes(value) {
+  return encoder.encode(JSON.stringify(value)).byteLength;
+}
+function canDismissIssue(item, nowMs = Date.now()) {
+  if (!item || typeof item !== "object") return false;
+  if (item.source === "relay") return false;
+  const n = normalizeTaskInstance(item, nowMs);
+  const hasAnchor = Boolean(n.runId || n.startedAtMs || n.endedAtMs);
+  return hasAnchor && isDefinitelyTerminalError(item, nowMs);
+}
+function canSnoozeIssue(item, nowMs = Date.now()) {
+  if (!item || typeof item !== "object") return false;
+  if (item.source === "relay") return false;
+  if (canDismissIssue(item, nowMs)) return false;
+  if (item.reasonCode === "approval") return false;
+  return true;
+}
+function instanceFromStoredRow(row, nowMs) {
+  const keyField = typeof row.instanceKey === "string" ? row.instanceKey : typeof row.key === "string" ? row.key : "";
+  try {
+    const parts = JSON.parse(keyField);
+    if (Array.isArray(parts) && parts.length === 12 && typeof parts[0] === "string") {
+      return taskInstanceOfKey(keyField);
+    }
+  } catch {
+  }
+  if (row.taskId !== void 0 || row.sessionId !== void 0) return normalizeTaskInstance(row, nowMs);
+  return null;
+}
+function incomingEntries(raw, nowMs) {
+  if (raw === void 0 || raw === null) return { valid: true, entries: [] };
+  if (typeof raw !== "object" || Array.isArray(raw)) return { valid: false, entries: [] };
+  if (raw.version !== void 0 && raw.version !== 1) return { valid: false, entries: [] };
+  const entries = [];
+  for (const [group, isIgnore] of [[raw.ignored, true], [raw.snoozed, false]]) {
+    if (group === void 0) continue;
+    if (!Array.isArray(group)) return { valid: false, entries: [] };
+    for (const row of group) {
+      if (!row || typeof row !== "object") continue;
+      const inst = instanceFromStoredRow(row, nowMs);
+      if (!inst) continue;
+      const hiddenUntilMs = isIgnore ? 0 : Number(row.expiresAt ?? row.hiddenUntilMs) || 0;
+      if (!isIgnore && hiddenUntilMs <= 0) continue;
+      entries.push({
+        key: taskInstanceKey(inst, nowMs),
+        hiddenUntilMs,
+        at: isIgnore ? Number(row.ignoredAt) || nowMs : Number(row.snoozedAt) || nowMs,
+        boundFrom: isIgnore && typeof row.boundFrom === "string" ? row.boundFrom : "",
+        inst
+      });
+    }
+  }
+  return { valid: true, entries };
+}
+function projectRow(inst, instanceKey, hiddenUntilMs, at) {
+  const base = {
+    key: instanceKey,
+    instanceKey,
+    hiddenUntilMs,
+    sessionId: inst.sessionId,
+    agentId: inst.agentId,
+    taskId: inst.taskId,
+    reasonCode: inst.reasonCode,
+    level: inst.level
+  };
+  if (hiddenUntilMs === 0) {
+    return {
+      ...base,
+      ...inst.runId ? { runId: inst.runId } : {},
+      ...inst.turnId ? { turnId: inst.turnId } : {},
+      ...inst.startedAtMs ? { startedAtMs: inst.startedAtMs } : {},
+      ...inst.endedAtMs ? { endedAtMs: inst.endedAtMs } : {},
+      ignoredAt: at
+    };
+  }
+  return {
+    ...base,
+    expiresAt: hiddenUntilMs,
+    snoozedAt: at,
+    ...inst.guardGen ? { source: "guard", guardGeneration: inst.guardGen } : {}
+  };
+}
+function mergeInstances(rec, incoming) {
+  const merged = { ...rec };
+  for (const key2 of Object.keys(incoming)) {
+    const value = incoming[key2];
+    if ((merged[key2] === "" || merged[key2] === 0 || merged[key2] === void 0) && value !== "" && value !== 0 && value !== void 0) {
+      merged[key2] = value;
+    }
+  }
+  return merged;
+}
+function createIssueHiddenStore({ ctx, onNotice, onReconcile }) {
+  const records = /* @__PURE__ */ new Map();
+  const firstSeenMap = /* @__PURE__ */ new Map();
+  const removedKeys = /* @__PURE__ */ new Set();
+  let loaded = false;
+  let disposed = false;
+  let writeChain = Promise.resolve();
+  let noCasWarned = false;
+  function stateSignature() {
+    return [...records.entries()].map(([k, v]) => `${k}@${v.hiddenUntilMs}`).sort().join("|");
+  }
+  function mergeEntries(entries, nowMs) {
+    let reconciled = false;
+    for (const entry of entries) {
+      if (removedKeys.has(entry.key)) continue;
+      if (entry.hiddenUntilMs > 0 && entry.hiddenUntilMs <= nowMs) continue;
+      if (nowMs - entry.at > IGNORED_RETENTION_MS) continue;
+      const existing = records.get(entry.key);
+      if (!existing) {
+        records.set(entry.key, {
+          hiddenUntilMs: entry.hiddenUntilMs,
+          at: entry.at,
+          inst: { ...entry.inst },
+          boundFrom: entry.boundFrom || ""
+        });
+      } else {
+        const hiddenUntilMs = existing.hiddenUntilMs === 0 || entry.hiddenUntilMs === 0 ? 0 : Math.max(existing.hiddenUntilMs, entry.hiddenUntilMs);
+        records.set(entry.key, {
+          hiddenUntilMs,
+          at: Math.min(existing.at, entry.at),
+          inst: mergeInstances(existing.inst, entry.inst),
+          boundFrom: existing.boundFrom || entry.boundFrom || ""
+        });
+      }
+    }
+    const winners = /* @__PURE__ */ new Map();
+    for (const [key2, entry] of records) {
+      if (entry.hiddenUntilMs !== 0 || !entry.boundFrom) continue;
+      const prev = winners.get(entry.boundFrom);
+      if (!prev || (entry.inst.endedAtMs || Number.MAX_SAFE_INTEGER) < (prev.entry.inst.endedAtMs || Number.MAX_SAFE_INTEGER)) {
+        winners.set(entry.boundFrom, { key: key2, entry });
+      }
+    }
+    for (const [key2, entry] of records) {
+      if (entry.hiddenUntilMs !== 0 || !entry.boundFrom) continue;
+      const win = winners.get(entry.boundFrom);
+      if (win && win.key !== key2) {
+        records.delete(key2);
+        reconciled = true;
+        continue;
+      }
+    }
+    for (const [key2, entry] of records) {
+      if (entry.hiddenUntilMs !== 0 || entry.inst.endedAtMs || entry.boundFrom) continue;
+      for (const [otherKey, other] of records) {
+        if (otherKey === key2 || other.hiddenUntilMs !== 0 || !other.inst.endedAtMs) continue;
+        if (other.boundFrom === key2 || sameScope(entry.inst, other.inst) && !fieldConflict(entry.inst, other.inst, false)) {
+          records.delete(key2);
+          removedKeys.add(key2);
+          reconciled = true;
+          break;
+        }
+      }
+    }
+    return reconciled;
+  }
+  function pruneExpired(nowMs) {
+    for (const [key2, entry] of records) {
+      const expiredSnooze = entry.hiddenUntilMs > 0 && entry.hiddenUntilMs <= nowMs;
+      const expiredRetention = nowMs - entry.at > IGNORED_RETENTION_MS;
+      if (expiredSnooze || expiredRetention) records.delete(key2);
+    }
+  }
+  function serializeTable(nowMs) {
+    pruneExpired(nowMs);
+    const sorted = [...records.entries()].sort((a, b) => b[1].at - a[1].at);
+    let keptEntries = sorted.slice(0, IGNORED_MAX_ENTRIES);
+    const build = (list) => ({
+      version: 1,
+      updatedAt: nowMs,
+      ignored: list.filter(([, e]) => e.hiddenUntilMs === 0).map(([k, e]) => ({
+        ...projectRow(e.inst, k, 0, e.at),
+        ...e.boundFrom ? { boundFrom: e.boundFrom } : {}
+      })),
+      snoozed: list.filter(([, e]) => e.hiddenUntilMs > 0).map(([k, e]) => projectRow(e.inst, k, e.hiddenUntilMs, e.at))
+    });
+    let payload = build(keptEntries);
+    while (keptEntries.length && utf8Bytes(payload) > IGNORED_MAX_BYTES) {
+      keptEntries = keptEntries.slice(0, -1);
+      payload = build(keptEntries);
+    }
+    const kept = new Set(keptEntries.map(([key2]) => key2));
+    for (const key2 of records.keys()) {
+      if (!kept.has(key2)) {
+        records.delete(key2);
+        removedKeys.add(key2);
+      }
+    }
+    return payload;
+  }
+  let mergeNeedsNotify = false;
+  function buildMergedPayload(raw, nowMs) {
+    const parsed = incomingEntries(raw, nowMs);
+    if (!parsed.valid) onNotice?.("忽略记录格式异常，已安全重置。", "warning");
+    if (mergeEntries(parsed.valid ? parsed.entries : [], nowMs)) mergeNeedsNotify = true;
+    return serializeTable(nowMs);
+  }
+  function persist(nowMs = Date.now()) {
+    const run = async () => {
+      if (disposed) return { saved: false, error: new Error("插件已销毁") };
+      if (typeof ctx?.storage?.compareAndSet !== "function") {
+        if (!noCasWarned) {
+          noCasWarned = true;
+          onNotice?.("当前核心不支持并发合并写入，隐藏记录仅在当前窗口生效。", "warning");
+        }
+        return { saved: false, error: new Error("不支持 compareAndSet") };
+      }
+      try {
+        let currentRaw = await ctx.storage.get(STORAGE_IGNORED_ISSUES);
+        for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+          if (disposed) return { saved: false, error: new Error("插件已销毁") };
+          const nextPayload = buildMergedPayload(currentRaw, nowMs);
+          try {
+            const res = await ctx.storage.compareAndSet(STORAGE_IGNORED_ISSUES, currentRaw, nextPayload);
+            if (disposed) return { saved: false, error: new Error("插件已销毁") };
+            if (res?.swapped) {
+              removedKeys.clear();
+              return { saved: true, error: null };
+            }
+            currentRaw = res?.found ? res.current : void 0;
+          } catch (err) {
+            if (disposed) return { saved: false, error: err };
+            return { saved: false, error: err };
+          }
+        }
+        return { saved: false, error: new Error("忽略记录写入冲突，请重试") };
+      } catch (err) {
+        return { saved: false, error: err };
+      }
+    };
+    const resultPromise = writeChain.then(run, run);
+    writeChain = resultPromise.catch(() => {
+    });
+    return resultPromise.then((result) => {
+      if (!result.saved && !disposed) {
+        onNotice?.(`忽略已在当前窗口生效，但未能保存：${result.error?.message || String(result.error || "未知错误")}`, "warning");
+      }
+      if (mergeNeedsNotify && !disposed) {
+        mergeNeedsNotify = false;
+        onReconcile?.();
+      }
+      return result;
+    }, (err) => {
+      mergeNeedsNotify = false;
+      throw err;
+    });
+  }
+  function sameScope(a, b) {
+    return a.sessionId === b.sessionId && a.agentId === b.agentId && a.taskId === b.taskId && a.reasonCode === b.reasonCode && a.level === b.level;
+  }
+  function fieldConflict(rec, item, strictRun = true) {
+    if (rec.runId && item.runId && rec.runId !== item.runId) return true;
+    if (strictRun && !rec.runId && item.runId) return true;
+    if (rec.startedAtMs && item.startedAtMs && rec.startedAtMs !== item.startedAtMs) return true;
+    if (rec.endedAtMs && item.endedAtMs && rec.endedAtMs !== item.endedAtMs) return true;
+    if (rec.turnId && item.turnId && rec.turnId !== item.turnId) return true;
+    return false;
+  }
+  function isIgnored(item, nowMs = Date.now()) {
+    if (!isDefinitelyTerminalError(item, nowMs)) return false;
+    const itemInst = normalizeTaskInstance(item, nowMs);
+    let matchedKey = "";
+    let matched = null;
+    for (const [key2, entry] of records) {
+      if (entry.hiddenUntilMs !== 0 || nowMs - entry.at > IGNORED_RETENTION_MS) continue;
+      const rec = entry.inst;
+      if (!sameScope(rec, itemInst)) continue;
+      const anonymousRecord = !rec.runId && !rec.startedAtMs;
+      if (anonymousRecord && (itemInst.runId || itemInst.startedAtMs)) continue;
+      if (fieldConflict(rec, itemInst, true)) continue;
+      matchedKey = key2;
+      matched = entry;
+      break;
+    }
+    if (!matched) return false;
+    const mergedInst = mergeInstances(matched.inst, itemInst);
+    const nextKey = taskInstanceKey(mergedInst, nowMs);
+    if (nextKey !== matchedKey) {
+      records.delete(matchedKey);
+      records.set(nextKey, { ...matched, inst: mergedInst, boundFrom: matched.boundFrom || matchedKey });
+      removedKeys.add(matchedKey);
+      void persist(nowMs);
+    }
+    return true;
+  }
+  function isSnoozed(item, nowMs = Date.now()) {
+    const key2 = taskInstanceKey(item, nowMs);
+    const entry = records.get(key2);
+    if (!entry) return false;
+    if (entry.hiddenUntilMs > nowMs) return true;
+    if (entry.hiddenUntilMs > 0) records.delete(key2);
+    return false;
+  }
+  function firstSeenAt(item, nowMs = Date.now()) {
+    const key2 = taskInstanceKey(item, nowMs);
+    const existing = firstSeenMap.get(key2);
+    if (existing && nowMs - existing <= IGNORED_RETENTION_MS) return existing;
+    if (firstSeenMap.size >= 1024) firstSeenMap.delete(firstSeenMap.keys().next().value);
+    firstSeenMap.set(key2, nowMs);
+    return nowMs;
+  }
+  function markAutoHidden(item, nowMs = Date.now()) {
+    if (disposed) return;
+    const key2 = taskInstanceKey(item, nowMs);
+    const existing = records.get(key2);
+    if (existing && existing.hiddenUntilMs === 0) return;
+    const inst = normalizeTaskInstance(item, nowMs);
+    records.set(key2, { hiddenUntilMs: 0, at: nowMs, inst });
+    void persist(nowMs);
+  }
+  function resetAnonymous(item, nowMs = Date.now()) {
+    if (disposed) return;
+    const target = normalizeTaskInstance(item, nowMs);
+    if (target.runId || target.startedAtMs) return;
+    let changed = false;
+    for (const [key2, instKey] of [...firstSeenMap].map(([k]) => [k, taskInstanceOfKey(k)])) {
+      if (instKey.sessionId === target.sessionId && instKey.agentId === target.agentId && instKey.taskId === target.taskId && !instKey.runId && !instKey.startedAtMs) {
+        firstSeenMap.delete(key2);
+        changed = true;
+      }
+    }
+    for (const [key2, entry] of [...records]) {
+      const rec = entry.inst;
+      if (entry.hiddenUntilMs === 0 && !rec.runId && !rec.startedAtMs && rec.sessionId === target.sessionId && rec.agentId === target.agentId && rec.taskId === target.taskId) {
+        records.delete(key2);
+        removedKeys.add(key2);
+        changed = true;
+      }
+    }
+    if (changed) void persist(nowMs);
+  }
+  async function reload(nowMs = Date.now()) {
+    if (disposed || typeof ctx?.storage?.get !== "function") return false;
+    let raw;
+    try {
+      raw = await ctx.storage.get(STORAGE_IGNORED_ISSUES);
+    } catch {
+      loaded = true;
+      return false;
+    }
+    if (disposed) return false;
+    const before = stateSignature();
+    const parsed = incomingEntries(raw, nowMs);
+    if (!parsed.valid) onNotice?.("忽略记录格式异常，已安全重置。", "warning");
+    mergeEntries(parsed.valid ? parsed.entries : [], nowMs);
+    pruneExpired(nowMs);
+    loaded = true;
+    return before !== stateSignature();
+  }
+  async function dismissItems(items, nowMs = Date.now()) {
+    if (disposed) return { count: 0, saved: false };
+    let count = 0;
+    for (const item of items || []) {
+      if (!canDismissIssue(item, nowMs)) continue;
+      const inst = normalizeTaskInstance(item, nowMs);
+      const key2 = taskInstanceKey(inst, nowMs);
+      records.set(key2, { hiddenUntilMs: 0, at: nowMs, inst });
+      count += 1;
+    }
+    if (!count) return { count: 0, saved: true };
+    const result = await persist(nowMs);
+    return { count, saved: result.saved };
+  }
+  async function snoozeItem(item, nowMs = Date.now()) {
+    if (disposed || !canSnoozeIssue(item, nowMs)) return { snoozed: false, saved: true };
+    const inst = normalizeTaskInstance(item, nowMs);
+    records.set(taskInstanceKey(inst, nowMs), { hiddenUntilMs: nowMs + SNOOZE_DURATION_MS, at: nowMs, inst });
+    const result = await persist(nowMs);
+    return { snoozed: true, saved: result.saved };
+  }
+  function nextExpiryMs(nowMs = Date.now()) {
+    let min = 0;
+    for (const entry of records.values()) {
+      if (entry.hiddenUntilMs > nowMs && (!min || entry.hiddenUntilMs < min)) min = entry.hiddenUntilMs;
+    }
+    return min;
+  }
+  return {
+    get loaded() {
+      return loaded;
+    },
+    reload,
+    isIgnored,
+    isSnoozed,
+    isHidden(item, nowMs = Date.now()) {
+      return isIgnored(item, nowMs) || isSnoozed(item, nowMs);
+    },
+    nextExpiryMs,
+    nextSnoozeExpiryMs: nextExpiryMs,
+    firstSeenAt,
+    markAutoHidden,
+    resetAnonymous,
+    dismissItems,
+    snoozeItem,
+    dispose() {
+      disposed = true;
+    }
+  };
+}
+
 // plugins/build/shared/dom.js
 function surfaceClasses(mapping, value) {
   const classes = String(value);
@@ -695,7 +1482,7 @@ function styleRegistry(attribute, value, css) {
 }
 
 // plugins/cockpit-src/src/styles/cockpit.css
-var cockpit_default = '.ekdp-ck-root, .ekdp-ck-float { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; color-scheme: light; }\n.ekdp-ck-root *, .ekdp-ck-float * { box-sizing: border-box; }\n.ekdp-ck-root[data-ekdp-scheme="light"], .ekdp-ck-root[data-color-scheme="light"],\n.ekdp-ck-float[data-ekdp-scheme="light"], .ekdp-ck-float[data-color-scheme="light"] {\n  color-scheme: light;\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-surface-elevated: var(--color-surface-elevated, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-active: var(--color-active, rgba(0, 0, 0, 0.09));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06));\n  --ekdp-shadow-md: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.12));\n}\n.ekdp-ck-root[data-ekdp-scheme="dark"], .ekdp-ck-root[data-color-scheme="dark"],\n.ekdp-ck-float[data-ekdp-scheme="dark"], .ekdp-ck-float[data-color-scheme="dark"] {\n  color-scheme: dark;\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-surface-elevated: var(--color-surface-elevated, #242424);\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.88));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-active: var(--color-active, rgba(255, 255, 255, 0.11));\n  --ekdp-accent: var(--color-accent, var(--blue, #1a88ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.28));\n  --ekdp-shadow-md: var(--shadow-md, 0 12px 32px rgba(0, 0, 0, 0.45));\n}\n.ekdp-ck-root { container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; width: 100%; background: var(--ekdp-bg); overflow: hidden; }\n.ekdp-ck-inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: 1040px; margin: 0 auto; }\n.ekdp-ck-root.is-compact .ekdp-ck-inner { max-width: none; }\n.ekdp-ck-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-head { padding: 10px 12px; }\n.ekdp-ck-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n.ekdp-ck-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n.ekdp-ck-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-subtitle { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; flex-shrink: 0; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease; }\n.ekdp-ck-btn:hover:not(:disabled) { background: var(--ekdp-hover); border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent); }\n.ekdp-ck-btn:active:not(:disabled) { background: var(--ekdp-active); }\n.ekdp-ck-btn:disabled { opacity: 0.52; cursor: not-allowed; }\n.ekdp-ck-btn.is-xs { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: var(--ekdp-radius-sm, 6px); }\n.ekdp-ck-btn:focus-visible, .ekdp-ck-pill-btn:focus-visible, .ekdp-ck-icon-btn:focus-visible, .ekdp-ck-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-btn.is-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-ck-btn.is-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-ck-btn.is-approve { border-color: transparent; background: var(--ekdp-success); color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve,\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve { background: #218358; color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled),\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled) { background: #269464; }\n.ekdp-ck-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-btn.is-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ekdp-danger) 56%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }\n.ekdp-ck-btn.is-danger-solid { border-color: transparent; background: var(--ekdp-danger); color: #ffffff; }\n.ekdp-ck-btn.is-danger-solid:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 88%, #000000); }\n.ekdp-ck-btn.is-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-ck-btn.is-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }\n.ekdp-ck-link-btn { border: 0; padding: 0; background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; text-decoration: none; white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-link-btn:hover { text-decoration: underline; }\n.ekdp-ck-triage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 8px; flex-shrink: 0; }\n.ekdp-ck-root.is-compact .ekdp-ck-triage { padding: 10px 12px 6px; gap: 6px; }\n.ekdp-ck-pill-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); cursor: pointer; text-align: left; transition: border-color 0.12s ease, background-color 0.12s ease; }\n.ekdp-ck-pill-btn:hover { background: var(--ekdp-hover); }\n.ekdp-ck-pill-btn[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-warning.has-items { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-danger.has-items { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-accent.has-items { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); }\n.ekdp-ck-pill-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ekdp-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-pill-count { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; color: var(--ekdp-text); }\n.ekdp-ck-pill-btn.tone-warning.has-items .ekdp-ck-pill-count { color: var(--ekdp-warning); }\n.ekdp-ck-pill-btn.tone-danger.has-items .ekdp-ck-pill-count { color: var(--ekdp-danger); }\n.ekdp-ck-pill-btn.tone-accent.has-items .ekdp-ck-pill-count { color: var(--ekdp-accent); }\n.ekdp-ck-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ekdp-text-muted); flex-shrink: 0; }\n.ekdp-ck-dot.is-warning { background: var(--ekdp-warning); }\n.ekdp-ck-dot.is-danger { background: var(--ekdp-danger); }\n.ekdp-ck-dot.is-accent { background: var(--ekdp-accent); }\n.ekdp-ck-dot.is-success { background: var(--ekdp-success); }\n.ekdp-ck-dot.is-live { animation: ekdp-ck-pulse 1.8s ease-in-out infinite; }\n@keyframes ekdp-ck-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n.ekdp-ck-banners { display: flex; flex-direction: column; gap: 6px; padding: 0 16px 8px; flex-shrink: 0; }\n.ekdp-ck-banners:empty { display: none; }\n.ekdp-ck-root.is-compact .ekdp-ck-banners { padding: 0 12px 6px; }\n.ekdp-ck-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; }\n.ekdp-ck-banner.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-banner.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n.ekdp-ck-banner-text { min-width: 0; word-break: break-word; }\n.ekdp-ck-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 16px; }\n.ekdp-ck-root.is-compact .ekdp-ck-body { padding: 4px 12px 12px; gap: 12px; }\n.ekdp-ck-section { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-section-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; color: var(--ekdp-text-secondary); letter-spacing: 0.01em; }\n.ekdp-ck-section-count { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }\n.ekdp-ck-list { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 0; }\n.ekdp-ck-card.is-approval { border-left-width: 3px; border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-stalled { border-left-width: 3px; border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-running { border-left-width: 3px; border-left-color: var(--ekdp-accent); }\n.ekdp-ck-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-card-ident { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-session-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-session-title:hover { color: var(--ekdp-accent); text-decoration: underline; }\n.ekdp-ck-badge { gap: 4px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-badge.is-mono { font-family: var(--ekdp-font-mono); }\n.ekdp-ck-badge.is-tabular { font-variant-numeric: tabular-nums; }\n.ekdp-ck-badge.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); }\n.ekdp-ck-badge.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-badge.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-badge.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 44%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n.ekdp-ck-timer { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ekdp-text-secondary); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-card.is-approval .ekdp-ck-timer { color: var(--ekdp-warning); }\n.ekdp-ck-card.is-stalled .ekdp-ck-timer { color: var(--ekdp-danger); }\n.ekdp-ck-detail-box { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-tool-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-summary { margin: 0; font-family: var(--ekdp-font-mono); font-size: 11.5px; line-height: 1.45; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-word; max-height: 76px; overflow: hidden; }\n.ekdp-ck-summary.is-expanded { max-height: 280px; overflow-y: auto; }\n.ekdp-ck-reason { margin: 0; font-size: 12px; color: var(--ekdp-text-secondary); word-break: break-word; }\n.ekdp-ck-meta-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-context-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ck-context-bar { width: 52px; height: 4px; border-radius: 999px; background: var(--ekdp-line); overflow: hidden; flex-shrink: 0; }\n.ekdp-ck-context-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n.ekdp-ck-context-fill.is-warn { background: var(--ekdp-warning); }\n.ekdp-ck-context-fill.is-high { background: var(--ekdp-danger); }\n.ekdp-ck-subtasks { display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }\n.ekdp-ck-subtask-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-subtask-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-subtask-title { font-size: 11.5px; font-weight: 500; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-subtask-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-card-error { margin: 0; font-size: 11.5px; color: var(--ekdp-danger); word-break: break-word; }\n.ekdp-ck-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px 18px; border-radius: var(--ekdp-radius-md); border: 1px dashed var(--ekdp-border); background: var(--ekdp-bg-secondary); text-align: center; }\n.ekdp-ck-state-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ck-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; max-width: 420px; }\n.ekdp-ck-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-foot { padding: 7px 12px; }\n.ekdp-ck-root.is-hud { container-type: inline-size; display: flex; flex-direction: column; background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--ekdp-border); }\n.ekdp-ck-root.is-hud.is-collapsed { justify-content: center; align-items: stretch; -webkit-app-region: drag; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact { padding: 0; background: var(--ekdp-bg-secondary); border-radius: 10px; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered { padding: 8px; background: var(--ekdp-bg-secondary); }\n.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; min-height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact .ekdp-ck-hud-bar { height: 100%; border-bottom: 0; background: transparent; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered .ekdp-ck-hud-bar { height: 40px; border: 1px solid var(--ekdp-border); border-radius: 10px; background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-sm); }\n.ekdp-ck-hud-left { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }\n.ekdp-ck-hud-calm-tag { font-size: 11px; font-weight: 500; color: var(--ekdp-text-muted); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-hud-calm-tag.is-danger { color: var(--ekdp-danger); }\n.ekdp-ck-hud-grip { flex: 1 1 16px; min-width: 16px; height: 100%; -webkit-app-region: drag; }\n.ekdp-ck-hud-nodrag { -webkit-app-region: no-drag; }\n.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow: hidden; }\n.ekdp-ck-hud-pill { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer; -webkit-app-region: no-drag; transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-pill.is-calm { background: transparent; color: var(--ekdp-text-muted); border-color: color-mix(in srgb, var(--ekdp-line) 80%, transparent); font-weight: 500; }\n.ekdp-ck-hud-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-pill.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 46%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-warning.is-selected { border-color: var(--ekdp-warning); box-shadow: 0 0 0 1px var(--ekdp-warning); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: 0 0 0 1px var(--ekdp-danger); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; flex: 0 0 auto; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ekdp-text-secondary); cursor: pointer; flex-shrink: 0; -webkit-app-region: no-drag; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-icon-btn:disabled { opacity: 0.45; cursor: default; }\n.ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }\n.ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-hud-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; }\n.ekdp-ck-hud-body::-webkit-scrollbar { width: 5px; height: 5px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-track { background: transparent; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ekdp-text-muted) 42%, transparent); border-radius: 999px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ekdp-text-muted) 68%, transparent); }\n.ekdp-ck-hud-content { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 6px 8px; flex-shrink: 0; min-width: 0; }\n.ekdp-ck-hud-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 48px; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-bg-secondary); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; flex-shrink: 0; }\n.ekdp-ck-hud-item:hover { background: var(--ekdp-hover); }\n.ekdp-ck-hud-item.is-approval { border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-approval:hover { background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled { border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled:hover { background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-running { border-left-color: var(--ekdp-accent); }\n.ekdp-ck-hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-hud-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-hud-title-line:has(.ekdp-ck-badge + .ekdp-ck-badge) { flex-wrap: wrap; row-gap: 2px; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-badge + .ekdp-ck-badge + .ekdp-ck-hud-session { flex: 1 1 6em; }\n.ekdp-ck-hud-title-line > .ekdp-ck-badge { flex-shrink: 0; white-space: nowrap; }\n.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }\n.ekdp-ck-hud-snippet { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-hud-snippet.is-error { font-family: var(--ekdp-font-ui); color: var(--ekdp-danger); }\n.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; padding: 6px 4px; min-height: 28px; }\n.ekdp-ck-hud-empty-filter { display: flex; align-items: center; justify-content: center; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--ekdp-line); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-empty-filter:hover { background: var(--ekdp-hover); color: var(--ekdp-accent); }\n.ekdp-ck-hud-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); color: var(--ekdp-text-secondary); font-size: 11px; flex-shrink: 0; }\n.ekdp-ck-hud-notice > span { min-width: 0; overflow-wrap: anywhere; }\n.ekdp-ck-float { position: fixed; right: 16px; bottom: 16px; z-index: 9300; pointer-events: auto; max-width: min(440px, calc(100vw - 32px)); }\n.ekdp-ck-float-card { display: flex; flex-direction: column; border-radius: var(--ekdp-radius-lg); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-md); overflow: hidden; }\n.ekdp-ck-float-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 40px; padding: 6px 8px; background: var(--ekdp-bg-secondary); flex-wrap: nowrap; }\n.ekdp-ck-float-card.is-expanded .ekdp-ck-float-bar { border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-ck-float-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--ekdp-surface); max-height: 280px; overflow-y: auto; scroll-behavior: smooth; }\n.ekdp-ck-float-mode-note { font-size: 11px; color: var(--ekdp-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); font-size: 12px; color: var(--ekdp-text-secondary); }\n.ekdp-ck-recent-list { display: flex; flex-direction: column; gap: 6px; }\n.ekdp-ck-recent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); cursor: pointer; text-align: left; width: 100%; font-family: var(--ekdp-font-ui); transition: background-color 0.12s ease, border-color 0.12s ease; }\n.ekdp-ck-recent-row:hover { background: var(--ekdp-hover); border-color: var(--ekdp-border); }\n.ekdp-ck-recent-row:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-recent-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-recent-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-recent-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-state-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }\n/* Keep the close target fixed as counters grow. An expanded four-counter\n   row shares its width with two additional toolbar buttons. */\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-bar:has([data-ekdp-hud-filter="suspected"]) { gap: 4px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) { gap: 2px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 3px; font-size: 10.5px; }\n@container (max-width: 360px) {\n  .ekdp-ck-hud-pill { padding: 0 6px; font-size: 10.5px; }\n}\n@container (max-width: 332px) {\n  .ekdp-ck-hud-bar { padding: 0 8px; gap: 4px; }\n  .ekdp-ck-hud-pills { gap: 3px; }\n  .ekdp-ck-hud-pill { padding: 0 5px; height: 22px; }\n  .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 4px; }\n  .ekdp-ck-hud-controls { gap: 1px; }\n  .ekdp-ck-hud-open-secondary { display: none; }\n}\n@container (max-width: 440px) {\n  .ekdp-ck-triage { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n  .ekdp-ck-pill-btn { padding: 7px 8px; flex-direction: column; align-items: flex-start; gap: 4px; }\n  .ekdp-ck-card-top { flex-direction: column; gap: 4px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ck-dot.is-live { animation: none; }\n  .ekdp-ck-hud-body, .ekdp-ck-float-body { scroll-behavior: auto; }\n  .ekdp-ck-btn, .ekdp-ck-pill-btn, .ekdp-ck-icon-btn, .ekdp-ck-hud-icon-btn, .ekdp-ck-hud-pill { transition: none; }\n}\n\n.ekdp-ck-subtitle { white-space: normal; max-width: 62ch; }\n.ekdp-ck-triage.has-concerns { grid-template-columns: repeat(4, minmax(0, 1fr)); }\n.ekdp-ck-card.is-suspected, .ekdp-ck-hud-item.is-suspected {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 52%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 7%, var(--ekdp-surface));\n}\n.ekdp-ck-hud-item.is-suspected .ekdp-ck-timer { color: var(--ekdp-warning); }\n@container (max-width: 440px) {\n  .ekdp-ck-triage.has-concerns { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n}\n';
+var cockpit_default = '.ekdp-ck-root, .ekdp-ck-float { color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 13px; line-height: 1.45; box-sizing: border-box; color-scheme: light; }\n.ekdp-ck-root *, .ekdp-ck-float * { box-sizing: border-box; }\n.ekdp-ck-root[data-ekdp-scheme="light"], .ekdp-ck-root[data-color-scheme="light"],\n.ekdp-ck-float[data-ekdp-scheme="light"], .ekdp-ck-float[data-color-scheme="light"] {\n  color-scheme: light;\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-surface-elevated: var(--color-surface-elevated, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-active: var(--color-active, rgba(0, 0, 0, 0.09));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.06));\n  --ekdp-shadow-md: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.12));\n}\n.ekdp-ck-root[data-ekdp-scheme="dark"], .ekdp-ck-root[data-color-scheme="dark"],\n.ekdp-ck-float[data-ekdp-scheme="dark"], .ekdp-ck-float[data-color-scheme="dark"] {\n  color-scheme: dark;\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-surface-elevated: var(--color-surface-elevated, #242424);\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.88));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-active: var(--color-active, rgba(255, 255, 255, 0.11));\n  --ekdp-accent: var(--color-accent, var(--blue, #1a88ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n  --ekdp-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.28));\n  --ekdp-shadow-md: var(--shadow-md, 0 12px 32px rgba(0, 0, 0, 0.45));\n}\n.ekdp-ck-root { container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; width: 100%; background: var(--ekdp-bg); overflow: hidden; }\n.ekdp-ck-inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: 1040px; margin: 0 auto; }\n.ekdp-ck-root.is-compact .ekdp-ck-inner { max-width: none; }\n.ekdp-ck-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg); flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-head { padding: 10px 12px; }\n.ekdp-ck-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--ekdp-radius-sm); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); flex-shrink: 0; }\n.ekdp-ck-title-wrap { display: flex; flex-direction: column; min-width: 0; }\n.ekdp-ck-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.ekdp-ck-title { color: var(--ekdp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-subtitle { margin: 0; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; flex-shrink: 0; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease; }\n.ekdp-ck-btn:hover:not(:disabled) { background: var(--ekdp-hover); border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent); }\n.ekdp-ck-btn:active:not(:disabled) { background: var(--ekdp-active); }\n.ekdp-ck-btn:disabled { opacity: 0.52; cursor: not-allowed; }\n.ekdp-ck-btn.is-xs { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: var(--ekdp-radius-sm, 6px); }\n.ekdp-ck-btn:focus-visible, .ekdp-ck-pill-btn:focus-visible, .ekdp-ck-icon-btn:focus-visible, .ekdp-ck-link-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-btn.is-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-ck-btn.is-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-ck-btn.is-approve { border-color: transparent; background: var(--ekdp-success); color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve,\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve { background: #218358; color: #ffffff; }\n[data-ekdp-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled),\n[data-color-scheme="dark"] .ekdp-ck-btn.is-approve:hover:not(:disabled) { background: #269464; }\n.ekdp-ck-btn.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 42%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-btn.is-danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ekdp-danger) 56%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 18%, transparent); }\n.ekdp-ck-btn.is-danger-solid { border-color: transparent; background: var(--ekdp-danger); color: #ffffff; }\n.ekdp-ck-btn.is-danger-solid:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-danger) 88%, #000000); }\n.ekdp-ck-btn.is-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-ck-btn.is-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-btn.is-active { border-color: color-mix(in srgb, var(--ekdp-accent) 48%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; flex-shrink: 0; }\n.ekdp-ck-link-btn { border: 0; padding: 0; background: transparent; color: var(--ekdp-accent); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; text-decoration: none; white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-link-btn:hover { text-decoration: underline; }\n.ekdp-ck-triage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 8px; flex-shrink: 0; }\n.ekdp-ck-root.is-compact .ekdp-ck-triage { padding: 10px 12px 6px; gap: 6px; }\n.ekdp-ck-pill-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text); font-family: var(--ekdp-font-ui); cursor: pointer; text-align: left; transition: border-color 0.12s ease, background-color 0.12s ease; }\n.ekdp-ck-pill-btn:hover { background: var(--ekdp-hover); }\n.ekdp-ck-pill-btn[aria-pressed="true"] { border-color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-warning.has-items { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-danger.has-items { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 9%, var(--ekdp-surface)); }\n.ekdp-ck-pill-btn.tone-accent.has-items { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); }\n.ekdp-ck-pill-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ekdp-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-pill-count { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; color: var(--ekdp-text); }\n.ekdp-ck-pill-btn.tone-warning.has-items .ekdp-ck-pill-count { color: var(--ekdp-warning); }\n.ekdp-ck-pill-btn.tone-danger.has-items .ekdp-ck-pill-count { color: var(--ekdp-danger); }\n.ekdp-ck-pill-btn.tone-accent.has-items .ekdp-ck-pill-count { color: var(--ekdp-accent); }\n.ekdp-ck-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ekdp-text-muted); flex-shrink: 0; }\n.ekdp-ck-dot.is-warning { background: var(--ekdp-warning); }\n.ekdp-ck-dot.is-danger { background: var(--ekdp-danger); }\n.ekdp-ck-dot.is-accent { background: var(--ekdp-accent); }\n.ekdp-ck-dot.is-success { background: var(--ekdp-success); }\n.ekdp-ck-dot.is-live { animation: ekdp-ck-pulse 1.8s ease-in-out infinite; }\n@keyframes ekdp-ck-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n.ekdp-ck-banners { display: flex; flex-direction: column; gap: 6px; padding: 0 16px 8px; flex-shrink: 0; }\n.ekdp-ck-banners:empty { display: none; }\n.ekdp-ck-root.is-compact .ekdp-ck-banners { padding: 0 12px 6px; }\n.ekdp-ck-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); font-size: 12px; }\n.ekdp-ck-banner.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-banner.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-banner.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 42%, transparent); background: color-mix(in srgb, var(--ekdp-success) 10%, var(--ekdp-surface)); color: var(--ekdp-success); }\n.ekdp-ck-banner-text { min-width: 0; word-break: break-word; }\n.ekdp-ck-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 16px; }\n.ekdp-ck-root.is-compact .ekdp-ck-body { padding: 4px 12px 12px; gap: 12px; }\n.ekdp-ck-section { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-section-title { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; color: var(--ekdp-text-secondary); letter-spacing: 0.01em; }\n.ekdp-ck-section-count { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--ekdp-bg-secondary); border: 1px solid var(--ekdp-line); color: var(--ekdp-text-secondary); }\n.ekdp-ck-list { display: flex; flex-direction: column; gap: 8px; }\n.ekdp-ck-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-width: 0; }\n.ekdp-ck-card.is-approval { border-left-width: 3px; border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-stalled { border-left-width: 3px; border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 3%, var(--ekdp-surface)); }\n.ekdp-ck-card.is-running { border-left-width: 3px; border-left-color: var(--ekdp-accent); }\n.ekdp-ck-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-card-ident { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-session-title { font-size: 13px; font-weight: 600; color: var(--ekdp-text); background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-session-title:hover { color: var(--ekdp-accent); text-decoration: underline; }\n.ekdp-ck-badge { gap: 4px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); color: var(--ekdp-text-secondary); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }\n.ekdp-ck-badge.is-mono { font-family: var(--ekdp-font-mono); }\n.ekdp-ck-badge.is-tabular { font-variant-numeric: tabular-nums; }\n.ekdp-ck-badge.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 44%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 12%, transparent); color: var(--ekdp-warning); }\n.ekdp-ck-badge.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 44%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger); }\n.ekdp-ck-badge.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 44%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, transparent); color: var(--ekdp-accent); }\n.ekdp-ck-badge.is-success { border-color: color-mix(in srgb, var(--ekdp-success) 44%, transparent); background: color-mix(in srgb, var(--ekdp-success) 12%, transparent); color: var(--ekdp-success); }\n.ekdp-ck-timer { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ekdp-text-secondary); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-card.is-approval .ekdp-ck-timer { color: var(--ekdp-warning); }\n.ekdp-ck-card.is-stalled .ekdp-ck-timer { color: var(--ekdp-danger); }\n.ekdp-ck-detail-box { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-tool-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-summary { margin: 0; font-family: var(--ekdp-font-mono); font-size: 11.5px; line-height: 1.45; color: var(--ekdp-text); white-space: pre-wrap; word-break: break-word; max-height: 76px; overflow: hidden; }\n.ekdp-ck-summary.is-expanded { max-height: 280px; overflow-y: auto; }\n.ekdp-ck-reason { margin: 0; font-size: 12px; color: var(--ekdp-text-secondary); word-break: break-word; }\n.ekdp-ck-meta-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-context-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ck-context-bar { width: 52px; height: 4px; border-radius: 999px; background: var(--ekdp-line); overflow: hidden; flex-shrink: 0; }\n.ekdp-ck-context-fill { height: 100%; border-radius: 999px; background: var(--ekdp-accent); }\n.ekdp-ck-context-fill.is-warn { background: var(--ekdp-warning); }\n.ekdp-ck-context-fill.is-high { background: var(--ekdp-danger); }\n.ekdp-ck-subtasks { display: flex; flex-direction: column; gap: 5px; padding-top: 2px; }\n.ekdp-ck-subtask-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: var(--ekdp-radius-sm); border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); min-width: 0; }\n.ekdp-ck-subtask-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-subtask-title { font-size: 11.5px; font-weight: 500; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-subtask-meta { font-size: 11px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-ck-card-error { margin: 0; font-size: 11.5px; color: var(--ekdp-danger); word-break: break-word; }\n.ekdp-ck-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 28px 18px; border-radius: var(--ekdp-radius-md); border: 1px dashed var(--ekdp-border); background: var(--ekdp-bg-secondary); text-align: center; }\n.ekdp-ck-state-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ck-state-desc { margin: 0; font-size: 12px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; max-width: 420px; }\n.ekdp-ck-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--ekdp-line); background: var(--ekdp-bg); color: var(--ekdp-text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; flex-shrink: 0; flex-wrap: wrap; }\n.ekdp-ck-root.is-compact .ekdp-ck-foot { padding: 7px 12px; }\n.ekdp-ck-root.is-hud { container-type: inline-size; display: flex; flex-direction: column; background: var(--ekdp-surface); height: 100%; min-height: 0; overflow: hidden; border: 1px solid var(--ekdp-border); }\n.ekdp-ck-root.is-hud.is-collapsed { justify-content: center; align-items: stretch; -webkit-app-region: drag; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact { padding: 0; background: var(--ekdp-bg-secondary); border-radius: 10px; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered { padding: 8px; background: var(--ekdp-bg-secondary); }\n.ekdp-ck-hud-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; min-height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); -webkit-app-region: drag; user-select: none; flex-shrink: 0; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-compact .ekdp-ck-hud-bar { height: 100%; border-bottom: 0; background: transparent; }\n.ekdp-ck-root.is-hud.is-collapsed.is-collapsed-centered .ekdp-ck-hud-bar { height: 40px; border: 1px solid var(--ekdp-border); border-radius: 10px; background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-sm); }\n.ekdp-ck-hud-left { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }\n.ekdp-ck-hud-calm-tag { font-size: 11px; font-weight: 500; color: var(--ekdp-text-muted); white-space: nowrap; flex-shrink: 0; }\n.ekdp-ck-hud-calm-tag.is-danger { color: var(--ekdp-danger); }\n.ekdp-ck-hud-grip { flex: 1 1 16px; min-width: 16px; height: 100%; -webkit-app-region: drag; }\n.ekdp-ck-hud-nodrag { -webkit-app-region: no-drag; }\n.ekdp-ck-hud-pills { display: flex; align-items: center; gap: 4px; -webkit-app-region: no-drag; flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow: hidden; }\n.ekdp-ck-hud-pill { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); color: var(--ekdp-text-secondary); font-family: var(--ekdp-font-ui); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer; -webkit-app-region: no-drag; transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-pill.is-calm { background: transparent; color: var(--ekdp-text-muted); border-color: color-mix(in srgb, var(--ekdp-line) 80%, transparent); font-weight: 500; }\n.ekdp-ck-hud-pill:hover { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-pill.is-warning { border-color: color-mix(in srgb, var(--ekdp-warning) 52%, transparent); background: color-mix(in srgb, var(--ekdp-warning) 14%, var(--ekdp-surface)); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger { border-color: color-mix(in srgb, var(--ekdp-danger) 50%, transparent); background: color-mix(in srgb, var(--ekdp-danger) 14%, var(--ekdp-surface)); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent { border-color: color-mix(in srgb, var(--ekdp-accent) 46%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 12%, var(--ekdp-surface)); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-pill.is-warning.is-selected { border-color: var(--ekdp-warning); box-shadow: 0 0 0 1px var(--ekdp-warning); color: var(--ekdp-warning); }\n.ekdp-ck-hud-pill.is-danger.is-selected { border-color: var(--ekdp-danger); box-shadow: 0 0 0 1px var(--ekdp-danger); color: var(--ekdp-danger); }\n.ekdp-ck-hud-pill.is-accent.is-selected { border-color: var(--ekdp-accent); box-shadow: 0 0 0 1px var(--ekdp-accent); color: var(--ekdp-accent); }\n.ekdp-ck-hud-controls { display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; flex: 0 0 auto; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ekdp-text-secondary); cursor: pointer; flex-shrink: 0; -webkit-app-region: no-drag; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ck-hud-icon-btn:disabled { opacity: 0.45; cursor: default; }\n.ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }\n.ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-hud-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; transition: opacity 120ms ease, transform 120ms ease; }\n.ekdp-ck-hud-body.is-entering { opacity: 0.92; transform: translateY(-2px); }\n.ekdp-ck-hud-batch-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11px; color: var(--ekdp-text-secondary); flex-shrink: 0; }\n.ekdp-ck-hud-btn-nodrag { -webkit-app-region: no-drag; }\n.ekdp-ck-hud-body::-webkit-scrollbar { width: 5px; height: 5px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-track { background: transparent; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ekdp-text-muted) 42%, transparent); border-radius: 999px; }\n.ekdp-ck-hud-body::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ekdp-text-muted) 68%, transparent); }\n.ekdp-ck-hud-content { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 6px 8px; flex-shrink: 0; min-width: 0; }\n.ekdp-ck-hud-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 48px; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--ekdp-line); border-left-width: 3px; background: var(--ekdp-bg-secondary); cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease; flex-shrink: 0; }\n.ekdp-ck-hud-item:hover { background: var(--ekdp-hover); }\n.ekdp-ck-hud-item.is-approval { border-left-color: var(--ekdp-warning); background: color-mix(in srgb, var(--ekdp-warning) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-approval:hover { background: color-mix(in srgb, var(--ekdp-warning) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled { border-left-color: var(--ekdp-danger); background: color-mix(in srgb, var(--ekdp-danger) 5%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-stalled:hover { background: color-mix(in srgb, var(--ekdp-danger) 10%, var(--ekdp-surface)); }\n.ekdp-ck-hud-item.is-running { border-left-color: var(--ekdp-accent); }\n.ekdp-ck-hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }\n.ekdp-ck-hud-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-hud-title-line { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-hud-title-line:has(.ekdp-ck-badge + .ekdp-ck-badge) { flex-wrap: wrap; row-gap: 2px; }\n.ekdp-ck-hud-item.is-running .ekdp-ck-badge + .ekdp-ck-badge + .ekdp-ck-hud-session { flex: 1 1 6em; }\n.ekdp-ck-hud-title-line > .ekdp-ck-badge { flex-shrink: 0; white-space: nowrap; }\n.ekdp-ck-hud-session { font-size: 12px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }\n.ekdp-ck-hud-snippet { font-family: var(--ekdp-font-mono); font-size: 11px; color: var(--ekdp-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-hud-snippet.is-error { font-family: var(--ekdp-font-ui); color: var(--ekdp-danger); }\n.ekdp-ck-hud-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: nowrap; }\n.ekdp-ck-hud-calm { font-size: 12px; color: var(--ekdp-text-muted); display: flex; align-items: center; gap: 6px; padding: 6px 4px; min-height: 28px; }\n.ekdp-ck-hud-empty-filter { display: flex; align-items: center; justify-content: center; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--ekdp-line); background: transparent; color: var(--ekdp-text-muted); font-family: var(--ekdp-font-ui); font-size: 11.5px; cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease; }\n.ekdp-ck-hud-empty-filter:hover { background: var(--ekdp-hover); color: var(--ekdp-accent); }\n.ekdp-ck-hud-notice { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--ekdp-accent) 32%, transparent); background: color-mix(in srgb, var(--ekdp-accent) 8%, var(--ekdp-surface)); color: var(--ekdp-text-secondary); font-size: 11px; flex-shrink: 0; }\n.ekdp-ck-hud-notice > span { min-width: 0; overflow-wrap: anywhere; }\n.ekdp-ck-float { position: fixed; right: 16px; bottom: 16px; z-index: 9300; pointer-events: auto; max-width: min(440px, calc(100vw - 32px)); }\n.ekdp-ck-float-card { display: flex; flex-direction: column; border-radius: var(--ekdp-radius-lg); border: 1px solid var(--ekdp-border); background: var(--ekdp-surface-elevated); box-shadow: var(--ekdp-shadow-md); overflow: hidden; }\n.ekdp-ck-float-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 40px; padding: 6px 8px; background: var(--ekdp-bg-secondary); flex-wrap: nowrap; }\n.ekdp-ck-float-card.is-expanded .ekdp-ck-float-bar { border-bottom: 1px solid var(--ekdp-line); }\n.ekdp-ck-float-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-float-body { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--ekdp-surface); max-height: 280px; overflow-y: auto; scroll-behavior: smooth; }\n.ekdp-ck-float-mode-note { font-size: 11px; color: var(--ekdp-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.ekdp-ck-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--ekdp-radius-sm); border: 1px solid color-mix(in srgb, var(--ekdp-accent) 28%, var(--ekdp-line)); background: color-mix(in srgb, var(--ekdp-accent) 7%, var(--ekdp-surface)); font-size: 12px; color: var(--ekdp-text-secondary); }\n.ekdp-ck-recent-list { display: flex; flex-direction: column; gap: 6px; }\n.ekdp-ck-recent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px; border-radius: var(--ekdp-radius-md); border: 1px solid var(--ekdp-line); background: var(--ekdp-surface); cursor: pointer; text-align: left; width: 100%; font-family: var(--ekdp-font-ui); transition: background-color 0.12s ease, border-color 0.12s ease; }\n.ekdp-ck-recent-row:hover { background: var(--ekdp-hover); border-color: var(--ekdp-border); }\n.ekdp-ck-recent-row:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ck-recent-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ck-recent-title { font-size: 12.5px; font-weight: 600; color: var(--ekdp-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ck-recent-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--ekdp-text-muted); font-variant-numeric: tabular-nums; }\n.ekdp-ck-state-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }\n/* Keep the close target fixed as counters grow. An expanded four-counter\n   row shares its width with two additional toolbar buttons. */\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-bar:has([data-ekdp-hud-filter="suspected"]) { gap: 4px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) { gap: 2px; }\n.ekdp-ck-root.is-expanded .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 3px; font-size: 10.5px; }\n@container (max-width: 360px) {\n  .ekdp-ck-hud-pill { padding: 0 6px; font-size: 10.5px; }\n}\n@container (max-width: 332px) {\n  .ekdp-ck-hud-bar { padding: 0 8px; gap: 4px; }\n  .ekdp-ck-hud-pills { gap: 3px; }\n  .ekdp-ck-hud-pill { padding: 0 5px; height: 22px; }\n  .ekdp-ck-hud-pills:has([data-ekdp-hud-filter="suspected"]) .ekdp-ck-hud-pill { padding-inline: 4px; }\n  .ekdp-ck-hud-controls { gap: 1px; }\n  .ekdp-ck-hud-open-secondary { display: none; }\n}\n@container (max-width: 440px) {\n  .ekdp-ck-triage { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n  .ekdp-ck-pill-btn { padding: 7px 8px; flex-direction: column; align-items: flex-start; gap: 4px; }\n  .ekdp-ck-card-top { flex-direction: column; gap: 4px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ck-dot.is-live { animation: none; }\n  .ekdp-ck-hud-body, .ekdp-ck-float-body { scroll-behavior: auto; transition: none; }\n  .ekdp-ck-hud-body.is-entering { opacity: 1; transform: none; }\n  .ekdp-ck-btn, .ekdp-ck-pill-btn, .ekdp-ck-icon-btn, .ekdp-ck-hud-icon-btn, .ekdp-ck-hud-pill { transition: none; }\n}\n\n.ekdp-ck-subtitle { white-space: normal; max-width: 62ch; }\n.ekdp-ck-triage.has-concerns { grid-template-columns: repeat(4, minmax(0, 1fr)); }\n.ekdp-ck-card.is-suspected, .ekdp-ck-hud-item.is-suspected {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 52%, var(--ekdp-line));\n  background: color-mix(in srgb, var(--ekdp-warning) 7%, var(--ekdp-surface));\n}\n.ekdp-ck-hud-item.is-suspected .ekdp-ck-timer { color: var(--ekdp-warning); }\n@container (max-width: 440px) {\n  .ekdp-ck-triage.has-concerns { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n}\n';
 
 // plugins/cockpit-src/src/services/hud-bridge.js
 var HUD_EXPANDED_WIDTH = 376;
@@ -934,7 +1721,7 @@ var COMMAND_GUARD_OPEN = "kimicode-plus.guard.open";
 var COMMAND_GUARD_SNAPSHOT = "kimicode-plus.guard.alertSnapshot";
 var HUD_GUARD_BUDGET_BYTES = 24 * 1024;
 var kinds = /* @__PURE__ */ new Set(["TOOL_LOOP", "TASK_STALLED", "CACHE_MISS_SPIKE"]);
-var encoder = new TextEncoder();
+var encoder2 = new TextEncoder();
 var warningKinds = { TASK_STALL_SUSPECTED: "TASK_STALLED", CACHE_DROP_NOTICE: "CACHE_MISS_SPIKE" };
 function canonicalKind(kind) {
   return Object.hasOwn(warningKinds, kind) ? warningKinds[kind] : kind;
@@ -943,7 +1730,48 @@ function trim(value, limit) {
   return typeof value === "string" ? Array.from(value.trim()).slice(0, limit).join("") : "";
 }
 function guardAlertKey(alert) {
-  return JSON.stringify([alert.sessionId, alert.taskId ? `task:${alert.taskId}` : canonicalKind(alert.kind)]);
+  const agent = trim(alert?.agentId, 160) || "main";
+  return JSON.stringify([alert.sessionId, alert.taskId ? [agent, alert.taskId] : canonicalKind(alert.kind)]);
+}
+function isCompatibleReason(local, guard) {
+  if (!local?.reasonCode || !guard?.reasonCode) return true;
+  return String(local.reasonCode).toLowerCase() === String(guard.reasonCode).toLowerCase();
+}
+function guardScope(alert) {
+  return JSON.stringify([
+    guardAlertKey(alert),
+    alert.reasonCode,
+    alert.runId || "",
+    alert.startedAtMs || 0,
+    alert.endedAtMs || 0,
+    alert.turnId || "",
+    alert.interactionId || ""
+  ]);
+}
+function guardReceipt(alert) {
+  return JSON.stringify([guardScope(alert), alert.id, alert.level, alert.guardGeneration || 0]);
+}
+function stampGuardAlerts(previous, alerts, generation) {
+  const prior = new Map(previous.map((a) => [guardScope(a), a]));
+  return alerts.map((alert) => {
+    const old = prior.get(guardScope(alert));
+    const guardGeneration = alert.guardGeneration || old?.guardGeneration || generation;
+    const stamped = { ...alert, guardGeneration };
+    return { ...stamped, key: "guard:" + guardReceipt(stamped) };
+  });
+}
+function sameTaskExecution(local, guard) {
+  if (taskSlot(local) !== taskSlot(guard)) return false;
+  const s = taskStartedAtOf(local), g = taskStartedAtOf(guard);
+  const end = taskEndedAtOf(local), otherEnd = taskEndedAtOf(guard);
+  if (s && g && s !== g || end && otherEnd && end !== otherEnd) return false;
+  if (end && g && end < g || otherEnd && s && otherEnd < s) return false;
+  if (taskRunIdOf(local) && taskRunIdOf(guard) && taskRunIdOf(local) !== taskRunIdOf(guard)) return false;
+  if (local.turnId && guard.turnId && local.turnId !== guard.turnId) return false;
+  if (taskRunIdOf(guard) && !taskRunIdOf(local) && !(s && s === g) && !(end && end === otherEnd)) return false;
+  if (hasConflictingTerminalState(guard) && (end || local.terminalError || isDefinitelyTerminalError(local))) return false;
+  if (local.active && (otherEnd || guard.terminal === true || isDefinitelyTerminalError(guard))) return false;
+  return true;
 }
 function normalizeGuardAlerts(raw, nowMs = Date.now()) {
   if (!Array.isArray(raw)) return [];
@@ -958,9 +1786,17 @@ function normalizeGuardAlerts(raw, nowMs = Date.now()) {
     const durationMs = Number.isFinite(rawDuration) ? Math.max(0, rawDuration) : 0;
     const level = Object.hasOwn(warningKinds, alert.kind) || alert.level === "suspected_stall" || alert.severity === "warning" || kind === "CACHE_MISS_SPIKE" ? "suspected_stall" : "confirmed_anomaly";
     const reasonCode = trim(alert.reasonCode, 60);
+    const startedAtMs = Number.isFinite(Number(alert.startedAtMs)) && Number(alert.startedAtMs) > 0 ? Number(alert.startedAtMs) : 0;
+    const endedAtMs = Number.isFinite(Number(alert.endedAtMs)) && Number(alert.endedAtMs) > 0 ? Number(alert.endedAtMs) : 0;
+    const updatedAtMs = Number.isFinite(Number(alert.updatedAtMs)) && Number(alert.updatedAtMs) > 0 ? Number(alert.updatedAtMs) : 0;
+    const runId = trim(alert.runId, 120);
+    const turnId = trim(alert.turnId, 120);
+    const status = trim(alert.status, 40);
+    const phase = trim(alert.phase, 40);
+    const stateReason = trim(alert.stateReason ?? alert.state_reason, 80);
+    const outcome = trim(alert.outcome, 40);
     const entry = {
       id,
-      key: `guard:${id}`,
       source: "guard",
       sessionId,
       sessionTitle: trim(alert.sessionTitle, 160) || sessionId,
@@ -977,35 +1813,89 @@ function normalizeGuardAlerts(raw, nowMs = Date.now()) {
       at,
       lastProgressMs: Math.max(0, Number(alert.lastProgressMs) || 0),
       evidenceSource: trim(alert.evidenceSource, 80),
-      interactionId: trim(alert.interactionId, 160)
+      interactionId: trim(alert.interactionId, 160),
+      ...startedAtMs ? { startedAtMs } : {},
+      ...endedAtMs ? { endedAtMs } : {},
+      ...updatedAtMs ? { updatedAtMs } : {},
+      ...runId ? { runId } : {},
+      ...turnId ? { turnId } : {},
+      ...status ? { status } : {},
+      ...phase ? { phase } : {},
+      ...stateReason ? { stateReason } : {},
+      ...alert.retrying === true ? { retrying: true } : {},
+      ...outcome ? { outcome } : {},
+      ...typeof alert.active === "boolean" ? { active: alert.active } : {},
+      ...typeof alert.terminal === "boolean" ? { terminal: alert.terminal } : {},
+      ...Number.isFinite(Number(alert.guardGeneration)) ? { guardGeneration: Number(alert.guardGeneration) } : {}
     };
-    const key2 = guardAlertKey(entry);
+    const key2 = guardScope(entry);
+    entry.key = "guard:" + guardReceipt(entry);
     const previous = grouped.get(key2);
     if (!previous || (previous.level === entry.level ? at >= previous.at : entry.level === "confirmed_anomaly")) grouped.set(key2, entry);
   }
   return [...grouped.values()].sort((a, b) => Number(b.level === "confirmed_anomaly") - Number(a.level === "confirmed_anomaly") || b.at - a.at).slice(0, 20);
 }
-function mergeGuardAlerts(classified, guardAlerts, liveIds) {
-  const byIssue = new Map([...classified.stalledOrError, ...classified.suspected].map((item) => [guardAlertKey(item), item]));
+function mergeGuardAlerts(classified, guardAlerts, liveIds, archivedLocalIndex = null, bindings = /* @__PURE__ */ new Map()) {
+  const issues = [...classified.stalledOrError, ...classified.suspected];
+  const byIssue = new Map(issues.map((item, index) => [guardAlertKey(item), index]));
+  const present = new Set(guardAlerts.map(guardReceipt));
+  for (const id of bindings.keys()) if (!present.has(id)) bindings.delete(id);
   for (const guard of guardAlerts) {
     if (!liveIds.has(guard.sessionId)) continue;
     if (guard.interactionId && classified.approvals.some((item) => item.sessionId === guard.sessionId && item.interactionId === guard.interactionId)) continue;
     const key2 = guardAlertKey(guard);
-    const local = byIssue.get(key2);
-    if (!local) byIssue.set(key2, guard);
-    else {
-      const stronger = local.level === "confirmed_anomaly" ? local : guard;
-      byIssue.set(key2, { ...local, ...stronger, key: local.key, guardDetails: true });
+    const receipt = guardReceipt(guard);
+    const localIndex = byIssue.get(key2);
+    const local = issues[localIndex];
+    const matches = (item) => item && isCompatibleReason(item, guard) && sameTaskExecution(item, guard);
+    const archived = archivedLocalIndex?.get(key2);
+    let prior = bindings.get(receipt);
+    const current = classified.sessionMetaById?.get(guard.sessionId)?.tasks?.find((task) => taskSlot(task) === taskSlot(guard));
+    const identified = Boolean(guard.runId || guard.startedAtMs || guard.endedAtMs);
+    if (prior && !identified && current && (!sameTaskExecution(current, prior) || hasConflictingTerminalState(current) || prior.endedAtMs && current.active && Math.max(current.updatedAtMs, current.lastProgressMs) > prior.endedAtMs)) {
+      bindings.delete(receipt);
+      prior = null;
     }
+    if (matches(archived)) {
+      bindings.set(receipt, archived);
+      continue;
+    }
+    if (prior && (!local || identified && !matches(local)) && matches(prior)) {
+      if (prior.archived) continue;
+      issues.push({ ...prior, guardReceipt: receipt });
+      continue;
+    }
+    if (!local || local.guardDetails || !matches(local)) {
+      issues.push({ ...guard, guardReceipt: receipt });
+      continue;
+    }
+    const stronger = local.level === "confirmed_anomaly" ? local : guard;
+    const merged = {
+      ...local,
+      ...stronger,
+      key: local.key,
+      guardDetails: true,
+      guardId: guard.id,
+      guardReceipt: receipt,
+      guardGeneration: guard.guardGeneration,
+      startedAtMs: local.startedAtMs || guard.startedAtMs || 0,
+      endedAtMs: local.endedAtMs || guard.endedAtMs || 0,
+      rawEndedAt: local.rawEndedAt || guard.endedAtMs || 0,
+      runId: local.runId || guard.runId || "",
+      turnId: local.turnId || guard.turnId || ""
+    };
+    if (isDefinitelyTerminalError(local)) {
+      bindings.set(receipt, { ...merged, activeTasks: [], stalledTasks: [] });
+    }
+    issues[localIndex] = merged;
   }
-  const issues = [...byIssue.values()];
   return {
     stalledOrError: issues.filter((item) => item.level === "confirmed_anomaly"),
     suspected: issues.filter((item) => item.level === "suspected_stall")
   };
 }
 function budgetHudGuardSnapshot(alerts, updatedAt, budget = HUD_GUARD_BUDGET_BYTES) {
-  const size = (snapshot2) => encoder.encode(JSON.stringify(snapshot2)).byteLength;
+  const size = (snapshot2) => encoder2.encode(JSON.stringify(snapshot2)).byteLength;
   const snapshot = { version: 2, updatedAt, dropped: 0, alerts: normalizeGuardAlerts(alerts, updatedAt).map((alert) => ({
     id: alert.id,
     sessionId: alert.sessionId,
@@ -1021,7 +1911,20 @@ function budgetHudGuardSnapshot(alerts, updatedAt, budget = HUD_GUARD_BUDGET_BYT
     evidenceSource: alert.evidenceSource || void 0,
     lastProgressMs: alert.lastProgressMs || void 0,
     interactionId: alert.interactionId || void 0,
-    agentId: alert.agentId === "main" ? void 0 : alert.agentId
+    agentId: alert.agentId === "main" ? void 0 : alert.agentId,
+    ...alert.guardGeneration ? { guardGeneration: alert.guardGeneration } : {},
+    ...alert.startedAtMs ? { startedAtMs: alert.startedAtMs } : {},
+    ...alert.endedAtMs ? { endedAtMs: alert.endedAtMs } : {},
+    ...alert.updatedAtMs ? { updatedAtMs: alert.updatedAtMs } : {},
+    ...alert.runId ? { runId: alert.runId } : {},
+    ...alert.turnId ? { turnId: alert.turnId } : {},
+    ...alert.status ? { status: alert.status } : {},
+    ...alert.phase ? { phase: alert.phase } : {},
+    ...alert.stateReason ? { stateReason: alert.stateReason } : {},
+    ...alert.retrying ? { retrying: true } : {},
+    ...alert.outcome ? { outcome: alert.outcome } : {},
+    ...typeof alert.active === "boolean" ? { active: alert.active } : {},
+    ...typeof alert.terminal === "boolean" ? { terminal: alert.terminal } : {}
   })) };
   if (size(snapshot) <= budget) return snapshot;
   for (const limit of [180, 70, 32]) {
@@ -1054,6 +1957,16 @@ function progressActionLabel(item) {
 function issueEvidence(item) {
   return [item.lastProgressMs ? `最后进展 ${formatClock(item.lastProgressMs)}` : "", item.evidenceSource ? `依据：${item.evidenceSource}` : ""].filter(Boolean).join(" · ");
 }
+function hudRunningSnippet(item) {
+  const meta = [
+    item.model || "",
+    item.activeTool ? `执行 ${item.activeTool}` : "",
+    item.coverageLimited ? "详情覆盖不足" : "",
+    item.activeTaskCount > 0 ? `${item.activeTaskCount} 个后台任务` : ""
+  ].filter(Boolean).join(" · ") || (item.isBackground ? "后台任务运行中" : "对话运行中");
+  const task = item.activeTasks.find((task2) => task2.elapsedMs >= (task2.thresholdMs || 15 * 6e4)) || item.activeTasks[0];
+  return item.source === "relay" ? item.relaySummary || meta : task ? `${taskKindLabel(task.kind)} · ${task.label}` : meta;
+}
 function liveClock(sinceMs, prefix = "", fallback = "0s") {
   if (!(sinceMs > 0)) return { text: fallback };
   return {
@@ -1062,7 +1975,63 @@ function liveClock(sinceMs, prefix = "", fallback = "0s") {
     text: `${prefix}${formatDuration(Math.max(0, Date.now() - sinceMs))}`
   };
 }
-function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner }) {
+function stoppableTasks(item) {
+  return item.level === "suspected_stall" ? [] : (item.stalledTasks || []).filter((task) => task.active && task.detached !== false && task.reasonCode !== "approval");
+}
+function stopTaskKey(sessionId, task) {
+  return "stop-task:" + taskInstanceKey({ ...task, sessionId, reasonCode: task.reasonCode || "error" });
+}
+var rowVersions = /* @__PURE__ */ new WeakMap();
+function rowSignature(item, state) {
+  const { evidence, activeTasks, stalledTasks, elapsedMs, durationMs, waitingMs, ...fields } = item;
+  const action = (key2) => [state.confirmKey === key2, state.busyActions.has(key2), state.readback.has(key2)];
+  const active = activeTasks && !stalledTasks ? activeTasks.map((task) => [
+    task.agentId,
+    task.taskId,
+    task.kind,
+    task.description,
+    task.label,
+    task.lastProgressMs,
+    task.startedAtMs,
+    task.elapsedMs >= (task.thresholdMs || 15 * 6e4)
+  ]) : null;
+  const stops = stoppableTasks(item).map((task) => {
+    const key2 = stopTaskKey(item.sessionId, task);
+    return [key2, task.description, task.kind, task.status, action(key2)];
+  });
+  return JSON.stringify([
+    fields,
+    active,
+    stops,
+    canDismissIssue(item),
+    canSnoozeIssue(item),
+    state.cardErrors.get(item.key),
+    state.cardErrors.get(item.sessionId),
+    state.expandedSummaries.has(item.key),
+    action("open:" + item.sessionId),
+    action("approve:" + item.key),
+    action("abort:" + item.sessionId)
+  ]);
+}
+function reconcileCardRows(parent, prefix, rows, state, closeMain = false) {
+  const existing = new Map([...parent.children].map((node) => [node.getAttribute("data-view-key"), node]));
+  const versions = [];
+  const nodes = rows.map(([item, render]) => {
+    const previous = existing.get(item.key);
+    const version = rowVersions.get(previous);
+    const signature = rowSignature(item, state);
+    versions.push({ signature, evidence: item.evidence, render });
+    if (version?.signature === signature && version.render === render && version.evidence === item.evidence) {
+      return previous;
+    }
+    const node = render(parent.ownerDocument, item, { closeMain });
+    node.setAttribute("data-view-key", item.key);
+    return node;
+  });
+  reconcileViewChildren(parent, [...prefix, ...nodes]);
+  versions.forEach((version, i) => rowVersions.set(parent.children[prefix.length + i], version));
+}
+function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue }) {
   function renderConfirmableButton(doc, { confirmKey, busyKey, label, confirmLabel, busyLabel, variantClass = "is-danger", extraClass = "", stopPropagation = false, onConfirm }) {
     const isBusy = state.busyActions.has(busyKey);
     const isArmed = state.confirmKey === confirmKey;
@@ -1239,9 +2208,9 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
   function renderStalledCard(doc, item, { closeMain }) {
     const cardError = state.cardErrors.get(item.sessionId) || "";
     const suspected = item.level === "suspected_stall";
-    const tasksToShow = item.stalledTasks?.filter((task) => task.active && !suspected && task.reasonCode !== "approval") || [];
+    const tasksToShow = stoppableTasks(item);
     const subtaskList = tasksToShow.length > 0 ? el(doc, "div", { class: "ekdp-ck-subtasks" }, tasksToShow.map((task) => {
-      const confirmKey = `stop-task:${item.sessionId}:${task.taskId}`;
+      const confirmKey = stopTaskKey(item.sessionId, task);
       const busyKey = confirmKey;
       return el(doc, "div", { class: "ekdp-ck-subtask-row" }, [
         el(doc, "div", { class: "ekdp-ck-subtask-main" }, [
@@ -1316,6 +2285,33 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
         onConfirm: () => abortSession(item.sessionId, item.sessionTitle)
       }));
     }
+    if (!isRelayFailed && canDismissIssue(item)) {
+      actions.push(el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn is-ghost is-xs ekdp-ck-hud-nodrag",
+        "data-ekdp-hud-action": "dismiss-issue",
+        title: "忽略此报错（同一次故障不再提示）",
+        "aria-label": `忽略此报错：${item.taskId || item.sessionTitle}`,
+        text: "忽略",
+        onClick: (event) => {
+          event?.stopPropagation?.();
+          void dismissIssue?.(item);
+        }
+      }));
+    } else if (!isRelayFailed && canSnoozeIssue(item)) {
+      actions.push(el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn is-ghost is-xs ekdp-ck-hud-nodrag",
+        "data-ekdp-hud-action": "snooze-issue",
+        title: "暂缓提醒 15 分钟，到期后自动恢复",
+        "aria-label": "暂缓 15 分钟",
+        text: "暂缓 15 分钟",
+        onClick: (event) => {
+          event?.stopPropagation?.();
+          void snoozeIssue?.(item);
+        }
+      }));
+    }
     return el(doc, "article", { class: `ekdp-ck-card ${suspected ? "is-suspected" : "is-stalled"}`, "data-view-key": item.key, "data-ekdp-session-id": item.sessionId }, [
       el(doc, "div", { class: "ekdp-ck-card-top" }, [
         el(doc, "div", { class: "ekdp-ck-card-ident" }, [
@@ -1370,6 +2366,15 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
     if (item.isBackground || item.activeTaskCount > 0) {
       const label = item.activeTaskCount > 0 ? `后台任务 ${item.activeTaskCount}` : "后台任务";
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-tabular", text: label }));
+    }
+    if (item.coverageLimited) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-warning", text: "详情覆盖不足" }));
+    }
+    if (item.subtaskErrorCount > 0) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-danger is-tabular", text: `子任务异常 ${item.subtaskErrorCount}` }));
+    }
+    if (item.subtaskConcernCount > 0) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-warning is-tabular", text: `关注 ${item.subtaskConcernCount}` }));
     }
     if (item.usage) {
       const ctxLabel = item.usage.percent !== null ? `上下文 ${item.usage.percent}% (${formatTokens(item.usage.contextTokens)}/${formatTokens(item.usage.contextLimit)})` : `上下文 ${formatTokens(item.usage.contextTokens)}`;
@@ -1656,6 +2661,29 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           extraClass: "is-xs",
           stopPropagation: true,
           onConfirm: () => abortSession(item.sessionId, item.sessionTitle)
+        }) : null,
+        canDismissIssue(item) ? el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-ghost is-xs ekdp-ck-hud-nodrag",
+          "data-ekdp-hud-action": "dismiss-issue",
+          title: "忽略此报错（同一次故障不再提示）",
+          "aria-label": `忽略此报错：${item.taskId || item.sessionTitle}`,
+          text: "忽略",
+          onClick: (event) => {
+            event.stopPropagation();
+            void dismissIssue?.(item);
+          }
+        }) : canSnoozeIssue(item) ? el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-ghost is-xs ekdp-ck-hud-nodrag",
+          "data-ekdp-hud-action": "snooze-issue",
+          title: "暂缓提醒 15 分钟，到期后自动恢复",
+          "aria-label": "暂缓 15 分钟",
+          text: "暂缓 15 分钟",
+          onClick: (event) => {
+            event.stopPropagation();
+            void snoozeIssue?.(item);
+          }
         }) : null
       ])
     ]);
@@ -1665,13 +2693,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
     const cardError = state.cardErrors.get(item.sessionId) || "";
     const hasBg = Boolean(item.isBackground || item.activeTaskCount > 0);
     const bgLabel = item.activeTaskCount > 0 ? `后台任务 ${item.activeTaskCount}` : "后台任务";
-    const meta = [
-      item.model || "",
-      item.activeTool ? `执行 ${item.activeTool}` : "",
-      item.activeTaskCount > 0 ? `${item.activeTaskCount} 个后台任务` : ""
-    ].filter(Boolean).join(" · ") || (item.isBackground ? "后台任务运行中" : "对话运行中");
-    const task = item.activeTasks.find((task2) => task2.elapsedMs >= (task2.thresholdMs || 15 * 6e4)) || item.activeTasks[0];
-    const snippetText = cardError || (isRelayOnly ? item.relaySummary || meta : task ? `${taskKindLabel(task.kind)} · ${task.label}` : meta);
+    const snippetText = cardError || hudRunningSnippet(item);
     return el(doc, "div", {
       class: `ekdp-ck-hud-item is-running${item.isBackground ? " is-background" : ""}`,
       title: isRelayOnly ? "点击打开任务接力" : "点击打开对话",
@@ -1689,6 +2711,8 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
           item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
           item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           hasBg ? el(doc, "span", { class: "ekdp-ck-badge is-accent is-tabular", text: bgLabel }) : null,
+          item.subtaskErrorCount > 0 ? el(doc, "span", { class: "ekdp-ck-badge is-danger is-tabular", text: `子任务异常 ${item.subtaskErrorCount}` }) : null,
+          item.subtaskConcernCount > 0 ? el(doc, "span", { class: "ekdp-ck-badge is-warning is-tabular", text: `关注 ${item.subtaskConcernCount}` }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.startedAtMs) })
         ]),
@@ -1744,6 +2768,7 @@ function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender
 var COCKPIT_INTRO = "所有正在跑和等你确认的对话一处看，正常长任务不误报，真正卡住或报错优先提醒。";
 function cockpitEmptyTitle(state) {
   if (state.error || state.disconnected) return "刷新暂不可用";
+  if (state.hasBlockedSessions) return "仍有对话等待处理或恢复";
   return state.scannedCount ? "当前对话都空闲" : "暂无对话";
 }
 
@@ -1763,6 +2788,7 @@ function createCockpitPanel({
   hasNativeHudApi,
   toggleHud,
   dismissHudHints,
+  dismissAllIssues,
   openMainArea,
   refreshAll,
   closeMainArea,
@@ -1784,6 +2810,21 @@ function createCockpitPanel({
     element.replaceChildren(root);
     renderedRoots.add(root);
     const stopWatching = watchSurface(root);
+    const inner = el(doc, "div", { class: "ekdp-ck-inner" });
+    const bodyEl = el(doc, "div", { class: "ekdp-ck-body" });
+    const sections = /* @__PURE__ */ new Map();
+    function cardSection(group, label, heading, items, render) {
+      let parts = sections.get(group);
+      if (!parts) {
+        const section = el(doc, "section", { class: "ekdp-ck-section", "data-view-key": "section:" + group });
+        const list = el(doc, "div", { class: "ekdp-ck-list" });
+        sections.set(group, parts = { section, list });
+      }
+      parts.section.setAttribute("aria-label", label);
+      reconcileCardRows(parts.list, [], items.map((item) => [item, render]), state, isMainArea);
+      reconcileViewChildren(parts.section, [heading, parts.list]);
+      return parts.section;
+    }
     const draw = () => {
       if (isDisposed() || !root.isConnected) return;
       if (isNativeHudSurface(ctx, root) || isNativeHudSurface(ctx, element)) {
@@ -1833,7 +2874,7 @@ function createCockpitPanel({
           }, [svgIcon(doc, BACK_ICON_PATH, 13), "返回"])
         );
       }
-      const statusSummary = state.disconnected ? "核心暂未连接" : state.approvals.length > 0 ? `${state.approvals.length} 项待审批` : state.stalledOrError.length > 0 ? `${state.stalledOrError.length} 项异常需排查` : state.suspected.length > 0 ? `${state.suspected.length} 项需关注` : state.running.length > 0 ? `${state.running.length} 个对话运行中` : "运行平稳";
+      const statusSummary = state.disconnected ? "核心暂未连接" : state.approvals.length > 0 ? `${state.approvals.length} 项待审批` : state.stalledOrError.length > 0 ? `${state.stalledOrError.length} 项异常需排查` : state.suspected.length > 0 ? `${state.suspected.length} 项需关注` : state.running.length > 0 ? `${state.running.length} 个对话运行中` : state.hasBlockedSessions ? "等待处理或恢复" : "运行平稳";
       const header = el(doc, "header", { class: "ekdp-ck-head" }, [
         el(doc, "div", { class: "ekdp-ck-head-left" }, [
           el(doc, "span", { class: "ekdp-ck-title-icon" }, [svgIcon(doc, ACTIVITY_ICON_PATH, 14)]),
@@ -2007,7 +3048,9 @@ function createCockpitPanel({
           ]));
         }
         if (showApprovals) {
-          bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "等你确认" }, [
+          bodyChildren.push(cardSection(
+            "approvals",
+            "等你确认",
             el(doc, "div", { class: "ekdp-ck-section-head" }, [
               el(doc, "h3", { class: "ekdp-ck-section-title" }, [
                 el(doc, "span", { class: "ekdp-ck-dot is-warning", "aria-hidden": "true" }),
@@ -2015,33 +3058,56 @@ function createCockpitPanel({
                 el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.approvals.length) })
               ])
             ]),
-            el(doc, "div", { class: "ekdp-ck-list" }, state.approvals.map((item) => renderApprovalCard(doc, item, { closeMain: isMainArea })))
-          ]));
+            state.approvals,
+            renderApprovalCard
+          ));
         }
         if (showStalled) {
-          bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "已确认异常" }, [
+          const dismissable = state.stalledOrError.filter((item) => canDismissIssue(item));
+          const stalledSessions = new Set(state.stalledOrError.map((item) => item?.sessionId).filter(Boolean)).size;
+          const stalledLabel = `${stalledSessions} 个会话，${state.stalledOrError.length} 条异常`;
+          bodyChildren.push(cardSection(
+            "stalled",
+            `已确认异常（${stalledLabel}）`,
             el(doc, "div", { class: "ekdp-ck-section-head" }, [
-              el(doc, "h3", { class: "ekdp-ck-section-title" }, [
+              el(doc, "h3", { class: "ekdp-ck-section-title", title: stalledLabel }, [
                 el(doc, "span", { class: "ekdp-ck-dot is-danger", "aria-hidden": "true" }),
                 "已确认异常",
-                el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.stalledOrError.length) })
-              ])
+                el(doc, "span", { class: "ekdp-ck-section-count", title: stalledLabel, text: String(state.stalledOrError.length) })
+              ]),
+              dismissable.length > 0 ? el(doc, "button", {
+                type: "button",
+                class: "ekdp-ck-btn is-ghost is-xs",
+                "data-ekdp-hud-action": "dismiss-all-issues",
+                title: "忽略当前列出的全部已结束报错",
+                text: `全部忽略（${dismissable.length}）`,
+                onClick: () => {
+                  const snapshot = dismissable.slice();
+                  void dismissAllIssues?.(snapshot);
+                }
+              }) : null
             ]),
-            el(doc, "div", { class: "ekdp-ck-list" }, state.stalledOrError.map((item) => renderStalledCard(doc, item, { closeMain: isMainArea })))
-          ]));
+            state.stalledOrError,
+            renderStalledCard
+          ));
         }
         if (showSuspected) {
-          bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "疑似无进展" }, [
+          bodyChildren.push(cardSection(
+            "suspected",
+            "疑似无进展",
             el(doc, "h3", { class: "ekdp-ck-section-title" }, [
               el(doc, "span", { class: "ekdp-ck-dot is-warning", "aria-hidden": "true" }),
               "疑似无进展",
               el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.suspected.length) })
             ]),
-            el(doc, "div", { class: "ekdp-ck-list" }, state.suspected.map((item) => renderStalledCard(doc, item, { closeMain: isMainArea })))
-          ]));
+            state.suspected,
+            renderStalledCard
+          ));
         }
         if (showRunning) {
-          bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "运行中" }, [
+          bodyChildren.push(cardSection(
+            "running",
+            "运行中",
             el(doc, "div", { class: "ekdp-ck-section-head" }, [
               el(doc, "h3", { class: "ekdp-ck-section-title" }, [
                 el(doc, "span", { class: "ekdp-ck-dot is-accent is-live", "aria-hidden": "true" }),
@@ -2049,8 +3115,9 @@ function createCockpitPanel({
                 el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.running.length) })
               ])
             ]),
-            el(doc, "div", { class: "ekdp-ck-list" }, state.running.map((item) => renderRunningCard(doc, item, { closeMain: isMainArea })))
-          ]));
+            state.running,
+            renderRunningCard
+          ));
         }
         if (totalActionable === 0) {
           const hudNotOpen = !hudActive;
@@ -2128,15 +3195,12 @@ function createCockpitPanel({
           }
         }) : null
       ]);
-      const bodyEl = el(doc, "div", { class: "ekdp-ck-body" }, bodyChildren);
-      const inner = el(doc, "div", { class: "ekdp-ck-inner" }, [
-        header,
-        triage,
-        banners,
-        bodyEl,
-        footer
-      ]);
-      reconcileViewChildren(root, [inner]);
+      reconcileViewChildren(bodyEl, bodyChildren);
+      for (const [key2, parts] of sections) {
+        if (parts.section.parentNode !== bodyEl) sections.delete(key2);
+      }
+      reconcileViewChildren(inner, [header, triage, banners, bodyEl, footer]);
+      if (inner.parentNode !== root) root.replaceChildren(inner);
     };
     surfaceListeners.add(draw);
     draw();
@@ -2196,6 +3260,7 @@ function createCockpitHud({
   applyCollapsedLayoutClass,
   persistFloatingPrefs,
   dismissHudHints,
+  dismissAllIssues,
   notifyRender,
   refreshAll,
   setHudCollapsed,
@@ -2205,10 +3270,73 @@ function createCockpitHud({
   openMainArea,
   closeFloatingHud,
   hasNativeHudApi,
+  updateLiveClocks,
   renderHudApprovalRow,
   renderHudStalledRow,
   renderHudRunningRow
 }) {
+  function countDistinctSessions(items) {
+    return new Set((items || []).map((item) => item?.sessionId).filter(Boolean)).size;
+  }
+  function buildListSignature(filter) {
+    const common = (row) => [row.key, row.sessionId, row.sessionTitle, row.source, row.relayTag, row.keepaliveTag, row.recoveryTag];
+    const issue = (row) => [
+      common(row),
+      row.badgeLabel,
+      row.level,
+      row.reasonCode,
+      row.reason,
+      issueEvidence(row),
+      row.sinceMs,
+      row.terminalError,
+      row.guardDetails,
+      row.guardGeneration,
+      row.runId,
+      row.startedAtMs,
+      row.endedAtMs,
+      row.turnId,
+      row.turnStartedMs,
+      row.sessionUpdatedAtMs,
+      row.canAbortSession,
+      canDismissIssue(row)
+    ];
+    const theme = getTheme();
+    return JSON.stringify([
+      filter,
+      state.loading,
+      state.disconnected,
+      state.error,
+      state.hudHint,
+      state.guardSyncError,
+      state.confirmKey,
+      theme?.scheme ?? theme?.theme ?? theme,
+      [...state.busyActions],
+      [...state.readback],
+      [...state.cardErrors],
+      cockpitEmptyTitle(state),
+      (filter === "all" || filter === "approvals") && state.approvals.map((row) => [
+        common(row),
+        row.interactionId,
+        row.kind,
+        row.canDirectApprove,
+        row.toolName,
+        row.summary,
+        row.waitingSinceMs
+      ]),
+      (filter === "all" || filter === "stalled") && state.stalledOrError.map(issue),
+      (filter === "all" || filter === "suspected") && state.suspected.map(issue),
+      (filter === "all" || filter === "running") && state.running.map((row) => [
+        common(row),
+        row.isBackground,
+        row.coverageLimited,
+        row.activeTaskCount,
+        row.subtaskErrorCount,
+        row.subtaskConcernCount,
+        row.startedAtMs,
+        hudRunningSnippet(row)
+      ])
+    ]);
+  }
   function renderHudListContent(doc) {
     const nodes = [];
     const notice = [state.hudHint, state.guardSyncError].filter(Boolean).join(" · ");
@@ -2227,9 +3355,9 @@ function createCockpitHud({
       nodes.push(el(doc, "div", { class: "ekdp-ck-hud-calm", text: "正在读取所有对话状态…" }));
       return { nodes, visibleCount: 0 };
     }
-    if (state.disconnected) {
+    if (state.disconnected || state.error && state.scannedCount === 0) {
       nodes.push(el(doc, "div", { class: "ekdp-ck-hud-row" }, [
-        el(doc, "span", { class: "ekdp-ck-hud-calm", text: "核心暂未连接，等待重连…" }),
+        el(doc, "span", { class: "ekdp-ck-hud-calm", text: state.disconnected ? "核心暂未连接，等待重连…" : state.error || "刷新暂不可用" }),
         el(doc, "button", {
           type: "button",
           class: "ekdp-ck-btn is-xs",
@@ -2239,29 +3367,60 @@ function createCockpitHud({
       ]));
       return { nodes, visibleCount: 0 };
     }
+    if (state.error) {
+      nodes.push(el(doc, "div", { class: "ekdp-ck-hud-notice", role: "status" }, [
+        el(doc, "span", { text: `刷新失败（保留上次状态）：${state.error}` }),
+        el(doc, "button", {
+          type: "button",
+          class: "ekdp-ck-btn is-xs ekdp-ck-hud-nodrag",
+          text: "重试",
+          onClick: () => void refreshAll({ manual: true, forceViews: true })
+        })
+      ]));
+    }
     const filter = state.hudFilter;
+    if (filter === "stalled" && state.stalledOrError.length > 0) {
+      const dismissable = state.stalledOrError.filter((item) => canDismissIssue(item));
+      if (dismissable.length > 0) {
+        const snapshot = dismissable.slice();
+        const sessionCount = countDistinctSessions(state.stalledOrError);
+        nodes.push(el(doc, "div", { class: "ekdp-ck-hud-batch-bar ekdp-ck-hud-nodrag" }, [
+          el(doc, "span", { text: `${sessionCount} 个会话，${state.stalledOrError.length} 条异常` }),
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-btn is-ghost is-xs ekdp-ck-hud-nodrag",
+            "data-ekdp-hud-action": "dismiss-all-issues",
+            title: "忽略当前列出的全部已结束报错",
+            text: `全部忽略（${snapshot.length}）`,
+            onClick: (event) => {
+              event?.stopPropagation?.();
+              void dismissAllIssues?.(snapshot);
+            }
+          })
+        ]));
+      }
+    }
     const rows = [];
     if (filter === "all" || filter === "approvals") {
       for (const item of state.approvals) {
-        rows.push(renderHudApprovalRow(doc, item));
+        rows.push([item, renderHudApprovalRow]);
       }
     }
     if (filter === "all" || filter === "stalled") {
       for (const item of state.stalledOrError) {
-        rows.push(renderHudStalledRow(doc, item));
+        rows.push([item, renderHudStalledRow]);
       }
     }
     if (filter === "all" || filter === "suspected") {
-      for (const item of state.suspected) rows.push(renderHudStalledRow(doc, item));
+      for (const item of state.suspected) rows.push([item, renderHudStalledRow]);
     }
     if (filter === "all" || filter === "running") {
       for (const item of state.running) {
-        rows.push(renderHudRunningRow(doc, item));
+        rows.push([item, renderHudRunningRow]);
       }
     }
     if (rows.length > 0) {
-      nodes.push(...rows);
-      return { nodes, visibleCount: rows.length };
+      return { nodes, rows, visibleCount: rows.length };
     }
     if (filter !== "all") {
       nodes.push(el(doc, "button", {
@@ -2286,7 +3445,7 @@ function createCockpitHud({
       return el(doc, "span", { class: "ekdp-ck-hud-calm-tag is-danger", text: "未连接" });
     }
     const allZero = state.approvals.length === 0 && state.stalledOrError.length === 0 && state.suspected.length === 0 && state.running.length === 0;
-    const makeCapsule = (key2, label, count, toneClass) => {
+    const makeCapsule = (key2, label, count, toneClass, extraTitle = "") => {
       const selected = !collapsed && state.hudFilter === key2;
       const cls = [
         "ekdp-ck-hud-pill",
@@ -2294,13 +3453,16 @@ function createCockpitHud({
         count > 0 ? toneClass : allZero ? "is-calm" : "",
         selected ? "is-selected" : ""
       ].filter(Boolean).join(" ");
+      const baseTitle = collapsed ? count ? `展开并只看「${label}」对话` : "展开查看全部对话" : selected ? "点击恢复查看全部" : `只看「${label}」对话`;
+      const fullTitle = extraTitle ? `${extraTitle} · ${baseTitle}` : baseTitle;
       return el(doc, "button", {
         type: "button",
         role: "tab",
         class: cls,
         "data-ekdp-hud-filter": key2,
         "aria-selected": String(selected),
-        title: collapsed ? count ? `展开并只看「${label}」对话` : "展开查看全部对话" : selected ? "点击恢复查看全部" : `只看「${label}」对话`,
+        "aria-label": extraTitle ? `${label} ${count}（${extraTitle}）` : `${label} ${count}`,
+        title: fullTitle,
         text: `${label} ${count}`,
         onClick: () => {
           if (collapsed) {
@@ -2315,13 +3477,15 @@ function createCockpitHud({
         }
       });
     };
+    const errorSessions = countDistinctSessions(state.stalledOrError);
+    const errorTitle = state.stalledOrError.length > 0 ? `${errorSessions} 个会话，${state.stalledOrError.length} 条异常` : "";
     return el(doc, "div", {
       class: "ekdp-ck-hud-pills",
       role: "tablist",
       "aria-label": "按状态筛选对话"
     }, [
       makeCapsule("approvals", "审批", state.approvals.length, "is-warning"),
-      makeCapsule("stalled", "异常", state.stalledOrError.length, "is-danger"),
+      makeCapsule("stalled", "异常", state.stalledOrError.length, "is-danger", errorTitle),
       ...state.suspected.length ? [makeCapsule("suspected", "关注", state.suspected.length, "is-warning")] : [],
       makeCapsule("running", "运行", state.running.length, "is-accent")
     ]);
@@ -2357,11 +3521,20 @@ function createCockpitHud({
       barHost,
       bodyEl,
       contentEl,
+      cachedSig: "",
+      cachedVisibleCount: 0,
+      enterFrame: null,
+      wasCollapsed: state.hudCollapsed,
       dispose() {
+        if (ctrl.enterFrame !== null) {
+          globalThis.cancelAnimationFrame?.(ctrl.enterFrame);
+          ctrl.enterFrame = null;
+        }
         try {
           ro?.disconnect?.();
         } catch {
         }
+        ctrl.cachedSig = "";
         hudControllers.delete(root);
       }
     };
@@ -2440,19 +3613,49 @@ function createCockpitHud({
       el(doc, "div", { class: "ekdp-ck-hud-controls ekdp-ck-hud-nodrag" }, controlButtons)
     ]);
     if (collapsed) {
-      reconcileViewChildren(ctrl.contentEl, []);
+      if (ctrl.enterFrame !== null) {
+        globalThis.cancelAnimationFrame?.(ctrl.enterFrame);
+        ctrl.enterFrame = null;
+      }
+      ctrl.bodyEl.classList.remove("is-entering");
       if (root.children.length !== 1 || root.children[0] !== ctrl.barHost) {
         ctrl.bodyEl.remove();
         if (ctrl.barHost.parentNode !== root) root.append(ctrl.barHost);
       }
+      ctrl.wasCollapsed = true;
       root.setAttribute("data-ekdp-hud-scrollable", "false");
       applyCollapsedLayoutClass(root);
     } else {
-      const { nodes, visibleCount } = renderHudListContent(doc);
-      reconcileViewChildren(ctrl.contentEl, nodes);
+      const nextSig = buildListSignature(state.hudFilter);
+      const hasApprovals = state.approvals.length > 0 && (state.hudFilter === "all" || state.hudFilter === "approvals");
+      const canReuseList = !hasApprovals && ctrl.cachedSig === nextSig;
+      let visibleCount = ctrl.cachedVisibleCount;
+      if (!canReuseList) {
+        const rendered = renderHudListContent(doc);
+        visibleCount = rendered.visibleCount;
+        reconcileCardRows(ctrl.contentEl, rendered.nodes, rendered.rows || [], state);
+        ctrl.cachedSig = nextSig;
+        ctrl.cachedVisibleCount = visibleCount;
+      }
       if (root.children.length !== 2 || root.children[0] !== ctrl.barHost || root.children[1] !== ctrl.bodyEl) {
         if (ctrl.barHost.parentNode !== root) root.append(ctrl.barHost);
         if (ctrl.bodyEl.parentNode !== root) root.append(ctrl.bodyEl);
+      }
+      if (canReuseList && ctrl.wasCollapsed) {
+        updateLiveClocks?.();
+      }
+      if (ctrl.wasCollapsed) {
+        ctrl.wasCollapsed = false;
+        ctrl.bodyEl.classList.add("is-entering");
+        if (typeof globalThis.requestAnimationFrame === "function") {
+          if (ctrl.enterFrame !== null) globalThis.cancelAnimationFrame?.(ctrl.enterFrame);
+          ctrl.enterFrame = globalThis.requestAnimationFrame(() => {
+            ctrl.enterFrame = null;
+            ctrl.bodyEl.classList.remove("is-entering");
+          });
+        } else {
+          ctrl.bodyEl.classList.remove("is-entering");
+        }
       }
       const scrollable = visibleCount > HUD_MAX_VISIBLE_CARDS;
       root.setAttribute("data-ekdp-hud-scrollable", String(scrollable));
@@ -2473,6 +3676,9 @@ function createCockpitHud({
     element.replaceChildren(root);
     renderedRoots.add(root);
     const stopWatching = watchSurface(root);
+    const card = el(doc, "div", { class: "ekdp-ck-float-card" });
+    const body = el(doc, "div", { class: "ekdp-ck-float-body ekdp-ck-hud-nodrag" });
+    root.append(card);
     const draw = () => {
       if (isDisposed() || !root.isConnected) return;
       const collapsed = state.floatingHudCollapsed;
@@ -2526,23 +3732,21 @@ function createCockpitHud({
       const cardChildren = [bar];
       if (expanded) {
         const modeText = hasNativeHudApi() ? "应用内悬浮模式（可随时切换为独立置顶小窗）" : "应用内悬浮模式";
-        const { nodes } = renderHudListContent(doc);
-        cardChildren.push(
-          el(doc, "div", { class: "ekdp-ck-float-body ekdp-ck-hud-nodrag" }, [
-            el(doc, "div", { class: "ekdp-ck-float-mode-note" }, [
-              el(doc, "span", { text: modeText }),
-              el(doc, "button", {
-                type: "button",
-                class: "ekdp-ck-link-btn",
-                text: state.refreshing ? "刷新中…" : "刷新",
-                onClick: () => void refreshAll({ manual: true, forceViews: true })
-              })
-            ]),
-            ...nodes
-          ])
-        );
+        const { nodes, rows } = renderHudListContent(doc);
+        const mode = el(doc, "div", { class: "ekdp-ck-float-mode-note" }, [
+          el(doc, "span", { text: modeText }),
+          el(doc, "button", {
+            type: "button",
+            class: "ekdp-ck-link-btn",
+            text: state.refreshing ? "刷新中…" : "刷新",
+            onClick: () => void refreshAll({ manual: true, forceViews: true })
+          })
+        ]);
+        reconcileCardRows(body, [mode, ...nodes], rows || [], state);
+        cardChildren.push(body);
       }
-      reconcileViewChildren(root, [el(doc, "div", { class: `ekdp-ck-float-card${expanded ? " is-expanded" : ""}` }, cardChildren)]);
+      card.classList.toggle("is-expanded", expanded);
+      reconcileViewChildren(card, cardChildren);
     };
     surfaceListeners.add(draw);
     draw();
@@ -2605,7 +3809,7 @@ function normalizeRelaySnapshot(raw, nowMs = Date.now()) {
     }
   };
 }
-function mergeRelayStatus(buckets, relayRun, nowMs = Date.now()) {
+function mergeRelayStatus(buckets, relayRun, nowMs = Date.now(), { blockedSessionIds = null } = {}) {
   const approvals = Array.isArray(buckets?.approvals) ? buckets.approvals : [];
   const stalledOrError = Array.isArray(buckets?.stalledOrError) ? buckets.stalledOrError : [];
   const suspected = Array.isArray(buckets?.suspected) ? buckets.suspected : [];
@@ -2664,7 +3868,7 @@ function mergeRelayStatus(buckets, relayRun, nowMs = Date.now()) {
       });
     }
   } else {
-    const coveredByExisting = Boolean(relayRun.sessionId) && (nextApprovals.some((item) => item.sessionId === relayRun.sessionId) || nextStalled.some((item) => item.sessionId === relayRun.sessionId) || nextSuspected.some((item) => item.sessionId === relayRun.sessionId) || nextRunning.some((item) => item.sessionId === relayRun.sessionId));
+    const coveredByExisting = Boolean(relayRun.sessionId) && (blockedSessionIds?.has(relayRun.sessionId) || nextApprovals.some((item) => item.sessionId === relayRun.sessionId) || nextStalled.some((item) => item.sessionId === relayRun.sessionId) || nextSuspected.some((item) => item.sessionId === relayRun.sessionId) || nextRunning.some((item) => item.sessionId === relayRun.sessionId));
     if (!coveredByExisting) {
       nextRunning.unshift({
         key: `relay:run:${relayRun.id}:${relayRun.stageIndex}`,
@@ -2695,33 +3899,6 @@ function mergeRelayStatus(buckets, relayRun, nowMs = Date.now()) {
   };
 }
 
-// plugins/cockpit-src/src/services/storage.js
-var STORAGE_FLOATING_OPEN = "cockpit.floatingHudOpen";
-var STORAGE_FLOATING_COLLAPSED = "cockpit.floatingHudCollapsed";
-var STORAGE_HUD_GUARD_ALERTS = "cockpit.hudGuardAlerts";
-var STORAGE_HUD_RELAY_SNAPSHOT = "cockpit.hudRelaySnapshot";
-var STORAGE_HUD_COLLAPSED = "cockpit:hudCollapsed:v1";
-var DEFAULT_SETTINGS = Object.freeze({
-  stallMinutes: DEFAULT_SHELL_STALL_MINUTES,
-  subagentStallMinutes: DEFAULT_SUBAGENT_STALL_MINUTES,
-  pollSeconds: 6,
-  hudAutoShow: false
-});
-function clampNumber(value, min, max, fallback) {
-  const n = value === null || value === "" ? NaN : Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(n)));
-}
-function normalizeSettings(raw) {
-  const input = raw && typeof raw === "object" ? raw : {};
-  return {
-    stallMinutes: clampNumber(input.stallMinutes, 2, 120, DEFAULT_SETTINGS.stallMinutes),
-    subagentStallMinutes: clampNumber(input.subagentStallMinutes ?? DEFAULT_SUBAGENT_STALL_MINUTES, 5, 240, DEFAULT_SUBAGENT_STALL_MINUTES),
-    pollSeconds: clampNumber(input.pollSeconds, 3, 60, DEFAULT_SETTINGS.pollSeconds),
-    hudAutoShow: Boolean(input.hudAutoShow)
-  };
-}
-
 // plugins/cockpit-src/src/services/activity.js
 var IDLESS_END_WINDOW_MS = 3e4;
 var MAX_ENDED_INTERACTIONS = 128;
@@ -2738,6 +3915,8 @@ function applyTurnBoundary(hint, event, nowMs, snapshot = {}) {
   const publishedMs = activityTime(event);
   if (type === "turn.started") {
     if (publishedMs && hint.turnPublishedMs && publishedMs < hint.turnPublishedMs) return false;
+    hint.viewRevision = (hint.viewRevision || 0) + 1;
+    hint.pending.clear();
     hint.turnId = turnId;
     hint.turnStartedMs = publishedMs || nowMs;
     hint.turnPublishedMs = publishedMs;
@@ -2785,32 +3964,58 @@ function safeSubscribe(ctx, scopeName, listener) {
 }
 
 // plugins/cockpit-src/src/model/task-progress.js
-var ACTIVE_TASK_STATES = /* @__PURE__ */ new Set(["running", "pending", "queued", "started", "active", "in_progress", "streaming", "blocked", "awaiting_approval", "waiting_approval"]);
+var ACTIVE_TASK_STATES = /* @__PURE__ */ new Set([
+  "running",
+  "pending",
+  "queued",
+  "started",
+  "active",
+  "in_progress",
+  "streaming",
+  "blocked",
+  "paused",
+  "awaiting_approval",
+  "waiting_approval",
+  "waiting_interaction",
+  "approval_pending",
+  "approval_required",
+  "pending_approval",
+  "needs_approval",
+  "waiting_for_approval"
+]);
 function mergeSessionTasks(sessionId, view, snapshot, hint, options) {
+  const nowMs = options?.nowMs ?? Date.now();
   const records = /* @__PURE__ */ new Map();
-  const snapshotIds = Array.isArray(snapshot) && new Set(snapshot.map(taskIdentity));
+  const snapshotIds = Array.isArray(snapshot) && new Set(snapshot.map(taskSlot));
   for (const list of [view?.tasks, snapshot, hint?.tasks?.values()]) {
     if (!list) continue;
     for (const raw of list) {
-      const id = taskIdentity(raw);
+      const id = taskSlot(raw);
       if (!id || list === view?.tasks && snapshotIds && !snapshotIds.has(id)) continue;
-      records.set(id, mergeTaskRecords(records.get(id), raw));
+      records.set(id, mergeTaskInstanceRecord(records.get(id), raw, mergeTaskRecords, nowMs, list === snapshot));
     }
   }
   return [...records.values()].flatMap((record) => {
     if (record.detached === false) return [];
-    const key2 = JSON.stringify([sessionId, record.taskId]);
+    const runId = taskRunIdOf(record);
+    const rawStartedAtMs = taskStartedAtOf(record, nowMs);
+    const rawEndedAtMs = taskEndedAtOf(record, nowMs, rawStartedAtMs);
+    const obsKey = JSON.stringify([sessionId, record.agentId || "main", record.taskId, runId, rawStartedAtMs]);
     const evaluation = evaluateTaskProgress(record, {
       ...options,
       view,
-      observation: options.taskObservations?.get(key2),
+      observation: options.taskObservations?.get(obsKey),
       coverage: record.observationCoverage || options.coverage
     });
     if (options.taskObservations) {
-      options.taskObservations.delete(key2);
-      options.taskObservations.set(key2, evaluation.observation);
+      options.taskObservations.delete(obsKey);
+      options.taskObservations.set(obsKey, evaluation.observation);
       if (options.taskObservations.size > 800) options.taskObservations.delete(options.taskObservations.keys().next().value);
     }
+    const rawStatus = firstNonEmptyString(record.status, record.state);
+    const rawOutcome = firstNonEmptyString(record.outcome);
+    const rawPhase = firstNonEmptyString(record.phase);
+    const updatedAtMs = taskUpdatedAtOf(record, nowMs, rawStartedAtMs);
     return [{
       ...evaluation,
       taskId: record.taskId,
@@ -2818,6 +4023,20 @@ function mergeSessionTasks(sessionId, view, snapshot, hint, options) {
       agentId: record.agentId || "main",
       childAgentId: record.childAgentId,
       detached: record.detached,
+      rawStatus,
+      rawOutcome,
+      rawPhase,
+      invalidDuration: Boolean(rawStartedAtMs && !rawEndedAtMs && taskEndedAtOf(record, nowMs)),
+      rawEndedAt: rawEndedAtMs > 0 ? rawEndedAtMs : 0,
+      outcome: rawOutcome,
+      phase: rawPhase,
+      stateReason: firstNonEmptyString(record.stateReason, record.state_reason),
+      turnId: firstNonEmptyString(record.turn_id, record.turnId),
+      runId,
+      retrying: Boolean(evaluation.observation?.retrying),
+      startedAtMs: rawStartedAtMs,
+      endedAtMs: rawEndedAtMs,
+      updatedAtMs,
       command: record.command || "",
       description: firstNonEmptyString(record.description, record.title, record.command, record.resultSummary) || `任务 ${record.taskId.slice(0, 8)}`
     }];
@@ -3031,6 +4250,24 @@ function lastNonProbe(entries) {
   }
   return null;
 }
+function approvalListIdentity(session) {
+  return JSON.stringify([
+    session.phase,
+    session.status,
+    session.activity,
+    session.updatedAtMs,
+    session.raw.pending_interaction ?? session.raw.pendingInteraction,
+    turnIdOf(session.raw)
+  ]);
+}
+function approvalTurnMatches(session, view, hint) {
+  const listTurn = turnIdOf(session.raw);
+  const last = lastNonProbe(view?.turns);
+  const turns = [turnIdOf(view?.session), turnIdOf(view), turnIdOf(last) || last?.id].filter(Boolean);
+  const expected = hint?.turnStartedMs && hint.turnId || listTurn;
+  if (listTurn && listTurn !== expected) return false;
+  return !expected || turns.length > 0 && turns.every((turn) => turn === expected);
+}
 function detectSessionError(session, view, activityHint, isRunningNow) {
   const viewStatus = firstNonEmptyString(view?.session?.status).toLowerCase();
   const viewActivity = firstNonEmptyString(view?.session?.activity).toLowerCase();
@@ -3107,10 +4344,34 @@ function resolveRunStartMs(session, view, activityHint, runningSinceMap, nowMs) 
   }
   return session.updatedAtMs || nowMs;
 }
+function resolveSessionRunningEligibility({
+  hasApproval = false,
+  phase = "",
+  errorInfo = null,
+  turnEnded = false,
+  mainTurnActive = false,
+  hasHealthyBackground = false,
+  hasUnexplainedBackground = false,
+  hasSessionBlockingIssue = false
+} = {}) {
+  if (hasApproval || phase === "awaiting_approval") return { canRun: false, isBackground: false };
+  if (phase === "error" || phase === "idle" || errorInfo || hasSessionBlockingIssue) {
+    return { canRun: false, isBackground: false };
+  }
+  if (!turnEnded && mainTurnActive) {
+    return { canRun: true, isBackground: false };
+  }
+  if (hasHealthyBackground || hasUnexplainedBackground) {
+    return { canRun: true, isBackground: true };
+  }
+  return { canRun: false, isBackground: false };
+}
 function classifyCockpitSessions({
   rawSessions,
   viewsById = /* @__PURE__ */ new Map(),
   viewFetchedAtById = /* @__PURE__ */ new Map(),
+  staleApprovalViews = /* @__PURE__ */ new Set(),
+  staleDisplayViews = /* @__PURE__ */ new Set(),
   tasksById = /* @__PURE__ */ new Map(),
   activityById = /* @__PURE__ */ new Map(),
   firstSeenApprovals = /* @__PURE__ */ new Map(),
@@ -3118,6 +4379,8 @@ function classifyCockpitSessions({
   stallMinutes = DEFAULT_SETTINGS.stallMinutes,
   subagentStallMinutes = DEFAULT_SETTINGS.subagentStallMinutes,
   taskObservations = /* @__PURE__ */ new Map(),
+  hiddenStore = null,
+  observeTerminal = null,
   nowMs = Date.now()
 }) {
   const approvals = [];
@@ -3125,7 +4388,14 @@ function classifyCockpitSessions({
   const suspected = [];
   const running = [];
   const recentIdle = [];
+  const idleCandidates = [];
+  const archivedLocalIndex = /* @__PURE__ */ new Map();
+  const sessionMetaById = /* @__PURE__ */ new Map();
   let scannedCount = 0;
+  let nextExpiryMs = 0;
+  const trackExpiry = (ms) => {
+    if (ms > nowMs && (!nextExpiryMs || ms < nextExpiryMs)) nextExpiryMs = ms;
+  };
   for (const raw of rawSessions || []) {
     const session = normalizeSessionItem(raw);
     if (!session) continue;
@@ -3140,38 +4410,51 @@ function classifyCockpitSessions({
     const currentView = turnEnded || listIdle ? null : view;
     const viewSession = currentView?.session;
     const viewPhase = firstNonEmptyString(viewSession?.phase, currentView?.phase).toLowerCase();
-    const reportedPhase = session.phase || (SESSION_PHASES.has(viewPhase) ? viewPhase : "");
+    const viewUpdatedMs = parseTimestampMs(viewSession?.updated_at ?? viewSession?.updatedAt);
+    const viewTurnId = turnIdOf(viewSession);
+    const viewIsFreshForList = (!viewUpdatedMs || !session.updatedAtMs || viewUpdatedMs >= session.updatedAtMs) && (!viewFetchedAt || !session.updatedAtMs || viewFetchedAt >= session.updatedAtMs || viewUpdatedMs > session.updatedAtMs) && (!viewTurnId || !turnId || viewTurnId === turnId);
+    const currentPhaseEvidence = viewIsFreshForList && (viewUpdatedMs || viewFetchedAt || !session.updatedAtMs);
+    const reportedPhase = session.phase || (currentPhaseEvidence && SESSION_PHASES.has(viewPhase) ? viewPhase : "");
     const phase = turnEnded && (reportedPhase === "running" || reportedPhase === "awaiting_approval") ? "" : reportedPhase;
     let isBackground = phase === "background";
     const viewPendingInfo = viewSession?.pending_interaction !== void 0 || viewSession?.pendingInteraction !== void 0 ? parsePendingInteraction(viewSession.pending_interaction, viewSession.pendingInteraction) : null;
+    const viewConfirmed = Boolean(currentView && currentPhaseEvidence && !staleApprovalViews.has(session.id) && approvalTurnMatches(session, currentView, activityHint) && !(!session.phase && session.status === "error" && !session.hasPendingInteraction) && (!viewSession?.id || viewSession.id === session.id));
+    const viewNewerApproval = viewConfirmed && viewPhase === "awaiting_approval" && viewUpdatedMs > session.updatedAtMs && !turnEnded && session.phase !== "error" && session.phase !== "idle";
+    const listPending = parsePendingInteraction(raw.pending_interaction, raw.pendingInteraction);
+    const viewCanSupplyApproval = viewConfirmed && !listPending.explicitNone && viewPhase !== "idle" && viewPhase !== "error";
+    const effectivePhase = viewNewerApproval ? "awaiting_approval" : phase;
+    const preferDetail = currentPhaseEvidence && !staleDisplayViews.has(session.id) && (!session.updatedAtMs || viewFetchedAt > session.updatedAtMs);
+    const display = (listValue, ...details) => preferDetail ? firstNonEmptyString(...details, listValue) : firstNonEmptyString(listValue, ...details);
+    const cwd = display(session.cwd, viewSession?.cwd);
     const mergedSession = viewSession ? {
       ...session,
-      title: firstNonEmptyString(viewSession.title, session.title),
-      cwd: firstNonEmptyString(viewSession.cwd, session.cwd),
-      cwdShort: shortWorkdir(firstNonEmptyString(viewSession.cwd, session.cwd)),
-      model: firstNonEmptyString(viewSession.model, currentView.agent?.model, viewSession.agent_config?.model, session.model),
-      busy: Boolean(viewSession.busy ?? session.busy),
-      mainTurnActive: Boolean(viewSession.main_turn_active ?? session.mainTurnActive),
-      status: firstNonEmptyString(viewSession.status, session.status).toLowerCase(),
-      activity: firstNonEmptyString(viewSession.activity, session.activity).toLowerCase(),
+      title: display(firstNonEmptyString(raw.title, raw.name), viewSession.title, viewSession.name) || session.title,
+      cwd,
+      cwdShort: shortWorkdir(cwd),
+      model: display(session.model, viewSession.model, currentView.agent?.model, viewSession.agent_config?.model),
+      busy: viewIsFreshForList ? Boolean(viewSession.busy ?? session.busy) : session.busy,
+      mainTurnActive: viewIsFreshForList ? Boolean(viewSession.main_turn_active ?? session.mainTurnActive) : session.mainTurnActive,
+      status: firstNonEmptyString(viewIsFreshForList ? viewSession.status : session.status, session.status).toLowerCase(),
+      activity: firstNonEmptyString(viewIsFreshForList ? viewSession.activity : session.activity, session.activity).toLowerCase(),
       usage: session.usage || (viewSession.usage ? normalizeSessionItem(viewSession)?.usage : null),
-      ...viewPendingInfo ? {
+      ...viewPendingInfo && viewCanSupplyApproval ? {
         pendingInteraction: viewPendingInfo.active ? viewPendingInfo.id || viewPendingInfo.kind : "",
         pendingInteractionKind: viewPendingInfo.kind,
         pendingInteractionId: viewPendingInfo.id,
         hasPendingInteraction: viewPendingInfo.active
       } : {}
     } : session;
-    const tasks = phase === "idle" || !phase && listIdle ? [] : mergeSessionTasks(mergedSession.id, isBackground ? view : currentView, extraTasks, activityHint, {
+    const tasks = effectivePhase === "idle" || !effectivePhase && listIdle ? [] : mergeSessionTasks(mergedSession.id, isBackground ? view : currentView, extraTasks, activityHint, {
       nowMs,
       shellStallMinutes: stallMinutes,
       subagentStallMinutes,
       taskObservations
     });
     const activeTasks = tasks.filter((task) => task.active);
-    if (!phase && activeTasks.length && !session.busy && !session.mainTurnActive && !ACTIVE_SESSION_STATES.has(session.activity) && !ACTIVE_SESSION_STATES.has(session.status)) isBackground = true;
-    const sessionApprovals = phase === "awaiting_approval" || !phase && !turnEnded ? extractPendingApprovals(mergedSession, currentView, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
-    if (phase === "awaiting_approval" && sessionApprovals.length === 0 && !allEndedSinceView(activityHint, viewFetchedAt) && !activityHint?.endedIds?.has(session.pendingInteractionId) && !(session.pendingInteractionId ? activityHint?.optimisticApprovals?.has(session.pendingInteractionId) : activityHint?.optimisticApprovals?.size)) {
+    if (!effectivePhase && activeTasks.length && !session.busy && !session.mainTurnActive && !ACTIVE_SESSION_STATES.has(session.activity) && !ACTIVE_SESSION_STATES.has(session.status)) isBackground = true;
+    const effectiveViewForApprovals = viewCanSupplyApproval ? currentView : null;
+    const sessionApprovals = effectivePhase === "awaiting_approval" || !effectivePhase && !turnEnded ? extractPendingApprovals(mergedSession, effectiveViewForApprovals, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
+    if (effectivePhase === "awaiting_approval" && sessionApprovals.length === 0 && !allEndedSinceView(activityHint, viewFetchedAt) && !activityHint?.endedIds?.has(session.pendingInteractionId) && !(session.pendingInteractionId ? activityHint?.optimisticApprovals?.has(session.pendingInteractionId) : activityHint?.optimisticApprovals?.size)) {
       const source = session.hasPendingInteraction ? session : mergedSession;
       sessionApprovals.push(parseApprovalObject(
         { id: source.pendingInteractionId, kind: source.pendingInteractionKind },
@@ -3181,40 +4464,112 @@ function classifyCockpitSessions({
         nowMs
       ));
     }
+    const confirmations = currentApprovals(effectiveViewForApprovals);
+    const listIdConfirmed = !listPending.id || confirmations.some((item) => item.id === listPending.id);
+    for (const approval of sessionApprovals) {
+      const detail = confirmations.find((item) => item.id === approval.interactionId);
+      const hint = activityHint?.pending?.get(approval.interactionId);
+      const asksQuestion = listPending.kind === "question" || viewPendingInfo?.kind === "question" || hint?.kind === "question";
+      const matchesPending = !viewPendingInfo?.id || viewPendingInfo.id === approval.interactionId || confirmations.some((item) => item.id === viewPendingInfo.id);
+      const legacyDetail = Boolean(approval.interactionId) && !viewHasExplicitApprovalSchema(effectiveViewForApprovals) && viewPendingInfo?.id === approval.interactionId && (!listPending.id || listPending.id === approval.interactionId);
+      const expectedTurn = activityHint?.turnStartedMs && activityHint.turnId || turnId;
+      const wrongTurn = expectedTurn && turnIdOf(detail) && turnIdOf(detail) !== expectedTurn;
+      approval.confirmed = Boolean(viewCanSupplyApproval && !wrongTurn && (detail || legacyDetail) && (listIdConfirmed || legacyDetail) && matchesPending && !viewPendingInfo?.explicitNone);
+      approval.canDirectApprove = Boolean(approval.canDirectApprove && approval.confirmed && !asksQuestion);
+      approval.viewRevision = activityHint?.viewRevision || 0;
+      approval.listIdentity = approvalListIdentity(session);
+      approval.evidence = approval.confirmed ? effectiveViewForApprovals : null;
+    }
     const hasApproval = sessionApprovals.length > 0;
     approvals.push(...sessionApprovals);
-    const viewStatus = firstNonEmptyString(currentView?.session?.status).toLowerCase();
-    const viewActivity = firstNonEmptyString(currentView?.session?.activity).toLowerCase();
+    const viewStatus = viewIsFreshForList ? firstNonEmptyString(currentView?.session?.status).toLowerCase() : "";
+    const viewActivity = viewIsFreshForList ? firstNonEmptyString(currentView?.session?.activity).toLowerCase() : "";
     const viewIdle = viewStatus === "idle" || viewActivity === "idle";
-    const isRunning = phase ? phase === "running" || isBackground : activeTasks.length > 0 || !turnEnded && Boolean(
-      session.busy || session.mainTurnActive || ACTIVE_SESSION_STATES.has(session.activity) || !listIdle && ACTIVE_SESSION_STATES.has(session.status) || currentView?.session?.busy || currentView?.session?.main_turn_active || ACTIVE_SESSION_STATES.has(viewActivity) || !viewIdle && ACTIVE_SESSION_STATES.has(viewStatus) || activeTasks.length > 0
+    const explicitMainTurn = effectivePhase === "running" || !effectivePhase && !turnEnded && Boolean(
+      session.mainTurnActive || viewIsFreshForList && currentView?.session?.main_turn_active || ACTIVE_SESSION_STATES.has(session.activity) || ACTIVE_SESSION_STATES.has(viewActivity) || !listIdle && !isBackground && ACTIVE_SESSION_STATES.has(session.status) || !viewIdle && !isBackground && ACTIVE_SESSION_STATES.has(viewStatus)
     );
-    if (mergedSession.archived && !hasApproval && !isRunning && !tasks.some((task) => task.level === "confirmed_anomaly")) {
-      continue;
+    const mainTurnActive = explicitMainTurn || !effectivePhase && !turnEnded && Boolean(session.busy || viewIsFreshForList && currentView?.session?.busy) && !isBackground && !tasks.some((t) => t.level === "confirmed_anomaly" || taskHasBlockingState(t));
+    const isRunning = effectivePhase ? effectivePhase === "running" || isBackground : activeTasks.length > 0 || !turnEnded && mainTurnActive;
+    const visibleIssueTasks = [];
+    for (const task of tasks) {
+      observeTaskRestart(task, hiddenStore, nowMs);
+      if (task.level === "long_running") continue;
+      if (task.interactionId && sessionApprovals.some((approval) => approval.interactionId === task.interactionId)) continue;
+      const taskItem = {
+        ...task,
+        sessionId: mergedSession.id,
+        turnId: firstNonEmptyString(task.turnId, task.turn_id)
+      };
+      if (task.endedAtMs) observeTerminal?.(taskItem, nowMs);
+      const visibility = evaluateTerminalErrorVisibility(taskItem, { hiddenStore, nowMs });
+      if (visibility.eligible && visibility.visible) {
+        const wakeAt = visibility.nextCheckAtMs || visibility.expiresAtMs;
+        if (wakeAt > nowMs) trackExpiry(wakeAt);
+      }
+      if (!visibility.visible) {
+        if (visibility.archived) {
+          archivedLocalIndex.set(guardAlertKey(taskItem), { ...taskItem, archived: true });
+        }
+        continue;
+      }
+      visibleIssueTasks.push({
+        ...task,
+        failureAtMs: visibility.failureAtMs,
+        expiresAtMs: visibility.expiresAtMs
+      });
     }
-    if (!isRunning) {
-      runningSinceMap.delete(mergedSession.id);
+    const confirmed = visibleIssueTasks.filter((task) => task.level === "confirmed_anomaly").sort((a, b) => b.stalledMs - a.stalledMs);
+    const concerns = visibleIssueTasks.filter((task) => task.level === "suspected_stall").sort((a, b) => b.stalledMs - a.stalledMs);
+    const healthyBackgroundTasks = activeTasks.filter((t) => t.level !== "confirmed_anomaly" && !taskHasBlockingState(t));
+    const hasOutstandingTasks = tasks.some((t) => t.active || taskHasBlockingState(t) || t.retrying || /^(running|started|retrying|pending|queued|active|in_progress|streaming)$/.test(t.rawStatus));
+    const hasHealthyBackground = healthyBackgroundTasks.length > 0;
+    const hasUnexplainedBackground = isBackground && tasks.length === 0 && !confirmed.length && !concerns.length;
+    if (mergedSession.archived && !hasApproval && !isRunning && !confirmed.length) {
+      continue;
     }
     const end = activityHint?.turnEnd;
     const newerTurn = end && !turnEnded && session.updatedAtMs > (end.publishedMs || end.receivedMs) && (end.turnId && turnId && end.turnId !== turnId || listIdle && /^(completed|succeeded|success)$/i.test(session.lastTurnReason));
     const errorHint = newerTurn ? null : activityHint;
-    const errorInfo = phase === "error" ? {
+    const errorInfo = effectivePhase === "error" ? {
       kind: "error",
       label: "报错中断",
       reason: firstNonEmptyString(errorHint?.lastError, currentView?.turnsError, session.lastTurnReason, "会话异常中断")
-    } : !phase ? detectSessionError(session, currentView, errorHint, isRunning) : null;
-    const lastProgressMs = resolveLastProgressMs(mergedSession, currentView, activityHint, isRunning ? runningSinceMap : null, nowMs);
-    const issueTasks = tasks.filter((task) => task.level !== "long_running" && !(task.interactionId && sessionApprovals.some((approval) => approval.interactionId === task.interactionId)));
-    const confirmed = issueTasks.filter((task) => task.level === "confirmed_anomaly").sort((a, b) => b.stalledMs - a.stalledMs);
-    const concerns = issueTasks.filter((task) => task.level === "suspected_stall").sort((a, b) => b.stalledMs - a.stalledMs);
+    } : !effectivePhase ? detectSessionError(session, viewIsFreshForList ? currentView : null, errorHint, mainTurnActive || hasHealthyBackground) : null;
+    const eligibility = resolveSessionRunningEligibility({
+      hasApproval,
+      phase: effectivePhase,
+      errorInfo,
+      turnEnded,
+      mainTurnActive,
+      hasHealthyBackground,
+      hasUnexplainedBackground,
+      hasSessionBlockingIssue: false
+    });
+    if (!eligibility.canRun) {
+      runningSinceMap.delete(mergedSession.id);
+    }
+    const lastProgressMs = resolveLastProgressMs(mergedSession, currentView, activityHint, eligibility.canRun ? runningSinceMap : null, nowMs);
     const sessionFields = {
       sessionId: mergedSession.id,
       sessionTitle: mergedSession.title,
       cwd: mergedSession.cwd,
       cwdShort: mergedSession.cwdShort,
       model: mergedSession.model,
-      isBackground
+      isBackground: eligibility.isBackground
     };
+    sessionMetaById.set(mergedSession.id, {
+      tasks,
+      phase: effectivePhase,
+      errorInfo,
+      hasApproval,
+      turnEnded,
+      mainTurnActive,
+      hasHealthyBackground,
+      hasUnexplainedBackground,
+      healthyBackgroundTasks,
+      hasOutstandingTasks,
+      explicitMainTurn
+    });
     if (errorInfo) {
       stalledOrError.push({
         ...sessionFields,
@@ -3226,16 +4581,20 @@ function classifyCockpitSessions({
         sinceMs: lastProgressMs,
         durationMs: Math.max(0, nowMs - lastProgressMs),
         canAbortSession: isRunning && !isBackground || errorInfo.kind === "recovering",
+        turnId: firstNonEmptyString(turnEnded && end?.turnId, errorHint?.turnId, turnId),
+        turnStartedMs: activityHint?.turnStartedMs || 0,
+        sessionUpdatedAtMs: session.updatedAtMs || 0,
         stalledTasks: [],
         activeTasks
       });
     }
     for (const task of [...confirmed, ...concerns]) {
       const collection = task.level === "confirmed_anomaly" ? stalledOrError : suspected;
-      collection.push({
+      const issue = {
         ...sessionFields,
-        key: `task:${session.id}:${task.taskId}`,
+        key: `task:${taskInstanceKey({ ...task, sessionId: mergedSession.id }, nowMs)}`,
         taskId: task.taskId,
+        agentId: task.agentId || "main",
         kind: "task_stalled",
         level: task.level,
         reasonCode: task.reasonCode,
@@ -3246,13 +4605,35 @@ function classifyCockpitSessions({
         evidenceSource: task.evidenceSource,
         lastProgressMs: task.lastProgressMs,
         canAbortSession: false,
+        status: task.status,
+        rawStatus: task.rawStatus,
+        outcome: task.outcome,
+        rawOutcome: task.rawOutcome,
+        phase: task.phase,
+        rawPhase: task.rawPhase,
+        stateReason: task.stateReason,
+        active: task.active,
+        terminal: task.terminal,
+        detached: task.detached,
+        retrying: task.retrying,
+        interactionId: task.interactionId,
+        startedAtMs: task.startedAtMs || 0,
+        endedAtMs: task.endedAtMs || 0,
+        invalidDuration: task.invalidDuration,
+        rawEndedAt: task.rawEndedAt || 0,
+        updatedAtMs: task.updatedAtMs || 0,
+        failureAtMs: task.failureAtMs || 0,
+        expiresAtMs: task.expiresAtMs || 0,
+        runId: task.runId || "",
+        turnId: firstNonEmptyString(task.turnId, task.turn_id),
         stalledTasks: [task],
         activeTasks
-      });
+      };
+      issue.terminalError = isDefinitelyTerminalError(issue, nowMs);
+      collection.push(issue);
     }
-    if (errorInfo || confirmed.length || concerns.length) continue;
-    if (isRunning && !hasApproval) {
-      const startedAtMs = isBackground ? Math.min(lastProgressMs, ...activeTasks.map((task) => task.startedAtMs || lastProgressMs)) : resolveRunStartMs(mergedSession, currentView, activityHint, runningSinceMap, nowMs);
+    if (eligibility.canRun) {
+      const startedAtMs = eligibility.isBackground ? Math.min(lastProgressMs, ...activeTasks.map((task) => task.startedAtMs || lastProgressMs)) : resolveRunStartMs(mergedSession, currentView, activityHint, runningSinceMap, nowMs);
       running.push({
         key: `running:${mergedSession.id}`,
         sessionId: mergedSession.id,
@@ -3260,17 +4641,20 @@ function classifyCockpitSessions({
         cwd: mergedSession.cwd,
         cwdShort: mergedSession.cwdShort,
         model: mergedSession.model,
-        activeTool: isBackground ? "" : activityHint?.activeTool || "",
-        isBackground,
+        activeTool: eligibility.isBackground ? "" : activityHint?.activeTool || "",
+        isBackground: eligibility.isBackground,
+        coverageLimited: hasUnexplainedBackground,
         activeTaskCount: activeTasks.length,
         activeTasks,
+        subtaskErrorCount: confirmed.length,
+        subtaskConcernCount: concerns.length,
         startedAtMs,
         elapsedMs: Math.max(0, nowMs - startedAtMs),
         usage: mergedSession.usage
       });
     } else if (!hasApproval && !mergedSession.archived) {
       const updatedMs = Math.max(mergedSession.updatedAtMs || 0, activityHint?.lastActivityMs || 0);
-      recentIdle.push({
+      const idleRow = {
         key: `recent:${mergedSession.id}`,
         sessionId: mergedSession.id,
         sessionTitle: mergedSession.title,
@@ -3279,7 +4663,11 @@ function classifyCockpitSessions({
         model: mergedSession.model,
         updatedAtMs: updatedMs,
         idleMs: updatedMs > 0 ? Math.max(0, nowMs - updatedMs) : 0
-      });
+      };
+      if (!errorInfo && !hasOutstandingTasks) idleCandidates.push(idleRow);
+      if (!errorInfo && !hasOutstandingTasks && !confirmed.length && !concerns.length) {
+        recentIdle.push(idleRow);
+      }
     }
   }
   approvals.sort((a, b) => b.waitingMs - a.waitingMs);
@@ -3290,8 +4678,142 @@ function classifyCockpitSessions({
   });
   running.sort((a, b) => b.elapsedMs - a.elapsedMs);
   recentIdle.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  idleCandidates.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   suspected.sort((a, b) => b.durationMs - a.durationMs);
-  return { approvals, stalledOrError, suspected, running, recentIdle: recentIdle.slice(0, 6), scannedCount };
+  return {
+    approvals,
+    stalledOrError,
+    suspected,
+    running,
+    recentIdle: recentIdle.slice(0, 6),
+    idleCandidates,
+    archivedLocalIndex,
+    scannedCount,
+    nextExpiryMs,
+    sessionMetaById
+  };
+}
+function assembleCockpitClassification({
+  classified,
+  guardAlerts = [],
+  liveIds = /* @__PURE__ */ new Set(),
+  guardBindings = /* @__PURE__ */ new Map(),
+  hiddenStore = null,
+  relayRun = null,
+  nowMs = Date.now()
+} = {}) {
+  const mergedGuard = mergeGuardAlerts(
+    classified,
+    guardAlerts,
+    liveIds,
+    classified.archivedLocalIndex,
+    guardBindings
+  );
+  const blockedSessionIds = /* @__PURE__ */ new Set();
+  const sessionBlockingIds = /* @__PURE__ */ new Set();
+  const guardTasks = /* @__PURE__ */ new Map();
+  for (const item of mergedGuard.stalledOrError) {
+    if (item.kind === "CACHE_MISS_SPIKE") continue;
+    if (!item.taskId) {
+      sessionBlockingIds.add(item.sessionId);
+      blockedSessionIds.add(item.sessionId);
+    } else if (item.guardReceipt) {
+      if (!guardTasks.has(item.sessionId)) guardTasks.set(item.sessionId, []);
+      guardTasks.get(item.sessionId).push(item);
+    }
+  }
+  const qualified = /* @__PURE__ */ new Set();
+  for (const [sid, meta] of classified.sessionMetaById) {
+    const guards = guardTasks.get(sid) || [];
+    const healthy = meta.healthyBackgroundTasks.some((task) => !guards.some((guard) => sameTaskExecution(task, guard)));
+    const guardBlocked = guards.some((guard) => !isDefinitelyTerminalError(guard, nowMs));
+    const unobserved = meta.hasUnexplainedBackground && !guardBlocked;
+    const weakMainBlocked = !meta.explicitMainTurn && meta.mainTurnActive && guards.length > 0;
+    const eligibility = resolveSessionRunningEligibility({
+      ...meta,
+      mainTurnActive: meta.mainTurnActive && !weakMainBlocked,
+      hasHealthyBackground: healthy,
+      hasUnexplainedBackground: unobserved,
+      hasSessionBlockingIssue: sessionBlockingIds.has(sid)
+    });
+    if (eligibility.canRun) qualified.add(sid);
+    else if (weakMainBlocked || meta.errorInfo || meta.phase === "error" || meta.hasApproval || meta.hasOutstandingTasks || guardBlocked) blockedSessionIds.add(sid);
+  }
+  let nextExpiryMs = classified.nextExpiryMs || 0;
+  const trackExpiry = (ms) => {
+    if (ms > nowMs && (!nextExpiryMs || ms < nextExpiryMs)) nextExpiryMs = ms;
+  };
+  const filterVisibleIssues = (list) => {
+    const out = [];
+    for (const item of list) {
+      const hidden = hiddenStore ? hiddenStore.isHidden(item, nowMs) : false;
+      const vis = evaluateTerminalErrorVisibility(item, { hiddenStore, nowMs });
+      if (vis.eligible && vis.visible) {
+        const wakeAt = vis.nextCheckAtMs || vis.expiresAtMs;
+        if (wakeAt > nowMs) trackExpiry(wakeAt);
+      }
+      if (!vis.visible) continue;
+      if (hidden) continue;
+      out.push({
+        ...item,
+        ...vis.failureAtMs ? { failureAtMs: vis.failureAtMs } : {},
+        ...vis.expiresAtMs ? { expiresAtMs: vis.expiresAtMs } : {},
+        terminalError: isDefinitelyTerminalError(item, nowMs)
+      });
+    }
+    return out;
+  };
+  const visibleStalled = filterVisibleIssues(mergedGuard.stalledOrError);
+  const visibleSuspected = filterVisibleIssues(mergedGuard.suspected);
+  const snoozeExpiry = hiddenStore?.nextSnoozeExpiryMs?.(nowMs) || 0;
+  if (snoozeExpiry > nowMs) trackExpiry(snoozeExpiry);
+  const subtaskErrorsBySession = /* @__PURE__ */ new Map();
+  const subtaskConcernsBySession = /* @__PURE__ */ new Map();
+  for (const item of visibleStalled) {
+    if (item.kind === "CACHE_MISS_SPIKE" || !item.taskId) continue;
+    let set = subtaskErrorsBySession.get(item.sessionId);
+    if (!set) subtaskErrorsBySession.set(item.sessionId, set = /* @__PURE__ */ new Set());
+    set.add(taskSlot(item));
+  }
+  for (const item of visibleSuspected) {
+    if (item.kind === "CACHE_MISS_SPIKE" || !item.taskId) continue;
+    let set = subtaskConcernsBySession.get(item.sessionId);
+    if (!set) subtaskConcernsBySession.set(item.sessionId, set = /* @__PURE__ */ new Set());
+    set.add(taskSlot(item));
+  }
+  const filteredRunning = classified.running.filter((item) => qualified.has(item.sessionId)).map((item) => ({
+    ...item,
+    subtaskErrorCount: subtaskErrorsBySession.get(item.sessionId)?.size || 0,
+    subtaskConcernCount: subtaskConcernsBySession.get(item.sessionId)?.size || 0
+  }));
+  const relayBlocked = new Set(blockedSessionIds);
+  for (const [sid, meta] of classified.sessionMetaById) {
+    if (!qualified.has(sid) && ["background", "idle", "awaiting_approval"].includes(meta.phase)) relayBlocked.add(sid);
+  }
+  const mergedRelay = mergeRelayStatus({
+    approvals: classified.approvals,
+    stalledOrError: visibleStalled,
+    suspected: visibleSuspected,
+    running: filteredRunning
+  }, relayRun, nowMs, { blockedSessionIds: relayBlocked });
+  const occupiedSessionIds = /* @__PURE__ */ new Set([
+    ...mergedRelay.approvals.map((i) => i.sessionId),
+    ...mergedRelay.stalledOrError.map((i) => i.sessionId),
+    ...mergedRelay.suspected.map((i) => i.sessionId),
+    ...mergedRelay.running.map((i) => i.sessionId),
+    ...blockedSessionIds
+  ]);
+  const idlePool = Array.isArray(classified.idleCandidates) ? classified.idleCandidates : classified.recentIdle;
+  const recentIdle = idlePool.filter((item) => !occupiedSessionIds.has(item.sessionId)).slice(0, 6);
+  return {
+    approvals: mergedRelay.approvals,
+    stalledOrError: mergedRelay.stalledOrError,
+    suspected: mergedRelay.suspected,
+    running: mergedRelay.running,
+    recentIdle,
+    hasBlockedSessions: blockedSessionIds.size > 0,
+    nextExpiryMs
+  };
 }
 
 // plugins/cockpit-src/src/services/sessions.js
@@ -3328,7 +4850,7 @@ async function runWithConcurrency(items, limit, worker) {
 function createSessionRefresh({
   ctx,
   state,
-  isDisposed,
+  isPaused,
   loadSettings,
   readHudSnapshot,
   setSessions,
@@ -3372,25 +4894,49 @@ function createSessionRefresh({
     if (session.busy || session.mainTurnActive || ACTIVE_SESSION_STATES.has(session.status)) return 2;
     return 3;
   }
+  let publication = null;
+  function cancelPublication() {
+    if (publication?.frame != null) globalThis.cancelAnimationFrame?.(publication.frame);
+    publication = null;
+  }
+  function publishReady(urgent = false) {
+    if (isPaused() || publication && !urgent) return;
+    if (urgent) cancelPublication();
+    const pending = {};
+    publication = pending;
+    const commit = () => {
+      if (publication !== pending) return;
+      publication = null;
+      if (isPaused()) return;
+      updateSessionClassification();
+      maybeAutoShowHud();
+      notifyRender();
+    };
+    if (urgent) commit();
+    else if (typeof globalThis.requestAnimationFrame === "function") pending.frame = globalThis.requestAnimationFrame(commit);
+    else queueMicrotask(commit);
+  }
   async function refreshSnapshot({ manual, forceViews }) {
-    if (isDisposed()) return;
+    if (isPaused()) return;
     if (manual) {
       state.refreshing = true;
       state.error = "";
       notifyRender();
     }
-    await loadSettings(manual);
-    if (isDisposed()) return;
-    await readHudSnapshot();
-    if (isDisposed()) return;
-    let rawSessions = [];
+    void loadSettings(manual);
+    void Promise.resolve().then(() => readHudSnapshot?.()).then((changed) => {
+      if (changed) publishReady();
+    }).catch(() => {
+    });
+    const revisions = new Map([...activityById].map(([id, hint]) => [id, hint.viewRevision || 0]));
+    let listResp;
     try {
-      const listResp = await ctx.core.request("sessions.list", {});
-      if (isDisposed()) return;
-      rawSessions = normalizeListResponse(listResp);
+      listResp = await ctx.core.request("sessions.list", {});
+      if (isPaused()) return;
       state.disconnected = false;
+      state.error = "";
     } catch (cause) {
-      if (isDisposed()) return;
+      if (isPaused()) return;
       state.loading = false;
       state.refreshing = false;
       state.disconnected = isCoreDisconnectedError(cause);
@@ -3398,17 +4944,28 @@ function createSessionRefresh({
       notifyRender();
       return;
     }
+    const rawSessions = normalizeListResponse(listResp);
     setSessions(rawSessions);
     refreshAuxiliaryStatus?.();
     const nowMs = Date.now();
     const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
     const liveIds = new Set(normalized.map((s) => s.id));
+    for (const session of normalized) {
+      const cached = viewCache.get(session.id);
+      if (!cached) continue;
+      cached.displayCurrent = cached.displayCurrent && !cached.error && nowMs - cached.fetchedAt < IDLE_VIEW_CACHE_TTL_MS && cached.listTitle === session.title && cached.listModel === session.model && cached.listCwd === session.cwd && cached.updatedAtMs === session.updatedAtMs;
+      cached.approvalCurrent = Boolean(cached.approvalCurrent && session.pendingInteractionId && cached.listIdentity === approvalListIdentity(session) && !cached.error);
+    }
     for (const cachedId of viewCache.keys()) {
       if (!liveIds.has(cachedId)) {
         viewCache.delete(cachedId);
         tasksCache.delete(cachedId);
       }
     }
+    updateSessionClassification(liveIds);
+    state.loading = false;
+    state.lastUpdatedMs = nowMs;
+    notifyRender();
     const candidates = normalized.filter((s) => shouldInspectSession(s, nowMs)).sort((a, b) => {
       const pDiff = sessionInspectPriority(a) - sessionInspectPriority(b);
       return pDiff !== 0 ? pDiff : b.updatedAtMs - a.updatedAtMs;
@@ -3423,16 +4980,17 @@ function createSessionRefresh({
     }
     const partialErrorIds = /* @__PURE__ */ new Set();
     await runWithConcurrency(candidates, MAX_CONCURRENT_VIEWS, async (session) => {
-      if (isDisposed()) return;
+      if (isPaused()) return;
       const cached = viewCache.get(session.id);
       const priority = sessionInspectPriority(session);
       const activityHint = activityById.get(session.id);
-      const viewRevision = activityHint?.viewRevision || 0;
-      const isCurrent = () => !isDisposed() && viewRevision === (activityById.get(session.id)?.viewRevision || 0);
+      const viewRevision = revisions.get(session.id) || 0;
+      const isCurrent = () => !isPaused() && viewRevision === (activityById.get(session.id)?.viewRevision || 0);
+      if (!isCurrent()) return;
       const hasFreshActivity = Boolean(activityHint && cached && activityHint.lastActivityMs > cached.fetchedAt);
       const cachedHadApprovals = Boolean(cached?.view && viewHasActiveApprovals(cached.view));
       const canReuse = Boolean(
-        !forceViews && !manual && cached && !cachedHadApprovals && priority === 3 && !hasFreshActivity && cached.updatedAtMs === session.updatedAtMs && cached.pendingInteraction === session.pendingInteraction && cached.status === session.status && nowMs - cached.fetchedAt < IDLE_VIEW_CACHE_TTL_MS
+        !forceViews && !manual && cached && !cachedHadApprovals && priority === 3 && !hasFreshActivity && cached.displayCurrent && cached.updatedAtMs === session.updatedAtMs && cached.pendingInteraction === session.pendingInteraction && cached.status === session.status && nowMs - cached.fetchedAt < IDLE_VIEW_CACHE_TTL_MS
       );
       if (canReuse) return;
       let view = null;
@@ -3450,6 +5008,13 @@ function createSessionRefresh({
         }
         viewCache.set(session.id, {
           view,
+          displayCurrent: true,
+          listTitle: session.title,
+          listCwd: session.cwd,
+          listModel: session.model,
+          approvalCurrent: true,
+          viewRevision,
+          listIdentity: approvalListIdentity(session),
           fetchedAt: Date.now(),
           fetchStartedAt: viewFetchStartedAt,
           updatedAtMs: session.updatedAtMs,
@@ -3497,6 +5062,7 @@ function createSessionRefresh({
           error: errorText(cause)
         });
       }
+      publishReady(cachedHadApprovals || viewHasActiveApprovals(view) || session.phase === "awaiting_approval" || session.hasPendingInteraction || state.approvals.some((item) => item.sessionId === session.id));
       const sessionListIdle = !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
       const sessionConfirmedIdle = session.phase === "idle" || !session.phase && sessionListIdle;
       const latestHint = activityById.get(session.id);
@@ -3517,15 +5083,17 @@ function createSessionRefresh({
         if (!isCurrent()) return;
         const records = normalizeTaskListResponse(taskResp);
         const liveQueue = activityById.get(session.id)?.taskEvents;
-        tasksCache.set(session.id, liveQueue ? liveQueue.mergeSnapshot(records, liveQueue.snapshot(), queueAtTasksStart) : records);
+        tasksCache.set(session.id, liveQueue ? liveQueue.mergeSnapshot(records, liveQueue.snapshot(), queueAtTasksStart, viewTasks) : records);
       } catch {
         if (!isCurrent()) return;
         partialErrorIds.add(session.id);
         const fallback = viewFailed ? [] : queue?.reconcileMembership(viewTasks, 0) ?? viewTasks;
         tasksCache.set(session.id, fallback.map((task) => ({ ...task, observationCoverage: "limited" })));
       }
+      publishReady();
     });
-    if (isDisposed()) return;
+    if (isPaused()) return;
+    cancelPublication();
     for (const sid of activityById.keys()) {
       if (!liveIds.has(sid)) activityById.delete(sid);
     }
@@ -3544,6 +5112,7 @@ function createSessionRefresh({
       setNotice("已刷新", "success");
     }
   }
+  refreshSnapshot.cancelPublication = cancelPublication;
   return refreshSnapshot;
 }
 
@@ -3616,6 +5185,7 @@ async function activate(ctx) {
   let relayProvider = { missing: false };
   let resizeSeq = 0;
   let confirmedHudSize = null;
+  let constrainedTarget = null;
   let resizingHud = null;
   let pendingHudSize = null;
   let hudResizeTimer = null;
@@ -3623,12 +5193,27 @@ async function activate(ctx) {
   let hudPrefsRestored = !ctx?.storage?.get;
   let hudPrefsResolved = false;
   let hudCollapsedTouched = false;
+  let hudPinTouched = false;
   let pendingImmediateHudResize = false;
+  let initialRefreshState = "idle";
+  let wasVisible = false;
+  let pageHidden = false;
+  let lastIgnoredReadMs = 0;
+  let readingIgnored = null;
+  let expiryTimer = null;
+  let nextScheduledExpiryMs = 0;
+  let activeJumpCtrl = null;
+  let activeJumpKey = "";
+  let activeJumpSeq = 0;
+  const jumpOwnerSeq = /* @__PURE__ */ new Map();
   let currentTheme = ctx?.ui?.theme?.() || null;
   let guardAlertsSeq = 0;
   let relaySnapshotSeq = 0;
   const hudControllers = /* @__PURE__ */ new WeakMap();
   const observedHeights = /* @__PURE__ */ new WeakMap();
+  const confirmedHeightCache = /* @__PURE__ */ new Map();
+  const guardBindings = /* @__PURE__ */ new Map();
+  let guardGlobalGen = 0;
   const viewCache = /* @__PURE__ */ new Map();
   const tasksCache = /* @__PURE__ */ new Map();
   const activityById = /* @__PURE__ */ new Map();
@@ -3809,6 +5394,23 @@ async function activate(ctx) {
   function sameHudSize(size, target) {
     return size && size.width === target.width && size.collapsed === target.collapsed && Math.abs(size.height - target.height) < HUD_RESIZE_EPSILON_PX;
   }
+  function buildExpandedHeightCacheKey(root, width, collapsed) {
+    if (collapsed) return `collapsed:${width}:${supportsCompactHud() ? 1 : 0}`;
+    const content = hudControllers.get(root)?.cachedSig || "";
+    const dpr = typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1;
+    const fontScale = typeof document !== "undefined" && document?.documentElement?.style?.fontSize || "";
+    const computedFont = typeof globalThis.getComputedStyle === "function" && typeof document !== "undefined" && document?.documentElement ? globalThis.getComputedStyle(document.documentElement)?.fontSize || "" : "";
+    const fontsStatus = typeof document !== "undefined" && document?.fonts?.status || "";
+    return JSON.stringify([width, content, dpr, fontScale, computedFont, fontsStatus]);
+  }
+  function rememberConfirmedHeight(key2, height) {
+    if (!key2 || !(height > 0)) return;
+    confirmedHeightCache.delete(key2);
+    confirmedHeightCache.set(key2, height);
+    if (confirmedHeightCache.size > 32) {
+      confirmedHeightCache.delete(confirmedHeightCache.keys().next().value);
+    }
+  }
   async function applyHudResize(target, root, retry = false) {
     if (disposed || sameHudSize(resizingHud || confirmedHudSize, target)) return;
     const seq = ++resizeSeq;
@@ -3827,17 +5429,30 @@ async function activate(ctx) {
     }
     if (disposed || seq !== resizeSeq) return;
     const observed = resizingHud.viewport;
+    const prevCollapsed = confirmedHudSize?.collapsed;
     resizingHud = null;
+    const echoedHeight = hudDimension(result?.bounds?.height, result?.height);
+    const liveInnerHeight = hudDimension(globalThis.window?.innerHeight);
+    const viewportWidth = hudDimension(globalThis.window?.innerWidth);
+    const widthSettled = !viewportWidth || viewportWidth === width;
+    const canTrustLiveHeight = (!widthChanged && prevCollapsed === collapsed || !collapsed && liveInnerHeight >= HUD_COMPACT_EXPANDED_MIN_HEIGHT) && liveInnerHeight > 0 && echoedHeight > 0 && liveInnerHeight < echoedHeight;
+    const resolvedHeight = observed?.height || (canTrustLiveHeight ? liveInnerHeight : echoedHeight || liveInnerHeight || height);
     const actual = {
       collapsed,
       width: hudDimension(observed?.width, result?.bounds?.width, result?.width, width),
-      height: hudDimension(observed?.height, result?.bounds?.height, result?.height, globalThis.window?.innerHeight, height)
+      height: resolvedHeight
     };
     confirmHudSize(actual, root);
+    constrainedTarget = retry && !sameHudSize(actual, target) ? target : null;
+    const viewportClipped = !observed && liveInnerHeight && liveInnerHeight < height;
+    if (sameHudSize(actual, target) && !collapsed && !viewportClipped && (widthSettled || observed)) {
+      rememberConfirmedHeight(target.cacheKey, actual.height);
+    }
     if (!root.isConnected || pendingHudSize) return;
     if (!sameHudSize(actual, target)) {
       if (!retry) queueHudResize(target, root, true);
-    } else if (!collapsed && widthChanged) frameResize.schedule(root);
+    }
+    if (!collapsed && widthChanged) frameResize.schedule(root);
   }
   function queueHudResize(target, root, retry = false) {
     pendingHudSize = target;
@@ -3859,17 +5474,26 @@ async function activate(ctx) {
     if (!hudPrefsRestored && !hudCollapsedTouched) return;
     const width = computeTargetHudWidth();
     const collapsed = state.hudCollapsed;
-    const measureWide = !collapsed && typeof window !== "undefined" && window.innerWidth < width;
-    const previousWidth = root.style.width;
+    const cacheKey = buildExpandedHeightCacheKey(root, width, collapsed);
+    const cachedHeight = !collapsed ? confirmedHeightCache.get(cacheKey) : void 0;
+    const widthAlreadyMatches = typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth === width;
     let height;
-    try {
-      if (measureWide) root.style.width = `${width}px`;
-      height = measureHudTargetHeight(root, { collapsed, supportsCompact: supportsCompactHud(), observedHeights });
-    } finally {
-      if (measureWide) root.style.width = previousWidth;
+    if (cachedHeight && immediate && !widthAlreadyMatches) {
+      height = cachedHeight;
+    } else {
+      const measureWide = !collapsed && typeof window !== "undefined" && window.innerWidth < width;
+      const previousWidth = root.style.width;
+      try {
+        if (measureWide) root.style.width = `${width}px`;
+        height = measureHudTargetHeight(root, { collapsed, supportsCompact: supportsCompactHud(), observedHeights });
+      } finally {
+        if (measureWide) root.style.width = previousWidth;
+      }
     }
     if (!Number.isFinite(height) || height <= 0) return;
-    const target = { height, width, collapsed };
+    const target = { height, width, collapsed, cacheKey };
+    if (sameHudSize(constrainedTarget, target) && constrainedTarget.cacheKey === cacheKey) return;
+    constrainedTarget = null;
     if (!immediate && sameHudSize(pendingHudSize, target)) return;
     clearTrackedTimeout(hudResizeTimer);
     hudResizeTimer = null;
@@ -3883,6 +5507,7 @@ async function activate(ctx) {
   }
   async function toggleHudPin() {
     if (disposed || state.hudPinBusy) return;
+    hudPinTouched = true;
     const nextPinned = !state.hudPinned;
     if (typeof ctx?.ui?.setAlwaysOnTop !== "function") {
       showHudHint("当前核心暂不支持切换置顶，默认保持置顶");
@@ -3983,13 +5608,14 @@ async function activate(ctx) {
       if (state.settings.pollSeconds !== previous.pollSeconds) resetPollTimer();
       if (Object.keys(previous).some((key2) => previous[key2] !== state.settings[key2])) {
         updateSessionClassification();
+        maybeAutoShowHud();
         notifyRender();
       }
     } catch {
     }
   }
   function needsProviderCheck() {
-    return !disposed && !isCurrentWindowHud() && typeof ctx.commands?.list === "function" && (canRefreshSurfaces() || state.nativeHudOpen) && (state.guardAlerts.length || state.relayRun);
+    return !disposed && !pageHidden && !isCurrentWindowHud() && typeof ctx.commands?.list === "function" && (canRefreshSurfaces() || state.nativeHudOpen) && (state.guardAlerts.length || state.relayRun);
   }
   function scheduleProviderCheck() {
     if (providerCheck !== null || !needsProviderCheck()) return;
@@ -4031,7 +5657,8 @@ async function activate(ctx) {
     guardSnapshotGreatestTime = Math.max(guardSnapshotGreatestTime, updatedAt || Date.now());
     clearTrackedTimeout(legacyGuardExpiry);
     guardProvider = { missing: false };
-    state.guardAlerts = alerts;
+    guardGlobalGen = Math.max(guardGlobalGen + 1, guardSnapshotGreatestTime);
+    state.guardAlerts = stampGuardAlerts(state.guardAlerts, alerts, guardGlobalGen);
     updateSessionClassification();
     notifyRender();
     return true;
@@ -4056,7 +5683,7 @@ async function activate(ctx) {
     void Promise.resolve().then(() => ctx.commands.invoke(COMMAND_GUARD_SNAPSHOT)).then((snapshot) => {
       if (disposed || seq !== guardAlertsSeq || snapshot?.source !== "kimicode-plus.guard" || snapshot.version !== 1 || !Array.isArray(snapshot.alerts)) return;
       const alerts = normalizeGuardAlerts(snapshot.alerts);
-      if (applyGuardAlerts(alerts, Number(snapshot.updatedAt) || 0)) saveHudGuardAlerts(alerts);
+      if (applyGuardAlerts(alerts, Number(snapshot.updatedAt) || 0)) saveHudGuardAlerts(state.guardAlerts);
     }).catch(() => {
     });
   }
@@ -4065,10 +5692,22 @@ async function activate(ctx) {
     guardAlertsSeq += 1;
     const alerts = normalizeGuardAlerts(input.alerts);
     if (!applyGuardAlerts(alerts, Number(input.updatedAt) || 0)) return { received: [] };
-    saveHudGuardAlerts(alerts);
-    const visibleIds = new Set(latestSessions.map((item) => normalizeSessionItem(item)?.id));
-    const accepted = new Set(alerts.filter((alert) => visibleIds.has(alert.sessionId)).map(guardAlertKey));
-    return { received: canRefreshSurfaces() && !state.loading && !state.disconnected && !(state.error && !state.scannedCount) ? input.alerts.filter((alert) => typeof alert?.id === "string" && accepted.has(guardAlertKey(alert))).map((alert) => alert.id) : [] };
+    saveHudGuardAlerts(state.guardAlerts);
+    if (!canRefreshSurfaces() || state.loading || state.disconnected || state.error && !state.scannedCount) {
+      return { received: [] };
+    }
+    const visible = new Set([...state.stalledOrError, ...state.suspected].map((item) => item.guardReceipt).filter(Boolean));
+    const accepted = /* @__PURE__ */ new Set();
+    const rejected = /* @__PURE__ */ new Set();
+    for (const alert of state.guardAlerts) {
+      const receipt = guardReceipt(alert);
+      if (visible.has(receipt)) {
+        accepted.add(alert.id);
+      } else {
+        rejected.add(alert.id);
+      }
+    }
+    return { received: [...accepted].filter((id) => !rejected.has(id)) };
   }
   function applyRelayRun(run, updatedAt) {
     if (updatedAt && updatedAt < relaySnapshotGreatestTime) return false;
@@ -4135,6 +5774,13 @@ async function activate(ctx) {
     }
   }
   async function restoreHudPrefs() {
+    const pinPromise = isCurrentWindowHud() && typeof ctx?.ui?.getAlwaysOnTop === "function" ? Promise.resolve().then(() => ctx.ui.getAlwaysOnTop()).then((pinInfo) => {
+      if (disposed || hudPinTouched) return;
+      if (typeof pinInfo === "boolean") state.hudPinned = pinInfo;
+      else if (typeof pinInfo?.alwaysOnTop === "boolean") state.hudPinned = pinInfo.alwaysOnTop;
+      notifyRender();
+    }).catch(() => {
+    }) : Promise.resolve();
     try {
       if (!ctx?.storage?.get) return;
       const reads = [
@@ -4163,15 +5809,6 @@ async function activate(ctx) {
             openFloatingHud(false);
           }
         }
-      } else if (typeof ctx?.ui?.getAlwaysOnTop === "function") {
-        try {
-          const pinInfo = await ctx.ui.getAlwaysOnTop();
-          if (!disposed) {
-            if (typeof pinInfo === "boolean") state.hudPinned = pinInfo;
-            else if (typeof pinInfo?.alwaysOnTop === "boolean") state.hudPinned = pinInfo.alwaysOnTop;
-          }
-        } catch {
-        }
       }
     } catch {
     } finally {
@@ -4183,6 +5820,7 @@ async function activate(ctx) {
         notifyRender();
       }
     }
+    void pinPromise;
   }
   async function saveHudPreference(key2, value) {
     try {
@@ -4201,9 +5839,10 @@ async function activate(ctx) {
     void saveHudPreference(STORAGE_FLOATING_COLLAPSED, state.floatingHudCollapsed);
   }
   function maybeAutoShowHud() {
-    if (disposed || userClosedHud || !hudPrefsResolved || !state.settings.hudAutoShow) return;
+    if (disposed || pageHidden || userClosedHud || !hudPrefsResolved || !state.settings.hudAutoShow) return;
     const newIds = [];
     for (const item of state.approvals) {
+      if (item.source !== "relay" && !item.confirmed) continue;
       if (!seenAutoHudApprovals.has(item.key)) {
         seenAutoHudApprovals.add(item.key);
         newIds.push(item.key);
@@ -4248,7 +5887,8 @@ async function activate(ctx) {
       if (guardTime > guardSnapshotGreatestTime || (!opening || legacy) && content !== lastGuardContent) {
         guardSnapshotGreatestTime = guardTime;
         guardProvider = { missing: false };
-        state.guardAlerts = normalizeGuardAlerts(snapshot.alerts);
+        guardGlobalGen = Math.max(guardGlobalGen + 1, guardTime || Date.now());
+        state.guardAlerts = stampGuardAlerts(state.guardAlerts, normalizeGuardAlerts(snapshot.alerts), guardGlobalGen);
         clearTrackedTimeout(legacyGuardExpiry);
         if (legacy) {
           legacyGuardExpiry = scheduleTimeout(() => {
@@ -4310,21 +5950,115 @@ async function activate(ctx) {
   async function tickVisibleHud() {
     if (!canRefreshSurfaces()) return;
     updateLiveClocks();
+    if (!readingIgnored && Date.now() - lastIgnoredReadMs >= HUD_SNAPSHOT_INTERVAL_MS) {
+      lastIgnoredReadMs = Date.now();
+      readingIgnored = ignoredIssues.reload().then((changed) => {
+        if (changed && canRefreshSurfaces()) {
+          updateSessionClassification();
+          notifyRender();
+        }
+      }).finally(() => {
+        readingIgnored = null;
+      });
+    }
     if (!isCurrentWindowHud()) return;
     void loadSettings();
     if (readingHudSnapshot || Date.now() - lastHudSnapshotReadMs < HUD_SNAPSHOT_INTERVAL_MS) return;
-    if (await readHudSnapshot() && !disposed) {
+    if (await readHudSnapshot() && canRefreshSurfaces()) {
       updateSessionClassification();
       maybeAutoShowHud();
+      notifyRender();
+    }
+  }
+  function scheduleExpiryTimer(targetMs) {
+    if (disposed || !canRefreshSurfaces()) {
+      clearTrackedTimeout(expiryTimer);
+      expiryTimer = null;
+      nextScheduledExpiryMs = 0;
+      return;
+    }
+    if (!targetMs) {
+      clearTrackedTimeout(expiryTimer);
+      expiryTimer = null;
+      nextScheduledExpiryMs = 0;
+      return;
+    }
+    if (expiryTimer !== null && nextScheduledExpiryMs === targetMs) return;
+    clearTrackedTimeout(expiryTimer);
+    nextScheduledExpiryMs = targetMs;
+    const delay = Math.max(50, Math.min(24 * 60 * 6e4, targetMs - Date.now()));
+    expiryTimer = scheduleTimeout(() => {
+      expiryTimer = null;
+      nextScheduledExpiryMs = 0;
+      if (disposed || !canRefreshSurfaces()) return;
+      updateSessionClassification();
+      notifyRender();
+    }, delay);
+  }
+  const ignoredIssues = createIssueHiddenStore({
+    isHud: isCurrentWindowHud,
+    ctx,
+    onNotice: (text2, tone) => setNotice(text2, tone),
+    onReconcile() {
+      if (disposed) return;
+      updateSessionClassification();
+      notifyRender();
+    }
+  });
+  function liveIssue(item, nowMs) {
+    const identity = taskInstanceKey(item, nowMs);
+    return [...state.stalledOrError, ...state.suspected].find((row) => row.key === item.key && taskInstanceKey(row, nowMs) === identity);
+  }
+  async function dismissIssue(item) {
+    if (!item || disposed) return;
+    const nowMs = Date.now();
+    const live = liveIssue(item, nowMs);
+    if (!canDismissIssue(live, nowMs)) return;
+    const result = await ignoredIssues.dismissItems([live], nowMs);
+    if (disposed) return;
+    if (result.count > 0) {
+      updateSessionClassification();
+      notifyRender();
+    }
+  }
+  async function dismissAllIssues(itemsSnapshot) {
+    if (!Array.isArray(itemsSnapshot) || !itemsSnapshot.length || disposed) return;
+    const nowMs = Date.now();
+    const liveByKey = new Map([...state.stalledOrError, ...state.suspected].map((x) => [x.key, x]));
+    const valid = [];
+    for (const snap of itemsSnapshot) {
+      const live = liveByKey.get(snap?.key);
+      if (live && canDismissIssue(live, nowMs) && taskInstanceKey(live, nowMs) === taskInstanceKey(snap, nowMs)) valid.push(live);
+    }
+    if (!valid.length) return;
+    const result = await ignoredIssues.dismissItems(valid, nowMs);
+    if (disposed) return;
+    if (result.count > 0) {
+      updateSessionClassification();
+      notifyRender();
+    }
+  }
+  async function snoozeIssue(item) {
+    if (!item || disposed) return;
+    const live = liveIssue(item, Date.now());
+    if (!live) return;
+    const result = await ignoredIssues.snoozeItem(live, Date.now());
+    if (disposed) return;
+    if (result.snoozed) {
+      updateSessionClassification();
       notifyRender();
     }
   }
   function updateSessionClassification(liveIds = new Set(latestSessions.map((raw) => normalizeSessionItem(raw)?.id))) {
     const viewsById = /* @__PURE__ */ new Map();
     const viewFetchedAtById = /* @__PURE__ */ new Map();
+    const staleApprovalViews = /* @__PURE__ */ new Set();
+    const staleDisplayViews = /* @__PURE__ */ new Set();
     for (const [sid, entry] of viewCache.entries()) {
       if (entry?.view) {
         viewsById.set(sid, entry.view);
+        if (!entry.approvalCurrent) staleApprovalViews.add(sid);
+        if (!entry.displayCurrent) staleDisplayViews.add(sid);
         viewFetchedAtById.set(sid, entry.fetchStartedAt || entry.fetchedAt || 0);
       }
     }
@@ -4337,6 +6071,8 @@ async function activate(ctx) {
       rawSessions: latestSessions,
       viewsById,
       viewFetchedAtById,
+      staleApprovalViews,
+      staleDisplayViews,
       tasksById,
       activityById,
       firstSeenApprovals,
@@ -4344,25 +6080,26 @@ async function activate(ctx) {
       stallMinutes: state.settings.stallMinutes,
       subagentStallMinutes: state.settings.subagentStallMinutes,
       taskObservations,
+      hiddenStore: ignoredIssues,
+      observeTerminal: ignoredIssues.isIgnored,
       nowMs
     });
     if (hasSessionSnapshot) state.guardAlerts = state.guardAlerts.filter((alert) => liveIds.has(alert.sessionId));
     scheduleProviderCheck();
-    const mergedGuard = mergeGuardAlerts(classified, state.guardAlerts, hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map((alert) => alert.sessionId)));
-    const issueSessions = new Set(
-      [...mergedGuard.stalledOrError, ...mergedGuard.suspected].filter((item) => item.kind !== "CACHE_MISS_SPIKE").map((item) => item.sessionId)
-    );
-    const mergedRelay = mergeRelayStatus({
-      approvals: classified.approvals,
-      stalledOrError: mergedGuard.stalledOrError,
-      suspected: mergedGuard.suspected,
-      running: classified.running.filter((item) => !issueSessions.has(item.sessionId))
-    }, state.relayRun, nowMs);
-    const activeApprovalKeys = new Set(mergedRelay.approvals.map((a) => a.key));
+    const assembled = assembleCockpitClassification({
+      classified,
+      guardAlerts: state.guardAlerts,
+      liveIds: hasSessionSnapshot ? liveIds : new Set(state.guardAlerts.map((alert) => alert.sessionId)),
+      guardBindings,
+      hiddenStore: ignoredIssues,
+      relayRun: state.relayRun,
+      nowMs
+    });
+    const activeApprovalKeys = new Set(assembled.approvals.map((a) => a.key));
     for (const key2 of firstSeenApprovals.keys()) {
       if (!activeApprovalKeys.has(key2)) firstSeenApprovals.delete(key2);
     }
-    for (const key2 of seenAutoHudApprovals) {
+    for (const key2 of seenAutoHudApprovals.keys()) {
       if (!activeApprovalKeys.has(key2)) seenAutoHudApprovals.delete(key2);
     }
     for (const key2 of state.expandedSummaries) {
@@ -4371,16 +6108,19 @@ async function activate(ctx) {
     for (const key2 of state.cardErrors.keys()) {
       if (!activeApprovalKeys.has(key2) && !liveIds.has(key2)) state.cardErrors.delete(key2);
     }
-    state.approvals = mergedRelay.approvals.map(decorateSessionBadges);
-    state.stalledOrError = mergedRelay.stalledOrError.map(decorateSessionBadges);
-    state.suspected = mergedRelay.suspected.map(decorateSessionBadges);
+    state.approvals = assembled.approvals.map(decorateSessionBadges);
+    state.stalledOrError = assembled.stalledOrError.map(decorateSessionBadges);
+    state.suspected = assembled.suspected.map(decorateSessionBadges);
+    if (state.confirmKey.startsWith("stop-task:") && !findStoppableTask(state.confirmKey)) clearConfirm();
     if (!state.suspected.length) {
       if (state.hudFilter === "suspected") state.hudFilter = "all";
       if (state.filter === "suspected") state.filter = "all";
     }
-    state.running = mergedRelay.running.map(decorateSessionBadges);
-    state.recentIdle = classified.recentIdle.filter((item) => !issueSessions.has(item.sessionId)).map(decorateSessionBadges);
+    state.running = assembled.running.map(decorateSessionBadges);
+    state.recentIdle = assembled.recentIdle.map(decorateSessionBadges);
+    state.hasBlockedSessions = assembled.hasBlockedSessions;
     state.scannedCount = classified.scannedCount;
+    scheduleExpiryTimer(assembled.nextExpiryMs);
   }
   const keepaliveById = /* @__PURE__ */ new Map();
   const recoveryById = /* @__PURE__ */ new Map();
@@ -4454,7 +6194,7 @@ async function activate(ctx) {
         view: stripApprovalsFromView(cached.view, interactionId)
       });
     }
-    const targetId = interactionId ? String(interactionId).trim() : "";
+    const targetId = idToken(interactionId);
     const beforeLen = state.approvals.length;
     if (beforeLen > 0) {
       state.approvals = state.approvals.filter((item) => {
@@ -4479,7 +6219,14 @@ async function activate(ctx) {
         endedIds: /* @__PURE__ */ new Map(),
         allEndedAtMs: 0,
         allEndedReceivedMs: 0,
-        taskEvents: createTaskEventQueue(),
+        taskEvents: createTaskEventQueue((record) => {
+          if (record.detached === false || taskEndedAtOf(record)) return;
+          observeTaskRestart(
+            { ...record, sessionId, active: true, rawStatus: record.status },
+            ignoredIssues,
+            Date.now()
+          );
+        }),
         optimisticApprovals: /* @__PURE__ */ new Map(),
         get tasks() {
           return this.taskEvents.visible();
@@ -4515,11 +6262,11 @@ async function activate(ctx) {
           hint.allEndedAtMs = Math.max(hint.allEndedAtMs || 0, publishedMs);
           hint.allEndedReceivedMs = Math.max(hint.allEndedReceivedMs || 0, now);
           hint.viewRevision = (hint.viewRevision || 0) + 1;
-          viewCache.delete(sessionId);
-          runningSinceMap.delete(sessionId);
-          updateSessionClassification();
-          notifyRender();
         }
+        viewCache.delete(sessionId);
+        runningSinceMap.delete(sessionId);
+        updateSessionClassification();
+        notifyRender();
       } else if (type === "tool.call.started" && !childEvent) {
         if (payload.toolName) hint.activeTool = String(payload.toolName);
       } else if (type === "tool.result" && !childEvent && !taskIdentity(payload)) {
@@ -4554,20 +6301,32 @@ async function activate(ctx) {
         hint.taskEvents.put(payload.tasks, { replace: true, agent: agentId });
         if (tasksCache.has(sessionId)) tasksCache.set(sessionId, hint.taskEvents.reconcileMembership(tasksCache.get(sessionId), 0));
       } else if ((type === "task.updated" || type === "task.ended") && taskIdentity(payload)) {
-        hint.taskEvents.put([type === "task.ended" && !payload.status ? { ...payload, status: "ended" } : payload], { agent: agentId });
+        const task = { ...payload };
+        if (type === "task.ended" && !task.status) task.status = "ended";
+        if (!turnIdOf(task) && turnIdOf(event)) task.turnId = turnIdOf(event);
+        hint.taskEvents.put([task], { agent: agentId });
       } else {
-        const tasks = new Map((tasksCache.get(sessionId) || []).map((task) => [taskIdentity(task), task]));
+        const tasks = new Map((tasksCache.get(sessionId) || []).map((task) => [taskSlot(task), task]));
         for (const [id, task] of hint.tasks) tasks.set(id, task);
-        const patch = taskActivityObservation(event, [...tasks.values()]);
-        if (patch) hint.taskEvents.put([patch]);
+        const explicit = taskIdentity(payload) || event.task_id || event.taskId;
+        const candidates = [...tasks.values()].filter((task) => !explicit || !agentId || (task.agentId || task.agent_id || "main") === agentId);
+        const patch = taskActivityObservation(event, candidates);
+        if (patch) {
+          const owner = candidates.find((task) => taskIdentity(task) === patch.taskId && (explicit || (task.childAgentId || task.child_agent_id) === (payload.subagentId || payload.child_agent_id || payload.childAgentId || agentId)));
+          if (owner) hint.taskEvents.put([patch], { agent: owner.agentId || owner.agent_id || "main" });
+        }
+      }
+      if (type.startsWith("task.") && state.confirmKey.startsWith("stop-task:")) {
+        updateSessionClassification();
+        notifyRender();
       }
     }
-    if (canRefreshSurfaces() || type === "interaction.pending" && state.settings.hudAutoShow) {
+    if (!pageHidden && (canRefreshSurfaces() || type === "interaction.pending" && state.settings.hudAutoShow)) {
       scheduleRefresh(type === "interaction.pending" || type === "interaction.ended");
     }
   }
   function canRefreshSurfaces() {
-    return !disposed && [...visibleRoots].some(
+    return !disposed && !pageHidden && [...visibleRoots].some(
       (root) => root.isConnected && root.ownerDocument.visibilityState !== "hidden" && !root.closest?.("[hidden]")
     );
   }
@@ -4579,7 +6338,7 @@ async function activate(ctx) {
       const force = needsForcedViews;
       needsForcedViews = false;
       const pending = force && state.settings.hudAutoShow && [...activityById.values()].some((hint) => hint.pending.size);
-      if (canRefreshSurfaces() || pending) void refreshAll({ forceViews: force });
+      if (canRefreshSurfaces() || pending) void refreshAll({ forceViews: force, afterCurrent: true });
     }, 300);
   }
   function resetPollTimer() {
@@ -4603,10 +6362,34 @@ async function activate(ctx) {
     const onVisibility = () => {
       resetPollTimer();
       scheduleProviderCheck();
-      if (canRefreshSurfaces()) {
-        scheduleRefresh(true);
+      const nowVisible = canRefreshSurfaces();
+      const returnedFromHidden = nowVisible && !wasVisible;
+      wasVisible = nowVisible;
+      if (nowVisible) {
+        updateSessionClassification();
+        notifyRender();
+        void ignoredIssues.reload(Date.now()).then((changed) => {
+          if (changed && !disposed) {
+            updateSessionClassification();
+            notifyRender();
+          }
+        });
+        if (initialRefreshState === "idle") {
+          initialRefreshState = "in_flight";
+          void refreshAll({ forceViews: true }).finally(() => {
+            if (initialRefreshState === "in_flight") initialRefreshState = "done";
+          });
+        } else if (returnedFromHidden) {
+          scheduleRefresh(true);
+        }
         restoreGuardAlerts();
         restoreRelaySnapshot();
+      } else {
+        clearTrackedTimeout(activityDebounceTimer);
+        activityDebounceTimer = null;
+        clearTrackedTimeout(expiryTimer);
+        expiryTimer = null;
+        nextScheduledExpiryMs = 0;
       }
     };
     const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
@@ -4621,6 +6404,19 @@ async function activate(ctx) {
       visibleRoots.add(root);
       onVisibility();
     }
+    const onPageHide = () => {
+      pageHidden = true;
+      refreshSnapshot.cancelPublication();
+      clearTrackedTimeout(providerCheck);
+      providerCheck = null;
+      onVisibility();
+    };
+    const onPageShow = () => {
+      pageHidden = false;
+      onVisibility();
+    };
+    globalThis.addEventListener?.("pagehide", onPageHide);
+    globalThis.addEventListener?.("pageshow", onPageShow);
     doc.addEventListener?.("visibilitychange", onVisibility);
     const onDocThemeChange = (event) => {
       if (disposed) return;
@@ -4631,6 +6427,8 @@ async function activate(ctx) {
     if (attachDocTheme) doc.addEventListener("ekd:theme-change", onDocThemeChange);
     return () => {
       observer?.disconnect();
+      globalThis.removeEventListener?.("pagehide", onPageHide);
+      globalThis.removeEventListener?.("pageshow", onPageShow);
       doc.removeEventListener?.("visibilitychange", onVisibility);
       if (attachDocTheme) doc.removeEventListener?.("ekd:theme-change", onDocThemeChange);
       visibleRoots.delete(root);
@@ -4640,7 +6438,24 @@ async function activate(ctx) {
   async function jumpToSession(sessionId, { closeMain = false } = {}) {
     if (!sessionId || disposed) return;
     const actionKey = `open:${sessionId}`;
-    if (state.busyActions.has(actionKey)) return;
+    if (activeJumpKey === actionKey) return;
+    if (activeJumpKey) {
+      const prevKey = activeJumpKey;
+      try {
+        activeJumpCtrl?.abort();
+      } catch {
+      }
+      activeJumpCtrl = null;
+      if (prevKey && prevKey !== actionKey) {
+        state.busyActions.delete(prevKey);
+        state.readback.delete(prevKey);
+      }
+    }
+    const jumpSeq = ++activeJumpSeq;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    activeJumpCtrl = controller;
+    activeJumpKey = actionKey;
+    jumpOwnerSeq.set(actionKey, jumpSeq);
     state.busyActions.add(actionKey);
     state.cardErrors.delete(sessionId);
     notifyRender();
@@ -4648,38 +6463,58 @@ async function activate(ctx) {
       if (closeMain) closeMainArea();
       if (typeof ctx?.sessions?.open === "function") {
         try {
-          await ctx.sessions.open(sessionId);
+          if (controller) await ctx.sessions.open(sessionId, { signal: controller.signal });
+          else await ctx.sessions.open(sessionId);
         } catch (cause) {
-          if (cause?.code !== "PLUGIN_SESSION_UNAVAILABLE") throw cause;
-          setNotice("已定位目标会话，请在主窗口查看。", "neutral");
+          const code = String(cause?.code || "").toUpperCase();
+          if (code === "PLUGIN_ABORTED" || cause?.name === "AbortError" || controller?.signal?.aborted) {
+            return;
+          }
+          if (code !== "PLUGIN_SESSION_UNAVAILABLE") throw cause;
+          setNotice("当前环境无法自动跳转，请在主窗口手动选择该会话。", "neutral");
         }
       } else {
         await ctx.core.request("sessions.open", { id: sessionId });
       }
     } catch (cause) {
+      const code = String(cause?.code || "").toUpperCase();
+      if (code === "PLUGIN_ABORTED" || cause?.name === "AbortError" || controller?.signal?.aborted || jumpSeq !== activeJumpSeq) {
+        return;
+      }
       const msg = `打开对话失败：${errorText(cause)}`;
       state.cardErrors.set(sessionId, msg);
       setNotice(msg, "danger");
     } finally {
-      state.readback.delete(actionKey);
-      state.busyActions.delete(actionKey);
-      notifyRender();
+      if (activeJumpSeq === jumpSeq) {
+        activeJumpCtrl = null;
+        activeJumpKey = "";
+      }
+      if (jumpOwnerSeq.get(actionKey) === jumpSeq) {
+        jumpOwnerSeq.delete(actionKey);
+        state.readback.delete(actionKey);
+        state.busyActions.delete(actionKey);
+      }
+      if (!disposed) notifyRender();
     }
   }
   async function submitApproval(approval, decision) {
     if (!approval?.sessionId || !approval?.interactionId || disposed) return;
     const hintBefore = activityById.get(approval.sessionId);
     const endedEntry = hintBefore?.endedIds?.get(approval.interactionId);
-    const stillRendered = state.approvals.some(
-      (item) => item.sessionId === approval.sessionId && item.interactionId === approval.interactionId
+    const liveApproval = state.approvals.find(
+      (item) => idToken(item.sessionId) === idToken(approval.sessionId) && idToken(item.interactionId) === idToken(approval.interactionId) && idToken(item.agentId || "main") === idToken(approval.agentId || "main")
     );
+    const cached = viewCache.get(approval.sessionId);
+    const session = normalizeSessionItem(latestSessions.find((raw) => normalizeSessionItem(raw)?.id === approval.sessionId));
+    const revision = hintBefore?.viewRevision || 0;
+    const stillRendered = Boolean(session && cached?.viewRevision === revision && approval.viewRevision === revision && liveApproval?.viewRevision === revision && approval.listIdentity === cached.listIdentity && cached.listIdentity === approvalListIdentity(session) && approvalTurnMatches(session, cached.view, hintBefore) && liveApproval?.canDirectApprove && liveApproval.kind === "approval" && approval.kind === liveApproval.kind && cached?.approvalCurrent && liveApproval.evidence === cached.view && approval.evidence === liveApproval.evidence && hintBefore?.pending?.get(approval.interactionId)?.kind !== "question" && !state.disconnected && !state.error);
     const cachedFetchStart = viewCache.get(approval.sessionId)?.fetchStartedAt || 0;
     const endedAllSinceApproval = Boolean(
       hintBefore?.allEndedReceivedMs > 0 && (!cachedFetchStart || hintBefore.allEndedReceivedMs >= cachedFetchStart)
     );
     if (!stillRendered || endedEntry || endedAllSinceApproval) {
-      pruneCachedViewApprovals(approval.sessionId, approval.interactionId);
-      setNotice("该审批已结束，无需重复提交。", "neutral");
+      if (endedEntry || endedAllSinceApproval) pruneCachedViewApprovals(approval.sessionId, approval.interactionId);
+      setNotice(liveApproval && liveApproval.kind === "question" ? "该交互已改为提问，请打开对话回复。" : "该审批已结束，无需重复提交。", "neutral");
       notifyRender();
       return;
     }
@@ -4694,7 +6529,7 @@ async function activate(ctx) {
         interactionId: approval.interactionId,
         value: { decision }
       });
-      if (disposed) return;
+      if (disposed || (activityById.get(approval.sessionId)?.viewRevision || 0) !== revision) return;
       const hint = ensureActivityHint(approval.sessionId);
       rememberEndedInteraction(hint, approval.interactionId, 0, Date.now());
       hint.optimisticApprovals.set(approval.interactionId, Date.now());
@@ -4704,7 +6539,7 @@ async function activate(ctx) {
       setNotice(decision === "approved" ? `已批准「${approval.toolName}」` : `已拒绝「${approval.toolName}」`, "success");
       await refreshAll({ forceViews: true, afterCurrent: true });
     } catch (cause) {
-      if (disposed) return;
+      if (disposed || (activityById.get(approval.sessionId)?.viewRevision || 0) !== revision) return;
       const errCode = String(cause?.code || "").toUpperCase();
       const errStatus = Number(cause?.status || 0);
       const errDetail = errorText(cause);
@@ -4754,11 +6589,24 @@ async function activate(ctx) {
       notifyRender();
     }
   }
-  async function stopBackgroundTask(sessionId, task) {
-    if (!sessionId || !task?.taskId || disposed) return;
-    const actionKey = `stop-task:${sessionId}:${task.taskId}`;
-    if (state.busyActions.has(actionKey)) return;
+  function findStoppableTask(actionKey) {
+    for (const item of state.stalledOrError) {
+      const live = stoppableTasks(item).find((task) => stopTaskKey(item.sessionId, task) === actionKey);
+      if (live) return live;
+    }
+    return null;
+  }
+  async function stopBackgroundTask(sessionId, candidate) {
+    if (!sessionId || !candidate?.taskId || disposed) return;
+    const actionKey = stopTaskKey(sessionId, candidate);
+    if (state.confirmKey !== actionKey || state.busyActions.has(actionKey)) return;
+    updateSessionClassification();
+    const task = findStoppableTask(actionKey);
     clearConfirm();
+    if (!task) {
+      notifyRender();
+      return;
+    }
     state.busyActions.add(actionKey);
     state.cardErrors.delete(sessionId);
     notifyRender();
@@ -4984,10 +6832,11 @@ async function activate(ctx) {
       void refreshAll({ forceViews: true });
     }
   }
+  const refreshPaused = () => disposed || pageHidden || renderedRoots.size > 0 && [...renderedRoots].every((root) => root.ownerDocument.visibilityState === "hidden");
   const refreshSnapshot = createSessionRefresh({
     ctx,
     state,
-    isDisposed: () => disposed,
+    isPaused: refreshPaused,
     loadSettings,
     readHudSnapshot,
     setSessions(sessions) {
@@ -5004,8 +6853,8 @@ async function activate(ctx) {
     notifyRender,
     setNotice
   });
-  const refreshAll = createRefreshQueue(refreshSnapshot, () => disposed);
-  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner });
+  const refreshAll = createRefreshQueue(refreshSnapshot, refreshPaused);
+  const cards = createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue });
   const { renderNativeHudBody, renderFloatingHud } = createCockpitHud({
     ctx,
     state,
@@ -5028,6 +6877,7 @@ async function activate(ctx) {
     },
     persistFloatingPrefs,
     dismissHudHints,
+    dismissAllIssues,
     notifyRender,
     refreshAll,
     setHudCollapsed,
@@ -5037,6 +6887,7 @@ async function activate(ctx) {
     openMainArea,
     closeFloatingHud,
     hasNativeHudApi,
+    updateLiveClocks,
     ...cards
   });
   const renderCockpitSurface = createCockpitPanel({
@@ -5054,6 +6905,7 @@ async function activate(ctx) {
     hasNativeHudApi,
     toggleHud,
     dismissHudHints,
+    dismissAllIssues,
     openMainArea,
     refreshAll,
     closeMainArea,
@@ -5086,6 +6938,7 @@ async function activate(ctx) {
     const onResize = () => {
       if (disposed) return;
       if (isCurrentWindowHud()) {
+        constrainedTarget = null;
         const viewport = { width: hudDimension(window.innerWidth), height: hudDimension(window.innerHeight) };
         if (resizingHud) {
           resizingHud.viewport = viewport;
@@ -5108,6 +6961,12 @@ async function activate(ctx) {
       if (disposed || now - lastFocusRefresh < 1e3) return;
       lastFocusRefresh = now;
       void loadSettings(true);
+      void ignoredIssues.reload(now).then((changed) => {
+        if (changed && !disposed) {
+          updateSessionClassification();
+          notifyRender();
+        }
+      });
       if (canRefreshSurfaces()) scheduleRefresh();
     };
     window.addEventListener("resize", onResize);
@@ -5212,6 +7071,9 @@ async function activate(ctx) {
     const onUnload = () => {
       pageUnloading = true;
     };
+    const onResume = () => {
+      pageUnloading = false;
+    };
     const onHudState = (event) => {
       if (disposed) return;
       const detail = event?.detail;
@@ -5240,30 +7102,52 @@ async function activate(ctx) {
         notifyRender();
       }
     };
+    globalThis.addEventListener("pageshow", onResume);
     globalThis.addEventListener("beforeunload", onUnload);
     globalThis.addEventListener("pagehide", onUnload);
     globalThis.addEventListener("ekd:hud-state", onHudState);
     trackCleanup(() => {
+      globalThis.removeEventListener?.("pageshow", onResume);
       globalThis.removeEventListener?.("beforeunload", onUnload);
       globalThis.removeEventListener?.("pagehide", onUnload);
       globalThis.removeEventListener?.("ekd:hud-state", onHudState);
     });
   }
-  await loadSettings(true);
+  await Promise.all([
+    loadSettings(true),
+    ignoredIssues.reload(),
+    restoreHudPrefs()
+  ]);
   if (!disposed) {
-    await restoreHudPrefs();
-  }
-  if (!disposed) {
+    updateSessionClassification();
+    maybeAutoShowHud();
+    notifyRender();
     resetPollTimer();
-    if (canRefreshSurfaces()) scheduleRefresh(true);
+    if (canRefreshSurfaces() && initialRefreshState === "idle") {
+      initialRefreshState = "in_flight";
+      void refreshAll({ forceViews: true }).finally(() => {
+        if (initialRefreshState === "in_flight") initialRefreshState = "done";
+      });
+    }
   }
   function dispose() {
     if (disposed) return;
     const shouldCloseNativeHud = Boolean(state.nativeHudOpen || !userClosedHud && isCurrentWindowHud());
     disposed = true;
+    refreshSnapshot.cancelPublication();
     hudSnapshotsReady = false;
     finishHudRetry?.();
     clearConfirm();
+    ignoredIssues.dispose();
+    if (activeJumpCtrl) {
+      try {
+        activeJumpCtrl.abort();
+      } catch {
+      }
+      activeJumpCtrl = null;
+    }
+    expiryTimer = null;
+    nextScheduledExpiryMs = 0;
     if (pollTimer !== null) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -5304,6 +7188,7 @@ async function activate(ctx) {
     visibleRoots.clear();
     surfaceListeners.clear();
     renderedRoots.clear();
+    confirmedHeightCache.clear();
     viewCache.clear();
     tasksCache.clear();
     activityById.clear();
@@ -5343,6 +7228,7 @@ export {
   formatRelayBadge,
   formatTokens,
   guardAlertKey,
+  guardReceipt,
   hasHostFeature,
   isNativeHudSurface,
   measureHudTargetHeight,
@@ -5352,5 +7238,7 @@ export {
   normalizeRelaySnapshot,
   normalizeSettings,
   resolveCollapsedLayoutMode,
-  shortWorkdir
+  sameTaskExecution,
+  shortWorkdir,
+  stampGuardAlerts
 };

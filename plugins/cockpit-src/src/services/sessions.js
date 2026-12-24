@@ -3,7 +3,7 @@ export { normalizeListResponse };
 import { errorText, isCoreDisconnectedError, parseTimestampMs } from "../model/format.js";
 import { ACTIVE_TASK_STATES } from "../model/task-progress.js";
 import { ACTIVE_SESSION_STATES, ERROR_SESSION_STATES, WAITING_APPROVAL_STATES, normalizeSessionItem, isReasonAnError,
-  parsePendingInteraction, viewHasActiveApprovals, viewHasExplicitApprovalSchema, collectLiveViewInteractionIds, stripApprovalsFromView } from "../model/session-classifier.js";
+  approvalListIdentity, parsePendingInteraction, viewHasActiveApprovals, viewHasExplicitApprovalSchema, collectLiveViewInteractionIds, stripApprovalsFromView } from "../model/session-classifier.js";
 
 const MAX_CONCURRENT_VIEWS = 4;
 const MAX_INSPECTED_SESSIONS = 18;
@@ -40,7 +40,7 @@ export async function runWithConcurrency(items, limit, worker) {
   return results;
 }
 
-export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, readHudSnapshot, setSessions, refreshAuxiliaryStatus, viewCache, tasksCache, activityById, runningSinceMap,
+export function createSessionRefresh({ ctx, state, isPaused, loadSettings, readHudSnapshot, setSessions, refreshAuxiliaryStatus, viewCache, tasksCache, activityById, runningSinceMap,
   updateSessionClassification, maybeAutoShowHud, notifyRender, setNotice }) {
   function shouldInspectSession(session, nowMs) {
     if (session.phase && session.phase !== "idle") return true;
@@ -74,26 +74,54 @@ export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, rea
     return 3;
   }
 
+  // Browser responses usually arrive in different tasks. Batch them into the
+  // next paint, but never wait for a paint to revoke or enable an approval.
+  let publication = null;
+  function cancelPublication() {
+    if (publication?.frame != null) globalThis.cancelAnimationFrame?.(publication.frame);
+    publication = null;
+  }
+
+  function publishReady(urgent = false) {
+    if (isPaused() || (publication && !urgent)) return;
+    if (urgent) cancelPublication();
+    const pending = {};
+    publication = pending;
+    const commit = () => {
+      if (publication !== pending) return;
+      publication = null;
+      if (isPaused()) return;
+      updateSessionClassification();
+      maybeAutoShowHud();
+      notifyRender();
+    };
+    if (urgent) commit();
+    else if (typeof globalThis.requestAnimationFrame === "function") pending.frame = globalThis.requestAnimationFrame(commit);
+    else queueMicrotask(commit);
+  }
+
   async function refreshSnapshot({ manual, forceViews }) {
-    if (isDisposed()) return;
+    if (isPaused()) return;
     if (manual) {
       state.refreshing = true;
       state.error = "";
       notifyRender();
     }
-    await loadSettings(manual);
-    if (isDisposed()) return;
-    await readHudSnapshot();
-    if (isDisposed()) return;
-
-    let rawSessions = [];
+    void loadSettings(manual);
+    void Promise.resolve().then(() => readHudSnapshot?.()).then(changed => {
+      if (changed) publishReady();
+    }).catch(() => {});
+    // A list read can straddle a native turn boundary, including while a
+    // candidate waits for one of the four workers.
+    const revisions = new Map([...activityById].map(([id, hint]) => [id, hint.viewRevision || 0]));
+    let listResp;
     try {
-      const listResp = await ctx.core.request("sessions.list", {});
-      if (isDisposed()) return;
-      rawSessions = normalizeListResponse(listResp);
+      listResp = await ctx.core.request("sessions.list", {});
+      if (isPaused()) return;
       state.disconnected = false;
+      state.error = "";
     } catch (cause) {
-      if (isDisposed()) return;
+      if (isPaused()) return;
       state.loading = false;
       state.refreshing = false;
       state.disconnected = isCoreDisconnectedError(cause);
@@ -101,18 +129,35 @@ export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, rea
       notifyRender();
       return;
     }
+    const rawSessions = normalizeListResponse(listResp);
 
     setSessions(rawSessions);
     refreshAuxiliaryStatus?.();
     const nowMs = Date.now();
     const normalized = rawSessions.map(normalizeSessionItem).filter(Boolean);
     const liveIds = new Set(normalized.map(s => s.id));
+    for (const session of normalized) {
+      const cached = viewCache.get(session.id);
+      if (!cached) continue;
+      // An unchanged explicit interaction id corroborates an existing approval
+      // while refreshing. A generic waiting flag never validates an old id.
+      cached.displayCurrent = cached.displayCurrent && !cached.error && nowMs - cached.fetchedAt < IDLE_VIEW_CACHE_TTL_MS
+        && cached.listTitle === session.title
+        && cached.listModel === session.model && cached.listCwd === session.cwd && cached.updatedAtMs === session.updatedAtMs;
+      cached.approvalCurrent = Boolean(cached.approvalCurrent && session.pendingInteractionId
+        && cached.listIdentity === approvalListIdentity(session) && !cached.error);
+    }
     for (const cachedId of viewCache.keys()) {
       if (!liveIds.has(cachedId)) {
         viewCache.delete(cachedId);
         tasksCache.delete(cachedId);
       }
     }
+    // P1-15: publish fresh list right away so one slow session never blanks the whole screen.
+    updateSessionClassification(liveIds);
+    state.loading = false;
+    state.lastUpdatedMs = nowMs;
+    notifyRender();
 
     const candidates = normalized
       .filter(s => shouldInspectSession(s, nowMs))
@@ -133,12 +178,13 @@ export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, rea
     const partialErrorIds = new Set();
 
     await runWithConcurrency(candidates, MAX_CONCURRENT_VIEWS, async session => {
-      if (isDisposed()) return;
+      if (isPaused()) return;
       const cached = viewCache.get(session.id);
       const priority = sessionInspectPriority(session);
       const activityHint = activityById.get(session.id);
-      const viewRevision = activityHint?.viewRevision || 0;
-      const isCurrent = () => !isDisposed() && viewRevision === (activityById.get(session.id)?.viewRevision || 0);
+      const viewRevision = revisions.get(session.id) || 0;
+      const isCurrent = () => !isPaused() && viewRevision === (activityById.get(session.id)?.viewRevision || 0);
+      if (!isCurrent()) return;
       const hasFreshActivity = Boolean(activityHint && cached && activityHint.lastActivityMs > cached.fetchedAt);
       const cachedHadApprovals = Boolean(cached?.view && viewHasActiveApprovals(cached.view));
       const canReuse = Boolean(
@@ -148,6 +194,7 @@ export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, rea
         && !cachedHadApprovals
         && priority === 3
         && !hasFreshActivity
+        && cached.displayCurrent
         && cached.updatedAtMs === session.updatedAtMs
         && cached.pendingInteraction === session.pendingInteraction
         && cached.status === session.status
@@ -170,6 +217,13 @@ export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, rea
         }
         viewCache.set(session.id, {
           view,
+          displayCurrent: true,
+          listTitle: session.title,
+          listCwd: session.cwd,
+          listModel: session.model,
+          approvalCurrent: true,
+          viewRevision,
+          listIdentity: approvalListIdentity(session),
           fetchedAt: Date.now(),
           fetchStartedAt: viewFetchStartedAt,
           updatedAtMs: session.updatedAtMs,
@@ -219,6 +273,10 @@ export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, rea
         });
       }
 
+      // Approval decisions depend on the view, never on tasks.list. Publish
+      // other detail changes here too, including the early-return paths below.
+      publishReady(cachedHadApprovals || viewHasActiveApprovals(view) || session.phase === "awaiting_approval"
+        || session.hasPendingInteraction || state.approvals.some(item => item.sessionId === session.id));
       const sessionListIdle = !session.busy && !session.mainTurnActive && (session.status === "idle" || session.activity === "idle");
       const sessionConfirmedIdle = session.phase === "idle" || (!session.phase && sessionListIdle);
       const latestHint = activityById.get(session.id);
@@ -239,16 +297,18 @@ export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, rea
         if (!isCurrent()) return;
         const records = normalizeTaskListResponse(taskResp);
         const liveQueue = activityById.get(session.id)?.taskEvents;
-        tasksCache.set(session.id, liveQueue ? liveQueue.mergeSnapshot(records, liveQueue.snapshot(), queueAtTasksStart) : records);
+        tasksCache.set(session.id, liveQueue ? liveQueue.mergeSnapshot(records, liveQueue.snapshot(), queueAtTasksStart, viewTasks) : records);
       } catch {
         if (!isCurrent()) return;
         partialErrorIds.add(session.id);
         const fallback = viewFailed ? [] : (queue?.reconcileMembership(viewTasks, 0) ?? viewTasks);
         tasksCache.set(session.id, fallback.map(task => ({ ...task, observationCoverage: "limited" })));
       }
+      publishReady();
     });
 
-    if (isDisposed()) return;
+    if (isPaused()) return;
+    cancelPublication();
     for (const sid of activityById.keys()) {
       if (!liveIds.has(sid)) activityById.delete(sid);
     }
@@ -269,5 +329,6 @@ export function createSessionRefresh({ ctx, state, isDisposed, loadSettings, rea
     }
   }
 
+  refreshSnapshot.cancelPublication = cancelPublication;
   return refreshSnapshot;
 }

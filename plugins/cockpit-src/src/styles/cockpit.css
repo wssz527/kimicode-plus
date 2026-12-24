@@ -185,7 +185,10 @@
 .ekdp-ck-hud-icon-btn:disabled { opacity: 0.45; cursor: default; }
 .ekdp-ck-hud-pin.is-pinned { color: var(--ekdp-accent); background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); border-color: color-mix(in srgb, var(--ekdp-accent) 40%, transparent); }
 .ekdp-ck-hud-icon-btn:focus-visible, .ekdp-ck-hud-pill:focus-visible, .ekdp-ck-hud-empty-filter:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }
-.ekdp-ck-hud-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; }
+.ekdp-ck-hud-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; -webkit-app-region: no-drag; scrollbar-width: thin; scrollbar-color: var(--ekdp-border) transparent; transition: opacity 120ms ease, transform 120ms ease; }
+.ekdp-ck-hud-body.is-entering { opacity: 0.92; transform: translateY(-2px); }
+.ekdp-ck-hud-batch-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--ekdp-line); background: var(--ekdp-bg-secondary); font-size: 11px; color: var(--ekdp-text-secondary); flex-shrink: 0; }
+.ekdp-ck-hud-btn-nodrag { -webkit-app-region: no-drag; }
 .ekdp-ck-hud-body::-webkit-scrollbar { width: 5px; height: 5px; }
 .ekdp-ck-hud-body::-webkit-scrollbar-track { background: transparent; }
 .ekdp-ck-hud-body::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ekdp-text-muted) 42%, transparent); border-radius: 999px; }
@@ -252,7 +255,8 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .ekdp-ck-dot.is-live { animation: none; }
-  .ekdp-ck-hud-body, .ekdp-ck-float-body { scroll-behavior: auto; }
+  .ekdp-ck-hud-body, .ekdp-ck-float-body { scroll-behavior: auto; transition: none; }
+  .ekdp-ck-hud-body.is-entering { opacity: 1; transform: none; }
   .ekdp-ck-btn, .ekdp-ck-pill-btn, .ekdp-ck-icon-btn, .ekdp-ck-hud-icon-btn, .ekdp-ck-hud-pill { transition: none; }
 }
 

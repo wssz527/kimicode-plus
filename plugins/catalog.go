@@ -179,6 +179,7 @@ var historicalDigests = map[string][]struct{ version, digest string }{
 		{"1.0.8", "809cd5a8c2fa82bf5cf25536261531ea85dcfa60ead5ca94810f26880f85f224"},
 		{"1.0.9", "1af6b1081b37af1acb76c965b74b8cfb56f37beccd1504a0553371b69ed9ee3b"},
 		{"1.0.10", "4a038b5e711917d80736542755160a8b11e980871ce4a63f82d122d38099605f"},
+		{"1.0.11", "0601d7ae0228eaa700bfae6b86193a322b385fa644c9aa34244ddc9642a2f224"},
 	},
 	"kimicode-plus.diagnostics": {
 		{"1.0.0", "c3d110b3e0c693db21bd129c7beb5b3759c088717bb186a1626e73d5c0c00cdf"},
@@ -311,7 +312,7 @@ var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.agent-config": "5682adfe7197a6b50b6477662fad210af1f30ff48c6938a4db8b8ca8470352b1",
 	"kimicode-plus.browser-ext":  "04b146a1259c6155ec6dddd09168835a1a2a317a37e76b0543ace189a7bdc9dd",
 	"kimicode-plus.cache-guard":  "98b7bdcfe5135c39878fc1373b6fa877b30fe35753765654c6ce10e300596cb0",
-	"kimicode-plus.cockpit":      "0601d7ae0228eaa700bfae6b86193a322b385fa644c9aa34244ddc9642a2f224",
+	"kimicode-plus.cockpit":      "04db08db2989d427ce45ab155e6643924378a10cc940eb43d4528e00b0bb90b5",
 	"kimicode-plus.diagnostics":  "8ab38443885bf0a0895914a7dddc6040c13ea7fc1d2f5ba80fab26736d31a5cb",
 	"kimicode-plus.guard":        "4f15328c8443c781bd26987400718f253482d7dc2085c1a7c6977680224b199a",
 	"kimicode-plus.kct":          "d82e37ff1a16f8be38a6bc94f488dbdd162ddc433ec3cb247670e6a616f6d611",

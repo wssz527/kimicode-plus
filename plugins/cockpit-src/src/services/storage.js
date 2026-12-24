@@ -5,6 +5,7 @@ export const STORAGE_FLOATING_COLLAPSED = "cockpit.floatingHudCollapsed";
 export const STORAGE_HUD_GUARD_ALERTS = "cockpit.hudGuardAlerts";
 export const STORAGE_HUD_RELAY_SNAPSHOT = "cockpit.hudRelaySnapshot";
 export const STORAGE_HUD_COLLAPSED = "cockpit:hudCollapsed:v1";
+export const STORAGE_IGNORED_ISSUES = "cockpit:ignoredIssues:v1";
 export const DEFAULT_SETTINGS = Object.freeze({
   stallMinutes: DEFAULT_SHELL_STALL_MINUTES,
   subagentStallMinutes: DEFAULT_SUBAGENT_STALL_MINUTES,

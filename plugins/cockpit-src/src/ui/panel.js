@@ -1,11 +1,13 @@
 import { formatClock, formatDuration } from "../model/format.js";
 import { isNativeHudSurface } from "../services/hud-bridge.js";
+import { reconcileCardRows } from "./cards.js";
 import { reconcileViewChildren } from "../state/store.js";
 import { cockpitEmptyTitle, COCKPIT_INTRO } from "./onboarding.js";
+import { canDismissIssue } from "../state/ignored-issues.js";
 import { el, svgIcon, applyThemeToElement, ACTIVITY_ICON_PATH, REFRESH_ICON_PATH, HUD_ICON_PATH, CLOSE_ICON_PATH, EXPAND_ICON_PATH, BACK_ICON_PATH } from "./dom.js";
 
 export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegistry, surfaceListeners, renderedRoots, watchSurface, hudControllers, surfaceRegistry,
-  renderNativeHudBody, hasNativeHudApi, toggleHud, dismissHudHints, openMainArea, refreshAll, closeMainArea, notifyRender, jumpToSession,
+  renderNativeHudBody, hasNativeHudApi, toggleHud, dismissHudHints, dismissAllIssues, openMainArea, refreshAll, closeMainArea, notifyRender, jumpToSession,
   renderApprovalCard, renderStalledCard, renderRunningCard }) {
   function renderCockpitSurface(element, { compact, isMainArea }) {
     const doc = element.ownerDocument || document;
@@ -20,6 +22,22 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
     element.replaceChildren(root);
     renderedRoots.add(root);
     const stopWatching = watchSurface(root);
+    const inner = el(doc, "div", { class: "ekdp-ck-inner" });
+    const bodyEl = el(doc, "div", { class: "ekdp-ck-body" });
+    const sections = new Map();
+    function cardSection(group, label, heading, items, render) {
+      let parts = sections.get(group);
+      if (!parts) {
+        const section = el(doc, "section", { class: "ekdp-ck-section", "data-view-key": "section:" + group });
+        const list = el(doc, "div", { class: "ekdp-ck-list" });
+        sections.set(group, parts = { section, list });
+      }
+      parts.section.setAttribute("aria-label", label);
+      reconcileCardRows(parts.list, [], items.map(item => [item, render]), state, isMainArea);
+      reconcileViewChildren(parts.section, [heading, parts.list]);
+      return parts.section;
+    }
+
     const draw = () => {
       if (isDisposed() || !root.isConnected) return;
       if (isNativeHudSurface(ctx, root) || isNativeHudSurface(ctx, element)) {
@@ -84,7 +102,7 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
             : state.suspected.length > 0 ? `${state.suspected.length} 项需关注`
             : state.running.length > 0
               ? `${state.running.length} 个对话运行中`
-              : "运行平稳";
+              : state.hasBlockedSessions ? "等待处理或恢复" : "运行平稳";
 
       const header = el(doc, "header", { class: "ekdp-ck-head" }, [
         el(doc, "div", { class: "ekdp-ck-head-left" }, [
@@ -267,7 +285,7 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
         }
 
         if (showApprovals) {
-          bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "等你确认" }, [
+          bodyChildren.push(cardSection("approvals", "等你确认",
             el(doc, "div", { class: "ekdp-ck-section-head" }, [
               el(doc, "h3", { class: "ekdp-ck-section-title" }, [
                 el(doc, "span", { class: "ekdp-ck-dot is-warning", "aria-hidden": "true" }),
@@ -275,35 +293,46 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
                 el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.approvals.length) }),
               ]),
             ]),
-            el(doc, "div", { class: "ekdp-ck-list" }, state.approvals.map(item => renderApprovalCard(doc, item, { closeMain: isMainArea }))),
-          ]));
+            state.approvals, renderApprovalCard));
         }
 
         if (showStalled) {
-          bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "已确认异常" }, [
+          const dismissable = state.stalledOrError.filter(item => canDismissIssue(item));
+          const stalledSessions = new Set(state.stalledOrError.map(item => item?.sessionId).filter(Boolean)).size;
+          const stalledLabel = `${stalledSessions} 个会话，${state.stalledOrError.length} 条异常`;
+          bodyChildren.push(cardSection("stalled", `已确认异常（${stalledLabel}）`,
             el(doc, "div", { class: "ekdp-ck-section-head" }, [
-              el(doc, "h3", { class: "ekdp-ck-section-title" }, [
+              el(doc, "h3", { class: "ekdp-ck-section-title", title: stalledLabel }, [
                 el(doc, "span", { class: "ekdp-ck-dot is-danger", "aria-hidden": "true" }),
                 "已确认异常",
-                el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.stalledOrError.length) }),
+                el(doc, "span", { class: "ekdp-ck-section-count", title: stalledLabel, text: String(state.stalledOrError.length) }),
               ]),
+              dismissable.length > 0 ? el(doc, "button", {
+                type: "button",
+                class: "ekdp-ck-btn is-ghost is-xs",
+                "data-ekdp-hud-action": "dismiss-all-issues",
+                title: "忽略当前列出的全部已结束报错",
+                text: `全部忽略（${dismissable.length}）`,
+                onClick: () => {
+                  const snapshot = dismissable.slice();
+                  void dismissAllIssues?.(snapshot);
+                },
+              }) : null,
             ]),
-            el(doc, "div", { class: "ekdp-ck-list" }, state.stalledOrError.map(item => renderStalledCard(doc, item, { closeMain: isMainArea }))),
-          ]));
+            state.stalledOrError, renderStalledCard));
         }
 
         if (showSuspected) {
-          bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "疑似无进展" }, [
+          bodyChildren.push(cardSection("suspected", "疑似无进展",
             el(doc, "h3", { class: "ekdp-ck-section-title" }, [
               el(doc, "span", { class: "ekdp-ck-dot is-warning", "aria-hidden": "true" }), "疑似无进展",
               el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.suspected.length) }),
             ]),
-            el(doc, "div", { class: "ekdp-ck-list" }, state.suspected.map(item => renderStalledCard(doc, item, { closeMain: isMainArea }))),
-          ]));
+            state.suspected, renderStalledCard));
         }
 
         if (showRunning) {
-          bodyChildren.push(el(doc, "section", { class: "ekdp-ck-section", "aria-label": "运行中" }, [
+          bodyChildren.push(cardSection("running", "运行中",
             el(doc, "div", { class: "ekdp-ck-section-head" }, [
               el(doc, "h3", { class: "ekdp-ck-section-title" }, [
                 el(doc, "span", { class: "ekdp-ck-dot is-accent is-live", "aria-hidden": "true" }),
@@ -311,8 +340,7 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
                 el(doc, "span", { class: "ekdp-ck-section-count", text: String(state.running.length) }),
               ]),
             ]),
-            el(doc, "div", { class: "ekdp-ck-list" }, state.running.map(item => renderRunningCard(doc, item, { closeMain: isMainArea }))),
-          ]));
+            state.running, renderRunningCard));
         }
 
         if (totalActionable === 0) {
@@ -396,16 +424,12 @@ export function createCockpitPanel({ ctx, state, isDisposed, getTheme, styleRegi
           : null,
       ]);
 
-      const bodyEl = el(doc, "div", { class: "ekdp-ck-body" }, bodyChildren);
-      const inner = el(doc, "div", { class: "ekdp-ck-inner" }, [
-        header,
-        triage,
-        banners,
-        bodyEl,
-        footer,
-      ]);
-
-      reconcileViewChildren(root, [inner]);
+      reconcileViewChildren(bodyEl, bodyChildren);
+      for (const [key, parts] of sections) {
+        if (parts.section.parentNode !== bodyEl) sections.delete(key);
+      }
+      reconcileViewChildren(inner, [header, triage, banners, bodyEl, footer]);
+      if (inner.parentNode !== root) root.replaceChildren(inner);
     };
 
     surfaceListeners.add(draw);

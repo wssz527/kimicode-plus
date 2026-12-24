@@ -16,7 +16,21 @@ export function issueEvidence(item) {
 }
 
 import { el } from "./dom.js";
+import { reconcileViewChildren } from "../state/store.js";
 import { COMMAND_GUARD_OPEN } from "../model/guard-alerts.js";
+import { canDismissIssue, canSnoozeIssue } from "../state/ignored-issues.js";
+import { taskInstanceKey } from "../model/task-failure.js";
+
+export function hudRunningSnippet(item) {
+  const meta = [
+    item.model || "",
+    item.activeTool ? `执行 ${item.activeTool}` : "",
+    item.coverageLimited ? "详情覆盖不足" : "",
+    item.activeTaskCount > 0 ? `${item.activeTaskCount} 个后台任务` : "",
+  ].filter(Boolean).join(" · ") || (item.isBackground ? "后台任务运行中" : "对话运行中");
+  const task = item.activeTasks.find(task => task.elapsedMs >= (task.thresholdMs || 15 * 60_000)) || item.activeTasks[0];
+  return (item.source === "relay" ? (item.relaySummary || meta) : (task ? `${taskKindLabel(task.kind)} · ${task.label}` : meta));
+}
 
 function liveClock(sinceMs, prefix = "", fallback = "0s") {
   if (!(sinceMs > 0)) return { text: fallback };
@@ -27,7 +41,57 @@ function liveClock(sinceMs, prefix = "", fallback = "0s") {
   };
 }
 
-export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner }) {
+export function stoppableTasks(item) {
+  return item.level === "suspected_stall" ? [] : (item.stalledTasks || [])
+    .filter(task => task.active && task.detached !== false && task.reasonCode !== "approval");
+}
+
+export function stopTaskKey(sessionId, task) {
+  return "stop-task:" + taskInstanceKey({ ...task, sessionId, reasonCode: task.reasonCode || "error" });
+}
+
+// Keep evidence by reference, never serialize a session view. The clocks are
+// live nodes: their start times, rather than their ticking values, affect DOM.
+const rowVersions = new WeakMap();
+function rowSignature(item, state) {
+  const { evidence, activeTasks, stalledTasks, elapsedMs, durationMs, waitingMs, ...fields } = item;
+  const action = key => [state.confirmKey === key, state.busyActions.has(key), state.readback.has(key)];
+  const active = activeTasks && !stalledTasks ? activeTasks.map(task => [
+    task.agentId, task.taskId, task.kind, task.description, task.label, task.lastProgressMs, task.startedAtMs,
+    task.elapsedMs >= (task.thresholdMs || 15 * 60_000),
+  ]) : null;
+  const stops = stoppableTasks(item).map(task => {
+    const key = stopTaskKey(item.sessionId, task);
+    return [key, task.description, task.kind, task.status, action(key)];
+  });
+  return JSON.stringify([fields, active, stops, canDismissIssue(item), canSnoozeIssue(item),
+    state.cardErrors.get(item.key), state.cardErrors.get(item.sessionId), state.expandedSummaries.has(item.key),
+    action("open:" + item.sessionId), action("approve:" + item.key), action("abort:" + item.sessionId)]);
+}
+
+// Pass connected rows directly to the shared coordinator. Never move them
+// through a detached staging parent (which would drop focus and selection).
+export function reconcileCardRows(parent, prefix, rows, state, closeMain = false) {
+  const existing = new Map([...parent.children].map(node => [node.getAttribute("data-view-key"), node]));
+  const versions = [];
+  const nodes = rows.map(([item, render]) => {
+    const previous = existing.get(item.key);
+    const version = rowVersions.get(previous);
+    const signature = rowSignature(item, state);
+    versions.push({ signature, evidence: item.evidence, render });
+    if (version?.signature === signature && version.render === render && version.evidence === item.evidence) {
+      return previous;
+    }
+    const node = render(parent.ownerDocument, item, { closeMain });
+    node.setAttribute("data-view-key", item.key);
+    return node;
+  });
+  reconcileViewChildren(parent, [...prefix, ...nodes]);
+  // The coordinator may have patched the old node with the new handlers.
+  versions.forEach((version, i) => rowVersions.set(parent.children[prefix.length + i], version));
+}
+
+export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notifyRender, submitApproval, jumpToSession, stopBackgroundTask, setNotice, abortSession, showHudHint, openRelayRunner, dismissIssue, snoozeIssue }) {
   function renderConfirmableButton(doc, { confirmKey, busyKey, label, confirmLabel, busyLabel, variantClass = "is-danger", extraClass = "", stopPropagation = false, onConfirm }) {
     const isBusy = state.busyActions.has(busyKey);
     const isArmed = state.confirmKey === confirmKey;
@@ -214,11 +278,11 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
   function renderStalledCard(doc, item, { closeMain }) {
     const cardError = state.cardErrors.get(item.sessionId) || "";
     const suspected = item.level === "suspected_stall";
-    const tasksToShow = item.stalledTasks?.filter(task => task.active && !suspected && task.reasonCode !== "approval") || [];
+    const tasksToShow = stoppableTasks(item);
 
     const subtaskList = tasksToShow.length > 0
       ? el(doc, "div", { class: "ekdp-ck-subtasks" }, tasksToShow.map(task => {
-          const confirmKey = `stop-task:${item.sessionId}:${task.taskId}`;
+          const confirmKey = stopTaskKey(item.sessionId, task);
           const busyKey = confirmKey;
           return el(doc, "div", { class: "ekdp-ck-subtask-row" }, [
             el(doc, "div", { class: "ekdp-ck-subtask-main" }, [
@@ -300,6 +364,34 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
       }));
     }
 
+    if (!isRelayFailed && canDismissIssue(item)) {
+      actions.push(el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn is-ghost is-xs ekdp-ck-hud-nodrag",
+        "data-ekdp-hud-action": "dismiss-issue",
+        title: "忽略此报错（同一次故障不再提示）",
+        "aria-label": `忽略此报错：${item.taskId || item.sessionTitle}`,
+        text: "忽略",
+        onClick: event => {
+          event?.stopPropagation?.();
+          void dismissIssue?.(item);
+        },
+      }));
+    } else if (!isRelayFailed && canSnoozeIssue(item)) {
+      actions.push(el(doc, "button", {
+        type: "button",
+        class: "ekdp-ck-btn is-ghost is-xs ekdp-ck-hud-nodrag",
+        "data-ekdp-hud-action": "snooze-issue",
+        title: "暂缓提醒 15 分钟，到期后自动恢复",
+        "aria-label": "暂缓 15 分钟",
+        text: "暂缓 15 分钟",
+        onClick: event => {
+          event?.stopPropagation?.();
+          void snoozeIssue?.(item);
+        },
+      }));
+    }
+
     return el(doc, "article", { class: `ekdp-ck-card ${suspected ? "is-suspected" : "is-stalled"}`, "data-view-key": item.key, "data-ekdp-session-id": item.sessionId }, [
       el(doc, "div", { class: "ekdp-ck-card-top" }, [
         el(doc, "div", { class: "ekdp-ck-card-ident" }, [
@@ -360,6 +452,15 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
     if (item.isBackground || item.activeTaskCount > 0) {
       const label = item.activeTaskCount > 0 ? `后台任务 ${item.activeTaskCount}` : "后台任务";
       metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-tabular", text: label }));
+    }
+    if (item.coverageLimited) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-warning", text: "详情覆盖不足" }));
+    }
+    if (item.subtaskErrorCount > 0) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-danger is-tabular", text: `子任务异常 ${item.subtaskErrorCount}` }));
+    }
+    if (item.subtaskConcernCount > 0) {
+      metaBadges.push(el(doc, "span", { class: "ekdp-ck-badge is-warning is-tabular", text: `关注 ${item.subtaskConcernCount}` }));
     }
     if (item.usage) {
       const ctxLabel = item.usage.percent !== null
@@ -658,6 +759,29 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
                   onConfirm: () => abortSession(item.sessionId, item.sessionTitle),
                 })
               : null,
+            canDismissIssue(item) ? el(doc, "button", {
+              type: "button",
+              class: "ekdp-ck-btn is-ghost is-xs ekdp-ck-hud-nodrag",
+              "data-ekdp-hud-action": "dismiss-issue",
+              title: "忽略此报错（同一次故障不再提示）",
+              "aria-label": `忽略此报错：${item.taskId || item.sessionTitle}`,
+              text: "忽略",
+              onClick: event => {
+                event.stopPropagation();
+                void dismissIssue?.(item);
+              },
+            }) : canSnoozeIssue(item) ? el(doc, "button", {
+              type: "button",
+              class: "ekdp-ck-btn is-ghost is-xs ekdp-ck-hud-nodrag",
+              "data-ekdp-hud-action": "snooze-issue",
+              title: "暂缓提醒 15 分钟，到期后自动恢复",
+              "aria-label": "暂缓 15 分钟",
+              text: "暂缓 15 分钟",
+              onClick: event => {
+                event.stopPropagation();
+                void snoozeIssue?.(item);
+              },
+            }) : null,
           ]),
     ]);
   }
@@ -667,13 +791,7 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
     const cardError = state.cardErrors.get(item.sessionId) || "";
     const hasBg = Boolean(item.isBackground || item.activeTaskCount > 0);
     const bgLabel = item.activeTaskCount > 0 ? `后台任务 ${item.activeTaskCount}` : "后台任务";
-    const meta = [
-      item.model || "",
-      item.activeTool ? `执行 ${item.activeTool}` : "",
-      item.activeTaskCount > 0 ? `${item.activeTaskCount} 个后台任务` : "",
-    ].filter(Boolean).join(" · ") || (item.isBackground ? "后台任务运行中" : "对话运行中");
-    const task = item.activeTasks.find(task => task.elapsedMs >= (task.thresholdMs || 15 * 60_000)) || item.activeTasks[0];
-    const snippetText = cardError || (isRelayOnly ? (item.relaySummary || meta) : (task ? `${taskKindLabel(task.kind)} · ${task.label}` : meta));
+    const snippetText = cardError || hudRunningSnippet(item);
     return el(doc, "div", {
       class: `ekdp-ck-hud-item is-running${item.isBackground ? " is-background" : ""}`,
       title: isRelayOnly ? "点击打开任务接力" : "点击打开对话",
@@ -691,6 +809,8 @@ export function createCockpitCards({ ctx, state, clearConfirm, armConfirm, notif
           item.keepaliveTag ? el(doc, "span", { class: "ekdp-ck-badge is-accent", text: item.keepaliveTag }) : null,
           item.recoveryTag ? el(doc, "span", { class: "ekdp-ck-badge is-warning", text: item.recoveryTag }) : null,
           hasBg ? el(doc, "span", { class: "ekdp-ck-badge is-accent is-tabular", text: bgLabel }) : null,
+          item.subtaskErrorCount > 0 ? el(doc, "span", { class: "ekdp-ck-badge is-danger is-tabular", text: `子任务异常 ${item.subtaskErrorCount}` }) : null,
+          item.subtaskConcernCount > 0 ? el(doc, "span", { class: "ekdp-ck-badge is-warning is-tabular", text: `关注 ${item.subtaskConcernCount}` }) : null,
           el(doc, "span", { class: "ekdp-ck-hud-session", title: item.sessionTitle, text: item.sessionTitle }),
           el(doc, "span", { class: "ekdp-ck-timer", ...liveClock(item.startedAtMs) }),
         ]),

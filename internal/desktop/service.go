@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"enhancedkimi/internal/cache"
@@ -91,6 +92,9 @@ type NativeService struct {
 	safe   func() bool
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	openEndpointMu sync.Mutex
+	openEndpoint   *sessionOpenLookup
 
 	mu                        sync.Mutex
 	nextSessionViewSeq        uint64
@@ -1236,6 +1240,153 @@ func intInput(input map[string]any, key string, fallback int) int {
 		return value
 	}
 	return fallback
+}
+
+const (
+	maxOpenSessionIDLength   = 160
+	sessionOpenVerifyTimeout = 4 * time.Second
+)
+
+func validateSessionOpenID(id string) error {
+	if id == "" || len(id) > maxOpenSessionIDLength || !utf8.ValidString(id) || strings.TrimSpace(id) != id {
+		return &NativeError{Status: http.StatusBadRequest, Code: "SESSION_ID_INVALID", Message: "会话 ID 格式无效"}
+	}
+	if id == "." || strings.Contains(id, "..") {
+		return &NativeError{Status: http.StatusBadRequest, Code: "SESSION_ID_INVALID", Message: "会话 ID 格式无效"}
+	}
+	for _, r := range id {
+		if r == utf8.RuneError || unicode.IsControl(r) || unicode.IsSpace(r) || r == '/' || r == '\\' || r == '?' || r == '#' {
+			return &NativeError{Status: http.StatusBadRequest, Code: "SESSION_ID_INVALID", Message: "会话 ID 格式无效"}
+		}
+	}
+	return nil
+}
+
+// sanitizeSessionOpenError maps upstream, transport, and context errors at the
+// sessions.open boundary to fixed safe messages without echoing upstream text,
+// URLs, local paths, or underlying causes.
+func sanitizeSessionOpenError(ctx context.Context, err error) *NativeError {
+	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+		return &NativeError{Status: 499, Code: "SESSION_OPEN_CANCELLED", Message: "打开会话已取消"}
+	}
+	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return &NativeError{Status: http.StatusGatewayTimeout, Code: "NATIVE_TIMEOUT", Message: "校验目标会话超时，请稍后重试"}
+	}
+	var nativeErr *NativeError
+	if errors.As(err, &nativeErr) && nativeErr != nil {
+		code := strings.TrimSpace(nativeErr.Code)
+		status := nativeErr.Status
+		switch {
+		case status == http.StatusBadRequest || code == "SESSION_ID_INVALID":
+			return &NativeError{Status: http.StatusBadRequest, Code: "SESSION_ID_INVALID", Message: "会话 ID 格式无效"}
+		case status == http.StatusUnauthorized:
+			return &NativeError{Status: http.StatusUnauthorized, Code: "NATIVE_UNAUTHORIZED", Message: "官方会话服务拒绝了当前访问凭据，请重新打开客户端"}
+		case status == http.StatusForbidden:
+			return &NativeError{Status: http.StatusForbidden, Code: "SESSION_OPEN_FORBIDDEN", Message: "无权访问目标会话"}
+		case status == http.StatusNotFound:
+			return &NativeError{Status: http.StatusNotFound, Code: "SESSION_NOT_FOUND", Message: "目标会话不存在或不可访问"}
+		case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout || code == "NATIVE_TIMEOUT":
+			return &NativeError{Status: http.StatusGatewayTimeout, Code: "NATIVE_TIMEOUT", Message: "校验目标会话超时，请稍后重试"}
+		case status == http.StatusConflict || (code == "NATIVE_ERROR" && (status < 400 || status > 599)):
+			return &NativeError{Status: http.StatusConflict, Code: "NATIVE_ERROR", Message: "目标会话当前不可打开，请稍后重试"}
+		case status == http.StatusTooManyRequests:
+			return &NativeError{Status: http.StatusTooManyRequests, Code: "SESSION_OPEN_RATE_LIMITED", Message: "请求过于频繁，请稍后重试"}
+		case status == http.StatusServiceUnavailable:
+			return &NativeError{Status: http.StatusServiceUnavailable, Code: "NATIVE_UNAVAILABLE", Message: "官方会话服务尚未就绪"}
+		case code == "NATIVE_REDIRECT":
+			return &NativeError{Status: http.StatusBadGateway, Code: "NATIVE_REDIRECT", Message: "官方会话服务返回异常响应"}
+		case code == "SESSION_RESPONSE_INVALID":
+			return &NativeError{Status: http.StatusBadGateway, Code: "SESSION_RESPONSE_INVALID", Message: "官方会话响应格式无效"}
+		case code == "SESSION_ID_MISMATCH":
+			return &NativeError{Status: http.StatusBadGateway, Code: "SESSION_ID_MISMATCH", Message: "官方返回的会话标识与请求不一致"}
+		case status >= 500 && status <= 599:
+			return &NativeError{Status: status, Code: "NATIVE_UNAVAILABLE", Message: "目标会话暂时不可用，请稍后重试"}
+		case status >= 400 && status <= 499:
+			return &NativeError{Status: status, Code: "SESSION_OPEN_FAILED", Message: "无法打开目标会话"}
+		default:
+			return &NativeError{Status: http.StatusBadGateway, Code: "NATIVE_UNAVAILABLE", Message: "无法核验目标会话，请确认官方客户端已连接"}
+		}
+	}
+	return &NativeError{Status: http.StatusBadGateway, Code: "NATIVE_UNAVAILABLE", Message: "无法核验目标会话，请确认官方客户端已连接"}
+}
+
+type sessionOpenLookup struct {
+	done        chan struct{}
+	base, token string
+	err         error
+}
+
+// endpoint may wait for the KAP lock or filesystem. Share a single outstanding
+// lookup, even if all callers time out. Only the caller can issue the GET.
+func (s *NativeService) sessionOpenEndpoint(ctx context.Context) (string, string, error) {
+	s.openEndpointMu.Lock()
+	lookup := s.openEndpoint
+	if lookup == nil {
+		lookup = &sessionOpenLookup{done: make(chan struct{}, 1)}
+		s.openEndpoint = lookup
+		go func() {
+			lookup.base, lookup.token, lookup.err = s.kap.endpoint()
+			s.openEndpointMu.Lock()
+			s.openEndpoint = nil
+			close(lookup.done) // Publish to all waiters without requiring a receiver.
+			s.openEndpointMu.Unlock()
+		}()
+	}
+	s.openEndpointMu.Unlock()
+	select {
+	case <-ctx.Done():
+		return "", "", ctx.Err()
+	case <-lookup.done:
+		return lookup.base, lookup.token, lookup.err
+	}
+}
+
+// VerifySessionForOpen checks that the target session exists and is readable
+// via a single metadata GET request with a bounded interactive timeout and no
+// retries, without fetching turns or goal, updating the view cache, taking
+// view-merge locks, or waking automation.
+func (s *NativeService) VerifySessionForOpen(ctx context.Context, id string) error {
+	if err := validateSessionOpenID(id); err != nil {
+		return err
+	}
+	if s == nil || s.kap == nil {
+		return &NativeError{Status: http.StatusServiceUnavailable, Code: "NATIVE_UNAVAILABLE", Message: "官方会话服务尚未就绪"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, sessionOpenVerifyTimeout)
+	defer cancel()
+	if err := verifyCtx.Err(); err != nil {
+		return sanitizeSessionOpenError(verifyCtx, err)
+	}
+	base, token, err := s.sessionOpenEndpoint(verifyCtx)
+	if err != nil {
+		return sanitizeSessionOpenError(verifyCtx, err)
+	}
+	if err := verifyCtx.Err(); err != nil {
+		return sanitizeSessionOpenError(verifyCtx, err)
+	}
+	// Bypass both Request's retry loop and the shared transport's GET replay.
+	raw, err := s.kap.sendSessionOpen(verifyCtx, base, token, "/sessions/"+url.PathEscape(id))
+	if err != nil {
+		return sanitizeSessionOpenError(verifyCtx, err)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return &NativeError{Status: http.StatusBadGateway, Code: "SESSION_RESPONSE_INVALID", Message: "官方会话响应为空或无效"}
+	}
+	session, err := decodeNativeSession(raw)
+	if err != nil {
+		return &NativeError{Status: http.StatusBadGateway, Code: "SESSION_RESPONSE_INVALID", Message: "官方会话响应格式无效"}
+	}
+	if session.ID == "" || session.ID != id {
+		return &NativeError{Status: http.StatusBadGateway, Code: "SESSION_ID_MISMATCH", Message: "官方返回的会话标识与请求不一致"}
+	}
+	if err := verifyCtx.Err(); err != nil {
+		return sanitizeSessionOpenError(verifyCtx, err)
+	}
+	return nil
 }
 
 func (s *NativeService) readSession(ctx context.Context, id string) (cachedSession, error) {

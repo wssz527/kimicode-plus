@@ -36,6 +36,67 @@ func (c pluginCore) Action(ctx context.Context, action string, payload json.RawM
 	return nil, translateNativeError(action, err)
 }
 
+func (c pluginCore) VerifySessionForOpen(ctx context.Context, id string) error {
+	if c.service == nil {
+		return &plugins.Error{Status: http.StatusServiceUnavailable, Code: "PLUGIN_CORE_UNAVAILABLE", Message: "核心服务尚未就绪，无法执行该动作"}
+	}
+	err := c.service.VerifySessionForOpen(ctx, id)
+	if err == nil {
+		return nil
+	}
+	return sanitizePluginSessionOpenError(err)
+}
+
+// sanitizePluginSessionOpenError guarantees sessions.open never leaks upstream
+// messages, URLs, or internal diagnostics to plugins while keeping global
+// translateNativeError unchanged for all other actions.
+func sanitizePluginSessionOpenError(err error) *plugins.Error {
+	if errors.Is(err, context.Canceled) {
+		return &plugins.Error{Status: 499, Code: "SESSION_OPEN_CANCELLED", Message: "打开会话已取消"}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &plugins.Error{Status: http.StatusGatewayTimeout, Code: "NATIVE_TIMEOUT", Message: "校验目标会话超时，请稍后重试"}
+	}
+	var native *desktop.NativeError
+	if errors.As(err, &native) && native != nil {
+		status := native.Status
+		code := strings.TrimSpace(native.Code)
+		switch {
+		case status == 499 && code == "SESSION_OPEN_CANCELLED":
+			return &plugins.Error{Status: 499, Code: "SESSION_OPEN_CANCELLED", Message: "打开会话已取消"}
+		case status == http.StatusBadRequest || code == "SESSION_ID_INVALID":
+			return &plugins.Error{Status: http.StatusBadRequest, Code: "SESSION_ID_INVALID", Message: "会话 ID 格式无效"}
+		case status == http.StatusUnauthorized:
+			return &plugins.Error{Status: http.StatusUnauthorized, Code: "NATIVE_UNAUTHORIZED", Message: "官方会话服务拒绝了当前访问凭据，请重新打开客户端"}
+		case status == http.StatusForbidden:
+			return &plugins.Error{Status: http.StatusForbidden, Code: "SESSION_OPEN_FORBIDDEN", Message: "无权访问目标会话"}
+		case status == http.StatusNotFound:
+			return &plugins.Error{Status: http.StatusNotFound, Code: "SESSION_NOT_FOUND", Message: "目标会话不存在或不可访问"}
+		case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout || code == "NATIVE_TIMEOUT":
+			return &plugins.Error{Status: http.StatusGatewayTimeout, Code: "NATIVE_TIMEOUT", Message: "校验目标会话超时，请稍后重试"}
+		case status == http.StatusConflict || (code == "NATIVE_ERROR" && (status < 400 || status > 599)):
+			return &plugins.Error{Status: http.StatusConflict, Code: "NATIVE_ERROR", Message: "目标会话当前不可打开，请稍后重试"}
+		case status == http.StatusTooManyRequests:
+			return &plugins.Error{Status: http.StatusTooManyRequests, Code: "SESSION_OPEN_RATE_LIMITED", Message: "请求过于频繁，请稍后重试"}
+		case status == http.StatusServiceUnavailable:
+			return &plugins.Error{Status: http.StatusServiceUnavailable, Code: "NATIVE_UNAVAILABLE", Message: "官方会话服务尚未就绪"}
+		case code == "NATIVE_REDIRECT":
+			return &plugins.Error{Status: http.StatusBadGateway, Code: "NATIVE_REDIRECT", Message: "官方会话服务返回异常响应"}
+		case code == "SESSION_RESPONSE_INVALID":
+			return &plugins.Error{Status: http.StatusBadGateway, Code: "SESSION_RESPONSE_INVALID", Message: "官方会话响应格式无效"}
+		case code == "SESSION_ID_MISMATCH":
+			return &plugins.Error{Status: http.StatusBadGateway, Code: "SESSION_ID_MISMATCH", Message: "官方返回的会话标识与请求不一致"}
+		case status >= 500 && status <= 599:
+			return &plugins.Error{Status: status, Code: "NATIVE_UNAVAILABLE", Message: "目标会话暂时不可用，请稍后重试"}
+		case status >= 400 && status <= 499:
+			return &plugins.Error{Status: status, Code: "SESSION_OPEN_FAILED", Message: "无法打开目标会话"}
+		default:
+			return &plugins.Error{Status: http.StatusBadGateway, Code: "NATIVE_UNAVAILABLE", Message: "无法核验目标会话，请确认官方客户端已连接"}
+		}
+	}
+	return &plugins.Error{Status: http.StatusBadGateway, Code: "SESSION_OPEN_VERIFY_FAILED", Message: "校验目标会话失败"}
+}
+
 func translateNativeError(action string, err error) error {
 	// Only return known bridge codes. OS errors can contain private URLs or paths.
 	if strings.HasPrefix(action, "extbridge.") {

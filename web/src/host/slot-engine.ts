@@ -463,6 +463,10 @@ export function resolveHostSettingsSlotTarget(
   return target?.fallback ? null : target ?? null;
 }
 
+export function isNativeHud(options: RendererInstallOptions): boolean {
+  return options.surface === 'plugin' && options.hud === true;
+}
+
 export function shouldWatchActiveSession(
   state: Pick<
     RendererState,
@@ -933,7 +937,7 @@ export interface SlotEngine {
   deactivateSettings(): void;
   detachSettings(): void;
   applyFeatures(next: { multiSession?: boolean } | null | undefined, initial: boolean): void;
-  refreshFeatures(): Promise<void>;
+  refreshFeatures(signal?: AbortSignal): Promise<void>;
   applyUpdateStatus(status: UpdateStatusPayload | null): void;
   applyPluginUpdates(items: PluginUpdateBannerItem[]): void;
   disposeUpdateSurface(): void;
@@ -977,6 +981,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     domObserver,
   } = deps;
   const { transport, windowsLoopback, nativeStringify } = bridge;
+  const nativeHud = isNativeHud(options);
 
   let publishedUI: NativePublishedUI | null = null;
   let watchChain: Promise<void> = Promise.resolve();
@@ -2438,24 +2443,122 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       void loadSessions();
     });
   }
-  function openOfficial(id: string): { opened: boolean } {
-    closeSessions();
-    return activateSession(id);
+  function isVisible(element: Element, requireLayout = true): boolean {
+    for (let node: Element | null = element; node; node = node.parentElement) {
+      const html = node as HTMLElement;
+      if (html.hidden || html.inert || node.hasAttribute('hidden') || node.hasAttribute('inert')
+        || html.style?.display === 'none' || html.style?.visibility === 'hidden') return false;
+      const style = node.ownerDocument?.defaultView?.getComputedStyle?.(node)
+        ?? (typeof getComputedStyle === 'function' ? getComputedStyle(node) : html.style);
+      if (style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse') return false;
+    }
+    // A document without layout (including synthetic DOMs) has no meaningful rects.
+    return !requireLayout || !document.documentElement.getClientRects?.().length || element.getClientRects().length > 0;
   }
-  function activateSession(id: string): { opened: boolean } {
-    const element = probe('官方会话行', () => [...document.querySelectorAll('[data-session-id]')].find(item => (item as HTMLElement).dataset.sessionId === id)?.querySelector('.row') as HTMLElement | undefined, undefined);
-    if (element) element.click();
-    else {
-      const store = piniaStore('kimi.sessions');
-      if (typeof store?.setActiveSessionId !== 'function') throw new Error('官方会话选择契约未就绪');
+
+  function officialChatState(): 'blocked' | 'empty' | 'rendering' | 'visible' {
+    if ([...state.pluginMainAreas.values()].some(handle => handle.mode === 'page')
+      || document.querySelector('.ekdp-main-split[data-ekdp-mode="page"], .chat-main[data-ekdp-page]')) return 'blocked';
+    for (const native of document.querySelectorAll('.chat-main .ekdp-main-native')) {
+      if (!isVisible(native)) return 'blocked';
+    }
+    const settings = module.findSettingsDialogParts(document);
+    if ((settings && isVisible(settings.dialog)) || module.hasActiveSettingsSubpage(document.body)) return 'blocked';
+    for (const modal of document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
+      // The managed update popover uses the dialog role without locking the
+      // page. Settings, native dialogs and explicit modal locks still block.
+      if (modal.matches('[data-ekdp-managed][role="dialog"]')
+        && !modal.matches('dialog[open], [aria-modal="true"], .settings-dialog')
+        && !modal.querySelector('.settings-region, .settings-tab-list')) continue;
+      if (isVisible(modal)) return 'blocked';
+    }
+    let found = false;
+    let rendering = false;
+    for (const chat of document.querySelectorAll('.chat-main .chat')) {
+      if (chat.closest('.ekdp-main-pane')) continue;
+      found = true;
+      if (isVisible(chat)) return 'visible';
+      if (isVisible(chat, false)) rendering = true;
+    }
+    const main = document.querySelector('.chat-main');
+    if (!main || !isVisible(main)) return 'blocked';
+    if (!found) return 'empty';
+    return rendering ? 'rendering' : 'blocked';
+  }
+
+  function activeSessionMatches(id: string): boolean {
+    return probe('官方会话选择结果', () => piniaStore('kimi.sessions')?.activeSessionId === id, false);
+  }
+
+  let chatRecheck: ReturnType<typeof setTimeout> | undefined;
+  function openOfficial(id: string): { opened: boolean } {
+    clearTimeout(chatRecheck);
+    closeSessions();
+    // Capture the original layout before disposal. A page or split requires a
+    // real selection even if the store already names the requested session.
+    if (options.surface === 'host' && !options.sourceSessionId && !state.pluginMainAreas.size
+      && probe('官方聊天页', () => activeSessionMatches(id)
+        && !document.querySelector('.ekdp-main-split, .ekdp-main-native') && officialChatState() === 'visible', false)) {
+      return { opened: true };
+    }
+    for (const handle of [...state.pluginMainAreas.values()]) {
+      if (handle.mode !== 'page') continue;
       try {
-        store.setActiveSessionId(id);
+        handle.dispose();
       } catch (error) {
-        contractDegraded('官方会话选择', error);
-        throw new Error('官方会话选择契约未就绪');
+        contractDegraded('插件主区关闭', error);
+        throw new Error('无法关闭插件主区，请先返回官方聊天页');
       }
     }
-    if (activeSession() !== id) throw new Error('官方宿主没有接受会话切换');
+    const result = activateSession(id);
+    const layout = probe('官方聊天页恢复', officialChatState, 'blocked');
+    const obstruction = '官方聊天页未恢复或仍被遮挡，请先关闭设置或对话框';
+    if (layout === 'blocked') throw new Error(obstruction);
+    // Windows and scheduler callers consume this synchronously. Pinia has
+    // accepted the target and an unobstructed empty main is valid. Check once
+    // after Vue's render without reselecting or overriding a newer navigation.
+    if (layout !== 'visible') {
+      chatRecheck = setTimeout(() => {
+        chatRecheck = undefined;
+        if (state.removed || isStale()) return;
+        probe('官方聊天页渲染', () => {
+          if (!activeSessionMatches(id)) return;
+          const current = officialChatState();
+          if (current === 'blocked' || current === 'rendering') throw new Error(obstruction);
+        }, undefined);
+      }, 40);
+    }
+    return result;
+  }
+
+  function officialSessionRow(id: string): HTMLElement | null {
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/["\\]/g, '\\$&');
+    for (const selector of ['aside.side', 'div.side']) {
+      for (const sidebar of document.querySelectorAll(selector)) {
+        for (const item of sidebar.querySelectorAll('[data-session-id="' + escaped + '"]')) {
+          const row = item.querySelector<HTMLElement>('.row');
+          if (row && row.closest('[data-session-id]') === item && !row.closest('.session-info, [data-ekdp-managed]')) return row;
+        }
+      }
+    }
+    return null;
+  }
+
+  function activateSession(id: string): { opened: boolean } {
+    const row = probe('官方会话行', () => officialSessionRow(id), null);
+    if (row) {
+      row.click();
+      if (activeSessionMatches(id)) return { opened: true };
+    }
+    const store = piniaStore('kimi.sessions');
+    if (typeof store?.setActiveSessionId !== 'function') throw new Error('官方会话选择契约未就绪');
+    try {
+      store.setActiveSessionId(id);
+    } catch (error) {
+      contractDegraded('官方会话选择', error);
+      throw new Error('官方会话选择契约未就绪');
+    }
+    if (!activeSessionMatches(id)) throw new Error('官方宿主没有接受会话切换');
     return { opened: true };
   }
 
@@ -2601,16 +2704,20 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       if (state.sessionContainer) closeSessions();
       removeEntry('split');
     }
-    if (!initial && previous.multiSession !== state.features.multiSession) {
+    if (!nativeHud && !initial && previous.multiSession !== state.features.multiSession) {
       ensure();
       void syncActiveSessionWatch(shouldWatchActiveSession(state) ? activeSession() : '');
     }
   }
-  async function refreshFeatures(): Promise<void> {
+  async function refreshFeatures(signal?: AbortSignal): Promise<void> {
+    const previous = state.features;
     try {
-      applyFeatures(await transport.request('features.get'), true);
+      const snapshot = await transport.request('features.get', {}, signal ? { signal } : undefined);
+      // HUD startup and the initial read overlap. A newer event wins.
+      if (nativeHud && (state.removed || isStale() || state.features !== previous || signal?.aborted)) return;
+      applyFeatures(snapshot, true);
     } catch {
-      applyFeatures(null, true);
+      if (!nativeHud) applyFeatures(null, true);
     }
   }
 
@@ -2688,6 +2795,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
 
   // --- Main DOM synchronization & RAF loop ---------------------------------
   function syncNativeEntries(): void {
+    if (nativeHud) return;
     try {
       syncNativeEntriesInner();
     } catch (error) {
@@ -2929,7 +3037,9 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   function syncActiveSessionWatch(targetId: string): Promise<void> {
     watchChain = watchChain.then(async () => {
       try {
-        const next = state.removed || !shouldWatchActiveSession(state) ? '' : (targetId || '');
+        // Plugin reconciliation also requests this host watch. Empty targets
+        // still release an old subscription and never affect SDK watches.
+        const next = nativeHud || state.removed || !shouldWatchActiveSession(state) ? '' : (targetId || '');
         const prev = state.watchedSession || '';
         if (next === prev && (!next || sessionViewUnsubscribe !== null)) return;
         if (prev || (!next && (observedSessionId || sessionViewUnsubscribe))) {
@@ -3013,6 +3123,7 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     return () => (removePromise ??= (async () => {
       if (state.removed) return;
       state.removed = true;
+      clearTimeout(chatRecheck);
       if (state.ensureFrame !== null) {
         state.ensureCancel?.(state.ensureFrame);
         state.ensureFrame = null;
@@ -3077,7 +3188,14 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       document.head?.querySelector?.('style[data-ekd-kit-styles]')?.remove?.();
       URL.revokeObjectURL(moduleURL);
       if ((publishedUI && window.__ekdNativeUI === publishedUI) || window.__ekdNativeUI === pendingUI) delete window.__ekdNativeUI;
-      await Promise.race([unwatchActiveSession(), new Promise(resolve => setTimeout(resolve, 250))]);
+      if (!nativeHud || state.watchedSession) {
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([unwatchActiveSession(), new Promise(resolve => { timeout = setTimeout(resolve, 250); })]);
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
     })());
   }
 

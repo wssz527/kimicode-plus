@@ -446,6 +446,19 @@ type kapInstance struct {
 	origin      string
 }
 
+// Opening a FIFO can block even before the first read. Follow ordinary file
+// symlinks as ReadFile does, but skip special files in the discovery directory.
+func readKAPRegularFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	return os.ReadFile(path)
+}
+
 func readKAPInstances(home string) ([]kapInstance, error) {
 	if home == "" || !filepath.IsAbs(home) {
 		return nil, errors.New("必须指定独立的 KIMI_CODE_HOME 绝对路径")
@@ -459,7 +472,7 @@ func readKAPInstances(home string) ([]kapInstance, error) {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(home, "server", "instances", entry.Name()))
+		data, err := readKAPRegularFile(filepath.Join(home, "server", "instances", entry.Name()))
 		if err != nil || len(data) > 65536 {
 			continue
 		}
@@ -472,7 +485,7 @@ func readKAPInstances(home string) ([]kapInstance, error) {
 }
 
 func readKAPToken(home string) (string, error) {
-	secret, err := os.ReadFile(filepath.Join(home, "server.token"))
+	secret, err := readKAPRegularFile(filepath.Join(home, "server.token"))
 	if err != nil {
 		return "", errors.New("官方服务访问凭据不可用，请重新打开隔离客户端")
 	}
@@ -748,6 +761,25 @@ func (k *KAPClient) sendWithPrefix(ctx context.Context, prefix, method, path str
 }
 
 func (k *KAPClient) sendToEndpoint(ctx context.Context, base, token, prefix, method, path string, payload []byte) (json.RawMessage, error) {
+	return sendKAPRequest(ctx, k.client, base, token, prefix, method, path, payload)
+}
+
+// A reused HTTP connection can cause net/http to replay a GET on EOF before
+// the headers. Keep this one-shot read off the ordinary KAP connection pool.
+func (k *KAPClient) sendSessionOpen(ctx context.Context, base, token, path string) (json.RawMessage, error) {
+	client := *noRedirectHTTPClient(k.client)
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		isolated := transport.Clone()
+		isolated.Proxy = nil
+		isolated.DisableKeepAlives = true
+		client.Transport = isolated
+	} else if client.Transport == nil {
+		client.Transport = &http.Transport{Proxy: nil, DisableKeepAlives: true}
+	}
+	return sendKAPRequest(ctx, &client, base, token, NativeAPI, http.MethodGet, path, nil)
+}
+
+func sendKAPRequest(ctx context.Context, client *http.Client, base, token, prefix, method, path string, payload []byte) (json.RawMessage, error) {
 	var reader io.Reader
 	if payload != nil {
 		reader = bytes.NewReader(payload)
@@ -763,7 +795,7 @@ func (k *KAPClient) sendToEndpoint(ctx context.Context, base, token, prefix, met
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	response, err := noRedirectHTTPClient(k.client).Do(req)
+	response, err := noRedirectHTTPClient(client).Do(req)
 	if err != nil {
 		return nil, &kapTransportError{message: "无法连接官方会话服务", cause: err, sent: !unsentFailure(err)}
 	}

@@ -1,10 +1,10 @@
-export function createRefreshQueue(refresh, isDisposed) {
+export function createRefreshQueue(refresh, isPaused) {
   let inFlight;
   let queued;
   function request({ manual = false, forceViews = false, afterCurrent = false } = {}) {
-    if (isDisposed()) return Promise.resolve();
+    if (isPaused()) return Promise.resolve();
     if (!inFlight) {
-      inFlight = Promise.resolve().then(() => refresh({ manual, forceViews })).finally(() => {
+      inFlight = Promise.resolve().then(() => !isPaused() && refresh({ manual, forceViews })).finally(() => {
         inFlight = null;
         if (!queued) return;
         const next = queued;

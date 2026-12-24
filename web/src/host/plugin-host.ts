@@ -1,5 +1,5 @@
 import { markSelfManaged } from './dom-observer.js';
-import { shouldWatchActiveSession, syncProviderEnhanceBridge } from './slot-engine.js';
+import { isNativeHud, shouldWatchActiveSession, syncProviderEnhanceBridge } from './slot-engine.js';
 import type {
   BridgeError,
   BridgeTransport,
@@ -222,7 +222,19 @@ export interface PluginHostDeps {
   resolveSettingsSlotTarget(section: SettingsSlotSection, evaluation?: DOMContractEvaluation | null): SettingsSlotTarget | null;
 }
 
+export interface PluginHostHudView {
+  readonly signal: AbortSignal;
+  readonly phase: 'loading' | 'ready' | 'failed' | 'blocked' | 'removed';
+  readonly message: string;
+  readonly retryable: boolean;
+  subscribe(listener: () => void): () => void;
+  retry(): void;
+  sync(run: () => Promise<void>): Promise<void>;
+}
+
 export interface PluginHostController {
+  hud: PluginHostHudView | null;
+  cancelPendingRetry(): void;
   noteFault(id: string, error: unknown, explicitIdentity?: PluginFaultIdentity): void;
   noteActivationFault(id: string, error: unknown, explicitIdentity?: PluginFaultIdentity): void;
   triggerSlotIfAvailable(slot: string): void;
@@ -247,6 +259,181 @@ export function createPluginSettingsSavedNotifier(deps: {
     if (!deps.windowsLoopback && deps.nativeFeatures?.includes('plugin.settingsChanged') && token) {
       void deps.request('host.pluginSettingsChanged', { token }).catch(() => {});
     }
+  };
+}
+
+function createHudLifecycle(deps: {
+  options: RendererInstallOptions;
+  state: RendererState;
+  isStale: () => boolean;
+  onRetrySync: () => void;
+}) {
+  const { options, state, isStale, onRetrySync } = deps;
+  const id = options.pluginId || '';
+  const timeout = options.activationTimeoutMs;
+  const budget = timeout && timeout > 0 ? Math.min(timeout, 10000) : 10000;
+  let epoch = 0;
+  let releasingForRetry = false;
+  let lifetime = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let observer: MutationObserver | undefined;
+  let phase: 'loading' | 'ready' | 'failed' | 'blocked' | 'removed' = 'loading';
+  let message = '';
+  let retryable = false;
+  const listeners = new Set<() => void>();
+  const live = (attempt: number) => attempt === epoch && phase !== 'removed' && !state.removed && !isStale();
+
+  function notify() {
+    for (const listener of [...listeners]) listener();
+  }
+
+  function stopWaiting() {
+    clearTimeout(timer);
+    timer = undefined;
+    observer?.disconnect();
+    observer = undefined;
+  }
+
+  function fail(attempt: number) {
+    if (!live(attempt) || phase === 'blocked' || phase === 'ready' || phase === 'failed') return;
+    stopWaiting();
+    phase = 'failed';
+    message = '插件加载失败';
+    retryable = true;
+    notify();
+  }
+
+  function start() {
+    stopWaiting();
+    const attempt = ++epoch;
+    phase = 'loading';
+    message = '正在加载插件…';
+    retryable = false;
+    notify();
+    timer = setTimeout(() => fail(attempt), budget);
+  }
+
+  function replaceRoot() {
+    state.popoutRoot?.remove();
+    const root = markSelfManaged(document.createElement('div'));
+    root.style.cssText = 'height:100vh;min-height:0;overflow:hidden';
+    root.dataset.ekdpHud = 'true';
+    state.popoutRoot = root;
+    document.body.append(root);
+  }
+
+  function retry() {
+    if (!live(epoch) || phase !== 'failed') return;
+    start();
+    releasingForRetry = true;
+    try {
+      lifetime.abort();
+      lifetime = new AbortController();
+      state.pluginActivating.get(id)?.cancel();
+      state.pluginActivating.delete(id);
+      state.pluginReleases.get(id)?.();
+      state.pluginReleases.delete(id);
+    } finally {
+      queueMicrotask(() => { releasingForRetry = false; });
+    }
+    state.pluginActivationErrors?.delete(id);
+    state.pluginRevisions.delete(id);
+    state.pluginCoreRevisions.delete(id);
+    state.pluginTokens.delete(id);
+    state.pluginAssets.clear();
+    replaceRoot();
+    onRetrySync();
+  }
+
+  function update() {
+    if (!live(epoch)) return;
+    const target = state.pluginList?.find(item => item.id === id);
+    if (state.safeMode || (state.pluginList && !target?.enabled)) {
+      stopWaiting();
+      epoch++;
+      phase = 'blocked';
+      message = state.safeMode ? '安全模式已阻止插件运行' : target ? '插件已停用' : '插件未安装';
+      retryable = false;
+      notify();
+      return;
+    }
+    if (phase === 'blocked' && target?.enabled) start();
+    if (!state.pluginActivating.has(id) && state.pluginActivationErrors?.has(id)) fail(epoch);
+  }
+
+  function onMount() {
+    if (!live(epoch)) return () => {};
+    if (phase !== 'loading') start();
+    const attempt = epoch;
+    const root = state.popoutRoot!;
+    let activated = false;
+    const reveal = () => {
+      if (!live(attempt) || state.popoutRoot !== root || !root.childNodes.length) return;
+      observer?.disconnect();
+      observer = undefined;
+      if (activated) {
+        stopWaiting();
+        phase = 'ready';
+      }
+      message = '';
+      retryable = false;
+      notify();
+    };
+    if (root.childNodes.length) reveal();
+    else {
+      observer = new MutationObserver(reveal);
+      observer.observe(root, { childList: true });
+    }
+    void state.plugins!.ensureActivated(id).then(() => {
+      activated = true;
+      reveal();
+    }, () => fail(attempt));
+    return () => {
+      if (!live(attempt) || state.popoutRoot !== root) return;
+      replaceRoot();
+      if (phase === 'failed') epoch++;
+      else start();
+    };
+  }
+
+  start();
+  return {
+    get signal() { return lifetime.signal; },
+    get releasingForRetry() { return releasingForRetry; },
+    get phase() { return phase; },
+    get message() { return message; },
+    get retryable() { return retryable; },
+    subscribe(listener: () => void) {
+      if (typeof listener !== 'function') return () => {};
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    onMount,
+    update,
+    retry,
+    async sync(run: () => Promise<void>) {
+      const attempt = epoch;
+      try {
+        await run();
+        if (!live(attempt)) return;
+        update();
+        if (!state.pluginList) fail(attempt);
+      } catch {
+        fail(attempt);
+      }
+    },
+    dispose() {
+      if (phase === 'removed') return;
+      epoch++;
+      phase = 'removed';
+      releasingForRetry = false;
+      lifetime.abort();
+      stopWaiting();
+      message = '';
+      retryable = false;
+      notify();
+      listeners.clear();
+    },
   };
 }
 
@@ -295,6 +482,23 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   let settingsMountSeq = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryDelay = 500;
+  let hudLifecycle: ReturnType<typeof createHudLifecycle> | null = null;
+  if (isNativeHud(options)) {
+    hudLifecycle = createHudLifecycle({
+      options,
+      state,
+      isStale,
+      onRetrySync: () => {
+        cancelPendingRetry();
+        if (hudLifecycle) void hudLifecycle.sync(syncPlugins);
+      },
+    });
+  }
+
+  function cancelPendingRetry(): void {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  }
 
   function retrySync(): void {
     if (retryTimer !== undefined || state.removed || isStale()) return;
@@ -309,9 +513,16 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   async function startupRead<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), activationTimeoutMs);
+    const lifetime = hudLifecycle?.signal;
+    const stop = () => { clearTimeout(timeout); controller.abort(); };
+    lifetime?.addEventListener('abort', stop, { once: true });
     try {
-      return await read(controller.signal);
+      lifetime?.throwIfAborted();
+      const result = await read(controller.signal);
+      lifetime?.throwIfAborted();
+      return result;
     } catch (cause: any) {
+      lifetime?.throwIfAborted();
       if (controller.signal.aborted || cause?.retryable || cause?.code === 'NATIVE_RPC'
         || [0, 408, 429, 502, 503, 504].includes(cause?.status)) {
         const error: BridgeError = new Error('插件加载时本地连接暂时不可用，正在重试');
@@ -321,6 +532,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
       }
       throw cause;
     } finally {
+      lifetime?.removeEventListener('abort', stop);
       clearTimeout(timeout);
     }
   }
@@ -797,6 +1009,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         document.title = definition?.title || 'KimiCode+ 插件';
         try {
           mountScope.add(definition.render(host));
+          if (hudLifecycle) mountScope.add(hudLifecycle.onMount());
         } catch (error) {
           mountScope.dispose();
           host.replaceChildren();
@@ -890,7 +1103,10 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   }
   const pluginWindowHost = {
     popout: async (pluginId: string) => { await transport.request('plugin.window.open', { token: pluginToken(pluginId), sourceSessionId: activeSession() }); },
-    close: async () => { await transport.request('window.close'); },
+    close: async () => {
+      if (hudLifecycle?.releasingForRetry) return;
+      await transport.request('window.close');
+    },
     openHud: async (pluginId: string) => { await transport.request('plugin.hud.open', { token: pluginToken(pluginId), sourceSessionId: activeSession() }); },
     closeHud: async (pluginId: string) => { await transport.request('plugin.hud.close', { token: pluginToken(pluginId) }); },
     setAlwaysOnTop: async (pinned: boolean) => {
@@ -1046,7 +1262,9 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
         throw makeRevisionMismatchError();
       }
     }
+    const lifetime = hudLifecycle?.signal;
     const loaded = await module.loadPluginModule(asset?.source || '', requiredExport);
+    lifetime?.throwIfAborted();
     if (state.removed || isStale()) {
       const disabledError: BridgeError = new Error('插件已停用');
       disabledError.code = 'PLUGIN_DISABLED';
@@ -2071,9 +2289,12 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   window.__ekdPlugins = publishedPlugins;
   state.syncPlugins = syncPlugins;
   state.mountPluginSettings = mountPluginSettings;
+  const stopHudPluginsWatch = hudLifecycle ? publishedPlugins.subscribe?.(hudLifecycle.update) : undefined;
 
   function dispose(): void {
-    clearTimeout(retryTimer);
+    cancelPendingRetry();
+    stopHudPluginsWatch?.();
+    hudLifecycle?.dispose();
     for (const activating of [...state.pluginActivating.values()]) activating.cancel();
     state.pluginActivating.clear();
     for (const release of [...state.pluginReleases.values()]) release();
@@ -2110,6 +2331,8 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
   }
 
   return {
+    hud: hudLifecycle,
+    cancelPendingRetry,
     noteFault,
     noteActivationFault,
     triggerSlotIfAvailable,

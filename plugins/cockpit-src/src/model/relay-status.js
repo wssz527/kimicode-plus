@@ -55,7 +55,7 @@ export function normalizeRelaySnapshot(raw, nowMs = Date.now()) {
   };
 }
 
-export function mergeRelayStatus(buckets, relayRun, nowMs = Date.now()) {
+export function mergeRelayStatus(buckets, relayRun, nowMs = Date.now(), { blockedSessionIds = null } = {}) {
   const approvals = Array.isArray(buckets?.approvals) ? buckets.approvals : [];
   const stalledOrError = Array.isArray(buckets?.stalledOrError) ? buckets.stalledOrError : [];
   const suspected = Array.isArray(buckets?.suspected) ? buckets.suspected : [];
@@ -123,7 +123,8 @@ export function mergeRelayStatus(buckets, relayRun, nowMs = Date.now()) {
     }
   } else {
     const coveredByExisting = Boolean(relayRun.sessionId) && (
-      nextApprovals.some(item => item.sessionId === relayRun.sessionId)
+      blockedSessionIds?.has(relayRun.sessionId)
+      || nextApprovals.some(item => item.sessionId === relayRun.sessionId)
       || nextStalled.some(item => item.sessionId === relayRun.sessionId)
       || nextSuspected.some(item => item.sessionId === relayRun.sessionId)
       || nextRunning.some(item => item.sessionId === relayRun.sessionId)

@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"enhancedkimi/internal/redact"
 )
@@ -277,6 +279,13 @@ type watchActiveChecker interface {
 // re-subscribed after the drop, not to this plugin.
 type watchGenChecker interface {
 	WatchGen(kind, sessionID, agentID, taskID string) uint64
+}
+
+// sessionOpenVerifier is optionally implemented by the core to validate that a
+// session exists and is readable using only session metadata, avoiding the
+// full turns/goal/view-cache load of sessions.view.
+type sessionOpenVerifier interface {
+	VerifySessionForOpen(ctx context.Context, id string) error
 }
 
 func normalizeSessionWatchTargets(agentIDs []string) (wantMain bool, subAgents []string) {
@@ -1879,11 +1888,41 @@ func validateSessionAction(action string, payload map[string]any) error {
 	return nil
 }
 
+const maxOpenSessionIDLength = 160
+
+// validateOpenSessionID mirrors desktop.validateSessionOpenID on the raw,
+// untrimmed string so whitespace, control characters, "..", and JSON lone
+// surrogate replacements (U+FFFD) fail consistently with 400.
+func validateOpenSessionID(raw any) (string, error) {
+	id, ok := raw.(string)
+	if !ok || id == "" {
+		return "", apiError(http.StatusBadRequest, "PLUGIN_SESSION_REQUIRED", "缺少会话 ID")
+	}
+	if len(id) > maxOpenSessionIDLength || !utf8.ValidString(id) || strings.TrimSpace(id) != id {
+		return "", apiError(http.StatusBadRequest, "SESSION_ID_INVALID", "会话 ID 格式无效")
+	}
+	if id == "." || strings.Contains(id, "..") {
+		return "", apiError(http.StatusBadRequest, "SESSION_ID_INVALID", "会话 ID 格式无效")
+	}
+	for _, r := range id {
+		if r == utf8.RuneError || unicode.IsControl(r) || unicode.IsSpace(r) || r == '/' || r == '\\' || r == '?' || r == '#' {
+			return "", apiError(http.StatusBadRequest, "SESSION_ID_INVALID", "会话 ID 格式无效")
+		}
+	}
+	return id, nil
+}
+
 func (m *Manager) openSession(ctx context.Context, core Core, payload map[string]any) (any, error) {
-	if err := validateSessionAction("sessions.open", payload); err != nil {
+	id, err := validateOpenSessionID(payload["id"])
+	if err != nil {
 		return nil, err
 	}
-	id := stringValue(payload["id"])
+	if verifier, ok := core.(sessionOpenVerifier); ok {
+		if err := verifier.VerifySessionForOpen(ctx, id); err != nil {
+			return nil, coreFailure("sessions.open", err)
+		}
+		return map[string]any{"id": id}, nil
+	}
 	body, _ := json.Marshal(map[string]any{"id": id})
 	if _, err := core.Action(ctx, "sessions.view", body); err != nil {
 		return nil, coreFailure("sessions.open", err)

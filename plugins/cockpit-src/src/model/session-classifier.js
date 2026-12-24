@@ -4,6 +4,9 @@ import { isEndedTurn, turnIdOf } from "../services/activity.js";
 import { DEFAULT_SETTINGS } from "../services/storage.js";
 import { parseTimestampMs, shortWorkdir, firstNonEmptyString, truncateText } from "./format.js";
 import { mergeSessionTasks } from "./task-progress.js";
+import { taskInstanceKey, taskSlot, observeTaskRestart, taskHasBlockingState, evaluateTerminalErrorVisibility, isDefinitelyTerminalError } from "./task-failure.js";
+import { guardAlertKey, mergeGuardAlerts, sameTaskExecution } from "./guard-alerts.js";
+import { mergeRelayStatus } from "./relay-status.js";
 
 export function parsePendingInteraction(...values) {
   for (const raw of values) {
@@ -247,6 +250,23 @@ function lastNonProbe(entries) {
   return null;
 }
 
+// List evidence is captured before starting the view read and checked again
+// at dispatch. An explicit turn boundary also invalidates an unchanged list.
+export function approvalListIdentity(session) {
+  return JSON.stringify([session.phase, session.status, session.activity, session.updatedAtMs,
+    session.raw.pending_interaction ?? session.raw.pendingInteraction, turnIdOf(session.raw)]);
+}
+
+export function approvalTurnMatches(session, view, hint) {
+  const listTurn = turnIdOf(session.raw);
+  const last = lastNonProbe(view?.turns);
+  const turns = [turnIdOf(view?.session), turnIdOf(view), turnIdOf(last) || last?.id].filter(Boolean);
+  const expected = hint?.turnStartedMs && hint.turnId || listTurn;
+  if (listTurn && listTurn !== expected) return false;
+  // A generic pending flag or a recycled interaction id does not identify a turn.
+  return !expected || (turns.length > 0 && turns.every(turn => turn === expected));
+}
+
 export function detectSessionError(session, view, activityHint, isRunningNow) {
   const viewStatus = firstNonEmptyString(view?.session?.status).toLowerCase();
   const viewActivity = firstNonEmptyString(view?.session?.activity).toLowerCase();
@@ -330,10 +350,39 @@ export function resolveRunStartMs(session, view, activityHint, runningSinceMap, 
   return session.updatedAtMs || nowMs;
 }
 
+/**
+ * Shared running-eligibility decision used by both classifyCockpitSessions and
+ * updateSessionClassification (after Guard / ignore / snooze merging).
+ */
+export function resolveSessionRunningEligibility({
+  hasApproval = false,
+  phase = "",
+  errorInfo = null,
+  turnEnded = false,
+  mainTurnActive = false,
+  hasHealthyBackground = false,
+  hasUnexplainedBackground = false,
+  hasSessionBlockingIssue = false,
+} = {}) {
+  if (hasApproval || phase === "awaiting_approval") return { canRun: false, isBackground: false };
+  if (phase === "error" || phase === "idle" || errorInfo || hasSessionBlockingIssue) {
+    return { canRun: false, isBackground: false };
+  }
+  if (!turnEnded && mainTurnActive) {
+    return { canRun: true, isBackground: false };
+  }
+  if (hasHealthyBackground || hasUnexplainedBackground) {
+    return { canRun: true, isBackground: true };
+  }
+  return { canRun: false, isBackground: false };
+}
+
 export function classifyCockpitSessions({
   rawSessions,
   viewsById = new Map(),
   viewFetchedAtById = new Map(),
+  staleApprovalViews = new Set(),
+  staleDisplayViews = new Set(),
   tasksById = new Map(),
   activityById = new Map(),
   firstSeenApprovals = new Map(),
@@ -341,6 +390,8 @@ export function classifyCockpitSessions({
   stallMinutes = DEFAULT_SETTINGS.stallMinutes,
   subagentStallMinutes = DEFAULT_SETTINGS.subagentStallMinutes,
   taskObservations = new Map(),
+  hiddenStore = null,
+  observeTerminal = null,
   nowMs = Date.now(),
 }) {
   const approvals = [];
@@ -348,7 +399,15 @@ export function classifyCockpitSessions({
   const suspected = [];
   const running = [];
   const recentIdle = [];
+  const idleCandidates = [];
+  const archivedLocalIndex = new Map();
+  const sessionMetaById = new Map();
   let scannedCount = 0;
+  let nextExpiryMs = 0;
+
+  const trackExpiry = ms => {
+    if (ms > nowMs && (!nextExpiryMs || ms < nextExpiryMs)) nextExpiryMs = ms;
+  };
 
   for (const raw of rawSessions || []) {
     const session = normalizeSessionItem(raw);
@@ -366,7 +425,13 @@ export function classifyCockpitSessions({
     const currentView = turnEnded || listIdle ? null : view;
     const viewSession = currentView?.session;
     const viewPhase = firstNonEmptyString(viewSession?.phase, currentView?.phase).toLowerCase();
-    const reportedPhase = session.phase || (SESSION_PHASES.has(viewPhase) ? viewPhase : "");
+    const viewUpdatedMs = parseTimestampMs(viewSession?.updated_at ?? viewSession?.updatedAt);
+    const viewTurnId = turnIdOf(viewSession);
+    const viewIsFreshForList = (!viewUpdatedMs || !session.updatedAtMs || viewUpdatedMs >= session.updatedAtMs)
+      && (!viewFetchedAt || !session.updatedAtMs || viewFetchedAt >= session.updatedAtMs || viewUpdatedMs > session.updatedAtMs)
+      && (!viewTurnId || !turnId || viewTurnId === turnId);
+    const currentPhaseEvidence = viewIsFreshForList && (viewUpdatedMs || viewFetchedAt || !session.updatedAtMs);
+    const reportedPhase = session.phase || (currentPhaseEvidence && SESSION_PHASES.has(viewPhase) ? viewPhase : "");
     const phase = turnEnded && (reportedPhase === "running" || reportedPhase === "awaiting_approval") ? "" : reportedPhase;
     let isBackground = phase === "background";
 
@@ -374,19 +439,34 @@ export function classifyCockpitSessions({
       ? parsePendingInteraction(viewSession.pending_interaction, viewSession.pendingInteraction)
       : null;
 
+    const viewConfirmed = Boolean(currentView && currentPhaseEvidence && !staleApprovalViews.has(session.id)
+      && approvalTurnMatches(session, currentView, activityHint)
+      && !(!session.phase && session.status === "error" && !session.hasPendingInteraction)
+      && (!viewSession?.id || viewSession.id === session.id));
+    const viewNewerApproval = viewConfirmed && viewPhase === "awaiting_approval" && viewUpdatedMs > session.updatedAtMs
+      && !turnEnded && session.phase !== "error" && session.phase !== "idle";
+    const listPending = parsePendingInteraction(raw.pending_interaction, raw.pendingInteraction);
+    const viewCanSupplyApproval = viewConfirmed && !listPending.explicitNone
+      && viewPhase !== "idle" && viewPhase !== "error";
+    const effectivePhase = viewNewerApproval ? "awaiting_approval" : phase;
+    const preferDetail = currentPhaseEvidence && !staleDisplayViews.has(session.id)
+      && (!session.updatedAtMs || viewFetchedAt > session.updatedAtMs);
+    const display = (listValue, ...details) => preferDetail
+      ? firstNonEmptyString(...details, listValue) : firstNonEmptyString(listValue, ...details);
+    const cwd = display(session.cwd, viewSession?.cwd);
     const mergedSession = viewSession
       ? {
           ...session,
-          title: firstNonEmptyString(viewSession.title, session.title),
-          cwd: firstNonEmptyString(viewSession.cwd, session.cwd),
-          cwdShort: shortWorkdir(firstNonEmptyString(viewSession.cwd, session.cwd)),
-          model: firstNonEmptyString(viewSession.model, currentView.agent?.model, viewSession.agent_config?.model, session.model),
-          busy: Boolean(viewSession.busy ?? session.busy),
-          mainTurnActive: Boolean(viewSession.main_turn_active ?? session.mainTurnActive),
-          status: firstNonEmptyString(viewSession.status, session.status).toLowerCase(),
-          activity: firstNonEmptyString(viewSession.activity, session.activity).toLowerCase(),
+          title: display(firstNonEmptyString(raw.title, raw.name), viewSession.title, viewSession.name) || session.title,
+          cwd,
+          cwdShort: shortWorkdir(cwd),
+          model: display(session.model, viewSession.model, currentView.agent?.model, viewSession.agent_config?.model),
+          busy: viewIsFreshForList ? Boolean(viewSession.busy ?? session.busy) : session.busy,
+          mainTurnActive: viewIsFreshForList ? Boolean(viewSession.main_turn_active ?? session.mainTurnActive) : session.mainTurnActive,
+          status: firstNonEmptyString(viewIsFreshForList ? viewSession.status : session.status, session.status).toLowerCase(),
+          activity: firstNonEmptyString(viewIsFreshForList ? viewSession.activity : session.activity, session.activity).toLowerCase(),
           usage: session.usage || (viewSession.usage ? normalizeSessionItem(viewSession)?.usage : null),
-          ...(viewPendingInfo
+          ...(viewPendingInfo && viewCanSupplyApproval
             ? {
                 pendingInteraction: viewPendingInfo.active ? (viewPendingInfo.id || viewPendingInfo.kind) : "",
                 pendingInteractionKind: viewPendingInfo.kind,
@@ -397,42 +477,108 @@ export function classifyCockpitSessions({
         }
       : session;
 
-    const tasks = phase === "idle" || (!phase && listIdle)
+    const tasks = effectivePhase === "idle" || (!effectivePhase && listIdle)
       ? [] : mergeSessionTasks(mergedSession.id, isBackground ? view : currentView, extraTasks, activityHint, {
         nowMs, shellStallMinutes: stallMinutes, subagentStallMinutes, taskObservations,
       });
     const activeTasks = tasks.filter(task => task.active);
-    if (!phase && activeTasks.length && !session.busy && !session.mainTurnActive && !ACTIVE_SESSION_STATES.has(session.activity) && !ACTIVE_SESSION_STATES.has(session.status)) isBackground = true;
+    if (!effectivePhase && activeTasks.length && !session.busy && !session.mainTurnActive && !ACTIVE_SESSION_STATES.has(session.activity) && !ACTIVE_SESSION_STATES.has(session.status)) isBackground = true;
 
-    const sessionApprovals = phase === "awaiting_approval" || (!phase && !turnEnded)
-      ? extractPendingApprovals(mergedSession, currentView, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
-    if (phase === "awaiting_approval" && sessionApprovals.length === 0
+    const effectiveViewForApprovals = viewCanSupplyApproval ? currentView : null;
+    const sessionApprovals = effectivePhase === "awaiting_approval" || (!effectivePhase && !turnEnded)
+      ? extractPendingApprovals(mergedSession, effectiveViewForApprovals, activityHint, firstSeenApprovals, nowMs, viewFetchedAt) : [];
+    if (effectivePhase === "awaiting_approval" && sessionApprovals.length === 0
         && !allEndedSinceView(activityHint, viewFetchedAt) && !activityHint?.endedIds?.has(session.pendingInteractionId)
         && !(session.pendingInteractionId ? activityHint?.optimisticApprovals?.has(session.pendingInteractionId) : activityHint?.optimisticApprovals?.size)) {
       const source = session.hasPendingInteraction ? session : mergedSession;
       sessionApprovals.push(parseApprovalObject({ id: source.pendingInteractionId, kind: source.pendingInteractionKind },
         mergedSession, activityHint, firstSeenApprovals, nowMs));
     }
+    const confirmations = currentApprovals(effectiveViewForApprovals);
+    const listIdConfirmed = !listPending.id || confirmations.some(item => item.id === listPending.id);
+    for (const approval of sessionApprovals) {
+      const detail = confirmations.find(item => item.id === approval.interactionId);
+      const hint = activityHint?.pending?.get(approval.interactionId);
+      const asksQuestion = listPending.kind === "question"
+        || viewPendingInfo?.kind === "question" || hint?.kind === "question";
+      const matchesPending = !viewPendingInfo?.id || viewPendingInfo.id === approval.interactionId
+        || confirmations.some(item => item.id === viewPendingInfo.id);
+      const legacyDetail = Boolean(approval.interactionId) && !viewHasExplicitApprovalSchema(effectiveViewForApprovals)
+        && viewPendingInfo?.id === approval.interactionId && (!listPending.id || listPending.id === approval.interactionId);
+      const expectedTurn = activityHint?.turnStartedMs && activityHint.turnId || turnId;
+      const wrongTurn = expectedTurn && turnIdOf(detail) && turnIdOf(detail) !== expectedTurn;
+      approval.confirmed = Boolean(viewCanSupplyApproval && !wrongTurn && (detail || legacyDetail)
+        && (listIdConfirmed || legacyDetail) && matchesPending && !viewPendingInfo?.explicitNone);
+      approval.canDirectApprove = Boolean(approval.canDirectApprove && approval.confirmed && !asksQuestion);
+      // Object identity binds a detached callback to this exact view response.
+      approval.viewRevision = activityHint?.viewRevision || 0;
+      approval.listIdentity = approvalListIdentity(session);
+      approval.evidence = approval.confirmed ? effectiveViewForApprovals : null;
+    }
     const hasApproval = sessionApprovals.length > 0;
     approvals.push(...sessionApprovals);
 
-    const viewStatus = firstNonEmptyString(currentView?.session?.status).toLowerCase();
-    const viewActivity = firstNonEmptyString(currentView?.session?.activity).toLowerCase();
+    const viewStatus = viewIsFreshForList ? firstNonEmptyString(currentView?.session?.status).toLowerCase() : "";
+    const viewActivity = viewIsFreshForList ? firstNonEmptyString(currentView?.session?.activity).toLowerCase() : "";
     const viewIdle = viewStatus === "idle" || viewActivity === "idle";
-    const isRunning = phase ? (phase === "running" || isBackground) : activeTasks.length > 0 || !turnEnded && Boolean(
-      session.busy || session.mainTurnActive || ACTIVE_SESSION_STATES.has(session.activity)
-      || (!listIdle && ACTIVE_SESSION_STATES.has(session.status))
-      || currentView?.session?.busy || currentView?.session?.main_turn_active
-      || ACTIVE_SESSION_STATES.has(viewActivity) || (!viewIdle && ACTIVE_SESSION_STATES.has(viewStatus))
-      || activeTasks.length > 0,
-    );
+    const explicitMainTurn = effectivePhase === "running"
+      || (!effectivePhase && !turnEnded && Boolean(
+        session.mainTurnActive
+        || (viewIsFreshForList && currentView?.session?.main_turn_active)
+        || ACTIVE_SESSION_STATES.has(session.activity)
+        || ACTIVE_SESSION_STATES.has(viewActivity)
+        || (!listIdle && !isBackground && ACTIVE_SESSION_STATES.has(session.status))
+        || (!viewIdle && !isBackground && ACTIVE_SESSION_STATES.has(viewStatus))
+      ));
+    // Plain `busy=true` without `main_turn_active` or explicit running status
+    // combined with task anomalies must NOT assume the main turn is active.
+    const mainTurnActive = explicitMainTurn || (!effectivePhase && !turnEnded && Boolean(session.busy || (viewIsFreshForList && currentView?.session?.busy)) && !isBackground && !tasks.some(t => t.level === "confirmed_anomaly" || taskHasBlockingState(t)));
+    const isRunning = effectivePhase ? (effectivePhase === "running" || isBackground) : activeTasks.length > 0 || (!turnEnded && mainTurnActive);
 
-    if (mergedSession.archived && !hasApproval && !isRunning && !tasks.some(task => task.level === "confirmed_anomaly")) {
-      continue;
+    // Apply terminal error visibility BEFORE issueTasks splitting, without
+    // mutating evaluateTaskProgress raw level/facts.
+    const visibleIssueTasks = [];
+    for (const task of tasks) {
+      observeTaskRestart(task, hiddenStore, nowMs);
+      if (task.level === "long_running") continue;
+      if (task.interactionId && sessionApprovals.some(approval => approval.interactionId === task.interactionId)) continue;
+      const taskItem = {
+        ...task,
+        sessionId: mergedSession.id,
+        turnId: firstNonEmptyString(task.turnId, task.turn_id),
+      };
+      if (task.endedAtMs) observeTerminal?.(taskItem, nowMs);
+      const visibility = evaluateTerminalErrorVisibility(taskItem, { hiddenStore, nowMs });
+      if (visibility.eligible && visibility.visible) {
+        const wakeAt = visibility.nextCheckAtMs || visibility.expiresAtMs;
+        if (wakeAt > nowMs) trackExpiry(wakeAt);
+      }
+      if (!visibility.visible) {
+        // Record archived/expired local terminal instance so legacy Guard alerts cannot resurrect it (P1-10).
+        if (visibility.archived) {
+          archivedLocalIndex.set(guardAlertKey(taskItem), { ...taskItem, archived: true });
+        }
+        continue;
+      }
+      visibleIssueTasks.push({
+        ...task,
+        failureAtMs: visibility.failureAtMs,
+        expiresAtMs: visibility.expiresAtMs,
+      });
     }
 
-    if (!isRunning) {
-      runningSinceMap.delete(mergedSession.id);
+    const confirmed = visibleIssueTasks.filter(task => task.level === "confirmed_anomaly").sort((a, b) => b.stalledMs - a.stalledMs);
+    const concerns = visibleIssueTasks.filter(task => task.level === "suspected_stall").sort((a, b) => b.stalledMs - a.stalledMs);
+
+    // Check healthy background instances: exclude blocked/paused/waiting states AND confirmed anomalies (P1-13).
+    const healthyBackgroundTasks = activeTasks.filter(t => t.level !== "confirmed_anomaly" && !taskHasBlockingState(t));
+    const hasOutstandingTasks = tasks.some(t => t.active || taskHasBlockingState(t) || t.retrying
+      || /^(running|started|retrying|pending|queued|active|in_progress|streaming)$/.test(t.rawStatus));
+    const hasHealthyBackground = healthyBackgroundTasks.length > 0;
+    const hasUnexplainedBackground = isBackground && tasks.length === 0 && !confirmed.length && !concerns.length;
+
+    if (mergedSession.archived && !hasApproval && !isRunning && !confirmed.length) {
+      continue;
     }
 
     // A missed turn.started can leave lastError set on older, phase-less
@@ -442,42 +588,87 @@ export function classifyCockpitSessions({
       && ((end.turnId && turnId && end.turnId !== turnId)
         || (listIdle && /^(completed|succeeded|success)$/i.test(session.lastTurnReason)));
     const errorHint = newerTurn ? null : activityHint;
-    const errorInfo = phase === "error" ? {
+    const errorInfo = effectivePhase === "error" ? {
       kind: "error", label: "报错中断",
       reason: firstNonEmptyString(errorHint?.lastError, currentView?.turnsError, session.lastTurnReason, "会话异常中断"),
-    } : !phase ? detectSessionError(session, currentView, errorHint, isRunning) : null;
-    const lastProgressMs = resolveLastProgressMs(mergedSession, currentView, activityHint, isRunning ? runningSinceMap : null, nowMs);
-    const issueTasks = tasks.filter(task => task.level !== "long_running"
-      && !(task.interactionId && sessionApprovals.some(approval => approval.interactionId === task.interactionId)));
-    const confirmed = issueTasks.filter(task => task.level === "confirmed_anomaly").sort((a, b) => b.stalledMs - a.stalledMs);
-    const concerns = issueTasks.filter(task => task.level === "suspected_stall").sort((a, b) => b.stalledMs - a.stalledMs);
+    } : !effectivePhase ? detectSessionError(session, viewIsFreshForList ? currentView : null, errorHint, mainTurnActive || hasHealthyBackground) : null;
+
+    const eligibility = resolveSessionRunningEligibility({
+      hasApproval,
+      phase: effectivePhase,
+      errorInfo,
+      turnEnded,
+      mainTurnActive,
+      hasHealthyBackground,
+      hasUnexplainedBackground,
+      hasSessionBlockingIssue: false,
+    });
+    if (!eligibility.canRun) {
+      runningSinceMap.delete(mergedSession.id);
+    }
+
+    const lastProgressMs = resolveLastProgressMs(mergedSession, currentView, activityHint, eligibility.canRun ? runningSinceMap : null, nowMs);
     const sessionFields = {
       sessionId: mergedSession.id, sessionTitle: mergedSession.title, cwd: mergedSession.cwd,
-      cwdShort: mergedSession.cwdShort, model: mergedSession.model, isBackground,
+      cwdShort: mergedSession.cwdShort, model: mergedSession.model, isBackground: eligibility.isBackground,
     };
+    sessionMetaById.set(mergedSession.id, {
+      tasks,
+      phase: effectivePhase,
+      errorInfo,
+      hasApproval,
+      turnEnded,
+      mainTurnActive,
+      hasHealthyBackground,
+      hasUnexplainedBackground,
+      healthyBackgroundTasks,
+      hasOutstandingTasks,
+      explicitMainTurn,
+    });
+
     if (errorInfo) {
       stalledOrError.push({
         ...sessionFields, key: `stalled:${session.id}`, kind: errorInfo.kind, level: "confirmed_anomaly",
         badgeLabel: errorInfo.label, reason: errorInfo.reason, sinceMs: lastProgressMs,
-        durationMs: Math.max(0, nowMs - lastProgressMs), canAbortSession: isRunning && !isBackground || errorInfo.kind === "recovering",
+        durationMs: Math.max(0, nowMs - lastProgressMs),
+        canAbortSession: (isRunning && !isBackground) || errorInfo.kind === "recovering",
+        turnId: firstNonEmptyString(turnEnded && end?.turnId, errorHint?.turnId, turnId),
+        turnStartedMs: activityHint?.turnStartedMs || 0,
+        sessionUpdatedAtMs: session.updatedAtMs || 0,
         stalledTasks: [], activeTasks,
       });
     }
     for (const task of [...confirmed, ...concerns]) {
       const collection = task.level === "confirmed_anomaly" ? stalledOrError : suspected;
-      collection.push({
-        ...sessionFields, key: `task:${session.id}:${task.taskId}`, taskId: task.taskId,
+      const issue = {
+        ...sessionFields, key: `task:${taskInstanceKey({ ...task, sessionId: mergedSession.id }, nowMs)}`, taskId: task.taskId,
+        agentId: task.agentId || "main",
         kind: "task_stalled", level: task.level, reasonCode: task.reasonCode, badgeLabel: task.label,
         reason: `${task.description} · ${task.reason}`,
         sinceMs: task.lastProgressMs || (task.stalledMs ? nowMs - task.stalledMs : 0),
         durationMs: task.stalledMs, evidenceSource: task.evidenceSource,
-        lastProgressMs: task.lastProgressMs, canAbortSession: false, stalledTasks: [task], activeTasks,
-      });
+        lastProgressMs: task.lastProgressMs, canAbortSession: false,
+        status: task.status, rawStatus: task.rawStatus, outcome: task.outcome, rawOutcome: task.rawOutcome,
+        phase: task.phase, rawPhase: task.rawPhase, stateReason: task.stateReason,
+        active: task.active, terminal: task.terminal, detached: task.detached, retrying: task.retrying,
+        interactionId: task.interactionId,
+        startedAtMs: task.startedAtMs || 0,
+        endedAtMs: task.endedAtMs || 0,
+        invalidDuration: task.invalidDuration,
+        rawEndedAt: task.rawEndedAt || 0,
+        updatedAtMs: task.updatedAtMs || 0,
+        failureAtMs: task.failureAtMs || 0,
+        expiresAtMs: task.expiresAtMs || 0,
+        runId: task.runId || "",
+        turnId: firstNonEmptyString(task.turnId, task.turn_id),
+        stalledTasks: [task], activeTasks,
+      };
+      issue.terminalError = isDefinitelyTerminalError(issue, nowMs);
+      collection.push(issue);
     }
-    if (errorInfo || confirmed.length || concerns.length) continue;
 
-    if (isRunning && !hasApproval) {
-      const startedAtMs = isBackground
+    if (eligibility.canRun) {
+      const startedAtMs = eligibility.isBackground
         ? Math.min(lastProgressMs, ...activeTasks.map(task => task.startedAtMs || lastProgressMs))
         : resolveRunStartMs(mergedSession, currentView, activityHint, runningSinceMap, nowMs);
       running.push({
@@ -487,17 +678,20 @@ export function classifyCockpitSessions({
         cwd: mergedSession.cwd,
         cwdShort: mergedSession.cwdShort,
         model: mergedSession.model,
-        activeTool: isBackground ? "" : (activityHint?.activeTool || ""),
-        isBackground,
+        activeTool: eligibility.isBackground ? "" : (activityHint?.activeTool || ""),
+        isBackground: eligibility.isBackground,
+        coverageLimited: hasUnexplainedBackground,
         activeTaskCount: activeTasks.length,
         activeTasks,
+        subtaskErrorCount: confirmed.length,
+        subtaskConcernCount: concerns.length,
         startedAtMs,
         elapsedMs: Math.max(0, nowMs - startedAtMs),
         usage: mergedSession.usage,
       });
     } else if (!hasApproval && !mergedSession.archived) {
       const updatedMs = Math.max(mergedSession.updatedAtMs || 0, activityHint?.lastActivityMs || 0);
-      recentIdle.push({
+      const idleRow = {
         key: `recent:${mergedSession.id}`,
         sessionId: mergedSession.id,
         sessionTitle: mergedSession.title,
@@ -506,7 +700,12 @@ export function classifyCockpitSessions({
         model: mergedSession.model,
         updatedAtMs: updatedMs,
         idleMs: updatedMs > 0 ? Math.max(0, nowMs - updatedMs) : 0,
-      });
+      };
+      // Full candidate pool (P2-02): renderer filters after visibility + Relay merge.
+      if (!errorInfo && !hasOutstandingTasks) idleCandidates.push(idleRow);
+      if (!errorInfo && !hasOutstandingTasks && !confirmed.length && !concerns.length) {
+        recentIdle.push(idleRow);
+      }
     }
   }
 
@@ -518,7 +717,150 @@ export function classifyCockpitSessions({
   });
   running.sort((a, b) => b.elapsedMs - a.elapsedMs);
   recentIdle.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  idleCandidates.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 
   suspected.sort((a, b) => b.durationMs - a.durationMs);
-  return { approvals, stalledOrError, suspected, running, recentIdle: recentIdle.slice(0, 6), scannedCount };
+  return {
+    approvals,
+    stalledOrError,
+    suspected,
+    running,
+    recentIdle: recentIdle.slice(0, 6),
+    idleCandidates,
+    archivedLocalIndex,
+    scannedCount,
+    nextExpiryMs,
+    sessionMetaById,
+  };
+}
+
+export function assembleCockpitClassification({
+  classified,
+  guardAlerts = [],
+  liveIds = new Set(),
+  guardBindings = new Map(),
+  hiddenStore = null,
+  relayRun = null,
+  nowMs = Date.now(),
+} = {}) {
+  const mergedGuard = mergeGuardAlerts(
+    classified,
+    guardAlerts,
+    liveIds,
+    classified.archivedLocalIndex,
+    guardBindings,
+  );
+
+  const blockedSessionIds = new Set();
+  const sessionBlockingIds = new Set();
+  const guardTasks = new Map();
+  for (const item of mergedGuard.stalledOrError) {
+    if (item.kind === "CACHE_MISS_SPIKE") continue;
+    if (!item.taskId) {
+      sessionBlockingIds.add(item.sessionId);
+      blockedSessionIds.add(item.sessionId);
+    } else if (item.guardReceipt) {
+      if (!guardTasks.has(item.sessionId)) guardTasks.set(item.sessionId, []);
+      guardTasks.get(item.sessionId).push(item);
+    }
+  }
+  const qualified = new Set();
+  for (const [sid, meta] of classified.sessionMetaById) {
+    const guards = guardTasks.get(sid) || [];
+    const healthy = meta.healthyBackgroundTasks.some(task => !guards.some(guard => sameTaskExecution(task, guard)));
+    const guardBlocked = guards.some(guard => !isDefinitelyTerminalError(guard, nowMs));
+    const unobserved = meta.hasUnexplainedBackground && !guardBlocked;
+    const weakMainBlocked = !meta.explicitMainTurn && meta.mainTurnActive && guards.length > 0;
+    const eligibility = resolveSessionRunningEligibility({
+      ...meta, mainTurnActive: meta.mainTurnActive && !weakMainBlocked, hasHealthyBackground: healthy, hasUnexplainedBackground: unobserved,
+      hasSessionBlockingIssue: sessionBlockingIds.has(sid),
+    });
+    if (eligibility.canRun) qualified.add(sid);
+    else if (weakMainBlocked || meta.errorInfo || meta.phase === "error" || meta.hasApproval || meta.hasOutstandingTasks
+      || guardBlocked) blockedSessionIds.add(sid);
+  }
+
+  let nextExpiryMs = classified.nextExpiryMs || 0;
+  const trackExpiry = ms => {
+    if (ms > nowMs && (!nextExpiryMs || ms < nextExpiryMs)) nextExpiryMs = ms;
+  };
+  const filterVisibleIssues = list => {
+    const out = [];
+    for (const item of list) {
+      const hidden = hiddenStore ? hiddenStore.isHidden(item, nowMs) : false;
+      const vis = evaluateTerminalErrorVisibility(item, { hiddenStore, nowMs });
+      if (vis.eligible && vis.visible) {
+        const wakeAt = vis.nextCheckAtMs || vis.expiresAtMs;
+        if (wakeAt > nowMs) trackExpiry(wakeAt);
+      }
+      if (!vis.visible) continue;
+      if (hidden) continue;
+      out.push({
+        ...item,
+        ...(vis.failureAtMs ? { failureAtMs: vis.failureAtMs } : {}),
+        ...(vis.expiresAtMs ? { expiresAtMs: vis.expiresAtMs } : {}),
+        terminalError: isDefinitelyTerminalError(item, nowMs),
+      });
+    }
+    return out;
+  };
+
+  const visibleStalled = filterVisibleIssues(mergedGuard.stalledOrError);
+  const visibleSuspected = filterVisibleIssues(mergedGuard.suspected);
+  const snoozeExpiry = hiddenStore?.nextSnoozeExpiryMs?.(nowMs) || 0;
+  if (snoozeExpiry > nowMs) trackExpiry(snoozeExpiry);
+
+  const subtaskErrorsBySession = new Map();
+  const subtaskConcernsBySession = new Map();
+  for (const item of visibleStalled) {
+    if (item.kind === "CACHE_MISS_SPIKE" || !item.taskId) continue;
+    let set = subtaskErrorsBySession.get(item.sessionId);
+    if (!set) subtaskErrorsBySession.set(item.sessionId, set = new Set());
+    set.add(taskSlot(item));
+  }
+  for (const item of visibleSuspected) {
+    if (item.kind === "CACHE_MISS_SPIKE" || !item.taskId) continue;
+    let set = subtaskConcernsBySession.get(item.sessionId);
+    if (!set) subtaskConcernsBySession.set(item.sessionId, set = new Set());
+    set.add(taskSlot(item));
+  }
+
+  const filteredRunning = classified.running
+    .filter(item => qualified.has(item.sessionId))
+    .map(item => ({
+      ...item,
+      subtaskErrorCount: subtaskErrorsBySession.get(item.sessionId)?.size || 0,
+      subtaskConcernCount: subtaskConcernsBySession.get(item.sessionId)?.size || 0,
+    }));
+
+  const relayBlocked = new Set(blockedSessionIds);
+  for (const [sid, meta] of classified.sessionMetaById) {
+    if (!qualified.has(sid) && ["background", "idle", "awaiting_approval"].includes(meta.phase)) relayBlocked.add(sid);
+  }
+  const mergedRelay = mergeRelayStatus({
+    approvals: classified.approvals,
+    stalledOrError: visibleStalled,
+    suspected: visibleSuspected,
+    running: filteredRunning,
+  }, relayRun, nowMs, { blockedSessionIds: relayBlocked });
+
+  const occupiedSessionIds = new Set([
+    ...mergedRelay.approvals.map(i => i.sessionId),
+    ...mergedRelay.stalledOrError.map(i => i.sessionId),
+    ...mergedRelay.suspected.map(i => i.sessionId),
+    ...mergedRelay.running.map(i => i.sessionId),
+    ...blockedSessionIds,
+  ]);
+  const idlePool = Array.isArray(classified.idleCandidates) ? classified.idleCandidates : classified.recentIdle;
+  const recentIdle = idlePool.filter(item => !occupiedSessionIds.has(item.sessionId)).slice(0, 6);
+
+  return {
+    approvals: mergedRelay.approvals,
+    stalledOrError: mergedRelay.stalledOrError,
+    suspected: mergedRelay.suspected,
+    running: mergedRelay.running,
+    recentIdle,
+    hasBlockedSessions: blockedSessionIds.size > 0,
+    nextExpiryMs,
+  };
 }
