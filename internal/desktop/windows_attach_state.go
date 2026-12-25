@@ -310,12 +310,23 @@ func attachWindowsCompatCDPUnlocked(ctx context.Context, options AttachOptions, 
 		key = windowsCDPAttachKey(proc, debugPort, options)
 	}
 	if options.SkipCurrent && !forceReinject {
-		diskState := ReadAttachState(options.DataDir)
+		diskState, stateErr := readAttachStateStrict(options.DataDir)
+		if stateErr != nil {
+			return &AttachResult{
+				Status:        "skipped",
+				HostPID:       proc.PID,
+				Daily:         options.Profile == "",
+				Platform:      "windows",
+				SkipReason:    "attach-state-read-error",
+				stateRecorded: true,
+			}, nil
+		}
 		skipCandidate := diskState
 		if (skipCandidate == nil || skipCandidate["status"] != "installed") && prevInstalled != nil && prevInstalled["status"] == "installed" {
 			skipCandidate = prevInstalled
 		}
-		if attachStateMatchesLiveCore(ctx, options.DataDir, skipCandidate, key, options) {
+		verdict, reason := attachStateMatchesLiveCoreVerdict(ctx, options.DataDir, skipCandidate, key, options)
+		if verdict == attachSkipMatch || verdict == attachSkipUnknown {
 			if options.DataDir != "" && (diskState == nil || diskState["status"] != "installed") {
 				if restoreErr := writeAttachState(options.DataDir, skipCandidate); restoreErr != nil {
 					persistErr := fmt.Errorf("恢复接入状态文件失败：%w", restoreErr)
@@ -324,6 +335,16 @@ func attachWindowsCompatCDPUnlocked(ctx context.Context, options AttachOptions, 
 					}
 					return nil, markAttachPersistFailed(persistErr)
 				}
+			}
+			if verdict == attachSkipUnknown {
+				return &AttachResult{
+					Status:        "skipped",
+					HostPID:       proc.PID,
+					Daily:         options.Profile == "",
+					Platform:      "windows",
+					SkipReason:    reason,
+					stateRecorded: true,
+				}, nil
 			}
 			return nil, nil
 		}
@@ -603,6 +624,16 @@ func (r *windowsAttachRetries) success(target windowsAttachTarget) {
 	r.entries[target] = windowsAttachRetry{Attached: true, AttachedCorePID: r.corePID}
 }
 
+// deferSkipped schedules a bounded retry after a transient "skipped" verdict
+// without marking the target permanently attached or burning failure attempts.
+func (r *windowsAttachRetries) deferSkipped(target windowsAttachTarget, now time.Time) {
+	entry := r.entries[target]
+	entry.Attached = false
+	entry.AttachedCorePID = 0
+	entry.NextRetryAt = now.Add(windowsAttachRetryDelays[0])
+	r.entries[target] = entry
+}
+
 // failure records one failed attach. Attempts counts failures: the first one is
 // followed by a 6s retry and the fifth by 60s, after which the candidate is left
 // alone until the process or core changes.
@@ -712,6 +743,10 @@ func runWindowsBackgroundAttachStep(ctx context.Context, cfg AttachConfig, retri
 		AllowDailyInstance: cfg.Profile == "",
 		SkipCurrent:        true,
 	})
+	if err == nil && result != nil && result.Status == "skipped" {
+		retries.deferSkipped(target, now())
+		return
+	}
 	if err == nil && result != nil {
 		if !IsAttachStateRecordedResult(result) && deps.recordInstalled != nil {
 			_ = deps.recordInstalled(proc, result)

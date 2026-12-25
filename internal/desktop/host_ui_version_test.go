@@ -49,8 +49,8 @@ func TestHostUIVersionComparisonTracksEmbeddedVersion(t *testing.T) {
 }
 
 func TestHostUIEmbeddedVersionSelection(t *testing.T) {
-	if webassets.EmbeddedHostUIVersion != "0.2.34" {
-		t.Fatalf("embedded Host UI version = %q, want 0.2.34", webassets.EmbeddedHostUIVersion)
+	if webassets.EmbeddedHostUIVersion != "0.2.35" {
+		t.Fatalf("embedded Host UI version = %q, want 0.2.35", webassets.EmbeddedHostUIVersion)
 	}
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {

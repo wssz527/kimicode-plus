@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"enhancedkimi/internal/desktop"
 )
@@ -755,6 +756,321 @@ func TestRunAttachInterleavingNeverOverwritesOutOfLock(t *testing.T) {
 		state := desktop.ReadAttachState(dir)
 		if state["status"] != "error" || state["attachKey"] != nil {
 			t.Fatalf("B returning to CLI overwrote A's error state back to installed: %+v", state)
+		}
+	})
+}
+
+func TestRunAttachReusesFirstHealthProbeAndThrottlesBackground(t *testing.T) {
+	t.Run("passes VerifiedCorePID from resolveAttachRuntime into attachOnce", func(t *testing.T) {
+		dir := t.TempDir()
+		token := strings.Repeat("r", 48)
+		var healthHits atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/enhance/v1/health" && r.Header.Get("Authorization") == "Bearer "+token {
+				healthHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"OK"}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer srv.Close()
+
+		raw, _ := json.Marshal(map[string]any{
+			"url": srv.URL, "pairingToken": token, "version": "0.2.34", "pid": os.Getpid(),
+		})
+		if err := os.WriteFile(filepath.Join(dir, "runtime.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var gotOpts desktop.AttachOptions
+		prevAttach, prevStdout := attachOnce, attachStdout
+		attachStdout = io.Discard
+		attachOnce = func(_ context.Context, opts desktop.AttachOptions) (*desktop.AttachResult, error) {
+			gotOpts = opts
+			return nil, nil
+		}
+		t.Cleanup(func() {
+			attachOnce = prevAttach
+			attachStdout = prevStdout
+		})
+
+		if err := runAttach([]string{"--data-dir", dir}); err != nil {
+			t.Fatalf("runAttach failed: %v", err)
+		}
+		if healthHits.Load() != 1 {
+			t.Fatalf("expected exactly 1 health probe, got %d", healthHits.Load())
+		}
+		if gotOpts.VerifiedCorePID != os.Getpid() || gotOpts.VerifiedCoreAt.IsZero() {
+			t.Fatalf("attachOnce did not receive verified core context: %+v", gotOpts)
+		}
+	})
+
+	t.Run("background throttle skips unchanged files, bypasses on mtime change, backs off on error, never throttles force", func(t *testing.T) {
+		dir := t.TempDir()
+		kimiHome := t.TempDir()
+		token := strings.Repeat("b", 48)
+		var healthHits atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			healthHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+		}))
+		defer srv.Close()
+
+		runtimePath := filepath.Join(dir, "runtime.json")
+		serverTokenPath := filepath.Join(kimiHome, "server.token")
+		writeRT := func() {
+			raw, _ := json.Marshal(map[string]any{
+				"url": srv.URL, "pairingToken": token, "version": "0.2.34", "pid": os.Getpid(),
+			})
+			if err := os.WriteFile(runtimePath, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeRT()
+		if err := os.WriteFile(serverTokenPath, []byte("tok1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := desktop.RecordAttach(dir, &desktop.AttachResult{Status: "installed", HostPID: 1234}); err != nil {
+			t.Fatal(err)
+		}
+
+		now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+		prevNow, prevAttach, prevStdout := attachNow, attachOnce, attachStdout
+		attachNow = func() time.Time { return now }
+		attachStdout = io.Discard
+		var attachCalls int
+		var nextErr error
+		attachOnce = func(_ context.Context, opts desktop.AttachOptions) (*desktop.AttachResult, error) {
+			attachCalls++
+			if nextErr != nil {
+				return nil, nextErr
+			}
+			return nil, nil
+		}
+		t.Cleanup(func() {
+			attachNow = prevNow
+			attachOnce = prevAttach
+			attachStdout = prevStdout
+		})
+
+		args := []string{"--background", "--data-dir", dir, "--kimi-home", kimiHome}
+		// 1. First background run executes normally.
+		if err := runAttach(args); err != nil {
+			t.Fatalf("first bg run: %v", err)
+		}
+		if attachCalls != 1 || healthHits.Load() != 1 {
+			t.Fatalf("after first run: attachCalls=%d healthHits=%d", attachCalls, healthHits.Load())
+		}
+
+		// 2. 15s later with unchanged mtimes -> throttled in O(1), 0 health probes, 0 attachOnce calls.
+		now = now.Add(15 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("throttled bg run: %v", err)
+		}
+		if attachCalls != 1 || healthHits.Load() != 1 {
+			t.Fatalf("15s bg run was not throttled: attachCalls=%d healthHits=%d", attachCalls, healthHits.Load())
+		}
+
+		// 3. runtime.json mtime changes -> bypasses throttle immediately.
+		future := now.Add(2 * time.Second)
+		if err := os.Chtimes(runtimePath, future, future); err != nil {
+			t.Fatal(err)
+		}
+		if err := runAttach(args); err != nil {
+			t.Fatalf("runtime mtime change bg run: %v", err)
+		}
+		if attachCalls != 2 {
+			t.Fatalf("runtime.json mtime change did not bypass throttle: attachCalls=%d", attachCalls)
+		}
+
+		// 4. server.token mtime changes (official client launch) -> bypasses throttle immediately.
+		future2 := future.Add(2 * time.Second)
+		if err := os.Chtimes(serverTokenPath, future2, future2); err != nil {
+			t.Fatal(err)
+		}
+		if err := runAttach(args); err != nil {
+			t.Fatalf("server.token mtime change bg run: %v", err)
+		}
+		if attachCalls != 3 {
+			t.Fatalf("server.token mtime change did not bypass throttle: attachCalls=%d", attachCalls)
+		}
+
+		// 5. After healthy window expires and attach fails -> backoff skips within 30s.
+		now = now.Add(50 * time.Second)
+		nextErr = errors.New("transient host failure")
+		if err := runAttach(args); err == nil {
+			t.Fatal("expected error from failing bg attach")
+		}
+		if attachCalls != 4 {
+			t.Fatalf("expected 4th attach call, got %d", attachCalls)
+		}
+		now = now.Add(15 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("backoff bg run should return nil silently, got %v", err)
+		}
+		if attachCalls != 4 {
+			t.Fatalf("backoff did not skip 15s after failure: attachCalls=%d", attachCalls)
+		}
+
+		// 6. --force and foreground are NEVER throttled even during backoff.
+		nextErr = nil
+		if err := runAttach([]string{"--force", "--data-dir", dir, "--kimi-home", kimiHome}); err != nil {
+			t.Fatalf("forced attach during backoff failed: %v", err)
+		}
+		if attachCalls != 5 {
+			t.Fatalf("--force was wrongly throttled: attachCalls=%d", attachCalls)
+		}
+		if err := runAttach([]string{"--data-dir", dir, "--kimi-home", kimiHome}); err != nil {
+			t.Fatalf("foreground attach during backoff failed: %v", err)
+		}
+		if attachCalls != 6 {
+			t.Fatalf("foreground attach was wrongly throttled: attachCalls=%d", attachCalls)
+		}
+
+		// 7. P2-03: Corrupt far-future NextAllowedUnixNano and negative ConsecutiveFailures must not lock out or panic.
+		corruptRaw, _ := json.Marshal(bgAttachThrottleState{
+			CheckedAtUnixNano:    now.UnixNano(),
+			NextAllowedUnixNano:  now.Add(2 * time.Hour).UnixNano(),
+			ConsecutiveFailures:  -5,
+			Outcome:              bgOutcomeError,
+			RuntimeMtimeUnixNano: statMtimeUnixNano(runtimePath),
+			AttachStateMtimeNano: statMtimeUnixNano(filepath.Join(dir, "attach-state.json")),
+			ServerTokenMtimeNano: statMtimeUnixNano(serverTokenPath),
+		})
+		if err := os.WriteFile(filepath.Join(dir, bgAttachThrottleFile), corruptRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runAttach(args); err != nil {
+			t.Fatalf("corrupt far-future bg state failed: %v", err)
+		}
+		if attachCalls != 7 {
+			t.Fatalf("corrupt far-future NextAllowedUnixNano wrongly locked out background attach: attachCalls=%d", attachCalls)
+		}
+
+		// 8. P2-03: In-flight runtime.json mtime change during attachOnce must NOT stamp the new mtime as processed.
+		now = now.Add(50 * time.Second)
+		attachOnce = func(_ context.Context, opts desktop.AttachOptions) (*desktop.AttachResult, error) {
+			attachCalls++
+			if attachCalls == 8 {
+				newer := now.Add(3 * time.Second)
+				if err := os.Chtimes(runtimePath, newer, newer); err != nil {
+					t.Errorf("chtimes during attachOnce failed: %v", err)
+				}
+			}
+			return nil, nil
+		}
+		if err := runAttach(args); err != nil {
+			t.Fatalf("in-flight mtime run failed: %v", err)
+		}
+		if attachCalls != 8 {
+			t.Fatalf("expected 8th attach call, got %d", attachCalls)
+		}
+		// Immediately rerun 1s later: must NOT be throttled because runtime.json changed mid-flight.
+		now = now.Add(1 * time.Second)
+		if err := runAttach(args); err != nil {
+			t.Fatalf("post-inflight-change run failed: %v", err)
+		}
+		if attachCalls != 9 {
+			t.Fatalf("in-flight runtime.json update was wrongly suppressed by throttle: attachCalls=%d", attachCalls)
+		}
+	})
+
+	t.Run("R2-P2-04: concurrent background attach workers deduplicate via atomic in-flight reservation", func(t *testing.T) {
+		dir := t.TempDir()
+		kimiHome := t.TempDir()
+		token := strings.Repeat("q", 48)
+		var healthHits atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			healthHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+		}))
+		defer srv.Close()
+
+		raw, _ := json.Marshal(map[string]any{
+			"url": srv.URL, "pairingToken": token, "version": "0.2.34", "pid": os.Getpid(),
+		})
+		if err := os.WriteFile(filepath.Join(dir, "runtime.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var attachCalls atomic.Int64
+		prevAttach, prevStdout := attachOnce, attachStdout
+		attachStdout = io.Discard
+		attachOnce = func(_ context.Context, _ desktop.AttachOptions) (*desktop.AttachResult, error) {
+			if attachCalls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return nil, nil
+		}
+		t.Cleanup(func() {
+			attachOnce = prevAttach
+			attachStdout = prevStdout
+		})
+
+		args := []string{"--background", "--data-dir", dir, "--kimi-home", kimiHome}
+		errCh1 := make(chan error, 1)
+		go func() { errCh1 <- runAttach(args) }()
+		<-entered
+
+		// Second concurrent background worker arrives while worker 1 is in-flight:
+		// must silently skip with 0 health probes and 0 attachOnce calls!
+		if err := runAttach(args); err != nil {
+			t.Fatalf("second concurrent bg worker failed: %v", err)
+		}
+		close(release)
+		if err := <-errCh1; err != nil {
+			t.Fatalf("first bg worker failed: %v", err)
+		}
+		if attachCalls.Load() != 1 || healthHits.Load() != 1 {
+			t.Fatalf("concurrent bg workers did not deduplicate: attachCalls=%d healthHits=%d", attachCalls.Load(), healthHits.Load())
+		}
+	})
+
+	t.Run("R2-P1-04: background deferred skip performs one bounded in-process retry", func(t *testing.T) {
+		dir := t.TempDir()
+		kimiHome := t.TempDir()
+		token := strings.Repeat("s", 48)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+		}))
+		defer srv.Close()
+
+		raw, _ := json.Marshal(map[string]any{
+			"url": srv.URL, "pairingToken": token, "version": "0.2.34", "pid": os.Getpid(),
+		})
+		if err := os.WriteFile(filepath.Join(dir, "runtime.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		prevRetryWait := bgDeferredRetryWait
+		bgDeferredRetryWait = 15 * time.Millisecond
+		prevAttach, prevStdout := attachOnce, attachStdout
+		attachStdout = io.Discard
+		var calls atomic.Int64
+		attachOnce = func(_ context.Context, _ desktop.AttachOptions) (*desktop.AttachResult, error) {
+			if calls.Add(1) == 1 {
+				return &desktop.AttachResult{Status: "skipped", SkipReason: "core-health-rate-limited"}, nil
+			}
+			return nil, nil
+		}
+		t.Cleanup(func() {
+			bgDeferredRetryWait = prevRetryWait
+			attachOnce = prevAttach
+			attachStdout = prevStdout
+		})
+
+		if err := runAttach([]string{"--background", "--data-dir", dir, "--kimi-home", kimiHome}); err != nil {
+			t.Fatalf("bg deferred retry failed: %v", err)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("expected exactly 2 calls (1 deferred + 1 in-process retry), got %d", calls.Load())
 		}
 	})
 }

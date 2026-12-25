@@ -1,6 +1,6 @@
 # 外观与皮肤构建源树
 
-`kimicode-plus.tweaks` 2.0.5 使用 `apiVersion: 2` 和默认 `inline` 模式，是按需签名安装的官方扩展，支持独立签名热更新。发布包见 [外观与皮肤](../tweaks/AGENTS.md)。本目录与发布包由 Tweaks 所有者维护，目录元数据与内容摘要交由 M10 同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
+`kimicode-plus.tweaks` 2.0.6 使用 `apiVersion: 2` 和默认 `inline` 模式，是按需签名安装的官方扩展，支持独立签名热更新。发布包见 [外观与皮肤](../tweaks/AGENTS.md)。本目录与发布包由 Tweaks 所有者维护，目录元数据与内容摘要交由 M10 同步。详见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
 
 ## 模块布局
 
@@ -36,7 +36,7 @@
 ## 运行契约与不变量
 
 - 声明能力为 `["ui:settings", "ui:entry", "ui:right-panel", "ui:floating", "sessions:read", "storage", "storage:blob", "commands"]`，`minCoreVersion: "0.2.23"`，零核心业务改动。
-- `official` 皮肤 + 全默认微调配置下，`style[data-ekdp-tweaks="1"]` 的 `textContent === ""`，不挂载壁纸底图与语义锚点属性；样式节点故意不带 `data-ekdp-managed`，外部移除经总线移除通知驱动自愈重挂，且头部守护会把自身节点重排到宿主 `style[data-ekd-kit-styles]` 之后（只移动自己的节点，保证皮肤 token 级联优先，宿主 UIKit 重建后自愈）；停用后清理全部样式、属性、观察器、定时器、rAF、音频上下文与 `blob:` URL。
+- `official` 皮肤 + 全默认微调配置下，`style[data-ekdp-tweaks="1"]` 的 `textContent === ""`，不挂载壁纸底图与语义锚点属性；样式节点故意不带 `data-ekdp-managed`，外部移除经总线移除通知驱动自愈重挂，且头部守护会把自身节点重排到宿主 `style[data-ekd-kit-styles]` 之后（只移动自己的节点，保证皮肤 token 级联优先，宿主 UIKit 重建后自愈）。样式节点、壁纸底图、落雪层与根元素均带页面级单调递增的实例所有权标记（`data-ekdp-tweaks-owner` / `data-ekdp-tweaks-root-owner`，跨 Blob URL 模块加载绝对不碰撞），旧实例延迟 `dispose` 或迟到回调不得移除或覆盖新实例资源；宿主重挂载交接时暂留有效皮肤、壁纸与落雪直至新实例读库就绪后原子接管/替换（附 6 秒有界兜底清理，等待读库期间主题切换仅暂存不覆写），存储读取失败时保留上次有效皮肤与持久化自定义皮肤索引并有限退避重试。语义区分：`resetToOfficial` 清理皮肤样式、壁纸、皮肤热变量与根属性，独立开启的输入框落雪按偏好保留；显式停用插件 / 非重挂载交接的 `dispose` 必须零残留清理全部样式、壁纸、落雪特效、属性、观察器、定时器、rAF、音频上下文与 `blob:` URL。
 - 侧栏整理由宿主 `ekdp.sidebar-tidy.v1` 统一维护 `ksb-sidebar-tidy` / `data-ekdp-sidebar-tidy-owners` 及其样式层，Tweaks 只注册 `tweaks` owner，不再输出侧栏 CSS；服务缺失显式诊断且注册可重试；悬浮层 `z-index: 9010` 始终位于桌面宠物 `9020` 下方。
 - 非官方皮肤不覆写官方 `#app` 的 `position`/`inset`；`data-ekdp-window-active` 仅表示「可见且聚焦」，`data-ekdp-motion-frozen` 统一冻结动画（文档隐藏、窗口失焦、减少动态/省电、电量 ≤20% 未充电；Battery 与偏好变化事件动态更新，减少动态/saveData 运行时切换实时跟随并即时恢复）——静态环境层（scanlines/aurora/sticker）冻结时保持渲染，粒子/雪层按既定隐藏停帧，环境层无任何 visibility/display 隐藏规则。独立落雪默认关闭，仅用户显式启用后挂载（官方皮肤下同样生效），且为输入框卡片内的局部效果层，不用 body 级全屏层。
 - 全部 DOM 观察走宿主 `ekdp.dom-observer.v1` 单一总线并统一 `data-ekdp-managed` 过滤；快捷换肤钮经指针按下、焦点、`ekd:dismiss-popovers` 与窗口尺寸变化事件驱动跟随面板（插件自持已观察面板集合并真实退订），不挂全子树观察器。需与提供该总线的 Host UI 同轮发布。

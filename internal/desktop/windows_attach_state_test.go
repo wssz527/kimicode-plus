@@ -1321,6 +1321,27 @@ func TestAttachWindowsCompatCDPSkipCurrentRequiresLiveCore(t *testing.T) {
 		}
 
 		coreSrv.Close()
+		// 1) Living process (selfPID) with ECONNREFUSED preserves bridge as skipped.
+		res, err = attachWindowsCompatCDP(context.Background(), opts, proc, 54321, false, deps)
+		if err != nil || attachCalls != 0 || res == nil || res.Status != "skipped" || res.SkipReason != "core-connection-refused-alive" {
+			t.Fatalf("living compat core with ECONNREFUSED should skip without reinject: res=%+v err=%v attachCalls=%d", res, err, attachCalls)
+		}
+		// 2) Exited core process (deadPID) with ECONNREFUSED reinjects.
+		deadPID := exitedTestPID(t)
+		rawDead, _ := json.Marshal(map[string]any{"url": coreSrv.URL, "pairingToken": token, "pid": deadPID})
+		if err := os.WriteFile(filepath.Join(dir, "runtime.json"), rawDead, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeAttachState(dir, map[string]any{
+			"status":      "installed",
+			"transport":   "windows-cdp-loopback",
+			"hostPid":     proc.PID,
+			"hostStarted": proc.Started,
+			"attachKey":   key,
+			"corePid":     deadPID,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		res, err = attachWindowsCompatCDP(context.Background(), opts, proc, 54321, false, deps)
 		if err != nil || res == nil || attachCalls != 1 {
 			t.Fatalf("dead compat core with stale runtime.json wrongly skipped: res=%+v err=%v attachCalls=%d", res, err, attachCalls)
@@ -1743,4 +1764,108 @@ func TestWindowsFallbackPreservesCompatSkipUnlessTornDown(t *testing.T) {
 			t.Fatalf("unexpected persisted state after compat reinject: %+v", state)
 		}
 	})
+}
+
+func TestWindowsBackgroundAttachSkippedDefersWithoutMarkingAttached(t *testing.T) {
+	now := time.Date(2026, 12, 25, 11, 0, 0, 0, time.UTC)
+	retries := newWindowsAttachRetries(os.Getpid())
+	target := windowsAttachTarget{PID: 4242, Started: "20261225110000.000000+480"}
+	proc := WindowsProcessInfo{PID: 4242, Started: target.Started, CommandLine: `"C:\Kimi\Kimi Code.exe"`}
+	var attachCalls, installedCalls, failureCalls int
+
+	runWindowsBackgroundAttachStep(context.Background(), AttachConfig{
+		DataDir:      t.TempDir(),
+		CoreURL:      "http://127.0.0.1:8321",
+		PairingToken: strings.Repeat("w", 48),
+		CoreVersion:  "0.2.35",
+	}, retries, os.Getpid(), windowsBackgroundAttachDeps{
+		now:          func() time.Time { return now },
+		serviceAlive: func() bool { return true },
+		discoverHost: func(context.Context) (WindowsProcessInfo, error) { return proc, nil },
+		targetForPID: func(pid int) (windowsAttachTarget, bool) { return target, pid == proc.PID },
+		readLease:    func() *WindowsLauncherState { return nil },
+		readAttachState: func() map[string]any {
+			return map[string]any{"status": "error"}
+		},
+		attach: func(context.Context, AttachOptions) (*AttachResult, error) {
+			attachCalls++
+			return &AttachResult{Status: "skipped", SkipReason: "rate-limited", Platform: "windows"}, nil
+		},
+		recordInstalled: func(WindowsProcessInfo, *AttachResult) error { installedCalls++; return nil },
+		recordFailure:   func(WindowsProcessInfo, error) error { failureCalls++; return nil },
+	})
+
+	if attachCalls != 1 || installedCalls != 0 || failureCalls != 0 {
+		t.Fatalf("unexpected calls on skipped result: attach=%d installed=%d failure=%d", attachCalls, installedCalls, failureCalls)
+	}
+	entry := retries.entries[target]
+	if entry.Attached {
+		t.Fatalf("skipped attach result must NOT mark target as permanently attached: %+v", entry)
+	}
+	if entry.Attempts != 0 {
+		t.Fatalf("skipped attach result must NOT burn permanent failure attempts: %+v", entry)
+	}
+	if retries.due(target, now.Add(time.Second)) {
+		t.Fatalf("skipped attach target should wait before retry: %+v", entry)
+	}
+	if !retries.due(target, now.Add(windowsAttachRetryDelays[0])) {
+		t.Fatalf("skipped attach target should become due again after backoff: %+v", entry)
+	}
+}
+
+func TestAttachWindowsCompatCDPCorruptAttachStateSelfHealsAndIOErrorSkips(t *testing.T) {
+	// 1. Corrupt JSON syntax self-heals via compat CDP attach (R2-P1-04).
+	dir := t.TempDir()
+	token := strings.Repeat("c", 48)
+	proc := WindowsProcessInfo{PID: 5151, Started: "20261225110000.000000+480"}
+	if err := os.WriteFile(filepath.Join(dir, "attach-state.json"), []byte(`{"status":"installed", corrupt`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var cdpCalls int
+	res, err := attachWindowsCompatCDPUnlocked(context.Background(), AttachOptions{
+		DataDir:            dir,
+		CoreURL:            "http://127.0.0.1:8321",
+		PairingToken:       token,
+		CoreVersion:        "0.2.35",
+		AllowDailyInstance: true,
+		SkipCurrent:        true,
+	}, proc, 54321, false, nil, windowsCompatCDPDeps{
+		verifyReady: func(context.Context) error { return nil },
+		attachCDP: func(_ context.Context, cdpOpts WindowsCDPAttachOptions) (*AttachResult, error) {
+			cdpCalls++
+			return &AttachResult{
+				Status: "installed", Transport: "windows-cdp-loopback", Protocol: 1,
+				AppVersion: "1.4.2", Electron: SupportedElectron,
+				HostPID: cdpOpts.HostPID, Platform: "windows", DebugPort: cdpOpts.DebugPort,
+				hostStarted: cdpOpts.HostStarted,
+			}, nil
+		},
+	})
+	if err != nil || cdpCalls != 1 || res == nil || res.Status != "installed" {
+		t.Fatalf("corrupt JSON attach-state.json in compat CDP should self-heal: res=%+v err=%v cdpCalls=%d", res, err, cdpCalls)
+	}
+
+	// 2. Non-NotExist I/O read error (directory at attach-state.json) returns skipped with 0 CDP calls.
+	ioDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ioDir, "attach-state.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ioCalls := 0
+	res, err = attachWindowsCompatCDPUnlocked(context.Background(), AttachOptions{
+		DataDir:            ioDir,
+		CoreURL:            "http://127.0.0.1:8321",
+		PairingToken:       token,
+		CoreVersion:        "0.2.35",
+		AllowDailyInstance: true,
+		SkipCurrent:        true,
+	}, proc, 54321, false, nil, windowsCompatCDPDeps{
+		verifyReady: func(context.Context) error { return nil },
+		attachCDP: func(context.Context, WindowsCDPAttachOptions) (*AttachResult, error) {
+			ioCalls++
+			return nil, errors.New("unexpected compat CDP call")
+		},
+	})
+	if err != nil || ioCalls != 0 || res == nil || res.Status != "skipped" || res.SkipReason != "attach-state-read-error" {
+		t.Fatalf("I/O error on attach-state.json in compat CDP should skip without reinject: res=%+v err=%v ioCalls=%d", res, err, ioCalls)
+	}
 }

@@ -28,6 +28,14 @@ const (
 
 var coreTimeout = 30 * time.Second
 
+type launchdStopOutcome int
+
+const (
+	launchdStopUnloaded launchdStopOutcome = iota
+	launchdStopStillLoaded
+	launchdStopUnknown
+)
+
 type supervisorJob struct {
 	Executable      string
 	DataDir         string
@@ -352,31 +360,59 @@ func (job supervisorJob) replaceAndRestart(stage string, gate *startupGate, rece
 	if err != nil {
 		return receipt.finish(job.DataDir, Failed, err.Error())
 	}
+	// Unload the managed resident core job before touching the binary or DB so
+	// KeepAlive cannot respawn against stale launchd/BTM constraints mid-swap.
+	// Attach agents are NOT touched by the updater (WatchPaths re-runs them).
+	// Register exit recovery IMMEDIATELY so even a prepare failure (e.g. late
+	// bootout after wait timeout) gets a bounded restoration pass.
+	swapGuard, err := job.prepareLaunchdReplacement()
+	restoreOldCore := func() error {
+		if !swapGuard.needsRestore() {
+			return nil
+		}
+		if relErr := gate.releaseStartup(); relErr != nil {
+			return fmt.Errorf("恢复旧核心前释放启动锁失败：%w", relErr)
+		}
+		return swapGuard.restorePending()
+	}
+	defer func() { _ = restoreOldCore() }()
+	if err != nil {
+		restoreErr := restoreOldCore()
+		return errors.Join(err, restoreErr, job.failTransaction(tx, receipt, errors.Join(err, restoreErr)))
+	}
 	if err = updateFile(job.Executable, tx.BackupPath, 0o755); err != nil {
-		return job.failTransaction(tx, receipt, fmt.Errorf("无法备份旧核心：%w", err))
+		restoreErr := restoreOldCore()
+		return errors.Join(restoreErr, job.failTransaction(tx, receipt, errors.Join(fmt.Errorf("无法备份旧核心：%w", err), restoreErr)))
 	}
 	if err = tx.setPhase(phaseBackedUp); err != nil {
-		return job.failTransaction(tx, receipt, err)
+		restoreErr := restoreOldCore()
+		return errors.Join(restoreErr, job.failTransaction(tx, receipt, errors.Join(err, restoreErr)))
 	}
 	// The old core has exited, so the SQLite files are closed and their write
 	// locks released. Snapshot them before the candidate can migrate a schema.
 	// This holds for the launchd handover as well: launchd has not yet been asked
 	// for the new process at this point.
 	if err = backupDatabases(job.DataDir, tx.DBBackupDir); err != nil {
-		return job.failTransaction(tx, receipt, fmt.Errorf("无法备份数据库：%w", err))
+		restoreErr := restoreOldCore()
+		return errors.Join(restoreErr, job.failTransaction(tx, receipt, errors.Join(fmt.Errorf("无法备份数据库：%w", err), restoreErr)))
 	}
 	if err = tx.setPhase(phaseReplacing); err != nil {
-		return job.failTransaction(tx, receipt, fmt.Errorf("无法记录核心替换意图：%w", err))
+		restoreErr := restoreOldCore()
+		return errors.Join(restoreErr, job.failTransaction(tx, receipt, errors.Join(fmt.Errorf("无法记录核心替换意图：%w", err), restoreErr)))
 	}
-	if err = updateFile(filepath.Join(stage, "binary"), job.Executable, 0o755); err != nil {
-		return job.rollback(tx, gate, receipt, nil, fmt.Errorf("无法安装新版本核心：%w", err))
+	// Once executable replacement begins, do not blindly re-bootstrap in defer
+	// unless rollback cleanly restores files or the candidate passes health.
+	swapGuard.setAllowDeferRestore(false)
+	swapWarning, err := updateExecutableFile(filepath.Join(stage, "binary"), job.Executable, 0o755)
+	if err != nil {
+		return job.rollback(tx, gate, swapGuard, receipt, nil, fmt.Errorf("无法安装新版本核心：%w", err))
 	}
 	if err = tx.setPhase(phaseReplaced); err != nil {
-		return job.rollback(tx, gate, receipt, nil, err)
+		return job.rollback(tx, gate, swapGuard, receipt, nil, err)
 	}
 	var core *runningCore
 	if job.LaunchdLabel != "" {
-		core, err = job.handOffToLaunchd(gate, tx, phaseVerifying)
+		core, err = job.handOffToLaunchd(gate, swapGuard, tx, phaseVerifying)
 	} else {
 		core, err = job.startCore(receipt.Ticket)
 	}
@@ -388,12 +424,17 @@ func (job supervisorJob) replaceAndRestart(stage string, gate *startupGate, rece
 		}
 	}
 	if err == nil {
+		swapGuard.markCoreHealthy()
+		var warnings []string
+		if swapWarning != "" {
+			warnings = append(warnings, swapWarning)
+		}
+		warnings = append(warnings, job.installReleaseLicenses(stage)...)
 		if err = tx.setPhase(phaseCommitted); err != nil {
 			err = fmt.Errorf("无法记录更新结果：%w", err)
-		} else if err = receipt.finish(job.DataDir, Updated, ""); err != nil {
+		} else if err = receipt.finish(job.DataDir, Updated, strings.Join(warnings, "；")); err != nil {
 			err = fmt.Errorf("无法记录更新结果：%w", err)
 		} else {
-			warnings := job.installReleaseLicenses(stage)
 			return job.cleanUpTransaction(tx, receipt, Updated, "", warnings)
 		}
 	}
@@ -402,7 +443,7 @@ func (job supervisorJob) replaceAndRestart(stage string, gate *startupGate, rece
 			return job.failPreservingRecovery(tx, receipt, fmt.Errorf("更新失败（%v），无法结束新核心：%v", err, stopErr))
 		}
 	}
-	return job.rollback(tx, gate, receipt, core, err)
+	return job.rollback(tx, gate, swapGuard, receipt, core, err)
 }
 
 func decodeDigest(value string) ([sha256.Size]byte, error) {
@@ -430,8 +471,8 @@ func (job supervisorJob) failPreservingRecovery(tx *updateTransaction, receipt u
 	return receipt.finish(job.DataDir, Failed, reason)
 }
 
-func (job supervisorJob) rollback(tx *updateTransaction, gate *startupGate, receipt updateReceipt, core *runningCore, cause error) error {
-	if err := job.reacquireStartup(gate, core); err != nil {
+func (job supervisorJob) rollback(tx *updateTransaction, gate *startupGate, swapGuard *launchdSwapGuard, receipt updateReceipt, core *runningCore, cause error) error {
+	if err := job.reacquireStartup(gate, swapGuard, core); err != nil {
 		return job.failPreservingRecovery(tx, receipt, fmt.Errorf("更新失败（%v）；%w", cause, err))
 	}
 	if err := tx.setPhase(phaseRollingBack); err != nil {
@@ -454,7 +495,7 @@ func (job supervisorJob) rollback(tx *updateTransaction, gate *startupGate, rece
 		var old *runningCore
 		var err error
 		if job.LaunchdLabel != "" {
-			old, err = job.handOffToLaunchd(gate, tx, phaseRollingBack)
+			old, err = job.handOffToLaunchd(gate, swapGuard, tx, phaseRollingBack)
 		} else {
 			old, err = job.startCore(receipt.Ticket)
 		}
@@ -464,15 +505,22 @@ func (job supervisorJob) rollback(tx *updateTransaction, gate *startupGate, rece
 			} else {
 				err = job.waitForHealth(old, job.PreviousVersion)
 			}
-			if err != nil {
+			if err == nil {
+				swapGuard.markCoreHealthy()
+			} else {
 				if old != nil {
 					err = errors.Join(err, old.stop())
 				} else if job.LaunchdLabel != "" {
-					err = errors.Join(err, job.stopLaunchdCore())
+					_, stopErr := job.stopAndConfirmLaunchdUnloaded(swapGuard)
+					err = errors.Join(err, stopErr)
 				}
 			}
 		}
 		if err != nil {
+			// Old core failed to come back healthy or was explicitly stopped:
+			// keep defer restore disabled so we never silently re-bootstrap a
+			// failing core behind an explicit failure receipt.
+			swapGuard.setAllowDeferRestore(false)
 			problems = append(problems, fmt.Sprintf("旧核心未恢复运行：%v", err))
 		}
 	}
@@ -499,17 +547,21 @@ func (job supervisorJob) rollback(tx *updateTransaction, gate *startupGate, rece
 	return receipt.finish(job.DataDir, Failed, reason)
 }
 
-// reacquireStartup blocks launchd from starting the restored binary while the
-// files are being put back.
-func (job supervisorJob) reacquireStartup(gate *startupGate, core *runningCore) error {
+// reacquireStartup strictly confirms the candidate launchd job is unloaded and
+// its process has exited before allowing rollback to touch database files or
+// restore the previous binary. If launchd reports stillLoaded or unknown, it
+// refuses to proceed so KeepAlive can never race with database restoration.
+func (job supervisorJob) reacquireStartup(gate *startupGate, swapGuard *launchdSwapGuard, core *runningCore) error {
 	if job.LaunchdLabel == "" {
 		return nil
 	}
 	if core != nil {
 		_ = core.stop()
 	}
-	if err := job.stopLaunchdCore(); err != nil {
-		return fmt.Errorf("无法停止不健康的新核心：%w", err)
+	outcome, err := job.stopAndConfirmLaunchdUnloaded(swapGuard)
+	if err != nil || outcome != launchdStopUnloaded {
+		swapGuard.setAllowDeferRestore(false)
+		return fmt.Errorf("无法确认不健康的新核心已从 launchd 卸载（outcome=%d），已保留更新备份以免并发覆盖数据库：%w", outcome, err)
 	}
 	if gate.startup != nil {
 		return nil
@@ -534,18 +586,6 @@ func (job supervisorJob) reacquireStartup(gate *startupGate, core *runningCore) 
 	}
 }
 
-func (job supervisorJob) launchdKickstart() error {
-	return defaultKickstart(job.LaunchdLabel)
-}
-
-func (job supervisorJob) launchdKill(signal string) error {
-	return defaultLaunchdKill(job.LaunchdLabel, signal)
-}
-
-func (job supervisorJob) launchdBootout() error {
-	return defaultLaunchdBootout(job.LaunchdLabel)
-}
-
 func (job supervisorJob) launchdServicePID() (int, error) {
 	return defaultLaunchdServicePID(job.LaunchdLabel)
 }
@@ -553,7 +593,7 @@ func (job supervisorJob) launchdServicePID() (int, error) {
 // handOffToLaunchd clears the stale runtime record, persists the restart marker
 // and drops the startup lock so the job launchd starts can acquire the core.
 // KeepAlive stays enabled: the job, not the supervisor, owns the process.
-func (job supervisorJob) handOffToLaunchd(gate *startupGate, tx *updateTransaction, phase string) (*runningCore, error) {
+func (job supervisorJob) handOffToLaunchd(gate *startupGate, swapGuard *launchdSwapGuard, tx *updateTransaction, phase string) (*runningCore, error) {
 	if err := job.prepareRestartMarker(); err != nil {
 		return nil, err
 	}
@@ -563,7 +603,7 @@ func (job supervisorJob) handOffToLaunchd(gate *startupGate, tx *updateTransacti
 	if err := gate.releaseStartup(); err != nil {
 		return nil, err
 	}
-	if err := job.launchdKickstart(); err != nil {
+	if err := job.launchdStartFresh(swapGuard); err != nil {
 		return nil, fmt.Errorf("无法启动更新后的核心：%w", err)
 	}
 	return nil, nil
@@ -832,8 +872,25 @@ func verifyModuleHealth(modules []healthModule, expected []string) error {
 	return nil
 }
 
+// updateExecutableHook is an optional test hook invoked around executable swaps
+// so tests can prove exact ordering between launchd bootout, binary rename, and bootstrap.
+var updateExecutableHook func(destination string)
+
 func updateFile(source, destination string, mode os.FileMode) error {
 	return platform.RetryFileOperation(func() error { return atomicCopy(source, destination, mode) })
+}
+
+func updateExecutableFile(source, destination string, mode os.FileMode) (string, error) {
+	var warning string
+	err := platform.RetryFileOperation(func() error {
+		var copyErr error
+		warning, copyErr = atomicCopyWithWarning(source, destination, mode)
+		return copyErr
+	})
+	if err == nil && updateExecutableHook != nil {
+		updateExecutableHook(destination)
+	}
+	return warning, err
 }
 
 func removeUpdateFile(path string) error {

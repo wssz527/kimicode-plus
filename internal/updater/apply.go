@@ -338,15 +338,27 @@ func writeCopy(file *os.File, source string, mode os.FileMode) error {
 }
 
 func atomicCopy(source, destination string, mode os.FileMode) error {
+	_, err := atomicCopyWithWarning(source, destination, mode)
+	return err
+}
+
+func atomicCopyWithWarning(source, destination string, mode os.FileMode) (string, error) {
 	file, err := os.CreateTemp(filepath.Dir(destination), ".enhanced-kimi.copy.*")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer os.Remove(file.Name())
 	if err = writeCopy(file, source, mode); err != nil {
-		return err
+		return "", err
+	}
+	var warning string
+	if mode&0o111 != 0 {
+		warning, err = prepareExecutableBeforeRename(file.Name())
+		if err != nil {
+			return warning, err
+		}
 	}
 	// Windows refuses a rename while another process holds the target open, so a
 	// rollback retries instead of failing on a transient sharing violation.
-	return platform.RetryFileOperation(func() error { return os.Rename(file.Name(), destination) })
+	return warning, platform.RetryFileOperation(func() error { return os.Rename(file.Name(), destination) })
 }

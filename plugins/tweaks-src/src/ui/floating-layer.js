@@ -1,46 +1,80 @@
 import floatingCss from "../styles/floating.css";
 import { OFFICIAL_SKIN_ID } from "../model/skin-schema.js";
 import { setLayerPaused, shouldAnimate } from "../services/host-observer.js";
+import { STYLE_OWNER_ATTR, isOwnedTweaksNode, isRootOwner, nextTweaksOwnerId } from "../services/host-style.js";
 import { el, prefersReducedMotion, safeQueryFirst, setCssVar, watchMotionPreference } from "../utils/dom.js";
 
 const COMPOSER_FX_SELECTORS = Object.freeze([".composer-card", ".composer", '[data-ekds-region="composer"]']);
 const QUICK_PANEL_SELECTORS = '.pt-shell, aside.session-info, [data-ekdp-skin-studio="1"]';
 
-export function createComposerEffectManager(docProvider = () => globalThis.document) {
+export function createComposerEffectManager(docProvider = () => globalThis.document, { ownerId = nextTweaksOwnerId() } = {}) {
   let fxEl = null;
   let activeEffect = "none";
+  let disposed = false;
   const doc = docProvider();
-  const stopMotion = doc ? watchMotionPreference(() => sync(activeEffect)) : () => {};
+  const stopMotion = doc ? watchMotionPreference(() => {
+    if (disposed || !isRootOwner(docProvider(), ownerId)) return;
+    if (activeEffect === "snow") sync(activeEffect);
+  }) : () => {};
 
-  function remove() {
-    fxEl?.remove?.();
+  function claimExisting() {
+    const currentDoc = docProvider();
+    if (!currentDoc) return null;
+    const existing = currentDoc.querySelector?.("[data-ekdp-composer-fx]");
+    if (existing?.isConnected) {
+      fxEl = existing;
+      fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      activeEffect = existing.getAttribute?.("data-ekdp-composer-fx") || "snow";
+      return fxEl;
+    }
+    return null;
+  }
+
+  function removeLayer() {
+    if (fxEl && isOwnedTweaksNode(fxEl, ownerId)) {
+      fxEl.remove?.();
+    }
     fxEl = null;
     activeEffect = "none";
-    for (const stale of doc?.querySelectorAll?.("[data-ekdp-composer-fx]") || []) stale.remove?.();
+    const currentDoc = docProvider() || doc;
+    for (const stale of currentDoc?.querySelectorAll?.("[data-ekdp-composer-fx]") || []) {
+      if (isOwnedTweaksNode(stale, ownerId)) stale.remove?.();
+    }
   }
 
   function sync(effect, { lowPower = false } = {}) {
     const currentDoc = docProvider();
+    if (disposed || !isRootOwner(currentDoc, ownerId)) return;
     if (!currentDoc?.body || effect !== "snow") {
-      remove();
+      removeLayer();
       return;
     }
     // The layer lives inside the composer card and hovers over its top edge,
     // so it can never paint over the composer itself, dialogs or the pet.
     const composer = safeQueryFirst(currentDoc, COMPOSER_FX_SELECTORS)?.element;
     if (!composer?.isConnected) {
-      remove();
+      removeLayer();
       return;
     }
     const paused = lowPower || !shouldAnimate(docProvider) || prefersReducedMotion();
     if (fxEl?.isConnected && activeEffect === effect && fxEl.parentElement === composer) {
+      fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
       setLayerPaused(fxEl, paused);
       return;
     }
-    remove();
+    const existing = composer.querySelector?.(`[data-ekdp-composer-fx="${effect}"]`);
+    if (existing?.isConnected && existing.parentElement === composer) {
+      fxEl = existing;
+      fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      activeEffect = effect;
+      setLayerPaused(fxEl, paused);
+      return;
+    }
+    removeLayer();
     const layer = el(currentDoc, "div", {
       "data-ekdp-composer-fx": "snow",
       "data-ekdp-managed": "1",
+      [STYLE_OWNER_ATTR]: ownerId,
       "aria-hidden": "true",
     });
     const flakes = [
@@ -67,16 +101,44 @@ export function createComposerEffectManager(docProvider = () => globalThis.docum
     setLayerPaused(fxEl, paused);
   }
 
-  return { sync, remove() { stopMotion(); remove(); } };
+  return {
+    claimExisting,
+    sync,
+    stopMotion() {
+      disposed = true;
+      stopMotion();
+    },
+    remove() {
+      disposed = true;
+      stopMotion();
+      removeLayer();
+    },
+  };
 }
 
-export function createBackdropManager(docProvider = () => globalThis.document) {
+export function createBackdropManager(docProvider = () => globalThis.document, { ownerId = nextTweaksOwnerId() } = {}) {
   let backdropEl = null;
 
+  function claimExisting() {
+    const doc = docProvider();
+    if (!doc?.body) return null;
+    const existing = doc.querySelector?.('[data-ekdp-skin-backdrop="1"]');
+    if (existing?.isConnected && existing.parentNode === doc.body) {
+      backdropEl = existing;
+      backdropEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      return backdropEl;
+    }
+    return null;
+  }
+
   function remove() {
-    backdropEl?.remove?.();
+    if (backdropEl && isOwnedTweaksNode(backdropEl, ownerId)) {
+      backdropEl.remove?.();
+    }
     backdropEl = null;
-    for (const stale of docProvider()?.querySelectorAll?.('[data-ekdp-skin-backdrop="1"]') || []) stale.remove?.();
+    for (const stale of docProvider()?.querySelectorAll?.('[data-ekdp-skin-backdrop="1"]') || []) {
+      if (isOwnedTweaksNode(stale, ownerId)) stale.remove?.();
+    }
   }
 
   function sync(active) {
@@ -85,16 +147,30 @@ export function createBackdropManager(docProvider = () => globalThis.document) {
       remove();
       return;
     }
-    if (backdropEl?.isConnected && backdropEl.parentNode === doc.body) return;
+    if (backdropEl?.isConnected && backdropEl.parentNode === doc.body) {
+      backdropEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      return;
+    }
+    const existing = doc.querySelector?.('[data-ekdp-skin-backdrop="1"]');
+    if (existing?.isConnected && existing.parentNode === doc.body) {
+      backdropEl = existing;
+      backdropEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      return;
+    }
     remove();
-    backdropEl = el(doc, "div", { "data-ekdp-skin-backdrop": "1", "data-ekdp-managed": "1", "aria-hidden": "true" },
+    backdropEl = el(doc, "div", {
+      "data-ekdp-skin-backdrop": "1",
+      "data-ekdp-managed": "1",
+      [STYLE_OWNER_ATTR]: ownerId,
+      "aria-hidden": "true",
+    },
       el(doc, "div", { "data-ekdp-skin-backdrop-media": "1" }),
       el(doc, "div", { "data-ekdp-skin-backdrop-scrim": "1" }),
     );
     doc.body.insertBefore(backdropEl, doc.body.firstChild || null);
   }
 
-  return { sync, remove };
+  return { claimExisting, sync, remove };
 }
 
 function seededUnit(seed) {

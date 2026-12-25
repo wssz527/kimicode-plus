@@ -39,7 +39,7 @@ import (
 	bundledPlugins "enhancedkimi/plugins"
 )
 
-var Version = "0.2.34"
+var Version = "0.2.35"
 
 type Module struct {
 	ID      string `json:"id"`
@@ -507,7 +507,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 	mux.HandleFunc("GET /enhance/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		currentCredentials := credentialStatus
 		if vaultErr == nil && vault != nil {
-			if vault.Status(r.Context()).OSKeychain {
+			if vault.OSKeychainManaged() {
 				currentCredentials = "ENCRYPTED_VAULT_OS_KEYCHAIN"
 			} else {
 				currentCredentials = "ENCRYPTED_VAULT_MANUAL_UNLOCK"

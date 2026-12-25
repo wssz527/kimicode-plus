@@ -2,7 +2,11 @@
 
 package desktop
 
-import "context"
+import (
+	"context"
+	"errors"
+	"syscall"
+)
 
 // hostPlatformSupported gates the surfaces that would otherwise take over a
 // host process. Unsupported platforms (such as Linux) remain compile-only and
@@ -19,6 +23,10 @@ func verifyRuntimeImage(context.Context, ProcessInfo) error {
 
 func activateInspector(int) error {
 	return ErrUnsupportedPlatform
+}
+
+func isConnRefusedErr(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func discoverHostPlatform(context.Context, string, string) (map[string]any, error) {

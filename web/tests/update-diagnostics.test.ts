@@ -23,13 +23,15 @@ type Host = { request<T>(action: string, payload?: Record<string, unknown>): Pro
 
 const source = readFileSync("src/components/SettingsSurface.tsx", "utf8");
 const parsed = ts.createSourceFile("SettingsSurface.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const helpers = new Set(["byteText", "coreUpdateBusy", "coreUpdateText", "checkCoreUpdate", "setCoreAutoCheck", "watchCoreUpdate"]);
+const helpers = new Set(["byteText", "coreUpdateBusy", "reduceCoreUpdatePoll", "coreUpdateText", "checkCoreUpdate", "setCoreAutoCheck", "watchCoreUpdate"]);
 const logic = parsed.statements
   .filter((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && helpers.has(statement.name?.text ?? ""))
   .map(statement => statement.getText(parsed)).join("\n");
 const { outputText } = ts.transpileModule(logic, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+type CoreUpdatePollState = { status: UpdateStatus | null; reconnecting: boolean; disconnected: boolean };
 const update = {} as {
-  coreUpdateText(status: UpdateStatus | null, reconnecting?: boolean): string;
+  reduceCoreUpdatePoll(prev: CoreUpdatePollState, next: UpdateStatus | null, reconnecting: boolean): CoreUpdatePollState;
+  coreUpdateText(status: UpdateStatus | null, reconnecting?: boolean, disconnected?: boolean): string;
   checkCoreUpdate(host: Host): Promise<UpdateStatus>;
   setCoreAutoCheck(host: Host, enabled: boolean): Promise<UpdateStatus>;
   watchCoreUpdate(host: Host, observe: (status: UpdateStatus | null, reconnecting: boolean) => void, signal: AbortSignal, pause: () => Promise<void>, now?: () => number): Promise<UpdateStatus | null>;
@@ -87,8 +89,10 @@ test("update polling reports download, verification, restart, connection loss an
     recovered,
   ]);
   const transitions: string[] = [];
+  let pollState: CoreUpdatePollState = { status: null, reconnecting: false, disconnected: false };
   const status = await update.watchCoreUpdate(host, (next, reconnecting) => {
-    transitions.push(update.coreUpdateText(next, reconnecting));
+    pollState = update.reduceCoreUpdatePoll(pollState, next, reconnecting);
+    transitions.push(update.coreUpdateText(pollState.status, pollState.reconnecting, pollState.disconnected));
   }, new AbortController().signal, async () => {});
   assert.deepEqual(actions, Array(7).fill("update.status"));
   assert.deepEqual(transitions, [
@@ -96,10 +100,24 @@ test("update polling reports download, verification, restart, connection loss an
     "正在下载安装包 · 50%",
     "正在校验并准备安装…",
     "正在重启并检查核心状态，请稍候…",
-    "正在重启并检查核心状态，请稍候…",
+    "核心连接暂时中断，正在确认状态…",
     "正在重启并检查核心状态，请稍候…",
     "核心已更新至 0.3.0",
   ]);
+  assert.equal(update.coreUpdateText(null, true), "核心连接暂时中断，正在确认状态…");
+  assert.equal(update.coreUpdateText(null, false), "正在读取版本状态…");
+  assert.equal(update.coreUpdateText({ ...available, state: "restarting" }, false), "正在重启并检查核心状态，请稍候…");
+  // P1-07: retaining previous restarting status across a failed poll must still display disconnect copy.
+  const retained = update.reduceCoreUpdatePoll(
+    { status: { ...available, state: "restarting" }, reconnecting: true, disconnected: false },
+    null,
+    true,
+  );
+  assert.equal(retained.status?.state, "restarting");
+  assert.equal(retained.disconnected, true);
+  assert.equal(update.coreUpdateText(retained.status, retained.reconnecting, retained.disconnected), "核心连接暂时中断，正在确认状态…");
+  assert.match(source, /reduceCoreUpdatePoll\(prev,\s*next,\s*pollReconnecting\)/);
+  assert.match(source, /coreUpdateText\(status,\s*reconnecting,\s*disconnected\)/);
   assert.deepEqual(status, recovered);
 });
 

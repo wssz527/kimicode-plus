@@ -2350,3 +2350,660 @@ test("sound skins follow active session events and release subscriptions on mute
   globalThis.dispatchEvent(new Event("ekd:active-session"));
   assert.equal(scopes.size, 0);
 });
+
+test("tweaks 2.0.6: storage read failure preserves last valid skin instead of reverting to official default", async (t) => {
+  const { doc } = installTestEnv(t);
+  let failReads = false;
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "claude-studio", preferences: { composerEffect: "snow" }, customSkinIds: [] }],
+  ]);
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) {
+        if (failReads) throw new Error("core temporarily busy");
+        return storage.get(key);
+      },
+    },
+  });
+  t.after(() => instance.dispose());
+
+  const styleBefore = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
+  assert.ok(styleBefore && styleBefore.textContent.length > 100, "claude-studio CSS applied");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), "claude-studio");
+  assert.ok(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), "backdrop mounted");
+
+  // Simulate transient RPC/storage failure during reload.
+  failReads = true;
+  globalThis.dispatchEvent(new Event("storage"));
+  await setImmediate();
+  await setImmediate();
+
+  const styleDuringError = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
+  assert.ok(styleDuringError && styleDuringError.textContent.length > 100, "skin CSS must remain intact on storage error");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), "claude-studio", "active skin must not fall back to official");
+  assert.equal(instance.runtime!.getSnapshot().effectiveSkin.id, "claude-studio");
+  assert.ok(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), "backdrop must remain mounted on storage error");
+
+  // Once storage recovers and skin changes, normal updates still apply.
+  failReads = false;
+  storage.set("skin.state", { activeSkinId: "retro-qq-2009", preferences: { composerEffect: "none" }, customSkinIds: [] });
+  globalThis.dispatchEvent(new Event("storage"));
+  await setImmediate();
+  await setImmediate();
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), "retro-qq-2009");
+});
+
+test("tweaks 2.0.6: late old instance dispose does not delete new instance styles, backdrop, snow, or root attrs", async (t) => {
+  const { doc } = installTestEnv(t);
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "claude-studio", preferences: { composerEffect: "snow" }, customSkinIds: [] }],
+  ]);
+  const ctx = { storage: { async get(key: string) { return storage.get(key); } } };
+
+  const oldInstance = await tweaks.activate(ctx);
+  const oldOwner = doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.getAttribute("data-ekdp-tweaks-owner");
+  assert.ok(oldOwner, "old instance tags stylesheet owner");
+
+  const newInstance = await tweaks.activate(ctx);
+  t.after(() => newInstance.dispose());
+  const newOwner = doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.getAttribute("data-ekdp-tweaks-owner");
+  assert.ok(newOwner && newOwner !== oldOwner, "new instance takes distinct owner id");
+
+  // Late dispose of old instance must NOT touch anything owned by newInstance.
+  oldInstance.dispose();
+
+  const styleAfter = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
+  assert.ok(styleAfter && styleAfter.textContent.length > 100, "new stylesheet survived old dispose");
+  assert.equal(styleAfter.getAttribute("data-ekdp-tweaks-owner"), newOwner);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), "claude-studio");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-active"), "1");
+  assert.ok(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), "new backdrop survived old dispose");
+
+  // Explicit dispose of the active owner leaves zero residue.
+  newInstance.dispose();
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), null);
+  assert.equal(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), null);
+  assert.equal(doc.querySelector('[data-ekdp-composer-fx]'), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-active"), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-tweaks-root-owner"), null);
+});
+
+test("tweaks 2.0.6: host remount handoff keeps skin mounted across async storage read and resetToOfficial leaves zero residue", async (t) => {
+  const { doc } = installTestEnv(t);
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "claude-studio", preferences: { composerEffect: "snow" }, customSkinIds: [] }],
+  ]);
+
+  const first = await tweaks.activate({
+    storage: { async get(key: string) { return storage.get(key); } },
+  });
+
+  // Simulate Host UI remount handoff window.
+  const handoffKey = Symbol.for("ekdp.tweaks-remount-handoff.v1");
+  const handoffHost = globalThis as Record<PropertyKey, any>;
+  handoffHost[handoffKey] = { active: true, expiresAt: Date.now() + 8000 };
+  first.dispose();
+  handoffHost[handoffKey].active = false;
+  t.after(() => {
+    if (handoffHost[handoffKey]?.fallbackTimer) clearTimeout(handoffHost[handoffKey].fallbackTimer);
+    delete handoffHost[handoffKey];
+  });
+
+  // Immediately after remount dispose, skin CSS and backdrop are still present (zero flash!).
+  const handoffStyle = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
+  assert.ok(handoffStyle && handoffStyle.textContent.length > 100, "skin CSS stays mounted during host remount gap");
+  assert.ok(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), "backdrop stays mounted during host remount gap");
+
+  // Start second instance with a deferred storage read: during IPC wait, skin must STILL stay mounted.
+  let releaseRead!: () => void;
+  const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+  const activating = tweaks.activate({
+    storage: {
+      async get(key: string) {
+        await readGate;
+        return storage.get(key);
+      },
+      async set(key: string, val: unknown) {
+        storage.set(key, val);
+      },
+    },
+  });
+  await setImmediate();
+  assert.ok(doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent.length! > 100, "skin CSS stays mounted while new instance awaits storage");
+  assert.ok(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), "backdrop stays mounted while new instance awaits storage");
+
+  releaseRead();
+  const second = await activating;
+  t.after(() => second.dispose());
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), "claude-studio");
+
+  // Explicit resetToOfficial (and disabling independent composerEffect) removes all skin styling cleanly.
+  await second.runtime!.updatePreferences({ composerEffect: "none" });
+  await second.runtime!.resetToOfficial();
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent, "");
+  assert.equal(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-active"), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), null);
+});
+
+test("tweaks 2.0.6 P1-01: two distinct module URL imports of built renderer.js never collide owner IDs on late dispose", async (t) => {
+  const { doc } = installTestEnv(t);
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  doc.body.append(composer);
+
+  const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const modOld = (await import(`${tweaksUrl}?p101=old-${stamp}`)) as typeof tweaks;
+  const modNew = (await import(`${tweaksUrl}?p101=new-${stamp}`)) as typeof tweaks;
+  assert.notEqual(modOld, modNew, "two query-distinct imports must produce two separate module instances");
+
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "dream-glass", preferences: { composerEffect: "snow" }, customSkinIds: [] }],
+  ]);
+  const ctx = { storage: { async get(key: string) { return storage.get(key); } } };
+
+  const oldInstance = await modOld.activate(ctx);
+  const oldOwner = doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.getAttribute("data-ekdp-tweaks-owner");
+  assert.ok(oldOwner, "old module instance sets stylesheet owner");
+
+  const newInstance = await modNew.activate(ctx);
+  t.after(() => newInstance.dispose());
+  const newOwner = doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.getAttribute("data-ekdp-tweaks-owner");
+  assert.ok(newOwner && newOwner !== oldOwner, `distinct module instances must get distinct owners (${oldOwner} vs ${newOwner})`);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-tweaks-root-owner"), newOwner);
+
+  // Late dispose of the first module instance must NOT delete anything owned by the new module instance.
+  oldInstance.dispose();
+
+  const styleAfter = doc.head.querySelector('style[data-ekdp-tweaks="1"]');
+  assert.ok(styleAfter && styleAfter.textContent.length > 100, "new module stylesheet survived old module dispose");
+  assert.equal(styleAfter.getAttribute("data-ekdp-tweaks-owner"), newOwner);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-active"), "1");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), "dream-glass");
+  assert.ok(doc.documentElement.style["--ekds-wp-dim"], "hot CSS vars survived old module dispose");
+  assert.ok(doc.documentElement.style["--ekds-sidebar-alpha"], "all hot CSS vars survived old module dispose");
+  const backdropAfter = doc.querySelector('[data-ekdp-skin-backdrop="1"]');
+  assert.ok(backdropAfter, "backdrop survived old module dispose");
+  assert.equal(backdropAfter.getAttribute("data-ekdp-tweaks-owner"), newOwner);
+  const snowAfter = doc.querySelector('[data-ekdp-composer-fx="snow"]');
+  assert.ok(snowAfter, "composer snow survived old module dispose");
+  assert.equal(snowAfter.getAttribute("data-ekdp-tweaks-owner"), newOwner);
+
+  // Explicit dispose of the active owner leaves zero residue.
+  newInstance.dispose();
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), null);
+  assert.equal(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), null);
+  assert.equal(doc.querySelector('[data-ekdp-composer-fx]'), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-active"), null);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), null);
+  assert.equal(doc.documentElement.style["--ekds-wp-dim"], undefined);
+  assert.equal(doc.documentElement.style["--ekds-sidebar-alpha"], undefined);
+});
+
+test("tweaks 2.0.6 P1-02: theme change while awaiting storage during remount handoff does not flash official default", async (t) => {
+  const { doc } = installTestEnv(t);
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "claude-studio", preferences: { composerEffect: "none" }, customSkinIds: [] }],
+  ]);
+
+  const first = await tweaks.activate({
+    ui: { theme: () => ({ scheme: "light" }), onThemeChange: () => ({ dispose() {} }) },
+    storage: { async get(key: string) { return storage.get(key); } },
+  });
+  const handoffKey = Symbol.for("ekdp.tweaks-remount-handoff.v1");
+  const handoffHost = globalThis as Record<PropertyKey, any>;
+  handoffHost[handoffKey] = { active: true, expiresAt: Date.now() + 8000 };
+  first.dispose();
+  handoffHost[handoffKey].active = false;
+  t.after(() => {
+    if (handoffHost[handoffKey]?.fallbackTimer) clearTimeout(handoffHost[handoffKey].fallbackTimer);
+    delete handoffHost[handoffKey];
+  });
+
+  let releaseRead!: () => void;
+  const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+  let themeCb: ((theme: { scheme: string }) => void) | undefined;
+  const activating = tweaks.activate({
+    ui: {
+      theme: () => ({ scheme: "light" }),
+      onThemeChange(cb: (theme: { scheme: string }) => void) {
+        themeCb = cb;
+        return { dispose() { themeCb = undefined; } };
+      },
+    },
+    storage: {
+      async get(key: string) {
+        await readGate;
+        return storage.get(key);
+      },
+    },
+  });
+  await setImmediate();
+  assert.ok(themeCb, "theme listener registered before storage completes");
+
+  // Trigger a host theme change while reloadFromStorage() is still awaiting IPC.
+  doc.documentElement.setAttribute("data-color-scheme", "dark");
+  (themeCb as (theme: { scheme: string }) => void)({ scheme: "dark" });
+  doc.defaultView.dispatchEvent(new Event("focus"));
+
+  // Preserved handoff skin must NOT be overwritten with official default.
+  assert.ok((doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent.length ?? 0) > 100);
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-active"), "1");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), "claude-studio");
+  assert.ok(doc.querySelector('[data-ekdp-skin-backdrop="1"]'));
+
+  releaseRead();
+  const second = await activating;
+  t.after(() => second.dispose());
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), "claude-studio");
+  assert.equal((second.runtime!.getSnapshot() as { scheme?: string }).scheme, "dark", "deferred theme change took effect once storage loaded");
+});
+
+test("tweaks 2.0.6 P1-03: partial custom skin pack read failure preserves failed skin ID across metadata writes", async (t) => {
+  const { doc } = installTestEnv(t);
+  void doc;
+  const dream = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "dream-glass")!;
+  const skinA = { ...tweaks.cloneSkin(dream), id: "custom-alpha", name: "Alpha", builtin: false, tier: "custom" as const };
+  const skinB = { ...tweaks.cloneSkin(dream), id: "custom-beta", name: "Beta", builtin: false, tier: "custom" as const };
+
+  let failBetaPack = true;
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "custom-alpha", preferences: { quickSwitcherMode: "auto" }, customSkinIds: ["custom-alpha", "custom-beta"] }],
+    ["skin.pack.custom-alpha", skinA],
+    ["skin.pack.custom-beta", skinB],
+  ]);
+
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) {
+        if (failBetaPack && key === "skin.pack.custom-beta") {
+          throw new Error("transient storage read timeout");
+        }
+        return storage.get(key);
+      },
+      async set(key: string, val: unknown) {
+        storage.set(key, val);
+      },
+      async delete(key: string) {
+        storage.delete(key);
+      },
+    },
+  });
+  t.after(() => instance.dispose());
+
+  // User updates preferences and favorites while custom-beta failed to load.
+  await instance.runtime!.updatePreferences({ soundMuted: true });
+  await (instance.runtime as unknown as { toggleFavorite(id: string): Promise<void> }).toggleFavorite("custom-alpha");
+
+  const persistedAfterPrefs = storage.get("skin.state") as { customSkinIds?: string[] };
+  assert.deepEqual(persistedAfterPrefs?.customSkinIds, ["custom-alpha", "custom-beta"], "unreadable custom skin ID must not be dropped from persisted index");
+
+  // Explicit deleteCustomSkin removes the requested ID.
+  failBetaPack = false;
+  await (instance.runtime as unknown as { deleteCustomSkin(id: string): Promise<void> }).deleteCustomSkin("custom-beta");
+  const persistedAfterDelete = storage.get("skin.state") as { customSkinIds?: string[] };
+  assert.deepEqual(persistedAfterDelete?.customSkinIds, ["custom-alpha"], "explicit delete removes custom skin ID");
+});
+
+test("tweaks 2.0.6 P1-04: handoff claims composer snow so disabling or explicit dispose leaves zero residue while resetToOfficial keeps independent snow", async (t) => {
+  const { doc } = installTestEnv(t);
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  doc.body.append(composer);
+
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "dream-glass", preferences: { composerEffect: "snow" }, customSkinIds: [] }],
+  ]);
+
+  const first = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+  });
+  assert.ok(doc.querySelector('[data-ekdp-composer-fx="snow"]'), "first instance mounts snow");
+
+  // Remount handoff preserves snow across dispose, then new instance with composerEffect=none removes it cleanly.
+  const handoffKey = Symbol.for("ekdp.tweaks-remount-handoff.v1");
+  const handoffHost = globalThis as Record<PropertyKey, any>;
+  handoffHost[handoffKey] = { active: true, expiresAt: Date.now() + 8000 };
+  first.dispose();
+  handoffHost[handoffKey].active = false;
+  t.after(() => {
+    if (handoffHost[handoffKey]?.fallbackTimer) clearTimeout(handoffHost[handoffKey].fallbackTimer);
+    delete handoffHost[handoffKey];
+  });
+  assert.ok(doc.querySelector('[data-ekdp-composer-fx="snow"]'), "snow stays mounted across handoff");
+
+  storage.set("skin.state", { activeSkinId: "dream-glass", preferences: { composerEffect: "none" }, customSkinIds: [] });
+  const second = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+  });
+  assert.equal(doc.querySelector('[data-ekdp-composer-fx]'), null, "claimed handoff snow is cleanly removed when new config sets composerEffect=none");
+
+  // Re-enable snow, handoff to third instance keeping snow: resetToOfficial keeps independent snow, explicit dispose clears all.
+  await second.runtime!.updatePreferences({ composerEffect: "snow" });
+  assert.ok(doc.querySelector('[data-ekdp-composer-fx="snow"]'));
+  handoffHost[handoffKey] = { active: true, expiresAt: Date.now() + 8000 };
+  second.dispose();
+  handoffHost[handoffKey].active = false;
+
+  const third = await tweaks.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+  });
+  assert.ok(doc.querySelector('[data-ekdp-composer-fx="snow"]'), "third instance retains claimed snow");
+  await third.runtime!.resetToOfficial();
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-active"), null, "resetToOfficial clears skin active attr");
+  assert.ok(doc.querySelector('[data-ekdp-composer-fx="snow"]'), "resetToOfficial preserves independent snow per contract");
+
+  third.dispose();
+  assert.equal(doc.querySelector('[data-ekdp-composer-fx]'), null, "explicit non-handoff dispose clears claimed snow with zero residue");
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]'), null);
+  assert.equal(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), null);
+});
+
+test("tweaks 2.0.6 R2-P1-01: failed active pack or initial meta read never overwrites activeSkinId/favorites/composerEffect on preference update", async (t) => {
+  const { doc } = installTestEnv(t);
+  const composer = doc.createElement("div");
+  composer.className = "composer-card";
+  doc.body.append(composer);
+
+  const dream = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "dream-glass")!;
+  const customA = { ...tweaks.cloneSkin(dream), id: "custom-a", name: "Custom A", builtin: false, tier: "custom" as const };
+
+  const storage = new Map<string, unknown>([
+    ["skin.state", {
+      activeSkinId: "custom-a",
+      preferences: { favoriteSkinIds: ["custom-a"], composerEffect: "snow", soundMuted: false },
+      customSkinIds: ["custom-a"],
+    }],
+    ["skin.pack.custom-a", customA],
+  ]);
+
+  // Case 1: Active custom skin pack fails to read on remount, then user toggles soundMuted.
+  let failActivePack = true;
+  const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const mod1 = (await import(`${tweaksUrl}?r2p101=1-${stamp}`)) as typeof tweaks;
+  const mod2 = (await import(`${tweaksUrl}?r2p101=2-${stamp}`)) as typeof tweaks;
+
+  const first = await mod1.activate({
+    storage: {
+      async get(key: string) { return storage.get(key); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+  });
+  const handoffKey = Symbol.for("ekdp.tweaks-remount-handoff.v1");
+  const handoffHost = globalThis as Record<PropertyKey, any>;
+  handoffHost[handoffKey] = { active: true, expiresAt: Date.now() + 8000 };
+  first.dispose();
+  handoffHost[handoffKey].active = false;
+  t.after(() => {
+    if (handoffHost[handoffKey]?.fallbackTimer) clearTimeout(handoffHost[handoffKey].fallbackTimer);
+    delete handoffHost[handoffKey];
+  });
+
+  const second = await mod2.activate({
+    storage: {
+      async get(key: string) {
+        if (failActivePack && key === "skin.pack.custom-a") throw new Error("pack rpc timeout");
+        return storage.get(key);
+      },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+  });
+  t.after(() => second.dispose());
+
+  await second.runtime!.updatePreferences({ soundMuted: true });
+  const persisted = storage.get("skin.state") as {
+    activeSkinId?: string;
+    preferences?: { favoriteSkinIds?: string[]; composerEffect?: string; soundMuted?: boolean };
+    customSkinIds?: string[];
+  };
+  assert.equal(persisted.activeSkinId, "custom-a", "activeSkinId must remain custom-a");
+  assert.deepEqual(persisted.preferences?.favoriteSkinIds, ["custom-a"], "favoriteSkinIds must remain intact");
+  assert.equal(persisted.preferences?.composerEffect, "snow", "composerEffect must remain snow");
+  assert.equal(persisted.preferences?.soundMuted, true, "patched soundMuted must be persisted");
+  assert.deepEqual(persisted.customSkinIds, ["custom-a"], "customSkinIds must remain intact");
+
+  // Case 2: skin.state itself unreadable on write -> refuses overwrite completely.
+  const third = await tweaks.activate({
+    storage: {
+      async get() { throw new Error("core unreachable"); },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+    },
+  });
+  t.after(() => third.dispose());
+  const writeRes = await (third.runtime!.updatePreferences({ soundMuted: false }) as unknown as Promise<{ ok?: boolean; persisted?: boolean }>);
+  assert.equal(writeRes?.persisted, false, "unreadable skin.state must refuse destructive write");
+  const persistedUnchanged = storage.get("skin.state") as { activeSkinId?: string; preferences?: { soundMuted?: boolean } };
+  assert.equal(persistedUnchanged.activeSkinId, "custom-a");
+  assert.equal(persistedUnchanged.preferences?.soundMuted, true, "stored state untouched when read failed");
+  failActivePack = false;
+});
+
+test("tweaks 2.0.6 R2-P1-02: explicit resetToOfficial exits handoff protection and clears local visuals immediately even when storage keeps failing", async (t) => {
+  const { doc } = installTestEnv(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "claude-studio", preferences: { composerEffect: "none" }, customSkinIds: [] }],
+  ]);
+
+  const first = await tweaks.activate({
+    storage: { async get(key: string) { return storage.get(key); } },
+  });
+  const handoffKey = Symbol.for("ekdp.tweaks-remount-handoff.v1");
+  const handoffHost = globalThis as Record<PropertyKey, any>;
+  handoffHost[handoffKey] = { active: true, expiresAt: Date.now() + 8000 };
+  first.dispose();
+  handoffHost[handoffKey].active = false;
+  t.after(() => {
+    if (handoffHost[handoffKey]?.fallbackTimer) clearTimeout(handoffHost[handoffKey].fallbackTimer);
+    delete handoffHost[handoffKey];
+  });
+
+  // Second instance fails EVERY storage get & set call, exhausting all 4 backoff retries.
+  const second = await tweaks.activate({
+    storage: {
+      async get() { throw new Error("storage permanently down"); },
+      async set() { throw new Error("storage permanently down"); },
+    },
+  });
+  t.after(() => second.dispose());
+  for (const ms of [1000, 2000, 4000, 8000]) {
+    t.mock.timers.tick(ms);
+    await Promise.resolve();
+  }
+  assert.ok((doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent.length ?? 0) > 100, "handoff skin stays mounted while storage fails");
+
+  // User explicitly clicks resetToOfficial: local skin visuals MUST clear immediately despite storage failure!
+  const resetRes = await (second.runtime!.resetToOfficial() as unknown as Promise<{ ok?: boolean; persisted?: boolean; error?: string }>);
+  assert.equal(resetRes?.persisted, false, "reset reports persistence failure instead of claiming saved");
+  assert.equal(doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent, "", "local CSS cleared immediately");
+  assert.equal(doc.querySelector('[data-ekdp-skin-backdrop="1"]'), null, "local backdrop cleared immediately");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-active"), null, "skin-active cleared immediately");
+  assert.equal(doc.documentElement.getAttribute("data-ekdp-skin-id"), null, "skin-id cleared immediately");
+  assert.equal(doc.documentElement.style["--ekds-wp-dim"], undefined, "hot CSS vars cleared immediately");
+});
+
+test("tweaks 2.0.6 R2-P2-01: late old instance dispose never broadcasts official skin state", async (t) => {
+  const { doc } = installTestEnv(t);
+  void doc;
+  const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const modOld = (await import(`${tweaksUrl}?r2p201=old-${stamp}`)) as typeof tweaks;
+  const modNew = (await import(`${tweaksUrl}?r2p201=new-${stamp}`)) as typeof tweaks;
+
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "claude-studio", preferences: { composerEffect: "none" }, customSkinIds: [] }],
+  ]);
+  const ctx = { storage: { async get(key: string) { return storage.get(key); } } };
+
+  const oldInst = await modOld.activate(ctx);
+  const newInst = await modNew.activate(ctx);
+  t.after(() => newInst.dispose());
+
+  const events: Array<{ skinId?: string }> = [];
+  const onSkinState = (e: Event) => {
+    events.push((e as CustomEvent).detail || {});
+  };
+  globalThis.addEventListener("ekdp-tweaks:skin-state", onSkinState);
+  t.after(() => globalThis.removeEventListener?.("ekdp-tweaks:skin-state", onSkinState));
+
+  oldInst.dispose();
+  globalThis.removeEventListener?.("ekdp-tweaks:skin-state", onSkinState);
+  assert.equal(events.length, 0, `late old dispose must not broadcast official skin-state, got ${JSON.stringify(events)}`);
+});
+
+test("tweaks 2.0.6 R2-P2-02: remount handoff preserves custom wallpaper blob URL until new instance replaces it", async (t) => {
+  const { doc } = installTestEnv(t);
+  const createdUrls: string[] = [];
+  const revokedUrls = new Set<string>();
+  const origCreate = URL.createObjectURL;
+  const origRevoke = URL.revokeObjectURL;
+  let urlSeq = 0;
+  URL.createObjectURL = () => {
+    urlSeq += 1;
+    const u = `blob:ekdp-test/${urlSeq}`;
+    createdUrls.push(u);
+    return u;
+  };
+  URL.revokeObjectURL = (u: string) => {
+    revokedUrls.add(u);
+  };
+  t.after(() => {
+    URL.createObjectURL = origCreate;
+    URL.revokeObjectURL = origRevoke;
+  });
+
+  const dream = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "dream-glass")!;
+  const blobSkin = {
+    ...tweaks.cloneSkin(dream),
+    id: "custom-blob-wp",
+    name: "Blob WP",
+    builtin: false,
+    tier: "custom" as const,
+    wallpaper: { ...dream.wallpaper, mode: "blob" as const, blobId: "wp-blob-1", assetName: "wp.png" },
+  };
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "custom-blob-wp", preferences: { composerEffect: "none" }, customSkinIds: ["custom-blob-wp"] }],
+    ["skin.pack.custom-blob-wp", blobSkin],
+  ]);
+  const makeCtx = (gate?: Promise<void>) => ({
+    storage: {
+      async get(key: string) {
+        if (gate) await gate;
+        return storage.get(key);
+      },
+      blobs: {
+        async get(id: string) {
+          if (id === "wp-blob-1") return { id: "wp-blob-1", name: "wp.png", contentType: "image/png", dataBase64: "AQIDBA==" };
+          return null;
+        },
+        async put() { throw new Error("unused"); },
+        async list() { return { items: [], totalBytes: 0, quotaBytes: 1024 * 1024, maxCount: 32 }; },
+      },
+    },
+  });
+
+  const first = await tweaks.activate(makeCtx());
+  const firstUrl = createdUrls[0];
+  assert.ok(firstUrl && doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent.includes(firstUrl), "initial CSS references first blob URL");
+
+  const handoffKey = Symbol.for("ekdp.tweaks-remount-handoff.v1");
+  const handoffHost = globalThis as Record<PropertyKey, any>;
+  handoffHost[handoffKey] = { active: true, expiresAt: Date.now() + 8000 };
+  first.dispose();
+  handoffHost[handoffKey].active = false;
+  t.after(() => {
+    if (handoffHost[handoffKey]?.fallbackTimer) clearTimeout(handoffHost[handoffKey].fallbackTimer);
+    delete handoffHost[handoffKey];
+  });
+
+  // Across handoff gap BEFORE new instance loads, firstUrl MUST NOT be revoked!
+  assert.equal(revokedUrls.has(firstUrl), false, "handoff must NOT revoke blob URL still referenced by preserved CSS");
+
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const activating = tweaks.activate(makeCtx(gate));
+  await setImmediate();
+  assert.equal(revokedUrls.has(firstUrl), false, "blob URL stays valid while new instance awaits storage");
+
+  release();
+  const second = await activating;
+  t.after(() => second.dispose());
+  const secondUrl = createdUrls[1];
+  assert.ok(secondUrl && secondUrl !== firstUrl, "new instance resolves fresh blob URL");
+  assert.ok(doc.head.querySelector('style[data-ekdp-tweaks="1"]')?.textContent.includes(secondUrl), "new CSS uses fresh blob URL");
+  assert.equal(revokedUrls.has(firstUrl), true, "old handoff blob URL is revoked cleanly once new CSS replaces it");
+  assert.equal(revokedUrls.has(secondUrl), false, "new blob URL stays active");
+});
+
+test("tweaks 2.0.6: cleanupOrphans never deletes referenced blobs after transient pack read failures", async (t) => {
+  const { doc } = installTestEnv(t);
+  void doc;
+  const dream = tweaks.SHOWCASE_SKIN_PRESETS.find((s) => s.id === "dream-glass")!;
+  const skinA = {
+    ...tweaks.cloneSkin(dream),
+    id: "custom-alpha",
+    name: "Alpha",
+    builtin: false,
+    tier: "custom" as const,
+    wallpaper: { ...dream.wallpaper, mode: "blob" as const, blobId: "blob-used", assetName: "used.png" },
+  };
+
+  let failPack = true;
+  const storage = new Map<string, unknown>([
+    ["skin.state", { activeSkinId: "custom-alpha", preferences: {}, customSkinIds: ["custom-alpha"] }],
+    ["skin.pack.custom-alpha", skinA],
+  ]);
+  const deletedBlobIds: string[] = [];
+  const blobItems = new Map([
+    ["blob-used", { id: "blob-used", size: 40000 }],
+    ["blob-orphan", { id: "blob-orphan", size: 1000 }],
+  ]);
+
+  const instance = await tweaks.activate({
+    storage: {
+      async get(key: string) {
+        if (failPack && key === "skin.pack.custom-alpha") {
+          throw new Error("simulated storage read failure");
+        }
+        return storage.get(key);
+      },
+      async set(key: string, val: unknown) { storage.set(key, val); },
+      async delete(key: string) { storage.delete(key); },
+      blobs: {
+        async get() { return null; },
+        async put() { throw new Error("unused"); },
+        async list() {
+          const items = [...blobItems.values()].filter((b) => !deletedBlobIds.includes(b.id));
+          return { items, totalBytes: items.reduce((s, b) => s + b.size, 0), quotaBytes: 1024 * 1024, maxCount: 32 };
+        },
+        async delete(id: string) {
+          deletedBlobIds.push(id);
+          blobItems.delete(id);
+        },
+      },
+    },
+  });
+  t.after(() => instance.dispose());
+
+  const cleanup = (instance.runtime as unknown as { cleanupOrphans(): Promise<{ deletedCount: number; reclaimedBytes: number; skipped?: boolean; reason?: string }> }).cleanupOrphans;
+  const duringFailure = await cleanup();
+  assert.equal(duringFailure.deletedCount, 0, "must not delete blobs while custom skin pack failed to load");
+  assert.equal((duringFailure as { skipped?: boolean }).skipped, true);
+  assert.deepEqual(deletedBlobIds, [], "zero blob deletions requested during read failure");
+
+  failPack = false;
+  const afterRecovery = await cleanup();
+  assert.equal(afterRecovery.deletedCount, 1, "after recovery, true orphan blob is cleaned normally");
+  assert.equal((afterRecovery as { skipped?: boolean }).skipped, false);
+  assert.deepEqual(deletedBlobIds, ["blob-orphan"], "referenced wallpaper blob is preserved after recovery");
+  assert.ok(blobItems.has("blob-used"));
+});

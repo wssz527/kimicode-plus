@@ -311,6 +311,14 @@ func (v *Vault) Reset(ctx context.Context) (err error) {
 	return nil
 }
 
+// OSKeychainManaged reports whether the vault is currently managed by the OS
+// keychain without touching SQLite, so liveness probes cannot block on DB locks.
+func (v *Vault) OSKeychainManaged() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.osManaged
+}
+
 // Status reports vault metadata without disclosing secrets. LegacyPasswordVault
 // marks an initialized vault that stays locked because no OS key opened it, so
 // the UI can offer the password prompt or the reset path.

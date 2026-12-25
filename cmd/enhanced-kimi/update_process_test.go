@@ -93,6 +93,8 @@ func runUpdateTestChild(certificate string) error {
 		os.Exit(24)
 	case bytes.HasSuffix(trailer[:], []byte(releaseTrailer("success"))):
 		server.Version = targetTestVersion
+	case bytes.HasSuffix(trailer[:], []byte(releaseTrailer("hop2"))):
+		server.Version = "0.2.2"
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(certificate)) {
@@ -270,7 +272,20 @@ func TestCoreUpdateProcesses(t *testing.T) {
 				t.Fatalf("initial startup: version=%q", before.Version)
 			}
 			if managed {
-				plist := "<plist version=\"1.0\"><dict><key>ProgramArguments</key><array><string>" + strings.ReplaceAll(updateTarget, "'", "&apos;") + "</string></array></dict></plist>"
+				esc := func(s string) string {
+					return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;").Replace(s)
+				}
+				plist := `<?xml version="1.0" encoding="UTF-8"?>` +
+					`<plist version="1.0"><dict>` +
+					`<key>Label</key><string>com.user.enhanced-kimi.core-managed</string>` +
+					`<key>ProgramArguments</key><array>` +
+					`<string>` + esc(updateTarget) + `</string>` +
+					`<string>--resident</string>` +
+					`<string>--data-dir</string>` +
+					`<string>` + esc(dataDir) + `</string>` +
+					`</array>` +
+					`<key>WorkingDirectory</key><string>` + esc(dataDir) + `</string>` +
+					`</dict></plist>`
 				if err := os.WriteFile(managedPlist, []byte(plist), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -537,4 +552,216 @@ func archiveTestBinary(t *testing.T, name string, binary []byte) []byte {
 		}
 	}
 	return archive.Bytes()
+}
+
+// TestCoreUpdateTwoHopProcesses verifies a real end-to-end two-hop self-update
+// (0.2.0 -> 0.2.1 -> 0.2.2) across isolated child processes, proving both hops
+// advance the running build version while preserving custom core settings and
+// plugin enablement intents in enhancement.db.
+func TestCoreUpdateTwoHopProcesses(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns multiple real core processes")
+	}
+	previous := readFixtureFile(t, func() string {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return exe
+	}())
+	target := runtime.GOOS + "-" + runtime.GOARCH
+	ext, exeExt := ".tar.gz", ""
+	if runtime.GOOS == "windows" {
+		ext, exeExt = ".zip", ".exe"
+	}
+
+	makeRelease := func(ver, scenario string) (string, []byte, []byte) {
+		name := "enhanced-kimi-" + ver + "-" + target + ext
+		img := append(bytes.Clone(previous), releaseTrailer(scenario)...)
+		arc := archiveTestBinary(t, "enhanced-kimi-"+target+exeExt, img)
+		sum := fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(arc), name)
+		return name, arc, sum
+	}
+	nameB, arcB, sumB := makeRelease("0.2.1", "success")
+	nameC, arcC, sumC := makeRelease("0.2.2", "hop2")
+
+	var currentVer string = "0.2.1"
+	var currentName string = nameB
+	var currentArc []byte = arcB
+	var currentSum []byte = sumB
+	releases := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/f3/test-release/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v" + currentVer, "assets": []map[string]any{
+				{"name": currentName, "size": len(currentArc), "browser_download_url": "https://" + r.Host + "/archive"},
+				{"name": "SHA256SUMS", "browser_download_url": "https://" + r.Host + "/checksum"},
+			}})
+		case "/archive":
+			_, _ = w.Write(currentArc)
+		case "/checksum":
+			_, _ = w.Write(currentSum)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(releases.Close)
+
+	workDir := filepath.Join(t.TempDir(), "twohop-work")
+	if err := os.Mkdir(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	installed := filepath.Join(workDir, "enhanced-kimi"+exeExt)
+	if err := os.WriteFile(installed, previous, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(t.TempDir(), "twohop-data")
+	runtimePath := filepath.Join(dataDir, "runtime.json")
+	updatePath := filepath.Join(dataDir, "updates", "result.json")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 2 * time.Second}
+	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: releases.Certificate().Raw})
+	cmd := exec.CommandContext(ctx, installed, "--data-dir", dataDir, "--workspace", workDir, "--port", "0")
+	cmd.Dir = workDir
+	cmd.Stderr = os.Stderr
+	cmd.Env = append(os.Environ(), restartChildCert+"="+string(certificate), restartChildAPI+"="+releases.URL,
+		restartChildDir+"="+workDir, "EKD_UPDATE_REPO=f3/test-release",
+		"EKD_DISABLE_OS_KEYCHAIN=1", "EKD_DISABLE_AUTO_UPDATE_CHECK=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var activePID int
+	defer func() {
+		if activePID == 0 {
+			activePID = readTestRuntime(runtimePath).PID
+		}
+		if activePID > 0 && activePID != cmd.Process.Pid {
+			killTestProcess(activePID)
+		}
+		_ = cmd.Process.Kill()
+	}()
+	go func() { _ = cmd.Wait() }()
+
+	// Boot Version A (0.2.0)
+	hopA := waitTestRuntime(t, ctx, runtimePath, func(boot testRuntime) bool {
+		return boot.PID == cmd.Process.Pid && healthyTestCore(client, boot)
+	})
+	activePID = hopA.PID
+	if hopA.Version != "0.2.0" {
+		t.Fatalf("hop A version = %q, want 0.2.0", hopA.Version)
+	}
+
+	// Persist custom core settings (idleMinutes=42) and verify bundled plugin enablement.
+	var curSettings map[string]any
+	if err := testCoreRequest(client, hopA, http.MethodGet, "settings", http.StatusOK, &curSettings); err != nil {
+		t.Fatalf("get settings: %v", err)
+	}
+	curSettings["compactionIdleMinutes"] = 42
+	settingsBody, err := json.Marshal(curSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putReq, err := http.NewRequest(http.MethodPut, hopA.URL+"/enhance/v1/settings", bytes.NewReader(settingsBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	putReq.Header.Set("Authorization", "Bearer "+hopA.PairingToken)
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := client.Do(putReq)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("put custom settings failed: resp=%v err=%v", putResp, err)
+	}
+	_ = putResp.Body.Close()
+
+	// Also customize plugin enablement intent (disable agent-config while keeping monitor enabled).
+	disReq, err := http.NewRequest(http.MethodPost, hopA.URL+"/enhance/v1/plugins/kimicode-plus.agent-config/disable", bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disReq.Header.Set("Authorization", "Bearer "+hopA.PairingToken)
+	disReq.Header.Set("Content-Type", "application/json")
+	disResp, err := client.Do(disReq)
+	if err != nil || disResp.StatusCode != http.StatusOK {
+		t.Fatalf("disable agent-config failed: resp=%v err=%v", disResp, err)
+	}
+	_ = disResp.Body.Close()
+
+	verifyState := func(label string, boot testRuntime, wantVer string) {
+		t.Helper()
+		var health struct {
+			Status  string `json:"status"`
+			Version string `json:"version"`
+		}
+		if err := testCoreRequest(client, boot, http.MethodGet, "health", http.StatusOK, &health); err != nil {
+			t.Fatalf("%s health failed: %v", label, err)
+		}
+		if health.Status != "OK" || health.Version != wantVer {
+			t.Fatalf("%s health = %+v, want version %s", label, health, wantVer)
+		}
+		var settings map[string]any
+		if err := testCoreRequest(client, boot, http.MethodGet, "settings", http.StatusOK, &settings); err != nil {
+			t.Fatalf("%s settings failed: %v", label, err)
+		}
+		if got, _ := settings["compactionIdleMinutes"].(float64); int(got) != 42 {
+			t.Fatalf("%s custom compactionIdleMinutes = %v, want 42", label, settings["compactionIdleMinutes"])
+		}
+		var pluginsResp struct {
+			Items []struct {
+				ID    string `json:"id"`
+				State string `json:"state"`
+			} `json:"items"`
+		}
+		if err := testCoreRequest(client, boot, http.MethodGet, "plugins", http.StatusOK, &pluginsResp); err != nil {
+			t.Fatalf("%s plugins failed: %v", label, err)
+		}
+		states := map[string]string{}
+		for _, item := range pluginsResp.Items {
+			states[item.ID] = item.State
+		}
+		if states["kimicode-plus.monitor"] != "ENABLED" || states["kimicode-plus.agent-config"] != "DISABLED" {
+			t.Fatalf("%s lost plugin enablement intents: %+v", label, states)
+		}
+	}
+	verifyState("hop-A", hopA, "0.2.0")
+
+	applyAndAwait := func(from testRuntime, wantVer string) testRuntime {
+		t.Helper()
+		var status updater.Status
+		if err := testCoreRequest(client, from, http.MethodPost, "update/check", http.StatusOK, &status); err != nil ||
+			status.State != updater.Available || !status.CanApply || status.LatestVersion != wantVer {
+			t.Fatalf("check %s -> %s returned %+v: %v", from.Version, wantVer, status, err)
+		}
+		if err := testCoreRequest(client, from, http.MethodPost, "update/apply", http.StatusAccepted, &status); err != nil {
+			t.Fatalf("apply %s -> %s failed: %v", from.Version, wantVer, err)
+		}
+		var updateStatus updater.Status
+		next := waitTestRuntime(t, ctx, runtimePath, func(boot testRuntime) bool {
+			if boot.PID > 0 && boot.PID != from.PID && boot.Version == wantVer && healthyTestCore(client, boot) &&
+				testCoreRequest(client, boot, http.MethodGet, "update/status", http.StatusOK, &updateStatus) == nil &&
+				updateStatus.State == updater.Updated {
+				return true
+			}
+			var current updater.UpdateResult
+			if raw, err := os.ReadFile(updatePath); err == nil && json.Unmarshal(raw, &current) == nil && current.State == updater.Failed {
+				t.Fatalf("supervisor failed during %s -> %s: %+v", from.Version, wantVer, current)
+			}
+			return false
+		})
+		activePID = next.PID
+		if next.URL != from.URL || next.PairingToken == from.PairingToken {
+			t.Fatalf("hop %s -> %s port/token invariant failed: samePort=%v freshToken=%v",
+				from.Version, wantVer, next.URL == from.URL, next.PairingToken != from.PairingToken)
+		}
+		return next
+	}
+
+	// Hop 1: A (0.2.0) -> B (0.2.1)
+	hopB := applyAndAwait(hopA, "0.2.1")
+	verifyState("hop-B", hopB, "0.2.1")
+
+	// Hop 2: B (0.2.1) -> C (0.2.2)
+	currentVer, currentName, currentArc, currentSum = "0.2.2", nameC, arcC, sumC
+	hopC := applyAndAwait(hopB, "0.2.2")
+	verifyState("hop-C", hopC, "0.2.2")
 }

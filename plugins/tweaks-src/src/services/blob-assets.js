@@ -429,6 +429,19 @@ export function createBlobAssetManager(ctx) {
     return urlCache.size;
   }
 
+  function detachActiveUrls() {
+    if (disposed) return [];
+    disposed = true;
+    const urls = [];
+    for (const entry of urlCache.values()) {
+      if (entry?.url) urls.push(entry.url);
+    }
+    urlCache.clear();
+    inflight.clear();
+    pinnedIds.clear();
+    return urls;
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -453,6 +466,7 @@ export function createBlobAssetManager(ctx) {
     cleanupOrphanBlobs,
     revokeBlob,
     getActiveBlobUrlCount,
+    detachActiveUrls,
     dispose,
   };
 }

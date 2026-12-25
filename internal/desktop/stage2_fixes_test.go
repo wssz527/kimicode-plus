@@ -1273,6 +1273,8 @@ func (f *round4TimeoutDarwinCDP) Evaluate(ctx context.Context, expression string
 			"composer":   true,
 			"sideChat":   true,
 		})
+	case expression == darwinBridgeProbeExpression:
+		return json.RawMessage(`{"present":false,"cleaned":true,"listening":false,"hasReady":true,"ready":false,"hasChannels":false}`), nil
 	case strings.Contains(expression, `globalThis.__ekdNative?.cleanup`):
 		return json.RawMessage(`true`), nil
 	case strings.Contains(expression, `"hostUiSource":"hot-update"`):

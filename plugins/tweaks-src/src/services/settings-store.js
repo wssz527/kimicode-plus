@@ -36,21 +36,21 @@ export function isRelevantStorageEvent(event) {
 
 export async function readConfigFromStorage(ctx, options = {}) {
   if (!ctx?.storage?.get) {
-    return { config: { ...DEFAULT_CONFIG }, raw: {}, hadError: false };
+    return { config: { ...DEFAULT_CONFIG }, raw: {}, hadError: false, failedKeys: [] };
   }
   const raw = {};
-  let hadError = false;
+  const failedKeys = [];
   await Promise.all(
     CONFIG_KEYS.map(async (key) => {
       try {
         const value = await ctx.storage.get(key);
         if (value !== undefined) raw[key] = value;
       } catch {
-        hadError = true;
+        failedKeys.push(key);
       }
     }),
   );
-  return { config: normalizeConfig(raw, options), raw, hadError };
+  return { config: normalizeConfig(raw, options), raw, hadError: failedKeys.length > 0, failedKeys };
 }
 
 export async function writeConfigPatchToStorage(ctx, patch = {}) {
@@ -67,39 +67,95 @@ export async function writeConfigPatchToStorage(ctx, patch = {}) {
   return true;
 }
 
+export async function readSkinStateMetaOnly(ctx) {
+  if (!ctx?.storage?.get) {
+    return {
+      activeSkinId: OFFICIAL_SKIN_ID,
+      preferences: { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] },
+      customSkinIds: [],
+      metaReadFailed: false,
+      found: false,
+    };
+  }
+  let activeSkinId = OFFICIAL_SKIN_ID;
+  let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
+  let indexItems = [];
+  let metaReadFailed = false;
+  let found = false;
+
+  try {
+    const rawState = await ctx.storage.get(SKIN_STATE_KEY);
+    if (rawState !== undefined && rawState !== null) {
+      found = true;
+      if (typeof rawState === "object") {
+        if (typeof rawState.activeSkinId === "string" && rawState.activeSkinId.trim()) {
+          activeSkinId = sanitizeSkinId(rawState.activeSkinId, OFFICIAL_SKIN_ID);
+        }
+        if (rawState.preferences && typeof rawState.preferences === "object") {
+          preferences = normalizePreferences(rawState.preferences);
+        }
+        if (Array.isArray(rawState.customSkinIds)) {
+          indexItems = rawState.customSkinIds.map((id) => sanitizeSkinId(id, "")).filter(Boolean);
+        }
+      }
+    }
+  } catch {
+    metaReadFailed = true;
+  }
+
+  return {
+    activeSkinId,
+    preferences,
+    customSkinIds: [...new Set(indexItems)].slice(0, MAX_CUSTOM_SKINS),
+    metaReadFailed,
+    found,
+  };
+}
+
 export async function readSkinStateFromStorage(ctx) {
   if (!ctx?.storage?.get) {
     return {
       activeSkinId: OFFICIAL_SKIN_ID,
       preferences: { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] },
       customSkins: [],
+      customSkinIds: [],
+      hadError: false,
+      metaReadFailed: false,
+      failedPackIds: [],
+      found: false,
     };
   }
 
   let activeSkinId = OFFICIAL_SKIN_ID;
   let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
   let indexItems = [];
+  let metaReadFailed = false;
+  let found = false;
 
   try {
     const rawState = await ctx.storage.get(SKIN_STATE_KEY);
-    if (rawState && typeof rawState === "object") {
-      if (typeof rawState.activeSkinId === "string" && rawState.activeSkinId.trim()) {
-        activeSkinId = sanitizeSkinId(rawState.activeSkinId, OFFICIAL_SKIN_ID);
-      }
-      if (rawState.preferences && typeof rawState.preferences === "object") {
-        preferences = normalizePreferences(rawState.preferences);
-      }
-      if (Array.isArray(rawState.customSkinIds)) {
-        indexItems = rawState.customSkinIds.map((id) => sanitizeSkinId(id, "")).filter(Boolean);
+    if (rawState !== undefined && rawState !== null) {
+      found = true;
+      if (typeof rawState === "object") {
+        if (typeof rawState.activeSkinId === "string" && rawState.activeSkinId.trim()) {
+          activeSkinId = sanitizeSkinId(rawState.activeSkinId, OFFICIAL_SKIN_ID);
+        }
+        if (rawState.preferences && typeof rawState.preferences === "object") {
+          preferences = normalizePreferences(rawState.preferences);
+        }
+        if (Array.isArray(rawState.customSkinIds)) {
+          indexItems = rawState.customSkinIds.map((id) => sanitizeSkinId(id, "")).filter(Boolean);
+        }
       }
     }
   } catch {
-    // keep defaults on corrupted state
+    metaReadFailed = true;
   }
 
   const uniqueIds = [...new Set(indexItems)].slice(0, MAX_CUSTOM_SKINS);
   const customSkins = [];
-  if (uniqueIds.length > 0) {
+  const failedPackIds = [];
+  if (!metaReadFailed && uniqueIds.length > 0) {
     await Promise.all(
       uniqueIds.map(async (id) => {
         try {
@@ -108,7 +164,7 @@ export async function readSkinStateFromStorage(ctx) {
             customSkins.push(normalizeSkin({ ...rawPack, id, builtin: false, tier: "custom" }));
           }
         } catch {
-          // skip corrupted single entry
+          failedPackIds.push(id);
         }
       }),
     );
@@ -116,7 +172,16 @@ export async function readSkinStateFromStorage(ctx) {
     customSkins.sort((a, b) => (orderMap.get(a.id) ?? 999) - (orderMap.get(b.id) ?? 999));
   }
 
-  return { activeSkinId, preferences, customSkins };
+  return {
+    activeSkinId,
+    preferences,
+    customSkins,
+    customSkinIds: uniqueIds,
+    hadError: metaReadFailed || failedPackIds.length > 0,
+    metaReadFailed,
+    failedPackIds,
+    found,
+  };
 }
 
 export async function writeSkinStateMeta(ctx, { activeSkinId, preferences, customSkinIds }) {

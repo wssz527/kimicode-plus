@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"enhancedkimi/internal/security"
 	"enhancedkimi/internal/storage"
@@ -238,5 +240,56 @@ func TestRecovererKeepsCommittedResponse(t *testing.T) {
 				t.Fatalf("committed body %q, want %q", w.Body, tc.body)
 			}
 		})
+	}
+}
+
+func TestHealthEndpointDoesNotBlockOnSQLiteWriteLock(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "health-lock.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	guard := security.New("127.0.0.1:4321")
+	app, err := NewWithNative(db, guard, false, "", NativeOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	// Hold the single SQLite connection open inside a write transaction.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS health_lock_probe (id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4321/enhance/v1/health", nil).WithContext(ctx)
+	req.Host = "127.0.0.1:4321"
+	req.Header.Set("Authorization", "Bearer "+guard.PairingToken())
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		app.Handler.ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("/enhance/v1/health blocked on SQLite connection lock")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["status"] != "OK" || payload["credentials"] == "" {
+		t.Fatalf("unexpected health payload: %+v", payload)
 	}
 }

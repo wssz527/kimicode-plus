@@ -11,10 +11,14 @@ import {
 import { collectSkinBlobIds, createBlobAssetManager } from "../services/blob-assets.js";
 import {
   applySkinHotVars,
+  claimRootOwner,
+  clearRootOwner,
   clearSemanticAnchors,
   clearSkinHotVars,
   createHostStyleManager,
   detectHostScheme,
+  isRootOwner,
+  nextTweaksOwnerId,
   notifyHostThemeSync,
   probeSemanticAnchors,
   syncSemanticAnchors,
@@ -27,6 +31,7 @@ import {
   isRelevantStorageEvent,
   readConfigFromStorage,
   readSkinStateFromStorage,
+  readSkinStateMetaOnly,
   saveCustomSkinToStorage,
   writeConfigPatchToStorage,
   writeSkinStateMeta,
@@ -45,6 +50,73 @@ export const COMMAND_TOGGLE_SWITCHER = "kimicode-plus.tweaks.toggle-switcher";
 
 const PALETTE_ICON_PATH = "M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2a1.8 1.8 0 0 1 1.3-3h2.1A5.3 5.3 0 0 0 22 10.7C22 5.9 17.5 2 12 2zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z";
 const ANCHOR_OBSERVER_DELAY_MS = 180;
+const REMOUNT_HANDOFF_KEY = Symbol.for("ekdp.tweaks-remount-handoff.v1");
+const PENDING_BLOB_CLEANUP_KEY = Symbol.for("ekdp.tweaks-pending-blob-cleanup.v1");
+const REMOUNT_HANDOFF_FALLBACK_MS = 6000;
+const REMOUNT_BLOB_FALLBACK_MS = 60000;
+const STORAGE_RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000]);
+
+function revokeBlobUrlSafe(url) {
+  if (!url || typeof url !== "string" || !url.startsWith("blob:")) return;
+  try { globalThis.URL?.revokeObjectURL?.(url); } catch {}
+}
+
+function getPendingBlobCleanups() {
+  let list = globalThis[PENDING_BLOB_CLEANUP_KEY];
+  if (!Array.isArray(list)) {
+    list = [];
+    globalThis[PENDING_BLOB_CLEANUP_KEY] = list;
+  }
+  return list;
+}
+
+function collectReferencedCssText(doc) {
+  const styleText = doc?.head?.querySelector?.('style[data-ekdp-tweaks="1"]')?.textContent || "";
+  return typeof styleText === "string" ? styleText : "";
+}
+
+function flushDeferredBlobCleanup(doc, { force = false } = {}) {
+  const list = globalThis[PENDING_BLOB_CLEANUP_KEY];
+  if (!Array.isArray(list) || list.length === 0) return;
+  const activeCss = force ? "" : collectReferencedCssText(doc);
+  const remaining = [];
+  for (const batch of list) {
+    if (!batch || !Array.isArray(batch.urls)) continue;
+    const stillUsed = [];
+    for (const url of batch.urls) {
+      if (!force && activeCss && activeCss.includes(url)) {
+        stillUsed.push(url);
+      } else {
+        revokeBlobUrlSafe(url);
+      }
+    }
+    if (stillUsed.length === 0) {
+      if (batch.timer) clearTimeout(batch.timer);
+      batch.timer = null;
+    } else {
+      batch.urls = stillUsed;
+      remaining.push(batch);
+    }
+  }
+  globalThis[PENDING_BLOB_CLEANUP_KEY] = remaining;
+}
+
+function deferBlobCleanup(urls, docProvider) {
+  const valid = (Array.isArray(urls) ? urls : []).filter((u) => typeof u === "string" && u.startsWith("blob:"));
+  if (valid.length === 0) return;
+  const batch = { urls: [...new Set(valid)], timer: null };
+  batch.timer = setTimeout(() => {
+    batch.timer = null;
+    flushDeferredBlobCleanup(docProvider(), { force: false });
+    // After the safety fallback deadline, release anything still unreferenced
+    // (if the DOM no longer has our stylesheet at all, force-clean the batch).
+    const css = collectReferencedCssText(docProvider());
+    if (!css) {
+      flushDeferredBlobCleanup(docProvider(), { force: true });
+    }
+  }, REMOUNT_BLOB_FALLBACK_MS);
+  getPendingBlobCleanups().push(batch);
+}
 
 const STREAMING_CONTENT_SELECTOR = ".chat-messages, .msg-list, .message-list, .turns, .turn-list, .a-msg, .u-turn, .u-bub, .q-bub, pre, code";
 
@@ -79,10 +151,21 @@ export async function activateTweaks(ctx) {
   let hotVarRafId = null;
   let pendingHotVars = null;
   let storageReloadQueued = false;
+  let storageRetryTimer = null;
+  let storageRetryAttempt = 0;
+  let hasLoadedConfig = false;
+  let hasLoadedSkinState = false;
+  let explicitUserOverride = false;
+  let skinStateMetaUnavailable = false;
+  let preservedHandoffDom = false;
+
+  const instanceId = nextTweaksOwnerId();
 
   let config = { ...DEFAULT_CONFIG };
   let activeSkinId = OFFICIAL_SKIN_ID;
   let customSkins = [];
+  let persistedCustomSkinIds = [];
+  let persistedSkinStateSnapshot = null;
   let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
   let previewSkin = null;
   let assetUrls = new Map();
@@ -111,12 +194,39 @@ export async function activateTweaks(ctx) {
   const subscribers = new Set();
 
   const getDoc = () => globalThis.document;
-  const styleManager = createHostStyleManager(getDoc);
-  const backdropManager = createBackdropManager(getDoc);
-  const composerFxManager = createComposerEffectManager(getDoc);
+  const styleManager = createHostStyleManager(getDoc, { ownerId: instanceId });
+  const backdropManager = createBackdropManager(getDoc, { ownerId: instanceId });
+  const composerFxManager = createComposerEffectManager(getDoc, { ownerId: instanceId });
   const blobAssets = createBlobAssetManager(ctx);
   const soundEngine = createSoundEngine();
   const disposables = [];
+
+  function cancelPendingHandoffCleanup() {
+    const handoff = globalThis[REMOUNT_HANDOFF_KEY];
+    if (handoff && typeof handoff === "object" && handoff.fallbackTimer) {
+      clearTimeout(handoff.fallbackTimer);
+      handoff.fallbackTimer = null;
+    }
+  }
+
+  function clearStorageRetry() {
+    if (storageRetryTimer) {
+      clearTimeout(storageRetryTimer);
+      storageRetryTimer = null;
+    }
+  }
+
+  function scheduleStorageRetry() {
+    if (disposed || storageRetryTimer) return;
+    if (storageRetryAttempt >= STORAGE_RETRY_DELAYS_MS.length) return;
+    const delay = STORAGE_RETRY_DELAYS_MS[storageRetryAttempt];
+    storageRetryAttempt += 1;
+    storageRetryTimer = setTimeout(() => {
+      storageRetryTimer = null;
+      if (disposed || previewOwner || !isRootOwner(getDoc(), instanceId)) return;
+      void reloadFromStorage();
+    }, delay);
+  }
 
   function resolveCurrentHostScheme() {
     const doc = getDoc();
@@ -181,10 +291,11 @@ export async function activateTweaks(ctx) {
     if (hotVarRafId !== null) return;
     const flush = () => {
       hotVarRafId = null;
-      if (disposed) return;
+      const doc = getDoc();
+      if (disposed || !isRootOwner(doc, instanceId)) return;
       const vars = pendingHotVars;
       pendingHotVars = null;
-      applySkinHotVars(getDoc(), vars);
+      applySkinHotVars(doc, vars);
     };
     if (typeof globalThis.requestAnimationFrame === "function") {
       hotVarRafId = globalThis.requestAnimationFrame(flush);
@@ -250,11 +361,12 @@ export async function activateTweaks(ctx) {
     stopAnchorObserver();
     anchorTarget = target;
     anchorObserver = observeHostDom({ target, childList: true, subtree: true }, (records) => {
-      if (disposed || !isVisibleDocument(getDoc) || shouldIgnoreAnchorRecords(records, anchorReport.route) || anchorTimer) return;
+      if (disposed || !isRootOwner(getDoc(), instanceId) || !isVisibleDocument(getDoc) || shouldIgnoreAnchorRecords(records, anchorReport.route) || anchorTimer) return;
       anchorTimer = setTimeout(() => {
         anchorTimer = null;
-        if (disposed) return;
-        if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
+        const currentDoc = getDoc();
+        if (disposed || !isRootOwner(currentDoc, instanceId)) return;
+        if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(currentDoc, { enabled: true });
         if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower: lowPower || vibrancyActive });
       }, ANCHOR_OBSERVER_DELAY_MS);
     });
@@ -339,6 +451,13 @@ export async function activateTweaks(ctx) {
   function applyCompositeVisuals({ notify = true } = {}) {
     if (disposed) return;
     const doc = getDoc();
+    if (!isRootOwner(doc, instanceId)) return;
+    // Never overwrite preserved remount handoff visuals with default official
+    // state while the first async storage read is still in flight (e.g. if a
+    // theme-change or focus event fires mid-load), unless the user explicitly
+    // initiated a reset or skin selection.
+    if (!hasLoadedSkinState && preservedHandoffDom && !explicitUserOverride && !previewSkin && !previewOwner) return;
+    claimRootOwner(doc, instanceId);
     const effective = getEffectiveSkin();
     const hostScheme = resolveCurrentHostScheme();
     const effectiveScheme = resolveEffectiveScheme(effective, hostScheme);
@@ -388,6 +507,9 @@ export async function activateTweaks(ctx) {
     if (skinPolarityChanged || (cssChanged && result.skinActive)) {
       notifyHostThemeSync(doc);
     }
+    if (hasLoadedSkinState || explicitUserOverride) {
+      flushDeferredBlobCleanup(doc, { force: false });
+    }
     if (notify) notifySubscribers();
   }
 
@@ -431,17 +553,100 @@ export async function activateTweaks(ctx) {
 
   async function reloadFromStorage() {
     const seq = ++loadSeq;
-    const [{ config: nextCfg }, skinState] = await Promise.all([
+    const [cfgResult, skinState] = await Promise.all([
       readConfigFromStorage(ctx, { fallbackCustomAccentHex: lastValidCustomHex }),
       readSkinStateFromStorage(ctx),
     ]);
     if (disposed || seq !== loadSeq) return;
-    const cleanHex = sanitizeHex(nextCfg.customAccentHex);
-    if (cleanHex) lastValidCustomHex = cleanHex;
-    config = nextCfg;
+
+    const failedConfigKeys = new Set(cfgResult.failedKeys || []);
+    let nextCfg = cfgResult.config;
+    if (cfgResult.hadError && hasLoadedConfig) {
+      const merged = { ...cfgResult.config };
+      for (const key of failedConfigKeys) {
+        merged[key] = config[key];
+      }
+      nextCfg = normalizeConfig(merged, { fallbackCustomAccentHex: lastValidCustomHex });
+    }
+    const allConfigFailed = cfgResult.hadError && failedConfigKeys.size >= Object.keys(DEFAULT_CONFIG).length;
+
+    const activeCustomPackFailed = !skinState.metaReadFailed
+      && Array.isArray(skinState.failedPackIds)
+      && skinState.failedPackIds.includes(skinState.activeSkinId);
+
+    if (skinState.metaReadFailed) {
+      // Transient RPC/storage failure: keep currently applied in-memory skin
+      // (or preserved remount handoff DOM) intact rather than flashing back to
+      // official default, and schedule bounded backoff retries.
+      if (!hasLoadedSkinState) {
+        skinStateMetaUnavailable = true;
+      }
+      if (!allConfigFailed && (!preservedHandoffDom || hasLoadedSkinState)) {
+        const cleanHex = sanitizeHex(nextCfg.customAccentHex);
+        if (cleanHex) lastValidCustomHex = cleanHex;
+        config = nextCfg;
+        hasLoadedConfig = true;
+      }
+      scheduleStorageRetry();
+      if (hasLoadedSkinState || preservedHandoffDom) {
+        return;
+      }
+      await refreshActiveAssetsAndApply();
+      return;
+    }
+
+    skinStateMetaUnavailable = false;
+    const persistedIds = Array.isArray(skinState.customSkinIds) ? [...skinState.customSkinIds] : [];
+    const failedPackSet = new Set(Array.isArray(skinState.failedPackIds) ? skinState.failedPackIds : []);
+    persistedSkinStateSnapshot = {
+      activeSkinId: skinState.activeSkinId,
+      preferences: normalizePreferences(skinState.preferences),
+      customSkinIds: [...persistedIds],
+    };
+
+    // Preserve any previously loaded in-memory custom skins whose pack read
+    // transiently failed, keeping the persisted customSkinIds index intact so
+    // subsequent metadata writes never drop unreadable custom skin IDs.
+    const mergedSkinsById = new Map(skinState.customSkins.map((s) => [s.id, s]));
+    if (failedPackSet.size > 0) {
+      for (const prev of customSkins) {
+        if (failedPackSet.has(prev.id) && !mergedSkinsById.has(prev.id)) {
+          mergedSkinsById.set(prev.id, prev);
+        }
+      }
+    }
+    const mergedCustomSkins = persistedIds.map((id) => mergedSkinsById.get(id)).filter(Boolean);
+
+    if (activeCustomPackFailed && !mergedSkinsById.has(skinState.activeSkinId)) {
+      persistedCustomSkinIds = persistedIds;
+      customSkins = mergedCustomSkins;
+      scheduleStorageRetry();
+      if (hasLoadedSkinState || preservedHandoffDom) {
+        return;
+      }
+    }
+
+    if (!allConfigFailed) {
+      const cleanHex = sanitizeHex(nextCfg.customAccentHex);
+      if (cleanHex) lastValidCustomHex = cleanHex;
+      config = nextCfg;
+      hasLoadedConfig = true;
+    }
+
     activeSkinId = skinState.activeSkinId;
     preferences = skinState.preferences;
-    customSkins = skinState.customSkins;
+    persistedCustomSkinIds = persistedIds;
+    customSkins = mergedCustomSkins;
+    hasLoadedSkinState = true;
+    explicitUserOverride = false;
+    preservedHandoffDom = false;
+
+    if (cfgResult.hadError || skinState.hadError) {
+      scheduleStorageRetry();
+    } else {
+      clearStorageRetry();
+      storageRetryAttempt = 0;
+    }
     await refreshActiveAssetsAndApply();
   }
 
@@ -485,6 +690,8 @@ export async function activateTweaks(ctx) {
   }
 
   function updateWindowActivity() {
+    const doc = getDoc();
+    if (disposed || !isRootOwner(doc, instanceId)) return;
     // data-ekdp-window-active means "visible and focused" only. Animation
     // freezing (hidden/blur/reduced-motion/low-power/macos-vibrancy) is
     // data-ekdp-motion-frozen, so static layers like scanlines/aurora keep
@@ -493,17 +700,79 @@ export async function activateTweaks(ctx) {
     const active = shouldAnimate(getDoc);
     const motionConstrained = lowPower || vibrancyActive;
     const frozen = !active || prefersReducedMotion() || motionConstrained;
-    const root = getDoc()?.documentElement;
+    const root = doc?.documentElement;
     if (active) root?.setAttribute?.("data-ekdp-window-active", "1");
     else root?.removeAttribute?.("data-ekdp-window-active");
     if (frozen) root?.setAttribute?.("data-ekdp-motion-frozen", "1");
     else root?.removeAttribute?.("data-ekdp-motion-frozen");
+    if (!hasLoadedSkinState && preservedHandoffDom) return;
     if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower: motionConstrained });
     if (!active) {
       if (anchorTimer) { clearTimeout(anchorTimer); anchorTimer = null; }
       return;
     }
-    if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
+    if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(doc, { enabled: true });
+  }
+
+  async function readTrustedMetaBase() {
+    const latest = await readSkinStateMetaOnly(ctx);
+    if (latest.metaReadFailed) {
+      return { ok: false, error: new Error("皮肤元数据暂时不可读，已拒绝覆写以保护已有配置") };
+    }
+    skinStateMetaUnavailable = false;
+    if (latest.found) {
+      const base = {
+        activeSkinId: latest.activeSkinId,
+        preferences: normalizePreferences(latest.preferences),
+        customSkinIds: [...latest.customSkinIds],
+      };
+      persistedSkinStateSnapshot = base;
+      persistedCustomSkinIds = [...base.customSkinIds];
+      return { ok: true, base };
+    }
+    if (persistedSkinStateSnapshot) {
+      return {
+        ok: true,
+        base: {
+          activeSkinId: persistedSkinStateSnapshot.activeSkinId,
+          preferences: normalizePreferences(persistedSkinStateSnapshot.preferences),
+          customSkinIds: [...persistedSkinStateSnapshot.customSkinIds],
+        },
+      };
+    }
+    return {
+      ok: true,
+      base: {
+        activeSkinId,
+        preferences: normalizePreferences(preferences),
+        customSkinIds: [...persistedCustomSkinIds],
+      },
+    };
+  }
+
+  // Field-level read-modify-write for skin.state: always re-reads the latest
+  // persisted snapshot before applying only the requested mutation, so a failed
+  // initial load or unreadable custom pack can NEVER overwrite activeSkinId,
+  // favoriteSkinIds, composerEffect, or customSkinIds with default values.
+  async function mutateSkinStateMeta(mutator) {
+    const readRes = await readTrustedMetaBase();
+    if (!readRes.ok) {
+      return { ok: false, error: readRes.error };
+    }
+    const next = mutator(readRes.base);
+    const normalizedNext = {
+      activeSkinId: next.activeSkinId,
+      preferences: normalizePreferences(next.preferences),
+      customSkinIds: [...(Array.isArray(next.customSkinIds) ? next.customSkinIds : readRes.base.customSkinIds)],
+    };
+    try {
+      await writeSkinStateMeta(ctx, normalizedNext);
+      persistedSkinStateSnapshot = normalizedNext;
+      persistedCustomSkinIds = [...normalizedNext.customSkinIds];
+      return { ok: true, state: normalizedNext };
+    } catch (error) {
+      return { ok: false, error };
+    }
   }
 
   function onWindowFocus() {
@@ -584,26 +853,49 @@ export async function activateTweaks(ctx) {
     },
     async selectSkin(skinId) {
       cancelHotVarRaf();
+      clearStorageRetry();
+      storageRetryAttempt = 0;
+      loadSeq += 1;
+      explicitUserOverride = true;
+      preservedHandoffDom = false;
       const target = findSkinById(skinId, customSkins);
       activeSkinId = target.id;
       previewSkin = null;
-      await writeSkinStateMeta(ctx, {
-        activeSkinId,
-        preferences,
-        customSkinIds: customSkins.map((s) => s.id),
-      }).catch(() => {});
       await refreshActiveAssetsAndApply();
+      const saved = await mutateSkinStateMeta((base) => ({
+        ...base,
+        activeSkinId: target.id,
+      }));
+      return {
+        ok: saved.ok,
+        skinId: target.id,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : "",
+      };
     },
     async resetToOfficial() {
       cancelHotVarRaf();
+      clearStorageRetry();
+      storageRetryAttempt = 0;
+      loadSeq += 1;
+      explicitUserOverride = true;
+      preservedHandoffDom = false;
       previewSkin = null;
       activeSkinId = OFFICIAL_SKIN_ID;
-      await writeSkinStateMeta(ctx, {
-        activeSkinId: OFFICIAL_SKIN_ID,
-        preferences,
-        customSkinIds: customSkins.map((s) => s.id),
-      }).catch(() => {});
+      // Local visual reset must apply immediately regardless of storage health
+      // (clearing skin CSS, backdrop, hot vars, and skin root attrs while
+      // preserving independent composerEffect preference per product contract).
       await refreshActiveAssetsAndApply();
+      const saved = await mutateSkinStateMeta((base) => ({
+        ...base,
+        activeSkinId: OFFICIAL_SKIN_ID,
+      }));
+      return {
+        ok: saved.ok,
+        skinId: OFFICIAL_SKIN_ID,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : "",
+      };
     },
     async cycleSkin() {
       const all = getAllSkins();
@@ -613,19 +905,49 @@ export async function activateTweaks(ctx) {
       return next;
     },
     async updatePreferences(patch) {
-      preferences = normalizePreferences({ ...preferences, ...patch });
-      await writeSkinStateMeta(ctx, {
-        activeSkinId,
-        preferences,
-        customSkinIds: customSkins.map((s) => s.id),
-      }).catch(() => {});
+      const saved = await mutateSkinStateMeta((base) => ({
+        ...base,
+        preferences: normalizePreferences({ ...base.preferences, ...patch }),
+      }));
+      if (saved.ok && saved.state) {
+        preferences = saved.state.preferences;
+        if (!hasLoadedSkinState && !explicitUserOverride && saved.state.activeSkinId) {
+          activeSkinId = saved.state.activeSkinId;
+        }
+      } else {
+        preferences = normalizePreferences({ ...preferences, ...patch });
+      }
       applyCompositeVisuals();
+      return {
+        ok: saved.ok,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : "",
+      };
     },
     async toggleFavorite(skinId) {
-      const set = new Set(preferences.favoriteSkinIds || []);
-      if (set.has(skinId)) set.delete(skinId);
-      else set.add(skinId);
-      await runtime.updatePreferences({ favoriteSkinIds: [...set] });
+      const saved = await mutateSkinStateMeta((base) => {
+        const set = new Set(base.preferences.favoriteSkinIds || []);
+        if (set.has(skinId)) set.delete(skinId);
+        else set.add(skinId);
+        return {
+          ...base,
+          preferences: normalizePreferences({ ...base.preferences, favoriteSkinIds: [...set] }),
+        };
+      });
+      if (saved.ok && saved.state) {
+        preferences = saved.state.preferences;
+      } else {
+        const set = new Set(preferences.favoriteSkinIds || []);
+        if (set.has(skinId)) set.delete(skinId);
+        else set.add(skinId);
+        preferences = normalizePreferences({ ...preferences, favoriteSkinIds: [...set] });
+      }
+      applyCompositeVisuals();
+      return {
+        ok: saved.ok,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : "",
+      };
     },
     async updateTweaksConfig(patch) {
       config = normalizeConfig({ ...config, ...patch }, { fallbackCustomAccentHex: lastValidCustomHex });
@@ -635,17 +957,28 @@ export async function activateTweaks(ctx) {
     },
     async saveCustomSkin(skin, { activate = true } = {}) {
       cancelHotVarRaf();
-      const existingIds = customSkins.map((s) => s.id);
+      const readRes = await readTrustedMetaBase();
+      if (!readRes.ok) {
+        throw new Error("皮肤索引暂时不可读，已取消保存以防覆盖已有自定义皮肤列表");
+      }
       const { skin: saved, index } = await saveCustomSkinToStorage(ctx, skin, {
-        activeSkinId,
-        preferences,
-        customSkinIds: existingIds,
+        activeSkinId: readRes.base.activeSkinId,
+        preferences: readRes.base.preferences,
+        customSkinIds: readRes.base.customSkinIds,
         activate,
       });
+      persistedCustomSkinIds = index;
+      persistedSkinStateSnapshot = {
+        activeSkinId: activate ? saved.id : readRes.base.activeSkinId,
+        preferences: readRes.base.preferences,
+        customSkinIds: [...index],
+      };
       const map = new Map(customSkins.map((s) => [s.id, s]));
       map.set(saved.id, saved);
       customSkins = index.map((id) => map.get(id)).filter(Boolean);
       if (activate) {
+        explicitUserOverride = true;
+        preservedHandoffDom = false;
         activeSkinId = saved.id;
         previewSkin = null;
       }
@@ -654,12 +987,21 @@ export async function activateTweaks(ctx) {
       return saved;
     },
     async deleteCustomSkin(skinId) {
-      const existingIds = customSkins.map((s) => s.id);
+      const readRes = await readTrustedMetaBase();
+      if (!readRes.ok) {
+        throw new Error("皮肤索引暂时不可读，已取消删除以防破坏自定义皮肤列表");
+      }
       const nextIds = await deleteCustomSkinFromStorage(ctx, skinId, {
-        activeSkinId,
-        preferences,
-        customSkinIds: existingIds,
+        activeSkinId: readRes.base.activeSkinId,
+        preferences: readRes.base.preferences,
+        customSkinIds: readRes.base.customSkinIds,
       });
+      persistedCustomSkinIds = nextIds;
+      persistedSkinStateSnapshot = {
+        activeSkinId: readRes.base.activeSkinId === skinId ? OFFICIAL_SKIN_ID : readRes.base.activeSkinId,
+        preferences: readRes.base.preferences,
+        customSkinIds: [...nextIds],
+      };
       const map = new Map(customSkins.map((s) => [s.id, s]));
       map.delete(skinId);
       customSkins = nextIds.map((id) => map.get(id)).filter(Boolean);
@@ -684,9 +1026,18 @@ export async function activateTweaks(ctx) {
       return blobAssets.exportSkinAsZip(skin);
     },
     async cleanupOrphans() {
-      const out = await blobAssets.cleanupOrphanBlobs(customSkins);
+      const latest = await readSkinStateFromStorage(ctx);
+      if (latest.metaReadFailed || latest.hadError || latest.customSkinIds.length !== latest.customSkins.length) {
+        return { deletedCount: 0, reclaimedBytes: 0, skipped: true, reason: "皮肤配置暂未读取完整，已跳过清理以保护正在使用的素材，请稍后重试" };
+      }
+      const referencedSkins = [...customSkins];
+      const knownIds = new Set(referencedSkins.map((s) => s.id));
+      for (const skin of latest.customSkins) {
+        if (!knownIds.has(skin.id)) referencedSkins.push(skin);
+      }
+      const out = await blobAssets.cleanupOrphanBlobs(referencedSkins);
       await runtime.refreshDiagnostics();
-      return out;
+      return { ...out, skipped: false };
     },
     async refreshDiagnostics() {
       const doc = getDoc();
@@ -714,9 +1065,25 @@ export async function activateTweaks(ctx) {
     },
   };
 
+  function clearOwnedDomVisuals(doc) {
+    if (isRootOwner(doc, instanceId)) {
+      doc?.documentElement?.removeAttribute?.("data-ekdp-window-active");
+      doc?.documentElement?.removeAttribute?.("data-ekdp-motion-frozen");
+      clearSkinHotVars(doc);
+      clearSemanticAnchors(doc);
+      syncSkinRootAttributes(doc, { active: false, composerEffect: "none" });
+      clearRootOwner(doc, instanceId);
+      notifyHostThemeSync(doc);
+    }
+    composerFxManager.remove();
+    backdropManager.remove();
+    styleManager.removeStylesheet();
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
+    clearStorageRetry();
     cancelHotVarRaf();
     sidebarTidyDispose?.();
     sidebarTidyDispose = null;
@@ -733,31 +1100,69 @@ export async function activateTweaks(ctx) {
     panelHandle = null;
     globalThis.removeEventListener?.(UPDATED_EVENT, onTweaksUpdated);
     globalThis.removeEventListener?.("storage", onWindowStorage);
-    getDoc()?.removeEventListener?.("visibilitychange", onVisibilityChange);
-    getDoc()?.defaultView?.removeEventListener?.("focus", onWindowFocus);
-    getDoc()?.defaultView?.removeEventListener?.("blur", updateWindowActivity);
-    getDoc()?.documentElement?.removeAttribute?.("data-ekdp-window-active");
-    getDoc()?.documentElement?.removeAttribute?.("data-ekdp-motion-frozen");
-    clearSkinHotVars(getDoc());
-    clearSemanticAnchors(getDoc());
-    syncSkinRootAttributes(getDoc(), { active: false, composerEffect: "none" });
-    composerFxManager.remove();
-    backdropManager.remove();
-    styleManager.removeStylesheet();
-    notifyHostThemeSync(getDoc());
-    blobAssets.dispose();
+    const doc = getDoc();
+    doc?.removeEventListener?.("visibilitychange", onVisibilityChange);
+    doc?.defaultView?.removeEventListener?.("focus", onWindowFocus);
+    doc?.defaultView?.removeEventListener?.("blur", updateWindowActivity);
+
+    const wasOwner = isRootOwner(doc, instanceId);
+    const handoff = globalThis[REMOUNT_HANDOFF_KEY];
+    const shouldHandoff = Boolean(
+      handoff
+      && typeof handoff === "object"
+      && handoff.active === true
+      && (!handoff.expiresAt || Date.now() <= handoff.expiresAt)
+      && wasOwner
+      && (lastAppliedActive || styleManager.hasExistingNonEmptyStylesheet() || Boolean(doc?.querySelector?.("[data-ekdp-composer-fx]"))),
+    );
+    if (shouldHandoff) {
+      // Host UI remount in progress: preserve the active skin stylesheet,
+      // backdrop, hot vars, root attributes, and referenced blob: URLs until
+      // the next Tweaks instance takes over and replaces them cleanly.
+      styleManager.detachObserver();
+      composerFxManager.stopMotion();
+      deferBlobCleanup(blobAssets.detachActiveUrls(), getDoc);
+      if (handoff.fallbackTimer) clearTimeout(handoff.fallbackTimer);
+      handoff.fallbackTimer = setTimeout(() => {
+        handoff.fallbackTimer = null;
+        clearOwnedDomVisuals(getDoc());
+        flushDeferredBlobCleanup(getDoc(), { force: true });
+      }, REMOUNT_HANDOFF_FALLBACK_MS);
+    } else {
+      clearOwnedDomVisuals(doc);
+      blobAssets.dispose();
+      if (wasOwner) {
+        flushDeferredBlobCleanup(doc, { force: true });
+      }
+    }
+
     soundEngine.dispose();
     subscribers.clear();
-    broadcastSkinState();
+    // Only broadcast official state when THIS instance actually owned the DOM
+    // and performed final non-handoff teardown; a late old instance or handoff
+    // must never broadcast `official` over a live newer instance.
+    if (!shouldHandoff && wasOwner) {
+      broadcastSkinState();
+    }
   }
 
   ctx?.onDispose?.(dispose);
   if (disposed) return { status: "disposed", dispose };
 
+  // Take ownership of any handoff DOM immediately (without clearing existing
+  // skin styles or composer effects while async storage reads are in flight).
+  cancelPendingHandoffCleanup();
+  claimRootOwner(getDoc(), instanceId);
+  styleManager.claimExistingStylesheet();
+  backdropManager.claimExisting();
+  const claimedComposerFx = composerFxManager.claimExisting();
+  preservedHandoffDom = styleManager.hasExistingNonEmptyStylesheet() || Boolean(claimedComposerFx);
+
   const themeSub = ctx?.ui?.onThemeChange?.((theme) => {
     const nextScheme = theme?.scheme === "dark" ? "dark" : "light";
     if (nextScheme === currentScheme) return;
     currentScheme = nextScheme;
+    if (!hasLoadedSkinState && preservedHandoffDom) return;
     applyCompositeVisuals();
   });
   if (themeSub) disposables.push(themeSub);

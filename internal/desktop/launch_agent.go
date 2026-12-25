@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -167,6 +166,14 @@ type launchController interface {
 
 type systemLaunch struct{}
 
+const launchctlCommandTimeout = 3 * time.Second
+
+func runLaunchctlCommand(args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), launchctlCommandTimeout)
+	defer cancel()
+	return platform.BackgroundCommand(ctx, "/bin/launchctl", args...).CombinedOutput()
+}
+
 func (systemLaunch) installed(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
@@ -174,23 +181,28 @@ func (systemLaunch) installed(path string) bool {
 
 func (systemLaunch) loaded(label string) bool {
 	domain := fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
-	err := exec.Command("/bin/launchctl", "print", domain).Run()
+	_, err := runLaunchctlCommand("print", domain)
 	return err == nil
 }
 
 func (systemLaunch) bootstrap(plist string) error {
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	return exec.Command("/bin/launchctl", "bootstrap", domain, plist).Run()
+	_, err := runLaunchctlCommand("bootstrap", domain, plist)
+	return err
 }
 
 func (systemLaunch) bootout(label string) error {
 	domain := fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
-	return exec.Command("/bin/launchctl", "bootout", domain).Run()
+	_, err := runLaunchctlCommand("bootout", domain)
+	return err
 }
 
 var (
-	launches         launchController = systemLaunch{}
-	selfBootoutDelay                  = time.Second
+	launches           launchController = systemLaunch{}
+	selfBootoutDelay                    = time.Second
+	launchctlPrintFunc                  = func(label string) ([]byte, error) {
+		return runLaunchctlCommand("print", fmt.Sprintf("gui/%d/%s", os.Getuid(), label))
+	}
 )
 
 func managedCoreExecutable(dataDir string) string {
@@ -198,11 +210,9 @@ func managedCoreExecutable(dataDir string) string {
 }
 
 // LaunchdManagedCore reports whether the resident copy in dataDir is the login
-// item launchd keeps alive. Only then must an update hand the candidate to
-// launchd instead of starting a second detached --resident process. The loaded
-// job's own program path is checked too: another installation may have a job
-// with the same label, and handing the candidate to it would start the wrong
-// binary.
+// item launchd keeps alive. Both the disk plist and the live loaded launchd
+// service (program + arguments including --data-dir) are strictly verified via
+// the shared platform verifier; unknown or partial metadata fails closed.
 func LaunchdManagedCore(dataDir string) bool {
 	if !managedCoreRegistered(dataDir) {
 		return false
@@ -214,27 +224,12 @@ func LaunchdManagedCore(dataDir string) bool {
 	if !launches.installed(path) || !launches.loaded(managedCoreLabel) {
 		return false
 	}
-	program, err := loadedLaunchProgram(managedCoreLabel)
+	output, err := launchctlPrintFunc(managedCoreLabel)
 	if err != nil {
 		return false
 	}
-	return program == "" || program == managedCoreExecutable(dataDir)
-}
-
-// loadedLaunchProgram reads the program path of a loaded job from launchctl.
-func loadedLaunchProgram(label string) (string, error) {
-	output, err := exec.Command("/bin/launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Output()
-	if err != nil {
-		return "", err
-	}
-	for _, line := range strings.Split(string(output), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "program = ") {
-			continue
-		}
-		return strings.TrimSpace(strings.TrimPrefix(line, "program = ")), nil
-	}
-	return "", nil
+	printed := platform.ParseLaunchctlPrint(string(output))
+	return platform.VerifyLoadedLaunchdCore(printed, dataDir, managedCoreExecutable(dataDir)) == nil
 }
 
 func managedCoreRegistered(dataDir string) bool {
@@ -245,9 +240,8 @@ func managedCoreRegistered(dataDir string) bool {
 	if err != nil {
 		return false
 	}
-	data, err := os.ReadFile(path)
-	prefix := "<key>ProgramArguments</key><array><string>" + xmlEscape(managedCoreExecutable(dataDir)) + "</string>"
-	return err == nil && strings.Contains(string(data), prefix)
+	_, err = platform.VerifyLaunchdCorePlist(path, managedCoreLabel, dataDir, managedCoreExecutable(dataDir))
+	return err == nil
 }
 
 func LaunchAgentStatus() LaunchAgentState {

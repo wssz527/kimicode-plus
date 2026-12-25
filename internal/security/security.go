@@ -31,14 +31,16 @@ type grant struct {
 	expires     time.Time
 }
 type Guard struct {
-	mu         sync.Mutex
-	host       string
-	pairing    string
-	grants     map[string]grant
-	window     time.Time
-	requests   int
-	pairWindow time.Time
-	pairs      int
+	mu             sync.Mutex
+	host           string
+	pairing        string
+	grants         map[string]grant
+	window         time.Time
+	requests       int
+	healthWindow   time.Time
+	healthRequests int
+	pairWindow     time.Time
+	pairs          int
 }
 
 func Random() string {
@@ -114,6 +116,50 @@ func (g *Guard) limited() bool {
 	}
 	g.requests++
 	return g.requests > 200
+}
+
+func (g *Guard) healthLimited() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	if now.Sub(g.healthWindow) > time.Second {
+		g.healthWindow = now
+		g.healthRequests = 0
+	}
+	g.healthRequests++
+	return g.healthRequests > 60
+}
+
+func isLoopbackHost(hostPort string) bool {
+	host := strings.TrimSpace(hostPort)
+	if host == "" {
+		return false
+	}
+	if strings.HasPrefix(host, "[") {
+		end := strings.Index(host, "]")
+		if end <= 1 {
+			return false
+		}
+		host = host[1:end]
+	} else if colon := strings.LastIndex(host, ":"); colon >= 0 {
+		host = host[:colon]
+	}
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// isAuthenticatedHealthProbe identifies a loopback GET /enhance/v1/health carrying
+// a valid pairing or core:read session bearer token so liveness probes are isolated
+// from general API request bursts while preserving all host/origin/auth gates.
+func (g *Guard) isAuthenticatedHealthProbe(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.URL.Path != "/enhance/v1/health" || !isLoopbackHost(r.Host) {
+		return false
+	}
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") {
+		return false
+	}
+	status, _ := g.authorize(strings.TrimPrefix(auth, "Bearer "), "core:read")
+	return status == authOK
 }
 func permission(r *http.Request) string {
 	p := strings.TrimPrefix(r.URL.Path, "/enhance/v1/")
@@ -289,7 +335,12 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 			httpx.Fail(w, 403, "ORIGIN_DENIED", "跨站请求被拒绝")
 			return
 		}
-		if g.limited() {
+		if g.isAuthenticatedHealthProbe(r) {
+			if g.healthLimited() {
+				httpx.Fail(w, 429, "RATE_LIMIT", "健康检查请求过于频繁，请稍后再试")
+				return
+			}
+		} else if g.limited() {
 			httpx.Fail(w, 429, "RATE_LIMIT", "请求过于频繁，请稍后再试")
 			return
 		}

@@ -53,10 +53,33 @@ func attachRunningWindowsMainUnlocked(ctx context.Context, options AttachOptions
 	}
 	key := windowsLiveAttachKeyWithHash(proc, options, resolved.BundleHash)
 	if options.SkipCurrent {
-		state := ReadAttachState(options.DataDir)
+		state, stateErr := readAttachStateStrict(options.DataDir)
+		if stateErr != nil {
+			return &AttachResult{
+				Status:        "skipped",
+				HostPID:       proc.PID,
+				Daily:         options.Profile == "",
+				Platform:      "windows",
+				SkipReason:    "attach-state-read-error",
+				stateRecorded: true,
+			}, nil
+		}
 		if recordedKey, _ := state["attachKey"].(string); recordedKey != "" {
-			if state["transport"] == "main-loopback-rpc" && attachStateMatchesLiveCore(ctx, options.DataDir, state, key, options) {
-				return nil, nil
+			if state["transport"] == "main-loopback-rpc" {
+				verdict, reason := attachStateMatchesLiveCoreVerdict(ctx, options.DataDir, state, key, options)
+				switch verdict {
+				case attachSkipMatch:
+					return nil, nil
+				case attachSkipUnknown:
+					return &AttachResult{
+						Status:        "skipped",
+						HostPID:       proc.PID,
+						Daily:         options.Profile == "",
+						Platform:      "windows",
+						SkipReason:    reason,
+						stateRecorded: true,
+					}, nil
+				}
 			}
 		} else {
 			runtimePID, runtimeErr := readCoreRuntimePID(options.DataDir)
@@ -65,10 +88,31 @@ func attachRunningWindowsMainUnlocked(ctx context.Context, options AttachOptions
 				if runtimeErr != nil {
 					corePID = os.Getpid()
 				}
-				if windowsCurrentAttachStateForDir(options.DataDir, proc, state, false, corePID) == "attached" &&
-					verifyLiveCoreForSkip(ctx, corePID, options.CoreURL, options.PairingToken) {
-					return nil, nil
+				if windowsCurrentAttachStateForDir(options.DataDir, proc, state, false, corePID) == "attached" {
+					verdict, reason := verifyLiveCoreForSkipWithOptions(ctx, corePID, options)
+					switch verdict {
+					case attachSkipMatch:
+						return nil, nil
+					case attachSkipUnknown:
+						return &AttachResult{
+							Status:        "skipped",
+							HostPID:       proc.PID,
+							Daily:         options.Profile == "",
+							Platform:      "windows",
+							SkipReason:    reason,
+							stateRecorded: true,
+						}, nil
+					}
 				}
+			} else {
+				return &AttachResult{
+					Status:        "skipped",
+					HostPID:       proc.PID,
+					Daily:         options.Profile == "",
+					Platform:      "windows",
+					SkipReason:    "runtime-read-error",
+					stateRecorded: true,
+				}, nil
 			}
 		}
 	}

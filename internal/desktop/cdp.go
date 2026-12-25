@@ -421,14 +421,31 @@ func (i HostIdentity) Contract() (HostContract, error) {
 }
 
 type CDP struct {
-	pid     int
-	conn    *websocket.Conn
-	writeMu sync.Mutex
-	mu      sync.Mutex
-	next    int
-	pending map[int]chan cdpResponse
-	closed  chan struct{}
-	once    sync.Once
+	pid      int
+	conn     *websocket.Conn
+	writeMu  sync.Mutex
+	mu       sync.Mutex
+	next     int
+	pending  map[int]chan cdpResponse
+	closed   chan struct{}
+	closeErr error
+	once     sync.Once
+}
+
+// ErrCDPDisconnected indicates that the temporary inspector WebSocket closed
+// while an evaluation was in flight, so the host-side outcome is unknown.
+var ErrCDPDisconnected = errors.New("宿主调试连接已断开")
+
+type cdpNotSentError struct {
+	err error
+}
+
+func (e *cdpNotSentError) Error() string { return e.err.Error() }
+func (e *cdpNotSentError) Unwrap() error { return e.err }
+
+func isCDPNotSent(err error) bool {
+	var target *cdpNotSentError
+	return errors.As(err, &target)
 }
 
 type cdpResponse struct {
@@ -500,7 +517,28 @@ func WaitInspectorGone(ctx context.Context, timeout time.Duration) bool {
 // else runs. The window is deliberately short: the previous 90s budget meant a
 // stuck attach left a live debugging port on the client for over a minute.
 func inspectorDeadlineExpression(pid int) string {
-	return fmt.Sprintf(`(()=>{if(process.pid!==%d||process.type!=='browser')throw new Error('调试端点不是预期的宿主主进程');const load=typeof require==='function'?require:process.mainModule.require.bind(process.mainModule);const inspector=load('node:inspector');clearTimeout(globalThis.__ekdDeadline);globalThis.__ekdDeadline=setTimeout(()=>{try{inspector.close()}catch{}},12000);return{pid:process.pid,type:process.type,electron:process.versions.electron};})()`, pid)
+	return inspectorDeadlineExpressionWithTimeout(pid, darwinInspectorFuse)
+}
+
+func inspectorDeadlineExpressionWithTimeout(pid int, timeout time.Duration) string {
+	if timeout < 250*time.Millisecond {
+		timeout = 250 * time.Millisecond
+	}
+	if timeout > darwinBootstrapFuse {
+		timeout = darwinBootstrapFuse
+	}
+	return fmt.Sprintf(`(()=>{if(process.pid!==%d||process.type!=='browser')throw new Error('调试端点不是预期的宿主主进程');const load=typeof require==='function'?require:process.mainModule.require.bind(process.mainModule);const inspector=load('node:inspector');clearTimeout(globalThis.__ekdDeadline);globalThis.__ekdDeadline=setTimeout(()=>{try{inspector.close()}catch{}},%d);return{pid:process.pid,type:process.type,electron:process.versions.electron};})()`, pid, timeout.Milliseconds())
+}
+
+// RefreshDeadline resets the host-side temporary inspector auto-close timer to
+// a bounded budget before a longer stage (such as bootstrap installation),
+// keeping the safety fuse active while preventing premature self-close.
+func (c *CDP) RefreshDeadline(ctx context.Context, timeout time.Duration) error {
+	if c == nil || c.pid <= 0 {
+		return nil
+	}
+	_, err := c.Evaluate(ctx, inspectorDeadlineExpressionWithTimeout(c.pid, timeout))
+	return err
 }
 
 // closeInspectorExpression clears the deadline and closes the inspector from
@@ -645,12 +683,49 @@ func closeInspectorPort(ctx context.Context, pid int) error {
 	return errors.New(inspectorCloseGuidance)
 }
 
+func sanitizeCDPCloseReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	if status := websocket.CloseStatus(err); status != -1 {
+		return fmt.Sprintf("ws-close-%d", int(status))
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "eof"):
+		return "eof"
+	case strings.Contains(msg, "reset"):
+		return "connection-reset"
+	case strings.Contains(msg, "closed"):
+		return "closed"
+	default:
+		return "read-error"
+	}
+}
+
+func (c *CDP) disconnectedErr() error {
+	c.mu.Lock()
+	cause := c.closeErr
+	c.mu.Unlock()
+	if reason := sanitizeCDPCloseReason(cause); reason != "" {
+		return fmt.Errorf("%w（%s）", ErrCDPDisconnected, reason)
+	}
+	return ErrCDPDisconnected
+}
+
 func (c *CDP) read() {
 	defer close(c.closed)
 	for {
 		_, data, err := c.conn.Read(context.Background())
 		if err != nil {
 			c.mu.Lock()
+			c.closeErr = err
 			for id, pending := range c.pending {
 				close(pending)
 				delete(c.pending, id)
@@ -688,21 +763,32 @@ func (c *CDP) call(ctx context.Context, method string, params map[string]any) (j
 		delete(c.pending, id)
 		c.mu.Unlock()
 	}()
+	// Only failures proven to occur BEFORE conn.Write is invoked may be marked
+	// not-sent. Once conn.Write is entered, a write error cannot prove the host
+	// did not receive the frame, so it must be treated as an unknown outcome.
+	if err := ctx.Err(); err != nil {
+		return nil, &cdpNotSentError{err: err}
+	}
+	select {
+	case <-c.closed:
+		return nil, &cdpNotSentError{err: c.disconnectedErr()}
+	default:
+	}
 	payload, _ := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
 	c.writeMu.Lock()
 	err := c.conn.Write(ctx, websocket.MessageText, payload)
 	c.writeMu.Unlock()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w（write-error：%v）", ErrCDPDisconnected, sanitizeCDPCloseReason(err))
 	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-c.closed:
-		return nil, errors.New("宿主调试连接已断开")
+		return nil, c.disconnectedErr()
 	case response, ok := <-pending:
 		if !ok {
-			return nil, errors.New("宿主调试连接已断开")
+			return nil, c.disconnectedErr()
 		}
 		if response.Error != nil {
 			return nil, errors.New(response.Error.Message)
@@ -752,7 +838,7 @@ func (c *CDP) Close(ctx context.Context) error {
 		// socket and treat WaitInspectorGone as the source of truth.
 		closeErr := c.conn.Close(websocket.StatusNormalClosure, "ekd detach")
 		_ = c.conn.CloseNow()
-		if WaitInspectorGone(ctx, 15*time.Second) {
+		if WaitInspectorGone(ctx, darwinBootstrapFuse+2*time.Second) {
 			return
 		}
 		err = errors.Join(errors.New("临时调试端点没有关闭，请正常退出客户端后重试"), closeErr)

@@ -229,3 +229,63 @@ func TestNativeActionPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthenticatedHealthIsolatedFromGeneralRateLimitBurst(t *testing.T) {
+	g := New("127.0.0.1:4321")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /enhance/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"OK"}`))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	h := g.Wrap(mux)
+
+	session := g.IssueSessionToken([]string{"core:read", "models:read"})
+	doReq := func(path, host, origin, fetchSite, token string) int {
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
+		r.Host = host
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if fetchSite != "" {
+			r.Header.Set("Sec-Fetch-Site", fetchSite)
+		}
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	// Exhaust the 200 req/s general API bucket.
+	rateLimited := 0
+	for i := 0; i < 220; i++ {
+		if code := doReq("/enhance/v1/models", g.host, "", "", session); code == http.StatusTooManyRequests {
+			rateLimited++
+		}
+	}
+	if rateLimited == 0 {
+		t.Fatal("general API burst of 220 requests did not trigger 429")
+	}
+
+	// Authenticated loopback /enhance/v1/health probes must still return 200.
+	if code := doReq("/enhance/v1/health", g.host, "", "", g.PairingToken()); code != http.StatusOK {
+		t.Fatalf("pairing-authenticated health got %d during API burst, want 200", code)
+	}
+	if code := doReq("/enhance/v1/health", g.host, "", "", session); code != http.StatusOK {
+		t.Fatalf("session-authenticated health got %d during API burst, want 200", code)
+	}
+
+	// Unauthenticated or cross-site health requests must NOT bypass protections.
+	if code := doReq("/enhance/v1/health", g.host, "", "", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("unauthenticated health bypassed general rate limit: got %d, want 429", code)
+	}
+	if code := doReq("/enhance/v1/health", g.host, "https://evil.example", "", g.PairingToken()); code != http.StatusForbidden {
+		t.Fatalf("foreign origin health got %d, want 403", code)
+	}
+	if code := doReq("/enhance/v1/health", g.host, "", "cross-site", g.PairingToken()); code != http.StatusForbidden {
+		t.Fatalf("cross-site health got %d, want 403", code)
+	}
+}

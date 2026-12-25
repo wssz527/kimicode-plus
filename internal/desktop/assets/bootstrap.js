@@ -16,6 +16,12 @@ async function installNativeBootstrap(options) {
   globalThis.__ekdNativeBootEpoch = bootEpoch;
   const epochStale = () => globalThis.__ekdNativeBootEpoch !== bootEpoch;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const stageError = (stage, cause) => {
+    const msg = cause?.message || String(cause || '未知错误');
+    const tagged = new Error(msg.startsWith('[ekd-stage:') ? msg : `[ekd-stage:${stage}] ${msg}`);
+    tagged.ekdStage = stage;
+    return tagged;
+  };
   const bounded = (promise, ms, label) => Promise.race([
     promise,
     sleep(ms).then(() => { throw new Error(label + '超时（' + ms + 'ms）'); }),
@@ -27,7 +33,9 @@ async function installNativeBootstrap(options) {
   await bounded(Promise.race([prevBoot, sleep(3000).then(() => 'prev-boot-timeout')]), 3500, '等待上一次引导');
   if (epochStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   if (bootStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
-  if (globalThis.__ekdNative) await globalThis.__ekdNative.cleanup();
+  if (globalThis.__ekdNative) {
+    try { await globalThis.__ekdNative.cleanup(); } catch (err) { throw stageError('cleanup', err); }
+  }
   if (epochStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   if (bootStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   const isMainRendererURL = url => {
@@ -42,7 +50,7 @@ async function installNativeBootstrap(options) {
   // session all outlive one window, and only the per-window state is dropped.
   const findMainContents = () => webContents.getAllWebContents().find(item => !item.isDestroyed() && isMainRendererURL(item.getURL()));
   const initialWC = findMainContents();
-  if (!initialWC) throw new Error('隔离主窗口未找到');
+  if (!initialWC) throw stageError('window', '隔离主窗口未找到');
   let currentWC = initialWC;
   const mainWindow = () => (currentWC && !currentWC.isDestroyed() ? currentWC : null);
   function requireMainWindow() {
@@ -82,14 +90,19 @@ async function installNativeBootstrap(options) {
     const expiresAtMs = Date.parse(pair.expiresAt);
     return { sessionToken: pair.sessionToken, expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : Date.now() + 12 * 60 * 60 * 1000 };
   }
-  const initialPair = await pairCore(options.pairingToken);
+  let initialPair;
+  try {
+    initialPair = await pairCore(options.pairingToken);
+  } catch (err) {
+    throw stageError('pair', err);
+  }
   if (bootStale()) return { status: 'removed', transport: 'main-loopback-rpc', protocol: 1, appVersion: app.getVersion(), electron: process.versions.electron };
   let coreToken = initialPair.sessionToken;
   let coreTokenExpiresAtMs = initialPair.expiresAtMs;
   let pairedWith = options.pairingToken;
   const pairedVersion = typeof options.coreVersion === 'string' ? options.coreVersion.trim() : '';
   let pairing = null;
-  const state = { channels: new Map(), windows: new Map(), windowOps: new Map(), windowTokens: new Map(), windowOpEpoch: 0, closeAllEpoch: 0, pluginCloseEpoch: new Map(), windowClosed: new WeakMap(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null, themeStamp: null, themeEpoch: 0 };
+  const state = { channels: new Map(), windows: new Map(), windowOps: new Map(), windowTokens: new Map(), windowOpEpoch: 0, closeAllEpoch: 0, pluginCloseEpoch: new Map(), windowClosed: new WeakMap(), views: new Map(), pluginViews: new Map(), pluginViewTokens: new Map(), pluginViewOwners: new Map(), pluginViewQueues: new Map(), pluginCommands: new Map(), bounds: new Map(), bindChains: new Map(), rebindTimer: null, cleanupPromise: null, browserWindow: null, server: null, cleanup: null, overlayEntries: [], activeOverlayMenu: null, themeStamp: null, themeEpoch: 0, ready: false, mainContentsId: null, mainBindSeq: 0 };
   globalThis.__ekdNative = state;
   let appQuitting = false;
   const windowLifecycle = new WeakMap();
@@ -1062,6 +1075,9 @@ async function installNativeBootstrap(options) {
     const prev = state.bindChains.get(contentsId) || Promise.resolve();
     const run = prev.catch(() => {}).then(async () => {
       if (state.cleaned || !target || target.isDestroyed()) return { status: 'removed' };
+      const isHostSurface = surface === 'host';
+      const hostBindSeq = isHostSurface ? ++state.mainBindSeq : 0;
+      if (isHostSurface) state.ready = false;
       dropCommandRoutes(contentsId);
       releaseOwnedPluginViews(contentsId);
       const key = crypto.randomBytes(32).toString('base64url');
@@ -1071,7 +1087,7 @@ async function installNativeBootstrap(options) {
       // gives the new page a strictly larger epoch than any event the old
       // page can still have in flight, so a late stale payload can neither
       // be applied nor push the stamp above the fresh page's baseline.
-      const themeEpoch = surface === 'host' ? ++state.themeEpoch : 0;
+      const themeEpoch = isHostSurface ? ++state.themeEpoch : 0;
       const config = {
         endpoint: state.endpoint, bridgeKey: key, instanceId, moduleSource: options.moduleSource, cssSource: options.cssSource,
         coreURL: options.windowsMainBridge ? options.coreURL : '',
@@ -1090,10 +1106,10 @@ async function installNativeBootstrap(options) {
         bindTimer = setInterval(() => {
           if (epochStale()) {
             clearInterval(bindTimer);
-            reject(new Error('渲染器安装被更新的引导取代'));
+            reject(stageError('window', '渲染器安装被更新的引导取代'));
           } else if (Date.now() - started >= 12000) {
             clearInterval(bindTimer);
-            reject(new Error('渲染器安装等待超时（12000ms）'));
+            reject(stageError('renderer-install', '渲染器安装等待超时（12000ms）'));
           }
         }, 50);
       });
@@ -1101,10 +1117,17 @@ async function installNativeBootstrap(options) {
       try {
         const attempt = target.executeJavaScript('(' + options.rendererSource + ')(' + JSON.stringify(config) + ')');
         mounted = await Promise.race(cancelled ? [attempt, bindGuard, cancelled] : [attempt, bindGuard]);
+      } catch (err) {
+        if (isHostSurface && state.mainBindSeq === hostBindSeq) state.ready = false;
+        if (!target || target.isDestroyed() || state.cleaned || epochStale()) {
+          throw stageError('window', err);
+        }
+        throw stageError('renderer-install', err);
       } finally {
         clearInterval(bindTimer);
       }
-      if (surface === 'host' && mounted?.status === 'installed' && target === mainWindow()) {
+      if (isHostSurface && mounted?.status === 'installed' && !state.cleaned && target === mainWindow() && state.mainBindSeq === hostBindSeq && state.channels.has(contentsId)) {
+        state.ready = true;
         state.themeStamp = { epoch: themeEpoch, seq: 0 };
         await alignPluginWindowsToMain(target).catch(error => console.warn('KimiCode+ host theme alignment failed', error?.message || String(error)));
       }
@@ -1777,7 +1800,11 @@ async function installNativeBootstrap(options) {
     ipcMain.on('kimi:browser-overlay-dismiss', onOverlayClosed);
   }
   state.server = server;
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  try {
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  } catch (err) {
+    throw stageError('rpc', err);
+  }
   state.endpoint = 'http://127.0.0.1:' + server.address().port;
   // One window's listeners. They are installed per window and removed with that
   // same window, so the reopen path cannot accumulate handlers across windows.
@@ -1794,6 +1821,9 @@ async function installNativeBootstrap(options) {
   // state that belonged to that window goes away, so a reopened window starts
   // from a clean slate without a second integration or a leaked channel.
   function dropWindowState(contentsId) {
+    if (state.mainContentsId === contentsId) {
+      state.ready = false;
+    }
     const instanceId = state.channels.get(contentsId)?.instanceId;
     if (instanceId) {
       for (const lock of state.pluginViewQueues.keys()) {
@@ -1820,6 +1850,8 @@ async function installNativeBootstrap(options) {
     if (!contents) return;
     unattachMainWebContents(contents);
     currentWC = null;
+    state.ready = false;
+    state.mainContentsId = null;
     if (!state.cleaned) {
       state.overlayEntries = [];
       state.activeOverlayMenu = null;
@@ -1827,8 +1859,10 @@ async function installNativeBootstrap(options) {
     }
   };
   function attachMainWebContents(next) {
-    if (!next || next.isDestroyed()) throw new Error('增强主窗口尚未打开，请从托盘菜单或 Dock 重新打开 Kimi Code 窗口');
+    if (!next || next.isDestroyed()) throw stageError('window', '增强主窗口尚未打开，请从托盘菜单或 Dock 重新打开 Kimi Code 窗口');
     currentWC = next;
+    state.mainContentsId = next.id;
+    state.ready = false;
     next.on('did-finish-load', onMainDidFinishLoad);
     next.on('will-frame-navigate', onMainWillFrameNavigate);
     next.once('destroyed', onMainDestroyed);
@@ -1855,6 +1889,8 @@ async function installNativeBootstrap(options) {
   if (typeof app?.once === 'function') app.once('before-quit', onBeforeQuit);
   state.cleanup = () => (state.cleanupPromise ??= (async () => {
     state.cleaned = true;
+    state.ready = false;
+    state.mainContentsId = null;
     for (const [kind, win] of state.windows) {
       if (isPluginWindowKind(kind) && win && !win.isDestroyed()) {
         try {

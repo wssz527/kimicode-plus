@@ -37,6 +37,7 @@ const (
 
 func init() {
 	coreProcessAlive = windowsCoreProcessAlive
+	coreProcessAliveVerdict = windowsCoreProcessAliveStatus
 	runtimePortListeners = windowsListListeners
 	windowsFinalPathNative = windowsCanonicalPath
 	windowsAttachHealthyInstanceAliveDefault = windowsHealthyInstanceAlive
@@ -51,20 +52,31 @@ func init() {
 	windowsEscapeArgument = syscall.EscapeArg
 }
 
-func windowsCoreProcessAlive(_ context.Context, pid int) bool {
+func windowsCoreProcessAliveStatus(_ context.Context, pid int) attachSkipVerdict {
 	if pid <= 0 {
-		return false
+		return attachSkipMismatch
 	}
 	handle, err := syscall.OpenProcess(winProcessQueryLimitedInformation, false, uint32(pid))
 	if err != nil {
-		return false
+		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			return attachSkipMismatch
+		}
+		// Access denied or transient OS failure cannot prove the core exited.
+		return attachSkipUnknown
 	}
 	defer syscall.CloseHandle(handle)
 	var exitCode uint32
 	if err := syscall.GetExitCodeProcess(handle, &exitCode); err != nil {
-		return false
+		return attachSkipUnknown
 	}
-	return exitCode == winStillActive
+	if exitCode == winStillActive {
+		return attachSkipMatch
+	}
+	return attachSkipMismatch
+}
+
+func windowsCoreProcessAlive(ctx context.Context, pid int) bool {
+	return windowsCoreProcessAliveStatus(ctx, pid) == attachSkipMatch
 }
 
 func verifyRuntimeImage(context.Context, ProcessInfo) error {
@@ -73,6 +85,10 @@ func verifyRuntimeImage(context.Context, ProcessInfo) error {
 
 func activateInspector(int) error {
 	return ErrUnsupportedPlatform
+}
+
+func isConnRefusedErr(err error) bool {
+	return errors.Is(err, windows.WSAECONNREFUSED)
 }
 
 func windowsCanonicalPath(candidate string) (string, error) {

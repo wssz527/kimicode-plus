@@ -214,6 +214,8 @@ func (f *hangHotDarwinCDP) Evaluate(ctx context.Context, expression string) (jso
 		return json.Marshal(map[string]any{"pid": f.pid, "type": "browser", "appVersion": "1.5.1", "electron": "40.4.1"})
 	case n == 2:
 		return json.Marshal(map[string]bool{"appMounted": true, "ptShell": true, "ptBody": true, "sideColumn": true, "sideFooter": true, "chat": true, "composer": true, "sideChat": true})
+	case expression == darwinBridgeProbeExpression:
+		return json.RawMessage(`{"present":false,"cleaned":true,"listening":false,"hasReady":true,"ready":false,"hasChannels":false}`), nil
 	case strings.Contains(expression, `globalThis.__ekdNative?.cleanup`):
 		return json.RawMessage(`true`), nil
 	case strings.Contains(expression, `"hostUiSource":"hot-update"`):

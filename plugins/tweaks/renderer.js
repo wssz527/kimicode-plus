@@ -3062,7 +3062,41 @@ function setLayerPaused(layer, paused) {
 // plugins/tweaks-src/src/services/host-style.js
 var STYLE_ATTR = "data-ekdp-tweaks";
 var STYLE_ATTR_VALUE = "1";
+var STYLE_OWNER_ATTR = "data-ekdp-tweaks-owner";
+var ROOT_OWNER_ATTR = "data-ekdp-tweaks-root-owner";
 var MONITOR_SIDEBAR_TIDY_CLASS = "ksb-sidebar-tidy";
+var OWNER_SEQ_KEY = /* @__PURE__ */ Symbol.for("ekdp.tweaks-owner-seq.v1");
+function nextTweaksOwnerId() {
+  const next = (Number(globalThis[OWNER_SEQ_KEY]) || 0) + 1;
+  globalThis[OWNER_SEQ_KEY] = next;
+  return `tweaks-${next}`;
+}
+function isOwnedTweaksNode(node, ownerId) {
+  if (!node) return false;
+  if (!ownerId) return true;
+  const current = node.getAttribute?.(STYLE_OWNER_ATTR);
+  return !current || current === ownerId;
+}
+function claimRootOwner(doc = globalThis.document, ownerId = "") {
+  const root = doc?.documentElement;
+  if (!root || !ownerId) return;
+  if (root.getAttribute?.(ROOT_OWNER_ATTR) !== ownerId) {
+    root.setAttribute?.(ROOT_OWNER_ATTR, ownerId);
+  }
+}
+function isRootOwner(doc = globalThis.document, ownerId = "") {
+  const root = doc?.documentElement;
+  if (!root || !ownerId) return true;
+  const current = root.getAttribute?.(ROOT_OWNER_ATTR);
+  return !current || current === ownerId;
+}
+function clearRootOwner(doc = globalThis.document, ownerId = "") {
+  const root = doc?.documentElement;
+  if (!root || !isRootOwner(doc, ownerId)) return;
+  if (root.hasAttribute?.(ROOT_OWNER_ATTR)) {
+    root.removeAttribute?.(ROOT_OWNER_ATTR);
+  }
+}
 var SIDEBAR_TIDY_OWNERS_ATTR = "data-ekdp-sidebar-tidy-owners";
 var TWEAKS_OWNER_ID = "tweaks";
 var MONITOR_OWNER_ID = "monitor";
@@ -3376,7 +3410,7 @@ function clearSemanticAnchors(doc = globalThis.document) {
     node.removeAttribute?.(SKIN_PART_ATTR);
   }
 }
-function createHostStyleManager(docProvider = () => globalThis.document) {
+function createHostStyleManager(docProvider = () => globalThis.document, { ownerId = nextTweaksOwnerId() } = {}) {
   let styleEl = null;
   let headObserver = null;
   let mountedCss = "";
@@ -3384,6 +3418,24 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
   function isStyleMounted() {
     const doc = docProvider();
     return Boolean(doc?.head && styleEl && styleEl.isConnected && styleEl.parentNode === doc.head);
+  }
+  function hasExistingNonEmptyStylesheet() {
+    const doc = docProvider();
+    if (!doc?.head) return false;
+    const node = isStyleMounted() ? styleEl : safeQuery(doc.head, `style[${STYLE_ATTR}="${STYLE_ATTR_VALUE}"]`);
+    return Boolean(node && typeof node.textContent === "string" && node.textContent.trim().length > 0);
+  }
+  function claimExistingStylesheet() {
+    const doc = docProvider();
+    if (!doc?.head) return null;
+    const existing = safeQuery(doc.head, `style[${STYLE_ATTR}="${STYLE_ATTR_VALUE}"]`);
+    if (existing && existing.parentNode === doc.head) {
+      styleEl = existing;
+      styleEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      mountedCss = typeof existing.textContent === "string" ? existing.textContent : "";
+      return styleEl;
+    }
+    return null;
   }
   function isStyleTrailing(doc) {
     if (!styleEl || styleEl.parentNode !== doc?.head) return false;
@@ -3397,7 +3449,7 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
   }
   function ensureMounted() {
     const doc = docProvider();
-    if (!doc?.head) return null;
+    if (!doc?.head || !isRootOwner(doc, ownerId)) return null;
     const node = ensureStyleElement();
     if (node && node.textContent !== mountedCss) node.textContent = mountedCss;
     if (observerTarget !== doc.head) {
@@ -3405,7 +3457,10 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
       headObserver = null;
       observerTarget = null;
       const dispose = observeHostDom({ target: doc.head, childList: true }, () => {
-        if (!isStyleMounted() || !isStyleTrailing(docProvider())) ensureMounted();
+        const currentDoc = docProvider();
+        if (!isRootOwner(currentDoc, ownerId)) return;
+        if (styleEl && !isOwnedTweaksNode(styleEl, ownerId)) return;
+        if (!isStyleMounted() || !isStyleTrailing(currentDoc)) ensureMounted();
       });
       if (dispose) {
         headObserver = dispose;
@@ -3427,6 +3482,7 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
         doc.head.append(styleEl);
       }
     }
+    styleEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
     if (!isStyleTrailing(doc)) doc.head.append(styleEl);
     return styleEl;
   }
@@ -3434,29 +3490,40 @@ function createHostStyleManager(docProvider = () => globalThis.document) {
     mountedCss = typeof css === "string" ? css : "";
     return ensureMounted();
   }
-  function removeStylesheet() {
-    const doc = docProvider();
-    mountedCss = "";
+  function detachObserver() {
     headObserver?.();
     headObserver = null;
     observerTarget = null;
+  }
+  function removeStylesheet() {
+    const doc = docProvider();
+    mountedCss = "";
+    detachObserver();
     if (styleEl) {
-      styleEl.remove?.();
+      if (isOwnedTweaksNode(styleEl, ownerId)) {
+        styleEl.remove?.();
+      }
       styleEl = null;
     }
     if (doc?.head?.querySelectorAll) {
       try {
         for (const stale of doc.head.querySelectorAll(`style[${STYLE_ATTR}="${STYLE_ATTR_VALUE}"]`)) {
-          stale.remove?.();
+          if (isOwnedTweaksNode(stale, ownerId)) {
+            stale.remove?.();
+          }
         }
       } catch {
       }
     }
   }
   return {
+    ownerId,
     isStyleMounted,
+    hasExistingNonEmptyStylesheet,
+    claimExistingStylesheet,
     ensureStyleElement,
     applyStylesheet,
+    detachObserver,
     removeStylesheet
   };
 }
@@ -3487,21 +3554,21 @@ function isRelevantStorageEvent(event) {
 }
 async function readConfigFromStorage(ctx, options = {}) {
   if (!ctx?.storage?.get) {
-    return { config: { ...DEFAULT_CONFIG }, raw: {}, hadError: false };
+    return { config: { ...DEFAULT_CONFIG }, raw: {}, hadError: false, failedKeys: [] };
   }
   const raw = {};
-  let hadError = false;
+  const failedKeys = [];
   await Promise.all(
     CONFIG_KEYS.map(async (key) => {
       try {
         const value = await ctx.storage.get(key);
         if (value !== void 0) raw[key] = value;
       } catch {
-        hadError = true;
+        failedKeys.push(key);
       }
     })
   );
-  return { config: normalizeConfig(raw, options), raw, hadError };
+  return { config: normalizeConfig(raw, options), raw, hadError: failedKeys.length > 0, failedKeys };
 }
 async function writeConfigPatchToStorage(ctx, patch = {}) {
   if (!ctx?.storage?.set) return false;
@@ -3516,35 +3583,89 @@ async function writeConfigPatchToStorage(ctx, patch = {}) {
   await Promise.all(entries.map(([key, val]) => ctx.storage.set(key, val)));
   return true;
 }
-async function readSkinStateFromStorage(ctx) {
+async function readSkinStateMetaOnly(ctx) {
   if (!ctx?.storage?.get) {
     return {
       activeSkinId: OFFICIAL_SKIN_ID,
       preferences: { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] },
-      customSkins: []
+      customSkinIds: [],
+      metaReadFailed: false,
+      found: false
     };
   }
   let activeSkinId = OFFICIAL_SKIN_ID;
   let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
   let indexItems = [];
+  let metaReadFailed = false;
+  let found = false;
   try {
     const rawState = await ctx.storage.get(SKIN_STATE_KEY);
-    if (rawState && typeof rawState === "object") {
-      if (typeof rawState.activeSkinId === "string" && rawState.activeSkinId.trim()) {
-        activeSkinId = sanitizeSkinId(rawState.activeSkinId, OFFICIAL_SKIN_ID);
-      }
-      if (rawState.preferences && typeof rawState.preferences === "object") {
-        preferences = normalizePreferences(rawState.preferences);
-      }
-      if (Array.isArray(rawState.customSkinIds)) {
-        indexItems = rawState.customSkinIds.map((id) => sanitizeSkinId(id, "")).filter(Boolean);
+    if (rawState !== void 0 && rawState !== null) {
+      found = true;
+      if (typeof rawState === "object") {
+        if (typeof rawState.activeSkinId === "string" && rawState.activeSkinId.trim()) {
+          activeSkinId = sanitizeSkinId(rawState.activeSkinId, OFFICIAL_SKIN_ID);
+        }
+        if (rawState.preferences && typeof rawState.preferences === "object") {
+          preferences = normalizePreferences(rawState.preferences);
+        }
+        if (Array.isArray(rawState.customSkinIds)) {
+          indexItems = rawState.customSkinIds.map((id) => sanitizeSkinId(id, "")).filter(Boolean);
+        }
       }
     }
   } catch {
+    metaReadFailed = true;
+  }
+  return {
+    activeSkinId,
+    preferences,
+    customSkinIds: [...new Set(indexItems)].slice(0, MAX_CUSTOM_SKINS),
+    metaReadFailed,
+    found
+  };
+}
+async function readSkinStateFromStorage(ctx) {
+  if (!ctx?.storage?.get) {
+    return {
+      activeSkinId: OFFICIAL_SKIN_ID,
+      preferences: { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] },
+      customSkins: [],
+      customSkinIds: [],
+      hadError: false,
+      metaReadFailed: false,
+      failedPackIds: [],
+      found: false
+    };
+  }
+  let activeSkinId = OFFICIAL_SKIN_ID;
+  let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
+  let indexItems = [];
+  let metaReadFailed = false;
+  let found = false;
+  try {
+    const rawState = await ctx.storage.get(SKIN_STATE_KEY);
+    if (rawState !== void 0 && rawState !== null) {
+      found = true;
+      if (typeof rawState === "object") {
+        if (typeof rawState.activeSkinId === "string" && rawState.activeSkinId.trim()) {
+          activeSkinId = sanitizeSkinId(rawState.activeSkinId, OFFICIAL_SKIN_ID);
+        }
+        if (rawState.preferences && typeof rawState.preferences === "object") {
+          preferences = normalizePreferences(rawState.preferences);
+        }
+        if (Array.isArray(rawState.customSkinIds)) {
+          indexItems = rawState.customSkinIds.map((id) => sanitizeSkinId(id, "")).filter(Boolean);
+        }
+      }
+    }
+  } catch {
+    metaReadFailed = true;
   }
   const uniqueIds = [...new Set(indexItems)].slice(0, MAX_CUSTOM_SKINS);
   const customSkins = [];
-  if (uniqueIds.length > 0) {
+  const failedPackIds = [];
+  if (!metaReadFailed && uniqueIds.length > 0) {
     await Promise.all(
       uniqueIds.map(async (id) => {
         try {
@@ -3553,13 +3674,23 @@ async function readSkinStateFromStorage(ctx) {
             customSkins.push(normalizeSkin({ ...rawPack, id, builtin: false, tier: "custom" }));
           }
         } catch {
+          failedPackIds.push(id);
         }
       })
     );
     const orderMap = new Map(uniqueIds.map((id, idx) => [id, idx]));
     customSkins.sort((a, b) => (orderMap.get(a.id) ?? 999) - (orderMap.get(b.id) ?? 999));
   }
-  return { activeSkinId, preferences, customSkins };
+  return {
+    activeSkinId,
+    preferences,
+    customSkins,
+    customSkinIds: uniqueIds,
+    hadError: metaReadFailed || failedPackIds.length > 0,
+    metaReadFailed,
+    failedPackIds,
+    found
+  };
 }
 async function writeSkinStateMeta(ctx, { activeSkinId, preferences, customSkinIds }) {
   if (!ctx?.storage?.set) return false;
@@ -4209,6 +4340,18 @@ function createBlobAssetManager(ctx) {
   function getActiveBlobUrlCount() {
     return urlCache.size;
   }
+  function detachActiveUrls() {
+    if (disposed) return [];
+    disposed = true;
+    const urls = [];
+    for (const entry of urlCache.values()) {
+      if (entry?.url) urls.push(entry.url);
+    }
+    urlCache.clear();
+    inflight.clear();
+    pinnedIds.clear();
+    return urls;
+  }
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -4232,6 +4375,7 @@ function createBlobAssetManager(ctx) {
     cleanupOrphanBlobs,
     revokeBlob,
     getActiveBlobUrlCount,
+    detachActiveUrls,
     dispose
   };
 }
@@ -4394,38 +4538,70 @@ var floating_default = '.ekdp-skin-floating{position:fixed;inset:0;pointer-event
 // plugins/tweaks-src/src/ui/floating-layer.js
 var COMPOSER_FX_SELECTORS = Object.freeze([".composer-card", ".composer", '[data-ekds-region="composer"]']);
 var QUICK_PANEL_SELECTORS = '.pt-shell, aside.session-info, [data-ekdp-skin-studio="1"]';
-function createComposerEffectManager(docProvider = () => globalThis.document) {
+function createComposerEffectManager(docProvider = () => globalThis.document, { ownerId = nextTweaksOwnerId() } = {}) {
   let fxEl = null;
   let activeEffect = "none";
+  let disposed = false;
   const doc = docProvider();
-  const stopMotion = doc ? watchMotionPreference(() => sync(activeEffect)) : () => {
+  const stopMotion = doc ? watchMotionPreference(() => {
+    if (disposed || !isRootOwner(docProvider(), ownerId)) return;
+    if (activeEffect === "snow") sync(activeEffect);
+  }) : () => {
   };
-  function remove() {
-    fxEl?.remove?.();
+  function claimExisting() {
+    const currentDoc = docProvider();
+    if (!currentDoc) return null;
+    const existing = currentDoc.querySelector?.("[data-ekdp-composer-fx]");
+    if (existing?.isConnected) {
+      fxEl = existing;
+      fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      activeEffect = existing.getAttribute?.("data-ekdp-composer-fx") || "snow";
+      return fxEl;
+    }
+    return null;
+  }
+  function removeLayer() {
+    if (fxEl && isOwnedTweaksNode(fxEl, ownerId)) {
+      fxEl.remove?.();
+    }
     fxEl = null;
     activeEffect = "none";
-    for (const stale of doc?.querySelectorAll?.("[data-ekdp-composer-fx]") || []) stale.remove?.();
+    const currentDoc = docProvider() || doc;
+    for (const stale of currentDoc?.querySelectorAll?.("[data-ekdp-composer-fx]") || []) {
+      if (isOwnedTweaksNode(stale, ownerId)) stale.remove?.();
+    }
   }
   function sync(effect, { lowPower = false } = {}) {
     const currentDoc = docProvider();
+    if (disposed || !isRootOwner(currentDoc, ownerId)) return;
     if (!currentDoc?.body || effect !== "snow") {
-      remove();
+      removeLayer();
       return;
     }
     const composer = safeQueryFirst(currentDoc, COMPOSER_FX_SELECTORS)?.element;
     if (!composer?.isConnected) {
-      remove();
+      removeLayer();
       return;
     }
     const paused = lowPower || !shouldAnimate(docProvider) || prefersReducedMotion();
     if (fxEl?.isConnected && activeEffect === effect && fxEl.parentElement === composer) {
+      fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
       setLayerPaused(fxEl, paused);
       return;
     }
-    remove();
+    const existing = composer.querySelector?.(`[data-ekdp-composer-fx="${effect}"]`);
+    if (existing?.isConnected && existing.parentElement === composer) {
+      fxEl = existing;
+      fxEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      activeEffect = effect;
+      setLayerPaused(fxEl, paused);
+      return;
+    }
+    removeLayer();
     const layer = el(currentDoc, "div", {
       "data-ekdp-composer-fx": "snow",
       "data-ekdp-managed": "1",
+      [STYLE_OWNER_ATTR]: ownerId,
       "aria-hidden": "true"
     });
     const flakes = [
@@ -4456,17 +4632,41 @@ function createComposerEffectManager(docProvider = () => globalThis.document) {
     activeEffect = effect;
     setLayerPaused(fxEl, paused);
   }
-  return { sync, remove() {
-    stopMotion();
-    remove();
-  } };
+  return {
+    claimExisting,
+    sync,
+    stopMotion() {
+      disposed = true;
+      stopMotion();
+    },
+    remove() {
+      disposed = true;
+      stopMotion();
+      removeLayer();
+    }
+  };
 }
-function createBackdropManager(docProvider = () => globalThis.document) {
+function createBackdropManager(docProvider = () => globalThis.document, { ownerId = nextTweaksOwnerId() } = {}) {
   let backdropEl = null;
+  function claimExisting() {
+    const doc = docProvider();
+    if (!doc?.body) return null;
+    const existing = doc.querySelector?.('[data-ekdp-skin-backdrop="1"]');
+    if (existing?.isConnected && existing.parentNode === doc.body) {
+      backdropEl = existing;
+      backdropEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      return backdropEl;
+    }
+    return null;
+  }
   function remove() {
-    backdropEl?.remove?.();
+    if (backdropEl && isOwnedTweaksNode(backdropEl, ownerId)) {
+      backdropEl.remove?.();
+    }
     backdropEl = null;
-    for (const stale of docProvider()?.querySelectorAll?.('[data-ekdp-skin-backdrop="1"]') || []) stale.remove?.();
+    for (const stale of docProvider()?.querySelectorAll?.('[data-ekdp-skin-backdrop="1"]') || []) {
+      if (isOwnedTweaksNode(stale, ownerId)) stale.remove?.();
+    }
   }
   function sync(active) {
     const doc = docProvider();
@@ -4474,18 +4674,32 @@ function createBackdropManager(docProvider = () => globalThis.document) {
       remove();
       return;
     }
-    if (backdropEl?.isConnected && backdropEl.parentNode === doc.body) return;
+    if (backdropEl?.isConnected && backdropEl.parentNode === doc.body) {
+      backdropEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      return;
+    }
+    const existing = doc.querySelector?.('[data-ekdp-skin-backdrop="1"]');
+    if (existing?.isConnected && existing.parentNode === doc.body) {
+      backdropEl = existing;
+      backdropEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      return;
+    }
     remove();
     backdropEl = el(
       doc,
       "div",
-      { "data-ekdp-skin-backdrop": "1", "data-ekdp-managed": "1", "aria-hidden": "true" },
+      {
+        "data-ekdp-skin-backdrop": "1",
+        "data-ekdp-managed": "1",
+        [STYLE_OWNER_ATTR]: ownerId,
+        "aria-hidden": "true"
+      },
       el(doc, "div", { "data-ekdp-skin-backdrop-media": "1" }),
       el(doc, "div", { "data-ekdp-skin-backdrop-scrim": "1" })
     );
     doc.body.insertBefore(backdropEl, doc.body.firstChild || null);
   }
-  return { sync, remove };
+  return { claimExisting, sync, remove };
 }
 function seededUnit(seed) {
   const value = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
@@ -5370,8 +5584,16 @@ function createImportView({ doc, runtime, onBack, onToast, onShareSkin, onExport
     class: "ekds-mini-btn",
     text: "清理闲置素材",
     onClick: async () => {
-      const out = await runtime.cleanupOrphans();
-      onToast(out.deletedCount > 0 ? `已清理 ${out.deletedCount} 个闲置素材，释放 ${formatBytes(out.reclaimedBytes)}` : "没有需要清理的闲置素材");
+      try {
+        const out = await runtime.cleanupOrphans();
+        if (out?.skipped) {
+          onToast(out.reason || "皮肤配置暂未读取完整，已跳过清理，请稍后重试");
+        } else {
+          onToast(out.deletedCount > 0 ? `已清理 ${out.deletedCount} 个闲置素材，释放 ${formatBytes(out.reclaimedBytes)}` : "没有需要清理的闲置素材");
+        }
+      } catch (error) {
+        onToast(`清理未完成：${error?.message || error}`);
+      }
     }
   });
   const healthSummary = el(doc, "small", { class: "ekds-muted", text: "正在检测页面适配…" });
@@ -6446,6 +6668,69 @@ var COMMAND_CYCLE = "kimicode-plus.tweaks.cycle";
 var COMMAND_TOGGLE_SWITCHER = "kimicode-plus.tweaks.toggle-switcher";
 var PALETTE_ICON_PATH = "M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2a1.8 1.8 0 0 1 1.3-3h2.1A5.3 5.3 0 0 0 22 10.7C22 5.9 17.5 2 12 2zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z";
 var ANCHOR_OBSERVER_DELAY_MS = 180;
+var REMOUNT_HANDOFF_KEY = /* @__PURE__ */ Symbol.for("ekdp.tweaks-remount-handoff.v1");
+var PENDING_BLOB_CLEANUP_KEY = /* @__PURE__ */ Symbol.for("ekdp.tweaks-pending-blob-cleanup.v1");
+var REMOUNT_HANDOFF_FALLBACK_MS = 6e3;
+var REMOUNT_BLOB_FALLBACK_MS = 6e4;
+var STORAGE_RETRY_DELAYS_MS = Object.freeze([1e3, 2e3, 4e3, 8e3]);
+function revokeBlobUrlSafe(url) {
+  if (!url || typeof url !== "string" || !url.startsWith("blob:")) return;
+  try {
+    globalThis.URL?.revokeObjectURL?.(url);
+  } catch {
+  }
+}
+function getPendingBlobCleanups() {
+  let list = globalThis[PENDING_BLOB_CLEANUP_KEY];
+  if (!Array.isArray(list)) {
+    list = [];
+    globalThis[PENDING_BLOB_CLEANUP_KEY] = list;
+  }
+  return list;
+}
+function collectReferencedCssText(doc) {
+  const styleText = doc?.head?.querySelector?.('style[data-ekdp-tweaks="1"]')?.textContent || "";
+  return typeof styleText === "string" ? styleText : "";
+}
+function flushDeferredBlobCleanup(doc, { force = false } = {}) {
+  const list = globalThis[PENDING_BLOB_CLEANUP_KEY];
+  if (!Array.isArray(list) || list.length === 0) return;
+  const activeCss = force ? "" : collectReferencedCssText(doc);
+  const remaining = [];
+  for (const batch of list) {
+    if (!batch || !Array.isArray(batch.urls)) continue;
+    const stillUsed = [];
+    for (const url of batch.urls) {
+      if (!force && activeCss && activeCss.includes(url)) {
+        stillUsed.push(url);
+      } else {
+        revokeBlobUrlSafe(url);
+      }
+    }
+    if (stillUsed.length === 0) {
+      if (batch.timer) clearTimeout(batch.timer);
+      batch.timer = null;
+    } else {
+      batch.urls = stillUsed;
+      remaining.push(batch);
+    }
+  }
+  globalThis[PENDING_BLOB_CLEANUP_KEY] = remaining;
+}
+function deferBlobCleanup(urls, docProvider) {
+  const valid = (Array.isArray(urls) ? urls : []).filter((u) => typeof u === "string" && u.startsWith("blob:"));
+  if (valid.length === 0) return;
+  const batch = { urls: [...new Set(valid)], timer: null };
+  batch.timer = setTimeout(() => {
+    batch.timer = null;
+    flushDeferredBlobCleanup(docProvider(), { force: false });
+    const css = collectReferencedCssText(docProvider());
+    if (!css) {
+      flushDeferredBlobCleanup(docProvider(), { force: true });
+    }
+  }, REMOUNT_BLOB_FALLBACK_MS);
+  getPendingBlobCleanups().push(batch);
+}
 var STREAMING_CONTENT_SELECTOR = ".chat-messages, .msg-list, .message-list, .turns, .turn-list, .a-msg, .u-turn, .u-bub, .q-bub, pre, code";
 function shouldIgnoreAnchorRecords(records, route = "chat") {
   if (!records?.length) return true;
@@ -6476,9 +6761,19 @@ async function activateTweaks(ctx) {
   let hotVarRafId = null;
   let pendingHotVars = null;
   let storageReloadQueued = false;
+  let storageRetryTimer = null;
+  let storageRetryAttempt = 0;
+  let hasLoadedConfig = false;
+  let hasLoadedSkinState = false;
+  let explicitUserOverride = false;
+  let skinStateMetaUnavailable = false;
+  let preservedHandoffDom = false;
+  const instanceId = nextTweaksOwnerId();
   let config = { ...DEFAULT_CONFIG };
   let activeSkinId = OFFICIAL_SKIN_ID;
   let customSkins = [];
+  let persistedCustomSkinIds = [];
+  let persistedSkinStateSnapshot = null;
   let preferences = { ...DEFAULT_PREFERENCES, favoriteSkinIds: [] };
   let previewSkin = null;
   let assetUrls = /* @__PURE__ */ new Map();
@@ -6504,12 +6799,36 @@ async function activateTweaks(ctx) {
   const lastSessionStates = /* @__PURE__ */ new Map();
   const subscribers = /* @__PURE__ */ new Set();
   const getDoc = () => globalThis.document;
-  const styleManager = createHostStyleManager(getDoc);
-  const backdropManager = createBackdropManager(getDoc);
-  const composerFxManager = createComposerEffectManager(getDoc);
+  const styleManager = createHostStyleManager(getDoc, { ownerId: instanceId });
+  const backdropManager = createBackdropManager(getDoc, { ownerId: instanceId });
+  const composerFxManager = createComposerEffectManager(getDoc, { ownerId: instanceId });
   const blobAssets = createBlobAssetManager(ctx);
   const soundEngine = createSoundEngine();
   const disposables = [];
+  function cancelPendingHandoffCleanup() {
+    const handoff = globalThis[REMOUNT_HANDOFF_KEY];
+    if (handoff && typeof handoff === "object" && handoff.fallbackTimer) {
+      clearTimeout(handoff.fallbackTimer);
+      handoff.fallbackTimer = null;
+    }
+  }
+  function clearStorageRetry() {
+    if (storageRetryTimer) {
+      clearTimeout(storageRetryTimer);
+      storageRetryTimer = null;
+    }
+  }
+  function scheduleStorageRetry() {
+    if (disposed || storageRetryTimer) return;
+    if (storageRetryAttempt >= STORAGE_RETRY_DELAYS_MS.length) return;
+    const delay = STORAGE_RETRY_DELAYS_MS[storageRetryAttempt];
+    storageRetryAttempt += 1;
+    storageRetryTimer = setTimeout(() => {
+      storageRetryTimer = null;
+      if (disposed || previewOwner || !isRootOwner(getDoc(), instanceId)) return;
+      void reloadFromStorage();
+    }, delay);
+  }
   function resolveCurrentHostScheme() {
     const doc = getDoc();
     const domScheme = doc?.documentElement ? doc.documentElement.getAttribute?.("data-color-scheme") || doc.documentElement.getAttribute?.("data-theme") || "" : "";
@@ -6567,10 +6886,11 @@ async function activateTweaks(ctx) {
     if (hotVarRafId !== null) return;
     const flush = () => {
       hotVarRafId = null;
-      if (disposed) return;
+      const doc = getDoc();
+      if (disposed || !isRootOwner(doc, instanceId)) return;
       const vars = pendingHotVars;
       pendingHotVars = null;
-      applySkinHotVars(getDoc(), vars);
+      applySkinHotVars(doc, vars);
     };
     if (typeof globalThis.requestAnimationFrame === "function") {
       hotVarRafId = globalThis.requestAnimationFrame(flush);
@@ -6630,11 +6950,12 @@ async function activateTweaks(ctx) {
     stopAnchorObserver();
     anchorTarget = target;
     anchorObserver = observeHostDom({ target, childList: true, subtree: true }, (records) => {
-      if (disposed || !isVisibleDocument(getDoc) || shouldIgnoreAnchorRecords(records, anchorReport.route) || anchorTimer) return;
+      if (disposed || !isRootOwner(getDoc(), instanceId) || !isVisibleDocument(getDoc) || shouldIgnoreAnchorRecords(records, anchorReport.route) || anchorTimer) return;
       anchorTimer = setTimeout(() => {
         anchorTimer = null;
-        if (disposed) return;
-        if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
+        const currentDoc = getDoc();
+        if (disposed || !isRootOwner(currentDoc, instanceId)) return;
+        if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(currentDoc, { enabled: true });
         if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower: lowPower || vibrancyActive });
       }, ANCHOR_OBSERVER_DELAY_MS);
     });
@@ -6715,6 +7036,9 @@ async function activateTweaks(ctx) {
   function applyCompositeVisuals({ notify = true } = {}) {
     if (disposed) return;
     const doc = getDoc();
+    if (!isRootOwner(doc, instanceId)) return;
+    if (!hasLoadedSkinState && preservedHandoffDom && !explicitUserOverride && !previewSkin && !previewOwner) return;
+    claimRootOwner(doc, instanceId);
     const effective = getEffectiveSkin();
     const hostScheme = resolveCurrentHostScheme();
     const effectiveScheme = resolveEffectiveScheme(effective, hostScheme);
@@ -6756,6 +7080,9 @@ async function activateTweaks(ctx) {
     if (skinPolarityChanged || cssChanged && result.skinActive) {
       notifyHostThemeSync(doc);
     }
+    if (hasLoadedSkinState || explicitUserOverride) {
+      flushDeferredBlobCleanup(doc, { force: false });
+    }
     if (notify) notifySubscribers();
   }
   async function refreshActiveAssetsAndApply() {
@@ -6796,17 +7123,83 @@ async function activateTweaks(ctx) {
   }
   async function reloadFromStorage() {
     const seq = ++loadSeq;
-    const [{ config: nextCfg }, skinState] = await Promise.all([
+    const [cfgResult, skinState] = await Promise.all([
       readConfigFromStorage(ctx, { fallbackCustomAccentHex: lastValidCustomHex }),
       readSkinStateFromStorage(ctx)
     ]);
     if (disposed || seq !== loadSeq) return;
-    const cleanHex = sanitizeHex(nextCfg.customAccentHex);
-    if (cleanHex) lastValidCustomHex = cleanHex;
-    config = nextCfg;
+    const failedConfigKeys = new Set(cfgResult.failedKeys || []);
+    let nextCfg = cfgResult.config;
+    if (cfgResult.hadError && hasLoadedConfig) {
+      const merged = { ...cfgResult.config };
+      for (const key of failedConfigKeys) {
+        merged[key] = config[key];
+      }
+      nextCfg = normalizeConfig(merged, { fallbackCustomAccentHex: lastValidCustomHex });
+    }
+    const allConfigFailed = cfgResult.hadError && failedConfigKeys.size >= Object.keys(DEFAULT_CONFIG).length;
+    const activeCustomPackFailed = !skinState.metaReadFailed && Array.isArray(skinState.failedPackIds) && skinState.failedPackIds.includes(skinState.activeSkinId);
+    if (skinState.metaReadFailed) {
+      if (!hasLoadedSkinState) {
+        skinStateMetaUnavailable = true;
+      }
+      if (!allConfigFailed && (!preservedHandoffDom || hasLoadedSkinState)) {
+        const cleanHex = sanitizeHex(nextCfg.customAccentHex);
+        if (cleanHex) lastValidCustomHex = cleanHex;
+        config = nextCfg;
+        hasLoadedConfig = true;
+      }
+      scheduleStorageRetry();
+      if (hasLoadedSkinState || preservedHandoffDom) {
+        return;
+      }
+      await refreshActiveAssetsAndApply();
+      return;
+    }
+    skinStateMetaUnavailable = false;
+    const persistedIds = Array.isArray(skinState.customSkinIds) ? [...skinState.customSkinIds] : [];
+    const failedPackSet = new Set(Array.isArray(skinState.failedPackIds) ? skinState.failedPackIds : []);
+    persistedSkinStateSnapshot = {
+      activeSkinId: skinState.activeSkinId,
+      preferences: normalizePreferences(skinState.preferences),
+      customSkinIds: [...persistedIds]
+    };
+    const mergedSkinsById = new Map(skinState.customSkins.map((s) => [s.id, s]));
+    if (failedPackSet.size > 0) {
+      for (const prev of customSkins) {
+        if (failedPackSet.has(prev.id) && !mergedSkinsById.has(prev.id)) {
+          mergedSkinsById.set(prev.id, prev);
+        }
+      }
+    }
+    const mergedCustomSkins = persistedIds.map((id) => mergedSkinsById.get(id)).filter(Boolean);
+    if (activeCustomPackFailed && !mergedSkinsById.has(skinState.activeSkinId)) {
+      persistedCustomSkinIds = persistedIds;
+      customSkins = mergedCustomSkins;
+      scheduleStorageRetry();
+      if (hasLoadedSkinState || preservedHandoffDom) {
+        return;
+      }
+    }
+    if (!allConfigFailed) {
+      const cleanHex = sanitizeHex(nextCfg.customAccentHex);
+      if (cleanHex) lastValidCustomHex = cleanHex;
+      config = nextCfg;
+      hasLoadedConfig = true;
+    }
     activeSkinId = skinState.activeSkinId;
     preferences = skinState.preferences;
-    customSkins = skinState.customSkins;
+    persistedCustomSkinIds = persistedIds;
+    customSkins = mergedCustomSkins;
+    hasLoadedSkinState = true;
+    explicitUserOverride = false;
+    preservedHandoffDom = false;
+    if (cfgResult.hadError || skinState.hadError) {
+      scheduleStorageRetry();
+    } else {
+      clearStorageRetry();
+      storageRetryAttempt = 0;
+    }
     await refreshActiveAssetsAndApply();
   }
   function onTweaksUpdated(event) {
@@ -6845,14 +7238,17 @@ async function activateTweaks(ctx) {
     }
   }
   function updateWindowActivity() {
+    const doc = getDoc();
+    if (disposed || !isRootOwner(doc, instanceId)) return;
     const active = shouldAnimate(getDoc);
     const motionConstrained = lowPower || vibrancyActive;
     const frozen = !active || prefersReducedMotion() || motionConstrained;
-    const root = getDoc()?.documentElement;
+    const root = doc?.documentElement;
     if (active) root?.setAttribute?.("data-ekdp-window-active", "1");
     else root?.removeAttribute?.("data-ekdp-window-active");
     if (frozen) root?.setAttribute?.("data-ekdp-motion-frozen", "1");
     else root?.removeAttribute?.("data-ekdp-motion-frozen");
+    if (!hasLoadedSkinState && preservedHandoffDom) return;
     if (preferences.composerEffect !== "none") composerFxManager.sync(preferences.composerEffect, { lowPower: motionConstrained });
     if (!active) {
       if (anchorTimer) {
@@ -6861,7 +7257,62 @@ async function activateTweaks(ctx) {
       }
       return;
     }
-    if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(getDoc(), { enabled: true });
+    if (getEffectiveSkin().id !== OFFICIAL_SKIN_ID) anchorReport = syncSemanticAnchors(doc, { enabled: true });
+  }
+  async function readTrustedMetaBase() {
+    const latest = await readSkinStateMetaOnly(ctx);
+    if (latest.metaReadFailed) {
+      return { ok: false, error: new Error("皮肤元数据暂时不可读，已拒绝覆写以保护已有配置") };
+    }
+    skinStateMetaUnavailable = false;
+    if (latest.found) {
+      const base = {
+        activeSkinId: latest.activeSkinId,
+        preferences: normalizePreferences(latest.preferences),
+        customSkinIds: [...latest.customSkinIds]
+      };
+      persistedSkinStateSnapshot = base;
+      persistedCustomSkinIds = [...base.customSkinIds];
+      return { ok: true, base };
+    }
+    if (persistedSkinStateSnapshot) {
+      return {
+        ok: true,
+        base: {
+          activeSkinId: persistedSkinStateSnapshot.activeSkinId,
+          preferences: normalizePreferences(persistedSkinStateSnapshot.preferences),
+          customSkinIds: [...persistedSkinStateSnapshot.customSkinIds]
+        }
+      };
+    }
+    return {
+      ok: true,
+      base: {
+        activeSkinId,
+        preferences: normalizePreferences(preferences),
+        customSkinIds: [...persistedCustomSkinIds]
+      }
+    };
+  }
+  async function mutateSkinStateMeta(mutator) {
+    const readRes = await readTrustedMetaBase();
+    if (!readRes.ok) {
+      return { ok: false, error: readRes.error };
+    }
+    const next = mutator(readRes.base);
+    const normalizedNext = {
+      activeSkinId: next.activeSkinId,
+      preferences: normalizePreferences(next.preferences),
+      customSkinIds: [...Array.isArray(next.customSkinIds) ? next.customSkinIds : readRes.base.customSkinIds]
+    };
+    try {
+      await writeSkinStateMeta(ctx, normalizedNext);
+      persistedSkinStateSnapshot = normalizedNext;
+      persistedCustomSkinIds = [...normalizedNext.customSkinIds];
+      return { ok: true, state: normalizedNext };
+    } catch (error) {
+      return { ok: false, error };
+    }
   }
   function onWindowFocus() {
     if (disposed) return;
@@ -6939,28 +7390,46 @@ async function activateTweaks(ctx) {
     },
     async selectSkin(skinId) {
       cancelHotVarRaf();
+      clearStorageRetry();
+      storageRetryAttempt = 0;
+      loadSeq += 1;
+      explicitUserOverride = true;
+      preservedHandoffDom = false;
       const target = findSkinById(skinId, customSkins);
       activeSkinId = target.id;
       previewSkin = null;
-      await writeSkinStateMeta(ctx, {
-        activeSkinId,
-        preferences,
-        customSkinIds: customSkins.map((s) => s.id)
-      }).catch(() => {
-      });
       await refreshActiveAssetsAndApply();
+      const saved = await mutateSkinStateMeta((base) => ({
+        ...base,
+        activeSkinId: target.id
+      }));
+      return {
+        ok: saved.ok,
+        skinId: target.id,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : ""
+      };
     },
     async resetToOfficial() {
       cancelHotVarRaf();
+      clearStorageRetry();
+      storageRetryAttempt = 0;
+      loadSeq += 1;
+      explicitUserOverride = true;
+      preservedHandoffDom = false;
       previewSkin = null;
       activeSkinId = OFFICIAL_SKIN_ID;
-      await writeSkinStateMeta(ctx, {
-        activeSkinId: OFFICIAL_SKIN_ID,
-        preferences,
-        customSkinIds: customSkins.map((s) => s.id)
-      }).catch(() => {
-      });
       await refreshActiveAssetsAndApply();
+      const saved = await mutateSkinStateMeta((base) => ({
+        ...base,
+        activeSkinId: OFFICIAL_SKIN_ID
+      }));
+      return {
+        ok: saved.ok,
+        skinId: OFFICIAL_SKIN_ID,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : ""
+      };
     },
     async cycleSkin() {
       const all = getAllSkins();
@@ -6970,20 +7439,49 @@ async function activateTweaks(ctx) {
       return next;
     },
     async updatePreferences(patch) {
-      preferences = normalizePreferences({ ...preferences, ...patch });
-      await writeSkinStateMeta(ctx, {
-        activeSkinId,
-        preferences,
-        customSkinIds: customSkins.map((s) => s.id)
-      }).catch(() => {
-      });
+      const saved = await mutateSkinStateMeta((base) => ({
+        ...base,
+        preferences: normalizePreferences({ ...base.preferences, ...patch })
+      }));
+      if (saved.ok && saved.state) {
+        preferences = saved.state.preferences;
+        if (!hasLoadedSkinState && !explicitUserOverride && saved.state.activeSkinId) {
+          activeSkinId = saved.state.activeSkinId;
+        }
+      } else {
+        preferences = normalizePreferences({ ...preferences, ...patch });
+      }
       applyCompositeVisuals();
+      return {
+        ok: saved.ok,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : ""
+      };
     },
     async toggleFavorite(skinId) {
-      const set = new Set(preferences.favoriteSkinIds || []);
-      if (set.has(skinId)) set.delete(skinId);
-      else set.add(skinId);
-      await runtime.updatePreferences({ favoriteSkinIds: [...set] });
+      const saved = await mutateSkinStateMeta((base) => {
+        const set = new Set(base.preferences.favoriteSkinIds || []);
+        if (set.has(skinId)) set.delete(skinId);
+        else set.add(skinId);
+        return {
+          ...base,
+          preferences: normalizePreferences({ ...base.preferences, favoriteSkinIds: [...set] })
+        };
+      });
+      if (saved.ok && saved.state) {
+        preferences = saved.state.preferences;
+      } else {
+        const set = new Set(preferences.favoriteSkinIds || []);
+        if (set.has(skinId)) set.delete(skinId);
+        else set.add(skinId);
+        preferences = normalizePreferences({ ...preferences, favoriteSkinIds: [...set] });
+      }
+      applyCompositeVisuals();
+      return {
+        ok: saved.ok,
+        persisted: saved.ok,
+        error: saved.error ? String(saved.error.message || saved.error) : ""
+      };
     },
     async updateTweaksConfig(patch) {
       config = normalizeConfig({ ...config, ...patch }, { fallbackCustomAccentHex: lastValidCustomHex });
@@ -6994,17 +7492,28 @@ async function activateTweaks(ctx) {
     },
     async saveCustomSkin(skin, { activate = true } = {}) {
       cancelHotVarRaf();
-      const existingIds = customSkins.map((s) => s.id);
+      const readRes = await readTrustedMetaBase();
+      if (!readRes.ok) {
+        throw new Error("皮肤索引暂时不可读，已取消保存以防覆盖已有自定义皮肤列表");
+      }
       const { skin: saved, index } = await saveCustomSkinToStorage(ctx, skin, {
-        activeSkinId,
-        preferences,
-        customSkinIds: existingIds,
+        activeSkinId: readRes.base.activeSkinId,
+        preferences: readRes.base.preferences,
+        customSkinIds: readRes.base.customSkinIds,
         activate
       });
+      persistedCustomSkinIds = index;
+      persistedSkinStateSnapshot = {
+        activeSkinId: activate ? saved.id : readRes.base.activeSkinId,
+        preferences: readRes.base.preferences,
+        customSkinIds: [...index]
+      };
       const map = new Map(customSkins.map((s) => [s.id, s]));
       map.set(saved.id, saved);
       customSkins = index.map((id) => map.get(id)).filter(Boolean);
       if (activate) {
+        explicitUserOverride = true;
+        preservedHandoffDom = false;
         activeSkinId = saved.id;
         previewSkin = null;
       }
@@ -7013,12 +7522,21 @@ async function activateTweaks(ctx) {
       return saved;
     },
     async deleteCustomSkin(skinId) {
-      const existingIds = customSkins.map((s) => s.id);
+      const readRes = await readTrustedMetaBase();
+      if (!readRes.ok) {
+        throw new Error("皮肤索引暂时不可读，已取消删除以防破坏自定义皮肤列表");
+      }
       const nextIds = await deleteCustomSkinFromStorage(ctx, skinId, {
-        activeSkinId,
-        preferences,
-        customSkinIds: existingIds
+        activeSkinId: readRes.base.activeSkinId,
+        preferences: readRes.base.preferences,
+        customSkinIds: readRes.base.customSkinIds
       });
+      persistedCustomSkinIds = nextIds;
+      persistedSkinStateSnapshot = {
+        activeSkinId: readRes.base.activeSkinId === skinId ? OFFICIAL_SKIN_ID : readRes.base.activeSkinId,
+        preferences: readRes.base.preferences,
+        customSkinIds: [...nextIds]
+      };
       const map = new Map(customSkins.map((s) => [s.id, s]));
       map.delete(skinId);
       customSkins = nextIds.map((id) => map.get(id)).filter(Boolean);
@@ -7043,9 +7561,18 @@ async function activateTweaks(ctx) {
       return blobAssets.exportSkinAsZip(skin);
     },
     async cleanupOrphans() {
-      const out = await blobAssets.cleanupOrphanBlobs(customSkins);
+      const latest = await readSkinStateFromStorage(ctx);
+      if (latest.metaReadFailed || latest.hadError || latest.customSkinIds.length !== latest.customSkins.length) {
+        return { deletedCount: 0, reclaimedBytes: 0, skipped: true, reason: "皮肤配置暂未读取完整，已跳过清理以保护正在使用的素材，请稍后重试" };
+      }
+      const referencedSkins = [...customSkins];
+      const knownIds = new Set(referencedSkins.map((s) => s.id));
+      for (const skin of latest.customSkins) {
+        if (!knownIds.has(skin.id)) referencedSkins.push(skin);
+      }
+      const out = await blobAssets.cleanupOrphanBlobs(referencedSkins);
       await runtime.refreshDiagnostics();
-      return out;
+      return { ...out, skipped: false };
     },
     async refreshDiagnostics() {
       const doc = getDoc();
@@ -7069,9 +7596,24 @@ async function activateTweaks(ctx) {
       return soundEngine.triggerCue(skin, eventKind, { muted: false, assetUrls, force: true });
     }
   };
+  function clearOwnedDomVisuals(doc) {
+    if (isRootOwner(doc, instanceId)) {
+      doc?.documentElement?.removeAttribute?.("data-ekdp-window-active");
+      doc?.documentElement?.removeAttribute?.("data-ekdp-motion-frozen");
+      clearSkinHotVars(doc);
+      clearSemanticAnchors(doc);
+      syncSkinRootAttributes(doc, { active: false, composerEffect: "none" });
+      clearRootOwner(doc, instanceId);
+      notifyHostThemeSync(doc);
+    }
+    composerFxManager.remove();
+    backdropManager.remove();
+    styleManager.removeStylesheet();
+  }
   function dispose() {
     if (disposed) return;
     disposed = true;
+    clearStorageRetry();
     cancelHotVarRaf();
     sidebarTidyDispose?.();
     sidebarTidyDispose = null;
@@ -7098,29 +7640,51 @@ async function activateTweaks(ctx) {
     panelHandle = null;
     globalThis.removeEventListener?.(UPDATED_EVENT, onTweaksUpdated);
     globalThis.removeEventListener?.("storage", onWindowStorage);
-    getDoc()?.removeEventListener?.("visibilitychange", onVisibilityChange);
-    getDoc()?.defaultView?.removeEventListener?.("focus", onWindowFocus);
-    getDoc()?.defaultView?.removeEventListener?.("blur", updateWindowActivity);
-    getDoc()?.documentElement?.removeAttribute?.("data-ekdp-window-active");
-    getDoc()?.documentElement?.removeAttribute?.("data-ekdp-motion-frozen");
-    clearSkinHotVars(getDoc());
-    clearSemanticAnchors(getDoc());
-    syncSkinRootAttributes(getDoc(), { active: false, composerEffect: "none" });
-    composerFxManager.remove();
-    backdropManager.remove();
-    styleManager.removeStylesheet();
-    notifyHostThemeSync(getDoc());
-    blobAssets.dispose();
+    const doc = getDoc();
+    doc?.removeEventListener?.("visibilitychange", onVisibilityChange);
+    doc?.defaultView?.removeEventListener?.("focus", onWindowFocus);
+    doc?.defaultView?.removeEventListener?.("blur", updateWindowActivity);
+    const wasOwner = isRootOwner(doc, instanceId);
+    const handoff = globalThis[REMOUNT_HANDOFF_KEY];
+    const shouldHandoff = Boolean(
+      handoff && typeof handoff === "object" && handoff.active === true && (!handoff.expiresAt || Date.now() <= handoff.expiresAt) && wasOwner && (lastAppliedActive || styleManager.hasExistingNonEmptyStylesheet() || Boolean(doc?.querySelector?.("[data-ekdp-composer-fx]")))
+    );
+    if (shouldHandoff) {
+      styleManager.detachObserver();
+      composerFxManager.stopMotion();
+      deferBlobCleanup(blobAssets.detachActiveUrls(), getDoc);
+      if (handoff.fallbackTimer) clearTimeout(handoff.fallbackTimer);
+      handoff.fallbackTimer = setTimeout(() => {
+        handoff.fallbackTimer = null;
+        clearOwnedDomVisuals(getDoc());
+        flushDeferredBlobCleanup(getDoc(), { force: true });
+      }, REMOUNT_HANDOFF_FALLBACK_MS);
+    } else {
+      clearOwnedDomVisuals(doc);
+      blobAssets.dispose();
+      if (wasOwner) {
+        flushDeferredBlobCleanup(doc, { force: true });
+      }
+    }
     soundEngine.dispose();
     subscribers.clear();
-    broadcastSkinState();
+    if (!shouldHandoff && wasOwner) {
+      broadcastSkinState();
+    }
   }
   ctx?.onDispose?.(dispose);
   if (disposed) return { status: "disposed", dispose };
+  cancelPendingHandoffCleanup();
+  claimRootOwner(getDoc(), instanceId);
+  styleManager.claimExistingStylesheet();
+  backdropManager.claimExisting();
+  const claimedComposerFx = composerFxManager.claimExisting();
+  preservedHandoffDom = styleManager.hasExistingNonEmptyStylesheet() || Boolean(claimedComposerFx);
   const themeSub = ctx?.ui?.onThemeChange?.((theme) => {
     const nextScheme = theme?.scheme === "dark" ? "dark" : "light";
     if (nextScheme === currentScheme) return;
     currentScheme = nextScheme;
+    if (!hasLoadedSkinState && preservedHandoffDom) return;
     applyCompositeVisuals();
   });
   if (themeSub) disposables.push(themeSub);

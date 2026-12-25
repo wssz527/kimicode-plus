@@ -311,8 +311,28 @@ export function coreUpdateBusy(state?: CoreUpdateStatus["state"]): boolean {
   return state === "checking" || state === "downloading" || state === "verifying" || state === "restarting";
 }
 
-export function coreUpdateText(status: CoreUpdateStatus | null, reconnecting = false): string {
-  if (reconnecting || status?.state === "restarting") return "正在重启并检查核心状态，请稍候…";
+export type CoreUpdatePollState = {
+  status: CoreUpdateStatus | null;
+  reconnecting: boolean;
+  disconnected: boolean;
+};
+
+export function reduceCoreUpdatePoll(
+  prev: CoreUpdatePollState,
+  next: CoreUpdateStatus | null,
+  reconnecting: boolean,
+): CoreUpdatePollState {
+  return {
+    status: next ?? prev.status,
+    reconnecting,
+    disconnected: next === null && reconnecting,
+  };
+}
+
+export function coreUpdateText(status: CoreUpdateStatus | null, reconnecting = false, disconnected = false): string {
+  if (disconnected) return "核心连接暂时中断，正在确认状态…";
+  if (status?.state === "restarting") return "正在重启并检查核心状态，请稍候…";
+  if (reconnecting) return "核心连接暂时中断，正在确认状态…";
   switch (status?.state) {
     case "checking": return "正在检查更新…";
     case "downloading": {
@@ -382,14 +402,18 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
   onVersion: (version: string) => void;
   onRecovered: () => void;
 }) {
-  const [status, setStatus] = useState<CoreUpdateStatus | null>(null);
+  const [pollState, setPollState] = useState<CoreUpdatePollState>({
+    status: null,
+    reconnecting: false,
+    disconnected: false,
+  });
   const [pending, setPending] = useState<"check" | "apply" | "auto" | null>(null);
   const [tracking, setTracking] = useState(false);
-  const [reconnecting, setReconnecting] = useState(false);
   const [error, setError] = useState("");
+  const { status, reconnecting, disconnected } = pollState;
 
   const receive = useCallback((next: CoreUpdateStatus) => {
-    setStatus(next);
+    setPollState(prev => ({ status: next, reconnecting: prev.reconnecting && next.state === "restarting", disconnected: false }));
     onVersion(next.currentVersion);
   }, [onVersion]);
 
@@ -420,13 +444,13 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
     if (!tracking) return;
     const monitor = new AbortController();
     let restartObserved = false;
-    void watchCoreUpdate(host, (next, disconnected) => {
-      restartObserved ||= disconnected;
-      setReconnecting(disconnected);
-      if (next) receive(next);
+    void watchCoreUpdate(host, (next, pollReconnecting) => {
+      restartObserved ||= pollReconnecting;
+      setPollState(prev => reduceCoreUpdatePoll(prev, next, pollReconnecting));
+      if (next) onVersion(next.currentVersion);
     }, monitor.signal).then(next => {
       if (monitor.signal.aborted) return;
-      setReconnecting(false);
+      setPollState(prev => ({ status: next ?? prev.status, reconnecting: false, disconnected: false }));
       setTracking(false);
       if (!next || (restartObserved && next.state === "idle")) {
         setError("暂时无法确认更新结果，请确认核心是否运行后再检查更新。");
@@ -434,7 +458,7 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
       if (next && (restartObserved || next.state === "updated" || next.state === "rolled_back")) onRecovered();
     });
     return () => monitor.abort();
-  }, [host, onRecovered, receive, tracking]);
+  }, [host, onRecovered, onVersion, tracking]);
 
   async function check() {
     setPending("check");
@@ -468,7 +492,7 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
           setError(errorText(cause));
         }
       } else {
-        setReconnecting(true);
+        setPollState(prev => reduceCoreUpdatePoll(prev, null, true));
         setTracking(true);
       }
     } finally {
@@ -495,7 +519,7 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
   const autoCheck = status?.autoCheck !== false;
   const checked = dateText(status?.checkedAt);
   const published = dateText(status?.publishedAt, true);
-  const message = pending === "check" ? "正在检查更新…" : pending === "apply" ? "正在准备下载…" : coreUpdateText(status, reconnecting);
+  const message = pending === "check" ? "正在检查更新…" : pending === "apply" ? "正在准备下载…" : coreUpdateText(status, reconnecting, disconnected);
   const stateClass = error || status?.state === "error" || status?.state === "rolled_back" ? "faulted" : status?.state === "up_to_date" || status?.state === "updated" ? "ready" : "unknown";
   const previousError = status?.lastAttempt?.error;
   return <div className="ekds-group ekds-update" aria-label="版本更新">

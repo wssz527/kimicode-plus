@@ -32,9 +32,9 @@ const (
 // EmbeddedHostUIVersion is the version of the four Host UI files compiled into
 // the core. It is independent of the core release version: a core release may
 // ship unchanged UI assets. Update it whenever those embedded files change.
-// 0.2.34 keeps HUD status lifecycle ownership in plugin-host and unifies active
-// session matching on session open.
-const EmbeddedHostUIVersion = "0.2.34"
+// 0.2.35 coordinates Tweaks remount handoff and distinguishes transient update
+// status query failures from a real core restart.
+const EmbeddedHostUIVersion = "0.2.35"
 
 // HostUIFiles is shared by the packager and desktop validator. Return a new
 // slice so a caller cannot change the accepted files for other clients.

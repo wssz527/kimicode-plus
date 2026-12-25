@@ -2297,7 +2297,18 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     hudLifecycle?.dispose();
     for (const activating of [...state.pluginActivating.values()]) activating.cancel();
     state.pluginActivating.clear();
-    for (const release of [...state.pluginReleases.values()]) release();
+    const handoffKey = Symbol.for('ekdp.tweaks-remount-handoff.v1');
+    const handoffHost = globalThis as Record<PropertyKey, any>;
+    const prevHandoff = handoffHost[handoffKey];
+    const handoff = prevHandoff && typeof prevHandoff === 'object' ? prevHandoff : {};
+    handoff.active = true;
+    handoff.expiresAt = Date.now() + 8000;
+    handoffHost[handoffKey] = handoff;
+    try {
+      for (const release of [...state.pluginReleases.values()]) release();
+    } finally {
+      handoff.active = false;
+    }
     for (const entry of [...state.pluginPanels.values()]) entry.dispose?.();
     state.pluginPanels.clear();
     for (const handle of [...state.pluginMainAreas.values()]) handle.dispose();

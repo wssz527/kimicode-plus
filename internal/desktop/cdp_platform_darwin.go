@@ -96,3 +96,7 @@ func verifyRuntimeImage(ctx context.Context, info ProcessInfo) error {
 func activateInspector(pid int) error {
 	return syscall.Kill(pid, syscall.SIGUSR1)
 }
+
+func isConnRefusedErr(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED)
+}

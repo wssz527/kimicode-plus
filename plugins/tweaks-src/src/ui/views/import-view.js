@@ -176,8 +176,16 @@ export function createImportView({ doc, runtime, onBack, onToast, onShareSkin, o
     class: "ekds-mini-btn",
     text: "清理闲置素材",
     onClick: async () => {
-      const out = await runtime.cleanupOrphans();
-      onToast(out.deletedCount > 0 ? `已清理 ${out.deletedCount} 个闲置素材，释放 ${formatBytes(out.reclaimedBytes)}` : "没有需要清理的闲置素材");
+      try {
+        const out = await runtime.cleanupOrphans();
+        if (out?.skipped) {
+          onToast(out.reason || "皮肤配置暂未读取完整，已跳过清理，请稍后重试");
+        } else {
+          onToast(out.deletedCount > 0 ? `已清理 ${out.deletedCount} 个闲置素材，释放 ${formatBytes(out.reclaimedBytes)}` : "没有需要清理的闲置素材");
+        }
+      } catch (error) {
+        onToast(`清理未完成：${error?.message || error}`);
+      }
     },
   });
   const healthSummary = el(doc, "small", { class: "ekds-muted", text: "正在检测页面适配…" });

@@ -5,7 +5,47 @@ import { removeCssVar, safeQuery, safeQueryAll, safeQueryFirst, setCssVar } from
 
 export const STYLE_ATTR = "data-ekdp-tweaks";
 export const STYLE_ATTR_VALUE = "1";
+export const STYLE_OWNER_ATTR = "data-ekdp-tweaks-owner";
+export const ROOT_OWNER_ATTR = "data-ekdp-tweaks-root-owner";
 export const MONITOR_SIDEBAR_TIDY_CLASS = "ksb-sidebar-tidy";
+
+const OWNER_SEQ_KEY = Symbol.for("ekdp.tweaks-owner-seq.v1");
+
+export function nextTweaksOwnerId() {
+  const next = (Number(globalThis[OWNER_SEQ_KEY]) || 0) + 1;
+  globalThis[OWNER_SEQ_KEY] = next;
+  return `tweaks-${next}`;
+}
+
+export function isOwnedTweaksNode(node, ownerId) {
+  if (!node) return false;
+  if (!ownerId) return true;
+  const current = node.getAttribute?.(STYLE_OWNER_ATTR);
+  return !current || current === ownerId;
+}
+
+export function claimRootOwner(doc = globalThis.document, ownerId = "") {
+  const root = doc?.documentElement;
+  if (!root || !ownerId) return;
+  if (root.getAttribute?.(ROOT_OWNER_ATTR) !== ownerId) {
+    root.setAttribute?.(ROOT_OWNER_ATTR, ownerId);
+  }
+}
+
+export function isRootOwner(doc = globalThis.document, ownerId = "") {
+  const root = doc?.documentElement;
+  if (!root || !ownerId) return true;
+  const current = root.getAttribute?.(ROOT_OWNER_ATTR);
+  return !current || current === ownerId;
+}
+
+export function clearRootOwner(doc = globalThis.document, ownerId = "") {
+  const root = doc?.documentElement;
+  if (!root || !isRootOwner(doc, ownerId)) return;
+  if (root.hasAttribute?.(ROOT_OWNER_ATTR)) {
+    root.removeAttribute?.(ROOT_OWNER_ATTR);
+  }
+}
 export const SIDEBAR_TIDY_OWNERS_ATTR = "data-ekdp-sidebar-tidy-owners";
 export const TWEAKS_OWNER_ID = "tweaks";
 export const MONITOR_OWNER_ID = "monitor";
@@ -353,7 +393,7 @@ export function clearSemanticAnchors(doc = globalThis.document) {
   }
 }
 
-export function createHostStyleManager(docProvider = () => globalThis.document) {
+export function createHostStyleManager(docProvider = () => globalThis.document, { ownerId = nextTweaksOwnerId() } = {}) {
   let styleEl = null;
   let headObserver = null;
   let mountedCss = "";
@@ -362,6 +402,26 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
   function isStyleMounted() {
     const doc = docProvider();
     return Boolean(doc?.head && styleEl && styleEl.isConnected && styleEl.parentNode === doc.head);
+  }
+
+  function hasExistingNonEmptyStylesheet() {
+    const doc = docProvider();
+    if (!doc?.head) return false;
+    const node = isStyleMounted() ? styleEl : safeQuery(doc.head, `style[${STYLE_ATTR}="${STYLE_ATTR_VALUE}"]`);
+    return Boolean(node && typeof node.textContent === "string" && node.textContent.trim().length > 0);
+  }
+
+  function claimExistingStylesheet() {
+    const doc = docProvider();
+    if (!doc?.head) return null;
+    const existing = safeQuery(doc.head, `style[${STYLE_ATTR}="${STYLE_ATTR_VALUE}"]`);
+    if (existing && existing.parentNode === doc.head) {
+      styleEl = existing;
+      styleEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
+      mountedCss = typeof existing.textContent === "string" ? existing.textContent : "";
+      return styleEl;
+    }
+    return null;
   }
 
   // Keep our stylesheet after host UIKit's <style data-ekd-kit-styles> so skin
@@ -380,7 +440,7 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
 
   function ensureMounted() {
     const doc = docProvider();
-    if (!doc?.head) return null;
+    if (!doc?.head || !isRootOwner(doc, ownerId)) return null;
     const node = ensureStyleElement();
     if (node && node.textContent !== mountedCss) node.textContent = mountedCss;
     if (observerTarget !== doc.head) {
@@ -394,7 +454,10 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
       // (bus briefly unavailable) stays retryable on the next ensureMounted call
       // and never registers twice.
       const dispose = observeHostDom({ target: doc.head, childList: true }, () => {
-        if (!isStyleMounted() || !isStyleTrailing(docProvider())) ensureMounted();
+        const currentDoc = docProvider();
+        if (!isRootOwner(currentDoc, ownerId)) return;
+        if (styleEl && !isOwnedTweaksNode(styleEl, ownerId)) return;
+        if (!isStyleMounted() || !isStyleTrailing(currentDoc)) ensureMounted();
       });
       if (dispose) {
         headObserver = dispose;
@@ -417,6 +480,7 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
         doc.head.append(styleEl);
       }
     }
+    styleEl.setAttribute?.(STYLE_OWNER_ATTR, ownerId);
     if (!isStyleTrailing(doc)) doc.head.append(styleEl);
     return styleEl;
   }
@@ -426,20 +490,28 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
     return ensureMounted();
   }
 
-  function removeStylesheet() {
-    const doc = docProvider();
-    mountedCss = "";
+  function detachObserver() {
     headObserver?.();
     headObserver = null;
     observerTarget = null;
+  }
+
+  function removeStylesheet() {
+    const doc = docProvider();
+    mountedCss = "";
+    detachObserver();
     if (styleEl) {
-      styleEl.remove?.();
+      if (isOwnedTweaksNode(styleEl, ownerId)) {
+        styleEl.remove?.();
+      }
       styleEl = null;
     }
     if (doc?.head?.querySelectorAll) {
       try {
         for (const stale of doc.head.querySelectorAll(`style[${STYLE_ATTR}="${STYLE_ATTR_VALUE}"]`)) {
-          stale.remove?.();
+          if (isOwnedTweaksNode(stale, ownerId)) {
+            stale.remove?.();
+          }
         }
       } catch {
         // ignore query errors on minimal test documents
@@ -448,9 +520,13 @@ export function createHostStyleManager(docProvider = () => globalThis.document) 
   }
 
   return {
+    ownerId,
     isStyleMounted,
+    hasExistingNonEmptyStylesheet,
+    claimExistingStylesheet,
     ensureStyleElement,
     applyStylesheet,
+    detachObserver,
     removeStylesheet,
   };
 }
